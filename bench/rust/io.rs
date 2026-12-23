@@ -1,0 +1,45 @@
+use std::io::{Read, Write};
+
+extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+}
+
+/// The whole input, mapped rather than read.
+pub fn input() -> &'static [u8] {
+    use std::os::fd::IntoRawFd;
+    let mut f = std::fs::File::open(std::env::args().nth(1).unwrap()).unwrap();
+    let n = f.metadata().unwrap().len() as usize;
+    if n == 0 {
+        let mut v = Vec::new();
+        f.read_to_end(&mut v).unwrap();
+        return v.leak();
+    }
+    unsafe {
+        let p = mmap(std::ptr::null_mut(), n, 1, 2, f.into_raw_fd(), 0);
+        assert!(p as isize != -1);
+        std::slice::from_raw_parts(p, n)
+    }
+}
+
+pub fn output(b: &[u8]) {
+    std::io::stdout().lock().write_all(b).unwrap();
+}
+
+#[allow(dead_code)]
+pub fn append(out: &mut Vec<u8>, n: i64) {
+    let mut b = [0u8; 20];
+    let mut at = b.len();
+    let mut u = n.unsigned_abs();
+    loop {
+        at -= 1;
+        b[at] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        out.push(b'-');
+    }
+    out.extend_from_slice(&b[at..]);
+}
