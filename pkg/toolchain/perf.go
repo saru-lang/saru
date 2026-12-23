@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/saltbo/attest/pkg/arm64"
 	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/attest/pkg/frontend"
+	"github.com/saltbo/attest/pkg/packages"
 	"github.com/saltbo/attest/std"
 )
 
@@ -118,11 +121,11 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	if err := file.Truncate(arm64.SampleBytes); err != nil {
 		return nil, nil, err
 	}
-	sources, err := read(dir)
+	root, err := packages.Load(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &counter{marks: marks, sources: sources, lines: map[arm64.Mark]map[string]int{}}
+	c := &counter{marks: marks, root: root, sources: maps.Clone(root.Files), lines: map[arm64.Mark]map[string]int{}}
 	for start := time.Now(); c.all < 2000 && time.Since(start) < 3*time.Second; {
 		if _, err := file.WriteAt(make([]byte, 16), 0); err != nil {
 			return nil, nil, err
@@ -161,6 +164,7 @@ func measure(exe string, args []string, in []byte, samples *os.File) (time.Durat
 // the part of the runtime that the statement was using, or "".
 type counter struct {
 	marks   []arm64.Mark
+	root    *frontend.Package
 	sources map[string]string
 	lines   map[arm64.Mark]map[string]int
 	all     int
@@ -239,7 +243,9 @@ func (c *counter) hot() (lines, functions []Hot) {
 func (c *counter) text(p core.Pos) string {
 	src, ok := c.sources[p.File]
 	if !ok {
-		maps.Copy(c.sources, std.Module(filepath.ToSlash(filepath.Dir(p.File))))
+		dir := path.Dir(p.File)
+		maps.Copy(c.sources, std.Module(dir))
+		maps.Copy(c.sources, moduleOf(c.root, dir))
 		src = c.sources[p.File]
 	}
 	if all := strings.Split(src, "\n"); p.Line <= len(all) {

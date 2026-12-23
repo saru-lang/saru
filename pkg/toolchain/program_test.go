@@ -24,7 +24,7 @@ func tool(t *testing.T, dir string) string {
 	if runtime.GOARCH != "arm64" {
 		t.Skip("programs run on ARM64 only")
 	}
-	prog, d := frontend.Load(load(t, dir), std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: load(t, dir)}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

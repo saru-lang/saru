@@ -78,7 +78,9 @@ type interfaceDecl struct {
 
 // module is one namespace: what a directory of source files declares.
 type module struct {
-	path       string // "" for the package at hand
+	pkg        *Package // nil for the standard library
+	path       string   // "" for the package at hand
+	prefix     string   // what its names begin with in the whole program
 	logic      []*typeDecl
 	machine    []*typeDecl
 	defs       []*defDecl
@@ -86,11 +88,16 @@ type module struct {
 	fns        []*fnDecl
 	interfaces []*interfaceDecl
 	consts     map[string]*core.Expr
-	uses       map[string]token // short name to module path
+	uses       map[string]token   // short name to module path
+	seen       map[string]*module // what uses names
+	meant      map[string]bool    // the short names that specs use
 	services   []*service
 }
 
 var reserved = map[string]bool{}
+
+// Reserved says that a word cannot be a name.
+func Reserved(word string) bool { return reserved[word] }
 
 func init() {
 	for _, w := range strings.Fields(`
@@ -316,7 +323,7 @@ func (p *parser) constant() {
 }
 
 // use parses "use std.map", after which map names the module.
-func (p *parser) use() {
+func (p *parser) use() string {
 	t := p.name()
 	short := t.text
 	for p.accept(".") {
@@ -327,6 +334,7 @@ func (p *parser) use() {
 		core.Fail(t.pos, "duplicate", "two modules are called %s", short)
 	}
 	p.src.uses[short] = t
+	return short
 }
 
 // def parses a function of the specification language. In a spec file a
@@ -397,7 +405,7 @@ func (p *parser) specFile() {
 	for p.peek().kind != 'e' {
 		switch t := p.next(); t.text {
 		case "use":
-			p.use()
+			p.src.meant[p.use()] = true
 		case "const":
 			p.constant()
 		case "type":

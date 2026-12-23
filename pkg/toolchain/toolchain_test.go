@@ -18,12 +18,13 @@ import (
 	"github.com/saltbo/attest/pkg/frontend"
 	"github.com/saltbo/attest/pkg/interp"
 	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/attest/pkg/packages"
 	"github.com/saltbo/attest/pkg/prover"
 	"github.com/saltbo/attest/pkg/verify"
 	"github.com/saltbo/attest/std"
 )
 
-var packages = []string{"../../examples/basics", "../../examples/search", "testdata/shapes"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -36,11 +37,11 @@ func examples(t *testing.T) []string {
 
 func load(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	files, err := read(dir)
+	root, err := packages.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return files
+	return root.Files
 }
 
 func write(t *testing.T, files map[string]string) string {
@@ -616,7 +617,7 @@ func TestUnmetSpecIsRejected(t *testing.T) {
 }
 
 func TestChangedSpecNeedsApproval(t *testing.T) {
-	files := load(t, packages[1])
+	files := load(t, samples[1])
 	dir := write(t, files)
 	if err := Approve(dir); err != nil {
 		t.Fatal(err)
@@ -684,7 +685,7 @@ func TestMutants(t *testing.T) {
 					refused++
 					continue
 				}
-				prog, _ := frontend.Load(mutants[i], std.Module)
+				prog, _ := frontend.Load(&frontend.Package{Files: mutants[i]}, std.Module)
 				for _, f := range prog.Fns {
 					if f.Implements == nil || f.Proof {
 						continue
@@ -701,7 +702,7 @@ func TestMutants(t *testing.T) {
 }
 
 func TestKernelRefusesAlteredProofs(t *testing.T) {
-	prog, d := frontend.Load(load(t, packages[0]), std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: load(t, samples[0])}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -803,14 +804,14 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 	files["crews.spec"] = "spec crews(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
 	files["crews.impl"] = crews
 	sources := []map[string]string{files}
-	for _, p := range packages {
+	for _, p := range samples {
 		sources = append(sources, load(t, p))
 	}
 	r := rand.New(rand.NewSource(7))
 	defer func(n int) { interp.Budget = n }(interp.Budget)
 	interp.Budget *= 100
 	for _, s := range sources {
-		prog, d := frontend.Load(s, std.Module)
+		prog, d := frontend.Load(&frontend.Package{Files: s}, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}
@@ -898,7 +899,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
-			prog, d := frontend.Load(load(t, "../../examples/"+dir), std.Module)
+			prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/"+dir)}, std.Module)
 			if d != nil {
 				t.Fatal(d)
 			}

@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -21,6 +21,7 @@ import (
 	"github.com/saltbo/attest/pkg/frontend"
 	"github.com/saltbo/attest/pkg/interp"
 	"github.com/saltbo/attest/pkg/macho"
+	"github.com/saltbo/attest/pkg/packages"
 	"github.com/saltbo/attest/pkg/verify"
 	"github.com/saltbo/attest/std"
 )
@@ -42,7 +43,13 @@ type Result struct {
 	program *core.Program
 }
 
-func specDigest(files map[string]string) string {
+// specDigest covers what a person approves: the specs of the package, and those
+// of other packages that they build on.
+func specDigest(root *frontend.Package, prog *core.Program) string {
+	files := maps.Clone(root.Files)
+	for _, m := range prog.Meant {
+		maps.Copy(files, moduleOf(root, m))
+	}
 	var names []string
 	for n := range files {
 		if strings.HasSuffix(n, ".spec") {
@@ -52,42 +59,33 @@ func specDigest(files map[string]string) string {
 	sort.Strings(names)
 	h := sha256.New()
 	for _, n := range names {
-		fmt.Fprintf(h, "%q %q\n", n, files[n])
+		// A new version with the old specs needs no new approval.
+		fmt.Fprintf(h, "%q %q\n", versioned.ReplaceAllString(n, "$1"), files[n])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// read gives the sources of a package, its directories included.
-func read(dir string) (map[string]string, error) {
-	files := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+var versioned = regexp.MustCompile(`^([^@]+@(0\.\d+|[1-9]\d*))[.\d]*`)
+
+// moduleOf gives the files of a module by its path in the whole program.
+func moduleOf(root *frontend.Package, path string) map[string]string {
+	seen := map[*frontend.Package]bool{}
+	var find func(p *frontend.Package) map[string]string
+	find = func(p *frontend.Package) map[string]string {
+		seen[p] = true
+		if in, ok := strings.CutPrefix(path+"/", p.Name+"/"); ok && p.Name != "" {
+			return p.Module(strings.TrimSuffix(in, "/"))
 		}
-		if d.IsDir() {
-			if path != dir && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
+		for _, q := range p.Needs {
+			if !seen[q] {
+				if out := find(q); out != nil {
+					return out
+				}
 			}
-			return nil
 		}
-		if ext := filepath.Ext(path); ext != ".spec" && ext != ".impl" || strings.HasPrefix(d.Name(), ".") {
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		n, err := filepath.Rel(dir, path)
-		files[filepath.ToSlash(n)] = string(b)
-		return err
-	})
-	if err != nil {
-		return nil, err
+		return nil
 	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("%s holds no .spec or .impl file", dir)
-	}
-	return files, nil
+	return find(root)
 }
 
 // Check proves the package in dir. When a proof fails it also looks for an
@@ -97,12 +95,12 @@ func Check(dir string) (*Result, error) { return CheckOnly(dir, "") }
 // CheckOnly proves the claims of one function and takes the others for granted.
 // Its result is good for finding mistakes and never for building a program.
 func CheckOnly(dir, fn string) (*Result, error) {
-	files, err := read(dir)
+	root, err := packages.Load(dir)
 	if err != nil {
 		return nil, err
 	}
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
-	prog, d := frontend.Load(files, std.Module)
+	prog, d := frontend.Load(root, std.Module)
 	if d != nil {
 		r.Diagnostics = append(r.Diagnostics, d)
 		return r, nil
@@ -112,7 +110,7 @@ func CheckOnly(dir, fn string) (*Result, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	r.Approved = strings.TrimSpace(string(lock)) == specDigest(files)
+	r.Approved = strings.TrimSpace(string(lock)) == specDigest(root, prog)
 	if err == nil && !r.Approved {
 		r.Diagnostics = append(r.Diagnostics, &core.Diagnostic{
 			Pos: core.Pos{File: lockFile, Line: 1, Col: 1}, Code: "unapproved-spec",
@@ -190,14 +188,15 @@ func open(prog *core.Program) []*core.Diagnostic {
 }
 
 func Approve(dir string) error {
-	files, err := read(dir)
+	root, err := packages.Load(dir)
 	if err != nil {
 		return err
 	}
-	if _, d := frontend.Load(files, std.Module); d != nil {
+	prog, d := frontend.Load(root, std.Module)
+	if d != nil {
 		return d
 	}
-	return os.WriteFile(filepath.Join(dir, lockFile), []byte(specDigest(files)+"\n"), 0o644)
+	return os.WriteFile(filepath.Join(dir, lockFile), []byte(specDigest(root, prog)+"\n"), 0o644)
 }
 
 // The systems that programs are built for.

@@ -1,6 +1,6 @@
 # The attest language
 
-A package is one directory. Its `.spec` files say what must be true and are what a person reads. Its `.impl` files hold the code that runs and the hints its proof needs. A directory inside a package is a module: `use stock` makes the names of `stock/` available as `stock.NAME`. `use std.text` does the same for a module of the standard library.
+A package is one directory. Its `.spec` files say what must be true and are what a person reads. Its `.impl` files hold the code that runs and the hints its proof needs. A directory inside a package is a module: `use stock` makes the names of `stock/` available as `stock.NAME`. `use std.text` does the same for a module of the standard library, and `use toml` for a package named in `attest.deps`.
 
 The packages in `examples/` are the best models to copy. `examples/shop` shows a program of several modules.
 
@@ -215,6 +215,21 @@ When a claim fails:
 5. Split a function that has many branches, best along the functions of its spec. Each path is proved apart, so paths multiply.
 
 A loop that goes through a sequence is easiest to follow with an invariant that joins what is done and what is left, as `read_amounts` in `examples/shop/shop.impl` has.
+
+## Packages
+
+`attest.deps` lists the packages from elsewhere that a package uses:
+
+```
+toml = github.com/owner/attest-toml 1.2.0 sha256:4f0c...   # from git tag v1.2.0
+shapes = ../shapes                                         # on this machine
+```
+
+`attest add DIR github.com/owner/attest-toml` writes the first line with the newest version, and `@1.2.0` after the source chooses one. `--as NAME` chooses the name. `use toml` then gives the names of the package's main directory as `toml.NAME`, and `use toml.dates` those of its directory `dates/`.
+
+- Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
+- To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
+- A package cannot use `std.sys`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.app`.
 
 ## Functions as programs
 

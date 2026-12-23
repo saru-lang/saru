@@ -206,7 +206,7 @@ func NewSampler(prog *core.Program, seed int64) *Sampler {
 		}
 	}
 	for _, f := range prog.Fns {
-		if !f.Proof && !strings.HasPrefix(f.Pos.File, "std/") {
+		if !f.Proof && !core.Foreign(f.Pos.File) {
 			walk(f.Body)
 		}
 	}

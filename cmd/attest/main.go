@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/saltbo/attest/pkg/packages"
 	"github.com/saltbo/attest/pkg/toolchain"
 )
 
@@ -23,6 +24,9 @@ const usage = `usage: attest COMMAND [FLAGS] DIR ...
           prove the package, then write an executable
   perf    [--json] DIR FUNCTION [ARGUMENTS]
           prove the package, then measure a function and show its slowest lines
+  add     [--as NAME] DIR PACKAGE[@VERSION]
+          let the package in DIR use another one, such as github.com/owner/name
+          or ../name, or give it a newer version
   approve DIR
           record that a person has approved the specs as they are
 `
@@ -64,7 +68,7 @@ func run(args []string) error {
 	const any = 1 << 30
 	const spoil = "make the program fail on a leak and spoil freed memory"
 	asJSON := new(bool)
-	if name != "run" && name != "approve" {
+	if name != "run" && name != "approve" && name != "add" {
 		flags.BoolVar(asJSON, "json", false, "print the result as JSON")
 	}
 	switch name {
@@ -107,6 +111,25 @@ func run(args []string) error {
 			return show(os.Stderr, r, err, *asJSON)
 		}
 		return showProfile(p, *asJSON)
+	case "add":
+		as := flags.String("as", "", "the name that use lines call the package by")
+		rest, err := parse(2, 2)
+		if err != nil {
+			return err
+		}
+		a, err := packages.Add(rest[0], rest[1], *as)
+		if err != nil {
+			return err
+		}
+		fmt.Println(a.Need)
+		switch {
+		case a.Old == "" || a.Old == a.Version:
+		case a.SameSpecs:
+			fmt.Printf("its specs are those of %s\n", a.Old)
+		default:
+			fmt.Printf("its specs differ from those of %s\n", a.Old)
+		}
+		return nil
 	case "approve":
 		rest, err := parse(1, 1)
 		if err != nil {

@@ -5,6 +5,7 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"strings"
 )
 
 type Pos struct {
@@ -375,6 +376,11 @@ type Service struct {
 	Run  *Fn
 }
 
+// Foreign says that a file is not one of the package at hand.
+func Foreign(file string) bool {
+	return strings.HasPrefix(file, "std/") || strings.HasPrefix(file, "../") || strings.Contains(file, "@")
+}
+
 type Program struct {
 	Types []*TypeDecl
 	Defs  []*Def
@@ -382,6 +388,8 @@ type Program struct {
 	Fns   []*Fn
 
 	Services []Service
+	// Meant lists the modules of other packages that the specs build on.
+	Meant []string
 
 	types map[string]*TypeDecl
 	defs  map[string]*Def

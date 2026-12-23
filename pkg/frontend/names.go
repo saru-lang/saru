@@ -38,15 +38,15 @@ func (m *module) full(name string) string {
 	if m.path == "" {
 		return name
 	}
-	return m.path[strings.LastIndexByte(m.path, '/')+1:] + "." + name
+	return m.prefix + "." + name
 }
 
 // absolute gives the full name of what a name in the program text means. Names
 // of a module and names of a type are both written with a dot.
 func (c *checker) absolute(name string) string {
 	if of, rest, ok := strings.Cut(name, "."); ok {
-		if u, ok := c.at.mod.uses[of]; ok {
-			return c.mods[u.text].full(rest)
+		if m, ok := c.at.mod.seen[of]; ok {
+			return m.full(rest)
 		}
 	}
 	return c.at.mod.full(name)

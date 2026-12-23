@@ -1,0 +1,133 @@
+package packages
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// store is where this machine keeps the packages that it has fetched.
+func store() (string, error) {
+	if dir := os.Getenv("ATTEST_PACKAGES"); dir != "" {
+		return dir, nil
+	}
+	dir, err := os.UserCacheDir()
+	return filepath.Join(dir, "attest", "packages"), err
+}
+
+// git runs git in a directory. It never asks for a password, because an agent
+// could not give one; the keys and helpers that the user has set up do work.
+func git(dir string, args ...string) (string, error) {
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1")
+	var told strings.Builder
+	c.Stderr = &told
+	out, err := c.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", errors.New("fetching a package needs git")
+	}
+	if err != nil {
+		return "", fmt.Errorf("git %s: %s", args[0], strings.TrimSpace(told.String()))
+	}
+	return string(out), nil
+}
+
+// fetch gives a package from the store, where it puts it first if need be. If
+// the digest is known, the package has it.
+func fetch(n Need) (*source, error) {
+	if n.local() {
+		return nil, errors.New("a path is not fetched")
+	}
+	at, err := store()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(at, filepath.FromSlash(n.Source)+"@"+n.Version)
+	if s, err := read(dir); err == nil && (n.Digest == "" || s.digest() == n.Digest) {
+		return s, nil
+	}
+	// What is there may be damaged, so it is fetched again.
+	if err := os.RemoveAll(dir); err != nil {
+		return nil, err
+	}
+	if err := download(n, dir); err != nil {
+		return nil, err
+	}
+	s, err := read(dir)
+	if err == nil && n.Digest != "" && s.digest() != n.Digest {
+		return nil, changed(n, s)
+	}
+	return s, err
+}
+
+func download(n Need, dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".fetch")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	work, clean := filepath.Join(tmp, "work"), filepath.Join(tmp, "clean")
+	if _, err := git(tmp, "init", "--quiet", "--template=", work); err != nil {
+		return err
+	}
+	if _, err := git(work, "fetch", "--quiet", "--depth=1", "--no-tags", "https://"+n.Source, "refs/tags/v"+n.Version); err != nil {
+		return err
+	}
+	if _, err := git(work, "-c", "core.symlinks=false", "-c", "core.autocrlf=false", "checkout", "--quiet", "FETCH_HEAD"); err != nil {
+		return err
+	}
+	s, err := read(work)
+	if err != nil {
+		return err
+	}
+	// Only sources are kept.
+	files := map[string]string{}
+	for name, text := range s.files {
+		files[name] = text
+	}
+	if s.text != "" {
+		files[Manifest] = s.text
+	}
+	for name, text := range files {
+		file := filepath.Join(clean, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(clean, dir); err != nil {
+		if _, there := os.Stat(dir); there == nil {
+			return nil // somebody else was faster
+		}
+		return err
+	}
+	return nil
+}
+
+// newest gives the highest version among the tags of a repository.
+func newest(source string) (string, error) {
+	out, err := git(os.TempDir(), "ls-remote", "--tags", "--refs", "https://"+source)
+	if err != nil {
+		return "", err
+	}
+	best := ""
+	for _, line := range strings.Split(out, "\n") {
+		_, tag, _ := strings.Cut(line, "refs/tags/v")
+		if versions.MatchString(tag) && (best == "" || Compare(best, tag) < 0) {
+			best = tag
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("%s has no version: a version is a git tag such as v1.0.0", source)
+	}
+	return best, nil
+}

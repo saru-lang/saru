@@ -84,7 +84,7 @@ func serveShop(t *testing.T) *server {
 	if runtime.GOARCH != "arm64" {
 		t.Skip("programs run on ARM64 only")
 	}
-	prog, d := frontend.Load(load(t, "../../examples/shop"), std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/shop")}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

@@ -961,7 +961,7 @@ func (c *checker) named(e *core.Expr) {
 	}
 	mod, short := c.at.mod, name
 	if of, rest, ok := strings.Cut(name, "."); ok {
-		mod, short = c.mods[c.at.mod.uses[of].text], rest
+		mod, short = c.at.mod.seen[of], rest
 	}
 	if n := mod.consts[short]; n != nil {
 		if n.Kind == core.Num && n.Num.Sign() < 0 {

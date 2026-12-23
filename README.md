@@ -15,7 +15,24 @@ The compiler turns both into one core language and derives what must hold: the r
 
 It uses no external solver, assembler, compiler backend or linker.
 
-[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` is written in the language itself and proved like any other package. It has `std.text` (numbers, splitting and joining bytes), `std.map` (a hash table), `std.http` (an HTTP/1.1 server that keeps its state in a log) and `std.app` (programs that use files, TCP connections, the clock and the terminal). Its last module, `std.sys`, declares the system calls that the others use.
+[LANGUAGE.md](LANGUAGE.md) describes the language.
+
+## Libraries
+
+The standard library in `std/` is written in the language itself and proved like any other package. A module belongs in it for one of two reasons:
+
+- It needs the operating system or the compiler, which nothing else can reach. `std.app` (programs that use files, TCP connections, the clock and the terminal) and `std.http` (an HTTP/1.1 server that keeps its state in a log) are such modules. `std.sys` declares the system calls below them.
+- Nearly every program needs it, and there is one accepted way to do it. `std.text` (numbers, splitting and joining bytes) and `std.map` (a hash table) are such modules.
+
+Everything else belongs in packages that anyone can publish: database clients, file formats, web frameworks, toolkits for user interfaces. When such a package cannot be written because something below it is missing, the standard library gets that part and not the package.
+
+A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `attest add DIR github.com/owner/name` writes the version and a digest of its content to `attest.deps`. A package from elsewhere gets no more trust than the code at hand:
+
+- It is proved again on this machine, whatever its author says.
+- It cannot reach the system. It can only compute, and a program does nothing that its own spec does not ask for.
+- Its specs count as part of those that build on them, so a version that changes them needs a new approval. A version that changes only code does not.
+
+## Examples
 
 | Example | What is proved |
 | --- | --- |
@@ -33,7 +50,7 @@ It uses no external solver, assembler, compiler backend or linker.
 
 ## Use
 
-Building the compiler needs Go. The programs it produces run on ARM64, on macOS or Linux.
+Building the compiler needs Go, and fetching packages needs git. The programs it produces run on ARM64, on macOS or Linux.
 
 ```sh
 go build -o bin/attest ./cmd/attest
@@ -46,6 +63,7 @@ bin/attest run examples/basics sort 3 1 2
 | `run DIR FUNCTION [ARGUMENTS]` | Proves the package and runs a function, a program or a service of it |
 | `build DIR FUNCTION` | Proves the package and writes an executable, to the file that `-o` names |
 | `perf DIR FUNCTION [ARGUMENTS]` | Proves the package, measures the time and memory of a function, and shows the lines that take the most time |
+| `add DIR PACKAGE` | Lets the package use another one, or gives it the newest version of one that it uses already |
 | `approve DIR` | Records that a person has approved the specs as they are |
 
 There is no `test` command, because a proof covers every input. What a proof cannot tell is whether the spec asks for the right thing. For that, write a `law`, which is proved as well, or `run` the function on an example.
@@ -96,6 +114,7 @@ A proof is worth as much as the parts below, because nothing checks them except 
 - `pkg/kernel`, which checks proofs.
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
 - `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, including the code that reads arguments, prints results and runs threads.
+- `pkg/packages`, which checks that a package is the one whose digest `attest.deps` has.
 - `std/sys`, whose contracts say what each system call does.
 - The Go toolchain, the operating system and the processor.
 
@@ -110,6 +129,7 @@ The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
 - A service runs on one thread and listens on 127.0.0.1. It has no TLS, never closes an idle connection, refuses chunked requests with status 501, and its log only grows.
 - `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
 - Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the spec, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
+- Everything in a package can be used by others: there is no way yet to keep a function of a module to itself.
 - There are no signed types smaller than `i64`.
 - ARM64 is the only processor.
 - Nothing stops an agent from running `approve`, so review `spec.lock` changes.

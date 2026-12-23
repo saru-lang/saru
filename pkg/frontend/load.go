@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -9,12 +10,57 @@ import (
 	"github.com/saltbo/attest/pkg/core"
 )
 
-// Library returns the files of a module named in a use line, or nil.
+// Library returns the files of a module of the standard library, or nil.
 type Library func(module string) map[string]string
 
-// Load parses and checks a package. Names ending in .spec hold the
-// specification language, names ending in .impl the implementation language.
-func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.Diagnostic) {
+// Package is a tree of source files and the packages that they may use. Names
+// ending in .spec hold the specification language, names ending in .impl the
+// implementation language.
+type Package struct {
+	Name  string // what tells it from the others, and "" for the package at hand
+	Files map[string]string
+	Needs map[string]*Package // by the name that a use line begins with
+}
+
+// Module gives the files of a directory of the package under their full names.
+func (p *Package) Module(path string) map[string]string {
+	var out map[string]string
+	for n, s := range p.Files {
+		if of := n[:max(0, strings.LastIndexByte(n, '/'))]; of == path {
+			if out == nil {
+				out = map[string]string{}
+			}
+			if p.Name != "" {
+				n = p.Name + "/" + n
+			}
+			out[n] = s
+		}
+	}
+	return out
+}
+
+// find gives the module that a use line of the package names. The directory
+// std of a package is never taken for the standard library.
+func (p *Package) find(use string, lib Library) (of *Package, path string, files map[string]string) {
+	if strings.HasPrefix(use, "std/") {
+		return nil, use, lib(use)
+	}
+	if p == nil {
+		return nil, use, nil
+	}
+	first, rest, _ := strings.Cut(use, "/")
+	if need := p.Needs[first]; need != nil {
+		return need, strings.TrimSuffix(need.Name+"/"+rest, "/"), need.Module(rest)
+	}
+	path = use
+	if p.Name != "" {
+		path = p.Name + "/" + use
+	}
+	return p, path, p.Module(use)
+}
+
+// Load parses and checks a package with all that it uses.
+func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
@@ -24,47 +70,36 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
-	// A directory inside the package is a module of its own.
-	inside := func(path string) map[string]string {
-		var out map[string]string
-		for n, s := range files {
-			if of := n[:max(0, strings.LastIndexByte(n, '/'))]; of == path {
-				if out == nil {
-					out = map[string]string{}
-				}
-				out[n] = s
-			}
-		}
-		return out
-	}
-	order := []*module{parse("", inside(""))}
-	c.mods[""] = order[0]
+	first := &module{pkg: root}
+	first.parse(root.Module(""))
+	order := []*module{first}
+	c.mods[""] = first
+	names := map[string]int{}
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
-			if u.text == "std/sys" && !strings.HasPrefix(order[i].path, "std/") {
+			if u.text == "std/sys" && order[i].pkg != nil {
 				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program of a spec")
 			}
-			if c.mods[u.text] != nil {
+			pkg, path, found := order[i].pkg.find(u.text, lib)
+			if m := c.mods[path]; m != nil {
+				order[i].seen[short] = m
 				continue
-			}
-			found := inside(u.text)
-			if found == nil {
-				found = lib(u.text)
 			}
 			if found == nil {
 				core.Fail(u.pos, "unknown-module", "there is no module named %s", strings.ReplaceAll(u.text, "/", "."))
 			}
-			for _, m := range order {
-				if m.path != "" && m.full("") == (&module{path: u.text}).full("") {
-					core.Fail(u.pos, "duplicate", "the modules %s and %s have one short name", m.path, u.text)
-				}
+			// Modules of several packages may have one short name.
+			m := &module{pkg: pkg, path: path, prefix: short}
+			if names[short]++; names[short] > 1 {
+				m.prefix = fmt.Sprintf("%s'%d", short, names[short])
 			}
-			m := parse(u.text, found)
-			c.mods[u.text] = m
+			m.parse(found)
+			c.mods[path], order[i].seen[short] = m, m
 			order = append(order, m)
 		}
 	}
+	c.prog.Meant = meant(first)
 	for _, m := range order {
 		c.declareAll(m)
 	}
@@ -87,8 +122,32 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 	return c.prog, nil
 }
 
-func parse(path string, files map[string]string) *module {
-	m := &module{path: path, consts: map[string]*core.Expr{}, uses: map[string]token{}}
+// meant lists the modules of other packages that the specs of the package at
+// hand build on, which a person approves together with them.
+func meant(root *module) []string {
+	seen := map[*module]bool{}
+	var out []string
+	var visit func(m *module)
+	visit = func(m *module) {
+		for _, short := range slices.Sorted(maps.Keys(m.meant)) {
+			n := m.seen[short]
+			if seen[n] || n.pkg == nil {
+				continue
+			}
+			seen[n] = true
+			if n.pkg != root.pkg {
+				out = append(out, n.path)
+			}
+			visit(n)
+		}
+	}
+	visit(root)
+	slices.Sort(out)
+	return out
+}
+
+func (m *module) parse(files map[string]string) {
+	m.consts, m.uses, m.seen, m.meant = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}, map[string]bool{}
 	var names []string
 	for n := range files {
 		names = append(names, n)
@@ -105,7 +164,6 @@ func parse(path string, files map[string]string) *module {
 	for _, s := range m.services {
 		m.serve(s)
 	}
-	return m
 }
 
 // declareAll records what a module declares under its full name.
