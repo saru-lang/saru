@@ -63,6 +63,13 @@ func TestProve(t *testing.T) {
 		{"slices with equal ends", sq([]*Term{Le(x, y), Le(y, x), Eq(m, Slice(l, z, x))}, Eq(m, Slice(l, z, y))), true},
 		{"slices whose ends meet in one case", sq([]*Term{Le(z, y), Le(z, x), Or(Le(x, y), Eq(x, z)), Le(y, x), Eq(m, Slice(l, z, x))}, Eq(m, Slice(l, z, y))), true},
 		{"slices with equal ends inside a list", sq([]*Term{Le(Num(0), z), Le(z, y), Le(y, Len(l)), Le(Len(m), Num(100)), Le(z, x), Or(Le(x, y), Eq(x, z)), Eq(m, Slice(l, z, x)), Not(Lt(x, y))}, Eq(m, Slice(l, z, y))), true},
+		{"whole slice", sq([]*Term{Eq(y, Len(l)), Eq(x, Num(0))}, Eq(App("sum", Int, Slice(l, x, y), z), App("sum", Int, l, z))), true},
+		{"slice of a slice", sq([]*Term{Le(Num(0), x), Le(Add(x, Num(2)), Len(l))},
+			Eq(Slice(Slice(l, x, Len(l)), Num(2), Len(Slice(l, x, Len(l)))), Slice(l, Add(x, Num(2)), Len(l)))), true},
+		{"slices that meet", sq([]*Term{Le(Num(0), x), Le(x, y), Le(y, Len(l)), Eq(m, Concat(Slice(l, x, y), Slice(l, y, Len(l))))},
+			Eq(App("sum", Int, m, z), App("sum", Int, Slice(l, x, Len(l)), z))), true},
+		{"slices apart", sq([]*Term{Le(Num(0), x), Le(x, y), Le(y, Len(l))},
+			Eq(Concat(Slice(l, Num(0), x), Slice(l, y, Len(l))), l)), false},
 		{"children unguarded", sq(nil, Lt(Rank(At(Field(d1, 1, 1, ListOf(data)), x)), Rank(d1))), false},
 	}
 	for _, c := range cases {

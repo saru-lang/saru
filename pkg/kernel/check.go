@@ -72,6 +72,8 @@ const (
 	Decide
 	Promised
 	Regroup
+	Sliced
+	Adjoin
 )
 
 type Coef struct {
@@ -242,6 +244,17 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 
 	case Regroup:
 		return regroup(s)
+
+	case Adjoin:
+		if len(s.Terms) != 2 {
+			return refuse("two slices")
+		}
+		a, b := s.Terms[0], s.Terms[1]
+		if a.Op != OpSlice || b.Op != OpSlice || a.Args[0].Key() != b.Args[0].Key() || a.Args[2].Key() != b.Args[1].Key() {
+			return refuse("two slices that meet")
+		}
+		l, from, mid, to := a.Args[0], a.Args[1], a.Args[2], b.Args[2]
+		return one(Or(Lt(from, Num(0)), Lt(mid, from), Lt(to, mid), Lt(Len(l), to), Eq(Slice(l, from, to), Concat(a, b))))
 
 	case Product:
 		if h == nil || hyp(1) == nil || difference(h) == nil || difference(hyp(1)) == nil {
@@ -453,6 +466,25 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 				Or(Lt(from, Num(0)), Lt(l, from), Le(to, l), Eq(Len(t), Sub(l, from))),
 				Or(Lt(from, to), Eq(Len(t), Num(0))))
 		}
+
+	case rule == Sliced && t.Op == OpSlice:
+		l, from, to := t.Args[0], t.Args[1], t.Args[2]
+		is := func(a, b, whole *Term) *Term {
+			return Or(Not(Eq(from, a)), Not(Eq(to, b)), Eq(t, whole))
+		}
+		facts := []*Term{is(Num(0), Len(l), l)}
+		switch l.Op {
+		case OpPush:
+			facts = append(facts, is(Num(0), Len(l.Args[0]), l.Args[0]))
+		case OpConcat:
+			first := Len(l.Args[0])
+			facts = append(facts, is(Num(0), first, l.Args[0]), is(first, Len(l), l.Args[1]))
+		case OpSlice:
+			a, b := l.Args[1], l.Args[2]
+			facts = append(facts, Or(Lt(a, Num(0)), Lt(from, Num(0)), Lt(to, from), Lt(Len(l), to), Lt(Len(l.Args[0]), b),
+				Eq(t, Slice(l.Args[0], Add(a, from), Add(a, to)))))
+		}
+		return one(facts...)
 
 	case rule == ListRead && t.Op == OpAt:
 		l, j := t.Args[0], t.Args[1]

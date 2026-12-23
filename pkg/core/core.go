@@ -193,6 +193,8 @@ type Spec struct {
 	Requires []*Expr
 	Returns  *Expr
 	Checks   []*Expr
+	// Decreases is for a spec that computes its answer by recursion.
+	Decreases []*Expr
 }
 
 type StmtKind uint8

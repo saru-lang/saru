@@ -142,7 +142,12 @@ func (s *search) define(k known, try maker) *result {
 		return give(kernel.IteCases, t, k.gen)
 	case kernel.OpLen:
 		return give(kernel.LenNonNegative, t, k.gen)
-	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice, kernel.OpEmpty:
+	case kernel.OpSlice:
+		if r := give(kernel.ListLen, t, k.gen); r != nil {
+			return r
+		}
+		return s.slice(k, try)
+	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
 		return give(kernel.ListLen, t, k.gen)
 	case kernel.OpCon:
 		return give(kernel.ConFacts, t, k.gen)

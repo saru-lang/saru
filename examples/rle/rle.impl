@@ -1,0 +1,99 @@
+fn run_len(xs: &[u8], i: i64) -> i64
+    requires 0 <= i < len(xs)
+    ensures result == run(xs, i, 1)
+    ensures 1 <= result <= 255 and i + result <= len(xs)
+{
+    let mut k: i64 = 1;
+    while i + k < len(xs) and k < 255 and xs[i + k] == xs[i]
+        invariant 1 <= k <= 255 and i + k <= len(xs)
+        invariant run(xs, i, k) == run(xs, i, 1)
+        decreases 255 - k
+    {
+        k = k + 1;
+    }
+    return k;
+}
+
+fn encode(xs: &[u8]) -> Vec<u8>
+    implements encode
+{
+    let mut out: Vec<u8> = [];
+    let mut i: i64 = 0;
+    while i < len(xs)
+        invariant 0 <= i <= len(xs)
+        invariant out + encode_from(xs, i) == encode_from(xs, 0)
+        decreases len(xs) - i
+    {
+        let k: i64 = run_len(&xs, i);
+        push(&mut out, k);
+        push(&mut out, xs[i]);
+        i = i + k;
+    }
+    return out;
+}
+
+fn decode(coded: &[u8]) -> Vec<u8>
+    implements decode
+{
+    let mut out: Vec<u8> = [];
+    let mut i: i64 = 0;
+    while i + 1 < len(coded)
+        invariant 0 <= i <= len(coded)
+        invariant out + decode(coded[i:len(coded)]) == decode(coded)
+        decreases len(coded) - i
+    {
+        let count: i64 = coded[i];
+        let value: i64 = coded[i + 1];
+        ghost let before = out;
+        for j in range(count)
+            invariant out == before + repeat(value, j)
+        {
+            push(&mut out, value);
+        }
+        i = i + 2;
+    }
+    return out;
+}
+
+proof fn repeat_is_slice(xs: bytes, i: int, k: int)
+    requires 0 <= i and 0 <= k and i + k <= len(xs)
+    requires all(xs[i + j] == xs[i] for j in range(k))
+    ensures k == 0 or xs[i:i + k] == repeat(xs[i], k)
+    decreases k
+{
+    if k > 1 {
+        proof repeat_is_slice(xs, i, k - 1);
+    }
+}
+
+proof fn run_is_equal(xs: bytes, i: int, k: int)
+    requires 0 <= i < len(xs) and 1 <= k <= 255 and i + k <= len(xs)
+    requires all(xs[i + j] == xs[i] for j in range(k))
+    ensures all(xs[i + j] == xs[i] for j in range(run(xs, i, k)))
+    decreases 255 - k
+{
+    if i + k < len(xs) and k < 255 and xs[i + k] == xs[i] {
+        proof run_is_equal(xs, i, k + 1);
+    }
+}
+
+proof fn decode_encode_from(xs: bytes, i: int)
+    requires 0 <= i <= len(xs)
+    ensures decode(encode_from(xs, i)) == xs[i:len(xs)]
+    decreases len(xs) - i
+{
+    if i < len(xs) {
+        ghost let k = run(xs, i, 1);
+        assert 1 <= k <= 255 and i + k <= len(xs);
+        assert encode_from(xs, i) == [k, xs[i]] + encode_from(xs, i + k);
+        proof run_is_equal(xs, i, 1);
+        proof repeat_is_slice(xs, i, run(xs, i, 1));
+        proof decode_encode_from(xs, i + run(xs, i, 1));
+    }
+}
+
+proof fn decode_undoes_encode(xs: bytes)
+    implements decode_undoes_encode
+{
+    proof decode_encode_from(xs, 0);
+}

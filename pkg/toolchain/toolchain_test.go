@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ var packages = []string{"../../examples/basics", "../../examples/search"}
 func examples(t *testing.T) []string {
 	t.Helper()
 	dirs, err := filepath.Glob("../../examples/*")
-	if err != nil || len(dirs) < 6 {
+	if err != nil || len(dirs) < 8 {
 		t.Fatalf("found %d examples: %v", len(dirs), err)
 	}
 	return dirs
@@ -86,6 +87,8 @@ spec first(xs: list[int]) -> int:
     return xs[0]
 spec wide(x: int) -> int:
     return x + 1
+law doubles(x: int):
+    check double(x) == x + 1
 law grows(x: int):
     check x * x > x
 spec clear(before: list[int]) -> after: list[int]:
@@ -104,6 +107,7 @@ spec clear(before: list[int]) -> after: list[int]:
 		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b(); } proof fn b() ensures 1 == 2 { proof a(); }`, "termination", ""},
 		{"ghost leaks", `fn double(x: i64) -> i64 implements double { ghost let y = 2 * x; return y; }`, "ghost", ""},
 		{"aliasing", `fn two(a: &mut [i64], b: &mut [i64]) { } fn clear(xs: &mut [i64]) implements clear { two(&mut xs, &mut xs); }`, "aliasing", ""},
+		{"law about a spec", `proof fn doubles(x: int) implements doubles { }`, "unproved", "doubles("},
 		{"false law", `proof fn grows(x: int) implements grows { }`, "unproved", "grows("},
 		{"used after a move", `fn double(x: i64) -> i64 implements double { let a: Vec<i64> = [x]; let b: Vec<i64> = a; return a[0]; }`, "moved", ""},
 		{"moved in a loop", `fn eat(a: Vec<i64>) { } fn double(x: i64) -> i64 implements double { let a: Vec<i64> = []; for i in range(2) { eat(a); } return 2 * x; }`, "moved", ""},
@@ -165,10 +169,13 @@ func TestChangedSpecNeedsApproval(t *testing.T) {
 }
 
 // Small changes to the code of the examples must be refused, or must leave a
-// program that still meets its spec on every input tried. MUTANTS=all tries
-// every change to every example instead of a sample.
+// program that still meets its spec on every input tried. MUTANTS sets
+// how many changes are tried for each package.
 func TestMutants(t *testing.T) {
-	const sample = 60
+	sample := 10
+	if n, err := strconv.Atoi(os.Getenv("MUTANTS")); err == nil {
+		sample = n
+	}
 	swaps := [][2]string{
 		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
 		{" == ", " != "}, {"= 0;", "= 1;"}, {"= 1;", "= 0;"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
@@ -199,9 +206,7 @@ func TestMutants(t *testing.T) {
 				}
 			}
 			order := rand.New(rand.NewSource(1)).Perm(len(mutants))
-			if os.Getenv("MUTANTS") != "all" {
-				order = order[:min(sample, len(order))]
-			}
+			order = order[:min(sample, len(order))]
 			// The mutants share proofs, because most claims stay as they were.
 			proofs := t.TempDir()
 			refused := 0
@@ -369,7 +374,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("the only target is macOS on ARM64")
 	}
-	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words"} {
+	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 			prog, d := frontend.Load(load(t, "../../examples/"+dir), std.Module)

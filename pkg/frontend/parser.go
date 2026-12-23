@@ -203,6 +203,9 @@ func (p *parser) def(src *source, pos core.Pos, ghost bool) {
 	if p.accept("decreases") {
 		d.Decreases = p.exprs()
 	}
+	if p.is("require") {
+		core.Fail(p.peek().pos, "syntax", "a def has no require: it needs a value for every input, so give one for those it is not meant for")
+	}
 	for p.accept("check") {
 		d.Checks = append(d.Checks, p.expr())
 	}
@@ -260,6 +263,9 @@ func (p *parser) specFile(src *source) {
 			s.Result = p.result()
 			for p.accept("require") {
 				s.Requires = append(s.Requires, p.expr())
+			}
+			if p.accept("decreases") {
+				s.Decreases = p.exprs()
 			}
 			if p.is("check") {
 				for p.accept("check") {
@@ -538,6 +544,13 @@ func duplicate(e *core.Expr) *core.Expr {
 	c.Args = make([]*core.Expr, len(e.Args))
 	for i, a := range e.Args {
 		c.Args[i] = duplicate(a)
+	}
+	c.Arms = make([]*core.Arm, len(e.Arms))
+	for i, a := range e.Arms {
+		arm := *a
+		arm.Binds = append([]string{}, a.Binds...)
+		arm.Result = duplicate(a.Result)
+		c.Arms[i] = &arm
 	}
 	return &c
 }

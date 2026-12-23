@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,10 +24,13 @@ import (
 const lockFile = "spec.lock"
 
 type Result struct {
-	OK          bool               `json:"ok"`
-	Approved    bool               `json:"spec_approved"`
-	Proved      int                `json:"proved"`
-	Reused      int                `json:"reused"`
+	OK       bool `json:"ok"`
+	Approved bool `json:"spec_approved"`
+	Proved   int  `json:"proved"`
+	Reused   int  `json:"reused"`
+	// Untried counts the claims that were given up early because the code is
+	// known to be wrong.
+	Untried     int                `json:"untried"`
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
 
 	Slowest []verify.Timing `json:"slowest"`
@@ -108,23 +112,32 @@ func Check(dir string) (*Result, error) {
 		return nil, err
 	}
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
-	r.Diagnostics = append(r.Diagnostics, report.Failures...)
-	for _, d := range report.Failures {
-		d.Counterexample = shown[d.Function]
-	}
-	// A function can be wrong because of one it calls whose own claims all hold
-	// for it alone, so what is known to fail is told even when unasked.
-	if len(report.Failures) > 0 && !slices.ContainsFunc(report.Failures, func(d *core.Diagnostic) bool { return d.Counterexample != "" }) {
-		for _, f := range prog.Fns {
-			if shown[f.Name] != "" {
-				report.Failures[0].Counterexample = shown[f.Name]
-				break
-			}
-		}
-	}
+	failed, untried := blame(report.Failures, shown)
+	r.Diagnostics = append(r.Diagnostics, failed...)
+	r.Untried = untried
 	r.Diagnostics = append(r.Diagnostics, open(prog)...)
 	r.OK = len(r.Diagnostics) == 0
 	return r, nil
+}
+
+// blame gives each failure the input that shows it, by function. When there is
+// one, claims without any are left out: nobody has tried hard to prove them.
+func blame(failures []*core.Diagnostic, shown map[string]string) (failed []*core.Diagnostic, untried int) {
+	if len(shown) == 0 || len(failures) == 0 {
+		return failures, 0
+	}
+	for _, d := range failures {
+		if d.Counterexample = shown[d.Function]; d.Counterexample != "" {
+			failed = append(failed, d)
+		}
+	}
+	if failed == nil {
+		// The function that fails keeps its own claims, so one it calls does not.
+		names := slices.Sorted(maps.Keys(shown))
+		failures[0].Counterexample = shown[names[0]]
+		failed = failures[:1]
+	}
+	return failed, len(failures) - len(failed)
 }
 
 // open lists what the specs promise and no code or proof delivers.

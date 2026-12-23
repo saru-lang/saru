@@ -1,6 +1,7 @@
 package prover
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/saltbo/attest/pkg/kernel"
@@ -120,4 +121,39 @@ func (s *search) regroup(id int) *result {
 		return nil
 	}
 	return s.take(step, gen)
+}
+
+// slice relates a slice to the list it is cut from and to the slices it meets.
+func (s *search) slice(k known, try maker) *result {
+	t := k.t
+	l, from, to := t.Args[0], t.Args[1], t.Args[2]
+	give := func(t *kernel.Term, gen int) *result {
+		return try(fmt.Sprintf("slice:%d", t.Key()), gen, &kernel.Step{Rule: kernel.Sliced, Terms: []*kernel.Term{t}})
+	}
+	if r := give(t, k.gen); r != nil {
+		return r
+	}
+	if k.gen < s.limit {
+		for _, m := range s.eq.group(s.eq.rootOf(l)) {
+			if m.Key() != l.Key() && (m.Op == kernel.OpPush || m.Op == kernel.OpConcat || m.Op == kernel.OpSlice) {
+				if r := give(kernel.Slice(m, from, to), k.gen+1); r != nil {
+					return r
+				}
+			}
+		}
+	}
+	for _, o := range s.terms[:len(s.terms):len(s.terms)] {
+		u := o.t
+		if u.Op != kernel.OpSlice || u.Args[0].Key() != l.Key() || u.Args[1].Key() != to.Key() {
+			continue
+		}
+		if !s.termSeen[kernel.Concat(t, u).Key()] && !s.termSeen[kernel.Slice(l, from, u.Args[2]).Key()] {
+			continue
+		}
+		name := fmt.Sprintf("adjoin:%d:%d", t.Key(), u.Key())
+		if r := try(name, max(k.gen, o.gen), &kernel.Step{Rule: kernel.Adjoin, Terms: []*kernel.Term{t, u}}); r != nil {
+			return r
+		}
+	}
+	return nil
 }

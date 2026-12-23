@@ -132,6 +132,12 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = &core.Type{Kind: core.List, Elem: elem}
 	case core.Call:
 		d := c.prog.Def(e.Name)
+		if d == nil && c.prog.Spec(e.Name) != nil {
+			core.Fail(e.Pos, "unknown-name", "%s judges answers with check, so it has no value to use here", e.Name)
+		}
+		if d == nil && c.prog.Fn(e.Name) != nil {
+			core.Fail(e.Pos, "unknown-name", "%s is code that runs; specs and proofs can use only defs", e.Name)
+		}
 		if d == nil {
 			core.Fail(e.Pos, "unknown-name", "there is no def named %s", e.Name)
 		}

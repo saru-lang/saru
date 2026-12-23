@@ -79,6 +79,9 @@ func show(r *toolchain.Result, err error, asJSON bool) error {
 			}
 		}
 		fmt.Printf("%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
+		if r.Untried > 0 {
+			fmt.Printf("%d claims wait until the counterexample is fixed\n", r.Untried)
+		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {
 				fmt.Printf("slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)

@@ -34,6 +34,7 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 	c.types()
 	c.prog.Index()
 	c.layouts()
+	c.callable()
 	c.definitions()
 	c.functions()
 	return c.prog, nil
@@ -197,6 +198,21 @@ func (c *checker) specOnly(pos core.Pos, t *core.Type) {
 		}
 	}
 	core.Fail(pos, "weakened-spec", "a spec cannot use %s, which the implementation declares", t.Name)
+}
+
+// callable makes each spec that computes its answer a def of the same name, so
+// that laws and other specs can speak of it.
+func (c *checker) callable() {
+	for _, s := range c.prog.Specs {
+		if s.Returns == nil || c.prog.Def(s.Name) != nil {
+			continue
+		}
+		c.prog.Defs = append(c.prog.Defs, &core.Def{
+			Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
+			Decreases: s.Decreases, Body: duplicate(s.Returns),
+		})
+	}
+	c.prog.Index()
 }
 
 func (c *checker) definitions() {
