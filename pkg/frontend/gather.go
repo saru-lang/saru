@@ -1,0 +1,531 @@
+package frontend
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+// A sum or a list made with for becomes a call of a def that the checker
+// writes. Its first parameter says how many rounds to go, and the others hold
+// what the expression reads. Expressions that do the same share one def, so
+// that code and specification speak of one thing.
+type gathered struct {
+	c     *checker
+	bound string
+	// item stands for the variable of the for; a nil one is the round itself.
+	item   *core.Expr
+	params []core.Param
+	args   []*core.Expr
+	keys   []string
+}
+
+const (
+	rounds = "n'0" // no program text can spell these names
+	round  = "i'0"
+)
+
+func built(k core.Kind, like *core.Expr, t *core.Type, args ...*core.Expr) *core.Expr {
+	e := node(k, like.Pos, args...)
+	e.Type = t
+	return e
+}
+
+func variable(like *core.Expr, name string, t *core.Type) *core.Expr {
+	e := built(core.Var, like, t)
+	e.Name = name
+	return e
+}
+
+func whole(like *core.Expr, n int64) *core.Expr {
+	e := number(like.Pos, n)
+	e.Type = integer
+	return e
+}
+
+// gather checks a sum or a list made with for.
+func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
+	last := len(e.Args) - 1
+	body, cond, of := e.Args[last], (*core.Expr)(nil), e.Args[:last]
+	if e.Index == filtered {
+		cond, of = e.Args[last-1], e.Args[:last-1]
+	}
+	if len(of) == 0 {
+		core.Fail(e.Pos, "syntax", "a sum or a list goes over a range or a list")
+	}
+	g := &gathered{c: c}
+	var from, count *core.Expr
+	elem := integer
+	if len(of) == 1 {
+		list := c.ghost(of[0], nil)
+		if !list.Type.IsSeq() {
+			core.Fail(list.Pos, "type", "expected a list, found %s", list.Type)
+		}
+		elem = list.Type.Elem
+		count = built(core.Len, e, integer, list)
+		// The start of a list is read as so many rounds over all of it.
+		if list.Kind == core.SliceOf && list.Args[1].Kind == core.Num && list.Args[1].Num.Sign() == 0 {
+			to := list.Args[2]
+			list = list.Args[0]
+			count = built(core.Len, e, integer, list)
+			if to.Kind != core.Len || render(to) != render(count) {
+				count = built(core.Cond, e, integer, built(core.Le, e, boolean, to, count), to, count)
+			}
+		}
+		g.item = list
+	} else {
+		from, count = c.ghost(of[0], integer), c.ghost(of[1], integer)
+		if from.Kind == core.Num && from.Num.Sign() == 0 {
+			from = nil
+		}
+	}
+	var item *core.Type
+	if e.Kind == core.Total {
+		item = integer
+	} else if want != nil && want.Kind == core.List {
+		item = want.Elem
+	}
+	c.within(e.Name, elem, func(id string) {
+		g.bound = id
+		body = c.ghost(body, item)
+		if cond != nil {
+			cond = c.ghost(cond, boolean)
+		}
+	})
+	out := e.Type
+	if e.Kind == core.Total {
+		out = integer
+	} else {
+		out = &core.Type{Kind: core.List, Elem: body.Type}
+	}
+	body = g.lift(body, nil)
+	if cond != nil {
+		cond = g.lift(cond, nil)
+	}
+	d := c.gatherer(e, g, body, cond, out, from != nil)
+	call := built(core.Call, e, out, count)
+	call.Name, call.Index = d.Name, resolved
+	if from != nil {
+		call.Args = append(call.Args, from)
+	}
+	call.Args = append(call.Args, g.args...)
+	if c.fnc == nil {
+		c.called = append(c.called, d.Name)
+	}
+	return call
+}
+
+// filtered marks a sum or a list that skips what its condition refuses.
+const filtered = 1
+
+// lift gives e with parameters for all that it reads. local holds the names
+// that are bound inside of it.
+func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
+	if e.Kind == core.Var && e.Name == g.bound {
+		at := variable(e, round, integer)
+		if g.item == nil {
+			return at
+		}
+		return built(core.Index, e, e.Type, g.param(g.item), at)
+	}
+	if g.whole(e, local) {
+		return g.param(e)
+	}
+	out := *e
+	out.Args = make([]*core.Expr, len(e.Args))
+	switch e.Kind {
+	case core.All, core.Any, core.LetIn:
+		last := len(e.Args) - 1
+		for i, a := range e.Args[:last] {
+			out.Args[i] = g.lift(a, local)
+		}
+		out.Args[last] = g.lift(e.Args[last], append(local[:len(local):len(local)], e.Name))
+		return &out
+	}
+	for i, a := range e.Args {
+		out.Args[i] = g.lift(a, local)
+	}
+	out.Arms = nil
+	for _, a := range e.Arms {
+		arm := *a
+		arm.Result = g.lift(a.Result, append(local[:len(local):len(local)], a.Binds...))
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+// whole says that e is a variable or a field of one, from outside.
+func (g *gathered) whole(e *core.Expr, local []string) bool {
+	switch e.Kind {
+	case core.Var:
+		return e.Name != g.bound && !slices.Contains(local, e.Name)
+	case core.Old:
+		return true
+	case core.Field:
+		return len(g.c.prog.Type(e.Args[0].Type.Name).Logic) == 1 && g.whole(e.Args[0], local)
+	}
+	return false
+}
+
+func (g *gathered) param(e *core.Expr) *core.Expr {
+	key := render(e)
+	i := slices.Index(g.keys, key)
+	if i < 0 {
+		i = len(g.keys)
+		g.keys, g.args = append(g.keys, key), append(g.args, e)
+		g.params = append(g.params, core.Param{Name: fmt.Sprintf("%c'0", 'a'+rune(i)), Type: e.Type, Mode: core.Own})
+	}
+	return variable(e, g.params[i].Name, e.Type)
+}
+
+// gatherer gives the def for one way to sum or to list.
+func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out *core.Type, starts bool) *core.Def {
+	name := "[" + render(body)
+	if e.Kind == core.Total {
+		name = "sum(" + render(body)
+	}
+	if cond != nil {
+		name += " if " + render(cond)
+	}
+	if starts {
+		name += " from"
+	}
+	if e.Kind == core.Total {
+		name += ")"
+	} else {
+		name += "]"
+	}
+	name = strings.ReplaceAll(name, "'0", "")
+	key := name
+	for _, p := range g.params {
+		key += " " + p.Type.String()
+	}
+	if n, ok := c.gathers[key]; ok {
+		return c.prog.Def(n)
+	}
+	for c.prog.Def(name) != nil {
+		name += "'"
+	}
+	c.gathers[key] = name
+
+	n := variable(e, rounds, integer)
+	d := &core.Def{Pos: e.Pos, Name: name, Result: out, ResultName: "result", Params: []core.Param{{Name: rounds, Type: integer}}}
+	low, left := whole(e, 0), n
+	before := built(core.Sub, e, integer, n, whole(e, 1))
+	rest := built(core.Call, e, out, before)
+	rest.Name = name
+	if starts {
+		d.Params = append(d.Params, core.Param{Name: "from'0", Type: integer})
+		low = variable(e, "from'0", integer)
+		left = built(core.Sub, e, integer, n, low)
+		rest.Args = append(rest.Args, low)
+	}
+	d.Params = append(d.Params, g.params...)
+	for _, p := range g.params {
+		rest.Args = append(rest.Args, variable(e, p.Name, p.Type))
+	}
+	w := &writer{e: e, d: d, body: body, cond: cond, sum: e.Kind == core.Total, prog: c.prog}
+	var more *core.Expr
+	empty := built(core.ListOf, e, out)
+	switch now := at(round, before); {
+	case w.sum:
+		empty = whole(e, 0)
+		more = built(core.Add, e, out, rest, w.adds(now))
+	case cond != nil:
+		more = built(core.Cond, e, out, replaced(cond, now), built(core.Concat, e, out, rest, w.adds(now)), rest)
+	default:
+		more = built(core.Concat, e, out, rest, w.adds(now))
+	}
+	d.Decreases = []*core.Expr{left}
+	d.Body = built(core.Cond, e, out, built(core.Le, e, boolean, n, low), empty, more)
+	if !w.sum {
+		w.shape(low, left)
+	}
+	c.calls[name] = append(callees(d.Body), name)
+	for _, x := range d.Checks {
+		c.promised[name] = append(c.promised[name], callees(x)...)
+	}
+	c.calls[name] = append(c.calls[name], c.promised[name]...)
+	c.prog.AddDef(d)
+	if !starts {
+		w.properties()
+	}
+	return d
+}
+
+func at(name string, e *core.Expr) map[string]*core.Expr { return map[string]*core.Expr{name: e} }
+
+// replaced puts expressions in place of variables.
+func replaced(e *core.Expr, by map[string]*core.Expr) *core.Expr {
+	if e.Kind == core.Var && by[e.Name] != nil {
+		return by[e.Name]
+	}
+	out := *e
+	out.Args = nil
+	for _, a := range e.Args {
+		out.Args = append(out.Args, replaced(a, by))
+	}
+	out.Arms = nil
+	for _, a := range e.Arms {
+		arm := *a
+		arm.Result = replaced(a.Result, by)
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+func visit(e *core.Expr, see func(*core.Expr)) {
+	see(e)
+	for _, a := range e.Args {
+		visit(a, see)
+	}
+	for _, a := range e.Arms {
+		visit(a.Result, see)
+	}
+}
+
+func callees(e *core.Expr) (out []string) {
+	visit(e, func(x *core.Expr) {
+		if x.Kind == core.Call {
+			out = append(out, x.Name)
+		}
+	})
+	return out
+}
+
+// writer adds to a def for a sum or a list what is known of it.
+type writer struct {
+	e          *core.Expr
+	d          *core.Def
+	body, cond *core.Expr
+	sum        bool
+	prog       *core.Program
+}
+
+// adds gives what one round adds.
+func (w *writer) adds(by map[string]*core.Expr) *core.Expr {
+	b := replaced(w.body, by)
+	if !w.sum {
+		return built(core.ListOf, w.e, w.d.Result, b)
+	}
+	if w.cond != nil {
+		return built(core.Cond, w.e, integer, replaced(w.cond, by), b, whole(w.e, 0))
+	}
+	return b
+}
+
+// shape promises how long the list is and what it holds.
+func (w *writer) shape(low, left *core.Expr) {
+	d, e := w.d, w.e
+	n := variable(e, rounds, integer)
+	result := variable(e, d.ResultName, d.Result)
+	size := built(core.Len, e, integer, result)
+	most := built(core.Cond, e, integer, built(core.Le, e, boolean, n, low), whole(e, 0), left)
+	j := variable(e, "j'0", integer)
+	got := built(core.Index, e, d.Result.Elem, result, j)
+	each := func(claim *core.Expr) *core.Expr {
+		all := built(core.All, e, boolean, whole(e, 0), size, claim)
+		all.Name = j.Name
+		return all
+	}
+	if w.cond == nil {
+		in := j
+		if low.Kind != core.Num {
+			in = built(core.Add, e, integer, low, j)
+		}
+		d.Checks = append(d.Checks, built(core.Eq, e, boolean, size, most),
+			each(built(core.Eq, e, boolean, got, replaced(w.body, at(round, in)))))
+		return
+	}
+	d.Checks = append(d.Checks, built(core.Le, e, boolean, size, most))
+	// A list of the elements themselves holds only those that passed.
+	if w.body.Kind == core.Index && w.body.Args[0].Kind == core.Var && w.body.Args[1].Kind == core.Var && w.body.Args[1].Name == round {
+		if passed := instead(w.cond, render(w.body), got); !names(passed, round) {
+			d.Checks = append(d.Checks, each(passed))
+		}
+	}
+}
+
+// instead puts an expression in place of each one that reads like old.
+func instead(e *core.Expr, old string, by *core.Expr) *core.Expr {
+	if render(e) == old {
+		return by
+	}
+	out := *e
+	out.Args = nil
+	for _, a := range e.Args {
+		out.Args = append(out.Args, instead(a, old, by))
+	}
+	out.Arms = nil
+	for _, a := range e.Arms {
+		arm := *a
+		arm.Result = instead(a.Result, old, by)
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+func names(e *core.Expr, name string) (found bool) {
+	visit(e, func(x *core.Expr) { found = found || x.Kind == core.Var && x.Name == name })
+	return found
+}
+
+// properties writes lemmas on how the result changes with a list that is read
+// at the round only: when it grows, when an element is replaced and when it is
+// cut. Each is proved like any other.
+func (w *writer) properties() {
+	parts := []*core.Expr{w.body}
+	if w.cond != nil {
+		parts = append(parts, w.cond)
+	}
+	for at, p := range w.d.Params {
+		if at == 0 || !p.Type.IsSeq() {
+			continue
+		}
+		reads, uses, bare := 0, 0, 0
+		for _, x := range parts {
+			visit(x, func(x *core.Expr) {
+				switch {
+				case x.Kind == core.Var && x.Name == p.Name:
+					uses++
+				case x.Kind == core.Var && x.Name == round:
+					bare++
+				case x.Kind == core.Index && x.Args[0].Kind == core.Var && x.Args[0].Name == p.Name && x.Args[1].Kind == core.Var && x.Args[1].Name == round:
+					reads++
+				}
+			})
+		}
+		if reads > 0 && uses == reads {
+			w.property(at, p, bare == reads)
+		}
+	}
+}
+
+func (w *writer) property(arg int, list core.Param, alone bool) {
+	d, e := w.d, w.e
+	n, xs := variable(e, rounds, integer), variable(e, list.Name, list.Type)
+	size := built(core.Len, e, integer, xs)
+	bool2 := func(k core.Kind, a, b *core.Expr) *core.Expr { return built(k, e, boolean, a, b) }
+	sub1 := func(x *core.Expr) *core.Expr { return built(core.Sub, e, integer, x, whole(e, 1)) }
+	run := func(count, of *core.Expr) *core.Expr {
+		c := built(core.Call, e, d.Result, count)
+		c.Name = d.Name
+		for _, p := range d.Params[1:] {
+			if p.Name == list.Name {
+				c.Args = append(c.Args, of)
+			} else {
+				c.Args = append(c.Args, variable(e, p.Name, p.Type))
+			}
+		}
+		return c
+	}
+	add := func(form core.Kind, extra []core.Param, requires []*core.Expr, ensures *core.Expr) {
+		ps := append(d.Params[:len(d.Params):len(d.Params)], extra...)
+		f := &core.Fn{Pos: e.Pos, Name: fmt.Sprintf("%s %d", d.Name, len(d.Lemmas)+1), Proof: true, Group: -1, Result: nothing,
+			Requires: requires, Ensures: []*core.Expr{ensures}, Decreases: []*core.Expr{n}, Locals: map[string]core.Param{}}
+		again := built(core.Call, e, nothing, sub1(n))
+		again.Name = f.Name
+		for i, p := range ps {
+			p.Mode = core.Own
+			f.Params = append(f.Params, p)
+			if i > 0 {
+				again.Args = append(again.Args, variable(e, p.Name, p.Type))
+			}
+		}
+		f.Body = []*core.Stmt{{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, whole(e, 0), n),
+			Then: []*core.Stmt{{Kind: core.Do, Pos: e.Pos, Ghost: true, Expr: again}}}}
+		d.Lemmas = append(d.Lemmas, &core.Lemma{Fn: f, Arg: arg, Form: form})
+		w.prog.Lemma(f)
+	}
+	seq := func(k core.Kind, args ...*core.Expr) *core.Expr { return built(k, e, list.Type, args...) }
+	elem, more := core.Param{Name: "x'0", Type: list.Type.Elem}, core.Param{Name: "more'0", Type: list.Type}
+	k := core.Param{Name: "k'0", Type: integer}
+	x, m, j := variable(e, elem.Name, elem.Type), variable(e, more.Name, more.Type), variable(e, k.Name, integer)
+	inside := bool2(core.Le, n, size)
+
+	add(core.ListOf, []core.Param{elem}, []*core.Expr{inside},
+		bool2(core.Eq, run(n, seq(core.Concat, xs, seq(core.ListOf, x))), run(n, xs)))
+	add(core.Concat, []core.Param{more}, []*core.Expr{inside},
+		bool2(core.Eq, run(n, seq(core.Concat, xs, m)), run(n, xs)))
+	add(core.SliceOf, []core.Param{k}, []*core.Expr{inside, bool2(core.Le, n, j), bool2(core.Le, j, size)},
+		bool2(core.Eq, run(n, seq(core.SliceOf, xs, whole(e, 0), j)), run(n, xs)))
+
+	set := seq(core.Set, xs, j, x)
+	old, now := map[string]*core.Expr{round: j}, map[string]*core.Expr{round: j, list.Name: set}
+	early := bool2(core.Lt, j, n)
+	within := []*core.Expr{inside, bool2(core.Le, whole(e, 0), j), bool2(core.Lt, j, size)}
+	next, was := run(n, set), run(n, xs)
+	switch {
+	case w.sum:
+		change := built(core.Sub, e, integer, w.adds(now), w.adds(old))
+		add(core.Set, []core.Param{k, elem}, within,
+			bool2(core.Eq, next, built(core.Add, e, integer, was, built(core.Cond, e, integer, early, change, whole(e, 0)))))
+	case w.cond == nil:
+		there := built(core.Set, e, d.Result, was, j, replaced(w.body, now))
+		add(core.Set, []core.Param{k, elem}, within, bool2(core.Eq, next, built(core.Cond, e, d.Result, early, there, was)))
+	default:
+		passed := bool2(core.Or, replaced(w.cond, old), replaced(w.cond, now))
+		add(core.Set, []core.Param{k, elem}, within, bool2(core.Or, bool2(core.Eq, next, was), bool2(core.And, early, passed)))
+	}
+	if !alone {
+		return
+	}
+	join := core.Add
+	if !w.sum {
+		join = core.Concat
+	}
+	add(core.Add, []core.Param{more}, []*core.Expr{bool2(core.Le, whole(e, 0), n), bool2(core.Le, n, built(core.Len, e, integer, m))},
+		bool2(core.Eq, run(built(core.Add, e, integer, size, n), seq(core.Concat, xs, m)), built(join, e, d.Result, run(size, xs), run(n, m))))
+}
+
+// render writes a checked expression so that no two different ones read the
+// same.
+func render(e *core.Expr) string {
+	arg := func(i int) string { return render(e.Args[i]) }
+	infix := map[core.Kind]string{core.Add: " + ", core.Sub: " - ", core.Mul: " * ", core.Div: " // ", core.Mod: " % ", core.Eq: " == ",
+		core.Ne: " != ", core.Lt: " < ", core.Le: " <= ", core.And: " and ", core.Or: " or ", core.Concat: " ++ "}
+	if op := infix[e.Kind]; op != "" {
+		return "(" + arg(0) + op + arg(1) + ")"
+	}
+	switch e.Kind {
+	case core.Num:
+		return e.Num.String()
+	case core.Var, core.Truth:
+		return e.Name
+	case core.Text:
+		return fmt.Sprintf("%q", e.Name)
+	case core.Old:
+		return "old(" + e.Name + ")"
+	case core.Field:
+		out := arg(0) + "." + e.Name
+		if e.Variant > 0 {
+			out += fmt.Sprintf("/%d", e.Variant)
+		}
+		return out
+	case core.Index:
+		return arg(0) + "[" + arg(1) + "]"
+	case core.Len:
+		return "len(" + arg(0) + ")"
+	case core.Not:
+		return "not " + arg(0)
+	case core.Is:
+		return fmt.Sprintf("(%s is %s/%d)", arg(0), e.Name, e.Variant)
+	}
+	name := e.Name
+	if e.Kind != core.Call {
+		name = fmt.Sprintf("%d %s/%d.%d", e.Kind, name, e.Variant, e.Index)
+	}
+	if e.Kind == core.ListOf || e.Kind == core.Make {
+		name += " " + e.Type.String()
+	}
+	parts := make([]string, 0, len(e.Args)+len(e.Arms))
+	for i := range e.Args {
+		parts = append(parts, arg(i))
+	}
+	for _, a := range e.Arms {
+		parts = append(parts, fmt.Sprintf("%d %s: %s", a.Variant, a.Binds, render(a.Result)))
+	}
+	return name + "(" + strings.Join(parts, ", ") + ")"
+}

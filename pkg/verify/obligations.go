@@ -121,6 +121,33 @@ func (g *gen) defs(ds []*core.Def) {
 		full.Defs[d.Name] = def
 	}
 	g.env = full
+	for _, d := range ds {
+		for _, l := range d.Lemmas {
+			g.lemma(d, l)
+		}
+	}
+}
+
+// lemma proves a fact about a def and then admits it.
+func (g *gen) lemma(d *core.Def, l *core.Lemma) {
+	g.skip = false
+	g.function(l.Fn)
+	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice}
+	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add}
+	at := env{}
+	for _, p := range l.Fn.Params {
+		at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		k.Params = append(k.Params, at[p.Name])
+	}
+	k.Claim = kernel.Implies(kernel.And(g.meanings(l.Fn.Requires, at)...), kernel.And(g.meanings(l.Fn.Ensures, at)...))
+	next := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data, Opaque: g.env.Opaque}
+	for n, x := range g.env.Defs {
+		next.Defs[n] = x
+	}
+	def := *next.Defs[d.Name]
+	def.Lemmas = append(def.Lemmas[:len(def.Lemmas):len(def.Lemmas)], k)
+	next.Defs[d.Name] = &def
+	g.env = next
 }
 
 // lesson is a fact that holds where guard does.

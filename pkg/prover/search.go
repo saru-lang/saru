@@ -208,9 +208,12 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		return r
 	}
 	if b := kernel.LinearBound(f); b != nil {
-		for k, t := range b.Atoms {
-			if t.Op == kernel.OpMul {
+		for _, k := range sortedKeys(b.Atoms) {
+			if t := b.Atoms[k]; t.Op == kernel.OpMul {
 				s.nonlinear[k] = t
+				if r := s.product(t, gen); r != nil {
+					return r
+				}
 			}
 		}
 		if why := s.arith.assert(id, b); why != nil {
@@ -261,6 +264,21 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 		delete(s.termSeen, key)
 		s.terms = s.terms[:len(s.terms)-1]
 	})
+	return s.sign(t, gen)
+}
+
+// product makes sure that products of equal factors are found equal.
+func (s *search) product(t *kernel.Term, gen int) *result {
+	if s.termSeen[t.Key()] {
+		return nil
+	}
+	if t.Args[0].Op == kernel.OpMul {
+		if r := s.product(t.Args[0], gen); r != nil {
+			return r
+		}
+	}
+	s.termSeen[t.Key()] = true
+	s.undo = append(s.undo, func() { delete(s.termSeen, t.Key()) })
 	return s.sign(t, gen)
 }
 

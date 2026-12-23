@@ -372,6 +372,20 @@ func written(e *core.Expr) []*core.Expr {
 func (g *gen) domain(e *core.Expr, in env, v *kernel.Term, guard []*kernel.Term, visit seen) (*kernel.Term, []*kernel.Term) {
 	switch len(e.Args) {
 	case 2:
+		if s := e.Args[0]; s.Kind == core.SliceOf {
+			// The elements of a part of a list are those of the list from one
+			// place to another. Said like this, a claim on one part tells of
+			// other parts.
+			l, from, to := g.term(s.Args[0], in, guard, visit), g.term(s.Args[1], in, guard, visit), g.term(s.Args[2], in, guard, visit)
+			domain := []*kernel.Term{kernel.Le(kernel.Num(0), v), kernel.Lt(v, kernel.Len(l))}
+			if from.Op != kernel.OpNum || from.Num.Sign() != 0 {
+				domain = append(domain, kernel.Le(from, v))
+			}
+			if to.Key() != kernel.Len(l).Key() {
+				domain = append(domain, kernel.Lt(v, to))
+			}
+			return kernel.At(l, v), domain
+		}
 		l := g.term(e.Args[0], in, guard, visit)
 		return kernel.At(l, v), []*kernel.Term{kernel.Le(kernel.Num(0), v), kernel.Lt(v, kernel.Len(l))}
 	case 3:

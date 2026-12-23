@@ -2,6 +2,7 @@ package prover
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/saltbo/attest/pkg/kernel"
@@ -39,8 +40,15 @@ func (c *classes) group(root *kernel.Term) []*kernel.Term {
 func (c *classes) signature(t *kernel.Term) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d:%s:%s:%d:%d", t.Op, t.Name, t.Sort, t.Variant, t.Index)
-	for _, a := range t.Args {
-		fmt.Fprintf(&b, ",%d", c.find(a))
+	args := make([]int, len(t.Args))
+	for i, a := range t.Args {
+		args[i] = c.find(a)
+	}
+	if t.Op == kernel.OpMul {
+		slices.Sort(args)
+	}
+	for _, a := range args {
+		fmt.Fprintf(&b, ",%d", a)
 	}
 	return b.String()
 }
@@ -69,6 +77,9 @@ func (s *search) resign(t *kernel.Term, gen int) *result {
 	}
 	if s.eq.find(u) == s.eq.find(t) {
 		return nil
+	}
+	if t.Op == kernel.OpMul && s.eq.find(t.Args[0]) != s.eq.find(u.Args[0]) {
+		u = kernel.Mul(u.Args[1], u.Args[0])
 	}
 	hyps := make([]int, len(t.Args))
 	for i := range t.Args {

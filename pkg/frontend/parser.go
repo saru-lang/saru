@@ -89,7 +89,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use`) {
+		all any sum old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use`) {
 		reserved[w] = true
 	}
 }
@@ -916,7 +916,7 @@ func (p *parser) not() *core.Expr {
 	var out *core.Expr
 	for {
 		t := p.peek()
-		if t.kind != 's' && t.text != "is" {
+		if t.kind != 's' && t.text != "is" && t.text != "in" && !(t.text == "not" && p.toks[p.at+1].text == "in") {
 			break
 		}
 		var kind core.Kind
@@ -927,6 +927,21 @@ func (p *parser) not() *core.Expr {
 			e := node(core.Is, t.pos, left)
 			e.Name = p.name().text
 			return e
+		case "in", "not":
+			// x in xs says that some element of xs is x.
+			p.next()
+			some := node(core.Any, t.pos)
+			some.Name = "each'0"
+			if t.text == "not" {
+				p.next()
+			}
+			it := node(core.Var, t.pos)
+			it.Name = some.Name
+			some.Args = []*core.Expr{p.sum(), node(core.Eq, t.pos, it, left)}
+			if t.text == "not" {
+				return node(core.Not, t.pos, some)
+			}
+			return some
 		case "==":
 			kind = core.Eq
 		case "!=":
@@ -1083,7 +1098,12 @@ func (p *parser) primary() *core.Expr {
 	case "[":
 		p.at--
 		e := node(core.ListOf, t.pos)
-		p.list("[", "]", func() { e.Args = append(e.Args, p.expr()) })
+		p.list("[", "]", func() {
+			e.Args = append(e.Args, p.expr())
+			if len(e.Args) == 1 && p.is("for") {
+				e = p.rounds(core.Each, t.pos, e.Args[0])
+			}
+		})
 		return e
 	case "True", "False":
 		return named(core.Truth, t.text)
@@ -1106,7 +1126,7 @@ func (p *parser) primary() *core.Expr {
 		return node(core.Holds, t.pos, p.args()...)
 	case "model":
 		return node(core.Model, t.pos, p.args()...)
-	case "all", "any":
+	case "all", "any", "sum":
 		return p.quantifier(t)
 	}
 	if t.kind != 'n' || reserved[t.text] {
@@ -1176,12 +1196,15 @@ func capital(name string) bool { return name[0] >= 'A' && name[0] <= 'Z' }
 
 func (p *parser) quantifier(t token) *core.Expr {
 	p.expect("(")
-	body := p.expr()
+	e := p.rounds(map[string]core.Kind{"all": core.All, "any": core.Any, "sum": core.Total}[t.text], t.pos, p.expr())
+	p.expect(")")
+	return e
+}
+
+// rounds parses what follows the body of a quantifier, a sum or a list.
+func (p *parser) rounds(k core.Kind, pos core.Pos, body *core.Expr) *core.Expr {
 	p.expect("for")
-	e := node(core.All, t.pos)
-	if t.text == "any" {
-		e.Kind = core.Any
-	}
+	e := node(k, pos)
 	e.Name = p.name().text
 	p.expect("in")
 	switch {
@@ -1189,15 +1212,24 @@ func (p *parser) quantifier(t token) *core.Expr {
 	case p.accept("range"):
 		e.Args = p.args()
 		if len(e.Args) == 1 {
-			e.Args = append([]*core.Expr{number(t.pos, 0)}, e.Args...)
+			e.Args = append([]*core.Expr{number(pos, 0)}, e.Args...)
 		}
 		if len(e.Args) != 2 {
-			core.Fail(t.pos, "syntax", "range takes one or two bounds")
+			core.Fail(pos, "syntax", "range takes one or two bounds")
 		}
 	default:
 		e.Args = []*core.Expr{p.or()}
 	}
-	p.expect(")")
+	if p.accept("if") {
+		switch c := p.or(); k {
+		case core.All:
+			body = node(core.Or, pos, node(core.Not, pos, c), body)
+		case core.Any:
+			body = node(core.And, pos, c, body)
+		default:
+			e.Args, e.Index = append(e.Args, c), filtered
+		}
+	}
 	e.Args = append(e.Args, body)
 	return e
 }

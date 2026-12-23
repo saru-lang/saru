@@ -20,7 +20,7 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()

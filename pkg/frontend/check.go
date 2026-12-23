@@ -56,6 +56,7 @@ type checker struct {
 	opaque     map[string]*interfaceDecl
 	calls      map[string][]string
 	promised   map[string][]string
+	gathers    map[string]string
 	source     map[string]any
 	generic    map[any]string
 	queue      []func()

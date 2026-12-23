@@ -68,6 +68,9 @@ func Verify(prog *core.Program, cache string, wrong func() bool) (*Report, error
 			for _, p := range d.Params {
 				p.Settle()
 			}
+			for _, l := range d.Lemmas {
+				l.Claim.Settle()
+			}
 		}
 	}
 	done := make([]outcome, len(todo))
@@ -154,6 +157,9 @@ func fingerprint(o *Obligation) string {
 	for _, n := range sortedNames(names) {
 		d := o.Env.Defs[n]
 		fmt.Fprintf(h, "%s %s %s %s %s\n", n, d.Params, d.Body, d.Out, d.Promise)
+		for _, l := range d.Lemmas {
+			fmt.Fprintf(h, "%s %s\n", l.Params, l.Claim)
+		}
 	}
 	for _, f := range o.Sequent.Assumptions() {
 		fmt.Fprintln(h, f)

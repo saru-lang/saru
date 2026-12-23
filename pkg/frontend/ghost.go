@@ -209,6 +209,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			})
 		}
 		e.Type = want
+	case core.Total, core.Each:
+		return c.gather(e, want)
 	case core.All, core.Any:
 		elem := integer
 		switch len(e.Args) {

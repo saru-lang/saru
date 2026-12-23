@@ -15,6 +15,17 @@ type Def struct {
 	// before the definition was admitted.
 	Promise *Term
 	Out     *Term
+	Lemmas  []*Lemma
+}
+
+// Lemma holds for all values of its parameters. It was proved before it was
+// admitted. Arg and Form tell a search which calls it is about.
+type Lemma struct {
+	Params []*Term
+	Claim  *Term
+	Arg    int
+	Form   Op
+	Tail   bool
 }
 
 type Variant struct {
@@ -73,6 +84,7 @@ const (
 	Product
 	Decide
 	Promised
+	Known
 	Regroup
 	Sliced
 	Adjoin
@@ -269,6 +281,25 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 			return refuse("an integer term and a number")
 		}
 		return one(Or(Le(t, s.Terms[1]), Lt(s.Terms[1], t)))
+
+	case Known:
+		// The terms are a call of a def, the number of a lemma on that def and
+		// what the lemma's parameters stand for.
+		if t == nil || t.Op != OpApp || len(s.Terms) < 2 || s.Terms[1].Op != OpNum || !s.Terms[1].Num.IsInt64() {
+			return refuse("a call and the number of a lemma")
+		}
+		def, k, args := env.Defs[t.Name], s.Terms[1].Num.Int64(), s.Terms[2:]
+		if def == nil || k < 0 || k >= int64(len(def.Lemmas)) || len(args) != len(def.Lemmas[k].Params) {
+			return refuse("a lemma that was proved")
+		}
+		m := map[string]*Term{}
+		for i, p := range def.Lemmas[k].Params {
+			if args[i].Sort != p.Sort {
+				return refuse("arguments of the lemma's types")
+			}
+			m[p.Name] = args[i]
+		}
+		return one(def.Lemmas[k].Claim.Subst(m))
 
 	case DataDiffer:
 		if h == nil || h.Op != OpNot || h.Args[0].Op != OpEq || env.Data[h.Args[0].Args[0].Sort] == nil {

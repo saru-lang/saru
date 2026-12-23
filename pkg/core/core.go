@@ -139,10 +139,13 @@ const (
 	Fit    // a number that must be shown to fit in fewer bits
 	All
 	Any
+	Total // a sum over a range or a list; checking makes it a Call
+	Each  // a list made with for; checking makes it a Call
 )
 
 // Expr is an expression. All and Any bind Name; their Args are [body],
-// [list, body] or [low, high, body].
+// [list, body] or [low, high, body]. Total and Each are the same, with a
+// condition before the body if Index is 1.
 type Expr struct {
 	Kind    Kind
 	Pos     Pos
@@ -226,6 +229,17 @@ type Def struct {
 	// Instance says that this is generic code for particular types, which was
 	// checked for all types at once.
 	Instance bool
+	Lemmas   []*Lemma
+}
+
+// Lemma is a fact about a def that proofs use on their own. It speaks of
+// calls whose argument Arg has a certain form: ListOf for a list with one more
+// element, Concat for the start of two lists joined, Add for both of them, Set
+// or SliceOf.
+type Lemma struct {
+	Fn   *Fn
+	Arg  int
+	Form Kind
 }
 
 // Spec states what an implementation must do, either by computing the answer
@@ -340,6 +354,9 @@ func (p *Program) Index() {
 	}
 	for _, d := range p.Defs {
 		p.defs[d.Name] = d
+		for _, l := range d.Lemmas {
+			p.fns[l.Fn.Name] = l.Fn
+		}
 	}
 	for _, f := range p.Fns {
 		p.fns[f.Name] = f
@@ -360,6 +377,9 @@ func (p *Program) AddFn(f *Fn) {
 	p.Fns = append(p.Fns, f)
 	p.fns[f.Name] = f
 }
+
+// Lemma makes f known by name, though it is no part of the program.
+func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }
 
 func (p *Program) Type(name string) *TypeDecl { return p.types[name] }
 func (p *Program) Def(name string) *Def       { return p.defs[name] }
