@@ -67,6 +67,15 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 	if g.skip {
 		return
 	}
+	// Each part of a claim is shown apart, with those before it as facts.
+	if goal.Op == kernel.OpAnd {
+		st = st.fork()
+		for _, part := range goal.Args {
+			g.prove(st, pos, what, part)
+			st.assume(part)
+		}
+		return
+	}
 	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: st.hyps, Goal: goal}, g.env})
 }
 

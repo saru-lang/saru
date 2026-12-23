@@ -112,6 +112,8 @@ small.push(xs[0])
 return small[0] }`, "unproved", "does not fit in u16"},
 		{"does nothing", `fn clear(mut xs: view [i64]) implements clear { }`, "unproved", "clear("},
 		{"weaker contract", `fn first(xs: [i64]) -> i64 implements first requires len(xs) > 5 { return xs[0] }`, "weakened-spec", ""},
+		{"wrong sum", `proof fn lie(xs: list[int], x: int) ensures sum(v for v in xs + [x]) == sum(v for v in xs) {}`, "unproved", ""},
+		{"wrong filter", `proof fn lie(xs: list[int], x: int) ensures [v for v in xs + [x] if v > 0] == [v for v in xs if v > 0] + [x] {}`, "unproved", ""},
 		{"circular lemma", `proof fn lie(x: int) ensures 1 == 2 decreases x { proof lie(x) }`, "unproved", ""},
 		{"lemma without measure", `proof fn lie(x: int) ensures 1 == 2 { proof lie(x) }`, "termination", ""},
 		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b() }
@@ -309,6 +311,47 @@ fn f(xs: [i64]) -> i64
     }
     return n
 }`,
+		"sums and lists": `
+struct Line { count: i64, price: i64 }
+struct Order { user: i64, lines: [Line], paid: bool }
+def total(o: Order) -> int: return sum(l.price * l.count for l in o.lines)
+def of_user(os: list[Order], user: int) -> list[Order]: return [o for o in os if o.user == user]
+fn prices(lines: [Line]) -> [i64]
+    ensures result == [l.price for l in lines] and len(result) == len(lines)
+{
+    let mut out: [i64] = []
+    for i in range(len(lines)) invariant out == [l.price for l in lines[:i]] { out.push(lines[i].price) }
+    return out
+}
+fn cost(ls: [Line]) -> i64
+    requires all(0 <= l.price <= 100 and 0 <= l.count <= 100 for l in ls) and len(ls) < 1000
+    ensures result == sum(l.price * l.count for l in ls)
+{
+    let mut n = 0
+    for i in range(len(ls)) invariant n == sum(l.price * l.count for l in ls[:i]) and 0 <= n <= i * 10000 {
+        n += ls[i].price * ls[i].count
+    }
+    return n
+}
+fn paid(os: [Order], user: i64) -> i64
+    ensures result == len([o for o in os if o.user == user and o.paid])
+{
+    let mut n = 0
+    for i in range(len(os)) invariant n == len([o for o in os[:i] if o.user == user and o.paid]) and 0 <= n <= i {
+        if os[i].paid and user == os[i].user { n += 1 }
+    }
+    return n
+}
+proof fn one_more(os: list[Order], o: Order)
+    ensures sum(total(x) for x in os + [o]) == sum(total(x) for x in os) + total(o) {}
+proof fn replaced(os: list[Order], i: int, o: Order)
+    requires 0 <= i < len(os) and total(o) == total(os[i])
+    ensures sum(total(x) for x in set(os, i, o)) == sum(total(x) for x in os) {}
+proof fn joined(a: list[Order], b: list[Order], u: int)
+    ensures of_user(a + b, u) == of_user(a, u) + of_user(b, u) {}
+proof fn only(os: list[Order], u: int) ensures all(o.user == u for o in of_user(os, u)) {}
+proof fn members(os: list[Order], o: Order)
+    ensures o in os + [o] and all(x in os + [o] for x in os) and all(x.paid for x in os if x.paid) {}`,
 		"generics": `
 struct Pair[A, B] { a: A, b: B
     fn swap(take self) -> Pair[B, A] ensures result.a == self.b and result.b == self.a {

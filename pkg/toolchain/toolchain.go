@@ -89,7 +89,11 @@ func read(dir string) (map[string]string, error) {
 
 // Check proves the package in dir. When a proof fails it also looks for an
 // input that shows the code is wrong.
-func Check(dir string) (*Result, error) {
+func Check(dir string) (*Result, error) { return CheckOnly(dir, "") }
+
+// CheckOnly proves the claims of one function and takes the others for granted.
+// Its result is good for finding mistakes and never for building a program.
+func CheckOnly(dir, fn string) (*Result, error) {
 	files, err := read(dir)
 	if err != nil {
 		return nil, err
@@ -113,8 +117,11 @@ func Check(dir string) (*Result, error) {
 		})
 	}
 	shown := map[string]string{}
-	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), func() bool {
+	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), fn, func() bool {
 		for _, f := range prog.Fns {
+			if fn != "" && f.Name != fn {
+				continue
+			}
 			if bad, _ := interp.Counterexample(prog, f); bad != "" {
 				shown[f.Name] = bad
 			}
@@ -128,7 +135,9 @@ func Check(dir string) (*Result, error) {
 	failed, untried := blame(report.Failures, shown)
 	r.Diagnostics = append(r.Diagnostics, failed...)
 	r.Untried = untried
-	r.Diagnostics = append(r.Diagnostics, open(prog)...)
+	if fn == "" {
+		r.Diagnostics = append(r.Diagnostics, open(prog)...)
+	}
 	r.OK = len(r.Diagnostics) == 0
 	return r, nil
 }

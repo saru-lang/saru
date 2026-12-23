@@ -81,7 +81,52 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	for i, a := range t.Args {
 		args[i] = c.resolve(pos, a, machine)
 	}
+	if d := e.logic; d != nil && d.alias != nil {
+		if len(args) != len(d.params) {
+			core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(d.params), len(args))
+		}
+		if machine {
+			core.Fail(pos, "unknown-type", "%s names a type of specifications", e.name)
+		}
+		if c.depth++; c.depth > 100 {
+			core.Fail(d.pos, "type", "%s stands for itself", e.name)
+		}
+		defer func() { c.depth-- }()
+		var out *core.Type
+		c.in(context{d.mod, bindings(d.params, args)}, func() { out = c.resolve(pos, d.alias, false) })
+		return out
+	}
 	return c.instance(pos, e, args, machine)
+}
+
+// unnamed gives what a type stands for if it is another name, with its type
+// arguments in place.
+func (c *checker) unnamed(at context, t *core.Type) *core.Type {
+	var e *typeEntry
+	c.in(at, func() { e = c.types[c.absolute(t.Name)] })
+	if e == nil || e.logic == nil || e.logic.alias == nil || len(e.logic.params) != len(t.Args) {
+		return t
+	}
+	by := map[string]*core.Type{}
+	for i, p := range e.logic.params {
+		by[p.name] = t.Args[i]
+	}
+	var put func(t *core.Type) *core.Type
+	put = func(t *core.Type) *core.Type {
+		if t == nil {
+			return nil
+		}
+		if x := by[t.Name]; x != nil && t.Kind == core.Named {
+			return x
+		}
+		out := *t
+		out.Elem, out.Args = put(t.Elem), nil
+		for _, a := range t.Args {
+			out.Args = append(out.Args, put(a))
+		}
+		return &out
+	}
+	return put(e.logic.alias)
 }
 
 func instanceName(base string, args []*core.Type) string {
@@ -283,6 +328,10 @@ func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core
 			if old == nil {
 				solved[t.Name] = found
 			}
+			return
+		}
+		if u := c.unnamed(at, t); u != t {
+			c.unify(at, u, found, solved)
 			return
 		}
 		m := c.made[found.Name]

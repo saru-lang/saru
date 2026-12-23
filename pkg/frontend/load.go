@@ -130,6 +130,9 @@ func (c *checker) declareAll(m *module) {
 			core.Fail(d.Pos, "duplicate", "type %s is declared twice", d.Name)
 		}
 		*side = d
+		if e.logic != nil && e.logic.alias != nil && e.machine != nil {
+			core.Fail(d.Pos, "duplicate", "type %s is another name for a type, so it has no struct or enum of its own", d.Name)
+		}
 		variant(e, vs, d.Pos)
 	}
 	for _, d := range m.interfaces {
@@ -177,6 +180,10 @@ func (c *checker) declareAll(m *module) {
 func (c *checker) checkAll(m *module) {
 	c.at = context{mod: m}
 	for _, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
+		if d.alias != nil {
+			c.in(d.context(c.anyTypes(d.params, c.at)), func() { c.resolve(d.pos, d.alias, false) })
+			continue
+		}
 		c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), false)
 	}
 	for _, d := range m.machine {

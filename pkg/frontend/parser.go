@@ -45,6 +45,8 @@ type typeDecl struct {
 	decl
 	*core.TypeDecl
 	implements []token
+	// alias is the type that this is another name for.
+	alias *core.Type
 }
 
 type defDecl struct {
@@ -89,7 +91,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any sum old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use`) {
+		all any old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use`) {
 		reserved[w] = true
 	}
 }
@@ -393,6 +395,12 @@ func (p *parser) specFile() {
 				d.Struct, d.Logic = true, []core.Variant{p.variant(d.Name, false)}
 			} else {
 				p.expect("=")
+				t, after := p.peek(), p.toks[p.at+1].text
+				if t.text == "int" || t.text == "bool" || t.text == "bytes" || t.text == "list" || after == "." || after == "[" {
+					d.alias = p.typ(false)
+					p.src.logic = append(p.src.logic, d)
+					continue
+				}
 				d.Logic = append(d.Logic, p.variant(p.name().text, false))
 				for p.accept("|") {
 					d.Logic = append(d.Logic, p.variant(p.name().text, false))
@@ -420,15 +428,31 @@ func (p *parser) specFile() {
 			if !s.Law && p.accept("decreases") {
 				s.Decreases = p.exprs()
 			}
+			// Names given to values hold for all that follows them.
+			var named []*core.Expr
+			within := func(e *core.Expr) *core.Expr {
+				for i := len(named) - 1; i >= 0; i-- {
+					in := duplicate(named[i])
+					in.Args = append(in.Args, e)
+					e = in
+				}
+				return e
+			}
+			for p.peek().kind == 'n' && !reserved[p.peek().text] && p.toks[p.at+1].text == "=" {
+				n := p.name()
+				p.expect("=")
+				named = append(named, node(core.LetIn, n.pos, p.expr()))
+				named[len(named)-1].Name = n.text
+			}
 			if s.Law && !p.is("check") {
 				p.expect("check")
 			}
 			if p.is("check") {
 				for p.accept("check") {
-					s.Checks = append(s.Checks, p.expr())
+					s.Checks = append(s.Checks, within(p.expr()))
 				}
 			} else {
-				s.Returns = p.returns()
+				s.Returns = within(p.returns())
 			}
 			p.src.specs = append(p.src.specs, s)
 		default:
@@ -1126,8 +1150,12 @@ func (p *parser) primary() *core.Expr {
 		return node(core.Holds, t.pos, p.args()...)
 	case "model":
 		return node(core.Model, t.pos, p.args()...)
-	case "all", "any", "sum":
+	case "all", "any":
 		return p.quantifier(t)
+	case "sum": // is a name everywhere else
+		if p.is("(") && !p.peek().newline {
+			return p.quantifier(t)
+		}
 	}
 	if t.kind != 'n' || reserved[t.text] {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q", t.text)

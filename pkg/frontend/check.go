@@ -57,6 +57,7 @@ type checker struct {
 	calls      map[string][]string
 	promised   map[string][]string
 	gathers    map[string]string
+	depth      int
 	source     map[string]any
 	generic    map[any]string
 	queue      []func()

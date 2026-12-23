@@ -517,8 +517,14 @@ func render(e *core.Expr) string {
 	if e.Kind != core.Call {
 		name = fmt.Sprintf("%d %s/%d.%d", e.Kind, name, e.Variant, e.Index)
 	}
-	if e.Kind == core.ListOf || e.Kind == core.Make {
-		name += " " + e.Type.String()
+	switch e.Kind {
+	case core.ListOf:
+		name = e.Type.String()
+	case core.Make:
+		name = e.Type.String()
+		if e.Name != "" && !strings.HasPrefix(name, e.Name) {
+			name += "." + e.Name
+		}
 	}
 	parts := make([]string, 0, len(e.Args)+len(e.Arms))
 	for i := range e.Args {

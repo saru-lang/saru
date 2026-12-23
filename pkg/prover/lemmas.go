@@ -70,6 +70,11 @@ func (s *search) lemmaRound() (bool, *result) {
 	if added {
 		return true, nil
 	}
+	if !s.hasty {
+		s.hasty = true
+		s.undo = append(s.undo, func() { s.hasty = false })
+		return true, nil
+	}
 	if r := s.products(try); r != nil || added {
 		return true, r
 	}
@@ -85,7 +90,7 @@ func (s *search) products(try maker) *result {
 	bounds := map[int][]int{}
 	ids := sortedKeys(s.scope)
 	for _, id := range ids {
-		b := kernel.LinearBound(s.scope[id])
+		b := s.bound(s.scope[id])
 		if b == nil || len(b.Coef) > 3 {
 			continue
 		}
@@ -166,13 +171,19 @@ func (s *search) define(k known, try maker) *result {
 				return r
 			}
 		}
-		if s.env.Defs[t.Name].Body == nil {
+		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] {
 			break
 		}
-		if k.gen < s.limit {
-			if r := s.recall(k, try); r != nil {
+		if len(s.env.Defs[t.Name].Lemmas) > 0 {
+			if wait, r := s.shorter(k, try); r != nil || wait {
 				return r
 			}
+			if all, r := s.recall(k, try); r != nil || all {
+				return r
+			}
+		}
+		if s.folded {
+			return give(kernel.Unfold, t, k.gen)
 		}
 		if ground(t) && (k.gen == 0 || s.needed[t.Key()]) {
 			s.follow(t)
@@ -277,6 +288,12 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 	bound := all.Args[0].Name
 	var out []known
 	seen := map[int]bool{}
+	offer := func(w *kernel.Term, gen int) {
+		if w != nil && !seen[w.Key()] {
+			seen[w.Key()] = true
+			out = append(out, known{w, gen})
+		}
+	}
 	var visit func(p *kernel.Term)
 	visit = func(p *kernel.Term) {
 		if !p.Free()[bound] {
@@ -284,10 +301,10 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 		}
 		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice {
 			for _, k := range terms {
-				if w := s.match(p, k.t, bound); w != nil && !seen[w.Key()] {
-					seen[w.Key()] = true
-					out = append(out, known{w, k.gen})
-				}
+				offer(s.match(p, k.t, bound), k.gen)
+			}
+			if s.thorough && p.Op == kernel.OpAt && p.Args[0].Closed() {
+				s.elements(p.Args[0], terms, func(at *kernel.Term, gen int) { offer(solve(p.Args[1], at, bound), gen) })
 			}
 		}
 		for _, a := range p.Args {
@@ -296,6 +313,31 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 	}
 	visit(all.Args[1])
 	return out
+}
+
+// elements names places in a joined list: its last element, and where the
+// elements in play of its two parts are.
+func (s *search) elements(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+	for _, m := range s.eq.group(s.eq.rootOf(list)) {
+		if m.Op != kernel.OpPush && m.Op != kernel.OpConcat {
+			continue
+		}
+		size := kernel.Len(m.Args[0])
+		if m.Op == kernel.OpPush {
+			see(size, 0)
+		}
+		for _, k := range terms {
+			if k.t.Op != kernel.OpAt {
+				continue
+			}
+			if s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(k.t.Args[1], k.gen)
+			}
+			if m.Op == kernel.OpConcat && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[1]) {
+				see(simplify(kernel.Add(size, k.t.Args[1])), k.gen)
+			}
+		}
+	}
 }
 
 func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {

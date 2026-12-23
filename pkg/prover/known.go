@@ -6,14 +6,68 @@ import (
 	"github.com/saltbo/attest/pkg/kernel"
 )
 
+// shorter gives a call of a def for a sum or a list with its count written
+// without the lists that are put together from others, as i + 1 is for
+// len(xs[:i + 1]). wait says that no such count is known yet.
+func (s *search) shorter(k known, try maker) (wait bool, end *result) {
+	t := k.t
+	n := t.Args[0]
+	if !measured(n) {
+		return false, nil
+	}
+	for _, m := range s.eq.group(s.eq.rootOf(n)) {
+		if measured(m) || m.Op == kernel.OpIte {
+			continue
+		}
+		args := append([]*kernel.Term{m}, t.Args[1:]...)
+		u := kernel.App(t.Name, t.Sort, args...)
+		name := fmt.Sprintf("shorter:%d", t.Key())
+		if s.lemmas[name] {
+			return true, nil
+		}
+		id, r := s.equate(n, m, k.gen)
+		if r != nil {
+			return true, r
+		}
+		hyps := make([]int, len(args))
+		for i := range hyps {
+			hyps[i] = -1
+		}
+		hyps[0] = id
+		return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
+	}
+	return !s.hasty, nil
+}
+
+// measured says whether t speaks of the length of a list put together from
+// others.
+func measured(t *kernel.Term) bool {
+	if t.Op == kernel.OpLen {
+		switch t.Args[0].Op {
+		case kernel.OpPush, kernel.OpConcat, kernel.OpSlice, kernel.OpSet, kernel.OpEmpty:
+			return true
+		}
+	}
+	for _, a := range t.Args {
+		if a.Sort == kernel.Int && measured(a) {
+			return true
+		}
+	}
+	return false
+}
+
 // recall adds what the lemmas on a def say of one call of it, going by how the
-// list it reads is put together.
-func (s *search) recall(k known, try maker) *result {
+// list it reads is put together. The calls they lead to read shorter lists, so
+// this goes no deeper.
+//
+// It says so if they tell all: a call on the start of a list or on a list with
+// an element replaced need not be unfolded.
+func (s *search) recall(k known, try maker) (all bool, end *result) {
 	t := k.t
 	for i, l := range s.env.Defs[t.Name].Lemmas {
 		list := t.Args[l.Arg]
 		for _, m := range s.eq.group(s.eq.rootOf(list)) {
-			if m.Op != l.Form {
+			if m.Op != l.Form || s.whole(m) {
 				continue
 			}
 			args := append([]*kernel.Term{}, t.Args...)
@@ -32,10 +86,11 @@ func (s *search) recall(k known, try maker) *result {
 			}
 			name := fmt.Sprintf("known:%d:%d:%d", i, t.Key(), m.Key())
 			step := &kernel.Step{Rule: kernel.Known, Terms: append([]*kernel.Term{t, kernel.Num(int64(i))}, args...)}
-			if r := try(name, k.gen+1, step); r != nil {
-				return r
+			if r := try(name, k.gen, step); r != nil {
+				return true, r
 			}
+			all = all || l.Form == kernel.OpSlice || l.Form == kernel.OpSet
 		}
 	}
-	return nil
+	return all, nil
 }

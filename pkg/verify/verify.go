@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,9 +52,16 @@ type outcome struct {
 // Verify proves every obligation. Proofs found earlier are read from cache,
 // and the kernel checks each proof whatever its origin. When a first, quick
 // attempt leaves claims open, wrong is asked whether the program is known to
-// be wrong; if it is, no more effort goes into them.
-func Verify(prog *core.Program, cache string, wrong func() bool) (*Report, error) {
+// be wrong; if it is, no more effort goes into them. If only names a function,
+// just its claims are proved.
+func Verify(prog *core.Program, cache, only string, wrong func() bool) (*Report, error) {
 	todo := Obligations(prog)
+	if only != "" {
+		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
+			name, _, _ := strings.Cut(o.Fn, "[")
+			return name != only && !strings.HasSuffix(name, "."+only)
+		})
+	}
 	for _, o := range todo {
 		for _, f := range o.Sequent.Assumptions() {
 			f.Settle()
@@ -148,11 +157,34 @@ func failure(o *Obligation) *core.Diagnostic {
 	return d
 }
 
+// fingerprint tells one claim from another by all that its proof can rest on.
 func fingerprint(o *Obligation) string {
 	h := sha256.New()
 	names := map[string]bool{}
-	for n := range o.Env.Defs {
-		names[n] = true
+	var reach func(t *kernel.Term)
+	seen := map[*kernel.Term]bool{}
+	reach = func(t *kernel.Term) {
+		if t == nil || seen[t] {
+			return
+		}
+		seen[t] = true
+		for _, a := range t.Args {
+			reach(a)
+		}
+		d := o.Env.Defs[t.Name]
+		if t.Op != kernel.OpApp || d == nil || names[t.Name] {
+			return
+		}
+		names[t.Name] = true
+		reach(d.Body)
+		reach(d.Promise)
+		for _, l := range d.Lemmas {
+			reach(l.Claim)
+		}
+	}
+	for _, f := range o.Sequent.Assumptions() {
+		reach(f)
+		fmt.Fprintln(h, f)
 	}
 	for _, n := range sortedNames(names) {
 		d := o.Env.Defs[n]
@@ -160,9 +192,6 @@ func fingerprint(o *Obligation) string {
 		for _, l := range d.Lemmas {
 			fmt.Fprintf(h, "%s %s\n", l.Params, l.Claim)
 		}
-	}
-	for _, f := range o.Sequent.Assumptions() {
-		fmt.Fprintln(h, f)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

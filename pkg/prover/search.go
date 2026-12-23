@@ -44,14 +44,22 @@ type search struct {
 	eq       *classes
 	// nonlinear holds the products that linear facts treat as unknowns.
 	nonlinear map[int]*kernel.Term
-	differ    []int
-	needed    map[int]bool
-	undo      []func()
-	steps     []pending
-	next      int
-	limit     int
-	budget    int
-	cuts      int
+	thorough  bool
+	// hasty says that no simpler form of a count is worth waiting for.
+	hasty  bool
+	folded bool
+	goal   map[int]bool
+	differ []int
+	needed map[int]bool
+	undo   []func()
+	steps  []pending
+	next   int
+	limit  int
+	bounds map[*kernel.Term]*kernel.Bound
+	parts  map[*kernel.Term][]*kernel.Term
+	out    map[int]bool
+	budget int
+	cuts   int
 }
 
 const (
@@ -62,31 +70,57 @@ const (
 )
 
 // Quick searches for a proof with little effort, which is enough for most
-// claims that hold. Prove tries much harder.
-func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return deepen(env, sq, quickEffort) }
+// claims that hold.
+func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	return deepen(env, sq, usual, quickEffort)
+}
 
+// Prove tries much harder.
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
-	if p := Quick(env, sq); p != nil {
+	if p := deepen(env, sq, thorough, quickEffort); p != nil {
 		return p
 	}
-	return deepen(env, sq, effortLimit)
+	if p := deepen(env, sq, usual, effortLimit); p != nil {
+		return p
+	}
+	return deepen(env, sq, thorough, effortLimit)
 }
 
 // deepen looks at the arithmetic facts alone when the goal is arithmetic, then
 // at everything with ever deeper unfolding.
-func deepen(env *kernel.Env, sq kernel.Sequent, effort int) *kernel.Step {
-	if plain(sq.Goal) {
-		if p := attempt(env, sq, 1, true, effort); p != nil {
+func deepen(env *kernel.Env, sq kernel.Sequent, m mode, effort int) *kernel.Step {
+	if m == usual && plain(sq.Goal) {
+		if p := attempt(env, sq, 1, plainOnly, effort); p != nil {
+			return p
+		}
+	}
+	if m == usual {
+		if p := attempt(env, sq, 1, folded, effort/3); p != nil {
 			return p
 		}
 	}
 	for limit := 1; limit <= maxGeneration; limit++ {
-		if p := attempt(env, sq, limit, false, effort); p != nil {
+		if p := attempt(env, sq, limit, m, effort); p != nil {
 			return p
 		}
 	}
 	return nil
 }
+
+type mode uint8
+
+const (
+	usual mode = iota
+	// plainOnly looks at the arithmetic facts alone.
+	plainOnly
+	// folded takes apart no def but the one the goal is about. It is quick to
+	// see what follows from facts that speak of the same defs.
+	folded
+	// thorough also finds that products of equal factors are equal and looks
+	// for elements of joined lists. This matters seldom and takes effort away
+	// from other steps.
+	thorough
+)
 
 func plain(t *kernel.Term) bool {
 	if t.Op == kernel.OpApp || t.Op == kernel.OpForall || t.Op == kernel.OpEq && t.Args[0].Sort != kernel.Int {
@@ -100,17 +134,23 @@ func plain(t *kernel.Term) bool {
 	return true
 }
 
-func attempt(env *kernel.Env, sq kernel.Sequent, limit int, arithmetic bool, effort int) *kernel.Step {
+func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) *kernel.Step {
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), nonlinear: map[int]*kernel.Term{}, needed: map[int]bool{}, limit: limit, budget: effort,
+		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]*kernel.Term{}, needed: map[int]bool{}, limit: limit, budget: effort, thorough: m == thorough, folded: m == folded,
+	}
+	if m == folded {
+		s.goal = map[int]bool{sq.Goal.Key(): true}
+		for _, a := range sq.Goal.Args {
+			s.goal[a.Key()] = true
+		}
 	}
 	as := sq.Assumptions()
 	s.next = len(as)
 	var end *result
 	for i, h := range as {
-		if arithmetic && !plain(h) {
+		if m == plainOnly && !plain(h) {
 			continue
 		}
 		if end = s.add(i, h, 0); end != nil {
@@ -207,12 +247,14 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	if r := s.collect(f, gen); r != nil {
 		return r
 	}
-	if b := kernel.LinearBound(f); b != nil {
+	if b := s.bound(f); b != nil {
 		for _, k := range sortedKeys(b.Atoms) {
 			if t := b.Atoms[k]; t.Op == kernel.OpMul {
 				s.nonlinear[k] = t
-				if r := s.product(t, gen); r != nil {
-					return r
+				if s.thorough {
+					if r := s.product(t, gen); r != nil {
+						return r
+					}
 				}
 			}
 		}
@@ -237,7 +279,7 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	case negated && inner.Op == kernel.OpForall:
 		w := kernel.Var(fmt.Sprintf("sk!%d", s.next), inner.Args[0].Sort)
 		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
-	case kernel.Cases(f) != nil:
+	case s.cases(f) != nil:
 		s.ors = append(s.ors, id)
 		s.undo = append(s.undo, func() { s.ors = s.ors[:len(s.ors)-1] })
 	}
@@ -282,14 +324,49 @@ func (s *search) product(t *kernel.Term, gen int) *result {
 	return s.sign(t, gen)
 }
 
+// bound and cases remember what the kernel says of a fact. Facts that mean the
+// same may differ in it, such as a == b and b == a.
+func (s *search) bound(f *kernel.Term) *kernel.Bound {
+	b, ok := s.bounds[f]
+	if !ok {
+		b = kernel.LinearBound(f)
+		s.bounds[f] = b
+	}
+	return b
+}
+
+func (s *search) cases(f *kernel.Term) []*kernel.Term {
+	c, ok := s.parts[f]
+	if !ok {
+		c = kernel.Cases(f)
+		s.parts[f] = c
+	}
+	return c
+}
+
+// refuted says whether what is known rules f out. That stays so for all that
+// is learned later.
 func (s *search) refuted(f *kernel.Term) bool {
+	key := f.Key()
+	if s.out[key] {
+		return true
+	}
+	if !s.contradicts(f) {
+		return false
+	}
+	s.out[key] = true
+	s.undo = append(s.undo, func() { delete(s.out, key) })
+	return true
+}
+
+func (s *search) contradicts(f *kernel.Term) bool {
 	if f.Op == kernel.OpFalse {
 		return true
 	}
 	if _, ok := s.byKey[kernel.Not(f).Key()]; ok {
 		return true
 	}
-	if b := kernel.LinearBound(f); b != nil {
+	if b := s.bound(f); b != nil {
 		if s.arith.holds(b) {
 			return false
 		}
@@ -332,7 +409,7 @@ func (s *search) satisfied(f *kernel.Term) bool {
 	if _, ok := s.byKey[f.Key()]; ok || f.Op == kernel.OpTrue {
 		return true
 	}
-	if b := kernel.LinearBound(f); b != nil {
+	if b := s.bound(f); b != nil {
 		return s.arith.holds(b)
 	}
 	if f.Op == kernel.OpAnd {
@@ -343,7 +420,7 @@ func (s *search) satisfied(f *kernel.Term) bool {
 		}
 		return true
 	}
-	for _, c := range kernel.Cases(f) {
+	for _, c := range s.cases(f) {
 		if s.satisfied(c) {
 			return true
 		}
@@ -365,7 +442,7 @@ func (s *search) run() *result {
 				continue
 			}
 			open, met, known := 0, false, false
-			for _, d := range kernel.Cases(s.scope[id]) {
+			for _, d := range s.cases(s.scope[id]) {
 				if _, ok := s.byKey[d.Key()]; ok || d.Op == kernel.OpTrue {
 					known = true
 					break
@@ -424,7 +501,7 @@ func (s *search) unmet() int {
 	}
 	for _, id := range s.ors {
 		met := s.closed[id]
-		for _, c := range kernel.Cases(s.scope[id]) {
+		for _, c := range s.cases(s.scope[id]) {
 			met = met || s.satisfied(c)
 		}
 		if !met {
@@ -441,16 +518,16 @@ func (s *search) fraction() *kernel.Step {
 		return nil
 	}
 	for _, id := range sortedKeys(s.scope) {
-		b := kernel.LinearBound(s.scope[id])
+		b := s.bound(s.scope[id])
 		if b == nil {
 			continue
 		}
 		for _, k := range sortedKeys(b.Coef) {
 			v, ok := s.arith.atoms[k]
-			if !ok || s.arith.val[v].IsInt() {
+			if !ok || s.arith.val[v].isInt() {
 				continue
 			}
-			x := s.arith.val[v]
+			x := s.arith.val[v].rat()
 			floor := new(big.Int).Div(x.Num(), x.Denom())
 			if s.once(fmt.Sprintf("cut:%d:%s", k, floor)) {
 				s.cuts++
@@ -471,7 +548,7 @@ func (s *search) wrapOrNil(mark int, r *result) *result {
 func (s *search) split(id int) *result {
 	s.budget--
 	step := &kernel.Step{Rule: kernel.Split, Hyps: []int{id}}
-	cases := kernel.Cases(s.scope[id])
+	cases := s.cases(s.scope[id])
 	step.Out = s.next
 	s.next += len(cases)
 	uses := map[int]bool{id: true}

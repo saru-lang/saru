@@ -6,13 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/saltbo/attest/pkg/toolchain"
 )
 
 const usage = `usage:
-  attest check [--json] DIR
+  attest check [--json] [--only FUNCTION] DIR
   attest build [--json] [--check-memory] [-o FILE] DIR FUNCTION
   attest approve DIR
 `
@@ -20,6 +21,8 @@ const usage = `usage:
 var errRejected = errors.New("rejected")
 
 func main() {
+	// The prover makes much garbage and lives for a short time.
+	debug.SetGCPercent(400)
 	if err := run(os.Args[1:]); err != nil {
 		if err != errRejected {
 			fmt.Fprintln(os.Stderr, "attest:", err)
@@ -37,13 +40,14 @@ func run(args []string) error {
 	asJSON := flags.Bool("json", false, "print the result as JSON")
 	out := flags.String("o", "", "the executable to write")
 	memory := flags.Bool("check-memory", false, "make the program fail on a leak and spoil freed memory")
+	only := flags.String("only", "", "prove the claims of one function and nothing else")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	rest := flags.Args()
 	switch {
 	case args[0] == "check" && len(rest) == 1:
-		r, err := toolchain.Check(rest[0])
+		r, err := toolchain.CheckOnly(rest[0], *only)
 		return show(r, err, *asJSON)
 	case args[0] == "build" && len(rest) == 2:
 		if *out == "" {
