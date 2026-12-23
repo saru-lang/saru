@@ -34,6 +34,7 @@ var tasks = []task{
 	{"rle", "examples/rle", "encode", runs},
 	{"words", "examples/words", "words", prose},
 	{"ledger", "examples/ledger", "ledger", transfers},
+	{"shop", "examples/shop", "shop", requests},
 	{"json", "examples/json", "compact", records},
 }
 
@@ -72,6 +73,27 @@ func transfers(r *rand.Rand, w *bytes.Buffer) {
 	}
 	for w.Len() < size {
 		fmt.Fprintf(w, "%d,%d,%d\n", 7*r.Intn(accounts)+1, 7*r.Intn(accounts)+1, r.Intn(1000))
+	}
+}
+
+func requests(r *rand.Rand, w *bytes.Buffer) {
+	const customers, products = 100000, 10000
+	for i := range customers {
+		fmt.Fprintf(w, "customer,%d,%d\n", 7*i+1, r.Intn(1000000))
+	}
+	for i := range products {
+		fmt.Fprintf(w, "product,%d,%d,%d\n", 7*i+1, r.Intn(100), r.Intn(1000000))
+	}
+	for n := 1; w.Len() < size; n++ {
+		if r.Intn(5) == 0 {
+			fmt.Fprintf(w, "refund,%d\n", r.Intn(n))
+			continue
+		}
+		fmt.Fprintf(w, "order,%d", 7*r.Intn(customers)+1)
+		for range 1 + r.Intn(4) {
+			fmt.Fprintf(w, ",%d,%d", 7*r.Intn(products)+1, 1+r.Intn(20))
+		}
+		w.WriteString("\n")
 	}
 }
 

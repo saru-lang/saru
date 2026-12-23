@@ -432,7 +432,12 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		if c.prog.Owns(t.Elem) {
 			core.Fail(e.Pos, "moved", "append copies, and %s holds memory of its own; push clones one by one", t.Elem)
 		}
-		e.Args[1] = c.lend(e.Args[1], &core.Type{Kind: core.Slice, Elem: t.Elem})
+		if a := e.Args[1]; a.Kind == core.ListOf && len(a.Args) > 0 {
+			// The elements go straight to their places.
+			e.Args[1] = c.value(a, &core.Type{Kind: core.Vec, Elem: t.Elem})
+		} else {
+			e.Args[1] = c.lend(a, &core.Type{Kind: core.Slice, Elem: t.Elem})
+		}
 	case "reserve":
 		e.Args[1] = c.value(e.Args[1], word64)
 	case "pop":

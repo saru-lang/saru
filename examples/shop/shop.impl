@@ -2,7 +2,76 @@ use std.map
 use std.text
 use stock
 
-struct Order { customer: i64, items: [stock.Item], total: i64, refunded: bool }
+# An order as it is kept: its items are count of those in the book, from a
+# place on.
+struct Slip { from: i64, total: i64, customer: u32, count: u16, refunded: bool }
+
+def order_on(items: list[stock.Item], s: Slip) -> Order:
+    return Order(s.customer, items[s.from:s.from + s.count], s.total, s.refunded)
+
+# All orders. Their items lie one after the other, which takes less memory than
+# a list for each.
+struct Book {
+    private items: [stock.Item]
+    private slips: [Slip]
+
+    model [order_on(self.items, s) for s in self.slips]
+    always all(0 <= s.from and s.from + s.count <= len(self.items) for s in self.slips)
+
+    fn new() -> Book
+        ensures model(result) == []
+    {
+        return Book([], [])
+    }
+
+    fn count(self) -> i64
+        ensures result == len(model(self))
+    {
+        return len(self.slips)
+    }
+
+    fn slip(self, id: i64) -> Slip
+        requires 0 <= id < len(model(self))
+        ensures model(self)[id].customer == result.customer and model(self)[id].total == result.total
+        ensures model(self)[id].refunded == result.refunded
+    {
+        return self.slips[id].clone()
+    }
+
+    fn items(self, id: i64) -> view [stock.Item]
+        requires 0 <= id < len(model(self))
+        ensures result == model(self)[id].items
+    {
+        let from = self.slips[id].from
+        return self.items[from:from + self.slips[id].count]
+    }
+
+    fn add(mut self, customer: i64, items: [stock.Item], total: i64)
+        requires 0 <= customer <= LIMIT and len(items) < 1000
+        ensures model(self) == model(old(self)) + [Order(customer, items, total, False)]
+    {
+        let from = len(self.items)
+        proof still_on(self.items, items, self.slips)
+        self.items.append(items)
+        self.slips.push(Slip(from, total, customer, len(items), False))
+    }
+
+    fn mark_refunded(mut self, id: i64)
+        requires 0 <= id < len(model(self))
+        ensures model(self) == set(model(old(self)), id, model(old(self))[id].with(refunded = True))
+    {
+        self.slips[id].refunded = True
+    }
+}
+
+proof fn still_on(items: list[stock.Item], more: list[stock.Item], slips: list[Slip])
+    requires all(0 <= s.from and s.from + s.count <= len(items) for s in slips)
+    ensures [order_on(items + more, s) for s in slips] == [order_on(items, s) for s in slips]
+{
+    assert all(order_on(items + more, slips[k]) == order_on(items, slips[k]) for k in range(len(slips))) {
+        assert (items + more)[slips[k].from:slips[k].from + slips[k].count] == items[slips[k].from:slips[k].from + slips[k].count]
+    }
+}
 
 enum Answer {
     Welcome
@@ -15,16 +84,16 @@ enum Answer {
 struct Store {
     private money: map.Map[i64, i64]
     private shelves: map.Map[i64, stock.Product]
-    private orders: [Order]
+    private orders: Book
     private till: i64
 
-    model Shop(model(self.money), model(self.shelves), self.orders, self.till)
-    always fair(Shop(model(self.money), model(self.shelves), self.orders, self.till))
+    model Shop(model(self.money), model(self.shelves), model(self.orders), self.till)
+    always fair(Shop(model(self.money), model(self.shelves), model(self.orders), self.till))
 
     fn new() -> Store
         ensures model(result) == Shop([], [], [], 0)
     {
-        return Store(map.Map[i64, i64].new(), map.Map[i64, stock.Product].new(), [], 0)
+        return Store(map.Map[i64, i64].new(), map.Map[i64, stock.Product].new(), Book.new(), 0)
     }
 
     fn add_customer(mut self, id: i64, money: i64) -> Answer
@@ -54,8 +123,8 @@ struct Store {
         return Stocked
     }
 
-    fn order(mut self, customer: i64, take items: [stock.Item]) -> Answer
-        requires stock.small(items)
+    fn order(mut self, customer: i64, items: [stock.Item], mut places: [i64]) -> Answer
+        requires stock.small(items) and 0 <= customer <= LIMIT
         ensures Outcome(model(self), result) == order(model(old(self)), customer, items)
     {
         ghost let before = model(self)
@@ -64,13 +133,15 @@ struct Store {
         if at < 0 {
             return Refused("unknown customer")
         }
-        if not stock.all_known(self.shelves, items) {
+        let known = stock.find_all(self.shelves, items, mut places)
+        if not known {
             return Refused("unknown product")
         }
-        if not stock.can_sell(self.shelves, items) {
+        let total = stock.price(self.shelves, items, places)
+        if total < 0 {
+            proof order_without_stock(before, customer, items)
             return Refused("not enough in stock")
         }
-        let total = stock.total_cost(self.shelves, items)
         let held = self.money.entries()[at].value
         assert held == map.get(before.money, customer, 0)
         proof order_with_stock(before, customer, items, total)
@@ -80,10 +151,10 @@ struct Store {
         proof bounded(before, at)
         proof paid(before.money, customer, -total)
         self.money.set_value(at, held - total)
-        stock.sell_items(mut self.shelves, items)
+        stock.sell_items(mut self.shelves, items, places)
         self.till += total
-        self.orders.push(Order(customer, items, total, False))
-        return Sold(len(self.orders) - 1, total)
+        self.orders.add(customer, items, total)
+        return Sold(self.orders.count() - 1, total)
     }
 
     fn refund(mut self, id: i64) -> Answer
@@ -91,25 +162,32 @@ struct Store {
     {
         ghost let before = model(self)
         proof fair_after_refund(before, id)
-        if id < 0 or id >= len(self.orders) {
+        if id < 0 or id >= self.orders.count() {
             return Refused("unknown order")
         }
-        if self.orders[id].refunded {
+        let slip = self.orders.slip(id)
+        if slip.refunded {
             return Refused("refunded already")
         }
-        let customer = self.orders[id].customer
-        let total = self.orders[id].total
+        let total = slip.total
         assert fits(before, before.orders[id])
         proof part(before.orders, 0, id, len(before.orders))
-        let at = self.money.find(customer)
+        let at = self.money.find(slip.customer)
         proof bounded(before, at)
-        proof paid(before.money, customer, total)
+        proof paid(before.money, slip.customer, total)
         self.money.set_value(at, self.money.entries()[at].value + total)
-        stock.take_back_items(mut self.shelves, self.orders[id].items)
+        stock.take_back_items(mut self.shelves, self.orders.items(id))
         self.till -= total
-        self.orders[id].refunded = True
+        self.orders.mark_refunded(id)
         return Refunded(total)
     }
+}
+
+proof fn order_without_stock(shop: Shop, customer: int, items: list[stock.Item])
+    requires map.has(shop.money, customer) and stock.known(shop.shelves, items) and not stock.available(shop.shelves, items)
+    ensures order(shop, customer, items) == refuse(shop, "not enough in stock")
+{
+    assert all(map.has(shop.shelves, i.product) for i in items)
 }
 
 proof fn order_with_stock(shop: Shop, customer: int, items: list[stock.Item], total: int)
@@ -133,66 +211,152 @@ proof fn bounded(shop: Shop, at: int)
     proof share(shop.money, at, len(shop.money))
 }
 
-fn read_amounts(parts: [view bytes]) -> [i64]
-    requires all(amount(p) for p in parts[1:])
-    ensures result == [text.number(p) for p in parts[1:]]
-{
-    let mut out: [i64] = []
-    for i in range(1, len(parts))
-        invariant out == [text.number(p) for p in parts[1:i]]
-    {
-        out.push(text.number(parts[i]))
-    }
-    return out
-}
+# The parts in the rest of a line, each after a comma.
+def others(rest: bytes) -> list[bytes]:
+    return text.split(rest[1:], ',') if len(rest) > 0 else []
 
-fn all_amounts(parts: [view bytes]) -> bool
-    ensures result == all(amount(p) for p in parts[1:])
+fn read_amounts(rest: bytes, mut ns: [i64]) -> bool
+    requires len(rest) == 0 or rest[0] == ','
+    ensures result == all(amount(p) for p in others(rest))
+    ensures not result or ns == [text.number(p) for p in others(rest)]
 {
-    for i in range(1, len(parts))
-        invariant all(amount(parts[k]) for k in range(1, i))
+    ghost let mut done: list[bytes] = []
+    let mut left: view bytes = rest
+    ns.clear()
+    while len(left) > 0
+        invariant others(rest) == done + others(left) and (len(left) == 0 or left[0] == ',')
+        invariant all(amount(p) for p in done) and ns == [text.number(p) for p in done]
+        decreases len(left)
     {
-        if not text.is_number(parts[i]) or text.number(parts[i]) > LIMIT {
+        let part = left[1:]
+        let first = text.leading_number(part)
+        let end = first.digits
+        if end < len(part) and part[end] != ',' {
+            proof text.part_goes_on(part, ',', end)
+            proof one_bad(done, others(left), 0)
             return False
         }
+        proof next_part(part, end)
+        if end == 0 or end > 18 or first.value > LIMIT {
+            proof one_bad(done, others(left), 0)
+            return False
+        }
+        ns.push(first.value)
+        ghost done = done + [part[:end]]
+        left = part[end:]
     }
     return True
 }
 
-fn read_items(ns: [i64]) -> [stock.Item]
-    requires len(ns) % 2 == 1
-    ensures result == items_of(ns)
+proof fn one_bad(done: list[bytes], left: list[bytes], i: int)
+    requires 0 <= i < len(left) and not amount(left[i])
+    ensures not all(amount(p) for p in done + left)
 {
-    let mut out: [stock.Item] = []
-    for i in range(len(ns) // 2)
-        invariant out == items_of(ns)[:i]
-    {
-        out.push(stock.Item(ns[2 * i + 1], ns[2 * i + 2]))
-    }
-    return out
+    assert (done + left)[len(done) + i] == left[i]
 }
 
-fn perform(mut store: Store, line: bytes) -> Answer
+proof fn next_part(part: bytes, end: int)
+    requires 0 <= end <= len(part) and all(part[k] != ',' for k in range(end))
+    requires end == len(part) or part[end] == ','
+    ensures text.split(part, ',') == [part[:end]] + others(part[end:])
+{
+    proof text.split_at(part, ',', end)
+    assert end == len(part) or part[end:][1:] == part[end + 1:]
+}
+
+fn read_items(ns: [i64], mut items: [stock.Item])
+    requires len(ns) % 2 == 1 and all(0 <= n <= LIMIT for n in ns)
+    ensures items == items_of(ns)
+{
+    items.clear()
+    for i in range(len(ns) // 2)
+        invariant items == items_of(ns)[:i]
+    {
+        items.push(stock.Item(ns[2 * i + 1], ns[2 * i + 2]))
+    }
+}
+
+# What performing requests needs for a while. It is kept to be used again.
+struct Desk { ns: [i64], items: [stock.Item], places: [i64] }
+
+proof fn first_part(line: bytes, end: int)
+    requires 0 <= end <= len(line) and text.split(line, ',') == [line[:end]] + (text.split(line[end + 1:], ',') if end < len(line) else [])
+    ensures text.split(line, ',')[1:] == others(line[end:]) and text.split(line, ',')[0] == line[:end]
+{
+    assert line[end:][1:] == line[end + 1:]
+}
+
+# A request once its amounts are read.
+def asked(word: bytes, ns: list[int]) -> Request:
+    if word == "customer" and len(ns) == 2: return NewCustomer(ns[0], ns[1])
+    if word == "product" and len(ns) == 3: return NewProduct(ns[0], ns[1], ns[2])
+    if word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1: return NewOrder(ns[0], items_of(ns))
+    if word == "refund" and len(ns) == 1: return NewRefund(ns[0])
+    return Unreadable
+
+proof fn asks(line: bytes, ns: list[int])
+    requires all(amount(p) for p in text.split(line, ',')[1:])
+    requires ns == [text.number(p) for p in text.split(line, ',')[1:]]
+    ensures request(line) == asked(text.split(line, ',')[0], ns)
+    ensures all(0 <= n <= LIMIT for n in ns)
+{
+    proof amounts_in_bounds(text.split(line, ',')[1:])
+}
+
+proof fn asks_nothing(line: bytes)
+    requires not all(amount(p) for p in text.split(line, ',')[1:])
+    ensures request(line) == Unreadable
+{
+}
+
+proof fn asks_order(word: bytes, ns: list[int])
+    requires word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1
+    ensures asked(word, ns) == NewOrder(ns[0], items_of(ns))
+{
+}
+
+proof fn asks_else(word: bytes, ns: list[int])
+    requires word != "order" or len(ns) < 3 or len(ns) >= 1000 or len(ns) % 2 != 1
+    requires word != "refund" or len(ns) != 1
+    requires word != "customer" or len(ns) != 2
+    requires word != "product" or len(ns) != 3
+    ensures asked(word, ns) == Unreadable
+{
+}
+
+fn perform(mut store: Store, mut desk: Desk, line: bytes) -> Answer
     ensures Outcome(model(store), result) == perform(model(old(store)), request(line))
 {
-    let parts = text.split(line, ',')
-    if not all_amounts(parts) {
+    let end = text.part_end(line, ',')
+    let word = line[:end]
+    proof first_part(line, end)
+    let readable = read_amounts(line[end:], mut desk.ns)
+    if not readable {
+        proof asks_nothing(line)
         return Refused("unreadable")
     }
-    let ns = read_amounts(parts)
-    proof request_in_bounds(line)
-    if parts[0] == "customer" and len(ns) == 2 {
-        return store.add_customer(ns[0], ns[1])
+    proof asks(line, desk.ns)
+    assert request(line) == asked(word, desk.ns)
+    let n = len(desk.ns)
+    if word == "order" and 3 <= n and n < 1000 and n % 2 == 1 {
+        proof asks_order(word, desk.ns)
+        read_items(desk.ns, mut desk.items)
+        proof small_items(desk.ns)
+        return store.order(desk.ns[0], desk.items, mut desk.places)
     }
-    if parts[0] == "product" and len(ns) == 3 {
-        return store.add_product(ns[0], ns[1], ns[2])
+    if word == "refund" and n == 1 {
+        assert request(line) == NewRefund(desk.ns[0])
+        return store.refund(desk.ns[0])
     }
-    if parts[0] == "order" and 3 <= len(ns) and len(ns) < 1000 and len(ns) % 2 == 1 {
-        return store.order(ns[0], read_items(ns))
+    if word == "customer" and n == 2 {
+        assert request(line) == NewCustomer(desk.ns[0], desk.ns[1])
+        return store.add_customer(desk.ns[0], desk.ns[1])
     }
-    if parts[0] == "refund" and len(ns) == 1 {
-        return store.refund(ns[0])
+    if word == "product" and n == 3 {
+        assert request(line) == NewProduct(desk.ns[0], desk.ns[1], desk.ns[2])
+        return store.add_product(desk.ns[0], desk.ns[1], desk.ns[2])
     }
+    proof asks_else(word, desk.ns)
     return Refused("unreadable")
 }
 
@@ -223,21 +387,45 @@ fn write_answer(mut out: bytes, a: Answer)
     }
 }
 
+proof fn same_day(done: list[bytes], more: list[bytes], n: int)
+    requires n <= len(done)
+    ensures day(done + more, n) == day(done, n)
+    decreases n
+{
+    if n > 0 {
+        proof same_day(done, more, n - 1)
+    }
+}
+
 fn shop(input: bytes) -> bytes
     implements shop
 {
-    let lines = text.split(input, '\n')
+    ghost let mut done: list[bytes] = []
     let mut store = Store.new()
+    let mut desk = Desk([], [], [])
     let mut out: bytes = []
-    for i in range(len(lines))
-        invariant model(store) == day(lines, i).shop and out == day(lines, i).said
+    let mut rest: view bytes = input
+    let mut more = True
+    while more
+        invariant text.split(input, '\n') == done + (text.split(rest, '\n') if more else [])
+        invariant model(store) == day(done, len(done)).shop and out == day(done, len(done)).said
+        decreases len(rest) + (1 if more else 0)
     {
-        if len(lines[i]) > 0 {
-            let answer = perform(mut store, lines[i])
+        let end = text.part_end(rest, '\n')
+        let line = rest[:end]
+        if end > 0 {
+            let answer = perform(mut store, mut desk, line)
             write_answer(mut out, answer)
             out.push('\n')
         }
+        proof same_day(done, [line], len(done))
+        ghost done = done + [line]
+        more = end < len(rest)
+        if more {
+            rest = rest[end + 1:]
+        }
     }
+    assert done == text.split(input, '\n')
     return out
 }
 
@@ -506,16 +694,24 @@ proof fn small_items(ns: list[int])
     }
 }
 
+proof fn amounts_in_bounds(given: list[bytes])
+    requires all(amount(p) for p in given)
+    ensures all(0 <= n <= LIMIT for n in [text.number(p) for p in given])
+{
+    ghost let ns = [text.number(p) for p in given]
+    assert all(0 <= ns[k] <= LIMIT for k in range(len(ns))) {
+        assert amount(given[k])
+        proof number_positive(given[k], len(given[k]))
+    }
+}
+
 proof fn request_in_bounds(line: bytes)
     ensures in_bounds(request(line))
 {
     ghost let given = text.split(line, ',')[1:]
     ghost let ns = [text.number(p) for p in given]
     if all(amount(p) for p in given) {
-        assert all(0 <= ns[k] <= LIMIT for k in range(len(ns))) {
-            assert amount(given[k])
-            proof number_positive(given[k], len(given[k]))
-        }
+        proof amounts_in_bounds(given)
         if len(ns) < 1000 and len(ns) % 2 == 1 {
             proof small_items(ns)
         }

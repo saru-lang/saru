@@ -920,11 +920,34 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 		a := e.Args[0].Args[0]
 		return l.clone(a.Type, l.value(a), e.Type.Kind == core.Vec && a.Type.Kind == core.Slice)
 	}
+	if e.Name == "append" && e.Args[1].Kind == core.ListOf {
+		l.appendAll(e)
+		return nil
+	}
 	var given []*Value
 	if len(e.Args) > 1 {
 		given = l.value(e.Args[1])
 	}
 	return l.apply(e, given)
+}
+
+// appendAll adds elements that are named one by one.
+func (l *lowering) appendAll(e *core.Expr) {
+	var parts [][]*Value
+	for _, a := range e.Args[1].Args {
+		parts = append(parts, l.value(a))
+	}
+	p := l.place(e.Args[0].Args[0])
+	t := p.t.Elem
+	v := l.get(p)
+	n := l.op(Add, v[1], l.num(int64(len(parts))))
+	v = l.room(v, n, t)
+	for i, vs := range parts {
+		at := l.element(v[0], l.op(Add, v[1], l.num(int64(i))), t)
+		l.set(place{t: t, base: at, elem: t, at: upTo(l.words(t))}, vs)
+	}
+	v[1] = n
+	l.set(p, v)
 }
 
 // apply changes a sequence, with an argument that is known.
