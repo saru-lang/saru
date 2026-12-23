@@ -9,7 +9,7 @@ import (
 
 // Obligations lists everything that must hold for the program to be correct.
 func Obligations(prog *core.Program) []*Obligation {
-	g := &gen{prog: prog, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}}}
+	g := &gen{prog: prog, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}}}
 	for _, t := range prog.Types {
 		d := &kernel.Data{Name: t.Name}
 		for _, v := range t.Logic {
@@ -51,6 +51,13 @@ func (g *gen) defs(ds []*core.Def) {
 			params[p.Name] = v
 			def.Params = append(def.Params, v)
 		}
+		promise := func(to *core.Def, at env, out *kernel.Term) *kernel.Term {
+			at = at.with(to.ResultName, out)
+			return kernel.And(g.meanings(to.Checks, at)...)
+		}
+		// learned holds what the calls met so far promise. Each was shown to be
+		// a smaller case, so its promise may be used for this one.
+		var learned []lesson
 		rank := g.meanings(d.Decreases, params)
 		def.Body = g.term(d.Body, params, nil, func(e *core.Expr, guard, args []*kernel.Term) {
 			to := g.prog.Def(e.Name)
@@ -70,6 +77,7 @@ func (g *gen) defs(ds []*core.Def) {
 				}
 			}
 			st := &state{}
+			st.assume(usable(learned, guard)...)
 			for _, f := range guard {
 				st.assume(f.Subst(names))
 			}
@@ -78,10 +86,72 @@ func (g *gen) defs(ds []*core.Def) {
 				next[i] = next[i].Subst(names)
 			}
 			g.prove(st, e.Pos, "the recursion of "+d.Name+" ends", smaller(next, rank))
+			if len(to.Checks) > 0 && len(names) == 0 {
+				call := kernel.App(to.Name, sortOf(to.Result), args...)
+				learned = append(learned, lesson{guard, promise(to, at, call)})
+			}
 		})
+		if len(d.Checks) > 0 {
+			g.results(d.Body, params, nil, func(guard []*kernel.Term, out *kernel.Term) {
+				st := &state{}
+				st.assume(usable(learned, guard)...)
+				st.assume(guard...)
+				for _, e := range d.Checks {
+					g.prove(st, e.Pos, "a check of def "+d.Name, g.meaning(e, params.with(d.ResultName, out)))
+				}
+			})
+			def.Out = kernel.Var(d.ResultName, def.Sort)
+			def.Promise = promise(d, params, def.Out)
+		}
 		full.Defs[d.Name] = def
 	}
 	g.env = full
+}
+
+// lesson is a fact that holds where guard does.
+type lesson struct {
+	guard []*kernel.Term
+	f     *kernel.Term
+}
+
+// usable gives the facts learned on the way to a place, whose guards are among
+// the conditions that hold there.
+func usable(learned []lesson, guard []*kernel.Term) []*kernel.Term {
+	holds := map[int]bool{}
+	for _, f := range guard {
+		holds[f.Key()] = true
+	}
+	var out []*kernel.Term
+next:
+	for _, l := range learned {
+		for _, f := range l.guard {
+			if !holds[f.Key()] {
+				continue next
+			}
+		}
+		out = append(out, l.f)
+	}
+	return out
+}
+
+// results lists each value a definition can return and when it does.
+func (g *gen) results(e *core.Expr, in env, guard []*kernel.Term, emit func(guard []*kernel.Term, out *kernel.Term)) {
+	under := func(f *kernel.Term) []*kernel.Term { return append(guard[:len(guard):len(guard)], f) }
+	switch e.Kind {
+	case core.Cond:
+		c := g.meaning(e.Args[0], in)
+		g.results(e.Args[1], in, under(c), emit)
+		g.results(e.Args[2], in, under(kernel.Not(c)), emit)
+	case core.LetIn:
+		g.results(e.Args[1], in.with(e.Name, g.meaning(e.Args[0], in)), guard, emit)
+	case core.Case:
+		t := g.meaning(e.Args[0], in)
+		for _, a := range e.Arms {
+			g.results(a.Result, g.bind(a, t, in), under(hasTag(t, a.Variant)), emit)
+		}
+	default:
+		emit(guard, g.meaning(e, in))
+	}
 }
 
 type contract struct {
@@ -129,13 +199,15 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term) []contract
 		return out
 	}
 	at = g.specInputs(f, in)
-	if result == nil {
+	if result == nil && !s.Law {
 		result = final[f.Output()]
 	}
 	if s.Returns != nil {
 		out = append(out, contract{s.Returns.Pos, "the result equals spec " + s.Name, same(result, g.meaning(s.Returns, at))})
 	}
-	at[s.Result.Name] = result
+	if !s.Law {
+		at[s.Result.Name] = result
+	}
 	for _, e := range s.Checks {
 		out = append(out, contract{e.Pos, "a check of spec " + s.Name, g.meaning(e, at)})
 	}
@@ -203,6 +275,8 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		g.prove(st, s.Pos, "the assertion holds", f)
 		st.assume(f)
 		rest(st)
+	case core.Block:
+		g.block(s.Then, st, rest)
 	case core.If:
 		c := g.run(st, s.Expr)
 		yes, no := st.fork(), st.fork()
@@ -282,7 +356,9 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 		hold(st, "after an iteration")
 		g.prove(st, s.Decreases[0].Pos, "the loop ends", smaller(g.meanings(s.Decreases, st.env), rank))
 	})
-	rest(after)
+	if !s.Expr.Endless() {
+		rest(after)
+	}
 }
 
 func assigned(b []*core.Stmt, out map[string]bool) {

@@ -1,0 +1,123 @@
+package prover
+
+import (
+	"slices"
+
+	"github.com/saltbo/attest/pkg/kernel"
+)
+
+func joins(t *kernel.Term) bool {
+	return t.Op == kernel.OpEmpty || t.Op == kernel.OpPush || t.Op == kernel.OpConcat
+}
+
+// joined finds a term equal to t that says how t is put together.
+func (s *search) joined(t *kernel.Term) *kernel.Term {
+	if joins(t) {
+		return t
+	}
+	for _, m := range s.eq.group(s.eq.rootOf(t)) {
+		if joins(m) {
+			return m
+		}
+	}
+	return nil
+}
+
+// pieces lists what t is joined from, up to known equalities. Negative numbers
+// stand for single elements. busy holds the lists being taken apart.
+func (s *search) pieces(t *kernel.Term, busy map[int]bool) []int {
+	k := s.eq.find(t)
+	m := s.joined(t)
+	if m == nil || busy[k] {
+		return []int{k}
+	}
+	busy[k] = true
+	defer delete(busy, k)
+	switch m.Op {
+	case kernel.OpPush:
+		return append(s.pieces(m.Args[0], busy), -s.eq.find(m.Args[1]))
+	case kernel.OpConcat:
+		return append(s.pieces(m.Args[0], busy), s.pieces(m.Args[1], busy)...)
+	}
+	return nil
+}
+
+// takeApart derives that t equals a term joined from its pieces.
+func (s *search) takeApart(t *kernel.Term, gen int, busy map[int]bool) (*kernel.Term, *result) {
+	k := s.eq.find(t)
+	m := s.joined(t)
+	if m == nil || busy[k] {
+		root := s.eq.rootOf(t)
+		_, r := s.link(t, root, gen)
+		return root, r
+	}
+	busy[k] = true
+	defer delete(busy, k)
+	out := m
+	if m.Op != kernel.OpEmpty {
+		first, r := s.takeApart(m.Args[0], gen, busy)
+		if r != nil {
+			return nil, r
+		}
+		second := s.eq.rootOf(m.Args[1])
+		if m.Op == kernel.OpConcat {
+			if second, r = s.takeApart(m.Args[1], gen, busy); r != nil {
+				return nil, r
+			}
+			out = kernel.Concat(first, second)
+		} else if second.Sort == kernel.Bool {
+			second = m.Args[1]
+			out = kernel.Push(first, second)
+		} else {
+			out = kernel.Push(first, second)
+		}
+		if out.Key() != m.Key() {
+			hyps := []int{-1, -1}
+			for i, a := range out.Args {
+				if a.Key() != m.Args[i].Key() {
+					id, r := s.link(m.Args[i], a, gen)
+					if r != nil {
+						return nil, r
+					}
+					hyps[i] = id
+				}
+			}
+			if r := s.take(&kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{m, out}}, gen); r != nil {
+				return nil, r
+			}
+		}
+	}
+	_, r := s.link(t, out, gen)
+	return out, r
+}
+
+// link derives a == b unless they are one term.
+func (s *search) link(a, b *kernel.Term, gen int) (int, *result) {
+	if a.Key() == b.Key() {
+		return -1, nil
+	}
+	return s.equate(a, b, gen)
+}
+
+// regroup shows that two lists said to differ are joined from the same pieces.
+func (s *search) regroup(id int) *result {
+	e := s.scope[id].Args[0]
+	a, b := e.Args[0], e.Args[1]
+	if a.Sort.Elem() == "" || !slices.Equal(s.pieces(a, map[int]bool{}), s.pieces(b, map[int]bool{})) {
+		return nil
+	}
+	gen := s.gens[id]
+	x, r := s.takeApart(a, gen, map[int]bool{})
+	if r != nil {
+		return r
+	}
+	y, r := s.takeApart(b, gen, map[int]bool{})
+	if r != nil {
+		return r
+	}
+	step := &kernel.Step{Rule: kernel.Regroup, Terms: []*kernel.Term{x, y}}
+	if _, err := kernel.Apply(s.env, s.scope, step); err != nil {
+		return nil
+	}
+	return s.take(step, gen)
+}

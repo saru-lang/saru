@@ -60,6 +60,9 @@ func TestProve(t *testing.T) {
 			Eq(Field(d1, 1, 0, Int), App("sum", Int, m, x))), true},
 		{"children are smaller", sq([]*Term{Eq(Tag(d1), Num(1)), Le(Num(0), x), Lt(x, Len(Field(d1, 1, 1, ListOf(data))))},
 			Lt(Rank(At(Field(d1, 1, 1, ListOf(data)), x)), Rank(d1))), true},
+		{"slices with equal ends", sq([]*Term{Le(x, y), Le(y, x), Eq(m, Slice(l, z, x))}, Eq(m, Slice(l, z, y))), true},
+		{"slices whose ends meet in one case", sq([]*Term{Le(z, y), Le(z, x), Or(Le(x, y), Eq(x, z)), Le(y, x), Eq(m, Slice(l, z, x))}, Eq(m, Slice(l, z, y))), true},
+		{"slices with equal ends inside a list", sq([]*Term{Le(Num(0), z), Le(z, y), Le(y, Len(l)), Le(Len(m), Num(100)), Le(z, x), Or(Le(x, y), Eq(x, z)), Eq(m, Slice(l, z, x)), Not(Lt(x, y))}, Eq(m, Slice(l, z, y))), true},
 		{"children unguarded", sq(nil, Lt(Rank(At(Field(d1, 1, 1, ListOf(data)), x)), Rank(d1))), false},
 	}
 	for _, c := range cases {

@@ -45,6 +45,7 @@ type search struct {
 	// nonlinear holds the products that linear facts treat as unknowns.
 	nonlinear map[int]*kernel.Term
 	differ    []int
+	needed    map[int]bool
 	undo      []func()
 	steps     []pending
 	next      int
@@ -91,7 +92,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, arithmetic bool) *ke
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), nonlinear: map[int]*kernel.Term{}, limit: limit, budget: effortLimit,
+		arith: newSimplex(), eq: newClasses(), nonlinear: map[int]*kernel.Term{}, needed: map[int]bool{}, limit: limit, budget: effortLimit,
 	}
 	as := sq.Assumptions()
 	s.next = len(as)
@@ -368,6 +369,9 @@ func (s *search) run() *result {
 			continue
 		}
 		if best < 0 {
+			best = s.unmet()
+		}
+		if best < 0 {
 			step := s.fraction()
 			if step == nil {
 				return nil
@@ -380,6 +384,24 @@ func (s *search) run() *result {
 		return s.wrapOrNil(mark, s.split(best))
 	}
 	return nil
+}
+
+// unmet finds an alternative that one model of the arithmetic leaves open.
+// Asking what is refuted moves the model, so it is not asked here.
+func (s *search) unmet() int {
+	if s.arith.check() != nil {
+		return -1
+	}
+	for _, id := range s.ors {
+		met := s.closed[id]
+		for _, c := range kernel.Cases(s.scope[id]) {
+			met = met || s.satisfied(c)
+		}
+		if !met {
+			return id
+		}
+	}
+	return -1
 }
 
 // fraction finds an unknown that the arithmetic model gives no whole value and

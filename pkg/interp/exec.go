@@ -122,6 +122,10 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, bool) {
 			*m.place(s.Place, at) = v
 		case core.Do:
 			m.run(s.Expr, at)
+		case core.Block:
+			if r, done := m.block(s.Then, at); done {
+				return r, true
+			}
 		case core.If:
 			branch := s.Else
 			if m.run(s.Expr, at).B {

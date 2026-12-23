@@ -11,6 +11,10 @@ type Def struct {
 	Params []*Term
 	Sort   Sort
 	Body   *Term
+	// Promise holds for every result, which it names Out. It was proved
+	// before the definition was admitted.
+	Promise *Term
+	Out     *Term
 }
 
 type Variant struct {
@@ -27,6 +31,18 @@ type Data struct {
 type Env struct {
 	Defs map[string]*Def
 	Data map[Sort]*Data
+}
+
+// at gives f, which speaks of the parameters of d, for one call of d.
+func (d *Def) at(f, call *Term) *Term {
+	m := map[string]*Term{}
+	for i, p := range d.Params {
+		m[p.Name] = call.Args[i]
+	}
+	if d.Out != nil {
+		m[d.Out.Name] = call
+	}
+	return f.Subst(m)
 }
 
 type Rule uint8
@@ -54,6 +70,8 @@ const (
 	RankPart
 	Product
 	Decide
+	Promised
+	Regroup
 )
 
 type Coef struct {
@@ -222,6 +240,9 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 	case Congruence:
 		return congruence(scope, s)
 
+	case Regroup:
+		return regroup(s)
+
 	case Product:
 		if h == nil || hyp(1) == nil || difference(h) == nil || difference(hyp(1)) == nil {
 			return refuse("two inequalities")
@@ -264,6 +285,37 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 		return refuse("a term")
 	}
 	return define(env, s.Rule, t)
+}
+
+// Parts lists the pieces a list is joined from, in order: single elements as
+// one-element pushes on nothing, and lists that are not joined further.
+func Parts(t *Term) []*Term {
+	switch t.Op {
+	case OpEmpty:
+		return nil
+	case OpPush:
+		return append(Parts(t.Args[0]), Push(Empty(t.Sort), t.Args[1]))
+	case OpConcat:
+		return append(Parts(t.Args[0]), Parts(t.Args[1])...)
+	}
+	return []*Term{t}
+}
+
+// regroup equates two lists joined from the same pieces in the same order.
+func regroup(s *Step) ([][]*Term, error) {
+	if len(s.Terms) != 2 || s.Terms[0].Sort != s.Terms[1].Sort || s.Terms[0].Sort.Elem() == "" {
+		return refuse("two lists")
+	}
+	a, b := Parts(s.Terms[0]), Parts(s.Terms[1])
+	if len(a) != len(b) {
+		return refuse("lists of the same pieces")
+	}
+	for i := range a {
+		if a[i].Key() != b[i].Key() {
+			return refuse("lists of the same pieces")
+		}
+	}
+	return one(Eq(s.Terms[0], s.Terms[1]))
 }
 
 // Cases lists the alternatives of a disjunctive fact, or nil.
@@ -338,11 +390,14 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 		if def == nil {
 			return nil, fmt.Errorf("no definition for %s", t.Name)
 		}
-		m := map[string]*Term{}
-		for i, p := range def.Params {
-			m[p.Name] = t.Args[i]
+		return one(equal(t, Reduce(def.at(def.Body, t))))
+
+	case rule == Promised && t.Op == OpApp:
+		def := env.Defs[t.Name]
+		if def == nil || def.Promise == nil {
+			return nil, fmt.Errorf("%s promises nothing", t.Name)
 		}
-		return one(equal(t, def.Body.Subst(m)))
+		return one(def.at(def.Promise, t))
 
 	case rule == IteCases && t.Op == OpIte:
 		c := t.Args[0]
@@ -388,7 +443,11 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 		case OpConcat:
 			return one(Eq(Len(t), Add(Len(a[0]), Len(a[1]))))
 		case OpSlice:
-			return one(Or(Lt(a[1], Num(0)), Lt(a[2], a[1]), Lt(Len(a[0]), a[2]), Eq(Len(t), Sub(a[2], a[1]))))
+			l, from, to := Len(a[0]), a[1], a[2]
+			return one(
+				Or(Lt(from, Num(0)), Lt(to, from), Lt(l, to), Eq(Len(t), Sub(to, from))),
+				Or(Lt(from, Num(0)), Lt(l, from), Le(to, l), Eq(Len(t), Sub(l, from))),
+				Or(Lt(from, to), Eq(Len(t), Num(0))))
 		}
 
 	case rule == ListRead && t.Op == OpAt:
@@ -409,7 +468,7 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 				Or(append(outside(j, a[0]), equal(t, At(a[0], j)))...),
 				Or(append(outside(k, a[1]), equal(t, At(a[1], k)))...))
 		case OpSlice:
-			return one(Or(Lt(a[1], Num(0)), Lt(Len(a[0]), a[2]), Lt(j, Num(0)), Le(Sub(a[2], a[1]), j),
+			return one(Or(Lt(a[1], Num(0)), Lt(j, Num(0)), Le(Len(l), j),
 				equal(t, At(a[0], Add(a[1], j)))))
 		}
 	}

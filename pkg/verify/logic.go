@@ -3,6 +3,7 @@ package verify
 import (
 	"fmt"
 	"math"
+	"math/big"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
@@ -49,7 +50,7 @@ type gen struct {
 	env   *kernel.Env
 	out   []*Obligation
 	count int
-	bound int
+	bound map[*core.Expr]*kernel.Term
 	fn    *core.Fn
 	name  string
 	entry env
@@ -65,9 +66,15 @@ func (g *gen) fresh(name string, s kernel.Sort) *kernel.Term {
 	return kernel.Var(fmt.Sprintf("%s@%d", name, g.count), s)
 }
 
-func (g *gen) binder() *kernel.Term {
-	g.bound++
-	return kernel.Var(fmt.Sprintf("#%d", g.bound), kernel.Int)
+// binder names the variable of a quantifier. One quantifier keeps one name, so
+// that its meaning in one place reads the same as in another.
+func (g *gen) binder(e *core.Expr) *kernel.Term {
+	v := g.bound[e]
+	if v == nil {
+		v = kernel.Var(fmt.Sprintf("#%d", len(g.bound)+1), kernel.Int)
+		g.bound[e] = v
+	}
+	return v
 }
 
 func between(lo, hi int64, t *kernel.Term) *kernel.Term {
@@ -288,8 +295,46 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 	panic("no meaning for expression at " + e.Pos.String())
 }
 
+// longest is the largest literal domain that is written out case by case.
+const longest = 16
+
+// written lists the values a quantifier ranges over when the program text
+// gives them all.
+func written(e *core.Expr) []*core.Expr {
+	number := func(n int64) *core.Expr {
+		return &core.Expr{Kind: core.Num, Pos: e.Pos, Type: &core.Type{Kind: core.Int}, Num: big.NewInt(n)}
+	}
+	var out []*core.Expr
+	switch {
+	case len(e.Args) == 2 && e.Args[0].Kind == core.Text && len(e.Args[0].Name) <= longest:
+		for _, b := range []byte(e.Args[0].Name) {
+			out = append(out, number(int64(b)))
+		}
+	case len(e.Args) == 2 && e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) <= longest:
+		out = e.Args[0].Args
+	case len(e.Args) == 3 && e.Args[0].Kind == core.Num && e.Args[1].Kind == core.Num:
+		lo, hi := e.Args[0].Num, e.Args[1].Num
+		if n := new(big.Int).Sub(hi, lo); n.IsInt64() && n.Int64() <= longest && lo.IsInt64() {
+			for i := int64(0); i < n.Int64(); i++ {
+				out = append(out, number(lo.Int64()+i))
+			}
+		}
+	}
+	return out
+}
+
 func (g *gen) quantified(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kernel.Term {
-	v := g.binder()
+	if cases := written(e); cases != nil {
+		all := make([]*kernel.Term, len(cases))
+		for i, x := range cases {
+			all[i] = g.term(e.Args[len(e.Args)-1], in.with(e.Name, g.term(x, in, guard, visit)), guard, visit)
+		}
+		if e.Kind == core.All {
+			return kernel.And(all...)
+		}
+		return kernel.Or(all...)
+	}
+	v := g.binder(e)
 	of := v
 	var domain []*kernel.Term
 	switch len(e.Args) {

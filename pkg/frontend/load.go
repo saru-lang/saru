@@ -211,13 +211,20 @@ func (c *checker) definitions() {
 		}
 		c.known(d.Pos, d.Result, false)
 	}
-	calls := map[string][]string{}
+	calls, promised := map[string][]string{}, map[string][]string{}
 	for _, d := range c.prog.Defs {
 		c.begin(d.Params, d.Pos)
-		c.spec = !d.Ghost
 		c.measure(d.Decreases)
+		c.spec = !d.Ghost
 		d.Body = c.ghost(d.Body, d.Result)
 		calls[d.Name] = c.called
+		c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
+		c.spec = !d.Ghost
+		for i, e := range d.Checks {
+			d.Checks[i] = c.ghost(e, boolean)
+		}
+		calls[d.Name] = append(calls[d.Name], c.called...)
+		promised[d.Name] = c.called
 	}
 	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, calls)
 	sorted := make([]*core.Def, len(order))
@@ -225,6 +232,11 @@ func (c *checker) definitions() {
 		d := c.prog.Defs[i]
 		d.Group = group[d.Name]
 		sorted[at] = d
+		for _, n := range promised[d.Name] {
+			if group[n] == group[d.Name] {
+				core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
+			}
+		}
 		recursion(d.Pos, d.Name, d.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases })
 	}
 	c.prog.Defs = sorted
@@ -266,8 +278,10 @@ func (c *checker) declareSpec(s *core.Spec) {
 		s.Returns = c.ghost(s.Returns, s.Result.Type)
 		return
 	}
-	c.begin(append(append([]core.Param{}, s.Params...), s.Result), s.Pos)
-	c.spec = true
+	if !s.Law {
+		c.begin(append(append([]core.Param{}, s.Params...), s.Result), s.Pos)
+		c.spec = true
+	}
 	for i, e := range s.Checks {
 		s.Checks[i] = c.ghost(e, boolean)
 	}

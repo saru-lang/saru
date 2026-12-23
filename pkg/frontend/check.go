@@ -71,8 +71,8 @@ func (c *checker) measure(es []*core.Expr) {
 func (c *checker) implements(f *core.Fn) {
 	s := f.Implements
 	bad := func(format string, args ...any) { core.Fail(f.Pos, "signature", format, args...) }
-	if f.Proof {
-		bad("a proof fn cannot implement a spec")
+	if f.Proof != s.Law {
+		bad("a proof fn implements a law, and any other fn a spec")
 	}
 	if len(f.Requires) > 0 {
 		core.Fail(f.Requires[0].Pos, "weakened-spec", "%s implements a spec, so it cannot add a requires clause", f.Name)
@@ -94,6 +94,7 @@ func (c *checker) implements(f *core.Fn) {
 		}
 	}
 	switch {
+	case s.Law:
 	case f.Result.Kind != core.Unit && muts > 0:
 		bad("%s returns a value, so it cannot also change a parameter its spec does not mention", f.Name)
 	case f.Result.Kind == core.Unit && muts != 1:
@@ -261,7 +262,7 @@ func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)
 
 func (c *checker) stmt(s *core.Stmt) {
 	proof := c.fnc.Proof
-	if proof && (s.Kind == core.While || s.Kind == core.Assign || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
+	if proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
 		core.Fail(s.Pos, "ghost", "a proof fn holds only ghost let, proof calls, assert, if, match and return")
 	}
 	switch s.Kind {
@@ -289,6 +290,8 @@ func (c *checker) stmt(s *core.Stmt) {
 		}
 	case core.Assert:
 		s.Expr = c.ghost(s.Expr, boolean)
+	case core.Block:
+		s.Then = c.block(s.Then)
 	case core.If:
 		s.Expr = c.condition(s.Expr)
 		c.branches(s.Pos, []*[]*core.Stmt{&s.Then, &s.Else}, func(i int) {
@@ -353,13 +356,23 @@ func (c *checker) while(s *core.Stmt) {
 			}
 		}
 	}
-	c.live, c.done = start, false
+	c.live, c.done = start, s.Expr.Endless()
 }
 
 func (c *checker) match(s *core.Stmt) {
+	if s.Expr.Kind == core.Call && !c.fnc.Proof && c.variants[s.Expr.Name].decl == nil {
+		c.matchCall(s)
+		return
+	}
 	var t *core.Type
 	var root *binding
-	if c.fnc.Proof {
+	if s.Take {
+		if c.fnc.Proof || s.Expr.Kind != core.Var {
+			core.Fail(s.Pos, "moved", "match take needs a variable that holds the value")
+		}
+		s.Expr = c.value(s.Expr, nil)
+		t = s.Expr.Type
+	} else if c.fnc.Proof {
 		s.Expr = c.ghost(s.Expr, nil)
 		t = s.Expr.Type
 	} else {
@@ -387,20 +400,44 @@ func (c *checker) match(s *core.Stmt) {
 		if !c.fnc.Proof {
 			fields = decl.Machine[a.Variant].Fields
 		}
+		var held []string
 		for k, n := range a.Binds {
+			owned := s.Take && c.prog.Owns(fields[k].Type)
+			if n == "_" && owned {
+				n = fmt.Sprintf(".unused%d", k)
+			}
 			if n == "_" {
 				continue
 			}
-			b := &binding{typ: fields[k].Type, ghost: c.fnc.Proof, bound: true}
-			if b.typ.Kind == core.Named || b.typ.Kind == core.Vec {
+			b := &binding{typ: fields[k].Type, ghost: c.fnc.Proof, bound: !s.Take}
+			if !s.Take && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)
 			a.Binds[k] = b.id
+			if owned {
+				held = append(held, b.id)
+			}
 		}
 		a.Body = c.block(a.Body)
+		if !c.done {
+			a.Body = append(a.Body, c.release(a.Pos, held)...)
+		}
 		c.scope = outer
 	})
+}
+
+// matchCall gives the result of a call a name, so that its parts can move.
+func (c *checker) matchCall(s *core.Stmt) {
+	f := c.prog.Fn(s.Expr.Name)
+	if f == nil || f.Proof {
+		core.Fail(s.Expr.Pos, "unknown-name", "there is no fn named %s that runs", s.Expr.Name)
+	}
+	inner := *s
+	inner.Take = true
+	inner.Expr = &core.Expr{Kind: core.Var, Pos: s.Expr.Pos, Name: fmt.Sprintf(".match%d.%d", s.Pos.Line, s.Pos.Col)}
+	name := &core.Stmt{Kind: core.Let, Pos: s.Pos, Name: inner.Expr.Name, Type: f.Result, Expr: s.Expr}
+	*s = core.Stmt{Kind: core.Block, Pos: s.Pos, Then: c.block([]*core.Stmt{name, &inner})}
 }
 
 func (c *checker) byID(id string) *binding {

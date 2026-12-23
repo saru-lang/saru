@@ -123,6 +123,9 @@ type Expr struct {
 	Arms    []*Arm
 }
 
+// Endless says that a loop with this condition is left only by a return.
+func (e *Expr) Endless() bool { return e.Kind == Truth && e.Name == "True" }
+
 // Arm is one case of a match. Binds names the variant's fields, "_" for none.
 type Arm struct {
 	Pos     Pos
@@ -163,23 +166,28 @@ type TypeDecl struct {
 	Machine []Variant
 }
 
-// Def is a total function of the specification language.
+// Def is a total function of the specification language. Checks hold for each
+// of its results, which they call ResultName.
 type Def struct {
-	Pos       Pos
-	Name      string
-	Params    []Param
-	Result    *Type
-	Decreases []*Expr
-	Body      *Expr
-	Group     int
-	Ghost     bool
+	Pos        Pos
+	Name       string
+	Params     []Param
+	Result     *Type
+	ResultName string
+	Checks     []*Expr
+	Decreases  []*Expr
+	Body       *Expr
+	Group      int
+	Ghost      bool
 }
 
 // Spec states what an implementation must do, either by computing the answer
-// (Returns) or by checking one (Checks).
+// (Returns) or by checking one (Checks). A law has no result: it states what
+// holds for all inputs, and a proof fn shows it.
 type Spec struct {
 	Pos      Pos
 	Name     string
+	Law      bool
 	Params   []Param
 	Result   Param
 	Requires []*Expr
@@ -196,17 +204,20 @@ const (
 	If
 	While
 	Match
+	Block
 	Assert
 	Return
 	Free
 )
 
 type Stmt struct {
-	Kind       StmtKind
-	Pos        Pos
-	Name       string
-	Ghost      bool
-	Mut        bool
+	Kind  StmtKind
+	Pos   Pos
+	Name  string
+	Ghost bool
+	Mut   bool
+	// Take says that a match moves the fields out of its subject.
+	Take       bool
 	Type       *Type
 	Place      *Expr
 	Expr       *Expr

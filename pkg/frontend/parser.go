@@ -30,7 +30,7 @@ func init() {
 		"def", "spec", "fn", "proof", "let", "mut", "ghost", "if", "else", "while", "return", "require", "requires",
 		"ensures", "check", "invariant", "decreases", "implements", "assert", "and", "or", "not", "for", "in", "range",
 		"all", "any", "old", "len", "set", "size", "int", "bool", "i64", "u8", "list", "bytes", "Vec", "True", "False",
-		"result", "type", "struct", "enum", "match", "case", "is", "const", "use", "push", "pop", "replace", "clone",
+		"result", "type", "struct", "enum", "match", "case", "is", "const", "use", "push", "pop", "replace", "clone", "law", "take",
 	} {
 		reserved[w] = true
 	}
@@ -198,14 +198,29 @@ func (p *parser) use(src *source) {
 func (p *parser) def(src *source, pos core.Pos, ghost bool) {
 	d := &core.Def{Name: p.name().text, Pos: pos, Ghost: ghost}
 	d.Params = p.params("(", ")", p.specType)
-	p.expect("->")
-	d.Result = p.specType()
-	p.expect(":")
+	r := p.result()
+	d.Result, d.ResultName = r.Type, r.Name
 	if p.accept("decreases") {
 		d.Decreases = p.exprs()
 	}
+	for p.accept("check") {
+		d.Checks = append(d.Checks, p.expr())
+	}
 	d.Body = p.returns()
 	src.defs = append(src.defs, d)
+}
+
+// result parses "-> TYPE:" or "-> NAME: TYPE:".
+func (p *parser) result() core.Param {
+	p.expect("->")
+	r := core.Param{Name: "result"}
+	if p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline {
+		r.Name = p.name().text
+		p.expect(":")
+	}
+	r.Type = p.specType()
+	p.expect(":")
+	return r
 }
 
 func (p *parser) exprs() []*core.Expr {
@@ -242,14 +257,7 @@ func (p *parser) specFile(src *source) {
 		case "spec":
 			s := &core.Spec{Name: p.name().text, Pos: t.pos}
 			s.Params = p.params("(", ")", p.specType)
-			p.expect("->")
-			s.Result.Name = "result"
-			if p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline {
-				s.Result.Name = p.name().text
-				p.expect(":")
-			}
-			s.Result.Type = p.specType()
-			p.expect(":")
+			s.Result = p.result()
 			for p.accept("require") {
 				s.Requires = append(s.Requires, p.expr())
 			}
@@ -261,8 +269,20 @@ func (p *parser) specFile(src *source) {
 				s.Returns = p.returns()
 			}
 			src.specs = append(src.specs, s)
+		case "law":
+			s := &core.Spec{Name: p.name().text, Pos: t.pos, Law: true, Result: core.Param{Name: "result", Type: kind(core.Unit)}}
+			s.Params = p.params("(", ")", p.specType)
+			p.expect(":")
+			for p.accept("require") {
+				s.Requires = append(s.Requires, p.expr())
+			}
+			for p.is("check") || s.Checks == nil {
+				p.expect("check")
+				s.Checks = append(s.Checks, p.expr())
+			}
+			src.specs = append(src.specs, s)
 		default:
-			core.Fail(t.pos, "syntax", "expected use, const, type, def or spec, found %q", t.text)
+			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec or law, found %q", t.text)
 		}
 	}
 }
@@ -413,7 +433,7 @@ func (p *parser) stmt() []*core.Stmt {
 		}
 		return []*core.Stmt{s}
 	case p.accept("match"):
-		s.Kind, s.Expr = core.Match, p.expr()
+		s.Kind, s.Take, s.Expr = core.Match, p.accept("take"), p.expr()
 		p.expect("{")
 		for !p.accept("}") {
 			a := p.pattern()
@@ -487,7 +507,8 @@ func (p *parser) counted(s *core.Stmt) []*core.Stmt {
 	let := func(name string, mut bool, e *core.Expr) *core.Stmt {
 		return &core.Stmt{Kind: core.Let, Pos: i.pos, Name: name, Mut: mut, Type: kind(core.I64), Expr: e}
 	}
-	return []*core.Stmt{let(from, false, args[0]), let(i.text, true, v(from)), let(end, false, args[1]), s}
+	body := []*core.Stmt{let(from, false, args[0]), let(i.text, true, v(from)), let(end, false, args[1]), s}
+	return []*core.Stmt{{Kind: core.Block, Pos: s.Pos, Then: body}}
 }
 
 func number(pos core.Pos, n int64) *core.Expr {

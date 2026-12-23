@@ -22,8 +22,11 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 			return false
 		}
 		tried++
-		out, err := Run(prog, f, args)
 		why := ""
+		out, err := &Value{}, error(nil)
+		if !s.Law {
+			out, err = Run(prog, f, args)
+		}
 		switch {
 		case err == errBudget:
 			why = "does not finish within the step budget"
@@ -33,7 +36,9 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 			if why, err = Judge(prog, s, args, out); err != nil || why == "" {
 				return false
 			}
-			why = "returns " + out.String() + ", but " + why
+			if !s.Law {
+				why = "returns " + out.String() + ", but " + why
+			}
 		}
 		shown := make([]string, len(args))
 		for i, a := range args {
@@ -117,13 +122,13 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return BoolValue(g.r.Intn(2) == 0)
 	case core.U8:
 		return IntValue(int64(g.r.Intn(256)))
-	case core.I64:
+	case core.I64, core.Int:
 		if g.wild && g.r.Intn(8) == 0 {
 			return IntValue(extremes[g.r.Intn(len(extremes))])
 		}
 		return IntValue(int64(g.r.Intn(2*size+3) - size - 1))
-	case core.Slice, core.Vec:
-		if t.Elem.Kind == core.U8 {
+	case core.Slice, core.Vec, core.List:
+		if t.Elem.Kind == core.U8 || t.Elem.Kind == core.Int && g.r.Intn(2) == 0 {
 			var b strings.Builder
 			for n := g.r.Intn(2*size + 1); n > 0; n-- {
 				if g.wild && g.r.Intn(12) == 0 {
@@ -141,9 +146,13 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return v
 	}
 	d := g.prog.Type(t.Name)
-	k := g.r.Intn(len(d.Machine))
-	v := &Value{Kind: core.Named, Name: d.Machine[k].Name, Variant: k}
-	for _, f := range d.Machine[k].Fields {
+	variants := d.Machine
+	if variants == nil {
+		variants = d.Logic
+	}
+	k := g.r.Intn(len(variants))
+	v := &Value{Kind: core.Named, Name: variants[k].Name, Variant: k}
+	for _, f := range variants[k].Fields {
 		v.Parts = append(v.Parts, g.value(f.Type, size/2))
 	}
 	return v

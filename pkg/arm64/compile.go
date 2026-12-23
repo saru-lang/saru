@@ -203,6 +203,8 @@ func (c *compiler) stmt(s *core.Stmt) {
 		c.move(n)
 	case core.Do:
 		c.effect(s.Expr)
+	case core.Block:
+		c.block(s.Then)
 	case core.If:
 		no, end := c.unique("else"), c.unique("end")
 		c.expr(s.Expr)
@@ -279,7 +281,13 @@ func (c *compiler) match(s *core.Stmt) {
 			}
 			c.ldr(0, fp, at)
 			from := c.offset(s.Expr.Type, a.Variant, i)
-			if c.locals[n].Mode == core.Own {
+			if t := c.locals[n].Type; c.locals[n].Mode == core.Own && !scalar(t) {
+				c.advance(0, 8*from)
+				c.mov(1, 0)
+				c.frame(0, c.slots[n])
+				c.move(c.words(t))
+				continue
+			} else if scalar(t) {
 				c.ldr(0, 0, from)
 			} else {
 				c.advance(0, 8*from)

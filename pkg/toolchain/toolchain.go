@@ -111,8 +111,24 @@ func Check(dir string) (*Result, error) {
 		}
 		d.Counterexample = shown[f.Name]
 	}
+	r.Diagnostics = append(r.Diagnostics, open(prog)...)
 	r.OK = len(r.Diagnostics) == 0
 	return r, nil
+}
+
+// open lists what the specs promise and no code or proof delivers.
+func open(prog *core.Program) []*core.Diagnostic {
+	met := map[*core.Spec]bool{}
+	for _, f := range prog.Fns {
+		met[f.Implements] = true
+	}
+	var out []*core.Diagnostic
+	for _, s := range prog.Specs {
+		if !met[s] {
+			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name})
+		}
+	}
+	return out
 }
 
 func Approve(dir string) error {

@@ -28,6 +28,11 @@ func (s *search) lemmaRound() (bool, *result) {
 		added = true
 		return s.take(step, gen)
 	}
+	for _, id := range s.differ[:len(s.differ):len(s.differ)] {
+		if r := s.regroup(id); r != nil {
+			return true, r
+		}
+	}
 	terms := s.terms[:len(s.terms):len(s.terms)]
 	for _, k := range terms {
 		if r := s.define(k, try); r != nil {
@@ -148,7 +153,19 @@ func (s *search) define(k known, try maker) *result {
 			return give(kernel.DivMod, t, k.gen)
 		}
 	case kernel.OpApp:
-		if s.env.Defs[t.Name] != nil && k.gen < s.limit {
+		if s.env.Defs[t.Name] == nil {
+			break
+		}
+		if s.env.Defs[t.Name].Promise != nil {
+			if r := give(kernel.Promised, t, k.gen); r != nil {
+				return r
+			}
+		}
+		if ground(t) && (k.gen == 0 || s.needed[t.Key()]) {
+			s.follow(t)
+			return give(kernel.Unfold, t, k.gen)
+		}
+		if k.gen < s.limit {
 			return give(kernel.Unfold, t, k.gen+1)
 		}
 	case kernel.OpAt:

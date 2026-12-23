@@ -56,7 +56,7 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
-	for _, p := range packages {
+	for _, p := range append([]string{"../../examples/ledger", "../../examples/json"}, packages...) {
 		r := check(t, load(t, p))
 		for _, d := range r.Diagnostics {
 			t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
@@ -78,6 +78,8 @@ spec first(xs: list[int]) -> int:
     return xs[0]
 spec wide(x: int) -> int:
     return x + 1
+law grows(x: int):
+    check x * x > x
 spec clear(before: list[int]) -> after: list[int]:
     check len(after) == len(before)
     check all(x == 0 for x in after)
@@ -94,6 +96,11 @@ spec clear(before: list[int]) -> after: list[int]:
 		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b(); } proof fn b() ensures 1 == 2 { proof a(); }`, "termination", ""},
 		{"ghost leaks", `fn double(x: i64) -> i64 implements double { ghost let y = 2 * x; return y; }`, "ghost", ""},
 		{"aliasing", `fn two(a: &mut [i64], b: &mut [i64]) { } fn clear(xs: &mut [i64]) implements clear { two(&mut xs, &mut xs); }`, "aliasing", ""},
+		{"false law", `proof fn grows(x: int) implements grows { }`, "unproved", "grows("},
+		{"used after a move", `fn double(x: i64) -> i64 implements double { let a: Vec<i64> = [x]; let b: Vec<i64> = a; return a[0]; }`, "moved", ""},
+		{"moved in a loop", `fn eat(a: Vec<i64>) { } fn double(x: i64) -> i64 implements double { let a: Vec<i64> = []; for i in range(2) { eat(a); } return 2 * x; }`, "moved", ""},
+		{"changed while matched", `enum E { A(xs: Vec<i64>), B } fn f(e: &mut E) { match e { A(xs) => { e = B; } B => { } } }`, "borrowed", ""},
+		{"used after match take", `enum E { A(xs: Vec<i64>), B } fn f(e: E) -> i64 { match take e { A(xs) => { } B => { } } match e { A(xs) => { return 1; } B => { return 0; } } }`, "moved", ""},
 		{"stale fact", `fn poke(xs: &mut [i64]) requires len(xs) > 0 { xs[0] = 1; }
 fn clear(xs: &mut [i64]) implements clear { if len(xs) == 1 { xs[0] = 0; poke(&mut xs); assert xs[0] == 0; } }`, "unproved", ""},
 	}
@@ -111,9 +118,22 @@ fn clear(xs: &mut [i64]) implements clear { if len(xs) == 1 { xs[0] = 0; poke(&m
 	}
 }
 
-func TestNonTerminatingDefIsRejected(t *testing.T) {
-	r := check(t, map[string]string{"a.spec": "def bad(n: int) -> int:\n decreases n\n return bad(n) + 1\n"})
-	if r.OK {
+func TestBadDefIsRejected(t *testing.T) {
+	for name, spec := range map[string]string{
+		"endless":             "def bad(n: int) -> int:\n decreases n\n return bad(n) + 1\n",
+		"false promise":       "def bad(n: int) -> r: int:\n check r > n\n return n\n",
+		"promise of itself":   "def bad(n: int) -> r: int:\n decreases n\n check bad(n) == r + 1\n return 0\n",
+		"ends by its promise": "def bad(n: int) -> r: int:\n decreases n\n check r < n\n return bad(bad(n)) \n",
+	} {
+		if check(t, map[string]string{"a.spec": spec}).OK {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestUnmetSpecIsRejected(t *testing.T) {
+	r := check(t, map[string]string{"a.spec": "law sum(x: int):\n check x + x == 2 * x\n"})
+	if r.OK || r.Diagnostics[0].Code != "unimplemented-spec" {
 		t.Fatal("accepted")
 	}
 }

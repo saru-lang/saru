@@ -58,6 +58,9 @@ func Verify(prog *core.Program, cache string) (*Report, error) {
 		o.Sequent.Goal.Settle()
 		for _, d := range o.Env.Defs {
 			d.Body.Settle()
+			if d.Promise != nil {
+				d.Promise.Settle()
+			}
 			for _, p := range d.Params {
 				p.Settle()
 			}
@@ -129,7 +132,8 @@ func fingerprint(o *Obligation) string {
 		names[n] = true
 	}
 	for _, n := range sortedNames(names) {
-		fmt.Fprintf(h, "%s %s %s\n", n, o.Env.Defs[n].Params, o.Env.Defs[n].Body)
+		d := o.Env.Defs[n]
+		fmt.Fprintf(h, "%s %s %s %s %s\n", n, d.Params, d.Body, d.Out, d.Promise)
 	}
 	for _, f := range o.Sequent.Assumptions() {
 		fmt.Fprintln(h, f)

@@ -141,7 +141,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		if c.spec && d.Ghost {
 			core.Fail(e.Pos, "weakened-spec", "a spec cannot use %s, which the implementation defines", d.Name)
 		}
-		c.called = append(c.called, d.Name)
+		if c.fnc == nil {
+			c.called = append(c.called, d.Name)
+		}
 		arity(e, len(d.Params))
 		for i, p := range d.Params {
 			sub(i, p.Type)
