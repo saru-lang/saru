@@ -1494,8 +1494,8 @@ func (l *lowering) runtime(sym string, results int, args ...*Value) []*Value {
 	return out
 }
 
-// service runs a program that goes on. Its arguments are a port and the path
-// of a log, and f returns only with the number of an error.
+// service runs a program that goes on. Its arguments are where to listen and
+// the path of a log, and f returns only with the number of an error.
 func (c *compiler) service(f *core.Fn) {
 	l, regs := c.start("main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
@@ -1505,14 +1505,13 @@ func (c *compiler) service(f *core.Fn) {
 	bad.Cold = true
 	l.branch(l.op(Eq, regs[0], l.num(3)), good, bad)
 	l.begin(bad)
-	l.text(l.runtime, "usage: PROGRAM PORT LOGFILE\n")
+	l.text(l.runtime, "usage: PROGRAM [ADDRESS:]PORT LOGFILE\n")
 	l.runtime("exit", 0, l.num(ExitBadArguments))
 	l.jump(good)
 	l.begin(good)
-	port := l.runtime("parse", 1, l.load(8, regs[1], 8, state))[0]
-	path := l.load(8, regs[1], 16, state)
+	place, path := l.load(8, regs[1], 8, state), l.load(8, regs[1], 16, state)
 	l.graph.sites[f.Name] = 2
-	result, _ := l.invoke(f, [][]*Value{{port}, {path, l.runtime("length", 2, path)[1]}})
+	result, _ := l.invoke(f, [][]*Value{{place, l.runtime("length", 2, place)[1]}, {path, l.runtime("length", 2, path)[1]}})
 	l.text(l.runtime, "the service ended with error ")
 	l.runtime("print", 0, l.op(Sub, l.num(0), result[0]))
 	l.text(l.runtime, "\n")

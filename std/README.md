@@ -14,7 +14,7 @@ A module has the path of the package in Go's standard library that does the same
 | `strconv` | Numbers in text | no floats |
 | `map` | Hash table, which in Go is part of the language | no removal |
 | `math/bits` | What `& \| ^ << >>` mean, and laws about them | done |
-| `net/http` | HTTP/1.1 | the server has no TLS, one thread, no time limit for idle connections and a log that only grows; the client writes calls and reads replies, and the program that uses it sends them |
+| `net/http` | HTTP/1.1 | the server has no TLS, one thread and a log that only grows; the client writes calls and reads replies, and the program that uses it sends them |
 | `net/netip` | Addresses of version 4 and 6 | done |
 | `net/url` | URLs and percent encoding | done |
 | `crypto/tls` | TLS 1.3 | the side of a client, with X25519 and ChaCha20-Poly1305 only |

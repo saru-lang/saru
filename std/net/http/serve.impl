@@ -1,3 +1,4 @@
+use std.net.netip
 use std.strconv
 use std.strings
 use std.syscall
@@ -332,7 +333,8 @@ proof fn first_and_rest(xs: list[bytes])
 const AGAIN = -35       # there is nothing to read, or no room to write
 const DISTURBED = -4    # a signal came first
 
-struct Connection { input: bytes, output: bytes, sent: i64, ends: bool }
+# moved is when something last went to or fro.
+struct Connection { input: bytes, output: bytes, sent: i64, ends: bool, open: bool, moved: i64 }
 
 # What to send to a socket: out from here to where the next part starts.
 struct Part { socket: i64, from: i64, ends: bool }
@@ -378,10 +380,11 @@ fn hang_up(socket: i64, mut c: Connection)
     let output = c.output.replace([])
     c.sent = 0
     c.ends = False
+    c.open = False
     let done = syscall.close(socket)
 }
 
-fn accept_all(queue: i64, listener: i64, mut all_of: [Connection])
+fn accept_all(queue: i64, listener: i64, mut all_of: [Connection], at: i64)
     requires all(fine(c) for c in all_of)
     ensures all(fine(c) for c in all_of)
 {
@@ -396,8 +399,10 @@ fn accept_all(queue: i64, listener: i64, mut all_of: [Connection])
             invariant all(fine(c) for c in all_of)
             decreases socket - len(all_of) + 1
         {
-            all_of.push(Connection([], [], 0, False))
+            all_of.push(Connection([], [], 0, False, False, 0))
         }
+        all_of[socket].open = True
+        all_of[socket].moved = at
         if syscall.watch(queue, socket, 0) < 0 {
             hang_up(socket, mut all_of[socket])
         }
@@ -406,7 +411,7 @@ fn accept_all(queue: i64, listener: i64, mut all_of: [Connection])
 
 # Sends data after what the connection still waits to send. The log is empty,
 # for the disk has it.
-fn deliver(queue: i64, socket: i64, mut c: Connection, data: view bytes, ends: bool, log: bytes)
+fn deliver(queue: i64, socket: i64, mut c: Connection, data: view bytes, ends: bool, at: i64, log: bytes)
     requires log == "" and fine(c)
     ensures fine(c)
 {
@@ -435,6 +440,7 @@ fn deliver(queue: i64, socket: i64, mut c: Connection, data: view bytes, ends: b
             return
         }
         if n > 0 {
+            c.moved = at
             c.sent += n
         }
         if c.sent == len(c.output) {
@@ -467,6 +473,7 @@ fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: [Pa
         hang_up(socket, mut c)
         return
     }
+    c.moved = at
     let from = len(out)
     let done = take_turns(mut app, mut log, mut out, inbox, at, disk)
     let old_input = c.input.replace([])
@@ -476,7 +483,7 @@ fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: [Pa
     parts.push(Part(socket, from, not done.keep))
 }
 
-fn deliver_all(queue: i64, mut all_of: [Connection], parts: [Part], out: bytes, log: bytes)
+fn deliver_all(queue: i64, mut all_of: [Connection], parts: [Part], out: bytes, at: i64, log: bytes)
     requires log == "" and all(fine(c) for c in all_of)
     ensures all(fine(c) for c in all_of)
 {
@@ -490,17 +497,82 @@ fn deliver_all(queue: i64, mut all_of: [Connection], parts: [Part], out: bytes, 
         }
         let socket = parts[i].socket
         if 0 <= from and from <= to and to <= len(out) and 0 <= socket and socket < len(all_of) {
-            deliver(queue, socket, mut all_of[socket], out[from:to], parts[i].ends, log)
+            deliver(queue, socket, mut all_of[socket], out[from:to], parts[i].ends, at, log)
         }
     }
 }
 
-# Runs a program that takes requests at a port of this computer and keeps its
-# log in the file at path, which ends with a zero. It returns only when the
-# system fails it, with the number of the error.
-fn serve[S: Server](port: i64, path: bytes) -> i64
+const IDLE = 60000      # how long, in milliseconds, a connection may do nothing
+const PAUSE = 5000      # how often to look for such connections
+
+fn hang_up_idle(mut all_of: [Connection], at: i64)
+    requires 0 <= at < TIME and all(fine(c) for c in all_of)
+    ensures all(fine(c) for c in all_of)
 {
-    if port < 0 or port > 65535 or len(path) == 0 {
+    let n = len(all_of)
+    for i in range(n)
+        invariant len(all_of) == n and all(fine(c) for c in all_of)
+    {
+        # The clock may be set back.
+        if all_of[i].moved > at {
+            all_of[i].moved = at
+        }
+        if all_of[i].open and all_of[i].moved < at - IDLE {
+            hang_up(i, mut all_of[i])
+        }
+    }
+}
+
+# The address that a text such as "0.0.0.0:80" or "80" names, and the port. An
+# address of -1 says that it names none.
+struct Place { address: i64, port: i64 }
+
+fn place_of(s: bytes) -> Place
+    ensures -1 <= result.address < 4294967296 and 0 <= result.port < 65536
+{
+    let mut colon = -1
+    for i in range(len(s))
+        invariant -1 <= colon < i
+    {
+        if s[i] == ':' {
+            colon = i
+        }
+    }
+    let port = s[colon + 1:]
+    if len(port) > 5 or not strconv.is_number(port) {
+        return Place(-1, 0)
+    }
+    let number = strconv.number(port)
+    if number > 65535 {
+        return Place(-1, 0)
+    }
+    if colon < 0 {
+        return Place(2130706433, number)
+    }
+    match netip.parse(s[:colon]) {
+        Address(a) => {
+            if len(a) == 4 {
+                return Place((256 * a[0] + a[1]) * 65536 + 256 * a[2] + a[3], number)
+            }
+        }
+        Wrong => {
+        }
+    }
+    return Place(-1, 0)
+}
+
+# Runs a program that takes requests at a place, as place_of reads it, and keeps
+# its log in the file at path. Both texts end with a zero. It returns only when
+# the system fails it, with the number of the error.
+fn serve[S: Server](place: bytes, path: bytes) -> i64
+{
+    if len(place) == 0 or len(path) == 0 {
+        return -22
+    }
+    let to = place_of(place[:len(place) - 1])
+    let address = to.address
+    let port = to.port
+    if address < 0 {
         return -22
     }
     if path[len(path) - 1] != 0 {
@@ -526,7 +598,7 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
     ghost let mut disk: list[int] = old_log[:whole]
     let gone = old_log.replace([])
 
-    let listener = syscall.listen(port)
+    let listener = syscall.listen(port, address)
     if listener < 0 {
         return listener
     }
@@ -545,10 +617,12 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
     let mut out: bytes = []
     let mut inbox: bytes = []
     let mut parts: [Part] = []
+    let mut swept = syscall.now()
     for round in range(9223372036854775807)
+        invariant 0 <= swept < TIME
         invariant log == "" and intact(disk) and app.after(logged(disk)) and all(fine(c) for c in all_of)
     {
-        let n = syscall.wait(queue, mut events, -1)
+        let n = syscall.wait(queue, mut events, PAUSE)
         if n < 0 and n != DISTURBED {
             return n
         }
@@ -561,7 +635,7 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
         {
             let socket = events[2 * i]
             if socket == listener {
-                accept_all(queue, listener, mut all_of)
+                accept_all(queue, listener, mut all_of, at)
             } else if events[2 * i + 1] == 1 {
                 parts.push(Part(socket, len(out), False))
             } else if 0 <= socket and socket < len(all_of) {
@@ -576,7 +650,11 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
             ghost disk = disk + log
             log.clear()
         }
-        deliver_all(queue, mut all_of, parts, out, log)
+        deliver_all(queue, mut all_of, parts, out, at, log)
+        if at < swept or at - swept >= PAUSE {
+            hang_up_idle(mut all_of, at)
+            swept = at
+        }
     }
     return 0
 }

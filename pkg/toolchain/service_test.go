@@ -71,6 +71,72 @@ func (s *server) talk(pieces ...string) string {
 	return string(out)
 }
 
+// A place with an address is taken as it is, and idle connections end.
+func TestServicePlacesAndIdleConnections(t *testing.T) {
+	lib := t.TempDir()
+	if err := os.CopyFS(lib, os.DirFS("../../std")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(lib, "net", "http", "serve.impl")
+	source, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick := strings.NewReplacer("const IDLE = 60000 ", "const IDLE = 600 ", "const PAUSE = 5000 ", "const PAUSE = 100 ").Replace(string(source))
+	if quick == string(source) {
+		t.Fatal("the limits are written in another way")
+	}
+	if err := os.WriteFile(file, []byte(quick), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATTEST_STD", lib)
+	s := serveShop(t)
+	c, err := net.Dial("tcp", s.address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	for range 4 { // a connection in use stays
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(c, "GET /customer/1 HTTP/1.1\r\n\r\n")
+		if n, err := c.Read(make([]byte, 4096)); n == 0 {
+			t.Fatal("a busy connection ended: ", err)
+		}
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF || time.Since(start) < 1700*time.Millisecond {
+		t.Error("an idle connection:", err, "after", time.Since(start))
+	}
+	if got := s.talk("GET /customer/1 HTTP/1.1\r\n\r\n"); !strings.HasPrefix(got, "HTTP/1.1 404") {
+		t.Errorf("after that, a new connection got %q", got)
+	}
+	s.kill()
+	for place, fine := range map[string]bool{
+		"127.0.0.1:%d": true, "0.0.0.0:%d": true, "8.8.8.8:%d": false, "x:%d": false, "::1:%d": false, "70000": false, "": false, "-1": false,
+	} {
+		if strings.Contains(place, "%d") {
+			place = fmt.Sprintf(place, s.port)
+		}
+		s.cmd = exec.Command(s.exe, place, s.log)
+		if err := s.cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		taken := false
+		for i := 0; i < 50 && !taken; i++ {
+			if c, err := net.Dial("tcp", s.address()); err == nil {
+				taken = true
+				c.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		s.kill()
+		if taken != fine {
+			t.Errorf("at %q it takes connections: %v", place, taken)
+		}
+	}
+}
+
 func post(body string) string {
 	return fmt.Sprintf("POST / HTTP/1.1\r\nHost: x\r\ncontent-LENGTH:  %d \r\n\r\n%s", len(body), body)
 }

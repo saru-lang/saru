@@ -85,10 +85,11 @@ var system = map[string]func(c *compiler){
 		c.madd(0, 0, 3, 1)
 		c.addi(sp, sp, 16)
 	},
-	// listen(port) takes connections from this computer.
+	// listen(port, address) takes connections at an address of this computer.
 	"syscall.listen": func(c *compiler) {
 		failed, end := c.unique("failed"), c.unique("end")
 		c.mov(7, 0)
+		c.one(0xDAC00C00, 9, 1) // the address with its highest byte first
 		family, reuse := uint64(0x02_10), uint64(0x0004)
 		if c.linux {
 			family, reuse = 0x00_02, 2
@@ -103,8 +104,9 @@ var system = map[string]func(c *compiler){
 		c.mov(6, 0)
 		c.option(reuse) // SO_REUSEADDR
 		// The address: its size on macOS, its family, the port with its high byte
-		// first, and 127.0.0.1.
-		c.load(1, 0x0100007F_0000_0000|family)
+		// first, and the address.
+		c.load(1, family)
+		c.orr(1, 1, 9)
 		c.lsri(2, 7, 8)
 		c.addShift(1, 1, 2, 16)
 		c.andi(2, 7, must(bitmask(0xFF)))

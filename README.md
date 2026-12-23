@@ -84,7 +84,7 @@ A program reaches the network as well:
 bin/attest run examples/fetch fetch https://api.github.com/zen
 ```
 
-A service runs until it is stopped. It takes a port, on which it answers this machine only, and the file of its log:
+A service runs until it is stopped. It takes a port, on which it answers this machine only, and the file of its log. `0.0.0.0:8080` in place of the port lets other machines in. A connection that does nothing for a minute is closed.
 
 ```sh
 bin/attest run examples/shop online 8080 shop.log
@@ -143,7 +143,7 @@ The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel 
 - Nobody but its authors has examined the cryptography. That it computes what the standards say is proved, on the specs in `std/crypto`. That the time it takes tells nothing about a secret is not.
 - TLS reaches servers that have TLS 1.3 with X25519 and ChaCha20-Poly1305. It does not look up whether a certificate was revoked.
 - Proved of `std.os` is that a program asks for what its spec says. That the system then does so rests on tests, and so does the search for the address of a host.
-- A service runs on one thread and listens on 127.0.0.1. It has no TLS, never closes an idle connection, and its log only grows.
+- A service runs on one thread, has no TLS, and its log only grows.
 - `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
 - Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the spec, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
 - Everything in a package can be used by others: there is no way yet to keep a function of a module to itself.
