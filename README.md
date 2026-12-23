@@ -19,12 +19,17 @@ It uses no external solver, assembler, compiler backend or linker.
 
 ## Libraries
 
-The standard library in `std/` is written in the language itself and proved like any other package. A module belongs in it for one of two reasons:
+The standard library in `std/` is written in the language itself and proved like any other package. Its scope is that of Go's: a common program, such as a network service or a command-line tool, should need little else. That takes in files, networking, HTTP and TLS, text, time, collections and sorting, JSON and other settled formats, compression, hashing and cryptography, and a common interface to databases.
 
-- It needs the operating system or the compiler, which nothing else can reach. `std.app` (programs that use files, TCP connections, the clock and the terminal) and `std.http` (an HTTP/1.1 server that keeps its state in a log) are such modules. `std.sys` declares the system calls below them.
-- Nearly every program needs it, and there is one accepted way to do it. `std.text` (numbers, splitting and joining bytes) and `std.map` (a hash table) are such modules.
+Packages that anyone can publish are for what has many good answers or changes quickly: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML, toolkits for user interfaces. When such a package lacks something below it, the standard library gets that part.
 
-Everything else belongs in packages that anyone can publish: database clients, file formats, web frameworks, toolkits for user interfaces. When such a package cannot be written because something below it is missing, the standard library gets that part and not the package.
+Most of that scope is still to be written. There are:
+
+- `std.text`: numbers, splitting and joining bytes
+- `std.map`: a hash table
+- `std.app`: programs that use files, TCP connections, the clock and the terminal
+- `std.http`: an HTTP/1.1 server that keeps its state in a log
+- `std.sys`: the system calls below the others, which only the standard library can use
 
 A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `attest add DIR github.com/owner/name` writes the version and a digest of its content to `attest.deps`. A package from elsewhere gets no more trust than the code at hand:
 
