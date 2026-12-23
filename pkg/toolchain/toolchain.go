@@ -43,6 +43,16 @@ type Result struct {
 	program *core.Program
 }
 
+// shared is where proofs of the standard library are kept for all packages of
+// a person, or empty if there is no such place.
+func shared() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "attest", "proofs")
+}
+
 // specDigest covers what a person approves: the specs of the package, and those
 // of other packages that they build on.
 func specDigest(root *frontend.Package, prog *core.Program) string {
@@ -97,6 +107,8 @@ type Options struct {
 	// Only names a function whose claims alone are proved. The result is good
 	// for finding mistakes and never for building a program.
 	Only string
+	// Quick gives up early on claims that are hard to prove.
+	Quick bool
 	// Approved is a file with the approval that the specs must have, in place
 	// of the one in the package. Whoever writes the code need not be able to
 	// change it.
@@ -132,7 +144,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		})
 	}
 	shown := map[string]string{}
-	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), fn, func() bool {
+	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), shared(), fn, o.Quick, func() bool {
 		for _, f := range prog.Fns {
 			if fn != "" && f.Name != fn {
 				continue

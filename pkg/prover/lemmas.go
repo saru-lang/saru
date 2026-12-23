@@ -98,8 +98,8 @@ func (s *search) products(try maker) *result {
 			if !b.Exact && len(b.Coef) <= 2 {
 				bounds[k] = append(bounds[k], id)
 			}
-			if t := s.nonlinear[k]; t != nil {
-				fs := t.Factors()
+			if p, ok := s.nonlinear[k]; ok {
+				fs := p.t.Factors()
 				if len(fs) == 2 {
 					pairs[[2]int{fs[0].Key(), fs[1].Key()}] = true
 				}
@@ -128,21 +128,39 @@ func (s *search) products(try maker) *result {
 	return nil
 }
 
-// expand puts what is known to equal a factor of a product in its place, if
-// that is a sum or a product.
-func (s *search) expand(t *kernel.Term, try maker) *result {
+// expand puts what is known to equal a part of a product in its place, if
+// that is a sum, a product or the one that stands for all its equals.
+func (s *search) expand(p known, try maker) *result {
+	t := p.t
 	fs := t.Factors()
-	if len(fs) != 2 {
+	if len(fs) > 4 {
 		return nil
 	}
-	for i, f := range fs {
-		for _, m := range s.eq.group(s.eq.rootOf(f)) {
-			if m.Key() == f.Key() || m.Op != kernel.OpAdd && m.Op != kernel.OpMul && m.Op != kernel.OpNum {
+	for i := 1; i < 1<<len(fs)-1; i++ {
+		// Bit k of i says that factor k belongs to the part that is replaced.
+		var f, rest *kernel.Term
+		for k, x := range fs {
+			part := &rest
+			if i>>k&1 == 1 {
+				part = &f
+			}
+			if *part == nil {
+				*part = x
+			} else {
+				*part = kernel.Mul(*part, x)
+			}
+		}
+		root := s.eq.rootOf(f)
+		for _, m := range s.eq.group(root) {
+			if root.Op == kernel.OpNum && m != root {
+				continue // a number is as simple as it gets
+			}
+			if m.Key() == f.Key() || m != root && m.Op != kernel.OpAdd && m.Op != kernel.OpMul && m.Op != kernel.OpNum {
 				continue
 			}
-			name, gen := fmt.Sprintf("expand:%d:%d:%d", t.Key(), i, m.Key()), 0
+			name, gen := fmt.Sprintf("expand:%d:%d:%d", t.Key(), i, m.Key()), p.gen
 			if id, ok := s.byKey[kernel.Eq(f, s.eq.rootOf(f)).Key()]; ok {
-				gen = s.gens[id]
+				gen = max(gen, s.gens[id])
 			}
 			if gen >= s.limit || s.lemmas[name] {
 				continue
@@ -151,7 +169,7 @@ func (s *search) expand(t *kernel.Term, try maker) *result {
 			if r != nil {
 				return r
 			}
-			step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{id, -1}, Terms: []*kernel.Term{kernel.Mul(f, fs[1-i]), kernel.Mul(m, fs[1-i])}}
+			step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{id, -1}, Terms: []*kernel.Term{kernel.Mul(f, rest), kernel.Mul(m, rest)}}
 			if r := try(name, gen+1, step); r != nil {
 				return r
 			}

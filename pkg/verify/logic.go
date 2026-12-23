@@ -78,7 +78,51 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 		}
 		return
 	}
-	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: st.hyps, Goal: goal}, g.env})
+	hyps := append(st.hyps[:len(st.hyps):len(st.hyps)], g.narrow(st, goal)...)
+	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: hyps, Goal: goal}, g.env})
+}
+
+// narrow says that the elements of sequences such as bytes stay within their
+// type, if the goal is about the size of such elements. Code that reads one
+// learns it from the read, and this is for proofs.
+func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
+	lists := map[int]int64{} // the largest element of each
+	for n, v := range st.env {
+		if t := g.fn.Locals[n].Type; t != nil && t.IsSeq() && t.Elem.Narrow() > 0 {
+			lists[v.Key()] = 1<<t.Elem.Narrow() - 1
+		}
+	}
+	var out []*kernel.Term
+	var within func(t *kernel.Term, all bool)
+	within = func(t *kernel.Term, all bool) {
+		switch t.Op {
+		case kernel.OpForall:
+			within(t.Args[1], true)
+		case kernel.OpAnd, kernel.OpOr, kernel.OpNot, kernel.OpLe, kernel.OpAdd:
+			for _, a := range t.Args {
+				within(a, all)
+			}
+		case kernel.OpAt:
+			v, i := t.Args[0], t.Args[1]
+			most, ok := lists[v.Key()]
+			if !ok {
+				return
+			}
+			if all {
+				i = kernel.Var("#each", kernel.Int)
+			}
+			f := kernel.Or(kernel.Not(inRange(v, i)), between(0, most, kernel.At(v, i)))
+			if all {
+				delete(lists, v.Key())
+				f = kernel.Forall(i, f)
+			}
+			out = append(out, f)
+		}
+	}
+	if len(lists) > 0 {
+		within(goal, false)
+	}
+	return out
 }
 
 func (g *gen) fresh(name string, s kernel.Sort) *kernel.Term {

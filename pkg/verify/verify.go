@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,12 +50,13 @@ type outcome struct {
 	err            error
 }
 
-// Verify proves every obligation. Proofs found earlier are read from cache,
-// and the kernel checks each proof whatever its origin. When a first, quick
+// Verify proves every obligation. Proofs found earlier are read from cache, or
+// from shared for claims of the standard library, which many packages have in
+// common. The kernel checks each proof whatever its origin. When a first, quick
 // attempt leaves claims open, wrong is asked whether the program is known to
 // be wrong; if it is, no more effort goes into them. If only names a function,
-// just its claims are proved.
-func Verify(prog *core.Program, cache, only string, wrong func() bool) (*Report, error) {
+// just its claims are proved, and quick leaves out all but the first attempt.
+func Verify(prog *core.Program, cache, shared, only string, quick bool, wrong func() bool) (*Report, error) {
 	todo := Obligations(prog)
 	if only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
@@ -93,7 +95,11 @@ func Verify(prog *core.Program, cache, only string, wrong func() bool) (*Report,
 						continue
 					}
 					start, before := time.Now(), done[i].took
-					done[i] = settle(todo[i], cache, prove)
+					at := cache
+					if shared != "" && strings.HasPrefix(todo[i].Pos.File, "std/") {
+						at = shared
+					}
+					done[i] = settle(todo[i], at, prove)
 					done[i].took = before + time.Since(start)
 				}
 			})
@@ -106,7 +112,7 @@ func Verify(prog *core.Program, cache, only string, wrong func() bool) (*Report,
 		}
 		return open
 	}
-	if attempt(prover.Quick) > 0 && !wrong() {
+	if attempt(prover.Quick) > 0 && !wrong() && !quick {
 		attempt(prover.Prove)
 	}
 	r := &Report{}
@@ -216,5 +222,14 @@ func store(file string, s *kernel.Step) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(file, b.Bytes(), 0o644)
+	// Another check may read the file while this one writes it.
+	part, err := os.CreateTemp(filepath.Dir(file), "part")
+	if err != nil {
+		return err
+	}
+	_, err = part.Write(b.Bytes())
+	if err := errors.Join(err, part.Close()); err != nil {
+		return errors.Join(err, os.Remove(part.Name()))
+	}
+	return os.Rename(part.Name(), file)
 }

@@ -16,7 +16,7 @@ import (
 
 const usage = `usage: attest COMMAND [FLAGS] DIR ...
 
-  check   [--json] [--only FUNCTION] [--approved FILE] DIR
+  check   [--json] [--only FUNCTION] [--quick] [--approved FILE] DIR
           prove that the package in DIR does what its specs say, which --approved
           compares with an approval kept outside of the package
   run     [--check-memory] DIR FUNCTION [ARGUMENTS]
@@ -75,12 +75,13 @@ func run(args []string) error {
 	switch name {
 	case "check":
 		only := flags.String("only", "", "prove the claims of one function and nothing else")
+		quick := flags.Bool("quick", false, "give up early on claims that are hard to prove")
 		approved := flags.String("approved", "", "the approval that the specs must have")
 		rest, err := parse(1, 1)
 		if err != nil {
 			return err
 		}
-		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Approved: *approved})
+		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Quick: *quick, Approved: *approved})
 		return show(os.Stdout, r, err, *asJSON)
 	case "run":
 		memory := flags.Bool("check-memory", false, spoil)

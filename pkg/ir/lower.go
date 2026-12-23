@@ -1010,8 +1010,9 @@ func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [
 		}
 	}
 	at := int64(0)
-	collect := func(from *Value, n int) []*Value {
-		out := make([]*Value, n)
+	collect := func(from *Value, t *core.Type) []*Value {
+		sizes := l.shape(t).sizes
+		out := make([]*Value, len(sizes))
 		for k := range out {
 			if from != nil {
 				out[k] = l.load(8, from, int64(8*k), call)
@@ -1019,14 +1020,15 @@ func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [
 				out[k] = l.emit(Result, at, call)
 				at++
 			}
+			out[k].Half = sizes[k] <= 4
 		}
 		return out
 	}
-	result = collect(home, l.words(f.Result))
+	result = collect(home, f.Result)
 	changed = make([][]*Value, len(f.Params))
 	for i, p := range f.Params {
 		if p.Mode == core.MutRef && !isView(p) {
-			changed[i] = collect(slots[i], len(in[i]))
+			changed[i] = collect(slots[i], p.Type)
 		}
 	}
 	return result, changed
@@ -1064,11 +1066,15 @@ func (c *compiler) function(f *core.Fn) {
 			n := c.words(p.Type)
 			if !how.in[i] {
 				in[i], regs = regs[:n], regs[n:]
+				for k, size := range c.shape(p.Type).sizes {
+					in[i][k].Half = size <= 4
+				}
 				continue
 			}
 			home[i], regs = regs[0], regs[1:]
 			for k := range n {
 				in[i] = append(in[i], l.load(8, home[i], int64(8*k), given))
+				in[i][k].Half = c.shape(p.Type).sizes[k] <= 4
 			}
 		}
 		l.frame = l.enter(f, in)

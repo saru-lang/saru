@@ -37,9 +37,13 @@ const (
 	Shl
 	Shr
 	Neg
-	AddShl // Args[0] + Args[1] << Imm
-	MulAdd // Args[0] * Args[1] + Args[2]
-	MulSub // Args[2] - Args[0] * Args[1]
+	Ror     // the lower half of Args[0], which is all of it, turned Imm places to the right
+	Without // Args[0] without the bits of Args[1]
+	XorRor  // Args[0] ^ Args[1] turned Imm places as by Ror
+	Rev     // the Size bytes of Args[0] in the opposite order
+	AddShl  // Args[0] + Args[1] << Imm
+	MulAdd  // Args[0] * Args[1] + Args[2]
+	MulSub  // Args[2] - Args[0] * Args[1]
 	Eq
 	Ne
 	Lt
@@ -89,7 +93,7 @@ const (
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
-	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
+	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
 
@@ -101,12 +105,14 @@ type Place struct {
 
 // Value is a word that an instruction computes, or a state of memory.
 type Value struct {
-	ID    int
-	Op    Op
-	Args  []*Value
-	Imm   int64
-	Sym   string
-	Size  int // bytes that a Load or Store moves
+	ID   int
+	Op   Op
+	Args []*Value
+	Imm  int64
+	Sym  string
+	Size int // bytes that a Load or Store moves; 4 for arithmetic modulo 2^32
+	// Half says that a Param, Result or Load is known to be below 2^32.
+	Half  bool
 	Shift int
 	// Mem is the state of memory that a Load reads. Loads of one address in
 	// one state give one value, wherever they are.

@@ -43,7 +43,7 @@ type search struct {
 	arith    *simplex
 	eq       *classes
 	// nonlinear holds the products that linear facts treat as unknowns.
-	nonlinear map[int]*kernel.Term
+	nonlinear map[int]known
 	thorough  bool
 	// hasty says that no simpler form of a count is worth waiting for.
 	hasty  bool
@@ -138,7 +138,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) 
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]*kernel.Term{}, needed: map[int]bool{}, limit: limit, budget: effort, thorough: m == thorough, folded: m == folded,
+		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, limit: limit, budget: effort, thorough: m == thorough, folded: m == folded,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -250,7 +250,9 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	if b := s.bound(f); b != nil {
 		for _, k := range sortedKeys(b.Atoms) {
 			if t := b.Atoms[k]; t.Op == kernel.OpMul {
-				s.nonlinear[k] = t
+				if old, ok := s.nonlinear[k]; !ok || gen < old.gen {
+					s.nonlinear[k] = known{t, gen}
+				}
 				if s.thorough {
 					if r := s.product(t, gen); r != nil {
 						return r

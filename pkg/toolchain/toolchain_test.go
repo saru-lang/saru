@@ -668,7 +668,7 @@ func TestPrivateNames(t *testing.T) {
 		"fn a(n: i64) -> i64 ensures result == n { return own.k(n) }":  false,
 		"fn a(n: i64) -> i64 ensures own.g(1) == 4 { return 0 }":       false,
 		"fn a(n: i64) -> i64 ensures own.f(1) == 4 { return 0 }":       true,
-		"fn a(n: i64) -> i64 { return own.h(own.T(n)) }":                true,
+		"fn a(n: i64) -> i64 { return own.h(own.T(n)) }":               true,
 		"fn a(t: own.T) -> i64 { return 0 }":                           true,
 		"fn a() -> i64 { return own.N }":                               true,
 		"struct T { n: i64 }\nfn a(t: T) -> i64 { return own.k(t.n) }": false,

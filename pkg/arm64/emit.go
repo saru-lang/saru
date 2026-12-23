@@ -555,12 +555,23 @@ func (c *compiler) mark(p ir.Place) {
 	}
 }
 
+// halve makes the instruction just written use the lower halves of registers,
+// if v is to be computed modulo 2^32.
+func (c *compiler) halve(v *ir.Value) {
+	if v.Size == 4 {
+		c.code[len(c.code)-1] &^= 1 << 31
+	}
+}
+
 func (c *compiler) value(v *ir.Value) {
 	if v.Place.Fn != "" {
 		c.mark(v.Place)
 	}
 	three := func(run func(d, n, m reg)) {
-		c.out(v, func(d reg) { run(d, c.in(v.Args[0], 16), c.in(v.Args[1], 17)) })
+		c.out(v, func(d reg) {
+			run(d, c.in(v.Args[0], 16), c.in(v.Args[1], 17))
+			c.halve(v)
+		})
 	}
 	switch v.Op {
 	case ir.Param, ir.Result, ir.Start, ir.Phi:
@@ -585,6 +596,7 @@ func (c *compiler) value(v *ir.Value) {
 			default:
 				c.addi(d, n, imm)
 			}
+			c.halve(v)
 		})
 	case ir.Sub:
 		three(c.sub)
@@ -642,7 +654,21 @@ func (c *compiler) value(v *ir.Value) {
 			} else {
 				c.msub(d, n, m, s)
 			}
+			c.halve(v)
 		})
+	case ir.Ror:
+		c.out(v, func(d reg) {
+			n := c.in(v.Args[0], 16)
+			c.rrr(0x13800000|uint32(v.Imm)<<10, d, n, n)
+		})
+	case ir.Rev:
+		c.out(v, func(d reg) {
+			c.one(map[int]uint32{2: 0x5AC00400, 4: 0x5AC00800, 8: 0xDAC00C00}[v.Size], d, c.in(v.Args[0], 16))
+		})
+	case ir.XorRor:
+		three(func(d, n, m reg) { c.rrr(0x4AC00000|uint32(v.Imm)<<10, d, n, m) })
+	case ir.Without:
+		three(func(d, n, m reg) { c.rrr(0x8A200000, d, n, m) })
 	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In, ir.FLt, ir.FLe, ir.FNaN:
 		if !c.fused[v] {
 			c.out(v, func(d reg) { c.cset(d, c.compare(v)) })
