@@ -49,7 +49,7 @@ func (b *builder) vectorize() {
 				continue
 			}
 			done[l.head] = true
-			if n := b.induct(l); n != nil && (n.plain && (n.scan() || n.fill() || n.fold() || n.decimal()) || n.sift()) {
+			if n := b.induct(l); n != nil && (n.plain && (n.scan() || n.fill() || n.fold() || n.decimal() || n.across()) || n.sift()) {
 				b.clean()
 				changed = true
 				break
@@ -224,6 +224,8 @@ type lanes struct {
 	checks []*Value // params that must turn out to be bytes
 	size   int
 	stored *Value // the root of what the loop writes
+	target *Value // the store of a loop that works in place
+	state  *Value // the memory that it writes to, at the start of a round
 }
 
 func (l *lanes) node(op Op, x, y *Lane) *Lane {
@@ -670,12 +672,23 @@ func (l *lanes) apart(v *Value) bool {
 	if l.stored == nil {
 		return false
 	}
-	written, read := map[*Value]bool{}, map[*Value]bool{}
-	root(l.stored, written)
-	root(v.Args[0], read)
-	for r := range read {
-		if written[r] && r.Op != Const {
-			return false
+	return separate(l.stored, v.Args[0])
+}
+
+func separate(p, q *Value) bool {
+	ps, qs := map[*Value]bool{}, map[*Value]bool{}
+	root(p, ps)
+	root(q, qs)
+	for x := range ps {
+		for y := range qs {
+			if x == y && x.Op != Const {
+				return false
+			}
+			// Two sequences that are elements of others may be the same one,
+			// unless they are different parts of one element.
+			if x.Op == Load && y.Op == Load && (x.Args[0] != y.Args[0] || x.Imm == y.Imm) && !separate(x.Args[0], y.Args[0]) {
+				return false
+			}
 		}
 	}
 	return true
@@ -856,6 +869,8 @@ func (n *induction) fill() bool {
 		body = constant(0)
 	} else if stride == 1 {
 		body, _ = l.byte(store.Args[0])
+	} else if stride == 8 {
+		body = l.word(store.Args[0])
 	}
 	state := map[*Value]bool{store: true, now: true, wide: true}
 	var phi *Value
@@ -867,7 +882,7 @@ func (n *induction) fill() bool {
 			return false
 		}
 	}
-	if body == nil || len(l.checks) > 0 || !l.fits(body) || !n.evenly(state) {
+	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body) || stride == 8 && !l.roomy(body) || !n.evenly(state) {
 		return false
 	}
 	t := n.rounds(count)
@@ -904,6 +919,9 @@ func (n *induction) fill() bool {
 	var v *Value
 	if !same {
 		v = l.launch(Map, t, []*Value{to}, body)
+		if stride == 8 {
+			v.Shift = words
+		}
 	} else {
 		v = n.emit(Fill, stride, t, to, store.Args[0])
 	}

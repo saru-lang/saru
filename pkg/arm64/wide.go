@@ -543,6 +543,10 @@ func (c *compiler) finishScan(at reg) {
 }
 
 func (c *compiler) mapping(v *ir.Value) {
+	if v.Shift == 3 {
+		c.words(v)
+		return
+	}
 	l := c.prepare(v)
 	again, tail, end := c.unique("map"), c.unique("tail"), c.unique("end")
 	c.load(l.at, 0)

@@ -668,6 +668,11 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 			if f.Implements == nil {
 				continue
 			}
+			if f.Name == "floats" {
+				if list, err := arm64.Listing(prog, f); err != nil || strings.Count(list, "= map") != 5 {
+					t.Errorf("%d loops of floats run two rounds at a time, not 5: %v", strings.Count(list, "= map"), err)
+				}
+			}
 			code, err := executable(prog, f, true, Host())
 			if errors.Is(err, nil) {
 				compare(t, r, prog, f, code)

@@ -48,6 +48,41 @@ fn many(s: float, t: float) -> float {
     return n + aa - bb - cc - dd - ee - ff - gg - hh - ii - jj - kk - ll - mm - nn - oo - pp - qq - rr - ss - tt
 }
 
+fn across(xs: [float], k: float) -> [float] {
+    let mut a = xs.own()
+    let mut b: [float] = []
+    let mut rows: [[float]] = []
+    for i in range(len(xs)) {
+        b.push(xs[i] / 3.0 + k)
+    }
+    for i in range(len(a)) {
+        a[i] = a[i] * k + float.sqrt(float.abs(b[i])) - float.floor(xs[i] * b[0])
+    }
+    for i in range(1, len(a)) {
+        a[i] = float.fma(xs[i - 1], -k, b[i]) / (a[i] + 2.0) + float.ceil(b[i])
+    }
+    for i in range(len(a)) {
+        let mut x = k - b[i]
+        if a[i] < b[i] and not (b[i] <= k) {
+            x = a[i]
+        }
+        b[i] = x
+    }
+    rows.push(a)
+    rows.push(b)
+    for r in range(2) {
+        for i in range(1, len(rows[r])) {
+            rows[r][i] = rows[1][i - 1] + rows[0][i]
+        }
+    }
+    for i in range(1, len(xs)) {
+        rows[0][i] = rows[0][i - 1] * 0.5 + rows[0][i]
+    }
+    let last = rows[1].clone()
+    let mut out = rows[0].clone()
+    out.append(last)
+    return out
+}
 fn floats(xs: [i64]) -> [i64] implements floats {
     let mut out: [i64] = []
     let mut pairs: [Pair] = []
@@ -101,6 +136,13 @@ fn floats(xs: [i64]) -> [i64] implements floats {
         pairs[i].y = p.x - p.y
         every[i] = pairs[i].y
         out.push(float.bits(many(p.x, pairs[i].y)))
+    }
+    let mut long = every.clone()
+    long.append(every)
+    long.append(every)
+    let wide = across(long, 1.25)
+    for i in range(len(wide)) {
+        out.push(float.bits(wide[i]))
     }
     if every == other {
         out.push(4)
