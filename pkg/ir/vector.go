@@ -58,6 +58,11 @@ func (b *builder) vectorize() {
 	}
 	b.renumber()
 	b.clean()
+	b.nests()
+	b.flatten()
+	b.jam()
+	b.renumber()
+	b.clean()
 }
 
 // rejoin gives a loop one block where all its rounds end.
@@ -882,7 +887,7 @@ func (n *induction) fill() bool {
 			return false
 		}
 	}
-	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body) || stride == 8 && !l.roomy(body) || !n.evenly(state) {
+	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body) || !same && stride == 8 && !l.roomy(body) || !n.evenly(state) {
 		return false
 	}
 	t := n.rounds(count)

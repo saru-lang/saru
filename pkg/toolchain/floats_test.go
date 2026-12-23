@@ -83,6 +83,32 @@ fn across(xs: [float], k: float) -> [float] {
     out.append(last)
     return out
 }
+fn passes(xs: view [float], wide: i64) -> [float] {
+    let mut line: [float] = []
+    let mut most: [float] = []
+    for j in range(wide) {
+        line.push(0.0)
+        most.push(1.0)
+    }
+    let high = len(xs) // wide
+    for k in range(high) {
+        let f = xs[k] - 0.5
+        for j in range(wide) {
+            line[j] = line[j] / 1.5 + f * xs[k * wide + j]
+        }
+    }
+    for k in range(1, high) {
+        for j in range(wide) {
+            let mut x = most[j]
+            if x < xs[k * wide + j] - xs[j] {
+                x = xs[k * wide + j] - xs[j]
+            }
+            most[j] = x
+        }
+    }
+    line.append(most)
+    return line
+}
 fn floats(xs: [i64]) -> [i64] implements floats {
     let mut out: [i64] = []
     let mut pairs: [Pair] = []
@@ -140,7 +166,10 @@ fn floats(xs: [i64]) -> [i64] implements floats {
     let mut long = every.clone()
     long.append(every)
     long.append(every)
-    let wide = across(long, 1.25)
+    let mut wide = across(long, 1.25)
+    for n in range(1, 12) {
+        wide.append(passes(long, n))
+    }
     for i in range(len(wide)) {
         out.push(float.bits(wide[i]))
     }

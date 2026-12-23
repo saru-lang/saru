@@ -3,6 +3,7 @@ package ir
 import (
 	"fmt"
 	"maps"
+	"math/big"
 	"slices"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -1522,6 +1523,33 @@ func (l *lowering) text(run func(string, int, ...*Value) []*Value, s string) {
 	run("write", 0, v, l.num(int64(len(s))))
 }
 
+// fixed gives the value of whole numbers that are joined, or nil if it is not
+// always the same or one of its parts does not fit in a word.
+func fixed(e *core.Expr) *big.Int {
+	if e.Kind == core.Num && e.Num.IsInt64() {
+		return e.Num
+	}
+	var ns []*big.Int
+	for _, a := range e.Args {
+		n := fixed(a)
+		if n == nil || !n.IsInt64() {
+			return nil
+		}
+		ns = append(ns, n)
+	}
+	switch e.Kind {
+	case core.Neg:
+		return new(big.Int).Neg(ns[0])
+	case core.Add:
+		return new(big.Int).Add(ns[0], ns[1])
+	case core.Sub:
+		return new(big.Int).Sub(ns[0], ns[1])
+	case core.Mul:
+		return new(big.Int).Mul(ns[0], ns[1])
+	}
+	return nil
+}
+
 func runnable(e *core.Expr) bool {
 	switch e.Kind {
 	case core.Num:
@@ -1530,8 +1558,9 @@ func runnable(e *core.Expr) bool {
 		return true
 	case core.Var:
 		return scalar(e.Type)
-	case core.Neg:
-		return e.Args[0].Kind == core.Num && e.Args[0].Num.IsInt64()
+	case core.Neg, core.Add, core.Sub, core.Mul:
+		n := fixed(e)
+		return n != nil && n.IsInt64()
 	case core.Len:
 		return e.Args[0].Kind == core.Var
 	case core.Not, core.And, core.Or, core.Lt, core.Le, core.Eq, core.Ne:

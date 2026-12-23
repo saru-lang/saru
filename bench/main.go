@@ -36,6 +36,7 @@ var tasks = []task{
 	{"ledger", "examples/ledger", "ledger", transfers},
 	{"shop", "examples/shop", "shop", requests},
 	{"json", "examples/json", "compact", records},
+	{"matrix", "examples/matrix", "product", func(r *rand.Rand, w *bytes.Buffer) { io.CopyN(w, r, 2<<20) }},
 }
 
 var size int

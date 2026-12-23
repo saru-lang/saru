@@ -669,8 +669,8 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 				continue
 			}
 			if f.Name == "floats" {
-				if list, err := arm64.Listing(prog, f); err != nil || strings.Count(list, "= map") != 5 {
-					t.Errorf("%d loops of floats run two rounds at a time, not 5: %v", strings.Count(list, "= map"), err)
+				if list, err := arm64.Listing(prog, f); err != nil || strings.Count(list, "= map") != 8 {
+					t.Errorf("%d loops of floats run two rounds at a time, not 8: %v", strings.Count(list, "= map"), err)
 				}
 			}
 			code, err := executable(prog, f, true, Host())
@@ -725,7 +725,14 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 		if err != nil {
 			t.Fatal(err)
 		}
-		plain := strings.NewReplacer("[", "", "]", "", ",", "").Replace(want.String())
+		plain := want.String()
+		if want.Kind == core.List {
+			var parts []string
+			for _, p := range want.Parts {
+				parts = append(parts, p.String())
+			}
+			plain = strings.Join(parts, " ")
+		}
 		if got := strings.TrimSpace(string(out)); got != plain {
 			t.Fatalf("%s %v: machine code gives %s, interpreter %s", f.Name, text, got, plain)
 		}

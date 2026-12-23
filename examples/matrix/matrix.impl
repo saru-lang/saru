@@ -1,0 +1,117 @@
+fn scaled(data: bytes) -> [float]
+    ensures len(result) == len(data) and all(result[i] == cell(data, i) for i in range(len(data)))
+{
+    let mut out: [float] = []
+    for i in range(len(data))
+        invariant len(out) == i and all(out[k] == cell(data, k) for k in range(i))
+    {
+        out.push(float(data[i]) * SCALE)
+    }
+    return out
+}
+
+# What is added to one element of the product by the first n columns.
+def part(line: list[float], right: list[float], j: int, n: int) -> float:
+    return sum(line[k] * right[k * N + j] for k in range(n))
+
+# Computes one row of the product from a row of the left matrix.
+fn multiply(line: view [float], right: view [float], mut out: [float])
+    requires len(line) == N and len(right) == N * N
+    ensures len(out) == N and all(out[j] == part(line, right, j, N) for j in range(N))
+{
+    out.clear()
+    for j in range(N)
+        invariant len(out) == j and all(out[q] == 0.0 for q in range(j))
+    {
+        out.push(0.0)
+    }
+    for k in range(N)
+        invariant len(out) == N and all(out[j] == part(line, right, j, k) for j in range(N))
+    {
+        add(mut out, line[k], right[k * N : k * N + N])
+        assert all(out[j] == part(line, right, j, k + 1) for j in range(N))
+    }
+}
+
+fn add(mut out: [float], factor: float, more: view [float])
+    requires len(out) == N and len(more) == N
+    ensures len(out) == N and all(out[j] == old(out)[j] + factor * more[j] for j in range(N))
+{
+    for j in range(N)
+        invariant len(out) == N
+        invariant all(out[q] == old(out)[q] + factor * more[q] for q in range(j))
+        invariant all(out[q] == old(out)[q] for q in range(j, N))
+    {
+        out[j] = out[j] + factor * more[j]
+    }
+}
+
+fn small_of(x: float) -> i64
+    ensures result == small(x)
+{
+    let n = float.trunc(x)
+    if n > 0 {
+        return n % 65536
+    }
+    return 0
+}
+
+fn add_up(line: view [float]) -> i64
+    requires len(line) == N
+    ensures result == sum(small(line[j]) for j in range(N)) and 0 <= result <= N * 65536
+{
+    let mut n = 0
+    for j in range(N)
+        invariant n == sum(small(line[q]) for q in range(j)) and 0 <= n <= j * 65536
+    {
+        n += small_of(line[j])
+    }
+    return n
+}
+
+# The row of the scaled numbers is the row of the spec.
+proof fn same_part(data: bytes, line: list[float], right: list[float], i: int, j: int, n: int)
+    requires len(data) == 2 * N * N and 0 <= i < N and 0 <= j < N and 0 <= n <= N
+    requires len(line) == N and all(line[k] == cell(data, i * N + k) for k in range(N))
+    requires len(right) == N * N and all(right[k] == cell(data, N * N + k) for k in range(N * N))
+    ensures part(line, right, j, n) == sum(cell(data, i * N + k) * cell(data, N * N + k * N + j) for k in range(n))
+    decreases n
+{
+    if n > 0 {
+        proof same_part(data, line, right, i, j, n - 1)
+        assert line[n - 1] == cell(data, i * N + (n - 1))
+        assert right[(n - 1) * N + j] == cell(data, N * N + ((n - 1) * N + j))
+    }
+}
+
+proof fn same_row(data: bytes, out: list[float], i: int, n: int)
+    requires 0 <= n <= N and len(out) == N and all(out[j] == element(data, i, j) for j in range(N))
+    ensures sum(small(out[j]) for j in range(n)) == sum(small(element(data, i, j)) for j in range(n))
+    decreases n
+{
+    if n > 0 {
+        proof same_row(data, out, i, n - 1)
+    }
+}
+
+fn product(data: bytes) -> i64
+    implements product
+{
+    let cells = scaled(data)
+    let mut line: [float] = []
+    let mut total = 0
+    for i in range(N)
+        invariant total == sum(row(data, r) for r in range(i))
+        invariant 0 <= total <= i * N * 65536
+    {
+        let left = cells[i * N : i * N + N]
+        let right = cells[N * N : N * N + N * N]
+        multiply(left, right, mut line)
+        assert all(line[j] == element(data, i, j) for j in range(N)) {
+            proof same_part(data, left, right, i, j, N)
+        }
+        proof same_row(data, line, i, N)
+        total += add_up(line)
+    }
+    return total
+}
