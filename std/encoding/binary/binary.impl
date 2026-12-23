@@ -1,0 +1,600 @@
+enum Varint { Got(x: u64, read: i64), More, Bad }
+
+def big_at(s: bytes, start: int, n: int) -> int:
+    decreases n
+    if n <= 0: return 0
+    return 256 * big_at(s, start, n - 1) + s[start + n - 1]
+
+def little_at(s: bytes, start: int, n: int) -> int:
+    decreases n
+    if n <= 0: return 0
+    return s[start] + 256 * little_at(s, start + 1, n - 1)
+
+proof fn big_prefix(s: list[int], m: int, n: int)
+    requires 0 <= n and n <= m and m <= len(s)
+    ensures big(s[:m], n) == big(s[:n], n)
+    decreases n
+{
+    if n > 0 {
+        proof big_prefix(s, m, n - 1)
+        proof big_prefix(s, n, n - 1)
+        assert s[:m][n - 1] == s[n - 1]
+        assert s[:n][n - 1] == s[n - 1]
+        assert big(s[:m], n) == 256 * big(s[:m], n - 1) + s[:m][n - 1]
+        assert big(s[:n], n) == 256 * big(s[:n], n - 1) + s[:n][n - 1]
+        assert big(s[:m], n - 1) == big(s[:n - 1], n - 1)
+        assert big(s[:n], n - 1) == big(s[:n - 1], n - 1)
+    }
+}
+
+proof fn big_is_at(s: list[int], start: int, n: int)
+    requires 0 <= start and start + n <= len(s) and n >= 0
+    ensures big(s[start:start + n], n) == big_at(s, start, n)
+    decreases n
+{
+    if n > 0 {
+        proof big_is_at(s, start, n - 1)
+        ghost let part = s[start:start + n]
+        assert part[:n - 1] == s[start:start + n - 1]
+        proof big_prefix(part, n, n - 1)
+        assert part[n - 1] == s[start + n - 1]
+        assert big(part, n) == 256 * big(part, n - 1) + part[n - 1]
+    }
+}
+
+proof fn little_tail(s: list[int], start: int, n: int)
+    requires 0 <= start and start + n <= len(s) and n >= 0
+    ensures little(s[start:start + n]) == little_at(s, start, n)
+    decreases n
+{
+    if n > 0 {
+        proof little_tail(s, start + 1, n - 1)
+        ghost let part = s[start:start + n]
+        assert part[1:] == s[start + 1:start + n]
+        assert part[0] == s[start]
+        assert little(part) == part[0] + 256 * little(part[1:])
+    }
+}
+
+fn big16(s: view bytes, at: i64) -> i64
+    implements big16
+{
+    let a = s[at]
+    let b = s[at + 1]
+    proof big_is_at(s, at, 2)
+    assert big_at(s, at, 2) == a * 256 + b
+    return a * 256 + b
+}
+
+fn big32(s: view bytes, at: i64) -> i64
+    implements big32
+{
+    let a = s[at]
+    let b = s[at + 1]
+    let c = s[at + 2]
+    let d = s[at + 3]
+    proof big_is_at(s, at, 4)
+    let v = a * 0x1000000 + b * 0x10000 + c * 256 + d
+    assert big_at(s, at, 4) == v
+    return v
+}
+
+fn big64(s: view bytes, at: i64) -> u64
+    implements big64
+{
+    proof big_is_at(s, at, 8)
+    let v = (s[at] * 0x100000000000000 + s[at + 1] * 0x1000000000000
+        + s[at + 2] * 0x10000000000 + s[at + 3] * 0x100000000
+        + s[at + 4] * 0x1000000 + s[at + 5] * 0x10000
+        + s[at + 6] * 0x100 + s[at + 7]) % 0x10000000000000000
+    assert big_at(s, at, 8) == v
+    return v
+}
+
+fn little16(s: view bytes, at: i64) -> i64
+    implements little16
+{
+    let a = s[at]
+    let b = s[at + 1]
+    proof little_tail(s, at, 2)
+    assert little_at(s, at, 2) == a + 256 * b
+    return a + 256 * b
+}
+
+fn little32(s: view bytes, at: i64) -> i64
+    implements little32
+{
+    let a = s[at]
+    let b = s[at + 1]
+    let c = s[at + 2]
+    let d = s[at + 3]
+    proof little_tail(s, at, 4)
+    let v = a + 256 * b + 0x10000 * c + 0x1000000 * d
+    assert little_at(s, at, 4) == v
+    return v
+}
+
+fn little64(s: view bytes, at: i64) -> u64
+    implements little64
+{
+    proof little_tail(s, at, 8)
+    let v = (s[at] + 256 * s[at + 1] + 0x10000 * s[at + 2]
+        + 0x1000000 * s[at + 3] + 0x100000000 * s[at + 4]
+        + 0x10000000000 * s[at + 5] + 0x1000000000000 * s[at + 6]
+        + 0x100000000000000 * s[at + 7]) % 0x10000000000000000
+    assert little_at(s, at, 8) == v
+    return v
+}
+
+fn put_big16(mut out: bytes, x: i64)
+    implements put_big16
+{
+    out.push((x >> 8) % 256)
+    out.push(x % 256)
+    assert as_big(x >> 8, 1) == as_big(x >> 16, 0) + [(x >> 8) % 256]
+    assert as_big(x, 2) == as_big(x >> 8, 1) + [x % 256]
+}
+
+fn put_big32(mut out: bytes, x: i64)
+    implements put_big32
+{
+    out.push((x >> 24) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 8) % 256)
+    out.push(x % 256)
+    assert as_big(x >> 24, 1) == as_big(x >> 32, 0) + [(x >> 24) % 256]
+    assert as_big(x >> 16, 2) == as_big(x >> 24, 1) + [(x >> 16) % 256]
+    assert as_big(x >> 8, 3) == as_big(x >> 16, 2) + [(x >> 8) % 256]
+    assert as_big(x, 4) == as_big(x >> 8, 3) + [x % 256]
+}
+
+fn put_big64(mut out: bytes, x: u64)
+    implements put_big64
+{
+    out.push((x >> 56) % 256)
+    out.push((x >> 48) % 256)
+    out.push((x >> 40) % 256)
+    out.push((x >> 32) % 256)
+    out.push((x >> 24) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 8) % 256)
+    out.push(x % 256)
+    assert as_big(x >> 56, 1) == as_big(0, 0) + [(x >> 56) % 256]
+    assert as_big(x >> 48, 2) == as_big(x >> 56, 1) + [(x >> 48) % 256]
+    assert as_big(x >> 40, 3) == as_big(x >> 48, 2) + [(x >> 40) % 256]
+    assert as_big(x >> 32, 4) == as_big(x >> 40, 3) + [(x >> 32) % 256]
+    assert as_big(x >> 24, 5) == as_big(x >> 32, 4) + [(x >> 24) % 256]
+    assert as_big(x >> 16, 6) == as_big(x >> 24, 5) + [(x >> 16) % 256]
+    assert as_big(x >> 8, 7) == as_big(x >> 16, 6) + [(x >> 8) % 256]
+    assert as_big(x, 8) == as_big(x >> 8, 7) + [x % 256]
+}
+
+fn put_little16(mut out: bytes, x: i64)
+    implements put_little16
+{
+    out.push(x % 256)
+    out.push((x >> 8) % 256)
+    assert as_little(x >> 8, 1) == [(x >> 8) % 256] + as_little(x >> 16, 0)
+    assert as_little(x, 2) == [x % 256] + as_little(x >> 8, 1)
+}
+
+fn put_little32(mut out: bytes, x: i64)
+    implements put_little32
+{
+    out.push(x % 256)
+    out.push((x >> 8) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 24) % 256)
+    assert as_little(x >> 24, 1) == [(x >> 24) % 256] + as_little(x >> 32, 0)
+    assert as_little(x >> 16, 2) == [(x >> 16) % 256] + as_little(x >> 24, 1)
+    assert as_little(x >> 8, 3) == [(x >> 8) % 256] + as_little(x >> 16, 2)
+    assert as_little(x, 4) == [x % 256] + as_little(x >> 8, 3)
+}
+
+fn put_little64(mut out: bytes, x: u64)
+    implements put_little64
+{
+    out.push(x % 256)
+    out.push((x >> 8) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 24) % 256)
+    out.push((x >> 32) % 256)
+    out.push((x >> 40) % 256)
+    out.push((x >> 48) % 256)
+    out.push((x >> 56) % 256)
+    assert as_little(x >> 56, 1) == [(x >> 56) % 256] + as_little(0, 0)
+    assert as_little(x >> 48, 2) == [(x >> 48) % 256] + as_little(x >> 56, 1)
+    assert as_little(x >> 40, 3) == [(x >> 40) % 256] + as_little(x >> 48, 2)
+    assert as_little(x >> 32, 4) == [(x >> 32) % 256] + as_little(x >> 40, 3)
+    assert as_little(x >> 24, 5) == [(x >> 24) % 256] + as_little(x >> 32, 4)
+    assert as_little(x >> 16, 6) == [(x >> 16) % 256] + as_little(x >> 24, 5)
+    assert as_little(x >> 8, 7) == [(x >> 8) % 256] + as_little(x >> 16, 6)
+    assert as_little(x, 8) == [x % 256] + as_little(x >> 8, 7)
+}
+
+def pow128(n: int) -> int:
+    decreases n
+    if n <= 0: return 1
+    return 128 * pow128(n - 1)
+
+proof fn pow128_pos(n: int)
+    requires n >= 0
+    ensures pow128(n) >= 1
+    decreases n
+{
+    if n > 0 {
+        proof pow128_pos(n - 1)
+        assert pow128(n) == 128 * pow128(n - 1)
+    }
+}
+
+proof fn pow128_bounds(n: int)
+    requires 0 <= n and n <= 9
+    ensures 1 <= pow128(n) and pow128(n) <= 0x8000000000000000
+    decreases n
+{
+    proof pow128_pos(n)
+    if n == 9 {
+        proof pow128_nine()
+    } else {
+        proof pow128_eight()
+        proof pow128_grows(n, 8)
+    }
+}
+
+proof fn pow128_grows(m: int, n: int)
+    requires 0 <= m and m <= n and n <= 9
+    ensures pow128(m) <= pow128(n)
+    decreases n - m
+{
+    if m < n {
+        proof pow128_grows(m, n - 1)
+        proof pow128_pos(n - 1)
+        assert pow128(n) == 128 * pow128(n - 1)
+        assert pow128(n - 1) <= 128 * pow128(n - 1)
+    }
+}
+
+proof fn pow128_eight()
+    ensures pow128(8) == 0x100000000000000
+{
+    assert pow128(0) == 1
+    assert pow128(1) == 128
+    assert pow128(2) == 0x4000
+    assert pow128(3) == 0x200000
+    assert pow128(4) == 0x10000000
+    assert pow128(5) == 0x800000000
+    assert pow128(6) == 0x40000000000
+    assert pow128(7) == 0x2000000000000
+    assert pow128(8) == 0x100000000000000
+}
+
+proof fn pow128_nine()
+    ensures pow128(9) == 0x8000000000000000
+{
+    proof pow128_eight()
+    assert pow128(9) == 128 * pow128(8)
+}
+
+fn put_varint(mut out: bytes, x: u64)
+    implements put_varint
+{
+    let mut v = x
+    while v >= 128
+        invariant 0 <= v and v < 0x10000000000000000
+        invariant out + as_varint(v) == old(out) + as_varint(x)
+        decreases v
+    {
+        let b = v % 128 + 128
+        assert 0 <= b and b < 256
+        out.push(b)
+        assert as_varint(v) == [v % 128 + 128] + as_varint(v // 128)
+        v = v // 128
+        assert out + as_varint(v) == old(out) + as_varint(x)
+    }
+    assert v < 128
+    assert as_varint(v) == [v]
+    assert 0 <= v and v < 256
+    out.push(v)
+    assert out == old(out) + as_varint(x)
+}
+
+proof fn varint_at_high(s: list[int], n: int, low: int, place: int, b: int)
+    requires n == 9 and n < len(s) and s[n] == b and b >= 128
+    requires place == 0x8000000000000000 and 0 <= low and low < place
+    ensures varint_at(s, n, low, place) == Bad
+{
+    ghost let x = low + b % 128 * place
+    if x >= 0x10000000000000000 {
+        assert varint_at(s, n, low, place) == Bad
+    } else {
+        assert varint_at(s, n + 1, x, 128 * place) == Bad
+        assert varint_at(s, n, low, place) == Bad
+    }
+}
+
+fn varint(s: view bytes) -> Varint
+    implements varint
+{
+    let mut n: i64 = 0
+    let mut low: u64 = 0
+    let mut place: u64 = 1
+    while n < 10
+        invariant 0 <= n and n <= 10
+        invariant place == pow128(n)
+        invariant 0 <= low and low < place
+        invariant place <= 0x8000000000000000
+        invariant varint(s) == varint_at(s, n, low, place)
+        decreases 10 - n
+    {
+        if n >= len(s) {
+            assert varint_at(s, n, low, place) == More
+            return More
+        }
+        let b = s[n]
+        assert 0 <= b and b < 256
+        if n == 9 {
+            proof pow128_nine()
+            assert place == 0x8000000000000000
+            if b >= 128 {
+                proof varint_at_high(s, n, low, place, b)
+                return Bad
+            }
+            if b >= 2 {
+                assert low + b * place >= 0x10000000000000000
+                assert varint_at(s, n, low, place) == Bad
+                return Bad
+            }
+            if b == 0 {
+                assert varint_at(s, n, low, place) == Bad
+                return Bad
+            }
+            assert b == 1
+            let x = low + b * place
+            assert x < 0x10000000000000000
+            assert b % 128 == 1
+            assert s[n] == b and s[n] % 128 == 1
+            assert not (n > 0 and s[n] == 0)
+            assert low + s[n] % 128 * place == x
+            assert varint_at(s, n, low, place) == Got(x, n + 1)
+            return Got(x, n + 1)
+        }
+        assert n < 9
+        proof pow128_eight()
+        proof pow128_grows(n, 8)
+        assert place <= 0x100000000000000
+        assert b % 128 <= 127
+        assert (b % 128) * place <= 127 * 0x100000000000000
+        assert low + (b % 128) * place <= 0x8000000000000000
+        let x = low + (b % 128) * place
+        assert x < 0x10000000000000000
+        if b >= 128 {
+            assert varint_at(s, n, low, place) == varint_at(s, n + 1, x, 128 * place)
+            assert 0 <= x and x < 128 * place
+            let next_place = place * 128
+            assert next_place == 128 * place
+            assert varint_at(s, n, low, place) == varint_at(s, n + 1, x, next_place)
+            low = x
+            place = next_place
+            n = n + 1
+            assert place == pow128(n)
+        } else {
+            if n > 0 and b == 0 {
+                assert varint_at(s, n, low, place) == Bad
+                return Bad
+            }
+            assert varint_at(s, n, low, place) == Got(x, n + 1)
+            return Got(x, n + 1)
+        }
+    }
+    assert n == 10
+    assert varint_at(s, n, low, place) == Bad
+    return Bad
+}
+
+proof fn limit_pos(n: int)
+    requires n >= 0
+    ensures limit(n) >= 1
+    decreases n
+{
+    if n > 0 {
+        proof limit_pos(n - 1)
+        assert limit(n) == 256 * limit(n - 1)
+    }
+}
+
+proof fn as_big_len(x: int, n: int)
+    requires n >= 0
+    ensures len(as_big(x, n)) == n
+    decreases n
+{
+    if n > 0 {
+        proof as_big_len(x // 256, n - 1)
+        assert as_big(x, n) == as_big(x // 256, n - 1) + [x % 256]
+    }
+}
+
+proof fn big_append(s: list[int], t: list[int], n: int)
+    requires 0 <= n and n <= len(s)
+    ensures big(s + t, n) == big(s, n)
+    decreases n
+{
+    if n > 0 {
+        proof big_append(s, t, n - 1)
+        assert (s + t)[n - 1] == s[n - 1]
+        assert big(s + t, n) == 256 * big(s + t, n - 1) + (s + t)[n - 1]
+        assert big(s, n) == 256 * big(s, n - 1) + s[n - 1]
+    }
+}
+
+proof fn comes_back_big(x: int, n: int)
+    requires n >= 0 and x >= 0 and x < limit(n)
+    ensures big(as_big(x, n), n) == x
+    decreases n
+{
+    if n <= 0 {
+        assert x == 0
+        assert as_big(x, n) == ""
+        assert big("", n) == 0
+    } else {
+        proof limit_pos(n - 1)
+        assert limit(n) == 256 * limit(n - 1)
+        assert x // 256 < limit(n - 1)
+        assert 0 <= x % 256 and x % 256 < 256
+        proof comes_back_big(x // 256, n - 1)
+        ghost let prefix = as_big(x // 256, n - 1)
+        proof as_big_len(x // 256, n - 1)
+        assert len(prefix) == n - 1
+        assert as_big(x, n) == prefix + [x % 256]
+        assert (prefix + [x % 256])[n - 1] == x % 256
+        proof big_append(prefix, [x % 256], n - 1)
+        assert big(prefix + [x % 256], n) == 256 * big(prefix + [x % 256], n - 1) + (prefix + [x % 256])[n - 1]
+        assert big(prefix, n - 1) == x // 256
+        assert 256 * (x // 256) + x % 256 == x
+    }
+}
+
+proof fn comes_back_little(x: int, n: int)
+    requires n >= 0 and x >= 0 and x < limit(n)
+    ensures little(as_little(x, n)) == x
+    decreases n
+{
+    if n <= 0 {
+        assert x == 0
+        assert as_little(x, n) == ""
+        assert little("") == 0
+    } else {
+        proof limit_pos(n - 1)
+        assert limit(n) == 256 * limit(n - 1)
+        assert x // 256 < limit(n - 1)
+        assert 0 <= x % 256 and x % 256 < 256
+        proof comes_back_little(x // 256, n - 1)
+        ghost let tail = as_little(x // 256, n - 1)
+        assert as_little(x, n) == [x % 256] + tail
+        assert ([x % 256] + tail)[0] == x % 256
+        assert ([x % 256] + tail)[1:] == tail
+        assert little([x % 256] + tail) == x % 256 + 256 * little(tail)
+        assert little(tail) == x // 256
+        assert 256 * (x // 256) + x % 256 == x
+    }
+}
+
+proof fn comes_back(x: int, n: int)
+    implements comes_back
+{
+    proof comes_back_big(x, n)
+    proof comes_back_little(x, n)
+}
+
+proof fn pow128_ten()
+    ensures pow128(10) == 0x400000000000000000
+{
+    proof pow128_nine()
+    assert pow128(10) == 128 * pow128(9)
+    assert 128 * 0x8000000000000000 == 0x400000000000000000
+}
+
+proof fn as_varint_len_pos(x: int)
+    requires x >= 0
+    ensures len(as_varint(x)) >= 1
+    decreases x
+{
+    if x < 128 {
+        assert as_varint(x) == [x]
+    } else {
+        proof as_varint_len_pos(x // 128)
+        assert as_varint(x) == [x % 128 + 128] + as_varint(x // 128)
+    }
+}
+
+proof fn as_varint_len_below(x: int, n: int)
+    requires x >= 0 and n >= 1 and x < pow128(n)
+    ensures len(as_varint(x)) <= n
+    decreases n
+{
+    if x < 128 {
+        assert as_varint(x) == [x]
+    } else {
+        assert n >= 2
+        assert pow128(1) == 128
+        assert as_varint(x) == [x % 128 + 128] + as_varint(x // 128)
+        assert x // 128 < pow128(n - 1)
+        proof as_varint_len_below(x // 128, n - 1)
+        assert len(as_varint(x)) == 1 + len(as_varint(x // 128))
+    }
+}
+
+proof fn varint_after(pre: list[int], y: int, rest: list[int], low: int, place: int)
+    requires y >= 0 and low >= 0 and place > 0
+    requires low + y * place < 0x10000000000000000
+    requires len(pre) + len(as_varint(y)) <= 10
+    ensures varint_at(pre + as_varint(y) + rest, len(pre), low, place)
+        == (Bad if len(pre) > 0 and y == 0 else Got(low + y * place, len(pre) + len(as_varint(y))))
+    decreases y
+{
+    proof as_varint_len_pos(y)
+    ghost let n = len(pre)
+    ghost let s = pre + as_varint(y) + rest
+    if y < 128 {
+        assert as_varint(y) == [y]
+        assert s == pre + [y] + rest
+        assert s[n] == y
+        assert n < len(s)
+        assert n < 10
+        assert s[n] % 128 == y
+        assert low + s[n] % 128 * place == low + y * place
+        assert low + y * place < 0x10000000000000000
+        assert s[n] < 128
+        if n > 0 and y == 0 {
+            assert s[n] == 0
+            assert varint_at(s, n, low, place) == Bad
+        } else {
+            assert varint_at(s, n, low, place) == Got(low + y * place, n + 1)
+            assert n + 1 == len(pre) + len(as_varint(y))
+        }
+    } else {
+        ghost let b = y % 128 + 128
+        ghost let tail = as_varint(y // 128)
+        ghost let pre2 = pre + [b]
+        assert as_varint(y) == [b] + tail
+        assert len(as_varint(y)) == 1 + len(tail)
+        assert s == pre2 + tail + rest
+        assert len(pre2) == n + 1
+        assert s[n] == b
+        assert b >= 128 and b < 256
+        assert b % 128 == y % 128
+        ghost let x = low + (y % 128) * place
+        assert low + s[n] % 128 * place == x
+        assert x <= low + y * place
+        assert x < 0x10000000000000000
+        assert n < 10
+        assert n < len(s)
+        assert varint_at(s, n, low, place) == varint_at(s, n + 1, x, 128 * place)
+        assert 128 * place > 0
+        assert y // 128 >= 0 and y // 128 < y
+        assert y == 128 * (y // 128) + y % 128
+        assert x + (y // 128) * (128 * place) == low + y * place
+        assert len(pre2) + len(as_varint(y // 128)) <= 10
+        proof varint_after(pre2, y // 128, rest, x, 128 * place)
+        assert y // 128 != 0
+        assert len(pre2) > 0 and y // 128 == 0 or varint_at(s, n + 1, x, 128 * place)
+            == Got(x + (y // 128) * (128 * place), len(pre2) + len(as_varint(y // 128)))
+        assert len(pre2) + len(as_varint(y // 128)) == n + len(as_varint(y))
+        assert varint_at(s, n, low, place)
+            == Got(low + y * place, n + len(as_varint(y)))
+    }
+}
+
+proof fn varint_comes_back(x: int, rest: bytes)
+    implements varint_comes_back
+{
+    proof pow128_ten()
+    assert x < pow128(10)
+    proof as_varint_len_below(x, 10)
+    assert len(as_varint(x)) <= 10
+    let empty = rest[:0]
+    proof varint_after(empty, x, rest, 0, 1)
+    assert empty + as_varint(x) + rest == as_varint(x) + rest
+    assert varint(as_varint(x) + rest) == varint_at(as_varint(x) + rest, 0, 0, 1)
+    assert varint(as_varint(x) + rest) == Got(x, len(as_varint(x)))
+}

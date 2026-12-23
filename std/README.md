@@ -27,8 +27,9 @@ A module has the path of the package in Go's standard library that does the same
 | `crypto/aes`, `crypto/ed25519` | Another encryption and signature | to do |
 | `encoding/hex`, `encoding/base64` | Bytes as text | done |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in | reads them |
-| `encoding/binary` | Numbers as bytes | to do |
-| `encoding/json`, `encoding/csv`, `encoding/xml` | Data formats | to do; `examples/json` has a reader |
+| `encoding/binary` | Numbers as bytes | done |
+| `encoding/json` | JSON | done; a program turns values into its own types by itself |
+| `encoding/csv`, `encoding/xml` | Data formats | to do |
 | `internal/dns` | Questions and answers of name servers | done |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | done |
 | `internal/modular` | Arithmetic modulo a large number | done |
