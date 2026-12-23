@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -117,6 +118,13 @@ func quoted(pos core.Pos, src string, i int) (string, int) {
 			i++
 			if i == len(src) {
 				break
+			}
+			if src[i] == 'x' && i+2 < len(src) {
+				if n, err := strconv.ParseUint(src[i+1:i+3], 16, 8); err == nil {
+					b = append(b, byte(n))
+					i += 2
+					continue
+				}
 			}
 			at := strings.IndexByte("nrt0\\\"'", src[i])
 			if at < 0 {
