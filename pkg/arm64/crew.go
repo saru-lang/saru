@@ -1,6 +1,10 @@
 package arm64
 
-import "github.com/saltbo/attest/pkg/ir"
+import (
+	"slices"
+
+	"github.com/saltbo/attest/pkg/ir"
+)
 
 // A program with parallel calls has a crew: threads that take parts of a range
 // of calls until none is left. They live for one parallel call, but the memory
@@ -32,15 +36,6 @@ const (
 	partsEach = 16
 )
 
-// What macOS has for threads is not a system call but a library.
-const (
-	threadCreate = iota
-	threadJoin
-	systemConf
-)
-
-var imports = []string{"_pthread_create", "_pthread_join", "_sysconf"}
-
 func (a *asm) blr(r reg)            { a.emit(0xD63F0000 | uint32(r)<<5) }
 func (a *asm) br(r reg)             { a.emit(0xD61F0000 | uint32(r)<<5) }
 func (a *asm) claim(t, at reg)      { a.emit(0xC85FFC00 | uint32(at)<<5 | uint32(t)) }                  // ldaxr
@@ -61,7 +56,14 @@ func hasCrew(funcs []*ir.Func) bool {
 	return false
 }
 
-func (c *compiler) library(n int) {
+// library calls a function of the system's library, which is where macOS has
+// what is not a system call.
+func (c *compiler) library(name string) {
+	n := slices.Index(c.needs, name)
+	if n < 0 {
+		n = len(c.needs)
+		c.needs = append(c.needs, name)
+	}
 	c.adr(16, "imports")
 	c.ldr(16, 16, n)
 	c.blr(16)
@@ -234,7 +236,7 @@ func (c *compiler) crew() {
 func (c *compiler) processors() {
 	if !c.linux {
 		c.load(0, 58) // those that are online
-		c.library(systemConf)
+		c.library("_sysconf")
 		c.cmpi(0, 1)
 		c.csel(20, 0, 20, ge)
 		c.bcond(ge, "counted")
@@ -277,7 +279,7 @@ func (c *compiler) hire(name, area reg) {
 		c.load(1, 0)
 		c.adr(2, "thread")
 		c.mov(3, area)
-		c.library(threadCreate)
+		c.library("_pthread_create")
 		c.lsli(0, 0, 32) // an int
 		return
 	}
@@ -305,7 +307,7 @@ func (c *compiler) dismiss(name reg) {
 	if !c.linux {
 		c.ldr(0, name, 0)
 		c.load(1, 0)
-		c.library(threadJoin)
+		c.library("_pthread_join")
 		return
 	}
 	c.label("dismiss")

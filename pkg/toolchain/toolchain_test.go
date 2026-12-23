@@ -101,6 +101,9 @@ spec clear(before: list[int]) -> after: list[int]:
 `
 	cases := []struct{ name, impl, code, counter string }{
 		{"wrong answer", `fn double(x: i64) -> i64 implements double { return x * 3 }`, "unproved", "double("},
+		{"wrong for one number", `fn double(x: i64) -> i64 implements double {
+if x == 77 { return 5 }
+return x + x }`, "unproved", "double(77)"},
 		{"overflow", `fn wide(x: i64) -> i64 implements wide { return x + 1 }`, "unproved", "wide(9223372036854775807) fails: i64 overflow"},
 		{"out of range", `fn first(xs: [i64]) -> i64 implements first { return xs[len(xs)] }`, "unproved", "out of range"},
 		{"endless loop", `fn double(x: i64) -> i64 implements double { while x == x decreases 0 { }
@@ -522,6 +525,43 @@ func TestBadDefIsRejected(t *testing.T) {
 		if check(t, map[string]string{"a.spec": spec}).OK {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestUnmetLawIsTried(t *testing.T) {
+	r := check(t, map[string]string{"a.spec": "law grows(x: int):\n check x * x > x\n"})
+	if r.OK || !strings.Contains(r.Diagnostics[0].Counterexample, "grows(") {
+		t.Fatal("no counterexample")
+	}
+}
+
+// The profile has to name the line that takes the time, even when the loop it
+// is in was rewritten.
+func TestPerfFindsTheSlowLine(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
+	}
+	dir := write(t, map[string]string{
+		"a.spec": "spec work(n: int) -> r: int:\n require 0 <= n <= 1000\n check r == 0\n",
+		"a.impl": `fn work(n: i64) -> i64 implements work {
+    let mut xs: [float] = []
+    for i in range(4096) invariant len(xs) == i {
+        xs.push(1.5)
+    }
+    for round in range(n * 100) invariant len(xs) == 4096 {
+        for i in range(len(xs)) invariant len(xs) == 4096 {
+            xs[i] = xs[i] * 0.5 + 1.0
+        }
+    }
+    return 0
+}`,
+	})
+	r, p, err := Perf(dir, "work", []string{"1000"}, nil)
+	if err != nil || p == nil {
+		t.Fatal(err, r)
+	}
+	if h := p.Lines[0]; h.Pos.Line != 8 || h.Share < 0.8 || h.Function != "work" || p.Samples < 100 {
+		t.Fatalf("%d samples, most at %+v", p.Samples, h)
 	}
 }
 

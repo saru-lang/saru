@@ -306,7 +306,10 @@ func (l *lane) crossing(base reg, to string) {
 }
 
 // after has code written behind that of the function.
-func (c *compiler) after(run func()) { c.late = append(c.late, run) }
+func (c *compiler) after(run func()) {
+	place := c.marks[len(c.marks)-1].Place
+	c.late = append(c.late, func() { c.mark(place); run() })
+}
 
 func (c *compiler) wide(v *ir.Value) {
 	switch v.Op {

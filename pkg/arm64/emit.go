@@ -20,7 +20,10 @@ type compiler struct {
 	order []string
 	tidy  bool
 	// crewed says that the program runs calls in parallel.
-	crewed bool
+	crewed   bool
+	profiled bool
+	needs    []string
+	marks    []Mark
 
 	*allocation
 	frame int // bytes in the frame ahead of the saved registers
@@ -31,32 +34,49 @@ type compiler struct {
 	late   []func() // code that goes behind the function
 }
 
-// Program compiles the code that runs a fn as a command: it reads the
-// arguments, checks the precondition, calls the fn and prints the result.
-// With checkMemory it also overwrites freed memory and fails on a leak. The
-// code runs on macOS, or on Linux. It gives the functions of the system's
-// library that the code needs.
-func Program(prog *core.Program, entry *core.Fn, checkMemory, linux bool) (code []byte, needs []string, err error) {
-	c, err := translate(prog, entry, checkMemory, linux)
-	if err != nil {
-		return nil, nil, err
-	}
-	if c.crewed && !linux {
-		needs = imports
-		c.labels["imports"] = macho.Data(4*len(c.code)) / 4
-	}
-	code, err = c.finish()
-	return code, needs, err
+// Options say what a program is made for.
+type Options struct {
+	CheckMemory bool // overwrite freed memory and fail on a leak
+	Profile     bool // write down where the program is, a thousand times a second
+	Linux       bool // rather than macOS
 }
 
-func translate(prog *core.Program, entry *core.Fn, checkMemory, linux bool) (*compiler, error) {
-	funcs, err := ir.Compile(prog, entry, checkMemory)
+// Image is a program before it becomes a file.
+type Image struct {
+	Code  []byte
+	Needs []string // the functions of the system's library that the code calls
+	Marks []Mark   // in the order of the code
+}
+
+// Mark says what the code is for from At on, up to the next mark. A part of the
+// runtime has a name but no position.
+type Mark struct {
+	At int
+	ir.Place
+}
+
+// Program compiles the code that runs a fn as a command: it reads the
+// arguments, checks the precondition, calls the fn and prints the result.
+func Program(prog *core.Program, entry *core.Fn, o Options) (*Image, error) {
+	c, err := translate(prog, entry, o)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.needs) > 0 {
+		c.labels["imports"] = macho.Data(4*len(c.code)) / 4
+	}
+	code, err := c.finish()
+	return &Image{code, c.needs, c.marks}, err
+}
+
+func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error) {
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory)
 	if err != nil {
 		return nil, err
 	}
 	c := &compiler{
-		asm: &asm{labels: map[string]int{}, linux: linux}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
-		busy: map[string]bool{}, texts: map[string]string{}, tidy: checkMemory,
+		asm: &asm{labels: map[string]int{}, linux: o.Linux}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
+		busy: map[string]bool{}, texts: map[string]string{}, tidy: o.CheckMemory, profiled: o.Profile,
 	}
 	for _, f := range funcs {
 		ir.Optimize(f)
@@ -143,6 +163,7 @@ func (c *compiler) function(f *ir.Func) {
 	c.frame = int(area) + 8*c.slots
 	c.where = "fn " + f.Name
 	c.label(c.where)
+	c.mark(ir.Place{Fn: f.Name})
 	if f.Deep {
 		c.ldr(16, 28, heapStack)
 		c.addi(17, sp, 0)
@@ -527,7 +548,17 @@ func (c *compiler) cmpNum(r reg, n int) {
 	}
 }
 
+// mark says what the code that follows is for.
+func (c *compiler) mark(p ir.Place) {
+	if n := len(c.marks); n == 0 || c.marks[n-1].Place != p {
+		c.marks = append(c.marks, Mark{4 * len(c.code), p})
+	}
+}
+
 func (c *compiler) value(v *ir.Value) {
+	if v.Place.Fn != "" {
+		c.mark(v.Place)
+	}
 	three := func(run func(d, n, m reg)) {
 		c.out(v, func(d reg) { run(d, c.in(v.Args[0], 16), c.in(v.Args[1], 17)) })
 	}

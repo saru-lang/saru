@@ -3,6 +3,7 @@ package interp
 import (
 	"math"
 	"math/rand"
+	"slices"
 	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -25,13 +26,13 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 			return "", 0
 		}
 	}
-	g := newSampler(prog)
+	g := NewSampler(prog, 1)
 	for i := 0; i < randomTries; i++ {
 		wild := i > randomTries/2
 		args := g.Args(f, i*sizes/randomTries, wild)
 		admitted, why := trial(prog, f, args)
-		if why == endless && wild {
-			why = "" // a huge input may just need many steps
+		if why == endless && (wild || slices.ContainsFunc(args, large)) {
+			why = "" // such an input may just need many steps
 		}
 		if admitted {
 			tried++
@@ -45,6 +46,15 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 		}
 	}
 	return "", tried
+}
+
+func large(v *Value) bool {
+	return v.Kind == core.Int && v.I.BitLen() > 10 || slices.ContainsFunc(v.Parts, large)
+}
+
+// Law makes a law something that can be tried like a function.
+func Law(s *core.Spec) *core.Fn {
+	return &core.Fn{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: &core.Type{}, Implements: s, Proof: true, Instance: s.Instance}
 }
 
 // trial runs f once and says what is wrong with the outcome. It says nothing
@@ -113,27 +123,37 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 }
 
 // Sampler makes random inputs. Byte strings are pieced together from the
-// literals of the program, because those are what its code looks for.
+// literals of the program, because those are what its code looks for, and
+// numbers often are next to one that the program names.
 type Sampler struct {
-	r     *rand.Rand
-	prog  *core.Program
-	words []string
-	wild  bool
+	r       *rand.Rand
+	prog    *core.Program
+	words   []string
+	numbers []int64
+	wild    bool
 }
-
-func newSampler(prog *core.Program) *Sampler { return NewSampler(prog, 1) }
 
 func NewSampler(prog *core.Program, seed int64) *Sampler {
 	g := &Sampler{r: rand.New(rand.NewSource(seed)), prog: prog, words: []string{"0", "1", "7", "42", "a", "b", " ", "\n"}}
-	seen := map[string]bool{}
+	seen, met := map[string]bool{}, map[int64]bool{}
 	add := func(w string) {
 		if w != "" && !seen[w] {
 			seen[w] = true
 			g.words = append(g.words, w)
 		}
 	}
+	number := func(e *core.Expr) {
+		if e.Kind == core.Num && e.Num.IsInt64() && !met[e.Num.Int64()] {
+			met[e.Num.Int64()] = true
+			g.numbers = append(g.numbers, e.Num.Int64())
+		}
+	}
 	var visit func(e *core.Expr)
 	visit = func(e *core.Expr) {
+		if e == nil {
+			return
+		}
+		number(e)
 		if e.Kind == core.Text {
 			add(e.Name)
 		}
@@ -159,6 +179,35 @@ func NewSampler(prog *core.Program, seed int64) *Sampler {
 		}
 		if s.Returns != nil {
 			visit(s.Returns)
+		}
+	}
+	// What a text is made of the specs say, but a number may be an accident of
+	// the code.
+	var walk func(b []*core.Stmt)
+	var numbers func(e *core.Expr)
+	numbers = func(e *core.Expr) {
+		if e == nil {
+			return
+		}
+		number(e)
+		for _, a := range e.Args {
+			numbers(a)
+		}
+	}
+	walk = func(b []*core.Stmt) {
+		for _, s := range b {
+			numbers(s.Expr)
+			numbers(s.Place)
+			walk(s.Then)
+			walk(s.Else)
+			for _, a := range s.Arms {
+				walk(a.Body)
+			}
+		}
+	}
+	for _, f := range prog.Fns {
+		if !f.Proof && !strings.HasPrefix(f.Pos.File, "std/") {
+			walk(f.Body)
 		}
 	}
 	return g
@@ -191,6 +240,13 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 	case core.I64, core.Int:
 		if g.wild && g.r.Intn(8) == 0 {
 			return IntValue(extremes[g.r.Intn(len(extremes))])
+		}
+		if n := len(g.numbers); n > 0 && g.r.Intn(8) == 0 {
+			// Around the largest numbers this may wrap, which is just another one.
+			return IntValue(g.numbers[g.r.Intn(n)] + int64(g.r.Intn(3)) - 1)
+		}
+		if g.wild && g.r.Intn(4) == 0 {
+			return IntValue(g.r.Int63n(1<<(1+g.r.Intn(40))) - int64(g.r.Intn(3)))
 		}
 		return IntValue(int64(g.r.Intn(2*size+3) - size - 1))
 	case core.Slice, core.Vec, core.List:

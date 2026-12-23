@@ -42,6 +42,8 @@ const (
 
 // start is where the program begins: x0 counts its arguments, x1 points at them.
 func (c *compiler) start() {
+	c.label("start")
+	c.mark(ir.Place{Fn: "starting"})
 	if c.linux {
 		// The count lies on the stack, and the arguments after it.
 		c.addi(1, sp, 8)
@@ -70,6 +72,9 @@ func (c *compiler) start() {
 	c.load(1, 8)
 	c.load(2, 0)
 	c.syscall(sysEntropy)
+	if c.profiled {
+		c.watch()
+	}
 	c.pin(func(reg) bool { return true })
 	c.mov(0, 19)
 	c.mov(1, 20)
@@ -90,20 +95,25 @@ func (c *compiler) quit(label string, code int) {
 }
 
 func (c *compiler) runtime() {
-	c.alloc()
-	c.free()
-	c.grow()
-	c.copy()
-	c.same()
-	c.digest()
-	c.parse()
-	c.length()
-	c.printInt()
-	c.readFile()
-	c.write()
-	c.asked()
+	for _, part := range []struct {
+		name string
+		make func()
+	}{
+		{"allocating memory", c.alloc}, {"freeing memory", c.free}, {"growing a sequence", c.grow},
+		{"copying memory", c.copy}, {"comparing memory", c.same}, {"hashing", c.digest},
+		{"reading arguments", c.parse}, {"reading arguments", c.length}, {"printing", c.printInt},
+		{"reading a file", c.readFile}, {"writing", c.write}, {"calling the system", c.asked},
+	} {
+		c.mark(ir.Place{Fn: part.name})
+		part.make()
+	}
 	if c.crewed {
+		c.mark(ir.Place{Fn: "handing out parallel calls"})
 		c.crew()
+	}
+	c.mark(ir.Place{Fn: "ending"})
+	if c.profiled {
+		c.sample()
 	}
 	c.quit("no stack", ExitNoStack)
 	c.quit("no memory", ExitNoMemory)

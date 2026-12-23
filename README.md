@@ -36,23 +36,30 @@ Building the compiler needs Go. The programs it produces run on ARM64, on macOS 
 
 ```sh
 go build -o bin/attest ./cmd/attest
-bin/attest check examples/basics
-bin/attest build -o bin/sort examples/basics sort
-bin/sort 3 1 2
+bin/attest run examples/basics sort 3 1 2
 ```
+
+| Command | What it does |
+| --- | --- |
+| `check DIR` | Proves the package. Where a proof fails, it looks for an input that shows the mistake |
+| `run DIR FUNCTION [ARGUMENTS]` | Proves the package and runs a function or a service of it |
+| `build DIR FUNCTION` | Proves the package and writes an executable, to the file that `-o` names |
+| `perf DIR FUNCTION [ARGUMENTS]` | Proves the package, measures the time and memory of a function, and shows the lines that take the most time |
+| `approve DIR` | Records that a person has approved the specs as they are |
+
+There is no `test` command, because a proof covers every input. What a proof cannot tell is whether the spec asks for the right thing. For that, write a `law`, which is proved as well, or `run` the function on an example.
 
 `build --target linux-arm64` or `--target macos-arm64` builds for the other system.
 
 A service runs until it is stopped. It takes a port, on which it answers this machine only, and the file of its log:
 
 ```sh
-bin/attest build -o bin/online examples/shop online
-bin/online 8080 shop.log
+bin/attest run examples/shop online 8080 shop.log
 ```
 
-`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure, and `check --only FUNCTION` proves one function. `approve` records the current specs in `spec.lock`, and from then on `check` and `build` refuse a package whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
+`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function. `approve` writes to `spec.lock`, and from then on every command that proves a package refuses one whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. `build --check-memory` makes a program that also overwrites freed memory and exits with 9 if any is left at the end.
+A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
 
 ## Speed
 

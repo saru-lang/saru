@@ -1,0 +1,249 @@
+package toolchain
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/saltbo/attest/pkg/arm64"
+	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/attest/std"
+)
+
+// Profile says how fast a program is and where its time goes.
+type Profile struct {
+	Runs      int           `json:"runs"`
+	Fastest   time.Duration `json:"fastest_ns"`
+	Median    time.Duration `json:"median_ns"`
+	Processor time.Duration `json:"processor_ns"` // of the run that took the least
+	Memory    int64         `json:"memory_bytes"` // the most that a run needed
+	Samples   int           `json:"samples"`
+	Lines     []Hot         `json:"lines"`
+	Functions []Hot         `json:"functions"`
+}
+
+// Hot is a place that takes time. Share is its part of all samples.
+type Hot struct {
+	Share    float64  `json:"share"`
+	Function string   `json:"function"`
+	Pos      core.Pos `json:"position,omitzero"`
+	Text     string   `json:"text,omitempty"`
+	// Within is the part of the runtime that takes most of the time that the
+	// line spends there, and WithinShare how much of all samples that is.
+	Within      string  `json:"within,omitempty"`
+	WithinShare float64 `json:"within_share,omitempty"`
+}
+
+// Perf measures fn on the arguments given, which it runs again and again. An
+// argument "-" is input, which is read once.
+func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, error) {
+	r, f, err := proved(dir, fn)
+	if f == nil {
+		return r, nil, err
+	}
+	for _, s := range r.program.Services {
+		if s.Run == f {
+			return nil, nil, errors.New("a service does not end, so perf cannot measure it")
+		}
+	}
+	tmp, err := os.MkdirTemp("", "attest-perf")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(tmp)
+	var in []byte
+	if slices.Contains(args, "-") {
+		if in, err = io.ReadAll(input); err != nil {
+			return nil, nil, err
+		}
+	}
+	plain, watched := filepath.Join(tmp, "plain"), filepath.Join(tmp, "watched")
+	linux := Host() == Linux
+	code, _, err := image(r.program, f, arm64.Options{Linux: linux})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := install(plain, code); err != nil {
+		return nil, nil, err
+	}
+	code, marks, err := image(r.program, f, arm64.Options{Linux: linux, Profile: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := install(watched, code); err != nil {
+		return nil, nil, err
+	}
+
+	p := &Profile{}
+	var took []time.Duration
+	if _, _, err := measure(plain, args, in, nil); err != nil { // the system looks a new program over
+		return nil, nil, err
+	}
+	for start := time.Now(); len(took) < 5 || len(took) < 200 && time.Since(start) < 2*time.Second; {
+		t, use, err := measure(plain, args, in, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		took = append(took, t)
+		cpu := time.Duration(use.Utime.Nano() + use.Stime.Nano())
+		if len(took) == 1 || cpu < p.Processor {
+			p.Processor = cpu
+		}
+		memory := use.Maxrss
+		if runtime.GOOS == "linux" {
+			memory *= 1024
+		}
+		p.Memory = max(p.Memory, memory)
+	}
+	slices.Sort(took)
+	p.Runs, p.Fastest, p.Median = len(took), took[0], took[len(took)/2]
+
+	file, err := os.Create(filepath.Join(tmp, "samples"))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	if err := file.Truncate(arm64.SampleBytes); err != nil {
+		return nil, nil, err
+	}
+	sources, err := read(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &counter{marks: marks, sources: sources, lines: map[arm64.Mark]map[string]int{}}
+	for start := time.Now(); c.all < 2000 && time.Since(start) < 3*time.Second; {
+		if _, err := file.WriteAt(make([]byte, 16), 0); err != nil {
+			return nil, nil, err
+		}
+		if _, _, err := measure(watched, args, in, file); err != nil {
+			return nil, nil, err
+		}
+		b := make([]byte, arm64.SampleBytes)
+		if _, err := file.ReadAt(b, 0); err != nil {
+			return nil, nil, err
+		}
+		c.count(b)
+	}
+	p.Samples = c.all
+	p.Lines, p.Functions = c.hot()
+	return r, p, nil
+}
+
+func measure(exe string, args []string, in []byte, samples *os.File) (time.Duration, *syscall.Rusage, error) {
+	c := exec.Command(exe, args...)
+	c.Stderr = os.Stderr
+	if in != nil {
+		c.Stdin = bytes.NewReader(in)
+	}
+	if samples != nil {
+		c.ExtraFiles = []*os.File{samples} // which is file 3
+	}
+	start := time.Now()
+	if err := c.Run(); err != nil {
+		return 0, nil, fmt.Errorf("the program does not finish: %w", err)
+	}
+	return time.Since(start), c.ProcessState.SysUsage().(*syscall.Rusage), nil
+}
+
+// counter adds up samples by the statement they fall on, and among those by
+// the part of the runtime that the statement was using, or "".
+type counter struct {
+	marks   []arm64.Mark
+	sources map[string]string
+	lines   map[arm64.Mark]map[string]int
+	all     int
+}
+
+func (c *counter) count(b []byte) {
+	word := func(i int) uint64 { return binary.LittleEndian.Uint64(b[8*i:]) }
+	base := word(1)
+	at := func(address uint64) *arm64.Mark {
+		if address < base || address >= base+1<<20 {
+			return nil
+		}
+		i := sort.Search(len(c.marks), func(i int) bool { return uint64(c.marks[i].At) > address-base })
+		return &c.marks[max(i-1, 0)]
+	}
+	for i := range int(min(word(0), arm64.Samples)) {
+		m, within := at(word(2+2*i)), ""
+		if m == nil {
+			m = &arm64.Mark{}
+			m.Fn = "the system"
+		}
+		if m.Pos.Line == 0 {
+			// The runtime works for the statement that it returns to.
+			if from := at(word(3+2*i) - 4); from != nil && from.Pos.Line > 0 {
+				m, within = from, m.Fn
+			}
+		}
+		key := arm64.Mark{Place: m.Place}
+		key.Pos.Col = 0
+		if c.lines[key] == nil {
+			c.lines[key] = map[string]int{}
+		}
+		c.lines[key][within]++
+		c.all++
+	}
+}
+
+func (c *counter) hot() (lines, functions []Hot) {
+	share := func(n int) float64 { return float64(n) / float64(c.all) }
+	whole := map[string]int{}
+	for m, parts := range c.lines {
+		h := Hot{Function: m.Fn, Pos: m.Pos}
+		n, most := 0, 0
+		for _, part := range slices.Sorted(maps.Keys(parts)) {
+			n += parts[part]
+			if part != "" && parts[part] > most {
+				most = parts[part]
+				h.Within, h.WithinShare = part, share(most)
+			}
+		}
+		h.Share = share(n)
+		if m.Pos.Line > 0 {
+			h.Text = c.text(m.Pos)
+		}
+		lines = append(lines, h)
+		whole[m.Fn] += n
+	}
+	for name, n := range whole {
+		functions = append(functions, Hot{Function: name, Share: share(n)})
+	}
+	for _, hs := range [][]Hot{lines, functions} {
+		slices.SortFunc(hs, func(a, b Hot) int {
+			if a.Share != b.Share {
+				if a.Share > b.Share {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Function+a.Pos.String(), b.Function+b.Pos.String())
+		})
+	}
+	return lines, functions
+}
+
+// text gives a line of the program.
+func (c *counter) text(p core.Pos) string {
+	src, ok := c.sources[p.File]
+	if !ok {
+		maps.Copy(c.sources, std.Module(filepath.ToSlash(filepath.Dir(p.File))))
+		src = c.sources[p.File]
+	}
+	if all := strings.Split(src, "\n"); p.Line <= len(all) {
+		return strings.TrimSpace(all[p.Line-1])
+	}
+	return ""
+}

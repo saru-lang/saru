@@ -63,6 +63,35 @@ func (b *builder) vectorize() {
 	b.jam()
 	b.renumber()
 	b.clean()
+	b.here = Place{}
+}
+
+// purpose is the statement that a loop is there for, which code that replaces
+// the loop belongs to: one that writes to memory if there is any, and otherwise
+// one other than the head of the loop.
+func (b *builder) purpose(l *loop) Place {
+	var best Place
+	rank := 0
+	for _, x := range b.Blocks {
+		if !l.blocks[x] || x.Cold {
+			continue
+		}
+		for _, v := range x.Values {
+			r := 1
+			switch {
+			case v.Place.Fn == "":
+				continue
+			case v.Op == Store || v.Op == Map || v.Op == Fold:
+				r = 3
+			case x != l.head:
+				r = 2
+			}
+			if r > rank {
+				best, rank = v.Place, r
+			}
+		}
+	}
+	return best
 }
 
 // rejoin gives a loop one block where all its rounds end.
@@ -137,6 +166,7 @@ func (b *builder) induct(l *loop) *induction {
 			n.before = p
 		}
 	}
+	b.here = b.purpose(l)
 	if n.latch == nil || n.before == nil || len(n.before.Succs) != 1 {
 		return nil
 	}

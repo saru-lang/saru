@@ -220,6 +220,8 @@ A loop that goes through a sequence is easiest to follow with an invariant that 
 
 `attest build DIR FUNCTION` makes an executable of a function that implements a spec. An `i64` parameter is read from an argument, a byte parameter from the file its argument names (`-` is standard input), and a last `[i64]` parameter from all remaining arguments. The result is printed.
 
+`attest run DIR FUNCTION ARGUMENTS` builds and runs it in one step, and `attest perf` with the same arguments shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
+
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
 
 ## Services

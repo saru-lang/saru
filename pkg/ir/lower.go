@@ -542,6 +542,9 @@ func (l *lowering) lower(b []*core.Stmt) {
 }
 
 func (l *lowering) stmt(s *core.Stmt) {
+	outer := l.here
+	l.here = Place{l.fn.Name, s.Pos}
+	defer func() { l.here = outer }()
 	switch s.Kind {
 	case core.Let:
 		l.bind(s.Name, s.Type, l.value(s.Expr))
@@ -843,6 +846,7 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string) {
 	l, in := c.start(name, 4)
 	l.Deep = true
+	l.here = Place{f.Name, call.Pos}
 	given := l.emit(Start, 0)
 	given.State = true
 	l.frame = &frame{vars: map[string][]int{}, frozen: map[string]*Block{}}

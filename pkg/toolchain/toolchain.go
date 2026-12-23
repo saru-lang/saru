@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/saltbo/attest/pkg/arm64"
 	"github.com/saltbo/attest/pkg/core"
@@ -173,7 +174,11 @@ func open(prog *core.Program) []*core.Diagnostic {
 	var out []*core.Diagnostic
 	for _, s := range prog.Specs {
 		if !met[s] {
-			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name})
+			d := &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name}
+			if s.Law {
+				d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s))
+			}
+			out = append(out, d)
 		}
 	}
 	for _, s := range prog.Services {
@@ -213,22 +218,27 @@ func executable(prog *core.Program, f *core.Fn, checkMemory bool, target string)
 	if target != MacOS && target != Linux {
 		return nil, fmt.Errorf("there is no target %s: name %s or %s", target, MacOS, Linux)
 	}
-	code, needs, err := arm64.Program(prog, f, checkMemory, target == Linux)
-	if err != nil {
-		return nil, err
-	}
-	if target == Linux {
-		return elf.Executable(code), nil
-	}
-	return macho.Executable(code, needs), nil
+	code, _, err := image(prog, f, arm64.Options{CheckMemory: checkMemory, Linux: target == Linux})
+	return code, err
 }
 
-// Build writes an executable that runs fn on the target. It writes nothing
+func image(prog *core.Program, f *core.Fn, o arm64.Options) ([]byte, []arm64.Mark, error) {
+	m, err := arm64.Program(prog, f, o)
+	if err != nil {
+		return nil, nil, err
+	}
+	if o.Linux {
+		return elf.Executable(m.Code), m.Marks, nil
+	}
+	return macho.Executable(m.Code, m.Needs), m.Marks, nil
+}
+
+// proved gives a function of a package, or the one that runs a service, and nil
 // unless every obligation of the package is proved.
-func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error) {
+func proved(dir, fn string) (*Result, *core.Fn, error) {
 	r, err := Check(dir)
 	if err != nil || !r.OK {
-		return r, err
+		return r, nil, err
 	}
 	f := r.program.Fn(fn)
 	for _, s := range r.program.Services {
@@ -237,15 +247,43 @@ func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error
 		}
 	}
 	if f == nil || f.Proof {
-		return nil, fmt.Errorf("there is no fn named %s", fn)
+		return nil, nil, fmt.Errorf("there is no fn named %s", fn)
+	}
+	return r, f, nil
+}
+
+// Build writes an executable that runs fn on the target. It writes nothing
+// unless every obligation of the package is proved.
+func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error) {
+	r, f, err := proved(dir, fn)
+	if f == nil {
+		return r, err
 	}
 	code, err := executable(r.program, f, checkMemory, target)
 	if err != nil {
 		return nil, err
 	}
-	tmp := out + ".tmp"
-	if err := os.WriteFile(tmp, code, 0o755); err != nil {
+	return r, install(out, code)
+}
+
+// Run builds fn and becomes that program, so it returns only if it cannot.
+func Run(dir, fn string, checkMemory bool, args []string) (*Result, error) {
+	bin := filepath.Join(dir, ".attest", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
 		return nil, err
 	}
-	return r, os.Rename(tmp, out)
+	exe := filepath.Join(bin, fn)
+	r, err := Build(dir, fn, exe, checkMemory, Host())
+	if err != nil || !r.OK {
+		return r, err
+	}
+	return r, syscall.Exec(exe, append([]string{fn}, args...), os.Environ())
+}
+
+func install(path string, code []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, code, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

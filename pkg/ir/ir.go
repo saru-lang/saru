@@ -14,6 +14,8 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+
+	"github.com/saltbo/attest/pkg/core"
 )
 
 type Op uint8
@@ -91,6 +93,12 @@ var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "h
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
 
+// Place is a statement of a function in the program text.
+type Place struct {
+	Fn  string
+	Pos core.Pos
+}
+
 // Value is a word that an instruction computes, or a state of memory.
 type Value struct {
 	ID    int
@@ -108,6 +116,8 @@ type Value struct {
 	Block *Block
 	// Lane is what a Scan, Map or Fold does with sixteen bytes at once.
 	Lane *Lane
+	// Place is the statement that the value was made for, if there is one.
+	Place Place
 
 	same *Value // set when another value takes this one's place
 	uses int
@@ -204,6 +214,7 @@ func (f *Func) String() string {
 type builder struct {
 	*Func
 	cur  *Block
+	here Place
 	vars int // how many variables there are for what thread takes apart
 }
 
@@ -332,7 +343,7 @@ func (b *builder) emit(op Op, imm int64, args ...*Value) *Value {
 	for i := range args {
 		args[i] = find(args[i])
 	}
-	v := &Value{ID: b.id(), Op: op, Imm: imm, Args: args, Block: b.cur}
+	v := &Value{ID: b.id(), Op: op, Imm: imm, Args: args, Block: b.cur, Place: b.here}
 	b.cur.Values = append(b.cur.Values, v)
 	return v
 }

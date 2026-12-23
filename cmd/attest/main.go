@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"time"
@@ -12,10 +13,18 @@ import (
 	"github.com/saltbo/attest/pkg/toolchain"
 )
 
-const usage = `usage:
-  attest check [--json] [--only FUNCTION] DIR
-  attest build [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
-  attest approve DIR
+const usage = `usage: attest COMMAND [FLAGS] DIR ...
+
+  check   [--json] [--only FUNCTION] DIR
+          prove that the package in DIR does what its specs say
+  run     [--check-memory] DIR FUNCTION [ARGUMENTS]
+          prove the package, then run a function or a service of it
+  build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
+          prove the package, then write an executable
+  perf    [--json] DIR FUNCTION [ARGUMENTS]
+          prove the package, then measure a function and show its slowest lines
+  approve DIR
+          record that a person has approved the specs as they are
 `
 
 var errRejected = errors.New("rejected")
@@ -36,68 +45,154 @@ func run(args []string) error {
 	if len(args) == 0 {
 		return errors.New("no command\n" + usage)
 	}
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	asJSON := flags.Bool("json", false, "print the result as JSON")
-	out := flags.String("o", "", "the executable to write")
-	memory := flags.Bool("check-memory", false, "make the program fail on a leak and spoil freed memory")
-	target := flags.String("target", toolchain.Host(), "the system to build for: "+toolchain.MacOS+" or "+toolchain.Linux)
-	only := flags.String("only", "", "prove the claims of one function and nothing else")
-	if err := flags.Parse(args[1:]); err != nil {
-		return err
+	name := args[0]
+	if name == "help" || name == "-h" || name == "--help" {
+		fmt.Print(usage)
+		return nil
 	}
-	rest := flags.Args()
-	switch {
-	case args[0] == "check" && len(rest) == 1:
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	parse := func(least, most int) ([]string, error) {
+		if err := flags.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		if n := flags.NArg(); n < least || n > most {
+			return nil, fmt.Errorf("%s has the wrong number of arguments\n%s", name, usage)
+		}
+		return flags.Args(), nil
+	}
+	const any = 1 << 30
+	const spoil = "make the program fail on a leak and spoil freed memory"
+	asJSON := new(bool)
+	if name != "run" && name != "approve" {
+		flags.BoolVar(asJSON, "json", false, "print the result as JSON")
+	}
+	switch name {
+	case "check":
+		only := flags.String("only", "", "prove the claims of one function and nothing else")
+		rest, err := parse(1, 1)
+		if err != nil {
+			return err
+		}
 		r, err := toolchain.CheckOnly(rest[0], *only)
-		return show(r, err, *asJSON)
-	case args[0] == "build" && len(rest) == 2:
+		return show(os.Stdout, r, err, *asJSON)
+	case "run":
+		memory := flags.Bool("check-memory", false, spoil)
+		rest, err := parse(2, any)
+		if err != nil {
+			return err
+		}
+		r, err := toolchain.Run(rest[0], rest[1], *memory, rest[2:])
+		return show(os.Stderr, r, err, false)
+	case "build":
+		out := flags.String("o", "", "the executable to write")
+		memory := flags.Bool("check-memory", false, spoil)
+		target := flags.String("target", toolchain.Host(), "the system to build for: "+toolchain.MacOS+" or "+toolchain.Linux)
+		rest, err := parse(2, 2)
+		if err != nil {
+			return err
+		}
 		if *out == "" {
 			*out = rest[1]
 		}
 		r, err := toolchain.Build(rest[0], rest[1], *out, *memory, *target)
-		return show(r, err, *asJSON)
-	case args[0] == "approve" && len(rest) == 1:
+		return show(os.Stdout, r, err, *asJSON)
+	case "perf":
+		rest, err := parse(2, any)
+		if err != nil {
+			return err
+		}
+		r, p, err := toolchain.Perf(rest[0], rest[1], rest[2:], os.Stdin)
+		if p == nil {
+			return show(os.Stderr, r, err, *asJSON)
+		}
+		return showProfile(p, *asJSON)
+	case "approve":
+		rest, err := parse(1, 1)
+		if err != nil {
+			return err
+		}
 		return toolchain.Approve(rest[0])
 	}
-	return errors.New("unknown command\n" + usage)
+	return fmt.Errorf("there is no command %s\n%s", name, usage)
 }
 
-func show(r *toolchain.Result, err error, asJSON bool) error {
+func encode(v any) error {
+	e := json.NewEncoder(os.Stdout)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	return e.Encode(v)
+}
+
+func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		e := json.NewEncoder(os.Stdout)
-		e.SetEscapeHTML(false)
-		e.SetIndent("", "  ")
-		if err := e.Encode(r); err != nil {
+		if err := encode(r); err != nil {
 			return err
 		}
 	} else {
 		for _, d := range r.Diagnostics {
-			fmt.Println(d)
+			fmt.Fprintln(w, d)
 			if d.Goal != "" {
-				fmt.Println("  goal:", d.Goal)
+				fmt.Fprintln(w, "  goal:", d.Goal)
 			}
 			if d.Counterexample != "" {
-				fmt.Println("  counterexample:", d.Counterexample)
+				fmt.Fprintln(w, "  counterexample:", d.Counterexample)
 			}
 		}
-		fmt.Printf("%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
+		fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
 		if r.Untried > 0 {
-			fmt.Printf("%d claims wait until the counterexample is fixed\n", r.Untried)
+			fmt.Fprintf(w, "%d claims wait until the counterexample is fixed\n", r.Untried)
 		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {
-				fmt.Printf("slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)
+				fmt.Fprintf(w, "slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)
 			}
 		}
 		if !r.Approved {
-			fmt.Println("the specs are not approved")
+			fmt.Fprintln(w, "the specs are not approved")
 		}
 	}
 	if !r.OK {
 		return errRejected
+	}
+	return nil
+}
+
+func showProfile(p *toolchain.Profile, asJSON bool) error {
+	if asJSON {
+		return encode(p)
+	}
+	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+	fmt.Printf("time       %.2f ms at best, %.2f ms in the median of %d runs\n", ms(p.Fastest), ms(p.Median), p.Runs)
+	fmt.Printf("processor  %.2f ms\n", ms(p.Processor))
+	fmt.Printf("memory     %.1f MB\n", float64(p.Memory)/(1<<20))
+	if p.Samples < 100 {
+		fmt.Printf("\nonly %d samples: a larger input shows better where the time goes\n", p.Samples)
+	}
+	fmt.Println("\nfunctions")
+	for i, h := range p.Functions {
+		if i == 10 || h.Share < 0.005 {
+			break
+		}
+		fmt.Printf("%5.1f%%  %s\n", 100*h.Share, h.Function)
+	}
+	fmt.Println("\nlines")
+	for i, h := range p.Lines {
+		if i == 15 || h.Share < 0.005 {
+			break
+		}
+		if h.Pos.Line == 0 {
+			fmt.Printf("%5.1f%%  %s\n", 100*h.Share, h.Function)
+			continue
+		}
+		fmt.Printf("%5.1f%%  %s:%d  %s", 100*h.Share, h.Pos.File, h.Pos.Line, h.Text)
+		if h.Within != "" && h.WithinShare > h.Share/20 {
+			fmt.Printf("  (%.1f%% %s)", 100*h.WithinShare, h.Within)
+		}
+		fmt.Println()
 	}
 	return nil
 }
