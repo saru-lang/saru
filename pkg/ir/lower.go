@@ -69,6 +69,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool) (funcs []*Func, err 
 			err = u
 		}
 	}()
+	forget(prog)
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
 		graph:   graph(prog, entry), queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
@@ -80,6 +81,40 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool) (funcs []*Func, err 
 		next()
 	}
 	return c.funcs, nil
+}
+
+// forget drops the parameters and arguments that exist only in proofs.
+func forget(prog *core.Program) {
+	ghost := map[string][]bool{}
+	for _, f := range prog.Fns {
+		if !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {
+			continue
+		}
+		var keep []core.Param
+		for _, p := range f.Params {
+			ghost[f.Name] = append(ghost[f.Name], p.Ghost)
+			if !p.Ghost {
+				keep = append(keep, p)
+			}
+		}
+		f.Params = keep
+	}
+	if len(ghost) == 0 {
+		return
+	}
+	for _, f := range prog.Fns {
+		statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) {
+			if g := ghost[e.Name]; e.Kind == core.Call && len(e.Args) == len(g) {
+				var args []*core.Expr
+				for i, a := range e.Args {
+					if !g[i] {
+						args = append(args, a)
+					}
+				}
+				e.Args = args
+			}
+		})
+	}
 }
 
 func (c *compiler) start(name string, words int) (*lowering, []*Value) {
@@ -1255,23 +1290,58 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 	}, append(slices.Clone(v), h)...)[0]
 }
 
+// runtime calls a part of the runtime.
+func (l *lowering) runtime(sym string, results int, args ...*Value) []*Value {
+	call := l.emit(Call, 0, args...)
+	call.Sym = "." + sym
+	out := make([]*Value, results)
+	for i := range out {
+		out[i] = l.emit(Result, int64(i), call)
+	}
+	return out
+}
+
+// service runs a program that goes on. Its arguments are a port and the path
+// of a log, and f returns only with the number of an error.
+func (c *compiler) service(f *core.Fn) {
+	l, regs := c.start("main", 2)
+	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
+	state := l.emit(Start, 0)
+	state.State = true
+	good, bad := l.block(), l.block()
+	bad.Cold = true
+	l.branch(l.op(Eq, regs[0], l.num(3)), good, bad)
+	l.begin(bad)
+	l.text(l.runtime, "usage: PROGRAM PORT LOGFILE\n")
+	l.runtime("exit", 0, l.num(ExitBadArguments))
+	l.jump(good)
+	l.begin(good)
+	port := l.runtime("parse", 1, l.load(8, regs[1], 8, state))[0]
+	path := l.load(8, regs[1], 16, state)
+	l.graph.sites[f.Name] = 2
+	result, _ := l.invoke(f, [][]*Value{{port}, {path, l.runtime("length", 2, path)[1]}})
+	l.text(l.runtime, "the service ended with error ")
+	l.runtime("print", 0, l.op(Sub, l.num(0), result[0]))
+	l.text(l.runtime, "\n")
+	l.runtime("exit", 0, l.num(ExitService))
+	l.cur.Out = nil
+}
+
 // main reads the arguments of the program, checks what the spec requires,
 // calls f and prints what it gives.
 func (c *compiler) main(f *core.Fn) {
+	for _, s := range c.prog.Services {
+		if s.Run == f {
+			c.service(f)
+			return
+		}
+	}
 	if f.Implements == nil {
 		unsupported("%s implements no spec, so it cannot be a program", f.Name)
 	}
 	l, regs := c.start("main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
-	run := func(sym string, results int, args ...*Value) []*Value {
-		call := l.emit(Call, 0, args...)
-		call.Sym = "." + sym
-		out := make([]*Value, results)
-		for i := range out {
-			out[i] = l.emit(Result, int64(i), call)
-		}
-		return out
-	}
+	run := l.runtime
 	quit := func(code int) { run("exit", 0, l.num(int64(code))) }
 	need := func(ok *Value, code int) {
 		good, bad := l.block(), l.block()
@@ -1409,6 +1479,7 @@ const (
 	ExitPrecondition = 3
 	ExitNoMemory     = 4
 	ExitNoStack      = 5
+	ExitService      = 6
 	ExitLeak         = 9
 )
 

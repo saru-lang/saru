@@ -2,14 +2,12 @@ package interp
 
 import (
 	"math/big"
+	"slices"
 
 	"github.com/saltbo/attest/pkg/core"
 )
 
 func (m *machine) call(f *core.Fn, args []*Value) *Value {
-	if f.Extern {
-		panic(errPromised)
-	}
 	defer m.enter()()
 	at := scope{}
 	for i, p := range f.Params {
@@ -67,6 +65,10 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	case core.Builtin:
 		return m.builtin(e, at)
 	case core.Call:
+		f := m.prog.Fn(e.Name)
+		if f.Extern || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {
+			panic(errPromised)
+		}
 		args := make([]*Value, len(e.Args))
 		for i, a := range e.Args {
 			if a.Kind == core.Borrow {
@@ -75,7 +77,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 				args[i] = m.run(a, at)
 			}
 		}
-		return m.call(m.prog.Fn(e.Name), args)
+		return m.call(f, args)
 	}
 	args := make([]*Value, len(e.Args))
 	for i, a := range e.Args {

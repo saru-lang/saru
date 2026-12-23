@@ -189,6 +189,8 @@ type Param struct {
 	Mode Mode
 	// Private fields belong to the methods of their type.
 	Private bool
+	// Ghost says that the parameter exists only in proofs.
+	Ghost bool
 }
 
 type Variant struct {
@@ -207,6 +209,8 @@ type TypeDecl struct {
 	Machine []Variant
 	// Opaque stands for any type at all, where generic code is checked.
 	Opaque bool
+	// Owned says that a value looks into no memory but its own.
+	Owned bool
 	// Always holds of every value that code outside the type's methods can
 	// see. Model is what specifications take a value for. Both speak of self.
 	Always []*Expr
@@ -337,11 +341,20 @@ func (f *Fn) Output() Param {
 	return Param{}
 }
 
+// Service is a program that goes on. Nothing implements it when Run is nil.
+type Service struct {
+	Pos  Pos
+	Name string
+	Run  *Fn
+}
+
 type Program struct {
 	Types []*TypeDecl
 	Defs  []*Def
 	Specs []*Spec
 	Fns   []*Fn
+
+	Services []Service
 
 	types map[string]*TypeDecl
 	defs  map[string]*Def
@@ -436,7 +449,7 @@ func (p *Program) views(t *Type, seen map[string]bool) bool {
 	seen[t.Name] = true
 	d := p.types[t.Name]
 	if d.Opaque {
-		return true
+		return !d.Owned
 	}
 	for _, v := range d.Machine {
 		for _, f := range v.Fields {

@@ -118,6 +118,16 @@ return small[0] }`, "unproved", "does not fit in u16"},
 def weight(t: Tree) -> int:
     decreases size(t)
     return 1 + sum(weight(t) for k in t.kids)`, "unproved", ""},
+		{"clock", `use std.sys`, "effect", ""},
+		{"extern", `extern fn now() -> i64`, "extern", ""},
+		{"ghost parameter runs", `fn first(xs: [i64], ghost n: int) -> i64 { return n }`, "ghost", ""},
+		{"ghost parameter lies", `fn first(xs: [i64], ghost n: int) -> i64 requires n == len(xs) and n > 0 { return xs[0] }
+fn double(x: i64) -> i64 implements double { return first([], 1) }`, "unproved", ""},
+		{"holds a view", `owned interface Kept {
+fn new() -> Self
+}
+struct Look implements Kept { of: view bytes
+fn new() -> Look { return Look("x") } }`, "reference", ""},
 		{"circular lemma", `proof fn lie(x: int) ensures 1 == 2 decreases x { proof lie(x) }`, "unproved", ""},
 		{"lemma without measure", `proof fn lie(x: int) ensures 1 == 2 { proof lie(x) }`, "termination", ""},
 		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b() }
@@ -315,6 +325,23 @@ proof fn whole(xs: list[int], ys: list[int], i: int)
     requires ys == xs[:i] and i == len(xs)
     ensures total(ys) == total(xs)
 { assert xs[:len(xs)] == xs }`,
+		"ghost parameters": `
+fn add(mut xs: [i64], x: i64, ghost was: list[int])
+    requires xs == was
+    ensures xs == was + [x]
+{ xs.push(x) }
+fn f(n: i64) -> [i64]
+    requires 0 <= n
+    ensures len(result) == n
+{
+    let mut xs: [i64] = []
+    ghost let mut was: list[int] = []
+    for i in range(n) invariant xs == was and len(was) == i {
+        add(mut xs, i, was)
+        ghost was = was + [i]
+    }
+    return xs
+}`,
 		"sums over trees": `
 struct Tree { value: i64, kids: [Tree] }
 def total(t: Tree) -> int:
@@ -474,7 +501,7 @@ func TestMutants(t *testing.T) {
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
 		{"return True", "return False"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/text", "../../std/map") {
+	for _, dir := range append(examples(t), "../../std/text", "../../std/map", "../../std/http") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)
@@ -600,6 +627,9 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
         assert 0 <= step * i <= 8000
         xs.push((n * 1000 + step * i) * 3000)
     }
+    let nothing: [i64] = []
+    xs.reserve(20)
+    xs.append(nothing)
     let mut mixed: [Mixed] = []
     let mut shorts: [u16] = []
     let mut words: [u32] = []

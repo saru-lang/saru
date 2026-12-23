@@ -20,6 +20,11 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 	if f.Proof && f.Implements == nil || f.Extern || f.Instance {
 		return "", 0
 	}
+	for _, p := range f.Params {
+		if p.Ghost {
+			return "", 0
+		}
+	}
 	g := newSampler(prog)
 	for i := 0; i < randomTries; i++ {
 		wild := i > randomTries/2

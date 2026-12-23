@@ -200,7 +200,7 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	for i, p := range f.Params {
 		a := e.Args[i]
 		switch {
-		case f.Proof:
+		case f.Proof || p.Ghost:
 			in[p.Name] = g.meaning(a, st.env)
 		case p.Mode == core.MutRef:
 			s := g.place(st, a.Args[0])

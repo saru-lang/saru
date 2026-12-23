@@ -324,7 +324,16 @@ func (b *builder) sweep() {
 
 // dominators finds for each block the last one that every way to it passes.
 func (b *builder) dominators() {
-	b.Blocks = b.walk(func(x *Block) { x.idom = nil })
+	seen := map[*Block]bool{}
+	b.Blocks = b.walk(func(x *Block) { x.idom, seen[x] = nil, true })
+	for _, x := range b.Blocks {
+		// What cannot be reached is not on any way.
+		for i := len(x.Preds) - 1; i >= 0; i-- {
+			if !seen[x.Preds[i]] {
+				x.removePred(i)
+			}
+		}
+	}
 	b.Blocks[0].idom = b.Blocks[0]
 	for changed := true; changed; {
 		changed = false

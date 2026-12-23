@@ -1,0 +1,204 @@
+package toolchain
+
+import (
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/saltbo/attest/pkg/arm64"
+	"github.com/saltbo/attest/pkg/frontend"
+	"github.com/saltbo/attest/pkg/macho"
+	"github.com/saltbo/attest/std"
+)
+
+type server struct {
+	t        *testing.T
+	exe, log string
+	port     int
+	cmd      *exec.Cmd
+}
+
+// start runs the server and waits until it takes connections.
+func (s *server) start() {
+	s.t.Helper()
+	s.cmd = exec.Command(s.exe, fmt.Sprint(s.port), s.log)
+	if err := s.cmd.Start(); err != nil {
+		s.t.Fatal(err)
+	}
+	for range 200 {
+		if c, err := net.Dial("tcp", s.address()); err == nil {
+			c.Close()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Fatal("the server takes no connections")
+}
+
+func (s *server) address() string { return fmt.Sprintf("127.0.0.1:%d", s.port) }
+
+// kill ends the server as a crash would.
+func (s *server) kill() {
+	s.cmd.Process.Kill()
+	s.cmd.Wait()
+}
+
+// talk sends pieces one by one and gives all that comes back until the server
+// hangs up or falls silent.
+func (s *server) talk(pieces ...string) string {
+	s.t.Helper()
+	c, err := net.Dial("tcp", s.address())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer c.Close()
+	for i, p := range pieces {
+		if i > 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if _, err := io.WriteString(c, p); err != nil {
+			break
+		}
+	}
+	c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	out, _ := io.ReadAll(c)
+	return string(out)
+}
+
+func post(body string) string {
+	return fmt.Sprintf("POST / HTTP/1.1\r\nHost: x\r\ncontent-LENGTH:  %d \r\n\r\n%s", len(body), body)
+}
+
+func answer(status, body string) string {
+	return fmt.Sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\n\r\n%s", status, len(body), body)
+}
+
+func serveShop(t *testing.T) *server {
+	t.Helper()
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("the only target is macOS on ARM64")
+	}
+	prog, d := frontend.Load(load(t, "../../examples/shop"), std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	// Freed memory is spoiled, so that using it shows.
+	code, err := arm64.Program(prog, prog.Services[0].Run, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	s := &server{t: t, exe: filepath.Join(dir, "online"), log: filepath.Join(dir, "log")}
+	if err := os.WriteFile(s.exe, macho.Executable(code), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.port = l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	s.start()
+	t.Cleanup(s.kill)
+	return s
+}
+
+func TestServiceSpeaksHTTP(t *testing.T) {
+	t.Parallel()
+	s := serveShop(t)
+	get := func(path string) string { return "GET " + path + " HTTP/1.1\r\nHost: x\r\n\r\n" }
+	closing := func(status string) string {
+		return strings.Replace(answer(status, "Other"), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)
+	}
+	bad := strings.Replace(closing("400 Bad Request"), "5\r\n", "11\r\n", 1)
+	bad = strings.TrimSuffix(bad, "Other") + "Bad Request"
+	big := strings.Repeat("9", 1<<20)
+	for _, c := range []struct {
+		name string
+		in   []string
+		out  string
+	}{
+		{"one request", []string{post("customer,1,50")}, answer("200 OK", "welcome")},
+		{"several at once", []string{post("product,2,3,9") + get("/customer/1") + get("/product/2")}, answer("200 OK", "stocked") + answer("200 OK", "50") + answer("200 OK", "9")},
+		{"in pieces", []string{"PO", "ST / HTTP/1.1\r", "\nContent-Length: 1", "1\r\n\r\norder,", "1,2,4", get("/customer/1")}, answer("200 OK", "order 0 costs 12") + answer("200 OK", "38")},
+		{"refused", []string{post("order,1,2,40")}, answer("409 Conflict", "refused: not enough in stock")},
+		{"unknown path", []string{get("/customer/77")}, answer("404 Not Found", "not found")},
+		{"only the head", []string{"HEAD /customer/1 HTTP/1.1\r\n\r\n"}, strings.TrimSuffix(answer("200 OK", "38"), "38")},
+		{"no more requests", []string{"GET /customer/1 HTTP/1.1\r\nConnection: Close\r\n\r\n" + get("/customer/1")}, strings.Replace(answer("200 OK", "38"), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)},
+		{"a large body", []string{post(big[:500000]), get("/customer/1")}, answer("409 Conflict", "refused: unreadable") + answer("200 OK", "38")},
+		{"a body too large", []string{fmt.Sprintf("POST / HTTP/1.1\r\nContent-Length: %d\r\n\r\n", 1<<20+1)}, closing("413 Other")},
+		{"a head too large", []string{"GET / HTTP/1.1\r\nA: " + big[:17000]}, closing("431 Other")},
+		{"another version", []string{"GET / HTTP/2.0\r\n\r\n"}, closing("505 Other")},
+		{"chunks", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"}, closing("501 Other")},
+		{"two lengths", []string{"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"}, bad},
+		{"a name with a blank", []string{"POST / HTTP/1.1\r\nContent-Length : 1\r\n\r\nx"}, bad},
+		{"lines without a return", []string{"GET / HTTP/1.1\r\nA: b\nHost: x\r\n\r\n"}, bad},
+		{"nonsense", []string{"\x00\x01\r\n\r\n"}, bad},
+	} {
+		if got := s.talk(c.in...); got != c.out {
+			t.Errorf("%s: got %.300q, want %.300q", c.name, got, c.out)
+		}
+	}
+}
+
+// A server that is killed at any moment, and whose log may end in half a
+// record, has after a restart all that it ever answered.
+func TestServiceSurvivesCrashes(t *testing.T) {
+	t.Parallel()
+	s := serveShop(t)
+	r := rand.New(rand.NewSource(3))
+	money, left := 1000000, 1000000
+	if got := s.talk(post("customer,1,1000000") + post("product,7,2,1000000")); !strings.HasSuffix(got, "stocked") {
+		t.Fatal(got)
+	}
+	for range 8 {
+		c, err := net.Dial("tcp", s.address())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 1 + r.Intn(400)
+		io.WriteString(c, strings.Repeat(post("order,1,7,1"), n))
+		// Take some answers and crash while the others are on their way.
+		seen, buf, want := 0, make([]byte, 4096), r.Intn(n+1)
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for text := ""; seen < want; {
+			k, err := c.Read(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text += string(buf[:k])
+			seen = strings.Count(text, " costs 2")
+		}
+		s.kill()
+		c.Close()
+		log, err := os.ReadFile(s.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if torn := r.Intn(60); torn > 0 {
+			os.WriteFile(s.log, append(log, log[:torn]...), 0o600)
+		}
+		s.start()
+		var m, l int
+		out := s.talk("GET /customer/1 HTTP/1.1\r\n\r\nGET /product/7 HTTP/1.1\r\nConnection: close\r\n\r\n")
+		parts := strings.Split(out, "\r\n\r\n")
+		if len(parts) != 3 {
+			t.Fatalf("got %q", out)
+		}
+		fmt.Sscanf(parts[1], "%d", &m)
+		fmt.Sscanf(parts[2], "%d", &l)
+		done := left - l
+		if done < seen || done > n || money-m != 2*done {
+			t.Fatalf("%d orders were answered and %d sent, but money went from %d to %d and stock from %d to %d", seen, n, money, m, left, l)
+		}
+		money, left = m, l
+	}
+}

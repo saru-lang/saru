@@ -79,6 +79,7 @@ func (c *compiler) runtime() {
 	c.same()
 	c.digest()
 	c.parse()
+	c.length()
 	c.printInt()
 	c.readFile()
 	c.write()
@@ -602,6 +603,18 @@ func (c *compiler) parse() {
 	c.cbz(3, "parsed")
 	c.sub(0, zr, 1)
 	c.label("parsed")
+	c.ret()
+}
+
+// length gives in x1 how many bytes the text at x0 has, with the zero that
+// ends it.
+func (c *compiler) length() {
+	c.label("length")
+	c.load(1, 0)
+	c.label("length more")
+	c.ldrbIndex(2, 0, 1)
+	c.addi(1, 1, 1)
+	c.cbnz(2, "length more")
 	c.ret()
 }
 

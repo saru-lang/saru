@@ -174,6 +174,11 @@ func open(prog *core.Program) []*core.Diagnostic {
 			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name})
 		}
 	}
+	for _, s := range prog.Services {
+		if s.Run == nil {
+			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "no type implements the service " + s.Name})
+		}
+	}
 	return out
 }
 
@@ -196,6 +201,11 @@ func Build(dir, fn, out string, checkMemory bool) (*Result, error) {
 		return r, err
 	}
 	f := r.program.Fn(fn)
+	for _, s := range r.program.Services {
+		if s.Name == fn {
+			f = s.Run
+		}
+	}
 	if f == nil || f.Proof {
 		return nil, fmt.Errorf("there is no fn named %s", fn)
 	}

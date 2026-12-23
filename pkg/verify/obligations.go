@@ -277,7 +277,7 @@ func (g *gen) function(f *core.Fn) {
 		v := kernel.Var(p.Name, sortOf(p.Type))
 		in[p.Name], st.env[p.Name], st.env["old "+p.Name] = v, v, v
 		switch {
-		case f.Proof:
+		case f.Proof || p.Ghost:
 			// A proof speaks of all values, not only of those that fit in memory.
 		case f.Private && p.Name == "self":
 			st.assume(g.held(v, p.Type)...)

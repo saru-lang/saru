@@ -1,0 +1,690 @@
+use std.text
+
+struct Request { method: view bytes, path: view bytes, head: view bytes, body: view bytes, at: i64 }
+enum Kind { Plain, Json, Html }
+struct Response { status: i64, kind: Kind, body: bytes }
+enum Message { Got(request: Request, length: i64, keep: bool), More, Bad(status: i64) }
+
+# Reading a request.
+
+fn head_end(s: bytes, n: i64) -> i64
+    requires 0 <= n <= len(s)
+    ensures result == head_end(s, n)
+{
+    let mut i = 0
+    while i < n
+        invariant 0 <= i <= n and head_end(s, i) == 0
+        decreases n - i
+    {
+        if s[i] == '\n' and i >= 3 and s[i - 1] == '\r' and s[i - 2] == '\n' and s[i - 3] == '\r' {
+            assert s[i - 3:i + 1] == "\r\n\r\n"
+            assert head_end(s, i + 1) == i + 1
+            proof head_stays(s, i + 1, n)
+            return i + 1
+        }
+        proof not_yet(s, i)
+        i += 1
+    }
+    return 0
+}
+
+proof fn not_yet(s: bytes, i: int)
+    requires 0 <= i < len(s)
+    requires s[i] != '\n' or i < 3 or s[i - 1] != '\r' or s[i - 2] != '\n' or s[i - 3] != '\r'
+    ensures i < 3 or s[i - 3:i + 1] != "\r\n\r\n"
+{
+    if i >= 3 {
+        ghost let end = s[i - 3:i + 1]
+        assert end[0] == s[i - 3] and end[1] == s[i - 2] and end[2] == s[i - 1] and end[3] == s[i]
+    }
+}
+
+proof fn head_stays(s: bytes, a: int, b: int)
+    requires a <= b and head_end(s, a) > 0
+    ensures head_end(s, b) == head_end(s, a)
+    decreases b - a
+{
+    if a < b {
+        proof head_stays(s, a, b - 1)
+    }
+}
+
+fn alike(a: bytes, b: bytes) -> bool
+    ensures result == alike(a, b)
+{
+    if len(a) != len(b) {
+        return False
+    }
+    for i in range(len(a))
+        invariant all(lower(a[k]) == lower(b[k]) for k in range(i))
+    {
+        if lower(a[i]) != lower(b[i]) {
+            return False
+        }
+    }
+    return True
+}
+
+fn lower(c: u8) -> i64
+    ensures result == lower(c)
+{
+    if 'A' <= c and c <= 'Z' {
+        return c + 32
+    }
+    return c
+}
+
+fn trim(s: bytes) -> view bytes
+    ensures result == trim(s)
+{
+    let mut n = len(s)
+    while n > 0 and (s[n - 1] == ' ' or s[n - 1] == '\t')
+        invariant 0 <= n <= len(s) and trim(s[:n]) == trim(s)
+        decreases n
+    {
+        n -= 1
+    }
+    let mut i = 0
+    while i < n and (s[i] == ' ' or s[i] == '\t')
+        invariant 0 <= i <= n and trim_front(s[i:n]) == trim_front(s[:n])
+        decreases n - i
+    {
+        i += 1
+    }
+    return s[i:n]
+}
+
+fn is_header(line: bytes) -> bool
+    ensures result == is_header(line)
+{
+    let n = len(line)
+    if n == 0 {
+        return False
+    }
+    if line[n - 1] != '\r' {
+        return False
+    }
+    let mut i = 0
+    while i < n and '!' <= line[i] and line[i] <= '~' and line[i] != ':'
+        invariant 0 <= i <= n and all('!' <= c <= '~' and c != ':' for c in line[:i])
+        decreases n - i
+    {
+        i += 1
+    }
+    return i > 0 and i < n and line[i] == ':'
+}
+
+fn is_named(line: bytes, name: bytes) -> bool
+    ensures result == is_named(line, name)
+{
+    if len(name) >= len(line) - 1 {
+        return False
+    }
+    return line[len(name)] == ':' and alike(line[:len(name)], name)
+}
+
+fn value(line: bytes, name: bytes) -> view bytes from line
+    requires is_named(line, name)
+    ensures result == value(line, name)
+{
+    return trim(line[len(name) + 1:len(line) - 1])
+}
+
+# What the header lines read so far have in them that says how to go on.
+struct Seen { lengths: i64, numbers: bool, length: i64, coded: bool, close: bool }
+
+def says(h: Seen, lines: list[bytes]) -> bool:
+    given = values(lines, "content-length")
+    return 0 <= h.length and (h.lengths > 0 or h.length == 0) and h.lengths == len(given) and h.numbers == all(text.is_number(v) for v in given)
+        and (len(given) == 0 or not h.numbers or h.length == text.number(given[0]))
+        and h.coded == (len(values(lines, "transfer-encoding")) > 0)
+        and h.close == any(alike(v, "close") for v in values(lines, "connection"))
+
+fn see(mut h: Seen, line: bytes)
+    requires 0 <= h.lengths < 1000000 and 0 <= h.length and (h.lengths > 0 or h.length == 0)
+    ensures 0 <= h.length and (h.lengths > 0 or h.length == 0)
+    ensures h.lengths == old(h).lengths + (1 if is_named(line, "content-length") else 0)
+    ensures h.numbers == (old(h).numbers and (not is_named(line, "content-length") or text.is_number(value(line, "content-length"))))
+    ensures not is_named(line, "content-length") or not h.numbers or old(h).lengths > 0 or h.length == text.number(value(line, "content-length"))
+    ensures h.length == old(h).length or is_named(line, "content-length") and old(h).lengths == 0
+    ensures h.coded == (old(h).coded or is_named(line, "transfer-encoding"))
+    ensures h.close == (old(h).close or is_named(line, "connection") and alike(value(line, "connection"), "close"))
+{
+    if is_named(line, "content-length") {
+        let given = value(line, "content-length")
+        if not text.is_number(given) {
+            h.numbers = False
+        } else if h.lengths == 0 {
+            h.length = text.number(given)
+        }
+        h.lengths += 1
+    }
+    if is_named(line, "transfer-encoding") {
+        h.coded = True
+    }
+    if is_named(line, "connection") {
+        if alike(value(line, "connection"), "close") {
+            h.close = True
+        }
+    }
+}
+
+# What the lines are that a part of the head still holds.
+def lines_in(rest: bytes, more: bool) -> list[bytes]:
+    return text.split(rest, '\n') if more else []
+
+fn read_headers(rest: bytes, more: bool, mut h: Seen) -> bool
+    requires len(rest) < 100000 and h == Seen(0, True, 0, False, False)
+    ensures result == all(is_header(line) for line in lines_in(rest, more))
+    ensures not result or says(h, lines_in(rest, more))
+{
+    ghost let mut done: list[bytes] = []
+    let mut left: view bytes = rest
+    let mut goes_on = more
+    while goes_on
+        invariant lines_in(rest, more) == done + lines_in(left, goes_on)
+        invariant all(is_header(line) for line in done) and says(h, done)
+        invariant 0 <= h.lengths <= len(done) and len(done) + len(left) <= len(rest) + (0 if goes_on else 1)
+        decreases len(left) + (1 if goes_on else 0)
+    {
+        let end = text.part_end(left, '\n')
+        let line = left[:end]
+        if not is_header(line) {
+            proof one_bad(done, lines_in(left, goes_on))
+            return False
+        }
+        ghost let before = h
+        see(mut h, line)
+        proof says_more(before, h, done, line)
+        ghost done = done + [line]
+        goes_on = end < len(left)
+        if goes_on {
+            left = left[end + 1:]
+        }
+    }
+    assert done == lines_in(rest, more)
+    return True
+}
+
+proof fn one_bad(done: list[bytes], left: list[bytes])
+    requires len(left) > 0 and not is_header(left[0])
+    ensures not all(is_header(line) for line in done + left)
+{
+    assert (done + left)[len(done)] == left[0]
+}
+
+proof fn says_more(h: Seen, now: Seen, lines: list[bytes], line: bytes)
+    requires says(h, lines) and 0 <= now.length and (now.lengths > 0 or now.length == 0)
+    requires now.lengths == h.lengths + (1 if is_named(line, "content-length") else 0)
+    requires now.numbers == (h.numbers and (not is_named(line, "content-length") or text.is_number(value(line, "content-length"))))
+    requires not is_named(line, "content-length") or not now.numbers or h.lengths > 0 or now.length == text.number(value(line, "content-length"))
+    requires now.length == h.length or is_named(line, "content-length") and h.lengths == 0
+    requires now.coded == (h.coded or is_named(line, "transfer-encoding"))
+    requires now.close == (h.close or is_named(line, "connection") and alike(value(line, "connection"), "close"))
+    ensures says(now, lines + [line])
+{
+    proof more_lengths(h, now, lines, line)
+    assert values(lines + [line], "transfer-encoding") == values(lines, "transfer-encoding") + ([value(line, "transfer-encoding")] if is_named(line, "transfer-encoding") else [])
+    assert values(lines + [line], "connection") == values(lines, "connection") + ([value(line, "connection")] if is_named(line, "connection") else [])
+    assert now.coded == (len(values(lines + [line], "transfer-encoding")) > 0)
+    assert now.lengths == len(values(lines + [line], "content-length"))
+    assert now.numbers == all(text.is_number(v) for v in values(lines + [line], "content-length"))
+    assert now.lengths == 0 or not now.numbers or now.length == text.number(values(lines + [line], "content-length")[0])
+    proof one_more_close(values(lines, "connection"), value(line, "connection"))
+    assert now.close == any(alike(v, "close") for v in values(lines + [line], "connection"))
+}
+
+proof fn one_more_close(vs: list[bytes], v: bytes)
+    ensures any(alike(u, "close") for u in vs + [v]) == (any(alike(u, "close") for u in vs) or alike(v, "close"))
+{
+    if any(alike(u, "close") for u in vs + [v]) {
+        assert any(alike(u, "close") for u in vs) or alike(v, "close")
+    } else {
+        assert (vs + [v])[len(vs)] == v
+        assert all((vs + [v])[i] == vs[i] for i in range(len(vs)))
+        assert not any(alike(u, "close") for u in vs)
+    }
+}
+
+proof fn more_lengths(h: Seen, now: Seen, lines: list[bytes], line: bytes)
+    requires h.lengths == len(values(lines, "content-length")) and h.numbers == all(text.is_number(v) for v in values(lines, "content-length"))
+    requires h.lengths == 0 or not h.numbers or h.length == text.number(values(lines, "content-length")[0])
+    requires now.lengths == h.lengths + (1 if is_named(line, "content-length") else 0)
+    requires now.numbers == (h.numbers and (not is_named(line, "content-length") or text.is_number(value(line, "content-length"))))
+    requires not is_named(line, "content-length") or not now.numbers or h.lengths > 0 or now.length == text.number(value(line, "content-length"))
+    requires now.length == h.length or is_named(line, "content-length") and h.lengths == 0
+    ensures now.lengths == len(values(lines + [line], "content-length")) and now.numbers == all(text.is_number(v) for v in values(lines + [line], "content-length"))
+    ensures now.lengths == 0 or not now.numbers or now.length == text.number(values(lines + [line], "content-length")[0])
+{
+    ghost let old_ones = values(lines, "content-length")
+    if is_named(line, "content-length") {
+        assert values(lines + [line], "content-length") == old_ones + [value(line, "content-length")]
+    } else {
+        assert values(lines + [line], "content-length") == old_ones
+    }
+}
+
+
+# The request line, if it has three parts.
+struct First { good: bool, method: view bytes, path: view bytes, version: view bytes }
+
+fn read_first(line: bytes) -> First
+    ensures result.good == (len(text.split(line, ' ')) == 3)
+    ensures not result.good or text.split(line, ' ') == [result.method, result.path, result.version]
+    ensures not result.good or len(line) == len(result.method) + len(result.path) + len(result.version) + 2
+{
+    let method = line[:text.part_end(line, ' ')]
+    if len(method) == len(line) {
+        return First(False, line, line, line)
+    }
+    let rest = line[len(method) + 1:]
+    let path = rest[:text.part_end(rest, ' ')]
+    if len(path) == len(rest) {
+        return First(False, line, line, line)
+    }
+    let version = rest[len(path) + 1:]
+    let end = text.part_end(version, ' ')
+    if end < len(version) {
+        proof text.some_part(version[end + 1:], ' ', len(version) - end - 1)
+        return First(False, line, line, line)
+    }
+    return First(True, method, path, version)
+}
+
+# The rest of the head goes from start to end - 3, if there is more than the
+# first line.
+fn parse_request(s: bytes, end: i64, start: i64, more: bool, first: First, at: i64) -> Message from s, first
+    requires 4 <= end <= len(s) and end <= HEAD and first.good and 0 <= start <= len(s)
+    requires start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
+    ensures result == parse_request(s, end, lines_in(s[start:end - 3], more), [first.method, first.path, first.version], at)
+{
+    if len(first.method) == 0 or len(first.path) == 0 {
+        return Bad(400)
+    }
+    let newest = first.version == "HTTP/1.1\r"
+    if not newest and first.version != "HTTP/1.0\r" {
+        return Bad(505)
+    }
+    let mut head: view bytes = ""
+    if more {
+        head = s[start:end - 3]
+    }
+    let mut seen = Seen(0, True, 0, False, False)
+    let good = read_headers(head, more, mut seen)
+    if not good {
+        return Bad(400)
+    }
+    if seen.coded {
+        return Bad(501)
+    }
+    if seen.lengths > 1 or not seen.numbers {
+        return Bad(400)
+    }
+    if seen.length > BODY {
+        return Bad(413)
+    }
+    if len(s) - end < seen.length {
+        return More
+    }
+    return Got(Request(first.method, first.path, head, s[end:end + seen.length], at), end + seen.length, newest and not seen.close)
+}
+
+# Finds the request at the start of what a connection has sent.
+fn parse(s: bytes, at: i64) -> Message
+    ensures result == parse(s, at)
+{
+    let mut most = len(s)
+    if most > HEAD {
+        most = HEAD
+    }
+    let end = head_end(s, most)
+    if end == 0 {
+        if len(s) < HEAD {
+            return More
+        }
+        return Bad(431)
+    }
+    let head = s[:end - 3]
+    let line_end = text.part_end(head, '\n')
+    ghost let lines = lines_in(s[line_end + 1:end - 3], line_end < len(head))
+    assert head[line_end + 1:] == s[line_end + 1:end - 3]
+    assert text.split(head, '\n') == [head[:line_end]] + lines
+    assert text.split(head, '\n')[1:] == lines
+    let first = read_first(head[:line_end])
+    proof parse_by_lines(s, most, end, lines, head[:line_end], at)
+    if not first.good {
+        assert parse_request(s, end, lines, text.split(head[:line_end], ' '), at) == Bad(400)
+        return Bad(400)
+    }
+    return parse_request(s, end, line_end + 1, line_end < len(head), first, at)
+}
+
+proof fn parse_by_lines(s: bytes, most: int, end: int, lines: list[bytes], line: bytes, at: int)
+    requires most == (len(s) if len(s) < HEAD else HEAD) and end == head_end(s, most) and end > 0
+    requires text.split(s[:end - 3], '\n') == [line] + lines
+    ensures parse(s, at) == parse_request(s, end, lines, text.split(line, ' '), at)
+{
+    assert text.split(s[:end - 3], '\n')[1:] == lines
+}
+
+# Writing an answer.
+
+fn reason(status: i64) -> view bytes
+    ensures result == reason(status)
+{
+    if status == 200 { return "OK" }
+    if status == 201 { return "Created" }
+    if status == 400 { return "Bad Request" }
+    if status == 404 { return "Not Found" }
+    if status == 409 { return "Conflict" }
+    return "Other"
+}
+
+fn write(mut out: bytes, r: Response, keep: bool, bare: bool)
+    ensures out == old(out) + write(r, keep, bare)
+{
+    out.append("HTTP/1.1 ")
+    text.append_int(mut out, r.status)
+    out.push(' ')
+    out.append(reason(r.status))
+    out.append("\r\nContent-Type: ")
+    match r.kind {
+        Plain => { out.append("text/plain; charset=utf-8") }
+        Json => { out.append("application/json") }
+        Html => { out.append("text/html; charset=utf-8") }
+    }
+    out.append("\r\nContent-Length: ")
+    text.append_int(mut out, len(r.body))
+    if keep {
+        out.append("\r\n\r\n")
+    } else {
+        out.append("\r\nConnection: close\r\n\r\n")
+    }
+    if not bare {
+        out.append(r.body)
+    }
+}
+
+# The log.
+
+proof fn bound_of_bytes()
+    ensures bound(6) == 281474976710656 and bound(7) == 72057594037927936
+{
+    assert bound(3) == 16777216
+    assert bound(6) == 281474976710656
+}
+
+# One more than the largest number that count bytes can hold.
+def bound(count: int) -> int:
+    decreases count
+    if count <= 0: return 1
+    return 256 * bound(count - 1)
+
+fn append_low(mut out: bytes, n: i64)
+    requires 0 <= n
+    ensures out == old(out) + low_bytes(n, 7)
+{
+    let mut left = n
+    for i in range(7)
+        invariant 0 <= left and out + low_bytes(left, 7 - i) == old(out) + low_bytes(n, 7)
+    {
+        proof low_first(left, 7 - i)
+        out.push(left % 256)
+        left = left // 256
+    }
+}
+
+proof fn low_first(n: int, count: int)
+    requires count > 0
+    ensures low_bytes(n, count) == [n % 256] + low_bytes(n // 256, count - 1)
+{
+}
+
+fn from_bytes(s: bytes) -> i64
+    requires len(s) >= 7
+    ensures result == from_bytes(s, 7) and 0 <= result < 72057594037927936
+{
+    let mut n = 0
+    let mut i = 7
+    proof nothing_read(s)
+    while i > 0
+        invariant 0 <= i <= 7 and holds_from(s, i, n)
+        decreases i
+    {
+        let next = s[i - 1]
+        proof one_more_byte(s, i, n)
+        n = next + 256 * n
+        i -= 1
+    }
+    proof all_read(s, n)
+    return n
+}
+
+# n is the number in the bytes from the i-th to the seventh.
+def holds_from(s: bytes, i: int, n: int) -> bool:
+    return n == from_bytes(s[i:], 7 - i) and 0 <= n < bound(7 - i)
+
+proof fn nothing_read(s: bytes)
+    ensures holds_from(s, 7, 0)
+{
+}
+
+proof fn all_read(s: bytes, n: int)
+    requires holds_from(s, 0, n)
+    ensures n == from_bytes(s, 7) and 0 <= n < 72057594037927936
+{
+    proof bound_of_bytes()
+    assert s[0:] == s
+}
+
+proof fn one_more_byte(s: bytes, i: int, n: int)
+    requires 0 < i <= 7 and 7 <= len(s) and holds_from(s, i, n) and 0 <= s[i - 1] < 256
+    ensures holds_from(s, i - 1, s[i - 1] + 256 * n) and 0 <= n < 281474976710656
+{
+    proof bound_of_bytes()
+    proof bound_grows(7 - i, 6)
+    assert s[i - 1:][1:] == s[i:] and s[i - 1:][0] == s[i - 1]
+}
+
+proof fn bound_grows(a: int, b: int)
+    requires a <= b
+    ensures 1 <= bound(a) <= bound(b)
+    decreases b
+{
+    if 0 < b {
+        proof bound_grows(a - 1, b - 1)
+    }
+}
+
+fn checksum(s: bytes, start: i64) -> i64
+    requires 0 <= start
+    ensures result == checksum(s, start, len(s)) and 0 <= result < 2147483647
+{
+    let mut sum = start % 2147483647
+    for i in range(len(s))
+        invariant sum == checksum(s, start, i) and 0 <= sum < 2147483647
+    {
+        sum = (sum * 16807 + s[i]) % 2147483647
+    }
+    return sum
+}
+
+fn append_record(mut log: bytes, s: bytes, at: i64)
+    requires 0 <= at
+    ensures log == old(log) + record(s, at)
+{
+    append_low(mut log, len(s))
+    append_low(mut log, at)
+    append_low(mut log, checksum(s, at))
+    log.append(s)
+}
+
+# How long the record is that log begins with, or 0.
+fn whole_record(log: bytes) -> i64
+    ensures result == whole_record(log) and 0 <= result <= len(log)
+{
+    if len(log) < 21 {
+        return 0
+    }
+    let n = from_bytes(log)
+    if n <= 0 or len(log) - 21 < n {
+        return 0
+    }
+    if from_bytes(log[14:]) != checksum(log[21:21 + n], from_bytes(log[7:])) {
+        return 0
+    }
+    return 21 + n
+}
+
+proof fn low_length(n: int, count: int)
+    requires 0 <= count
+    ensures len(low_bytes(n, count)) == count
+    decreases count
+{
+    if count > 0 {
+        proof low_length(n // 256, count - 1)
+    }
+}
+
+# Reading a number gives back what was written.
+proof fn read_low(n: int, count: int, more: bytes)
+    requires 0 <= count and 0 <= n < bound(count)
+    ensures from_bytes(low_bytes(n, count) + more, count) == n
+    decreases count
+{
+    if count > 0 {
+        proof read_low(n // 256, count - 1, more)
+        assert (low_bytes(n, count) + more)[1:] == low_bytes(n // 256, count - 1) + more
+        assert (low_bytes(n, count) + more)[0] == n % 256
+    }
+}
+
+proof fn read_start(s: bytes, more: bytes, count: int)
+    requires count <= len(s)
+    ensures from_bytes(s + more, count) == from_bytes(s, count)
+    decreases count
+{
+    if count > 0 {
+        assert (s + more)[1:] == s[1:] + more
+        proof read_start(s[1:], more, count - 1)
+    }
+}
+
+proof fn checksum_range(s: bytes, start: int, n: int)
+    ensures 0 <= checksum(s, start, n) < 2147483647
+    decreases n
+{
+}
+
+# A log that begins with a record says so, whatever follows.
+proof fn record_reads(s: bytes, at: int, more: bytes)
+    requires 0 < len(s) <= HEAD + BODY and 0 <= at < TIME
+    ensures whole_record(record(s, at) + more) == 21 + len(s)
+    ensures (record(s, at) + more)[21 + len(s):] == more
+    ensures (record(s, at) + more)[21:21 + len(s)] == s and from_bytes((record(s, at) + more)[7:], 7) == at
+{
+    ghost let sum = checksum(s, at, len(s))
+    proof checksum_range(s, at, len(s))
+    proof bound_of_bytes()
+    proof low_length(len(s), 7)
+    proof low_length(at, 7)
+    proof low_length(sum, 7)
+    ghost let a = low_bytes(len(s), 7)
+    ghost let b = low_bytes(at, 7)
+    ghost let c = low_bytes(sum, 7)
+    ghost let log = record(s, at) + more
+    assert log == a + b + c + s + more
+    proof in_order(a, b, c, s, more)
+    proof read_low(len(s), 7, b + c + s + more)
+    proof read_low(at, 7, c + s + more)
+    proof read_low(sum, 7, s + more)
+}
+
+proof fn middle(before: bytes, s: bytes, after: bytes, n: int)
+    requires n == len(before)
+    ensures (before + s + after)[n:n + len(s)] == s
+{
+}
+
+proof fn in_order(a: bytes, b: bytes, c: bytes, s: bytes, more: bytes)
+    requires len(a) == 7 and len(b) == 7 and len(c) == 7
+    ensures a + b + c + s + more == a + (b + c + s + more)
+    ensures (a + b + c + s + more)[7:] == b + c + s + more and b + c + s + more == b + (c + s + more)
+    ensures (a + b + c + s + more)[14:] == c + s + more and c + s + more == c + (s + more)
+    ensures (a + b + c + s + more)[21:21 + len(s)] == s and (a + b + c + s + more)[21 + len(s):] == more
+{
+    ghost let all_of_it = a + b + c + s + more
+    assert all_of_it[7:] == b + c + s + more
+    ghost let ab = a + b
+    assert all_of_it == ab + (c + s + more)
+    assert len(ab) == 14
+    assert all_of_it[14:] == c + s + more
+    ghost let abc = a + b + c
+    assert len(abc) == 21
+    proof middle(abc, s, more, 21)
+    assert all_of_it[21 + len(s):] == more
+}
+
+# What follows a whole record does not change it.
+proof fn record_stays(log: bytes, more: bytes)
+    requires whole_record(log) > 0
+    ensures whole_record(log + more) == whole_record(log) and whole_record(log) <= len(log)
+    ensures (log + more)[21:whole_record(log)] == log[21:whole_record(log)]
+    ensures from_bytes((log + more)[7:], 7) == from_bytes(log[7:], 7)
+    ensures (log + more)[whole_record(log):] == log[whole_record(log):] + more
+{
+    proof read_start(log, more, 7)
+    proof read_start(log[7:], more, 7)
+    proof read_start(log[14:], more, 7)
+    assert (log + more)[7:] == log[7:] + more
+    assert (log + more)[14:] == log[14:] + more
+    ghost let n = from_bytes(log, 7)
+    assert len(log) >= 21 + n and n > 0 and whole_record(log) == 21 + n
+    assert (log + more)[21:21 + n] == log[21:21 + n]
+    assert whole_record(log + more) == 21 + n
+}
+
+proof fn cut_record_reads(s: bytes, at: int, cut: int)
+    requires len(s) <= HEAD + BODY and 0 <= at < TIME and 0 <= cut < len(record(s, at))
+    ensures whole_record(record(s, at)[:cut]) == 0
+{
+    proof low_length(len(s), 7)
+    proof low_length(at, 7)
+    proof low_length(checksum(s, at, len(s)), 7)
+    if cut >= 21 {
+        proof bound_of_bytes()
+        ghost let rest = record(s, at)[7:cut]
+        ghost let part = record(s, at)[:cut]
+        assert part == low_bytes(len(s), 7) + rest
+        proof read_low(len(s), 7, rest)
+        assert from_bytes(part, 7) == len(s) and len(part) == cut and len(record(s, at)) == 21 + len(s)
+    }
+}
+
+proof fn cut_record_is_dropped(log: bytes, s: bytes, at: int, cut: int)
+    implements cut_record_is_dropped
+    decreases len(log)
+{
+    ghost let more = record(s, at)[:cut]
+    if log == "" {
+        proof cut_record_reads(s, at, cut)
+        assert log + more == more
+    } else {
+        proof record_stays(log, more)
+        proof cut_record_is_dropped(log[whole_record(log):], s, at, cut)
+    }
+}
+
+proof fn whole_record_is_kept(log: bytes, s: bytes, at: int)
+    implements whole_record_is_kept
+    decreases len(log)
+{
+    ghost let more = record(s, at)
+    if log == "" {
+        proof record_reads(s, at, "")
+        assert log + more == more and more + "" == more
+    } else {
+        proof record_stays(log, more)
+        proof whole_record_is_kept(log[whole_record(log):], s, at)
+    }
+}

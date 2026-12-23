@@ -556,10 +556,11 @@ func (c *compiler) value(v *ir.Value) {
 			break
 		}
 		c.pass(v, func() {
-			// Up to sixteen bytes go at once, if there is room for as many.
+			// One to sixteen bytes go at once, if there is room for as many.
 			slow, done := c.unique("slow"), c.unique("copied")
-			c.cmpi(2, 16)
-			c.emit(0xFA400800 | 16<<16 | uint32(ls)<<12 | 3<<5) // ccmp x3, #16, #0, ls
+			c.subi(17, 2, 1)
+			c.cmpi(17, 16)
+			c.emit(0xFA400800 | 16<<16 | uint32(lo)<<12 | 3<<5) // ccmp x3, #16, #0, lo
 			c.bcond(lo, slow)
 			mask, _ := bitmask(4095)
 			c.andi(16, 1, mask)

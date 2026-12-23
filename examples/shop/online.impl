@@ -1,0 +1,87 @@
+struct Online implements online {
+    private store: Store
+    private desk: Desk
+
+    model model(self.store)
+
+    fn start() -> Online {
+        return Online(Store.new(), Desk([], []))
+    }
+
+    fn look(self, r: http.Request) -> http.Response {
+        let customer = id_in(r.path, "/customer/")
+        if customer >= 0 {
+            let at = self.store.money_of(customer)
+            if at >= 0 {
+                return number_answer(at)
+            }
+        }
+        let product = id_in(r.path, "/product/")
+        if product >= 0 {
+            let left = self.store.left_of(product)
+            if left >= 0 {
+                return number_answer(left)
+            }
+        }
+        return http.Response(404, http.Plain, "not found")
+    }
+
+    fn act(mut self, r: http.Request) -> http.Response {
+        if r.method != "POST" or r.path != "/" {
+            return http.Response(404, http.Plain, "not found")
+        }
+        let answer = perform(mut self.store, mut self.desk, r.body)
+        let mut body: bytes = []
+        write_answer(mut body, answer)
+        let mut status = 200
+        if answer is Refused {
+            status = 409
+        }
+        return http.Response(status, http.Plain, body)
+    }
+}
+
+fn number_answer(n: i64) -> http.Response
+    ensures result == plain(200, text.int_text(n))
+{
+    let mut body: bytes = []
+    text.append_int(mut body, n)
+    return http.Response(200, http.Plain, body)
+}
+
+fn id_in(path: bytes, prefix: bytes) -> i64
+    ensures result == id_in(path, prefix)
+{
+    if len(path) < len(prefix) {
+        return -1
+    }
+    let rest = path[len(prefix):]
+    if path[:len(prefix)] == prefix {
+        if text.is_number(rest) {
+            return text.number(rest)
+        }
+    }
+    return -1
+}
+
+proof fn online_books_agree(log: list[http.Request])
+    implements online_books_agree
+{
+    proof fair_online(log)
+}
+
+proof fn fair_online(log: list[http.Request])
+    ensures fair(online_after(log))
+    decreases len(log)
+{
+    if len(log) > 0 {
+        ghost let last = log[len(log) - 1]
+        ghost let before = online_after(log[:len(log) - 1])
+        proof fair_online(log[:len(log) - 1])
+        proof request_in_bounds(last.body)
+        proof fair_after(before, request(last.body))
+        assert online_after(log) == act(before, last).state
+    } else {
+        assert fair(Shop([], [], [], 0))
+    }
+}

@@ -301,7 +301,7 @@ func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 			name += ": " + bound.mod.full(bound.name)
 		}
 		if c.prog.Type(name) == nil {
-			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true})
+			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Owned: bound != nil && bound.owned})
 			c.opaque[name] = bound
 		}
 		out[i] = &core.Type{Kind: core.Named, Name: name}

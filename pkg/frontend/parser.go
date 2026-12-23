@@ -68,8 +68,10 @@ type fnDecl struct {
 type interfaceDecl struct {
 	decl
 	name string
-	defs []*defDecl
-	fns  []*fnDecl
+	// owned says that a value of the type looks into no memory but its own.
+	owned bool
+	defs  []*defDecl
+	fns   []*fnDecl
 }
 
 // module is one namespace: what a directory of source files declares.
@@ -83,6 +85,7 @@ type module struct {
 	interfaces []*interfaceDecl
 	consts     map[string]*big.Int
 	uses       map[string]token // short name to module path
+	services   []*service
 }
 
 var reserved = map[string]bool{}
@@ -91,7 +94,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use`) {
+		all any old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use service owned extern`) {
 		reserved[w] = true
 	}
 }
@@ -246,7 +249,10 @@ func (p *parser) params(machine bool) []core.Param {
 		q := core.Param{Mode: core.Own}
 		if machine {
 			q.Mode = unsettled
-			if p.accept("mut") {
+			if p.is("ghost") && p.toks[p.at+1].text != ":" {
+				p.next()
+				q.Mode, q.Ghost = core.Own, true
+			} else if p.accept("mut") {
 				q.Mode = core.MutRef
 			} else if p.accept("take") {
 				q.Mode = core.Own
@@ -264,7 +270,7 @@ func (p *parser) params(machine bool) []core.Param {
 			if t := p.peek(); machine && (p.is("mut") || p.is("&")) {
 				core.Fail(t.pos, "syntax", "write mut or take before the name of the parameter")
 			}
-			q.Type = p.typ(machine)
+			q.Type = p.typ(machine && !q.Ghost)
 		}
 		out = append(out, q)
 	})
@@ -411,6 +417,8 @@ func (p *parser) specFile() {
 			d := p.def(t.pos, false)
 			p.defBody(d)
 			p.src.defs = append(p.src.defs, d)
+		case "service":
+			p.service(t.pos)
 		case "spec", "law":
 			s := &specDecl{decl{mod: p.src, pos: t.pos}, &core.Spec{Pos: t.pos, Law: t.text == "law"}}
 			s.Name = p.name().text
@@ -456,7 +464,7 @@ func (p *parser) specFile() {
 			}
 			p.src.specs = append(p.src.specs, s)
 		default:
-			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec or law, found %q", t.text)
+			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec, law or service, found %q", t.text)
 		}
 	}
 }
@@ -522,7 +530,10 @@ func (p *parser) implFile() {
 		case p.accept("struct"):
 			p.structure(t.pos)
 		case p.accept("interface"):
-			p.interfaces(t.pos)
+			p.interfaces(t.pos, false)
+		case p.accept("owned"):
+			p.expect("interface")
+			p.interfaces(t.pos, true)
 		case p.accept("enum"):
 			d := &typeDecl{decl: decl{mod: p.src, pos: t.pos}, TypeDecl: &core.TypeDecl{Pos: t.pos}}
 			d.Name = p.name().text
@@ -611,8 +622,8 @@ func (p *parser) structure(pos core.Pos) {
 	p.src.machine = append(p.src.machine, d)
 }
 
-func (p *parser) interfaces(pos core.Pos) {
-	d := &interfaceDecl{decl: decl{mod: p.src, pos: pos}, name: p.name().text}
+func (p *parser) interfaces(pos core.Pos, owned bool) {
+	d := &interfaceDecl{decl: decl{mod: p.src, pos: pos}, name: p.name().text, owned: owned}
 	d.params = p.typeParams()
 	p.promises = true
 	p.inside(selfType, d.params, func() {

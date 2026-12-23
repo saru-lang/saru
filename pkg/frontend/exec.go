@@ -269,6 +269,10 @@ func (c *checker) execMethod(e *core.Expr) {
 		return
 	}
 	r := e.Args[0]
+	if t := c.at.args[r.Name]; t != nil && r.Kind == core.Var && c.scope[r.Name] == nil {
+		c.ofType(e, t)
+		return
+	}
 	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
 		c.named(r)
 	}
@@ -307,6 +311,23 @@ func (c *checker) execMethod(e *core.Expr) {
 	e.Kind = core.Builtin
 }
 
+// ofType resolves T.name(...), where T is a type parameter: a function that
+// the interface of T has and that takes no self.
+func (c *checker) ofType(e *core.Expr, t *core.Type) {
+	var f *core.Fn
+	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
+		f = c.promisedFn(t, e.Name)
+	} else if m := c.made[t.Name]; t.Kind == core.Named && m.of != nil {
+		if d := c.fns[m.of.name+"."+e.Name]; d != nil {
+			f = c.fn(d, m.args)
+		}
+	}
+	if f == nil || f.Proof || len(f.Params) > 0 && f.Params[0].Name == "self" {
+		core.Fail(e.Pos, "unknown-name", "%s has no fn %s to call without a value", e.Args[0].Name, e.Name)
+	}
+	e.Kind, e.Name, e.Index, e.Args = core.Call, f.Name, resolved, e.Args[1:]
+}
+
 // called finds the function that a call names and settles its type arguments.
 func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 	if e.Index == resolved {
@@ -333,6 +354,8 @@ func (c *checker) call(e *core.Expr, want *core.Type, top bool) {
 			core.Fail(a.Pos, "reference", "%s does not change %s, so the argument has no mut", f.Name, p.Name)
 		}
 		switch {
+		case p.Ghost:
+			e.Args[i] = c.ghost(a, p.Type)
 		case p.Mode == core.Own:
 			e.Args[i] = c.value(a, p.Type)
 		case p.Mode == core.Ref:

@@ -82,6 +82,7 @@ func borrows(prog *core.Program) {
 		t := &tracker{prog: prog, fn: f, views: map[string]sources{}, base: map[string]sources{}, ended: map[string]string{}}
 		for _, p := range f.Params {
 			switch {
+			case p.Ghost:
 			case p.Type.Kind == core.Slice && !prog.Views(p.Type.Elem):
 				t.views[p.Name] = sources{{p.Name, ""}: true}
 			case prog.Views(p.Type):
@@ -259,8 +260,10 @@ func (t *tracker) walk(e *core.Expr) {
 			core.Fail(e.Pos, "ended-view", "%s looks into memory that %s", plain(e.Name), why)
 		}
 	}
-	for _, a := range e.Args {
-		t.walk(a)
+	for i, a := range e.Args {
+		if e.Kind != core.Call || !t.prog.Fn(e.Name).Params[i].Ghost {
+			t.walk(a)
+		}
 	}
 	switch {
 	case e.Kind == core.Var && e.Move:
@@ -296,6 +299,9 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 	reads := make([]sources, len(e.Args))
 	var all sources
 	for i, a := range e.Args {
+		if f.Params[i].Ghost {
+			continue
+		}
 		reads[i] = t.held(a)
 		if a.Kind == core.Borrow {
 			reads[i] = reads[i].add(t.storage(a.Args[0])).add(t.held(a.Args[0]))

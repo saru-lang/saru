@@ -41,6 +41,9 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 	c.mods[""] = order[0]
 	for i := 0; i < len(order); i++ {
 		for _, u := range order[i].uses {
+			if u.text == "std/sys" && !strings.HasPrefix(order[i].path, "std/") {
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service")
+			}
 			if c.mods[u.text] != nil {
 				continue
 			}
@@ -67,12 +70,16 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 	for _, m := range order {
 		c.checkAll(m)
 	}
+	for _, m := range order {
+		c.services(m)
+	}
 	for len(c.queue) > 0 {
 		next := c.queue[0]
 		c.queue = c.queue[1:]
 		next()
 	}
 	c.layouts()
+	c.owned()
 	c.sortDefs()
 	c.sortFns()
 	borrows(c.prog)
@@ -93,6 +100,9 @@ func parse(path string, files map[string]string) *module {
 		} else {
 			p.implFile()
 		}
+	}
+	for _, s := range m.services {
+		m.serve(s)
 	}
 	return m
 }
@@ -227,8 +237,9 @@ func (c *checker) general(args []*core.Type) bool {
 func (c *checker) params(d decl, ps []core.Param, machine bool) []core.Param {
 	out := make([]core.Param, len(ps))
 	for i, p := range ps {
-		p.Type = c.resolve(d.pos, p.Type, machine)
+		p.Type = c.resolve(d.pos, p.Type, machine && !p.Ghost)
 		switch k := p.Type.Kind; {
+		case p.Ghost:
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view
@@ -439,6 +450,18 @@ func (c *checker) around(pos core.Pos, name string, instance bool, group map[str
 		if !found {
 			core.Fail(pos, "termination", "%s and %s call each other through an interface, so nothing shows that this ends", name, n)
 		}
+	}
+}
+
+// owned refuses types that look into the memory of others where their
+// interface promises that they do not.
+func (c *checker) owned() {
+	for _, d := range c.prog.Types {
+		c.promises(c.made[d.Name].of, func(of *interfaceDecl) {
+			if of.owned && c.prog.Views(&core.Type{Kind: core.Named, Name: d.Name}) {
+				core.Fail(d.Pos, "reference", "%s holds a view, so it cannot implement %s", d.Name, of.name)
+			}
+		})
 	}
 }
 

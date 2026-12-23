@@ -102,7 +102,7 @@ func (c *checker) begin(ps []core.Param, pos core.Pos) {
 		if c.scope[p.Name] != nil {
 			core.Fail(pos, "duplicate", "%s is declared twice", p.Name)
 		}
-		c.scope[p.Name] = &binding{id: p.Name, typ: p.Type, mode: p.Mode, mut: p.Mode == core.MutRef, param: true, owned: p.Private}
+		c.scope[p.Name] = &binding{id: p.Name, typ: p.Type, mode: p.Mode, mut: p.Mode == core.MutRef, param: true, owned: p.Private, ghost: p.Ghost}
 		c.taken[p.Name] = 1
 	}
 }
@@ -147,7 +147,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			f.Requires, f.Ensures = duplicates(t.Requires), duplicates(t.Ensures)
 			f.Decreases, f.Body = duplicates(t.Decreases), repeated(t.Body)
 			c.body(f)
-			if f.Self != "" && len(f.Params) > 0 && f.Params[0].Name == "self" {
+			if f.Self != "" {
 				c.adopt(f, t)
 			}
 			c.calls["fn "+f.Name] = append(c.calls["fn "+f.Name], c.called...)
@@ -274,7 +274,12 @@ func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 
 // adopt gives a method the contract of each interface its type implements.
 func (c *checker) adopt(f *core.Fn, t *fnDecl) {
-	self := f.Params[0].Type
+	of := c.types[f.Self]
+	self := &core.Type{Kind: core.Named, Name: t.Self}
+	for _, q := range of.params {
+		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
+	}
+	self = c.resolve(t.Pos, self, true)
 	c.promises(c.made[self.Name].of, func(of *interfaceDecl) {
 		for _, p := range of.fns {
 			if t.Name != t.Self+"."+p.Name {
@@ -291,7 +296,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 					core.Fail(t.Pos, "signature", "%s is a proof fn where it carries out a law, and only there", t.Name)
 				}
 				same := core.Same(want.Result, f.Result) && slices.EqualFunc(want.Params, f.Params, func(a, b core.Param) bool {
-					return a.Name == b.Name && a.Mode == b.Mode && core.Same(a.Type, b.Type)
+					return a.Name == b.Name && a.Mode == b.Mode && a.Ghost == b.Ghost && core.Same(a.Type, b.Type)
 				})
 				if !same {
 					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it", t.Name, of.name)
@@ -379,7 +384,7 @@ func (c *checker) body(f *core.Fn) {
 	f.Locals = map[string]core.Param{}
 	c.clauses(f)
 	for _, p := range f.Params {
-		if f.Proof {
+		if f.Proof || p.Ghost {
 			continue
 		}
 		f.Locals[p.Name] = p
