@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"math/big"
@@ -360,6 +361,9 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		return out
 	case core.ListOf:
+		if e.Table() {
+			return l.table(e)
+		}
 		t := e.Type.Elem
 		var parts [][]*Value
 		for _, a := range e.Args {
@@ -382,6 +386,27 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return l.parallel(e)
 	}
 	panic("value has no machine code at " + e.Pos.String())
+}
+
+// table gives a list of fixed numbers, which lies in the program.
+func (l *lowering) table(e *core.Expr) []*Value {
+	size := l.spread(e.Type.Elem).stride
+	var data []byte
+	for _, a := range e.Args {
+		n := a.Fixed()
+		word := n.Uint64()
+		if n.Sign() < 0 {
+			word = uint64(n.Int64())
+		}
+		data = append(data, binary.LittleEndian.AppendUint64(nil, word)[:size]...)
+	}
+	at := l.emit(Data, 0)
+	at.Sym = string(data)
+	out := []*Value{at, l.num(int64(len(e.Args)))}
+	if e.Type.Kind == core.Vec {
+		return l.clone(&core.Type{Kind: core.Slice, Elem: e.Type.Elem}, out, true)
+	}
+	return out
 }
 
 // less gives the truth of a comparison of two numbers.

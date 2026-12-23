@@ -5,6 +5,7 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 )
 
@@ -173,6 +174,26 @@ const (
 	Each   // a list made with for; checking makes it a Call
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 )
+
+// Fixed gives the number, or the bits of the float, that e is in every run,
+// or nil. Checking leaves no names of constants.
+func (e *Expr) Fixed() *big.Int {
+	switch {
+	case e.Kind == Num || e.Kind == Real:
+		return e.Num
+	case e.Kind == Fit:
+		return e.Args[0].Fixed()
+	case e.Kind == Neg && e.Args[0].Kind == Num:
+		return new(big.Int).Neg(e.Args[0].Num)
+	}
+	return nil
+}
+
+// Table says that e is a list of fixed numbers, which is part of the program
+// and takes no time to make.
+func (e *Expr) Table() bool {
+	return e.Kind == ListOf && len(e.Args) > 0 && !slices.ContainsFunc(e.Args, func(a *Expr) bool { return a.Fixed() == nil })
+}
 
 // Expr is an expression. All and Any bind Name; their Args are [body],
 // [list, body] or [low, high, body]. Total and Each are the same, with a

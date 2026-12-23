@@ -100,6 +100,7 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 - Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match` (its last arm may be `_`), `return` and calls. A line ends a statement.
 - A shift is by 0 to 62 bits. `a << n` is `a * 2**n` and has to fit in an `i64`, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
 - `==` compares values of any type, sequences by their elements.
+- A list of numbers written out, as in `let keys: view [u32] = [0x428a2f98, 0x71374491]`, is part of the program, and a view of it takes no time to make.
 - Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
 - A `def`, `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops, `parallel` and a `fn` that says `ensures result == NAME(...)` for a def it needs.
 

@@ -1,0 +1,208 @@
+enum Decoded { Good(data: bytes), Bad }
+
+fn hex_digit(n: i64) -> u8
+    requires 0 <= n < 16
+    ensures result == digit(n)
+{
+    if n < 10 {
+        return '0' + n
+    }
+    return 'a' + n - 10
+}
+
+fn hex_value(c: u8) -> i64
+    ensures result == value(c)
+{
+    if '0' <= c and c <= '9' {
+        return c - '0'
+    }
+    if 'a' <= c and c <= 'f' {
+        return c - 'a' + 10
+    }
+    if 'A' <= c and c <= 'F' {
+        return c - 'A' + 10
+    }
+    return -1
+}
+
+fn hex_check(text: bytes) -> bool
+    ensures result == is_hex(text)
+{
+    if len(text) % 2 != 0 {
+        return False
+    }
+    for i in range(len(text))
+        invariant all(value(text[k]) >= 0 for k in range(i))
+    {
+        if hex_value(text[i]) < 0 {
+            assert not all(value(c) >= 0 for c in text)
+            return False
+        }
+    }
+    return True
+}
+
+fn encode(data: bytes) -> bytes
+    implements encode
+{
+    let mut out: bytes = []
+    for i in range(len(data))
+        invariant out == encode_first(data, i)
+    {
+        let b = data[i]
+        let hi = hex_digit(b // 16)
+        let lo = hex_digit(b % 16)
+        assert out + [hi, lo] == encode_first(data, i + 1)
+        out.append([hi, lo])
+    }
+    return out
+}
+
+fn decode(text: bytes) -> Decoded
+    implements decode
+{
+    if not hex_check(text) {
+        return Bad
+    }
+    let mut out: bytes = []
+    for i in range(len(text) // 2)
+        invariant out == decode_first(text, i)
+    {
+        let hi = hex_value(text[2 * i])
+        let lo = hex_value(text[2 * i + 1])
+        assert hi >= 0 and lo >= 0
+        proof value_bound(hi)
+        proof value_bound(lo)
+        assert hi * 16 + lo <= 255
+        assert out + [hi * 16 + lo] == decode_first(text, i + 1)
+        out.push(hi * 16 + lo)
+    }
+    return Good(out)
+}
+
+proof fn value_bound(c: int)
+    ensures value(c) <= 15
+{
+    if '0' <= c and c <= '9' {
+        assert value(c) == c - '0'
+        assert c - '0' <= 9
+    } else if 'a' <= c and c <= 'f' {
+        assert value(c) == c - 'a' + 10
+        assert c - 'a' + 10 <= 15
+    } else if 'A' <= c and c <= 'F' {
+        assert value(c) == c - 'A' + 10
+        assert c - 'A' + 10 <= 15
+    } else {
+        assert value(c) == -1
+    }
+}
+
+proof fn digit_bounds(n: int)
+    requires 0 <= n < 16
+    ensures 0 <= digit(n) < 256
+{
+    if n < 10 {
+        assert digit(n) == '0' + n
+    } else {
+        assert digit(n) == 'a' + n - 10
+    }
+}
+
+proof fn value_digit(n: int)
+    requires 0 <= n < 16
+    ensures value(digit(n)) == n
+{
+    if n < 10 {
+        assert digit(n) == '0' + n
+        assert '0' <= '0' + n <= '9'
+        assert value('0' + n) == n
+    } else {
+        assert digit(n) == 'a' + n - 10
+        assert 'a' <= 'a' + n - 10 <= 'f'
+        assert value('a' + n - 10) == n
+    }
+}
+
+proof fn encode_first_len(data: bytes, n: int)
+    requires 0 <= n <= len(data)
+    ensures len(encode_first(data, n)) == 2 * n
+    decreases n
+{
+    if n > 0 {
+        proof encode_first_len(data, n - 1)
+        assert encode_first(data, n) == encode_first(data, n - 1)
+            + [digit(data[n - 1] // 16), digit(data[n - 1] % 16)]
+    }
+}
+
+proof fn encode_first_hex(data: bytes, n: int)
+    requires 0 <= n <= len(data)
+    requires all(0 <= b < 256 for b in data)
+    ensures all(value(c) >= 0 for c in encode_first(data, n))
+    decreases n
+{
+    if n > 0 {
+        proof encode_first_hex(data, n - 1)
+        ghost let b = data[n - 1]
+        assert 0 <= b < 256
+        assert 0 <= b // 16 < 16 and 0 <= b % 16 < 16
+        proof value_digit(b // 16)
+        proof value_digit(b % 16)
+        assert encode_first(data, n) == encode_first(data, n - 1)
+            + [digit(b // 16), digit(b % 16)]
+    }
+}
+
+proof fn encode_first_digit(data: bytes, n: int, k: int)
+    requires 0 <= k < n <= len(data)
+    ensures encode_first(data, n)[2 * k] == digit(data[k] // 16)
+    ensures encode_first(data, n)[2 * k + 1] == digit(data[k] % 16)
+    decreases n
+{
+    assert encode_first(data, n) == encode_first(data, n - 1)
+        + [digit(data[n - 1] // 16), digit(data[n - 1] % 16)]
+    if k == n - 1 {
+        proof encode_first_len(data, n - 1)
+        assert 2 * k == 2 * (n - 1)
+    } else {
+        proof encode_first_digit(data, n - 1, k)
+        proof encode_first_len(data, n - 1)
+        assert 2 * k + 1 < 2 * (n - 1)
+    }
+}
+
+proof fn decode_first_encode(data: bytes, n: int, m: int)
+    requires 0 <= m <= n <= len(data)
+    requires all(0 <= b < 256 for b in data)
+    ensures decode_first(encode_first(data, n), m) == data[:m]
+    decreases m
+{
+    if m > 0 {
+        proof decode_first_encode(data, n, m - 1)
+        proof encode_first_digit(data, n, m - 1)
+        ghost let b = data[m - 1]
+        assert 0 <= b < 256
+        proof value_digit(b // 16)
+        proof value_digit(b % 16)
+        assert encode_first(data, n)[2 * m - 2] == digit(b // 16)
+        assert encode_first(data, n)[2 * m - 1] == digit(b % 16)
+        assert value(encode_first(data, n)[2 * m - 2]) * 16
+            + value(encode_first(data, n)[2 * m - 1]) == b
+        assert decode_first(encode_first(data, n), m)
+            == decode_first(encode_first(data, n), m - 1) + [b]
+        assert data[:m] == data[:m - 1] + [b]
+    }
+}
+
+proof fn comes_back(data: bytes)
+    implements comes_back
+{
+    proof encode_first_len(data, len(data))
+    proof encode_first_hex(data, len(data))
+    assert len(encode_first(data, len(data))) == 2 * len(data)
+    assert len(encode_first(data, len(data))) // 2 == len(data)
+    assert all(value(c) >= 0 for c in encode_first(data, len(data)))
+    assert is_hex(encode_first(data, len(data)))
+    proof decode_first_encode(data, len(data), len(data))
+    assert decode(encode(data)) == Good(data)
+}

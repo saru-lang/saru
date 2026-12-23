@@ -24,7 +24,8 @@ A module sits at the top when many programs need it, and otherwise in a group, n
 | `crypto/x25519` | Agreement on a key | to do, for TLS |
 | `crypto/ecdsa`, `crypto/ed25519`, `crypto/rsa` | Signatures | to do, for TLS |
 | `crypto/x509` | Certificates | to do, for TLS |
-| `encoding/hex`, `encoding/base64`, `encoding/binary` | Bytes as text, numbers as bytes | to do |
+| `encoding/hex` | Bytes as hexadecimal digits | done |
+| `encoding/base64`, `encoding/binary` | Bytes as text, numbers as bytes | to do |
 | `encoding/json`, `encoding/csv`, `encoding/xml` | Data formats | to do; `examples/json` has a reader |
 | `sort`, `set` | Sorting, sets | to do |
 | `collect/heap`, `collect/queue`, `collect/tree` | Priority queue, queue, ordered table | to do |

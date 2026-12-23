@@ -223,12 +223,15 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		if want == nil {
 			core.Fail(e.Pos, "type", "the element type of [] is not known here; write let x: [T] = []")
 		}
-		if want.Kind != core.Vec {
+		if !want.IsSeq() {
 			core.Fail(e.Pos, "type", "expected %s, found a list", want)
 		}
 		e.Type = want
 		for i := range e.Args {
 			e.Args[i] = c.value(e.Args[i], want.Elem)
+		}
+		if want.Kind == core.Slice && !e.Table() {
+			core.Fail(e.Pos, "type", "a view can look at a list of numbers written here, but this one is made when the program runs; keep it in a variable")
 		}
 	case core.Call:
 		c.call(e, want, top)
@@ -447,7 +450,12 @@ func mentions(e *core.Expr, name string) bool {
 func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 	if want.Kind == core.Slice {
 		if a.Kind == core.ListOf {
-			a = c.hoist(c.value(a, &core.Type{Kind: core.Vec, Elem: want.Elem}))
+			a = c.value(a, &core.Type{Kind: core.Vec, Elem: want.Elem})
+			if a.Table() {
+				a.Type = want
+				return a
+			}
+			a = c.hoist(a)
 			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
 		if a.Type == nil {

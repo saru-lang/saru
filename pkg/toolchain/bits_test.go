@@ -13,10 +13,17 @@ import (
 const mixed = `
 const SIDE = 7
 fn turn(x: u32, n: i64) -> u32 { return (x >> n | x << 32 - n) % 0x100000000 }
+fn pick(xs: [u16], i: i64) -> u16 { return xs[i] }
 fn mixed(xs: [i64]) -> [i64] implements mixed {
     let mut out: [i64] = []
     let mut last = 0x5a
     let mut small: [u32] = []
+    let keys: view [u32] = [0x428a2f98, 0xffffffff, SIDE]
+    let mut wide = [-1, 0x7fffffffffffffff, 3]
+    let halves = [0.5, -2.25]
+    out.push(float.trunc(halves[1] * 4.0) + pick([9, 8, 7], 1) + keys[0] + keys[1])
+    wide[1] += -5
+    out.append(wide)
     for i in range(len(xs)) {
         let x = xs[i]
         let y = x ^ last
