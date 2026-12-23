@@ -148,11 +148,11 @@ func settle(o *Obligation, cache string, prove prove) outcome {
 
 func failure(o *Obligation) *core.Diagnostic {
 	d := &core.Diagnostic{
-		Pos: o.Pos, Code: "unproved", Function: o.Fn, Goal: o.Sequent.Goal.String(),
+		Pos: o.Pos, Code: "unproved", Function: o.Fn, Goal: show(o.Env, o.Sequent.Goal),
 		Message: "cannot prove that " + o.What,
 	}
 	for _, h := range o.Sequent.Hyps {
-		d.Facts = append(d.Facts, h.String())
+		d.Facts = append(d.Facts, show(o.Env, h))
 	}
 	return d
 }

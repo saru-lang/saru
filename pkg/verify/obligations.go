@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
@@ -19,7 +20,7 @@ func Obligations(prog *core.Program) []*Obligation {
 		for _, v := range t.Logic {
 			w := kernel.Variant{Name: v.Name}
 			for _, f := range v.Fields {
-				w.Fields = append(w.Fields, sortOf(f.Type))
+				w.Fields, w.Names = append(w.Fields, sortOf(f.Type)), append(w.Names, f.Name)
 			}
 			d.Variants = append(d.Variants, w)
 		}
@@ -34,12 +35,75 @@ func Obligations(prog *core.Program) []*Obligation {
 		i = j
 	}
 	g.skip = false
+	plain, told, early := g.env, map[string]*kernel.Env{}, g.early()
 	for _, f := range prog.Fns {
 		if !f.Instance && !f.Extern {
+			if g.env = plain; !early[f.Name] {
+				if told[f.Module] == nil {
+					told[f.Module] = g.told(f.Module)
+				}
+				g.env = told[f.Module]
+			}
 			g.function(f)
 		}
 	}
 	return g.out
+}
+
+// about lists the laws that are for a def and the proofs of these.
+func (g *gen) about(visit func(s *core.Spec, by *core.Fn)) {
+	for _, f := range g.prog.Fns {
+		if s := f.Implements; s != nil && s.About != "" && !f.Instance {
+			visit(s, f)
+		}
+	}
+}
+
+// told adds to what is known of each def the laws that are for it. Only the
+// module that has the def looks further than these.
+func (g *gen) told(module string) *kernel.Env {
+	out := g.env
+	g.about(func(s *core.Spec, _ *core.Fn) {
+		k, at := &kernel.Lemma{Whole: true}, env{}
+		for _, p := range s.Params {
+			at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+			k.Params = append(k.Params, at[p.Name])
+		}
+		k.Claim = kernel.And(g.meanings(s.Checks, at)...)
+		if len(s.Requires) > 0 {
+			k.Claim = kernel.Implies(kernel.And(g.meanings(s.Requires, at)...), k.Claim)
+		}
+		out = admit(out, s.About, k)
+		out.Defs[s.About].Shut = g.prog.Def(s.About).Module != module
+	})
+	return out
+}
+
+// early names the proofs of such laws and all that they use. These cannot
+// rest on the laws.
+func (g *gen) early() map[string]bool {
+	out := map[string]bool{}
+	var visit func(f *core.Fn)
+	visit = func(f *core.Fn) {
+		if f == nil || out[f.Name] {
+			return
+		}
+		out[f.Name] = true
+		for _, n := range f.Calls {
+			visit(g.prog.Fn(n))
+		}
+	}
+	g.about(func(_ *core.Spec, by *core.Fn) { visit(by) })
+	return out
+}
+
+// admit gives an environment in which k is known of a def.
+func admit(e *kernel.Env, name string, k *kernel.Lemma) *kernel.Env {
+	next := &kernel.Env{Defs: maps.Clone(e.Defs), Data: e.Data, Opaque: e.Opaque}
+	def := *next.Defs[name]
+	def.Lemmas = append(def.Lemmas[:len(def.Lemmas):len(def.Lemmas)], k)
+	next.Defs[name] = &def
+	return next
 }
 
 // defs handles functions that call each other. That they end is proved before
@@ -140,14 +204,7 @@ func (g *gen) lemma(d *core.Def, l *core.Lemma) {
 		k.Params = append(k.Params, at[p.Name])
 	}
 	k.Claim = kernel.Implies(kernel.And(g.meanings(l.Fn.Requires, at)...), kernel.And(g.meanings(l.Fn.Ensures, at)...))
-	next := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data, Opaque: g.env.Opaque}
-	for n, x := range g.env.Defs {
-		next.Defs[n] = x
-	}
-	def := *next.Defs[d.Name]
-	def.Lemmas = append(def.Lemmas[:len(def.Lemmas):len(def.Lemmas)], k)
-	next.Defs[d.Name] = &def
-	g.env = next
+	g.env = admit(g.env, d.Name, k)
 }
 
 // lesson is a fact that holds where guard does.

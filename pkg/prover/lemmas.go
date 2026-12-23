@@ -106,6 +106,11 @@ func (s *search) products(try maker) *result {
 			}
 		}
 	}
+	for _, k := range sortedKeys(s.nonlinear) {
+		if r := s.expand(s.nonlinear[k], try); r != nil {
+			return r
+		}
+	}
 	for _, p := range sortedPairs(pairs) {
 		for _, i := range recent(bounds[p[0]]) {
 			for _, j := range recent(bounds[p[1]]) {
@@ -117,6 +122,38 @@ func (s *search) products(try maker) *result {
 				if r := try(name, gen+1, &kernel.Step{Rule: kernel.Product, Hyps: []int{i, j}}); r != nil {
 					return r
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// expand puts what is known to equal a factor of a product in its place, if
+// that is a sum or a product.
+func (s *search) expand(t *kernel.Term, try maker) *result {
+	fs := t.Factors()
+	if len(fs) != 2 {
+		return nil
+	}
+	for i, f := range fs {
+		for _, m := range s.eq.group(s.eq.rootOf(f)) {
+			if m.Key() == f.Key() || m.Op != kernel.OpAdd && m.Op != kernel.OpMul && m.Op != kernel.OpNum {
+				continue
+			}
+			name, gen := fmt.Sprintf("expand:%d:%d:%d", t.Key(), i, m.Key()), 0
+			if id, ok := s.byKey[kernel.Eq(f, s.eq.rootOf(f)).Key()]; ok {
+				gen = s.gens[id]
+			}
+			if gen >= s.limit || s.lemmas[name] {
+				continue
+			}
+			id, r := s.equate(f, m, gen)
+			if r != nil {
+				return r
+			}
+			step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{id, -1}, Terms: []*kernel.Term{kernel.Mul(f, fs[1-i]), kernel.Mul(m, fs[1-i])}}
+			if r := try(name, gen+1, step); r != nil {
+				return r
 			}
 		}
 	}
@@ -170,6 +207,9 @@ func (s *search) define(k known, try maker) *result {
 			if r := give(kernel.Promised, t, k.gen); r != nil {
 				return r
 			}
+		}
+		if r := s.told(k, try); r != nil || s.env.Defs[t.Name].Shut && !ground(t) {
+			return r
 		}
 		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] {
 			break

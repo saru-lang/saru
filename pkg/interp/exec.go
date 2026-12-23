@@ -101,7 +101,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		}
 		return args[0]
 	}
-	if (e.Kind == core.Div || e.Kind == core.Mod) && args[0].Kind == core.Int && args[0].I.Sign() < 0 {
+	if (e.Kind == core.Div || e.Kind == core.Mod || e.Kind == core.Shr) && args[0].Kind == core.Int && args[0].I.Sign() < 0 {
 		fail(e.Pos, "negative dividend")
 	}
 	v := pure(e, args)

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"math/big"
 	"slices"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -93,6 +94,28 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(0, nil)
 		e.Type = numeric(e, integer)
 		sub(1, e.Type)
+	case core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
+		sub(0, integer)
+		sub(1, integer)
+		c.shifted(e)
+		of := map[core.Kind]string{core.BitAnd: "both", core.BitOr: "either", core.BitXor: "differ", core.Shl: "two", core.Shr: "two"}[e.Kind]
+		if of == "" {
+			e.Type = integer
+			return e
+		}
+		x, y := e.Args[0], e.Args[1]
+		call := node(core.Call, e.Pos, x, y)
+		call.Name, call.Type = c.def(c.defs["bits."+of], nil).Name, integer
+		if c.fnc == nil {
+			c.called = append(c.called, call.Name)
+		}
+		if of != "two" {
+			return call
+		}
+		call.Args = []*core.Expr{y}
+		e.Kind = map[core.Kind]core.Kind{core.Shl: core.Mul, core.Shr: core.Div}[e.Kind]
+		e.Args = []*core.Expr{x, call}
+		e.Type = integer
 	case core.Lt, core.Le:
 		sub(0, nil)
 		sub(1, numeric(e, integer))
@@ -385,6 +408,22 @@ func (c *checker) with(e *core.Expr, want *core.Type) *core.Expr {
 		core.Fail(e.Arms[0].Pos, "type", "%s has no field %s, or it is given twice", r.Type, e.Arms[0].Name)
 	}
 	return out
+}
+
+// shifted turns a shift by a known number into the product or the quotient
+// that it is.
+func (c *checker) shifted(e *core.Expr) {
+	n := e.Args[1]
+	if e.Kind != core.Shl && e.Kind != core.Shr || n.Kind != core.Num {
+		return
+	}
+	if n.Num.Sign() < 0 || n.Num.Cmp(big.NewInt(62)) > 0 {
+		core.Fail(n.Pos, "type", "a shift is by 0 to 62 bits")
+	}
+	by := *n
+	by.Num = new(big.Int).Lsh(big.NewInt(1), uint(n.Num.Int64()))
+	e.Args[1] = &by
+	e.Kind = map[core.Kind]core.Kind{core.Shl: core.Mul, core.Shr: core.Div}[e.Kind]
 }
 
 // numeric gives the type that an operation on numbers works with, which its

@@ -123,6 +123,16 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		if e.Type.IsInt() {
 			st.assume(machineInt(out))
 		}
+	case core.BitAnd, core.BitOr, core.BitXor:
+		// The bits above an i64 are all like its first one, in the operands
+		// and so in the result.
+		st.assume(machineInt(out))
+	case core.Shl:
+		claim("the shift is by 0 to 62 bits", between(0, 62, args[1]))
+		claim("arithmetic stays within i64", machineInt(out))
+	case core.Shr:
+		claim("the shift is by 0 to 62 bits", between(0, 62, args[1]))
+		claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
 	case core.Add, core.Sub, core.Mul:
 		if e.Type.Kind == core.Float {
 			break

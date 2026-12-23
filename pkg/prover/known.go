@@ -56,6 +56,20 @@ func measured(t *kernel.Term) bool {
 	return false
 }
 
+// told adds the lemmas that are about every call of a def.
+func (s *search) told(k known, try maker) *result {
+	for i, l := range s.env.Defs[k.t.Name].Lemmas {
+		if !l.Whole {
+			continue
+		}
+		step := &kernel.Step{Rule: kernel.Known, Terms: append([]*kernel.Term{k.t, kernel.Num(int64(i))}, k.t.Args...)}
+		if r := try(fmt.Sprintf("told:%d:%d", i, k.t.Key()), k.gen, step); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
 // recall adds what the lemmas on a def say of one call of it, going by how the
 // list it reads is put together. The calls they lead to read shorter lists, so
 // this goes no deeper.
@@ -67,7 +81,7 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 	for i, l := range s.env.Defs[t.Name].Lemmas {
 		list := t.Args[l.Arg]
 		for _, m := range s.eq.group(s.eq.rootOf(list)) {
-			if m.Op != l.Form || s.whole(m) {
+			if l.Whole || m.Op != l.Form || s.whole(m) {
 				continue
 			}
 			args := append([]*kernel.Term{}, t.Args...)

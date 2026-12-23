@@ -43,18 +43,23 @@ law joining_adds(a: list[Account], b: list[Account]):   # true for all inputs
 
 - Types are `int` without bounds, `float`, `bool`, `list[T]`, `bytes` (a list of integers) and declared types. A type may contain itself.
 - A body is a series of `name = value`, `if condition: ...` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A def that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
-- Expressions: `+ - * // %`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- Numbers may be written as `0xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
 - A `def` has no `require`: it gives a value for every input, even one it is not meant for. A `check` can then say `not (sensible input) or (...)`.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
 - A `spec` that computes its answer can be used by its name in laws and other specs. One that judges cannot, because it has no single value.
+
+A law can be for a def: `law twice_grows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`. Outside of its module such a def is known by these laws only and is not unfolded, which keeps proofs short.
+
+`private` before a `def`, `type`, `const`, `fn`, `struct`, `enum` or `interface` keeps the name within its module, in both kinds of file.
 
 Every `spec` needs a `fn` that `implements` it. Every `law` needs a `proof fn` with the same parameters that `implements` it.
 
 ## Implementations
 
 ```rust
-struct Account { id: i64, balance: i64 }           # same fields as the spec type
+struct Account { id: i64, balance: i64 }           # declares the spec type again, to be stored
 enum Outcome { Refused, Done(total: i64) }
 
 fn sum_all(xs: [i64]) -> i64
@@ -93,9 +98,10 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 - Arithmetic is done in `i64` and must be proved to stay within it, dividends to be at least 0 and divisors above 0. A result is stored in a smaller type where it is proved to fit.
 - `fn name(...) implements SPEC` takes its contract from the spec and cannot add a `requires`. A spec that returns a new version of its input can be implemented by a function that returns nothing and has one `mut` parameter.
 - Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match` (its last arm may be `_`), `return` and calls. A line ends a statement.
+- A shift is by 0 to 62 bits. `a << n` is `a * 2**n` and has to fit in an `i64`, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
 - `==` compares values of any type, sequences by their elements.
 - Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
-- `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops and `parallel`.
+- A `def`, `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops, `parallel` and a `fn` that says `ensures result == NAME(...)` for a def it needs.
 
 ### Floats
 
@@ -197,14 +203,15 @@ fn smaller_first[T: Ordered](a: T, b: T) -> bool
 
 A caller knows only what `requires` and `ensures` say, not the body. After a loop, only its invariants and the negated condition are known about variables that it changed.
 
-- `assert FACT` proves a step and makes it known afterwards.
+- `assert FACT` proves a step and makes it known afterwards. There is no `implies`: write `not A or B`.
+- A def that calls itself is unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
 - `assert all(P(k) for k in range(n)) { ... }` proves the claim for any one `k` with the steps in the block. The whole claim is known afterwards.
 - `proof fn name(...) requires ... ensures ... decreases ... { ... }` is a lemma, and `proof name(...)` uses it. It may call itself on a smaller case, which is induction.
-- `ghost let x = ...` names a value for proofs. `ghost let mut x: list[int] = []` with `ghost x = x + [1]` follows a loop. `def` in an `.impl` file declares a function for proofs.
+- `ghost let x = ...` names a value for proofs. Within a `proof fn`, `let x = ...` does the same. `ghost let mut x: list[int] = []` with `ghost x = x + [1]` follows a loop. `def` in an `.impl` file declares a function for proofs.
 - A parameter marked `ghost`, as in `ghost disk: list[int]`, exists only in contracts and proofs.
 - `old(p)` is the value a parameter came in with, and `result` is the returned value.
 
-`check` prints `the specs are not approved` until a person has run `attest approve`. That is no error, and an agent should not approve its own specs.
+`check` prints `the specs are not approved` until a person has run `attest approve`. That is no error, and an agent should not approve its own specs. Whoever hands out the work can keep the approval where the agent cannot write and pass it with `check --approved FILE`.
 
 When a claim fails:
 

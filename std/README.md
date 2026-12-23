@@ -6,6 +6,7 @@ A module sits at the top when many programs need it, and otherwise in a group, n
 
 | Module | Purpose | State |
 | --- | --- | --- |
+| `bits` | What `& \| ^ << >>` mean, and laws about them | done |
 | `text` | Numbers in text, splitting, joining, searching, replacing, letter case | no searching, replacing, letter case or floats |
 | `map` | Hash table | no removal |
 | `app` | Programs that use files, the network, the clock and the terminal | cannot start programs, react to signals or listen |
@@ -27,7 +28,7 @@ A module sits at the top when many programs need it, and otherwise in a group, n
 | `encoding/json`, `encoding/csv`, `encoding/xml` | Data formats | to do; `examples/json` has a reader |
 | `sort`, `set` | Sorting, sets | to do |
 | `collect/heap`, `collect/queue`, `collect/tree` | Priority queue, queue, ordered table | to do |
-| `math`, `bits`, `random` | Functions of numbers, single bits, random numbers from a seed | to do |
+| `math`, `random` | Functions of numbers, random numbers from a seed | to do |
 | `time` | Dates, durations and their text | to do |
 | `path`, `args`, `log` | File paths, options of a program, log lines | to do |
 | `sql` | What drivers of databases have in common | to do |

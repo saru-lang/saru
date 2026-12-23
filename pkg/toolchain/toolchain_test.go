@@ -295,6 +295,33 @@ check n >= 0 }
 // Code that uses what the language has to offer and is right.
 func TestRightCodeIsProved(t *testing.T) {
 	for name, impl := range map[string]string{
+		"operations on bits": `
+use std.bits
+def turned(x: int, n: int) -> int: return (x >> n | x << 32 - n) % 0x100000000
+fn turn(x: u32, n: i64) -> u32
+    requires 2 <= n < 32
+    ensures result == turned(x, n)
+{
+    proof bits.two_grows(32 - n, 30)
+    return (x >> n | x << 32 - n) % 0x100000000
+}
+fn choose(x: u32, y: u32, z: u32) -> u32
+    ensures result == x & y ^ (0xffffffff - x) & z
+{
+    return x & y ^ (0xffffffff - x) & z
+}
+fn swap(mut a: i64, mut b: i64)
+    ensures a == old(b) and b == old(a)
+{
+    ghost let x = a
+    ghost let y = b
+    a = a ^ b
+    b = a ^ b
+    proof bits.differ_twice(x, y)
+    a = a ^ b
+    proof bits.differ_turned(x, y)
+    proof bits.differ_twice(y, x)
+}`,
 		"the rest of a match": `
 enum Shade { Red, Green, Blue(depth: i64), Named(name: bytes) }
 def is_plain(s: Shade) -> bool:
@@ -609,6 +636,52 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 	}
 }
 
+func TestApprovalKeptElsewhere(t *testing.T) {
+	dir := write(t, map[string]string{"a.spec": "spec one() -> int:\n return 1\n", "a.impl": "fn one() -> i64 implements one { return 1 }\n"})
+	if err := Approve(dir); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(t.TempDir(), "kept")
+	if err := os.Rename(filepath.Join(dir, lockFile), kept); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := CheckWith(dir, Options{Approved: kept}); err != nil || !r.OK || !r.Approved {
+		t.Errorf("the approved specs are refused: %v %+v", err, r)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.spec"), []byte("spec one() -> n: int:\n check True\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := CheckWith(dir, Options{Approved: kept}); err != nil || r.OK {
+		t.Errorf("other specs pass: %v", err)
+	}
+	if _, err := CheckWith(dir, Options{Approved: kept + "!"}); err == nil {
+		t.Error("an approval that is not there passes")
+	}
+}
+
+func TestPrivateNames(t *testing.T) {
+	inner := map[string]string{
+		"own/own.spec": "private const N = 3\nprivate def f(n: int) -> int: return n + N\nprivate type T(n: int)\ndef g(n: int) -> int: return f(n)\n",
+		"own/own.impl": "private struct T { n: i64 }\nprivate fn h(t: T) -> i64 ensures result == t.n { return t.n }\nfn k(n: i64) -> i64 ensures result == n { return h(T(n)) }\n",
+	}
+	for use, bad := range map[string]bool{
+		"fn a(n: i64) -> i64 ensures result == n { return own.k(n) }":  false,
+		"fn a(n: i64) -> i64 ensures own.g(1) == 4 { return 0 }":       false,
+		"fn a(n: i64) -> i64 ensures own.f(1) == 4 { return 0 }":       true,
+		"fn a(n: i64) -> i64 { return own.h(own.T(n)) }":                true,
+		"fn a(t: own.T) -> i64 { return 0 }":                           true,
+		"fn a() -> i64 { return own.N }":                               true,
+		"struct T { n: i64 }\nfn a(t: T) -> i64 { return own.k(t.n) }": false,
+		"proof fn a(n: int) ensures n + own.N == n + 3 { }":            true,
+	} {
+		inner["a.impl"] = "use own\n" + use + "\n"
+		r := check(t, inner)
+		if bad == r.OK || bad && r.Diagnostics[0].Code != "private" {
+			t.Errorf("%s: %v", use, r.Diagnostics)
+		}
+	}
+}
+
 func TestUnmetSpecIsRejected(t *testing.T) {
 	r := check(t, map[string]string{"a.spec": "law sum(x: int):\n check x + x == 2 * x\n"})
 	if r.OK || r.Diagnostics[0].Code != "unimplemented-spec" {
@@ -647,7 +720,7 @@ func TestMutants(t *testing.T) {
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
 		{"return True", "return False"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/text", "../../std/map", "../../std/net/http") {
+	for _, dir := range append(examples(t), "../../std/bits", "../../std/text", "../../std/map", "../../std/net/http") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)
@@ -803,6 +876,8 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 	files["floats.impl"] = floats
 	files["crews.spec"] = "spec crews(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
 	files["crews.impl"] = crews
+	files["mixed.spec"] = "spec mixed(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
+	files["mixed.impl"] = mixed
 	sources := []map[string]string{files}
 	for _, p := range samples {
 		sources = append(sources, load(t, p))
@@ -816,7 +891,7 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 			t.Fatal(d)
 		}
 		for _, f := range prog.Fns {
-			if f.Implements == nil {
+			if f.Implements == nil || f.Proof {
 				continue
 			}
 			if f.Name == "floats" {

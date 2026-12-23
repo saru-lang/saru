@@ -327,6 +327,9 @@ func (l *lowering) value(e *core.Expr) []*Value {
 			return one(l.emit(map[core.Kind]Op{core.Add: FAdd, core.Sub: FSub, core.Mul: FMul, core.Div: FDiv}[e.Kind], 0, x, y))
 		}
 		return one(l.op(map[core.Kind]Op{core.Add: Add, core.Sub: Sub, core.Mul: Mul, core.Div: Div, core.Mod: Mod}[e.Kind], x, y))
+	case core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
+		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+		return one(l.op(map[core.Kind]Op{core.BitAnd: And, core.BitOr: Or, core.BitXor: Xor, core.Shl: Shl, core.Shr: Shr}[e.Kind], x, y))
 	case core.Len:
 		return l.value(e.Args[0])[1:2]
 	case core.Hash:
@@ -465,7 +468,7 @@ func (l *lowering) cheap(e *core.Expr, budget int) bool {
 		n := 0
 		switch e.Kind {
 		case core.Num, core.Truth, core.Var, core.Fit, core.Real:
-		case core.Not, core.Neg, core.Add, core.Sub, core.Mul, core.Math:
+		case core.Not, core.Neg, core.Add, core.Sub, core.Mul, core.Math, core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
 			n = 1
 		case core.And, core.Or:
 			n, inside = 1, true

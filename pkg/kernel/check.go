@@ -16,6 +16,8 @@ type Def struct {
 	Promise *Term
 	Out     *Term
 	Lemmas  []*Lemma
+	// Shut tells a search that the lemmas say all it needs.
+	Shut bool
 }
 
 // Lemma holds for all values of its parameters. It was proved before it was
@@ -26,6 +28,8 @@ type Lemma struct {
 	Arg    int
 	Form   Op
 	Tail   bool
+	// Whole says that it is about every call, whatever the arguments.
+	Whole bool
 }
 
 type Variant struct {

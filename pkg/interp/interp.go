@@ -108,6 +108,21 @@ func pure(e *core.Expr, a []*Value) *Value {
 	case core.Mod:
 		_, r := new(big.Int).DivMod(a[0].I, a[1].I, new(big.Int))
 		return number(r)
+	case core.BitAnd:
+		return number(new(big.Int).And(a[0].I, a[1].I))
+	case core.BitOr:
+		return number(new(big.Int).Or(a[0].I, a[1].I))
+	case core.BitXor:
+		return number(new(big.Int).Xor(a[0].I, a[1].I))
+	case core.Shl, core.Shr:
+		if n := a[1].I; n.Sign() < 0 || n.Cmp(big.NewInt(62)) > 0 {
+			fail(e.Pos, "a shift by %s bits", n)
+		}
+		by := uint(a[1].I.Int64())
+		if e.Kind == core.Shl {
+			return number(new(big.Int).Lsh(a[0].I, by))
+		}
+		return number(new(big.Int).Rsh(a[0].I, by))
 	case core.Eq:
 		return BoolValue(a[0].equal(a[1]))
 	case core.Ne:
@@ -215,6 +230,9 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		if d.Body == nil {
 			panic(errPromised)
 		}
+		if k, ok := operations[d.Name]; ok {
+			return pure(&core.Expr{Kind: k, Pos: e.Pos}, []*Value{arg(0), arg(1)})
+		}
 		at := scope{}
 		for i, p := range d.Params {
 			at[p.Name] = arg(i)
@@ -229,6 +247,9 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	}
 	return pure(e, args)
 }
+
+// operations are the defs of std.bits that need not be worked out bit by bit.
+var operations = map[string]core.Kind{"bits.both": core.BitAnd, "bits.either": core.BitOr, "bits.differ": core.BitXor}
 
 func (m *machine) quantify(e *core.Expr, in scope) bool {
 	if len(e.Args) == 1 {

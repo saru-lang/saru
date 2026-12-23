@@ -74,7 +74,7 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 	first.parse(root.Module(""))
 	order := []*module{first}
 	c.mods[""] = first
-	names := map[string]int{}
+	names := map[string]int{"bits": 1}
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
@@ -91,7 +91,9 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 			}
 			// Modules of several packages may have one short name.
 			m := &module{pkg: pkg, path: path, prefix: short}
-			if names[short]++; names[short] > 1 {
+			if path == "std/bits" {
+				m.prefix = "bits"
+			} else if names[short]++; names[short] > 1 {
 				m.prefix = fmt.Sprintf("%s'%d", short, names[short])
 			}
 			m.parse(found)
@@ -147,6 +149,7 @@ func meant(root *module) []string {
 }
 
 func (m *module) parse(files map[string]string) {
+	m.hidden = map[string]bool{}
 	m.consts, m.uses, m.seen, m.meant = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}, map[string]bool{}
 	var names []string
 	for n := range files {
@@ -322,7 +325,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	if d := c.prog.Def(name); d != nil {
 		return d
 	}
-	d := &core.Def{Pos: t.Pos, Name: name, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !c.general(args)}
+	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !c.general(args)}
 	c.origin(name, t, d.Instance)
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
@@ -389,9 +392,26 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 			for _, e := range t.Checks {
 				s.Checks = append(s.Checks, c.ghost(duplicate(e), boolean))
 			}
+			c.about(s, t)
 		})
 	})
 	return s
+}
+
+// about links a law to the def that it is for.
+func (c *checker) about(s *core.Spec, t *specDecl) {
+	if t.about == nil {
+		return
+	}
+	d := c.defs[c.absolute(t.about.text)]
+	if d == nil || len(d.params) > 0 || len(t.params) > 0 {
+		core.Fail(t.about.pos, "unknown-name", "a law can be for a def without type parameters, and %s is none", t.about.text)
+	}
+	of := c.def(d, nil)
+	if !slices.EqualFunc(of.Params, s.Params, func(p, q core.Param) bool { return p.Name == q.Name && core.Same(p.Type, q.Type) }) {
+		core.Fail(t.about.pos, "signature", "a law for %s has the parameters of %s", t.about.text, t.about.text)
+	}
+	s.About = of.Name
 }
 
 // specOnly keeps a specification from resting on what the implementer wrote.
@@ -578,7 +598,7 @@ func (c *checker) sortFns() {
 	}
 	_, group := components(len(c.prog.Fns), func(i int) string { return c.prog.Fns[i].Name }, calls)
 	for _, f := range c.prog.Fns {
-		f.Group = group[f.Name]
+		f.Group, f.Calls = group[f.Name], calls[f.Name]
 		c.around(f.Pos, f.Name, f.Instance, group, calls)
 		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases })
 	}

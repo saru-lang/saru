@@ -555,7 +555,8 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 // same.
 func render(e *core.Expr) string {
 	arg := func(i int) string { return render(e.Args[i]) }
-	infix := map[core.Kind]string{core.Add: " + ", core.Sub: " - ", core.Mul: " * ", core.Div: " // ", core.Mod: " % ", core.Eq: " == ",
+	infix := map[core.Kind]string{core.Add: " + ", core.Sub: " - ", core.Mul: " * ", core.Div: " // ", core.Mod: " % ",
+		core.BitAnd: " & ", core.BitOr: " | ", core.BitXor: " ^ ", core.Shl: " << ", core.Shr: " >> ", core.Eq: " == ",
 		core.Ne: " != ", core.Lt: " < ", core.Le: " <= ", core.And: " and ", core.Or: " or ", core.Concat: " ++ "}
 	if op := infix[e.Kind]; op != "" {
 		return "(" + arg(0) + op + arg(1) + ")"

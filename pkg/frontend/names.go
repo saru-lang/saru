@@ -46,10 +46,18 @@ func (m *module) full(name string) string {
 func (c *checker) absolute(name string) string {
 	if of, rest, ok := strings.Cut(name, "."); ok {
 		if m, ok := c.at.mod.seen[of]; ok {
+			c.shown(m, rest)
 			return m.full(rest)
 		}
 	}
 	return c.at.mod.full(name)
+}
+
+// shown refuses a name that another module keeps to itself.
+func (c *checker) shown(m *module, name string) {
+	if first, _, _ := strings.Cut(name, "."); m != c.at.mod && m.hidden[first] {
+		core.Fail(c.here, "private", "%s is private to its module %s", name, m.prefix)
+	}
 }
 
 func (c *checker) in(at context, run func()) {
@@ -73,6 +81,7 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		}
 		return a
 	}
+	c.here = pos
 	e := c.types[c.absolute(t.Name)]
 	if e == nil {
 		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
@@ -146,7 +155,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(args))
 	}
 	if machine && e.machine == nil {
-		core.Fail(pos, "unknown-type", "%s has no struct or enum in the implementation", e.name)
+		core.Fail(pos, "unknown-type", "%s is in the spec only; code that uses it needs a struct or enum with the same name and cases in an .impl file", e.name)
 	}
 	t := &core.Type{Kind: core.Named, Name: instanceName(e.name, args), Args: args}
 	logic := make([]*core.Type, len(args))
@@ -282,6 +291,7 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 }
 
 func (c *checker) interfaceOf(n *token) *interfaceDecl {
+	c.here = n.pos
 	d := c.interfaces[c.absolute(n.text)]
 	if d == nil {
 		core.Fail(n.pos, "unknown-type", "there is no interface named %s", n.text)

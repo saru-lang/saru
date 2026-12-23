@@ -66,6 +66,8 @@ type checker struct {
 	queue   []func()
 
 	at context
+	// here is the last place at which a name was looked up.
+	here core.Pos
 	// owner is the type whose methods may see its private fields.
 	owner  string
 	scope  map[string]*binding
@@ -129,7 +131,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if len(name) > 1000 {
 		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !c.general(args)}
+	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !c.general(args)}
 	c.origin(name, t, f.Instance)
 	if t.Self != "" {
 		f.Self = t.mod.full(t.Self)
@@ -192,6 +194,7 @@ func (c *checker) signature(f *core.Fn, t *fnDecl) {
 // to speak of the same types. A struct with a model stands for that model.
 func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	bad := func(format string, args ...any) { core.Fail(f.Pos, "signature", format, args...) }
+	c.here = t.implements.pos
 	of := c.specs[c.absolute(t.implements.text)]
 	if of == nil {
 		core.Fail(t.implements.pos, "unknown-spec", "there is no spec named %s", t.implements.text)
@@ -556,8 +559,11 @@ func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)
 }
 
 func (c *checker) stmt(s *core.Stmt) {
-	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || s.Kind == core.Break || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
-		core.Fail(s.Pos, "ghost", "a proof fn holds only ghost let, proof calls, assert, if, match and return")
+	if c.proof && (s.Kind == core.Let || s.Kind == core.Do) {
+		s.Ghost = true
+	}
+	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || s.Kind == core.Break) {
+		core.Fail(s.Pos, "ghost", "a proof fn holds only let, proof calls, assert, if, match and return")
 	}
 	switch s.Kind {
 	case core.Let:
@@ -948,6 +954,7 @@ func (c *checker) changes(e *core.Expr) {
 // named resolves a name that is no variable: a constant or a constructor
 // without fields, perhaps of another module.
 func (c *checker) named(e *core.Expr) {
+	c.here = e.Pos
 	name := e.Name
 	switch {
 	case e.Kind == core.Field && e.Args[0].Kind == core.Var && c.scope[e.Args[0].Name] == nil:
@@ -964,6 +971,7 @@ func (c *checker) named(e *core.Expr) {
 		mod, short = c.at.mod.seen[of], rest
 	}
 	if n := mod.consts[short]; n != nil {
+		c.shown(mod, short)
 		if n.Kind == core.Num && n.Num.Sign() < 0 {
 			e.Kind, e.Name = core.Neg, ""
 			e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n.Num)}}
@@ -991,7 +999,7 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 		from = v.of.machine
 	}
 	if from == nil {
-		core.Fail(e.Pos, "unknown-type", "%s has no struct or enum in the implementation", v.of.name)
+		core.Fail(e.Pos, "unknown-type", "%s is in the spec only; code that uses it needs a struct or enum with the same name and cases in an .impl file", v.of.name)
 	}
 	shape := from.Logic
 	if from == v.of.machine {

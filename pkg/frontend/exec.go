@@ -161,6 +161,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = boolean
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
 		e.Type = numbers()
+	case core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
+		e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
+		c.shifted(e)
+		e.Type = word64
 	case core.Lt, core.Le:
 		numbers()
 		e.Type = boolean
@@ -355,7 +359,10 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 	}
 	t := c.fns[c.absolute(e.Name)]
 	if t == nil || t.Proof {
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that runs", e.Name)
+		if c.defs[c.absolute(e.Name)] != nil {
+			core.Fail(e.Pos, "unknown-name", "%s is a def, so only specs and proofs can use it; code that runs needs a fn that ensures result == %s(...)", e.Name, e.Name)
+		}
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
 	return c.fn(t, c.solve(e, t.decl, c.targs(e, true), t.Params, e.Args, t.Result, want, true))
 }

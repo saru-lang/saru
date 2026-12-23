@@ -14,7 +14,7 @@ type token struct {
 	newline bool
 }
 
-var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|"}
+var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "<<", ">>", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|", "^"}
 
 func lex(file, src string) []token {
 	var out []token
@@ -52,6 +52,15 @@ func lex(file, src string) []token {
 				}
 				return at
 			}
+			if strings.HasPrefix(src[j:], "0x") {
+				for j += 2; j < len(src) && strings.IndexByte("0123456789abcdefABCDEF", src[j]) >= 0; {
+					j++
+				}
+				if j == i+2 {
+					core.Fail(pos, "syntax", "0x needs digits")
+				}
+				break
+			}
 			j = digits(j)
 			if j+1 < len(src) && src[j] == '.' && digits(j+1) > j+1 {
 				kind, j = 'f', digits(j+1)
@@ -86,7 +95,8 @@ func lex(file, src string) []token {
 				}
 			}
 			if j == i {
-				core.Fail(pos, "syntax", "unexpected character %q", c)
+				hint := map[byte]string{'!': "; write not", '~': "; write -1 - x for the bits that x does not have", ';': "; a line ends without a semicolon"}[c]
+				core.Fail(pos, "syntax", "unexpected character %q%s", c, hint)
 			}
 		}
 		out = append(out, token{src[i:j], kind, pos, newline})

@@ -132,6 +132,11 @@ const (
 	Mul
 	Div
 	Mod
+	BitAnd // operations on whole numbers as rows of bits, in code that runs
+	BitOr
+	BitXor
+	Shl
+	Shr
 	Eq
 	Ne
 	Lt
@@ -255,6 +260,7 @@ type Def struct {
 	Decreases  []*Expr
 	Body       *Expr
 	Group      int
+	Module     string
 	Ghost      bool
 	// Instance says that this is generic code for particular types, which was
 	// checked for all types at once.
@@ -287,6 +293,8 @@ type Spec struct {
 	// Decreases is for a spec that computes its answer by recursion.
 	Decreases []*Expr
 	Instance  bool
+	// About names the def of which a law is known wherever a proof meets it.
+	About string
 }
 
 type StmtKind uint8
@@ -340,6 +348,8 @@ type Fn struct {
 	Decreases  []*Expr
 	Body       []*Stmt
 	Group      int
+	Module     string
+	Calls      []string // functions and proofs that it uses
 	// Locals holds every variable that exists at run time. A match binds an
 	// aggregate field by reference.
 	Locals map[string]Param

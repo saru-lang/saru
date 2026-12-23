@@ -90,11 +90,21 @@ func moduleOf(root *frontend.Package, path string) map[string]string {
 
 // Check proves the package in dir. When a proof fails it also looks for an
 // input that shows the code is wrong.
-func Check(dir string) (*Result, error) { return CheckOnly(dir, "") }
+func Check(dir string) (*Result, error) { return CheckWith(dir, Options{}) }
 
-// CheckOnly proves the claims of one function and takes the others for granted.
-// Its result is good for finding mistakes and never for building a program.
-func CheckOnly(dir, fn string) (*Result, error) {
+// Options narrow a check down or make it stricter.
+type Options struct {
+	// Only names a function whose claims alone are proved. The result is good
+	// for finding mistakes and never for building a program.
+	Only string
+	// Approved is a file with the approval that the specs must have, in place
+	// of the one in the package. Whoever writes the code need not be able to
+	// change it.
+	Approved string
+}
+
+func CheckWith(dir string, o Options) (*Result, error) {
+	fn := o.Only
 	root, err := packages.Load(dir)
 	if err != nil {
 		return nil, err
@@ -106,14 +116,18 @@ func CheckOnly(dir, fn string) (*Result, error) {
 		return r, nil
 	}
 	r.program = prog
-	lock, err := os.ReadFile(filepath.Join(dir, lockFile))
-	if err != nil && !os.IsNotExist(err) {
+	file := filepath.Join(dir, lockFile)
+	if o.Approved != "" {
+		file = o.Approved
+	}
+	lock, err := os.ReadFile(file)
+	if err != nil && (o.Approved != "" || !os.IsNotExist(err)) {
 		return nil, err
 	}
 	r.Approved = strings.TrimSpace(string(lock)) == specDigest(root, prog)
 	if err == nil && !r.Approved {
 		r.Diagnostics = append(r.Diagnostics, &core.Diagnostic{
-			Pos: core.Pos{File: lockFile, Line: 1, Col: 1}, Code: "unapproved-spec",
+			Pos: core.Pos{File: filepath.Base(file), Line: 1, Col: 1}, Code: "unapproved-spec",
 			Message: "a spec changed after it was approved",
 		})
 	}

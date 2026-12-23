@@ -59,6 +59,7 @@ type defDecl struct {
 type specDecl struct {
 	decl
 	*core.Spec
+	about *token // the def that a law is for
 }
 
 type fnDecl struct {
@@ -88,6 +89,7 @@ type module struct {
 	fns        []*fnDecl
 	interfaces []*interfaceDecl
 	consts     map[string]*core.Expr
+	hidden     map[string]bool    // the names that other modules cannot use
 	uses       map[string]token   // short name to module path
 	seen       map[string]*module // what uses names
 	meant      map[string]bool    // the short names that specs use
@@ -133,9 +135,19 @@ func (p *parser) accept(text string) bool {
 
 func (p *parser) expect(text string) token {
 	if !p.is(text) {
-		core.Fail(p.peek().pos, "syntax", "expected %q, found %q", text, p.peek().text)
+		core.Fail(p.peek().pos, "syntax", "expected %q, found %q%s", text, p.peek().text, foreign[p.peek().text])
 	}
 	return p.next()
+}
+
+// foreign tells those who know other languages what to write here.
+var foreign = map[string]string{
+	"implies": "; write not (a) or b for a implies b",
+	"elif":    "; write else if in code, and if again in a def",
+	"forall":  "; write all(p(x) for x in xs)",
+	"exists":  "; write any(p(x) for x in xs)",
+	"true":    "; write True", "false": "; write False",
+	"null": "; there is no null: declare a type with a case for nothing", "None": "; there is no None: declare a type with a case for nothing",
 }
 
 func (p *parser) name() token {
@@ -162,7 +174,7 @@ func (p *parser) ends() {
 		if t.text == ";" {
 			core.Fail(t.pos, "syntax", "a line ends without a semicolon")
 		}
-		core.Fail(t.pos, "syntax", "expected the end of the line, found %q", t.text)
+		core.Fail(t.pos, "syntax", "expected the end of the line, found %q%s", t.text, foreign[t.text])
 	}
 }
 
@@ -401,8 +413,29 @@ func (p *parser) exprs() []*core.Expr {
 	return out
 }
 
+// hide takes note of a declaration that is marked private. The mark comes
+// before the words that every declaration starts with.
+func (p *parser) hide() {
+	t := p.peek()
+	if !p.accept("private") {
+		return
+	}
+	at := p.at
+	for p.is("owned") || p.is("proof") {
+		p.next()
+	}
+	switch w := p.next(); w.text {
+	case "def", "type", "const", "fn", "struct", "enum", "interface":
+		p.src.hidden[p.name().text] = true
+	default:
+		core.Fail(t.pos, "syntax", "private comes before def, type, const, fn, struct, enum or interface")
+	}
+	p.at = at
+}
+
 func (p *parser) specFile() {
 	for p.peek().kind != 'e' {
+		p.hide()
 		switch t := p.next(); t.text {
 		case "use":
 			p.src.meant[p.use()] = true
@@ -435,10 +468,14 @@ func (p *parser) specFile() {
 		case "service", "program":
 			p.service(t.pos, t.text)
 		case "spec", "law":
-			s := &specDecl{decl{mod: p.src, pos: t.pos}, &core.Spec{Pos: t.pos, Law: t.text == "law"}}
+			s := &specDecl{decl: decl{mod: p.src, pos: t.pos}, Spec: &core.Spec{Pos: t.pos, Law: t.text == "law"}}
 			s.Name = p.name().text
 			s.params = p.typeParams()
 			s.Params = p.params(false)
+			if s.Law && p.accept("for") {
+				of := p.path()
+				s.about = &of
+			}
 			if s.Law {
 				s.Result = core.Param{Name: "result", Type: nothing}
 				p.expect(":")
@@ -530,6 +567,7 @@ func (p *parser) pattern() *core.Arm {
 
 func (p *parser) implFile() {
 	for p.peek().kind != 'e' {
+		p.hide()
 		t := p.peek()
 		switch {
 		case p.accept("use"):
@@ -970,7 +1008,7 @@ func (p *parser) not() *core.Expr {
 	if t := p.peek(); p.accept("not") {
 		return node(core.Not, t.pos, p.not())
 	}
-	left := p.sum()
+	left := p.bits()
 	var out *core.Expr
 	for {
 		t := p.peek()
@@ -995,7 +1033,7 @@ func (p *parser) not() *core.Expr {
 			}
 			it := node(core.Var, t.pos)
 			it.Name = some.Name
-			some.Args = []*core.Expr{p.sum(), node(core.Eq, t.pos, it, left)}
+			some.Args = []*core.Expr{p.bits(), node(core.Eq, t.pos, it, left)}
 			if t.text == "not" {
 				return node(core.Not, t.pos, some)
 			}
@@ -1019,7 +1057,7 @@ func (p *parser) not() *core.Expr {
 			return out
 		}
 		p.next()
-		right := p.sum()
+		right := p.bits()
 		a, b := left, right
 		if swap {
 			a, b = b, a
@@ -1036,6 +1074,44 @@ func (p *parser) not() *core.Expr {
 	}
 	return out
 }
+
+// bits parses | and what binds closer: ^, & and shifts.
+func (p *parser) bits() *core.Expr {
+	level := func(text string, k core.Kind, next func() *core.Expr) func() *core.Expr {
+		return func() *core.Expr {
+			e := next()
+			for t := p.peek(); p.accept(text); t = p.peek() {
+				e = p.operation(k, t.pos, e, next())
+			}
+			return e
+		}
+	}
+	return level("|", core.BitOr, level("^", core.BitXor, level("&", core.BitAnd, p.shift)))()
+}
+
+func (p *parser) shift() *core.Expr {
+	e := p.sum()
+	for {
+		t := p.peek()
+		switch {
+		case p.accept("<<"):
+			e = p.operation(core.Shl, t.pos, e, p.sum())
+		case p.accept(">>"):
+			e = p.operation(core.Shr, t.pos, e, p.sum())
+		default:
+			return e
+		}
+	}
+}
+
+// operation makes an operation on bits. std.bits says what these mean.
+func (p *parser) operation(k core.Kind, pos core.Pos, x, y *core.Expr) *core.Expr {
+	p.src.uses[bitsUse] = token{text: "std/bits", pos: pos}
+	return node(k, pos, x, y)
+}
+
+// bitsUse stands for the module that every use of an operation on bits needs.
+const bitsUse = "^"
 
 func (p *parser) sum() *core.Expr {
 	e := p.product()
@@ -1142,7 +1218,11 @@ func (p *parser) primary() *core.Expr {
 	switch t.kind {
 	case 'd':
 		e := node(core.Num, t.pos)
-		e.Num, _ = new(big.Int).SetString(t.text, 10)
+		if hex, ok := strings.CutPrefix(t.text, "0x"); ok {
+			e.Num, _ = new(big.Int).SetString(hex, 16)
+		} else {
+			e.Num, _ = new(big.Int).SetString(t.text, 10)
+		}
 		return e
 	case 'f':
 		f, err := strconv.ParseFloat(t.text, 64)

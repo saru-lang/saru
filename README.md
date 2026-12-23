@@ -81,7 +81,7 @@ A service runs until it is stopped. It takes a port, on which it answers this ma
 bin/attest run examples/shop online 8080 shop.log
 ```
 
-`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function. `approve` writes to `spec.lock`, and from then on every command that proves a package refuses one whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
+`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function. `approve` writes to `spec.lock`, and from then on every command that proves a package refuses one whose specs differ from it. Anyone who can write the file can approve, so its changes need review, or an approval kept elsewhere and named with `check --approved FILE`.
 
 A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. A program declared in a spec chooses its own codes besides these. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
 
@@ -137,7 +137,7 @@ The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
 - Everything in a package can be used by others: there is no way yet to keep a function of a module to itself.
 - There are no signed types smaller than `i64`.
 - ARM64 is the only processor.
-- Nothing stops an agent from running `approve`, so review `spec.lock` changes.
+- Nothing stops an agent from running `approve`, so review `spec.lock` changes or check with `--approved`.
 
 ## Development
 
