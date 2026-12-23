@@ -27,6 +27,11 @@ const (
 	heapStack = classes + 3
 	heapSeed  = classes + 4
 	heapWords = classes + 6
+	// The rest is there in a program with parallel calls.
+	heapCrew  = classes + 6
+	heapBusy  = classes + 7
+	heapSpare = classes + 8
+	heapLeft  = heapSpare + classes
 	chunkSize = 1 << 20
 	farSize   = 1 << 17
 	reserved  = 1 << 30
@@ -44,13 +49,20 @@ func (c *compiler) start() {
 	}
 	c.mov(19, 0)
 	c.mov(20, 1)
-	c.subi(sp, sp, 8*heapWords)
+	c.subi(sp, sp, 8*c.heapWords())
 	c.addi(28, sp, 0)
-	for i := 0; i < heapWords; i++ {
+	for i := range c.heapWords() {
 		c.str(zr, 28, i)
 	}
-	c.load(9, 1<<25)
-	c.emit(0xD51B4400 | 9) // every NaN that an operation gives is the same one
+	if c.crewed {
+		c.subi(sp, sp, 8*crewWords)
+		c.addi(0, sp, 0)
+		for i := 0; i < crewWords; i++ {
+			c.str(zr, 0, i)
+		}
+		c.str(0, 28, heapCrew)
+	}
+	c.strict()
 	c.load(9, stackSize)
 	c.subSP(9, sp, 9)
 	c.str(9, 28, heapStack)
@@ -62,6 +74,13 @@ func (c *compiler) start() {
 	c.mov(0, 19)
 	c.mov(1, 20)
 	c.bl("fn main")
+}
+
+func (c *compiler) heapWords() int {
+	if c.crewed {
+		return heapLeft + classes
+	}
+	return heapWords
 }
 
 func (c *compiler) quit(label string, code int) {
@@ -83,6 +102,9 @@ func (c *compiler) runtime() {
 	c.readFile()
 	c.write()
 	c.asked()
+	if c.crewed {
+		c.crew()
+	}
 	c.quit("no stack", ExitNoStack)
 	c.quit("no memory", ExitNoMemory)
 	c.quit("bad arguments", ExitBadArguments)
@@ -143,11 +165,20 @@ func (c *compiler) alloc() {
 	c.addShift(3, 28, 2, 3)
 	c.ldr(0, 3, 0)
 	c.cbz(0, "fresh")
+	c.label("found")
+	if c.crewed {
+		c.ldr(16, 3, heapLeft)
+		c.addi(16, 16, 1)
+		c.str(16, 3, heapLeft)
+	}
 	c.ldr(16, 0, 0)
 	c.str(16, 3, 0)
 	c.label("allocated")
 	c.ret()
 	c.label("fresh")
+	if c.crewed {
+		c.take("found")
+	}
 	c.ldr(0, 28, heapNext)
 	c.ldr(16, 28, heapEnd)
 	c.add(3, 0, 1)
@@ -248,6 +279,9 @@ func (c *compiler) free() {
 	c.ldr(16, 3, 0)
 	c.str(16, 0, 0)
 	c.str(0, 3, 0)
+	if c.crewed {
+		c.hand()
+	}
 	c.label("freed")
 	c.ret()
 	c.label("free pages")

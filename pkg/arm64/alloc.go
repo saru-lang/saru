@@ -541,7 +541,7 @@ func (a *allocation) color(fixed map[reg][]span) {
 			a.used |= set(l.reg)
 			continue
 		}
-		if op := l.value.Op; (op == ir.Const || op == ir.Data || op == ir.Slot) && !a.shared(l) {
+		if op := l.value.Op; (op == ir.Const || op == ir.Data || op == ir.Slot || op == ir.Code) && !a.shared(l) {
 			l.slot = -1 // it is computed again for each use
 			continue
 		}

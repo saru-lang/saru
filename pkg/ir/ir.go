@@ -51,6 +51,7 @@ const (
 	Data    // the address of the constant bytes Sym
 	Seed    // a number that is chosen when the program starts
 	Slot    // the address of Imm bytes in the frame
+	Code    // the address of the function Sym
 	Call    // of Sym
 	Result  // word Imm of what Args[0] gives
 	Alloc   // of Args[0] bytes
@@ -86,7 +87,7 @@ const (
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
-	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "call", "result", "alloc",
+	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
 

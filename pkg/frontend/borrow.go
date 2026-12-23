@@ -55,8 +55,9 @@ func (s sources) overlap(t sources) bool {
 
 // tracker follows the views of one function.
 type tracker struct {
-	prog *core.Program
-	fn   *core.Fn
+	prog  *core.Program
+	calls map[string][]string
+	fn    *core.Fn
 	// views says where the views in a variable look, base where the memory is
 	// that a match lets a variable stand for.
 	views map[string]sources
@@ -72,14 +73,14 @@ type breakPoint struct {
 	reached bool
 }
 
-func borrows(prog *core.Program) {
+func borrows(prog *core.Program, calls map[string][]string) {
 	order := slices.Clone(prog.Fns)
 	slices.SortStableFunc(order, func(a, b *core.Fn) int { return a.Group - b.Group })
 	for _, f := range order {
 		if f.Proof || f.Extern {
 			continue
 		}
-		t := &tracker{prog: prog, fn: f, views: map[string]sources{}, base: map[string]sources{}, ended: map[string]string{}}
+		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, ended: map[string]string{}}
 		for _, p := range f.Params {
 			switch {
 			case p.Ghost:
@@ -260,6 +261,15 @@ func (t *tracker) walk(e *core.Expr) {
 			core.Fail(e.Pos, "ended-view", "%s looks into memory that %s", plain(e.Name), why)
 		}
 	}
+	if e.Kind == core.Spread {
+		f := t.prog.Fn(e.Args[0].Name)
+		if f.Group == t.fn.Group {
+			core.Fail(e.Pos, "parallel", "%s calls %s again, so it cannot run in parallel", f.Name, t.fn.Name)
+		}
+		if n := t.asks(f.Name, map[string]bool{}); n != "" {
+			core.Fail(e.Pos, "parallel", "%s uses %s, and what the system does depends on the order", f.Name, n)
+		}
+	}
 	for i, a := range e.Args {
 		if e.Kind != core.Call || !t.prog.Fn(e.Name).Params[i].Ghost {
 			t.walk(a)
@@ -285,6 +295,22 @@ func (t *tracker) walk(e *core.Expr) {
 		t.end(s, e.Pos, "was changed")
 		t.gain(place, h)
 	}
+}
+
+// asks finds a function of the system that a function may call.
+func (t *tracker) asks(name string, seen map[string]bool) string {
+	if t.prog.Fn(name).Extern {
+		return name
+	}
+	seen[name] = true
+	for _, n := range t.calls["fn "+name] {
+		if !seen[n] {
+			if s := t.asks(n, seen); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // gain records that a place now also holds views of s.

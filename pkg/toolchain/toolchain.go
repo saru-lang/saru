@@ -213,14 +213,14 @@ func executable(prog *core.Program, f *core.Fn, checkMemory bool, target string)
 	if target != MacOS && target != Linux {
 		return nil, fmt.Errorf("there is no target %s: name %s or %s", target, MacOS, Linux)
 	}
-	code, err := arm64.Program(prog, f, checkMemory, target == Linux)
+	code, needs, err := arm64.Program(prog, f, checkMemory, target == Linux)
 	if err != nil {
 		return nil, err
 	}
 	if target == Linux {
 		return elf.Executable(code), nil
 	}
-	return macho.Executable(code), nil
+	return macho.Executable(code, needs), nil
 }
 
 // Build writes an executable that runs fn on the target. It writes nothing

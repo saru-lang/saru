@@ -1,7 +1,9 @@
 package frontend
 
 import (
+	"maps"
 	"math/big"
+	"slices"
 	"sort"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -228,6 +230,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.call(e, want, top)
 	case core.Builtin:
 		c.builtin(e, top)
+	case core.Spread:
+		c.spread(e)
 	case core.Borrow:
 		core.Fail(e.Pos, "reference", "mut marks an argument that a call changes; it has no other use")
 	default:
@@ -396,6 +400,44 @@ func (c *checker) call(e *core.Expr, want *core.Type, top bool) {
 		}
 	}
 	e.Type = f.Result
+}
+
+// spread checks calls that run at the same time. What they give cannot depend
+// on the order, because they only read what they share.
+func (c *checker) spread(e *core.Expr) {
+	call := e.Args[0]
+	c.steady(e.Pos, func() {
+		name := e.Name
+		outer := c.scope
+		c.scope = maps.Clone(outer)
+		delete(c.scope, name)
+		c.declare(e.Pos, name, &binding{typ: word64})
+		e.Name = c.scope[name].id
+		call = c.value(call, nil)
+		c.scope = outer
+	})
+	if call.Kind != core.Call {
+		core.Fail(e.Pos, "parallel", "parallel stands before a call of a fn")
+	}
+	e.Args[0] = call
+	f := c.prog.Fn(call.Name)
+	if f.Result.Kind == core.Unit || c.prog.Views(f.Result) {
+		core.Fail(e.Pos, "parallel", "%s runs in parallel, so it has to give a value that holds no view", f.Name)
+	}
+	for i, p := range f.Params {
+		if p.Ghost || p.Mode == core.MutRef || p.Mode == core.Own && c.prog.Owns(p.Type) {
+			core.Fail(e.Pos, "parallel", "%s runs in parallel, so it can only read %s", f.Name, p.Name)
+		}
+		if a := call.Args[i]; a.Kind != core.Var && mentions(a, e.Name) {
+			core.Fail(a.Pos, "parallel", "an argument is either %s itself or the same for every call", e.Name)
+		}
+	}
+	e.Args[1] = c.value(e.Args[1], word64)
+	e.Type = &core.Type{Kind: core.Vec, Elem: f.Result}
+}
+
+func mentions(e *core.Expr, name string) bool {
+	return e.Kind == core.Var && e.Name == name || slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return mentions(a, name) })
 }
 
 // lend checks an argument that a call only reads.

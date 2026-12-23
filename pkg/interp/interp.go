@@ -19,10 +19,10 @@ var (
 	errPromised = errors.New("an interface does not say how")
 )
 
-const (
-	budget   = 200000
-	maxDepth = 2000
-)
+// Budget is how many steps a run may take.
+var Budget = 200000
+
+const maxDepth = 2000
 
 type machine struct {
 	prog  *core.Program
@@ -270,7 +270,7 @@ func Run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, err error) 
 // run also returns the values that the parameters end with.
 func run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, final []*Value, err error) {
 	defer guard(&err)
-	m := &machine{prog: prog, steps: budget}
+	m := &machine{prog: prog, steps: Budget}
 	final = make([]*Value, len(args))
 	for i, a := range args {
 		final[i] = a.copy()
@@ -280,7 +280,7 @@ func run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, final []*Va
 
 func holds(prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, err error) {
 	defer guard(&err)
-	m := &machine{prog: prog, steps: 10 * budget}
+	m := &machine{prog: prog, steps: 10 * Budget}
 	for _, e := range es {
 		if !m.eval(e, at).B {
 			return e, nil
@@ -295,7 +295,7 @@ func modelled(prog *core.Program, v *Value, t *core.Type) (out *Value, err error
 		return v, nil
 	}
 	defer guard(&err)
-	m := &machine{prog: prog, steps: budget}
+	m := &machine{prog: prog, steps: Budget}
 	return m.eval(prog.Type(t.Name).Model, scope{"self": v}), nil
 }
 
@@ -318,7 +318,7 @@ func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
 				return false
 			}
 		}
-		m := &machine{prog: prog, steps: budget}
+		m := &machine{prog: prog, steps: Budget}
 		for _, x := range d.Always {
 			if !m.eval(x, scope{"self": v}).B {
 				return false
@@ -347,7 +347,7 @@ func Judge(prog *core.Program, s *core.Spec, args []*Value, out *Value) (why str
 	at := bind(s.Params, args)
 	if s.Returns != nil {
 		defer guard(&err)
-		m := &machine{prog: prog, steps: 10 * budget}
+		m := &machine{prog: prog, steps: 10 * Budget}
 		if want := m.eval(s.Returns, at); !want.equal(out) {
 			return "the spec says " + want.String(), nil
 		}

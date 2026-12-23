@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"slices"
 )
 
 const (
@@ -71,12 +72,42 @@ func words(id uint32, vs ...uint32) []byte {
 
 func align(n, to int) int { return (n + to - 1) / to * to }
 
+const codeAt = 0x1000
+
+// Data says how far behind its start a program of size bytes finds the
+// addresses of the functions that it needs.
+func Data(size int) int { return align(codeAt+size, page) - codeAt }
+
+// binds tells the loader to put the addresses of functions of the system's
+// library in the third segment, one after the other.
+func binds(needs []string) []byte {
+	var b command
+	b.Write([]byte{0x11, 0x51, 0x72, 0}) // library 1, as pointers, from the start of segment 2
+	for _, n := range needs {
+		b.WriteByte(0x40)
+		b.WriteString(n + "\x00\x90")
+	}
+	b.WriteByte(0)
+	b.Write(make([]byte, align(b.Len(), 16)-b.Len()))
+	return b.Bytes()
+}
+
 // Executable wraps position-independent code whose first instruction is the
-// entry point.
-func Executable(code []byte) []byte {
-	const codeAt = 0x1000
+// entry point, with the functions it needs of the system's library.
+func Executable(code []byte, needs []string) []byte {
 	textSize := align(codeAt+len(code), page)
-	slots := align(textSize, hashPage) / hashPage
+	var data [][]byte
+	var linked []byte
+	loader := make([]uint32, 10)
+	end := textSize
+	if len(needs) > 0 {
+		data = [][]byte{segment("__DATA", uint64(base+textSize), page, uint64(textSize), page, 3)}
+		end += page
+		linked = binds(needs)
+		loader[2], loader[3] = uint32(end), uint32(len(linked))
+	}
+	signed := end + len(linked)
+	slots := align(signed, hashPage) / hashPage
 	sigSize := align(20+88+len(ident)+1+32*slots, 16)
 
 	var section command
@@ -91,20 +122,21 @@ func Executable(code []byte) []byte {
 	uuid.Write(id[:16])
 	entry.u64(codeAt, 0)
 
-	cmds := [][]byte{
+	cmds := slices.Concat([][]byte{
 		segment("__PAGEZERO", 0, base, 0, 0, 0),
 		segment("__TEXT", base, uint64(textSize), 0, uint64(textSize), 5, section.Bytes()),
-		segment("__LINKEDIT", uint64(base+textSize), uint64(align(sigSize, page)), uint64(textSize), uint64(sigSize), 1),
-		words(0x80000022, make([]uint32, 10)...),
-		words(0x2, uint32(textSize), 0, uint32(textSize), 0),
+	}, data, [][]byte{
+		segment("__LINKEDIT", uint64(base+end), uint64(align(len(linked)+sigSize, page)), uint64(end), uint64(len(linked)+sigSize), 1),
+		words(0x80000022, loader...),
+		words(0x2, uint32(end), 0, uint32(end), 0),
 		words(0xB, make([]uint32, 18)...),
 		path(0xE, nil, "/usr/lib/dyld"),
 		finish(0x1B, &uuid),
 		words(0x32, 1, 11<<16, 11<<16, 0),
 		finish(0x80000028, &entry),
 		path(0xC, []uint32{2, 0x10000, 0x10000}, "/usr/lib/libSystem.B.dylib"),
-		words(0x1D, uint32(textSize), uint32(sigSize)),
-	}
+		words(0x1D, uint32(signed), uint32(sigSize)),
+	})
 	size := 0
 	for _, c := range cmds {
 		size += len(c)
@@ -116,7 +148,8 @@ func Executable(code []byte) []byte {
 	}
 	out.Write(make([]byte, codeAt-out.Len()))
 	out.Write(code)
-	out.Write(make([]byte, textSize-out.Len()))
+	out.Write(make([]byte, end-out.Len()))
+	out.Write(linked)
 	return append(out.Bytes(), signature(out.Bytes(), sigSize)...)
 }
 

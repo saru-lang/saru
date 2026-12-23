@@ -36,12 +36,15 @@ var tasks = []task{
 	{"ledger", "examples/ledger", "ledger", transfers},
 	{"shop", "examples/shop", "shop", requests},
 	{"json", "examples/json", "compact", records},
-	{"matrix", "examples/matrix", "product", func(r *rand.Rand, w *bytes.Buffer) { io.CopyN(w, r, 2<<20) }},
+	{"matrix", "examples/matrix", "product", matrices},
+	{"matrix-all", "examples/matrix", "product_by_all", matrices}, // on all processors
 }
 
 var size int
 
 func noise(r *rand.Rand, w *bytes.Buffer) { io.CopyN(w, r, 4*int64(size)) }
+
+func matrices(r *rand.Rand, w *bytes.Buffer) { io.CopyN(w, r, 2<<20) }
 
 func runs(r *rand.Rand, w *bytes.Buffer) {
 	for w.Len() < size {

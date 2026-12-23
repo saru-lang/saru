@@ -31,6 +31,7 @@ type compiler struct {
 	queued  map[string]bool
 	queue   []func()
 	classes map[string]int
+	sites   int // of parallel calls
 	tidy    bool
 }
 
@@ -257,7 +258,7 @@ func (l *lowering) place(e *core.Expr) place {
 	case core.Field:
 		p := l.place(e.Args[0])
 		words := l.shape(e.Args[0].Type).fields[0][e.Index]
-		return l.part(p, words, e.Type)
+		return l.inside(p, words, e.Type)
 	case core.Index:
 		p := l.place(e.Args[0])
 		i := l.value(e.Args[1])[0]
@@ -269,7 +270,7 @@ func (l *lowering) place(e *core.Expr) place {
 	return place{t: e.Type, vars: vars}
 }
 
-func (l *lowering) part(p place, words []int, t *core.Type) place {
+func (l *lowering) inside(p place, words []int, t *core.Type) place {
 	p.t = t
 	if p.base == nil {
 		p.vars = pick(p.vars, words)
@@ -374,6 +375,8 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return l.call(e, nil, nil)
 	case core.Builtin:
 		return l.builtin(e)
+	case core.Spread:
+		return l.parallel(e)
 	}
 	panic("value has no machine code at " + e.Pos.String())
 }
@@ -707,7 +710,7 @@ func (l *lowering) match(s *core.Stmt) {
 		for k, n := range a.Binds {
 			if n != "_" {
 				t := d.Machine[a.Variant].Fields[k].Type
-				l.bind(n, t, l.get(l.part(p, l.shape(s.Expr.Type).fields[a.Variant][k], t)))
+				l.bind(n, t, l.get(l.inside(p, l.shape(s.Expr.Type).fields[a.Variant][k], t)))
 			}
 		}
 		l.lower(a.Body)
@@ -789,6 +792,87 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 		back(i, l.reads(inner.vars[p.Name]))
 	}
 	return l.reads(inner.out)
+}
+
+// parallel makes the results of many calls at the same time. The runtime runs
+// a function of its own for parts of the range, on every processor. That one
+// finds the arguments in the frame of the caller, and puts each result in its
+// place.
+func (l *lowering) parallel(e *core.Expr) []*Value {
+	call := e.Args[0]
+	f := l.prog.Fn(call.Name)
+	var words []*Value
+	for i, p := range f.Params {
+		if a := call.Args[i]; a.Kind != core.Var || a.Name != e.Name {
+			words = append(words, l.value(a)[:l.words(p.Type)]...)
+		}
+	}
+	n := l.value(e.Args[1])[0]
+	t := e.Type.Elem
+	enough, over := l.block(), l.block()
+	over.Cold = true
+	l.branch(l.op(Le, n, l.num(1<<40)), enough, over)
+	l.begin(over)
+	l.runtime("exit", 0, l.num(ExitNoMemory))
+	l.jump(enough)
+	l.begin(enough)
+	ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t).stride)))
+	home := l.emit(Slot, 0)
+	for k, v := range words {
+		l.store(8, v, home, int64(8*k))
+	}
+	l.sites++
+	name := fmt.Sprintf("parallel %d %s", l.sites, f.Name)
+	l.later(name, func() { l.part(name, f, call, e.Name) })
+	code := l.emit(Code, 0)
+	code.Sym = name
+	run := l.emit(Call, int64(8*len(words)), code, home, n, ptr)
+	run.Sym = ".parallel"
+	writes := maps.Clone(l.graph.writes[f.Name])
+	writes[t.String()] = t
+	for _, k := range slices.Sorted(maps.Keys(writes)) {
+		for w := range l.words(writes[k]) {
+			l.write(l.class(writes[k], w), run)
+		}
+	}
+	return []*Value{ptr, n, n}
+}
+
+// part makes the function that does some of the calls: from in[1] up to in[2],
+// with the arguments at in[0] and the results at in[3].
+func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string) {
+	l, in := c.start(name, 4)
+	l.Deep = true
+	given := l.emit(Start, 0)
+	given.State = true
+	l.frame = &frame{vars: map[string][]int{}, frozen: map[string]*Block{}}
+	again := *call
+	again.Args = nil
+	at, counter := 0, l.fresh(1)
+	for i, p := range f.Params {
+		v := &core.Expr{Kind: core.Var, Pos: call.Pos, Name: p.Name, Type: p.Type}
+		again.Args = append(again.Args, v)
+		if a := call.Args[i]; a.Kind == core.Var && a.Name == number {
+			l.frame.vars[p.Name] = counter
+			continue
+		}
+		var words []*Value
+		for range l.words(p.Type) {
+			words = append(words, l.load(8, in[0], int64(8*at), given))
+			at++
+		}
+		l.bind(p.Name, p.Type, words)
+	}
+	home := l.next()
+	for _, p := range f.Params {
+		l.frame.frozen[p.Name] = home
+	}
+	t := f.Result
+	l.each(l.element(in[3], in[1], t), l.op(Sub, in[2], in[1]), t, func(to, i *Value) {
+		l.write(counter[0], l.op(Add, in[1], i))
+		l.set(place{t: t, base: to, elem: t, at: upTo(l.words(t))}, l.value(&again))
+	})
+	l.cur.Out = nil
 }
 
 func (l *lowering) enter(f *core.Fn, in [][]*Value) *frame {

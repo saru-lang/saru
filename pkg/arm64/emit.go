@@ -7,6 +7,7 @@ import (
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/ir"
+	"github.com/saltbo/attest/pkg/macho"
 )
 
 type compiler struct {
@@ -18,6 +19,8 @@ type compiler struct {
 	texts map[string]string
 	order []string
 	tidy  bool
+	// crewed says that the program runs calls in parallel.
+	crewed bool
 
 	*allocation
 	frame int // bytes in the frame ahead of the saved registers
@@ -31,13 +34,19 @@ type compiler struct {
 // Program compiles the code that runs a fn as a command: it reads the
 // arguments, checks the precondition, calls the fn and prints the result.
 // With checkMemory it also overwrites freed memory and fails on a leak. The
-// code runs on macOS, or on Linux.
-func Program(prog *core.Program, entry *core.Fn, checkMemory, linux bool) ([]byte, error) {
+// code runs on macOS, or on Linux. It gives the functions of the system's
+// library that the code needs.
+func Program(prog *core.Program, entry *core.Fn, checkMemory, linux bool) (code []byte, needs []string, err error) {
 	c, err := translate(prog, entry, checkMemory, linux)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return c.finish()
+	if c.crewed && !linux {
+		needs = imports
+		c.labels["imports"] = macho.Data(4*len(c.code)) / 4
+	}
+	code, err = c.finish()
+	return code, needs, err
 }
 
 func translate(prog *core.Program, entry *core.Fn, checkMemory, linux bool) (*compiler, error) {
@@ -53,6 +62,7 @@ func translate(prog *core.Program, entry *core.Fn, checkMemory, linux bool) (*co
 		ir.Optimize(f)
 		c.funcs[f.Name] = f
 	}
+	c.crewed = hasCrew(funcs)
 	c.pins()
 	c.start()
 	for _, f := range funcs {
@@ -357,6 +367,8 @@ func (c *compiler) make(v *ir.Value, r reg) {
 		c.load(r, uint64(v.Imm))
 	case ir.Data:
 		c.adr(r, c.data(v.Sym))
+	case ir.Code:
+		c.adr(r, "fn "+v.Sym)
 	case ir.Slot:
 		c.addi(r, sp, int(v.Imm))
 	default:
@@ -521,7 +533,7 @@ func (c *compiler) value(v *ir.Value) {
 	}
 	switch v.Op {
 	case ir.Param, ir.Result, ir.Start, ir.Phi:
-	case ir.Const, ir.Data, ir.Slot:
+	case ir.Const, ir.Data, ir.Slot, ir.Code:
 		c.out(v, func(d reg) { c.make(v, d) })
 	case ir.Seed:
 		c.out(v, func(d reg) { c.ldr(d, 28, heapSeed) })

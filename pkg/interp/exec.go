@@ -79,6 +79,18 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		}
 		return m.call(f, args)
 	}
+	if e.Kind == core.Spread {
+		out := &Value{Kind: core.List}
+		n := m.run(e.Args[1], at).I
+		if n.Sign() < 0 {
+			fail(e.Pos, "a negative number of calls")
+		}
+		for i := new(big.Int); i.Cmp(n) < 0; i = new(big.Int).Add(i, big.NewInt(1)) {
+			at[e.Name] = number(i)
+			out.Parts = append(out.Parts, m.run(e.Args[0], at))
+		}
+		return out
+	}
 	args := make([]*Value, len(e.Args))
 	for i, a := range e.Args {
 		args[i] = m.run(a, at)

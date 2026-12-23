@@ -81,7 +81,7 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 	c.owned()
 	c.sortDefs()
 	c.sortFns()
-	borrows(c.prog)
+	borrows(c.prog, c.calls)
 	return c.prog, nil
 }
 

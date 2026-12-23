@@ -109,6 +109,42 @@ return 2 * x }`, "unproved", "does not finish"},
 let mut small: [u16] = []
 small.push(xs[0])
 return small[0] }`, "unproved", "does not fit in u16"},
+		{"call past the end in parallel", `fn at(xs: [i64], i: i64) -> i64 requires 0 <= i < len(xs) { return xs[i] }
+fn first(xs: [i64]) -> i64 implements first {
+let ys = [parallel at(xs, i) for i in range(len(xs) + 1)]
+return xs[0] }`, "unproved", ""},
+		{"less than no calls", `fn same(i: i64) -> i64 { return i }
+fn double(x: i64) -> i64 implements double {
+let ys = [parallel same(i) for i in range(x)]
+return 2 * x }`, "unproved", "a negative number of calls"},
+		{"more than parallel calls promise", `fn some(i: i64) -> i64 { return 0 }
+fn first(xs: [i64]) -> i64 implements first {
+let ys = [parallel some(i) for i in range(5)]
+assert ys[2] == 0
+return xs[0] }`, "unproved", ""},
+		{"parallel change", `fn add(mut xs: [i64], i: i64) -> i64 { xs.push(i)
+return i }
+fn first(xs: [i64]) -> i64 implements first {
+let mut a = xs.own()
+let ys = [parallel add(mut a, i) for i in range(5)]
+return xs[0] }`, "nested-call", ""},
+		{"parallel move", `fn eat(take xs: [i64], i: i64) -> i64 { return i }
+fn first(xs: [i64]) -> i64 implements first {
+let a = xs.own()
+let ys = [parallel eat(a, i) for i in range(5)]
+return xs[0] }`, "parallel", ""},
+		{"parallel views", `fn cut(xs: [i64], i: i64) -> view [i64] from xs { return xs }
+fn first(xs: [i64]) -> i64 implements first {
+let ys = [parallel cut(xs, i) for i in range(5)]
+return xs[0] }`, "parallel", ""},
+		{"parallel argument that varies", `fn same(i: i64) -> i64 { return i }
+fn first(xs: [i64]) -> i64 implements first {
+let ys = [parallel same(i + 1) for i in range(5)]
+return xs[0] }`, "parallel", ""},
+		{"parallel recursion", `fn again(i: i64) -> i64 decreases i {
+if i <= 0 { return 0 }
+let ys = [parallel again(k) for k in range(i)]
+return 1 }`, "parallel", ""},
 		{"does nothing", `fn clear(mut xs: view [i64]) implements clear { }`, "unproved", "clear("},
 		{"weaker contract", `fn first(xs: [i64]) -> i64 implements first requires len(xs) > 5 { return xs[0] }`, "weakened-spec", ""},
 		{"wrong sum", `proof fn lie(xs: list[int], x: int) ensures sum(v for v in xs + [x]) == sum(v for v in xs) {}`, "unproved", ""},
@@ -440,6 +476,33 @@ fn f(xs: [i64]) -> i64
     }
     return at
 }`,
+		"parallel": `
+struct Line { text: bytes, sum: i64 }
+def total(row: list[int]) -> int:
+    return sum(x for x in row)
+fn line(rows: [[i64]], i: i64, more: i64) -> Line
+    requires 0 <= i < len(rows) and 0 <= more <= 10
+    requires all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
+    ensures result.sum == total(rows[i]) + more and len(result.text) == 1
+{
+    let mut n = 0
+    for k in range(len(rows[i])) invariant n == total(rows[i][:k]) and 0 <= n <= 9 * k {
+        assert rows[i][:k + 1] == rows[i][:k] + [rows[i][k]]
+        n += rows[i][k]
+    }
+    assert rows[i][:len(rows[i])] == rows[i]
+    return Line("x".own(), n + more)
+}
+fn lines(rows: [[i64]]) -> i64
+    requires len(rows) == 3
+    requires all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
+    ensures result == total(rows[2]) + 5
+{
+    let mut out = [parallel line(rows, i, 5) for i in range(len(rows))]
+    assert len(out[0].text) == 1
+    let last = out.pop()
+    return last.sum
+}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, d := range check(t, map[string]string{"a.impl": impl}).Diagnostics {
@@ -654,11 +717,15 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 `}
 	files["floats.spec"] = "spec floats(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
 	files["floats.impl"] = floats
+	files["crews.spec"] = "spec crews(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
+	files["crews.impl"] = crews
 	sources := []map[string]string{files}
 	for _, p := range packages {
 		sources = append(sources, load(t, p))
 	}
 	r := rand.New(rand.NewSource(7))
+	defer func(n int) { interp.Budget = n }(interp.Budget)
+	interp.Budget *= 100
 	for _, s := range sources {
 		prog, d := frontend.Load(s, std.Module)
 		if d != nil {

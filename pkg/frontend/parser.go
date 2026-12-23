@@ -96,7 +96,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any old len set size hash int bool float i64 u8 u16 u32 list bytes True False result match case is const use service owned extern`) {
+		all any old len set size hash int bool float i64 u8 u16 u32 list bytes True False result match case is const use service owned extern parallel`) {
 		reserved[w] = true
 	}
 }
@@ -1157,6 +1157,15 @@ func (p *parser) primary() *core.Expr {
 		p.expect(")")
 		return e
 	case "[":
+		if p.accept("parallel") {
+			e := p.rounds(core.Spread, t.pos, p.expr())
+			p.expect("]")
+			if len(e.Args) != 3 || e.Index == filtered || e.Args[0].Kind != core.Num || e.Args[0].Num.Sign() != 0 {
+				core.Fail(t.pos, "syntax", "write [parallel f(x, i) for i in range(n)]")
+			}
+			e.Args = []*core.Expr{e.Args[2], e.Args[1]}
+			return e
+		}
 		p.at--
 		e := node(core.ListOf, t.pos)
 		p.list("[", "]", func() {

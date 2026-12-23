@@ -140,6 +140,10 @@ const (
 	sysWait
 	sysSignal
 	sysFlush
+	sysAffinity
+	sysClone
+	sysLeave
+	sysFutex
 )
 
 // numbers gives the number of each call on macOS and on Linux.
@@ -148,6 +152,7 @@ var numbers = [][2]int{
 	sysFstat: {339, 80}, sysEntropy: {500, 278}, sysTruncate: {201, 46}, sysSync: {92, 82}, sysTime: {116, 113}, sysSocket: {97, 198},
 	sysBind: {104, 200}, sysListen: {106, 201}, sysAccept: {30, 242}, sysSetOpt: {105, 208}, sysFcntl: {92, 25},
 	sysQueue: {362, 20}, sysWatch: {363, 21}, sysWait: {363, 22}, sysSignal: {0, 134}, sysFlush: {0, 81},
+	sysAffinity: {0, 123}, sysClone: {0, 220}, sysLeave: {0, 93}, sysFutex: {0, 98},
 }
 
 // load puts a constant in a register, in as few instructions as it can.

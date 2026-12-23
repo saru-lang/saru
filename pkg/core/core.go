@@ -163,8 +163,9 @@ const (
 	Math   // the function Name of floats
 	All
 	Any
-	Total // a sum over a range or a list; checking makes it a Call
-	Each  // a list made with for; checking makes it a Call
+	Total  // a sum over a range or a list; checking makes it a Call
+	Each   // a list made with for; checking makes it a Call
+	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 )
 
 // Expr is an expression. All and Any bind Name; their Args are [body],

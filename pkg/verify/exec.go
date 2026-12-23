@@ -106,6 +106,8 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		return g.call(st, e)
 	case core.Builtin:
 		return g.builtin(st, e)
+	case core.Spread:
+		return g.spread(st, e)
 	}
 	args := make([]*kernel.Term, len(e.Args))
 	for i, a := range e.Args {
@@ -201,6 +203,51 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 		g.write(st, p, v)
 	}
 	return p.term
+}
+
+// spread gives the results of calls that run at the same time. None of them
+// changes anything, so each is as if it were the only one: what holds for a
+// call with any one number holds for all of them.
+func (g *gen) spread(st *state, e *core.Expr) *kernel.Term {
+	call := e.Args[0]
+	f := g.prog.Fn(call.Name)
+	in := env{}
+	i := g.binder(e)
+	for k, p := range f.Params {
+		a := call.Args[k]
+		for a.Kind == core.Borrow {
+			a = a.Args[0]
+		}
+		switch {
+		case a.Kind == core.Var && a.Name == e.Name:
+			in[p.Name] = i
+		case f.Private && p.Name == "self":
+			in[p.Name] = g.place(st, a).term
+		default:
+			in[p.Name] = g.run(st, a)
+		}
+	}
+	n := g.run(st, e.Args[1])
+	count := kernel.Le(kernel.Num(0), n)
+	g.prove(st, e.Pos, "the number of calls is not negative", count)
+	st.assume(count)
+	apart := kernel.Or(kernel.Lt(i, kernel.Num(0)), kernel.Le(n, i))
+	for _, c := range g.requires(f, in) {
+		all := kernel.Forall(i, kernel.Or(apart, c.f))
+		g.prove(st, e.Pos, fmt.Sprintf("%s, for every %s (%s)", c.what, e.Name, c.pos), all)
+		st.assume(all)
+	}
+	out := g.fresh(f.Name, sortOf(e.Type))
+	st.assume(g.stored(out, e.Type)...)
+	st.assume(kernel.Eq(kernel.Len(out), n))
+	one := kernel.At(out, i)
+	for _, t := range g.stored(one, f.Result) {
+		st.assume(kernel.Forall(i, kernel.Or(apart, t)))
+	}
+	for _, c := range g.ensures(f, in, in, one) {
+		st.assume(kernel.Forall(i, kernel.Or(apart, c.f)))
+	}
+	return out
 }
 
 func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
