@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -39,7 +40,8 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 	order := []*module{parse("", inside(""))}
 	c.mods[""] = order[0]
 	for i := 0; i < len(order); i++ {
-		for _, u := range order[i].uses {
+		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
+			u := order[i].uses[short]
 			if u.text == "std/sys" && !strings.HasPrefix(order[i].path, "std/") {
 				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service")
 			}

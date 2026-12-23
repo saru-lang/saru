@@ -528,6 +528,28 @@ func TestBadDefIsRejected(t *testing.T) {
 	}
 }
 
+// A package that was proved is proved again at once.
+func TestProofsAreReused(t *testing.T) {
+	files := load(t, "../../examples/rooms")
+	dir := write(t, files)
+	for range 2 {
+		if r, err := Check(dir); err != nil || !r.OK {
+			t.Fatal(err, r)
+		}
+	}
+	names := map[string]bool{}
+	for range 5 {
+		if r, err := Check(dir); err != nil || r.Reused != r.Proved {
+			t.Fatalf("only %d of %d proofs are reused: %v", r.Reused, r.Proved, err)
+		}
+		entries, _ := os.ReadDir(filepath.Join(dir, ".attest", "proofs"))
+		names[fmt.Sprint(len(entries))] = true
+	}
+	if len(names) != 1 {
+		t.Errorf("the same claims get other names: %v", names)
+	}
+}
+
 func TestUnmetLawIsTried(t *testing.T) {
 	r := check(t, map[string]string{"a.spec": "law grows(x: int):\n check x * x > x\n"})
 	if r.OK || !strings.Contains(r.Diagnostics[0].Counterexample, "grows(") {
