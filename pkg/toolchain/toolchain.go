@@ -116,9 +116,26 @@ type Options struct {
 	Approved string
 }
 
+// library gives a module of the standard library as a package of its own.
+func library(name string) (*frontend.Package, error) {
+	p := &frontend.Package{Files: map[string]string{}, Std: true}
+	for n, s := range std.Module(strings.ReplaceAll(name, ".", "/")) {
+		p.Files[filepath.Base(n)] = s
+	}
+	if len(p.Files) == 0 {
+		return nil, fmt.Errorf("there is no module named %s", name)
+	}
+	return p, nil
+}
+
 func CheckWith(dir string, o Options) (*Result, error) {
 	fn := o.Only
 	root, err := packages.Load(dir)
+	proofs, own := filepath.Join(dir, ".attest", "proofs"), strings.HasPrefix(dir, "std.")
+	if own {
+		root, err = library(dir)
+		proofs = shared()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +155,10 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		return nil, err
 	}
 	r.Approved = strings.TrimSpace(string(lock)) == specDigest(root, prog)
+	if own && o.Approved == "" {
+		// What comes with the toolchain is approved with it.
+		r.Approved = true
+	}
 	if err == nil && !r.Approved {
 		r.Diagnostics = append(r.Diagnostics, &core.Diagnostic{
 			Pos: core.Pos{File: filepath.Base(file), Line: 1, Col: 1}, Code: "unapproved-spec",
@@ -145,7 +166,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		})
 	}
 	shown, sure := map[string]string{}, false
-	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), shared(), fn, o.Quick, func(open map[string]bool) bool {
+	report, err := verify.Verify(prog, proofs, shared(), fn, o.Quick, std.Embedded(), func(open map[string]bool) bool {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		for _, f := range prog.Fns {

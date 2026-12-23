@@ -56,8 +56,9 @@ type outcome struct {
 // attempt leaves claims of some functions open, wrong is asked whether one of
 // those is known to be wrong; if it is, no more effort goes into them. If only names a function,
 // just its claims are proved, and quick leaves out all but the first attempt.
-func Verify(prog *core.Program, cache, shared, only string, quick bool, wrong func(open map[string]bool) bool) (*Report, error) {
-	todo := Obligations(prog)
+// stdProved says that the claims of the standard library were proved before.
+func Verify(prog *core.Program, cache, shared, only string, quick, stdProved bool, wrong func(open map[string]bool) bool) (*Report, error) {
+	todo := Obligations(prog, stdProved)
 	if only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
 			name, _, _ := strings.Cut(o.Fn, "[")

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/saltbo/attest/pkg/packages"
+	"github.com/saltbo/attest/std"
 )
 
 // forge stands for the servers that have the repositories of packages.
@@ -180,7 +181,7 @@ func TestPackagesOfPackages(t *testing.T) {
 	user("mid", "1.4.0")
 	user("new", "2.0.0")
 	dir := write(t, map[string]string{
-		"a.spec": "use far\nuse mid\nuse new\nuse std.text\nlaw values():\n check far.value() == 14001407 and mid.value() == 14001407 and new.value() == 2000207 and far.mark() == mid.mark() and text.int_text(7) == \"7\"\n",
+		"a.spec": "use far\nuse mid\nuse new\nuse std.strconv\nlaw values():\n check far.value() == 14001407 and mid.value() == 14001407 and new.value() == 2000207 and far.mark() == mid.mark() and strconv.int_text(7) == \"7\"\n",
 		"a.impl": "proof fn values() implements values { }\n",
 	})
 	for _, n := range []string{"far", "mid", "new"} {
@@ -244,14 +245,54 @@ func TestBadPackagesAreRefused(t *testing.T) {
 
 // Nobody but the toolchain gives a package the system.
 func TestOnlyTheToolchainHasStd(t *testing.T) {
-	steal := "use std.sys\nfn stop(code: i64) {\n let gone = sys.exit(code)\n}\n"
+	steal := "use std.syscall\nfn stop(code: i64) {\n let gone = syscall.exit(code)\n}\n"
 	for name, files := range map[string]map[string]string{
-		"a directory std": {"a.impl": "use std.evil\n", "std/evil/e.impl": steal},
-		"its own sys":     {"a.impl": "use std.sys\n", "std/sys/s.impl": "extern fn exit(code: i64) -> i64\n"},
-		"a module sys":    {"a.impl": "use sys\n", "sys/s.impl": "extern fn exit(code: i64) -> i64\n"},
+		"a directory std":  {"a.impl": "use std.evil\n", "std/evil/e.impl": steal},
+		"its own syscall":  {"a.impl": "use std.syscall\n", "std/syscall/s.impl": "extern fn exit(code: i64) -> i64\n"},
+		"a module syscall": {"a.impl": "use syscall\n", "syscall/s.impl": "extern fn exit(code: i64) -> i64\n"},
+		"what std keeps":   {"a.impl": "use std.internal.modular\n"},
 	} {
 		if r := check(t, files); r.OK {
 			t.Errorf("%s is accepted", name)
 		}
+	}
+}
+
+// Nothing proves the standard library again for those who use it, so this has to.
+func TestStdIsProved(t *testing.T) {
+	for _, m := range std.Modules() {
+		t.Run(m, func(t *testing.T) {
+			t.Parallel()
+			r, err := Check(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range r.Diagnostics {
+				t.Error(d)
+			}
+		})
+	}
+}
+
+// A module of the standard library is checked by its name, and may use what the
+// library keeps to itself.
+func TestStdByName(t *testing.T) {
+	r, err := Check("std.time")
+	if err != nil || !r.OK || !r.Approved {
+		t.Fatal(r, err)
+	}
+	if _, err := Check("std.nothing"); err == nil {
+		t.Error("found a module that does not exist")
+	}
+	dir := t.TempDir()
+	t.Setenv("ATTEST_STD", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "time"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "time", "time.impl"), []byte("fn one() -> i64 ensures result == 1 { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Check("std.time"); err != nil || r.OK {
+		t.Error("the library in ATTEST_STD is not the one that is checked", err)
 	}
 }

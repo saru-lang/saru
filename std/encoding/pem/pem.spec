@@ -3,7 +3,7 @@
 # ends it. What stands between blocks says nothing.
 
 use std.encoding.base64
-use std.text
+use std.strings
 
 # A line may end with a carriage return or spaces.
 def bare(line: bytes) -> bytes:
@@ -39,4 +39,4 @@ def blocks(lines: list[bytes], label: bytes, i: int) -> list[bytes]:
 
 # What the blocks with a label such as "CERTIFICATE" carry.
 spec read(s: bytes, label: bytes) -> list[bytes]:
-    return blocks(text.split(s, '\n'), label, 0)
+    return blocks(strings.split(s, '\n'), label, 0)

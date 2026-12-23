@@ -6,7 +6,8 @@
 # The output has one line ROOM,START,END for each accepted booking, in the
 # order accepted.
 
-use std.text
+use std.strconv
+use std.strings
 
 type Booking(room: int, start: int, end: int)
 
@@ -22,10 +23,10 @@ def accept(book: list[Booking], b: Booking) -> list[Booking]:
     return book
 
 def entry(book: list[Booking], line: bytes) -> list[Booking]:
-    parts = text.split(line, ',')
+    parts = strings.split(line, ',')
     if len(parts) != 3: return book
-    if not all(text.is_number(p) for p in parts): return book
-    return accept(book, Booking(text.number(parts[0]), text.number(parts[1]), text.number(parts[2])))
+    if not all(strconv.is_number(p) for p in parts): return book
+    return accept(book, Booking(strconv.number(parts[0]), strconv.number(parts[1]), strconv.number(parts[2])))
 
 def replay(lines: list[bytes], n: int) -> list[Booking]:
     decreases n
@@ -36,10 +37,10 @@ def report(book: list[Booking], n: int) -> bytes:
     decreases n
     if n <= 0: return ""
     b = book[n - 1]
-    return report(book, n - 1) + text.int_text(b.room) + "," + text.int_text(b.start) + "," + text.int_text(b.end) + "\n"
+    return report(book, n - 1) + strconv.int_text(b.room) + "," + strconv.int_text(b.start) + "," + strconv.int_text(b.end) + "\n"
 
 def bookings(input: bytes) -> list[Booking]:
-    lines = text.split(input, '\n')
+    lines = strings.split(input, '\n')
     return replay(lines, len(lines))
 
 # No two different bookings of a list share a room and some time.

@@ -1,5 +1,6 @@
-use std.app
-use std.text
+use std.os
+use std.strconv
+use std.strings
 
 struct Task { text: bytes, done: bool }
 enum Command { Show, Add(text: bytes), Finish(number: i64), Unclear }
@@ -36,7 +37,7 @@ fn show(tasks: [Task]) -> bytes
     for i in range(len(tasks))
         invariant out == show(tasks, i)
     {
-        text.append_int(mut out, i + 1)
+        strconv.append_int(mut out, i + 1)
         out.push(' ')
         append_line(mut out, tasks[i])
         out.push('\n')
@@ -62,7 +63,7 @@ fn task(line: bytes) -> Task
 fn read(data: bytes) -> [Task]
     ensures result == read(data)
 {
-    let lines = text.split(data, '\n')
+    let lines = strings.split(data, '\n')
     let mut out: [Task] = []
     for i in range(len(lines))
         invariant out == [task(line) for line in lines[:i] if line != ""]
@@ -116,8 +117,8 @@ fn command(args: [bytes]) -> Command
         return Unclear
     }
     if args[0] == "done" {
-        if text.is_number(words) {
-            return Finish(text.number(words))
+        if strconv.is_number(words) {
+            return Finish(strconv.number(words))
         }
     }
     return Unclear
@@ -131,14 +132,14 @@ struct Tasks implements tasks {
         return Tasks(Fresh)
     }
 
-    fn step(mut self, take e: app.Event) -> app.Ask {
+    fn step(mut self, take e: os.Event) -> os.Ask {
         let was = self.state.replace(Saving)
         match take was {
             Fresh => {
                 match e {
                     Begin(args) => {
                         self.state = Reading(command(args))
-                        return app.Read(FILE.own())
+                        return os.Read(FILE.own())
                     }
                     _ => {
                         return self.stop("the program did not begin\n")
@@ -152,7 +153,7 @@ struct Tasks implements tasks {
                         old_tasks = read(data)
                     }
                     Failed(error) => {
-                        if error != app.MISSING {
+                        if error != os.MISSING {
                             return self.stop("cannot read tasks.txt\n")
                         }
                     }
@@ -165,30 +166,30 @@ struct Tasks implements tasks {
             Saving => {
                 if e is Fine {
                     self.state = Ending(0)
-                    return app.Done(0)
+                    return os.Done(0)
                 }
                 return self.stop("cannot write tasks.txt\n")
             }
             Ending(code) => {
                 self.state = Ending(code)
-                return app.Done(code)
+                return os.Done(code)
             }
         }
     }
 
-    fn perform(mut self, take c: Command, take all_of: [Task]) -> app.Ask
+    fn perform(mut self, take c: Command, take all_of: [Task]) -> os.Ask
         requires model(self) == Saving
-        ensures app.Next(model(self), result) == perform(c, all_of)
+        ensures os.Next(model(self), result) == perform(c, all_of)
     {
         match take c {
             Show => {
                 self.state = Ending(0)
-                return app.Print(show(all_of))
+                return os.Print(show(all_of))
             }
             Add(text) => {
                 let mut now = all_of
                 now.push(Task(text, False))
-                return app.Write(FILE.own(), write(now))
+                return os.Write(FILE.own(), write(now))
             }
             Finish(number) => {
                 if number < 1 or number > len(all_of) {
@@ -196,7 +197,7 @@ struct Tasks implements tasks {
                 }
                 let mut now = all_of
                 now[number - 1].done = True
-                return app.Write(FILE.own(), write(now))
+                return os.Write(FILE.own(), write(now))
             }
             Unclear => {
                 return self.stop("usage: tasks [add WORDS | done NUMBER]\n")
@@ -204,11 +205,11 @@ struct Tasks implements tasks {
         }
     }
 
-    fn stop(mut self, why: view bytes) -> app.Ask
-        ensures app.Next(model(self), result) == stop(why)
+    fn stop(mut self, why: view bytes) -> os.Ask
+        ensures os.Next(model(self), result) == stop(why)
     {
         self.state = Ending(1)
-        return app.Warn(why.own())
+        return os.Warn(why.own())
     }
 }
 
@@ -220,7 +221,7 @@ proof fn unread_is_untouched(args: list[bytes], error: int)
 # No part of a text that is split has what it was split by.
 proof fn parts_are_clean(s: bytes, by: int, n: int)
     requires 0 <= n <= len(s)
-    ensures len(text.split_first(s, by, n)) >= 1 and all(not by in part for part in text.split_first(s, by, n))
+    ensures len(strings.split_first(s, by, n)) >= 1 and all(not by in part for part in strings.split_first(s, by, n))
     decreases n
 {
     if n > 0 {
@@ -234,7 +235,7 @@ def clean(tasks: list[Task]) -> bool:
 proof fn reads_clean(data: bytes)
     ensures clean(read(data))
 {
-    ghost let lines = text.split(data, '\n')
+    ghost let lines = strings.split(data, '\n')
     proof parts_are_clean(data, '\n', len(data))
     proof first_clean(lines, len(lines))
     assert lines[:len(lines)] == lines
@@ -256,7 +257,7 @@ proof fn first_clean(lines: list[bytes], n: int)
 # The first lines of a text are read as if the others were not there.
 proof fn read_joined(a: bytes, b: bytes, n: int)
     requires 0 <= n <= len(b)
-    ensures text.split_first(a + "\n" + b, '\n', len(a) + 1 + n) == text.split(a, '\n') + text.split_first(b, '\n', n)
+    ensures strings.split_first(a + "\n" + b, '\n', len(a) + 1 + n) == strings.split(a, '\n') + strings.split_first(b, '\n', n)
     decreases n
 {
     ghost let s = a + "\n" + b
@@ -264,8 +265,8 @@ proof fn read_joined(a: bytes, b: bytes, n: int)
         proof read_joined(a, b, n - 1)
         proof parts_are_clean(b, '\n', n - 1)
         assert s[len(a) + n] == b[n - 1]
-        ghost let old_lines = text.split(a, '\n')
-        ghost let lines = text.split_first(b, '\n', n - 1)
+        ghost let old_lines = strings.split(a, '\n')
+        ghost let lines = strings.split_first(b, '\n', n - 1)
         ghost let last = len(lines) - 1
         assert (old_lines + lines)[len(old_lines) + last] == lines[last]
         assert set(old_lines + lines, len(old_lines) + last, lines[last] + [b[n - 1]]) == old_lines + set(lines, last, lines[last] + [b[n - 1]])
@@ -278,7 +279,7 @@ proof fn read_joined(a: bytes, b: bytes, n: int)
 
 proof fn split_start(a: bytes, b: bytes, n: int)
     requires 0 <= n <= len(a)
-    ensures text.split_first(a + b, '\n', n) == text.split_first(a, '\n', n)
+    ensures strings.split_first(a + b, '\n', n) == strings.split_first(a, '\n', n)
     decreases n
 {
     if n > 0 {
@@ -289,8 +290,8 @@ proof fn split_start(a: bytes, b: bytes, n: int)
 # What is added without a newline belongs to the last line.
 proof fn last_grows(a: bytes, b: bytes, n: int)
     requires 0 <= n <= len(b) and not '\n' in b
-    ensures len(text.split(a, '\n')) >= 1
-    ensures text.split_first(a + b, '\n', len(a) + n) == text.split(a, '\n')[:len(text.split(a, '\n')) - 1] + [text.split(a, '\n')[len(text.split(a, '\n')) - 1] + b[:n]]
+    ensures len(strings.split(a, '\n')) >= 1
+    ensures strings.split_first(a + b, '\n', len(a) + n) == strings.split(a, '\n')[:len(strings.split(a, '\n')) - 1] + [strings.split(a, '\n')[len(strings.split(a, '\n')) - 1] + b[:n]]
     decreases n
 {
     proof parts_are_clean(a, '\n', len(a))
@@ -310,7 +311,7 @@ def lines(tasks: list[Task], n: int) -> list[bytes]:
 
 proof fn splits_lines(tasks: list[Task], n: int)
     requires clean(tasks) and 0 <= n <= len(tasks)
-    ensures text.split(write(tasks, n), '\n') == lines(tasks, n) + [""]
+    ensures strings.split(write(tasks, n), '\n') == lines(tasks, n) + [""]
     decreases n
 {
     if n > 0 {
@@ -321,7 +322,7 @@ proof fn splits_lines(tasks: list[Task], n: int)
         assert not '\n' in last
         proof last_grows(start, last, len(last))
         assert last[:len(last)] == last
-        assert text.split(start + last, '\n') == lines(tasks, n - 1) + [last]
+        assert strings.split(start + last, '\n') == lines(tasks, n - 1) + [last]
         proof read_joined(start + last, "", 0)
         assert write(tasks, n) == start + last + "\n" + ""
     }
@@ -367,7 +368,7 @@ proof fn no_task_is_lost(args: list[bytes], data: bytes)
     implements no_task_is_lost
 {
     ghost let before = read(data)
-    ghost let asked = step(Reading(command(args)), app.Got(data)).ask
+    ghost let asked = step(Reading(command(args)), os.Got(data)).ask
     assert asked == perform(command(args), before).ask
     proof reads_clean(data)
     match command(args) {

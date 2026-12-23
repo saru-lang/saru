@@ -3,14 +3,16 @@ package verify
 import (
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
 )
 
 // Obligations lists everything that must hold for the program to be correct.
-func Obligations(prog *core.Program) []*Obligation {
-	g := &gen{prog: prog, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}}}
+// It leaves out the standard library when that was proved before.
+func Obligations(prog *core.Program, stdProved bool) []*Obligation {
+	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true
@@ -37,7 +39,7 @@ func Obligations(prog *core.Program) []*Obligation {
 	g.skip = false
 	plain, told, early := g.env, map[string]*kernel.Env{}, g.early()
 	for _, f := range prog.Fns {
-		if !f.Instance && !f.Extern {
+		if !f.Instance && !f.Extern && !g.shown(f.Pos) {
 			if g.env = plain; !early[f.Name] {
 				if told[f.Module] == nil {
 					told[f.Module] = g.told(f.Module)
@@ -48,6 +50,11 @@ func Obligations(prog *core.Program) []*Obligation {
 		}
 	}
 	return g.out
+}
+
+// shown says that what is at a place was proved with the toolchain.
+func (g *gen) shown(at core.Pos) bool {
+	return g.stdProved && strings.HasPrefix(at.File, "std/")
 }
 
 // about lists the laws that are for a def and the proofs of these.
@@ -114,7 +121,7 @@ func (g *gen) defs(ds []*core.Def) {
 		full.Defs[n] = x
 	}
 	for _, d := range ds {
-		g.name, g.count, g.skip = d.Name, 0, d.Instance
+		g.name, g.count, g.skip = d.Name, 0, d.Instance || g.shown(d.Pos)
 		params := env{}
 		def := &kernel.Def{Name: d.Name, Sort: sortOf(d.Result)}
 		for _, p := range d.Params {
@@ -194,8 +201,9 @@ func (g *gen) defs(ds []*core.Def) {
 
 // lemma proves a fact about a def and then admits it.
 func (g *gen) lemma(d *core.Def, l *core.Lemma) {
-	g.skip = false
-	g.function(l.Fn)
+	if g.skip = false; !g.shown(d.Pos) {
+		g.function(l.Fn)
+	}
 	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice}
 	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add}
 	at := env{}
@@ -290,8 +298,9 @@ func (g *gen) modelled(v *kernel.Term, t *core.Type) *kernel.Term {
 }
 
 // ensures states what f promises: in holds its inputs, final the values its
-// parameters end with.
-func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term) []contract {
+// parameters end with. For a caller, the result is what the spec gives, by its
+// name: its body can be long, and is there when a proof needs it.
+func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller bool) []contract {
 	at := env{"result": result}
 	for n, t := range final {
 		at[n] = t
@@ -315,7 +324,17 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term) []contract
 		result = g.modelled(result, f.Result)
 	}
 	if s.Returns != nil {
-		out = append(out, contract{s.Returns.Pos, "the result equals spec " + s.Name, same(result, g.meaning(s.Returns, at))})
+		var answer *kernel.Term
+		if d := g.prog.Def(s.Name); caller && d != nil && d.Pos == s.Pos {
+			args := make([]*kernel.Term, len(s.Params))
+			for i, p := range s.Params {
+				args[i] = at[p.Name]
+			}
+			answer = kernel.App(d.Name, sortOf(d.Result), args...)
+		} else {
+			answer = g.meaning(s.Returns, at)
+		}
+		out = append(out, contract{s.Returns.Pos, "the result equals spec " + s.Name, same(result, answer)})
 	}
 	if !s.Law {
 		at[s.Result.Name] = result
@@ -358,7 +377,7 @@ func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
 	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) {
 		g.finished(st, pos, st.env["self"], g.fn.Params[0].Type)
 	}
-	for _, c := range g.ensures(g.fn, g.entry, final, result) {
+	for _, c := range g.ensures(g.fn, g.entry, final, result, false) {
 		g.prove(st, pos, fmt.Sprintf("%s (%s)", c.what, c.pos), c.f)
 		st.assume(c.f)
 	}

@@ -157,12 +157,14 @@ return 1 }`, "parallel", ""},
 		{"does nothing", `fn clear(mut xs: view [i64]) implements clear { }`, "unproved", "clear("},
 		{"weaker contract", `fn first(xs: [i64]) -> i64 implements first requires len(xs) > 5 { return xs[0] }`, "weakened-spec", ""},
 		{"wrong sum", `proof fn lie(xs: list[int], x: int) ensures sum(v for v in xs + [x]) == sum(v for v in xs) {}`, "unproved", ""},
+		{"bytes in a proof", `struct Pack { data: bytes }
+proof fn lie(p: Pack) ensures all(0 <= b < 256 for b in p.data) {}`, "unproved", ""},
 		{"wrong filter", `proof fn lie(xs: list[int], x: int) ensures [v for v in xs + [x] if v > 0] == [v for v in xs if v > 0] + [x] {}`, "unproved", ""},
 		{"endless sum", `struct Tree { value: i64, kids: [Tree] }
 def weight(t: Tree) -> int:
     decreases size(t)
     return 1 + sum(weight(t) for k in t.kids)`, "unproved", ""},
-		{"clock", `use std.sys`, "effect", ""},
+		{"clock", `use std.syscall`, "effect", ""},
 		{"rest that is wrong", `enum Shade { Red, Green, Blue(depth: i64) }
 fn depth(s: Shade) -> i64 ensures result == 0 or s is Blue { match s { Red => { return 0 }
 _ => { return 1 } } }`, "unproved", ""},
@@ -301,7 +303,7 @@ check n >= 0 }
 func TestRightCodeIsProved(t *testing.T) {
 	for name, impl := range map[string]string{
 		"operations on bits": `
-use std.bits
+use std.math.bits
 def turned(x: int, n: int) -> int: return (x >> n | x << 32 - n) % 0x100000000
 fn turn(x: u32, n: i64) -> u32
     requires 2 <= n < 32
@@ -751,7 +753,7 @@ func TestMutants(t *testing.T) {
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
 		{"return True", "return False"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/bits", "../../std/text", "../../std/map", "../../std/net/http") {
+	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/http") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)
@@ -791,7 +793,7 @@ func TestMutants(t *testing.T) {
 				}
 				prog, _ := frontend.Load(&frontend.Package{Files: mutants[i]}, std.Module)
 				for _, f := range prog.Fns {
-					if f.Implements == nil || f.Proof {
+					if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
 						continue
 					}
 					if bad, _ := interp.Counterexample(prog, f); bad != "" {
@@ -811,7 +813,7 @@ func TestKernelRefusesAlteredProofs(t *testing.T) {
 		t.Fatal(d)
 	}
 	r := rand.New(rand.NewSource(1))
-	for _, o := range verify.Obligations(prog) {
+	for _, o := range verify.Obligations(prog, false) {
 		wrong := kernel.Sequent{Hyps: o.Sequent.Hyps, Goal: kernel.False()}
 		if p := prover.Prove(o.Env, o.Sequent); kernel.Check(o.Env, wrong, p) == nil && reachable(o) {
 			t.Errorf("a proof of %q also proves False at %s", o.What, o.Pos)
@@ -926,7 +928,7 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 			t.Fatal(d)
 		}
 		for _, f := range prog.Fns {
-			if f.Implements == nil || f.Proof {
+			if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
 				continue
 			}
 			if f.Name == "floats" {

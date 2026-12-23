@@ -20,6 +20,7 @@ type Package struct {
 	Name  string // what tells it from the others, and "" for the package at hand
 	Files map[string]string
 	Needs map[string]*Package // by the name that a use line begins with
+	Std   bool                // whether this is a module of the standard library
 }
 
 // Module gives the files of a directory of the package under their full names.
@@ -78,8 +79,10 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
-			if u.text == "std/sys" && order[i].pkg != nil {
+			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
 				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program of a spec")
+			} else if outside && strings.HasPrefix(u.text, "std/internal/") {
+				core.Fail(u.pos, "internal", "%s is for the standard library itself", strings.ReplaceAll(u.text, "/", "."))
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			if m := c.mods[path]; m != nil {
@@ -91,7 +94,7 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 			}
 			// Modules of several packages may have one short name.
 			m := &module{pkg: pkg, path: path, prefix: short}
-			if path == "std/bits" {
+			if path == "std/math/bits" {
 				m.prefix = "bits"
 			} else if names[short]++; names[short] > 1 {
 				m.prefix = fmt.Sprintf("%s'%d", short, names[short])

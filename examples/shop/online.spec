@@ -14,15 +14,15 @@ def plain(status: int, body: bytes) -> http.Response:
 # The number that follows a prefix in a path, or -1.
 def id_in(path: bytes, prefix: bytes) -> int:
     rest = path[len(prefix):]
-    return text.number(rest) if path[:len(prefix)] == prefix and text.is_number(rest) else -1
+    return strconv.number(rest) if path[:len(prefix)] == prefix and strconv.is_number(rest) else -1
 
 def look(shop: Shop, r: http.Request) -> http.Response:
     customer = id_in(r.path, "/customer/")
     if customer >= 0 and map.has(shop.money, customer):
-        return plain(200, text.int_text(map.get(shop.money, customer, 0)))
+        return plain(200, strconv.int_text(map.get(shop.money, customer, 0)))
     product = id_in(r.path, "/product/")
     if product >= 0 and map.has(shop.shelves, product):
-        return plain(200, text.int_text(stock.left(stock.product(shop.shelves, product))))
+        return plain(200, strconv.int_text(stock.left(stock.product(shop.shelves, product))))
     return plain(404, "not found")
 
 def act(shop: Shop, r: http.Request) -> http.Step[Shop]:

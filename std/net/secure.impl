@@ -1,0 +1,233 @@
+use std.crypto.rand
+use std.crypto.tls
+use std.crypto.x509
+use std.syscall
+
+# Connections with TLS. What to send and what came is worked out in crypto/tls;
+# this carries it to and fro.
+
+struct Line {
+    id: i64
+    state: tls.Tls
+    early: bytes    # data that nobody has asked for yet
+    ended: bool     # whether the other side has said that no more comes
+    always tls.is_sound(self.state) and (self.ended or self.state.stage is Open)
+
+    # Adds what comes next to out, and nothing at the end. Gives 0 or an error.
+    fn receive(mut self, mut out: bytes) -> i64
+        ensures -4096 < result <= 0
+    {
+        if len(self.early) > 0 {
+            out.append(self.early)
+            self.early.clear()
+            return 0
+        }
+        let trusted: [x509.Cert] = []
+        let mut buffer: bytes = []
+        for round in range(9223372036854775807)
+            invariant tls.is_sound(self.state) and (self.ended or self.state.stage is Open)
+        {
+            if self.ended {
+                return 0
+            }
+            buffer.clear()
+            buffer.reserve(PART)
+            let n = syscall.read(self.id, mut buffer)
+            if n < 0 {
+                return n
+            }
+            if n == 0 {
+                return -BROKEN
+            }
+            assert all(0 <= b < 256 for b in self.state.input) and all(0 <= b < 256 for b in buffer)
+            proof tls.all_concat(self.state.input, buffer)
+            proof tls.stays_sound(self.state, buffer, trusted, 0)
+            let next = tls.receive(self.state, buffer, trusted, 0)
+            let answered = syscall.put(self.id, next.reply)
+            if answered < 0 {
+                return answered
+            }
+            if next.state.stage is Broken {
+                return -BROKEN
+            }
+            self.ended = not (next.state.stage is Open)
+            self.state = next.state.clone()
+            out.append(next.data)
+            if len(next.data) > 0 {
+                return 0
+            }
+        }
+        return 0
+    }
+
+    # Gives 0 or an error.
+    fn send(mut self, data: bytes) -> i64
+        ensures -4096 < result <= 0
+    {
+        if self.ended {
+            return -BROKEN
+        }
+        let next = tls.send(self.state, data)
+        if not (next.state.stage is Open) {
+            return -BROKEN
+        }
+        self.state = next.state.clone()
+        return syscall.put(self.id, next.reply)
+    }
+
+    # Says that this is the end.
+    fn close(self) -> i64
+        ensures -4096 < result <= 0
+    {
+        if not self.ended {
+            let last = tls.finish_sending(self.state)
+            let told = syscall.put(self.id, last.reply)
+        }
+        return syscall.close(self.id)
+    }
+}
+
+# Which of the lines has a number, or -1.
+fn line_of(lines: [Line], id: i64) -> i64
+    ensures -1 <= result < len(lines)
+{
+    for i in range(len(lines)) {
+        if lines[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+# The certificates that the system trusts.
+fn roots() -> [x509.Cert]
+{
+    let mut file = syscall.open_to("/etc/ssl/cert.pem\0", 0, 0)
+    if file < 0 {
+        file = syscall.open_to("/etc/ssl/certs/ca-certificates.crt\0", 0, 0)
+    }
+    let mut data: bytes = []
+    data.reserve(PART)
+    if file >= 0 {
+        let code = syscall.read_all(file, mut data)
+        let done = syscall.close(file)
+    }
+    return x509.read_all(data)
+}
+
+fn small(host: bytes) -> bytes
+    ensures len(result) == len(host)
+{
+    let mut out = host.own()
+    for i in range(len(host))
+        invariant len(out) == len(host)
+    {
+        if 'A' <= host[i] and host[i] <= 'Z' {
+            out[i] = host[i] + 32
+        }
+    }
+    return out
+}
+
+# Gives the number of a connection, or an error.
+fn secure(mut lines: [Line], host: bytes, port: i64) -> i64
+    requires 0 <= port < 65536
+    ensures -4096 < result < syscall.MOST
+{
+    if len(host) < 1 or len(host) > 253 {
+        return -UNKNOWN_HOST
+    }
+    let id = connect(host, port)
+    if id < 0 {
+        return id
+    }
+    let code = greet(mut lines, id, small(host))
+    if code < 0 {
+        let done = syscall.close(id)
+        return code
+    }
+    return id
+}
+
+proof fn first_is_sound(host: bytes, chance: bytes, secret: bytes)
+    requires 0 < len(host) <= 253 and len(chance) == 32 and len(secret) == 32
+    ensures tls.is_sound(tls.start(host, chance, secret).state)
+{
+    ghost let none = tls.Side(tls.zeros(32), tls.zeros(32), tls.zeros(12), 0)
+    assert len(tls.zeros(32)) == 32 and len(tls.zeros(12)) == 12 and all(0 <= b < 256 for b in tls.zeros(12))
+    assert tls.is_side(none)
+    assert tls.start(host, chance, secret).state.ours == none and tls.start(host, chance, secret).state.theirs == none
+}
+
+fn greet(mut lines: [Line], id: i64, host: bytes) -> i64
+    requires 0 < len(host) <= 253
+    ensures -4096 < result <= 0
+{
+    let chance = rand.read(32)
+    let secret = rand.read(32)
+    let first = tls.start(host, chance, secret)
+    proof first_is_sound(host, chance, secret)
+    let mut state = first.state.clone()
+    let sent = syscall.put(id, first.reply)
+    if sent < 0 {
+        return sent
+    }
+    let trusted = roots()
+    let now = syscall.now() // 1000
+    let mut buffer: bytes = []
+    for round in range(9223372036854775807)
+        invariant tls.is_sound(state)
+    {
+        buffer.clear()
+        buffer.reserve(PART)
+        let n = syscall.read(id, mut buffer)
+        if n < 0 {
+            return n
+        }
+        if n == 0 {
+            return -BROKEN
+        }
+        assert all(0 <= b < 256 for b in state.input) and all(0 <= b < 256 for b in buffer)
+        proof tls.all_concat(state.input, buffer)
+        proof tls.stays_sound(state, buffer, trusted, now)
+        let next = tls.receive(state, buffer, trusted, now)
+        let answered = syscall.put(id, next.reply)
+        if answered < 0 {
+            return answered
+        }
+        match next.state.stage {
+            Open => {
+                lines.push(Line(id, next.state.clone(), next.data.clone(), False))
+                return 0
+            }
+            Broken(why) => {
+                if why is Untrusted {
+                    return -UNTRUSTED
+                }
+                return -BROKEN
+            }
+            Closed => {
+                return -BROKEN
+            }
+            _ => {
+            }
+        }
+        state = next.state.clone()
+    }
+    return -BROKEN
+}
+
+const PART = 65536      # how much is read at once
+
+# Ends a line and forgets it. Gives 0 or an error.
+fn close(mut lines: [Line], at: i64) -> i64
+    requires 0 <= at < len(lines)
+    ensures -4096 < result <= 0
+{
+    let code = lines[at].close()
+    let end = lines.pop()
+    if at < len(lines) {
+        lines[at] = end
+    }
+    return code
+}

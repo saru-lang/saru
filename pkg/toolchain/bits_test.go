@@ -148,9 +148,9 @@ fn longs(xs: [i64]) -> [i64] implements longs {
 }
 `
 
-// The operators on bits do what the defs of std.bits say.
+// The operators on bits do what the defs of std.math.bits say.
 func TestBitsMeanWhatTheyAreSaidTo(t *testing.T) {
-	spec, err := os.ReadFile("../../std/bits/bits.spec")
+	spec, err := os.ReadFile("../../std/math/bits/bits.spec")
 	if err != nil {
 		t.Fatal(err)
 	}

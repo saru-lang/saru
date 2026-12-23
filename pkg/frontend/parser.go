@@ -598,8 +598,8 @@ func (p *parser) implFile() {
 			})
 			p.src.machine = append(p.src.machine, d)
 		case p.accept("extern"):
-			if p.src.path != "std/sys" {
-				core.Fail(t.pos, "extern", "only std.sys reaches the operating system")
+			if p.src.path != "std/syscall" && (p.src.pkg == nil || !p.src.pkg.Std) {
+				core.Fail(t.pos, "extern", "only std.syscall reaches the operating system")
 			}
 			p.promises = true
 			f := p.fn()
@@ -1106,9 +1106,9 @@ func (p *parser) shift() *core.Expr {
 	}
 }
 
-// operation makes an operation on bits. std.bits says what these mean.
+// operation makes an operation on bits. std.math.bits says what these mean.
 func (p *parser) operation(k core.Kind, pos core.Pos, x, y *core.Expr) *core.Expr {
-	p.src.uses[bitsUse] = token{text: "std/bits", pos: pos}
+	p.src.uses[bitsUse] = token{text: "std/math/bits", pos: pos}
 	return node(k, pos, x, y)
 }
 

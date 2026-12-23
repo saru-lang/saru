@@ -1,7 +1,7 @@
 # Checking RSA signatures, after RFC 8017.
 
-use std.crypto.modular
 use std.crypto.sha256
+use std.internal.modular
 
 # n is a product of two primes, and e the public exponent.
 type Key(n: bytes, e: bytes)

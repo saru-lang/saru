@@ -7,7 +7,8 @@
 #   refund,ORDER                             orders are numbered from 0
 
 use std.map
-use std.text
+use std.strconv
+use std.strings
 use stock
 
 const LIMIT = 1000000
@@ -66,17 +67,17 @@ type Request = NewCustomer(id: int, money: int) | NewProduct(id: int, price: int
     | NewOrder(customer: int, items: list[stock.Item]) | NewRefund(order: int) | Unreadable
 
 def amount(s: bytes) -> bool:
-    return text.is_number(s) and text.number(s) <= LIMIT
+    return strconv.is_number(s) and strconv.number(s) <= LIMIT
 
 # The numbers of an order after the customer's come in pairs.
 def items_of(ns: list[int]) -> list[stock.Item]:
     return [stock.Item(ns[2 * i + 1], ns[2 * i + 2]) for i in range(len(ns) // 2)]
 
 def request(line: bytes) -> Request:
-    parts = text.split(line, ',')
+    parts = strings.split(line, ',')
     if not all(amount(p) for p in parts[1:]): return Unreadable
     word = parts[0]
-    ns = [text.number(p) for p in parts[1:]]
+    ns = [strconv.number(p) for p in parts[1:]]
     if word == "customer" and len(ns) == 2: return NewCustomer(ns[0], ns[1])
     if word == "product" and len(ns) == 3: return NewProduct(ns[0], ns[1], ns[2])
     if word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1: return NewOrder(ns[0], items_of(ns))
@@ -95,8 +96,8 @@ def answer_text(a: Answer) -> bytes:
     match a:
         case Welcome: return "welcome"
         case Stocked: return "stocked"
-        case Sold(id, total): return "order " + text.int_text(id) + " costs " + text.int_text(total)
-        case Refunded(total): return "refunded " + text.int_text(total)
+        case Sold(id, total): return "order " + strconv.int_text(id) + " costs " + strconv.int_text(total)
+        case Refunded(total): return "refunded " + strconv.int_text(total)
         case Refused(why): return "refused: " + why
 
 # The shop and all that it said after the first n lines.
@@ -111,7 +112,7 @@ def day(lines: list[bytes], n: int) -> Day:
     return Day(now.shop, before.said + answer_text(now.answer) + "\n")
 
 spec shop(input: bytes) -> bytes:
-    lines = text.split(input, '\n')
+    lines = strings.split(input, '\n')
     return day(lines, len(lines)).said
 
 # What is always true.
@@ -135,7 +136,7 @@ def sound(shop: Shop) -> bool:
         and all(e.value.sold == ordered(shop.orders, e.key) for e in shop.shelves)
 
 law books_always_agree(input: bytes):
-    lines = text.split(input, '\n')
+    lines = strings.split(input, '\n')
     check sound(day(lines, len(lines)).shop)
 
 # Orders and refunds move money and never make or lose any.

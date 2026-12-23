@@ -1,6 +1,7 @@
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
 
-use std.text
+use std.strconv
+use std.strings
 
 # head holds the header lines, and at is when the request came, in milliseconds
 # since 1970.
@@ -13,7 +14,7 @@ type Response(status: int, kind: Kind, body: bytes)
 type Step[S](state: S, answer: Response)
 
 const HEAD = 16384      # the most bytes that a head may have
-const BODY = 1048576    # the most bytes that a body may have
+const BODY = 1048576    # the most bytes that a body may have, with the sizes of its chunks
 const TIME = 9007199254740992   # every time is less than this
 
 # What a connection has sent begins with a whole request, with a part of one,
@@ -68,21 +69,31 @@ def parse_request(s: bytes, end: int, lines: list[bytes], first: list[bytes], at
     if len(first) != 3 or first[0] == "" or first[1] == "": return Bad(400)
     if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r": return Bad(505)
     if not all(is_header(line) for line in lines): return Bad(400)
-    if len(values(lines, "transfer-encoding")) > 0: return Bad(501)
+    codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
-    if len(lengths) > 1 or not all(text.is_number(v) for v in lengths): return Bad(400)
-    length = text.number(lengths[0]) if len(lengths) > 0 else 0
-    if length > BODY: return Bad(413)
-    if len(s) < end + length: return More
     keep = first[2] == "HTTP/1.1\r" and not any(alike(v, "close") for v in values(lines, "connection"))
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+    if len(codings) > 0:
+        # Two answers to how long a body is would let one request hide another.
+        if len(codings) > 1 or len(lengths) > 0 or first[2] != "HTTP/1.1\r": return Bad(400)
+        if not alike(codings[0], "chunked"): return Bad(501)
+        match chunks(s[end:], 0):
+            case All(body, last):
+                if last > BODY: return Bad(413)
+                return Got(Request(first[0], first[1], s[start:end - 3], body, at), end + last, keep)
+            case Short: return Bad(413) if len(s) - end >= BODY else More
+            case Wrong: return Bad(400)
+    if len(lengths) > 1 or not all(strconv.is_number(v) for v in lengths): return Bad(400)
+    length = strconv.number(lengths[0]) if len(lengths) > 0 else 0
+    if length > BODY: return Bad(413)
+    if len(s) < end + length: return More
     return Got(Request(first[0], first[1], s[start:end - 3], s[end:end + length], at), end + length, keep)
 
 def parse(s: bytes, at: int) -> Message:
     end = head_end(s, len(s) if len(s) < HEAD else HEAD)
     if end == 0: return More if len(s) < HEAD else Bad(431)
-    lines = text.split(s[:end - 3], '\n')
-    return parse_request(s, end, lines[1:], text.split(lines[0], ' '), at)
+    lines = strings.split(s[:end - 3], '\n')
+    return parse_request(s, end, lines[1:], strings.split(lines[0], ' '), at)
 
 def reason(status: int) -> bytes:
     if status == 200: return "OK"
@@ -100,9 +111,9 @@ def kind_text(k: Kind) -> bytes:
 
 # An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
 def write(r: Response, keep: bool, bare: bool) -> bytes:
-    return "HTTP/1.1 " + text.int_text(r.status) + " " + reason(r.status)
+    return "HTTP/1.1 " + strconv.int_text(r.status) + " " + reason(r.status)
         + "\r\nContent-Type: " + kind_text(r.kind)
-        + "\r\nContent-Length: " + text.int_text(len(r.body))
+        + "\r\nContent-Length: " + strconv.int_text(len(r.body))
         + ("\r\n\r\n" if keep else "\r\nConnection: close\r\n\r\n")
         + ("" if bare else r.body)
 

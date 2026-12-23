@@ -2,10 +2,10 @@ use std.crypto.ecdsa
 use std.crypto.rsa
 use std.crypto.sha256
 use std.crypto.sha512
-use std.encoding.der
+use std.encoding.asn1
 use std.encoding.pem
 use std.net.url
-use std.text
+use std.strconv
 
 enum Key { Rsa(key: rsa.Key), Ec(kind: ecdsa.Kind, point: bytes), Other }
 enum Signing { ByRsa(digest: i64), ByEc(digest: i64), ByOther }
@@ -53,7 +53,7 @@ fn pair(s: bytes, at: i64) -> i64
     return 10 * (s[at] - '0') + s[at + 1] - '0'
 }
 
-fn seconds(t: der.Item) -> i64
+fn seconds(t: asn1.Item) -> i64
     ensures result == seconds(t)
 {
     let s = t.body
@@ -62,11 +62,11 @@ fn seconds(t: der.Item) -> i64
         at = 2
     }
     assert at == (2 if t.kind == 0x17 else 4)
-    if t.kind != 0x17 and t.kind != 0x18 or len(s) != at + 11 or s[at + 10] != 'Z' or not text.is_number(s[:at + 10]) {
+    if t.kind != 0x17 and t.kind != 0x18 or len(s) != at + 11 or s[at + 10] != 'Z' or not strconv.is_number(s[:at + 10]) {
         assert seconds(t) == -1
         return -1
     }
-    assert text.is_number(s[:at + 10])
+    assert strconv.is_number(s[:at + 10])
     let y2 = pair(s, 0)
     let mut year = 0
     if at == 4 {
@@ -109,10 +109,10 @@ fn bare(s: bytes) -> view bytes
     return s
 }
 
-fn parts(s: bytes, kind: i64) -> [der.Item]
+fn parts(s: bytes, kind: i64) -> [asn1.Item]
     ensures result == parts(s, kind)
 {
-    let got = der.within(s, kind)
+    let got = asn1.within(s, kind)
     match take got {
         All(items) => {
             assert parts(s, kind) == items
@@ -158,7 +158,7 @@ fn allows(usage: bytes, use_of: i64) -> bool
         assert allows(usage, use_of)
         return True
     }
-    let got = der.items(usage)
+    let got = asn1.items(usage)
     match take got {
         Broken => {
             assert not allows(usage, use_of)
@@ -169,7 +169,7 @@ fn allows(usage: bytes, use_of: i64) -> bool
                 assert not allows(usage, use_of)
                 return False
             }
-            if p[0].kind != der.BITS {
+            if p[0].kind != asn1.BITS {
                 assert not allows(usage, use_of)
                 return False
             }
@@ -194,22 +194,22 @@ fn allows_serving(purposes: bytes) -> bool
         assert allows_serving(purposes)
         return True
     }
-    let ps = parts(purposes, der.ROW)
+    let ps = parts(purposes, asn1.ROW)
     let mut k = 0
     while k < len(ps)
         invariant 0 <= k <= len(ps)
-        invariant not any(p.kind == der.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps[:k])
+        invariant not any(p.kind == asn1.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps[:k])
         decreases len(ps) - k
     {
-        if ps[k].kind == der.NAME and (ps[k].body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or ps[k].body == "\x55\x1d\x25\x00") {
-            assert any(p.kind == der.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps)
+        if ps[k].kind == asn1.NAME and (ps[k].body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or ps[k].body == "\x55\x1d\x25\x00") {
+            assert any(p.kind == asn1.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps)
             assert allows_serving(purposes)
             return True
         }
         k += 1
     }
     assert k == len(ps)
-    assert not any(p.kind == der.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps)
+    assert not any(p.kind == asn1.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps)
     assert not allows_serving(purposes)
     return False
 }
@@ -221,7 +221,7 @@ fn is_unknown(e: Extension) -> bool
         and not (e.name == USAGE or e.name == HOSTS or e.name == AUTHORITY or e.name == POLICIES or e.name == PURPOSES)
 }
 
-fn is_flag(p: [der.Item]) -> bool
+fn is_flag(p: [asn1.Item]) -> bool
     ensures result == is_flag(p)
 {
     if len(p) == 0 {
@@ -297,8 +297,8 @@ fn is_host(name: bytes, host: bytes) -> bool
 fn signing_of(algorithm: bytes) -> Signing
     ensures result == signing_of(algorithm)
 {
-    let p = parts(algorithm, der.ROW)
-    if len(p) == 0 or p[0].kind != der.NAME {
+    let p = parts(algorithm, asn1.ROW)
+    if len(p) == 0 or p[0].kind != asn1.NAME {
         assert signing_of(algorithm) == ByOther
         return ByOther
     }
@@ -334,19 +334,19 @@ fn signing_of(algorithm: bytes) -> Signing
 fn key_of(info: bytes) -> Key
     ensures result == key_of(info)
 {
-    let p = parts(info, der.ROW)
-    if len(p) != 2 or p[1].kind != der.BITS or len(p[1].body) == 0 or p[1].body[0] != 0 {
+    let p = parts(info, asn1.ROW)
+    if len(p) != 2 or p[1].kind != asn1.BITS or len(p[1].body) == 0 or p[1].body[0] != 0 {
         assert key_of(info) == Other
         return Other
     }
-    let kind = parts(p[0].whole, der.ROW)
-    if len(kind) != 2 or kind[0].kind != der.NAME {
+    let kind = parts(p[0].whole, asn1.ROW)
+    if len(kind) != 2 or kind[0].kind != asn1.NAME {
         assert key_of(info) == Other
         return Other
     }
     if kind[0].body == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01" {
-        let k = parts(p[1].body[1:], der.ROW)
-        if len(k) != 2 or k[0].kind != der.NUMBER or k[1].kind != der.NUMBER {
+        let k = parts(p[1].body[1:], asn1.ROW)
+        if len(k) != 2 or k[0].kind != asn1.NUMBER or k[1].kind != asn1.NUMBER {
             assert key_of(info) == Other
             return Other
         }
@@ -377,17 +377,17 @@ fn key_of(info: bytes) -> Key
 fn is_extension(s: bytes) -> bool
     ensures result == is_extension(s)
 {
-    let p = parts(s, der.ROW)
+    let p = parts(s, asn1.ROW)
     if not (len(p) == 2 or len(p) == 3 and p[1].kind == 0x01 and len(p[1].body) == 1) {
         assert not is_extension(s)
         return False
     }
     assert len(p) == 2 or len(p) == 3
-    if p[0].kind != der.NAME {
+    if p[0].kind != asn1.NAME {
         assert not is_extension(s)
         return False
     }
-    if p[len(p) - 1].kind != der.BYTES {
+    if p[len(p) - 1].kind != asn1.BYTES {
         assert not is_extension(s)
         return False
     }
@@ -399,7 +399,7 @@ fn extension(s: bytes) -> Extension
     requires is_extension(s)
     ensures result == extension(s)
 {
-    let p = parts(s, der.ROW)
+    let p = parts(s, asn1.ROW)
     assert len(p) == 2 or len(p) == 3
     let mut critical = False
     if len(p) == 3 {
@@ -417,7 +417,7 @@ fn extension(s: bytes) -> Extension
     return ext
 }
 
-fn extension_items(fields: [der.Item]) -> [der.Item]
+fn extension_items(fields: [asn1.Item]) -> [asn1.Item]
     requires len(fields) > 0
     ensures result == extension_items(fields)
 {
@@ -427,13 +427,13 @@ fn extension_items(fields: [der.Item]) -> [der.Item]
         assert extension_items(fields) == []
         return []
     }
-    let res = parts(outer[0].whole, der.ROW)
-    assert res == parts(outer[0].whole, der.ROW)
+    let res = parts(outer[0].whole, asn1.ROW)
+    assert res == parts(outer[0].whole, asn1.ROW)
     assert res == extension_items(fields)
     return res
 }
 
-fn extensions_ok(items: [der.Item]) -> bool
+fn extensions_ok(items: [asn1.Item]) -> bool
     ensures result == all(is_extension(e.whole) for e in items)
 {
     for i in range(len(items))
@@ -448,7 +448,7 @@ fn extensions_ok(items: [der.Item]) -> bool
     return True
 }
 
-fn extensions_of(fields: [der.Item]) -> [Extension]
+fn extensions_of(fields: [asn1.Item]) -> [Extension]
     requires len(fields) > 0
     requires all(is_extension(e.whole) for e in extension_items(fields))
     ensures result == [extension(e.whole) for e in extension_items(fields)]
@@ -472,10 +472,10 @@ fn extensions_of(fields: [der.Item]) -> [Extension]
 }
 
 fn host_list(value: bytes) -> [bytes]
-    ensures result == [url.lowered(h.body) for h in parts(value, der.ROW) if h.kind == 0x82]
+    ensures result == [url.lowered(h.body) for h in parts(value, asn1.ROW) if h.kind == 0x82]
 {
-    let ps = parts(value, der.ROW)
-    assert ps == parts(value, der.ROW)
+    let ps = parts(value, asn1.ROW)
+    assert ps == parts(value, asn1.ROW)
     let mut out: [bytes] = []
     out.reserve(len(ps))
     for i in range(len(ps))
@@ -488,7 +488,7 @@ fn host_list(value: bytes) -> [bytes]
         }
     }
     assert out == [url.lowered(h.body) for h in ps if h.kind == 0x82]
-    assert out == [url.lowered(h.body) for h in parts(value, der.ROW) if h.kind == 0x82]
+    assert out == [url.lowered(h.body) for h in parts(value, asn1.ROW) if h.kind == 0x82]
     return out
 }
 
@@ -512,7 +512,7 @@ fn any_unknown(es: [Extension]) -> bool
     return False
 }
 
-fn cert_of(outer: [der.Item], fields: [der.Item], at: i64, since: i64, until: i64) -> Cert
+fn cert_of(outer: [asn1.Item], fields: [asn1.Item], at: i64, since: i64, until: i64) -> Cert
     requires len(outer) == 3
     requires len(outer[2].body) >= 1
     requires 0 <= at and len(fields) >= at + 6
@@ -523,17 +523,17 @@ fn cert_of(outer: [der.Item], fields: [der.Item], at: i64, since: i64, until: i6
     assert es == [extension(e.whole) for e in extension_items(fields)]
     let auth_value = value_of(es, AUTHORITY, 0)
     assert auth_value == value_of(es, AUTHORITY, 0)
-    let limits = parts(auth_value, der.ROW)
-    assert limits == parts(value_of(es, AUTHORITY, 0), der.ROW)
+    let limits = parts(auth_value, asn1.ROW)
+    assert limits == parts(value_of(es, AUTHORITY, 0), asn1.ROW)
     let mut depth = -1
-    if len(limits) == 2 and limits[1].kind == der.NUMBER and len(limits[1].body) == 1 {
+    if len(limits) == 2 and limits[1].kind == asn1.NUMBER and len(limits[1].body) == 1 {
         depth = limits[1].body[0]
     }
-    assert depth == (limits[1].body[0] if len(limits) == 2 and limits[1].kind == der.NUMBER and len(limits[1].body) == 1 else -1)
+    assert depth == (limits[1].body[0] if len(limits) == 2 and limits[1].kind == asn1.NUMBER and len(limits[1].body) == 1 else -1)
     let hosts_value = value_of(es, HOSTS, 0)
     assert hosts_value == value_of(es, HOSTS, 0)
     let hosts = host_list(hosts_value)
-    assert hosts == [url.lowered(h.body) for h in parts(value_of(es, HOSTS, 0), der.ROW) if h.kind == 0x82]
+    assert hosts == [url.lowered(h.body) for h in parts(value_of(es, HOSTS, 0), asn1.ROW) if h.kind == 0x82]
     let usage = value_of(es, USAGE, 0)
     assert usage == value_of(es, USAGE, 0)
     let purposes = value_of(es, PURPOSES, 0)
@@ -569,12 +569,12 @@ fn cert_of(outer: [der.Item], fields: [der.Item], at: i64, since: i64, until: i6
 fn read(s: bytes) -> Read
     implements read
 {
-    let outer = parts(s, der.ROW)
-    if len(outer) != 3 or outer[2].kind != der.BITS or len(outer[2].body) == 0 or outer[2].body[0] != 0 {
+    let outer = parts(s, asn1.ROW)
+    if len(outer) != 3 or outer[2].kind != asn1.BITS or len(outer[2].body) == 0 or outer[2].body[0] != 0 {
         assert read(s) == Bad
         return Bad
     }
-    let fields = parts(outer[0].whole, der.ROW)
+    let fields = parts(outer[0].whole, asn1.ROW)
     let mut at = 0
     if len(fields) > 0 and fields[0].kind == 0xa0 {
         at = 1
@@ -584,7 +584,7 @@ fn read(s: bytes) -> Read
         assert read(s) == Bad
         return Bad
     }
-    let times = parts(fields[at + 3].whole, der.ROW)
+    let times = parts(fields[at + 3].whole, asn1.ROW)
     if len(times) != 2 {
         assert read(s) == Bad
         return Bad
@@ -687,8 +687,8 @@ fn is_ec_signed(kind: ecdsa.Kind, point: bytes, digest_of: bytes, signature: byt
     requires 1 <= len(digest_of) and len(digest_of) <= 64
     ensures result == is_ec_signed(kind, point, digest_of, signature)
 {
-    let p = parts(signature, der.ROW)
-    if len(p) != 2 or p[0].kind != der.NUMBER or p[1].kind != der.NUMBER {
+    let p = parts(signature, asn1.ROW)
+    if len(p) != 2 or p[0].kind != asn1.NUMBER or p[1].kind != asn1.NUMBER {
         assert not is_ec_signed(kind, point, digest_of, signature)
         return False
     }

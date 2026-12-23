@@ -273,7 +273,7 @@ func (g *gen) spread(st *state, e *core.Expr) *kernel.Term {
 	for _, t := range g.stored(one, f.Result) {
 		st.assume(kernel.Forall(i, kernel.Or(apart, t)))
 	}
-	for _, c := range g.ensures(f, in, in, one) {
+	for _, c := range g.ensures(f, in, in, one, true) {
 		st.assume(kernel.Forall(i, kernel.Or(apart, c.f)))
 	}
 	return out
@@ -330,7 +330,7 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 		result = g.fresh(f.Name, sortOf(f.Result))
 		st.assume(g.stored(result, f.Result)...)
 	}
-	for _, c := range g.ensures(f, in, final, result) {
+	for _, c := range g.ensures(f, in, final, result, true) {
 		st.assume(c.f)
 	}
 	return result

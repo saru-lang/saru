@@ -59,6 +59,8 @@ type gen struct {
 	name  string
 	entry env
 	rank  []*kernel.Term
+	// stdProved says that the standard library was proved before.
+	stdProved bool
 	// skip says that the claims at hand were shown for all types at once.
 	skip bool
 	// breaks holds what follows each loop around the statement at hand.
@@ -87,9 +89,24 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 // learns it from the read, and this is for proofs.
 func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 	lists := map[int]*big.Int{} // the largest element of each
-	for n, v := range st.env {
-		if t := g.fn.Locals[n].Type; t != nil && t.IsSeq() && t.Elem.Unsigned() > 0 {
+	var add func(v *kernel.Term, t *core.Type)
+	add = func(v *kernel.Term, t *core.Type) {
+		switch {
+		case t.IsSeq() && t.Elem.Unsigned() > 0:
 			lists[v.Key()] = t.Elem.Most()
+		case t.Kind == core.Named:
+			if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil {
+				for i, f := range d.Machine[0].Fields {
+					if !f.Ghost {
+						add(field(v, 0, i, sortOf(f.Type)), f.Type)
+					}
+				}
+			}
+		}
+	}
+	for n, v := range st.env {
+		if t := g.fn.Locals[n].Type; t != nil {
+			add(v, t)
 		}
 	}
 	var out []*kernel.Term

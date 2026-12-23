@@ -1,6 +1,6 @@
 # The Adler-32 checksum (RFC 1950) of a file, as a number.
 
-use std.text
+use std.strconv
 
 const PRIME = 65521   # the largest prime below 2 ** 16
 
@@ -15,4 +15,4 @@ def sums(s: bytes, n: int) -> Sums:
 
 spec checksum(input: bytes) -> bytes:
     last = sums(input, len(input))
-    return text.int_text(last.b * 65536 + last.a)
+    return strconv.int_text(last.b * 65536 + last.a)

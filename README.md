@@ -23,13 +23,15 @@ The standard library in `std/` is written in the language itself and proved like
 
 Packages that anyone can publish are for what has many good answers or changes quickly: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML, toolkits for user interfaces. When such a package lacks something below it, the standard library gets that part.
 
-Most of that scope is still to be written. There are:
+Most of that scope is still to be written. There are, under `std`:
 
-- `std.text`: numbers, splitting and joining bytes
-- `std.map`: a hash table
-- `std.app`: programs that use files, TCP connections, the clock and the terminal
-- `std.net.http`: an HTTP/1.1 server that keeps its state in a log
-- `std.sys`: the system calls below the others, which only the standard library can use
+- `strings`, `strconv`, `map`, `math.bits`: texts, numbers in text, a hash table, operations on bits
+- `os`, `net`, `time`: programs that use files, the terminal, TCP connections and the clock
+- `net.http`, `net.url`, `net.netip`: HTTP/1.1, whose server keeps its state in a log, URLs and addresses
+- `crypto`: hashes, HMAC, HKDF, key agreement, certificates and checking signatures
+- `encoding`: Base64, hexadecimal digits, PEM and ASN.1
+
+[std/README.md](std/README.md) lists every module, and what is still missing.
 
 A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `attest add DIR github.com/owner/name` writes the version and a digest of its content to `attest.deps`. A package from elsewhere gets no more trust than the code at hand:
 
@@ -51,6 +53,7 @@ A package is a git repository, a version of it is a tag such as `v1.2.0`, and th
 | `shop` | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
 | `tasks` | A to-do list in a file, as a command-line program; writing it never loses a task that it had, and a file that cannot be read stays as it is |
 | `matrix` | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the spec |
+| `fetch` | A command that prints what an address of the web gives, over HTTP or HTTPS; it shows a reply only when it is whole |
 | `compiler` | Compiling arithmetic for a stack machine keeps its value |
 
 ## Use
@@ -64,7 +67,7 @@ bin/attest run examples/basics sort 3 1 2
 
 | Command | What it does |
 | --- | --- |
-| `check DIR` | Proves the package. Where a proof fails, it looks for an input that shows the mistake |
+| `check DIR` | Proves the package. Where a proof fails, it looks for an input that shows the mistake. `check std.net.url` proves a module of the standard library |
 | `run DIR FUNCTION [ARGUMENTS]` | Proves the package and runs a function, a program or a service of it |
 | `build DIR FUNCTION` | Proves the package and writes an executable, to the file that `-o` names |
 | `perf DIR FUNCTION [ARGUMENTS]` | Proves the package, measures the time and memory of a function, and shows the lines that take the most time |
@@ -74,6 +77,12 @@ bin/attest run examples/basics sort 3 1 2
 There is no `test` command, because a proof covers every input. What a proof cannot tell is whether the spec asks for the right thing. For that, write a `law`, which is proved as well, or `run` the function on an example.
 
 `build --target linux-arm64` or `--target macos-arm64` builds for the other system.
+
+A program reaches the network as well:
+
+```sh
+bin/attest run examples/fetch fetch https://api.github.com/zen
+```
 
 A service runs until it is stopped. It takes a port, on which it answers this machine only, and the file of its log:
 
@@ -120,18 +129,21 @@ A proof is worth as much as the parts below, because nothing checks them except 
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
 - `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, including the code that reads arguments, prints results and runs threads.
 - `pkg/packages`, which checks that a package is the one whose digest `attest.deps` has.
-- `std/sys`, whose contracts say what each system call does.
+- `std/syscall`, whose contracts say what each system call does.
+- The build of the toolchain. Its tests prove the standard library, and a check of a package relies on that. `check std.net.url` proves a module of it on this machine.
 - The Go toolchain, the operating system and the processor.
 
 A test evaluates the kernel's rules about numbers and lists on random values, and another runs the built examples against their specs.
 
-The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel checks each again. Those of a package are in its `.attest/`, those of the standard library in the cache folder of the user.
+The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel checks each again. Those of a package are in its `.attest/`, and those of `check std.NAME` in the cache folder of the user.
 
 ## Limits
 
-- A program does one thing at a time and waits for it. It cannot listen for connections, start other programs or react to signals, and its connections are TCP over IPv4 without TLS.
-- Proved of `std.app` is that a program asks for what its spec says. That the system then does so rests on tests, and so does the search for the address of a host.
-- A service runs on one thread and listens on 127.0.0.1. It has no TLS, never closes an idle connection, refuses chunked requests with status 501, and its log only grows.
+- A program does one thing at a time and waits for it. It cannot listen for connections, start other programs or react to signals, and its connections are TCP over IPv4, with TLS 1.3 or without.
+- Nobody but its authors has examined the cryptography. That it computes what the standards say is proved, on the specs in `std/crypto`. That the time it takes tells nothing about a secret is not.
+- TLS reaches servers that have TLS 1.3 with X25519 and ChaCha20-Poly1305. It does not look up whether a certificate was revoked.
+- Proved of `std.os` is that a program asks for what its spec says. That the system then does so rests on tests, and so does the search for the address of a host.
+- A service runs on one thread and listens on 127.0.0.1. It has no TLS, never closes an idle connection, and its log only grows.
 - `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
 - Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the spec, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
 - Everything in a package can be used by others: there is no way yet to keep a function of a module to itself.
@@ -145,3 +157,5 @@ The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel 
 go vet ./... && go test ./...
 MUTANTS=1000 go test -timeout 0 -run Mutants ./pkg/toolchain   # slow: every small change to every package
 ```
+
+The compiler contains the standard library. To check a change to it without a new build, name the directory: `ATTEST_STD=std bin/attest check std.net.url`. Every check then proves the library as well.

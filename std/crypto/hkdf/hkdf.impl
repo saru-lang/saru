@@ -1,0 +1,124 @@
+use std.crypto.hmac
+
+proof fn part_len(key: bytes, info: bytes, n: int)
+    requires n >= 1
+    ensures len(part(key, info, n)) == 32
+{
+    assert part(key, info, n) == hmac.hmac(key, part(key, info, n - 1) + info + [n])
+    proof hmac.hmac_len(key, part(key, info, n - 1) + info + [n])
+}
+
+proof fn parts_len(key: bytes, info: bytes, n: int)
+    requires n >= 0
+    ensures len(parts(key, info, n)) == 32 * n
+    decreases n
+{
+    if n > 0 {
+        proof parts_len(key, info, n - 1)
+        proof part_len(key, info, n)
+        assert parts(key, info, n) == parts(key, info, n - 1) + part(key, info, n)
+    }
+}
+
+fn extract(salt: bytes, secret: bytes) -> bytes
+    implements extract
+{
+    return hmac.hmac(salt, secret)
+}
+
+proof fn concat_prefix_left(a: bytes, b: bytes, n: int)
+    requires 0 <= n and n <= len(a)
+    ensures (a + b)[:n] == a[:n]
+    decreases n
+{
+    if n > 0 {
+        proof concat_prefix_left(a, b, n - 1)
+        assert (a + b)[:n] == (a + b)[:n - 1] + [(a + b)[n - 1]]
+        assert a[:n] == a[:n - 1] + [a[n - 1]]
+        assert (a + b)[n - 1] == a[n - 1]
+    }
+}
+
+proof fn concat_prefix_right(a: bytes, b: bytes, n: int)
+    requires len(a) <= n and n <= len(a) + len(b)
+    ensures (a + b)[:n] == a + b[:n - len(a)]
+    decreases n - len(a)
+{
+    if n > len(a) {
+        proof concat_prefix_right(a, b, n - 1)
+        assert (a + b)[:n] == (a + b)[:n - 1] + [(a + b)[n - 1]]
+        assert b[:n - len(a)] == b[:n - 1 - len(a)] + [b[n - 1 - len(a)]]
+        assert (a + b)[n - 1] == b[n - 1 - len(a)]
+    } else {
+        proof concat_prefix_left(a, b, n)
+        assert b[:0] == ""
+    }
+}
+
+proof fn slice_whole(a: bytes, n: int)
+    requires n >= len(a)
+    ensures a[:n] == a
+{
+}
+
+fn expand(key: bytes, info: bytes, length: i64) -> bytes
+    implements expand
+{
+    let count = (length + 31) // 32
+    let mut out: bytes = []
+    out.reserve(length)
+    let mut last: bytes = []
+    let mut msg: bytes = []
+    msg.reserve(32 + len(info) + 1)
+    for i in range(count)
+        invariant 0 <= i <= count
+        invariant last == part(key, info, i)
+        invariant out == parts(key, info, i)[:length]
+        invariant len(parts(key, info, i)) == 32 * i
+    {
+        assert 32 * i < length
+        proof parts_len(key, info, i)
+        assert len(last) == 0 or len(last) == 32
+        msg.clear()
+        assert msg == ""
+        msg.append(last)
+        assert msg == last
+        msg.append(info)
+        assert msg == last + info
+        assert i + 1 < 256
+        msg.push(i + 1)
+        assert msg == last + info + [i + 1]
+        assert msg == part(key, info, i) + info + [i + 1]
+        let next = hmac.hmac(key, msg)
+        assert next == hmac.hmac(key, part(key, info, i) + info + [i + 1])
+        assert next == part(key, info, i + 1)
+        proof part_len(key, info, i + 1)
+        assert len(next) == 32
+        let mut need = 32
+        if length - 32 * i < 32 {
+            need = length - 32 * i
+        }
+        assert 1 <= need and need <= 32
+        proof slice_whole(parts(key, info, i), length)
+        assert out == parts(key, info, i)
+        out.append(next[:need])
+        assert out == parts(key, info, i) + next[:need]
+        assert parts(key, info, i + 1) == parts(key, info, i) + next
+        assert len(parts(key, info, i)) == 32 * i
+        assert need == length - 32 * i or (need == 32 and length - 32 * i >= 32)
+        if length <= 32 * (i + 1) {
+            proof concat_prefix_right(parts(key, info, i), next, length)
+            assert out == parts(key, info, i + 1)[:length]
+        } else {
+            assert need == 32
+            assert out == parts(key, info, i + 1)
+            proof slice_whole(parts(key, info, i + 1), length)
+            assert out == parts(key, info, i + 1)[:length]
+        }
+        last = next
+        proof parts_len(key, info, i + 1)
+        assert len(parts(key, info, i + 1)) == 32 * (i + 1)
+    }
+    assert count == (length + 31) // 32
+    return out
+}

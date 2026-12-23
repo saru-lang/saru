@@ -1,0 +1,152 @@
+use std.internal.dns
+use std.strconv
+use std.strings
+use std.syscall
+
+enum Ask {
+    Connect(host: bytes, port: i64)
+    Secure(host: bytes, port: i64)
+    Send(id: i64, data: bytes)
+    Receive(id: i64)
+    Close(id: i64)
+}
+
+# An address is a number here, whose first byte is the highest.
+
+# The address that s writes as four numbers with dots, or -1.
+fn address_in(s: bytes) -> i64
+    ensures -1 <= result < 4294967296
+{
+    let parts = strings.split(s, '.')
+    if len(parts) != 4 {
+        return -1
+    }
+    let mut out = 0
+    let mut least = 1
+    for i in range(4)
+        invariant least == (1 if i == 0 else 256 if i == 1 else 65536 if i == 2 else 16777216 if i == 3 else 4294967296)
+        invariant 0 <= out < least
+    {
+        if len(parts[i]) > 3 or not strconv.is_number(parts[i]) {
+            return -1
+        }
+        let n = strconv.number(parts[i])
+        if n < 0 or n > 255 {
+            return -1
+        }
+        out = out * 256 + n
+        least = least * 256
+    }
+    return out
+}
+
+# Gives the number of a connection, or an error.
+fn connect(host: bytes, port: i64) -> i64
+    requires 0 <= port < 65536
+    ensures -4096 < result < syscall.MOST
+{
+    let mut address = address_in(host)
+    if host == "localhost" {
+        address = 2130706433
+    }
+    if address < 0 {
+        address = address_of(host)
+    }
+    if address < 0 {
+        return -UNKNOWN_HOST
+    }
+    return syscall.connect(address, port, 0, 30)
+}
+
+fn address_of(host: bytes) -> i64
+    ensures -4096 < result < 4294967296
+{
+    let name = syscall.ended(host)
+    if len(name) == 0 {
+        return -1
+    }
+    let address = syscall.resolve(name)
+    if address != syscall.NO_LIBRARY {
+        return address
+    }
+    return ask_server(host)
+}
+
+# Asks the name server that the system uses for the address of a host.
+fn ask_server(host: bytes) -> i64
+    ensures -1 <= result < 4294967296
+{
+    let id = syscall.random() % 65536
+    match dns.question(id, host, dns.V4) {
+        Ask(query) => {
+            if len(query) < 12 {
+                return -1
+            }
+            let server = name_server()
+            if server < 0 {
+                return -1
+            }
+            for attempt in range(3) {
+                let socket = syscall.connect(server, 53, 1, 2)
+                if socket < 0 {
+                    return -1
+                }
+                let mut reply: bytes = []
+                reply.reserve(4096)
+                let sent = syscall.put(socket, query)
+                let n = syscall.read(socket, mut reply)
+                let done = syscall.close(socket)
+                if n > 0 {
+                    return first_address(dns.answer(query, reply, dns.V4))
+                }
+            }
+        }
+        NoName => {
+        }
+    }
+    return -1
+}
+
+fn first_address(answer: dns.Answer) -> i64
+    ensures -1 <= result < 4294967296
+{
+    match answer {
+        Found(addresses) => {
+            if len(addresses) > 0 {
+                if len(addresses[0]) == 4 {
+                    let a = 256 * addresses[0][0] + addresses[0][1]
+                    return 65536 * a + 256 * addresses[0][2] + addresses[0][3]
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return -1
+}
+
+# The first line of the system's settings that names a server by its address.
+fn name_server() -> i64
+    ensures -1 <= result < 4294967296
+{
+    let file = syscall.open_to("/etc/resolv.conf\0", 0, 0)
+    if file < 0 {
+        return -1
+    }
+    let mut data: bytes = []
+    data.reserve(4096)
+    let code = syscall.read_all(file, mut data)
+    let done = syscall.close(file)
+    let lines = strings.split(data, '\n')
+    for i in range(len(lines)) {
+        if len(lines[i]) > 11 {
+            if lines[i][:11] == "nameserver " {
+                let server = address_in(lines[i][11:])
+                if server >= 0 {
+                    return server
+                }
+            }
+        }
+    }
+    return -1
+}

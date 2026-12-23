@@ -1,0 +1,645 @@
+use std.math.bits
+
+struct State {
+    a: u32, b: u32, c: u32, d: u32,
+    e: u32, f: u32, g: u32, h: u32,
+    i: u32, j: u32, k: u32, l: u32,
+    m: u32, n: u32, o: u32, p: u32
+}
+
+struct Four { a: i64, b: i64, c: i64, d: i64 }
+
+proof fn mask_eq(x: int)
+    ensures (x & 0xffffffff) == x % WORD
+    ensures 0 <= (x & 0xffffffff) < WORD
+{
+    assert bits.two(32) == WORD
+    proof bits.both_low(x, 32)
+    proof bits.both_fits(x, 0xffffffff)
+}
+
+fn add_word(a: i64, b: i64) -> i64
+    requires 0 <= a < WORD and 0 <= b < WORD
+    ensures result == (a + b) % WORD
+    ensures 0 <= result < WORD
+{
+    let v = a + b
+    proof mask_eq(v)
+    return v & 0xffffffff
+}
+
+fn rot16(x: i64) -> i64
+    requires 0 <= x < WORD
+    ensures result == turned(x, 16)
+    ensures 0 <= result < WORD
+{
+    assert bits.two(16) == 65536
+    let v = (x << 16) | (x >> 16)
+    proof mask_eq(v)
+    let r = v & 0xffffffff
+    assert r == turned(x, 16)
+    return r
+}
+
+fn rot12(x: i64) -> i64
+    requires 0 <= x < WORD
+    ensures result == turned(x, 12)
+    ensures 0 <= result < WORD
+{
+    assert bits.two(12) == 4096 and bits.two(20) == 0x100000
+    let v = (x << 12) | (x >> 20)
+    proof mask_eq(v)
+    let r = v & 0xffffffff
+    assert r == turned(x, 12)
+    return r
+}
+
+fn rot8(x: i64) -> i64
+    requires 0 <= x < WORD
+    ensures result == turned(x, 8)
+    ensures 0 <= result < WORD
+{
+    assert bits.two(8) == 256 and bits.two(24) == 0x1000000
+    let v = (x << 8) | (x >> 24)
+    proof mask_eq(v)
+    let r = v & 0xffffffff
+    assert r == turned(x, 8)
+    return r
+}
+
+fn rot7(x: i64) -> i64
+    requires 0 <= x < WORD
+    ensures result == turned(x, 7)
+    ensures 0 <= result < WORD
+{
+    assert bits.two(7) == 128 and bits.two(25) == 0x2000000
+    let v = (x << 7) | (x >> 25)
+    proof mask_eq(v)
+    let r = v & 0xffffffff
+    assert r == turned(x, 7)
+    return r
+}
+
+fn quarter_impl(s: Four) -> Four
+    requires 0 <= s.a < WORD and 0 <= s.b < WORD and 0 <= s.c < WORD and 0 <= s.d < WORD
+    ensures result == quarter(s)
+    ensures 0 <= result.a < WORD and 0 <= result.b < WORD and 0 <= result.c < WORD and 0 <= result.d < WORD
+{
+    let a1 = add_word(s.a, s.b)
+    let d1 = rot16(s.d ^ a1)
+    let c1 = add_word(s.c, d1)
+    let b1 = rot12(s.b ^ c1)
+    let a2 = add_word(a1, b1)
+    let d2 = rot8(d1 ^ a2)
+    let c2 = add_word(c1, d2)
+    let b2 = rot7(b1 ^ c2)
+    return Four(a2, b2, c2, d2)
+}
+
+fn double_round_impl(s: State) -> State
+    requires 0 <= s.a < WORD and 0 <= s.b < WORD and 0 <= s.c < WORD and 0 <= s.d < WORD
+    requires 0 <= s.e < WORD and 0 <= s.f < WORD and 0 <= s.g < WORD and 0 <= s.h < WORD
+    requires 0 <= s.i < WORD and 0 <= s.j < WORD and 0 <= s.k < WORD and 0 <= s.l < WORD
+    requires 0 <= s.m < WORD and 0 <= s.n < WORD and 0 <= s.o < WORD and 0 <= s.p < WORD
+    ensures result == double_round(s)
+    ensures 0 <= result.a < WORD and 0 <= result.b < WORD and 0 <= result.c < WORD and 0 <= result.d < WORD
+    ensures 0 <= result.e < WORD and 0 <= result.f < WORD and 0 <= result.g < WORD and 0 <= result.h < WORD
+    ensures 0 <= result.i < WORD and 0 <= result.j < WORD and 0 <= result.k < WORD and 0 <= result.l < WORD
+    ensures 0 <= result.m < WORD and 0 <= result.n < WORD and 0 <= result.o < WORD and 0 <= result.p < WORD
+{
+    let v = quarter_impl(Four(s.a, s.e, s.i, s.m))
+    let w = quarter_impl(Four(s.b, s.f, s.j, s.n))
+    let x = quarter_impl(Four(s.c, s.g, s.k, s.o))
+    let y = quarter_impl(Four(s.d, s.h, s.l, s.p))
+    let p = quarter_impl(Four(v.a, w.b, x.c, y.d))
+    let q = quarter_impl(Four(w.a, x.b, y.c, v.d))
+    let r = quarter_impl(Four(x.a, y.b, v.c, w.d))
+    let t = quarter_impl(Four(y.a, v.b, w.c, x.d))
+    return State(p.a, q.a, r.a, t.a, t.b, p.b, q.b, r.b, r.c, t.c, p.c, q.c, q.d, r.d, t.d, p.d)
+}
+
+fn byte_of(s: bytes, at: i64) -> i64
+    requires 0 <= at < len(s)
+    ensures 0 <= result < 256
+    ensures result == s[at]
+{
+    return s[at]
+}
+
+fn word_at_impl(s: bytes, at: i64) -> i64
+    requires 0 <= at and at + 4 <= len(s)
+    ensures result == word_at(s, at)
+    ensures 0 <= result < WORD
+{
+    let b0 = byte_of(s, at)
+    let b1 = byte_of(s, at + 1)
+    let b2 = byte_of(s, at + 2)
+    let b3 = byte_of(s, at + 3)
+    let v = b0 + b1 * 0x100 + b2 * 0x10000 + b3 * 0x1000000
+    assert v == word_at(s, at)
+    assert 0 <= v < WORD
+    return v
+}
+
+fn start_state(key: bytes, count: i64, nonce: bytes) -> State
+    requires len(key) == 32 and len(nonce) == 12
+    requires 0 <= count < WORD
+    ensures result == start(key, count, nonce)
+    ensures 0 <= result.a < WORD and 0 <= result.b < WORD and 0 <= result.c < WORD and 0 <= result.d < WORD
+    ensures 0 <= result.e < WORD and 0 <= result.f < WORD and 0 <= result.g < WORD and 0 <= result.h < WORD
+    ensures 0 <= result.i < WORD and 0 <= result.j < WORD and 0 <= result.k < WORD and 0 <= result.l < WORD
+    ensures 0 <= result.m < WORD and 0 <= result.n < WORD and 0 <= result.o < WORD and 0 <= result.p < WORD
+{
+    let k0 = word_at_impl(key, 0)
+    let k1 = word_at_impl(key, 4)
+    let k2 = word_at_impl(key, 8)
+    let k3 = word_at_impl(key, 12)
+    let k4 = word_at_impl(key, 16)
+    let k5 = word_at_impl(key, 20)
+    let k6 = word_at_impl(key, 24)
+    let k7 = word_at_impl(key, 28)
+    let n0 = word_at_impl(nonce, 0)
+    let n1 = word_at_impl(nonce, 4)
+    let n2 = word_at_impl(nonce, 8)
+    assert count % WORD == count
+    return State(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        k0, k1, k2, k3, k4, k5, k6, k7, count, n0, n1, n2)
+}
+
+proof fn low8(x: int)
+    ensures (x & 0xff) == x % 0x100
+    ensures 0 <= (x & 0xff) < 256
+{
+    assert bits.two(8) == 0x100
+    proof bits.both_low(x, 8)
+    proof bits.both_fits(x, 0xff)
+}
+
+def words_state(s: State) -> bool:
+    return 0 <= s.a < WORD and 0 <= s.b < WORD and 0 <= s.c < WORD and 0 <= s.d < WORD
+        and 0 <= s.e < WORD and 0 <= s.f < WORD and 0 <= s.g < WORD and 0 <= s.h < WORD
+        and 0 <= s.i < WORD and 0 <= s.j < WORD and 0 <= s.k < WORD and 0 <= s.l < WORD
+        and 0 <= s.m < WORD and 0 <= s.n < WORD and 0 <= s.o < WORD and 0 <= s.p < WORD
+
+fn run_rounds(s: State) -> State
+    requires words_state(s)
+    ensures result == rounds(s, 10)
+    ensures words_state(result)
+{
+    let mut cur = s
+    for r in range(10)
+        invariant cur == rounds(s, r)
+        invariant words_state(cur)
+    {
+        assert rounds(s, r + 1) == double_round(rounds(s, r))
+        cur = double_round_impl(cur)
+        assert cur == double_round(rounds(s, r))
+    }
+    assert rounds(s, 10) == rounds(s, 10)
+    return cur
+}
+
+def word_of(s: State, k: int) -> int:
+    if k == 0: return s.a
+    if k == 1: return s.b
+    if k == 2: return s.c
+    if k == 3: return s.d
+    if k == 4: return s.e
+    if k == 5: return s.f
+    if k == 6: return s.g
+    if k == 7: return s.h
+    if k == 8: return s.i
+    if k == 9: return s.j
+    if k == 10: return s.k
+    if k == 11: return s.l
+    if k == 12: return s.m
+    if k == 13: return s.n
+    if k == 14: return s.o
+    return s.p
+
+fn state_word(s: State, k: i64) -> i64
+    requires words_state(s) and 0 <= k < 16
+    ensures result == word_of(s, k)
+    ensures 0 <= result < WORD
+{
+    if k == 0 {
+        return s.a
+    }
+    if k == 1 {
+        return s.b
+    }
+    if k == 2 {
+        return s.c
+    }
+    if k == 3 {
+        return s.d
+    }
+    if k == 4 {
+        return s.e
+    }
+    if k == 5 {
+        return s.f
+    }
+    if k == 6 {
+        return s.g
+    }
+    if k == 7 {
+        return s.h
+    }
+    if k == 8 {
+        return s.i
+    }
+    if k == 9 {
+        return s.j
+    }
+    if k == 10 {
+        return s.k
+    }
+    if k == 11 {
+        return s.l
+    }
+    if k == 12 {
+        return s.m
+    }
+    if k == 13 {
+        return s.n
+    }
+    if k == 14 {
+        return s.o
+    }
+    return s.p
+}
+
+fn stream_word(x: i64, y: i64) -> Four
+    requires 0 <= x < WORD and 0 <= y < WORD
+    ensures result.a == word_bytes(x, y)[0] and 0 <= result.a < 256
+    ensures result.b == word_bytes(x, y)[1] and 0 <= result.b < 256
+    ensures result.c == word_bytes(x, y)[2] and 0 <= result.c < 256
+    ensures result.d == word_bytes(x, y)[3] and 0 <= result.d < 256
+{
+    let n = add_word(x, y)
+    assert bits.two(8) == 0x100 and bits.two(16) == 0x10000 and bits.two(24) == 0x1000000
+    let b0 = n & 0xff
+    proof low8(n)
+    let b1 = (n >> 8) & 0xff
+    proof low8(n >> 8)
+    assert n >> 8 == n // 0x100
+    assert b1 == n // 0x100 % 0x100
+    let b2 = (n >> 16) & 0xff
+    proof low8(n >> 16)
+    assert n >> 16 == n // 0x10000
+    assert b2 == n // 0x10000 % 0x100
+    let b3 = (n >> 24) & 0xff
+    proof low8(n >> 24)
+    assert n >> 24 == n // 0x1000000
+    assert b3 == n // 0x1000000 % 0x100
+    assert b3 == n // 0x1000000
+    assert b0 == word_bytes(x, y)[0] and b1 == word_bytes(x, y)[1] and b2 == word_bytes(x, y)[2] and b3 == word_bytes(x, y)[3]
+    return Four(b0, b1, b2, b3)
+}
+def stream_block(s: State, t: State) -> bytes:
+    return word_bytes(s.a, t.a) + word_bytes(s.b, t.b) + word_bytes(s.c, t.c) + word_bytes(s.d, t.d)
+        + word_bytes(s.e, t.e) + word_bytes(s.f, t.f) + word_bytes(s.g, t.g) + word_bytes(s.h, t.h)
+        + word_bytes(s.i, t.i) + word_bytes(s.j, t.j) + word_bytes(s.k, t.k) + word_bytes(s.l, t.l)
+        + word_bytes(s.m, t.m) + word_bytes(s.n, t.n) + word_bytes(s.o, t.o) + word_bytes(s.p, t.p)
+
+proof fn stream_word_at(s: State, t: State, k: int)
+    requires 0 <= k < 16
+    ensures all(stream_block(s, t)[4 * k + r] == word_bytes(word_of(s, k), word_of(t, k))[r] for r in range(4))
+{
+    if k == 0 {
+        assert word_of(s, k) == s.a and word_of(t, k) == t.a
+        assert stream_block(s, t)[0] == word_bytes(s.a, t.a)[0]
+        assert stream_block(s, t)[1] == word_bytes(s.a, t.a)[1]
+        assert stream_block(s, t)[2] == word_bytes(s.a, t.a)[2]
+        assert stream_block(s, t)[3] == word_bytes(s.a, t.a)[3]
+    }
+    else if k == 1 {
+        assert word_of(s, k) == s.b and word_of(t, k) == t.b
+        assert stream_block(s, t)[4] == word_bytes(s.b, t.b)[0]
+        assert stream_block(s, t)[5] == word_bytes(s.b, t.b)[1]
+        assert stream_block(s, t)[6] == word_bytes(s.b, t.b)[2]
+        assert stream_block(s, t)[7] == word_bytes(s.b, t.b)[3]
+    }
+    else if k == 2 {
+        assert word_of(s, k) == s.c and word_of(t, k) == t.c
+        assert stream_block(s, t)[8] == word_bytes(s.c, t.c)[0]
+        assert stream_block(s, t)[9] == word_bytes(s.c, t.c)[1]
+        assert stream_block(s, t)[10] == word_bytes(s.c, t.c)[2]
+        assert stream_block(s, t)[11] == word_bytes(s.c, t.c)[3]
+    }
+    else if k == 3 {
+        assert word_of(s, k) == s.d and word_of(t, k) == t.d
+        assert stream_block(s, t)[12] == word_bytes(s.d, t.d)[0]
+        assert stream_block(s, t)[13] == word_bytes(s.d, t.d)[1]
+        assert stream_block(s, t)[14] == word_bytes(s.d, t.d)[2]
+        assert stream_block(s, t)[15] == word_bytes(s.d, t.d)[3]
+    }
+    else if k == 4 {
+        assert word_of(s, k) == s.e and word_of(t, k) == t.e
+        assert stream_block(s, t)[16] == word_bytes(s.e, t.e)[0]
+        assert stream_block(s, t)[17] == word_bytes(s.e, t.e)[1]
+        assert stream_block(s, t)[18] == word_bytes(s.e, t.e)[2]
+        assert stream_block(s, t)[19] == word_bytes(s.e, t.e)[3]
+    }
+    else if k == 5 {
+        assert word_of(s, k) == s.f and word_of(t, k) == t.f
+        assert stream_block(s, t)[20] == word_bytes(s.f, t.f)[0]
+        assert stream_block(s, t)[21] == word_bytes(s.f, t.f)[1]
+        assert stream_block(s, t)[22] == word_bytes(s.f, t.f)[2]
+        assert stream_block(s, t)[23] == word_bytes(s.f, t.f)[3]
+    }
+    else if k == 6 {
+        assert word_of(s, k) == s.g and word_of(t, k) == t.g
+        assert stream_block(s, t)[24] == word_bytes(s.g, t.g)[0]
+        assert stream_block(s, t)[25] == word_bytes(s.g, t.g)[1]
+        assert stream_block(s, t)[26] == word_bytes(s.g, t.g)[2]
+        assert stream_block(s, t)[27] == word_bytes(s.g, t.g)[3]
+    }
+    else if k == 7 {
+        assert word_of(s, k) == s.h and word_of(t, k) == t.h
+        assert stream_block(s, t)[28] == word_bytes(s.h, t.h)[0]
+        assert stream_block(s, t)[29] == word_bytes(s.h, t.h)[1]
+        assert stream_block(s, t)[30] == word_bytes(s.h, t.h)[2]
+        assert stream_block(s, t)[31] == word_bytes(s.h, t.h)[3]
+    }
+    else if k == 8 {
+        assert word_of(s, k) == s.i and word_of(t, k) == t.i
+        assert stream_block(s, t)[32] == word_bytes(s.i, t.i)[0]
+        assert stream_block(s, t)[33] == word_bytes(s.i, t.i)[1]
+        assert stream_block(s, t)[34] == word_bytes(s.i, t.i)[2]
+        assert stream_block(s, t)[35] == word_bytes(s.i, t.i)[3]
+    }
+    else if k == 9 {
+        assert word_of(s, k) == s.j and word_of(t, k) == t.j
+        assert stream_block(s, t)[36] == word_bytes(s.j, t.j)[0]
+        assert stream_block(s, t)[37] == word_bytes(s.j, t.j)[1]
+        assert stream_block(s, t)[38] == word_bytes(s.j, t.j)[2]
+        assert stream_block(s, t)[39] == word_bytes(s.j, t.j)[3]
+    }
+    else if k == 10 {
+        assert word_of(s, k) == s.k and word_of(t, k) == t.k
+        assert stream_block(s, t)[40] == word_bytes(s.k, t.k)[0]
+        assert stream_block(s, t)[41] == word_bytes(s.k, t.k)[1]
+        assert stream_block(s, t)[42] == word_bytes(s.k, t.k)[2]
+        assert stream_block(s, t)[43] == word_bytes(s.k, t.k)[3]
+    }
+    else if k == 11 {
+        assert word_of(s, k) == s.l and word_of(t, k) == t.l
+        assert stream_block(s, t)[44] == word_bytes(s.l, t.l)[0]
+        assert stream_block(s, t)[45] == word_bytes(s.l, t.l)[1]
+        assert stream_block(s, t)[46] == word_bytes(s.l, t.l)[2]
+        assert stream_block(s, t)[47] == word_bytes(s.l, t.l)[3]
+    }
+    else if k == 12 {
+        assert word_of(s, k) == s.m and word_of(t, k) == t.m
+        assert stream_block(s, t)[48] == word_bytes(s.m, t.m)[0]
+        assert stream_block(s, t)[49] == word_bytes(s.m, t.m)[1]
+        assert stream_block(s, t)[50] == word_bytes(s.m, t.m)[2]
+        assert stream_block(s, t)[51] == word_bytes(s.m, t.m)[3]
+    }
+    else if k == 13 {
+        assert word_of(s, k) == s.n and word_of(t, k) == t.n
+        assert stream_block(s, t)[52] == word_bytes(s.n, t.n)[0]
+        assert stream_block(s, t)[53] == word_bytes(s.n, t.n)[1]
+        assert stream_block(s, t)[54] == word_bytes(s.n, t.n)[2]
+        assert stream_block(s, t)[55] == word_bytes(s.n, t.n)[3]
+    }
+    else if k == 14 {
+        assert word_of(s, k) == s.o and word_of(t, k) == t.o
+        assert stream_block(s, t)[56] == word_bytes(s.o, t.o)[0]
+        assert stream_block(s, t)[57] == word_bytes(s.o, t.o)[1]
+        assert stream_block(s, t)[58] == word_bytes(s.o, t.o)[2]
+        assert stream_block(s, t)[59] == word_bytes(s.o, t.o)[3]
+    }
+    else if k == 15 {
+        assert word_of(s, k) == s.p and word_of(t, k) == t.p
+        assert stream_block(s, t)[60] == word_bytes(s.p, t.p)[0]
+        assert stream_block(s, t)[61] == word_bytes(s.p, t.p)[1]
+        assert stream_block(s, t)[62] == word_bytes(s.p, t.p)[2]
+        assert stream_block(s, t)[63] == word_bytes(s.p, t.p)[3]
+    }
+}
+
+
+def xored(data: bytes, at: int, stream: bytes, n: int) -> bytes:
+    return [data[at + i] ^ stream[i] for i in range(n)]
+
+proof fn xored_step(data: bytes, at: int, stream: bytes, k: int, e0: int, e1: int, e2: int, e3: int)
+    requires 0 <= k and 0 <= at and 4 * k + 4 <= len(data) and 4 * k + 4 <= len(stream)
+    requires e0 == data[at + 4 * k] ^ stream[4 * k]
+    requires e1 == data[at + 4 * k + 1] ^ stream[4 * k + 1]
+    requires e2 == data[at + 4 * k + 2] ^ stream[4 * k + 2]
+    requires e3 == data[at + 4 * k + 3] ^ stream[4 * k + 3]
+    ensures xored(data, at, stream, 4 * k + 4) == xored(data, at, stream, 4 * k) + [e0, e1, e2, e3]
+{
+}
+
+fn crypt_word(mut out: bytes, data: bytes, at: i64, k: i64, x: i64, y: i64, ghost before: bytes, ghost s: State, ghost t: State)
+    requires 0 <= k < 16 and 0 <= at and at + 64 <= len(data) and words_state(s) and words_state(t)
+    requires x == word_of(s, k) and y == word_of(t, k) and 0 <= x < WORD and 0 <= y < WORD
+    requires out == before + xored(data, at, stream_block(s, t), 4 * k)
+    ensures out == before + xored(data, at, stream_block(s, t), 4 * k + 4)
+{
+    proof stream_word_at(s, t, k)
+    let wb = stream_word(x, y)
+    let p = 4 * k
+    let d0 = byte_of(data, at + p)
+    let d1 = byte_of(data, at + p + 1)
+    let d2 = byte_of(data, at + p + 2)
+    let d3 = byte_of(data, at + p + 3)
+    assert wb.a == stream_block(s, t)[p] and wb.b == stream_block(s, t)[p + 1]
+    assert wb.c == stream_block(s, t)[p + 2] and wb.d == stream_block(s, t)[p + 3]
+    assert d0 == data[at + p] and d1 == data[at + p + 1] and d2 == data[at + p + 2] and d3 == data[at + p + 3]
+    let e0 = d0 ^ wb.a
+    let e1 = d1 ^ wb.b
+    let e2 = d2 ^ wb.c
+    let e3 = d3 ^ wb.d
+    proof xored_step(data, at, stream_block(s, t), k, e0, e1, e2, e3)
+    out.push(e0)
+    out.push(e1)
+    out.push(e2)
+    out.push(e3)
+    assert out == before + xored(data, at, stream_block(s, t), 4 * k + 4)
+}
+
+fn crypt_full(mut out: bytes, key: bytes, count: i64, nonce: bytes, data: bytes, at: i64, blocknum: i64)
+    requires len(key) == 32 and len(nonce) == 12
+    requires 0 <= blocknum < WORD
+    requires 0 <= at and at + 64 <= len(data)
+    ensures out == old(out) + xored(data, at, block(key, blocknum, nonce), 64)
+{
+    ghost let before = out
+    let s = start_state(key, blocknum, nonce)
+    let t = run_rounds(s)
+    crypt_word(mut out, data, at, 0, s.a, t.a, before, s, t)
+    crypt_word(mut out, data, at, 1, s.b, t.b, before, s, t)
+    crypt_word(mut out, data, at, 2, s.c, t.c, before, s, t)
+    crypt_word(mut out, data, at, 3, s.d, t.d, before, s, t)
+    crypt_word(mut out, data, at, 4, s.e, t.e, before, s, t)
+    crypt_word(mut out, data, at, 5, s.f, t.f, before, s, t)
+    crypt_word(mut out, data, at, 6, s.g, t.g, before, s, t)
+    crypt_word(mut out, data, at, 7, s.h, t.h, before, s, t)
+    crypt_word(mut out, data, at, 8, s.i, t.i, before, s, t)
+    crypt_word(mut out, data, at, 9, s.j, t.j, before, s, t)
+    crypt_word(mut out, data, at, 10, s.k, t.k, before, s, t)
+    crypt_word(mut out, data, at, 11, s.l, t.l, before, s, t)
+    crypt_word(mut out, data, at, 12, s.m, t.m, before, s, t)
+    crypt_word(mut out, data, at, 13, s.n, t.n, before, s, t)
+    crypt_word(mut out, data, at, 14, s.o, t.o, before, s, t)
+    crypt_word(mut out, data, at, 15, s.p, t.p, before, s, t)
+    assert stream_block(s, t) == block(key, blocknum, nonce)
+    assert xored(data, at, stream_block(s, t), 64) == xored(data, at, block(key, blocknum, nonce), 64)
+    assert out == before + xored(data, at, block(key, blocknum, nonce), 64)
+}
+
+fn stream_byte(s: State, t: State, j: i64) -> i64
+    requires words_state(s) and words_state(t)
+    requires 0 <= j < 64
+    ensures result == stream_block(s, t)[j]
+    ensures 0 <= result < 256
+{
+    let k = j // 4
+    let r = j % 4
+    let x = state_word(s, k)
+    let y = state_word(t, k)
+    proof stream_word_at(s, t, k)
+    let wb = stream_word(x, y)
+    assert 4 * k + r == j
+    assert wb.a == stream_block(s, t)[4 * k] and wb.b == stream_block(s, t)[4 * k + 1]
+    assert wb.c == stream_block(s, t)[4 * k + 2] and wb.d == stream_block(s, t)[4 * k + 3]
+    if r == 0 {
+        return wb.a
+    }
+    if r == 1 {
+        return wb.b
+    }
+    if r == 2 {
+        return wb.c
+    }
+    return wb.d
+}
+
+fn crypt_tail(mut out: bytes, key: bytes, count: i64, nonce: bytes, data: bytes, at: i64, blocknum: i64, part: i64)
+    requires len(key) == 32 and len(nonce) == 12
+    requires 0 <= blocknum < WORD
+    requires 0 <= at and 0 <= part and part < 64 and at + part <= len(data)
+    ensures out == old(out) + xored(data, at, block(key, blocknum, nonce), part)
+{
+    ghost let before = out
+    let s = start_state(key, blocknum, nonce)
+    let t = run_rounds(s)
+    for j in range(part)
+        invariant out == before + [data[at + i] ^ stream_block(s, t)[i] for i in range(j)]
+    {
+        let d = byte_of(data, at + j)
+        let b = stream_byte(s, t, j)
+        out.push(d ^ b)
+    }
+    assert xored(data, at, stream_block(s, t), part) == [data[at + i] ^ stream_block(s, t)[i] for i in range(part)]
+    assert out == before + xored(data, at, stream_block(s, t), part)
+    assert stream_block(s, t) == block(key, blocknum, nonce)
+    assert xored(data, at, stream_block(s, t), part) == xored(data, at, block(key, blocknum, nonce), part)
+    assert out == before + xored(data, at, block(key, blocknum, nonce), part)
+}
+
+def stream_all(key: bytes, count: int, nonce: bytes, n: int) -> bytes:
+    return [block(key, count + i // 64, nonce)[i % 64] for i in range(n)]
+
+def cipher_part(key: bytes, count: int, nonce: bytes, data: bytes, n: int) -> bytes:
+    return xored(data, 0, stream_all(key, count, nonce, n), n)
+
+proof fn div64(b: int, j: int)
+    requires b >= 0 and 0 <= j < 64
+    ensures (64 * b + j) // 64 == b and (64 * b + j) % 64 == j
+{
+}
+
+proof fn cipher_part_step(key: bytes, count: int, nonce: bytes, data: bytes, b: int)
+    requires len(key) == 32 and len(nonce) == 12
+    requires 0 <= b and 64 * (b + 1) <= len(data)
+    ensures cipher_part(key, count, nonce, data, 64 * (b + 1)) == cipher_part(key, count, nonce, data, 64 * b)
+        + xored(data, 64 * b, block(key, count + b, nonce), 64)
+{
+    ghost let a = cipher_part(key, count, nonce, data, 64 * (b + 1))
+    ghost let before = cipher_part(key, count, nonce, data, 64 * b)
+    ghost let more = xored(data, 64 * b, block(key, count + b, nonce), 64)
+    assert len(a) == 64 * (b + 1) and len(before) == 64 * b and len(more) == 64
+    assert all(a[i] == (before + more)[i] for i in range(64 * (b + 1))) {
+        if i < 64 * b {
+            assert a[i] == before[i]
+        } else {
+            let j = i - 64 * b
+            proof div64(b, j)
+            assert 0 <= j < 64
+            assert i == 64 * b + j
+            assert a[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64]
+            assert (before + more)[i] == more[j]
+            assert more[j] == data[64 * b + j] ^ block(key, count + b, nonce)[j]
+        }
+    }
+}
+
+proof fn cipher_part_tail(key: bytes, count: int, nonce: bytes, data: bytes, b: int, rem: int)
+    requires len(key) == 32 and len(nonce) == 12
+    requires 0 <= b and 0 <= rem and rem < 64 and len(data) == 64 * b + rem
+    ensures cipher_part(key, count, nonce, data, len(data)) == cipher_part(key, count, nonce, data, 64 * b)
+        + xored(data, 64 * b, block(key, count + b, nonce), rem)
+{
+    ghost let a = cipher_part(key, count, nonce, data, len(data))
+    ghost let before = cipher_part(key, count, nonce, data, 64 * b)
+    ghost let more = xored(data, 64 * b, block(key, count + b, nonce), rem)
+    assert len(a) == len(data) and len(before) == 64 * b and len(more) == rem
+    assert all(a[i] == (before + more)[i] for i in range(len(data))) {
+        if i < 64 * b {
+            assert a[i] == before[i]
+        } else {
+            let j = i - 64 * b
+            proof div64(b, j)
+            assert 0 <= j < rem
+            assert i == 64 * b + j
+            assert a[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64]
+            assert (before + more)[i] == more[j]
+            assert more[j] == data[64 * b + j] ^ block(key, count + b, nonce)[j]
+        }
+    }
+}
+
+fn cipher(key: bytes, count: i64, nonce: bytes, data: bytes) -> bytes
+    implements cipher
+{
+    let n = len(data)
+    let full = n // 64
+    let rem = n % 64
+    let mut out: bytes = []
+    out.reserve(n)
+    assert count + full < WORD
+    for b in range(full)
+        invariant 0 <= b <= full
+        invariant out == cipher_part(key, count, nonce, data, 64 * b)
+    {
+        assert 0 <= count + b < WORD
+        ghost let prev = out
+        assert out == prev
+        proof cipher_part_step(key, count, nonce, data, b)
+        crypt_full(mut out, key, count, nonce, data, 64 * b, count + b)
+        assert prev == cipher_part(key, count, nonce, data, 64 * b)
+        assert out == prev + xored(data, 64 * b, block(key, count + b, nonce), 64)
+        assert out == cipher_part(key, count, nonce, data, 64 * (b + 1))
+    }
+    if rem > 0 {
+        assert 0 <= count + full < WORD
+        ghost let prev2 = out
+        proof cipher_part_tail(key, count, nonce, data, full, rem)
+        crypt_tail(mut out, key, count, nonce, data, 64 * full, count + full, rem)
+        assert prev2 == cipher_part(key, count, nonce, data, 64 * full)
+        assert out == prev2 + xored(data, 64 * full, block(key, count + full, nonce), rem)
+        assert out == cipher_part(key, count, nonce, data, n)
+    } else {
+        assert n == 64 * full
+        assert out == cipher_part(key, count, nonce, data, n)
+    }
+    assert len(out) == n
+    assert all(out[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(len(out)))
+    return out
+}

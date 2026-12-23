@@ -1,0 +1,1063 @@
+use std.math.bits
+
+const MASK = 0x3ffffff
+private const P = 0x3fffffffffffffffffffffffffffffffb
+const T26 = 0x4000000
+const T28 = 0x10000000
+const T32 = 0x100000000
+const T34 = 0x400000000
+const T52 = 0x10000000000000
+const T64 = 0x10000000000000000
+const T66 = 0x40000000000000000
+const T78 = 0x40000000000000000000
+const T96 = 0x1000000000000000000000000
+const T98 = 0x4000000000000000000000000
+const T104 = 0x100000000000000000000000000
+const T128 = 0x100000000000000000000000000000000
+const T130 = 0x400000000000000000000000000000000
+
+struct Limbs { a: i64, b: i64, c: i64, d: i64, e: i64 }
+
+def value(l: Limbs) -> int:
+    return l.a + l.b * T26 + l.c * T52 + l.d * T78 + l.e * T104
+
+def from_words(w0: int, w1: int, w2: int, w3: int, extra: int) -> Limbs:
+    return Limbs(w0 % T26, w0 // T26 + (w1 % 0x100000) * 64, w1 // 0x100000 + (w2 % 0x4000) * 4096, w2 // 0x4000 + (w3 % 0x100) * 0x40000, w3 // 0x100 + extra * 0x1000000)
+
+proof fn split(x: int, by: int)
+    requires by > 0
+    ensures x == (x // by) * by + x % by
+{
+}
+
+proof fn div_mul(a: int, b: int, c: int)
+    requires a >= 0 and b > 0 and c > 0
+    ensures a // (b * c) == (a // b) // c
+{
+    proof split(a, b)
+    proof split(a // b, c)
+    ghost let q = (a // b) // c
+    ghost let r = (a // b) % c
+    ghost let R = r * b + a % b
+    assert a == q * (b * c) + R
+    assert 0 <= R < b * c
+    proof bits.divided(a, b * c, q, R)
+}
+
+proof fn shift_half(a: int, n: int)
+    requires a >= 0 and n > 0
+    ensures a >> n == (a // 2) >> (n - 1)
+{
+    proof bits.two_adds(1, n - 1)
+    assert bits.two(n) == 2 * bits.two(n - 1)
+    proof div_mul(a, 2, bits.two(n - 1))
+}
+
+proof fn zero_both(b: int)
+    ensures (0 & b) == 0
+{
+    assert (0 & b) == bits.both(0, b)
+}
+
+proof fn both_shift(a: int, c: int, n: int)
+    requires a >= 0 and c >= 0 and n >= 0
+    ensures (a & (c * bits.two(n))) == ((a >> n) & c) * bits.two(n)
+    decreases a
+{
+    if n == 0 {
+        assert bits.two(0) == 1
+        assert a >> 0 == a
+    } else if a == 0 {
+        proof zero_both(c * bits.two(n))
+        proof zero_both(c)
+    } else {
+        proof bits.two_adds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert (c * bits.two(n)) // 2 == c * bits.two(n - 1)
+        proof bits.both_step(a, c * bits.two(n))
+        assert (c * bits.two(n)) % 2 == 0
+        assert a & (c * bits.two(n)) == 2 * ((a // 2) & (c * bits.two(n - 1)))
+        proof both_shift(a // 2, c, n - 1)
+        proof shift_half(a, n)
+        proof scaled(((a // 2) >> (n - 1)) & c, (a >> n) & c, bits.two(n), bits.two(n - 1))
+    }
+}
+
+proof fn half_bound(b: int, n: int)
+    requires 0 <= b < bits.two(n) and n > 0
+    ensures b // 2 < bits.two(n - 1)
+{
+    proof bits.two_adds(1, n - 1)
+    assert bits.two(n) == 2 * bits.two(n - 1)
+}
+
+proof fn div2_add(b: int, c: int, n: int)
+    requires n > 0 and b >= 0 and c >= 0
+    ensures (b + c * bits.two(n)) // 2 == b // 2 + c * bits.two(n - 1)
+    ensures (b + c * bits.two(n)) % 2 == b % 2
+{
+    proof bits.two_adds(1, n - 1)
+    assert bits.two(n) == 2 * bits.two(n - 1)
+    proof split(b, 2)
+    ghost let q = b // 2 + c * bits.two(n - 1)
+    ghost let r = b % 2
+    assert b + c * bits.two(n) == 2 * q + r and 0 <= r < 2
+    proof bits.divided(b + c * bits.two(n), 2, q, r)
+}
+
+proof fn mod_double(a: int, k: int)
+    requires a >= 0 and k > 0
+    ensures a % bits.two(k) == 2 * ((a // 2) % bits.two(k - 1)) + a % 2
+{
+    proof bits.two_adds(1, k - 1)
+    assert bits.two(k) == 2 * bits.two(k - 1)
+    proof split(a, 2)
+    proof split(a // 2, bits.two(k - 1))
+    ghost let q = (a // 2) // bits.two(k - 1)
+    ghost let r = (a // 2) % bits.two(k - 1)
+    assert a == q * bits.two(k) + (2 * r + a % 2)
+    assert 0 <= 2 * r + a % 2 < bits.two(k)
+    proof bits.divided(a, bits.two(k), q, 2 * r + a % 2)
+}
+
+proof fn run_mask_half(k: int, c: int, n: int)
+    requires k > 0 and n >= k and c >= 0
+    ensures ((bits.two(k) - 1) + c * bits.two(n)) // 2 == (bits.two(k - 1) - 1) + c * bits.two(n - 1)
+    ensures ((bits.two(k) - 1) + c * bits.two(n)) % 2 == 1
+{
+    proof bits.two_adds(1, k - 1)
+    proof bits.two_adds(1, n - 1)
+    assert bits.two(k) == 2 * bits.two(k - 1)
+    assert bits.two(n) == 2 * bits.two(n - 1)
+    ghost let q = (bits.two(k - 1) - 1) + c * bits.two(n - 1)
+    assert (bits.two(k) - 1) + c * bits.two(n) == 2 * q + 1
+    proof bits.divided((bits.two(k) - 1) + c * bits.two(n), 2, q, 1)
+}
+
+proof fn both_run1(a: int, c: int, n: int)
+    requires a >= 0 and n >= 1 and c >= 0
+    ensures (a & (1 + c * bits.two(n))) == (a % 2) + ((a >> n) & c) * bits.two(n)
+{
+    assert bits.two(1) == 2
+    proof bits.two_adds(1, n - 1)
+    assert bits.two(n) == 2 * bits.two(n - 1)
+    ghost let X = 1 + c * bits.two(n)
+    proof bits.both_step(a, X)
+    assert X == 2 * (c * bits.two(n - 1)) + 1
+    proof bits.divided(X, 2, c * bits.two(n - 1), 1)
+    assert (a & X) == 2 * ((a // 2) & (c * bits.two(n - 1))) + (a % 2)
+    proof both_shift(a // 2, c, n - 1)
+    proof shift_half(a, n)
+    assert ((a >> n) & c) == (((a // 2) >> (n - 1)) & c)
+    assert (a & X) == (a % 2) + ((a >> n) & c) * bits.two(n)
+    assert (a >> n) == a // bits.two(n)
+    assert ((a >> n) & c) == ((a // bits.two(n)) & c)
+}
+
+proof fn two_at_one(k: int)
+    requires k == 1
+    ensures bits.two(k) == 2
+{
+    assert bits.two(1) == 2
+}
+
+proof fn scaled(x: int, y: int, p: int, half: int)
+    requires x == y and p == 2 * half
+    ensures 2 * (x * half) == y * p
+{
+}
+
+proof fn both_run(a: int, k: int, c: int, n: int)
+    requires a >= 0 and k > 0 and n >= k and c >= 0
+    ensures (a & ((bits.two(k) - 1) + c * bits.two(n))) == (a % bits.two(k)) + ((a >> n) & c) * bits.two(n)
+    decreases k
+{
+    if k == 1 {
+        proof two_at_one(k)
+        assert bits.two(k) == 2
+        assert a % bits.two(k) == a % 2
+        proof bits.two_adds(1, n - 1)
+        proof both_run1(a, c, n)
+        assert (a & (1 + c * bits.two(n))) == (a % 2) + ((a >> n) & c) * bits.two(n)
+        assert (a >> n) == a // bits.two(n)
+        assert ((a >> n) & c) == ((a // bits.two(n)) & c)
+        assert (a & ((bits.two(k) - 1) + c * bits.two(n))) == (a % bits.two(k)) + ((a // bits.two(n)) & c) * bits.two(n)
+    } else {
+        proof bits.two_adds(1, k - 1)
+        proof bits.two_adds(1, n - 1)
+        proof run_mask_half(k, c, n)
+        ghost let low = (bits.two(k) - 1) + c * bits.two(n)
+        ghost let half = (bits.two(k - 1) - 1) + c * bits.two(n - 1)
+        proof bits.both_step(a, low)
+        assert low == 2 * half + 1
+        assert (a & low) == 2 * ((a // 2) & half) + (a % 2)
+        proof both_run(a // 2, k - 1, c, n - 1)
+        assert ((a // 2) & half) == ((a // 2) % bits.two(k - 1)) + (((a // 2) >> (n - 1)) & c) * bits.two(n - 1)
+        proof mod_double(a, k)
+        proof shift_half(a, n)
+        assert bits.two(1) == 2 and bits.two(n) == 2 * bits.two(n - 1)
+        proof run_joined(a & low, (a // 2) & half, a % 2, (a // 2) % bits.two(k - 1), a % bits.two(k), ((a // 2) >> (n - 1)) & c, (a >> n) & c, bits.two(n), bits.two(n - 1))
+    }
+}
+
+proof fn run_joined(all_of_it: int, part: int, last: int, rest: int, more: int, x: int, y: int, p: int, half: int)
+    requires all_of_it == 2 * part + last and part == rest + x * half and more == 2 * rest + last
+    requires x == y and p == 2 * half
+    ensures all_of_it == more + y * p
+{
+    proof scaled(x, y, p, half)
+}
+
+proof fn words_value(w0: int, w1: int, w2: int, w3: int, extra: int)
+    requires 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    requires extra == 0 or extra == 1
+    ensures value(from_words(w0, w1, w2, w3, extra)) == w0 + w1 * T32 + w2 * T64 + w3 * T96 + extra * T128
+    ensures 0 <= from_words(w0, w1, w2, w3, extra).a < T26
+    ensures 0 <= from_words(w0, w1, w2, w3, extra).b < T26
+    ensures 0 <= from_words(w0, w1, w2, w3, extra).c < T26
+    ensures 0 <= from_words(w0, w1, w2, w3, extra).d < T26
+    ensures 0 <= from_words(w0, w1, w2, w3, extra).e < T26
+{
+    ghost let l = from_words(w0, w1, w2, w3, extra)
+    proof split(w0, T26)
+    proof split(w1, 0x100000)
+    proof split(w2, 0x4000)
+    proof split(w3, 0x100)
+    assert l.a == w0 % T26
+    assert l.b * T26 == (w0 // T26) * T26 + (w1 % 0x100000) * T32
+    assert l.c * T52 == (w1 // 0x100000) * T52 + (w2 % 0x4000) * T64
+    assert l.d * T78 == (w2 // 0x4000) * T78 + (w3 % 0x100) * T96
+    assert l.e * T104 == (w3 // 0x100) * T104 + extra * T128
+    assert (w1 % 0x100000) * T32 + (w1 // 0x100000) * T52 == w1 * T32
+    assert (w2 % 0x4000) * T64 + (w2 // 0x4000) * T78 == w2 * T64
+    assert (w3 % 0x100) * T96 + (w3 // 0x100) * T104 == w3 * T96
+    assert l.a < T26
+    assert l.b < T26
+    assert l.c < T26
+    assert l.d < T26
+    assert l.e < T26
+}
+
+def num(s: bytes, start: int, n: int) -> int:
+    decreases n
+    if n <= 0: return 0
+    return num(s, start, n - 1) + s[start + n - 1] * bits.two(8 * (n - 1))
+
+proof fn number_prefix(t: bytes, m: int)
+    requires 0 <= m <= len(t)
+    ensures number(t, m) == number(t[:m], m)
+    decreases m
+{
+    if m > 0 {
+        proof number_prefix(t, m - 1)
+        proof number_prefix(t[:m], m - 1)
+        assert t[:m][m - 1] == t[m - 1]
+        assert (t[:m])[:m - 1] == t[:m - 1]
+        assert number(t[:m], m - 1) == number(t[:m - 1], m - 1)
+    }
+}
+
+proof fn num_is_number(s: bytes, start: int, n: int)
+    requires 0 <= start and 0 <= n and start + n <= len(s)
+    ensures num(s, start, n) == number(s[start:start + n], n)
+    decreases n
+{
+    if n > 0 {
+        proof num_is_number(s, start, n - 1)
+        ghost let t = s[start:start + n]
+        proof number_prefix(t, n - 1)
+        assert t[n - 1] == s[start + n - 1]
+        assert t[:n - 1] == s[start:start + n - 1]
+        assert number(t, n) == number(t, n - 1) + s[start + n - 1] * bits.two(8 * (n - 1))
+    }
+}
+
+proof fn num_plus4(s: bytes, start: int, n: int)
+    requires 0 <= start and n >= 0 and start + n + 4 <= len(s)
+    ensures num(s, start, n + 4) == num(s, start, n) + (s[start + n] + s[start + n + 1] * 256 + s[start + n + 2] * 65536 + s[start + n + 3] * 16777216) * bits.two(8 * n)
+{
+    assert bits.two(8) == 256 and bits.two(16) == 65536 and bits.two(24) == 16777216
+    proof bits.two_adds(8 * n, 8)
+    proof bits.two_adds(8 * n, 16)
+    proof bits.two_adds(8 * n, 24)
+    assert bits.two(8 * (n + 1)) == bits.two(8 * n) * 256
+    assert bits.two(8 * (n + 2)) == bits.two(8 * n) * 65536
+    assert bits.two(8 * (n + 3)) == bits.two(8 * n) * 16777216
+    assert num(s, start, n + 4) == num(s, start, n + 3) + s[start + n + 3] * bits.two(8 * (n + 3))
+    assert num(s, start, n + 3) == num(s, start, n + 2) + s[start + n + 2] * bits.two(8 * (n + 2))
+    assert num(s, start, n + 2) == num(s, start, n + 1) + s[start + n + 1] * bits.two(8 * (n + 1))
+    assert num(s, start, n + 1) == num(s, start, n) + s[start + n] * bits.two(8 * n)
+}
+
+proof fn factor_words(w0: int, w1: int, w2: int, w3: int)
+    requires 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    ensures ((w0 + w1 * T32 + w2 * T64 + w3 * T96) & 0x0ffffffc0ffffffc0ffffffc0fffffff) == (w0 % T28) + ((w1 // 4) % T26) * T34 + ((w2 // 4) % T26) * T66 + ((w3 // 4) % T26) * T98
+{
+    assert bits.two(26) == T26 and bits.two(28) == T28 and bits.two(34) == T34 and bits.two(66) == T66 and bits.two(98) == T98
+    ghost let N = w0 + w1 * T32 + w2 * T64 + w3 * T96
+    ghost let M = 0x0ffffffc0ffffffc0ffffffc0fffffff
+    assert M == (T28 - 1) + MASK * T34 + MASK * T66 + MASK * T98
+    ghost let c = MASK + MASK * T32 + MASK * T64
+    assert M == (T28 - 1) + c * T34
+    proof split28_34(N, c)
+    proof bits.both_low(w0, 28)
+    proof mod28_words(w0, w1, w2, w3)
+    assert (N & M) == (w0 % T28) + ((N >> 34) & c) * T34
+    ghost let N1 = N >> 34
+    proof shift34_words(w0, w1, w2, w3)
+    assert N1 == (w1 // 4) + w2 * 0x40000000 + w3 * 0x4000000000000000
+    assert N1 >= 0
+    ghost let c2 = MASK + MASK * T32
+    assert c == MASK + c2 * T32
+    proof split26_32(N1, c2)
+    assert (N1 & c) == (N1 % T26) + ((N1 >> 32) & c2) * T32
+    proof mod26_n1(w1, w2, w3)
+    assert N1 % T26 == (w1 // 4) % T26
+    ghost let N2 = N1 >> 32
+    proof shift32_n1(w1 // 4, w2, w3)
+    assert N2 == (w2 // 4) + w3 * 0x40000000
+    assert N2 >= 0
+    proof split26_32(N2, MASK)
+    assert (N2 & c2) == (N2 % T26) + ((N2 >> 32) & MASK) * T32
+    proof mod26_n2(w2, w3)
+    assert N2 % T26 == (w2 // 4) % T26
+    ghost let N3 = N2 >> 32
+    proof shift32_n2(w2 // 4, w3)
+    assert N3 == w3 // 4
+    proof bits.both_low(w3 // 4, 26)
+    assert (N3 & MASK) == (w3 // 4) % T26
+    assert ((w1 // 4) % T26) * T34 == ((w1 // 4) % T26) * 4 * T32
+    assert ((w2 // 4) % T26) * T66 == ((w2 // 4) % T26) * 4 * T64
+    assert ((w3 // 4) % T26) * T98 == ((w3 // 4) % T26) * 4 * T96
+    assert (N & M) == (w0 % T28) + ((w1 // 4) % T26) * T34 + ((w2 // 4) % T26) * T66 + ((w3 // 4) % T26) * T98
+}
+
+proof fn shift34_words(w0: int, w1: int, w2: int, w3: int)
+    requires 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    ensures (w0 + w1 * T32 + w2 * T64 + w3 * T96) >> 34 == (w1 // 4) + w2 * 0x40000000 + w3 * 0x4000000000000000
+{
+    assert bits.two(34) == T34
+    proof split(w1, 4)
+    ghost let N = w0 + w1 * T32 + w2 * T64 + w3 * T96
+    ghost let q = (w1 // 4) + w2 * 0x40000000 + w3 * 0x4000000000000000
+    ghost let R = (w1 % 4) * T32 + w0
+    assert N == q * T34 + R
+    assert 0 <= R < T34
+    proof bits.divided(N, T34, q, R)
+    assert N >> 34 == N // T34
+}
+
+proof fn shift32_n1(x: int, y: int, z: int)
+    requires 0 <= x < 0x40000000 and 0 <= y < T32 and 0 <= z < T32
+    ensures (x + y * 0x40000000 + z * 0x4000000000000000) >> 32 == y // 4 + z * 0x40000000
+{
+    assert bits.two(32) == T32
+    proof split(y, 4)
+    ghost let N = x + y * 0x40000000 + z * 0x4000000000000000
+    ghost let q = y // 4 + z * 0x40000000
+    ghost let R = x + (y % 4) * 0x40000000
+    assert N == q * T32 + R
+    assert 0 <= R < T32
+    proof bits.divided(N, T32, q, R)
+    assert N >> 32 == N // T32
+}
+
+proof fn shift32_n2(x: int, y: int)
+    requires 0 <= x < 0x40000000 and 0 <= y < T32
+    ensures (x + y * 0x40000000) >> 32 == y // 4
+{
+    assert bits.two(32) == T32
+    proof split(y, 4)
+    ghost let N = x + y * 0x40000000
+    ghost let q = y // 4
+    ghost let R = x + (y % 4) * 0x40000000
+    assert N == q * T32 + R
+    assert 0 <= R < T32
+    proof bits.divided(N, T32, q, R)
+    assert N >> 32 == N // T32
+}
+
+
+
+proof fn mod28_words(w0: int, w1: int, w2: int, w3: int)
+    requires 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    ensures (w0 + w1 * T32 + w2 * T64 + w3 * T96) % T28 == w0 % T28
+{
+    assert bits.two(28) == T28
+    proof split(w0, T28)
+    ghost let N = w0 + w1 * T32 + w2 * T64 + w3 * T96
+    ghost let q = w0 // T28 + w1 * 16 + w2 * 0x1000000000 + w3 * 0x100000000000000000
+    ghost let r = w0 % T28
+    assert N == q * T28 + r
+    assert 0 <= r < T28
+    proof bits.divided(N, T28, q, r)
+}
+
+proof fn mod26_n1(w1: int, w2: int, w3: int)
+    requires 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    ensures ((w1 // 4) + w2 * 0x40000000 + w3 * 0x4000000000000000) % T26 == (w1 // 4) % T26
+{
+    assert bits.two(26) == T26
+    proof split(w1 // 4, T26)
+    ghost let N = (w1 // 4) + w2 * 0x40000000 + w3 * 0x4000000000000000
+    ghost let q = (w1 // 4) // T26 + w2 * 16 + w3 * 0x1000000000
+    ghost let r = (w1 // 4) % T26
+    assert N == q * T26 + r
+    assert 0 <= r < T26
+    proof bits.divided(N, T26, q, r)
+}
+
+proof fn mod26_n2(w2: int, w3: int)
+    requires 0 <= w2 < T32 and 0 <= w3 < T32
+    ensures ((w2 // 4) + w3 * 0x40000000) % T26 == (w2 // 4) % T26
+{
+    assert bits.two(26) == T26
+    proof split(w2 // 4, T26)
+    ghost let N = (w2 // 4) + w3 * 0x40000000
+    ghost let q = (w2 // 4) // T26 + w3 * 16
+    ghost let r = (w2 // 4) % T26
+    assert N == q * T26 + r
+    assert 0 <= r < T26
+    proof bits.divided(N, T26, q, r)
+}
+
+
+proof fn split28_34(a: int, c: int)
+    requires a >= 0 and c >= 0
+    ensures (a & ((T28 - 1) + c * T34)) == (a % T28) + ((a >> 34) & c) * T34
+{
+    assert bits.two(28) == T28 and bits.two(34) == T34
+    proof both_run(a, 28, c, 34)
+}
+
+proof fn split26_32(a: int, c: int)
+    requires a >= 0 and c >= 0
+    ensures (a & (MASK + c * T32)) == (a % T26) + ((a >> 32) & c) * T32
+{
+    assert bits.two(26) == T26 and bits.two(32) == T32
+    proof both_run(a, 26, c, 32)
+}
+
+fn load16(s: bytes, start: i64, extra: i64) -> Limbs
+    requires 0 <= start and start + 16 <= len(s)
+    requires extra == 0 or extra == 1
+    ensures value(result) == number(s[start:start + 16], 16) + extra * bits.two(128)
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < T26
+{
+    let w0 = s[start] + s[start + 1] * 256 + s[start + 2] * 65536 + s[start + 3] * 16777216
+    let w1 = s[start + 4] + s[start + 5] * 256 + s[start + 6] * 65536 + s[start + 7] * 16777216
+    let w2 = s[start + 8] + s[start + 9] * 256 + s[start + 10] * 65536 + s[start + 11] * 16777216
+    let w3 = s[start + 12] + s[start + 13] * 256 + s[start + 14] * 65536 + s[start + 15] * 16777216
+    assert 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    assert bits.two(0) == 1 and bits.two(32) == T32 and bits.two(64) == T64 and bits.two(96) == T96
+    proof bits.two_adds(64, 64)
+    assert bits.two(64) == T64 and bits.two(128) == T128
+    proof num_plus4(s, start, 0)
+    proof num_plus4(s, start, 4)
+    proof num_plus4(s, start, 8)
+    proof num_plus4(s, start, 12)
+    proof num_is_number(s, start, 16)
+    assert num(s, start, 16) == w0 + w1 * T32 + w2 * T64 + w3 * T96
+    proof words_value(w0, w1, w2, w3, extra)
+    assert T128 == bits.two(128)
+    return words_limbs(w0, w1, w2, w3, extra)
+}
+
+fn words_limbs(w0: i64, w1: i64, w2: i64, w3: i64, extra: i64) -> Limbs
+    requires 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    requires extra == 0 or extra == 1
+    ensures value(result) == w0 + w1 * T32 + w2 * T64 + w3 * T96 + extra * T128
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < T26
+{
+    proof words_value(w0, w1, w2, w3, extra)
+    return Limbs(w0 % T26, w0 // T26 + (w1 % 0x100000) * 64, w1 // 0x100000 + (w2 % 0x4000) * 4096, w2 // 0x4000 + (w3 % 0x100) * 0x40000, w3 // 0x100 + extra * 0x1000000)
+}
+
+
+proof fn num_prefix_same(a: bytes, b: bytes, n: int)
+    requires 0 <= n <= len(a) and n <= len(b)
+    requires all(a[i] == b[i] for i in range(n))
+    ensures num(a, 0, n) == num(b, 0, n)
+    decreases n
+{
+    if n > 0 {
+        proof num_prefix_same(a, b, n - 1)
+        assert a[n - 1] == b[n - 1]
+    }
+}
+
+proof fn num_push(a: bytes, x: int)
+    requires len(a) < 1000
+    ensures num(a + [x], 0, len(a) + 1) == num(a, 0, len(a)) + x * bits.two(8 * len(a))
+{
+    assert len(a + [x]) == len(a) + 1
+    assert (a + [x])[len(a)] == x
+    assert all((a + [x])[i] == a[i] for i in range(len(a)))
+    proof num_prefix_same(a + [x], a, len(a))
+    assert num(a + [x], 0, len(a) + 1) == num(a + [x], 0, len(a)) + x * bits.two(8 * len(a))
+}
+
+fn load_partial(s: bytes, start: i64, n: i64) -> Limbs
+    requires 0 <= start and 1 <= n < 16 and start + n <= len(s)
+    ensures value(result) == number(s[start:start + n], n) + bits.two(8 * n)
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < T26
+{
+    let mut buf: bytes = []
+    buf.reserve(16)
+    for k in range(n)
+        invariant len(buf) == k
+        invariant num(buf, 0, k) == num(s, start, k)
+    {
+        ghost let before = buf
+        let b = s[start + k]
+        buf.push(b)
+        assert buf == before + [b]
+        proof num_push(before, b)
+        assert num(buf, 0, k + 1) == num(s, start, k + 1)
+    }
+    ghost let before1 = buf
+    buf.push(1)
+    assert buf == before1 + [1]
+    proof num_push(before1, 1)
+    assert num(buf, 0, n + 1) == num(s, start, n) + bits.two(8 * n)
+    for j in range(15 - n)
+        invariant len(buf) == n + 1 + j
+        invariant num(buf, 0, len(buf)) == num(s, start, n) + bits.two(8 * n)
+    {
+        ghost let before = buf
+        buf.push(0)
+        assert buf == before + [0]
+        proof num_push(before, 0)
+        assert num(buf, 0, len(buf)) == num(s, start, n) + bits.two(8 * n)
+    }
+    assert len(buf) == 16
+    proof num_is_number(buf, 0, 16)
+    proof num_is_number(s, start, n)
+    return load16(buf, 0, 0)
+}
+
+fn load_block(s: bytes, start: i64, n: i64) -> Limbs
+    requires 0 <= start and 1 <= n <= 16 and start + n <= len(s)
+    ensures value(result) == number(s[start:start + n], n) + bits.two(8 * n)
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < T26
+{
+    if n == 16 {
+        let r = load16(s, start, 1)
+        assert 8 * n == 128
+        assert s[start:start + 16] == s[start:start + n]
+        assert bits.two(8 * n) == T128
+        assert bits.two(128) == T128
+        return r
+    }
+    return load_partial(s, start, n)
+}
+
+fn load_factor(key: bytes) -> Limbs
+    requires len(key) == 32
+    ensures value(result) == factor(key)
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < T26
+{
+    let w0 = key[0] + key[1] * 256 + key[2] * 65536 + key[3] * 16777216
+    let w1 = key[4] + key[5] * 256 + key[6] * 65536 + key[7] * 16777216
+    let w2 = key[8] + key[9] * 256 + key[10] * 65536 + key[11] * 16777216
+    let w3 = key[12] + key[13] * 256 + key[14] * 65536 + key[15] * 16777216
+    assert 0 <= w0 < T32 and 0 <= w1 < T32 and 0 <= w2 < T32 and 0 <= w3 < T32
+    let mw0 = w0 % T28
+    let mw1 = ((w1 // 4) % T26) * 4
+    let mw2 = ((w2 // 4) % T26) * 4
+    let mw3 = ((w3 // 4) % T26) * 4
+    assert 0 <= mw0 < T32 and 0 <= mw1 < T32 and 0 <= mw2 < T32 and 0 <= mw3 < T32
+    assert bits.two(0) == 1 and bits.two(32) == T32 and bits.two(64) == T64 and bits.two(96) == T96
+    proof num_plus4(key, 0, 0)
+    proof num_plus4(key, 0, 4)
+    proof num_plus4(key, 0, 8)
+    proof num_plus4(key, 0, 12)
+    proof num_is_number(key, 0, 16)
+    proof number_prefix(key, 16)
+    assert num(key, 0, 16) == w0 + w1 * T32 + w2 * T64 + w3 * T96
+    assert number(key, 16) == number(key[0:16], 16)
+    assert number(key, 16) == num(key, 0, 16)
+    proof factor_words(w0, w1, w2, w3)
+    assert (w0 + w1 * T32 + w2 * T64 + w3 * T96) & 0x0ffffffc0ffffffc0ffffffc0fffffff == mw0 + mw1 * T32 + mw2 * T64 + mw3 * T96
+    assert factor(key) == (w0 + w1 * T32 + w2 * T64 + w3 * T96) & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    return words_limbs(mw0, mw1, mw2, mw3, 0)
+}
+
+def raw_product(a: Limbs, r: Limbs) -> Limbs:
+    return Limbs(a.a * r.a + 5 * (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b), a.a * r.b + a.b * r.a + 5 * (a.c * r.e + a.d * r.d + a.e * r.c), a.a * r.c + a.b * r.b + a.c * r.a + 5 * (a.d * r.e + a.e * r.d), a.a * r.d + a.b * r.c + a.c * r.b + a.d * r.a + 5 * a.e * r.e, a.a * r.e + a.b * r.d + a.c * r.c + a.d * r.b + a.e * r.a)
+
+def wrap_q(a: Limbs, r: Limbs) -> int:
+    return (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b) + (a.c * r.e + a.d * r.d + a.e * r.c) * T26 + (a.d * r.e + a.e * r.d) * T52 + (a.e * r.e) * T78
+
+proof fn raw_value(a: Limbs, r: Limbs)
+    ensures value(raw_product(a, r)) == value(a) * value(r) - wrap_q(a, r) * P
+{
+    assert P == T130 - 5
+    assert T130 == T26 * T104
+    assert T130 == T52 * T78
+    assert T130 == T78 * T52
+    assert T130 == T104 * T26
+    assert value(raw_product(a, r)) == value(a) * value(r) - wrap_q(a, r) * (T130 - 5)
+}
+
+const RAW = 0x400000000000000
+
+def raw_ok(l: Limbs) -> bool:
+    return 0 <= l.a < RAW and 0 <= l.b < RAW and 0 <= l.c < RAW and 0 <= l.d < RAW and 0 <= l.e < RAW
+
+def product_ready(l: Limbs) -> bool:
+    return 0 <= l.a < 2 * T26 and 0 <= l.b < 2 * T26 and 0 <= l.c < 2 * T26 and 0 <= l.d < 2 * T26 and 0 <= l.e < 2 * T26
+
+def small_r(l: Limbs) -> bool:
+    return 0 <= l.a < T26 and 0 <= l.b < T26 and 0 <= l.c < T26 and 0 <= l.d < T26 and 0 <= l.e < T26
+
+def normalized(l: Limbs) -> bool:
+    return 0 <= l.a < T26 and 0 <= l.b <= T26 and 0 <= l.c < T26 and 0 <= l.d < T26 and 0 <= l.e < T26
+
+proof fn mod_sub_mul(x: int, q: int, p: int)
+    requires p > 0
+    ensures (x - q * p) % p == x % p
+{
+    proof split(x, p)
+    ghost let k = x // p - q
+    ghost let r = x % p
+    assert x - q * p == k * p + r and 0 <= r < p
+    proof bits.divided(x - q * p, p, k, r)
+}
+
+fn mul_sum(a: Limbs, r: Limbs) -> Limbs
+    requires product_ready(a) and small_r(r)
+    ensures result == raw_product(a, r)
+    ensures raw_ok(result)
+    ensures value(result) % P == (value(a) * value(r)) % P
+{
+    let d0 = a.a * r.a + 5 * (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b)
+    let d1 = a.a * r.b + a.b * r.a + 5 * (a.c * r.e + a.d * r.d + a.e * r.c)
+    let d2 = a.a * r.c + a.b * r.b + a.c * r.a + 5 * (a.d * r.e + a.e * r.d)
+    let d3 = a.a * r.d + a.b * r.c + a.c * r.b + a.d * r.a + 5 * a.e * r.e
+    let d4 = a.a * r.e + a.b * r.d + a.c * r.c + a.d * r.b + a.e * r.a
+    assert 0 <= d0 < RAW and 0 <= d1 < RAW and 0 <= d2 < RAW and 0 <= d3 < RAW and 0 <= d4 < RAW
+    let res = Limbs(d0, d1, d2, d3, d4)
+    proof raw_value(a, r)
+    assert res == raw_product(a, r)
+    assert value(res) == value(a) * value(r) - wrap_q(a, r) * P
+    proof mod_sub_mul(value(a) * value(r), wrap_q(a, r), P)
+    return res
+}
+
+fn carry_reduce(d: Limbs) -> Limbs
+    requires raw_ok(d)
+    ensures normalized(result)
+    ensures value(result) % P == value(d) % P
+{
+    let t = carry_first(d)
+    let r = carry_second(t)
+    assert value(t) % P == value(d) % P
+    assert value(r) % P == value(t) % P
+    return r
+}
+
+def first_ok(l: Limbs) -> bool:
+    return 0 <= l.a < 0x1000000000 and 0 <= l.b < T26 and 0 <= l.c < T26 and 0 <= l.d < T26 and 0 <= l.e < T26
+
+fn carry_first(d: Limbs) -> Limbs
+    requires raw_ok(d)
+    ensures first_ok(result)
+    ensures value(result) % P == value(d) % P
+{
+    assert P == T130 - 5
+    let mut a = d.a
+    let mut b = d.b
+    let mut c = d.c
+    let mut dd = d.d
+    let mut e = d.e
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q0 = a // T26
+    assert 0 <= q0 and q0 < T32
+    a = a % T26
+    b += q0
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q1 = b // T26
+    assert 0 <= q1 and q1 < 0x200000000
+    b = b % T26
+    c += q1
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q2 = c // T26
+    assert 0 <= q2 and q2 < 0x200000000
+    c = c % T26
+    dd += q2
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q3 = dd // T26
+    assert 0 <= q3 and q3 < 0x200000000
+    dd = dd % T26
+    e += q3
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q4 = e // T26
+    assert 0 <= q4 and q4 < 0x200000000
+    e = e % T26
+    a += 5 * q4
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d) - q4 * P
+    assert first_ok(Limbs(a, b, c, dd, e))
+    proof mod_sub_mul(value(d), q4, P)
+    return Limbs(a, b, c, dd, e)
+}
+
+fn carry_second(d: Limbs) -> Limbs
+    requires first_ok(d)
+    ensures normalized(result)
+    ensures value(result) % P == value(d) % P
+{
+    assert P == T130 - 5
+    let mut a = d.a
+    let mut b = d.b
+    let mut c = d.c
+    let mut dd = d.d
+    let mut e = d.e
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q5 = a // T26
+    assert 0 <= q5 and q5 < 0x400
+    a = a % T26
+    b += q5
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q6 = b // T26
+    assert 0 <= q6 and q6 <= 1
+    b = b % T26
+    c += q6
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q7 = c // T26
+    assert 0 <= q7 and q7 <= 1
+    c = c % T26
+    dd += q7
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q8 = dd // T26
+    assert 0 <= q8 and q8 <= 1
+    dd = dd % T26
+    e += q8
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d)
+    let q9 = e // T26
+    assert 0 <= q9 and q9 <= 1
+    e = e % T26
+    a += 5 * q9
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d) - q9 * P
+    let q10 = a // T26
+    assert 0 <= q10 and q10 <= 1
+    a = a % T26
+    b += q10
+    assert a + b * T26 + c * T52 + dd * T78 + e * T104 == value(d) - q9 * P
+    assert normalized(Limbs(a, b, c, dd, e))
+    assert value(Limbs(a, b, c, dd, e)) == value(d) - q9 * P
+    proof mod_sub_mul(value(d), q9, P)
+    return Limbs(a, b, c, dd, e)
+}
+
+fn reduce_final(h: Limbs) -> Limbs
+    requires normalized(h)
+    ensures normalized(result)
+    ensures 0 <= value(result) < P
+    ensures value(result) % P == value(h) % P
+{
+    assert P == T130 - 5
+    let g0 = h.a + 5
+    let q0 = g0 // T26
+    let r0 = g0 % T26
+    let g1 = h.b + q0
+    let q1 = g1 // T26
+    let r1 = g1 % T26
+    let g2 = h.c + q1
+    let q2 = g2 // T26
+    let r2 = g2 % T26
+    let g3 = h.d + q2
+    let q3 = g3 // T26
+    let r3 = g3 % T26
+    let g4 = h.e + q3
+    let q4 = g4 // T26
+    let r4 = g4 % T26
+    assert 0 <= q0 <= 1 and 0 <= q1 <= 1 and 0 <= q2 <= 1 and 0 <= q3 <= 1 and 0 <= q4 <= 1
+    assert r0 + g1 * T26 + h.c * T52 + h.d * T78 + h.e * T104 == value(h) + 5
+    assert r0 + r1 * T26 + g2 * T52 + h.d * T78 + h.e * T104 == value(h) + 5
+    assert r0 + r1 * T26 + r2 * T52 + g3 * T78 + h.e * T104 == value(h) + 5
+    assert r0 + r1 * T26 + r2 * T52 + r3 * T78 + g4 * T104 == value(h) + 5
+    assert r0 + r1 * T26 + r2 * T52 + r3 * T78 + r4 * T104 == value(h) + 5 - q4 * T130
+    if q4 == 0 {
+        assert value(h) + 5 < T130
+        assert value(h) < P
+        return h
+    } else {
+        let res = Limbs(r0, r1, r2, r3, r4)
+        assert value(res) == value(h) - P
+        assert 0 <= value(res) < P
+        assert normalized(res)
+        proof mod_sub_mul(value(h), 1, P)
+        return res
+    }
+}
+
+
+proof fn mod256_limbs(l: Limbs)
+    requires 0 <= l.a and 0 <= l.b and 0 <= l.c and 0 <= l.d and 0 <= l.e
+    ensures value(l) % 256 == l.a % 256
+{
+    assert T26 == 0x40000 * 256
+    assert T52 == 0x100000000000 * 256
+    assert T78 == 0x400000000000000000 * 256
+    assert T104 == 0x1000000000000000000000000 * 256
+    proof split(l.a, 256)
+    ghost let q = l.a // 256 + l.b * 0x40000 + l.c * 0x100000000000 + l.d * 0x400000000000000000 + l.e * 0x1000000000000000000000000
+    ghost let r = l.a % 256
+    assert value(l) == q * 256 + r and 0 <= r < 256
+    proof bits.divided(value(l), 256, q, r)
+}
+
+fn shift256(l: Limbs) -> Limbs
+    requires 0 <= l.a < T26 and 0 <= l.b < T26 and 0 <= l.c < T26 and 0 <= l.d < T26 and 0 <= l.e < T26
+    ensures value(result) == value(l) // 256
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < T26
+{
+    let q = l.a // 256
+    let r = l.a % 256
+    let na = q + (l.b % 256) * 0x40000
+    let nb = l.b // 256 + (l.c % 256) * 0x40000
+    let nc = l.c // 256 + (l.d % 256) * 0x40000
+    let nd = l.d // 256 + (l.e % 256) * 0x40000
+    let ne = l.e // 256
+    let res = Limbs(na, nb, nc, nd, ne)
+    assert 0 <= res.a < T26 and 0 <= res.b < T26 and 0 <= res.c < T26 and 0 <= res.d < T26 and 0 <= res.e < T26
+    assert value(l) == value(res) * 256 + r and 0 <= r < 256
+    proof bits.divided(value(l), 256, value(res), r)
+    return res
+}
+
+proof fn small_end_step_mod(n: int, count: int)
+    requires n >= 0 and count > 0
+    ensures (n % bits.two(8 * count)) % 256 == n % 256
+    ensures (n % bits.two(8 * count)) // 256 == (n // 256) % bits.two(8 * (count - 1))
+{
+    proof bits.two_adds(8 * (count - 1), 8)
+    assert bits.two(8) == 256
+    ghost let K = bits.two(8 * (count - 1))
+    assert bits.two(8 * count) == 256 * K
+    proof split(n, bits.two(8 * count))
+    ghost let q = n // bits.two(8 * count)
+    ghost let r = n % bits.two(8 * count)
+    assert n == q * (256 * K) + r and 0 <= r < 256 * K
+    proof split(r, 256)
+    ghost let R = r // 256
+    ghost let s = r % 256
+    assert R < K
+    assert n == (q * K + R) * 256 + s and 0 <= s < 256
+    proof bits.divided(n, 256, q * K + R, s)
+    assert n // 256 == q * K + R
+    assert n % 256 == s
+    assert n // 256 == q * K + R and 0 <= R < K
+    proof bits.divided(n // 256, K, q, R)
+}
+
+proof fn small_end_mod(n: int, count: int)
+    requires n >= 0 and count >= 0
+    ensures small_end(n, count) == small_end(n % bits.two(8 * count), count)
+    decreases count
+{
+    if count <= 0 {
+        assert small_end(n, 0) == ""
+        assert n % bits.two(0) == 0
+        assert small_end(n % bits.two(0), 0) == ""
+    } else {
+        proof small_end_step_mod(n, count)
+        assert small_end(n, count) == [n % 256] + small_end(n // 256, count - 1)
+        assert small_end(n % bits.two(8 * count), count) == [(n % bits.two(8 * count)) % 256] + small_end((n % bits.two(8 * count)) // 256, count - 1)
+        proof small_end_mod(n // 256, count - 1)
+        assert (n // 256) % bits.two(8 * (count - 1)) == (n % bits.two(8 * count)) // 256
+    }
+}
+
+fn add_limbs_mod128(h: Limbs, s: Limbs) -> Limbs
+    requires normalized(h) and small_r(s)
+    ensures 0 <= result.a < T26 and 0 <= result.b < T26 and 0 <= result.c < T26 and 0 <= result.d < T26 and 0 <= result.e < 0x1000000
+    ensures value(result) == (value(h) + value(s)) % T128
+{
+    let t0 = h.a + s.a
+    let q0 = t0 // T26
+    let l0 = t0 % T26
+    let t1 = h.b + s.b + q0
+    let q1 = t1 // T26
+    let l1 = t1 % T26
+    let t2 = h.c + s.c + q1
+    let q2 = t2 // T26
+    let l2 = t2 % T26
+    let t3 = h.d + s.d + q2
+    let q3 = t3 // T26
+    let l3 = t3 % T26
+    let t4 = h.e + s.e + q3
+    let q4 = t4 // T26
+    let l4 = t4 % T26
+    let m4 = l4 % 0x1000000
+    let res = Limbs(l0, l1, l2, l3, m4)
+    assert 0 <= q0 <= 2 and 0 <= q1 <= 2 and 0 <= q2 <= 2 and 0 <= q3 <= 2 and 0 <= q4 <= 2
+    assert l0 + l1 * T26 + l2 * T52 + l3 * T78 + l4 * T104 == value(h) + value(s) - q4 * T130
+    assert 0 <= l4 and l4 < T26
+    assert l4 == m4 + (l4 // 0x1000000) * 0x1000000
+    assert value(res) == value(h) + value(s) - q4 * T130 - (l4 // 0x1000000) * T128
+    assert T130 == 4 * T128
+    assert value(res) == value(h) + value(s) - (q4 * 4 + l4 // 0x1000000) * T128
+    assert 0 <= value(res) < T128
+    proof mod_sub_mul(value(h) + value(s), q4 * 4 + l4 // 0x1000000, T128)
+    ghost let total = value(h) + value(s)
+    ghost let kk = q4 * 4 + l4 // 0x1000000
+    assert total == kk * T128 + value(res) and 0 <= value(res) < T128
+    proof bits.divided(total, T128, kk, value(res))
+    assert total % T128 == value(res)
+    return res
+}
+
+fn finish(h: Limbs, key: bytes) -> bytes
+    requires normalized(h) and len(key) == 32
+    ensures result == small_end(value(h) + number(key[16:], 16), 16)
+{
+    let s = load16(key, 16, 0)
+    assert key[16:] == key[16:32]
+    assert value(s) == number(key[16:], 16)
+    ghost let total = value(h) + value(s)
+    let mut cur = add_limbs_mod128(h, s)
+    assert value(cur) == total % T128
+    proof small_end_mod(total, 16)
+    assert small_end(total, 16) == small_end(value(cur), 16)
+    let mut out: bytes = []
+    out.reserve(16)
+    let mut k = 0
+    while k < 16
+        invariant 0 <= k <= 16
+        invariant 0 <= cur.a < T26 and 0 <= cur.b < T26 and 0 <= cur.c < T26 and 0 <= cur.d < T26 and 0 <= cur.e < T26
+        invariant out + small_end(value(cur), 16 - k) == small_end(total, 16)
+        decreases 16 - k
+    {
+        assert 16 - k > 0
+        proof mod256_limbs(cur)
+        let byte = cur.a % 256
+        assert value(cur) % 256 == byte
+        assert small_end(value(cur), 16 - k) == [byte] + small_end(value(cur) // 256, 15 - k)
+        let nxt = shift256(cur)
+        assert value(nxt) == value(cur) // 256
+        ghost let before = out
+        out.push(byte)
+        assert out == before + [byte]
+        cur = nxt
+        k += 1
+    }
+    assert small_end(value(cur), 0) == ""
+    assert out + small_end(value(cur), 0) == small_end(total, 16)
+    assert out == small_end(total, 16)
+    return out
+}
+
+proof fn mod_small(x: int, p: int)
+    requires p > 0 and 0 <= x < p
+    ensures x % p == x
+{
+    proof bits.divided(x, p, 0, x)
+}
+
+proof fn mod_add_same(a: int, b: int, z: int, p: int)
+    requires p > 0 and a % p == b % p
+    ensures (a + z) % p == (b + z) % p
+{
+    proof split(a, p)
+    proof split(b, p)
+    ghost let r = a % p
+    assert a + z == (a // p) * p + (r + z)
+    assert b + z == (b // p) * p + (r + z)
+    proof mod_sub_mul(a + z, a // p, p)
+    proof mod_sub_mul(b + z, b // p, p)
+}
+
+proof fn mod_mul_same(a: int, b: int, r: int, p: int)
+    requires p > 0 and a % p == b % p
+    ensures (a * r) % p == (b * r) % p
+{
+    proof split(a, p)
+    proof split(b, p)
+    ghost let rr = a % p
+    assert a * r == (a // p * r) * p + rr * r
+    assert b * r == (b // p * r) * p + rr * r
+    proof mod_sub_mul(a * r, a // p * r, p)
+    proof mod_sub_mul(b * r, b // p * r, p)
+}
+
+proof fn same_mod_range(x: int, y: int, p: int)
+    requires p > 0 and 0 <= x < p and 0 <= y < p and x % p == y % p
+    ensures x == y
+{
+    proof bits.divided(x, p, 0, x)
+    proof bits.divided(y, p, 0, y)
+}
+
+fn add_block_limbs(h: Limbs, b: Limbs) -> Limbs
+    requires normalized(h) and small_r(b)
+    ensures product_ready(result)
+    ensures value(result) == value(h) + value(b)
+{
+    return Limbs(h.a + b.a, h.b + b.b, h.c + b.c, h.d + b.d, h.e + b.e)
+}
+
+fn tag(key: bytes, s: bytes) -> bytes
+    implements tag
+{
+    let r = load_factor(key)
+    assert small_r(r) and value(r) == factor(key)
+    let mut h = Limbs(0, 0, 0, 0, 0)
+    assert normalized(h) and value(h) == 0
+    let nblocks = (len(s) + 15) // 16
+    assert sum_of(s, factor(key), 0) == 0
+    let mut i = 0
+    while i < nblocks
+        invariant 0 <= i <= nblocks
+        invariant normalized(h)
+        invariant small_r(r) and value(r) == factor(key)
+        invariant 0 <= value(h) % P == sum_of(s, factor(key), i)
+        invariant 0 <= sum_of(s, factor(key), i) < P
+        decreases nblocks - i
+    {
+        let start = 16 * i
+        let rem = len(s) - start
+        let mut n = 16
+        if rem < 16 {
+            n = rem
+        }
+        assert 1 <= n <= 16 and start + n <= len(s)
+        assert start + 16 <= len(s) or start + n == len(s)
+        let block = load_block(s, start, n)
+        assert small_r(block)
+        assert len(s[start:start + 16]) == n
+        assert s[start:start + 16] == s[start:start + n]
+        assert value(block) == number(s[start:start + 16], len(s[start:start + 16])) + bits.two(8 * len(s[start:start + 16]))
+        ghost let before = h
+        let h2 = add_block_limbs(h, block)
+        assert value(h2) == value(before) + value(block)
+        let d = mul_sum(h2, r)
+        let hn = carry_reduce(d)
+        ghost let B = value(block)
+        ghost let oldsum = sum_of(s, factor(key), i)
+        assert 0 <= oldsum < P
+        proof mod_small(oldsum, P)
+        assert oldsum % P == oldsum
+        assert value(before) % P == oldsum
+        assert value(h2) == value(before) + B
+        assert value(d) % P == (value(h2) * value(r)) % P
+        assert value(hn) % P == value(d) % P
+        proof mod_add_same(value(before), oldsum, B, P)
+        assert (value(before) + B) % P == (oldsum + B) % P
+        assert value(hn) % P == ((value(before) + B) * factor(key)) % P
+        proof mod_mul_same(value(before) + B, oldsum + B, factor(key), P)
+        assert ((value(before) + B) * factor(key)) % P == ((oldsum + B) * factor(key)) % P
+        assert s[16 * i:16 * (i + 1)] == s[start:start + 16]
+        assert sum_of(s, factor(key), i + 1) == ((oldsum + B) * factor(key)) % P
+        assert value(hn) % P == sum_of(s, factor(key), i + 1)
+        h = hn
+        i += 1
+    }
+    assert value(h) % P == sum_of(s, factor(key), (len(s) + 15) // 16)
+    let hr = reduce_final(h)
+    assert 0 <= value(hr) < P and 0 <= sum_of(s, factor(key), (len(s) + 15) // 16) < P
+    proof same_mod_range(value(hr), sum_of(s, factor(key), (len(s) + 15) // 16), P)
+    assert value(hr) == sum_of(s, factor(key), (len(s) + 15) // 16)
+    return finish(hr, key)
+}

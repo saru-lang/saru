@@ -1,7 +1,7 @@
 # Checking signatures made with elliptic curves, after FIPS 186-5, on the
 # curves P-256 and P-384.
 
-use std.crypto.modular
+use std.internal.modular
 
 # The points with y**2 == x**3 - 3 * x + b modulo p. Counting one of them, the
 # base, n times leads back to the start. Numbers have width bytes.

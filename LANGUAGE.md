@@ -1,6 +1,6 @@
 # The attest language
 
-A package is one directory. Its `.spec` files say what must be true and are what a person reads. Its `.impl` files hold the code that runs and the hints its proof needs. A directory inside a package is a module: `use stock` makes the names of `stock/` available as `stock.NAME`. `use std.text` does the same for a module of the standard library, and `use toml` for a package named in `attest.deps`.
+A package is one directory. Its `.spec` files say what must be true and are what a person reads. Its `.impl` files hold the code that runs and the hints its proof needs. A directory inside a package is a module: `use stock` makes the names of `stock/` available as `stock.NAME`. `use std.strings` does the same for a module of the standard library, and `use toml` for a package named in `attest.deps`.
 
 The packages in `examples/` are the best models to copy. `examples/shop` shows a program of several modules.
 
@@ -99,7 +99,7 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 - Arithmetic modulo 2^64 is written `(EXPRESSION) % 0x10000000000000000`, or with a `const` of that value. The sums, differences, products and `<<` inside may then have any size, and all numbers in it are of type `u64`. The upper half of a product of two of them is `a * b >> 64`. Each takes one instruction, as does turning, `x >> n | (x << 64 - n) % 0x10000000000000000`.
 - `fn name(...) implements SPEC` takes its contract from the spec and cannot add a `requires`. A spec that returns a new version of its input can be implemented by a function that returns nothing and has one `mut` parameter.
 - Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match` (its last arm may be `_`), `return` and calls. A line ends a statement.
-- A shift is by 0 to 62 bits, or to 63 for a `u64`. `a << n` is `a * 2**n` and has to fit in its type, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
+- A shift is by 0 to 62 bits, or to 63 for a `u64`. `a << n` is `a * 2**n` and has to fit in its type, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/math/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
 - `==` compares values of any type, sequences by their elements.
 - A list of numbers written out, as in `let keys: view [u32] = [0x428a2f98, 0x71374491]`, is part of the program, and a view of it takes no time to make.
 - Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
@@ -238,7 +238,7 @@ shapes = ../shapes                                         # on this machine
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
-- A package cannot use `std.sys`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.app`.
+- A package cannot use `std.syscall`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.os`.
 
 ## Functions as programs
 
@@ -253,26 +253,26 @@ A `require` is checked when the program starts, so it may use only comparisons o
 A function of the kind above only computes. A program that reads and writes files, talks over the network or needs the time is declared in a spec, as a function of its state and of what happened last:
 
 ```python
-use std.app
+use std.os
 
 type State = Fresh | Showing | Ending(code: int)
 
 def start() -> State:
     return Fresh
 
-def step(s: State, e: app.Event) -> app.Next[State]:
+def step(s: State, e: os.Event) -> os.Next[State]:
     match s:
-        case Fresh: return app.Next(Showing, app.Read("notes.txt"))
+        case Fresh: return os.Next(Showing, os.Read("notes.txt"))
         case Showing:
             match e:
-                case Got(data): return app.Next(Ending(0), app.Print(data))
-                case _: return app.Next(Ending(1), app.Warn("cannot read notes.txt\n"))
-        case Ending(code): return app.Next(s, app.Done(code))
+                case Got(data): return os.Next(Ending(0), os.Print(data))
+                case _: return os.Next(Ending(1), os.Warn("cannot read notes.txt\n"))
+        case Ending(code): return os.Next(s, os.Done(code))
 
-program notes = app.Program(start, step)
+program notes = os.Program(start, step)
 ```
 
-`step` gives the next state and one thing to ask of the system. The first event is `Begin` with the arguments, and each later event tells how the last request turned out. `std/app/app.spec` lists all requests and events. The implementation is a struct that `implements notes` and has `start` and `step`; its `model` is the state. `examples/tasks` shows one.
+`step` gives the next state and one thing to ask of the system. The first event is `Begin` with the arguments, and each later event tells how the last request turned out. `std/os/os.spec` lists all requests and events. Those for the network, the clock and random bytes are in `std.net`, `std.time` and `std.crypto.rand`, as in `os.Net(net.Connect("example.com", 80))`. The implementation is a struct that `implements notes` and has `start` and `step`; its `model` is the state. `examples/tasks` shows one.
 
 Laws can speak of `step`, and of `notes_after(events)`, the state after any events. That is how `examples/tasks` states that no answer of the system makes it lose a task.
 
@@ -290,4 +290,4 @@ service online = http.Server(open_shop, look, act)
 
 `open_shop()` is the state at the start. `look(state, request)` answers a `GET` or `HEAD` and changes nothing. `act(state, request)` answers any other request and gives an `http.Step` with the new state. The implementation is a struct that `implements online` and has `start`, `look` and `act`; its `model` is the state. `examples/shop/online.spec` and `online.impl` show one.
 
-The server in `std.net.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/sys`.
+The server in `std.net.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`.

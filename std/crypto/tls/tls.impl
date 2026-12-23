@@ -1,0 +1,2669 @@
+use std.crypto.ecdh
+use std.crypto.ecdsa
+use std.crypto.hkdf
+use std.crypto.hmac
+use std.crypto.rsa
+use std.crypto.sha256
+use std.crypto.sha512
+use std.crypto.x509
+use std.internal.chacha20
+use std.internal.poly1305
+use std.internal.sealed
+use std.math.bits
+
+struct Side {
+    secret: bytes,
+    key: bytes,
+    nonce: bytes,
+    count: i64,
+}
+
+enum Stage {
+    Hello,
+    Extensions,
+    Certificates,
+    Proof,
+    Finish,
+    Open,
+    Closed,
+    Broken(why: Why),
+}
+
+enum Why {
+    Refused,
+    Wrong,
+    Forged,
+    Untrusted(verdict: x509.Verdict),
+    Worn,
+}
+
+struct Tls {
+    stage: Stage,
+    host: bytes,
+    seen: bytes,
+    secret: bytes,
+    key: x509.Key,
+    ours: Side,
+    theirs: Side,
+    input: bytes,
+    message: bytes,
+}
+
+struct Result {
+    state: Tls,
+    reply: bytes,
+    data: bytes,
+}
+
+enum Inner {
+    Is(kind: i64, data: bytes),
+    None,
+}
+
+struct Sent {
+    state: Tls,
+    reply: bytes,
+}
+
+# Keys
+
+fn two(n: i64) -> bytes
+    requires n >= 0
+    ensures result == two(n)
+{
+    return [n // 256 % 256, n % 256]
+}
+
+fn three(n: i64) -> bytes
+    requires n >= 0
+    ensures result == three(n)
+{
+    return [n // 65536 % 256, n // 256 % 256, n % 256]
+}
+
+fn number(s: bytes, at: i64, count: i64) -> i64
+    requires 0 <= at and 0 <= count and count <= 3 and at + count <= len(s)
+    ensures result == number(s, at, count)
+{
+    if count <= 0 {
+        assert number(s, at, count) == 0
+        return 0
+    }
+    if count == 1 {
+        assert number(s, at, 1) == s[at]
+        return s[at]
+    }
+    if count == 2 {
+        assert number(s, at, 1) == s[at]
+        assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
+        return 256 * s[at] + s[at + 1]
+    }
+    assert count == 3
+    assert number(s, at, 1) == s[at]
+    assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
+    assert number(s, at, 3) == 256 * number(s, at, 2) + s[at + 2]
+    let v = 65536 * s[at] + 256 * s[at + 1] + s[at + 2]
+    assert v == number(s, at, 3)
+    return v
+}
+
+fn zeros(n: i64) -> bytes
+    requires n >= 0
+    ensures result == zeros(n)
+{
+    let mut out: bytes = []
+    out.reserve(n)
+    for i in range(n)
+        invariant 0 <= i <= n
+        invariant out == zeros(i)
+    {
+        out.push(0)
+        assert out == zeros(i + 1)
+    }
+    assert out == zeros(n)
+    return out
+}
+
+fn label(name: bytes, context: bytes, length: i64) -> bytes
+    requires 0 <= length and len(name) <= 249 and len(context) <= 255
+    ensures result == label(name, context, length)
+{
+    let mut out: bytes = []
+    out.reserve(2 + 1 + 6 + len(name) + 1 + len(context))
+    out.append(two(length))
+    assert out == two(length)
+    out.push(6 + len(name))
+    assert out == two(length) + [6 + len(name)]
+    out.append("tls13 ")
+    assert out == two(length) + [6 + len(name)] + "tls13 "
+    out.append(name)
+    assert out == two(length) + [6 + len(name)] + "tls13 " + name
+    out.push(len(context))
+    assert out == two(length) + [6 + len(name)] + "tls13 " + name + [len(context)]
+    out.append(context)
+    assert out == two(length) + [6 + len(name)] + "tls13 " + name + [len(context)] + context
+    return out
+}
+
+fn derived(secret: bytes, name: bytes, context: bytes, length: i64) -> bytes
+    requires len(name) <= 249 and len(context) <= 255
+    ensures result == derived(secret, name, context, length)
+{
+    if 0 <= length and length <= 8160 {
+        let info = label(name, context, length)
+        assert info == label(name, context, length)
+        let out = hkdf.expand(secret, info, length)
+        assert out == hkdf.expand(secret, label(name, context, length), length)
+        assert out == derived(secret, name, context, length)
+        return out
+    }
+    assert derived(secret, name, context, length) == ""
+    return ""
+}
+
+fn side(secret: bytes) -> Side
+    ensures result == side(secret)
+{
+    let key = derived(secret, "key", "", 32)
+    let nonce = derived(secret, "iv", "", 12)
+    return Side(secret.own(), key, nonce, 0)
+}
+
+fn next_secret(secret: bytes, mixed_in: bytes) -> bytes
+    ensures result == next_secret(secret, mixed_in)
+{
+    let empty = sha256.sha256("")
+    assert empty == sha256.sha256("")
+    let d = derived(secret, "derived", empty, 32)
+    assert d == derived(secret, "derived", sha256.sha256(""), 32)
+    let out = hkdf.extract(d, mixed_in)
+    assert out == hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
+    assert out == next_secret(secret, mixed_in)
+    return out
+}
+
+fn first_secret() -> bytes
+    ensures result == first_secret()
+{
+    let z = zeros(32)
+    assert z == zeros(32)
+    let out = hkdf.extract("", z)
+    assert out == hkdf.extract("", zeros(32))
+    return out
+}
+
+fn finish(secret: bytes, seen: bytes) -> bytes
+    ensures result == finish(secret, seen)
+{
+    let d = derived(secret, "finished", "", 32)
+    assert d == derived(secret, "finished", "", 32)
+    let h = sha256.sha256(seen)
+    assert h == sha256.sha256(seen)
+    let out = hmac.hmac(d, h)
+    assert out == hmac.hmac(derived(secret, "finished", "", 32), sha256.sha256(seen))
+    return out
+}
+
+# Records
+
+fn nonce(s: Side) -> bytes
+    requires len(s.nonce) == 12 and 0 <= s.count
+    ensures result == nonce(s)
+{
+    let mut out: bytes = []
+    out.reserve(12)
+    out.append(s.nonce[:4])
+    assert out == s.nonce[:4]
+    let mut i = 0
+    while i < 8
+        invariant 0 <= i <= 8
+        invariant out == s.nonce[:4] + [s.nonce[4 + k] ^ (s.count >> 8 * (7 - k)) % 256 for k in range(i)]
+        decreases 8 - i
+    {
+        let v = s.nonce[4 + i] ^ (s.count >> 8 * (7 - i)) % 256
+        assert 0 <= v and v < 256
+        out.push(v)
+        assert out == s.nonce[:4] + [s.nonce[4 + k] ^ (s.count >> 8 * (7 - k)) % 256 for k in range(i + 1)]
+        i += 1
+    }
+    assert i == 8
+    assert out == s.nonce[:4] + [s.nonce[4 + k] ^ (s.count >> 8 * (7 - k)) % 256 for k in range(8)]
+    assert out == nonce(s)
+    return out
+}
+
+fn head(length: i64) -> bytes
+    requires 0 <= length
+    ensures result == head(length)
+{
+    let mut out: bytes = [DATA, 3, 3]
+    assert out == [DATA, 3, 3]
+    out.append(two(length))
+    assert out == [DATA, 3, 3] + two(length)
+    return out
+}
+
+fn wrapped(s: Side, kind: i64, data: bytes) -> bytes
+    requires is_side(s) and 0 < kind and kind < 256 and len(data) <= PIECE
+    ensures result == wrapped(s, kind, data)
+{
+    let n = nonce(s)
+    assert n == nonce(s)
+    assert len(n) == 12
+    let begin = head(len(data) + 17)
+    assert begin == head(len(data) + 17)
+    assert len(begin) == 5
+    let mut payload = data.own()
+    payload.push(kind)
+    assert payload == data + [kind]
+    assert len(payload) == len(data) + 1
+    let hidden = sealed.seal(s.key, n, begin, payload)
+    assert hidden == sealed.seal(s.key, nonce(s), begin, data + [kind])
+    let mut out: bytes = []
+    out.reserve(len(begin) + len(hidden))
+    out.append(begin)
+    assert out == begin
+    out.append(hidden)
+    assert out == begin + hidden
+    assert out == wrapped(s, kind, data)
+    return out
+}
+
+fn inner(s: bytes, n: i64) -> Inner
+    ensures result == inner(s, n)
+{
+    if n <= 0 or n > len(s) {
+        assert inner(s, n) == None
+        return None
+    }
+    let mut k = n
+    while k > 0 and s[k - 1] == 0
+        invariant 0 <= k <= n and k <= len(s)
+        invariant inner(s, n) == inner(s, k)
+        decreases k
+    {
+        assert s[k - 1] == 0
+        assert inner(s, k) == inner(s, k - 1)
+        k -= 1
+    }
+    if k <= 0 {
+        assert k == 0
+        assert inner(s, k) == None
+        assert inner(s, n) == None
+        return None
+    }
+    assert s[k - 1] != 0
+    assert inner(s, k) == Is(s[k - 1], s[:k - 1])
+    let data = s[:k - 1].own()
+    assert data == s[:k - 1]
+    assert inner(s, n) == Is(s[k - 1], data)
+    return Is(s[k - 1], data)
+}
+
+proof fn unseal_same_args(key: bytes, n1: bytes, n2: bytes, o1: bytes, o2: bytes, h1: bytes, h2: bytes)
+    requires n1 == n2 and o1 == o2 and h1 == h2
+    ensures sealed.unseal(key, n1, o1, h1) == sealed.unseal(key, n2, o2, h2)
+{
+}
+
+proof fn unwrapped_good(s: Side, whole: bytes, data: bytes)
+    requires sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Good(data)
+    ensures unwrapped(s, whole) == inner(data, len(data))
+{
+}
+
+proof fn unwrapped_bad(s: Side, whole: bytes)
+    requires sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Forged
+    ensures unwrapped(s, whole) == None
+{
+}
+
+fn unwrapped(s: Side, whole: bytes) -> Inner
+    requires len(s.key) == 32 and len(s.nonce) == 12 and 0 <= s.count and 5 <= len(whole) and len(whole) < 0x100000000
+    ensures result == unwrapped(s, whole)
+{
+    let n = nonce(s)
+    assert n == nonce(s)
+    let open = whole[:5]
+    let hidden = whole[5:]
+    let opened = sealed.unseal(s.key, n, open, hidden)
+    proof unseal_same_args(s.key, n, nonce(s), open, whole[:5], hidden, whole[5:])
+    assert opened == sealed.unseal(s.key, nonce(s), whole[:5], whole[5:])
+    match take opened {
+        sealed.Good(data) => {
+            ghost let orig = data
+            proof unwrapped_good(s, whole, orig)
+            let mut buf = data
+            let mut k = len(buf)
+            assert buf == orig[:k]
+            while k > 0 and buf[k - 1] == 0
+                invariant 0 <= k and k <= len(orig)
+                invariant buf == orig[:k]
+                invariant inner(orig, len(orig)) == inner(orig, k)
+                decreases k
+            {
+                assert len(buf) == k
+                let dropped = buf.pop()
+                assert dropped == orig[k - 1]
+                k -= 1
+                assert buf == orig[:k]
+                assert inner(orig, k + 1) == inner(orig, k)
+            }
+            if k <= 0 {
+                assert k == 0
+                assert inner(orig, k) == None
+                assert unwrapped(s, whole) == None
+                return None
+            }
+            assert orig[k - 1] != 0
+            let kind = buf.pop()
+            assert kind == orig[k - 1]
+            assert buf == orig[:k - 1]
+            assert inner(orig, k) == Is(kind, buf)
+            assert unwrapped(s, whole) == Is(kind, buf)
+            return Is(kind, buf)
+        }
+        sealed.Forged => {
+            proof unwrapped_bad(s, whole)
+            return None
+        }
+    }
+}
+
+proof fn crossed_twice(key: bytes, nonce: bytes, data: bytes)
+    requires len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000
+    ensures sealed.crossed(key, nonce, sealed.crossed(key, nonce, data)) == data
+{
+    ghost let hidden = sealed.crossed(key, nonce, data)
+    assert len(hidden) == len(data)
+    assert all(sealed.crossed(key, nonce, hidden)[i] == data[i] for i in range(len(data))) {
+        ghost let b = chacha20.block(key, 1 + i // 64, nonce)[i % 64]
+        assert hidden[i] == data[i] ^ b
+        assert sealed.crossed(key, nonce, hidden)[i] == hidden[i] ^ b
+        proof bits.differ_twice(data[i], b)
+        assert (data[i] ^ b) ^ b == data[i]
+    }
+    assert sealed.crossed(key, nonce, hidden) == data
+}
+
+proof fn seal_round_trip(key: bytes, nonce: bytes, open: bytes, data: bytes)
+    requires len(key) == 32 and len(nonce) == 12
+    requires len(data) < 0x100000000 and len(open) < 0x100000000
+    ensures sealed.unseal(key, nonce, open, sealed.seal(key, nonce, open, data)) == sealed.Good(data)
+{
+    ghost let hidden = sealed.crossed(key, nonce, data)
+    ghost let tag = sealed.tag_of(key, nonce, open, hidden)
+    ghost let whole = sealed.seal(key, nonce, open, data)
+    assert whole == hidden + tag
+    assert len(hidden) == len(data)
+    proof sealed.block_len(key, nonce)
+    assert len(sealed.key_of_tag(key, nonce)) == 32
+    proof sealed.tag_len(sealed.key_of_tag(key, nonce), sealed.covered(open, hidden))
+    assert len(tag) == 16
+    assert len(whole) == len(hidden) + 16
+    proof hkdf.concat_prefix_left(hidden, tag, len(hidden))
+    proof hkdf.slice_whole(hidden, len(hidden))
+    assert whole[:len(whole) - 16] == hidden
+    proof sha512.concat_from(hidden, tag, len(hidden))
+    assert hidden[len(hidden):] == ""
+    assert whole[len(hidden):] == tag
+    assert len(whole) >= 16
+    assert sealed.unseal(key, nonce, open, whole) == sealed.Good(sealed.crossed(key, nonce, hidden))
+    proof crossed_twice(key, nonce, data)
+    assert sealed.unseal(key, nonce, open, whole) == sealed.Good(data)
+}
+
+proof fn comes_back(s: Side, kind: int, data: bytes)
+    implements comes_back
+{
+    ghost let begin = head(len(data) + 17)
+    ghost let tail = sealed.seal(s.key, nonce(s), begin, data + [kind])
+    ghost let whole = wrapped(s, kind, data)
+    assert whole == begin + tail
+    assert len(begin) == 5
+    proof hkdf.concat_prefix_left(begin, tail, 5)
+    proof hkdf.slice_whole(begin, 5)
+    assert whole[:5] == begin
+    proof sha512.concat_from(begin, tail, 5)
+    assert begin[5:] == ""
+    assert whole[5:] == tail
+    proof seal_round_trip(s.key, nonce(s), begin, data + [kind])
+    assert sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Good(data + [kind])
+    assert unwrapped(s, whole) == inner(data + [kind], len(data) + 1)
+    assert len(data + [kind]) == len(data) + 1
+    assert (data + [kind])[len(data)] == kind
+    proof hkdf.concat_prefix_left(data, [kind], len(data))
+    proof hkdf.slice_whole(data, len(data))
+    assert (data + [kind])[:len(data)] == data
+    assert inner(data + [kind], len(data) + 1) == Is(kind, data)
+    assert unwrapped(s, whole) == Is(kind, data)
+}
+
+
+# The first message
+
+fn extension(kind: i64, value: bytes) -> bytes
+    requires 0 <= kind
+    ensures result == extension(kind, value)
+{
+    let mut out: bytes = []
+    out.reserve(4 + len(value))
+    out.append(two(kind))
+    assert out == two(kind)
+    out.append(two(len(value)))
+    assert out == two(kind) + two(len(value))
+    out.append(value)
+    assert out == two(kind) + two(len(value)) + value
+    return out
+}
+
+fn offers(host: bytes, public: bytes) -> bytes
+    ensures result == offers(host, public)
+{
+    let mut name_value: bytes = []
+    name_value.reserve(5 + len(host))
+    name_value.append(two(len(host) + 3))
+    assert name_value == two(len(host) + 3)
+    name_value.push(0)
+    assert name_value == two(len(host) + 3) + [0]
+    name_value.append(two(len(host)))
+    assert name_value == two(len(host) + 3) + [0] + two(len(host))
+    name_value.append(host)
+    assert name_value == two(len(host) + 3) + [0] + two(len(host)) + host
+    let e0 = extension(0, name_value)
+    assert e0 == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    let e1 = extension(10, [0, 2, 0, 0x1d])
+    assert e1 == extension(10, [0, 2, 0, 0x1d])
+    let e2 = extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
+    assert e2 == extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
+    let e3 = extension(43, [2, 3, 4])
+    assert e3 == extension(43, [2, 3, 4])
+    let mut key_value: bytes = [0, 36, 0, 0x1d, 0, 32]
+    assert key_value == [0, 36, 0, 0x1d, 0, 32]
+    key_value.append(public)
+    assert key_value == [0, 36, 0, 0x1d, 0, 32] + public
+    let e4 = extension(51, key_value)
+    assert e4 == extension(51, [0, 36, 0, 0x1d, 0, 32] + public)
+    let mut out: bytes = []
+    out.reserve(len(e0) + len(e1) + len(e2) + len(e3) + len(e4))
+    out.append(e0)
+    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    out.append(e1)
+    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+        + extension(10, [0, 2, 0, 0x1d])
+    out.append(e2)
+    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+        + extension(10, [0, 2, 0, 0x1d])
+        + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
+    out.append(e3)
+    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+        + extension(10, [0, 2, 0, 0x1d])
+        + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
+        + extension(43, [2, 3, 4])
+    out.append(e4)
+    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+        + extension(10, [0, 2, 0, 0x1d])
+        + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
+        + extension(43, [2, 3, 4])
+        + extension(51, [0, 36, 0, 0x1d, 0, 32] + public)
+    assert out == offers(host, public)
+    return out
+}
+
+fn hello(host: bytes, chance: bytes, public: bytes) -> bytes
+    ensures result == hello(host, chance, public)
+{
+    let offered = offers(host, public)
+    assert offered == offers(host, public)
+    let mut body: bytes = []
+    body.reserve(2 + len(chance) + 7 + 2 + len(offered))
+    body.push(3)
+    body.push(3)
+    assert body == [3, 3]
+    body.append(chance)
+    assert body == [3, 3] + chance
+    body.append([0, 0, 2, 0x13, 3, 1, 0])
+    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0]
+    body.append(two(len(offered)))
+    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + two(len(offered))
+    body.append(offered)
+    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + two(len(offered)) + offered
+    let mut out: bytes = []
+    out.reserve(4 + len(body))
+    out.push(1)
+    assert out == [1]
+    out.append(three(len(body)))
+    assert out == [1] + three(len(body))
+    out.append(body)
+    assert out == [1] + three(len(body)) + body
+    assert out == hello(host, chance, public)
+    return out
+}
+
+fn start(host: bytes, chance: bytes, secret: bytes) -> Result
+    implements start
+{
+    let public = ecdh.public_key(secret)
+    assert public == ecdh.public_key(secret)
+    let message = hello(host, chance, public)
+    assert message == hello(host, chance, ecdh.public_key(secret))
+    let mut reply: bytes = []
+    reply.reserve(5 + len(message))
+    reply.push(GREETING)
+    reply.push(3)
+    reply.push(1)
+    assert reply == [GREETING, 3, 1]
+    reply.append(two(len(message)))
+    assert reply == [GREETING, 3, 1] + two(len(message))
+    reply.append(message)
+    assert reply == [GREETING, 3, 1] + two(len(message)) + message
+    let z1 = zeros(32)
+    let z2 = zeros(32)
+    let z3 = zeros(32)
+    let z4 = zeros(32)
+    let iv1 = zeros(12)
+    let iv2 = zeros(12)
+    let ours = Side(z1, z2, iv1, 0)
+    let theirs = Side(z3, z4, iv2, 0)
+    assert ours == Side(zeros(32), zeros(32), zeros(12), 0)
+    assert theirs == Side(zeros(32), zeros(32), zeros(12), 0)
+    let state = Tls(Hello, host.own(), message, secret.own(), x509.Other, ours, theirs, "", "")
+    assert state == Tls(Hello, host, message, secret, x509.Other,
+        Side(zeros(32), zeros(32), zeros(12), 0), Side(zeros(32), zeros(32), zeros(12), 0), "", "")
+    assert Result(state, reply, "") == start(host, chance, secret)
+    return Result(state, reply, "")
+}
+
+# Proofs about lengths and bounds
+
+proof fn number_bounds(s: bytes, at: int, count: int)
+    requires 0 <= count and count <= 3 and 0 <= at and at + count <= len(s)
+    requires all(0 <= b < 256 for b in s)
+    ensures 0 <= number(s, at, count)
+    ensures number(s, at, count) < 0x1000000
+{
+    if count <= 0 {
+        assert number(s, at, count) == 0
+    } else if count == 1 {
+        assert number(s, at, 1) == s[at]
+        assert 0 <= s[at] and s[at] < 256
+    } else if count == 2 {
+        assert number(s, at, 1) == s[at]
+        assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
+        assert 0 <= s[at] and s[at] < 256 and 0 <= s[at + 1] and s[at + 1] < 256
+        assert number(s, at, 2) < 0x1000000
+    } else {
+        assert count == 3
+        assert number(s, at, 1) == s[at]
+        assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
+        assert number(s, at, 3) == 256 * number(s, at, 2) + s[at + 2]
+        assert 0 <= s[at] and s[at] < 256 and 0 <= s[at + 1] and s[at + 1] < 256
+        assert 0 <= s[at + 2] and s[at + 2] < 256
+        assert number(s, at, 2) < 0x10000
+        assert number(s, at, 3) < 0x1000000
+    }
+}
+
+proof fn number_two_bound(s: bytes, at: int)
+    requires 0 <= at and at + 2 <= len(s)
+    requires all(0 <= b < 256 for b in s)
+    ensures 0 <= number(s, at, 2)
+    ensures number(s, at, 2) <= 65535
+{
+    assert number(s, at, 1) == s[at]
+    assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
+    assert 0 <= s[at] and s[at] < 256 and 0 <= s[at + 1] and s[at + 1] < 256
+}
+
+proof fn derived_len(secret: bytes, name: bytes, context: bytes, length: int)
+    requires 0 <= length and length <= 8160 and len(name) <= 249 and len(context) <= 255
+    ensures len(derived(secret, name, context, length)) == length
+{
+    assert derived(secret, name, context, length) == hkdf.expand(secret, label(name, context, length), length)
+    assert hkdf.expand(secret, label(name, context, length), length)
+        == hkdf.parts(secret, label(name, context, length), (length + 31) // 32)[:length]
+    proof hkdf.parts_len(secret, label(name, context, length), (length + 31) // 32)
+    assert len(hkdf.parts(secret, label(name, context, length), (length + 31) // 32)) >= length
+    assert len(hkdf.parts(secret, label(name, context, length), (length + 31) // 32)[:length]) == length
+}
+
+proof fn finish_len(secret: bytes, seen: bytes)
+    ensures len(finish(secret, seen)) == 32
+{
+    assert finish(secret, seen) == hmac.hmac(derived(secret, "finished", "", 32), sha256.sha256(seen))
+    proof hmac.hmac_len(derived(secret, "finished", "", 32), sha256.sha256(seen))
+}
+
+proof fn next_secret_len(secret: bytes, mixed_in: bytes)
+    ensures len(next_secret(secret, mixed_in)) == 32
+{
+    assert next_secret(secret, mixed_in) == hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
+    assert hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
+        == hmac.hmac(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
+    proof hmac.hmac_len(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
+}
+
+proof fn sha384_len(data: bytes)
+    ensures len(sha512.sha384(data)) == 48
+{
+    assert sha512.sha384(data) == sha512.digest(sha512.first384(), data)[:48]
+    assert len(sha512.state_bytes(sha512.blocks(sha512.first384(), sha512.padded(data), len(sha512.padded(data)) // 128))) == 64
+    assert len(sha512.digest(sha512.first384(), data)) == 64
+    assert len(sha512.digest(sha512.first384(), data)[:48]) == 48
+}
+
+proof fn side_is_side(secret: bytes)
+    requires len(secret) == 32
+    ensures is_side(side(secret))
+{
+    assert side(secret) == Side(secret, derived(secret, "key", "", 32), derived(secret, "iv", "", 12), 0)
+    proof derived_len(secret, "key", "", 32)
+    proof derived_len(secret, "iv", "", 12)
+    proof derived_bounded(secret, "iv", "", 12)
+    assert len(side(secret).secret) == 32
+    assert len(side(secret).key) == 32
+    assert len(side(secret).nonce) == 12
+    assert side(secret).count == 0
+    assert all(0 <= b < 256 for b in side(secret).nonce)
+}
+
+proof fn used_is_side(s: Side)
+    requires is_side(s) and s.count < LIMIT
+    ensures is_side(used(s))
+{
+    assert used(s) == s.with(count = s.count + 1)
+    assert len(used(s).secret) == 32 and len(used(s).key) == 32 and len(used(s).nonce) == 12
+    assert 0 <= used(s).count and used(s).count <= LIMIT
+    assert all(0 <= b < 256 for b in used(s).nonce)
+}
+
+proof fn renewed_is_side(s: Side)
+    requires is_side(s)
+    ensures is_side(renewed(s))
+{
+    assert renewed(s) == side(derived(s.secret, "traffic upd", "", 32))
+    proof derived_len(s.secret, "traffic upd", "", 32)
+    assert len(derived(s.secret, "traffic upd", "", 32)) == 32
+    proof side_is_side(derived(s.secret, "traffic upd", "", 32))
+}
+
+fn joined(a: bytes, b: bytes) -> bytes
+    ensures result == a + b
+{
+    let mut out: bytes = []
+    out.reserve(len(a) + len(b))
+    out.append(a)
+    out.append(b)
+    assert out == a + b
+    return out
+}
+
+fn broken(mut state: Tls, mut reply: bytes, mut data: bytes, take why: Why)
+    ensures Result(state, reply, data) == broken(Result(old(state), old(reply), old(data)), why)
+{
+    state.stage = Broken(why)
+    assert Result(state, reply, data) == broken(Result(old(state), old(reply), old(data)), why)
+}
+
+fn used(s: Side) -> Side
+    requires s.count < LIMIT
+    ensures result == used(s)
+{
+    let out = Side(s.secret.clone(), s.key.clone(), s.nonce.clone(), s.count + 1)
+    assert out == used(s)
+    return out
+}
+
+# The answers
+
+fn value_of(s: bytes, kind: i64, at: i64) -> view bytes from s
+    requires 0 <= at and at <= len(s) and len(s) <= 0x100000000
+    ensures result == value_of(s, kind, at)
+{
+    if at < 0 or at + 4 > len(s) {
+        assert value_of(s, kind, at) == ""
+        return ""
+    }
+    assert all(0 <= b < 256 for b in s)
+    let mut i = at
+    while i + 4 <= len(s)
+        invariant 0 <= i and i <= len(s)
+        invariant value_of(s, kind, at) == value_of(s, kind, i)
+        decreases len(s) - i
+    {
+        let len2 = number(s, i + 2, 2)
+        assert len2 == number(s, i + 2, 2)
+        proof number_two_bound(s, i + 2)
+        assert 0 <= len2 and len2 <= 65535
+        let end = i + 4 + len2
+        if end < i + 4 or end > len(s) {
+            assert value_of(s, kind, i) == ""
+            return ""
+        }
+        if number(s, i, 2) == kind {
+            assert value_of(s, kind, i) == s[i + 4:end]
+            return s[i + 4:end]
+        }
+        assert value_of(s, kind, i) == value_of(s, kind, end)
+        i = end
+    }
+    assert i + 4 > len(s)
+    assert value_of(s, kind, i) == ""
+    assert value_of(s, kind, at) == ""
+    return ""
+}
+
+fn is_answer(m: bytes) -> bool
+    requires len(m) < LONGEST
+    ensures result == is_answer(m)
+{
+    if len(m) < 44 {
+        assert not is_answer(m)
+        return False
+    }
+    if m[0] != 2 {
+        assert not is_answer(m)
+        return False
+    }
+    if m[4:6] != [3, 3] {
+        assert not is_answer(m)
+        return False
+    }
+    if m[38:42] != [0, 0x13, 3, 0] {
+        assert not is_answer(m)
+        return False
+    }
+    if number(m, 42, 2) != len(m) - 44 {
+        assert not is_answer(m)
+        return False
+    }
+    let ext = m[44:]
+    let v43 = value_of(ext, 43, 0)
+    assert v43 == value_of(m[44:], 43, 0)
+    if v43 != [3, 4] {
+        assert not is_answer(m)
+        return False
+    }
+    let v51 = value_of(ext, 51, 0)
+    assert v51 == value_of(m[44:], 51, 0)
+    if len(v51) != 36 {
+        assert not is_answer(m)
+        return False
+    }
+    if v51[:4] != [0, 0x1d, 0, 32] {
+        assert not is_answer(m)
+        return False
+    }
+    assert is_answer(m)
+    return True
+}
+
+fn claim(seen: bytes) -> bytes
+    ensures result == claim(seen)
+{
+    let mut out: bytes = []
+    out.reserve(64 + 32 + 1 + 32)
+    let mut k = 0
+    while k < 64
+        invariant 0 <= k <= 64
+        invariant out == [' ' for i in range(k)]
+        decreases 64 - k
+    {
+        out.push(' ')
+        assert out == [' ' for i in range(k + 1)]
+        k += 1
+    }
+    assert k == 64
+    assert out == [' ' for i in range(64)]
+    out.append("TLS 1.3, server CertificateVerify")
+    assert out == [' ' for i in range(64)] + "TLS 1.3, server CertificateVerify"
+    out.push(0)
+    assert out == [' ' for i in range(64)] + "TLS 1.3, server CertificateVerify" + [0]
+    let h = sha256.sha256(seen)
+    assert h == sha256.sha256(seen)
+    out.append(h)
+    assert out == [' ' for i in range(64)] + "TLS 1.3, server CertificateVerify" + [0] + sha256.sha256(seen)
+    assert out == claim(seen)
+    return out
+}
+
+fn renewed(s: Side) -> Side
+    ensures result == renewed(s)
+{
+    let d = derived(s.secret, "traffic upd", "", 32)
+    assert d == derived(s.secret, "traffic upd", "", 32)
+    let out = side(d)
+    assert out == side(derived(s.secret, "traffic upd", "", 32))
+    assert out == renewed(s)
+    return out
+}
+
+fn certificates(m: bytes, at: i64) -> [bytes]
+    requires 0 <= at and at <= len(m) and len(m) <= 0x100000000
+    ensures result == certificates(m, at)
+{
+    if at < 0 or at + 3 > len(m) {
+        assert certificates(m, at) == []
+        return []
+    }
+    assert all(0 <= b < 256 for b in m)
+    let mut out: [bytes] = []
+    let mut i = at
+    while i + 3 <= len(m)
+        invariant 0 <= i and i <= len(m)
+        invariant out + certificates(m, i) == certificates(m, at)
+        decreases len(m) - i
+    {
+        let len3 = number(m, i, 3)
+        proof number_bounds(m, i, 3)
+        assert 0 <= len3
+        let end = i + 3 + len3
+        if end < i + 3 or end + 2 > len(m) {
+            assert certificates(m, i) == []
+            assert out == certificates(m, at)
+            return out
+        }
+        let len2 = number(m, end, 2)
+        proof number_bounds(m, end, 2)
+        assert 0 <= len2
+        let after = end + 2 + len2
+        if after < end + 2 or after > len(m) {
+            assert certificates(m, i) == []
+            assert out == certificates(m, at)
+            return out
+        }
+        assert certificates(m, i) == [m[i + 3:end]] + certificates(m, after)
+        let piece = m[i + 3:end].own()
+        assert piece == m[i + 3:end]
+        out.push(piece)
+        assert out + certificates(m, after) == certificates(m, at)
+        i = after
+    }
+    assert certificates(m, i) == []
+    assert out == certificates(m, at)
+    return out
+}
+
+proof fn judge_same(host: bytes, a: list[bytes], b: list[bytes], trusted: list[x509.Cert], now: int)
+    requires a == b
+    ensures x509.judge(host, a, trusted, now) == x509.judge(host, b, trusted, now)
+{
+}
+
+proof fn is_signed_same(key: x509.Key, seen: bytes, a: int, b: int, signature: bytes)
+    requires a == b
+    ensures is_signed(key, seen, a, signature) == is_signed(key, seen, b, signature)
+{
+}
+
+fn is_signed(key: x509.Key, seen: bytes, kind: i64, signature: bytes) -> bool
+    ensures result == is_signed(key, seen, kind, signature)
+{
+    match key {
+        x509.Rsa(k) => {
+            let d = sha256.sha256(claim(seen))
+            proof hmac.sha_len(claim(seen))
+            assert d == sha256.sha256(claim(seen))
+            let ok = rsa.verify_pss(k, d, signature)
+            assert ok == rsa.verify_pss(k, sha256.sha256(claim(seen)), signature)
+            let res = kind == 0x0804 and ok
+            assert res == is_signed(key, seen, kind, signature)
+            return res
+        }
+        x509.Ec(curve, point) => {
+            match curve {
+                ecdsa.P256 => {
+                    let d = sha256.sha256(claim(seen))
+                    proof hmac.sha_len(claim(seen))
+                    assert d == sha256.sha256(claim(seen))
+                    assert len(d) == 32
+                    let ok = x509.is_ec_signed(curve, point, d, signature)
+                    assert ok == x509.is_ec_signed(curve, point, sha256.sha256(claim(seen)), signature)
+                    let res = kind == 0x0403 and ok
+                    assert res == is_signed(key, seen, kind, signature)
+                    return res
+                }
+                ecdsa.P384 => {
+                    let d = sha512.sha384(claim(seen))
+                    proof sha384_len(claim(seen))
+                    assert d == sha512.sha384(claim(seen))
+                    assert len(d) == 48
+                    let ok = x509.is_ec_signed(curve, point, d, signature)
+                    assert ok == x509.is_ec_signed(curve, point, sha512.sha384(claim(seen)), signature)
+                    let res = kind == 0x0503 and ok
+                    assert res == is_signed(key, seen, kind, signature)
+                    return res
+                }
+            }
+        }
+        x509.Other => {
+            assert not is_signed(key, seen, kind, signature)
+            return False
+        }
+    }
+}
+
+
+proof fn sha_big_end_bounded(n: int, count: int)
+    requires n >= 0 and count >= 0
+    ensures all(0 <= b < 256 for b in sha256.big_end(n, count))
+    decreases count
+{
+    if count <= 0 {
+        assert sha256.big_end(n, count) == ""
+    } else {
+        assert sha256.big_end(n, count) == sha256.big_end(n // 256, count - 1) + [n % 256]
+        proof sha_big_end_bounded(n // 256, count - 1)
+        assert 0 <= n % 256 and n % 256 < 256
+    }
+}
+
+proof fn all_concat(a: bytes, b: bytes)
+    requires all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
+    ensures all(0 <= x < 256 for x in a + b)
+{
+}
+
+proof fn all_slice(a: bytes, start: int, end: int)
+    requires 0 <= start and start <= end and end <= len(a)
+    requires all(0 <= x < 256 for x in a)
+    ensures all(0 <= x < 256 for x in a[start:end])
+{
+}
+
+def sha_in_range(s: sha256.State) -> bool:
+    return 0 <= s.a and s.a < sha256.WORD and 0 <= s.b and s.b < sha256.WORD
+        and 0 <= s.c and s.c < sha256.WORD and 0 <= s.d and s.d < sha256.WORD
+        and 0 <= s.e and s.e < sha256.WORD and 0 <= s.f and s.f < sha256.WORD
+        and 0 <= s.g and s.g < sha256.WORD and 0 <= s.h and s.h < sha256.WORD
+
+proof fn sha_step_ok(s: sha256.State, key: int, word: int)
+    requires sha_in_range(s)
+    ensures sha_in_range(sha256.step(s, key, word))
+{
+    ghost let x = s.h + sha256.big1(s.e) + sha256.choose(s.e, s.f, s.g) + key + word
+    ghost let y = sha256.big0(s.a) + sha256.major(s.a, s.b, s.c)
+    assert sha256.step(s, key, word) == sha256.State((x + y) % sha256.WORD, s.a, s.b, s.c, (s.d + x) % sha256.WORD, s.e, s.f, s.g)
+    assert sha256.WORD > 0
+    assert 0 <= (x + y) % sha256.WORD and (x + y) % sha256.WORD < sha256.WORD
+    assert 0 <= (s.d + x) % sha256.WORD and (s.d + x) % sha256.WORD < sha256.WORD
+}
+
+proof fn sha_steps_ok(s: sha256.State, w: list[int], n: int)
+    requires n >= 0 and n <= 64 and sha_in_range(s)
+    ensures sha_in_range(sha256.steps(s, w, n))
+    decreases n
+{
+    if n <= 0 {
+        assert sha256.steps(s, w, n) == s
+    } else {
+        proof sha_steps_ok(s, w, n - 1)
+        ghost let t = sha256.steps(s, w, n - 1)
+        assert sha256.steps(s, w, n) == sha256.step(t, sha256.keys()[n - 1], w[n - 1])
+        proof sha_step_ok(t, sha256.keys()[n - 1], w[n - 1])
+    }
+}
+
+proof fn sha_add_ok(s: sha256.State, t: sha256.State)
+    requires sha_in_range(s) and sha_in_range(t)
+    ensures sha_in_range(sha256.add(s, t))
+{
+    assert sha256.add(s, t) == sha256.State((s.a + t.a) % sha256.WORD, (s.b + t.b) % sha256.WORD,
+        (s.c + t.c) % sha256.WORD, (s.d + t.d) % sha256.WORD, (s.e + t.e) % sha256.WORD,
+        (s.f + t.f) % sha256.WORD, (s.g + t.g) % sha256.WORD, (s.h + t.h) % sha256.WORD)
+    assert sha256.WORD > 0
+}
+
+proof fn sha_blocks_ok(data: bytes, n: int)
+    requires n >= 0
+    ensures sha_in_range(sha256.blocks(data, n))
+    decreases n
+{
+    if n <= 0 {
+        assert sha256.blocks(data, n) == sha256.first()
+    } else {
+        proof sha_blocks_ok(data, n - 1)
+        ghost let s = sha256.blocks(data, n - 1)
+        ghost let w = sha256.schedule(data, 64 * (n - 1), 64)
+        assert sha256.blocks(data, n) == sha256.add(s, sha256.steps(s, w, 64))
+        proof sha_steps_ok(s, w, 64)
+        proof sha_add_ok(s, sha256.steps(s, w, 64))
+    }
+}
+
+proof fn sha_state_bytes_bounded(s: sha256.State)
+    requires sha_in_range(s)
+    ensures all(0 <= b < 256 for b in sha256.state_bytes(s))
+{
+    proof sha_big_end_bounded(s.a, 4)
+    proof sha_big_end_bounded(s.b, 4)
+    proof sha_big_end_bounded(s.c, 4)
+    proof sha_big_end_bounded(s.d, 4)
+    proof sha_big_end_bounded(s.e, 4)
+    proof sha_big_end_bounded(s.f, 4)
+    proof sha_big_end_bounded(s.g, 4)
+    proof sha_big_end_bounded(s.h, 4)
+    assert sha256.state_bytes(s) == sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4)
+        + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4)
+        + sha256.big_end(s.e, 4) + sha256.big_end(s.f, 4)
+        + sha256.big_end(s.g, 4) + sha256.big_end(s.h, 4)
+    proof all_concat(sha256.big_end(s.a, 4), sha256.big_end(s.b, 4))
+    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4), sha256.big_end(s.c, 4))
+    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4), sha256.big_end(s.d, 4))
+    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4), sha256.big_end(s.e, 4))
+    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4) + sha256.big_end(s.e, 4), sha256.big_end(s.f, 4))
+    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4) + sha256.big_end(s.e, 4) + sha256.big_end(s.f, 4), sha256.big_end(s.g, 4))
+    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4) + sha256.big_end(s.e, 4) + sha256.big_end(s.f, 4) + sha256.big_end(s.g, 4), sha256.big_end(s.h, 4))
+}
+
+proof fn sha_bounded(data: bytes)
+    ensures all(0 <= b < 256 for b in sha256.sha256(data))
+{
+    assert sha256.sha256(data) == sha256.state_bytes(sha256.blocks(sha256.padded(data), len(sha256.padded(data)) // 64))
+    proof sha_blocks_ok(sha256.padded(data), len(sha256.padded(data)) // 64)
+    proof sha_state_bytes_bounded(sha256.blocks(sha256.padded(data), len(sha256.padded(data)) // 64))
+}
+
+proof fn hmac_bounded(key: bytes, data: bytes)
+    ensures all(0 <= b < 256 for b in hmac.hmac(key, data))
+{
+    assert hmac.hmac(key, data) == sha256.sha256(hmac.filled(key, 0x5c) + sha256.sha256(hmac.filled(key, 0x36) + data))
+    proof sha_bounded(hmac.filled(key, 0x5c) + sha256.sha256(hmac.filled(key, 0x36) + data))
+}
+
+proof fn part_bounded(key: bytes, info: bytes, n: int)
+    requires n >= 1
+    ensures all(0 <= b < 256 for b in hkdf.part(key, info, n))
+{
+    assert hkdf.part(key, info, n) == hmac.hmac(key, hkdf.part(key, info, n - 1) + info + [n])
+    proof hmac_bounded(key, hkdf.part(key, info, n - 1) + info + [n])
+}
+
+proof fn parts_bounded(key: bytes, info: bytes, n: int)
+    requires n >= 0
+    ensures all(0 <= b < 256 for b in hkdf.parts(key, info, n))
+    decreases n
+{
+    if n <= 0 {
+        assert hkdf.parts(key, info, n) == ""
+    } else {
+        proof parts_bounded(key, info, n - 1)
+        assert hkdf.parts(key, info, n) == hkdf.parts(key, info, n - 1) + hkdf.part(key, info, n)
+        proof part_bounded(key, info, n)
+        proof all_concat(hkdf.parts(key, info, n - 1), hkdf.part(key, info, n))
+    }
+}
+
+proof fn expand_bounded(key: bytes, info: bytes, length: int)
+    requires 0 <= length and length <= 8160
+    ensures all(0 <= b < 256 for b in hkdf.expand(key, info, length))
+{
+    ghost let n = (length + 31) // 32
+    assert hkdf.expand(key, info, length) == hkdf.parts(key, info, n)[:length]
+    proof parts_bounded(key, info, n)
+    proof hkdf.parts_len(key, info, n)
+    assert len(hkdf.parts(key, info, n)) >= length
+    assert hkdf.parts(key, info, n)[:length] == hkdf.parts(key, info, n)[0:length]
+    proof all_slice(hkdf.parts(key, info, n), 0, length)
+}
+
+proof fn derived_bounded(secret: bytes, name: bytes, context: bytes, length: int)
+    requires len(name) <= 249 and len(context) <= 255
+    ensures all(0 <= b < 256 for b in derived(secret, name, context, length))
+{
+    if 0 <= length and length <= 8160 {
+        assert derived(secret, name, context, length) == hkdf.expand(secret, label(name, context, length), length)
+        proof expand_bounded(secret, label(name, context, length), length)
+    } else {
+        assert derived(secret, name, context, length) == ""
+    }
+}
+
+fn answered(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes)
+    requires is_sound(state) and len(m) < LONGEST
+    ensures Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+{
+    if not is_answer(m) {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    assert is_answer(m)
+    assert len(m) >= 44
+    assert len(value_of(m[44:], 51, 0)) == 36
+    assert value_of(m[44:], 51, 0)[:4] == [0, 0x1d, 0, 32]
+    let v51 = value_of(m[44:], 51, 0)
+    assert v51 == value_of(m[44:], 51, 0)
+    let public = v51[4:]
+    assert public == value_of(m[44:], 51, 0)[4:]
+    assert len(public) == 32
+    assert len(state.secret) == 32
+    let shared = ecdh.shared(state.secret, public)
+    assert shared == ecdh.shared(state.secret, value_of(m[44:], 51, 0)[4:])
+    if shared == zeros(32) {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    let secret = next_secret(first_secret(), shared)
+    assert secret == next_secret(first_secret(), shared)
+    let seen = joined(state.seen, m)
+    assert seen == state.seen + m
+    let h = sha256.sha256(seen)
+    assert h == sha256.sha256(seen)
+    let ours = side(derived(secret, "c hs traffic", h, 32))
+    assert ours == side(derived(secret, "c hs traffic", sha256.sha256(seen), 32))
+    let theirs = side(derived(secret, "s hs traffic", h, 32))
+    assert theirs == side(derived(secret, "s hs traffic", sha256.sha256(seen), 32))
+    state.stage = Extensions
+    state.seen = seen
+    state.secret = secret
+    state.ours = ours
+    state.theirs = theirs
+    assert Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+}
+
+fn judged(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes, trusted: [x509.Cert], now: i64)
+    requires is_sound(state) and len(m) < LONGEST
+    ensures Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+{
+    if len(m) < 8 {
+        assert judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            == broken(Result(old(state), old(reply), old(data)), Wrong)
+        broken(mut state, mut reply, mut data, Wrong)
+        return
+    }
+    if m[0] != 11 or m[4] != 0 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+        return
+    }
+    let len3 = number(m, 5, 3)
+    assert len3 == number(m, 5, 3)
+    if len3 != len(m) - 8 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+        return
+    }
+    let certs = certificates(m, 8)
+    assert certs == certificates(m, 8)
+    let verdict = x509.judge(state.host, certs, trusted, now)
+    proof judge_same(state.host, certs, certificates(m, 8), trusted, now)
+    assert verdict == x509.judge(state.host, certificates(m, 8), trusted, now)
+    match verdict {
+        x509.Trusted(key) => {
+            let k = key.clone()
+            assert k == key
+            let seen = joined(state.seen, m)
+            assert seen == state.seen + m
+            state.stage = Proof
+            state.seen = seen
+            state.key = k
+            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            return
+        }
+        x509.Unreadable => {
+            broken(mut state, mut reply, mut data, Untrusted(x509.Unreadable))
+            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            return
+        }
+        x509.WrongHost => {
+            broken(mut state, mut reply, mut data, Untrusted(x509.WrongHost))
+            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            return
+        }
+        x509.Expired => {
+            broken(mut state, mut reply, mut data, Untrusted(x509.Expired))
+            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            return
+        }
+        x509.Unfit => {
+            broken(mut state, mut reply, mut data, Untrusted(x509.Unfit))
+            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            return
+        }
+        x509.Unknown => {
+            broken(mut state, mut reply, mut data, Untrusted(x509.Unknown))
+            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            return
+        }
+    }
+}
+fn proved(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes)
+    requires is_sound(state) and len(m) < LONGEST
+    ensures Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+{
+    if len(m) < 8 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    if m[0] != 15 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    let len2 = number(m, 6, 2)
+    assert len2 == number(m, 6, 2)
+    if len2 != len(m) - 8 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    let kind = number(m, 4, 2)
+    assert kind == number(m, 4, 2)
+    let ok = is_signed(state.key, state.seen, kind, m[8:])
+    proof is_signed_same(state.key, state.seen, kind, number(m, 4, 2), m[8:])
+    assert ok == is_signed(state.key, state.seen, number(m, 4, 2), m[8:])
+    if not ok {
+        broken(mut state, mut reply, mut data, Forged)
+        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    let seen = joined(state.seen, m)
+    assert seen == state.seen + m
+    state.stage = Finish
+    state.seen = seen
+    assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+}
+
+fn finished(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes)
+    requires is_sound(state) and 4 <= len(m) and len(m) < LONGEST
+    ensures Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+{
+    let body = m[4:]
+    let expected = finish(state.theirs.secret, state.seen)
+    if m[0] != 20 or body != expected {
+        broken(mut state, mut reply, mut data, Forged)
+        assert Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    if state.ours.count >= LIMIT {
+        broken(mut state, mut reply, mut data, Worn)
+        assert Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    let seen = joined(state.seen, m)
+    assert seen == state.seen + m
+    let secret = next_secret(state.secret, zeros(32))
+    assert secret == next_secret(state.secret, zeros(32))
+    let h = sha256.sha256(seen)
+    assert h == sha256.sha256(seen)
+    let new_ours = side(derived(secret, "c ap traffic", h, 32))
+    assert new_ours == side(derived(secret, "c ap traffic", sha256.sha256(seen), 32))
+    let new_theirs = side(derived(secret, "s ap traffic", h, 32))
+    assert new_theirs == side(derived(secret, "s ap traffic", sha256.sha256(seen), 32))
+    let mut verify: bytes = [20, 0, 0, 32]
+    assert verify == [20, 0, 0, 32]
+    let f = finish(state.ours.secret, seen)
+    assert f == finish(state.ours.secret, seen)
+    verify.append(f)
+    assert verify == [20, 0, 0, 32] + finish(state.ours.secret, seen)
+    proof finish_len(state.ours.secret, seen)
+    assert len(verify) == 36
+    assert is_side(state.ours)
+    let record = wrapped(state.ours, GREETING, verify)
+    assert record == wrapped(state.ours, GREETING, [20, 0, 0, 32] + finish(state.ours.secret, seen))
+    reply.append(record)
+    assert reply == old(reply) + wrapped(state.ours, GREETING, [20, 0, 0, 32] + finish(state.ours.secret, seen))
+    state.stage = Open
+    state.seen = ""
+    state.secret = zeros(32)
+    state.ours = new_ours
+    state.theirs = new_theirs
+    assert Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+}
+
+fn updated(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes)
+    requires is_sound(state) and len(m) < LONGEST
+    ensures Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+{
+    if len(m) != 5 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    if m[4] > 1 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    if m[4] == 0 {
+        let t = renewed(state.theirs)
+        assert t == renewed(state.theirs)
+        state.theirs = t
+        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    assert m[4] == 1
+    if state.ours.count >= LIMIT {
+        broken(mut state, mut reply, mut data, Worn)
+        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        return
+    }
+    let new_theirs = renewed(state.theirs)
+    assert new_theirs == renewed(state.theirs)
+    let new_ours = renewed(state.ours)
+    assert new_ours == renewed(state.ours)
+    let mut alert: bytes = [24, 0, 0, 1, 0]
+    assert alert == [24, 0, 0, 1, 0]
+    assert is_side(state.ours)
+    let record = wrapped(state.ours, GREETING, alert)
+    assert record == wrapped(state.ours, GREETING, [24, 0, 0, 1, 0])
+    reply.append(record)
+    assert reply == old(reply) + wrapped(state.ours, GREETING, [24, 0, 0, 1, 0])
+    state.theirs = new_theirs
+    state.ours = new_ours
+    assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+}
+
+fn answer(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes, is_last: bool,
+    trusted: [x509.Cert], now: i64)
+    requires is_sound(state) and 4 <= len(m) and len(m) < LONGEST
+    ensures Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+{
+    if state.stage is Hello {
+        if is_last {
+            answered(mut state, mut reply, mut data, m)
+        } else {
+            broken(mut state, mut reply, mut data, Wrong)
+        }
+        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+        return
+    }
+    if state.stage is Extensions {
+        if m[0] != 8 {
+            broken(mut state, mut reply, mut data, Wrong)
+            assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+            return
+        }
+        let seen = joined(state.seen, m)
+        assert seen == state.seen + m
+        state.stage = Certificates
+        state.seen = seen
+        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+        return
+    }
+    if state.stage is Certificates {
+        judged(mut state, mut reply, mut data, m, trusted, now)
+        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+        return
+    }
+    if state.stage is Proof {
+        proved(mut state, mut reply, mut data, m)
+        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+        return
+    }
+    if state.stage is Finish {
+        if is_last {
+            finished(mut state, mut reply, mut data, m)
+        } else {
+            broken(mut state, mut reply, mut data, Wrong)
+        }
+        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+        return
+    }
+    if state.stage is Open {
+        if m[0] == 4 {
+            assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+            return
+        }
+        if m[0] == 24 and is_last {
+            updated(mut state, mut reply, mut data, m)
+            assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+            return
+        }
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+        return
+    }
+    assert state.stage is Closed or state.stage is Broken
+    assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, is_last, trusted, now)
+}
+
+proof fn broken_sound(r: Result, why: Why)
+    requires is_sound(r.state)
+    ensures is_sound(broken(r, why).state)
+{
+    assert broken(r, why).state == r.state.with(stage = Broken(why))
+    assert is_sound(broken(r, why).state)
+}
+
+proof fn answered_sound(r: Result, m: bytes)
+    requires is_sound(r.state) and len(m) < LONGEST
+    ensures is_sound(answered(r, m).state)
+{
+    if not is_answer(m) {
+        assert answered(r, m) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    } else {
+        ghost let t = r.state
+        ghost let shared = ecdh.shared(t.secret, value_of(m[44:], 51, 0)[4:])
+        if shared == zeros(32) {
+            assert answered(r, m) == broken(r, Wrong)
+            proof broken_sound(r, Wrong)
+        } else {
+            ghost let secret = next_secret(first_secret(), shared)
+            ghost let seen = t.seen + m
+            ghost let ours = side(derived(secret, "c hs traffic", sha256.sha256(seen), 32))
+            ghost let theirs = side(derived(secret, "s hs traffic", sha256.sha256(seen), 32))
+            ghost let next = t.with(stage = Extensions, seen = seen, secret = secret, ours = ours, theirs = theirs)
+            assert answered(r, m) == Result(next, r.reply, r.data)
+            proof next_secret_len(first_secret(), shared)
+            assert len(secret) == 32
+            proof hmac.sha_len(seen)
+            assert len(sha256.sha256(seen)) == 32
+            proof derived_len(secret, "c hs traffic", sha256.sha256(seen), 32)
+            proof derived_len(secret, "s hs traffic", sha256.sha256(seen), 32)
+            assert len(derived(secret, "c hs traffic", sha256.sha256(seen), 32)) == 32
+            assert len(derived(secret, "s hs traffic", sha256.sha256(seen), 32)) == 32
+            proof side_is_side(derived(secret, "c hs traffic", sha256.sha256(seen), 32))
+            proof side_is_side(derived(secret, "s hs traffic", sha256.sha256(seen), 32))
+            assert is_side(ours) and is_side(theirs)
+            assert 0 < len(next.host) and len(next.host) <= 253
+            assert len(next.secret) == 32
+            assert is_side(next.ours) and is_side(next.theirs)
+            assert len(next.input) < 65540 and len(next.message) < LONGEST
+            assert is_sound(next)
+        }
+    }
+}
+
+proof fn judged_sound(r: Result, m: bytes, trusted: list[x509.Cert], now: int)
+    requires is_sound(r.state)
+    ensures is_sound(judged(r, m, trusted, now).state)
+{
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or number(m, 5, 3) != len(m) - 8 {
+        assert judged(r, m, trusted, now) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    } else {
+        ghost let verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
+        match verdict {
+            x509.Trusted(key) => {
+                ghost let next = r.state.with(stage = Proof, seen = r.state.seen + m, key = key)
+                assert judged(r, m, trusted, now) == Result(next, r.reply, r.data)
+                assert is_sound(next)
+            }
+            _ => {
+                assert judged(r, m, trusted, now) == broken(r, Untrusted(verdict))
+                proof broken_sound(r, Untrusted(verdict))
+            }
+        }
+    }
+}
+
+proof fn proved_sound(r: Result, m: bytes)
+    requires is_sound(r.state)
+    ensures is_sound(proved(r, m).state)
+{
+    if len(m) < 8 or m[0] != 15 or number(m, 6, 2) != len(m) - 8 {
+        assert proved(r, m) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    } else if not is_signed(r.state.key, r.state.seen, number(m, 4, 2), m[8:]) {
+        assert proved(r, m) == broken(r, Forged)
+        proof broken_sound(r, Forged)
+    } else {
+        ghost let next = r.state.with(stage = Finish, seen = r.state.seen + m)
+        assert proved(r, m) == Result(next, r.reply, r.data)
+        assert is_sound(next)
+    }
+}
+
+proof fn finished_sound(r: Result, m: bytes)
+    requires is_sound(r.state) and 4 <= len(m)
+    ensures is_sound(finished(r, m).state)
+{
+    if m[0] != 20 or m[4:] != finish(r.state.theirs.secret, r.state.seen) {
+        assert finished(r, m) == broken(r, Forged)
+        proof broken_sound(r, Forged)
+    } else if r.state.ours.count >= LIMIT {
+        assert finished(r, m) == broken(r, Worn)
+        proof broken_sound(r, Worn)
+    } else {
+        ghost let t = r.state
+        ghost let seen = t.seen + m
+        ghost let secret = next_secret(t.secret, zeros(32))
+        ghost let next = t.with(stage = Open, seen = "", secret = zeros(32),
+            ours = side(derived(secret, "c ap traffic", sha256.sha256(seen), 32)),
+            theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32)))
+        assert finished(r, m) == Result(next,
+            r.reply + wrapped(t.ours, GREETING, [20, 0, 0, 32] + finish(t.ours.secret, seen)), r.data)
+        proof next_secret_len(t.secret, zeros(32))
+        assert len(secret) == 32
+        proof hmac.sha_len(seen)
+        assert len(sha256.sha256(seen)) == 32
+        proof derived_len(secret, "c ap traffic", sha256.sha256(seen), 32)
+        proof derived_len(secret, "s ap traffic", sha256.sha256(seen), 32)
+        assert len(derived(secret, "c ap traffic", sha256.sha256(seen), 32)) == 32
+        assert len(derived(secret, "s ap traffic", sha256.sha256(seen), 32)) == 32
+        proof side_is_side(derived(secret, "c ap traffic", sha256.sha256(seen), 32))
+        proof side_is_side(derived(secret, "s ap traffic", sha256.sha256(seen), 32))
+        assert len(zeros(32)) == 32
+        assert is_side(next.ours) and is_side(next.theirs)
+        assert 0 < len(next.host) and len(next.host) <= 253
+        assert len(next.secret) == 32
+        assert len(next.input) < 65540 and len(next.message) < LONGEST
+        assert is_sound(next)
+    }
+}
+
+proof fn updated_sound(r: Result, m: bytes)
+    requires is_sound(r.state)
+    ensures is_sound(updated(r, m).state)
+{
+    if len(m) != 5 or m[4] > 1 {
+        assert updated(r, m) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    } else if m[4] == 0 {
+        ghost let next = r.state.with(theirs = renewed(r.state.theirs))
+        assert updated(r, m) == Result(next, r.reply, r.data)
+        proof renewed_is_side(r.state.theirs)
+        assert is_side(next.theirs)
+        assert is_sound(next)
+    } else if r.state.ours.count >= LIMIT {
+        assert updated(r, m) == broken(r, Worn)
+        proof broken_sound(r, Worn)
+    } else {
+        ghost let next = r.state.with(theirs = renewed(r.state.theirs), ours = renewed(r.state.ours))
+        assert updated(r, m) == Result(next,
+            r.reply + wrapped(r.state.ours, GREETING, [24, 0, 0, 1, 0]), r.data)
+        proof renewed_is_side(r.state.theirs)
+        proof renewed_is_side(r.state.ours)
+        assert is_side(next.theirs) and is_side(next.ours)
+        assert is_sound(next)
+    }
+}
+
+proof fn answer_sound(r: Result, m: bytes, is_last: bool, trusted: list[x509.Cert], now: int)
+    requires is_sound(r.state) and 4 <= len(m) and len(m) < LONGEST
+    ensures is_sound(answer(r, m, is_last, trusted, now).state)
+{
+    match r.state.stage {
+        Hello => {
+            if is_last {
+                assert answer(r, m, is_last, trusted, now) == answered(r, m)
+                proof answered_sound(r, m)
+            } else {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_sound(r, Wrong)
+            }
+        }
+        Extensions => {
+            if m[0] != 8 {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_sound(r, Wrong)
+            } else {
+                ghost let next = r.state.with(stage = Certificates, seen = r.state.seen + m)
+                assert answer(r, m, is_last, trusted, now) == Result(next, r.reply, r.data)
+                assert is_sound(next)
+            }
+        }
+        Certificates => {
+            assert answer(r, m, is_last, trusted, now) == judged(r, m, trusted, now)
+            proof judged_sound(r, m, trusted, now)
+        }
+        Proof => {
+            assert answer(r, m, is_last, trusted, now) == proved(r, m)
+            proof proved_sound(r, m)
+        }
+        Finish => {
+            if is_last {
+                assert answer(r, m, is_last, trusted, now) == finished(r, m)
+                proof finished_sound(r, m)
+            } else {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_sound(r, Wrong)
+            }
+        }
+        Open => {
+            if m[0] == 4 {
+                assert answer(r, m, is_last, trusted, now) == r
+                assert is_sound(r.state)
+            } else if m[0] == 24 and is_last {
+                assert answer(r, m, is_last, trusted, now) == updated(r, m)
+                proof updated_sound(r, m)
+            } else {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_sound(r, Wrong)
+            }
+        }
+        _ => {
+            assert answer(r, m, is_last, trusted, now) == r
+            assert is_sound(r.state)
+        }
+    }
+}
+
+proof fn answers_same(r1: Result, r2: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
+    requires r1 == r2
+    ensures answers(r1, s, at, trusted, now) == answers(r2, s, at, trusted, now)
+{
+}
+
+fn answers(mut state: Tls, mut reply: bytes, mut data: bytes, s: bytes, at: i64,
+    trusted: [x509.Cert], now: i64)
+    requires is_sound(state) and 0 <= at and at <= len(s) and len(s) <= 0x100000000
+    ensures Result(state, reply, data) == answers(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+{
+    assert all(0 <= b < 256 for b in s)
+    let mut i = at
+    while not is_over(state.stage)
+        invariant 0 <= i and i <= len(s)
+        invariant is_sound(state)
+        invariant answers(Result(state, reply, data), s, i, trusted, now)
+            == answers(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+        decreases len(s) - i
+    {
+        ghost let before = Result(state, reply, data)
+        assert not is_over(before.state.stage)
+        if i + 4 > len(s) {
+            let tail = s[i:]
+            state.message = tail.own()
+            assert Result(state, reply, data) == Result(before.state.with(message = s[i:]), before.reply, before.data)
+            assert answers(before, s, i, trusted, now) == Result(before.state.with(message = s[i:]), before.reply, before.data)
+            assert Result(state, reply, data) == answers(before, s, i, trusted, now)
+            return
+        }
+        let len3 = number(s, i + 1, 3)
+        assert len3 == number(s, i + 1, 3)
+        proof number_bounds(s, i + 1, 3)
+        assert 0 <= len3 and len3 < 0x1000000
+        let end = i + 4 + len3
+        if end >= i + LONGEST or end < i + 4 {
+            broken(mut state, mut reply, mut data, Wrong)
+            assert Result(state, reply, data) == broken(before, Wrong)
+            assert answers(before, s, i, trusted, now) == broken(before, Wrong)
+            assert Result(state, reply, data) == answers(before, s, i, trusted, now)
+            return
+        }
+        if end > len(s) {
+            let tail = s[i:]
+            state.message = tail.own()
+            assert Result(state, reply, data) == Result(before.state.with(message = s[i:]), before.reply, before.data)
+            assert answers(before, s, i, trusted, now) == Result(before.state.with(message = s[i:]), before.reply, before.data)
+            assert Result(state, reply, data) == answers(before, s, i, trusted, now)
+            return
+        }
+        let piece = s[i:end]
+        assert piece == s[i:end]
+        let last = end == len(s)
+        assert 4 <= len(piece) and len(piece) < LONGEST
+        answer(mut state, mut reply, mut data, piece, last, trusted, now)
+        assert Result(state, reply, data) == answer(before, s[i:end], end == len(s), trusted, now)
+        proof answer_sound(before, s[i:end], end == len(s), trusted, now)
+        assert is_sound(state)
+        assert i + 4 <= i + 4 + number(s, i + 1, 3)
+        assert end == i + 4 + number(s, i + 1, 3)
+        assert end < i + LONGEST and end <= len(s)
+        proof answers_step(before, s, i, trusted, now)
+        assert answers(before, s, i, trusted, now)
+            == answers(answer(before, s[i:i + 4 + number(s, i + 1, 3)],
+                i + 4 + number(s, i + 1, 3) == len(s), trusted, now),
+                s, i + 4 + number(s, i + 1, 3), trusted, now)
+        assert piece == s[i:i + 4 + number(s, i + 1, 3)]
+        assert last == (i + 4 + number(s, i + 1, 3) == len(s))
+        proof answer_same(before, before, piece, s[i:i + 4 + number(s, i + 1, 3)],
+            last, i + 4 + number(s, i + 1, 3) == len(s), trusted, trusted, now, now)
+        assert answer(before, piece, last, trusted, now)
+            == answer(before, s[i:i + 4 + number(s, i + 1, 3)],
+                i + 4 + number(s, i + 1, 3) == len(s), trusted, now)
+        proof answers_same(Result(state, reply, data),
+            answer(before, s[i:i + 4 + number(s, i + 1, 3)],
+                i + 4 + number(s, i + 1, 3) == len(s), trusted, now),
+            s, i + 4 + number(s, i + 1, 3), trusted, now)
+        assert answers(Result(state, reply, data), s, i + 4 + number(s, i + 1, 3), trusted, now)
+            == answers(answer(before, s[i:i + 4 + number(s, i + 1, 3)],
+                i + 4 + number(s, i + 1, 3) == len(s), trusted, now),
+                s, i + 4 + number(s, i + 1, 3), trusted, now)
+        assert answers(Result(state, reply, data), s, end, trusted, now)
+            == answers(Result(state, reply, data), s, i + 4 + number(s, i + 1, 3), trusted, now)
+        i = end
+    }
+    assert is_over(state.stage)
+    assert answers(Result(state, reply, data), s, i, trusted, now) == Result(state, reply, data)
+    assert Result(state, reply, data) == answers(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+}
+
+fn is_over(s: Stage) -> bool
+    ensures result == is_over(s)
+{
+    if s is Closed {
+        return True
+    }
+    if s is Broken {
+        return True
+    }
+    return False
+}
+
+
+proof fn answers_step(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
+    requires not is_over(r.state.stage)
+    requires at >= 0 and at + 4 <= len(s)
+    requires at + 4 <= at + 4 + number(s, at + 1, 3)
+    requires at + 4 + number(s, at + 1, 3) < at + LONGEST
+    requires at + 4 + number(s, at + 1, 3) <= len(s)
+    ensures answers(r, s, at, trusted, now)
+        == answers(answer(r, s[at:at + 4 + number(s, at + 1, 3)],
+            at + 4 + number(s, at + 1, 3) == len(s), trusted, now),
+            s, at + 4 + number(s, at + 1, 3), trusted, now)
+{
+}
+
+proof fn answer_same(r1: Result, r2: Result, m1: bytes, m2: bytes, l1: bool, l2: bool,
+    t1: list[x509.Cert], t2: list[x509.Cert], n1: int, n2: int)
+    requires r1 == r2 and m1 == m2 and l1 == l2 and t1 == t2 and n1 == n2
+    ensures answer(r1, m1, l1, t1, n1) == answer(r2, m2, l2, t2, n2)
+{
+}
+
+proof fn inner_len(s: bytes, n: int, kind: int, data: bytes)
+    requires inner(s, n) == Is(kind, data)
+    ensures len(data) <= len(s)
+    decreases n
+{
+    if n <= 0 or n > len(s) {
+        assert inner(s, n) == None
+    } else if s[n - 1] == 0 {
+        assert inner(s, n) == inner(s, n - 1)
+        proof inner_len(s, n - 1, kind, data)
+    } else {
+        assert inner(s, n) == Is(s[n - 1], s[:n - 1])
+        assert data == s[:n - 1]
+        assert len(data) <= len(s)
+    }
+}
+
+proof fn unwrapped_data_len(s: Side, whole: bytes, kind: int, data: bytes)
+    requires 5 <= len(whole)
+    requires unwrapped(s, whole) == Is(kind, data)
+    ensures len(data) <= len(whole) - 21
+{
+    if len(whole[5:]) < 16 {
+        assert sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Forged
+        assert unwrapped(s, whole) == None
+    } else {
+        ghost let body = whole[5:]
+        ghost let hidden = body[:len(body) - 16]
+        ghost let opened = sealed.unseal(s.key, nonce(s), whole[:5], body)
+        match opened {
+            sealed.Forged => {
+                assert unwrapped(s, whole) == None
+            }
+            sealed.Good(plain) => {
+                assert plain == sealed.crossed(s.key, nonce(s), hidden)
+                assert len(plain) == len(hidden)
+                assert len(hidden) == len(whole) - 21
+                assert unwrapped(s, whole) == inner(plain, len(plain))
+                assert inner(plain, len(plain)) == Is(kind, data)
+                proof inner_len(plain, len(plain), kind, data)
+                assert len(data) <= len(plain)
+                assert len(plain) <= len(whole) - 21
+                assert len(data) <= len(whole) - 21
+            }
+        }
+    }
+}
+
+proof fn answers_sound(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
+    requires is_sound(r.state) and 0 <= at and at <= len(s)
+    ensures is_sound(answers(r, s, at, trusted, now).state)
+    decreases len(s) - at
+{
+    if is_over(r.state.stage) or at < 0 {
+        assert answers(r, s, at, trusted, now) == r
+    } else if at + 4 > len(s) {
+        ghost let next = r.state.with(message = s[at:])
+        assert answers(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+        assert len(s[at:]) == len(s) - at
+        assert len(next.message) < LONGEST
+        assert is_sound(next)
+    } else {
+        ghost let end = at + 4 + number(s, at + 1, 3)
+        if end >= at + LONGEST or end < at + 4 {
+            assert answers(r, s, at, trusted, now) == broken(r, Wrong)
+            proof broken_sound(r, Wrong)
+        } else if end > len(s) {
+            ghost let next = r.state.with(message = s[at:])
+            assert answers(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+            assert len(s[at:]) == len(s) - at
+            assert len(s) < end and end < at + LONGEST
+            assert len(next.message) < LONGEST
+            assert is_sound(next)
+        } else {
+            ghost let next = answer(r, s[at:end], end == len(s), trusted, now)
+            assert answers(r, s, at, trusted, now) == answers(next, s, end, trusted, now)
+            proof answer_sound(r, s[at:end], end == len(s), trusted, now)
+            assert is_sound(next.state)
+            assert end >= at + 4 and end <= len(s)
+            proof answers_sound(next, s, end, trusted, now)
+        }
+    }
+}
+
+proof fn content_sound(r: Result, kind: int, body: bytes, trusted: list[x509.Cert], now: int)
+    requires is_sound(r.state) and len(body) <= 65535
+    ensures is_sound(content(r, kind, body, trusted, now).state)
+{
+    ghost let t = r.state
+    if kind == GREETING and body != "" {
+        ghost let start = Result(t.with(message = ""), r.reply, r.data)
+        assert content(r, kind, body, trusted, now) == answers(start, t.message + body, 0, trusted, now)
+        assert len(start.state.message) == 0
+        assert is_sound(start.state)
+        proof answers_sound(start, t.message + body, 0, trusted, now)
+    } else if t.message != "" {
+        assert content(r, kind, body, trusted, now) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    } else if kind == ALERT {
+        if body == [1, 0] and t.stage is Open {
+            ghost let next = t.with(stage = Closed)
+            assert content(r, kind, body, trusted, now) == Result(next, r.reply, r.data)
+            assert is_sound(next)
+        } else {
+            assert content(r, kind, body, trusted, now) == broken(r, Refused)
+            proof broken_sound(r, Refused)
+        }
+    } else if kind == DATA and t.stage is Open {
+        ghost let next = Result(t, r.reply, r.data + body)
+        assert content(r, kind, body, trusted, now) == next
+        assert is_sound(next.state)
+    } else {
+        assert content(r, kind, body, trusted, now) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    }
+}
+
+proof fn record_sound(r: Result, whole: bytes, trusted: list[x509.Cert], now: int)
+    requires is_sound(r.state) and 5 <= len(whole) and len(whole) <= 65540
+    ensures is_sound(record(r, whole, trusted, now).state)
+{
+    ghost let t = r.state
+    if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open) {
+        assert record(r, whole, trusted, now) == r
+    } else if t.stage is Hello {
+        assert record(r, whole, trusted, now) == content(r, whole[0], whole[5:], trusted, now)
+        assert len(whole[5:]) == len(whole) - 5
+        assert len(whole[5:]) <= 65535
+        proof content_sound(r, whole[0], whole[5:], trusted, now)
+    } else if whole[0] != DATA or len(whole) > PIECE + 261 {
+        assert record(r, whole, trusted, now) == broken(r, Wrong)
+        proof broken_sound(r, Wrong)
+    } else if t.theirs.count >= LIMIT {
+        assert record(r, whole, trusted, now) == broken(r, Worn)
+        proof broken_sound(r, Worn)
+    } else {
+        ghost let got = unwrapped(t.theirs, whole)
+        match got {
+            None => {
+                assert record(r, whole, trusted, now) == broken(r, Forged)
+                proof broken_sound(r, Forged)
+            }
+            Is(kind, data) => {
+                assert record(r, whole, trusted, now)
+                    == content(r.with(state = t.with(theirs = used(t.theirs))), kind, data, trusted, now)
+                proof used_is_side(t.theirs)
+                ghost let start = r.with(state = t.with(theirs = used(t.theirs)))
+                assert is_sound(start.state)
+                proof unwrapped_data_len(t.theirs, whole, kind, data)
+                assert len(data) <= len(whole)
+                assert len(data) <= 65535
+                proof content_sound(start, kind, data, trusted, now)
+            }
+        }
+    }
+}
+
+proof fn answers_same_all(r1: Result, r2: Result, s1: bytes, s2: bytes, a1: int, a2: int,
+    t1: list[x509.Cert], t2: list[x509.Cert], n1: int, n2: int)
+    requires r1 == r2 and s1 == s2 and a1 == a2 and t1 == t2 and n1 == n2
+    ensures answers(r1, s1, a1, t1, n1) == answers(r2, s2, a2, t2, n2)
+{
+}
+
+proof fn content_same(r1: Result, r2: Result, k1: int, k2: int, b1: bytes, b2: bytes,
+    t1: list[x509.Cert], t2: list[x509.Cert], n1: int, n2: int)
+    requires r1 == r2 and k1 == k2 and b1 == b2 and t1 == t2 and n1 == n2
+    ensures content(r1, k1, b1, t1, n1) == content(r2, k2, b2, t2, n2)
+{
+}
+
+proof fn record_same(r1: Result, r2: Result, w1: bytes, w2: bytes,
+    t1: list[x509.Cert], t2: list[x509.Cert], n1: int, n2: int)
+    requires r1 == r2 and w1 == w2 and t1 == t2 and n1 == n2
+    ensures record(r1, w1, t1, n1) == record(r2, w2, t2, n2)
+{
+}
+
+proof fn records_same_all(r1: Result, r2: Result, s1: bytes, s2: bytes, a1: int, a2: int,
+    t1: list[x509.Cert], t2: list[x509.Cert], n1: int, n2: int)
+    requires r1 == r2 and s1 == s2 and a1 == a2 and t1 == t2 and n1 == n2
+    ensures records(r1, s1, a1, t1, n1) == records(r2, s2, a2, t2, n2)
+{
+}
+
+fn content(mut state: Tls, mut reply: bytes, mut data: bytes, kind: i64, body: bytes,
+    trusted: [x509.Cert], now: i64)
+    requires is_sound(state) and len(body) <= 65535
+    ensures Result(state, reply, data) == content(Result(old(state), old(reply), old(data)), kind, body, trusted, now)
+{
+    ghost let before = Result(state, reply, data)
+    if kind == GREETING and body != "" {
+        let s = joined(state.message, body)
+        assert s == before.state.message + body
+        assert len(s) == len(before.state.message) + len(body)
+        assert len(s) <= 0x100000000
+        ghost let start = Result(before.state.with(message = ""), before.reply, before.data)
+        state.message = ""
+        assert Result(state, reply, data) == start
+        assert is_sound(state)
+        answers(mut state, mut reply, mut data, s, 0, trusted, now)
+        assert Result(state, reply, data) == answers(start, s, 0, trusted, now)
+        proof answers_same_all(start, start, s, before.state.message + body, 0, 0, trusted, trusted, now, now)
+        assert answers(start, s, 0, trusted, now) == answers(start, before.state.message + body, 0, trusted, now)
+        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        return
+    }
+    if state.message != "" {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        return
+    }
+    if kind == ALERT {
+        if body == [1, 0] and state.stage is Open {
+            state.stage = Closed
+            assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+            return
+        }
+        broken(mut state, mut reply, mut data, Refused)
+        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        return
+    }
+    if kind == DATA and state.stage is Open {
+        data.append(body)
+        assert data == before.data + body
+        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        return
+    }
+    broken(mut state, mut reply, mut data, Wrong)
+    assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+}
+
+fn record(mut state: Tls, mut reply: bytes, mut data: bytes, whole: bytes,
+    trusted: [x509.Cert], now: i64)
+    requires is_sound(state) and 5 <= len(whole) and len(whole) <= 65540
+    ensures Result(state, reply, data) == record(Result(old(state), old(reply), old(data)), whole, trusted, now)
+{
+    ghost let before = Result(state, reply, data)
+    let rest = whole[5:]
+    let tag = whole[0]
+    let is_old = rest == [1]
+    if tag == 20 and is_old and not (state.stage is Open) {
+        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        return
+    }
+    if state.stage is Hello {
+        assert len(rest) == len(whole) - 5
+        assert len(rest) <= 65535
+        content(mut state, mut reply, mut data, tag, rest, trusted, now)
+        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        return
+    }
+    if tag != DATA or len(whole) > PIECE + 261 {
+        broken(mut state, mut reply, mut data, Wrong)
+        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        return
+    }
+    if state.theirs.count >= LIMIT {
+        broken(mut state, mut reply, mut data, Worn)
+        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        return
+    }
+    let got = unwrapped(state.theirs, whole)
+    assert got == unwrapped(before.state.theirs, whole)
+    match take got {
+        None => {
+            assert unwrapped(before.state.theirs, whole) == None
+            broken(mut state, mut reply, mut data, Forged)
+            assert Result(state, reply, data) == record(before, whole, trusted, now)
+            return
+        }
+        Is(kind, body) => {
+            assert unwrapped(before.state.theirs, whole) == Is(kind, body)
+            proof unwrapped_data_len(before.state.theirs, whole, kind, body)
+            assert len(body) <= len(whole) - 21
+            assert len(body) <= 65535
+            proof used_is_side(before.state.theirs)
+            let new_theirs = used(state.theirs)
+            assert new_theirs == used(before.state.theirs)
+            state.theirs = new_theirs
+            assert Result(state, reply, data) == Result(before.state.with(theirs = used(before.state.theirs)), before.reply, before.data)
+            assert is_sound(state)
+            content(mut state, mut reply, mut data, kind, body, trusted, now)
+            assert Result(state, reply, data) == record(before, whole, trusted, now)
+            return
+        }
+    }
+}
+
+proof fn records_step(r: Result, s: bytes, at: int, end: int, trusted: list[x509.Cert], now: int)
+    requires not is_over(r.state.stage) and at >= 0
+    requires at + 5 <= len(s)
+    requires at + 5 <= at + 5 + number(s, at + 3, 2)
+    requires end == at + 5 + number(s, at + 3, 2)
+    requires end <= len(s)
+    ensures records(r, s, at, trusted, now)
+        == records(record(r, s[at:end], trusted, now), s, end, trusted, now)
+{
+}
+
+fn records(mut state: Tls, mut reply: bytes, mut data: bytes, s: bytes, at: i64,
+    trusted: [x509.Cert], now: i64)
+    requires is_sound(state) and 0 <= at and at <= len(s)
+    ensures Result(state, reply, data) == records(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+{
+    assert all(0 <= b < 256 for b in s)
+    let mut i = at
+    while not is_over(state.stage)
+        invariant 0 <= i and i <= len(s)
+        invariant is_sound(state)
+        invariant records(Result(state, reply, data), s, i, trusted, now)
+            == records(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+        decreases len(s) - i
+    {
+        ghost let before = Result(state, reply, data)
+        assert not is_over(before.state.stage)
+        if len(s) - i < 5 {
+            let tail = s[i:]
+            state.input = tail.own()
+            assert i + 5 > len(s)
+            assert Result(state, reply, data) == Result(before.state.with(input = s[i:]), before.reply, before.data)
+            assert records(before, s, i, trusted, now) == Result(before.state.with(input = s[i:]), before.reply, before.data)
+            assert Result(state, reply, data) == records(before, s, i, trusted, now)
+            return
+        }
+        let len2 = number(s, i + 3, 2)
+        assert len2 == number(s, i + 3, 2)
+        proof number_two_bound(s, i + 3)
+        assert 0 <= len2 and len2 <= 65535
+        if len(s) - i - 5 < len2 {
+            let tail = s[i:]
+            state.input = tail.own()
+            assert i + 5 + len2 > len(s)
+            assert i + 5 + len2 >= i + 5
+            assert Result(state, reply, data) == Result(before.state.with(input = s[i:]), before.reply, before.data)
+            assert records(before, s, i, trusted, now) == Result(before.state.with(input = s[i:]), before.reply, before.data)
+            assert Result(state, reply, data) == records(before, s, i, trusted, now)
+            return
+        }
+        let end = i + 5 + len2
+        assert end <= len(s)
+        assert end >= i + 5
+        let piece = s[i:end]
+        assert piece == s[i:end]
+        assert 5 <= len(piece) and len(piece) <= 65540
+        record(mut state, mut reply, mut data, piece, trusted, now)
+        assert Result(state, reply, data) == record(before, piece, trusted, now)
+        proof record_sound(before, piece, trusted, now)
+        assert is_sound(state)
+        proof records_step(before, s, i, end, trusted, now)
+        assert records(before, s, i, trusted, now)
+            == records(record(before, s[i:end], trusted, now), s, end, trusted, now)
+        proof record_same(before, before, piece, s[i:end], trusted, trusted, now, now)
+        assert record(before, piece, trusted, now) == record(before, s[i:end], trusted, now)
+        proof records_same_all(Result(state, reply, data), record(before, s[i:end], trusted, now),
+            s, s, end, end, trusted, trusted, now, now)
+        assert records(Result(state, reply, data), s, end, trusted, now)
+            == records(record(before, s[i:end], trusted, now), s, end, trusted, now)
+        i = end
+    }
+    assert is_over(state.stage)
+    assert records(Result(state, reply, data), s, i, trusted, now) == Result(state, reply, data)
+    assert Result(state, reply, data) == records(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+}
+
+fn receive(t: Tls, more: bytes, trusted: [x509.Cert], now: i64) -> Result
+    implements receive
+{
+    let mut state = Tls(t.stage.clone(), t.host.clone(), t.seen.clone(), t.secret.clone(),
+        t.key.clone(), t.ours.clone(), t.theirs.clone(), "", t.message.clone())
+    let s = joined(t.input, more)
+    assert s == t.input + more
+    assert state == t.with(input = "")
+    assert is_sound(state)
+    let mut reply: bytes = []
+    let mut data: bytes = []
+    ghost let start = Result(state, reply, data)
+    assert start == Result(t.with(input = ""), "", "")
+    records(mut state, mut reply, mut data, s, 0, trusted, now)
+    assert Result(state, reply, data) == records(start, s, 0, trusted, now)
+    proof records_same_all(start, Result(t.with(input = ""), "", ""), s, t.input + more,
+        0, 0, trusted, trusted, now, now)
+    assert Result(state, reply, data) == records(Result(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
+    assert Result(state, reply, data) == receive(t, more, trusted, now)
+    return Result(state, reply, data)
+}
+
+proof fn side_count_ok(s: Side, c: int)
+    requires is_side(s) and 0 <= c and c <= LIMIT
+    ensures is_side(s.with(count = c))
+{
+}
+
+proof fn wrapped_same(s1: Side, s2: Side, k1: int, k2: int, d1: bytes, d2: bytes)
+    requires s1 == s2 and k1 == k2 and d1 == d2
+    ensures wrapped(s1, k1, d1) == wrapped(s2, k2, d2)
+{
+}
+
+proof fn pieces_count(n: int)
+    requires n >= 0
+    ensures n // PIECE + (1 if n % PIECE != 0 else 0) == (n + PIECE - 1) // PIECE
+{
+}
+
+proof fn pieces_a_lt(data: bytes, k: int, n: int)
+    requires len(data) >= 0
+    requires n == (len(data) + PIECE - 1) // PIECE
+    requires 0 <= k and k < n
+    ensures PIECE * k < len(data)
+{
+}
+
+fn pieces(s: Side, data: bytes, n: i64) -> bytes
+    requires is_side(s) and 0 <= n and s.count + n <= LIMIT
+    requires n == (len(data) + PIECE - 1) // PIECE
+    ensures result == pieces(s, data, n)
+{
+    let mut out: bytes = []
+    let mut cur = Side(s.secret.clone(), s.key.clone(), s.nonce.clone(), s.count)
+    assert cur == s
+    assert is_side(cur)
+    let mut k = 0
+    while k < n
+        invariant 0 <= k <= n
+        invariant cur == s.with(count = s.count + k)
+        invariant is_side(cur)
+        invariant out == pieces(s, data, k)
+        decreases n - k
+    {
+        let a = PIECE * k
+        let b = PIECE * (k + 1)
+        proof pieces_a_lt(data, k, n)
+        assert a < len(data)
+        let mut end = len(data)
+        if b <= len(data) {
+            end = b
+        }
+        assert end == (b if b <= len(data) else len(data))
+        assert a < end
+        assert end <= len(data)
+        assert end <= b
+        let piece = data[a:end]
+        assert piece == data[a:b]
+        assert len(piece) <= PIECE
+        let record = wrapped(cur, DATA, piece)
+        proof wrapped_same(cur, s.with(count = s.count + k), DATA, DATA, piece, data[a:b])
+        assert record == wrapped(s.with(count = s.count + k), DATA, data[a:b])
+        out.append(record)
+        assert out == pieces(s, data, k) + wrapped(s.with(count = s.count + k), DATA, data[a:b])
+        assert pieces(s, data, k + 1)
+            == pieces(s, data, k) + wrapped(s.with(count = s.count + k), DATA, data[a:b])
+        assert out == pieces(s, data, k + 1)
+        assert s.count + k < LIMIT
+        cur.count += 1
+        assert cur == s.with(count = s.count + k + 1)
+        proof side_count_ok(s, s.count + k + 1)
+        assert is_side(cur)
+        k += 1
+    }
+    assert k == n
+    assert out == pieces(s, data, n)
+    return out
+}
+
+fn copied(t: Tls) -> Tls
+    ensures result == t
+{
+    let out = Tls(t.stage.clone(), t.host.clone(), t.seen.clone(), t.secret.clone(),
+        t.key.clone(), t.ours.clone(), t.theirs.clone(), t.input.clone(), t.message.clone())
+    assert out == t
+    return out
+}
+
+fn send(t: Tls, data: bytes) -> Sent
+    implements send
+{
+    let len0 = len(data)
+    let mut n = len0 // PIECE
+    if len0 % PIECE != 0 {
+        n += 1
+    }
+    assert n == (len0 + PIECE - 1) // PIECE
+    assert is_side(t.ours)
+    assert t.ours.count <= LIMIT
+    let mut state = copied(t)
+    assert state == t
+    if n > LIMIT - t.ours.count {
+        state.stage = Broken(Worn)
+        assert state == t.with(stage = Broken(Worn))
+        assert Sent(state, "") == send(t, data)
+        return Sent(state, "")
+    }
+    assert t.ours.count + n <= LIMIT
+    let reply = pieces(t.ours, data, n)
+    assert reply == pieces(t.ours, data, n)
+    state.ours.count += n
+    assert state.ours == t.ours.with(count = t.ours.count + n)
+    assert state == t.with(ours = t.ours.with(count = t.ours.count + n))
+    assert Sent(state, reply) == send(t, data)
+    return Sent(state, reply)
+}
+
+fn finish_sending(t: Tls) -> Sent
+    implements finish_sending
+{
+    assert is_side(t.ours)
+    assert t.ours.count <= LIMIT
+    let mut state = copied(t)
+    assert state == t
+    if t.ours.count >= LIMIT {
+        state.stage = Broken(Worn)
+        assert state == t.with(stage = Broken(Worn))
+        assert Sent(state, "") == finish_sending(t)
+        return Sent(state, "")
+    }
+    assert t.ours.count < LIMIT
+    let mut alert: bytes = [1, 0]
+    assert alert == [1, 0]
+    let record = wrapped(t.ours, ALERT, alert)
+    assert record == wrapped(t.ours, ALERT, [1, 0])
+    state.stage = Closed
+    state.ours.count += 1
+    assert state.ours == t.ours.with(count = t.ours.count + 1)
+    assert state == t.with(stage = Closed, ours = used(t.ours))
+    assert Sent(state, record) == finish_sending(t)
+    return Sent(state, record)
+}
+
+proof fn records_sound(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
+    requires is_sound(r.state) and 0 <= at and at <= len(s)
+    requires all(0 <= b < 256 for b in s)
+    ensures is_sound(records(r, s, at, trusted, now).state)
+    decreases len(s) - at
+{
+    if is_over(r.state.stage) or at < 0 {
+        assert records(r, s, at, trusted, now) == r
+    } else if at + 5 > len(s) {
+        ghost let next = r.state.with(input = s[at:])
+        assert records(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+        assert len(s[at:]) == len(s) - at
+        assert len(next.input) < 65540
+        assert is_sound(next)
+    } else {
+        ghost let end = at + 5 + number(s, at + 3, 2)
+        proof number_two_bound(s, at + 3)
+        assert 0 <= number(s, at + 3, 2) and number(s, at + 3, 2) <= 65535
+        if end > len(s) or end < at + 5 {
+            ghost let next = r.state.with(input = s[at:])
+            assert records(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+            assert end >= at + 5
+            assert end > len(s)
+            assert len(s[at:]) == len(s) - at
+            assert len(s) - at < end - at
+            assert end - at == 5 + number(s, at + 3, 2)
+            assert len(next.input) < 65540
+            assert is_sound(next)
+        } else {
+            ghost let next = record(r, s[at:end], trusted, now)
+            assert records(r, s, at, trusted, now) == records(next, s, end, trusted, now)
+            assert end >= at + 5 and end <= len(s)
+            assert 5 <= len(s[at:end]) and len(s[at:end]) <= 65540
+            proof record_sound(r, s[at:end], trusted, now)
+            assert is_sound(next.state)
+            proof records_sound(next, s, end, trusted, now)
+        }
+    }
+}
+
+def safe(r: Result) -> bool:
+    return (r.data == "" or r.state.stage is Open or r.state.stage is Closed or r.state.stage is Broken)
+        and (not (r.state.stage is Open or r.state.stage is Finish or r.data != "") or r.state.key != x509.Other)
+
+proof fn signed_not_other(key: x509.Key, seen: bytes, kind: int, signature: bytes)
+    requires is_signed(key, seen, kind, signature)
+    ensures key != x509.Other
+{
+    if key is x509.Other {
+        assert is_signed(key, seen, kind, signature) == False
+    }
+}
+
+proof fn broken_safe(r: Result, why: Why)
+    requires safe(r)
+    ensures safe(broken(r, why))
+{
+    assert broken(r, why) == Result(r.state.with(stage = Broken(why)), r.reply, r.data)
+    assert safe(broken(r, why))
+}
+
+proof fn answered_safe(r: Result, m: bytes)
+    requires safe(r) and r.state.stage is Hello
+    ensures safe(answered(r, m))
+{
+    if not is_answer(m) {
+        assert answered(r, m) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    } else {
+        ghost let shared = ecdh.shared(r.state.secret, value_of(m[44:], 51, 0)[4:])
+        if shared == zeros(32) {
+            assert answered(r, m) == broken(r, Wrong)
+            proof broken_safe(r, Wrong)
+        } else {
+            assert r.data == ""
+            assert answered(r, m).data == ""
+            assert answered(r, m).state.stage is Extensions
+            assert answered(r, m).state.key == r.state.key
+            assert safe(answered(r, m))
+        }
+    }
+}
+
+proof fn judged_safe(r: Result, m: bytes, trusted: list[x509.Cert], now: int)
+    requires safe(r) and r.state.stage is Certificates
+    ensures safe(judged(r, m, trusted, now))
+{
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or number(m, 5, 3) != len(m) - 8 {
+        assert judged(r, m, trusted, now) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    } else {
+        ghost let verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
+        match verdict {
+            x509.Trusted(key) => {
+                ghost let next = r.state.with(stage = Proof, seen = r.state.seen + m, key = key)
+                assert judged(r, m, trusted, now) == Result(next, r.reply, r.data)
+                assert r.data == ""
+                assert safe(judged(r, m, trusted, now))
+            }
+            _ => {
+                assert judged(r, m, trusted, now) == broken(r, Untrusted(verdict))
+                proof broken_safe(r, Untrusted(verdict))
+            }
+        }
+    }
+}
+
+proof fn proved_safe(r: Result, m: bytes)
+    requires safe(r) and r.state.stage is Proof
+    ensures safe(proved(r, m))
+{
+    if len(m) < 8 or m[0] != 15 or number(m, 6, 2) != len(m) - 8 {
+        assert proved(r, m) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    } else if not is_signed(r.state.key, r.state.seen, number(m, 4, 2), m[8:]) {
+        assert proved(r, m) == broken(r, Forged)
+        proof broken_safe(r, Forged)
+    } else {
+        proof signed_not_other(r.state.key, r.state.seen, number(m, 4, 2), m[8:])
+        ghost let next = r.state.with(stage = Finish, seen = r.state.seen + m)
+        assert proved(r, m) == Result(next, r.reply, r.data)
+        assert r.data == ""
+        assert safe(proved(r, m))
+    }
+}
+
+proof fn finished_safe(r: Result, m: bytes)
+    requires safe(r) and r.state.stage is Finish and 4 <= len(m)
+    ensures safe(finished(r, m))
+{
+    if m[0] != 20 or m[4:] != finish(r.state.theirs.secret, r.state.seen) {
+        assert finished(r, m) == broken(r, Forged)
+        proof broken_safe(r, Forged)
+    } else if r.state.ours.count >= LIMIT {
+        assert finished(r, m) == broken(r, Worn)
+        proof broken_safe(r, Worn)
+    } else {
+        ghost let seen = r.state.seen + m
+        ghost let secret = next_secret(r.state.secret, zeros(32))
+        ghost let next = r.state.with(stage = Open, seen = "", secret = zeros(32),
+            ours = side(derived(secret, "c ap traffic", sha256.sha256(seen), 32)),
+            theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32)))
+        assert finished(r, m) == Result(next,
+            r.reply + wrapped(r.state.ours, GREETING, [20, 0, 0, 32] + finish(r.state.ours.secret, seen)), r.data)
+        assert r.data == ""
+        assert r.state.key != x509.Other
+        assert safe(finished(r, m))
+    }
+}
+
+proof fn updated_safe(r: Result, m: bytes)
+    requires safe(r) and r.state.stage is Open
+    ensures safe(updated(r, m))
+{
+    if len(m) != 5 or m[4] > 1 {
+        assert updated(r, m) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    } else if m[4] == 0 {
+        ghost let next = r.state.with(theirs = renewed(r.state.theirs))
+        assert updated(r, m) == Result(next, r.reply, r.data)
+        assert safe(updated(r, m))
+    } else if r.state.ours.count >= LIMIT {
+        assert updated(r, m) == broken(r, Worn)
+        proof broken_safe(r, Worn)
+    } else {
+        ghost let next = r.state.with(theirs = renewed(r.state.theirs), ours = renewed(r.state.ours))
+        assert updated(r, m) == Result(next,
+            r.reply + wrapped(r.state.ours, GREETING, [24, 0, 0, 1, 0]), r.data)
+        assert safe(updated(r, m))
+    }
+}
+
+proof fn answer_safe(r: Result, m: bytes, is_last: bool, trusted: list[x509.Cert], now: int)
+    requires safe(r) and 4 <= len(m)
+    ensures safe(answer(r, m, is_last, trusted, now))
+{
+    match r.state.stage {
+        Hello => {
+            if is_last {
+                assert answer(r, m, is_last, trusted, now) == answered(r, m)
+                proof answered_safe(r, m)
+            } else {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_safe(r, Wrong)
+            }
+        }
+        Extensions => {
+            if m[0] != 8 {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_safe(r, Wrong)
+            } else {
+                ghost let next = r.state.with(stage = Certificates, seen = r.state.seen + m)
+                assert answer(r, m, is_last, trusted, now) == Result(next, r.reply, r.data)
+                assert r.data == ""
+                assert safe(answer(r, m, is_last, trusted, now))
+            }
+        }
+        Certificates => {
+            assert answer(r, m, is_last, trusted, now) == judged(r, m, trusted, now)
+            proof judged_safe(r, m, trusted, now)
+        }
+        Proof => {
+            assert answer(r, m, is_last, trusted, now) == proved(r, m)
+            proof proved_safe(r, m)
+        }
+        Finish => {
+            if is_last {
+                assert answer(r, m, is_last, trusted, now) == finished(r, m)
+                proof finished_safe(r, m)
+            } else {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_safe(r, Wrong)
+            }
+        }
+        Open => {
+            if m[0] == 4 {
+                assert answer(r, m, is_last, trusted, now) == r
+            } else if m[0] == 24 and is_last {
+                assert answer(r, m, is_last, trusted, now) == updated(r, m)
+                proof updated_safe(r, m)
+            } else {
+                assert answer(r, m, is_last, trusted, now) == broken(r, Wrong)
+                proof broken_safe(r, Wrong)
+            }
+        }
+        _ => {
+            assert answer(r, m, is_last, trusted, now) == r
+        }
+    }
+}
+
+proof fn content_safe(r: Result, kind: int, body: bytes, trusted: list[x509.Cert], now: int)
+    requires safe(r)
+    ensures safe(content(r, kind, body, trusted, now))
+{
+    ghost let t = r.state
+    if kind == GREETING and body != "" {
+        ghost let start = Result(t.with(message = ""), r.reply, r.data)
+        assert content(r, kind, body, trusted, now) == answers(start, t.message + body, 0, trusted, now)
+        assert safe(start)
+        proof answers_safe(start, t.message + body, 0, trusted, now)
+    } else if t.message != "" {
+        assert content(r, kind, body, trusted, now) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    } else if kind == ALERT {
+        if body == [1, 0] and t.stage is Open {
+            ghost let next = r.with(state = t.with(stage = Closed))
+            assert content(r, kind, body, trusted, now) == next
+            assert t.key != x509.Other
+            assert safe(next)
+        } else {
+            assert content(r, kind, body, trusted, now) == broken(r, Refused)
+            proof broken_safe(r, Refused)
+        }
+    } else if kind == DATA and t.stage is Open {
+        ghost let next = r.with(data = r.data + body)
+        assert content(r, kind, body, trusted, now) == next
+        assert t.key != x509.Other
+        assert safe(next)
+    } else {
+        assert content(r, kind, body, trusted, now) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    }
+}
+
+proof fn record_safe(r: Result, whole: bytes, trusted: list[x509.Cert], now: int)
+    requires safe(r) and 5 <= len(whole)
+    ensures safe(record(r, whole, trusted, now))
+{
+    ghost let t = r.state
+    if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open) {
+        assert record(r, whole, trusted, now) == r
+    } else if t.stage is Hello {
+        assert record(r, whole, trusted, now) == content(r, whole[0], whole[5:], trusted, now)
+        proof content_safe(r, whole[0], whole[5:], trusted, now)
+    } else if whole[0] != DATA or len(whole) > PIECE + 261 {
+        assert record(r, whole, trusted, now) == broken(r, Wrong)
+        proof broken_safe(r, Wrong)
+    } else if t.theirs.count >= LIMIT {
+        assert record(r, whole, trusted, now) == broken(r, Worn)
+        proof broken_safe(r, Worn)
+    } else {
+        ghost let got = unwrapped(t.theirs, whole)
+        match got {
+            None => {
+                assert record(r, whole, trusted, now) == broken(r, Forged)
+                proof broken_safe(r, Forged)
+            }
+            Is(kind, data) => {
+                ghost let start = r.with(state = t.with(theirs = used(t.theirs)))
+                assert record(r, whole, trusted, now) == content(start, kind, data, trusted, now)
+                assert safe(start)
+                proof content_safe(start, kind, data, trusted, now)
+            }
+        }
+    }
+}
+
+proof fn answers_safe(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
+    requires safe(r) and 0 <= at and at <= len(s)
+    ensures safe(answers(r, s, at, trusted, now))
+    decreases len(s) - at
+{
+    if is_over(r.state.stage) or at < 0 {
+        assert answers(r, s, at, trusted, now) == r
+    } else if at + 4 > len(s) {
+        ghost let next = r.with(state = r.state.with(message = s[at:]))
+        assert answers(r, s, at, trusted, now) == next
+        assert safe(next)
+    } else {
+        ghost let end = at + 4 + number(s, at + 1, 3)
+        if end >= at + LONGEST or end < at + 4 {
+            assert answers(r, s, at, trusted, now) == broken(r, Wrong)
+            proof broken_safe(r, Wrong)
+        } else if end > len(s) {
+            ghost let next = r.with(state = r.state.with(message = s[at:]))
+            assert answers(r, s, at, trusted, now) == next
+            assert safe(next)
+        } else {
+            ghost let next = answer(r, s[at:end], end == len(s), trusted, now)
+            assert answers(r, s, at, trusted, now) == answers(next, s, end, trusted, now)
+            assert 4 <= len(s[at:end])
+            proof answer_safe(r, s[at:end], end == len(s), trusted, now)
+            assert safe(next)
+            assert end >= at + 4 and end <= len(s)
+            proof answers_safe(next, s, end, trusted, now)
+        }
+    }
+}
+
+proof fn records_safe(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
+    requires safe(r) and 0 <= at and at <= len(s)
+    ensures safe(records(r, s, at, trusted, now))
+    decreases len(s) - at
+{
+    if is_over(r.state.stage) or at < 0 {
+        assert records(r, s, at, trusted, now) == r
+    } else if at + 5 > len(s) {
+        ghost let next = r.with(state = r.state.with(input = s[at:]))
+        assert records(r, s, at, trusted, now) == next
+        assert safe(next)
+    } else {
+        ghost let end = at + 5 + number(s, at + 3, 2)
+        if end > len(s) or end < at + 5 {
+            ghost let next = r.with(state = r.state.with(input = s[at:]))
+            assert records(r, s, at, trusted, now) == next
+            assert safe(next)
+        } else {
+            ghost let next = record(r, s[at:end], trusted, now)
+            assert records(r, s, at, trusted, now) == records(next, s, end, trusted, now)
+            assert end >= at + 5 and end <= len(s)
+            assert 5 <= len(s[at:end])
+            proof record_safe(r, s[at:end], trusted, now)
+            assert safe(next)
+            proof records_safe(next, s, end, trusted, now)
+        }
+    }
+}
+
+proof fn no_data_too_early(t: Tls, more: bytes, trusted: list[x509.Cert], now: int)
+    implements no_data_too_early
+{
+    ghost let start = Result(t.with(input = ""), "", "")
+    ghost let after = receive(t, more, trusted, now)
+    assert after == records(start, t.input + more, 0, trusted, now)
+    assert safe(start)
+    proof records_safe(start, t.input + more, 0, trusted, now)
+    assert safe(after)
+    assert after.data == "" or after.state.key != x509.Other
+}
+
+proof fn stays_sound(t: Tls, more: bytes, trusted: list[x509.Cert], now: int)
+    implements stays_sound
+{
+    ghost let start = Result(t.with(input = ""), "", "")
+    ghost let s = t.input + more
+    assert is_sound(start.state)
+    assert all(0 <= b < 256 for b in s)
+    proof records_sound(start, s, 0, trusted, now)
+    assert is_sound(receive(t, more, trusted, now).state)
+}

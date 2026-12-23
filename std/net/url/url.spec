@@ -6,7 +6,8 @@
 # the path "/a/b", the query "x=1" and the fragment "top". No part has its
 # percent signs decoded.
 
-use std.text
+use std.strconv
+use std.strings
 
 # The port is -1 if the text names none.
 type Url(scheme: bytes, user: bytes, host: bytes, port: int, path: bytes, query: bytes, fragment: bytes)
@@ -17,7 +18,7 @@ def is_letter(c: int) -> bool:
 
 # Whether c needs no percent sign anywhere.
 def is_plain(c: int) -> bool:
-    return is_letter(c) or text.is_digit(c) or c == '-' or c == '.' or c == '_' or c == '~'
+    return is_letter(c) or strconv.is_digit(c) or c == '-' or c == '.' or c == '_' or c == '~'
 
 def lower(c: int) -> int:
     return c + 32 if 'A' <= c <= 'Z' else c
@@ -55,7 +56,7 @@ def is_written(s: bytes) -> bool:
         and all(s[i] != '%' or i + 2 < len(s) and digit(s[i + 1]) >= 0 and digit(s[i + 2]) >= 0 for i in range(len(s)))
 
 def is_scheme(s: bytes) -> bool:
-    return len(s) > 0 and is_letter(s[0]) and all(is_letter(c) or text.is_digit(c) or c == '+' or c == '-' or c == '.' for c in s)
+    return len(s) > 0 and is_letter(s[0]) and all(is_letter(c) or strconv.is_digit(c) or c == '+' or c == '-' or c == '.' for c in s)
 
 # A host in brackets is an address of version 6, whose colons begin no port.
 def host_end(s: bytes) -> int:
@@ -69,8 +70,8 @@ def with_server(scheme: bytes, server: bytes, path: bytes, query: bytes, fragmen
     end = host_end(place)
     if end <= 0 or '@' in place: return Bad
     port = place[end:]
-    if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and text.is_number(port[1:]) and text.number(port[1:]) < 65536): return Bad
-    return Good(Url(lowered(scheme), user, lowered(place[:end]), text.number(port[1:]) if len(port) > 1 else -1,
+    if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and strconv.is_number(port[1:]) and strconv.number(port[1:]) < 65536): return Bad
+    return Good(Url(lowered(scheme), user, lowered(place[:end]), strconv.number(port[1:]) if len(port) > 1 else -1,
         "/" if path == "" else path, query, fragment))
 
 # Only addresses with a host, as those of the web have.
@@ -89,7 +90,7 @@ spec parse(s: bytes) -> Parsed:
 spec format(u: Url) -> bytes:
     require u.port < 65536
     return u.scheme + "://" + (u.user + "@" if u.user != "" else "") + u.host
-        + (":" + text.int_text(u.port) if u.port >= 0 else "") + u.path
+        + (":" + strconv.int_text(u.port) if u.port >= 0 else "") + u.path
         + ("?" + u.query if u.query != "" else "") + ("#" + u.fragment if u.fragment != "" else "")
 
 # Any bytes as a part of an address: all but plain characters become "%" and two
@@ -130,4 +131,12 @@ def field(s: bytes) -> Field:
     return Field(decode_from(before(s, '='), True, 0), decode_from(after(s, '='), True, 0))
 
 spec fields(query: bytes) -> list[Field]:
-    return [field(part) for part in text.split(query, '&') if part != ""]
+    return [field(part) for part in strings.split(query, '&') if part != ""]
+
+# Nothing in an address can end a word or a line where it is written down.
+def is_clean(s: bytes) -> bool:
+    return all('!' <= c <= '~' for c in s)
+
+law parts_are_clean(s: bytes, u: Url):
+    require parse(s) == Good(u)
+    check len(u.host) > 0 and is_clean(u.host) and len(u.path) > 0 and is_clean(u.path) and is_clean(u.query)

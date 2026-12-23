@@ -7,7 +7,7 @@ import (
 	"github.com/saltbo/attest/pkg/ir"
 )
 
-// The functions of std.sys, which ask the operating system for something. A
+// The functions of std.syscall, which ask the operating system for something. A
 // number comes in one register, a view as its address and length, and a
 // sequence that is changed as its address, length and room. The result goes to
 // x0 and a changed sequence follows it. A failure is a negative result.
@@ -17,7 +17,7 @@ const most = 1 << 30 // what one call may read or write
 var system = map[string]func(c *compiler){
 	// open(path: bytes) -> i64 opens a file to read it and to add to it, and
 	// makes one if there is none. The path ends with a zero.
-	"sys.open": func(c *compiler) {
+	"syscall.open": func(c *compiler) {
 		if !c.linux {
 			c.load(1, 0x01000000|0x0200|0x0008|0x0002) // close on exec, create, append, read and write
 			c.load(2, 0o600)
@@ -39,15 +39,15 @@ var system = map[string]func(c *compiler){
 		c.label(end)
 		c.negative()
 	},
-	"sys.read": func(c *compiler) { c.fill(func() { c.asks(sysRead) }) },
-	"sys.write": func(c *compiler) {
+	"syscall.read": func(c *compiler) { c.fill(func() { c.asks(sysRead) }) },
+	"syscall.write": func(c *compiler) {
 		c.limit(2)
 		c.asks(sysWrite)
 	},
-	"sys.close":    func(c *compiler) { c.asks(sysClose) },
-	"sys.truncate": func(c *compiler) { c.asks(sysTruncate) },
+	"syscall.close":    func(c *compiler) { c.asks(sysClose) },
+	"syscall.truncate": func(c *compiler) { c.asks(sysTruncate) },
 	// sync(file) returns when the disk itself has what was written.
-	"sys.sync": func(c *compiler) {
+	"syscall.sync": func(c *compiler) {
 		if c.linux {
 			c.asks(sysSync)
 			return
@@ -57,7 +57,7 @@ var system = map[string]func(c *compiler){
 		c.asks(sysFcntl)
 	},
 	// now() gives the milliseconds since 1970.
-	"sys.now": func(c *compiler) {
+	"syscall.now": func(c *compiler) {
 		c.subi(sp, sp, 16)
 		if c.linux {
 			c.load(0, 0)
@@ -86,7 +86,7 @@ var system = map[string]func(c *compiler){
 		c.addi(sp, sp, 16)
 	},
 	// listen(port) takes connections from this computer.
-	"sys.listen": func(c *compiler) {
+	"syscall.listen": func(c *compiler) {
 		failed, end := c.unique("failed"), c.unique("end")
 		c.mov(7, 0)
 		family, reuse := uint64(0x02_10), uint64(0x0004)
@@ -133,7 +133,7 @@ var system = map[string]func(c *compiler){
 		c.label(end)
 	},
 	// accept(listener) gives the next connection, whose calls never wait.
-	"sys.accept": func(c *compiler) {
+	"syscall.accept": func(c *compiler) {
 		end := c.unique("end")
 		c.load(1, 0)
 		c.load(2, 0)
@@ -151,13 +151,13 @@ var system = map[string]func(c *compiler){
 		c.mov(0, 6)
 		c.label(end)
 	},
-	"sys.queue": func(c *compiler) {
+	"syscall.queue": func(c *compiler) {
 		c.load(0, 0)
 		c.asks(sysQueue)
 	},
 	// watch(queue, socket, what) tells of input for 0, and once of room to
 	// write for 1.
-	"sys.watch": func(c *compiler) {
+	"syscall.watch": func(c *compiler) {
 		if c.linux {
 			// Asking for room changes what the queue watches the socket for;
 			// wait changes it back.
@@ -192,7 +192,7 @@ var system = map[string]func(c *compiler){
 	// wait(queue, events, ms) waits for something to happen and leaves in
 	// events two numbers for each thing that did: the socket, and 0 for input
 	// or 1 for room to write. A negative time has no end.
-	"sys.wait": func(c *compiler) {
+	"syscall.wait": func(c *compiler) {
 		if c.linux {
 			c.waitLinux()
 			return
@@ -244,10 +244,10 @@ var system = map[string]func(c *compiler){
 		c.mov(1, 6)
 		c.mov(3, 7)
 	},
-	"sys.exit": func(c *compiler) { c.syscall(sysExit) },
+	"syscall.exit": func(c *compiler) { c.syscall(sysExit) },
 }
 
-// asked writes the functions of std.sys that the program uses.
+// asked writes the functions of std.syscall that the program uses.
 func (c *compiler) asked() {
 	used := map[string]bool{}
 	for _, f := range c.funcs {

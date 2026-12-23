@@ -1,4 +1,5 @@
-use std.text
+use std.strconv
+use std.strings
 
 struct Url {
     scheme: bytes,
@@ -24,7 +25,7 @@ fn letter_ok(c: i64) -> bool
 }
 
 fn digit_ok(c: i64) -> bool
-    ensures result == text.is_digit(c)
+    ensures result == strconv.is_digit(c)
 {
     return '0' <= c and c <= '9'
 }
@@ -158,7 +159,7 @@ fn scheme_ok(s: bytes) -> bool
         return False
     }
     for i in range(len(s))
-        invariant all(is_letter(s[k]) or text.is_digit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.' for k in range(i))
+        invariant all(is_letter(s[k]) or strconv.is_digit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.' for k in range(i))
     {
         let c = s[i]
         if not (letter_ok(c) or digit_ok(c) or c == '+' or c == '-' or c == '.') {
@@ -183,7 +184,7 @@ fn host_stop(s: bytes) -> i64
 
 # Whether a port may follow a host: nothing, a colon, or a colon and a number.
 fn port_ok(port: bytes) -> bool
-    ensures result == (port == "" or port == ":" or port[0] == ':' and len(port) <= 6 and text.is_number(port[1:]) and text.number(port[1:]) < 65536)
+    ensures result == (port == "" or port == ":" or port[0] == ':' and len(port) <= 6 and strconv.is_number(port[1:]) and strconv.number(port[1:]) < 65536)
 {
     if len(port) == 0 {
         return True
@@ -194,7 +195,7 @@ fn port_ok(port: bytes) -> bool
     if len(port) == 1 {
         return True
     }
-    return text.is_number(port[1:]) and text.number(port[1:]) < 65536
+    return strconv.is_number(port[1:]) and strconv.number(port[1:]) < 65536
 }
 
 fn build_server(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes) -> Parsed
@@ -218,13 +219,13 @@ fn build_server(scheme: bytes, server: bytes, path: bytes, query: bytes, fragmen
     }
     let mut number = -1
     if len(port) > 1 {
-        number = text.number(port[1:])
+        number = strconv.number(port[1:])
     }
     let mut whole: bytes = "/"
     if len(path) > 0 {
         whole = path.own()
     }
-    assert number == (text.number(port[1:]) if len(port) > 1 else -1)
+    assert number == (strconv.number(port[1:]) if len(port) > 1 else -1)
     assert whole == ("/" if path == "" else path)
     assert place == (after(server, '@') if '@' in server else server)
     return Good(Url(lower_bytes(scheme), user.own(), lower_bytes(place[:end]), number, whole, query.own(), fragment.own()))
@@ -293,7 +294,7 @@ fn format(u: Url) -> bytes
     out.append(u.host)
     if u.port >= 0 {
         out.push(':')
-        text.append_int(mut out, u.port)
+        strconv.append_int(mut out, u.port)
     }
     out.append(u.path)
     if len(u.query) > 0 {
@@ -384,7 +385,7 @@ fn one_field(s: bytes) -> Field
 fn fields(query: bytes) -> [Field]
     implements fields
 {
-    let parts = text.split(query, '&')
+    let parts = strings.split(query, '&')
     let mut out: [Field] = []
     out.reserve(len(parts))
     for i in range(len(parts))
@@ -488,4 +489,72 @@ proof fn comes_back(s: bytes, plus: bool)
     assert decode_from(encode_first(s, len(s)), plus, 0) == s + decode_from("", plus, 0)
     assert decode_from("", plus, 0) == ""
     assert s + decode_from("", plus, 0) == s
+}
+
+proof fn allowed_is_clean(c: int)
+    requires is_allowed(c)
+    ensures '!' <= c <= '~'
+{
+}
+
+proof fn written_is_clean(s: bytes, n: int)
+    requires 0 <= n <= len(s) and all(is_allowed(c) for c in s)
+    ensures is_clean(s[:n])
+    decreases n
+{
+    if n > 0 {
+        proof written_is_clean(s, n - 1)
+        proof allowed_is_clean(s[n - 1])
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+    }
+}
+
+proof fn part_is_clean(s: bytes, c: int)
+    requires is_clean(s)
+    ensures is_clean(before(s, c)) and is_clean(after(s, c))
+{
+}
+
+proof fn cut_is_clean(s: bytes, n: int)
+    requires is_clean(s) and 0 <= n
+    ensures is_clean(s[n:])
+{
+}
+
+proof fn lowered_is_clean(s: bytes)
+    requires is_clean(s)
+    ensures is_clean(lowered(s))
+{
+}
+
+proof fn server_is_clean(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes, u: Url)
+    requires is_clean(server) and is_clean(path) and is_clean(query)
+    requires with_server(scheme, server, path, query, fragment) == Good(u)
+    ensures len(u.host) > 0 and is_clean(u.host) and len(u.path) > 0 and is_clean(u.path) and is_clean(u.query)
+{
+    ghost let place = after(server, '@') if '@' in server else server
+    proof part_is_clean(server, '@')
+    assert is_clean(place)
+    ghost let end = host_end(place)
+    assert 0 < end and end <= len(place)
+    assert is_clean(place[:end])
+    proof lowered_is_clean(place[:end])
+}
+
+proof fn parts_are_clean(s: bytes, u: Url)
+    implements parts_are_clean
+{
+    proof written_is_clean(s, len(s))
+    assert s[:len(s)] == s
+    ghost let rest = after(s, ':')
+    ghost let main = before(rest, '#')
+    ghost let place = before(main, '?')[2:]
+    ghost let server = before(place, '/')
+    proof part_is_clean(s, ':')
+    proof part_is_clean(rest, '#')
+    proof part_is_clean(main, '?')
+    proof cut_is_clean(before(main, '?'), 2)
+    proof part_is_clean(place, '/')
+    proof cut_is_clean(place, len(server))
+    proof server_is_clean(before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#'), u)
 }

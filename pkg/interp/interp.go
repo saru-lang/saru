@@ -248,7 +248,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	return pure(e, args)
 }
 
-// operations are the defs of std.bits that need not be worked out bit by bit.
+// operations are the defs of std.math.bits that need not be worked out bit by bit.
 var operations = map[string]core.Kind{"bits.both": core.BitAnd, "bits.either": core.BitOr, "bits.differ": core.BitXor}
 
 func (m *machine) quantify(e *core.Expr, in scope) bool {

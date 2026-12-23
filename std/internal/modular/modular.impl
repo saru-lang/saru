@@ -1,0 +1,1601 @@
+use std.math.bits
+
+# Numbers are kept as limbs of 30 bits, the smallest place first.
+
+const BASE = 0x40000000
+
+# What limb n counts.
+def place(n: int) -> int: return bits.two(30 * n)
+
+# The number that the first n limbs give.
+def value(xs: list[int], n: int) -> int:
+    decreases n
+    if n <= 0: return 0
+    return value(xs, n - 1) + xs[n - 1] * place(n - 1)
+
+def are_limbs(xs: list[int]) -> bool: return all(0 <= x < BASE for x in xs)
+
+proof fn next_place(n: int)
+    requires n >= 0
+    ensures place(n + 1) == BASE * place(n) and place(0) == 1 and place(n) >= 1
+{
+    proof bits.two_adds(30, 30 * n)
+    assert bits.two(30) == BASE
+    assert 30 * (n + 1) == 30 + 30 * n
+}
+
+proof fn one_more(xs: list[int], n: int, x: int)
+    requires n >= 0 and xs[n] == x
+    ensures value(xs, n + 1) == value(xs, n) + x * place(n)
+{
+}
+
+proof fn times(a: int, x: int, y: int)
+    requires x == y
+    ensures a * x == a * y
+{
+}
+
+proof fn still_limbs(xs: list[int], i: int, x: int)
+    requires are_limbs(xs) and 0 <= i < len(xs) and 0 <= x < BASE
+    ensures are_limbs(set(xs, i, x))
+{
+}
+
+proof fn same_value(xs: list[int], ys: list[int], n: int)
+    requires 0 <= n <= len(xs) and n <= len(ys) and all(xs[i] == ys[i] for i in range(n))
+    ensures value(xs, n) == value(ys, n)
+    decreases n
+{
+    if n > 0 {
+        proof same_value(xs, ys, n - 1)
+        assert xs[n - 1] == ys[n - 1]
+    }
+}
+
+proof fn value_range(xs: list[int], n: int)
+    requires 0 <= n <= len(xs) and are_limbs(xs)
+    ensures 0 <= value(xs, n) < place(n)
+    decreases n
+{
+    if n > 0 {
+        proof value_range(xs, n - 1)
+        proof next_place(n - 1)
+        assert 0 <= xs[n - 1] < BASE
+        assert (BASE - 1 - xs[n - 1]) * place(n - 1) >= 0
+        assert xs[n - 1] * place(n - 1) >= 0
+    } else {
+        proof next_place(0)
+    }
+}
+
+# One round of the multiplication of Montgomery. t becomes
+# (t + a * b + q * n) / BASE, where q makes that a whole number.
+fn round(mut t: [i64], a: i64, b: [i64], n: [i64], inverse: i64, ghost c: int) -> i64
+    requires len(n) >= 1 and len(b) == len(n) and len(t) == len(n) + 1
+    requires are_limbs(t) and are_limbs(b) and are_limbs(n) and 0 <= a < BASE and 0 <= inverse < BASE
+    requires n[0] * inverse == c * BASE - 1
+    requires value(b, len(n)) < value(n, len(n)) and value(t, len(t)) < 2 * value(n, len(n))
+    ensures len(t) == len(old(t)) and are_limbs(t) and 0 <= result < BASE
+    ensures BASE * value(t, len(t)) == value(old(t), len(t)) + a * value(b, len(n)) + result * value(n, len(n))
+    ensures value(t, len(t)) < 2 * value(n, len(n))
+{
+    let k = len(n)
+    let first = a * b[0] + t[0]
+    let q = first % BASE * inverse % BASE
+    ghost let was = t
+    proof whole(first, n[0], inverse, c, q)
+    let mut carry = (first + q * n[0]) // BASE
+    proof first_limb(was, b, n, a, q, carry)
+    let mut j = 1
+    while j < k
+        invariant len(t) == k + 1 and 1 <= j <= k and are_limbs(t) and 0 <= carry < 0x80000000
+        invariant all(t[i] == was[i] for i in range(j, k + 1))
+        invariant BASE * value(t, j - 1) + carry * place(j) == value(was, j) + a * value(b, j) + q * value(n, j)
+        decreases k - j
+    {
+        let u = a * b[j] + t[j] + (q * n[j] + carry)
+        ghost let before = t
+        proof still_limbs(t, j - 1, u % BASE)
+        t[j - 1] = u % BASE
+        proof next_limb(before, t, was, b, n, a, q, j, carry, u)
+        carry = u // BASE
+        j = j + 1
+    }
+    assert j == k
+    ghost let more = a * value(b, k) + q * value(n, k)
+    assert BASE * value(t, k - 1) + carry * place(k) == value(was, k) + more
+    ghost let before = t
+    let u = t[k] + carry
+    assert 0 <= u < 3 * BASE
+    assert 0 <= u % BASE < BASE and 0 <= u // BASE < 3
+    proof still_limbs(t, k - 1, u % BASE)
+    t[k - 1] = u % BASE
+    proof still_limbs(t, k, u // BASE)
+    t[k] = u // BASE
+    proof value_range(b, k)
+    proof last_limb(before, t, was, k, carry, u, more)
+    proof small_enough(value(t, k + 1), value(was, k + 1), a, value(b, k), q, value(n, k))
+    return q
+}
+
+proof fn first_limb(t: list[int], b: list[int], n: list[int], a: int, q: int, carry: int)
+    requires len(t) >= 1 and len(b) >= 1 and len(n) >= 1
+    requires BASE * carry == a * b[0] + t[0] + q * n[0]
+    ensures BASE * value(t, 0) + carry * place(1) == value(t, 1) + a * value(b, 1) + q * value(n, 1)
+{
+    proof next_place(0)
+    assert value(t, 1) == t[0]
+    assert value(b, 1) == b[0]
+    assert value(n, 1) == n[0]
+    assert place(1) == BASE and value(t, 0) == 0
+    assert carry * place(1) == carry * BASE
+    proof times(a, value(b, 1), b[0])
+    proof times(q, value(n, 1), n[0])
+}
+
+proof fn next_limb(before: list[int], after: list[int], was: list[int], b: list[int], n: list[int], a: int, q: int, j: int, carry: int, u: int)
+    requires 1 <= j < len(b) and len(b) == len(n) and j < len(before) and len(after) == len(before) and len(was) == len(before)
+    requires after == set(before, j - 1, u % BASE) and u == a * b[j] + was[j] + (q * n[j] + carry)
+    requires BASE * value(before, j - 1) + carry * place(j) == value(was, j) + a * value(b, j) + q * value(n, j)
+    ensures BASE * value(after, j) + u // BASE * place(j + 1) == value(was, j + 1) + a * value(b, j + 1) + q * value(n, j + 1)
+{
+    let low = u % BASE
+    let high = u // BASE
+    let p = place(j - 1)
+    proof same_value(before, after, j - 1)
+    proof next_place(j - 1)
+    proof next_place(j)
+    assert place(j) == BASE * p
+    assert place(j + 1) == BASE * (BASE * p)
+    assert after[j - 1] == low
+    proof one_more(after, j - 1, low)
+    assert value(after, j) == value(before, j - 1) + low * p
+    assert value(was, j + 1) == value(was, j) + was[j] * place(j)
+    assert value(b, j + 1) == value(b, j) + b[j] * place(j)
+    assert value(n, j + 1) == value(n, j) + n[j] * place(j)
+    assert a * value(b, j + 1) == a * value(b, j) + a * b[j] * place(j)
+    assert q * value(n, j + 1) == q * value(n, j) + q * n[j] * place(j)
+    assert u == low + high * BASE
+    assert u * place(j) == low * place(j) + high * BASE * place(j)
+    assert u * place(j) == a * b[j] * place(j) + was[j] * place(j) + q * n[j] * place(j) + carry * place(j)
+    assert low * place(j) == BASE * (low * p)
+    assert high * place(j + 1) == high * BASE * place(j)
+}
+
+proof fn last_limb(before: list[int], after: list[int], was: list[int], k: int, carry: int, u: int, more: int)
+    requires k >= 1 and len(before) == k + 1 and len(was) == k + 1 and u == was[k] + carry
+    requires after == set(set(before, k - 1, u % BASE), k, u // BASE)
+    requires BASE * value(before, k - 1) + carry * place(k) == value(was, k) + more
+    ensures BASE * value(after, k + 1) == value(was, k + 1) + more
+{
+    let low = u % BASE
+    let high = u // BASE
+    let p = place(k - 1)
+    proof same_value(before, after, k - 1)
+    proof next_place(k - 1)
+    assert place(k) == BASE * p
+    assert after[k - 1] == low
+    assert after[k] == high
+    proof one_more(after, k - 1, low)
+    proof one_more(after, k, high)
+    assert value(after, k) == value(before, k - 1) + low * p
+    assert value(after, k + 1) == value(after, k) + high * place(k)
+    assert value(was, k + 1) == value(was, k) + was[k] * place(k)
+    assert u == low + high * BASE
+    assert u * place(k) == low * place(k) + high * BASE * place(k)
+    assert u * place(k) == was[k] * place(k) + carry * place(k)
+    assert low * place(k) == BASE * (low * p)
+}
+
+proof fn small_enough(t: int, was: int, a: int, b: int, q: int, n: int)
+    requires BASE * t == was + a * b + q * n and was < 2 * n and 0 <= b < n and 0 <= a < BASE and 0 <= q < BASE
+    ensures t < 2 * n
+{
+    assert (BASE - 1 - a) * n >= 0
+    assert a * (n - b) >= 0
+    assert (BASE - 1 - q) * n >= 0
+}
+
+# first + q * n is a multiple of BASE when q is made as in round.
+proof fn whole(first: int, n: int, inverse: int, c: int, q: int)
+    requires n * inverse == c * BASE - 1 and q == first % BASE * inverse % BASE
+    ensures (first + q * n) % BASE == 0
+{
+    let low = first % BASE
+    let d = low * inverse // BASE
+    assert q == low * inverse - d * BASE
+    assert q * n == low * (n * inverse) - d * BASE * n
+    assert low * (n * inverse) == low * (c * BASE - 1)
+    let e = first // BASE + low * c - d * n
+    assert first + q * n == BASE * e
+    proof bits.divided(first + q * n, BASE, e, 0)
+}
+
+# Remainders.
+
+proof fn same_rest(x: int, y: int, q: int, n: int)
+    requires n > 0 and x == y + q * n
+    ensures x % n == y % n
+{
+    let d = y // n + q
+    assert y == n * (y // n) + y % n
+    assert n * d == n * (y // n) + n * q
+    proof bits.divided(x, n, d, y % n)
+}
+
+proof fn times_rest(a: int, b: int, n: int)
+    requires n > 0
+    ensures a % n * b % n == a * b % n
+{
+    let d = a // n
+    let r = a % n
+    assert a == n * d + r
+    assert a * b == r * b + d * b * n
+    proof same_rest(a * b, r * b, d * b, n)
+}
+
+proof fn small_rest(x: int, n: int)
+    requires 0 <= x < n
+    ensures x % n == x
+{
+    proof bits.divided(x, n, 0, x)
+}
+
+# Comparing and subtracting.
+
+fn less(t: [i64], n: [i64]) -> bool
+    requires len(t) == len(n) + 1 and are_limbs(t) and are_limbs(n)
+    ensures result == (value(t, len(t)) < value(n, len(n)))
+{
+    let k = len(n)
+    proof value_range(t, k)
+    proof value_range(n, k)
+    proof one_more(t, k, t[k])
+    if t[k] > 0 {
+        proof at_least(t[k], 1, place(k))
+        return False
+    }
+    let mut i = k
+    while i > 0
+        invariant 0 <= i <= k
+        invariant value(t, k) - value(t, i) == value(n, k) - value(n, i)
+        decreases i
+    {
+        i = i - 1
+        proof one_more(t, i, t[i])
+        proof one_more(n, i, n[i])
+        proof value_range(t, i)
+        proof value_range(n, i)
+        if t[i] < n[i] {
+            proof at_least(n[i], t[i] + 1, place(i))
+            return True
+        }
+        if t[i] > n[i] {
+            proof at_least(t[i], n[i] + 1, place(i))
+            return False
+        }
+    }
+    return False
+}
+
+proof fn at_least(a: int, b: int, p: int)
+    requires a >= b and p >= 0
+    ensures a * p >= b * p
+{
+    assert (a - b) * p >= 0
+}
+
+# Takes n away from t.
+fn take_away(mut t: [i64], n: [i64])
+    requires len(t) == len(n) + 1 and are_limbs(t) and are_limbs(n) and value(t, len(t)) >= value(n, len(n))
+    ensures len(t) == len(old(t)) and are_limbs(t)
+    ensures value(t, len(t)) == value(old(t), len(t)) - value(n, len(n))
+{
+    let k = len(n)
+    ghost let was = t
+    let mut borrow = 0
+    let mut j = 0
+    while j < k
+        invariant len(t) == k + 1 and 0 <= j <= k and are_limbs(t) and 0 <= borrow <= 1
+        invariant all(t[i] == was[i] for i in range(j, k + 1))
+        invariant value(t, j) == value(was, j) - value(n, j) + borrow * place(j)
+        decreases k - j
+    {
+        let d = t[j] - n[j] - borrow
+        ghost let before = t
+        ghost let owed = borrow
+        let mut x = d
+        borrow = 0
+        if d < 0 {
+            x = d + BASE
+            borrow = 1
+        }
+        proof still_limbs(t, j, x)
+        t[j] = x
+        proof take_step(before, t, was, n, j, owed, borrow, x)
+        j = j + 1
+    }
+    ghost let before = t
+    proof value_range(t, k)
+    proof value_range(was, k)
+    proof value_range(n, k)
+    proof one_more(was, k, was[k])
+    proof enough(value(t, k), was[k], borrow, place(k))
+    let x = t[k] - borrow
+    proof still_limbs(t, k, x)
+    t[k] = x
+    proof same_value(before, t, k)
+    proof one_more(t, k, x)
+    assert x * place(k) == was[k] * place(k) - borrow * place(k)
+}
+
+proof fn enough(low: int, top: int, borrow: int, p: int)
+    requires 0 <= low < p and low + top * p - borrow * p >= 0
+    ensures top - borrow >= 0
+{
+    if top - borrow < 0 {
+        proof at_least(-1, top - borrow, p)
+    }
+}
+
+proof fn take_step(before: list[int], after: list[int], was: list[int], n: list[int], j: int, owed: int, borrow: int, x: int)
+    requires 0 <= j < len(n) and len(before) == len(n) + 1 and after == set(before, j, x)
+    requires x == was[j] - n[j] - owed + borrow * BASE
+    requires value(before, j) == value(was, j) - value(n, j) + owed * place(j)
+    ensures value(after, j + 1) == value(was, j + 1) - value(n, j + 1) + borrow * place(j + 1)
+{
+    let p = place(j)
+    proof same_value(before, after, j)
+    proof next_place(j)
+    proof one_more(after, j, x)
+    proof one_more(was, j, was[j])
+    proof one_more(n, j, n[j])
+    assert place(j + 1) == BASE * p
+    assert x * p == was[j] * p - n[j] * p - owed * p + borrow * BASE * p
+    assert borrow * place(j + 1) == borrow * BASE * p
+}
+
+# Makes t, which is below 2 * n, its remainder by n, and drops the last limb.
+fn settle(mut t: [i64], n: [i64])
+    requires len(t) == len(n) + 1 and are_limbs(t) and are_limbs(n) and value(t, len(t)) < 2 * value(n, len(n))
+    ensures are(t, n) and value(t, len(n)) == value(old(t), len(n) + 1) % value(n, len(n))
+{
+    let k = len(n)
+    ghost let was = t
+    proof value_range(t, k + 1)
+    proof value_range(n, k)
+    if not less(t, n) {
+        take_away(mut t, n)
+        proof same_rest(value(was, k + 1), value(t, k + 1), 1, value(n, k))
+    }
+    ghost let x = value(t, k + 1)
+    proof small_rest(x, value(n, k))
+    proof value_range(t, k)
+    proof one_more(t, k, t[k])
+    if t[k] > 0 {
+        proof at_least(t[k], 1, place(k))
+    }
+    assert t[k] == 0
+    ghost let whole = t
+    let last = t.pop()
+    proof same_value(whole, t, k)
+}
+
+# x is a number below n in as many limbs.
+def are(x: list[int], n: list[int]) -> bool:
+    return len(x) == len(n) and are_limbs(x) and value(x, len(n)) < value(n, len(n))
+
+# The multiplication of Montgomery: a * b divided by place(k) among the
+# remainders of n. undo(c, i) undoes place(i) there, because c undoes BASE.
+
+def undo(c: int, i: int) -> int:
+    decreases i
+    if i <= 0: return 1
+    return c * undo(c, i - 1)
+
+# How many times n goes into place(i) * undo(c, i) - 1.
+def spare(n: int, inverse: int, i: int) -> int:
+    decreases i
+    if i <= 0: return 0
+    return inverse + spare(n, inverse, i - 1) + inverse * n * spare(n, inverse, i - 1)
+
+# value(xs, n) without its first limb, divided by BASE.
+def upper(xs: list[int], n: int) -> int:
+    decreases n
+    if n <= 1: return 0
+    return upper(xs, n - 1) + xs[n - 1] * place(n - 2)
+
+def undoes(n: list[int], inverse: int) -> int:
+    return (n[0] * inverse + 1) // BASE + upper(n, len(n)) * inverse
+
+def opens(n: list[int], inverse: int) -> bool:
+    return len(n) >= 1 and are_limbs(n) and 0 <= inverse < BASE and (n[0] * inverse + 1) % BASE == 0
+
+proof fn above(xs: list[int], n: int)
+    requires 1 <= n <= len(xs)
+    ensures value(xs, n) == xs[0] + BASE * upper(xs, n)
+    decreases n
+{
+    if n == 1 {
+        proof next_place(0)
+        proof one_more(xs, 0, xs[0])
+        proof times(xs[0], place(0), 1)
+        assert value(xs, 0) == 0 and upper(xs, 1) == 0
+    } else {
+        proof above(xs, n - 1)
+        proof next_place(n - 2)
+        assert upper(xs, n) == upper(xs, n - 1) + xs[n - 1] * place(n - 2)
+        proof times(xs[n - 1], place(n - 1), BASE * place(n - 2))
+        proof one_more(xs, n - 1, xs[n - 1])
+        proof times(BASE, upper(xs, n), upper(xs, n - 1) + xs[n - 1] * place(n - 2))
+    }
+}
+
+proof fn undoes_base(n: list[int], inverse: int)
+    requires opens(n, inverse)
+    ensures value(n, len(n)) * inverse == undoes(n, inverse) * BASE - 1
+{
+    let up = upper(n, len(n))
+    proof above(n, len(n))
+    assert n[0] * inverse + 1 == (n[0] * inverse + 1) // BASE * BASE
+    proof times(inverse, value(n, len(n)), n[0] + BASE * up)
+}
+
+proof fn undone(n: int, inverse: int, c: int, i: int)
+    requires n * inverse == c * BASE - 1 and i >= 0
+    ensures place(i) * undo(c, i) == 1 + spare(n, inverse, i) * n
+    decreases i
+{
+    proof next_place(0)
+    if i > 0 {
+        proof undone(n, inverse, c, i - 1)
+        proof next_place(i - 1)
+        proof undone_step(n, inverse, c, place(i - 1), undo(c, i - 1), spare(n, inverse, i - 1))
+        assert undo(c, i) == c * undo(c, i - 1)
+        proof times(place(i), undo(c, i), c * undo(c, i - 1))
+        proof times(c * undo(c, i - 1), place(i), BASE * place(i - 1))
+        assert spare(n, inverse, i) == inverse + spare(n, inverse, i - 1) + inverse * n * spare(n, inverse, i - 1)
+        proof times(n, spare(n, inverse, i), inverse + spare(n, inverse, i - 1) + inverse * n * spare(n, inverse, i - 1))
+    }
+}
+
+proof fn undone_step(n: int, inverse: int, c: int, p: int, u: int, s: int)
+    requires n * inverse == c * BASE - 1 and p * u == 1 + s * n
+    ensures c * u * (BASE * p) == 1 + (inverse + s + inverse * n * s) * n
+{
+    assert c * BASE == 1 + n * inverse
+    assert c * BASE * (p * u) == (1 + n * inverse) * (1 + s * n)
+}
+
+proof fn divided_out(r: int, t: int, x: int, more: int, n: int, u: int, s: int)
+    requires n > 0 and r * t == x + more * n and r * u == 1 + s * n
+    ensures t % n == x * u % n
+{
+    assert r * t * u == (x + more * n) * u
+    assert t * (r * u) == t * (1 + s * n)
+    assert x * u == t + (t * s - more * u) * n
+    proof same_rest(x * u, t, t * s - more * u, n)
+}
+
+proof fn zeros(xs: list[int], n: int)
+    requires 0 <= n <= len(xs) and all(x == 0 for x in xs)
+    ensures value(xs, n) == 0
+    decreases n
+{
+    if n > 0 {
+        proof zeros(xs, n - 1)
+        assert xs[n - 1] == 0
+        proof one_more(xs, n - 1, 0)
+    }
+}
+
+fn none(n: i64) -> [i64]
+    requires 0 <= n
+    ensures len(result) == n and are_limbs(result) and value(result, n) == 0 and all(x == 0 for x in result)
+{
+    let mut t: [i64] = []
+    t.reserve(n)
+    while len(t) < n
+        invariant 0 <= len(t) <= n and all(x == 0 for x in t)
+        decreases n - len(t)
+    {
+        t.push(0)
+    }
+    proof zeros(t, n)
+    return t
+}
+
+fn joined(a: [i64], b: [i64], n: [i64], inverse: i64) -> [i64]
+    requires opens(n, inverse) and are(b, n) and len(a) == len(n) and are_limbs(a)
+    ensures are(result, n)
+    ensures value(result, len(n)) == value(a, len(n)) * value(b, len(n)) * undo(undoes(n, inverse), len(n)) % value(n, len(n))
+{
+    let k = len(n)
+    proof value_range(b, k)
+    proof next_place(0)
+    let mut t = none(k + 1)
+    ghost let mut more = 0
+    assert value(a, 0) == 0
+    proof times(value(b, k), value(a, 0), 0)
+    proof times(place(0), value(t, k + 1), 0)
+    let mut i = 0
+    while i < k
+        invariant len(t) == k + 1 and are_limbs(t) and 0 <= i <= k and value(t, k + 1) < 2 * value(n, k)
+        invariant place(i) * value(t, k + 1) == value(a, i) * value(b, k) + more * value(n, k)
+        decreases k - i
+    {
+        ghost let was = t
+        let q = round(mut t, a[i], b, n, inverse, (n[0] * inverse + 1) // BASE)
+        proof next_place(i)
+        proof one_more(a, i, a[i])
+        proof joined_step(place(i), place(i + 1), value(was, k + 1), value(t, k + 1), value(a, i), value(a, i + 1), a[i], value(b, k), more, q, value(n, k))
+        ghost more = more + place(i) * q
+        i = i + 1
+    }
+    assert i == k
+    ghost let whole = value(t, k + 1)
+    settle(mut t, n)
+    proof undoes_base(n, inverse)
+    proof undone(value(n, k), inverse, undoes(n, inverse), k)
+    proof divided_out(place(k), whole, value(a, k) * value(b, k), more, value(n, k), undo(undoes(n, inverse), k), spare(value(n, k), inverse, k))
+    return t
+}
+
+proof fn joined_step(p: int, next: int, was: int, t: int, a: int, longer: int, limb: int, b: int, more: int, q: int, n: int)
+    requires next == BASE * p and longer == a + limb * p and p * was == a * b + more * n
+    requires BASE * t == was + limb * b + q * n
+    ensures next * t == longer * b + (more + p * q) * n
+{
+    proof times(p, BASE * t, was + limb * b + q * n)
+}
+
+proof fn there_and_back(xy: int, square: int, r: int, u: int, s: int, n: int)
+    requires n > 0 and r * u == 1 + s * n and square == r * r % n
+    ensures xy * u % n * square * u % n == xy % n
+{
+    let x = xy * u
+    proof times_rest(x, square * u, n)
+    proof times_rest(r * r, x * u, n)
+    assert x % n * (square * u) == x % n * square * u
+    assert x * (square * u) == square * (x * u)
+    assert r * r * (x * u) == xy * (r * u * (r * u))
+    assert r * u * (r * u) == (1 + s * n) * (1 + s * n)
+    proof times(xy, r * u * (r * u), (1 + s * n) * (1 + s * n))
+    proof same_rest(r * r * (x * u), xy, xy * (2 * s + s * s * n), n)
+}
+
+fn added(x: [i64], y: [i64], n: [i64]) -> [i64]
+    requires are(x, n) and are(y, n) and are_limbs(n)
+    ensures are(result, n) and value(result, len(n)) == (value(x, len(n)) + value(y, len(n))) % value(n, len(n))
+{
+    let k = len(n)
+    let mut t: [i64] = []
+    t.reserve(k + 1)
+    let mut carry = 0
+    while len(t) < k
+        invariant 0 <= len(t) <= k and are_limbs(t) and 0 <= carry <= 1
+        invariant value(t, len(t)) + carry * place(len(t)) == value(x, len(t)) + value(y, len(t))
+        decreases k - len(t)
+    {
+        let j = len(t)
+        let u = x[j] + y[j] + carry
+        ghost let before = t
+        ghost let old_carry = carry
+        t.push(u % BASE)
+        carry = u // BASE
+        proof same_value(before, t, j)
+        proof one_more(t, j, u % BASE)
+        proof one_more(x, j, x[j])
+        proof one_more(y, j, y[j])
+        proof next_place(j)
+        proof sum_step(place(j), place(j + 1), x[j], y[j], old_carry, u % BASE, carry)
+    }
+    ghost let before = t
+    t.push(carry)
+    proof same_value(before, t, k)
+    proof one_more(t, k, carry)
+    settle(mut t, n)
+    return t
+}
+
+proof fn sum_step(p: int, next: int, x: int, y: int, carry: int, low: int, high: int)
+    requires next == BASE * p and x + y + carry == low + BASE * high
+    ensures low * p + high * next == x * p + y * p + carry * p
+{
+    proof times(p, x + y + carry, low + BASE * high)
+    proof times(high, next, BASE * p)
+}
+
+# How the difference is made: x + n - y.
+fn taken(x: [i64], y: [i64], n: [i64]) -> [i64]
+    requires are(x, n) and are(y, n) and are_limbs(n)
+    ensures are(result, n) and value(result, len(n)) == (value(x, len(n)) - value(y, len(n))) % value(n, len(n))
+{
+    let k = len(n)
+    let mut t: [i64] = []
+    t.reserve(k + 1)
+    let mut carry = 0
+    while len(t) < k
+        invariant 0 <= len(t) <= k and are_limbs(t) and 0 <= carry <= 1
+        invariant value(t, len(t)) + carry * place(len(t)) == value(x, len(t)) + value(n, len(t))
+        decreases k - len(t)
+    {
+        let j = len(t)
+        let u = x[j] + n[j] + carry
+        ghost let before = t
+        ghost let old_carry = carry
+        t.push(u % BASE)
+        carry = u // BASE
+        proof same_value(before, t, j)
+        proof one_more(t, j, u % BASE)
+        proof one_more(x, j, x[j])
+        proof one_more(n, j, n[j])
+        proof next_place(j)
+        proof sum_step(place(j), place(j + 1), x[j], n[j], old_carry, u % BASE, carry)
+    }
+    ghost let before = t
+    t.push(carry)
+    proof same_value(before, t, k)
+    proof one_more(t, k, carry)
+    proof value_range(x, k)
+    proof value_range(y, k)
+    take_away(mut t, y)
+    ghost let d = value(x, k) - value(y, k)
+    settle(mut t, n)
+    proof same_rest(d + value(n, k), d, 1, value(n, k))
+    return t
+}
+
+# From here on is what other modules use: numbers below a modulus.
+
+# What a list of limbs stands for.
+def of(x: list[int]) -> int: return value(x, len(x))
+
+struct Modulus { n: [i64], inverse: i64, square: [i64] }
+
+def ready(m: Modulus) -> bool:
+    return opens(m.n, m.inverse) and are(m.square, m.n) and of(m.n) > 1 and of(m.square) == place(len(m.n)) * place(len(m.n)) % of(m.n)
+
+def below(x: list[int], m: Modulus) -> bool: return are(x, m.n)
+
+fn product(x: [i64], y: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and below(y, m)
+    ensures below(result, m) and of(result) == of(x) * of(y) % of(m.n)
+{
+    let half = joined(x, y, m.n, m.inverse)
+    let all_of_it = joined(half, m.square, m.n, m.inverse)
+    ghost let k = len(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    proof undoes_base(m.n, m.inverse)
+    proof undone(of(m.n), m.inverse, undoes(m.n, m.inverse), k)
+    proof there_and_back(of(x) * of(y), of(m.square), place(k), u, spare(of(m.n), m.inverse, k), of(m.n))
+    return all_of_it
+}
+
+fn plus(x: [i64], y: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and below(y, m)
+    ensures below(result, m) and of(result) == (of(x) + of(y)) % of(m.n)
+{
+    return added(x, y, m.n)
+}
+
+fn minus(x: [i64], y: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and below(y, m)
+    ensures below(result, m) and of(result) == (of(x) - of(y)) % of(m.n)
+{
+    return taken(x, y, m.n)
+}
+
+# Limbs from bytes.
+
+# xs becomes 256 * xs + more.
+fn grow(mut xs: [i64], more: i64)
+    requires are_limbs(xs) and 0 <= more < 256
+    ensures are_limbs(xs) and of(xs) == 256 * of(old(xs)) + more and len(xs) <= len(old(xs)) + 1
+{
+    ghost let was = xs
+    let k = len(xs)
+    let mut carry = more
+    let mut j = 0
+    proof next_place(0)
+    while j < k
+        invariant len(xs) == k and 0 <= j <= k and are_limbs(xs) and 0 <= carry < 256
+        invariant all(xs[i] == was[i] for i in range(j, k))
+        invariant value(xs, j) + carry * place(j) == 256 * value(was, j) + more
+        decreases k - j
+    {
+        let u = xs[j] * 256 + carry
+        ghost let before = xs
+        ghost let old_carry = carry
+        proof still_limbs(xs, j, u % BASE)
+        xs[j] = u % BASE
+        carry = u // BASE
+        proof same_value(before, xs, j)
+        proof one_more(xs, j, u % BASE)
+        proof one_more(was, j, was[j])
+        proof next_place(j)
+        proof grow_step(place(j), place(j + 1), was[j], old_carry, u % BASE, carry)
+        j = j + 1
+    }
+    assert j == k
+    if carry > 0 {
+        ghost let before = xs
+        proof one_limb_more(xs, carry)
+        xs.push(carry)
+        proof same_value(before, xs, k)
+        proof one_more(xs, k, carry)
+    } else {
+        proof times(place(k), carry, 0)
+    }
+}
+
+proof fn one_limb_more(xs: list[int], x: int)
+    requires are_limbs(xs) and 0 <= x < BASE
+    ensures are_limbs(xs + [x])
+{
+}
+
+proof fn grow_step(p: int, next: int, x: int, carry: int, low: int, high: int)
+    requires next == BASE * p and x * 256 + carry == low + BASE * high
+    ensures low * p + high * next == 256 * (x * p) + carry * p
+{
+    proof times(p, x * 256 + carry, low + BASE * high)
+    proof times(high, next, BASE * p)
+}
+
+fn limbs(s: bytes) -> [i64]
+    requires len(s) < 0x10000
+    ensures are_limbs(result) and of(result) == number(s) and len(result) <= len(s)
+{
+    let mut xs: [i64] = []
+    for i in range(len(s))
+        invariant are_limbs(xs) and of(xs) == number_first(s, i) and len(xs) <= i
+    {
+        grow(mut xs, s[i])
+        assert number_first(s, i + 1) == 256 * number_first(s, i) + s[i]
+    }
+    return xs
+}
+
+# The number whose product with n ends in BASE - 1.
+fn opening(n: i64) -> i64
+    requires 0 < n < BASE and n % 2 == 1
+    ensures 0 <= result < BASE and (n * result + 1) % BASE == 0
+{
+    let mut x = 1
+    let mut p = 2
+    proof bits.divided(n * x + 1, 2, n // 2 + 1, 0)
+    let mut i = 1
+    while i < 30
+        invariant 1 <= i <= 30 and p == bits.two(i) and 0 <= x < p and (n * x + 1) % p == 0
+        decreases 30 - i
+    {
+        proof bits.two_adds(1, i)
+        proof bits.two_grows(i + 1, 30)
+        assert bits.two(30) == BASE and bits.two(1) == 2
+        let e = (n * x + 1) // p
+        if e % 2 == 1 {
+            proof opening_step(n, x, p, e, e // 2 + n // 2 + 1)
+            x = x + p
+        } else {
+            assert n * x + 1 == 2 * p * (e // 2)
+            proof bits.divided(n * x + 1, 2 * p, e // 2, 0)
+        }
+        p = p * 2
+        i = i + 1
+    }
+    assert bits.two(30) == BASE
+    return x
+}
+
+proof fn opening_step(n: int, x: int, p: int, e: int, half: int)
+    requires p > 0 and n * x + 1 == p * e and 2 * half == e + n
+    ensures (n * (x + p) + 1) % (2 * p) == 0
+{
+    proof times(p, 2 * half, e + n)
+    assert n * (x + p) + 1 == 2 * p * half
+    proof bits.divided(n * (x + p) + 1, 2 * p, half, 0)
+}
+
+proof fn odd_first(xs: list[int], n: int)
+    requires 1 <= n <= len(xs)
+    ensures value(xs, n) % 2 == xs[0] % 2
+{
+    proof above(xs, n)
+    proof same_rest(value(xs, n), xs[0], 0x20000000 * upper(xs, n), 2)
+}
+
+# The modulus that s gives.
+fn modulus(s: bytes) -> Modulus
+    requires len(s) < 0x10000 and number(s) > 1 and number(s) % 2 == 1
+    ensures ready(result) and of(result.n) == number(s)
+{
+    let n = limbs(s)
+    let k = len(n)
+    assert k >= 1
+    proof odd_first(n, k)
+    assert 0 <= n[0] < BASE
+    let inverse = opening(n[0])
+    # square is 1 doubled 60 * k times.
+    let mut square = single(k)
+    proof small_rest(1, value(n, k))
+    assert bits.two(0) == 1
+    let mut i = 0
+    while i < 60 * k
+        invariant 0 <= i <= 60 * k and are(square, n) and value(square, k) == bits.two(i) % value(n, k)
+        decreases 60 * k - i
+    {
+        ghost let was = value(square, k)
+        square = added(square, square, n)
+        proof bits.two_adds(1, i)
+        assert bits.two(1) == 2 and bits.two(i + 1) == bits.two(i) + bits.two(i)
+        proof sum_rest(bits.two(i), bits.two(i), value(n, k))
+        i = i + 1
+    }
+    proof bits.two_adds(30 * k, 30 * k)
+    assert 30 * k + 30 * k == 60 * k and i == 60 * k
+    assert bits.two(60 * k) == place(k) * place(k)
+    proof same_power(0, bits.two(60 * k), place(k) * place(k), value(n, k))
+    assert opens(n, inverse) and of(n) > 1
+    assert are(square, n)
+    assert of(square) == place(k) * place(k) % of(n)
+    proof made_ready(n, inverse, square)
+    return Modulus(n, inverse, square)
+}
+
+proof fn made_ready(n: list[int], inverse: int, square: list[int])
+    requires opens(n, inverse) and are(square, n) and of(n) > 1 and of(square) == place(len(n)) * place(len(n)) % of(n)
+    ensures ready(Modulus(n, inverse, square))
+{
+}
+
+proof fn changed_value(xs: list[int], i: int, x: int, n: int)
+    requires 0 <= i < n and n <= len(xs)
+    ensures value(set(xs, i, x), n) == value(xs, n) + (x - xs[i]) * place(i)
+    decreases n
+{
+    let ys = set(xs, i, x)
+    proof one_more(xs, n - 1, xs[n - 1])
+    proof one_more(ys, n - 1, ys[n - 1])
+    if n - 1 == i {
+        proof same_value(xs, ys, n - 1)
+        assert ys[n - 1] == x
+    } else {
+        proof changed_value(xs, i, x, n - 1)
+        assert ys[n - 1] == xs[n - 1]
+    }
+}
+
+# Bytes from limbs.
+
+# Divides xs by 256 and gives the remainder.
+fn shrink(mut xs: [i64]) -> i64
+    requires are_limbs(xs)
+    ensures are_limbs(xs) and len(xs) == len(old(xs)) and 0 <= result < 256 and of(old(xs)) == 256 * of(xs) + result
+{
+    ghost let was = xs
+    let k = len(xs)
+    let mut rest = 0
+    let mut j = k
+    while j > 0
+        invariant len(xs) == k and 0 <= j <= k and are_limbs(xs) and 0 <= rest < 256
+        invariant all(xs[i] == was[i] for i in range(j))
+        invariant value(was, k) - value(was, j) == 256 * (value(xs, k) - value(xs, j)) + rest * place(j)
+        decreases j
+    {
+        j = j - 1
+        let u = rest * BASE + xs[j]
+        ghost let before = xs
+        ghost let old_rest = rest
+        proof changed_value(xs, j, u // 256, k)
+        proof still_limbs(xs, j, u // 256)
+        xs[j] = u // 256
+        rest = u % 256
+        proof same_value(before, xs, j)
+        proof same_value(before, was, j)
+        proof one_more(before, j, was[j])
+        proof one_more(was, j, was[j])
+        proof next_place(j)
+        proof shrink_step(place(j), place(j + 1), was[j], old_rest, u // 256, rest)
+    }
+    proof next_place(0)
+    return rest
+}
+
+proof fn shrink_step(p: int, next: int, x: int, rest: int, high: int, low: int)
+    requires next == BASE * p and rest * BASE + x == 256 * high + low
+    ensures rest * next + x * p == 256 * (high * p) + low * p
+{
+    proof times(p, rest * BASE + x, 256 * high + low)
+    proof times(rest, next, BASE * p)
+}
+
+proof fn number_ends(s: bytes, n: int)
+    requires 0 <= n <= len(s) and all(0 <= x < 256 for x in s)
+    ensures 0 <= number_first(s, n) < bits.two(8 * n)
+    decreases n
+{
+    if n > 0 {
+        proof number_ends(s, n - 1)
+        proof bits.two_adds(8, 8 * (n - 1))
+        assert bits.two(8) == 256
+        assert 8 + 8 * (n - 1) == 8 * n
+        assert 0 <= s[n - 1] < 256
+    }
+}
+
+proof fn number_changed(s: bytes, i: int, x: int, n: int)
+    requires 0 <= i < len(s) and 0 <= n <= len(s) and 0 <= x < 256
+    ensures n > i or number_first(set(s, i, x), n) == number_first(s, n)
+    ensures n <= i or number_first(set(s, i, x), n) == number_first(s, n) + (x - s[i]) * bits.two(8 * (n - 1 - i))
+    decreases n
+{
+    if n > 0 {
+        let t = set(s, i, x)
+        proof number_changed(s, i, x, n - 1)
+        assert number_first(t, n) == 256 * number_first(t, n - 1) + t[n - 1]
+        assert number_first(s, n) == 256 * number_first(s, n - 1) + s[n - 1]
+        if n - 1 > i {
+            proof bits.two_adds(8, 8 * (n - 2 - i))
+            assert bits.two(8) == 256
+            assert 8 + 8 * (n - 2 - i) == 8 * (n - 1 - i)
+            proof times(x - s[i], bits.two(8 * (n - 1 - i)), 256 * bits.two(8 * (n - 2 - i)))
+        } else {
+            if n - 1 == i {
+                assert t[i] == x
+                assert 8 * (n - 1 - i) == 0 and bits.two(0) == 1
+                proof times(x - s[i], bits.two(8 * (n - 1 - i)), 1)
+            }
+        }
+    }
+}
+
+proof fn number_put(s: bytes, i: int, x: int)
+    requires 0 <= i < len(s) and 0 <= x < 256 and s[len(s) - 1 - i] == 0
+    ensures number(set(s, len(s) - 1 - i, x)) == number(s) + x * bits.two(8 * i)
+{
+    proof number_changed(s, len(s) - 1 - i, x, len(s))
+    assert len(s) - 1 - (len(s) - 1 - i) == i
+}
+
+proof fn number_zero(s: bytes, n: int)
+    requires 0 <= n <= len(s) and all(x == 0 for x in s)
+    ensures number_first(s, n) == 0
+    decreases n
+{
+    if n > 0 {
+        proof number_zero(s, n - 1)
+    }
+}
+
+# The number x in that many bytes.
+fn written(x: [i64], room: i64) -> bytes
+    requires are_limbs(x) and 0 <= room < 0x10000 and of(x) < bits.two(8 * room)
+    ensures len(result) == room and number(result) == of(x)
+{
+    let mut out: bytes = []
+    out.reserve(room)
+    while len(out) < room
+        invariant 0 <= len(out) <= room and all(b == 0 for b in out)
+        decreases room - len(out)
+    {
+        out.push(0)
+    }
+    proof number_zero(out, room)
+    let mut rest = x.clone()
+    let mut i = 0
+    while i < room
+        invariant 0 <= i <= room and len(out) == room and are_limbs(rest)
+        invariant all(out[j] == 0 for j in range(room - i))
+        invariant of(x) == of(rest) * bits.two(8 * i) + number(out)
+        decreases room - i
+    {
+        ghost let was = of(rest)
+        let low = shrink(mut rest)
+        ghost let before = number(out)
+        proof number_put(out, i, low)
+        out[room - 1 - i] = low
+        assert number(out) == before + low * bits.two(8 * i)
+        proof bits.two_adds(8, 8 * i)
+        assert bits.two(8) == 256 and 8 + 8 * i == 8 * (i + 1)
+        proof written_step(was, of(rest), low, bits.two(8 * i), bits.two(8 * (i + 1)))
+        i = i + 1
+    }
+    assert i == room
+    proof number_ends(out, room)
+    proof value_range(rest, len(rest))
+    proof none_or_more(of(rest), bits.two(8 * room))
+    proof times(bits.two(8 * room), of(rest), 0)
+    return out
+}
+
+proof fn none_or_more(a: int, p: int)
+    requires a >= 0 and p >= 0
+    ensures a == 0 or a * p >= p
+{
+    if a > 0 {
+        proof at_least(a, 1, p)
+    }
+}
+
+proof fn written_step(was: int, rest: int, low: int, p: int, next: int)
+    requires was == 256 * rest + low and next == 256 * p
+    ensures was * p == rest * next + low * p
+{
+    proof times(p, was, 256 * rest + low)
+    proof times(rest, next, 256 * p)
+}
+# Powers.
+
+proof fn power_adds(x: int, a: int, b: int, n: int)
+    requires a >= 0 and b >= 0 and n > 0
+    ensures power(x, a + b, n) == power(x, a, n) * power(x, b, n) % n
+    decreases b
+{
+    let left = power(x, a, n)
+    if b == 0 {
+        proof power_rest(x, a, n)
+        proof times_rest(1, left, n)
+        assert power(x, 0, n) == 1 % n
+        assert 1 % n * left == left * (1 % n)
+    } else {
+        proof power_adds(x, a, b - 1, n)
+        let right = power(x, b - 1, n)
+        assert power(x, a + b, n) == power(x, a + b - 1, n) * x % n
+        assert power(x, b, n) == right * x % n
+        proof times_rest(left * right, x, n)
+        proof times_rest(right * x, left, n)
+        assert right * x % n * left == left * (right * x % n)
+        assert left * right * x == right * x * left
+    }
+}
+
+proof fn power_rest(x: int, a: int, n: int)
+    requires n > 0 and a >= 0
+    ensures 0 <= power(x, a, n) < n and power(x, a, n) % n == power(x, a, n)
+{
+    assert 0 <= power(x, a, n) < n
+    proof small_rest(power(x, a, n), n)
+}
+
+# x multiplied e times.
+fn raised(x: [i64], e: bytes, m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and len(e) < 0x10000
+    ensures below(result, m) and of(result) == power(of(x), number(e), of(m.n))
+{
+    let mut out = one(m)
+    ghost let n = of(m.n)
+    proof small_rest(1, n)
+    for i in range(len(e))
+        invariant below(out, m) and of(out) == power(of(x), number_first(e, i), n)
+    {
+        ghost let before = number_first(e, i)
+        let mut bit = 8
+        proof number_ends(e, i)
+        assert bits.two(8) == 256 and bits.two(0) == 1
+        proof bits.divided(e[i], 256, 0, e[i])
+        proof times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + e[i] // bits.two(8) == before
+        while bit > 0
+            invariant 0 <= bit <= 8 and below(out, m)
+            invariant of(out) == power(of(x), before * bits.two(8 - bit) + e[i] // bits.two(bit), n)
+            decreases bit
+        {
+            bit = bit - 1
+            ghost let done = before * bits.two(7 - bit) + e[i] // bits.two(bit + 1)
+            ghost let next = before * bits.two(8 - bit) + e[i] // bits.two(bit)
+            proof raised_bit(before, e[i], bit)
+            assert 8 - (bit + 1) == 7 - bit
+            assert of(out) == power(of(x), done, n)
+            proof raised_twice(of(x), done, of(out), n)
+            out = product(out, out, m)
+            assert next == 2 * done + (e[i] >> bit) % 2
+            assert of(out) == power(of(x), 2 * done, n)
+            if (e[i] >> bit) % 2 == 1 {
+                proof raised_once(of(x), 2 * done, of(out), n)
+                out = product(out, x, m)
+                proof same_power(of(x), next, 2 * done + 1, n)
+                assert of(out) == power(of(x), next, n)
+            } else {
+                proof same_power(of(x), next, 2 * done, n)
+            }
+        }
+        proof raised_end(before, e[i], bit)
+        assert number_first(e, i + 1) == 256 * before + e[i]
+    }
+    return out
+}
+
+proof fn raised_bit(before: int, digit: int, bit: int)
+    requires 0 <= bit < 8 and 0 <= digit < 256 and before >= 0
+    ensures before * bits.two(8 - bit) + digit // bits.two(bit) == 2 * (before * bits.two(7 - bit) + digit // bits.two(bit + 1)) + digit // bits.two(bit) % 2
+    ensures before * bits.two(7 - bit) + digit // bits.two(bit + 1) >= 0
+{
+    proof bits.two_adds(1, 7 - bit)
+    proof bits.two_adds(1, bit)
+    assert bits.two(1) == 2
+    let p = bits.two(bit)
+    let high = digit // p
+    assert digit == high * p + digit % p
+    assert high * p == 2 * p * (high // 2) + high % 2 * p
+    proof at_least(1, high % 2, p)
+    proof bits.divided(digit, 2 * p, high // 2, high % 2 * p + digit % p)
+    assert before * bits.two(7 - bit) >= 0
+    proof times(before, bits.two(8 - bit), 2 * bits.two(7 - bit))
+}
+
+proof fn raised_end(before: int, digit: int, bit: int)
+    requires bit == 0 and 0 <= digit < 256
+    ensures before * bits.two(8 - bit) + digit // bits.two(bit) == 256 * before + digit
+{
+    assert bits.two(0) == 1 and bits.two(8) == 256
+    assert bits.two(bit) == 1
+    assert bits.two(8 - bit) == 256
+    proof times(before, bits.two(8 - bit), 256)
+    proof bits.divided(digit, 1, digit, 0)
+}
+
+proof fn same_power(x: int, a: int, b: int, n: int)
+    requires a == b
+    ensures power(x, a, n) == power(x, b, n) and a % n == b % n
+{
+}
+
+proof fn raised_twice(x: int, a: int, half: int, n: int)
+    requires a >= 0 and n > 0 and half == power(x, a, n)
+    ensures half * half % n == power(x, 2 * a, n)
+{
+    proof power_adds(x, a, a, n)
+    assert a + a == 2 * a
+}
+
+proof fn raised_once(x: int, a: int, was: int, n: int)
+    requires a >= 0 and n > 0 and was == power(x, a, n)
+    ensures was * x % n == power(x, a + 1, n)
+{
+    proof times(x, was, power(x, a, n))
+}
+
+fn one(m: Modulus) -> [i64]
+    requires ready(m)
+    ensures below(result, m) and of(result) == 1
+{
+    return single(len(m.n))
+}
+
+fn single(k: i64) -> [i64]
+    requires k >= 1
+    ensures len(result) == k and are_limbs(result) and value(result, k) == 1
+{
+    let mut x = none(k)
+    proof next_place(0)
+    proof changed_value(x, 0, 1, len(x))
+    proof still_limbs(x, 0, 1)
+    assert x[0] == 0 and place(0) == 1
+    x[0] = 1
+    return x
+}
+
+# What s gives, below the modulus.
+fn read(s: bytes, m: Modulus) -> [i64]
+    requires ready(m) and len(s) < 0x10000
+    ensures below(result, m) and of(result) == number(s) % of(m.n)
+{
+    let unit = one(m)
+    let mut x = none(len(m.n))
+    ghost let n = of(m.n)
+    proof small_rest(0, n)
+    for i in range(len(s))
+        invariant below(x, m) and of(x) == number_first(s, i) % n
+    {
+        ghost let before = number_first(s, i)
+        assert bits.two(0) == 1
+        proof bits.divided(s[i], 256, 0, s[i])
+        assert bits.two(8) == 256
+        proof times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + s[i] // bits.two(8) == before
+        let mut bit = 8
+        while bit > 0
+            invariant 0 <= bit <= 8 and below(x, m)
+            invariant of(x) == (before * bits.two(8 - bit) + s[i] // bits.two(bit)) % n
+            decreases bit
+        {
+            bit = bit - 1
+            ghost let done = before * bits.two(7 - bit) + s[i] // bits.two(bit + 1)
+            proof number_ends(s, i)
+            proof raised_bit(before, s[i], bit)
+            assert 8 - (bit + 1) == 7 - bit
+            assert of(x) == done % n
+            proof twice_rest(of(x), done, n)
+            x = plus(x, x, m)
+            ghost let next = before * bits.two(8 - bit) + s[i] // bits.two(bit)
+            assert next == 2 * done + (s[i] >> bit) % 2
+            assert of(x) == 2 * done % n
+            if (s[i] >> bit) % 2 == 1 {
+                proof once_rest(of(x), 2 * done, of(unit), n)
+                x = plus(x, unit, m)
+                proof same_power(0, next, 2 * done + 1, n)
+                assert of(x) == (2 * done + 1) % n
+                assert of(x) == next % n
+            } else {
+                proof same_power(0, next, 2 * done, n)
+            }
+        }
+        proof raised_end(before, s[i], bit)
+        assert number_first(s, i + 1) == 256 * before + s[i]
+    }
+    return x
+}
+
+proof fn sum_rest(a: int, b: int, n: int)
+    requires n > 0
+    ensures (a % n + b % n) % n == (a + b) % n
+{
+    proof same_rest(a + b, a % n + b % n, a // n + b // n, n)
+}
+
+proof fn twice_rest(x: int, a: int, n: int)
+    requires n > 0 and x == a % n
+    ensures (x + x) % n == 2 * a % n
+{
+    proof sum_rest(a, a, n)
+    assert a + a == 2 * a
+}
+
+proof fn once_rest(x: int, a: int, unit: int, n: int)
+    requires n > 0 and x == a % n and unit == 1
+    ensures (x + unit) % n == (a + 1) % n
+{
+    proof same_rest(a + 1, x + unit, a // n, n)
+}
+
+# Inverses.
+
+proof fn inverse_undoes(x: int, m: int)
+    implements inverse_undoes
+{
+    let r = chase(m, x % m, 0, 1)
+    assert x % m == x - x // m * m
+    proof chase_undoes(m, x % m, 0, 1, x, 1, -(x // m), m)
+    if r != 0 {
+        let k = undone_times(m, x % m, 0, 1, 1, -(x // m))
+        assert r * x + k * m == 1
+        proof times_rest(r, x, m)
+        proof same_rest(r * x, 1, -k, m)
+        proof small_rest(1, m)
+        assert r % m * x == x * (r % m)
+        if r % m == 0 {
+            proof times(x, r % m, 0)
+            proof small_rest(0, m)
+        }
+    }
+}
+
+# How many times m is missing where a == s * x + p * m and b == t * x + q * m.
+def undone_times(a: int, b: int, s: int, t: int, p: int, q: int) -> int:
+    decreases b
+    if b <= 0: return p
+    return undone_times(b, a % b, t, s - a // b * t, q, p - a // b * q)
+
+proof fn chase_undoes(a: int, b: int, s: int, t: int, x: int, p: int, q: int, m: int)
+    requires a == s * x + p * m and b == t * x + q * m
+    ensures chase(a, b, s, t) == 0 or chase(a, b, s, t) * x + undone_times(a, b, s, t, p, q) * m == 1
+    decreases b
+{
+    if b > 0 {
+        let d = a // b
+        proof chase_step(a, b, s, t, x, p, q, m, d)
+        assert a % b == a - d * b
+        proof chase_undoes(b, a % b, t, s - d * t, x, q, p - d * q, m)
+    }
+}
+
+proof fn chase_step(a: int, b: int, s: int, t: int, x: int, p: int, q: int, m: int, d: int)
+    requires a == s * x + p * m and b == t * x + q * m
+    ensures a - d * b == (s - d * t) * x + (p - d * q) * m
+{
+    proof times(d, b, t * x + q * m)
+}
+
+# Taking b away from a k times is a part of a step.
+proof fn chase_part(a: int, b: int, s: int, t: int, k: int, left: int, rest: int, m: int)
+    requires b > 0 and left == a - k * b and m > 0 and rest % m == (s - k * t) % m
+    ensures chase(left, b, rest, t) % m == chase(a, b, s, t) % m
+{
+    proof chase_rest(left, b, rest, t, s - k * t, t, m)
+    let d = a // b
+    assert a == b * d + a % b
+    proof bits.divided(left, b, d - k, a % b)
+    proof times(t, left // b, d - k)
+    assert s - k * t - left // b * t == s - d * t
+    assert chase(left, b, s - k * t, t) == chase(b, a % b, t, s - d * t)
+    assert chase(a, b, s, t) == chase(b, a % b, t, s - d * t)
+}
+
+# Only the remainders of s and t matter.
+proof fn chase_rest(a: int, b: int, s: int, t: int, u: int, v: int, m: int)
+    requires m > 0 and s % m == u % m and t % m == v % m
+    ensures chase(a, b, s, t) % m == chase(a, b, u, v) % m
+    decreases b
+{
+    if b > 0 {
+        let d = a // b
+        proof step_rest(s, t, u, v, d, m)
+        proof chase_rest(b, a % b, t, s - d * t, v, u - d * v, m)
+    }
+}
+
+proof fn step_rest(s: int, t: int, u: int, v: int, d: int, m: int)
+    requires m > 0 and s % m == u % m and t % m == v % m
+    ensures (s - d * t) % m == (u - d * v) % m
+{
+    let e = s // m - u // m
+    let f = t // m - v // m
+    assert s == u + e * m
+    assert t == v + f * m
+    proof times(d, t, v + f * m)
+    proof same_rest(s - d * t, u - d * v, e - d * f, m)
+}
+
+# Arithmetic on numbers of equally many limbs, without a modulus.
+
+fn smaller(x: [i64], y: [i64]) -> bool
+    requires len(x) == len(y) and are_limbs(x) and are_limbs(y)
+    ensures result == (of(x) < of(y))
+{
+    let k = len(x)
+    let mut i = k
+    while i > 0
+        invariant 0 <= i <= k
+        invariant value(x, k) - value(x, i) == value(y, k) - value(y, i)
+        decreases i
+    {
+        i = i - 1
+        proof one_more(x, i, x[i])
+        proof one_more(y, i, y[i])
+        proof value_range(x, i)
+        proof value_range(y, i)
+        if x[i] < y[i] {
+            proof at_least(y[i], x[i] + 1, place(i))
+            return True
+        }
+        if x[i] > y[i] {
+            proof at_least(x[i], y[i] + 1, place(i))
+            return False
+        }
+    }
+    return False
+}
+
+fn lessen(mut x: [i64], y: [i64])
+    requires len(x) == len(y) and are_limbs(x) and are_limbs(y) and of(x) >= of(y)
+    ensures len(x) == len(old(x)) and are_limbs(x) and of(x) == of(old(x)) - of(y)
+{
+    let k = len(x)
+    ghost let was = x
+    let mut borrow = 0
+    let mut j = 0
+    while j < k
+        invariant len(x) == k and 0 <= j <= k and are_limbs(x) and 0 <= borrow <= 1
+        invariant all(x[i] == was[i] for i in range(j, k))
+        invariant value(x, j) == value(was, j) - value(y, j) + borrow * place(j)
+        decreases k - j
+    {
+        let d = x[j] - y[j] - borrow
+        ghost let before = x
+        ghost let owed = borrow
+        let mut e = d
+        borrow = 0
+        if d < 0 {
+            e = d + BASE
+            borrow = 1
+        }
+        proof still_limbs(x, j, e)
+        x[j] = e
+        proof lessen_step(before, x, was, y, j, owed, borrow, e)
+        j = j + 1
+    }
+    assert j == k
+    proof value_range(x, k)
+    proof value_range(was, k)
+    proof value_range(y, k)
+    if borrow == 1 {
+        proof times(place(k), borrow, 1)
+    }
+}
+
+proof fn lessen_step(before: list[int], after: list[int], was: list[int], n: list[int], j: int, owed: int, borrow: int, x: int)
+    requires 0 <= j < len(n) and len(before) == len(n) and after == set(before, j, x)
+    requires x == was[j] - n[j] - owed + borrow * BASE
+    requires value(before, j) == value(was, j) - value(n, j) + owed * place(j)
+    ensures value(after, j + 1) == value(was, j + 1) - value(n, j + 1) + borrow * place(j + 1)
+{
+    let p = place(j)
+    proof same_value(before, after, j)
+    proof next_place(j)
+    proof one_more(after, j, x)
+    proof one_more(was, j, was[j])
+    proof one_more(n, j, n[j])
+    assert place(j + 1) == BASE * p
+    proof times(p, x, was[j] - n[j] - owed + borrow * BASE)
+    proof times(borrow, place(j + 1), BASE * p)
+}
+
+fn doubled(x: [i64]) -> [i64]
+    requires are_limbs(x) and 2 * of(x) < place(len(x))
+    ensures len(result) == len(x) and are_limbs(result) and of(result) == 2 * of(x)
+{
+    let k = len(x)
+    let mut t: [i64] = []
+    t.reserve(k)
+    let mut carry = 0
+    while len(t) < k
+        invariant 0 <= len(t) <= k and are_limbs(t) and 0 <= carry <= 1
+        invariant value(t, len(t)) + carry * place(len(t)) == 2 * value(x, len(t))
+        decreases k - len(t)
+    {
+        let j = len(t)
+        let u = x[j] + x[j] + carry
+        ghost let before = t
+        ghost let old_carry = carry
+        proof one_limb_more(t, u % BASE)
+        t.push(u % BASE)
+        carry = u // BASE
+        proof same_value(before, t, j)
+        proof one_more(t, j, u % BASE)
+        proof one_more(x, j, x[j])
+        proof next_place(j)
+        proof sum_step(place(j), place(j + 1), x[j], x[j], old_carry, u % BASE, carry)
+    }
+    assert len(t) == k
+    proof value_range(t, k)
+    if carry == 1 {
+        proof times(place(k), carry, 1)
+    }
+    return t
+}
+
+fn is_value(x: [i64], v: i64) -> bool
+    requires len(x) >= 1 and are_limbs(x) and 0 <= v < BASE
+    ensures result == (of(x) == v)
+{
+    let mut i = len(x)
+    proof next_place(0)
+    while i > 1
+        invariant 1 <= i <= len(x) and value(x, len(x)) == value(x, i)
+        decreases i
+    {
+        i = i - 1
+        proof one_more(x, i, x[i])
+        if x[i] > 0 {
+            proof at_least(x[i], 1, place(i))
+            proof next_place(i - 1)
+            proof value_range(x, i)
+            assert place(i) >= BASE
+            return False
+        }
+        proof one_more(x, i, 0)
+    }
+    assert i == 1
+    proof one_more(x, 0, x[0])
+    proof times(x[0], place(0), 1)
+    assert value(x, 0) == 0
+    assert of(x) == x[0]
+    return x[0] == v
+}
+
+# Takes b away from a, as often as is a power of two, and t from s as often.
+fn chased(mut a: [i64], b: [i64], mut s: [i64], t: [i64], m: Modulus)
+    requires ready(m) and below(s, m) and below(t, m) and len(a) == len(m.n) + 1 and len(b) == len(a)
+    requires are_limbs(a) and are_limbs(b) and 0 < of(b) <= of(a) <= of(m.n)
+    ensures below(s, m) and len(a) == len(old(a)) and are_limbs(a) and 0 <= of(a) < of(old(a))
+    ensures chase(of(a), of(b), of(s), of(t)) % of(m.n) == chase(of(old(a)), of(b), of(old(s)), of(t)) % of(m.n)
+{
+    ghost let n = of(m.n)
+    ghost let from_a = of(a)
+    ghost let from_s = of(s)
+    let mut c = b.clone()
+    let mut d = t.clone()
+    ghost let mut times_b = 1
+    proof value_range(t, len(t))
+    proof small_rest(of(t), n)
+    proof value_range(m.n, len(m.n))
+    proof next_place(len(m.n))
+    let mut going = True
+    while going
+        invariant len(c) == len(a) and are_limbs(c) and below(d, m) and of(c) <= of(a) and times_b >= 1
+        invariant of(c) == times_b * of(b) and of(d) == times_b * of(t) % n
+        decreases of(a) - of(c) + (1 if going else 0)
+    {
+        ghost let was = of(c)
+        proof more_than_none(times_b, of(b))
+        let e = doubled(c)
+        if smaller(a, e) {
+            going = False
+        } else {
+            c = e
+            proof twice_rest(of(d), times_b * of(t), n)
+            d = plus(d, d, m)
+            ghost times_b = 2 * times_b
+        }
+    }
+    lessen(mut a, c)
+    s = minus(s, d, m)
+    proof more_than_none(times_b, of(b))
+    proof part_rest(from_s, times_b * of(t), of(d), n)
+    proof chase_part(from_a, of(b), from_s, of(t), times_b, of(a), of(s), n)
+}
+
+proof fn more_than_none(k: int, b: int)
+    requires k >= 1 and b > 0
+    ensures k * b >= b
+{
+    proof at_least(k, 1, b)
+}
+
+proof fn part_rest(s: int, x: int, d: int, n: int)
+    requires n > 0 and d == x % n
+    ensures (s - d) % n % n == (s - x) % n
+{
+    proof same_rest(s - d, s - x, x // n, n)
+    proof small_rest((s - x) % n, n)
+}
+
+# The inverse of x.
+fn inverted(x: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m)
+    ensures below(result, m) and of(result) == inverse(of(x), of(m.n))
+{
+    let k = len(m.n)
+    ghost let n = of(m.n)
+    let mut a = m.n.clone()
+    proof longer(a)
+    a.push(0)
+    let mut b = x.clone()
+    proof longer(b)
+    b.push(0)
+    let mut s = none(k)
+    let mut t = single(k)
+    proof value_range(x, k)
+    proof small_rest(of(x), n)
+    while not is_value(b, 0)
+        invariant len(a) == k + 1 and len(b) == k + 1 and are_limbs(a) and are_limbs(b) and below(s, m) and below(t, m)
+        invariant 0 <= of(a) <= n and 0 <= of(b) <= n
+        invariant chase(of(a), of(b), of(s), of(t)) % n == inverse(of(x), n)
+        decreases of(a) + of(b), (1 if of(a) < of(b) else 0)
+    {
+        if smaller(a, b) {
+            proof turned_chase(of(a), of(b), of(s), of(t))
+            let c = a.replace([])
+            a = b.replace(c)
+            let d = s.replace([])
+            s = t.replace(d)
+        } else {
+            chased(mut a, b, mut s, t, m)
+        }
+    }
+    if is_value(a, 1) {
+        proof value_range(s, k)
+        proof small_rest(of(s), n)
+        return s
+    }
+    proof small_rest(0, n)
+    return none(k)
+}
+
+proof fn longer(x: list[int])
+    requires are_limbs(x)
+    ensures are_limbs(x + [0]) and of(x + [0]) == of(x)
+{
+    proof same_value(x, x + [0], len(x))
+    proof one_more(x + [0], len(x), 0)
+}
+
+proof fn turned_chase(a: int, b: int, s: int, t: int)
+    requires 0 <= a < b
+    ensures chase(b, a, t, s) == chase(a, b, s, t)
+{
+    proof bits.divided(a, b, 0, a)
+    proof times(t, a // b, 0)
+}

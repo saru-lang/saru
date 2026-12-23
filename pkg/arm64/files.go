@@ -1,11 +1,11 @@
 package arm64
 
-// The functions of std.sys that programs need for files, for connections that
+// The functions of std.syscall that programs need for files, for connections that
 // they open and for time. How they get their arguments is told in system.go.
 
 func init() {
 	// open_to(path, how, mode): 0 reads, 1 writes anew and 2 adds to the end.
-	system["sys.open_to"] = func(c *compiler) {
+	system["syscall.open_to"] = func(c *compiler) {
 		read, write, add := uint64(0x01000000), uint64(0x01000601), uint64(0x01000209)
 		if c.linux {
 			read, write, add = 0x80000, 0x80241, 0x80441
@@ -29,7 +29,7 @@ func init() {
 		}
 		c.asks(sysOpen)
 	}
-	system["sys.read_at"] = func(c *compiler) {
+	system["syscall.read_at"] = func(c *compiler) {
 		c.mov(9, 4)
 		c.fill(func() {
 			c.mov(3, 9)
@@ -37,7 +37,7 @@ func init() {
 		})
 	}
 	// entries(directory, buf) reads the names in a directory.
-	system["sys.entries"] = func(c *compiler) {
+	system["syscall.entries"] = func(c *compiler) {
 		c.fill(func() {
 			c.subi(sp, sp, 16)
 			c.addi(3, sp, 0)
@@ -45,21 +45,21 @@ func init() {
 			c.addi(sp, sp, 16)
 		})
 	}
-	system["sys.entry_kind"] = func(c *compiler) {
+	system["syscall.entry_kind"] = func(c *compiler) {
 		if c.linux {
 			c.load(0, 18)
 		} else {
 			c.load(0, 20)
 		}
 	}
-	system["sys.length"] = func(c *compiler) {
+	system["syscall.length"] = func(c *compiler) {
 		slot := 12
 		if c.linux {
 			slot = 6
 		}
 		c.stat(func() { c.ldr(1, sp, slot) })
 	}
-	system["sys.mode"] = func(c *compiler) {
+	system["syscall.mode"] = func(c *compiler) {
 		c.stat(func() {
 			if c.linux {
 				c.ldr(1, sp, 2)
@@ -71,8 +71,8 @@ func init() {
 			c.lsri(1, 1, 48)
 		})
 	}
-	system["sys.permit"] = func(c *compiler) { c.asks(sysPermit) }
-	system["sys.order"] = func(c *compiler) {
+	system["syscall.permit"] = func(c *compiler) { c.asks(sysPermit) }
+	system["syscall.order"] = func(c *compiler) {
 		if c.linux {
 			c.asks(sysSync)
 			return
@@ -81,7 +81,7 @@ func init() {
 		c.load(2, 0)
 		c.asks(sysFcntl)
 	}
-	system["sys.rename"] = func(c *compiler) {
+	system["syscall.rename"] = func(c *compiler) {
 		if c.linux {
 			c.mov(1, 0)
 			c.mov(3, 2)
@@ -92,7 +92,7 @@ func init() {
 		}
 		c.asks(sysRename)
 	}
-	system["sys.remove"] = func(c *compiler) {
+	system["syscall.remove"] = func(c *compiler) {
 		if c.linux {
 			c.mov(1, 0)
 			c.load(0, here)
@@ -100,7 +100,7 @@ func init() {
 		}
 		c.asks(sysRemove)
 	}
-	system["sys.remove_directory"] = func(c *compiler) {
+	system["syscall.remove_directory"] = func(c *compiler) {
 		if c.linux {
 			c.mov(1, 0)
 			c.load(0, here)
@@ -108,7 +108,7 @@ func init() {
 		}
 		c.asks(sysRemoveDirectory)
 	}
-	system["sys.make_directory"] = func(c *compiler) {
+	system["syscall.make_directory"] = func(c *compiler) {
 		if c.linux {
 			c.mov(1, 0)
 			c.load(0, here)
@@ -119,7 +119,7 @@ func init() {
 		c.asks(sysMakeDirectory)
 	}
 	// resolve(name) asks the library of macOS. Linux has nothing to ask.
-	system["sys.resolve"] = func(c *compiler) {
+	system["syscall.resolve"] = func(c *compiler) {
 		if c.linux {
 			c.load(0, ^uint64(77)) // not supported
 			return
@@ -143,8 +143,8 @@ func init() {
 		c.label(unknown)
 		c.mov(0, 1)
 	}
-	system["sys.connect"] = (*compiler).connect
-	system["sys.random"] = func(c *compiler) {
+	system["syscall.connect"] = (*compiler).connect
+	system["syscall.random"] = func(c *compiler) {
 		c.subi(sp, sp, 16)
 		c.addi(0, sp, 0)
 		c.load(1, 8)
@@ -154,7 +154,7 @@ func init() {
 		c.lsri(0, 0, 16)
 		c.addi(sp, sp, 16)
 	}
-	system["sys.sleep"] = func(c *compiler) {
+	system["syscall.sleep"] = func(c *compiler) {
 		c.subi(sp, sp, 16)
 		c.load(3, 1000)
 		c.udiv(1, 0, 3)

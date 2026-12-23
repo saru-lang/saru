@@ -1,0 +1,744 @@
+use std.math.bits
+use std.strconv
+use std.strings
+
+enum Parsed { Address(address: bytes), Wrong }
+
+fn digit(c: i64) -> i64
+    ensures result == digit(c)
+{
+    if '0' <= c and c <= '9' { return c - '0' }
+    if 'a' <= c and c <= 'f' { return c - 'a' + 10 }
+    if 'A' <= c and c <= 'F' { return c - 'A' + 10 }
+    return -1
+}
+
+fn is_part(s: bytes) -> bool
+    ensures result == is_part(s)
+{
+    if len(s) < 1 or len(s) > 3 {
+        return False
+    }
+    if not strconv.is_number(s) {
+        return False
+    }
+    if strconv.number(s) > 255 {
+        return False
+    }
+    if s[0] == '0' and len(s) != 1 {
+        return False
+    }
+    return True
+}
+
+fn is_four(s: bytes) -> bool
+    ensures result == is_four(s)
+{
+    let parts = strings.split(s, '.')
+    if len(parts) != 4 {
+        return False
+    }
+    for i in range(4)
+        invariant all(is_part(parts[k]) for k in range(i))
+    {
+        if not is_part(parts[i]) {
+            return False
+        }
+    }
+    return True
+}
+
+fn four(s: bytes) -> bytes
+    requires is_four(s)
+    ensures result == four(s)
+{
+    let parts = strings.split(s, '.')
+    let mut out: bytes = []
+    out.reserve(4)
+    for i in range(len(parts))
+        invariant out == [strconv.number(parts[k]) for k in range(i)]
+        invariant all(is_part(parts[k]) for k in range(i))
+    {
+        assert is_part(parts[i])
+        out.push(strconv.number(parts[i]))
+    }
+    return out
+}
+
+fn is_group(s: bytes) -> bool
+    ensures result == is_group(s)
+{
+    if len(s) < 1 or len(s) > 4 {
+        return False
+    }
+    for i in range(len(s))
+        invariant all(digit(s[k]) >= 0 for k in range(i))
+    {
+        if digit(s[i]) < 0 {
+            return False
+        }
+    }
+    return True
+}
+
+fn group_first(s: bytes, n: i64) -> i64
+    requires 0 <= n <= len(s) and len(s) <= 4
+    requires all(digit(s[k]) >= 0 for k in range(n))
+    ensures result == group_first(s, n)
+    ensures 0 <= result <= 0xffff
+    decreases n
+{
+    if n <= 0 {
+        return 0
+    }
+    let before = group_first(s, n - 1)
+    assert 0 <= before <= 0x0fff
+    return 16 * before + digit(s[n - 1])
+}
+
+fn group(s: bytes) -> i64
+    requires is_group(s)
+    ensures result == group(s)
+    ensures 0 <= result <= 0xffff
+{
+    let mut v = 0
+    for i in range(len(s))
+        invariant v == group_first(s, i)
+        invariant 0 <= v <= 0xffff
+    {
+        assert 0 <= v <= 0x0fff
+        v = 16 * v + digit(s[i])
+    }
+    return v
+}
+
+fn zeros(n: i64) -> bytes
+    requires 0 <= n
+    ensures result == zeros(n)
+{
+    let mut out: bytes = []
+    out.reserve(n)
+    for i in range(n)
+        invariant out == zeros(i)
+    {
+        out.push(0)
+    }
+    return out
+}
+
+def first_gap(s: bytes, i: int) -> int:
+    decreases len(s) - i
+    if i + 1 >= len(s): return -1
+    if s[i:i + 2] == "::": return i
+    return first_gap(s, i + 1)
+
+proof fn first_gap_range(s: bytes, i: int)
+    requires 0 <= i <= len(s)
+    ensures first_gap(s, i) == -1 or i <= first_gap(s, i) and first_gap(s, i) <= len(s) - 2
+    decreases len(s) - i
+{
+    if i + 1 < len(s) {
+        if s[i:i + 2] == "::" {
+            assert first_gap(s, i) == i
+        } else {
+            proof first_gap_range(s, i + 1)
+        }
+    }
+}
+
+proof fn first_gap_is_pair(s: bytes, i: int)
+    requires 0 <= i <= len(s)
+    ensures first_gap(s, i) == -1 or first_gap(s, i) + 1 < len(s) and s[first_gap(s, i):first_gap(s, i) + 2] == "::"
+    decreases len(s) - i
+{
+    if i + 1 < len(s) {
+        if s[i:i + 2] == "::" {
+            assert first_gap(s, i) == i
+        } else {
+            proof first_gap_is_pair(s, i + 1)
+        }
+    }
+}
+
+proof fn first_gap_at(s: bytes, i: int, j: int)
+    requires 0 <= i <= j and j + 1 < len(s)
+    requires s[j:j + 2] == "::"
+    ensures 0 <= first_gap(s, i) and first_gap(s, i) <= j
+    decreases j - i
+{
+    if i == j {
+        assert first_gap(s, i) == i
+    } else {
+        if s[i:i + 2] == "::" {
+            assert first_gap(s, i) == i
+        } else {
+            proof first_gap_at(s, i + 1, j)
+            assert first_gap(s, i) == first_gap(s, i + 1)
+        }
+    }
+}
+
+proof fn gap_is_first(s: bytes, n: int)
+    requires 0 <= n <= len(s)
+    ensures gap(s, n) == (first_gap(s, 0) if 0 <= first_gap(s, 0) and first_gap(s, 0) <= n - 2 else -1)
+    decreases n
+{
+    proof first_gap_range(s, 0)
+    if n < 2 {
+        assert first_gap(s, 0) == -1 or 0 <= first_gap(s, 0)
+    } else {
+        proof gap_is_first(s, n - 1)
+        ghost let f = first_gap(s, 0)
+        if f >= 0 and f <= n - 3 {
+            assert gap(s, n - 1) == f
+            assert gap(s, n) == f
+        } else {
+            assert gap(s, n - 1) == -1
+            if f >= 0 and f == n - 2 {
+                proof first_gap_is_pair(s, 0)
+                assert s[n - 2:n] == "::"
+                assert gap(s, n) == n - 2
+            } else {
+                if s[n - 2:n] == "::" {
+                    proof first_gap_at(s, 0, n - 2)
+                    assert 0 <= f and f <= n - 2
+                }
+                assert not (s[n - 2:n] == "::")
+                assert gap(s, n) == -1
+            }
+        }
+    }
+}
+
+fn gap(s: bytes) -> i64
+    ensures result == gap(s, len(s))
+{
+    proof gap_is_first(s, len(s))
+    proof first_gap_range(s, 0)
+    assert gap(s, len(s)) == first_gap(s, 0)
+    let mut i = 0
+    while i + 1 < len(s)
+        invariant 0 <= i <= len(s)
+        invariant first_gap(s, 0) == first_gap(s, i)
+        invariant gap(s, len(s)) == first_gap(s, i)
+        decreases len(s) - i
+    {
+        if s[i:i + 2] == "::" {
+            assert first_gap(s, i) == i
+            return i
+        }
+        assert first_gap(s, i) == first_gap(s, i + 1)
+        i += 1
+    }
+    return -1
+}
+
+fn side(s: bytes) -> [view bytes]
+    ensures result == side(s)
+{
+    if len(s) == 0 {
+        return []
+    }
+    return strings.split(s, ':')
+}
+
+fn is_side(parts: [view bytes], ends: bool) -> bool
+    ensures result == is_side(parts, ends)
+{
+    for i in range(len(parts))
+        invariant all(is_group(parts[k]) or ends and k == len(parts) - 1 and is_four(parts[k]) for k in range(i))
+    {
+        if not is_group(parts[i]) and not (ends and i == len(parts) - 1 and is_four(parts[i])) {
+            return False
+        }
+    }
+    return True
+}
+
+fn side_bytes(parts: [view bytes]) -> bytes
+    requires all(is_group(p) or is_four(p) for p in parts)
+    ensures result == side_bytes(parts)
+{
+    let mut out: bytes = []
+    out.reserve(4 * len(parts))
+    for i in range(len(parts))
+        invariant out == side_first(parts, i)
+        invariant all(is_group(parts[k]) or is_four(parts[k]) for k in range(len(parts)))
+    {
+        let p = parts[i]
+        if is_group(p) {
+            let g = group(p)
+            out.push(g // 256)
+            out.push(g % 256)
+        } else {
+            assert is_four(p)
+            out.append(four(p))
+        }
+    }
+    return out
+}
+
+fn six(s: bytes) -> Parsed
+    ensures result == six(s)
+{
+    let at = gap(s)
+    if at < 0 {
+        let parts = strings.split(s, ':')
+        if is_side(parts, True) {
+            assert all(is_group(p) or is_four(p) for p in parts)
+            let b = side_bytes(parts)
+            if len(b) == 16 {
+                return Address(b)
+            }
+        }
+        return Wrong
+    }
+    let left = side(s[:at])
+    let right = side(s[at + 2:])
+    if not is_side(left, False) or not is_side(right, True) {
+        return Wrong
+    }
+    assert all(is_group(p) or is_four(p) for p in left)
+    assert all(is_group(p) or is_four(p) for p in right)
+    let lb = side_bytes(left)
+    let rb = side_bytes(right)
+    let known = len(lb) + len(rb)
+    if known > 14 {
+        return Wrong
+    }
+    let z = zeros(16 - known)
+    let mut out = lb
+    out.append(z)
+    out.append(rb)
+    return Address(out)
+}
+
+fn parse(s: bytes) -> Parsed
+    implements parse
+{
+    if is_four(s) {
+        return Address(four(s))
+    }
+    return six(s)
+}
+
+fn hex_text(n: i64) -> bytes
+    requires 0 <= n
+    ensures result == hex_text(n)
+    decreases n
+{
+    let mut last = '0' + n % 16
+    if n % 16 >= 10 {
+        last = 'a' + n % 16 - 10
+    }
+    if n < 16 {
+        return [last]
+    }
+    let mut out = hex_text(n // 16)
+    out.push(last)
+    return out
+}
+
+fn group_at(a: bytes, i: i64) -> i64
+    requires len(a) == 16 and 0 <= i < 8
+    ensures result == group_at(a, i)
+    ensures 0 <= result <= 0xffff
+{
+    return a[2 * i] * 256 + a[2 * i + 1]
+}
+
+fn run(a: bytes, i: i64) -> i64
+    requires len(a) == 16 and 0 <= i <= 8
+    ensures result == run(a, i)
+    decreases 8 - i
+{
+    if i >= 8 or group_at(a, i) != 0 {
+        return 0
+    }
+    return 1 + run(a, i + 1)
+}
+
+fn longest(a: bytes, n: i64) -> i64
+    requires len(a) == 16 and 0 <= n <= 8
+    ensures result == longest(a, n)
+    decreases n
+{
+    if n <= 1 {
+        return 0
+    }
+    let before = longest(a, n - 1)
+    if run(a, n - 1) > run(a, before) {
+        return n - 1
+    }
+    return before
+}
+
+fn groups_text(a: bytes, i: i64, to: i64) -> bytes
+    requires len(a) == 16 and 0 <= i <= to <= 8
+    ensures result == groups_text(a, i, to)
+    decreases to - i
+{
+    if i >= to {
+        return ""
+    }
+    if i == to - 1 {
+        return hex_text(group_at(a, i))
+    }
+    let mut out = hex_text(group_at(a, i))
+    out.push(':')
+    out.append(groups_text(a, i + 1, to))
+    return out
+}
+
+fn digits(n: i64) -> bytes
+    requires 0 <= n
+    ensures result == strconv.digits(n)
+    decreases n
+{
+    if n < 10 {
+        return ['0' + n]
+    }
+    let mut out = digits(n // 10)
+    out.push('0' + n % 10)
+    return out
+}
+
+fn four_text(a: bytes) -> bytes
+    requires len(a) == 4
+    ensures result == four_text(a)
+{
+    let mut out: bytes = []
+    out.reserve(16)
+    out.append(digits(a[0]))
+    out.push('.')
+    out.append(digits(a[1]))
+    out.push('.')
+    out.append(digits(a[2]))
+    out.push('.')
+    out.append(digits(a[3]))
+    return out
+}
+
+fn six_text(a: bytes) -> bytes
+    requires len(a) == 16
+    ensures result == six_text(a)
+{
+    let at = longest(a, 8)
+    let n = run(a, at)
+    if n < 2 {
+        return groups_text(a, 0, 8)
+    }
+    let mut out = groups_text(a, 0, at)
+    out.append("::")
+    out.append(groups_text(a, at + n, 8))
+    return out
+}
+
+fn format(a: bytes) -> bytes
+    implements format
+{
+    if len(a) == 4 {
+        return four_text(a)
+    }
+    return six_text(a)
+}
+
+fn bit(a: bytes, i: i64) -> i64
+    requires 0 <= i < 8 * len(a)
+    ensures result == bit(a, i)
+{
+    let k = 7 - i % 8
+    return (a[i // 8] >> k) % 2
+}
+
+fn within(a: bytes, net: bytes, length: i64) -> bool
+    implements within
+{
+    if len(a) != len(net) {
+        return False
+    }
+    for i in range(length)
+        invariant all(bit(a, k) == bit(net, k) for k in range(i))
+    {
+        if bit(a, i) != bit(net, i) {
+            return False
+        }
+    }
+    return True
+}
+
+
+proof fn split_first_ge1(s: bytes, by: int, n: int)
+    requires n >= 0
+    ensures len(strings.split_first(s, by, n)) >= 1
+    decreases n
+{
+    if n > 0 {
+        proof split_first_ge1(s, by, n - 1)
+    }
+}
+
+proof fn split_len_ge1(s: bytes, by: int)
+    ensures len(strings.split(s, by)) >= 1
+{
+    proof split_first_ge1(s, by, len(s))
+}
+
+proof fn split_prefix(s: bytes, c: int, by: int, n: int)
+    requires 0 <= n <= len(s)
+    ensures strings.split_first(s + [c], by, n) == strings.split_first(s, by, n)
+    decreases n
+{
+    if n > 0 {
+        proof split_prefix(s, c, by, n - 1)
+        assert (s + [c])[n - 1] == s[n - 1]
+    }
+}
+
+proof fn append_char(s: bytes, c: int, by: int)
+    ensures len(strings.split(s, by)) >= 1
+    ensures c == by or strings.split(s + [c], by) == set(strings.split(s, by), len(strings.split(s, by)) - 1, strings.split(s, by)[len(strings.split(s, by)) - 1] + [c])
+    ensures c != by or strings.split(s + [c], by) == strings.split(s, by) + [""]
+{
+    proof split_len_ge1(s, by)
+    proof split_prefix(s, c, by, len(s))
+    assert strings.split(s + [c], by) == strings.split_first(s + [c], by, len(s) + 1)
+    assert strings.split_first(s + [c], by, len(s) + 1) == (strings.split(s, by) + [""] if c == by else set(strings.split(s, by), len(strings.split(s, by)) - 1, strings.split(s, by)[len(strings.split(s, by)) - 1] + [c]))
+}
+
+proof fn append_no_sep(s: bytes, more: bytes, by: int)
+    requires all(c != by for c in more)
+    ensures len(strings.split(s, by)) >= 1
+    ensures strings.split(s + more, by) == set(strings.split(s, by), len(strings.split(s, by)) - 1, strings.split(s, by)[len(strings.split(s, by)) - 1] + more)
+    decreases len(more)
+{
+    if len(more) > 0 {
+        ghost let pre = more[:len(more) - 1]
+        ghost let c = more[len(more) - 1]
+        assert more == pre + [c]
+        assert all(x != by for x in pre)
+        assert c != by
+        proof append_no_sep(s, pre, by)
+        proof append_char(s + pre, c, by)
+        ghost let base = strings.split(s, by)
+        ghost let last = len(base) - 1
+        assert strings.split(s + pre, by) == set(base, last, base[last] + pre)
+        assert len(strings.split(s + pre, by)) == len(base)
+        assert strings.split(s + pre, by)[last] == base[last] + pre
+        assert s + more == (s + pre) + [c]
+        assert strings.split((s + pre) + [c], by) == set(set(base, last, base[last] + pre), last, base[last] + pre + [c])
+        assert set(set(base, last, base[last] + pre), last, base[last] + pre + [c]) == set(base, last, base[last] + more)
+    } else {
+        proof split_len_ge1(s, by)
+        ghost let base = strings.split(s, by)
+        ghost let last = len(base) - 1
+        assert more == ""
+        assert s + more == s
+        assert base[last] + more == base[last]
+        assert set(base, last, base[last]) == base
+    }
+}
+
+proof fn no_sep_split(more: bytes, by: int)
+    requires all(c != by for c in more)
+    ensures strings.split(more, by) == [more]
+{
+    proof append_no_sep("", more, by)
+    assert strings.split("", by) == [""]
+    assert "" + more == more
+    ghost let base = strings.split("", by)
+    assert base[0] == ""
+    assert set(base, 0, base[0] + more) == [more]
+}
+
+proof fn split_four(d0: bytes, d1: bytes, d2: bytes, d3: bytes)
+    requires all(c != '.' for c in d0) and all(c != '.' for c in d1)
+    requires all(c != '.' for c in d2) and all(c != '.' for c in d3)
+    ensures strings.split(d0 + "." + d1 + "." + d2 + "." + d3, '.') == [d0, d1, d2, d3]
+{
+    ghost let s0 = d0
+    ghost let s1 = s0 + "."
+    ghost let s2 = s1 + d1
+    ghost let s3 = s2 + "."
+    ghost let s4 = s3 + d2
+    ghost let s5 = s4 + "."
+    ghost let s6 = s5 + d3
+    proof no_sep_split(d0, '.')
+    assert strings.split(s0, '.') == [d0]
+    proof append_char(s0, '.', '.')
+    assert strings.split(s1, '.') == [d0, ""]
+    proof append_no_sep(s1, d1, '.')
+    assert strings.split(s2, '.') == [d0, d1]
+    proof append_char(s2, '.', '.')
+    assert strings.split(s3, '.') == [d0, d1, ""]
+    proof append_no_sep(s3, d2, '.')
+    ghost let b3 = strings.split(s3, '.')
+    assert b3 == [d0, d1, ""]
+    assert b3[2] == ""
+    assert len(b3) - 1 == 2
+    assert b3[2] + d2 == d2
+    assert set(b3, 2, d2) == [d0, d1, d2]
+    assert strings.split(s4, '.') == [d0, d1, d2]
+    proof append_char(s4, '.', '.')
+    assert strings.split(s5, '.') == [d0, d1, d2, ""]
+    proof append_no_sep(s5, d3, '.')
+    ghost let b5 = strings.split(s5, '.')
+    assert b5 == [d0, d1, d2, ""]
+    assert b5[3] == ""
+    assert len(b5) - 1 == 3
+    assert b5[3] + d3 == d3
+    assert set(b5, 3, d3) == [d0, d1, d2, d3]
+    assert strings.split(s6, '.') == [d0, d1, d2, d3]
+    assert s6 == d0 + "." + d1 + "." + d2 + "." + d3
+}
+
+proof fn digits_chars(n: int)
+    requires 0 <= n
+    ensures all('0' <= c and c <= '9' for c in strconv.digits(n))
+    decreases n
+{
+    if n < 10 {
+        assert strconv.digits(n) == ['0' + n]
+    } else {
+        proof digits_chars(n // 10)
+        assert strconv.digits(n) == strconv.digits(n // 10) + ['0' + n % 10]
+        assert '0' <= '0' + n % 10 and '0' + n % 10 <= '9'
+    }
+}
+
+proof fn digits_len(n: int)
+    requires 0 <= n <= 255
+    ensures 1 <= len(strconv.digits(n))
+    ensures len(strconv.digits(n)) <= (1 if n < 10 else (2 if n < 100 else 3))
+    decreases n
+{
+    if n < 10 {
+        assert strconv.digits(n) == ['0' + n]
+    } else {
+        proof digits_len(n // 10)
+        assert strconv.digits(n) == strconv.digits(n // 10) + ['0' + n % 10]
+        assert len(strconv.digits(n)) == len(strconv.digits(n // 10)) + 1
+        if n < 100 {
+            assert n // 10 < 10
+        } else {
+            assert n // 10 < 100
+        }
+    }
+}
+
+proof fn digits_leading(n: int)
+    requires 1 <= n <= 255
+    ensures strconv.digits(n)[0] != '0'
+    decreases n
+{
+    if n < 10 {
+        assert strconv.digits(n) == ['0' + n]
+        assert strconv.digits(n)[0] == '0' + n
+    } else {
+        proof digits_leading(n // 10)
+        assert strconv.digits(n) == strconv.digits(n // 10) + ['0' + n % 10]
+        assert strconv.digits(n)[0] == strconv.digits(n // 10)[0]
+    }
+}
+
+proof fn number_first_append(s: bytes, c: int, n: int)
+    requires 0 <= n <= len(s)
+    ensures strconv.number_first(s + [c], n) == strconv.number_first(s, n)
+    decreases n
+{
+    if n > 0 {
+        proof number_first_append(s, c, n - 1)
+        assert (s + [c])[n - 1] == s[n - 1]
+    }
+}
+
+proof fn digits_number(n: int)
+    requires 0 <= n <= 255
+    ensures strconv.number(strconv.digits(n)) == n
+    decreases n
+{
+    if n < 10 {
+        assert strconv.digits(n) == ['0' + n]
+        assert strconv.number(strconv.digits(n)) == n
+    } else {
+        ghost let q = n // 10
+        ghost let dq = strconv.digits(q)
+        ghost let last = '0' + n % 10
+        proof digits_number(q)
+        assert strconv.digits(n) == dq + [last]
+        assert strconv.number(strconv.digits(n)) == strconv.number_first(dq + [last], len(dq) + 1)
+        proof number_first_append(dq, last, len(dq))
+        assert strconv.number_first(dq + [last], len(dq)) == strconv.number(dq)
+        assert strconv.number(dq) == q
+        assert strconv.number_first(dq + [last], len(dq) + 1) == q * 10 + n % 10
+        assert q * 10 + n % 10 == n
+    }
+}
+
+proof fn is_part_digit(n: int)
+    requires 0 <= n <= 255
+    ensures is_part(strconv.digits(n))
+{
+    proof digits_len(n)
+    proof digits_chars(n)
+    proof digits_number(n)
+    assert 1 <= len(strconv.digits(n)) and len(strconv.digits(n)) <= 3
+    assert all('0' <= c and c <= '9' for c in strconv.digits(n))
+    assert strconv.is_number(strconv.digits(n))
+    assert strconv.number(strconv.digits(n)) <= 255
+    if n == 0 {
+        assert strconv.digits(n) == ['0']
+        assert len(strconv.digits(n)) == 1
+    } else {
+        proof digits_leading(n)
+        assert strconv.digits(n)[0] != '0'
+    }
+}
+
+proof fn four_comes_back(a: bytes)
+    implements four_comes_back
+{
+    assert 0 <= a[0] and a[0] < 256
+    assert 0 <= a[1] and a[1] < 256
+    assert 0 <= a[2] and a[2] < 256
+    assert 0 <= a[3] and a[3] < 256
+    ghost let d0 = strconv.digits(a[0])
+    ghost let d1 = strconv.digits(a[1])
+    ghost let d2 = strconv.digits(a[2])
+    ghost let d3 = strconv.digits(a[3])
+    proof is_part_digit(a[0])
+    proof is_part_digit(a[1])
+    proof is_part_digit(a[2])
+    proof is_part_digit(a[3])
+    proof digits_chars(a[0])
+    proof digits_chars(a[1])
+    proof digits_chars(a[2])
+    proof digits_chars(a[3])
+    assert all(c != '.' for c in d0)
+    assert all(c != '.' for c in d1)
+    assert all(c != '.' for c in d2)
+    assert all(c != '.' for c in d3)
+    proof split_four(d0, d1, d2, d3)
+    assert four_text(a) == d0 + "." + d1 + "." + d2 + "." + d3
+    assert strings.split(four_text(a), '.') == [d0, d1, d2, d3]
+    assert len([d0, d1, d2, d3]) == 4
+    assert all(is_part(p) for p in [d0, d1, d2, d3])
+    assert is_four(four_text(a))
+    proof digits_number(a[0])
+    proof digits_number(a[1])
+    proof digits_number(a[2])
+    proof digits_number(a[3])
+    assert strconv.number(d0) == a[0] and strconv.number(d1) == a[1]
+    assert strconv.number(d2) == a[2] and strconv.number(d3) == a[3]
+    assert four(four_text(a)) == [strconv.number(p) for p in strings.split(four_text(a), '.')]
+    assert [strconv.number(p) for p in strings.split(four_text(a), '.')] == [strconv.number(p) for p in [d0, d1, d2, d3]]
+    ghost let nums = [strconv.number(p) for p in [d0, d1, d2, d3]]
+    assert len(nums) == 4
+    assert nums[0] == strconv.number(d0)
+    assert nums[1] == strconv.number(d1)
+    assert nums[2] == strconv.number(d2)
+    assert nums[3] == strconv.number(d3)
+    assert nums == [strconv.number(d0), strconv.number(d1), strconv.number(d2), strconv.number(d3)]
+    assert [strconv.number(d0), strconv.number(d1), strconv.number(d2), strconv.number(d3)] == [a[0], a[1], a[2], a[3]]
+    assert a == [a[0], a[1], a[2], a[3]]
+}

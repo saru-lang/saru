@@ -1,5 +1,6 @@
-use std.text
-use std.sys
+use std.strconv
+use std.strings
+use std.syscall
 
 # A program that answers requests. A service in a spec says what these defs
 # mean, and the type that implements the service gets them from there.
@@ -81,11 +82,11 @@ def head_size(s: bytes) -> int:
     return head_end(s, len(s) if len(s) < HEAD else HEAD)
 
 def head_lines(s: bytes) -> list[bytes]:
-    return text.split(s[:head_size(s) - 3], '\n')
+    return strings.split(s[:head_size(s) - 3], '\n')
 
 proof fn parsed(s: bytes, at: int)
     ensures not parse(s, at) is Got or 4 <= head_size(s) <= len(s) and head_size(s) <= HEAD
-    ensures not parse(s, at) is Got or parse(s, at) == parse_request(s, head_size(s), head_lines(s)[1:], text.split(head_lines(s)[0], ' '), at)
+    ensures not parse(s, at) is Got or parse(s, at) == parse_request(s, head_size(s), head_lines(s)[1:], strings.split(head_lines(s)[0], ' '), at)
 {
 }
 
@@ -94,18 +95,39 @@ proof fn request_alone(s: bytes, end: int, lines: list[bytes], first: list[bytes
     ensures end <= length_of(parse_request(s, end, lines, first, at)) <= len(s) and length_of(parse_request(s, end, lines, first, at)) <= end + BODY
     ensures parse_request(s[:length_of(parse_request(s, end, lines, first, at))], end, lines, first, at) == parse_request(s, end, lines, first, at)
 {
+    ghost let codings = values(lines, "transfer-encoding")
     ghost let lengths = values(lines, "content-length")
-    ghost let length = text.number(lengths[0]) if len(lengths) > 0 else 0
-    if len(lengths) > 0 {
-        proof text.number_positive(lengths[0], len(lengths[0]))
+    if len(codings) > 0 {
+        ghost let rest = s[end:]
+        ghost let c = chunks(rest, 0)
+        assert c is All
+        ghost let last = chunk_end(c)
+        assert last <= BODY
+        proof chunks_fit(rest, 0)
+        assert last <= len(rest)
+        ghost let n = end + last
+        assert length_of(parse_request(s, end, lines, first, at)) == n
+        assert n <= len(s)
+        ghost let start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+        assert s[:n][start:end - 3] == s[start:end - 3]
+        assert s[:n][end:] == rest[:last]
+        assert s[:n][end:] == s[end:n]
+        proof chunks_prefix(rest, 0, last)
+        assert chunks(s[:n][end:], 0) == c
+        assert parse_request(s[:n], end, lines, first, at) == parse_request(s, end, lines, first, at)
+    } else {
+        ghost let length = strconv.number(lengths[0]) if len(lengths) > 0 else 0
+        if len(lengths) > 0 {
+            proof strconv.number_positive(lengths[0], len(lengths[0]))
+        }
+        assert 0 <= length <= BODY
+        ghost let n = end + length
+        assert length_of(parse_request(s, end, lines, first, at)) == n
+        assert n <= len(s)
+        ghost let start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+        assert s[:n][start:end - 3] == s[start:end - 3]
+        assert s[:n][end:end + length] == s[end:end + length]
     }
-    assert 0 <= length <= BODY
-    ghost let n = end + length
-    assert length_of(parse_request(s, end, lines, first, at)) == n
-    assert n <= len(s)
-    ghost let start = len(first[0]) + len(first[1]) + len(first[2]) + 3
-    assert s[:n][start:end - 3] == s[start:end - 3]
-    assert s[:n][end:end + length] == s[end:end + length]
 }
 
 proof fn message_bounds(s: bytes, at: int)
@@ -113,7 +135,7 @@ proof fn message_bounds(s: bytes, at: int)
     ensures 0 < length_of(parse(s, at)) <= len(s) and length_of(parse(s, at)) <= HEAD + BODY
 {
     proof parsed(s, at)
-    proof request_alone(s, head_size(s), head_lines(s)[1:], text.split(head_lines(s)[0], ' '), at)
+    proof request_alone(s, head_size(s), head_lines(s)[1:], strings.split(head_lines(s)[0], ' '), at)
 }
 
 proof fn head_least(s: bytes, n: int)
@@ -147,14 +169,14 @@ proof fn message_alone(s: bytes, at: int)
     ghost let end = head_size(s)
     ghost let least = n if n < HEAD else HEAD
     proof parsed(s, at)
-    proof request_alone(s, end, head_lines(s)[1:], text.split(head_lines(s)[0], ' '), at)
+    proof request_alone(s, end, head_lines(s)[1:], strings.split(head_lines(s)[0], ' '), at)
     proof head_least(s, most)
     proof head_stays(s, end, least)
     proof head_of_start(s, n, least)
     assert head_size(s[:n]) == end
     assert s[:n][:end - 3] == s[:end - 3]
     assert head_lines(s[:n]) == head_lines(s)
-    proof text.some_part(s[:end - 3], '\n', end - 3)
+    proof strings.some_part(s[:end - 3], '\n', end - 3)
     proof first_and_rest(head_lines(s))
     proof same_most(s, n)
     proof parse_by_lines(s[:n], least, end, head_lines(s)[1:], head_lines(s)[0], at)
@@ -319,7 +341,7 @@ fn read_all(file: i64, mut data: bytes) -> i64
 {
     for i in range(9223372036854775807) {
         data.reserve(1048576)
-        let n = sys.read(file, mut data)
+        let n = syscall.read(file, mut data)
         if n <= 0 {
             return n
         }
@@ -334,7 +356,7 @@ fn save(file: i64, log: bytes) -> i64
         invariant 0 <= done <= len(log)
         decreases len(log) - done
     {
-        let n = sys.write(file, log[done:])
+        let n = syscall.write(file, log[done:])
         if n < 0 {
             return n
         }
@@ -343,7 +365,7 @@ fn save(file: i64, log: bytes) -> i64
         }
         done += n
     }
-    return sys.sync(file)
+    return syscall.sync(file)
 }
 
 def fine(c: Connection) -> bool:
@@ -356,7 +378,7 @@ fn hang_up(socket: i64, mut c: Connection)
     let output = c.output.replace([])
     c.sent = 0
     c.ends = False
-    let done = sys.close(socket)
+    let done = syscall.close(socket)
 }
 
 fn accept_all(queue: i64, listener: i64, mut all_of: [Connection])
@@ -366,7 +388,7 @@ fn accept_all(queue: i64, listener: i64, mut all_of: [Connection])
     for i in range(1024)
         invariant all(fine(c) for c in all_of)
     {
-        let socket = sys.accept(listener)
+        let socket = syscall.accept(listener)
         if socket < 0 {
             return
         }
@@ -376,7 +398,7 @@ fn accept_all(queue: i64, listener: i64, mut all_of: [Connection])
         {
             all_of.push(Connection([], [], 0, False))
         }
-        if sys.watch(queue, socket, 0) < 0 {
+        if syscall.watch(queue, socket, 0) < 0 {
             hang_up(socket, mut all_of[socket])
         }
     }
@@ -393,7 +415,7 @@ fn deliver(queue: i64, socket: i64, mut c: Connection, data: view bytes, ends: b
     }
     let mut n = 0
     if len(c.output) == 0 {
-        n = sys.write(socket, data)
+        n = syscall.write(socket, data)
         if n < 0 and n != AGAIN {
             hang_up(socket, mut c)
             return
@@ -407,7 +429,7 @@ fn deliver(queue: i64, socket: i64, mut c: Connection, data: view bytes, ends: b
         }
     } else {
         c.output.append(data)
-        n = sys.write(socket, c.output[c.sent:])
+        n = syscall.write(socket, c.output[c.sent:])
         if n < 0 and n != AGAIN or len(c.output) - c.sent > 67108864 {
             hang_up(socket, mut c)
             return
@@ -421,7 +443,7 @@ fn deliver(queue: i64, socket: i64, mut c: Connection, data: view bytes, ends: b
         }
     }
     if len(c.output) > 0 {
-        if sys.watch(queue, socket, 1) < 0 {
+        if syscall.watch(queue, socket, 1) < 0 {
             hang_up(socket, mut c)
         }
     } else if c.ends {
@@ -437,7 +459,7 @@ fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: [Pa
     inbox.clear()
     inbox.append(c.input)
     inbox.reserve(65536)
-    let n = sys.read(socket, mut inbox)
+    let n = syscall.read(socket, mut inbox)
     if n == AGAIN {
         return
     }
@@ -484,7 +506,7 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
     if path[len(path) - 1] != 0 {
         return -22
     }
-    let file = sys.open(path)
+    let file = syscall.open(path)
     if file < 0 {
         return file
     }
@@ -496,7 +518,7 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
     let mut app = S.start()
     let whole = replay(mut app, old_log)
     if whole < len(old_log) {
-        let cut = sys.truncate(file, whole)
+        let cut = syscall.truncate(file, whole)
         if cut < 0 {
             return cut
         }
@@ -504,15 +526,15 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
     ghost let mut disk: list[int] = old_log[:whole]
     let gone = old_log.replace([])
 
-    let listener = sys.listen(port)
+    let listener = syscall.listen(port)
     if listener < 0 {
         return listener
     }
-    let queue = sys.queue()
+    let queue = syscall.queue()
     if queue < 0 {
         return queue
     }
-    let watched = sys.watch(queue, listener, 0)
+    let watched = syscall.watch(queue, listener, 0)
     if watched < 0 {
         return watched
     }
@@ -526,11 +548,11 @@ fn serve[S: Server](port: i64, path: bytes) -> i64
     for round in range(9223372036854775807)
         invariant log == "" and intact(disk) and app.after(logged(disk)) and all(fine(c) for c in all_of)
     {
-        let n = sys.wait(queue, mut events, -1)
+        let n = syscall.wait(queue, mut events, -1)
         if n < 0 and n != DISTURBED {
             return n
         }
-        let at = sys.now()
+        let at = syscall.now()
         out.clear()
         parts.clear()
         assert disk + log == disk

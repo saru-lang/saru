@@ -1,8 +1,8 @@
 # Counts how often each word occurs. A word is a run of letters, and capital
 # letters count as small ones. Words are listed in the order they first occur.
 
-use std.text
 use std.map
+use std.strconv
 
 def lower(c: int) -> int:
     return c + 32 if 'A' <= c <= 'Z' else c
@@ -27,7 +27,7 @@ def read(input: bytes, n: int) -> State:
 def list_counts(counts: list[map.Entry[bytes, int]], n: int) -> bytes:
     decreases n
     if n <= 0: return ""
-    return list_counts(counts, n - 1) + counts[n - 1].key + " " + text.int_text(counts[n - 1].value) + "\n"
+    return list_counts(counts, n - 1) + counts[n - 1].key + " " + strconv.int_text(counts[n - 1].value) + "\n"
 
 spec words(input: bytes) -> bytes:
     counts = finish(read(input, len(input)))

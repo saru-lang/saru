@@ -5,10 +5,10 @@ use std.crypto.ecdsa
 use std.crypto.rsa
 use std.crypto.sha256
 use std.crypto.sha512
-use std.encoding.der
+use std.encoding.asn1
 use std.encoding.pem
 use std.net.url
-use std.text
+use std.strconv
 
 type Key = Rsa(key: rsa.Key) | Ec(kind: ecdsa.Kind, point: bytes) | Other
 
@@ -25,8 +25,8 @@ type Cert(signed: bytes, signing: Signing, signature: bytes, issuer: bytes, subj
 type Read = Good(cert: Cert) | Bad
 
 # The items within an item of this kind, or none if it is no such item.
-def parts(s: bytes, kind: int) -> list[der.Item]:
-    match der.within(s, kind):
+def parts(s: bytes, kind: int) -> list[asn1.Item]:
+    match asn1.within(s, kind):
         case All(items): return items
         case Broken: return []
 
@@ -42,10 +42,10 @@ def pair(s: bytes, at: int) -> int:
 
 # The time that YYMMDDHHMMSSZ says, where the years are 1950 to 2049, or
 # YYYYMMDDHHMMSSZ. It is -1 if it is wrong or before 1970.
-def seconds(t: der.Item) -> int:
+def seconds(t: asn1.Item) -> int:
     s = t.body
     at = 2 if t.kind == 0x17 else 4
-    if t.kind != 0x17 and t.kind != 0x18 or len(s) != at + 11 or s[at + 10] != 'Z' or not text.is_number(s[:at + 10]): return -1
+    if t.kind != 0x17 and t.kind != 0x18 or len(s) != at + 11 or s[at + 10] != 'Z' or not strconv.is_number(s[:at + 10]): return -1
     year = pair(s, 0) * 100 + pair(s, 2) if at == 4 else pair(s, 0) + (1900 if pair(s, 0) >= 50 else 2000)
     month = pair(s, at)
     day = pair(s, at + 2)
@@ -61,8 +61,8 @@ const P256 = "\x2a\x86\x48\xce\x3d\x03\x01\x07"
 const P384 = "\x2b\x81\x04\x00\x22"
 
 def signing_of(algorithm: bytes) -> Signing:
-    p = parts(algorithm, der.ROW)
-    if len(p) == 0 or p[0].kind != der.NAME: return ByOther
+    p = parts(algorithm, asn1.ROW)
+    if len(p) == 0 or p[0].kind != asn1.NAME: return ByOther
     name = p[0].body
     if name == RSA + [11]: return ByRsa(32)
     if name == RSA + [12]: return ByRsa(48)
@@ -77,13 +77,13 @@ def bare(s: bytes) -> bytes:
     return s[1:] if len(s) > 1 and s[0] == 0 else s
 
 def key_of(info: bytes) -> Key:
-    p = parts(info, der.ROW)
-    if len(p) != 2 or p[1].kind != der.BITS or len(p[1].body) == 0 or p[1].body[0] != 0: return Other
-    kind = parts(p[0].whole, der.ROW)
-    if len(kind) != 2 or kind[0].kind != der.NAME: return Other
+    p = parts(info, asn1.ROW)
+    if len(p) != 2 or p[1].kind != asn1.BITS or len(p[1].body) == 0 or p[1].body[0] != 0: return Other
+    kind = parts(p[0].whole, asn1.ROW)
+    if len(kind) != 2 or kind[0].kind != asn1.NAME: return Other
     if kind[0].body == RSA + [1]:
-        k = parts(p[1].body[1:], der.ROW)
-        if len(k) != 2 or k[0].kind != der.NUMBER or k[1].kind != der.NUMBER: return Other
+        k = parts(p[1].body[1:], asn1.ROW)
+        if len(k) != 2 or k[0].kind != asn1.NUMBER or k[1].kind != asn1.NUMBER: return Other
         return Rsa(rsa.Key(bare(k[0].body), bare(k[1].body)))
     if kind[0].body == EC_KEY and kind[1].body == P256: return Ec(ecdsa.P256, p[1].body[1:])
     if kind[0].body == EC_KEY and kind[1].body == P384: return Ec(ecdsa.P384, p[1].body[1:])
@@ -93,12 +93,12 @@ type Extension(name: bytes, critical: bool, value: bytes)
 
 # A name, whether it must not be overlooked, which may be left out, and a value.
 def is_extension(s: bytes) -> bool:
-    p = parts(s, der.ROW)
+    p = parts(s, asn1.ROW)
     return (len(p) == 2 or len(p) == 3 and p[1].kind == 0x01 and len(p[1].body) == 1)
-        and p[0].kind == der.NAME and p[len(p) - 1].kind == der.BYTES
+        and p[0].kind == asn1.NAME and p[len(p) - 1].kind == asn1.BYTES
 
 def extension(s: bytes) -> Extension:
-    p = parts(s, der.ROW)
+    p = parts(s, asn1.ROW)
     return Extension(p[0].body, len(p) == 3 and p[1].body != [0], p[len(p) - 1].body)
 
 const USAGE = "\x55\x1d\x0f"
@@ -118,13 +118,13 @@ def value_of(list_of: list[Extension], name: bytes, i: int) -> bytes:
 # its bits says for what.
 def allows(usage: bytes, use_of: int) -> bool:
     if usage == "": return True
-    match der.items(usage):
+    match asn1.items(usage):
         case Broken: return False
-        case All(p): return len(p) == 1 and p[0].kind == der.BITS and len(p[0].body) >= 2 and p[0].body[1] & use_of != 0
+        case All(p): return len(p) == 1 and p[0].kind == asn1.BITS and len(p[0].body) >= 2 and p[0].body[1] & use_of != 0
 
 def allows_serving(purposes: bytes) -> bool:
-    return purposes == "" or any(p.kind == der.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00")
-        for p in parts(purposes, der.ROW))
+    return purposes == "" or any(p.kind == asn1.NAME and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00")
+        for p in parts(purposes, asn1.ROW))
 
 # What is not understood must not be overlooked if the issuer says so. Limits
 # on the names that an authority may certify are never overlooked.
@@ -132,22 +132,22 @@ def is_unknown(e: Extension) -> bool:
     return e.name == LIMITS or e.critical
         and not (e.name == USAGE or e.name == HOSTS or e.name == AUTHORITY or e.name == POLICIES or e.name == PURPOSES)
 
-def is_flag(p: list[der.Item]) -> bool:
+def is_flag(p: list[asn1.Item]) -> bool:
     return len(p) > 0 and p[0].kind == 0x01 and len(p[0].body) == 1 and p[0].body[0] != 0
 
 # The items of the extensions, which are the last field, in two wrappings.
-def extension_items(fields: list[der.Item]) -> list[der.Item]:
+def extension_items(fields: list[asn1.Item]) -> list[asn1.Item]:
     last = fields[len(fields) - 1]
     outer = parts(last.whole, 0xa3)
-    return parts(outer[0].whole, der.ROW) if len(outer) == 1 else []
+    return parts(outer[0].whole, asn1.ROW) if len(outer) == 1 else []
 
-def cert_of(outer: list[der.Item], fields: list[der.Item], at: int, since: int, until: int) -> Cert:
+def cert_of(outer: list[asn1.Item], fields: list[asn1.Item], at: int, since: int, until: int) -> Cert:
     es = [extension(e.whole) for e in extension_items(fields)]
-    limits = parts(value_of(es, AUTHORITY, 0), der.ROW)
-    depth = limits[1].body[0] if len(limits) == 2 and limits[1].kind == der.NUMBER and len(limits[1].body) == 1 else -1
+    limits = parts(value_of(es, AUTHORITY, 0), asn1.ROW)
+    depth = limits[1].body[0] if len(limits) == 2 and limits[1].kind == asn1.NUMBER and len(limits[1].body) == 1 else -1
     return Cert(outer[0].whole, signing_of(outer[1].whole), outer[2].body[1:], fields[at + 2].whole, fields[at + 4].whole, since, until,
         key_of(fields[at + 5].whole),
-        [url.lowered(h.body) for h in parts(value_of(es, HOSTS, 0), der.ROW) if h.kind == 0x82],
+        [url.lowered(h.body) for h in parts(value_of(es, HOSTS, 0), asn1.ROW) if h.kind == 0x82],
         is_flag(limits), depth, allows(value_of(es, USAGE, 0), 0x04), allows(value_of(es, USAGE, 0), 0x80),
         allows_serving(value_of(es, PURPOSES, 0)), any(is_unknown(e) for e in es))
 
@@ -155,12 +155,12 @@ def cert_of(outer: list[der.Item], fields: list[der.Item], at: int, since: int, 
 # a version, which the oldest leave out, a number, how it is signed once more,
 # the issuer, two times, the subject, its key, and more that may be left out.
 spec read(s: bytes) -> Read:
-    outer = parts(s, der.ROW)
-    if len(outer) != 3 or outer[2].kind != der.BITS or len(outer[2].body) == 0 or outer[2].body[0] != 0: return Bad
-    fields = parts(outer[0].whole, der.ROW)
+    outer = parts(s, asn1.ROW)
+    if len(outer) != 3 or outer[2].kind != asn1.BITS or len(outer[2].body) == 0 or outer[2].body[0] != 0: return Bad
+    fields = parts(outer[0].whole, asn1.ROW)
     at = 1 if len(fields) > 0 and fields[0].kind == 0xa0 else 0
     if len(fields) < at + 6 or fields[at + 1].whole != outer[1].whole: return Bad
-    times = parts(fields[at + 3].whole, der.ROW)
+    times = parts(fields[at + 3].whole, asn1.ROW)
     if len(times) != 2 or seconds(times[0]) < 0 or seconds(times[1]) < 0: return Bad
     if not all(is_extension(e.whole) for e in extension_items(fields)): return Bad
     return Good(cert_of(outer, fields, at, seconds(times[0]), seconds(times[1])))
@@ -184,8 +184,8 @@ def digest(data: bytes, size_of: int) -> bytes:
 
 # Whether the owner of an elliptic key made the signature, which is two numbers in DER.
 def is_ec_signed(kind: ecdsa.Kind, point: bytes, digest_of: bytes, signature: bytes) -> bool:
-    p = parts(signature, der.ROW)
-    return len(p) == 2 and p[0].kind == der.NUMBER and p[1].kind == der.NUMBER
+    p = parts(signature, asn1.ROW)
+    return len(p) == 2 and p[0].kind == asn1.NUMBER and p[1].kind == asn1.NUMBER
         and 0 < len(p[0].body) <= 100 and 0 < len(p[1].body) <= 100 and p[0].body[0] < 128 and p[1].body[0] < 128
         and ecdsa.verify(kind, point, digest_of, p[0].body, p[1].body)
 
