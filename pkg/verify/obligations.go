@@ -9,7 +9,7 @@ import (
 
 // Obligations lists everything that must hold for the program to be correct.
 func Obligations(prog *core.Program) []*Obligation {
-	g := &gen{prog: prog, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{}}}
+	g := &gen{prog: prog, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true

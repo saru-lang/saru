@@ -447,6 +447,8 @@ func (b *builder) renumber() {
 	b.rewrite()
 }
 
+func (v *Value) slow() bool { return v.Op == Div || v.Op == Mod || v.Op == FDiv || v.Op == FSqrt }
+
 // selects turns a choice between two values that are cheap to compute into an
 // instruction, which costs nothing when the choice is hard to foresee.
 func (b *builder) selects() {
@@ -459,7 +461,7 @@ func (b *builder) selects() {
 			if v.Op == Const {
 				continue
 			}
-			if v.ordered() || v.Op == Load || v.Op == Div || v.Op == Mod {
+			if v.ordered() || v.Op == Load || v.slow() {
 				return false
 			}
 			n++
@@ -571,7 +573,7 @@ func (b *builder) unite() bool {
 			}
 			steps := 0
 			for _, v := range y.Values {
-				if v.ordered() || v.Op == Load || v.Op == Div || v.Op == Mod {
+				if v.ordered() || v.Op == Load || v.slow() {
 					steps = 100
 				}
 				if v.Op != Const {

@@ -175,10 +175,17 @@ func (g *Sampler) Args(f *core.Fn, size int, wild bool) []*Value {
 
 var extremes = []int64{math.MinInt64, math.MinInt64 + 1, math.MaxInt64, math.MaxInt64 - 1}
 
+var rare = []float64{math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1), math.MaxFloat64, 5e-324, 1e300, 0.1}
+
 func (g *Sampler) value(t *core.Type, size int) *Value {
 	switch t.Kind {
 	case core.Bool:
 		return BoolValue(g.r.Intn(2) == 0)
+	case core.Float:
+		if g.r.Intn(6) == 0 {
+			return FloatValue(rare[g.r.Intn(len(rare))])
+		}
+		return FloatValue(float64(g.r.Intn(8*size+3)-4*size-1) / []float64{1, 2, 4, 10}[g.r.Intn(4)])
 	case core.U8, core.U16, core.U32:
 		return IntValue(g.r.Int63n(1 << t.Narrow()))
 	case core.I64, core.Int:

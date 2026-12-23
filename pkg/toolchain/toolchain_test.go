@@ -652,6 +652,8 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
     return out
 }
 `}
+	files["floats.spec"] = "spec floats(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
+	files["floats.impl"] = floats
 	sources := []map[string]string{files}
 	for _, p := range packages {
 		sources = append(sources, load(t, p))

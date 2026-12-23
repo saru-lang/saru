@@ -2,7 +2,9 @@ package interp
 
 import (
 	"fmt"
+	"math"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -14,6 +16,7 @@ type Value struct {
 	Kind    core.TypeKind
 	I       *big.Int
 	B       bool
+	F       float64
 	Name    string
 	Variant int
 	Parts   []*Value
@@ -63,6 +66,8 @@ func (v *Value) String() string {
 			return "True"
 		}
 		return "False"
+	case core.Float:
+		return strconv.FormatFloat(v.F, 'g', -1, 64)
 	case core.Unit:
 		return "nothing"
 	}
@@ -98,6 +103,9 @@ func (v *Value) equal(w *Value) bool {
 	}
 	if v.Kind == core.Int {
 		return v.I.Cmp(w.I) == 0
+	}
+	if v.Kind == core.Float {
+		return math.Float64bits(v.F) == math.Float64bits(w.F)
 	}
 	for i := range v.Parts {
 		if !v.Parts[i].equal(w.Parts[i]) {

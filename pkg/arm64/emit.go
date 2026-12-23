@@ -108,7 +108,7 @@ func (c *compiler) function(f *ir.Func) {
 		}
 		return anything
 	}
-	c.allocation = allocate(f, known)
+	c.allocation = allocate(f, known, floats(len(c.pinned)))
 	area := int64(0)
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
@@ -295,11 +295,11 @@ func (c *compiler) moves(ms []move) {
 	do := func(to, from int) {
 		switch {
 		case to < slot && from < slot:
-			c.mov(reg(to), reg(from))
+			c.shift(reg(to), reg(from))
 		case to < slot:
-			c.ldr(reg(to), sp, from-slot)
+			c.fetch(reg(to), from-slot)
 		case from < slot:
-			c.str(reg(from), sp, to-slot)
+			c.put(reg(from), to-slot)
 		default:
 			c.ldr(17, sp, from-slot)
 			c.str(17, sp, to-slot)
@@ -344,6 +344,14 @@ func (c *compiler) moves(ms []move) {
 
 // make computes a value that needs no others.
 func (c *compiler) make(v *ir.Value, r reg) {
+	if r >= vector {
+		if v.Op == ir.Const && c.literal(r, uint64(v.Imm)) {
+			return
+		}
+		c.make(v, 17)
+		c.shift(r, 17)
+		return
+	}
 	switch v.Op {
 	case ir.Const:
 		c.load(r, uint64(v.Imm))
@@ -367,14 +375,77 @@ func (c *compiler) in(v *ir.Value, offer reg) reg {
 		return offer
 	}
 	if l = l.root(); l.reg != none {
+		if (l.reg >= vector) != (offer >= vector) {
+			c.shift(offer, l.reg)
+			return offer
+		}
 		return l.reg
 	}
 	if l.slot < 0 {
 		c.make(v, offer)
 	} else {
-		c.ldr(offer, sp, c.slotAt(l))
+		c.fetch(offer, c.slotAt(l))
 	}
 	return offer
+}
+
+// float gives the vector register that holds v, which may be the n-th for that
+// purpose.
+func (c *compiler) float(v *ir.Value, n reg) reg {
+	if v.Op == ir.Const && v.Imm == 0 { // which in takes for the register zr
+		if l := c.lives[v]; l != nil && l.root().reg != none && l.root().reg >= vector {
+			return l.root().reg - vector
+		}
+		c.make(v, scratch+n)
+		return scratch + n - vector
+	}
+	return c.in(v, scratch+n) - vector
+}
+
+// shift moves a word between registers of either kind.
+func (c *compiler) shift(to, from reg) {
+	switch {
+	case to < vector && from < vector:
+		c.mov(to, from)
+	case to < vector:
+		c.fmovX(to, from-vector)
+	case from < vector:
+		c.one(0x9E670000, to-vector, from) // fmov d, x
+	default:
+		c.one(0x1E604000, to-vector, from-vector) // fmov d, d
+	}
+}
+
+func (c *compiler) fetch(r reg, slot int) {
+	if r >= vector {
+		c.imm12(0xFD400000, r-vector, sp, slot)
+		return
+	}
+	c.ldr(r, sp, slot)
+}
+
+func (c *compiler) put(r reg, slot int) {
+	if r >= vector {
+		c.imm12(0xFD000000, r-vector, sp, slot)
+		return
+	}
+	c.str(r, sp, slot)
+}
+
+// literal loads a float in one step, if there is one for its bits.
+func (c *compiler) literal(r reg, bits uint64) bool {
+	if bits == 0 {
+		c.emit(0x2F00E400 | uint32(r-vector)) // movi d, #0
+		return true
+	}
+	// A sign, an exponent from -3 to 4 and four more bits.
+	exponent, rest := bits>>52&0x7FF, bits&(1<<52-1)
+	if exponent < 1020 || exponent > 1027 || rest&(1<<48-1) != 0 {
+		return false
+	}
+	imm := bits>>63<<7 | ((exponent-1020)^4)<<4 | rest>>48
+	c.emit(0x1E601000 | uint32(imm)<<13 | uint32(r-vector))
+	return true
 }
 
 // out gives the register for the result v, and puts it in its slot after run
@@ -391,12 +462,25 @@ func (c *compiler) out(v *ir.Value, run func(d reg)) {
 	if l.slot < 0 {
 		return
 	}
-	run(16)
-	c.str(16, sp, c.slotAt(l))
+	r := reg(16)
+	if l.float {
+		r = scratch
+	}
+	run(r)
+	c.put(r, c.slotAt(l))
 }
 
 // compare sets the flags for v and returns the condition for its truth.
 func (c *compiler) compare(v *ir.Value) cond {
+	if v.TakesFloats() {
+		n := c.float(v.Args[0], 0)
+		m := n // a number is equal to itself, but NaN is not
+		if v.Op != ir.FNaN {
+			m = c.float(v.Args[1], 1)
+		}
+		c.emit(0x1E602000 | uint32(m)<<16 | uint32(n)<<5) // fcmp
+		return map[ir.Op]cond{ir.FLt: mi, ir.FLe: ls, ir.FNaN: vs}[v.Op]
+	}
 	x, y := v.Args[0], v.Args[1]
 	if v.Op == ir.In {
 		// The bit goes to the top, where it makes a number negative.
@@ -516,7 +600,7 @@ func (c *compiler) value(v *ir.Value) {
 				c.msub(d, n, m, s)
 			}
 		})
-	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In:
+	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In, ir.FLt, ir.FLe, ir.FNaN:
 		if !c.fused[v] {
 			c.out(v, func(d reg) { c.cset(d, c.compare(v)) })
 		}
@@ -529,24 +613,53 @@ func (c *compiler) value(v *ir.Value) {
 				c.cmp(c.in(t, 16), zr)
 				k = ne
 			}
+			if d >= vector {
+				c.emit(0x1E600C00 | uint32(c.float(v.Args[2], 1))<<16 | uint32(k)<<12 | uint32(c.float(v.Args[1], 0))<<5 | uint32(d-vector))
+				return
+			}
 			c.csel(d, c.in(v.Args[1], 16), c.in(v.Args[2], 17), k)
 		})
 	case ir.Load:
 		c.out(v, func(d reg) {
+			kind := uint32(0)
+			if d >= vector {
+				kind, d = 1<<26, d-vector
+			}
 			n := c.in(v.Args[0], 16)
 			if len(v.Args) == 1 {
-				c.imm12(sized(0x39400000, v.Size), d, n, int(v.Imm)/v.Size)
+				c.imm12(kind|sized(0x39400000, v.Size), d, n, int(v.Imm)/v.Size)
 			} else {
-				c.rrr(indexed(sized(0x38606800, v.Size), v.Shift), d, n, c.in(v.Args[1], 17))
+				c.rrr(kind|indexed(sized(0x38606800, v.Size), v.Shift), d, n, c.in(v.Args[1], 17))
 			}
 		})
 	case ir.Store:
-		x, n := c.in(v.Args[0], 15), c.in(v.Args[1], 16)
-		if len(v.Args) == 2 {
-			c.imm12(sized(0x39000000, v.Size), x, n, int(v.Imm)/v.Size)
+		var x reg
+		kind := uint32(0)
+		if v.Size == 8 && c.floats[v.Args[0]] && !constant(v, 0) {
+			kind, x = 1<<26, c.float(v.Args[0], 0)
 		} else {
-			c.rrr(indexed(sized(0x38206800, v.Size), v.Shift), x, n, c.in(v.Args[2], 17))
+			x = c.in(v.Args[0], 15)
 		}
+		n := c.in(v.Args[1], 16)
+		if len(v.Args) == 2 {
+			c.imm12(kind|sized(0x39000000, v.Size), x, n, int(v.Imm)/v.Size)
+		} else {
+			c.rrr(kind|indexed(sized(0x38206800, v.Size), v.Shift), x, n, c.in(v.Args[2], 17))
+		}
+	case ir.FAdd, ir.FSub, ir.FMul, ir.FDiv:
+		op := map[ir.Op]uint32{ir.FAdd: 0x1E602800, ir.FSub: 0x1E603800, ir.FMul: 0x1E600800, ir.FDiv: 0x1E601800}[v.Op]
+		c.out(v, func(d reg) { c.rrr(op, d-vector, c.float(v.Args[0], 0), c.float(v.Args[1], 1)) })
+	case ir.FNeg, ir.FAbs, ir.FSqrt, ir.FFloor, ir.FCeil:
+		op := map[ir.Op]uint32{ir.FNeg: 0x1E614000, ir.FAbs: 0x1E60C000, ir.FSqrt: 0x1E61C000, ir.FFloor: 0x1E654000, ir.FCeil: 0x1E64C000}[v.Op]
+		c.out(v, func(d reg) { c.one(op, d-vector, c.float(v.Args[0], 0)) })
+	case ir.FMA:
+		c.out(v, func(d reg) {
+			c.rrr(0x1F400000|uint32(c.float(v.Args[2], 2))<<10, d-vector, c.float(v.Args[0], 0), c.float(v.Args[1], 1))
+		})
+	case ir.FOf:
+		c.out(v, func(d reg) { c.one(0x9E620000, d-vector, c.in(v.Args[0], 16)) }) // scvtf
+	case ir.Trunc:
+		c.out(v, func(d reg) { c.one(0x9E780000, d, c.float(v.Args[0], 0)) }) // fcvtzs
 	case ir.Copy:
 		if small(v) {
 			c.copySmall(c.in(v.Args[0], 15), c.in(v.Args[1], 16), int(v.Args[2].Imm))

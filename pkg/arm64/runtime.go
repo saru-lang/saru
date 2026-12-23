@@ -49,6 +49,8 @@ func (c *compiler) start() {
 	for i := 0; i < heapWords; i++ {
 		c.str(zr, 28, i)
 	}
+	c.load(9, 1<<25)
+	c.emit(0xD51B4400 | 9) // every NaN that an operation gives is the same one
 	c.load(9, stackSize)
 	c.subSP(9, sp, 9)
 	c.str(9, 28, heapStack)

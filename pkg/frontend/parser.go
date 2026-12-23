@@ -1,7 +1,9 @@
 package frontend
 
 import (
+	"math"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -83,7 +85,7 @@ type module struct {
 	specs      []*specDecl
 	fns        []*fnDecl
 	interfaces []*interfaceDecl
-	consts     map[string]*big.Int
+	consts     map[string]*core.Expr
 	uses       map[string]token // short name to module path
 	services   []*service
 }
@@ -94,7 +96,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use service owned extern`) {
+		all any old len set size hash int bool float i64 u8 u16 u32 list bytes True False result match case is const use service owned extern`) {
 		reserved[w] = true
 	}
 }
@@ -171,6 +173,8 @@ func (p *parser) typ(machine bool) *core.Type {
 	case t.kind != 'n':
 	case t.text == "bool":
 		return kind(core.Bool)
+	case t.text == "float":
+		return float
 	case t.text == "bytes" && machine:
 		return ownBytes
 	case t.text == "bytes":
@@ -204,9 +208,9 @@ func (p *parser) typ(machine bool) *core.Type {
 		}
 		return out
 	}
-	forms := "int, bool, bytes, list[...] or a declared type"
+	forms := "int, bool, float, bytes, list[...] or a declared type"
 	if machine {
-		forms = "i64, u8, u16, u32, bool, bytes, [...], view [...] or a declared type"
+		forms = "i64, u8, u16, u32, bool, float, bytes, [...], view [...] or a declared type"
 	}
 	core.Fail(t.pos, "syntax", "expected %s, found %q", forms, t.text)
 	return nil
@@ -298,14 +302,17 @@ func (p *parser) constant() {
 	if e.Kind == core.Neg {
 		neg, e = true, e.Args[0]
 	}
-	if e.Kind != core.Num || p.src.consts[n.text] != nil {
-		core.Fail(n.pos, "constant", "a constant is declared once, as an integer literal")
+	if e.Kind != core.Num && e.Kind != core.Real || p.src.consts[n.text] != nil {
+		core.Fail(n.pos, "constant", "a constant is declared once, as a literal number")
 	}
-	v := new(big.Int).Set(e.Num)
-	if neg {
-		v.Neg(v)
+	switch {
+	case neg && e.Kind == core.Real:
+		e.Num.SetBit(e.Num, 63, 1)
+		e.Name = "-" + e.Name
+	case neg:
+		e.Num.Neg(e.Num)
 	}
-	p.src.consts[n.text] = v
+	p.src.consts[n.text] = e
 }
 
 // use parses "use std.map", after which map names the module.
@@ -367,7 +374,7 @@ func (p *parser) defBody(d *defDecl) {
 func (p *parser) result(bare bool) core.Param {
 	p.expect("->")
 	r := core.Param{Name: "result"}
-	if t := p.peek().text; p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline && t != "int" && t != "bool" && t != "bytes" && !capital(t) {
+	if t := p.peek().text; p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline && t != "int" && t != "bool" && t != "float" && t != "bytes" && !capital(t) {
 		r.Name = p.name().text
 		p.expect(":")
 	}
@@ -402,7 +409,7 @@ func (p *parser) specFile() {
 			} else {
 				p.expect("=")
 				t, after := p.peek(), p.toks[p.at+1].text
-				if t.text == "int" || t.text == "bool" || t.text == "bytes" || t.text == "list" || after == "." || after == "[" {
+				if t.text == "int" || t.text == "bool" || t.text == "float" || t.text == "bytes" || t.text == "list" || after == "." || after == "[" {
 					d.alias = p.typ(false)
 					p.src.logic = append(p.src.logic, d)
 					continue
@@ -1046,6 +1053,9 @@ func (p *parser) product() *core.Expr {
 			e = node(core.Mul, t.pos, e, p.unary())
 		case p.accept("//"):
 			e = node(core.Div, t.pos, e, p.unary())
+		case p.accept("/"):
+			e = node(core.Div, t.pos, e, p.unary())
+			e.Name = "/"
 		case p.accept("%"):
 			e = node(core.Mod, t.pos, e, p.unary())
 		default:
@@ -1126,6 +1136,14 @@ func (p *parser) primary() *core.Expr {
 		e := node(core.Num, t.pos)
 		e.Num, _ = new(big.Int).SetString(t.text, 10)
 		return e
+	case 'f':
+		f, err := strconv.ParseFloat(t.text, 64)
+		if err != nil {
+			core.Fail(t.pos, "syntax", "%s is too large for a float", t.text)
+		}
+		e := named(core.Real, t.text)
+		e.Num = new(big.Int).SetUint64(math.Float64bits(f))
+		return e
 	case 'c':
 		return number(t.pos, int64(t.text[0]))
 	case 't':
@@ -1159,6 +1177,15 @@ func (p *parser) primary() *core.Expr {
 		return named(core.Old, n)
 	case "len":
 		return node(core.Len, t.pos, p.args()...)
+	case "float":
+		name := ""
+		if p.accept(".") {
+			name = p.next().text
+			if _, ok := core.Functions[name]; !ok || name == "" {
+				core.Fail(t.pos, "unknown-name", "there is no function float.%s", name)
+			}
+		}
+		return named(core.Math, name, p.args()...)
 	case "size":
 		return node(core.Size, t.pos, p.args()...)
 	case "set":

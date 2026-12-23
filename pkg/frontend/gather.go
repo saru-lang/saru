@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -83,7 +84,7 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	var item *core.Type
 	if e.Kind == core.Total {
-		item = integer
+		item = nil // whole numbers or floats
 	} else if want != nil && want.Kind == core.List {
 		item = want.Elem
 	}
@@ -96,7 +97,9 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	})
 	out := e.Type
 	if e.Kind == core.Total {
-		out = integer
+		if out = body.Type; out.Kind != core.Float && !out.IsInt() {
+			core.Fail(body.Pos, "type", "a sum adds up numbers, found %s", out)
+		}
 	} else {
 		out = &core.Type{Kind: core.List, Elem: body.Type}
 	}
@@ -236,6 +239,15 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 	case w.sum:
 		empty = whole(e, 0)
 		more = built(core.Add, e, out, rest, w.adds(now))
+		if out.Kind == core.Float {
+			// Floats are added one by one from the left, as a loop does it.
+			empty = built(core.Real, e, out)
+			empty.Name, empty.Num = "0.0", new(big.Int)
+			more = built(core.Add, e, out, rest, replaced(body, now))
+			if cond != nil {
+				more = built(core.Cond, e, out, replaced(cond, now), more, rest)
+			}
+		}
 	case cond != nil:
 		more = built(core.Cond, e, out, replaced(cond, now), built(core.Concat, e, out, rest, w.adds(now)), rest)
 	default:
@@ -515,6 +527,8 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 	within := []*core.Expr{inside, bool2(core.Le, whole(e, 0), j), bool2(core.Lt, j, size)}
 	next, was := run(n, set), run(n, xs)
 	switch {
+	case w.sum && d.Result.Kind == core.Float:
+		return // the order of the sum matters, so no part of it stands alone
 	case w.sum:
 		change := built(core.Sub, e, integer, w.adds(now), w.adds(old))
 		add(core.Set, []core.Param{k, elem}, within,

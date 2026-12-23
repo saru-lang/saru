@@ -64,9 +64,18 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			core.Fail(e.Pos, "unknown-name", "old takes a parameter of the function")
 		}
 		e.Type = b.typ.Logic()
+	case core.Real:
+		e.Type = float
+	case core.Math:
+		f := core.Functions[e.Name]
+		arity(e, f.Params)
+		for i := range e.Args {
+			sub(i, kind(f.Takes))
+		}
+		e.Type = kind(f.Gives)
 	case core.Neg:
-		sub(0, integer)
-		e.Type = integer
+		sub(0, nil)
+		e.Type = numeric(e, integer)
 	case core.Not:
 		sub(0, boolean)
 		e.Type = boolean
@@ -77,15 +86,17 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			sub(1, t)
 			e.Type = t
 			return e
-		} else if !t.IsInt() {
-			core.Fail(e.Pos, "type", "+ joins integers or lists, found %s", t)
 		}
-		sub(1, integer)
-		e.Type = integer
+		e.Type = numeric(e, integer)
+		sub(1, e.Type)
 	case core.Sub, core.Mul, core.Div, core.Mod:
-		return both(integer, integer)
+		sub(0, nil)
+		e.Type = numeric(e, integer)
+		sub(1, e.Type)
 	case core.Lt, core.Le:
-		return both(integer, boolean)
+		sub(0, nil)
+		sub(1, numeric(e, integer))
+		e.Type = boolean
 	case core.Eq, core.Ne:
 		if e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) == 0 {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
@@ -374,4 +385,23 @@ func (c *checker) with(e *core.Expr, want *core.Type) *core.Expr {
 		core.Fail(e.Arms[0].Pos, "type", "%s has no field %s, or it is given twice", r.Type, e.Arms[0].Name)
 	}
 	return out
+}
+
+// numeric gives the type that an operation on numbers works with, which its
+// first operand decides: floats, or the type for whole numbers.
+func numeric(e *core.Expr, whole *core.Type) *core.Type {
+	t := e.Args[0].Type
+	switch {
+	case t.Kind == core.Float:
+		if e.Kind == core.Mod || e.Kind == core.Div && e.Name != "/" {
+			core.Fail(e.Pos, "type", "floats have no // or %%; write / and float.floor")
+		}
+	case !t.IsInt():
+		core.Fail(e.Args[0].Pos, "type", "expected a number, found %s", t)
+	case e.Name == "/":
+		core.Fail(e.Pos, "type", "/ divides floats; write // for whole numbers")
+	default:
+		return whole
+	}
+	return t
 }

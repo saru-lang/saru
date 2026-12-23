@@ -310,10 +310,20 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return []*Value{l.element(s[0], from, e.Type.Elem), l.op(Sub, to, from)}
 	case core.Fit:
 		return l.value(e.Args[0])
+	case core.Real:
+		return one(l.num(int64(e.Num.Uint64())))
+	case core.Math:
+		return one(l.math(e))
 	case core.Neg:
+		if e.Type.Kind == core.Float {
+			return one(l.emit(FNeg, 0, l.value(e.Args[0])[0]))
+		}
 		return one(l.op(Sub, l.num(0), l.value(e.Args[0])[0]))
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
 		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+		if e.Type.Kind == core.Float {
+			return one(l.emit(map[core.Kind]Op{core.Add: FAdd, core.Sub: FSub, core.Mul: FMul, core.Div: FDiv}[e.Kind], 0, x, y))
+		}
 		return one(l.op(map[core.Kind]Op{core.Add: Add, core.Sub: Sub, core.Mul: Mul, core.Div: Div, core.Mod: Mod}[e.Kind], x, y))
 	case core.Len:
 		return l.value(e.Args[0])[1:2]
@@ -367,6 +377,28 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	panic("value has no machine code at " + e.Pos.String())
 }
 
+// less gives the truth of a comparison of two numbers.
+func (l *lowering) less(e *core.Expr) *Value {
+	op := map[core.Kind]Op{core.Lt: Lt, core.Le: Le}[e.Kind]
+	x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+	if e.Args[0].Type.Kind == core.Float {
+		return l.emit(map[Op]Op{Lt: FLt, Le: FLe}[op], 0, x, y)
+	}
+	return l.op(op, x, y)
+}
+
+// math applies a function of floats. A float and its bits are one word.
+func (l *lowering) math(e *core.Expr) *Value {
+	var args []*Value
+	for _, a := range e.Args {
+		args = append(args, l.value(a)[0])
+	}
+	if e.Name == "bits" || e.Name == "of_bits" {
+		return args[0]
+	}
+	return l.emit(map[string]Op{"": FOf, "abs": FAbs, "sqrt": FSqrt, "floor": FFloor, "ceil": FCeil, "fma": FMA, "trunc": Trunc, "is_nan": FNaN}[e.Name], 0, args...)
+}
+
 // choice gives 1 or 0, depending on where decide goes.
 func (l *lowering) choice(decide func(yes, no *Block)) *Value {
 	yes, no, end := l.block(), l.block(), l.block()
@@ -412,8 +444,11 @@ func (l *lowering) simple(e *core.Expr) *Value {
 		}
 		return l.op(Eq, l.getWord(l.place(e.Args[0]), 0), l.num(int64(e.Variant)))
 	case core.Lt, core.Le, core.Eq, core.Ne:
+		if e.Kind == core.Lt || e.Kind == core.Le {
+			return l.less(e)
+		}
 		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
-		return l.op(map[core.Kind]Op{core.Lt: Lt, core.Le: Le, core.Eq: Eq, core.Ne: Ne}[e.Kind], x, y)
+		return l.op(map[core.Kind]Op{core.Eq: Eq, core.Ne: Ne}[e.Kind], x, y)
 	}
 	return l.value(e)[0]
 }
@@ -425,8 +460,8 @@ func (l *lowering) cheap(e *core.Expr, budget int) bool {
 	steps = func(e *core.Expr, inside bool) int {
 		n := 0
 		switch e.Kind {
-		case core.Num, core.Truth, core.Var, core.Fit:
-		case core.Not, core.Neg, core.Add, core.Sub, core.Mul:
+		case core.Num, core.Truth, core.Var, core.Fit, core.Real:
+		case core.Not, core.Neg, core.Add, core.Sub, core.Mul, core.Math:
 			n = 1
 		case core.And, core.Or:
 			n, inside = 1, true
@@ -481,10 +516,8 @@ func (l *lowering) cond(e *core.Expr, yes, no *Block) {
 	case core.Ne:
 		x, y := e.Args[0], e.Args[1]
 		l.equal(x.Type, y.Type, l.value(x), l.value(y), no, yes)
-	case core.Lt:
-		l.branch(l.op(Lt, l.value(e.Args[0])[0], l.value(e.Args[1])[0]), yes, no)
-	case core.Le:
-		l.branch(l.op(Le, l.value(e.Args[0])[0], l.value(e.Args[1])[0]), yes, no)
+	case core.Lt, core.Le:
+		l.branch(l.less(e), yes, no)
 	case core.Is:
 		l.branch(l.op(Eq, l.value(e.Args[0])[0], l.num(int64(e.Variant))), yes, no)
 	case core.Call:

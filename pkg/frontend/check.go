@@ -15,6 +15,7 @@ var (
 	boolean  = &core.Type{Kind: core.Bool}
 	integer  = &core.Type{Kind: core.Int}
 	word64   = &core.Type{Kind: core.I64}
+	float    = &core.Type{Kind: core.Float}
 	octet    = &core.Type{Kind: core.U8}
 	nothing  = &core.Type{Kind: core.Unit}
 	text     = &core.Type{Kind: core.List, Elem: integer}
@@ -932,11 +933,11 @@ func (c *checker) named(e *core.Expr) {
 		mod, short = c.mods[c.at.mod.uses[of].text], rest
 	}
 	if n := mod.consts[short]; n != nil {
-		if n.Sign() < 0 {
+		if n.Kind == core.Num && n.Num.Sign() < 0 {
 			e.Kind, e.Name = core.Neg, ""
-			e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n)}}
+			e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n.Num)}}
 		} else {
-			e.Kind, e.Name, e.Num, e.Args = core.Num, "", n, nil
+			e.Kind, e.Name, e.Num, e.Args = n.Kind, n.Name, n.Num, nil
 		}
 		return
 	}

@@ -9,12 +9,12 @@ import (
 
 type token struct {
 	text    string
-	kind    byte // 'n' name, 'd' number, 's' symbol, 't' text, 'c' character, 'e' end
+	kind    byte // 'n' name, 'd' number, 'f' float, 's' symbol, 't' text, 'c' character, 'e' end
 	pos     core.Pos
 	newline bool
 }
 
-var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|"}
+var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|"}
 
 func lex(file, src string) []token {
 	var out []token
@@ -46,8 +46,24 @@ func lex(file, src string) []token {
 			}
 		case c >= '0' && c <= '9':
 			kind = 'd'
-			for j < len(src) && src[j] >= '0' && src[j] <= '9' {
-				j++
+			digits := func(at int) int {
+				for at < len(src) && src[at] >= '0' && src[at] <= '9' {
+					at++
+				}
+				return at
+			}
+			j = digits(j)
+			if j+1 < len(src) && src[j] == '.' && digits(j+1) > j+1 {
+				kind, j = 'f', digits(j+1)
+			}
+			if j < len(src) && src[j] == 'e' {
+				from := j + 1
+				if from < len(src) && src[from] == '-' {
+					from++
+				}
+				if digits(from) > from {
+					kind, j = 'f', digits(from)
+				}
 			}
 		case c == '"' || c == '\'':
 			text, end := quoted(pos, src, i)

@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -87,7 +86,7 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 }
 
 func parse(path string, files map[string]string) *module {
-	m := &module{path: path, consts: map[string]*big.Int{}, uses: map[string]token{}}
+	m := &module{path: path, consts: map[string]*core.Expr{}, uses: map[string]token{}}
 	var names []string
 	for n := range files {
 		names = append(names, n)

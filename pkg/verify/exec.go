@@ -117,13 +117,23 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		st.assume(f)
 	}
 	switch e.Kind {
+	case core.Math:
+		if e.Type.IsInt() {
+			st.assume(machineInt(out))
+		}
 	case core.Add, core.Sub, core.Mul:
+		if e.Type.Kind == core.Float {
+			break
+		}
 		claim("arithmetic stays within i64", machineInt(out))
 	case core.Neg:
-		if e.Args[0].Kind != core.Num {
+		if e.Args[0].Kind != core.Num && e.Type.Kind != core.Float {
 			claim("arithmetic stays within i64", machineInt(out))
 		}
 	case core.Div, core.Mod:
+		if e.Type.Kind == core.Float {
+			break
+		}
 		claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
 		if n := e.Args[1]; n.Kind != core.Num || n.Num.Sign() == 0 {
 			claim("the divisor is positive", kernel.Lt(kernel.Num(0), args[1]))

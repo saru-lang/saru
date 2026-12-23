@@ -29,6 +29,8 @@ const (
 	ls cond = 9
 	lt cond = 11
 	le cond = 13
+	mi cond = 4
+	vs cond = 6
 )
 
 type fixup struct {

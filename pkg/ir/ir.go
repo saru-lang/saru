@@ -68,11 +68,27 @@ const (
 	Mask    // which of the next 64 rounds of Lane, or Args[0] if there are fewer, are true
 	Low     // the place of the lowest bit that is set
 	Start   // the state of memory when the function starts
+	FAdd    // the operations on floats
+	FSub
+	FMul
+	FDiv
+	FNeg
+	FAbs
+	FSqrt
+	FFloor
+	FCeil
+	FMA // Args[0] * Args[1] + Args[2], rounded once
+	FOf // the float nearest to a number
+	FLt // false when one of the two is NaN, as is FLe
+	FLe
+	FNaN  // whether Args[0] is NaN
+	Trunc // the number that a float has before its point
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
 	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "call", "result", "alloc",
-	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start"}
+	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start",
+	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
 
 // Value is a word that an instruction computes, or a state of memory.
 type Value struct {
@@ -374,6 +390,15 @@ func compute(op Op, x, y int64) (int64, bool) {
 	return 0, false
 }
 
+// Tests says that an instruction gives the result of a comparison.
+func (v *Value) Tests() bool { return v.Op >= Eq && v.Op <= In || v.Op >= FLt && v.Op <= FNaN }
+
+// Float says that an instruction gives a float.
+func (v *Value) Float() bool { return v.Op >= FAdd && v.Op <= FOf }
+
+// TakesFloats says that all operands of an instruction are floats.
+func (v *Value) TakesFloats() bool { return v.Op >= FAdd && v.Op != FOf }
+
 // isTruth says that v is 0 or 1 because it is the result of a test.
 func isTruth(v *Value) bool {
 	switch v.Op {
@@ -382,7 +407,7 @@ func isTruth(v *Value) bool {
 	case And, Or, Xor:
 		return isTruth(v.Args[0]) && isTruth(v.Args[1])
 	}
-	return v.Op >= Eq && v.Op <= In
+	return v.Tests()
 }
 
 // op computes a word from two, in the simplest way that gives the same.

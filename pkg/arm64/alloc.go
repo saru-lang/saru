@@ -16,7 +16,26 @@ var (
 	kept  = []reg{19, 20, 21, 22, 23, 24, 25, 26, 27, 29}
 )
 
-type regs uint32
+// Floats live in vector registers. As the place of a value, v0 is number 32,
+// and so on. No function keeps them for its caller. v13 to v15 hold floats that
+// have no register while they are used, and those from firstPin on may be taken
+// by constants.
+const (
+	vector  reg = 32
+	scratch reg = vector + 13
+)
+
+// floats lists the registers for floats, given how many constants have one.
+func floats(pinned int) (out []reg) {
+	for r := range reg(32) {
+		if r < 13 || int(r) >= firstPin+pinned {
+			out = append(out, vector+r)
+		}
+	}
+	return out
+}
+
+type regs uint64
 
 func (s regs) has(r reg) bool { return s>>r&1 != 0 }
 func set(rs ...reg) (s regs) {
@@ -26,7 +45,10 @@ func set(rs ...reg) (s regs) {
 	return s
 }
 
-var anything = set(quick...)
+var (
+	allVectors = regs(1<<32-1) << vector
+	anything   = set(quick...) | allVectors
+)
 
 func first(n int) regs { return regs(1)<<n - 1 }
 
@@ -38,6 +60,7 @@ type life struct {
 	spans  []span
 	cost   float64
 	hints  []reg
+	float  bool
 	reg    reg // none when it has a slot
 	slot   int
 	parent *life
@@ -94,6 +117,8 @@ type allocation struct {
 	slots   int
 	used    regs
 	leaf    bool
+	floats  map[*ir.Value]bool
+	quickly []reg // the registers for floats
 }
 
 // constant says that an operand is part of the instruction.
@@ -124,8 +149,6 @@ func constant(v *ir.Value, at int) bool {
 	}
 	return false
 }
-
-func compares(v *ir.Value) bool { return v.Op >= ir.Eq && v.Op <= ir.In }
 
 func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.Start && !a.fused[v] }
 
@@ -179,16 +202,16 @@ func harm(v *ir.Value, known func(string) regs) regs {
 		if small(v) {
 			return 0
 		}
-		return first(4)
+		return first(4) | allVectors
 	case ir.Same, ir.Grow:
 		if v.Op == ir.Same && small(v) {
-			return 0
+			return set(vector + 12)
 		}
-		return first(5)
+		return first(5) | allVectors
 	case ir.Digest:
-		return first(6)
+		return first(6) | allVectors
 	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
-		return first(len(v.Args) + 2)
+		return first(len(v.Args)+2) | allVectors
 	}
 	return 0
 }
@@ -199,8 +222,9 @@ func small(v *ir.Value) bool {
 	return n.Op == ir.Const && n.Imm <= 16
 }
 
-func allocate(f *ir.Func, known func(string) regs) *allocation {
-	a := &allocation{f: f, lives: map[*ir.Value]*life{}, fused: map[*ir.Value]bool{}, results: map[*ir.Value][]*ir.Value{}, leaf: true}
+func allocate(f *ir.Func, known func(string) regs, floats []reg) *allocation {
+	a := &allocation{f: f, lives: map[*ir.Value]*life{}, fused: map[*ir.Value]bool{}, results: map[*ir.Value][]*ir.Value{}, leaf: true, quickly: floats}
+	a.classify()
 	a.fuse()
 	// The code is walked backwards to find where each value is still needed.
 	starts := make([]int, len(f.Blocks)+1)
@@ -219,7 +243,7 @@ func allocate(f *ir.Func, known func(string) regs) *allocation {
 	need := func(v *ir.Value) *life {
 		l := a.lives[v]
 		if l == nil {
-			l = &life{value: v, reg: none}
+			l = &life{value: v, reg: none, float: a.floats[v]}
 			a.lives[v] = l
 		}
 		return l
@@ -295,7 +319,7 @@ func allocate(f *ir.Func, known func(string) regs) *allocation {
 				}
 				bad := harm(v, known)
 				a.leaf = a.leaf && ((v.Op == ir.Copy || v.Op == ir.Same) && small(v) || v.Op >= ir.Scan && v.Op <= ir.Mask)
-				for r := reg(0); r < 31; r++ {
+				for r := range reg(64) {
 					if bad.has(r) {
 						fixed[r] = append(fixed[r], span{at, at + 1})
 					}
@@ -321,6 +345,60 @@ func allocate(f *ir.Func, known func(string) regs) *allocation {
 	return a
 }
 
+// classify finds the values that are best kept in the registers of floats:
+// results of float instructions, and what only those need.
+func (a *allocation) classify() {
+	a.floats = map[*ir.Value]bool{}
+	for changed := true; changed; {
+		changed = false
+		wanted, elsewhere := map[*ir.Value]bool{}, map[*ir.Value]bool{}
+		for _, b := range a.f.Blocks {
+			for _, v := range b.Phis {
+				for _, x := range v.Args {
+					if a.floats[v] {
+						wanted[x] = true
+					}
+				}
+			}
+			for _, v := range b.Values {
+				for i, x := range v.Args {
+					switch {
+					case v.TakesFloats() || v.Op == ir.Select && i > 0 && a.floats[v]:
+						wanted[x] = true
+					case v.Op == ir.Select && i > 0 || v.Op == ir.Store && i == 0:
+					default:
+						elsewhere[x] = true
+					}
+				}
+			}
+		}
+		is := func(v *ir.Value) bool {
+			switch v.Op {
+			case ir.Phi, ir.Select:
+				from := 0
+				if v.Op == ir.Select {
+					from = 1
+				}
+				return wanted[v] || slices.ContainsFunc(v.Args[from:], func(x *ir.Value) bool { return a.floats[x] })
+			case ir.Load:
+				return wanted[v] && !elsewhere[v] && v.Size == 8
+			case ir.Const, ir.Param, ir.Result:
+				return wanted[v] && !elsewhere[v]
+			}
+			return v.Float()
+		}
+		for _, b := range a.f.Blocks {
+			for _, vs := range [][]*ir.Value{b.Phis, b.Values} {
+				for _, v := range vs {
+					if !v.State && !a.floats[v] && is(v) {
+						a.floats[v], changed = true, true
+					}
+				}
+			}
+		}
+	}
+}
+
 // fuse finds comparisons that only decide what the next instruction does, so
 // that their result never needs a register.
 func (a *allocation) fuse() {
@@ -336,7 +414,7 @@ func (a *allocation) fuse() {
 		}
 	}
 	for v, n := range uses {
-		if compares(v) && v.Uses() == n {
+		if v.Tests() && v.Uses() == n {
 			a.fused[v] = true
 		}
 	}
@@ -374,7 +452,7 @@ func (a *allocation) share() {
 				if x == nil || y == nil || len(x.spans) == 0 || len(y.spans) == 0 {
 					continue
 				}
-				if x, y = x.root(), y.root(); x == y || overlap(x.spans, y.spans) {
+				if x, y = x.root(), y.root(); x == y || x.float != y.float || overlap(x.spans, y.spans) {
 					continue
 				}
 				x.spans = merge(x.spans, y.spans)
@@ -388,7 +466,7 @@ func (a *allocation) share() {
 // hint notes the registers that would save a move.
 func (a *allocation) hint() {
 	near := func(v *ir.Value, r int) {
-		if l := a.lives[v]; l != nil && r < len(quick) {
+		if l := a.lives[v]; l != nil && r < len(quick) && !l.float {
 			l = l.root()
 			l.hints = append(l.hints, reg(r))
 		}
@@ -443,7 +521,11 @@ func (a *allocation) color(fixed map[reg][]span) {
 	free := func(l *life, r reg) bool { return !overlap(l.spans, fixed[r]) && !overlap(l.spans, taken[r]) }
 	var slots [][]span
 	for _, l := range all {
-		for _, rs := range [][]reg{l.hints, quick, kept} {
+		choices := [][]reg{l.hints, quick, kept}
+		if l.float {
+			choices = [][]reg{a.quickly}
+		}
+		for _, rs := range choices {
 			for _, r := range rs {
 				if free(l, r) {
 					l.reg = r

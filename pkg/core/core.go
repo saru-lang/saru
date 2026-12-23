@@ -25,6 +25,7 @@ const (
 	U16
 	U32
 	Bool
+	Float // 64 bits; equal means the same bits
 	List  // a mathematical list, in specifications and proofs only
 	Slice // elements owned by someone else
 	Vec   // elements this value owns
@@ -55,10 +56,31 @@ func (t *Type) String() string {
 	case Named:
 		return t.Name
 	}
-	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "bool"}[t.Kind]
+	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "bool", "float"}[t.Kind]
 }
 
 func (t *Type) IsInt() bool { return t.Kind == Int || t.Kind == I64 || t.Narrow() > 0 }
+
+// Functions of floats, by the name that follows "float.". Each takes floats
+// and gives one, but for those that Takes and Gives name. The empty name makes
+// a float of a number.
+type Function struct {
+	Params       int
+	Takes, Gives TypeKind
+}
+
+var Functions = map[string]Function{
+	"":        {1, Int, Float},
+	"abs":     {1, Float, Float},
+	"sqrt":    {1, Float, Float},
+	"floor":   {1, Float, Float},
+	"ceil":    {1, Float, Float},
+	"fma":     {3, Float, Float},
+	"trunc":   {1, Float, Int},
+	"is_nan":  {1, Float, Bool},
+	"bits":    {1, Float, Int},
+	"of_bits": {1, Int, Float},
+}
 
 // Narrow gives the bits of a type for numbers that are kept in less memory
 // than an i64 and never negative, and 0 for any other type.
@@ -137,6 +159,8 @@ const (
 	Case   // Args[0] is matched, Arms choose the result
 	Borrow // Mut says how
 	Fit    // a number that must be shown to fit in fewer bits
+	Real   // a float; Num holds its bits and Name its text
+	Math   // the function Name of floats
 	All
 	Any
 	Total // a sum over a range or a list; checking makes it a Call

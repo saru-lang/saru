@@ -91,9 +91,12 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.execMethod(e)
 	}
 	c.constructor(e, want, true)
-	ints := func(t *core.Type) {
-		e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
-		e.Type = t
+	// numbers checks two operands and gives the type they share.
+	numbers := func() *core.Type {
+		e.Args[0] = c.value(e.Args[0], nil)
+		t := numeric(e, word64)
+		e.Args[0], e.Args[1] = c.fit(e.Args[0], t), c.value(e.Args[1], t)
+		return t
 	}
 	switch e.Kind {
 	case core.Num:
@@ -133,17 +136,34 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
 		e.Type = &core.Type{Kind: core.Slice, Elem: e.Args[0].Type.Elem}
 	case core.Neg:
-		e.Args[0] = c.value(e.Args[0], word64)
-		e.Type = word64
+		e.Args[0] = c.value(e.Args[0], nil)
+		e.Type = numeric(e, word64)
+		e.Args[0] = c.fit(e.Args[0], e.Type)
+	case core.Real:
+		e.Type = float
+	case core.Math:
+		f := core.Functions[e.Name]
+		arity(e, f.Params)
+		stored := func(k core.TypeKind) *core.Type {
+			if k == core.Int {
+				return word64
+			}
+			return kind(k)
+		}
+		for i := range e.Args {
+			e.Args[i] = c.value(e.Args[i], stored(f.Takes))
+		}
+		e.Type = stored(f.Gives)
 	case core.Not:
 		e.Args[0] = c.value(e.Args[0], boolean)
 		e.Type = boolean
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
-		ints(word64)
+		e.Type = numbers()
 	case core.Lt, core.Le:
-		ints(boolean)
+		numbers()
+		e.Type = boolean
 	case core.Eq, core.Ne:
-		if k := e.Args[0].Kind; k == core.ListOf || k == core.Num {
+		if k := e.Args[0].Kind; k == core.ListOf || k == core.Num || k == core.Real {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
 		e.Args[0] = c.look(e.Args[0])

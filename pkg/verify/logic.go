@@ -15,6 +15,8 @@ func sortOf(t *core.Type) kernel.Sort {
 		return kernel.Int
 	case core.Bool:
 		return kernel.Bool
+	case core.Float:
+		return real
 	case core.List:
 		return kernel.ListOf(sortOf(t.Elem))
 	}
@@ -263,6 +265,11 @@ func bytesOf(s string) *kernel.Term {
 }
 
 func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
+	if len(args) > 0 && args[0].Sort == real || e.Kind == core.Math || e.Kind == core.Real {
+		if t := float(e, args); t != nil {
+			return t
+		}
+	}
 	switch e.Kind {
 	case core.Num:
 		return kernel.BigNum(e.Num)
