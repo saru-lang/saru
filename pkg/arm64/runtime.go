@@ -24,8 +24,9 @@ const (
 //
 // Blocks of up to 1 KB come in steps of 16 bytes, larger ones in powers of
 // two. A block beyond 1 MB has pages of its own. When a sequence grows beyond
-// that it gets far more addresses than it needs, which cost nothing until
-// they are written to, so that it never has to move again.
+// 128 KB it gets far more addresses than it needs, which cost nothing until
+// they are written to, so that it hardly ever moves again. A process has room
+// for some 100,000 such sequences.
 const (
 	fine      = 64 // blocks of 16*n bytes are in list n
 	classes   = fine + 12
@@ -36,7 +37,8 @@ const (
 	heapSeed  = classes + 4
 	heapWords = classes + 6
 	chunkSize = 1 << 20
-	reserved  = 1 << 34
+	farSize   = 1 << 17
+	reserved  = 1 << 30
 
 	// stackSize is what a program may use of the 8 MB that macOS gives it.
 	stackSize = 7 << 20
@@ -269,7 +271,7 @@ func (c *compiler) grow() {
 	c.mul(19, 5, 4)
 	c.label("grows")
 	c.mov(20, 5)
-	c.load(16, chunkSize)
+	c.load(16, farSize)
 	c.cmp(19, 16)
 	c.bcond(hi, "grow far")
 	c.mov(0, 19)

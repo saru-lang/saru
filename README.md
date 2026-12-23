@@ -8,14 +8,14 @@ A programming language for code written by agents. A person approves a specifica
 
 A package is a directory with two kinds of file.
 
-- `.spec` files hold the specification, in a small language close to Python. It has unbounded integers, no side effects, and only functions that are proved to end. A `spec` computes the answer, or judges one when several answers are right. A `law` states what holds for all inputs, such as "a transfer never changes the total".
-- `.impl` files hold the implementation, in a small language close to Rust. Values have one owner and are freed without a garbage collector, and there are no lifetime annotations. Loop invariants and `proof fn` lemmas guide the prover and produce no machine code.
+- `.spec` files hold the specification, in a small language close to Python. It has unbounded integers, no side effects, and only functions that are proved to end. A `spec` computes the answer, or judges one when several answers are right. A `law` states what holds for all inputs, such as "an order and its refund leave the stock as it was".
+- `.impl` files hold the implementation, in a language with structs, methods, interfaces, generics and modules. Values have one owner and are freed without a garbage collector, and there are no lifetime annotations. Loop invariants and `proof fn` lemmas guide the prover and produce no machine code.
 
 The compiler turns both into one core language and derives what must hold: the result meets the spec, indexes are in range, arithmetic fits in `i64`, and loops and recursion end. An automatic prover searches for each proof, and a separate kernel checks every one. When a proof fails, the compiler also searches for an input that shows the code is wrong.
 
 It uses no external solver, assembler, compiler backend or linker.
 
-[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` has `std.text` (numbers, splitting and joining bytes) and `std.map` (a hash table from bytes to integers).
+[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` is written in the language itself and proved like any other package. It has `std.text` (numbers, splitting and joining bytes) and `std.map` (a hash table).
 
 | Example | What is proved |
 | --- | --- |
@@ -26,6 +26,7 @@ It uses no external solver, assembler, compiler backend or linker.
 | `words` | Word counts on the hash table |
 | `rooms` | Room bookings read from text; accepted bookings never overlap |
 | `rle` | Run-length coding; decoding an encoding gives back the input |
+| `shop` | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders |
 | `compiler` | Compiling arithmetic for a stack machine keeps its value |
 
 ## Use
@@ -39,9 +40,24 @@ bin/attest build -o bin/sort examples/basics sort
 bin/sort 3 1 2
 ```
 
-`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `approve` records the current specs in `spec.lock`, and from then on `check` and `build` refuse a package whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
+`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure, and `check --only FUNCTION` proves one function. `approve` records the current specs in `spec.lock`, and from then on `check` and `build` refuse a package whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
 
 A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out and 5 when the stack does. `build --check-memory` makes a program that also overwrites freed memory and exits with 9 if any is left at the end.
+
+## Speed
+
+`go run ./bench` builds the same programs in C++ (`clang++ -O3 -mcpu=native`) and Rust (`rustc -C opt-level=3 -C target-cpu=native`), checks that all three give the same output, and prints this table. It needs both compilers. These are the fastest of 7 runs on an Apple M4 with inputs of 64 MB (256 MB for `checksum`).
+
+| Program | attest | C++ | Rust | Speed against the faster | attest | C++ | Rust |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `checksum` | 20 ms | 81 ms | 81 ms | 4.12x | 257 MB | 257 MB | 257 MB |
+| `rle` | 21 ms | 62 ms | 56 ms | 2.69x | 75 MB | 87 MB | 84 MB |
+| `words` | 83 ms | 148 ms | 165 ms | 1.79x | 69 MB | 69 MB | 70 MB |
+| `json` | 60 ms | 86 ms | 73 ms | 1.23x | 111 MB | 111 MB | 111 MB |
+| `shop` | 182 ms | 218 ms | 214 ms | 1.17x | 189 MB | 341 MB | 287 MB |
+| `ledger` | 73 ms | 75 ms | 95 ms | 1.02x | 66 MB | 67 MB | 67 MB |
+
+The other programs use their standard libraries and no hand-written vector code. A specialised library can still win: on a JSON file of 600 MB, the `minify` function of simdjson, which does not check the structure of the file, takes 0.15 s where `json` takes 0.46 s.
 
 ## What is trusted
 
@@ -59,9 +75,10 @@ The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
 
 ## Limits
 
-- There are no generic types, modules share one namespace, and a type holds itself only through a `Vec`.
 - Programs read numbers and files and print a result. There is no network, no clock and no concurrency.
-- The backend does not optimise, and macOS on ARM64 is the only target.
+- macOS on ARM64 is the only target.
+- There are no signed types smaller than `i64` and no floating point.
+- A `def` cannot call itself from within a `sum` or a list with `for`, as the sum over a tree would need.
 - Nothing stops an agent from running `approve`, so review `spec.lock` changes.
 
 ## Development
