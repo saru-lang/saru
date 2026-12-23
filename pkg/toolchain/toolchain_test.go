@@ -18,7 +18,6 @@ import (
 	"github.com/saltbo/attest/pkg/frontend"
 	"github.com/saltbo/attest/pkg/interp"
 	"github.com/saltbo/attest/pkg/kernel"
-	"github.com/saltbo/attest/pkg/macho"
 	"github.com/saltbo/attest/pkg/prover"
 	"github.com/saltbo/attest/pkg/verify"
 	"github.com/saltbo/attest/std"
@@ -589,8 +588,8 @@ func reachable(o *verify.Obligation) bool {
 }
 
 func TestMachineCodeAgreesWithInterpreter(t *testing.T) {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("the only target is macOS on ARM64")
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
 	}
 	files := map[string]string{
 		"ops.spec": `
@@ -667,9 +666,9 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 			if f.Implements == nil {
 				continue
 			}
-			code, err := arm64.Program(prog, f, true)
+			code, err := executable(prog, f, true, Host())
 			if errors.Is(err, nil) {
-				compare(t, r, prog, f, macho.Executable(code))
+				compare(t, r, prog, f, code)
 			} else if f.Name != "find" {
 				t.Error(err)
 			}
@@ -729,8 +728,8 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 // Programs that read and write bytes, run as machine code on inputs pieced
 // together from the literals of their specs.
 func TestProgramsAgreeWithSpecs(t *testing.T) {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("the only target is macOS on ARM64")
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
 	}
 	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
 		t.Run(dir, func(t *testing.T) {
@@ -740,12 +739,12 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 				t.Fatal(d)
 			}
 			f := prog.Fn(name)
-			code, err := arm64.Program(prog, f, true)
+			code, err := executable(prog, f, true, Host())
 			if err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(t.TempDir(), name)
-			if err := os.WriteFile(path, macho.Executable(code), 0o755); err != nil {
+			if err := os.WriteFile(path, code, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			g := interp.NewSampler(prog, 5)
@@ -777,15 +776,15 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 }
 
 func TestStackEndsCleanly(t *testing.T) {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("the only target is macOS on ARM64")
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
 	}
 	dir := write(t, map[string]string{
 		"a.spec": "spec same(n: int) -> int:\n require n >= 0\n return n\n",
 		"a.impl": "fn same(n: i64) -> i64 implements same decreases n { if n == 0 { return 0 }\nlet m = same(n - 1)\nreturn m + 1 }",
 	})
 	exe := filepath.Join(dir, "same")
-	if r, err := Build(dir, "same", exe, false); err != nil || !r.OK {
+	if r, err := Build(dir, "same", exe, false, Host()); err != nil || !r.OK {
 		t.Fatal(err, r)
 	}
 	if out, err := exec.Command(exe, "10000").Output(); err != nil || string(out) != "10000\n" {

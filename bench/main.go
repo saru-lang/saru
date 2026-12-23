@@ -163,7 +163,7 @@ func main() {
 			continue
 		}
 		exe := func(kind string) string { return filepath.Join(dir, t.name+"."+kind) }
-		r, err := toolchain.Build(t.dir, t.fn, exe("attest"), false)
+		r, err := toolchain.Build(t.dir, t.fn, exe("attest"), false, toolchain.Host())
 		must(err)
 		if !r.OK {
 			must(fmt.Errorf("%s: %v", t.name, r.Diagnostics[0]))

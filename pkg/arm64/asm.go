@@ -42,6 +42,7 @@ type asm struct {
 	labels map[string]int
 	fixups []fixup
 	count  int
+	linux  bool
 }
 
 func (a *asm) emit(w uint32)     { a.code = append(a.code, w) }
@@ -95,9 +96,56 @@ func (a *asm) strIndex(t, n, m reg)   { a.rrr(0xF8207800, t, n, m) }
 func (a *asm) push(r reg)             { a.emit(0xF81F0FE0 | uint32(r)) }
 func (a *asm) pop(r reg)              { a.emit(0xF84107E0 | uint32(r)) }
 func (a *asm) ret()                   { a.emit(0xD65F03C0) }
+
+// syscall calls the system. A failure sets the carry flag and leaves its
+// number in x0.
 func (a *asm) syscall(n int) {
-	a.load(16, uint64(n))
-	a.emit(0xD4001001)
+	if !a.linux {
+		a.load(16, uint64(numbers[n][0]))
+		a.emit(0xD4001001)
+		return
+	}
+	a.mov(17, 8)
+	a.load(8, uint64(numbers[n][1]))
+	a.emit(0xD4000001)
+	a.mov(8, 17)
+	a.cmni(0, 4095)
+	a.rrr(0xDA800400|uint32(lo)<<12, 0, 0, 0) // csneg x0, x0, x0, lo
+}
+
+// What the system is asked for.
+const (
+	sysExit = iota
+	sysRead
+	sysWrite
+	sysOpen
+	sysClose
+	sysMmap
+	sysMunmap
+	sysFstat
+	sysEntropy
+	sysTruncate
+	sysSync
+	sysTime
+	sysSocket
+	sysBind
+	sysListen
+	sysAccept
+	sysSetOpt
+	sysFcntl
+	sysQueue
+	sysWatch
+	sysWait
+	sysSignal
+	sysFlush
+)
+
+// numbers gives the number of each call on macOS and on Linux.
+var numbers = [][2]int{
+	sysExit: {1, 94}, sysRead: {3, 63}, sysWrite: {4, 64}, sysOpen: {5, 56}, sysClose: {6, 57}, sysMmap: {197, 222}, sysMunmap: {73, 215},
+	sysFstat: {339, 80}, sysEntropy: {500, 278}, sysTruncate: {201, 46}, sysSync: {92, 82}, sysTime: {116, 113}, sysSocket: {97, 198},
+	sysBind: {104, 200}, sysListen: {106, 201}, sysAccept: {30, 242}, sysSetOpt: {105, 208}, sysFcntl: {92, 25},
+	sysQueue: {362, 20}, sysWatch: {363, 21}, sysWait: {363, 22}, sysSignal: {0, 134}, sysFlush: {0, 81},
 }
 
 // load puts a constant in a register, in as few instructions as it can.

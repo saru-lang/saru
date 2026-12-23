@@ -13,7 +13,6 @@ import (
 
 	"github.com/saltbo/attest/pkg/arm64"
 	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/pkg/macho"
 	"github.com/saltbo/attest/std"
 )
 
@@ -245,8 +244,8 @@ var loops = []struct {
 }
 
 func TestWideLoops(t *testing.T) {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("the only target is macOS on ARM64")
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
 	}
 	impl, spec := "use std.text\n", ""
 	for _, l := range loops {
@@ -267,13 +266,13 @@ func TestWideLoops(t *testing.T) {
 			if !strings.Contains(list, "= "+l.op+" ") {
 				t.Errorf("the loop does not become a %s:\n%s", l.op, list)
 			}
-			code, err := arm64.Program(prog, prog.Fn(l.name), true)
+			code, err := executable(prog, prog.Fn(l.name), true, Host())
 			if err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
 			exe := filepath.Join(dir, l.name)
-			if err := os.WriteFile(exe, macho.Executable(code), 0o755); err != nil {
+			if err := os.WriteFile(exe, code, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			r := rand.New(rand.NewSource(3))

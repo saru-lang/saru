@@ -12,29 +12,32 @@ import (
 // sequence that is changed as its address, length and room. The result goes to
 // x0 and a changed sequence follows it. A failure is a negative result.
 
-const (
-	sysClose    = 6
-	sysAccept   = 30
-	sysBind     = 104
-	sysListen   = 106
-	sysSetOpt   = 105
-	sysTime     = 116
-	sysFcntl    = 92
-	sysSocket   = 97
-	sysTruncate = 201
-	sysKqueue   = 362
-	sysKevent   = 363
-
-	most = 1 << 30 // what one call may read or write
-)
+const most = 1 << 30 // what one call may read or write
 
 var system = map[string]func(c *compiler){
 	// open(path: bytes) -> i64 opens a file to read it and to add to it, and
 	// makes one if there is none. The path ends with a zero.
 	"sys.open": func(c *compiler) {
-		c.load(1, 0x01000000|0x0200|0x0008|0x0002) // close on exec, create, append, read and write
-		c.load(2, 0o600)
-		c.asks(sysOpen)
+		if !c.linux {
+			c.load(1, 0x01000000|0x0200|0x0008|0x0002) // close on exec, create, append, read and write
+			c.load(2, 0o600)
+			c.asks(sysOpen)
+			return
+		}
+		end := c.unique("end")
+		c.mov(6, 0)
+		c.open(0x80000 | 0x400 | 2)
+		c.bcond(lo, end)
+		c.mov(0, 6)
+		c.open(0x80000 | 0x400 | 0x40 | 2)
+		c.bcond(hs, end)
+		// Syncing a file need not keep its name, so a new one is kept here.
+		c.mov(6, 0)
+		c.syscall(sysFlush)
+		c.mov(0, 6)
+		c.cmni(0, 1)
+		c.label(end)
+		c.negative()
 	},
 	"sys.read": func(c *compiler) {
 		c.mov(4, 1)
@@ -58,6 +61,10 @@ var system = map[string]func(c *compiler){
 	"sys.truncate": func(c *compiler) { c.asks(sysTruncate) },
 	// sync(file) returns when the disk itself has what was written.
 	"sys.sync": func(c *compiler) {
+		if c.linux {
+			c.asks(sysSync)
+			return
+		}
 		c.load(1, 51) // F_FULLFSYNC
 		c.load(2, 0)
 		c.asks(sysFcntl)
@@ -65,6 +72,19 @@ var system = map[string]func(c *compiler){
 	// now() gives the milliseconds since 1970.
 	"sys.now": func(c *compiler) {
 		c.subi(sp, sp, 16)
+		if c.linux {
+			c.load(0, 0)
+			c.addi(1, sp, 0)
+			c.syscall(sysTime)
+			c.ldr(0, sp, 0)
+			c.ldr(1, sp, 1)
+			c.load(3, 1000000)
+			c.udiv(1, 1, 3)
+			c.load(3, 1000)
+			c.madd(0, 0, 3, 1)
+			c.addi(sp, sp, 16)
+			return
+		}
 		c.addi(0, sp, 0)
 		c.load(1, 0)
 		c.load(2, 0)
@@ -82,6 +102,11 @@ var system = map[string]func(c *compiler){
 	"sys.listen": func(c *compiler) {
 		failed, end := c.unique("failed"), c.unique("end")
 		c.mov(7, 0)
+		family, reuse := uint64(0x02_10), uint64(0x0004)
+		if c.linux {
+			family, reuse = 0x00_02, 2
+			c.deaf()
+		}
 		c.load(0, 2)
 		c.load(1, 1)
 		c.load(2, 0)
@@ -89,10 +114,10 @@ var system = map[string]func(c *compiler){
 		c.cmpi(0, 0)
 		c.bcond(lt, end)
 		c.mov(6, 0)
-		c.option(0x0004) // SO_REUSEADDR
-		// The address: its size, its family, the port with its high byte
+		c.option(reuse) // SO_REUSEADDR
+		// The address: its size on macOS, its family, the port with its high byte
 		// first, and 127.0.0.1.
-		c.load(1, 0x0100007F_0000_02_10)
+		c.load(1, 0x0100007F_0000_0000|family)
 		c.lsri(2, 7, 8)
 		c.addShift(1, 1, 2, 16)
 		c.andi(2, 7, must(bitmask(0xFF)))
@@ -125,6 +150,11 @@ var system = map[string]func(c *compiler){
 		end := c.unique("end")
 		c.load(1, 0)
 		c.load(2, 0)
+		if c.linux {
+			c.load(3, 0x80800) // close on exec, never wait
+			c.asks(sysAccept)
+			return
+		}
 		c.asks(sysAccept)
 		c.cmpi(0, 0)
 		c.bcond(lt, end)
@@ -134,10 +164,27 @@ var system = map[string]func(c *compiler){
 		c.mov(0, 6)
 		c.label(end)
 	},
-	"sys.queue": func(c *compiler) { c.asks(sysKqueue) },
+	"sys.queue": func(c *compiler) {
+		c.load(0, 0)
+		c.asks(sysQueue)
+	},
 	// watch(queue, socket, what) tells of input for 0, and once of room to
 	// write for 1.
 	"sys.watch": func(c *compiler) {
+		if c.linux {
+			// Asking for room changes what the queue watches the socket for;
+			// wait changes it back.
+			c.load(3, inputs)
+			c.load(4, inputs|room)
+			c.cmpi(2, 0)
+			c.csel(3, 3, 4, eq)
+			c.load(4, 1) // EPOLL_CTL_ADD
+			c.load(5, 3) // EPOLL_CTL_MOD
+			c.csel(4, 4, 5, eq)
+			c.interest(0, 4, 1, 3)
+			c.negative()
+			return
+		}
 		c.subi(sp, sp, 32)
 		c.str(1, sp, 0)
 		c.load(3, 0x0001_FFFF) // EV_ADD, EVFILT_READ
@@ -152,13 +199,17 @@ var system = map[string]func(c *compiler){
 		c.load(3, 0)
 		c.load(4, 0)
 		c.load(5, 0)
-		c.asks(sysKevent)
+		c.asks(sysWait)
 		c.addi(sp, sp, 32)
 	},
 	// wait(queue, events, ms) waits for something to happen and leaves in
 	// events two numbers for each thing that did: the socket, and 0 for input
 	// or 1 for room to write. A negative time has no end.
 	"sys.wait": func(c *compiler) {
+		if c.linux {
+			c.waitLinux()
+			return
+		}
 		one, end, forever := c.unique("one"), c.unique("end"), c.unique("forever")
 		c.mov(6, 1)
 		c.mov(7, 3)
@@ -180,7 +231,7 @@ var system = map[string]func(c *compiler){
 		c.lsri(4, 7, 2)
 		c.load(1, 0)
 		c.load(2, 0)
-		c.asks(sysKevent)
+		c.asks(sysWait)
 		c.addi(sp, sp, 16)
 		c.cmpi(0, 0)
 		c.csel(2, 0, zr, gt)
@@ -231,8 +282,104 @@ func (c *compiler) asked() {
 // asks calls the system and leaves a failure as a negative number.
 func (c *compiler) asks(number int) {
 	c.syscall(number)
+	c.negative()
+}
+
+// negative turns the failure of a call into a negative number. The one that
+// says to come back later has the number that macOS gives it.
+func (c *compiler) negative() {
 	c.sub(17, zr, 0)
 	c.csel(0, 17, 0, hs)
+	if c.linux {
+		c.load(17, ^uint64(34))
+		c.cmni(0, 11)
+		c.csel(0, 17, 0, eq)
+	}
+}
+
+// What a queue of Linux watches a socket for.
+const (
+	inputs = 1
+	room   = 4
+)
+
+// interest tells the queue what to watch the socket for: change is how.
+func (c *compiler) interest(queue, change, socket, what reg) {
+	c.subi(sp, sp, 16)
+	c.str(what, sp, 0)
+	c.str(socket, sp, 1)
+	c.mov(2, socket)
+	c.mov(1, change)
+	c.mov(0, queue)
+	c.addi(3, sp, 0)
+	c.syscall(sysWatch)
+	c.addi(sp, sp, 16)
+}
+
+func (c *compiler) waitLinux() {
+	one, end := c.unique("one"), c.unique("end")
+	c.mov(6, 1)
+	c.mov(7, 3)
+	c.mov(9, 0)
+	c.mov(3, 4)
+	c.load(5, 1<<30)
+	c.cmp(3, 5)
+	c.csel(3, 3, 5, lt)
+	c.load(5, ^uint64(0))
+	c.cmpi(3, 0)
+	c.csel(3, 5, 3, lt)
+	c.lsri(2, 7, 1)
+	c.load(5, 1<<20)
+	c.cmp(2, 5)
+	c.csel(2, 2, 5, lo)
+	c.load(4, 0)
+	c.load(5, 8)
+	c.asks(sysWait)
+	c.mov(10, 0)
+	c.cmpi(0, 0)
+	c.csel(2, 0, zr, gt)
+	c.lsli(11, 2, 1)
+	// Each event is two words, what happened and the socket, which become the
+	// socket and 0 or 1. When there is room and input, the input is told of
+	// the next time.
+	c.mov(12, 6)
+	c.addShift(13, 6, 11, 3)
+	c.label(one)
+	c.cmp(12, 13)
+	c.bcond(hs, end)
+	c.ldr(14, 12, 0)
+	c.ldr(15, 12, 1)
+	c.lsri(14, 14, 2)
+	c.andi(14, 14, must(bitmask(1)))
+	c.str(15, 12, 0)
+	c.str(14, 12, 1)
+	c.addi(12, 12, 16)
+	c.cbz(14, one)
+	c.load(5, 3)
+	c.load(4, inputs)
+	c.interest(9, 5, 15, 4)
+	c.b(one)
+	c.label(end)
+	c.mov(0, 10)
+	c.mov(1, 6)
+	c.mov(2, 11)
+	c.mov(3, 7)
+}
+
+// deaf lets a write to a closed connection fail instead of ending the program.
+func (c *compiler) deaf() {
+	c.subi(sp, sp, 32)
+	c.load(1, 1) // ignore the signal
+	c.str(1, sp, 0)
+	c.str(zr, sp, 1)
+	c.str(zr, sp, 2)
+	c.str(zr, sp, 3)
+	c.load(0, 13)
+	c.addi(1, sp, 0)
+	c.load(2, 0)
+	c.load(3, 8)
+	c.syscall(sysSignal)
+	c.addi(sp, sp, 32)
 }
 
 func (c *compiler) limit(r reg) {
@@ -246,6 +393,9 @@ func (c *compiler) unblock() {
 	c.mov(0, 6)
 	c.load(1, 4) // F_SETFL
 	c.load(2, 4) // O_NONBLOCK
+	if c.linux {
+		c.load(2, 0x800)
+	}
 	c.syscall(sysFcntl)
 }
 
@@ -256,6 +406,9 @@ func (c *compiler) option(name uint64) {
 	c.str(1, sp, 0)
 	c.mov(0, 6)
 	c.load(1, 0xFFFF) // SOL_SOCKET
+	if c.linux {
+		c.load(1, 1)
+	}
 	c.load(2, name)
 	c.addi(3, sp, 0)
 	c.load(4, 4)

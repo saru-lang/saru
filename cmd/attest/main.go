@@ -14,7 +14,7 @@ import (
 
 const usage = `usage:
   attest check [--json] [--only FUNCTION] DIR
-  attest build [--json] [--check-memory] [-o FILE] DIR FUNCTION
+  attest build [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
   attest approve DIR
 `
 
@@ -40,6 +40,7 @@ func run(args []string) error {
 	asJSON := flags.Bool("json", false, "print the result as JSON")
 	out := flags.String("o", "", "the executable to write")
 	memory := flags.Bool("check-memory", false, "make the program fail on a leak and spoil freed memory")
+	target := flags.String("target", toolchain.Host(), "the system to build for: "+toolchain.MacOS+" or "+toolchain.Linux)
 	only := flags.String("only", "", "prove the claims of one function and nothing else")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -53,7 +54,7 @@ func run(args []string) error {
 		if *out == "" {
 			*out = rest[1]
 		}
-		r, err := toolchain.Build(rest[0], rest[1], *out, *memory)
+		r, err := toolchain.Build(rest[0], rest[1], *out, *memory, *target)
 		return show(r, err, *asJSON)
 	case args[0] == "approve" && len(rest) == 1:
 		return toolchain.Approve(rest[0])

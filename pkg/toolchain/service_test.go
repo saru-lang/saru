@@ -13,9 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saltbo/attest/pkg/arm64"
 	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/pkg/macho"
 	"github.com/saltbo/attest/std"
 )
 
@@ -83,21 +81,21 @@ func answer(status, body string) string {
 
 func serveShop(t *testing.T) *server {
 	t.Helper()
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("the only target is macOS on ARM64")
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
 	}
 	prog, d := frontend.Load(load(t, "../../examples/shop"), std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
 	// Freed memory is spoiled, so that using it shows.
-	code, err := arm64.Program(prog, prog.Services[0].Run, true)
+	code, err := executable(prog, prog.Services[0].Run, true, Host())
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	s := &server{t: t, exe: filepath.Join(dir, "online"), log: filepath.Join(dir, "log")}
-	if err := os.WriteFile(s.exe, macho.Executable(code), 0o755); err != nil {
+	if err := os.WriteFile(s.exe, code, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")

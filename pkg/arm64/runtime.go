@@ -3,15 +3,6 @@ package arm64
 import "github.com/saltbo/attest/pkg/ir"
 
 const (
-	sysExit    = 1
-	sysRead    = 3
-	sysWrite   = 4
-	sysOpen    = 5
-	sysMunmap  = 73
-	sysMmap    = 197
-	sysFstat   = 339
-	sysEntropy = 500
-
 	ExitBadArguments = ir.ExitBadArguments
 	ExitPrecondition = ir.ExitPrecondition
 	ExitNoMemory     = ir.ExitNoMemory
@@ -46,6 +37,11 @@ const (
 
 // start is where the program begins: x0 counts its arguments, x1 points at them.
 func (c *compiler) start() {
+	if c.linux {
+		// The count lies on the stack, and the arguments after it.
+		c.addi(1, sp, 8)
+		c.ldr(0, sp, 0)
+	}
 	c.mov(19, 0)
 	c.mov(20, 1)
 	c.subi(sp, sp, 8*heapWords)
@@ -58,6 +54,7 @@ func (c *compiler) start() {
 	c.str(9, 28, heapStack)
 	c.addi(0, 28, 8*heapSeed)
 	c.load(1, 8)
+	c.load(2, 0)
 	c.syscall(sysEntropy)
 	c.pin(func(reg) bool { return true })
 	c.mov(0, 19)
@@ -183,10 +180,14 @@ func (c *compiler) alloc() {
 
 // pages rounds a size up to whole pages.
 func (c *compiler) pages(r reg) {
-	c.load(16, 0x3FFF)
+	bits := 14
+	if c.linux {
+		bits = 16 // the largest that Linux has
+	}
+	c.load(16, 1<<bits-1)
 	c.add(r, r, 16)
-	c.lsri(r, r, 14)
-	c.lsli(r, r, 14)
+	c.lsri(r, r, bits)
+	c.lsli(r, r, bits)
 }
 
 // saveAll keeps x2 to x15, x19, x20 and the return address while the system
@@ -215,7 +216,10 @@ func (c *compiler) loadAll() {
 func (c *compiler) mmap(failed string) {
 	c.load(0, 0)
 	c.load(2, 3)
-	c.load(3, 0x1042)
+	c.load(3, 0x1042) // private, no file, nothing set aside
+	if c.linux {
+		c.load(3, 0x4022)
+	}
 	c.load(4, ^uint64(0))
 	c.load(5, 0)
 	c.syscall(sysMmap)
@@ -511,6 +515,20 @@ func (c *compiler) write() {
 	c.ret()
 }
 
+// open opens the file named at x0.
+func (c *compiler) open(flags uint64) {
+	if c.linux {
+		c.mov(1, 0)
+		c.load(0, ^uint64(99)) // from the current directory
+		c.load(2, flags)
+		c.load(3, 0o600)
+	} else {
+		c.load(1, flags)
+		c.load(2, 0o600)
+	}
+	c.syscall(sysOpen)
+}
+
 // readFile makes the file named at x0 readable at x0, with its length in x1.
 // "-" is the standard input.
 func (c *compiler) readFile() {
@@ -524,15 +542,17 @@ func (c *compiler) readFile() {
 	c.str(zr, sp, 0)
 	c.b("read all")
 	c.label("open")
-	c.load(1, 0)
-	c.load(2, 0)
-	c.syscall(sysOpen)
+	c.open(0)
 	c.bcond(hs, "bad arguments")
 	c.str(0, sp, 0)
 	c.addi(1, sp, 16)
 	c.syscall(sysFstat)
 	c.bcond(hs, "bad arguments")
-	c.ldr(1, sp, 2+12) // st_size
+	length := 12 // where the size of the file is
+	if c.linux {
+		length = 6
+	}
+	c.ldr(1, sp, 2+length)
 	c.cbz(1, "read all")
 	c.str(1, sp, 1)
 	c.load(0, 0)

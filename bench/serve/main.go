@@ -146,7 +146,7 @@ func main() {
 	must(err)
 	defer os.RemoveAll(dir)
 	exe := func(kind string) string { return filepath.Join(dir, kind) }
-	r, err := toolchain.Build("examples/shop", "online", exe("attest"), false)
+	r, err := toolchain.Build("examples/shop", "online", exe("attest"), false, toolchain.Host())
 	must(err)
 	if !r.OK {
 		must(fmt.Errorf("%v", r.Diagnostics[0]))

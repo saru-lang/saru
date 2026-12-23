@@ -9,12 +9,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/saltbo/attest/pkg/arm64"
 	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/attest/pkg/elf"
 	"github.com/saltbo/attest/pkg/frontend"
 	"github.com/saltbo/attest/pkg/interp"
 	"github.com/saltbo/attest/pkg/macho"
@@ -67,7 +69,7 @@ func read(dir string) (map[string]string, error) {
 			}
 			return nil
 		}
-		if ext := filepath.Ext(path); ext != ".spec" && ext != ".impl" {
+		if ext := filepath.Ext(path); ext != ".spec" && ext != ".impl" || strings.HasPrefix(d.Name(), ".") {
 			return nil
 		}
 		b, err := os.ReadFile(path)
@@ -193,9 +195,37 @@ func Approve(dir string) error {
 	return os.WriteFile(filepath.Join(dir, lockFile), []byte(specDigest(files)+"\n"), 0o644)
 }
 
-// Build writes an executable that runs fn. It writes nothing unless every
-// obligation of the package is proved.
-func Build(dir, fn, out string, checkMemory bool) (*Result, error) {
+// The systems that programs are built for.
+const (
+	MacOS = "macos-arm64"
+	Linux = "linux-arm64"
+)
+
+// Host is the system that a program is built for unless another is named.
+func Host() string {
+	if runtime.GOOS == "linux" {
+		return Linux
+	}
+	return MacOS
+}
+
+func executable(prog *core.Program, f *core.Fn, checkMemory bool, target string) ([]byte, error) {
+	if target != MacOS && target != Linux {
+		return nil, fmt.Errorf("there is no target %s: name %s or %s", target, MacOS, Linux)
+	}
+	code, err := arm64.Program(prog, f, checkMemory, target == Linux)
+	if err != nil {
+		return nil, err
+	}
+	if target == Linux {
+		return elf.Executable(code), nil
+	}
+	return macho.Executable(code), nil
+}
+
+// Build writes an executable that runs fn on the target. It writes nothing
+// unless every obligation of the package is proved.
+func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error) {
 	r, err := Check(dir)
 	if err != nil || !r.OK {
 		return r, err
@@ -209,12 +239,12 @@ func Build(dir, fn, out string, checkMemory bool) (*Result, error) {
 	if f == nil || f.Proof {
 		return nil, fmt.Errorf("there is no fn named %s", fn)
 	}
-	code, err := arm64.Program(r.program, f, checkMemory)
+	code, err := executable(r.program, f, checkMemory, target)
 	if err != nil {
 		return nil, err
 	}
 	tmp := out + ".tmp"
-	if err := os.WriteFile(tmp, macho.Executable(code), 0o755); err != nil {
+	if err := os.WriteFile(tmp, code, 0o755); err != nil {
 		return nil, err
 	}
 	return r, os.Rename(tmp, out)

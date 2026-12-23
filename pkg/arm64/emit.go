@@ -30,22 +30,23 @@ type compiler struct {
 
 // Program compiles the code that runs a fn as a command: it reads the
 // arguments, checks the precondition, calls the fn and prints the result.
-// With checkMemory it also overwrites freed memory and fails on a leak.
-func Program(prog *core.Program, entry *core.Fn, checkMemory bool) ([]byte, error) {
-	c, err := translate(prog, entry, checkMemory)
+// With checkMemory it also overwrites freed memory and fails on a leak. The
+// code runs on macOS, or on Linux.
+func Program(prog *core.Program, entry *core.Fn, checkMemory, linux bool) ([]byte, error) {
+	c, err := translate(prog, entry, checkMemory, linux)
 	if err != nil {
 		return nil, err
 	}
 	return c.finish()
 }
 
-func translate(prog *core.Program, entry *core.Fn, checkMemory bool) (*compiler, error) {
+func translate(prog *core.Program, entry *core.Fn, checkMemory, linux bool) (*compiler, error) {
 	funcs, err := ir.Compile(prog, entry, checkMemory)
 	if err != nil {
 		return nil, err
 	}
 	c := &compiler{
-		asm: &asm{labels: map[string]int{}}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
+		asm: &asm{labels: map[string]int{}, linux: linux}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
 		busy: map[string]bool{}, texts: map[string]string{}, tidy: checkMemory,
 	}
 	for _, f := range funcs {
