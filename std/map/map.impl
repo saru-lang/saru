@@ -4,9 +4,10 @@ struct Entry[K, V] { key: K, value: V }
 # the first slot that holds i + 1. An empty slot holds 0 and ends every walk.
 struct Map[K, V] {
     private items: [Entry[K, V]]
-    private slots: [i64]
-    # False if an entry ever found no empty slot. The ring grows long before
-    # that, so the slower search it asks for never happens.
+    private slots: [u32]
+    # False once there are more entries than a slot can number, or if one ever
+    # found no empty slot, which the growing ring never lets happen. Searches
+    # then look at every entry.
     private complete: bool
 
     model self.items
@@ -108,12 +109,16 @@ struct Map[K, V] {
         let n = len(self.items)
         self.items.push(Entry(key.clone(), value))
         proof unique_after_push(before, Entry(key, value))
-        if 2 * n < len(self.slots) and self.complete {
+        if n >= 4294967295 {
+            self.complete = False
+            return
+        }
+        if 4 * n < len(self.slots) and self.complete {
             proof indexed_after_push(self.slots, before, Entry(key, value))
             self.complete = place(mut self.slots, self.items, n)
             return
         }
-        self.slots = zeros(4 * n + 16)
+        self.slots = zeros(8 * n + 16)
         self.complete = True
         for i in range(len(self.items))
             invariant not self.complete or indexed(self.slots, self.items, i)
@@ -126,11 +131,11 @@ struct Map[K, V] {
     }
 }
 
-fn zeros(n: i64) -> [i64]
+fn zeros(n: i64) -> [u32]
     requires n > 0
     ensures len(result) == n and all(x == 0 for x in result)
 {
-    let mut out: [i64] = []
+    let mut out: [u32] = []
     out.reserve(n)
     for i in range(n)
         invariant len(out) == i and all(x == 0 for x in out)
@@ -155,8 +160,8 @@ fn search[K, V](items: [Entry[K, V]], key: K) -> i64
 }
 
 # Puts entry i in the ring, or says that the ring is full.
-fn place[K, V](mut slots: view [i64], items: [Entry[K, V]], i: i64) -> bool
-    requires indexed(slots, items, i) and 0 <= i < len(items) < 1000000000000000000
+fn place[K, V](mut slots: view [u32], items: [Entry[K, V]], i: i64) -> bool
+    requires indexed(slots, items, i) and 0 <= i < len(items) and i < 4294967295
     requires find(items, items[i].key, i) == -1
     ensures not result or indexed(slots, items, i + 1)
 {

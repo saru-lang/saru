@@ -13,8 +13,13 @@ func Optimize(f *Func) {
 	b.renumber()
 	b.clean()
 	b.selects()
+	b.sets()
 	b.clean()
 	b.hoist()
+	b.renumber()
+	b.clean()
+	b.vectorize()
+	b.thread()
 	b.renumber()
 	b.clean()
 	b.combine()
@@ -38,6 +43,8 @@ func (b *builder) clean() {
 						drop.cut(x, 0)
 					}
 					x.If, x.Succs = nil, []*Block{keep}
+				} else if x.If.Op == Xor && isConst(x.If.Args[1], 1) && isTruth(x.If) {
+					x.If, x.Succs = x.If.Args[0], []*Block{x.Succs[1], x.Succs[0]}
 				}
 			}
 		}
@@ -86,9 +93,40 @@ func (b *builder) clean() {
 		for _, x := range order {
 			changed = b.skip(x) || changed
 		}
+		for _, x := range order {
+			changed = x.idle() || changed
+		}
 	}
 	b.rewrite()
 	b.sweep()
+}
+
+// idle ends a choice that makes no difference.
+func (x *Block) idle() bool {
+	if x.If == nil {
+		return false
+	}
+	var ends [2]*Block
+	var at [2]int
+	for i, y := range x.Succs {
+		p := x
+		if len(y.Preds) == 1 && len(y.Phis)+len(y.Values) == 0 && len(y.Succs) == 1 && y.Succs[0] != y {
+			p, y = y, y.Succs[0]
+		}
+		ends[i], at[i] = y, slices.Index(y.Preds, p)
+	}
+	if ends[0] != ends[1] || at[0] == at[1] {
+		return false
+	}
+	for _, p := range ends[0].Phis {
+		if find(p.Args[at[0]]) != find(p.Args[at[1]]) {
+			return false
+		}
+	}
+	drop := x.Succs[1]
+	x.If, x.Succs = nil, x.Succs[:1:1]
+	drop.cut(x, 0)
+	return true
 }
 
 // cut removes the n-th edge from p to x.
@@ -222,10 +260,10 @@ func resolve(v *Value) {
 	}
 }
 
-// acts says that an instruction does more than give a value.
-func (v *Value) acts() bool {
+// Acts says that an instruction does more than give a value.
+func (v *Value) Acts() bool {
 	switch v.Op {
-	case Store, Call, Free, Grow, Copy, Alloc:
+	case Store, Call, Free, Grow, Copy, Alloc, Map, Fill:
 		return true
 	}
 	return false
@@ -234,7 +272,7 @@ func (v *Value) acts() bool {
 // ordered says that an instruction reads memory as it is at that moment, so
 // that it has to stay where it is.
 func (v *Value) ordered() bool {
-	return v.acts() || v.Op == Same || v.Op == Digest || v.Op == Result || v.Op == Param || v.Op == Start || v.Op == Phi
+	return v.Acts() || v.Op == Same || v.Op == Digest || v.Op == Scan || v.Op == Fold || v.Op == Decimal || v.Op == Mask || v.Op == Result || v.Op == Param || v.Op == Start || v.Op == Phi
 }
 
 // sweep drops values that nothing uses, and counts the uses of the others.
@@ -255,7 +293,7 @@ func (b *builder) sweep() {
 	}
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
-			if v.acts() && v.Op != Alloc || v.Op == Param {
+			if v.Acts() && v.Op != Alloc || v.Op == Param {
 				need(v)
 			}
 		}
@@ -420,7 +458,9 @@ func (b *builder) selects() {
 		return n <= 2
 	}
 	for changed := true; changed; {
-		changed = false
+		if changed = b.unite(); changed {
+			b.clean()
+		}
 		for _, x := range b.Blocks {
 			if x.If == nil || len(x.Succs) != 2 || x.Succs[0] == x.Succs[1] {
 				continue
@@ -457,7 +497,7 @@ func (b *builder) selects() {
 			for _, p := range end.Phis {
 				u, w := p.Args[slices.Index(end.Preds, sides[0])], p.Args[slices.Index(end.Preds, sides[1])]
 				if u != w {
-					u = b.emit(Select, 0, x.If, u, w)
+					u = b.pick(x.If, u, w)
 				}
 				picked = append(picked, u)
 			}
@@ -478,6 +518,84 @@ func (b *builder) selects() {
 			b.clean()
 		}
 	}
+}
+
+// pick gives u if c is true, and else w.
+func (b *builder) pick(c, u, w *Value) *Value {
+	if isTruth(c) {
+		// Counting needs no choice.
+		if u.Op == Add && u.Args[0] == w && isConst(u.Args[1], 1) {
+			return b.op(Add, w, c)
+		}
+		if w.Op == Add && w.Args[0] == u && isConst(w.Args[1], 1) {
+			return b.op(Add, u, b.not(c))
+		}
+		if isConst(u, 1) && isConst(w, 0) {
+			return c
+		}
+	}
+	return b.emit(Select, 0, c, u, w)
+}
+
+// unite makes one choice of two where the second takes little time and one of
+// its ways is also one of the first.
+func (b *builder) unite() bool {
+	b.nests()
+	changed := false
+	for _, x := range b.Blocks {
+		if x.If == nil {
+			continue
+		}
+		for i, y := range x.Succs {
+			other := x.Succs[1-i]
+			if y.If == nil || y == other || len(y.Preds) != 1 || len(y.Phis) > 0 || other == x {
+				continue
+			}
+			// Tests of one byte become one. Others stay choices where they end
+			// a loop, which is easy to foresee.
+			one, _, _ := members(x.If)
+			two, _, _ := members(y.If)
+			alike := one != nil && one == two
+			at := slices.Index(y.Succs, other)
+			if at < 0 || y.Succs[1-at] == other || y.Succs[1-at] == y || !alike && (other.Depth != x.Depth || y.Depth != x.Depth || y.Succs[1-at].Depth != x.Depth) || !isTruth(x.If) || !isTruth(y.If) {
+				continue
+			}
+			steps := 0
+			for _, v := range y.Values {
+				if v.ordered() || v.Op == Load || v.Op == Div || v.Op == Mod {
+					steps = 100
+				}
+				if v.Op != Const {
+					steps++
+				}
+			}
+			p, q := slices.Index(other.Preds, x), slices.Index(other.Preds, y)
+			if steps > 3 && (!alike || steps > 50) || slices.ContainsFunc(other.Phis, func(v *Value) bool { return v.Args[p] != v.Args[q] }) {
+				continue
+			}
+			for _, v := range y.Values {
+				v.Block = x
+			}
+			x.Values = append(x.Values, y.Values...)
+			b.cur = x
+			first, second := x.If, y.If
+			if i == 0 {
+				first = b.not(first)
+			}
+			if at == 1 {
+				second = b.not(second)
+			}
+			x.If = b.op(Or, first, second)
+			next := y.Succs[1-at]
+			other.cut(y, 0)
+			next.Preds[slices.Index(next.Preds, y)] = x
+			x.Succs = []*Block{other, next}
+			y.Preds, y.Succs, y.Values, y.If = nil, nil, nil, nil
+			changed = true
+			break
+		}
+	}
+	return changed
 }
 
 // loop is a set of blocks that are left only from within and entered at head.
@@ -598,7 +716,7 @@ func (b *builder) combine() {
 			switch a := v.Args[at]; {
 			case a.Op == Add && v.Size == 1 && a.Args[1].Op != Const:
 				v.Args = append(append(v.Args[:at:at], a.Args[0]), a.Args[1])
-			case a.Op == AddShl && (a.Imm == 3 && v.Size == 8 || a.Imm == 0):
+			case a.Op == AddShl && (1<<a.Imm == v.Size || a.Imm == 0):
 				v.Args = append(append(v.Args[:at:at], a.Args[0]), a.Args[1])
 				v.Shift = int(a.Imm)
 			}

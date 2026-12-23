@@ -1,21 +1,91 @@
 use std.text
+use std.map
 
-struct Account { id: i64, balance: i64 }
+# The book is kept as a table from ids to balances, in the order the accounts
+# were opened. This is the list that the spec speaks of.
+def accounts(m: list[map.Entry[int, int]], n: int) -> list[Account]:
+    decreases n
+    if n <= 0: return []
+    return accounts(m, n - 1) + [Account(m[n - 1].key, m[n - 1].value)]
 
-fn find(book: [Account], id: i64) -> i64
-    ensures result == find(book, id)
-    ensures -1 <= result < len(book)
+def held(m: list[map.Entry[int, int]]) -> list[Account]:
+    return accounts(m, len(m))
+
+def fits(m: list[map.Entry[int, int]]) -> bool:
+    return all(0 <= e.value <= LIMIT for e in m)
+
+proof fn accounts_length(m: list[map.Entry[int, int]], n: int)
+    requires 0 <= n
+    ensures len(accounts(m, n)) == n
+    decreases n
 {
-    let mut at = -1
-    for i in range(len(book))
-        invariant at == position(book, id, i)
-        invariant -1 <= at < i
-    {
-        if book[i].id == id {
-            at = i
-        }
+    if n > 0 {
+        proof accounts_length(m, n - 1)
     }
-    return at
+}
+
+proof fn account_at(m: list[map.Entry[int, int]], n: int, i: int)
+    requires 0 <= i < n <= len(m)
+    ensures accounts(m, n)[i] == Account(m[i].key, m[i].value)
+    ensures n < len(m) or held(m)[i] == Account(m[i].key, m[i].value)
+    decreases n
+{
+    proof accounts_length(m, n - 1)
+    if i < n - 1 {
+        proof account_at(m, n - 1, i)
+    }
+}
+
+proof fn same_place(m: list[map.Entry[int, int]], id: int, n: int)
+    requires 0 <= n <= len(m)
+    ensures position(held(m), id, n) == map.find(m, id, n)
+    decreases n
+{
+    if n > 0 {
+        proof account_at(m, len(m), n - 1)
+        proof same_place(m, id, n - 1)
+    }
+}
+
+proof fn found(m: list[map.Entry[int, int]], id: int)
+    ensures find(held(m), id) == map.find(m, id, len(m))
+    ensures len(held(m)) == len(m)
+{
+    proof same_place(m, id, len(m))
+    proof accounts_length(m, len(m))
+}
+
+proof fn fits_after_push(m: list[map.Entry[int, int]], e: map.Entry[int, int])
+    requires fits(m) and 0 <= e.value <= LIMIT
+    ensures fits(m + [e])
+{
+}
+
+proof fn fits_after_set(m: list[map.Entry[int, int]], at: int, value: int)
+    requires fits(m) and 0 <= at < len(m) and 0 <= value <= LIMIT
+    ensures fits(set(m, at, map.Entry(m[at].key, value)))
+{
+}
+
+proof fn accounts_after_set(m: list[map.Entry[int, int]], at: int, value: int, n: int)
+    requires 0 <= at < len(m) and 0 <= n <= len(m)
+    ensures accounts(set(m, at, map.Entry(m[at].key, value)), n) == (set(accounts(m, n), at, Account(m[at].key, value)) if at < n else accounts(m, n))
+    decreases n
+{
+    if n > 0 {
+        proof accounts_length(m, n - 1)
+        proof accounts_after_set(m, at, value, n - 1)
+    }
+}
+
+proof fn accounts_after_push(m: list[map.Entry[int, int]], e: map.Entry[int, int], n: int)
+    requires n <= len(m)
+    ensures accounts(m + [e], n) == accounts(m, n)
+    decreases n
+{
+    if n > 0 {
+        proof accounts_after_push(m, e, n - 1)
+    }
 }
 
 proof fn position_in_range(book: list[Account], id: int, n: int)
@@ -60,67 +130,234 @@ proof fn transfer_never_overdraws(book: list[Account], source: int, target: int,
     proof position_in_range(book, target, len(book))
 }
 
-fn transfer(mut book: [Account], source: i64, target: i64, amount: i64)
-    requires all(0 <= a.balance <= LIMIT for a in book) and 0 <= amount < LIMIT
-    ensures book == transfer(old(book), source, target, amount)
-    ensures all(0 <= a.balance <= LIMIT for a in book)
+fn open(mut book: map.Map[i64, i64], id: i64, balance: i64)
+    requires fits(model(book)) and 0 <= balance <= LIMIT
+    ensures held(model(book)) == open(held(model(old(book))), id, balance)
+    ensures fits(model(book))
 {
-    let s = find(book, source)
-    let t = find(book, target)
+    ghost let before = model(book)
+    proof found(before, id)
+    if book.find(id) < 0 {
+        book.add(id, balance)
+        proof accounts_after_push(before, map.Entry(id, balance), len(before))
+        proof fits_after_push(before, map.Entry(id, balance))
+    }
+}
+
+proof fn moved(m: list[map.Entry[int, int]], s: int, t: int, amount: int)
+    requires 0 <= s < len(m) and 0 <= t < len(m) and s != t
+    ensures held(set(set(m, s, map.Entry(m[s].key, m[s].value - amount)), t, map.Entry(m[t].key, m[t].value + amount))) == set(set(held(m), s, Account(m[s].key, m[s].value - amount)), t, Account(m[t].key, m[t].value + amount))
+{
+    ghost let paid = set(m, s, map.Entry(m[s].key, m[s].value - amount))
+    proof accounts_after_set(m, s, m[s].value - amount, len(m))
+    proof accounts_after_set(paid, t, m[t].value + amount, len(m))
+}
+
+fn transfer(mut book: map.Map[i64, i64], source: i64, target: i64, amount: i64)
+    requires fits(model(book)) and 0 <= amount < LIMIT
+    ensures held(model(book)) == transfer(held(model(old(book))), source, target, amount)
+    ensures fits(model(book))
+{
+    ghost let before = model(book)
+    proof found(before, source)
+    proof found(before, target)
+    let s = book.find(source)
+    let t = book.find(target)
     if s < 0 or t < 0 or s == t {
         return
     }
-    if amount == 0 or amount > book[s].balance or book[t].balance + amount > LIMIT {
+    proof account_at(before, len(before), s)
+    proof account_at(before, len(before), t)
+    let from = book.entries()[s].value
+    let to = book.entries()[t].value
+    if amount == 0 or amount > from or to + amount > LIMIT {
+        assert not allowed(held(before), source, target, amount)
         return
     }
-    book[s] = Account(source, book[s].balance - amount)
-    book[t] = Account(target, book[t].balance + amount)
+    assert allowed(held(before), source, target, amount)
+    book.set_value(s, from - amount)
+    book.set_value(t, to + amount)
+    proof moved(before, s, t, amount)
+    proof fits_after_set(before, s, from - amount)
+    proof fits_after_set(set(before, s, map.Entry(before[s].key, from - amount)), t, to + amount)
 }
 
-fn enter(mut book: [Account], line: bytes)
-    requires all(0 <= a.balance <= LIMIT for a in book)
-    ensures book == entry(old(book), line)
-    ensures all(0 <= a.balance <= LIMIT for a in book)
+# What splitting a line at its commas gives, told by where they are. Only
+# lines with one or two are of interest.
+def cut(parts: list[bytes], input: bytes, start: int, first: int, second: int, end: int, commas: int) -> bool:
+    if commas == 0: return parts == [input[start:end]]
+    if commas == 1: return start <= first < end and parts == [input[start:first], input[first + 1:end]]
+    if commas == 2: return start <= first < second < end and parts == [input[start:first], input[first + 1:second], input[second + 1:end]]
+    return len(parts) > 3
+
+proof fn split_start(s: bytes, more: bytes, by: int, n: int)
+    requires n <= len(s)
+    ensures text.split_first(s + more, by, n) == text.split_first(s, by, n)
+    ensures len(text.split_first(s, by, n)) >= 1
+    decreases n
 {
-    let parts = text.split(line, ',')
-    for i in range(len(parts))
-        invariant all(text.is_number(parts[k]) for k in range(i))
-    {
-        if not text.is_number(parts[i]) {
-            return
-        }
+    if n > 0 {
+        proof split_start(s, more, by, n - 1)
     }
-    if len(parts) == 2 {
-        let id = text.number(parts[0])
-        if find(book, id) < 0 {
-            book.push(Account(id, text.number(parts[1])))
+}
+
+proof fn split_further(s: bytes, c: int, by: int)
+    ensures len(text.split(s, by)) >= 1
+    ensures c == by or text.split(s + [c], by) == set(text.split(s, by), len(text.split(s, by)) - 1, text.split(s, by)[len(text.split(s, by)) - 1] + [c])
+    ensures c != by or text.split(s + [c], by) == text.split(s, by) + [""]
+{
+    proof split_start(s, [c], by, len(s))
+}
+
+proof fn cut_further(input: bytes, start: int, first: int, second: int, end: int, commas: int)
+    requires 0 <= start <= end < len(input) and commas >= 0
+    requires cut(text.split(input[start:end], ','), input, start, first, second, end, commas)
+    ensures input[end] == ',' or cut(text.split(input[start:end + 1], ','), input, start, first, second, end + 1, commas)
+    ensures input[end] != ',' or cut(text.split(input[start:end + 1], ','), input, start, (end if commas == 0 else first), (end if commas == 1 else second), end + 1, commas + 1)
+{
+    assert input[start:end + 1] == input[start:end] + [input[end]]
+    proof split_further(input[start:end], input[end], ',')
+    assert input[end + 1:end + 1] == ""
+    if commas == 1 {
+        assert input[first + 1:end + 1] == input[first + 1:end] + [input[end]]
+    }
+    if commas == 2 {
+        assert input[second + 1:end + 1] == input[second + 1:end] + [input[end]]
+    }
+}
+
+proof fn line_further(input: bytes, done: list[bytes], start: int, end: int)
+    requires 0 <= start <= end < len(input)
+    requires text.split_first(input, '\n', end) == done + [input[start:end]]
+    ensures input[end] == '\n' or text.split_first(input, '\n', end + 1) == done + [input[start:end + 1]]
+    ensures input[end] != '\n' or text.split_first(input, '\n', end + 1) == done + [input[start:end]] + [input[end + 1:end + 1]]
+{
+    assert input[start:end + 1] == input[start:end] + [input[end]]
+}
+
+# Whether only digits and the commas are found from start to end.
+def tidy(input: bytes, start: int, first: int, second: int, end: int, commas: int) -> bool:
+    if commas == 0: return plain(input, start, end)
+    if commas == 1: return plain(input, start, first) and plain(input, first + 1, end)
+    if commas == 2: return plain(input, start, first) and plain(input, first + 1, second) and plain(input, second + 1, end)
+    return True
+
+def plain(input: bytes, start: int, end: int) -> bool:
+    return all(text.is_digit(input[i]) for i in range(start, end))
+
+proof fn tidy_further(input: bytes, start: int, first: int, second: int, end: int, commas: int)
+    requires tidy(input, start, first, second, end, commas) and commas >= 0
+    ensures not text.is_digit(input[end]) or tidy(input, start, first, second, end + 1, commas)
+    ensures tidy(input, start, (end if commas == 0 else first), (end if commas == 1 else second), end + 1, commas + 1)
+{
+    assert plain(input, end + 1, end + 1)
+}
+
+# The same as is_number, but quicker if s is known to have only digits.
+fn number_in(s: bytes, digits: bool) -> bool
+    requires not digits or all(text.is_digit(c) for c in s)
+    ensures result == text.is_number(s)
+{
+    if digits {
+        return 1 <= len(s) and len(s) <= 18
+    }
+    return text.is_number(s)
+}
+
+fn enter(mut book: map.Map[i64, i64], input: bytes, start: i64, first: i64, second: i64, end: i64, commas: i64, clean: bool)
+    requires fits(model(book)) and 0 <= start <= end <= len(input) and commas >= 0
+    requires cut(text.split(input[start:end], ','), input, start, first, second, end, commas)
+    requires not clean or tidy(input, start, first, second, end, commas)
+    ensures held(model(book)) == entry(held(model(old(book))), input[start:end])
+    ensures fits(model(book))
+{
+    if commas == 1 {
+        let id = input[start:first]
+        let balance = input[first + 1:end]
+        if number_in(id, clean) and number_in(balance, clean) {
+            open(mut book, text.number(id), text.number(balance))
         }
         return
     }
-    if len(parts) == 3 {
-        transfer(mut book, text.number(parts[0]), text.number(parts[1]), text.number(parts[2]))
+    if commas == 2 {
+        let source = input[start:first]
+        let target = input[first + 1:second]
+        let amount = input[second + 1:end]
+        if number_in(source, clean) and number_in(target, clean) and number_in(amount, clean) {
+            transfer(mut book, text.number(source), text.number(target), text.number(amount))
+        }
+    }
+}
+
+proof fn replay_start(lines: list[bytes], line: bytes, n: int)
+    requires n <= len(lines)
+    ensures replay(lines + [line], n) == replay(lines, n)
+    decreases n
+{
+    if n > 0 {
+        proof replay_start(lines, line, n - 1)
     }
 }
 
 fn ledger(input: bytes) -> bytes
     implements ledger
 {
-    let lines = text.split(input, '\n')
-    let mut book: [Account] = []
-    for i in range(len(lines))
-        invariant book == replay(lines, i)
-        invariant all(0 <= a.balance <= LIMIT for a in book)
+    let mut book = map.Map[i64, i64].new()
+    ghost let mut done: list[bytes] = []
+    let mut start = 0
+    let mut first = 0
+    let mut second = 0
+    let mut commas = 0
+    let mut clean = True
+    for i in range(len(input))
+        invariant 0 <= start <= i and 0 <= commas <= i
+        invariant text.split_first(input, '\n', i) == done + [input[start:i]]
+        invariant held(model(book)) == replay(done, len(done)) and fits(model(book))
+        invariant cut(text.split(input[start:i], ','), input, start, first, second, i, commas)
+        invariant not clean or tidy(input, start, first, second, i, commas)
     {
-        enter(mut book, lines[i])
+        let c = input[i]
+        proof line_further(input, done, start, i)
+        proof cut_further(input, start, first, second, i, commas)
+        if clean {
+            proof tidy_further(input, start, first, second, i, commas)
+        }
+        if c == ',' {
+            if commas == 0 {
+                first = i
+            }
+            if commas == 1 {
+                second = i
+            }
+            commas += 1
+        } else {
+            if c == '\n' {
+                enter(mut book, input, start, first, second, i, commas, clean)
+                proof replay_start(done, input[start:i], len(done))
+                ghost done = done + [input[start:i]]
+                start = i + 1
+                commas = 0
+                clean = True
+            } else {
+                if c < '0' or c > '9' {
+                    clean = False
+                }
+            }
+        }
     }
+    enter(mut book, input, start, first, second, len(input), commas, clean)
+    proof replay_start(done, input[start:len(input)], len(done))
+    let entries = book.entries()
     let mut out: bytes = []
-    for i in range(len(book))
-        invariant out == report(book, i)
+    for i in range(len(entries))
+        invariant out == report(held(entries), i)
     {
-        text.append_int(mut out, book[i].id)
+        proof account_at(entries, len(entries), i)
+        text.append_int(mut out, entries[i].key)
         out.push(',')
-        text.append_int(mut out, book[i].balance)
+        text.append_int(mut out, entries[i].value)
         out.push('\n')
     }
+    proof accounts_length(entries, len(entries))
     return out
 }

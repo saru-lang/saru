@@ -1,0 +1,247 @@
+package ir
+
+import "slices"
+
+// thread leads the way from one choice straight to where it is known to end
+// up. Code asks the same thing again and again once small functions are part
+// of their callers: whether an index is in range, or a result means failure.
+func (b *builder) thread() {
+	b.fresh()
+	b.dominators()
+	for budget := len(b.Blocks) + 50; budget > 0; budget-- {
+		if !b.threadOne() {
+			break
+		}
+		b.dominators()
+	}
+	b.clean()
+}
+
+// fresh forgets the variables that the code was made from.
+func (b *builder) fresh() {
+	for _, x := range b.Blocks {
+		x.defs, x.sealed, x.open = map[int]*Value{}, true, nil
+	}
+}
+
+func (b *builder) threadOne() bool {
+	for _, x := range b.Blocks {
+		if x.If == nil || len(x.Values) > 12 {
+			continue
+		}
+		if len(x.Preds) == 1 {
+			if r, ok := b.known(find(x.If), x); ok {
+				drop := x.Succs[r]
+				x.If, x.Succs = nil, []*Block{x.Succs[1-r]}
+				drop.cut(x, 0)
+				return true
+			}
+			continue
+		}
+		if slices.ContainsFunc(x.Preds, x.dominates) || slices.ContainsFunc(x.Values, (*Value).ordered) {
+			continue
+		}
+		for i, p := range x.Preds {
+			if len(p.Succs) == 2 && p.Succs[0] == p.Succs[1] || p.order >= x.order {
+				continue
+			}
+			cond := arriving(find(x.If), x, i)
+			r, ok := int64(0), cond.Op == Const
+			if ok {
+				r = min(cond.Imm, 1)
+			} else if r, ok = b.known(cond, p); !ok {
+				r, ok = onEdge(cond, p, x)
+			}
+			if ok {
+				b.detour(x, i, x.Succs[1-r])
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// arriving gives what v is when x is entered from its i-th predecessor. The
+// result need not be part of the code.
+func arriving(v *Value, x *Block, i int) *Value {
+	v = find(v)
+	if v.Block != x || v.Op == Const {
+		return v
+	}
+	if v.Op == Phi {
+		return find(v.Args[i])
+	}
+	if v.Op < Add || v.Op > In || v.Op >= Neg && v.Op <= MulSub || v.Op == High {
+		return v
+	}
+	w := &Value{Op: v.Op, Args: []*Value{arriving(v.Args[0], x, i), arriving(v.Args[1], x, i)}}
+	if w.Args[0].Op == Const && w.Args[1].Op == Const {
+		if n, ok := compute(v.Op, w.Args[0].Imm, w.Args[1].Imm); ok {
+			return &Value{Op: Const, Imm: n}
+		}
+	}
+	return w
+}
+
+// known tells whether a condition is true in x, from the choices that led
+// there.
+func (b *builder) known(c *Value, x *Block) (int64, bool) {
+	for range 40 {
+		if len(x.Preds) == 1 && x.Preds[0] != x {
+			if r, ok := onEdge(c, x.Preds[0], x); ok {
+				return r, true
+			}
+		}
+		if x.idom == x || x.idom == nil {
+			break
+		}
+		x = x.idom
+	}
+	return 0, false
+}
+
+// onEdge tells whether c is true when p has gone on to x.
+func onEdge(c *Value, p, x *Block) (int64, bool) {
+	if p.If == nil || p.Succs[0] == p.Succs[1] {
+		return 0, false
+	}
+	return follows(c, find(p.If), p.Succs[0] == x)
+}
+
+func follows(c, given *Value, holds bool) (int64, bool) {
+	if v, s, _ := members(given); v != nil {
+		if w, t, _ := members(c); w == v {
+			always, never := true, true
+			for i := range s {
+				if s[i] == holds {
+					always, never = always && t[i], never && !t[i]
+				}
+			}
+			return truth(always), always != never
+		}
+	}
+	// Both sides of an and hold if it does.
+	if given.Op == And && holds || given.Op == Or && !holds {
+		if isTruth(given) {
+			for _, g := range given.Args {
+				if r, ok := follows(c, g, holds); ok {
+					return r, true
+				}
+			}
+		}
+		return 0, false
+	}
+	same := func(v, w *Value) bool { return v == w || v.Op == Const && w.Op == Const && v.Imm == w.Imm }
+	if len(c.Args) != 2 || len(given.Args) != 2 {
+		return 0, false
+	}
+	x, y, p, q := find(c.Args[0]), find(c.Args[1]), find(given.Args[0]), find(given.Args[1])
+	straight, crossed := same(x, p) && same(y, q), same(x, q) && same(y, p)
+	switch {
+	case straight && c.Op == given.Op:
+		return truth(holds), true
+	case crossed && (c.Op == Lt && given.Op == Le || c.Op == Le && given.Op == Lt || c.Op == Ult && given.Op == Ule || c.Op == Ule && given.Op == Ult):
+		return truth(!holds), true
+	case straight && (c.Op == Eq && given.Op == Ne || c.Op == Ne && given.Op == Eq):
+		return truth(!holds), true
+	case straight && c.Op == Ult && given.Op == Lt && !holds:
+		// What an index without a sign is compared to is never negative.
+		return 0, true
+	case crossed && c.Op == Ult && given.Op == Le && holds:
+		return 0, true
+	}
+	return 0, false
+}
+
+// detour gives the i-th way into x a copy of x that goes on to y.
+func (b *builder) detour(x *Block, i int, y *Block) {
+	p := x.Preds[i]
+	z := b.block()
+	z.sealed, z.Cold = true, x.Cold
+	copies := map[*Value]*Value{}
+	swap := func(v *Value) *Value {
+		v = find(v)
+		if w := copies[v]; w != nil {
+			return w
+		}
+		return v
+	}
+	for _, v := range x.Phis {
+		copies[v] = find(v.Args[i])
+	}
+	b.cur = z
+	for _, v := range x.Values {
+		w := *v
+		w.ID, w.Block, w.same = b.id(), z, nil
+		w.Args = slices.Clone(v.Args)
+		for k, a := range w.Args {
+			w.Args[k] = swap(a)
+		}
+		if w.Mem != nil {
+			w.Mem = swap(w.Mem)
+		}
+		z.Values = append(z.Values, &w)
+		copies[v] = &w
+	}
+	at := slices.Index(y.Preds, x)
+	for _, v := range y.Phis {
+		v.Args = append(slices.Clone(v.Args), swap(v.Args[at]))
+	}
+	y.Preds = append(slices.Clone(y.Preds), z)
+	z.Preds, z.Succs = []*Block{p}, []*Block{y}
+	p.Succs[slices.Index(p.Succs, x)] = z
+	x.removePred(i)
+	// What x computed may now come from its copy instead.
+	for v, w := range copies {
+		b.mend(v, map[*Block]*Value{x: v, z: w})
+	}
+	for _, v := range x.Phis {
+		trivial(v)
+	}
+}
+
+// mend makes each use of v outside its own block speak of the last of places
+// on the way there.
+func (b *builder) mend(v *Value, places map[*Block]*Value) {
+	b.vars++
+	n := b.vars
+	if v.State {
+		n = -n
+	}
+	for x, w := range places {
+		x.defs[n] = w
+	}
+	read := func(at *Value, from *Block) *Value {
+		if find(at) == v {
+			return b.readIn(n, from)
+		}
+		return at
+	}
+	for _, u := range b.Blocks {
+		for _, p := range slices.Clone(u.Phis) {
+			if len(p.Args) != len(u.Preds) {
+				continue
+			}
+			for k := range p.Args {
+				p.Args[k] = read(p.Args[k], u.Preds[k])
+			}
+		}
+		if places[u] != nil {
+			continue // it comes before what it defines, or is defined there
+		}
+		for _, w := range u.Values {
+			for k := range w.Args {
+				w.Args[k] = read(w.Args[k], u)
+			}
+			if w.Mem != nil {
+				w.Mem = read(w.Mem, u)
+			}
+		}
+		for k := range u.Out {
+			u.Out[k] = read(u.Out[k], u)
+		}
+		if u.If != nil {
+			u.If = read(u.If, u)
+		}
+	}
+}

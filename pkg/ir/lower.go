@@ -359,6 +359,11 @@ func (l *lowering) simple(e *core.Expr) *Value {
 	case core.And, core.Or:
 		x, y := l.simple(e.Args[0]), l.simple(e.Args[1])
 		if e.Kind == core.And {
+			// A length is never negative, so one comparison of numbers without
+			// a sign tells whether an index is in range.
+			if x.Op == Le && isConst(x.Args[0], 0) && y.Op == Lt && y.Args[0] == x.Args[1] && e.Args[1].Args[1].Kind == core.Len {
+				return l.op(Ult, y.Args[0], y.Args[1])
+			}
 			return l.op(And, x, y)
 		}
 		// Written with and, so that x < 'a' or x > 'z' is one comparison too.
@@ -480,6 +485,12 @@ func (l *lowering) stmt(s *core.Stmt) {
 	case core.Block:
 		l.lower(s.Then)
 	case core.If:
+		if e := pushes([]*core.Stmt{s}); e != nil {
+			vars := l.fresh(1)
+			l.pushed([]*core.Stmt{s}, vars)
+			l.apply(e, l.reads(vars))
+			return
+		}
 		yes, no, end := l.block(), l.block(), l.block()
 		l.cond(s.Expr, yes, no)
 		l.begin(yes)
@@ -503,6 +514,55 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.finish(s)
 		l.begin(l.block())
 	}
+}
+
+func last(b []*core.Stmt) int {
+	at := len(b) - 1
+	for at >= 0 && b[at].Ghost {
+		at--
+	}
+	return at
+}
+
+// pushes says that every way through b ends by adding one word to the same
+// sequence. One of those statements stands for all.
+func pushes(b []*core.Stmt) *core.Expr {
+	at := last(b)
+	if at < 0 {
+		return nil
+	}
+	switch s := b[at]; {
+	case s.Kind == core.If:
+		x, y := pushes(s.Then), pushes(s.Else)
+		if x != nil && y != nil && x.Args[0].Args[0].Name == y.Args[0].Args[0].Name {
+			return x
+		}
+	case s.Kind == core.Do && s.Expr.Kind == core.Builtin && s.Expr.Name == "push":
+		if e := s.Expr; e.Args[0].Args[0].Kind == core.Var && scalar(e.Args[1].Type) {
+			return e
+		}
+	}
+	return nil
+}
+
+// pushed runs b but for the last step, and keeps the word to be added in vars.
+func (l *lowering) pushed(b []*core.Stmt, vars []int) {
+	at := last(b)
+	l.lower(b[:at])
+	s := b[at]
+	if s.Kind == core.Do {
+		l.writes(vars, l.value(s.Expr.Args[1]))
+		return
+	}
+	yes, no, end := l.block(), l.block(), l.block()
+	l.cond(s.Expr, yes, no)
+	l.begin(yes)
+	l.pushed(s.Then, vars)
+	l.jump(end)
+	l.begin(no)
+	l.pushed(s.Else, vars)
+	l.jump(end)
+	l.begin(end)
 }
 
 func (l *lowering) bind(name string, t *core.Type, vs []*Value) {
@@ -864,6 +924,11 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if len(e.Args) > 1 {
 		given = l.value(e.Args[1])
 	}
+	return l.apply(e, given)
+}
+
+// apply changes a sequence, with an argument that is known.
+func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 	p := l.place(e.Args[0].Args[0])
 	if e.Name == "replace" {
 		old := l.get(p)
@@ -881,7 +946,7 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	case "append":
 		n := l.op(Add, v[1], given[1])
 		v = l.room(v, n, t)
-		c := l.emit(Copy, 0, l.element(v[0], v[1], t), given[0], l.op(Mul, given[1], l.num(stride)))
+		c := l.emit(Copy, 0, l.element(v[0], v[1], t), given[0], l.op(Mul, given[1], l.num(stride)), l.op(Mul, l.op(Sub, v[2], v[1]), l.num(stride)))
 		for k := range l.words(t) {
 			l.write(l.class(t, k), c)
 		}

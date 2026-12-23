@@ -44,26 +44,35 @@ const (
 	Le
 	Ult
 	Ule
-	Select // Args[1] if Args[0], else Args[2]
-	Load   // from Args[0] + Args[1] << Shift + Imm; there may be no Args[1]
-	Store  // Args[0] at Args[1] + Args[2] << Shift + Imm
-	Data   // the address of the constant bytes Sym
-	Seed   // a number that is chosen when the program starts
-	Slot   // the address of Imm bytes in the frame
-	Call   // of Sym
-	Result // word Imm of what Args[0] gives
-	Alloc  // of Args[0] bytes
-	Free   // of Args[1] bytes at Args[0]
-	Grow   // room for Args[3] elements of Imm bytes in the memory Args[0] with length Args[1] and capacity Args[2]
-	Copy   // Args[2] bytes from Args[1] to Args[0]
-	Same   // whether Args[2] bytes at Args[0] and Args[1] are equal
-	Digest // a hash of Args[1] bytes at Args[0], begun with Args[2]
-	Start  // the state of memory when the function starts
+	In      // whether Args[0] is below 64 and that bit, counted from the top, is set in Args[1]
+	Select  // Args[1] if Args[0], else Args[2]
+	Load    // from Args[0] + Args[1] << Shift + Imm; there may be no Args[1]
+	Store   // Args[0] at Args[1] + Args[2] << Shift + Imm
+	Data    // the address of the constant bytes Sym
+	Seed    // a number that is chosen when the program starts
+	Slot    // the address of Imm bytes in the frame
+	Call    // of Sym
+	Result  // word Imm of what Args[0] gives
+	Alloc   // of Args[0] bytes
+	Free    // of Args[1] bytes at Args[0]
+	Grow    // room for Args[3] elements of Imm bytes in the memory Args[0] with length Args[1] and capacity Args[2]
+	Copy    // Args[2] bytes from Args[1] to Args[0], where there is room for Args[3]
+	Same    // whether Args[2] bytes at Args[0] and Args[1] are equal
+	Digest  // a hash of Args[1] bytes at Args[0], begun with Args[2]
+	Scan    // how many of Args[0] rounds pass Lane, given Size addresses and then other bytes
+	Map     // Args[0] rounds of Lane write their bytes to Args[1]
+	Fill    // Args[0] elements of Imm bytes at Args[1] with Args[2]
+	Fold    // adds Args[0] rounds of Lane to Args[1], and that sum each time to Args[2] if Shift is set
+	Decimal // the number that Args[0] bytes at Args[1] give if each counts ten times the next; at most 16
+	Repunit // the number written as Args[0] ones, of which there are at most 16
+	Mask    // which of the next 64 rounds of Lane, or Args[0] if there are fewer, are true
+	Low     // the place of the lowest bit that is set
+	Start   // the state of memory when the function starts
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
-	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "select", "load", "store", "data", "seed", "slot", "call", "result", "alloc",
-	"free", "grow", "copy", "same", "digest", "start"}
+	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "call", "result", "alloc",
+	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start"}
 
 // Value is a word that an instruction computes, or a state of memory.
 type Value struct {
@@ -80,6 +89,8 @@ type Value struct {
 	// State marks a value that is a state of memory and takes no register.
 	State bool
 	Block *Block
+	// Lane is what a Scan, Map or Fold does with sixteen bytes at once.
+	Lane *Lane
 
 	same *Value // set when another value takes this one's place
 	uses int
@@ -175,7 +186,8 @@ func (f *Func) String() string {
 // Construction of Static Single Assignment Form" by Braun and others.
 type builder struct {
 	*Func
-	cur *Block
+	cur  *Block
+	vars int // how many variables there are for what thread takes apart
 }
 
 func (b *builder) block() *Block {
@@ -362,7 +374,16 @@ func compute(op Op, x, y int64) (int64, bool) {
 	return 0, false
 }
 
-func isTruth(v *Value) bool { return v.Op >= Eq && v.Op <= Ule || v.Op == Const && uint64(v.Imm) < 2 }
+// isTruth says that v is 0 or 1 because it is the result of a test.
+func isTruth(v *Value) bool {
+	switch v.Op {
+	case Const:
+		return uint64(v.Imm) < 2
+	case And, Or, Xor:
+		return isTruth(v.Args[0]) && isTruth(v.Args[1])
+	}
+	return v.Op >= Eq && v.Op <= In
+}
 
 // op computes a word from two, in the simplest way that gives the same.
 func (b *builder) op(op Op, x, y *Value) *Value {
@@ -378,6 +399,23 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 			x, y = y, x
 		}
 	}
+	if op >= Eq && op <= Ule && (y.Op == Const && isByte(x) || x.Op == Const && isByte(y)) {
+		// What no byte can be needs no test.
+		never, always := true, true
+		for i := range int64(256) {
+			p, q := x.Imm, y.Imm
+			if x.Op != Const {
+				p = i
+			} else {
+				q = i
+			}
+			r, _ := compute(op, p, q)
+			never, always = never && r == 0, always && r == 1
+		}
+		if never || always {
+			return b.num(truth(always))
+		}
+	}
 	switch op {
 	case Add:
 		switch {
@@ -391,9 +429,16 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 			return y.Args[0]
 		}
 	case Sub:
+		p, q, off := x, y, int64(0)
+		if p.Op == Add && p.Args[1].Op == Const {
+			p, off = find(p.Args[0]), p.Args[1].Imm
+		}
+		if q.Op == Add && q.Args[1].Op == Const {
+			q, off = find(q.Args[0]), off-q.Args[1].Imm
+		}
 		switch {
-		case x == y:
-			return b.num(0)
+		case p == q:
+			return b.num(off)
 		case y.Op == Const:
 			return b.op(Add, x, b.num(-y.Imm))
 		case isConst(x, 0):
@@ -456,6 +501,12 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 		if x == y || isConst(y, 0) {
 			return x
 		}
+		// Outside of a range is not in it.
+		if p, q := opposite(x), opposite(y); p != nil && q != nil {
+			if r := b.within(p, q); r != nil {
+				return b.not(r)
+			}
+		}
 	case Eq, Ne:
 		if x == y {
 			return b.num(truth(op == Eq))
@@ -504,6 +555,18 @@ func (b *builder) within(x, y *Value) *Value {
 	return b.op(Ule, b.op(Sub, v, b.num(low)), b.num(high-low))
 }
 
+// opposite gives a comparison that is true when x is not, without adding it to
+// the code.
+func opposite(x *Value) *Value {
+	switch x.Op {
+	case Lt:
+		return &Value{Op: Le, Args: []*Value{x.Args[1], x.Args[0]}}
+	case Le:
+		return &Value{Op: Lt, Args: []*Value{x.Args[1], x.Args[0]}}
+	}
+	return nil
+}
+
 func (b *builder) not(x *Value) *Value {
 	x = find(x)
 	switch x.Op {
@@ -521,6 +584,9 @@ func (b *builder) not(x *Value) *Value {
 		return b.op(Ule, x.Args[1], x.Args[0])
 	case Ule:
 		return b.op(Ult, x.Args[1], x.Args[0])
+	}
+	if x.Op == Xor && isConst(x.Args[1], 1) {
+		return x.Args[0]
 	}
 	return b.op(Xor, x, b.num(1))
 }

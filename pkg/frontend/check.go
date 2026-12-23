@@ -548,9 +548,12 @@ func (c *checker) stmt(s *core.Stmt) {
 	switch s.Kind {
 	case core.Let:
 		if s.Ghost {
-			s.Expr = c.ghost(s.Expr, nil)
+			if s.Type != nil {
+				s.Type = c.resolve(s.Pos, s.Type, false)
+			}
+			s.Expr = c.ghost(s.Expr, s.Type)
 			s.Type = s.Expr.Type
-			c.declare(s.Pos, s.Name, &binding{typ: s.Type, ghost: true})
+			c.declare(s.Pos, s.Name, &binding{typ: s.Type, ghost: true, mut: s.Mut})
 		} else {
 			if s.Type != nil {
 				s.Type = c.resolve(s.Pos, s.Type, true)
@@ -563,6 +566,18 @@ func (c *checker) stmt(s *core.Stmt) {
 		}
 		s.Name = c.scope[s.Name].id
 	case core.Assign:
+		if s.Ghost {
+			b := c.lookup(s.Place)
+			if !b.ghost {
+				core.Fail(s.Pos, "ghost", "%s exists when the program runs, so a proof cannot change it", s.Place.Name)
+			}
+			if !b.mut {
+				core.Fail(s.Pos, "immutable", "%s is not declared mut", s.Place.Name)
+			}
+			s.Place.Name, s.Place.Type = b.id, b.typ
+			s.Expr = c.ghost(s.Expr, b.typ)
+			return
+		}
 		c.assign(s)
 	case core.Do:
 		if s.Ghost {

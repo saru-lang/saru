@@ -24,7 +24,7 @@ import (
 	"github.com/saltbo/attest/std"
 )
 
-var packages = []string{"../../examples/basics", "../../examples/search"}
+var packages = []string{"../../examples/basics", "../../examples/search", "testdata/shapes"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -68,11 +68,13 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
-	for _, p := range examples(t) {
-		r := check(t, load(t, p))
-		for _, d := range r.Diagnostics {
-			t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
-		}
+	for _, p := range append(examples(t), "testdata/shapes") {
+		t.Run(filepath.Base(p), func(t *testing.T) {
+			t.Parallel()
+			for _, d := range check(t, load(t, p)).Diagnostics {
+				t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
+			}
+		})
 	}
 }
 
@@ -104,6 +106,10 @@ spec clear(before: list[int]) -> after: list[int]:
 		{"out of range", `fn first(xs: [i64]) -> i64 implements first { return xs[len(xs)] }`, "unproved", "out of range"},
 		{"endless loop", `fn double(x: i64) -> i64 implements double { while x == x decreases 0 { }
 return 2 * x }`, "unproved", "does not finish"},
+		{"number too large", `fn first(xs: [i64]) -> i64 implements first {
+let mut small: [u16] = []
+small.push(xs[0])
+return small[0] }`, "unproved", "does not fit in u16"},
 		{"does nothing", `fn clear(mut xs: view [i64]) implements clear { }`, "unproved", "clear("},
 		{"weaker contract", `fn first(xs: [i64]) -> i64 implements first requires len(xs) > 5 { return xs[0] }`, "weakened-spec", ""},
 		{"circular lemma", `proof fn lie(x: int) ensures 1 == 2 decreases x { proof lie(x) }`, "unproved", ""},
@@ -277,6 +283,32 @@ struct S implements Sized { n: i64
 }
 fn f[T: Sized](xs: [T]) { assert all(x.size_of() >= 0 for x in xs) }
 fn g(s: S) { f([s.clone()]) }`,
+		"small numbers": `
+struct Mixed { a: u8, b: u32, c: u16, d: i64 }
+fn f(n: i64, m: Mixed) -> i64
+    requires 0 <= n < 70000
+    ensures result == n + m.a + m.b + m.c
+{
+    let mut ns: [u32] = [1, 2]
+    ns.push(n)
+    let wide: u32 = m.c
+    assert m.b < 4294967296 and m.c < 65536
+    return ns[2] + m.a + m.b + wide
+}`,
+		"ghost state": `
+fn f(xs: [i64]) -> i64
+    ensures result == len(xs)
+{
+    ghost let mut seen: list[int] = []
+    let mut n = 0
+    for i in range(len(xs))
+        invariant n == i and len(seen) == i
+    {
+        ghost seen = seen + [xs[i]]
+        n += 1
+    }
+    return n
+}`,
 		"generics": `
 struct Pair[A, B] { a: A, b: B
     fn swap(take self) -> Pair[B, A] ensures result.a == self.b and result.b == self.a {
@@ -457,6 +489,9 @@ spec ops(a: int, b: int) -> int:
 spec even(n: int) -> bool:
     require n >= 0
     return n % 2 == 0
+spec kept(n: int, step: int) -> xs: list[int]:
+    require 0 <= n <= 1000 and 0 <= step <= 1000
+    check len(xs) == 9 and all(xs[i] == (n * 1000 + step * i) * 3000 for i in range(9))
 `,
 		"ops.impl": `
 fn helper(a: i64, b: i64) -> i64
@@ -471,6 +506,38 @@ fn ops(a: i64, b: i64) -> i64 implements ops {
     return a - b
 }
 fn even(n: i64) -> bool implements even { return n % 2 == 0 }
+struct Mixed { a: u8, b: u32, c: u16, d: i64 }
+fn kept(n: i64, step: i64) -> [i64] implements kept {
+    let mut xs: [i64] = []
+    for i in range(9)
+        invariant len(xs) == i and all(xs[k] == (n * 1000 + step * k) * 3000 for k in range(i))
+        invariant all(0 <= x < 4294967296 for x in xs)
+    {
+        assert 0 <= step * i <= 8000
+        xs.push((n * 1000 + step * i) * 3000)
+    }
+    let mut mixed: [Mixed] = []
+    let mut shorts: [u16] = []
+    let mut words: [u32] = []
+    for i in range(len(xs))
+        invariant len(mixed) == i and len(shorts) == i and len(words) == i
+        invariant all(mixed[k].a == xs[k] % 256 and mixed[k].b == xs[k] and mixed[k].c == xs[k] % 65536 and mixed[k].d == xs[k] for k in range(i))
+        invariant all(shorts[k] == xs[k] % 65536 and words[k] == xs[k] for k in range(i))
+    {
+        mixed.push(Mixed(xs[i] % 256, xs[i], xs[i] % 65536, xs[i]))
+        shorts.push(xs[i] % 65536)
+        words.push(xs[i])
+    }
+    let mut out: [i64] = []
+    for i in range(len(xs))
+        invariant len(out) == i and all(out[k] == xs[k] for k in range(i))
+    {
+        let m = mixed[i].clone()
+        let d = m.a + m.b + m.c - m.a - m.c
+        out.push(d - shorts[i] + m.c + words[i] - m.d)
+    }
+    return out
+}
 `}
 	sources := []map[string]string{files}
 	for _, p := range packages {

@@ -119,13 +119,13 @@ func constant(v *ir.Value, at int) bool {
 		return at > 0 && n == 0
 	case ir.Sub, ir.Neg:
 		return n == 0
-	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Same, ir.Digest, ir.Copy, ir.Phi:
+	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Same, ir.Digest, ir.Copy, ir.Phi, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
 		return true
 	}
 	return false
 }
 
-func compares(v *ir.Value) bool { return v.Op >= ir.Eq && v.Op <= ir.Ule }
+func compares(v *ir.Value) bool { return v.Op >= ir.Eq && v.Op <= ir.In }
 
 func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.Start && !a.fused[v] }
 
@@ -181,14 +181,19 @@ func harm(v *ir.Value, known func(string) regs) regs {
 		}
 		return first(4)
 	case ir.Same, ir.Grow:
+		if v.Op == ir.Same && small(v) {
+			return 0
+		}
 		return first(5)
 	case ir.Digest:
 		return first(6)
+	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+		return first(len(v.Args) + 2)
 	}
 	return 0
 }
 
-// small says that a copy is done in place.
+// small says that a copy or comparison is done in place.
 func small(v *ir.Value) bool {
 	n := v.Args[2]
 	return n.Op == ir.Const && n.Imm <= 16
@@ -284,12 +289,12 @@ func allocate(f *ir.Func, known func(string) regs) *allocation {
 			case ir.Param:
 				close(v, 0)
 				continue
-			case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest:
+			case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
 				for _, r := range a.results[v] {
 					close(r, at+1)
 				}
 				bad := harm(v, known)
-				a.leaf = a.leaf && v.Op == ir.Copy && small(v)
+				a.leaf = a.leaf && ((v.Op == ir.Copy || v.Op == ir.Same) && small(v) || v.Op >= ir.Scan && v.Op <= ir.Mask)
 				for r := reg(0); r < 31; r++ {
 					if bad.has(r) {
 						fixed[r] = append(fixed[r], span{at, at + 1})
@@ -363,6 +368,9 @@ func (a *allocation) share() {
 		for _, p := range b.Phis {
 			for _, v := range p.Args {
 				x, y := a.lives[p], a.lives[v]
+				if v.Op == ir.Const {
+					continue // it is made anew where it is needed
+				}
 				if x == nil || y == nil || len(x.spans) == 0 || len(y.spans) == 0 {
 					continue
 				}
@@ -390,11 +398,11 @@ func (a *allocation) hint() {
 			switch v.Op {
 			case ir.Param, ir.Result:
 				near(v, int(v.Imm))
-			case ir.Alloc, ir.Same, ir.Digest:
+			case ir.Alloc, ir.Same, ir.Digest, ir.Scan, ir.Decimal, ir.Mask:
 				near(v, 0)
 			}
 			switch v.Op {
-			case ir.Call, ir.Alloc, ir.Free, ir.Same, ir.Digest, ir.Grow, ir.Copy:
+			case ir.Call, ir.Alloc, ir.Free, ir.Same, ir.Digest, ir.Grow, ir.Copy, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
 				for i, x := range v.Args {
 					near(x, i)
 				}

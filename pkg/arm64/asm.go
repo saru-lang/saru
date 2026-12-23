@@ -24,6 +24,7 @@ const (
 	hs cond = 2
 	hi cond = 8
 	ge cond = 10
+	gt cond = 12
 	lo cond = 3
 	ls cond = 9
 	lt cond = 11
@@ -70,6 +71,7 @@ func (a *asm) udiv(d, n, m reg)           { a.rrr(0x9AC00800, d, n, m) }
 func (a *asm) msub(d, n, m, s reg)        { a.rrr(0x9B008000|uint32(s)<<10, d, n, m) }
 func (a *asm) mov(d, m reg)               { a.rrr(0xAA0003E0, d, 0, m) }
 func (a *asm) cmp(n, m reg)               { a.rrr(0xEB000000, zr, n, m) }
+func (a *asm) subs(d, n, m reg)           { a.rrr(0xEB000000, d, n, m) }
 func (a *asm) cset(d reg, c cond)         { a.emit(0x9A9F07E0 | (uint32(c)^1)<<12 | uint32(d)) }
 func (a *asm) addSP(d, n, m reg)          { a.rrr(0x8B206000, d, n, m) }
 func (a *asm) subSP(d, n, m reg)          { a.rrr(0xCB206000, d, n, m) }
@@ -182,9 +184,12 @@ func (a *asm) lsri(d, n reg, by int) {
 func (a *asm) umulh(d, n, m reg)            { a.rrr(0x9BC07C00, d, n, m) }
 func (a *asm) madd(d, n, m, s reg)          { a.rrr(0x9B000000|uint32(s)<<10, d, n, m) }
 func (a *asm) addShift(d, n, m reg, by int) { a.rrr(0x8B000000|uint32(by)<<10, d, n, m) }
-func (a *asm) csel(d, n, m reg, c cond)     { a.rrr(0x9A800000|uint32(c)<<12, d, n, m) }
-func (a *asm) clz(d, n reg)                 { a.emit(0xDAC01000 | uint32(n)<<5 | uint32(d)) }
-func (a *asm) cmni(n reg, imm int)          { a.imm12(0xB1000000, zr, n, imm) }
+func (a *asm) addShiftRight(d, n, m reg, by int) {
+	a.rrr(0x8B400000|uint32(by)<<10, d, n, m)
+}
+func (a *asm) csel(d, n, m reg, c cond) { a.rrr(0x9A800000|uint32(c)<<12, d, n, m) }
+func (a *asm) clz(d, n reg)             { a.emit(0xDAC01000 | uint32(n)<<5 | uint32(d)) }
+func (a *asm) cmni(n reg, imm int)      { a.imm12(0xB1000000, zr, n, imm) }
 
 // near loads and stores size bytes at a small distance from n.
 func (a *asm) near(op uint32, t, n reg, off int) {

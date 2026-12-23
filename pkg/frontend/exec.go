@@ -219,11 +219,11 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 // fit requires a value to have the wanted type, or to be a number that can be
 // stored as one.
 func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
-	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Kind == core.U8 {
+	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Narrow() > 0 || e.Type.Narrow() > 0 && e.Type.Narrow() < want.Narrow() {
 		return e
 	}
-	if want.Kind == core.U8 && e.Type.Kind == core.I64 {
-		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: octet, Args: []*core.Expr{e}}
+	if want.Narrow() > 0 && (e.Type.Kind == core.I64 || e.Type.Narrow() > 0) {
+		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
 	}
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	return nil

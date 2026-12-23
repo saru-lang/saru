@@ -89,7 +89,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any old len set size hash int bool i64 u8 list bytes True False result match case is const use`) {
+		all any old len set size hash int bool i64 u8 u16 u32 list bytes True False result match case is const use`) {
 		reserved[w] = true
 	}
 }
@@ -180,6 +180,10 @@ func (p *parser) typ(machine bool) *core.Type {
 		return word64
 	case t.text == "u8" && machine:
 		return octet
+	case t.text == "u16" && machine:
+		return &core.Type{Kind: core.U16}
+	case t.text == "u32" && machine:
+		return &core.Type{Kind: core.U32}
 	case t.text == "int" && !machine:
 		return integer
 	case t.text == "list" && !machine:
@@ -197,7 +201,7 @@ func (p *parser) typ(machine bool) *core.Type {
 	}
 	forms := "int, bool, bytes, list[...] or a declared type"
 	if machine {
-		forms = "i64, u8, bool, bytes, [...], view [...] or a declared type"
+		forms = "i64, u8, u16, u32, bool, bytes, [...], view [...] or a declared type"
 	}
 	core.Fail(t.pos, "syntax", "expected %s, found %q", forms, t.text)
 	return nil
@@ -678,9 +682,20 @@ func (p *parser) stmt() []*core.Stmt {
 	one := []*core.Stmt{s}
 	switch {
 	case p.accept("ghost"):
-		p.expect("let")
-		s.Kind, s.Ghost = core.Let, true
+		s.Ghost = true
+		if !p.accept("let") {
+			// A new value for a variable that exists only in proofs.
+			s.Kind, s.Place = core.Assign, node(core.Var, t.pos)
+			s.Place.Name = p.name().text
+			p.expect("=")
+			s.Expr = p.expr()
+			break
+		}
+		s.Kind, s.Mut = core.Let, p.accept("mut")
 		s.Name = p.name().text
+		if p.accept(":") {
+			s.Type = p.typ(false)
+		}
 		p.expect("=")
 		s.Expr = p.expr()
 	case p.accept("let"):

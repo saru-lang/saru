@@ -124,8 +124,8 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 	switch t.Kind {
 	case core.I64:
 		return []*kernel.Term{machineInt(v)}
-	case core.U8:
-		return []*kernel.Term{between(0, 255, v)}
+	case core.U8, core.U16, core.U32:
+		return []*kernel.Term{between(0, 1<<t.Narrow()-1, v)}
 	case core.Slice, core.Vec:
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
 	case core.Named:

@@ -82,8 +82,8 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		args[i] = m.run(a, at)
 	}
 	if e.Kind == core.Fit {
-		if n := args[0].I; n.Sign() < 0 || n.BitLen() > 8 {
-			fail(e.Pos, "%s does not fit in u8", n)
+		if n := args[0].I; n.Sign() < 0 || n.BitLen() > e.Type.Narrow() {
+			fail(e.Pos, "%s does not fit in %s", n, e.Type)
 		}
 		return args[0]
 	}

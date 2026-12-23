@@ -174,8 +174,8 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 	switch t.Kind {
 	case core.Bool:
 		return BoolValue(g.r.Intn(2) == 0)
-	case core.U8:
-		return IntValue(int64(g.r.Intn(256)))
+	case core.U8, core.U16, core.U32:
+		return IntValue(g.r.Int63n(1 << t.Narrow()))
 	case core.I64, core.Int:
 		if g.wild && g.r.Intn(8) == 0 {
 			return IntValue(extremes[g.r.Intn(len(extremes))])

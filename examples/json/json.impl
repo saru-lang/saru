@@ -1,7 +1,3 @@
-enum Json { Null, Bool(value: bool), Number(digits: bytes), Text(raw: bytes), Array(items: [Json]), Object(members: [Member]) }
-struct Member { key: bytes, value: Json }
-enum Read { Bad, Good(value: Json, end: i64) }
-
 fn char(s: bytes, i: i64) -> i64
     ensures result == char(s, i)
     ensures -1 <= result <= 255
@@ -154,243 +150,269 @@ fn is_unicode(s: bytes, at: i64) -> bool
 fn after_string(s: bytes, at: i64) -> i64
     requires 0 <= at <= len(s)
     ensures result == after_string(s, at)
-    ensures result == -1 or at < result <= len(s)
+    ensures result == -1 or at < result <= len(s) and s[result - 1] == '"'
 {
     let mut i = at
-    while i < len(s) and s[i] >= ' ' and s[i] != '"'
+    while True
         invariant at <= i <= len(s)
         invariant after_string(s, i) == after_string(s, at)
         decreases len(s) - i
     {
-        if s[i] != '\\' {
+        ghost let from = i
+        while i < len(s) and s[i] >= ' ' and s[i] != '"' and s[i] != '\\'
+            invariant from <= i <= len(s)
+            invariant after_string(s, i) == after_string(s, at)
+            decreases len(s) - i
+        {
+            assert char(s, i) == s[i]
             i += 1
+        }
+        let c = char(s, i)
+        if c == '"' {
+            return i + 1
+        }
+        if c != '\\' {
+            return -1
+        }
+        let e = char(s, i + 1)
+        if is_escaped(e) {
+            i += 2
         } else {
-            let c = char(s, i + 1)
-            if is_escaped(c) {
-                i += 2
-            } else {
-                if c != 'u' or not is_unicode(s, i + 2) {
-                    return -1
-                }
-                i += 6
+            if e != 'u' or not is_unicode(s, i + 2) {
+                return -1
             }
+            i += 6
         }
     }
-    if char(s, i) == '"' {
-        return i + 1
-    }
-    return -1
 }
 
-fn part(s: bytes, from: i64, to: i64) -> bytes
-    requires 0 <= from <= to <= len(s)
-    ensures result == s[from:to]
-{
-    let mut out: bytes = []
-    for i in range(from, to)
-        invariant out == s[from:i]
-    {
-        out.push(s[i])
-    }
-    return out
-}
-
-fn read_word(s: bytes, at: i64, word: bytes, take value: Json) -> Read
-    requires 0 <= at <= len(s) and 0 < len(word) <= 10
-    ensures result == read_word(s, at, word, value)
-    ensures ends_within(result, len(s))
-{
-    if len(s) - at < len(word) {
-        return Bad
-    }
-    for i in range(len(word))
-        invariant all(s[at + k] == word[k] for k in range(i))
-    {
-        if s[at + i] != word[i] {
-            return Bad
-        }
-    }
-    assert s[at:at + len(word)] == word
-    return Good(value, at + len(word))
-}
-
-def ends_within(r: Read, n: int) -> bool:
+# The value that was read, if one was.
+def read(r: Read) -> Json:
     match r:
-        case Bad: return True
-        case Good(v, end): return 0 <= end <= n
+        case Bad: return Null
+        case Good(v, end): return v
 
-fn read_value(s: bytes, start: i64, depth: i64) -> Read
+# Where the reading ended, or -1.
+def end_of(r: Read) -> int:
+    match r:
+        case Bad: return -1
+        case Good(v, end): return end
+
+fn copy_word(mut out: bytes, s: bytes, at: i64, word: bytes) -> i64
+    requires 0 <= at <= len(s) and 0 < len(word) <= 10
+    ensures result == (at + len(word) if s[at:at + len(word)] == word else -1)
+    ensures result == -1 or out == old(out) + word
+    ensures result <= len(s)
+{
+    if len(s) - at < len(word) or s[at:at + len(word)] != word {
+        return -1
+    }
+    out.append(word)
+    return at + len(word)
+}
+
+proof fn quoted(s: bytes, from: int, to: int)
+    requires 0 <= from and from + 2 <= to <= len(s) and s[from] == '"' and s[to - 1] == '"'
+    ensures s[from:to] == "\"" + s[from + 1:to - 1] + "\""
+{
+    assert s[from:to - 1] == "\"" + s[from + 1:to - 1]
+}
+
+# Reads a value and writes it at the end of out without spaces, in one pass.
+# What it wrote is of no use if the value turns out to be bad.
+fn copy_value(mut out: bytes, s: bytes, start: i64, depth: i64) -> i64
     requires 0 <= start <= len(s) and 0 <= depth
-    ensures result == read_value(s, start, depth)
-    ensures ends_within(result, len(s))
+    ensures result == end_of(read_value(s, start, depth)) and result <= len(s)
+    ensures result == -1 or out == old(out) + show(read(read_value(s, start, depth)))
     decreases len(s) - start, 1
 {
     let at = after_spaces(s, start)
     let c = char(s, at)
     if c == -1 {
-        return Bad
+        return -1
     }
     if c == 'n' {
-        return read_word(s, at, "null", Null)
+        let end = copy_word(mut out, s, at, "null")
+        assert end == end_of(read_word(s, at, "null", Null))
+        return end
     }
     if c == 't' {
-        return read_word(s, at, "true", Bool(True))
+        let end = copy_word(mut out, s, at, "true")
+        assert end == end_of(read_word(s, at, "true", Bool(True)))
+        return end
     }
     if c == 'f' {
-        return read_word(s, at, "false", Bool(False))
+        let end = copy_word(mut out, s, at, "false")
+        assert end == end_of(read_word(s, at, "false", Bool(False)))
+        return end
     }
     if c == '"' {
         let end = after_string(s, at + 1)
-        if end == -1 {
-            return Bad
+        if end != -1 {
+            proof quoted(s, at, end)
+            out.append(s[at:end])
         }
-        return Good(Text(part(s, at + 1, end - 1)), end)
+        return end
     }
     if c == '[' {
         if depth == 0 {
-            return Bad
+            return -1
         }
         let first = after_spaces(s, at + 1)
         if char(s, first) == ']' {
-            return Good(Array([]), first + 1)
+            out.append("[]")
+            return first + 1
         }
-        return read_items(s, at + 1, depth - 1)
+        return copy_items(mut out, s, at + 1, depth - 1)
     }
     if c == '{' {
         if depth == 0 {
-            return Bad
+            return -1
         }
         let first = after_spaces(s, at + 1)
         if char(s, first) == '}' {
-            return Good(Object([]), first + 1)
+            out.append("{}")
+            return first + 1
         }
-        return read_members(s, at + 1, depth - 1)
+        return copy_members(mut out, s, at + 1, depth - 1)
     }
     let end = after_number(s, at)
-    if end == -1 {
-        return Bad
+    if end != -1 {
+        out.append(s[at:end])
     }
-    return Good(Number(part(s, at, end)), end)
+    return end
 }
 
-fn read_items(s: bytes, start: i64, depth: i64) -> Read
+# Appending to a list changes nothing of how its start is written.
+proof fn same_items(a: list[Json], v: Json, n: int)
+    requires n <= len(a)
+    ensures show_items(a + [v], n) == show_items(a, n)
+    decreases n
+{
+    if n > 0 {
+        proof same_items(a, v, n - 1)
+    }
+}
+
+proof fn same_members(a: list[Member], m: Member, n: int)
+    requires n <= len(a)
+    ensures show_members(a + [m], n) == show_members(a, n)
+    decreases n
+{
+    if n > 0 {
+        proof same_members(a, m, n - 1)
+    }
+}
+
+proof fn last_member(a: list[Member], m: Member)
+    ensures show_members(a + [m], len(a) + 1) == show_members(a, len(a)) + ("," if len(a) > 0 else "") + "\"" + m.key + "\":" + show(m.value)
+{
+    proof same_members(a, m, len(a))
+}
+
+fn copy_items(mut out: bytes, s: bytes, start: i64, depth: i64) -> i64
     requires 0 <= start <= len(s) and 0 <= depth
-    ensures result == read_items(s, start, depth, [])
-    ensures ends_within(result, len(s))
+    ensures result == end_of(read_items(s, start, depth, [])) and result <= len(s)
+    ensures result == -1 or out == old(out) + show(read(read_items(s, start, depth, [])))
     decreases len(s) - start, 2
 {
-    let mut done: [Json] = []
+    out.push('[')
+    ghost let mut done: list[Json] = []
     let mut at = start
     while True
         invariant start <= at <= len(s)
         invariant read_items(s, at, depth, done) == read_items(s, start, depth, [])
+        invariant out == old(out) + "[" + show_items(done, len(done)) + ("," if len(done) > 0 else "")
         decreases len(s) - at
     {
-        match read_value(s, at, depth) {
-            Bad => { return Bad }
-            Good(value, end) => {
-                done.push(value)
-                let next = after_spaces(s, end)
-                if char(s, next) == ']' {
-                    return Good(Array(done), next + 1)
-                }
-                if char(s, next) != ',' {
-                    return Bad
-                }
-                at = next + 1
-            }
+        ghost let value = read(read_value(s, at, depth))
+        let end = copy_value(mut out, s, at, depth)
+        if end == -1 {
+            return -1
         }
+        proof same_items(done, value, len(done))
+        ghost done = done + [value]
+        assert out == old(out) + "[" + show_items(done, len(done))
+        let next = after_spaces(s, end)
+        let c = char(s, next)
+        if c == ']' {
+            out.push(']')
+            return next + 1
+        }
+        if c != ',' {
+            return -1
+        }
+        out.push(',')
+        at = next + 1
     }
 }
 
-fn read_members(s: bytes, start: i64, depth: i64) -> Read
+# What reading members comes to once the first of them was read.
+proof fn one_member(s: bytes, from: int, depth: int, done: list[Member], at: int, quote: int, colon: int, value: Json, end: int)
+    requires at == after_spaces(s, from) and char(s, at) == '"'
+    requires quote == after_string(s, at + 1) and quote != -1
+    requires colon == after_spaces(s, quote) and char(s, colon) == ':'
+    requires read_value(s, colon + 1, depth) == Good(value, end)
+    ensures read_members(s, from, depth, done) == more_members(s, after_spaces(s, end), depth, done + [Member(s[at + 1:quote - 1], value)])
+{
+}
+
+def more_members(s: bytes, next: int, depth: int, done: list[Member]) -> Read:
+    if char(s, next) == ',': return read_members(s, next + 1, depth, done)
+    if char(s, next) == '}': return Good(Object(done), next + 1)
+    return Bad
+
+fn copy_members(mut out: bytes, s: bytes, start: i64, depth: i64) -> i64
     requires 0 <= start <= len(s) and 0 <= depth
-    ensures result == read_members(s, start, depth, [])
-    ensures ends_within(result, len(s))
+    ensures result == end_of(read_members(s, start, depth, [])) and result <= len(s)
+    ensures result == -1 or out == old(out) + show(read(read_members(s, start, depth, [])))
     decreases len(s) - start, 2
 {
-    let mut done: [Member] = []
+    out.push('{')
+    ghost let mut done: list[Member] = []
     let mut from = start
     while True
         invariant start <= from <= len(s)
         invariant read_members(s, from, depth, done) == read_members(s, start, depth, [])
+        invariant out == old(out) + "{" + show_members(done, len(done)) + ("," if len(done) > 0 else "")
         decreases len(s) - from
     {
         let at = after_spaces(s, from)
         if char(s, at) != '"' {
-            return Bad
+            return -1
         }
         let quote = after_string(s, at + 1)
         if quote == -1 {
-            return Bad
+            return -1
         }
+        proof quoted(s, at, quote)
         let colon = after_spaces(s, quote)
         if char(s, colon) != ':' {
-            return Bad
+            return -1
         }
-        match read_value(s, colon + 1, depth) {
-            Bad => { return Bad }
-            Good(value, end) => {
-                done.push(Member(part(s, at + 1, quote - 1), value))
-                let next = after_spaces(s, end)
-                if char(s, next) == '}' {
-                    return Good(Object(done), next + 1)
-                }
-                if char(s, next) != ',' {
-                    return Bad
-                }
-                from = next + 1
-            }
+        out.append(s[at:quote])
+        out.push(':')
+        ghost let member = Member(s[at + 1:quote - 1], read(read_value(s, colon + 1, depth)))
+        let end = copy_value(mut out, s, colon + 1, depth)
+        if end == -1 {
+            return -1
         }
-    }
-}
-
-fn show(mut out: bytes, v: Json)
-    ensures out == old(out) + show(v)
-    decreases size(v), 0
-{
-    match v {
-        Null => { out.append("null") }
-        Bool(b) => {
-            if b {
-                out.append("true")
-            } else {
-                out.append("false")
-            }
-        }
-        Number(digits) => { out.append(digits) }
-        Text(raw) => {
-            out.push('"')
-            out.append(raw)
-            out.push('"')
-        }
-        Array(items) => {
-            out.push('[')
-            for i in range(len(items))
-                invariant out == old(out) + "[" + show_items(items, i)
-            {
-                if i > 0 {
-                    out.push(',')
-                }
-                show(mut out, items[i])
-            }
-            out.push(']')
-        }
-        Object(members) => {
-            out.push('{')
-            for i in range(len(members))
-                invariant out == old(out) + "{" + show_members(members, i)
-            {
-                if i > 0 {
-                    out.push(',')
-                }
-                out.push('"')
-                out.append(members[i].key)
-                out.append("\":")
-                show(mut out, members[i].value)
-            }
+        assert read_value(s, colon + 1, depth) == Good(member.value, end)
+        let next = after_spaces(s, end)
+        let c = char(s, next)
+        proof one_member(s, from, depth, done, at, quote, colon, member.value, end)
+        proof last_member(done, member)
+        ghost done = done + [member]
+        assert out == old(out) + "{" + show_members(done, len(done))
+        if c == '}' {
             out.push('}')
+            return next + 1
         }
+        if c != ',' {
+            return -1
+        }
+        out.push(',')
+        from = next + 1
     }
 }
 
@@ -398,16 +420,10 @@ fn compact(input: bytes) -> bytes
     implements compact
 {
     let mut out: bytes = []
-    match read_value(input, 0, DEEPEST) {
-        Bad => { out.append("not JSON\n") }
-        Good(value, end) => {
-            if after_spaces(input, end) < len(input) {
-                out.append("not JSON\n")
-            } else {
-                show(mut out, value)
-                out.push('\n')
-            }
-        }
+    let end = copy_value(mut out, input, 0, DEEPEST)
+    if end == -1 or after_spaces(input, end) < len(input) {
+        return "not JSON\n"
     }
+    out.push('\n')
     return out
 }

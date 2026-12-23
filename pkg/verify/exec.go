@@ -129,8 +129,8 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 			claim("the divisor is positive", kernel.Lt(kernel.Num(0), args[1]))
 		}
 	case core.Fit:
-		if n := e.Args[0]; n.Kind != core.Num || n.Num.BitLen() > 8 {
-			claim("the value fits in u8", between(0, 255, out))
+		if n := e.Args[0]; n.Kind != core.Num || n.Num.Sign() < 0 || n.Num.BitLen() > e.Type.Narrow() {
+			claim("the value fits in "+e.Type.String(), between(0, 1<<e.Type.Narrow()-1, out))
 		}
 	case core.Hash:
 		st.assume(between(0, math.MaxInt64, out))

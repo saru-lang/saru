@@ -1,34 +1,64 @@
-fn run_len(xs: bytes, i: i64) -> i64
-    requires 0 <= i < len(xs)
-    ensures result == run(xs, i, 1)
-    ensures 1 <= result <= 255 and i + result <= len(xs)
+# A run of equal bytes from start to end is written as pieces of at most 255.
+fn encode_run(mut out: bytes, xs: bytes, start: i64, end: i64)
+    requires 0 <= start < end <= len(xs)
+    requires all(xs[j] == xs[start] for j in range(start, end))
+    requires end == len(xs) or xs[end] != xs[start]
+    ensures out + encode_from(xs, end) == old(out) + encode_from(xs, start)
 {
-    let mut k = 1
-    while i + k < len(xs) and k < 255 and xs[i + k] == xs[i]
-        invariant 1 <= k <= 255 and i + k <= len(xs)
-        invariant run(xs, i, k) == run(xs, i, 1)
-        decreases 255 - k
+    let byte = xs[start]
+    let mut at = start
+    while end - at > 255
+        invariant start <= at < end
+        invariant out + encode_from(xs, at) == old(out) + encode_from(xs, start)
+        decreases end - at
     {
-        k += 1
+        proof run_of_equal(xs, at, 1, end)
+        out.push(255)
+        out.push(byte)
+        at += 255
     }
-    return k
+    proof run_of_equal(xs, at, 1, end)
+    assert run(xs, at, 1) == end - at
+    assert encode_from(xs, at) == [end - at, byte] + encode_from(xs, end)
+    ghost let before = out
+    out.push(end - at)
+    out.push(byte)
+    assert out == before + [end - at, byte]
+}
+
+proof fn run_of_equal(xs: bytes, i: int, k: int, end: int)
+    requires 0 <= i and 1 <= k <= 255 and i + k <= end <= len(xs)
+    requires all(xs[j] == xs[i] for j in range(i, end))
+    requires end == len(xs) or xs[end] != xs[i]
+    ensures run(xs, i, k) == (end - i if end - i < 255 else 255)
+    decreases 255 - k
+{
+    if k < 255 and i + k < end {
+        assert xs[i + k] == xs[i]
+        proof run_of_equal(xs, i, k + 1, end)
+    }
 }
 
 fn encode(xs: bytes) -> bytes
     implements encode
 {
     let mut out: bytes = []
-    let mut i = 0
-    while i < len(xs)
-        invariant 0 <= i <= len(xs)
-        invariant out + encode_from(xs, i) == encode_from(xs, 0)
-        decreases len(xs) - i
-    {
-        let k = run_len(xs, i)
-        out.push(k)
-        out.push(xs[i])
-        i += k
+    if len(xs) == 0 {
+        return out
     }
+    let mut start = 0
+    for i in range(1, len(xs))
+        invariant 0 <= start < i
+        invariant all(xs[j] == xs[start] for j in range(start, i))
+        invariant out + encode_from(xs, start) == encode_from(xs, 0)
+    {
+        if xs[i] != xs[i - 1] {
+            assert xs[i - 1] == xs[start]
+            encode_run(mut out, xs, start, i)
+            start = i
+        }
+    }
+    encode_run(mut out, xs, start, len(xs))
     return out
 }
 

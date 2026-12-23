@@ -2,6 +2,7 @@ package arm64
 
 import (
 	"fmt"
+	"math/bits"
 	"slices"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -22,12 +23,23 @@ type compiler struct {
 	frame int // bytes in the frame ahead of the saved registers
 	saved []reg
 	where string
+	// pinned lists the constants that vector registers hold all the time.
+	pinned []string
+	late   []func() // code that goes behind the function
 }
 
 // Program compiles the code that runs a fn as a command: it reads the
 // arguments, checks the precondition, calls the fn and prints the result.
 // With checkMemory it also overwrites freed memory and fails on a leak.
 func Program(prog *core.Program, entry *core.Fn, checkMemory bool) ([]byte, error) {
+	c, err := translate(prog, entry, checkMemory)
+	if err != nil {
+		return nil, err
+	}
+	return c.finish()
+}
+
+func translate(prog *core.Program, entry *core.Fn, checkMemory bool) (*compiler, error) {
 	funcs, err := ir.Compile(prog, entry, checkMemory)
 	if err != nil {
 		return nil, err
@@ -40,6 +52,7 @@ func Program(prog *core.Program, entry *core.Fn, checkMemory bool) ([]byte, erro
 		ir.Optimize(f)
 		c.funcs[f.Name] = f
 	}
+	c.pins()
 	c.start()
 	for _, f := range funcs {
 		c.function(f)
@@ -49,7 +62,7 @@ func Program(prog *core.Program, entry *core.Fn, checkMemory bool) ([]byte, erro
 		c.label(c.texts[s])
 		c.bytes(s)
 	}
-	return c.finish()
+	return c, nil
 }
 
 // Listing shows the code of a program before it becomes instructions.
@@ -147,6 +160,10 @@ func (c *compiler) function(f *ir.Func) {
 		}
 		c.end(b, next)
 	}
+	for i := 0; i < len(c.late); i++ {
+		c.late[i]() // which may add more
+	}
+	c.late = nil
 }
 
 // empty says that nothing happens in a block but a jump.
@@ -156,14 +173,14 @@ func (c *compiler) empty(b *ir.Block) bool {
 	}
 	for _, v := range b.Values {
 		l := c.lives[v]
-		if l != nil && len(l.root().spans) > 0 && l.root().slot >= 0 || v.Op == ir.Store || v.Op == ir.Copy || v.Op == ir.Free || v.Op == ir.Call || v.Op == ir.Grow {
+		if l != nil && len(l.root().spans) > 0 && l.root().slot >= 0 || v.Acts() {
 			return false
 		}
 	}
 	at := slices.Index(b.Succs[0].Preds, b)
 	for _, p := range b.Succs[0].Phis {
 		x, y := c.lives[p], c.lives[p.Args[at]]
-		if x != nil && (y == nil || x.root() != y.root()) {
+		if x != nil && (y == nil || p.Args[at].Op == ir.Const || x.root() != y.root()) {
 			return false
 		}
 	}
@@ -380,6 +397,18 @@ func (c *compiler) out(v *ir.Value, run func(d reg)) {
 // compare sets the flags for v and returns the condition for its truth.
 func (c *compiler) compare(v *ir.Value) cond {
 	x, y := v.Args[0], v.Args[1]
+	if v.Op == ir.In {
+		// The bit goes to the top, where it makes a number negative.
+		n := c.in(x, 16)
+		if n == zr {
+			c.load(16, 0)
+			n = 16
+		}
+		c.lsl(15, c.in(y, 17), n)
+		c.cmpi(n, 64)
+		c.emit(0xFA400800 | uint32(lo)<<12 | 15<<5) // ccmp x15, #0, #0, lo
+		return lt
+	}
 	if constant(v, 1) {
 		if n := c.in(x, 16); n == zr {
 			c.load(16, 0)
@@ -465,6 +494,16 @@ func (c *compiler) value(v *ir.Value) {
 		three(map[ir.Op]func(d, n, m reg){ir.Shl: c.lsl, ir.Shr: c.lsr}[v.Op])
 	case ir.Neg:
 		c.out(v, func(d reg) { c.sub(d, zr, c.in(v.Args[0], 16)) })
+	case ir.Repunit:
+		c.out(v, func(d reg) {
+			c.adr(17, c.data(repunits))
+			c.rrr(0xF8607800, d, 17, c.in(v.Args[0], 16)) // ldr from x17 + 8n
+		})
+	case ir.Low:
+		c.out(v, func(d reg) {
+			c.one(0xDAC00000, d, c.in(v.Args[0], 16)) // rbit
+			c.clz(d, d)
+		})
 	case ir.AddShl:
 		three(func(d, n, m reg) { c.addShift(d, n, m, int(v.Imm)) })
 	case ir.MulAdd, ir.MulSub:
@@ -476,7 +515,7 @@ func (c *compiler) value(v *ir.Value) {
 				c.msub(d, n, m, s)
 			}
 		})
-	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule:
+	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In:
 		if !c.fused[v] {
 			c.out(v, func(d reg) { c.cset(d, c.compare(v)) })
 		}
@@ -494,35 +533,47 @@ func (c *compiler) value(v *ir.Value) {
 	case ir.Load:
 		c.out(v, func(d reg) {
 			n := c.in(v.Args[0], 16)
-			switch {
-			case len(v.Args) == 1 && v.Size == 8:
-				c.ldr(d, n, int(v.Imm/8))
-			case len(v.Args) == 1:
-				c.ldrb(d, n, int(v.Imm))
-			case v.Size == 8:
-				c.rrr(indexed(0xF8606800, v.Shift), d, n, c.in(v.Args[1], 17))
-			default:
-				c.ldrbIndex(d, n, c.in(v.Args[1], 17))
+			if len(v.Args) == 1 {
+				c.imm12(sized(0x39400000, v.Size), d, n, int(v.Imm)/v.Size)
+			} else {
+				c.rrr(indexed(sized(0x38606800, v.Size), v.Shift), d, n, c.in(v.Args[1], 17))
 			}
 		})
 	case ir.Store:
 		x, n := c.in(v.Args[0], 15), c.in(v.Args[1], 16)
-		switch {
-		case len(v.Args) == 2 && v.Size == 8:
-			c.str(x, n, int(v.Imm/8))
-		case len(v.Args) == 2:
-			c.strb(x, n, int(v.Imm))
-		case v.Size == 8:
-			c.rrr(indexed(0xF8206800, v.Shift), x, n, c.in(v.Args[2], 17))
-		default:
-			c.strbIndex(x, n, c.in(v.Args[2], 17))
+		if len(v.Args) == 2 {
+			c.imm12(sized(0x39000000, v.Size), x, n, int(v.Imm)/v.Size)
+		} else {
+			c.rrr(indexed(sized(0x38206800, v.Size), v.Shift), x, n, c.in(v.Args[2], 17))
 		}
 	case ir.Copy:
 		if small(v) {
 			c.copySmall(c.in(v.Args[0], 15), c.in(v.Args[1], 16), int(v.Args[2].Imm))
 			break
 		}
-		c.call(v, "copy")
+		if len(v.Args) == 3 {
+			c.call(v, "copy")
+			break
+		}
+		c.pass(v, func() {
+			// Up to sixteen bytes go at once, if there is room for as many.
+			slow, done := c.unique("slow"), c.unique("copied")
+			c.cmpi(2, 16)
+			c.emit(0xFA400800 | 16<<16 | uint32(ls)<<12 | 3<<5) // ccmp x3, #16, #0, ls
+			c.bcond(lo, slow)
+			mask, _ := bitmask(4095)
+			c.andi(16, 1, mask)
+			c.cmpi(16, 4080)
+			c.bcond(hi, slow)
+			c.near(loadQ, 0, 1, 0)
+			c.near(storeQ, 0, 0, 0)
+			c.after(func() {
+				c.label(slow)
+				c.bl("copy")
+				c.b(done)
+			})
+			c.label(done)
+		})
 	case ir.Call:
 		if v.Sym[0] == '.' {
 			c.call(v, v.Sym[1:])
@@ -534,15 +585,25 @@ func (c *compiler) value(v *ir.Value) {
 	case ir.Free:
 		c.call(v, "free")
 	case ir.Same:
+		if small(v) {
+			c.sameSmall(v)
+			break
+		}
 		c.call(v, "same")
 	case ir.Digest:
 		c.call(v, "digest")
 	case ir.Grow:
 		c.call(v, "grow")
+	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+		c.pass(v, func() { c.wide(v) })
 	default:
 		panic("no instruction for " + v.String())
 	}
 }
+
+// sized turns an instruction that moves a byte into one that moves 1, 2, 4 or
+// 8 bytes.
+func sized(op uint32, bytes int) uint32 { return op | uint32(bits.TrailingZeros(uint(bytes)))<<30 }
 
 func indexed(op uint32, shift int) uint32 {
 	if shift > 0 {
@@ -566,18 +627,62 @@ func (c *compiler) copySmall(to, from reg, n int) {
 	}
 }
 
+// sameSmall compares up to sixteen bytes, some of them twice if that takes
+// fewer steps.
+func (c *compiler) sameSmall(v *ir.Value) {
+	n := int(v.Args[2].Imm)
+	c.out(v, func(d reg) {
+		p, q := c.in(v.Args[0], 15), c.in(v.Args[1], 16)
+		if n == 0 {
+			c.load(d, 1)
+			return
+		}
+		// Two overlapping pieces cover any length up to twice their own.
+		size, load := 1, uint32(0x3C400000)
+		for _, w := range []struct {
+			size int
+			load uint32
+		}{{2, 0x7C400000}, {4, 0xBC400000}, {8, 0xFC400000}} {
+			if n >= w.size {
+				size, load = w.size, w.load
+			}
+		}
+		for i, at := range []int{0, n - size} {
+			if i > 0 && at == 0 {
+				break
+			}
+			t := reg(12 + i)
+			c.near(load, t, p, at)
+			c.near(load, 14, q, at)
+			c.rrr(eorV, t, t, 14)
+			if i > 0 {
+				c.rrr(orrV, 12, 12, 13)
+			}
+		}
+		c.fmovX(16, 12)
+		c.cmp(16, zr)
+		c.cset(d, eq)
+	})
+}
+
 // call passes the arguments of v in x0 and on, and takes its results from
 // there.
 func (c *compiler) call(v *ir.Value, label string) {
+	c.pass(v, func() {
+		if v.Op == ir.Grow {
+			c.load(4, uint64(v.Imm))
+		}
+		c.bl(label)
+	})
+}
+
+func (c *compiler) pass(v *ir.Value, run func()) {
 	var ms []move
 	for i, a := range v.Args {
 		ms = append(ms, move{out: reg(i), from: none, value: a})
 	}
 	c.moves(ms)
-	if v.Op == ir.Grow {
-		c.load(4, uint64(v.Imm))
-	}
-	c.bl(label)
+	run()
 	ms = nil
 	for _, r := range c.results[v] {
 		if l := c.lives[r]; l != nil {

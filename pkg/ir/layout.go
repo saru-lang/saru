@@ -37,6 +37,8 @@ func (l *layouts) shape(t *core.Type) *shape {
 	switch t.Kind {
 	case core.U8, core.Bool:
 		s.sizes = []int{1}
+	case core.U16, core.U32:
+		s.sizes = []int{t.Narrow() / 8}
 	case core.I64, core.Int:
 		s.sizes = []int{8}
 	case core.Slice, core.List:
@@ -85,7 +87,7 @@ func (l *layouts) spread(t *core.Type) *spread {
 	}
 	sizes := l.shape(t).sizes
 	s := &spread{at: make([]int64, len(sizes))}
-	for _, size := range []int{8, 1} {
+	for _, size := range []int{8, 4, 2, 1} {
 		for i, n := range sizes {
 			if n == size {
 				s.at[i] = s.stride
@@ -93,9 +95,8 @@ func (l *layouts) spread(t *core.Type) *spread {
 			}
 		}
 	}
-	if slices.Contains(sizes, 8) {
-		s.stride = (s.stride + 7) &^ 7
-	}
+	widest := int64(slices.Max(append(sizes, 1)))
+	s.stride = (s.stride + widest - 1) &^ (widest - 1)
 	l.spreads[key] = s
 	return s
 }

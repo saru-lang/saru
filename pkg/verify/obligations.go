@@ -298,6 +298,11 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		}
 		rest(st)
 	case core.Assign:
+		if s.Ghost {
+			st.env[s.Place.Name] = g.meaning(s.Expr, st.env)
+			rest(st)
+			return
+		}
 		v := g.run(st, s.Expr)
 		g.write(st, g.place(st, s.Place), v)
 		rest(st)
@@ -402,6 +407,9 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 		}
 		v := g.fresh(n, old.Sort)
 		at.env[n] = v
+		if _, runs := g.fn.Locals[n]; !runs {
+			continue
+		}
 		t := g.fn.Locals[n].Type
 		if g.open(&core.Expr{Kind: core.Var, Name: n}) {
 			at.assume(g.held(v, t)...)
@@ -438,11 +446,11 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 
 func assigned(b []*core.Stmt, out map[string]bool) {
 	for _, s := range b {
-		if s.Ghost {
-			continue
-		}
 		if s.Kind == core.Assign {
 			out[core.Root(s.Place).Name] = true
+		}
+		if s.Ghost {
+			continue
 		}
 		if s.Expr != nil {
 			for _, a := range s.Expr.Args {

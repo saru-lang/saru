@@ -22,6 +22,8 @@ const (
 	Int           // unbounded, in specifications and proofs only
 	I64
 	U8
+	U16
+	U32
 	Bool
 	List  // a mathematical list, in specifications and proofs only
 	Slice // elements owned by someone else
@@ -53,10 +55,24 @@ func (t *Type) String() string {
 	case Named:
 		return t.Name
 	}
-	return [...]string{"nothing", "int", "i64", "u8", "bool"}[t.Kind]
+	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "bool"}[t.Kind]
 }
 
-func (t *Type) IsInt() bool { return t.Kind == Int || t.Kind == I64 || t.Kind == U8 }
+func (t *Type) IsInt() bool { return t.Kind == Int || t.Kind == I64 || t.Narrow() > 0 }
+
+// Narrow gives the bits of a type for numbers that are kept in less memory
+// than an i64 and never negative, and 0 for any other type.
+func (t *Type) Narrow() int {
+	switch t.Kind {
+	case U8:
+		return 8
+	case U16:
+		return 16
+	case U32:
+		return 32
+	}
+	return 0
+}
 func (t *Type) IsSeq() bool { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
 
 // Logic returns the type's mathematical counterpart, which proofs reason about.
@@ -120,7 +136,7 @@ const (
 	LetIn  // binds Name to Args[0] in Args[1]
 	Case   // Args[0] is matched, Arms choose the result
 	Borrow // Mut says how
-	Fit    // an i64 that must be shown to fit in a u8
+	Fit    // a number that must be shown to fit in fewer bits
 	All
 	Any
 )
