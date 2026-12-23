@@ -57,10 +57,12 @@ type checker struct {
 	calls      map[string][]string
 	promised   map[string][]string
 	gathers    map[string]string
-	depth      int
-	source     map[string]any
-	generic    map[any]string
-	queue      []func()
+	// over names the parameter that such a def goes over.
+	over    map[string]string
+	depth   int
+	source  map[string]any
+	generic map[any]string
+	queue   []func()
 
 	at context
 	// owner is the type whose methods may see its private fields.

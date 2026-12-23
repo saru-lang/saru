@@ -209,6 +209,9 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		name += "'"
 	}
 	c.gathers[key] = name
+	if g.item != nil && !starts {
+		c.over[name] = g.param(g.item).Name
+	}
 
 	n := variable(e, rounds, integer)
 	d := &core.Def{Pos: e.Pos, Name: name, Result: out, ResultName: "result", Params: []core.Param{{Name: rounds, Type: integer}}}
@@ -253,6 +256,69 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		w.properties()
 	}
 	return d
+}
+
+// nested lets defs call themselves from a sum or a list made with for, as one
+// that adds up a tree does. Such a def gets smaller by the size of its
+// argument. The sum over a list is measured by the size of that list, then by
+// the rounds to go, and it stops at once if asked for more rounds than the
+// list has elements.
+func (c *checker) nested(group map[string]int) {
+	most := map[int]int{}
+	for name := range c.over {
+		for _, n := range c.calls[name] {
+			if g, ok := group[n]; ok && n != name && g == group[name] {
+				most[g] = 0
+			}
+		}
+	}
+	if len(most) == 0 {
+		return
+	}
+	in := func(d *core.Def) bool { _, ok := most[group[d.Name]]; return ok }
+	for _, d := range c.prog.Defs {
+		if in(d) && c.over[d.Name] == "" {
+			most[group[d.Name]] = max(most[group[d.Name]], len(d.Decreases))
+		}
+	}
+	for _, d := range c.prog.Defs {
+		if !in(d) {
+			continue
+		}
+		like := &core.Expr{Pos: d.Pos}
+		pad := func(xs []*core.Expr, n int) []*core.Expr {
+			for len(xs) < n {
+				xs = append(xs, whole(like, 0))
+			}
+			return xs
+		}
+		n := most[group[d.Name]]
+		over := c.over[d.Name]
+		if over == "" {
+			if d.Decreases != nil {
+				d.Decreases = pad(d.Decreases[:len(d.Decreases):len(d.Decreases)], n+1)
+			}
+			continue
+		}
+		at := slices.IndexFunc(d.Params, func(p core.Param) bool { return p.Name == over })
+		list := variable(like, over, d.Params[at].Type)
+		d.Decreases = append(pad([]*core.Expr{built(core.Size, like, integer, list)}, n), d.Decreases...)
+		beyond := built(core.Lt, like, boolean, built(core.Len, like, integer, list), variable(like, rounds, integer))
+		stop := built(core.Or, like, boolean, d.Body.Args[0], beyond)
+		d.Body = built(core.Cond, d.Body, d.Result, append([]*core.Expr{stop}, d.Body.Args[1:]...)...)
+		var checks []*core.Expr
+		for i, x := range d.Checks {
+			if slices.ContainsFunc(callees(x), func(n string) bool { return group[n] == group[d.Name] }) {
+				continue
+			}
+			if i == 0 {
+				x = built(core.Or, like, boolean, beyond, x)
+			}
+			checks = append(checks, x)
+		}
+		d.Checks = checks
+		c.promised[d.Name] = slices.DeleteFunc(c.promised[d.Name], func(n string) bool { return group[n] == group[d.Name] })
+	}
 }
 
 func at(name string, e *core.Expr) map[string]*core.Expr { return map[string]*core.Expr{name: e} }

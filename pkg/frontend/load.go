@@ -20,7 +20,7 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, over: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -470,6 +470,7 @@ func (c *checker) layouts() {
 
 func (c *checker) sortDefs() {
 	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	c.nested(group)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {
 		d := c.prog.Defs[i]

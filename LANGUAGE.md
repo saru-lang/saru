@@ -42,7 +42,7 @@ law joining_adds(a: list[Account], b: list[Account]):   # true for all inputs
 ```
 
 - Types are `int` without bounds, `bool`, `list[T]`, `bytes` (a list of integers) and declared types. A type may contain itself.
-- A body is a series of `name = value`, `if condition: ...` and `match value:` with a `case` for each constructor. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion.
+- A body is a series of `name = value`, `if condition: ...` and `match value:` with a `case` for each constructor. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A def that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
 - A `def` has no `require`: it gives a value for every input, even one it is not meant for. A `check` can then say `not (sensible input) or (...)`.

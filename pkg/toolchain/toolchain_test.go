@@ -114,6 +114,10 @@ return small[0] }`, "unproved", "does not fit in u16"},
 		{"weaker contract", `fn first(xs: [i64]) -> i64 implements first requires len(xs) > 5 { return xs[0] }`, "weakened-spec", ""},
 		{"wrong sum", `proof fn lie(xs: list[int], x: int) ensures sum(v for v in xs + [x]) == sum(v for v in xs) {}`, "unproved", ""},
 		{"wrong filter", `proof fn lie(xs: list[int], x: int) ensures [v for v in xs + [x] if v > 0] == [v for v in xs if v > 0] + [x] {}`, "unproved", ""},
+		{"endless sum", `struct Tree { value: i64, kids: [Tree] }
+def total(t: Tree) -> int:
+    decreases size(t)
+    return 1 + sum(total(t) for k in t.kids)`, "unproved", ""},
 		{"circular lemma", `proof fn lie(x: int) ensures 1 == 2 decreases x { proof lie(x) }`, "unproved", ""},
 		{"lemma without measure", `proof fn lie(x: int) ensures 1 == 2 { proof lie(x) }`, "termination", ""},
 		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b() }
@@ -311,6 +315,29 @@ proof fn whole(xs: list[int], ys: list[int], i: int)
     requires ys == xs[:i] and i == len(xs)
     ensures total(ys) == total(xs)
 { assert xs[:len(xs)] == xs }`,
+		"sums over trees": `
+struct Tree { value: i64, kids: [Tree] }
+def total(t: Tree) -> int:
+    decreases size(t)
+    return t.value + sum(total(k) for k in t.kids)
+def twice(t: Tree) -> Tree:
+    decreases size(t)
+    return Tree(2 * t.value, [twice(k) for k in t.kids])
+proof fn grows(t: Tree, k: Tree) ensures total(t.with(kids = t.kids + [k])) == total(t) + total(k) { }
+proof fn doubled(t: Tree)
+    ensures total(twice(t)) == 2 * total(t)
+    decreases size(t), 0
+{ proof kids_doubled(t.kids, len(t.kids)) }
+proof fn kids_doubled(kids: list[Tree], n: int)
+    requires 0 <= n <= len(kids)
+    ensures sum(total(k) for k in [twice(k) for k in kids][:n]) == 2 * sum(total(k) for k in kids[:n])
+    decreases size(kids), n
+{
+    if n > 0 {
+        proof kids_doubled(kids, n - 1)
+        proof doubled(kids[n - 1])
+    }
+}`,
 		"ghost state": `
 fn f(xs: [i64]) -> i64
     ensures result == len(xs)

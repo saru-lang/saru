@@ -78,7 +78,6 @@ The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
 - Programs read numbers and files and print a result. There is no network, no clock and no concurrency.
 - macOS on ARM64 is the only target.
 - There are no signed types smaller than `i64` and no floating point.
-- A `def` cannot call itself from within a `sum` or a list with `for`, as the sum over a tree would need.
 - Nothing stops an agent from running `approve`, so review `spec.lock` changes.
 
 ## Development
