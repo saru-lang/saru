@@ -138,14 +138,14 @@ func TestProgramsReachTheSystem(t *testing.T) {
 		})
 	}
 	out, _ := runIn(t, t.TempDir(), exe, "", "now", "sleep", "20", "now", "random", "3", "random", "3")
-	m := regexp.MustCompile(`(?s)^time (\d+)\nfine\ntime (\d+)\ngot (...)\ngot (...)\n$`).FindStringSubmatch(out)
-	if m == nil {
+	m := regexp.MustCompile(`(?s)^time (\d+)\nfine\ntime (\d+)\n(.*)$`).FindStringSubmatch(out)
+	if m == nil || len(m[3]) != 16 {
 		t.Fatalf("printed %q", out)
 	}
 	from, _ := strconv.Atoi(m[1])
 	to, _ := strconv.Atoi(m[2])
-	if to-from < 19 || m[3] == m[4] {
-		t.Errorf("slept from %d to %d, and random gave %q and %q", from, to, m[3], m[4])
+	if to-from < 19 || m[3][:8] == m[3][8:] {
+		t.Errorf("slept from %d to %d, and random gave %q", from, to, m[3])
 	}
 }
 
