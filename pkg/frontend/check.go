@@ -128,7 +128,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if len(name) > 1000 {
 		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Proof: t.Proof, From: t.From, Private: t.Private, Instance: !c.general(args)}
+	f := &core.Fn{Pos: t.Pos, Name: name, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !c.general(args)}
 	c.origin(name, t, f.Instance)
 	if t.Self != "" {
 		f.Self = t.mod.full(t.Self)
@@ -138,6 +138,10 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		c.signature(f, t)
 		if t.implements != nil {
 			c.implements(f, t)
+		}
+		if t.Extern {
+			c.later(func() { c.contract(f, t) })
+			return
 		}
 		c.later(func() {
 			f.Requires, f.Ensures = duplicates(t.Requires), duplicates(t.Ensures)

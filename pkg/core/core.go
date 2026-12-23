@@ -318,7 +318,8 @@ type Fn struct {
 	From  []string
 	Inner []string
 	// Self is the type that this is a method of, Private a method that only
-	// other methods may call, and Extern one that an interface promises.
+	// other methods may call, and Extern one without a body: an interface
+	// promises it, or the operating system does it.
 	Self     string
 	Private  bool
 	Extern   bool

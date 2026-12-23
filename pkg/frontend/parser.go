@@ -531,6 +531,14 @@ func (p *parser) implFile() {
 				d.Machine = append(d.Machine, p.variant(p.name().text, true))
 			})
 			p.src.machine = append(p.src.machine, d)
+		case p.accept("extern"):
+			if p.src.path != "std/sys" {
+				core.Fail(t.pos, "extern", "only std.sys reaches the operating system")
+			}
+			p.promises = true
+			f := p.fn()
+			f.Extern, p.promises = true, false
+			p.src.fns = append(p.src.fns, f)
 		default:
 			p.src.fns = append(p.src.fns, p.fn())
 		}

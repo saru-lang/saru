@@ -1,0 +1,264 @@
+package arm64
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/saltbo/attest/pkg/ir"
+)
+
+// The functions of std.sys, which ask the operating system for something. A
+// number comes in one register, a view as its address and length, and a
+// sequence that is changed as its address, length and room. The result goes to
+// x0 and a changed sequence follows it. A failure is a negative result.
+
+const (
+	sysClose    = 6
+	sysAccept   = 30
+	sysBind     = 104
+	sysListen   = 106
+	sysSetOpt   = 105
+	sysTime     = 116
+	sysFcntl    = 92
+	sysSocket   = 97
+	sysTruncate = 201
+	sysKqueue   = 362
+	sysKevent   = 363
+
+	most = 1 << 30 // what one call may read or write
+)
+
+var system = map[string]func(c *compiler){
+	// open(path: bytes) -> i64 opens a file to read it and to add to it, and
+	// makes one if there is none. The path ends with a zero.
+	"sys.open": func(c *compiler) {
+		c.load(1, 0x01000000|0x0200|0x0008|0x0002) // close on exec, create, append, read and write
+		c.load(2, 0o600)
+		c.asks(sysOpen)
+	},
+	"sys.read": func(c *compiler) {
+		c.mov(4, 1)
+		c.mov(5, 2)
+		c.mov(6, 3)
+		c.add(1, 1, 2)
+		c.sub(2, 3, 2)
+		c.limit(2)
+		c.asks(sysRead)
+		c.mov(1, 4)
+		c.cmpi(0, 0)
+		c.csel(2, 0, zr, gt)
+		c.add(2, 2, 5)
+		c.mov(3, 6)
+	},
+	"sys.write": func(c *compiler) {
+		c.limit(2)
+		c.asks(sysWrite)
+	},
+	"sys.close":    func(c *compiler) { c.asks(sysClose) },
+	"sys.truncate": func(c *compiler) { c.asks(sysTruncate) },
+	// sync(file) returns when the disk itself has what was written.
+	"sys.sync": func(c *compiler) {
+		c.load(1, 51) // F_FULLFSYNC
+		c.load(2, 0)
+		c.asks(sysFcntl)
+	},
+	// now() gives the milliseconds since 1970.
+	"sys.now": func(c *compiler) {
+		c.subi(sp, sp, 16)
+		c.addi(0, sp, 0)
+		c.load(1, 0)
+		c.load(2, 0)
+		c.syscall(sysTime)
+		c.ldr(0, sp, 0)
+		c.ldr(1, sp, 1)
+		c.lsli(1, 1, 32) // microseconds, in 32 bits
+		c.lsri(1, 1, 32)
+		c.load(3, 1000)
+		c.udiv(1, 1, 3)
+		c.madd(0, 0, 3, 1)
+		c.addi(sp, sp, 16)
+	},
+	// listen(port) takes connections from this computer.
+	"sys.listen": func(c *compiler) {
+		failed, end := c.unique("failed"), c.unique("end")
+		c.mov(7, 0)
+		c.load(0, 2)
+		c.load(1, 1)
+		c.load(2, 0)
+		c.asks(sysSocket)
+		c.cmpi(0, 0)
+		c.bcond(lt, end)
+		c.mov(6, 0)
+		c.option(0x0004) // SO_REUSEADDR
+		// The address: its size, its family, the port with its high byte
+		// first, and 127.0.0.1.
+		c.load(1, 0x0100007F_0000_02_10)
+		c.lsri(2, 7, 8)
+		c.addShift(1, 1, 2, 16)
+		c.andi(2, 7, must(bitmask(0xFF)))
+		c.addShift(1, 1, 2, 24)
+		c.subi(sp, sp, 16)
+		c.str(1, sp, 0)
+		c.str(zr, sp, 1)
+		c.mov(0, 6)
+		c.addi(1, sp, 0)
+		c.load(2, 16)
+		c.asks(sysBind)
+		c.addi(sp, sp, 16)
+		c.cbnz(0, failed)
+		c.mov(0, 6)
+		c.load(1, 1024)
+		c.asks(sysListen)
+		c.cbnz(0, failed)
+		c.unblock()
+		c.mov(0, 6)
+		c.b(end)
+		c.label(failed)
+		c.mov(7, 0)
+		c.mov(0, 6)
+		c.syscall(sysClose)
+		c.mov(0, 7)
+		c.label(end)
+	},
+	// accept(listener) gives the next connection, whose calls never wait.
+	"sys.accept": func(c *compiler) {
+		end := c.unique("end")
+		c.load(1, 0)
+		c.load(2, 0)
+		c.asks(sysAccept)
+		c.cmpi(0, 0)
+		c.bcond(lt, end)
+		c.mov(6, 0)
+		c.unblock()
+		c.option(0x1022) // SO_NOSIGPIPE
+		c.mov(0, 6)
+		c.label(end)
+	},
+	"sys.queue": func(c *compiler) { c.asks(sysKqueue) },
+	// watch(queue, socket, what) tells of input for 0, and once of room to
+	// write for 1.
+	"sys.watch": func(c *compiler) {
+		c.subi(sp, sp, 32)
+		c.str(1, sp, 0)
+		c.load(3, 0x0001_FFFF) // EV_ADD, EVFILT_READ
+		c.load(4, 0x0011_FFFE) // EV_ADD and EV_ONESHOT, EVFILT_WRITE
+		c.cmpi(2, 0)
+		c.csel(3, 3, 4, eq)
+		c.str(3, sp, 1)
+		c.str(zr, sp, 2)
+		c.str(zr, sp, 3)
+		c.addi(1, sp, 0)
+		c.load(2, 1)
+		c.load(3, 0)
+		c.load(4, 0)
+		c.load(5, 0)
+		c.asks(sysKevent)
+		c.addi(sp, sp, 32)
+	},
+	// wait(queue, events, ms) waits for something to happen and leaves in
+	// events two numbers for each thing that did: the socket, and 0 for input
+	// or 1 for room to write. A negative time has no end.
+	"sys.wait": func(c *compiler) {
+		one, end, forever := c.unique("one"), c.unique("end"), c.unique("forever")
+		c.mov(6, 1)
+		c.mov(7, 3)
+		c.mov(8, 4)
+		c.subi(sp, sp, 16)
+		c.load(5, 0)
+		c.cmpi(4, 0)
+		c.bcond(lt, forever)
+		c.load(9, 1000)
+		c.udiv(10, 8, 9)
+		c.msub(11, 10, 9, 8)
+		c.load(9, 1000000)
+		c.mul(11, 11, 9)
+		c.str(10, sp, 0)
+		c.str(11, sp, 1)
+		c.addi(5, sp, 0)
+		c.label(forever)
+		c.mov(3, 6)
+		c.lsri(4, 7, 2)
+		c.load(1, 0)
+		c.load(2, 0)
+		c.asks(sysKevent)
+		c.addi(sp, sp, 16)
+		c.cmpi(0, 0)
+		c.csel(2, 0, zr, gt)
+		c.lsli(2, 2, 1)
+		// Each event shrinks from four words to two.
+		c.mov(3, 6)
+		c.mov(4, 6)
+		c.addShift(5, 6, 2, 3)
+		c.label(one)
+		c.cmp(4, 5)
+		c.bcond(hs, end)
+		c.ldr(9, 3, 0)
+		c.ldr(10, 3, 1)
+		c.andi(10, 10, must(bitmask(1))) // odd for input, even for room
+		c.load(11, 1)
+		c.eor(10, 10, 11)
+		c.str(9, 4, 0)
+		c.str(10, 4, 1)
+		c.addi(3, 3, 32)
+		c.addi(4, 4, 16)
+		c.b(one)
+		c.label(end)
+		c.mov(1, 6)
+		c.mov(3, 7)
+	},
+	"sys.exit": func(c *compiler) { c.syscall(sysExit) },
+}
+
+// asked writes the functions of std.sys that the program uses.
+func (c *compiler) asked() {
+	used := map[string]bool{}
+	for _, f := range c.funcs {
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.Op == ir.Call && system[v.Sym[1:]] != nil {
+					used[v.Sym[1:]] = true
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(used)) {
+		c.label(name)
+		system[name](c)
+		c.ret()
+	}
+}
+
+// asks calls the system and leaves a failure as a negative number.
+func (c *compiler) asks(number int) {
+	c.syscall(number)
+	c.sub(17, zr, 0)
+	c.csel(0, 17, 0, hs)
+}
+
+func (c *compiler) limit(r reg) {
+	c.load(16, most)
+	c.cmp(r, 16)
+	c.csel(r, r, 16, lo)
+}
+
+// unblock makes calls for the socket in x6 return at once.
+func (c *compiler) unblock() {
+	c.mov(0, 6)
+	c.load(1, 4) // F_SETFL
+	c.load(2, 4) // O_NONBLOCK
+	c.syscall(sysFcntl)
+}
+
+// option turns on an option of the socket in x6.
+func (c *compiler) option(name uint64) {
+	c.subi(sp, sp, 16)
+	c.load(1, 1)
+	c.str(1, sp, 0)
+	c.mov(0, 6)
+	c.load(1, 0xFFFF) // SOL_SOCKET
+	c.load(2, name)
+	c.addi(3, sp, 0)
+	c.load(4, 4)
+	c.syscall(sysSetOpt)
+	c.addi(sp, sp, 16)
+}

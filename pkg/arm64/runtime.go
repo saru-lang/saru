@@ -82,6 +82,7 @@ func (c *compiler) runtime() {
 	c.printInt()
 	c.readFile()
 	c.write()
+	c.asked()
 	c.quit("no stack", ExitNoStack)
 	c.quit("no memory", ExitNoMemory)
 	c.quit("bad arguments", ExitBadArguments)

@@ -306,18 +306,9 @@ func (c *checker) nested(group map[string]int) {
 		beyond := built(core.Lt, like, boolean, built(core.Len, like, integer, list), variable(like, rounds, integer))
 		stop := built(core.Or, like, boolean, d.Body.Args[0], beyond)
 		d.Body = built(core.Cond, d.Body, d.Result, append([]*core.Expr{stop}, d.Body.Args[1:]...)...)
-		var checks []*core.Expr
-		for i, x := range d.Checks {
-			if slices.ContainsFunc(callees(x), func(n string) bool { return group[n] == group[d.Name] }) {
-				continue
-			}
-			if i == 0 {
-				x = built(core.Or, like, boolean, beyond, x)
-			}
-			checks = append(checks, x)
+		if len(d.Checks) > 0 {
+			d.Checks[0] = built(core.Or, like, boolean, beyond, d.Checks[0])
 		}
-		d.Checks = checks
-		c.promised[d.Name] = slices.DeleteFunc(c.promised[d.Name], func(n string) bool { return group[n] == group[d.Name] })
 	}
 }
 

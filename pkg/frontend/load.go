@@ -477,7 +477,9 @@ func (c *checker) sortDefs() {
 		d.Group = group[d.Name]
 		sorted[at] = d
 		for _, n := range c.promised[d.Name] {
-			if group[n] == group[d.Name] {
+			// While a group is proved, its defs are names of which nothing is
+			// known, so a list may say that it holds what they give.
+			if group[n] == group[d.Name] && c.over[d.Name] == "" {
 				core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
 			}
 		}

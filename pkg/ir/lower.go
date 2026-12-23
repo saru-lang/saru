@@ -652,7 +652,7 @@ func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
 
 // inline says whether a call of f is best replaced by its code.
 func (l *lowering) inline(f *core.Fn) bool {
-	if l.graph.circles[f.Name] {
+	if f.Extern || l.graph.circles[f.Name] {
 		return false
 	}
 	return l.graph.sizes[f.Name] <= 80 || l.graph.sites[f.Name] == 1 && len(l.Blocks) < 2000
@@ -784,7 +784,9 @@ func (l *layouts) passing(f *core.Fn) passing {
 // invoke calls the code of f, and returns its result and what became of the
 // parameters it changes.
 func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
-	l.function(f)
+	if !f.Extern {
+		l.function(f)
+	}
 	how := l.passing(f)
 	var words []*Value
 	slots := make([]*Value, len(f.Params))
@@ -812,6 +814,9 @@ func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [
 	}
 	call := l.emit(Call, used, words...)
 	call.Sym = f.Name
+	if f.Extern {
+		call.Sym = "." + f.Name
+	}
 	writes := l.graph.writes[f.Name]
 	for _, n := range slices.Sorted(maps.Keys(writes)) {
 		t := writes[n]

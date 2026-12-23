@@ -123,6 +123,13 @@ func graph(prog *core.Program, entry *core.Fn) *callGraph {
 		}
 		g.writes[f.Name] = map[string]*core.Type{}
 		size := 0
+		if f.Extern {
+			for _, p := range f.Params {
+				if p.Mode == core.MutRef {
+					g.writes[f.Name][p.Type.Elem.String()] = p.Type.Elem
+				}
+			}
+		}
 		statements(f.Body, func(s *core.Stmt) {
 			size++
 			if s.Place != nil {
