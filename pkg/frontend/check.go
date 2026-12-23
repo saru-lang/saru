@@ -472,7 +472,7 @@ func (c *checker) steady(pos core.Pos, run func()) {
 
 func (c *checker) declare(pos core.Pos, name string, b *binding) {
 	if c.scope[name] != nil {
-		core.Fail(pos, "duplicate", "%s is already in scope", name)
+		core.Fail(pos, "duplicate", "%s is already in scope", strings.TrimPrefix(name, ".from"))
 	}
 	b.id = c.unique(name)
 	c.scope[name] = b

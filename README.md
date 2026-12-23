@@ -15,7 +15,7 @@ The compiler turns both into one core language and derives what must hold: the r
 
 It uses no external solver, assembler, compiler backend or linker.
 
-[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` is written in the language itself and proved like any other package. It has `std.text` (numbers, splitting and joining bytes) and `std.map` (a hash table).
+[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` is written in the language itself and proved like any other package. It has `std.text` (numbers, splitting and joining bytes), `std.map` (a hash table) and `std.http` (an HTTP/1.1 server that keeps its state in a log). Its fourth module, `std.sys`, declares the system calls that the others use.
 
 | Example | What is proved |
 | --- | --- |
@@ -26,12 +26,13 @@ It uses no external solver, assembler, compiler backend or linker.
 | `words` | Word counts on the hash table |
 | `rooms` | Room bookings read from text; accepted bookings never overlap |
 | `rle` | Run-length coding; decoding an encoding gives back the input |
-| `shop` | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders |
+| `shop` | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
+| `matrix` | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the spec |
 | `compiler` | Compiling arithmetic for a stack machine keeps its value |
 
 ## Use
 
-Building the compiler needs Go. The programs it produces run on macOS on ARM64.
+Building the compiler needs Go. The programs it produces run on ARM64, on macOS or Linux.
 
 ```sh
 go build -o bin/attest ./cmd/attest
@@ -40,9 +41,18 @@ bin/attest build -o bin/sort examples/basics sort
 bin/sort 3 1 2
 ```
 
+`build --target linux-arm64` or `--target macos-arm64` builds for the other system.
+
+A service runs until it is stopped. It takes a port, on which it answers this machine only, and the file of its log:
+
+```sh
+bin/attest build -o bin/online examples/shop online
+bin/online 8080 shop.log
+```
+
 `check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure, and `check --only FUNCTION` proves one function. `approve` records the current specs in `spec.lock`, and from then on `check` and `build` refuse a package whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out and 5 when the stack does. `build --check-memory` makes a program that also overwrites freed memory and exits with 9 if any is left at the end.
+A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. `build --check-memory` makes a program that also overwrites freed memory and exits with 9 if any is left at the end.
 
 ## Speed
 
@@ -66,7 +76,8 @@ A proof is worth as much as the parts below, because nothing checks them except 
 - The approved spec. A spec that asks for too little, or whose `require` no input meets, is still provable.
 - `pkg/kernel`, which checks proofs.
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
-- `pkg/arm64` and `pkg/macho`, which write the executable, including the code that reads arguments and prints results.
+- `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, including the code that reads arguments, prints results and runs threads.
+- `std/sys`, whose contracts say what each system call does.
 - The Go toolchain, the operating system and the processor.
 
 A test evaluates the kernel's rules about numbers and lists on random values, and another runs the built examples against their specs.
@@ -75,9 +86,12 @@ The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
 
 ## Limits
 
-- Programs read numbers and files and print a result. There is no network, no clock and no concurrency.
-- macOS on ARM64 is the only target.
-- There are no signed types smaller than `i64` and no floating point.
+- A program either computes a result from numbers and files, or is an HTTP service. Nothing else can reach the network, files or the clock.
+- A service runs on one thread and listens on 127.0.0.1. It has no TLS, never closes an idle connection, refuses chunked requests with status 501, and its log only grows.
+- `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
+- Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the spec, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
+- There are no signed types smaller than `i64`.
+- ARM64 is the only processor.
 - Nothing stops an agent from running `approve`, so review `spec.lock` changes.
 
 ## Development

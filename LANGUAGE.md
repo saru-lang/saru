@@ -41,7 +41,7 @@ law joining_adds(a: list[Account], b: list[Account]):   # true for all inputs
     check total(both) == total(a) + total(b)
 ```
 
-- Types are `int` without bounds, `bool`, `list[T]`, `bytes` (a list of integers) and declared types. A type may contain itself.
+- Types are `int` without bounds, `float`, `bool`, `list[T]`, `bytes` (a list of integers) and declared types. A type may contain itself.
 - A body is a series of `name = value`, `if condition: ...` and `match value:` with a `case` for each constructor. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A def that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
@@ -89,13 +89,28 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 }
 ```
 
-- Types are `i64`, `u32`, `u16`, `u8`, `bool`, `[T]` (a growing sequence), `bytes` (the same as `[u8]`), `view [T]` and declared types. A type contains itself only through a sequence.
+- Types are `i64`, `u32`, `u16`, `u8`, `float`, `bool`, `[T]` (a growing sequence), `bytes` (the same as `[u8]`), `view [T]` and declared types. A type contains itself only through a sequence.
 - Arithmetic is done in `i64` and must be proved to stay within it, dividends to be at least 0 and divisors above 0. A result is stored in a smaller type where it is proved to fit.
 - `fn name(...) implements SPEC` takes its contract from the spec and cannot add a `requires`. A spec that returns a new version of its input can be implemented by a function that returns nothing and has one `mut` parameter.
 - Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match`, `return` and calls. A line ends a statement.
 - `==` compares values of any type, sequences by their elements.
 - Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
-- `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops.
+- `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops and `parallel`.
+
+### Floats
+
+A `float` has 64 bits and is the same type in both kinds of file. Literals have a point, as in `1.5` and `2.5e-3`. `/` divides floats only, and `//` and `%` integers only. `float(n)` makes a float of an integer, and `float.trunc(x)` an integer of a float. The other functions are `float.sqrt`, `abs`, `floor`, `ceil`, `fma`, `is_nan`, `bits` and `of_bits`.
+
+- A proof knows that an operation gives one result, and nothing about which one. Code therefore has to take the steps of its spec in the same order: `a + b` and `b + a` are not known to be equal. A `sum` of floats adds from the left, starting at `0.0`.
+- `==` compares bits, so a NaN equals itself, and `0.0` and `-0.0` differ. `<` and `<=` are false for a NaN.
+
+### Calls in parallel
+
+```rust
+let rows = [parallel row_of(data, cells, i) for i in range(n)]
+```
+
+This gives the results of `n` calls in order, made on all processors. `row_of` is a function that only reads its arguments and gives a value without views. Each argument is `i` itself or the same for every call. The proof is that of a single call: its `requires` must hold for every `i`, and its `ensures` is known of every element. Starting the threads takes about 0.1 ms, so the calls together should take longer than that. Calls in parallel within one of them run one after the other.
 
 ### Ownership and views
 
@@ -175,6 +190,8 @@ fn smaller_first[T: Ordered](a: T, b: T) -> bool
 - `always` states what is true of every value outside its methods. It is proved for each method that makes or changes a value and may be used everywhere.
 - `model` is what a value stands for in contracts. Callers reason about `model(x)` and never about the fields.
 - An interface has functions, their contracts and laws. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+- A function without `self` is called on the type, as in `Counter.new()`, or `T.start()` for a type parameter.
+- A type that implements an `owned interface` may hold sequences, so a value of type `T` moves and is not copied.
 
 ## Proofs
 
@@ -184,6 +201,7 @@ A caller knows only what `requires` and `ensures` say, not the body. After a loo
 - `assert all(P(k) for k in range(n)) { ... }` proves the claim for any one `k` with the steps in the block. The whole claim is known afterwards.
 - `proof fn name(...) requires ... ensures ... decreases ... { ... }` is a lemma, and `proof name(...)` uses it. It may call itself on a smaller case, which is induction.
 - `ghost let x = ...` names a value for proofs. `ghost let mut x: list[int] = []` with `ghost x = x + [1]` follows a loop. `def` in an `.impl` file declares a function for proofs.
+- A parameter marked `ghost`, as in `ghost disk: list[int]`, exists only in contracts and proofs.
 - `old(p)` is the value a parameter came in with, and `result` is the returned value.
 
 `check` prints `the specs are not approved` until a person has run `attest approve`. That is no error, and an agent should not approve its own specs.
@@ -203,3 +221,17 @@ A loop that goes through a sequence is easiest to follow with an invariant that 
 `attest build DIR FUNCTION` makes an executable of a function that implements a spec. An `i64` parameter is read from an argument, a byte parameter from the file its argument names (`-` is standard input), and a last `[i64]` parameter from all remaining arguments. The result is printed.
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
+
+## Services
+
+A line in a spec makes a service of three functions of that spec:
+
+```python
+use std.http
+
+service online = http.Server(open_shop, look, act)
+```
+
+`open_shop()` is the state at the start. `look(state, request)` answers a `GET` or `HEAD` and changes nothing. `act(state, request)` answers any other request and gives an `http.Step` with the new state. The implementation is a struct that `implements online` and has `start`, `look` and `act`; its `model` is the state. `examples/shop/online.spec` and `online.impl` show one.
+
+The server in `std.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/sys`.
