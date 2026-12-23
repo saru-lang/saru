@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -94,22 +95,32 @@ func Check(dir string) (*Result, error) {
 			Message: "a spec changed after it was approved",
 		})
 	}
-	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"))
+	shown := map[string]string{}
+	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), func() bool {
+		for _, f := range prog.Fns {
+			if bad, _ := interp.Counterexample(prog, f); bad != "" {
+				shown[f.Name] = bad
+			}
+		}
+		return len(shown) > 0
+	})
 	if err != nil {
 		return nil, err
 	}
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
 	r.Diagnostics = append(r.Diagnostics, report.Failures...)
-	shown := map[string]string{}
 	for _, d := range report.Failures {
-		f := prog.Fn(d.Function)
-		if f == nil || f.Implements == nil {
-			continue
+		d.Counterexample = shown[d.Function]
+	}
+	// A function can be wrong because of one it calls whose own claims all hold
+	// for it alone, so what is known to fail is told even when unasked.
+	if len(report.Failures) > 0 && !slices.ContainsFunc(report.Failures, func(d *core.Diagnostic) bool { return d.Counterexample != "" }) {
+		for _, f := range prog.Fns {
+			if shown[f.Name] != "" {
+				report.Failures[0].Counterexample = shown[f.Name]
+				break
+			}
 		}
-		if _, ok := shown[f.Name]; !ok {
-			shown[f.Name], _ = interp.Counterexample(prog, f)
-		}
-		d.Counterexample = shown[f.Name]
 	}
 	r.Diagnostics = append(r.Diagnostics, open(prog)...)
 	r.OK = len(r.Diagnostics) == 0

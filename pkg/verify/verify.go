@@ -48,8 +48,10 @@ type outcome struct {
 }
 
 // Verify proves every obligation. Proofs found earlier are read from cache,
-// and the kernel checks each proof whatever its origin.
-func Verify(prog *core.Program, cache string) (*Report, error) {
+// and the kernel checks each proof whatever its origin. When a first, quick
+// attempt leaves claims open, wrong is asked whether the program is known to
+// be wrong; if it is, no more effort goes into them.
+func Verify(prog *core.Program, cache string, wrong func() bool) (*Report, error) {
 	todo := Obligations(prog)
 	for _, o := range todo {
 		for _, f := range o.Sequent.Assumptions() {
@@ -67,18 +69,32 @@ func Verify(prog *core.Program, cache string) (*Report, error) {
 		}
 	}
 	done := make([]outcome, len(todo))
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range max(1, runtime.NumCPU()/2) {
-		wg.Go(func() {
-			for i := next.Add(1) - 1; int(i) < len(todo); i = next.Add(1) - 1 {
-				start := time.Now()
-				done[i] = settle(todo[i], cache)
-				done[i].took = time.Since(start)
+	attempt := func(prove prove) (open int) {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range max(1, runtime.NumCPU()/2) {
+			wg.Go(func() {
+				for i := next.Add(1) - 1; int(i) < len(todo); i = next.Add(1) - 1 {
+					if done[i].proved || done[i].err != nil {
+						continue
+					}
+					start, before := time.Now(), done[i].took
+					done[i] = settle(todo[i], cache, prove)
+					done[i].took = before + time.Since(start)
+				}
+			})
+		}
+		wg.Wait()
+		for _, d := range done {
+			if !d.proved {
+				open++
 			}
-		})
+		}
+		return open
 	}
-	wg.Wait()
+	if attempt(prover.Quick) > 0 && !wrong() {
+		attempt(prover.Prove)
+	}
 	r := &Report{}
 	for i, d := range done {
 		if d.err != nil {
@@ -99,12 +115,14 @@ func Verify(prog *core.Program, cache string) (*Report, error) {
 	return r, nil
 }
 
-func settle(o *Obligation, cache string) outcome {
+type prove func(*kernel.Env, kernel.Sequent) *kernel.Step
+
+func settle(o *Obligation, cache string, prove prove) outcome {
 	file := filepath.Join(cache, fingerprint(o))
 	if proof := load(file); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
 		return outcome{proved: true, reused: true}
 	}
-	proof := prover.Prove(o.Env, o.Sequent)
+	proof := prove(o.Env, o.Sequent)
 	if proof == nil {
 		return outcome{}
 	}

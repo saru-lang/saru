@@ -95,6 +95,7 @@ func (c *compiler) leave(saved ...reg) {
 // dropper frees what the value at x0 owns.
 func (c *compiler) dropper(t *core.Type) {
 	c.enter(19, 20, 21)
+	c.stackLeft()
 	c.mov(19, 0)
 	if t.Kind == core.Vec {
 		if c.prog.Owns(t.Elem) {
@@ -151,6 +152,7 @@ func (c *compiler) eachVariant(t *core.Type, visit func(variant int, f core.Para
 // cloner copies the value at x0 to x1 with memory of its own.
 func (c *compiler) cloner(t *core.Type) {
 	c.enter(19, 20, 21, 22)
+	c.stackLeft()
 	c.mov(19, 0)
 	c.mov(20, 1)
 	if t.Kind == core.Vec {

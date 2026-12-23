@@ -60,6 +60,9 @@ func (c *compiler) start(f *core.Fn) {
 	for i := 0; i < heapWords; i++ {
 		c.str(zr, 28, i)
 	}
+	c.load(9, stackSize)
+	c.subSP(9, sp, 9)
+	c.str(9, 28, heapStack)
 	c.subi(sp, sp, 8*frame)
 	c.addi(fp, sp, 0)
 	for i := 0; i < frame; i++ {

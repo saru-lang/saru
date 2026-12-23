@@ -10,6 +10,7 @@ const (
 	ExitBadArguments = 2
 	ExitPrecondition = 3
 	ExitNoMemory     = 4
+	ExitNoStack      = 5
 	ExitLeak         = 9
 )
 
@@ -20,6 +21,7 @@ const (
 	heapNext  = classes
 	heapEnd   = classes + 1
 	heapLive  = classes + 2
+	heapStack = classes + 3
 	heapWords = classes + 4
 	chunkSize = 1 << 20
 )
@@ -29,6 +31,9 @@ func (c *compiler) runtime() {
 	c.free()
 	c.slot()
 	c.copy()
+	c.label("no stack")
+	c.load(0, ExitNoStack)
+	c.syscall(sysExit)
 	c.label("no memory")
 	c.load(0, ExitNoMemory)
 	c.syscall(sysExit)

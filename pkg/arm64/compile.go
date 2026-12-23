@@ -100,6 +100,7 @@ func (c *compiler) function(f *core.Fn) {
 	c.emit(0)
 	c.emit(0)
 	c.addi(fp, sp, 0)
+	c.stackLeft()
 	c.result = c.reserve(1)
 	c.str(8, fp, c.result)
 	var names []string
@@ -148,6 +149,17 @@ func (c *compiler) function(f *core.Fn) {
 	c.emit(0x91000000 | uint32(size&4095)<<10 | 31<<5 | 31)
 	c.emit(0xA8C17BFD)
 	c.ret()
+}
+
+// stackSize is what a program may use of the 8 MB that macOS gives it.
+const stackSize = 7 << 20
+
+// stackLeft stops the program before its calls outgrow the stack.
+func (c *compiler) stackLeft() {
+	c.ldr(9, 28, heapStack)
+	c.addi(10, sp, 0)
+	c.cmp(10, 9)
+	c.bcond(lo, "no stack")
 }
 
 // move copies n words from x1 to x0.

@@ -11,49 +11,78 @@ import (
 const (
 	randomTries = 1500
 	sizes       = 8
+	endless     = "does not finish within the step budget"
 )
 
-// Counterexample looks for an input on which f breaks the spec it implements.
+// Counterexample looks for an input on which f breaks its contract or fails.
 // It tries small inputs first, so what it finds is easy to read.
 func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
-	s := f.Implements
-	try := func(args []*Value) bool {
-		if ok, err := Admits(prog, s, args); err != nil || !ok {
-			return false
-		}
-		tried++
-		why := ""
-		out, err := &Value{}, error(nil)
-		if !s.Law {
-			out, err = Run(prog, f, args)
-		}
-		switch {
-		case err == errBudget:
-			why = "does not finish within the step budget"
-		case err != nil:
-			why = "fails: " + err.Error()
-		default:
-			if why, err = Judge(prog, s, args, out); err != nil || why == "" {
-				return false
-			}
-			if !s.Law {
-				why = "returns " + out.String() + ", but " + why
-			}
-		}
-		shown := make([]string, len(args))
-		for i, a := range args {
-			shown[i] = a.String()
-		}
-		found = f.Name + "(" + strings.Join(shown, ", ") + ") " + why
-		return true
+	if f.Proof && f.Implements == nil {
+		return "", 0
 	}
 	g := newSampler(prog)
 	for i := 0; i < randomTries; i++ {
-		if try(g.Args(f, i*sizes/randomTries, i > randomTries/2)) {
-			return found, tried
+		wild := i > randomTries/2
+		args := g.Args(f, i*sizes/randomTries, wild)
+		admitted, why := trial(prog, f, args)
+		if why == endless && wild {
+			why = "" // a huge input may just need many steps
+		}
+		if admitted {
+			tried++
+		}
+		if why != "" {
+			shown := make([]string, len(args))
+			for i, a := range args {
+				shown[i] = a.String()
+			}
+			return f.Name + "(" + strings.Join(shown, ", ") + ") " + why, tried
 		}
 	}
 	return "", tried
+}
+
+// trial runs f once and says what is wrong with the outcome. It says nothing
+// when a contract cannot be judged by running it.
+func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why string) {
+	s := f.Implements
+	if s != nil {
+		if ok, err := Admits(prog, s, args); err != nil || !ok {
+			return false, ""
+		}
+	} else if failed, err := holds(prog, f.Requires, bind(f.Params, args)); failed != nil || err != nil {
+		return false, ""
+	}
+	if s != nil && s.Law {
+		why, _ := Judge(prog, s, args, &Value{})
+		return true, why
+	}
+	out, final, err := run(prog, f, args)
+	switch {
+	case err == errBudget:
+		return true, endless
+	case err != nil:
+		return true, "fails: " + err.Error()
+	}
+	gives := out
+	for i, p := range f.Params {
+		if p.Mode == core.MutRef && f.Result.Kind == core.Unit {
+			gives = final[i]
+		}
+	}
+	at := bind(f.Params, final)
+	at["result"] = out
+	for i, p := range f.Params {
+		at["old "+p.Name] = args[i]
+	}
+	why, err = complaint(holds(prog, f.Ensures, at))
+	if why == "" && s != nil {
+		why, err = Judge(prog, s, args, gives)
+	}
+	if why == "" || err != nil {
+		return true, ""
+	}
+	return true, "returns " + gives.String() + ", but " + why
 }
 
 // Sampler makes random inputs. Byte strings are pieced together from the

@@ -3,14 +3,13 @@ package toolchain
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/saltbo/attest/pkg/arm64"
@@ -25,6 +24,15 @@ import (
 )
 
 var packages = []string{"../../examples/basics", "../../examples/search"}
+
+func examples(t *testing.T) []string {
+	t.Helper()
+	dirs, err := filepath.Glob("../../examples/*")
+	if err != nil || len(dirs) < 6 {
+		t.Fatalf("found %d examples: %v", len(dirs), err)
+	}
+	return dirs
+}
 
 func load(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -56,7 +64,7 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
-	for _, p := range append([]string{"../../examples/ledger", "../../examples/json"}, packages...) {
+	for _, p := range examples(t) {
 		r := check(t, load(t, p))
 		for _, d := range r.Diagnostics {
 			t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
@@ -156,60 +164,70 @@ func TestChangedSpecNeedsApproval(t *testing.T) {
 	}
 }
 
-// Every small change to the examples must be refused, or must leave a program
-// that still meets its spec on every input tried.
+// Small changes to the code of the examples must be refused, or must leave a
+// program that still meets its spec on every input tried. MUTANTS=all tries
+// every change to every example instead of a sample.
 func TestMutants(t *testing.T) {
+	const sample = 60
 	swaps := [][2]string{
 		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
 		{" == ", " != "}, {"= 0;", "= 1;"}, {"= 1;", "= 0;"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
+		{"return True", "return False"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	var refused, equivalent atomic.Int32
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, max(1, runtime.NumCPU()/2))
-	for _, dir := range packages {
-		files := load(t, dir)
-		for name, src := range files {
-			if !strings.HasSuffix(name, ".impl") {
-				continue
-			}
-			for _, s := range swaps {
-				for at := strings.Index(src, s[0]); at >= 0; {
-					mutant := map[string]string{}
-					for n, x := range files {
-						mutant[n] = x
-					}
-					mutant[name] = src[:at] + s[1] + src[at+len(s[0]):]
-					where := fmt.Sprintf("%q to %q at %d", s[0], s[1], at)
-					slots <- struct{}{}
-					wg.Add(1)
-					go func() {
-						defer func() { <-slots; wg.Done() }()
-						if !check(t, mutant).OK {
-							refused.Add(1)
-							return
+	for _, dir := range append(examples(t), "../../std/text", "../../std/map") {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			t.Parallel()
+			files := load(t, dir)
+			var mutants []map[string]string
+			var where []string
+			for name, src := range files {
+				if !strings.HasSuffix(name, ".impl") {
+					continue
+				}
+				for _, s := range swaps {
+					for at := strings.Index(src, s[0]); at >= 0; {
+						m := maps.Clone(files)
+						m[name] = src[:at] + s[1] + src[at+len(s[0]):]
+						mutants = append(mutants, m)
+						where = append(where, fmt.Sprintf("%q to %q on line %d", s[0], s[1], 1+strings.Count(src[:at], "\n")))
+						next := strings.Index(src[at+1:], s[0])
+						if next < 0 {
+							break
 						}
-						equivalent.Add(1)
-						prog, _ := frontend.Load(mutant, std.Module)
-						for _, f := range prog.Fns {
-							if f.Implements == nil {
-								continue
-							}
-							if bad, _ := interp.Counterexample(prog, f); bad != "" {
-								t.Errorf("proved a wrong program: %s (%s)", bad, where)
-							}
-						}
-					}()
-					next := strings.Index(src[at+1:], s[0])
-					if next < 0 {
-						break
+						at += 1 + next
 					}
-					at += 1 + next
 				}
 			}
-		}
+			order := rand.New(rand.NewSource(1)).Perm(len(mutants))
+			if os.Getenv("MUTANTS") != "all" {
+				order = order[:min(sample, len(order))]
+			}
+			// The mutants share proofs, because most claims stay as they were.
+			proofs := t.TempDir()
+			refused := 0
+			for _, i := range order {
+				if d := write(t, mutants[i]); os.Symlink(proofs, filepath.Join(d, ".attest")) != nil {
+					t.Fatal("cannot share proofs")
+				} else if r, err := Check(d); err != nil {
+					t.Fatal(err)
+				} else if !r.OK {
+					refused++
+					continue
+				}
+				prog, _ := frontend.Load(mutants[i], std.Module)
+				for _, f := range prog.Fns {
+					if f.Implements == nil || f.Proof {
+						continue
+					}
+					if bad, _ := interp.Counterexample(prog, f); bad != "" {
+						t.Errorf("proved a wrong program: %s (%s)", bad, where[i])
+					}
+				}
+				t.Logf("still right: %s", where[i])
+			}
+			t.Logf("%d refused, %d proved and still right, of %d", refused, len(order)-refused, len(mutants))
+		})
 	}
-	wg.Wait()
-	t.Logf("%d refused, %d proved and still right", refused.Load(), equivalent.Load())
 }
 
 func TestKernelRefusesAlteredProofs(t *testing.T) {
@@ -342,5 +360,76 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 		if got := strings.TrimSpace(string(out)); got != plain {
 			t.Fatalf("%s %v: machine code gives %s, interpreter %s", f.Name, text, got, plain)
 		}
+	}
+}
+
+// Programs that read and write bytes, run as machine code on inputs pieced
+// together from the literals of their specs.
+func TestProgramsAgreeWithSpecs(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("the only target is macOS on ARM64")
+	}
+	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			prog, d := frontend.Load(load(t, "../../examples/"+dir), std.Module)
+			if d != nil {
+				t.Fatal(d)
+			}
+			f := prog.Fn(name)
+			code, err := arm64.Program(prog, f, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, macho.Executable(code), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			g := interp.NewSampler(prog, 5)
+			judged := 0
+			for i := 0; i < 300; i++ {
+				args := g.Args(f, i/20, i%2 == 0)
+				in, _ := args[0].Bytes()
+				cmd := exec.Command(path, "-")
+				cmd.Stdin = strings.NewReader(in)
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%q: %v", in, err)
+				}
+				why, err := interp.Judge(prog, f.Implements, args, interp.TextValue(string(out)))
+				if why != "" {
+					t.Fatalf("%q gives %q, but %s", in, out, why)
+				}
+				if err == nil {
+					judged++
+				} else {
+					t.Logf("%q: %v", in, err)
+				}
+			}
+			if judged < 250 {
+				t.Errorf("the spec could judge only %d of 300 outputs", judged)
+			}
+		})
+	}
+}
+
+func TestStackEndsCleanly(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("the only target is macOS on ARM64")
+	}
+	dir := write(t, map[string]string{
+		"a.spec": "spec same(n: int) -> int:\n require n >= 0\n return n\n",
+		"a.impl": "fn same(n: i64) -> i64 implements same decreases n { if n == 0 { return 0; } let m: i64 = same(n - 1); return m + 1; }",
+	})
+	exe := filepath.Join(dir, "same")
+	if r, err := Build(dir, "same", exe, false); err != nil || !r.OK {
+		t.Fatal(err, r)
+	}
+	if out, err := exec.Command(exe, "10000").Output(); err != nil || string(out) != "10000\n" {
+		t.Fatalf("got %q, %v", out, err)
+	}
+	var exit *exec.ExitError
+	if _, err := exec.Command(exe, "100000000").Output(); !errors.As(err, &exit) || exit.ExitCode() != arm64.ExitNoStack {
+		t.Fatalf("got %v", err)
 	}
 }

@@ -56,20 +56,32 @@ type search struct {
 
 const (
 	maxGeneration = 4
+	quickEffort   = 3000
 	effortLimit   = 100000
 	maxCuts       = 40
 )
 
-// Prove searches for a proof, first from the arithmetic facts alone when the
-// goal is arithmetic, then from everything with ever deeper unfolding.
+// Quick searches for a proof with little effort, which is enough for most
+// claims that hold. Prove tries much harder.
+func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return deepen(env, sq, quickEffort) }
+
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	if p := Quick(env, sq); p != nil {
+		return p
+	}
+	return deepen(env, sq, effortLimit)
+}
+
+// deepen looks at the arithmetic facts alone when the goal is arithmetic, then
+// at everything with ever deeper unfolding.
+func deepen(env *kernel.Env, sq kernel.Sequent, effort int) *kernel.Step {
 	if plain(sq.Goal) {
-		if p := attempt(env, sq, 1, true); p != nil {
+		if p := attempt(env, sq, 1, true, effort); p != nil {
 			return p
 		}
 	}
 	for limit := 1; limit <= maxGeneration; limit++ {
-		if p := attempt(env, sq, limit, false); p != nil {
+		if p := attempt(env, sq, limit, false, effort); p != nil {
 			return p
 		}
 	}
@@ -88,11 +100,11 @@ func plain(t *kernel.Term) bool {
 	return true
 }
 
-func attempt(env *kernel.Env, sq kernel.Sequent, limit int, arithmetic bool) *kernel.Step {
+func attempt(env *kernel.Env, sq kernel.Sequent, limit int, arithmetic bool, effort int) *kernel.Step {
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), nonlinear: map[int]*kernel.Term{}, needed: map[int]bool{}, limit: limit, budget: effortLimit,
+		arith: newSimplex(), eq: newClasses(), nonlinear: map[int]*kernel.Term{}, needed: map[int]bool{}, limit: limit, budget: effort,
 	}
 	as := sq.Assumptions()
 	s.next = len(as)

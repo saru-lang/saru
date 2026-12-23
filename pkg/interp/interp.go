@@ -127,6 +127,8 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	switch e.Kind {
 	case core.Var:
 		return in[e.Name]
+	case core.Old:
+		return in["old "+e.Name]
 	case core.And:
 		return BoolValue(arg(0).B && arg(1).B)
 	case core.Or:
@@ -157,6 +159,15 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 			fail(e.Pos, "the spec reads index %s of a list of length %d", i, len(l))
 		}
 		return l[i.Int64()]
+	case core.Set:
+		l, i, v := arg(0).Parts, arg(1).I, arg(2)
+		if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
+			fail(e.Pos, "the spec sets index %s of a list of length %d", i, len(l))
+		}
+		m.steps -= len(l)
+		out := append([]*Value{}, l...)
+		out[i.Int64()] = v
+		return &Value{Kind: core.List, Parts: out}
 	case core.SliceOf:
 		l := arg(0).Parts
 		clamp := func(n *big.Int) int {
@@ -218,59 +229,71 @@ func (m *machine) quantify(e *core.Expr, in scope) bool {
 // Run executes a fn and returns its result, or the final value of its &mut
 // parameter when it returns none.
 func Run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, err error) {
-	defer guard(&err)
-	m := &machine{prog: prog, steps: budget}
-	own := make([]*Value, len(args))
-	for i, a := range args {
-		own[i] = a.copy()
-	}
-	out = m.call(f, own)
-	if f.Result.Kind == core.Unit {
+	out, final, err := run(prog, f, args)
+	if err == nil && f.Result.Kind == core.Unit {
 		for i, p := range f.Params {
 			if p.Mode == core.MutRef {
-				out = own[i]
+				out = final[i]
 			}
 		}
 	}
-	return out, nil
+	return out, err
 }
 
-// Admits says whether args meet the precondition of s.
-func Admits(prog *core.Program, s *core.Spec, args []*Value) (ok bool, err error) {
+// run also returns the values that the parameters end with.
+func run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, final []*Value, err error) {
 	defer guard(&err)
 	m := &machine{prog: prog, steps: budget}
-	for _, e := range s.Requires {
-		if !m.eval(e, bind(s, args)).B {
-			return false, nil
-		}
+	final = make([]*Value, len(args))
+	for i, a := range args {
+		final[i] = a.copy()
 	}
-	return true, nil
+	return m.call(f, final), final, nil
 }
 
-func bind(s *core.Spec, args []*Value) scope {
+func holds(prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, err error) {
+	defer guard(&err)
+	m := &machine{prog: prog, steps: 10 * budget}
+	for _, e := range es {
+		if !m.eval(e, at).B {
+			return e, nil
+		}
+	}
+	return nil, nil
+}
+
+func bind(ps []core.Param, args []*Value) scope {
 	at := scope{}
-	for i, p := range s.Params {
+	for i, p := range ps {
 		at[p.Name] = args[i]
 	}
 	return at
 }
 
+// Admits says whether args meet the precondition of s.
+func Admits(prog *core.Program, s *core.Spec, args []*Value) (bool, error) {
+	failed, err := holds(prog, s.Requires, bind(s.Params, args))
+	return failed == nil && err == nil, err
+}
+
 // Judge returns why out is a wrong answer for args, or "" when it is right.
 func Judge(prog *core.Program, s *core.Spec, args []*Value, out *Value) (why string, err error) {
-	defer guard(&err)
-	m := &machine{prog: prog, steps: 10 * budget}
-	at := bind(s, args)
+	at := bind(s.Params, args)
 	if s.Returns != nil {
+		defer guard(&err)
+		m := &machine{prog: prog, steps: 10 * budget}
 		if want := m.eval(s.Returns, at); !want.equal(out) {
 			return "the spec says " + want.String(), nil
 		}
 		return "", nil
 	}
 	at[s.Result.Name] = out
-	for _, e := range s.Checks {
-		if !m.eval(e, at).B {
-			return "the check at " + e.Pos.String() + " fails", nil
-		}
+	return complaint(holds(prog, s.Checks, at))
+}
+
+func complaint(failed *core.Expr, err error) (string, error) {
+	if failed == nil {
+		return "", err
 	}
-	return "", nil
+	return "the check at " + failed.Pos.String() + " fails", err
 }
