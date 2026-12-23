@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
@@ -71,11 +72,19 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 	}
 	switch e.Kind {
 	case core.Var, core.Field, core.Index:
-		return g.place(st, e).term
-	case core.Len:
-		return kernel.Len(g.place(st, e.Args[0]).term)
-	case core.Is:
-		return hasTag(g.place(st, e.Args[0]).term, e.Variant)
+		t := g.place(st, e).term
+		if g.open(e) {
+			g.finished(st, e.Pos, t, e.Type)
+		}
+		return t
+	case core.Borrow:
+		return g.run(st, e.Args[0])
+	case core.SliceOf:
+		l, from, to := g.run(st, e.Args[0]), g.run(st, e.Args[1]), g.run(st, e.Args[2])
+		in := kernel.And(kernel.Le(kernel.Num(0), from), kernel.Le(from, to), kernel.Le(to, kernel.Len(l)))
+		g.prove(st, e.Pos, "the bounds are in order and in range", in)
+		st.assume(in)
+		return kernel.Slice(l, from, to)
 	case core.And, core.Or:
 		a := g.run(st, e.Args[0])
 		when := a
@@ -123,8 +132,20 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		if n := e.Args[0]; n.Kind != core.Num || n.Num.BitLen() > 8 {
 			claim("the value fits in u8", between(0, 255, out))
 		}
+	case core.Hash:
+		st.assume(between(0, math.MaxInt64, out))
+	case core.Make:
+		g.finished(st, e.Pos, out, e.Type)
 	}
 	return out
+}
+
+// finished shows that what always holds of a type is true of v.
+func (g *gen) finished(st *state, pos core.Pos, v *kernel.Term, t *core.Type) {
+	for _, f := range g.always(v, t) {
+		g.prove(st, pos, "what always holds of "+t.String()+" does", f)
+		st.assume(f)
+	}
 }
 
 func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
@@ -132,8 +153,24 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	if len(e.Args) > 1 {
 		v = g.run(st, e.Args[1])
 	}
+	if e.Name == "clone" {
+		return g.run(st, e.Args[0])
+	}
 	p := g.place(st, e.Args[0].Args[0])
 	switch e.Name {
+	case "append":
+		next := kernel.Concat(p.term, v)
+		if v.Op == kernel.OpPush && v.Args[0].Op == kernel.OpEmpty {
+			next = kernel.Push(p.term, v.Args[1])
+		}
+		st.assume(kernel.Le(kernel.Len(next), kernel.Num(maxLen)))
+		g.write(st, p, next)
+		return nil
+	case "clear":
+		g.write(st, p, kernel.Empty(p.term.Sort))
+		return nil
+	case "reserve":
+		return nil
 	case "push":
 		next := kernel.Push(p.term, v)
 		st.assume(kernel.Le(kernel.Len(next), kernel.Num(maxLen)))
@@ -148,6 +185,9 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 		g.write(st, p, kernel.Slice(p.term, kernel.Num(0), last))
 		return out
 	case "replace":
+		if g.open(e.Args[0].Args[0]) {
+			g.finished(st, e.Pos, p.term, e.Type)
+		}
 		g.write(st, p, v)
 	}
 	return p.term
@@ -162,12 +202,14 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 		switch {
 		case f.Proof:
 			in[p.Name] = g.meaning(a, st.env)
-		case a.Kind == core.Borrow:
+		case p.Mode == core.MutRef:
 			s := g.place(st, a.Args[0])
-			in[p.Name] = s.term
-			if p.Mode == core.MutRef {
-				spots[p.Name] = s
+			in[p.Name], spots[p.Name] = s.term, s
+			if g.open(a.Args[0]) && !(f.Private && p.Name == "self") {
+				g.finished(st, a.Pos, s.term, p.Type)
 			}
+		case f.Private && p.Name == "self" && p.Mode == core.Ref:
+			in[p.Name] = g.place(st, a.Args[0]).term
 		default:
 			in[p.Name] = g.run(st, a)
 		}
@@ -187,7 +229,11 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 		}
 		v := g.fresh(p.Name, in[p.Name].Sort)
 		final[p.Name] = v
-		st.assume(g.stored(v, p.Type)...)
+		if f.Private && p.Name == "self" {
+			st.assume(g.held(v, p.Type)...)
+		} else {
+			st.assume(g.stored(v, p.Type)...)
+		}
 		if p.Type.Kind == core.Slice {
 			st.assume(kernel.Eq(kernel.Len(v), kernel.Len(in[p.Name])))
 		}

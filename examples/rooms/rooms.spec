@@ -22,10 +22,10 @@ def accept(book: list[Booking], b: Booking) -> list[Booking]:
     return book
 
 def entry(book: list[Booking], line: bytes) -> list[Booking]:
-    parts = split(line, ',')
+    parts = text.split(line, ',')
     if len(parts) != 3: return book
-    if not all(is_number(p) for p in parts): return book
-    return accept(book, Booking(number(parts[0]), number(parts[1]), number(parts[2])))
+    if not all(text.is_number(p) for p in parts): return book
+    return accept(book, Booking(text.number(parts[0]), text.number(parts[1]), text.number(parts[2])))
 
 def replay(lines: list[bytes], n: int) -> list[Booking]:
     decreases n
@@ -36,10 +36,10 @@ def report(book: list[Booking], n: int) -> bytes:
     decreases n
     if n <= 0: return ""
     b = book[n - 1]
-    return report(book, n - 1) + int_text(b.room) + "," + int_text(b.start) + "," + int_text(b.end) + "\n"
+    return report(book, n - 1) + text.int_text(b.room) + "," + text.int_text(b.start) + "," + text.int_text(b.end) + "\n"
 
 def bookings(input: bytes) -> list[Booking]:
-    lines = split(input, '\n')
+    lines = text.split(input, '\n')
     return replay(lines, len(lines))
 
 # No two different bookings of a list share a room and some time.

@@ -15,4 +15,4 @@ def sums(s: bytes, n: int) -> Sums:
 
 spec checksum(input: bytes) -> bytes:
     last = sums(input, len(input))
-    return int_text(last.b * 65536 + last.a)
+    return text.int_text(last.b * 65536 + last.a)

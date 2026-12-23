@@ -1,0 +1,383 @@
+package frontend
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+// typeEntry joins what the spec and the implementation declare of one type.
+type typeEntry struct {
+	name    string
+	params  []typeParam
+	logic   *typeDecl
+	machine *typeDecl
+}
+
+// made says which declaration and arguments an instance of a type came from.
+type made struct {
+	of   *typeEntry
+	args []*core.Type
+}
+
+type variantRef struct {
+	of *typeEntry
+	at int
+}
+
+// context is where names are looked up: a module, and what its type
+// parameters stand for at the moment.
+type context struct {
+	mod  *module
+	args map[string]*core.Type
+}
+
+func (m *module) full(name string) string {
+	if m.path == "" {
+		return name
+	}
+	return m.path[strings.LastIndexByte(m.path, '/')+1:] + "." + name
+}
+
+// absolute gives the full name of what a name in the program text means. Names
+// of a module and names of a type are both written with a dot.
+func (c *checker) absolute(name string) string {
+	if of, rest, ok := strings.Cut(name, "."); ok {
+		if u, ok := c.at.mod.uses[of]; ok {
+			return c.mods[u.text].full(rest)
+		}
+	}
+	return c.at.mod.full(name)
+}
+
+func (c *checker) in(at context, run func()) {
+	outer := c.at
+	c.at = at
+	defer func() { c.at = outer }()
+	run()
+}
+
+// resolve gives a type written in the program text its meaning.
+func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
+	if t.Elem != nil {
+		return &core.Type{Kind: t.Kind, Elem: c.resolve(pos, t.Elem, machine)}
+	}
+	if t.Kind != core.Named {
+		return t
+	}
+	if a := c.at.args[t.Name]; a != nil {
+		if !machine {
+			a = a.Logic()
+		}
+		return a
+	}
+	e := c.types[c.absolute(t.Name)]
+	if e == nil {
+		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
+	}
+	args := make([]*core.Type, len(t.Args))
+	for i, a := range t.Args {
+		args[i] = c.resolve(pos, a, machine)
+	}
+	return c.instance(pos, e, args, machine)
+}
+
+func instanceName(base string, args []*core.Type) string {
+	if len(args) == 0 {
+		return base
+	}
+	names := make([]string, len(args))
+	for i, a := range args {
+		names[i] = a.String()
+	}
+	return base + "[" + strings.Join(names, ", ") + "]"
+}
+
+// instance gives a declared type for particular arguments.
+func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machine bool) *core.Type {
+	if len(args) != len(e.params) {
+		core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(args))
+	}
+	if machine && e.machine == nil {
+		core.Fail(pos, "unknown-type", "%s has no struct or enum in the implementation", e.name)
+	}
+	t := &core.Type{Kind: core.Named, Name: instanceName(e.name, args), Args: args}
+	logic := make([]*core.Type, len(args))
+	for i, a := range args {
+		logic[i] = a.Logic()
+	}
+	if spec := instanceName(e.name, logic); spec != t.Name {
+		t.Spec = spec
+		c.instance(pos, e, logic, false)
+	}
+	if c.prog.Type(t.Name) != nil {
+		return t
+	}
+	if len(t.Name) > 1000 {
+		core.Fail(pos, "type", "%s needs itself for ever larger types", e.name)
+	}
+	c.made[t.Name] = made{e, args}
+	d := &core.TypeDecl{Name: t.Name}
+	c.prog.AddType(d)
+	from := e.logic
+	if from == nil {
+		from = e.machine
+	}
+	d.Pos, d.Struct = from.Pos, from.Struct
+	c.bounds(pos, e.params, args, context{from.mod, nil})
+	stored := e.machine != nil
+	for _, a := range args {
+		stored = stored && !mathematical(a)
+	}
+	if stored {
+		c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
+			d.Machine = c.fields(e.machine, e.machine.Machine, true)
+		})
+	}
+	if e.logic != nil {
+		c.in(context{e.logic.mod, bindings(e.params, logic)}, func() {
+			d.Logic = c.fields(e.logic, e.logic.Logic, false)
+		})
+	}
+	if e.machine != nil {
+		c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
+			shape := c.fields(e.machine, e.machine.Machine, true)
+			for i := range shape {
+				for k := range shape[i].Fields {
+					f := &shape[i].Fields[k]
+					f.Type = f.Type.Logic()
+				}
+			}
+			if e.logic == nil {
+				d.Logic = shape
+			} else if e.logic.Struct != e.machine.Struct || !sameShape(d.Logic, shape) {
+				core.Fail(e.machine.Pos, "type", "%s must have the constructors and fields its spec gives it", e.name)
+			}
+		})
+		if len(e.machine.Always) > 0 || e.machine.Model != nil {
+			c.later(func() { c.selfFacts(e, d, t, args) })
+		}
+	}
+	return t
+}
+
+// selfFacts checks the always and model clauses of a struct.
+func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args []*core.Type) {
+	c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
+		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
+		c.owner = e.name
+		for _, x := range e.machine.Always {
+			d.Always = append(d.Always, c.ghost(duplicate(x), boolean))
+		}
+		if e.machine.Model != nil {
+			d.Model = c.ghost(duplicate(e.machine.Model), nil)
+		}
+	})
+}
+
+// mathematical says whether t is a type that only specifications have.
+func mathematical(t *core.Type) bool {
+	return t.Kind == core.Int || t.Kind == core.List || t.Spec == "" && slices.ContainsFunc(t.Args, mathematical)
+}
+
+func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Variant {
+	out := make([]core.Variant, len(vs))
+	for i, v := range vs {
+		out[i] = core.Variant{Name: d.mod.full(v.Name)}
+		for _, f := range v.Fields {
+			f.Type = c.resolve(d.Pos, f.Type, machine)
+			out[i].Fields = append(out[i].Fields, f)
+		}
+	}
+	return out
+}
+
+func sameShape(a, b []core.Variant) bool {
+	return slices.EqualFunc(a, b, func(v, w core.Variant) bool {
+		return v.Name == w.Name && slices.EqualFunc(v.Fields, w.Fields, func(f, g core.Param) bool {
+			return f.Name == g.Name && core.Same(f.Type, g.Type)
+		})
+	})
+}
+
+func bindings(params []typeParam, args []*core.Type) map[string]*core.Type {
+	out := map[string]*core.Type{}
+	for i, p := range params {
+		out[p.name] = args[i]
+	}
+	return out
+}
+
+// bounds requires each argument to implement the interface its parameter asks for.
+func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at context) {
+	for i, p := range params {
+		if p.bound == nil {
+			continue
+		}
+		c.in(at, func() {
+			want := c.interfaceOf(p.bound)
+			if d := c.prog.Type(args[i].Name); args[i].Kind == core.Named && d != nil && d.Opaque {
+				if c.opaque[args[i].Name] == want {
+					return
+				}
+			} else if m := c.made[args[i].Name]; args[i].Kind == core.Named && m.of != nil && m.of.machine != nil {
+				for _, n := range m.of.machine.implements {
+					ok := false
+					c.in(context{m.of.machine.mod, nil}, func() { ok = c.interfaceOf(&n) == want })
+					if ok {
+						return
+					}
+				}
+			}
+			core.Fail(pos, "type", "%s does not implement %s", args[i], want.name)
+		})
+	}
+}
+
+func (c *checker) interfaceOf(n *token) *interfaceDecl {
+	d := c.interfaces[c.absolute(n.text)]
+	if d == nil {
+		core.Fail(n.pos, "unknown-type", "there is no interface named %s", n.text)
+	}
+	return d
+}
+
+// anyTypes stands in for the type parameters of a declaration, so that it can
+// be checked for all types at once.
+func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
+	out := make([]*core.Type, len(params))
+	for i, p := range params {
+		name := p.name
+		var bound *interfaceDecl
+		if p.bound != nil {
+			c.in(at, func() { bound = c.interfaceOf(p.bound) })
+			name += ": " + bound.mod.full(bound.name)
+		}
+		if c.prog.Type(name) == nil {
+			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true})
+			c.opaque[name] = bound
+		}
+		out[i] = &core.Type{Kind: core.Named, Name: name}
+	}
+	return out
+}
+
+func anyOpaque(prog *core.Program, args []*core.Type) bool {
+	return slices.ContainsFunc(args, func(t *core.Type) bool {
+		if t.Elem != nil {
+			return anyOpaque(prog, []*core.Type{t.Elem})
+		}
+		return t.Kind == core.Named && (prog.Type(t.Name).Opaque || anyOpaque(prog, t.Args))
+	})
+}
+
+// unify finds what the type parameters in t must be for t to mean found.
+func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core.Type) {
+	if found == nil {
+		return
+	}
+	if t.Kind == core.Named {
+		if old, ok := solved[t.Name]; ok {
+			if old == nil {
+				solved[t.Name] = found
+			}
+			return
+		}
+		m := c.made[found.Name]
+		if found.Kind == core.Named && len(t.Args) == len(m.args) {
+			for i := range t.Args {
+				c.unify(at, t.Args[i], m.args[i], solved)
+			}
+		}
+		return
+	}
+	if t.Elem != nil && found.Elem != nil {
+		c.unify(at, t.Elem, found.Elem, solved)
+	}
+}
+
+// solve finds the type arguments of a call: those written, then what the
+// arguments and the wanted result make of the rest.
+func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Param, args []*core.Expr, result, want *core.Type, machine bool) []*core.Type {
+	if len(d.params) == 0 {
+		return nil
+	}
+	at := context{d.mod, nil}
+	solved := map[string]*core.Type{}
+	for _, p := range d.params {
+		solved[p.name] = nil
+	}
+	for i, t := range given {
+		if i == len(d.params) {
+			core.Fail(e.Pos, "type", "%s takes %d type arguments", e.Name, len(d.params))
+		}
+		solved[d.params[i].name] = t
+	}
+	open := func() bool { return slices.Contains(slices.Collect(maps.Values(solved)), nil) }
+	for _, literals := range []bool{false, true} {
+		for i, p := range ps {
+			if !open() || i >= len(args) {
+				break
+			}
+			if (args[i].Kind == core.Num || args[i].Kind == core.Text) == literals {
+				c.unify(at, p.Type, c.guess(args[i], machine), solved)
+			}
+		}
+		if open() && want != nil && result != nil {
+			c.unify(at, result, want, solved)
+		}
+	}
+	out := make([]*core.Type, len(d.params))
+	for i, p := range d.params {
+		if out[i] = solved[p.name]; out[i] == nil {
+			core.Fail(e.Pos, "type", "the type %s of %s is not known here; write it in brackets", p.name, e.Name)
+		}
+	}
+	return out
+}
+
+// guess gives the type an argument would have, or nil when it depends on what
+// is wanted. It leaves no trace.
+func (c *checker) guess(e *core.Expr, machine bool) (t *core.Type) {
+	save := *c
+	c.live = maps.Clone(c.live)
+	c.scope = maps.Clone(c.scope)
+	c.taken = maps.Clone(c.taken)
+	locals := map[string]core.Param(nil)
+	if c.fnc != nil {
+		locals = maps.Clone(c.fnc.Locals)
+	}
+	var bad *core.Diagnostic
+	defer func() {
+		work := c.queue
+		*c = save
+		c.queue = work
+		if c.fnc != nil {
+			c.fnc.Locals = locals
+		}
+		if bad != nil {
+			t = nil
+		}
+	}()
+	defer core.Catch(&bad)
+	x := duplicate(e)
+	if !machine {
+		return c.ghost(x, nil).Type
+	}
+	if x.Kind == core.Borrow {
+		return c.place(x.Args[0]).Type
+	}
+	if x.Kind == core.Text {
+		return ownBytes
+	}
+	x = c.look(x)
+	if b := c.byID(x.Name); x.Kind == core.Var && b != nil {
+		return b.declared()
+	}
+	if x.Type.Kind == core.Slice && x.Kind == core.Borrow {
+		return &core.Type{Kind: core.Vec, Elem: x.Type.Elem}
+	}
+	return x.Type
+}

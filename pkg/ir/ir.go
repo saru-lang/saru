@@ -1,0 +1,538 @@
+// Package ir is the form in which programs are optimised: control flow graphs
+// whose values are machine words that are computed once.
+//
+// Everything a function holds in variables, however large its type, is a set
+// of words. Only the elements of sequences are in memory. What the language
+// guarantees makes that memory simple to reason about: elements are never
+// reached in two ways at once, nothing points into the middle of one, and
+// proofs have shown that every index is in range and no sum overflows.
+package ir
+
+import (
+	"fmt"
+	"maps"
+	"math/bits"
+	"slices"
+	"strings"
+)
+
+type Op uint8
+
+const (
+	None Op = iota
+	Const
+	Param // the parameter word Imm
+	Phi
+	Add
+	Sub
+	Mul
+	High // the upper half of an unsigned product
+	Div  // of numbers that are not negative
+	Mod
+	And
+	Or
+	Xor
+	Shl
+	Shr
+	Neg
+	AddShl // Args[0] + Args[1] << Imm
+	MulAdd // Args[0] * Args[1] + Args[2]
+	MulSub // Args[2] - Args[0] * Args[1]
+	Eq
+	Ne
+	Lt
+	Le
+	Ult
+	Ule
+	Select // Args[1] if Args[0], else Args[2]
+	Load   // from Args[0] + Args[1] << Shift + Imm; there may be no Args[1]
+	Store  // Args[0] at Args[1] + Args[2] << Shift + Imm
+	Data   // the address of the constant bytes Sym
+	Seed   // a number that is chosen when the program starts
+	Slot   // the address of Imm bytes in the frame
+	Call   // of Sym
+	Result // word Imm of what Args[0] gives
+	Alloc  // of Args[0] bytes
+	Free   // of Args[1] bytes at Args[0]
+	Grow   // room for Args[3] elements of Imm bytes in the memory Args[0] with length Args[1] and capacity Args[2]
+	Copy   // Args[2] bytes from Args[1] to Args[0]
+	Same   // whether Args[2] bytes at Args[0] and Args[1] are equal
+	Digest // a hash of Args[1] bytes at Args[0], begun with Args[2]
+	Start  // the state of memory when the function starts
+)
+
+var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
+	"addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "select", "load", "store", "data", "seed", "slot", "call", "result", "alloc",
+	"free", "grow", "copy", "same", "digest", "start"}
+
+// Value is a word that an instruction computes, or a state of memory.
+type Value struct {
+	ID    int
+	Op    Op
+	Args  []*Value
+	Imm   int64
+	Sym   string
+	Size  int // bytes that a Load or Store moves
+	Shift int
+	// Mem is the state of memory that a Load reads. Loads of one address in
+	// one state give one value, wherever they are.
+	Mem *Value
+	// State marks a value that is a state of memory and takes no register.
+	State bool
+	Block *Block
+
+	same *Value // set when another value takes this one's place
+	uses int
+}
+
+func (v *Value) String() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "v%d = %s", v.ID, names[v.Op])
+	if v.Sym != "" {
+		fmt.Fprintf(&b, " %q", v.Sym)
+	}
+	for _, a := range v.Args {
+		if a.Op == Const {
+			fmt.Fprintf(&b, " %d", a.Imm)
+		} else {
+			fmt.Fprintf(&b, " v%d", a.ID)
+		}
+	}
+	if v.Imm != 0 || v.Op == Const {
+		fmt.Fprintf(&b, " #%d", v.Imm)
+	}
+	if v.Shift != 0 {
+		fmt.Fprintf(&b, " <<%d", v.Shift)
+	}
+	if v.Mem != nil {
+		fmt.Fprintf(&b, " in v%d", v.Mem.ID)
+	}
+	return b.String()
+}
+
+// Block is straight code that ends in a choice between Succs by If, a jump to
+// the only one of them, or, without any, a return of the words Out.
+type Block struct {
+	ID     int
+	Phis   []*Value
+	Values []*Value
+	Preds  []*Block
+	Succs  []*Block
+	If     *Value
+	Out    []*Value
+	Cold   bool // seldom reached
+	Depth  int  // how many loops it is in
+
+	idom   *Block
+	order  int
+	defs   map[int]*Value
+	sealed bool
+	open   map[int]*Value
+}
+
+type Func struct {
+	Name   string
+	Params int
+	Blocks []*Block
+	// Deep says that the function can call itself, so it must watch the stack.
+	Deep bool
+
+	ids    int
+	blocks int
+}
+
+func (f *Func) String() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s:\n", f.Name)
+	for _, x := range f.Blocks {
+		fmt.Fprintf(&b, " b%d (depth %d) from", x.ID, x.Depth)
+		for _, p := range x.Preds {
+			fmt.Fprintf(&b, " b%d", p.ID)
+		}
+		b.WriteString("\n")
+		for _, v := range append(x.Phis[:len(x.Phis):len(x.Phis)], x.Values...) {
+			fmt.Fprintf(&b, "  %s\n", v)
+		}
+		switch len(x.Succs) {
+		case 0:
+			b.WriteString("  return")
+			for _, v := range x.Out {
+				fmt.Fprintf(&b, " v%d", v.ID)
+			}
+		case 1:
+			fmt.Fprintf(&b, "  to b%d", x.Succs[0].ID)
+		default:
+			fmt.Fprintf(&b, "  if v%d to b%d else b%d", x.If.ID, x.Succs[0].ID, x.Succs[1].ID)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// builder adds code to a function. Variables have numbers, below zero for states
+// of memory; the value of one in
+// a block is found through the blocks before it, as in "Simple and Efficient
+// Construction of Static Single Assignment Form" by Braun and others.
+type builder struct {
+	*Func
+	cur *Block
+}
+
+func (b *builder) block() *Block {
+	b.blocks++
+	x := &Block{ID: b.blocks, defs: map[int]*Value{}}
+	b.Blocks = append(b.Blocks, x)
+	return x
+}
+
+func link(from, to *Block) {
+	from.Succs = append(from.Succs, to)
+	to.Preds = append(to.Preds, from)
+}
+
+// jump ends the current block and goes to x.
+func (b *builder) jump(x *Block) {
+	link(b.cur, x)
+	b.cur = nil
+}
+
+func (b *builder) branch(c *Value, yes, no *Block) {
+	if c = find(c); c.Op == Const {
+		if c.Imm == 0 {
+			yes = no
+		}
+		b.jump(yes)
+		return
+	}
+	b.cur.If = c
+	link(b.cur, yes)
+	link(b.cur, no)
+	b.cur = nil
+}
+
+// begin continues in x, which no more blocks lead to. If none do, the code that
+// follows can never run and is dropped later.
+func (b *builder) begin(x *Block) {
+	b.seal(x)
+	b.cur = x
+}
+
+func (b *builder) seal(x *Block) {
+	x.sealed = true
+	for _, n := range slices.Sorted(maps.Keys(x.open)) {
+		b.fill(x.open[n], n)
+	}
+	x.open = nil
+}
+
+func (b *builder) write(n int, v *Value) {
+	b.cur.defs[n] = v
+}
+
+func (b *builder) read(n int) *Value { return b.readIn(n, b.cur) }
+
+func (b *builder) readIn(n int, x *Block) *Value {
+	if v := x.defs[n]; v != nil {
+		return find(v)
+	}
+	var v *Value
+	switch {
+	case !x.sealed:
+		v = b.phi(x, n)
+		if x.open == nil {
+			x.open = map[int]*Value{}
+		}
+		x.open[n] = v
+	case len(x.Preds) == 0:
+		// Nothing gave the variable a value, so nothing uses the word either.
+		v = &Value{ID: b.id(), Op: Start, State: n < 0, Block: x}
+		x.Values = append([]*Value{v}, x.Values...)
+	case len(x.Preds) == 1:
+		v = b.readIn(n, x.Preds[0])
+	default:
+		v = b.phi(x, n)
+		x.defs[n] = v
+		b.fill(v, n)
+		v = find(v)
+	}
+	x.defs[n] = v
+	return v
+}
+
+func (b *builder) id() int { b.ids++; return b.ids }
+
+func (b *builder) phi(x *Block, n int) *Value {
+	v := &Value{ID: b.id(), Op: Phi, State: n < 0, Block: x}
+	x.Phis = append(x.Phis, v)
+	return v
+}
+
+func (b *builder) fill(phi *Value, n int) {
+	for _, p := range phi.Block.Preds {
+		phi.Args = append(phi.Args, b.readIn(n, p))
+	}
+	trivial(phi)
+}
+
+// trivial replaces a phi that has only one possible value.
+func trivial(phi *Value) bool {
+	var only *Value
+	for _, a := range phi.Args {
+		if a = find(a); a == phi || a == only {
+			continue
+		} else if only != nil {
+			return false
+		}
+		only = a
+	}
+	if only == nil || phi.same != nil {
+		return false
+	}
+	phi.same = only
+	return true
+}
+
+func find(v *Value) *Value {
+	for v.same != nil {
+		v = v.same
+	}
+	return v
+}
+
+func (b *builder) emit(op Op, imm int64, args ...*Value) *Value {
+	for i := range args {
+		args[i] = find(args[i])
+	}
+	v := &Value{ID: b.id(), Op: op, Imm: imm, Args: args, Block: b.cur}
+	b.cur.Values = append(b.cur.Values, v)
+	return v
+}
+
+func (b *builder) num(n int64) *Value { return b.emit(Const, n) }
+
+func isConst(v *Value, n int64) bool { return v.Op == Const && v.Imm == n }
+
+func power(n int64) (int64, bool) {
+	return int64(bits.TrailingZeros64(uint64(n))), n > 0 && n&(n-1) == 0
+}
+
+func truth(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// compute gives the result of an operation on constants.
+func compute(op Op, x, y int64) (int64, bool) {
+	switch op {
+	case Add:
+		return x + y, true
+	case Sub:
+		return x - y, true
+	case Mul:
+		return x * y, true
+	case Div:
+		return x / max(y, 1), y > 0
+	case Mod:
+		return x % max(y, 1), y > 0
+	case And:
+		return x & y, true
+	case Or:
+		return x | y, true
+	case Xor:
+		return x ^ y, true
+	case Shl:
+		return x << uint(y), true
+	case Shr:
+		return int64(uint64(x) >> uint(y)), true
+	case Eq:
+		return truth(x == y), true
+	case Ne:
+		return truth(x != y), true
+	case Lt:
+		return truth(x < y), true
+	case Le:
+		return truth(x <= y), true
+	case Ult:
+		return truth(uint64(x) < uint64(y)), true
+	case Ule:
+		return truth(uint64(x) <= uint64(y)), true
+	}
+	return 0, false
+}
+
+func isTruth(v *Value) bool { return v.Op >= Eq && v.Op <= Ule || v.Op == Const && uint64(v.Imm) < 2 }
+
+// op computes a word from two, in the simplest way that gives the same.
+func (b *builder) op(op Op, x, y *Value) *Value {
+	x, y = find(x), find(y)
+	if x.Op == Const && y.Op == Const {
+		if n, ok := compute(op, x.Imm, y.Imm); ok {
+			return b.num(n)
+		}
+	}
+	switch op {
+	case Add, Mul, And, Or, Xor, Eq, Ne:
+		if x.Op == Const {
+			x, y = y, x
+		}
+	}
+	switch op {
+	case Add:
+		switch {
+		case isConst(y, 0):
+			return x
+		case y.Op == Const && x.Op == Add && x.Args[1].Op == Const:
+			return b.op(Add, x.Args[0], b.num(x.Args[1].Imm+y.Imm))
+		case y.Op == Const && x.Op == Sub && x.Args[1].Op == Const:
+			return b.op(Add, x.Args[0], b.num(y.Imm-x.Args[1].Imm))
+		case y.Op == Sub && find(y.Args[1]) == x:
+			return y.Args[0]
+		}
+	case Sub:
+		switch {
+		case x == y:
+			return b.num(0)
+		case y.Op == Const:
+			return b.op(Add, x, b.num(-y.Imm))
+		case isConst(x, 0):
+			return b.emit(Neg, 0, y)
+		}
+	case Mul:
+		if y.Op != Const {
+			break
+		}
+		if n, ok := power(y.Imm); ok {
+			return b.op(Shl, x, b.num(n))
+		}
+		switch y.Imm {
+		case 0:
+			return y
+		case 3, 5, 9:
+			n, _ := power(y.Imm - 1)
+			return b.emit(AddShl, n, x, x)
+		}
+		if n, _ := power(y.Imm & -y.Imm); n > 0 && y.Imm > 0 {
+			return b.op(Shl, b.op(Mul, x, b.num(y.Imm>>n)), b.num(n))
+		}
+	case Div, Mod:
+		if y.Op != Const || y.Imm <= 0 {
+			break
+		}
+		if n, ok := power(y.Imm); ok && op == Div {
+			return b.op(Shr, x, b.num(n))
+		} else if ok {
+			return b.op(And, x, b.num(y.Imm-1))
+		}
+		// The dividend is below 2^63, so one multiplication gives the
+		// quotient exactly: see Granlund and Montgomery, "Division by
+		// Invariant Integers using Multiplication".
+		l := bits.Len64(uint64(y.Imm - 1))
+		m, _ := bits.Div64(1<<(l-1), 0, uint64(y.Imm))
+		q := b.op(Shr, b.emit(High, 0, x, b.num(int64(m+1))), b.num(int64(l-1)))
+		if op == Div {
+			return q
+		}
+		return b.emit(MulSub, 0, q, y, x)
+	case Shl, Shr:
+		if isConst(y, 0) {
+			return x
+		}
+		if y.Op == Const && x.Op == op && x.Args[1].Op == Const {
+			return b.op(op, x.Args[0], b.num(x.Args[1].Imm+y.Imm))
+		}
+	case And:
+		if x == y || isConst(y, -1) || isTruth(x) && isConst(y, 1) {
+			return x
+		}
+		if isConst(y, 0) {
+			return y
+		}
+		if r := b.within(x, y); r != nil {
+			return r
+		}
+	case Or:
+		if x == y || isConst(y, 0) {
+			return x
+		}
+	case Eq, Ne:
+		if x == y {
+			return b.num(truth(op == Eq))
+		}
+		if isTruth(x) && y.Op == Const && uint64(y.Imm) < 2 {
+			if (y.Imm == 1) == (op == Eq) {
+				return x
+			}
+			return b.not(x)
+		}
+		if y.Op == Const && x.Op == Add && x.Args[1].Op == Const {
+			return b.op(op, x.Args[0], b.num(y.Imm-x.Args[1].Imm))
+		}
+	case Lt, Le:
+		if x == y {
+			return b.num(truth(op == Le))
+		}
+	}
+	return b.emit(op, 0, x, y)
+}
+
+// within turns low <= v and v <= high into one comparison.
+func (b *builder) within(x, y *Value) *Value {
+	bound := func(c *Value) (v *Value, low, high int64, ok bool) {
+		if c.Op != Lt && c.Op != Le {
+			return
+		}
+		strict := truth(c.Op == Lt)
+		if c.Args[0].Op == Const {
+			return c.Args[1], c.Args[0].Imm + strict, 1<<63 - 1, true
+		}
+		if c.Args[1].Op == Const {
+			return c.Args[0], -1 << 63, c.Args[1].Imm - strict, true
+		}
+		return
+	}
+	v, low, high, ok := bound(x)
+	w, low2, high2, ok2 := bound(y)
+	if !ok || !ok2 || v != w {
+		return nil
+	}
+	low, high = max(low, low2), min(high, high2)
+	if low == -1<<63 || high == 1<<63-1 || low > high {
+		return nil
+	}
+	return b.op(Ule, b.op(Sub, v, b.num(low)), b.num(high-low))
+}
+
+func (b *builder) not(x *Value) *Value {
+	x = find(x)
+	switch x.Op {
+	case Const:
+		return b.num(x.Imm ^ 1)
+	case Eq:
+		return b.op(Ne, x.Args[0], x.Args[1])
+	case Ne:
+		return b.op(Eq, x.Args[0], x.Args[1])
+	case Lt:
+		return b.op(Le, x.Args[1], x.Args[0])
+	case Le:
+		return b.op(Lt, x.Args[1], x.Args[0])
+	case Ult:
+		return b.op(Ule, x.Args[1], x.Args[0])
+	case Ule:
+		return b.op(Ult, x.Args[1], x.Args[0])
+	}
+	return b.op(Xor, x, b.num(1))
+}
+
+func (b *builder) load(size int, base *Value, off int64, mem *Value) *Value {
+	v := b.emit(Load, off, base)
+	v.Size, v.Mem = size, find(mem)
+	return v
+}
+
+func (b *builder) store(size int, x, base *Value, off int64) *Value {
+	v := b.emit(Store, off, x, base)
+	v.Size, v.State = size, true
+	return v
+}

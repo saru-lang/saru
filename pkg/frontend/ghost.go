@@ -1,6 +1,10 @@
 package frontend
 
-import "github.com/saltbo/attest/pkg/core"
+import (
+	"slices"
+
+	"github.com/saltbo/attest/pkg/core"
+)
 
 // ghost checks an expression of a spec or a proof. Its types are mathematical.
 func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
@@ -25,8 +29,11 @@ func (c *checker) within(name string, t *core.Type, run func(id string)) {
 }
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
-	c.constant(e)
-	c.nullary(e)
+	c.named(e)
+	if e.Kind == core.Method {
+		c.ghostMethod(e)
+	}
+	c.constructor(e, want, false)
 	sub := func(i int, t *core.Type) { e.Args[i] = c.ghost(e.Args[i], t) }
 	both := func(t, result *core.Type) *core.Expr {
 		sub(0, t)
@@ -106,7 +113,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		seq(0)
 		e.Type = integer
 	case core.Size:
-		if c.spec {
+		if c.judged {
 			core.Fail(e.Pos, "not-executable", "size belongs in a decreases clause or a proof")
 		}
 		arity(e, 1)
@@ -131,19 +138,16 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		e.Type = &core.Type{Kind: core.List, Elem: elem}
 	case core.Call:
-		d := c.prog.Def(e.Name)
-		if d == nil && c.prog.Spec(e.Name) != nil {
-			core.Fail(e.Pos, "unknown-name", "%s judges answers with check, so it has no value to use here", e.Name)
+		var d *core.Def
+		if e.Index == resolved {
+			d = c.prog.Def(e.Name)
+		} else {
+			d = c.defined(e, want)
 		}
-		if d == nil && c.prog.Fn(e.Name) != nil {
-			core.Fail(e.Pos, "unknown-name", "%s is code that runs; specs and proofs can use only defs", e.Name)
-		}
-		if d == nil {
-			core.Fail(e.Pos, "unknown-name", "there is no def named %s", e.Name)
-		}
-		if c.spec && d.Ghost {
+		if c.judged && d.Ghost {
 			core.Fail(e.Pos, "weakened-spec", "a spec cannot use %s, which the implementation defines", d.Name)
 		}
+		e.Name = d.Name
 		if c.fnc == nil {
 			c.called = append(c.called, d.Name)
 		}
@@ -152,6 +156,30 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			sub(i, p.Type)
 		}
 		e.Type = d.Result
+	case core.Hash:
+		if c.judged {
+			core.Fail(e.Pos, "not-executable", "hash gives a number that differs between programs, so a spec cannot use it")
+		}
+		arity(e, 1)
+		sub(0, nil)
+		e.Type = integer
+	case core.Holds, core.Model:
+		arity(e, 1)
+		sub(0, nil)
+		m := c.made[e.Args[0].Type.Name].of
+		if m == nil || m.machine == nil {
+			core.Fail(e.Pos, "type", "%s is no struct", e.Args[0].Type)
+		}
+		if e.Kind == core.Holds {
+			e.Type = boolean
+			break
+		}
+		if m.machine.Model == nil {
+			core.Fail(e.Pos, "type", "%s has no model", m.name)
+		}
+		e.Type = c.stands(e.Args[0].Type)
+	case core.With:
+		return c.with(e, want)
 	case core.Make:
 		fields := c.prog.Type(e.Type.Name).Logic[e.Variant].Fields
 		arity(e, len(fields))
@@ -185,7 +213,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		elem := integer
 		switch len(e.Args) {
 		case 1:
-			if c.spec {
+			if c.judged {
 				core.Fail(e.Pos, "not-executable", "a spec quantifies over a range or a list, so it can run")
 			}
 		case 2:
@@ -221,17 +249,127 @@ func (c *checker) bind(a *core.Arm, fields []core.Param, i int, run func()) {
 
 func (c *checker) proofCall(s *core.Stmt) {
 	e := s.Expr
-	var f *core.Fn
-	if e.Kind == core.Call {
-		f = c.prog.Fn(e.Name)
-	}
-	if f == nil || !f.Proof {
+	name, given := e.Name, e.Targs
+	if e.Kind == core.Method {
+		var ok bool
+		if name, given, ok = c.method(e); ok {
+			e.Args = e.Args[1:]
+		} else {
+			r := c.ghost(duplicate(e.Args[0]), nil).Type
+			m := c.made[r.Name]
+			if r.Kind != core.Named {
+				core.Fail(e.Pos, "unknown-name", "%s has no methods", r)
+			}
+			if c.prog.Type(r.Name).Opaque {
+				f := c.promisedFn(&core.Type{Kind: core.Named, Name: r.Name}, e.Name)
+				if f == nil || !f.Proof {
+					core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a law named %s", r, e.Name)
+				}
+				c.proves(e, f)
+				return
+			}
+			name = m.of.name + "." + e.Name
+			c.proofOf(s, e, c.fns[name], nil)
+			return
+		}
+	} else if e.Kind != core.Call {
 		core.Fail(s.Pos, "unknown-name", "proof takes a call of a proof fn")
 	}
+	c.proofOf(s, e, c.fns[c.absolute(name)], given)
+}
+
+func (c *checker) proofOf(s *core.Stmt, e *core.Expr, t *fnDecl, given []*core.Type) {
+	if t == nil || !t.Proof {
+		core.Fail(s.Pos, "unknown-name", "there is no proof fn named %s", e.Name)
+	}
+	for i := range given {
+		given[i] = c.resolve(e.Pos, given[i], false)
+	}
+	c.proves(e, c.fn(t, c.solve(e, t.decl, given, t.Params, e.Args, nil, nil, false)))
+}
+
+func (c *checker) proves(e *core.Expr, f *core.Fn) {
+	e.Kind, e.Name = core.Call, f.Name
 	c.called = append(c.called, f.Name)
 	arity(e, len(f.Params))
 	for i, p := range f.Params {
 		e.Args[i] = c.ghost(e.Args[i], p.Type)
 	}
 	e.Type = nothing
+}
+
+// defined finds the def that a call names and settles its type arguments.
+func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
+	full := c.absolute(e.Name)
+	t := c.defs[full]
+	if t == nil {
+		switch {
+		case c.specs[full] != nil:
+			core.Fail(e.Pos, "unknown-name", "%s judges answers with check, so it has no value to use here", e.Name)
+		case c.fns[full] != nil:
+			core.Fail(e.Pos, "unknown-name", "%s is code that runs; specs and proofs can use only defs", e.Name)
+		}
+		core.Fail(e.Pos, "unknown-name", "there is no def named %s", e.Name)
+	}
+	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
+}
+
+// ghostMethod turns a method call in a spec or a proof into a plain call.
+func (c *checker) ghostMethod(e *core.Expr) {
+	if name, given, ok := c.method(e); ok {
+		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
+		return
+	}
+	t := c.ghost(duplicate(e.Args[0]), nil).Type
+	if t.Kind != core.Named {
+		core.Fail(e.Pos, "unknown-name", "%s has no methods in specs and proofs", t)
+	}
+	if d := c.prog.Type(t.Name); d.Opaque {
+		p := c.promisedDef(t, e.Name)
+		if p == nil {
+			core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a def named %s", t, e.Name)
+		}
+		e.Kind, e.Name, e.Index = core.Call, p.Name, resolved
+		return
+	}
+	name := c.made[t.Name].of.name + "." + e.Name
+	if c.defs[name] == nil {
+		core.Fail(e.Pos, "unknown-name", "there is no def named %s", name)
+	}
+	e.Kind, e.Name = core.Call, name
+	// The name is full already, so it is looked up outside every module.
+	d := c.defs[name]
+	e.Name = c.def(d, c.solve(e, d.decl, c.targs(e, false), d.Params, e.Args, d.Result, nil, false)).Name
+	e.Index = resolved
+}
+
+// resolved marks a call whose name already is that of an instance.
+const resolved = -1
+
+// with makes a record like another one, except for the fields given.
+func (c *checker) with(e *core.Expr, want *core.Type) *core.Expr {
+	r := c.ghost(e.Args[0], nil)
+	d := c.prog.Type(r.Type.Name)
+	if r.Type.Kind != core.Named || !d.Struct {
+		core.Fail(e.Pos, "type", "with takes a record, found %s", r.Type)
+	}
+	of := c.made[r.Type.Name].of
+	out := node(core.Make, e.Pos)
+	out.Type, out.Name = r.Type, d.Logic[0].Name
+	for i, f := range d.Logic[0].Fields {
+		at := slices.IndexFunc(e.Arms, func(a *core.Arm) bool { return a.Name == f.Name })
+		if at < 0 {
+			keep := node(core.Field, e.Pos, r)
+			keep.Name, keep.Index, keep.Type = f.Name, i, f.Type
+			out.Args = append(out.Args, keep)
+			continue
+		}
+		c.visible(e, of, f)
+		out.Args = append(out.Args, c.ghost(e.Arms[at].Result, f.Type))
+		e.Arms = slices.Delete(e.Arms, at, at+1)
+	}
+	if len(e.Arms) > 0 {
+		core.Fail(e.Arms[0].Pos, "type", "%s has no field %s, or it is given twice", r.Type, e.Arms[0].Name)
+	}
+	return out
 }

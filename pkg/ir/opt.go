@@ -1,0 +1,699 @@
+package ir
+
+import (
+	"slices"
+	"strconv"
+)
+
+// Optimize makes the code of f shorter and faster without changing what it
+// does, and puts its blocks in the order they are written out.
+func Optimize(f *Func) {
+	b := &builder{Func: f}
+	b.clean()
+	b.renumber()
+	b.clean()
+	b.selects()
+	b.clean()
+	b.hoist()
+	b.renumber()
+	b.clean()
+	b.combine()
+	b.sweep()
+	b.arrange()
+}
+
+// clean drops code that cannot be reached, phis with one value, and jumps that
+// lead nowhere else.
+func (b *builder) clean() {
+	for changed := true; changed; {
+		changed = false
+		for _, x := range b.Blocks {
+			if x.If != nil {
+				if x.If = find(x.If); x.If.Op == Const {
+					keep := x.Succs[1-min(x.If.Imm, 1)]
+					drop := x.Succs[min(x.If.Imm, 1)]
+					if keep == drop {
+						drop.cut(x, 1)
+					} else {
+						drop.cut(x, 0)
+					}
+					x.If, x.Succs = nil, []*Block{keep}
+				}
+			}
+		}
+		seen := map[*Block]bool{}
+		order := b.walk(func(x *Block) { seen[x] = true })
+		for _, x := range order {
+			for i := len(x.Preds) - 1; i >= 0; i-- {
+				if !seen[x.Preds[i]] {
+					x.removePred(i)
+				}
+			}
+		}
+		b.Blocks = order
+		for again := true; again; {
+			again = false
+			for _, x := range order {
+				x.Phis = slices.DeleteFunc(x.Phis, func(p *Value) bool {
+					if trivial(p) {
+						again = true
+					}
+					return p.same != nil
+				})
+			}
+		}
+		for _, x := range order {
+			// Join a block with the only one that follows it.
+			for len(x.Succs) == 1 && x.Succs[0] != x && len(x.Succs[0].Preds) == 1 && x.Succs[0] != order[0] {
+				y := x.Succs[0]
+				for _, v := range y.Values {
+					v.Block = x
+				}
+				x.Values = append(x.Values, y.Values...)
+				x.Succs, x.If, x.Out = y.Succs, y.If, y.Out
+				x.Cold = x.Cold || y.Cold
+				for _, z := range y.Succs {
+					for i, p := range z.Preds {
+						if p == y {
+							z.Preds[i] = x
+						}
+					}
+				}
+				y.Preds, y.Succs, y.Values, y.If = nil, nil, nil, nil
+				changed = true
+			}
+		}
+		for _, x := range order {
+			changed = b.skip(x) || changed
+		}
+	}
+	b.rewrite()
+	b.sweep()
+}
+
+// cut removes the n-th edge from p to x.
+func (x *Block) cut(p *Block, n int) {
+	for i, q := range x.Preds {
+		if q == p {
+			if n == 0 {
+				x.removePred(i)
+				return
+			}
+			n--
+		}
+	}
+}
+
+func (x *Block) removePred(i int) {
+	x.Preds = slices.Delete(slices.Clone(x.Preds), i, i+1)
+	for _, p := range x.Phis {
+		p.Args = slices.Delete(slices.Clone(p.Args), i, i+1)
+	}
+}
+
+// skip leads the blocks before an empty one straight to what follows it.
+func (b *builder) skip(x *Block) bool {
+	if len(x.Values) > 0 || len(x.Phis) > 0 || len(x.Succs) != 1 || x == b.Blocks[0] || x.Succs[0] == x || len(x.Preds) == 0 {
+		return false
+	}
+	y := x.Succs[0]
+	at := slices.Index(y.Preds, x)
+	for _, p := range x.Preds {
+		if slices.Contains(p.Succs, y) && len(y.Phis) > 0 {
+			return false
+		}
+	}
+	// The block before a loop stays, so that there is a place ahead of it.
+	if len(x.Preds) > 0 && len(y.Preds) > 1 {
+		for _, p := range x.Preds {
+			if len(p.Succs) > 1 && b.loopStart(y, x) {
+				return false
+			}
+		}
+	}
+	for k, p := range x.Preds {
+		for i, s := range p.Succs {
+			if s != x {
+				continue
+			}
+			p.Succs[i] = y
+			break
+		}
+		if k == 0 {
+			y.Preds[at] = p
+			continue
+		}
+		y.Preds = append(y.Preds, p)
+		for _, phi := range y.Phis {
+			phi.Args = append(phi.Args, phi.Args[at])
+		}
+	}
+	x.Preds, x.Succs = nil, nil
+	return true
+}
+
+// loopStart says whether some way leads from y back to it without x.
+func (b *builder) loopStart(y, x *Block) bool {
+	seen := map[*Block]bool{x: true}
+	todo := slices.Clone(y.Succs)
+	for len(todo) > 0 {
+		z := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if z == y {
+			return true
+		}
+		if !seen[z] {
+			seen[z] = true
+			todo = append(todo, z.Succs...)
+		}
+	}
+	return false
+}
+
+// walk lists the blocks so that each comes after those that lead to it, loops
+// aside.
+func (b *builder) walk(visit func(*Block)) []*Block {
+	var order []*Block
+	seen := map[*Block]bool{}
+	var down func(x *Block)
+	down = func(x *Block) {
+		seen[x] = true
+		visit(x)
+		for i := len(x.Succs) - 1; i >= 0; i-- {
+			if !seen[x.Succs[i]] {
+				down(x.Succs[i])
+			}
+		}
+		order = append(order, x)
+	}
+	down(b.Blocks[0])
+	slices.Reverse(order)
+	for i, x := range order {
+		x.order = i
+	}
+	return order
+}
+
+// rewrite makes every use speak of the value that took the place of another.
+func (b *builder) rewrite() {
+	for _, x := range b.Blocks {
+		for _, v := range x.Phis {
+			resolve(v)
+		}
+		x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool { return v.same != nil })
+		for _, v := range x.Values {
+			resolve(v)
+		}
+		for i, v := range x.Out {
+			x.Out[i] = find(v)
+		}
+		if x.If != nil {
+			x.If = find(x.If)
+		}
+	}
+}
+
+func resolve(v *Value) {
+	for i, a := range v.Args {
+		v.Args[i] = find(a)
+	}
+	if v.Mem != nil {
+		v.Mem = find(v.Mem)
+	}
+}
+
+// acts says that an instruction does more than give a value.
+func (v *Value) acts() bool {
+	switch v.Op {
+	case Store, Call, Free, Grow, Copy, Alloc:
+		return true
+	}
+	return false
+}
+
+// ordered says that an instruction reads memory as it is at that moment, so
+// that it has to stay where it is.
+func (v *Value) ordered() bool {
+	return v.acts() || v.Op == Same || v.Op == Digest || v.Op == Result || v.Op == Param || v.Op == Start || v.Op == Phi
+}
+
+// sweep drops values that nothing uses, and counts the uses of the others.
+func (b *builder) sweep() {
+	live := map[*Value]bool{}
+	var todo []*Value
+	need := func(v *Value) {
+		v.uses++
+		if !live[v] {
+			live[v] = true
+			todo = append(todo, v)
+		}
+	}
+	for _, x := range b.Blocks {
+		for _, v := range append(x.Phis[:len(x.Phis):len(x.Phis)], x.Values...) {
+			v.uses = 0
+		}
+	}
+	for _, x := range b.Blocks {
+		for _, v := range x.Values {
+			if v.acts() && v.Op != Alloc || v.Op == Param {
+				need(v)
+			}
+		}
+		for _, v := range x.Out {
+			need(v)
+		}
+		if x.If != nil {
+			need(x.If)
+		}
+	}
+	for len(todo) > 0 {
+		v := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, a := range v.Args {
+			need(a)
+		}
+		// A state of memory matters only until the order of the code is set.
+		if v.Mem != nil {
+			need(v.Mem)
+		}
+	}
+	for _, x := range b.Blocks {
+		dead := func(v *Value) bool { return !live[v] }
+		x.Phis = slices.DeleteFunc(x.Phis, dead)
+		x.Values = slices.DeleteFunc(x.Values, dead)
+	}
+}
+
+// dominators finds for each block the last one that every way to it passes.
+func (b *builder) dominators() {
+	b.Blocks = b.walk(func(x *Block) { x.idom = nil })
+	b.Blocks[0].idom = b.Blocks[0]
+	for changed := true; changed; {
+		changed = false
+		for _, x := range b.Blocks[1:] {
+			var d *Block
+			for _, p := range x.Preds {
+				if p.idom == nil {
+					continue
+				}
+				if d == nil {
+					d = p
+					continue
+				}
+				for e := p; e != d; {
+					for e.order > d.order {
+						e = e.idom
+					}
+					for d.order > e.order {
+						d = d.idom
+					}
+				}
+			}
+			if x.idom != d {
+				x.idom, changed = d, true
+			}
+		}
+	}
+}
+
+func (x *Block) dominates(y *Block) bool {
+	for y.order > x.order {
+		y = y.idom
+	}
+	return x == y
+}
+
+type key struct {
+	op      Op
+	x, y, z int
+	imm     int64
+	sym     string
+	size    int
+	mem     int
+}
+
+// renumber computes everything once: code whose result is known on every way
+// to it gives way to that result. What became simpler is simplified again.
+func (b *builder) renumber() {
+	b.dominators()
+	known := map[key][]*Value{}
+	for _, x := range b.Blocks {
+		phis := map[string]*Value{}
+		for _, p := range x.Phis {
+			resolve(p)
+			k := ""
+			for _, a := range p.Args {
+				k += strconv.Itoa(a.ID) + ","
+			}
+			if q := phis[k]; q != nil && !p.State && !q.State {
+				p.same = q
+			} else {
+				phis[k] = p
+			}
+		}
+		x.Phis = slices.DeleteFunc(x.Phis, func(p *Value) bool { return p.same != nil })
+		old := x.Values
+		x.Values = nil
+		b.cur = x
+		for _, v := range old {
+			resolve(v)
+			from := len(x.Values)
+			if v.Op >= Add && v.Op <= Ule && v.Op != High && v.Op != Neg && v.Op != AddShl && v.Op != MulAdd && v.Op != MulSub {
+				if r := b.op(v.Op, v.Args[0], v.Args[1]); r != v {
+					v.same = r
+				}
+			} else {
+				x.Values = append(x.Values, v)
+			}
+			for i := from; i < len(x.Values); i++ {
+				w := x.Values[i]
+				resolve(w)
+				if w.ordered() {
+					continue
+				}
+				k := key{op: w.Op, imm: w.Imm, sym: w.Sym, size: w.Size}
+				if len(w.Args) > 0 {
+					k.x = w.Args[0].ID
+				}
+				if len(w.Args) > 1 {
+					k.y = w.Args[1].ID
+				}
+				if len(w.Args) > 2 {
+					k.z = w.Args[2].ID
+				}
+				if w.Mem != nil {
+					k.mem = w.Mem.ID
+				}
+				for _, e := range known[k] {
+					if e.Block.dominates(x) {
+						w.same = e
+						break
+					}
+				}
+				if w.same == nil {
+					known[k] = append(known[k], w)
+				}
+			}
+			x.Values = slices.DeleteFunc(x.Values, func(w *Value) bool { return w.same != nil })
+		}
+	}
+	b.rewrite()
+}
+
+// selects turns a choice between two values that are cheap to compute into an
+// instruction, which costs nothing when the choice is hard to foresee.
+func (b *builder) selects() {
+	quick := func(x *Block, from *Block, to *Block) bool {
+		if len(x.Preds) != 1 || x.Preds[0] != from || len(x.Succs) != 1 || x.Succs[0] != to || len(x.Phis) > 0 {
+			return false
+		}
+		n := 0
+		for _, v := range x.Values {
+			if v.Op == Const {
+				continue
+			}
+			if v.ordered() || v.Op == Load || v.Op == Div || v.Op == Mod {
+				return false
+			}
+			n++
+		}
+		return n <= 2
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, x := range b.Blocks {
+			if x.If == nil || len(x.Succs) != 2 || x.Succs[0] == x.Succs[1] {
+				continue
+			}
+			yes, no := x.Succs[0], x.Succs[1]
+			var end *Block
+			switch {
+			case len(yes.Succs) == 1 && quick(yes, x, yes.Succs[0]) && (yes.Succs[0] == no || quick(no, x, yes.Succs[0])):
+				end = yes.Succs[0]
+			case len(no.Succs) == 1 && no.Succs[0] == yes && quick(no, x, yes):
+				end = yes
+			default:
+				continue
+			}
+			if len(end.Phis) == 0 || len(end.Phis) > 2 || end == x {
+				continue
+			}
+			sides := [2]*Block{yes, no}
+			for i := range sides {
+				if sides[i] == end {
+					sides[i] = x
+				}
+			}
+			b.cur = x
+			var picked []*Value
+			for _, s := range sides {
+				if s != x {
+					for _, v := range s.Values {
+						v.Block = x
+					}
+					x.Values = append(x.Values, s.Values...)
+				}
+			}
+			for _, p := range end.Phis {
+				u, w := p.Args[slices.Index(end.Preds, sides[0])], p.Args[slices.Index(end.Preds, sides[1])]
+				if u != w {
+					u = b.emit(Select, 0, x.If, u, w)
+				}
+				picked = append(picked, u)
+			}
+			for _, s := range sides {
+				end.cut(s, 0)
+				if s != x {
+					s.Preds, s.Succs, s.Values = nil, nil, nil
+				}
+			}
+			x.If, x.Succs = nil, []*Block{end}
+			end.Preds = append(end.Preds, x)
+			for i, p := range end.Phis {
+				p.Args = append(p.Args, picked[i])
+			}
+			changed = true
+		}
+		if changed {
+			b.clean()
+		}
+	}
+}
+
+// loop is a set of blocks that are left only from within and entered at head.
+type loop struct {
+	head   *Block
+	blocks map[*Block]bool
+}
+
+func (b *builder) nests() []*loop {
+	b.dominators()
+	var out []*loop
+	for _, x := range b.Blocks {
+		x.Depth = 0
+	}
+	for _, x := range b.Blocks {
+		l := &loop{x, map[*Block]bool{x: true}}
+		var todo []*Block
+		for _, p := range x.Preds {
+			if x.dominates(p) {
+				todo = append(todo, p)
+			}
+		}
+		if todo == nil {
+			continue
+		}
+		for len(todo) > 0 {
+			y := todo[len(todo)-1]
+			todo = todo[:len(todo)-1]
+			if !l.blocks[y] {
+				l.blocks[y] = true
+				todo = append(todo, y.Preds...)
+			}
+		}
+		for y := range l.blocks {
+			y.Depth++
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// hoist moves what gives the same in every round of a loop ahead of it.
+func (b *builder) hoist() {
+	loops := b.nests()
+	slices.SortStableFunc(loops, func(x, y *loop) int { return y.head.Depth - x.head.Depth })
+	for _, l := range loops {
+		var before *Block
+		for _, p := range l.head.Preds {
+			if !l.blocks[p] {
+				if before != nil {
+					before = nil
+					break
+				}
+				before = p
+			}
+		}
+		if before == nil || len(before.Succs) != 1 {
+			continue
+		}
+		var leaving []*Block
+		for _, x := range b.Blocks {
+			if l.blocks[x] && slices.ContainsFunc(x.Succs, func(s *Block) bool { return !l.blocks[s] || s == l.head }) {
+				leaving = append(leaving, x)
+			}
+		}
+		outside := func(v *Value) bool { return !l.blocks[v.Block] }
+		for _, x := range b.Blocks {
+			if !l.blocks[x] {
+				continue
+			}
+			certain := !slices.ContainsFunc(leaving, func(y *Block) bool { return !x.dominates(y) })
+			x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool {
+				if v.ordered() || v.Op == Load && (!certain || !outside(v.Mem)) || slices.ContainsFunc(v.Args, func(a *Value) bool { return !outside(a) }) {
+					return false
+				}
+				v.Block = before
+				before.Values = append(before.Values, v)
+				return true
+			})
+		}
+	}
+}
+
+// combine joins operations that one instruction can do.
+func (b *builder) combine() {
+	b.sweep()
+	for _, x := range b.Blocks {
+		for _, v := range x.Values {
+			at := 0
+			switch v.Op {
+			case Store:
+				at = 1
+			case Load:
+			case Add:
+				p, q := v.Args[0], v.Args[1]
+				if p.Op == Mul && p.uses == 1 || p.Op == Shl && p.uses == 1 && q.Op != Shl && q.Op != Mul {
+					p, q = q, p
+				}
+				if q.Op == Shl && q.Args[1].Op == Const {
+					v.Op, v.Args, v.Imm = AddShl, []*Value{p, q.Args[0]}, q.Args[1].Imm
+				} else if q.Op == Mul && q.uses == 1 && p.Op != Const {
+					v.Op, v.Args = MulAdd, []*Value{q.Args[0], q.Args[1], p}
+				}
+				continue
+			default:
+				continue
+			}
+			for v.Args[at].Op == Add && v.Args[at].Args[1].Op == Const {
+				n := v.Imm + v.Args[at].Args[1].Imm
+				if n < 0 || n%int64(v.Size) != 0 || n/int64(v.Size) > 4095 {
+					break
+				}
+				v.Imm, v.Args[at] = n, v.Args[at].Args[0]
+			}
+			if v.Imm != 0 {
+				continue
+			}
+			switch a := v.Args[at]; {
+			case a.Op == Add && v.Size == 1 && a.Args[1].Op != Const:
+				v.Args = append(append(v.Args[:at:at], a.Args[0]), a.Args[1])
+			case a.Op == AddShl && (a.Imm == 3 && v.Size == 8 || a.Imm == 0):
+				v.Args = append(append(v.Args[:at:at], a.Args[0]), a.Args[1])
+				v.Shift = int(a.Imm)
+			}
+		}
+	}
+}
+
+// arrange puts blocks in the order they are written out. Loops stay together
+// and seldom used code goes last.
+func (b *builder) arrange() {
+	// An edge from a choice to a meeting point gets a block of its own, where
+	// words can move to their places.
+	for _, x := range slices.Clone(b.Blocks) {
+		if len(x.Succs) < 2 {
+			continue
+		}
+		for i, y := range x.Succs {
+			if len(y.Preds) < 2 {
+				continue
+			}
+			z := b.block()
+			z.Cold = x.Cold
+			z.Preds, z.Succs = []*Block{x}, []*Block{y}
+			n := slices.Index(y.Preds, x)
+			y.Preds[n], x.Succs[i] = z, z
+		}
+	}
+	loops := b.nests()
+	inner := map[*Block]*loop{}
+	for _, l := range loops {
+		for x := range l.blocks {
+			if o := inner[x]; o == nil || len(l.blocks) < len(o.blocks) {
+				inner[x] = l
+			}
+		}
+	}
+	// A block comes after those that lead to it. Among the ones that may come
+	// next, those in the loop at hand go first, and then what is reached by
+	// falling through.
+	left := map[*Block]int{}
+	for _, x := range b.Blocks {
+		for _, p := range x.Preds {
+			if !x.dominates(p) {
+				left[x]++
+			}
+		}
+	}
+	ready := []*Block{b.Blocks[0]}
+	var order []*Block
+	var last *Block
+	for len(ready) > 0 {
+		best := 0
+		score := func(x *Block) int {
+			n := 8 * x.Depth
+			if last != nil && inner[last] != nil && !inner[last].blocks[x] {
+				n -= 1000
+			}
+			if x.Cold {
+				n -= 100000
+			}
+			if last != nil && slices.Contains(last.Succs, x) {
+				n += 4
+				if last.Succs[0] == x {
+					n++
+				}
+			}
+			return n
+		}
+		for i := range ready {
+			if score(ready[i]) >= score(ready[best]) {
+				best = i
+			}
+		}
+		x := ready[best]
+		ready = slices.Delete(ready, best, best+1)
+		order = append(order, x)
+		last = x
+		for _, y := range x.Succs {
+			if y.dominates(x) {
+				continue
+			}
+			if left[y]--; left[y] == 0 {
+				ready = append(ready, y)
+			}
+		}
+	}
+	b.Blocks = order
+	for i, x := range order {
+		x.order = i
+	}
+	b.sweep()
+}
+
+// Uses is how often the code speaks of v.
+func (v *Value) Uses() int { return v.uses }
+
+// Order is the position of a block in the code.
+func (x *Block) Order() int { return x.order }

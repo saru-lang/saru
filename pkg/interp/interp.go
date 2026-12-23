@@ -5,6 +5,7 @@ package interp
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math/big"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -12,7 +13,11 @@ import (
 
 type fault struct{ msg string }
 
-var errBudget = errors.New("step budget exhausted")
+var (
+	errBudget = errors.New("step budget exhausted")
+	// errPromised stops a run that needs what an interface only promises.
+	errPromised = errors.New("an interface does not say how")
+)
 
 const (
 	budget   = 200000
@@ -59,7 +64,7 @@ func guard(err *error) {
 	case fault:
 		*err = errors.New(r.msg)
 	case error:
-		if r != errBudget {
+		if r != errBudget && r != errPromised {
 			panic(r)
 		}
 		*err = r
@@ -108,6 +113,10 @@ func pure(e *core.Expr, a []*Value) *Value {
 		return BoolValue(a[0].I.Cmp(a[1].I) <= 0)
 	case core.Len:
 		return IntValue(int64(len(a[0].Parts)))
+	case core.Hash:
+		h := fnv.New64a()
+		h.Write([]byte(a[0].String()))
+		return IntValue(int64(h.Sum64() >> 1))
 	case core.Is:
 		return BoolValue(a[0].Variant == e.Variant)
 	case core.Make:
@@ -185,9 +194,22 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		a, b := arg(0).Parts, arg(1).Parts
 		m.steps -= len(a) + len(b)
 		return &Value{Kind: core.List, Parts: append(a[:len(a):len(a)], b...)}
+	case core.Holds:
+		v := scope{"self": arg(0)}
+		for _, x := range m.prog.Type(e.Args[0].Type.Name).Always {
+			if !m.eval(x, v).B {
+				return BoolValue(false)
+			}
+		}
+		return BoolValue(true)
+	case core.Model:
+		return m.eval(m.prog.Type(e.Args[0].Type.Name).Model, scope{"self": arg(0)})
 	case core.Call:
 		defer m.enter()()
 		d := m.prog.Def(e.Name)
+		if d.Body == nil {
+			panic(errPromised)
+		}
 		at := scope{}
 		for i, p := range d.Params {
 			at[p.Name] = arg(i)
@@ -260,6 +282,45 @@ func holds(prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, er
 		}
 	}
 	return nil, nil
+}
+
+// modelled gives what a value stands for in specifications.
+func modelled(prog *core.Program, v *Value, t *core.Type) (out *Value, err error) {
+	if t.Kind != core.Named || prog.Type(t.Name).Model == nil {
+		return v, nil
+	}
+	defer guard(&err)
+	m := &machine{prog: prog, steps: budget}
+	return m.eval(prog.Type(t.Name).Model, scope{"self": v}), nil
+}
+
+// sound says whether a value and its parts meet what always holds of them.
+func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
+	var err error
+	defer func() { ok = ok && err == nil }()
+	defer guard(&err)
+	switch {
+	case t.IsSeq():
+		for _, p := range v.Parts {
+			if !sound(prog, p, t.Elem) {
+				return false
+			}
+		}
+	case t.Kind == core.Named && prog.Type(t.Name).Machine != nil:
+		d := prog.Type(t.Name)
+		for i, f := range d.Machine[v.Variant].Fields {
+			if !sound(prog, v.Parts[i], f.Type) {
+				return false
+			}
+		}
+		m := &machine{prog: prog, steps: budget}
+		for _, x := range d.Always {
+			if !m.eval(x, scope{"self": v}).B {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func bind(ps []core.Param, args []*Value) scope {

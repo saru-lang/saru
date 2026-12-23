@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"math/big"
+	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
 )
@@ -9,29 +10,86 @@ import (
 type parser struct {
 	toks []token
 	at   int
+	src  *module
+	// self is the type whose body is being read, with its type parameters.
+	self  *core.Type
+	owner []typeParam
+	// promises says that an interface is being read, which gives no bodies.
+	promises bool
 }
 
-// source is what parsing collects, before names are resolved.
-type source struct {
-	logic   []*core.TypeDecl
-	machine []*core.TypeDecl
-	defs    []*core.Def
-	specs   []*core.Spec
-	fns     []*core.Fn
-	consts  map[string]*big.Int
-	link    map[*core.Fn]token
-	uses    []token
+// typeParam is a type parameter and the interface it must implement, if any.
+type typeParam struct {
+	name  string
+	bound *token
+}
+
+// decl is what every declaration carries before names are resolved.
+type decl struct {
+	mod    *module
+	params []typeParam
+	pos    core.Pos
+	// self is what Self means in a method that an interface promises.
+	self *core.Type
+}
+
+func (d decl) context(args []*core.Type) context {
+	at := context{d.mod, bindings(d.params, args)}
+	if d.self != nil {
+		at.args[selfType] = d.self
+	}
+	return at
+}
+
+type typeDecl struct {
+	decl
+	*core.TypeDecl
+	implements []token
+}
+
+type defDecl struct {
+	decl
+	*core.Def
+}
+
+type specDecl struct {
+	decl
+	*core.Spec
+}
+
+type fnDecl struct {
+	decl
+	*core.Fn
+	implements *token
+}
+
+type interfaceDecl struct {
+	decl
+	name string
+	defs []*defDecl
+	fns  []*fnDecl
+}
+
+// module is one namespace: what a directory of source files declares.
+type module struct {
+	path       string // "" for the package at hand
+	logic      []*typeDecl
+	machine    []*typeDecl
+	defs       []*defDecl
+	specs      []*specDecl
+	fns        []*fnDecl
+	interfaces []*interfaceDecl
+	consts     map[string]*big.Int
+	uses       map[string]token // short name to module path
 }
 
 var reserved = map[string]bool{}
 
 func init() {
-	for _, w := range []string{
-		"def", "spec", "fn", "proof", "let", "mut", "ghost", "if", "else", "while", "return", "require", "requires",
-		"ensures", "check", "invariant", "decreases", "implements", "assert", "and", "or", "not", "for", "in", "range",
-		"all", "any", "old", "len", "set", "size", "int", "bool", "i64", "u8", "list", "bytes", "Vec", "True", "False",
-		"result", "type", "struct", "enum", "match", "case", "is", "const", "use", "push", "pop", "replace", "clone", "law", "take",
-	} {
+	for _, w := range strings.Fields(`
+		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
+		return break require requires ensures check invariant decreases implements assert always model and or not
+		all any old len set size hash int bool i64 u8 list bytes True False result match case is const use`) {
 		reserved[w] = true
 	}
 }
@@ -74,53 +132,74 @@ func (p *parser) name() token {
 	return t
 }
 
-func kind(k core.TypeKind) *core.Type { return &core.Type{Kind: k} }
-
-func (p *parser) specType() *core.Type {
-	t := p.next()
-	if t.kind == 'n' {
-		switch t.text {
-		case "int":
-			return kind(core.Int)
-		case "bool":
-			return kind(core.Bool)
-		case "bytes":
-			return &core.Type{Kind: core.List, Elem: kind(core.Int)}
-		case "list":
-			p.expect("[")
-			e := p.specType()
-			p.expect("]")
-			return &core.Type{Kind: core.List, Elem: e}
-		}
-		if !reserved[t.text] {
-			return &core.Type{Kind: core.Named, Name: t.text}
-		}
+// path parses a name that may start with the name of a module.
+func (p *parser) path() token {
+	t := p.name()
+	if p.is(".") {
+		p.next()
+		t.text += "." + p.name().text
 	}
-	core.Fail(t.pos, "syntax", "expected int, bool, bytes, list[...] or a declared type, found %q", t.text)
-	return nil
+	return t
 }
 
-func (p *parser) machineType() *core.Type {
-	t := p.next()
-	if t.kind == 'n' {
-		switch t.text {
-		case "i64":
-			return kind(core.I64)
-		case "u8":
-			return kind(core.U8)
-		case "bool":
-			return kind(core.Bool)
-		case "Vec":
-			p.expect("<")
-			e := p.machineType()
-			p.expect(">")
-			return &core.Type{Kind: core.Vec, Elem: e}
+// ends requires that a statement or field is over at the end of its line.
+func (p *parser) ends() {
+	if t := p.peek(); !t.newline && !p.is("}") {
+		if t.text == ";" {
+			core.Fail(t.pos, "syntax", "a line ends without a semicolon")
 		}
-		if !reserved[t.text] {
-			return &core.Type{Kind: core.Named, Name: t.text}
-		}
+		core.Fail(t.pos, "syntax", "expected the end of the line, found %q", t.text)
 	}
-	core.Fail(t.pos, "syntax", "expected i64, u8, bool, Vec<...> or a declared type, found %q", t.text)
+}
+
+func kind(k core.TypeKind) *core.Type { return &core.Type{Kind: k} }
+
+// typ parses a type of the implementation language, or of the specification
+// language when machine is false. Names in it are not resolved yet.
+func (p *parser) typ(machine bool) *core.Type {
+	t := p.next()
+	switch {
+	case t.kind == 's' && t.text == "[" && machine:
+		e := p.typ(machine)
+		p.expect("]")
+		return &core.Type{Kind: core.Vec, Elem: e}
+	case t.kind != 'n':
+	case t.text == "bool":
+		return kind(core.Bool)
+	case t.text == "bytes" && machine:
+		return ownBytes
+	case t.text == "bytes":
+		return text
+	case t.text == "view" && machine:
+		v := p.typ(machine)
+		if v.Kind != core.Vec {
+			core.Fail(t.pos, "reference", "view takes a sequence, as in view [i64]")
+		}
+		return &core.Type{Kind: core.Slice, Elem: v.Elem}
+	case t.text == "i64" && machine:
+		return word64
+	case t.text == "u8" && machine:
+		return octet
+	case t.text == "int" && !machine:
+		return integer
+	case t.text == "list" && !machine:
+		p.expect("[")
+		e := p.typ(machine)
+		p.expect("]")
+		return &core.Type{Kind: core.List, Elem: e}
+	case !reserved[t.text]:
+		p.at--
+		out := &core.Type{Kind: core.Named, Name: p.path().text}
+		if p.is("[") && !p.peek().newline {
+			p.list("[", "]", func() { out.Args = append(out.Args, p.typ(machine)) })
+		}
+		return out
+	}
+	forms := "int, bool, bytes, list[...] or a declared type"
+	if machine {
+		forms = "i64, u8, bool, bytes, [...], view [...] or a declared type"
+	}
+	core.Fail(t.pos, "syntax", "expected %s, found %q", forms, t.text)
 	return nil
 }
 
@@ -135,42 +214,71 @@ func (p *parser) list(open, close string, item func()) {
 	p.expect(close)
 }
 
-func (p *parser) params(open, close string, typ func() *core.Type) []core.Param {
-	var out []core.Param
-	p.list(open, close, func() {
-		q := core.Param{Name: p.name().text}
-		p.expect(":")
-		if t := p.peek(); p.accept("&") {
-			q.Mode = core.Ref
-			if p.accept("mut") {
-				q.Mode = core.MutRef
-			}
-			if p.accept("[") {
-				q.Type = &core.Type{Kind: core.Slice, Elem: typ()}
-				p.expect("]")
-			} else {
-				q.Type = typ()
-				if q.Type.Kind == core.U8 || q.Type.Kind == core.Vec && q.Mode == core.Ref {
-					core.Fail(t.pos, "reference", "write &[T] to read a Vec, and pass a u8 by value")
-				}
-			}
-		} else {
-			q.Type = typ()
+// typeParams parses [T, U: Interface] after a name.
+func (p *parser) typeParams() []typeParam {
+	out := p.owner[:len(p.owner):len(p.owner)]
+	if !p.is("[") {
+		return out
+	}
+	p.list("[", "]", func() {
+		q := typeParam{name: p.name().text}
+		if p.accept(":") {
+			b := p.path()
+			q.bound = &b
 		}
 		out = append(out, q)
 	})
 	return out
 }
 
-func (p *parser) variants(open, close string, typ func() *core.Type) core.Variant {
-	v := core.Variant{Name: p.name().text}
-	if p.is(open) {
-		v.Fields = p.params(open, close, typ)
+// unsettled marks a parameter that is only read, until its type is known.
+const unsettled core.Mode = 255
+
+func (p *parser) params(machine bool) []core.Param {
+	var out []core.Param
+	p.list("(", ")", func() {
+		q := core.Param{Mode: core.Own}
+		if machine {
+			q.Mode = unsettled
+			if p.accept("mut") {
+				q.Mode = core.MutRef
+			} else if p.accept("take") {
+				q.Mode = core.Own
+			}
+		}
+		n := p.name()
+		q.Name = n.text
+		if q.Name == "self" {
+			if p.self == nil || len(out) > 0 {
+				core.Fail(n.pos, "syntax", "self is the first parameter of a method")
+			}
+			q.Type = p.self
+		} else {
+			p.expect(":")
+			if t := p.peek(); machine && (p.is("mut") || p.is("&")) {
+				core.Fail(t.pos, "syntax", "write mut or take before the name of the parameter")
+			}
+			q.Type = p.typ(machine)
+		}
+		out = append(out, q)
+	})
+	return out
+}
+
+func (p *parser) variant(name string, machine bool) core.Variant {
+	v := core.Variant{Name: name}
+	if p.is("(") {
+		p.list("(", ")", func() {
+			q := core.Param{Name: p.name().text}
+			p.expect(":")
+			q.Type = p.typ(machine)
+			v.Fields = append(v.Fields, q)
+		})
 	}
 	return v
 }
 
-func (p *parser) constant(src *source) {
+func (p *parser) constant() {
 	n := p.name()
 	p.expect("=")
 	e := p.unary()
@@ -178,28 +286,58 @@ func (p *parser) constant(src *source) {
 	if e.Kind == core.Neg {
 		neg, e = true, e.Args[0]
 	}
-	if e.Kind != core.Num || src.consts[n.text] != nil {
+	if e.Kind != core.Num || p.src.consts[n.text] != nil {
 		core.Fail(n.pos, "constant", "a constant is declared once, as an integer literal")
 	}
-	src.consts[n.text] = new(big.Int).Set(e.Num)
+	v := new(big.Int).Set(e.Num)
 	if neg {
-		src.consts[n.text].Neg(e.Num)
+		v.Neg(v)
 	}
+	p.src.consts[n.text] = v
 }
 
-func (p *parser) use(src *source) {
+// use parses "use std.map", after which map names the module.
+func (p *parser) use() {
 	t := p.name()
+	short := t.text
 	for p.accept(".") {
-		t.text += "/" + p.name().text
+		short = p.name().text
+		t.text += "/" + short
 	}
-	src.uses = append(src.uses, t)
+	if old, ok := p.src.uses[short]; ok && old.text != t.text {
+		core.Fail(t.pos, "duplicate", "two modules are called %s", short)
+	}
+	p.src.uses[short] = t
 }
 
-func (p *parser) def(src *source, pos core.Pos, ghost bool) {
-	d := &core.Def{Name: p.name().text, Pos: pos, Ghost: ghost}
-	d.Params = p.params("(", ")", p.specType)
-	r := p.result()
+// def parses a function of the specification language. In a spec file a
+// method is written as def Type.name(self, ...).
+func (p *parser) def(pos core.Pos, ghost bool) *defDecl {
+	d := &defDecl{decl: decl{mod: p.src, pos: pos}, Def: &core.Def{Pos: pos, Ghost: ghost}}
+	d.Name = p.path().text
+	self := p.self
+	if of, _, ok := strings.Cut(d.Name, "."); ok {
+		if self != nil {
+			core.Fail(pos, "syntax", "a method inside a type is written without the type's name")
+		}
+		self = &core.Type{Kind: core.Named, Name: of}
+	}
+	d.params = p.typeParams()
+	if self != p.self {
+		for _, q := range d.params {
+			self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
+		}
+	}
+	outer := p.self
+	p.self = self
+	d.Params = p.params(false)
+	p.self = outer
+	r := p.result(p.promises)
 	d.Result, d.ResultName = r.Type, r.Name
+	return d
+}
+
+func (p *parser) defBody(d *defDecl) {
 	if p.accept("decreases") {
 		d.Decreases = p.exprs()
 	}
@@ -210,19 +348,21 @@ func (p *parser) def(src *source, pos core.Pos, ghost bool) {
 		d.Checks = append(d.Checks, p.expr())
 	}
 	d.Body = p.returns()
-	src.defs = append(src.defs, d)
 }
 
-// result parses "-> TYPE:" or "-> NAME: TYPE:".
-func (p *parser) result() core.Param {
+// result parses "-> TYPE:" or "-> NAME: TYPE:". Nothing follows the type when
+// bare is set.
+func (p *parser) result(bare bool) core.Param {
 	p.expect("->")
 	r := core.Param{Name: "result"}
-	if p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline {
+	if t := p.peek().text; p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline && t != "int" && t != "bool" && t != "bytes" && !capital(t) {
 		r.Name = p.name().text
 		p.expect(":")
 	}
-	r.Type = p.specType()
-	p.expect(":")
+	r.Type = p.typ(false)
+	if !bare {
+		p.expect(":")
+	}
 	return r
 }
 
@@ -234,38 +374,50 @@ func (p *parser) exprs() []*core.Expr {
 	return out
 }
 
-func (p *parser) specFile(src *source) {
+func (p *parser) specFile() {
 	for p.peek().kind != 'e' {
 		switch t := p.next(); t.text {
 		case "use":
-			p.use(src)
+			p.use()
 		case "const":
-			p.constant(src)
+			p.constant()
 		case "type":
-			d := &core.TypeDecl{Pos: t.pos}
-			n := p.peek()
-			if v := p.variants("(", ")", p.specType); len(v.Fields) > 0 {
-				d.Struct, d.Name, d.Logic = true, v.Name, []core.Variant{v}
+			d := &typeDecl{decl: decl{mod: p.src, pos: t.pos}, TypeDecl: &core.TypeDecl{Pos: t.pos}}
+			d.Name = p.name().text
+			d.params = p.typeParams()
+			if p.is("(") {
+				d.Struct, d.Logic = true, []core.Variant{p.variant(d.Name, false)}
 			} else {
-				d.Name = n.text
 				p.expect("=")
-				d.Logic = append(d.Logic, p.variants("(", ")", p.specType))
+				d.Logic = append(d.Logic, p.variant(p.name().text, false))
 				for p.accept("|") {
-					d.Logic = append(d.Logic, p.variants("(", ")", p.specType))
+					d.Logic = append(d.Logic, p.variant(p.name().text, false))
 				}
 			}
-			src.logic = append(src.logic, d)
+			p.src.logic = append(p.src.logic, d)
 		case "def":
-			p.def(src, t.pos, false)
-		case "spec":
-			s := &core.Spec{Name: p.name().text, Pos: t.pos}
-			s.Params = p.params("(", ")", p.specType)
-			s.Result = p.result()
+			d := p.def(t.pos, false)
+			p.defBody(d)
+			p.src.defs = append(p.src.defs, d)
+		case "spec", "law":
+			s := &specDecl{decl{mod: p.src, pos: t.pos}, &core.Spec{Pos: t.pos, Law: t.text == "law"}}
+			s.Name = p.name().text
+			s.params = p.typeParams()
+			s.Params = p.params(false)
+			if s.Law {
+				s.Result = core.Param{Name: "result", Type: nothing}
+				p.expect(":")
+			} else {
+				s.Result = p.result(false)
+			}
 			for p.accept("require") {
 				s.Requires = append(s.Requires, p.expr())
 			}
-			if p.accept("decreases") {
+			if !s.Law && p.accept("decreases") {
 				s.Decreases = p.exprs()
+			}
+			if s.Law && !p.is("check") {
+				p.expect("check")
 			}
 			if p.is("check") {
 				for p.accept("check") {
@@ -274,19 +426,7 @@ func (p *parser) specFile(src *source) {
 			} else {
 				s.Returns = p.returns()
 			}
-			src.specs = append(src.specs, s)
-		case "law":
-			s := &core.Spec{Name: p.name().text, Pos: t.pos, Law: true, Result: core.Param{Name: "result", Type: kind(core.Unit)}}
-			s.Params = p.params("(", ")", p.specType)
-			p.expect(":")
-			for p.accept("require") {
-				s.Requires = append(s.Requires, p.expr())
-			}
-			for p.is("check") || s.Checks == nil {
-				p.expect("check")
-				s.Checks = append(s.Checks, p.expr())
-			}
-			src.specs = append(src.specs, s)
+			p.src.specs = append(p.src.specs, s)
 		default:
 			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec or law, found %q", t.text)
 		}
@@ -329,7 +469,7 @@ func (p *parser) returns() *core.Expr {
 }
 
 func (p *parser) pattern() *core.Arm {
-	n := p.name()
+	n := p.path()
 	a := &core.Arm{Pos: n.pos, Name: n.text}
 	if p.is("(") {
 		p.list("(", ")", func() { a.Binds = append(a.Binds, p.name().text) })
@@ -337,47 +477,172 @@ func (p *parser) pattern() *core.Arm {
 	return a
 }
 
-func (p *parser) implFile(src *source) {
+func (p *parser) implFile() {
 	for p.peek().kind != 'e' {
 		t := p.peek()
 		switch {
 		case p.accept("use"):
-			p.use(src)
-			p.expect(";")
+			p.use()
+			p.ends()
 		case p.accept("const"):
-			p.constant(src)
-			p.expect(";")
+			p.constant()
+			p.ends()
 		case p.accept("def"):
-			p.def(src, t.pos, true)
+			d := p.def(t.pos, true)
+			p.defBody(d)
+			p.src.defs = append(p.src.defs, d)
 		case p.accept("struct"):
-			v := p.variants("{", "}", p.machineType)
-			src.machine = append(src.machine, &core.TypeDecl{Pos: t.pos, Name: v.Name, Struct: true, Machine: []core.Variant{v}})
+			p.structure(t.pos)
+		case p.accept("interface"):
+			p.interfaces(t.pos)
 		case p.accept("enum"):
-			d := &core.TypeDecl{Pos: t.pos, Name: p.name().text}
-			p.list("{", "}", func() { d.Machine = append(d.Machine, p.variants("(", ")", p.machineType)) })
-			src.machine = append(src.machine, d)
+			d := &typeDecl{decl: decl{mod: p.src, pos: t.pos}, TypeDecl: &core.TypeDecl{Pos: t.pos}}
+			d.Name = p.name().text
+			d.params = p.typeParams()
+			p.lines(func() {
+				d.Machine = append(d.Machine, p.variant(p.name().text, true))
+			})
+			p.src.machine = append(p.src.machine, d)
 		default:
-			p.fn(src)
+			p.src.fns = append(p.src.fns, p.fn())
 		}
 	}
 }
 
-func (p *parser) fn(src *source) {
-	f := &core.Fn{Pos: p.peek().pos, Proof: p.accept("proof"), Result: kind(core.Unit)}
+// lines parses items in braces, parted by commas or line ends.
+func (p *parser) lines(item func()) {
+	p.expect("{")
+	for !p.accept("}") {
+		item()
+		if !p.accept(",") {
+			p.ends()
+		}
+	}
+}
+
+// inside reads the body of a type, where self and its type parameters are known.
+func (p *parser) inside(name string, params []typeParam, run func()) {
+	self := &core.Type{Kind: core.Named, Name: name}
+	for _, q := range params {
+		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
+	}
+	p.self, p.owner = self, params
+	run()
+	p.self, p.owner = nil, nil
+}
+
+func (p *parser) structure(pos core.Pos) {
+	d := &typeDecl{decl: decl{mod: p.src, pos: pos}, TypeDecl: &core.TypeDecl{Pos: pos, Struct: true}}
+	d.Name = p.name().text
+	d.params = p.typeParams()
+	if p.accept("implements") {
+		d.implements = append(d.implements, p.path())
+		for p.accept(",") {
+			d.implements = append(d.implements, p.path())
+		}
+	}
+	v := core.Variant{Name: d.Name}
+	p.inside(d.Name, d.params, func() {
+		p.lines(func() {
+			t := p.peek()
+			private := p.accept("private")
+			switch {
+			case p.is("fn") || p.is("proof"):
+				f := p.fn()
+				f.Self, f.Private, f.Name = d.Name, private, d.Name+"."+f.Name
+				p.src.fns = append(p.src.fns, f)
+			case p.accept("def"):
+				f := p.def(t.pos, true)
+				f.Name = d.Name + "." + f.Name
+				p.defBody(f)
+				p.src.defs = append(p.src.defs, f)
+			case p.accept("always"):
+				d.Always = append(d.Always, p.expr())
+			case p.accept("model"):
+				if d.Model != nil {
+					core.Fail(t.pos, "duplicate", "%s has two models", d.Name)
+				}
+				d.Model = p.expr()
+			default:
+				q := core.Param{Name: p.name().text, Private: private}
+				p.expect(":")
+				q.Type = p.typ(true)
+				v.Fields = append(v.Fields, q)
+			}
+		})
+	})
+	d.Machine = []core.Variant{v}
+	p.src.machine = append(p.src.machine, d)
+}
+
+func (p *parser) interfaces(pos core.Pos) {
+	d := &interfaceDecl{decl: decl{mod: p.src, pos: pos}, name: p.name().text}
+	d.params = p.typeParams()
+	p.promises = true
+	p.inside(selfType, d.params, func() {
+		p.lines(func() {
+			t := p.peek()
+			if p.accept("def") {
+				f := p.def(t.pos, true)
+				for p.accept("check") {
+					f.Checks = append(f.Checks, p.expr())
+				}
+				d.defs = append(d.defs, f)
+				return
+			}
+			if p.accept("law") {
+				f := &fnDecl{decl: decl{mod: p.src, pos: t.pos}, Fn: &core.Fn{Pos: t.pos, Proof: true, Result: nothing}}
+				f.Name = p.name().text
+				f.Params = p.params(false)
+				p.expect(":")
+				for p.accept("require") {
+					f.Requires = append(f.Requires, p.expr())
+				}
+				p.expect("check")
+				f.Ensures = append(f.Ensures, p.expr())
+				for p.accept("check") {
+					f.Ensures = append(f.Ensures, p.expr())
+				}
+				d.fns = append(d.fns, f)
+				return
+			}
+			if p.is("proof") {
+				core.Fail(t.pos, "syntax", "an interface states a law; the type that implements it has the proof fn")
+			}
+			d.fns = append(d.fns, p.fn())
+		})
+	})
+	p.promises = false
+	p.src.interfaces = append(p.src.interfaces, d)
+}
+
+// selfType names, within an interface, the type that implements it.
+const selfType = "Self"
+
+func (p *parser) fn() *fnDecl {
+	f := &fnDecl{decl: decl{mod: p.src, pos: p.peek().pos}, Fn: &core.Fn{Pos: p.peek().pos}}
+	f.Proof = p.accept("proof")
+	f.Result = nothing
 	p.expect("fn")
 	f.Name = p.name().text
-	typ := p.machineType
-	if f.Proof {
-		typ = p.specType
-	}
-	f.Params = p.params("(", ")", typ)
+	f.params = p.typeParams()
+	f.Params = p.params(!f.Proof)
 	if p.accept("->") {
-		f.Result = p.machineType()
+		f.Result = p.typ(true)
 	}
 	for !p.is("{") {
+		if p.promises && p.peek().newline && !p.is("requires") && !p.is("ensures") {
+			return f
+		}
 		switch t := p.next(); t.text {
+		case "from":
+			f.From = append(f.From, p.parameter())
+			for p.accept(",") {
+				f.From = append(f.From, p.parameter())
+			}
 		case "implements":
-			src.link[f] = p.name()
+			n := p.path()
+			f.implements = &n
 		case "requires":
 			f.Requires = append(f.Requires, p.expr())
 		case "ensures":
@@ -388,15 +653,21 @@ func (p *parser) fn(src *source) {
 			core.Fail(t.pos, "syntax", "expected a contract or {, found %q", t.text)
 		}
 	}
+	if p.promises {
+		core.Fail(p.peek().pos, "syntax", "an interface says what a function does, not how")
+	}
 	f.Body = p.block()
-	src.fns = append(src.fns, f)
+	return f
 }
+
+func (p *parser) parameter() string { return p.name().text }
 
 func (p *parser) block() []*core.Stmt {
 	p.expect("{")
 	var out []*core.Stmt
 	for !p.accept("}") {
 		out = append(out, p.stmt()...)
+		p.ends()
 	}
 	return out
 }
@@ -404,6 +675,7 @@ func (p *parser) block() []*core.Stmt {
 func (p *parser) stmt() []*core.Stmt {
 	t := p.peek()
 	s := &core.Stmt{Pos: t.pos}
+	one := []*core.Stmt{s}
 	switch {
 	case p.accept("ghost"):
 		p.expect("let")
@@ -414,8 +686,9 @@ func (p *parser) stmt() []*core.Stmt {
 	case p.accept("let"):
 		s.Kind, s.Mut = core.Let, p.accept("mut")
 		s.Name = p.name().text
-		p.expect(":")
-		s.Type = p.machineType()
+		if p.accept(":") {
+			s.Type = p.typ(true)
+		}
 		p.expect("=")
 		s.Expr = p.expr()
 	case p.accept("proof"):
@@ -424,11 +697,12 @@ func (p *parser) stmt() []*core.Stmt {
 		s.Kind, s.Ghost, s.Expr = core.Assert, true, p.expr()
 		if p.is("{") {
 			s.Then = p.block()
-			return []*core.Stmt{s}
 		}
+	case p.accept("break"):
+		s.Kind = core.Break
 	case p.accept("return"):
 		s.Kind = core.Return
-		if !p.is(";") {
+		if n := p.peek(); !n.newline && !p.is("}") {
 			s.Expr = p.expr()
 		}
 	case p.accept("if"):
@@ -441,7 +715,6 @@ func (p *parser) stmt() []*core.Stmt {
 				s.Else = p.block()
 			}
 		}
-		return []*core.Stmt{s}
 	case p.accept("match"):
 		s.Kind, s.Take, s.Expr = core.Match, p.accept("take"), p.expr()
 		p.expect("{")
@@ -451,23 +724,27 @@ func (p *parser) stmt() []*core.Stmt {
 			a.Body = p.block()
 			s.Arms = append(s.Arms, a)
 		}
-		return []*core.Stmt{s}
 	case p.accept("while"):
 		s.Kind, s.Expr = core.While, p.expr()
 		p.loop(s)
-		return []*core.Stmt{s}
 	case p.accept("for"):
 		return p.counted(s)
 	default:
 		e := p.expr()
-		if p.accept("=") {
+		s.Kind, s.Expr = core.Do, e
+		op := p.peek()
+		for text, k := range map[string]core.Kind{"=": core.Eq, "+=": core.Add, "-=": core.Sub, "*=": core.Mul} {
+			if !p.accept(text) {
+				continue
+			}
 			s.Kind, s.Place, s.Expr = core.Assign, e, p.expr()
-		} else {
-			s.Kind, s.Expr = core.Do, e
+			if text != "=" {
+				s.Expr = node(k, op.pos, duplicate(e), s.Expr)
+			}
+			break
 		}
 	}
-	p.expect(";")
-	return []*core.Stmt{s}
+	return one
 }
 
 func (p *parser) loop(s *core.Stmt) {
@@ -537,14 +814,48 @@ func node(k core.Kind, pos core.Pos, args ...*core.Expr) *core.Expr {
 	return &core.Expr{Kind: k, Pos: pos, Args: args}
 }
 
+func duplicates(es []*core.Expr) []*core.Expr {
+	if es == nil {
+		return nil
+	}
+	out := make([]*core.Expr, len(es))
+	for i, e := range es {
+		out[i] = duplicate(e)
+	}
+	return out
+}
+
+// repeated copies the statements of generic code for one instance of it.
+func repeated(b []*core.Stmt) []*core.Stmt {
+	if b == nil {
+		return nil
+	}
+	out := make([]*core.Stmt, len(b))
+	for i, s := range b {
+		c := *s
+		c.Place, c.Expr = duplicate(s.Place), duplicate(s.Expr)
+		c.Then, c.Else = repeated(s.Then), repeated(s.Else)
+		c.Invariants, c.Decreases = duplicates(s.Invariants), duplicates(s.Decreases)
+		c.Arms = nil
+		for _, a := range s.Arms {
+			arm := *a
+			arm.Binds = append([]string{}, a.Binds...)
+			arm.Body = repeated(a.Body)
+			c.Arms = append(c.Arms, &arm)
+		}
+		out[i] = &c
+	}
+	return out
+}
+
 // duplicate gives an expression that is written once and used twice a node for
 // each use, because checking rewrites nodes in place.
 func duplicate(e *core.Expr) *core.Expr {
-	c := *e
-	c.Args = make([]*core.Expr, len(e.Args))
-	for i, a := range e.Args {
-		c.Args[i] = duplicate(a)
+	if e == nil {
+		return nil
 	}
+	c := *e
+	c.Args = duplicates(e.Args)
 	c.Arms = make([]*core.Arm, len(e.Arms))
 	for i, a := range e.Arms {
 		arm := *a
@@ -675,10 +986,12 @@ func (p *parser) unary() *core.Expr {
 	if p.accept("-") {
 		return node(core.Neg, t.pos, p.unary())
 	}
-	if p.accept("&") {
-		mut := p.accept("mut")
+	if p.is("&") {
+		core.Fail(t.pos, "syntax", "a place is lent without a mark, or with mut when the call changes it")
+	}
+	if p.accept("mut") {
 		e := node(core.Borrow, t.pos, p.unary())
-		e.Mut = mut
+		e.Mut = true
 		return e
 	}
 	e := p.primary()
@@ -701,8 +1014,27 @@ func (p *parser) unary() *core.Expr {
 			p.expect("]")
 		case p.is(".") && !t.newline:
 			p.next()
-			e = node(core.Field, t.pos, e)
-			e.Name = p.name().text
+			n := p.next()
+			if n.kind != 'n' {
+				core.Fail(n.pos, "syntax", "expected a field or a method, found %q", n.text)
+			}
+			targs := p.typeArgs(n.text)
+			if !p.is("(") || p.peek().newline {
+				e = node(core.Field, t.pos, e)
+				e.Name, e.Targs = n.text, targs
+				break
+			}
+			if n.text == "with" {
+				e = node(core.With, t.pos, e)
+				p.list("(", ")", func() {
+					f := p.name()
+					p.expect("=")
+					e.Arms = append(e.Arms, &core.Arm{Pos: f.pos, Name: f.text, Result: p.expr()})
+				})
+				break
+			}
+			e = node(core.Method, t.pos, append([]*core.Expr{e}, p.args()...)...)
+			e.Name, e.Targs = n.text, targs
 		default:
 			return e
 		}
@@ -753,19 +1085,79 @@ func (p *parser) primary() *core.Expr {
 		return node(core.Size, t.pos, p.args()...)
 	case "set":
 		return node(core.Set, t.pos, p.args()...)
-	case "push", "pop", "replace", "clone":
-		return named(core.Builtin, t.text, p.args()...)
+	case "hash":
+		return node(core.Hash, t.pos, p.args()...)
+	case "always":
+		return node(core.Holds, t.pos, p.args()...)
+	case "model":
+		return node(core.Model, t.pos, p.args()...)
 	case "all", "any":
 		return p.quantifier(t)
 	}
 	if t.kind != 'n' || reserved[t.text] {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q", t.text)
 	}
+	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {
-		return named(core.Call, t.text, p.args()...)
+		e := named(core.Call, t.text, p.args()...)
+		e.Targs = targs
+		return e
 	}
-	return named(core.Var, t.text)
+	e := named(core.Var, t.text)
+	e.Targs = targs
+	return e
 }
+
+// typeArgs parses type arguments where they are given: before a call, or
+// before a function of a type, as in Map[bytes, i64].new(). Names of types
+// start with a capital, so a bracket after any other name holds an index.
+func (p *parser) typeArgs(of string) []*core.Type {
+	if !p.is("[") || p.peek().newline {
+		return nil
+	}
+	depth, end := 0, p.at
+	for ; ; end++ {
+		t := p.toks[end]
+		if t.kind == 'e' {
+			return nil
+		}
+		if t.kind == 's' && t.text == "[" {
+			depth++
+		}
+		if t.kind == 's' && t.text == "]" {
+			if depth--; depth == 0 {
+				break
+			}
+		}
+	}
+	after := p.toks[end+1]
+	if after.newline || after.text != "(" && (after.text != "." || !capital(of)) {
+		return nil
+	}
+	start := p.at
+	for _, machine := range []bool{true, false} {
+		if out := p.tryTypes(machine); out != nil {
+			return out
+		}
+		p.at = start
+	}
+	core.Fail(p.peek().pos, "syntax", "expected type arguments")
+	return nil
+}
+
+func (p *parser) tryTypes(machine bool) (out []*core.Type) {
+	var bad *core.Diagnostic
+	defer func() {
+		if bad != nil {
+			out = nil
+		}
+	}()
+	defer core.Catch(&bad)
+	p.list("[", "]", func() { out = append(out, p.typ(machine)) })
+	return out
+}
+
+func capital(name string) bool { return name[0] >= 'A' && name[0] <= 'Z' }
 
 func (p *parser) quantifier(t token) *core.Expr {
 	p.expect("(")

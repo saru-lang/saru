@@ -1,0 +1,220 @@
+package ir
+
+import (
+	"slices"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+// A value of any type is a row of words. Each has a size in memory, 1 or 8
+// bytes. An enum has its tag first, and then as many words of either size as
+// its largest variant needs.
+type shape struct {
+	sizes  []int
+	fields [][][]int // by variant and field, the words that the field has
+}
+
+// spread is how the words of an element are placed in memory: the large ones
+// first, so that no space is lost between them.
+type spread struct {
+	at     []int64
+	stride int64
+}
+
+type layouts struct {
+	prog    *core.Program
+	shapes  map[string]*shape
+	spreads map[string]*spread
+}
+
+func (l *layouts) shape(t *core.Type) *shape {
+	key := t.String()
+	if s := l.shapes[key]; s != nil {
+		return s
+	}
+	s := &shape{}
+	l.shapes[key] = s
+	switch t.Kind {
+	case core.U8, core.Bool:
+		s.sizes = []int{1}
+	case core.I64, core.Int:
+		s.sizes = []int{8}
+	case core.Slice, core.List:
+		s.sizes = []int{8, 8}
+	case core.Vec:
+		s.sizes = []int{8, 8, 8}
+	case core.Named:
+		d := l.prog.Type(t.Name)
+		if !d.Struct {
+			s.sizes = []int{1}
+		}
+		for _, v := range d.Machine {
+			used := make([]bool, len(s.sizes))
+			var fields [][]int
+			for _, f := range v.Fields {
+				var words []int
+				for _, size := range l.shape(f.Type).sizes {
+					at := -1
+					for i := range used {
+						if !used[i] && s.sizes[i] == size && (d.Struct || i > 0) {
+							at = i
+							break
+						}
+					}
+					if at < 0 {
+						at = len(used)
+						used, s.sizes = append(used, false), append(s.sizes, size)
+					}
+					used[at] = true
+					words = append(words, at)
+				}
+				fields = append(fields, words)
+			}
+			s.fields = append(s.fields, fields)
+		}
+	}
+	return s
+}
+
+func (l *layouts) words(t *core.Type) int { return len(l.shape(t).sizes) }
+
+func (l *layouts) spread(t *core.Type) *spread {
+	key := t.String()
+	if s := l.spreads[key]; s != nil {
+		return s
+	}
+	sizes := l.shape(t).sizes
+	s := &spread{at: make([]int64, len(sizes))}
+	for _, size := range []int{8, 1} {
+		for i, n := range sizes {
+			if n == size {
+				s.at[i] = s.stride
+				s.stride += int64(n)
+			}
+		}
+	}
+	if slices.Contains(sizes, 8) {
+		s.stride = (s.stride + 7) &^ 7
+	}
+	l.spreads[key] = s
+	return s
+}
+
+func scalar(t *core.Type) bool { return t.IsInt() || t.Kind == core.Bool }
+
+// recursive says whether f can run while it is running.
+type callGraph struct {
+	prog    *core.Program
+	calls   map[string][]string
+	sizes   map[string]int
+	sites   map[string]int
+	writes  map[string]map[string]*core.Type
+	circles map[string]bool
+}
+
+// graph looks at everything that entry can call.
+func graph(prog *core.Program, entry *core.Fn) *callGraph {
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}}
+	var visit func(f *core.Fn)
+	visit = func(f *core.Fn) {
+		if g.writes[f.Name] != nil {
+			return
+		}
+		g.writes[f.Name] = map[string]*core.Type{}
+		size := 0
+		statements(f.Body, func(s *core.Stmt) {
+			size++
+			if s.Place != nil {
+				g.changes(f, s.Place)
+			}
+		}, func(e *core.Expr) {
+			size++
+			switch {
+			case e.Kind == core.Call:
+				g.calls[f.Name] = append(g.calls[f.Name], e.Name)
+				g.sites[e.Name]++
+			case e.Kind == core.Builtin && (e.Name == "push" || e.Name == "append"):
+				t := e.Args[0].Args[0].Type.Elem
+				g.writes[f.Name][t.String()] = t
+				size += 6
+			}
+			if e.Kind == core.Borrow && e.Mut {
+				g.changes(f, e.Args[0])
+			}
+		})
+		g.sizes[f.Name] = size
+		for _, n := range g.calls[f.Name] {
+			visit(prog.Fn(n))
+		}
+	}
+	visit(entry)
+	for changed := true; changed; {
+		changed = false
+		for n, calls := range g.calls {
+			for _, m := range calls {
+				for k, t := range g.writes[m] {
+					if g.writes[n][k] == nil {
+						g.writes[n][k], changed = t, true
+					}
+				}
+			}
+		}
+	}
+	for n := range g.writes {
+		seen := map[string]bool{}
+		var reach func(m string) bool
+		reach = func(m string) bool {
+			for _, k := range g.calls[m] {
+				if k == n {
+					return true
+				}
+				if !seen[k] {
+					seen[k] = true
+					if reach(k) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		g.circles[n] = reach(n)
+	}
+	return g
+}
+
+// changes records whose elements an assignment to a place writes.
+func (g *callGraph) changes(f *core.Fn, e *core.Expr) {
+	for e.Kind == core.Field {
+		e = e.Args[0]
+	}
+	if e.Kind == core.Index {
+		g.writes[f.Name][e.Type.String()] = e.Type
+	}
+}
+
+// statements visits the code in b that runs.
+func statements(b []*core.Stmt, stmt func(*core.Stmt), expr func(*core.Expr)) {
+	var walk func(e *core.Expr)
+	walk = func(e *core.Expr) {
+		expr(e)
+		for _, a := range e.Args {
+			walk(a)
+		}
+	}
+	for _, s := range b {
+		if s.Ghost {
+			continue
+		}
+		stmt(s)
+		for _, e := range []*core.Expr{s.Expr, s.Place} {
+			if e != nil {
+				walk(e)
+			}
+		}
+		statements(s.Then, stmt, expr)
+		statements(s.Else, stmt, expr)
+		for _, a := range s.Arms {
+			statements(a.Body, stmt, expr)
+		}
+	}
+}

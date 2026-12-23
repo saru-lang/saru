@@ -1,0 +1,1344 @@
+package ir
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+// Unsupported is the panic of a program that no code can be made for.
+type Unsupported string
+
+func (u Unsupported) Error() string { return string(u) }
+
+func unsupported(format string, args ...any) { panic(Unsupported(fmt.Sprintf(format, args...))) }
+
+// Registers is how many words a call can pass each way, and wide how many of
+// one value go in registers. A value of more words is passed in the frame of
+// the caller, by its address.
+const (
+	Registers = 14
+	wide      = 8
+)
+
+type compiler struct {
+	*layouts
+	graph   *callGraph
+	funcs   []*Func
+	queued  map[string]bool
+	queue   []func()
+	classes map[string]int
+	tidy    bool
+}
+
+// lowering turns one function into code, and those it calls in place.
+type lowering struct {
+	*compiler
+	*builder
+	vars int
+	*frame
+	depth int
+}
+
+// frame is one activation of a function that is being lowered.
+type frame struct {
+	fn     *core.Fn
+	vars   map[string][]int
+	frozen map[string]*Block
+	loops  []*Block
+	// A function lowered in place leaves its result in the variables out and
+	// goes to done, or it goes to yes or no by its result.
+	out           []int
+	done, yes, no *Block
+	// leave ends a function that has code of its own.
+	leave func(result []*Value)
+}
+
+// Compile lowers entry and all it needs. Its command line is that of
+// "main", which reads the arguments and prints the result. With tidy, the
+// program frees all memory before it ends.
+func Compile(prog *core.Program, entry *core.Fn, tidy bool) (funcs []*Func, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			u, ok := r.(Unsupported)
+			if !ok {
+				panic(r)
+			}
+			err = u
+		}
+	}()
+	c := &compiler{
+		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
+		graph:   graph(prog, entry), queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
+	}
+	c.main(entry)
+	for len(c.queue) > 0 {
+		next := c.queue[0]
+		c.queue = c.queue[1:]
+		next()
+	}
+	return c.funcs, nil
+}
+
+func (c *compiler) start(name string, words int) (*lowering, []*Value) {
+	f := &Func{Name: name, Params: words}
+	c.funcs = append(c.funcs, f)
+	l := &lowering{compiler: c, builder: &builder{Func: f}, vars: 1}
+	l.begin(l.block())
+	in := make([]*Value, words)
+	for i := range in {
+		in[i] = l.emit(Param, int64(i))
+	}
+	return l, in
+}
+
+// next continues in a block of its own, and returns the one before it, whose
+// variables keep their values.
+func (l *lowering) next() *Block {
+	x, y := l.cur, l.block()
+	l.jump(y)
+	l.begin(y)
+	return x
+}
+
+func (l *lowering) fresh(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = l.vars
+		l.vars++
+	}
+	return out
+}
+
+func (l *lowering) writes(vars []int, vs []*Value) {
+	for i, n := range vars {
+		l.write(n, vs[i])
+	}
+}
+
+func (l *lowering) reads(vars []int) []*Value {
+	out := make([]*Value, len(vars))
+	for i, n := range vars {
+		out[i] = l.read(n)
+	}
+	return out
+}
+
+func pick[T any](xs []T, at []int) []T {
+	out := make([]T, len(at))
+	for i, n := range at {
+		out[i] = xs[n]
+	}
+	return out
+}
+
+// class numbers the memory that holds word k of the elements of sequences of
+// type t. Nothing else can be found there.
+func (l *lowering) class(t *core.Type, k int) int {
+	key := fmt.Sprintf("%s %d", t, k)
+	n, ok := l.classes[key]
+	if !ok {
+		n = -1 - len(l.classes)
+		l.classes[key] = n
+	}
+	return n
+}
+
+// place is a location: words in variables, or words of an element.
+type place struct {
+	t    *core.Type
+	vars []int
+
+	base *Value
+	elem *core.Type
+	at   []int
+	// frozen is where the memory was last changed, for what a function has
+	// from its caller only to read.
+	frozen *Block
+}
+
+func (l *lowering) get(p place) []*Value {
+	if p.base == nil {
+		return l.reads(p.vars)
+	}
+	out := make([]*Value, len(p.at))
+	for i := range out {
+		out[i] = l.getWord(p, i)
+	}
+	return out
+}
+
+func (l *lowering) getWord(p place, i int) *Value {
+	if p.base == nil {
+		return l.read(p.vars[i])
+	}
+	k := p.at[i]
+	var state *Value
+	if p.frozen != nil {
+		state = l.readIn(l.class(p.elem, k), p.frozen)
+	} else {
+		state = l.read(l.class(p.elem, k))
+	}
+	return l.load(l.shape(p.elem).sizes[k], p.base, l.spread(p.elem).at[k], state)
+}
+
+func (l *lowering) set(p place, vs []*Value) {
+	if p.base == nil {
+		l.writes(p.vars, vs)
+		return
+	}
+	for i, k := range p.at {
+		v := l.store(l.shape(p.elem).sizes[k], vs[i], p.base, l.spread(p.elem).at[k])
+		l.write(l.class(p.elem, k), v)
+	}
+}
+
+// fill stores an element in memory that nothing has read yet.
+func (l *lowering) fill(base *Value, t *core.Type, vs []*Value) {
+	for k, v := range vs {
+		l.store(l.shape(t).sizes[k], v, base, l.spread(t).at[k])
+	}
+}
+
+func (l *lowering) element(ptr, i *Value, t *core.Type) *Value {
+	return l.op(Add, ptr, l.op(Mul, i, l.num(l.spread(t).stride)))
+}
+
+func upTo(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
+	}
+	return out
+}
+
+func (l *lowering) place(e *core.Expr) place {
+	switch e.Kind {
+	case core.Var:
+		return place{t: e.Type, vars: l.frame.vars[e.Name], frozen: l.frozen[e.Name]}
+	case core.Field:
+		p := l.place(e.Args[0])
+		words := l.shape(e.Args[0].Type).fields[0][e.Index]
+		return l.part(p, words, e.Type)
+	case core.Index:
+		p := l.place(e.Args[0])
+		i := l.value(e.Args[1])[0]
+		t := e.Args[0].Type.Elem
+		return place{t: t, base: l.element(l.getWord(p, 0), i, t), elem: t, at: upTo(l.words(t)), frozen: p.frozen}
+	}
+	vars := l.fresh(l.words(e.Type))
+	l.writes(vars, l.value(e))
+	return place{t: e.Type, vars: vars}
+}
+
+func (l *lowering) part(p place, words []int, t *core.Type) place {
+	p.t = t
+	if p.base == nil {
+		p.vars = pick(p.vars, words)
+	} else {
+		p.at = pick(p.at, words)
+	}
+	return p
+}
+
+func (l *lowering) value(e *core.Expr) []*Value {
+	one := func(v *Value) []*Value { return []*Value{v} }
+	switch e.Kind {
+	case core.Num:
+		return one(l.num(e.Num.Int64()))
+	case core.Truth:
+		return one(l.num(truth(e.Name == "True")))
+	case core.Text:
+		data := l.num(0)
+		if e.Name != "" {
+			data = l.emit(Data, 0)
+			data.Sym = e.Name
+		}
+		out := []*Value{data, l.num(int64(len(e.Name)))}
+		if e.Type.Kind == core.Vec {
+			return l.clone(&core.Type{Kind: core.Slice, Elem: &core.Type{Kind: core.U8}}, out, true)
+		}
+		return out
+	case core.Var, core.Field, core.Index:
+		return l.get(l.place(e))
+	case core.Borrow:
+		vs := l.value(e.Args[0])
+		if e.Type != nil && e.Type.Kind == core.Slice {
+			vs = vs[:2]
+		}
+		return vs
+	case core.SliceOf:
+		s := l.value(e.Args[0])
+		from, to := l.value(e.Args[1])[0], l.value(e.Args[2])[0]
+		return []*Value{l.element(s[0], from, e.Type.Elem), l.op(Sub, to, from)}
+	case core.Fit:
+		return l.value(e.Args[0])
+	case core.Neg:
+		return one(l.op(Sub, l.num(0), l.value(e.Args[0])[0]))
+	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
+		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+		return one(l.op(map[core.Kind]Op{core.Add: Add, core.Sub: Sub, core.Mul: Mul, core.Div: Div, core.Mod: Mod}[e.Kind], x, y))
+	case core.Len:
+		return l.value(e.Args[0])[1:2]
+	case core.Hash:
+		t := e.Args[0].Type
+		seed := l.emit(Seed, 0)
+		return one(l.op(Shr, l.digest(t, l.value(e.Args[0]), seed), l.num(1)))
+	case core.Lt, core.Le, core.Eq, core.Ne, core.And, core.Or, core.Not, core.Is:
+		if v := l.simple(e); v != nil {
+			return one(v)
+		}
+		return one(l.choice(func(yes, no *Block) { l.cond(e, yes, no) }))
+	case core.Make:
+		s := l.shape(e.Type)
+		out := make([]*Value, len(s.sizes))
+		if !l.prog.Type(e.Type.Name).Struct {
+			out[0] = l.num(int64(e.Variant))
+		}
+		for i, a := range e.Args {
+			vs := l.value(a)
+			for k, w := range s.fields[e.Variant][i] {
+				out[w] = vs[k]
+			}
+		}
+		for i := range out {
+			if out[i] == nil {
+				out[i] = l.num(0)
+			}
+		}
+		return out
+	case core.ListOf:
+		t := e.Type.Elem
+		var parts [][]*Value
+		for _, a := range e.Args {
+			parts = append(parts, l.value(a))
+		}
+		n := l.num(int64(len(parts)))
+		if len(parts) == 0 {
+			return []*Value{n, n, n}
+		}
+		ptr := l.emit(Alloc, 0, l.num(int64(len(parts))*l.spread(t).stride))
+		for i, vs := range parts {
+			l.fill(l.op(Add, ptr, l.num(int64(i)*l.spread(t).stride)), t, vs)
+		}
+		return []*Value{ptr, n, n}
+	case core.Call:
+		return l.call(e, nil, nil)
+	case core.Builtin:
+		return l.builtin(e)
+	}
+	panic("value has no machine code at " + e.Pos.String())
+}
+
+// choice gives 1 or 0, depending on where decide goes.
+func (l *lowering) choice(decide func(yes, no *Block)) *Value {
+	yes, no, end := l.block(), l.block(), l.block()
+	out := l.fresh(1)[0]
+	decide(yes, no)
+	l.begin(yes)
+	l.write(out, l.num(1))
+	l.jump(end)
+	l.begin(no)
+	l.write(out, l.num(0))
+	l.jump(end)
+	l.begin(end)
+	return l.read(out)
+}
+
+// simple gives the truth of a condition that needs no jump, or nil. Both sides
+// of an and or an or are then computed.
+func (l *lowering) simple(e *core.Expr) *Value {
+	if !l.cheap(e, 4) {
+		return nil
+	}
+	switch e.Kind {
+	case core.Not:
+		return l.not(l.simple(e.Args[0]))
+	case core.And, core.Or:
+		x, y := l.simple(e.Args[0]), l.simple(e.Args[1])
+		if e.Kind == core.And {
+			return l.op(And, x, y)
+		}
+		// Written with and, so that x < 'a' or x > 'z' is one comparison too.
+		if v := l.within(l.not(x), l.not(y)); v != nil {
+			return l.not(v)
+		}
+		return l.op(Or, x, y)
+	case core.Is:
+		if l.prog.Type(e.Args[0].Type.Name).Struct {
+			return l.num(1)
+		}
+		return l.op(Eq, l.getWord(l.place(e.Args[0]), 0), l.num(int64(e.Variant)))
+	case core.Lt, core.Le, core.Eq, core.Ne:
+		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+		return l.op(map[core.Kind]Op{core.Lt: Lt, core.Le: Le, core.Eq: Eq, core.Ne: Ne}[e.Kind], x, y)
+	}
+	return l.value(e)[0]
+}
+
+// cheap says whether a condition takes at most a few steps, none of which can
+// go wrong when it is not needed.
+func (l *lowering) cheap(e *core.Expr, budget int) bool {
+	var steps func(e *core.Expr, inside bool) int
+	steps = func(e *core.Expr, inside bool) int {
+		n := 0
+		switch e.Kind {
+		case core.Num, core.Truth, core.Var, core.Fit:
+		case core.Not, core.Neg, core.Add, core.Sub, core.Mul:
+			n = 1
+		case core.And, core.Or:
+			n, inside = 1, true
+		case core.Eq, core.Ne, core.Lt, core.Le:
+			if n = 1; !scalar(e.Args[0].Type) {
+				return 100
+			}
+		case core.Field, core.Len, core.Is:
+			if core.Root(e.Args[0]) == nil {
+				return 100
+			}
+		case core.Index:
+			if inside {
+				return 100
+			}
+			n = 1
+		default:
+			return 100
+		}
+		for i, a := range e.Args {
+			n += steps(a, inside || i > 0 && (e.Kind == core.And || e.Kind == core.Or))
+		}
+		return n
+	}
+	if e.Kind != core.And && e.Kind != core.Or && e.Kind != core.Not {
+		budget = 99
+	}
+	return steps(e, false) <= budget
+}
+
+// cond goes to yes or no, by whether e is true.
+func (l *lowering) cond(e *core.Expr, yes, no *Block) {
+	if v := l.simple(e); v != nil {
+		l.branch(v, yes, no)
+		return
+	}
+	switch e.Kind {
+	case core.Not:
+		l.cond(e.Args[0], no, yes)
+	case core.And, core.Or:
+		mid := l.block()
+		if e.Kind == core.And {
+			l.cond(e.Args[0], mid, no)
+		} else {
+			l.cond(e.Args[0], yes, mid)
+		}
+		l.begin(mid)
+		l.cond(e.Args[1], yes, no)
+	case core.Eq:
+		x, y := e.Args[0], e.Args[1]
+		l.equal(x.Type, y.Type, l.value(x), l.value(y), yes, no)
+	case core.Ne:
+		x, y := e.Args[0], e.Args[1]
+		l.equal(x.Type, y.Type, l.value(x), l.value(y), no, yes)
+	case core.Lt:
+		l.branch(l.op(Lt, l.value(e.Args[0])[0], l.value(e.Args[1])[0]), yes, no)
+	case core.Le:
+		l.branch(l.op(Le, l.value(e.Args[0])[0], l.value(e.Args[1])[0]), yes, no)
+	case core.Is:
+		l.branch(l.op(Eq, l.value(e.Args[0])[0], l.num(int64(e.Variant))), yes, no)
+	case core.Call:
+		if vs := l.call(e, yes, no); vs != nil {
+			l.branch(vs[0], yes, no)
+		}
+	default:
+		l.branch(l.value(e)[0], yes, no)
+	}
+}
+
+func (l *lowering) lower(b []*core.Stmt) {
+	for _, s := range b {
+		if !s.Ghost {
+			l.stmt(s)
+		}
+	}
+}
+
+func (l *lowering) stmt(s *core.Stmt) {
+	switch s.Kind {
+	case core.Let:
+		l.bind(s.Name, s.Type, l.value(s.Expr))
+	case core.Assign:
+		vs := l.value(s.Expr)
+		p := l.place(s.Place)
+		if s.DropOld {
+			l.drop(p.t, l.get(p))
+		}
+		l.set(p, vs)
+	case core.Do:
+		l.value(s.Expr)
+	case core.Block:
+		l.lower(s.Then)
+	case core.If:
+		yes, no, end := l.block(), l.block(), l.block()
+		l.cond(s.Expr, yes, no)
+		l.begin(yes)
+		l.lower(s.Then)
+		l.jump(end)
+		l.begin(no)
+		l.lower(s.Else)
+		l.jump(end)
+		l.begin(end)
+	case core.While:
+		l.while(s)
+	case core.Match:
+		l.match(s)
+	case core.Free:
+		l.drops(s.Drops)
+	case core.Break:
+		l.drops(s.Drops)
+		l.jump(l.loops[len(l.loops)-1])
+		l.begin(l.block())
+	case core.Return:
+		l.finish(s)
+		l.begin(l.block())
+	}
+}
+
+func (l *lowering) bind(name string, t *core.Type, vs []*Value) {
+	vars := l.fresh(l.words(t))
+	l.frame.vars[name] = vars
+	l.writes(vars, vs)
+}
+
+func (l *lowering) drops(names []string) {
+	for _, n := range names {
+		l.drop(l.fn.Locals[n].Type, l.reads(l.frame.vars[n]))
+	}
+}
+
+func (l *lowering) finish(s *core.Stmt) {
+	if l.yes != nil && len(s.Drops) == 0 {
+		l.cond(s.Expr, l.yes, l.no)
+		return
+	}
+	var vs []*Value
+	if s.Expr != nil {
+		vs = l.value(s.Expr)
+	}
+	l.drops(s.Drops)
+	switch {
+	case l.yes != nil:
+		l.branch(vs[0], l.yes, l.no)
+	case l.done != nil:
+		l.writes(l.out, vs)
+		l.jump(l.done)
+	default:
+		l.leave(vs)
+	}
+}
+
+// while tests its condition before the loop and again at the end of each
+// round, so that a round takes one jump.
+func (l *lowering) while(s *core.Stmt) {
+	before, body, end := l.block(), l.block(), l.block()
+	again := func(to *Block) {
+		if s.Expr.Endless() {
+			l.jump(to)
+		} else {
+			l.cond(s.Expr, to, end)
+		}
+	}
+	again(before)
+	l.begin(before)
+	l.jump(body)
+	l.cur = body
+	l.loops = append(l.loops, end)
+	l.lower(s.Then)
+	l.loops = l.loops[:len(l.loops)-1]
+	back := l.block()
+	again(back)
+	l.begin(back)
+	l.jump(body)
+	l.seal(body)
+	l.begin(end)
+}
+
+func (l *lowering) match(s *core.Stmt) {
+	p := l.place(s.Expr)
+	d := l.prog.Type(s.Expr.Type.Name)
+	end := l.block()
+	for i, a := range s.Arms {
+		next := l.block()
+		if i < len(s.Arms)-1 {
+			arm := l.block()
+			l.branch(l.op(Eq, l.getWord(p, 0), l.num(int64(a.Variant))), arm, next)
+			l.begin(arm)
+		}
+		for k, n := range a.Binds {
+			if n != "_" {
+				t := d.Machine[a.Variant].Fields[k].Type
+				l.bind(n, t, l.get(l.part(p, l.shape(s.Expr.Type).fields[a.Variant][k], t)))
+			}
+		}
+		l.lower(a.Body)
+		l.jump(end)
+		l.begin(next)
+	}
+	l.begin(end)
+}
+
+func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
+
+// inline says whether a call of f is best replaced by its code.
+func (l *lowering) inline(f *core.Fn) bool {
+	if l.graph.circles[f.Name] {
+		return false
+	}
+	return l.graph.sizes[f.Name] <= 80 || l.graph.sites[f.Name] == 1 && len(l.Blocks) < 2000
+}
+
+// call gives the result of a call. With yes and no it may instead go to one of
+// them by the result, and give nothing.
+func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
+	f := l.prog.Fn(e.Name)
+	in := make([][]*Value, len(f.Params))
+	out := make([]*place, len(f.Params))
+	changes := false
+	for i, p := range f.Params {
+		a := e.Args[i]
+		if p.Mode == core.MutRef {
+			at := l.place(a.Args[0])
+			out[i], changes = &at, true
+			continue
+		}
+		in[i] = l.value(a)[:l.words(p.Type)]
+	}
+	for i, p := range out {
+		if p != nil {
+			in[i] = l.get(*p)[:l.words(f.Params[i].Type)]
+		}
+	}
+	back := func(i int, vs []*Value) {
+		if out[i] != nil && !isView(f.Params[i]) {
+			l.set(*out[i], vs)
+		}
+	}
+	if !l.inline(f) {
+		result, changed := l.invoke(f, in)
+		for i := range f.Params {
+			back(i, changed[i])
+		}
+		return result
+	}
+	outer := l.frame
+	inner := l.enter(f, in)
+	for i, p := range f.Params {
+		// What the caller may only read stays as it is for the whole call.
+		a := e.Args[i]
+		if a.Kind == core.Borrow {
+			a = a.Args[0]
+		}
+		if at := outer.frozen[a.Name]; a.Kind == core.Var && at != nil && inner.frozen[p.Name] != nil {
+			inner.frozen[p.Name] = at
+		}
+	}
+	if yes != nil && !changes {
+		inner.yes, inner.no = yes, no
+	} else {
+		inner.done, inner.out = l.block(), l.fresh(l.words(f.Result))
+	}
+	l.frame = inner
+	l.lower(f.Body)
+	l.frame = outer
+	if inner.done == nil {
+		return nil
+	}
+	l.jump(inner.done)
+	l.begin(inner.done)
+	for i, p := range f.Params {
+		back(i, l.reads(inner.vars[p.Name]))
+	}
+	return l.reads(inner.out)
+}
+
+func (l *lowering) enter(f *core.Fn, in [][]*Value) *frame {
+	inner := &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
+	outer := l.frame
+	l.frame = inner
+	for i, p := range f.Params {
+		l.bind(p.Name, p.Type, in[i])
+	}
+	at := l.next()
+	for _, p := range f.Params {
+		if p.Mode == core.Ref || p.Mode == core.Own && isView(p) {
+			inner.frozen[p.Name] = at
+		}
+	}
+	l.frame = outer
+	return inner
+}
+
+// passing says how the words of a call travel.
+type passing struct {
+	in []bool // whether a parameter goes by address
+	// out says that the result does; its address follows the parameters.
+	out bool
+}
+
+func (l *layouts) passing(f *core.Fn) passing {
+	p := passing{in: make([]bool, len(f.Params))}
+	in, out := 1, l.words(f.Result)
+	if out > wide {
+		p.out, out = true, 0
+	}
+	for i, q := range f.Params {
+		n := l.words(q.Type)
+		if p.in[i] = n > wide; p.in[i] {
+			n = 1
+		}
+		in += n
+		if q.Mode == core.MutRef && !isView(q) && !p.in[i] {
+			out += n
+		}
+	}
+	for in > Registers || out > Registers {
+		big, most := -1, 1
+		for i, q := range f.Params {
+			if n := l.words(q.Type); !p.in[i] && n > most {
+				big, most = i, n
+			}
+		}
+		if big < 0 {
+			unsupported("%s takes more than %d single values", f.Name, Registers)
+		}
+		p.in[big] = true
+		in -= most - 1
+		if q := f.Params[big]; q.Mode == core.MutRef && !isView(q) {
+			out -= most
+		}
+	}
+	return p
+}
+
+// invoke calls the code of f, and returns its result and what became of the
+// parameters it changes.
+func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
+	l.function(f)
+	how := l.passing(f)
+	var words []*Value
+	slots := make([]*Value, len(f.Params))
+	used := int64(0)
+	slot := func(n int) *Value {
+		v := l.emit(Slot, used)
+		used += int64(8 * n)
+		return v
+	}
+	for i := range f.Params {
+		if !how.in[i] {
+			words = append(words, in[i]...)
+			continue
+		}
+		slots[i] = slot(len(in[i]))
+		for k, v := range in[i] {
+			l.store(8, v, slots[i], int64(8*k))
+		}
+		words = append(words, slots[i])
+	}
+	var home *Value
+	if how.out {
+		home = slot(l.words(f.Result))
+		words = append(words, home)
+	}
+	call := l.emit(Call, used, words...)
+	call.Sym = f.Name
+	writes := l.graph.writes[f.Name]
+	for _, n := range slices.Sorted(maps.Keys(writes)) {
+		t := writes[n]
+		for k := range l.words(t) {
+			l.write(l.class(t, k), call)
+		}
+	}
+	at := int64(0)
+	collect := func(from *Value, n int) []*Value {
+		out := make([]*Value, n)
+		for k := range out {
+			if from != nil {
+				out[k] = l.load(8, from, int64(8*k), call)
+			} else {
+				out[k] = l.emit(Result, at, call)
+				at++
+			}
+		}
+		return out
+	}
+	result = collect(home, l.words(f.Result))
+	changed = make([][]*Value, len(f.Params))
+	for i, p := range f.Params {
+		if p.Mode == core.MutRef && !isView(p) {
+			changed[i] = collect(slots[i], len(in[i]))
+		}
+	}
+	return result, changed
+}
+
+func (c *compiler) later(name string, run func()) {
+	if !c.queued[name] {
+		c.queued[name] = true
+		c.queue = append(c.queue, run)
+	}
+}
+
+// function makes the code of f, once.
+func (c *compiler) function(f *core.Fn) {
+	c.later("fn "+f.Name, func() {
+		how := c.passing(f)
+		words := 0
+		for i, p := range f.Params {
+			if how.in[i] {
+				words++
+			} else {
+				words += c.words(p.Type)
+			}
+		}
+		if how.out {
+			words++
+		}
+		l, regs := c.start(f.Name, words)
+		l.Deep = c.graph.circles[f.Name]
+		in := make([][]*Value, len(f.Params))
+		home := make([]*Value, len(f.Params))
+		given := l.emit(Start, 0)
+		given.State = true
+		for i, p := range f.Params {
+			n := c.words(p.Type)
+			if !how.in[i] {
+				in[i], regs = regs[:n], regs[n:]
+				continue
+			}
+			home[i], regs = regs[0], regs[1:]
+			for k := range n {
+				in[i] = append(in[i], l.load(8, home[i], int64(8*k), given))
+			}
+		}
+		l.frame = l.enter(f, in)
+		l.leave = func(result []*Value) {
+			var out []*Value
+			if how.out {
+				for k, v := range result {
+					l.store(8, v, regs[0], int64(8*k))
+				}
+			} else {
+				out = append(out, result...)
+			}
+			for i, p := range f.Params {
+				if p.Mode != core.MutRef || isView(p) {
+					continue
+				}
+				vs := l.reads(l.frame.vars[p.Name])
+				if home[i] == nil {
+					out = append(out, vs...)
+					continue
+				}
+				for k, v := range vs {
+					if find(v) != find(in[i][k]) {
+						l.store(8, v, home[i], int64(8*k))
+					}
+				}
+			}
+			l.cur.Out = out
+		}
+		l.lower(f.Body)
+		if f.Result.Kind == core.Unit {
+			l.leave(nil)
+		}
+	})
+}
+
+func (l *lowering) builtin(e *core.Expr) []*Value {
+	if e.Name == "clone" {
+		a := e.Args[0].Args[0]
+		return l.clone(a.Type, l.value(a), e.Type.Kind == core.Vec && a.Type.Kind == core.Slice)
+	}
+	var given []*Value
+	if len(e.Args) > 1 {
+		given = l.value(e.Args[1])
+	}
+	p := l.place(e.Args[0].Args[0])
+	if e.Name == "replace" {
+		old := l.get(p)
+		l.set(p, given)
+		return old
+	}
+	v := l.get(p)
+	t := p.t.Elem
+	stride := l.spread(t).stride
+	switch e.Name {
+	case "push":
+		v = l.room(v, l.op(Add, v[1], l.num(1)), t)
+		l.set(place{t: t, base: l.element(v[0], v[1], t), elem: t, at: upTo(l.words(t))}, given)
+		v[1] = l.op(Add, v[1], l.num(1))
+	case "append":
+		n := l.op(Add, v[1], given[1])
+		v = l.room(v, n, t)
+		c := l.emit(Copy, 0, l.element(v[0], v[1], t), given[0], l.op(Mul, given[1], l.num(stride)))
+		for k := range l.words(t) {
+			l.write(l.class(t, k), c)
+		}
+		v[1] = n
+	case "reserve":
+		v = l.room(v, l.op(Add, v[1], given[0]), t)
+	case "clear":
+		l.dropAll(t, v)
+		v[1] = l.num(0)
+	case "pop":
+		v[1] = l.op(Sub, v[1], l.num(1))
+		l.set(p, v)
+		return l.get(place{t: t, base: l.element(v[0], v[1], t), elem: t, at: upTo(l.words(t))})
+	}
+	l.set(p, v)
+	return nil
+}
+
+// room makes sure that a sequence can hold n elements.
+func (l *lowering) room(v []*Value, n *Value, t *core.Type) []*Value {
+	vars := l.fresh(2)
+	grow, end := l.block(), l.block()
+	grow.Cold = true
+	l.write(vars[0], v[0])
+	l.write(vars[1], v[2])
+	l.branch(l.op(Le, n, v[2]), end, grow)
+	l.begin(grow)
+	g := l.emit(Grow, l.spread(t).stride, v[0], v[1], v[2], n)
+	l.write(vars[0], l.emit(Result, 0, g))
+	l.write(vars[1], l.emit(Result, 1, g))
+	l.jump(end)
+	l.begin(end)
+	return []*Value{l.read(vars[0]), v[1], l.read(vars[1])}
+}
+
+// helper calls code that works on the words of a type. It returns n words.
+func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowering, in []*Value) []*Value, words ...*Value) []*Value {
+	name := kind + " " + t.String()
+	if len(words) > Registers || n > Registers {
+		unsupported("%s has too many parts to %s", t, kind)
+	}
+	l.later(name, func() {
+		m, in := l.start(name, len(words))
+		m.Deep = true
+		m.frame = &frame{vars: map[string][]int{}}
+		m.cur.Out = body(m, in)
+	})
+	call := l.emit(Call, 0, words...)
+	call.Sym = name
+	out := make([]*Value, n)
+	for i := range out {
+		out[i] = l.emit(Result, int64(i), call)
+	}
+	return out
+}
+
+// each runs body for the elements of a sequence, given their addresses.
+func (l *lowering) each(ptr, n *Value, t *core.Type, body func(at *Value, i *Value)) {
+	i := l.fresh(1)[0]
+	before, loop, end := l.block(), l.block(), l.block()
+	l.write(i, l.num(0))
+	l.branch(l.op(Lt, l.num(0), n), before, end)
+	l.begin(before)
+	l.jump(loop)
+	l.cur = loop
+	body(l.element(ptr, l.read(i), t), l.read(i))
+	l.write(i, l.op(Add, l.read(i), l.num(1)))
+	back := l.block()
+	l.branch(l.op(Lt, l.read(i), n), back, end)
+	l.begin(back)
+	l.jump(loop)
+	l.seal(loop)
+	l.begin(end)
+}
+
+// at gives the words of the element at an address.
+func (l *lowering) at(base *Value, t *core.Type) []*Value {
+	return l.get(place{t: t, base: base, elem: t, at: upTo(l.words(t))})
+}
+
+// variants runs body for the variant that an enum has, or for a struct.
+func (l *lowering) variants(t *core.Type, tag *Value, body func(v int)) {
+	d := l.prog.Type(t.Name)
+	end := l.block()
+	for v := range d.Machine {
+		next := l.block()
+		if v < len(d.Machine)-1 {
+			arm := l.block()
+			l.branch(l.op(Eq, tag, l.num(int64(v))), arm, next)
+			l.begin(arm)
+		}
+		body(v)
+		l.jump(end)
+		l.begin(next)
+	}
+	l.begin(end)
+}
+
+func (l *lowering) drop(t *core.Type, v []*Value) {
+	switch {
+	case !l.prog.Owns(t):
+	case t.Kind == core.Vec:
+		l.dropAll(t.Elem, v)
+		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
+	case l.prog.Type(t.Name).Struct:
+		l.dropFields(t, 0, v)
+	default:
+		l.helper("drop", t, 0, func(l *lowering, in []*Value) []*Value {
+			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in) })
+			return nil
+		}, v...)
+	}
+}
+
+func (l *lowering) dropFields(t *core.Type, variant int, v []*Value) {
+	for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
+		l.drop(f.Type, pick(v, l.shape(t).fields[variant][i]))
+	}
+}
+
+// dropAll drops the elements of a sequence, which keeps its memory.
+func (l *lowering) dropAll(t *core.Type, v []*Value) {
+	if l.prog.Owns(t) {
+		l.helper("drop all", t, 0, func(l *lowering, in []*Value) []*Value {
+			l.each(in[0], in[1], t, func(at, _ *Value) { l.drop(t, l.at(at, t)) })
+			return nil
+		}, v[0], v[1])
+	}
+}
+
+// clone copies a value and the memory it owns. A view stays a view unless own
+// is set.
+func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
+	switch {
+	case own || t.Kind == core.Vec:
+		n := v[1]
+		bytes := l.op(Mul, n, l.num(l.spread(t.Elem).stride))
+		if !l.prog.Owns(t.Elem) {
+			ptr := l.emit(Alloc, 0, bytes)
+			l.emit(Copy, 0, ptr, v[0], bytes)
+			return []*Value{ptr, n, n}
+		}
+		ptr := l.helper("clone all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
+			to := l.emit(Alloc, 0, in[2])
+			l.each(in[0], in[1], t.Elem, func(at, i *Value) {
+				l.fill(l.element(to, i, t.Elem), t.Elem, l.clone(t.Elem, l.at(at, t.Elem), false))
+			})
+			return []*Value{to}
+		}, v[0], n, bytes)[0]
+		return []*Value{ptr, n, n}
+	case !l.prog.Owns(t):
+		return v
+	case l.prog.Type(t.Name).Struct:
+		return l.cloneFields(t, 0, v)
+	}
+	return l.helper("clone", t, len(v), func(l *lowering, in []*Value) []*Value {
+		out := l.fresh(len(in))
+		l.variants(t, in[0], func(k int) { l.writes(out, l.cloneFields(t, k, in)) })
+		return l.reads(out)
+	}, v...)
+}
+
+func (l *lowering) cloneFields(t *core.Type, variant int, v []*Value) []*Value {
+	out := slices.Clone(v)
+	for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
+		words := l.shape(t).fields[variant][i]
+		for k, w := range l.clone(f.Type, pick(v, words), false) {
+			out[words[k]] = w
+		}
+	}
+	return out
+}
+
+// flat says that equal values of t have equal bytes in memory.
+func (l *lowering) flat(t *core.Type) bool {
+	if t.Kind != core.Named {
+		return scalar(t)
+	}
+	return false
+}
+
+// equal goes to yes or no, by whether two values are equal. Their types may
+// store them differently, as [i64] and bytes do.
+func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
+	switch {
+	case scalar(t):
+		l.branch(l.op(Eq, v[0], w[0]), yes, no)
+	case t.IsSeq():
+		same := l.block()
+		l.branch(l.op(Eq, v[1], w[1]), same, no)
+		l.begin(same)
+		var r *Value
+		if l.flat(t.Elem) && l.spread(t.Elem).stride == l.spread(u.Elem).stride {
+			r = l.emit(Same, 0, v[0], w[0], l.op(Mul, v[1], l.num(l.spread(t.Elem).stride)))
+		} else {
+			r = l.helper("same "+t.Elem.String()+" and", u.Elem, 1, func(l *lowering, in []*Value) []*Value {
+				yes, no := l.block(), l.block()
+				l.each(in[0], in[2], t.Elem, func(at, i *Value) {
+					next := l.block()
+					l.equal(t.Elem, u.Elem, l.at(at, t.Elem), l.at(l.element(in[1], i, u.Elem), u.Elem), next, no)
+					l.begin(next)
+				})
+				l.jump(yes)
+				end := l.fresh(1)[0]
+				last := l.block()
+				l.begin(yes)
+				l.write(end, l.num(1))
+				l.jump(last)
+				l.begin(no)
+				l.write(end, l.num(0))
+				l.jump(last)
+				l.begin(last)
+				return []*Value{l.read(end)}
+			}, v[0], w[0], v[1])[0]
+		}
+		l.branch(r, yes, no)
+	default:
+		d, e := l.prog.Type(t.Name), l.prog.Type(u.Name)
+		fields := func(k int) {
+			for i := range d.Machine[k].Fields {
+				next := l.block()
+				l.equal(d.Machine[k].Fields[i].Type, e.Machine[k].Fields[i].Type,
+					pick(v, l.shape(t).fields[k][i]), pick(w, l.shape(u).fields[k][i]), next, no)
+				l.begin(next)
+			}
+			l.jump(yes)
+			l.begin(l.block())
+		}
+		if d.Struct {
+			fields(0)
+			return
+		}
+		same := l.block()
+		l.branch(l.op(Eq, v[0], w[0]), same, no)
+		l.begin(same)
+		l.variants(t, v[0], fields)
+		l.jump(yes)
+	}
+}
+
+// digest mixes a value into the hash h. Values that are equal and of one type
+// give one result.
+func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
+	mix := func(h, x *Value) *Value {
+		h = l.op(Mul, l.op(Xor, h, x), l.num(-0x61C8864680B583EB))
+		return l.op(Xor, h, l.op(Shr, h, l.num(32)))
+	}
+	switch {
+	case scalar(t):
+		return mix(h, v[0])
+	case t.IsSeq() && l.flat(t.Elem):
+		return l.emit(Digest, 0, v[0], l.op(Mul, v[1], l.num(l.spread(t.Elem).stride)), h)
+	case t.IsSeq():
+		return l.helper("hash all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
+			h := l.fresh(1)[0]
+			l.write(h, mix(in[2], in[1]))
+			l.each(in[0], in[1], t.Elem, func(at, _ *Value) {
+				l.write(h, l.digest(t.Elem, l.at(at, t.Elem), l.read(h)))
+			})
+			return []*Value{l.read(h)}
+		}, v[0], v[1], h)[0]
+	}
+	d := l.prog.Type(t.Name)
+	fields := func(l *lowering, k int, v []*Value, h *Value) *Value {
+		for i, f := range d.Machine[k].Fields {
+			h = l.digest(f.Type, pick(v, l.shape(t).fields[k][i]), h)
+		}
+		return h
+	}
+	if d.Struct {
+		return fields(l, 0, v, h)
+	}
+	return l.helper("hash", t, 1, func(l *lowering, in []*Value) []*Value {
+		h := l.fresh(1)[0]
+		l.write(h, mix(in[len(in)-1], in[0]))
+		l.variants(t, in[0], func(k int) { l.write(h, fields(l, k, in, l.read(h))) })
+		return []*Value{l.read(h)}
+	}, append(slices.Clone(v), h)...)[0]
+}
+
+// main reads the arguments of the program, checks what the spec requires,
+// calls f and prints what it gives.
+func (c *compiler) main(f *core.Fn) {
+	if f.Implements == nil {
+		unsupported("%s implements no spec, so it cannot be a program", f.Name)
+	}
+	l, regs := c.start("main", 2)
+	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
+	run := func(sym string, results int, args ...*Value) []*Value {
+		call := l.emit(Call, 0, args...)
+		call.Sym = "." + sym
+		out := make([]*Value, results)
+		for i := range out {
+			out[i] = l.emit(Result, int64(i), call)
+		}
+		return out
+	}
+	quit := func(code int) { run("exit", 0, l.num(int64(code))) }
+	need := func(ok *Value, code int) {
+		good, bad := l.block(), l.block()
+		bad.Cold = true
+		l.branch(ok, good, bad)
+		l.begin(bad)
+		quit(code)
+		l.jump(good)
+		l.begin(good)
+	}
+	seqOf := func(t *core.Type, k core.TypeKind) bool { return t.IsSeq() && t.Elem.Kind == k }
+	state := l.emit(Start, 0)
+	state.State = true
+	fixed, rest := 0, false
+	for i, p := range f.Params {
+		switch {
+		case p.Type.Kind == core.I64 && p.Mode == core.Own, seqOf(p.Type, core.U8):
+			fixed++
+		case seqOf(p.Type, core.I64) && i == len(f.Params)-1:
+			rest = true
+		default:
+			unsupported("%s: a program cannot read parameter %s from its arguments", f.Name, p.Name)
+		}
+	}
+	count := l.op(Sub, regs[0], l.num(1))
+	if rest {
+		need(l.op(Le, l.num(int64(fixed)), count), ExitBadArguments)
+	} else {
+		need(l.op(Eq, l.num(int64(fixed)), count), ExitBadArguments)
+	}
+	args := make([][]*Value, len(f.Params))
+	// owned lists the memory that the program itself has to free.
+	var owned [][2]*Value
+	keep := func(t *core.Type, v []*Value) {
+		if len(v) == 3 {
+			owned = append(owned, [2]*Value{v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride))})
+		}
+	}
+	for i, p := range f.Params {
+		at := l.op(Add, regs[1], l.num(int64(8*i+8)))
+		switch {
+		case p.Type.Kind == core.I64:
+			args[i] = run("parse", 1, l.load(8, at, 0, state))
+		case seqOf(p.Type, core.U8):
+			v := run("read file", 2, l.load(8, at, 0, state))
+			if p.Type.Kind == core.Vec || p.Mode == core.MutRef {
+				v = l.clone(&core.Type{Kind: core.Slice, Elem: p.Type.Elem}, v, true)
+			}
+			args[i] = v
+		default:
+			n := l.op(Sub, count, l.num(int64(i)))
+			ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(8)))
+			l.each(at, n, p.Type.Elem, func(at, k *Value) {
+				l.store(8, run("parse", 1, l.load(8, at, 0, state))[0], l.element(ptr, k, p.Type.Elem), 0)
+			})
+			args[i] = []*Value{ptr, n, n}
+		}
+		if isView(p) {
+			keep(p.Type, args[i])
+		}
+		args[i] = args[i][:l.words(p.Type)]
+		l.bind(f.Implements.Params[i].Name, p.Type, args[i])
+	}
+	l.next()
+	for _, e := range f.Implements.Requires {
+		if !runnable(e) {
+			unsupported("%s: the precondition at %s is too rich to check when the program starts", f.Name, e.Pos)
+		}
+		ok, bad := l.block(), l.block()
+		bad.Cold = true
+		l.cond(e, ok, bad)
+		l.begin(bad)
+		quit(ExitPrecondition)
+		l.jump(ok)
+		l.begin(ok)
+	}
+	l.graph.sites[f.Name] = 2
+	result, changed := l.invoke(f, args)
+	t := f.Result
+	if t.Kind == core.Unit {
+		last := len(f.Params) - 1
+		if t, result = f.Params[last].Type, changed[last]; result == nil {
+			result = args[last]
+		}
+	}
+	keep(t, result)
+	for i, p := range f.Params {
+		if p.Mode == core.Ref && !isView(p) {
+			keep(p.Type, args[i])
+		}
+	}
+	switch {
+	case t.Kind == core.I64:
+		run("print", 0, result[0])
+		l.text(run, "\n")
+	case t.Kind == core.Bool:
+		yes, no, end := l.block(), l.block(), l.block()
+		l.branch(result[0], yes, no)
+		l.begin(yes)
+		l.text(run, "True\n")
+		l.jump(end)
+		l.begin(no)
+		l.text(run, "False\n")
+		l.jump(end)
+		l.begin(end)
+	case seqOf(t, core.U8):
+		run("write", 0, result[0], result[1])
+	case seqOf(t, core.I64):
+		l.each(result[0], result[1], t.Elem, func(at, i *Value) {
+			first, more := l.block(), l.block()
+			l.branch(l.op(Eq, i, l.num(0)), first, more)
+			l.begin(more)
+			l.text(run, " ")
+			l.jump(first)
+			l.begin(first)
+			run("print", 0, l.at(at, t.Elem)[0])
+		})
+		l.text(run, "\n")
+	default:
+		unsupported("a program cannot print a %s", t)
+	}
+	if c.tidy {
+		for _, v := range owned {
+			l.emit(Free, 0, v[0], v[1])
+		}
+		run("leaks", 0)
+	}
+	quit(0)
+	l.cur.Out = nil
+}
+
+// Codes that a program ends with when it cannot do its work.
+const (
+	ExitBadArguments = 2
+	ExitPrecondition = 3
+	ExitNoMemory     = 4
+	ExitNoStack      = 5
+	ExitLeak         = 9
+)
+
+func (l *lowering) text(run func(string, int, ...*Value) []*Value, s string) {
+	v := l.emit(Data, 0)
+	v.Sym = s
+	run("write", 0, v, l.num(int64(len(s))))
+}
+
+func runnable(e *core.Expr) bool {
+	switch e.Kind {
+	case core.Num:
+		return e.Num.IsInt64()
+	case core.Truth:
+		return true
+	case core.Var:
+		return scalar(e.Type)
+	case core.Neg:
+		return e.Args[0].Kind == core.Num && e.Args[0].Num.IsInt64()
+	case core.Len:
+		return e.Args[0].Kind == core.Var
+	case core.Not, core.And, core.Or, core.Lt, core.Le, core.Eq, core.Ne:
+		return !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !runnable(a) })
+	}
+	return false
+}

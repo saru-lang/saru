@@ -29,20 +29,27 @@ const (
 	Named
 )
 
+// Type is a type of either language. A Named type with Args is an instance of
+// a generic one; Spec is what specifications call it when that differs.
 type Type struct {
 	Kind TypeKind
 	Name string
+	Spec string
 	Elem *Type
+	Args []*Type
 }
 
 func (t *Type) String() string {
 	switch t.Kind {
+	case Slice:
+		return "view " + (&Type{Kind: Vec, Elem: t.Elem}).String()
+	case Vec:
+		if t.Elem.Kind == U8 {
+			return "bytes"
+		}
+		return "[" + t.Elem.String() + "]"
 	case List:
 		return "list[" + t.Elem.String() + "]"
-	case Slice:
-		return "[" + t.Elem.String() + "]"
-	case Vec:
-		return "Vec<" + t.Elem.String() + ">"
 	case Named:
 		return t.Name
 	}
@@ -59,6 +66,12 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: Int}
 	case t.IsSeq():
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
+	case t.Kind == Named && t.Spec != "":
+		args := make([]*Type, len(t.Args))
+		for i, a := range t.Args {
+			args[i] = a.Logic()
+		}
+		return &Type{Kind: Named, Name: t.Spec, Args: args}
 	}
 	return t
 }
@@ -88,7 +101,12 @@ const (
 	Or
 	Cond
 	Call    // a def in a proof, an fn in code that runs
-	Builtin // push, pop, replace, clone
+	Method  // Name called on Args[0]; checking makes it a Call or a Builtin
+	With    // Args[0] with the fields in Arms replaced; checking makes it a Make
+	Builtin // an operation of the language on Args[0], such as push
+	Hash    // a number that depends only on the value of Args[0]
+	Holds   // the always clauses of the type of Args[0]
+	Model   // what the value of Args[0] stands for in specifications
 	Index
 	SliceOf
 	Len
@@ -121,6 +139,8 @@ type Expr struct {
 	Mut     bool
 	Move    bool
 	Arms    []*Arm
+	// Targs are type arguments that the program text gives.
+	Targs []*Type
 }
 
 // Endless says that a loop with this condition is left only by a return.
@@ -148,6 +168,8 @@ type Param struct {
 	Name string
 	Type *Type
 	Mode Mode
+	// Private fields belong to the methods of their type.
+	Private bool
 }
 
 type Variant struct {
@@ -164,6 +186,12 @@ type TypeDecl struct {
 	Struct  bool
 	Logic   []Variant
 	Machine []Variant
+	// Opaque stands for any type at all, where generic code is checked.
+	Opaque bool
+	// Always holds of every value that code outside the type's methods can
+	// see. Model is what specifications take a value for. Both speak of self.
+	Always []*Expr
+	Model  *Expr
 }
 
 // Def is a total function of the specification language. Checks hold for each
@@ -179,6 +207,9 @@ type Def struct {
 	Body       *Expr
 	Group      int
 	Ghost      bool
+	// Instance says that this is generic code for particular types, which was
+	// checked for all types at once.
+	Instance bool
 }
 
 // Spec states what an implementation must do, either by computing the answer
@@ -195,6 +226,7 @@ type Spec struct {
 	Checks   []*Expr
 	// Decreases is for a spec that computes its answer by recursion.
 	Decreases []*Expr
+	Instance  bool
 }
 
 type StmtKind uint8
@@ -209,6 +241,7 @@ const (
 	Block
 	Assert
 	Return
+	Break
 	Free
 )
 
@@ -230,8 +263,8 @@ type Stmt struct {
 	Decreases  []*Expr
 	// DropOld says that an assignment replaces a live value that owns memory.
 	DropOld bool
-	// Drops names the variables whose memory is freed: by Return before it
-	// leaves, by Free in place.
+	// Drops names the variables whose memory is freed: by Return and Break
+	// before they leave, by Free in place.
 	Drops []string
 }
 
@@ -250,17 +283,27 @@ type Fn struct {
 	// Locals holds every variable that exists at run time. A match binds an
 	// aggregate field by reference.
 	Locals map[string]Param
+	// From names the parameters that a returned view may look into.
+	// Inner names those of them that only lend views they hold.
+	From  []string
+	Inner []string
+	// Self is the type that this is a method of, Private a method that only
+	// other methods may call, and Extern one that an interface promises.
+	Self     string
+	Private  bool
+	Extern   bool
+	Instance bool
 }
 
 // Output is the parameter whose final value is the function's result, when it
 // returns none.
-func (f *Fn) Output() string {
+func (f *Fn) Output() Param {
 	for _, p := range f.Params {
 		if p.Mode == MutRef {
-			return p.Name
+			return p
 		}
 	}
-	return ""
+	return Param{}
 }
 
 type Program struct {
@@ -285,6 +328,21 @@ func (p *Program) Index() {
 	for _, f := range p.Fns {
 		p.fns[f.Name] = f
 	}
+}
+
+func (p *Program) AddType(d *TypeDecl) {
+	p.Types = append(p.Types, d)
+	p.types[d.Name] = d
+}
+
+func (p *Program) AddDef(d *Def) {
+	p.Defs = append(p.Defs, d)
+	p.defs[d.Name] = d
+}
+
+func (p *Program) AddFn(f *Fn) {
+	p.Fns = append(p.Fns, f)
+	p.fns[f.Name] = f
 }
 
 func (p *Program) Type(name string) *TypeDecl { return p.types[name] }
@@ -312,9 +370,40 @@ func (p *Program) owns(t *Type, seen map[string]bool) bool {
 		return false
 	}
 	seen[t.Name] = true
+	if p.types[t.Name].Opaque {
+		return true
+	}
 	for _, v := range p.types[t.Name].Machine {
 		for _, f := range v.Fields {
 			if p.owns(f.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Views says whether a value of type t holds references to memory that
+// something else owns.
+func (p *Program) Views(t *Type) bool { return p.views(t, map[string]bool{}) }
+
+func (p *Program) views(t *Type, seen map[string]bool) bool {
+	switch {
+	case t.Kind == Slice:
+		return true
+	case t.Kind == Vec:
+		return p.views(t.Elem, seen)
+	case t.Kind != Named || seen[t.Name]:
+		return false
+	}
+	seen[t.Name] = true
+	d := p.types[t.Name]
+	if d.Opaque {
+		return true
+	}
+	for _, v := range d.Machine {
+		for _, f := range v.Fields {
+			if p.views(f.Type, seen) {
 				return true
 			}
 		}

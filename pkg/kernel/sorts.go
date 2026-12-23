@@ -15,7 +15,7 @@ func (e *Env) inhabited() error {
 			for _, v := range d.Variants {
 				ok := true
 				for _, f := range v.Fields {
-					ok = ok && (f == Int || f == Bool || f.Elem() != "" || known[f])
+					ok = ok && (f == Int || f == Bool || f.Elem() != "" || known[f] || e.Opaque[f])
 				}
 				if ok {
 					known[s], changed = true, true
@@ -36,7 +36,7 @@ func (e *Env) sort(s Sort) bool {
 	if in := s.Elem(); in != "" {
 		return e.sort(in)
 	}
-	return s == Int || s == Bool || e.Data[s] != nil
+	return s == Int || s == Bool || e.Data[s] != nil || e.Opaque[s]
 }
 
 func (e *Env) wellFormed(t *Term) error {

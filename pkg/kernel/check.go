@@ -31,6 +31,8 @@ type Data struct {
 type Env struct {
 	Defs map[string]*Def
 	Data map[Sort]*Data
+	// Opaque lists sorts of which nothing is known but equality.
+	Opaque map[Sort]bool
 }
 
 // at gives f, which speaks of the parameters of d, for one call of d.
@@ -400,7 +402,7 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 	switch {
 	case rule == Unfold && t.Op == OpApp:
 		def := env.Defs[t.Name]
-		if def == nil {
+		if def == nil || def.Body == nil {
 			return nil, fmt.Errorf("no definition for %s", t.Name)
 		}
 		return one(equal(t, Reduce(def.at(def.Body, t))))

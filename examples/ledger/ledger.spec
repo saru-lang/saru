@@ -55,10 +55,10 @@ law transfer_never_overdraws(book: list[Account], source: int, target: int, amou
     check sound(transfer(book, source, target, amount))
 
 def entry(book: list[Account], line: bytes) -> list[Account]:
-    parts = split(line, ',')
-    if not all(is_number(p) for p in parts): return book
-    if len(parts) == 2: return open(book, number(parts[0]), number(parts[1]))
-    if len(parts) == 3: return transfer(book, number(parts[0]), number(parts[1]), number(parts[2]))
+    parts = text.split(line, ',')
+    if not all(text.is_number(p) for p in parts): return book
+    if len(parts) == 2: return open(book, text.number(parts[0]), text.number(parts[1]))
+    if len(parts) == 3: return transfer(book, text.number(parts[0]), text.number(parts[1]), text.number(parts[2]))
     return book
 
 def replay(lines: list[bytes], n: int) -> list[Account]:
@@ -70,9 +70,9 @@ def report(book: list[Account], n: int) -> bytes:
     decreases n
     if n <= 0: return ""
     a = book[n - 1]
-    return report(book, n - 1) + int_text(a.id) + "," + int_text(a.balance) + "\n"
+    return report(book, n - 1) + text.int_text(a.id) + "," + text.int_text(a.balance) + "\n"
 
 spec ledger(input: bytes) -> bytes:
-    lines = split(input, '\n')
+    lines = text.split(input, '\n')
     book = replay(lines, len(lines))
     return report(book, len(book))

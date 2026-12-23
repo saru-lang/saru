@@ -9,8 +9,12 @@ import (
 
 // Obligations lists everything that must hold for the program to be correct.
 func Obligations(prog *core.Program) []*Obligation {
-	g := &gen{prog: prog, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}}}
+	g := &gen{prog: prog, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{}}}
 	for _, t := range prog.Types {
+		if t.Opaque {
+			g.env.Opaque[kernel.Sort(t.Name)] = true
+			continue
+		}
 		d := &kernel.Data{Name: t.Name}
 		for _, v := range t.Logic {
 			w := kernel.Variant{Name: v.Name}
@@ -29,8 +33,11 @@ func Obligations(prog *core.Program) []*Obligation {
 		g.defs(prog.Defs[i:j])
 		i = j
 	}
+	g.skip = false
 	for _, f := range prog.Fns {
-		g.function(f)
+		if !f.Instance && !f.Extern {
+			g.function(f)
+		}
 	}
 	return g.out
 }
@@ -38,12 +45,12 @@ func Obligations(prog *core.Program) []*Obligation {
 // defs handles functions that call each other. That they end is proved before
 // any of their definitions may be used.
 func (g *gen) defs(ds []*core.Def) {
-	full := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data}
+	full := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data, Opaque: g.env.Opaque}
 	for n, x := range g.env.Defs {
 		full.Defs[n] = x
 	}
 	for _, d := range ds {
-		g.name, g.count = d.Name, 0
+		g.name, g.count, g.skip = d.Name, 0, d.Instance
 		params := env{}
 		def := &kernel.Def{Name: d.Name, Sort: sortOf(d.Result)}
 		for _, p := range d.Params {
@@ -58,6 +65,14 @@ func (g *gen) defs(ds []*core.Def) {
 		// learned holds what the calls met so far promise. Each was shown to be
 		// a smaller case, so its promise may be used for this one.
 		var learned []lesson
+		if d.Body == nil {
+			if len(d.Checks) > 0 {
+				def.Out = kernel.Var(d.ResultName, def.Sort)
+				def.Promise = promise(d, params, def.Out)
+			}
+			full.Defs[d.Name] = def
+			continue
+		}
 		rank := g.meanings(d.Decreases, params)
 		def.Body = g.term(d.Body, params, nil, func(e *core.Expr, guard, args []*kernel.Term) {
 			to := g.prog.Def(e.Name)
@@ -175,9 +190,19 @@ func (g *gen) requires(f *core.Fn, in env) []contract {
 func (g *gen) specInputs(f *core.Fn, in env) env {
 	at := env{}
 	for i, p := range f.Implements.Params {
-		at[p.Name] = in[f.Params[i].Name]
+		at[p.Name] = g.modelled(in[f.Params[i].Name], f.Params[i].Type)
 	}
 	return at
+}
+
+// modelled gives what a value stands for in specifications.
+func (g *gen) modelled(v *kernel.Term, t *core.Type) *kernel.Term {
+	if t.Kind == core.Named {
+		if m := g.prog.Type(t.Name).Model; m != nil {
+			return g.meaning(m, env{"self": v})
+		}
+	}
+	return v
 }
 
 // ensures states what f promises: in holds its inputs, final the values its
@@ -200,7 +225,10 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term) []contract
 	}
 	at = g.specInputs(f, in)
 	if result == nil && !s.Law {
-		result = final[f.Output()]
+		out := f.Output()
+		result = g.modelled(final[out.Name], out.Type)
+	} else if !s.Law {
+		result = g.modelled(result, f.Result)
 	}
 	if s.Returns != nil {
 		out = append(out, contract{s.Returns.Pos, "the result equals spec " + s.Name, same(result, g.meaning(s.Returns, at))})
@@ -221,7 +249,14 @@ func (g *gen) function(f *core.Fn) {
 	for _, p := range f.Params {
 		v := kernel.Var(p.Name, sortOf(p.Type))
 		in[p.Name], st.env[p.Name], st.env["old "+p.Name] = v, v, v
-		st.assume(g.stored(v, p.Type)...)
+		switch {
+		case f.Proof:
+			// A proof speaks of all values, not only of those that fit in memory.
+		case f.Private && p.Name == "self":
+			st.assume(g.held(v, p.Type)...)
+		default:
+			st.assume(g.stored(v, p.Type)...)
+		}
 	}
 	g.entry = in
 	for _, c := range g.requires(f, in) {
@@ -235,6 +270,9 @@ func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
 	final := env{}
 	for n := range g.entry {
 		final[n] = st.env[n]
+	}
+	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) {
+		g.finished(st, pos, st.env["self"], g.fn.Params[0].Type)
 	}
 	for _, c := range g.ensures(g.fn, g.entry, final, result) {
 		g.prove(st, pos, fmt.Sprintf("%s (%s)", c.what, c.pos), c.f)
@@ -290,6 +328,8 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		g.block(s.Else, no, rest)
 	case core.Match:
 		g.match(s, st, rest)
+	case core.Break:
+		g.breaks[len(g.breaks)-1](st)
 	case core.Return:
 		var r *kernel.Term
 		if s.Expr != nil {
@@ -324,6 +364,9 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 		t = g.meaning(s.Expr, st.env)
 	} else {
 		t = g.place(st, s.Expr).term
+		if g.open(s.Expr) && s.Take {
+			g.finished(st, s.Pos, t, s.Expr.Type)
+		}
 	}
 	for _, a := range s.Arms {
 		arm := st.fork()
@@ -360,8 +403,12 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 		v := g.fresh(n, old.Sort)
 		at.env[n] = v
 		t := g.fn.Locals[n].Type
-		at.assume(g.stored(v, t)...)
-		if t.Kind == core.Slice {
+		if g.open(&core.Expr{Kind: core.Var, Name: n}) {
+			at.assume(g.held(v, t)...)
+		} else {
+			at.assume(g.stored(v, t)...)
+		}
+		if t.Kind == core.Slice && g.fn.Locals[n].Mode == core.MutRef {
 			at.assume(kernel.Eq(kernel.Len(v), kernel.Len(old)))
 		}
 	}
@@ -373,10 +420,17 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	body.assume(c)
 	after.assume(kernel.Not(c))
 	rank := g.meanings(s.Decreases, body.env)
+	g.breaks = append(g.breaks, func(st *state) {
+		inside := g.breaks
+		g.breaks = inside[:len(inside)-1]
+		rest(st)
+		g.breaks = inside
+	})
 	g.block(s.Then, body, func(st *state) {
 		hold(st, "after an iteration")
 		g.prove(st, s.Decreases[0].Pos, "the loop ends", smaller(g.meanings(s.Decreases, st.env), rank))
 	})
+	g.breaks = g.breaks[:len(g.breaks)-1]
 	if !s.Expr.Endless() {
 		rest(after)
 	}

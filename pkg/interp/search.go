@@ -17,7 +17,7 @@ const (
 // Counterexample looks for an input on which f breaks its contract or fails.
 // It tries small inputs first, so what it finds is easy to read.
 func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
-	if f.Proof && f.Implements == nil {
+	if f.Proof && f.Implements == nil || f.Extern || f.Instance {
 		return "", 0
 	}
 	g := newSampler(prog)
@@ -46,28 +46,47 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 // when a contract cannot be judged by running it.
 func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why string) {
 	s := f.Implements
+	for i, p := range f.Params {
+		if !sound(prog, args[i], p.Type) {
+			return false, ""
+		}
+	}
+	meant := make([]*Value, len(args))
+	for i, p := range f.Params {
+		var err error
+		if meant[i], err = modelled(prog, args[i], p.Type); err != nil {
+			return false, ""
+		}
+	}
 	if s != nil {
-		if ok, err := Admits(prog, s, args); err != nil || !ok {
+		if ok, err := Admits(prog, s, meant); err != nil || !ok {
 			return false, ""
 		}
 	} else if failed, err := holds(prog, f.Requires, bind(f.Params, args)); failed != nil || err != nil {
 		return false, ""
 	}
 	if s != nil && s.Law {
-		why, _ := Judge(prog, s, args, &Value{})
+		why, _ := Judge(prog, s, meant, &Value{})
 		return true, why
 	}
 	out, final, err := run(prog, f, args)
 	switch {
+	case err == errPromised:
+		return true, ""
 	case err == errBudget:
 		return true, endless
 	case err != nil:
 		return true, "fails: " + err.Error()
 	}
-	gives := out
+	for i, p := range f.Params {
+		if p.Mode == core.MutRef && !f.Private && !sound(prog, final[i], p.Type) {
+			return true, "breaks what always holds of " + p.Name + ", which becomes " + final[i].String()
+		}
+	}
+	gives, as := out, f.Result
 	for i, p := range f.Params {
 		if p.Mode == core.MutRef && f.Result.Kind == core.Unit {
-			gives = final[i]
+			gives, as = final[i], p.Type
 		}
 	}
 	at := bind(f.Params, final)
@@ -77,7 +96,10 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 	}
 	why, err = complaint(holds(prog, f.Ensures, at))
 	if why == "" && s != nil {
-		why, err = Judge(prog, s, args, gives)
+		var stands *Value
+		if stands, err = modelled(prog, gives, as); err == nil {
+			why, err = Judge(prog, s, meant, stands)
+		}
 	}
 	if why == "" || err != nil {
 		return true, ""
@@ -121,6 +143,9 @@ func NewSampler(prog *core.Program, seed int64) *Sampler {
 		}
 	}
 	for _, d := range prog.Defs {
+		if d.Body == nil {
+			continue
+		}
 		visit(d.Body)
 	}
 	for _, s := range prog.Specs {
@@ -175,6 +200,9 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return v
 	}
 	d := g.prog.Type(t.Name)
+	if d.Opaque {
+		return IntValue(int64(g.r.Intn(2*size + 3)))
+	}
 	variants := d.Machine
 	if variants == nil {
 		variants = d.Logic

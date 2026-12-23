@@ -166,6 +166,9 @@ func (s *search) define(k known, try maker) *result {
 				return r
 			}
 		}
+		if s.env.Defs[t.Name].Body == nil {
+			break
+		}
 		if ground(t) && (k.gen == 0 || s.needed[t.Key()]) {
 			s.follow(t)
 			return give(kernel.Unfold, t, k.gen)

@@ -1,0 +1,646 @@
+package arm64
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/attest/pkg/ir"
+)
+
+type compiler struct {
+	*asm
+	funcs map[string]*ir.Func
+	// harms says which registers a function may change, once its code exists.
+	harms map[string]regs
+	busy  map[string]bool
+	texts map[string]string
+	order []string
+	tidy  bool
+
+	*allocation
+	frame int // bytes in the frame ahead of the saved registers
+	saved []reg
+	where string
+}
+
+// Program compiles the code that runs a fn as a command: it reads the
+// arguments, checks the precondition, calls the fn and prints the result.
+// With checkMemory it also overwrites freed memory and fails on a leak.
+func Program(prog *core.Program, entry *core.Fn, checkMemory bool) ([]byte, error) {
+	funcs, err := ir.Compile(prog, entry, checkMemory)
+	if err != nil {
+		return nil, err
+	}
+	c := &compiler{
+		asm: &asm{labels: map[string]int{}}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
+		busy: map[string]bool{}, texts: map[string]string{}, tidy: checkMemory,
+	}
+	for _, f := range funcs {
+		ir.Optimize(f)
+		c.funcs[f.Name] = f
+	}
+	c.start()
+	for _, f := range funcs {
+		c.function(f)
+	}
+	c.runtime()
+	for _, s := range c.order {
+		c.label(c.texts[s])
+		c.bytes(s)
+	}
+	return c.finish()
+}
+
+// Listing shows the code of a program before it becomes instructions.
+func Listing(prog *core.Program, entry *core.Fn) (string, error) {
+	funcs, err := ir.Compile(prog, entry, false)
+	out := ""
+	for _, f := range funcs {
+		ir.Optimize(f)
+		out += f.String() + "\n"
+	}
+	return out, err
+}
+
+func (c *compiler) data(s string) string {
+	name, ok := c.texts[s]
+	if !ok {
+		name = fmt.Sprintf("text %d", len(c.texts))
+		c.texts[s] = name
+		c.order = append(c.order, s)
+	}
+	return name
+}
+
+// function writes the code of f after that of the functions it calls, so that
+// it knows which registers they leave alone.
+func (c *compiler) function(f *ir.Func) {
+	if c.busy[f.Name] {
+		return
+	}
+	c.busy[f.Name] = true
+	harms := regs(0)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ir.Call && v.Sym[0] != '.' {
+				c.function(c.funcs[v.Sym])
+			}
+		}
+	}
+	known := func(sym string) regs {
+		if h, ok := c.harms[sym]; ok {
+			return h
+		}
+		return anything
+	}
+	c.allocation = allocate(f, known)
+	area := int64(0)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			harms |= harm(v, known)
+			if v.Op == ir.Call {
+				area = max(area, v.Imm)
+				harms |= first(min(len(quick), len(c.results[v])))
+			}
+		}
+		harms |= first(len(b.Out))
+	}
+	c.harms[f.Name] = (harms | c.used | first(f.Params)) & anything
+	c.saved = nil
+	for _, r := range kept {
+		if c.used.has(r) {
+			c.saved = append(c.saved, r)
+		}
+	}
+	if !c.leaf {
+		c.saved = append(c.saved, lr)
+	}
+	c.frame = int(area) + 8*c.slots
+	c.where = "fn " + f.Name
+	c.label(c.where)
+	if f.Deep {
+		c.ldr(16, 28, heapStack)
+		c.addi(17, sp, 0)
+		c.cmp(17, 16)
+		c.bcond(lo, "no stack")
+	}
+	c.adjust(-c.size())
+	c.keep(false)
+	var in []move
+	for _, v := range f.Blocks[0].Values {
+		if l := c.lives[v]; v.Op == ir.Param && l != nil {
+			in = append(in, move{to: l, from: reg(v.Imm)})
+		}
+	}
+	c.moves(in)
+	// Blocks without instructions are passed over by the jumps to them.
+	order := slices.DeleteFunc(slices.Clone(f.Blocks), func(b *ir.Block) bool { return b != f.Blocks[0] && c.empty(b) })
+	for i, b := range order {
+		c.label(c.at(b))
+		var next *ir.Block
+		if i+1 < len(order) {
+			next = order[i+1]
+		}
+		for _, v := range b.Values {
+			c.value(v)
+		}
+		c.end(b, next)
+	}
+}
+
+// empty says that nothing happens in a block but a jump.
+func (c *compiler) empty(b *ir.Block) bool {
+	if len(b.Succs) != 1 || b.Succs[0] == b {
+		return false
+	}
+	for _, v := range b.Values {
+		l := c.lives[v]
+		if l != nil && len(l.root().spans) > 0 && l.root().slot >= 0 || v.Op == ir.Store || v.Op == ir.Copy || v.Op == ir.Free || v.Op == ir.Call || v.Op == ir.Grow {
+			return false
+		}
+	}
+	at := slices.Index(b.Succs[0].Preds, b)
+	for _, p := range b.Succs[0].Phis {
+		x, y := c.lives[p], c.lives[p.Args[at]]
+		if x != nil && (y == nil || x.root() != y.root()) {
+			return false
+		}
+	}
+	return true
+}
+
+// target follows jumps through blocks where nothing happens.
+func (c *compiler) target(b *ir.Block) *ir.Block {
+	for range 100 {
+		if !c.empty(b) || b == c.f.Blocks[0] {
+			break
+		}
+		b = b.Succs[0]
+	}
+	return b
+}
+
+func (c *compiler) at(b *ir.Block) string { return fmt.Sprintf("%s %d", c.where, b.ID) }
+
+func (c *compiler) size() int { return (c.frame + 8*len(c.saved) + 15) &^ 15 }
+
+func (c *compiler) adjust(n int) {
+	switch {
+	case n < 0 && -n > 4095:
+		c.emit(0xD1400000 | uint32(-n>>12)<<10 | 31<<5 | 31)
+		c.adjust(-(-n & 4095))
+	case n > 4095:
+		c.emit(0x91400000 | uint32(n>>12)<<10 | 31<<5 | 31)
+		c.adjust(n & 4095)
+	case n < 0:
+		c.subi(sp, sp, -n)
+	case n > 0:
+		c.addi(sp, sp, n)
+	}
+}
+
+// keep saves the registers that belong to the caller, or gives them back.
+func (c *compiler) keep(back bool) {
+	at := (c.frame + 7) / 8
+	for i := 0; i < len(c.saved); i += 2 {
+		one, two := c.saved[i], none
+		if i+1 < len(c.saved) {
+			two = c.saved[i+1]
+		}
+		switch {
+		case two != none && at+i < 64:
+			op := uint32(0xA9000000)
+			if back {
+				op = 0xA9400000
+			}
+			c.emit(op | uint32(at+i)<<15 | uint32(two)<<10 | 31<<5 | uint32(one))
+		default:
+			for k, r := range []reg{one, two} {
+				if r == none {
+					continue
+				}
+				if back {
+					c.ldr(r, sp, at+i+k)
+				} else {
+					c.str(r, sp, at+i+k)
+				}
+			}
+		}
+	}
+}
+
+// move is one of several that happen at once.
+type move struct {
+	to    *life // nil when the value goes to the register out
+	out   reg
+	from  reg // none when it comes from value
+	value *ir.Value
+}
+
+func (c *compiler) slotAt(l *life) int {
+	return (c.frame-8*c.slots)/8 + l.slot
+}
+
+// moves carries out several moves as if all of them read before any writes.
+func (c *compiler) moves(ms []move) {
+	type step struct{ to, from int }
+	const slot = 1000
+	place := func(l *life) int {
+		if l = l.root(); l.reg != none {
+			return int(l.reg)
+		}
+		return slot + c.slotAt(l)
+	}
+	var steps []step
+	var late []move
+	for _, m := range ms {
+		s := step{int(m.out), int(m.from)}
+		if m.to != nil {
+			if len(m.to.root().spans) == 0 {
+				continue
+			}
+			s.to = place(m.to)
+		}
+		if m.from == none {
+			l := c.lives[m.value]
+			if m.value.Op == ir.Const || l == nil || l.root().reg == none && l.root().slot < 0 {
+				late = append(late, m)
+				continue
+			}
+			s.from = place(l)
+		}
+		if s.to != s.from {
+			steps = append(steps, s)
+		}
+	}
+	do := func(to, from int) {
+		switch {
+		case to < slot && from < slot:
+			c.mov(reg(to), reg(from))
+		case to < slot:
+			c.ldr(reg(to), sp, from-slot)
+		case from < slot:
+			c.str(reg(from), sp, to-slot)
+		default:
+			c.ldr(17, sp, from-slot)
+			c.str(17, sp, to-slot)
+		}
+	}
+	for len(steps) > 0 {
+		at := slices.IndexFunc(steps, func(s step) bool {
+			return !slices.ContainsFunc(steps, func(t step) bool { return t.from == s.to })
+		})
+		if at < 0 {
+			// All that is left are circles. One value steps aside.
+			do(16, steps[0].from)
+			from := steps[0].from
+			for i := range steps {
+				if steps[i].from == from {
+					steps[i].from = 16
+				}
+			}
+			continue
+		}
+		do(steps[at].to, steps[at].from)
+		steps = slices.Delete(steps, at, at+1)
+	}
+	for _, m := range late {
+		to := m.out
+		if m.to != nil {
+			to = m.to.root().reg
+		}
+		if to != none {
+			c.make(m.value, to)
+			continue
+		}
+		r := reg(17)
+		if m.value.Op == ir.Const && m.value.Imm == 0 {
+			r = zr
+		} else {
+			c.make(m.value, r)
+		}
+		c.str(r, sp, c.slotAt(m.to.root()))
+	}
+}
+
+// make computes a value that needs no others.
+func (c *compiler) make(v *ir.Value, r reg) {
+	switch v.Op {
+	case ir.Const:
+		c.load(r, uint64(v.Imm))
+	case ir.Data:
+		c.adr(r, c.data(v.Sym))
+	case ir.Slot:
+		c.addi(r, sp, int(v.Imm))
+	default:
+		panic("cannot make " + v.String())
+	}
+}
+
+// in gives the register that holds v, which may be the one offered.
+func (c *compiler) in(v *ir.Value, offer reg) reg {
+	if v.Op == ir.Const && v.Imm == 0 {
+		return zr
+	}
+	l := c.lives[v]
+	if l == nil {
+		c.make(v, offer)
+		return offer
+	}
+	if l = l.root(); l.reg != none {
+		return l.reg
+	}
+	if l.slot < 0 {
+		c.make(v, offer)
+	} else {
+		c.ldr(offer, sp, c.slotAt(l))
+	}
+	return offer
+}
+
+// out gives the register for the result v, and puts it in its slot after run
+// has computed it.
+func (c *compiler) out(v *ir.Value, run func(d reg)) {
+	l := c.lives[v]
+	if l == nil || len(l.root().spans) == 0 {
+		return
+	}
+	if l = l.root(); l.reg != none {
+		run(l.reg)
+		return
+	}
+	if l.slot < 0 {
+		return
+	}
+	run(16)
+	c.str(16, sp, c.slotAt(l))
+}
+
+// compare sets the flags for v and returns the condition for its truth.
+func (c *compiler) compare(v *ir.Value) cond {
+	x, y := v.Args[0], v.Args[1]
+	if constant(v, 1) {
+		if n := c.in(x, 16); n == zr {
+			c.load(16, 0)
+			c.cmpNum(16, int(y.Imm))
+		} else {
+			c.cmpNum(n, int(y.Imm))
+		}
+	} else {
+		c.cmp(c.in(x, 16), c.in(y, 17))
+	}
+	return map[ir.Op]cond{ir.Eq: eq, ir.Ne: ne, ir.Lt: lt, ir.Le: le, ir.Ult: lo, ir.Ule: ls}[v.Op]
+}
+
+func (c *compiler) cmpNum(r reg, n int) {
+	if n < 0 {
+		c.cmni(r, -n)
+	} else {
+		c.cmpi(r, n)
+	}
+}
+
+func (c *compiler) value(v *ir.Value) {
+	three := func(run func(d, n, m reg)) {
+		c.out(v, func(d reg) { run(d, c.in(v.Args[0], 16), c.in(v.Args[1], 17)) })
+	}
+	switch v.Op {
+	case ir.Param, ir.Result, ir.Start, ir.Phi:
+	case ir.Const, ir.Data, ir.Slot:
+		c.out(v, func(d reg) { c.make(v, d) })
+	case ir.Seed:
+		c.out(v, func(d reg) { c.ldr(d, 28, heapSeed) })
+	case ir.Add:
+		if !constant(v, 1) {
+			three(c.add)
+			break
+		}
+		c.out(v, func(d reg) {
+			n, imm := c.in(v.Args[0], 16), int(v.Args[1].Imm)
+			switch {
+			case n == zr:
+				c.load(d, uint64(imm))
+			case imm > 4095:
+				c.emit(0x91400000 | uint32(imm>>12)<<10 | uint32(n)<<5 | uint32(d))
+			case imm < 0:
+				c.subi(d, n, -imm)
+			default:
+				c.addi(d, n, imm)
+			}
+		})
+	case ir.Sub:
+		three(c.sub)
+	case ir.Mul:
+		three(c.mul)
+	case ir.High:
+		three(c.umulh)
+	case ir.Div:
+		three(c.udiv)
+	case ir.Mod:
+		c.out(v, func(d reg) {
+			n, m := c.in(v.Args[0], 16), c.in(v.Args[1], 17)
+			c.udiv(15, n, m)
+			c.msub(d, 15, m, n)
+		})
+	case ir.And, ir.Or, ir.Xor:
+		if mask, ok := uint32(0), constant(v, 1); ok {
+			mask, _ = bitmask(uint64(v.Args[1].Imm))
+			op := map[ir.Op]uint32{ir.And: 0x92000000, ir.Or: 0xB2000000, ir.Xor: 0xD2000000}[v.Op]
+			c.out(v, func(d reg) { c.emit(op | mask<<10 | uint32(c.in(v.Args[0], 16))<<5 | uint32(d)) })
+			break
+		}
+		three(map[ir.Op]func(d, n, m reg){ir.And: c.and, ir.Or: c.orr, ir.Xor: c.eor}[v.Op])
+	case ir.Shl, ir.Shr:
+		if v.Args[1].Op == ir.Const {
+			c.out(v, func(d reg) {
+				if v.Op == ir.Shl {
+					c.lsli(d, c.in(v.Args[0], 16), int(v.Args[1].Imm))
+				} else {
+					c.lsri(d, c.in(v.Args[0], 16), int(v.Args[1].Imm))
+				}
+			})
+			break
+		}
+		three(map[ir.Op]func(d, n, m reg){ir.Shl: c.lsl, ir.Shr: c.lsr}[v.Op])
+	case ir.Neg:
+		c.out(v, func(d reg) { c.sub(d, zr, c.in(v.Args[0], 16)) })
+	case ir.AddShl:
+		three(func(d, n, m reg) { c.addShift(d, n, m, int(v.Imm)) })
+	case ir.MulAdd, ir.MulSub:
+		c.out(v, func(d reg) {
+			n, m, s := c.in(v.Args[0], 16), c.in(v.Args[1], 17), c.in(v.Args[2], 15)
+			if v.Op == ir.MulAdd {
+				c.madd(d, n, m, s)
+			} else {
+				c.msub(d, n, m, s)
+			}
+		})
+	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule:
+		if !c.fused[v] {
+			c.out(v, func(d reg) { c.cset(d, c.compare(v)) })
+		}
+	case ir.Select:
+		c.out(v, func(d reg) {
+			var k cond
+			if t := v.Args[0]; c.fused[t] {
+				k = c.compare(t)
+			} else {
+				c.cmp(c.in(t, 16), zr)
+				k = ne
+			}
+			c.csel(d, c.in(v.Args[1], 16), c.in(v.Args[2], 17), k)
+		})
+	case ir.Load:
+		c.out(v, func(d reg) {
+			n := c.in(v.Args[0], 16)
+			switch {
+			case len(v.Args) == 1 && v.Size == 8:
+				c.ldr(d, n, int(v.Imm/8))
+			case len(v.Args) == 1:
+				c.ldrb(d, n, int(v.Imm))
+			case v.Size == 8:
+				c.rrr(indexed(0xF8606800, v.Shift), d, n, c.in(v.Args[1], 17))
+			default:
+				c.ldrbIndex(d, n, c.in(v.Args[1], 17))
+			}
+		})
+	case ir.Store:
+		x, n := c.in(v.Args[0], 15), c.in(v.Args[1], 16)
+		switch {
+		case len(v.Args) == 2 && v.Size == 8:
+			c.str(x, n, int(v.Imm/8))
+		case len(v.Args) == 2:
+			c.strb(x, n, int(v.Imm))
+		case v.Size == 8:
+			c.rrr(indexed(0xF8206800, v.Shift), x, n, c.in(v.Args[2], 17))
+		default:
+			c.strbIndex(x, n, c.in(v.Args[2], 17))
+		}
+	case ir.Copy:
+		if small(v) {
+			c.copySmall(c.in(v.Args[0], 15), c.in(v.Args[1], 16), int(v.Args[2].Imm))
+			break
+		}
+		c.call(v, "copy")
+	case ir.Call:
+		if v.Sym[0] == '.' {
+			c.call(v, v.Sym[1:])
+		} else {
+			c.call(v, "fn "+v.Sym)
+		}
+	case ir.Alloc:
+		c.call(v, "alloc")
+	case ir.Free:
+		c.call(v, "free")
+	case ir.Same:
+		c.call(v, "same")
+	case ir.Digest:
+		c.call(v, "digest")
+	case ir.Grow:
+		c.call(v, "grow")
+	default:
+		panic("no instruction for " + v.String())
+	}
+}
+
+func indexed(op uint32, shift int) uint32 {
+	if shift > 0 {
+		op |= 1 << 12
+	}
+	return op
+}
+
+// copySmall copies a few bytes.
+func (c *compiler) copySmall(to, from reg, n int) {
+	at := 0
+	for _, w := range []struct {
+		size        int
+		load, store uint32
+	}{{8, loadX, storeX}, {4, loadW, storeW}, {1, loadB, storeB}} {
+		for n-at >= w.size {
+			c.near(w.load, 17, from, at)
+			c.near(w.store, 17, to, at)
+			at += w.size
+		}
+	}
+}
+
+// call passes the arguments of v in x0 and on, and takes its results from
+// there.
+func (c *compiler) call(v *ir.Value, label string) {
+	var ms []move
+	for i, a := range v.Args {
+		ms = append(ms, move{out: reg(i), from: none, value: a})
+	}
+	c.moves(ms)
+	if v.Op == ir.Grow {
+		c.load(4, uint64(v.Imm))
+	}
+	c.bl(label)
+	ms = nil
+	for _, r := range c.results[v] {
+		if l := c.lives[r]; l != nil {
+			ms = append(ms, move{to: l, from: reg(r.Imm)})
+		}
+	}
+	if l := c.lives[v]; l != nil {
+		ms = append(ms, move{to: l, from: 0})
+	}
+	c.moves(ms)
+}
+
+func (c *compiler) end(b, next *ir.Block) {
+	switch len(b.Succs) {
+	case 0:
+		var ms []move
+		for i, v := range b.Out {
+			ms = append(ms, move{out: reg(i), from: none, value: v})
+		}
+		c.moves(ms)
+		c.keep(true)
+		c.adjust(c.size())
+		c.ret()
+	case 1:
+		s := b.Succs[0]
+		at := slices.Index(s.Preds, b)
+		var ms []move
+		for _, p := range s.Phis {
+			if l := c.lives[p]; l != nil && !p.State {
+				ms = append(ms, move{to: l, from: none, value: p.Args[at]})
+			}
+		}
+		c.moves(ms)
+		if s = c.target(s); s != next {
+			c.b(c.at(s))
+		}
+	default:
+		yes, no := c.target(b.Succs[0]), c.target(b.Succs[1])
+		if !c.fused[b.If] {
+			r := c.in(b.If, 16)
+			if yes == next {
+				c.cbz(r, c.at(no))
+				return
+			}
+			c.cbnz(r, c.at(yes))
+		} else if v := b.If; (v.Op == ir.Eq || v.Op == ir.Ne) && v.Args[1].Op == ir.Const && v.Args[1].Imm == 0 {
+			r := c.in(v.Args[0], 16)
+			jump := map[bool]func(reg, string){true: c.cbz, false: c.cbnz}
+			if yes == next {
+				jump[v.Op == ir.Ne](r, c.at(no))
+				return
+			}
+			jump[v.Op == ir.Eq](r, c.at(yes))
+		} else {
+			k := c.compare(v)
+			if yes == next {
+				c.bcond(k^1, c.at(no))
+				return
+			}
+			c.bcond(k, c.at(yes))
+		}
+		if no != next {
+			c.b(c.at(no))
+		}
+	}
+}

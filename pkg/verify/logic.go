@@ -57,9 +57,16 @@ type gen struct {
 	name  string
 	entry env
 	rank  []*kernel.Term
+	// skip says that the claims at hand were shown for all types at once.
+	skip bool
+	// breaks holds what follows each loop around the statement at hand.
+	breaks []func(*state)
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
+	if g.skip {
+		return
+	}
 	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: st.hyps, Goal: goal}, g.env})
 }
 
@@ -89,8 +96,31 @@ func machineInt(t *kernel.Term) *kernel.Term { return between(math.MinInt64, mat
 // program long before one grows this large.
 const maxLen = 1 << 60
 
+// always gives the clauses that hold of a finished value of a struct.
+func (g *gen) always(v *kernel.Term, t *core.Type) []*kernel.Term {
+	if t.Kind != core.Named {
+		return nil
+	}
+	return g.meanings(g.prog.Type(t.Name).Always, env{"self": v})
+}
+
+// open says that the function at hand may be in the middle of changing its own
+// value, so that what always holds must be shown again where others see it.
+func (g *gen) open(e *core.Expr) bool {
+	if e.Kind != core.Var || e.Name != "self" || g.fn.Self == "" || g.ghost ||
+		len(g.fn.Params) == 0 || g.fn.Params[0].Name != "self" {
+		return false
+	}
+	return g.fn.Private || g.fn.Params[0].Mode == core.MutRef
+}
+
 // stored lists what is true of any value held in memory with type t.
 func (g *gen) stored(v *kernel.Term, t *core.Type) []*kernel.Term {
+	return append(g.held(v, t), g.always(v, t)...)
+}
+
+// held lists what stays true even while a method changes the value.
+func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 	switch t.Kind {
 	case core.I64:
 		return []*kernel.Term{machineInt(v)}
@@ -289,6 +319,18 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 		return field(args[0], e.Variant, e.Index, sortOf(e.Type))
 	case core.Is:
 		return hasTag(args[0], e.Variant)
+	case core.Hash:
+		// Values that proofs take for equal may be stored in different ways, such
+		// as [u8] and [i64], and only equal values of one stored type hash alike.
+		t := e.Args[0].Type
+		if t.Kind == core.Slice {
+			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
+		}
+		return kernel.App("hash "+t.String(), kernel.Int, args...)
+	case core.Holds:
+		return kernel.And(g.meanings(g.prog.Type(e.Args[0].Type.Name).Always, env{"self": args[0]})...)
+	case core.Model:
+		return g.meaning(g.prog.Type(e.Args[0].Type.Name).Model, env{"self": args[0]})
 	case core.Call:
 		return kernel.App(e.Name, sortOf(e.Type), args...)
 	case core.Fit:

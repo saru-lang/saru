@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,156 +16,432 @@ type Library func(module string) map[string]string
 // specification language, names ending in .impl the implementation language.
 func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
-	src := &source{consts: map[string]*big.Int{}, link: map[*core.Fn]token{}}
-	seen := map[string]bool{}
-	parse(src, files)
-	for i := 0; i < len(src.uses); i++ {
-		u := src.uses[i]
-		if seen[u.text] {
-			continue
-		}
-		seen[u.text] = true
-		found := lib(u.text)
-		if found == nil {
-			core.Fail(u.pos, "unknown-module", "there is no module named %s", strings.ReplaceAll(u.text, "/", "."))
-		}
-		parse(src, found)
+	c := &checker{
+		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
+		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
+		calls: map[string][]string{}, promised: map[string][]string{},
+		source: map[string]any{}, generic: map[any]string{},
 	}
-	c := &checker{src: src, prog: &core.Program{Specs: src.specs, Defs: src.defs, Fns: src.fns}, variants: map[string]variantRef{}}
-	c.types()
 	c.prog.Index()
+	// A directory inside the package is a module of its own.
+	inside := func(path string) map[string]string {
+		var out map[string]string
+		for n, s := range files {
+			if of := n[:max(0, strings.LastIndexByte(n, '/'))]; of == path {
+				if out == nil {
+					out = map[string]string{}
+				}
+				out[n] = s
+			}
+		}
+		return out
+	}
+	order := []*module{parse("", inside(""))}
+	c.mods[""] = order[0]
+	for i := 0; i < len(order); i++ {
+		for _, u := range order[i].uses {
+			if c.mods[u.text] != nil {
+				continue
+			}
+			found := inside(u.text)
+			if found == nil {
+				found = lib(u.text)
+			}
+			if found == nil {
+				core.Fail(u.pos, "unknown-module", "there is no module named %s", strings.ReplaceAll(u.text, "/", "."))
+			}
+			for _, m := range order {
+				if m.path != "" && m.full("") == (&module{path: u.text}).full("") {
+					core.Fail(u.pos, "duplicate", "the modules %s and %s have one short name", m.path, u.text)
+				}
+			}
+			m := parse(u.text, found)
+			c.mods[u.text] = m
+			order = append(order, m)
+		}
+	}
+	for _, m := range order {
+		c.declareAll(m)
+	}
+	for _, m := range order {
+		c.checkAll(m)
+	}
+	for len(c.queue) > 0 {
+		next := c.queue[0]
+		c.queue = c.queue[1:]
+		next()
+	}
 	c.layouts()
-	c.callable()
-	c.definitions()
-	c.functions()
+	c.sortDefs()
+	c.sortFns()
+	borrows(c.prog)
 	return c.prog, nil
 }
 
-func parse(src *source, files map[string]string) {
+func parse(path string, files map[string]string) *module {
+	m := &module{path: path, consts: map[string]*big.Int{}, uses: map[string]token{}}
 	var names []string
 	for n := range files {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		p := &parser{toks: lex(n, files[n])}
+		p := &parser{toks: lex(n, files[n]), src: m}
 		if strings.HasSuffix(n, ".spec") {
-			p.specFile(src)
+			p.specFile()
 		} else {
-			p.implFile(src)
+			p.implFile()
 		}
 	}
+	return m
 }
 
-type variantRef struct {
-	decl *core.TypeDecl
-	at   int
-}
-
-// types pairs each stored type with its mathematical counterpart. A type the
-// spec declares and the implementation stores must have one shape.
-func (c *checker) types() {
-	logic := map[string]*core.TypeDecl{}
-	add := func(d *core.TypeDecl) {
-		logic[d.Name] = d
-		c.prog.Types = append(c.prog.Types, d)
-		for i, v := range d.Logic {
-			if _, dup := c.variants[v.Name]; dup {
-				core.Fail(d.Pos, "duplicate", "constructor %s is declared twice", v.Name)
+// declareAll records what a module declares under its full name.
+func (c *checker) declareAll(m *module) {
+	c.at = context{mod: m}
+	variant := func(e *typeEntry, vs []core.Variant, pos core.Pos) {
+		for i, v := range vs {
+			n := m.full(v.Name)
+			if old, dup := c.variants[n]; dup && old.of != e {
+				core.Fail(pos, "duplicate", "constructor %s is declared twice", v.Name)
 			}
-			c.variants[v.Name] = variantRef{d, i}
+			c.variants[n] = variantRef{e, i}
 		}
 	}
-	for _, d := range c.src.logic {
-		if logic[d.Name] != nil {
+	for i, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
+		n := m.full(d.Name)
+		if !capital(d.Name) {
+			core.Fail(d.Pos, "syntax", "the name of a type starts with a capital letter")
+		}
+		e := c.types[n]
+		if e == nil {
+			e = &typeEntry{name: n, params: d.params}
+			c.types[n] = e
+		}
+		if len(e.params) != len(d.params) {
+			core.Fail(d.Pos, "type", "%s has another number of type parameters in its spec", d.Name)
+		}
+		side, vs := &e.logic, d.Logic
+		if i >= len(m.logic) {
+			side, vs = &e.machine, d.Machine
+		}
+		if *side != nil {
 			core.Fail(d.Pos, "duplicate", "type %s is declared twice", d.Name)
 		}
-		add(d)
+		*side = d
+		variant(e, vs, d.Pos)
 	}
-	c.specTypes = len(c.prog.Types)
-	for _, m := range c.src.machine {
-		var shape []core.Variant
-		for _, v := range m.Machine {
-			w := core.Variant{Name: v.Name}
-			for _, f := range v.Fields {
-				if f.Mode != core.Own {
-					core.Fail(m.Pos, "reference", "a reference cannot be stored in a field")
-				}
-				w.Fields = append(w.Fields, core.Param{Name: f.Name, Type: f.Type.Logic()})
-			}
-			shape = append(shape, w)
+	for _, d := range m.interfaces {
+		n := m.full(d.name)
+		if c.interfaces[n] != nil || c.types[n] != nil || !capital(d.name) {
+			core.Fail(d.pos, "duplicate", "an interface needs a name of its own that starts with a capital letter")
 		}
-		d := logic[m.Name]
-		if d == nil {
-			m.Logic = shape
-			add(m)
-			continue
+		c.interfaces[n] = d
+	}
+	define := func(d *defDecl) {
+		n := m.full(d.Name)
+		if c.defs[n] != nil {
+			core.Fail(d.Pos, "duplicate", "def %s is declared twice", d.Name)
 		}
-		if d.Machine != nil {
-			core.Fail(m.Pos, "duplicate", "type %s is stored in two ways", m.Name)
+		c.defs[n] = d
+	}
+	for _, d := range m.defs {
+		define(d)
+	}
+	for _, s := range m.specs {
+		n := m.full(s.Name)
+		if c.specs[n] != nil {
+			core.Fail(s.Pos, "duplicate", "spec %s is declared twice", s.Name)
 		}
-		if d.Struct != m.Struct || !sameShape(d.Logic, shape) {
-			core.Fail(m.Pos, "type", "%s must have the constructors and fields its spec gives it", m.Name)
+		c.specs[n] = s
+		// A spec that computes its answer is also a def, so that laws and other
+		// specs can speak of it.
+		if s.Returns != nil && c.defs[n] == nil {
+			define(&defDecl{decl: s.decl, Def: &core.Def{
+				Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
+				Decreases: s.Decreases, Body: s.Returns,
+			}})
 		}
-		d.Machine = m.Machine
+	}
+	for _, f := range m.fns {
+		n := m.full(f.Name)
+		if c.fns[n] != nil {
+			core.Fail(f.Pos, "duplicate", "fn %s is declared twice", f.Name)
+		}
+		c.fns[n] = f
 	}
 }
 
-func sameShape(a, b []core.Variant) bool {
-	if len(a) != len(b) {
-		return false
+// checkAll asks for everything a module declares, generic code for any types.
+func (c *checker) checkAll(m *module) {
+	c.at = context{mod: m}
+	for _, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
+		c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), false)
 	}
-	for i := range a {
-		if a[i].Name != b[i].Name || len(a[i].Fields) != len(b[i].Fields) {
-			return false
+	for _, d := range m.machine {
+		c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), true)
+		for _, n := range d.implements {
+			c.delivers(d, c.interfaceOf(&n))
 		}
-		for k, f := range a[i].Fields {
-			if g := b[i].Fields[k]; f.Name != g.Name || !core.Same(f.Type, g.Type) {
-				return false
-			}
+	}
+	for _, d := range m.defs {
+		c.def(d, c.anyTypes(d.params, c.at))
+	}
+	for _, s := range m.specs {
+		if s.Returns != nil {
+			c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
+		}
+		c.spec(s, c.anyTypes(s.params, c.at))
+	}
+	for _, f := range m.fns {
+		c.fn(f, c.anyTypes(f.params, c.at))
+	}
+}
+
+func (c *checker) later(run func()) {
+	at := c.at
+	c.queue = append(c.queue, func() {
+		c.at = at
+		run()
+	})
+}
+
+// general says that args are the stand-ins of anyTypes, or that there are none.
+func (c *checker) general(args []*core.Type) bool {
+	for _, a := range args {
+		if a.Kind != core.Named || !c.prog.Type(a.Name).Opaque {
+			return false
 		}
 	}
 	return true
 }
 
-func (c *checker) known(pos core.Pos, t *core.Type, machine bool) {
-	if t.Elem != nil {
-		c.known(pos, t.Elem, machine)
+func (c *checker) params(d decl, ps []core.Param, machine bool) []core.Param {
+	out := make([]core.Param, len(ps))
+	for i, p := range ps {
+		p.Type = c.resolve(d.pos, p.Type, machine)
+		switch k := p.Type.Kind; {
+		case p.Mode == unsettled && k == core.Vec:
+			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
+			p.Private = true // the parameter was declared as a sequence, not as a view
+		case k == core.Slice && p.Mode != core.MutRef, p.Mode == unsettled && k == core.Named:
+			p.Mode = core.Ref
+		case p.Mode == unsettled:
+			p.Mode = core.Own
+		}
+		for _, q := range ps[:i] {
+			if q.Name == p.Name {
+				core.Fail(d.pos, "duplicate", "parameter %s is declared twice", p.Name)
+			}
+		}
+		out[i] = p
 	}
-	if t.Kind != core.Named {
+	return out
+}
+
+func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
+	name := instanceName(t.mod.full(t.Name), args)
+	if d := c.prog.Def(name); d != nil {
+		return d
+	}
+	d := &core.Def{Pos: t.Pos, Name: name, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !c.general(args)}
+	c.origin(name, t, d.Instance)
+	c.in(t.decl.context(args), func() {
+		c.bounds(t.Pos, t.params, args, c.at)
+		d.Params = c.params(t.decl, t.Params, false)
+		d.Result = c.resolve(t.Pos, t.Result, false)
+		if !d.Ghost {
+			for _, p := range append(d.Params[:len(d.Params):len(d.Params)], core.Param{Type: d.Result}) {
+				c.specOnly(t.Pos, p.Type)
+			}
+		}
+		c.prog.AddDef(d)
+		c.later(func() {
+			c.begin(d.Params, d.Pos)
+			c.owner, _, _ = strings.Cut(t.Name, ".")
+			c.owner = t.mod.full(c.owner)
+			d.Decreases = duplicates(t.Decreases)
+			c.measure(d.Decreases)
+			c.judged = !d.Ghost
+			if t.Body != nil {
+				d.Body = c.ghost(duplicate(t.Body), d.Result)
+			}
+			c.calls[d.Name] = c.called
+			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
+			c.judged = !d.Ghost
+			for _, e := range t.Checks {
+				d.Checks = append(d.Checks, c.ghost(duplicate(e), boolean))
+			}
+			c.calls[d.Name] = append(c.calls[d.Name], c.called...)
+			c.promised[d.Name] = c.called
+			c.adoptDef(d, t, args)
+		})
+	})
+	return d
+}
+
+func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
+	name := instanceName(t.mod.full(t.Name), args)
+	if s := c.prog.Spec(name); s != nil {
+		return s
+	}
+	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law, Instance: !c.general(args)}
+	c.prog.Specs = append(c.prog.Specs, s)
+	c.in(t.decl.context(args), func() {
+		c.bounds(t.Pos, t.params, args, c.at)
+		s.Params = c.params(t.decl, t.Params, false)
+		s.Result = core.Param{Name: t.Result.Name, Type: c.resolve(t.Pos, t.Result.Type, false)}
+		for _, p := range append(s.Params[:len(s.Params):len(s.Params)], s.Result) {
+			c.specOnly(t.Pos, p.Type)
+		}
+		c.later(func() {
+			c.begin(s.Params, s.Pos)
+			c.judged = true
+			for _, e := range t.Requires {
+				s.Requires = append(s.Requires, c.ghost(duplicate(e), boolean))
+			}
+			if t.Returns != nil {
+				s.Returns = c.ghost(duplicate(t.Returns), s.Result.Type)
+				return
+			}
+			if !s.Law {
+				c.begin(append(append([]core.Param{}, s.Params...), s.Result), s.Pos)
+				c.judged = true
+			}
+			for _, e := range t.Checks {
+				s.Checks = append(s.Checks, c.ghost(duplicate(e), boolean))
+			}
+		})
+	})
+	return s
+}
+
+// specOnly keeps a specification from resting on what the implementer wrote.
+func (c *checker) specOnly(pos core.Pos, t *core.Type) {
+	if t.Elem != nil {
+		c.specOnly(pos, t.Elem)
+	}
+	if t.Kind != core.Named || c.prog.Type(t.Name).Opaque {
 		return
 	}
-	d := c.prog.Type(t.Name)
-	if d == nil {
-		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
+	if c.made[t.Name].of.logic == nil {
+		core.Fail(pos, "weakened-spec", "a spec cannot use %s, which the implementation declares", t.Name)
 	}
-	if machine && d.Machine == nil {
-		core.Fail(pos, "unknown-type", "%s has no struct or enum in the implementation", t.Name)
+	for _, a := range t.Args {
+		c.specOnly(pos, a)
 	}
 }
 
-// layouts refuses types that name unknown types or would hold themselves.
-func (c *checker) layouts() {
-	for i, d := range c.prog.Types {
-		for _, v := range d.Logic {
-			for _, f := range v.Fields {
-				c.known(d.Pos, f.Type, false)
-				if i < c.specTypes {
-					c.specOnly(d.Pos, f.Type)
+// delivers requires a type to have what an interface promises.
+func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
+	missing := func(what, name string) {
+		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", d.Name, of.name, what, name)
+	}
+	for _, f := range of.defs {
+		if c.defs[d.mod.full(d.Name+"."+f.Name)] == nil {
+			missing("def", f.Name)
+		}
+	}
+	for _, f := range of.fns {
+		what := "fn"
+		if f.Proof {
+			what = "proof fn"
+		}
+		if g := c.fns[d.mod.full(d.Name+"."+f.Name)]; g == nil || g.Proof != f.Proof {
+			missing(what, f.Name)
+		}
+	}
+}
+
+// promises lists the interfaces that a type implements.
+func (c *checker) promises(e *typeEntry, visit func(of *interfaceDecl)) {
+	if e == nil || e.machine == nil {
+		return
+	}
+	for _, n := range e.machine.implements {
+		c.in(context{e.machine.mod, nil}, func() { visit(c.interfaceOf(&n)) })
+	}
+}
+
+// adoptDef makes a def of a type show what the interfaces of the type promise
+// of it, because generic code relies on that.
+func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
+	of, short, method := strings.Cut(t.Name, ".")
+	e := c.types[t.mod.full(of)]
+	if !method || e == nil || t.self != nil {
+		return
+	}
+	c.promises(e, func(i *interfaceDecl) {
+		for _, p := range i.defs {
+			if p.Name != short {
+				continue
+			}
+			self := c.instance(t.Pos, e, args[:len(e.params)], false)
+			c.in(context{i.mod, map[string]*core.Type{selfType: self}}, func() {
+				ps := c.params(p.decl, p.Params, false)
+				result := c.resolve(p.Pos, p.Result, false)
+				if !core.Same(result, d.Result) || !slices.EqualFunc(ps, d.Params, func(a, b core.Param) bool { return core.Same(a.Type, b.Type) }) {
+					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it", t.Name, i.name)
+				}
+				c.begin(append(ps, core.Param{Name: p.ResultName, Type: result}), d.Pos)
+				for k, q := range d.Params {
+					c.scope[ps[k].Name].id = q.Name
+				}
+				c.scope[p.ResultName].id = d.ResultName
+				for _, x := range p.Checks {
+					d.Checks = append(d.Checks, c.ghost(duplicate(x), boolean))
+				}
+				c.calls[d.Name] = append(c.calls[d.Name], c.called...)
+				c.promised[d.Name] = append(c.promised[d.Name], c.called...)
+			})
+		}
+	})
+}
+
+// origin remembers which declaration a function or a def came from.
+func (c *checker) origin(name string, decl any, instance bool) {
+	c.source[name] = decl
+	if !instance {
+		c.generic[decl] = name
+	}
+}
+
+// around refuses a circle that closes only for particular types. That calls
+// lead to smaller cases is shown for generic code as it stands, where a method
+// that an interface promises is no part of any circle.
+func (c *checker) around(pos core.Pos, name string, instance bool, group map[string]int, calls map[string][]string) {
+	if !instance {
+		return
+	}
+	plain := c.generic[c.source[name]]
+	for _, n := range calls[name] {
+		if g, ok := group[n]; !ok || g != group[name] {
+			continue
+		}
+		found := false
+		for _, m := range calls[plain] {
+			if c.source[m] == c.source[n] {
+				found = true
+				if group[m] != group[plain] {
+					found = false
+					break
 				}
 			}
 		}
-		for _, v := range d.Machine {
-			for _, f := range v.Fields {
-				c.known(d.Pos, f.Type, true)
-			}
+		if !found {
+			core.Fail(pos, "termination", "%s and %s call each other through an interface, so nothing shows that this ends", name, n)
 		}
 	}
+}
+
+// layouts refuses types that would hold themselves.
+func (c *checker) layouts() {
 	state := map[string]int{}
 	var visit func(d *core.TypeDecl)
 	visit = func(d *core.TypeDecl) {
 		if state[d.Name] == 1 {
-			core.Fail(d.Pos, "type", "%s contains itself, so it has no size; hold it in a Vec", d.Name)
+			core.Fail(d.Pos, "type", "%s contains itself, so it has no size; hold it in a sequence", d.Name)
 		}
 		if state[d.Name] == 2 {
 			return
@@ -184,91 +461,40 @@ func (c *checker) layouts() {
 	}
 }
 
-// specOnly keeps a specification from resting on what the implementer wrote.
-func (c *checker) specOnly(pos core.Pos, t *core.Type) {
-	if t.Elem != nil {
-		c.specOnly(pos, t.Elem)
-	}
-	if t.Kind != core.Named {
-		return
-	}
-	for _, d := range c.prog.Types[:c.specTypes] {
-		if d.Name == t.Name {
-			return
-		}
-	}
-	core.Fail(pos, "weakened-spec", "a spec cannot use %s, which the implementation declares", t.Name)
-}
-
-// callable makes each spec that computes its answer a def of the same name, so
-// that laws and other specs can speak of it.
-func (c *checker) callable() {
-	for _, s := range c.prog.Specs {
-		if s.Returns == nil || c.prog.Def(s.Name) != nil {
-			continue
-		}
-		c.prog.Defs = append(c.prog.Defs, &core.Def{
-			Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
-			Decreases: s.Decreases, Body: duplicate(s.Returns),
-		})
-	}
-	c.prog.Index()
-}
-
-func (c *checker) definitions() {
-	names := map[string]bool{}
-	for _, d := range c.prog.Defs {
-		if names[d.Name] {
-			core.Fail(d.Pos, "duplicate", "def %s is declared twice", d.Name)
-		}
-		names[d.Name] = true
-		for _, p := range d.Params {
-			c.known(d.Pos, p.Type, false)
-		}
-		c.known(d.Pos, d.Result, false)
-	}
-	calls, promised := map[string][]string{}, map[string][]string{}
-	for _, d := range c.prog.Defs {
-		c.begin(d.Params, d.Pos)
-		c.measure(d.Decreases)
-		c.spec = !d.Ghost
-		d.Body = c.ghost(d.Body, d.Result)
-		calls[d.Name] = c.called
-		c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
-		c.spec = !d.Ghost
-		for i, e := range d.Checks {
-			d.Checks[i] = c.ghost(e, boolean)
-		}
-		calls[d.Name] = append(calls[d.Name], c.called...)
-		promised[d.Name] = c.called
-	}
-	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, calls)
+func (c *checker) sortDefs() {
+	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {
 		d := c.prog.Defs[i]
 		d.Group = group[d.Name]
 		sorted[at] = d
-		for _, n := range promised[d.Name] {
+		for _, n := range c.promised[d.Name] {
 			if group[n] == group[d.Name] {
 				core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
 			}
 		}
-		recursion(d.Pos, d.Name, d.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases })
+		c.around(d.Pos, d.Name, d.Instance, group, c.calls)
+		recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases })
 	}
 	c.prog.Defs = sorted
-	names = map[string]bool{}
-	for _, s := range c.prog.Specs {
-		if names[s.Name] {
-			core.Fail(s.Pos, "duplicate", "spec %s is declared twice", s.Name)
-		}
-		names[s.Name] = true
-		c.declareSpec(s)
+}
+
+func (c *checker) sortFns() {
+	calls := map[string][]string{}
+	for _, f := range c.prog.Fns {
+		calls[f.Name] = c.calls["fn "+f.Name]
+	}
+	_, group := components(len(c.prog.Fns), func(i int) string { return c.prog.Fns[i].Name }, calls)
+	for _, f := range c.prog.Fns {
+		f.Group = group[f.Name]
+		c.around(f.Pos, f.Name, f.Instance, group, calls)
+		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases })
 	}
 }
 
 func recursion(pos core.Pos, name string, own []*core.Expr, group map[string]int, calls map[string][]string, of func(string) []*core.Expr) {
 	for _, n := range calls[name] {
-		if group[n] != group[name] {
+		if g, ok := group[n]; !ok || g != group[name] {
 			continue
 		}
 		if own == nil {
@@ -277,60 +503,6 @@ func recursion(pos core.Pos, name string, own []*core.Expr, group map[string]int
 		if len(of(n)) != len(own) {
 			core.Fail(pos, "termination", "%s and %s call each other, so their decreases clauses need one length", name, n)
 		}
-	}
-}
-
-func (c *checker) declareSpec(s *core.Spec) {
-	for _, p := range append([]core.Param{s.Result}, s.Params...) {
-		c.known(s.Pos, p.Type, false)
-		c.specOnly(s.Pos, p.Type)
-	}
-	c.begin(s.Params, s.Pos)
-	c.spec = true
-	for i, e := range s.Requires {
-		s.Requires[i] = c.ghost(e, boolean)
-	}
-	if s.Returns != nil {
-		s.Returns = c.ghost(s.Returns, s.Result.Type)
-		return
-	}
-	if !s.Law {
-		c.begin(append(append([]core.Param{}, s.Params...), s.Result), s.Pos)
-		c.spec = true
-	}
-	for i, e := range s.Checks {
-		s.Checks[i] = c.ghost(e, boolean)
-	}
-}
-
-func (c *checker) functions() {
-	names := map[string]bool{}
-	for _, f := range c.prog.Fns {
-		if names[f.Name] {
-			core.Fail(f.Pos, "duplicate", "fn %s is declared twice", f.Name)
-		}
-		names[f.Name] = true
-		for _, p := range f.Params {
-			c.known(f.Pos, p.Type, !f.Proof)
-		}
-		c.known(f.Pos, f.Result, true)
-		if n, ok := c.src.link[f]; ok {
-			f.Implements = c.prog.Spec(n.text)
-			if f.Implements == nil {
-				core.Fail(n.pos, "unknown-spec", "there is no spec named %s", n.text)
-			}
-			c.implements(f)
-		}
-	}
-	calls := map[string][]string{}
-	for _, f := range c.prog.Fns {
-		c.fn(f)
-		calls[f.Name] = c.called
-	}
-	_, group := components(len(c.prog.Fns), func(i int) string { return c.prog.Fns[i].Name }, calls)
-	for _, f := range c.prog.Fns {
-		f.Group = group[f.Name]
-		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases })
 	}
 }
 

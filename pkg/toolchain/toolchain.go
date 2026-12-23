@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -53,20 +54,32 @@ func specDigest(files map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// read gives the sources of a package, its directories included.
 func read(dir string) (map[string]string, error) {
 	files := map[string]string{}
-	for _, ext := range []string{"*.spec", "*.impl"} {
-		names, err := filepath.Glob(filepath.Join(dir, ext))
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, n := range names {
-			b, err := os.ReadFile(n)
-			if err != nil {
-				return nil, err
+		if d.IsDir() {
+			if path != dir && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
 			}
-			files[filepath.Base(n)] = string(b)
+			return nil
 		}
+		if ext := filepath.Ext(path); ext != ".spec" && ext != ".impl" {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		n, err := filepath.Rel(dir, path)
+		files[filepath.ToSlash(n)] = string(b)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%s holds no .spec or .impl file", dir)

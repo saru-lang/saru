@@ -2,8 +2,11 @@ package frontend
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
+	"slices"
+	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
 )
@@ -11,11 +14,12 @@ import (
 var (
 	boolean  = &core.Type{Kind: core.Bool}
 	integer  = &core.Type{Kind: core.Int}
-	machine  = &core.Type{Kind: core.I64}
+	word64   = &core.Type{Kind: core.I64}
 	octet    = &core.Type{Kind: core.U8}
 	nothing  = &core.Type{Kind: core.Unit}
 	text     = &core.Type{Kind: core.List, Elem: integer}
 	ownBytes = &core.Type{Kind: core.Vec, Elem: octet}
+	peekText = &core.Type{Kind: core.Slice, Elem: octet}
 )
 
 type binding struct {
@@ -27,18 +31,43 @@ type binding struct {
 	param  bool
 	bound  bool
 	frozen bool
+	// owned says that a slice parameter was declared as a sequence.
+	owned bool
+}
+
+// declared is the type the program text gives a variable.
+func (b *binding) declared() *core.Type {
+	if b.owned {
+		return &core.Type{Kind: core.Vec, Elem: b.typ.Elem}
+	}
+	return b.typ
 }
 
 type checker struct {
-	src       *source
-	prog      *core.Program
-	variants  map[string]variantRef
-	specTypes int
+	prog       *core.Program
+	mods       map[string]*module
+	types      map[string]*typeEntry
+	variants   map[string]variantRef
+	interfaces map[string]*interfaceDecl
+	defs       map[string]*defDecl
+	specs      map[string]*specDecl
+	fns        map[string]*fnDecl
+	made       map[string]made
+	opaque     map[string]*interfaceDecl
+	calls      map[string][]string
+	promised   map[string][]string
+	source     map[string]any
+	generic    map[any]string
+	queue      []func()
 
+	at context
+	// owner is the type whose methods may see its private fields.
+	owner  string
 	scope  map[string]*binding
 	taken  map[string]int
 	called []string
-	spec   bool
+	// judged says that the expression is part of a specification.
+	judged bool
 	// proof says that the statements being checked are steps of a proof.
 	proof  bool
 	fnc    *core.Fn
@@ -49,17 +78,27 @@ type checker struct {
 	declared []string
 	done     bool
 	top      bool
+	// hoisted holds the values that the statement at hand needs a place for.
+	hoisted []*core.Stmt
+	loops   []*loop
+}
+
+// loop is a loop around the statement at hand.
+type loop struct {
+	start  map[string]bool
+	broken bool
 }
 
 func (c *checker) begin(ps []core.Param, pos core.Pos) {
 	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
-	c.spec, c.fnc, c.result = false, nil, nil
+	c.judged, c.proof, c.fnc, c.result, c.owner = false, false, nil, nil, ""
 	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
+	c.hoisted, c.loops = nil, nil
 	for _, p := range ps {
 		if c.scope[p.Name] != nil {
-			core.Fail(pos, "duplicate", "parameter %s is declared twice", p.Name)
+			core.Fail(pos, "duplicate", "%s is declared twice", p.Name)
 		}
-		c.scope[p.Name] = &binding{id: p.Name, typ: p.Type, mode: p.Mode, mut: p.Mode == core.MutRef, param: true}
+		c.scope[p.Name] = &binding{id: p.Name, typ: p.Type, mode: p.Mode, mut: p.Mode == core.MutRef, param: true, owned: p.Private}
 		c.taken[p.Name] = 1
 	}
 }
@@ -70,24 +109,102 @@ func (c *checker) measure(es []*core.Expr) {
 	}
 }
 
-func (c *checker) implements(f *core.Fn) {
-	s := f.Implements
+// fn gives a function for particular type arguments.
+func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
+	name := instanceName(t.mod.full(t.Name), args)
+	if t.Self != "" {
+		// The arguments of a method belong to its type.
+		of := c.types[t.mod.full(t.Self)]
+		n := len(of.params)
+		name = instanceName(instanceName(of.name, args[:n])+strings.TrimPrefix(t.Name, t.Self), args[n:])
+	}
+	if f := c.prog.Fn(name); f != nil {
+		return f
+	}
+	if len(name) > 1000 {
+		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
+	}
+	f := &core.Fn{Pos: t.Pos, Name: name, Proof: t.Proof, From: t.From, Private: t.Private, Instance: !c.general(args)}
+	c.origin(name, t, f.Instance)
+	if t.Self != "" {
+		f.Self = t.mod.full(t.Self)
+	}
+	c.in(t.decl.context(args), func() {
+		c.bounds(t.Pos, t.params, args, c.at)
+		c.signature(f, t)
+		if t.implements != nil {
+			c.implements(f, t)
+		}
+		c.later(func() {
+			f.Requires, f.Ensures = duplicates(t.Requires), duplicates(t.Ensures)
+			f.Decreases, f.Body = duplicates(t.Decreases), repeated(t.Body)
+			c.body(f)
+			if f.Self != "" && len(f.Params) > 0 && f.Params[0].Name == "self" {
+				c.adopt(f, t)
+			}
+			c.calls["fn "+f.Name] = append(c.calls["fn "+f.Name], c.called...)
+		})
+	})
+	return f
+}
+
+func (c *checker) signature(f *core.Fn, t *fnDecl) {
+	f.Params = c.params(t.decl, t.Params, !t.Proof)
+	f.Result = c.resolve(t.Pos, t.Result, true)
+	c.prog.AddFn(f)
+	if !c.prog.Views(f.Result) {
+		if len(f.From) > 0 {
+			core.Fail(f.Pos, "reference", "%s returns no view, so there is no from", f.Name)
+		}
+		return
+	}
+	var from []string
+	for _, p := range f.Params {
+		if p.Mode != core.Own || c.prog.Views(p.Type) {
+			from = append(from, p.Name)
+		}
+	}
+	for _, n := range f.From {
+		if !slices.Contains(from, n) {
+			core.Fail(f.Pos, "reference", "a view cannot come from %s", n)
+		}
+	}
+	if len(f.From) > 0 {
+		return
+	}
+	// Generic code says nothing where the type may hold a view but need not.
+	if len(from) > 1 && !f.Instance && !anyOpaque(c.prog, []*core.Type{f.Result}) {
+		core.Fail(f.Pos, "reference", "%s returns a view of one of its parameters; say which, as in \"from %s\"", f.Name, from[0])
+	}
+	f.From = from
+}
+
+// implements links a function to the spec it carries out and requires the two
+// to speak of the same types. A struct with a model stands for that model.
+func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	bad := func(format string, args ...any) { core.Fail(f.Pos, "signature", format, args...) }
-	if f.Proof != s.Law {
+	of := c.specs[c.absolute(t.implements.text)]
+	if of == nil {
+		core.Fail(t.implements.pos, "unknown-spec", "there is no spec named %s", t.implements.text)
+	}
+	if len(t.Requires) > 0 {
+		core.Fail(t.Requires[0].Pos, "weakened-spec", "%s implements a spec, so it cannot add a requires clause", f.Name)
+	}
+	if f.Proof != of.Law {
 		bad("a proof fn implements a law, and any other fn a spec")
 	}
-	if len(f.Requires) > 0 {
-		core.Fail(f.Requires[0].Pos, "weakened-spec", "%s implements a spec, so it cannot add a requires clause", f.Name)
-	}
-	if len(f.Params) != len(s.Params) {
-		bad("%s takes %d parameters, its spec takes %d", f.Name, len(f.Params), len(s.Params))
+	if len(f.Params) != len(of.Params) {
+		bad("%s takes %d parameters, its spec takes %d", f.Name, len(f.Params), len(of.Params))
 	}
 	muts := 0
 	out := f.Result
+	solved := map[string]*core.Type{}
+	for _, q := range of.params {
+		solved[q.name] = nil
+	}
+	sp := context{of.mod, nil}
 	for i, p := range f.Params {
-		if !core.Same(p.Type.Logic(), s.Params[i].Type) {
-			bad("parameter %s stands for %s, its spec says %s", p.Name, p.Type.Logic(), s.Params[i].Type)
-		}
+		c.unify(sp, of.Params[i].Type, c.stands(p.Type), solved)
 		if p.Mode == core.MutRef {
 			muts++
 			if f.Result.Kind == core.Unit {
@@ -95,21 +212,146 @@ func (c *checker) implements(f *core.Fn) {
 			}
 		}
 	}
+	c.unify(sp, of.Result.Type, c.stands(out), solved)
+	var args []*core.Type
+	for _, q := range of.params {
+		if solved[q.name] == nil {
+			bad("the type %s of spec %s is not known here", q.name, of.Name)
+		}
+		args = append(args, solved[q.name])
+	}
+	s := c.spec(of, args)
+	f.Implements = s
+	for i, p := range f.Params {
+		if got := c.stands(p.Type); !core.Same(got, s.Params[i].Type) {
+			bad("parameter %s stands for %s, its spec says %s", p.Name, got, s.Params[i].Type)
+		}
+	}
 	switch {
 	case s.Law:
 	case f.Result.Kind != core.Unit && muts > 0:
 		bad("%s returns a value, so it cannot also change a parameter its spec does not mention", f.Name)
 	case f.Result.Kind == core.Unit && muts != 1:
-		bad("%s returns nothing, so it needs exactly one &mut parameter to hold the result", f.Name)
-	case !core.Same(out.Logic(), s.Result.Type):
-		bad("%s gives %s, its spec says %s", f.Name, out.Logic(), s.Result.Type)
+		bad("%s returns nothing, so it needs exactly one mut parameter to hold the result", f.Name)
+	case !core.Same(c.stands(out), s.Result.Type):
+		bad("%s gives %s, its spec says %s", f.Name, c.stands(out), s.Result.Type)
 	}
 }
 
-func (c *checker) fn(f *core.Fn) {
+// stands gives the type that specifications use for a value of type t.
+func (c *checker) stands(t *core.Type) *core.Type {
+	if m := c.made[t.Name]; t.Kind == core.Named && m.of != nil && m.of.machine != nil && m.of.machine.Model != nil {
+		d := c.prog.Type(t.Name)
+		if d.Model == nil {
+			c.modelNow(m, d, t)
+		}
+		return d.Model.Type
+	}
+	return t.Logic()
+}
+
+// modelNow checks the model of a struct ahead of its turn, because a signature
+// depends on its type.
+func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
+	save := *c
+	c.in(context{m.of.machine.mod, bindings(m.of.params, m.args)}, func() {
+		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
+		c.owner = m.of.name
+		d.Model = c.ghost(duplicate(m.of.machine.Model), nil)
+	})
+	work := c.queue
+	*c = save
+	c.queue = work
+}
+
+// adopt gives a method the contract of each interface its type implements.
+func (c *checker) adopt(f *core.Fn, t *fnDecl) {
+	self := f.Params[0].Type
+	c.promises(c.made[self.Name].of, func(of *interfaceDecl) {
+		for _, p := range of.fns {
+			if t.Name != t.Self+"."+p.Name {
+				continue
+			}
+			if len(t.Requires) > 0 {
+				core.Fail(t.Requires[0].Pos, "weakened-spec", "%s carries out a promise of %s, so it cannot add a requires clause", t.Name, of.name)
+			}
+			c.in(context{of.mod, map[string]*core.Type{selfType: self}}, func() {
+				want := &core.Fn{Pos: p.Pos, Name: f.Name, Proof: p.Proof}
+				want.Params = c.params(p.decl, p.Params, !p.Proof)
+				want.Result = c.resolve(p.Pos, p.Result, true)
+				if p.Proof != f.Proof {
+					core.Fail(t.Pos, "signature", "%s is a proof fn where it carries out a law, and only there", t.Name)
+				}
+				same := core.Same(want.Result, f.Result) && slices.EqualFunc(want.Params, f.Params, func(a, b core.Param) bool {
+					return a.Name == b.Name && a.Mode == b.Mode && core.Same(a.Type, b.Type)
+				})
+				if !same {
+					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it", t.Name, of.name)
+				}
+				called := c.called
+				c.contract(want, p)
+				f.Requires, f.Ensures = append(f.Requires, want.Requires...), append(f.Ensures, want.Ensures...)
+				c.called = append(called, c.called...)
+			})
+		}
+	})
+}
+
+// contract checks the clauses of a function that an interface promises.
+func (c *checker) contract(f *core.Fn, t *fnDecl) {
+	f.Requires, f.Ensures = duplicates(t.Requires), duplicates(t.Ensures)
 	c.begin(f.Params, f.Pos)
-	c.fnc, c.proof = f, f.Proof
-	f.Locals = map[string]core.Param{}
+	c.fnc = f
+	c.clauses(f)
+}
+
+// promised gives the method that an opaque type has because its interface
+// promises it.
+func (c *checker) promisedFn(self *core.Type, name string) *core.Fn {
+	of := c.opaque[self.Name]
+	if of == nil {
+		return nil
+	}
+	full := self.Name + "." + name
+	if f := c.prog.Fn(full); f != nil {
+		return f
+	}
+	for _, p := range of.fns {
+		if p.Name != name {
+			continue
+		}
+		f := &core.Fn{Pos: p.Pos, Name: full, Proof: p.Proof, Extern: true, From: p.From}
+		c.in(context{of.mod, map[string]*core.Type{selfType: self}}, func() {
+			c.signature(f, p)
+			c.later(func() { c.contract(f, p) })
+		})
+		return f
+	}
+	return nil
+}
+
+func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
+	of := c.opaque[self.Name]
+	if of == nil {
+		return nil
+	}
+	for _, p := range of.defs {
+		if p.Name != name {
+			continue
+		}
+		q := *p
+		def := *p.Def
+		def.Name = self.Name + "." + name
+		q.Def, q.params, q.self = &def, nil, self
+		if d := c.prog.Def(q.mod.full(def.Name)); d != nil {
+			return d
+		}
+		return c.def(&q, nil)
+	}
+	return nil
+}
+
+func (c *checker) clauses(f *core.Fn) {
 	for i, e := range f.Requires {
 		f.Requires[i] = c.ghost(e, boolean)
 	}
@@ -121,6 +363,13 @@ func (c *checker) fn(f *core.Fn) {
 		f.Ensures[i] = c.ghost(e, boolean)
 	}
 	c.result = nil
+}
+
+func (c *checker) body(f *core.Fn) {
+	c.begin(f.Params, f.Pos)
+	c.fnc, c.proof, c.owner = f, f.Proof, f.Self
+	f.Locals = map[string]core.Param{}
+	c.clauses(f)
 	for _, p := range f.Params {
 		if f.Proof {
 			continue
@@ -132,13 +381,12 @@ func (c *checker) fn(f *core.Fn) {
 		}
 	}
 	f.Body = c.block(f.Body)
-	if c.done {
-		return
+	if !c.done {
+		if f.Result.Kind != core.Unit {
+			core.Fail(f.Pos, "missing-return", "%s can end without returning a value", f.Name)
+		}
+		f.Body = append(f.Body, c.release(f.Pos, c.declared)...)
 	}
-	if f.Result.Kind != core.Unit {
-		core.Fail(f.Pos, "missing-return", "%s can end without returning a value", f.Name)
-	}
-	f.Body = append(f.Body, c.release(f.Pos, c.declared)...)
 }
 
 func (c *checker) release(pos core.Pos, names []string) []*core.Stmt {
@@ -162,19 +410,50 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 		c.scope[k] = v
 	}
 	c.declared = nil
+	held := c.hoisted
 	var pos core.Pos
+	var out []*core.Stmt
 	for _, s := range b {
 		if c.done {
 			core.Fail(s.Pos, "unreachable", "this statement can never run")
 		}
 		pos = s.Pos
+		c.hoisted = nil
 		c.stmt(s)
+		out = append(append(out, c.hoisted...), s)
+		if !c.done {
+			var names []string
+			for _, h := range c.hoisted {
+				names = append(names, h.Name)
+			}
+			out = append(out, c.release(s.Pos, names)...)
+		}
 	}
 	if !c.done {
-		b = append(b, c.release(pos, c.declared)...)
+		out = append(out, c.release(pos, c.declared)...)
 	}
-	c.scope, c.declared = outer, before
-	return b
+	c.scope, c.declared, c.hoisted = outer, before, held
+	return out
+}
+
+// hoist computes a value ahead of the statement that lends it to a call, so
+// that it has a place in memory.
+func (c *checker) hoist(e *core.Expr) *core.Expr {
+	c.taken[".held"]++
+	name := fmt.Sprintf(".held%d", c.taken[".held"])
+	c.declare(e.Pos, name, &binding{typ: e.Type})
+	c.hoisted = append(c.hoisted, &core.Stmt{Kind: core.Let, Pos: e.Pos, Name: name, Type: e.Type, Expr: e})
+	return &core.Expr{Kind: core.Var, Pos: e.Pos, Name: name, Type: e.Type}
+}
+
+// steady requires that checking an expression needs no value ahead of it,
+// because it may run again or not at all.
+func (c *checker) steady(pos core.Pos, run func()) {
+	n := len(c.hoisted)
+	run()
+	if len(c.hoisted) > n {
+		core.Fail(pos, "nested-call", "a value that is lent here needs a name; bind it with let in a statement of its own")
+	}
 }
 
 func (c *checker) declare(pos core.Pos, name string, b *binding) {
@@ -263,7 +542,7 @@ func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)
 }
 
 func (c *checker) stmt(s *core.Stmt) {
-	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
+	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || s.Kind == core.Break || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
 		core.Fail(s.Pos, "ghost", "a proof fn holds only ghost let, proof calls, assert, if, match and return")
 	}
 	switch s.Kind {
@@ -273,8 +552,13 @@ func (c *checker) stmt(s *core.Stmt) {
 			s.Type = s.Expr.Type
 			c.declare(s.Pos, s.Name, &binding{typ: s.Type, ghost: true})
 		} else {
-			c.known(s.Pos, s.Type, true)
+			if s.Type != nil {
+				s.Type = c.resolve(s.Pos, s.Type, true)
+			}
 			s.Expr = c.outermost(s.Expr, s.Type)
+			if s.Type = s.Expr.Type; s.Type.Kind == core.Unit {
+				core.Fail(s.Pos, "type", "this call gives no value")
+			}
 			c.declare(s.Pos, s.Name, &binding{typ: s.Type, mut: s.Mut})
 		}
 		s.Name = c.scope[s.Name].id
@@ -310,6 +594,22 @@ func (c *checker) stmt(s *core.Stmt) {
 		c.while(s)
 	case core.Match:
 		c.match(s)
+	case core.Break:
+		if len(c.loops) == 0 {
+			core.Fail(s.Pos, "syntax", "there is no loop to break out of")
+		}
+		l := c.loops[len(c.loops)-1]
+		for _, n := range slices.Sorted(maps.Keys(l.start)) {
+			if !c.live[n] {
+				core.Fail(s.Pos, "moved", "%s was moved, and the code after the loop may need it", n)
+			}
+		}
+		for _, n := range slices.Sorted(maps.Keys(c.live)) {
+			if !l.start[n] {
+				s.Drops = append(s.Drops, n)
+			}
+		}
+		l.broken, c.done = true, true
 	case core.Return:
 		if c.proof && !c.fnc.Proof {
 			core.Fail(s.Pos, "ghost", "the steps of an assert cannot return")
@@ -358,7 +658,7 @@ func (c *checker) condition(e *core.Expr) *core.Expr {
 
 func (c *checker) while(s *core.Stmt) {
 	start := c.snapshot()
-	s.Expr = c.value(s.Expr, boolean)
+	c.steady(s.Pos, func() { s.Expr = c.value(s.Expr, boolean) })
 	if len(c.live) != len(start) {
 		core.Fail(s.Pos, "moved", "a loop condition cannot move a value")
 	}
@@ -369,7 +669,10 @@ func (c *checker) while(s *core.Stmt) {
 		core.Fail(s.Pos, "termination", "a loop needs a decreases clause")
 	}
 	c.measure(s.Decreases)
+	l := &loop{start: start}
+	c.loops = append(c.loops, l)
 	s.Then = c.block(s.Then)
+	c.loops = c.loops[:len(c.loops)-1]
 	if !c.done {
 		var extra []string
 		for n := range c.live {
@@ -385,11 +688,11 @@ func (c *checker) while(s *core.Stmt) {
 			}
 		}
 	}
-	c.live, c.done = start, s.Expr.Endless()
+	c.live, c.done = start, s.Expr.Endless() && !l.broken
 }
 
 func (c *checker) match(s *core.Stmt) {
-	if s.Expr.Kind == core.Call && !c.proof && c.variants[s.Expr.Name].decl == nil {
+	if k := s.Expr.Kind; !c.proof && (k == core.Call || k == core.Method) {
 		c.matchCall(s)
 		return
 	}
@@ -425,8 +728,10 @@ func (c *checker) match(s *core.Stmt) {
 		for k, v := range outer {
 			c.scope[k] = v
 		}
-		fields := decl.Logic[a.Variant].Fields
-		if !c.proof {
+		var fields []core.Param
+		if c.proof {
+			fields = decl.Logic[a.Variant].Fields
+		} else {
 			fields = decl.Machine[a.Variant].Fields
 		}
 		var held []string
@@ -439,7 +744,7 @@ func (c *checker) match(s *core.Stmt) {
 				continue
 			}
 			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Take}
-			if !s.Take && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec) {
+			if !s.Take && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)
@@ -458,14 +763,11 @@ func (c *checker) match(s *core.Stmt) {
 
 // matchCall gives the result of a call a name, so that its parts can move.
 func (c *checker) matchCall(s *core.Stmt) {
-	f := c.prog.Fn(s.Expr.Name)
-	if f == nil || f.Proof {
-		core.Fail(s.Expr.Pos, "unknown-name", "there is no fn named %s that runs", s.Expr.Name)
-	}
 	inner := *s
 	inner.Take = true
-	inner.Expr = &core.Expr{Kind: core.Var, Pos: s.Expr.Pos, Name: fmt.Sprintf(".match%d.%d", s.Pos.Line, s.Pos.Col)}
-	name := &core.Stmt{Kind: core.Let, Pos: s.Pos, Name: inner.Expr.Name, Type: f.Result, Expr: s.Expr}
+	c.taken[".match"]++
+	inner.Expr = &core.Expr{Kind: core.Var, Pos: s.Expr.Pos, Name: fmt.Sprintf(".match%d", c.taken[".match"])}
+	name := &core.Stmt{Kind: core.Let, Pos: s.Pos, Name: inner.Expr.Name, Expr: s.Expr}
 	*s = core.Stmt{Kind: core.Block, Pos: s.Pos, Then: c.block([]*core.Stmt{name, &inner})}
 }
 
@@ -486,8 +788,8 @@ func (c *checker) arms(pos core.Pos, t *core.Type, arms []*core.Arm) *core.TypeD
 	decl := c.prog.Type(t.Name)
 	seen := map[int]bool{}
 	for _, a := range arms {
-		v, ok := c.variants[a.Name]
-		if !ok || v.decl != decl {
+		v, ok := c.variants[c.absolute(a.Name)]
+		if !ok || v.of != c.made[t.Name].of {
 			core.Fail(a.Pos, "type", "%s is not a constructor of %s", a.Name, t)
 		}
 		if seen[v.at] {
@@ -512,8 +814,8 @@ func (c *checker) assign(s *core.Stmt) {
 		b := c.lookup(s.Place)
 		c.writable(s.Place, b)
 		s.Place.Name, s.Place.Type = b.id, b.typ
-		if b.typ.Kind == core.Slice {
-			core.Fail(s.Pos, "reference", "a slice cannot be replaced; assign its elements")
+		if b.typ.Kind == core.Slice && b.mode == core.MutRef {
+			core.Fail(s.Pos, "reference", "a mut view cannot be replaced; assign its elements")
 		}
 		s.Expr = c.outermost(s.Expr, b.typ)
 		if c.prog.Owns(b.typ) {
@@ -525,8 +827,7 @@ func (c *checker) assign(s *core.Stmt) {
 		return
 	}
 	s.Place = c.place(s.Place)
-	root := core.Root(s.Place)
-	c.writable(root, c.byID(root.Name))
+	c.changes(s.Place)
 	s.Expr = c.outermost(s.Expr, s.Place.Type)
 	s.DropOld = c.prog.Owns(s.Place.Type)
 	c.alive(s.Place)
@@ -567,30 +868,126 @@ func (c *checker) writable(e *core.Expr, b *binding) {
 	}
 }
 
-func (c *checker) constant(e *core.Expr) bool {
-	if e.Kind != core.Var || c.scope[e.Name] != nil {
+// changes requires that a place may be written to.
+func (c *checker) changes(e *core.Expr) {
+	root := core.Root(e)
+	c.writable(root, c.byID(root.Name))
+	for at := e; at != root; at = at.Args[0] {
+		in := at.Args[0]
+		if in.Type.Kind == core.Slice && !(in == root && c.byID(root.Name).mode == core.MutRef) {
+			core.Fail(e.Pos, "immutable", "a view is only for reading")
+		}
+		if at.Kind == core.Field && in.Name != "self" {
+			if m := c.made[in.Type.Name].of; m != nil && m.machine != nil && len(m.machine.Always) > 0 {
+				core.Fail(e.Pos, "private", "a value of %s changes through its methods, which keep what always holds", in.Type)
+			}
+		}
+	}
+}
+
+// named resolves a name that is no variable: a constant or a constructor
+// without fields, perhaps of another module.
+func (c *checker) named(e *core.Expr) {
+	name := e.Name
+	switch {
+	case e.Kind == core.Field && e.Args[0].Kind == core.Var && c.scope[e.Args[0].Name] == nil:
+		of := e.Args[0].Name
+		if _, ok := c.at.mod.uses[of]; !ok {
+			return
+		}
+		name = of + "." + name
+	case e.Kind != core.Var || c.scope[e.Name] != nil:
+		return
+	}
+	mod, short := c.at.mod, name
+	if of, rest, ok := strings.Cut(name, "."); ok {
+		mod, short = c.mods[c.at.mod.uses[of].text], rest
+	}
+	if n := mod.consts[short]; n != nil {
+		if n.Sign() < 0 {
+			e.Kind, e.Name = core.Neg, ""
+			e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n)}}
+		} else {
+			e.Kind, e.Name, e.Num, e.Args = core.Num, "", n, nil
+		}
+		return
+	}
+	if _, ok := c.variants[mod.full(short)]; ok {
+		e.Kind, e.Name, e.Args = core.Call, name, nil
+	}
+}
+
+// constructor turns a call of a constructor into the value it makes.
+func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool {
+	if e.Kind != core.Call {
 		return false
 	}
-	n := c.src.consts[e.Name]
-	if n == nil {
+	v, ok := c.variants[c.absolute(e.Name)]
+	if !ok {
 		return false
 	}
-	if n.Sign() < 0 {
-		e.Kind, e.Name = core.Neg, ""
-		e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n)}}
-	} else {
-		e.Kind, e.Name, e.Num = core.Num, "", n
+	from := v.of.logic
+	if machine || from == nil {
+		from = v.of.machine
 	}
+	if from == nil {
+		core.Fail(e.Pos, "unknown-type", "%s has no struct or enum in the implementation", v.of.name)
+	}
+	shape := from.Logic
+	if from == v.of.machine {
+		shape = from.Machine
+	}
+	fields := shape[v.at].Fields
+	self := &core.Type{Kind: core.Named, Name: from.Name}
+	for _, q := range v.of.params {
+		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
+	}
+	args := c.solve(e, decl{mod: from.mod, params: v.of.params, pos: e.Pos}, c.targs(e, machine), fields, e.Args, self, want, machine)
+	for _, f := range fields {
+		c.visible(e, v.of, f)
+	}
+	e.Kind, e.Variant, e.Type = core.Make, v.at, c.instance(e.Pos, v.of, args, machine)
+	e.Name = c.absolute(e.Name)
 	return true
 }
 
-func (c *checker) nullary(e *core.Expr) {
-	if e.Kind != core.Var && e.Kind != core.Call || c.scope[e.Name] != nil {
-		return
+func (c *checker) targs(e *core.Expr, machine bool) []*core.Type {
+	out := make([]*core.Type, len(e.Targs))
+	for i, t := range e.Targs {
+		out[i] = c.resolve(e.Pos, t, machine)
+		if !machine {
+			out[i] = out[i].Logic()
+		}
 	}
-	if v, ok := c.variants[e.Name]; ok {
-		e.Kind, e.Variant, e.Type = core.Make, v.at, &core.Type{Kind: core.Named, Name: v.decl.Name}
+	return out
+}
+
+// visible keeps private fields to the methods of their type.
+func (c *checker) visible(e *core.Expr, of *typeEntry, f core.Param) {
+	if f.Private && c.owner != of.name {
+		core.Fail(e.Pos, "private", "%s of %s is private", f.Name, of.name)
 	}
+}
+
+// method finds what a method call names. It returns the full name of the
+// function and the type arguments that are known from the text, or a value to
+// call it on.
+func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bool) {
+	r := e.Args[0]
+	switch {
+	case r.Kind == core.Var && c.scope[r.Name] == nil:
+		if _, module := c.at.mod.uses[r.Name]; module {
+			return r.Name + "." + e.Name, e.Targs, true
+		}
+		if capital(r.Name) && c.at.args[r.Name] == nil && c.types[c.absolute(r.Name)] != nil {
+			return r.Name + "." + e.Name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
+		}
+	case r.Kind == core.Field && r.Args[0].Kind == core.Var && c.scope[r.Args[0].Name] == nil && capital(r.Name):
+		if _, module := c.at.mod.uses[r.Args[0].Name]; module {
+			return r.Args[0].Name + "." + r.Name + "." + e.Name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
+		}
+	}
+	return "", nil, false
 }
 
 func fits(e *core.Expr) {

@@ -59,7 +59,9 @@ func Verify(prog *core.Program, cache string, wrong func() bool) (*Report, error
 		}
 		o.Sequent.Goal.Settle()
 		for _, d := range o.Env.Defs {
-			d.Body.Settle()
+			if d.Body != nil {
+				d.Body.Settle()
+			}
 			if d.Promise != nil {
 				d.Promise.Settle()
 			}

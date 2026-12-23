@@ -7,6 +7,9 @@ import (
 )
 
 func (m *machine) call(f *core.Fn, args []*Value) *Value {
+	if f.Extern {
+		panic(errPromised)
+	}
 	defer m.enter()()
 	at := scope{}
 	for i, p := range f.Params {
@@ -42,8 +45,21 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 			return &moved
 		}
 		return v.copy()
-	case core.Len, core.Is:
-		return pure(e, []*Value{m.place(e.Args[0], at)})
+	case core.Borrow:
+		return m.run(e.Args[0], at)
+	case core.Eq, core.Ne, core.Len, core.Is, core.Hash:
+		args := make([]*Value, len(e.Args))
+		for i, a := range e.Args {
+			args[i] = m.look(a, at)
+		}
+		return pure(e, args)
+	case core.SliceOf:
+		l := m.look(e.Args[0], at).Parts
+		from, to := m.run(e.Args[1], at).I, m.run(e.Args[2], at).I
+		if from.Sign() < 0 || from.Cmp(to) > 0 || to.Cmp(big.NewInt(int64(len(l)))) > 0 {
+			fail(e.Pos, "bounds %s:%s out of range for length %d", from, to, len(l))
+		}
+		return (&Value{Kind: core.List, Parts: l[from.Int64():to.Int64()]}).copy()
 	case core.And:
 		return BoolValue(m.run(e.Args[0], at).B && m.run(e.Args[1], at).B)
 	case core.Or:
@@ -54,7 +70,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		args := make([]*Value, len(e.Args))
 		for i, a := range e.Args {
 			if a.Kind == core.Borrow {
-				args[i] = m.place(a.Args[0], at)
+				args[i] = m.look(a.Args[0], at)
 			} else {
 				args[i] = m.run(a, at)
 			}
@@ -86,8 +102,16 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	if len(e.Args) > 1 {
 		v = m.run(e.Args[1], at)
 	}
-	p := m.place(e.Args[0].Args[0], at)
+	p := m.look(e.Args[0].Args[0], at)
 	switch e.Name {
+	case "append":
+		p.Parts = append(p.Parts, v.Parts...)
+		return &Value{}
+	case "clear":
+		p.Parts = nil
+		return &Value{}
+	case "reserve":
+		return &Value{}
 	case "push":
 		p.Parts = append(p.Parts, v)
 		return &Value{}
@@ -107,7 +131,27 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	return p.copy()
 }
 
-func (m *machine) block(b []*core.Stmt, at scope) (*Value, bool) {
+// look gives a value that is only read, without copying it.
+func (m *machine) look(e *core.Expr, at scope) *Value {
+	switch e.Kind {
+	case core.Var, core.Field, core.Index:
+		return m.place(e, at)
+	case core.Borrow:
+		return m.look(e.Args[0], at)
+	}
+	return m.run(e, at)
+}
+
+// flow says how a block ended.
+type flow uint8
+
+const (
+	onward flow = iota
+	stopped
+	returned
+)
+
+func (m *machine) block(b []*core.Stmt, at scope) (*Value, flow) {
 	for _, s := range b {
 		m.tick()
 		if s.Ghost {
@@ -123,25 +167,29 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, bool) {
 		case core.Do:
 			m.run(s.Expr, at)
 		case core.Block:
-			if r, done := m.block(s.Then, at); done {
-				return r, true
+			if r, done := m.block(s.Then, at); done != onward {
+				return r, done
 			}
 		case core.If:
 			branch := s.Else
 			if m.run(s.Expr, at).B {
 				branch = s.Then
 			}
-			if r, done := m.block(branch, at); done {
-				return r, true
+			if r, done := m.block(branch, at); done != onward {
+				return r, done
 			}
 		case core.While:
 			for m.run(s.Expr, at).B {
-				if r, done := m.block(s.Then, at); done {
-					return r, true
+				r, done := m.block(s.Then, at)
+				if done == returned {
+					return r, done
+				}
+				if done == stopped {
+					break
 				}
 			}
 		case core.Match:
-			v := m.place(s.Expr, at)
+			v := m.look(s.Expr, at)
 			for _, a := range s.Arms {
 				if a.Variant != v.Variant {
 					continue
@@ -151,17 +199,19 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, bool) {
 						at[n] = v.Parts[i]
 					}
 				}
-				if r, done := m.block(a.Body, at); done {
-					return r, true
+				if r, done := m.block(a.Body, at); done != onward {
+					return r, done
 				}
 				break
 			}
 		case core.Return:
 			if s.Expr == nil {
-				return &Value{}, true
+				return &Value{}, returned
 			}
-			return m.run(s.Expr, at), true
+			return m.run(s.Expr, at), returned
+		case core.Break:
+			return nil, stopped
 		}
 	}
-	return &Value{}, false
+	return &Value{}, onward
 }

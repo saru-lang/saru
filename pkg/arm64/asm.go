@@ -1,10 +1,10 @@
-// Package arm64 turns core functions into machine code. It favours speed of
-// compilation over speed of the result: every variable lives in the frame.
+// Package arm64 turns optimised programs into machine code.
 package arm64
 
 import (
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 )
 
 type reg uint32
@@ -98,14 +98,109 @@ func (a *asm) syscall(n int) {
 	a.emit(0xD4001001)
 }
 
+// load puts a constant in a register, in as few instructions as it can.
 func (a *asm) load(d reg, v uint64) {
-	a.emit(0xD2800000 | uint32(v&0xFFFF)<<5 | uint32(d))
-	for i := uint32(1); i < 4; i++ {
-		if part := uint32(v >> (16 * i) & 0xFFFF); part != 0 {
-			a.emit(0xF2800000 | i<<21 | part<<5 | uint32(d))
+	if n, ok := bitmask(v); ok && v>>16 != 0 {
+		a.emit(0xB2000000 | n<<10 | 31<<5 | uint32(d))
+		return
+	}
+	zeros, ones := 0, 0
+	for i := 0; i < 64; i += 16 {
+		switch v >> i & 0xFFFF {
+		case 0:
+			zeros++
+		case 0xFFFF:
+			ones++
 		}
 	}
+	skip, first := uint64(0), uint32(0xD2800000)
+	if ones > zeros {
+		skip, first = 0xFFFF, 0x92800000
+	}
+	done := false
+	for i := uint32(0); i < 4; i++ {
+		part := v >> (16 * i) & 0xFFFF
+		switch {
+		case part == skip:
+		case !done:
+			a.emit(first | i<<21 | uint32(part^skip)<<5 | uint32(d))
+			done = true
+		default:
+			a.emit(0xF2800000 | i<<21 | uint32(part)<<5 | uint32(d))
+		}
+	}
+	if !done {
+		a.emit(first | uint32(d))
+	}
 }
+
+// bitmask encodes a constant for the logical instructions, which take a run of
+// ones that is rotated and repeated.
+func bitmask(v uint64) (uint32, bool) {
+	if v == 0 || v == ^uint64(0) {
+		return 0, false
+	}
+	size := 64
+	for size > 2 {
+		half := size / 2
+		mask := uint64(1)<<half - 1
+		if v&mask != v>>half&mask {
+			break
+		}
+		size = half
+	}
+	mask := ^uint64(0) >> (64 - size)
+	v &= mask
+	turn := func(x uint64, n int) uint64 { return (x>>n | x<<(size-n)) & mask }
+	for r := 0; r < size; r++ {
+		x := turn(v, r)
+		n := bits.OnesCount64(x)
+		if x != uint64(1)<<n-1 {
+			continue
+		}
+		imms := uint32(^(2*size-1)&0x3F | n - 1)
+		if size == 64 {
+			return 1<<12 | uint32((size-r)%size)<<6 | uint32(n-1), true
+		}
+		return uint32((size-r)%size)<<6 | imms, true
+	}
+	return 0, false
+}
+
+func (a *asm) andi(d, n reg, mask uint32) { a.emit(0x92000000 | mask<<10 | uint32(n)<<5 | uint32(d)) }
+func (a *asm) and(d, n, m reg)            { a.rrr(0x8A000000, d, n, m) }
+func (a *asm) orr(d, n, m reg)            { a.rrr(0xAA000000, d, n, m) }
+func (a *asm) eor(d, n, m reg)            { a.rrr(0xCA000000, d, n, m) }
+func (a *asm) lsl(d, n, m reg)            { a.rrr(0x9AC02000, d, n, m) }
+func (a *asm) lsr(d, n, m reg)            { a.rrr(0x9AC02400, d, n, m) }
+func (a *asm) lsli(d, n reg, by int) {
+	a.emit(0xD3400000 | uint32((64-by)%64)<<16 | uint32(63-by)<<10 | uint32(n)<<5 | uint32(d))
+}
+func (a *asm) lsri(d, n reg, by int) {
+	a.emit(0xD340FC00 | uint32(by)<<16 | uint32(n)<<5 | uint32(d))
+}
+func (a *asm) umulh(d, n, m reg)            { a.rrr(0x9BC07C00, d, n, m) }
+func (a *asm) madd(d, n, m, s reg)          { a.rrr(0x9B000000|uint32(s)<<10, d, n, m) }
+func (a *asm) addShift(d, n, m reg, by int) { a.rrr(0x8B000000|uint32(by)<<10, d, n, m) }
+func (a *asm) csel(d, n, m reg, c cond)     { a.rrr(0x9A800000|uint32(c)<<12, d, n, m) }
+func (a *asm) clz(d, n reg)                 { a.emit(0xDAC01000 | uint32(n)<<5 | uint32(d)) }
+func (a *asm) cmni(n reg, imm int)          { a.imm12(0xB1000000, zr, n, imm) }
+
+// near loads and stores size bytes at a small distance from n.
+func (a *asm) near(op uint32, t, n reg, off int) {
+	a.emit(op | uint32(off&0x1FF)<<12 | uint32(n)<<5 | uint32(t))
+}
+
+const (
+	loadX  = 0xF8400000
+	storeX = 0xF8000000
+	loadW  = 0xB8400000
+	storeW = 0xB8000000
+	loadB  = 0x38400000
+	storeB = 0x38000000
+	loadQ  = 0x3CC00000
+	storeQ = 0x3C800000
+)
 
 // bytes places data between functions, aligned to an instruction.
 func (a *asm) bytes(s string) {

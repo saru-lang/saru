@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"math/big"
 	"sort"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -17,6 +18,9 @@ func (c *checker) outermost(e *core.Expr, want *core.Type) *core.Expr {
 
 // place checks an expression that names a location without taking its value.
 func (c *checker) place(e *core.Expr) *core.Expr {
+	if e.Type != nil {
+		return e
+	}
 	switch e.Kind {
 	case core.Var:
 		b := c.lookup(e)
@@ -35,8 +39,10 @@ func (c *checker) place(e *core.Expr) *core.Expr {
 		if !e.Args[0].Type.IsSeq() {
 			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
-		e.Args[1] = c.value(e.Args[1], machine)
+		e.Args[1] = c.value(e.Args[1], word64)
 		e.Type = e.Args[0].Type.Elem
+	case core.Call, core.Method, core.SliceOf:
+		return c.hoist(c.value(e, nil))
 	default:
 		core.Fail(e.Pos, "type", "expected a variable, a field or an element; bind the value with let first")
 	}
@@ -58,6 +64,13 @@ func (c *checker) field(e *core.Expr, stored bool) {
 	}
 	for i, f := range fields {
 		if f.Name == e.Name {
+			if m := c.made[t.Name].of; m.machine != nil {
+				for _, g := range m.machine.Machine[0].Fields {
+					if g.Name == f.Name {
+						c.visible(e, m, g)
+					}
+				}
+			}
 			e.Index, e.Type = i, f.Type
 			return
 		}
@@ -70,29 +83,41 @@ func (c *checker) field(e *core.Expr, stored bool) {
 func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	top := c.top
 	c.top = false
-	c.constant(e)
-	c.nullary(e)
+	if e.Type != nil {
+		return c.fit(e, want) // it was checked already
+	}
+	c.named(e)
+	if e.Kind == core.Method {
+		c.execMethod(e)
+	}
+	c.constructor(e, want, true)
 	ints := func(t *core.Type) {
-		e.Args[0], e.Args[1] = c.value(e.Args[0], machine), c.value(e.Args[1], machine)
+		e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
 		e.Type = t
 	}
 	switch e.Kind {
 	case core.Num:
 		fits(e)
-		e.Type = machine
+		e.Type = word64
 	case core.Truth:
 		e.Type = boolean
 	case core.Text:
 		e.Type = ownBytes
+		if want == nil || want.Kind == core.Slice {
+			e.Type = peekText
+		}
 	case core.Var, core.Field, core.Index:
 		e = c.place(e)
+		if want != nil && want.Kind == core.Slice && e.Type.Kind == core.Vec {
+			return c.fit(&core.Expr{Kind: core.Borrow, Pos: e.Pos, Type: &core.Type{Kind: core.Slice, Elem: e.Type.Elem}, Args: []*core.Expr{e}}, want)
+		}
 		if c.prog.Owns(e.Type) {
 			if e.Kind != core.Var {
 				core.Fail(e.Pos, "moved", "a part cannot be moved out of its owner; use replace, pop or clone")
 			}
 			b := c.byID(e.Name)
 			if b.mode != core.Own || b.bound {
-				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", e.Name)
+				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone or own", e.Name)
 			}
 			if b.frozen {
 				core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", e.Name)
@@ -100,77 +125,100 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Move = true
 			delete(c.live, b.id)
 		}
-		if e.Type.Kind == core.Slice {
-			core.Fail(e.Pos, "reference", "a slice is passed with &, never stored")
+	case core.SliceOf:
+		e.Args[0] = c.place(e.Args[0])
+		if !e.Args[0].Type.IsSeq() {
+			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
+		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
+		e.Type = &core.Type{Kind: core.Slice, Elem: e.Args[0].Type.Elem}
 	case core.Neg:
-		e.Args[0] = c.value(e.Args[0], machine)
-		e.Type = machine
+		e.Args[0] = c.value(e.Args[0], word64)
+		e.Type = word64
 	case core.Not:
 		e.Args[0] = c.value(e.Args[0], boolean)
 		e.Type = boolean
-	case core.Add, core.Sub, core.Mul:
-		ints(machine)
-	case core.Div, core.Mod:
-		ints(machine)
+	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
+		ints(word64)
 	case core.Lt, core.Le:
 		ints(boolean)
 	case core.Eq, core.Ne:
-		e.Args[0] = c.value(e.Args[0], nil)
+		if k := e.Args[0].Kind; k == core.ListOf || k == core.Num {
+			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
+		}
+		e.Args[0] = c.look(e.Args[0])
 		t := e.Args[0].Type
-		if !t.IsInt() && t.Kind != core.Bool {
-			core.Fail(e.Pos, "unsupported", "code that runs compares only integers and bools")
+		switch {
+		case t.IsInt():
+			e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
+		case t.IsSeq() && e.Args[1].Kind == core.ListOf && len(e.Args[1].Args) == 0:
+			// Comparing with [] is a question about the length.
+			e.Args = []*core.Expr{{Kind: core.Len, Pos: e.Pos, Type: word64, Args: e.Args[:1]}, {Kind: core.Num, Pos: e.Pos, Type: word64, Num: new(big.Int)}}
+		default:
+			e.Args[1] = c.look(e.Args[1])
+			if !core.Same(t.Logic(), e.Args[1].Type.Logic()) {
+				core.Fail(e.Pos, "type", "cannot compare %s with %s", t, e.Args[1].Type)
+			}
 		}
-		if t.IsInt() {
-			t = machine
-		}
-		e.Args[1] = c.value(e.Args[1], t)
 		e.Type = boolean
 	case core.And, core.Or:
 		e.Args[0] = c.value(e.Args[0], boolean)
 		before := len(c.live)
-		e.Args[1] = c.value(e.Args[1], boolean)
+		c.steady(e.Pos, func() { e.Args[1] = c.value(e.Args[1], boolean) })
 		if len(c.live) != before {
 			core.Fail(e.Pos, "moved", "the right side of and/or may not run, so it cannot move a value")
 		}
 		e.Type = boolean
 	case core.Len:
 		arity(e, 1)
-		e.Args[0] = c.place(e.Args[0])
+		e.Args[0] = c.look(e.Args[0])
 		if !e.Args[0].Type.IsSeq() {
 			core.Fail(e.Pos, "type", "%s has no length", e.Args[0].Type)
 		}
-		e.Type = machine
+		e.Type = word64
+	case core.Hash:
+		arity(e, 1)
+		e.Args[0] = c.look(e.Args[0])
+		e.Type = word64
 	case core.Is:
-		e.Args[0] = c.place(e.Args[0])
+		e.Args[0] = c.look(e.Args[0])
 		c.test(e)
 	case core.Make:
-		d := c.prog.Type(e.Type.Name)
-		if d.Machine == nil {
-			core.Fail(e.Pos, "unknown-type", "%s has no struct or enum in the implementation", d.Name)
-		}
-		fields := d.Machine[e.Variant].Fields
+		fields := c.prog.Type(e.Type.Name).Machine[e.Variant].Fields
 		arity(e, len(fields))
 		for i, f := range fields {
 			e.Args[i] = c.value(e.Args[i], f.Type)
 		}
 	case core.ListOf:
-		if want == nil || want.Kind != core.Vec {
-			core.Fail(e.Pos, "type", "a list literal needs a Vec type here")
+		if want == nil && len(e.Args) > 0 {
+			e.Args[0] = c.value(e.Args[0], nil)
+			want = &core.Type{Kind: core.Vec, Elem: e.Args[0].Type}
+		}
+		if want == nil {
+			core.Fail(e.Pos, "type", "the element type of [] is not known here; write let x: [T] = []")
+		}
+		if want.Kind != core.Vec {
+			core.Fail(e.Pos, "type", "expected %s, found a list", want)
 		}
 		e.Type = want
 		for i := range e.Args {
 			e.Args[i] = c.value(e.Args[i], want.Elem)
 		}
 	case core.Call:
-		c.call(e, top)
+		c.call(e, want, top)
 	case core.Builtin:
 		c.builtin(e, top)
 	case core.Borrow:
-		core.Fail(e.Pos, "reference", "a reference exists only as an argument; it cannot be stored or returned")
+		core.Fail(e.Pos, "reference", "mut marks an argument that a call changes; it has no other use")
 	default:
 		core.Fail(e.Pos, "ghost", "this expression belongs in specs and proofs, not in code that runs")
 	}
+	return c.fit(e, want)
+}
+
+// fit requires a value to have the wanted type, or to be a number that can be
+// stored as one.
+func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Kind == core.U8 {
 		return e
 	}
@@ -187,128 +235,224 @@ func arity(e *core.Expr, n int) {
 	}
 }
 
+// look checks an expression that is only read, so nothing moves.
+func (c *checker) look(e *core.Expr) *core.Expr { return c.lookAs(e, nil) }
+
+func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
+	c.named(e)
+	switch e.Kind {
+	case core.Var, core.Field, core.Index:
+		return c.place(e)
+	}
+	e = c.value(e, want)
+	if c.prog.Owns(e.Type) || e.Type.Kind == core.Named {
+		return c.hoist(e)
+	}
+	return e
+}
+
 func (c *checker) test(e *core.Expr) {
-	v, ok := c.variants[e.Name]
-	if !ok || e.Args[0].Type.Kind != core.Named || v.decl.Name != e.Args[0].Type.Name {
-		core.Fail(e.Pos, "type", "%s is not a constructor of %s", e.Name, e.Args[0].Type)
+	v, ok := c.variants[c.absolute(e.Name)]
+	if t := e.Args[0].Type; !ok || t.Kind != core.Named || v.of != c.made[t.Name].of {
+		core.Fail(e.Pos, "type", "%s is not a constructor of %s", e.Name, t)
 	}
 	e.Variant, e.Type = v.at, boolean
 }
 
-func (c *checker) call(e *core.Expr, top bool) {
-	f := c.prog.Fn(e.Name)
-	if f == nil || f.Proof {
+// builtins are the methods that values have by themselves.
+var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "reserve": true, "clone": true, "own": true, "replace": true}
+
+// execMethod turns a method call in code that runs into a call or a builtin.
+func (c *checker) execMethod(e *core.Expr) {
+	if name, given, ok := c.method(e); ok {
+		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
+		return
+	}
+	r := e.Args[0]
+	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
+		c.named(r)
+	}
+	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
+		r = c.place(r)
+	} else if e.Name == "own" || e.Name == "clone" {
+		r = c.look(r)
+	} else if r = c.value(r, nil); r.Type.Kind != core.Slice {
+		r = c.hoist(r)
+	}
+	e.Args[0] = r
+	t := r.Type
+	if t.Kind == core.Named {
+		var f *core.Fn
+		if c.prog.Type(t.Name).Opaque {
+			if f = c.promisedFn(t, e.Name); f != nil && f.Proof {
+				core.Fail(e.Pos, "ghost", "%s is a law, so only proof can use it", e.Name)
+			}
+		} else if d := c.fns[c.made[t.Name].of.name+"."+e.Name]; d != nil && !d.Proof {
+			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
+		}
+		if f != nil {
+			if len(f.Params) == 0 || f.Params[0].Name != "self" {
+				core.Fail(e.Pos, "type", "%s has no self; call it as %s.%s(...)", f.Name, f.Self, e.Name)
+			}
+			if f.Params[0].Mode == core.MutRef {
+				e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
+			}
+			e.Kind, e.Name, e.Index = core.Call, f.Name, resolved
+			return
+		}
+	}
+	if !builtins[e.Name] {
+		core.Fail(e.Pos, "unknown-name", "%s has no method %s", t, e.Name)
+	}
+	e.Kind = core.Builtin
+}
+
+// called finds the function that a call names and settles its type arguments.
+func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
+	if e.Index == resolved {
+		return c.prog.Fn(e.Name)
+	}
+	t := c.fns[c.absolute(e.Name)]
+	if t == nil || t.Proof {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that runs", e.Name)
 	}
+	return c.fn(t, c.solve(e, t.decl, c.targs(e, true), t.Params, e.Args, t.Result, want, true))
+}
+
+func (c *checker) call(e *core.Expr, want *core.Type, top bool) {
+	f := c.runs(e, want)
+	if f.Private && c.owner != f.Self {
+		core.Fail(e.Pos, "private", "%s is private", f.Name)
+	}
+	e.Name = f.Name
 	c.called = append(c.called, f.Name)
 	arity(e, len(f.Params))
-	shared, changed := map[string]bool{}, map[string]bool{}
 	for i, p := range f.Params {
 		a := e.Args[i]
-		if p.Mode == core.Own {
+		if p.Mode != core.MutRef && a.Kind == core.Borrow && a.Type == nil {
+			core.Fail(a.Pos, "reference", "%s does not change %s, so the argument has no mut", f.Name, p.Name)
+		}
+		switch {
+		case p.Mode == core.Own:
 			e.Args[i] = c.value(a, p.Type)
-			continue
+		case p.Mode == core.Ref:
+			e.Args[i] = c.lend(a, p.Type)
+		default:
+			if a.Kind != core.Borrow || !a.Mut {
+				core.Fail(a.Pos, "reference", "%s changes %s, so write mut before the argument", f.Name, p.Name)
+			}
+			c.borrow(a, p.Type)
+			if !top {
+				core.Fail(e.Pos, "nested-call", "a call that changes an argument stands alone, as in let x = %s(...)", f.Name)
+			}
 		}
-		if a.Kind == core.Text && p.Mode == core.Ref && p.Type.Kind == core.Slice && p.Type.Elem.Kind == core.U8 {
-			a.Type = p.Type
-			continue
-		}
-		root := c.borrow(a, p.Mode == core.MutRef, p.Type)
-		if p.Mode == core.Ref {
-			shared[root] = true
-			continue
-		}
-		if !top {
-			core.Fail(e.Pos, "nested-call", "a call that changes an argument stands alone, as in let x: T = %s(...)", f.Name)
-		}
-		if changed[root] {
-			core.Fail(a.Pos, "aliasing", "%s is passed as &mut twice", root)
-		}
-		changed[root] = true
 	}
 	for i, p := range f.Params {
-		if p.Mode == core.Own {
-			continue
+		if p.Mode != core.Own {
+			c.alive(e.Args[i])
 		}
-		if e.Args[i].Kind != core.Borrow {
-			continue
-		}
-		root := core.Root(e.Args[i].Args[0]).Name
-		if changed[root] && shared[root] {
-			core.Fail(e.Pos, "aliasing", "%s is passed both as &mut and shared", root)
-		}
-		c.alive(e.Args[i])
 	}
 	e.Type = f.Result
 }
 
-// borrow checks &place or &mut place against a parameter type and returns the
-// variable it starts from.
-func (c *checker) borrow(a *core.Expr, mut bool, want *core.Type) string {
-	if a.Kind != core.Borrow || a.Mut != mut {
-		form := "&"
-		if mut {
-			form = "&mut "
+// lend checks an argument that a call only reads.
+func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
+	if want.Kind == core.Slice {
+		if a.Kind == core.ListOf {
+			a = c.hoist(c.value(a, &core.Type{Kind: core.Vec, Elem: want.Elem}))
+			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
-		core.Fail(a.Pos, "reference", "this argument is written %splace", form)
-	}
-	a.Args[0] = c.place(a.Args[0])
-	t := a.Args[0].Type
-	if want != nil {
-		ok := core.Same(t, want)
-		if want.Kind == core.Slice {
-			ok = (t.Kind == core.Vec || t.Kind == core.Slice) && core.Same(t.Elem, want.Elem)
+		if a.Type == nil {
+			c.named(a)
 		}
-		if !ok {
-			core.Fail(a.Pos, "type", "expected a reference to %s, found %s", want, t)
+		if a.Kind == core.Var || a.Kind == core.Field || a.Kind == core.Index || a.Kind == core.Text {
+			return c.value(a, want)
 		}
-		a.Type = want
-	} else {
-		a.Type = t
+		if a = c.value(a, nil); a.Type.Kind == core.Vec {
+			a = c.hoist(a)
+			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
+		}
+		return c.fit(a, want)
 	}
-	root := core.Root(a.Args[0])
-	if mut {
-		c.writable(root, c.byID(root.Name))
+	a = c.lookAs(a, want)
+	if !core.Same(a.Type, want) {
+		core.Fail(a.Pos, "type", "expected %s, found %s", want, a.Type)
 	}
-	return root.Name
+	return &core.Expr{Kind: core.Borrow, Pos: a.Pos, Type: want, Args: []*core.Expr{a}}
 }
 
-func (c *checker) builtin(e *core.Expr, top bool) {
-	if !top && e.Name != "clone" {
-		core.Fail(e.Pos, "nested-call", "%s stands alone, as in let x: T = %s(...)", e.Name, e.Name)
-	}
-	vec := func() *core.Type {
-		c.borrow(e.Args[0], true, nil)
-		t := e.Args[0].Type
-		if t.Kind != core.Vec {
-			core.Fail(e.Pos, "type", "%s changes the length, so it needs a Vec, found %s", e.Name, t)
+// borrow checks mut place against a parameter type.
+func (c *checker) borrow(a *core.Expr, want *core.Type) {
+	a.Args[0] = c.place(a.Args[0])
+	t := a.Args[0].Type
+	a.Type = t
+	if want != nil {
+		ok := core.Same(t, want) || want.Kind == core.Slice && t.Kind == core.Vec && core.Same(t.Elem, want.Elem)
+		if !ok {
+			core.Fail(a.Pos, "type", "expected %s, found %s", want, t)
 		}
-		return t
+		a.Type = want
+	}
+	c.changes(a.Args[0])
+}
+
+// builtin checks an operation on Args[0], which it wraps in a Borrow.
+func (c *checker) builtin(e *core.Expr, top bool) {
+	r := e.Args[0]
+	t := r.Type
+	mut := e.Name != "clone" && e.Name != "own"
+	if mut && !top {
+		core.Fail(e.Pos, "nested-call", "%s stands alone, as in let x = v.%s(...)", e.Name, e.Name)
+	}
+	if mut {
+		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
+		if core.Root(r) == nil {
+			core.Fail(e.Pos, "type", "%s changes a variable, a field or an element", e.Name)
+		}
+		c.borrow(e.Args[0], nil)
+		if e.Name != "replace" && t.Kind != core.Vec {
+			core.Fail(e.Pos, "type", "%s changes the length, so it needs a sequence of its own, found %s", e.Name, t)
+		}
+	} else {
+		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Type: t, Args: []*core.Expr{r}}
+	}
+	args := 1
+	e.Type = nothing
+	switch e.Name {
+	case "push", "append", "reserve", "replace":
+		args = 2
+	}
+	if len(e.Args) != args {
+		core.Fail(e.Pos, "type", "%s takes %d arguments, found %d", e.Name, args-1, len(e.Args)-1)
 	}
 	switch e.Name {
 	case "push":
-		arity(e, 2)
-		t := vec()
 		e.Args[1] = c.value(e.Args[1], t.Elem)
-		e.Type = nothing
+	case "append":
+		if c.prog.Owns(t.Elem) {
+			core.Fail(e.Pos, "moved", "append copies, and %s holds memory of its own; push clones one by one", t.Elem)
+		}
+		e.Args[1] = c.lend(e.Args[1], &core.Type{Kind: core.Slice, Elem: t.Elem})
+	case "reserve":
+		e.Args[1] = c.value(e.Args[1], word64)
 	case "pop":
-		arity(e, 1)
-		e.Type = vec().Elem
+		e.Type = t.Elem
 	case "replace":
-		arity(e, 2)
-		c.borrow(e.Args[0], true, nil)
-		if e.Args[0].Type.Kind == core.Slice {
-			core.Fail(e.Pos, "reference", "a slice cannot be replaced")
+		if t.Kind == core.Slice && c.byID(core.Root(r).Name).mode == core.MutRef {
+			core.Fail(e.Pos, "reference", "a mut view cannot be replaced")
 		}
-		e.Type = e.Args[0].Type
-		e.Args[1] = c.value(e.Args[1], e.Type)
+		e.Type = t
+		e.Args[1] = c.value(e.Args[1], t)
 	case "clone":
-		arity(e, 1)
-		c.borrow(e.Args[0], false, nil)
-		e.Type = e.Args[0].Type
-		if e.Type.Kind == core.Slice {
-			e.Type = &core.Type{Kind: core.Vec, Elem: e.Type.Elem}
+		e.Type = t
+		if b := c.byID(r.Name); r.Kind == core.Var && b != nil {
+			e.Type = b.declared()
 		}
+	case "own":
+		if !t.IsSeq() {
+			core.Fail(e.Pos, "type", "own copies a sequence, found %s; use clone", t)
+		}
+		e.Name, e.Type = "clone", &core.Type{Kind: core.Vec, Elem: t.Elem}
 	}
-	c.alive(e.Args[0])
+	c.alive(r)
 }

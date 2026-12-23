@@ -10,25 +10,25 @@ def lower(c: int) -> int:
 def is_letter(c: int) -> bool:
     return 'a' <= c <= 'z'
 
-type State(counts: list[Entry], word: bytes)
+type State(counts: list[map.Entry[bytes, int]], word: bytes)
 
-def finish(s: State) -> list[Entry]:
+def finish(s: State) -> list[map.Entry[bytes, int]]:
     if s.word == "": return s.counts
-    return map_put(s.counts, s.word, map_get(s.counts, s.word, 0) + 1)
+    return map.put(s.counts, s.word, map.get(s.counts, s.word, 0) + 1)
 
-def read(text: bytes, n: int) -> State:
+def read(input: bytes, n: int) -> State:
     decreases n
     if n <= 0: return State([], "")
-    before = read(text, n - 1)
-    c = lower(text[n - 1])
+    before = read(input, n - 1)
+    c = lower(input[n - 1])
     if is_letter(c): return State(before.counts, before.word + [c])
     return State(finish(before), "")
 
-def list_counts(counts: list[Entry], n: int) -> bytes:
+def list_counts(counts: list[map.Entry[bytes, int]], n: int) -> bytes:
     decreases n
     if n <= 0: return ""
-    return list_counts(counts, n - 1) + counts[n - 1].key + " " + int_text(counts[n - 1].value) + "\n"
+    return list_counts(counts, n - 1) + counts[n - 1].key + " " + text.int_text(counts[n - 1].value) + "\n"
 
-spec words(text: bytes) -> bytes:
-    counts = finish(read(text, len(text)))
+spec words(input: bytes) -> bytes:
+    counts = finish(read(input, len(input)))
     return list_counts(counts, len(counts))

@@ -1,202 +1,338 @@
-use std.text;
+struct Entry[K, V] { key: K, value: V }
 
-struct Entry { key: Vec<u8>, value: i64 }
+# slots is a ring. An entry i is found by walking from the home of its key to
+# the first slot that holds i + 1. An empty slot holds 0 and ends every walk.
+struct Map[K, V] {
+    private items: [Entry[K, V]]
+    private slots: [i64]
+    # False if an entry ever found no empty slot. The ring grows long before
+    # that, so the slower search it asks for never happens.
+    private complete: bool
 
-# buckets[hash(key) % len(buckets)] lists where the entries with that hash are.
-struct Map { entries: Vec<Entry>, buckets: Vec<Vec<i64>> }
+    model self.items
+    always unique(self.items)
+    always not self.complete or indexed(self.slots, self.items, len(self.items))
 
-def map_hash(key: bytes, n: int) -> h: int:
-    decreases n
-    check 0 <= h < 1000003
-    if n <= 0: return 7
-    return (map_hash(key, n - 1) * 31 + key[n - 1]) % 1000003
-
-def map_home(buckets: list[list[int]], key: bytes) -> int:
-    return map_hash(key, len(key)) % len(buckets)
-
-def map_listed(buckets: list[list[int]], key: bytes, i: int) -> bool:
-    return any(j == i for j in buckets[map_home(buckets, key)])
-
-def map_indexed(buckets: list[list[int]], entries: list[Entry], n: int) -> bool:
-    return len(buckets) > 0
-        and all(all(0 <= i < n for i in b) for b in buckets)
-        and all(map_listed(buckets, entries[i].key, i) for i in range(n))
-
-def map_unique(entries: list[Entry]) -> bool:
-    return all(map_find(entries, entries[i].key, len(entries)) == i for i in range(len(entries)))
-
-def map_ok(m: Map) -> bool:
-    return map_unique(m.entries) and map_indexed(m.buckets, m.entries, len(m.entries))
-
-fn map_hash(key: &[u8]) -> i64
-    ensures result == map_hash(key, len(key))
-    ensures 0 <= result < 1000003
-{
-    let mut h: i64 = 7;
-    for i in range(len(key))
-        invariant h == map_hash(key, i)
-        invariant 0 <= h < 1000003
+    fn new() -> Map[K, V]
+        ensures model(result) == []
     {
-        h = (h * 31 + key[i]) % 1000003;
+        return Map([], zeros(16), True)
     }
-    return h;
-}
 
-fn map_new() -> Map
-    ensures map_ok(result)
-    ensures result.entries == []
-{
-    let mut buckets: Vec<Vec<i64>> = [];
-    push(&mut buckets, []);
-    return Map([], buckets);
-}
-
-fn map_find(m: &Map, key: &[u8]) -> i64
-    requires map_ok(m)
-    ensures result == map_find(m.entries, key, len(m.entries))
-    ensures -1 <= result < len(m.entries)
-{
-    let home: i64 = map_hash(&key) % len(m.buckets);
-    for j in range(len(m.buckets[home]))
-        invariant all(m.entries[m.buckets[home][k]].key != key for k in range(j))
+    fn count(self) -> i64
+        ensures result == len(model(self))
     {
-        let i: i64 = m.buckets[home][j];
-        if equal(&m.entries[i].key, &key) {
-            return i;
+        return len(self.items)
+    }
+
+    # The entries in the order their keys were first put.
+    fn entries(self) -> view [Entry[K, V]]
+        ensures result == model(self)
+    {
+        return self.items
+    }
+
+    # Where the entry of key is, or -1.
+    fn find(self, key: K) -> i64
+        ensures result == find(model(self), key, len(model(self)))
+        ensures -1 <= result < len(model(self))
+    {
+        if not self.complete {
+            return search(self.items, key)
+        }
+        proof walk_finds(self.slots, self.items, key)
+        let width = len(self.slots)
+        let mut at = hash(key) % width
+        let mut left = width
+        while left > 0
+            invariant 0 <= at < width and left <= width
+            invariant walk(self.slots, self.items, key, at, left) == find(self.items, key, len(self.items))
+            decreases left
+        {
+            let i = self.slots[at] - 1
+            if i < 0 {
+                return -1
+            }
+            if self.items[i].key == key {
+                return i
+            }
+            at += 1
+            if at == width {
+                at = 0
+            }
+            left -= 1
+        }
+        return -1
+    }
+
+    fn get(self, key: K, missing: V) -> V
+        ensures result == get(model(self), key, missing)
+    {
+        let at = self.find(key)
+        if at == -1 {
+            return missing.clone()
+        }
+        return self.items[at].value.clone()
+    }
+
+    fn put(mut self, key: K, take value: V)
+        ensures model(self) == put(model(old(self)), key, value)
+    {
+        let at = self.find(key)
+        if at >= 0 {
+            self.set_value(at, value)
+        } else {
+            self.add(key, value)
         }
     }
-    return -1;
-}
 
-fn map_get(m: &Map, key: &[u8], missing: i64) -> i64
-    requires map_ok(m)
-    ensures result == map_get(m.entries, key, missing)
-{
-    let at: i64 = map_find(&m, &key);
-    if at == -1 {
-        return missing;
-    }
-    return m.entries[at].value;
-}
-
-# Adding i to its home bucket keeps every other entry listed.
-proof fn map_list(buckets: list[list[int]], entries: list[Entry], i: int, home: int)
-    requires map_indexed(buckets, entries, i) and 0 <= i < len(entries)
-    requires home == map_home(buckets, entries[i].key)
-    ensures map_indexed(set(buckets, home, buckets[home] + [i]), entries, i + 1)
-{
-    ghost let next = set(buckets, home, buckets[home] + [i]);
-    assert next[home] == buckets[home] + [i];
-    assert next[home][len(buckets[home])] == i;
-    assert map_listed(next, entries[i].key, i);
-    assert all(map_listed(next, entries[k].key, k) for k in range(i)) {
-        ghost let there = map_home(buckets, entries[k].key);
-        assert map_home(next, entries[k].key) == there;
-        assert map_listed(buckets, entries[k].key, k);
-        assert there == home or next[there] == buckets[there];
-        assert all(next[there][j] == buckets[there][j] for j in range(len(buckets[there])));
-    }
-    assert all(all(0 <= j < i + 1 for j in b) for b in next) {
-        assert all(all(0 <= j < i for j in b) for b in buckets);
-    }
-}
-
-fn map_index(entries: &[Entry], width: i64) -> Vec<Vec<i64>>
-    requires width > 0
-    ensures map_indexed(result, entries, len(entries))
-{
-    let mut buckets: Vec<Vec<i64>> = [];
-    for i in range(width)
-        invariant len(buckets) == i
-        invariant all(len(b) == 0 for b in buckets)
+    # Changes the value of the entry at a place that find gave.
+    fn set_value(mut self, at: i64, take value: V)
+        requires 0 <= at < len(model(self))
+        ensures model(self) == set(model(old(self)), at, Entry(model(old(self))[at].key, value))
     {
-        push(&mut buckets, []);
+        ghost let before = self.items
+        self.items[at].value = value
+        proof unique_by_keys(before, self.items)
+        if self.complete {
+            proof indexed_by_keys(self.slots, before, self.items)
+        }
     }
-    for i in range(len(entries))
-        invariant map_indexed(buckets, entries, i)
+
+    # Adds an entry for a key that has none.
+    fn add(mut self, key: K, take value: V)
+        requires find(model(self), key, len(model(self))) == -1
+        ensures model(self) == model(old(self)) + [Entry(key, value)]
     {
-        let home: i64 = map_hash(&entries[i].key) % len(buckets);
-        proof map_list(buckets, entries, i, home);
-        push(&mut buckets[home], i);
-    }
-    return buckets;
-}
-
-# Lookups depend on nothing but the keys.
-proof fn map_find_keys(a: list[Entry], b: list[Entry], key: bytes, n: int)
-    requires n <= len(a) and n <= len(b)
-    requires all(a[i].key == b[i].key for i in range(n))
-    ensures map_find(a, key, n) == map_find(b, key, n)
-    decreases n
-{
-    if n > 0 {
-        proof map_find_keys(a, b, key, n - 1);
-    }
-}
-
-# Entries with the same keys can share their buckets.
-proof fn map_same_keys(a: list[Entry], b: list[Entry], buckets: list[list[int]])
-    requires len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
-    requires map_unique(a) and map_indexed(buckets, a, len(a))
-    ensures map_unique(b) and map_indexed(buckets, b, len(b))
-{
-    assert all(map_find(b, b[i].key, len(b)) == i for i in range(len(b))) {
-        proof map_find_keys(a, b, b[i].key, len(b));
-    }
-    assert all(map_listed(buckets, b[i].key, i) for i in range(len(b))) {
-        assert map_listed(buckets, a[i].key, i);
-    }
-}
-
-# A new key at the end leaves the others where they were.
-proof fn map_append(a: list[Entry], e: Entry)
-    requires map_unique(a) and map_find(a, e.key, len(a)) == -1
-    ensures map_unique(a + [e])
-{
-    ghost let b = a + [e];
-    assert all(map_find(b, b[i].key, len(b)) == i for i in range(len(b))) {
-        if i < len(a) {
-            proof map_find_keys(a, b, b[i].key, len(a));
-            proof map_find_absent(a, e.key, i, len(a));
+        ghost let before = self.items
+        let n = len(self.items)
+        self.items.push(Entry(key.clone(), value))
+        proof unique_after_push(before, Entry(key, value))
+        if 2 * n < len(self.slots) and self.complete {
+            proof indexed_after_push(self.slots, before, Entry(key, value))
+            self.complete = place(mut self.slots, self.items, n)
+            return
+        }
+        self.slots = zeros(4 * n + 16)
+        self.complete = True
+        for i in range(len(self.items))
+            invariant not self.complete or indexed(self.slots, self.items, i)
+            invariant self.items == before + [Entry(key, value)]
+        {
+            if self.complete {
+                self.complete = place(mut self.slots, self.items, i)
+            }
         }
     }
 }
 
-proof fn map_find_absent(a: list[Entry], key: bytes, i: int, n: int)
-    requires map_find(a, key, n) == -1 and 0 <= i < n
-    ensures a[i].key != key
+fn zeros(n: i64) -> [i64]
+    requires n > 0
+    ensures len(result) == n and all(x == 0 for x in result)
+{
+    let mut out: [i64] = []
+    out.reserve(n)
+    for i in range(n)
+        invariant len(out) == i and all(x == 0 for x in out)
+    {
+        out.push(0)
+    }
+    return out
+}
+
+fn search[K, V](items: [Entry[K, V]], key: K) -> i64
+    ensures result == find(items, key, len(items))
+{
+    let mut at = -1
+    for i in range(len(items))
+        invariant at == find(items, key, i) and -1 <= at < i
+    {
+        if items[i].key == key {
+            at = i
+        }
+    }
+    return at
+}
+
+# Puts entry i in the ring, or says that the ring is full.
+fn place[K, V](mut slots: view [i64], items: [Entry[K, V]], i: i64) -> bool
+    requires indexed(slots, items, i) and 0 <= i < len(items) < 1000000000000000000
+    requires find(items, items[i].key, i) == -1
+    ensures not result or indexed(slots, items, i + 1)
+{
+    let width = len(slots)
+    let start = hash(items[i].key) % width
+    let mut at = start
+    let mut left = width
+    while left > 0
+        invariant 0 <= at < width and left <= width and slots == old(slots)
+        invariant all(not reaches(slots, i, at, left, p) or reaches(slots, i, start, width, p) for p in range(width))
+        decreases left
+    {
+        if slots[at] == 0 {
+            proof placed(slots, items, i, at)
+            slots[at] = i + 1
+            return True
+        }
+        at += 1
+        if at == width {
+            at = 0
+        }
+        left -= 1
+    }
+    return False
+}
+
+def after(at: int, width: int) -> int:
+    return 0 if at + 1 == width else at + 1
+
+def walk[K, V](slots: list[int], items: list[Entry[K, V]], key: K, at: int, left: int) -> i: int:
+    decreases left
+    check i == -1 or 0 <= i < len(items) and items[i].key == key
+    if left <= 0 or at < 0 or at >= len(slots): return -1
+    i = slots[at] - 1
+    if i < 0 or i >= len(items): return -1
+    if items[i].key == key: return i
+    return walk(slots, items, key, after(at, len(slots)), left - 1)
+
+# Whether a walk from at comes to the slot p and finds every slot before it
+# taken by one of the first n entries.
+def reaches(slots: list[int], n: int, at: int, left: int, p: int) -> bool:
+    decreases left
+    if left <= 0 or at < 0 or at >= len(slots): return False
+    if at == p: return True
+    if slots[at] <= 0 or slots[at] > n: return False
+    return reaches(slots, n, after(at, len(slots)), left - 1, p)
+
+def indexed[K, V](slots: list[int], items: list[Entry[K, V]], n: int) -> bool:
+    return len(slots) > 0 and all(0 <= s <= n for s in slots)
+        and all(walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == i for i in range(n))
+
+def unique[K, V](items: list[Entry[K, V]]) -> bool:
+    return all(find(items, items[i].key, i) == -1 for i in range(len(items)))
+
+proof fn absent[K, V](items: list[Entry[K, V]], key: K, i: int, n: int)
+    requires find(items, key, n) == -1 and 0 <= i < n
+    ensures items[i].key != key
     decreases n
 {
     if i < n - 1 {
-        proof map_find_absent(a, key, i, n - 1);
+        proof absent(items, key, i, n - 1)
     }
 }
 
-fn map_put(m: &mut Map, key: &[u8], value: i64)
-    requires map_ok(m)
-    ensures map_ok(m)
-    ensures m.entries == map_put(old(m).entries, key, value)
+proof fn walk_finds[K, V](slots: list[int], items: list[Entry[K, V]], key: K)
+    requires indexed(slots, items, len(items))
+    ensures walk(slots, items, key, hash(key) % len(slots), len(slots)) == find(items, key, len(items))
 {
-    let at: i64 = map_find(&m, &key);
-    if at >= 0 {
-        proof map_same_keys(m.entries, set(m.entries, at, Entry(key, value)), m.buckets);
-        m.entries[at].value = value;
-        return;
+    ghost let i = walk(slots, items, key, hash(key) % len(slots), len(slots))
+    ghost let at = find(items, key, len(items))
+    if at == -1 and i != -1 {
+        proof absent(items, key, i, len(items))
     }
-    proof map_append(m.entries, Entry(key, value));
-    ghost let entries = m.entries + [Entry(key, value)];
-    if len(m.entries) >= 2 * len(m.buckets) {
-        push(&mut m.entries, Entry(clone(&key), value));
-        m.buckets = map_index(&m.entries, 4 * len(m.buckets));
-        return;
+    if at != -1 {
+        assert walk(slots, items, items[at].key, hash(items[at].key) % len(slots), len(slots)) == at
     }
-    let home: i64 = map_hash(&key) % len(m.buckets);
-    assert map_indexed(m.buckets, entries, len(m.entries)) {
-        assert all(map_listed(m.buckets, entries[i].key, i) for i in range(len(m.entries))) {
-            assert map_listed(m.buckets, m.entries[i].key, i);
+}
+
+proof fn find_by_keys[K, V](a: list[Entry[K, V]], b: list[Entry[K, V]], key: K, n: int)
+    requires n <= len(a) and n <= len(b) and all(a[i].key == b[i].key for i in range(n))
+    ensures find(a, key, n) == find(b, key, n)
+    decreases n
+{
+    if n > 0 {
+        proof find_by_keys(a, b, key, n - 1)
+    }
+}
+
+proof fn unique_by_keys[K, V](a: list[Entry[K, V]], b: list[Entry[K, V]])
+    requires unique(a) and len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    ensures unique(b)
+{
+    assert all(find(b, b[i].key, i) == -1 for i in range(len(b))) {
+        proof find_by_keys(a, b, b[i].key, i)
+    }
+}
+
+proof fn unique_after_push[K, V](a: list[Entry[K, V]], e: Entry[K, V])
+    requires unique(a) and find(a, e.key, len(a)) == -1
+    ensures unique(a + [e])
+{
+    ghost let b = a + [e]
+    assert all(find(b, b[i].key, i) == -1 for i in range(len(b))) {
+        proof find_by_keys(a, b, b[i].key, i)
+    }
+}
+
+# A walk that ends at an entry does the same with other entries that have the
+# same keys, even if more follow them.
+proof fn walk_by_keys[K, V](slots: list[int], a: list[Entry[K, V]], b: list[Entry[K, V]], key: K, at: int, left: int)
+    requires len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    requires walk(slots, a, key, at, left) != -1
+    ensures walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
+    decreases left
+{
+    if left > 0 and 0 <= at < len(slots) and 0 < slots[at] <= len(a) and a[slots[at] - 1].key != key {
+        proof walk_by_keys(slots, a, b, key, after(at, len(slots)), left - 1)
+    }
+}
+
+proof fn indexed_by_keys[K, V](slots: list[int], a: list[Entry[K, V]], b: list[Entry[K, V]])
+    requires indexed(slots, a, len(a)) and len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    ensures indexed(slots, b, len(a))
+{
+    assert all(walk(slots, b, b[i].key, hash(b[i].key) % len(slots), len(slots)) == i for i in range(len(a))) {
+        assert walk(slots, a, a[i].key, hash(a[i].key) % len(slots), len(slots)) == i
+        proof walk_by_keys(slots, a, b, a[i].key, hash(a[i].key) % len(slots), len(slots))
+    }
+}
+
+proof fn indexed_after_push[K, V](slots: list[int], a: list[Entry[K, V]], e: Entry[K, V])
+    requires indexed(slots, a, len(a))
+    ensures indexed(slots, a + [e], len(a))
+{
+    proof indexed_by_keys(slots, a, a + [e])
+}
+
+# Filling an empty slot changes no walk that ends at an entry.
+proof fn walk_after_set[K, V](slots: list[int], items: list[Entry[K, V]], key: K, at: int, left: int, p: int, x: int)
+    requires 0 <= p < len(slots) and slots[p] == 0
+    requires walk(slots, items, key, at, left) != -1
+    ensures walk(set(slots, p, x), items, key, at, left) == walk(slots, items, key, at, left)
+    decreases left
+{
+    if left > 0 and 0 <= at < len(slots) and 0 < slots[at] <= len(items) and items[slots[at] - 1].key != key {
+        proof walk_after_set(slots, items, key, after(at, len(slots)), left - 1, p, x)
+    }
+}
+
+proof fn walk_to_new[K, V](slots: list[int], items: list[Entry[K, V]], n: int, at: int, left: int, p: int)
+    requires 0 <= p < len(slots) and slots[p] == 0 and 0 <= n < len(items)
+    requires reaches(slots, n, at, left, p) and find(items, items[n].key, n) == -1
+    ensures walk(set(slots, p, n + 1), items, items[n].key, at, left) == n
+    decreases left
+{
+    if at != p {
+        proof absent(items, items[n].key, slots[at] - 1, n)
+        proof walk_to_new(slots, items, n, after(at, len(slots)), left - 1, p)
+    }
+}
+
+proof fn placed[K, V](slots: list[int], items: list[Entry[K, V]], n: int, p: int)
+    requires indexed(slots, items, n) and 0 <= n < len(items) and find(items, items[n].key, n) == -1
+    requires 0 <= p < len(slots) and slots[p] == 0
+    requires reaches(slots, n, hash(items[n].key) % len(slots), len(slots), p)
+    ensures indexed(set(slots, p, n + 1), items, n + 1)
+{
+    ghost let next = set(slots, p, n + 1)
+    proof walk_to_new(slots, items, n, hash(items[n].key) % len(slots), len(slots), p)
+    assert all(0 <= next[j] <= n + 1 for j in range(len(next))) {
+        assert j == p or next[j] == slots[j]
+    }
+    assert all(walk(next, items, items[i].key, hash(items[i].key) % len(next), len(next)) == i for i in range(n + 1)) {
+        if i < n {
+            assert walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == i
+            proof walk_after_set(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots), p, n + 1)
         }
     }
-    proof map_list(m.buckets, entries, len(m.entries), home);
-    push(&mut m.buckets[home], len(m.entries));
-    push(&mut m.entries, Entry(clone(&key), value));
 }
