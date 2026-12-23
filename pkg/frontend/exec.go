@@ -113,7 +113,6 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		ints(machine)
 	case core.Div, core.Mod:
 		ints(machine)
-		divisor(e)
 	case core.Lt, core.Le:
 		ints(boolean)
 	case core.Eq, core.Ne:
@@ -185,12 +184,6 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 func arity(e *core.Expr, n int) {
 	if len(e.Args) != n {
 		core.Fail(e.Pos, "type", "expected %d arguments, found %d", n, len(e.Args))
-	}
-}
-
-func divisor(e *core.Expr) {
-	if e.Args[1].Kind != core.Num || e.Args[1].Num.Sign() == 0 {
-		core.Fail(e.Args[1].Pos, "unsupported", "the divisor must be a positive literal")
 	}
 }
 

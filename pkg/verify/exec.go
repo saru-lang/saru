@@ -66,7 +66,7 @@ func inRange(list, i *kernel.Term) *kernel.Term {
 // run gives an expression that executes its meaning, in the order the machine
 // follows, and claims whatever keeps it from going wrong.
 func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
-	if g.fn.Proof {
+	if g.ghost {
 		return g.meaning(e, st.env)
 	}
 	switch e.Kind {
@@ -116,6 +116,9 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		}
 	case core.Div, core.Mod:
 		claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
+		if n := e.Args[1]; n.Kind != core.Num || n.Num.Sign() == 0 {
+			claim("the divisor is positive", kernel.Lt(kernel.Num(0), args[1]))
+		}
 	case core.Fit:
 		if n := e.Args[0]; n.Kind != core.Num || n.Num.BitLen() > 8 {
 			claim("the value fits in u8", between(0, 255, out))

@@ -408,10 +408,14 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 
 	case rule == DivMod && (t.Op == OpDiv || t.Op == OpMod):
 		a, b := t.Args[0], t.Args[1]
-		if b.Op != OpNum || b.Num.Sign() <= 0 {
-			return refuse("a division by a positive literal")
-		}
 		q, r := Div(a, b), Mod(a, b)
+		if b.Op != OpNum {
+			return one(Or(Le(b, Num(0)), And(Eq(a, Add(Mul(b, q), r)), Le(Num(0), r), Lt(r, b),
+				Or(Lt(a, Num(0)), And(Le(Num(0), q), Le(q, a))))))
+		}
+		if b.Num.Sign() <= 0 {
+			return refuse("a positive divisor")
+		}
 		return one(Eq(a, Add(Mul(b, q), r)), Le(Num(0), r), Lt(r, b))
 
 	case rule == ConFacts && t.Op == OpCon:

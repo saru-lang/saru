@@ -72,6 +72,9 @@ func number(n *big.Int) *Value { return &Value{Kind: core.Int, I: n} }
 
 // pure computes the operations that mean the same in specs and in code.
 func pure(e *core.Expr, a []*Value) *Value {
+	if (e.Kind == core.Div || e.Kind == core.Mod) && a[1].I.Sign() <= 0 {
+		fail(e.Pos, "division by %s", a[1].I)
+	}
 	switch e.Kind {
 	case core.Num:
 		return number(e.Num)

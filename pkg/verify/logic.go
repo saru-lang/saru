@@ -52,6 +52,8 @@ type gen struct {
 	count int
 	bound map[*core.Expr]*kernel.Term
 	fn    *core.Fn
+	// ghost says that the statements at hand are steps of a proof.
+	ghost bool
 	name  string
 	entry env
 	rank  []*kernel.Term
@@ -323,6 +325,20 @@ func written(e *core.Expr) []*core.Expr {
 	return out
 }
 
+// domain names the values a quantifier speaks of and says which they are: one
+// variable v, the value it stands for, and what is true of v.
+func (g *gen) domain(e *core.Expr, in env, v *kernel.Term, guard []*kernel.Term, visit seen) (*kernel.Term, []*kernel.Term) {
+	switch len(e.Args) {
+	case 2:
+		l := g.term(e.Args[0], in, guard, visit)
+		return kernel.At(l, v), []*kernel.Term{kernel.Le(kernel.Num(0), v), kernel.Lt(v, kernel.Len(l))}
+	case 3:
+		lo, hi := g.term(e.Args[0], in, guard, visit), g.term(e.Args[1], in, guard, visit)
+		return v, []*kernel.Term{kernel.Le(lo, v), kernel.Lt(v, hi)}
+	}
+	return v, nil
+}
+
 func (g *gen) quantified(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kernel.Term {
 	if cases := written(e); cases != nil {
 		all := make([]*kernel.Term, len(cases))
@@ -335,17 +351,7 @@ func (g *gen) quantified(e *core.Expr, in env, guard []*kernel.Term, visit seen)
 		return kernel.Or(all...)
 	}
 	v := g.binder(e)
-	of := v
-	var domain []*kernel.Term
-	switch len(e.Args) {
-	case 2:
-		l := g.term(e.Args[0], in, guard, visit)
-		of = kernel.At(l, v)
-		domain = []*kernel.Term{kernel.Le(kernel.Num(0), v), kernel.Lt(v, kernel.Len(l))}
-	case 3:
-		lo, hi := g.term(e.Args[0], in, guard, visit), g.term(e.Args[1], in, guard, visit)
-		domain = []*kernel.Term{kernel.Le(lo, v), kernel.Lt(v, hi)}
-	}
+	of, domain := g.domain(e, in, v, guard, visit)
 	var out []*kernel.Term
 	for _, d := range domain {
 		out = append(out, kernel.Not(d))

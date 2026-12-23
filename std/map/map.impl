@@ -1,0 +1,202 @@
+use std.text;
+
+struct Entry { key: Vec<u8>, value: i64 }
+
+# buckets[hash(key) % len(buckets)] lists where the entries with that hash are.
+struct Map { entries: Vec<Entry>, buckets: Vec<Vec<i64>> }
+
+def map_hash(key: bytes, n: int) -> h: int:
+    decreases n
+    check 0 <= h < 1000003
+    if n <= 0: return 7
+    return (map_hash(key, n - 1) * 31 + key[n - 1]) % 1000003
+
+def map_home(buckets: list[list[int]], key: bytes) -> int:
+    return map_hash(key, len(key)) % len(buckets)
+
+def map_listed(buckets: list[list[int]], key: bytes, i: int) -> bool:
+    return any(j == i for j in buckets[map_home(buckets, key)])
+
+def map_indexed(buckets: list[list[int]], entries: list[Entry], n: int) -> bool:
+    return len(buckets) > 0
+        and all(all(0 <= i < n for i in b) for b in buckets)
+        and all(map_listed(buckets, entries[i].key, i) for i in range(n))
+
+def map_unique(entries: list[Entry]) -> bool:
+    return all(map_find(entries, entries[i].key, len(entries)) == i for i in range(len(entries)))
+
+def map_ok(m: Map) -> bool:
+    return map_unique(m.entries) and map_indexed(m.buckets, m.entries, len(m.entries))
+
+fn map_hash(key: &[u8]) -> i64
+    ensures result == map_hash(key, len(key))
+    ensures 0 <= result < 1000003
+{
+    let mut h: i64 = 7;
+    for i in range(len(key))
+        invariant h == map_hash(key, i)
+        invariant 0 <= h < 1000003
+    {
+        h = (h * 31 + key[i]) % 1000003;
+    }
+    return h;
+}
+
+fn map_new() -> Map
+    ensures map_ok(result)
+    ensures result.entries == []
+{
+    let mut buckets: Vec<Vec<i64>> = [];
+    push(&mut buckets, []);
+    return Map([], buckets);
+}
+
+fn map_find(m: &Map, key: &[u8]) -> i64
+    requires map_ok(m)
+    ensures result == map_find(m.entries, key, len(m.entries))
+    ensures -1 <= result < len(m.entries)
+{
+    let home: i64 = map_hash(&key) % len(m.buckets);
+    for j in range(len(m.buckets[home]))
+        invariant all(m.entries[m.buckets[home][k]].key != key for k in range(j))
+    {
+        let i: i64 = m.buckets[home][j];
+        if equal(&m.entries[i].key, &key) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn map_get(m: &Map, key: &[u8], missing: i64) -> i64
+    requires map_ok(m)
+    ensures result == map_get(m.entries, key, missing)
+{
+    let at: i64 = map_find(&m, &key);
+    if at == -1 {
+        return missing;
+    }
+    return m.entries[at].value;
+}
+
+# Adding i to its home bucket keeps every other entry listed.
+proof fn map_list(buckets: list[list[int]], entries: list[Entry], i: int, home: int)
+    requires map_indexed(buckets, entries, i) and 0 <= i < len(entries)
+    requires home == map_home(buckets, entries[i].key)
+    ensures map_indexed(set(buckets, home, buckets[home] + [i]), entries, i + 1)
+{
+    ghost let next = set(buckets, home, buckets[home] + [i]);
+    assert next[home] == buckets[home] + [i];
+    assert next[home][len(buckets[home])] == i;
+    assert map_listed(next, entries[i].key, i);
+    assert all(map_listed(next, entries[k].key, k) for k in range(i)) {
+        ghost let there = map_home(buckets, entries[k].key);
+        assert map_home(next, entries[k].key) == there;
+        assert map_listed(buckets, entries[k].key, k);
+        assert there == home or next[there] == buckets[there];
+        assert all(next[there][j] == buckets[there][j] for j in range(len(buckets[there])));
+    }
+    assert all(all(0 <= j < i + 1 for j in b) for b in next) {
+        assert all(all(0 <= j < i for j in b) for b in buckets);
+    }
+}
+
+fn map_index(entries: &[Entry], width: i64) -> Vec<Vec<i64>>
+    requires width > 0
+    ensures map_indexed(result, entries, len(entries))
+{
+    let mut buckets: Vec<Vec<i64>> = [];
+    for i in range(width)
+        invariant len(buckets) == i
+        invariant all(len(b) == 0 for b in buckets)
+    {
+        push(&mut buckets, []);
+    }
+    for i in range(len(entries))
+        invariant map_indexed(buckets, entries, i)
+    {
+        let home: i64 = map_hash(&entries[i].key) % len(buckets);
+        proof map_list(buckets, entries, i, home);
+        push(&mut buckets[home], i);
+    }
+    return buckets;
+}
+
+# Lookups depend on nothing but the keys.
+proof fn map_find_keys(a: list[Entry], b: list[Entry], key: bytes, n: int)
+    requires n <= len(a) and n <= len(b)
+    requires all(a[i].key == b[i].key for i in range(n))
+    ensures map_find(a, key, n) == map_find(b, key, n)
+    decreases n
+{
+    if n > 0 {
+        proof map_find_keys(a, b, key, n - 1);
+    }
+}
+
+# Entries with the same keys can share their buckets.
+proof fn map_same_keys(a: list[Entry], b: list[Entry], buckets: list[list[int]])
+    requires len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    requires map_unique(a) and map_indexed(buckets, a, len(a))
+    ensures map_unique(b) and map_indexed(buckets, b, len(b))
+{
+    assert all(map_find(b, b[i].key, len(b)) == i for i in range(len(b))) {
+        proof map_find_keys(a, b, b[i].key, len(b));
+    }
+    assert all(map_listed(buckets, b[i].key, i) for i in range(len(b))) {
+        assert map_listed(buckets, a[i].key, i);
+    }
+}
+
+# A new key at the end leaves the others where they were.
+proof fn map_append(a: list[Entry], e: Entry)
+    requires map_unique(a) and map_find(a, e.key, len(a)) == -1
+    ensures map_unique(a + [e])
+{
+    ghost let b = a + [e];
+    assert all(map_find(b, b[i].key, len(b)) == i for i in range(len(b))) {
+        if i < len(a) {
+            proof map_find_keys(a, b, b[i].key, len(a));
+            proof map_find_absent(a, e.key, i, len(a));
+        }
+    }
+}
+
+proof fn map_find_absent(a: list[Entry], key: bytes, i: int, n: int)
+    requires map_find(a, key, n) == -1 and 0 <= i < n
+    ensures a[i].key != key
+    decreases n
+{
+    if i < n - 1 {
+        proof map_find_absent(a, key, i, n - 1);
+    }
+}
+
+fn map_put(m: &mut Map, key: &[u8], value: i64)
+    requires map_ok(m)
+    ensures map_ok(m)
+    ensures m.entries == map_put(old(m).entries, key, value)
+{
+    let at: i64 = map_find(&m, &key);
+    if at >= 0 {
+        proof map_same_keys(m.entries, set(m.entries, at, Entry(key, value)), m.buckets);
+        m.entries[at].value = value;
+        return;
+    }
+    proof map_append(m.entries, Entry(key, value));
+    ghost let entries = m.entries + [Entry(key, value)];
+    if len(m.entries) >= 2 * len(m.buckets) {
+        push(&mut m.entries, Entry(clone(&key), value));
+        m.buckets = map_index(&m.entries, 4 * len(m.buckets));
+        return;
+    }
+    let home: i64 = map_hash(&key) % len(m.buckets);
+    assert map_indexed(m.buckets, entries, len(m.entries)) {
+        assert all(map_listed(m.buckets, entries[i].key, i) for i in range(len(m.entries))) {
+            assert map_listed(m.buckets, m.entries[i].key, i);
+        }
+    }
+    proof map_list(m.buckets, entries, len(m.entries), home);
+    push(&mut m.buckets[home], len(m.entries));
+    push(&mut m.entries, Entry(clone(&key), value));
+}

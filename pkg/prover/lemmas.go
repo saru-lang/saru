@@ -149,7 +149,7 @@ func (s *search) define(k known, try maker) *result {
 	case kernel.OpTag:
 		return give(kernel.TagRange, t, k.gen)
 	case kernel.OpDiv, kernel.OpMod:
-		if t.Args[1].Op == kernel.OpNum && t.Args[1].Num.Sign() > 0 {
+		if t.Args[1].Op != kernel.OpNum || t.Args[1].Num.Sign() > 0 {
 			return give(kernel.DivMod, t, k.gen)
 		}
 	case kernel.OpApp:
@@ -209,7 +209,7 @@ func (s *search) congruences(terms []known, try maker) *result {
 			}
 			name += fmt.Sprintf(",%d", s.eq.find(a))
 		}
-		if !ints || k.t.Op == kernel.OpIte || k.t.Op == kernel.OpDiv || k.t.Op == kernel.OpMod {
+		if !ints || k.t.Op == kernel.OpIte {
 			continue
 		}
 		if groups[name] == nil {

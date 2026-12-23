@@ -416,6 +416,10 @@ func (p *parser) stmt() []*core.Stmt {
 		s.Kind, s.Ghost, s.Expr = core.Do, true, p.expr()
 	case p.accept("assert"):
 		s.Kind, s.Ghost, s.Expr = core.Assert, true, p.expr()
+		if p.is("{") {
+			s.Then = p.block()
+			return []*core.Stmt{s}
+		}
 	case p.accept("return"):
 		s.Kind = core.Return
 		if !p.is(";") {

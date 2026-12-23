@@ -75,11 +75,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		sub(1, integer)
 		e.Type = integer
-	case core.Sub, core.Mul:
+	case core.Sub, core.Mul, core.Div, core.Mod:
 		return both(integer, integer)
-	case core.Div, core.Mod:
-		both(integer, integer)
-		divisor(e)
 	case core.Lt, core.Le:
 		return both(integer, boolean)
 	case core.Eq, core.Ne:

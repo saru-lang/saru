@@ -39,6 +39,8 @@ type checker struct {
 	taken  map[string]int
 	called []string
 	spec   bool
+	// proof says that the statements being checked are steps of a proof.
+	proof  bool
 	fnc    *core.Fn
 	result *core.Type
 
@@ -106,7 +108,7 @@ func (c *checker) implements(f *core.Fn) {
 
 func (c *checker) fn(f *core.Fn) {
 	c.begin(f.Params, f.Pos)
-	c.fnc = f
+	c.fnc, c.proof = f, f.Proof
 	f.Locals = map[string]core.Param{}
 	for i, e := range f.Requires {
 		f.Requires[i] = c.ghost(e, boolean)
@@ -181,7 +183,7 @@ func (c *checker) declare(pos core.Pos, name string, b *binding) {
 	}
 	b.id = c.unique(name)
 	c.scope[name] = b
-	if b.ghost || c.fnc == nil || c.fnc.Proof {
+	if b.ghost || c.fnc == nil || c.proof {
 		return
 	}
 	c.fnc.Locals[b.id] = core.Param{Name: b.id, Type: b.typ, Mode: b.mode}
@@ -261,8 +263,7 @@ func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)
 }
 
 func (c *checker) stmt(s *core.Stmt) {
-	proof := c.fnc.Proof
-	if proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
+	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
 		core.Fail(s.Pos, "ghost", "a proof fn holds only ghost let, proof calls, assert, if, match and return")
 	}
 	switch s.Kind {
@@ -289,7 +290,11 @@ func (c *checker) stmt(s *core.Stmt) {
 			core.Fail(s.Pos, "unused-result", "the result is not used")
 		}
 	case core.Assert:
+		name := s.Expr.Name
 		s.Expr = c.ghost(s.Expr, boolean)
+		if s.Then != nil {
+			c.steps(s, name)
+		}
 	case core.Block:
 		s.Then = c.block(s.Then)
 	case core.If:
@@ -306,6 +311,9 @@ func (c *checker) stmt(s *core.Stmt) {
 	case core.Match:
 		c.match(s)
 	case core.Return:
+		if c.proof && !c.fnc.Proof {
+			core.Fail(s.Pos, "ghost", "the steps of an assert cannot return")
+		}
 		if (s.Expr == nil) != (c.fnc.Result.Kind == core.Unit) {
 			core.Fail(s.Pos, "type", "this function returns %s", c.fnc.Result)
 		}
@@ -320,8 +328,29 @@ func (c *checker) stmt(s *core.Stmt) {
 	}
 }
 
+// steps checks the proof given with an assert. When the assert is about all
+// values of a variable, the steps speak of one of them by its name.
+func (c *checker) steps(s *core.Stmt, name string) {
+	outer := c.proof
+	c.proof = true
+	run := func(string) { s.Then = c.block(s.Then) }
+	if e := s.Expr; e.Kind == core.All {
+		t := integer
+		if len(e.Args) == 2 {
+			t = e.Args[0].Type.Elem
+		}
+		c.within(name, t, func(string) {
+			c.scope[name].id = e.Name
+			run("")
+		})
+	} else {
+		run("")
+	}
+	c.proof = outer
+}
+
 func (c *checker) condition(e *core.Expr) *core.Expr {
-	if c.fnc.Proof {
+	if c.proof {
 		return c.ghost(e, boolean)
 	}
 	return c.value(e, boolean)
@@ -360,19 +389,19 @@ func (c *checker) while(s *core.Stmt) {
 }
 
 func (c *checker) match(s *core.Stmt) {
-	if s.Expr.Kind == core.Call && !c.fnc.Proof && c.variants[s.Expr.Name].decl == nil {
+	if s.Expr.Kind == core.Call && !c.proof && c.variants[s.Expr.Name].decl == nil {
 		c.matchCall(s)
 		return
 	}
 	var t *core.Type
 	var root *binding
 	if s.Take {
-		if c.fnc.Proof || s.Expr.Kind != core.Var {
+		if c.proof || s.Expr.Kind != core.Var {
 			core.Fail(s.Pos, "moved", "match take needs a variable that holds the value")
 		}
 		s.Expr = c.value(s.Expr, nil)
 		t = s.Expr.Type
-	} else if c.fnc.Proof {
+	} else if c.proof {
 		s.Expr = c.ghost(s.Expr, nil)
 		t = s.Expr.Type
 	} else {
@@ -397,7 +426,7 @@ func (c *checker) match(s *core.Stmt) {
 			c.scope[k] = v
 		}
 		fields := decl.Logic[a.Variant].Fields
-		if !c.fnc.Proof {
+		if !c.proof {
 			fields = decl.Machine[a.Variant].Fields
 		}
 		var held []string
@@ -409,7 +438,7 @@ func (c *checker) match(s *core.Stmt) {
 			if n == "_" {
 				continue
 			}
-			b := &binding{typ: fields[k].Type, ghost: c.fnc.Proof, bound: !s.Take}
+			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Take}
 			if !s.Take && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec) {
 				b.mode = core.Ref
 			}

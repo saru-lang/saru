@@ -215,7 +215,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term) []contract
 }
 
 func (g *gen) function(f *core.Fn) {
-	g.fn, g.name, g.count = f, f.Name, 0
+	g.fn, g.ghost, g.name, g.count = f, f.Proof, f.Name, 0
 	st := &state{env: env{}}
 	in := env{}
 	for _, p := range f.Params {
@@ -272,7 +272,11 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		rest(st)
 	case core.Assert:
 		f := g.meaning(s.Expr, st.env)
-		g.prove(st, s.Pos, "the assertion holds", f)
+		if s.Then == nil {
+			g.prove(st, s.Pos, "the assertion holds", f)
+		} else {
+			g.steps(s, st.fork())
+		}
 		st.assume(f)
 		rest(st)
 	case core.Block:
@@ -297,9 +301,26 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	}
 }
 
+// steps proves an assert from the steps given with it.
+func (g *gen) steps(s *core.Stmt, st *state) {
+	outer := g.ghost
+	g.ghost = true
+	goal := s.Expr
+	if goal.Kind == core.All {
+		v, domain := g.domain(goal, st.env, g.fresh(goal.Name, kernel.Int), nil, nil)
+		st.assume(domain...)
+		st.env[goal.Name] = v
+		goal = goal.Args[len(goal.Args)-1]
+	}
+	g.block(s.Then, st, func(st *state) {
+		g.prove(st, s.Pos, "the assertion holds", g.meaning(goal, st.env))
+	})
+	g.ghost = outer
+}
+
 func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 	var t *kernel.Term
-	if g.fn.Proof {
+	if g.ghost {
 		t = g.meaning(s.Expr, st.env)
 	} else {
 		t = g.place(st, s.Expr).term
@@ -308,7 +329,7 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 		arm := st.fork()
 		arm.assume(hasTag(t, a.Variant))
 		arm.env = g.bind(a, t, arm.env)
-		if !g.fn.Proof {
+		if !g.ghost {
 			for i, f := range g.prog.Type(s.Expr.Type.Name).Machine[a.Variant].Fields {
 				if a.Binds[i] != "_" {
 					arm.assume(g.stored(arm.env[a.Binds[i]], f.Type)...)
