@@ -18,6 +18,9 @@ import (
 	"github.com/saltbo/attest/pkg/verify"
 )
 
+// library finds the modules that come with the toolchain.
+func library(string) map[string]string { return nil }
+
 const lockFile = "spec.lock"
 
 type Result struct {
@@ -74,7 +77,7 @@ func Check(dir string) (*Result, error) {
 		return nil, err
 	}
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
-	prog, d := frontend.Load(files)
+	prog, d := frontend.Load(files, library)
 	if d != nil {
 		r.Diagnostics = append(r.Diagnostics, d)
 		return r, nil
@@ -117,7 +120,7 @@ func Approve(dir string) error {
 	if err != nil {
 		return err
 	}
-	if _, d := frontend.Load(files); d != nil {
+	if _, d := frontend.Load(files, library); d != nil {
 		return d
 	}
 	return os.WriteFile(filepath.Join(dir, lockFile), []byte(specDigest(files)+"\n"), 0o644)
@@ -125,7 +128,7 @@ func Approve(dir string) error {
 
 // Build writes an executable that runs fn. It writes nothing unless every
 // obligation of the package is proved.
-func Build(dir, fn, out string) (*Result, error) {
+func Build(dir, fn, out string, checkMemory bool) (*Result, error) {
 	r, err := Check(dir)
 	if err != nil || !r.OK {
 		return r, err
@@ -134,7 +137,7 @@ func Build(dir, fn, out string) (*Result, error) {
 	if f == nil || f.Proof {
 		return nil, fmt.Errorf("there is no fn named %s", fn)
 	}
-	code, err := arm64.Program(r.program, f)
+	code, err := arm64.Program(r.program, f, checkMemory)
 	if err != nil {
 		return nil, err
 	}

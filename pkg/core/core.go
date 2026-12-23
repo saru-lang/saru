@@ -15,22 +15,62 @@ type Pos struct {
 
 func (p Pos) String() string { return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Col) }
 
-type Type uint8
+type TypeKind uint8
 
 const (
-	None Type = iota
-	Int
+	Unit TypeKind = iota
+	Int           // unbounded, in specifications and proofs only
+	I64
+	U8
 	Bool
-	List
+	List  // a mathematical list, in specifications and proofs only
+	Slice // elements owned by someone else
+	Vec   // elements this value owns
+	Named
 )
 
-func (t Type) String() string { return [...]string{"nothing", "int", "bool", "list[int]"}[t] }
+type Type struct {
+	Kind TypeKind
+	Name string
+	Elem *Type
+}
+
+func (t *Type) String() string {
+	switch t.Kind {
+	case List:
+		return "list[" + t.Elem.String() + "]"
+	case Slice:
+		return "[" + t.Elem.String() + "]"
+	case Vec:
+		return "Vec<" + t.Elem.String() + ">"
+	case Named:
+		return t.Name
+	}
+	return [...]string{"nothing", "int", "i64", "u8", "bool"}[t.Kind]
+}
+
+func (t *Type) IsInt() bool { return t.Kind == Int || t.Kind == I64 || t.Kind == U8 }
+func (t *Type) IsSeq() bool { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
+
+// Logic returns the type's mathematical counterpart, which proofs reason about.
+func (t *Type) Logic() *Type {
+	switch {
+	case t.IsInt():
+		return &Type{Kind: Int}
+	case t.IsSeq():
+		return &Type{Kind: List, Elem: t.Elem.Logic()}
+	}
+	return t
+}
+
+func Same(a, b *Type) bool { return a.String() == b.String() }
 
 type Kind uint8
 
 const (
 	Num Kind = iota
 	Truth
+	Text // a byte string; Name holds the bytes
 	Var
 	Old
 	Neg
@@ -47,29 +87,80 @@ const (
 	And
 	Or
 	Cond
-	Call
+	Call    // a def in a proof, an fn in code that runs
+	Builtin // push, pop, replace, clone
 	Index
+	SliceOf
 	Len
+	Size
 	Set
+	Concat
+	ListOf // the elements in Args
+	Make   // a value of a declared type, variant Variant
+	Field  // field Index of variant Variant
+	Is     // tests for variant Variant
+	LetIn  // binds Name to Args[0] in Args[1]
+	Case   // Args[0] is matched, Arms choose the result
+	Borrow // Mut says how
+	Fit    // an i64 that must be shown to fit in a u8
 	All
 	Any
 )
 
-// Expr is a pure expression. All and Any bind Name; their Args are
-// [body], [list, body] or [low, high, body].
+// Expr is an expression. All and Any bind Name; their Args are [body],
+// [list, body] or [low, high, body].
 type Expr struct {
-	Kind Kind
-	Pos  Pos
-	Type Type
-	Name string
-	Num  *big.Int
-	Args []*Expr
+	Kind    Kind
+	Pos     Pos
+	Type    *Type
+	Name    string
+	Num     *big.Int
+	Args    []*Expr
+	Variant int
+	Index   int
+	Mut     bool
+	Move    bool
+	Arms    []*Arm
 }
+
+// Arm is one case of a match. Binds names the variant's fields, "_" for none.
+type Arm struct {
+	Pos     Pos
+	Name    string
+	Variant int
+	Binds   []string
+	Result  *Expr
+	Body    []*Stmt
+}
+
+type Mode uint8
+
+const (
+	Own Mode = iota
+	Ref
+	MutRef
+)
 
 type Param struct {
 	Name string
-	Type Type
-	Mut  bool
+	Type *Type
+	Mode Mode
+}
+
+type Variant struct {
+	Name   string
+	Fields []Param
+}
+
+// TypeDecl declares a struct, which has one variant of the same name, or an
+// enum. Logic holds mathematical field types, Machine the stored ones; Machine
+// is nil for a type that only proofs use.
+type TypeDecl struct {
+	Pos     Pos
+	Name    string
+	Struct  bool
+	Logic   []Variant
+	Machine []Variant
 }
 
 // Def is a total function of the specification language.
@@ -77,9 +168,11 @@ type Def struct {
 	Pos       Pos
 	Name      string
 	Params    []Param
-	Result    Type
-	Decreases *Expr
+	Result    *Type
+	Decreases []*Expr
 	Body      *Expr
+	Group     int
+	Ghost     bool
 }
 
 // Spec states what an implementation must do, either by computing the answer
@@ -99,12 +192,13 @@ type StmtKind uint8
 const (
 	Let StmtKind = iota
 	Assign
-	Store
+	Do
 	If
 	While
-	CallStmt
+	Match
 	Assert
 	Return
+	Free
 )
 
 type Stmt struct {
@@ -112,17 +206,20 @@ type Stmt struct {
 	Pos        Pos
 	Name       string
 	Ghost      bool
-	Declares   bool
 	Mut        bool
-	Type       Type
-	Index      *Expr
+	Type       *Type
+	Place      *Expr
 	Expr       *Expr
 	Then       []*Stmt
 	Else       []*Stmt
+	Arms       []*Arm
 	Invariants []*Expr
-	Decreases  *Expr
-	Callee     string
-	Args       []*Expr
+	Decreases  []*Expr
+	// DropOld says that an assignment replaces a live value that owns memory.
+	DropOld bool
+	// Drops names the variables whose memory is freed: by Return before it
+	// leaves, by Free in place.
+	Drops []string
 }
 
 type Fn struct {
@@ -130,19 +227,23 @@ type Fn struct {
 	Name       string
 	Proof      bool
 	Params     []Param
-	Result     Type
+	Result     *Type
 	Implements *Spec
 	Requires   []*Expr
 	Ensures    []*Expr
-	Decreases  *Expr
+	Decreases  []*Expr
 	Body       []*Stmt
+	Group      int
+	// Locals holds every variable that exists at run time. A match binds an
+	// aggregate field by reference.
+	Locals map[string]Param
 }
 
 // Output is the parameter whose final value is the function's result, when it
 // returns none.
 func (f *Fn) Output() string {
 	for _, p := range f.Params {
-		if p.Mut {
+		if p.Mode == MutRef {
 			return p.Name
 		}
 	}
@@ -150,34 +251,71 @@ func (f *Fn) Output() string {
 }
 
 type Program struct {
+	Types []*TypeDecl
 	Defs  []*Def
 	Specs []*Spec
 	Fns   []*Fn
+
+	types map[string]*TypeDecl
+	defs  map[string]*Def
+	fns   map[string]*Fn
 }
 
-func (p *Program) Def(name string) *Def {
+func (p *Program) Index() {
+	p.types, p.defs, p.fns = map[string]*TypeDecl{}, map[string]*Def{}, map[string]*Fn{}
+	for _, t := range p.Types {
+		p.types[t.Name] = t
+	}
 	for _, d := range p.Defs {
-		if d.Name == name {
-			return d
-		}
+		p.defs[d.Name] = d
 	}
-	return nil
+	for _, f := range p.Fns {
+		p.fns[f.Name] = f
+	}
 }
 
-func (p *Program) Fn(name string) *Fn {
-	for _, f := range p.Fns {
-		if f.Name == name {
-			return f
-		}
-	}
-	return nil
-}
+func (p *Program) Type(name string) *TypeDecl { return p.types[name] }
+func (p *Program) Def(name string) *Def       { return p.defs[name] }
+func (p *Program) Fn(name string) *Fn         { return p.fns[name] }
 
 func (p *Program) Spec(name string) *Spec {
 	for _, s := range p.Specs {
 		if s.Name == name {
 			return s
 		}
+	}
+	return nil
+}
+
+// Owns says whether a value of type t holds memory that must be freed, and so
+// moves instead of being copied.
+func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
+
+func (p *Program) owns(t *Type, seen map[string]bool) bool {
+	if t.Kind == Vec {
+		return true
+	}
+	if t.Kind != Named || seen[t.Name] {
+		return false
+	}
+	seen[t.Name] = true
+	for _, v := range p.types[t.Name].Machine {
+		for _, f := range v.Fields {
+			if p.owns(f.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Root returns the variable a place starts from, or nil when e is no place.
+func Root(e *Expr) *Expr {
+	for e.Kind == Field || e.Kind == Index {
+		e = e.Args[0]
+	}
+	if e.Kind == Var {
+		return e
 	}
 	return nil
 }

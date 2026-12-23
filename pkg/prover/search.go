@@ -29,7 +29,7 @@ type pending struct {
 // search is a tableau prover. Every step it takes is computed by the kernel's
 // own Apply, so what it returns can be replayed by kernel.Check.
 type search struct {
-	env      kernel.Env
+	env      *kernel.Env
 	scope    map[int]*kernel.Term
 	gens     map[int]int
 	byKey    map[int]int
@@ -40,6 +40,8 @@ type search struct {
 	closed   map[int]bool
 	lemmas   map[string]bool
 	arith    *simplex
+	eq       *classes
+	differ   []int
 	undo     []func()
 	steps    []pending
 	next     int
@@ -52,12 +54,12 @@ const (
 	stepBudget    = 60000
 )
 
-func Prove(env kernel.Env, sq kernel.Sequent) *kernel.Step {
+func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
 	for limit := 1; limit <= maxGeneration; limit++ {
 		s := &search{
 			env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 			termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-			arith: newSimplex(), limit: limit, budget: stepBudget,
+			arith: newSimplex(), eq: newClasses(), limit: limit, budget: stepBudget,
 		}
 		as := sq.Assumptions()
 		s.next = len(as)
@@ -107,16 +109,14 @@ func (s *search) wrap(mark int, r *result) *result {
 		step := *p.step
 		step.Next = []*kernel.Step{r.step}
 		r.step = &step
-		if needsHyp(step.Rule) {
-			r.uses[step.Hyp] = true
+		for _, h := range step.Hyps {
+			if h >= 0 {
+				r.uses[h] = true
+			}
 		}
 	}
 	s.steps = s.steps[:mark]
 	return r
-}
-
-func needsHyp(r kernel.Rule) bool {
-	return r == kernel.Conj || r == kernel.Split || r == kernel.Inst || r == kernel.Skolem
 }
 
 func (s *search) take(step *kernel.Step, gen int) *result {
@@ -152,17 +152,21 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		delete(s.byKey, key)
 	})
 	if f.Op == kernel.OpFalse {
-		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyp: id}, id)
+		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
 	}
 	if other, ok := s.byKey[kernel.Not(f).Key()]; ok {
-		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyp: id, Other: other}, id, other)
+		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id, other}}, id, other)
 	}
-	s.collect(f, gen)
+	if r := s.collect(f, gen); r != nil {
+		return r
+	}
 	if b := kernel.LinearBound(f); b != nil {
 		if why := s.arith.assert(id, b); why != nil {
 			return linearLeaf(why)
 		}
-		return nil
+	}
+	if r := s.relate(id, f, gen); r != nil {
+		return r
 	}
 	negated := f.Op == kernel.OpNot
 	inner := f
@@ -171,54 +175,41 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	}
 	switch {
 	case !negated && f.Op == kernel.OpAnd, negated && inner.Op == kernel.OpOr:
-		return s.take(&kernel.Step{Rule: kernel.Conj, Hyp: id}, gen)
+		return s.take(&kernel.Step{Rule: kernel.Conj, Hyps: []int{id}}, gen)
 	case !negated && f.Op == kernel.OpForall:
 		s.alls = append(s.alls, id)
 		s.undo = append(s.undo, func() { s.alls = s.alls[:len(s.alls)-1] })
 	case negated && inner.Op == kernel.OpForall:
 		w := kernel.Var(fmt.Sprintf("sk!%d", s.next), inner.Args[0].Sort)
-		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyp: id, Term: w}, gen)
-	case f.Op == kernel.OpOr, negated && (inner.Op == kernel.OpAnd || inner.Op == kernel.OpEq):
+		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
+	case kernel.Cases(f) != nil:
 		s.ors = append(s.ors, id)
 		s.undo = append(s.undo, func() { s.ors = s.ors[:len(s.ors)-1] })
 	}
 	return nil
 }
 
-func (s *search) collect(t *kernel.Term, gen int) {
-	if t.Closed() && len(t.Args) > 0 && (t.Sort != kernel.Bool || t.Op == kernel.OpApp) {
-		key := t.Key()
-		if t.Sort == kernel.Int && (t.Op == kernel.OpAdd || t.Op == kernel.OpMul) {
-			key = 0
-		}
-		if key != 0 && !s.termSeen[key] {
-			s.termSeen[key] = true
-			s.terms = append(s.terms, known{t, gen})
-			s.undo = append(s.undo, func() {
-				delete(s.termSeen, key)
-				s.terms = s.terms[:len(s.terms)-1]
-			})
-		}
-	}
+func (s *search) collect(t *kernel.Term, gen int) *result {
 	for _, a := range t.Args {
-		s.collect(a, gen)
+		if r := s.collect(a, gen); r != nil {
+			return r
+		}
 	}
-}
-
-func (s *search) disjuncts(id int) []*kernel.Term {
-	f := s.scope[id]
-	if f.Op == kernel.OpOr {
-		return f.Args
+	atom := t.Sort != kernel.Bool || t.Op == kernel.OpApp || t.Op == kernel.OpAt || t.Op == kernel.OpField
+	if !atom || !t.Closed() || t.Op == kernel.OpNum || t.Op == kernel.OpAdd || t.Op == kernel.OpMul {
+		return nil
 	}
-	in := f.Args[0]
-	if in.Op == kernel.OpEq {
-		return []*kernel.Term{kernel.Lt(in.Args[0], in.Args[1]), kernel.Lt(in.Args[1], in.Args[0])}
+	key := t.Key()
+	if s.termSeen[key] {
+		return nil
 	}
-	out := make([]*kernel.Term, len(in.Args))
-	for i, a := range in.Args {
-		out[i] = kernel.Not(a)
-	}
-	return out
+	s.termSeen[key] = true
+	s.terms = append(s.terms, known{t, gen})
+	s.undo = append(s.undo, func() {
+		delete(s.termSeen, key)
+		s.terms = s.terms[:len(s.terms)-1]
+	})
+	return s.sign(t, gen)
 }
 
 func (s *search) refuted(f *kernel.Term) bool {
@@ -251,6 +242,12 @@ func (s *search) refuted(f *kernel.Term) bool {
 	}
 	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpEq {
 		e := f.Args[0]
+		if s.eq.find(e.Args[0]) == s.eq.find(e.Args[1]) {
+			return true
+		}
+		if e.Args[0].Sort != kernel.Int {
+			return false
+		}
 		return s.refuted(kernel.Lt(e.Args[0], e.Args[1])) && s.refuted(kernel.Lt(e.Args[1], e.Args[0]))
 	}
 	return false
@@ -269,7 +266,7 @@ func (s *search) run() *result {
 			}
 			open := 0
 			satisfied = false
-			for _, d := range s.disjuncts(id) {
+			for _, d := range kernel.Cases(s.scope[id]) {
 				if _, ok := s.byKey[d.Key()]; ok || d.Op == kernel.OpTrue {
 					satisfied = true
 					break
@@ -315,8 +312,8 @@ func (s *search) wrapOrNil(mark int, r *result) *result {
 
 func (s *search) split(id int) *result {
 	s.budget--
-	step := &kernel.Step{Rule: kernel.Split, Hyp: id}
-	cases := s.disjuncts(id)
+	step := &kernel.Step{Rule: kernel.Split, Hyps: []int{id}}
+	cases := kernel.Cases(s.scope[id])
 	step.Out = s.next
 	s.next += len(cases)
 	uses := map[int]bool{id: true}

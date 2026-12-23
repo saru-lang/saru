@@ -1,0 +1,232 @@
+package frontend
+
+import "github.com/saltbo/attest/pkg/core"
+
+// ghost checks an expression of a spec or a proof. Its types are mathematical.
+func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
+	e = c.meaning(e, want)
+	if want != nil && !core.Same(e.Type, want) {
+		core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
+	}
+	return e
+}
+
+func (c *checker) within(name string, t *core.Type, run func(id string)) {
+	outer := c.scope
+	c.scope = map[string]*binding{}
+	for k, v := range outer {
+		c.scope[k] = v
+	}
+	delete(c.scope, name)
+	id := c.unique(name)
+	c.scope[name] = &binding{id: id, typ: t, ghost: true}
+	run(id)
+	c.scope = outer
+}
+
+func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
+	c.constant(e)
+	c.nullary(e)
+	sub := func(i int, t *core.Type) { e.Args[i] = c.ghost(e.Args[i], t) }
+	both := func(t, result *core.Type) *core.Expr {
+		sub(0, t)
+		sub(1, t)
+		e.Type = result
+		return e
+	}
+	seq := func(i int) *core.Type {
+		sub(i, nil)
+		if !e.Args[i].Type.IsSeq() {
+			core.Fail(e.Args[i].Pos, "type", "expected a list, found %s", e.Args[i].Type)
+		}
+		return e.Args[i].Type
+	}
+	switch e.Kind {
+	case core.Num:
+		e.Type = integer
+	case core.Truth:
+		e.Type = boolean
+	case core.Text:
+		e.Type = text
+	case core.Var:
+		b := c.lookup(e)
+		e.Name, e.Type = b.id, b.typ.Logic()
+	case core.Old:
+		b := c.scope[e.Name]
+		if b == nil || !b.param || c.fnc == nil {
+			core.Fail(e.Pos, "unknown-name", "old takes a parameter of the function")
+		}
+		e.Type = b.typ.Logic()
+	case core.Neg:
+		sub(0, integer)
+		e.Type = integer
+	case core.Not:
+		sub(0, boolean)
+		e.Type = boolean
+	case core.Add:
+		sub(0, want)
+		if t := e.Args[0].Type; t.IsSeq() {
+			e.Kind = core.Concat
+			sub(1, t)
+			e.Type = t
+			return e
+		} else if !t.IsInt() {
+			core.Fail(e.Pos, "type", "+ joins integers or lists, found %s", t)
+		}
+		sub(1, integer)
+		e.Type = integer
+	case core.Sub, core.Mul:
+		return both(integer, integer)
+	case core.Div, core.Mod:
+		both(integer, integer)
+		divisor(e)
+	case core.Lt, core.Le:
+		return both(integer, boolean)
+	case core.Eq, core.Ne:
+		if e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) == 0 {
+			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
+		}
+		sub(0, nil)
+		sub(1, e.Args[0].Type)
+		e.Type = boolean
+	case core.And, core.Or:
+		return both(boolean, boolean)
+	case core.Cond:
+		sub(0, boolean)
+		sub(1, want)
+		sub(2, e.Args[1].Type)
+		e.Type = e.Args[1].Type
+	case core.Index:
+		t := seq(0)
+		sub(1, integer)
+		e.Type = t.Elem
+	case core.SliceOf:
+		e.Type = seq(0)
+		sub(1, integer)
+		sub(2, integer)
+	case core.Len:
+		arity(e, 1)
+		seq(0)
+		e.Type = integer
+	case core.Size:
+		if c.spec {
+			core.Fail(e.Pos, "not-executable", "size belongs in a decreases clause or a proof")
+		}
+		arity(e, 1)
+		sub(0, nil)
+		e.Type = integer
+	case core.Set:
+		arity(e, 3)
+		e.Type = seq(0)
+		sub(1, integer)
+		sub(2, e.Type.Elem)
+	case core.ListOf:
+		var elem *core.Type
+		if want != nil && want.Kind == core.List {
+			elem = want.Elem
+		}
+		if elem == nil && len(e.Args) == 0 {
+			core.Fail(e.Pos, "type", "the element type of [] is not known here")
+		}
+		for i := range e.Args {
+			sub(i, elem)
+			elem = e.Args[i].Type
+		}
+		e.Type = &core.Type{Kind: core.List, Elem: elem}
+	case core.Call:
+		d := c.prog.Def(e.Name)
+		if d == nil {
+			core.Fail(e.Pos, "unknown-name", "there is no def named %s", e.Name)
+		}
+		if c.spec && d.Ghost {
+			core.Fail(e.Pos, "weakened-spec", "a spec cannot use %s, which the implementation defines", d.Name)
+		}
+		c.called = append(c.called, d.Name)
+		arity(e, len(d.Params))
+		for i, p := range d.Params {
+			sub(i, p.Type)
+		}
+		e.Type = d.Result
+	case core.Make:
+		fields := c.prog.Type(e.Type.Name).Logic[e.Variant].Fields
+		arity(e, len(fields))
+		for i, f := range fields {
+			sub(i, f.Type)
+		}
+	case core.Field:
+		sub(0, nil)
+		c.field(e, false)
+	case core.Is:
+		sub(0, nil)
+		c.test(e)
+	case core.LetIn:
+		sub(0, nil)
+		c.within(e.Name, e.Args[0].Type, func(id string) {
+			e.Name = id
+			sub(1, want)
+		})
+		e.Type = e.Args[1].Type
+	case core.Case:
+		sub(0, nil)
+		decl := c.arms(e.Pos, e.Args[0].Type, e.Arms)
+		for _, a := range e.Arms {
+			c.bind(a, decl.Logic[a.Variant].Fields, 0, func() {
+				a.Result = c.ghost(a.Result, want)
+				want = a.Result.Type
+			})
+		}
+		e.Type = want
+	case core.All, core.Any:
+		elem := integer
+		switch len(e.Args) {
+		case 1:
+			if c.spec {
+				core.Fail(e.Pos, "not-executable", "a spec quantifies over a range or a list, so it can run")
+			}
+		case 2:
+			elem = seq(0).Elem
+		case 3:
+			sub(0, integer)
+			sub(1, integer)
+		}
+		c.within(e.Name, elem, func(id string) {
+			e.Name = id
+			sub(len(e.Args)-1, boolean)
+		})
+		e.Type = boolean
+	default:
+		core.Fail(e.Pos, "ghost", "this expression cannot be used in a spec or a proof")
+	}
+	return e
+}
+
+func (c *checker) bind(a *core.Arm, fields []core.Param, i int, run func()) {
+	for i < len(a.Binds) && a.Binds[i] == "_" {
+		i++
+	}
+	if i == len(a.Binds) {
+		run()
+		return
+	}
+	c.within(a.Binds[i], fields[i].Type, func(id string) {
+		a.Binds[i] = id
+		c.bind(a, fields, i+1, run)
+	})
+}
+
+func (c *checker) proofCall(s *core.Stmt) {
+	e := s.Expr
+	var f *core.Fn
+	if e.Kind == core.Call {
+		f = c.prog.Fn(e.Name)
+	}
+	if f == nil || !f.Proof {
+		core.Fail(s.Pos, "unknown-name", "proof takes a call of a proof fn")
+	}
+	c.called = append(c.called, f.Name)
+	arity(e, len(f.Params))
+	for i, p := range f.Params {
+		e.Args[i] = c.ghost(e.Args[i], p.Type)
+	}
+	e.Type = nothing
+}

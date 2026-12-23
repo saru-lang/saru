@@ -83,18 +83,18 @@ spec clear(before: list[int]) -> after: list[int]:
 `
 	cases := []struct{ name, impl, code, counter string }{
 		{"wrong answer", `fn double(x: i64) -> i64 implements double { return x * 3; }`, "unproved", "double("},
-		{"overflow", `fn wide(x: i64) -> i64 implements wide { return x + 1; }`, "unproved", "wide(9223372036854775807) i64 overflow"},
+		{"overflow", `fn wide(x: i64) -> i64 implements wide { return x + 1; }`, "unproved", "wide(9223372036854775807) fails: i64 overflow"},
 		{"out of range", `fn first(xs: &[i64]) -> i64 implements first { return xs[len(xs)]; }`, "unproved", "out of range"},
 		{"endless loop", `fn double(x: i64) -> i64 implements double { while x == x decreases 0 { } return 2 * x; }`, "unproved", "does not finish"},
 		{"does nothing", `fn clear(xs: &mut [i64]) implements clear { }`, "unproved", "clear("},
 		{"weaker contract", `fn first(xs: &[i64]) -> i64 implements first requires len(xs) > 5 { return xs[0]; }`, "weakened-spec", ""},
 		{"circular lemma", `proof fn lie(x: int) ensures 1 == 2 decreases x { proof lie(x); }`, "unproved", ""},
 		{"lemma without measure", `proof fn lie(x: int) ensures 1 == 2 { proof lie(x); }`, "termination", ""},
-		{"lemma used before proof", `proof fn a() ensures 1 == 2 { proof b(); } proof fn b() ensures 1 == 2 { proof a(); }`, "unknown-name", ""},
+		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b(); } proof fn b() ensures 1 == 2 { proof a(); }`, "termination", ""},
 		{"ghost leaks", `fn double(x: i64) -> i64 implements double { ghost let y = 2 * x; return y; }`, "ghost", ""},
-		{"aliasing", `fn two(a: &mut [i64], b: &mut [i64]) { } fn clear(xs: &mut [i64]) implements clear { two(mut xs, mut xs); }`, "aliasing", ""},
+		{"aliasing", `fn two(a: &mut [i64], b: &mut [i64]) { } fn clear(xs: &mut [i64]) implements clear { two(&mut xs, &mut xs); }`, "aliasing", ""},
 		{"stale fact", `fn poke(xs: &mut [i64]) requires len(xs) > 0 { xs[0] = 1; }
-fn clear(xs: &mut [i64]) implements clear { if len(xs) == 1 { xs[0] = 0; poke(mut xs); assert xs[0] == 0; } }`, "unproved", ""},
+fn clear(xs: &mut [i64]) implements clear { if len(xs) == 1 { xs[0] = 0; poke(&mut xs); assert xs[0] == 0; } }`, "unproved", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -168,7 +168,7 @@ func TestMutants(t *testing.T) {
 							return
 						}
 						equivalent.Add(1)
-						prog, _ := frontend.Load(mutant)
+						prog, _ := frontend.Load(mutant, library)
 						for _, f := range prog.Fns {
 							if f.Implements == nil {
 								continue
@@ -192,7 +192,7 @@ func TestMutants(t *testing.T) {
 }
 
 func TestKernelRefusesAlteredProofs(t *testing.T) {
-	prog, d := frontend.Load(load(t, packages[0]))
+	prog, d := frontend.Load(load(t, packages[0]), library)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -257,7 +257,7 @@ fn even(n: i64) -> bool implements even { return n % 2 == 0; }
 	}
 	r := rand.New(rand.NewSource(7))
 	for _, s := range sources {
-		prog, d := frontend.Load(s)
+		prog, d := frontend.Load(s, library)
 		if d != nil {
 			t.Fatal(d)
 		}
@@ -265,7 +265,7 @@ fn even(n: i64) -> bool implements even { return n % 2 == 0; }
 			if f.Implements == nil {
 				continue
 			}
-			code, err := arm64.Program(prog, f)
+			code, err := arm64.Program(prog, f, true)
 			if errors.Is(err, nil) {
 				compare(t, r, prog, f, macho.Executable(code))
 			} else if f.Name != "find" {
@@ -281,21 +281,21 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 		t.Fatal(err)
 	}
 	for i := 0; i < 40; i++ {
-		var args []interp.Value
+		var args []*interp.Value
 		var text []string
 		for _, p := range f.Params {
 			ns := make([]int64, 1)
-			if p.Type == core.List {
+			if p.Type.IsSeq() {
 				ns = make([]int64, r.Intn(12))
 			}
 			for k := range ns {
 				ns[k] = r.Int63n(2100) - 1050
-				if p.Type == core.List && r.Intn(3) == 0 {
+				if p.Type.IsSeq() && r.Intn(3) == 0 {
 					ns[k] = int64(r.Uint64())
 				}
 				text = append(text, fmt.Sprint(ns[k]))
 			}
-			if p.Type == core.List {
+			if p.Type.IsSeq() {
 				args = append(args, interp.ListValue(ns...))
 			} else {
 				args = append(args, interp.IntValue(ns[0]))

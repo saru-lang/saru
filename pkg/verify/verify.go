@@ -72,11 +72,11 @@ func failure(o *Obligation) *core.Diagnostic {
 func fingerprint(o *Obligation) string {
 	h := sha256.New()
 	names := map[string]bool{}
-	for n := range o.Env {
+	for n := range o.Env.Defs {
 		names[n] = true
 	}
 	for _, n := range sortedNames(names) {
-		fmt.Fprintf(h, "%s %s %s\n", n, o.Env[n].Params, o.Env[n].Body)
+		fmt.Fprintf(h, "%s %s %s\n", n, o.Env.Defs[n].Params, o.Env.Defs[n].Body)
 	}
 	for _, f := range o.Sequent.Assumptions() {
 		fmt.Fprintln(h, f)

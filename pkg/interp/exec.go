@@ -1,0 +1,163 @@
+package interp
+
+import (
+	"math/big"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+func (m *machine) call(f *core.Fn, args []*Value) *Value {
+	defer m.enter()()
+	at := scope{}
+	for i, p := range f.Params {
+		at[p.Name] = args[i]
+	}
+	r, _ := m.block(f.Body, at)
+	return r
+}
+
+func (m *machine) place(e *core.Expr, at scope) *Value {
+	switch e.Kind {
+	case core.Var:
+		return at[e.Name]
+	case core.Field:
+		return m.place(e.Args[0], at).Parts[e.Index]
+	}
+	l := m.place(e.Args[0], at).Parts
+	i := m.run(e.Args[1], at).I
+	if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
+		fail(e.Pos, "index %s out of range for length %d", i, len(l))
+	}
+	return l[i.Int64()]
+}
+
+// run computes an expression that executes, with the machine's limits.
+func (m *machine) run(e *core.Expr, at scope) *Value {
+	m.tick()
+	switch e.Kind {
+	case core.Var, core.Field, core.Index:
+		v := m.place(e, at)
+		if e.Move {
+			moved := *v
+			return &moved
+		}
+		return v.copy()
+	case core.Len, core.Is:
+		return pure(e, []*Value{m.place(e.Args[0], at)})
+	case core.And:
+		return BoolValue(m.run(e.Args[0], at).B && m.run(e.Args[1], at).B)
+	case core.Or:
+		return BoolValue(m.run(e.Args[0], at).B || m.run(e.Args[1], at).B)
+	case core.Builtin:
+		return m.builtin(e, at)
+	case core.Call:
+		args := make([]*Value, len(e.Args))
+		for i, a := range e.Args {
+			if a.Kind == core.Borrow {
+				args[i] = m.place(a.Args[0], at)
+			} else {
+				args[i] = m.run(a, at)
+			}
+		}
+		return m.call(m.prog.Fn(e.Name), args)
+	}
+	args := make([]*Value, len(e.Args))
+	for i, a := range e.Args {
+		args[i] = m.run(a, at)
+	}
+	if e.Kind == core.Fit {
+		if n := args[0].I; n.Sign() < 0 || n.BitLen() > 8 {
+			fail(e.Pos, "%s does not fit in u8", n)
+		}
+		return args[0]
+	}
+	if (e.Kind == core.Div || e.Kind == core.Mod) && args[0].I.Sign() < 0 {
+		fail(e.Pos, "negative dividend")
+	}
+	v := pure(e, args)
+	if v.Kind == core.Int && !v.I.IsInt64() {
+		fail(e.Pos, "i64 overflow")
+	}
+	return v
+}
+
+func (m *machine) builtin(e *core.Expr, at scope) *Value {
+	var v *Value
+	if len(e.Args) > 1 {
+		v = m.run(e.Args[1], at)
+	}
+	p := m.place(e.Args[0].Args[0], at)
+	switch e.Name {
+	case "push":
+		p.Parts = append(p.Parts, v)
+		return &Value{}
+	case "pop":
+		n := len(p.Parts) - 1
+		if n < 0 {
+			fail(e.Pos, "pop from an empty Vec")
+		}
+		out := p.Parts[n]
+		p.Parts = p.Parts[:n:n]
+		return out
+	case "replace":
+		old := *p
+		*p = *v
+		return &old
+	}
+	return p.copy()
+}
+
+func (m *machine) block(b []*core.Stmt, at scope) (*Value, bool) {
+	for _, s := range b {
+		m.tick()
+		if s.Ghost {
+			continue
+		}
+		switch s.Kind {
+		case core.Let:
+			v := *m.run(s.Expr, at)
+			at[s.Name] = &v
+		case core.Assign:
+			v := *m.run(s.Expr, at)
+			*m.place(s.Place, at) = v
+		case core.Do:
+			m.run(s.Expr, at)
+		case core.If:
+			branch := s.Else
+			if m.run(s.Expr, at).B {
+				branch = s.Then
+			}
+			if r, done := m.block(branch, at); done {
+				return r, true
+			}
+		case core.While:
+			for m.run(s.Expr, at).B {
+				if r, done := m.block(s.Then, at); done {
+					return r, true
+				}
+			}
+		case core.Match:
+			v := m.place(s.Expr, at)
+			for _, a := range s.Arms {
+				if a.Variant != v.Variant {
+					continue
+				}
+				for i, n := range a.Binds {
+					if n != "_" {
+						at[n] = v.Parts[i]
+					}
+				}
+				if r, done := m.block(a.Body, at); done {
+					return r, true
+				}
+				break
+			}
+		case core.Return:
+			if s.Expr == nil {
+				return &Value{}, true
+			}
+			return m.run(s.Expr, at), true
+		}
+	}
+	return &Value{}, false
+}

@@ -8,8 +8,16 @@ import (
 	"github.com/saltbo/attest/pkg/kernel"
 )
 
-func sortOf(t core.Type) kernel.Sort {
-	return map[core.Type]kernel.Sort{core.Int: kernel.Int, core.Bool: kernel.Bool, core.List: kernel.List}[t]
+func sortOf(t *core.Type) kernel.Sort {
+	switch t = t.Logic(); t.Kind {
+	case core.Int:
+		return kernel.Int
+	case core.Bool:
+		return kernel.Bool
+	case core.List:
+		return kernel.ListOf(sortOf(t.Elem))
+	}
+	return kernel.Sort(t.Name)
 }
 
 // Obligation is one claim that must be proved before a program may be built.
@@ -18,175 +26,313 @@ type Obligation struct {
 	Pos     core.Pos
 	What    string
 	Sequent kernel.Sequent
-	Env     kernel.Env
+	Env     *kernel.Env
 }
 
 type state struct {
-	env  map[string]*kernel.Term
+	env  env
 	hyps []*kernel.Term
 }
 
 func (s *state) fork() *state {
-	env := make(map[string]*kernel.Term, len(s.env))
+	at := make(env, len(s.env))
 	for k, v := range s.env {
-		env[k] = v
+		at[k] = v
 	}
-	return &state{env, s.hyps[:len(s.hyps):len(s.hyps)]}
+	return &state{at, s.hyps[:len(s.hyps):len(s.hyps)]}
 }
 
 func (s *state) assume(f ...*kernel.Term) { s.hyps = append(s.hyps, f...) }
 
 type gen struct {
 	prog  *core.Program
-	env   kernel.Env
+	env   *kernel.Env
 	out   []*Obligation
 	count int
 	bound int
 	fn    *core.Fn
 	name  string
-	entry map[string]*kernel.Term
-	rank  *kernel.Term
+	entry env
+	rank  []*kernel.Term
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: st.hyps, Goal: goal}, g.env})
 }
 
-func (g *gen) fresh(name string, t core.Type) *kernel.Term {
+func (g *gen) fresh(name string, s kernel.Sort) *kernel.Term {
 	g.count++
-	return kernel.Var(fmt.Sprintf("%s@%d", name, g.count), sortOf(t))
+	return kernel.Var(fmt.Sprintf("%s@%d", name, g.count), s)
 }
 
-func machineInt(t *kernel.Term) *kernel.Term {
-	return kernel.And(kernel.Le(kernel.Num(math.MinInt64), t), kernel.Le(t, kernel.Num(math.MaxInt64)))
+func (g *gen) binder() *kernel.Term {
+	g.bound++
+	return kernel.Var(fmt.Sprintf("#%d", g.bound), kernel.Int)
 }
 
-// maxLen bounds a slice's length: eight-byte elements in a 64-bit address space.
+func between(lo, hi int64, t *kernel.Term) *kernel.Term {
+	return kernel.And(kernel.Le(kernel.Num(lo), t), kernel.Le(t, kernel.Num(hi)))
+}
+
+func machineInt(t *kernel.Term) *kernel.Term { return between(math.MinInt64, math.MaxInt64, t) }
+
+// maxLen bounds the length of a stored sequence. The allocator stops the
+// program long before one grows this large.
 const maxLen = 1 << 60
 
-func typed(v *kernel.Term) []*kernel.Term {
-	switch v.Sort {
-	case kernel.Int:
+// stored lists what is true of any value held in memory with type t.
+func (g *gen) stored(v *kernel.Term, t *core.Type) []*kernel.Term {
+	switch t.Kind {
+	case core.I64:
 		return []*kernel.Term{machineInt(v)}
-	case kernel.List:
+	case core.U8:
+		return []*kernel.Term{between(0, 255, v)}
+	case core.Slice, core.Vec:
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
+	case core.Named:
+		d := g.prog.Type(t.Name)
+		if !d.Struct || d.Machine == nil {
+			return nil
+		}
+		var out []*kernel.Term
+		for i, f := range d.Machine[0].Fields {
+			out = append(out, g.stored(field(v, 0, i, sortOf(f.Type)), f.Type)...)
+		}
+		return out
 	}
 	return nil
 }
 
-// term gives an expression its meaning. visit, when set, sees each
-// subexpression with the conditions under which it is evaluated.
-func (g *gen) term(e *core.Expr, env map[string]*kernel.Term, guard []*kernel.Term, visit func(*core.Expr, []*kernel.Term, []*kernel.Term)) *kernel.Term {
-	under := func(a *core.Expr, extra ...*kernel.Term) *kernel.Term {
-		return g.term(a, env, append(guard[:len(guard):len(guard)], extra...), visit)
+func field(t *kernel.Term, variant, index int, s kernel.Sort) *kernel.Term {
+	if t.Op == kernel.OpCon && t.Variant == variant {
+		return t.Args[index]
 	}
-	switch e.Kind {
-	case core.And, core.Or, core.Cond:
-		c := under(e.Args[0])
-		if e.Kind == core.And {
-			return kernel.And(c, under(e.Args[1], c))
+	return kernel.Field(t, variant, index, s)
+}
+
+func hasTag(t *kernel.Term, variant int) *kernel.Term {
+	if t.Op == kernel.OpCon {
+		if t.Variant == variant {
+			return kernel.True()
 		}
-		if e.Kind == core.Or {
-			return kernel.Or(c, under(e.Args[1], kernel.Not(c)))
-		}
-		a, b := under(e.Args[1], c), under(e.Args[2], kernel.Not(c))
-		if e.Type == core.Bool {
-			return kernel.Or(kernel.And(c, a), kernel.And(kernel.Not(c), b))
-		}
-		return kernel.Ite(c, a, b)
-	case core.All, core.Any:
-		return g.quantified(e, env, guard, visit)
+		return kernel.False()
 	}
-	args := make([]*kernel.Term, len(e.Args))
-	for i, a := range e.Args {
-		args[i] = under(a)
+	return kernel.Eq(kernel.Tag(t), kernel.Num(int64(variant)))
+}
+
+func same(a, b *kernel.Term) *kernel.Term {
+	if a.Sort == kernel.Bool {
+		return kernel.Iff(a, b)
 	}
-	var out *kernel.Term
-	switch e.Kind {
-	case core.Num:
-		out = kernel.BigNum(e.Num)
-	case core.Truth:
-		out = kernel.False()
-		if e.Name == "True" {
-			out = kernel.True()
-		}
-	case core.Var:
-		out = env[e.Name]
-	case core.Old:
-		out = env["old "+e.Name]
-	case core.Neg:
-		out = kernel.Mul(kernel.Num(-1), args[0])
-	case core.Not:
-		out = kernel.Not(args[0])
-	case core.Add:
-		out = kernel.Add(args...)
-	case core.Sub:
-		out = kernel.Sub(args[0], args[1])
-	case core.Mul:
-		out = kernel.Mul(args[0], args[1])
-	case core.Div:
-		out = kernel.Div(args[0], args[1])
-	case core.Mod:
-		out = kernel.Mod(args[0], args[1])
-	case core.Lt:
-		out = kernel.Lt(args[0], args[1])
-	case core.Le:
-		out = kernel.Le(args[0], args[1])
-	case core.Eq, core.Ne:
-		out = kernel.Eq(args[0], args[1])
-		if args[0].Sort == kernel.Bool {
-			out = kernel.Iff(args[0], args[1])
-		}
-		if e.Kind == core.Ne {
-			out = kernel.Not(out)
-		}
-	case core.Index:
-		out = kernel.At(args[0], args[1])
-	case core.Len:
-		out = kernel.Len(args[0])
-	case core.Set:
-		out = kernel.Set(args[0], args[1], args[2])
-	case core.Call:
-		out = kernel.App(e.Name, sortOf(e.Type), args...)
+	return kernel.Eq(a, b)
+}
+
+func choose(c, a, b *kernel.Term) *kernel.Term {
+	switch {
+	case c.Op == kernel.OpTrue:
+		return a
+	case c.Op == kernel.OpFalse:
+		return b
+	case a.Sort == kernel.Bool:
+		return kernel.Or(kernel.And(c, a), kernel.And(kernel.Not(c), b))
 	}
-	if out == nil {
-		panic("no meaning for expression at " + e.Pos.String())
+	return kernel.Ite(c, a, b)
+}
+
+type env map[string]*kernel.Term
+
+func (e env) with(name string, t *kernel.Term) env {
+	out := make(env, len(e)+1)
+	for k, v := range e {
+		out[k] = v
 	}
-	if visit != nil {
-		visit(e, guard, append(args, out))
-	}
+	out[name] = t
 	return out
 }
 
-func (g *gen) quantified(e *core.Expr, env map[string]*kernel.Term, guard []*kernel.Term, visit func(*core.Expr, []*kernel.Term, []*kernel.Term)) *kernel.Term {
-	g.bound++
-	v := kernel.Var(fmt.Sprintf("#%d", g.bound), kernel.Int)
-	inner := make(map[string]*kernel.Term, len(env)+1)
-	for k, t := range env {
-		inner[k] = t
+// seen is told of each call with the conditions under which it is evaluated.
+type seen func(e *core.Expr, guard, args []*kernel.Term)
+
+// term gives a specification expression its meaning.
+func (g *gen) term(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kernel.Term {
+	under := func(a *core.Expr, in env, extra ...*kernel.Term) *kernel.Term {
+		return g.term(a, in, append(guard[:len(guard):len(guard)], extra...), visit)
 	}
-	inner[e.Name] = v
+	switch e.Kind {
+	case core.And:
+		c := under(e.Args[0], in)
+		return kernel.And(c, under(e.Args[1], in, c))
+	case core.Or:
+		c := under(e.Args[0], in)
+		return kernel.Or(c, under(e.Args[1], in, kernel.Not(c)))
+	case core.Cond:
+		c := under(e.Args[0], in)
+		return choose(c, under(e.Args[1], in, c), under(e.Args[2], in, kernel.Not(c)))
+	case core.LetIn:
+		return under(e.Args[1], in.with(e.Name, under(e.Args[0], in)))
+	case core.Case:
+		t := under(e.Args[0], in)
+		var out *kernel.Term
+		for i := len(e.Arms) - 1; i >= 0; i-- {
+			a := e.Arms[i]
+			c := hasTag(t, a.Variant)
+			r := under(a.Result, g.bind(a, t, in), c)
+			if out == nil {
+				out = r
+			} else {
+				out = choose(c, r, out)
+			}
+		}
+		return out
+	case core.All, core.Any:
+		return g.quantified(e, in, guard, visit)
+	}
+	args := make([]*kernel.Term, len(e.Args))
+	for i, a := range e.Args {
+		args[i] = under(a, in)
+	}
+	if e.Kind == core.Call && visit != nil {
+		visit(e, guard, args)
+	}
+	return g.apply(e, args, in)
+}
+
+func (g *gen) bind(a *core.Arm, t *kernel.Term, in env) env {
+	for i, f := range g.env.Data[t.Sort].Variants[a.Variant].Fields {
+		if a.Binds[i] != "_" {
+			in = in.with(a.Binds[i], field(t, a.Variant, i, f))
+		}
+	}
+	return in
+}
+
+func bytesOf(s string) *kernel.Term {
+	t := kernel.Empty(kernel.ListOf(kernel.Int))
+	for i := 0; i < len(s); i++ {
+		t = kernel.Push(t, kernel.Num(int64(s[i])))
+	}
+	return t
+}
+
+func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
+	switch e.Kind {
+	case core.Num:
+		return kernel.BigNum(e.Num)
+	case core.Truth:
+		if e.Name == "True" {
+			return kernel.True()
+		}
+		return kernel.False()
+	case core.Text:
+		return bytesOf(e.Name)
+	case core.Var:
+		if t := in[e.Name]; t != nil {
+			return t
+		}
+	case core.Old:
+		return in["old "+e.Name]
+	case core.Neg:
+		return kernel.Mul(kernel.Num(-1), args[0])
+	case core.Not:
+		return kernel.Not(args[0])
+	case core.Add:
+		return kernel.Add(args...)
+	case core.Sub:
+		return kernel.Sub(args[0], args[1])
+	case core.Mul:
+		return kernel.Mul(args[0], args[1])
+	case core.Div:
+		return kernel.Div(args[0], args[1])
+	case core.Mod:
+		return kernel.Mod(args[0], args[1])
+	case core.Lt:
+		return kernel.Lt(args[0], args[1])
+	case core.Le:
+		return kernel.Le(args[0], args[1])
+	case core.Eq:
+		return same(args[0], args[1])
+	case core.Ne:
+		return kernel.Not(same(args[0], args[1]))
+	case core.Index:
+		return kernel.At(args[0], args[1])
+	case core.SliceOf:
+		return kernel.Slice(args[0], args[1], args[2])
+	case core.Len:
+		return kernel.Len(args[0])
+	case core.Size:
+		return kernel.Rank(args[0])
+	case core.Set:
+		return kernel.Set(args[0], args[1], args[2])
+	case core.Concat:
+		if b := args[1]; b.Op == kernel.OpPush && b.Args[0].Op == kernel.OpEmpty {
+			return kernel.Push(args[0], b.Args[1])
+		}
+		return kernel.Concat(args[0], args[1])
+	case core.ListOf:
+		t := kernel.Empty(sortOf(e.Type))
+		for _, a := range args {
+			t = kernel.Push(t, a)
+		}
+		return t
+	case core.Make:
+		return kernel.Con(sortOf(e.Type), e.Variant, args...)
+	case core.Field:
+		return field(args[0], e.Variant, e.Index, sortOf(e.Type))
+	case core.Is:
+		return hasTag(args[0], e.Variant)
+	case core.Call:
+		return kernel.App(e.Name, sortOf(e.Type), args...)
+	case core.Fit:
+		return args[0]
+	}
+	panic("no meaning for expression at " + e.Pos.String())
+}
+
+func (g *gen) quantified(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kernel.Term {
+	v := g.binder()
+	of := v
 	var domain []*kernel.Term
 	switch len(e.Args) {
 	case 2:
-		l := g.term(e.Args[0], env, guard, visit)
-		inner[e.Name] = kernel.At(l, v)
+		l := g.term(e.Args[0], in, guard, visit)
+		of = kernel.At(l, v)
 		domain = []*kernel.Term{kernel.Le(kernel.Num(0), v), kernel.Lt(v, kernel.Len(l))}
 	case 3:
-		lo, hi := g.term(e.Args[0], env, guard, visit), g.term(e.Args[1], env, guard, visit)
+		lo, hi := g.term(e.Args[0], in, guard, visit), g.term(e.Args[1], in, guard, visit)
 		domain = []*kernel.Term{kernel.Le(lo, v), kernel.Lt(v, hi)}
 	}
 	var out []*kernel.Term
 	for _, d := range domain {
 		out = append(out, kernel.Not(d))
 	}
-	body := g.term(e.Args[len(e.Args)-1], inner, append(guard[:len(guard):len(guard)], domain...), visit)
+	body := g.term(e.Args[len(e.Args)-1], in.with(e.Name, of), append(guard[:len(guard):len(guard)], domain...), visit)
 	if e.Kind == core.All {
 		return kernel.Forall(v, kernel.Or(append(out, body)...))
 	}
 	return kernel.Not(kernel.Forall(v, kernel.Or(append(out, kernel.Not(body))...)))
 }
 
-func (g *gen) meaning(e *core.Expr, env map[string]*kernel.Term) *kernel.Term {
-	return g.term(e, env, nil, nil)
+func (g *gen) meaning(e *core.Expr, in env) *kernel.Term { return g.term(e, in, nil, nil) }
+
+func (g *gen) meanings(es []*core.Expr, in env) []*kernel.Term {
+	out := make([]*kernel.Term, len(es))
+	for i, e := range es {
+		out[i] = g.meaning(e, in)
+	}
+	return out
+}
+
+// smaller says that next comes before old in the order that every descent
+// must end in: compare the first measure, then the second, and so on.
+func smaller(next, old []*kernel.Term) *kernel.Term {
+	var cases, equal []*kernel.Term
+	for i := range old {
+		step := append(equal[:len(equal):len(equal)], kernel.Le(kernel.Num(0), old[i]), kernel.Lt(next[i], old[i]))
+		cases = append(cases, kernel.And(step...))
+		equal = append(equal, kernel.Eq(next[i], old[i]))
+	}
+	if len(cases) == 1 {
+		return cases[0]
+	}
+	return kernel.Or(cases...)
 }

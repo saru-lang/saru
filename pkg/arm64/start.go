@@ -1,25 +1,15 @@
 package arm64
 
-import (
-	"fmt"
-
-	"github.com/saltbo/attest/pkg/core"
-)
-
-const (
-	sysExit  = 1
-	sysWrite = 4
-
-	ExitBadArguments = 2
-	ExitPrecondition = 3
-)
+import "github.com/saltbo/attest/pkg/core"
 
 func runnable(e *core.Expr) bool {
 	switch e.Kind {
 	case core.Num:
 		return e.Num.IsInt64()
-	case core.Truth, core.Var:
+	case core.Truth:
 		return true
+	case core.Var:
+		return scalar(e.Type)
 	case core.Neg:
 		return e.Args[0].Kind == core.Num && e.Args[0].Num.IsInt64()
 	case core.Len:
@@ -35,201 +25,320 @@ func runnable(e *core.Expr) bool {
 	return false
 }
 
-// start lays out: x19 argument count, x20 argument vector, fp the argument
-// slots, x21 the list built from the trailing arguments, x22 its length.
-func start(a *asm, f *core.Fn) error {
+func seqOf(t *core.Type, elem core.TypeKind) bool { return t.IsSeq() && t.Elem.Kind == elem }
+
+// start is the code outside every proof. An integer parameter is read from
+// its argument, a byte sequence from the file its argument names ("-" is
+// standard input), and a final sequence of integers from all that remain.
+// x19 counts the arguments and x20 points at them.
+func (c *compiler) start(f *core.Fn) {
 	if f.Implements == nil {
-		return fmt.Errorf("%s implements no spec, so it cannot be a program", f.Name)
+		unsupported("%s implements no spec, so it cannot be a program", f.Name)
 	}
-	c := &function{a, map[string]int{}, ""}
-	n, scalars, list := 0, 0, false
+	fixed, rest := 0, false
 	for i, p := range f.Params {
 		switch {
-		case p.Type == core.Bool:
-			return fmt.Errorf("%s: a bool parameter cannot be read from the command line yet", f.Name)
-		case p.Type == core.List && i != len(f.Params)-1:
-			return fmt.Errorf("%s: only the last parameter of a program can be a list", f.Name)
-		case p.Type == core.List:
-			list = true
+		case p.Type.Kind == core.I64 && p.Mode == core.Own, seqOf(p.Type, core.U8):
+			fixed++
+		case seqOf(p.Type, core.I64) && i == len(f.Params)-1:
+			rest = true
 		default:
-			scalars++
+			unsupported("%s: a program cannot read parameter %s from its arguments", f.Name, p.Name)
 		}
-		c.slots[f.Implements.Params[i].Name] = n
-		n += width(p.Type)
 	}
 	for _, e := range f.Implements.Requires {
 		if !runnable(e) {
-			return fmt.Errorf("%s: the precondition at %s is too rich to check when the program starts", f.Name, e.Pos)
+			unsupported("%s: the precondition at %s is too rich to check when the program starts", f.Name, e.Pos)
 		}
 	}
 
-	a.subi(19, 0, 1)
-	a.mov(20, 1)
-	a.subi(sp, sp, 80)
-	a.addi(fp, sp, 0)
-	a.cmpi(19, scalars)
-	if list {
-		a.bcond(lt, "bad arguments")
+	const frame = 128
+	c.subi(19, 0, 1)
+	c.mov(20, 1)
+	c.subi(sp, sp, 8*heapWords)
+	c.addi(28, sp, 0)
+	for i := 0; i < heapWords; i++ {
+		c.str(zr, 28, i)
+	}
+	c.subi(sp, sp, 8*frame)
+	c.addi(fp, sp, 0)
+	for i := 0; i < frame; i++ {
+		c.str(zr, fp, i)
+	}
+	c.locals, c.slots, c.used = map[string]core.Param{}, map[string]int{}, 0
+	c.cmpi(19, fixed)
+	if rest {
+		c.bcond(lt, "bad arguments")
 	} else {
-		a.bcond(ne, "bad arguments")
+		c.bcond(ne, "bad arguments")
 	}
-	for i := 0; i < scalars; i++ {
-		a.ldr(0, 20, i+1)
-		a.bl("parse")
-		a.str(0, fp, i)
-	}
-	if list {
-		a.subi(22, 19, scalars)
-		a.addi(9, 22, 1)
-		a.load(10, 2)
-		a.udiv(9, 9, 10)
-		a.load(10, 16)
-		a.mul(9, 9, 10)
-		a.subSP(sp, sp, 9)
-		a.addi(21, sp, 0)
-		a.load(23, 0)
-		a.label("read")
-		a.cmp(23, 22)
-		a.bcond(ge, "read done")
-		a.addi(9, 23, scalars+1)
-		a.ldrIndex(0, 20, 9)
-		a.bl("parse")
-		a.strIndex(0, 21, 23)
-		a.addi(23, 23, 1)
-		a.b("read")
-		a.label("read done")
-		a.str(21, fp, scalars)
-		a.str(22, fp, scalars+1)
+	for i, p := range f.Params {
+		at := c.reserve(3)
+		name := f.Implements.Params[i].Name
+		held := p.Type
+		if p.Type.Kind == core.Slice {
+			held = &core.Type{Kind: core.Vec, Elem: p.Type.Elem}
+		}
+		c.locals[name], c.slots[name] = core.Param{Name: name, Type: held}, at
+		switch {
+		case p.Type.Kind == core.I64:
+			c.ldr(0, 20, i+1)
+			c.bl("parse")
+			c.str(0, fp, at)
+		case seqOf(p.Type, core.U8):
+			c.ldr(0, 20, i+1)
+			c.frame(1, at)
+			c.bl("read file")
+		default:
+			c.load(23, uint64(i+1))
+			c.label("read")
+			c.cmp(23, 19)
+			c.bcond(hi, "read done")
+			c.ldrIndex(0, 20, 23)
+			c.bl("parse")
+			c.mov(24, 0)
+			c.frame(0, at)
+			c.load(1, 8)
+			c.bl("slot")
+			c.str(24, 0, 0)
+			c.addi(23, 23, 1)
+			c.b("read")
+			c.label("read done")
+		}
 	}
 	for _, e := range f.Implements.Requires {
 		c.expr(e)
-		a.cbz(0, "bad precondition")
+		c.cbz(0, "bad precondition")
 	}
-	for i := 0; i < n; i++ {
-		a.ldr(reg(i), fp, i)
+	r := 0
+	for i, p := range f.Params {
+		at := c.slots[f.Implements.Params[i].Name]
+		switch {
+		case p.Type.Kind == core.Slice:
+			c.ldr(reg(r), fp, at)
+			c.ldr(reg(r+1), fp, at+1)
+		case scalar(p.Type):
+			c.ldr(reg(r), fp, at)
+		default:
+			c.frame(reg(r), at)
+		}
+		r += width(p)
 	}
-	a.bl("fn " + f.Name)
+	out := c.reserve(c.words(f.Result))
+	if c.used > frame {
+		unsupported("%s: the result is too large for a program", f.Name)
+	}
+	c.frame(8, out)
+	c.bl("fn " + f.Name)
 
-	switch f.Result {
-	case core.Int:
-		a.bl("print")
-	case core.Bool:
-		no := a.unique("false")
-		a.cbz(0, no)
-		text(a, "True")
-		a.b("end")
-		a.label(no)
-		text(a, "False")
-	case core.None:
-		a.load(23, 0)
-		a.label("write")
-		a.cmp(23, 22)
-		a.bcond(ge, "end")
-		first := a.unique("first")
-		a.cbz(23, first)
-		text(a, " ")
-		a.label(first)
-		a.ldrIndex(0, 21, 23)
-		a.bl("print")
-		a.addi(23, 23, 1)
-		a.b("write")
+	switch {
+	case f.Result.Kind == core.I64:
+		c.bl("print")
+		c.text("\n")
+	case f.Result.Kind == core.Bool:
+		no, end := c.unique("false"), c.unique("shown")
+		c.cbz(0, no)
+		c.text("True\n")
+		c.b(end)
+		c.label(no)
+		c.text("False\n")
+		c.label(end)
+	case f.Result.Kind == core.Unit:
+		c.show(f.Params[len(f.Params)-1].Type, c.slots[f.Implements.Params[len(f.Params)-1].Name])
+	default:
+		c.show(f.Result, out)
 	}
-	a.label("end")
-	text(a, "\n")
-	a.load(0, 0)
-	a.syscall(sysExit)
+	if c.prog.Owns(f.Result) {
+		c.frame(0, out)
+		c.bl(c.helper("drop", f.Result))
+	}
+	for i, p := range f.Params {
+		n := f.Implements.Params[i].Name
+		if t := c.locals[n].Type; p.Mode != core.Own && c.prog.Owns(t) {
+			c.frame(0, c.slots[n])
+			c.bl(c.helper("drop", t))
+		}
+	}
+	c.load(0, 0)
+	if c.check {
+		ok := c.unique("clean")
+		c.ldr(1, 28, heapLive)
+		c.cbz(1, ok)
+		c.load(0, ExitLeak)
+		c.label(ok)
+	}
+	c.syscall(sysExit)
 
-	a.label("bad arguments")
-	a.load(0, ExitBadArguments)
-	a.syscall(sysExit)
-	a.label("bad precondition")
-	a.load(0, ExitPrecondition)
-	a.syscall(sysExit)
-	parse(a)
-	printInt(a)
-	return nil
+	c.label("bad arguments")
+	c.load(0, ExitBadArguments)
+	c.syscall(sysExit)
+	c.label("bad precondition")
+	c.load(0, ExitPrecondition)
+	c.syscall(sysExit)
+	c.parse()
+	c.printInt()
+	c.readFile()
 }
 
-func text(a *asm, s string) {
-	var word uint64
-	for i := len(s) - 1; i >= 0; i-- {
-		word = word<<8 | uint64(s[i])
+// show prints a sequence: bytes as they are, integers on one line.
+func (c *compiler) show(t *core.Type, at int) {
+	switch {
+	case seqOf(t, core.U8):
+		loop, end := c.unique("write"), c.unique("written")
+		c.ldr(23, fp, at)
+		c.ldr(24, fp, at+1)
+		c.label(loop)
+		c.cbz(24, end)
+		c.load(0, 1)
+		c.mov(1, 23)
+		c.mov(2, 24)
+		c.syscall(sysWrite)
+		c.bcond(hs, "bad arguments")
+		c.add(23, 23, 0)
+		c.sub(24, 24, 0)
+		c.b(loop)
+		c.label(end)
+	case seqOf(t, core.I64):
+		c.load(23, 0)
+		loop, end, first := c.unique("item"), c.unique("items"), c.unique("first")
+		c.label(loop)
+		c.ldr(1, fp, at+1)
+		c.cmp(23, 1)
+		c.bcond(hs, end)
+		c.cbz(23, first)
+		c.text(" ")
+		c.label(first)
+		c.ldr(1, fp, at)
+		c.ldrIndex(0, 1, 23)
+		c.bl("print")
+		c.addi(23, 23, 1)
+		c.b(loop)
+		c.label(end)
+		c.text("\n")
+	default:
+		unsupported("a program cannot print a %s", t)
 	}
-	a.load(9, word)
-	a.push(9)
-	a.load(0, 1)
-	a.addi(1, sp, 0)
-	a.load(2, uint64(len(s)))
-	a.syscall(sysWrite)
-	a.addi(sp, sp, 16)
+}
+
+func (c *compiler) text(s string) {
+	c.load(0, 1)
+	c.adr(1, c.data(s))
+	c.load(2, uint64(len(s)))
+	c.syscall(sysWrite)
+}
+
+// readFile appends the file named at x0 to the byte Vec at x1.
+func (c *compiler) readFile() {
+	c.label("read file")
+	c.enter(21, 22, 23, 24)
+	c.mov(21, 1)
+	c.mov(22, 0)
+	c.ldrb(1, 22, 0)
+	c.cmpi(1, '-')
+	c.bcond(ne, "open")
+	c.ldrb(1, 22, 1)
+	c.cbnz(1, "open")
+	c.load(22, 0)
+	c.b("opened")
+	c.label("open")
+	c.load(1, 0)
+	c.load(2, 0)
+	c.syscall(sysOpen)
+	c.bcond(hs, "bad arguments")
+	c.mov(22, 0)
+	c.label("opened")
+	c.subi(sp, sp, 4080)
+	c.label("fill")
+	c.mov(0, 22)
+	c.addi(1, sp, 0)
+	c.load(2, 4080)
+	c.syscall(sysRead)
+	c.bcond(hs, "bad arguments")
+	c.cbz(0, "filled")
+	c.mov(23, 0)
+	c.load(24, 0)
+	c.label("each byte")
+	c.mov(0, 21)
+	c.load(1, 1)
+	c.bl("slot")
+	c.addi(1, sp, 0)
+	c.ldrbIndex(1, 1, 24)
+	c.strb(1, 0, 0)
+	c.addi(24, 24, 1)
+	c.cmp(24, 23)
+	c.bcond(ne, "each byte")
+	c.b("fill")
+	c.label("filled")
+	c.addi(sp, sp, 4080)
+	c.leave(21, 22, 23, 24)
 }
 
 // parse reads the decimal text at x0 into x0, or leaves for "bad arguments".
-func parse(a *asm) {
-	a.label("parse")
-	a.load(1, 0)
-	a.load(2, 0)
-	a.load(3, 0)
-	a.load(5, 10)
-	a.ldrb(4, 0, 0)
-	a.cmpi(4, '-')
-	a.bcond(ne, "digit")
-	a.load(3, 1)
-	a.addi(0, 0, 1)
-	a.label("digit")
-	a.ldrb(4, 0, 0)
-	a.cbz(4, "digits end")
-	a.subi(4, 4, '0')
-	a.cmpi(4, 10)
-	a.bcond(hs, "bad arguments")
-	a.addi(2, 2, 1)
-	a.cmpi(2, 19)
-	a.bcond(hi, "bad arguments")
-	a.mul(1, 1, 5)
-	a.add(1, 1, 4)
-	a.addi(0, 0, 1)
-	a.b("digit")
-	a.label("digits end")
-	a.cbz(2, "bad arguments")
-	a.load(6, 1<<63-1)
-	a.add(6, 6, 3)
-	a.cmp(1, 6)
-	a.bcond(hi, "bad arguments")
-	a.mov(0, 1)
-	a.cbz(3, "parsed")
-	a.sub(0, zr, 1)
-	a.label("parsed")
-	a.ret()
+func (c *compiler) parse() {
+	c.label("parse")
+	c.load(1, 0)
+	c.load(2, 0)
+	c.load(3, 0)
+	c.load(5, 10)
+	c.ldrb(4, 0, 0)
+	c.cmpi(4, '-')
+	c.bcond(ne, "digit")
+	c.load(3, 1)
+	c.addi(0, 0, 1)
+	c.label("digit")
+	c.ldrb(4, 0, 0)
+	c.cbz(4, "digits end")
+	c.subi(4, 4, '0')
+	c.cmpi(4, 10)
+	c.bcond(hs, "bad arguments")
+	c.addi(2, 2, 1)
+	c.cmpi(2, 19)
+	c.bcond(hi, "bad arguments")
+	c.mul(1, 1, 5)
+	c.add(1, 1, 4)
+	c.addi(0, 0, 1)
+	c.b("digit")
+	c.label("digits end")
+	c.cbz(2, "bad arguments")
+	c.load(6, 1<<63-1)
+	c.add(6, 6, 3)
+	c.cmp(1, 6)
+	c.bcond(hi, "bad arguments")
+	c.mov(0, 1)
+	c.cbz(3, "parsed")
+	c.sub(0, zr, 1)
+	c.label("parsed")
+	c.ret()
 }
 
 // printInt writes x0 in decimal.
-func printInt(a *asm) {
-	a.label("print")
-	a.subi(sp, sp, 32)
-	a.addi(1, sp, 32)
-	a.load(5, 10)
-	a.load(3, 0)
-	a.cmpi(0, 0)
-	a.bcond(ge, "print digit")
-	a.load(3, 1)
-	a.sub(0, zr, 0)
-	a.label("print digit")
-	a.udiv(4, 0, 5)
-	a.msub(6, 4, 5, 0)
-	a.addi(6, 6, '0')
-	a.subi(1, 1, 1)
-	a.strb(6, 1, 0)
-	a.mov(0, 4)
-	a.cbnz(0, "print digit")
-	a.cbz(3, "print out")
-	a.load(6, '-')
-	a.subi(1, 1, 1)
-	a.strb(6, 1, 0)
-	a.label("print out")
-	a.addi(2, sp, 32)
-	a.sub(2, 2, 1)
-	a.load(0, 1)
-	a.syscall(sysWrite)
-	a.addi(sp, sp, 32)
-	a.ret()
+func (c *compiler) printInt() {
+	c.label("print")
+	c.subi(sp, sp, 32)
+	c.addi(1, sp, 32)
+	c.load(5, 10)
+	c.load(3, 0)
+	c.cmpi(0, 0)
+	c.bcond(ge, "print digit")
+	c.load(3, 1)
+	c.sub(0, zr, 0)
+	c.label("print digit")
+	c.udiv(4, 0, 5)
+	c.msub(6, 4, 5, 0)
+	c.addi(6, 6, '0')
+	c.subi(1, 1, 1)
+	c.strb(6, 1, 0)
+	c.mov(0, 4)
+	c.cbnz(0, "print digit")
+	c.cbz(3, "print out")
+	c.load(6, '-')
+	c.subi(1, 1, 1)
+	c.strb(6, 1, 0)
+	c.label("print out")
+	c.addi(2, sp, 32)
+	c.sub(2, 2, 1)
+	c.load(0, 1)
+	c.syscall(sysWrite)
+	c.addi(sp, sp, 32)
+	c.ret()
 }

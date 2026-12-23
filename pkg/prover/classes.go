@@ -1,0 +1,192 @@
+package prover
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/saltbo/attest/pkg/kernel"
+)
+
+// classes groups terms known to be equal. For each member the search holds a
+// proved fact that it equals its class's representative.
+type classes struct {
+	rep     map[int]*kernel.Term
+	members map[int][]*kernel.Term
+	users   map[int][]known
+	signed  map[string]*kernel.Term
+}
+
+func newClasses() *classes {
+	return &classes{map[int]*kernel.Term{}, map[int][]*kernel.Term{}, map[int][]known{}, map[string]*kernel.Term{}}
+}
+
+func (c *classes) rootOf(t *kernel.Term) *kernel.Term {
+	if r := c.rep[t.Key()]; r != nil {
+		return r
+	}
+	return t
+}
+
+func (c *classes) find(t *kernel.Term) int { return c.rootOf(t).Key() }
+
+func (c *classes) group(root *kernel.Term) []*kernel.Term {
+	if m := c.members[root.Key()]; m != nil {
+		return m
+	}
+	return []*kernel.Term{root}
+}
+
+func (c *classes) signature(t *kernel.Term) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d:%s:%s:%d:%d", t.Op, t.Name, t.Sort, t.Variant, t.Index)
+	for _, a := range t.Args {
+		fmt.Fprintf(&b, ",%d", c.find(a))
+	}
+	return b.String()
+}
+
+// sign records t under its current signature and joins it with a term that
+// already has the same one.
+func (s *search) sign(t *kernel.Term, gen int) *result {
+	if len(t.Args) == 0 {
+		return nil
+	}
+	for _, a := range t.Args {
+		k := s.eq.find(a)
+		s.eq.users[k] = append(s.eq.users[k], known{t, gen})
+		s.undo = append(s.undo, func() { s.eq.users[k] = s.eq.users[k][:len(s.eq.users[k])-1] })
+	}
+	return s.resign(t, gen)
+}
+
+func (s *search) resign(t *kernel.Term, gen int) *result {
+	sig := s.eq.signature(t)
+	u := s.eq.signed[sig]
+	if u == nil {
+		s.eq.signed[sig] = t
+		s.undo = append(s.undo, func() { delete(s.eq.signed, sig) })
+		return nil
+	}
+	if s.eq.find(u) == s.eq.find(t) {
+		return nil
+	}
+	hyps := make([]int, len(t.Args))
+	for i := range t.Args {
+		hyps[i] = -1
+		if t.Args[i].Key() == u.Args[i].Key() {
+			continue
+		}
+		if t.Args[i].Sort == kernel.Bool {
+			return nil
+		}
+		id, r := s.equate(t.Args[i], u.Args[i], gen)
+		if r != nil {
+			return r
+		}
+		hyps[i] = id
+	}
+	if !s.once(fmt.Sprintf("cc:%d:%d", t.Key(), u.Key())) {
+		return nil
+	}
+	return s.take(&kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}}, gen)
+}
+
+// equate derives a == b for two members of one class.
+func (s *search) equate(a, b *kernel.Term, gen int) (int, *result) {
+	if id, ok := s.byKey[kernel.Eq(a, b).Key()]; ok {
+		return id, nil
+	}
+	return s.chain(a, s.eq.rootOf(a), b, gen)
+}
+
+func (s *search) chain(a, mid, b *kernel.Term, gen int) (int, *result) {
+	goal := kernel.Eq(a, b).Key()
+	if id, ok := s.byKey[goal]; ok {
+		return id, nil
+	}
+	left, right := s.byKey[kernel.Eq(a, mid).Key()], s.byKey[kernel.Eq(mid, b).Key()]
+	r := s.take(&kernel.Step{Rule: kernel.Chain, Hyps: []int{left, right}, Terms: []*kernel.Term{a, mid, b}}, gen)
+	return s.byKey[goal], r
+}
+
+// relate updates the classes with a new equality or inequality.
+func (s *search) relate(id int, f *kernel.Term, gen int) *result {
+	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpEq {
+		s.differ = append(s.differ, id)
+		s.undo = append(s.undo, func() { s.differ = s.differ[:len(s.differ)-1] })
+		return s.separate(id, gen)
+	}
+	if f.Op != kernel.OpEq {
+		return nil
+	}
+	a, b := f.Args[0], f.Args[1]
+	ra, rb := s.eq.rootOf(a), s.eq.rootOf(b)
+	if ra.Key() == rb.Key() {
+		return nil
+	}
+	if len(s.eq.group(ra)) < len(s.eq.group(rb)) || ra.Op != kernel.OpNum && rb.Op == kernel.OpNum {
+		a, b, ra, rb = b, a, rb, ra
+	}
+	moved := s.eq.group(rb)
+	facts := make([]*kernel.Term, 0, len(moved))
+	for _, m := range moved {
+		if m.Key() != b.Key() {
+			if _, r := s.equate(m, b, gen); r != nil {
+				return r
+			}
+			if _, r := s.chain(m, b, a, gen); r != nil {
+				return r
+			}
+		}
+		if a.Key() != ra.Key() {
+			if _, r := s.chain(m, a, ra, gen); r != nil {
+				return r
+			}
+		}
+		facts = append(facts, m)
+	}
+	if s.eq.rootOf(a).Key() != ra.Key() || s.eq.rootOf(b).Key() != rb.Key() {
+		return nil
+	}
+	oldA, oldB := s.eq.members[ra.Key()], s.eq.members[rb.Key()]
+	joined := append(append([]*kernel.Term{}, s.eq.group(ra)...), facts...)
+	s.eq.members[ra.Key()] = joined
+	delete(s.eq.members, rb.Key())
+	for _, m := range facts {
+		k := m.Key()
+		old := s.eq.rep[k]
+		s.eq.rep[k] = ra
+		s.undo = append(s.undo, func() { s.eq.rep[k] = old })
+	}
+	usersA, usersB := s.eq.users[ra.Key()], s.eq.users[rb.Key()]
+	s.eq.users[ra.Key()] = append(append([]known{}, usersA...), usersB...)
+	ka, kb := ra.Key(), rb.Key()
+	s.undo = append(s.undo, func() {
+		s.eq.members[ka], s.eq.members[kb] = oldA, oldB
+		s.eq.users[ka] = usersA
+	})
+	for _, u := range usersB {
+		if r := s.resign(u.t, u.gen); r != nil {
+			return r
+		}
+	}
+	for _, d := range s.differ[:len(s.differ):len(s.differ)] {
+		if r := s.separate(d, gen); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
+func (s *search) separate(id, gen int) *result {
+	e := s.scope[id].Args[0]
+	a, b := e.Args[0], e.Args[1]
+	if a.Key() == b.Key() {
+		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
+	}
+	if s.eq.find(a) != s.eq.find(b) {
+		return nil
+	}
+	_, r := s.equate(a, b, gen)
+	return r
+}

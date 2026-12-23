@@ -13,7 +13,21 @@ type Def struct {
 	Body   *Term
 }
 
-type Env map[string]*Def
+type Variant struct {
+	Name   string
+	Fields []Sort
+	Names  []string
+}
+
+type Data struct {
+	Name     string
+	Variants []Variant
+}
+
+type Env struct {
+	Defs map[string]*Def
+	Data map[Sort]*Data
+}
 
 type Rule uint8
 
@@ -27,10 +41,17 @@ const (
 	Unfold
 	IteCases
 	LenNonNegative
-	SetRead
-	SetLen
+	ListRead
+	ListLen
 	DivMod
 	Congruence
+	Chain
+	ConFacts
+	TagRange
+	DataDiffer
+	ListDiffer
+	RankNonNegative
+	RankPart
 )
 
 type Coef struct {
@@ -38,15 +59,15 @@ type Coef struct {
 	By  *big.Rat
 }
 
+// Step is one inference. Hyps are the facts it uses, Terms the terms it is
+// about. The facts it yields are numbered from Out, across all of Next.
 type Step struct {
-	Rule    Rule
-	Hyp     int
-	Other   int
-	Term    *Term
-	Partner *Term
-	Coefs   []Coef
-	Out     int
-	Next    []*Step
+	Rule  Rule
+	Hyps  []int
+	Terms []*Term
+	Coefs []Coef
+	Out   int
+	Next  []*Step
 }
 
 type Sequent struct {
@@ -58,10 +79,14 @@ func (s Sequent) Assumptions() []*Term {
 	return append(append([]*Term{}, s.Hyps...), Not(s.Goal))
 }
 
-func Check(env Env, s Sequent, proof *Step) error {
+// Check accepts a proof only when every step follows from the rules below.
+func Check(env *Env, s Sequent, proof *Step) error {
+	if err := env.inhabited(); err != nil {
+		return err
+	}
 	scope := map[int]*Term{}
 	for i, h := range s.Assumptions() {
-		if err := wellFormed(h); err != nil {
+		if err := env.wellFormed(h); err != nil {
 			return err
 		}
 		if !h.Closed() {
@@ -72,9 +97,20 @@ func Check(env Env, s Sequent, proof *Step) error {
 	return check(env, scope, proof)
 }
 
-func check(env Env, scope map[int]*Term, s *Step) error {
+func check(env *Env, scope map[int]*Term, s *Step) error {
 	if s == nil {
 		return errors.New("proof is incomplete")
+	}
+	for _, t := range s.Terms {
+		if t == nil {
+			return errors.New("a step names no term")
+		}
+		if err := env.wellFormed(t); err != nil {
+			return err
+		}
+		if !t.Closed() {
+			return fmt.Errorf("term %s is not closed", t)
+		}
 	}
 	branches, err := Apply(env, scope, s)
 	if err != nil {
@@ -104,166 +140,255 @@ func check(env Env, scope map[int]*Term, s *Step) error {
 	return nil
 }
 
-func Apply(env Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
-	for _, t := range []*Term{s.Term, s.Partner} {
-		if t == nil {
-			continue
-		}
-		if err := wellFormed(t); err != nil {
-			return nil, err
-		}
-		if !t.Closed() {
-			return nil, fmt.Errorf("term %s is not closed", t)
-		}
-	}
-	hyp := scope[s.Hyp]
-	need := func(ok bool, what string) error {
-		if !ok {
-			return fmt.Errorf("rule needs %s", what)
+func one(facts ...*Term) ([][]*Term, error) { return [][]*Term{facts}, nil }
+
+func refuse(need string) ([][]*Term, error) { return nil, errors.New("rule needs " + need) }
+
+// Apply computes what a step yields: one list of facts per branch. Its terms
+// must be closed and well formed.
+func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
+	hyp := func(i int) *Term {
+		if i < len(s.Hyps) {
+			return scope[s.Hyps[i]]
 		}
 		return nil
 	}
-	one := func(facts ...*Term) ([][]*Term, error) { return [][]*Term{facts}, nil }
+	h := hyp(0)
+	var t *Term
+	if len(s.Terms) > 0 {
+		t = s.Terms[0]
+	}
 
 	switch s.Rule {
 	case Linear:
 		return nil, checkLinear(scope, s.Coefs)
 
 	case Contradiction:
-		if hyp != nil && hyp.Op == OpFalse {
+		if h != nil && h.Op == OpFalse {
 			return nil, nil
 		}
-		other := scope[s.Other]
-		return nil, need(hyp != nil && other != nil && Not(hyp).Key() == other.Key(), "two opposite facts")
+		if h != nil && h.Op == OpNot && h.Args[0].Op == OpEq && h.Args[0].Args[0].Key() == h.Args[0].Args[1].Key() {
+			return nil, nil
+		}
+		if o := hyp(1); h != nil && o != nil && Not(h).Key() == o.Key() {
+			return nil, nil
+		}
+		return refuse("two opposite facts")
 
 	case Conj:
-		if hyp != nil && hyp.Op == OpAnd {
-			return one(hyp.Args...)
+		if h != nil && h.Op == OpAnd {
+			return one(h.Args...)
 		}
-		if err := need(hyp != nil && hyp.Op == OpNot && hyp.Args[0].Op == OpOr, "a conjunction"); err != nil {
-			return nil, err
+		if h != nil && h.Op == OpNot && h.Args[0].Op == OpOr {
+			return one(negate(h.Args[0].Args)...)
 		}
-		return one(negate(hyp.Args[0].Args)...)
+		return refuse("a conjunction")
 
 	case Split:
-		if hyp == nil {
-			return nil, errors.New("rule needs a disjunction")
-		}
-		if hyp.Op == OpOr {
-			return singles(hyp.Args), nil
-		}
-		if hyp.Op == OpNot && hyp.Args[0].Op == OpAnd {
-			return singles(negate(hyp.Args[0].Args)), nil
-		}
-		if hyp.Op == OpNot && hyp.Args[0].Op == OpEq {
-			a, b := hyp.Args[0].Args[0], hyp.Args[0].Args[1]
-			return singles([]*Term{Lt(a, b), Lt(b, a)}), nil
-		}
-		return nil, errors.New("rule needs a disjunction")
-
-	case Inst:
-		ok := hyp != nil && hyp.Op == OpForall && s.Term != nil && s.Term.Sort == hyp.Args[0].Sort
-		if err := need(ok, "a universal fact and a term of its sort"); err != nil {
-			return nil, err
-		}
-		return one(hyp.Args[1].Subst(map[string]*Term{hyp.Args[0].Name: s.Term}))
-
-	case Skolem:
-		ok := hyp != nil && hyp.Op == OpNot && hyp.Args[0].Op == OpForall && s.Term != nil && s.Term.Op == OpVar
-		if err := need(ok, "a negated universal fact and a variable"); err != nil {
-			return nil, err
-		}
-		all := hyp.Args[0]
-		if s.Term.Sort != all.Args[0].Sort {
-			return nil, errors.New("witness has the wrong sort")
-		}
-		for _, f := range scope {
-			if f.Free()[s.Term.Name] {
-				return nil, fmt.Errorf("witness %s is not fresh", s.Term.Name)
+		if h != nil {
+			if cases := Cases(h); cases != nil {
+				return singles(cases), nil
 			}
 		}
-		return one(Not(all.Args[1].Subst(map[string]*Term{all.Args[0].Name: s.Term})))
-	}
+		return refuse("a disjunction")
 
-	t := s.Term
-	is := func(op Op) error { return need(t != nil && t.Op == op, "a term of another shape") }
-	switch s.Rule {
-	case Unfold:
-		if err := is(OpApp); err != nil {
-			return nil, err
+	case Inst:
+		if h == nil || h.Op != OpForall || t == nil || t.Sort != h.Args[0].Sort {
+			return refuse("a universal fact and a term of its sort")
 		}
-		def := env[t.Name]
-		if def == nil || len(def.Params) != len(t.Args) || def.Sort != t.Sort {
+		return one(h.Args[1].Subst(map[string]*Term{h.Args[0].Name: t}))
+
+	case Skolem:
+		if h == nil || h.Op != OpNot || h.Args[0].Op != OpForall || t == nil || t.Op != OpVar || t.Sort != h.Args[0].Args[0].Sort {
+			return refuse("a negated universal fact and a variable of its sort")
+		}
+		for _, f := range scope {
+			if f.Free()[t.Name] {
+				return nil, fmt.Errorf("witness %s is not fresh", t.Name)
+			}
+		}
+		all := h.Args[0]
+		return one(Not(all.Args[1].Subst(map[string]*Term{all.Args[0].Name: t})))
+
+	case Chain:
+		if len(s.Terms) != 3 || h == nil || hyp(1) == nil ||
+			Eq(t, s.Terms[1]).Key() != h.Key() || Eq(s.Terms[1], s.Terms[2]).Key() != hyp(1).Key() {
+			return refuse("two equalities that share a term")
+		}
+		return one(Eq(t, s.Terms[2]))
+
+	case Congruence:
+		return congruence(scope, s)
+
+	case DataDiffer:
+		if h == nil || h.Op != OpNot || h.Args[0].Op != OpEq || env.Data[h.Args[0].Args[0].Sort] == nil {
+			return refuse("two data values that differ")
+		}
+		a, b := h.Args[0].Args[0], h.Args[0].Args[1]
+		out := []*Term{Not(Eq(Tag(a), Tag(b)))}
+		for k, v := range env.Data[a.Sort].Variants {
+			var differ []*Term
+			for i, f := range v.Fields {
+				differ = append(differ, Not(equal(Field(a, k, i, f), Field(b, k, i, f))))
+			}
+			if len(differ) > 0 {
+				out = append(out, And(Eq(Tag(a), Num(int64(k))), Or(differ...)))
+			}
+		}
+		return one(Or(out...))
+
+	case ListDiffer:
+		if h == nil || h.Op != OpNot || h.Args[0].Op != OpEq || h.Args[0].Args[0].Sort.Elem() == "" {
+			return refuse("two lists that differ")
+		}
+		a, b := h.Args[0].Args[0], h.Args[0].Args[1]
+		k := Var("#at", Int)
+		return one(Or(Not(Eq(Len(a), Len(b))),
+			Not(Forall(k, Or(Lt(k, Num(0)), Le(Len(a), k), equal(At(a, k), At(b, k)))))))
+	}
+	if t == nil {
+		return refuse("a term")
+	}
+	return define(env, s.Rule, t)
+}
+
+// Cases lists the alternatives of a disjunctive fact, or nil.
+func Cases(h *Term) []*Term {
+	if h.Op == OpOr {
+		return h.Args
+	}
+	if h.Op != OpNot {
+		return nil
+	}
+	switch in := h.Args[0]; {
+	case in.Op == OpAnd:
+		return negate(in.Args)
+	case in.Op == OpEq && in.Args[0].Sort == Int:
+		return []*Term{Lt(in.Args[0], in.Args[1]), Lt(in.Args[1], in.Args[0])}
+	}
+	return nil
+}
+
+// congruence yields t == u from equal arguments. Hyps[i], when not negative,
+// is the fact that argument i is equal; otherwise it becomes an alternative.
+func congruence(scope map[int]*Term, s *Step) ([][]*Term, error) {
+	if len(s.Terms) != 2 {
+		return refuse("two terms")
+	}
+	t, u := s.Terms[0], s.Terms[1]
+	if t.Op != u.Op || t.Name != u.Name || t.Sort != u.Sort || t.Variant != u.Variant || t.Index != u.Index ||
+		len(t.Args) != len(u.Args) || len(s.Hyps) != len(t.Args) || len(t.Args) == 0 || t.Op == OpForall || t.Op == OpVar {
+		return refuse("two applications of one function")
+	}
+	var cases []*Term
+	for i := range t.Args {
+		x, y := t.Args[i], u.Args[i]
+		if x.Key() == y.Key() {
+			continue
+		}
+		if x.Sort != y.Sort || x.Sort == Bool {
+			return nil, errors.New("arguments that differ must be comparable")
+		}
+		if s.Hyps[i] >= 0 {
+			if f := scope[s.Hyps[i]]; f == nil || f.Key() != Eq(x, y).Key() {
+				return nil, fmt.Errorf("argument %d is not known to be equal", i)
+			}
+			continue
+		}
+		cases = append(cases, Not(Eq(x, y)))
+	}
+	if len(cases) == 0 {
+		return one(equal(t, u))
+	}
+	return one(Or(append(cases, equal(t, u))...))
+}
+
+func outside(i, list *Term) []*Term { return []*Term{Lt(i, Num(0)), Le(Len(list), i)} }
+
+// define holds the facts that give each built-in operation its meaning.
+func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
+	switch {
+	case rule == Unfold && t.Op == OpApp:
+		def := env.Defs[t.Name]
+		if def == nil {
 			return nil, fmt.Errorf("no definition for %s", t.Name)
 		}
 		m := map[string]*Term{}
 		for i, p := range def.Params {
-			if p.Sort != t.Args[i].Sort {
-				return nil, fmt.Errorf("argument %d of %s has the wrong sort", i, t.Name)
-			}
 			m[p.Name] = t.Args[i]
 		}
 		return one(equal(t, def.Body.Subst(m)))
 
-	case IteCases:
-		if err := is(OpIte); err != nil {
-			return nil, err
-		}
+	case rule == IteCases && t.Op == OpIte:
 		c := t.Args[0]
-		return one(Or(And(c, Eq(t, t.Args[1])), And(Not(c), Eq(t, t.Args[2]))))
+		return one(Or(And(c, equal(t, t.Args[1])), And(Not(c), equal(t, t.Args[2]))))
 
-	case LenNonNegative:
-		if err := is(OpLen); err != nil {
-			return nil, err
-		}
+	case rule == LenNonNegative && t.Op == OpLen, rule == RankNonNegative && t.Op == OpRank:
 		return one(Le(Num(0), t))
 
-	case SetLen:
-		if err := is(OpSet); err != nil {
-			return nil, err
-		}
-		return one(Eq(Len(t), Len(t.Args[0])))
-
-	case SetRead:
-		if err := need(t != nil && t.Op == OpAt && t.Args[0].Op == OpSet, "a read of an updated list"); err != nil {
-			return nil, err
-		}
-		l, i, v := t.Args[0].Args[0], t.Args[0].Args[1], t.Args[0].Args[2]
-		j := t.Args[1]
-		return one(
-			Or(Lt(i, Num(0)), Le(Len(l), i), Not(Eq(i, j)), Eq(t, v)),
-			Or(Eq(i, j), Eq(t, At(l, j))),
-		)
-
-	case DivMod:
-		ok := t != nil && (t.Op == OpDiv || t.Op == OpMod) && t.Args[1].Op == OpNum && t.Args[1].Num.Sign() > 0
-		if err := need(ok, "a division by a positive literal"); err != nil {
-			return nil, err
-		}
+	case rule == DivMod && (t.Op == OpDiv || t.Op == OpMod):
 		a, b := t.Args[0], t.Args[1]
+		if b.Op != OpNum || b.Num.Sign() <= 0 {
+			return refuse("a division by a positive literal")
+		}
 		q, r := Div(a, b), Mod(a, b)
 		return one(Eq(a, Add(Mul(b, q), r)), Le(Num(0), r), Lt(r, b))
 
-	case Congruence:
-		u := s.Partner
-		ok := t != nil && u != nil && t.Op == u.Op && t.Name == u.Name && t.Sort == u.Sort &&
-			len(t.Args) == len(u.Args) && (t.Op == OpApp || t.Op == OpAt)
-		if err := need(ok, "two applications of one function"); err != nil {
-			return nil, err
+	case rule == ConFacts && t.Op == OpCon:
+		facts := []*Term{Eq(Tag(t), Num(int64(t.Variant)))}
+		for i, a := range t.Args {
+			facts = append(facts, equal(Field(t, t.Variant, i, a.Sort), a))
 		}
-		var cases []*Term
-		for i := range t.Args {
-			if t.Args[i].Key() == u.Args[i].Key() {
-				continue
-			}
-			if t.Args[i].Sort != Int || u.Args[i].Sort != Int {
-				return nil, errors.New("arguments that differ must be integers")
-			}
-			cases = append(cases, Not(Eq(t.Args[i], u.Args[i])))
+		return one(facts...)
+
+	case rule == TagRange && t.Op == OpTag:
+		return one(Le(Num(0), t), Lt(t, Num(int64(len(env.Data[t.Args[0].Sort].Variants)))))
+
+	case rule == RankPart && t.Op == OpField:
+		x := t.Args[0]
+		return one(Or(Not(Eq(Tag(x), Num(int64(t.Variant)))), Lt(Rank(t), Rank(x))))
+
+	case rule == RankPart && t.Op == OpAt:
+		return one(Or(append(outside(t.Args[1], t.Args[0]), Lt(Rank(t), Rank(t.Args[0])))...))
+
+	case rule == ListLen:
+		a := t.Args
+		switch t.Op {
+		case OpEmpty:
+			return one(Eq(Len(t), Num(0)))
+		case OpSet:
+			return one(Eq(Len(t), Len(a[0])))
+		case OpPush:
+			return one(Eq(Len(t), Add(Len(a[0]), Num(1))))
+		case OpConcat:
+			return one(Eq(Len(t), Add(Len(a[0]), Len(a[1]))))
+		case OpSlice:
+			return one(Or(Lt(a[1], Num(0)), Lt(a[2], a[1]), Lt(Len(a[0]), a[2]), Eq(Len(t), Sub(a[2], a[1]))))
 		}
-		return one(Or(append(cases, equal(t, u))...))
+
+	case rule == ListRead && t.Op == OpAt:
+		l, j := t.Args[0], t.Args[1]
+		a := l.Args
+		switch l.Op {
+		case OpSet:
+			return one(
+				Or(append(outside(a[1], a[0]), Not(Eq(a[1], j)), equal(t, a[2]))...),
+				Or(Eq(a[1], j), equal(t, At(a[0], j))))
+		case OpPush:
+			return one(
+				Or(Not(Eq(j, Len(a[0]))), equal(t, a[1])),
+				Or(append(outside(j, a[0]), equal(t, At(a[0], j)))...))
+		case OpConcat:
+			k := Sub(j, Len(a[0]))
+			return one(
+				Or(append(outside(j, a[0]), equal(t, At(a[0], j)))...),
+				Or(append(outside(k, a[1]), equal(t, At(a[1], k)))...))
+		case OpSlice:
+			return one(Or(Lt(a[1], Num(0)), Lt(Len(a[0]), a[2]), Lt(j, Num(0)), Le(Sub(a[2], a[1]), j),
+				equal(t, At(a[0], Add(a[1], j)))))
+		}
 	}
-	return nil, fmt.Errorf("unknown rule %d", s.Rule)
+	return refuse("a term of another shape")
 }
 
 func equal(a, b *Term) *Term {
@@ -289,9 +414,10 @@ func singles(ts []*Term) [][]*Term {
 	return out
 }
 
+// Bound is a linear fact: Coef·Atoms + Const is zero when Exact, and is not
+// negative otherwise.
 type Bound struct {
 	Coef  map[int]*big.Int
-	Atoms map[int]*Term
 	Const *big.Rat
 	Exact bool
 }
@@ -304,7 +430,7 @@ func LinearBound(f *Term) *Bound {
 		p = Sub(f.Args[1], f.Args[0]).Poly()
 	case f.Op == OpNot && f.Args[0].Op == OpLe:
 		p = Sub(Sub(f.Args[0].Args[0], f.Args[0].Args[1]), Num(1)).Poly()
-	case f.Op == OpEq:
+	case f.Op == OpEq && f.Args[0].Sort == Int:
 		p, exact = Sub(f.Args[0], f.Args[1]).Poly(), true
 	default:
 		return nil
@@ -313,7 +439,7 @@ func LinearBound(f *Term) *Bound {
 	for _, c := range p.Coef {
 		g.GCD(nil, nil, g, new(big.Int).Abs(c))
 	}
-	b := &Bound{Coef: map[int]*big.Int{}, Atoms: p.Atoms, Const: new(big.Rat).SetInt(p.Const), Exact: exact}
+	b := &Bound{Coef: map[int]*big.Int{}, Const: new(big.Rat).SetInt(p.Const), Exact: exact}
 	if g.Sign() == 0 {
 		return b
 	}
@@ -356,65 +482,8 @@ func checkLinear(scope map[int]*Term, coefs []Coef) error {
 			return errors.New("linear combination does not cancel")
 		}
 	}
-	if total.Sign() >= 0 {
-		return errors.New("linear combination is not contradictory")
+	if total.Sign() < 0 {
+		return nil
 	}
-	return nil
-}
-
-var shapes = map[Op]struct {
-	sort Sort
-	args []Sort
-}{
-	OpMul: {Int, []Sort{Int, Int}}, OpDiv: {Int, []Sort{Int, Int}}, OpMod: {Int, []Sort{Int, Int}},
-	OpIte: {Int, []Sort{Bool, Int, Int}}, OpLen: {Int, []Sort{List}}, OpAt: {Int, []Sort{List, Int}},
-	OpSet: {List, []Sort{List, Int, Int}}, OpTrue: {Bool, nil}, OpFalse: {Bool, nil},
-	OpLe: {Bool, []Sort{Int, Int}}, OpEq: {Bool, []Sort{Int, Int}}, OpNot: {Bool, []Sort{Bool}},
-}
-
-func wellFormed(t *Term) error {
-	bad := fmt.Errorf("malformed term with operator %d", t.Op)
-	for _, a := range t.Args {
-		if a == nil {
-			return bad
-		}
-		if err := wellFormed(a); err != nil {
-			return err
-		}
-	}
-	every := func(s Sort) bool {
-		for _, a := range t.Args {
-			if a.Sort != s {
-				return false
-			}
-		}
-		return t.Sort == s
-	}
-	ok := true
-	switch t.Op {
-	case OpVar:
-		ok = t.Name != "" && len(t.Args) == 0
-	case OpNum:
-		ok = t.Num != nil && t.Sort == Int && len(t.Args) == 0
-	case OpAdd:
-		ok = every(Int)
-	case OpAnd, OpOr:
-		ok = every(Bool)
-	case OpApp:
-		ok = t.Name != ""
-	case OpForall:
-		ok = len(t.Args) == 2 && t.Args[0].Op == OpVar && IsBound(t.Args[0].Name) && t.Args[1].Sort == Bool && t.Sort == Bool
-	default:
-		shape, known := shapes[t.Op]
-		ok = known && t.Sort == shape.sort && len(t.Args) == len(shape.args)
-		if ok {
-			for i, s := range shape.args {
-				ok = ok && t.Args[i].Sort == s
-			}
-		}
-	}
-	if !ok {
-		return bad
-	}
-	return nil
+	return errors.New("linear combination is not contradictory")
 }

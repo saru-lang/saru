@@ -1,176 +1,74 @@
 package frontend
 
 import (
+	"fmt"
 	"math"
 	"math/big"
-	"sort"
-	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
 )
 
-// Load parses and type-checks a set of files. Names ending in .spec hold the
-// specification language, names ending in .impl the implementation language.
-func Load(files map[string]string) (prog *core.Program, diag *core.Diagnostic) {
-	defer core.Catch(&diag)
-	prog = &core.Program{}
-	link := map[*core.Fn]token{}
-	var names []string
-	for n := range files {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		p := &parser{toks: lex(n, files[n])}
-		if strings.HasSuffix(n, ".spec") {
-			p.specFile(prog)
-		} else {
-			p.implFile(prog, link)
-		}
-	}
-	c := &checker{prog: prog, defs: map[string]*core.Def{}, fns: map[string]*core.Fn{}}
-	for _, d := range prog.Defs {
-		c.def(d)
-	}
-	specs := map[string]bool{}
-	for _, s := range prog.Specs {
-		if specs[s.Name] {
-			core.Fail(s.Pos, "duplicate", "spec %s is declared twice", s.Name)
-		}
-		specs[s.Name] = true
-		c.declareSpec(s)
-	}
-	for _, f := range prog.Fns {
-		if n, ok := link[f]; ok {
-			f.Implements = prog.Spec(n.text)
-			if f.Implements == nil {
-				core.Fail(n.pos, "unknown-spec", "there is no spec named %s", n.text)
-			}
-		}
-		c.fn(f)
-	}
-	return prog, nil
-}
+var (
+	boolean  = &core.Type{Kind: core.Bool}
+	integer  = &core.Type{Kind: core.Int}
+	machine  = &core.Type{Kind: core.I64}
+	octet    = &core.Type{Kind: core.U8}
+	nothing  = &core.Type{Kind: core.Unit}
+	text     = &core.Type{Kind: core.List, Elem: integer}
+	ownBytes = &core.Type{Kind: core.Vec, Elem: octet}
+)
 
 type binding struct {
-	typ   core.Type
-	mut   bool
-	ghost bool
-	param bool
+	id     string
+	typ    *core.Type
+	mode   core.Mode
+	mut    bool
+	ghost  bool
+	param  bool
+	bound  bool
+	frozen bool
 }
 
 type checker struct {
-	prog   *core.Program
-	defs   map[string]*core.Def
-	fns    map[string]*core.Fn
-	scope  map[string]binding
-	used   map[string]bool
-	exec   bool
+	src       *source
+	prog      *core.Program
+	variants  map[string]variantRef
+	specTypes int
+
+	scope  map[string]*binding
+	taken  map[string]int
+	called []string
 	spec   bool
-	inFn   *core.Fn
-	result core.Type
+	fnc    *core.Fn
+	result *core.Type
+
+	// live holds the owned variables that currently have a value.
+	live     map[string]bool
+	declared []string
+	done     bool
+	top      bool
 }
 
 func (c *checker) begin(ps []core.Param, pos core.Pos) {
-	c.scope, c.used = map[string]binding{}, map[string]bool{}
-	c.exec, c.spec, c.inFn, c.result = false, false, nil, core.None
+	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
+	c.spec, c.fnc, c.result = false, nil, nil
+	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
 	for _, p := range ps {
-		if c.used[p.Name] {
+		if c.scope[p.Name] != nil {
 			core.Fail(pos, "duplicate", "parameter %s is declared twice", p.Name)
 		}
-		c.used[p.Name] = true
-		c.scope[p.Name] = binding{typ: p.Type, mut: p.Mut, param: true}
+		c.scope[p.Name] = &binding{id: p.Name, typ: p.Type, mode: p.Mode, mut: p.Mode == core.MutRef, param: true}
+		c.taken[p.Name] = 1
 	}
 }
 
-func (c *checker) want(e *core.Expr, t core.Type) {
-	if got := c.typeOf(e); got != t {
-		core.Fail(e.Pos, "type", "expected %s, found %s", t, got)
+func (c *checker) measure(es []*core.Expr) {
+	for i, e := range es {
+		es[i] = c.ghost(e, integer)
 	}
 }
 
-func (c *checker) def(d *core.Def) {
-	if c.defs[d.Name] != nil {
-		core.Fail(d.Pos, "duplicate", "def %s is declared twice", d.Name)
-	}
-	if d.Result == core.List {
-		core.Fail(d.Pos, "unsupported", "a def cannot return a list yet")
-	}
-	c.begin(d.Params, d.Pos)
-	c.spec = true
-	if d.Decreases != nil {
-		c.want(d.Decreases, core.Int)
-	}
-	c.defs[d.Name] = d
-	c.want(d.Body, d.Result)
-	if d.Decreases == nil && calls(d.Body, d.Name) {
-		core.Fail(d.Pos, "termination", "%s calls itself, so it needs a decreases clause", d.Name)
-	}
-}
-
-func calls(e *core.Expr, name string) bool {
-	if e.Kind == core.Call && e.Name == name {
-		return true
-	}
-	for _, a := range e.Args {
-		if calls(a, name) {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *checker) declareSpec(s *core.Spec) {
-	c.begin(s.Params, s.Pos)
-	c.spec = true
-	for _, e := range s.Requires {
-		c.want(e, core.Bool)
-	}
-	if s.Returns != nil {
-		c.want(s.Returns, s.Result.Type)
-		return
-	}
-	c.begin(append(append([]core.Param{}, s.Params...), s.Result), s.Pos)
-	c.spec = true
-	for _, e := range s.Checks {
-		c.want(e, core.Bool)
-	}
-}
-
-func (c *checker) fn(f *core.Fn) {
-	if c.fns[f.Name] != nil {
-		core.Fail(f.Pos, "duplicate", "fn %s is declared twice", f.Name)
-	}
-	c.begin(f.Params, f.Pos)
-	c.inFn = f
-	muts := 0
-	for _, p := range f.Params {
-		if p.Mut {
-			muts++
-		}
-	}
-	if f.Implements != nil {
-		c.implements(f, muts)
-	}
-	for _, e := range f.Requires {
-		c.want(e, core.Bool)
-	}
-	if f.Decreases != nil {
-		c.want(f.Decreases, core.Int)
-	}
-	c.result = f.Result
-	for _, e := range f.Ensures {
-		c.want(e, core.Bool)
-	}
-	c.result = core.None
-	c.fns[f.Name] = f
-	c.block(f.Body)
-	if f.Result != core.None && !returns(f.Body) {
-		core.Fail(f.Pos, "missing-return", "%s can end without returning a value", f.Name)
-	}
-}
-
-func (c *checker) implements(f *core.Fn, muts int) {
+func (c *checker) implements(f *core.Fn) {
 	s := f.Implements
 	bad := func(format string, args ...any) { core.Fail(f.Pos, "signature", format, args...) }
 	if f.Proof {
@@ -182,321 +80,455 @@ func (c *checker) implements(f *core.Fn, muts int) {
 	if len(f.Params) != len(s.Params) {
 		bad("%s takes %d parameters, its spec takes %d", f.Name, len(f.Params), len(s.Params))
 	}
+	muts := 0
+	out := f.Result
 	for i, p := range f.Params {
-		if p.Type != s.Params[i].Type {
-			bad("parameter %s is %s, its spec says %s", p.Name, p.Type, s.Params[i].Type)
+		if !core.Same(p.Type.Logic(), s.Params[i].Type) {
+			bad("parameter %s stands for %s, its spec says %s", p.Name, p.Type.Logic(), s.Params[i].Type)
+		}
+		if p.Mode == core.MutRef {
+			muts++
+			if f.Result.Kind == core.Unit {
+				out = p.Type
+			}
 		}
 	}
 	switch {
-	case f.Result != core.None && (muts > 0 || f.Result != s.Result.Type):
-		bad("%s must return %s and change no parameter", f.Name, s.Result.Type)
-	case f.Result == core.None && (muts != 1 || s.Result.Type != core.List):
-		bad("%s returns nothing, so it needs exactly one &mut parameter to hold the %s result", f.Name, s.Result.Type)
+	case f.Result.Kind != core.Unit && muts > 0:
+		bad("%s returns a value, so it cannot also change a parameter its spec does not mention", f.Name)
+	case f.Result.Kind == core.Unit && muts != 1:
+		bad("%s returns nothing, so it needs exactly one &mut parameter to hold the result", f.Name)
+	case !core.Same(out.Logic(), s.Result.Type):
+		bad("%s gives %s, its spec says %s", f.Name, out.Logic(), s.Result.Type)
 	}
 }
 
-func returns(b []*core.Stmt) bool {
-	if len(b) == 0 {
-		return false
+func (c *checker) fn(f *core.Fn) {
+	c.begin(f.Params, f.Pos)
+	c.fnc = f
+	f.Locals = map[string]core.Param{}
+	for i, e := range f.Requires {
+		f.Requires[i] = c.ghost(e, boolean)
 	}
-	s := b[len(b)-1]
-	return s.Kind == core.Return || s.Kind == core.If && returns(s.Then) && returns(s.Else)
+	c.measure(f.Decreases)
+	if f.Result.Kind != core.Unit {
+		c.result = f.Result
+	}
+	for i, e := range f.Ensures {
+		f.Ensures[i] = c.ghost(e, boolean)
+	}
+	c.result = nil
+	for _, p := range f.Params {
+		if f.Proof {
+			continue
+		}
+		f.Locals[p.Name] = p
+		if p.Mode == core.Own && c.prog.Owns(p.Type) {
+			c.live[p.Name] = true
+			c.declared = append(c.declared, p.Name)
+		}
+	}
+	f.Body = c.block(f.Body)
+	if c.done {
+		return
+	}
+	if f.Result.Kind != core.Unit {
+		core.Fail(f.Pos, "missing-return", "%s can end without returning a value", f.Name)
+	}
+	f.Body = append(f.Body, c.release(f.Pos, c.declared)...)
 }
 
-func (c *checker) block(b []*core.Stmt) {
-	outer := c.scope
-	c.scope = map[string]binding{}
+func (c *checker) release(pos core.Pos, names []string) []*core.Stmt {
+	var drops []string
+	for i := len(names) - 1; i >= 0; i-- {
+		if c.live[names[i]] {
+			drops = append(drops, names[i])
+			delete(c.live, names[i])
+		}
+	}
+	if drops == nil {
+		return nil
+	}
+	return []*core.Stmt{{Kind: core.Free, Pos: pos, Drops: drops}}
+}
+
+func (c *checker) block(b []*core.Stmt) []*core.Stmt {
+	outer, before := c.scope, c.declared
+	c.scope = map[string]*binding{}
 	for k, v := range outer {
 		c.scope[k] = v
 	}
+	c.declared = nil
+	var pos core.Pos
 	for _, s := range b {
+		if c.done {
+			core.Fail(s.Pos, "unreachable", "this statement can never run")
+		}
+		pos = s.Pos
 		c.stmt(s)
 	}
-	c.scope = outer
+	if !c.done {
+		b = append(b, c.release(pos, c.declared)...)
+	}
+	c.scope, c.declared = outer, before
+	return b
 }
 
-func (c *checker) declare(s *core.Stmt) {
-	if c.used[s.Name] {
-		core.Fail(s.Pos, "duplicate", "%s is already declared in this function", s.Name)
+func (c *checker) declare(pos core.Pos, name string, b *binding) {
+	if c.scope[name] != nil {
+		core.Fail(pos, "duplicate", "%s is already in scope", name)
 	}
-	c.used[s.Name] = true
-	c.scope[s.Name] = binding{typ: s.Type, mut: s.Mut, ghost: s.Ghost}
+	b.id = c.unique(name)
+	c.scope[name] = b
+	if b.ghost || c.fnc == nil || c.fnc.Proof {
+		return
+	}
+	c.fnc.Locals[b.id] = core.Param{Name: b.id, Type: b.typ, Mode: b.mode}
+	if b.mode == core.Own && c.prog.Owns(b.typ) {
+		c.live[b.id] = true
+		c.declared = append(c.declared, b.id)
+	}
 }
 
-func (c *checker) execWant(e *core.Expr, t core.Type) {
-	c.exec = !c.inFn.Proof
-	c.want(e, t)
-	c.exec = false
+func (c *checker) unique(name string) string {
+	c.taken[name]++
+	if c.taken[name] == 1 {
+		return name
+	}
+	return fmt.Sprintf("%s'%d", name, c.taken[name])
 }
 
-func (c *checker) target(s *core.Stmt) core.Type {
-	b, ok := c.scope[s.Name]
-	if !ok {
-		core.Fail(s.Pos, "unknown-name", "%s is not declared", s.Name)
+func (c *checker) snapshot() map[string]bool {
+	out := map[string]bool{}
+	for n := range c.live {
+		out[n] = true
 	}
-	if !b.mut {
-		core.Fail(s.Pos, "immutable", "%s is not declared mut", s.Name)
+	return out
+}
+
+// branches checks alternatives that start alike, and makes them end alike: a
+// variable moved in one of them is freed in the others.
+func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)) {
+	start := c.snapshot()
+	ends := make([]map[string]bool, len(bodies))
+	for i := range bodies {
+		c.live, c.done = map[string]bool{}, false
+		for n := range start {
+			c.live[n] = true
+		}
+		run(i)
+		if !c.done {
+			ends[i] = c.live
+		}
 	}
-	return b.typ
+	var all map[string]bool
+	for _, e := range ends {
+		if e == nil {
+			continue
+		}
+		if all == nil {
+			all = map[string]bool{}
+			for n := range e {
+				all[n] = true
+			}
+		}
+		for n := range all {
+			if !e[n] {
+				delete(all, n)
+			}
+		}
+	}
+	c.done = all == nil
+	for i, e := range ends {
+		if e == nil {
+			continue
+		}
+		var extra []string
+		for n := range e {
+			if !all[n] {
+				extra = append(extra, n)
+			}
+		}
+		sortNames(extra)
+		c.live = e
+		*bodies[i] = append(*bodies[i], c.release(pos, extra)...)
+	}
+	c.live = all
+	if all == nil {
+		c.live = map[string]bool{}
+	}
 }
 
 func (c *checker) stmt(s *core.Stmt) {
-	proof := c.inFn.Proof
-	if proof && (s.Kind == core.While || s.Kind == core.Assign || s.Kind == core.Store ||
-		s.Kind == core.Let && !s.Ghost || s.Kind == core.CallStmt && !s.Ghost) {
-		core.Fail(s.Pos, "ghost", "a proof fn holds only ghost let, proof calls, assert, if and return")
+	proof := c.fnc.Proof
+	if proof && (s.Kind == core.While || s.Kind == core.Assign || !s.Ghost && (s.Kind == core.Let || s.Kind == core.Do)) {
+		core.Fail(s.Pos, "ghost", "a proof fn holds only ghost let, proof calls, assert, if, match and return")
 	}
 	switch s.Kind {
 	case core.Let:
 		if s.Ghost {
-			s.Type = c.typeOf(s.Expr)
+			s.Expr = c.ghost(s.Expr, nil)
+			s.Type = s.Expr.Type
+			c.declare(s.Pos, s.Name, &binding{typ: s.Type, ghost: true})
 		} else {
-			if s.Type == core.List {
-				core.Fail(s.Pos, "reference", "a reference cannot be stored in a variable yet")
-			}
-			c.execWant(s.Expr, s.Type)
+			c.known(s.Pos, s.Type, true)
+			s.Expr = c.outermost(s.Expr, s.Type)
+			c.declare(s.Pos, s.Name, &binding{typ: s.Type, mut: s.Mut})
 		}
-		c.declare(s)
+		s.Name = c.scope[s.Name].id
 	case core.Assign:
-		if c.target(s) == core.List {
-			core.Fail(s.Pos, "reference", "a reference cannot be reassigned")
+		c.assign(s)
+	case core.Do:
+		if s.Ghost {
+			c.proofCall(s)
+			return
 		}
-		c.execWant(s.Expr, c.target(s))
-	case core.Store:
-		if c.target(s) != core.List {
-			core.Fail(s.Pos, "type", "%s is not a slice", s.Name)
+		s.Expr = c.outermost(s.Expr, nil)
+		if s.Expr.Type.Kind != core.Unit {
+			core.Fail(s.Pos, "unused-result", "the result is not used")
 		}
-		c.execWant(s.Index, core.Int)
-		c.execWant(s.Expr, core.Int)
-	case core.If:
-		c.execWant(s.Expr, core.Bool)
-		c.block(s.Then)
-		c.block(s.Else)
-	case core.While:
-		c.execWant(s.Expr, core.Bool)
-		for _, e := range s.Invariants {
-			c.want(e, core.Bool)
-		}
-		if s.Decreases == nil {
-			core.Fail(s.Pos, "termination", "a loop needs a decreases clause")
-		}
-		c.want(s.Decreases, core.Int)
-		c.block(s.Then)
-	case core.CallStmt:
-		c.call(s)
 	case core.Assert:
-		c.want(s.Expr, core.Bool)
+		s.Expr = c.ghost(s.Expr, boolean)
+	case core.If:
+		s.Expr = c.condition(s.Expr)
+		c.branches(s.Pos, []*[]*core.Stmt{&s.Then, &s.Else}, func(i int) {
+			if i == 0 {
+				s.Then = c.block(s.Then)
+			} else {
+				s.Else = c.block(s.Else)
+			}
+		})
+	case core.While:
+		c.while(s)
+	case core.Match:
+		c.match(s)
 	case core.Return:
-		want := c.inFn.Result
-		if (s.Expr == nil) != (want == core.None) {
-			core.Fail(s.Pos, "type", "this function returns %s", want)
+		if (s.Expr == nil) != (c.fnc.Result.Kind == core.Unit) {
+			core.Fail(s.Pos, "type", "this function returns %s", c.fnc.Result)
 		}
 		if s.Expr != nil {
-			c.execWant(s.Expr, want)
+			s.Expr = c.outermost(s.Expr, c.fnc.Result)
 		}
+		for n := range c.live {
+			s.Drops = append(s.Drops, n)
+		}
+		sortNames(s.Drops)
+		c.done = true
 	}
 }
 
-func (c *checker) call(s *core.Stmt) {
-	f := c.fns[s.Callee]
-	if f == nil {
-		core.Fail(s.Pos, "unknown-name", "there is no fn named %s above this one", s.Callee)
+func (c *checker) condition(e *core.Expr) *core.Expr {
+	if c.fnc.Proof {
+		return c.ghost(e, boolean)
 	}
-	if f.Proof != s.Ghost {
-		core.Fail(s.Pos, "ghost", "a proof fn is called with proof, and only a proof fn")
+	return c.value(e, boolean)
+}
+
+func (c *checker) while(s *core.Stmt) {
+	start := c.snapshot()
+	s.Expr = c.value(s.Expr, boolean)
+	if len(c.live) != len(start) {
+		core.Fail(s.Pos, "moved", "a loop condition cannot move a value")
 	}
-	if f == c.inFn && f.Decreases == nil {
-		core.Fail(s.Pos, "termination", "%s calls itself, so it needs a decreases clause", f.Name)
+	for i, e := range s.Invariants {
+		s.Invariants[i] = c.ghost(e, boolean)
 	}
-	if len(s.Args) != len(f.Params) {
-		core.Fail(s.Pos, "type", "%s takes %d arguments, found %d", f.Name, len(f.Params), len(s.Args))
+	if s.Decreases == nil {
+		core.Fail(s.Pos, "termination", "a loop needs a decreases clause")
 	}
-	shared, changed := map[string]bool{}, map[string]bool{}
-	for i, a := range s.Args {
-		p := f.Params[i]
-		name, isMut := strings.CutPrefix(a.Name, "mut ")
-		isMut = isMut && a.Kind == core.Var
-		if isMut != p.Mut {
-			core.Fail(a.Pos, "reference", "argument %s must be written mut exactly when the parameter is &mut", p.Name)
-		}
-		if isMut {
-			a.Name, a.Type = name, core.List
-			b, ok := c.scope[name]
-			if !ok || !b.mut || b.typ != core.List {
-				core.Fail(a.Pos, "immutable", "%s is not a &mut slice", name)
+	c.measure(s.Decreases)
+	s.Then = c.block(s.Then)
+	if !c.done {
+		var extra []string
+		for n := range c.live {
+			if !start[n] {
+				extra = append(extra, n)
 			}
-			if changed[name] {
-				core.Fail(a.Pos, "aliasing", "%s is passed as &mut twice", name)
+		}
+		sortNames(extra)
+		s.Then = append(s.Then, c.release(s.Pos, extra)...)
+		for n := range start {
+			if !c.live[n] {
+				core.Fail(s.Pos, "moved", "%s is moved inside the loop, so the next iteration would not have it", n)
 			}
-			changed[name] = true
-			continue
-		}
-		c.exec = !s.Ghost
-		c.want(a, p.Type)
-		c.exec = false
-		if p.Type == core.List && !s.Ghost {
-			shared[a.Name] = true
 		}
 	}
-	for n := range changed {
-		if shared[n] {
-			core.Fail(s.Pos, "aliasing", "%s is passed both as &mut and shared", n)
+	c.live, c.done = start, false
+}
+
+func (c *checker) match(s *core.Stmt) {
+	var t *core.Type
+	var root *binding
+	if c.fnc.Proof {
+		s.Expr = c.ghost(s.Expr, nil)
+		t = s.Expr.Type
+	} else {
+		s.Expr = c.place(s.Expr)
+		t = s.Expr.Type
+		root = c.byID(core.Root(s.Expr).Name)
+	}
+	if root != nil && !root.frozen {
+		root.frozen = true
+		defer func() { root.frozen = false }()
+	}
+	decl := c.arms(s.Pos, t, s.Arms)
+	bodies := make([]*[]*core.Stmt, len(s.Arms))
+	for i, a := range s.Arms {
+		bodies[i] = &a.Body
+	}
+	c.branches(s.Pos, bodies, func(i int) {
+		a := s.Arms[i]
+		outer := c.scope
+		c.scope = map[string]*binding{}
+		for k, v := range outer {
+			c.scope[k] = v
+		}
+		fields := decl.Logic[a.Variant].Fields
+		if !c.fnc.Proof {
+			fields = decl.Machine[a.Variant].Fields
+		}
+		for k, n := range a.Binds {
+			if n == "_" {
+				continue
+			}
+			b := &binding{typ: fields[k].Type, ghost: c.fnc.Proof, bound: true}
+			if b.typ.Kind == core.Named || b.typ.Kind == core.Vec {
+				b.mode = core.Ref
+			}
+			c.declare(a.Pos, n, b)
+			a.Binds[k] = b.id
+		}
+		a.Body = c.block(a.Body)
+		c.scope = outer
+	})
+}
+
+func (c *checker) byID(id string) *binding {
+	for _, b := range c.scope {
+		if b.id == id {
+			return b
 		}
 	}
-	if s.Name == "" {
-		if f.Result != core.None {
-			core.Fail(s.Pos, "unused-result", "the result of %s is not used", f.Name)
+	return nil
+}
+
+// arms resolves the constructors of a match and requires all of them, once.
+func (c *checker) arms(pos core.Pos, t *core.Type, arms []*core.Arm) *core.TypeDecl {
+	if t.Kind != core.Named {
+		core.Fail(pos, "type", "match takes a value of a declared type, found %s", t)
+	}
+	decl := c.prog.Type(t.Name)
+	seen := map[int]bool{}
+	for _, a := range arms {
+		v, ok := c.variants[a.Name]
+		if !ok || v.decl != decl {
+			core.Fail(a.Pos, "type", "%s is not a constructor of %s", a.Name, t)
+		}
+		if seen[v.at] {
+			core.Fail(a.Pos, "duplicate", "%s is matched twice", a.Name)
+		}
+		seen[v.at] = true
+		a.Variant = v.at
+		if n := len(decl.Logic[v.at].Fields); len(a.Binds) != n {
+			core.Fail(a.Pos, "type", "%s has %d fields, the pattern names %d", a.Name, n, len(a.Binds))
+		}
+	}
+	for i, v := range decl.Logic {
+		if !seen[i] {
+			core.Fail(pos, "missing-case", "the match does not cover %s", v.Name)
+		}
+	}
+	return decl
+}
+
+func (c *checker) assign(s *core.Stmt) {
+	if s.Place.Kind == core.Var {
+		b := c.lookup(s.Place)
+		c.writable(s.Place, b)
+		s.Place.Name, s.Place.Type = b.id, b.typ
+		if b.typ.Kind == core.Slice {
+			core.Fail(s.Pos, "reference", "a slice cannot be replaced; assign its elements")
+		}
+		s.Expr = c.outermost(s.Expr, b.typ)
+		if c.prog.Owns(b.typ) {
+			s.DropOld = c.live[b.id] || b.mode == core.MutRef
+			if b.mode == core.Own {
+				c.live[b.id] = true
+			}
 		}
 		return
 	}
-	want := s.Type
-	if !s.Declares {
-		want = c.target(s)
+	s.Place = c.place(s.Place)
+	root := core.Root(s.Place)
+	c.writable(root, c.byID(root.Name))
+	s.Expr = c.outermost(s.Expr, s.Place.Type)
+	s.DropOld = c.prog.Owns(s.Place.Type)
+	c.alive(s.Place)
+}
+
+// alive requires that nothing e reads was moved after e was checked.
+func (c *checker) alive(e *core.Expr) {
+	if e.Kind == core.Var {
+		if b := c.byID(e.Name); b != nil && b.mode == core.Own && c.prog.Owns(b.typ) && !c.live[b.id] {
+			core.Fail(e.Pos, "moved", "%s is moved by the same statement", e.Name)
+		}
 	}
-	if f.Result != want {
-		core.Fail(s.Pos, "type", "%s returns %s, expected %s", f.Name, f.Result, want)
-	}
-	if s.Declares {
-		c.declare(s)
+	for _, a := range e.Args {
+		c.alive(a)
 	}
 }
 
-func (c *checker) typeOf(e *core.Expr) core.Type {
-	e.Type = c.infer(e)
-	return e.Type
+func (c *checker) lookup(e *core.Expr) *binding {
+	if e.Name == "result" && c.result != nil {
+		return &binding{id: "result", typ: c.result}
+	}
+	b := c.scope[e.Name]
+	if b == nil {
+		core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)
+	}
+	return b
 }
 
-func (c *checker) infer(e *core.Expr) core.Type {
-	arity := func(n int) {
-		if len(e.Args) != n {
-			core.Fail(e.Pos, "type", "expected %d arguments, found %d", n, len(e.Args))
-		}
+func (c *checker) writable(e *core.Expr, b *binding) {
+	if b.ghost {
+		core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
 	}
-	ghostOnly := func(what string) {
-		if c.exec {
-			core.Fail(e.Pos, "ghost", "%s cannot be used in code that runs", what)
-		}
+	if !b.mut {
+		core.Fail(e.Pos, "immutable", "%s is not declared mut", e.Name)
 	}
-	both := func(t core.Type) {
-		c.want(e.Args[0], t)
-		c.want(e.Args[1], t)
+	if b.frozen {
+		core.Fail(e.Pos, "borrowed", "%s cannot change while a match looks inside it", e.Name)
 	}
-	switch e.Kind {
-	case core.Num:
-		if c.exec && e.Num.Cmp(big.NewInt(math.MaxInt64)) > 0 {
-			core.Fail(e.Pos, "overflow", "%s does not fit in i64", e.Num)
-		}
-		return core.Int
-	case core.Truth:
-		return core.Bool
-	case core.Var:
-		if e.Name == "result" && c.result != core.None {
-			return c.result
-		}
-		b, ok := c.scope[e.Name]
-		if !ok {
-			core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)
-		}
-		if b.ghost {
-			ghostOnly("ghost variable " + e.Name)
-		}
-		return b.typ
-	case core.Old:
-		ghostOnly("old")
-		if b := c.scope[e.Name]; !b.param || c.inFn == nil {
-			core.Fail(e.Pos, "unknown-name", "old takes a parameter of the function")
-		}
-		return c.scope[e.Name].typ
-	case core.Neg:
-		c.want(e.Args[0], core.Int)
-		return core.Int
-	case core.Not:
-		c.want(e.Args[0], core.Bool)
-		return core.Bool
-	case core.Add, core.Sub, core.Mul:
-		both(core.Int)
-		return core.Int
-	case core.Div, core.Mod:
-		both(core.Int)
-		if e.Args[1].Kind != core.Num || e.Args[1].Num.Sign() == 0 {
-			core.Fail(e.Args[1].Pos, "unsupported", "the divisor must be a positive literal")
-		}
-		return core.Int
-	case core.Lt, core.Le:
-		both(core.Int)
-		return core.Bool
-	case core.Eq, core.Ne:
-		t := c.typeOf(e.Args[0])
-		if t == core.List {
-			core.Fail(e.Pos, "unsupported", "lists are compared element by element")
-		}
-		c.want(e.Args[1], t)
-		return core.Bool
-	case core.And, core.Or:
-		both(core.Bool)
-		return core.Bool
-	case core.Cond:
-		ghostOnly("a conditional expression")
-		c.want(e.Args[0], core.Bool)
-		t := c.typeOf(e.Args[1])
-		if t == core.List {
-			core.Fail(e.Pos, "unsupported", "a conditional cannot choose a list")
-		}
-		c.want(e.Args[2], t)
-		return t
-	case core.Index:
-		if c.exec && e.Args[0].Kind != core.Var {
-			core.Fail(e.Pos, "type", "only a slice variable can be indexed")
-		}
-		c.want(e.Args[0], core.List)
-		c.want(e.Args[1], core.Int)
-		return core.Int
-	case core.Len:
-		arity(1)
-		c.want(e.Args[0], core.List)
-		return core.Int
-	case core.Set:
-		ghostOnly("set")
-		arity(3)
-		c.want(e.Args[0], core.List)
-		c.want(e.Args[1], core.Int)
-		c.want(e.Args[2], core.Int)
-		return core.List
-	case core.Call:
-		if c.exec {
-			core.Fail(e.Pos, "nested-call", "a call stands alone, as in let x: i64 = %s(...)", e.Name)
-		}
-		d := c.defs[e.Name]
-		if d == nil {
-			core.Fail(e.Pos, "unknown-name", "there is no def named %s above this one", e.Name)
-		}
-		arity(len(d.Params))
-		for i, p := range d.Params {
-			c.want(e.Args[i], p.Type)
-		}
-		return d.Result
-	case core.All, core.Any:
-		ghostOnly("a quantifier")
-		body := e.Args[len(e.Args)-1]
-		switch len(e.Args) {
-		case 1:
-			if c.spec {
-				core.Fail(e.Pos, "not-executable", "a spec quantifies over a range or a list, so it can run")
-			}
-		case 2:
-			c.want(e.Args[0], core.List)
-		case 3:
-			both(core.Int)
-		}
-		outer, shadowed := c.scope[e.Name]
-		c.scope[e.Name] = binding{typ: core.Int}
-		c.want(body, core.Bool)
-		if shadowed {
-			c.scope[e.Name] = outer
-		} else {
-			delete(c.scope, e.Name)
-		}
-		return core.Bool
+}
+
+func (c *checker) constant(e *core.Expr) bool {
+	if e.Kind != core.Var || c.scope[e.Name] != nil {
+		return false
 	}
-	panic("unknown expression")
+	n := c.src.consts[e.Name]
+	if n == nil {
+		return false
+	}
+	if n.Sign() < 0 {
+		e.Kind, e.Name = core.Neg, ""
+		e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n)}}
+	} else {
+		e.Kind, e.Name, e.Num = core.Num, "", n
+	}
+	return true
+}
+
+func (c *checker) nullary(e *core.Expr) {
+	if e.Kind != core.Var && e.Kind != core.Call || c.scope[e.Name] != nil {
+		return
+	}
+	if v, ok := c.variants[e.Name]; ok {
+		e.Kind, e.Variant, e.Type = core.Make, v.at, &core.Type{Kind: core.Named, Name: v.decl.Name}
+	}
+}
+
+func fits(e *core.Expr) {
+	if e.Num.Cmp(big.NewInt(math.MaxInt64)) > 0 {
+		core.Fail(e.Pos, "overflow", "%s does not fit in i64", e.Num)
+	}
 }

@@ -6,65 +6,37 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
 )
-
-type Value struct {
-	Type core.Type
-	I    *big.Int
-	B    bool
-	L    []*big.Int
-}
-
-func IntValue(n int64) Value { return Value{Type: core.Int, I: big.NewInt(n)} }
-
-func ListValue(ns ...int64) Value {
-	v := Value{Type: core.List}
-	for _, n := range ns {
-		v.L = append(v.L, big.NewInt(n))
-	}
-	return v
-}
-
-func (v Value) String() string {
-	switch v.Type {
-	case core.Int:
-		return v.I.String()
-	case core.Bool:
-		if v.B {
-			return "True"
-		}
-		return "False"
-	}
-	parts := make([]string, len(v.L))
-	for i, x := range v.L {
-		parts[i] = x.String()
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
-}
-
-func (v Value) equal(w Value) bool { return v.Type == w.Type && v.String() == w.String() }
-
-func (v Value) copy() Value {
-	v.L = append([]*big.Int{}, v.L...)
-	return v
-}
 
 type fault struct{ msg string }
 
 var errBudget = errors.New("step budget exhausted")
 
+const (
+	budget   = 200000
+	maxDepth = 2000
+)
+
 type machine struct {
 	prog  *core.Program
 	steps int
-	exec  bool
+	depth int
 }
 
-type scope map[string]Value
+type scope map[string]*Value
 
-func (m *machine) fail(e core.Pos, format string, args ...any) {
+func (s scope) with(name string, v *Value) scope {
+	out := make(scope, len(s)+1)
+	for k, x := range s {
+		out[k] = x
+	}
+	out[name] = v
+	return out
+}
+
+func fail(e core.Pos, format string, args ...any) {
 	panic(fault{fmt.Sprintf(format, args...) + " at " + e.String()})
 }
 
@@ -72,6 +44,13 @@ func (m *machine) tick() {
 	if m.steps--; m.steps < 0 {
 		panic(errBudget)
 	}
+}
+
+func (m *machine) enter() func() {
+	if m.depth++; m.depth > maxDepth {
+		panic(errBudget)
+	}
+	return func() { m.depth-- }
 }
 
 func guard(err *error) {
@@ -89,186 +68,163 @@ func guard(err *error) {
 	}
 }
 
-func (m *machine) eval(e *core.Expr, env scope) Value {
-	m.tick()
-	truth := func(b bool) Value { return Value{Type: core.Bool, B: b} }
-	arg := func(i int) Value { return m.eval(e.Args[i], env) }
-	number := func(n *big.Int) Value {
-		if m.exec && !n.IsInt64() {
-			m.fail(e.Pos, "i64 overflow")
-		}
-		return Value{Type: core.Int, I: n}
-	}
+func number(n *big.Int) *Value { return &Value{Kind: core.Int, I: n} }
+
+// pure computes the operations that mean the same in specs and in code.
+func pure(e *core.Expr, a []*Value) *Value {
 	switch e.Kind {
 	case core.Num:
 		return number(e.Num)
 	case core.Truth:
-		return truth(e.Name == "True")
-	case core.Var:
-		return env[e.Name]
+		return BoolValue(e.Name == "True")
+	case core.Text:
+		return TextValue(e.Name)
 	case core.Neg:
-		return number(new(big.Int).Neg(arg(0).I))
+		return number(new(big.Int).Neg(a[0].I))
 	case core.Not:
-		return truth(!arg(0).B)
+		return BoolValue(!a[0].B)
 	case core.Add:
-		return number(new(big.Int).Add(arg(0).I, arg(1).I))
+		return number(new(big.Int).Add(a[0].I, a[1].I))
 	case core.Sub:
-		return number(new(big.Int).Sub(arg(0).I, arg(1).I))
+		return number(new(big.Int).Sub(a[0].I, a[1].I))
 	case core.Mul:
-		return number(new(big.Int).Mul(arg(0).I, arg(1).I))
-	case core.Div, core.Mod:
-		a, b := arg(0).I, arg(1).I
-		if m.exec && a.Sign() < 0 {
-			m.fail(e.Pos, "negative dividend")
-		}
-		q, r := new(big.Int).DivMod(a, b, new(big.Int))
-		if e.Kind == core.Div {
-			return number(q)
-		}
+		return number(new(big.Int).Mul(a[0].I, a[1].I))
+	case core.Div:
+		q, _ := new(big.Int).DivMod(a[0].I, a[1].I, new(big.Int))
+		return number(q)
+	case core.Mod:
+		_, r := new(big.Int).DivMod(a[0].I, a[1].I, new(big.Int))
 		return number(r)
 	case core.Eq:
-		return truth(arg(0).equal(arg(1)))
+		return BoolValue(a[0].equal(a[1]))
 	case core.Ne:
-		return truth(!arg(0).equal(arg(1)))
+		return BoolValue(!a[0].equal(a[1]))
 	case core.Lt:
-		return truth(arg(0).I.Cmp(arg(1).I) < 0)
+		return BoolValue(a[0].I.Cmp(a[1].I) < 0)
 	case core.Le:
-		return truth(arg(0).I.Cmp(arg(1).I) <= 0)
+		return BoolValue(a[0].I.Cmp(a[1].I) <= 0)
+	case core.Len:
+		return IntValue(int64(len(a[0].Parts)))
+	case core.Is:
+		return BoolValue(a[0].Variant == e.Variant)
+	case core.Make:
+		return &Value{Kind: core.Named, Name: e.Name, Variant: e.Variant, Parts: a}
+	case core.ListOf:
+		return &Value{Kind: core.List, Parts: a}
+	case core.Field:
+		return a[0].Parts[e.Index]
+	}
+	panic(fault{"a proof-only expression cannot run at " + e.Pos.String()})
+}
+
+// eval computes a specification expression. Values are shared, never changed.
+func (m *machine) eval(e *core.Expr, in scope) *Value {
+	m.tick()
+	arg := func(i int) *Value { return m.eval(e.Args[i], in) }
+	switch e.Kind {
+	case core.Var:
+		return in[e.Name]
 	case core.And:
-		return truth(arg(0).B && arg(1).B)
+		return BoolValue(arg(0).B && arg(1).B)
 	case core.Or:
-		return truth(arg(0).B || arg(1).B)
+		return BoolValue(arg(0).B || arg(1).B)
 	case core.Cond:
 		if arg(0).B {
 			return arg(1)
 		}
 		return arg(2)
-	case core.Index:
-		l, i := arg(0).L, arg(1).I
-		if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
-			if m.exec {
-				m.fail(e.Pos, "index %s out of range for length %d", i, len(l))
+	case core.LetIn:
+		return m.eval(e.Args[1], in.with(e.Name, arg(0)))
+	case core.Case:
+		v := arg(0)
+		for _, a := range e.Arms {
+			if a.Variant != v.Variant {
+				continue
 			}
-			return IntValue(0)
+			for i, n := range a.Binds {
+				if n != "_" {
+					in = in.with(n, v.Parts[i])
+				}
+			}
+			return m.eval(a.Result, in)
 		}
-		return Value{Type: core.Int, I: l[i.Int64()]}
-	case core.Len:
-		return IntValue(int64(len(arg(0).L)))
+	case core.Index:
+		l, i := arg(0).Parts, arg(1).I
+		if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
+			fail(e.Pos, "the spec reads index %s of a list of length %d", i, len(l))
+		}
+		return l[i.Int64()]
+	case core.SliceOf:
+		l := arg(0).Parts
+		clamp := func(n *big.Int) int {
+			if n.Sign() < 0 {
+				return 0
+			}
+			if !n.IsInt64() || n.Int64() > int64(len(l)) {
+				return len(l)
+			}
+			return int(n.Int64())
+		}
+		from, to := clamp(arg(1).I), clamp(arg(2).I)
+		return &Value{Kind: core.List, Parts: l[from:max(from, to)]}
+	case core.Concat:
+		a, b := arg(0).Parts, arg(1).Parts
+		m.steps -= len(a) + len(b)
+		return &Value{Kind: core.List, Parts: append(a[:len(a):len(a)], b...)}
 	case core.Call:
+		defer m.enter()()
 		d := m.prog.Def(e.Name)
-		in := scope{}
+		at := scope{}
 		for i, p := range d.Params {
-			in[p.Name] = arg(i)
+			at[p.Name] = arg(i)
 		}
-		return m.eval(d.Body, in)
+		return m.eval(d.Body, at)
 	case core.All, core.Any:
-		return truth(m.quantify(e, env))
+		return BoolValue(m.quantify(e, in))
 	}
-	panic(fault{"a proof-only expression cannot run at " + e.Pos.String()})
+	args := make([]*Value, len(e.Args))
+	for i := range args {
+		args[i] = arg(i)
+	}
+	return pure(e, args)
 }
 
-func (m *machine) quantify(e *core.Expr, env scope) bool {
+func (m *machine) quantify(e *core.Expr, in scope) bool {
 	if len(e.Args) == 1 {
 		panic(fault{"an unbounded quantifier cannot run at " + e.Pos.String()})
 	}
-	inner := scope{}
-	for k, v := range env {
-		inner[k] = v
-	}
 	stop := e.Kind == core.Any
-	holds := func(n *big.Int) bool {
-		inner[e.Name] = Value{Type: core.Int, I: n}
-		return m.eval(e.Args[len(e.Args)-1], inner).B
-	}
+	holds := func(v *Value) bool { return m.eval(e.Args[len(e.Args)-1], in.with(e.Name, v)).B }
 	if len(e.Args) == 2 {
-		for _, n := range m.eval(e.Args[0], env).L {
-			if holds(n) == stop {
+		for _, v := range m.eval(e.Args[0], in).Parts {
+			if holds(v) == stop {
 				return stop
 			}
 		}
 		return !stop
 	}
-	hi := m.eval(e.Args[1], env).I
-	for n := m.eval(e.Args[0], env).I; n.Cmp(hi) < 0; n = new(big.Int).Add(n, big.NewInt(1)) {
-		if holds(n) == stop {
+	hi := m.eval(e.Args[1], in).I
+	for n := m.eval(e.Args[0], in).I; n.Cmp(hi) < 0; n = new(big.Int).Add(n, big.NewInt(1)) {
+		if holds(number(n)) == stop {
 			return stop
 		}
 	}
 	return !stop
 }
 
-func (m *machine) call(f *core.Fn, args []Value) Value {
-	env := scope{}
-	for i, p := range f.Params {
-		env[p.Name] = args[i]
-	}
-	r, _ := m.block(f.Body, env)
-	return r
-}
-
-func (m *machine) block(b []*core.Stmt, env scope) (Value, bool) {
-	for _, s := range b {
-		m.tick()
-		if s.Ghost {
-			continue
-		}
-		switch s.Kind {
-		case core.Let, core.Assign:
-			env[s.Name] = m.eval(s.Expr, env)
-		case core.Store:
-			l, i, v := env[s.Name].L, m.eval(s.Index, env).I, m.eval(s.Expr, env).I
-			if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
-				m.fail(s.Pos, "index %s out of range for length %d", i, len(l))
-			}
-			l[i.Int64()] = v
-		case core.If:
-			branch := s.Else
-			if m.eval(s.Expr, env).B {
-				branch = s.Then
-			}
-			if r, done := m.block(branch, env); done {
-				return r, true
-			}
-		case core.While:
-			for m.eval(s.Expr, env).B {
-				if r, done := m.block(s.Then, env); done {
-					return r, true
-				}
-			}
-		case core.CallStmt:
-			var args []Value
-			for _, a := range s.Args {
-				args = append(args, m.eval(a, env))
-			}
-			r := m.call(m.prog.Fn(s.Callee), args)
-			if s.Name != "" {
-				env[s.Name] = r
-			}
-		case core.Return:
-			if s.Expr == nil {
-				return Value{}, true
-			}
-			return m.eval(s.Expr, env), true
-		}
-	}
-	return Value{}, false
-}
-
-const budget = 200000
-
 // Run executes a fn and returns its result, or the final value of its &mut
 // parameter when it returns none.
-func Run(prog *core.Program, f *core.Fn, args []Value) (out Value, err error) {
+func Run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, err error) {
 	defer guard(&err)
-	m := &machine{prog: prog, steps: budget, exec: true}
-	own := make([]Value, len(args))
+	m := &machine{prog: prog, steps: budget}
+	own := make([]*Value, len(args))
 	for i, a := range args {
 		own[i] = a.copy()
 	}
 	out = m.call(f, own)
-	if f.Result == core.None {
+	if f.Result.Kind == core.Unit {
 		for i, p := range f.Params {
-			if p.Mut {
+			if p.Mode == core.MutRef {
 				out = own[i]
 			}
 		}
@@ -277,7 +233,7 @@ func Run(prog *core.Program, f *core.Fn, args []Value) (out Value, err error) {
 }
 
 // Admits says whether args meet the precondition of s.
-func Admits(prog *core.Program, s *core.Spec, args []Value) (ok bool, err error) {
+func Admits(prog *core.Program, s *core.Spec, args []*Value) (ok bool, err error) {
 	defer guard(&err)
 	m := &machine{prog: prog, steps: budget}
 	for _, e := range s.Requires {
@@ -288,28 +244,28 @@ func Admits(prog *core.Program, s *core.Spec, args []Value) (ok bool, err error)
 	return true, nil
 }
 
-func bind(s *core.Spec, args []Value) scope {
-	env := scope{}
+func bind(s *core.Spec, args []*Value) scope {
+	at := scope{}
 	for i, p := range s.Params {
-		env[p.Name] = args[i]
+		at[p.Name] = args[i]
 	}
-	return env
+	return at
 }
 
 // Judge returns why out is a wrong answer for args, or "" when it is right.
-func Judge(prog *core.Program, s *core.Spec, args []Value, out Value) (why string, err error) {
+func Judge(prog *core.Program, s *core.Spec, args []*Value, out *Value) (why string, err error) {
 	defer guard(&err)
-	m := &machine{prog: prog, steps: budget}
-	env := bind(s, args)
+	m := &machine{prog: prog, steps: 10 * budget}
+	at := bind(s, args)
 	if s.Returns != nil {
-		if want := m.eval(s.Returns, env); !want.equal(out) {
+		if want := m.eval(s.Returns, at); !want.equal(out) {
 			return "the spec says " + want.String(), nil
 		}
 		return "", nil
 	}
-	env[s.Result.Name] = out
+	at[s.Result.Name] = out
 	for _, e := range s.Checks {
-		if !m.eval(e, env).B {
+		if !m.eval(e, at).B {
 			return "the check at " + e.Pos.String() + " fails", nil
 		}
 	}

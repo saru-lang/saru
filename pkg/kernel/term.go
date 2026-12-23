@@ -8,13 +8,24 @@ import (
 	"sync"
 )
 
-type Sort uint8
+// Sort names the kind of value a term denotes: int, bool, list[S] or a
+// declared data type.
+type Sort string
 
 const (
-	Int Sort = iota
-	Bool
-	List
+	Int  Sort = "int"
+	Bool Sort = "bool"
 )
+
+func ListOf(elem Sort) Sort { return "list[" + elem + "]" }
+
+// Elem returns the element sort of a list sort, or "".
+func (s Sort) Elem() Sort {
+	if in, ok := strings.CutPrefix(string(s), "list["); ok {
+		return Sort(in[:len(in)-1])
+	}
+	return ""
+}
 
 type Op uint8
 
@@ -38,6 +49,14 @@ const (
 	OpAnd
 	OpOr
 	OpForall
+	OpCon
+	OpField
+	OpTag
+	OpEmpty
+	OpPush
+	OpConcat
+	OpSlice
+	OpRank
 )
 
 type Term struct {
@@ -46,6 +65,8 @@ type Term struct {
 	Name string
 	Num  *big.Int
 	Args []*Term
+	// Variant and Index say which constructor and field OpCon and OpField use.
+	Variant, Index int
 
 	key  int
 	poly *Poly
@@ -54,18 +75,38 @@ type Term struct {
 
 func Var(name string, s Sort) *Term { return &Term{Op: OpVar, Sort: s, Name: name} }
 func Num(n int64) *Term             { return BigNum(big.NewInt(n)) }
-func BigNum(n *big.Int) *Term       { return &Term{Op: OpNum, Num: n} }
-func Add(a ...*Term) *Term          { return &Term{Op: OpAdd, Args: a} }
-func Mul(a, b *Term) *Term          { return &Term{Op: OpMul, Args: []*Term{a, b}} }
+func BigNum(n *big.Int) *Term       { return &Term{Op: OpNum, Sort: Int, Num: n} }
+func Add(a ...*Term) *Term          { return &Term{Op: OpAdd, Sort: Int, Args: a} }
+func Mul(a, b *Term) *Term          { return &Term{Op: OpMul, Sort: Int, Args: []*Term{a, b}} }
 func Sub(a, b *Term) *Term          { return Add(a, Mul(Num(-1), b)) }
-func Div(a, b *Term) *Term          { return &Term{Op: OpDiv, Args: []*Term{a, b}} }
-func Mod(a, b *Term) *Term          { return &Term{Op: OpMod, Args: []*Term{a, b}} }
-func Ite(c, a, b *Term) *Term       { return &Term{Op: OpIte, Args: []*Term{c, a, b}} }
-func Len(l *Term) *Term             { return &Term{Op: OpLen, Args: []*Term{l}} }
-func At(l, i *Term) *Term           { return &Term{Op: OpAt, Args: []*Term{l, i}} }
+func Div(a, b *Term) *Term          { return &Term{Op: OpDiv, Sort: Int, Args: []*Term{a, b}} }
+func Mod(a, b *Term) *Term          { return &Term{Op: OpMod, Sort: Int, Args: []*Term{a, b}} }
+func Ite(c, a, b *Term) *Term       { return &Term{Op: OpIte, Sort: a.Sort, Args: []*Term{c, a, b}} }
+func Len(l *Term) *Term             { return &Term{Op: OpLen, Sort: Int, Args: []*Term{l}} }
+func At(l, i *Term) *Term           { return &Term{Op: OpAt, Sort: l.Sort.Elem(), Args: []*Term{l, i}} }
 func Set(l, i, v *Term) *Term {
-	return &Term{Op: OpSet, Sort: List, Args: []*Term{l, i, v}}
+	return &Term{Op: OpSet, Sort: l.Sort, Args: []*Term{l, i, v}}
 }
+func Empty(s Sort) *Term { return &Term{Op: OpEmpty, Sort: s} }
+func Push(l, x *Term) *Term {
+	return &Term{Op: OpPush, Sort: l.Sort, Args: []*Term{l, x}}
+}
+func Concat(a, b *Term) *Term {
+	return &Term{Op: OpConcat, Sort: a.Sort, Args: []*Term{a, b}}
+}
+func Slice(l, from, to *Term) *Term {
+	return &Term{Op: OpSlice, Sort: l.Sort, Args: []*Term{l, from, to}}
+}
+func Con(data Sort, variant int, args ...*Term) *Term {
+	return &Term{Op: OpCon, Sort: data, Variant: variant, Args: args}
+}
+func Field(t *Term, variant, index int, s Sort) *Term {
+	return &Term{Op: OpField, Sort: s, Variant: variant, Index: index, Args: []*Term{t}}
+}
+func Tag(t *Term) *Term { return &Term{Op: OpTag, Sort: Int, Args: []*Term{t}} }
+
+// Rank is a natural number that grows with the size of a value.
+func Rank(t *Term) *Term { return &Term{Op: OpRank, Sort: Int, Args: []*Term{t}} }
 func App(name string, s Sort, args ...*Term) *Term {
 	return &Term{Op: OpApp, Sort: s, Name: name, Args: args}
 }
@@ -153,7 +194,7 @@ func (t *Term) Subst(m map[string]*Term) *Term {
 	for i, a := range t.Args {
 		args[i] = a.Subst(m)
 	}
-	return &Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args}
+	return &Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args, Variant: t.Variant, Index: t.Index}
 }
 
 var interned = struct {
@@ -179,6 +220,12 @@ func (t *Term) Key() int {
 	switch {
 	case t.Op == OpLe:
 		t.key = intern("le:" + polyText(Sub(t.Args[1], t.Args[0]).Poly()))
+	case t.Op == OpEq && t.Args[0].Sort != Int:
+		a, b := t.Args[0].Key(), t.Args[1].Key()
+		if a > b {
+			a, b = b, a
+		}
+		t.key = intern(fmt.Sprintf("same:%d,%d", a, b))
 	case t.Op == OpEq:
 		x := polyText(Sub(t.Args[1], t.Args[0]).Poly())
 		y := polyText(Sub(t.Args[0], t.Args[1]).Poly())
@@ -205,7 +252,7 @@ func (t *Term) Key() int {
 
 func (t *Term) structKey() int {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d:%d:%s", t.Op, t.Sort, t.Name)
+	fmt.Fprintf(&b, "%d:%s:%s:%d:%d", t.Op, t.Sort, t.Name, t.Variant, t.Index)
 	for _, a := range t.Args {
 		fmt.Fprintf(&b, ",%d", a.Key())
 	}
@@ -346,6 +393,24 @@ func (t *Term) String() string {
 		return "(" + join(" and ") + ")"
 	case OpOr:
 		return "(" + join(" or ") + ")"
+	}
+	switch t.Op {
+	case OpCon:
+		return fmt.Sprintf("%s.%d(%s)", t.Sort, t.Variant, join(", "))
+	case OpField:
+		return fmt.Sprintf("%s.%d.%d", arg(0), t.Variant, t.Index)
+	case OpTag:
+		return "tag(" + arg(0) + ")"
+	case OpRank:
+		return "size(" + arg(0) + ")"
+	case OpEmpty:
+		return "[]"
+	case OpPush:
+		return "(" + arg(0) + " + [" + arg(1) + "])"
+	case OpConcat:
+		return "(" + join(" + ") + ")"
+	case OpSlice:
+		return arg(0) + "[" + arg(1) + ":" + arg(2) + "]"
 	}
 	return "all(" + arg(1) + " for " + arg(0) + ")"
 }

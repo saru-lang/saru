@@ -16,6 +16,8 @@ func (s *search) once(name string) bool {
 	return true
 }
 
+type maker func(name string, gen int, step *kernel.Step) *result
+
 func (s *search) lemmaRound() (bool, *result) {
 	added := false
 	try := func(name string, gen int, step *kernel.Step) *result {
@@ -27,39 +29,34 @@ func (s *search) lemmaRound() (bool, *result) {
 	}
 	terms := s.terms[:len(s.terms):len(s.terms)]
 	for _, k := range terms {
-		t := k.t
-		var rule kernel.Rule
-		gen := k.gen
-		switch {
-		case t.Op == kernel.OpIte:
-			rule = kernel.IteCases
-		case t.Op == kernel.OpLen:
-			rule = kernel.LenNonNegative
-		case t.Op == kernel.OpSet:
-			rule = kernel.SetLen
-		case t.Op == kernel.OpAt && t.Args[0].Op == kernel.OpSet:
-			rule = kernel.SetRead
-		case (t.Op == kernel.OpDiv || t.Op == kernel.OpMod) && t.Args[1].Op == kernel.OpNum && t.Args[1].Num.Sign() > 0:
-			rule = kernel.DivMod
-		case t.Op == kernel.OpApp && s.env[t.Name] != nil && k.gen < s.limit:
-			rule = kernel.Unfold
-			gen++
-		default:
-			continue
-		}
-		if r := try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Term: t}); r != nil {
+		if r := s.define(k, try); r != nil {
 			return true, r
 		}
 	}
-	alls := s.alls[:len(s.alls):len(s.alls)]
-	for _, id := range alls {
+	for _, id := range s.differ[:len(s.differ):len(s.differ)] {
+		f := s.scope[id]
+		sort := f.Args[0].Args[0].Sort
+		rule := kernel.DataDiffer
+		if sort.Elem() != "" {
+			rule = kernel.ListDiffer
+		} else if s.env.Data[sort] == nil {
+			continue
+		}
+		if s.gens[id] >= s.limit {
+			continue
+		}
+		if r := try(fmt.Sprintf("differ:%d", f.Key()), s.gens[id]+1, &kernel.Step{Rule: rule, Hyps: []int{id}}); r != nil {
+			return true, r
+		}
+	}
+	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
 		f := s.scope[id]
 		for _, c := range s.candidates(f, terms) {
 			if c.gen >= s.limit {
 				continue
 			}
 			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
-			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyp: id, Term: c.t}); r != nil {
+			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{c.t}}); r != nil {
 				return true, r
 			}
 		}
@@ -67,31 +64,121 @@ func (s *search) lemmaRound() (bool, *result) {
 	if added {
 		return true, nil
 	}
-	for i, a := range terms {
-		for _, b := range terms[i+1:] {
-			if !s.congruent(a.t, b.t) {
-				continue
-			}
-			name := fmt.Sprintf("eq:%d:%d", a.t.Key(), b.t.Key())
-			step := &kernel.Step{Rule: kernel.Congruence, Term: a.t, Partner: b.t}
-			if r := try(name, max(a.gen, b.gen), step); r != nil {
-				return true, r
-			}
-		}
-	}
-	return added, nil
+	r := s.congruences(terms, try)
+	return added, r
 }
 
-func (s *search) congruent(a, b *kernel.Term) bool {
-	if a.Op != b.Op || a.Name != b.Name || (a.Op != kernel.OpApp && a.Op != kernel.OpAt) || len(a.Args) != len(b.Args) {
-		return false
+// define adds the facts that give a term its meaning.
+func (s *search) define(k known, try maker) *result {
+	t := k.t
+	give := func(rule kernel.Rule, t *kernel.Term, gen int) *result {
+		return try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Terms: []*kernel.Term{t}})
 	}
-	for i := range a.Args {
-		x, y := a.Args[i], b.Args[i]
-		if x.Key() == y.Key() {
+	switch t.Op {
+	case kernel.OpIte:
+		return give(kernel.IteCases, t, k.gen)
+	case kernel.OpLen:
+		return give(kernel.LenNonNegative, t, k.gen)
+	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice, kernel.OpEmpty:
+		return give(kernel.ListLen, t, k.gen)
+	case kernel.OpCon:
+		return give(kernel.ConFacts, t, k.gen)
+	case kernel.OpTag:
+		return give(kernel.TagRange, t, k.gen)
+	case kernel.OpDiv, kernel.OpMod:
+		if t.Args[1].Op == kernel.OpNum && t.Args[1].Num.Sign() > 0 {
+			return give(kernel.DivMod, t, k.gen)
+		}
+	case kernel.OpApp:
+		if s.env.Defs[t.Name] != nil && k.gen < s.limit {
+			return give(kernel.Unfold, t, k.gen+1)
+		}
+	case kernel.OpAt:
+		for _, l := range s.eq.group(s.eq.rootOf(t.Args[0])) {
+			switch l.Op {
+			case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice:
+				if r := give(kernel.ListRead, kernel.At(l, t.Args[1]), k.gen); r != nil {
+					return r
+				}
+			}
+		}
+	case kernel.OpRank:
+		if r := give(kernel.RankNonNegative, t, k.gen); r != nil {
+			return r
+		}
+		for _, p := range s.eq.group(s.eq.rootOf(t.Args[0])) {
+			if (p.Op == kernel.OpField || p.Op == kernel.OpAt) && k.gen < s.limit {
+				if r := give(kernel.RankPart, p, k.gen+1); r != nil {
+					return r
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// congruences offers, for terms that differ only in integer arguments, that
+// they are equal when those arguments are.
+func (s *search) congruences(terms []known, try maker) *result {
+	groups := map[string][]known{}
+	var order []string
+	for _, k := range terms {
+		if len(k.t.Args) == 0 {
 			continue
 		}
-		if x.Sort != kernel.Int || s.refuted(kernel.Eq(x, y)) {
+		name, ints := fmt.Sprintf("%d:%s:%s:%d:%d", k.t.Op, k.t.Name, k.t.Sort, k.t.Variant, k.t.Index), false
+		for _, a := range k.t.Args {
+			if a.Sort == kernel.Int {
+				ints = true
+				continue
+			}
+			name += fmt.Sprintf(",%d", s.eq.find(a))
+		}
+		if !ints || k.t.Op == kernel.OpIte || k.t.Op == kernel.OpDiv || k.t.Op == kernel.OpMod {
+			continue
+		}
+		if groups[name] == nil {
+			order = append(order, name)
+		}
+		groups[name] = append(groups[name], k)
+	}
+	for _, name := range order {
+		g := groups[name]
+		for i, a := range g {
+			for _, b := range g[i+1:] {
+				if s.eq.find(a.t) == s.eq.find(b.t) || !s.mayAgree(a.t, b.t) {
+					continue
+				}
+				hyps := make([]int, len(a.t.Args))
+				for j := range hyps {
+					hyps[j] = -1
+					x, y := a.t.Args[j], b.t.Args[j]
+					if x.Sort == kernel.Int || x.Key() == y.Key() {
+						continue
+					}
+					id, r := s.equate(x, y, max(a.gen, b.gen))
+					if r != nil {
+						return r
+					}
+					hyps[j] = id
+				}
+				step := &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{a.t, b.t}}
+				if r := try(fmt.Sprintf("eq:%d:%d", a.t.Key(), b.t.Key()), max(a.gen, b.gen), step); r != nil {
+					return r
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *search) mayAgree(a, b *kernel.Term) bool {
+	for i := range a.Args {
+		x, y := a.Args[i], b.Args[i]
+		if x.Sort == kernel.Int && x.Key() != y.Key() && s.refuted(kernel.Eq(x, y)) {
+			return false
+		}
+		if x.Sort == kernel.Bool && x.Key() != y.Key() {
 			return false
 		}
 	}
@@ -107,7 +194,7 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 		if !p.Free()[bound] {
 			return
 		}
-		if p.Op == kernel.OpAt || p.Op == kernel.OpApp {
+		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice {
 			for _, k := range terms {
 				if w := s.match(p, k.t, bound); w != nil && !seen[w.Key()] {
 					seen[w.Key()] = true
@@ -124,7 +211,7 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 }
 
 func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {
-	if p.Op != t.Op || p.Name != t.Name || len(p.Args) != len(t.Args) {
+	if p.Op != t.Op || p.Name != t.Name || p.Sort != t.Sort || len(p.Args) != len(t.Args) {
 		return nil
 	}
 	var found *kernel.Term
@@ -148,7 +235,7 @@ func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {
 }
 
 func (s *search) same(a, b *kernel.Term) bool {
-	return a.Key() == b.Key() || a.Sort == kernel.Int && b.Sort == kernel.Int && s.refuted(kernel.Not(kernel.Eq(a, b)))
+	return s.eq.find(a) == s.eq.find(b) || a.Sort == kernel.Int && b.Sort == kernel.Int && s.refuted(kernel.Not(kernel.Eq(a, b)))
 }
 
 func solve(pattern, target *kernel.Term, bound string) *kernel.Term {

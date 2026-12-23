@@ -12,7 +12,7 @@ import (
 
 const usage = `usage:
   attest check [--json] DIR
-  attest build [--json] [-o FILE] DIR FUNCTION
+  attest build [--json] [--check-memory] [-o FILE] DIR FUNCTION
   attest approve DIR
 `
 
@@ -35,6 +35,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print the result as JSON")
 	out := flags.String("o", "", "the executable to write")
+	memory := flags.Bool("check-memory", false, "make the program fail on a leak and spoil freed memory")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -47,7 +48,7 @@ func run(args []string) error {
 		if *out == "" {
 			*out = rest[1]
 		}
-		r, err := toolchain.Build(rest[0], rest[1], *out)
+		r, err := toolchain.Build(rest[0], rest[1], *out, *memory)
 		return show(r, err, *asJSON)
 	case args[0] == "approve" && len(rest) == 1:
 		return toolchain.Approve(rest[0])

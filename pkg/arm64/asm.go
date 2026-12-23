@@ -24,6 +24,8 @@ const (
 	hs cond = 2
 	hi cond = 8
 	ge cond = 10
+	lo cond = 3
+	ls cond = 9
 	lt cond = 11
 	le cond = 13
 )
@@ -105,6 +107,22 @@ func (a *asm) load(d reg, v uint64) {
 	}
 }
 
+// bytes places data between functions, aligned to an instruction.
+func (a *asm) bytes(s string) {
+	for len(s)%4 != 0 {
+		s += "\x00"
+	}
+	for i := 0; i < len(s); i += 4 {
+		a.emit(uint32(s[i]) | uint32(s[i+1])<<8 | uint32(s[i+2])<<16 | uint32(s[i+3])<<24)
+	}
+}
+
+// adr loads the address of a label, which must be within a megabyte.
+func (a *asm) adr(d reg, l string) { a.jump('a', 0x10000000|uint32(d), l) }
+
+func (a *asm) ldrbIndex(t, n, m reg) { a.rrr(0x38606800, t, n, m) }
+func (a *asm) strbIndex(t, n, m reg) { a.rrr(0x38206800, t, n, m) }
+
 func (a *asm) finish() ([]byte, error) {
 	for _, f := range a.fixups {
 		to, ok := a.labels[f.label]
@@ -115,6 +133,13 @@ func (a *asm) finish() ([]byte, error) {
 		limit, shift := 1<<25, 0
 		if f.form == 'c' {
 			limit, shift = 1<<18, 5
+		}
+		if f.form == 'a' {
+			if off < -1<<18 || off >= 1<<18 {
+				return nil, fmt.Errorf("data %s is too far", f.label)
+			}
+			a.code[f.at] |= uint32(off) & (1<<19 - 1) << 5
+			continue
 		}
 		if off < -limit || off >= limit {
 			return nil, fmt.Errorf("jump to %s is too far", f.label)
