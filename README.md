@@ -28,7 +28,7 @@ Most of that scope is still to be written. There are:
 - `std.text`: numbers, splitting and joining bytes
 - `std.map`: a hash table
 - `std.app`: programs that use files, TCP connections, the clock and the terminal
-- `std.http`: an HTTP/1.1 server that keeps its state in a log
+- `std.net.http`: an HTTP/1.1 server that keeps its state in a log
 - `std.sys`: the system calls below the others, which only the standard library can use
 
 A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `attest add DIR github.com/owner/name` writes the version and a digest of its content to `attest.deps`. A package from elsewhere gets no more trust than the code at hand:

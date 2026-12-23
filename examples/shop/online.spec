@@ -3,7 +3,7 @@
 #   GET /customer/ID     what money a customer has
 #   GET /product/ID      how many units of a product are left
 
-use std.http
+use std.net.http
 
 def open_shop() -> Shop:
     return Shop([], [], [], 0)

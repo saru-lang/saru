@@ -274,11 +274,11 @@ Laws can speak of `step`, and of `notes_after(events)`, the state after any even
 A line in a spec makes a service of three functions of that spec:
 
 ```python
-use std.http
+use std.net.http
 
 service online = http.Server(open_shop, look, act)
 ```
 
 `open_shop()` is the state at the start. `look(state, request)` answers a `GET` or `HEAD` and changes nothing. `act(state, request)` answers any other request and gives an `http.Step` with the new state. The implementation is a struct that `implements online` and has `start`, `look` and `act`; its `model` is the state. `examples/shop/online.spec` and `online.impl` show one.
 
-The server in `std.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/sys`.
+The server in `std.net.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/sys`.
