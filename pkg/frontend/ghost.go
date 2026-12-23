@@ -417,11 +417,18 @@ func (c *checker) shifted(e *core.Expr) {
 	if e.Kind != core.Shl && e.Kind != core.Shr || n.Kind != core.Num {
 		return
 	}
-	if n.Num.Sign() < 0 || n.Num.Cmp(big.NewInt(62)) > 0 {
-		core.Fail(n.Pos, "type", "a shift is by 0 to 62 bits")
+	most := int64(62)
+	if e.Type != nil && e.Type.Kind == core.U64 {
+		most = 63
+	}
+	if n.Num.Sign() < 0 || n.Num.Cmp(big.NewInt(most)) > 0 {
+		core.Fail(n.Pos, "type", "a shift is by 0 to %d bits", most)
 	}
 	by := *n
 	by.Num = new(big.Int).Lsh(big.NewInt(1), uint(n.Num.Int64()))
+	if most == 63 {
+		by.Type = e.Type
+	}
 	e.Args[1] = &by
 	e.Kind = map[core.Kind]core.Kind{core.Shl: core.Mul, core.Shr: core.Div}[e.Kind]
 }

@@ -53,10 +53,10 @@ type outcome struct {
 // Verify proves every obligation. Proofs found earlier are read from cache, or
 // from shared for claims of the standard library, which many packages have in
 // common. The kernel checks each proof whatever its origin. When a first, quick
-// attempt leaves claims open, wrong is asked whether the program is known to
-// be wrong; if it is, no more effort goes into them. If only names a function,
+// attempt leaves claims of some functions open, wrong is asked whether one of
+// those is known to be wrong; if it is, no more effort goes into them. If only names a function,
 // just its claims are proved, and quick leaves out all but the first attempt.
-func Verify(prog *core.Program, cache, shared, only string, quick bool, wrong func() bool) (*Report, error) {
+func Verify(prog *core.Program, cache, shared, only string, quick bool, wrong func(open map[string]bool) bool) (*Report, error) {
 	todo := Obligations(prog)
 	if only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
@@ -112,8 +112,17 @@ func Verify(prog *core.Program, cache, shared, only string, quick bool, wrong fu
 		}
 		return open
 	}
-	if attempt(prover.Quick) > 0 && !wrong() && !quick {
-		attempt(prover.Prove)
+	if attempt(prover.Quick) > 0 {
+		open := map[string]bool{}
+		for i, d := range done {
+			if !d.proved {
+				name, _, _ := strings.Cut(todo[i].Fn, "[")
+				open[name] = true
+			}
+		}
+		if !wrong(open) && !quick {
+			attempt(prover.Prove)
+		}
 	}
 	r := &Report{}
 	for i, d := range done {

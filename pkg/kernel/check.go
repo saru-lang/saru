@@ -466,7 +466,16 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 		if b.Num.Sign() <= 0 {
 			return refuse("a positive divisor")
 		}
-		return one(Eq(a, Add(Mul(b, q), r)), Le(Num(0), r), Lt(r, b))
+		facts := []*Term{Eq(a, Add(Mul(b, q), r)), Le(Num(0), r), Lt(r, b)}
+		// Dividing twice is dividing by the product.
+		x, by := a, b.Num
+		for x.Op == OpDiv && x.Args[1].Op == OpNum && x.Args[1].Num.Sign() > 0 {
+			x, by = x.Args[0], new(big.Int).Mul(by, x.Args[1].Num)
+		}
+		if x != a {
+			facts = append(facts, Eq(q, Div(x, BigNum(by))))
+		}
+		return one(facts...)
 
 	case rule == ConFacts && t.Op == OpCon:
 		facts := []*Term{Eq(Tag(t), Num(int64(t.Variant)))}

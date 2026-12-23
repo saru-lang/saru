@@ -36,6 +36,8 @@ fn mixed(xs: [i64]) -> [i64] implements mixed {
         out.push(low >> SIDE)
         out.push(low << i & 0xffff)
         out.push(low >> i)
+        out.push(low >> 40 >> SIDE * 4)
+        out.push(low >> 1 >> 2)
         out.push(-1 - x ^ -1)
         for n in range(1, 32) {
             out.push(turn(word, n))
@@ -65,6 +67,82 @@ fn mixed(xs: [i64]) -> [i64] implements mixed {
     }
     for i in range(len(octets)) {
         out.push(octets[i])
+    }
+    return out
+}
+`
+
+const longs = `
+const WHOLE = 0x10000000000000000
+const EVERY = 0xffffffffffffffff
+struct Two { long: u64, short: u32 }
+fn word_of(x: i64) -> u64 {
+    let low: u64 = x & 0x7fffffffffffffff
+    if x < 0 { return low | 0x8000000000000000 }
+    return low
+}
+fn turn_long(x: u64, n: i64) -> u64 { return x >> n | (x << 64 - n) % WHOLE }
+fn mix_long(x: u64, y: u64) -> u64 {
+    return (x >> 14 | (x << 50) % WHOLE) ^ (y >> 41 | (y << 23) % WHOLE) ^ (EVERY - x) & y ^ (x ^ EVERY) & 0xff00ff00ff00ff00
+}
+fn show_long(mut out: [i64], x: u64) {
+    out.push(x >> 32)
+    out.push(x & 0xffffffff)
+}
+fn as_number(b: bool) -> i64 {
+    if b { return 1 }
+    return 0
+}
+fn longs(xs: [i64]) -> [i64] implements longs {
+    let mut out: [i64] = []
+    let mut every: [u64] = [EVERY, 0, 0x8000000000000000]
+    let keys: view [u64] = [0x428a2f98d728ae22, 0xffffffffffffffff, 9]
+    let mut last: u64 = keys[0]
+    let mut pairs: [Two] = []
+    for i in range(len(xs)) {
+        let x = word_of(xs[i])
+        every.push(x)
+        pairs.push(Two((x * keys[1]) % WHOLE, x & 0xffffffff))
+        show_long(mut out, (x + last) % WHOLE)
+        show_long(mut out, (x - last) % WHOLE)
+        show_long(mut out, (x * last + -x * 3 + (x << 9)) % WHOLE)
+        show_long(mut out, x * last // WHOLE)
+        show_long(mut out, x * keys[0] >> 64)
+        show_long(mut out, x // 10)
+        show_long(mut out, x % 10)
+        show_long(mut out, x // (last // 2 + 1))
+        show_long(mut out, x % (last | 1))
+        show_long(mut out, x // 0x8000000000000000 + x % 0x4000000000000000)
+        show_long(mut out, x >> 63)
+        show_long(mut out, (x << i % 64) % WHOLE)
+        show_long(mut out, mix_long(x, last))
+        for n in range(1, 64) {
+            show_long(mut out, turn_long(x, n))
+        }
+        out.push(as_number(x < last) + 2 * as_number(x <= last) + 4 * as_number(x == last) + 8 * as_number(x > 0x7fffffffffffffff) + 16 * as_number(x < 5 or x > EVERY - 5))
+        if x < 0x8000000000000000 and x > last {
+            let y: i64 = x
+            out.push(y)
+        }
+        last = x
+    }
+    let mut sum: u64 = 0
+    let mut largest: u64 = 0
+    for i in range(len(every)) {
+        sum = (sum + every[i]) % WHOLE
+        if every[i] > largest {
+            largest = every[i]
+        }
+        every[i] = every[i] ^ EVERY
+    }
+    show_long(mut out, sum)
+    show_long(mut out, largest)
+    for i in range(len(every)) {
+        show_long(mut out, every[i])
+    }
+    for i in range(len(pairs)) {
+        show_long(mut out, pairs[i].long)
+        out.push(pairs[i].short)
     }
     return out
 }

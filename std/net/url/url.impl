@@ -1,0 +1,491 @@
+use std.text
+
+struct Url {
+    scheme: bytes,
+    user: bytes,
+    host: bytes,
+    port: i64,
+    path: bytes,
+    query: bytes,
+    fragment: bytes,
+}
+
+struct Field {
+    name: bytes,
+    value: bytes,
+}
+
+enum Parsed { Good(url: Url), Bad }
+
+fn letter_ok(c: i64) -> bool
+    ensures result == is_letter(c)
+{
+    return 'a' <= c and c <= 'z' or 'A' <= c and c <= 'Z'
+}
+
+fn digit_ok(c: i64) -> bool
+    ensures result == text.is_digit(c)
+{
+    return '0' <= c and c <= '9'
+}
+
+fn plain_ok(c: i64) -> bool
+    ensures result == is_plain(c)
+{
+    return letter_ok(c) or digit_ok(c) or c == '-' or c == '.' or c == '_' or c == '~'
+}
+
+fn lower_char(c: i64) -> i64
+    ensures result == lower(c)
+{
+    if 'A' <= c and c <= 'Z' {
+        return c + 32
+    }
+    return c
+}
+
+fn lower_bytes(s: bytes) -> bytes
+    ensures result == lowered(s)
+{
+    let mut out: bytes = []
+    out.reserve(len(s))
+    for i in range(len(s))
+        invariant out == [lower(c) for c in s[:i]]
+    {
+        out.push(lower_char(s[i]))
+    }
+    return out
+}
+
+fn find_byte(s: bytes, c: i64, i: i64) -> i64
+    requires 0 <= i <= len(s)
+    ensures result == find(s, c, i)
+{
+    let mut j = i
+    while j < len(s) and s[j] != c
+        invariant i <= j <= len(s)
+        invariant find(s, c, j) == find(s, c, i)
+        decreases len(s) - j
+    {
+        assert find(s, c, j) == find(s, c, j + 1)
+        j += 1
+    }
+    assert find(s, c, j) == j
+    return j
+}
+
+fn before_byte(s: bytes, c: i64) -> view bytes
+    ensures result == before(s, c)
+{
+    let at = find_byte(s, c, 0)
+    return s[:at]
+}
+
+fn after_byte(s: bytes, c: i64) -> view bytes
+    ensures result == after(s, c)
+{
+    let at = find_byte(s, c, 0)
+    if at < len(s) {
+        return s[at + 1:]
+    }
+    return s[len(s):]
+}
+
+fn contains_byte(s: bytes, c: i64) -> bool
+    ensures result == (c in s)
+{
+    for i in range(len(s))
+        invariant not (c in s[:i])
+    {
+        if s[i] == c {
+            return True
+        }
+    }
+    return False
+}
+
+fn allowed_ok(c: i64) -> bool
+    ensures result == is_allowed(c)
+{
+    return plain_ok(c) or contains_byte(":/?#[]@!$&'()*+,;=%", c)
+}
+
+fn digit_val(c: i64) -> i64
+    ensures result == digit(c)
+{
+    if '0' <= c and c <= '9' {
+        return c - '0'
+    }
+    if 'a' <= c and c <= 'f' {
+        return c - 'a' + 10
+    }
+    if 'A' <= c and c <= 'F' {
+        return c - 'A' + 10
+    }
+    return -1
+}
+
+fn written_ok(s: bytes) -> bool
+    ensures result == is_written(s)
+{
+    for i in range(len(s))
+        invariant all(is_allowed(c) for c in s[:i])
+        invariant all(s[k] != '%' or k + 2 < len(s) and digit(s[k + 1]) >= 0 and digit(s[k + 2]) >= 0 for k in range(i))
+    {
+        let c = s[i]
+        if not allowed_ok(c) {
+            return False
+        }
+        if c == '%' {
+            if i + 2 >= len(s) {
+                return False
+            }
+            if digit_val(s[i + 1]) < 0 or digit_val(s[i + 2]) < 0 {
+                return False
+            }
+        }
+    }
+    return True
+}
+
+fn scheme_ok(s: bytes) -> bool
+    ensures result == is_scheme(s)
+{
+    if len(s) == 0 {
+        return False
+    }
+    if not letter_ok(s[0]) {
+        return False
+    }
+    for i in range(len(s))
+        invariant all(is_letter(s[k]) or text.is_digit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.' for k in range(i))
+    {
+        let c = s[i]
+        if not (letter_ok(c) or digit_ok(c) or c == '+' or c == '-' or c == '.') {
+            return False
+        }
+    }
+    return True
+}
+
+fn host_stop(s: bytes) -> i64
+    ensures result == host_end(s)
+{
+    if len(s) > 0 and s[0] == '[' {
+        let at = find_byte(s, ']', 0)
+        if at < len(s) {
+            return at + 1
+        }
+        return -1
+    }
+    return find_byte(s, ':', 0)
+}
+
+# Whether a port may follow a host: nothing, a colon, or a colon and a number.
+fn port_ok(port: bytes) -> bool
+    ensures result == (port == "" or port == ":" or port[0] == ':' and len(port) <= 6 and text.is_number(port[1:]) and text.number(port[1:]) < 65536)
+{
+    if len(port) == 0 {
+        return True
+    }
+    if port[0] != ':' or len(port) > 6 {
+        return False
+    }
+    if len(port) == 1 {
+        return True
+    }
+    return text.is_number(port[1:]) and text.number(port[1:]) < 65536
+}
+
+fn build_server(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes) -> Parsed
+    ensures result == with_server(scheme, server, path, query, fragment)
+{
+    let mut user: view bytes = server[:0]
+    let mut place: view bytes = server
+    if contains_byte(server, '@') {
+        user = before_byte(server, '@')
+        place = after_byte(server, '@')
+    }
+    assert server[:0] == ""
+    assert user == (before(server, '@') if '@' in server else "")
+    let end = host_stop(place)
+    if end <= 0 or contains_byte(place, '@') {
+        return Bad
+    }
+    let port = place[end:]
+    if not port_ok(port) {
+        return Bad
+    }
+    let mut number = -1
+    if len(port) > 1 {
+        number = text.number(port[1:])
+    }
+    let mut whole: bytes = "/"
+    if len(path) > 0 {
+        whole = path.own()
+    }
+    assert number == (text.number(port[1:]) if len(port) > 1 else -1)
+    assert whole == ("/" if path == "" else path)
+    assert place == (after(server, '@') if '@' in server else server)
+    return Good(Url(lower_bytes(scheme), user.own(), lower_bytes(place[:end]), number, whole, query.own(), fragment.own()))
+}
+
+fn prefix2(s: bytes) -> view bytes
+    ensures result == s[:2]
+{
+    if len(s) < 2 {
+        return s[:len(s)]
+    }
+    return s[:2]
+}
+
+fn drop2(s: bytes) -> view bytes
+    ensures result == s[2:]
+{
+    if len(s) < 2 {
+        return s[len(s):]
+    }
+    return s[2:]
+}
+
+fn parse(s: bytes) -> Parsed
+    implements parse
+{
+    if not written_ok(s) {
+        return Bad
+    }
+    let scheme = before_byte(s, ':')
+    let rest = after_byte(s, ':')
+    if not scheme_ok(scheme) {
+        return Bad
+    }
+    if len(rest) < 2 {
+        assert rest[:2] != "//"
+        return Bad
+    }
+    if prefix2(rest) != "//" {
+        return Bad
+    }
+    let fragment = after_byte(rest, '#')
+    let main = before_byte(rest, '#')
+    let query = after_byte(main, '?')
+    let bq = before_byte(main, '?')
+    let place = drop2(bq)
+    let server = before_byte(place, '/')
+    assert scheme == before(s, ':') and rest == after(s, ':')
+    assert fragment == after(rest, '#') and main == before(rest, '#')
+    assert query == after(main, '?')
+    assert place == before(main, '?')[2:]
+    assert server == before(place, '/')
+    return build_server(scheme, server, place[len(server):], query, fragment)
+}
+
+fn format(u: Url) -> bytes
+    implements format
+{
+    let mut out: bytes = []
+    out.append(u.scheme)
+    out.append("://")
+    if len(u.user) > 0 {
+        out.append(u.user)
+        out.push('@')
+    }
+    out.append(u.host)
+    if u.port >= 0 {
+        out.push(':')
+        text.append_int(mut out, u.port)
+    }
+    out.append(u.path)
+    if len(u.query) > 0 {
+        out.push('?')
+        out.append(u.query)
+    }
+    if len(u.fragment) > 0 {
+        out.push('#')
+        out.append(u.fragment)
+    }
+    return out
+}
+
+fn capital_val(n: i64) -> i64
+    requires 0 <= n < 16
+    ensures result == capital(n)
+{
+    if n < 10 {
+        return '0' + n
+    }
+    return 'A' + n - 10
+}
+
+fn encode(s: bytes) -> bytes
+    implements encode
+{
+    let mut out: bytes = []
+    out.reserve(len(s))
+    for i in range(len(s))
+        invariant out == encode_first(s, i)
+    {
+        let c = s[i]
+        if plain_ok(c) {
+            out.push(c)
+        } else {
+            out.push('%')
+            out.push(capital_val(c // 16))
+            out.push(capital_val(c % 16))
+        }
+    }
+    return out
+}
+
+fn decode(s: bytes, plus: bool) -> bytes
+    implements decode
+{
+    let mut out: bytes = []
+    out.reserve(len(s))
+    let mut i = 0
+    while i < len(s)
+        invariant 0 <= i <= len(s)
+        invariant out + decode_from(s, plus, i) == decode_from(s, plus, 0)
+        decreases len(s) - i
+    {
+        if s[i] == '%' and i + 2 < len(s) and digit_val(s[i + 1]) >= 0 and digit_val(s[i + 2]) >= 0 {
+            let hi = digit_val(s[i + 1])
+            let lo = digit_val(s[i + 2])
+            assert decode_from(s, plus, i) == [hi * 16 + lo] + decode_from(s, plus, i + 3)
+            out.push(hi * 16 + lo)
+            i += 3
+        } else {
+            let c = s[i]
+            let mut d = c
+            if plus and c == '+' {
+                d = ' '
+            }
+            assert decode_from(s, plus, i) == [d] + decode_from(s, plus, i + 1)
+            out.push(d)
+            i += 1
+        }
+    }
+    assert decode_from(s, plus, len(s)) == ""
+    return out
+}
+
+fn one_field(s: bytes) -> Field
+    ensures result == field(s)
+{
+    let at = find_byte(s, '=', 0)
+    let mut name: view bytes = s[:at]
+    let mut value: view bytes = s[len(s):]
+    if at < len(s) {
+        value = s[at + 1:]
+    }
+    return Field(decode(name, True), decode(value, True))
+}
+
+fn fields(query: bytes) -> [Field]
+    implements fields
+{
+    let parts = text.split(query, '&')
+    let mut out: [Field] = []
+    out.reserve(len(parts))
+    for i in range(len(parts))
+        invariant out == [field(part) for part in parts[:i] if part != ""]
+    {
+        if parts[i] != "" {
+            out.push(one_field(parts[i]))
+        }
+    }
+    return out
+}
+
+proof fn digit_capital(n: int)
+    requires 0 <= n < 16
+    ensures digit(capital(n)) == n
+{
+    if n < 10 {
+        assert capital(n) == '0' + n
+        assert digit('0' + n) == n
+    } else {
+        assert capital(n) == 'A' + n - 10
+        assert digit('A' + n - 10) == n
+    }
+}
+
+# What stands before a place does not matter for what is decoded from there on.
+proof fn decode_later(u: bytes, t: bytes, plus: bool, i: int)
+    requires 0 <= i
+    ensures decode_from(u + t, plus, len(u) + i) == decode_from(t, plus, i)
+    decreases len(t) - i
+{
+    if i < len(t) {
+        assert (u + t)[len(u) + i] == t[i]
+        if i + 2 < len(t) {
+            assert (u + t)[len(u) + i + 1] == t[i + 1]
+            assert (u + t)[len(u) + i + 2] == t[i + 2]
+        }
+        proof decode_later(u, t, plus, i + 1)
+        proof decode_later(u, t, plus, i + 3)
+    }
+}
+
+proof fn decoded_char(c: int, plus: bool, t: bytes)
+    requires 0 <= c < 256
+    ensures decode_from(([c] if is_plain(c) else ['%', capital(c // 16), capital(c % 16)]) + t, plus, 0)
+        == [c] + decode_from(t, plus, 0)
+{
+    if is_plain(c) {
+        assert c != '%' and c != '+'
+        assert ([c] + t)[0] == c
+        proof decode_later([c], t, plus, 0)
+        assert decode_from([c] + t, plus, 0) == [c] + decode_from(t, plus, 0)
+    } else {
+        proof digit_capital(c // 16)
+        proof digit_capital(c % 16)
+        assert digit(capital(c // 16)) >= 0
+        assert digit(capital(c % 16)) >= 0
+        assert digit(capital(c // 16)) * 16 + digit(capital(c % 16)) == c
+        assert (['%', capital(c // 16), capital(c % 16)] + t)[0] == '%'
+        assert (['%', capital(c // 16), capital(c % 16)] + t)[1] == capital(c // 16)
+        assert (['%', capital(c // 16), capital(c % 16)] + t)[2] == capital(c % 16)
+        proof decode_later(['%', capital(c // 16), capital(c % 16)], t, plus, 0)
+        assert decode_from(['%', capital(c // 16), capital(c % 16)] + t, plus, 0)
+            == [c] + decode_from(t, plus, 0)
+    }
+}
+
+proof fn decodes_prefix(s: bytes, n: int, t: bytes, plus: bool)
+    requires 0 <= n <= len(s)
+    requires all(0 <= c < 256 for c in s[:n])
+    ensures decode_from(encode_first(s, n) + t, plus, 0) == s[:n] + decode_from(t, plus, 0)
+    decreases n
+{
+    if n == 0 {
+        assert encode_first(s, n) + t == t
+        assert s[:n] == ""
+        assert s[:n] + decode_from(t, plus, 0) == decode_from(t, plus, 0)
+        assert decode_from(encode_first(s, n) + t, plus, 0) == s[:n] + decode_from(t, plus, 0)
+    } else {
+        proof decodes_prefix(s, n - 1, ([s[n - 1]] if is_plain(s[n - 1]) else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]) + t, plus)
+        assert 0 <= s[n - 1] < 256
+        proof decoded_char(s[n - 1], plus, t)
+        let enc = [s[n - 1]] if is_plain(s[n - 1]) else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]
+        assert encode_first(s, n) == encode_first(s, n - 1) + enc
+        assert encode_first(s, n) + t == encode_first(s, n - 1) + (enc + t)
+        assert decode_from(encode_first(s, n - 1) + (enc + t), plus, 0)
+            == s[:n - 1] + decode_from(enc + t, plus, 0)
+        assert decode_from(enc + t, plus, 0) == [s[n - 1]] + decode_from(t, plus, 0)
+        assert s[:n - 1] + ([s[n - 1]] + decode_from(t, plus, 0)) == s[:n] + decode_from(t, plus, 0)
+        assert decode_from(encode_first(s, n) + t, plus, 0) == s[:n] + decode_from(t, plus, 0)
+    }
+}
+
+proof fn comes_back(s: bytes, plus: bool)
+    implements comes_back
+{
+    proof decodes_prefix(s, len(s), s[len(s):], plus)
+    assert encode_first(s, len(s)) + s[len(s):] == encode_first(s, len(s))
+    assert s[:len(s)] == s
+    assert s[len(s):] == ""
+    assert decode_from(encode_first(s, len(s)), plus, 0) == s + decode_from("", plus, 0)
+    assert decode_from("", plus, 0) == ""
+    assert s + decode_from("", plus, 0) == s
+}

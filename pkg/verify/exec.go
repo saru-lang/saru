@@ -118,41 +118,60 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		g.prove(st, e.Pos, what, f)
 		st.assume(f)
 	}
+	within := func() {
+		if !e.Wraps && e.Type.Kind != core.Float {
+			claim("arithmetic stays within "+e.Type.String(), ranged(out, e.Type))
+		}
+	}
+	shift := func() {
+		most := int64(62)
+		if e.Type.Kind == core.U64 {
+			most = 63
+		}
+		claim(fmt.Sprintf("the shift is by 0 to %d bits", most), between(0, most, args[1]))
+	}
+	divided := func() {
+		if e.Type.Kind == core.I64 {
+			claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
+		}
+	}
 	switch e.Kind {
 	case core.Math:
 		if e.Type.IsInt() {
 			st.assume(machineInt(out))
 		}
 	case core.BitAnd, core.BitOr, core.BitXor:
-		// The bits above an i64 are all like its first one, in the operands
-		// and so in the result.
-		st.assume(machineInt(out))
+		// The bits above a word are all like the first one of an i64, or 0
+		// for a u64, in the operands and so in the result.
+		st.assume(ranged(out, e.Type))
 	case core.Shl:
-		claim("the shift is by 0 to 62 bits", between(0, 62, args[1]))
-		claim("arithmetic stays within i64", machineInt(out))
+		shift()
+		within()
 	case core.Shr:
-		claim("the shift is by 0 to 62 bits", between(0, 62, args[1]))
-		claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
+		shift()
+		divided()
 	case core.Add, core.Sub, core.Mul:
-		if e.Type.Kind == core.Float {
-			break
-		}
-		claim("arithmetic stays within i64", machineInt(out))
+		within()
 	case core.Neg:
-		if e.Args[0].Kind != core.Num && e.Type.Kind != core.Float {
-			claim("arithmetic stays within i64", machineInt(out))
+		if e.Args[0].Kind != core.Num {
+			within()
 		}
 	case core.Div, core.Mod:
 		if e.Type.Kind == core.Float {
 			break
 		}
-		claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
+		if e.Wraps {
+			// The product of two words is below 2^128.
+			st.assume(ranged(out, e.Type))
+			break
+		}
+		divided()
 		if n := e.Args[1]; n.Kind != core.Num || n.Num.Sign() == 0 {
 			claim("the divisor is positive", kernel.Lt(kernel.Num(0), args[1]))
 		}
 	case core.Fit:
-		if n := e.Args[0]; n.Kind != core.Num || n.Num.Sign() < 0 || n.Num.BitLen() > e.Type.Narrow() {
-			claim("the value fits in "+e.Type.String(), between(0, 1<<e.Type.Narrow()-1, out))
+		if n := e.Args[0]; n.Kind != core.Num || !e.Type.Has(n.Num) {
+			claim("the value fits in "+e.Type.String(), ranged(out, e.Type))
 		}
 	case core.Hash:
 		st.assume(between(0, math.MaxInt64, out))

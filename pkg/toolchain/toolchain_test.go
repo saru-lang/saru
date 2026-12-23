@@ -102,6 +102,11 @@ spec clear(before: list[int]) -> after: list[int]:
 `
 	cases := []struct{ name, impl, code, counter string }{
 		{"wrong answer", `fn double(x: i64) -> i64 implements double { return x * 3 }`, "unproved", "double("},
+		{"a sum of words", `fn add(x: u64, y: u64) -> u64 { return x + y }`, "unproved", "add("},
+		{"a difference of words", `fn less(x: u64, y: u64) -> u64 { return x - y }`, "unproved", "less("},
+		{"a word as a number with a sign", `fn same(x: u64) -> i64 { return x }`, "unproved", "same("},
+		{"a number below 0 as a word", `fn same(x: i64) -> u64 { return x }`, "unproved", "same("},
+		{"the upper half of a sum", `fn top(x: u64, y: u64) -> u64 { return x + y >> 64 }`, "type", ""},
 		{"wrong for one number", `fn double(x: i64) -> i64 implements double {
 if x == 77 { return 5 }
 return x + x }`, "unproved", "double(77)"},
@@ -321,6 +326,32 @@ fn swap(mut a: i64, mut b: i64)
     a = a ^ b
     proof bits.differ_turned(x, y)
     proof bits.differ_twice(y, x)
+}`,
+		"words without a sign": `
+const WHOLE = 0x10000000000000000
+fn total(x: u64, y: u64, z: u64) -> u64
+    ensures result == (x * y - z + 5) % WHOLE
+{ return (x * y - z + 5) % WHOLE }
+fn upper(x: u64, y: u64) -> u64
+    ensures result == x * y // WHOLE
+{ return x * y >> 64 }
+fn carry(x: u64, y: u64) -> i64
+    ensures result == (x + y) // WHOLE
+{
+    let sum = (x + y) % WHOLE
+    if sum < x { return 1 }
+    return 0
+}
+fn mean(x: u64, y: u64) -> u64
+    ensures result == (x + y) // 2
+{
+    if x < y { return x + (y - x) // 2 }
+    return y + (x - y) // 2
+}
+fn sum(xs: view [u64]) -> u64 {
+    let mut s: u64 = 0
+    for i in range(len(xs)) { s = (s + xs[i]) % WHOLE }
+    return s
 }`,
 		"the rest of a match": `
 enum Shade { Red, Green, Blue(depth: i64), Named(name: bytes) }
@@ -878,6 +909,10 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 	files["crews.impl"] = crews
 	files["mixed.spec"] = "spec mixed(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
 	files["mixed.impl"] = mixed
+	files["longs.spec"] = "spec longs(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
+	files["longs.impl"] = longs
+	files["above.spec"] = "spec above(n: int) -> int:\n require n >= 0\n return 0x8000000000000000 + n\n"
+	files["above.impl"] = "fn above(n: i64) -> u64 implements above { return 0x8000000000000000 + n }\n"
 	sources := []map[string]string{files}
 	for _, p := range samples {
 		sources = append(sources, load(t, p))

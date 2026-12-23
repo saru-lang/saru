@@ -97,13 +97,18 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	numbers := func() *core.Type {
 		e.Args[0] = c.value(e.Args[0], nil)
 		t := numeric(e, word64)
+		if t == word64 {
+			e.Args[1] = c.value(e.Args[1], nil)
+			if e.Args[0].Type.Kind == core.U64 || e.Args[1].Type.Kind == core.U64 {
+				t = long
+			}
+		}
 		e.Args[0], e.Args[1] = c.fit(e.Args[0], t), c.value(e.Args[1], t)
 		return t
 	}
 	switch e.Kind {
 	case core.Num:
-		fits(e)
-		e.Type = word64
+		e.Type = literal(e)
 	case core.Truth:
 		e.Type = boolean
 	case core.Text:
@@ -160,11 +165,23 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.value(e.Args[0], boolean)
 		e.Type = boolean
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
-		e.Type = numbers()
-	case core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
-		e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
+		if !c.wraps(e) {
+			e.Type = numbers()
+		}
+	case core.BitAnd, core.BitOr, core.BitXor:
+		if e.Type = numbers(); e.Type.Kind == core.Float {
+			core.Fail(e.Pos, "type", "a float has no operations on bits; use float.bits")
+		}
+	case core.Shl, core.Shr:
+		if c.wraps(e) {
+			break
+		}
+		e.Args[0], e.Args[1] = c.value(e.Args[0], nil), c.value(e.Args[1], word64)
+		if e.Type = numeric(e, word64); e.Args[0].Type.Kind == core.U64 {
+			e.Type = long
+		}
+		e.Args[0] = c.fit(e.Args[0], e.Type)
 		c.shifted(e)
-		e.Type = word64
 	case core.Lt, core.Le:
 		numbers()
 		e.Type = boolean
@@ -176,7 +193,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		t := e.Args[0].Type
 		switch {
 		case t.IsInt():
-			e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
+			numbers()
 		case t.IsSeq() && e.Args[1].Kind == core.ListOf && len(e.Args[1].Args) == 0:
 			// Comparing with [] is a question about the length.
 			e.Args = []*core.Expr{{Kind: core.Len, Pos: e.Pos, Type: word64, Args: e.Args[:1]}, {Kind: core.Num, Pos: e.Pos, Type: word64, Num: new(big.Int)}}
@@ -250,14 +267,64 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 // fit requires a value to have the wanted type, or to be a number that can be
 // stored as one.
 func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
-	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Narrow() > 0 || e.Type.Narrow() > 0 && e.Type.Narrow() < want.Narrow() {
+	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Narrow() > 0 || e.Type.Narrow() > 0 && e.Type.Narrow() < want.Unsigned() {
 		return e
 	}
-	if want.Narrow() > 0 && (e.Type.Kind == core.I64 || e.Type.Narrow() > 0) {
+	if want.IsInt() && e.Type.IsInt() {
 		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
 	}
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	return nil
+}
+
+// wraps checks what is computed modulo 2^64, as (a + b) % 2^64 is, and the
+// upper half of a product, a * b // 2^64 or a * b >> 64. No part of it has to
+// fit in a word.
+func (c *checker) wraps(e *core.Expr) bool {
+	x, by := e.Args[0], e.Args[1]
+	c.named(by)
+	if by.Kind != core.Num || by.Type != nil {
+		return false
+	}
+	whole := new(big.Int).Lsh(big.NewInt(1), 64)
+	switch {
+	case e.Kind == core.Shr && by.Num.Cmp(big.NewInt(64)) == 0:
+		e.Kind = core.Div
+		e.Args[1] = &core.Expr{Kind: core.Num, Pos: by.Pos, Num: whole}
+	case e.Kind != core.Div && e.Kind != core.Mod || e.Name == "/" || by.Num.Cmp(whole) != 0:
+		return false
+	}
+	if e.Kind == core.Div {
+		if x.Kind != core.Mul {
+			core.Fail(e.Pos, "type", "only a product of two words has more than 64 bits, as in a * b // 0x10000000000000000")
+		}
+		x.Args[0], x.Args[1] = c.value(x.Args[0], long), c.value(x.Args[1], long)
+		x.Type, x.Wraps = long, true
+	} else {
+		e.Args[0] = c.wrapped(x)
+	}
+	e.Args[1].Type, e.Args[1].Wraps = long, true
+	e.Type, e.Wraps = long, true
+	return true
+}
+
+func (c *checker) wrapped(e *core.Expr) *core.Expr {
+	c.named(e)
+	switch e.Kind {
+	case core.Num:
+	case core.Add, core.Sub, core.Mul, core.Neg:
+		for i, a := range e.Args {
+			e.Args[i] = c.wrapped(a)
+		}
+	case core.Shl:
+		e.Type = long
+		e.Args[0], e.Args[1] = c.wrapped(e.Args[0]), c.value(e.Args[1], word64)
+		c.shifted(e)
+	default:
+		return c.value(e, long)
+	}
+	e.Type, e.Wraps = long, true
+	return e
 }
 
 func arity(e *core.Expr, n int) {

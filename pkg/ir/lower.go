@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
+	"math/bits"
 	"slices"
 
 	"github.com/saltbo/attest/pkg/core"
@@ -285,7 +287,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	one := func(v *Value) []*Value { return []*Value{v} }
 	switch e.Kind {
 	case core.Num:
-		return one(l.num(e.Num.Int64()))
+		return one(l.num(word(e.Num)))
 	case core.Truth:
 		return one(l.num(truth(e.Name == "True")))
 	case core.Text:
@@ -323,7 +325,17 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		return one(l.op(Sub, l.num(0), l.value(e.Args[0])[0]))
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
+		if e.Wraps && e.Kind == core.Mod {
+			return l.value(e.Args[0]) // the machine drops what is above
+		}
+		if e.Wraps && e.Kind == core.Div {
+			by := e.Args[0].Args
+			return one(l.emit(High, 0, l.value(by[0])[0], l.value(by[1])[0]))
+		}
 		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+		if e.Type.Kind == core.U64 && (e.Kind == core.Div || e.Kind == core.Mod) {
+			return one(l.divide(e.Kind == core.Div, x, y))
+		}
 		if e.Type.Kind == core.Float {
 			return one(l.emit(map[core.Kind]Op{core.Add: FAdd, core.Sub: FSub, core.Mul: FMul, core.Div: FDiv}[e.Kind], 0, x, y))
 		}
@@ -388,17 +400,35 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	panic("value has no machine code at " + e.Pos.String())
 }
 
+// word gives the bits of a number.
+func word(n *big.Int) int64 {
+	if n.Sign() < 0 {
+		return n.Int64()
+	}
+	return int64(new(big.Int).And(n, new(big.Int).SetUint64(math.MaxUint64)).Uint64())
+}
+
+// divide gives the quotient of two words without a sign, or the remainder.
+func (l *lowering) divide(quotient bool, x, y *Value) *Value {
+	if y = find(y); y.Op == Const && bits.OnesCount64(uint64(y.Imm)) == 1 {
+		if quotient {
+			return l.op(Shr, x, l.num(int64(bits.TrailingZeros64(uint64(y.Imm)))))
+		}
+		return l.op(And, x, l.num(y.Imm-1))
+	}
+	if quotient {
+		return l.emit(Udiv, 0, x, y)
+	}
+	return l.emit(Umod, 0, x, y)
+}
+
 // table gives a list of fixed numbers, which lies in the program.
 func (l *lowering) table(e *core.Expr) []*Value {
 	size := l.spread(e.Type.Elem).stride
 	var data []byte
 	for _, a := range e.Args {
 		n := a.Fixed()
-		word := n.Uint64()
-		if n.Sign() < 0 {
-			word = uint64(n.Int64())
-		}
-		data = append(data, binary.LittleEndian.AppendUint64(nil, word)[:size]...)
+		data = append(data, binary.LittleEndian.AppendUint64(nil, uint64(word(n)))[:size]...)
 	}
 	at := l.emit(Data, 0)
 	at.Sym = string(data)
@@ -415,6 +445,9 @@ func (l *lowering) less(e *core.Expr) *Value {
 	x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
 	if e.Args[0].Type.Kind == core.Float {
 		return l.emit(map[Op]Op{Lt: FLt, Le: FLe}[op], 0, x, y)
+	}
+	if e.Args[0].Type.Kind == core.U64 {
+		op = map[Op]Op{Lt: Ult, Le: Ule}[op]
 	}
 	return l.op(op, x, y)
 }
@@ -495,6 +528,10 @@ func (l *lowering) cheap(e *core.Expr, budget int) bool {
 		case core.Num, core.Truth, core.Var, core.Fit, core.Real:
 		case core.Not, core.Neg, core.Add, core.Sub, core.Mul, core.Math, core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
 			n = 1
+		case core.Mod:
+			if !e.Wraps {
+				return 100
+			}
 		case core.And, core.Or:
 			n, inside = 1, true
 		case core.Eq, core.Ne, core.Lt, core.Le:
@@ -1626,6 +1663,18 @@ func (c *compiler) main(f *core.Fn) {
 	switch {
 	case t.Kind == core.I64:
 		run("print", 0, result[0])
+		l.text(run, "\n")
+	case t.Kind == core.U64:
+		large, small, end := l.block(), l.block(), l.block()
+		l.branch(l.op(Lt, result[0], l.num(0)), large, small)
+		l.begin(large)
+		run("print", 0, l.emit(Udiv, 0, result[0], l.num(10)))
+		run("print", 0, l.emit(Umod, 0, result[0], l.num(10)))
+		l.jump(end)
+		l.begin(small)
+		run("print", 0, result[0])
+		l.jump(end)
+		l.begin(end)
 		l.text(run, "\n")
 	case t.Kind == core.Bool:
 		yes, no, end := l.block(), l.block(), l.block()

@@ -86,10 +86,10 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 // type, if the goal is about the size of such elements. Code that reads one
 // learns it from the read, and this is for proofs.
 func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
-	lists := map[int]int64{} // the largest element of each
+	lists := map[int]*big.Int{} // the largest element of each
 	for n, v := range st.env {
-		if t := g.fn.Locals[n].Type; t != nil && t.IsSeq() && t.Elem.Narrow() > 0 {
-			lists[v.Key()] = 1<<t.Elem.Narrow() - 1
+		if t := g.fn.Locals[n].Type; t != nil && t.IsSeq() && t.Elem.Unsigned() > 0 {
+			lists[v.Key()] = t.Elem.Most()
 		}
 	}
 	var out []*kernel.Term
@@ -111,7 +111,7 @@ func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 			if all {
 				i = kernel.Var("#each", kernel.Int)
 			}
-			f := kernel.Or(kernel.Not(inRange(v, i)), between(0, most, kernel.At(v, i)))
+			f := kernel.Or(kernel.Not(inRange(v, i)), upTo(most, kernel.At(v, i)))
 			if all {
 				delete(lists, v.Key())
 				f = kernel.Forall(i, f)
@@ -130,12 +130,11 @@ func (g *gen) fresh(name string, s kernel.Sort) *kernel.Term {
 	return kernel.Var(fmt.Sprintf("%s@%d", name, g.count), s)
 }
 
-// binder names the variable of a quantifier. One quantifier keeps one name, so
-// that its meaning in one place reads the same as in another.
+// binder gives the variable of a quantifier while its body is put together.
 func (g *gen) binder(e *core.Expr) *kernel.Term {
 	v := g.bound[e]
 	if v == nil {
-		v = kernel.Var(fmt.Sprintf("#%d", len(g.bound)+1), kernel.Int)
+		v = kernel.Var(fmt.Sprintf("#of%d", len(g.bound)+1), kernel.Int)
 		g.bound[e] = v
 	}
 	return v
@@ -143,6 +142,18 @@ func (g *gen) binder(e *core.Expr) *kernel.Term {
 
 func between(lo, hi int64, t *kernel.Term) *kernel.Term {
 	return kernel.And(kernel.Le(kernel.Num(lo), t), kernel.Le(t, kernel.Num(hi)))
+}
+
+func upTo(most *big.Int, t *kernel.Term) *kernel.Term {
+	return kernel.And(kernel.Le(kernel.Num(0), t), kernel.Le(t, kernel.BigNum(most)))
+}
+
+// ranged says that v is a number of the machine type t.
+func ranged(v *kernel.Term, t *core.Type) *kernel.Term {
+	if t.Kind == core.I64 {
+		return machineInt(v)
+	}
+	return upTo(t.Most(), v)
 }
 
 func machineInt(t *kernel.Term) *kernel.Term { return between(math.MinInt64, math.MaxInt64, t) }
@@ -177,10 +188,8 @@ func (g *gen) stored(v *kernel.Term, t *core.Type) []*kernel.Term {
 // held lists what stays true even while a method changes the value.
 func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 	switch t.Kind {
-	case core.I64:
-		return []*kernel.Term{machineInt(v)}
-	case core.U8, core.U16, core.U32:
-		return []*kernel.Term{between(0, 1<<t.Narrow()-1, v)}
+	case core.I64, core.U8, core.U16, core.U32, core.U64:
+		return []*kernel.Term{ranged(v, t)}
 	case core.Slice, core.Vec:
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
 	case core.Named:

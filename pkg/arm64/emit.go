@@ -604,9 +604,9 @@ func (c *compiler) value(v *ir.Value) {
 		three(c.mul)
 	case ir.High:
 		three(c.umulh)
-	case ir.Div:
+	case ir.Div, ir.Udiv:
 		three(c.udiv)
-	case ir.Mod:
+	case ir.Mod, ir.Umod:
 		c.out(v, func(d reg) {
 			n, m := c.in(v.Args[0], 16), c.in(v.Args[1], 17)
 			c.udiv(15, n, m)
@@ -659,14 +659,22 @@ func (c *compiler) value(v *ir.Value) {
 	case ir.Ror:
 		c.out(v, func(d reg) {
 			n := c.in(v.Args[0], 16)
-			c.rrr(0x13800000|uint32(v.Imm)<<10, d, n, n)
+			op := uint32(0x13800000)
+			if v.Size == 8 {
+				op = 0x93C00000
+			}
+			c.rrr(op|uint32(v.Imm)<<10, d, n, n)
 		})
 	case ir.Rev:
 		c.out(v, func(d reg) {
 			c.one(map[int]uint32{2: 0x5AC00400, 4: 0x5AC00800, 8: 0xDAC00C00}[v.Size], d, c.in(v.Args[0], 16))
 		})
 	case ir.XorRor:
-		three(func(d, n, m reg) { c.rrr(0x4AC00000|uint32(v.Imm)<<10, d, n, m) })
+		op := uint32(0x4AC00000)
+		if v.Size == 8 {
+			op = 0xCAC00000
+		}
+		three(func(d, n, m reg) { c.rrr(op|uint32(v.Imm)<<10, d, n, m) })
 	case ir.Without:
 		three(func(d, n, m reg) { c.rrr(0x8A200000, d, n, m) })
 	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In, ir.FLt, ir.FLe, ir.FNaN:

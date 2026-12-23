@@ -115,7 +115,7 @@ func pure(e *core.Expr, a []*Value) *Value {
 	case core.BitXor:
 		return number(new(big.Int).Xor(a[0].I, a[1].I))
 	case core.Shl, core.Shr:
-		if n := a[1].I; n.Sign() < 0 || n.Cmp(big.NewInt(62)) > 0 {
+		if n := a[1].I; n.Sign() < 0 || n.Cmp(big.NewInt(63)) > 0 {
 			fail(e.Pos, "a shift by %s bits", n)
 		}
 		by := uint(a[1].I.Int64())

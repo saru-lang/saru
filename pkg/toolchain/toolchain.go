@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/saltbo/attest/pkg/arm64"
@@ -143,23 +144,30 @@ func CheckWith(dir string, o Options) (*Result, error) {
 			Message: "a spec changed after it was approved",
 		})
 	}
-	shown := map[string]string{}
-	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), shared(), fn, o.Quick, func() bool {
+	shown, sure := map[string]string{}, false
+	report, err := verify.Verify(prog, filepath.Join(dir, ".attest", "proofs"), shared(), fn, o.Quick, func(open map[string]bool) bool {
+		var wg sync.WaitGroup
+		var mu sync.Mutex
 		for _, f := range prog.Fns {
-			if fn != "" && f.Name != fn {
-				continue
-			}
-			if bad, _ := interp.Counterexample(prog, f); bad != "" {
-				shown[f.Name] = bad
+			if open[f.Name] {
+				wg.Go(func() {
+					if bad, _ := interp.Counterexample(prog, f); bad != "" {
+						mu.Lock()
+						shown[f.Name] = bad
+						sure = sure || !strings.HasSuffix(bad, interp.Endless)
+						mu.Unlock()
+					}
+				})
 			}
 		}
-		return len(shown) > 0
+		wg.Wait()
+		return sure
 	})
 	if err != nil {
 		return nil, err
 	}
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
-	failed, untried := blame(report.Failures, shown)
+	failed, untried := blame(report.Failures, shown, sure)
 	r.Diagnostics = append(r.Diagnostics, failed...)
 	r.Untried = untried
 	if fn == "" {
@@ -170,9 +178,16 @@ func CheckWith(dir string, o Options) (*Result, error) {
 }
 
 // blame gives each failure the input that shows it, by function. When there is
-// one, claims without any are left out: nobody has tried hard to prove them.
-func blame(failures []*core.Diagnostic, shown map[string]string) (failed []*core.Diagnostic, untried int) {
+// one for sure, claims without any are left out: nobody has tried hard to
+// prove them.
+func blame(failures []*core.Diagnostic, shown map[string]string, sure bool) (failed []*core.Diagnostic, untried int) {
 	if len(shown) == 0 || len(failures) == 0 {
+		return failures, 0
+	}
+	if !sure {
+		for _, d := range failures {
+			d.Counterexample = shown[d.Function]
+		}
 		return failures, 0
 	}
 	for _, d := range failures {

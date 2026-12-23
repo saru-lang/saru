@@ -26,6 +26,7 @@ const (
 	U8
 	U16
 	U32
+	U64
 	Bool
 	Float // 64 bits; equal means the same bits
 	List  // a mathematical list, in specifications and proofs only
@@ -58,10 +59,33 @@ func (t *Type) String() string {
 	case Named:
 		return t.Name
 	}
-	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "bool", "float"}[t.Kind]
+	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "u64", "bool", "float"}[t.Kind]
 }
 
-func (t *Type) IsInt() bool { return t.Kind == Int || t.Kind == I64 || t.Narrow() > 0 }
+func (t *Type) IsInt() bool { return t.Kind == Int || t.Kind == I64 || t.Unsigned() > 0 }
+
+// Unsigned gives the bits of a type for numbers that are never negative, and 0
+// for any other type.
+func (t *Type) Unsigned() int {
+	if t.Kind == U64 {
+		return 64
+	}
+	return t.Narrow()
+}
+
+// Most gives the largest number of a type whose numbers are never negative.
+func (t *Type) Most() *big.Int {
+	n := new(big.Int).Lsh(big.NewInt(1), uint(t.Unsigned()))
+	return n.Sub(n, big.NewInt(1))
+}
+
+// Has says whether n is a number of the machine type t.
+func (t *Type) Has(n *big.Int) bool {
+	if t.Kind == I64 {
+		return n.IsInt64()
+	}
+	return n.Sign() >= 0 && n.BitLen() <= t.Unsigned()
+}
 
 // Functions of floats, by the name that follows "float.". Each takes floats
 // and gives one, but for those that Takes and Gives name. The empty name makes
@@ -210,6 +234,9 @@ type Expr struct {
 	Mut     bool
 	Move    bool
 	Arms    []*Arm
+	// Wraps says that a number counts only up to a multiple of 2^64, or that
+	// this remainder is taken here, or the quotient.
+	Wraps bool
 	// Targs are type arguments that the program text gives.
 	Targs []*Type
 }

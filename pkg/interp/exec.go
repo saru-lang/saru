@@ -96,17 +96,17 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		args[i] = m.run(a, at)
 	}
 	if e.Kind == core.Fit {
-		if n := args[0].I; n.Sign() < 0 || n.BitLen() > e.Type.Narrow() {
+		if n := args[0].I; !e.Type.Has(n) {
 			fail(e.Pos, "%s does not fit in %s", n, e.Type)
 		}
 		return args[0]
 	}
-	if (e.Kind == core.Div || e.Kind == core.Mod || e.Kind == core.Shr) && args[0].Kind == core.Int && args[0].I.Sign() < 0 {
+	if (e.Kind == core.Div || e.Kind == core.Mod || e.Kind == core.Shr) && !e.Wraps && args[0].Kind == core.Int && args[0].I.Sign() < 0 {
 		fail(e.Pos, "negative dividend")
 	}
 	v := pure(e, args)
-	if v.Kind == core.Int && !v.I.IsInt64() {
-		fail(e.Pos, "i64 overflow")
+	if v.Kind == core.Int && !e.Wraps && !e.Type.Has(v.I) {
+		fail(e.Pos, "%s overflow", e.Type)
 	}
 	return v
 }

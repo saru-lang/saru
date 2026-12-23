@@ -2,9 +2,11 @@ package interp
 
 import (
 	"math"
+	"math/big"
 	"math/rand"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/saltbo/attest/pkg/core"
 )
@@ -12,7 +14,10 @@ import (
 const (
 	randomTries = 1500
 	sizes       = 8
-	endless     = "does not finish within the step budget"
+	// patience is how long one function is tried. Some take long to run.
+	patience = 5 * time.Second
+	// Endless ends a complaint that may be wrong: the input may just need many steps.
+	Endless = "does not finish within the step budget"
 )
 
 // Counterexample looks for an input on which f breaks its contract or fails.
@@ -27,11 +32,12 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 		}
 	}
 	g := NewSampler(prog, 1)
-	for i := 0; i < randomTries; i++ {
+	start := time.Now()
+	for i := 0; i < randomTries && time.Since(start) < patience; i++ {
 		wild := i > randomTries/2
 		args := g.Args(f, i*sizes/randomTries, wild)
 		admitted, why := trial(prog, f, args)
-		if why == endless && (wild || slices.ContainsFunc(args, large)) {
+		if why == Endless && (wild || slices.ContainsFunc(args, large)) {
 			why = "" // such an input may just need many steps
 		}
 		if admitted {
@@ -89,7 +95,7 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 	case err == errPromised:
 		return true, ""
 	case err == errBudget:
-		return true, endless
+		return true, Endless
 	case err != nil:
 		return true, "fails: " + err.Error()
 	}
@@ -237,6 +243,12 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return FloatValue(float64(g.r.Intn(8*size+3)-4*size-1) / []float64{1, 2, 4, 10}[g.r.Intn(4)])
 	case core.U8, core.U16, core.U32:
 		return IntValue(g.r.Int63n(1 << t.Narrow()))
+	case core.U64:
+		n := number(new(big.Int).SetUint64(g.r.Uint64() >> g.r.Intn(64)))
+		if g.r.Intn(8) == 0 {
+			n.I.Sub(t.Most(), big.NewInt(int64(g.r.Intn(3))))
+		}
+		return n
 	case core.I64, core.Int:
 		if g.wild && g.r.Intn(8) == 0 {
 			return IntValue(extremes[g.r.Intn(len(extremes))])

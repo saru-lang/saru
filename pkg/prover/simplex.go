@@ -2,7 +2,7 @@ package prover
 
 import (
 	"math/big"
-	"sort"
+	"slices"
 
 	"github.com/saltbo/attest/pkg/kernel"
 )
@@ -18,12 +18,18 @@ type simplex struct {
 	vars  map[string]int
 	atoms map[int]int
 	// rows gives some variables as sums of others.
-	rows   []map[int]num
-	basic  int
+	rows []*row
+	// uses lists for each variable the rows that have it, and maybe some that
+	// had it once.
+	uses   [][]int32
+	seen   []int
+	turn   int
 	val    []num
 	lo, hi []*limit
 	undo   []func()
-	work   int
+	// work counts what was done since the search last charged for it. Once it
+	// is more than left, check stops without an answer.
+	work, left int
 }
 
 func newSimplex() *simplex {
@@ -33,6 +39,8 @@ func newSimplex() *simplex {
 func (s *simplex) fresh() int {
 	s.val = append(s.val, whole(0))
 	s.rows = append(s.rows, nil)
+	s.uses = append(s.uses, nil)
+	s.seen = append(s.seen, 0)
 	s.lo = append(s.lo, nil)
 	s.hi = append(s.hi, nil)
 	return len(s.val) - 1
@@ -52,7 +60,17 @@ func sortedKeys[V any](m map[int]V) []int {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Ints(keys)
+	slices.Sort(keys)
+	return keys
+}
+
+// termKeys lists the keys of terms in an order that is the same in every run.
+func termKeys[V any](m map[int]V) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, kernel.Compare)
 	return keys
 }
 
@@ -68,38 +86,24 @@ func (s *simplex) form(coef map[int]*big.Int, keys []int, sign int) int {
 	if v, ok := s.vars[name]; ok {
 		return v
 	}
-	row := map[int]num{}
+	sum := &row{}
 	for _, k := range keys {
 		c := numOfInt(coef[k]).mul(whole(int64(sign)))
 		a := s.atom(k)
 		if r := s.rows[a]; r != nil {
-			addRow(row, r, c)
+			sum = sum.with(r, c, -1)
 		} else {
-			addRow(row, map[int]num{a: whole(1)}, c)
+			sum = sum.with(&row{[]int32{int32(a)}, []num{whole(1)}}, c, -1)
 		}
 	}
 	v := s.fresh()
 	s.vars[name] = v
-	for x, c := range row {
-		s.val[v] = s.val[v].add(c.mul(s.val[x]))
+	for i, x := range sum.vars {
+		s.val[v] = s.val[v].add(sum.by[i].mul(s.val[x]))
+		s.uses[x] = append(s.uses[x], int32(v))
 	}
-	s.rows[v] = row
-	s.basic++
+	s.rows[v] = sum
 	return v
-}
-
-func addRow(dst, src map[int]num, by num) {
-	for x, c := range src {
-		sum := c.mul(by)
-		if old, ok := dst[x]; ok {
-			sum = sum.add(old)
-		}
-		if sum.sign() == 0 {
-			delete(dst, x)
-		} else {
-			dst[x] = sum
-		}
-	}
 }
 
 func (s *simplex) mark() int { return len(s.undo) }
@@ -122,7 +126,11 @@ func (s *simplex) assert(hyp int, b *kernel.Bound) []kernel.Coef {
 		}
 		return nil
 	}
-	keys := sortedKeys(b.Coef)
+	keys := termKeys(b.Coef)
+	for _, k := range keys {
+		s.atom(k)
+	}
+	slices.SortFunc(keys, func(a, b int) int { return s.atoms[a] - s.atoms[b] })
 	sign := b.Coef[keys[0]].Sign()
 	v := s.form(b.Coef, keys, sign)
 	at := numOf(b.Const).mul(whole(int64(-sign)))
@@ -173,16 +181,31 @@ func (s *simplex) upper(v int, at num, why kernel.Coef) []kernel.Coef {
 func (s *simplex) move(v int, to num) {
 	delta := to.sub(s.val[v])
 	s.val[v] = to
-	for b, row := range s.rows {
-		if c, ok := row[v]; ok {
-			s.val[b] = s.val[b].add(c.mul(delta))
+	s.each(v, func(b int, c num) { s.val[b] = s.val[b].add(c.mul(delta)) })
+}
+
+// each visits the rows that have a variable.
+func (s *simplex) each(x int, visit func(b int, by num)) {
+	s.turn++
+	s.work += 4 * len(s.uses[x])
+	still := s.uses[x][:0]
+	for _, b := range s.uses[x] {
+		if s.rows[b] == nil || s.seen[b] == s.turn {
+			continue
+		}
+		if c, ok := s.rows[b].of(x); ok {
+			s.seen[b] = s.turn
+			still = append(still, b)
+			visit(int(b), c)
 		}
 	}
+	s.uses[x] = still
 }
 
 // holds says whether the current assignment, which meets every bound after a
 // check without conflict, also meets b.
 func (s *simplex) holds(b *kernel.Bound) bool {
+	s.work += 2 * len(b.Coef)
 	sum := numOf(b.Const)
 	for k, c := range b.Coef {
 		v, ok := s.atoms[k]
@@ -195,7 +218,8 @@ func (s *simplex) holds(b *kernel.Bound) bool {
 }
 
 func (s *simplex) check() []kernel.Coef {
-	for {
+	for s.work <= s.left {
+		s.work += len(s.val) / 4
 		b, low := -1, false
 		for v := range s.val {
 			if s.rows[v] == nil {
@@ -213,12 +237,13 @@ func (s *simplex) check() []kernel.Coef {
 		if b < 0 {
 			return nil
 		}
-		row := s.rows[b]
-		pivot := -1
-		for _, x := range sortedKeys(row) {
-			if up := (row[x].sign() > 0) == low; up && (s.hi[x] == nil || s.val[x].cmp(s.hi[x].at) < 0) ||
+		sum := s.rows[b]
+		pivot, factor := -1, num{}
+		for i, v := range sum.vars {
+			x := int(v)
+			if up := (sum.by[i].sign() > 0) == low; up && (s.hi[x] == nil || s.val[x].cmp(s.hi[x].at) < 0) ||
 				!up && (s.lo[x] == nil || s.val[x].cmp(s.lo[x].at) > 0) {
-				pivot = x
+				pivot, factor = x, sum.by[i]
 				break
 			}
 		}
@@ -228,38 +253,48 @@ func (s *simplex) check() []kernel.Coef {
 		}
 		if pivot < 0 {
 			why := []kernel.Coef{target.reason}
-			for _, x := range sortedKeys(row) {
+			for i, x := range sum.vars {
 				blocker := s.lo[x]
-				if (row[x].sign() > 0) == low {
+				if (sum.by[i].sign() > 0) == low {
 					blocker = s.hi[x]
 				}
-				by := new(big.Rat).Mul(row[x].abs().rat(), blocker.reason.By)
+				by := new(big.Rat).Mul(sum.by[i].abs().rat(), blocker.reason.By)
 				why = append(why, kernel.Coef{Hyp: blocker.reason.Hyp, By: by})
 			}
 			return why
 		}
-		delta := target.at.sub(s.val[b]).mul(row[pivot].inv())
+		delta := target.at.sub(s.val[b]).mul(factor.inv())
 		s.move(pivot, s.val[pivot].add(delta))
 		s.pivot(b, pivot)
 	}
+	return nil
 }
 
 func (s *simplex) pivot(b, x int) {
-	s.work += s.basic
-	row := s.rows[b]
+	sum := s.rows[b]
 	s.rows[b] = nil
-	inv := row[x].inv()
-	solved := map[int]num{b: inv}
-	for y, c := range row {
-		if y != x {
-			solved[y] = c.mul(inv).neg()
+	by, _ := sum.of(x)
+	inv := by.inv()
+	solved := &row{}
+	for i, y := range sum.vars {
+		if int(y) != x {
+			solved.vars, solved.by = append(solved.vars, y), append(solved.by, sum.by[i].mul(inv).neg())
 		}
 	}
-	for _, r := range s.rows {
-		if c, ok := r[x]; ok {
-			delete(r, x)
-			addRow(r, solved, c)
+	solved.set(b, inv)
+	s.each(x, func(i int, c num) {
+		old := s.rows[i]
+		s.rows[i] = old.with(solved, c, x)
+		s.work += 4*(len(old.vars)+len(solved.vars)) + 200*s.rows[i].large()
+		for _, y := range solved.vars {
+			if _, had := old.of(int(y)); !had {
+				s.uses[y] = append(s.uses[y], int32(i))
+			}
 		}
-	}
+	})
+	s.uses[x] = s.uses[x][:0]
 	s.rows[x] = solved
+	for _, y := range solved.vars {
+		s.uses[y] = append(s.uses[y], int32(x))
+	}
 }

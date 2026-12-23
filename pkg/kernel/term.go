@@ -1,11 +1,14 @@
 package kernel
 
 import (
+	"cmp"
 	"fmt"
 	"math/big"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Sort names the kind of value a term denotes: int, bool, list[S] or a
@@ -71,6 +74,12 @@ type Term struct {
 	key  int
 	poly *Poly
 	free map[string]bool
+	// depth is the number in the name of a quantifier's variable. For another
+	// term it is 1 more than the largest one inside, once that is known.
+	depth int
+	// closed is 1 if no variable of a quantifier is free in the term and -1 if
+	// one is, once that is known.
+	closed int8
 
 	settled bool
 }
@@ -134,8 +143,40 @@ func Not(a *Term) *Term {
 	}
 	return &Term{Op: OpNot, Sort: Bool, Args: []*Term{a}}
 }
+
+// Forall names its variable by how deep the quantifiers inside of it go, so
+// that two formulas that differ only in such names are the same.
 func Forall(bound, body *Term) *Term {
-	return &Term{Op: OpForall, Sort: Bool, Args: []*Term{bound, body}}
+	depth := body.nested() + 1
+	name := fmt.Sprintf("#%d", depth)
+	for name != bound.Name && body.Free()[name] {
+		depth++ // it belongs to a quantifier around this one
+		name = fmt.Sprintf("#%d", depth)
+	}
+	if name != bound.Name {
+		v := Var(name, bound.Sort)
+		bound, body = v, body.Subst(map[string]*Term{bound.Name: v})
+	}
+	return &Term{Op: OpForall, Sort: Bool, Args: []*Term{bound, body}, depth: depth}
+}
+
+// nested gives the largest number that names a variable of a quantifier in t.
+func (t *Term) nested() int {
+	if t.depth == 0 {
+		most := 0
+		for _, a := range t.Args {
+			most = max(most, a.nested())
+		}
+		t.depth = most + 1
+		if t.Op == OpForall { // a proof from a file has it without its number
+			n, _ := strconv.Atoi(strings.TrimPrefix(t.Args[0].Name, "#"))
+			t.depth = max(most, n, 1)
+		}
+	}
+	if t.Op == OpForall {
+		return t.depth
+	}
+	return t.depth - 1
 }
 
 func IsBound(name string) bool { return strings.HasPrefix(name, "#") }
@@ -161,12 +202,15 @@ func (t *Term) Free() map[string]bool {
 }
 
 func (t *Term) Closed() bool {
-	for n := range t.Free() {
-		if IsBound(n) {
-			return false
+	if t.closed == 0 {
+		t.closed = 1
+		for n := range t.Free() {
+			if IsBound(n) {
+				t.closed = -1
+			}
 		}
 	}
-	return true
+	return t.closed > 0
 }
 
 func (t *Term) Subst(m map[string]*Term) *Term {
@@ -183,14 +227,26 @@ func (t *Term) Subst(m map[string]*Term) *Term {
 	if t.Op == OpVar {
 		return m[t.Name]
 	}
-	if t.Op == OpForall && m[t.Args[0].Name] != nil {
-		inner := map[string]*Term{}
+	if t.Op == OpForall {
+		bound, body := t.Args[0], t.Args[1]
+		inner, clash := map[string]*Term{}, false
 		for k, v := range m {
-			if k != t.Args[0].Name {
-				inner[k] = v
+			if k != bound.Name && t.Free()[k] {
+				inner[k], clash = v, clash || v.Free()[bound.Name]
 			}
 		}
-		return Forall(t.Args[0], t.Args[1].Subst(inner))
+		if clash {
+			// What is put in speaks of another variable of the same name.
+			apart := bound
+			for clash = true; clash; {
+				apart, clash = Var(apart.Name+"'", bound.Sort), body.Free()[apart.Name+"'"]
+				for _, v := range inner {
+					clash = clash || v.Free()[apart.Name+"'"]
+				}
+			}
+			bound, body = apart, body.Subst(map[string]*Term{bound.Name: apart})
+		}
+		return Forall(bound, body.Subst(inner))
 	}
 	args := make([]*Term, len(t.Args))
 	for i, a := range t.Args {
@@ -202,17 +258,47 @@ func (t *Term) Subst(m map[string]*Term) *Term {
 var interned = struct {
 	sync.Mutex
 	ids map[string]int
+	// places holds the place of each number, in blocks that never move, so
+	// that reading one needs no lock.
+	places [1 << 14]atomic.Pointer[[1 << 14]uint64]
 }{ids: map[string]int{}}
 
-func intern(s string) int {
+// intern gives equal texts one number. Which one depends on what was asked
+// for before, maybe by another goroutine. place does not: it is made from
+// what the text means alone.
+func intern(s string, place uint64) int {
 	interned.Lock()
 	defer interned.Unlock()
 	id, ok := interned.ids[s]
 	if !ok {
 		id = len(interned.ids) + 1
 		interned.ids[s] = id
+		block := &interned.places[id>>14]
+		if block.Load() == nil {
+			block.Store(new([1 << 14]uint64))
+		}
+		block.Load()[id&(1<<14-1)] = place
 	}
 	return id
+}
+
+func placeOf(key int) uint64 { return interned.places[key>>14].Load()[key&(1<<14-1)] }
+
+// Compare orders the keys of terms in the same way in every run.
+func Compare(a, b int) int {
+	return cmp.Or(cmp.Compare(placeOf(a), placeOf(b)), cmp.Compare(a, b))
+}
+
+func mix(h uint64, x uint64) uint64 {
+	h = (h ^ x) * 0x9e3779b97f4a7c15
+	return h ^ h>>32
+}
+
+func mixText(h uint64, s string) uint64 {
+	for i := range len(s) {
+		h = (h ^ uint64(s[i])) * 0x100000001b3
+	}
+	return mix(h, uint64(len(s)))
 }
 
 func (t *Term) Key() int {
@@ -221,20 +307,21 @@ func (t *Term) Key() int {
 	}
 	switch {
 	case t.Op == OpLe:
-		t.key = intern("le:" + polyText(Sub(t.Args[1], t.Args[0]).Poly()))
+		text, place := polyText(Sub(t.Args[1], t.Args[0]).Poly())
+		t.key = intern("le:"+text, mix(place, 1))
 	case t.Op == OpEq && t.Args[0].Sort != Int:
 		a, b := t.Args[0].Key(), t.Args[1].Key()
 		if a > b {
 			a, b = b, a
 		}
-		t.key = intern(fmt.Sprintf("same:%d,%d", a, b))
+		t.key = intern(fmt.Sprintf("same:%d,%d", a, b), mix(placeOf(a)+placeOf(b), 2))
 	case t.Op == OpEq:
-		x := polyText(Sub(t.Args[1], t.Args[0]).Poly())
-		y := polyText(Sub(t.Args[0], t.Args[1]).Poly())
+		x, p := polyText(Sub(t.Args[1], t.Args[0]).Poly())
+		y, q := polyText(Sub(t.Args[0], t.Args[1]).Poly())
 		if y < x {
 			x = y
 		}
-		t.key = intern("eq:" + x)
+		t.key = intern("eq:"+x, mix(p+q, 3))
 	case t.Sort == Int:
 		p := t.Poly()
 		if len(p.Coef) == 1 && p.Const.Sign() == 0 {
@@ -245,7 +332,8 @@ func (t *Term) Key() int {
 				}
 			}
 		}
-		t.key = intern("poly:" + polyText(p))
+		text, place := polyText(p)
+		t.key = intern("poly:"+text, mix(place, 4))
 	default:
 		t.key = t.structKey()
 	}
@@ -255,10 +343,12 @@ func (t *Term) Key() int {
 func (t *Term) structKey() int {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d:%s:%s:%d:%d", t.Op, t.Sort, t.Name, t.Variant, t.Index)
+	place := mixText(5, b.String())
 	for _, a := range t.Args {
 		fmt.Fprintf(&b, ",%d", a.Key())
+		place = mix(place, placeOf(a.Key()))
 	}
-	return intern(b.String())
+	return intern(b.String(), place)
 }
 
 type Poly struct {
@@ -289,17 +379,20 @@ func (p *Poly) Keys() []int {
 	for k := range p.Coef {
 		keys = append(keys, k)
 	}
-	sort.Ints(keys)
+	slices.SortFunc(keys, Compare)
 	return keys
 }
 
-func polyText(p *Poly) string {
+func polyText(p *Poly) (string, uint64) {
 	var b strings.Builder
 	b.WriteString(p.Const.String())
+	place := mixText(6, b.String())
 	for _, k := range p.Keys() {
-		fmt.Fprintf(&b, "+%s*%d", p.Coef[k], k)
+		c := p.Coef[k].String()
+		fmt.Fprintf(&b, "+%s*%d", c, k)
+		place = mix(mixText(place, c), placeOf(k))
 	}
-	return b.String()
+	return b.String(), place
 }
 
 func newPoly() *Poly {
@@ -332,12 +425,12 @@ func product(x, y *Poly) *Poly {
 	for _, i := range x.Keys() {
 		for _, j := range y.Keys() {
 			fs := append(x.Atoms[i].Factors(), y.Atoms[j].Factors()...)
-			sort.Slice(fs, func(a, b int) bool { return fs[a].Key() < fs[b].Key() })
-			t, name := fs[0], fmt.Sprintf("mul:%d", fs[0].Key())
+			slices.SortFunc(fs, func(a, b *Term) int { return Compare(a.Key(), b.Key()) })
+			t, name, place := fs[0], fmt.Sprintf("mul:%d", fs[0].Key()), mix(7, placeOf(fs[0].Key()))
 			for _, f := range fs[1:] {
-				t, name = Mul(t, f), name+fmt.Sprintf(",%d", f.Key())
+				t, name, place = Mul(t, f), name+fmt.Sprintf(",%d", f.Key()), mix(place, placeOf(f.Key()))
 			}
-			key := intern(name)
+			key := intern(name, place)
 			t.key = key
 			out.add(atomPoly(t, key), new(big.Int).Mul(x.Coef[i], y.Coef[j]))
 		}
@@ -446,7 +539,8 @@ func (t *Term) Settle() {
 	for _, a := range t.Args {
 		a.Settle()
 	}
-	t.Free()
+	t.Closed()
+	t.nested()
 	t.Key()
 	if t.Sort == Int {
 		t.Poly()

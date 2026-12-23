@@ -39,7 +39,7 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{1}
 	case core.U16, core.U32:
 		s.sizes = []int{t.Narrow() / 8}
-	case core.I64, core.Int, core.Float:
+	case core.I64, core.U64, core.Int, core.Float:
 		s.sizes = []int{8}
 	case core.Slice, core.List:
 		s.sizes = []int{8, 8}

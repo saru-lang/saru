@@ -450,7 +450,9 @@ func (b *builder) renumber() {
 	b.rewrite()
 }
 
-func (v *Value) slow() bool { return v.Op == Div || v.Op == Mod || v.Op == FDiv || v.Op == FSqrt }
+func (v *Value) slow() bool {
+	return v.Op == Div || v.Op == Mod || v.Op == Udiv || v.Op == Umod || v.Op == FDiv || v.Op == FSqrt
+}
 
 // selects turns a choice between two values that are cheap to compute into an
 // instruction, which costs nothing when the choice is hard to foresee.

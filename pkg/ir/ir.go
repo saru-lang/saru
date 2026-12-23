@@ -37,7 +37,7 @@ const (
 	Shl
 	Shr
 	Neg
-	Ror     // the lower half of Args[0], which is all of it, turned Imm places to the right
+	Ror     // Args[0] turned Imm places to the right: a word if Size is 8, else the lower half, which is all of it
 	Without // Args[0] without the bits of Args[1]
 	XorRor  // Args[0] ^ Args[1] turned Imm places as by Ror
 	Rev     // the Size bytes of Args[0] in the opposite order
@@ -74,8 +74,10 @@ const (
 	Repunit // the number written as Args[0] ones, of which there are at most 16
 	Mask    // which of the next 64 rounds of Lane, or Args[0] if there are fewer, are true
 	Low     // the place of the lowest bit that is set
-	Start   // the state of memory when the function starts
-	FAdd    // the operations on floats
+	Udiv    // of any words, taken as numbers without a sign
+	Umod
+	Start // the state of memory when the function starts
+	FAdd  // the operations on floats
 	FSub
 	FMul
 	FDiv
@@ -94,7 +96,7 @@ const (
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
 	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
-	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "start",
+	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "udiv", "umod", "start",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
 
 // Place is a statement of a function in the program text.
@@ -528,7 +530,10 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 			return x
 		}
 		if y.Op == Const && x.Op == op && x.Args[1].Op == Const {
-			return b.op(op, x.Args[0], b.num(x.Args[1].Imm+y.Imm))
+			if n := x.Args[1].Imm + y.Imm; n < 64 {
+				return b.op(op, x.Args[0], b.num(n))
+			}
+			return b.num(0)
 		}
 	case And:
 		if x == y || isConst(y, -1) || isTruth(x) && isConst(y, 1) {

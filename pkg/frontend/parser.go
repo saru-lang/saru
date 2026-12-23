@@ -212,6 +212,8 @@ func (p *parser) typ(machine bool) *core.Type {
 		return &core.Type{Kind: core.U16}
 	case t.text == "u32" && machine:
 		return &core.Type{Kind: core.U32}
+	case t.text == "u64" && machine:
+		return long
 	case t.text == "int" && !machine:
 		return integer
 	case t.text == "list" && !machine:

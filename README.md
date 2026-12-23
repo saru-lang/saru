@@ -125,7 +125,7 @@ A proof is worth as much as the parts below, because nothing checks them except 
 
 A test evaluates the kernel's rules about numbers and lists on random values, and another runs the built examples against their specs.
 
-The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
+The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel checks each again. Those of a package are in its `.attest/`, those of the standard library in the cache folder of the user.
 
 ## Limits
 

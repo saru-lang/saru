@@ -3,7 +3,6 @@ package frontend
 import (
 	"fmt"
 	"maps"
-	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ var (
 	boolean  = &core.Type{Kind: core.Bool}
 	integer  = &core.Type{Kind: core.Int}
 	word64   = &core.Type{Kind: core.I64}
+	long     = &core.Type{Kind: core.U64}
 	float    = &core.Type{Kind: core.Float}
 	octet    = &core.Type{Kind: core.U8}
 	nothing  = &core.Type{Kind: core.Unit}
@@ -1058,8 +1058,13 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 	return "", nil, false
 }
 
-func fits(e *core.Expr) {
-	if e.Num.Cmp(big.NewInt(math.MaxInt64)) > 0 {
-		core.Fail(e.Pos, "overflow", "%s does not fit in i64", e.Num)
+// literal gives the type of a number that is written out.
+func literal(e *core.Expr) *core.Type {
+	switch {
+	case word64.Has(e.Num):
+		return word64
+	case !long.Has(e.Num):
+		core.Fail(e.Pos, "overflow", "%s does not fit in u64", e.Num)
 	}
+	return long
 }

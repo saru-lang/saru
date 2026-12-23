@@ -94,11 +94,12 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 }
 ```
 
-- Types are `i64`, `u32`, `u16`, `u8`, `float`, `bool`, `[T]` (a growing sequence), `bytes` (the same as `[u8]`), `view [T]` and declared types. A type contains itself only through a sequence.
-- Arithmetic is done in `i64` and must be proved to stay within it, dividends to be at least 0 and divisors above 0. A result is stored in a smaller type where it is proved to fit.
+- Types are `i64`, `u64`, `u32`, `u16`, `u8`, `float`, `bool`, `[T]` (a growing sequence), `bytes` (the same as `[u8]`), `view [T]` and declared types. A type contains itself only through a sequence.
+- Arithmetic is done in `i64`, or in `u64` if one of its two numbers has that type or is written out and too large for an `i64`. It must be proved to stay within that type, dividends to be at least 0 and divisors above 0. A number becomes one of another type where it is proved to fit.
+- Arithmetic modulo 2^64 is written `(EXPRESSION) % 0x10000000000000000`, or with a `const` of that value. The sums, differences, products and `<<` inside may then have any size, and all numbers in it are of type `u64`. The upper half of a product of two of them is `a * b >> 64`. Each takes one instruction, as does turning, `x >> n | (x << 64 - n) % 0x10000000000000000`.
 - `fn name(...) implements SPEC` takes its contract from the spec and cannot add a `requires`. A spec that returns a new version of its input can be implemented by a function that returns nothing and has one `mut` parameter.
 - Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match` (its last arm may be `_`), `return` and calls. A line ends a statement.
-- A shift is by 0 to 62 bits. `a << n` is `a * 2**n` and has to fit in an `i64`, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
+- A shift is by 0 to 62 bits, or to 63 for a `u64`. `a << n` is `a * 2**n` and has to fit in its type, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
 - `==` compares values of any type, sequences by their elements.
 - A list of numbers written out, as in `let keys: view [u32] = [0x428a2f98, 0x71374491]`, is part of the program, and a view of it takes no time to make.
 - Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.

@@ -58,14 +58,21 @@ type search struct {
 	bounds map[*kernel.Term]*kernel.Bound
 	parts  map[*kernel.Term][]*kernel.Term
 	out    map[int]bool
+	// budget is spent by the work done: looks counts what was looked at since
+	// it was last charged.
 	budget int
+	looks  int
+	given  map[[3]int]bool
+	counts map[int]bool
+	solved map[solving]*kernel.Term
 	cuts   int
 }
 
+// A unit of effort takes about a microsecond.
 const (
 	maxGeneration = 4
-	quickEffort   = 3000
-	effortLimit   = 100000
+	quickEffort   = 30000
+	effortLimit   = 500000
 	maxCuts       = 40
 )
 
@@ -83,7 +90,10 @@ func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
 	if p := deepen(env, sq, usual, effortLimit); p != nil {
 		return p
 	}
-	return deepen(env, sq, thorough, effortLimit)
+	if p := deepen(env, sq, thorough, effortLimit); p != nil {
+		return p
+	}
+	return deepen(env, sq, usual, 4*effortLimit)
 }
 
 // deepen looks at the arithmetic facts alone when the goal is arithmetic, then
@@ -95,8 +105,10 @@ func deepen(env *kernel.Env, sq kernel.Sequent, m mode, effort int) *kernel.Step
 		}
 	}
 	if m == usual {
-		if p := attempt(env, sq, 1, folded, effort/3); p != nil {
-			return p
+		for limit := 1; limit <= 2; limit++ {
+			if p := attempt(env, sq, limit, folded, effort/3); p != nil {
+				return p
+			}
 		}
 	}
 	for limit := 1; limit <= maxGeneration; limit++ {
@@ -138,7 +150,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) 
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, limit: limit, budget: effort, thorough: m == thorough, folded: m == folded,
+		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, limit: limit, budget: effort, given: map[[3]int]bool{}, counts: map[int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -211,7 +223,7 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	if err != nil {
 		panic(fmt.Sprintf("prover took an invalid step: %v", err))
 	}
-	s.budget--
+	s.budget -= 5
 	facts := branches[0]
 	step.Out = s.next
 	s.next += len(facts)
@@ -248,7 +260,7 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		return r
 	}
 	if b := s.bound(f); b != nil {
-		for _, k := range sortedKeys(b.Atoms) {
+		for _, k := range termKeys(b.Atoms) {
 			if t := b.Atoms[k]; t.Op == kernel.OpMul {
 				if old, ok := s.nonlinear[k]; !ok || gen < old.gen {
 					s.nonlinear[k] = known{t, gen}
@@ -289,19 +301,20 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 }
 
 func (s *search) collect(t *kernel.Term, gen int) *result {
+	s.looks++
+	atom := t.Sort != kernel.Bool || t.Op == kernel.OpApp || t.Op == kernel.OpAt || t.Op == kernel.OpField
+	if atom && s.termSeen[t.Key()] {
+		return nil // its parts have been seen too
+	}
 	for _, a := range t.Args {
 		if r := s.collect(a, gen); r != nil {
 			return r
 		}
 	}
-	atom := t.Sort != kernel.Bool || t.Op == kernel.OpApp || t.Op == kernel.OpAt || t.Op == kernel.OpField
 	if !atom || !t.Closed() || t.Op == kernel.OpNum || t.Op == kernel.OpAdd || t.Op == kernel.OpMul {
 		return nil
 	}
 	key := t.Key()
-	if s.termSeen[key] {
-		return nil
-	}
 	s.termSeen[key] = true
 	s.terms = append(s.terms, known{t, gen})
 	s.undo = append(s.undo, func() {
@@ -362,6 +375,7 @@ func (s *search) refuted(f *kernel.Term) bool {
 }
 
 func (s *search) contradicts(f *kernel.Term) bool {
+	s.looks++
 	if f.Op == kernel.OpFalse {
 		return true
 	}
@@ -392,6 +406,21 @@ func (s *search) contradicts(f *kernel.Term) bool {
 		}
 		return true
 	}
+	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpOr {
+		for _, a := range f.Args[0].Args {
+			if s.refuted(kernel.Not(a)) {
+				return true
+			}
+		}
+	}
+	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpAnd {
+		for _, a := range f.Args[0].Args {
+			if !s.refuted(kernel.Not(a)) {
+				return false
+			}
+		}
+		return true
+	}
 	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpEq {
 		e := f.Args[0]
 		if s.eq.find(e.Args[0]) == s.eq.find(e.Args[1]) {
@@ -408,6 +437,7 @@ func (s *search) contradicts(f *kernel.Term) bool {
 // satisfied says whether the current model of the arithmetic already makes f
 // true, so that nothing is learned by assuming it.
 func (s *search) satisfied(f *kernel.Term) bool {
+	s.looks++
 	if _, ok := s.byKey[f.Key()]; ok || f.Op == kernel.OpTrue {
 		return true
 	}
@@ -433,11 +463,12 @@ func (s *search) satisfied(f *kernel.Term) bool {
 func (s *search) run() *result {
 	mark := len(s.steps)
 	for s.budget > 0 {
+		s.arith.left = s.budget * 100
 		if why := s.arith.check(); why != nil {
 			return s.wrap(mark, linearLeaf(why))
 		}
-		s.budget -= s.arith.work / 50
-		s.arith.work = 0
+		s.budget -= s.arith.work/160 + s.looks/7
+		s.arith.work, s.looks = 0, 0
 		best, bestOpen := -1, 0
 		for _, id := range s.ors {
 			if s.closed[id] {
@@ -524,7 +555,7 @@ func (s *search) fraction() *kernel.Step {
 		if b == nil {
 			continue
 		}
-		for _, k := range sortedKeys(b.Coef) {
+		for _, k := range termKeys(b.Coef) {
 			v, ok := s.arith.atoms[k]
 			if !ok || s.arith.val[v].isInt() {
 				continue
@@ -548,7 +579,7 @@ func (s *search) wrapOrNil(mark int, r *result) *result {
 }
 
 func (s *search) split(id int) *result {
-	s.budget--
+	s.budget -= 5
 	step := &kernel.Step{Rule: kernel.Split, Hyps: []int{id}}
 	cases := s.cases(s.scope[id])
 	step.Out = s.next

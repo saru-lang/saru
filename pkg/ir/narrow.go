@@ -40,20 +40,31 @@ func (b *builder) narrow() {
 	b.sweep()
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
+			if (v.Op == Or || v.Op == Add) && v.Size == 0 {
+				if y, n := turned(v); y != nil {
+					v.Op, v.Args, v.Imm, v.Size = Ror, []*Value{y}, n, 8
+				}
+			}
 			if v.Op == And && v.Args[1].Op != Const {
 				for i, y := range v.Args {
-					if n := inverted(y); n != nil && half[n] && half[v.Args[1-i]] {
-						v.Op, v.Args = Without, []*Value{v.Args[1-i], n}
-						break
+					n := y
+					if y.Op == Xor && isConst(y.Args[1], -1) || y.Op == Sub && isConst(y.Args[0], -1) {
+						n = y.Args[len(y.Args)-1]
+						if y.Op == Xor {
+							n = y.Args[0]
+						}
+					} else if n = inverted(y); n == nil || !half[n] || !half[v.Args[1-i]] {
+						continue
 					}
+					v.Op, v.Args = Without, []*Value{v.Args[1-i], n}
+					break
 				}
 			}
 			if v.Op == Xor && v.Args[1].Op != Const {
 				for i, y := range v.Args {
 					if y.Op == Ror && y.uses == 1 && v.Args[1-i].Op != Const {
-						v.Op, v.Args, v.Imm = XorRor, []*Value{v.Args[1-i], y.Args[0]}, y.Imm
-						if !half[v.Args[0]] {
-							v.Op, v.Args, v.Imm = Xor, []*Value{v.Args[0], y}, 0
+						if y.Size == 8 || half[v.Args[1-i]] {
+							v.Op, v.Args, v.Imm, v.Size = XorRor, []*Value{v.Args[1-i], y.Args[0]}, y.Imm, y.Size
 						}
 						break
 					}
@@ -91,6 +102,18 @@ func rotated(v *Value, half map[*Value]bool) (y *Value, n int64) {
 		q := v.Args[1-i]
 		if p.Op == Shr && q.Op == Shl && p.Args[1].Op == Const && q.Args[1].Op == Const &&
 			p.Args[1].Imm+q.Args[1].Imm == 32 && (p.Args[0] == q.Args[0] || unmasked(p.Args[0]) == q.Args[0]) && half[p.Args[0]] {
+			return p.Args[0], p.Args[1].Imm
+		}
+	}
+	return nil, 0
+}
+
+// turned recognizes y >> n | y << 64 - n.
+func turned(v *Value) (y *Value, n int64) {
+	for i, p := range v.Args {
+		q := v.Args[1-i]
+		if p.Op == Shr && q.Op == Shl && p.Args[1].Op == Const && q.Args[1].Op == Const &&
+			p.Args[1].Imm+q.Args[1].Imm == 64 && p.Args[0] == q.Args[0] {
 			return p.Args[0], p.Args[1].Imm
 		}
 	}
@@ -136,8 +159,10 @@ func (b *builder) halves() map[*Value]bool {
 			return half[v.Args[1]] && half[v.Args[2]]
 		case Shr:
 			return half[v.Args[0]] || v.Args[1].Op == Const && v.Args[1].Imm >= 32
-		case Ror, Without, XorRor:
-			return true
+		case Ror, XorRor:
+			return v.Size != 8
+		case Without:
+			return half[v.Args[0]]
 		case Rev:
 			return v.Size <= 4
 		}

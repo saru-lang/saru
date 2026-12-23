@@ -1,9 +1,10 @@
 package prover
 
 import (
+	"cmp"
 	"fmt"
 	"math/big"
-	"sort"
+	"slices"
 
 	"github.com/saltbo/attest/pkg/kernel"
 )
@@ -14,6 +15,17 @@ func (s *search) once(name string) bool {
 	}
 	s.lemmas[name] = true
 	s.undo = append(s.undo, func() { delete(s.lemmas, name) })
+	return true
+}
+
+// first is once for what is asked again and again.
+func (s *search) first(kind, a, b int) bool {
+	k := [3]int{kind, a, b}
+	if s.given[k] {
+		return false
+	}
+	s.given[k] = true
+	s.undo = append(s.undo, func() { delete(s.given, k) })
 	return true
 }
 
@@ -34,6 +46,7 @@ func (s *search) lemmaRound() (bool, *result) {
 		}
 	}
 	terms := s.terms[:len(s.terms):len(s.terms)]
+	s.looks += len(terms)
 	for _, k := range terms {
 		if r := s.define(k, try); r != nil {
 			return true, r
@@ -75,10 +88,13 @@ func (s *search) lemmaRound() (bool, *result) {
 		s.undo = append(s.undo, func() { s.hasty = false })
 		return true, nil
 	}
+	if r := s.congruences(terms, s.mustAgree, try); r != nil || added {
+		return true, r
+	}
 	if r := s.products(try); r != nil || added {
 		return true, r
 	}
-	r := s.congruences(terms, try)
+	r := s.congruences(terms, s.mayAgree, try)
 	return added, r
 }
 
@@ -94,7 +110,7 @@ func (s *search) products(try maker) *result {
 		if b == nil || len(b.Coef) > 3 {
 			continue
 		}
-		for _, k := range sortedKeys(b.Coef) {
+		for _, k := range termKeys(b.Coef) {
 			if !b.Exact && len(b.Coef) <= 2 {
 				bounds[k] = append(bounds[k], id)
 			}
@@ -106,7 +122,7 @@ func (s *search) products(try maker) *result {
 			}
 		}
 	}
-	for _, k := range sortedKeys(s.nonlinear) {
+	for _, k := range termKeys(s.nonlinear) {
 		if r := s.expand(s.nonlinear[k], try); r != nil {
 			return r
 		}
@@ -185,8 +201,8 @@ func sortedPairs(m map[[2]int]bool) [][2]int {
 	for p := range m {
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i][0] < out[j][0] || out[i][0] == out[j][0] && out[i][1] < out[j][1]
+	slices.SortFunc(out, func(a, b [2]int) int {
+		return cmp.Or(kernel.Compare(a[0], b[0]), kernel.Compare(a[1], b[1]))
 	})
 	return out
 }
@@ -195,6 +211,9 @@ func sortedPairs(m map[[2]int]bool) [][2]int {
 func (s *search) define(k known, try maker) *result {
 	t := k.t
 	give := func(rule kernel.Rule, t *kernel.Term, gen int) *result {
+		if !s.first(int(rule), t.Key(), 0) {
+			return nil
+		}
 		return try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Terms: []*kernel.Term{t}})
 	}
 	switch t.Op {
@@ -226,8 +245,11 @@ func (s *search) define(k known, try maker) *result {
 				return r
 			}
 		}
-		if r := s.told(k, try); r != nil || s.env.Defs[t.Name].Shut && !ground(t) {
+		if r := s.told(k, try); r != nil {
 			return r
+		}
+		if s.env.Defs[t.Name].Shut && !ground(t) && k.gen+2 >= s.limit {
+			break // its lemmas say all that is mostly needed
 		}
 		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] {
 			break
@@ -243,7 +265,7 @@ func (s *search) define(k known, try maker) *result {
 		if s.folded {
 			return give(kernel.Unfold, t, k.gen)
 		}
-		if ground(t) && (k.gen == 0 || s.needed[t.Key()]) {
+		if s.computable(t) && (k.gen == 0 || s.needed[t.Key()]) {
 			s.follow(t)
 			return give(kernel.Unfold, t, k.gen)
 		}
@@ -254,6 +276,9 @@ func (s *search) define(k known, try maker) *result {
 		for _, l := range s.eq.group(s.eq.rootOf(t.Args[0])) {
 			switch l.Op {
 			case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice:
+				if !s.first(-1, l.Key(), t.Args[1].Key()) {
+					continue
+				}
 				if r := give(kernel.ListRead, kernel.At(l, t.Args[1]), k.gen); r != nil {
 					return r
 				}
@@ -275,8 +300,8 @@ func (s *search) define(k known, try maker) *result {
 }
 
 // congruences offers, for terms that differ only in integer arguments, that
-// they are equal when those arguments are.
-func (s *search) congruences(terms []known, try maker) *result {
+// they are equal when those arguments are, if agree says so of the two.
+func (s *search) congruences(terms []known, agree func(a, b *kernel.Term) bool, try maker) *result {
 	groups := map[string][]known{}
 	var order []string
 	for _, k := range terms {
@@ -303,7 +328,7 @@ func (s *search) congruences(terms []known, try maker) *result {
 		g := groups[name]
 		for i, a := range g {
 			for _, b := range g[i+1:] {
-				if s.eq.find(a.t) == s.eq.find(b.t) || !s.mayAgree(a.t, b.t) {
+				if s.eq.find(a.t) == s.eq.find(b.t) || !agree(a.t, b.t) {
 					continue
 				}
 				hyps := make([]int, len(a.t.Args))
@@ -342,6 +367,26 @@ func (s *search) mayAgree(a, b *kernel.Term) bool {
 	return true
 }
 
+// mustAgree says that the arguments of a and b are known to be equal.
+func (s *search) mustAgree(a, b *kernel.Term) bool {
+	for i := range a.Args {
+		x, y := a.Args[i], b.Args[i]
+		if x.Key() == y.Key() || x.Sort != kernel.Int && x.Sort != kernel.Bool {
+			continue // the groups have seen to other sorts
+		}
+		if x.Sort == kernel.Bool {
+			return false
+		}
+		if s.eq.find(x) == s.eq.find(y) {
+			continue
+		}
+		if e := s.bound(kernel.Eq(x, y)); e == nil || !s.arith.holds(e) || !s.refuted(kernel.Lt(x, y)) || !s.refuted(kernel.Lt(y, x)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *search) candidates(all *kernel.Term, terms []known) []known {
 	bound := all.Args[0].Name
 	var out []known
@@ -358,11 +403,12 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 			return
 		}
 		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice {
+			s.looks += len(terms)
 			for _, k := range terms {
 				offer(s.match(p, k.t, bound), k.gen)
 			}
 			if s.thorough && p.Op == kernel.OpAt && p.Args[0].Closed() {
-				s.elements(p.Args[0], terms, func(at *kernel.Term, gen int) { offer(solve(p.Args[1], at, bound), gen) })
+				s.elements(p.Args[0], terms, func(at *kernel.Term, gen int) { offer(s.solve(p.Args[1], at, bound), gen) })
 			}
 		}
 		for _, a := range p.Args {
@@ -413,7 +459,7 @@ func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {
 		if a.Sort != kernel.Int {
 			continue
 		}
-		w := solve(a, t.Args[i], bound)
+		w := s.solve(a, t.Args[i], bound)
 		if w == nil || found != nil && found.Key() != w.Key() {
 			return nil
 		}
@@ -426,6 +472,22 @@ func (s *search) same(a, b *kernel.Term) bool {
 	return s.eq.find(a) == s.eq.find(b) || a.Sort == kernel.Int && b.Sort == kernel.Int && s.refuted(kernel.Not(kernel.Eq(a, b)))
 }
 
+type solving struct {
+	pattern, target int
+	bound           string
+}
+
+func (s *search) solve(pattern, target *kernel.Term, bound string) *kernel.Term {
+	k := solving{pattern.Key(), target.Key(), bound}
+	w, ok := s.solved[k]
+	if !ok {
+		w = solve(pattern, target, bound)
+		s.solved[k] = w
+	}
+	return w
+}
+
+// solve finds the value of the variable bound that makes pattern the target.
 func solve(pattern, target *kernel.Term, bound string) *kernel.Term {
 	key := kernel.Var(bound, kernel.Int).Key()
 	c := pattern.Poly().Coef[key]

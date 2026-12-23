@@ -12,20 +12,25 @@ A module sits at the top when many programs need it, and otherwise in a group, n
 | `app` | Programs that use files, the network, the clock and the terminal | cannot start programs, react to signals or listen |
 | `sys` | System calls | grows with the modules above it |
 | `net/http` | HTTP/1.1 | server only; one thread, no chunked requests, no time limit for idle connections, a log that only grows |
-| `net/ip` | Addresses of version 4 and 6 | to do, first |
-| `net/url` | URLs and percent encoding | to do, first |
-| `net/dns` | Questions and answers of name servers | to do, first; `app` has a part of it |
+| `net/client` | What a client of HTTP/1.1 writes and reads | done; `app` does not use it yet |
+| `net/ip` | Addresses of version 4 and 6 | done |
+| `net/url` | URLs and percent encoding | done |
+| `net/dns` | Questions and answers of name servers | done; `app` still has code of its own for it |
 | `net/tls` | TLS 1.3 | to do, first |
 | `hash/crc32` | CRC-32 | to do |
 | `hash/fast` | A hash for tables of any kind | to do |
-| `crypto/sha256`, `crypto/sha512` | SHA-2 | to do, for TLS |
-| `crypto/hmac` | HMAC and HKDF | to do, for TLS |
-| `crypto/chacha20`, `crypto/aes` | Encryption with a check of its integrity | to do, for TLS |
-| `crypto/x25519` | Agreement on a key | to do, for TLS |
-| `crypto/ecdsa`, `crypto/ed25519`, `crypto/rsa` | Signatures | to do, for TLS |
-| `crypto/x509` | Certificates | to do, for TLS |
+| `crypto/sha256`, `crypto/sha512` | SHA-2 | done |
+| `crypto/hmac` | HMAC and HKDF | done, with SHA-256 only |
+| `crypto/sealed` | Encryption that shows any change, from `crypto/chacha20` and `crypto/poly1305` | done |
+| `crypto/x25519` | Agreement on a key | done |
+| `crypto/modular` | Arithmetic modulo a large number | done |
+| `crypto/rsa`, `crypto/ecdsa` | Signatures | checks them, makes none; `ecdsa` is slow |
+| `crypto/x509` | Certificates | to do, first |
+| `crypto/aes`, `crypto/ed25519` | Another encryption and signature | to do |
 | `encoding/hex` | Bytes as hexadecimal digits | done |
-| `encoding/base64`, `encoding/binary` | Bytes as text, numbers as bytes | to do |
+| `encoding/base64` | Bytes as text | done |
+| `encoding/pem`, `encoding/der` | What certificates are written in | reads them |
+| `encoding/binary` | Numbers as bytes | to do |
 | `encoding/json`, `encoding/csv`, `encoding/xml` | Data formats | to do; `examples/json` has a reader |
 | `sort`, `set` | Sorting, sets | to do |
 | `collect/heap`, `collect/queue`, `collect/tree` | Priority queue, queue, ordered table | to do |
