@@ -7,6 +7,7 @@ import "slices"
 // of their callers: whether an index is in range, or a result means failure.
 func (b *builder) thread() {
 	b.fresh()
+	b.settle()
 	b.dominators()
 	for budget := len(b.Blocks) + 50; budget > 0; budget-- {
 		if !b.threadOne() {
@@ -21,6 +22,49 @@ func (b *builder) thread() {
 func (b *builder) fresh() {
 	for _, x := range b.Blocks {
 		x.defs, x.sealed, x.open = map[int]*Value{}, true, nil
+	}
+}
+
+// settle finds the values that no block but their own uses. A value that a phi
+// takes on the way out of its block counts as used there.
+func (b *builder) settle() {
+	for _, x := range b.Blocks {
+		for _, vs := range [][]*Value{x.Phis, x.Values} {
+			for _, v := range vs {
+				v.near = true
+			}
+		}
+	}
+	for _, x := range b.Blocks {
+		use := func(v *Value, from *Block) {
+			if v = find(v); v.Block != from {
+				v.near = false
+			}
+		}
+		for _, p := range x.Phis {
+			for i, a := range p.Args {
+				use(a, x.Preds[i])
+			}
+		}
+		x.reads(func(at **Value) { use(*at, x) })
+	}
+}
+
+// reads shows every place in x, phis aside, that names a value.
+func (x *Block) reads(visit func(at **Value)) {
+	for _, v := range x.Values {
+		for k := range v.Args {
+			visit(&v.Args[k])
+		}
+		if v.Mem != nil {
+			visit(&v.Mem)
+		}
+	}
+	for k := range x.Out {
+		visit(&x.Out[k])
+	}
+	if x.If != nil {
+		visit(&x.If)
 	}
 }
 
@@ -168,6 +212,7 @@ func (b *builder) detour(x *Block, i int, y *Block) {
 	}
 	for _, v := range x.Phis {
 		copies[v] = find(v.Args[i])
+		copies[v].near = false
 	}
 	b.cur = z
 	for _, v := range x.Values {
@@ -192,56 +237,65 @@ func (b *builder) detour(x *Block, i int, y *Block) {
 	p.Succs[slices.Index(p.Succs, x)] = z
 	x.removePred(i)
 	// What x computed may now come from its copy instead.
-	for v, w := range copies {
-		b.mend(v, map[*Block]*Value{x: v, z: w})
+	var far []moved
+	for _, vs := range [][]*Value{x.Phis, x.Values} {
+		for _, v := range vs {
+			if !v.near {
+				copies[v].near = false
+				far = append(far, moved{v, map[*Block]*Value{x: v, z: copies[v]}})
+			}
+		}
 	}
+	b.mend(far...)
 	for _, v := range x.Phis {
-		trivial(v)
+		if trivial(v) {
+			find(v).near = false
+		}
 	}
 }
 
-// mend makes each use of v outside its own block speak of the last of places
-// on the way there.
-func (b *builder) mend(v *Value, places map[*Block]*Value) {
-	b.vars++
-	n := b.vars
-	if v.State {
-		n = -n
+// A moved value has another one in its place in some blocks.
+type moved struct {
+	v      *Value
+	places map[*Block]*Value
+}
+
+// mend makes each use of a moved value, outside of its places, speak of the
+// last of them on the way there.
+func (b *builder) mend(all ...moved) {
+	if len(all) == 0 {
+		return
 	}
-	for x, w := range places {
-		x.defs[n] = w
-	}
-	read := func(at *Value, from *Block) *Value {
-		if find(at) == v {
-			return b.readIn(n, from)
+	names := map[*Value]int{}
+	places := map[*Value]map[*Block]*Value{}
+	for _, s := range all {
+		b.vars++
+		n := b.vars
+		if s.v.State {
+			n = -n
 		}
-		return at
+		for x, w := range s.places {
+			x.defs[n] = w
+		}
+		names[s.v], places[s.v] = n, s.places
 	}
 	for _, u := range b.Blocks {
-		for _, p := range slices.Clone(u.Phis) {
+		for _, p := range u.Phis {
 			if len(p.Args) != len(u.Preds) {
 				continue
 			}
-			for k := range p.Args {
-				p.Args[k] = read(p.Args[k], u.Preds[k])
+			for k, a := range p.Args {
+				if n := names[find(a)]; n != 0 {
+					p.Args[k] = b.readIn(n, u.Preds[k])
+				}
 			}
 		}
-		if places[u] != nil {
-			continue // it comes before what it defines, or is defined there
-		}
-		for _, w := range u.Values {
-			for k := range w.Args {
-				w.Args[k] = read(w.Args[k], u)
+		u.reads(func(at **Value) {
+			v := find(*at)
+			// In a place, the use comes before what is defined there, or speaks of it.
+			if n := names[v]; n != 0 && places[v][u] == nil {
+				*at = b.readIn(n, u)
 			}
-			if w.Mem != nil {
-				w.Mem = read(w.Mem, u)
-			}
-		}
-		for k := range u.Out {
-			u.Out[k] = read(u.Out[k], u)
-		}
-		if u.If != nil {
-			u.If = read(u.If, u)
-		}
+		})
 	}
 }

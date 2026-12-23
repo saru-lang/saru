@@ -192,6 +192,7 @@ return y }`, "ghost", ""},
 fn clear(mut xs: view [i64]) implements clear { two(mut xs, mut xs) }`, "aliasing", ""},
 		{"law about a spec", `proof fn doubles(x: int) implements doubles { }`, "unproved", "doubles("},
 		{"false law", `proof fn grows(x: int) implements grows { }`, "unproved", "grows("},
+		{"name of a function of the language", `fn size(x: i64) -> i64 { return x }`, "syntax", ""},
 		{"used after a move", `fn double(x: i64) -> i64 implements double { let a = [x]
 let b = a
 return a[0] }`, "moved", ""},
@@ -785,7 +786,7 @@ func TestMutants(t *testing.T) {
 			for _, i := range order {
 				if d := write(t, mutants[i]); os.Symlink(proofs, filepath.Join(d, ".attest")) != nil {
 					t.Fatal("cannot share proofs")
-				} else if r, err := Check(d); err != nil {
+				} else if r, err := CheckWith(d, Options{First: true}); err != nil {
 					t.Fatal(err)
 				} else if !r.OK {
 					refused++
@@ -860,7 +861,8 @@ spec kept(n: int, step: int) -> xs: list[int]:
 fn helper(a: i64, b: i64) -> i64
     requires -1000 <= a <= 1000 and 0 <= b <= 1000
     ensures result == a * b - a
-{ return a * b - a }
+{ let size = a * b
+return size - a }
 fn ops(a: i64, b: i64) -> i64 implements ops {
     if a < b and not (a == 3 or b == 5) {
         let h = helper(a, b)

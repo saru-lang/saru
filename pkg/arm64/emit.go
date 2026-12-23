@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/bits"
 	"slices"
+	"sync"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/ir"
@@ -78,10 +79,12 @@ func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error)
 		asm: &asm{labels: map[string]int{}, linux: o.Linux}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
 		busy: map[string]bool{}, texts: map[string]string{}, tidy: o.CheckMemory, profiled: o.Profile,
 	}
+	var wg sync.WaitGroup
 	for _, f := range funcs {
-		ir.Optimize(f)
+		wg.Go(func() { ir.Optimize(f) })
 		c.funcs[f.Name] = f
 	}
+	wg.Wait()
 	c.crewed = hasCrew(funcs)
 	c.pins()
 	c.start()

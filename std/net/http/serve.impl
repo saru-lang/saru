@@ -523,12 +523,13 @@ fn hang_up_idle(mut all_of: [Connection], at: i64)
     }
 }
 
-# The address that a text such as "0.0.0.0:80" or "80" names, and the port. An
-# address of -1 says that it names none.
-struct Place { address: i64, port: i64 }
+# The address and the port that a text such as "0.0.0.0:80", "[::]:80" or "80"
+# names. The address has no bytes if the text names none.
+struct Place { address: bytes, port: i64 }
 
 fn place_of(s: bytes) -> Place
-    ensures -1 <= result.address < 4294967296 and 0 <= result.port < 65536
+    ensures len(result.address) == 0 or len(result.address) == 4 or len(result.address) == 16
+    ensures 0 <= result.port < 65536
 {
     let mut colon = -1
     for i in range(len(s))
@@ -540,25 +541,30 @@ fn place_of(s: bytes) -> Place
     }
     let port = s[colon + 1:]
     if len(port) > 5 or not strconv.is_number(port) {
-        return Place(-1, 0)
+        return Place([], 0)
     }
     let number = strconv.number(port)
     if number > 65535 {
-        return Place(-1, 0)
+        return Place([], 0)
     }
     if colon < 0 {
-        return Place(2130706433, number)
+        return Place([127, 0, 0, 1], number)
     }
-    match netip.parse(s[:colon]) {
+    let six = colon >= 2 and s[0] == '[' and s[colon - 1] == ']'
+    let mut host = s[:colon]
+    if six {
+        host = s[1:colon - 1]
+    }
+    match netip.parse(host) {
         Address(a) => {
-            if len(a) == 4 {
-                return Place((256 * a[0] + a[1]) * 65536 + 256 * a[2] + a[3], number)
+            if six and len(a) == 16 or not six and len(a) == 4 {
+                return Place(a.clone(), number)
             }
         }
         Wrong => {
         }
     }
-    return Place(-1, 0)
+    return Place([], 0)
 }
 
 # Runs a program that takes requests at a place, as place_of reads it, and keeps
@@ -570,9 +576,7 @@ fn serve[S: Server](place: bytes, path: bytes) -> i64
         return -22
     }
     let to = place_of(place[:len(place) - 1])
-    let address = to.address
-    let port = to.port
-    if address < 0 {
+    if len(to.address) == 0 {
         return -22
     }
     if path[len(path) - 1] != 0 {
@@ -598,7 +602,7 @@ fn serve[S: Server](place: bytes, path: bytes) -> i64
     ghost let mut disk: list[int] = old_log[:whole]
     let gone = old_log.replace([])
 
-    let listener = syscall.listen(port, address)
+    let listener = syscall.listen(to.address, to.port)
     if listener < 0 {
         return listener
     }

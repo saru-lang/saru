@@ -166,7 +166,7 @@ func (b *builder) skip(x *Block) bool {
 	// The block before a loop stays, so that there is a place ahead of it.
 	if len(x.Preds) > 0 && len(y.Preds) > 1 {
 		for _, p := range x.Preds {
-			if len(p.Succs) > 1 && b.loopStart(y, x) {
+			if len(p.Succs) > 1 && loopStart(y, x) {
 				return false
 			}
 		}
@@ -192,22 +192,9 @@ func (b *builder) skip(x *Block) bool {
 	return true
 }
 
-// loopStart says whether some way leads from y back to it without x.
-func (b *builder) loopStart(y, x *Block) bool {
-	seen := map[*Block]bool{x: true}
-	todo := slices.Clone(y.Succs)
-	for len(todo) > 0 {
-		z := todo[len(todo)-1]
-		todo = todo[:len(todo)-1]
-		if z == y {
-			return true
-		}
-		if !seen[z] {
-			seen[z] = true
-			todo = append(todo, z.Succs...)
-		}
-	}
-	return false
+// loopStart says whether a way that does not end in x leads back to y.
+func loopStart(y, x *Block) bool {
+	return slices.ContainsFunc(y.Preds, func(p *Block) bool { return p != x && p.order >= y.order })
 }
 
 // walk lists the blocks so that each comes after those that lead to it, loops

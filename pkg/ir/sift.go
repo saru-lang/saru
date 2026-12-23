@@ -284,7 +284,7 @@ func (n *induction) sift() bool {
 	b.dominators()
 	for _, v := range order {
 		if w := find(v); w.Block == found || v == w {
-			b.mend(w, map[*Block]*Value{w.Block: w, none: find(ends[v])})
+			b.mend(moved{w, map[*Block]*Value{w.Block: w, none: find(ends[v])}})
 		}
 	}
 	return true

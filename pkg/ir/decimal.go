@@ -114,7 +114,7 @@ func (n *induction) decimal() bool {
 	b.rewrite()
 	b.dominators()
 	for _, v := range later {
-		b.mend(v, map[*Block]*Value{v.Block: v, fast: ends[v]})
+		b.mend(moved{v, map[*Block]*Value{v.Block: v, fast: ends[v]}})
 	}
 	return true
 }

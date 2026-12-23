@@ -217,7 +217,7 @@ A caller knows only what `requires` and `ensures` say, not the body. After a loo
 
 When a claim fails:
 
-1. If there is a counterexample, the code is wrong. Fix it. Claims that wait for it are only counted.
+1. If there is a counterexample, the code is wrong. Fix it. Claims that wait for it are only counted, and so are those of a function after four have failed.
 2. Otherwise read the goal and the facts of `check --json`. A missing fact about a loop variable is a missing invariant.
 3. Work on one function with `check --only FUNCTION`, and add `--quick` to give up early on claims that are hard to prove. Add an `assert` for each step you would write on paper, and see which fails first.
 4. If a step needs induction, write a `proof fn`. A lemma also helps where many facts are known, because its proof sees only what it `requires`.

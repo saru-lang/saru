@@ -1599,3 +1599,358 @@ proof fn turned_chase(a: int, b: int, s: int, t: int)
     proof bits.divided(a, b, 0, a)
     proof times(t, a // b, 0)
 }
+
+# Montgomery form values.
+
+def inside(x: list[int], m: Modulus) -> int:
+    return of(x) * undo(undoes(m.n, m.inverse), len(m.n)) % of(m.n)
+
+proof fn inside_undoes(m: Modulus)
+    requires ready(m)
+    ensures place(len(m.n)) * undo(undoes(m.n, m.inverse), len(m.n)) == 1 + spare(of(m.n), m.inverse, len(m.n)) * of(m.n)
+{
+    proof undoes_base(m.n, m.inverse)
+    proof undone(of(m.n), m.inverse, undoes(m.n, m.inverse), len(m.n))
+}
+
+proof fn mul_right_rest(a: int, b: int, n: int)
+    requires n > 0
+    ensures a * (b % n) % n == a * b % n
+{
+    assert b == n * (b // n) + b % n
+    proof same_rest(a * b, a * (b % n), a * (b // n), n)
+}
+
+proof fn both_rest(a: int, b: int, n: int)
+    requires n > 0
+    ensures (a % n) * (b % n) % n == a * b % n
+{
+    proof times_rest(a, b % n, n)
+    proof mul_right_rest(a, b, n)
+}
+
+proof fn sub_rest(a: int, b: int, n: int)
+    requires n > 0
+    ensures (a % n - b % n) % n == (a - b) % n
+{
+    assert a == n * (a // n) + a % n
+    assert b == n * (b // n) + b % n
+    proof same_rest(a - b, a % n - b % n, a // n - b // n, n)
+}
+
+proof fn enter_step(xy: int, sq: int, u: int, n: int)
+    requires n > 0
+    ensures (xy * sq * u % n) * u % n == (xy * u % n) * sq * u % n
+{
+    proof times_rest(xy * sq * u, u, n)
+    proof times_rest(xy * u, sq * u, n)
+    assert (xy * sq * u % n) * u % n == xy * sq * u * u % n
+    assert (xy * u % n) * sq * u % n == (xy * u % n) * (sq * u) % n
+    assert xy * sq * u * u == (xy * u) * (sq * u)
+}
+
+proof fn inside_zero(x: list[int], m: Modulus)
+    requires ready(m) and below(x, m)
+    ensures (inside(x, m) == 0) == (of(x) == 0)
+{
+    ghost let n = of(m.n)
+    ghost let k = len(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    ghost let r = of(x)
+    proof inside_undoes(m)
+    assert place(k) * u == 1 + spare(n, m.inverse, k) * n
+    assert n > 1
+    proof value_range(x, k)
+    assert 0 <= r and r < n
+    if r == 0 {
+        assert inside(x, m) == 0 * u % n
+        assert 0 * u == 0
+        proof small_rest(0, n)
+    } else {
+        if inside(x, m) == 0 {
+            ghost let q = r * u // n
+            assert r * u == n * q + r * u % n
+            assert r * u % n == 0
+            assert r * u == n * q
+            ghost let s = spare(n, m.inverse, k)
+            assert r * (u * place(k)) == (r * u) * place(k)
+            assert (r * u) * place(k) == q * n * place(k)
+            assert r * (1 + s * n) == r + r * s * n
+            assert r + r * s * n == q * n * place(k)
+            assert r == q * n * place(k) - r * s * n
+            ghost let t = q * place(k) - r * s
+            assert t * n == q * n * place(k) - r * s * n
+            assert r == 0 + t * n
+            proof same_rest(r, 0, t, n)
+            proof small_rest(r, n)
+            proof small_rest(0, n)
+            assert r == 0
+        }
+    }
+}
+
+fn enter(x: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m)
+    ensures below(result, m) and inside(result, m) == of(x) % of(m.n)
+{
+    let r = joined(x, m.square, m.n, m.inverse)
+    ghost let k = len(m.n)
+    ghost let n = of(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    proof inside_undoes(m)
+    proof there_and_back(of(x), of(m.square), place(k), u, spare(n, m.inverse, k), n)
+    assert of(r) == of(x) * of(m.square) * u % n
+    assert inside(r, m) == of(r) * u % n
+    proof enter_step(of(x), of(m.square), u, n)
+    assert inside(r, m) == (of(x) * u % n) * of(m.square) * u % n
+    assert inside(r, m) == of(x) % n
+    return r
+}
+
+fn leave(x: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m)
+    ensures below(result, m) and of(result) == inside(x, m)
+{
+    let unit = one(m)
+    let r = joined(x, unit, m.n, m.inverse)
+    ghost let k = len(m.n)
+    ghost let n = of(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    assert of(unit) == 1
+    assert of(r) == of(x) * 1 * u % n
+    assert of(x) * 1 == of(x)
+    assert of(r) == inside(x, m)
+    return r
+}
+
+fn product_in(x: [i64], y: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and below(y, m)
+    ensures below(result, m) and inside(result, m) == inside(x, m) * inside(y, m) % of(m.n)
+{
+    let r = joined(x, y, m.n, m.inverse)
+    ghost let k = len(m.n)
+    ghost let n = of(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    assert of(r) == of(x) * of(y) * u % n
+    assert inside(r, m) == of(r) * u % n
+    proof times_rest(of(x) * of(y) * u, u, n)
+    assert inside(r, m) == of(x) * of(y) * u * u % n
+    proof both_rest(of(x) * u, of(y) * u, n)
+    assert (of(x) * u % n) * (of(y) * u % n) % n == (of(x) * u) * (of(y) * u) % n
+    assert (of(x) * u) * (of(y) * u) == of(x) * of(y) * u * u
+    assert inside(x, m) == of(x) * u % n
+    assert inside(y, m) == of(y) * u % n
+    assert inside(r, m) == inside(x, m) * inside(y, m) % n
+    return r
+}
+
+fn plus_in(x: [i64], y: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and below(y, m)
+    ensures below(result, m) and inside(result, m) == (inside(x, m) + inside(y, m)) % of(m.n)
+{
+    let r = added(x, y, m.n)
+    ghost let k = len(m.n)
+    ghost let n = of(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    assert of(r) == (of(x) + of(y)) % n
+    proof times_rest(of(x) + of(y), u, n)
+    assert inside(r, m) == (of(x) + of(y)) * u % n
+    proof sum_rest(of(x) * u, of(y) * u, n)
+    assert (of(x) * u % n + of(y) * u % n) % n == (of(x) * u + of(y) * u) % n
+    assert of(x) * u + of(y) * u == (of(x) + of(y)) * u
+    assert inside(x, m) == of(x) * u % n
+    assert inside(y, m) == of(y) * u % n
+    assert inside(r, m) == (inside(x, m) + inside(y, m)) % n
+    return r
+}
+
+fn minus_in(x: [i64], y: [i64], m: Modulus) -> [i64]
+    requires ready(m) and below(x, m) and below(y, m)
+    ensures below(result, m) and inside(result, m) == (inside(x, m) - inside(y, m)) % of(m.n)
+{
+    let r = taken(x, y, m.n)
+    ghost let k = len(m.n)
+    ghost let n = of(m.n)
+    ghost let u = undo(undoes(m.n, m.inverse), k)
+    assert of(r) == (of(x) - of(y)) % n
+    proof times_rest(of(x) - of(y), u, n)
+    assert inside(r, m) == (of(x) - of(y)) * u % n
+    proof sub_rest(of(x) * u, of(y) * u, n)
+    assert (of(x) * u % n - of(y) * u % n) % n == (of(x) * u - of(y) * u) % n
+    assert of(x) * u - of(y) * u == (of(x) - of(y)) * u
+    assert inside(x, m) == of(x) * u % n
+    assert inside(y, m) == of(y) * u % n
+    assert inside(r, m) == (inside(x, m) - inside(y, m)) % n
+    return r
+}
+
+# A number that has an inverse has inverse != 0.
+
+def ended(a: int, b: int) -> int:
+    decreases b
+    if b <= 0: return a
+    return ended(b, a % b)
+
+def ended_s(a: int, b: int, s: int, t: int) -> int:
+    decreases b
+    if b <= 0: return s
+    return ended_s(b, a % b, t, s - a // b * t)
+
+proof fn chase_ended(a: int, b: int, s: int, t: int)
+    requires a > 0 and b >= 0
+    ensures chase(a, b, s, t) == (ended_s(a, b, s, t) if ended(a, b) == 1 else 0)
+    decreases b
+{
+    if b <= 0 {
+        assert ended(a, b) == a and ended_s(a, b, s, t) == s
+    } else {
+        proof chase_ended(b, a % b, t, s - a // b * t)
+        assert chase(a, b, s, t) == chase(b, a % b, t, s - a // b * t)
+        assert ended(a, b) == ended(b, a % b)
+        assert ended_s(a, b, s, t) == ended_s(b, a % b, t, s - a // b * t)
+    }
+}
+
+proof fn ended_positive(a: int, b: int)
+    requires a > 0 and b >= 0
+    ensures ended(a, b) > 0
+    decreases b
+{
+    if b <= 0 {
+        assert ended(a, b) == a
+    } else {
+        proof ended_positive(b, a % b)
+        assert ended(a, b) == ended(b, a % b)
+    }
+}
+
+proof fn ended_common(a: int, b: int)
+    requires a > 0 and b >= 0
+    ensures ended(a, b) > 0 and a % ended(a, b) == 0 and b % ended(a, b) == 0
+    decreases b
+{
+    if b <= 0 {
+        assert b == 0
+        assert ended(a, b) == a
+        proof bits.divided(a, a, 1, 0)
+        proof bits.divided(0, a, 0, 0)
+    } else {
+        proof ended_common(b, a % b)
+        ghost let e = ended(b, a % b)
+        assert ended(a, b) == e
+        assert e > 0
+        assert b % e == 0 and (a % b) % e == 0
+        ghost let B = b // e
+        ghost let R = (a % b) // e
+        assert b == B * e and a % b == R * e
+        assert a == (a // b) * b + a % b
+        assert a == ((a // b) * B + R) * e
+        proof same_rest(a, 0, (a // b) * B + R, e)
+        proof small_rest(0, e)
+    }
+}
+
+proof fn ended_linear(a: int, b: int, s: int, t: int, x: int, p: int, q: int, m: int)
+    requires a == s * x + p * m and b == t * x + q * m
+    ensures ended(a, b) == ended_s(a, b, s, t) * x + undone_times(a, b, s, t, p, q) * m
+    decreases b
+{
+    if b <= 0 {
+        assert ended(a, b) == a
+        assert ended_s(a, b, s, t) == s
+        assert undone_times(a, b, s, t, p, q) == p
+    } else {
+        ghost let d = a // b
+        proof chase_step(a, b, s, t, x, p, q, m, d)
+        assert a % b == a - d * b
+        proof ended_linear(b, a % b, t, s - d * t, x, q, p - d * q, m)
+        assert ended(a, b) == ended(b, a % b)
+        assert ended_s(a, b, s, t) == ended_s(b, a % b, t, s - d * t)
+        assert undone_times(a, b, s, t, p, q) == undone_times(b, a % b, t, s - d * t, q, p - d * q)
+    }
+}
+
+proof fn product_one(a: int, q: int)
+    requires a > 0 and q * a == 1
+    ensures a <= 1
+{
+    if q <= 0 {
+        proof at_least(0, q, a)
+        assert q * a <= 0
+    } else {
+        proof at_least(q, 1, a)
+        assert q * a >= a
+    }
+}
+
+proof fn chase_not_zero(x: int, j: int, m: int)
+    requires m > 1 and x * j % m == 1
+    ensures chase(m, x % m, 0, 1) != 0
+{
+    ghost let r = chase(m, x % m, 0, 1)
+    if r == 0 {
+        ghost let e = ended(m, x % m)
+        proof chase_ended(m, x % m, 0, 1)
+        proof ended_positive(m, x % m)
+        proof ended_common(m, x % m)
+        assert e > 0
+        if e == 1 {
+            assert r == ended_s(m, x % m, 0, 1)
+            assert ended_s(m, x % m, 0, 1) == 0
+            proof ended_linear(m, x % m, 0, 1, x, 1, -(x // m), m)
+            assert m == 0 * x + 1 * m
+            assert x % m == 1 * x + -(x // m) * m
+            assert e == ended_s(m, x % m, 0, 1) * x + undone_times(m, x % m, 0, 1, 1, -(x // m)) * m
+            ghost let q = undone_times(m, x % m, 0, 1, 1, -(x // m))
+            assert q * m == 1
+            proof product_one(m, q)
+            assert False
+        }
+        assert e >= 2
+        assert m % e == 0 and (x % m) % e == 0
+        ghost let M = m // e
+        ghost let R = (x % m) // e
+        assert m == M * e and x % m == R * e
+        assert x == (x // m) * m + x % m
+        ghost let X = (x // m) * M + R
+        assert x == X * e
+        proof same_rest(x, 0, X, e)
+        proof small_rest(0, e)
+        assert x % e == 0
+        ghost let q = x * j // m
+        assert x * j == m * q + x * j % m
+        assert x * j == m * q + 1
+        ghost let Xe = x // e
+        ghost let Me = m // e
+        assert x == Xe * e and m == Me * e
+        assert x * j == Xe * j * e
+        assert m * q == Me * q * e
+        ghost let t = Xe * j - Me * q
+        assert 1 == t * e
+        proof product_one(e, t)
+        assert False
+    }
+}
+
+proof fn inverse_nonzero(x: int, j: int, m: int)
+    requires m > 1 and x * j % m == 1
+    ensures inverse(x, m) != 0
+{
+    proof chase_not_zero(x, j, m)
+    ghost let r = chase(m, x % m, 0, 1)
+    assert r != 0
+    if inverse(x, m) == 0 {
+        assert inverse(x, m) == r % m
+        ghost let q = r // m
+        assert r == m * q + r % m
+        assert r == m * q
+        proof chase_undoes(m, x % m, 0, 1, x, 1, -(x // m), m)
+        ghost let k = undone_times(m, x % m, 0, 1, 1, -(x // m))
+        assert r * x + k * m == 1
+        assert m * q * x + k * m == 1
+        ghost let t = q * x + k
+        assert t * m == 1
+        proof product_one(m, t)
+        assert False
+    }
+}

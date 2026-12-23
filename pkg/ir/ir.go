@@ -129,6 +129,8 @@ type Value struct {
 
 	same *Value // set when another value takes this one's place
 	uses int
+	// near says that only the block of the value uses it, as far as thread knows.
+	near bool
 }
 
 func (v *Value) String() string {

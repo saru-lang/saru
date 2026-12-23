@@ -2,7 +2,8 @@
 
 type Ask =
     # Opens a connection to a host, which is a name or an address such as
-    # "127.0.0.1". The answer is os.Opened with the number of the connection.
+    # "127.0.0.1" or "[::1]". The answer is os.Opened with the number of the
+    # connection.
       Connect(host: bytes, port: int)
     # The same with TLS. The host must show a certificate for this name that one
     # of the certificates of the system stands for. All that is sent and received

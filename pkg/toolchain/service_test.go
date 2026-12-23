@@ -113,8 +113,12 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	}
 	s.kill()
 	for place, fine := range map[string]bool{
-		"127.0.0.1:%d": true, "0.0.0.0:%d": true, "8.8.8.8:%d": false, "x:%d": false, "::1:%d": false, "70000": false, "": false, "-1": false,
+		"127.0.0.1:%d": true, "0.0.0.0:%d": true, "8.8.8.8:%d": false, "x:%d": false, "::1:%d": false, "[::1]:%d": true, "[::]:%d": true, "[127.0.0.1]:%d": false, "70000": false, "": false, "-1": false,
 	} {
+		to := s.address()
+		if strings.HasPrefix(place, "[::") {
+			to = fmt.Sprintf("[::1]:%d", s.port)
+		}
 		if strings.Contains(place, "%d") {
 			place = fmt.Sprintf(place, s.port)
 		}
@@ -124,7 +128,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 		}
 		taken := false
 		for i := 0; i < 50 && !taken; i++ {
-			if c, err := net.Dial("tcp", s.address()); err == nil {
+			if c, err := net.Dial("tcp", to); err == nil {
 				taken = true
 				c.Close()
 			}

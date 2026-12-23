@@ -105,8 +105,20 @@ func init() {
 	for _, w := range strings.Fields(`
 		def spec law type struct enum interface fn proof let mut take view ghost private if else while for in range
 		return break require requires ensures check invariant decreases implements assert always model and or not
-		all any old len set size hash int bool float i64 u8 u16 u32 list bytes True False result match case is const use service owned extern parallel`) {
+		all any old len int bool float i64 u8 u16 u32 list bytes True False result match case is const use service owned extern parallel`) {
 		reserved[w] = true
+	}
+}
+
+// builtin has the functions of the language whose names can also be given to
+// variables, fields and methods, because only a call with "(" means them.
+var builtin = map[string]bool{"set": true, "size": true, "hash": true}
+
+// callable refuses the name of such a function for another one, which nobody
+// could call.
+func callable(pos core.Pos, name string) {
+	if builtin[name] {
+		core.Fail(pos, "syntax", "%s is a function of the language, so nothing else that is called can have this name", name)
 	}
 }
 
@@ -466,6 +478,7 @@ func (p *parser) specFile() {
 		case "def":
 			d := p.def(t.pos, false)
 			p.defBody(d)
+			callable(d.Pos, d.Name)
 			p.src.defs = append(p.src.defs, d)
 		case "service", "program":
 			p.service(t.pos, t.text)
@@ -516,6 +529,7 @@ func (p *parser) specFile() {
 			} else {
 				s.Returns = within(p.returns())
 			}
+			callable(s.Pos, s.Name)
 			p.src.specs = append(p.src.specs, s)
 		default:
 			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec, law, service or program, found %q", t.text)
@@ -581,6 +595,7 @@ func (p *parser) implFile() {
 		case p.accept("def"):
 			d := p.def(t.pos, true)
 			p.defBody(d)
+			callable(d.Pos, d.Name)
 			p.src.defs = append(p.src.defs, d)
 		case p.accept("struct"):
 			p.structure(t.pos)
@@ -606,7 +621,9 @@ func (p *parser) implFile() {
 			f.Extern, p.promises = true, false
 			p.src.fns = append(p.src.fns, f)
 		default:
-			p.src.fns = append(p.src.fns, p.fn())
+			f := p.fn()
+			callable(f.Pos, f.Name)
+			p.src.fns = append(p.src.fns, f)
 		}
 	}
 }
@@ -1285,22 +1302,20 @@ func (p *parser) primary() *core.Expr {
 			}
 		}
 		return named(core.Math, name, p.args()...)
-	case "size":
-		return node(core.Size, t.pos, p.args()...)
-	case "set":
-		return node(core.Set, t.pos, p.args()...)
-	case "hash":
-		return node(core.Hash, t.pos, p.args()...)
 	case "always":
 		return node(core.Holds, t.pos, p.args()...)
 	case "model":
 		return node(core.Model, t.pos, p.args()...)
 	case "all", "any":
 		return p.quantifier(t)
-	case "sum": // is a name everywhere else
-		if p.is("(") && !p.peek().newline {
+	case "sum", "size", "set", "hash": // are names everywhere else
+		if !p.is("(") || p.peek().newline {
+			break
+		}
+		if t.text == "sum" {
 			return p.quantifier(t)
 		}
+		return node(map[string]core.Kind{"size": core.Size, "set": core.Set, "hash": core.Hash}[t.text], t.pos, p.args()...)
 	}
 	if t.kind != 'n' || reserved[t.text] {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q", t.text)

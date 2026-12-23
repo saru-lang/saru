@@ -34,8 +34,8 @@ type Result struct {
 	Approved bool `json:"spec_approved"`
 	Proved   int  `json:"proved"`
 	Reused   int  `json:"reused"`
-	// Untried counts the claims that were given up early because the code is
-	// known to be wrong.
+	// Untried counts the claims that were given up early, because the code is
+	// known to be wrong or enough others of the function had failed.
 	Untried     int                `json:"untried"`
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
 
@@ -110,6 +110,8 @@ type Options struct {
 	Only string
 	// Quick gives up early on claims that are hard to prove.
 	Quick bool
+	// First stops at the first claim that stays unproved.
+	First bool
 	// Approved is a file with the approval that the specs must have, in place
 	// of the one in the package. Whoever writes the code need not be able to
 	// change it.
@@ -166,7 +168,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		})
 	}
 	shown, sure := map[string]string{}, false
-	report, err := verify.Verify(prog, proofs, shared(), fn, o.Quick, std.Embedded(), func(open map[string]bool) bool {
+	report, err := verify.Verify(prog, verify.Options{Cache: proofs, Shared: shared(), Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded(), Wrong: func(open map[string]bool) bool {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		for _, f := range prog.Fns {
@@ -183,14 +185,14 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		}
 		wg.Wait()
 		return sure
-	})
+	}})
 	if err != nil {
 		return nil, err
 	}
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
 	failed, untried := blame(report.Failures, shown, sure)
 	r.Diagnostics = append(r.Diagnostics, failed...)
-	r.Untried = untried
+	r.Untried = untried + report.Untried
 	if fn == "" {
 		r.Diagnostics = append(r.Diagnostics, open(prog)...)
 	}

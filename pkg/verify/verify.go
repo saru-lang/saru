@@ -35,7 +35,10 @@ type Report struct {
 	Proved   int
 	Reused   int
 	Failures []*core.Diagnostic
-	Slowest  []Timing
+	// Untried counts the claims left after enough others of their function had
+	// failed.
+	Untried int
+	Slowest []Timing
 }
 
 type Timing struct {
@@ -46,23 +49,41 @@ type Timing struct {
 
 type outcome struct {
 	proved, reused bool
+	untried        bool
 	took           time.Duration
 	err            error
 }
 
-// Verify proves every obligation. Proofs found earlier are read from cache, or
-// from shared for claims of the standard library, which many packages have in
-// common. The kernel checks each proof whatever its origin. When a first, quick
-// attempt leaves claims of some functions open, wrong is asked whether one of
-// those is known to be wrong; if it is, no more effort goes into them. If only names a function,
-// just its claims are proved, and quick leaves out all but the first attempt.
-// stdProved says that the claims of the standard library were proved before.
-func Verify(prog *core.Program, cache, shared, only string, quick, stdProved bool, wrong func(open map[string]bool) bool) (*Report, error) {
-	todo := Obligations(prog, stdProved)
-	if only != "" {
+type Options struct {
+	// Cache is where proofs are kept. Shared is the same for claims of the
+	// standard library, which many packages have in common.
+	Cache, Shared string
+	// Only names a function whose claims alone are proved.
+	Only string
+	// Quick leaves out all but the first attempt.
+	Quick bool
+	// First stops at the first claim that stays unproved.
+	First bool
+	// StdProved says that the claims of the standard library were proved before.
+	StdProved bool
+	// Wrong is asked about the functions whose claims the first attempt leaves
+	// open. If one of them is known to be wrong, no more effort goes into them.
+	Wrong func(open map[string]bool) bool
+}
+
+// patience is how many claims of a function may fail before the others are left
+// for later. Whoever works on it can only fix a few at a time, and a claim that
+// cannot be proved takes the longest.
+const patience = 4
+
+// Verify proves every obligation. The kernel checks each proof whatever its
+// origin.
+func Verify(prog *core.Program, opt Options) (*Report, error) {
+	todo := Obligations(prog, opt.StdProved)
+	if opt.Only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
 			name, _, _ := strings.Cut(o.Fn, "[")
-			return name != only && !strings.HasSuffix(name, "."+only)
+			return name != opt.Only && !strings.HasSuffix(name, "."+opt.Only)
 		})
 	}
 	for _, o := range todo {
@@ -86,7 +107,16 @@ func Verify(prog *core.Program, cache, shared, only string, quick, stdProved boo
 		}
 	}
 	done := make([]outcome, len(todo))
-	attempt := func(prove prove) (open int) {
+	attempt := func(prove prove, patience int) (open int) {
+		failed := map[string]*atomic.Int64{}
+		for _, o := range todo {
+			if failed[o.Fn] == nil {
+				failed[o.Fn] = &atomic.Int64{}
+			}
+			if opt.First {
+				failed[o.Fn] = failed[todo[0].Fn]
+			}
+		}
 		var next atomic.Int64
 		var wg sync.WaitGroup
 		for range max(1, runtime.NumCPU()/2) {
@@ -95,13 +125,20 @@ func Verify(prog *core.Program, cache, shared, only string, quick, stdProved boo
 					if done[i].proved || done[i].err != nil {
 						continue
 					}
+					failures := failed[todo[i].Fn]
+					if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
+						continue
+					}
 					start, before := time.Now(), done[i].took
-					at := cache
-					if shared != "" && strings.HasPrefix(todo[i].Pos.File, "std/") {
-						at = shared
+					at := opt.Cache
+					if opt.Shared != "" && strings.HasPrefix(todo[i].Pos.File, "std/") {
+						at = opt.Shared
 					}
 					done[i] = settle(todo[i], at, prove)
 					done[i].took = before + time.Since(start)
+					if !done[i].proved {
+						failures.Add(1)
+					}
 				}
 			})
 		}
@@ -113,7 +150,7 @@ func Verify(prog *core.Program, cache, shared, only string, quick, stdProved boo
 		}
 		return open
 	}
-	if attempt(prover.Quick) > 0 {
+	if attempt(prover.Quick, len(todo)) > 0 {
 		open := map[string]bool{}
 		for i, d := range done {
 			if !d.proved {
@@ -121,8 +158,12 @@ func Verify(prog *core.Program, cache, shared, only string, quick, stdProved boo
 				open[name] = true
 			}
 		}
-		if !wrong(open) && !quick {
-			attempt(prover.Prove)
+		if !opt.Wrong(open) && !opt.Quick {
+			if opt.First {
+				attempt(prover.Prove, 1)
+			} else {
+				attempt(prover.Prove, patience)
+			}
 		}
 	}
 	r := &Report{}
@@ -131,6 +172,10 @@ func Verify(prog *core.Program, cache, shared, only string, quick, stdProved boo
 			return nil, d.err
 		}
 		r.Slowest = append(r.Slowest, Timing{todo[i].Pos, todo[i].What, d.took})
+		if d.untried {
+			r.Untried++
+			continue
+		}
 		if !d.proved {
 			r.Failures = append(r.Failures, failure(todo[i]))
 			continue

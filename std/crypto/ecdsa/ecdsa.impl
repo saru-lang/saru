@@ -1381,7 +1381,7 @@ proof fn times_odd(c: Curve, h: int, s: Point)
     assert times(c, 2 * h + 1, s) == sum_of(c, sum_of(c, times(c, h, s), times(c, h, s)), s)
 }
 
-fn times(e: Shape, k: [i64], s: Spot, ghost c: Curve) -> Spot
+fn slow_times(e: Shape, k: [i64], s: Spot, ghost c: Curve) -> Spot
     requires fits(e, c) and modular.below(k, e.nm) and below_spot(e, s)
     ensures below_spot(e, result)
     ensures stands(e, result) == times(c, modular.of(k), stands(e, s))
@@ -1643,4 +1643,1512 @@ fn verify(k: Kind, key: bytes, digest: bytes, r: bytes, s: bytes) -> bool
             return eq
         }
     }
+}
+
+# Helpers for the projective formulas.
+
+proof fn rest_of_diff(a: int, x: int, p: int)
+    requires p > 0 and 0 <= x < p and (a - x) % p == 0
+    ensures a % p == x
+{
+    ghost let q = (a - x) // p
+    assert a - x == p * q + (a - x) % p
+    assert (a - x) % p == 0
+    assert a - x == p * q
+    assert a == x + q * p
+    proof modular.same_rest(a, x, q, p)
+    proof modular.small_rest(x, p)
+}
+
+proof fn zero_of_rest(a: int, b: int, p: int)
+    requires p > 0 and a % p == b % p
+    ensures (a - b) % p == 0
+{
+    ghost let q = a // p - b // p
+    assert a == p * (a // p) + a % p
+    assert b == p * (b // p) + b % p
+    assert a - b == q * p
+    proof modular.same_rest(a - b, 0, q, p)
+    proof modular.small_rest(0, p)
+}
+
+proof fn mul_eq(a: int, b: int, c: int, d: int, p: int)
+    requires p > 0 and a % p == b % p and c % p == d % p
+    ensures a * c % p == b * d % p
+{
+    proof modular.both_rest(a, c, p)
+    proof modular.both_rest(b, d, p)
+}
+
+proof fn add_eq(a: int, b: int, c: int, d: int, p: int)
+    requires p > 0 and a % p == b % p and c % p == d % p
+    ensures (a + c) % p == (b + d) % p
+{
+    proof modular.sum_rest(a, c, p)
+    proof modular.sum_rest(b, d, p)
+}
+
+proof fn sub_eq(a: int, b: int, c: int, d: int, p: int)
+    requires p > 0 and a % p == b % p and c % p == d % p
+    ensures (a - c) % p == (b - d) % p
+{
+    proof modular.sub_rest(a, c, p)
+    proof modular.sub_rest(b, d, p)
+}
+
+
+
+proof fn dbl_L_Z3(p: int, x: int, y: int, X: int, Y: int, Z: int, L: int, M: int, Z3: int)
+    requires p > 1
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= L < p and 0 <= M < p and 0 <= Z3 < p
+    requires X == x * (Z * Z) % p
+    requires Y == y * (Z * Z * Z) % p
+    requires L * (y + y) % p == (3 * x * x - 3) % p
+    requires M == 3 * ((X - Z * Z) * (X + Z * Z)) % p
+    requires Z3 == 2 * Y * Z % p
+    ensures M % p == L * Z3 % p
+{
+    proof modular.small_rest(X, p)
+    proof modular.small_rest(Y, p)
+    proof modular.small_rest(Z, p)
+    proof modular.small_rest(L, p)
+    proof modular.small_rest(M, p)
+    proof modular.small_rest(Z3, p)
+    ghost let T = (3 * x * x - 3) * (Z * Z * Z * Z) % p
+
+    # M side
+    assert X % p == x * (Z * Z) % p
+    proof sub_eq(X, x * (Z * Z), Z * Z, Z * Z, p)
+    assert (X - Z * Z) % p == (x * (Z * Z) - Z * Z) % p
+    proof add_eq(X, x * (Z * Z), Z * Z, Z * Z, p)
+    assert (X + Z * Z) % p == (x * (Z * Z) + Z * Z) % p
+    proof mul_eq(X - Z * Z, x * (Z * Z) - Z * Z, X + Z * Z, x * (Z * Z) + Z * Z, p)
+    assert ((X - Z * Z) * (X + Z * Z)) % p == ((x * (Z * Z) - Z * Z) * (x * (Z * Z) + Z * Z)) % p
+    assert (x * (Z * Z) - Z * Z) * (x * (Z * Z) + Z * Z) == (x * x - 1) * (Z * Z * Z * Z)
+    proof mul_eq(3, 3, (X - Z * Z) * (X + Z * Z), (x * x - 1) * (Z * Z * Z * Z), p)
+    assert (3 * ((X - Z * Z) * (X + Z * Z))) % p == (3 * ((x * x - 1) * (Z * Z * Z * Z))) % p
+    assert 3 * ((x * x - 1) * (Z * Z * Z * Z)) == (3 * x * x - 3) * (Z * Z * Z * Z)
+    assert M % p == T
+
+    # L * Z3 side
+    assert Y % p == y * (Z * Z * Z) % p
+    proof mul_eq(Y, y * (Z * Z * Z), Z, Z, p)
+    assert (Y * Z) % p == (y * (Z * Z * Z) * Z) % p
+    proof mul_eq(2, 2, Y * Z, y * (Z * Z * Z) * Z, p)
+    assert (2 * (Y * Z)) % p == (2 * (y * (Z * Z * Z) * Z)) % p
+    assert 2 * (y * (Z * Z * Z) * Z) == 2 * y * (Z * Z * Z * Z)
+    assert Z3 % p == (2 * Y * Z) % p
+    proof mul_eq(L, L, Z3, 2 * Y * Z, p)
+    assert (L * Z3) % p == (L * (2 * Y * Z)) % p
+    proof mul_eq(L, L, 2 * Y * Z, 2 * y * (Z * Z * Z * Z), p)
+    assert (L * (2 * Y * Z)) % p == (L * (2 * y * (Z * Z * Z * Z))) % p
+    assert L * (2 * y * (Z * Z * Z * Z)) == (L * (y + y)) * (Z * Z * Z * Z)
+    proof mul_eq(L * (y + y), 3 * x * x - 3, Z * Z * Z * Z, Z * Z * Z * Z, p)
+    assert ((L * (y + y)) * (Z * Z * Z * Z)) % p == T
+    assert (L * Z3) % p == T
+}
+
+proof fn dbl_S(p: int, x: int, y: int, X: int, Y: int, Z: int, Z3: int, S: int)
+    requires p > 1
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p and 0 <= Z3 < p and 0 <= S < p
+    requires X == x * (Z * Z) % p
+    requires Y == y * (Z * Z * Z) % p
+    requires Z3 == 2 * Y * Z % p
+    requires S == 4 * X * Y * Y % p
+    ensures S % p == x * (Z3 * Z3) % p
+{
+    proof modular.small_rest(X, p)
+    proof modular.small_rest(Y, p)
+    proof modular.small_rest(Z, p)
+    proof modular.small_rest(Z3, p)
+    proof modular.small_rest(S, p)
+    ghost let z2 = Z * Z
+    ghost let z3 = Z * Z * Z
+    ghost let z4 = Z * Z * Z * Z
+    ghost let z8 = Z * Z * Z * Z * Z * Z * Z * Z
+    ghost let T = (4 * x * y * y) * z8 % p
+
+    # S side
+    assert X % p == x * z2 % p
+    assert Y % p == y * z3 % p
+    proof mul_eq(Y, y * z3, Y, y * z3, p)
+    assert Y * Y % p == y * z3 * (y * z3) % p
+    proof mul_eq(X, x * z2, Y * Y, y * z3 * (y * z3), p)
+    assert X * (Y * Y) % p == x * z2 * (y * z3 * (y * z3)) % p
+    assert 4 * X * Y * Y == 4 * (X * (Y * Y))
+    assert x * z2 * (y * z3 * (y * z3)) == x * y * y * z8
+    proof mul_eq(4, 4, X * (Y * Y), x * y * y * z8, p)
+    assert 4 * (X * (Y * Y)) % p == (4 * (x * y * y * z8)) % p
+    assert 4 * (x * y * y * z8) == (4 * x * y * y) * z8
+    assert S % p == T
+
+    # Z3 side
+    assert Z3 % p == 2 * Y * Z % p
+    proof mul_eq(Y, y * z3, Z, Z, p)
+    assert Y * Z % p == y * z3 * Z % p
+    proof mul_eq(2, 2, Y * Z, y * z3 * Z, p)
+    assert 2 * (Y * Z) % p == 2 * (y * z3 * Z) % p
+    assert 2 * (y * z3 * Z) == 2 * y * z4
+    assert 2 * Y * Z == 2 * (Y * Z)
+    assert (2 * Y * Z) % p == (2 * y * z4) % p
+    proof mul_eq(Z3, 2 * Y * Z, Z3, 2 * Y * Z, p)
+    assert Z3 * Z3 % p == 2 * Y * Z * (2 * Y * Z) % p
+    proof mul_eq(2 * Y * Z, 2 * y * z4, 2 * Y * Z, 2 * y * z4, p)
+    assert 2 * Y * Z * (2 * Y * Z) % p == 2 * y * z4 * (2 * y * z4) % p
+    assert 2 * y * z4 * (2 * y * z4) == 4 * y * y * z8
+    assert Z3 * Z3 % p == 4 * y * y * z8 % p
+    proof mul_eq(x, x, Z3 * Z3, 4 * y * y * z8, p)
+    assert x * (Z3 * Z3) % p == x * (4 * y * y * z8) % p
+    assert x * (4 * y * y * z8) == (4 * x * y * y) * z8
+    assert x * (Z3 * Z3) % p == T
+    assert S % p == x * (Z3 * Z3) % p
+}
+
+proof fn dbl_X3(p: int, x: int, L: int, M: int, S: int, Z3: int, X3: int, w: int)
+    requires p > 1
+    requires 0 <= x < p and 0 <= L < p and 0 <= M < p and 0 <= S < p and 0 <= Z3 < p and 0 <= X3 < p and 0 <= w < p
+    requires M % p == L * Z3 % p
+    requires S % p == x * (Z3 * Z3) % p
+    requires X3 == (M * M - 2 * S) % p
+    requires w == (L * L - x - x) % p
+    ensures X3 == w * (Z3 * Z3) % p
+{
+    proof modular.small_rest(x, p)
+    proof modular.small_rest(L, p)
+    proof modular.small_rest(M, p)
+    proof modular.small_rest(S, p)
+    proof modular.small_rest(Z3, p)
+    proof modular.small_rest(X3, p)
+    proof modular.small_rest(w, p)
+    ghost let zz = Z3 * Z3
+    ghost let T = (L * L - x - x) * zz % p
+
+    proof mul_eq(M, L * Z3, M, L * Z3, p)
+    assert M * M % p == (L * Z3) * (L * Z3) % p
+    assert (L * Z3) * (L * Z3) == L * L * zz
+    proof mul_eq(2, 2, S, x * zz, p)
+    assert (2 * S) % p == (2 * (x * zz)) % p
+    assert 2 * (x * zz) == (x + x) * zz
+    proof sub_eq(M * M, L * L * zz, 2 * S, (x + x) * zz, p)
+    assert (M * M - 2 * S) % p == (L * L * zz - (x + x) * zz) % p
+    assert L * L * zz - (x + x) * zz == (L * L - x - x) * zz
+    assert X3 % p == (M * M - 2 * S) % p
+    assert X3 == T
+    proof mul_eq(w, L * L - x - x, zz, zz, p)
+    assert w * zz % p == (L * L - x - x) * zz % p
+    assert w * zz % p == T
+    assert X3 == w * zz % p
+}
+
+proof fn dbl_Y3(p: int, x: int, y: int, Y: int, Z: int, L: int, M: int, S: int, Z3: int, X3: int, Y3: int, w: int, yn: int)
+    requires p > 1
+    requires 0 <= x < p and 0 <= y < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= L < p and 0 <= M < p and 0 <= S < p and 0 <= Z3 < p and 0 <= X3 < p and 0 <= Y3 < p
+    requires 0 <= w < p and 0 <= yn < p
+    requires Y == y * (Z * Z * Z) % p
+    requires Z3 == 2 * Y * Z % p
+    requires M % p == L * Z3 % p
+    requires S % p == x * (Z3 * Z3) % p
+    requires X3 % p == w * (Z3 * Z3) % p
+    requires Y3 == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    requires yn == (L * (x - w) - y) % p
+    ensures Y3 == yn * (Z3 * Z3 * Z3) % p
+{
+    proof modular.small_rest(x, p)
+    proof modular.small_rest(y, p)
+    proof modular.small_rest(Y, p)
+    proof modular.small_rest(Z, p)
+    proof modular.small_rest(L, p)
+    proof modular.small_rest(M, p)
+    proof modular.small_rest(S, p)
+    proof modular.small_rest(Z3, p)
+    proof modular.small_rest(X3, p)
+    proof modular.small_rest(Y3, p)
+    proof modular.small_rest(w, p)
+    proof modular.small_rest(yn, p)
+    ghost let zz = Z3 * Z3
+    ghost let zzz = Z3 * Z3 * Z3
+    ghost let T = (L * (x - w) - y) * zzz % p
+
+    # S - X3 == (x - w) * Z3^2
+    proof sub_eq(S, x * zz, X3, w * zz, p)
+    assert (S - X3) % p == (x * zz - w * zz) % p
+    assert x * zz - w * zz == (x - w) * zz
+    assert (S - X3) % p == (x - w) * zz % p
+
+    # M * (S - X3) == L * (x - w) * Z3^3
+    assert M % p == L * Z3 % p
+    proof mul_eq(M, L * Z3, S - X3, (x - w) * zz, p)
+    assert (M * (S - X3)) % p == (L * Z3 * ((x - w) * zz)) % p
+    assert L * Z3 * ((x - w) * zz) == L * (x - w) * zzz
+
+    # y * Z3^3 == 8 * Y^4
+    assert Z3 % p == 2 * Y * Z % p
+    proof mul_eq(Z3, 2 * Y * Z, Z3, 2 * Y * Z, p)
+    assert Z3 * Z3 % p == 2 * Y * Z * (2 * Y * Z) % p
+    proof mul_eq(Z3 * Z3, 2 * Y * Z * (2 * Y * Z), Z3, 2 * Y * Z, p)
+    assert Z3 * Z3 * Z3 % p == 2 * Y * Z * (2 * Y * Z) * (2 * Y * Z) % p
+    assert 2 * Y * Z * (2 * Y * Z) * (2 * Y * Z) == 8 * Y * Y * Y * Z * Z * Z
+    assert Z3 * Z3 * Z3 % p == 8 * Y * Y * Y * Z * Z * Z % p
+    proof mul_eq(y, y, Z3 * Z3 * Z3, 8 * Y * Y * Y * Z * Z * Z, p)
+    assert y * (Z3 * Z3 * Z3) % p == y * (8 * Y * Y * Y * Z * Z * Z) % p
+    assert y * (8 * Y * Y * Y * Z * Z * Z) == 8 * y * Y * Y * Y * Z * Z * Z
+    assert Y % p == y * (Z * Z * Z) % p
+    proof mul_eq(Y * Y * Y, Y * Y * Y, Y, y * (Z * Z * Z), p)
+    assert Y * Y * Y * Y % p == Y * Y * Y * (y * (Z * Z * Z)) % p
+    assert Y * Y * Y * (y * (Z * Z * Z)) == y * Y * Y * Y * Z * Z * Z
+    proof mul_eq(8, 8, Y * Y * Y * Y, y * Y * Y * Y * Z * Z * Z, p)
+    assert 8 * (Y * Y * Y * Y) % p == 8 * (y * Y * Y * Y * Z * Z * Z) % p
+    assert 8 * (y * Y * Y * Y * Z * Z * Z) == 8 * y * Y * Y * Y * Z * Z * Z
+    assert 8 * Y * Y * Y * Y == 8 * (Y * Y * Y * Y)
+    assert y * (Z3 * Z3 * Z3) % p == 8 * Y * Y * Y * Y % p
+
+    # Y3 == yn * Z3^3
+    proof sub_eq(M * (S - X3), L * (x - w) * zzz, 8 * Y * Y * Y * Y, y * (Z3 * Z3 * Z3), p)
+    assert (M * (S - X3) - 8 * Y * Y * Y * Y) % p == (L * (x - w) * zzz - y * zzz) % p
+    assert L * (x - w) * zzz - y * zzz == (L * (x - w) - y) * zzz
+    assert Y3 % p == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    assert Y3 == T
+    proof mul_eq(yn, L * (x - w) - y, zzz, zzz, p)
+    assert yn * zzz % p == (L * (x - w) - y) * zzz % p
+    assert yn * zzz % p == T
+    assert Y3 == yn * (Z3 * Z3 * Z3) % p
+}
+
+proof fn add_H(p: int, u: int, x: int, Z: int, U2: int, X: int, H: int)
+    requires p > 1
+    requires 0 <= U2 < p and 0 <= X < p and 0 <= H < p
+    requires U2 == u * (Z * Z) % p
+    requires X == x * (Z * Z) % p
+    requires H == (U2 - X) % p
+    ensures H == (u - x) * (Z * Z) % p
+{
+    proof modular.small_rest(U2, p)
+    proof modular.small_rest(X, p)
+    proof modular.small_rest(H, p)
+    proof sub_eq(U2, u * (Z * Z), X, x * (Z * Z), p)
+    assert (U2 - X) % p == (u * (Z * Z) - x * (Z * Z)) % p
+    assert u * (Z * Z) - x * (Z * Z) == (u - x) * (Z * Z)
+    assert H % p == (U2 - X) % p
+    assert H == (u - x) * (Z * Z) % p
+}
+
+proof fn add_R(p: int, v: int, y: int, Z: int, S2: int, Y: int, R: int)
+    requires p > 1
+    requires 0 <= S2 < p and 0 <= Y < p and 0 <= R < p
+    requires S2 == v * (Z * Z * Z) % p
+    requires Y == y * (Z * Z * Z) % p
+    requires R == (S2 - Y) % p
+    ensures R == (v - y) * (Z * Z * Z) % p
+{
+    proof modular.small_rest(S2, p)
+    proof modular.small_rest(Y, p)
+    proof modular.small_rest(R, p)
+    proof sub_eq(S2, v * (Z * Z * Z), Y, y * (Z * Z * Z), p)
+    assert (S2 - Y) % p == (v * (Z * Z * Z) - y * (Z * Z * Z)) % p
+    assert v * (Z * Z * Z) - y * (Z * Z * Z) == (v - y) * (Z * Z * Z)
+    assert R % p == (S2 - Y) % p
+    assert R == (v - y) * (Z * Z * Z) % p
+}
+
+proof fn add_L_Z3(p: int, u: int, x: int, v: int, y: int, Z: int, H: int, R: int, Z3: int, L: int)
+    requires p > 1
+    requires 0 <= H < p and 0 <= R < p and 0 <= Z3 < p and 0 <= L < p
+    requires H == (u - x) * (Z * Z) % p
+    requires R == (v - y) * (Z * Z * Z) % p
+    requires Z3 == Z * H % p
+    requires L * (u - x) % p == (v - y) % p
+    ensures L * Z3 % p == R % p
+    ensures Z3 == (u - x) * (Z * Z * Z) % p
+{
+    proof modular.small_rest(H, p)
+    proof modular.small_rest(R, p)
+    proof modular.small_rest(Z3, p)
+    proof modular.small_rest(L, p)
+    ghost let Z6 = Z * Z * Z * Z * Z * Z
+    ghost let T = (v - y) * (Z * Z * Z) % p
+    # Z3 == (u - x) * Z^3
+    proof mul_eq(Z, Z, H, (u - x) * (Z * Z), p)
+    assert (Z * H) % p == (Z * ((u - x) * (Z * Z))) % p
+    assert Z * ((u - x) * (Z * Z)) == (u - x) * (Z * Z * Z)
+    assert Z3 % p == Z * H % p
+    assert Z3 % p == (u - x) * (Z * Z * Z) % p
+    assert Z3 == (u - x) * (Z * Z * Z) % p
+    # L * Z3 == L * (u - x) * Z^3 == (v - y) * Z^3 == R
+    proof mul_eq(L, L, Z3, (u - x) * (Z * Z * Z), p)
+    assert (L * Z3) % p == (L * ((u - x) * (Z * Z * Z))) % p
+    assert L * ((u - x) * (Z * Z * Z)) == (L * (u - x)) * (Z * Z * Z)
+    proof mul_eq(L * (u - x), v - y, Z * Z * Z, Z * Z * Z, p)
+    assert ((L * (u - x)) * (Z * Z * Z)) % p == T
+    assert (L * Z3) % p == T
+    assert R == T
+    assert L * Z3 % p == R % p
+}
+
+proof fn add_XH2(p: int, u: int, x: int, Z: int, X: int, H: int, Z3: int)
+    requires p > 1
+    requires 0 <= X < p and 0 <= H < p and 0 <= Z3 < p
+    requires X == x * (Z * Z) % p
+    requires H == (u - x) * (Z * Z) % p
+    requires Z3 == (u - x) * (Z * Z * Z) % p
+    ensures X * (H * H) % p == x * (Z3 * Z3) % p
+{
+    proof modular.small_rest(X, p)
+    proof modular.small_rest(H, p)
+    proof modular.small_rest(Z3, p)
+    ghost let D = u - x
+    ghost let Z6 = Z * Z * Z * Z * Z * Z
+    ghost let T = (x * (D * D)) * Z6 % p
+    # H^2 == D^2 * Z^4
+    proof mul_eq(H, D * (Z * Z), H, D * (Z * Z), p)
+    assert H * H % p == (D * (Z * Z)) * (D * (Z * Z)) % p
+    assert (D * (Z * Z)) * (D * (Z * Z)) == (D * D) * (Z * Z * Z * Z)
+    # X * H^2 == x * D^2 * Z^6
+    proof mul_eq(X, x * (Z * Z), H * H, (D * D) * (Z * Z * Z * Z), p)
+    assert X * (H * H) % p == (x * (Z * Z) * ((D * D) * (Z * Z * Z * Z))) % p
+    assert x * (Z * Z) * ((D * D) * (Z * Z * Z * Z)) == (x * (D * D)) * Z6
+    assert X * (H * H) % p == T
+    # Z3^2 == D^2 * Z^6
+    proof mul_eq(Z3, D * (Z * Z * Z), Z3, D * (Z * Z * Z), p)
+    assert Z3 * Z3 % p == (D * (Z * Z * Z)) * (D * (Z * Z * Z)) % p
+    assert (D * (Z * Z * Z)) * (D * (Z * Z * Z)) == (D * D) * Z6
+    proof mul_eq(x, x, Z3 * Z3, (D * D) * Z6, p)
+    assert x * (Z3 * Z3) % p == (x * ((D * D) * Z6)) % p
+    assert x * ((D * D) * Z6) == (x * (D * D)) * Z6
+    assert x * (Z3 * Z3) % p == T
+    assert X * (H * H) % p == x * (Z3 * Z3) % p
+}
+
+proof fn add_H3(p: int, u: int, x: int, Z: int, H: int, Z3: int)
+    requires p > 1
+    requires 0 <= H < p and 0 <= Z3 < p
+    requires H == (u - x) * (Z * Z) % p
+    requires Z3 == (u - x) * (Z * Z * Z) % p
+    ensures H * H * H % p == (u - x) * (Z3 * Z3) % p
+{
+    proof modular.small_rest(H, p)
+    proof modular.small_rest(Z3, p)
+    ghost let D = u - x
+    ghost let Z6 = Z * Z * Z * Z * Z * Z
+    ghost let T = (D * (D * D)) * Z6 % p
+    # H^3 == D^3 * Z^6
+    proof mul_eq(H, D * (Z * Z), H, D * (Z * Z), p)
+    assert H * H % p == (D * (Z * Z)) * (D * (Z * Z)) % p
+    assert (D * (Z * Z)) * (D * (Z * Z)) == (D * D) * (Z * Z * Z * Z)
+    proof mul_eq(H * H, (D * D) * (Z * Z * Z * Z), H, D * (Z * Z), p)
+    assert H * H * H % p == ((D * D) * (Z * Z * Z * Z)) * (D * (Z * Z)) % p
+    assert ((D * D) * (Z * Z * Z * Z)) * (D * (Z * Z)) == (D * (D * D)) * Z6
+    assert H * H * H % p == T
+    # D * Z3^2 == D^3 * Z^6
+    proof mul_eq(Z3, D * (Z * Z * Z), Z3, D * (Z * Z * Z), p)
+    assert Z3 * Z3 % p == (D * (Z * Z * Z)) * (D * (Z * Z * Z)) % p
+    assert (D * (Z * Z * Z)) * (D * (Z * Z * Z)) == (D * D) * Z6
+    proof mul_eq(D, D, Z3 * Z3, (D * D) * Z6, p)
+    assert D * (Z3 * Z3) % p == D * ((D * D) * Z6) % p
+    assert D * ((D * D) * Z6) == (D * (D * D)) * Z6
+    assert D * (Z3 * Z3) % p == T
+    assert H * H * H % p == (u - x) * (Z3 * Z3) % p
+}
+
+proof fn add_X3(p: int, x: int, u: int, L: int, w: int, H: int, R: int, Z3: int, X: int, X3: int)
+    requires p > 1
+    requires 0 <= x < p and 0 <= u < p and 0 <= L < p and 0 <= w < p
+    requires 0 <= H < p and 0 <= R < p and 0 <= Z3 < p and 0 <= X < p and 0 <= X3 < p
+    requires R % p == L * Z3 % p
+    requires H * H * H % p == (u - x) * (Z3 * Z3) % p
+    requires X * (H * H) % p == x * (Z3 * Z3) % p
+    requires X3 == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    requires w == (L * L - x - u) % p
+    ensures X3 == w * (Z3 * Z3) % p
+{
+    proof modular.small_rest(x, p)
+    proof modular.small_rest(u, p)
+    proof modular.small_rest(L, p)
+    proof modular.small_rest(w, p)
+    proof modular.small_rest(H, p)
+    proof modular.small_rest(R, p)
+    proof modular.small_rest(Z3, p)
+    proof modular.small_rest(X, p)
+    proof modular.small_rest(X3, p)
+    ghost let zz = Z3 * Z3
+    ghost let T = (L * L - x - u) * zz % p
+    # R^2 == L^2 * Z3^2
+    proof mul_eq(R, L * Z3, R, L * Z3, p)
+    assert R * R % p == (L * Z3) * (L * Z3) % p
+    assert (L * Z3) * (L * Z3) == L * L * zz
+    # 2 * XH2 == 2 * x * Z3^2
+    proof mul_eq(2, 2, X * (H * H), x * zz, p)
+    assert (2 * (X * (H * H))) % p == (2 * (x * zz)) % p
+    assert 2 * (x * zz) == (x + x) * zz
+    # H^3 == (u - x) * Z3^2
+    proof sub_eq(R * R, L * L * zz, H * H * H, (u - x) * zz, p)
+    assert (R * R - H * H * H) % p == (L * L * zz - (u - x) * zz) % p
+    proof sub_eq(R * R - H * H * H, L * L * zz - (u - x) * zz, 2 * (X * (H * H)), (x + x) * zz, p)
+    assert (R * R - H * H * H - 2 * (X * (H * H))) % p == (L * L * zz - (u - x) * zz - (x + x) * zz) % p
+    assert L * L * zz - (u - x) * zz - (x + x) * zz == (L * L - x - u) * zz
+    assert X3 % p == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    assert X3 == T
+    proof mul_eq(w, L * L - x - u, zz, zz, p)
+    assert w * zz % p == (L * L - x - u) * zz % p
+    assert w * zz % p == T
+    assert X3 == w * (Z3 * Z3) % p
+}
+
+proof fn add_Y3(p: int, x: int, y: int, u: int, v: int, L: int, w: int, yn: int, Y: int, Z: int, H: int, R: int, Z3: int, X: int, X3: int, Y3: int)
+    requires p > 1
+    requires 0 <= x < p and 0 <= y < p and 0 <= u < p and 0 <= v < p
+    requires 0 <= L < p and 0 <= w < p and 0 <= yn < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= H < p and 0 <= R < p and 0 <= Z3 < p and 0 <= X < p and 0 <= X3 < p and 0 <= Y3 < p
+    requires Y == y * (Z * Z * Z) % p
+    requires Z3 == (u - x) * (Z * Z * Z) % p
+    requires H * H * H % p == (u - x) * (Z3 * Z3) % p
+    requires R % p == L * Z3 % p
+    requires X * (H * H) % p == x * (Z3 * Z3) % p
+    requires X3 % p == w * (Z3 * Z3) % p
+    requires Y3 == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    requires yn == (L * (x - w) - y) % p
+    ensures Y3 == yn * (Z3 * Z3 * Z3) % p
+{
+    proof modular.small_rest(x, p)
+    proof modular.small_rest(y, p)
+    proof modular.small_rest(u, p)
+    proof modular.small_rest(v, p)
+    proof modular.small_rest(L, p)
+    proof modular.small_rest(w, p)
+    proof modular.small_rest(yn, p)
+    proof modular.small_rest(Y, p)
+    proof modular.small_rest(Z, p)
+    proof modular.small_rest(H, p)
+    proof modular.small_rest(R, p)
+    proof modular.small_rest(Z3, p)
+    proof modular.small_rest(X, p)
+    proof modular.small_rest(X3, p)
+    proof modular.small_rest(Y3, p)
+    ghost let zz = Z3 * Z3
+    ghost let zzz = Z3 * Z3 * Z3
+    ghost let T = (L * (x - w) - y) * zzz % p
+    # XH2 - X3 == (x - w) * Z3^2
+    proof sub_eq(X * (H * H), x * zz, X3, w * zz, p)
+    assert (X * (H * H) - X3) % p == (x * zz - w * zz) % p
+    assert x * zz - w * zz == (x - w) * zz
+    assert (X * (H * H) - X3) % p == (x - w) * zz % p
+    # R * (XH2 - X3) == L * (x - w) * Z3^3
+    proof mul_eq(R, L * Z3, X * (H * H) - X3, (x - w) * zz, p)
+    assert (R * (X * (H * H) - X3)) % p == (L * Z3 * ((x - w) * zz)) % p
+    assert L * Z3 * ((x - w) * zz) == L * (x - w) * zzz
+    # Y * H^3 == y * Z3^3
+    assert Y % p == y * (Z * Z * Z) % p
+    proof mul_eq(Y, y * (Z * Z * Z), H * H * H, (u - x) * zz, p)
+    assert (Y * (H * H * H)) % p == (y * (Z * Z * Z) * ((u - x) * zz)) % p
+    assert y * (Z * Z * Z) * ((u - x) * zz) == ((u - x) * (Z * Z * Z)) * (y * zz)
+    assert ((u - x) * (Z * Z * Z)) % p == Z3 % p
+    proof mul_eq((u - x) * (Z * Z * Z), Z3, y * zz, y * zz, p)
+    assert (((u - x) * (Z * Z * Z)) * (y * zz)) % p == (Z3 * (y * zz)) % p
+    assert Z3 * (y * zz) == y * zzz
+    assert (Y * (H * H * H)) % p == y * zzz % p
+    # Y3
+    proof sub_eq(R * (X * (H * H) - X3), L * (x - w) * zzz, Y * (H * H * H), y * zzz, p)
+    assert (R * (X * (H * H) - X3) - Y * (H * H * H)) % p == (L * (x - w) * zzz - y * zzz) % p
+    assert L * (x - w) * zzz - y * zzz == (L * (x - w) - y) * zzz
+    assert Y3 % p == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    assert Y3 == T
+    proof mul_eq(yn, L * (x - w) - y, zzz, zzz, p)
+    assert yn * zzz % p == (L * (x - w) - y) * zzz % p
+    assert yn * zzz % p == T
+    assert Y3 == yn * (Z3 * Z3 * Z3) % p
+}
+
+# Units modulo p.
+
+def unit(z: int, p: int) -> bool: return modular.inverse(z, p) != 0
+
+def same_point(p: int, s: Point, X: int, Y: int, Z: int) -> bool:
+    match s:
+        case Nowhere: return False
+        case At(x, y): return 0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0
+
+proof fn unit_undoes(z: int, p: int)
+    requires p > 1 and unit(z, p)
+    ensures z * modular.inverse(z, p) % p == 1 and 0 <= modular.inverse(z, p) < p
+{
+    proof modular.inverse_undoes(z, p)
+    assert modular.inverse(z, p) != 0
+}
+
+proof fn unit_product(a: int, b: int, p: int)
+    requires p > 1 and unit(a * b % p, p)
+    ensures unit(a, p) and unit(b, p)
+{
+    ghost let u = a * b % p
+    ghost let inv = modular.inverse(u, p)
+    proof unit_undoes(u, p)
+    assert inv != 0
+    assert u * inv % p == 1
+    proof modular.times_rest(a * b, inv, p)
+    assert a * b * inv % p == 1
+    assert a * b * inv == a * (b * inv)
+    proof modular.inverse_nonzero(a, b * inv, p)
+    assert a * (b * inv) % p == 1
+    assert unit(a, p)
+    assert a * b * inv == b * (a * inv)
+    proof modular.inverse_nonzero(b, a * inv, p)
+    assert b * (a * inv) % p == 1
+    assert unit(b, p)
+}
+
+proof fn unit_not_zero(z: int, p: int)
+    requires p > 1 and unit(z, p)
+    ensures z % p != 0
+{
+    ghost let inv = modular.inverse(z, p)
+    proof unit_undoes(z, p)
+    assert inv != 0 and z * inv % p == 1
+    if z % p == 0 {
+        proof modular.times_rest(z, inv, p)
+        assert (z % p) * inv % p == z * inv % p
+        assert 0 * inv % p == 0
+        proof modular.small_rest(0, p)
+        assert False
+    }
+}
+
+proof fn mul_undoes(A: int, B: int, inv: int, p: int)
+    requires p > 0 and B * inv % p == 1
+    ensures A * (B * inv) % p == A % p
+{
+    ghost let q = B * inv // p
+    assert B * inv == p * q + B * inv % p
+    assert B * inv == p * q + 1
+    assert A * (B * inv) == A + A * q * p
+    proof modular.same_rest(A * (B * inv), A, A * q, p)
+}
+
+proof fn slope_relation(A: int, B: int, L: int, p: int)
+    requires p > 1 and 0 <= L < p
+    requires L == A * modular.inverse(B, p) % p
+    requires unit(B, p)
+    ensures L * B % p == A % p
+{
+    ghost let inv = modular.inverse(B, p)
+    proof unit_undoes(B, p)
+    assert B * inv % p == 1
+    assert L == A * inv % p
+    proof modular.times_rest(A * inv, B, p)
+    assert (A * inv % p) * B % p == A * inv * B % p
+    assert A * inv * B == A * (B * inv)
+    proof mul_undoes(A, B, inv, p)
+    assert L * B % p == A % p
+}
+
+proof fn unit_same(a: int, b: int, p: int)
+    requires p > 1 and a % p == b % p and unit(a, p)
+    ensures unit(b, p)
+{
+    ghost let inv = modular.inverse(a, p)
+    proof unit_undoes(a, p)
+    assert inv != 0 and a * inv % p == 1
+    proof modular.times_rest(a, inv, p)
+    assert (a % p) * inv % p == 1
+    proof modular.times_rest(b, inv, p)
+    assert (b % p) * inv % p == b * inv % p
+    assert b * inv % p == 1
+    proof modular.inverse_nonzero(b, inv, p)
+    assert unit(b, p)
+}
+
+proof fn dbl_same_point(p: int, c: Curve, s: Point, X: int, Y: int, Z: int, X3: int, Y3: int, Z3: int, M: int, S: int)
+    requires p > 1 and c.p == p
+    requires same_point(p, s, X, Y, Z)
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= X3 < p and 0 <= Y3 < p and 0 <= Z3 < p
+    requires 0 <= M < p and 0 <= S < p
+    requires M == 3 * ((X - Z * Z) * (X + Z * Z)) % p
+    requires S == 4 * X * Y * Y % p
+    requires Z3 == 2 * Y * Z % p
+    requires X3 == (M * M - 2 * S) % p
+    requires Y3 == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    requires unit(Z3, p)
+    ensures same_point(p, sum_of(c, s, s), X3, Y3, Z3)
+{
+    match s {
+        Nowhere => {
+            assert same_point(p, s, X, Y, Z) == False
+            assert False
+        }
+        At(x, y) => {
+            assert s == At(x, y)
+            assert same_point(p, At(x, y), X, Y, Z) == (0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0)
+            ghost let L = (3 * x * x - 3) * modular.inverse(2 * y, p) % p
+            assert 0 <= L < p
+            assert 0 <= x < p and 0 <= y < p
+            assert (x * (Z * Z) - X) % p == 0
+            assert (y * (Z * Z * Z) - Y) % p == 0
+            proof rest_of_diff(x * (Z * Z), X, p)
+            proof rest_of_diff(y * (Z * Z * Z), Y, p)
+            assert X == x * (Z * Z) % p
+            assert Y == y * (Z * Z * Z) % p
+            proof modular.small_rest(X, p)
+            proof modular.small_rest(Y, p)
+
+            # Z3 is a unit, so 2 * Y and Z are units
+            proof unit_product(2 * Y, Z, p)
+            assert unit(2 * Y, p) and unit(Z, p)
+            # 2 * y is a unit
+            proof mul_eq(2, 2, Y, y * (Z * Z * Z), p)
+            assert (2 * Y) % p == (2 * (y * (Z * Z * Z))) % p
+            assert 2 * (y * (Z * Z * Z)) == (2 * y) * (Z * Z * Z)
+            proof unit_same(2 * Y, (2 * y) * (Z * Z * Z), p)
+            assert unit((2 * y) * (Z * Z * Z), p)
+            proof rest_idempotent((2 * y) * (Z * Z * Z), p)
+            assert ((2 * y) * (Z * Z * Z)) % p == (((2 * y) * (Z * Z * Z)) % p) % p
+            proof unit_same((2 * y) * (Z * Z * Z), ((2 * y) * (Z * Z * Z)) % p, p)
+            proof unit_product(2 * y, Z * Z * Z, p)
+            assert unit(2 * y, p)
+            assert y + y == 2 * y
+            proof unit_not_zero(2 * y, p)
+            assert (y + y) % p != 0
+
+            # L * (y + y) == 3 * x * x - 3
+            proof slope_relation(3 * x * x - 3, y + y, L, p)
+            assert L * (y + y) % p == (3 * x * x - 3) % p
+
+            # The two projective coordinates
+            proof dbl_L_Z3(p, x, y, X, Y, Z, L, M, Z3)
+            assert M % p == L * Z3 % p
+            proof dbl_S(p, x, y, X, Y, Z, Z3, S)
+            assert S % p == x * (Z3 * Z3) % p
+            ghost let w = (L * L - x - x) % p
+            ghost let yn = (L * (x - w) - y) % p
+            assert 0 <= w < p and 0 <= yn < p
+            assert w == (L * L - x - x) % p
+            assert yn == (L * (x - w) - y) % p
+            proof dbl_X3(p, x, L, M, S, Z3, X3, w)
+            assert X3 == w * (Z3 * Z3) % p
+            proof modular.small_rest(X3, p)
+            proof dbl_Y3(p, x, y, Y, Z, L, M, S, Z3, X3, Y3, w, yn)
+            assert Y3 == yn * (Z3 * Z3 * Z3) % p
+            proof modular.small_rest(Y3, p)
+
+            # The spec point is At(w, yn)
+            proof sum_of_same_at(c, L, x, y, w, yn)
+            assert sum_of(c, At(x, y), At(x, y)) == At(w, yn)
+            assert sum_of(c, s, s) == At(w, yn)
+            assert (w * (Z3 * Z3)) % p == X3 % p
+            assert (yn * (Z3 * Z3 * Z3)) % p == Y3 % p
+            proof zero_of_rest(w * (Z3 * Z3), X3, p)
+            proof zero_of_rest(yn * (Z3 * Z3 * Z3), Y3, p)
+            assert (w * (Z3 * Z3) - X3) % p == 0
+            assert (yn * (Z3 * Z3 * Z3) - Y3) % p == 0
+            proof same_point_at(p, w, yn, X3, Y3, Z3)
+            assert same_point(p, At(w, yn), X3, Y3, Z3)
+            assert same_point(p, sum_of(c, s, s), X3, Y3, Z3)
+        }
+    }
+}
+
+
+proof fn rest_idempotent(a: int, p: int)
+    requires p > 0
+    ensures (a % p) % p == a % p
+{
+    proof modular.small_rest(a % p, p)
+}
+
+proof fn sum_of_same(c: Curve, x: int, y: int)
+    requires c.p > 0 and (y + y) % c.p != 0
+    ensures sum_of(c, At(x, y), At(x, y)) == third(c, (3 * x * x - 3) * modular.inverse(2 * y, c.p) % c.p, x, y, x)
+{
+}
+
+proof fn third_at(c: Curve, L: int, x: int, y: int, w: int, yn: int)
+    requires c.p > 0
+    requires w == (L * L - x - x) % c.p
+    requires yn == (L * (x - w) - y) % c.p
+    ensures third(c, L, x, y, x) == At(w, yn)
+{
+}
+
+proof fn same_point_at(p: int, w: int, yn: int, X: int, Y: int, Z: int)
+    requires p > 0 and 0 <= w < p and 0 <= yn < p
+    requires (w * (Z * Z) - X) % p == 0 and (yn * (Z * Z * Z) - Y) % p == 0
+    ensures same_point(p, At(w, yn), X, Y, Z)
+{
+}
+
+proof fn sum_of_same_at(c: Curve, L: int, x: int, y: int, w: int, yn: int)
+    requires c.p > 0 and (y + y) % c.p != 0
+    requires L == (3 * x * x - 3) * modular.inverse(2 * y, c.p) % c.p
+    requires w == (L * L - x - x) % c.p
+    requires yn == (L * (x - w) - y) % c.p
+    ensures sum_of(c, At(x, y), At(x, y)) == At(w, yn)
+{
+}
+
+proof fn sum_of_add(c: Curve, L: int, x: int, y: int, u: int, v: int)
+    requires c.p > 0 and x != u
+    requires L == (v - y) * modular.inverse(u - x, c.p) % c.p
+    ensures sum_of(c, At(x, y), At(u, v)) == third(c, L, x, y, u)
+{
+}
+
+proof fn third_is(c: Curve, L: int, x: int, y: int, u: int, w: int, yn: int)
+    requires c.p > 0
+    requires w == (L * L - x - u) % c.p
+    requires yn == (L * (x - w) - y) % c.p
+    ensures third(c, L, x, y, u) == At(w, yn)
+{
+}
+
+proof fn add_same_point(p: int, c: Curve, s: Point, u: int, v: int, X: int, Y: int, Z: int, U2: int, S2: int, H: int, R: int, Z3: int, X3: int, Y3: int)
+    requires p > 1 and c.p == p
+    requires same_point(p, s, X, Y, Z)
+    requires 0 <= u < p and 0 <= v < p
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= U2 < p and 0 <= S2 < p and 0 <= H < p and 0 <= R < p
+    requires 0 <= Z3 < p and 0 <= X3 < p and 0 <= Y3 < p
+    requires U2 == u * (Z * Z) % p
+    requires S2 == v * (Z * Z * Z) % p
+    requires H == (U2 - X) % p
+    requires R == (S2 - Y) % p
+    requires Z3 == Z * H % p
+    requires X3 == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    requires Y3 == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    requires unit(Z3, p)
+    ensures same_point(p, sum_of(c, s, At(u, v)), X3, Y3, Z3)
+{
+    match s {
+        Nowhere => {
+            assert same_point(p, s, X, Y, Z) == False
+            assert False
+        }
+        At(x, y) => {
+            assert s == At(x, y)
+            assert same_point(p, At(x, y), X, Y, Z) == (0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0)
+            assert 0 <= x < p and 0 <= y < p
+            assert (x * (Z * Z) - X) % p == 0
+            assert (y * (Z * Z * Z) - Y) % p == 0
+            proof rest_of_diff(x * (Z * Z), X, p)
+            proof rest_of_diff(y * (Z * Z * Z), Y, p)
+            assert X == x * (Z * Z) % p
+            assert Y == y * (Z * Z * Z) % p
+            proof modular.small_rest(X, p)
+            proof modular.small_rest(Y, p)
+
+            proof add_H(p, u, x, Z, U2, X, H)
+            assert H == (u - x) * (Z * Z) % p
+            proof add_R(p, v, y, Z, S2, Y, R)
+            assert R == (v - y) * (Z * Z * Z) % p
+
+            # Z3 is a unit, so Z and H are units, and then u - x is a unit
+            proof unit_product(Z, H, p)
+            assert unit(Z, p) and unit(H, p)
+            proof unit_product(u - x, Z * Z, p)
+            assert unit(u - x, p)
+            proof unit_not_zero(u - x, p)
+            assert (u - x) % p != 0
+            if u == x {
+                proof modular.small_rest(0, p)
+                assert False
+            }
+            assert u != x
+
+            ghost let L = (v - y) * modular.inverse(u - x, p) % p
+            assert 0 <= L < p
+            proof slope_relation(v - y, u - x, L, p)
+            assert L * (u - x) % p == (v - y) % p
+            proof add_L_Z3(p, u, x, v, y, Z, H, R, Z3, L)
+            assert L * Z3 % p == R % p
+            assert Z3 == (u - x) * (Z * Z * Z) % p
+            proof add_XH2(p, u, x, Z, X, H, Z3)
+            assert X * (H * H) % p == x * (Z3 * Z3) % p
+            proof add_H3(p, u, x, Z, H, Z3)
+            assert H * H * H % p == (u - x) * (Z3 * Z3) % p
+            ghost let w = (L * L - x - u) % p
+            ghost let yn = (L * (x - w) - y) % p
+            assert 0 <= w < p and 0 <= yn < p
+            assert w == (L * L - x - u) % p
+            assert yn == (L * (x - w) - y) % p
+            proof add_X3(p, x, u, L, w, H, R, Z3, X, X3)
+            assert X3 == w * (Z3 * Z3) % p
+            proof modular.small_rest(X3, p)
+            proof add_Y3(p, x, y, u, v, L, w, yn, Y, Z, H, R, Z3, X, X3, Y3)
+            assert Y3 == yn * (Z3 * Z3 * Z3) % p
+            proof modular.small_rest(Y3, p)
+
+            proof sum_of_add(c, L, x, y, u, v)
+            assert sum_of(c, At(x, y), At(u, v)) == third(c, L, x, y, u)
+            proof third_is(c, L, x, y, u, w, yn)
+            assert third(c, L, x, y, u) == At(w, yn)
+            assert sum_of(c, s, At(u, v)) == At(w, yn)
+            assert (w * (Z3 * Z3)) % p == X3 % p
+            assert (yn * (Z3 * Z3 * Z3)) % p == Y3 % p
+            proof zero_of_rest(w * (Z3 * Z3), X3, p)
+            proof zero_of_rest(yn * (Z3 * Z3 * Z3), Y3, p)
+            assert (w * (Z3 * Z3) - X3) % p == 0
+            assert (yn * (Z3 * Z3 * Z3) - Y3) % p == 0
+            proof same_point_at(p, w, yn, X3, Y3, Z3)
+            assert same_point(p, At(w, yn), X3, Y3, Z3)
+            assert same_point(p, sum_of(c, s, At(u, v)), X3, Y3, Z3)
+        }
+    }
+}
+
+enum Step { Halt, More(x: [i64], y: [i64], z: [i64]) }
+
+def keeps(e: Shape, r: Step, target: Point, c: Curve) -> bool:
+    match r:
+        case Halt: return True
+        case More(x, y, z): return modular.below(x, e.pm) and modular.below(y, e.pm) and modular.below(z, e.pm)
+            and (not unit(modular.inside(z, e.pm), c.p) or same_point(c.p, target, modular.inside(x, e.pm), modular.inside(y, e.pm), modular.inside(z, e.pm)))
+
+fn proj_double(e: Shape, X: [i64], Y: [i64], Z: [i64], ghost s: Point, ghost c: Curve) -> Step
+    requires fits(e, c)
+    requires modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+    requires not unit(modular.inside(Z, e.pm), c.p) or same_point(c.p, s, modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+    ensures keeps(e, result, sum_of(c, s, s), c)
+{
+    proof fits_parts(e, c)
+    ghost let p = c.p
+    ghost let Xp = modular.inside(X, e.pm)
+    ghost let Yp = modular.inside(Y, e.pm)
+    ghost let Zp = modular.inside(Z, e.pm)
+    assert p > 1
+    assert 0 <= Xp < p and 0 <= Yp < p and 0 <= Zp < p
+    let Z2 = modular.product_in(Z, Z, e.pm)
+    let Xm = modular.minus_in(X, Z2, e.pm)
+    let Xa = modular.plus_in(X, Z2, e.pm)
+    let prod = modular.product_in(Xm, Xa, e.pm)
+    let two_prod = modular.plus_in(prod, prod, e.pm)
+    let M = modular.plus_in(two_prod, prod, e.pm)
+    let Y2 = modular.product_in(Y, Y, e.pm)
+    let XY2 = modular.product_in(X, Y2, e.pm)
+    let two_xy2 = modular.plus_in(XY2, XY2, e.pm)
+    let S = modular.plus_in(two_xy2, two_xy2, e.pm)
+    let twoY = modular.plus_in(Y, Y, e.pm)
+    if modular.is_value(twoY, 0) {
+        return Halt
+    }
+    let Z3 = modular.product_in(twoY, Z, e.pm)
+    let M2 = modular.product_in(M, M, e.pm)
+    let twoS = modular.plus_in(S, S, e.pm)
+    let X3 = modular.minus_in(M2, twoS, e.pm)
+    let Y4 = modular.product_in(Y2, Y2, e.pm)
+    let e2 = modular.plus_in(Y4, Y4, e.pm)
+    let e4 = modular.plus_in(e2, e2, e.pm)
+    let e8 = modular.plus_in(e4, e4, e.pm)
+    let Sx = modular.minus_in(S, X3, e.pm)
+    let Mp = modular.product_in(M, Sx, e.pm)
+    let Y3 = modular.minus_in(Mp, e8, e.pm)
+    ghost let Mi = modular.inside(M, e.pm)
+    ghost let Si = modular.inside(S, e.pm)
+    ghost let Z3i = modular.inside(Z3, e.pm)
+    ghost let X3i = modular.inside(X3, e.pm)
+    ghost let Y3i = modular.inside(Y3, e.pm)
+    assert 0 <= Mi < p and 0 <= Si < p and 0 <= Z3i < p and 0 <= X3i < p and 0 <= Y3i < p
+    # equations for the algebra
+    ghost let P1 = (Xp - Zp * Zp) * (Xp + Zp * Zp)
+    ghost let P2 = Xp * Yp * Yp
+    ghost let P4 = Yp * Yp * Yp * Yp
+    assert modular.inside(Z2, e.pm) == Zp * Zp % p
+    proof sub_right_rest(Xp, Zp * Zp, p)
+    assert modular.inside(Xm, e.pm) == (Xp - Zp * Zp) % p
+    proof add_right_rest(Xp, Zp * Zp, p)
+    assert modular.inside(Xa, e.pm) == (Xp + Zp * Zp) % p
+    proof mul_both_rest(Xp - Zp * Zp, Xp + Zp * Zp, p)
+    assert modular.inside(prod, e.pm) == P1 % p
+    assert modular.inside(two_prod, e.pm) == 2 * modular.inside(prod, e.pm) % p
+    proof modular.small_rest(modular.inside(prod, e.pm), p)
+    proof mul_eq(2, 2, modular.inside(prod, e.pm), P1, p)
+    assert modular.inside(two_prod, e.pm) == 2 * P1 % p
+    proof modular.small_rest(modular.inside(two_prod, e.pm), p)
+    proof add_eq(modular.inside(two_prod, e.pm), 2 * P1, modular.inside(prod, e.pm), P1, p)
+    assert modular.inside(M, e.pm) == (2 * P1 + P1) % p
+    assert 2 * P1 + P1 == 3 * P1
+    assert modular.inside(M, e.pm) == 3 * ((Xp - Zp * Zp) * (Xp + Zp * Zp)) % p
+
+    assert modular.inside(Y2, e.pm) == Yp * Yp % p
+    proof mul_right_rest(Xp, Yp * Yp, p)
+    assert Xp * (Yp * Yp) == Xp * Yp * Yp
+    assert modular.inside(XY2, e.pm) == P2 % p
+    assert modular.inside(two_xy2, e.pm) == 2 * modular.inside(XY2, e.pm) % p
+    proof modular.small_rest(modular.inside(XY2, e.pm), p)
+    proof mul_eq(2, 2, modular.inside(XY2, e.pm), P2, p)
+    assert modular.inside(two_xy2, e.pm) == 2 * P2 % p
+    proof modular.small_rest(modular.inside(two_xy2, e.pm), p)
+    proof add_eq(modular.inside(two_xy2, e.pm), 2 * P2, modular.inside(two_xy2, e.pm), 2 * P2, p)
+    assert modular.inside(S, e.pm) == (2 * P2 + 2 * P2) % p
+    assert 2 * P2 + 2 * P2 == 4 * P2
+    assert modular.inside(S, e.pm) == 4 * Xp * Yp * Yp % p
+
+    assert modular.inside(twoY, e.pm) == (Yp + Yp) % p
+    assert Yp + Yp == 2 * Yp
+    proof modular.small_rest(modular.inside(twoY, e.pm), p)
+    proof mul_eq(modular.inside(twoY, e.pm), 2 * Yp, Zp, Zp, p)
+    assert modular.inside(Z3, e.pm) == 2 * Yp * Zp % p
+
+    assert modular.inside(M2, e.pm) == Mi * Mi % p
+    assert modular.inside(twoS, e.pm) == 2 * Si % p
+    proof modular.small_rest(modular.inside(M2, e.pm), p)
+    proof modular.small_rest(modular.inside(twoS, e.pm), p)
+    proof sub_eq(modular.inside(M2, e.pm), Mi * Mi, modular.inside(twoS, e.pm), 2 * Si, p)
+    assert X3i == (Mi * Mi - 2 * Si) % p
+
+    proof mul_both_rest(Yp * Yp, Yp * Yp, p)
+    assert (Yp * Yp) * (Yp * Yp) == P4
+    assert modular.inside(Y4, e.pm) == P4 % p
+    assert modular.inside(e2, e.pm) == 2 * modular.inside(Y4, e.pm) % p
+    proof modular.small_rest(modular.inside(Y4, e.pm), p)
+    proof mul_eq(2, 2, modular.inside(Y4, e.pm), P4, p)
+    assert modular.inside(e2, e.pm) == 2 * P4 % p
+    proof modular.small_rest(modular.inside(e2, e.pm), p)
+    proof add_eq(modular.inside(e2, e.pm), 2 * P4, modular.inside(e2, e.pm), 2 * P4, p)
+    assert modular.inside(e4, e.pm) == (2 * P4 + 2 * P4) % p
+    assert 2 * P4 + 2 * P4 == 4 * P4
+    assert modular.inside(e4, e.pm) == 4 * P4 % p
+    proof modular.small_rest(modular.inside(e4, e.pm), p)
+    proof add_eq(modular.inside(e4, e.pm), 4 * P4, modular.inside(e4, e.pm), 4 * P4, p)
+    assert modular.inside(e8, e.pm) == (4 * P4 + 4 * P4) % p
+    assert 4 * P4 + 4 * P4 == 8 * P4
+    assert modular.inside(e8, e.pm) == 8 * Yp * Yp * Yp * Yp % p
+
+    proof sub_right_rest(Si, X3i, p)
+    assert modular.inside(Sx, e.pm) == (Si - X3i) % p
+    proof modular.small_rest(modular.inside(Sx, e.pm), p)
+    proof mul_eq(Mi, Mi, modular.inside(Sx, e.pm), Si - X3i, p)
+    assert modular.inside(Mp, e.pm) == Mi * (Si - X3i) % p
+    proof modular.small_rest(modular.inside(Mp, e.pm), p)
+    proof modular.small_rest(modular.inside(e8, e.pm), p)
+    proof sub_eq(modular.inside(Mp, e.pm), Mi * (Si - X3i), modular.inside(e8, e.pm), 8 * Yp * Yp * Yp * Yp, p)
+    assert Y3i == (Mi * (Si - X3i) - 8 * Yp * Yp * Yp * Yp) % p
+
+    # keep the invariant
+    proof dbl_keeps(p, c, s, Xp, Yp, Zp, X3i, Y3i, Z3i, Mi, Si)
+    assert keeps(e, More(X3, Y3, Z3), sum_of(c, s, s), c)
+    return More(X3, Y3, Z3)
+}
+
+enum Quick { Lost, Found(spot: Spot) }
+
+def quick_ok(e: Shape, r: Quick, k: list[int], s: Spot, c: Curve) -> bool:
+    match r:
+        case Lost: return True
+        case Found(spot): return below_spot(e, spot) and stands(e, spot) == times(c, modular.of(k), stands(e, s))
+
+fn times(e: Shape, k: [i64], s: Spot, ghost c: Curve) -> Spot
+    requires fits(e, c) and modular.below(k, e.nm) and below_spot(e, s)
+    ensures below_spot(e, result)
+    ensures stands(e, result) == times(c, modular.of(k), stands(e, s))
+{
+    match s {
+        Away => {
+            return slow_times(e, k, s, c)
+        }
+        Here(ux, uy) => {
+            let q = quick_times(e, k, s, c)
+            match take q {
+                Lost => {
+                    return slow_times(e, k, s, c)
+                }
+                Found(spot) => {
+                    assert quick_ok(e, Found(spot), k, s, c)
+                    assert below_spot(e, spot) and stands(e, spot) == times(c, modular.of(k), stands(e, s))
+                    return spot
+                }
+            }
+        }
+    }
+}
+
+proof fn dbl_keeps(p: int, c: Curve, s: Point, X: int, Y: int, Z: int, X3: int, Y3: int, Z3: int, M: int, S: int)
+    requires p > 1 and c.p == p
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= X3 < p and 0 <= Y3 < p and 0 <= Z3 < p
+    requires 0 <= M < p and 0 <= S < p
+    requires M == 3 * ((X - Z * Z) * (X + Z * Z)) % p
+    requires S == 4 * X * Y * Y % p
+    requires Z3 == 2 * Y * Z % p
+    requires X3 == (M * M - 2 * S) % p
+    requires Y3 == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    requires not unit(Z, p) or same_point(p, s, X, Y, Z)
+    ensures not unit(Z3, p) or same_point(p, sum_of(c, s, s), X3, Y3, Z3)
+{
+    if unit(Z3, p) {
+        proof unit_product(2 * Y, Z, p)
+        assert unit(Z, p)
+        assert same_point(p, s, X, Y, Z)
+        proof dbl_same_point(p, c, s, X, Y, Z, X3, Y3, Z3, M, S)
+    }
+}
+
+proof fn add_keeps(p: int, c: Curve, s: Point, u: int, v: int, X: int, Y: int, Z: int, U2: int, S2: int, H: int, R: int, Z3: int, X3: int, Y3: int)
+    requires p > 1 and c.p == p
+    requires 0 <= u < p and 0 <= v < p
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= U2 < p and 0 <= S2 < p and 0 <= H < p and 0 <= R < p
+    requires 0 <= Z3 < p and 0 <= X3 < p and 0 <= Y3 < p
+    requires U2 == u * (Z * Z) % p
+    requires S2 == v * (Z * Z * Z) % p
+    requires H == (U2 - X) % p
+    requires R == (S2 - Y) % p
+    requires Z3 == Z * H % p
+    requires X3 == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    requires Y3 == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    requires not unit(Z, p) or same_point(p, s, X, Y, Z)
+    ensures not unit(Z3, p) or same_point(p, sum_of(c, s, At(u, v)), X3, Y3, Z3)
+{
+    if unit(Z3, p) {
+        proof unit_product(Z, H, p)
+        assert unit(Z, p) and unit(H, p)
+        assert same_point(p, s, X, Y, Z)
+        proof add_same_point(p, c, s, u, v, X, Y, Z, U2, S2, H, R, Z3, X3, Y3)
+    }
+}
+
+fn proj_add(e: Shape, X: [i64], Y: [i64], Z: [i64], U: [i64], V: [i64], ghost s: Point, ghost c: Curve) -> Step
+    requires fits(e, c)
+    requires modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+    requires modular.below(U, e.pm) and modular.below(V, e.pm)
+    requires not unit(modular.inside(Z, e.pm), c.p) or same_point(c.p, s, modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+    ensures keeps(e, result, sum_of(c, s, At(modular.inside(U, e.pm), modular.inside(V, e.pm))), c)
+{
+    proof fits_parts(e, c)
+    ghost let p = c.p
+    ghost let Xp = modular.inside(X, e.pm)
+    ghost let Yp = modular.inside(Y, e.pm)
+    ghost let Zp = modular.inside(Z, e.pm)
+    ghost let Up = modular.inside(U, e.pm)
+    ghost let Vp = modular.inside(V, e.pm)
+    assert p > 1
+    assert 0 <= Xp < p and 0 <= Yp < p and 0 <= Zp < p
+    assert 0 <= Up < p and 0 <= Vp < p
+    let Z2 = modular.product_in(Z, Z, e.pm)
+    let Z3pow = modular.product_in(Z2, Z, e.pm)
+    let U2 = modular.product_in(U, Z2, e.pm)
+    let S2 = modular.product_in(V, Z3pow, e.pm)
+    let H = modular.minus_in(U2, X, e.pm)
+    let R = modular.minus_in(S2, Y, e.pm)
+    if modular.is_value(H, 0) {
+        return Halt
+    }
+    let Z3 = modular.product_in(Z, H, e.pm)
+    let H2 = modular.product_in(H, H, e.pm)
+    let H3 = modular.product_in(H2, H, e.pm)
+    let R2 = modular.product_in(R, R, e.pm)
+    let XH2 = modular.product_in(X, H2, e.pm)
+    let two_XH2 = modular.plus_in(XH2, XH2, e.pm)
+    let t = modular.minus_in(R2, H3, e.pm)
+    let X3 = modular.minus_in(t, two_XH2, e.pm)
+    let Sx = modular.minus_in(XH2, X3, e.pm)
+    let Rp = modular.product_in(R, Sx, e.pm)
+    let YH3 = modular.product_in(Y, H3, e.pm)
+    let Y3 = modular.minus_in(Rp, YH3, e.pm)
+    ghost let U2i = modular.inside(U2, e.pm)
+    ghost let S2i = modular.inside(S2, e.pm)
+    ghost let Hi = modular.inside(H, e.pm)
+    ghost let Ri = modular.inside(R, e.pm)
+    ghost let Z3i = modular.inside(Z3, e.pm)
+    ghost let X3i = modular.inside(X3, e.pm)
+    ghost let Y3i = modular.inside(Y3, e.pm)
+    assert 0 <= U2i < p and 0 <= S2i < p and 0 <= Hi < p and 0 <= Ri < p
+    assert 0 <= Z3i < p and 0 <= X3i < p and 0 <= Y3i < p
+    # equations for the algebra
+    ghost let Q2 = Zp * Zp
+    ghost let Q3 = Zp * Zp * Zp
+    ghost let HH = Hi * Hi
+    ghost let HHH = Hi * Hi * Hi
+    assert modular.inside(Z2, e.pm) == Q2 % p
+    proof modular.small_rest(modular.inside(Z2, e.pm), p)
+    proof mul_eq(modular.inside(Z2, e.pm), Q2, Zp, Zp, p)
+    assert Q2 * Zp == Q3
+    assert modular.inside(Z3pow, e.pm) == Q3 % p
+    proof mul_right_rest(Up, Q2, p)
+    assert Up * (Zp * Zp) == Up * Zp * Zp
+    assert U2i == Up * (Zp * Zp) % p
+    proof modular.small_rest(modular.inside(Z3pow, e.pm), p)
+    proof mul_eq(Vp, Vp, modular.inside(Z3pow, e.pm), Q3, p)
+    assert Vp * Q3 == Vp * (Zp * Zp * Zp)
+    assert S2i == Vp * (Zp * Zp * Zp) % p
+    assert Hi == (U2i - Xp) % p
+    assert Ri == (S2i - Yp) % p
+    assert Z3i == Zp * Hi % p
+    assert modular.inside(H2, e.pm) == HH % p
+    proof modular.small_rest(modular.inside(H2, e.pm), p)
+    proof mul_eq(modular.inside(H2, e.pm), HH, Hi, Hi, p)
+    assert HH * Hi == HHH
+    assert modular.inside(H3, e.pm) == HHH % p
+    assert modular.inside(R2, e.pm) == Ri * Ri % p
+    proof mul_right_rest(Xp, HH, p)
+    assert modular.inside(XH2, e.pm) == Xp * HH % p
+    assert modular.inside(two_XH2, e.pm) == 2 * modular.inside(XH2, e.pm) % p
+    proof modular.small_rest(modular.inside(XH2, e.pm), p)
+    proof mul_eq(2, 2, modular.inside(XH2, e.pm), Xp * HH, p)
+    assert modular.inside(two_XH2, e.pm) == 2 * (Xp * HH) % p
+    proof modular.small_rest(modular.inside(R2, e.pm), p)
+    proof modular.small_rest(modular.inside(H3, e.pm), p)
+    proof sub_eq(modular.inside(R2, e.pm), Ri * Ri, modular.inside(H3, e.pm), HHH, p)
+    assert modular.inside(t, e.pm) == (Ri * Ri - HHH) % p
+    proof modular.small_rest(modular.inside(t, e.pm), p)
+    proof modular.small_rest(modular.inside(two_XH2, e.pm), p)
+    proof sub_eq(modular.inside(t, e.pm), Ri * Ri - HHH, modular.inside(two_XH2, e.pm), 2 * (Xp * HH), p)
+    assert X3i == (Ri * Ri - HHH - 2 * (Xp * HH)) % p
+    proof modular.small_rest(modular.inside(Sx, e.pm), p)
+    proof modular.small_rest(X3i, p)
+    proof sub_eq(modular.inside(XH2, e.pm), Xp * HH, X3i, X3i, p)
+    assert modular.inside(Sx, e.pm) == (Xp * HH - X3i) % p
+    proof modular.small_rest(modular.inside(Sx, e.pm), p)
+    proof mul_eq(Ri, Ri, modular.inside(Sx, e.pm), Xp * HH - X3i, p)
+    assert modular.inside(Rp, e.pm) == Ri * (Xp * HH - X3i) % p
+    proof mul_right_rest(Yp, HHH, p)
+    assert Yp * HHH == Yp * Hi * Hi * Hi
+    assert modular.inside(YH3, e.pm) == Yp * HHH % p
+    proof modular.small_rest(modular.inside(Rp, e.pm), p)
+    proof modular.small_rest(modular.inside(YH3, e.pm), p)
+    proof sub_eq(modular.inside(Rp, e.pm), Ri * (Xp * HH - X3i), modular.inside(YH3, e.pm), Yp * HHH, p)
+    assert Y3i == (Ri * (Xp * HH - X3i) - Yp * HHH) % p
+
+    # keep the invariant
+    proof add_keeps(p, c, s, Up, Vp, Xp, Yp, Zp, U2i, S2i, Hi, Ri, Z3i, X3i, Y3i)
+    assert keeps(e, More(X3, Y3, Z3), sum_of(c, s, At(Up, Vp)), c)
+    return More(X3, Y3, Z3)
+}
+
+proof fn times_zero(c: Curve, s: Point)
+    ensures times(c, 0, s) == Nowhere
+{
+}
+
+proof fn times_one(c: Curve, s: Point)
+    ensures times(c, 1, s) == s
+{
+    proof times_zero(c, s)
+    assert sum_of(c, Nowhere, Nowhere) == Nowhere
+    assert sum_of(c, Nowhere, s) == s
+}
+
+proof fn keeps_same(e: Shape, r: Step, t1: Point, t2: Point, c: Curve)
+    requires keeps(e, r, t1, c) and t1 == t2
+    ensures keeps(e, r, t2, c)
+{
+}
+
+proof fn finish_point(p: int, c: Curve, target: Point, X: int, Y: int, Z: int, i: int, Xo: int, Yo: int)
+    requires p > 1 and c.p == p
+    requires same_point(p, target, X, Y, Z)
+    requires 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    requires 0 <= i < p and Z * i % p == 1
+    requires 0 <= Xo < p and 0 <= Yo < p
+    requires Xo == X * (i * i) % p
+    requires Yo == Y * (i * i * i) % p
+    ensures target == At(Xo, Yo)
+{
+    match target {
+        Nowhere => {
+            assert same_point(p, target, X, Y, Z) == False
+            assert False
+        }
+        At(x, y) => {
+            assert same_point(p, At(x, y), X, Y, Z) == (0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0)
+            assert 0 <= x < p and 0 <= y < p
+            assert (x * (Z * Z) - X) % p == 0
+            assert (y * (Z * Z * Z) - Y) % p == 0
+            proof rest_of_diff(x * (Z * Z), X, p)
+            proof rest_of_diff(y * (Z * Z * Z), Y, p)
+            assert X == x * (Z * Z) % p
+            assert Y == y * (Z * Z * Z) % p
+            proof modular.small_rest(X, p)
+            proof modular.small_rest(Y, p)
+            proof modular.small_rest(x, p)
+            proof modular.small_rest(y, p)
+            proof modular.small_rest(1, p)
+            # (Z * i)^2 == 1
+            proof mul_eq(Z * i, 1, Z * i, 1, p)
+            assert (Z * i) * (Z * i) % p == 1 * 1 % p
+            assert 1 * 1 == 1
+            # (Z * i)^3 == 1
+            proof mul_eq((Z * i) * (Z * i), 1, Z * i, 1, p)
+            assert (Z * i) * (Z * i) * (Z * i) % p == 1 * 1 % p
+            # Xo == x
+            proof mul_eq(X, x * (Z * Z), i * i, i * i, p)
+            assert X * (i * i) % p == x * (Z * Z) * (i * i) % p
+            assert x * (Z * Z) * (i * i) == x * ((Z * i) * (Z * i))
+            proof mul_eq(x, x, (Z * i) * (Z * i), 1, p)
+            assert x * ((Z * i) * (Z * i)) % p == x * 1 % p
+            assert x * 1 == x
+            assert Xo == x
+            # Yo == y
+            proof mul_eq(Y, y * (Z * Z * Z), i * i * i, i * i * i, p)
+            assert Y * (i * i * i) % p == y * (Z * Z * Z) * (i * i * i) % p
+            assert y * (Z * Z * Z) * (i * i * i) == y * ((Z * i) * (Z * i) * (Z * i))
+            proof mul_eq(y, y, (Z * i) * (Z * i) * (Z * i), 1, p)
+            assert y * ((Z * i) * (Z * i) * (Z * i)) % p == y * 1 % p
+            assert y * 1 == y
+            assert Yo == y
+            assert At(x, y) == At(Xo, Yo)
+        }
+    }
+}
+
+fn quick_times(e: Shape, k: [i64], s: Spot, ghost c: Curve) -> Quick
+    requires fits(e, c) and modular.below(k, e.nm) and below_spot(e, s)
+    ensures quick_ok(e, result, k, s, c)
+{
+    proof fits_parts(e, c)
+    ghost let ck = stands(e, s)
+    if modular.is_value(k, 0) {
+        assert modular.of(k) == 0
+        proof times_zero(c, ck)
+        assert below_spot(e, Away)
+        assert stands(e, Away) == Nowhere
+        assert stands(e, Away) == times(c, modular.of(k), ck)
+        assert quick_ok(e, Found(Away), k, s, c)
+        return Found(Away)
+    }
+    assert modular.of(k) != 0
+    match s {
+        Away => {
+            return Lost
+        }
+        Here(ux, uy) => {
+            ghost let p = c.p
+            assert p > 1
+            assert modular.below(ux, e.pm) and modular.below(uy, e.pm)
+            assert modular.are_limbs(ux) and len(ux) == len(e.pm.n)
+            assert modular.are_limbs(uy) and len(uy) == len(e.pm.n)
+            proof modular.value_range(ux, len(e.pm.n))
+            proof modular.value_range(uy, len(e.pm.n))
+            ghost let X0 = modular.of(ux)
+            ghost let Y0 = modular.of(uy)
+            assert 0 <= X0 < p and 0 <= Y0 < p
+            proof modular.small_rest(X0, p)
+            proof modular.small_rest(Y0, p)
+            let U = modular.enter(ux, e.pm)
+            let V = modular.enter(uy, e.pm)
+            let OneP = modular.one(e.pm)
+            let One = modular.enter(OneP, e.pm)
+            ghost let u = modular.inside(U, e.pm)
+            ghost let v = modular.inside(V, e.pm)
+            ghost let one = modular.inside(One, e.pm)
+            assert u == X0 and v == Y0
+            assert modular.of(OneP) == 1
+            proof modular.small_rest(1, p)
+            assert one == 1
+            assert ck == At(X0, Y0)
+            assert ck == At(u, v)
+            proof unit_square(one)
+            proof unit_cube(one)
+            proof unit_times2(u, one)
+            proof unit_times3(v, one)
+            assert u * (one * one) - u == 0
+            assert v * (one * one * one) - v == 0
+            proof modular.small_rest(0, p)
+            proof same_point_at(p, u, v, u, v, one)
+            assert same_point(p, ck, u, v, one)
+            proof times_one(c, ck)
+            assert same_point(p, times(c, 1, ck), u, v, one)
+            assert modular.below(U, e.pm) and modular.below(V, e.pm) and modular.below(One, e.pm)
+            let mut X = U.clone()
+            let mut Y = V.clone()
+            let mut Z = One
+            assert modular.are_limbs(k) and len(k) == len(e.nm.n)
+            assert modular.of(k) < modular.of(e.nm.n)
+            assert modular.of(e.nm.n) == c.n
+            assert e.width == c.width
+            assert c.n < bits.two(8 * c.width)
+            assert modular.of(k) < bits.two(8 * e.width)
+            let bs = modular.written(k, e.width)
+            assert len(bs) == e.width
+            assert modular.number(bs) == modular.of(k)
+            let mut started = False
+            ghost let mut done = 1
+            for i in range(len(bs))
+                invariant 0 <= i <= len(bs)
+                invariant not started or done == modular.number_first(bs, i)
+                invariant started or (modular.number_first(bs, i) == 0 and done == 1)
+                invariant modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                invariant not unit(modular.inside(Z, e.pm), p) or same_point(p, times(c, done, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+            {
+                ghost let before = modular.number_first(bs, i)
+                let mut bit = 8
+                proof modular.number_ends(bs, i)
+                assert bits.two(8) == 256 and bits.two(0) == 1
+                proof bits.divided(bs[i], 256, 0, bs[i])
+                proof modular.times(before, bits.two(0), 1)
+                assert before * bits.two(8 - 8) + bs[i] // bits.two(8) == before
+                while bit > 0
+                    invariant 0 <= bit <= 8
+                    invariant not started or done == before * bits.two(8 - bit) + bs[i] // bits.two(bit)
+                    invariant started or (before * bits.two(8 - bit) + bs[i] // bits.two(bit) == 0 and done == 1)
+                    invariant modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                    invariant not unit(modular.inside(Z, e.pm), p) or same_point(p, times(c, done, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                    decreases bit
+                {
+                    bit = bit - 1
+                    ghost let cur = before * bits.two(7 - bit) + bs[i] // bits.two(bit + 1)
+                    ghost let next = before * bits.two(8 - bit) + bs[i] // bits.two(bit)
+                    proof modular.raised_bit(before, bs[i], bit)
+                    assert 8 - (bit + 1) == 7 - bit
+                    assert next == 2 * cur + (bs[i] >> bit) % 2
+                    assert cur >= 0
+                    assert not started or done == cur
+                    assert started or (cur == 0 and done == 1)
+                    if not started {
+                        if (bs[i] >> bit) % 2 == 1 {
+                            started = True
+                            assert cur == 0 and next == 1
+                            assert done == next
+                        } else {
+                            assert cur == 0 and next == 0
+                            assert done == 1
+                        }
+                    } else {
+                        let d = proj_double(e, X, Y, Z, times(c, done, ck), c)
+                        match take d {
+                            Halt => {
+                                return Lost
+                            }
+                            More(nx, ny, nz) => {
+                                ghost let NX = modular.inside(nx, e.pm)
+                                ghost let NY = modular.inside(ny, e.pm)
+                                ghost let NZ = modular.inside(nz, e.pm)
+                                assert keeps(e, More(nx, ny, nz), sum_of(c, times(c, cur, ck), times(c, cur, ck)), c)
+                                proof times_even(c, cur, ck)
+                                assert sum_of(c, times(c, cur, ck), times(c, cur, ck)) == times(c, 2 * cur, ck)
+                                proof keeps_same(e, More(nx, ny, nz), sum_of(c, times(c, cur, ck), times(c, cur, ck)), times(c, 2 * cur, ck), c)
+                                assert keeps(e, More(nx, ny, nz), times(c, 2 * cur, ck), c)
+                                X = nx
+                                Y = ny
+                                Z = nz
+                                assert modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                                assert modular.inside(X, e.pm) == NX
+                                assert modular.inside(Y, e.pm) == NY
+                                assert modular.inside(Z, e.pm) == NZ
+                                assert not unit(NZ, p) or same_point(p, times(c, 2 * cur, ck), NX, NY, NZ)
+                                assert not unit(modular.inside(Z, e.pm), p) or same_point(p, times(c, 2 * cur, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                            }
+                        }
+                        ghost done = 2 * cur
+                        if (bs[i] >> bit) % 2 == 1 {
+                            let da = proj_add(e, X, Y, Z, U, V, times(c, done, ck), c)
+                            match take da {
+                                Halt => {
+                                    return Lost
+                                }
+                                More(nx, ny, nz) => {
+                                    ghost let NX = modular.inside(nx, e.pm)
+                                    ghost let NY = modular.inside(ny, e.pm)
+                                    ghost let NZ = modular.inside(nz, e.pm)
+                                    assert keeps(e, More(nx, ny, nz), sum_of(c, times(c, done, ck), At(u, v)), c)
+                                    proof times_odd(c, cur, ck)
+                                    assert sum_of(c, sum_of(c, times(c, cur, ck), times(c, cur, ck)), ck) == times(c, 2 * cur + 1, ck)
+                                    assert sum_of(c, times(c, done, ck), At(u, v)) == times(c, 2 * cur + 1, ck)
+                                    proof keeps_same(e, More(nx, ny, nz), sum_of(c, times(c, done, ck), At(u, v)), times(c, 2 * cur + 1, ck), c)
+                                    assert keeps(e, More(nx, ny, nz), times(c, 2 * cur + 1, ck), c)
+                                    X = nx
+                                    Y = ny
+                                    Z = nz
+                                    assert modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                                    assert modular.inside(X, e.pm) == NX
+                                    assert modular.inside(Y, e.pm) == NY
+                                    assert modular.inside(Z, e.pm) == NZ
+                                    assert not unit(NZ, p) or same_point(p, times(c, 2 * cur + 1, ck), NX, NY, NZ)
+                                    assert not unit(modular.inside(Z, e.pm), p) or same_point(p, times(c, 2 * cur + 1, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                                }
+                            }
+                            ghost done = 2 * cur + 1
+                        }
+                        assert done == next
+                    }
+                    assert not started or done == next
+                    assert started or (next == 0 and done == 1)
+                }
+                assert bit == 0
+                proof modular.raised_end(before, bs[i], bit)
+                assert before * bits.two(8 - bit) + bs[i] // bits.two(bit) == 256 * before + bs[i]
+                assert modular.number_first(bs, i + 1) == 256 * before + bs[i]
+            }
+            assert not started or done == modular.number_first(bs, len(bs))
+            assert started or (modular.number_first(bs, len(bs)) == 0 and done == 1)
+            assert modular.number_first(bs, len(bs)) == modular.number(bs)
+            assert modular.number(bs) == modular.of(k)
+            if not started {
+                assert False
+            }
+            assert started
+            assert done == modular.of(k)
+            let Zl = modular.leave(Z, e.pm)
+            let inv = modular.inverted(Zl, e.pm)
+            if modular.is_value(inv, 0) {
+                return Lost
+            }
+            ghost let Xp = modular.inside(X, e.pm)
+            ghost let Yp = modular.inside(Y, e.pm)
+            ghost let Zp = modular.inside(Z, e.pm)
+            ghost let invv = modular.of(inv)
+            assert modular.of(Zl) == Zp
+            assert invv == modular.inverse(Zp, p)
+            assert invv != 0
+            assert unit(Zp, p)
+            assert not unit(Zp, p) or same_point(p, times(c, done, ck), Xp, Yp, Zp)
+            assert same_point(p, times(c, done, ck), Xp, Yp, Zp)
+            proof unit_undoes(Zp, p)
+            assert Zp * invv % p == 1
+            let Xl = modular.leave(X, e.pm)
+            let Yl = modular.leave(Y, e.pm)
+            let i2 = modular.product(inv, inv, e.pm)
+            let Xo = modular.product(Xl, i2, e.pm)
+            let i3 = modular.product(i2, inv, e.pm)
+            let Yo = modular.product(Yl, i3, e.pm)
+            ghost let Xov = modular.of(Xo)
+            ghost let Yov = modular.of(Yo)
+            assert modular.of(Xl) == Xp and modular.of(Yl) == Yp
+            assert modular.of(i2) == invv * invv % p
+            proof mul_right_rest(Xp, invv * invv, p)
+            assert Xov == Xp * (invv * invv) % p
+            proof modular.times_rest(invv * invv, invv, p)
+            assert modular.of(i3) == invv * invv * invv % p
+            proof mul_right_rest(Yp, invv * invv * invv, p)
+            assert Yp * (invv * invv * invv) == Yp * invv * invv * invv
+            assert Yov == Yp * (invv * invv * invv) % p
+            assert modular.below(Xo, e.pm) and modular.below(Yo, e.pm)
+            assert modular.are_limbs(Xo) and len(Xo) == len(e.pm.n)
+            assert modular.are_limbs(Yo) and len(Yo) == len(e.pm.n)
+            proof modular.value_range(Xo, len(e.pm.n))
+            proof modular.value_range(Yo, len(e.pm.n))
+            assert 0 <= Xov < p and 0 <= Yov < p
+            proof finish_point(p, c, times(c, done, ck), Xp, Yp, Zp, invv, Xov, Yov)
+            assert times(c, done, ck) == At(Xov, Yov)
+            assert below_spot(e, Here(Xo, Yo))
+            assert stands(e, Here(Xo, Yo)) == At(Xov, Yov)
+            assert stands(e, Here(Xo, Yo)) == times(c, modular.of(k), ck)
+            assert quick_ok(e, Found(Here(Xo, Yo)), k, s, c)
+            return Found(Here(Xo, Yo))
+        }
+    }
+}
+
+proof fn unit_square(x: int)
+    requires x == 1
+    ensures x * x == 1
+{
+}
+
+proof fn unit_cube(x: int)
+    requires x == 1
+    ensures x * x * x == 1
+{
+}
+
+proof fn unit_times2(u: int, x: int)
+    requires x == 1
+    ensures u * (x * x) == u
+{
+    proof unit_square(x)
+}
+
+proof fn unit_times3(u: int, x: int)
+    requires x == 1
+    ensures u * (x * x * x) == u
+{
+    proof unit_cube(x)
 }

@@ -1,5 +1,5 @@
 use std.internal.dns
-use std.strconv
+use std.net.netip
 use std.strings
 use std.syscall
 
@@ -11,142 +11,229 @@ enum Ask {
     Close(id: i64)
 }
 
-# An address is a number here, whose first byte is the highest.
-
-# The address that s writes as four numbers with dots, or -1.
-fn address_in(s: bytes) -> i64
-    ensures -1 <= result < 4294967296
-{
-    let parts = strings.split(s, '.')
-    if len(parts) != 4 {
-        return -1
-    }
-    let mut out = 0
-    let mut least = 1
-    for i in range(4)
-        invariant least == (1 if i == 0 else 256 if i == 1 else 65536 if i == 2 else 16777216 if i == 3 else 4294967296)
-        invariant 0 <= out < least
-    {
-        if len(parts[i]) > 3 or not strconv.is_number(parts[i]) {
-            return -1
-        }
-        let n = strconv.number(parts[i])
-        if n < 0 or n > 255 {
-            return -1
-        }
-        out = out * 256 + n
-        least = least * 256
-    }
-    return out
-}
-
 # Gives the number of a connection, or an error.
 fn connect(host: bytes, port: i64) -> i64
     requires 0 <= port < 65536
     ensures -4096 < result < syscall.MOST
 {
-    let mut address = address_in(host)
-    if host == "localhost" {
-        address = 2130706433
-    }
-    if address < 0 {
-        address = address_of(host)
-    }
-    if address < 0 {
-        return -UNKNOWN_HOST
-    }
-    return syscall.connect(address, port, 0, 30)
-}
-
-fn address_of(host: bytes) -> i64
-    ensures -4096 < result < 4294967296
-{
     let name = syscall.ended(host)
     if len(name) == 0 {
-        return -1
+        return -UNKNOWN_HOST
     }
-    let address = syscall.resolve(name)
-    if address != syscall.NO_LIBRARY {
-        return address
+    let mut address: view bytes = host
+    if len(host) > 2 and host[0] == '[' and host[len(host) - 1] == ']' {
+        address = host[1:len(host) - 1]
     }
-    return ask_server(host)
+    match netip.parse(address) {
+        Address(a) => {
+            return reach([a.clone()], port, -UNKNOWN_HOST)
+        }
+        Wrong => {
+        }
+    }
+    let mut packed: bytes = []
+    packed.reserve(17 * 32)
+    let known = syscall.resolve(name, mut packed)
+    if known != syscall.NO_LIBRARY {
+        return reach(unpacked(packed), port, -UNKNOWN_HOST)
+    }
+    let written = in_hosts(host)
+    if len(written) > 0 {
+        return reach(written, port, -UNKNOWN_HOST)
+    }
+    let server = name_server()
+    let first = reach(ask_server(server, host, dns.V4), port, -UNKNOWN_HOST)
+    if first >= 0 {
+        return first
+    }
+    return reach(ask_server(server, host, dns.V6), port, first)
 }
 
-# Asks the name server that the system uses for the address of a host.
-fn ask_server(host: bytes) -> i64
-    ensures -1 <= result < 4294967296
+# Connects to the first of the addresses that takes the connection. If none
+# does, the result is the last error, and otherwise if there is none.
+fn reach(addresses: [bytes], port: i64, otherwise: i64) -> i64
+    requires 0 <= port < 65536 and -4096 < otherwise < 0
+    ensures -4096 < result < syscall.MOST
 {
-    let id = syscall.random() % 65536
-    match dns.question(id, host, dns.V4) {
-        Ask(query) => {
-            if len(query) < 12 {
-                return -1
+    let mut last = otherwise
+    for i in range(len(addresses))
+        invariant -4096 < last < 0
+    {
+        if len(addresses[i]) == 4 or len(addresses[i]) == 16 {
+            let id = syscall.connect(addresses[i], port, 0, 30)
+            if id >= 0 {
+                return id
             }
-            let server = name_server()
-            if server < 0 {
-                return -1
+            last = id
+        }
+    }
+    return last
+}
+
+# The addresses as syscall.resolve gives them.
+fn unpacked(s: bytes) -> [bytes]
+{
+    let mut out: [bytes] = []
+    for i in range(len(s) // 17) {
+        let count = s[17 * i]
+        if count <= 16 {
+            out.push(s[17 * i + 1:17 * i + 1 + count].own())
+        }
+    }
+    return out
+}
+
+# Asks a name server for the addresses of a host. What does not fit into one
+# datagram comes over a stream.
+fn ask_server(server: bytes, host: bytes, kind: dns.Kind) -> [bytes]
+{
+    if len(server) != 4 and len(server) != 16 {
+        return []
+    }
+    let id = syscall.random() % 65536
+    match dns.question(id, host, kind) {
+        Ask(query) => {
+            if len(query) < 12 or len(query) > 65535 {
+                return []
             }
             for attempt in range(3) {
-                let socket = syscall.connect(server, 53, 1, 2)
-                if socket < 0 {
-                    return -1
-                }
-                let mut reply: bytes = []
-                reply.reserve(4096)
-                let sent = syscall.put(socket, query)
-                let n = syscall.read(socket, mut reply)
-                let done = syscall.close(socket)
-                if n > 0 {
-                    return first_address(dns.answer(query, reply, dns.V4))
+                let reply = by_datagram(server, query)
+                if len(reply) > 0 {
+                    match dns.answer(query, reply, kind) {
+                        Found(addresses) => { return addresses.clone() }
+                        Cut => { return whole_answer(server, query, kind) }
+                        _ => { return [] }
+                    }
                 }
             }
         }
         NoName => {
         }
     }
-    return -1
+    return []
 }
 
-fn first_address(answer: dns.Answer) -> i64
-    ensures -1 <= result < 4294967296
+fn by_datagram(server: bytes, query: bytes) -> bytes
+    requires len(server) == 4 or len(server) == 16
 {
-    match answer {
-        Found(addresses) => {
-            if len(addresses) > 0 {
-                if len(addresses[0]) == 4 {
-                    let a = 256 * addresses[0][0] + addresses[0][1]
-                    return 65536 * a + 256 * addresses[0][2] + addresses[0][3]
-                }
+    let mut reply: bytes = []
+    let socket = syscall.connect(server, 53, 1, 2)
+    if socket >= 0 {
+        reply.reserve(4096)
+        let sent = syscall.put(socket, query)
+        let n = syscall.read(socket, mut reply)
+        let done = syscall.close(socket)
+    }
+    return reply
+}
+
+# In a stream, the length comes before each message.
+fn whole_answer(server: bytes, query: bytes, kind: dns.Kind) -> [bytes]
+    requires (len(server) == 4 or len(server) == 16) and 12 <= len(query) < 65536
+{
+    let socket = syscall.connect(server, 53, 0, 5)
+    if socket < 0 {
+        return []
+    }
+    let mut asked: bytes = [len(query) // 256, len(query) % 256]
+    asked.append(query)
+    let sent = syscall.put(socket, asked)
+    let mut reply: bytes = []
+    reply.reserve(65537)
+    for part in range(65537) {
+        if len(reply) >= 2 {
+            if len(reply) >= 2 + reply[0] * 256 + reply[1] {
+                break
             }
         }
-        _ => {
+        let n = syscall.read(socket, mut reply)
+        if n <= 0 {
+            break
         }
     }
-    return -1
+    let done = syscall.close(socket)
+    if len(reply) < 2 {
+        return []
+    }
+    match dns.answer(query, reply[2:].own(), kind) {
+        Found(addresses) => { return addresses.clone() }
+        _ => { return [] }
+    }
 }
 
-# The first line of the system's settings that names a server by its address.
-fn name_server() -> i64
-    ensures -1 <= result < 4294967296
+# The lines of a file, each cut into its words, up to any "#".
+fn lines_of(path: bytes) -> [[bytes]]
+    requires len(path) > 0 and path[len(path) - 1] == 0
 {
-    let file = syscall.open_to("/etc/resolv.conf\0", 0, 0)
+    let mut out: [[bytes]] = []
+    let file = syscall.open_to(path, 0, 0)
     if file < 0 {
-        return -1
+        return out
     }
     let mut data: bytes = []
     data.reserve(4096)
     let code = syscall.read_all(file, mut data)
     let done = syscall.close(file)
-    let lines = strings.split(data, '\n')
+    let mut words: [bytes] = []
+    let mut word: bytes = []
+    let mut comment = False
+    for i in range(len(data)) {
+        let c = data[i]
+        if c == '\n' or c == ' ' or c == '\t' or c == '\r' or c == '#' {
+            if len(word) > 0 {
+                let whole = word.replace([])
+                words.push(whole)
+            }
+        } else if not comment {
+            word.push(c)
+        }
+        if c == '#' {
+            comment = True
+        }
+        if c == '\n' {
+            let line = words.replace([])
+            out.push(line)
+            comment = False
+        }
+    }
+    if len(word) > 0 {
+        words.push(word)
+    }
+    out.push(words)
+    return out
+}
+
+# What the file for that names the addresses of a host to be.
+fn in_hosts(host: bytes) -> [bytes]
+{
+    let lines = lines_of("/etc/hosts\0")
+    let mut out: [bytes] = []
     for i in range(len(lines)) {
-        if len(lines[i]) > 11 {
-            if lines[i][:11] == "nameserver " {
-                let server = address_in(lines[i][11:])
-                if server >= 0 {
-                    return server
+        for k in range(1, len(lines[i])) {
+            if strings.equal_fold(lines[i][k], host) {
+                match netip.parse(lines[i][0]) {
+                    Address(a) => { out.push(a.clone()) }
+                    Wrong => { }
                 }
             }
         }
     }
-    return -1
+    return out
+}
+
+# The first name server in the settings of the system, or nothing.
+fn name_server() -> bytes
+{
+    let lines = lines_of("/etc/resolv.conf\0")
+    for i in range(len(lines)) {
+        if len(lines[i]) > 1 {
+            if lines[i][0] == "nameserver" {
+                match netip.parse(lines[i][1]) {
+                    Address(a) => { return a.clone() }
+                    Wrong => { }
+                }
+            }
+        }
+    }
+    return []
 }

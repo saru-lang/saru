@@ -170,7 +170,7 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		}
 		fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
 		if r.Untried > 0 {
-			fmt.Fprintf(w, "%d claims wait until the counterexample is fixed\n", r.Untried)
+			fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
 		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {

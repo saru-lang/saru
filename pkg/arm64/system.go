@@ -85,40 +85,30 @@ var system = map[string]func(c *compiler){
 		c.madd(0, 0, 3, 1)
 		c.addi(sp, sp, 16)
 	},
-	// listen(port, address) takes connections at an address of this computer.
+	// listen(address, port) takes connections at an address of this computer.
 	"syscall.listen": func(c *compiler) {
 		failed, end := c.unique("failed"), c.unique("end")
-		c.mov(7, 0)
-		c.one(0xDAC00C00, 9, 1) // the address with its highest byte first
-		family, reuse := uint64(0x02_10), uint64(0x0004)
+		c.mov(12, 0)
+		c.mov(13, 1)
+		c.mov(10, 2)
+		reuse := uint64(0x0004)
 		if c.linux {
-			family, reuse = 0x00_02, 2
+			reuse = 2
 			c.deaf()
 		}
-		c.load(0, 2)
 		c.load(1, 1)
 		c.load(2, 0)
+		c.family(13)
 		c.asks(sysSocket)
 		c.cmpi(0, 0)
 		c.bcond(lt, end)
 		c.mov(6, 0)
 		c.option(reuse) // SO_REUSEADDR
-		// The address: its size on macOS, its family, the port with its high byte
-		// first, and the address.
-		c.load(1, family)
-		c.orr(1, 1, 9)
-		c.lsri(2, 7, 8)
-		c.addShift(1, 1, 2, 16)
-		c.andi(2, 7, must(bitmask(0xFF)))
-		c.addShift(1, 1, 2, 24)
-		c.subi(sp, sp, 16)
-		c.str(1, sp, 0)
-		c.str(zr, sp, 1)
+		c.place(12, 13, 10)
 		c.mov(0, 6)
 		c.addi(1, sp, 0)
-		c.load(2, 16)
 		c.asks(sysBind)
-		c.addi(sp, sp, 16)
+		c.addi(sp, sp, 32)
 		c.cbnz(0, failed)
 		c.mov(0, 6)
 		c.load(1, 1024)

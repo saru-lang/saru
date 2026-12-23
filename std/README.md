@@ -7,7 +7,7 @@ A module has the path of the package in Go's standard library that does the same
 | Module | Purpose | State |
 | --- | --- | --- |
 | `os` | Programs, files, arguments, the environment and the terminal | cannot start programs or react to signals |
-| `net` | TCP connections, with TLS or without | cannot listen; no IPv6 |
+| `net` | TCP connections, with TLS or without | cannot listen |
 | `time` | The clock | no dates, durations or their text |
 | `syscall` | System calls | grows with the modules above it |
 | `strings` | Splitting, joining, searching, replacing, letter case | done; letters are those of ASCII |
@@ -22,19 +22,20 @@ A module has the path of the package in Go's standard library that does the same
 | `crypto/sha256`, `crypto/sha512` | SHA-2 | done |
 | `crypto/hmac`, `crypto/hkdf` | Codes and keys made with a hash | done, with SHA-256 only |
 | `crypto/ecdh` | Agreement on a key | X25519 only |
-| `crypto/rsa`, `crypto/ecdsa` | Signatures | checks them, makes none; `ecdsa` is slow |
+| `crypto/rsa`, `crypto/ecdsa` | Signatures | checks them, makes none |
 | `crypto/rand` | Bytes that nobody can foresee | done |
 | `crypto/aes`, `crypto/ed25519` | Another encryption and signature | to do |
 | `encoding/hex`, `encoding/base64` | Bytes as text | done |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in | reads them |
 | `encoding/binary` | Numbers as bytes | done |
 | `encoding/json` | JSON | done; a program turns values into its own types by itself |
-| `encoding/csv`, `encoding/xml` | Data formats | to do |
+| `encoding/csv` | Tables as text | done |
+| `encoding/xml` | XML | to do |
 | `internal/dns` | Questions and answers of name servers | done |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | done |
 | `internal/modular` | Arithmetic modulo a large number | done |
 | `hash/crc32`, `hash/maphash` | CRC-32, and a hash for tables of any kind | to do |
-| `sort` | Sorting | to do |
+| `sort` | Sorting | done, for numbers, texts and whatever has one of these as a key |
 | `container/heap`, `container/list` | Priority queue, queue | to do |
 | `container/set`, `container/tree` | Sets and ordered tables, which Go does not have | to do |
 | `math`, `math/random` | Functions of numbers, random numbers from a seed (`math/rand` in Go) | to do |
