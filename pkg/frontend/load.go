@@ -43,7 +43,7 @@ func Load(files map[string]string, lib Library) (prog *core.Program, diag *core.
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
 			if u.text == "std/sys" && !strings.HasPrefix(order[i].path, "std/") {
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service")
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program of a spec")
 			}
 			if c.mods[u.text] != nil {
 				continue

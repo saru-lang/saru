@@ -157,6 +157,13 @@ def weight(t: Tree) -> int:
     decreases size(t)
     return 1 + sum(weight(t) for k in t.kids)`, "unproved", ""},
 		{"clock", `use std.sys`, "effect", ""},
+		{"rest that is wrong", `enum Shade { Red, Green, Blue(depth: i64) }
+fn depth(s: Shade) -> i64 ensures result == 0 or s is Blue { match s { Red => { return 0 }
+_ => { return 1 } } }`, "unproved", ""},
+		{"rest of nothing", `enum Shade { Red, Green }
+fn depth(s: Shade) -> i64 { match s { Red => { return 0 }
+Green => { return 1 }
+_ => { return 2 } } }`, "duplicate", ""},
 		{"extern", `extern fn now() -> i64`, "extern", ""},
 		{"ghost parameter runs", `fn first(xs: [i64], ghost n: int) -> i64 { return n }`, "ghost", ""},
 		{"ghost parameter lies", `fn first(xs: [i64], ghost n: int) -> i64 requires n == len(xs) and n > 0 { return xs[0] }
@@ -287,6 +294,20 @@ check n >= 0 }
 // Code that uses what the language has to offer and is right.
 func TestRightCodeIsProved(t *testing.T) {
 	for name, impl := range map[string]string{
+		"the rest of a match": `
+enum Shade { Red, Green, Blue(depth: i64), Named(name: bytes) }
+def is_plain(s: Shade) -> bool:
+    match s:
+        case Blue(depth): return depth == 0
+        case _: return True
+fn plain(take s: Shade) -> bool
+    ensures result == is_plain(s)
+{
+    match take s {
+        Blue(depth) => { return depth == 0 }
+        _ => { return True }
+    }
+}`,
 		"views": `
 struct Words { text: bytes, parts: [view bytes] }
 fn shorter(a: bytes, b: bytes) -> view bytes from a, b

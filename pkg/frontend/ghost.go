@@ -212,7 +212,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = e.Args[1].Type
 	case core.Case:
 		sub(0, nil)
-		decl := c.arms(e.Pos, e.Args[0].Type, e.Arms)
+		decl := c.arms(e.Pos, e.Args[0].Type, &e.Arms)
 		for _, a := range e.Arms {
 			c.bind(a, decl.Logic[a.Variant].Fields, 0, func() {
 				a.Result = c.ghost(a.Result, want)

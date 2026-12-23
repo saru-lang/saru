@@ -9,7 +9,7 @@ The packages in `examples/` are the best models to copy. `examples/shop` shows a
 The syntax is close to Python, but blocks are read by keywords, not by indentation. Comments start with `#`.
 
 ```python
-const LIMIT = 1000
+const LIMIT = 1000                          # a number or a text
 
 type Account(id: int, balance: int)         # a record
 type Outcome = Refused | Done(total: int)   # a choice; each case may have fields
@@ -42,7 +42,7 @@ law joining_adds(a: list[Account], b: list[Account]):   # true for all inputs
 ```
 
 - Types are `int` without bounds, `float`, `bool`, `list[T]`, `bytes` (a list of integers) and declared types. A type may contain itself.
-- A body is a series of `name = value`, `if condition: ...` and `match value:` with a `case` for each constructor. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A def that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
+- A body is a series of `name = value`, `if condition: ...` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A def that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
 - A `def` has no `require`: it gives a value for every input, even one it is not meant for. A `check` can then say `not (sensible input) or (...)`.
@@ -92,7 +92,7 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 - Types are `i64`, `u32`, `u16`, `u8`, `float`, `bool`, `[T]` (a growing sequence), `bytes` (the same as `[u8]`), `view [T]` and declared types. A type contains itself only through a sequence.
 - Arithmetic is done in `i64` and must be proved to stay within it, dividends to be at least 0 and divisors above 0. A result is stored in a smaller type where it is proved to fit.
 - `fn name(...) implements SPEC` takes its contract from the spec and cannot add a `requires`. A spec that returns a new version of its input can be implemented by a function that returns nothing and has one `mut` parameter.
-- Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match`, `return` and calls. A line ends a statement.
+- Statements: `let`, `let mut`, assignment (also `+=` and `-=`), `if`/`else`, `while` with `invariant` and `decreases`, `for i in range(a, b)`, `break`, `match` (its last arm may be `_`), `return` and calls. A line ends a statement.
 - `==` compares values of any type, sequences by their elements.
 - Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
 - `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops and `parallel`.
@@ -216,13 +216,43 @@ When a claim fails:
 
 A loop that goes through a sequence is easiest to follow with an invariant that joins what is done and what is left, as `read_amounts` in `examples/shop/shop.impl` has.
 
-## Programs
+## Functions as programs
 
 `attest build DIR FUNCTION` makes an executable of a function that implements a spec. An `i64` parameter is read from an argument, a byte parameter from the file its argument names (`-` is standard input), and a last `[i64]` parameter from all remaining arguments. The result is printed.
 
 `attest run DIR FUNCTION ARGUMENTS` builds and runs it in one step, and `attest perf` with the same arguments shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
+
+## Programs that use the system
+
+A function of the kind above only computes. A program that reads and writes files, talks over the network or needs the time is declared in a spec, as a function of its state and of what happened last:
+
+```python
+use std.app
+
+type State = Fresh | Showing | Ending(code: int)
+
+def start() -> State:
+    return Fresh
+
+def step(s: State, e: app.Event) -> app.Next[State]:
+    match s:
+        case Fresh: return app.Next(Showing, app.Read("notes.txt"))
+        case Showing:
+            match e:
+                case Got(data): return app.Next(Ending(0), app.Print(data))
+                case _: return app.Next(Ending(1), app.Warn("cannot read notes.txt\n"))
+        case Ending(code): return app.Next(s, app.Done(code))
+
+program notes = app.Program(start, step)
+```
+
+`step` gives the next state and one thing to ask of the system. The first event is `Begin` with the arguments, and each later event tells how the last request turned out. `std/app/app.spec` lists all requests and events. The implementation is a struct that `implements notes` and has `start` and `step`; its `model` is the state. `examples/tasks` shows one.
+
+Laws can speak of `step`, and of `notes_after(events)`, the state after any events. That is how `examples/tasks` states that no answer of the system makes it lose a task.
+
+`attest run DIR notes ARGUMENTS` passes the arguments on. The program ends with the code in `Done`.
 
 ## Services
 

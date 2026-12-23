@@ -39,20 +39,7 @@ var system = map[string]func(c *compiler){
 		c.label(end)
 		c.negative()
 	},
-	"sys.read": func(c *compiler) {
-		c.mov(4, 1)
-		c.mov(5, 2)
-		c.mov(6, 3)
-		c.add(1, 1, 2)
-		c.sub(2, 3, 2)
-		c.limit(2)
-		c.asks(sysRead)
-		c.mov(1, 4)
-		c.cmpi(0, 0)
-		c.csel(2, 0, zr, gt)
-		c.add(2, 2, 5)
-		c.mov(3, 6)
-	},
+	"sys.read": func(c *compiler) { c.fill(func() { c.asks(sysRead) }) },
 	"sys.write": func(c *compiler) {
 		c.limit(2)
 		c.asks(sysWrite)
@@ -285,15 +272,26 @@ func (c *compiler) asks(number int) {
 	c.negative()
 }
 
-// negative turns the failure of a call into a negative number. The one that
-// says to come back later has the number that macOS gives it.
+// foreign lists the errors that Linux gives and what macOS calls them.
+var foreign = [][2]int{{11, 35}, {36, 63}, {39, 66}, {40, 62}, {101, 51}, {104, 54}, {110, 60}, {111, 61}, {113, 65}}
+
+// negative turns the failure of a call into a negative number, which is the
+// same on every system.
 func (c *compiler) negative() {
 	c.sub(17, zr, 0)
 	c.csel(0, 17, 0, hs)
 	if c.linux {
-		c.load(17, ^uint64(34))
-		c.cmni(0, 11)
-		c.csel(0, 17, 0, eq)
+		known := c.unique("known")
+		c.bcond(lo, known)
+		for _, e := range foreign {
+			next := c.unique("next")
+			c.cmni(0, e[0])
+			c.bcond(ne, next)
+			c.load(0, uint64(-e[1]))
+			c.b(known)
+			c.label(next)
+		}
+		c.label(known)
 	}
 }
 

@@ -15,7 +15,7 @@ The compiler turns both into one core language and derives what must hold: the r
 
 It uses no external solver, assembler, compiler backend or linker.
 
-[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` is written in the language itself and proved like any other package. It has `std.text` (numbers, splitting and joining bytes), `std.map` (a hash table) and `std.http` (an HTTP/1.1 server that keeps its state in a log). Its fourth module, `std.sys`, declares the system calls that the others use.
+[LANGUAGE.md](LANGUAGE.md) describes the language. The standard library in `std/` is written in the language itself and proved like any other package. It has `std.text` (numbers, splitting and joining bytes), `std.map` (a hash table), `std.http` (an HTTP/1.1 server that keeps its state in a log) and `std.app` (programs that use files, TCP connections, the clock and the terminal). Its last module, `std.sys`, declares the system calls that the others use.
 
 | Example | What is proved |
 | --- | --- |
@@ -27,6 +27,7 @@ It uses no external solver, assembler, compiler backend or linker.
 | `rooms` | Room bookings read from text; accepted bookings never overlap |
 | `rle` | Run-length coding; decoding an encoding gives back the input |
 | `shop` | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
+| `tasks` | A to-do list in a file, as a command-line program; writing it never loses a task that it had, and a file that cannot be read stays as it is |
 | `matrix` | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the spec |
 | `compiler` | Compiling arithmetic for a stack machine keeps its value |
 
@@ -42,7 +43,7 @@ bin/attest run examples/basics sort 3 1 2
 | Command | What it does |
 | --- | --- |
 | `check DIR` | Proves the package. Where a proof fails, it looks for an input that shows the mistake |
-| `run DIR FUNCTION [ARGUMENTS]` | Proves the package and runs a function or a service of it |
+| `run DIR FUNCTION [ARGUMENTS]` | Proves the package and runs a function, a program or a service of it |
 | `build DIR FUNCTION` | Proves the package and writes an executable, to the file that `-o` names |
 | `perf DIR FUNCTION [ARGUMENTS]` | Proves the package, measures the time and memory of a function, and shows the lines that take the most time |
 | `approve DIR` | Records that a person has approved the specs as they are |
@@ -59,7 +60,7 @@ bin/attest run examples/shop online 8080 shop.log
 
 `check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function. `approve` writes to `spec.lock`, and from then on every command that proves a package refuses one whose specs differ from it. Anyone who can write the file can approve, so its changes need review.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
+A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. A program declared in a spec chooses its own codes besides these. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
 
 ## Speed
 
@@ -104,7 +105,8 @@ The prover in `pkg/prover` and the proofs cached in `.attest/` are not trusted.
 
 ## Limits
 
-- A program either computes a result from numbers and files, or is an HTTP service. Nothing else can reach the network, files or the clock.
+- A program does one thing at a time and waits for it. It cannot listen for connections, start other programs or react to signals, and its connections are TCP over IPv4 without TLS.
+- Proved of `std.app` is that a program asks for what its spec says. That the system then does so rests on tests, and so does the search for the address of a host.
 - A service runs on one thread and listens on 127.0.0.1. It has no TLS, never closes an idle connection, refuses chunked requests with status 501, and its log only grows.
 - `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
 - Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the spec, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.

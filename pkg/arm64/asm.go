@@ -145,6 +145,15 @@ const (
 	sysLeave
 	sysFutex
 	sysTimer
+	sysReadAt
+	sysEntries
+	sysPermit
+	sysRename
+	sysRemove
+	sysRemoveDirectory
+	sysMakeDirectory
+	sysConnect
+	sysSleep
 )
 
 // numbers gives the number of each call on macOS and on Linux.
@@ -154,6 +163,8 @@ var numbers = [][2]int{
 	sysBind: {104, 200}, sysListen: {106, 201}, sysAccept: {30, 242}, sysSetOpt: {105, 208}, sysFcntl: {92, 25},
 	sysQueue: {362, 20}, sysWatch: {363, 21}, sysWait: {363, 22}, sysSignal: {0, 134}, sysFlush: {0, 81},
 	sysAffinity: {0, 123}, sysClone: {0, 220}, sysLeave: {0, 93}, sysFutex: {0, 98}, sysTimer: {83, 103},
+	sysReadAt: {153, 67}, sysEntries: {344, 61}, sysPermit: {124, 52}, sysRename: {128, 38}, sysRemove: {10, 35}, sysRemoveDirectory: {137, 35},
+	sysMakeDirectory: {136, 34}, sysConnect: {98, 203}, sysSleep: {93, 101},
 }
 
 // load puts a constant in a register, in as few instructions as it can.

@@ -183,7 +183,7 @@ func open(prog *core.Program) []*core.Diagnostic {
 	}
 	for _, s := range prog.Services {
 		if s.Run == nil {
-			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "no type implements the service " + s.Name})
+			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "no type implements the " + s.Word + " " + s.Name})
 		}
 	}
 	return out

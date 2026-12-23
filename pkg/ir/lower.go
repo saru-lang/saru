@@ -1449,10 +1449,44 @@ func (c *compiler) service(f *core.Fn) {
 	l.cur.Out = nil
 }
 
+// program runs f with the arguments and the environment, and ends with the code
+// that it gives.
+func (c *compiler) program(f *core.Fn) {
+	l, regs := c.start("main", 2)
+	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
+	state := l.emit(Start, 0)
+	state.State = true
+	word := &core.Type{Kind: core.I64}
+	texts := func(t *core.Type, at, n *Value) []*Value {
+		ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t.Elem).stride)))
+		l.each(at, n, word, func(at, i *Value) {
+			s := l.runtime("length", 2, l.load(8, at, 0, state))
+			s[1] = l.op(Sub, s[1], l.num(1)) // without the zero that ends it
+			l.fill(l.element(ptr, i, t.Elem), t.Elem, l.clone(&core.Type{Kind: core.Slice, Elem: t.Elem.Elem}, s, true))
+		})
+		return []*Value{ptr, n, n}
+	}
+	args := texts(f.Params[0].Type, l.op(Add, regs[1], l.num(8)), l.op(Sub, regs[0], l.num(1)))
+	at := l.op(Add, regs[1], l.op(Add, l.op(Mul, regs[0], l.num(8)), l.num(8)))
+	env := texts(f.Params[1].Type, at, l.runtime("count", 1, at)[0])
+	l.graph.sites[f.Name] = 2
+	result, _ := l.invoke(f, [][]*Value{args, env[:l.words(f.Params[1].Type)]})
+	if c.tidy {
+		l.drop(&core.Type{Kind: core.Vec, Elem: f.Params[1].Type.Elem}, env)
+		l.runtime("leaks", 0)
+	}
+	l.runtime("exit", 0, result[0])
+	l.cur.Out = nil
+}
+
 // main reads the arguments of the program, checks what the spec requires,
 // calls f and prints what it gives.
 func (c *compiler) main(f *core.Fn) {
 	for _, s := range c.prog.Services {
+		if s.Run == f && s.Word == "program" {
+			c.program(f)
+			return
+		}
 		if s.Run == f {
 			c.service(f)
 			return

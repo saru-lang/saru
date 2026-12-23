@@ -18,7 +18,7 @@ const usage = `usage: attest COMMAND [FLAGS] DIR ...
   check   [--json] [--only FUNCTION] DIR
           prove that the package in DIR does what its specs say
   run     [--check-memory] DIR FUNCTION [ARGUMENTS]
-          prove the package, then run a function or a service of it
+          prove the package, then run a function, a program or a service of it
   build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
           prove the package, then write an executable
   perf    [--json] DIR FUNCTION [ARGUMENTS]

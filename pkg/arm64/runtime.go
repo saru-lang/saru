@@ -682,6 +682,16 @@ func (c *compiler) length() {
 	c.addi(1, 1, 1)
 	c.cbnz(2, "length more")
 	c.ret()
+	// count gives how many words there are from x0 to a zero.
+	c.label("count")
+	c.mov(1, 0)
+	c.load(0, 0)
+	c.label("count more")
+	c.emit(0xF8607800 | 1<<5 | 2) // ldr x2, [x1, x0, lsl 3]
+	c.addi(0, 0, 1)
+	c.cbnz(2, "count more")
+	c.subi(0, 0, 1)
+	c.ret()
 }
 
 // printInt writes x0 in decimal.

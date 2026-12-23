@@ -54,7 +54,7 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 		return r, nil, err
 	}
 	for _, s := range r.program.Services {
-		if s.Run == f {
+		if s.Run == f && s.Word == "service" {
 			return nil, nil, errors.New("a service does not end, so perf cannot measure it")
 		}
 	}

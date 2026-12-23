@@ -366,9 +366,11 @@ func (f *Fn) Output() Param {
 	return Param{}
 }
 
-// Service is a program that goes on. Nothing implements it when Run is nil.
+// Service is a service or a program of a spec, as Word says. Nothing implements
+// it when Run is nil.
 type Service struct {
 	Pos  Pos
+	Word string
 	Name string
 	Run  *Fn
 }

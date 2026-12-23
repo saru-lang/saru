@@ -6,16 +6,23 @@ import (
 	"github.com/saltbo/attest/pkg/core"
 )
 
-// A service is a program that goes on: it has a state and answers requests.
-// The spec names the module that takes the requests in, and three functions:
+// A service has a state and answers requests. The spec names the module that
+// takes the requests in, and three functions:
 //
 //	service shop = http.Server(open, look, act)
 //
 // open() gives the first state, look(state, request) an answer that leaves the
 // state alone, and act(state, request) a record of the next state and the
 // answer. A struct whose model is the state implements the service.
+//
+// A program is alike, but it asks and the system answers:
+//
+//	program copy = app.Program(start, step)
+//
+// step(state, event) gives a record of the next state and what to do next.
 type service struct {
 	pos   core.Pos
+	word  string // service or program
 	name  string
 	of    token // the interface that the struct has to implement
 	start string
@@ -24,20 +31,22 @@ type service struct {
 	by    *typeDecl
 }
 
-func (p *parser) service(pos core.Pos) {
-	s := &service{pos: pos, name: p.name().text}
+func (p *parser) service(pos core.Pos, word string) {
+	s := &service{pos: pos, word: word, name: p.name().text}
 	p.expect("=")
 	s.of = p.path()
 	p.expect("(")
 	s.start = p.name().text
 	p.expect(",")
-	s.look = p.name().text
-	p.expect(",")
+	if word == "service" {
+		s.look = p.name().text
+		p.expect(",")
+	}
 	s.act = p.name().text
 	p.expect(")")
 	for _, t := range p.src.services {
 		if t.name == s.name {
-			core.Fail(pos, "duplicate", "service %s is declared twice", s.name)
+			core.Fail(pos, "duplicate", "%s is declared twice", s.name)
 		}
 	}
 	p.src.services = append(p.src.services, s)
@@ -64,7 +73,11 @@ func (m *module) serve(s *service) {
 	if state == nil {
 		core.Fail(s.pos, "unknown-name", "there is no def or spec named %s", s.start)
 	}
-	names := strings.NewReplacer("NAME", s.name, "START", s.start, "LOOK", s.look, "ACT", s.act, "http.", from+".")
+	in, out, answer, what := from+".Request", from+".Response", "answer", "r"
+	if s.word == "program" {
+		in, out, answer, what = from+".Event", from+".Ask", "ask", "e"
+	}
+	names := strings.NewReplacer("NAME", s.name, "START", s.start, "ACT", s.act, "IN", in)
 	write := func(text string) *parser {
 		p := &parser{toks: lex(s.pos.File, names.Replace(text)), src: m}
 		for i := range p.toks {
@@ -72,7 +85,7 @@ func (m *module) serve(s *service) {
 		}
 		return p
 	}
-	p := write(`NAME_after(log: list[http.Request]) -> bool:
+	p := write(`NAME_after(log: list[IN]) -> bool:
 		decreases len(log)
 		if len(log) == 0: return START()
 		return ACT(NAME_after(log[:len(log) - 1]), log[len(log) - 1]).state`)
@@ -87,7 +100,7 @@ func (m *module) serve(s *service) {
 				continue
 			}
 			if s.by != nil {
-				core.Fail(d.pos, "duplicate", "two types implement the service %s", s.name)
+				core.Fail(d.pos, "duplicate", "two types implement the %s %s", s.word, s.name)
 			}
 			s.by, d.implements[i] = d, s.of
 		}
@@ -99,13 +112,17 @@ func (m *module) serve(s *service) {
 		core.Fail(s.by.pos, "type", "%s runs as a program, so it has no type parameters", s.by.Name)
 	}
 	name := s.by.Name
-	names = strings.NewReplacer("NAME", s.name, "LOOK", s.look, "ACT", s.act, "SELF", name, "http.", from+".")
+	names = strings.NewReplacer("NAME", s.name, "LOOK", s.look, "ACT", s.act, "SELF", name, "IN", in, "OUT", out, "ANSWER", answer, "WHAT", what)
+	shown := ""
+	if s.look != "" {
+		shown = "shown(self, WHAT: IN) -> OUT: return LOOK(model(self), WHAT)"
+	}
 	p = write(`
-		after(self, log: list[http.Request]) -> bool: return model(self) == NAME_after(log)
-		shown(self, r: http.Request) -> http.Response: return LOOK(model(self), r)
-		answers(self, r: http.Request) -> http.Response: return ACT(model(self), r).answer
-		follows(self, was: SELF, r: http.Request) -> bool: return model(self) == ACT(model(was), r).state
-		proof fn goes_on(self, was: SELF, log: list[http.Request], r: http.Request) { }`)
+		after(self, log: list[IN]) -> bool: return model(self) == NAME_after(log)
+		` + shown + `
+		answers(self, WHAT: IN) -> OUT: return ACT(model(self), WHAT).ANSWER
+		follows(self, was: SELF, WHAT: IN) -> bool: return model(self) == ACT(model(was), WHAT).state
+		proof fn goes_on(self, was: SELF, log: list[IN], WHAT: IN) { }`)
 	p.inside(name, nil, func() {
 		for !p.is("proof") {
 			d := p.def(s.pos, true)
@@ -123,17 +140,21 @@ func (m *module) serve(s *service) {
 func (c *checker) services(m *module) {
 	for _, s := range m.services {
 		if s.by == nil {
-			c.prog.Services = append(c.prog.Services, core.Service{Pos: s.pos, Name: s.name})
+			c.prog.Services = append(c.prog.Services, core.Service{Pos: s.pos, Word: s.word, Name: s.name})
 			continue
 		}
 		c.in(context{mod: m}, func() {
 			of := c.interfaceOf(&s.of)
-			run := c.fns[of.mod.full("serve")]
-			if run == nil {
-				core.Fail(s.of.pos, "unknown-name", "%s has no fn serve", s.of.text)
+			run := "serve"
+			if s.word == "program" {
+				run = "run"
+			}
+			by := c.fns[of.mod.full(run)]
+			if by == nil {
+				core.Fail(s.of.pos, "unknown-name", "%s has no fn %s", s.of.text, run)
 			}
 			self := &core.Type{Kind: core.Named, Name: m.full(s.by.Name)}
-			c.prog.Services = append(c.prog.Services, core.Service{Pos: s.pos, Name: s.name, Run: c.fn(run, []*core.Type{self})})
+			c.prog.Services = append(c.prog.Services, core.Service{Pos: s.pos, Word: s.word, Name: s.name, Run: c.fn(by, []*core.Type{self})})
 		})
 	}
 }

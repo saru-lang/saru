@@ -276,11 +276,7 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 }
 
 func (c *checker) test(e *core.Expr) {
-	v, ok := c.variants[c.absolute(e.Name)]
-	if t := e.Args[0].Type; !ok || t.Kind != core.Named || v.of != c.made[t.Name].of {
-		core.Fail(e.Pos, "type", "%s is not a constructor of %s", e.Name, t)
-	}
-	e.Variant, e.Type = v.at, boolean
+	e.Variant, e.Type = c.variant(e.Pos, e.Args[0].Type, e.Name), boolean
 }
 
 // builtins are the methods that values have by themselves.

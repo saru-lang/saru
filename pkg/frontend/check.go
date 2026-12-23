@@ -745,7 +745,7 @@ func (c *checker) match(s *core.Stmt) {
 		root.frozen = true
 		defer func() { root.frozen = false }()
 	}
-	decl := c.arms(s.Pos, t, s.Arms)
+	decl := c.arms(s.Pos, t, &s.Arms)
 	bodies := make([]*[]*core.Stmt, len(s.Arms))
 	for i, a := range s.Arms {
 		bodies[i] = &a.Body
@@ -809,32 +809,63 @@ func (c *checker) byID(id string) *binding {
 	return nil
 }
 
-// arms resolves the constructors of a match and requires all of them, once.
-func (c *checker) arms(pos core.Pos, t *core.Type, arms []*core.Arm) *core.TypeDecl {
+// variant finds the constructor of t with a name, which may leave out the
+// module.
+func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
+	if t.Kind == core.Named && c.made[t.Name].of != nil {
+		if v, ok := c.variants[c.absolute(name)]; ok && v.of == c.made[t.Name].of {
+			return v.at
+		}
+		for i, v := range c.prog.Type(t.Name).Logic {
+			if v.Name[strings.LastIndexByte(v.Name, '.')+1:] == name {
+				return i
+			}
+		}
+	}
+	core.Fail(pos, "type", "%s is not a constructor of %s", name, t)
+	return 0
+}
+
+// arms resolves the constructors of a match and requires all of them, once. A
+// last arm for _ becomes one for each constructor that is left.
+func (c *checker) arms(pos core.Pos, t *core.Type, list *[]*core.Arm) *core.TypeDecl {
 	if t.Kind != core.Named {
 		core.Fail(pos, "type", "match takes a value of a declared type, found %s", t)
 	}
 	decl := c.prog.Type(t.Name)
 	seen := map[int]bool{}
+	arms := *list
+	var rest *core.Arm
+	if n := len(arms) - 1; n >= 0 && arms[n].Name == "_" {
+		rest, arms = arms[n], arms[:n:n]
+	}
 	for _, a := range arms {
-		v, ok := c.variants[c.absolute(a.Name)]
-		if !ok || v.of != c.made[t.Name].of {
-			core.Fail(a.Pos, "type", "%s is not a constructor of %s", a.Name, t)
-		}
-		if seen[v.at] {
+		a.Variant = c.variant(a.Pos, t, a.Name)
+		if seen[a.Variant] {
 			core.Fail(a.Pos, "duplicate", "%s is matched twice", a.Name)
 		}
-		seen[v.at] = true
-		a.Variant = v.at
-		if n := len(decl.Logic[v.at].Fields); len(a.Binds) != n {
+		seen[a.Variant] = true
+		if n := len(decl.Logic[a.Variant].Fields); len(a.Binds) != n {
 			core.Fail(a.Pos, "type", "%s has %d fields, the pattern names %d", a.Name, n, len(a.Binds))
 		}
 	}
 	for i, v := range decl.Logic {
-		if !seen[i] {
+		if seen[i] {
+			continue
+		}
+		if rest == nil {
 			core.Fail(pos, "missing-case", "the match does not cover %s", v.Name)
 		}
+		a := &core.Arm{Pos: rest.Pos, Name: v.Name, Variant: i, Body: repeated(rest.Body), Result: duplicate(rest.Result)}
+		for range v.Fields {
+			a.Binds = append(a.Binds, "_")
+		}
+		arms = append(arms, a)
 	}
+	if rest != nil && len(seen) == len(decl.Logic) {
+		core.Fail(rest.Pos, "duplicate", "nothing is left for _")
+	}
+	*list = arms
 	return decl
 }
 

@@ -302,8 +302,8 @@ func (p *parser) constant() {
 	if e.Kind == core.Neg {
 		neg, e = true, e.Args[0]
 	}
-	if e.Kind != core.Num && e.Kind != core.Real || p.src.consts[n.text] != nil {
-		core.Fail(n.pos, "constant", "a constant is declared once, as a literal number")
+	if e.Kind != core.Num && e.Kind != core.Real && (neg || e.Kind != core.Text) || p.src.consts[n.text] != nil {
+		core.Fail(n.pos, "constant", "a constant is declared once, as a literal number or text")
 	}
 	switch {
 	case neg && e.Kind == core.Real:
@@ -424,8 +424,8 @@ func (p *parser) specFile() {
 			d := p.def(t.pos, false)
 			p.defBody(d)
 			p.src.defs = append(p.src.defs, d)
-		case "service":
-			p.service(t.pos)
+		case "service", "program":
+			p.service(t.pos, t.text)
 		case "spec", "law":
 			s := &specDecl{decl{mod: p.src, pos: t.pos}, &core.Spec{Pos: t.pos, Law: t.text == "law"}}
 			s.Name = p.name().text
@@ -471,7 +471,7 @@ func (p *parser) specFile() {
 			}
 			p.src.specs = append(p.src.specs, s)
 		default:
-			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec, law or service, found %q", t.text)
+			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec, law, service or program, found %q", t.text)
 		}
 	}
 }
@@ -975,7 +975,7 @@ func (p *parser) not() *core.Expr {
 		case "is":
 			p.next()
 			e := node(core.Is, t.pos, left)
-			e.Name = p.name().text
+			e.Name = p.path().text
 			return e
 		case "in", "not":
 			// x in xs says that some element of xs is x.
