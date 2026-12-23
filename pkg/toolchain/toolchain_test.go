@@ -297,6 +297,20 @@ fn f(n: i64, m: Mixed) -> i64
     assert m.b < 4294967296 and m.c < 65536
     return ns[2] + m.a + m.b + wide
 }`,
+		"append named elements": `
+fn f(mut xs: [i64], a: i64)
+    requires len(xs) > 0
+    ensures xs == old(xs) + [a, old(xs)[0]]
+{
+    xs.append([a, xs[0]])
+}`,
+		"a list is all of itself": `
+def total(xs: list[int]) -> int: return sum(x for x in xs)
+proof fn none(xs: list[int]) ensures total(xs[:0]) == 0 { }
+proof fn whole(xs: list[int], ys: list[int], i: int)
+    requires ys == xs[:i] and i == len(xs)
+    ensures total(ys) == total(xs)
+{ assert xs[:len(xs)] == xs }`,
 		"ghost state": `
 fn f(xs: [i64]) -> i64
     ensures result == len(xs)

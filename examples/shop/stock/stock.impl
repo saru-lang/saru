@@ -53,67 +53,17 @@ proof fn wanted_small(items: list[Item], id: int, n: int)
     }
 }
 
-fn count_wanted(items: [Item], id: i64) -> i64
-    requires small(items)
-    ensures result == wanted(items, id)
-{
-    let mut n = 0
-    for i in range(len(items))
-        invariant n == wanted(items[:i], id)
-    {
-        proof wanted_small(items, id, i)
-        if items[i].product == id {
-            n += items[i].count
-        }
-    }
-    return n
-}
-
-# Where the products of the items are on the shelves.
-def places(shelves: Shelves, items: list[Item], at: list[int]) -> bool:
-    return len(at) == len(items) and all(0 <= at[k] < len(shelves) and at[k] == map.find(shelves, items[k].product, len(shelves)) for k in range(len(at)))
-
-fn find_all(shelves: map.Map[i64, Product], items: [Item], mut at: [i64]) -> bool
+fn all_known(shelves: map.Map[i64, Product], items: [Item]) -> bool
     ensures result == known(model(shelves), items)
-    ensures not result or places(model(shelves), items, at)
 {
-    at.clear()
     for i in range(len(items))
-        invariant len(at) == i and all(0 <= at[k] < len(model(shelves)) for k in range(i))
-        invariant all(at[k] == map.find(model(shelves), items[k].product, len(model(shelves))) for k in range(i))
+        invariant all(map.has(model(shelves), items[k].product) for k in range(i))
     {
-        let place = shelves.find(items[i].product)
-        if place < 0 {
-            assert not map.has(model(shelves), items[i].product)
+        if shelves.find(items[i].product) < 0 {
             return False
         }
-        at.push(place)
     }
     return True
-}
-
-# What the items cost, or -1 if there are not enough of them.
-fn price(shelves: map.Map[i64, Product], items: [Item], at: [i64]) -> i64
-    requires small(items) and in_order(model(shelves)) and places(model(shelves), items, at)
-    ensures result == (cost(model(shelves), items) if available(model(shelves), items) else -1)
-    ensures -1 <= result <= 1000000000000000
-{
-    let mut n = 0
-    for i in range(len(items))
-        invariant n == cost(model(shelves), items[:i]) and 0 <= n <= i * 1000000000000
-        invariant all(wanted(items, x.product) <= left(product(model(shelves), x.product)) for x in items[:i])
-    {
-        let p = shelves.entries()[at[i]].value
-        let count = items[i].count
-        assert p == product(model(shelves), items[i].product)
-        if count_wanted(items, items[i].product) > p.supplied - p.sold {
-            return -1
-        }
-        proof product_small(p.price, count)
-        proof one_more_cost(model(shelves), items, i)
-        n += p.price * count
-    }
-    return n
 }
 
 proof fn product_small(a: int, b: int)
@@ -181,24 +131,6 @@ proof fn one_more_back(shelves: Shelves, items: list[Item], n: int, at: int)
 
 def more_sold(e: map.Entry[int, Product], count: int) -> map.Entry[int, Product]:
     return e.with(value = e.value.with(sold = e.value.sold + count))
-
-fn sell_items(mut shelves: map.Map[i64, Product], items: [Item], at: [i64])
-    requires small(items) and in_order(model(shelves)) and places(model(shelves), items, at)
-    ensures model(shelves) == sell(model(old(shelves)), items)
-{
-    ghost let before = model(shelves)
-    proof nothing_sold(before, items)
-    for i in range(len(items))
-        invariant model(shelves) == sell(before, items[:i])
-    {
-        let p = shelves.entries()[at[i]].value.clone()
-        proof wanted_small(items, items[i].product, i)
-        proof one_more_sold(before, items, i, at[i])
-        shelves.set_value(at[i], Product(p.price, p.supplied, p.sold + items[i].count))
-        assert model(shelves)[at[i]] == more_sold(sell(before, items[:i])[at[i]], items[i].count)
-    }
-    assert items[:len(items)] == items
-}
 
 fn take_back_items(mut shelves: map.Map[i64, Product], items: [Item])
     requires small(items) and in_order(model(shelves)) and known(model(shelves), items)
@@ -280,4 +212,126 @@ proof fn known_with_more(shelves: Shelves, e: map.Entry[int, Product], items: li
         assert map.has(shelves, items[i].product)
         proof map.has_with_more(shelves, e, items[i].product)
     }
+}
+
+# Whether each product so far asked for is there often enough.
+def enough(shelves: Shelves, items: list[Item], n: int) -> bool:
+    return all(wanted(items[:n], items[k].product) <= left(product(shelves, items[k].product)) for k in range(n))
+
+proof fn wanted_grows(items: list[Item], id: int, n: int, m: int)
+    requires small(items) and 0 <= n <= m <= len(items)
+    ensures wanted(items[:n], id) <= wanted(items[:m], id)
+    decreases m
+{
+    if n < m {
+        proof wanted_grows(items, id, n, m - 1)
+        proof one_more_wanted(items, id, m - 1)
+    }
+}
+
+proof fn not_enough(shelves: Shelves, items: list[Item], n: int)
+    requires small(items) and 0 <= n < len(items)
+    requires wanted(items[:n], items[n].product) + items[n].count > left(product(shelves, items[n].product))
+    ensures not available(shelves, items)
+{
+    proof one_more_wanted(items, items[n].product, n)
+    proof wanted_grows(items, items[n].product, n + 1, len(items))
+    assert items[:len(items)] == items
+    assert wanted(items, items[n].product) > left(product(shelves, items[n].product))
+}
+
+proof fn enough_with(shelves: Shelves, items: list[Item], n: int)
+    requires small(items) and 0 <= n < len(items) and enough(shelves, items, n)
+    requires wanted(items[:n], items[n].product) + items[n].count <= left(product(shelves, items[n].product))
+    ensures enough(shelves, items, n + 1)
+{
+    assert all(wanted(items[:n + 1], items[k].product) <= left(product(shelves, items[k].product)) for k in range(n + 1)) {
+        proof one_more_wanted(items, items[k].product, n)
+    }
+}
+
+proof fn known_with(shelves: Shelves, items: list[Item], n: int)
+    requires 0 <= n < len(items) and known(shelves, items[:n]) and map.has(shelves, items[n].product)
+    ensures known(shelves, items[:n + 1])
+{
+    assert all(map.has(shelves, items[:n + 1][k].product) for k in range(n + 1)) {
+        assert k == n or items[:n][k] == items[k]
+    }
+}
+
+proof fn unknown_at(shelves: Shelves, items: list[Item], n: int)
+    requires 0 <= n < len(items) and not map.has(shelves, items[n].product)
+    ensures not known(shelves, items)
+{
+}
+
+# The fields of the entry for a product after some items are sold.
+proof fn sold_so_far(shelves: Shelves, items: list[Item], id: int, at: int)
+    requires map.unique(shelves) and at == map.find(shelves, id, len(shelves)) and at >= 0
+    ensures map.find(sell(shelves, items), id, len(shelves)) == at and at < len(shelves)
+    ensures sell(shelves, items)[at].value == product(shelves, id).with(sold = product(shelves, id).sold + wanted(items, id))
+{
+    proof map.find_by_keys(shelves, sell(shelves, items), id, len(shelves))
+}
+
+# Sells all the items and gives what they cost, or sells nothing and gives -1
+# if a product is unknown and -2 if there is not enough of one.
+fn sell_items(mut shelves: map.Map[i64, Product], items: [Item]) -> i64
+    requires small(items) and in_order(model(shelves))
+    ensures -2 <= result <= 1000000000000000
+    ensures (result == -1) == (not known(model(old(shelves)), items))
+    ensures result == -1 or (result == -2) == (not available(model(old(shelves)), items))
+    ensures result >= 0 or model(shelves) == model(old(shelves))
+    ensures result < 0 or model(shelves) == sell(model(old(shelves)), items) and result == cost(model(old(shelves)), items)
+{
+    ghost let before = model(shelves)
+    proof nothing_sold(before, items)
+    let mut n = 0
+    for i in range(len(items))
+        invariant model(shelves) == sell(before, items[:i]) and known(before, items[:i]) and enough(before, items, i)
+        invariant n == cost(before, items[:i]) and 0 <= n <= i * 1000000000000
+    {
+        assert available(before, items[:i])
+        proof can_give_back(before, items[:i])
+        proof map.find_by_keys(before, model(shelves), items[i].product, len(before))
+        let at = shelves.find(items[i].product)
+        let count = items[i].count
+        if at < 0 {
+            proof unknown_at(before, items, i)
+            take_back_items(mut shelves, items[:i])
+            return -1
+        }
+        proof sold_so_far(before, items[:i], items[i].product, at)
+        let p = shelves.entries()[at].value.clone()
+        assert 0 <= p.price <= LIMIT and 0 <= p.sold <= p.supplied <= LIMIT
+        if count > p.supplied - p.sold {
+            proof not_enough(before, items, i)
+            take_back_items(mut shelves, items[:i])
+            if not all_known(shelves, items) {
+                return -1
+            }
+            return -2
+        }
+        proof wanted_small(items, items[i].product, i)
+        proof enough_with(before, items, i)
+        proof known_with(before, items, i)
+        proof one_more_sold(before, items, i, at)
+        proof product_small(p.price, count)
+        proof one_more_cost(before, items, i)
+        shelves.set_value(at, Product(p.price, p.supplied, p.sold + count))
+        assert model(shelves)[at] == more_sold(sell(before, items[:i])[at], count)
+        n += p.price * count
+    }
+    assert items[:len(items)] == items
+    return n
+}
+
+proof fn can_give_back(before: Shelves, items: list[Item])
+    requires small(items) and in_order(before) and known(before, items) and available(before, items)
+    ensures in_order(sell(before, items)) and known(sell(before, items), items)
+    ensures take_back(sell(before, items), items) == before
+{
+    proof in_order_after_selling(before, items)
+    proof still_known(before, sell(before, items), items)
+    proof taking_back_undoes_selling(before, items)
 }

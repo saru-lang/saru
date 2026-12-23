@@ -123,7 +123,7 @@ struct Store {
         return Stocked
     }
 
-    fn order(mut self, customer: i64, items: [stock.Item], mut places: [i64]) -> Answer
+    fn order(mut self, customer: i64, items: [stock.Item]) -> Answer
         requires stock.small(items) and 0 <= customer <= LIMIT
         ensures Outcome(model(self), result) == order(model(old(self)), customer, items)
     {
@@ -133,25 +133,26 @@ struct Store {
         if at < 0 {
             return Refused("unknown customer")
         }
-        let known = stock.find_all(self.shelves, items, mut places)
-        if not known {
+        let held = self.money.entries()[at].value
+        let total = stock.sell_items(mut self.shelves, items)
+        if total == -1 {
+            proof order_of_unknown(before, customer, items)
             return Refused("unknown product")
         }
-        let total = stock.price(self.shelves, items, places)
-        if total < 0 {
+        if total == -2 {
             proof order_without_stock(before, customer, items)
             return Refused("not enough in stock")
         }
-        let held = self.money.entries()[at].value
         assert held == map.get(before.money, customer, 0)
         proof order_with_stock(before, customer, items, total)
         if total > held {
+            proof stock.can_give_back(before.shelves, items)
+            stock.take_back_items(mut self.shelves, items)
             return Refused("not enough money")
         }
         proof bounded(before, at)
         proof paid(before.money, customer, -total)
         self.money.set_value(at, held - total)
-        stock.sell_items(mut self.shelves, items, places)
         self.till += total
         self.orders.add(customer, items, total)
         return Sold(self.orders.count() - 1, total)
@@ -181,6 +182,13 @@ struct Store {
         self.orders.mark_refunded(id)
         return Refunded(total)
     }
+}
+
+proof fn order_of_unknown(shop: Shop, customer: int, items: list[stock.Item])
+    requires map.has(shop.money, customer) and not stock.known(shop.shelves, items)
+    ensures order(shop, customer, items) == refuse(shop, "unknown product")
+{
+    assert not all(map.has(shop.shelves, i.product) for i in items)
 }
 
 proof fn order_without_stock(shop: Shop, customer: int, items: list[stock.Item])
@@ -277,7 +285,7 @@ fn read_items(ns: [i64], mut items: [stock.Item])
 }
 
 # What performing requests needs for a while. It is kept to be used again.
-struct Desk { ns: [i64], items: [stock.Item], places: [i64] }
+struct Desk { ns: [i64], items: [stock.Item] }
 
 proof fn first_part(line: bytes, end: int)
     requires 0 <= end <= len(line) and text.split(line, ',') == [line[:end]] + (text.split(line[end + 1:], ',') if end < len(line) else [])
@@ -342,7 +350,7 @@ fn perform(mut store: Store, mut desk: Desk, line: bytes) -> Answer
         proof asks_order(word, desk.ns)
         read_items(desk.ns, mut desk.items)
         proof small_items(desk.ns)
-        return store.order(desk.ns[0], desk.items, mut desk.places)
+        return store.order(desk.ns[0], desk.items)
     }
     if word == "refund" and n == 1 {
         assert request(line) == NewRefund(desk.ns[0])
@@ -402,7 +410,7 @@ fn shop(input: bytes) -> bytes
 {
     ghost let mut done: list[bytes] = []
     let mut store = Store.new()
-    let mut desk = Desk([], [], [])
+    let mut desk = Desk([], [])
     let mut out: bytes = []
     let mut rest: view bytes = input
     let mut more = True
