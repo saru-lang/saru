@@ -1,0 +1,351 @@
+package kernel
+
+import (
+	"fmt"
+	"math/big"
+	"sort"
+	"strings"
+	"sync"
+)
+
+type Sort uint8
+
+const (
+	Int Sort = iota
+	Bool
+	List
+)
+
+type Op uint8
+
+const (
+	OpVar Op = iota
+	OpNum
+	OpAdd
+	OpMul
+	OpDiv
+	OpMod
+	OpIte
+	OpLen
+	OpAt
+	OpSet
+	OpApp
+	OpTrue
+	OpFalse
+	OpLe
+	OpEq
+	OpNot
+	OpAnd
+	OpOr
+	OpForall
+)
+
+type Term struct {
+	Op   Op
+	Sort Sort
+	Name string
+	Num  *big.Int
+	Args []*Term
+
+	key  int
+	poly *Poly
+	free map[string]bool
+}
+
+func Var(name string, s Sort) *Term { return &Term{Op: OpVar, Sort: s, Name: name} }
+func Num(n int64) *Term             { return BigNum(big.NewInt(n)) }
+func BigNum(n *big.Int) *Term       { return &Term{Op: OpNum, Num: n} }
+func Add(a ...*Term) *Term          { return &Term{Op: OpAdd, Args: a} }
+func Mul(a, b *Term) *Term          { return &Term{Op: OpMul, Args: []*Term{a, b}} }
+func Sub(a, b *Term) *Term          { return Add(a, Mul(Num(-1), b)) }
+func Div(a, b *Term) *Term          { return &Term{Op: OpDiv, Args: []*Term{a, b}} }
+func Mod(a, b *Term) *Term          { return &Term{Op: OpMod, Args: []*Term{a, b}} }
+func Ite(c, a, b *Term) *Term       { return &Term{Op: OpIte, Args: []*Term{c, a, b}} }
+func Len(l *Term) *Term             { return &Term{Op: OpLen, Args: []*Term{l}} }
+func At(l, i *Term) *Term           { return &Term{Op: OpAt, Args: []*Term{l, i}} }
+func Set(l, i, v *Term) *Term {
+	return &Term{Op: OpSet, Sort: List, Args: []*Term{l, i, v}}
+}
+func App(name string, s Sort, args ...*Term) *Term {
+	return &Term{Op: OpApp, Sort: s, Name: name, Args: args}
+}
+func True() *Term          { return &Term{Op: OpTrue, Sort: Bool} }
+func False() *Term         { return &Term{Op: OpFalse, Sort: Bool} }
+func Le(a, b *Term) *Term  { return &Term{Op: OpLe, Sort: Bool, Args: []*Term{a, b}} }
+func Lt(a, b *Term) *Term  { return Le(Add(a, Num(1)), b) }
+func Eq(a, b *Term) *Term  { return &Term{Op: OpEq, Sort: Bool, Args: []*Term{a, b}} }
+func And(a ...*Term) *Term { return &Term{Op: OpAnd, Sort: Bool, Args: a} }
+func Or(a ...*Term) *Term  { return &Term{Op: OpOr, Sort: Bool, Args: a} }
+func Implies(a, b *Term) *Term {
+	return Or(Not(a), b)
+}
+func Iff(a, b *Term) *Term { return Or(And(a, b), And(Not(a), Not(b))) }
+func Not(a *Term) *Term {
+	switch a.Op {
+	case OpNot:
+		return a.Args[0]
+	case OpTrue:
+		return False()
+	case OpFalse:
+		return True()
+	}
+	return &Term{Op: OpNot, Sort: Bool, Args: []*Term{a}}
+}
+func Forall(bound, body *Term) *Term {
+	return &Term{Op: OpForall, Sort: Bool, Args: []*Term{bound, body}}
+}
+
+func IsBound(name string) bool { return strings.HasPrefix(name, "#") }
+
+func (t *Term) Free() map[string]bool {
+	if t.free != nil {
+		return t.free
+	}
+	free := map[string]bool{}
+	if t.Op == OpVar {
+		free[t.Name] = true
+	}
+	for _, a := range t.Args {
+		for n := range a.Free() {
+			free[n] = true
+		}
+	}
+	if t.Op == OpForall {
+		delete(free, t.Args[0].Name)
+	}
+	t.free = free
+	return free
+}
+
+func (t *Term) Closed() bool {
+	for n := range t.Free() {
+		if IsBound(n) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *Term) Subst(m map[string]*Term) *Term {
+	touched := false
+	for n := range t.Free() {
+		if m[n] != nil {
+			touched = true
+			break
+		}
+	}
+	if !touched {
+		return t
+	}
+	if t.Op == OpVar {
+		return m[t.Name]
+	}
+	if t.Op == OpForall && m[t.Args[0].Name] != nil {
+		inner := map[string]*Term{}
+		for k, v := range m {
+			if k != t.Args[0].Name {
+				inner[k] = v
+			}
+		}
+		return Forall(t.Args[0], t.Args[1].Subst(inner))
+	}
+	args := make([]*Term, len(t.Args))
+	for i, a := range t.Args {
+		args[i] = a.Subst(m)
+	}
+	return &Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args}
+}
+
+var interned = struct {
+	sync.Mutex
+	ids map[string]int
+}{ids: map[string]int{}}
+
+func intern(s string) int {
+	interned.Lock()
+	defer interned.Unlock()
+	id, ok := interned.ids[s]
+	if !ok {
+		id = len(interned.ids) + 1
+		interned.ids[s] = id
+	}
+	return id
+}
+
+func (t *Term) Key() int {
+	if t.key != 0 {
+		return t.key
+	}
+	switch {
+	case t.Op == OpLe:
+		t.key = intern("le:" + polyText(Sub(t.Args[1], t.Args[0]).Poly()))
+	case t.Op == OpEq:
+		x := polyText(Sub(t.Args[1], t.Args[0]).Poly())
+		y := polyText(Sub(t.Args[0], t.Args[1]).Poly())
+		if y < x {
+			x = y
+		}
+		t.key = intern("eq:" + x)
+	case t.Sort == Int:
+		p := t.Poly()
+		if len(p.Coef) == 1 && p.Const.Sign() == 0 {
+			for k, c := range p.Coef {
+				if c.Cmp(big.NewInt(1)) == 0 {
+					t.key = k
+					return k
+				}
+			}
+		}
+		t.key = intern("poly:" + polyText(p))
+	default:
+		t.key = t.structKey()
+	}
+	return t.key
+}
+
+func (t *Term) structKey() int {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d:%d:%s", t.Op, t.Sort, t.Name)
+	for _, a := range t.Args {
+		fmt.Fprintf(&b, ",%d", a.Key())
+	}
+	return intern(b.String())
+}
+
+type Poly struct {
+	Const *big.Int
+	Coef  map[int]*big.Int
+	Atoms map[int]*Term
+}
+
+func (p *Poly) add(q *Poly, scale *big.Int) {
+	p.Const.Add(p.Const, new(big.Int).Mul(q.Const, scale))
+	for k, c := range q.Coef {
+		sum := new(big.Int).Mul(c, scale)
+		if old := p.Coef[k]; old != nil {
+			sum.Add(sum, old)
+		}
+		if sum.Sign() == 0 {
+			delete(p.Coef, k)
+			delete(p.Atoms, k)
+			continue
+		}
+		p.Coef[k] = sum
+		p.Atoms[k] = q.Atoms[k]
+	}
+}
+
+func (p *Poly) Keys() []int {
+	keys := make([]int, 0, len(p.Coef))
+	for k := range p.Coef {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
+}
+
+func polyText(p *Poly) string {
+	var b strings.Builder
+	b.WriteString(p.Const.String())
+	for _, k := range p.Keys() {
+		fmt.Fprintf(&b, "+%s*%d", p.Coef[k], k)
+	}
+	return b.String()
+}
+
+func newPoly() *Poly {
+	return &Poly{Const: new(big.Int), Coef: map[int]*big.Int{}, Atoms: map[int]*Term{}}
+}
+
+func atomPoly(t *Term, key int) *Poly {
+	p := newPoly()
+	p.Coef[key] = big.NewInt(1)
+	p.Atoms[key] = t
+	return p
+}
+
+func (t *Term) Poly() *Poly {
+	if t.poly != nil {
+		return t.poly
+	}
+	p := newPoly()
+	switch t.Op {
+	case OpNum:
+		p.Const.Set(t.Num)
+	case OpAdd:
+		for _, a := range t.Args {
+			p.add(a.Poly(), big.NewInt(1))
+		}
+	case OpMul:
+		x, y := t.Args[0].Poly(), t.Args[1].Poly()
+		switch {
+		case len(x.Coef) == 0:
+			p.add(y, x.Const)
+		case len(y.Coef) == 0:
+			p.add(x, y.Const)
+		default:
+			a, b := t.Args[0].Key(), t.Args[1].Key()
+			if a > b {
+				a, b = b, a
+			}
+			p = atomPoly(t, intern(fmt.Sprintf("mul:%d,%d", a, b)))
+		}
+	default:
+		p = atomPoly(t, t.structKey())
+	}
+	t.poly = p
+	return p
+}
+
+func (t *Term) String() string {
+	arg := func(i int) string { return t.Args[i].String() }
+	join := func(sep string) string {
+		parts := make([]string, len(t.Args))
+		for i := range t.Args {
+			parts[i] = arg(i)
+		}
+		return strings.Join(parts, sep)
+	}
+	switch t.Op {
+	case OpVar:
+		return t.Name
+	case OpNum:
+		return t.Num.String()
+	case OpAdd:
+		return "(" + strings.ReplaceAll(join(" + "), "+ -", "- ") + ")"
+	case OpMul:
+		if t.Args[0].Op == OpNum && t.Args[0].Num.Cmp(big.NewInt(-1)) == 0 {
+			return "-" + arg(1)
+		}
+		return join(" * ")
+	case OpDiv:
+		return "(" + join(" / ") + ")"
+	case OpMod:
+		return "(" + join(" % ") + ")"
+	case OpIte:
+		return "(" + arg(1) + " if " + arg(0) + " else " + arg(2) + ")"
+	case OpLen:
+		return "len(" + arg(0) + ")"
+	case OpAt:
+		return arg(0) + "[" + arg(1) + "]"
+	case OpSet:
+		return "set(" + join(", ") + ")"
+	case OpApp:
+		return t.Name + "(" + join(", ") + ")"
+	case OpTrue:
+		return "True"
+	case OpFalse:
+		return "False"
+	case OpLe:
+		return join(" <= ")
+	case OpEq:
+		return join(" == ")
+	case OpNot:
+		return "not (" + arg(0) + ")"
+	case OpAnd:
+		return "(" + join(" and ") + ")"
+	case OpOr:
+		return "(" + join(" or ") + ")"
+	}
+	return "all(" + arg(1) + " for " + arg(0) + ")"
+}
