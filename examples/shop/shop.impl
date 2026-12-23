@@ -1,0 +1,565 @@
+use std.map
+use std.text
+use stock
+
+struct Order { customer: i64, items: [stock.Item], total: i64, refunded: bool }
+
+enum Answer {
+    Welcome
+    Stocked
+    Sold(order: i64, total: i64)
+    Refunded(total: i64)
+    Refused(why: bytes)
+}
+
+struct Store {
+    private money: map.Map[i64, i64]
+    private shelves: map.Map[i64, stock.Product]
+    private orders: [Order]
+    private till: i64
+
+    model Shop(model(self.money), model(self.shelves), self.orders, self.till)
+    always fair(Shop(model(self.money), model(self.shelves), self.orders, self.till))
+
+    fn new() -> Store
+        ensures model(result) == Shop([], [], [], 0)
+    {
+        return Store(map.Map[i64, i64].new(), map.Map[i64, stock.Product].new(), [], 0)
+    }
+
+    fn add_customer(mut self, id: i64, money: i64) -> Answer
+        requires 0 <= money <= LIMIT
+        ensures Outcome(model(self), result) == add_customer(model(old(self)), id, money)
+    {
+        proof fair_after_customer(model(self), id, money)
+        if self.money.find(id) >= 0 {
+            return Refused("customer exists")
+        }
+        if self.money.count() >= LIMIT {
+            return Refused("too many customers")
+        }
+        self.money.add(id, money)
+        return Welcome
+    }
+
+    fn add_product(mut self, id: i64, price: i64, count: i64) -> Answer
+        requires 0 <= price <= LIMIT and 0 <= count <= LIMIT
+        ensures Outcome(model(self), result) == add_product(model(old(self)), id, price, count)
+    {
+        proof fair_after_product(model(self), id, price, count)
+        if self.shelves.find(id) >= 0 {
+            return Refused("product exists")
+        }
+        self.shelves.add(id, stock.Product(price, count, 0))
+        return Stocked
+    }
+
+    fn order(mut self, customer: i64, take items: [stock.Item]) -> Answer
+        requires stock.small(items)
+        ensures Outcome(model(self), result) == order(model(old(self)), customer, items)
+    {
+        ghost let before = model(self)
+        proof fair_after_order(before, customer, items)
+        let at = self.money.find(customer)
+        if at < 0 {
+            return Refused("unknown customer")
+        }
+        if not stock.all_known(self.shelves, items) {
+            return Refused("unknown product")
+        }
+        if not stock.can_sell(self.shelves, items) {
+            return Refused("not enough in stock")
+        }
+        let total = stock.total_cost(self.shelves, items)
+        let held = self.money.entries()[at].value
+        assert held == map.get(before.money, customer, 0)
+        proof order_with_stock(before, customer, items, total)
+        if total > held {
+            return Refused("not enough money")
+        }
+        proof bounded(before, at)
+        proof paid(before.money, customer, -total)
+        self.money.set_value(at, held - total)
+        stock.sell_items(mut self.shelves, items)
+        self.till += total
+        self.orders.push(Order(customer, items, total, False))
+        return Sold(len(self.orders) - 1, total)
+    }
+
+    fn refund(mut self, id: i64) -> Answer
+        ensures Outcome(model(self), result) == refund(model(old(self)), id)
+    {
+        ghost let before = model(self)
+        proof fair_after_refund(before, id)
+        if id < 0 or id >= len(self.orders) {
+            return Refused("unknown order")
+        }
+        if self.orders[id].refunded {
+            return Refused("refunded already")
+        }
+        let customer = self.orders[id].customer
+        let total = self.orders[id].total
+        assert fits(before, before.orders[id])
+        proof part(before.orders, 0, id, len(before.orders))
+        let at = self.money.find(customer)
+        proof bounded(before, at)
+        proof paid(before.money, customer, total)
+        self.money.set_value(at, self.money.entries()[at].value + total)
+        stock.take_back_items(mut self.shelves, self.orders[id].items)
+        self.till -= total
+        self.orders[id].refunded = True
+        return Refunded(total)
+    }
+}
+
+proof fn order_with_stock(shop: Shop, customer: int, items: list[stock.Item], total: int)
+    requires map.has(shop.money, customer) and stock.known(shop.shelves, items) and stock.available(shop.shelves, items)
+    requires total == stock.cost(shop.shelves, items)
+    ensures total <= map.get(shop.money, customer, 0) or order(shop, customer, items) == refuse(shop, "not enough money")
+    ensures total > map.get(shop.money, customer, 0) or order(shop, customer, items) == Outcome(Shop(pay(shop.money, customer, -total), stock.sell(shop.shelves, items), shop.orders + [Order(customer, items, total, False)], shop.till + total), Sold(len(shop.orders), total))
+{
+    assert all(map.has(shop.shelves, i.product) for i in items)
+}
+
+# All sums of money stay far below what an i64 holds.
+proof fn bounded(shop: Shop, at: int)
+    requires fair(shop) and 0 <= at < len(shop.money)
+    ensures 0 <= shop.till and 0 <= shop.money[at].value and shop.till + shop.money[at].value <= 1000000000000
+{
+    assert all(0 <= o.total and stock.small(o.items) for o in shop.orders) {
+        assert fits(shop, o)
+    }
+    proof part(shop.orders, 0, 0, len(shop.orders))
+    proof share(shop.money, at, len(shop.money))
+}
+
+fn read_amounts(parts: [view bytes]) -> [i64]
+    requires all(amount(p) for p in parts[1:])
+    ensures result == [text.number(p) for p in parts[1:]]
+{
+    let mut out: [i64] = []
+    for i in range(1, len(parts))
+        invariant out == [text.number(p) for p in parts[1:i]]
+    {
+        out.push(text.number(parts[i]))
+    }
+    return out
+}
+
+fn all_amounts(parts: [view bytes]) -> bool
+    ensures result == all(amount(p) for p in parts[1:])
+{
+    for i in range(1, len(parts))
+        invariant all(amount(parts[k]) for k in range(1, i))
+    {
+        if not text.is_number(parts[i]) or text.number(parts[i]) > LIMIT {
+            return False
+        }
+    }
+    return True
+}
+
+fn read_items(ns: [i64]) -> [stock.Item]
+    requires len(ns) % 2 == 1
+    ensures result == items_of(ns)
+{
+    let mut out: [stock.Item] = []
+    for i in range(len(ns) // 2)
+        invariant out == items_of(ns)[:i]
+    {
+        out.push(stock.Item(ns[2 * i + 1], ns[2 * i + 2]))
+    }
+    return out
+}
+
+fn perform(mut store: Store, line: bytes) -> Answer
+    ensures Outcome(model(store), result) == perform(model(old(store)), request(line))
+{
+    let parts = text.split(line, ',')
+    if not all_amounts(parts) {
+        return Refused("unreadable")
+    }
+    let ns = read_amounts(parts)
+    proof request_in_bounds(line)
+    if parts[0] == "customer" and len(ns) == 2 {
+        return store.add_customer(ns[0], ns[1])
+    }
+    if parts[0] == "product" and len(ns) == 3 {
+        return store.add_product(ns[0], ns[1], ns[2])
+    }
+    if parts[0] == "order" and 3 <= len(ns) and len(ns) < 1000 and len(ns) % 2 == 1 {
+        return store.order(ns[0], read_items(ns))
+    }
+    if parts[0] == "refund" and len(ns) == 1 {
+        return store.refund(ns[0])
+    }
+    return Refused("unreadable")
+}
+
+fn write_answer(mut out: bytes, a: Answer)
+    ensures out == old(out) + answer_text(a)
+{
+    match a {
+        Welcome => {
+            out.append("welcome")
+        }
+        Stocked => {
+            out.append("stocked")
+        }
+        Sold(id, total) => {
+            out.append("order ")
+            text.append_int(mut out, id)
+            out.append(" costs ")
+            text.append_int(mut out, total)
+        }
+        Refunded(total) => {
+            out.append("refunded ")
+            text.append_int(mut out, total)
+        }
+        Refused(why) => {
+            out.append("refused: ")
+            out.append(why)
+        }
+    }
+}
+
+fn shop(input: bytes) -> bytes
+    implements shop
+{
+    let lines = text.split(input, '\n')
+    let mut store = Store.new()
+    let mut out: bytes = []
+    for i in range(len(lines))
+        invariant model(store) == day(lines, i).shop and out == day(lines, i).said
+    {
+        if len(lines[i]) > 0 {
+            let answer = perform(mut store, lines[i])
+            write_answer(mut out, answer)
+            out.push('\n')
+        }
+    }
+    return out
+}
+
+# What holds of the shop between requests, which is a little more than the
+# spec promises. It also bounds all numbers.
+def fair(shop: Shop) -> bool:
+    return sound(shop) and stock.in_order(shop.shelves)
+        and map.unique(shop.money) and len(shop.money) <= LIMIT and worth(shop) <= LIMIT * len(shop.money)
+        and all(fits(shop, o) for o in shop.orders)
+
+def fits(shop: Shop, o: Order) -> bool:
+    return 0 <= o.total and stock.small(o.items) and stock.known(shop.shelves, o.items)
+        and map.has(shop.money, o.customer)
+
+# One account holds no more than all together.
+proof fn share(money: map.Table[int, int], at: int, n: int)
+    requires all(0 <= e.value for e in money) and 0 <= n <= len(money)
+    ensures 0 <= sum(e.value for e in money[:n])
+    ensures not 0 <= at < n or money[at].value <= sum(e.value for e in money[:n])
+    decreases n
+{
+    if n > 0 {
+        proof share(money, at, n - 1)
+    }
+}
+
+# One order costs no more and holds no more units than all together.
+proof fn part(orders: list[Order], product: int, at: int, n: int)
+    requires all(0 <= o.total and stock.small(o.items) for o in orders) and 0 <= n <= len(orders)
+    ensures 0 <= earned(orders[:n]) and 0 <= ordered(orders[:n], product)
+    ensures not 0 <= at < n or orders[at].refunded or orders[at].total <= earned(orders[:n])
+    ensures not 0 <= at < n or orders[at].refunded or stock.wanted(orders[at].items, product) <= ordered(orders[:n], product)
+    decreases n
+{
+    if n > 0 {
+        proof part(orders, product, at, n - 1)
+        proof stock.wanted_small(orders[n - 1].items, product, len(orders[n - 1].items))
+    }
+}
+
+# Paying changes one account.
+proof fn paid(money: map.Table[int, int], customer: int, amount: int)
+    requires map.has(money, customer)
+    ensures pay(money, customer, amount) == set(money, map.find(money, customer, len(money)), map.Entry(customer, map.get(money, customer, 0) + amount))
+    ensures sum(e.value for e in pay(money, customer, amount)) == sum(e.value for e in money) + amount
+{
+}
+
+proof fn paid_anyone(money: map.Table[int, int], customer: int, amount: int)
+    ensures sum(e.value for e in pay(money, customer, amount)) == sum(e.value for e in money) + amount
+{
+    if map.has(money, customer) {
+        proof paid(money, customer, amount)
+    }
+}
+
+proof fn money_is_kept(shop: Shop, r: Request)
+    implements money_is_kept
+{
+    match r {
+        NewOrder(customer, items) => {
+            proof paid_anyone(shop.money, customer, -stock.cost(shop.shelves, items))
+        }
+        NewRefund(id) => {
+            if 0 <= id < len(shop.orders) {
+                proof paid_anyone(shop.money, shop.orders[id].customer, shop.orders[id].total)
+            }
+        }
+        NewCustomer(id, money) => { }
+        NewProduct(id, price, count) => { }
+        Unreadable => { }
+    }
+}
+
+proof fn refund_undoes_order(shop: Shop, customer: int, items: list[stock.Item])
+    implements refund_undoes_order
+{
+    ghost let total = stock.cost(shop.shelves, items)
+    proof stock.taking_back_undoes_selling(shop.shelves, items)
+    proof got(shop.money, customer, -total)
+    proof got(pay(shop.money, customer, -total), customer, total)
+}
+
+proof fn got(money: map.Table[int, int], customer: int, amount: int)
+    requires map.has(money, customer)
+    ensures map.get(pay(money, customer, amount), customer, 0) == map.get(money, customer, 0) + amount
+    ensures map.has(pay(money, customer, amount), customer)
+{
+    proof paid(money, customer, amount)
+    proof map.find_by_keys(money, pay(money, customer, amount), customer, len(money))
+}
+
+# Paying keeps the customers and, if enough is there, keeps them out of debt.
+proof fn fair_after_paying(money: map.Table[int, int], customer: int, amount: int)
+    requires map.unique(money) and all(0 <= e.value for e in money) and map.has(money, customer)
+    requires 0 <= map.get(money, customer, 0) + amount
+    ensures map.unique(pay(money, customer, amount)) and all(0 <= e.value for e in pay(money, customer, amount))
+    ensures same_customers(money, pay(money, customer, amount))
+{
+    proof paid(money, customer, amount)
+    proof map.unique_by_keys(money, pay(money, customer, amount))
+}
+
+def same_customers(a: map.Table[int, int], b: map.Table[int, int]) -> bool:
+    return len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+
+proof fn still_fits(before: Shop, after: Shop, o: Order)
+    requires same_customers(before.money, after.money) and stock.same_products(before.shelves, after.shelves)
+    requires fits(before, o)
+    ensures fits(after, o)
+{
+    proof map.find_by_keys(before.money, after.money, o.customer, len(before.money))
+    proof stock.still_known(before.shelves, after.shelves, o.items)
+}
+
+proof fn fair_with_order(shop: Shop, o: Order, after: Shop)
+    requires fair(shop) and fits(shop, o) and not o.refunded and stock.available(shop.shelves, o.items)
+    requires o.total <= map.get(shop.money, o.customer, 0)
+    requires after == Shop(pay(shop.money, o.customer, -o.total), stock.sell(shop.shelves, o.items), shop.orders + [o], shop.till + o.total)
+    ensures fair(after)
+{
+    proof fair_after_paying(shop.money, o.customer, -o.total)
+    proof paid(shop.money, o.customer, -o.total)
+    proof stock.in_order_after_selling(shop.shelves, o.items)
+    assert all(fits(after, p) for p in after.orders) {
+        assert fits(shop, p)
+        proof still_fits(shop, after, p)
+    }
+    assert earned(shop.orders + [o]) == earned(shop.orders) + o.total
+    assert all(after.shelves[k].value.sold == ordered(after.orders, after.shelves[k].key) for k in range(len(after.shelves))) {
+        assert shop.shelves[k].value.sold == ordered(shop.orders, shop.shelves[k].key)
+        assert ordered(shop.orders + [o], shop.shelves[k].key) == ordered(shop.orders, shop.shelves[k].key) + stock.wanted(o.items, shop.shelves[k].key)
+    }
+    assert sound(after)
+}
+
+proof fn fair_after_order(shop: Shop, customer: int, items: list[stock.Item])
+    requires fair(shop) and stock.small(items)
+    ensures fair(order(shop, customer, items).shop)
+{
+    if order(shop, customer, items).answer is Sold {
+        ghost let o = Order(customer, items, stock.cost(shop.shelves, items), False)
+        proof stock.cost_positive(shop.shelves, items, len(items))
+        proof fair_with_order(shop, o, order(shop, customer, items).shop)
+    }
+}
+
+proof fn fair_with_refund(shop: Shop, id: int, o: Order, after: Shop)
+    requires fair(shop) and 0 <= id < len(shop.orders) and o == shop.orders[id] and not o.refunded
+    requires after == Shop(pay(shop.money, o.customer, o.total), stock.take_back(shop.shelves, o.items), set(shop.orders, id, o.with(refunded = True)), shop.till - o.total)
+    ensures fair(after)
+{
+    assert fits(shop, o)
+    proof fair_after_paying(shop.money, o.customer, o.total)
+    proof paid(shop.money, o.customer, o.total)
+    assert all(stock.wanted(o.items, shop.shelves[k].key) <= shop.shelves[k].value.sold for k in range(len(shop.shelves))) {
+        proof part(shop.orders, shop.shelves[k].key, id, len(shop.orders))
+    }
+    proof stock.in_order_after_return(shop.shelves, o.items)
+    assert all(fits(after, after.orders[k]) for k in range(len(after.orders))) {
+        assert fits(shop, shop.orders[k])
+        proof still_fits(shop, after, shop.orders[k])
+    }
+    assert earned(after.orders) == earned(shop.orders) - o.total
+    assert all(after.shelves[k].value.sold == ordered(after.orders, after.shelves[k].key) for k in range(len(after.shelves))) {
+        assert shop.shelves[k].value.sold == ordered(shop.orders, shop.shelves[k].key)
+        assert ordered(after.orders, shop.shelves[k].key) == ordered(shop.orders, shop.shelves[k].key) - stock.wanted(o.items, shop.shelves[k].key)
+    }
+    assert sound(after)
+}
+
+proof fn fair_after_refund(shop: Shop, id: int)
+    requires fair(shop)
+    ensures fair(refund(shop, id).shop)
+{
+    if refund(shop, id).answer is Refunded {
+        proof fair_with_refund(shop, id, shop.orders[id], refund(shop, id).shop)
+    }
+}
+
+# No order holds a product that there is not.
+proof fn not_ordered(shop: Shop, id: int, n: int)
+    requires all(fits(shop, o) for o in shop.orders) and not map.has(shop.shelves, id) and 0 <= n <= len(shop.orders)
+    ensures ordered(shop.orders[:n], id) == 0
+    decreases n
+{
+    if n > 0 {
+        ghost let items = shop.orders[n - 1].items
+        assert fits(shop, shop.orders[n - 1])
+        proof not_ordered(shop, id, n - 1)
+        proof stock.not_wanted(items, id, len(items))
+    }
+}
+
+proof fn fair_with_product(shop: Shop, e: map.Entry[int, stock.Product], after: Shop)
+    requires fair(shop) and not map.has(shop.shelves, e.key) and after == shop.with(shelves = shop.shelves + [e])
+    requires 0 <= e.value.price <= LIMIT and 0 <= e.value.supplied <= LIMIT and e.value.sold == 0
+    ensures fair(after)
+{
+    proof map.unique_after_push(shop.shelves, e)
+    proof not_ordered(shop, e.key, len(shop.orders))
+    assert all(fits(after, shop.orders[k]) for k in range(len(shop.orders))) {
+        assert fits(shop, shop.orders[k])
+        proof stock.known_with_more(shop.shelves, e, shop.orders[k].items)
+    }
+    assert stock.in_order(after.shelves)
+    assert sound(after)
+}
+
+proof fn fair_after_product(shop: Shop, id: int, price: int, count: int)
+    requires fair(shop) and 0 <= price <= LIMIT and 0 <= count <= LIMIT
+    ensures fair(add_product(shop, id, price, count).shop)
+{
+    if not map.has(shop.shelves, id) {
+        proof fair_with_product(shop, map.Entry(id, stock.Product(price, count, 0)), add_product(shop, id, price, count).shop)
+    }
+}
+
+proof fn fair_with_customer(shop: Shop, e: map.Entry[int, int], after: Shop)
+    requires fair(shop) and not map.has(shop.money, e.key) and after == shop.with(money = shop.money + [e])
+    requires 0 <= e.value <= LIMIT and len(shop.money) < LIMIT
+    ensures fair(after)
+{
+    proof map.unique_after_push(shop.money, e)
+    assert all(fits(after, shop.orders[k]) for k in range(len(shop.orders))) {
+        assert fits(shop, shop.orders[k])
+        proof map.has_with_more(shop.money, e, shop.orders[k].customer)
+    }
+    assert worth(after) == worth(shop) + e.value
+    assert sound(after)
+}
+
+proof fn fair_after_customer(shop: Shop, id: int, money: int)
+    requires fair(shop) and 0 <= money <= LIMIT
+    ensures fair(add_customer(shop, id, money).shop)
+{
+    if add_customer(shop, id, money).answer is Welcome {
+        proof fair_with_customer(shop, map.Entry(id, money), add_customer(shop, id, money).shop)
+    }
+}
+
+def in_bounds(r: Request) -> bool:
+    match r:
+        case NewCustomer(id, money): return 0 <= money <= LIMIT
+        case NewProduct(id, price, count): return 0 <= price <= LIMIT and 0 <= count <= LIMIT
+        case NewOrder(customer, items): return stock.small(items)
+        case NewRefund(id): return True
+        case Unreadable: return True
+
+proof fn number_positive(s: bytes, n: int)
+    requires text.is_number(s) and 0 <= n <= len(s)
+    ensures 0 <= text.number_first(s, n)
+    decreases n
+{
+    if n > 0 {
+        proof number_positive(s, n - 1)
+    }
+}
+
+proof fn small_items(ns: list[int])
+    requires all(0 <= n <= LIMIT for n in ns) and len(ns) < 1000 and len(ns) % 2 == 1
+    ensures stock.small(items_of(ns))
+{
+    assert all(0 <= items_of(ns)[i].count <= LIMIT for i in range(len(items_of(ns)))) {
+        assert items_of(ns)[i].count == ns[2 * i + 2]
+    }
+}
+
+proof fn request_in_bounds(line: bytes)
+    ensures in_bounds(request(line))
+{
+    ghost let given = text.split(line, ',')[1:]
+    ghost let ns = [text.number(p) for p in given]
+    if all(amount(p) for p in given) {
+        assert all(0 <= ns[k] <= LIMIT for k in range(len(ns))) {
+            assert amount(given[k])
+            proof number_positive(given[k], len(given[k]))
+        }
+        if len(ns) < 1000 and len(ns) % 2 == 1 {
+            proof small_items(ns)
+        }
+    }
+}
+
+proof fn fair_after(shop: Shop, r: Request)
+    requires fair(shop) and in_bounds(r)
+    ensures fair(perform(shop, r).shop)
+{
+    match r {
+        NewCustomer(id, money) => {
+            proof fair_after_customer(shop, id, money)
+        }
+        NewProduct(id, price, count) => {
+            proof fair_after_product(shop, id, price, count)
+        }
+        NewOrder(customer, items) => {
+            proof fair_after_order(shop, customer, items)
+        }
+        NewRefund(id) => {
+            proof fair_after_refund(shop, id)
+        }
+        Unreadable => { }
+    }
+}
+
+proof fn always_fair(lines: list[bytes], n: int)
+    requires 0 <= n <= len(lines)
+    ensures fair(day(lines, n).shop)
+    decreases n
+{
+    if n > 0 {
+        proof always_fair(lines, n - 1)
+        proof request_in_bounds(lines[n - 1])
+        proof fair_after(day(lines, n - 1).shop, request(lines[n - 1]))
+    } else {
+        assert fair(Shop([], [], [], 0))
+    }
+}
+
+proof fn books_always_agree(input: bytes)
+    implements books_always_agree
+{
+    ghost let lines = text.split(input, '\n')
+    proof always_fair(lines, len(lines))
+}

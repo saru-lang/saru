@@ -661,7 +661,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("the only target is macOS on ARM64")
 	}
-	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms"} {
+	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 			prog, d := frontend.Load(load(t, "../../examples/"+dir), std.Module)
