@@ -21,6 +21,7 @@ type simplex struct {
 	val    []*big.Rat
 	lo, hi []*limit
 	undo   []func()
+	work   int
 }
 
 func newSimplex() *simplex {
@@ -175,6 +176,20 @@ func (s *simplex) move(v int, to *big.Rat) {
 	}
 }
 
+// holds says whether the current assignment, which meets every bound after a
+// check without conflict, also meets b.
+func (s *simplex) holds(b *kernel.Bound) bool {
+	sum := new(big.Rat).Set(b.Const)
+	for k, c := range b.Coef {
+		v, ok := s.atoms[k]
+		if !ok {
+			return false
+		}
+		sum.Add(sum, new(big.Rat).Mul(new(big.Rat).SetInt(c), s.val[v]))
+	}
+	return sum.Sign() == 0 || !b.Exact && sum.Sign() > 0
+}
+
 func (s *simplex) check() []kernel.Coef {
 	for {
 		b, low := -1, false
@@ -226,6 +241,7 @@ func (s *simplex) check() []kernel.Coef {
 }
 
 func (s *simplex) pivot(b, x int) {
+	s.work += len(s.rows)
 	row := s.rows[b]
 	delete(s.rows, b)
 	inv := new(big.Rat).Inv(row[x])

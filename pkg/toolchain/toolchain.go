@@ -16,10 +16,8 @@ import (
 	"github.com/saltbo/attest/pkg/interp"
 	"github.com/saltbo/attest/pkg/macho"
 	"github.com/saltbo/attest/pkg/verify"
+	"github.com/saltbo/attest/std"
 )
-
-// library finds the modules that come with the toolchain.
-func library(string) map[string]string { return nil }
 
 const lockFile = "spec.lock"
 
@@ -29,6 +27,8 @@ type Result struct {
 	Proved      int                `json:"proved"`
 	Reused      int                `json:"reused"`
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
+
+	Slowest []verify.Timing `json:"slowest"`
 
 	program *core.Program
 }
@@ -77,7 +77,7 @@ func Check(dir string) (*Result, error) {
 		return nil, err
 	}
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
-	prog, d := frontend.Load(files, library)
+	prog, d := frontend.Load(files, std.Module)
 	if d != nil {
 		r.Diagnostics = append(r.Diagnostics, d)
 		return r, nil
@@ -98,7 +98,7 @@ func Check(dir string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Proved, r.Reused = report.Proved, report.Reused
+	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
 	r.Diagnostics = append(r.Diagnostics, report.Failures...)
 	shown := map[string]string{}
 	for _, d := range report.Failures {
@@ -120,7 +120,7 @@ func Approve(dir string) error {
 	if err != nil {
 		return err
 	}
-	if _, d := frontend.Load(files, library); d != nil {
+	if _, d := frontend.Load(files, std.Module); d != nil {
 		return d
 	}
 	return os.WriteFile(filepath.Join(dir, lockFile), []byte(specDigest(files)+"\n"), 0o644)

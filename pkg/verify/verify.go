@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
@@ -28,34 +32,83 @@ type Report struct {
 	Proved   int
 	Reused   int
 	Failures []*core.Diagnostic
+	Slowest  []Timing
+}
+
+type Timing struct {
+	Pos  core.Pos      `json:"position"`
+	What string        `json:"claim"`
+	Took time.Duration `json:"nanoseconds"`
+}
+
+type outcome struct {
+	proved, reused bool
+	took           time.Duration
+	err            error
 }
 
 // Verify proves every obligation. Proofs found earlier are read from cache,
 // and the kernel checks each proof whatever its origin.
 func Verify(prog *core.Program, cache string) (*Report, error) {
-	r := &Report{}
-	for _, o := range Obligations(prog) {
-		file := filepath.Join(cache, fingerprint(o))
-		proof := load(file)
-		if proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
-			r.Proved++
-			r.Reused++
-			continue
+	todo := Obligations(prog)
+	for _, o := range todo {
+		for _, f := range o.Sequent.Assumptions() {
+			f.Settle()
 		}
-		proof = prover.Prove(o.Env, o.Sequent)
-		if proof == nil {
-			r.Failures = append(r.Failures, failure(o))
-			continue
-		}
-		if err := kernel.Check(o.Env, o.Sequent, proof); err != nil {
-			return nil, fmt.Errorf("the kernel rejected a proof of %q at %s: %w", o.What, o.Pos, err)
-		}
-		r.Proved++
-		if err := store(file, proof); err != nil {
-			return nil, err
+		o.Sequent.Goal.Settle()
+		for _, d := range o.Env.Defs {
+			d.Body.Settle()
+			for _, p := range d.Params {
+				p.Settle()
+			}
 		}
 	}
+	done := make([]outcome, len(todo))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range max(1, runtime.NumCPU()/2) {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; int(i) < len(todo); i = next.Add(1) - 1 {
+				start := time.Now()
+				done[i] = settle(todo[i], cache)
+				done[i].took = time.Since(start)
+			}
+		})
+	}
+	wg.Wait()
+	r := &Report{}
+	for i, d := range done {
+		if d.err != nil {
+			return nil, d.err
+		}
+		r.Slowest = append(r.Slowest, Timing{todo[i].Pos, todo[i].What, d.took})
+		if !d.proved {
+			r.Failures = append(r.Failures, failure(todo[i]))
+			continue
+		}
+		r.Proved++
+		if d.reused {
+			r.Reused++
+		}
+	}
+	sort.Slice(r.Slowest, func(i, j int) bool { return r.Slowest[i].Took > r.Slowest[j].Took })
+	r.Slowest = r.Slowest[:min(len(r.Slowest), 5)]
 	return r, nil
+}
+
+func settle(o *Obligation, cache string) outcome {
+	file := filepath.Join(cache, fingerprint(o))
+	if proof := load(file); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
+		return outcome{proved: true, reused: true}
+	}
+	proof := prover.Prove(o.Env, o.Sequent)
+	if proof == nil {
+		return outcome{}
+	}
+	if err := kernel.Check(o.Env, o.Sequent, proof); err != nil {
+		return outcome{err: fmt.Errorf("the kernel rejected a proof of %q at %s: %w", o.What, o.Pos, err)}
+	}
+	return outcome{proved: true, err: store(file, proof)}
 }
 
 func failure(o *Obligation) *core.Diagnostic {

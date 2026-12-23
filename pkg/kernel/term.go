@@ -71,6 +71,8 @@ type Term struct {
 	key  int
 	poly *Poly
 	free map[string]bool
+
+	settled bool
 }
 
 func Var(name string, s Sort) *Term { return &Term{Op: OpVar, Sort: s, Name: name} }
@@ -311,6 +313,38 @@ func atomPoly(t *Term, key int) *Poly {
 	return p
 }
 
+// Factors lists what a product multiplies. A term that is no product is its
+// own only factor.
+func (t *Term) Factors() []*Term {
+	if t.Op != OpMul {
+		return []*Term{t}
+	}
+	return append(t.Args[0].Factors(), t.Args[1].Factors()...)
+}
+
+func product(x, y *Poly) *Poly {
+	out := newPoly()
+	out.add(y, x.Const)
+	rest := newPoly()
+	rest.add(x, y.Const)
+	rest.Const.SetInt64(0)
+	out.add(rest, big.NewInt(1))
+	for _, i := range x.Keys() {
+		for _, j := range y.Keys() {
+			fs := append(x.Atoms[i].Factors(), y.Atoms[j].Factors()...)
+			sort.Slice(fs, func(a, b int) bool { return fs[a].Key() < fs[b].Key() })
+			t, name := fs[0], fmt.Sprintf("mul:%d", fs[0].Key())
+			for _, f := range fs[1:] {
+				t, name = Mul(t, f), name+fmt.Sprintf(",%d", f.Key())
+			}
+			key := intern(name)
+			t.key = key
+			out.add(atomPoly(t, key), new(big.Int).Mul(x.Coef[i], y.Coef[j]))
+		}
+	}
+	return out
+}
+
 func (t *Term) Poly() *Poly {
 	if t.poly != nil {
 		return t.poly
@@ -324,19 +358,7 @@ func (t *Term) Poly() *Poly {
 			p.add(a.Poly(), big.NewInt(1))
 		}
 	case OpMul:
-		x, y := t.Args[0].Poly(), t.Args[1].Poly()
-		switch {
-		case len(x.Coef) == 0:
-			p.add(y, x.Const)
-		case len(y.Coef) == 0:
-			p.add(x, y.Const)
-		default:
-			a, b := t.Args[0].Key(), t.Args[1].Key()
-			if a > b {
-				a, b = b, a
-			}
-			p = atomPoly(t, intern(fmt.Sprintf("mul:%d,%d", a, b)))
-		}
+		p = product(t.Args[0].Poly(), t.Args[1].Poly())
 	default:
 		p = atomPoly(t, t.structKey())
 	}
@@ -413,4 +435,21 @@ func (t *Term) String() string {
 		return arg(0) + "[" + arg(1) + ":" + arg(2) + "]"
 	}
 	return "all(" + arg(1) + " for " + arg(0) + ")"
+}
+
+// Settle computes everything a term caches about itself, so that several
+// goroutines may then read it.
+func (t *Term) Settle() {
+	if t.settled {
+		return
+	}
+	for _, a := range t.Args {
+		a.Settle()
+	}
+	t.Free()
+	t.Key()
+	if t.Sort == Int {
+		t.Poly()
+	}
+	t.settled = true
 }

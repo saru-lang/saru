@@ -3,6 +3,7 @@ package prover
 import (
 	"fmt"
 	"math/big"
+	"sort"
 
 	"github.com/saltbo/attest/pkg/kernel"
 )
@@ -64,8 +65,65 @@ func (s *search) lemmaRound() (bool, *result) {
 	if added {
 		return true, nil
 	}
+	if r := s.products(try); r != nil || added {
+		return true, r
+	}
 	r := s.congruences(terms, try)
 	return added, r
+}
+
+const factsPerFactor = 6
+
+// products multiplies the bounds of the factors of each product in play.
+func (s *search) products(try maker) *result {
+	pairs := map[[2]int]bool{}
+	bounds := map[int][]int{}
+	ids := sortedKeys(s.scope)
+	for _, id := range ids {
+		b := kernel.LinearBound(s.scope[id])
+		if b == nil || len(b.Coef) > 3 {
+			continue
+		}
+		for _, k := range sortedKeys(b.Coef) {
+			if !b.Exact && len(b.Coef) <= 2 {
+				bounds[k] = append(bounds[k], id)
+			}
+			if t := s.nonlinear[k]; t != nil {
+				fs := t.Factors()
+				if len(fs) == 2 {
+					pairs[[2]int{fs[0].Key(), fs[1].Key()}] = true
+				}
+			}
+		}
+	}
+	for _, p := range sortedPairs(pairs) {
+		for _, i := range recent(bounds[p[0]]) {
+			for _, j := range recent(bounds[p[1]]) {
+				name := fmt.Sprintf("mul:%d:%d", min(i, j), max(i, j))
+				gen := max(s.gens[i], s.gens[j])
+				if gen >= s.limit {
+					continue
+				}
+				if r := try(name, gen+1, &kernel.Step{Rule: kernel.Product, Hyps: []int{i, j}}); r != nil {
+					return r
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func recent(ids []int) []int { return ids[max(0, len(ids)-factsPerFactor):] }
+
+func sortedPairs(m map[[2]int]bool) [][2]int {
+	var out [][2]int
+	for p := range m {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i][0] < out[j][0] || out[i][0] == out[j][0] && out[i][1] < out[j][1]
+	})
+	return out
 }
 
 // define adds the facts that give a term its meaning.

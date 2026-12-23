@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/saltbo/attest/pkg/toolchain"
 )
@@ -78,6 +79,11 @@ func show(r *toolchain.Result, err error, asJSON bool) error {
 			}
 		}
 		fmt.Printf("%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
+		for _, t := range r.Slowest {
+			if t.Took > time.Second {
+				fmt.Printf("slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)
+			}
+		}
 		if !r.Approved {
 			fmt.Println("the specs are not approved")
 		}

@@ -21,6 +21,7 @@ import (
 	"github.com/saltbo/attest/pkg/macho"
 	"github.com/saltbo/attest/pkg/prover"
 	"github.com/saltbo/attest/pkg/verify"
+	"github.com/saltbo/attest/std"
 )
 
 var packages = []string{"../../examples/basics", "../../examples/search"}
@@ -168,7 +169,7 @@ func TestMutants(t *testing.T) {
 							return
 						}
 						equivalent.Add(1)
-						prog, _ := frontend.Load(mutant, library)
+						prog, _ := frontend.Load(mutant, std.Module)
 						for _, f := range prog.Fns {
 							if f.Implements == nil {
 								continue
@@ -192,7 +193,7 @@ func TestMutants(t *testing.T) {
 }
 
 func TestKernelRefusesAlteredProofs(t *testing.T) {
-	prog, d := frontend.Load(load(t, packages[0]), library)
+	prog, d := frontend.Load(load(t, packages[0]), std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -257,7 +258,7 @@ fn even(n: i64) -> bool implements even { return n % 2 == 0; }
 	}
 	r := rand.New(rand.NewSource(7))
 	for _, s := range sources {
-		prog, d := frontend.Load(s, library)
+		prog, d := frontend.Load(s, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}

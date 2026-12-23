@@ -2,6 +2,7 @@ package prover
 
 import (
 	"fmt"
+	"math/big"
 
 	"github.com/saltbo/attest/pkg/kernel"
 )
@@ -41,42 +42,75 @@ type search struct {
 	lemmas   map[string]bool
 	arith    *simplex
 	eq       *classes
-	differ   []int
-	undo     []func()
-	steps    []pending
-	next     int
-	limit    int
-	budget   int
+	// nonlinear holds the products that linear facts treat as unknowns.
+	nonlinear map[int]*kernel.Term
+	differ    []int
+	undo      []func()
+	steps     []pending
+	next      int
+	limit     int
+	budget    int
+	cuts      int
 }
 
 const (
 	maxGeneration = 4
-	stepBudget    = 60000
+	effortLimit   = 100000
+	maxCuts       = 40
 )
 
+// Prove searches for a proof, first from the arithmetic facts alone when the
+// goal is arithmetic, then from everything with ever deeper unfolding.
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	if plain(sq.Goal) {
+		if p := attempt(env, sq, 1, true); p != nil {
+			return p
+		}
+	}
 	for limit := 1; limit <= maxGeneration; limit++ {
-		s := &search{
-			env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
-			termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-			arith: newSimplex(), eq: newClasses(), limit: limit, budget: stepBudget,
-		}
-		as := sq.Assumptions()
-		s.next = len(as)
-		var end *result
-		for i, h := range as {
-			if end = s.add(i, h, 0); end != nil {
-				break
-			}
-		}
-		if end == nil {
-			end = s.run()
-		}
-		if end != nil {
-			return s.wrap(0, end).step
+		if p := attempt(env, sq, limit, false); p != nil {
+			return p
 		}
 	}
 	return nil
+}
+
+func plain(t *kernel.Term) bool {
+	if t.Op == kernel.OpApp || t.Op == kernel.OpForall || t.Op == kernel.OpEq && t.Args[0].Sort != kernel.Int {
+		return false
+	}
+	for _, a := range t.Args {
+		if !plain(a) {
+			return false
+		}
+	}
+	return true
+}
+
+func attempt(env *kernel.Env, sq kernel.Sequent, limit int, arithmetic bool) *kernel.Step {
+	s := &search{
+		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
+		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
+		arith: newSimplex(), eq: newClasses(), nonlinear: map[int]*kernel.Term{}, limit: limit, budget: effortLimit,
+	}
+	as := sq.Assumptions()
+	s.next = len(as)
+	var end *result
+	for i, h := range as {
+		if arithmetic && !plain(h) {
+			continue
+		}
+		if end = s.add(i, h, 0); end != nil {
+			break
+		}
+	}
+	if end == nil {
+		end = s.run()
+	}
+	if end == nil {
+		return nil
+	}
+	return s.wrap(0, end).step
 }
 
 func leaf(step *kernel.Step, uses ...int) *result {
@@ -161,6 +195,11 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		return r
 	}
 	if b := kernel.LinearBound(f); b != nil {
+		for k, t := range b.Atoms {
+			if t.Op == kernel.OpMul {
+				s.nonlinear[k] = t
+			}
+		}
 		if why := s.arith.assert(id, b); why != nil {
 			return linearLeaf(why)
 		}
@@ -220,6 +259,9 @@ func (s *search) refuted(f *kernel.Term) bool {
 		return true
 	}
 	if b := kernel.LinearBound(f); b != nil {
+		if s.arith.holds(b) {
+			return false
+		}
 		mark := s.arith.mark()
 		bad := s.arith.assert(-1, b) != nil || s.arith.check() != nil
 		s.arith.reset(mark)
@@ -253,36 +295,66 @@ func (s *search) refuted(f *kernel.Term) bool {
 	return false
 }
 
+// satisfied says whether the current model of the arithmetic already makes f
+// true, so that nothing is learned by assuming it.
+func (s *search) satisfied(f *kernel.Term) bool {
+	if _, ok := s.byKey[f.Key()]; ok || f.Op == kernel.OpTrue {
+		return true
+	}
+	if b := kernel.LinearBound(f); b != nil {
+		return s.arith.holds(b)
+	}
+	if f.Op == kernel.OpAnd {
+		for _, a := range f.Args {
+			if !s.satisfied(a) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, c := range kernel.Cases(f) {
+		if s.satisfied(c) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *search) run() *result {
 	mark := len(s.steps)
 	for s.budget > 0 {
 		if why := s.arith.check(); why != nil {
 			return s.wrap(mark, linearLeaf(why))
 		}
-		best, bestOpen, satisfied := -1, 0, false
+		s.budget -= s.arith.work / 50
+		s.arith.work = 0
+		best, bestOpen := -1, 0
 		for _, id := range s.ors {
 			if s.closed[id] {
 				continue
 			}
-			open := 0
-			satisfied = false
+			open, met, known := 0, false, false
 			for _, d := range kernel.Cases(s.scope[id]) {
 				if _, ok := s.byKey[d.Key()]; ok || d.Op == kernel.OpTrue {
-					satisfied = true
+					known = true
 					break
 				}
-				if !s.refuted(d) {
+				if s.satisfied(d) {
+					met = true
+					open++
+				} else if !s.refuted(d) {
 					open++
 				}
 			}
-			if satisfied {
+			if known {
 				continue
 			}
-			if best < 0 || open < bestOpen {
-				best, bestOpen = id, open
-			}
 			if open <= 1 {
+				best, bestOpen = id, open
 				break
+			}
+			if !met && (best < 0 || open < bestOpen) {
+				best, bestOpen = id, open
 			}
 		}
 		if best >= 0 && bestOpen <= 1 {
@@ -296,9 +368,43 @@ func (s *search) run() *result {
 			continue
 		}
 		if best < 0 {
-			return nil
+			step := s.fraction()
+			if step == nil {
+				return nil
+			}
+			if r := s.take(step, 0); r != nil {
+				return s.wrap(mark, r)
+			}
+			continue
 		}
 		return s.wrapOrNil(mark, s.split(best))
+	}
+	return nil
+}
+
+// fraction finds an unknown that the arithmetic model gives no whole value and
+// splits its range there.
+func (s *search) fraction() *kernel.Step {
+	if s.cuts == maxCuts {
+		return nil
+	}
+	for _, id := range sortedKeys(s.scope) {
+		b := kernel.LinearBound(s.scope[id])
+		if b == nil {
+			continue
+		}
+		for _, k := range sortedKeys(b.Coef) {
+			v, ok := s.arith.atoms[k]
+			if !ok || s.arith.val[v].IsInt() {
+				continue
+			}
+			x := s.arith.val[v]
+			floor := new(big.Int).Div(x.Num(), x.Denom())
+			if s.once(fmt.Sprintf("cut:%d:%s", k, floor)) {
+				s.cuts++
+				return &kernel.Step{Rule: kernel.Decide, Terms: []*kernel.Term{b.Atoms[k], kernel.BigNum(floor)}}
+			}
+		}
 	}
 	return nil
 }

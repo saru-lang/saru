@@ -52,6 +52,8 @@ const (
 	ListDiffer
 	RankNonNegative
 	RankPart
+	Product
+	Decide
 )
 
 type Coef struct {
@@ -220,6 +222,18 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 	case Congruence:
 		return congruence(scope, s)
 
+	case Product:
+		if h == nil || hyp(1) == nil || difference(h) == nil || difference(hyp(1)) == nil {
+			return refuse("two inequalities")
+		}
+		return one(Le(Num(0), Mul(difference(h), difference(hyp(1)))))
+
+	case Decide:
+		if len(s.Terms) != 2 || t.Sort != Int || s.Terms[1].Op != OpNum {
+			return refuse("an integer term and a number")
+		}
+		return one(Or(Le(t, s.Terms[1]), Lt(s.Terms[1], t)))
+
 	case DataDiffer:
 		if h == nil || h.Op != OpNot || h.Args[0].Op != OpEq || env.Data[h.Args[0].Args[0].Sort] == nil {
 			return refuse("two data values that differ")
@@ -301,6 +315,17 @@ func congruence(scope map[int]*Term, s *Step) ([][]*Term, error) {
 		return one(equal(t, u))
 	}
 	return one(Or(append(cases, equal(t, u))...))
+}
+
+// difference returns the term that an inequality says is not negative.
+func difference(f *Term) *Term {
+	if f.Op == OpLe {
+		return Sub(f.Args[1], f.Args[0])
+	}
+	if f.Op == OpNot && f.Args[0].Op == OpLe {
+		return Sub(Sub(f.Args[0].Args[0], f.Args[0].Args[1]), Num(1))
+	}
+	return nil
 }
 
 func outside(i, list *Term) []*Term { return []*Term{Lt(i, Num(0)), Le(Len(list), i)} }
@@ -415,9 +440,10 @@ func singles(ts []*Term) [][]*Term {
 }
 
 // Bound is a linear fact: Coef·Atoms + Const is zero when Exact, and is not
-// negative otherwise.
+// negative otherwise. An equation without whole solutions becomes -1 >= 0.
 type Bound struct {
 	Coef  map[int]*big.Int
+	Atoms map[int]*Term
 	Const *big.Rat
 	Exact bool
 }
@@ -426,10 +452,8 @@ func LinearBound(f *Term) *Bound {
 	var p *Poly
 	exact := false
 	switch {
-	case f.Op == OpLe:
-		p = Sub(f.Args[1], f.Args[0]).Poly()
-	case f.Op == OpNot && f.Args[0].Op == OpLe:
-		p = Sub(Sub(f.Args[0].Args[0], f.Args[0].Args[1]), Num(1)).Poly()
+	case difference(f) != nil:
+		p = difference(f).Poly()
 	case f.Op == OpEq && f.Args[0].Sort == Int:
 		p, exact = Sub(f.Args[0], f.Args[1]).Poly(), true
 	default:
@@ -439,7 +463,7 @@ func LinearBound(f *Term) *Bound {
 	for _, c := range p.Coef {
 		g.GCD(nil, nil, g, new(big.Int).Abs(c))
 	}
-	b := &Bound{Coef: map[int]*big.Int{}, Const: new(big.Rat).SetInt(p.Const), Exact: exact}
+	b := &Bound{Coef: map[int]*big.Int{}, Atoms: p.Atoms, Const: new(big.Rat).SetInt(p.Const), Exact: exact}
 	if g.Sign() == 0 {
 		return b
 	}
@@ -448,6 +472,9 @@ func LinearBound(f *Term) *Bound {
 	}
 	if exact {
 		b.Const.SetFrac(p.Const, g)
+		if !b.Const.IsInt() {
+			return &Bound{Const: big.NewRat(-1, 1)}
+		}
 	} else {
 		b.Const.SetInt(new(big.Int).Div(p.Const, g))
 	}
