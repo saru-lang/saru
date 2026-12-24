@@ -1,0 +1,285 @@
+use std.compress.flate
+use std.encoding.binary
+use std.hash.crc32
+use std.math.bits
+use std.strings
+use std.time
+
+impl contents(s: Bytes, total: int) -> Result[Contents, Problem]:
+    end = endFrom(s, len(s) - 22)
+    if end is None:
+        return Err(Bad)
+    at = end.value
+    if at16(s, at + 4) != at16(s, at + 6) or at16(s, at + 8) != at16(s, at + 10):
+        return Err(Unknown)
+    count = at16(s, at + 10)
+    length = at32(s, at + 12)
+    start = at32(s, at + 16)
+    large = count == 0xffff or length == 0xffffffff or start == 0xffffffff
+    if large and at >= 20 and at32(s, at - 20) == 0x07064b50:
+        return largeAt(s, total, at - 20)
+    return placedAt(total - len(s) + at, count, length, start)
+
+# What the machine reads at once is the number that the promises mean.
+fn at16(s: Bytes, at: int) -> int:
+    require 0 <= at and at + 2 <= len(s)
+    ensure result == number(s, at, 2) and 0 <= result < 0x10000
+    proof:
+        binary.fits(s, at, 2)
+        assert bits.two(16) == 0x10000
+        x = binary.little(s, at, 2)
+        assert 0 <= x < 0x10000
+        assert x % 0x10000 == x
+        assert number(s, at, 2) == x % bits.two(16)
+    return binary.little16(s, at)
+
+fn at32(s: Bytes, at: int) -> int:
+    require 0 <= at and at + 4 <= len(s)
+    ensure result == number(s, at, 4) and 0 <= result < 0x100000000
+    proof:
+        binary.fits(s, at, 4)
+        assert bits.two(32) == 0x100000000
+        x = binary.little(s, at, 4)
+        assert 0 <= x < 0x100000000
+        assert x % 0x100000000 == x
+        assert number(s, at, 4) == x % bits.two(32)
+    return binary.little32(s, at)
+
+fn largeAt(s: Bytes, total: int, at: int) -> Result[Contents, Problem]:
+    require 0 <= at and at + 20 <= len(s) <= total < limit
+    ensure result == largeContents(s, total, at)
+    ahead = total - len(s)
+    told = at64(s, at + 8)
+    mut found = at - 56
+    if told < limit:
+        near: int = told
+        place = near - ahead
+        if 0 <= place and place + 56 <= at and at32(s, place) == 0x06064b50:
+            found = place
+    if found < 0 or at32(s, found) != 0x06064b50:
+        return Err(Bad)
+    one = at64(s, found + 24)
+    count = at64(s, found + 32)
+    if one != count:
+        return Err(Unknown)
+    length = at64(s, found + 40)
+    start = at64(s, found + 48)
+    if count >= limit or length >= limit or start >= limit:
+        return Err(Bad)
+    return placedAt(ahead + found, count, length, start)
+
+fn at64(s: Bytes, at: int) -> u64:
+    require 0 <= at and at + 8 <= len(s)
+    ensure result == number(s, at, 8)
+    proof:
+        binary.fits(s, at, 8)
+        assert bits.two(64) == 0x10000000000000000
+        x = binary.little(s, at, 8)
+        assert 0 <= x < 0x10000000000000000
+        assert x % 0x10000000000000000 == x
+        assert number(s, at, 8) == x % bits.two(64)
+    return binary.little64(s, at)
+
+fn placedAt(end: int, count: int, length: int, start: int) -> Result[Contents, Problem]:
+    require 0 <= end < limit and 0 <= count < limit and 0 <= length < 0x10000000000000000
+    require 0 <= start < 0x10000000000000000
+    ensure result == placed(end, count, length, start)
+    if length > end or start > end - length:
+        return Err(Bad)
+    if count > length or 46 * count > length:
+        return Err(Bad)
+    return Ok(Contents(count, length, end - length, end - length - start))
+
+impl endFrom(s: Bytes, at: int) -> Option[int]:
+    if at < 0 or at > len(s) - 22:
+        return None
+    mut i = at
+    while i >= 0:
+        invariant -1 <= i <= at and i <= len(s) - 22 and endFrom(s, i) == endFrom(s, at)
+        decreases i + 1
+        if at32(s, i) == 0x06054b50 and i + 22 + at16(s, i + 20) <= len(s):
+            return Some(i)
+        i -= 1
+    return None
+
+impl members(s: Bytes, count: int, shift: int) -> Result[List[Member], Problem]:
+    mut out: List[Member] = []
+    mut i = 0
+    mut left = count
+    while left > 0:
+        invariant 0 <= i <= len(s) + 200000 and 0 <= left and len(out) + left == count
+        invariant membersFrom(s, 0, count, shift) == joined(out, membersFrom(s, i, left, shift))
+        invariant all(isSmall(m) for m in out)
+        decreases left
+        if i < 0 or i + 46 > len(s):
+            return Err(Cut)
+        next = i + 46 + at16(s, i + 28) + at16(s, i + 30) + at16(s, i + 32)
+        one = try oneAt(s, i, shift)
+        proof:
+            joinedStep(out, one, membersFrom(s, next, left - 1, shift))
+        out.push(one)
+        i = next
+        left -= 1
+    return Ok(out)
+
+fn joined(done: List[Member], rest: Result[List[Member], Problem]) -> Result[List[Member], Problem]:
+    match rest:
+        case Ok(more):
+            return Ok(done + more)
+        case Err(why):
+            return Err(why)
+
+fn isSmall(m: Member) -> bool:
+    return 0 <= m.packed < limit and 0 <= m.length < limit and 0 <= m.at < 2 * limit
+
+fn oneAt(s: Bytes, at: int, shift: int) -> Result[Member, Problem]:
+    require 0 <= at and at + 46 <= len(s) and 0 <= shift < limit
+    ensure result == memberAt(s, at, shift) and (result is Err or isSmall(result.value))
+    names = at + 46
+    extra = names + at16(s, at + 28)
+    comment = extra + at16(s, at + 30)
+    end = comment + at16(s, at + 32)
+    if end > len(s):
+        return Err(Cut)
+    if at32(s, at) != 0x02014b50:
+        return Err(Bad)
+    name = s[names:extra]
+    more = s[extra:comment]
+    wide = field(more, 1)
+    mut large: Bytes = []
+    if wide is Some:
+        large.append(wide.value)
+    length = at32(s, at + 24)
+    packed = at32(s, at + 20)
+    place = at32(s, at + 42)
+    first = 8 if length == 0xffffffff else 0
+    second = first + (8 if packed == 0xffffffff else 0)
+    third = second + (8 if place == 0xffffffff else 0)
+    if len(large) < third:
+        return Err(Bad)
+    trueLength = at64(large, 0) if length == 0xffffffff else length
+    truePacked = at64(large, first) if packed == 0xffffffff else packed
+    truePlace = at64(large, second) if place == 0xffffffff else place
+    assert extra == at + 46 + number(s, at + 28, 2) and comment == extra + number(s, at + 30, 2)
+    assert large == (field(s[extra:comment], 1).value if field(s[extra:comment], 1) is Some else "")
+    assert trueLength == (number(large, 0, 8) if length == 0xffffffff else length)
+    assert truePacked == (number(large, first, 8) if packed == 0xffffffff else packed)
+    assert truePlace == (number(large, second, 8) if place == 0xffffffff else place)
+    if trueLength >= limit or truePacked >= limit or truePlace >= limit:
+        return Err(Bad)
+    header = Header(
+        name.own(),
+        kindAt(s, at, name),
+        permissionsAt(s, at, name),
+        changedAt(s, at, more),
+        s[comment:end].own()
+    )
+    secret = at16(s, at + 8) % 2 == 1
+    return Ok(
+        Member(
+            header,
+            at16(s, at + 10),
+            secret,
+            at32(s, at + 16),
+            truePacked,
+            trueLength,
+            shift + truePlace
+        )
+    )
+
+fn kindAt(s: Bytes, at: int, name: Bytes) -> Kind:
+    require 0 <= at and at + 46 <= len(s)
+    ensure result == kindOf(s, at, name)
+    if strings.hasSuffix(name, "/"):
+        return Directory
+    what = at16(s, at + 40) // 4096
+    if not unixAt(s, at) or what == 8 or what == 0:
+        return File
+    return Directory if what == 4 else Link if what == 10 else Special
+
+fn unixAt(s: Bytes, at: int) -> bool:
+    require 0 <= at and at + 46 <= len(s)
+    ensure result == isFromUnix(s, at)
+    return s[at + 5] == 3 or s[at + 5] == 19
+
+fn permissionsAt(s: Bytes, at: int, name: Bytes) -> int:
+    require 0 <= at and at + 46 <= len(s)
+    ensure result == permissionsOf(s, at, name)
+    if unixAt(s, at):
+        return at16(s, at + 40) % 4096
+    all_ = 0o777 if strings.hasSuffix(name, "/") else 0o666
+    return all_ - 0o222 if s[at + 38] % 2 == 1 else all_
+
+fn changedAt(s: Bytes, at: int, more: Bytes) -> int:
+    require 0 <= at and at + 46 <= len(s)
+    ensure result == changedOf(s, at, more)
+    known = field(more, 0x5455)
+    if known is Some and len(known.value) >= 5 and known.value[0] % 2 == 1:
+        n = at32(known.value, 1)
+        return 1000 * (n if n < 0x80000000 else n - 0x100000000)
+    clock = at16(s, at + 12)
+    day = at16(s, at + 14)
+    date = time.Date(1980 + day // 512, day // 32 % 16, day % 32)
+    if not time.isDate(date):
+        return 0
+    return time.dayLength * time.dayNumber(date)
+        + 1000 * (clock // 2048 * 3600 + clock // 32 % 64 * 60 + clock % 32 * 2)
+
+proof joinedStep(done: List[Member], one: Member, rest: Result[List[Member], Problem]):
+    ensure joined(done + [one], rest) == joined(done, joined([one], rest))
+    match rest:
+        case Ok(more):
+            assert done + [one] + more == done + ([one] + more)
+        case Err(why):
+            pass
+
+impl field(s: Bytes, id: int) -> Option[Bytes]:
+    mut rest = s[0:len(s)]
+    while len(rest) >= 4:
+        invariant field(rest, id) == field(s, id)
+        decreases len(rest)
+        end = 4 + at16(rest, 2)
+        if end > len(rest):
+            return None
+        if at16(rest, 0) == id:
+            return Some(rest[4:end].own())
+        rest = rest[end:]
+    return None
+
+impl headLength(s: Bytes) -> Result[int, Problem]:
+    if at32(s, 0) != 0x04034b50:
+        return Err(Bad)
+    return Ok(30 + at16(s, 26) + at16(s, 28))
+
+impl unpacked(m: Member, s: Bytes, most: int) -> Result[Bytes, Problem]:
+    if m.isSecret or m.method != stored and m.method != deflated:
+        return Err(Unknown)
+    if m.length > most:
+        return Err(TooLong)
+    if m.method == deflated:
+        data = try opened(s, m.length)
+        return Ok(data) if len(data) == m.length and crc32.sum(data) == m.sum else Err(Damaged)
+    return Ok(s.own()) if len(s) == m.length and crc32.sum(s) == m.sum else Err(Damaged)
+
+fn opened(s: Bytes, most: int) -> Result[Bytes, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
+    ensure result == inflated(s, most)
+    match flate.read(s, most):
+        case Ok(whole):
+            return Ok(whole.data.clone())
+        case Err(why):
+            if why is flate.Cut:
+                return Err(Cut)
+            return Err(Damaged)
+
+impl read(s: Bytes) -> Result[List[Member], Problem]:
+    c = try contents(s, len(s))
+    return members(s[c.start:c.start + c.length], c.count, c.shift)
+
+impl dataOf(s: Bytes, m: Member, most: int) -> Result[Bytes, Problem]:
+    if m.at > len(s) - 30:
+        return Err(Cut)
+    start = m.at + try headLength(s[m.at:m.at + 30])
+    if start > len(s) or m.packed > len(s) - start:
+        return Err(Cut)
+    return unpacked(m, s[start:start + m.packed], most)

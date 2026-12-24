@@ -1,0 +1,185 @@
+package toolchain
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+const zipReads = `use std.archive.zip
+use std.io
+use std.strconv
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) >= 0x1000000:
+        return out
+    match zip.read(s):
+        case Ok(members):
+            for i in range(len(members)):
+                m = members[i].clone()
+                out.append(m.header.name)
+                out.push(' ')
+                strconv.appendInt(mut out, m.header.permissions)
+                out.push(' ')
+                strconv.appendInt(mut out, m.header.changed)
+                out.push(' ')
+                out.append(m.header.comment)
+                out.push('\n')
+        case Err(why):
+            return "broken".own()
+    opened = zip.open(io.Buffer.of(s))
+    match opened:
+        case Ok(tree):
+            walk(tree, ".", 10, mut out)
+        case Err(why):
+            return "not opened".own()
+    return out
+
+fn walk(tree: zip.Archive[io.Buffer], path: Bytes, deep: int, mut out: Bytes):
+    require deep >= 0
+    decreases deep
+    match tree.read(path):
+        case Ok(data):
+            out.append(path)
+            out.append(": ")
+            out.append(data)
+            out.push('\n')
+            return
+        case Err(_):
+            pass
+    if deep == 0:
+        return
+    match tree.list(path):
+        case Ok(entries):
+            for i in range(len(entries)):
+                mut inside: Bytes = []
+                if path != ".":
+                    inside.append(path)
+                    inside.push('/')
+                inside.append(entries[i].name)
+                walk(tree, inside, deep - 1, mut out)
+        case Err(_):
+            pass
+`
+
+const zipWrites = `use std.archive.zip
+
+impl f(s: Bytes) -> Bytes:
+    if len(s) >= 0x1000000:
+        return []
+    mut files: List[zip.Content] = []
+    match zip.read(s):
+        case Ok(members):
+            for i in range(len(members)):
+                invariant all(zip.isSound(f.header) for f in files) and len(files) <= i
+                m = members[i].clone()
+                if m.at < 0 or m.packed < 0 or m.length < 0 or not zip.isSound(m.header):
+                    return "strange".own()
+                data = zip.dataOf(s, m, 0x1000000)
+                match take data:
+                    case Ok(whole):
+                        files.push(zip.Content(m.header.clone(), whole))
+                    case Err(_):
+                        return "broken".own()
+        case Err(_):
+            return "no archive".own()
+    if len(files) >= 0x100000000:
+        return []
+    return zip.write(files)
+`
+
+type zipped struct {
+	name, comment string
+	mode          fs.FileMode
+	data          []byte
+}
+
+func zipsOf(t *testing.T) ([]zipped, []byte, time.Time) {
+	t.Helper()
+	r := rand.New(rand.NewSource(3))
+	noise := make([]byte, 5000)
+	r.Read(noise)
+	changed := time.Date(2024, 2, 29, 23, 59, 58, 0, time.UTC)
+	files := []zipped{
+		{"a.txt", "first", 0o644, []byte("hello")},
+		{"empty", "", 0o600, nil},
+		{"dir/", "", fs.ModeDir | 0o755, nil},
+		{"dir/deep/noise", "", 0o444, noise},
+		{"dir/deep/long", "", 0o755, bytes.Repeat([]byte("again and "), 9000)},
+		{"名字.txt", "注释", 0o644, []byte("内容")},
+		{"link", "", fs.ModeSymlink | 0o777, []byte("a.txt")},
+	}
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	for i, f := range files {
+		h := &zip.FileHeader{Name: f.name, Comment: f.comment, Modified: changed, Method: zip.Deflate}
+		if h.SetMode(f.mode); i%2 == 0 {
+			h.Method = zip.Store
+		}
+		to, err := w.CreateHeader(h)
+		if err == nil {
+			_, err = to.Write(f.data)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return files, out.Bytes(), changed
+}
+
+func TestZipReadsThoseOfGo(t *testing.T) {
+	files, data, changed := zipsOf(t)
+	var want bytes.Buffer
+	for _, f := range files {
+		fmt.Fprintf(&want, "%s %d %d %s\n", f.name, f.mode.Perm(), changed.UnixMilli(), f.comment)
+	}
+	for _, i := range []int{0, 4, 3, 1, 6, 5} { // in the order of the tree
+		fmt.Fprintf(&want, "%s: %s\n", files[i].name, files[i].data)
+	}
+	// What stands ahead of an archive does not count.
+	alike(t, zipReads, append([]byte("#!/bin/sh\n"), data...), bytes.TrimSuffix(want.Bytes(), []byte("\n")))
+}
+
+func TestZipWritesForGo(t *testing.T) {
+	files, data, changed := zipsOf(t)
+	exe := program(t, zipWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	in := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(in, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := output(t, exe, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := zip.NewReader(bytes.NewReader([]byte(out)), int64(len(out)))
+	if err != nil {
+		t.Fatal(err, len(out))
+	}
+	if len(r.File) != len(files) {
+		t.Fatalf("%d files, not %d", len(r.File), len(files))
+	}
+	for i, f := range r.File {
+		w := files[i]
+		if f.Name != w.name || f.Comment != w.comment || f.Mode() != w.mode || !f.Modified.Equal(changed) {
+			t.Errorf("%q %q %v %v, not %+v", f.Name, f.Comment, f.Mode(), f.Modified, w)
+		}
+		from, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(from); err != nil || !bytes.Equal(got, w.data) {
+			t.Errorf("%s holds something else, %v", w.name, err)
+		}
+	}
+}

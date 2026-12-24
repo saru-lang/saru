@@ -1,0 +1,73 @@
+# What is in an archive, kept so that paths are found fast. archive/tar and
+# archive/zip make trees of it.
+
+use std.io.fs
+use std.path
+use std.slices
+use std.strings
+
+# Something in an archive. at is where that is, in a way that only the archive
+# knows, and less than 0 for a directory that the archive does not name but has
+# something in.
+type Place(path: Bytes, info: fs.Info, at: int)
+
+# The places by their directories, and within one by their names. No path has
+# two, and the directory of each has one too.
+type Index(places: List[Place]):
+    invariant slices.isSortedBy(self.places, fn(p) = key(p.path))
+    invariant all(fs.isPath(p.path) and 0 <= p.info.length for p in self.places)
+
+    fn find(self, path: Bytes) -> Option[int]:
+        ensure result is Some or all(p.path != path for p in self.places)
+        ensure result is None or 0 <= result.value < len(self.places) and self.places[result.value].path == path
+
+    # What a directory has, in the order of the names.
+    fn list(self, path: Bytes) -> List[fs.Entry]:
+        require fs.isPath(path)
+        return [fs.Entry(nameOf(p.path), p.info.kind) for p in self.places if p.path != "." and directoryOf(p.path) == path]
+
+law listsNames(tree: Index, path: Bytes):
+    require fs.isPath(path) and all(fs.isPath(p.path) for p in tree.places)
+    ensure all(fs.isName(e.name) for e in tree.list(path))
+
+fn directoryOf(path: Bytes) -> Bytes:
+    cut = strings.cutLast(path, "/")
+    return cut.value.before if cut is Some else "."
+
+fn nameOf(path: Bytes) -> Bytes:
+    cut = strings.cutLast(path, "/")
+    return cut.value.after if cut is Some else path
+
+# No path has a zero in it, so what is in one directory stands together.
+fn key(path: Bytes) -> Bytes:
+    return "" if path == "." else directoryOf(path) + "\0" + nameOf(path)
+
+# The path that a name in an archive stands for, such as "a/b" for "./a/b/" and
+# "/a/b". None if it leads out of the archive.
+fn placeOf(name: Bytes) -> Option[Bytes]:
+    if 0 in name or ".." in strings.split(name, '/'):
+        return None
+    inside = path.clean("/" + name)[1:]
+    return Some("." if inside == "" else inside)
+
+law placesArePaths(name: Bytes) for placeOf:
+    ensure placeOf(name) is None or fs.isPath(placeOf(name).value)
+
+# The last of the first n that has a path. A later file in an archive replaces
+# an earlier one.
+fn last(places: List[Place], path: Bytes, n: int) -> Option[Place]:
+    decreases n
+    if n <= 0:
+        return None
+    return Some(places[n - 1]) if places[n - 1].path == path else last(places, path, n - 1)
+
+# A directory that nobody has told anything of.
+fn unnamed(path: Bytes) -> Place:
+    return Place(path, fs.Info(fs.Directory, 0, 0, 0o755), -1)
+
+fn index(places: List[Place]) -> Index:
+    require all(fs.isPath(p.path) and 0 <= p.info.length for p in places)
+    ensure any(p.path == "." for p in result.places)
+    ensure all(any(q.path == p.path for q in result.places) for p in places)
+    ensure all(any(q.path == directoryOf(p.path) for q in result.places) for p in result.places)
+    ensure all(p == (last(places, p.path, len(places)).value if last(places, p.path, len(places)) is Some else unnamed(p.path)) for p in result.places)

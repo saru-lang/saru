@@ -1,0 +1,275 @@
+# Archives of files as zip makes them, after the APPNOTE of PKWARE, also those
+# with more than 4 GiB (zip64). The files come first, each with a short head, and
+# at the end stands a directory that says all of them. Office documents, Java
+# archives and packages of many systems are such archives.
+
+use std.compress.flate
+use std.encoding.binary
+use std.errors
+use std.hash.crc32
+use std.internal.trees
+use std.io
+use std.io.fs
+use std.math.bits
+use std.strings
+use std.time
+
+type Kind = File | Directory | Link | Special  # the data of a link is where it leads
+
+# changed is in milliseconds since 1970. It is kept in whole seconds.
+type Header(name: Bytes, kind: Kind, permissions: int, changed: int, comment: Bytes)
+
+# A file in an archive. packed bytes of data in the archive stand for length
+# bytes, and sum is their crc32. at is where the head of the file begins.
+type Member(header: Header, method: int, isSecret: bool, sum: int, packed: int, length: int, at: int)
+
+type Problem = Cut  # the archive ends too early
+    | Bad  # it is no archive
+    | Damaged  # the sum or the length is another one
+    | TooLong  # there is more than most
+    | Unknown  # it is encrypted, in several parts, or packed in another way
+
+# What is larger does not count as an archive.
+const limit = 0x10000000000000
+
+# The ways to pack data.
+const stored = 0
+const deflated = 8
+
+# How much of the end of an archive has to be there to find its directory.
+const tail = 65633
+
+private fn number(s: Bytes, at: int, n: int) -> int:
+    return binary.little(s, at, n) % bits.two(8 * n)
+
+# The directory: count members in length bytes from start on. shift is what
+# stands ahead of the archive, such as the program that unpacks it.
+type Contents(count: int, length: int, start: int, shift: int)
+
+# Finds the directory of an archive of total bytes, of which s are the last.
+fn contents(s: Bytes, total: int) -> Result[Contents, Problem]:
+    require len(s) <= total < limit and (len(s) == total or len(s) >= tail)
+    ensure result is Err or 0 <= result.value.start and 0 <= result.value.length
+        and result.value.start + result.value.length <= total and 0 <= result.value.shift <= result.value.start
+        and 0 <= result.value.count
+    end = endFrom(s, len(s) - 22)
+    if end is None:
+        return Err(Bad)
+    at = end.value
+    if number(s, at + 4, 2) != number(s, at + 6, 2) or number(s, at + 8, 2) != number(s, at + 10, 2):
+        return Err(Unknown)
+    large = number(s, at + 10, 2) == 0xffff or number(s, at + 12, 4) == 0xffffffff or number(s, at + 16, 4) == 0xffffffff
+    if large and at >= 20 and number(s, at - 20, 4) == 0x07064b50:
+        return largeContents(s, total, at - 20)
+    return placed(total - len(s) + at, number(s, at + 10, 2), number(s, at + 12, 4), number(s, at + 16, 4))
+
+# The last place, from at down, where the end of a directory can be.
+private fn endFrom(s: Bytes, at: int) -> r: Option[int]:
+    decreases at
+    ensure r is None or 0 <= r.value <= at
+    if at < 0 or at + 22 > len(s):
+        return None
+    if number(s, at, 4) == 0x06054b50 and at + 22 + number(s, at + 20, 2) <= len(s):
+        return Some(at)
+    return endFrom(s, at - 1)
+
+# at is the place of what tells where the larger form of the end is.
+private fn largeContents(s: Bytes, total: int, at: int) -> Result[Contents, Problem]:
+    require 0 <= at and at + 20 <= len(s) <= total
+    # What stands ahead of the archive is not counted in the place that it tells,
+    # so the usual one is tried as well.
+    place = number(s, at + 8, 8) - (total - len(s))
+    found = place if 0 <= place and place + 56 <= at and number(s, place, 4) == 0x06064b50 else at - 56
+    if found < 0 or number(s, found, 4) != 0x06064b50:
+        return Err(Bad)
+    if number(s, found + 24, 8) != number(s, found + 32, 8):
+        return Err(Unknown)
+    return placed(total - len(s) + found, number(s, found + 32, 8), number(s, found + 40, 8), number(s, found + 48, 8))
+
+private fn placed(end: int, count: int, length: int, start: int) -> Result[Contents, Problem]:
+    if length > end or start > end - length:
+        return Err(Bad)
+    # Each member takes 46 bytes or more.
+    return Ok(Contents(count, length, end - length, end - length - start)) if 46 * count <= length else Err(Bad)
+
+# The members in a directory, which s is, in an archive with shift bytes ahead.
+fn members(s: Bytes, count: int, shift: int) -> Result[List[Member], Problem]:
+    require 0 <= count and 0 <= shift < limit
+    ensure result is Err or len(result.value) == count and all(0 <= m.packed < limit and 0 <= m.length < limit and 0 <= m.at < 2 * limit for m in result.value)
+    return membersFrom(s, 0, count, shift)
+
+private fn membersFrom(s: Bytes, at: int, count: int, shift: int) -> Result[List[Member], Problem]:
+    decreases count
+    ensure result is Err or not 0 <= shift < limit
+        or len(result.value) == (count if count > 0 else 0)
+            and all(0 <= m.packed < limit and 0 <= m.length < limit and 0 <= m.at < 2 * limit for m in result.value)
+    if count <= 0:
+        return Ok([])
+    if at < 0 or at + 46 > len(s):
+        return Err(Cut)
+    next = at + 46 + number(s, at + 28, 2) + number(s, at + 30, 2) + number(s, at + 32, 2)
+    one = try memberAt(s, at, shift)
+    rest = try membersFrom(s, next, count - 1, shift)
+    return Ok([one] + rest)
+
+private fn memberAt(s: Bytes, at: int, shift: int) -> Result[Member, Problem]:
+    require 0 <= at and at + 46 <= len(s)
+    ensure result is Err or not 0 <= shift < limit
+        or 0 <= result.value.packed < limit and 0 <= result.value.length < limit and 0 <= result.value.at < 2 * limit
+    names = at + 46
+    extra = names + number(s, at + 28, 2)
+    comment = extra + number(s, at + 30, 2)
+    end = comment + number(s, at + 32, 2)
+    if end > len(s):
+        return Err(Cut)
+    if number(s, at, 4) != 0x02014b50:
+        return Err(Bad)
+    name = s[names:extra]
+    more = s[extra:comment]
+    # Numbers that need more than 32 bits stand in the extra data one after the
+    # other, but only those.
+    wide = field(more, 1)
+    large = wide.value if wide is Some else ""
+    length = number(s, at + 24, 4)
+    packed = number(s, at + 20, 4)
+    place = number(s, at + 42, 4)
+    first = 8 if length == 0xffffffff else 0
+    second = first + (8 if packed == 0xffffffff else 0)
+    third = second + (8 if place == 0xffffffff else 0)
+    if len(large) < third:
+        return Err(Bad)
+    trueLength = number(large, 0, 8) if length == 0xffffffff else length
+    truePacked = number(large, first, 8) if packed == 0xffffffff else packed
+    truePlace = number(large, second, 8) if place == 0xffffffff else place
+    if trueLength >= limit or truePacked >= limit or truePlace >= limit:
+        return Err(Bad)
+    header = Header(name, kindOf(s, at, name), permissionsOf(s, at, name), changedOf(s, at, more), s[comment:end])
+    secret = number(s, at + 8, 2) % 2 == 1
+    return Ok(Member(header, number(s, at + 10, 2), secret, number(s, at + 16, 4), truePacked, trueLength, shift + truePlace))
+
+# What the extra data has under a number. Each part of it is the number, a
+# length and so many bytes.
+private fn field(s: Bytes, id: int) -> Option[Bytes]:
+    decreases len(s)
+    if len(s) < 4:
+        return None
+    end = 4 + number(s, 2, 2)
+    if end > len(s) or end < 4:
+        return None
+    return Some(s[4:end]) if number(s, 0, 2) == id else field(s[end:], id)
+
+# Unix and macOS put the mode of a file into its attributes.
+private fn isFromUnix(s: Bytes, at: int) -> bool:
+    return s[at + 5] == 3 or s[at + 5] == 19
+
+private fn kindOf(s: Bytes, at: int, name: Bytes) -> Kind:
+    if strings.hasSuffix(name, "/"):
+        return Directory
+    what = number(s, at + 40, 2) // 4096
+    if not isFromUnix(s, at) or what == 8 or what == 0:
+        return File
+    return Directory if what == 4 else Link if what == 10 else Special
+
+private fn permissionsOf(s: Bytes, at: int, name: Bytes) -> int:
+    if isFromUnix(s, at):
+        return number(s, at + 40, 2) % 4096
+    all_ = 0o777 if strings.hasSuffix(name, "/") else 0o666
+    return all_ - 0o222 if s[at + 38] % 2 == 1 else all_
+
+# The time of Unix in the extra data, or else that of DOS, which is taken as one
+# in UTC because nothing says where it was.
+private fn changedOf(s: Bytes, at: int, more: Bytes) -> int:
+    known = field(more, 0x5455)
+    if known is Some and len(known.value) >= 5 and known.value[0] % 2 == 1:
+        n = number(known.value, 1, 4)
+        return 1000 * (n if n < 0x80000000 else n - 0x100000000)
+    clock = number(s, at + 12, 2)
+    day = number(s, at + 14, 2)
+    date = time.Date(1980 + day // 512, day // 32 % 16, day % 32)
+    if not time.isDate(date):
+        return 0
+    return time.dayLength * time.dayNumber(date) + 1000 * (clock // 2048 * 3600 + clock // 32 % 64 * 60 + clock % 32 * 2)
+
+# Where the data of a member begins, after its head, of which s are the first 30
+# bytes.
+fn headLength(s: Bytes) -> Result[int, Problem]:
+    require len(s) == 30
+    ensure result is Err or 30 <= result.value
+    if number(s, 0, 4) != 0x04034b50:
+        return Err(Bad)
+    return Ok(30 + number(s, 26, 2) + number(s, 28, 2))
+
+# The data of a member, which s stands for. most is how long it may get, so that
+# a few bytes cannot fill the memory.
+fn unpacked(m: Member, s: Bytes, most: int) -> Result[Bytes, Problem]:
+    require len(s) == m.packed < 0x1000000000000 and 0 <= m.length and 0 <= most < 0x1000000000000
+    if m.isSecret or m.method != stored and m.method != deflated:
+        return Err(Unknown)
+    if m.length > most:
+        return Err(TooLong)
+    data = try (inflated(s, m.length) if m.method == deflated else Ok(s))
+    return Ok(data) if len(data) == m.length and crc32.sum(data) == m.sum else Err(Damaged)
+
+private fn inflated(s: Bytes, most: int) -> Result[Bytes, Problem]:
+    match flate.read(s, most):
+        case Ok(whole):
+            return Ok(whole.data)
+        case Err(why):
+            return Err(Cut if why is flate.Cut else Damaged)
+
+# What there is in a whole archive.
+fn read(s: Bytes) -> Result[List[Member], Problem]:
+    require len(s) < limit
+    c = try contents(s, len(s))
+    return members(s[c.start:c.start + c.length], c.count, c.shift)
+
+fn dataOf(s: Bytes, m: Member, most: int) -> Result[Bytes, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000 and 0 <= m.at and 0 <= m.packed and 0 <= m.length
+    if m.at + 30 > len(s):
+        return Err(Cut)
+    start = m.at + try headLength(s[m.at:m.at + 30])
+    return unpacked(m, s[start:start + m.packed], most) if start + m.packed <= len(s) else Err(Cut)
+
+# Whether an archive can say this.
+fn isSound(h: Header) -> bool:
+    return 0 < len(h.name) < 65536 and len(h.comment) < 65536 and 0 <= h.permissions < 4096
+        and h.changed % 1000 == 0 and 0 <= h.changed < 2147483648000
+        and (h.kind is Directory) == strings.hasSuffix(h.name, "/")
+
+# Files with data, for an archive that fits into the memory.
+type Content(header: Header, data: Bytes)
+
+fn write(files: List[Content]) -> s: Bytes:
+    require all(isSound(f.header) for f in files) and len(files) < 0x100000000
+    ensure len(s) >= 0x1000000000000 or read(s) is Ok and len(read(s).value) == len(files)
+        and all(read(s).value[i].header == files[i].header for i in range(len(files)))
+        and all(dataOf(s, read(s).value[i], len(files[i].data)) == Ok(files[i].data) for i in range(len(files)))
+
+# Makes an archive that need not fit into the memory. Each file is packed as a
+# whole, if that makes it smaller.
+type Packing[W: io.Writer](to: W, directory: Bytes, count: int, written: int):
+    fn new(to: W) -> Packing[W]:
+        ensure result == Packing(to, "", 0, 0)
+
+    fn add(mut self, header: Header, data: Bytes) -> Result[Nothing, errors.Problem]:
+        require isSound(header) and len(data) < 0x1000000000000
+        ensure result is Ok or errors.possible(result.why)
+
+    # Writes the directory.
+    fn finish(mut self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+# An archive as a tree. read gives what a link says as its data. What is broken
+# gives errors.Garbled, and what is Unknown errors.Invalid.
+type Archive[R: io.ReaderAt](from: R, members: List[Member], inside: trees.Index) implements fs.Tree:
+    fn info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        ensure result is Err or any(p.path == path and p.info == result.value for p in self.inside.places)
+
+    fn list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        ensure result is Err or result.value == self.inside.list(path)
+
+# Reads the directory. Members whose names lead out of the archive are not in the
+# tree.
+fn open[R: io.ReaderAt](from: R) -> Result[Archive[R], errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.from == from
