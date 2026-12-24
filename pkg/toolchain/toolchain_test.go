@@ -1440,9 +1440,13 @@ func TestMutants(t *testing.T) {
 		{" is None", " is Some"}, {" is Some", " is None"}, {" is Ok", " is Err"}, {" is Err", " is Ok"}, {"Some(", "Some(1 + "}, {"Ok(", "Ok(1 + "},
 		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
+	// A check uses all processors by itself, and many at once fill the memory.
+	turns := make(chan bool, 3)
 	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/tasks") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
+			turns <- true
+			defer func() { <-turns }()
 			files := load(t, dir)
 			if _, d := frontend.Load(&frontend.Package{Files: files}, std.Module); d != nil {
 				t.Fatal(d) // then the mutants would be refused for nothing

@@ -124,3 +124,72 @@ func TestListsThatDoubleDoNotFillTheMemory(t *testing.T) {
 		t.Errorf("%d MB, %v", (after.TotalAlloc-before.TotalAlloc)>>20, r.Diagnostics)
 	}
 }
+
+const many = `
+fn made(s: Bytes, i: int) -> Kind:
+    require 0 <= i
+    ensure result == (Big(Many(s[0:], s[1:], s[2:], s[3:], s[4:], s[5:], s[6:], s[7:], s[8:])) if i % 3 == 0 else Small(s) if i % 3 == 1 else Nought)
+    if i % 3 == 0:
+        return Big(Many(from(s, 0), from(s, 1), from(s, 2), from(s, 3), from(s, 4), from(s, 5), from(s, 6), from(s, 7), from(s, 8)))
+    if i % 3 == 1:
+        return Small(s.own())
+    return Nought
+fn from(s: Bytes, k: int) -> Bytes:
+    require 0 <= k
+    ensure result == s[k:]
+    if k > len(s):
+        return []
+    return s[k:].own()
+impl turned(s: Bytes, n: int) -> List[Kind]:
+    mut out: List[Kind] = []
+    for i in range(n):
+        invariant out == turned(s, i)
+        out.push(made(s, i))
+    return out
+impl show(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    first = turned(s, 200)
+    second = first.clone()
+    third = made(s, 0)
+    fourth = third.clone()
+    for i in range(len(second)):
+        match second[i]:
+            case Big(m):
+                if i < 4:
+                    out.append(m.a)
+                    out.append(m.i)
+            case Small(n):
+                if i < 4:
+                    out.append(n)
+            case Nought:
+                pass
+    if first == second and third == fourth and third == first[3]:
+        out.append(" same")
+    if first[1] == third or first[2] == third:
+        out.append(" wrong")
+    return out
+`
+
+const manySpec = `
+type Many(a: Bytes, b: Bytes, c: Bytes, d: Bytes, e: Bytes, f: Bytes, g: Bytes, h: Bytes, i: Bytes)
+type Kind = Big(m: Many) | Small(n: Bytes) | Nought
+fn turned(s: Bytes, n: int) -> List[Kind]:
+    require 0 <= n <= 1000
+    return [Big(Many(s[0:], s[1:], s[2:], s[3:], s[4:], s[5:], s[6:], s[7:], s[8:])) if i % 3 == 0 else Small(s) if i % 3 == 1 else Nought for i in range(n)]
+fn show(s: Bytes) -> Bytes:
+    ensure true
+`
+
+// A value with more parts than a call has registers for is copied, compared
+// and freed like any other. The program checks its memory.
+func TestValuesWithManyParts(t *testing.T) {
+	exe := program(t, many, manySpec, "show")
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte("0123456789abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const want = "0123456789abc89abc" + "0123456789abc" + "0123456789abc89abc" + " same"
+	if out, err := output(t, exe, file); err != nil || strings.TrimSuffix(out, "\n") != want {
+		t.Errorf("got %q, %v", out, err)
+	}
+}
