@@ -61,7 +61,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/csv` | Tables as text | |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory | |
 | `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give | |
-| `encoding/xml` | XML, read into nodes and written from them | XML namespaces |
+| `encoding/xml` | XML, read into nodes and written from them | |
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams | |
 | `io/fs` | Trees of files, wherever they are, and walking through them | |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |

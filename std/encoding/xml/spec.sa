@@ -431,3 +431,59 @@ fn isSound(n: Node, depth: int) -> bool:
 law comesBack(document: List[Node]):
     require isDocument(document) and all(isSound(n, deepest) for n in document) and len(write(document)) < 0x1000000000000
     ensure read(write(document)) == Ok(document)
+
+# Names of several makers, after "Namespaces in XML 1.0"
+
+# What prefixes stand for at a place in a document. Of two for the same prefix the
+# last one counts, and "" is for elements without a prefix.
+type Scope(spaces: List[Attribute])
+
+# A name together with the address that says whose it is, or "".
+type FullName(space: Bytes, name: Bytes)
+
+# What holds around the whole document.
+fn outermost() -> Scope:
+    return Scope([Attribute("xml", "http://www.w3.org/XML/1998/namespace"), Attribute("xmlns", "http://www.w3.org/2000/xmlns/")])
+
+# What holds for an element with these attributes, and in it.
+fn inner(s: Scope, attributes: List[Attribute]) -> Scope:
+    return Scope(s.spaces + declared(attributes, len(attributes)))
+
+private fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
+    decreases n
+    require n <= len(attributes)
+    if n <= 0:
+        return []
+    a = attributes[n - 1]
+    if a.name == "xmlns":
+        return declared(attributes, n - 1) + [Attribute("", a.value)]
+    if a.name[:6] == "xmlns:":
+        return declared(attributes, n - 1) + [Attribute(a.name[6:], a.value)]
+    return declared(attributes, n - 1)
+
+private fn spaceOf(spaces: List[Attribute], prefix: Bytes, n: int) -> Option[Bytes]:
+    decreases n
+    require n <= len(spaces)
+    if n <= 0:
+        return None
+    if spaces[n - 1].name != prefix:
+        return spaceOf(spaces, prefix, n - 1)
+    return Some(spaces[n - 1].value) if spaces[n - 1].value != "" else None
+
+# Whose the name of an element or of an attribute is. An attribute without a prefix
+# belongs to its element alone. None if nothing says what the prefix stands for.
+
+fn elementName(s: Scope, name: Bytes) -> Option[FullName]:
+    if not strings.contains(name, ":"):
+        return Some(FullName(first(spaceOf(s.spaces, "", len(s.spaces))), name))
+    return withPrefix(s, name)
+
+fn attributeName(s: Scope, name: Bytes) -> Option[FullName]:
+    return withPrefix(s, name) if strings.contains(name, ":") else Some(FullName("", name))
+
+private fn first(space: Option[Bytes]) -> Bytes:
+    return space.value if space is Some else ""
+
+private fn withPrefix(s: Scope, name: Bytes) -> Option[FullName]:
+    c = try strings.cut(name, ":")
+    return Some(FullName(try spaceOf(s.spaces, c.before, len(s.spaces)), c.after))

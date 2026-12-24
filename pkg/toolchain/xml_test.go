@@ -144,3 +144,104 @@ func TestXML(t *testing.T) {
 		}
 	}
 }
+
+const xmlSpaces = `use std.encoding.xml
+
+fn say(mut out: Bytes, name: Option[xml.FullName]):
+    ensure true
+    match name:
+        case Some(full):
+            out.append(full.space)
+            out.push('|')
+            out.append(full.name)
+        case None:
+            out.push('?')
+    out.push('\n')
+
+fn walk(mut out: Bytes, s: xml.Scope, n: xml.Node, deep: int):
+    ensure true
+    decreases deep
+    match n:
+        case xml.Element(name, attributes, children):
+            here = xml.inner(s, attributes)
+            say(mut out, xml.elementName(here, name))
+            for i in range(len(attributes)):
+                say(mut out, xml.attributeName(here, attributes[i].name))
+            if deep > 0:
+                for i in range(len(children)):
+                    walk(mut out, here, children[i], deep - 1)
+        case _:
+            pass
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) >= 0x100000000:
+        return out
+    match xml.read(s):
+        case Ok(nodes):
+            if xml.isDocument(nodes):
+                walk(mut out, xml.outermost(), xml.root(nodes), 100)
+        case Err(_):
+            pass
+    return out
+`
+
+// Go gives the prefix of a name whose address nobody says, and gives "xmlns" a
+// short address of its own.
+func TestXMLSpaces(t *testing.T) {
+	exe := program(t, xmlSpaces, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	r := rand.New(rand.NewSource(12))
+	pick := func(of ...string) string { return of[r.Intn(len(of))] }
+	var element func(deep int) string
+	element = func(deep int) string {
+		name := pick("a", "p:a", "q:b", "xml:c", "d")
+		s := "<" + name
+		for _, a := range r.Perm(6)[:r.Intn(5)] {
+			s += []string{` xmlns="` + pick("", "urn:1", "urn:2") + `"`, ` xmlns:p="` + pick("urn:3", "urn:1") + `"`, ` xmlns:q="urn:4"`, ` k="v"`, ` p:k="v"`, ` xml:lang="en"`}[a]
+		}
+		s += ">"
+		for range r.Intn(4) {
+			if deep > 0 {
+				s += element(deep-1) + pick("", " ")
+			}
+		}
+		return s + "</" + name + ">"
+	}
+	for range 40 {
+		s := element(5)
+		var want strings.Builder
+		say := func(n xml.Name) {
+			switch n.Space {
+			case "p", "q":
+				want.WriteString("?\n")
+				return
+			case "xml":
+				n.Space = "http://www.w3.org/XML/1998/namespace"
+			case "xmlns":
+				n.Space = "http://www.w3.org/2000/xmlns/"
+			}
+			fmt.Fprintf(&want, "%s|%s\n", n.Space, n.Local)
+		}
+		for d := xml.NewDecoder(strings.NewReader(s)); ; {
+			token, err := d.Token()
+			if err == io.EOF {
+				break
+			} else if err != nil {
+				t.Fatal(err, s)
+			}
+			if e, ok := token.(xml.StartElement); ok {
+				say(e.Name)
+				for _, a := range e.Attr {
+					say(a.Name)
+				}
+			}
+		}
+		in := filepath.Join(t.TempDir(), "in")
+		if err := os.WriteFile(in, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := output(t, exe, in); err != nil || got != want.String() {
+			t.Fatalf("%s\n%s\nnot\n%s%v", s, got, want.String(), err)
+		}
+	}
+}
