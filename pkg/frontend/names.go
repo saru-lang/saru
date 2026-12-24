@@ -537,13 +537,20 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		solved[d.params[i].name] = t
 	}
 	open := func() bool { return slices.Contains(slices.Collect(maps.Values(solved)), nil) }
+	// What implements an interface is the struct, not what it stands for.
+	bound := func(q typeParam) bool { return q.bound != nil }
+	var speaks func(t *core.Type) bool // of a type that implements one
+	speaks = func(t *core.Type) bool {
+		return t != nil && (slices.ContainsFunc(d.params, func(q typeParam) bool { return bound(q) && q.name == t.Name }) || speaks(t.Elem) || slices.ContainsFunc(t.Args, speaks))
+	}
 	guess := func(i int) *core.Type {
 		t := c.guess(args[i], machine)
-		if t != nil && !machine && ps[i].Name != "self" {
-			// What implements an interface is the struct, not what it stands for.
-			if p := ps[i].Type; !slices.ContainsFunc(d.params, func(q typeParam) bool { return q.name == p.Name && q.bound != nil && c.provides(t) }) {
-				t = c.stands(t)
-			}
+		if t == nil || machine || ps[i].Name == "self" {
+			return t
+		}
+		m := c.made[t.Name].of
+		if p := ps[i].Type; !speaks(p) || t.Kind == core.Named && m != nil && m.machine != nil && m.machine.Model != nil && (p.Elem != nil || len(p.Args) > 0 || !c.provides(t)) {
+			t = c.stands(t)
 		}
 		return t
 	}
@@ -566,6 +573,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 	c.functions(e, d, ps, args, solved, machine)
 	out := make([]*core.Type, len(d.params))
 	for i, p := range d.params {
+		if t := solved[p.name]; t != nil && !machine && !bound(p) && i >= len(given) {
+			solved[p.name] = c.stands(t)
+		}
 		if out[i] = solved[p.name]; out[i] == nil {
 			if owned[e.Name] {
 				core.Fail(e.Pos, "type", "the type %s of %s is not known here; give the value a name with its type, as in x: Option[int] = None", p.name, e.Name)

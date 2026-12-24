@@ -448,7 +448,7 @@ func (c *checker) selves(mods []*module) {
 					own, def := *means, *means.Def
 					def.Name, def.Ghost, def.Params = name, true, as(p.Params, def.Params)
 					def.Body, def.Checks = duplicate(def.Body), duplicates(def.Checks)
-					own.Def = &def
+					own.Def, own.promised = &def, !means.Ghost
 					m.defs = append(m.defs, &own)
 					c.defs[m.full(name)] = &own
 				}

@@ -255,7 +255,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 	case core.Field:
 		e.Args[0] = c.raw(e.Args[0])
-		if t := e.Args[0].Type; t.Kind == core.Named && c.made[t.Name].of != nil {
+		// A type that only holds what a struct stores has the same fields.
+		if t := e.Args[0].Type; t.Kind == core.Named && c.made[t.Name].of != nil && !c.carries(t) {
 			if of := c.made[t.Name].of; c.owner != of.name || !slices.ContainsFunc(c.prog.Type(t.Name).Logic[0].Fields, func(f core.Param) bool { return f.Name == e.Name }) {
 				e.Args[0] = c.abstract(e.Args[0])
 			} else if c.inner != nil {
@@ -403,14 +404,15 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
 }
 
-// ofCode says that a def is a method of a type that code declares. The file with
+// ofCode says that a def is a method of a type that code declares, or of one
+// that code stores in another way. The file with
 // the promises cannot name such a type, so a promise comes to its methods only
 // for the code that puts the type in the place of a type parameter.
 func (c *checker) ofCode(d *core.Def) bool {
 	name, _, _ := strings.Cut(d.Name, "[")
 	t := c.defs[name]
-	if t == nil {
-		return false
+	if t == nil || t.promised {
+		return t != nil
 	}
 	owner, _, method := strings.Cut(t.Name, ".")
 	e := c.types[t.mod.full(strings.TrimSuffix(owner, stored))]

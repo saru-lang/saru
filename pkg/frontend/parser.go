@@ -88,6 +88,7 @@ type defDecl struct {
 	lazy     bool         // whether it is made only when a proof speaks of it
 	nameless bool
 	owner    string // of a nameless one: the type whose private fields it reads
+	promised bool   // whether it says of a stored value what a promise says of what that stands for
 }
 
 type specDecl struct {

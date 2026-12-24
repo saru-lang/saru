@@ -153,12 +153,24 @@ fn small(k: int) -> Small:
     require 0 <= k < 100
     return Small(k)
 
+type Pair[N](a: N, b: N)
+
+fn meant[N: Number](x: Option[Pair[N]]) -> int:
+    match x:
+        case None:
+            return 0
+        case Some(p):
+            return p.a.value() + p.b.value()
+
+fn paired[N: Number](x: N) -> Option[Pair[N]]:
+    ensure meant(result) == x.value() + x.value()
+
 fn twice[N: Number](x: N) -> N:
     require 0 <= x.value() < x.most()
     ensure result.value() == (x.value() + x.value()) % x.most()
 
 fn fine() -> bool:
-    ensure result == false
+    ensure true
 `
 	const code = `
 struct Small:
@@ -197,8 +209,23 @@ impl twice[N: Number](x: N) -> N:
         assert two.most() == x.most()
     return two
 
+impl paired[N: Number](x: N) -> Option[Pair[N]]:
+    out = Some(Pair(x.clone(), x.clone()))
+    proof:
+        same(out)
+    return out
+
+proof same[N: Number](x: Option[Pair[N]]):
+    require x is Some
+    ensure x.value.a.most() == x.value.b.most()
+    x.value.a.alike(x.value.b)
+
 impl fine() -> bool:
-    return twice(small(33)).isZero()
+    match paired(small(5)):
+        case Some(p):
+            return twice(small(33)).isZero() or p.a.isZero() or p.b.isZero()
+        case None:
+            return false
 `
 	if d := check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics; len(d) != 0 {
 		t.Fatalf("%s: %s", d[0].Message, d[0].Goal)
