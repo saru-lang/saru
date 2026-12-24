@@ -42,7 +42,7 @@ law decodeUndoesEncode(xs: Bytes):
 - **Nothing is paid for at run time.** Invariants and proofs produce no machine code. [In the benchmarks](bench/README.md) it is as fast as C++ and Rust or faster.
 - **Object-oriented and generic.** Types have methods, private fields and invariants. Interfaces carry laws that every type behind them has to keep.
 - **One toolchain, with nothing below it.** The prover, the proof checker, the code generator and the writer of executables are its own. There is no LLVM, no external solver and no linker.
-- **A standard library with the scope of Go's**, written in Saru and proved like any other code. [std/README.md](std/README.md) lists the modules.
+- **A standard library written in Saru** and proved like any other code. It is growing to the scope of Go's, and [std/README.md](std/README.md) lists the modules.
 
 ## Getting started
 
@@ -63,7 +63,7 @@ bin/saru run examples/basics sort 3 1 2
 | `saru perf DIR FUNCTION [ARGUMENTS]` | Proves it, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets it use another package, such as `github.com/owner/name` |
 
-`saru` without arguments lists the flags. [examples](examples/README.md) has complete programs, among them a shop that serves HTTP and never oversells.
+`saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
 
 An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.md). Copy or link that directory into the skills of the agent, such as `~/.claude/skills/saru`. It is also the reference of the language for people.
 
