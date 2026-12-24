@@ -286,8 +286,11 @@ func (s *search) define(k known, try maker) *result {
 			return r
 		}
 		for i, a := range t.Args {
-			if a.Sort == kernel.Bool {
-				if r := give(kernel.Compute, kernel.Field(t, t.Variant, i, kernel.Bool), k.gen); r != nil {
+			if a.Sort != kernel.Bool {
+				continue
+			}
+			if f := kernel.Field(t, t.Variant, i, kernel.Bool); s.fact(f) != nil {
+				if r := give(kernel.Compute, f, k.gen); r != nil {
 					return r
 				}
 			}
