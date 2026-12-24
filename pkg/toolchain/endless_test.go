@@ -162,3 +162,78 @@ func numbered(t *testing.T, code string) []string {
 	}
 	return strings.Fields(out)
 }
+
+// A type that says in spec.sa which interface it implements need not say again
+// what that promises.
+func TestPromisesOfAnInterface(t *testing.T) {
+	const spec = `interface Store:
+    fn put(mut self, x: int) -> bool:
+        require 0 < x
+        ensure result == (x < 100)
+type One(x: int) implements Store:
+    fn put(mut self, x: int) -> bool:
+        ensure self.x == x
+type Any(n: int) implements Store:
+    fn put(self, x: int) -> bool
+type Two(x: int, y: int) implements Store
+type Row = List[int] implements Store:
+    fn new() -> Row:
+        ensure result == []
+fn stored(x: int) -> n: int:
+    ensure n == 4 or x < 1 or 99 < x
+`
+	const code = `struct One:
+    impl put(mut self, x: int) -> bool:
+        self.x = x
+        return x < 100
+struct Any:
+    impl put(self, x: int) -> bool:
+        return x < 100
+struct Two:
+    fn put(mut self, x: int) -> bool:
+        self.y = x
+        return x < 100
+struct Row:
+    items: List[int]
+    self = self.items
+    impl new() -> Row:
+        return Row([])
+    fn put(mut self, x: int) -> bool:
+        self.items.push(x)
+        return x < 100
+fn twice[S: Store](mut s: S, x: int) -> bool:
+    require 0 < x
+    ensure result == (x < 100)
+    a = s.put(x)
+    return s.put(x)
+impl stored(x: int) -> int:
+    if x < 1:
+        return 0
+    mut one = One(1)
+    other = Any(2)
+    mut two = Two(3, 4)
+    mut row = Row.new()
+    a = twice(mut one, x)
+    b = other.put(x)
+    c = twice(mut two, x)
+    d = twice(mut row, x)
+    return (1 if a else 0) + (1 if b else 0) + (1 if c else 0) + (1 if d else 0)
+`
+	for _, c := range []struct{ name, spec, code, says string }{
+		{"as they are", "", "", ""},
+		{"that ask for more", "ensure self.x == x\n", "require x < 5\n        ensure self.x == x\n", "cannot add a require"},
+		{"of nobody", "fn put(self, x: int) -> bool\n", "fn put(self, x: int) -> bool\n    fn odd(self) -> bool\n", "odd"},
+		{"without a struct", "type Row = List[int] implements Store:\n", "type Bare = List[int] implements Store\ntype Row = List[int] implements Store:\n", "Bare needs a struct"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ds := check(t, map[string]string{"spec.sa": strings.Replace(spec, c.spec, c.code, 1), "a.sa": code}).Diagnostics
+			if c.says == "" {
+				for _, d := range ds {
+					t.Error(d)
+				}
+			} else if len(ds) == 0 || !strings.Contains(ds[0].Message, c.says) {
+				t.Error("accepted, or for another reason", ds)
+			}
+		})
+	}
+}

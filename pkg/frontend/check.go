@@ -370,11 +370,13 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
 	self = c.resolve(t.Pos, self, true)
+	promised := t.contract == nil || !t.contract.brief
 	c.promises(c.entry(self), func(of *interfaceDecl) {
 		for _, p := range of.fns {
 			if t.Name != t.Self+"."+p.Name {
 				continue
 			}
+			promised = true
 			if len(t.Requires) > 0 {
 				core.Fail(t.Requires[0].Pos, "weakened-spec", "%s carries out a promise of %s, so it cannot add a require", t.Name, of.name)
 			}
@@ -400,6 +402,9 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 			})
 		}
 	})
+	if !promised {
+		core.Fail(t.contract.Pos, "syntax", "no interface of %s promises %s, so it needs require and ensure lines of its own", t.Self, strings.TrimPrefix(t.Name, t.Self+"."))
+	}
 }
 
 // contract checks the clauses of a function that an interface promises.

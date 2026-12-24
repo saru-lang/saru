@@ -173,6 +173,11 @@ func (m *module) joinTypes() {
 			}
 		}
 	}
+	for _, d := range m.logic {
+		if d.alias != nil && len(d.implements) > 0 && !seen[d.Name] {
+			core.Fail(d.Pos, "unknown-type", "%s needs a struct to implement %s", d.Name, d.implements[0].text)
+		}
+	}
 	m.machine = slices.DeleteFunc(m.machine, func(d *typeDecl) bool { return gone[d] })
 }
 
