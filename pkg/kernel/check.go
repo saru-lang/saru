@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sync"
 )
 
@@ -272,7 +273,7 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 		if t == nil {
 			return refuse("a term")
 		}
-		f, err := Value(env, t, MaxSteps)
+		f, _, err := Value(env, t, MaxSteps)
 		if err != nil {
 			return nil, err
 		}
@@ -597,9 +598,9 @@ func singles(ts []*Term) [][]*Term {
 
 // Bound is a linear fact: Coef·Atoms + Const is zero when Exact, and is not
 // negative otherwise. An equation without whole solutions becomes -1 >= 0.
+// Its parts are in an order that is the same in every run.
 type Bound struct {
-	Coef  map[int]*big.Int
-	Atoms map[int]*Term
+	Parts []Part
 	Const *big.Rat
 	Exact bool
 }
@@ -608,31 +609,44 @@ func LinearBound(f *Term) *Bound {
 	var p *Poly
 	exact := false
 	switch {
-	case difference(f) != nil:
-		p = difference(f).Poly()
+	case f.Op == OpLe:
+		p = less(f.Args[1], f.Args[0])
+	case f.Op == OpNot && f.Args[0].Op == OpLe:
+		p = less(f.Args[0].Args[0], f.Args[0].Args[1])
+		p.Const = new(big.Int).Sub(p.Const, unit)
 	case f.Op == OpEq && f.Args[0].Sort == Int:
-		p, exact = Sub(f.Args[0], f.Args[1]).Poly(), true
+		p, exact = less(f.Args[0], f.Args[1]), true
 	default:
 		return nil
 	}
-	g := new(big.Int)
-	for _, c := range p.Coef {
-		g.GCD(nil, nil, g, new(big.Int).Abs(c))
-	}
-	b := &Bound{Coef: map[int]*big.Int{}, Atoms: p.Atoms, Const: new(big.Rat).SetInt(p.Const), Exact: exact}
-	if g.Sign() == 0 {
+	b := &Bound{Parts: p.Parts, Exact: exact}
+	if len(p.Parts) == 0 {
+		b.Const = new(big.Rat).SetInt(p.Const)
 		return b
 	}
-	for k, c := range p.Coef {
-		b.Coef[k] = new(big.Int).Quo(c, g)
+	g := new(big.Int)
+	for _, x := range p.Parts {
+		if x.By.IsInt64() && (x.By.Int64() == 1 || x.By.Int64() == -1) {
+			g = unit
+			break
+		}
+		g.GCD(nil, nil, g, new(big.Int).Abs(x.By))
+	}
+	if g.Cmp(unit) == 0 {
+		b.Const = new(big.Rat).SetInt(p.Const)
+		return b
+	}
+	b.Parts = slices.Clone(b.Parts)
+	for i, x := range b.Parts {
+		b.Parts[i].By = new(big.Int).Quo(x.By, g)
 	}
 	if exact {
-		b.Const.SetFrac(p.Const, g)
+		b.Const = new(big.Rat).SetFrac(p.Const, g)
 		if !b.Const.IsInt() {
 			return &Bound{Const: big.NewRat(-1, 1)}
 		}
 	} else {
-		b.Const.SetInt(new(big.Int).Div(p.Const, g))
+		b.Const = new(big.Rat).SetInt(new(big.Int).Div(p.Const, g))
 	}
 	return b
 }
@@ -653,11 +667,11 @@ func checkLinear(scope map[int]*Term, coefs []Coef) error {
 			return errors.New("an inequality has a negative factor")
 		}
 		total.Add(total, new(big.Rat).Mul(b.Const, c.By))
-		for k, v := range b.Coef {
-			if sum[k] == nil {
-				sum[k] = new(big.Rat)
+		for _, x := range b.Parts {
+			if sum[x.Key] == nil {
+				sum[x.Key] = new(big.Rat)
 			}
-			sum[k].Add(sum[k], new(big.Rat).Mul(new(big.Rat).SetInt(v), c.By))
+			sum[x.Key].Add(sum[x.Key], new(big.Rat).Mul(new(big.Rat).SetInt(x.By), c.By))
 		}
 	}
 	for _, v := range sum {

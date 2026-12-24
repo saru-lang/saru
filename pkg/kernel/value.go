@@ -36,23 +36,25 @@ type machine struct {
 
 // Value computes a term that has no variables, and gives the fact that says
 // what it is. It refuses what the rules leave open, such as an element outside
-// of a list, and what takes more steps than it is given.
-func Value(env *Env, t *Term, steps int) (*Term, error) {
+// of a list, and what takes more steps than it is given. It also says how many
+// it took.
+func Value(env *Env, t *Term, steps int) (*Term, int, error) {
 	if len(t.Free()) > 0 {
-		return nil, errOpen
+		return nil, 0, errOpen
 	}
 	m := &machine{env: env, left: steps}
 	v, err := m.value(t, &frame{})
+	took := steps - m.left
 	if err != nil {
-		return nil, err
+		return nil, took, err
 	}
 	if truth, ok := v.(bool); ok {
 		if truth {
-			return t, nil
+			return t, took, nil
 		}
-		return Not(t), nil
+		return Not(t), took, nil
 	}
-	return Eq(t, env.literal(v, t.Sort)), nil
+	return Eq(t, env.literal(v, t.Sort)), took, nil
 }
 
 // literal writes a value as a term.
@@ -375,10 +377,10 @@ func (m *machine) every(t *Term, at *frame) (any, error) {
 			continue
 		}
 		p := b.Poly()
-		c := p.Coef[k.Key()]
+		c := p.Of(k.Key())
 		once := c != nil && c.IsInt64() && (c.Int64() == 1 || c.Int64() == -1)
-		for key, x := range p.Atoms {
-			once = once && (key == k.Key() || !x.Free()[k.Name])
+		for _, x := range p.Parts {
+			once = once && (x.Key == k.Key() || !x.Atom.Free()[k.Name])
 		}
 		if !once {
 			continue

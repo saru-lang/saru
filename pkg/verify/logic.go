@@ -371,15 +371,15 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 	case core.Mod:
 		return kernel.Mod(args[0], args[1])
 	case core.BitAnd:
-		return kernel.App("bits.both", kernel.Int, args...)
+		return kernel.App(g.prog.Bits+"both", kernel.Int, args...)
 	case core.BitOr:
-		return kernel.App("bits.either", kernel.Int, args...)
+		return kernel.App(g.prog.Bits+"either", kernel.Int, args...)
 	case core.BitXor:
-		return kernel.App("bits.differ", kernel.Int, args...)
+		return kernel.App(g.prog.Bits+"differ", kernel.Int, args...)
 	case core.Shl:
-		return kernel.Mul(args[0], kernel.App("bits.two", kernel.Int, args[1]))
+		return kernel.Mul(args[0], kernel.App(g.prog.Bits+"two", kernel.Int, args[1]))
 	case core.Shr:
-		return kernel.Div(args[0], kernel.App("bits.two", kernel.Int, args[1]))
+		return kernel.Div(args[0], kernel.App(g.prog.Bits+"two", kernel.Int, args[1]))
 	case core.Lt:
 		return kernel.Lt(args[0], args[1])
 	case core.Le:

@@ -1247,12 +1247,15 @@ func (p *parser) shift() *core.Expr {
 
 // operation makes an operation on bits. std.math.bits says what these mean.
 func (p *parser) operation(k core.Kind, pos core.Pos, x, y *core.Expr) *core.Expr {
-	p.src.uses[bitsUse] = token{text: "std/math/bits", pos: pos}
+	p.src.uses[bitsUse] = token{text: bitsPath, pos: pos}
 	return node(k, pos, x, y)
 }
 
 // bitsUse stands for the module that every use of an operation on bits needs.
-const bitsUse = "^"
+const (
+	bitsUse  = "^"
+	bitsPath = "std/math/bits"
+)
 
 func (p *parser) sum() *core.Expr {
 	e := p.product()

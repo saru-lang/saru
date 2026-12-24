@@ -109,9 +109,10 @@ func (g *gen) early() map[string]bool {
 	return out
 }
 
-// admit gives an environment in which k is known of a def.
+// admit gives an environment in which k is known of a def. What terms are
+// computed to be stays the same.
 func admit(e *kernel.Env, name string, k *kernel.Lemma) *kernel.Env {
-	next := &kernel.Env{Defs: maps.Clone(e.Defs), Data: e.Data, Opaque: e.Opaque}
+	next := &kernel.Env{Defs: maps.Clone(e.Defs), Data: e.Data, Opaque: e.Opaque, Computed: e.Computed}
 	def := *next.Defs[name]
 	def.Lemmas = append(def.Lemmas[:len(def.Lemmas):len(def.Lemmas)], k)
 	next.Defs[name] = &def

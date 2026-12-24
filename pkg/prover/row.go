@@ -22,9 +22,10 @@ func (r *row) set(v int, by num) {
 }
 
 // with replaces the variable left out by a sum: it gives r - left out + src*by.
-func (r *row) with(src *row, by num, leftOut int) *row {
+// The result is written to out, whose memory it takes over.
+func (r *row) with(out, src *row, by num, leftOut int) *row {
 	n := len(r.vars) + len(src.vars)
-	out := &row{make([]int32, 0, n), make([]num, 0, n)}
+	out.vars, out.by = slices.Grow(out.vars[:0], n), slices.Grow(out.by[:0], n)
 	i, j := 0, 0
 	for i < len(r.vars) || j < len(src.vars) {
 		switch {

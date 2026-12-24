@@ -3,6 +3,7 @@ package prover
 import (
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/saltbo/attest/pkg/kernel"
 )
@@ -30,6 +31,7 @@ type pending struct {
 // search is a tableau prover. Every step it takes is computed by the kernel's
 // own Apply, so what it returns can be replayed by kernel.Check.
 type search struct {
+	*notes
 	env      *kernel.Env
 	scope    map[int]*kernel.Term
 	gens     map[int]int
@@ -57,82 +59,76 @@ type search struct {
 	telling  bool
 	// patient lets the kernel compute for long.
 	patient bool
-	loops   map[string]bool // which defs call themselves
 	undo    []func()
 	steps   []pending
 	next    int
 	limit   int
 	held    bool // whether the limit kept anything back
-	bounds  map[*kernel.Term]*kernel.Bound
-	parts   map[*kernel.Term][]*kernel.Term
 	out     map[int]bool
 	// budget is spent by the work done: looks counts what was looked at since
 	// it was last charged.
 	budget int
 	looks  int
 	given  map[[3]int]bool
-	counts map[int]bool
 	solved map[solving]*kernel.Term
 	cuts   int
 }
 
-// A unit of effort takes about a microsecond.
 const (
 	maxGeneration = 4
-	quickEffort   = 30000
-	effortLimit   = 500000
 	maxCuts       = 40
+	effortLimit   = 250000
 )
 
-// Quick searches for a proof with little effort, which is enough for most
+// try is one way to search: which facts to take apart, how often what was
+// found may be used to find more, and how much effort to spend. A unit of
+// effort takes one or two microseconds.
+type try struct {
+	mode   mode
+	limit  int
+	effort int
+}
+
+// No way fits all claims. These orders cost least on fifteen hundred claims of
+// the standard library and the examples, each of which was searched in every
+// way. The first two tries find 99 of 100 proofs.
+var (
+	quick   = []try{{folded, 1, 12000}, {usual, 2, 25000}, {usual, 1, 80000}, {folded, 3, 25000}}
+	steady  = []try{{plainOnly, 1, effortLimit}, {folded, 2, 80000}, {usual, 2, effortLimit}, {thorough, 1, 80000}, {thorough, 3, effortLimit}}
+	patient = []try{
+		{usual, 1, effortLimit}, {usual, 3, effortLimit}, {thorough, 1, effortLimit}, {thorough, 2, effortLimit}, {thorough, 4, effortLimit},
+		{usual, 4, effortLimit}, {sealed, 2, 80000},
+	}
+)
+
+// Quick searches for a proof with little effort, which is enough for nearly all
 // claims that hold.
-func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
-	return deepen(env, sq, usual, quickEffort)
-}
+func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, quick) }
 
-// Prove tries much harder.
-func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
-	if p := deepen(env, sq, thorough, quickEffort); p != nil {
-		return p
-	}
-	if p := deepen(env, sq, usual, effortLimit); p != nil {
-		return p
-	}
-	if p := deepen(env, sq, thorough, effortLimit); p != nil {
-		return p
-	}
-	return deepen(env, sq, usual, 4*effortLimit)
-}
+// Steady does what mostly helps after Quick.
+func Steady(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, steady) }
 
-// deepen looks at the arithmetic facts alone when the goal is arithmetic, then
-// at everything with ever deeper unfolding.
-func deepen(env *kernel.Env, sq kernel.Sequent, m mode, effort int) *kernel.Step {
-	if m == usual && plain(sq.Goal) {
-		if p, _ := attempt(env, sq, 1, plainOnly, effort); p != nil {
-			return p
-		}
+// Prove tries all that is left. It is for claims that no input is known to
+// break.
+func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, patient) }
+
+func schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
+	// ended has the lowest limit of each mode with which it saw all there is
+	// to see. More of the same would find nothing new.
+	ended, n := map[mode]int{}, newNotes()
+	if !plain(sq.Goal) {
+		ended[plainOnly] = 0
 	}
-	if m == usual {
-		if p, _ := attempt(env, sq, 2, sealed, effort/3); p != nil {
-			return p
+	for _, t := range tries {
+		if limit, ok := ended[t.mode]; ok && t.limit >= limit {
+			continue
 		}
-		for limit := 1; limit <= 2; limit++ {
-			p, more := attempt(env, sq, limit, folded, effort/3)
-			if p != nil {
-				return p
-			}
-			if !more {
-				break
-			}
-		}
-	}
-	for limit := 1; limit <= maxGeneration; limit++ {
-		p, more := attempt(env, sq, limit, m, effort)
+		p, more := attempt(env, sq, n, t.limit, t.mode, t.effort)
 		if p != nil {
 			return p
 		}
 		if !more {
-			break
+			ended[t.mode] = t.limit
 		}
 	}
 	return nil
@@ -167,12 +163,13 @@ func plain(t *kernel.Term) bool {
 	return true
 }
 
-// attempt also says whether a higher limit would make a difference.
-func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) (*kernel.Step, bool) {
+// attempt also says whether a higher limit or more effort could make a
+// difference.
+func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, limit int, m mode, effort int) (*kernel.Step, bool) {
 	s := &search{
-		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
+		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, loops: map[string]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, counts: map[int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded || m == sealed,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -195,7 +192,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) 
 		end = s.run()
 	}
 	if end == nil {
-		return nil, s.held
+		return nil, s.held || s.budget <= 0
 	}
 	return s.wrap(0, end).step, false
 }
@@ -245,11 +242,7 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	if s.telling = step.Rule == kernel.Compute; s.telling {
 		facts = []*kernel.Term{s.fact(step.Terms[0])}
 	} else {
-		branches, err := kernel.Apply(s.env, s.scope, step)
-		if err != nil {
-			panic(fmt.Sprintf("prover took an invalid step: %v", err))
-		}
-		facts = branches[0]
+		facts = s.apply(step)
 	}
 	s.budget -= 5
 	step.Out = s.next
@@ -282,7 +275,7 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	if f.Op == kernel.OpFalse {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
 	}
-	if other, ok := s.byKey[kernel.Not(f).Key()]; ok {
+	if other, ok := s.byKey[s.not(f).Key()]; ok {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id, other}}, id, other)
 	}
 	if told {
@@ -296,15 +289,10 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		return r
 	}
 	if b := s.bound(f); b != nil {
-		for _, k := range termKeys(b.Atoms) {
-			if t := b.Atoms[k]; t.Op == kernel.OpMul {
-				if old, ok := s.nonlinear[k]; !ok || gen < old.gen {
-					s.nonlinear[k] = known{t, gen}
-				}
-				if s.thorough {
-					if r := s.product(t, gen); r != nil {
-						return r
-					}
+		for _, t := range s.multiplied(b, gen) {
+			if s.thorough {
+				if r := s.product(t, gen); r != nil {
+					return r
 				}
 			}
 		}
@@ -330,10 +318,30 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		w := kernel.Var(fmt.Sprintf("sk!%d", s.next), inner.Args[0].Sort)
 		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
 	case s.cases(f) != nil:
+		for _, c := range s.cases(f) {
+			if b := s.bound(c); b != nil {
+				s.multiplied(b, gen)
+			}
+		}
 		s.ors = append(s.ors, id)
 		s.undo = append(s.undo, func() { s.ors = s.ors[:len(s.ors)-1] })
 	}
 	return nil
+}
+
+// multiplied notes the products that b is about.
+func (s *search) multiplied(b *kernel.Bound, gen int) []*kernel.Term {
+	var out []*kernel.Term
+	for _, x := range b.Parts {
+		if x.Atom.Op != kernel.OpMul {
+			continue
+		}
+		if old, ok := s.nonlinear[x.Key]; !ok || gen < old.gen {
+			s.nonlinear[x.Key] = known{x.Atom, gen}
+		}
+		out = append(out, x.Atom)
+	}
+	return out
 }
 
 func (s *search) collect(t *kernel.Term, gen int) *result {
@@ -385,26 +393,6 @@ func (s *search) product(t *kernel.Term, gen int) *result {
 	return s.sign(t, gen)
 }
 
-// bound and cases remember what the kernel says of a fact. Facts that mean the
-// same may differ in it, such as a == b and b == a.
-func (s *search) bound(f *kernel.Term) *kernel.Bound {
-	b, ok := s.bounds[f]
-	if !ok {
-		b = kernel.LinearBound(f)
-		s.bounds[f] = b
-	}
-	return b
-}
-
-func (s *search) cases(f *kernel.Term) []*kernel.Term {
-	c, ok := s.parts[f]
-	if !ok {
-		c = kernel.Cases(f)
-		s.parts[f] = c
-	}
-	return c
-}
-
 // refuted says whether what is known rules f out. That stays so for all that
 // is learned later.
 func (s *search) refuted(f *kernel.Term) bool {
@@ -425,15 +413,18 @@ func (s *search) contradicts(f *kernel.Term) bool {
 	if f.Op == kernel.OpFalse {
 		return true
 	}
-	if _, ok := s.byKey[kernel.Not(f).Key()]; ok {
+	if _, ok := s.byKey[s.not(f).Key()]; ok {
 		return true
 	}
 	if b := s.bound(f); b != nil {
-		if s.arith.holds(b) {
+		if s.arith.holds(b) || s.arith.meets(b) {
 			return false
 		}
 		mark := s.arith.mark()
 		bad := s.arith.assert(-1, b) != nil || s.arith.check() != nil
+		if !bad && s.arith.feasible {
+			s.arith.remember(mark)
+		}
 		s.arith.reset(mark)
 		return bad
 	}
@@ -454,14 +445,14 @@ func (s *search) contradicts(f *kernel.Term) bool {
 	}
 	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpOr {
 		for _, a := range f.Args[0].Args {
-			if s.refuted(kernel.Not(a)) {
+			if s.refuted(s.not(a)) {
 				return true
 			}
 		}
 	}
 	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpAnd {
 		for _, a := range f.Args[0].Args {
-			if !s.refuted(kernel.Not(a)) {
+			if !s.refuted(s.not(a)) {
 				return false
 			}
 		}
@@ -505,6 +496,9 @@ func (s *search) satisfied(f *kernel.Term) bool {
 	}
 	return false
 }
+
+// spent says that the effort is used up, in the middle of a round.
+func (s *search) spent() bool { return s.looks/7 >= s.budget }
 
 func (s *search) run() *result {
 	mark := len(s.steps)
@@ -558,14 +552,20 @@ func (s *search) run() *result {
 			best = s.unmet()
 		}
 		if best < 0 {
-			step := s.fraction()
-			if step == nil {
+			if added, end := s.guess(); end != nil {
+				return s.wrap(mark, end)
+			} else if added {
+				continue
+			}
+			if step := s.fraction(); step != nil {
+				if r := s.take(step, 0); r != nil {
+					return s.wrap(mark, r)
+				}
+				continue
+			}
+			if best = s.signs(); best < 0 {
 				return nil
 			}
-			if r := s.take(step, 0); r != nil {
-				return s.wrap(mark, r)
-			}
-			continue
 		}
 		return s.wrapOrNil(mark, s.split(best))
 	}
@@ -590,6 +590,44 @@ func (s *search) unmet() int {
 	return -1
 }
 
+// signs finds an open alternative that bounds a factor of a product. The
+// arithmetic takes products for unknowns, so its model may meet the alternative
+// and still not be possible: the bounds of the product follow from each case.
+func (s *search) signs() int {
+	if len(s.nonlinear) == 0 {
+		return -1
+	}
+	// Terms known to be equal are as good as each other.
+	factors := map[int]bool{}
+	for _, p := range s.nonlinear {
+		factors[s.eq.rootOf(p.t).Key()] = true
+		for _, f := range p.t.Factors() {
+			factors[s.eq.rootOf(f).Key()] = true
+		}
+	}
+	var about func(f *kernel.Term) bool
+	about = func(f *kernel.Term) bool {
+		if b := s.bound(f); b != nil {
+			return slices.ContainsFunc(b.Parts, func(x kernel.Part) bool { return factors[s.eq.rootOf(x.Atom).Key()] })
+		}
+		return (f.Op == kernel.OpAnd || f.Op == kernel.OpOr || f.Op == kernel.OpNot) && slices.ContainsFunc(f.Args, about)
+	}
+	for _, id := range s.ors {
+		if s.closed[id] {
+			continue
+		}
+		cases := s.cases(s.scope[id])
+		known := func(c *kernel.Term) bool {
+			_, ok := s.byKey[c.Key()]
+			return ok || c.Op == kernel.OpTrue
+		}
+		if !slices.ContainsFunc(cases, known) && slices.ContainsFunc(cases, about) {
+			return id
+		}
+	}
+	return -1
+}
+
 // fraction finds an unknown that the arithmetic model gives no whole value and
 // splits its range there.
 func (s *search) fraction() *kernel.Step {
@@ -601,7 +639,8 @@ func (s *search) fraction() *kernel.Step {
 		if b == nil {
 			continue
 		}
-		for _, k := range termKeys(b.Coef) {
+		for _, part := range b.Parts {
+			k := part.Key
 			v, ok := s.arith.atoms[k]
 			if !ok || s.arith.val[v].isInt() {
 				continue
@@ -610,7 +649,7 @@ func (s *search) fraction() *kernel.Step {
 			floor := new(big.Int).Div(x.Num(), x.Denom())
 			if s.once(fmt.Sprintf("cut:%d:%s", k, floor)) {
 				s.cuts++
-				return &kernel.Step{Rule: kernel.Decide, Terms: []*kernel.Term{b.Atoms[k], kernel.BigNum(floor)}}
+				return &kernel.Step{Rule: kernel.Decide, Terms: []*kernel.Term{part.Atom, kernel.BigNum(floor)}}
 			}
 		}
 	}

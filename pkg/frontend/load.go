@@ -21,6 +21,7 @@ type Package struct {
 	Files map[string]string
 	Needs map[string]*Package // by the name that a use line begins with
 	Std   bool                // whether this is a module of the standard library
+	Path  string              // of a module of the standard library: what use lines call it
 }
 
 // Module gives the files of a directory of the package under their full names.
@@ -75,6 +76,13 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 	first.parse(root.Module(""))
 	order := []*module{first}
 	c.mods[""] = first
+	if root.Path != "" {
+		c.mods[root.Path] = first
+	}
+	c.prog.Bits = "bits."
+	if root.Path == bitsPath {
+		c.prog.Bits = ""
+	}
 	names := map[string]int{"bits": 1}
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
@@ -94,7 +102,7 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 			}
 			// Modules of several packages may have one short name.
 			m := &module{pkg: pkg, path: path, prefix: short}
-			if path == "std/math/bits" {
+			if path == bitsPath {
 				m.prefix = "bits"
 			} else if names[short]++; names[short] > 1 {
 				m.prefix = fmt.Sprintf("%s'%d", short, names[short])

@@ -1,11 +1,6 @@
 package verify
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/gob"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -121,6 +116,26 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			}
 		}
 	}
+	for _, at := range []string{opt.Cache, opt.Shared} {
+		if at != "" {
+			if err := os.MkdirAll(at, 0o755); err != nil {
+				return nil, err
+			}
+		}
+	}
+	shelves, prints := map[string]*shelf{}, &printer{}
+	shelve := func(o *Obligation) string {
+		name := shelfOf(o.Pos.File)
+		if opt.Shared != "" && strings.HasPrefix(o.Pos.File, "std/") {
+			return filepath.Join(opt.Shared, name)
+		}
+		return filepath.Join(opt.Cache, name)
+	}
+	for _, o := range todo {
+		if at := shelve(o); shelves[at] == nil {
+			shelves[at] = openShelf(at)
+		}
+	}
 	done := make([]outcome, len(todo))
 	attempt := func(prove prove, patience int) (open int) {
 		failed := map[string]*atomic.Int64{}
@@ -145,11 +160,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 						continue
 					}
 					start, before := time.Now(), done[i].took
-					at := opt.Cache
-					if opt.Shared != "" && strings.HasPrefix(todo[i].Pos.File, "std/") {
-						at = opt.Shared
-					}
-					done[i] = settle(todo[i], at, prove)
+					done[i] = settle(todo[i], prints.of(todo[i]), shelves[shelve(todo[i])], prove)
 					done[i].took = before + time.Since(start)
 					if !done[i].proved {
 						failures.Add(1)
@@ -165,7 +176,15 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		}
 		return open
 	}
-	if attempt(prover.Quick, len(todo)) > 0 {
+	allowed := patience
+	if opt.First {
+		allowed = 1
+	}
+	left := attempt(prover.Quick, len(todo))
+	if left > 0 && !opt.Quick {
+		left = attempt(prover.Steady, allowed)
+	}
+	if left > 0 {
 		open := map[string]bool{}
 		for i, d := range done {
 			if !d.proved {
@@ -173,12 +192,15 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 				open[name] = true
 			}
 		}
+		// The search for a wrong result takes seconds, so it waits until a
+		// claim looks like one.
 		if !opt.Wrong(open) && !opt.Quick {
-			if opt.First {
-				attempt(prover.Prove, 1)
-			} else {
-				attempt(prover.Prove, patience)
-			}
+			attempt(prover.Prove, allowed)
+		}
+	}
+	for _, s := range shelves {
+		if err := s.save(); err != nil {
+			return nil, err
 		}
 	}
 	r := &Report{}
@@ -207,9 +229,8 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 
 type prove func(*kernel.Env, kernel.Sequent) *kernel.Step
 
-func settle(o *Obligation, cache string, prove prove) outcome {
-	file := filepath.Join(cache, fingerprint(o))
-	if proof := load(file); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
+func settle(o *Obligation, name print, kept *shelf, prove prove) outcome {
+	if proof := kept.load(name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
 		return outcome{proved: true, reused: true}
 	}
 	proof := prove(o.Env, o.Sequent)
@@ -219,7 +240,7 @@ func settle(o *Obligation, cache string, prove prove) outcome {
 	if err := kernel.Check(o.Env, o.Sequent, proof); err != nil {
 		return outcome{err: fmt.Errorf("the kernel rejected a proof of %q at %s: %w", o.What, o.Pos, err)}
 	}
-	return outcome{proved: true, err: store(file, proof)}
+	return outcome{proved: true, err: kept.store(name, proof)}
 }
 
 func failure(o *Obligation) *core.Diagnostic {
@@ -231,75 +252,4 @@ func failure(o *Obligation) *core.Diagnostic {
 		d.Facts = append(d.Facts, show(o.Env, h))
 	}
 	return d
-}
-
-// fingerprint tells one claim from another by all that its proof can rest on.
-func fingerprint(o *Obligation) string {
-	h := sha256.New()
-	names := map[string]bool{}
-	var reach func(t *kernel.Term)
-	seen := map[*kernel.Term]bool{}
-	reach = func(t *kernel.Term) {
-		if t == nil || seen[t] {
-			return
-		}
-		seen[t] = true
-		for _, a := range t.Args {
-			reach(a)
-		}
-		d := o.Env.Defs[t.Name]
-		if t.Op != kernel.OpApp || d == nil || names[t.Name] {
-			return
-		}
-		names[t.Name] = true
-		reach(d.Body)
-		reach(d.Promise)
-		for _, l := range d.Lemmas {
-			reach(l.Claim)
-		}
-	}
-	for _, f := range o.Sequent.Assumptions() {
-		reach(f)
-		fmt.Fprintln(h, f)
-	}
-	for _, n := range sortedNames(names) {
-		d := o.Env.Defs[n]
-		fmt.Fprintf(h, "%s %s %s %s %s\n", n, d.Params, d.Body, d.Out, d.Promise)
-		for _, l := range d.Lemmas {
-			fmt.Fprintf(h, "%s %s\n", l.Params, l.Claim)
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func load(file string) *kernel.Step {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
-	s := &kernel.Step{}
-	if gob.NewDecoder(bytes.NewReader(data)).Decode(s) != nil {
-		return nil
-	}
-	return s
-}
-
-func store(file string, s *kernel.Step) error {
-	var b bytes.Buffer
-	if err := gob.NewEncoder(&b).Encode(s); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return err
-	}
-	// Another check may read the file while this one writes it.
-	part, err := os.CreateTemp(filepath.Dir(file), "part")
-	if err != nil {
-		return err
-	}
-	_, err = part.Write(b.Bytes())
-	if err := errors.Join(err, part.Close()); err != nil {
-		return errors.Join(err, os.Remove(part.Name()))
-	}
-	return os.Rename(part.Name(), file)
 }

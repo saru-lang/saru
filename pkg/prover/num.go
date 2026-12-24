@@ -90,6 +90,11 @@ func (a num) cmp(b num) int {
 }
 
 func (a num) add(b num) num {
+	if a.d == 1 && b.d == 1 {
+		if sum := a.n + b.n; (a.n < 0 != (b.n < 0) || sum < 0 == (a.n < 0)) && sum != math.MinInt64 {
+			return num{n: sum, d: 1}
+		}
+	}
 	if a.d != 0 && b.d != 0 {
 		x, ok := times(a.n, b.d)
 		y, too := times(b.n, a.d)
@@ -114,6 +119,16 @@ func (a num) neg() num {
 func (a num) sub(b num) num { return a.add(b.neg()) }
 
 func (a num) mul(b num) num {
+	switch {
+	case b.d == 1 && b.n == 1:
+		return a
+	case b.d == 1 && b.n == -1:
+		return a.neg()
+	case a.d == 1 && b.d == 1:
+		if n, ok := times(a.n, b.n); ok {
+			return num{n: n, d: 1}
+		}
+	}
 	if a.d != 0 && b.d != 0 {
 		g, h := max(1, gcd(a.n, b.d)), max(1, gcd(b.n, a.d))
 		n, ok := times(a.n/g, b.n/h)

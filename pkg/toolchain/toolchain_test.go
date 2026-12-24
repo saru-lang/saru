@@ -724,8 +724,11 @@ func TestProofsAreReused(t *testing.T) {
 		if r, err := Check(dir); err != nil || r.Reused != r.Proved {
 			t.Fatalf("only %d of %d proofs are reused: %v", r.Reused, r.Proved, err)
 		}
-		entries, _ := os.ReadDir(filepath.Join(dir, ".attest", "proofs"))
-		names[fmt.Sprint(len(entries))] = true
+		kept, err := os.Stat(filepath.Join(dir, ".attest", "proofs", "package"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[fmt.Sprint(kept.Size())] = true
 	}
 	if len(names) != 1 {
 		t.Errorf("the same claims get other names: %v", names)

@@ -1,0 +1,86 @@
+package prover
+
+import (
+	"fmt"
+
+	"github.com/saltbo/attest/pkg/kernel"
+)
+
+// notes remember what the kernel says about terms while one claim is worked on.
+// All tries at the claim share them. They go by the very same term and not by
+// its key, because terms that mean the same may differ in what is said of them,
+// such as a == b and b == a.
+type notes struct {
+	bounds  map[*kernel.Term]*kernel.Bound
+	parts   map[*kernel.Term][]*kernel.Term
+	nots    map[*kernel.Term]*kernel.Term
+	follows map[premise][]*kernel.Term
+	loops   map[string]bool // which defs call themselves
+	counts  map[int]bool
+}
+
+// premise is all that a step of some rules depends on.
+type premise struct {
+	rule kernel.Rule
+	hyp  *kernel.Term
+	term *kernel.Term
+}
+
+func newNotes() *notes {
+	return &notes{
+		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{},
+		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, counts: map[int]bool{},
+	}
+}
+
+func (n *notes) bound(f *kernel.Term) *kernel.Bound {
+	b, ok := n.bounds[f]
+	if !ok {
+		b = kernel.LinearBound(f)
+		n.bounds[f] = b
+	}
+	return b
+}
+
+func (n *notes) cases(f *kernel.Term) []*kernel.Term {
+	c, ok := n.parts[f]
+	if !ok {
+		c = kernel.Cases(f)
+		n.parts[f] = c
+	}
+	return c
+}
+
+func (n *notes) not(f *kernel.Term) *kernel.Term {
+	g, ok := n.nots[f]
+	if !ok {
+		g = kernel.Not(f)
+		n.nots[f] = g
+	}
+	return g
+}
+
+// apply gives the facts that follow by a step without cases.
+func (s *search) apply(step *kernel.Step) []*kernel.Term {
+	var p premise
+	switch {
+	case len(step.Hyps) == 0 && len(step.Terms) == 1:
+		p = premise{step.Rule, nil, step.Terms[0]}
+	case len(step.Hyps) == 1 && (step.Rule == kernel.Inst || step.Rule == kernel.Conj):
+		p = premise{step.Rule, s.scope[step.Hyps[0]], nil}
+		if step.Rule == kernel.Inst {
+			p.term = step.Terms[0]
+		}
+	}
+	if known, ok := s.follows[p]; ok {
+		return known
+	}
+	branches, err := kernel.Apply(s.env, s.scope, step)
+	if err != nil {
+		panic(fmt.Sprintf("prover took an invalid step: %v", err))
+	}
+	if p != (premise{}) {
+		s.follows[p] = branches[0]
+	}
+	return branches[0]
+}

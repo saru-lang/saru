@@ -105,7 +105,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		x, y := e.Args[0], e.Args[1]
 		call := node(core.Call, e.Pos, x, y)
-		call.Name, call.Type = c.def(c.defs["bits."+of], nil).Name, integer
+		call.Name, call.Type = c.def(c.defs[c.prog.Bits+of], nil).Name, integer
 		if c.fnc == nil {
 			c.called = append(c.called, call.Name)
 		}

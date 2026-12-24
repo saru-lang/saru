@@ -52,7 +52,7 @@ func Constant(t *Term) *big.Int {
 	if t.Sort != Int {
 		return nil
 	}
-	if p := t.Poly(); len(p.Coef) == 0 {
+	if p := t.Poly(); len(p.Parts) == 0 {
 		return p.Const
 	}
 	return nil

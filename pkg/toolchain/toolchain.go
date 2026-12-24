@@ -120,8 +120,8 @@ type Options struct {
 
 // library gives a module of the standard library as a package of its own.
 func library(name string) (*frontend.Package, error) {
-	p := &frontend.Package{Files: map[string]string{}, Std: true}
-	for n, s := range std.Module(strings.ReplaceAll(name, ".", "/")) {
+	p := &frontend.Package{Files: map[string]string{}, Std: true, Path: strings.ReplaceAll(name, ".", "/")}
+	for n, s := range std.Module(p.Path) {
 		p.Files[filepath.Base(n)] = s
 	}
 	if len(p.Files) == 0 {
@@ -175,9 +175,12 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	report, err := verify.Verify(prog, verify.Options{Cache: proofs, Shared: shared(), Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded(), Wrong: func(open map[string]bool) bool {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
+		room := make(chan bool, max(1, runtime.NumCPU()/2))
 		for _, f := range prog.Fns {
 			if open[f.Name] {
 				wg.Go(func() {
+					room <- true
+					defer func() { <-room }()
 					if bad, _ := interp.Counterexample(prog, f); bad != "" {
 						mu.Lock()
 						shown[f.Name] = bad

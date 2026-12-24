@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/big"
+	"strings"
 
 	"github.com/saltbo/attest/pkg/core"
 )
@@ -230,7 +231,8 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		if d.Body == nil {
 			panic(errPromised)
 		}
-		if k, ok := operations[d.Name]; ok {
+		if of, ok := strings.CutPrefix(d.Name, m.prog.Bits); ok && operations[of] != 0 {
+			k := operations[of]
 			return pure(&core.Expr{Kind: k, Pos: e.Pos}, []*Value{arg(0), arg(1)})
 		}
 		at := scope{}
@@ -249,7 +251,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 }
 
 // operations are the defs of std.math.bits that need not be worked out bit by bit.
-var operations = map[string]core.Kind{"bits.both": core.BitAnd, "bits.either": core.BitOr, "bits.differ": core.BitXor}
+var operations = map[string]core.Kind{"both": core.BitAnd, "either": core.BitOr, "differ": core.BitXor}
 
 func (m *machine) quantify(e *core.Expr, in scope) bool {
 	if len(e.Args) == 1 {

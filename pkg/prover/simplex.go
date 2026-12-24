@@ -3,6 +3,7 @@ package prover
 import (
 	"math/big"
 	"slices"
+	"strconv"
 
 	"github.com/saltbo/attest/pkg/kernel"
 )
@@ -12,6 +13,29 @@ type limit struct {
 	reason kernel.Coef
 }
 
+// change is a bound of a variable that was replaced.
+type change struct {
+	v     int
+	upper bool
+	old   *limit
+}
+
+// share is a multiple of a variable.
+type share struct {
+	v  int
+	by num
+}
+
+// The factors of a fact that is used once. Nobody changes them.
+var one, less = big.NewRat(1, 1), big.NewRat(-1, 1)
+
+func factor(sign int) *big.Rat {
+	if sign < 0 {
+		return less
+	}
+	return one
+}
+
 // simplex decides rational feasibility of bounds on linear forms and explains
 // each conflict as a combination of the facts that caused it.
 type simplex struct {
@@ -19,6 +43,8 @@ type simplex struct {
 	atoms map[int]int
 	// rows gives some variables as sums of others.
 	rows []*row
+	// spare holds rows that were replaced, for their memory.
+	spare []*row
 	// uses lists for each variable the rows that have it, and maybe some that
 	// had it once.
 	uses   [][]int32
@@ -26,7 +52,12 @@ type simplex struct {
 	turn   int
 	val    []num
 	lo, hi []*limit
-	undo   []func()
+	undo   []change
+	// sums gives what a variable stands for, if it is not an atom.
+	sums   [][]share
+	points []*point
+	// feasible says that the last check found an assignment for all bounds.
+	feasible bool
 	// work counts what was done since the search last charged for it. Once it
 	// is more than left, check stops without an answer.
 	work, left int
@@ -39,6 +70,7 @@ func newSimplex() *simplex {
 func (s *simplex) fresh() int {
 	s.val = append(s.val, whole(0))
 	s.rows = append(s.rows, nil)
+	s.sums = append(s.sums, nil)
 	s.uses = append(s.uses, nil)
 	s.seen = append(s.seen, 0)
 	s.lo = append(s.lo, nil)
@@ -64,40 +96,37 @@ func sortedKeys[V any](m map[int]V) []int {
 	return keys
 }
 
-// termKeys lists the keys of terms in an order that is the same in every run.
-func termKeys[V any](m map[int]V) []int {
-	keys := make([]int, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+// form gives the variable that stands for a sum, or for its negative.
+func (s *simplex) form(parts []kernel.Part, sign int) int {
+	by := func(x *big.Int) num { return numOfInt(x).mul(whole(int64(sign))) }
+	if len(parts) == 1 && parts[0].By.IsInt64() && parts[0].By.Int64() == int64(sign) {
+		return s.atom(parts[0].Key)
 	}
-	slices.SortFunc(keys, kernel.Compare)
-	return keys
-}
-
-func (s *simplex) form(coef map[int]*big.Int, keys []int, sign int) int {
-	if len(keys) == 1 && coef[keys[0]].IsInt64() && coef[keys[0]].Int64() == int64(sign) {
-		return s.atom(keys[0])
+	var room [128]byte
+	name := room[:0]
+	for _, x := range parts {
+		if c := by(x.By); c.d != 0 {
+			name = strconv.AppendInt(name, c.n, 10)
+		} else {
+			name = c.big.Num().Append(name, 10)
+		}
+		name = append(strconv.AppendInt(append(name, '*'), int64(x.Key), 10), '+')
 	}
-	name := ""
-	for _, k := range keys {
-		c := new(big.Int).Mul(coef[k], big.NewInt(int64(sign)))
-		name += c.String() + "*" + big.NewInt(int64(k)).String() + "+"
-	}
-	if v, ok := s.vars[name]; ok {
+	if v, ok := s.vars[string(name)]; ok {
 		return v
 	}
-	sum := &row{}
-	for _, k := range keys {
-		c := numOfInt(coef[k]).mul(whole(int64(sign)))
-		a := s.atom(k)
+	sum, stands := &row{}, make([]share, len(parts))
+	for i, x := range parts {
+		a := s.atom(x.Key)
+		stands[i] = share{a, by(x.By)}
 		if r := s.rows[a]; r != nil {
-			sum = sum.with(r, c, -1)
+			sum = sum.with(&row{}, r, by(x.By), -1)
 		} else {
-			sum = sum.with(&row{[]int32{int32(a)}, []num{whole(1)}}, c, -1)
+			sum = sum.with(&row{}, &row{[]int32{int32(a)}, []num{whole(1)}}, by(x.By), -1)
 		}
 	}
 	v := s.fresh()
-	s.vars[name] = v
+	s.vars[string(name)], s.sums[v] = v, stands
 	for i, x := range sum.vars {
 		s.val[v] = s.val[v].add(sum.by[i].mul(s.val[x]))
 		s.uses[x] = append(s.uses[x], int32(v))
@@ -110,35 +139,44 @@ func (s *simplex) mark() int { return len(s.undo) }
 
 func (s *simplex) reset(mark int) {
 	for len(s.undo) > mark {
-		s.undo[len(s.undo)-1]()
+		c := s.undo[len(s.undo)-1]
 		s.undo = s.undo[:len(s.undo)-1]
+		if c.upper {
+			s.hi[c.v] = c.old
+		} else {
+			s.lo[c.v] = c.old
+		}
 	}
+	s.forget()
 }
 
 func (s *simplex) assert(hyp int, b *kernel.Bound) []kernel.Coef {
-	one := big.NewRat(1, 1)
-	if len(b.Coef) == 0 {
+	if len(b.Parts) == 0 {
 		switch {
 		case b.Const.Sign() < 0:
 			return []kernel.Coef{{Hyp: hyp, By: one}}
 		case b.Exact && b.Const.Sign() > 0:
-			return []kernel.Coef{{Hyp: hyp, By: big.NewRat(-1, 1)}}
+			return []kernel.Coef{{Hyp: hyp, By: less}}
 		}
 		return nil
 	}
-	keys := termKeys(b.Coef)
-	for _, k := range keys {
-		s.atom(k)
+	parts := b.Parts
+	for _, x := range parts {
+		s.atom(x.Key)
 	}
-	slices.SortFunc(keys, func(a, b int) int { return s.atoms[a] - s.atoms[b] })
-	sign := b.Coef[keys[0]].Sign()
-	v := s.form(b.Coef, keys, sign)
+	byAtom := func(x, y kernel.Part) int { return s.atoms[x.Key] - s.atoms[y.Key] }
+	if !slices.IsSortedFunc(parts, byAtom) {
+		parts = slices.Clone(parts)
+		slices.SortFunc(parts, byAtom)
+	}
+	sign := parts[0].By.Sign()
+	v := s.form(parts, sign)
 	at := numOf(b.Const).mul(whole(int64(-sign)))
 	if b.Exact {
-		if c := s.lower(v, at, kernel.Coef{Hyp: hyp, By: big.NewRat(int64(sign), 1)}); c != nil {
+		if c := s.lower(v, at, kernel.Coef{Hyp: hyp, By: factor(sign)}); c != nil {
 			return c
 		}
-		return s.upper(v, at, kernel.Coef{Hyp: hyp, By: big.NewRat(int64(-sign), 1)})
+		return s.upper(v, at, kernel.Coef{Hyp: hyp, By: factor(-sign)})
 	}
 	if sign > 0 {
 		return s.lower(v, at, kernel.Coef{Hyp: hyp, By: one})
@@ -153,8 +191,7 @@ func (s *simplex) lower(v int, at num, why kernel.Coef) []kernel.Coef {
 	if s.hi[v] != nil && s.hi[v].at.cmp(at) < 0 {
 		return []kernel.Coef{why, s.hi[v].reason}
 	}
-	old := s.lo[v]
-	s.undo = append(s.undo, func() { s.lo[v] = old })
+	s.undo = append(s.undo, change{v, false, s.lo[v]})
 	s.lo[v] = &limit{at, why}
 	if s.rows[v] == nil && s.val[v].cmp(at) < 0 {
 		s.move(v, at)
@@ -169,8 +206,7 @@ func (s *simplex) upper(v int, at num, why kernel.Coef) []kernel.Coef {
 	if s.lo[v] != nil && s.lo[v].at.cmp(at) > 0 {
 		return []kernel.Coef{why, s.lo[v].reason}
 	}
-	old := s.hi[v]
-	s.undo = append(s.undo, func() { s.hi[v] = old })
+	s.undo = append(s.undo, change{v, true, s.hi[v]})
 	s.hi[v] = &limit{at, why}
 	if s.rows[v] == nil && s.val[v].cmp(at) > 0 {
 		s.move(v, at)
@@ -205,19 +241,20 @@ func (s *simplex) each(x int, visit func(b int, by num)) {
 // holds says whether the current assignment, which meets every bound after a
 // check without conflict, also meets b.
 func (s *simplex) holds(b *kernel.Bound) bool {
-	s.work += 2 * len(b.Coef)
+	s.work += 2 * len(b.Parts)
 	sum := numOf(b.Const)
-	for k, c := range b.Coef {
-		v, ok := s.atoms[k]
+	for _, x := range b.Parts {
+		v, ok := s.atoms[x.Key]
 		if !ok {
 			return false
 		}
-		sum = sum.add(numOfInt(c).mul(s.val[v]))
+		sum = sum.add(numOfInt(x.By).mul(s.val[v]))
 	}
 	return sum.sign() == 0 || !b.Exact && sum.sign() > 0
 }
 
 func (s *simplex) check() []kernel.Coef {
+	s.feasible = false
 	for s.work <= s.left {
 		s.work += len(s.val) / 4
 		b, low := -1, false
@@ -235,6 +272,7 @@ func (s *simplex) check() []kernel.Coef {
 			}
 		}
 		if b < 0 {
+			s.feasible = true
 			return nil
 		}
 		sum := s.rows[b]
@@ -270,12 +308,22 @@ func (s *simplex) check() []kernel.Coef {
 	return nil
 }
 
+func (s *simplex) blank() *row {
+	if len(s.spare) == 0 {
+		return &row{}
+	}
+	r := s.spare[len(s.spare)-1]
+	s.spare = s.spare[:len(s.spare)-1]
+	return r
+}
+
 func (s *simplex) pivot(b, x int) {
 	sum := s.rows[b]
 	s.rows[b] = nil
 	by, _ := sum.of(x)
 	inv := by.inv()
-	solved := &row{}
+	solved := s.blank()
+	solved.vars, solved.by = solved.vars[:0], solved.by[:0]
 	for i, y := range sum.vars {
 		if int(y) != x {
 			solved.vars, solved.by = append(solved.vars, y), append(solved.by, sum.by[i].mul(inv).neg())
@@ -284,14 +332,16 @@ func (s *simplex) pivot(b, x int) {
 	solved.set(b, inv)
 	s.each(x, func(i int, c num) {
 		old := s.rows[i]
-		s.rows[i] = old.with(solved, c, x)
+		s.rows[i] = old.with(s.blank(), solved, c, x)
 		s.work += 4*(len(old.vars)+len(solved.vars)) + 200*s.rows[i].large()
 		for _, y := range solved.vars {
 			if _, had := old.of(int(y)); !had {
 				s.uses[y] = append(s.uses[y], int32(i))
 			}
 		}
+		s.spare = append(s.spare, old)
 	})
+	s.spare = append(s.spare, sum)
 	s.uses[x] = s.uses[x][:0]
 	s.rows[x] = solved
 	for _, y := range solved.vars {

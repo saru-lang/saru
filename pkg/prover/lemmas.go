@@ -102,7 +102,19 @@ func (s *search) lemmaRound() (bool, *result) {
 	if r := s.products(try); r != nil || added {
 		return true, r
 	}
-	r := s.congruences(terms, s.mayAgree, try)
+	return false, nil
+}
+
+// guess offers that terms are equal if their arguments are. Each offer makes
+// for more cases, so it is the last thing to try.
+func (s *search) guess() (added bool, r *result) {
+	r = s.congruences(s.terms[:len(s.terms):len(s.terms)], s.mayAgree, func(name string, gen int, step *kernel.Step) *result {
+		if !s.once(name) {
+			return nil
+		}
+		added = true
+		return s.take(step, gen)
+	})
 	return added, r
 }
 
@@ -115,11 +127,12 @@ func (s *search) products(try maker) *result {
 	ids := sortedKeys(s.scope)
 	for _, id := range ids {
 		b := s.bound(s.scope[id])
-		if b == nil || len(b.Coef) > 3 {
+		if b == nil || len(b.Parts) > 3 {
 			continue
 		}
-		for _, k := range termKeys(b.Coef) {
-			if !b.Exact && len(b.Coef) <= 2 {
+		for _, x := range b.Parts {
+			k := x.Key
+			if !b.Exact && len(b.Parts) <= 2 {
 				bounds[k] = append(bounds[k], id)
 			}
 			if p, ok := s.nonlinear[k]; ok {
@@ -130,7 +143,10 @@ func (s *search) products(try maker) *result {
 			}
 		}
 	}
-	for _, k := range termKeys(s.nonlinear) {
+	for _, k := range sortedKeys(s.nonlinear) {
+		if s.spent() {
+			return nil
+		}
 		if r := s.expand(s.nonlinear[k], try); r != nil {
 			return r
 		}
@@ -191,25 +207,37 @@ func (s *search) expand(p known, try maker) *result {
 			if m.Key() == f.Key() || m != root && m.Op != kernel.OpAdd && m.Op != kernel.OpMul && m.Op != kernel.OpNum {
 				continue
 			}
-			name, gen := fmt.Sprintf("expand:%d:%d:%d", t.Key(), i, m.Key()), p.gen
+			s.looks += 2
+			if s.given[[3]int{expanded - i, t.Key(), m.Key()}] {
+				continue
+			}
+			gen := p.gen
 			if id, ok := s.byKey[kernel.Eq(f, s.eq.rootOf(f)).Key()]; ok {
 				gen = max(gen, s.gens[id])
 			}
-			if s.lemmas[name] || s.deep(gen) {
+			if s.deep(gen) {
 				continue
 			}
+			s.first(expanded-i, t.Key(), m.Key())
+			s.looks += 40
 			id, r := s.equate(f, m, gen)
 			if r != nil {
 				return r
 			}
 			step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{id, -1}, Terms: []*kernel.Term{kernel.Mul(f, rest), kernel.Mul(m, rest)}}
-			if r := try(name, gen+1, step); r != nil {
+			if r := try(fmt.Sprintf("expand:%d:%d:%d", t.Key(), i, m.Key()), gen+1, step); r != nil {
 				return r
 			}
 		}
 	}
 	return nil
 }
+
+// The kinds under which first knows what was computed and what expand did.
+const (
+	valued   = -2
+	expanded = -3
+)
 
 func recent(ids []int) []int { return ids[max(0, len(ids)-factsPerFactor):] }
 
@@ -219,7 +247,7 @@ func sortedPairs(m map[[2]int]bool) [][2]int {
 		out = append(out, p)
 	}
 	slices.SortFunc(out, func(a, b [2]int) int {
-		return cmp.Or(kernel.Compare(a[0], b[0]), kernel.Compare(a[1], b[1]))
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 	})
 	return out
 }
@@ -518,17 +546,17 @@ func (s *search) solve(pattern, target *kernel.Term, bound string) *kernel.Term 
 // solve finds the value of the variable bound that makes pattern the target.
 func solve(pattern, target *kernel.Term, bound string) *kernel.Term {
 	key := kernel.Var(bound, kernel.Int).Key()
-	c := pattern.Poly().Coef[key]
+	c := pattern.Poly().Of(key)
 	if c == nil || c.Cmp(big.NewInt(1)) != 0 {
 		return nil
 	}
 	rest := kernel.Sub(pattern, kernel.Var(bound, kernel.Int)).Poly()
 	parts := []*kernel.Term{target, kernel.BigNum(new(big.Int).Neg(rest.Const))}
-	for _, k := range rest.Keys() {
-		if !rest.Atoms[k].Closed() {
+	for _, x := range rest.Parts {
+		if !x.Atom.Closed() {
 			return nil
 		}
-		parts = append(parts, kernel.Mul(kernel.BigNum(new(big.Int).Neg(rest.Coef[k])), rest.Atoms[k]))
+		parts = append(parts, kernel.Mul(kernel.BigNum(new(big.Int).Neg(x.By)), x.Atom))
 	}
 	return simplify(kernel.Add(parts...))
 }
@@ -536,11 +564,11 @@ func solve(pattern, target *kernel.Term, bound string) *kernel.Term {
 func simplify(t *kernel.Term) *kernel.Term {
 	p := t.Poly()
 	var parts []*kernel.Term
-	for _, k := range p.Keys() {
-		if p.Coef[k].Cmp(big.NewInt(1)) == 0 {
-			parts = append(parts, p.Atoms[k])
+	for _, x := range p.Parts {
+		if x.By.Cmp(big.NewInt(1)) == 0 {
+			parts = append(parts, x.Atom)
 		} else {
-			parts = append(parts, kernel.Mul(kernel.BigNum(p.Coef[k]), p.Atoms[k]))
+			parts = append(parts, kernel.Mul(kernel.BigNum(x.By), x.Atom))
 		}
 	}
 	if p.Const.Sign() != 0 || len(parts) == 0 {

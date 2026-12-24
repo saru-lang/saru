@@ -19,32 +19,57 @@ const fewSteps = 1 << 14
 type computed struct {
 	fact  *kernel.Term
 	tried int
+	took  int
 }
+
+// stepsPerEffort is how many steps of a computation cost as much as one unit of
+// effort.
+const stepsPerEffort = 256
 
 // fact gives what the kernel computes a term without variables to be, or nil.
 func (s *search) fact(t *kernel.Term) *kernel.Term {
 	if len(t.Free()) > 0 {
 		return nil
 	}
-	if s.env.Computed == nil {
-		f, _ := kernel.Value(s.env, t, kernel.MaxSteps)
-		return f
+	f := s.value(t)
+	if f == nil && !s.patient {
+		s.held = true // more steps might do
 	}
+	return f
+}
+
+// value pays for what it asks for, but never more than a part of what is left:
+// a claim about a large table is often proved as soon as that is computed. It
+// also pays for what another claim has computed, so that a search takes the
+// same course in every run.
+func (s *search) value(t *kernel.Term) *kernel.Term {
 	steps := fewSteps
 	if s.patient {
 		steps = kernel.MaxSteps
 	}
-	if c, ok := s.env.Computed.Load(t.Key()); ok && (c.(computed).fact != nil || c.(computed).tried >= steps) {
-		return c.(computed).fact
+	pay := func(c computed) *kernel.Term {
+		if s.first(valued, t.Key(), 0) {
+			s.budget -= min(min(c.took, steps)/stepsPerEffort, max(s.budget, 0)/4)
+		}
+		if c.took > steps {
+			return nil // another try had more patience
+		}
+		return c.fact
 	}
-	f, err := kernel.Value(s.env, t, steps)
+	if s.env.Computed != nil {
+		if c, ok := s.env.Computed.Load(t.Key()); ok && (c.(computed).fact != nil || c.(computed).tried >= steps) {
+			return pay(c.(computed))
+		}
+	}
+	f, took, err := kernel.Value(s.env, t, steps)
 	if f != nil {
 		f.Settle()
 	}
-	if err == nil || err == kernel.ErrLarge {
-		s.env.Computed.Store(t.Key(), computed{f, steps})
+	c := computed{f, steps, took}
+	if s.env.Computed != nil && (err == nil || err == kernel.ErrLarge) {
+		s.env.Computed.Store(t.Key(), c)
 	}
-	return f
+	return pay(c)
 }
 
 // compute learns the value of a term that has no variables, so that nothing
@@ -103,12 +128,12 @@ func size(t *kernel.Term) int {
 func (s *search) amount(t *kernel.Term) *kernel.Term {
 	p := t.Poly()
 	sum := new(big.Int).Set(p.Const)
-	for k, x := range p.Atoms {
-		n := s.eq.rootOf(x)
+	for _, x := range p.Parts {
+		n := s.eq.rootOf(x.Atom)
 		if n.Op != kernel.OpNum {
 			return nil
 		}
-		sum.Add(sum, new(big.Int).Mul(p.Coef[k], n.Num))
+		sum.Add(sum, new(big.Int).Mul(x.By, n.Num))
 	}
 	return kernel.BigNum(sum)
 }

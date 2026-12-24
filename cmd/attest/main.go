@@ -36,7 +36,10 @@ var errRejected = errors.New("rejected")
 
 func main() {
 	// The prover makes much garbage and lives for a short time.
+	// Above the limit it is collected sooner, so that a machine that does other
+	// work as well does not run out of memory.
 	debug.SetGCPercent(400)
+	debug.SetMemoryLimit(400 << 20)
 	if err := run(os.Args[1:]); err != nil {
 		if err != errRejected {
 			fmt.Fprintln(os.Stderr, "attest:", err)

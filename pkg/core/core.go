@@ -448,6 +448,9 @@ type Program struct {
 	Services []Service
 	// Meant lists the modules of other packages that the specs build on.
 	Meant []string
+	// Bits is ahead of the names of the defs of std.math.bits, which say what
+	// the operations on bits mean.
+	Bits string
 
 	types map[string]*TypeDecl
 	defs  map[string]*Def

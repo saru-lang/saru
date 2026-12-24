@@ -3,12 +3,13 @@ package kernel
 import (
 	"cmp"
 	"fmt"
+	"maps"
+	"math"
 	"math/big"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // Sort names the kind of value a term denotes: int, bool, list[S] or a
@@ -181,20 +182,32 @@ func (t *Term) nested() int {
 
 func IsBound(name string) bool { return strings.HasPrefix(name, "#") }
 
+var none = map[string]bool{}
+
+// Free gives the variables of a term. Terms share these sets.
 func (t *Term) Free() map[string]bool {
 	if t.free != nil {
 		return t.free
 	}
-	free := map[string]bool{}
-	if t.Op == OpVar {
-		free[t.Name] = true
-	}
+	free := none
 	for _, a := range t.Args {
-		for n := range a.Free() {
-			free[n] = true
+		more := a.Free()
+		if len(free) < len(more) {
+			free, more = more, free
+		}
+		for n := range more {
+			if !free[n] {
+				free = maps.Clone(free)
+				maps.Copy(free, more)
+				break
+			}
 		}
 	}
-	if t.Op == OpForall {
+	switch {
+	case t.Op == OpVar:
+		free = map[string]bool{t.Name: true}
+	case t.Op == OpForall && free[t.Args[0].Name]:
+		free = maps.Clone(free)
 		delete(free, t.Args[0].Name)
 	}
 	t.free = free
@@ -255,39 +268,46 @@ func (t *Term) Subst(m map[string]*Term) *Term {
 	return &Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args, Variant: t.Variant, Index: t.Index}
 }
 
-var interned = struct {
+// interned numbers texts. It has many parts, so that goroutines seldom wait for
+// each other.
+var interned [1 << partBits]struct {
 	sync.Mutex
 	ids map[string]int
-	// places holds the place of each number, in blocks that never move, so
-	// that reading one needs no lock.
-	places [1 << 14]atomic.Pointer[[1 << 14]uint64]
-}{ids: map[string]int{}}
+	_   [48]byte // keeps the locks of two parts out of one cache line
+}
 
-// intern gives equal texts one number. Which one depends on what was asked
-// for before, maybe by another goroutine. place does not: it is made from
-// what the text means alone.
-func intern(s string, place uint64) int {
-	interned.Lock()
-	defer interned.Unlock()
-	id, ok := interned.ids[s]
+const (
+	partBits = 6
+	// The low bits of a number tell apart what the others do not.
+	countBits = 23
+)
+
+// intern gives equal texts one number. place is a hash of what the text means,
+// and the number starts with it. So the order of numbers does not depend on
+// what was asked for before, maybe by another goroutine, and a search takes
+// the same course in every run.
+func intern(s string, place uint64) int { return internBytes([]byte(s), place) }
+
+func internBytes(s []byte, place uint64) int {
+	part := &interned[place>>(64-partBits)]
+	part.Lock()
+	defer part.Unlock()
+	id, ok := part.ids[string(s)]
 	if !ok {
-		id = len(interned.ids) + 1
-		interned.ids[s] = id
-		block := &interned.places[id>>14]
-		if block.Load() == nil {
-			block.Store(new([1 << 14]uint64))
+		if part.ids == nil {
+			part.ids = map[string]int{}
 		}
-		block.Load()[id&(1<<14-1)] = place
+		count := len(part.ids) + 1
+		if count >= 1<<countBits {
+			panic("too many terms")
+		}
+		id = int(place>>(countBits+1)<<countBits) | count
+		part.ids[string(s)] = id
 	}
 	return id
 }
 
-func placeOf(key int) uint64 { return interned.places[key>>14].Load()[key&(1<<14-1)] }
-
-// Compare orders the keys of terms in the same way in every run.
-func Compare(a, b int) int {
-	return cmp.Or(cmp.Compare(placeOf(a), placeOf(b)), cmp.Compare(a, b))
-}
+func placeOf(key int) uint64 { return uint64(key >> countBits) }
 
 func mix(h uint64, x uint64) uint64 {
 	h = (h ^ x) * 0x9e3779b97f4a7c15
@@ -307,33 +327,24 @@ func (t *Term) Key() int {
 	}
 	switch {
 	case t.Op == OpLe:
-		text, place := polyText(Sub(t.Args[1], t.Args[0]).Poly())
-		t.key = intern("le:"+text, mix(place, 1))
+		t.key = polyKey("le:", less(t.Args[1], t.Args[0]), 1, false)
 	case t.Op == OpEq && t.Args[0].Sort != Int:
 		a, b := t.Args[0].Key(), t.Args[1].Key()
 		if a > b {
 			a, b = b, a
 		}
-		t.key = intern(fmt.Sprintf("same:%d,%d", a, b), mix(placeOf(a)+placeOf(b), 2))
+		var room [48]byte
+		text := strconv.AppendInt(append(strconv.AppendInt(append(room[:0], "same:"...), int64(a), 10), ','), int64(b), 10)
+		t.key = internBytes(text, mix(placeOf(a)+placeOf(b), 2))
 	case t.Op == OpEq:
-		x, p := polyText(Sub(t.Args[1], t.Args[0]).Poly())
-		y, q := polyText(Sub(t.Args[0], t.Args[1]).Poly())
-		if y < x {
-			x = y
-		}
-		t.key = intern("eq:"+x, mix(p+q, 3))
+		t.key = polyKey("eq:", less(t.Args[1], t.Args[0]), 3, true)
 	case t.Sort == Int:
 		p := t.Poly()
-		if len(p.Coef) == 1 && p.Const.Sign() == 0 {
-			for k, c := range p.Coef {
-				if c.Cmp(big.NewInt(1)) == 0 {
-					t.key = k
-					return k
-				}
-			}
+		if len(p.Parts) == 1 && p.Const.Sign() == 0 && p.Parts[0].By.Cmp(unit) == 0 {
+			t.key = p.Parts[0].Key
+			return t.key
 		}
-		text, place := polyText(p)
-		t.key = intern("poly:"+text, mix(place, 4))
+		t.key = polyKey("poly:", p, 4, false)
 	default:
 		t.key = t.structKey()
 	}
@@ -341,69 +352,146 @@ func (t *Term) Key() int {
 }
 
 func (t *Term) structKey() int {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d:%s:%s:%d:%d", t.Op, t.Sort, t.Name, t.Variant, t.Index)
-	place := mixText(5, b.String())
+	var room [256]byte
+	b := strconv.AppendInt(room[:0], int64(t.Op), 10)
+	b = append(append(b, ':'), t.Sort...)
+	b = append(append(b, ':'), t.Name...)
+	b = strconv.AppendInt(append(b, ':'), int64(t.Variant), 10)
+	b = strconv.AppendInt(append(b, ':'), int64(t.Index), 10)
+	place := uint64(5)
+	for _, c := range b {
+		place = (place ^ uint64(c)) * 0x100000001b3
+	}
+	place = mix(place, uint64(len(b)))
 	for _, a := range t.Args {
-		fmt.Fprintf(&b, ",%d", a.Key())
+		b = strconv.AppendInt(append(b, ','), int64(a.Key()), 10)
 		place = mix(place, placeOf(a.Key()))
 	}
-	return intern(b.String(), place)
+	return internBytes(b, place)
 }
 
+// Poly is a number plus multiples of terms that are no sums. Its parts are in
+// the order of their keys, none is 0, and neither they nor their numbers are
+// ever changed: other sums share them.
 type Poly struct {
 	Const *big.Int
-	Coef  map[int]*big.Int
-	Atoms map[int]*Term
+	Parts []Part
 }
 
-func (p *Poly) add(q *Poly, scale *big.Int) {
-	p.Const.Add(p.Const, new(big.Int).Mul(q.Const, scale))
-	for k, c := range q.Coef {
-		sum := new(big.Int).Mul(c, scale)
-		if old := p.Coef[k]; old != nil {
-			sum.Add(sum, old)
+type Part struct {
+	Key  int
+	By   *big.Int
+	Atom *Term
+}
+
+var unit, minus = big.NewInt(1), big.NewInt(-1)
+
+// Of gives the number of times that a term is in the sum, or nil.
+func (p *Poly) Of(key int) *big.Int {
+	i, ok := slices.BinarySearchFunc(p.Parts, key, func(x Part, k int) int { return x.Key - k })
+	if !ok {
+		return nil
+	}
+	return p.Parts[i].By
+}
+
+func times(a, by *big.Int) *big.Int {
+	switch {
+	case by == unit:
+		return a
+	case a == unit:
+		return by
+	case a == minus && by == minus:
+		return unit
+	}
+	return new(big.Int).Mul(a, by)
+}
+
+// plus gives p + q*by.
+func (p *Poly) plus(q *Poly, by *big.Int) *Poly {
+	out := &Poly{Const: p.Const}
+	if q.Const.Sign() != 0 {
+		out.Const = new(big.Int).Add(p.Const, times(q.Const, by))
+	}
+	if by.Sign() == 0 || len(q.Parts) == 0 {
+		out.Parts = p.Parts
+		return out
+	}
+	if by == unit && len(p.Parts) == 0 {
+		out.Parts = q.Parts
+		return out
+	}
+	out.Parts = make([]Part, 0, len(p.Parts)+len(q.Parts))
+	i := 0
+	for _, x := range q.Parts {
+		for i < len(p.Parts) && p.Parts[i].Key < x.Key {
+			out.Parts = append(out.Parts, p.Parts[i])
+			i++
 		}
-		if sum.Sign() == 0 {
-			delete(p.Coef, k)
-			delete(p.Atoms, k)
+		if i < len(p.Parts) && p.Parts[i].Key == x.Key {
+			if sum := new(big.Int).Add(p.Parts[i].By, times(x.By, by)); sum.Sign() != 0 {
+				out.Parts = append(out.Parts, Part{x.Key, sum, x.Atom})
+			}
+			i++
 			continue
 		}
-		p.Coef[k] = sum
-		p.Atoms[k] = q.Atoms[k]
+		out.Parts = append(out.Parts, Part{x.Key, times(x.By, by), x.Atom})
 	}
+	out.Parts = append(out.Parts, p.Parts[i:]...)
+	return out
 }
 
-func (p *Poly) Keys() []int {
-	keys := make([]int, 0, len(p.Coef))
-	for k := range p.Coef {
-		keys = append(keys, k)
+// less gives the sum b - a.
+func less(b, a *Term) *Poly { return b.Poly().plus(a.Poly(), minus) }
+
+// polyKey gives equal sums one number. If either is set, so have two of which
+// one is the negative of the other.
+func polyKey(name string, p *Poly, kind uint64, either bool) int {
+	flip := either && (len(p.Parts) > 0 && p.Parts[0].By.Sign() < 0 || len(p.Parts) == 0 && p.Const.Sign() < 0)
+	var room [256]byte
+	b := append(room[:0], name...)
+	var one, other uint64
+	number := func(n *big.Int) {
+		from := len(b)
+		if n.IsInt64() && n.Int64() != math.MinInt64 {
+			x := n.Int64()
+			if flip {
+				x = -x
+			}
+			b = strconv.AppendInt(b, x, 10)
+		} else if flip {
+			b = new(big.Int).Neg(n).Append(b, 10)
+		} else {
+			b = n.Append(b, 10)
+		}
+		text := b[from:]
+		turned := 0
+		if text[0] == '-' {
+			text, turned = text[1:], 1
+		}
+		h := uint64(7)
+		for _, c := range text {
+			h = (h ^ uint64(c)) * 0x100000001b3
+		}
+		if n.Sign() == 0 {
+			one, other = h, h
+			return
+		}
+		one, other = mix(h, uint64(turned)), mix(h, uint64(1-turned))
 	}
-	slices.SortFunc(keys, Compare)
-	return keys
-}
-
-func polyText(p *Poly) (string, uint64) {
-	var b strings.Builder
-	b.WriteString(p.Const.String())
-	place := mixText(6, b.String())
-	for _, k := range p.Keys() {
-		c := p.Coef[k].String()
-		fmt.Fprintf(&b, "+%s*%d", c, k)
-		place = mix(mixText(place, c), placeOf(k))
+	number(p.Const)
+	x, y := one, other
+	for _, q := range p.Parts {
+		b = append(b, '+')
+		number(q.By)
+		b = append(b, '*')
+		b = strconv.AppendInt(b, int64(q.Key), 10)
+		x, y = x+mix(one, placeOf(q.Key)), y+mix(other, placeOf(q.Key))
 	}
-	return b.String(), place
-}
-
-func newPoly() *Poly {
-	return &Poly{Const: new(big.Int), Coef: map[int]*big.Int{}, Atoms: map[int]*Term{}}
-}
-
-func atomPoly(t *Term, key int) *Poly {
-	p := newPoly()
-	p.Coef[key] = big.NewInt(1)
-	p.Atoms[key] = t
-	return p
+	if either {
+		x += y // a sum is 0 whenever its negative is
+	}
+	return internBytes(b, mix(x, kind))
 }
 
 // Factors lists what a product multiplies. A term that is no product is its
@@ -416,23 +504,23 @@ func (t *Term) Factors() []*Term {
 }
 
 func product(x, y *Poly) *Poly {
-	out := newPoly()
-	out.add(y, x.Const)
-	rest := newPoly()
-	rest.add(x, y.Const)
-	rest.Const.SetInt64(0)
-	out.add(rest, big.NewInt(1))
-	for _, i := range x.Keys() {
-		for _, j := range y.Keys() {
-			fs := append(x.Atoms[i].Factors(), y.Atoms[j].Factors()...)
-			slices.SortFunc(fs, func(a, b *Term) int { return Compare(a.Key(), b.Key()) })
+	switch {
+	case len(x.Parts) == 0:
+		return (&Poly{Const: new(big.Int)}).plus(y, x.Const)
+	case len(y.Parts) == 0:
+		return (&Poly{Const: new(big.Int)}).plus(x, y.Const)
+	}
+	out := (&Poly{Const: new(big.Int)}).plus(y, x.Const).plus(&Poly{new(big.Int), x.Parts}, y.Const)
+	for _, a := range x.Parts {
+		for _, b := range y.Parts {
+			fs := append(a.Atom.Factors(), b.Atom.Factors()...)
+			slices.SortFunc(fs, func(a, b *Term) int { return cmp.Compare(a.Key(), b.Key()) })
 			t, name, place := fs[0], fmt.Sprintf("mul:%d", fs[0].Key()), mix(7, placeOf(fs[0].Key()))
 			for _, f := range fs[1:] {
 				t, name, place = Mul(t, f), name+fmt.Sprintf(",%d", f.Key()), mix(place, placeOf(f.Key()))
 			}
-			key := intern(name, place)
-			t.key = key
-			out.add(atomPoly(t, key), new(big.Int).Mul(x.Coef[i], y.Coef[j]))
+			t.key = intern(name, place)
+			out = out.plus(&Poly{new(big.Int), []Part{{t.key, unit, t}}}, times(a.By, b.By))
 		}
 	}
 	return out
@@ -442,18 +530,19 @@ func (t *Term) Poly() *Poly {
 	if t.poly != nil {
 		return t.poly
 	}
-	p := newPoly()
+	var p *Poly
 	switch t.Op {
 	case OpNum:
-		p.Const.Set(t.Num)
+		p = &Poly{Const: t.Num}
 	case OpAdd:
+		p = &Poly{Const: new(big.Int)}
 		for _, a := range t.Args {
-			p.add(a.Poly(), big.NewInt(1))
+			p = p.plus(a.Poly(), unit)
 		}
 	case OpMul:
 		p = product(t.Args[0].Poly(), t.Args[1].Poly())
 	default:
-		p = atomPoly(t, t.structKey())
+		p = &Poly{new(big.Int), []Part{{t.structKey(), unit, t}}}
 	}
 	t.poly = p
 	return p
