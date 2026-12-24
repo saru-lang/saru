@@ -1,0 +1,466 @@
+# Signatures that a quantum computer does not forge either: ML-DSA, after FIPS
+# 204.
+#
+# There is no law that what a key signs is verified, because that rests on how
+# polynomials are multiplied, which the laws here do not go into.
+
+use std.crypto.sha3
+
+type Kind = Dsa44 | Dsa65 | Dsa87
+
+# How many polynomials the public part of a key has, and how many the secret that
+# makes most of a signature.
+private fn rows(k: Kind) -> int:
+    return 4 if k is Dsa44 else 6 if k is Dsa65 else 8
+
+private fn columns(k: Kind) -> int:
+    return 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+
+# The numbers of a secret are not further from 0 than this.
+private fn reach(k: Kind) -> int:
+    return 4 if k is Dsa65 else 2
+
+# How many numbers of the polynomial that a message stands for are not 0.
+private fn weight(k: Kind) -> int:
+    return 39 if k is Dsa44 else 49 if k is Dsa65 else 60
+
+# Masks have numbers from 1 - 2**(bits - 1) up to 2**(bits - 1).
+private fn maskBits(k: Kind) -> int:
+    return 18 if k is Dsa44 else 20
+
+private fn maskReach(k: Kind) -> int:
+    return 131072 if k is Dsa44 else 524288
+
+# Half of how many numbers have the same upper part, and how many such parts
+# there are.
+private fn half(k: Kind) -> int:
+    return 95232 if k is Dsa44 else 261888
+
+private fn uppers(k: Kind) -> int:
+    return 44 if k is Dsa44 else 16
+
+private fn upperBits(k: Kind) -> int:
+    return 6 if k is Dsa44 else 4
+
+private fn mostHints(k: Kind) -> int:
+    return 80 if k is Dsa44 else 55 if k is Dsa65 else 75
+
+private fn markWidth(k: Kind) -> int:
+    return 32 if k is Dsa44 else 48 if k is Dsa65 else 64
+
+fn publicWidth(k: Kind) -> int:
+    return 32 + 320 * rows(k)
+
+fn signatureWidth(k: Kind) -> int:
+    return markWidth(k) + 32 * maskBits(k) * columns(k) + mostHints(k) + rows(k)
+
+# A key that is ready for use, made from 32 bytes that nobody can foresee.
+type Key(kind: Kind, seed: Bytes):
+    invariant len(self.seed) == 32
+
+    # What others verify signatures with.
+    fn public(self) -> Bytes:
+        return publicOf(self.kind, self.seed)
+
+    # context says what a signature is for, so that it is worth nothing elsewhere,
+    # and may be "". chance is 32 bytes that nobody can foresee, or 32 zeros to get
+    # the same signature each time.
+    fn sign(self, data: Bytes, context: Bytes, chance: Bytes) -> s: Bytes:
+        require len(context) < 256 and len(chance) == 32
+        meant = meaning(publicOf(self.kind, self.seed), data, context)
+        return signedFrom(self.kind, self.seed, meant, sha3.shake256(grown(self.kind, self.seed)[96:] + chance + meant, 64), 0)
+
+fn key(k: Kind, seed: Bytes) -> Key:
+    require len(seed) == 32
+    return Key(k, seed)
+
+# Whether the key with this public part has signed the data for the context.
+fn verify(k: Kind, public: Bytes, data: Bytes, context: Bytes, signature: Bytes) -> bool:
+    if len(public) != publicWidth(k) or len(context) >= 256 or len(signature) != signatureWidth(k):
+        return false
+    mark = signature[:markWidth(k)]
+    answers = [polynomialOfMask(k, signature[markWidth(k) + 32 * maskBits(k) * i:markWidth(k) + 32 * maskBits(k) * (i + 1)]) for i in range(columns(k))]
+    hints = signature[markWidth(k) + 32 * maskBits(k) * columns(k):]
+    if not all(isWithin(z, maskReach(k) - weight(k) * reach(k)) for z in answers) or not areHints(k, hints):
+        return false
+    return mark == sha3.shake256(meaning(public, data, context) + seenRows(k, public, turned(ball(k, mark)), [turned(z) for z in answers], hints, rows(k)), markWidth(k))
+
+# Polynomials. Each has 256 numbers from 0 up to prime, and X**256 is -1. Numbers
+# from half of prime on stand for those below 0.
+
+private const prime = 8380417
+
+# A polynomial for each of the first 256 odd powers of 1753 is one that is quick
+# to multiply. This is 1753**n, and the number whose 8 bits are those of n turned
+# around.
+private fn power(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else power(n - 1) * 1753 % prime
+
+private fn mirrored(n: int) -> int:
+    return n % 2 * 128 + n // 2 % 2 * 64 + n // 4 % 2 * 32 + n // 8 % 2 * 16 + n // 16 % 2 * 8 + n // 32 % 2 * 4 + n // 64 % 2 * 2 + n // 128 % 2
+
+private fn root(n: int) -> int:
+    return power(mirrored(n))
+
+# One step to that form and one back, with pairs of numbers that are d apart.
+private fn split(f: List[int], d: int) -> g: List[int]:
+    require len(f) == 256 and 1 <= d <= 128
+    ensure len(g) == 256
+    return [(f[j] + root(128 // d + j // (2 * d)) * f[j + d]) % prime if j % (2 * d) < d
+        else (f[j - d] - root(128 // d + j // (2 * d)) * f[j]) % prime for j in range(256)]
+
+private fn merged(f: List[int], d: int) -> g: List[int]:
+    require len(f) == 256 and 1 <= d <= 128
+    ensure len(g) == 256
+    return [(f[j] + f[j + d]) % prime if j % (2 * d) < d
+        else root(256 // d - 1 - j // (2 * d)) * (f[j] - f[j - d]) % prime for j in range(256)]
+
+private fn turned(f: List[int]) -> g: List[int]:
+    require len(f) == 256
+    ensure len(g) == 256
+    return split(split(split(split(split(split(split(split(f, 128), 64), 32), 16), 8), 4), 2), 1)
+
+private fn back(f: List[int]) -> g: List[int]:
+    require len(f) == 256
+    ensure len(g) == 256
+    g = merged(merged(merged(merged(merged(merged(merged(merged(f, 1), 2), 4), 8), 16), 32), 64), 128)
+    return [x * 8347681 % prime for x in g]
+
+# The product of two polynomials in that form.
+private fn product(f: List[int], g: List[int]) -> h: List[int]:
+    require len(f) == 256 and len(g) == 256
+    ensure len(h) == 256
+    return [f[j] * g[j] % prime for j in range(256)]
+
+private fn plus(f: List[int], g: List[int]) -> h: List[int]:
+    require len(f) == 256 and len(g) == 256
+    ensure len(h) == 256
+    return [(f[j] + g[j]) % prime for j in range(256)]
+
+private fn less(f: List[int], g: List[int]) -> h: List[int]:
+    require len(f) == 256 and len(g) == 256
+    ensure len(h) == 256
+    return [(f[j] - g[j]) % prime for j in range(256)]
+
+private fn areWhole(fs: List[List[int]]) -> bool:
+    return all(len(f) == 256 for f in fs)
+
+# Whether all numbers are closer to 0 than a limit.
+private fn isWithin(f: List[int], limit: int) -> bool:
+    return all(x < limit or x > prime - limit for x in f)
+
+# Bytes and numbers. Bits are counted from the lowest one of the first byte.
+
+private fn bit(s: Bytes, n: int) -> int:
+    return s[n // 8] // power2(n % 8) % 2
+
+private fn power2(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else 2 * power2(n - 1)
+
+# The number that the first d bits from d * i on make.
+private fn number(s: Bytes, d: int, i: int) -> int:
+    return sum(bit(s, d * i + b) * power2(b) for b in range(d))
+
+# d bits of each number.
+private fn written(f: List[int], d: int) -> s: Bytes:
+    require 1 <= d <= 20 and len(f) == 256
+    ensure len(s) == 32 * d
+    return [sum(f[(8 * k + b) // d] // power2((8 * k + b) % d) % 2 * power2(b) for b in range(8)) for k in range(32 * d)]
+
+# Masks are written as how far they are below the largest one.
+private fn polynomialOfMask(k: Kind, s: Bytes) -> f: List[int]:
+    require len(s) == 32 * maskBits(k)
+    ensure len(f) == 256
+    return [(maskReach(k) - number(s, maskBits(k), j)) % prime for j in range(256)]
+
+private fn maskWritten(k: Kind, f: List[int]) -> s: Bytes:
+    require len(f) == 256
+    ensure len(s) == 32 * maskBits(k)
+    return written([(maskReach(k) - x) % prime for x in f], maskBits(k))
+
+# Upper and lower parts of numbers
+
+# A number of the public part is 8192 times what others get to see, and a rest.
+private fn shown(x: int) -> int:
+    return (x + 4095) // 8192
+
+private fn rest(x: int) -> int:
+    return (x - shown(x) * 8192) % prime
+
+private fn upper(k: Kind, x: int) -> int:
+    n = (x + half(k) - 1) // (2 * half(k))
+    return n if n < uppers(k) else 0
+
+# How far a number is above or below the middle of those with its upper part.
+private fn lower(k: Kind, x: int) -> int:
+    n = (x + half(k) - 1) // (2 * half(k))
+    return x - n * 2 * half(k) if n < uppers(k) else x - prime
+
+# The upper part of a number that is close to another one, where a hint says that
+# the upper parts differ.
+private fn corrected(k: Kind, x: int, isHint: bool) -> int:
+    if not isHint:
+        return upper(k, x)
+    return (upper(k, x) + 1) % uppers(k) if lower(k, x) > 0 else (upper(k, x) - 1) % uppers(k)
+
+# Chance
+
+# The first 256 numbers below prime of 23 bits each that s has, one in 3 bytes.
+# There are zeros in place of what is missing, which never happens: s has 840
+# bytes.
+private fn drawn(s: Bytes, n: int) -> List[int]:
+    decreases n
+    if n <= 0:
+        return []
+    before = drawn(s, n - 1)
+    x = s[3 * n - 3] + s[3 * n - 2] * 256 + s[3 * n - 1] % 128 * 65536
+    return before + [x] if x < prime and len(before) < 256 else before
+
+private fn even(seed: Bytes, i: int, j: int) -> f: List[int]:
+    require 0 <= i < 8 and 0 <= j < 8
+    ensure len(f) == 256
+    got = drawn(sha3.shake128(seed + [j, i], 840), 280)
+    return [got[k] if k < len(got) else 0 for k in range(256)]
+
+# The same for numbers close to 0, each from half a byte.
+private fn nibble(s: Bytes, n: int) -> int:
+    return s[n // 2] % 16 if n % 2 == 0 else s[n // 2] // 16
+
+private fn drawnSmall(k: Kind, s: Bytes, n: int) -> List[int]:
+    decreases n
+    if n <= 0:
+        return []
+    before = drawnSmall(k, s, n - 1)
+    x = nibble(s, n - 1)
+    if x >= (9 if k is Dsa65 else 15) or len(before) >= 256:
+        return before
+    return before + [(4 - x if k is Dsa65 else 2 - x % 5) % prime]
+
+private fn small(k: Kind, seed: Bytes, i: int) -> f: List[int]:
+    require 0 <= i < 256
+    ensure len(f) == 256
+    got = drawnSmall(k, sha3.shake256(seed + [i, 0], 544), 1088)
+    return [got[j] if j < len(got) else 0 for j in range(256)]
+
+private fn mask(k: Kind, seed: Bytes, n: int) -> f: List[int]:
+    require 0 <= n < 65536
+    ensure len(f) == 256
+    return polynomialOfMask(k, sha3.shake256(seed + [n % 256, n // 256], 32 * maskBits(k)))
+
+# The polynomial that a mark stands for: some numbers are 1 or -1, and all others
+# 0. The first 8 bytes of s say which are -1, and those after them where they are.
+private type Ball(numbers: List[int], at: int)
+
+# The first place from at on whose byte is not above most.
+private fn placeFrom(s: Bytes, at: int, most: int) -> i: int:
+    decreases len(s) - at
+    require 0 <= at and 0 <= most
+    ensure at <= i
+    return at if at >= len(s) or s[at] <= most else placeFrom(s, at + 1, most)
+
+private fn thrown(k: Kind, s: Bytes, n: int) -> b: Ball:
+    decreases n
+    require len(s) == 136 and n <= weight(k)
+    ensure len(b.numbers) == 256 and 8 <= b.at
+    if n <= 0:
+        return Ball([0 for j in range(256)], 8)
+    before = thrown(k, s, n - 1)
+    last = 256 - weight(k) + n - 1
+    at = placeFrom(s, before.at, last)
+    to = s[at] if at < 136 else 0
+    one = 1 if bit(s, n - 1) == 0 else prime - 1
+    return Ball([one if j == to else before.numbers[to] if j == last else before.numbers[j] for j in range(256)], at + 1)
+
+private fn ball(k: Kind, mark: Bytes) -> f: List[int]:
+    ensure len(f) == 256
+    return thrown(k, sha3.shake256(mark, 136), weight(k)).numbers
+
+# Keys
+
+# 32 bytes that the table comes from, 64 for the secret, and 32 that masks come
+# from.
+private fn grown(k: Kind, seed: Bytes) -> s: Bytes:
+    ensure len(s) == 128
+    return sha3.shake256(seed + [rows(k), columns(k)], 128)
+
+private fn secret(k: Kind, seed: Bytes, i: int) -> f: List[int]:
+    require 0 <= i < 256
+    ensure len(f) == 256
+    return small(k, grown(k, seed)[32:96], i)
+
+# The sum of the first n products of row i of the table that the seed gives with
+# polynomials.
+private fn across(seed: Bytes, fs: List[List[int]], i: int, n: int) -> g: List[int]:
+    decreases n
+    require 0 <= i < 8 and n <= len(fs) <= 8 and areWhole(fs)
+    ensure len(g) == 256
+    if n <= 0:
+        return [0 for j in range(256)]
+    return plus(across(seed, fs, i, n - 1), product(even(seed, i, n - 1), fs[n - 1]))
+
+private fn turnedSecrets(k: Kind, seed: Bytes) -> List[List[int]]:
+    return [turned(secret(k, seed, i)) for i in range(columns(k))]
+
+private fn publicAt(k: Kind, seed: Bytes, i: int) -> f: List[int]:
+    require 0 <= i < rows(k)
+    ensure len(f) == 256
+    return plus(back(across(grown(k, seed)[:32], turnedSecrets(k, seed), i, columns(k))), secret(k, seed, columns(k) + i))
+
+private fn publicRows(k: Kind, seed: Bytes, n: int) -> s: Bytes:
+    decreases n
+    require n <= rows(k)
+    ensure n < 0 or len(s) == 320 * n
+    if n <= 0:
+        return ""
+    return publicRows(k, seed, n - 1) + written([shown(x) for x in publicAt(k, seed, n - 1)], 10)
+
+private fn publicOf(k: Kind, seed: Bytes) -> s: Bytes:
+    ensure len(s) == publicWidth(k)
+    return grown(k, seed)[:32] + publicRows(k, seed, rows(k))
+
+# Signatures
+
+# What a signature is about: the key, what it is for, and the data.
+private fn meaning(public: Bytes, data: Bytes, context: Bytes) -> s: Bytes:
+    require len(context) < 256
+    ensure len(s) == 64
+    return sha3.shake256(sha3.shake256(public, 64) + [0, len(context)] + context + data, 64)
+
+# From turn n on, the first signature that gives nothing away about the secret.
+# Each turn has a chance of 1 in 7 or better. There is one before the turns end,
+# as they never do.
+private fn signedFrom(k: Kind, seed: Bytes, meant: Bytes, masks: Bytes, n: int) -> Bytes:
+    decreases 65000 - n
+    require 0 <= n
+    if n < 0 or n >= 65000:
+        return ""
+    match turn(k, seed, meant, masks, n):
+        case Some(s):
+            return s
+        case None:
+            return signedFrom(k, seed, meant, masks, n + columns(k))
+
+private fn masksAt(k: Kind, masks: Bytes, n: int) -> List[List[int]]:
+    require 0 <= n < 65000
+    return [mask(k, masks, n + i) for i in range(columns(k))]
+
+# The rows of the table times the masks.
+private fn hidden(k: Kind, seed: Bytes, ys: List[List[int]], i: int) -> f: List[int]:
+    require 0 <= i < 8 and len(ys) == columns(k) and areWhole(ys)
+    ensure len(f) == 256
+    return back(across(grown(k, seed)[:32], [turned(y) for y in ys], i, columns(k)))
+
+private fn hiddenRows(k: Kind, seed: Bytes, ys: List[List[int]], n: int) -> Bytes:
+    decreases n
+    require n <= rows(k) and len(ys) == columns(k) and areWhole(ys)
+    if n <= 0:
+        return ""
+    return hiddenRows(k, seed, ys, n - 1) + written([upper(k, x) for x in hidden(k, seed, ys, n - 1)], upperBits(k))
+
+# ball is in the form that is quick to multiply.
+private fn times(ball: List[int], f: List[int]) -> g: List[int]:
+    require len(ball) == 256 and len(f) == 256
+    ensure len(g) == 256
+    return back(product(ball, turned(f)))
+
+private fn turn(k: Kind, seed: Bytes, meant: Bytes, masks: Bytes, n: int) -> Option[Bytes]:
+    require 0 <= n < 65000
+    ys = masksAt(k, masks, n)
+    mark = sha3.shake256(meant + hiddenRows(k, seed, ys, rows(k)), markWidth(k))
+    b = turned(ball(k, mark))
+    if not all(isWithin(answer(k, seed, ys, b, i), maskReach(k) - weight(k) * reach(k)) for i in range(columns(k))):
+        return None
+    if not all(isQuiet(k, near(k, seed, ys, b, i)) and isWithin(offset(k, seed, b, i), half(k)) for i in range(rows(k))):
+        return None
+    hints = hintPlaces(k, seed, ys, b, rows(k))
+    if len(hints) > mostHints(k):
+        return None
+    return Some(mark + answerRows(k, seed, ys, b, columns(k)) + hints + [0 for i in range(mostHints(k) - len(hints))]
+        + [len(hintPlaces(k, seed, ys, b, i + 1)) for i in range(rows(k))])
+
+private fn answer(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], i: int) -> f: List[int]:
+    require 0 <= i < columns(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure len(f) == 256
+    return plus(ys[i], times(b, secret(k, seed, i)))
+
+private fn answerRows(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], n: int) -> s: Bytes:
+    decreases n
+    require n <= columns(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure n < 0 or len(s) == 32 * maskBits(k) * n
+    if n <= 0:
+        return ""
+    return answerRows(k, seed, ys, b, n - 1) + maskWritten(k, answer(k, seed, ys, b, n - 1))
+
+private fn near(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], i: int) -> f: List[int]:
+    require 0 <= i < rows(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure len(f) == 256
+    return less(hidden(k, seed, ys, i), times(b, secret(k, seed, columns(k) + i)))
+
+# Whether the lower parts say nothing about the secret.
+private fn isQuiet(k: Kind, f: List[int]) -> bool:
+    limit = half(k) - weight(k) * reach(k)
+    return all(0 - limit < lower(k, x) < limit for x in f)
+
+# How far off is who does not know the rest of the public part.
+private fn offset(k: Kind, seed: Bytes, b: List[int], i: int) -> f: List[int]:
+    require 0 <= i < rows(k) and len(b) == 256
+    ensure len(f) == 256
+    return times(b, [rest(x) for x in publicAt(k, seed, i)])
+
+# Where the hints are in each of the first n rows.
+private fn hintPlaces(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], n: int) -> Bytes:
+    decreases n
+    require n <= rows(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    if n <= 0:
+        return ""
+    return hintPlaces(k, seed, ys, b, n - 1) + differing(k, near(k, seed, ys, b, n - 1), offset(k, seed, b, n - 1))
+
+private fn differing(k: Kind, f: List[int], by: List[int]) -> Bytes:
+    require len(f) == 256 and len(by) == 256
+    return [j for j in range(256) if upper(k, (f[j] + by[j]) % prime) != upper(k, f[j])]
+
+# Verifying. hints has the places of all rows, then zeros, then where each row
+# ends.
+
+private fn hintEnd(k: Kind, hints: Bytes, i: int) -> int:
+    require len(hints) == mostHints(k) + rows(k) and i < rows(k)
+    return hints[mostHints(k) + i] if i >= 0 else 0
+
+private fn areHints(k: Kind, hints: Bytes) -> bool:
+    require len(hints) == mostHints(k) + rows(k)
+    return all(hintEnd(k, hints, i - 1) <= hintEnd(k, hints, i) <= mostHints(k) for i in range(rows(k)))
+        and all(areRising(hints, hintEnd(k, hints, i - 1), hintEnd(k, hints, i)) for i in range(rows(k)))
+        and all(hints[i] == 0 for i in range(hintEnd(k, hints, rows(k) - 1), mostHints(k)))
+
+private fn areRising(hints: Bytes, start: int, end: int) -> bool:
+    return all(hints[i - 1] < hints[i] for i in range(start + 1, end))
+
+private fn isHinted(k: Kind, hints: Bytes, i: int, j: int) -> bool:
+    require len(hints) == mostHints(k) + rows(k) and 0 <= i < rows(k)
+    return any(hints[n] == j for n in range(hintEnd(k, hints, i - 1), hintEnd(k, hints, i)))
+
+# Row i of the table times the answers, less what the ball times the public part
+# brings: close to what the masks gave.
+private fn seen(k: Kind, public: Bytes, b: List[int], zs: List[List[int]], i: int) -> f: List[int]:
+    require len(public) == publicWidth(k) and 0 <= i < rows(k) and len(b) == 256 and len(zs) == columns(k) and areWhole(zs)
+    ensure len(f) == 256
+    known = [number(public[32 + 320 * i:352 + 320 * i], 10, j) * 8192 % prime for j in range(256)]
+    return back(less(across(public[:32], zs, i, columns(k)), product(b, turned(known))))
+
+private fn seenRows(k: Kind, public: Bytes, b: List[int], zs: List[List[int]], hints: Bytes, n: int) -> Bytes:
+    decreases n
+    require len(public) == publicWidth(k) and n <= rows(k) and len(b) == 256 and len(zs) == columns(k) and areWhole(zs)
+    require len(hints) == mostHints(k) + rows(k)
+    if n <= 0:
+        return ""
+    f = seen(k, public, b, zs, n - 1)
+    return seenRows(k, public, b, zs, hints, n - 1) + written([corrected(k, f[j], isHinted(k, hints, n - 1, j)) for j in range(256)], upperBits(k))
+
+# How long everything is. A signature "" is what a key gives if all turns fail,
+# which never happens.
+law shape(k: Kind, seed: Bytes, data: Bytes, context: Bytes, chance: Bytes):
+    require len(seed) == 32 and len(context) < 256 and len(chance) == 32
+    ensure len(Key(k, seed).public()) == publicWidth(k)
+    ensure Key(k, seed).sign(data, context, chance) == "" or len(Key(k, seed).sign(data, context, chance)) == signatureWidth(k)

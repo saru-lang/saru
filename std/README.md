@@ -48,6 +48,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
+| `crypto/mldsa` | Signatures that quantum computers cannot forge either | |
 | `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first | keys that hold against quantum computers |
 | `crypto/rand` | Bytes that nobody can foresee | |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | |
@@ -111,7 +112,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. What fewer programs need: `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
+3. What fewer programs need: `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`.
 4. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went

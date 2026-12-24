@@ -1,0 +1,496 @@
+use std.internal.modular
+use std.math.bits
+
+# Root i is the number of the i-th butterfly of the transform.
+fn rootsTable() -> view List[u32]:
+    ensure len(result) == 256 and all(result[i] == root(i) for i in range(256))
+    ensure all(x < prime for x in result)
+    return [
+        1, 4808194, 3765607, 3761513, 5178923, 5496691, 5234739, 5178987,
+        7778734, 3542485, 2682288, 2129892, 3764867, 7375178, 557458, 7159240,
+        5010068, 4317364, 2663378, 6705802, 4855975, 7946292, 676590, 7044481,
+        5152541, 1714295, 2453983, 1460718, 7737789, 4795319, 2815639, 2283733,
+        3602218, 3182878, 2740543, 4793971, 5269599, 2101410, 3704823, 1159875,
+        394148, 928749, 1095468, 4874037, 2071829, 4361428, 3241972, 2156050,
+        3415069, 1759347, 7562881, 4805951, 3756790, 6444618, 6663429, 4430364,
+        5483103, 3192354, 556856, 3870317, 2917338, 1853806, 3345963, 1858416,
+        3073009, 1277625, 5744944, 3852015, 4183372, 5157610, 5258977, 8106357,
+        2508980, 2028118, 1937570, 4564692, 2811291, 5396636, 7270901, 4158088,
+        1528066, 482649, 1148858, 5418153, 7814814, 169688, 2462444, 5046034,
+        4213992, 4892034, 1987814, 5183169, 1736313, 235407, 5130263, 3258457,
+        5801164, 1787943, 5989328, 6125690, 3482206, 4197502, 7080401, 6018354,
+        7062739, 2461387, 3035980, 621164, 3901472, 7153756, 2925816, 3374250,
+        1356448, 5604662, 2683270, 5601629, 4912752, 2312838, 7727142, 7921254,
+        348812, 8052569, 1011223, 6026202, 4561790, 6458164, 6143691, 1744507,
+        1753, 6444997, 5720892, 6924527, 2660408, 6600190, 8321269, 2772600,
+        1182243, 87208, 636927, 4415111, 4423672, 6084020, 5095502, 4663471,
+        8352605, 822541, 1009365, 5926272, 6400920, 1596822, 4423473, 4620952,
+        6695264, 4969849, 2678278, 4611469, 4829411, 635956, 8129971, 5925040,
+        4234153, 6607829, 2192938, 6653329, 2387513, 4768667, 8111961, 5199961,
+        3747250, 2296099, 1239911, 4541938, 3195676, 2642980, 1254190, 8368000,
+        2998219, 141835, 8291116, 2513018, 7025525, 613238, 7070156, 6161950,
+        7921677, 6458423, 4040196, 4908348, 2039144, 6500539, 7561656, 6201452,
+        6757063, 2105286, 6006015, 6346610, 586241, 7200804, 527981, 5637006,
+        6903432, 1994046, 2491325, 6987258, 507927, 7192532, 7655613, 6545891,
+        5346675, 8041997, 2647994, 3009748, 5767564, 4148469, 749577, 4357667,
+        3980599, 2569011, 6764887, 1723229, 1665318, 2028038, 1163598, 5011144,
+        3994671, 8368538, 7009900, 3020393, 3363542, 214880, 545376, 7609976,
+        3105558, 7277073, 508145, 7826699, 860144, 3430436, 140244, 6866265,
+        6195333, 3123762, 2358373, 6187330, 5365997, 6663603, 2926054, 7987710,
+        8077412, 3531229, 4405932, 4606686, 1900052, 7598542, 1054478, 7648983
+    ]
+
+proof mulEq(a: int, b: int, w: int):
+    require a == b
+    ensure w * a == w * b
+    pass
+
+proof divMod(a: int, by: int, q: int, r: int):
+    require by > 0 and a == by * q + r and 0 <= r and r < by
+    ensure a // by == q and a % by == r
+    pass
+
+
+
+
+proof mergedLow(f: List[int], d: int, j: int):
+    require len(f) == 256 and 1 <= d and d <= 128 and 0 <= j and j < 256 and j % (2 * d) < d
+    ensure merged(f, d)[j] == (f[j] + f[j + d]) % prime
+    pass
+
+proof mergedHigh(f: List[int], d: int, j: int):
+    require len(f) == 256 and 1 <= d and d <= 128 and 0 <= j and j < 256 and j % (2 * d) >= d
+    ensure merged(f, d)[j] == root(256 // d - 1 - j // (2 * d)) * (f[j] - f[j - d]) % prime
+    pass
+
+fn mergedLayer(mut f: view List[u32], d: int):
+    require len(f) == 256 and all(x < prime for x in f)
+    require 1 <= d and d <= 128 and 128 % d == 0
+    ensure len(f) == 256 and all(x < prime for x in f)
+    ensure all(f[j] == merged(old(f), d)[j] for j in range(256))
+    roots = rootsTable()
+    for t in range(128):
+        invariant len(f) == 256 and all(x < prime for x in f)
+        invariant all(
+            f[j] == (merged(old(f), d)[j] if (j // (2 * d)) * d + j % d < t else old(f)[j])
+            for j in range(256)
+        )
+        b = t // d
+        k = t % d
+        j = 2 * d * b + k
+        idx = 256 // d - 1 - b
+        proof:
+            divMod(t, d, b, k)
+            assert d > 0
+            assert 256 == 2 * d * (128 // d)
+            assert t < d * (128 // d)
+            assert b < 128 // d
+            assert 0 <= k and k < d
+            assert j == 2 * d * b + k
+            assert j < 256 and j + d < 256
+            assert 0 <= idx and idx < 256
+            assert roots[idx] == root(idx)
+            divMod(j, 2 * d, b, k)
+            divMod(j + d, 2 * d, b, k + d)
+            assert j // (2 * d) == b and j % (2 * d) == k
+            assert (j + d) // (2 * d) == b and (j + d) % (2 * d) == k + d
+            assert j == d * (2 * b) + k
+            assert j + d == d * (2 * b + 1) + k
+            divMod(j, d, 2 * b, k)
+            divMod(j + d, d, 2 * b + 1, k)
+            assert j % d == k and (j + d) % d == k
+            assert (j // (2 * d)) * d + j % d == t
+            assert ((j + d) // (2 * d)) * d + (j + d) % d == t
+            assert not ((j // (2 * d)) * d + j % d < t)
+            assert not (((j + d) // (2 * d)) * d + (j + d) % d < t)
+            assert 256 // d - 1 - j // (2 * d) == idx
+        w = roots[idx]
+        a = f[j]
+        c = f[j + d]
+        proof:
+            assert 0 <= a and a < prime and 0 <= c and c < prime
+            assert 0 <= w and w < prime
+            assert a == old(f)[j] and c == old(f)[j + d]
+        diff = (c + prime - a) % prime
+        prod = w * diff % prime
+        proof:
+            assert 0 <= c + prime - a
+            assert 0 <= diff and diff < prime
+            assert 0 <= w * diff
+            assert 0 <= prod and prod < prime
+            assert 0 <= a + c
+        f[j] = (a + c) % prime
+        f[j + d] = prod
+        proof:
+            assert 0 <= j and j < 256
+            assert j != j + d
+            assert j % (2 * d) < d
+            assert (j + d) % (2 * d) >= d
+            mergedLow(old(f), d, j)
+            mergedHigh(old(f), d, j + d)
+            assert merged(old(f), d)[j] == (old(f)[j] + old(f)[j + d]) % prime
+            assert merged(old(f), d)[j + d] == root(idx) * (old(f)[j + d] - old(f)[j]) % prime
+            setSame(old(f), j, (a + c) % prime, j)
+            setOther(old(f), j, (a + c) % prime, j + d)
+            setSame(old(f), j + d, prod, j + d)
+            assert f[j] == merged(old(f), d)[j]
+            modular.sameRest(c + prime - a, c - a, 1, prime)
+            assert diff == (c - a) % prime
+            modular.timesRest(w, diff, prime)
+            assert w * diff % prime == w * ((c - a) % prime) % prime
+            assert c - a == prime * ((c - a) // prime) + (c - a) % prime
+            assert c - a == (c - a) % prime + ((c - a) // prime) * prime
+            mulEq(c - a, (c - a) % prime + ((c - a) // prime) * prime, w)
+            assert w * (c - a) == w * ((c - a) % prime + ((c - a) // prime) * prime)
+            assert w * ((c - a) % prime + ((c - a) // prime) * prime)
+                == w * ((c - a) % prime) + w * ((c - a) // prime) * prime
+            modular.sameRest(w * (c - a), w * ((c - a) % prime), w * ((c - a) // prime), prime)
+            assert f[j + d] == merged(old(f), d)[j + d]
+            assert all(
+                f[x] == (merged(old(f), d)[x] if (x // (2 * d)) * d + x % d < t + 1 else old(f)[x])
+                for x in range(256)
+            ):
+                if x == j:
+                    assert (x // (2 * d)) * d + x % d == t
+                elif x == j + d:
+                    assert (x // (2 * d)) * d + x % d == t
+                else:
+                    if (x // (2 * d)) * d + x % d == t:
+                        pairAt(x, d, t)
+                        assert x == j or x == j + d
+                    assert (x // (2 * d)) * d + x % d != t
+                    if (x // (2 * d)) * d + x % d < t + 1:
+                        assert (x // (2 * d)) * d + x % d < t
+    proof:
+        assert all(
+            f[j] == (merged(old(f), d)[j] if (j // (2 * d)) * d + j % d < 128 else old(f)[j])
+            for j in range(256)
+        )
+        assert all((j // (2 * d)) * d + j % d < 128 for j in range(256)):
+            pairBound(j, d)
+        assert all(f[j] == merged(old(f), d)[j] for j in range(256)):
+            pairBound(j, d)
+        listEq256(f, merged(old(f), d))
+
+proof listEq256(a: List[int], b: List[int]):
+    require len(a) == 256 and len(b) == 256
+    require all(a[i] == b[i] for i in range(256))
+    ensure a == b
+    pass
+
+proof splitLow(f: List[int], d: int, j: int):
+    require len(f) == 256 and 1 <= d and d <= 128 and 0 <= j and j < 256 and j % (2 * d) < d
+    ensure split(f, d)[j] == (f[j] + root(128 // d + j // (2 * d)) * f[j + d]) % prime
+    pass
+
+proof splitHigh(f: List[int], d: int, j: int):
+    require len(f) == 256 and 1 <= d and d <= 128 and 0 <= j and j < 256 and j % (2 * d) >= d
+    ensure split(f, d)[j] == (f[j - d] - root(128 // d + j // (2 * d)) * f[j]) % prime
+    pass
+
+
+
+proof pairBound(j: int, d: int):
+    require 1 <= d and d <= 128 and 128 % d == 0 and 0 <= j and j < 256
+    ensure (j // (2 * d)) * d + j % d < 128
+    q = j // (2 * d)
+    r = j % (2 * d)
+    k = j % d
+    divMod(j, 2 * d, q, r)
+    assert j == 2 * d * q + r and 0 <= r and r < 2 * d
+    assert j < 2 * d * (128 // d)
+    assert q < 128 // d
+    assert 128 == d * (128 // d)
+    assert q * d <= (128 // d - 1) * d
+    assert (128 // d - 1) * d == 128 - d
+    assert 0 <= k and k < d
+    assert q * d + k <= 128 - d + d - 1
+
+proof setSame(a: List[int], i: int, x: int, j: int):
+    require 0 <= i and i < len(a) and 0 <= j and j < len(a) and i == j
+    ensure set(a, i, x)[j] == x
+    pass
+
+proof setOther(a: List[int], i: int, x: int, j: int):
+    require 0 <= i and i < len(a) and 0 <= j and j < len(a) and i != j
+    ensure set(a, i, x)[j] == a[j]
+    pass
+
+proof pairAt(x: int, d: int, t: int):
+    require 1 <= d and d <= 128 and 128 % d == 0 and 0 <= t and t < 128 and 0 <= x and x < 256
+    require (x // (2 * d)) * d + x % d == t
+    ensure x == 2 * d * (t // d) + t % d or x == 2 * d * (t // d) + t % d + d
+    q = x // (2 * d)
+    s = x % (2 * d)
+    divMod(x, 2 * d, q, s)
+    assert x == 2 * d * q + s and 0 <= s and s < 2 * d
+    b = t // d
+    k = t % d
+    divMod(t, d, b, k)
+    assert 0 <= k and k < d
+    if s < d:
+        assert x == d * (2 * q) + s
+        divMod(x, d, 2 * q, s)
+        assert x % d == s
+        assert t == d * q + s
+        divMod(t, d, q, s)
+        assert q == b and s == k
+    else:
+        assert x == d * (2 * q + 1) + (s - d)
+        divMod(x, d, 2 * q + 1, s - d)
+        assert x % d == s - d
+        assert t == d * q + (s - d)
+        divMod(t, d, q, s - d)
+        assert q == b and s - d == k
+
+fn splitLayer(mut f: view List[u32], d: int):
+    require len(f) == 256 and all(x < prime for x in f)
+    require 1 <= d and d <= 128 and 128 % d == 0
+    ensure len(f) == 256 and all(x < prime for x in f)
+    ensure all(f[j] == split(old(f), d)[j] for j in range(256))
+    roots = rootsTable()
+    for t in range(128):
+        invariant len(f) == 256 and all(x < prime for x in f)
+        invariant all(
+            f[j] == (split(old(f), d)[j] if (j // (2 * d)) * d + j % d < t else old(f)[j])
+            for j in range(256)
+        )
+        b = t // d
+        k = t % d
+        j = 2 * d * b + k
+        idx = 128 // d + b
+        proof:
+            divMod(t, d, b, k)
+            assert d > 0
+            assert 128 == d * (128 // d)
+            assert t < d * (128 // d)
+            assert b < 128 // d
+            assert 0 <= k and k < d
+            assert j == 2 * d * b + k
+            assert j < 256 and j + d < 256
+            assert 0 <= idx and idx < 256
+            assert roots[idx] == root(idx)
+            divMod(j, 2 * d, b, k)
+            divMod(j + d, 2 * d, b, k + d)
+            assert j // (2 * d) == b and j % (2 * d) == k
+            assert (j + d) // (2 * d) == b and (j + d) % (2 * d) == k + d
+            assert j == d * (2 * b) + k
+            assert j + d == d * (2 * b + 1) + k
+            divMod(j, d, 2 * b, k)
+            divMod(j + d, d, 2 * b + 1, k)
+            assert j % d == k and (j + d) % d == k
+            assert (j // (2 * d)) * d + j % d == t
+            assert ((j + d) // (2 * d)) * d + (j + d) % d == t
+            assert j // (2 * d) + 128 // d == idx
+            assert (j + d) // (2 * d) + 128 // d == idx
+            assert not ((j // (2 * d)) * d + j % d < t)
+            assert not (((j + d) // (2 * d)) * d + (j + d) % d < t)
+        w = roots[idx]
+        a = f[j]
+        c = f[j + d]
+        proof:
+            assert 0 <= a and a < prime and 0 <= c and c < prime
+            assert 0 <= w and w < prime
+            assert a == old(f)[j] and c == old(f)[j + d]
+        prod = w * c % prime
+        proof:
+            assert 0 <= w * c
+            assert 0 <= prod and prod < prime
+            assert 0 <= a + prod
+            assert 0 <= a + prime - prod
+        f[j] = (a + prod) % prime
+        f[j + d] = (a + prime - prod) % prime
+        proof:
+            assert 0 <= j and j < 256
+            assert j == 2 * d * b + k and 0 <= k and k < d
+            divMod(j, 2 * d, b, k)
+            divMod(j + d, 2 * d, b, k + d)
+            assert j % (2 * d) < d
+            assert (j + d) % (2 * d) >= d
+            assert j // (2 * d) == b
+            assert (j + d) // (2 * d) == b
+            assert j == d * (2 * b) + k
+            assert j + d == d * (2 * b + 1) + k
+            divMod(j, d, 2 * b, k)
+            divMod(j + d, d, 2 * b + 1, k)
+            assert j % d == k
+            assert (j + d) % d == k
+            assert (j // (2 * d)) * d + j % d == t
+            assert ((j + d) // (2 * d)) * d + (j + d) % d == t
+            assert j // (2 * d) + 128 // d == idx
+            assert (j + d) // (2 * d) + 128 // d == idx
+            splitLow(old(f), d, j)
+            splitHigh(old(f), d, j + d)
+            assert split(old(f), d)[j] == (old(f)[j] + root(idx) * old(f)[j + d]) % prime
+            assert split(old(f), d)[j + d] == (old(f)[j] - root(idx) * old(f)[j + d]) % prime
+            assert j != j + d
+            setSame(old(f), j, (a + prod) % prime, j)
+            setOther(old(f), j, (a + prod) % prime, j + d)
+            setSame(old(f), j + d, (a + prime - prod) % prime, j + d)
+            assert f[j] == (a + prod) % prime
+            modular.sameRest(a + w * c, a + prod, w * c // prime, prime)
+            assert f[j] == split(old(f), d)[j]
+            modular.sameRest(a + prime - prod, a - w * c, w * c // prime + 1, prime)
+            assert f[j + d] == split(old(f), d)[j + d]
+            assert all(
+                f[x] == (split(old(f), d)[x] if (x // (2 * d)) * d + x % d < t + 1 else old(f)[x])
+                for x in range(256)
+            ):
+                if x == j:
+                    assert (x // (2 * d)) * d + x % d == t
+                elif x == j + d:
+                    assert (x // (2 * d)) * d + x % d == t
+                else:
+                    if (x // (2 * d)) * d + x % d == t:
+                        pairAt(x, d, t)
+                        assert x == j or x == j + d
+                    assert (x // (2 * d)) * d + x % d != t
+                    if (x // (2 * d)) * d + x % d < t + 1:
+                        assert (x // (2 * d)) * d + x % d < t
+    proof:
+        assert all(
+            f[j] == (split(old(f), d)[j] if (j // (2 * d)) * d + j % d < 128 else old(f)[j])
+            for j in range(256)
+        )
+        assert all((j // (2 * d)) * d + j % d < 128 for j in range(256)):
+            pairBound(j, d)
+        assert all(f[j] == split(old(f), d)[j] for j in range(256)):
+            pairBound(j, d)
+        listEq256(f, split(old(f), d))
+
+
+fn zeros() -> List[u32]:
+    ensure len(result) == 256 and all(x == 0 for x in result)
+    mut out: List[u32] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(x == 0 for x in out)
+        out.push(0)
+    return out
+
+fn turnInPlace(mut f: view List[u32]):
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure len(f) == 256 and all(x < prime for x in f)
+    ensure f == turned(old(f))
+    proof:
+        orig = old(f)
+    splitLayer(mut f, 128)
+    proof:
+        assert all(f[j] == split(orig, 128)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(orig, 128))
+    splitLayer(mut f, 64)
+    proof:
+        assert all(f[j] == split(split(orig, 128), 64)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(orig, 128), 64))
+    splitLayer(mut f, 32)
+    proof:
+        assert all(f[j] == split(split(split(orig, 128), 64), 32)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(split(orig, 128), 64), 32))
+    splitLayer(mut f, 16)
+    proof:
+        assert all(f[j] == split(split(split(split(orig, 128), 64), 32), 16)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(split(split(orig, 128), 64), 32), 16))
+    splitLayer(mut f, 8)
+    proof:
+        assert all(f[j] == split(split(split(split(split(orig, 128), 64), 32), 16), 8)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(split(split(split(orig, 128), 64), 32), 16), 8))
+    splitLayer(mut f, 4)
+    proof:
+        assert all(f[j] == split(split(split(split(split(split(orig, 128), 64), 32), 16), 8), 4)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(split(split(split(split(orig, 128), 64), 32), 16), 8), 4))
+    splitLayer(mut f, 2)
+    proof:
+        assert all(f[j] == split(split(split(split(split(split(split(orig, 128), 64), 32), 16), 8), 4), 2)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(split(split(split(split(split(orig, 128), 64), 32), 16), 8), 4), 2))
+    splitLayer(mut f, 1)
+    proof:
+        assert all(f[j] == split(split(split(split(split(split(split(split(orig, 128), 64), 32), 16), 8), 4), 2), 1)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, split(split(split(split(split(split(split(split(orig, 128), 64), 32), 16), 8), 4), 2), 1))
+    proof:
+        assert f == turned(orig)
+
+fn scaleInPlace(mut f: view List[u32]):
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure len(f) == 256 and all(x < prime for x in f)
+    ensure all(f[j] == old(f)[j] * 8347681 % prime for j in range(256))
+    for j in range(256):
+        invariant len(f) == 256 and all(x < prime for x in f)
+        invariant all(f[x] == (old(f)[x] * 8347681 % prime if x < j else old(f)[x]) for x in range(256))
+        a = f[j]
+        proof:
+            assert 0 <= a and a < prime
+            assert a == old(f)[j]
+        f[j] = a * 8347681 % prime
+        proof:
+            setSame(old(f), j, a * 8347681 % prime, j)
+            assert f[j] == old(f)[j] * 8347681 % prime
+            assert all(f[x] == (old(f)[x] * 8347681 % prime if x < j + 1 else old(f)[x]) for x in range(256)):
+                if x != j:
+                    if x < j + 1:
+                        assert x < j
+    proof:
+        assert all(f[j] == old(f)[j] * 8347681 % prime for j in range(256)):
+            assert j < 256
+
+fn backInPlace(mut f: view List[u32]):
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure len(f) == 256 and all(x < prime for x in f)
+    ensure f == back(old(f))
+    proof:
+        orig = old(f)
+    mergedLayer(mut f, 1)
+    proof:
+        assert all(f[j] == merged(orig, 1)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(orig, 1))
+    mergedLayer(mut f, 2)
+    proof:
+        assert all(f[j] == merged(merged(orig, 1), 2)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(orig, 1), 2))
+    mergedLayer(mut f, 4)
+    proof:
+        assert all(f[j] == merged(merged(merged(orig, 1), 2), 4)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(merged(orig, 1), 2), 4))
+    mergedLayer(mut f, 8)
+    proof:
+        assert all(f[j] == merged(merged(merged(merged(orig, 1), 2), 4), 8)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(merged(merged(orig, 1), 2), 4), 8))
+    mergedLayer(mut f, 16)
+    proof:
+        assert all(f[j] == merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16))
+    mergedLayer(mut f, 32)
+    proof:
+        assert all(f[j] == merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32))
+    mergedLayer(mut f, 64)
+    proof:
+        assert all(f[j] == merged(merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32), 64)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32), 64))
+    mergedLayer(mut f, 128)
+    proof:
+        assert all(f[j] == merged(merged(merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32), 64), 128)[j] for j in range(256)):
+            assert j < 256
+        listEq256(f, merged(merged(merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32), 64), 128))
+    proof:
+        g = merged(merged(merged(merged(merged(merged(merged(merged(orig, 1), 2), 4), 8), 16), 32), 64), 128)
+    scaleInPlace(mut f)
+    proof:
+        assert all(f[j] == back(orig)[j] for j in range(256)):
+            assert j < 256
+            assert f[j] == g[j] * 8347681 % prime
+        listEq256(f, back(orig))

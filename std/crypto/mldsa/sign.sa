@@ -1,0 +1,482 @@
+use std.crypto.sha3
+use std.internal.modular
+use std.math.bits
+
+fn upperRow(k: Kind, f: List[int]) -> List[int]:
+    require len(f) == 256
+    ensure len(result) == 256 and all(result[j] == upper(k, f[j]) for j in range(256))
+    return [upper(k, x) for x in f]
+
+fn restRow(f: List[int]) -> List[int]:
+    require len(f) == 256
+    ensure len(result) == 256 and all(result[j] == rest(f[j]) for j in range(256))
+    return [rest(x) for x in f]
+
+fn upperOf(k: Kind, f: List[u32]) -> List[u32]:
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure len(result) == 256
+    ensure result == upperRow(k, f)
+    g = 95232 if k is Dsa44 else 261888
+    m = 44 if k is Dsa44 else 16
+    proof:
+        assert g == half(k) and m == uppers(k)
+        want = upperRow(k, f)
+    mut out: List[u32] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(out[t] == want[t] for t in range(j))
+        x: int = f[j]
+        proof:
+            assert 0 <= x and x < prime
+        n = parts(k, x)
+        u = n if n < m else 0
+        proof:
+            assert u == upper(k, f[j])
+        out.push(u)
+    proof:
+        modularSame(out, want)
+    return out
+
+fn restTurned(f: List[u32]) -> List[u32]:
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == turned(restRow(f))
+    proof:
+        want = restRow(f)
+    mut out: List[u32] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(x < prime for x in out)
+        invariant all(out[t] == want[t] for t in range(j))
+        x: int = f[j]
+        proof:
+            assert 0 <= x and x < prime
+        up = (x + 4095) // 8192
+        v = (x + prime - up * 8192) % prime
+        proof:
+            assert up == shown(f[j])
+            modular.sameRest(x + prime - up * 8192, x - up * 8192, 1, prime)
+        out.push(v)
+    proof:
+        modularSame(out, want)
+    turnInPlace(mut out)
+    return out
+
+# Whether the lower parts say nothing about the secret.
+fn quiet(k: Kind, f: List[u32]) -> bool:
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure result == isQuiet(k, f)
+    g = 95232 if k is Dsa44 else 261888
+    m = 44 if k is Dsa44 else 16
+    limit = 95154 if k is Dsa44 else 261692 if k is Dsa65 else 261768
+    proof:
+        assert g == half(k) and m == uppers(k)
+        assert limit == half(k) - weight(k) * reach(k)
+    for j in range(256):
+        invariant all(0 - limit < lower(k, f[t]) < limit for t in range(j))
+        x: int = f[j]
+        proof:
+            assert 0 <= x and x < prime
+        n = parts(k, x)
+        low = x - n * 2 * g if n < m else x - prime
+        proof:
+            assert low == lower(k, f[j])
+        if not (0 - limit < low and low < limit):
+            return false
+    return true
+
+# Adds the places of the hints of a row to out.
+fn differInto(mut out: Bytes, k: Kind, f: List[u32], by: List[u32]):
+    require len(f) == 256 and len(by) == 256 and len(out) <= 4000
+    require all(x < prime for x in f) and all(x < prime for x in by)
+    ensure out == old(out) + differing(k, f, by)
+    ensure len(out) <= len(old(out)) + 256
+    mut sum: List[u32] = []
+    sum.reserve(256)
+    for j in range(256):
+        invariant len(sum) == j and all(x < prime for x in sum)
+        invariant all(sum[t] == (f[t] + by[t]) % prime for t in range(j))
+        proof:
+            assert f[j] < prime and by[j] < prime
+        sum.push((f[j] + by[j]) % prime)
+    a = upperOf(k, sum)
+    b = upperOf(k, f)
+    proof:
+        mut seen: List[int] = []
+        assert differing(k, f, by) == differingUpTo(k, f, by, 256):
+            differingAll(k, f, by)
+    for j in range(256):
+        invariant len(seen) <= j and len(out) == len(old(out)) + len(seen)
+        invariant out == old(out) + seen
+        invariant seen == differingUpTo(k, f, by, j)
+        proof:
+            differingNext(k, f, by, j + 1)
+            assert a[j] == upper(k, (f[j] + by[j]) % prime)
+            assert b[j] == upper(k, f[j])
+        if a[j] != b[j]:
+            out.push(j)
+            proof:
+                seen = seen + [j]
+                assert out == old(out) + seen
+
+fn differingUpTo(k: Kind, f: List[int], by: List[int], n: int) -> List[int]:
+    require len(f) == 256 and len(by) == 256 and n <= 256
+    decreases n
+    if n <= 0:
+        return []
+    before = differingUpTo(k, f, by, n - 1)
+    if upper(k, (f[n - 1] + by[n - 1]) % prime) != upper(k, f[n - 1]):
+        return before + [n - 1]
+    return before
+
+proof differingNext(k: Kind, f: List[int], by: List[int], n: int):
+    require len(f) == 256 and len(by) == 256 and 1 <= n and n <= 256
+    ensure differingUpTo(k, f, by, n) == (differingUpTo(k, f, by, n - 1) + [n - 1]
+        if upper(k, (f[n - 1] + by[n - 1]) % prime) != upper(k, f[n - 1]) else differingUpTo(k, f, by, n - 1))
+    pass
+
+proof differingPrefix(k: Kind, f: List[int], by: List[int], n: int):
+    require len(f) == 256 and len(by) == 256 and 0 <= n and n <= 256
+    ensure differingUpTo(k, f, by, n) == [j for j in range(n) if upper(k, (f[j] + by[j]) % prime) != upper(k, f[j])]
+    decreases n
+    if n > 0:
+        differingPrefix(k, f, by, n - 1)
+        differingNext(k, f, by, n)
+
+proof differingAll(k: Kind, f: List[int], by: List[int]):
+    require len(f) == 256 and len(by) == 256
+    ensure differing(k, f, by) == differingUpTo(k, f, by, 256)
+    differingPrefix(k, f, by, 256)
+
+proof hiddenRowsNext(k: Kind, seed: Bytes, ys: List[List[int]], n: int):
+    require len(seed) == 32 and 1 <= n and n <= rows(k) and len(ys) == columns(k) and areWhole(ys)
+    ensure hiddenRows(k, seed, ys, n)
+        == hiddenRows(k, seed, ys, n - 1) + written(upperRow(k, hidden(k, seed, ys, n - 1)), upperBits(k))
+    f = hidden(k, seed, ys, n - 1)
+    spec = [upper(k, x) for x in f]
+    mine = upperRow(k, f)
+    assert all(spec[j] == mine[j] for j in range(256))
+    modularSame(spec, mine)
+
+proof answerRowsNext(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], n: int):
+    require len(seed) == 32 and 1 <= n and n <= columns(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure answerRows(k, seed, ys, b, n)
+        == answerRows(k, seed, ys, b, n - 1) + maskWritten(k, answer(k, seed, ys, b, n - 1))
+    pass
+
+proof hintPlacesNext(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], n: int):
+    require len(seed) == 32 and 1 <= n and n <= rows(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure hintPlaces(k, seed, ys, b, n) == hintPlaces(k, seed, ys, b, n - 1)
+        + differing(k, near(k, seed, ys, b, n - 1), offset(k, seed, b, n - 1))
+    pass
+
+proof nearDef(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], i: int):
+    require len(seed) == 32 and 0 <= i < rows(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure near(k, seed, ys, b, i) == less(hidden(k, seed, ys, i), back(product(b, turned(secret(k, seed, columns(k) + i)))))
+    pass
+
+proof offsetDef(k: Kind, seed: Bytes, b: List[int], i: int):
+    require len(seed) == 32 and 0 <= i < rows(k) and len(b) == 256
+    ensure offset(k, seed, b, i) == back(product(b, turned(restRow(publicAt(k, seed, i)))))
+    f = publicAt(k, seed, i)
+    spec = [rest(x) for x in f]
+    mine = restRow(f)
+    assert all(spec[j] == mine[j] for j in range(256))
+    modularSame(spec, mine)
+
+proof answerDef(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], i: int):
+    require len(seed) == 32 and 0 <= i < columns(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure answer(k, seed, ys, b, i) == plus(ys[i], back(product(b, turned(secret(k, seed, i)))))
+    pass
+
+# The product of the ball and a polynomial, both in the quick form.
+fn timesOf(b: List[u32], f: List[u32]) -> List[u32]:
+    require len(b) == 256 and len(f) == 256 and all(x < prime for x in b) and all(x < prime for x in f)
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == back(product(b, f))
+    mut acc = zeros()
+    proof:
+        z: List[int] = acc
+    mulAdd(mut acc, b, f)
+    proof:
+        p = product(b, f)
+        assert all(p[j] == b[j] * f[j] % prime for j in range(256)):
+            productAt(b, f, j)
+        assert all(0 <= p[j] < prime for j in range(256))
+        zeroPlus(z, p)
+        assert acc == product(b, f)
+    backInPlace(mut acc)
+    return acc
+
+proof zeroPlus(z: List[int], f: List[int]):
+    require len(z) == 256 and len(f) == 256
+    require all(z[j] == 0 for j in range(256)) and all(0 <= f[j] < prime for j in range(256))
+    ensure plus(z, f) == f
+    assert all(plus(z, f)[j] == f[j] for j in range(256)):
+        plusAt(z, f, j)
+    modularSame(plus(z, f), f)
+
+fn maskWrittenInto(mut out: Bytes, k: Kind, f: List[u32]):
+    require len(f) == 256 and all(x < prime for x in f) and len(out) <= 90000
+    ensure out == old(out) + maskWritten(k, f)
+    ensure len(out) == len(old(out)) + 32 * maskBits(k)
+    d = 18 if k is Dsa44 else 20
+    reach = 131072 if k is Dsa44 else 524288
+    proof:
+        assert d == maskBits(k) and reach == maskReach(k)
+        want = [(maskReach(k) - x) % prime for x in f]
+    mut vals: List[u32] = []
+    vals.reserve(256)
+    for j in range(256):
+        invariant len(vals) == j and all(vals[t] == want[t] for t in range(j))
+        x: int = f[j]
+        proof:
+            assert 0 <= x and x < prime
+            modular.sameRest(reach + prime - x, reach - x, 1, prime)
+        vals.push((reach + prime - x) % prime)
+    proof:
+        modularSame(vals, want)
+    writeInto(mut out, vals, d)
+
+# What one turn needs of the key, computed once.
+fn turnOf(k: Kind, seed: Bytes, meant: Bytes, masks: Bytes, n: int, table: List[List[List[u32]]],
+    s1: List[List[u32]], s2: List[List[u32]], t0: List[List[u32]], rhoBytes: Bytes) -> Option[Bytes]:
+    require 0 <= n < 65000 and len(seed) == 32 and len(meant) == 64 and len(masks) == 64
+    require len(rhoBytes) == 32 and rhoBytes == grown(k, seed)[:32]
+    require len(table) == rows(k) and len(s1) == columns(k) and len(s2) == rows(k) and len(t0) == rows(k)
+    require all(len(row) == columns(k) and areWhole(row) for row in table)
+    require all(all(all(x < prime for x in f) for f in row) for row in table)
+    require all(all(table[i][j] == even(grown(k, seed)[:32], i, j) for j in range(columns(k))) for i in range(rows(k)))
+    require areWhole(s1) and areWhole(s2) and areWhole(t0)
+    require all(all(x < prime for x in f) for f in s1) and all(all(x < prime for x in f) for f in s2)
+    require all(all(x < prime for x in f) for f in t0)
+    require all(s1[i] == turned(secret(k, seed, i)) for i in range(columns(k)))
+    require all(s2[i] == turned(secret(k, seed, columns(k) + i)) for i in range(rows(k)))
+    require all(t0[i] == turned(restRow(publicAt(k, seed, i))) for i in range(rows(k)))
+    ensure result == turn(k, seed, meant, masks, n)
+    r = 4 if k is Dsa44 else 6 if k is Dsa65 else 8
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    mw = 32 if k is Dsa44 else 48 if k is Dsa65 else 64
+    most = 80 if k is Dsa44 else 55 if k is Dsa65 else 75
+    ub = 6 if k is Dsa44 else 4
+    limit = 130994 if k is Dsa44 else 524092 if k is Dsa65 else 524168
+    low = 95232 if k is Dsa44 else 261888
+    proof:
+        assert r == rows(k) and l == columns(k) and mw == markWidth(k) and most == mostHints(k)
+        assert ub == upperBits(k) and low == half(k)
+        assert limit == maskReach(k) - weight(k) * reach(k)
+        wantY = masksAt(k, masks, n)
+        rho = grown(k, seed)[:32]
+    mut ys: List[List[u32]] = []
+    mut yh: List[List[u32]] = []
+    for i in range(l):
+        invariant len(ys) == i and len(yh) == i and areWhole(ys) and areWhole(yh)
+        invariant all(all(x < prime for x in f) for f in ys) and all(all(x < prime for x in f) for f in yh)
+        invariant all(ys[t] == wantY[t] for t in range(i))
+        invariant all(yh[t] == turned(wantY[t]) for t in range(i))
+        y = maskOf(k, masks, n + i)
+        mut h = y.clone()
+        turnInPlace(mut h)
+        ys.push(y)
+        yh.push(h)
+    proof:
+        listsSame(ys, wantY)
+        wantH = [turned(y) for y in wantY]
+        assert all(yh[t] == wantH[t] for t in range(l))
+        listsSame(yh, wantH)
+    mut w: List[List[u32]] = []
+    mut part = meant.clone()
+    mut shownRows: Bytes = []
+    for i in range(r):
+        invariant len(w) == i and areWhole(w) and all(all(x < prime for x in f) for f in w)
+        invariant all(w[t] == hidden(k, seed, wantY, t) for t in range(i))
+        invariant len(shownRows) <= 200 * i
+        invariant shownRows == hiddenRows(k, seed, wantY, i)
+        proof:
+            assert len(table[i]) == columns(k) and areWhole(table[i])
+            assert all(all(x < prime for x in f) for f in table[i])
+            assert all(table[i][j] == even(rho, i, j) for j in range(columns(k)))
+        mut f = acrossOf(rhoBytes, table[i], yh, i)
+        backInPlace(mut f)
+        proof:
+            assert f == hidden(k, seed, wantY, i)
+        up = upperOf(k, f)
+        writeInto(mut shownRows, up, ub)
+        w.push(f)
+        proof:
+            hiddenRowsNext(k, seed, wantY, i + 1)
+    part.append(shownRows)
+    mark = sha3.shake256(part, mw)
+    mut b = ballOf(k, mark)
+    turnInPlace(mut b)
+    proof:
+        assert mark == sha3.shake256(meant + hiddenRows(k, seed, wantY, rows(k)), markWidth(k))
+        assert b == turned(ball(k, mark))
+    mut out: Bytes = mark.clone()
+    proof:
+        assert out == mark + answerRows(k, seed, wantY, b, 0)
+    for i in range(l):
+        invariant len(out) == mw + 32 * maskBits(k) * i and len(out) <= 64 + 640 * i
+        invariant out == mark + answerRows(k, seed, wantY, b, i)
+        invariant all(isWithin(answer(k, seed, wantY, b, t), limit) for t in range(i))
+        proof:
+            assert len(s1[i]) == 256 and all(x < prime for x in s1[i])
+        mut z = timesOf(b, s1[i])
+        addInto(mut z, ys[i])
+        proof:
+            answerDef(k, seed, wantY, b, i)
+            plusSwap(wantY[i], back(product(b, turned(secret(k, seed, i)))))
+            assert z == answer(k, seed, wantY, b, i)
+        if not within(z, limit):
+            return None
+        maskWrittenInto(mut out, k, z)
+        proof:
+            answerRowsNext(k, seed, wantY, b, i + 1)
+    mut hints: Bytes = []
+    mut ends: Bytes = []
+    for i in range(r):
+        invariant len(hints) <= 256 * i and len(ends) == i
+        invariant hints == hintPlaces(k, seed, wantY, b, i)
+        invariant all(isQuiet(k, near(k, seed, wantY, b, t)) and isWithin(offset(k, seed, b, t), half(k)) for t in range(i))
+        invariant all(ends[t] == len(hintPlaces(k, seed, wantY, b, t + 1)) % 256 for t in range(i))
+        proof:
+            assert len(s2[i]) == 256 and all(x < prime for x in s2[i])
+            assert len(t0[i]) == 256 and all(x < prime for x in t0[i])
+            assert len(w[i]) == 256 and all(x < prime for x in w[i])
+        mut near0 = w[i].clone()
+        c = timesOf(b, s2[i])
+        subInto(mut near0, c)
+        off = timesOf(b, t0[i])
+        proof:
+            nearDef(k, seed, wantY, b, i)
+            assert near0 == near(k, seed, wantY, b, i)
+            offsetDef(k, seed, b, i)
+            assert off == offset(k, seed, b, i)
+        if not quiet(k, near0):
+            return None
+        if not within(off, low):
+            return None
+        differInto(mut hints, k, near0, off)
+        ends.push(len(hints) % 256)
+        proof:
+            hintPlacesNext(k, seed, wantY, b, i + 1)
+    if len(hints) > most:
+        return None
+    proof:
+        all0 = hintPlaces(k, seed, wantY, b, rows(k))
+        assert hints == all0
+        assert all(len(hintPlaces(k, seed, wantY, b, t + 1)) <= len(all0) for t in range(r)):
+            hintPlacesGrow(k, seed, wantY, b, t + 1, rows(k))
+        counts = [len(hintPlaces(k, seed, wantY, b, i + 1)) for i in range(rows(k))]
+        assert all(ends[t] == counts[t] for t in range(r))
+        modularSame(ends, counts)
+        front = out
+    out.append(hints)
+    count = len(hints)
+    for i in range(count, most):
+        invariant len(out) == len(front) + i and out == front + hints + [0 for t in range(i - count)]
+        out.push(0)
+    out.append(ends)
+    proof:
+        assert out == mark + answerRows(k, seed, wantY, b, columns(k)) + hints + [0 for i in range(mostHints(k) - len(hints))] + ends
+    return Some(out)
+
+proof plusSwap(f: List[int], g: List[int]):
+    require len(f) == 256 and len(g) == 256
+    ensure plus(f, g) == plus(g, f)
+    assert all(plus(f, g)[j] == plus(g, f)[j] for j in range(256)):
+        plusAt(f, g, j)
+        plusAt(g, f, j)
+    modularSame(plus(f, g), plus(g, f))
+
+proof hintPlacesGrow(k: Kind, seed: Bytes, ys: List[List[int]], b: List[int], a: int, n: int):
+    require len(seed) == 32 and 0 <= a and a <= n and n <= rows(k) and len(ys) == columns(k) and areWhole(ys) and len(b) == 256
+    ensure len(hintPlaces(k, seed, ys, b, a)) <= len(hintPlaces(k, seed, ys, b, n))
+    decreases n - a
+    if a < n:
+        hintPlacesNext(k, seed, ys, b, n)
+        hintPlacesGrow(k, seed, ys, b, a, n - 1)
+
+proof signedNext(k: Kind, seed: Bytes, meant: Bytes, masks: Bytes, n: int):
+    require 0 <= n < 65000
+    ensure signedFrom(k, seed, meant, masks, n) == (turn(k, seed, meant, masks, n).value
+        if turn(k, seed, meant, masks, n) is Some else signedFrom(k, seed, meant, masks, n + columns(k)))
+    pass
+
+fn signed(k: Kind, seed: Bytes, data: Bytes, context: Bytes, chance: Bytes) -> Bytes:
+    require len(seed) == 32 and len(context) < 256 and len(chance) == 32
+    ensure result == signedFrom(k, seed, meaning(publicOf(k, seed), data, context),
+        sha3.shake256(grown(k, seed)[96:] + chance + meaning(publicOf(k, seed), data, context), 64), 0)
+    r = 4 if k is Dsa44 else 6 if k is Dsa65 else 8
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    mut part = seed.clone()
+    part.push(r)
+    part.push(l)
+    proof:
+        assert r == rows(k) and l == columns(k)
+        assert part == seed + [rows(k), columns(k)]
+    g = sha3.shake256(part, 128)
+    proof:
+        assert g == grown(k, seed)
+    rho = g[:32].own()
+    secretSeed = g[32:96].own()
+    ts = turnedOf(k, seed, secretSeed)
+    mut table: List[List[List[u32]]] = []
+    mut s2: List[List[u32]] = []
+    mut t0: List[List[u32]] = []
+    mut pk: Bytes = rho.clone()
+    proof:
+        assert publicRows(k, seed, 0) == ""
+        assert pk == rho + publicRows(k, seed, 0)
+    for i in range(r):
+        invariant len(table) == i and len(s2) == i and len(t0) == i and len(pk) == 32 + 320 * i
+        invariant pk == rho + publicRows(k, seed, i)
+        invariant all(len(row) == columns(k) and areWhole(row) for row in table)
+        invariant all(all(all(x < prime for x in f) for f in row) for row in table)
+        invariant all(all(table[t][j] == even(rho, t, j) for j in range(columns(k))) for t in range(i))
+        invariant areWhole(s2) and areWhole(t0)
+        invariant all(all(x < prime for x in f) for f in s2) and all(all(x < prime for x in f) for f in t0)
+        invariant all(s2[t] == turned(secret(k, seed, columns(k) + t)) for t in range(i))
+        invariant all(t0[t] == turned(restRow(publicAt(k, seed, t))) for t in range(i))
+        row = rowOf(k, rho, i)
+        mut f = acrossOf(rho, row, ts, i)
+        backInPlace(mut f)
+        mut s = smallOf(k, secretSeed, l + i)
+        proof:
+            assert s == secret(k, seed, columns(k) + i)
+        addInto(mut f, s)
+        proof:
+            publicAtDef(k, seed, i)
+            assert f == publicAt(k, seed, i)
+        vals = shownOf(f)
+        writeInto(mut pk, vals, 10)
+        proof:
+            publicRowsNext(k, seed, i + 1)
+        turnInPlace(mut s)
+        s2.push(s)
+        rt = restTurned(f)
+        t0.push(rt)
+        table.push(row)
+    proof:
+        assert pk == publicOf(k, seed)
+    meant = meaningOf(pk, data, context)
+    mut in0 = g[96:].own()
+    in0.append(chance)
+    in0.append(meant)
+    masks = sha3.shake256(in0, 64)
+    proof:
+        assert in0 == grown(k, seed)[96:] + chance + meant
+    mut n = 0
+    while n < 65000:
+        invariant 0 <= n and n <= 65010
+        invariant signedFrom(k, seed, meant, masks, 0) == signedFrom(k, seed, meant, masks, n)
+        decreases 65010 - n
+        t = turnOf(k, seed, meant, masks, n, table, ts, s2, t0, rho)
+        proof:
+            signedNext(k, seed, meant, masks, n)
+        match take t:
+            case Some(s):
+                return s
+            case None:
+                n += l
+    return ""

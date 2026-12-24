@@ -1,0 +1,152 @@
+use std.crypto.sha3
+
+fn rowOf(k: Kind, rho: Bytes, i: int) -> List[List[u32]]:
+    require 0 <= i < rows(k) and len(rho) == 32
+    ensure len(result) == columns(k)
+    ensure all(len(f) == 256 and all(x < prime for x in f) for f in result)
+    ensure all(result[j] == even(rho, i, j) for j in range(columns(k)))
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    proof:
+        assert l == columns(k) and rows(k) <= 8
+    mut out: List[List[u32]] = []
+    for j in range(l):
+        invariant len(out) == j
+        invariant all(len(f) == 256 and all(x < prime for x in f) for f in out)
+        invariant all(out[t] == even(rho, i, t) for t in range(j))
+        out.push(evenOf(rho, i, j))
+    return out
+
+proof acrossNext(rho: Bytes, fs: List[List[int]], i: int, n: int):
+    require 0 <= i < 8 and 1 <= n and n <= len(fs) <= 8 and areWhole(fs)
+    ensure across(rho, fs, i, n) == plus(across(rho, fs, i, n - 1), product(even(rho, i, n - 1), fs[n - 1]))
+    pass
+
+# The sum of the products of a row of the table with polynomials.
+fn acrossOf(rho: Bytes, row: List[List[u32]], fs: List[List[u32]], i: int) -> List[u32]:
+    require 0 <= i < 8 and len(fs) <= 8 and len(row) == len(fs) and areWhole(fs) and areWhole(row)
+    require all(all(x < prime for x in f) for f in fs) and all(all(x < prime for x in f) for f in row)
+    require all(row[j] == even(rho, i, j) for j in range(len(fs)))
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == across(rho, fs, i, len(fs))
+    mut acc = zeros()
+    proof:
+        assert acc == across(rho, fs, i, 0)
+    for j in range(len(fs)):
+        invariant len(acc) == 256 and all(x < prime for x in acc)
+        invariant acc == across(rho, fs, i, j)
+        proof:
+            assert len(row[j]) == 256 and len(fs[j]) == 256
+            assert all(x < prime for x in row[j]) and all(x < prime for x in fs[j])
+            acrossNext(rho, fs, i, j + 1)
+        mulAdd(mut acc, row[j], fs[j])
+    return acc
+
+fn turnedOf(k: Kind, seed: Bytes, secretSeed: Bytes) -> List[List[u32]]:
+    require len(seed) == 32 and len(secretSeed) == 64 and secretSeed == grown(k, seed)[32:96]
+    ensure len(result) == columns(k) and areWhole(result)
+    ensure all(all(x < prime for x in f) for f in result)
+    ensure result == turnedSecrets(k, seed)
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    proof:
+        assert l == columns(k)
+    mut out: List[List[u32]] = []
+    for i in range(l):
+        invariant len(out) == i and areWhole(out)
+        invariant all(all(x < prime for x in f) for f in out)
+        invariant all(out[t] == turned(secret(k, seed, t)) for t in range(i))
+        mut f = smallOf(k, secretSeed, i)
+        proof:
+            assert f == secret(k, seed, i)
+        turnInPlace(mut f)
+        out.push(f)
+    proof:
+        want = turnedSecrets(k, seed)
+        assert len(want) == l
+        assert all(out[t] == want[t] for t in range(l))
+        listsSame(out, want)
+    return out
+
+proof listsSame(a: List[List[int]], b: List[List[int]]):
+    require len(a) == len(b) and all(a[i] == b[i] for i in range(len(a)))
+    ensure a == b
+    pass
+
+proof publicAtDef(k: Kind, seed: Bytes, i: int):
+    require 0 <= i < rows(k)
+    ensure publicAt(k, seed, i) == plus(back(across(grown(k, seed)[:32], turnedSecrets(k, seed), i, columns(k))), secret(k, seed, columns(k) + i))
+    pass
+
+fn publicAtOf(k: Kind, seed: Bytes, rho: Bytes, secretSeed: Bytes, ts: List[List[u32]], i: int) -> List[u32]:
+    require len(seed) == 32 and 0 <= i < rows(k)
+    require len(rho) == 32 and rho == grown(k, seed)[:32]
+    require len(secretSeed) == 64 and secretSeed == grown(k, seed)[32:96]
+    require len(ts) == columns(k) and areWhole(ts) and all(all(x < prime for x in f) for f in ts)
+    require ts == turnedSecrets(k, seed)
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == publicAt(k, seed, i)
+    row = rowOf(k, rho, i)
+    mut acc = acrossOf(rho, row, ts, i)
+    backInPlace(mut acc)
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    proof:
+        assert l == columns(k)
+    s = smallOf(k, secretSeed, l + i)
+    proof:
+        assert s == secret(k, seed, columns(k) + i)
+    addInto(mut acc, s)
+    proof:
+        publicAtDef(k, seed, i)
+    return acc
+
+fn shownOf(f: List[u32]) -> List[u32]:
+    require len(f) == 256 and all(x < prime for x in f)
+    ensure len(result) == 256
+    ensure result == [shown(x) for x in f]
+    mut out: List[u32] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j
+        invariant all(out[t] == shown(f[t]) for t in range(j))
+        proof:
+            assert f[j] < prime
+        out.push((f[j] + 4095) // 8192)
+    proof:
+        modularSame(out, [shown(x) for x in f])
+    return out
+
+proof publicRowsNext(k: Kind, seed: Bytes, n: int):
+    require len(seed) == 32 and 1 <= n and n <= rows(k)
+    ensure publicRows(k, seed, n) == publicRows(k, seed, n - 1) + written([shown(x) for x in publicAt(k, seed, n - 1)], 10)
+    pass
+
+fn publicBytes(k: Kind, seed: Bytes) -> Bytes:
+    require len(seed) == 32
+    ensure result == publicOf(k, seed)
+    ensure len(result) == publicWidth(k)
+    mut part = seed.clone()
+    r = 4 if k is Dsa44 else 6 if k is Dsa65 else 8
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    part.push(r)
+    part.push(l)
+    proof:
+        assert r == rows(k) and l == columns(k)
+        assert part == seed + [rows(k), columns(k)]
+    g = sha3.shake256(part, 128)
+    proof:
+        assert g == grown(k, seed)
+    rho = g[:32].own()
+    secretSeed = g[32:96].own()
+    ts = turnedOf(k, seed, secretSeed)
+    mut out: Bytes = rho.clone()
+    proof:
+        assert publicRows(k, seed, 0) == ""
+        assert out == rho + publicRows(k, seed, 0)
+    for i in range(r):
+        invariant len(out) == 32 + 320 * i
+        invariant out == rho + publicRows(k, seed, i)
+        f = publicAtOf(k, seed, rho, secretSeed, ts, i)
+        vals = shownOf(f)
+        writeInto(mut out, vals, 10)
+        proof:
+            publicRowsNext(k, seed, i + 1)
+    return out

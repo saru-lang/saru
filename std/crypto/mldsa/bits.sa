@@ -1,0 +1,163 @@
+use std.internal.modular
+use std.math.bits
+
+proof power2Eq(n: int):
+    require n >= 0
+    ensure power2(n) == bits.two(n)
+    decreases n
+    if n > 0:
+        power2Eq(n - 1)
+        bits.twoAdds(1, n - 1)
+
+# Bit n of s, read with operations on bits.
+fn bitAt(s: Bytes, n: int) -> int:
+    require 0 <= n and n < 8 * len(s)
+    ensure result == bit(s, n)
+    ensure 0 <= result and result <= 1
+    q = n // 8
+    r = n % 8
+    v = (s[q] >> r) & 1
+    proof:
+        assert n == 8 * q + r and 0 <= r and r < 8
+        assert 0 <= q and q < len(s)
+        assert 0 <= s[q] and s[q] < 256
+        bits.bothLow(s[q] // bits.two(r), 1)
+        power2Eq(r)
+        assert s[q] >> r == s[q] // bits.two(r)
+        assert v == s[q] // power2(r) % 2
+    return v
+
+proof genStep(s: Bytes, at: int, b: int):
+    require 0 <= b
+    ensure sum(bit(s, at + t) * power2(t) for t in range(b + 1)) == sum(bit(s, at + t) * power2(t) for t in range(b)) + bit(s, at + b) * power2(b)
+    pass
+
+fn readNumber(s: Bytes, d: int, i: int) -> int:
+    require 1 <= d and d <= 20 and 0 <= i and i < 4096 and d * i + d <= 8 * len(s)
+    ensure result == number(s, d, i)
+    ensure 0 <= result and result < bits.two(d)
+    mut v = 0
+    for b in range(d):
+        invariant 0 <= b and b <= d
+        invariant v == sum(bit(s, d * i + t) * power2(t) for t in range(b))
+        invariant 0 <= v and v < bits.two(b)
+        proof:
+            assert 0 <= d * i + b and d * i + b < 8 * len(s)
+            power2Eq(b)
+            assert 1 << b == bits.two(b)
+            bits.twoFits(b)
+        x = bitAt(s, d * i + b)
+        proof:
+            genStep(s, d * i, b)
+            bits.twoAdds(1, b)
+            assert bits.two(b + 1) == 2 * bits.two(b)
+        v = v + x * (1 << b)
+    proof:
+        bits.twoFits(d)
+    return v
+
+proof byteStep(f: List[int], d: int, k: int, b: int):
+    require 1 <= d and d <= 20 and len(f) == 256 and 0 <= k and k < 32 * d and 0 <= b and b < 8
+    ensure sum(f[(8 * k + t) // d] // power2((8 * k + t) % d) % 2 * power2(t) for t in range(b + 1))
+        == sum(f[(8 * k + t) // d] // power2((8 * k + t) % d) % 2 * power2(t) for t in range(b))
+            + f[(8 * k + b) // d] // power2((8 * k + b) % d) % 2 * power2(b)
+    pass
+
+proof writtenAt(f: List[int], d: int, k: int):
+    require 1 <= d and d <= 20 and len(f) == 256 and 0 <= k and k < 32 * d
+    ensure written(f, d)[k] == sum(f[(8 * k + b) // d] // power2((8 * k + b) % d) % 2 * power2(b) for b in range(8))
+    pass
+
+# Adds d bits of each number to out.
+fn writeInto(mut out: Bytes, f: List[u32], d: int):
+    require 1 <= d and d <= 20 and len(f) == 256 and len(out) <= 100000
+    ensure out == old(out) + written(f, d)
+    ensure len(out) == len(old(out)) + 32 * d
+    proof:
+        mut seen: List[int] = []
+    for k in range(32 * d):
+        invariant len(seen) == k and out == old(out) + seen
+        invariant len(out) == len(old(out)) + k
+        invariant all(seen[t] == written(f, d)[t] for t in range(k))
+        mut v = 0
+        for b in range(8):
+            invariant v == sum(f[(8 * k + t) // d] // power2((8 * k + t) % d) % 2 * power2(t) for t in range(b))
+            invariant 0 <= v and v < bits.two(b)
+            at = 8 * k + b
+            j = at // d
+            r = at % d
+            proof:
+                assert 0 <= at and at < 256 * d
+                assert at == d * j + r and 0 <= r and r < d
+                if j >= 256:
+                    mulLe(d, 256, j)
+                assert 0 <= j and j < 256
+            x = f[j]
+            y = (x >> r) & 1
+            proof:
+                bits.bothLow(x // bits.two(r), 1)
+                power2Eq(r)
+                assert x >> r == x // bits.two(r)
+                assert y == x // power2(r) % 2
+                assert 0 <= y and y <= 1
+                power2Eq(b)
+                assert 1 << b == bits.two(b)
+                bits.twoFits(b)
+                byteStep(f, d, k, b)
+                bits.twoAdds(1, b)
+                assert bits.two(b + 1) == 2 * bits.two(b)
+            v = v + y * (1 << b)
+        proof:
+            assert bits.two(8) == 256
+            writtenAt(f, d, k)
+            assert v == written(f, d)[k]
+            before = seen
+            seen = seen + [v]
+        out.push(v)
+        proof:
+            assert out == old(out) + seen
+    proof:
+        assert len(seen) == 32 * d
+        assert len(written(f, d)) == 32 * d
+        assert all(seen[t] == written(f, d)[t] for t in range(32 * d))
+        modularSame(seen, written(f, d))
+
+proof maskAt(k: Kind, s: Bytes, j: int):
+    require len(s) == 32 * maskBits(k) and 0 <= j and j < 256
+    ensure polynomialOfMask(k, s)[j] == (maskReach(k) - number(s, maskBits(k), j)) % prime
+    pass
+
+fn maskFrom(k: Kind, s: Bytes) -> List[u32]:
+    require len(s) == 32 * maskBits(k)
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == polynomialOfMask(k, s)
+    d = 18 if k is Dsa44 else 20
+    reach = 131072 if k is Dsa44 else 524288
+    proof:
+        assert d == maskBits(k) and reach == maskReach(k)
+    mut out: List[u32] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(x < prime for x in out)
+        invariant all(out[t] == polynomialOfMask(k, s)[t] for t in range(j))
+        proof:
+            assert d * j + d <= 8 * len(s)
+        x = readNumber(s, d, j)
+        proof:
+            assert bits.two(d) <= 1048576:
+                assert d == 18 or d == 20
+                assert bits.two(18) == 262144
+                assert bits.two(20) == 1048576
+            maskAt(k, s, j)
+        v = (reach + prime - x) % prime
+        proof:
+            modular.sameRest(reach + prime - x, reach - x, 1, prime)
+        out.push(v)
+    proof:
+        modularSame(out, polynomialOfMask(k, s))
+    return out
+
+proof mulLe(d: int, a: int, b: int):
+    require d >= 0 and a <= b
+    ensure d * a <= d * b
+    pass

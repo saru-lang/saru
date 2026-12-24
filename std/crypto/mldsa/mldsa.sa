@@ -1,0 +1,41 @@
+use std.crypto.sha3
+use std.internal.modular
+
+struct Key:
+    kind: Kind
+    seed: Bytes
+
+    impl public(self) -> Bytes:
+        return publicBytes(self.kind, self.seed)
+
+    impl sign(self, data: Bytes, context: Bytes, chance: Bytes) -> Bytes:
+        return signed(self.kind, self.seed, data, context, chance)
+
+impl key(k: Kind, seed: Bytes) -> Key:
+    return Key(k, seed.clone())
+
+proof turnLen(k: Kind, seed: Bytes, meant: Bytes, masks: Bytes, n: int):
+    require 0 <= n < 65000 and len(seed) == 32
+    ensure turn(k, seed, meant, masks, n) is None or len(turn(k, seed, meant, masks, n).value) == signatureWidth(k)
+    ys = masksAt(k, masks, n)
+    assert len(ys) == columns(k)
+    assert areWhole(ys)
+    mark = sha3.shake256(meant + hiddenRows(k, seed, ys, rows(k)), markWidth(k))
+    assert len(mark) == markWidth(k)
+    b = turned(ball(k, mark))
+    answers = answerRows(k, seed, ys, b, columns(k))
+    assert len(answers) == 32 * maskBits(k) * columns(k)
+    hints = hintPlaces(k, seed, ys, b, rows(k))
+
+proof signedLen(k: Kind, seed: Bytes, meant: Bytes, masks: Bytes, n: int):
+    require 0 <= n and len(seed) == 32
+    ensure signedFrom(k, seed, meant, masks, n) == ""
+        or len(signedFrom(k, seed, meant, masks, n)) == signatureWidth(k)
+    decreases 65000 - n
+    if n < 65000:
+        turnLen(k, seed, meant, masks, n)
+        signedLen(k, seed, meant, masks, n + columns(k))
+
+proof shape(k: Kind, seed: Bytes, data: Bytes, context: Bytes, chance: Bytes):
+    meant = meaning(publicOf(k, seed), data, context)
+    signedLen(k, seed, meant, sha3.shake256(grown(k, seed)[96:] + chance + meant, 64), 0)

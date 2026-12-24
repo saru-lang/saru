@@ -1,0 +1,287 @@
+use std.crypto.sha3
+use std.internal.modular
+use std.math.bits
+
+fn meaningOf(public: Bytes, data: Bytes, context: Bytes) -> Bytes:
+    require len(context) < 256 and len(public) <= 4000
+    ensure result == meaning(public, data, context)
+    ensure len(result) == 64
+    n = len(context)
+    mut part = sha3.shake256(public, 64)
+    part.push(0)
+    part.push(n)
+    part.append(context)
+    part.append(data)
+    proof:
+        assert part == sha3.shake256(public, 64) + [0, len(context)] + context + data
+    return sha3.shake256(part, 64)
+
+fn within(f: List[u32], limit: int) -> bool:
+    require len(f) == 256 and all(x < prime for x in f) and 0 <= limit and limit <= prime
+    ensure result == isWithin(f, limit)
+    for j in range(256):
+        invariant all(f[t] < limit or f[t] > prime - limit for t in range(j))
+        if not (f[j] < limit or f[j] > prime - limit):
+            return false
+    return true
+
+proof risingFar(hints: Bytes, start: int, end: int, a: int, b: int):
+    require 0 <= start and start <= a and a < b and b < end and end <= len(hints)
+    require areRising(hints, start, end)
+    ensure hints[a] < hints[b]
+    decreases b - a
+    assert hints[b - 1] < hints[b]
+    if a < b - 1:
+        risingFar(hints, start, end, a, b - 1)
+
+fn rising(hints: Bytes, start: int, end: int) -> bool:
+    require 0 <= start and start <= end and end <= len(hints)
+    ensure result == areRising(hints, start, end)
+    if end - start < 2:
+        return true
+    for i in range(start + 1, end):
+        invariant all(hints[t - 1] < hints[t] for t in range(start + 1, i))
+        if not (hints[i - 1] < hints[i]):
+            return false
+    return true
+
+fn goodHints(k: Kind, hints: Bytes) -> bool:
+    require len(hints) == mostHints(k) + rows(k)
+    ensure result == areHints(k, hints)
+    most = 80 if k is Dsa44 else 55 if k is Dsa65 else 75
+    r = 4 if k is Dsa44 else 6 if k is Dsa65 else 8
+    proof:
+        assert most == mostHints(k) and r == rows(k)
+    mut start = 0
+    for i in range(r):
+        invariant 0 <= start and start <= most
+        invariant start == hintEnd(k, hints, i - 1)
+        invariant all(hintEnd(k, hints, t - 1) <= hintEnd(k, hints, t) <= mostHints(k) for t in range(i))
+        invariant all(areRising(hints, hintEnd(k, hints, t - 1), hintEnd(k, hints, t)) for t in range(i))
+        end = hints[most + i]
+        proof:
+            assert end == hintEnd(k, hints, i)
+        if not (start <= end and end <= most):
+            proof:
+                assert not areHints(k, hints)
+            return false
+        if not rising(hints, start, end):
+            proof:
+                assert not areHints(k, hints)
+            return false
+        start = end
+    proof:
+        assert start == hintEnd(k, hints, rows(k) - 1)
+        first = start
+    for i in range(start, most):
+        invariant all(hints[t] == 0 for t in range(first, i))
+        if hints[i] != 0:
+            proof:
+                assert not areHints(k, hints)
+            return false
+    return true
+
+# The numbers that row i of the public part stands for, in the form that is quick
+# to multiply.
+fn knownOf(k: Kind, public: Bytes, i: int) -> List[u32]:
+    require len(public) == publicWidth(k) and 0 <= i < rows(k)
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == turned([number(public[32 + 320 * i:352 + 320 * i], 10, j) * 8192 % prime for j in range(256)])
+    proof:
+        assert rows(k) <= 8 and 352 + 320 * i <= len(public)
+        want = [number(public[32 + 320 * i:352 + 320 * i], 10, j) * 8192 % prime for j in range(256)]
+    s = public[32 + 320 * i:352 + 320 * i]
+    proof:
+        assert len(s) == 320
+    mut out: List[u32] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(x < prime for x in out)
+        invariant all(out[t] == want[t] for t in range(j))
+        x = readNumber(s, 10, j)
+        proof:
+            assert bits.two(10) == 1024
+        out.push(x * 8192 % prime)
+    proof:
+        modularSame(out, want)
+    turnInPlace(mut out)
+    return out
+
+# The upper part of x, moved by a hint.
+fn correctedOf(k: Kind, x: int, isHint: bool) -> int:
+    require 0 <= x and x < prime
+    ensure result == corrected(k, x, isHint)
+    ensure 0 <= result and result < 64
+    g = 95232 if k is Dsa44 else 261888
+    m = 44 if k is Dsa44 else 16
+    proof:
+        assert g == half(k) and m == uppers(k)
+    n = parts(k, x)
+    u = n if n < m else 0
+    proof:
+        assert u == upper(k, x)
+    if not isHint:
+        return u
+    low = x - n * 2 * g if n < m else x - prime
+    proof:
+        assert low == lower(k, x)
+    if low > 0:
+        return (u + 1) % m
+    proof:
+        modular.sameRest(u + m - 1, u - 1, 1, m)
+    return (u + m - 1) % m
+
+fn correctedRow(k: Kind, f: List[int], hints: Bytes, i: int) -> List[int]:
+    require len(f) == 256 and len(hints) == mostHints(k) + rows(k) and 0 <= i < rows(k)
+    ensure len(result) == 256
+    ensure all(result[j] == corrected(k, f[j], isHinted(k, hints, i, j)) for j in range(256))
+    return [corrected(k, f[j], isHinted(k, hints, i, j)) for j in range(256)]
+
+# Adds the upper parts of a row, corrected where the hints say so, to out.
+fn hintedInto(mut out: Bytes, k: Kind, hints: Bytes, i: int, f: List[u32]):
+    require len(hints) == mostHints(k) + rows(k) and 0 <= i < rows(k) and areHints(k, hints)
+    require len(f) == 256 and all(x < prime for x in f) and len(out) <= 100000
+    ensure out == old(out) + written(correctedRow(k, f, hints, i), upperBits(k))
+    ensure len(out) == len(old(out)) + 32 * upperBits(k)
+    most = 80 if k is Dsa44 else 55 if k is Dsa65 else 75
+    d = 6 if k is Dsa44 else 4
+    proof:
+        assert most == mostHints(k) and d == upperBits(k) and rows(k) <= 8
+        assert hintEnd(k, hints, i - 1) <= hintEnd(k, hints, i) <= mostHints(k)
+        assert areRising(hints, hintEnd(k, hints, i - 1), hintEnd(k, hints, i))
+        want = correctedRow(k, f, hints, i)
+    start = hints[most + i - 1] if i > 0 else 0
+    end = hints[most + i]
+    proof:
+        assert start == hintEnd(k, hints, i - 1) and end == hintEnd(k, hints, i)
+    mut at: int = start
+    mut vals: List[u32] = []
+    vals.reserve(256)
+    for j in range(256):
+        invariant len(vals) == j and all(vals[t] == want[t] for t in range(j))
+        invariant start <= at and at <= end
+        invariant all(hints[n] < j for n in range(start, at))
+        invariant all(hints[n] >= j for n in range(at, end))
+        isHint = at < end and hints[at] == j
+        proof:
+            assert isHint == isHinted(k, hints, i, j):
+                if not isHint:
+                    assert all(hints[n] != j for n in range(start, end)):
+                        if n > at:
+                            risingFar(hints, start, end, at, n)
+            assert f[j] < prime
+        v = correctedOf(k, f[j], isHint)
+        vals.push(v)
+        if isHint:
+            proof:
+                assert all(hints[n] >= j + 1 for n in range(at + 1, end)):
+                    risingFar(hints, start, end, at, n)
+            at += 1
+        else:
+            proof:
+                assert all(hints[n] >= j + 1 for n in range(at, end)):
+                    if n > at:
+                        risingFar(hints, start, end, at, n)
+    proof:
+        modularSame(vals, want)
+    writeInto(mut out, vals, d)
+
+proof seenRowsNext(k: Kind, public: Bytes, b: List[int], zs: List[List[int]], hints: Bytes, n: int):
+    require len(public) == publicWidth(k) and 1 <= n and n <= rows(k) and len(b) == 256 and len(zs) == columns(k) and areWhole(zs)
+    require len(hints) == mostHints(k) + rows(k)
+    ensure seenRows(k, public, b, zs, hints, n) == seenRows(k, public, b, zs, hints, n - 1)
+        + written(correctedRow(k, seen(k, public, b, zs, n - 1), hints, n - 1), upperBits(k))
+    f = seen(k, public, b, zs, n - 1)
+    spec = [corrected(k, f[j], isHinted(k, hints, n - 1, j)) for j in range(256)]
+    mine = correctedRow(k, f, hints, n - 1)
+    assert all(spec[j] == mine[j] for j in range(256))
+    modularSame(spec, mine)
+
+proof seenDef(k: Kind, public: Bytes, b: List[int], zs: List[List[int]], i: int):
+    require len(public) == publicWidth(k) and 0 <= i < rows(k) and len(b) == 256 and len(zs) == columns(k) and areWhole(zs)
+    ensure seen(k, public, b, zs, i) == back(less(across(public[:32], zs, i, columns(k)),
+        product(b, turned([number(public[32 + 320 * i:352 + 320 * i], 10, j) * 8192 % prime for j in range(256)]))))
+    pass
+
+fn seenOf(k: Kind, public: Bytes, rho: Bytes, b: List[u32], zs: List[List[u32]], i: int) -> List[u32]:
+    require len(public) == publicWidth(k) and 0 <= i < rows(k) and len(rho) == 32 and rho == public[:32]
+    require len(b) == 256 and all(x < prime for x in b)
+    require len(zs) == columns(k) and areWhole(zs) and all(all(x < prime for x in f) for f in zs)
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == seen(k, public, b, zs, i)
+    row = rowOf(k, rho, i)
+    mut acc = acrossOf(rho, row, zs, i)
+    known = knownOf(k, public, i)
+    mulSub(mut acc, b, known)
+    backInPlace(mut acc)
+    proof:
+        seenDef(k, public, b, zs, i)
+    return acc
+
+impl verify(k: Kind, public: Bytes, data: Bytes, context: Bytes, signature: Bytes) -> bool:
+    r = 4 if k is Dsa44 else 6 if k is Dsa65 else 8
+    l = 4 if k is Dsa44 else 5 if k is Dsa65 else 7
+    mw = 32 if k is Dsa44 else 48 if k is Dsa65 else 64
+    w = 576 if k is Dsa44 else 640
+    most = 80 if k is Dsa44 else 55 if k is Dsa65 else 75
+    limit = 130994 if k is Dsa44 else 524092 if k is Dsa65 else 524168
+    proof:
+        assert r == rows(k) and l == columns(k) and mw == markWidth(k) and most == mostHints(k)
+        assert w == 32 * maskBits(k)
+        assert limit == maskReach(k) - weight(k) * reach(k)
+    if len(public) != 32 + 320 * r or len(context) >= 256 or len(signature) != mw + w * l + most + r:
+        return false
+    mark = signature[:mw]
+    mut answers: List[List[u32]] = []
+    mut good = true
+    for i in range(l):
+        invariant len(answers) == i and areWhole(answers) and all(all(x < prime for x in f) for f in answers)
+        invariant all(answers[t] == polynomialOfMask(k, signature[mw + w * t:mw + w * (t + 1)]) for t in range(i))
+        invariant good == all(isWithin(answers[t], limit) for t in range(i))
+        proof:
+            assert 0 <= mw + w * i and mw + w * (i + 1) <= len(signature)
+        z = maskFrom(k, signature[mw + w * i:mw + w * (i + 1)])
+        inside = within(z, limit)
+        answers.push(z)
+        good = good and inside
+    hints = signature[mw + w * l:]
+    proof:
+        assert len(hints) == mostHints(k) + rows(k)
+        wantAnswers = [polynomialOfMask(k, signature[markWidth(k) + 32 * maskBits(k) * i:markWidth(k) + 32 * maskBits(k) * (i + 1)]) for i in range(columns(k))]
+        assert all(answers[t] == wantAnswers[t] for t in range(l))
+        listsSame(answers, wantAnswers)
+    fine = goodHints(k, hints)
+    if not good or not fine:
+        return false
+    mut zs: List[List[u32]] = []
+    for i in range(l):
+        invariant len(zs) == i and areWhole(zs) and all(all(x < prime for x in f) for f in zs)
+        invariant all(zs[t] == turned(answers[t]) for t in range(i))
+        mut z = answers[i].clone()
+        turnInPlace(mut z)
+        zs.push(z)
+    mut b = ballOf(k, mark)
+    turnInPlace(mut b)
+    rho = public[:32]
+    proof:
+        wantZs = [turned(z) for z in wantAnswers]
+        assert all(zs[t] == wantZs[t] for t in range(l))
+        listsSame(zs, wantZs)
+    mut shownRows: Bytes = []
+    for i in range(r):
+        invariant len(shownRows) <= 200 * i
+        invariant shownRows == seenRows(k, public, b, zs, hints, i)
+        f = seenOf(k, public, rho, b, zs, i)
+        proof:
+            before = shownRows
+            assert f == seen(k, public, b, zs, i)
+        hintedInto(mut shownRows, k, hints, i, f)
+        proof:
+            seenRowsNext(k, public, b, zs, hints, i + 1)
+            assert shownRows == seenRows(k, public, b, zs, hints, i + 1)
+    mut part = meaningOf(public, data, context)
+    part.append(shownRows)
+    h = sha3.shake256(part, mw)
+    proof:
+        assert h == sha3.shake256(meaning(public, data, context) + seenRows(k, public, b, zs, hints, rows(k)), markWidth(k))
+    return mark == h

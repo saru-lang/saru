@@ -1,0 +1,214 @@
+use std.crypto.sha3
+use std.internal.modular
+use std.math.bits
+
+proof drawnNext(s: Bytes, n: int):
+    require n >= 1 and 3 * n <= len(s)
+    ensure drawn(s, n) == (drawn(s, n - 1) + [s[3 * n - 3] + s[3 * n - 2] * 256 + s[3 * n - 1] % 128 * 65536]
+        if s[3 * n - 3] + s[3 * n - 2] * 256 + s[3 * n - 1] % 128 * 65536 < prime and len(drawn(s, n - 1)) < 256
+        else drawn(s, n - 1))
+    pass
+
+proof padded(got: List[int], out: List[int]):
+    require len(got) <= 256 and len(out) == 256
+    require all(out[t] == got[t] for t in range(len(got)))
+    require all(out[t] == 0 for t in range(len(got), 256))
+    ensure out == [got[t] if t < len(got) else 0 for t in range(256)]
+    assert all(out[t] == ([got[u] if u < len(got) else 0 for u in range(256)])[t] for t in range(256)):
+        if t < len(got):
+            assert out[t] == got[t]
+        else:
+            assert out[t] == 0
+    modularSame(out, [got[t] if t < len(got) else 0 for t in range(256)])
+
+# The polynomial at row i and column j of the table.
+fn evenOf(seed: Bytes, i: int, j: int) -> List[u32]:
+    require 0 <= i < 8 and 0 <= j < 8 and len(seed) <= 1000
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == even(seed, i, j)
+    mut part = seed.clone()
+    part.push(j)
+    part.push(i)
+    s = sha3.shake128(part, 840)
+    proof:
+        assert part == seed + [j, i]
+        assert s == sha3.shake128(seed + [j, i], 840)
+        assert len(s) == 840
+    mut got: List[u32] = []
+    got.reserve(256)
+    for n in range(280):
+        invariant len(got) <= 256 and got == drawn(s, n) and all(x < prime for x in got)
+        x = s[3 * n] + s[3 * n + 1] * 256 + s[3 * n + 2] % 128 * 65536
+        proof:
+            drawnNext(s, n + 1)
+        if x < prime and len(got) < 256:
+            got.push(x)
+            proof:
+                assert drawn(s, n + 1) == drawn(s, n) + [x]
+        else:
+            proof:
+                assert drawn(s, n + 1) == drawn(s, n)
+    proof:
+        all280 = drawn(s, 280)
+        assert got == all280
+    n0 = len(got)
+    while len(got) < 256:
+        invariant len(got) <= 256 and n0 <= len(got) and all(x < prime for x in got)
+        invariant all(got[t] == all280[t] for t in range(n0))
+        invariant all(got[t] == 0 for t in range(n0, len(got)))
+        decreases 256 - len(got)
+        got.push(0)
+    proof:
+        padded(all280, got)
+        assert got == even(seed, i, j)
+    return got
+
+proof smallNext(k: Kind, s: Bytes, n: int):
+    require n >= 1 and n <= 2 * len(s)
+    ensure drawnSmall(k, s, n) == (drawnSmall(k, s, n - 1)
+        if nibble(s, n - 1) >= (9 if k is Dsa65 else 15) or len(drawnSmall(k, s, n - 1)) >= 256
+        else drawnSmall(k, s, n - 1)
+            + [(4 - nibble(s, n - 1) if k is Dsa65 else 2 - nibble(s, n - 1) % 5) % prime])
+    pass
+
+fn smallOf(k: Kind, seed: Bytes, i: int) -> List[u32]:
+    require 0 <= i < 256 and len(seed) <= 1000
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == small(k, seed, i)
+    mut part = seed.clone()
+    part.push(i)
+    part.push(0)
+    s = sha3.shake256(part, 544)
+    proof:
+        assert part == seed + [i, 0]
+        assert s == sha3.shake256(seed + [i, 0], 544)
+        assert len(s) == 544
+    mut got: List[u32] = []
+    got.reserve(256)
+    for n in range(1088):
+        invariant len(got) <= 256 and got == drawnSmall(k, s, n) and all(x < prime for x in got)
+        x = s[n // 2] % 16 if n % 2 == 0 else s[n // 2] // 16
+        proof:
+            assert x == nibble(s, n)
+            assert 0 <= x and x < 16
+            smallNext(k, s, n + 1)
+        most = 9 if k is Dsa65 else 15
+        if x < most and len(got) < 256:
+            if k is Dsa65:
+                v = (4 + prime - x) % prime
+                proof:
+                    modular.sameRest(4 + prime - x, 4 - x, 1, prime)
+                got.push(v)
+                proof:
+                    assert drawnSmall(k, s, n + 1) == drawnSmall(k, s, n) + [v]
+            else:
+                w = (2 + prime - x % 5) % prime
+                proof:
+                    modular.sameRest(2 + prime - x % 5, 2 - x % 5, 1, prime)
+                got.push(w)
+                proof:
+                    assert drawnSmall(k, s, n + 1) == drawnSmall(k, s, n) + [w]
+        else:
+            proof:
+                assert drawnSmall(k, s, n + 1) == drawnSmall(k, s, n)
+    proof:
+        whole = drawnSmall(k, s, 1088)
+        assert got == whole
+    n0 = len(got)
+    while len(got) < 256:
+        invariant len(got) <= 256 and n0 <= len(got) and all(x < prime for x in got)
+        invariant all(got[t] == whole[t] for t in range(n0))
+        invariant all(got[t] == 0 for t in range(n0, len(got)))
+        decreases 256 - len(got)
+        got.push(0)
+    proof:
+        padded(whole, got)
+        assert got == small(k, seed, i)
+    return got
+
+fn maskOf(k: Kind, seed: Bytes, n: int) -> List[u32]:
+    require 0 <= n < 65536 and len(seed) <= 1000
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == mask(k, seed, n)
+    mut part = seed.clone()
+    part.push(n % 256)
+    part.push(n // 256)
+    d = 18 if k is Dsa44 else 20
+    proof:
+        assert d == maskBits(k)
+        assert part == seed + [n % 256, n // 256]
+    s = sha3.shake256(part, 32 * d)
+    proof:
+        assert s == sha3.shake256(seed + [n % 256, n // 256], 32 * maskBits(k))
+    return maskFrom(k, s)
+
+proof thrownNext(k: Kind, s: Bytes, n: int):
+    require len(s) == 136 and 1 <= n and n <= weight(k)
+    ensure thrown(k, s, n).at
+        == placeFrom(s, thrown(k, s, n - 1).at, 256 - weight(k) + n - 1) + 1
+    pass
+
+proof thrownNumbers(k: Kind, s: Bytes, n: int, at: int, to: int, one: int, last: int):
+    require len(s) == 136 and 1 <= n and n <= weight(k)
+    require last == 256 - weight(k) + n - 1
+    require at == placeFrom(s, thrown(k, s, n - 1).at, last)
+    require to == (s[at] if at < 136 else 0)
+    require one == (1 if bit(s, n - 1) == 0 else prime - 1)
+    ensure all(thrown(k, s, n).numbers[j] == (one if j == to
+        else thrown(k, s, n - 1).numbers[to] if j == last else thrown(k, s, n - 1).numbers[j])
+        for j in range(256))
+    pass
+
+fn ballOf(k: Kind, mark: Bytes) -> List[u32]:
+    require len(mark) <= 1000
+    ensure len(result) == 256 and all(x < prime for x in result)
+    ensure result == ball(k, mark)
+    s = sha3.shake256(mark, 136)
+    tau = 39 if k is Dsa44 else 49 if k is Dsa65 else 60
+    proof:
+        assert len(s) == 136
+        assert tau == weight(k)
+    mut out = zeros()
+    mut at = 8
+    proof:
+        assert out == thrown(k, s, 0).numbers
+    for n in range(1, tau + 1):
+        invariant len(out) == 256 and all(x < prime for x in out)
+        invariant 8 <= at and at <= 136 + n
+        invariant at == thrown(k, s, n - 1).at
+        invariant out == thrown(k, s, n - 1).numbers
+        last = 256 - tau + n - 1
+        proof:
+            assert 0 <= last and last < 256
+        while at < 136 and s[at] > last:
+            invariant 8 <= at and at <= 136 + n
+            invariant placeFrom(s, at, last) == placeFrom(s, thrown(k, s, n - 1).at, last)
+            decreases 136 - at
+            at += 1
+        proof:
+            assert placeFrom(s, at, last) == at
+        to = s[at] if at < 136 else 0
+        x = bitAt(s, n - 1)
+        one = 1 if x == 0 else prime - 1
+        proof:
+            assert 0 <= to and to < 256
+            thrownNext(k, s, n)
+            thrownNumbers(k, s, n, at, to, one, last)
+            before = out
+        v = out[to]
+        out[last] = v
+        out[to] = one
+        at += 1
+        proof:
+            next = thrown(k, s, n).numbers
+            assert all(out[j] == next[j] for j in range(256)):
+                if j == to:
+                    assert out[j] == one
+                elif j == last:
+                    assert out[j] == before[to]
+                else:
+                    assert out[j] == before[j]
+            modularSame(out, next)
+    proof:
+        assert out == thrown(k, s, tau).numbers
+    return out
