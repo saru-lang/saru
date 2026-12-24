@@ -193,7 +193,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			if t.nameless {
 				owner = t.owner
 			}
-			c.body(f, owner)
+			c.derived(t, func() { c.body(f, owner) })
 			if f.Self != "" {
 				c.adopt(f, t)
 			}
@@ -201,6 +201,25 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		})
 	})
 	return f
+}
+
+// derived runs check for the body of t. If the body is what a promise says, and
+// no code can compute that, it is an impl that is missing.
+func (c *checker) derived(t *fnDecl, check func()) {
+	if !t.lazy || t.implements == nil || t.implements.pos != t.Pos {
+		check()
+		return
+	}
+	defer func() {
+		r := recover()
+		if d, ok := r.(*core.Diagnostic); ok {
+			d.Message = fmt.Sprintf("%s needs an impl, because code cannot run what this says of it: %s", strings.ReplaceAll(t.Name, stored, ""), d.Message)
+		}
+		if r != nil {
+			panic(r)
+		}
+	}()
+	check()
 }
 
 // fitted finds a function of the same module that carries out the same spec for

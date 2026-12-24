@@ -585,3 +585,17 @@ fn made(xs: List[int]) -> List[int]:
 		t.Errorf("got %v and %q", r.Diagnostics, r.Unmade)
 	}
 }
+
+// Code that calls such a function is told what is missing.
+func TestMissingImplIsNamed(t *testing.T) {
+	spec := `private fn twice(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn size4(n: int) -> int:
+    ensure true
+`
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": "impl size4(n: int) -> int:\n    return len(twice([1, 2]))\n"})
+	if len(r.Diagnostics) != 1 || !strings.HasPrefix(r.Diagnostics[0].Message, "twice needs an impl") {
+		t.Errorf("got %v", r.Diagnostics)
+	}
+}

@@ -45,7 +45,7 @@ struct Queue:
 ```
 
 - `self = ...` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. Every type that holds such values, as `Option[Queue]`, `List[Queue]` or `type State = Idle | Busy(work: Queue)`, stands for one that holds what they stand for; it needs no struct for that, unless it also contains itself.
-- `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value and may be used everywhere. On a type in `spec.sa` it speaks of what the value stands for, and on a struct with a line `self = ...` of the fields.
+- `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value, and may be used wherever code has one. A `law` speaks of every value that can be written down, so it says in `require` what it needs of this. On a type in `spec.sa` it speaks of what the value stands for, and on a struct with a line `self = ...` of the fields.
 - Without a line `self = ...` the struct has the fields of its type. `private` before a field keeps it to the methods.
 - `proof` before a field keeps it to the proofs, as in `proof seen: Bytes`. See below.
 - A method without `self` is called on the type, as in `Queue.new()`, or `T.start()` for a type parameter.
