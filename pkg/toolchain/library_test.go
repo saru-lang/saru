@@ -1,44 +1,15 @@
 package toolchain
 
 import (
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/saru-lang/saru/pkg/frontend"
-	"github.com/saru-lang/saru/std"
 )
 
 // What follows compares modules with those of Go where their promises leave
 // something open, such as a table that others publish.
-
-// numbered runs a function that has no parameters and gives a list of numbers.
-func numbered(t *testing.T, code string) []string {
-	t.Helper()
-	target := tested(t)
-	files := map[string]string{"a.sa": code, "spec.sa": "fn results() -> out: List[int]:\n    ensure len(out) >= 0\n"}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	program, err := executable(prog, prog.Fn("results"), true, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(t.TempDir(), "all")
-	if err := os.WriteFile(exe, program, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, err := output(t, exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Fields(out)
-}
 
 // Each thousand of characters gives one number, and each hundred texts.
 const characters = `use std.unicode

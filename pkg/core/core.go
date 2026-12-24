@@ -475,6 +475,9 @@ type Fn struct {
 	// take long, so that other tasks go on meanwhile.
 	On   map[string]Entry
 	Slow bool
+	// Known says of a function that an interface promises that promises can
+	// speak of it, so that it has a value for all that it is given.
+	Known bool
 	// Talks says that the function itself sends or receives, so that it may
 	// wait for ever.
 	Talks bool
@@ -598,6 +601,26 @@ func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }
 func (p *Program) Type(name string) *TypeDecl { return p.types[name] }
 func (p *Program) Def(name string) *Def       { return p.defs[name] }
 func (p *Program) Fn(name string) *Fn         { return p.fns[name] }
+
+// Sure says that a call of f is sure to end. Every loop and every circle of
+// calls was shown to, but for a loop that waits. What the system does was not,
+// nor what some type does that is not known here, unless promises can speak of
+// it, nor what waits for a channel, nor the tasks that a function is given,
+// which it may wait for.
+func (p *Program) Sure(f *Fn) bool { return p.sure(f, map[string]bool{}) }
+
+func (p *Program) sure(f *Fn, seen map[string]bool) bool {
+	if f.Extern && !f.Known || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(q Param) bool { return q.Type.Tasks() }) {
+		return false
+	}
+	seen[f.Name] = true
+	for _, n := range f.Calls {
+		if next := p.Fn(n); next != nil && !next.Proof && !seen[n] && !p.sure(next, seen) {
+			return false
+		}
+	}
+	return true
+}
 
 func (p *Program) Spec(name string) *Spec {
 	for _, s := range p.Specs {

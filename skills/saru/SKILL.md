@@ -143,6 +143,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 
 - An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and cannot add a `require`. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
 - `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=` and `-=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases`, `for i in range(a, b)`, both with `invariant` lines ahead of what they do, `break`, `match`, `return`, `pass` and calls.
+- A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another task, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
 - Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.

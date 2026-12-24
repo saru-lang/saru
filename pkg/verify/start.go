@@ -1,8 +1,6 @@
 package verify
 
 import (
-	"slices"
-
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -30,7 +28,7 @@ func (g *gen) start(st *state, e *core.Expr) (out *kernel.Term, due []*kernel.Te
 	for _, c := range g.ensures(f, in, final, result, true) {
 		due = append(due, c.f)
 	}
-	if g.ends(f, map[string]bool{}) {
+	if g.prog.Sure(f) {
 		st.assume(due...)
 	}
 	return out, due
@@ -67,23 +65,6 @@ func (g *gen) wait(st *state, e *core.Expr) *kernel.Term {
 	}
 	st.assume(g.stored(out, e.Type)...)
 	return out
-}
-
-// ends says that a call of f is sure to end. Every loop and every circle of
-// calls was shown to; what the system does was not, nor what some type does
-// that is not known here, nor what waits for a channel, nor the tasks that a
-// function is given, which it may wait for.
-func (g *gen) ends(f *core.Fn, seen map[string]bool) bool {
-	if f.Extern || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Type.Tasks() }) {
-		return false
-	}
-	seen[f.Name] = true
-	for _, n := range f.Calls {
-		if next := g.prog.Fn(n); next != nil && !next.Proof && !seen[n] && !g.ends(next, seen) {
-			return false
-		}
-	}
-	return true
 }
 
 // plain lists what is true of any value of type t for which there surely is
