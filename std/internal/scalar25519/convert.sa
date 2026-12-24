@@ -1,0 +1,208 @@
+use std.encoding.binary
+use std.math.bits
+use std.slices
+
+proof littleZeros(z: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(z)
+    require all(z[at + i] == 0 for i in range(n))
+    ensure binary.little(z, at, n) == 0
+    decreases n
+    if n <= 0:
+        assert binary.little(z, at, n) == 0
+    else:
+        littleZeros(z, at, n - 1)
+        assert all(z[at + i] == 0 for i in range(n - 1))
+        assert z[at + n - 1] == 0
+        assert binary.little(z, at, n)
+            == binary.little(z, at, n - 1) + z[at + n - 1] * bits.two(8 * (n - 1))
+        assert binary.little(z, at, n) == 0
+
+fn readLimbs(s: Bytes) -> Four:
+    require len(s) == 32
+    ensure val4(result.a, result.b, result.c, result.d) == binary.little(s, 0, 32)
+    w0 = binary.little64(s, 0)
+    w1 = binary.little64(s, 8)
+    w2 = binary.little64(s, 16)
+    w3 = binary.little64(s, 24)
+    proof:
+        assert w0 == binary.little(s, 0, 8)
+        assert w1 == binary.little(s, 8, 8)
+        assert w2 == binary.little(s, 16, 8)
+        assert w3 == binary.little(s, 24, 8)
+        littleSplit(s, 0, 8, 24)
+        littleSplit(s, 8, 8, 16)
+        littleSplit(s, 16, 8, 8)
+        assert binary.little(s, 8, 24) == w1 + bits.two(64) * (w2 + bits.two(64) * w3)
+        assert binary.little(s, 0, 32)
+            == w0 + bits.two(64) * (w1 + bits.two(64) * (w2 + bits.two(64) * w3))
+        assert bits.two(64) == wide
+        assert bits.two(64) * bits.two(64) == wide * wide
+        assert bits.two(64) * bits.two(64) * bits.two(64) == wide * wide * wide
+        assert binary.little(s, 0, 32) == val4(w0, w1, w2, w3)
+    return Four(w0, w1, w2, w3)
+
+proof littleSplit(s: Bytes, at: int, n: int, m: int):
+    require 0 <= at and 0 <= n and 0 <= m and at + n + m <= len(s)
+    ensure binary.little(s, at, n + m)
+        == binary.little(s, at, n) + bits.two(8 * n) * binary.little(s, at + n, m)
+    decreases m
+    if m <= 0:
+        assert n + m == n
+        assert binary.little(s, at + n, m) == 0
+        assert bits.two(8 * n) * binary.little(s, at + n, m) == 0
+        assert binary.little(s, at, n + m) == binary.little(s, at, n)
+    else:
+        littleSplit(s, at, n, m - 1)
+        assert n + m > 0
+        assert at + n + m - 1 < len(s)
+        assert binary.little(s, at, n + m)
+            == binary.little(s, at, n + m - 1) + s[at + n + m - 1] * bits.two(8 * (n + m - 1))
+        assert binary.little(s, at + n, m)
+            == binary.little(s, at + n, m - 1) + s[at + n + m - 1] * bits.two(8 * (m - 1))
+        bits.twoAdds(8 * n, 8 * (m - 1))
+        assert bits.two(8 * (n + m - 1)) == bits.two(8 * n) * bits.two(8 * (m - 1))
+        assert binary.little(s, at, n + m)
+            == binary.little(s, at, n)
+                + bits.two(8 * n) * binary.little(s, at + n, m - 1)
+                + s[at + n + m - 1] * bits.two(8 * n) * bits.two(8 * (m - 1))
+        assert binary.little(s, at, n) + bits.two(8 * n) * binary.little(s, at + n, m)
+            == binary.little(s, at, n)
+                + bits.two(8 * n) * binary.little(s, at + n, m - 1)
+                + bits.two(8 * n) * s[at + n + m - 1] * bits.two(8 * (m - 1))
+
+fn bytesOf(a0: u64, a1: u64, a2: u64, a3: u64) -> Bytes:
+    ensure len(result) == 32 and all(0 <= b < 256 for b in result)
+    ensure binary.little(result, 0, 32) == val4(a0, a1, a2, a3)
+    part0 = binary.asLittle(a0, 8)
+    part1 = binary.asLittle(a1, 8)
+    part2 = binary.asLittle(a2, 8)
+    part3 = binary.asLittle(a3, 8)
+    mut out: Bytes = []
+    out.append(part0)
+    out.append(part1)
+    out.append(part2)
+    out.append(part3)
+    proof:
+        assert out == part0 + part1 + part2 + part3
+        assert len(part0) == 8 and len(part1) == 8 and len(part2) == 8 and len(part3) == 8
+        assert all(0 <= b < 256 for b in part0) and all(0 <= b < 256 for b in part1)
+        assert all(0 <= b < 256 for b in part2) and all(0 <= b < 256 for b in part3)
+        allAppend(part0, part1)
+        allAppend(part0 + part1, part2)
+        allAppend(part0 + part1 + part2, part3)
+        assert all(0 <= b < 256 for b in out)
+        binary.comesBack(a0, 8)
+        binary.comesBack(a1, 8)
+        binary.comesBack(a2, 8)
+        binary.comesBack(a3, 8)
+        assert binary.little(part0, 0, 8) == a0
+        assert binary.little(part1, 0, 8) == a1
+        assert binary.little(part2, 0, 8) == a2
+        assert binary.little(part3, 0, 8) == a3
+        littleAppend(part0, part1)
+        assert binary.little(part0 + part1, 0, 16)
+            == binary.little(part0, 0, 8) + bits.two(8 * len(part0)) * binary.little(part1, 0, 8)
+        assert binary.little(part0 + part1, 0, 16) == a0 + bits.two(64) * a1
+        littleAppend(part0 + part1, part2)
+        assert binary.little((part0 + part1) + part2, 0, 24)
+            == binary.little(part0 + part1, 0, 16)
+                + bits.two(8 * len(part0 + part1)) * binary.little(part2, 0, 8)
+        assert binary.little((part0 + part1) + part2, 0, 24)
+            == a0 + bits.two(64) * a1 + bits.two(128) * a2
+        littleAppend((part0 + part1) + part2, part3)
+        assert binary.little(((part0 + part1) + part2) + part3, 0, 32)
+            == binary.little((part0 + part1) + part2, 0, 24)
+                + bits.two(8 * len((part0 + part1) + part2)) * binary.little(part3, 0, 8)
+        assert binary.little(((part0 + part1) + part2) + part3, 0, 32)
+            == a0 + bits.two(64) * a1 + bits.two(128) * a2 + bits.two(192) * a3
+        slices.appendAssoc(part0, part1, part2)
+        slices.appendAssoc(part0, part1, part2 + part3)
+        slices.appendAssoc(part0, part1 + part2, part3)
+        slices.appendAssoc(part1, part2, part3)
+        assert out == ((part0 + part1) + part2) + part3
+        assert bits.two(64) == wide
+        assert bits.two(128) == wide * wide
+        assert bits.two(192) == wide * wide * wide
+        assert binary.little(out, 0, 32) == val4(a0, a1, a2, a3)
+        binary.goesBack(out)
+        assert binary.asLittle(binary.little(out, 0, 32), 32) == out
+        assert binary.asLittle(val4(a0, a1, a2, a3), 32) == out
+    return out
+
+proof allAppend(a: Bytes, b: Bytes):
+    require all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
+    ensure all(0 <= x < 256 for x in a + b)
+    decreases len(b)
+    if len(b) <= 0:
+        assert a + b == a
+    else:
+        allAppend(a, b[:len(b) - 1])
+        assert b == b[:len(b) - 1] + [b[len(b) - 1]]
+        assert a + b == (a + b[:len(b) - 1]) + [b[len(b) - 1]]
+        assert all(0 <= x < 256 for x in a + b[:len(b) - 1])
+        assert 0 <= b[len(b) - 1] and b[len(b) - 1] < 256
+
+proof littleAppend(a: Bytes, b: Bytes):
+    ensure binary.little(a + b, 0, len(a) + len(b))
+        == binary.little(a, 0, len(a)) + bits.two(8 * len(a)) * binary.little(b, 0, len(b))
+    decreases len(b)
+    if len(b) <= 0:
+        assert b == ""
+        assert a + b == a
+        assert binary.little(b, 0, len(b)) == 0
+        assert binary.little(a + b, 0, len(a) + len(b)) == binary.little(a, 0, len(a))
+        assert bits.two(8 * len(a)) * binary.little(b, 0, len(b)) == 0
+    else:
+        n = len(b)
+        c = b[:n - 1]
+        littleAppend(a, c)
+        assert all((a + b)[i] == (a + c)[i] for i in range(len(a) + n - 1))
+        littleSame(a + b, 0, a + c, 0, len(a) + n - 1)
+        assert (a + b)[len(a) + n - 1] == b[n - 1]
+        assert binary.little(a + b, 0, len(a) + n)
+            == binary.little(a + b, 0, len(a) + n - 1)
+                + (a + b)[len(a) + n - 1] * bits.two(8 * (len(a) + n - 1))
+        assert binary.little(a + b, 0, len(a) + n - 1) == binary.little(a + c, 0, len(a) + len(c))
+        assert binary.little(a + c, 0, len(a) + len(c))
+            == binary.little(a, 0, len(a)) + bits.two(8 * len(a)) * binary.little(c, 0, len(c))
+        assert all(b[i] == c[i] for i in range(n - 1))
+        littleSame(b, 0, c, 0, n - 1)
+        assert binary.little(b, 0, n)
+            == binary.little(c, 0, n - 1) + b[n - 1] * bits.two(8 * (n - 1))
+        bits.twoAdds(8 * len(a), 8 * (n - 1))
+        assert bits.two(8 * (len(a) + n - 1)) == bits.two(8 * len(a)) * bits.two(8 * (n - 1))
+        assert binary.little(a + b, 0, len(a) + n)
+            == binary.little(a, 0, len(a)) + bits.two(8 * len(a)) * binary.little(b, 0, n)
+
+proof littleSame(s: Bytes, at: int, t: Bytes, from: int, n: int):
+    require 0 <= at and 0 <= from and 0 <= n
+    require at + n <= len(s) and from + n <= len(t)
+    require all(s[at + i] == t[from + i] for i in range(n))
+    ensure binary.little(s, at, n) == binary.little(t, from, n)
+    decreases n
+    if n <= 0:
+        assert binary.little(s, at, n) == 0
+        assert binary.little(t, from, n) == 0
+    else:
+        littleSame(s, at, t, from, n - 1)
+        assert all(s[at + i] == t[from + i] for i in range(n - 1))
+        assert s[at + n - 1] == t[from + n - 1]
+        assert binary.little(s, at, n)
+            == binary.little(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
+        assert binary.little(t, from, n)
+            == binary.little(t, from, n - 1) + t[from + n - 1] * bits.two(8 * (n - 1))
+
+fn pad64(s: Bytes) -> Bytes:
+    require len(s) <= 64
+    ensure len(result) == 64
+    ensure result[:len(s)] == s
+    ensure all(result[i] == 0 for i in range(len(s), 64))
+    mut out = s.clone()
+    for i in range(len(s), 64):
+        invariant len(out) == i
+        invariant out[:len(s)] == s
+        invariant all(out[k] == 0 for k in range(len(s), i))
+        out.push(0)
+        proof:
+            assert out[:len(s)] == s
+    return out

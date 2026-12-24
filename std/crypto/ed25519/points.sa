@@ -1,0 +1,1485 @@
+use std.encoding.binary
+use std.internal.field25519
+use std.internal.modular
+use std.math.bits
+
+type Spot(
+    x: field25519.Element, y: field25519.Element, z: field25519.Element, t: field25519.Element
+)
+
+proof littleSlice(s: Bytes, at: int, n: int):
+    require 0 <= at and n >= 0 and at + n <= len(s)
+    ensure binary.little(s, at, n) == binary.little(s[at:at + n], 0, n)
+    decreases n
+    if n == 0:
+        assert binary.little(s, at, 0) == 0
+        assert binary.little(s[at:at], 0, 0) == 0
+    else:
+        littleSlice(s, at, n - 1)
+        assert s[at:at + n][n - 1] == s[at + n - 1]
+        assert s[at:at + n][:n - 1] == s[at:at + n - 1]
+        littleSamePrefix(s[at:at + n], s[at:at + n - 1], n - 1)
+        assert binary.little(s, at, n)
+            == binary.little(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
+        assert binary.little(s[at:at + n], 0, n)
+            == binary.little(s[at:at + n], 0, n - 1) + s[at:at + n][n - 1] * bits.two(8 * (n - 1))
+
+proof littleSamePrefix(a: Bytes, b: Bytes, n: int):
+    require 0 <= n and n <= len(a) and n <= len(b)
+    require all(a[i] == b[i] for i in range(n))
+    ensure binary.little(a, 0, n) == binary.little(b, 0, n)
+    decreases n
+    if n > 0:
+        littleSamePrefix(a, b, n - 1)
+        assert binary.little(a, 0, n)
+            == binary.little(a, 0, n - 1) + a[n - 1] * bits.two(8 * (n - 1))
+        assert binary.little(b, 0, n)
+            == binary.little(b, 0, n - 1) + b[n - 1] * bits.two(8 * (n - 1))
+
+fn scalarTimes(p: Spot, k: Bytes) -> Spot:
+    require len(k) == 32 and all(0 <= b < 256 for b in k)
+    ensure asPoint(result) == times(binary.little(k, 0, 32), 64, asPoint(p))
+    table = tableOf(p)
+    proof:
+        P = asPoint(p)
+        K = binary.little(k, 0, 32)
+        binary.fits(k, 0, 32)
+        assert all(asPoint(table[j]) == few(j, P) for j in range(16))
+        assert K < bits.two(256)
+        bits.divided(K, bits.two(256), 0, K)
+        assert K // bits.two(256) == 0
+        assert bits.two(4 * (64 - 0)) == bits.two(256)
+    mut acc = nowhereSpot()
+    proof:
+        assert asPoint(acc) == nowhere()
+        assert asPoint(acc) == times(K // bits.two(4 * (64 - 0)), 0, P)
+    mut i = 0
+    while i < 64:
+        invariant 0 <= i <= 64 and len(table) == 16
+        invariant asPoint(acc) == times(K // bits.two(4 * (64 - i)), i, P)
+        decreases 64 - i
+        pos = 63 - i
+        d = digit(k, pos)
+        proof:
+            hexDigitOf(k, 32, pos)
+            assert d == (K // bits.two(4 * pos)) % 16
+            hexUnfold(K, pos)
+            assert K // bits.two(4 * pos) == 16 * (K // bits.two(4 * (64 - i))) + d
+            assert (K // bits.two(4 * pos)) % 16 == d
+            assert (K // bits.two(4 * pos)) // 16 == K // bits.two(4 * (64 - i))
+        a1 = double(acc)
+        a2 = double(a1)
+        a3 = double(a2)
+        a4 = double(a3)
+        proof:
+            assert asPoint(a1) == twice(asPoint(acc))
+            assert asPoint(a2) == twice(asPoint(a1))
+            assert asPoint(a3) == twice(asPoint(a2))
+            assert asPoint(a4) == twice(asPoint(a3))
+            assert asPoint(a4) == sixteen(asPoint(acc))
+        entry = picked(table, d)
+        proof:
+            assert asPoint(entry) == asPoint(table[d])
+            tableAt(table, P, d)
+            assert asPoint(table[d]) == few(d, P)
+        nxt = add(a4, entry)
+        proof:
+            assert asPoint(nxt) == sumOf(asPoint(a4), asPoint(entry))
+            assert asPoint(nxt)
+                == sumOf(sixteen(times(K // bits.two(4 * (64 - i)), i, P)), few(d, P))
+            assert times(K // bits.two(4 * pos), i + 1, P)
+                == sumOf(
+                    sixteen(times((K // bits.two(4 * pos)) // 16, i, P)),
+                    few((K // bits.two(4 * pos)) % 16, P)
+                )
+            assert asPoint(nxt) == times(K // bits.two(4 * pos), i + 1, P)
+            assert asPoint(nxt) == times(K // bits.two(4 * (64 - (i + 1))), i + 1, P)
+        acc = nxt
+        i = i + 1
+    proof:
+        assert 64 - 64 == 0
+        assert bits.two(4 * (64 - 64)) == 1
+        assert K >= 0
+        bits.divided(K, 1, K, 0)
+        assert i == 64
+        assert K // bits.two(4 * (64 - i)) == K
+        assert asPoint(acc) == times(K // bits.two(4 * (64 - i)), i, P)
+        assert asPoint(acc) == times(K, 64, P)
+        assert K == binary.little(k, 0, 32)
+        assert P == asPoint(p)
+    return acc
+
+fn asPoint(s: Spot) -> Point:
+    ensure result == Point(s.x.n, s.y.n, s.z.n, s.t.n)
+    return Point(s.x.n, s.y.n, s.z.n, s.t.n)
+
+fn tableOf(p: Spot) -> List[Spot]:
+    ensure len(result) == 16
+    ensure all(asPoint(result[i]) == few(i, asPoint(p)) for i in range(16))
+    mut out: List[Spot] = [nowhereSpot()]
+    proof:
+        assert asPoint(out[0]) == nowhere()
+        assert few(0, asPoint(p)) == nowhere()
+    mut i = 0
+    while i < 15:
+        invariant 0 <= i <= 15 and len(out) == i + 1
+        invariant all(asPoint(out[j]) == few(j, asPoint(p)) for j in range(i + 1))
+        decreases 15 - i
+        nxt = add(out[i], p)
+        proof:
+            assert asPoint(nxt) == sumOf(asPoint(out[i]), asPoint(p))
+            assert asPoint(out[i]) == few(i, asPoint(p))
+            assert few(i + 1, asPoint(p)) == sumOf(few(i, asPoint(p)), asPoint(p))
+            assert all(asPoint(out[j]) == few(j, asPoint(p)) for j in range(i + 1))
+            assert asPoint(nxt) == few(i + 1, asPoint(p))
+        out.push(nxt)
+        proof:
+            assert len(out) == i + 2
+            assert all(asPoint(out[j]) == few(j, asPoint(p)) for j in range(i + 2)):
+                if j == i + 1:
+                    assert out[j] == nxt
+                    assert asPoint(out[j]) == few(j, asPoint(p))
+                else:
+                    assert j < i + 1
+                    assert asPoint(out[j]) == few(j, asPoint(p))
+        i = i + 1
+    return out
+
+fn nowhereSpot() -> Spot:
+    ensure Point(result.x.n, result.y.n, result.z.n, result.t.n) == nowhere()
+    zero = field25519.small(0)
+    one = field25519.small(1)
+    return Spot(zero, one, one, zero)
+
+fn digit(s: Bytes, pos: int) -> int:
+    require len(s) == 32 and 0 <= pos < 64
+    ensure 0 <= result < 16
+    ensure result == (s[pos // 2] // bits.two(4 * (pos % 2))) % 16
+    b = s[pos // 2]
+    proof:
+        assert pos // 2 >= 0 and pos // 2 < 32
+        assert pos % 2 == 0 or pos % 2 == 1
+        assert bits.two(4 * (pos % 2)) == 1 or bits.two(4 * (pos % 2)) == 16
+    return (b >> (4 * (pos % 2))) % 16
+
+proof hexDigitOf(s: Bytes, n: int, pos: int):
+    require 1 <= n <= len(s) and 0 <= pos < 2 * n and all(0 <= b < 256 for b in s)
+    ensure (binary.little(s, 0, n) // bits.two(4 * pos)) % 16
+        == (s[pos // 2] // bits.two(4 * (pos % 2))) % 16
+    decreases n
+    if n == 1:
+        assert pos == 0 or pos == 1
+        assert binary.little(s, 0, 1) == s[0]
+        assert pos // 2 == 0
+        assert pos % 2 == pos
+        assert 4 * pos == 4 * (pos % 2)
+    else:
+        binary.fits(s, 0, n - 1)
+        a = binary.little(s, 0, n - 1)
+        x = s[n - 1]
+        big = bits.two(8 * (n - 1))
+        assert binary.little(s, 0, n) == a + x * big
+        if pos < 2 * (n - 1):
+            hexDigitOf(s, n - 1, pos)
+            e = 8 * (n - 1) - 4 * pos - 4
+            assert e >= 0
+            assert bits.two(4) == 16
+            bits.twoAdds(4 * pos, 4)
+            bits.twoAdds(4 * pos + 4, e)
+            assert 4 * pos + 4 + e == 8 * (n - 1)
+            assert bits.two(4 * pos + 4) == bits.two(4 * pos) * 16
+            assert bits.two(8 * (n - 1)) == bits.two(4 * pos + 4) * bits.two(e)
+            assert bits.two(8 * (n - 1)) == bits.two(4 * pos) * 16 * bits.two(e)
+            assert bits.two(8 * (n - 1)) == 16 * bits.two(4 * pos) * bits.two(e)
+            assert x * big == x * bits.two(e) * 16 * bits.two(4 * pos)
+            hexIgnoresHigh(a, x * big, x * bits.two(e), pos)
+            assert pos // 2 < n - 1
+            assert s[pos // 2] == s[pos // 2]
+        else:
+            assert pos == 2 * (n - 1) or pos == 2 * (n - 1) + 1
+            assert a >= 0 and a < big
+            assert x >= 0 and x < 256
+            if pos == 2 * (n - 1):
+                bits.divided(x * big + a, big, x, a)
+                assert 4 * pos == 8 * (n - 1)
+                assert pos // 2 == n - 1
+                assert pos % 2 == 0
+                assert bits.two(4 * (pos % 2)) == 1
+                assert (x // 1) % 16 == x % 16
+            else:
+                bits.divided(x * big + a, big * 16, x // 16, (x % 16) * big + a)
+                assert 4 * pos == 8 * (n - 1) + 4
+                assert bits.two(4) == 16
+                bits.twoAdds(8 * (n - 1), 4)
+                assert big * 16 == bits.two(8 * (n - 1) + 4)
+                assert pos // 2 == n - 1
+                assert pos % 2 == 1
+                assert bits.two(4 * (pos % 2)) == 16
+
+proof hexIgnoresHigh(a: int, b: int, q: int, pos: int):
+    require a >= 0 and q >= 0 and pos >= 0 and b == q * 16 * bits.two(4 * pos)
+    ensure ((a + b) // bits.two(4 * pos)) % 16 == (a // bits.two(4 * pos)) % 16
+    d = bits.two(4 * pos)
+    u = a // d
+    r = a % d
+    bits.divided(a + b, d, u + 16 * q, r)
+    modular.sameRest(u + 16 * q, u, q, 16)
+
+proof hexUnfold(x: int, pos: int):
+    require x >= 0 and pos >= 0
+    ensure x // bits.two(4 * pos)
+        == 16 * (x // bits.two(4 * (pos + 1))) + (x // bits.two(4 * pos)) % 16
+    q = x // bits.two(4 * pos)
+    assert q == 16 * (q // 16) + q % 16
+    assert bits.two(4) == 16
+    divTwice(x, 4 * pos, 4)
+    assert 4 * pos + 4 == 4 * (pos + 1)
+    assert q // 16 == x // bits.two(4 * (pos + 1))
+
+proof divTwice(x: int, a: int, b: int):
+    require x >= 0 and a >= 0 and b >= 0
+    ensure (x // bits.two(a)) // bits.two(b) == x // bits.two(a + b)
+    p = bits.two(a)
+    q = bits.two(b)
+    u = x // p
+    r = x % p
+    v = u // q
+    w = u % q
+    bits.twoAdds(a, b)
+    assert x == p * q * v + (p * w + r)
+    assert p * w + r >= 0 and p * w + r < p * q
+    bits.divided(x, p * q, v, p * w + r)
+
+fn double(p: Spot) -> Spot:
+    ensure Point(result.x.n, result.y.n, result.z.n, result.t.n)
+        == twice(Point(p.x.n, p.y.n, p.z.n, p.t.n))
+    A = p.x.squared()
+    B = p.y.squared()
+    z2 = p.z.squared()
+    C = z2.timesSmall(2)
+    xy = p.x.plus(p.y)
+    sq = xy.times(xy)
+    e1 = sq.minus(A)
+    e0 = e1.minus(B)
+    f1 = B.minus(A)
+    f0 = f1.minus(C)
+    g0 = f1
+    zero = field25519.small(0)
+    h1 = zero.minus(A)
+    h0 = h1.minus(B)
+    outX = e0.times(f0)
+    outY = g0.times(h0)
+    outZ = f0.times(g0)
+    outT = e0.times(h0)
+    proof:
+        px = p.x.n
+        py = p.y.n
+        pz = p.z.n
+        m = field25519.prime
+        assert m > 0
+        a = px * px % m
+        b = py * py % m
+        c = 2 * (pz * pz % m) % m
+        assert A.n == a
+        assert B.n == b
+        assert z2.n == pz * pz % m
+        assert C.n == z2.n * 2 % m
+        assert C.n == c
+        assert xy.n == (px + py) % m
+        assert sq.n == xy.n * xy.n % m
+        productRest(px + py, px + py, m)
+        assert sq.n == (px + py) * (px + py) % m
+        modular.smallRest(A.n, m)
+        modular.smallRest(B.n, m)
+        modular.smallRest(C.n, m)
+        assert e1.n == (sq.n - A.n) % m
+        modular.subRest((px + py) * (px + py), a, m)
+        assert e1.n == ((px + py) * (px + py) - a) % m
+        assert e0.n == (e1.n - B.n) % m
+        modular.subRest((px + py) * (px + py) - a, b, m)
+        assert e0.n == ((px + py) * (px + py) - a - b) % m
+        assert f1.n == (b - a) % m
+        assert f0.n == (f1.n - C.n) % m
+        modular.subRest(b - a, c, m)
+        assert f0.n == (b - a - c) % m
+        assert g0.n == (b - a) % m
+        assert zero.n == 0
+        assert h1.n == (0 - a) % m
+        assert h0.n == (h1.n - B.n) % m
+        modular.subRest(0 - a, b, m)
+        assert h0.n == (0 - a - b) % m
+        eArg = (px + py) * (px + py) - a - b
+        fArg = b - a - c
+        gArg = b - a
+        hArg = 0 - a - b
+        assert e0.n == eArg % m
+        assert f0.n == fArg % m
+        assert g0.n == gArg % m
+        assert h0.n == hArg % m
+        assert outX.n == e0.n * f0.n % m
+        assert outY.n == g0.n * h0.n % m
+        assert outZ.n == f0.n * g0.n % m
+        assert outT.n == e0.n * h0.n % m
+        productRest(eArg, fArg, m)
+        productRest(gArg, hArg, m)
+        productRest(fArg, gArg, m)
+        productRest(eArg, hArg, m)
+        assert outX.n == eArg * fArg % m
+        assert outY.n == gArg * hArg % m
+        assert outZ.n == fArg * gArg % m
+        assert outT.n == eArg * hArg % m
+        twiceAt(px, py, pz, p.t.n, a, b, c)
+        assert point(eArg, fArg, gArg, hArg) == Point(outX.n, outY.n, outZ.n, outT.n)
+    return Spot(outX, outY, outZ, outT)
+
+proof productRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * (b % n) % n == a * b % n
+    modular.sameRest(a * b, (a % n) * b, (a // n) * b, n)
+    modular.sameRest((a % n) * b, (a % n) * (b % n), (a % n) * (b // n), n)
+
+proof twiceAt(X: int, Y: int, Z: int, Tt: int, A: int, B: int, C: int):
+    require A == X * X % field25519.prime
+    require B == Y * Y % field25519.prime
+    require C == 2 * (Z * Z % field25519.prime) % field25519.prime
+    ensure twice(Point(X, Y, Z, Tt))
+        == point((X + Y) * (X + Y) - A - B, B - A - C, B - A, 0 - A - B)
+    pass
+
+fn picked(table: List[Spot], d: int) -> Spot:
+    require len(table) == 16 and 0 <= d < 16
+    ensure result.x == table[d].x and result.y == table[d].y
+    ensure result.z == table[d].z and result.t == table[d].t
+    mut out = table[0]
+    mut j = 0
+    while j < 16:
+        invariant 0 <= j <= 16 and len(table) == 16
+        invariant d < j
+            or (
+                out.x == table[0].x
+                    and out.y == table[0].y
+                    and out.z == table[0].z
+                    and out.t == table[0].t
+            )
+        invariant j <= d
+            or (
+                out.x == table[d].x
+                    and out.y == table[d].y
+                    and out.z == table[d].z
+                    and out.t == table[d].t
+            )
+        decreases 16 - j
+        same = isSame(j, d)
+        proof:
+            assert 0 <= same <= 1
+            assert (same == 1) == (j == d)
+            before = out
+        out = Spot(
+            table[j].x.chosen(out.x, same),
+            table[j].y.chosen(out.y, same),
+            table[j].z.chosen(out.z, same),
+            table[j].t.chosen(out.t, same)
+        )
+        proof:
+            assert out.x == (table[j].x if same == 1 else before.x)
+            assert out.y == (table[j].y if same == 1 else before.y)
+            assert out.z == (table[j].z if same == 1 else before.z)
+            assert out.t == (table[j].t if same == 1 else before.t)
+            if j == d:
+                assert same == 1
+                assert out.x == table[d].x and out.y == table[d].y
+                assert out.z == table[d].z and out.t == table[d].t
+            else:
+                assert same == 0
+                assert out.x == before.x and out.y == before.y
+                assert out.z == before.z and out.t == before.t
+        j = j + 1
+    proof:
+        assert d < 16
+        assert d < j
+    return out
+
+fn isSame(a: int, b: int) -> int:
+    require 0 <= a < 16 and 0 <= b < 16
+    ensure 0 <= result <= 1
+    ensure (result == 1) == (a == b)
+    d = a - b
+    square = d * d
+    proof:
+        if a >= b:
+            upTo225(a - b)
+        else:
+            upTo225(b - a)
+            assert d * d == (b - a) * (b - a)
+        assert 0 <= square <= 225
+        assert bits.two(8) == 256
+        if square == 0:
+            assert d == 0
+            assert a == b
+            assert (square + 255) >> 8 == 0
+            assert (square + 255) // 256 == 0
+        else:
+            assert square >= 1
+            assert square - 1 >= 0 and square - 1 < 256
+            bits.divided(square + 255, 256, 1, square - 1)
+            assert (square + 255) >> 8 == 1
+            assert (square + 255) // 256 == 1
+            assert a != b
+    return 1 - (square + 255 >> 8)
+
+proof upTo225(d: int):
+    require 0 <= d < 16
+    ensure 0 <= d * d <= 225
+    assert d <= 15
+    assert d * d <= 15 * 15
+
+proof tableAt(table: List[Spot], P: Point, i: int):
+    require len(table) == 16 and 0 <= i < 16
+    require all(asPoint(table[j]) == few(j, P) for j in range(16))
+    ensure asPoint(table[i]) == few(i, P)
+    if i == 0:
+        assert asPoint(table[0]) == few(0, P)
+    elif i == 1:
+        assert asPoint(table[1]) == few(1, P)
+    elif i == 2:
+        assert asPoint(table[2]) == few(2, P)
+    elif i == 3:
+        assert asPoint(table[3]) == few(3, P)
+    elif i == 4:
+        assert asPoint(table[4]) == few(4, P)
+    elif i == 5:
+        assert asPoint(table[5]) == few(5, P)
+    elif i == 6:
+        assert asPoint(table[6]) == few(6, P)
+    elif i == 7:
+        assert asPoint(table[7]) == few(7, P)
+    elif i == 8:
+        assert asPoint(table[8]) == few(8, P)
+    elif i == 9:
+        assert asPoint(table[9]) == few(9, P)
+    elif i == 10:
+        assert asPoint(table[10]) == few(10, P)
+    elif i == 11:
+        assert asPoint(table[11]) == few(11, P)
+    elif i == 12:
+        assert asPoint(table[12]) == few(12, P)
+    elif i == 13:
+        assert asPoint(table[13]) == few(13, P)
+    elif i == 14:
+        assert asPoint(table[14]) == few(14, P)
+    else:
+        assert i == 15
+        assert asPoint(table[15]) == few(15, P)
+
+fn add(p: Spot, q: Spot) -> Spot:
+    ensure Point(result.x.n, result.y.n, result.z.n, result.t.n)
+        == sumOf(Point(p.x.n, p.y.n, p.z.n, p.t.n), Point(q.x.n, q.y.n, q.z.n, q.t.n))
+    pyx = p.y.minus(p.x)
+    qyx = q.y.minus(q.x)
+    A = pyx.times(qyx)
+    pyp = p.y.plus(p.x)
+    qyp = q.y.plus(q.x)
+    B = pyp.times(qyp)
+    T = p.t.times(q.t)
+    C = T.times(dTwiceValue())
+    zprod = p.z.times(q.z)
+    E = zprod.timesSmall(2)
+    e0 = B.minus(A)
+    f0 = E.minus(C)
+    g0 = E.plus(C)
+    h0 = B.plus(A)
+    outX = e0.times(f0)
+    outY = g0.times(h0)
+    outZ = f0.times(g0)
+    outT = e0.times(h0)
+    proof:
+        px = p.x.n
+        py = p.y.n
+        pz = p.z.n
+        pt = p.t.n
+        qx = q.x.n
+        qy = q.y.n
+        qz = q.z.n
+        qt = q.t.n
+        m = field25519.prime
+        assert m > 0
+        assert pyx.n == (py - px) % m
+        assert qyx.n == (qy - qx) % m
+        assert A.n == pyx.n * qyx.n % m
+        productRest(py - px, qy - qx, m)
+        assert A.n == (py - px) * (qy - qx) % m
+        assert pyp.n == (py + px) % m
+        assert qyp.n == (qy + qx) % m
+        assert B.n == pyp.n * qyp.n % m
+        productRest(py + px, qy + qx, m)
+        assert B.n == (py + px) * (qy + qx) % m
+        assert T.n == pt * qt % m
+        assert C.n == T.n * dTwiceValue().n % m
+        assert dTwiceValue().n == 2 * d % m
+        modular.smallRest(T.n, m)
+        productRest(T.n, 2 * d, m)
+        assert C.n == pt * qt % m * (2 * d) % m
+        assert zprod.n == pz * qz % m
+        assert E.n == zprod.n * 2 % m
+        assert E.n == 2 * (pz * qz % m) % m
+        assert e0.n == (B.n - A.n) % m
+        assert f0.n == (E.n - C.n) % m
+        assert g0.n == (E.n + C.n) % m
+        assert h0.n == (B.n + A.n) % m
+        assert outX.n == e0.n * f0.n % m
+        assert outY.n == g0.n * h0.n % m
+        assert outZ.n == f0.n * g0.n % m
+        assert outT.n == e0.n * h0.n % m
+        productRest(B.n - A.n, E.n - C.n, m)
+        productRest(E.n + C.n, B.n + A.n, m)
+        productRest(E.n - C.n, E.n + C.n, m)
+        productRest(B.n - A.n, B.n + A.n, m)
+        assert outX.n == (B.n - A.n) * (E.n - C.n) % m
+        assert outY.n == (E.n + C.n) * (B.n + A.n) % m
+        assert outZ.n == (E.n - C.n) * (E.n + C.n) % m
+        assert outT.n == (B.n - A.n) * (B.n + A.n) % m
+        sumOfAt(px, py, pz, pt, qx, qy, qz, qt, A.n, B.n, C.n, E.n)
+        assert point(B.n - A.n, E.n - C.n, E.n + C.n, B.n + A.n)
+            == Point(outX.n, outY.n, outZ.n, outT.n)
+    return Spot(outX, outY, outZ, outT)
+
+fn dTwiceValue() -> field25519.Element:
+    ensure result.n == 2 * d % field25519.prime
+    return field25519.read(
+        "\x59\xf1\xb2\x26\x94\x9b\xd6\xeb\x56\xb1\x83\x82\x9a\x14\xe0\x00\x30\xd1\xf3\xee\xf2\x80\x8e\x19\xe7\xfc\xdf\x56\xdc\xd9\x06\x24"
+    )
+
+proof sumOfAt(
+    X: int,
+    Y: int,
+    Z: int,
+    Pt: int,
+    Qx: int,
+    Qy: int,
+    Qz: int,
+    Qt: int,
+    A: int,
+    B: int,
+    C: int,
+    E: int
+):
+    require A == (Y - X) * (Qy - Qx) % field25519.prime
+    require B == (Y + X) * (Qy + Qx) % field25519.prime
+    require C == Pt * Qt % field25519.prime * (2 * d) % field25519.prime
+    require E == 2 * (Z * Qz % field25519.prime) % field25519.prime
+    ensure sumOf(Point(X, Y, Z, Pt), Point(Qx, Qy, Qz, Qt)) == point(B - A, E - C, E + C, B + A)
+    pass
+
+fn bothBytes(sBytes: Bytes, kBytes: Bytes, p: Spot) -> Spot:
+    require len(sBytes) == 32 and len(kBytes) == 32
+    require all(0 <= b < 256 for b in sBytes) and all(0 <= b < 256 for b in kBytes)
+    ensure asPoint(result)
+        == both(binary.little(sBytes, 0, 32), binary.little(kBytes, 0, 32), 64, asPoint(p))
+    baseTable = tableOf(baseSpot())
+    pTable = tableOf(p)
+    proof:
+        S = binary.little(sBytes, 0, 32)
+        K = binary.little(kBytes, 0, 32)
+        B = base()
+        P = asPoint(p)
+        binary.fits(sBytes, 0, 32)
+        binary.fits(kBytes, 0, 32)
+        assert all(asPoint(baseTable[j]) == few(j, B) for j in range(16))
+        assert all(asPoint(pTable[j]) == few(j, P) for j in range(16))
+        bits.divided(S, bits.two(256), 0, S)
+        bits.divided(K, bits.two(256), 0, K)
+        assert S // bits.two(256) == 0 and K // bits.two(256) == 0
+        assert bits.two(4 * (64 - 0)) == bits.two(256)
+        assert both(0, 0, 0, P) == nowhere()
+    mut acc = nowhereSpot()
+    proof:
+        assert asPoint(acc) == nowhere()
+        assert asPoint(acc) == both(S // bits.two(4 * (64 - 0)), K // bits.two(4 * (64 - 0)), 0, P)
+    mut i = 0
+    while i < 64:
+        invariant 0 <= i <= 64 and len(baseTable) == 16 and len(pTable) == 16
+        invariant asPoint(acc)
+            == both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P)
+        decreases 64 - i
+        pos = 63 - i
+        ds = digit(sBytes, pos)
+        dk = digit(kBytes, pos)
+        proof:
+            hexDigitOf(sBytes, 32, pos)
+            hexDigitOf(kBytes, 32, pos)
+            assert ds == (S // bits.two(4 * pos)) % 16
+            assert dk == (K // bits.two(4 * pos)) % 16
+            hexUnfold(S, pos)
+            hexUnfold(K, pos)
+            assert S // bits.two(4 * pos) == 16 * (S // bits.two(4 * (64 - i))) + ds
+            assert K // bits.two(4 * pos) == 16 * (K // bits.two(4 * (64 - i))) + dk
+            assert (S // bits.two(4 * pos)) // 16 == S // bits.two(4 * (64 - i))
+            assert (K // bits.two(4 * pos)) // 16 == K // bits.two(4 * (64 - i))
+            assert (S // bits.two(4 * pos)) % 16 == ds
+            assert (K // bits.two(4 * pos)) % 16 == dk
+        a1 = double(acc)
+        a2 = double(a1)
+        a3 = double(a2)
+        a4 = double(a3)
+        proof:
+            assert asPoint(a1) == twice(asPoint(acc))
+            assert asPoint(a2) == twice(asPoint(a1))
+            assert asPoint(a3) == twice(asPoint(a2))
+            assert asPoint(a4) == twice(asPoint(a3))
+            assert asPoint(a4) == sixteen(asPoint(acc))
+        eS = baseTable[ds]
+        eK = pTable[dk]
+        proof:
+            tableAt(baseTable, B, ds)
+            tableAt(pTable, P, dk)
+            assert asPoint(eS) == few(ds, B)
+            assert asPoint(eK) == few(dk, P)
+        n1 = add(a4, eS)
+        n2 = add(n1, eK)
+        proof:
+            assert asPoint(n1) == sumOf(asPoint(a4), asPoint(eS))
+            assert asPoint(n2) == sumOf(asPoint(n1), asPoint(eK))
+            assert asPoint(a4)
+                == sixteen(both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P))
+            assert asPoint(n2)
+                == sumOf(
+                    sumOf(
+                        sixteen(
+                            both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P)
+                        ),
+                        few(ds, B)
+                    ),
+                    few(dk, P)
+                )
+            assert both(S // bits.two(4 * pos), K // bits.two(4 * pos), i + 1, P)
+                == sumOf(
+                    sumOf(
+                        sixteen(
+                            both(
+                                (S // bits.two(4 * pos)) // 16, (K // bits.two(4 * pos)) // 16, i, P
+                            )
+                        ),
+                        few((S // bits.two(4 * pos)) % 16, B)
+                    ),
+                    few((K // bits.two(4 * pos)) % 16, P)
+                )
+            assert asPoint(n2) == both(S // bits.two(4 * pos), K // bits.two(4 * pos), i + 1, P)
+            assert asPoint(n2)
+                == both(
+                    S // bits.two(4 * (64 - (i + 1))), K // bits.two(4 * (64 - (i + 1))), i + 1, P
+                )
+        acc = n2
+        i = i + 1
+    proof:
+        assert i == 64
+        assert S >= 0 and K >= 0
+        bits.divided(S, 1, S, 0)
+        bits.divided(K, 1, K, 0)
+        assert S // bits.two(4 * (64 - i)) == S
+        assert K // bits.two(4 * (64 - i)) == K
+        assert asPoint(acc) == both(S, K, 64, P)
+    return acc
+
+fn baseSpot() -> Spot:
+    ensure Point(result.x.n, result.y.n, result.z.n, result.t.n) == base()
+    x = field25519.read(
+        "\x1a\xd5\x25\x8f\x60\x2d\x56\xc9\xb2\xa7\x25\x95\x60\xc7\x2c\x69\x5c\xdc\xd6\xfd\x31\xe2\xa4\xc0\xfe\x53\x6e\xcd\xd3\x36\x69\x21"
+    )
+    y = field25519.read(
+        "\x58\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66"
+    )
+    z = field25519.small(1)
+    t = field25519.read(
+        "\xa3\xdd\xb7\xa5\xb3\x8a\xde\x6d\xf5\x52\x51\x77\x80\x9f\xf0\x20\x7d\xe3\xab\x64\x8e\x4e\xea\x66\x65\x76\x8b\xd7\x0f\x5f\x87\x67"
+    )
+    return Spot(x, y, z, t)
+
+fn spotWritten(p: Spot) -> Bytes:
+    ensure result == written(Point(p.x.n, p.y.n, p.z.n, p.t.n))
+    w = p.z.inverse()
+    pey = p.y
+    pex = p.x
+    yAff = pey.times(w)
+    xAff = pex.times(w)
+    xb = xAff.bytes()
+    odd = xb[0] % 2
+    yb = yAff.bytes()
+    proof:
+        px = p.x.n
+        py = p.y.n
+        pz = p.z.n
+        wVal = w.n
+        assert pey.n == py
+        assert pex.n == px
+        assert yAff.n == pey.n * wVal % field25519.prime
+        assert xAff.n == pex.n * wVal % field25519.prime
+        assert field25519.prime < bits.two(255)
+        assert yAff.n < bits.two(255)
+        firstByte(xAff.n)
+        assert xb[0] == xAff.n % 256
+        assert xAff.n == 256 * (xAff.n // 256) + xAff.n % 256
+        modular.sameRest(xAff.n, xAff.n % 256, 128 * (xAff.n // 256), 2)
+        assert odd == xAff.n % 2
+        assert 0 <= odd <= 1
+        topByteBelow(yAff.n)
+        assert yb[31] < 128
+    mut out = yb.clone()
+    out[31] = out[31] + 128 * odd
+    proof:
+        setTopBit(yAff.n, odd)
+        assert out == set(yb, 31, yb[31] + 128 * odd)
+        assert out == binary.asLittle(yAff.n + odd * bits.two(255), 32)
+        assert wVal == modular.power(pz, field25519.prime - 2, field25519.prime)
+        modular.smallRest(py * wVal % field25519.prime, field25519.prime)
+        modular.smallRest(px * wVal % field25519.prime, field25519.prime)
+        assert yAff.n == py * wVal % field25519.prime
+        assert xAff.n == px * wVal % field25519.prime
+        writtenAt(px, py, pz, p.t.n, wVal)
+        assert written(Point(p.x.n, p.y.n, p.z.n, p.t.n))
+            == binary.asLittle(
+                p.y.n * wVal % field25519.prime
+                    + p.x.n * wVal % field25519.prime % 2 * bits.two(255),
+                32
+            )
+        assert yAff.n + odd * bits.two(255)
+            == p.y.n * wVal % field25519.prime + p.x.n * wVal % field25519.prime % 2 * bits.two(255)
+    return out
+
+proof firstByte(x: int):
+    require 0 <= x < bits.two(256)
+    ensure binary.asLittle(x, 32)[0] == x % 256
+    s = binary.asLittle(x, 32)
+    binary.comesBack(x, 32)
+    binary.littleFront(s, 0, 32)
+    assert binary.little(s, 0, 32) == s[0] + 256 * binary.little(s, 1, 31)
+    binary.fits(s, 1, 31)
+    assert 0 <= s[0] < 256
+    bits.divided(x, 256, binary.little(s, 1, 31), s[0])
+
+proof topByteBelow(y: int):
+    require 0 <= y < bits.two(255)
+    ensure binary.asLittle(y, 32)[31] < 128
+    s = binary.asLittle(y, 32)
+    binary.comesBack(y, 32)
+    binary.fits(s, 0, 31)
+    littleSplit(s, 0, 31, 1)
+    assert binary.little(s, 31, 1) == s[31]
+    low = binary.little(s, 0, 31)
+    assert 0 <= low < bits.two(248)
+    assert y == low + s[31] * bits.two(248)
+    assert s[31] >= 0 and s[31] < 256
+    if s[31] >= 128:
+        assert s[31] * bits.two(248) >= 128 * bits.two(248)
+        assert bits.two(7) == 128
+        bits.twoAdds(7, 248)
+        assert 128 * bits.two(248) == bits.two(255)
+        assert y >= bits.two(255)
+
+proof littleSplit(s: Bytes, at: int, n: int, m: int):
+    require 0 <= at and n >= 0 and m >= 0 and at + n + m <= len(s)
+    ensure binary.little(s, at, n + m)
+        == binary.little(s, at, n) + binary.little(s, at + n, m) * bits.two(8 * n)
+    decreases m
+    if m > 0:
+        littleSplit(s, at, n, m - 1)
+        assert binary.little(s, at, n + m)
+            == binary.little(s, at, n + m - 1) + s[at + n + m - 1] * bits.two(8 * (n + m - 1))
+        assert binary.little(s, at + n, m)
+            == binary.little(s, at + n, m - 1) + s[at + n + m - 1] * bits.two(8 * (m - 1))
+        bits.twoAdds(8 * n, 8 * (m - 1))
+        assert bits.two(8 * n) * bits.two(8 * (m - 1)) == bits.two(8 * (n + m - 1))
+
+proof setTopBit(y: int, odd: int):
+    require 0 <= y < bits.two(255) and 0 <= odd <= 1
+    ensure set(binary.asLittle(y, 32), 31, binary.asLittle(y, 32)[31] + 128 * odd)
+        == binary.asLittle(y + odd * bits.two(255), 32)
+    s = binary.asLittle(y, 32)
+    binary.comesBack(y, 32)
+    binary.fits(s, 0, 31)
+    littleSplit(s, 0, 31, 1)
+    assert binary.little(s, 31, 1) == s[31]
+    low = binary.little(s, 0, 31)
+    assert 0 <= low < bits.two(248)
+    assert y == low + s[31] * bits.two(248)
+    assert s[31] >= 0 and s[31] < 256
+    if s[31] >= 128:
+        assert s[31] * bits.two(248) >= 128 * bits.two(248)
+        assert bits.two(7) == 128
+        bits.twoAdds(7, 248)
+        assert 128 * bits.two(248) == bits.two(255)
+        assert y >= bits.two(255)
+    assert s[31] < 128
+    new = s[31] + 128 * odd
+    assert 0 <= new < 256
+    out = set(s, 31, new)
+    binary.littleSet(s, 31, new, 32)
+    assert binary.little(out, 0, 32) == y + odd * bits.two(255)
+    assert all(0 <= b < 256 for b in out):
+        if b == 31:
+            assert out[b] == new
+        else:
+            assert out[b] == s[b]
+    binary.goesBack(out)
+    assert binary.asLittle(binary.little(out, 0, 32), 32) == out
+    target = y + odd * bits.two(255)
+    assert 0 <= target < bits.two(256)
+    binary.comesBack(target, 32)
+    binary.goesBack(binary.asLittle(target, 32))
+    assert binary.little(binary.asLittle(target, 32), 0, 32) == binary.little(out, 0, 32)
+    assert binary.asLittle(binary.little(out, 0, 32), 32)
+        == binary.asLittle(binary.little(binary.asLittle(target, 32), 0, 32), 32)
+
+proof writtenAt(X: int, Y: int, Z: int, Tt: int, W: int):
+    require W == modular.power(Z, field25519.prime - 2, field25519.prime)
+    ensure written(Point(X, Y, Z, Tt))
+        == binary.asLittle(
+            Y * W % field25519.prime + X * W % field25519.prime % 2 * bits.two(255), 32
+        )
+    pass
+
+fn oppositeSpot(s: Bytes) -> Option[Spot]:
+    require len(s) == 32 and all(0 <= b < 256 for b in s)
+    ensure (result is None) == (opposite(s) is None)
+    ensure result is None or (opposite(s) is Some and asPoint(result.value) == opposite(s).value)
+    yElem = field25519.read(s)
+    yb = yElem.bytes()
+    if yb[0] != s[0]:
+        proof:
+            readY(s)
+            assert not (binary.little(s, 0, 32) % bits.two(255) < field25519.prime)
+            oddOf(s)
+            N = binary.little(s, 0, 32)
+            Y = N % bits.two(255)
+            O = N // bits.two(255)
+            assert Y >= field25519.prime
+            oppositeBadY(s, N, Y, O)
+        return None
+    proof:
+        readY(s)
+        assert binary.little(s, 0, 32) % bits.two(255) < field25519.prime
+        assert yElem.n == binary.little(s, 0, 32) % bits.two(255)
+        oddOf(s)
+        N = binary.little(s, 0, 32)
+        Y = N % bits.two(255)
+        O = N // bits.two(255)
+        assert s[31] // 128 == O
+    y2 = mulElement(yElem, yElem)
+    one = field25519.small(1)
+    u = y2.minus(one)
+    dv = dValue()
+    prod = mulElement(dv, y2)
+    v = prod.plus(one)
+    xElem = rootElement(u, v)
+    x2 = mulElement(xElem, xElem)
+    vx = mulElement(v, x2)
+    diff = vx.minus(u)
+    odd = s[31] // 128
+    xb = xElem.bytes()
+    xOdd = xb[0] % 2
+    proof:
+        m = field25519.prime
+        Y2 = y2.n
+        ONE = one.n
+        U = u.n
+        DV = dv.n
+        PROD = prod.n
+        V = v.n
+        X = xElem.n
+        X2 = x2.n
+        VX = vx.n
+        DIFF = diff.n
+        assert Y2 == Y * Y % m
+        assert ONE == 1
+        assert U == (Y2 - 1) % m
+        modular.smallRest(1, m)
+        modular.subRest(Y * Y, 1, m)
+        assert U == (Y * Y - 1) % m
+        assert DV == d
+        assert PROD == DV * Y2 % m
+        assert PROD == d * (Y * Y % m) % m
+        assert 0 <= PROD < m
+        modular.smallRest(PROD, m)
+        modular.smallRest(1, m)
+        assert 1 % m == 1
+        assert V == (PROD + 1) % m
+        assert V == (PROD % m + 1 % m) % m
+        modular.sumRest(d * (Y * Y % m), 1, m)
+        assert V == (d * (Y * Y % m) + 1) % m
+        assert X == root(U, V)
+        assert X2 == X * X % m
+        assert VX == V * (X * X % m) % m
+        assert DIFF == (VX - U) % m
+        assert 0 <= VX < m and 0 <= U < m
+        zeroRest(VX, U, m)
+        assert 0 <= X < bits.two(256)
+        firstByte(X)
+        assert xb[0] == X % 256
+        assert X == 256 * (X // 256) + X % 256
+        modular.sameRest(X, X % 256, 128 * (X // 256), 2)
+        assert xOdd == X % 2
+        assert odd == O
+    if not diff.isZero() or (xElem.isZero() and odd == 1):
+        proof:
+            zeroDiffAt(diff, vx, u)
+            assert diff.isZero() == (VX == U)
+            assert (not diff.isZero()) == (VX != U)
+            isZeroIs(xElem, X)
+            assert xElem.isZero() == (X == 0)
+            assert V * (X * X % m) % m != U or X == 0 and O == 1
+            oppositeBadPoint(s, N, Y, O, U, V, X)
+        return None
+    proof:
+        zeroDiffAt(diff, vx, u)
+        assert diff.isZero() == (VX == U)
+        assert diff.isZero()
+        assert VX == U
+        isZeroIs(xElem, X)
+        assert not (xElem.isZero() and odd == 1)
+        assert V * (X * X % m) % m == U
+        assert not (X == 0 and O == 1)
+    zero = field25519.small(0)
+    mut w = xElem
+    if xOdd == odd:
+        w = zero.minus(xElem)
+    proof:
+        ZERO = zero.n
+        W = w.n
+        assert ZERO == 0
+        if X % 2 == O:
+            assert W == (0 - X) % m
+        else:
+            assert W == X
+        assert W == ((0 - X) % m if X % 2 == O else X)
+        oppositeGood(s, N, Y, O, U, V, X, W)
+    t = mulElement(w, yElem)
+    res = Spot(w, yElem, one, t)
+    proof:
+        assert yElem.n == Y
+        assert one.n == 1
+        assert t.n == W * Y % m
+        pointOfSpot(res, W, Y, 1, W * Y % m)
+        assert opposite(s) == Some(Point(W, Y, 1, W * Y % m))
+    return Some(res)
+
+proof readY(s: Bytes):
+    require len(s) == 32 and all(0 <= b < 256 for b in s)
+    ensure field25519.read(s).n == (binary.little(s, 0, 32) % bits.two(255)) % field25519.prime
+    ensure (field25519.read(s).bytes()[0] == s[0])
+        == (binary.little(s, 0, 32) % bits.two(255) < field25519.prime)
+    n = binary.little(s, 0, 32)
+    y = n % bits.two(255)
+    r = field25519.read(s).n
+    assert r == y % field25519.prime
+    assert field25519.prime == bits.two(255) - 19
+    assert field25519.prime < bits.two(255)
+    assert 0 <= y < bits.two(255)
+    assert y < 2 * field25519.prime
+    binary.littleFront(s, 0, 32)
+    assert n == s[0] + 256 * binary.little(s, 1, 31)
+    assert 0 <= s[0] < 256
+    bits.divided(n, 256, binary.little(s, 1, 31), s[0])
+    assert n % 256 == s[0]
+    assert bits.two(8) == 256
+    bits.twoAdds(8, 247)
+    assert bits.two(255) == 256 * bits.two(247)
+    assert n == 256 * (n // 256) + n % 256
+    assert y == 256 * (y // 256) + y % 256
+    modular.sameRest(n, y, (n // bits.two(255)) * bits.two(247), 256)
+    assert y % 256 == n % 256
+    assert y % 256 == s[0]
+    assert 0 <= r < bits.two(256)
+    firstByte(r)
+    assert field25519.read(s).bytes()[0] == r % 256
+    if y < field25519.prime:
+        modular.smallRest(y, field25519.prime)
+        assert r == y
+        assert r % 256 == s[0]
+    else:
+        assert y - field25519.prime >= 0 and y - field25519.prime < 19
+        bits.divided(y, field25519.prime, 1, y - field25519.prime)
+        assert r == y - field25519.prime
+        assert field25519.prime == 256 * (field25519.prime // 256) + field25519.prime % 256
+        assert field25519.prime % 256 == 237
+        assert y - field25519.prime == (s[0] - 237) + 256 * (y // 256 - field25519.prime // 256)
+        modular.sameRest(s[0] - 237, s[0] + 19, -1, 256)
+        assert (s[0] - 237) % 256 == (s[0] + 19) % 256
+        assert r % 256 == (s[0] + 19) % 256
+        add19Diff(s[0])
+        assert r % 256 != s[0]
+
+proof add19Diff(x: int):
+    require 0 <= x < 256
+    ensure (x + 19) % 256 != x
+    if (x + 19) % 256 == x:
+        q = (x + 19) // 256
+        assert x + 19 == 256 * q + (x + 19) % 256
+        assert 19 == 256 * q
+        if q >= 1:
+            assert 256 * q >= 256
+        else:
+            assert q == 0
+        assert false
+
+proof oddOf(s: Bytes):
+    require len(s) == 32 and all(0 <= b < 256 for b in s)
+    ensure s[31] // 128 == binary.little(s, 0, 32) // bits.two(255)
+    n = binary.little(s, 0, 32)
+    littleSplit(s, 0, 31, 1)
+    binary.fits(s, 0, 31)
+    assert binary.little(s, 31, 1) == s[31]
+    low = binary.little(s, 0, 31)
+    x = s[31]
+    assert n == low + x * bits.two(248)
+    assert 0 <= low < bits.two(248)
+    assert 0 <= x < 256
+    assert bits.two(7) == 128
+    bits.twoAdds(7, 248)
+    assert 128 * bits.two(248) == bits.two(255)
+    rem = (x % 128) * bits.two(248) + low
+    assert n == (x // 128) * bits.two(255) + rem
+    assert 0 <= rem < bits.two(255)
+    bits.divided(n, bits.two(255), x // 128, rem)
+
+proof oppositeBadY(s: Bytes, N: int, Y: int, O: int):
+    require len(s) == 32
+    require N == binary.little(s, 0, 32)
+    require Y == N % bits.two(255) and O == N // bits.two(255)
+    require Y >= field25519.prime
+    ensure opposite(s) == None
+    pass
+
+fn mulElement(a: field25519.Element, b: field25519.Element) -> field25519.Element:
+    ensure result.n == a.n * b.n % field25519.prime
+    return a.times(b)
+
+fn dValue() -> field25519.Element:
+    ensure result.n == d
+    return field25519.read(
+        "\xa3\x78\x59\x13\xca\x4d\xeb\x75\xab\xd8\x41\x41\x4d\x0a\x70\x00\x98\xe8\x79\x77\x79\x40\xc7\x8c\x73\xfe\x6f\x2b\xee\x6c\x03\x52"
+    )
+
+fn rootElement(u: field25519.Element, v: field25519.Element) -> field25519.Element:
+    ensure result.n == root(u.n, v.n)
+    v2 = mulElement(v, v)
+    v3 = mulElement(v2, v)
+    v3sq = mulElement(v3, v3)
+    v7 = mulElement(v3sq, v)
+    uv3 = mulElement(u, v3)
+    uv7 = mulElement(u, v7)
+    pw = pow252(uv7)
+    x0 = mulElement(uv3, pw)
+    x2 = mulElement(x0, x0)
+    vx = mulElement(v, x2)
+    diff = vx.minus(u)
+    tv = turnValue()
+    proof:
+        U = u.n
+        V = v.n
+        V2 = v2.n
+        V3 = v3.n
+        V7 = v7.n
+        UV3 = uv3.n
+        UV7 = uv7.n
+        PW = pw.n
+        X = x0.n
+        VX = vx.n
+        assert V2 == V * V % field25519.prime
+        assert V3 == V2 * V % field25519.prime
+        assert V3 == V * V % field25519.prime * V % field25519.prime
+        assert V7 == V3 * V3 % field25519.prime * V % field25519.prime
+        assert UV3 == U * V3 % field25519.prime
+        assert UV7 == U * V7 % field25519.prime
+        assert PW == modular.power(UV7, bits.two(252) - 3, field25519.prime)
+        assert X == UV3 * PW % field25519.prime
+        assert x2.n == X * X % field25519.prime
+        assert VX == V * (X * X % field25519.prime) % field25519.prime
+        assert diff.n == (VX - U) % field25519.prime
+        assert 0 <= VX < field25519.prime and 0 <= U < field25519.prime
+        zeroRest(VX, U, field25519.prime)
+        rootAt(U, V, V3, V7, UV3, UV7, PW, X)
+    if diff.isZero():
+        proof:
+            assert diff.n == 0
+            assert VX == U
+            assert V * (X * X % field25519.prime) % field25519.prime == U
+            assert root(U, V) == X
+        return x0
+    proof:
+        assert diff.n != 0
+        assert VX != U
+        assert V * (X * X % field25519.prime) % field25519.prime != U
+        assert root(U, V) == X * turn % field25519.prime
+        assert tv.n == turn
+    return mulElement(x0, tv)
+
+fn pow252(x: field25519.Element) -> field25519.Element:
+    ensure result.n == modular.power(x.n, bits.two(252) - 3, field25519.prime)
+    proof:
+        z = x.n
+        assert field25519.prime > 1
+    x2 = mulElement(x, x)
+    proof:
+        powerTwo(z, field25519.prime)
+        assert x2.n == modular.power(z, 2, field25519.prime)
+    x3 = mulElement(x2, x)
+    proof:
+        powerOne(z, field25519.prime)
+        modular.smallRest(z, field25519.prime)
+        assert x.n == modular.power(z, 1, field25519.prime)
+        powerMul(x2, x, x3, z, 2, 1, field25519.prime)
+        assert x3.n == modular.power(z, 3, field25519.prime)
+    x6 = mulElement(x3, x3)
+    proof:
+        powerMul(x3, x3, x6, z, 3, 3, field25519.prime)
+        assert x6.n == modular.power(z, 6, field25519.prime)
+    x9 = mulElement(x6, x3)
+    proof:
+        powerMul(x6, x3, x9, z, 6, 3, field25519.prime)
+        assert x9.n == modular.power(z, 9, field25519.prime)
+    x11 = mulElement(x9, x2)
+    proof:
+        powerMul(x9, x2, x11, z, 9, 2, field25519.prime)
+        assert x11.n == modular.power(z, 11, field25519.prime)
+    x22 = mulElement(x11, x11)
+    proof:
+        powerMul(x11, x11, x22, z, 11, 11, field25519.prime)
+        assert x22.n == modular.power(z, 22, field25519.prime)
+    t5 = mulElement(x22, x9)
+    proof:
+        powerMul(x22, x9, t5, z, 22, 9, field25519.prime)
+        assert bits.two(5) == 32
+        assert t5.n == modular.power(z, bits.two(5) - 1, field25519.prime)
+    s5 = squaredN(t5, 5)
+    proof:
+        powerSquares(t5, s5, z, bits.two(5) - 1, 5, field25519.prime)
+        assert (bits.two(5) - 1) * bits.two(5) + (bits.two(5) - 1) == bits.two(10) - 1
+        assert bits.two(10) == 1024
+    t10 = mulElement(s5, t5)
+    proof:
+        powerMul(s5, t5, t10, z, (bits.two(5) - 1) * bits.two(5), bits.two(5) - 1, field25519.prime)
+        assert t10.n == modular.power(z, bits.two(10) - 1, field25519.prime)
+    s10 = squaredN(t10, 10)
+    proof:
+        powerSquares(t10, s10, z, bits.two(10) - 1, 10, field25519.prime)
+        assert bits.two(20) == 1048576
+        assert (bits.two(10) - 1) * bits.two(10) + (bits.two(10) - 1) == bits.two(20) - 1
+    t20 = mulElement(s10, t10)
+    proof:
+        powerMul(
+            s10, t10, t20, z, (bits.two(10) - 1) * bits.two(10), bits.two(10) - 1, field25519.prime
+        )
+        assert t20.n == modular.power(z, bits.two(20) - 1, field25519.prime)
+    s20 = squaredN(t20, 20)
+    proof:
+        powerSquares(t20, s20, z, bits.two(20) - 1, 20, field25519.prime)
+        bits.twoAdds(20, 20)
+        assert (bits.two(20) - 1) * bits.two(20) + (bits.two(20) - 1) == bits.two(40) - 1
+    t40 = mulElement(s20, t20)
+    proof:
+        powerMul(
+            s20, t20, t40, z, (bits.two(20) - 1) * bits.two(20), bits.two(20) - 1, field25519.prime
+        )
+        assert t40.n == modular.power(z, bits.two(40) - 1, field25519.prime)
+    s40 = squaredN(t40, 10)
+    proof:
+        powerSquares(t40, s40, z, bits.two(40) - 1, 10, field25519.prime)
+        bits.twoAdds(40, 10)
+        assert (bits.two(40) - 1) * bits.two(10) + (bits.two(10) - 1) == bits.two(50) - 1
+    t50 = mulElement(s40, t10)
+    proof:
+        powerMul(
+            s40, t10, t50, z, (bits.two(40) - 1) * bits.two(10), bits.two(10) - 1, field25519.prime
+        )
+        assert t50.n == modular.power(z, bits.two(50) - 1, field25519.prime)
+    s50 = squaredN(t50, 50)
+    proof:
+        powerSquares(t50, s50, z, bits.two(50) - 1, 50, field25519.prime)
+        bits.twoAdds(50, 50)
+        assert (bits.two(50) - 1) * bits.two(50) + (bits.two(50) - 1) == bits.two(100) - 1
+    t100 = mulElement(s50, t50)
+    proof:
+        powerMul(
+            s50, t50, t100, z, (bits.two(50) - 1) * bits.two(50), bits.two(50) - 1, field25519.prime
+        )
+        assert t100.n == modular.power(z, bits.two(100) - 1, field25519.prime)
+    s100 = squaredN(t100, 100)
+    proof:
+        powerSquares(t100, s100, z, bits.two(100) - 1, 100, field25519.prime)
+        bits.twoAdds(100, 100)
+        assert (bits.two(100) - 1) * bits.two(100) + (bits.two(100) - 1) == bits.two(200) - 1
+    t200 = mulElement(s100, t100)
+    proof:
+        powerMul(
+            s100,
+            t100,
+            t200,
+            z,
+            (bits.two(100) - 1) * bits.two(100),
+            bits.two(100) - 1,
+            field25519.prime
+        )
+        assert t200.n == modular.power(z, bits.two(200) - 1, field25519.prime)
+    s200 = squaredN(t200, 50)
+    proof:
+        powerSquares(t200, s200, z, bits.two(200) - 1, 50, field25519.prime)
+        bits.twoAdds(200, 50)
+        assert (bits.two(200) - 1) * bits.two(50) + (bits.two(50) - 1) == bits.two(250) - 1
+    t250 = mulElement(s200, t50)
+    proof:
+        powerMul(
+            s200,
+            t50,
+            t250,
+            z,
+            (bits.two(200) - 1) * bits.two(50),
+            bits.two(50) - 1,
+            field25519.prime
+        )
+        assert t250.n == modular.power(z, bits.two(250) - 1, field25519.prime)
+    s250 = squaredN(t250, 2)
+    proof:
+        powerSquares(t250, s250, z, bits.two(250) - 1, 2, field25519.prime)
+        bits.twoAdds(250, 2)
+        assert bits.two(2) == 4
+        assert (bits.two(250) - 1) * bits.two(2) + 1 == bits.two(252) - 3
+    res = mulElement(s250, x)
+    proof:
+        powerMul(s250, x, res, z, (bits.two(250) - 1) * bits.two(2), 1, field25519.prime)
+        assert res.n == modular.power(z, bits.two(252) - 3, field25519.prime)
+    return res
+
+proof powerTwo(x: int, n: int):
+    require n > 1
+    ensure modular.power(x, 2, n) == x * x % n
+    powerOne(x, n)
+    powerRest(x, 1, n)
+    modular.sameRest((x % n) * x, (x % n) * (x % n), (x % n) * (x // n), n)
+    productRest(x, x, n)
+    assert modular.power(x, 2, n) == modular.power(x, 1, n) * x % n
+    assert (x % n) * x % n == (x % n) * (x % n) % n
+    assert (x % n) * (x % n) % n == x * x % n
+
+proof powerRest(x: int, a: int, n: int):
+    require n > 1 and a >= 0
+    ensure 0 <= modular.power(x, a, n) < n
+    ensure modular.power(x, a, n) % n == modular.power(x, a, n)
+    assert 0 <= modular.power(x, a, n) < n
+    modular.smallRest(modular.power(x, a, n), n)
+
+proof powerOne(x: int, n: int):
+    require n > 1
+    ensure modular.power(x, 1, n) == x % n
+    powerZero(x, n)
+    powerRest(x, 0, n)
+    assert modular.power(x, 1, n) == modular.power(x, 0, n) * x % n
+    modular.smallRest(1, n)
+    assert 1 % n == 1
+    assert (1 % n) * x % n == x % n
+
+proof powerZero(x: int, n: int):
+    require n > 1
+    ensure modular.power(x, 0, n) == 1 % n
+    pass
+
+proof powerMul(
+    a: field25519.Element,
+    b: field25519.Element,
+    r: field25519.Element,
+    x: int,
+    e1: int,
+    e2: int,
+    n: int
+):
+    require a.n == modular.power(x, e1, n) and b.n == modular.power(x, e2, n)
+    require r.n == a.n * b.n % n
+    require e1 >= 0 and e2 >= 0 and n > 1
+    ensure r.n == modular.power(x, e1 + e2, n)
+    powerAdds(x, e1, e2, n)
+    assert modular.power(x, e1 + e2, n) == modular.power(x, e1, n) * modular.power(x, e2, n) % n
+    assert r.n == modular.power(x, e1 + e2, n)
+
+proof powerAdds(x: int, a: int, b: int, n: int):
+    require a >= 0 and b >= 0 and n > 1
+    ensure modular.power(x, a + b, n) == modular.power(x, a, n) * modular.power(x, b, n) % n
+    decreases b
+    left = modular.power(x, a, n)
+    if b == 0:
+        powerRest(x, a, n)
+        productRest(1, left, n)
+        assert modular.power(x, 0, n) == 1 % n
+        assert (1 % n) * (left % n) % n == left
+        assert modular.power(x, a + 0, n) == left
+        assert modular.power(x, a, n) * modular.power(x, 0, n) % n == left
+    else:
+        powerAdds(x, a, b - 1, n)
+        right = modular.power(x, b - 1, n)
+        assert modular.power(x, a + b, n) == modular.power(x, a + b - 1, n) * x % n
+        assert modular.power(x, b, n) == right * x % n
+        mulRestLeft(left * right, x, n)
+        mulRestRight(left, right * x, n)
+        modular.sameRest(left * (right * x), left * right * x, 0, n)
+        assert (left * right % n) * x % n == left * right * x % n
+        assert left * (right * x % n) % n == left * right * x % n
+        assert modular.power(x, a, n) * modular.power(x, b, n) % n == left * (right * x % n) % n
+
+proof mulRestLeft(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * b % n == a * b % n
+    modular.sameRest((a % n) * b, (a % n) * (b % n), (a % n) * (b // n), n)
+    productRest(a, b, n)
+
+proof mulRestRight(a: int, b: int, n: int):
+    require n > 0
+    ensure a * (b % n) % n == a * b % n
+    modular.sameRest(a * b, a * (b % n), a * (b // n), n)
+
+fn squaredN(e: field25519.Element, n: int) -> field25519.Element:
+    require n >= 0
+    ensure result.n == modular.power(e.n, bits.two(n), field25519.prime)
+    mut r = e
+    mut i = 0
+    proof:
+        assert bits.two(0) == 1
+        powerOne(e.n, field25519.prime)
+        modular.smallRest(e.n, field25519.prime)
+        assert r.n == modular.power(e.n, bits.two(0), field25519.prime)
+    while i < n:
+        invariant 0 <= i <= n and r.n == modular.power(e.n, bits.two(i), field25519.prime)
+        decreases n - i
+        proof:
+            was = r.n
+            bits.twoAdds(1, i)
+            assert bits.two(1) == 2
+            assert bits.two(i + 1) == bits.two(i) * 2
+            assert bits.two(i) + bits.two(i) == bits.two(i + 1)
+            powerAdds(e.n, bits.two(i), bits.two(i), field25519.prime)
+            assert modular.power(e.n, bits.two(i + 1), field25519.prime)
+                == modular.power(e.n, bits.two(i), field25519.prime)
+                    * modular.power(e.n, bits.two(i), field25519.prime)
+                    % field25519.prime
+        saved = r
+        nxt = mulElement(saved, saved)
+        proof:
+            assert saved.n == was
+            assert nxt.n == saved.n * saved.n % field25519.prime
+            assert nxt.n == was * was % field25519.prime
+            assert nxt.n == modular.power(e.n, bits.two(i + 1), field25519.prime)
+        r = nxt
+        i = i + 1
+    return r
+
+proof powerSquares(a: field25519.Element, r: field25519.Element, x: int, e: int, k: int, n: int):
+    require a.n == modular.power(x, e, n)
+    require r.n == modular.power(a.n, bits.two(k), n)
+    require e >= 0 and k >= 0 and n > 1
+    ensure r.n == modular.power(x, e * bits.two(k), n)
+    powerTimes(x, e, bits.two(k), n)
+    assert modular.power(a.n, bits.two(k), n)
+        == modular.power(modular.power(x, e, n), bits.two(k), n)
+    assert r.n == modular.power(x, e * bits.two(k), n)
+
+proof powerTimes(x: int, a: int, b: int, n: int):
+    require a >= 0 and b >= 0 and n > 1
+    ensure modular.power(x, a * b, n) == modular.power(modular.power(x, a, n), b, n)
+    decreases b
+    if b == 0:
+        powerZero(x, n)
+        assert modular.power(x, a * 0, n) == 1 % n
+        assert modular.power(modular.power(x, a, n), 0, n) == 1 % n
+    else:
+        powerTimes(x, a, b - 1, n)
+        assert a * b == a * (b - 1) + a
+        powerAdds(x, a * (b - 1), a, n)
+        assert modular.power(x, a * b, n)
+            == modular.power(x, a * (b - 1), n) * modular.power(x, a, n) % n
+        assert modular.power(x, a * (b - 1), n) == modular.power(modular.power(x, a, n), b - 1, n)
+        assert modular.power(modular.power(x, a, n), b, n)
+            == modular.power(modular.power(x, a, n), b - 1, n) * modular.power(x, a, n) % n
+
+fn turnValue() -> field25519.Element:
+    ensure result.n == turn
+    return field25519.read(
+        "\xb0\xa0\x0e\x4a\x27\x1b\xee\xc4\x78\xe4\x2f\xad\x06\x18\x43\x2f\xa7\xd7\xfb\x3d\x99\x00\x4d\x2b\x0b\xdf\xc1\x4f\x80\x24\x83\x2b"
+    )
+
+proof rootAt(U: int, V: int, V3: int, V7: int, UV3: int, UV7: int, PW: int, X: int):
+    require V3 == V * V % field25519.prime * V % field25519.prime
+    require V7 == V3 * V3 % field25519.prime * V % field25519.prime
+    require UV3 == U * V3 % field25519.prime
+    require UV7 == U * V7 % field25519.prime
+    require PW == modular.power(UV7, bits.two(252) - 3, field25519.prime)
+    require X == UV3 * PW % field25519.prime
+    ensure root(U, V)
+        == (
+            X
+                if V * (X * X % field25519.prime) % field25519.prime == U
+                else X * turn % field25519.prime
+        )
+    pass
+
+proof zeroRest(a: int, b: int, n: int):
+    require n > 0 and 0 <= a < n and 0 <= b < n
+    ensure ((a - b) % n == 0) == (a == b)
+    if a == b:
+        assert a - b == 0
+        bits.divided(0, n, 0, 0)
+        assert (a - b) % n == 0
+    else:
+        if (a - b) % n == 0:
+            q = (a - b) // n
+            assert a - b == n * q
+            assert q > 0 or q < 0
+            if q > 0:
+                assert n * q >= n
+            else:
+                assert n * q <= -n
+            assert false
+
+proof zeroDiffAt(diff: field25519.Element, vx: field25519.Element, u: field25519.Element):
+    require diff.n == (vx.n - u.n) % field25519.prime
+    require 0 <= vx.n < field25519.prime and 0 <= u.n < field25519.prime
+    ensure diff.isZero() == (vx.n == u.n)
+    zeroRest(vx.n, u.n, field25519.prime)
+    isZeroAt(diff)
+    pass
+
+proof isZeroAt(e: field25519.Element):
+    ensure e.isZero() == (e.n == 0)
+    pass
+
+proof isZeroIs(e: field25519.Element, x: int):
+    require e.n == x
+    ensure e.isZero() == (x == 0)
+    isZeroAt(e)
+    pass
+
+proof oppositeBadPoint(s: Bytes, N: int, Y: int, O: int, U: int, V: int, X: int):
+    require len(s) == 32
+    require N == binary.little(s, 0, 32)
+    require Y == N % bits.two(255) and O == N // bits.two(255)
+    require Y < field25519.prime
+    require U == (Y * Y - 1) % field25519.prime
+    require V == (d * (Y * Y % field25519.prime) + 1) % field25519.prime
+    require X == root(U, V)
+    require V * (X * X % field25519.prime) % field25519.prime != U or X == 0 and O == 1
+    ensure opposite(s) == None
+    pass
+
+proof oppositeGood(s: Bytes, N: int, Y: int, O: int, U: int, V: int, X: int, W: int):
+    require len(s) == 32
+    require N == binary.little(s, 0, 32)
+    require Y == N % bits.two(255) and O == N // bits.two(255)
+    require 0 <= Y and Y < field25519.prime
+    require U == (Y * Y - 1) % field25519.prime
+    require V == (d * (Y * Y % field25519.prime) + 1) % field25519.prime
+    require X == root(U, V)
+    require V * (X * X % field25519.prime) % field25519.prime == U
+    require not (X == 0 and O == 1)
+    require W == ((0 - X) % field25519.prime if X % 2 == O else X)
+    ensure opposite(s) == Some(Point(W, Y, 1, W * Y % field25519.prime))
+    assert opposite(s) == Some(Point(W, Y, 1, W * Y % field25519.prime))
+
+proof pointOfSpot(s: Spot, x: int, y: int, z: int, t: int):
+    require s.x.n == x and s.y.n == y and s.z.n == z and s.t.n == t
+    ensure asPoint(s) == Point(x, y, z, t)
+    pass

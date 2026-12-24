@@ -1,0 +1,380 @@
+use std.crypto.sha512
+use std.encoding.binary
+use std.internal.field25519
+use std.internal.modular
+use std.internal.scalar25519
+use std.math.bits
+
+impl publicOf(secret: Bytes) -> Bytes:
+    h = sha512.sha512(secret)
+    c = clamp32(h[:32])
+    bs = baseSpot()
+    p = scalarTimes(bs, c)
+    out = spotWritten(p)
+    proof:
+        littleSlice(h, 0, 32)
+        assert h[:32] == h[0:32]
+        assert binary.little(c, 0, 32)
+            == binary.little(h, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+        secretOf(secret, h)
+        assert binary.little(c, 0, 32) == secretNumber(secret)
+        assert asPoint(bs) == base()
+        assert asPoint(p) == times(binary.little(c, 0, 32), 64, asPoint(bs))
+        assert asPoint(p) == times(secretNumber(secret), 64, base())
+        assert out == written(asPoint(p))
+        assert out == written(times(secretNumber(secret), 64, base()))
+    return out
+
+fn clamp32(s: Bytes) -> Bytes:
+    require len(s) == 32
+    ensure len(result) == 32 and all(0 <= x < 256 for x in result)
+    ensure result == set(set(s, 0, s[0] - s[0] % 8), 31, s[31] % 64 + 64)
+    ensure binary.little(result, 0, 32)
+        == binary.little(s, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+    ensure bits.two(254) <= binary.little(result, 0, 32)
+        and binary.little(result, 0, 32) < bits.two(255)
+    ensure 64 <= result[31] and result[31] < 128
+    mut out = s.clone()
+    lo = out[0] - out[0] % 8
+    out[0] = lo
+    hi = out[31] % 64 + 64
+    out[31] = hi
+    proof:
+        clampNumber(s)
+        clampedRange(out)
+    return out
+
+proof clampNumber(s: Bytes):
+    require len(s) == 32 and all(0 <= x < 256 for x in s)
+    ensure binary.little(set(set(s, 0, s[0] - s[0] % 8), 31, s[31] % 64 + 64), 0, 32)
+        == binary.little(s, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+    low = s[0] - s[0] % 8
+    high = s[31] % 64 + 64
+    t = set(s, 0, low)
+    binary.littleSet(s, 0, low, 32)
+    binary.littleSet(t, 31, high, 32)
+    n = binary.little(s, 0, 32)
+    l = binary.little(s, 0, 31)
+    binary.fits(s, 0, 31)
+    lowByte(s, 32)
+    modular.sameRest(n, n % 256, (n // 256) * 32, 8)
+    clampArith(n, l, s[0], s[31])
+
+# The lowest byte of a number is its first.
+proof lowByte(s: Bytes, n: int):
+    require 1 <= n <= len(s) and all(0 <= x < 256 for x in s)
+    ensure binary.little(s, 0, n) % 256 == s[0]
+    binary.littleFront(s, 0, n)
+    bits.divided(binary.little(s, 0, n), 256, binary.little(s, 1, n - 1), s[0])
+
+proof clampArith(n: int, l: int, s0: int, s31: int):
+    require n >= 0 and l >= 0 and l < bits.two(248)
+    require 0 <= s0 < 256 and 0 <= s31 < 256
+    require n == l + s31 * bits.two(248) and n % 8 == s0 % 8
+    ensure n - s0 % 8 + (s31 % 64 + 64 - s31) * bits.two(248)
+        == n % bits.two(254) // 8 * 8 + bits.two(254)
+    a = s31 // 64
+    b = s31 % 64
+    bits.divided(n, bits.two(254), a, l + b * bits.two(248))
+    rest = n % bits.two(254)
+    modular.sameRest(n, rest, a * bits.two(251), 8)
+
+proof clampedRange(s: Bytes):
+    require len(s) == 32 and all(0 <= x < 256 for x in s) and 64 <= s[31] and s[31] < 128
+    ensure bits.two(254) <= binary.little(s, 0, 32) and binary.little(s, 0, 32) < bits.two(255)
+    pass
+
+proof secretOf(secret: Bytes, h: Bytes):
+    require len(secret) == 32 and h == sha512.sha512(secret)
+    ensure binary.little(h, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254) == secretNumber(secret)
+    pass
+
+impl owner(take secret: Bytes) -> Private:
+    pub = publicOf(secret)
+    proof:
+        assert len(secret) == 32
+        assert pub == publicOf(secret)
+    return Private(secret, pub)
+
+impl sign(key: Private, message: Bytes) -> Bytes:
+    h = sha512.sha512(key.secret)
+    mut tail = h[32:64].own()
+    tail.append(message)
+    rScalar = hashScalar(tail)
+    rBytes = bytesOfScalar(rScalar)
+    bs = baseSpot()
+    startSpot = scalarTimes(bs, rBytes)
+    start = spotWritten(startSpot)
+    mut data = start.clone()
+    data.append(key.public)
+    data.append(message)
+    kScalar = hashScalar(data)
+    kBytes = bytesOfScalar(kScalar)
+    c = clamp32(h[:32])
+    secScalar = scalar25519.rest(c)
+    prod = mulScalar(kScalar, secScalar)
+    total = addScalar(rScalar, prod)
+    sig = bytesOfScalar(total)
+    mut out = start.clone()
+    out.append(sig)
+    res = out
+    proof:
+        assert res == out
+        assert res == start + sig
+        assert tail == h[32:] + message
+        R = numberOf(tail)
+        assert R == numberOf(h[32:] + message)
+        START = written(times(R, 64, base()))
+        assert data == start + key.public + message
+        K = numberOf(data)
+        assert K == numberOf(start + key.public + message)
+        assert len(h) == 64
+        assert rScalar.n == R
+        assert scalar25519.order < bits.two(256)
+        assert 0 <= rScalar.n < bits.two(256)
+        binary.comesBack(rScalar.n, 32)
+        assert binary.little(rBytes, 0, 32) == rScalar.n
+        assert asPoint(bs) == base()
+        assert asPoint(startSpot) == times(rScalar.n, 64, base())
+        assert asPoint(startSpot) == times(R, 64, base())
+        assert start == START
+        assert kScalar.n == K
+        littleSlice(h, 0, 32)
+        assert binary.little(c, 0, 32)
+            == binary.little(h, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+        secretOf(key.secret, h)
+        assert binary.little(c, 0, 32) == secretNumber(key.secret)
+        assert secScalar.n == binary.little(c, 0, 32) % scalar25519.order
+        assert secScalar.n == secretNumber(key.secret) % scalar25519.order
+        assert 0 <= kScalar.n < scalar25519.order
+        assert prod.n == kScalar.n * secScalar.n % scalar25519.order
+        mulRestRight(kScalar.n, secretNumber(key.secret), scalar25519.order)
+        assert prod.n == kScalar.n * secretNumber(key.secret) % scalar25519.order
+        assert 0 <= rScalar.n < scalar25519.order
+        modular.smallRest(rScalar.n, scalar25519.order)
+        assert total.n == (rScalar.n + prod.n) % scalar25519.order
+        modular.sumRest(rScalar.n, kScalar.n * secretNumber(key.secret), scalar25519.order)
+        assert total.n == (rScalar.n + kScalar.n * secretNumber(key.secret)) % scalar25519.order
+        assert sig == binary.asLittle(total.n, 32)
+        assert total.n == (R + K * secretNumber(key.secret)) % scalar25519.order
+        assert sig == binary.asLittle((R + K * secretNumber(key.secret)) % scalar25519.order, 32)
+        assert out == start + sig
+        assert out
+            == start + binary.asLittle((R + K * secretNumber(key.secret)) % scalar25519.order, 32)
+        assert start == written(times(numberOf(h[32:] + message), 64, base()))
+        assert K == numberOf(start + key.public + message)
+        assert res
+            == written(times(numberOf(h[32:] + message), 64, base()))
+                + binary.asLittle(
+                    (
+                        numberOf(h[32:] + message)
+                            + numberOf(start + key.public + message) * secretNumber(key.secret)
+                    )
+                        % scalar25519.order,
+                    32
+                )
+        assert h == sha512.sha512(key.secret)
+        assert h[32:] == sha512.sha512(key.secret)[32:]
+        assert h[32:] == h[32:len(h)]
+        assert h[32:len(h)] == sha512.sha512(key.secret)[32:len(sha512.sha512(key.secret))]
+        assert h[32:] + message == sha512.sha512(key.secret)[32:] + message
+        assert h[32:len(h)] + message
+            == sha512.sha512(key.secret)[32:len(sha512.sha512(key.secret))] + message
+        assert numberOf(h[32:] + message) == numberOf(sha512.sha512(key.secret)[32:] + message)
+        assert start
+            == written(times(numberOf(sha512.sha512(key.secret)[32:] + message), 64, base()))
+        assert res
+            == written(times(numberOf(sha512.sha512(key.secret)[32:] + message), 64, base()))
+                + binary.asLittle(
+                    (
+                        numberOf(sha512.sha512(key.secret)[32:] + message)
+                            + numberOf(start + key.public + message) * secretNumber(key.secret)
+                    )
+                        % scalar25519.order,
+                    32
+                )
+        assert numberOf(sha512.sha512(key.secret)[32:len(sha512.sha512(key.secret))] + message)
+            == numberOf(h[32:] + message)
+        assert written(
+            times(
+                numberOf(sha512.sha512(key.secret)[32:len(sha512.sha512(key.secret))] + message),
+                64,
+                base()
+            )
+        )
+            == written(times(numberOf(h[32:] + message), 64, base()))
+        assert numberOf(start + key.public + message)
+            == numberOf(
+                written(
+                    times(
+                        numberOf(
+                            sha512.sha512(key.secret)[32:len(sha512.sha512(key.secret))] + message
+                        ),
+                        64,
+                        base()
+                    )
+                )
+                    + key.public
+                    + message
+            )
+        assert res
+            == written(times(numberOf(h[32:] + message), 64, base()))
+                + binary.asLittle(
+                    (
+                        numberOf(h[32:] + message)
+                            + numberOf(start + key.public + message) * secretNumber(key.secret)
+                    )
+                        % scalar25519.order,
+                    32
+                )
+        RR = numberOf(sha512.sha512(key.secret)[32:len(sha512.sha512(key.secret))] + message)
+        SS = written(times(RR, 64, base()))
+        KK = numberOf(SS + key.public + message)
+        assert RR == numberOf(h[32:] + message)
+        assert SS == written(times(numberOf(h[32:] + message), 64, base()))
+        assert SS == start
+        assert KK == numberOf(start + key.public + message)
+        assert res
+            == SS + binary.asLittle((RR + KK * secretNumber(key.secret)) % scalar25519.order, 32)
+    return res
+
+fn hashScalar(s: Bytes) -> scalar25519.Scalar:
+    ensure result.n == numberOf(s)
+    h = sha512.sha512(s)
+    r = scalar25519.rest(h)
+    proof:
+        assert len(h) == 64
+        assert r.n == binary.little(h, 0, 64) % scalar25519.order
+        assert r.n == numberOf(s)
+    return r
+
+fn bytesOfScalar(a: scalar25519.Scalar) -> Bytes:
+    ensure len(result) == 32 and result == binary.asLittle(a.n, 32)
+    ensure all(0 <= b < 256 for b in result)
+    return a.bytes()
+
+fn mulScalar(a: scalar25519.Scalar, b: scalar25519.Scalar) -> scalar25519.Scalar:
+    ensure result.n == a.n * b.n % scalar25519.order
+    return a.times(b)
+
+fn addScalar(a: scalar25519.Scalar, b: scalar25519.Scalar) -> scalar25519.Scalar:
+    ensure result.n == (a.n + b.n) % scalar25519.order
+    return a.plus(b)
+
+impl verify(public: Bytes, message: Bytes, signature: Bytes) -> bool:
+    if len(public) != 32 or len(signature) != 64:
+        proof:
+            verifyBadLen(public, message, signature)
+        return false
+    sSlice = signature[32:64]
+    sOpt = scalar25519.read(sSlice)
+    match sOpt:
+        case None:
+            proof:
+                scalarReadNone(sSlice, sOpt)
+                littleSlice(signature, 32, 32)
+                assert binary.little(sSlice, 0, 32) == binary.little(signature, 32, 32)
+                assert binary.little(signature, 32, 32) >= scalar25519.order
+                verifyBadOrder(public, message, signature)
+            return false
+        case Some(sScalar):
+            proof:
+                scalarReadSome(sSlice, sOpt)
+                assert sScalar.n == binary.little(sSlice, 0, 32)
+                littleSlice(signature, 32, 32)
+                assert binary.little(sSlice, 0, 32) == binary.little(signature, 32, 32)
+                assert binary.little(signature, 32, 32) < scalar25519.order
+            pts = oppositeSpot(public)
+            match pts:
+                case None:
+                    proof:
+                        assert opposite(public) is None
+                        verifyNoPoint(public, message, signature)
+                    return false
+                case Some(p):
+                    mut data = signature[:32].own()
+                    data.append(public)
+                    data.append(message)
+                    kScalar = hashScalar(data)
+                    kBytes = bytesOfScalar(kScalar)
+                    sBytes = bytesOfScalar(sScalar)
+                    res = bothBytes(sBytes, kBytes, p)
+                    out = spotWritten(res)
+                    proof:
+                        assert data == signature[:32] + public + message
+                        assert kScalar.n == numberOf(data)
+                        assert kScalar.n == numberOf(signature[:32] + public + message)
+                        assert scalar25519.order < bits.two(256)
+                        assert 0 <= kScalar.n < bits.two(256)
+                        binary.comesBack(kScalar.n, 32)
+                        assert binary.little(kBytes, 0, 32) == kScalar.n
+                        assert 0 <= sScalar.n < bits.two(256)
+                        binary.comesBack(sScalar.n, 32)
+                        assert binary.little(sBytes, 0, 32) == sScalar.n
+                        assert binary.little(sBytes, 0, 32) == binary.little(signature, 32, 32)
+                        assert asPoint(p) == opposite(public).value
+                        assert asPoint(res)
+                            == both(
+                                binary.little(signature, 32, 32),
+                                numberOf(signature[:32] + public + message),
+                                64,
+                                asPoint(p)
+                            )
+                        assert out == written(asPoint(res))
+                        verifyPoint(public, message, signature, opposite(public).value)
+                        assert out
+                            == written(
+                                both(
+                                    binary.little(signature, 32, 32),
+                                    numberOf(signature[:32] + public + message),
+                                    64,
+                                    opposite(public).value
+                                )
+                            )
+                    return out == signature[:32]
+
+proof verifyBadLen(public: Bytes, message: Bytes, signature: Bytes):
+    require len(public) != 32 or len(signature) != 64
+    ensure verify(public, message, signature) == false
+    pass
+
+proof scalarReadNone(s: Bytes, v: Option[scalar25519.Scalar]):
+    require len(s) == 32 and v == scalar25519.read(s) and v is None
+    ensure binary.little(s, 0, 32) >= scalar25519.order
+    pass
+
+proof verifyBadOrder(public: Bytes, message: Bytes, signature: Bytes):
+    require len(public) == 32 and len(signature) == 64
+    require binary.little(signature, 32, 32) >= scalar25519.order
+    ensure verify(public, message, signature) == false
+    pass
+
+proof scalarReadSome(s: Bytes, v: Option[scalar25519.Scalar]):
+    require len(s) == 32 and v == scalar25519.read(s) and v is Some
+    ensure v.value.n == binary.little(s, 0, 32) and binary.little(s, 0, 32) < scalar25519.order
+    pass
+
+proof verifyNoPoint(public: Bytes, message: Bytes, signature: Bytes):
+    require len(public) == 32 and len(signature) == 64
+    require binary.little(signature, 32, 32) < scalar25519.order
+    require opposite(public) is None
+    ensure verify(public, message, signature) == false
+    pass
+
+proof verifyPoint(public: Bytes, message: Bytes, signature: Bytes, P: Point):
+    require len(public) == 32 and len(signature) == 64
+    require binary.little(signature, 32, 32) < scalar25519.order
+    require opposite(public) == Some(P)
+    ensure verify(public, message, signature)
+        == (
+            written(
+                both(
+                    binary.little(signature, 32, 32),
+                    numberOf(signature[:32] + public + message),
+                    64,
+                    P
+                )
+            )
+                == signature[:32]
+        )
+    pass
