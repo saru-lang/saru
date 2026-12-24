@@ -22,9 +22,24 @@ To be placed in that order when their turn comes:
 - proofs of how exact a result in floats is
 - proofs that code on secrets takes the same time for each of them
 
+## A compiler written in Saru
+
+The compiler is written in Go for as long as the language still changes, because each change to the language would otherwise have to be made in the compiler's own source too. The move starts when these hold:
+
+- Steps 1 to 4 above are done, and the syntax has settled.
+- The standard library has what a compiler needs: files, text, tables, and tasks to prove on all processors.
+
+It then goes part by part, each compared with its Go counterpart on every package in this repository:
+
+1. The kernel, which is small and which every proof rests on. Written in Saru, it is proved itself.
+2. The writers of machine code and executables.
+3. The frontend, the prover and the commands.
+
+It is done when the compiler builds itself and the result, building it once more, gives the same bytes. The last version in Go stays available, so that anyone can repeat the first step from source.
+
 ## Platforms
 
-ARM64 on macOS and Linux comes first. x86-64 follows, then Windows, phones and WebAssembly.
+ARM64 on macOS and Linux comes first. x86-64 follows once the compiler is written in Saru, so that its code generator is written only once, and then Windows, phones and WebAssembly.
 
 ## The standard library
 
@@ -34,7 +49,6 @@ It is to cover what Go's does. [std/README.md](std/README.md) compares the two a
 
 - `check` points out functions and proofs that nothing uses, and code that is there twice
 - a public record of the digests of packages, so that the first `saru add` is protected as well
-- a compiler written in Saru
 
 ## Left out on purpose
 
