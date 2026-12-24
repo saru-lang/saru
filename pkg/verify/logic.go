@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
@@ -102,10 +103,30 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 			}
 		}
 	}
-	for _, h := range st.hyps {
-		whole(h)
+	if open(goal) {
+		for _, h := range st.hyps {
+			whole(h)
+		}
 	}
 	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: hyps, Goal: goal}, g.env})
+}
+
+// open says whether a goal is about places in lists that are not given: whole
+// lists, or places with a variable in them.
+func open(goal *kernel.Term) bool {
+	var unknown func(t *kernel.Term) bool
+	unknown = func(t *kernel.Term) bool {
+		return t.Op == kernel.OpVar || t.Op != kernel.OpLen && slices.ContainsFunc(t.Args, unknown)
+	}
+	switch {
+	case goal.Op == kernel.OpForall:
+		return true
+	case goal.Op == kernel.OpEq && goal.Args[0].Sort != kernel.Int && goal.Args[0].Sort != kernel.Bool:
+		return true
+	case goal.Op == kernel.OpAt && unknown(goal.Args[1]):
+		return true
+	}
+	return slices.ContainsFunc(goal.Args, open)
 }
 
 // narrow says that the elements of sequences such as bytes stay within their
