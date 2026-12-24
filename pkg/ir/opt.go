@@ -7,8 +7,8 @@ import (
 
 // Optimize makes the code of f shorter and faster without changing what it
 // does, and puts its blocks in the order they are written out.
-func Optimize(f *Func) {
-	b := &builder{Func: f}
+func Optimize(f *Func, limits Limits) {
+	b := &builder{Func: f, limits: limits}
 	b.clean()
 	b.renumber()
 	b.clean()

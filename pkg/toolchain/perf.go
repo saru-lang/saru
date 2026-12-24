@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/std"
 )
@@ -73,15 +73,14 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 		}
 	}
 	plain, watched := filepath.Join(tmp, "plain"), filepath.Join(tmp, "watched")
-	linux := Host() == Linux
-	code, _, err := image(r.program, f, arm64.Options{Linux: linux})
+	code, _, err := image(r.program, f, native.Options{Target: Host()})
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := install(plain, code); err != nil {
 		return nil, nil, err
 	}
-	code, marks, err := image(r.program, f, arm64.Options{Linux: linux, Profile: true})
+	code, marks, err := image(r.program, f, native.Options{Target: Host(), Profile: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -118,14 +117,14 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 		return nil, nil, err
 	}
 	defer file.Close()
-	if err := file.Truncate(arm64.SampleBytes); err != nil {
+	if err := file.Truncate(native.SampleBytes); err != nil {
 		return nil, nil, err
 	}
 	root, err := packages.Load(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &counter{marks: marks, root: root, sources: maps.Clone(root.Files), lines: map[arm64.Mark]map[string]int{}}
+	c := &counter{marks: marks, root: root, sources: maps.Clone(root.Files), lines: map[native.Mark]map[string]int{}}
 	for start := time.Now(); c.all < 2000 && time.Since(start) < 3*time.Second; {
 		if _, err := file.WriteAt(make([]byte, 16), 0); err != nil {
 			return nil, nil, err
@@ -133,7 +132,7 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 		if _, _, err := measure(watched, args, in, file); err != nil {
 			return nil, nil, err
 		}
-		b := make([]byte, arm64.SampleBytes)
+		b := make([]byte, native.SampleBytes)
 		if _, err := file.ReadAt(b, 0); err != nil {
 			return nil, nil, err
 		}
@@ -163,27 +162,27 @@ func measure(exe string, args []string, in []byte, samples *os.File) (time.Durat
 // counter adds up samples by the statement they fall on, and among those by
 // the part of the runtime that the statement was using, or "".
 type counter struct {
-	marks   []arm64.Mark
+	marks   []native.Mark
 	root    *frontend.Package
 	sources map[string]string
-	lines   map[arm64.Mark]map[string]int
+	lines   map[native.Mark]map[string]int
 	all     int
 }
 
 func (c *counter) count(b []byte) {
 	word := func(i int) uint64 { return binary.LittleEndian.Uint64(b[8*i:]) }
 	base := word(1)
-	at := func(address uint64) *arm64.Mark {
+	at := func(address uint64) *native.Mark {
 		if address < base || address >= base+1<<20 {
 			return nil
 		}
 		i := sort.Search(len(c.marks), func(i int) bool { return uint64(c.marks[i].At) > address-base })
 		return &c.marks[max(i-1, 0)]
 	}
-	for i := range int(min(word(0), arm64.Samples)) {
+	for i := range int(min(word(0), native.Samples)) {
 		m, within := at(word(2+2*i)), ""
 		if m == nil {
-			m = &arm64.Mark{}
+			m = &native.Mark{}
 			m.Fn = "the system"
 		}
 		if m.Pos.Line == 0 {
@@ -192,7 +191,7 @@ func (c *counter) count(b []byte) {
 				m, within = from, m.Fn
 			}
 		}
-		key := arm64.Mark{Place: m.Place}
+		key := native.Mark{Place: m.Place}
 		key.Pos.Col = 0
 		if c.lines[key] == nil {
 			c.lines[key] = map[string]int{}

@@ -141,7 +141,7 @@ func (n *induction) sift() bool {
 	} else {
 		body = l.node(Xor, body, constant(255))
 	}
-	if !l.fits(body) {
+	if !l.fits(body, 1) {
 		return false
 	}
 	t := n.rounds(end)

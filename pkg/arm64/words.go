@@ -18,7 +18,7 @@ func (c *compiler) words(v *ir.Value) {
 		l.loads = append(l.loads, l.next)
 		l.next++
 	}
-	again, small, two, one, end := c.unique("words"), c.unique("small"), c.unique("two"), c.unique("one"), c.unique("end")
+	again, small, two, one, end := c.Unique("words"), c.Unique("small"), c.Unique("two"), c.Unique("one"), c.Unique("end")
 	each := func(size, at int) {
 		load, store := uint32(quad), uint32(0x3D800000)
 		if size == 8 {
@@ -31,33 +31,33 @@ func (c *compiler) words(v *ir.Value) {
 	}
 	on := func(n int) {
 		for _, b := range append(l.base[:len(l.base):len(l.base)], 1) {
-			c.addi(b, b, n)
+			c.Addi(b, b, n)
 		}
 	}
-	c.cmpi(0, 8)
-	c.bcond(lt, small)
-	c.label(again)
+	c.Cmpi(0, 8)
+	c.Bcond(lt, small)
+	c.Label(again)
 	for i := range 4 {
 		each(16, i)
 	}
 	on(64)
-	c.subi(0, 0, 8)
-	c.cmpi(0, 8)
-	c.bcond(ge, again)
-	c.label(small)
-	c.cmpi(0, 2)
-	c.bcond(lt, one)
-	c.label(two)
+	c.Subi(0, 0, 8)
+	c.Cmpi(0, 8)
+	c.Bcond(ge, again)
+	c.Label(small)
+	c.Cmpi(0, 2)
+	c.Bcond(lt, one)
+	c.Label(two)
 	each(16, 0)
 	on(16)
-	c.subi(0, 0, 2)
-	c.cmpi(0, 2)
-	c.bcond(ge, two)
-	c.label(one)
-	c.cmpi(0, 1)
-	c.bcond(lt, end)
+	c.Subi(0, 0, 2)
+	c.Cmpi(0, 2)
+	c.Bcond(ge, two)
+	c.Label(one)
+	c.Cmpi(0, 1)
+	c.Bcond(lt, end)
 	each(8, 0)
-	c.label(end)
+	c.Label(end)
 }
 
 // word gives the register with the result of x. Those from t on are free.

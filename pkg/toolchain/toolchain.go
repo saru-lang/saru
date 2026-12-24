@@ -18,6 +18,7 @@ import (
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
 	"github.com/saru-lang/saru/pkg/macho"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/pkg/verify"
 	"github.com/saru-lang/saru/std"
@@ -231,16 +232,16 @@ func executable(prog *core.Program, f *core.Fn, checkMemory bool, target string)
 	if target != MacOS && target != Linux {
 		return nil, fmt.Errorf("there is no target %s: name %s or %s", target, MacOS, Linux)
 	}
-	code, _, err := image(prog, f, arm64.Options{CheckMemory: checkMemory, Linux: target == Linux})
+	code, _, err := image(prog, f, native.Options{CheckMemory: checkMemory, Target: target})
 	return code, err
 }
 
-func image(prog *core.Program, f *core.Fn, o arm64.Options) ([]byte, []arm64.Mark, error) {
+func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.Mark, error) {
 	m, err := arm64.Program(prog, f, o)
 	if err != nil {
 		return nil, nil, err
 	}
-	if o.Linux {
+	if o.Target != MacOS {
 		return elf.Executable(m.Code), m.Marks, nil
 	}
 	return macho.Executable(m.Code, m.Needs), m.Marks, nil

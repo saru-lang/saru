@@ -9,9 +9,6 @@ import "slices"
 // words is Shift of a Map over elements of eight bytes.
 const words = 3
 
-// vectors is how many registers such a loop may use.
-const vectors = 16
-
 // across handles a loop that computes the elements of one sequence in place.
 func (n *induction) across() bool {
 	count := n.counted()
@@ -151,7 +148,7 @@ func (l *lanes) lane(v *Value, part func(*Value) *Lane) *Lane {
 }
 
 func (l *lanes) roomy(body *Lane) bool {
-	return l.size <= 40 && body.Depth()+len(l.bases)+len(l.params) <= vectors && len(l.bases)+len(l.params) <= 8
+	return l.size <= 40 && body.Depth()+len(l.bases)+len(l.params) <= l.limits.Words && len(l.bases)+len(l.params) <= 8 && 2+len(l.bases) <= l.limits.General
 }
 
 // Depth is how many registers a Lane over words needs on the way. Its second

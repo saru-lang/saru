@@ -100,7 +100,7 @@ func (n *induction) jam() *Block {
 	}
 
 	for times := 4; times > 1; times /= 2 {
-		if body, more := work.Lane.repeat(times, own, bases, params, n.outside); body.fit(more) {
+		if body, more := work.Lane.repeat(times, own, bases, params, n.outside); body.fit(more, n.limits) {
 			return n.ahead(work, state, count, body, more, times)
 		}
 	}
@@ -123,10 +123,10 @@ func (x *Lane) visit(see func(*Lane)) {
 	x.Z.visit(see)
 }
 
-func (x *Lane) fit(n needs) bool {
+func (x *Lane) fit(n needs, limits Limits) bool {
 	size := 0
 	x.visit(func(*Lane) { size++ })
-	return size <= 60 && x.Depth()+len(n.bases)+len(n.params) <= vectors && 2+len(n.bases)+len(n.params) <= 12
+	return size <= 60 && x.Depth()+len(n.bases)+len(n.params) <= limits.Words && 2+len(n.bases)+len(n.params) <= 12 && 2+len(n.bases) <= limits.General
 }
 
 // repeat gives a Lane that does what x does so many times. The base own holds

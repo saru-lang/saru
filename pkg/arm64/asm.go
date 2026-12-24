@@ -1,37 +1,41 @@
-// Package arm64 turns optimised programs into machine code.
 package arm64
 
 import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+
+	"github.com/saru-lang/saru/pkg/native"
 )
 
-type reg uint32
+type (
+	reg  = native.Reg
+	cond = native.Cond
+)
 
 const (
-	fp reg = 29
-	lr reg = 30
-	sp reg = 31
-	zr reg = 31
+	lr     = native.Link
+	sp     = native.SP
+	zr     = native.Zero
+	vector = native.Vector
+
+	eq = native.Eq
+	ne = native.Ne
+	hs = native.Hs
+	lo = native.Lo
+	mi = native.Mi
+	vs = native.Vs
+	hi = native.Hi
+	ls = native.Ls
+	ge = native.Ge
+	lt = native.Lt
+	gt = native.Gt
+	le = native.Le
 )
 
-type cond uint32
-
-const (
-	eq cond = 0
-	ne cond = 1
-	hs cond = 2
-	hi cond = 8
-	ge cond = 10
-	gt cond = 12
-	lo cond = 3
-	ls cond = 9
-	lt cond = 11
-	le cond = 13
-	mi cond = 4
-	vs cond = 6
-)
+// field is the number of a register within an instruction, where the stack and
+// 0 share one, and floats begin at 0 again.
+func field(r reg) uint32 { return uint32(r) & 31 }
 
 type fixup struct {
 	at    int
@@ -43,121 +47,110 @@ type asm struct {
 	code   []uint32
 	labels map[string]int
 	fixups []fixup
-	count  int
 	linux  bool
 }
 
 func (a *asm) emit(w uint32)     { a.code = append(a.code, w) }
-func (a *asm) label(name string) { a.labels[name] = len(a.code) }
-func (a *asm) unique(s string) string {
-	a.count++
-	return fmt.Sprintf(".%s%d", s, a.count)
-}
-
+func (a *asm) Label(name string) { a.labels[name] = len(a.code) }
 func (a *asm) jump(form byte, word uint32, label string) {
 	a.fixups = append(a.fixups, fixup{len(a.code), label, form})
 	a.emit(word)
 }
 
-func (a *asm) b(l string)             { a.jump('b', 0x14000000, l) }
-func (a *asm) bl(l string)            { a.jump('b', 0x94000000, l) }
-func (a *asm) bcond(c cond, l string) { a.jump('c', 0x54000000|uint32(c), l) }
-func (a *asm) cbz(r reg, l string)    { a.jump('c', 0xB4000000|uint32(r), l) }
-func (a *asm) cbnz(r reg, l string)   { a.jump('c', 0xB5000000|uint32(r), l) }
+func (a *asm) B(l string)             { a.jump('b', 0x14000000, l) }
+func (a *asm) Bl(l string)            { a.jump('b', 0x94000000, l) }
+func (a *asm) Bcond(c cond, l string) { a.jump('c', 0x54000000|uint32(c), l) }
+func (a *asm) Cbz(r reg, l string)    { a.jump('c', 0xB4000000|field(r), l) }
+func (a *asm) Cbnz(r reg, l string)   { a.jump('c', 0xB5000000|field(r), l) }
 
-func (a *asm) rrr(op uint32, d, n, m reg) { a.emit(op | uint32(m)<<16 | uint32(n)<<5 | uint32(d)) }
-func (a *asm) add(d, n, m reg)            { a.rrr(0x8B000000, d, n, m) }
-func (a *asm) sub(d, n, m reg)            { a.rrr(0xCB000000, d, n, m) }
-func (a *asm) mul(d, n, m reg)            { a.rrr(0x9B007C00, d, n, m) }
+func (a *asm) rrr(op uint32, d, n, m reg) { a.emit(op | field(m)<<16 | field(n)<<5 | field(d)) }
+func (a *asm) Add(d, n, m reg)            { a.rrr(0x8B000000, d, n, m) }
+func (a *asm) Sub(d, n, m reg)            { a.rrr(0xCB000000, d, n, m) }
+func (a *asm) Mul(d, n, m reg)            { a.rrr(0x9B007C00, d, n, m) }
 func (a *asm) sdiv(d, n, m reg)           { a.rrr(0x9AC00C00, d, n, m) }
-func (a *asm) udiv(d, n, m reg)           { a.rrr(0x9AC00800, d, n, m) }
-func (a *asm) msub(d, n, m, s reg)        { a.rrr(0x9B008000|uint32(s)<<10, d, n, m) }
-func (a *asm) mov(d, m reg)               { a.rrr(0xAA0003E0, d, 0, m) }
-func (a *asm) cmp(n, m reg)               { a.rrr(0xEB000000, zr, n, m) }
-func (a *asm) subs(d, n, m reg)           { a.rrr(0xEB000000, d, n, m) }
-func (a *asm) cset(d reg, c cond)         { a.emit(0x9A9F07E0 | (uint32(c)^1)<<12 | uint32(d)) }
-func (a *asm) addSP(d, n, m reg)          { a.rrr(0x8B206000, d, n, m) }
-func (a *asm) subSP(d, n, m reg)          { a.rrr(0xCB206000, d, n, m) }
+func (a *asm) Udiv(d, n, m reg)           { a.rrr(0x9AC00800, d, n, m) }
+func (a *asm) Msub(d, n, m, s reg)        { a.rrr(0x9B008000|field(s)<<10, d, n, m) }
+func (a *asm) Mov(d, m reg) {
+	switch {
+	case !d.Float() && !m.Float():
+		a.rrr(0xAA0003E0, d, 0, m)
+	case !d.Float():
+		a.fmovX(d, m)
+	case !m.Float():
+		a.one(0x9E670000, d, m) // fmov d, x
+	default:
+		a.one(0x1E604000, d, m) // fmov d, d
+	}
+}
+func (a *asm) Cmp(n, m reg)       { a.rrr(0xEB000000, zr, n, m) }
+func (a *asm) subs(d, n, m reg)   { a.rrr(0xEB000000, d, n, m) }
+func (a *asm) cset(d reg, c cond) { a.emit(0x9A9F07E0 | (uint32(c)^1)<<12 | field(d)) }
+func (a *asm) addSP(d, n, m reg)  { a.rrr(0x8B206000, d, n, m) }
+func (a *asm) SubSP(d, n, m reg)  { a.rrr(0xCB206000, d, n, m) }
 
 func (a *asm) imm12(op uint32, d, n reg, imm int) {
 	if imm < 0 || imm > 4095 {
 		panic("immediate out of range")
 	}
-	a.emit(op | uint32(imm)<<10 | uint32(n)<<5 | uint32(d))
+	a.emit(op | uint32(imm)<<10 | field(n)<<5 | field(d))
 }
-func (a *asm) addi(d, n reg, imm int) { a.imm12(0x91000000, d, n, imm) }
-func (a *asm) subi(d, n reg, imm int) { a.imm12(0xD1000000, d, n, imm) }
-func (a *asm) cmpi(n reg, imm int)    { a.imm12(0xF1000000, zr, n, imm) }
+func (a *asm) Addi(d, n reg, imm int) { a.imm12(0x91000000, d, n, imm) }
+func (a *asm) Subi(d, n reg, imm int) { a.imm12(0xD1000000, d, n, imm) }
+func (a *asm) Cmpi(n reg, imm int)    { a.imm12(0xF1000000, zr, n, imm) }
 
-func (a *asm) ldr(t, n reg, slot int) { a.imm12(0xF9400000, t, n, slot) }
-func (a *asm) str(t, n reg, slot int) { a.imm12(0xF9000000, t, n, slot) }
-func (a *asm) ldrb(t, n reg, off int) { a.imm12(0x39400000, t, n, off) }
-func (a *asm) strb(t, n reg, off int) { a.imm12(0x39000000, t, n, off) }
-func (a *asm) ldrIndex(t, n, m reg)   { a.rrr(0xF8607800, t, n, m) }
-func (a *asm) strIndex(t, n, m reg)   { a.rrr(0xF8207800, t, n, m) }
-func (a *asm) push(r reg)             { a.emit(0xF81F0FE0 | uint32(r)) }
-func (a *asm) pop(r reg)              { a.emit(0xF84107E0 | uint32(r)) }
-func (a *asm) ret()                   { a.emit(0xD65F03C0) }
+// Ldr and Str take registers of either kind.
+func (a *asm) Ldr(t, n reg, slot int) { a.imm12(either(0xF9400000, t), t, n, slot) }
+func (a *asm) Str(t, n reg, slot int) { a.imm12(either(0xF9000000, t), t, n, slot) }
 
-// invoke calls the system by the number of a call. A failure leaves minus the
-// number of the error in x0.
-func (a *asm) invoke(number int) {
+func either(op uint32, r reg) uint32 {
+	if r.Float() {
+		op |= 1 << 26
+	}
+	return op
+}
+
+func (a *asm) Ldrb(t, n reg, off int) { a.imm12(0x39400000, t, n, off) }
+func (a *asm) Strb(t, n reg, off int) { a.imm12(0x39000000, t, n, off) }
+func (a *asm) LdrIndex(t, n, m reg)   { a.rrr(0xF8607800, t, n, m) }
+func (a *asm) StrIndex(t, n, m reg)   { a.rrr(0xF8207800, t, n, m) }
+func (a *asm) Ret()                   { a.emit(0xD65F03C0) }
+
+func (a *asm) Invoke(number int) {
 	if a.linux {
-		a.load(8, uint64(number))
+		a.Load(8, uint64(number))
 		a.emit(0xD4000001)
 		return
 	}
-	a.load(16, uint64(number))
+	a.Load(16, uint64(number))
 	a.emit(0xD4001001)
 	a.rrr(0xDA800400|uint32(lo)<<12, 0, 0, 0) // csneg x0, x0, x0, lo
 }
 
-// syscall is for the runtime itself. A failure sets the carry flag and leaves
-// its number in x0.
-func (a *asm) syscall(n int) {
+func (a *asm) Syscall(n int) {
 	if !a.linux {
-		a.load(16, uint64(numbers[n][0]))
+		a.Load(16, uint64(numbers[n][0]))
 		a.emit(0xD4001001)
 		return
 	}
-	a.mov(17, 8)
-	a.load(8, uint64(numbers[n][1]))
+	a.Mov(17, 8)
+	a.Load(8, uint64(numbers[n][1]))
 	a.emit(0xD4000001)
-	a.mov(8, 17)
-	a.cmni(0, 4095)
+	a.Mov(8, 17)
+	a.Cmni(0, 4095)
 	a.rrr(0xDA800400|uint32(lo)<<12, 0, 0, 0) // csneg x0, x0, x0, lo
 }
 
-// What the runtime asks the system for.
-const (
-	sysExit = iota
-	sysRead
-	sysWrite
-	sysOpen
-	sysMmap
-	sysMunmap
-	sysFstat
-	sysEntropy
-	sysSignal
-	sysAffinity
-	sysClone
-	sysLeave
-	sysFutex
-	sysTimer
-	sysAltStack
-)
-
 // numbers gives the number of each call on macOS and on Linux.
 var numbers = [][2]int{
-	sysExit: {1, 94}, sysRead: {3, 63}, sysWrite: {4, 64}, sysOpen: {5, 56}, sysMmap: {197, 222}, sysMunmap: {73, 215},
-	sysFstat: {339, 80}, sysEntropy: {500, 278}, sysSignal: {0, 134}, sysAffinity: {0, 123},
-	sysClone: {0, 220}, sysLeave: {0, 93}, sysFutex: {0, 98}, sysTimer: {83, 103}, sysAltStack: {53, 132},
+	native.SysExit: {1, 94}, native.SysRead: {3, 63}, native.SysWrite: {4, 64}, native.SysOpen: {5, 56}, native.SysMmap: {197, 222}, native.SysMunmap: {73, 215},
+	native.SysFstat: {339, 80}, native.SysEntropy: {500, 278}, native.SysSignal: {0, 134}, native.SysAffinity: {0, 123},
+	native.SysClone: {0, 220}, native.SysLeave: {0, 93}, native.SysFutex: {0, 98}, native.SysTimer: {83, 103}, native.SysAltStack: {53, 132},
 }
 
-// load puts a constant in a register, in as few instructions as it can.
-func (a *asm) load(d reg, v uint64) {
+// Load puts a constant in a register, in as few instructions as it can.
+func (a *asm) Load(d reg, v uint64) {
 	if n, ok := bitmask(v); ok && v>>16 != 0 {
-		a.emit(0xB2000000 | n<<10 | 31<<5 | uint32(d))
+		a.emit(0xB2000000 | n<<10 | 31<<5 | field(d))
 		return
 	}
 	zeros, ones := 0, 0
@@ -179,14 +172,14 @@ func (a *asm) load(d reg, v uint64) {
 		switch {
 		case part == skip:
 		case !done:
-			a.emit(first | i<<21 | uint32(part^skip)<<5 | uint32(d))
+			a.emit(first | i<<21 | uint32(part^skip)<<5 | field(d))
 			done = true
 		default:
-			a.emit(0xF2800000 | i<<21 | uint32(part)<<5 | uint32(d))
+			a.emit(0xF2800000 | i<<21 | uint32(part)<<5 | field(d))
 		}
 	}
 	if !done {
-		a.emit(first | uint32(d))
+		a.emit(first | field(d))
 	}
 }
 
@@ -223,32 +216,37 @@ func bitmask(v uint64) (uint32, bool) {
 	return 0, false
 }
 
-func (a *asm) andi(d, n reg, mask uint32) { a.emit(0x92000000 | mask<<10 | uint32(n)<<5 | uint32(d)) }
-func (a *asm) and(d, n, m reg)            { a.rrr(0x8A000000, d, n, m) }
-func (a *asm) orr(d, n, m reg)            { a.rrr(0xAA000000, d, n, m) }
-func (a *asm) eor(d, n, m reg)            { a.rrr(0xCA000000, d, n, m) }
-func (a *asm) lsl(d, n, m reg)            { a.rrr(0x9AC02000, d, n, m) }
-func (a *asm) lsr(d, n, m reg)            { a.rrr(0x9AC02400, d, n, m) }
-func (a *asm) lsli(d, n reg, by int) {
-	a.emit(0xD3400000 | uint32((64-by)%64)<<16 | uint32(63-by)<<10 | uint32(n)<<5 | uint32(d))
+func (a *asm) Andi(d, n reg, imm uint64) {
+	a.emit(0x92000000 | must(bitmask(imm))<<10 | field(n)<<5 | field(d))
 }
-func (a *asm) lsri(d, n reg, by int) {
-	a.emit(0xD340FC00 | uint32(by)<<16 | uint32(n)<<5 | uint32(d))
+func (a *asm) And(d, n, m reg) { a.rrr(0x8A000000, d, n, m) }
+func (a *asm) Orr(d, n, m reg) { a.rrr(0xAA000000, d, n, m) }
+func (a *asm) Eor(d, n, m reg) { a.rrr(0xCA000000, d, n, m) }
+func (a *asm) Lsl(d, n, m reg) { a.rrr(0x9AC02000, d, n, m) }
+func (a *asm) Lsr(d, n, m reg) { a.rrr(0x9AC02400, d, n, m) }
+func (a *asm) Lsli(d, n reg, by int) {
+	a.emit(0xD3400000 | uint32((64-by)%64)<<16 | uint32(63-by)<<10 | field(n)<<5 | field(d))
+}
+func (a *asm) Lsri(d, n reg, by int) {
+	a.emit(0xD340FC00 | uint32(by)<<16 | field(n)<<5 | field(d))
 }
 func (a *asm) umulh(d, n, m reg)            { a.rrr(0x9BC07C00, d, n, m) }
-func (a *asm) madd(d, n, m, s reg)          { a.rrr(0x9B000000|uint32(s)<<10, d, n, m) }
-func (a *asm) addShift(d, n, m reg, by int) { a.rrr(0x8B000000|uint32(by)<<10, d, n, m) }
+func (a *asm) Madd(d, n, m, s reg)          { a.rrr(0x9B000000|field(s)<<10, d, n, m) }
+func (a *asm) AddShift(d, n, m reg, by int) { a.rrr(0x8B000000|uint32(by)<<10, d, n, m) }
 func (a *asm) addShiftRight(d, n, m reg, by int) {
 	a.rrr(0x8B400000|uint32(by)<<10, d, n, m)
 }
-func (a *asm) csel(d, n, m reg, c cond) { a.rrr(0x9A800000|uint32(c)<<12, d, n, m) }
-func (a *asm) clz(d, n reg)             { a.emit(0xDAC01000 | uint32(n)<<5 | uint32(d)) }
-func (a *asm) cmni(n reg, imm int)      { a.imm12(0xB1000000, zr, n, imm) }
+func (a *asm) Csel(d, n, m reg, c cond) { a.rrr(0x9A800000|uint32(c)<<12, d, n, m) }
+func (a *asm) Clz(d, n reg)             { a.emit(0xDAC01000 | field(n)<<5 | field(d)) }
+func (a *asm) Cmni(n reg, imm int)      { a.imm12(0xB1000000, zr, n, imm) }
 
 // near loads and stores size bytes at a small distance from n.
 func (a *asm) near(op uint32, t, n reg, off int) {
-	a.emit(op | uint32(off&0x1FF)<<12 | uint32(n)<<5 | uint32(t))
+	a.emit(op | uint32(off&0x1FF)<<12 | field(n)<<5 | field(t))
 }
+
+func (a *asm) LdrNear(t, n reg, off int) { a.near(loadX, t, n, off) }
+func (a *asm) StrNear(t, n reg, off int) { a.near(storeX, t, n, off) }
 
 const (
 	loadX  = 0xF8400000
@@ -261,8 +259,14 @@ const (
 	storeQ = 0x3C800000
 )
 
-// bytes places data between functions, aligned to an instruction.
-func (a *asm) bytes(s string) {
+// Word places data ahead of a function.
+func (a *asm) Word(n uint64) { a.emit(uint32(n)); a.emit(uint32(n >> 32)) }
+
+// Here is the number of the next instruction.
+func (a *asm) Here() int { return len(a.code) }
+
+// Bytes places data between functions, aligned to an instruction.
+func (a *asm) Bytes(s string) {
 	for len(s)%4 != 0 {
 		s += "\x00"
 	}
@@ -271,17 +275,17 @@ func (a *asm) bytes(s string) {
 	}
 }
 
-// adr loads the address of a label, which must be within a megabyte.
-func (a *asm) adr(d reg, l string) { a.jump('a', 0x10000000|uint32(d), l) }
+// Adr loads the address of a label, which must be within a megabyte.
+func (a *asm) Adr(d reg, l string) { a.jump('a', 0x10000000|field(d), l) }
 
-func (a *asm) ldrbIndex(t, n, m reg) { a.rrr(0x38606800, t, n, m) }
-func (a *asm) strbIndex(t, n, m reg) { a.rrr(0x38206800, t, n, m) }
+func (a *asm) LdrbIndex(t, n, m reg) { a.rrr(0x38606800, t, n, m) }
+func (a *asm) StrbIndex(t, n, m reg) { a.rrr(0x38206800, t, n, m) }
 
-func (a *asm) finish() ([]byte, error) {
+func (a *asm) finish() ([]byte, func(int) int, error) {
 	for _, f := range a.fixups {
 		to, ok := a.labels[f.label]
 		if !ok {
-			return nil, fmt.Errorf("undefined label %s", f.label)
+			return nil, nil, fmt.Errorf("undefined label %s", f.label)
 		}
 		off := to - f.at
 		limit, shift := 1<<25, 0
@@ -290,13 +294,13 @@ func (a *asm) finish() ([]byte, error) {
 		}
 		if f.form == 'a' {
 			if off < -1<<18 || off >= 1<<18 {
-				return nil, fmt.Errorf("data %s is too far", f.label)
+				return nil, nil, fmt.Errorf("data %s is too far", f.label)
 			}
 			a.code[f.at] |= uint32(off) & (1<<19 - 1) << 5
 			continue
 		}
 		if off < -limit || off >= limit {
-			return nil, fmt.Errorf("jump to %s is too far", f.label)
+			return nil, nil, fmt.Errorf("jump to %s is too far", f.label)
 		}
 		a.code[f.at] |= uint32(off) & uint32(2*limit-1) << shift
 	}
@@ -304,5 +308,5 @@ func (a *asm) finish() ([]byte, error) {
 	for _, w := range a.code {
 		out = binary.LittleEndian.AppendUint32(out, w)
 	}
-	return out, nil
+	return out, func(at int) int { return 4 * at }, nil
 }

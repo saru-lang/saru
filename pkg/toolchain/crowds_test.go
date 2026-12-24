@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -236,7 +236,7 @@ func TestDepths(t *testing.T) {
 		}
 	}
 	var exit *exec.ExitError
-	if _, err := output(t, exe, "0", "100000000"); !errors.As(err, &exit) || exit.ExitCode() != arm64.ExitNoStack {
+	if _, err := output(t, exe, "0", "100000000"); !errors.As(err, &exit) || exit.ExitCode() != native.ExitNoStack {
 		t.Errorf("got %v", err)
 	}
 }

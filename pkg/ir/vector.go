@@ -270,12 +270,19 @@ func (l *lanes) node(op Op, x, y *Lane) *Lane {
 
 func constant(n int64) *Lane { return &Lane{Op: Const, N: int(n & 255)} }
 
-// laneRegisters is how many registers a Lane may take.
-const laneRegisters = 11
+// Limits say how far a processor goes with loops that work on several elements
+// at once.
+type Limits struct {
+	Reach   int // the bytes that it computes at once
+	Bytes   int // how many registers a Lane over bytes may take
+	Words   int // the same for elements of eight bytes
+	General int // how many words a loop may keep apart from that, such as addresses
+}
 
 // fits says that there are enough registers for all that body needs at once:
-// its constants, its arguments, and what is computed on the way.
-func (l *lanes) fits(body *Lane) bool {
+// its constants, its arguments, and what is computed on the way. The loop has
+// so many words besides the addresses that it reads from.
+func (l *lanes) fits(body *Lane, words int) bool {
 	constants := map[int]bool{}
 	tables := 0
 	var depth func(x *Lane) int
@@ -295,7 +302,7 @@ func (l *lanes) fits(body *Lane) bool {
 		return max(2, depth(x.X), 1+depth(x.Y), 2+depth(x.Z))
 	}
 	n := depth(body)
-	return l.size <= 40 && n+tables+len(constants)+len(l.bases)+len(l.params) <= laneRegisters && len(l.bases)+len(l.params) <= 8
+	return l.size <= 40 && n+tables+len(constants)+len(l.bases)+len(l.params) <= l.limits.Bytes && len(l.bases)+len(l.params) <= 8 && words+len(l.bases) <= l.limits.General
 }
 
 func (v *Value) complete() bool {
@@ -605,7 +612,7 @@ func (n *induction) scan() bool {
 		return out
 	}
 	body := goes(n.head, true)
-	if bad || len(l.bases) == 0 || len(limits) == 0 || !l.fits(body) || body == always || body == never {
+	if bad || len(l.bases) == 0 || len(limits) == 0 || !l.fits(body, 1) || body == always || body == never {
 		return false
 	}
 	var t *Value
@@ -917,14 +924,14 @@ func (n *induction) fill() bool {
 			return false
 		}
 	}
-	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body) || !same && stride == 8 && !l.roomy(body) || !n.evenly(state) {
+	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body, 2) || !same && stride == 8 && !l.roomy(body) || !n.evenly(state) {
 		return false
 	}
 	t := n.rounds(count)
 	// Make room for all rounds at once, and for writing a little too much.
 	first := n.start(length)
 	n.cur = n.before
-	all := n.op(Add, n.op(Add, first, t), n.num(16/min(stride, 8)))
+	all := n.op(Add, n.op(Add, first, t), n.num(int64(n.limits.Reach)/min(stride, 8)))
 	x, more, y := n.before, n.block(), n.block()
 	more.sealed, y.sealed, more.Cold = true, true, true
 	x.Succs = nil
@@ -1029,7 +1036,7 @@ func (n *induction) fold() bool {
 	if two != nil {
 		known[n.next(two)] = true
 	}
-	if body == nil || len(l.bases) == 0 || len(l.checks) > 0 || !l.fits(body) || !n.evenly(known) {
+	if body == nil || len(l.bases) == 0 || len(l.checks) > 0 || !l.fits(body, 3) || !n.evenly(known) {
 		return false
 	}
 	t := n.rounds(count)

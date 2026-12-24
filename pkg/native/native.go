@@ -1,0 +1,231 @@
+package native
+
+import (
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/ir"
+)
+
+// Compiler writes a program with the help of a Processor.
+type Compiler struct {
+	Processor
+	*Traits
+	Linux bool // rather than macOS
+	Tidy  bool // the program checks its memory
+
+	funcs map[string]*ir.Func
+	// harms says which registers a function may change, once its code exists.
+	harms map[string]Regs
+	busy  map[string]bool
+	texts map[string]string
+	order []string
+	names int // that Unique gave
+	// Crewed says that the program may have several threads.
+	Crewed bool
+	// Tasked says that the program has tasks, and room how much of the stack
+	// each function needs.
+	Tasked   bool
+	room     map[string]int
+	profiled bool
+	Needs    []string // the functions of the system's library that the code calls
+	marks    []Mark
+
+	*allocation
+	frame int // bytes in the frame ahead of the saved registers
+	saved []Reg
+	where string
+	late  []func() // code that goes behind the function
+}
+
+// Options say what a program is made for.
+type Options struct {
+	CheckMemory bool   // overwrite freed memory and fail on a leak
+	Profile     bool   // write down where the program is, a thousand times a second
+	Target      string // the system and the processor
+}
+
+// Image is a program before it becomes a file.
+type Image struct {
+	Code  []byte
+	Needs []string // the functions of the system's library that the code calls
+	Marks []Mark   // in the order of the code
+}
+
+// Mark says what the code is for from At on, up to the next mark. A part of the
+// runtime has a name but no position.
+type Mark struct {
+	At int
+	ir.Place
+}
+
+// Program compiles the code that runs a fn as a command: it reads the
+// arguments, checks the precondition, calls the fn and prints the result.
+func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, processor func(*Compiler, []*ir.Func) Processor) (*Image, error) {
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target)
+	if err != nil {
+		return nil, err
+	}
+	c := &Compiler{
+		Traits: traits,
+		Linux:  o.Target != core.MacOS, Tidy: o.CheckMemory, profiled: o.Profile, funcs: map[string]*ir.Func{},
+		harms: map[string]Regs{}, busy: map[string]bool{}, room: map[string]int{}, texts: map[string]string{},
+	}
+	var wg sync.WaitGroup
+	for _, f := range funcs {
+		wg.Go(func() { ir.Optimize(f, traits.Limits) })
+		c.funcs[f.Name] = f
+	}
+	wg.Wait()
+	c.Tasked = c.funcs["~tasks.begin"] != nil
+	// A channel brings the scheduler, and so its threads, even if nothing is started.
+	c.Crewed = c.Tasked || hasCrew(funcs)
+	c.Processor = processor(c, funcs)
+	c.start()
+	for _, f := range funcs {
+		c.function(f)
+	}
+	c.runtime()
+	for _, s := range c.order {
+		c.Label(c.texts[s])
+		c.Bytes(s)
+	}
+	code, at, err := c.Finish()
+	for i := range c.marks {
+		c.marks[i].At = at(c.marks[i].At)
+	}
+	return &Image{code, c.Needs, c.marks}, err
+}
+
+// Unique makes a name for a label.
+func (c *Compiler) Unique(s string) string {
+	c.names++
+	return fmt.Sprintf(".%s%d", s, c.names)
+}
+
+// Data gives the label of bytes that lie in the program.
+func (c *Compiler) Data(s string) string {
+	name, ok := c.texts[s]
+	if !ok {
+		name = fmt.Sprintf("text %d", len(c.texts))
+		c.texts[s] = name
+		c.order = append(c.order, s)
+	}
+	return name
+}
+
+// After has code written behind that of the function.
+func (c *Compiler) After(run func()) {
+	place := c.marks[len(c.marks)-1].Place
+	c.late = append(c.late, func() { c.mark(place); run() })
+}
+
+// mark says what the code that follows is for.
+func (c *Compiler) mark(p ir.Place) {
+	if n := len(c.marks); n == 0 || c.marks[n-1].Place != p {
+		c.marks = append(c.marks, Mark{c.Here(), p})
+	}
+}
+
+// function writes the code of f after that of the functions it calls, so that
+// it knows which registers they leave alone.
+func (c *Compiler) function(f *ir.Func) {
+	if c.busy[f.Name] {
+		return
+	}
+	c.busy[f.Name] = true
+	harms := Regs(0)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ir.Call && v.Sym[0] != '.' {
+				c.function(c.funcs[v.Sym])
+			}
+		}
+	}
+	anything := Set(c.Quick...) | AllVectors
+	known := func(sym string) Regs {
+		if h, ok := c.harms[sym]; ok {
+			return h
+		}
+		return anything
+	}
+	c.allocation = allocate(f, known, c.Processor, c.Traits)
+	area := int64(0)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			harms |= c.harm(v, known)
+			if v.Op == ir.Call {
+				area = max(area, v.Imm)
+				harms |= First(len(c.results[v]))
+			}
+		}
+		harms |= First(len(b.Out))
+	}
+	c.harms[f.Name] = (harms | c.used | First(f.Params)) & anything
+	c.saved = nil
+	for _, r := range c.Kept {
+		if c.used.has(r) {
+			c.saved = append(c.saved, r)
+		}
+	}
+	if !c.leaf && c.Pushes == 0 {
+		c.saved = append(c.saved, Link)
+	}
+	c.frame = int(area) + 8*c.slots
+	c.where = "fn " + f.Name
+	if c.Tasked {
+		need := c.need(f)
+		c.room[f.Name] = need
+		if f.Task {
+			if c.Tidy && need != unknown {
+				need += 16 // for the mark that guard leaves
+			}
+			// The scheduler reads this ahead of the code.
+			c.Word(uint64(uint32(need % unknown)))
+		}
+	}
+	c.Label(c.where)
+	c.mark(ir.Place{Fn: f.Name})
+	if f.Deep {
+		c.StackLow("no stack")
+	}
+	c.Adjust(-c.size())
+	c.Keep(c.saved, (c.frame+7)/8, false)
+	var in []move
+	for _, v := range f.Blocks[0].Values {
+		if l := c.lives[v]; v.Op == ir.Param && l != nil {
+			in = append(in, move{to: l, from: Reg(v.Imm)})
+		}
+	}
+	c.moves(in)
+	// Blocks without instructions are passed over by the jumps to them.
+	order := slices.DeleteFunc(slices.Clone(f.Blocks), func(b *ir.Block) bool { return b != f.Blocks[0] && c.empty(b) })
+	for i, b := range order {
+		c.Label(c.at(b))
+		var next *ir.Block
+		if i+1 < len(order) {
+			next = order[i+1]
+		}
+		for _, v := range b.Values {
+			c.value(v)
+		}
+		c.end(b, next)
+	}
+	for i := 0; i < len(c.late); i++ {
+		c.late[i]() // which may add more
+	}
+	c.late = nil
+}
+
+// Listing shows the code of a program before it becomes instructions.
+func Listing(prog *core.Program, entry *core.Fn, limits ir.Limits) (string, error) {
+	funcs, err := ir.Compile(prog, entry, false, core.MacOS)
+	out := ""
+	for _, f := range funcs {
+		ir.Optimize(f, limits)
+		out += f.String() + "\n"
+	}
+	return out, err
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -265,7 +266,7 @@ func TestWideLoops(t *testing.T) {
 	for _, l := range loops {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
-			list, err := arm64.Listing(prog, prog.Fn(l.name))
+			list, err := native.Listing(prog, prog.Fn(l.name), arm64.Traits.Limits)
 			if err != nil {
 				t.Fatal(err)
 			}

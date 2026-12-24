@@ -1,4 +1,4 @@
-package arm64
+package native
 
 import (
 	"math"
@@ -7,51 +7,6 @@ import (
 	"github.com/saru-lang/saru/pkg/ir"
 )
 
-// Registers x0 to x14 are free to use, and what a function does to them is
-// known to its callers. A function keeps x19 to x27 and x29 as it found them.
-// x15 to x17 hold values that have no register while they are used, x28
-// points at the state of the heap, and x18 belongs to the system.
-var (
-	quick = []reg{8, 9, 10, 11, 12, 13, 14, 7, 6, 5, 4, 3, 2, 1, 0}
-	kept  = []reg{19, 20, 21, 22, 23, 24, 25, 26, 27, 29}
-)
-
-// Floats live in vector registers. As the place of a value, v0 is number 32,
-// and so on. No function keeps them for its caller. v13 to v15 hold floats that
-// have no register while they are used, and those from firstPin on may be taken
-// by constants.
-const (
-	vector  reg = 32
-	scratch reg = vector + 13
-)
-
-// floats lists the registers for floats, given how many constants have one.
-func floats(pinned int) (out []reg) {
-	for r := range reg(32) {
-		if r < 13 || int(r) >= firstPin+pinned {
-			out = append(out, vector+r)
-		}
-	}
-	return out
-}
-
-type regs uint64
-
-func (s regs) has(r reg) bool { return s>>r&1 != 0 }
-func set(rs ...reg) (s regs) {
-	for _, r := range rs {
-		s |= 1 << r
-	}
-	return s
-}
-
-var (
-	allVectors = regs(1<<32-1) << vector
-	anything   = set(quick...) | allVectors
-)
-
-func first(n int) regs { return regs(1)<<n - 1 }
-
 // span is a half-open range of positions in the code.
 type span struct{ from, to int }
 
@@ -59,21 +14,30 @@ type span struct{ from, to int }
 type life struct {
 	spans  []span
 	cost   float64
-	hints  []reg
+	hints  []Reg
+	near   []*life // which would like the same register
 	float  bool
-	reg    reg // none when it has a slot
+	reg    Reg // none when it has a slot
 	slot   int
 	parent *life
 	value  *ir.Value
 }
-
-const none reg = 255
 
 func (l *life) root() *life {
 	for l.parent != nil {
 		l = l.parent
 	}
 	return l
+}
+
+// beside gives the registers of the lives near l that have one.
+func (l *life) beside() (out []Reg) {
+	for _, m := range l.near {
+		if m.reg != none {
+			out = append(out, m.reg)
+		}
+	}
+	return out
 }
 
 func overlap(a, b []span) bool {
@@ -115,39 +79,16 @@ type allocation struct {
 	fused   map[*ir.Value]bool
 	results map[*ir.Value][]*ir.Value
 	slots   int
-	used    regs
+	used    Regs
 	leaf    bool
 	floats  map[*ir.Value]bool
-	quickly []reg // the registers for floats
+	proc    Processor
+	traits  *Traits
 }
 
-// constant says that an operand is part of the instruction.
-func constant(v *ir.Value, at int) bool {
-	a := v.Args[at]
-	if a.Op != ir.Const {
-		return false
-	}
-	n := a.Imm
-	small := n > -4096 && n < 4096
-	switch v.Op {
-	case ir.Add, ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule:
-		return at == 1 && (small || v.Op == ir.Add && n > 0 && n&4095 == 0 && n>>12 < 4096) ||
-			at == 0 && n == 0
-	case ir.Shl, ir.Shr:
-		return at == 1
-	case ir.And, ir.Or, ir.Xor:
-		_, ok := bitmask(uint64(n))
-		return at == 1 && ok
-	case ir.Store:
-		return at == 0 && n == 0
-	case ir.Select:
-		return at > 0 && n == 0
-	case ir.Sub, ir.Neg:
-		return n == 0
-	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Same, ir.Digest, ir.Copy, ir.Phi, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask, ir.Machine:
-		return true
-	}
-	return false
+// constant says that an operand is a number that needs no register.
+func (a *allocation) constant(v *ir.Value, at int) bool {
+	return v.Args[at].Op == ir.Const && (passes(v) || v.Op == ir.Phi) || a.proc.Constant(v, at)
 }
 
 func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.Start && !a.fused[v] }
@@ -155,7 +96,7 @@ func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.St
 // reads lists the values that must be in place for v to run.
 func (a *allocation) reads(v *ir.Value, visit func(*ir.Value)) {
 	for i, x := range v.Args {
-		if v.Op == ir.Result || constant(v, i) {
+		if v.Op == ir.Result || a.constant(v, i) {
 			continue
 		}
 		if a.fused[x] {
@@ -192,42 +133,31 @@ func (a *allocation) ends(b *ir.Block, visit func(*ir.Value)) {
 }
 
 // harm gives the registers that an instruction may change on its way.
-func harm(v *ir.Value, known func(string) regs) regs {
-	switch v.Op {
-	case ir.Call:
-		return known(v.Sym) | first(len(v.Args))
-	case ir.Alloc, ir.Free:
-		return first(4)
-	case ir.Copy:
-		if small(v) {
-			return 0
-		}
-		return first(4) | allVectors
-	case ir.Same, ir.Grow:
-		if v.Op == ir.Same && small(v) {
-			return set(vector + 12)
-		}
-		return first(5) | allVectors
-	case ir.Digest:
-		return first(6) | allVectors
-	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
-		return first(len(v.Args)+2) | allVectors
-	case ir.Machine:
-		if atomic(v) {
-			return first(6)
-		}
+func (a *allocation) harm(v *ir.Value, known func(string) Regs) Regs {
+	if v.Op == ir.Call {
+		return known(v.Sym) | First(len(v.Args))
 	}
-	return 0
+	return a.proc.Harm(v)
 }
 
-// small says that a copy or comparison is done in place.
-func small(v *ir.Value) bool {
+// passes says that an instruction takes its arguments from the first registers
+// and leaves its results there, or may do so.
+func passes(v *ir.Value) bool {
+	switch v.Op {
+	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask, ir.Machine:
+		return true
+	}
+	return false
+}
+
+// Small says that a copy or comparison is done in place.
+func Small(v *ir.Value) bool {
 	n := v.Args[2]
 	return n.Op == ir.Const && n.Imm <= 16
 }
 
-func allocate(f *ir.Func, known func(string) regs, floats []reg) *allocation {
-	a := &allocation{f: f, lives: map[*ir.Value]*life{}, fused: map[*ir.Value]bool{}, results: map[*ir.Value][]*ir.Value{}, leaf: true, quickly: floats}
+func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Traits) *allocation {
+	a := &allocation{f: f, lives: map[*ir.Value]*life{}, fused: map[*ir.Value]bool{}, results: map[*ir.Value][]*ir.Value{}, leaf: true, proc: proc, traits: traits}
 	a.classify()
 	a.fuse()
 	// The code is walked backwards to find where each value is still needed.
@@ -279,7 +209,7 @@ func allocate(f *ir.Func, known func(string) regs, floats []reg) *allocation {
 			}
 		}
 	}
-	fixed := map[reg][]span{}
+	fixed := map[Reg][]span{}
 	for i, b := range f.Blocks {
 		weight := math.Pow(10, float64(min(b.Depth, 6)))
 		if b.Cold {
@@ -317,16 +247,16 @@ func allocate(f *ir.Func, known func(string) regs, floats []reg) *allocation {
 			case ir.Param:
 				close(v, 0)
 				continue
-			case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask, ir.Machine:
+			}
+			if passes(v) {
 				for _, r := range a.results[v] {
 					close(r, at+1)
 				}
-				bad := harm(v, known)
-				a.leaf = a.leaf && ((v.Op == ir.Copy || v.Op == ir.Same) && small(v) || v.Op >= ir.Scan && v.Op <= ir.Mask || v.Op == ir.Machine)
-				for r := range reg(64) {
-					if bad.has(r) {
-						fixed[r] = append(fixed[r], span{at, at + 1})
-					}
+				a.leaf = a.leaf && ((v.Op == ir.Copy || v.Op == ir.Same) && Small(v) || v.Op >= ir.Scan && v.Op <= ir.Mask || v.Op == ir.Machine)
+			}
+			for r, bad := Reg(0), a.harm(v, known); bad != 0; r, bad = r+1, bad>>1 {
+				if bad&1 != 0 {
+					fixed[r] = append(fixed[r], span{at, at + 1})
 				}
 			}
 			close(v, at+1)
@@ -470,9 +400,9 @@ func (a *allocation) share() {
 // hint notes the registers that would save a move.
 func (a *allocation) hint() {
 	near := func(v *ir.Value, r int) {
-		if l := a.lives[v]; l != nil && r < len(quick) && !l.float {
+		if l := a.lives[v]; l != nil && r < len(a.traits.Quick) && !l.float {
 			l = l.root()
-			l.hints = append(l.hints, reg(r))
+			l.hints = append(l.hints, Reg(r))
 		}
 	}
 	for _, b := range a.f.Blocks {
@@ -493,12 +423,20 @@ func (a *allocation) hint() {
 		for i, v := range b.Out {
 			near(v, i)
 		}
+		for _, v := range b.Values {
+			for _, x := range a.proc.Beside(v) {
+				if l, m := a.lives[v], a.lives[x]; l != nil && m != nil && l.float == m.float {
+					l, m = l.root(), m.root()
+					l.near, m.near = append(l.near, m), append(m.near, l)
+				}
+			}
+		}
 	}
 }
 
 // color gives registers to the values that are used most for the room they
 // take, and slots in the frame to those that are left over.
-func (a *allocation) color(fixed map[reg][]span) {
+func (a *allocation) color(fixed map[Reg][]span) {
 	var all []*life
 	for _, l := range a.sorted() {
 		if l.parent == nil {
@@ -521,13 +459,14 @@ func (a *allocation) color(fixed map[reg][]span) {
 		}
 		return 0
 	})
-	taken := map[reg][]span{}
-	free := func(l *life, r reg) bool { return !overlap(l.spans, fixed[r]) && !overlap(l.spans, taken[r]) }
+	taken := map[Reg][]span{}
+	free := func(l *life, r Reg) bool { return !overlap(l.spans, fixed[r]) && !overlap(l.spans, taken[r]) }
+	floats := a.proc.Floats()
 	var slots [][]span
 	for _, l := range all {
-		choices := [][]reg{l.hints, quick, kept}
+		choices := [][]Reg{l.hints, l.beside(), a.traits.Quick, a.traits.Kept}
 		if l.float {
-			choices = [][]reg{a.quickly}
+			choices = [][]Reg{l.beside(), floats}
 		}
 		for _, rs := range choices {
 			for _, r := range rs {
@@ -542,7 +481,7 @@ func (a *allocation) color(fixed map[reg][]span) {
 		}
 		if l.reg != none {
 			taken[l.reg] = merge(taken[l.reg], l.spans)
-			a.used |= set(l.reg)
+			a.used |= Set(l.reg)
 			continue
 		}
 		if op := l.value.Op; (op == ir.Const || op == ir.Data || op == ir.Slot || op == ir.Code) && !a.shared(l) {

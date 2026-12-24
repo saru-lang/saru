@@ -19,6 +19,7 @@ import (
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
 	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/pkg/prover"
 	"github.com/saru-lang/saru/pkg/verify"
@@ -1559,7 +1560,7 @@ impl kept(n: int, step: int) -> List[int]:
 				continue
 			}
 			if f.Name == "floats" {
-				if list, err := arm64.Listing(prog, f); err != nil || strings.Count(list, "= map") != 8 {
+				if list, err := native.Listing(prog, f, arm64.Traits.Limits); err != nil || strings.Count(list, "= map") != 8 {
 					t.Errorf("%d loops of floats run two rounds at a time, not 8: %v", strings.Count(list, "= map"), err)
 				}
 			}
@@ -1612,7 +1613,7 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 		ok, _ := interp.Admits(prog, f.Implements, args)
 		if !ok {
 			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != arm64.ExitPrecondition {
+			if !errors.As(err, &exit) || exit.ExitCode() != native.ExitPrecondition {
 				t.Fatalf("%s %v: precondition not enforced: %v", f.Name, text, err)
 			}
 			continue
@@ -1712,7 +1713,7 @@ func TestStackEndsCleanly(t *testing.T) {
 		t.Fatalf("got %q, %v", out, err)
 	}
 	var exit *exec.ExitError
-	if _, err := exec.Command(exe, "100000000").Output(); !errors.As(err, &exit) || exit.ExitCode() != arm64.ExitNoStack {
+	if _, err := exec.Command(exe, "100000000").Output(); !errors.As(err, &exit) || exit.ExitCode() != native.ExitNoStack {
 		t.Fatalf("got %v", err)
 	}
 }

@@ -1,0 +1,620 @@
+package native
+
+import "github.com/saru-lang/saru/pkg/ir"
+
+const (
+	ExitBadArguments = ir.ExitBadArguments
+	ExitPrecondition = ir.ExitPrecondition
+	ExitNoMemory     = ir.ExitNoMemory
+	ExitNoStack      = ir.ExitNoStack
+	ExitLeak         = ir.ExitLeak
+)
+
+// x28 points at the state of the heap: a list of free blocks for each size,
+// the unused part of the current chunk, and the count of bytes in use.
+//
+// Blocks of up to 1 KB come in steps of 16 bytes, larger ones in powers of
+// two. A block beyond 1 MB has pages of its own. When a sequence grows beyond
+// 128 KB it gets far more addresses than it needs, which cost nothing until
+// they are written to, so that it hardly ever moves again. A process has room
+// for some 100,000 such sequences.
+const (
+	fine      = 64 // blocks of 16*n bytes are in list n
+	classes   = fine + 12
+	heapNext  = classes
+	heapEnd   = classes + 1
+	heapLive  = classes + 2
+	HeapStack = classes + 3
+	heapSeed  = classes + 4
+	heapWords = classes + 6
+	// The rest is there in a program with parallel calls.
+	heapCrew  = classes + 6
+	heapBusy  = classes + 7
+	heapSpare = classes + 8
+	heapLeft  = heapSpare + classes
+	// And these in a program with tasks.
+	HeapSelf = heapLeft + classes     // the worker
+	HeapLoop = heapLeft + classes + 1 // where its loop waits
+	heapPeer = heapLeft + classes + 2 // the heap of another thread
+
+	chunkSize = 1 << 20
+	farSize   = 1 << 17
+	reserved  = 1 << 30
+
+	// stackSize is what a program may use of the 8 MB that macOS gives it.
+	stackSize = 7 << 20
+)
+
+// start is where the program begins: x0 counts its arguments, x1 points at them.
+func (c *Compiler) start() {
+	c.Label("start")
+	c.mark(ir.Place{Fn: "starting"})
+	c.Begin()
+	if c.Linux {
+		// The count lies on the stack, and the arguments after it.
+		c.Addi(1, SP, 8)
+		c.Ldr(0, SP, 0)
+	}
+	c.Mov(19, 0)
+	c.Mov(20, 1)
+	c.Subi(SP, SP, 8*c.heapWords())
+	c.Addi(28, SP, 0)
+	for i := range c.heapWords() {
+		c.Str(Zero, 28, i)
+	}
+	if c.Crewed {
+		c.Subi(SP, SP, 8*crewWords)
+		c.Addi(0, SP, 0)
+		for i := 0; i < crewWords; i++ {
+			c.Str(Zero, 0, i)
+		}
+		c.Str(0, 28, heapCrew)
+	}
+	c.Strict()
+	c.Load(9, stackSize)
+	c.SubSP(9, SP, 9)
+	c.Str(9, 28, HeapStack)
+	c.Addi(0, 28, 8*heapSeed)
+	c.Load(1, 8)
+	c.Load(2, 0)
+	c.Syscall(SysEntropy)
+	if c.profiled {
+		if c.Tasked {
+			c.aside()
+		}
+		c.watch()
+	}
+	c.Pin()
+	c.Mov(0, 19)
+	c.Mov(1, 20)
+	if c.Tasked {
+		c.Mov(2, 1)
+		c.Mov(1, 0)
+		c.Adr(0, "program")
+		c.Bl(beginTasks)
+	}
+	c.Bl("fn main")
+}
+
+func (c *Compiler) heapWords() int {
+	if c.Tasked {
+		return heapPeer + 2 + c.Extra // an even number
+	}
+	if c.Crewed {
+		return heapLeft + classes + c.Extra
+	}
+	return heapWords + c.Extra
+}
+
+func (c *Compiler) quit(label string, code int) {
+	c.Label(label)
+	c.Load(0, uint64(code))
+	c.Syscall(SysExit)
+}
+
+func (c *Compiler) runtime() {
+	for _, part := range []struct {
+		name string
+		make func()
+	}{
+		{"allocating memory", c.alloc}, {"freeing memory", c.free}, {"growing a sequence", c.grow},
+		{"copying memory", c.copy}, {"comparing memory", c.same}, {"hashing", c.digest},
+		{"reading arguments", c.parse}, {"reading arguments", c.length}, {"printing", c.printInt},
+		{"reading a file", c.readFile}, {"writing", c.write}, {"calling the system", c.asked},
+	} {
+		c.mark(ir.Place{Fn: part.name})
+		part.make()
+	}
+	if c.Tasked {
+		c.mark(ir.Place{Fn: "starting threads"})
+		c.tasks()
+	} else if c.Crewed {
+		c.mark(ir.Place{Fn: "handing out parallel calls"})
+		c.crew()
+	}
+	c.mark(ir.Place{Fn: "ending"})
+	if c.profiled {
+		c.sample()
+	}
+	c.quit("no stack", ExitNoStack)
+	c.quit("no memory", ExitNoMemory)
+	c.quit("bad arguments", ExitBadArguments)
+	c.Label("leaks")
+	c.Ldr(1, 28, heapLive)
+	if c.Tasked {
+		c.leaks()
+	}
+	c.Cbnz(1, "leak")
+	c.Ret()
+	c.quit("leak", ExitLeak)
+	c.Label("exit")
+	c.Syscall(SysExit)
+}
+
+// class leaves in x2 the list for a block of size bytes and rounds size up to
+// what such a block has. It goes to large for a block with its own pages.
+func (c *Compiler) class(size Reg, large string) {
+	coarse, end := c.Unique("coarse"), c.Unique("classed")
+	c.Cmpi(size, 16*(fine-1))
+	c.Bcond(Hi, coarse)
+	c.Addi(size, size, 15)
+	c.Lsri(2, size, 4)
+	c.Lsli(size, 2, 4)
+	c.B(end)
+	c.Label(coarse)
+	c.Load(16, chunkSize)
+	c.Cmp(size, 16)
+	c.Bcond(Hi, large)
+	c.Subi(2, size, 1)
+	c.Clz(2, 2)
+	c.Load(16, 64)
+	c.Sub(2, 16, 2) // the power of two that the block takes, 10 to 20
+	c.Load(16, 1)
+	c.Lsl(size, 16, 2)
+	c.Addi(2, 2, fine-10)
+	c.Label(end)
+}
+
+func (c *Compiler) count(size Reg, sign int) {
+	if !c.Tidy {
+		return
+	}
+	c.Ldr(16, 28, heapLive)
+	if sign > 0 {
+		c.Add(16, 16, size)
+	} else {
+		c.Sub(16, 16, size)
+	}
+	c.Str(16, 28, heapLive)
+}
+
+// alloc returns x0 bytes of memory in x0, or 0 when none are asked for. It
+// changes x0 to x3.
+func (c *Compiler) alloc() {
+	c.Label("alloc")
+	c.Cbz(0, "allocated")
+	c.Mov(1, 0)
+	c.class(1, "alloc pages")
+	c.count(1, 1)
+	c.AddShift(3, 28, 2, 3)
+	c.Ldr(0, 3, 0)
+	c.Cbz(0, "fresh")
+	c.Label("found")
+	if c.Crewed {
+		c.Ldr(16, 3, heapLeft)
+		c.Addi(16, 16, 1)
+		c.Str(16, 3, heapLeft)
+	}
+	c.Ldr(16, 0, 0)
+	c.Str(16, 3, 0)
+	c.Label("allocated")
+	c.Ret()
+	c.Label("fresh")
+	if c.Crewed {
+		c.take("found")
+	}
+	c.Ldr(0, 28, heapNext)
+	c.Ldr(16, 28, heapEnd)
+	c.Add(3, 0, 1)
+	c.Cmp(3, 16)
+	c.Bcond(Hi, "chunk")
+	c.Str(3, 28, heapNext)
+	c.Ret()
+	c.Label("chunk")
+	c.saveAll()
+	c.Mov(19, 1)
+	c.Load(1, chunkSize)
+	c.mmap("no memory")
+	c.Load(5, chunkSize)
+	c.Add(4, 0, 5)
+	c.Str(4, 28, heapEnd)
+	c.Add(6, 0, 19)
+	c.Str(6, 28, heapNext)
+	c.Mov(1, 0)
+	c.loadAll()
+	c.Mov(0, 1)
+	c.Ret()
+	c.Label("alloc pages")
+	c.saveAll()
+	c.pages(1)
+	c.count(1, 1)
+	c.mmap("no memory")
+	c.Mov(1, 0)
+	c.loadAll()
+	c.Mov(0, 1)
+	c.Ret()
+}
+
+// pages rounds a size up to whole pages.
+func (c *Compiler) pages(r Reg) {
+	bits := 14
+	if c.Linux {
+		bits = 16 // the largest that Linux has
+	}
+	c.Load(16, 1<<bits-1)
+	c.Add(r, r, 16)
+	c.Lsri(r, r, bits)
+	c.Lsli(r, r, bits)
+}
+
+// saveAll keeps x2 to x15, x19, x20 and the return address while the system
+// is called. loadAll gives them back.
+func (c *Compiler) saveAll() {
+	c.Subi(SP, SP, 160)
+	c.Str(Link, SP, 0)
+	c.Str(19, SP, 1)
+	c.Str(20, SP, 2)
+	for r := Reg(2); r < c.Free; r++ {
+		c.Str(r, SP, int(r)+1)
+	}
+}
+
+func (c *Compiler) loadAll() {
+	c.Ldr(Link, SP, 0)
+	c.Ldr(19, SP, 1)
+	c.Ldr(20, SP, 2)
+	for r := Reg(2); r < c.Free; r++ {
+		c.Ldr(r, SP, int(r)+1)
+	}
+	c.Addi(SP, SP, 160)
+}
+
+// mmap gets x1 bytes of empty pages.
+func (c *Compiler) mmap(failed string) {
+	c.Load(0, 0)
+	c.Load(2, 3)
+	c.Load(3, 0x1042) // private, no file, nothing set aside
+	if c.Linux {
+		c.Load(3, 0x4022)
+	}
+	c.Load(4, ^uint64(0))
+	c.Load(5, 0)
+	c.Syscall(SysMmap)
+	c.Bcond(Hs, failed)
+}
+
+// free takes back the block at x0 that was asked for with x1 bytes. It changes
+// x0 to x3.
+func (c *Compiler) free() {
+	c.Label("free")
+	c.Cbz(1, "freed")
+	c.class(1, "free pages")
+	c.count(1, -1)
+	if c.Tidy {
+		c.Load(16, 0xDDDDDDDDDDDDDDDD)
+		c.Add(3, 0, 1)
+		c.Label("poison")
+		c.Subi(3, 3, 8)
+		c.Str(16, 3, 0)
+		c.Cmp(3, 0)
+		c.Bcond(Hi, "poison")
+	}
+	c.AddShift(3, 28, 2, 3)
+	c.Ldr(16, 3, 0)
+	c.Str(16, 0, 0)
+	c.Str(0, 3, 0)
+	if c.Crewed {
+		c.hand()
+	}
+	c.Label("freed")
+	c.Ret()
+	c.Label("free pages")
+	c.saveAll()
+	c.pages(1)
+	c.count(1, -1)
+	c.Syscall(SysMunmap)
+	c.loadAll()
+	c.Ret()
+}
+
+// grow makes room for x3 elements of x4 bytes in the memory x0, which holds x1
+// elements and has room for x2. It returns the memory in x0 and its new room
+// in x1, and changes x0 to x4.
+func (c *Compiler) grow() {
+	c.Label("grow")
+	c.saveAll()
+	c.Str(0, SP, 17)
+	c.Str(1, SP, 18)
+	// At least twice the room, and at least 16 bytes.
+	c.Lsli(5, 2, 1)
+	c.Cmp(3, 5)
+	c.Csel(5, 3, 5, Hi)
+	c.Mul(19, 5, 4)
+	c.Cmpi(19, 16)
+	c.Bcond(Hs, "grows")
+	c.Load(5, 16)
+	c.Udiv(5, 5, 4)
+	c.Mul(19, 5, 4)
+	c.Label("grows")
+	c.Mov(20, 5)
+	c.Load(16, farSize)
+	c.Cmp(19, 16)
+	c.Bcond(Hi, "grow far")
+	c.Mov(0, 19)
+	c.Bl("alloc")
+	c.B("grown")
+	c.Label("grow far")
+	c.Lsli(5, 19, 4)
+	c.Load(16, reserved)
+	c.Cmp(5, 16)
+	c.Csel(5, 5, 16, Hi)
+	c.Udiv(5, 5, 4)
+	c.Mul(1, 5, 4)
+	c.Mov(20, 5)
+	c.pages(1)
+	c.Mov(19, 1)
+	c.mmap("no memory")
+	c.count(19, 1)
+	c.Label("grown")
+	// Move what is there, and give the old memory back.
+	c.Mov(19, 0)
+	c.Ldr(1, SP, 17)
+	c.Ldr(2, SP, 18)
+	c.Ldr(4, SP, 5)
+	c.Mul(2, 2, 4)
+	c.Bl("copy")
+	c.Ldr(0, SP, 17)
+	c.Ldr(1, SP, 3)
+	c.Ldr(4, SP, 5)
+	c.Mul(1, 1, 4)
+	c.Bl("free")
+	c.Mov(0, 19)
+	c.Mov(1, 20)
+	c.loadAll()
+	c.Ret()
+}
+
+func (c *Compiler) copy() { c.Label("copy"); c.Copy() }
+func (c *Compiler) same() { c.Label("same"); c.Same() }
+
+// digest hashes x1 bytes at x0, begun with x2, into x0. It changes x0 to x5.
+func (c *Compiler) digest() {
+	const one, two = 0xA0761D6478BD642F, 0xE7037ED1A0B428DB
+	c.Label("digest")
+	c.Load(5, one)
+	c.Eor(2, 2, 1)
+	c.Cmpi(1, 16)
+	c.Bcond(Ls, "digest few")
+	c.Add(1, 0, 1) // the end
+	c.Label("digest more")
+	c.LdrNear(3, 0, 0)
+	c.LdrNear(4, 0, 8)
+	c.Eor(3, 3, 5)
+	c.Eor(4, 4, 2)
+	c.Fold(2, 3, 4)
+	c.Addi(0, 0, 16)
+	c.Addi(16, 0, 16)
+	c.Cmp(16, 1)
+	c.Bcond(Lo, "digest more")
+	c.LdrNear(3, 1, -16)
+	c.LdrNear(4, 1, -8)
+	c.B("digest last")
+	c.Label("digest few")
+	c.Load(3, 0)
+	c.Load(4, 0)
+	c.Cbz(1, "digest last")
+	c.Short()
+	c.Label("digest last")
+	c.Eor(3, 3, 5)
+	c.Eor(4, 4, 2)
+	c.Fold(2, 3, 4)
+	c.Load(3, two)
+	c.Eor(3, 3, 2)
+	c.Mov(4, 5)
+	c.Fold(2, 3, 4)
+	c.Mov(0, 2)
+	c.Ret()
+}
+
+// write prints x1 bytes at x0.
+func (c *Compiler) write() {
+	c.Label("write")
+	c.Subi(SP, SP, 32)
+	c.Str(0, SP, 0)
+	c.Str(1, SP, 1)
+	c.Label("write more")
+	c.Ldr(1, SP, 0)
+	c.Ldr(2, SP, 1)
+	c.Cbz(2, "written")
+	c.Load(3, 1<<30)
+	c.Cmp(2, 3)
+	c.Csel(2, 2, 3, Lo)
+	c.Load(0, 1)
+	c.Syscall(SysWrite)
+	c.Bcond(Hs, "bad arguments")
+	c.Ldr(1, SP, 0)
+	c.Ldr(2, SP, 1)
+	c.Add(1, 1, 0)
+	c.Sub(2, 2, 0)
+	c.Str(1, SP, 0)
+	c.Str(2, SP, 1)
+	c.B("write more")
+	c.Label("written")
+	c.Addi(SP, SP, 32)
+	c.Ret()
+}
+
+// open opens the file named at x0.
+func (c *Compiler) open(flags uint64) {
+	if c.Linux {
+		c.Mov(1, 0)
+		c.Load(0, ^uint64(99)) // from the current directory
+		c.Load(2, flags)
+		c.Load(3, 0o600)
+	} else {
+		c.Load(1, flags)
+		c.Load(2, 0o600)
+	}
+	c.Syscall(SysOpen)
+}
+
+// readFile makes the file named at x0 readable at x0, with its length in x1.
+// "-" is the standard input.
+func (c *Compiler) readFile() {
+	c.Label("read file")
+	c.Subi(SP, SP, 192)
+	c.Ldrb(1, 0, 0)
+	c.Cmpi(1, '-')
+	c.Bcond(Ne, "open")
+	c.Ldrb(1, 0, 1)
+	c.Cbnz(1, "open")
+	c.Str(Zero, SP, 0)
+	c.B("read all")
+	c.Label("open")
+	c.open(0)
+	c.Bcond(Hs, "bad arguments")
+	c.Str(0, SP, 0)
+	c.Addi(1, SP, 16)
+	c.Syscall(SysFstat)
+	c.Bcond(Hs, "bad arguments")
+	length := 12 // where the size of the file is
+	if c.Linux {
+		length = 6
+	}
+	c.Ldr(1, SP, 2+length)
+	c.Cbz(1, "read all")
+	c.Str(1, SP, 1)
+	c.Load(0, 0)
+	c.Load(2, 1)
+	c.Load(3, 2)
+	c.Ldr(4, SP, 0)
+	c.Load(5, 0)
+	c.Syscall(SysMmap)
+	c.Bcond(Hs, "read all")
+	c.Ldr(1, SP, 1)
+	c.Addi(SP, SP, 192)
+	c.Ret()
+	// What has no size is read to its end, into as many addresses as it needs.
+	c.Label("read all")
+	c.Load(1, 1<<36)
+	c.mmap("no memory")
+	c.Str(0, SP, 1)
+	c.Str(Zero, SP, 2)
+	c.Label("read more")
+	c.Ldr(0, SP, 0)
+	c.Ldr(1, SP, 1)
+	c.Ldr(3, SP, 2)
+	c.Add(1, 1, 3)
+	c.Load(2, 1<<20)
+	c.Syscall(SysRead)
+	c.Bcond(Hs, "bad arguments")
+	c.Ldr(3, SP, 2)
+	c.Add(3, 3, 0)
+	c.Str(3, SP, 2)
+	c.Cbnz(0, "read more")
+	c.Ldr(0, SP, 1)
+	c.Ldr(1, SP, 2)
+	c.Addi(SP, SP, 192)
+	c.Ret()
+}
+
+// parse reads the decimal text at x0 into x0, or leaves for "bad arguments".
+func (c *Compiler) parse() {
+	c.Label("parse")
+	c.Load(1, 0)
+	c.Load(2, 0)
+	c.Load(3, 0)
+	c.Load(5, 10)
+	c.Ldrb(4, 0, 0)
+	c.Cmpi(4, '-')
+	c.Bcond(Ne, "digit")
+	c.Load(3, 1)
+	c.Addi(0, 0, 1)
+	c.Label("digit")
+	c.Ldrb(4, 0, 0)
+	c.Cbz(4, "digits end")
+	c.Subi(4, 4, '0')
+	c.Cmpi(4, 10)
+	c.Bcond(Hs, "bad arguments")
+	c.Addi(2, 2, 1)
+	c.Cmpi(2, 19)
+	c.Bcond(Hi, "bad arguments")
+	c.Madd(1, 1, 5, 4)
+	c.Addi(0, 0, 1)
+	c.B("digit")
+	c.Label("digits end")
+	c.Cbz(2, "bad arguments")
+	c.Load(6, 1<<63-1)
+	c.Add(6, 6, 3)
+	c.Cmp(1, 6)
+	c.Bcond(Hi, "bad arguments")
+	c.Mov(0, 1)
+	c.Cbz(3, "parsed")
+	c.Sub(0, Zero, 1)
+	c.Label("parsed")
+	c.Ret()
+}
+
+// length gives in x1 how many bytes the text at x0 has, with the zero that
+// ends it.
+func (c *Compiler) length() {
+	c.Label("length")
+	c.Load(1, 0)
+	c.Label("length more")
+	c.LdrbIndex(2, 0, 1)
+	c.Addi(1, 1, 1)
+	c.Cbnz(2, "length more")
+	c.Ret()
+	// count gives how many words there are from x0 to a zero.
+	c.Label("count")
+	c.Mov(1, 0)
+	c.Load(0, 0)
+	c.Label("count more")
+	c.LdrIndex(2, 1, 0)
+	c.Addi(0, 0, 1)
+	c.Cbnz(2, "count more")
+	c.Subi(0, 0, 1)
+	c.Ret()
+}
+
+// printInt writes x0 in decimal.
+func (c *Compiler) printInt() {
+	c.Label("print")
+	c.Subi(SP, SP, 32)
+	c.Addi(1, SP, 32)
+	c.Load(5, 10)
+	c.Load(3, 0)
+	c.Cmpi(0, 0)
+	c.Bcond(Ge, "print digit")
+	c.Load(3, 1)
+	c.Sub(0, Zero, 0)
+	c.Label("print digit")
+	c.Udiv(4, 0, 5)
+	c.Msub(6, 4, 5, 0)
+	c.Addi(6, 6, '0')
+	c.Subi(1, 1, 1)
+	c.Strb(6, 1, 0)
+	c.Mov(0, 4)
+	c.Cbnz(0, "print digit")
+	c.Cbz(3, "print out")
+	c.Load(6, '-')
+	c.Subi(1, 1, 1)
+	c.Strb(6, 1, 0)
+	c.Label("print out")
+	c.Addi(2, SP, 32)
+	c.Sub(2, 2, 1)
+	c.Load(0, 1)
+	c.Syscall(SysWrite)
+	c.Addi(SP, SP, 32)
+	c.Ret()
+}

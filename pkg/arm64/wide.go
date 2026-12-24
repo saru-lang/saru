@@ -74,7 +74,7 @@ func (a *asm) movi(d reg, n int) {
 func (a *asm) dup(d, n reg)            { a.rrr(0x4E010C00, d, n, 0) }
 func (a *asm) fmovX(d, n reg)          { a.rrr(0x9E660000, d, n, 0) }
 func (a *asm) fmovW(d, n reg)          { a.rrr(0x1E260000, d, n, 0) }
-func (a *asm) smaller(d, n reg)        { a.cmp(d, n); a.csel(d, d, n, lo) }
+func (a *asm) smaller(d, n reg)        { a.Cmp(d, n); a.Csel(d, d, n, lo) }
 func (a *asm) one(op uint32, d, n reg) { a.rrr(op, d, n, 0) }
 
 // lane computes on sixteen bytes at once.
@@ -117,19 +117,17 @@ func (c *compiler) splat(d reg, s string) {
 		c.movi(d, int(s[0]))
 		return
 	}
-	c.adr(16, c.data(s))
+	c.Adr(16, c.Data(s))
 	c.one(quad, d, 16)
 }
 
 // firstPin is the first register that keeps a constant all the time.
-const firstPin = 16
-
 // pins finds the constants that loops over bytes use most. They stay in
 // registers while the program runs.
-func (c *compiler) pins() {
+func (c *compiler) pins(funcs []*ir.Func) {
 	weight := map[string]int{}
 	var order []string
-	for _, f := range c.funcs {
+	for _, f := range funcs {
 		for _, b := range f.Blocks {
 			for _, v := range b.Values {
 				var walk func(x *ir.Lane)
@@ -163,7 +161,9 @@ func (c *compiler) pins() {
 	c.pinned = order[:min(len(order), 32-firstPin)]
 }
 
-// pin loads the constants whose registers are wanted.
+// Pin loads all constants, and pin those whose registers are wanted.
+func (c *compiler) Pin() { c.pin(func(reg) bool { return true }) }
+
 func (c *compiler) pin(wanted func(reg) bool) {
 	for i, s := range c.pinned {
 		if r := firstPin + reg(i); wanted(r) {
@@ -276,39 +276,32 @@ func (l *lane) full() {
 // after them. It never reads from a page that the wanted bytes are not on.
 func (l *lane) part() {
 	for i, b := range l.base {
-		cross, done := l.unique("cross"), l.unique("done")
+		cross, done := l.Unique("cross"), l.Unique("done")
 		l.crossing(b, cross)
 		l.one(quad, l.loads[i], 16)
-		l.after(func() {
+		l.After(func() {
 			// Read the sixteen bytes that end with the last one, and move them.
-			l.label(cross)
-			l.add(16, 16, 17)
+			l.Label(cross)
+			l.Add(16, 16, 17)
 			l.near(loadQ, l.loads[i], 16, -16)
-			l.adr(15, l.data(shifted))
-			l.addi(15, 15, 16)
-			l.sub(15, 15, 17)
+			l.Adr(15, l.Data(shifted))
+			l.Addi(15, 15, 16)
+			l.Sub(15, 15, 17)
 			l.one(quad, 12, 15)
 			l.rrr(tblB, l.loads[i], l.loads[i], 12)
-			l.b(done)
+			l.B(done)
 		})
-		l.label(done)
+		l.Label(done)
 	}
 }
 
 // crossing jumps if sixteen bytes at an address, which x16 gets, are on two
 // pages.
 func (l *lane) crossing(base reg, to string) {
-	mask, _ := bitmask(4095)
-	l.add(16, base, l.at)
-	l.andi(15, 16, mask)
-	l.cmpi(15, 4080)
-	l.bcond(hi, to)
-}
-
-// after has code written behind that of the function.
-func (c *compiler) after(run func()) {
-	place := c.marks[len(c.marks)-1].Place
-	c.late = append(c.late, func() { c.mark(place); run() })
+	l.Add(16, base, l.at)
+	l.Andi(15, 16, 4095)
+	l.Cmpi(15, 4080)
+	l.Bcond(hi, to)
 }
 
 func (c *compiler) wide(v *ir.Value) {
@@ -318,13 +311,13 @@ func (c *compiler) wide(v *ir.Value) {
 	case ir.Map:
 		c.mapping(v)
 	case ir.Fill:
-		again := c.unique("fill")
+		again := c.Unique("fill")
 		c.one(0x4E000C00|uint32(v.Imm)<<16, 0, 2) // dup v0, w2
-		c.lsli(0, 0, bits.TrailingZeros(uint(v.Imm)))
-		c.label(again)
+		c.Lsli(0, 0, bits.TrailingZeros(uint(v.Imm)))
+		c.Label(again)
 		c.emit(0x3C810400 | 1<<5) // str q0, [x1], #16
 		c.emit(0xF1004000)        // subs x0, x0, #16
-		c.bcond(gt, again)
+		c.Bcond(gt, again)
 	case ir.Fold:
 		c.fold(v)
 	case ir.Decimal:
@@ -351,113 +344,113 @@ func (c *compiler) scan(v *ir.Value) {
 	// place turns those bits into the number of bytes before the first, times 4.
 	place := func() {
 		c.one(0xDAC00000, 16, 16) // rbit
-		c.clz(16, 16)
+		c.Clz(16, 16)
 	}
-	again, tail, found, end, done := c.unique("scan"), c.unique("tail"), c.unique("found"), c.unique("end"), c.unique("done")
+	again, tail, found, end, done := c.Unique("scan"), c.Unique("tail"), c.Unique("found"), c.Unique("end"), c.Unique("done")
 	if v.Shift == 1 {
-		c.load(l.at, 0)
-		c.b(again)
-		c.after(func() {
-			c.label(again)
-			c.cmp(l.at, 0)
-			c.bcond(ge, end)
+		c.Load(l.at, 0)
+		c.B(again)
+		c.After(func() {
+			c.Label(again)
+			c.Cmp(l.at, 0)
+			c.Bcond(ge, end)
 			for _, b := range l.base {
 				l.crossing(b, end)
 			}
 			l.full()
 			look()
-			c.cbnz(16, found)
-			c.addi(l.at, l.at, 16)
-			c.b(again)
-			c.label(found)
+			c.Cbnz(16, found)
+			c.Addi(l.at, l.at, 16)
+			c.B(again)
+			c.Label(found)
 			place()
 			c.addShiftRight(l.at, l.at, 16, 2)
-			c.label(end)
+			c.Label(end)
 			c.finishScan(l.at)
-			c.b(done)
+			c.B(done)
 		})
-		c.label(done)
+		c.Label(done)
 		return
 	}
 	// Most searches end within sixteen bytes, and how far they get is easy to
 	// foresee. A jump by that lets the processor go on before it knows.
-	short, more := c.unique("short"), c.unique("more")
-	c.cmpi(0, 16)
-	c.bcond(lt, short)
+	short, more := c.Unique("short"), c.Unique("more")
+	c.Cmpi(0, 16)
+	c.Bcond(lt, short)
 	for i, b := range l.base {
 		c.one(quad, l.loads[i], b)
 	}
 	look()
-	c.cbz(16, more)
+	c.Cbz(16, more)
 	place()
-	c.adr(17, done+" table")
-	c.addShift(17, 17, 16, 1)
+	c.Adr(17, done+" table")
+	c.AddShift(17, 17, 16, 1)
 	c.emit(0xD61F0000 | 17<<5) // br x17
-	c.label(done + " table")
+	c.Label(done + " table")
 	for k := range 16 {
-		c.load(0, uint64(k))
-		c.b(done)
+		c.Load(0, uint64(k))
+		c.B(done)
 	}
-	c.after(func() {
+	c.After(func() {
 		// With fewer rounds than that, their number is as if it were the place
 		// of a byte that ends the search.
-		c.label(short)
+		c.Label(short)
 		c.emit(0x8AA0FC00) // bic x0, x0, x0, asr #63, which is at least 0
-		careful := c.unique("careful")
-		c.cbz(0, done)
+		careful := c.Unique("careful")
+		c.Cbz(0, done)
 		for i, b := range l.base {
-			c.andi(16, b, must(bitmask(4095)))
-			c.cmpi(16, 4080)
-			c.bcond(hi, careful)
+			c.Andi(16, b, 4095)
+			c.Cmpi(16, 4080)
+			c.Bcond(hi, careful)
 			c.one(quad, l.loads[i], b)
 		}
 		look()
-		c.load(17, 1)
-		c.lsli(15, 0, 2)
-		c.lsl(17, 17, 15)
-		c.orr(16, 16, 17)
+		c.Load(17, 1)
+		c.Lsli(15, 0, 2)
+		c.Lsl(17, 17, 15)
+		c.Orr(16, 16, 17)
 		place()
-		c.lsri(0, 16, 2)
-		c.b(done)
-		c.label(careful)
-		c.load(l.at, 0)
-		c.b(again)
-		c.label(more)
-		c.load(l.at, 16)
-		c.label(again)
-		c.sub(17, 0, l.at)
-		c.cmpi(17, 16)
-		c.bcond(lt, tail)
+		c.Lsri(0, 16, 2)
+		c.B(done)
+		c.Label(careful)
+		c.Load(l.at, 0)
+		c.B(again)
+		c.Label(more)
+		c.Load(l.at, 16)
+		c.Label(again)
+		c.Sub(17, 0, l.at)
+		c.Cmpi(17, 16)
+		c.Bcond(lt, tail)
 		l.full()
 		look()
-		c.cbnz(16, found)
-		c.addi(l.at, l.at, 16)
-		c.b(again)
-		c.label(tail)
-		c.cmp(17, zr)
-		c.bcond(le, end)
+		c.Cbnz(16, found)
+		c.Addi(l.at, l.at, 16)
+		c.B(again)
+		c.Label(tail)
+		c.Cmp(17, zr)
+		c.Bcond(le, end)
 		l.part()
 		look()
-		c.cbz(16, end+" full")
-		c.label(found)
+		c.Cbz(16, end+" full")
+		c.Label(found)
 		place()
 		c.addShiftRight(l.at, l.at, 16, 2)
-		c.label(end)
+		c.Label(end)
 		c.finishScan(l.at)
-		c.b(done)
-		c.label(end + " full")
-		c.addi(l.at, l.at, 16)
-		c.b(end)
+		c.B(done)
+		c.Label(end + " full")
+		c.Addi(l.at, l.at, 16)
+		c.B(end)
 	})
-	c.label(done)
+	c.Label(done)
 }
 
 // mask leaves in x0 one bit for each of 64 rounds, or for as many as are left.
 func (c *compiler) mask(v *ir.Value) {
 	l := c.prepare(v)
-	few, again, end, done := c.unique("few"), c.unique("again"), c.unique("end"), c.unique("done")
-	c.cmpi(0, 64)
-	c.bcond(lt, few)
+	few, again, end, done := c.Unique("few"), c.Unique("again"), c.Unique("end"), c.Unique("done")
+	c.Cmpi(0, 64)
+	c.Bcond(lt, few)
 	for i := range 4 {
 		for k, b := range l.base {
 			c.near(loadQ, l.loads[k], b, 16*i)
@@ -469,15 +462,15 @@ func (c *compiler) mask(v *ir.Value) {
 	c.rrr(addpB, 12, 12, 14)
 	c.rrr(addpB, 12, 12, 12)
 	c.fmovX(0, 12)
-	c.after(func() {
+	c.After(func() {
 		// x0 counts the rounds that are left, and the spare register collects.
-		c.label(few)
-		c.load(l.at, 0)
-		c.load(l.spare, 0)
-		c.label(again)
+		c.Label(few)
+		c.Load(l.at, 0)
+		c.Load(l.spare, 0)
+		c.Label(again)
 		c.subs(17, 0, l.at)
-		c.bcond(le, end)
-		c.load(16, 16)
+		c.Bcond(le, end)
+		c.Load(16, 16)
 		c.smaller(17, 16)
 		l.part()
 		c.rrr(andV, 12, l.run(v.Lane, l.next), l.tables[eight])
@@ -485,42 +478,42 @@ func (c *compiler) mask(v *ir.Value) {
 			c.rrr(addpB, 12, 12, 12)
 		}
 		c.fmovX(16, 12)
-		c.andi(16, 16, must(bitmask(0xFFFF)))
-		c.lsl(16, 16, l.at)
-		c.orr(l.spare, l.spare, 16)
-		c.addi(l.at, l.at, 16)
-		c.b(again)
-		c.label(end)
-		c.load(16, ^uint64(0))
-		c.lsl(16, 16, 0)
+		c.Andi(16, 16, 0xFFFF)
+		c.Lsl(16, 16, l.at)
+		c.Orr(l.spare, l.spare, 16)
+		c.Addi(l.at, l.at, 16)
+		c.B(again)
+		c.Label(end)
+		c.Load(16, ^uint64(0))
+		c.Lsl(16, 16, 0)
 		c.rrr(0x8A200000, 0, l.spare, 16) // bic
-		c.b(done)
+		c.B(done)
 	})
-	c.label(done)
+	c.Label(done)
 }
 
 // decimal adds up pairs of digits, pairs of those, and so on.
 func (c *compiler) decimal(v *ir.Value) {
 	l := c.prepare(v)
-	cross, done := c.unique("cross"), c.unique("done")
-	c.add(17, 1, 0) // the end
-	c.subi(16, 17, 1)
-	c.andi(16, 16, must(bitmask(4095)))
-	c.cmpi(16, 15)
-	c.bcond(lo, cross)
+	cross, done := c.Unique("cross"), c.Unique("done")
+	c.Add(17, 1, 0) // the end
+	c.Subi(16, 17, 1)
+	c.Andi(16, 16, 4095)
+	c.Cmpi(16, 15)
+	c.Bcond(lo, cross)
 	c.near(loadQ, 12, 17, -16)
-	c.adr(16, c.data(lastOnes))
+	c.Adr(16, c.Data(lastOnes))
 	c.rrr(readQ, 13, 16, 0)
 	c.rrr(andV, 12, 12, 13)
-	c.after(func() {
-		c.label(cross)
+	c.After(func() {
+		c.Label(cross)
 		c.one(quad, 12, 1)
-		c.adr(16, c.data(movedUp))
+		c.Adr(16, c.Data(movedUp))
 		c.rrr(readQ, 13, 16, 0)
 		c.rrr(tblB, 12, 12, 13)
-		c.b(done)
+		c.B(done)
 	})
-	c.label(done)
+	c.Label(done)
 	for _, s := range []struct {
 		weights string
 		size    uint32
@@ -532,8 +525,8 @@ func (c *compiler) decimal(v *ir.Value) {
 	}
 	c.fmovX(16, 12)
 	c.emit(0x4E183C00 | 12<<5) // mov x0, v12.d[1]
-	c.load(17, 100000000)
-	c.madd(0, 16, 17, 0)
+	c.Load(17, 100000000)
+	c.Madd(0, 16, 17, 0)
 }
 
 func must(n uint32, _ bool) uint32 { return n }
@@ -551,57 +544,57 @@ func (c *compiler) mapping(v *ir.Value) {
 		return
 	}
 	l := c.prepare(v)
-	again, tail, end := c.unique("map"), c.unique("tail"), c.unique("end")
-	c.load(l.at, 0)
+	again, tail, end := c.Unique("map"), c.Unique("tail"), c.Unique("end")
+	c.Load(l.at, 0)
 	put := func() { c.rrr(putQ, l.run(v.Lane, l.next), 1, l.at) }
-	c.subi(17, 0, 16)
-	c.cmp(l.at, 17)
-	c.bcond(gt, tail)
-	c.label(again)
+	c.Subi(17, 0, 16)
+	c.Cmp(l.at, 17)
+	c.Bcond(gt, tail)
+	c.Label(again)
 	l.full()
 	put()
-	c.addi(l.at, l.at, 16)
-	c.cmp(l.at, 17)
-	c.bcond(le, again)
-	c.label(tail)
-	c.sub(17, 0, l.at)
-	c.cbz(17, end)
+	c.Addi(l.at, l.at, 16)
+	c.Cmp(l.at, 17)
+	c.Bcond(le, again)
+	c.Label(tail)
+	c.Sub(17, 0, l.at)
+	c.Cbz(17, end)
 	l.part()
 	put()
-	c.label(end)
+	c.Label(end)
 }
 
 func (c *compiler) fold(v *ir.Value) {
 	l := c.prepare(v)
 	twice := v.Shift == 1
-	big, again, small, end := c.unique("big"), c.unique("again"), c.unique("small"), c.unique("end")
+	big, again, small, end := c.Unique("big"), c.Unique("again"), c.Unique("small"), c.Unique("end")
 	const plain, weighted, before, ones, weight = 16, 20, 24, 15, 28
-	c.load(l.at, 0)
-	c.lsri(l.spare, 0, 6)
-	c.cbz(l.spare, small)
+	c.Load(l.at, 0)
+	c.Lsri(l.spare, 0, 6)
+	c.Cbz(l.spare, small)
 	c.movi(ones, 1)
 	if twice {
-		c.adr(16, c.data(weights))
+		c.Adr(16, c.Data(weights))
 		for i := range 4 {
 			c.near(loadQ, weight+reg(i), 16, 16*i)
 		}
 	}
-	c.label(big)
+	c.Label(big)
 	// The sums have 32 bits, which is enough for this many blocks.
-	c.load(17, 1024)
+	c.Load(17, 1024)
 	c.smaller(l.spare, 17)
 	c.rrr(0xCB000000|6<<10, 0, 0, l.spare)
 	for i := reg(plain); i < before+4; i++ {
 		c.movi(i, 0)
 	}
 	if twice {
-		c.mul(16, l.spare, 1)
-		c.addShift(2, 2, 16, 6)
+		c.Mul(16, l.spare, 1)
+		c.AddShift(2, 2, 16, 6)
 	}
-	c.label(again)
+	c.Label(again)
 	for i := range 4 {
 		for k, b := range l.base {
-			c.add(16, b, l.at)
+			c.Add(16, b, l.at)
 			c.near(loadQ, l.loads[k], 16, 16*i)
 		}
 		r := l.run(v.Lane, l.next)
@@ -612,9 +605,9 @@ func (c *compiler) fold(v *ir.Value) {
 		}
 		c.rrr(udotV, p, r, ones)
 	}
-	c.addi(l.at, l.at, 64)
-	c.subi(l.spare, l.spare, 1)
-	c.cbnz(l.spare, again)
+	c.Addi(l.at, l.at, 64)
+	c.Subi(l.spare, l.spare, 1)
+	c.Cbnz(l.spare, again)
 	sum := func(from reg) {
 		c.rrr(addS, from, from, from+1)
 		c.rrr(addS, from+2, from+2, from+3)
@@ -624,28 +617,28 @@ func (c *compiler) fold(v *ir.Value) {
 	}
 	if twice {
 		sum(weighted)
-		c.add(2, 2, 16)
+		c.Add(2, 2, 16)
 		sum(before)
-		c.addShift(2, 2, 16, 6)
+		c.AddShift(2, 2, 16, 6)
 	}
 	sum(plain)
-	c.add(1, 1, 16)
-	c.lsri(l.spare, 0, 6)
-	c.cbnz(l.spare, big)
+	c.Add(1, 1, 16)
+	c.Lsri(l.spare, 0, 6)
+	c.Cbnz(l.spare, big)
 	c.pin(func(at reg) bool { return at >= plain })
-	c.label(small)
-	c.cbz(0, end)
-	c.load(17, 16)
+	c.Label(small)
+	c.Cbz(0, end)
+	c.Load(17, 16)
 	c.smaller(17, 0)
 	l.part()
 	r := l.run(v.Lane, l.next)
-	c.adr(16, c.data(masks))
-	c.addi(16, 16, 16)
-	c.sub(16, 16, 17)
+	c.Adr(16, c.Data(masks))
+	c.Addi(16, 16, 16)
+	c.Sub(16, 16, 17)
 	c.one(quad, 12, 16)
 	c.rrr(andV, 12, 12, r)
 	if twice {
-		c.adr(16, c.data(shifted))
+		c.Adr(16, c.Data(shifted))
 		c.one(quad, 14, 16)
 		c.dup(13, 17)
 		c.rrr(subB, 13, 13, 14)
@@ -653,16 +646,16 @@ func (c *compiler) fold(v *ir.Value) {
 		c.rrr(udotV, 14, 12, 13)
 		c.one(0x4EB1B800, 14, 14) // addv
 		c.fmovW(16, 14)
-		c.add(2, 2, 16)
-		c.madd(2, 17, 1, 2)
+		c.Add(2, 2, 16)
+		c.Madd(2, 17, 1, 2)
 	}
 	c.one(0x6E303800, 12, 12) // uaddlv
 	c.fmovW(16, 12)
-	c.add(1, 1, 16)
-	c.add(l.at, l.at, 17)
-	c.sub(0, 0, 17)
-	c.b(small)
-	c.label(end)
-	c.mov(0, 1)
-	c.mov(1, 2)
+	c.Add(1, 1, 16)
+	c.Add(l.at, l.at, 17)
+	c.Sub(0, 0, 17)
+	c.B(small)
+	c.Label(end)
+	c.Mov(0, 1)
+	c.Mov(1, 2)
 }

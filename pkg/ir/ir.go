@@ -229,9 +229,10 @@ func (f *Func) String() string {
 // Construction of Static Single Assignment Form" by Braun and others.
 type builder struct {
 	*Func
-	cur  *Block
-	here Place
-	vars int // how many variables there are for what thread takes apart
+	cur    *Block
+	here   Place
+	vars   int // how many variables there are for what thread takes apart
+	limits Limits
 }
 
 func (b *builder) block() *Block {
