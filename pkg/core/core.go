@@ -33,6 +33,7 @@ const (
 	Slice // elements owned by someone else
 	Vec   // elements this value owns
 	Named
+	Task // a call that may still run; Elem is what it gives
 )
 
 // Type is a type of either language. A Named type with Args is an instance of
@@ -58,6 +59,11 @@ func (t *Type) String() string {
 		return "list[" + t.Elem.String() + "]"
 	case Named:
 		return t.Name
+	case Task:
+		if t.Elem.Kind == Unit {
+			return Stored + "Task"
+		}
+		return Stored + "Task[" + t.Elem.String() + "]"
 	}
 	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "u64", "bool", "float"}[t.Kind]
 }
@@ -130,6 +136,8 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: Int}
 	case t.IsSeq():
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
+	case t.Kind == Task:
+		return t.Elem.Logic()
 	case t.Kind == Named && t.Spec != "":
 		args := make([]*Type, len(t.Args))
 		for i, a := range t.Args {
@@ -198,7 +206,11 @@ const (
 	Each   // a list made with for; checking makes it a Call
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
+	Start  // the call Args[0] as a task, which has a thread of its own if Name is Alone
 )
+
+// Alone marks a task with a thread of its own.
+const Alone = "alone"
 
 // Fixed gives the number, or the bits of the float, that e is in every run,
 // or nil. Checking leaves no names of constants.
@@ -524,7 +536,7 @@ func (p *Program) Spec(name string) *Spec {
 func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
 
 func (p *Program) owns(t *Type, seen map[string]bool) bool {
-	if t.Kind == Vec {
+	if t.Kind == Vec || t.Kind == Task {
 		return true
 	}
 	if t.Kind != Named || seen[t.Name] {
@@ -550,7 +562,7 @@ func (p *Program) Views(t *Type) bool { return p.views(t, map[string]bool{}) }
 
 func (p *Program) views(t *Type, seen map[string]bool) bool {
 	switch {
-	case t.Kind == Slice:
+	case t.Kind == Slice || t.Kind == Task: // a task may read what others own
 		return true
 	case t.Kind == Vec:
 		return p.views(t.Elem, seen)
@@ -570,6 +582,11 @@ func (p *Program) views(t *Type, seen map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// Tasks says whether a value of type t is a task or holds some.
+func (t *Type) Tasks() bool {
+	return t.Kind == Task || t.Elem != nil && t.Elem.Tasks() || slices.ContainsFunc(t.Args, (*Type).Tasks)
 }
 
 // Root returns the variable a place starts from, or nil when e is no place.

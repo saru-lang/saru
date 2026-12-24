@@ -193,6 +193,9 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if of := c.interfaces[name]; e == nil && of != nil {
 		return c.mixed(pos, of)
 	}
+	if e == nil && t.Name == "Task" {
+		return c.task(pos, t, machine)
+	}
 	if e == nil {
 		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
 	}
@@ -268,6 +271,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	if len(args) != len(e.params) {
 		core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(args))
 	}
+	noTasks(pos, args)
 	if machine && e.machine == nil {
 		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has a struct with other fields; so it needs a struct of its own", e.name)
 	}
@@ -356,6 +360,7 @@ func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Va
 		out[i] = core.Variant{Name: d.mod.full(v.Name)}
 		for _, f := range v.Fields {
 			f.Type = c.resolve(d.Pos, f.Type, machine)
+			noTasks(d.Pos, []*core.Type{f.Type})
 			if e := c.types[d.Name]; machine && e != nil && e.nameless {
 				// It holds no values of its own, but looks at those of others.
 				if f.Type.Kind == core.Named {

@@ -1,0 +1,139 @@
+package frontend
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// A task is a call that may still run while the code after it does. It never
+// outlives the function that has it: whoever holds a task when a scope ends
+// waits for it there. To a proof it is what the call gives.
+
+// starting stands for the tasks that the statement at hand started, which no
+// variable has yet.
+const starting = "."
+
+// waits is the name of the method that gives the result of a task.
+const waits = "wait"
+
+// start parses start f(x) and start alone f(x).
+func (p *parser) start() *core.Expr {
+	e := node(core.Start, p.next().pos)
+	if n := p.toks[p.at+1]; p.is(core.Alone) && n.kind == 'n' && !n.newline && !reserved[n.text] {
+		e.Name = p.next().text
+	}
+	e.Args = []*core.Expr{p.unary()}
+	return e
+}
+
+// start checks a call that runs as a task.
+func (c *checker) start(e *core.Expr) {
+	c.top = true // what is wrong with a change is said below
+	call := c.value(e.Args[0], nil)
+	if e.Args[0] = call; call.Kind != core.Call {
+		core.Fail(e.Pos, "task", "start stands before a call of a fn")
+	}
+	f := c.prog.Fn(call.Name)
+	for _, p := range f.Params {
+		if p.Mode == core.MutRef {
+			core.Fail(e.Pos, "task", "%s changes %s, and a task shares nothing that changes; let it take the value and give the new one back", f.Name, p.Name)
+		}
+	}
+	if c.prog.Views(f.Result) && !anyOpaque(c.prog, []*core.Type{f.Result}) {
+		core.Fail(e.Pos, "task", "%s gives a view, and the result of a task has to be a value of its own", f.Name)
+	}
+	e.Type = &core.Type{Kind: core.Task, Elem: f.Result}
+}
+
+// wait checks a call of the only method that a task has.
+func (c *checker) wait(e *core.Expr) {
+	r := e.Args[0]
+	if e.Name != waits {
+		core.Fail(e.Pos, "task", "a task has no method %s; wait gives its result", e.Name)
+	}
+	arity(e, 1)
+	if r.Kind != core.Var {
+		core.Fail(e.Pos, "task", "wait ends a task, so take it out of its list first, as in t = ts.pop()")
+	}
+	r.Move = true
+	delete(c.live, r.Name)
+	e.Kind = core.Builtin
+}
+
+// task gives the type that Task[T] or Task means.
+func (c *checker) task(pos core.Pos, t *core.Type, machine bool) *core.Type {
+	if !machine {
+		misplaced(pos)
+	}
+	out := &core.Type{Kind: core.Task, Elem: nothing}
+	switch len(t.Args) {
+	case 0:
+	case 1:
+		out.Elem = c.resolve(pos, t.Args[0], true)
+		noTasks(pos, []*core.Type{out.Elem})
+	default:
+		core.Fail(pos, "type", "Task takes one type, that of the result")
+	}
+	return out
+}
+
+func misplaced(pos core.Pos) {
+	core.Fail(pos, "task", "a task can be in a variable, in a list that is a variable, and in a take parameter, and nowhere else")
+}
+
+func noTasks(pos core.Pos, ts []*core.Type) {
+	if slices.ContainsFunc(ts, (*core.Type).Tasks) {
+		misplaced(pos)
+	}
+}
+
+// still refuses to look into tasks, whose results are not there yet.
+func still(pos core.Pos, t *core.Type) {
+	if t.Tasks() {
+		core.Fail(pos, "task", "a task can only be waited for, moved and kept in a list; wait gives its result")
+	}
+}
+
+// tasks checks where the signature of f has tasks.
+func (c *checker) tasks(f *core.Fn) {
+	for _, p := range f.Params {
+		if p.Type.Tasks() && (p.Mode != core.Own || p.Type.Kind == core.Slice) {
+			core.Fail(f.Pos, "task", "%s holds a task, so write take before it", p.Name)
+		}
+	}
+	if f.Result.Tasks() {
+		core.Fail(f.Pos, "task", "%s cannot return a task, because none outlives the function that started it", f.Name)
+	}
+}
+
+// waitFirst puts the tasks ahead of what they may read among names that are
+// freed together.
+func (c *checker) waitFirst(names []string) {
+	rank := func(n string) int {
+		if c.fnc.Locals[n].Type.Tasks() {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(names, func(a, b string) int { return rank(a) - rank(b) })
+}
+
+// lent requires that no task still reads memory that changes at pos.
+func (t *tracker) lent(s sources, pos core.Pos, why string) {
+	for n, v := range t.tasks {
+		if !s.overlap(v) {
+			continue
+		}
+		what := shown(s)
+		if strings.HasPrefix(what, ".held") || what == "" {
+			core.Fail(pos, "lent", "a task reads a value that has no name and is gone after this statement; give it a name first")
+		}
+		by := "a task"
+		if name := plain(n); !strings.HasPrefix(name, ".") && name != "" {
+			by += " in " + name
+		}
+		core.Fail(pos, "lent", "%s %s while %s may still read it; wait for the task first", what, why, by)
+	}
+}

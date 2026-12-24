@@ -68,7 +68,12 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		}
 		return m.run(e.Args[2], at)
 	case core.Builtin:
+		if e.Name == "wait" {
+			return m.run(e.Args[0], at)
+		}
 		return m.builtin(e, at)
+	case core.Start: // when a task runs makes no difference to what it gives
+		return m.run(e.Args[0], at)
 	case core.Call:
 		f := m.prog.Fn(e.Name)
 		if f.Extern || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {

@@ -45,6 +45,10 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8}
 	case core.Vec:
 		s.sizes = []int{8, 8, 8}
+	case core.Task:
+		if s.sizes = []int{8}; t.Elem.Kind != core.Unit {
+			s.sizes = l.shape(t.Elem).sizes
+		}
 	case core.Named:
 		d := l.prog.Type(t.Name)
 		if !d.Struct {

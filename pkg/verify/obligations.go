@@ -403,12 +403,17 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		if s.Ghost {
 			st.env[s.Name] = g.meaning(s.Expr, st.env)
 		} else {
-			st.env[s.Name] = g.run(st, s.Expr)
+			g.give(st, s.Name, s.Expr)
 		}
 		rest(st)
 	case core.Assign:
 		if s.Ghost {
 			st.env[s.Place.Name] = g.meaning(s.Expr, st.env)
+			rest(st)
+			return
+		}
+		if s.Expr.Type.Kind == core.Task && s.Place.Kind == core.Var {
+			g.give(st, s.Place.Name, s.Expr)
 			rest(st)
 			return
 		}
@@ -516,6 +521,7 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 		}
 		v := g.fresh(n, old.Sort)
 		at.env[n] = v
+		delete(at.due, n)
 		if _, runs := g.fn.Locals[n]; !runs {
 			continue
 		}

@@ -261,6 +261,10 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 			return IntValue(g.r.Int63n(1<<(1+g.r.Intn(40))) - int64(g.r.Intn(3)))
 		}
 		return IntValue(int64(g.r.Intn(2*size+3) - size - 1))
+	case core.Unit:
+		return &Value{}
+	case core.Task:
+		return g.value(t.Elem, size)
 	case core.Slice, core.Vec, core.List:
 		if t.Elem.Kind == core.U8 || t.Elem.Kind == core.Int && g.r.Intn(2) == 0 {
 			var b strings.Builder

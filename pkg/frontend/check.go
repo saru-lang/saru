@@ -140,6 +140,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if len(name) > 1000 {
 		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
 	}
+	noTasks(c.here, args)
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
@@ -216,6 +217,7 @@ func (c *checker) fitted(t *fnDecl, args []*core.Type) *fnDecl {
 func (c *checker) signature(f *core.Fn, t *fnDecl) {
 	f.Params = c.params(t.decl, t.Params, !t.Proof)
 	f.Result = c.resolve(t.Pos, t.Result, true)
+	c.tasks(f)
 	c.prog.AddFn(f)
 	if !c.prog.Views(f.Result) {
 		if len(f.From) > 0 {
@@ -493,6 +495,7 @@ func (c *checker) release(pos core.Pos, names []string) []*core.Stmt {
 			delete(c.live, names[i])
 		}
 	}
+	c.waitFirst(drops)
 	if drops == nil {
 		return nil
 	}
@@ -743,6 +746,7 @@ func (c *checker) stmt(s *core.Stmt) {
 				s.Drops = append(s.Drops, n)
 			}
 		}
+		c.waitFirst(s.Drops)
 		l.broken, c.done = true, true
 	case core.Return:
 		if c.proof && !c.fnc.Proof {
@@ -758,6 +762,7 @@ func (c *checker) stmt(s *core.Stmt) {
 			s.Drops = append(s.Drops, n)
 		}
 		sortNames(s.Drops)
+		c.waitFirst(s.Drops)
 		c.done = true
 	}
 }

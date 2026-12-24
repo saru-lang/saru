@@ -373,6 +373,8 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 	for i, p := range ps {
 		switch k := p.Type.Kind; {
 		case p.Ghost:
+		case p.Mode == unsettled && k == core.Task:
+			core.Fail(pos, "task", "%s holds a task, so write take before it", p.Name)
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view

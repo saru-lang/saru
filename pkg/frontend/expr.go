@@ -264,6 +264,9 @@ func (p *parser) unary() *core.Expr {
 		e.Mut = true
 		return e
 	}
+	if n := p.toks[p.at+1]; t.text == "start" && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
+		return p.start()
+	}
 	e := p.primary()
 	for {
 		t := p.peek()

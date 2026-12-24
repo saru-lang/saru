@@ -62,6 +62,8 @@ type tracker struct {
 	// that a match lets a variable stand for.
 	views map[string]sources
 	base  map[string]sources
+	// tasks says what is lent to the tasks in a variable.
+	tasks map[string]sources
 	// ended says why a variable can no longer be used.
 	ended  map[string]string
 	breaks []*breakPoint
@@ -80,7 +82,7 @@ func borrows(prog *core.Program, calls map[string][]string) {
 		if f.Proof || f.Extern {
 			continue
 		}
-		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, ended: map[string]string{}}
+		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, tasks: map[string]sources{}, ended: map[string]string{}}
 		for _, p := range f.Params {
 			switch {
 			case p.Ghost:
@@ -110,7 +112,7 @@ func borrows(prog *core.Program, calls map[string][]string) {
 
 func (t *tracker) fork() *tracker {
 	u := *t
-	u.views, u.base, u.ended = maps.Clone(t.views), maps.Clone(t.base), maps.Clone(t.ended)
+	u.views, u.base, u.tasks, u.ended = maps.Clone(t.views), maps.Clone(t.base), maps.Clone(t.tasks), maps.Clone(t.ended)
 	return &u
 }
 
@@ -126,6 +128,12 @@ func (t *tracker) join(u *tracker) (news bool) {
 			}
 		}
 	}
+	for n, s := range u.tasks {
+		if old := t.tasks[n]; len(old.add(s)) > len(old) {
+			t.tasks[n] = old.add(s)
+			news = true
+		}
+	}
 	for n, why := range u.ended {
 		if _, ok := t.ended[n]; !ok {
 			t.ended[n] = why
@@ -135,7 +143,9 @@ func (t *tracker) join(u *tracker) (news bool) {
 	return news
 }
 
-func (t *tracker) become(u *tracker) { t.views, t.base, t.ended = u.views, u.base, u.ended }
+func (t *tracker) become(u *tracker) {
+	t.views, t.base, t.tasks, t.ended = u.views, u.base, u.tasks, u.ended
+}
 
 func (t *tracker) local(name string) core.Param { return t.fn.Locals[name] }
 
@@ -218,7 +228,18 @@ func (t *tracker) held(e *core.Expr) sources {
 			}
 		}
 		return out
+	case core.Start:
+		var out sources
+		for i, p := range t.prog.Fn(e.Args[0].Name).Params {
+			if p.Mode == core.Own || t.prog.Owns(p.Type) || t.prog.Views(p.Type) { // the rest is copied
+				out = out.add(t.read(e.Args[0].Args[i]))
+			}
+		}
+		return out
 	case core.Builtin:
+		if e.Name == waits {
+			return t.held(e.Args[0])
+		}
 		return t.held(e.Args[0].Args[0])
 	case core.Make, core.ListOf:
 		var out sources
@@ -233,8 +254,18 @@ func (t *tracker) held(e *core.Expr) sources {
 	return nil
 }
 
+// read gives all memory that a call may read through an argument.
+func (t *tracker) read(a *core.Expr) sources {
+	out := t.held(a)
+	if a.Kind == core.Borrow {
+		out = out.add(t.storage(a.Args[0])).add(t.held(a.Args[0]))
+	}
+	return out
+}
+
 // end marks the views into memory that is about to change.
 func (t *tracker) end(s sources, pos core.Pos, why string) {
+	t.lent(s, pos, why)
 	for n, v := range t.views {
 		if _, ok := t.ended[n]; !ok && t.local(n).Mode != core.MutRef && s.overlap(v) {
 			t.ended[n] = fmt.Sprintf("%s at line %d", why, pos.Line)
@@ -279,7 +310,10 @@ func (t *tracker) walk(e *core.Expr) {
 		}
 	}
 	switch {
+	case e.Kind == core.Start:
+		t.tasks[starting] = t.tasks[starting].add(t.held(e))
 	case e.Kind == core.Var && e.Move:
+		delete(t.tasks, e.Name)
 		t.end(sources{{e.Name, ""}: true}, e.Pos, "was moved away")
 	case e.Kind == core.Call:
 		t.changes(e, t.prog.Fn(e.Name))
@@ -290,6 +324,10 @@ func (t *tracker) walk(e *core.Expr) {
 			if s.overlap(t.held(a)) {
 				core.Fail(a.Pos, "aliasing", "%s is read and changed by one call", shown(s))
 			}
+		}
+		if e.Name == "clear" && t.tasks[place.Name] != nil {
+			t.views[place.Name] = nil // it has waited for all of them
+			delete(t.tasks, place.Name)
 		}
 		h := sources(nil)
 		for _, a := range e.Args[1:] {
@@ -321,6 +359,14 @@ func (t *tracker) gain(place *core.Expr, s sources) {
 	if len(s) > 0 && t.prog.Views(place.Type) {
 		n := core.Root(place).Name
 		t.views[n] = t.views[n].add(s)
+		t.hold(n)
+	}
+}
+
+// hold takes note of what is lent to the tasks that a variable now has.
+func (t *tracker) hold(n string) {
+	if p, ok := t.fn.Locals[n]; ok && p.Type.Tasks() {
+		t.tasks[n] = t.views[n]
 	}
 }
 
@@ -331,10 +377,7 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 		if f.Params[i].Ghost {
 			continue
 		}
-		reads[i] = t.held(a)
-		if a.Kind == core.Borrow {
-			reads[i] = reads[i].add(t.storage(a.Args[0])).add(t.held(a.Args[0]))
-		}
+		reads[i] = t.read(a)
 		all = all.add(reads[i])
 	}
 	for i, p := range f.Params {
@@ -423,13 +466,16 @@ func (t *tracker) block(b []*core.Stmt, inner map[string]bool) bool {
 func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	free := func() {
 		for _, n := range s.Drops {
+			delete(t.tasks, n)
 			t.end(sources{{n, ""}: true}, s.Pos, "was freed")
 		}
 	}
+	delete(t.tasks, starting)
 	switch s.Kind {
 	case core.Let:
 		t.walk(s.Expr)
 		t.views[s.Name] = t.held(s.Expr)
+		t.hold(s.Name)
 		delete(t.base, s.Name)
 		delete(t.ended, s.Name)
 	case core.Assign:
@@ -441,6 +487,7 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 		t.end(t.cell(s.Place), s.Pos, "was changed")
 		if n := s.Place.Name; s.Place.Kind == core.Var && t.local(n).Mode == core.Own {
 			t.views[n] = h
+			t.hold(n)
 			delete(t.ended, n)
 		} else if s.Place.Kind == core.Var && t.local(n).Mode == core.Ref {
 			t.views[n] = h
@@ -487,9 +534,10 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 }
 
 func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
-	after := &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), ended: map[string]string{}}}
+	after := &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), tasks: map[string]sources{}, ended: map[string]string{}}}
 	t.breaks = append(t.breaks, after)
 	for {
+		delete(t.tasks, starting)
 		t.walk(s.Expr)
 		body := t.fork()
 		if !body.block(s.Then, inner) || !t.join(body) {

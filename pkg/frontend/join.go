@@ -418,7 +418,7 @@ func (c *checker) definable(mods []*module) {
 	var plain func(m *module, e *core.Expr) bool
 	plain = func(m *module, e *core.Expr) bool {
 		switch e.Kind {
-		case core.Spread:
+		case core.Spread, core.Start:
 			return false
 		case core.Call:
 			// A struct with fields of its own is made by code only.

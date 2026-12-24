@@ -25,7 +25,7 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/tasks"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -69,7 +69,7 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
-	for _, p := range append(examples(t), "testdata/shapes", "testdata/order") {
+	for _, p := range append(examples(t), "testdata/shapes", "testdata/order", "testdata/tasks") {
 		t.Run(filepath.Base(p), func(t *testing.T) {
 			t.Parallel()
 			for _, d := range check(t, load(t, p)).Diagnostics {
@@ -1366,7 +1366,7 @@ func TestMutants(t *testing.T) {
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
 		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed") {
+	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/tasks") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)

@@ -122,6 +122,9 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		return g.builtin(st, e)
 	case core.Spread:
 		return g.spread(st, e)
+	case core.Start:
+		out, _ := g.start(st, e)
+		return out
 	}
 	args := make([]*kernel.Term, len(e.Args))
 	for i, a := range e.Args {
@@ -204,6 +207,9 @@ func (g *gen) finished(st *state, pos core.Pos, v *kernel.Term, t *core.Type) {
 }
 
 func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
+	if e.Name == "wait" {
+		return g.wait(st, e)
+	}
 	var v *kernel.Term
 	if len(e.Args) > 1 {
 		v = g.run(st, e.Args[1])
@@ -253,6 +259,7 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 			g.finished(st, e.Pos, p.term, e.Type)
 		}
 		g.write(st, p, v)
+		delete(st.due, p.root)
 	}
 	return p.term
 }
@@ -304,7 +311,23 @@ func (g *gen) spread(st *state, e *core.Expr) *kernel.Term {
 
 func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	f := g.prog.Fn(e.Name)
-	in, final := env{}, env{}
+	in, final := g.calls(st, e)
+	var result *kernel.Term
+	if f.Result.Kind != core.Unit {
+		result = g.fresh(f.Name, sortOf(f.Result))
+		st.assume(g.stored(result, f.Result)...)
+	}
+	for _, c := range g.ensures(f, in, final, result, true) {
+		st.assume(c.f)
+	}
+	return result
+}
+
+// calls shows that a call may be made. It gives what the parameters are before
+// and after it.
+func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
+	f := g.prog.Fn(e.Name)
+	in, final = env{}, env{}
 	spots := map[string]spot{}
 	for i, p := range f.Params {
 		a := e.Args[i]
@@ -348,13 +371,5 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 		}
 		g.write(st, spots[p.Name], v)
 	}
-	var result *kernel.Term
-	if f.Result.Kind != core.Unit {
-		result = g.fresh(f.Name, sortOf(f.Result))
-		st.assume(g.stored(result, f.Result)...)
-	}
-	for _, c := range g.ensures(f, in, final, result, true) {
-		st.assume(c.f)
-	}
-	return result
+	return in, final
 }

@@ -403,6 +403,11 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return l.builtin(e)
 	case core.Spread:
 		return l.parallel(e)
+	case core.Start:
+		if vs := l.value(e.Args[0]); len(vs) > 0 {
+			return vs
+		}
+		return one(l.num(0))
 	}
 	panic("value has no machine code at " + e.Pos.String())
 }
@@ -1166,6 +1171,9 @@ func (c *compiler) function(f *core.Fn) {
 }
 
 func (l *lowering) builtin(e *core.Expr) []*Value {
+	if e.Name == "wait" {
+		return l.value(e.Args[0])
+	}
 	if e.Name == "clone" {
 		a := e.Args[0].Args[0]
 		return l.clone(a.Type, l.value(a), e.Type.Kind == core.Vec && a.Type.Kind == core.Slice)
@@ -1330,6 +1338,8 @@ func (l *lowering) variants(t *core.Type, tag *Value, body func(v int)) {
 func (l *lowering) drop(t *core.Type, v []*Value) {
 	switch {
 	case !l.prog.Owns(t):
+	case t.Kind == core.Task:
+		l.drop(t.Elem, v)
 	case t.Kind == core.Vec:
 		l.dropAll(t.Elem, v)
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))

@@ -95,7 +95,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	c.applied(e)
 	c.holds(e, want)
 	if e.Kind == core.Method {
+		// In x = ts.pop().wait(), the pop is as good as a statement of its own.
+		c.top = top && e.Name == waits && len(e.Args) == 1
 		c.execMethod(e)
+		c.top = false
 	}
 	c.constructor(e, want, true)
 	// numbers checks two operands and gives the type they share.
@@ -145,6 +148,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		if !e.Args[0].Type.IsSeq() {
 			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
+		still(e.Pos, e.Args[0].Type)
 		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
 		e.Type = &core.Type{Kind: core.Slice, Elem: e.Args[0].Type.Elem}
 	case core.Neg:
@@ -196,6 +200,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		e.Args[0] = c.look(e.Args[0])
 		t := e.Args[0].Type
+		still(e.Pos, t)
 		switch {
 		case t.IsInt():
 			numbers()
@@ -242,6 +247,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Hash:
 		arity(e, 1)
 		e.Args[0] = c.look(e.Args[0])
+		still(e.Pos, e.Args[0].Type)
 		e.Type = word64
 	case core.Is:
 		e.Args[0] = c.look(e.Args[0])
@@ -280,6 +286,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.builtin(e, top)
 	case core.Spread:
 		c.spread(e)
+	case core.Start:
+		c.start(e)
 	case core.Borrow:
 		core.Fail(e.Pos, "reference", "mut marks an argument that a call changes; it has no other use")
 	default:
@@ -414,6 +422,10 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	e.Args[0] = r
 	t := r.Type
+	if t.Kind == core.Task && e.Name != "replace" {
+		c.wait(e)
+		return
+	}
 	if of := methodsOf(t, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
 		var f *core.Fn
 		if t.Kind != core.Named {
@@ -610,6 +622,10 @@ func (c *checker) borrow(a *core.Expr, want *core.Type) {
 func (c *checker) builtin(e *core.Expr, top bool) {
 	r := e.Args[0]
 	t := r.Type
+	if e.Name == waits {
+		e.Type = t.Elem
+		return
+	}
 	mut := e.Name != "clone" && e.Name != "own"
 	if mut && !top {
 		core.Fail(e.Pos, "nested-call", "%s stands alone, as in x = v.%s(...)", e.Name, e.Name)
@@ -667,6 +683,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		e.Type = t
 		e.Args[1] = c.value(e.Args[1], t)
 	case "clone":
+		still(e.Pos, t)
 		e.Type = t
 		if b := c.byID(r.Name); r.Kind == core.Var && b != nil {
 			e.Type = b.declared()
@@ -675,6 +692,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		if !t.IsSeq() {
 			core.Fail(e.Pos, "type", "own copies a sequence, found %s; use clone", t)
 		}
+		still(e.Pos, t)
 		e.Name, e.Type = "clone", &core.Type{Kind: core.Vec, Elem: t.Elem}
 	}
 	c.alive(r)

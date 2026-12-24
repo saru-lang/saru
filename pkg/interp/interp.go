@@ -332,6 +332,8 @@ func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
 	defer func() { ok = ok && err == nil }()
 	defer guard(&err)
 	switch {
+	case t.Kind == core.Task:
+		return sound(prog, v, t.Elem)
 	case t.IsSeq():
 		for _, p := range v.Parts {
 			if !sound(prog, p, t.Elem) {

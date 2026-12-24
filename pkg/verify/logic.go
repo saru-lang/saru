@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 
@@ -19,6 +20,8 @@ func sortOf(t *core.Type) kernel.Sort {
 		return real
 	case core.List:
 		return kernel.ListOf(sortOf(t.Elem))
+	case core.Unit: // what a task gives that gives nothing
+		return kernel.Int
 	}
 	return kernel.Sort(t.Name)
 }
@@ -35,6 +38,8 @@ type Obligation struct {
 type state struct {
 	env  env
 	hyps []*kernel.Term
+	// due has, for a variable with a task, what is known once it was waited for.
+	due map[string][]*kernel.Term
 }
 
 func (s *state) fork() *state {
@@ -42,7 +47,7 @@ func (s *state) fork() *state {
 	for k, v := range s.env {
 		at[k] = v
 	}
-	return &state{at, s.hyps[:len(s.hyps):len(s.hyps)]}
+	return &state{at, s.hyps[:len(s.hyps):len(s.hyps)], maps.Clone(s.due)}
 }
 
 func (s *state) assume(f ...*kernel.Term) { s.hyps = append(s.hyps, f...) }
@@ -209,6 +214,8 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return []*kernel.Term{ranged(v, t)}
 	case core.Slice, core.Vec:
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
+	case core.Task:
+		return g.plain(v, t.Elem)
 	case core.Named:
 		d := g.prog.Type(t.Name)
 		if !d.Struct || d.Machine == nil {
