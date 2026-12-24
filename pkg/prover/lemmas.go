@@ -278,6 +278,11 @@ func (s *search) define(k known, try maker) *result {
 		if r := give(kernel.ListLen, t, k.gen); r != nil {
 			return r
 		}
+		if s.thorough {
+			if r := give(kernel.SliceEnds, t, k.gen); r != nil {
+				return r
+			}
+		}
 		return s.slice(k, try)
 	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
 		return give(kernel.ListLen, t, k.gen)

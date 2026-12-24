@@ -98,6 +98,7 @@ const (
 	Sliced
 	Adjoin
 	Compute
+	SliceEnds
 )
 
 type Coef struct {
@@ -538,6 +539,14 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 				Or(Lt(from, Num(0)), Lt(l, from), Le(to, l), Eq(Len(t), Sub(l, from))),
 				Or(Lt(from, to), Eq(Len(t), Num(0))))
 		}
+
+	// A part begins and ends within the list, whatever its bounds are.
+	case rule == SliceEnds && t.Op == OpSlice:
+		l, from, to := t.Args[0], t.Args[1], t.Args[2]
+		return one(
+			Or(Lt(from, Len(l)), Eq(Len(t), Num(0))),
+			Le(Len(t), Len(l)),
+			Or(Le(Num(0), from), Eq(t, Slice(l, Num(0), to))))
 
 	case rule == Sliced && t.Op == OpSlice:
 		l, from, to := t.Args[0], t.Args[1], t.Args[2]
