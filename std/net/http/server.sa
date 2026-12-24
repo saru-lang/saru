@@ -1,0 +1,193 @@
+use std.errors
+use std.net
+use std.syscall
+
+const ever = 9223372036854775807
+const large = 65536  # how much is read at once of a request that does not come whole, and answered before it is sent
+
+# What was done with the start of some input: how much of it was a request, its
+# answer, and whether the connection goes on.
+type Served(length: int, answer: Response, keep: bool)
+
+impl serve[H: Handler](l: net.Listener, h: H):
+    serveWithin(l, h, Limits(60000, 30000, 30000))
+
+impl serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
+    for c in l:
+        start converse(c, l, h, limits)
+
+# Answers what one connection sends. In the proof, es are its requests so far
+# with their answers, read is all that was read, sent all that was written, and
+# excuse what it says to a request that makes no sense.
+fn converse[H: Handler](take given: net.Conn, l: net.Listener, h: H, limits: Limits):
+    mut c = given
+    mut input: Bytes = []
+    mut full = false  # whether input may hold a whole request already
+    proof:
+        mut es: List[Exchange] = []
+        mut read: Bytes = []
+        mut sent: Bytes = []
+    for round in range(ever):
+        invariant isServed(h, es) and read == inputOf(es) + input and sent == outputOf(es)
+        proof:
+            before = input
+        mut n = 0
+        if full:
+            n = 1
+        elif len(input) == 0:
+            c.setTimeout(limits.idle)
+            some = c.readOpen(mut input, l)
+            n = came(some)
+            c.setTimeout(limits.read)
+        else:
+            input.reserve(large)
+            some = c.read(mut input)
+            n = came(some)
+        if n == 0:
+            return
+        proof:
+            read = read + input[len(before):]
+        assert before + input[len(before):] == input
+        mut out: Bytes = []
+        mut used = 0
+        mut keep = true
+        mut more = true
+        at = syscall.now()
+        proof:
+            mut excuse: Bytes = ""
+        while more:
+            invariant 0 <= used <= len(input)
+                and isServed(h, es)
+                and (excuse == "" or not keep)
+                and (keep or not more)
+            invariant read == inputOf(es) + input[used:] and sent + out == outputOf(es) + excuse
+            decreases len(input) - used + (1 if more else 0)
+            proof:
+                rest = input[used:]
+                early = out
+            now = answerFirst(h, mut out, input[used:], at)
+            proof:
+                oneMore(h, es, rest, at, now)
+                es = grown(es, rest, at, now)
+                excuse = refusalTo(rest, at)
+            assert sent + out == sent + early + said(rest, at, now)
+            assert rest[now.length:] == input[used + now.length:]
+            used += now.length
+            keep = now.keep
+            more = keep and now.length > 0 and used < len(input)
+            full = more and len(out) >= large
+            more = more and not full
+        if len(out) > 0:
+            c.setTimeout(limits.write)
+            match c.write(out):
+                case Ok:
+                    pass
+                case Err(why):
+                    return
+            c.setTimeout(limits.read)
+        if not keep:
+            if used < len(input):
+                part(c)
+            return
+        proof:
+            sent = sent + out
+        if used == len(input):
+            input = []  # a connection that is only open has no memory for input
+        elif used > 0:
+            input = input[used:].own()
+
+fn came(r: Result[int, errors.Problem]) -> int:
+    ensure result == (r.value if r is Ok else 0)
+    match r:
+        case Ok(n):
+            return n
+        case Err(why):
+            return 0
+
+# Answers the request that s begins with, if there is a whole one.
+fn answerFirst[H: Handler](h: H, mut out: Bytes, s: Bytes, at: int) -> Served:
+    ensure 0 <= result.length <= len(s)
+    ensure not parse(s, at) is Got
+        or result.length == parse(s, at).length and result.keep == parse(s, at).keep
+    ensure not parse(s, at) is Got or h.right(parse(s, at).request, result.answer)
+    ensure out == old(out) + said(s, at, result)
+    ensure parse(s, at) is Got or result.length == 0
+    ensure refusalTo(s, at) == "" or not result.keep
+    match parse(s, at):
+        case More:
+            return Served(0, Response(0, Plain, []), true)
+        case Bad(status):
+            why = Response(status, Plain, reason(status).own())
+            appendResponse(mut out, why, false, false)
+            return Served(0, why, false)
+        case Got(r, length, keep):
+            proof:
+                messageBounds(s, at)
+            answer = h.serve(r)
+            appendResponse(mut out, answer, keep, r.method == "HEAD")
+            assert out
+                == old(out)
+                    + write(answer, parse(s, at).keep, parse(s, at).request.method == "HEAD")
+            proof:
+                replyIs(parse(s, at), answer)
+            return Served(length, answer, keep)
+
+proof replyIs(m: Message, answer: Response):
+    require m is Got
+    ensure reply(m, answer) == write(answer, m.keep, m.request.method == "HEAD")
+        and refusal(m) == ""
+    pass
+
+proof oneMore[H: Handler](h: H, es: List[Exchange], s: Bytes, at: int, now: Served):
+    require isServed(h, es) and 0 <= now.length <= len(s)
+    require parse(s, at) is Got or now.length == 0
+    require not parse(s, at) is Got
+        or now.length == parse(s, at).length and h.right(parse(s, at).request, now.answer)
+    ensure isServed(h, grown(es, s, at, now))
+    ensure inputOf(grown(es, s, at, now)) + s[now.length:] == inputOf(es) + s
+    ensure outputOf(grown(es, s, at, now)) + refusalTo(s, at) == outputOf(es) + said(s, at, now)
+    if parse(s, at) is Got:
+        messageBounds(s, at)
+        messageAlone(s, at)
+        e = Exchange(s[:now.length], at, now.answer)
+        assert parse(e.asked, e.at) == parse(s, at)
+        assert len(e.asked) == now.length
+        assert refusal(parse(s, at)) == "" and sentFor(e) == said(s, at, now)
+        addOne(h, es, e)
+        assert e.asked + s[now.length:] == s
+
+proof addOne[H: Handler](h: H, es: List[Exchange], e: Exchange):
+    require isServed(h, es) and isAnswered(h, e)
+    ensure isServed(h, es + [e])
+    ensure inputOf(es + [e]) == inputOf(es) + e.asked
+        and outputOf(es + [e]) == outputOf(es) + sentFor(e)
+    more = es + [e]
+    assert more[:len(more) - 1] == es and more[len(more) - 1] == e
+    assert all(isAnswered(h, more[i]) for i in range(len(more))):
+        assert i == len(es) or more[i] == es[i]
+
+fn grown(es: List[Exchange], s: Bytes, at: int, now: Served) -> List[Exchange]:
+    require 0 <= now.length <= len(s)
+    return es + [Exchange(s[:now.length], at, now.answer)] if parse(s, at) is Got else es
+
+# What answerFirst adds to the output.
+fn said(s: Bytes, at: int, now: Served) -> Bytes:
+    return reply(parse(s, at), now.answer) + refusal(parse(s, at))
+
+# Closing a connection while there is input to read would take back what was
+# written last. So this reads on for a moment.
+fn part(take given: net.Conn):
+    mut c = given
+    done = c.closeWrite()
+    c.setTimeout(500)
+    mut rest: Bytes = []
+    for round in range(256):
+        some = c.read(mut rest)
+        if came(some) == 0:
+            return
+        rest.clear()
+
+impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
+    l = try net.listen(address)
+    serve(l, h)
+    return Ok

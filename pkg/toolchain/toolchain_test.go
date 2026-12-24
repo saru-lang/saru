@@ -526,6 +526,51 @@ impl size(xs: List[int]) -> int:
 	}
 }
 
+// Code may give a type of its own to generic functions of others, whose promises
+// then speak of its methods. The promises of the package itself cannot.
+func TestTypeOfCodeForAPromise(t *testing.T) {
+	const version = `use std.cmp
+use std.slices
+type Version(n: int)
+struct Version implements cmp.Ordered:
+    n: int
+    fn before(self, b: Version) -> bool:
+        return self.n < b.n
+    proof oneWay(self, b: Version):
+        pass
+    proof leadsOn(self, b: Version, c: Version):
+        pass
+    proof decides(self, b: Version):
+        pass
+impl top(xs: List[int]) -> int:
+    mut vs: List[Version] = []
+    for i in range(len(xs)):
+        vs.push(Version(xs[i]))
+    return slices.max(vs).n if len(vs) > 0 else 0
+`
+	const top = "fn top(xs: List[int]) -> int:\n    ensure true\n"
+	if ds := check(t, map[string]string{"spec.sa": top, "a.sa": version}).Diagnostics; len(ds) > 0 {
+		t.Error(ds)
+	}
+	const known = "use std.cmp\nuse std.slices\ntype Version(n: int)\n" + top
+	hidden := strings.Replace(version, "type Version(n: int)\n", "", 1)
+	for name, more := range map[string]string{
+		"its type":              "",
+		"a method":              "fn first(a: Version, b: Version) -> bool:\n    return a.before(b)\n",
+		"a generic function":    "fn most(vs: List[Version]) -> Version:\n    require len(vs) > 0\n    return slices.max(vs)\n",
+		"a method in an ensure": "fn first(a: Version, b: Version) -> bool:\n    ensure result == a.before(b)\n",
+	} {
+		spec, impl := known+more, hidden
+		if more == "" {
+			impl, spec = version, "use std.slices\n"+top+"fn most(vs: List[Version]) -> int:\n    return len(vs)\n"
+		}
+		ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl}).Diagnostics
+		if len(ds) == 0 || ds[0].Code != "weakened-spec" {
+			t.Errorf("%s: got %v, not weakened-spec", name, ds)
+		}
+	}
+}
+
 // A function for one type takes the place of the generic one.
 func TestFittedFunction(t *testing.T) {
 	r := check(t, map[string]string{"spec.sa": `fn count[T](xs: List[T], x: T) -> int:

@@ -69,6 +69,55 @@ Laws can speak of `step`, and of `notesAfter(events)`, the state after any event
 
 `saru run DIR notes ARGUMENTS` passes the arguments on. The program ends with the code in `Done`, which it chooses besides those above.
 
+## Servers
+
+A server starts a task for each connection, and the task is plain code that reads, writes and waits:
+
+```python
+impl echo() -> bool:
+    return listen("127.0.0.1:8080") is Ok
+
+fn listen(address: Bytes) -> Result[Nothing, errors.Problem]:
+    l = try net.listen(address)
+    for c in l:
+        start talk(c)
+    return Ok
+
+fn talk(take given: net.Conn):
+    mut c = given
+    c.setTimeout(60000)
+    for data in c:
+        sent = c.write(data)
+        if sent is Err:
+            return
+```
+
+A connection is closed when its owner gives it up. The loop over a listener ends when another task calls `l.shutdown()`, and the function then waits for the connections that are open.
+
+For HTTP, a type `implements http.Handler`:
+
+```python
+type Hello(greeting: Bytes)
+
+struct Hello implements http.Handler:
+    greeting: Bytes
+
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return a.status == 200
+
+    fn serve(self, r: http.Request) -> http.Response:
+        mut page = self.greeting.clone()
+        page.append(r.path)
+        return http.Response(200, http.Plain, page)
+
+impl hello() -> bool:
+    return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
+```
+
+`right` says which answers are right for a request, and `serve` is proved to give one. Many tasks call `serve` at once and only read the handler. What changes belongs to one task that the handler asks through a `Sender` in a field, as [a server that answers](tasks.md#the-usual-programs) does; a type with such a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
+
+A service, below, is the choice when the state must survive a restart or laws are to speak of it. It answers one request after the other.
+
 ## Services
 
 A line in `spec.sa` makes a service of three functions of that file:

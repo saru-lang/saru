@@ -3,6 +3,7 @@ package frontend
 import (
 	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -201,7 +202,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		} else {
 			d = c.defined(e, want)
 		}
-		if c.judged && d.Ghost {
+		if c.judged && d.Ghost && !c.ofCode(d) {
 			core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file defines", d.Name)
 		}
 		e.Name = d.Name
@@ -391,6 +392,27 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
+}
+
+// ofCode says that a def is a method of a type that code declares. The file with
+// the promises cannot name such a type, so a promise comes to its methods only
+// for the code that puts the type in the place of a type parameter.
+func (c *checker) ofCode(d *core.Def) bool {
+	name, _, _ := strings.Cut(d.Name, "[")
+	t := c.defs[name]
+	if t == nil {
+		return false
+	}
+	owner, _, method := strings.Cut(t.Name, ".")
+	e := c.types[t.mod.full(strings.TrimSuffix(owner, stored))]
+	if !method || e == nil {
+		return false
+	}
+	from := e.logic
+	if from == nil {
+		from = e.machine
+	}
+	return !isSpec(from.Pos.File)
 }
 
 // ghostMethod turns a method call in a spec or a proof into a plain call.

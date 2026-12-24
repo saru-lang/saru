@@ -152,7 +152,7 @@ func (c *checker) services(m *module) {
 		}
 		c.in(context{mod: m}, func() {
 			of := c.interfaceOf(&s.of)
-			run := "serve"
+			run := "runService"
 			if s.word == "program" {
 				run = "run"
 			}

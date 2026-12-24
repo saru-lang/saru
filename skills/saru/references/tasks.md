@@ -48,6 +48,8 @@ The result cannot be a view.
 
 A task ends within the function that started it. One that nobody has waited for is waited for at the end of its scope, on every path, and when another value takes its place. So what it reads outlives it.
 
+`start f(x)` on a line of its own starts a task that has no name, for an `f` that gives nothing. The function waits for it at its end, not at that of a loop around it, and its memory is free as soon as it is done. A [server](programs.md#servers) starts one for each connection.
+
 `Task[T]` is the type of a task, and `Task` that of one that gives nothing. A task stands in a variable, in a list that is a variable, or in a `take` parameter. It can be moved and waited for once, and nothing else can be done with it. It comes out of a list by `x = ts.pop().wait()` or `t = ts[i].replace(start f(x))`.
 
 ## Channels

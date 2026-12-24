@@ -15,7 +15,7 @@ nproc
 echo "== correctness"
 go test -count=1 -timeout 0 ./pkg/ir ./pkg/x86 ./pkg/toolchain
 echo "== races"
-go test -count="${1:-20}" -timeout 0 -run 'Chatter|Channels|Crowds|Depths|HTTPS|Keys|Service|Sockets|System$|Tasks$|Waits' ./pkg/toolchain
+go test -count="${1:-20}" -timeout 0 -run 'Chatter|Channels|Crowds|Depths|HTTPS|Keys|Serve|Service|Sockets|System$|Tasks$|Waits' ./pkg/toolchain
 echo "== tasks against Go"
 go run ./bench/tasks
 if command -v clang++ >/dev/null && command -v rustc >/dev/null; then

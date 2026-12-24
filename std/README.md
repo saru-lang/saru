@@ -18,8 +18,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `math/bits` | What `& \| ^ << >>` mean, and laws about them | the functions for fewer than 64 bits |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
 | `os` | Programs, files, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
-| `net` | TCP connections, with TLS or without | listening, UDP, Unix sockets |
-| `net/http` | HTTP/1.1 | in the server: TLS, a task for each connection, a log that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
+| `net` | Listeners and connections over TCP and Unix sockets, UDP, TLS for clients | choosing the local address of a connection |
+| `net/http` | HTTP/1.1 | in the server: TLS, `Expect: 100-continue`, bodies in pieces, and a log of a service that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
 | `net/url` | URLs and percent encoding | `JoinPath` |
 | `time` | The clock, dates and their text in RFC 3339 and HTTP | durations, time zones, other formats |
