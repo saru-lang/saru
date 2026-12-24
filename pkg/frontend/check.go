@@ -44,6 +44,12 @@ func (b *binding) declared() *core.Type {
 	return b.typ
 }
 
+// waiting is a loop that has to wait for something, and what it calls.
+type waiting struct {
+	pos   core.Pos
+	calls []string
+}
+
 type checker struct {
 	prog       *core.Program
 	mods       map[string]*module
@@ -57,6 +63,7 @@ type checker struct {
 	opaque     map[string]*interfaceDecl
 	calls      map[string][]string
 	promised   map[string][]string
+	waiting    []waiting
 	gathers    map[string]string
 	mixes      map[string]*mixed // the interfaces that are types of values
 	mixing     []*mixed
@@ -379,7 +386,9 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 					core.Fail(t.Pos, "signature", "%s is a proof where it carries out a law, and only there", t.Name)
 				}
 				same := core.Same(want.Result, f.Result) && slices.EqualFunc(want.Params, f.Params, func(a, b core.Param) bool {
-					return a.Name == b.Name && a.Mode == b.Mode && a.Ghost == b.Ghost && core.Same(a.Type, b.Type)
+					// One that leaves alone what it may change does what is asked.
+					leaves := a.Mode == core.MutRef && b.Mode == core.Ref
+					return a.Name == b.Name && (a.Mode == b.Mode || leaves) && a.Ghost == b.Ghost && core.Same(a.Type, b.Type)
 				})
 				if !same {
 					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it", t.Name, of.name)
@@ -417,6 +426,7 @@ func (c *checker) promisedFn(self *core.Type, name string) *core.Fn {
 			continue
 		}
 		f := &core.Fn{Pos: p.Pos, Name: full, Proof: p.Proof, Extern: true, From: p.From}
+		f.Known = slices.ContainsFunc(of.defs, func(d *defDecl) bool { return d.Name == name })
 		q := p.decl
 		q.self = self
 		c.in(q.context(nil), func() {
@@ -821,7 +831,11 @@ func (c *checker) while(s *core.Stmt) {
 		s.Invariants[i] = c.ghost(e, boolean)
 	}
 	if s.Decreases == nil && !s.Hears {
-		core.Fail(s.Pos, "termination", "a loop needs a decreases line")
+		if !s.Expr.Endless() {
+			core.Fail(s.Pos, "termination", "a loop needs a decreases line")
+		}
+		s.Hears = true
+		defer c.waits(s.Pos)()
 	}
 	c.fnc.Hears = c.fnc.Hears || s.Hears
 	c.measure(s.Decreases)
@@ -845,6 +859,21 @@ func (c *checker) while(s *core.Stmt) {
 		}
 	}
 	c.live, c.done = start, s.Expr.Endless() && !l.broken
+}
+
+// waits begins a loop "while true" of which nothing shows that it ends. That is
+// for loops that wait for something outside of the program or for a task, and
+// whether this one does is seen once it is known what each function calls.
+func (c *checker) waits(pos core.Pos) func() {
+	f, from, talks := c.fnc, len(c.called), c.fnc.Talks
+	f.Talks = false
+	return func() {
+		// Code for any type may wait where that for one type does not.
+		if !f.Talks && !f.Instance {
+			c.waiting = append(c.waiting, waiting{pos, slices.Clone(c.called[from:])})
+		}
+		f.Talks = f.Talks || talks
+	}
 }
 
 func (c *checker) match(s *core.Stmt) {

@@ -89,7 +89,7 @@ struct Version implements cmp.Ordered:
         pass
 ```
 
-An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance. Where an interface has `mut self`, a type that changes nothing of its own may have `self`.
 
 ## Values of different types in one place
 

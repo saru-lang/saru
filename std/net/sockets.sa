@@ -4,7 +4,6 @@ use std.strconv
 use std.strings
 use std.syscall
 
-const ever = 9223372036854775807
 const again = -35  # nothing has come, or there is no room
 const disturbed = -4  # a signal came first
 const least = 4096  # the least room to read into
@@ -32,7 +31,7 @@ struct Listener:
     private path: Bytes
 
     impl accept(self) -> Result[Conn, errors.Problem]:
-        for round in range(ever):
+        while true:
             if syscall.await(self.id, 0, 0, self.id) == 2:
                 return Err(errors.Closed)
             syscall.attend(self.id, 0)
@@ -45,11 +44,10 @@ struct Listener:
                     if syscall.await(self.id, 0, 1, self.id) == 2:
                         return Err(errors.Closed)  # it was shut down just now
                     return Err(errors.problem(-socket))
-        return Err(errors.Closed)
 
     impl receive(self) -> Option[Conn]:
         mut pause = 5
-        for round in range(ever):
+        while true:
             invariant 0 <= pause <= 1000
             match self.accept():
                 case Ok(c):
@@ -59,7 +57,6 @@ struct Listener:
                         return None
             slept = syscall.sleep(pause)
             pause = pause * 2 if pause < 500 else 1000
-        return None
 
     impl shutdown(self):
         syscall.stop(self.id)
@@ -108,7 +105,7 @@ struct Conn:
 
     impl write(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
         mut done = 0
-        for round in range(ever):
+        while true:
             invariant 0 <= done <= len(data)
             if done == len(data):
                 break
@@ -163,7 +160,7 @@ fn pull(socket: int, mut into: Bytes, until: int, listener: int) -> int:
     require 0 <= until
     ensure -4096 < result and into[:len(old(into))] == old(into)
     ensure len(into) == len(old(into)) + (result if result >= 0 else 0)
-    for round in range(ever):
+    while true:
         invariant into == old(into)
         how = syscall.await(socket, 0, until, listener)
         if how != 1:
@@ -179,7 +176,6 @@ fn pull(socket: int, mut into: Bytes, until: int, listener: int) -> int:
             return n
         if len(into) == 0:
             into = []
-    return closed
 
 # A moment of time.now as syscall.ticks counts it.
 fn ticksAt(at: int) -> int:
@@ -201,7 +197,7 @@ struct PacketConn:
 
     impl readFrom(self, mut into: Bytes) -> Result[Addr, errors.Problem]:
         mut place: Bytes = []
-        for round in range(ever):
+        while true:
             invariant into == old(into)
             if syscall.await(self.id, 0, self.readBy, -1) != 1:
                 return Err(errors.TimedOut)
@@ -214,7 +210,6 @@ struct PacketConn:
                     return Ok(addrOf(place))
                 if n != disturbed:
                     return Err(errors.problem(-n))
-        return Err(errors.Closed)
 
     impl writeTo(self, data: view Bytes, to: Addr) -> Result[Nothing, errors.Problem]:
         if len(to.ip) != 4 and len(to.ip) != 16 or not 0 <= to.port < 65536:
@@ -226,7 +221,7 @@ struct PacketConn:
             ip = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
             ip.append(to.ip)
         place = syscall.place(ip, to.port)
-        for round in range(ever):
+        while true:
             syscall.attend(self.id, 1)
             n = syscall.sendTo(self.id, data, place)
             if n != again:
@@ -236,7 +231,6 @@ struct PacketConn:
             if n != again and n != disturbed:
                 return Err(errors.problem(-n))
             came = syscall.await(self.id, 1, 0, -1)
-        return Err(errors.Closed)
 
     impl setReadDeadline(mut self, at: int):
         self.readBy = ticksAt(at)

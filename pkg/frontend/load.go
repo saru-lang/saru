@@ -733,6 +733,11 @@ func (c *checker) sortFns() {
 		c.around(f.Pos, f.Name, f.Instance, group, calls)
 		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases })
 	}
+	for _, w := range c.waiting {
+		if !slices.ContainsFunc(w.calls, func(n string) bool { f := c.prog.Fn(n); return f != nil && !f.Proof && !c.prog.Sure(f) }) {
+			core.Fail(w.pos, "termination", "this loop waits for nothing outside of the program, so it needs a decreases line")
+		}
+	}
 }
 
 func recursion(pos core.Pos, name string, own []*core.Expr, group map[string]int, calls map[string][]string, of func(string) []*core.Expr) {
