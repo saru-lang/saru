@@ -7,9 +7,17 @@ type Piece(plan: Plan, tokens: List[Token], start: int, end: int, at: int)
 type Encoded(symbol: int, extra: int, bits: int)
 
 impl write(data: Bytes) -> Bytes:
-    n = len(data)
-    if n == 0:
+    if len(data) == 0:
         return "\x03\x00".own()
+    return encoded(data, 1)
+
+# The blocks of data, which is not empty. With mark 1 the last block says that it is
+# the last one. With 0 none does, and an empty block ends at a whole byte.
+fn encoded(data: Bytes, mark: int) -> s: Bytes:
+    require 0 < len(data) < 0x1000000000000 and 0 <= mark <= 1
+    ensure mark != 1 or blocks(s, 0, "", len(data)) == Ok(Whole(data, len(s)))
+    ensure mark != 0 or isPart(s, data)
+    n = len(data)
     mut head = places()
     mut before = places()
     mut packed: List[u32] = []
@@ -25,13 +33,13 @@ impl write(data: Bytes) -> Bytes:
         invariant 0 <= start <= n
         invariant len(head) == 32768 and len(before) == 32768
         invariant isRow(out, last, count) and len(out) <= 1100000 * start
-        invariant inRow(pieces, data)
+        invariant inRow(pieces, data, mark)
         invariant start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
-        invariant row(out, last, count) == piecesCoded(pieces, len(pieces), data)
+        invariant row(out, last, count) == piecesCoded(pieces, len(pieces), data, mark)
         decreases n - start
         end = findTokens(data, start, mut head, mut before, mut packed)
         plan = planFor(packed, end - start)
-        final = 1 if end == n else 0
+        final = mark if end == n else 0
         proof:
             at = 8 * len(out) + count
             rowLen(out, last, count)
@@ -42,19 +50,40 @@ impl write(data: Bytes) -> Bytes:
             assert tokensFit(p.tokens, p.start) and tokensLen(p.tokens) == p.end - p.start
             assert decodeTokens(p.tokens, data[:p.start]) == data[:p.end]
             assert pieceOk(p, data)
-            inRowMore(pieces, p, data)
+            inRowMore(pieces, p, data, mark)
             was = pieces
         putBlock(mut out, mut last, mut count, plan, packed, data, start, end, final)
         proof:
             pieces = was + [p]
-            assert pieceCoded(p, data)
+            assert pieceCoded(p, data, mark)
                 == blockCoded(plan, tokensOf(packed), data[start:end], final, at)
         start = end
     proof:
         rowLen(out, last, count)
+    if mark == 1:
+        close(mut out, mut last, mut count)
+        proof:
+            piecesRead(out, pieces, 0, data)
+            assert data[:0] == ""
+        return out
+    proof:
+        coded = piecesCoded(pieces, len(pieces), data, 0)
+        at = len(coded)
+        assert at == 8 * len(out) + count
+    put(mut out, mut last, mut count, 0, 3)
+    proof:
+        assert row(out, last, count) == coded + lsbBits(0, 3)
+        rowLen(out, last, count)
+        lsbBitsLen(0, 3)
+        assert 8 * len(out) + count == at + 3
     close(mut out, mut last, mut count)
     proof:
-        piecesRead(out, pieces, 0, data)
+        closed = out
+        assert row(closed, 0, 0) == coded + lsbBits(0, 3) + lsbBits(0, missing(at + 3))
+    out.append("\x00\x00\xff\xff")
+    proof:
+        emptyStored(closed, out, coded, at)
+        partRead(out, pieces, 0, data)
         assert data[:0] == ""
     return out
 
@@ -68,14 +97,16 @@ fn places() -> List[u32]:
     return out
 
 # The pieces follow each other in the data and in the bits.
-fn inRow(pieces: List[Piece], data: Bytes) -> bool:
+fn inRow(pieces: List[Piece], data: Bytes, mark: int) -> bool:
     return all(pieceOk(p, data) for p in pieces)
-        and all(pieces[i].at == len(piecesCoded(pieces, i, data)) for i in range(len(pieces)))
+        and all(pieces[i].at == len(piecesCoded(pieces, i, data, mark)) for i in range(len(pieces)))
         and all(pieces[i].start == (0 if i == 0 else pieces[i - 1].end) for i in range(len(pieces)))
 
-fn piecesCoded(pieces: List[Piece], k: int, data: Bytes) -> List[int]:
+fn piecesCoded(pieces: List[Piece], k: int, data: Bytes, mark: int) -> List[int]:
     decreases k
-    return [] if k <= 0 else piecesCoded(pieces, k - 1, data) + pieceCoded(pieces[k - 1], data)
+    if k <= 0:
+        return []
+    return piecesCoded(pieces, k - 1, data, mark) + pieceCoded(pieces[k - 1], data, mark)
 
 proof tokensUnpackedOk(packed: List[int]):
     require all(isPacked(p) for p in packed)
@@ -96,19 +127,19 @@ fn pieceOk(p: Piece, data: Bytes) -> bool:
         and tokensLen(p.tokens) == p.end - p.start
         and decodeTokens(p.tokens, data[:p.start]) == data[:p.end]
 
-proof inRowMore(pieces: List[Piece], p: Piece, data: Bytes):
-    require inRow(pieces, data) and pieceOk(p, data)
-    require p.at == len(piecesCoded(pieces, len(pieces), data))
+proof inRowMore(pieces: List[Piece], p: Piece, data: Bytes, mark: int):
+    require inRow(pieces, data, mark) and pieceOk(p, data)
+    require p.at == len(piecesCoded(pieces, len(pieces), data, mark))
     require p.start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
-    ensure inRow(pieces + [p], data)
-    ensure piecesCoded(pieces + [p], len(pieces) + 1, data)
-        == piecesCoded(pieces, len(pieces), data) + pieceCoded(p, data)
+    ensure inRow(pieces + [p], data, mark)
+    ensure piecesCoded(pieces + [p], len(pieces) + 1, data, mark)
+        == piecesCoded(pieces, len(pieces), data, mark) + pieceCoded(p, data, mark)
     more = pieces + [p]
-    piecesCodedMore(pieces, p, len(pieces), data)
+    piecesCodedMore(pieces, p, len(pieces), data, mark)
     assert more[len(pieces)] == p
     assert all(pieceOk(q, data) for q in more)
-    assert all(more[i].at == len(piecesCoded(more, i, data)) for i in range(len(more))):
-        piecesCodedMore(pieces, p, i, data)
+    assert all(more[i].at == len(piecesCoded(more, i, data, mark)) for i in range(len(more))):
+        piecesCodedMore(pieces, p, i, data, mark)
         if i < len(pieces):
             assert more[i] == pieces[i]
     assert all(more[i].start == (0 if i == 0 else more[i - 1].end) for i in range(len(more))):
@@ -117,41 +148,44 @@ proof inRowMore(pieces: List[Piece], p: Piece, data: Bytes):
         if i > 0:
             assert more[i - 1] == pieces[i - 1]
 
-proof piecesCodedMore(pieces: List[Piece], p: Piece, k: int, data: Bytes):
+proof piecesCodedMore(pieces: List[Piece], p: Piece, k: int, data: Bytes, mark: int):
     require 0 <= k <= len(pieces)
-    ensure piecesCoded(pieces + [p], k, data) == piecesCoded(pieces, k, data)
+    ensure piecesCoded(pieces + [p], k, data, mark) == piecesCoded(pieces, k, data, mark)
     decreases k
     if k > 0:
-        piecesCodedMore(pieces, p, k - 1, data)
+        piecesCodedMore(pieces, p, k - 1, data, mark)
         assert (pieces + [p])[k - 1] == pieces[k - 1]
 
-fn pieceCoded(p: Piece, data: Bytes) -> List[int]:
-    return blockCoded(p.plan, p.tokens, data[p.start:p.end], 1 if p.end == len(data) else 0, p.at)
+fn pieceCoded(p: Piece, data: Bytes, mark: int) -> List[int]:
+    return blockCoded(
+        p.plan, p.tokens, data[p.start:p.end], mark if p.end == len(data) else 0, p.at
+    )
 
 proof piecesRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
-    require inRow(pieces, data)
+    require inRow(pieces, data, 1)
         and 0 <= i < len(pieces)
         and pieces[len(pieces) - 1].end == len(data)
     require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in data)
     require row(s, 0, 0)
-        == piecesCoded(pieces, len(pieces), data)
-            + lsbBits(0, missing(len(piecesCoded(pieces, len(pieces), data))))
+        == piecesCoded(pieces, len(pieces), data, 1)
+            + lsbBits(0, missing(len(piecesCoded(pieces, len(pieces), data, 1))))
     ensure blocks(s, pieces[i].at, data[:pieces[i].start], len(data)) == Ok(Whole(data, len(s)))
     decreases len(pieces) - i
     p = pieces[i]
     k = len(pieces)
     assert pieceOk(p, data)
-    whole = piecesCoded(pieces, k, data)
-    pieceHolds(s, pieces, i, k, data, lsbBits(0, missing(len(whole))))
+    whole = piecesCoded(pieces, k, data, 1)
+    pieceHolds(s, pieces, i, k, data, lsbBits(0, missing(len(whole))), 1)
     piece = data[p.start:p.end]
     sliceAdd(data, p.start, p.end)
     last = 1 if p.end == len(data) else 0
     blockRead(p.plan, p.tokens, piece, last, s, p.at, data[:p.start], len(data))
     blockCodedLen(p.plan, p.tokens, piece, last, p.at)
-    next = p.at + len(pieceCoded(p, data))
+    next = p.at + len(pieceCoded(p, data, 1))
     assert block(s, p.at, data[:p.start], len(data)) == Ok(Step(data[:p.end], next))
-    assert piecesCoded(pieces, i + 1, data) == piecesCoded(pieces, i, data) + pieceCoded(p, data)
-    assert next == len(piecesCoded(pieces, i + 1, data))
+    assert piecesCoded(pieces, i + 1, data, 1)
+        == piecesCoded(pieces, i, data, 1) + pieceCoded(p, data, 1)
+    assert next == len(piecesCoded(pieces, i + 1, data, 1))
     if i == k - 1:
         assert last == 1 and bit(s, p.at) == 1
         lsbBitsLen(0, missing(len(whole)))
@@ -161,7 +195,7 @@ proof piecesRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
         assert data[:p.end] == data
         assert blocks(s, p.at, data[:p.start], len(data)) == Ok(Whole(data, len(s)))
     else:
-        piecesGrow(pieces, i, k - 1, data)
+        piecesGrow(pieces, i, k - 1, data, 1)
         assert p.end < len(data)
         assert last == 0 and bit(s, p.at) == 0
         piecesRead(s, pieces, i + 1, data)
@@ -170,18 +204,20 @@ proof piecesRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
             == blocks(s, next, data[:p.end], len(data))
 
 # The stream has the bits of each piece where the piece says.
-proof pieceHolds(s: Bytes, pieces: List[Piece], i: int, k: int, data: Bytes, after: List[int]):
+proof pieceHolds(
+    s: Bytes, pieces: List[Piece], i: int, k: int, data: Bytes, after: List[int], mark: int
+):
     require 0 <= i < k <= len(pieces) and all(0 <= b < 256 for b in s)
-    require row(s, 0, 0) == piecesCoded(pieces, k, data) + after
-    ensure holds(s, len(piecesCoded(pieces, i, data)), pieceCoded(pieces[i], data))
+    require row(s, 0, 0) == piecesCoded(pieces, k, data, mark) + after
+    ensure holds(s, len(piecesCoded(pieces, i, data, mark)), pieceCoded(pieces[i], data, mark))
     decreases k
-    last = pieceCoded(pieces[k - 1], data)
-    assert piecesCoded(pieces, k, data) == piecesCoded(pieces, k - 1, data) + last
+    last = pieceCoded(pieces[k - 1], data, mark)
+    assert piecesCoded(pieces, k, data, mark) == piecesCoded(pieces, k - 1, data, mark) + last
     if i == k - 1:
-        rowHolds(s, piecesCoded(pieces, i, data), last, after)
+        rowHolds(s, piecesCoded(pieces, i, data, mark), last, after)
     else:
-        catAssoc3(piecesCoded(pieces, k - 1, data), last, after)
-        pieceHolds(s, pieces, i, k - 1, data, last + after)
+        catAssoc3(piecesCoded(pieces, k - 1, data, mark), last, after)
+        pieceHolds(s, pieces, i, k - 1, data, last + after, mark)
 
 proof catAssoc3(a: List[int], b: List[int], c: List[int]):
     ensure (a + b) + c == a + (b + c)
@@ -199,14 +235,108 @@ proof blockCodedLen(plan: Plan, tokens: List[Token], piece: Bytes, last: int, at
     lsbBitsLen(1, 2)
     lsbBitsLen(2, 2)
 
-proof piecesGrow(pieces: List[Piece], i: int, k: int, data: Bytes):
-    require inRow(pieces, data) and 0 <= i < k < len(pieces)
+proof piecesGrow(pieces: List[Piece], i: int, k: int, data: Bytes, mark: int):
+    require inRow(pieces, data, mark) and 0 <= i < k < len(pieces)
     ensure pieces[i].end < pieces[k].end
     decreases k - i
     assert pieceOk(pieces[k], data)
     assert pieces[k].start == pieces[k - 1].end
     if i < k - 1:
-        piecesGrow(pieces, i, k - 1, data)
+        piecesGrow(pieces, i, k - 1, data, mark)
+
+# The empty block that ends a part stands where the bits so far end.
+proof emptyStored(closed: Bytes, s: Bytes, coded: List[int], at: int):
+    require s == closed + "\x00\x00\xff\xff" and at == len(coded)
+    require row(closed, 0, 0) == coded + lsbBits(0, 3) + lsbBits(0, missing(at + 3))
+    ensure row(s, 0, 0) == coded + blockCoded(Plain, [], "", 0, at)
+    tail = "\x00\x00\xff\xff"
+    bitsOfAll(closed, tail)
+    assert bitsOf(tail, 4) == lsbBits(0, 16) + lsbBits(0xffff, 16)
+    assert lsbBits(0, 0) == []
+    catEmptyList(bitsOf(closed, len(closed)))
+    catEmptyList(bitsOf(s, len(s)))
+    assert row(closed, 0, 0) == bitsOf(closed, len(closed))
+    assert row(s, 0, 0) == bitsOf(s, len(s))
+    assert row(s, 0, 0) == row(closed, 0, 0) + bitsOf(tail, 4)
+    head = lsbBits(0, 3) + lsbBits(0, missing(at + 3))
+    assert lsbBits(0, 3) == lsbBits(0, 1) + lsbBits(0, 2)
+    assert bitsOf("", 0) == []
+    assert blockCoded(Plain, [], "", 0, at)
+        == lsbBits(0, 1)
+            + (
+                lsbBits(0, 2)
+                    + lsbBits(0, missing(at + 3))
+                    + lsbBits(0, 16)
+                    + lsbBits(0xffff, 16)
+                    + bitsOf("", 0)
+            )
+    assert blockCoded(Plain, [], "", 0, at) == head + bitsOf(tail, 4)
+    catAssoc3(coded, lsbBits(0, 3), lsbBits(0, missing(at + 3)))
+    assert row(closed, 0, 0) == coded + head
+    catAssoc3(coded, head, bitsOf(tail, 4))
+
+proof catEmptyList(a: List[int]):
+    ensure a + [] == a
+    pass
+
+proof partRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
+    require inRow(pieces, data, 0)
+        and 0 <= i < len(pieces)
+        and pieces[len(pieces) - 1].end == len(data)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in data)
+    require row(s, 0, 0)
+        == piecesCoded(pieces, len(pieces), data, 0)
+            + blockCoded(Plain, [], "", 0, len(piecesCoded(pieces, len(pieces), data, 0)))
+    ensure part(s, pieces[i].at, data[:pieces[i].start], len(data)) == Ok(Step(data, 8 * len(s)))
+    decreases len(pieces) - i
+    p = pieces[i]
+    k = len(pieces)
+    assert pieceOk(p, data)
+    whole = piecesCoded(pieces, k, data, 0)
+    tail = blockCoded(Plain, [], "", 0, len(whole))
+    pieceHolds(s, pieces, i, k, data, tail, 0)
+    piece = data[p.start:p.end]
+    sliceAdd(data, p.start, p.end)
+    blockRead(p.plan, p.tokens, piece, 0, s, p.at, data[:p.start], len(data))
+    blockCodedLen(p.plan, p.tokens, piece, 0, p.at)
+    next = p.at + len(pieceCoded(p, data, 0))
+    assert block(s, p.at, data[:p.start], len(data)) == Ok(Step(data[:p.end], next))
+    assert piecesCoded(pieces, i + 1, data, 0)
+        == piecesCoded(pieces, i, data, 0) + pieceCoded(p, data, 0)
+    assert next == len(piecesCoded(pieces, i + 1, data, 0))
+    assert bit(s, p.at) == 0
+    assert holds(s, p.at, pieceCoded(p, data, 0))
+    assert next > p.at and next <= 8 * len(s)
+    assert part(s, p.at, data[:p.start], len(data)) == part(s, next, data[:p.end], len(data)):
+        rowLen(s, 0, 0)
+        blockCodedLen(Plain, [], "", 0, len(whole))
+        assert p.at + 3 <= 8 * len(s)
+    if i == k - 1:
+        assert data[:p.end] == data
+        assert next == len(whole)
+        catEmptyList(whole + tail)
+        rowHolds(s, whole, tail, [])
+        assert tokensFit([], len(data))
+        assert data + "" == data
+        blockRead(Plain, [], "", 0, s, next, data, len(data))
+        blockCodedLen(Plain, [], "", 0, next)
+        rowLen(s, 0, 0)
+        assert 8 * len(s) == next + len(tail)
+        assert block(s, next, data, len(data)) == Ok(Step(data, 8 * len(s)))
+        assert part(s, 8 * len(s), data, len(data)) == Ok(Step(data, 8 * len(s)))
+        assert part(s, next, data, len(data)) == Ok(Step(data, 8 * len(s)))
+    else:
+        piecesGrow(pieces, i, k - 1, data, 0)
+        partRead(s, pieces, i + 1, data)
+        assert pieces[i + 1].at == next and pieces[i + 1].start == p.end
+
+impl writePart(data: Bytes) -> Bytes:
+    if len(data) == 0:
+        proof:
+            assert part("", 0, "", 0) == Ok(Step("", 0))
+            assert data == ""
+        return []
+    return encoded(data, 0)
 
 proof sliceOne(data: Bytes, pos: int):
     require 0 <= pos and pos < len(data)
@@ -547,8 +677,4 @@ proof tokensOkAppend(tokens: List[Token], t: Token):
 proof litTokenOk(byte: int):
     require 0 <= byte and byte < 256
     ensure tokenOk(Lit(byte))
-    pass
-
-proof catEmptyList(a: List[int]):
-    ensure a + [] == a
     pass

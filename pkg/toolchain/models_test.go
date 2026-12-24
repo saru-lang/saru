@@ -174,3 +174,34 @@ fn appendAll(mut out: Bytes, xs: List[int]):
 	list(sides[0], func(x int) bool { return !inB(x) })
 	alike(t, code, data, want)
 }
+
+// A method of a value that is only lent reads it where it is. A copy would take
+// time, and nobody would free it.
+func TestMethodsOfWhatIsLent(t *testing.T) {
+	const code = `use std.io
+
+type Outer(inner: io.Buffer, n: int)
+
+type Holder[T](held: T)
+
+impl f(s: Bytes) -> Bytes:
+    p = Outer(io.Buffer.of(s), 1)
+    h = Holder(io.Buffer.of(s))
+    v = inner(p)
+    mut out: Bytes = []
+    n = heldBy(h).len()
+    if n > 1 and v.len() > 1:
+        a = heldBy(h).readAt(mut out, 1, 1)
+        b = v.readAt(mut out, 1, 0)
+    return out
+
+fn inner(p: Outer) -> view io.Buffer:
+    ensure result == p.inner
+    return p.inner
+
+fn heldBy[T](h: Holder[T]) -> view T:
+    ensure result == h.held
+    return h.held
+`
+	alike(t, code, []byte("abc"), []byte("ba"))
+}

@@ -436,6 +436,7 @@ func TestSumsAreThoseOfGo(t *testing.T) {
 // The first byte of the input says what to do with the rest.
 const archives = `use std.compress.gzip
 use std.compress.zlib
+use std.io
 
 impl f(s: Bytes) -> Bytes:
     if len(s) == 0:
@@ -445,6 +446,8 @@ impl f(s: Bytes) -> Bytes:
         return gzip.write(rest)
     if s[0] == 'n':
         return gzip.writeNamed(gzip.Header("a name", "a comment", 1000000000), rest)
+    if s[0] == 'p':
+        return inPieces(rest)
     if s[0] == 'z':
         return zlib.write(rest)
     if s[0] == 'G':
@@ -459,6 +462,30 @@ impl f(s: Bytes) -> Bytes:
             return out.data.replace([])
         case Err(why):
             return "failed".own()
+
+# All of s in pieces of any length, and then the first of it again as a member of its
+# own.
+fn inPieces(s: Bytes) -> Bytes:
+    ensure true
+    mut p = gzip.Packing[io.Buffer].new(io.Buffer.new())
+    mut at = 0
+    mut n = 1
+    while at < len(s):
+        invariant 0 <= at <= len(s) and 0 < n < 10000000
+        decreases len(s) - at
+        end = at + n if n < len(s) - at else len(s)
+        done = p.write(s[at:end])
+        at = end
+        n = n * 7 % 1500007 + 1
+    done = p.finish()
+    if len(s) > 5:
+        again = p.write(s[:5])
+        ended = p.finish()
+    mut out: Bytes = []
+    size = p.inner().len()
+    if size > 0:
+        got = p.inner().readAt(mut out, size, 0)
+    return out
 `
 
 func TestArchivesAreThoseOfGo(t *testing.T) {
@@ -517,6 +544,20 @@ func TestArchivesAreThoseOfGo(t *testing.T) {
 		}
 		if got := run('G', append(packed("x", data), packed("", data)...)); !bytes.Equal(got, slices.Concat(data, data)) {
 			t.Errorf("two members of %d bytes give %d", len(data), len(got))
+		}
+	}
+	long := slices.Concat(text, noise, bytes.Repeat(text, 12), noise, bytes.Repeat([]byte{0}, 3000000))
+	for _, data := range [][]byte{{}, {7}, text, long[:1<<20], long[:1<<20+1], long} {
+		want := data
+		if len(data) > 5 {
+			want = slices.Concat(data, data[:5])
+		}
+		g, err := gzip.NewReader(bytes.NewReader(run('p', data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(g); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("Go reads something else from pieces of %d bytes, %v", len(data), err)
 		}
 	}
 	whole := packed("name", []byte("hello hello hello hello"))

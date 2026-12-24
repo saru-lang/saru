@@ -3,7 +3,9 @@
 
 use std.compress.flate
 use std.encoding.binary
+use std.errors
 use std.hash.crc32
+use std.io
 
 # What a member says of itself. modified is in seconds since 1970, and 0 if it
 # is not known.
@@ -98,3 +100,24 @@ fn writeNamed(header: Header, data: Bytes) -> s: Bytes:
     require len(header.name) < 65536 and len(header.comment) < 65536
     require not 0 in header.name and not 0 in header.comment
     ensure len(s) >= 0x1000000000000 or member(s, 0, len(data)) == Ok(Member(header, data, len(s)))
+
+# Compresses all that is written to it, of which it holds no more than a piece at a
+# time. seen is what was written to it, and given what it has written in turn.
+type Packing[W: io.Writer](to: W, seen: Bytes, given: Bytes) implements io.Writer:
+    fn new(to: W) -> Packing[W]:
+        ensure result == Packing(to, "", "")
+
+    # Where it writes to.
+    fn inner(self) -> W:
+        return self.to
+
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Err or self.seen == old(self).seen + data
+
+    # Writes what is left and ends the file. More that is written afterwards becomes
+    # another member of it.
+    fn finish(mut self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure self.seen == old(self).seen
+        ensure result is Err or len(self.seen) >= 0x1000000000000 or len(self.given) >= 0x1000000000000
+            or read(self.given, len(self.seen)) == Ok(self.seen)

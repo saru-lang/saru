@@ -1,0 +1,598 @@
+# Data in parts. What a block says is the same wherever it stands: after whole
+# bytes of other input, and after other data.
+
+use std.math.bits
+
+proof partsJoin(a: Bytes, x: Bytes, b: Bytes, y: Bytes):
+    most = len(x) + len(y)
+    assert part(a, 0, "", len(x)) == Ok(Step(x, 8 * len(a)))
+    assert part(b, 0, "", len(y)) == Ok(Step(y, 8 * len(b)))
+    partGoesOn(a, b, 0, "", len(x), x, most)
+    partShift(a, b, 0, x, "", len(y), most)
+    assert x + "" == x
+    assert len(x + y) == most and 8 * len(a + b) == 8 * len(a) + 8 * len(b)
+
+proof partGoesOn(a: Bytes, b: Bytes, at: int, out: Bytes, most: int, data: Bytes, bigger: int):
+    require 0 <= at and at <= 8 * len(a) and most <= bigger
+    require part(a, at, out, most) == Ok(Step(data, 8 * len(a)))
+    ensure part(a + b, at, out, bigger) == part(a + b, 8 * len(a), data, bigger)
+    decreases 8 * len(a) - at
+    if at >= 8 * len(a):
+        assert part(a, at, out, most) == Ok(Step(out, at))
+        assert out == data
+    else:
+        partStep(a, b, at, out, most, bigger)
+        step = block(a, at, out, most).value
+        assert part(a + b, at, out, bigger) == part(a + b, step.next, step.out, bigger)
+        partGoesOn(a, b, step.next, step.out, most, data, bigger)
+
+# More input, and more room, changes nothing about the blocks of a part.
+proof partStep(a: Bytes, b: Bytes, at: int, out: Bytes, most: int, bigger: int):
+    require 0 <= at and at < 8 * len(a) and most <= bigger
+    require part(a, at, out, most) is Ok
+    ensure at + 3 <= 8 * len(a) and block(a, at, out, most) is Ok
+    ensure block(a, at, out, most).value.next > at
+    ensure block(a, at, out, most).value.next <= 8 * len(a)
+    ensure bit(a + b, at) == 0
+    ensure block(a + b, at, out, bigger) == block(a, at, out, most)
+    ensure part(a, at, out, most)
+        == part(a, block(a, at, out, most).value.next, block(a, at, out, most).value.out, most)
+    if at + 3 > 8 * len(a):
+        assert part(a, at, out, most) == Err(Cut)
+        assert false
+    match block(a, at, out, most):
+        case Err(why):
+            assert part(a, at, out, most) == Err(why)
+            assert false
+        case Ok(step):
+            if bit(a, at) != 0 or step.next <= at:
+                assert part(a, at, out, most) == Err(Bad)
+                assert false
+            blockBound(a, at, out, most)
+            blockMore(a, b, at, out, most)
+            bitMore(a, b, at)
+            nothing: Bytes = ""
+            assert nothing + (a + b) == a + b
+            assert nothing + out == out
+            blockShift(nothing, a + b, at, nothing, out, most, bigger)
+            assert nothing + step.out == step.out
+
+proof blockShift(a: Bytes, s: Bytes, at: int, x: Bytes, out: Bytes, most: int, bigger: int):
+    require 0 <= at and at + 3 <= 8 * len(s) and len(x) + most <= bigger
+    require block(s, at, out, most) is Ok
+    require block(s, at, out, most).value.next <= 8 * len(s)
+    ensure block(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(
+            Step(
+                x + block(s, at, out, most).value.out,
+                8 * len(a) + block(s, at, out, most).value.next
+            )
+        )
+    there = 8 * len(a) + at
+    bitsShift(a, s, at + 1, 2)
+    assert there + 1 == 8 * len(a) + (at + 1) and there + 3 == 8 * len(a) + (at + 3)
+    kind = bits(s, at + 1, 2)
+    assert kind == bits(a + s, there + 1, 2)
+    if kind == 0:
+        assert block(s, at, out, most) == plain(s, at + 3, out, most)
+        plainShift(a, s, at + 3, x, out, most, bigger)
+        assert block(a + s, there, x + out, bigger) == plain(a + s, there + 3, x + out, bigger)
+    elif kind == 1:
+        assert block(s, at, out, most)
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        symbolsShift(a, s, at + 3, fixedLengths(), fixedDistances(), x, out, most, bigger)
+        assert block(a + s, there, x + out, bigger)
+            == symbols(a + s, there + 3, fixedLengths(), fixedDistances(), x + out, bigger)
+    elif kind == 2:
+        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
+        ownCodesShift(a, s, at + 3, x, out, most, bigger)
+        assert block(a + s, there, x + out, bigger) == ownCodes(a + s, there + 3, x + out, bigger)
+    else:
+        assert block(s, at, out, most) == Err(Bad)
+        assert false
+
+proof bitsShift(a: Bytes, s: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= 8 * len(s)
+    ensure bits(a + s, 8 * len(a) + at, n) == bits(s, at, n)
+    decreases n
+    if n > 0:
+        bitsShift(a, s, at + 1, n - 1)
+        bitShift(a, s, at)
+        assert 8 * len(a) + at + 1 == 8 * len(a) + (at + 1)
+
+proof bitShift(a: Bytes, s: Bytes, at: int):
+    require 0 <= at and at < 8 * len(s)
+    ensure bit(a + s, 8 * len(a) + at) == bit(s, at)
+    shiftedByte(len(a), at)
+    assert at // 8 < len(s)
+    assert (a + s)[len(a) + at // 8] == s[at // 8]
+
+proof shiftedByte(n: int, at: int):
+    require 0 <= n and 0 <= at
+    ensure (8 * n + at) // 8 == n + at // 8
+    ensure (8 * n + at) % 8 == at % 8
+    bits.divided(8 * n + at, 8, n + at // 8, at % 8)
+
+proof plainShift(a: Bytes, s: Bytes, at: int, x: Bytes, out: Bytes, most: int, bigger: int):
+    require 0 <= at and len(x) + most <= bigger
+    require plain(s, at, out, most) is Ok
+    require plain(s, at, out, most).value.next <= 8 * len(s)
+    ensure plain(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(
+            Step(
+                x + plain(s, at, out, most).value.out,
+                8 * len(a) + plain(s, at, out, most).value.next
+            )
+        )
+    start = (at + 7) // 8
+    shiftedByte(len(a), at + 7)
+    assert (8 * len(a) + at + 7) // 8 == len(a) + start
+    assert len(a + s) == len(a) + len(s)
+    if start + 4 > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    assert (a + s)[len(a) + start] == s[start] and (a + s)[len(a) + start + 1] == s[start + 1]
+    assert (a + s)[len(a) + start + 2] == s[start + 2]
+        and (a + s)[len(a) + start + 3] == s[start + 3]
+    n = s[start] + 256 * s[start + 1]
+    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
+        assert plain(s, at, out, most) == Err(Bad)
+        assert false
+    if start + 4 + n > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    if len(out) + n > most:
+        assert plain(s, at, out, most) == Err(TooLong)
+        assert false
+    shiftedSlice(a, s, start + 4, start + 4 + n)
+    assert plain(s, at, out, most)
+        == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
+    assert len(x + out) + n <= bigger
+    assert plain(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(Step((x + out) + s[start + 4:start + 4 + n], 8 * (len(a) + start + 4 + n)))
+    assert (x + out) + s[start + 4:start + 4 + n] == x + (out + s[start + 4:start + 4 + n])
+
+proof shiftedSlice(a: Bytes, s: Bytes, i: int, j: int):
+    require 0 <= i and i <= j and j <= len(s)
+    ensure (a + s)[len(a) + i:len(a) + j] == s[i:j]
+    pass
+
+proof symbolsShift(
+    a: Bytes,
+    s: Bytes,
+    at: int,
+    lengths: List[int],
+    distances: List[int],
+    x: Bytes,
+    out: Bytes,
+    most: int,
+    bigger: int
+):
+    require 0 <= at and at <= 8 * len(s) and len(x) + most <= bigger
+    require symbols(s, at, lengths, distances, out, most) is Ok
+    require symbols(s, at, lengths, distances, out, most).value.next <= 8 * len(s)
+    ensure symbols(a + s, 8 * len(a) + at, lengths, distances, x + out, bigger)
+        == Ok(
+            Step(
+                x + symbols(s, at, lengths, distances, out, most).value.out,
+                8 * len(a) + symbols(s, at, lengths, distances, out, most).value.next
+            )
+        )
+    decreases 8 * len(s) - at
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    match symbol(lengths, s, at):
+        case Err(why):
+            assert symbols(s, at, lengths, distances, out, most) == Err(why)
+            assert false
+        case Ok(found):
+            symbolNext(lengths, s, at)
+            symbolShift(lengths, a, s, at)
+            assert symbol(lengths, a + s, there) == Ok(Found(found.symbol, 8 * len(a) + found.next))
+            next = 8 * len(a) + found.next
+            if found.next <= at or found.symbol == 256:
+                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
+                assert symbols(a + s, there, lengths, distances, x + out, bigger)
+                    == Ok(Step(x + out, next))
+            elif found.symbol < 256:
+                if len(out) >= most:
+                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                    assert false
+                assert symbols(s, at, lengths, distances, out, most)
+                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
+                assert len(x + out) < bigger
+                assert (x + out) + [found.symbol] == x + (out + [found.symbol])
+                assert symbols(a + s, there, lengths, distances, x + out, bigger)
+                    == symbols(a + s, next, lengths, distances, x + (out + [found.symbol]), bigger)
+                symbolsShift(
+                    a, s, found.next, lengths, distances, x, out + [found.symbol], most, bigger
+                )
+            elif found.symbol > 285:
+                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert false
+            else:
+                after = found.next + lengthMore(found.symbol)
+                assert lengthMore(found.symbol) >= 0
+                if after > 8 * len(s):
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert false
+                bitsShift(a, s, found.next, lengthMore(found.symbol))
+                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
+                assert n == lengthBase(found.symbol) + bits(a + s, next, lengthMore(found.symbol))
+                assert next + lengthMore(found.symbol) == 8 * len(a) + after
+                match symbol(distances, s, after):
+                    case Err(why):
+                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
+                        assert false
+                    case Ok(far):
+                        symbolNext(distances, s, after)
+                        symbolShift(distances, a, s, after)
+                        assert symbol(distances, a + s, 8 * len(a) + after)
+                            == Ok(Found(far.symbol, 8 * len(a) + far.next))
+                        if far.symbol > 29:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert distanceMore(far.symbol) >= 0
+                        end = far.next + distanceMore(far.symbol)
+                        if end > 8 * len(s):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert false
+                        bitsShift(a, s, far.next, distanceMore(far.symbol))
+                        distance = distanceBase(far.symbol)
+                            + bits(s, far.next, distanceMore(far.symbol))
+                        assert distance
+                            == distanceBase(far.symbol)
+                                + bits(a + s, 8 * len(a) + far.next, distanceMore(far.symbol))
+                        assert 8 * len(a) + far.next + distanceMore(far.symbol) == 8 * len(a) + end
+                        if distance > len(out):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        if len(out) + n > most:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                            assert false
+                        if end <= at:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert symbols(s, at, lengths, distances, out, most)
+                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+                        distanceAtLeast(distances, s, after)
+                        assert distance >= 1 and n >= 0
+                        copiedShift(x, out, distance, n)
+                        assert len(x + out) == len(x) + len(out)
+                        assert symbols(a + s, there, lengths, distances, x + out, bigger)
+                            == symbols(
+                                a + s,
+                                8 * len(a) + end,
+                                lengths,
+                                distances,
+                                x + copied(out, distance, n),
+                                bigger
+                            )
+                        symbolsShift(
+                            a, s, end, lengths, distances, x, copied(out, distance, n), most, bigger
+                        )
+
+proof symbolShift(sizes: List[int], a: Bytes, s: Bytes, at: int):
+    require 0 <= at
+    require symbol(sizes, s, at) is Ok
+    ensure symbol(sizes, a + s, 8 * len(a) + at)
+        == Ok(
+            Found(symbol(sizes, s, at).value.symbol, 8 * len(a) + symbol(sizes, s, at).value.next)
+        )
+    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
+    assert symbol(sizes, a + s, 8 * len(a) + at)
+        == symbolFrom(sizes, a + s, 8 * len(a) + at, 1, 0, 0)
+    symbolFromShift(sizes, a, s, at, 1, 0, 0)
+
+proof symbolFromShift(
+    sizes: List[int], a: Bytes, s: Bytes, at: int, size: int, number: int, first: int
+):
+    require 0 <= at and 1 <= size and size <= longest
+    require symbolFrom(sizes, s, at, size, number, first) is Ok
+    ensure symbolFrom(sizes, a + s, 8 * len(a) + at, size, number, first)
+        == Ok(
+            Found(
+                symbolFrom(sizes, s, at, size, number, first).value.symbol,
+                8 * len(a) + symbolFrom(sizes, s, at, size, number, first).value.next
+            )
+        )
+    decreases longest + 1 - size
+    symbolFromNext(sizes, s, at, size, number, first)
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    now = number + bit(s, at)
+    here = howMany(sizes, size)
+    bitShift(a, s, at)
+    if now - first < here:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
+        assert symbolFrom(sizes, a + s, there, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), there + 1))
+    else:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert symbolFrom(sizes, a + s, there, size, number, first)
+            == symbolFrom(sizes, a + s, there + 1, size + 1, 2 * now, 2 * (first + here))
+        if size == longest:
+            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Bad)
+            assert false
+        symbolFromShift(sizes, a, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert there + 1 == 8 * len(a) + (at + 1)
+
+proof distanceAtLeast(sizes: List[int], s: Bytes, at: int):
+    require 0 <= at
+    require symbol(sizes, s, at) is Ok
+    ensure symbol(sizes, s, at).value.symbol >= 0
+    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
+    foundNonneg(sizes, s, at, 1, 0, 0)
+
+proof foundNonneg(sizes: List[int], s: Bytes, at: int, size: int, number: int, first: int):
+    require 0 <= at and 1 <= size
+    require symbolFrom(sizes, s, at, size, number, first) is Ok
+    ensure symbolFrom(sizes, s, at, size, number, first).value.symbol >= 0
+    decreases longest + 1 - size
+    if size > longest or at >= 8 * len(s):
+        assert symbolFrom(sizes, s, at, size, number, first) is Err
+        assert false
+    now = number + bit(s, at)
+    here = howMany(sizes, size)
+    if now - first < here:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
+        nthNonneg(sizes, size, now - first, 0)
+    else:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+        foundNonneg(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+
+proof nthNonneg(sizes: List[int], size: int, k: int, i: int):
+    require 0 <= i
+    ensure nth(sizes, size, k, i) >= 0
+    decreases len(sizes) - i
+    if i < len(sizes):
+        if sizes[i] != size:
+            nthNonneg(sizes, size, k, i + 1)
+        elif k > 0:
+            nthNonneg(sizes, size, k - 1, i + 1)
+
+proof copiedShift(x: Bytes, out: Bytes, distance: int, n: int):
+    require 1 <= distance and distance <= len(out) and 0 <= n
+    ensure copied(x + out, distance, n) == x + copied(out, distance, n)
+    decreases n
+    if n > 0:
+        copiedShift(x, out, distance, n - 1)
+        before = copied(out, distance, n - 1)
+        copiedLen(out, distance, n - 1)
+        assert len(before) == len(out) + n - 1
+        joined = x + before
+        byte = before[len(before) - distance]
+        assert joined[len(joined) - distance] == byte
+        assert copied(out, distance, n) == before + [byte]
+        assert copied(x + out, distance, n) == joined + [byte]
+        assert (x + before) + [byte] == x + (before + [byte])
+
+proof ownCodesShift(a: Bytes, s: Bytes, at: int, x: Bytes, out: Bytes, most: int, bigger: int):
+    require 0 <= at and len(x) + most <= bigger
+    require ownCodes(s, at, out, most) is Ok
+    require ownCodes(s, at, out, most).value.next <= 8 * len(s)
+    ensure ownCodes(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(
+            Step(
+                x + ownCodes(s, at, out, most).value.out,
+                8 * len(a) + ownCodes(s, at, out, most).value.next
+            )
+        )
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    if at + 14 > 8 * len(s):
+        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert false
+    bitsShift(a, s, at, 5)
+    bitsShift(a, s, at + 5, 5)
+    bitsShift(a, s, at + 10, 4)
+    assert there + 5 == 8 * len(a) + (at + 5) and there + 10 == 8 * len(a) + (at + 10)
+    n = bits(s, at, 5) + 257
+    m = bits(s, at + 5, 5) + 1
+    k = bits(s, at + 10, 4) + 4
+    assert n == bits(a + s, there, 5) + 257
+    assert m == bits(a + s, there + 5, 5) + 1
+    assert k == bits(a + s, there + 10, 4) + 4
+    if n > 286 or m > 30:
+        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert false
+    if at + 14 + 3 * k > 8 * len(s):
+        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert false
+    thirdShift(a, s, at + 14, k)
+    assert there + 14 == 8 * len(a) + (at + 14)
+    code = third(s, at + 14, k)
+    assert code == third(a + s, there + 14, k)
+    if not isCode(code):
+        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert false
+    match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
+        case Err(why):
+            assert ownCodes(s, at, out, most) == Err(why)
+            assert false
+        case Ok(sz):
+            sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
+            sizesFromShift(a, s, at + 14 + 3 * k, code, [], n + m)
+            assert there + 14 + 3 * k == 8 * len(a) + (at + 14 + 3 * k)
+            assert sizesFrom(a + s, there + 14 + 3 * k, code, [], n + m)
+                == Ok(Sizes(sz.sizes, 8 * len(a) + sz.next))
+            if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
+                assert ownCodes(s, at, out, most) == Err(Bad)
+                assert false
+            assert ownCodes(s, at, out, most)
+                == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
+            assert ownCodes(a + s, there, x + out, bigger)
+                == symbols(a + s, 8 * len(a) + sz.next, sz.sizes[:n], sz.sizes[n:], x + out, bigger)
+            symbolsShift(a, s, sz.next, sz.sizes[:n], sz.sizes[n:], x, out, most, bigger)
+
+proof thirdShift(a: Bytes, s: Bytes, at: int, k: int):
+    require 0 <= at and 0 <= k and at + 3 * k <= 8 * len(s)
+    ensure third(a + s, 8 * len(a) + at, k) == third(s, at, k)
+    decreases k
+    if k > 0:
+        thirdShift(a, s, at, k - 1)
+        bitsShift(a, s, at + 3 * (k - 1), 3)
+        assert 8 * len(a) + at + 3 * (k - 1) == 8 * len(a) + (at + 3 * (k - 1))
+
+proof sizesFromShift(a: Bytes, s: Bytes, at: int, code: List[int], done: List[int], total: int):
+    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
+    require sizesFrom(s, at, code, done, total) is Ok
+    ensure sizesFrom(a + s, 8 * len(a) + at, code, done, total)
+        == Ok(
+            Sizes(
+                sizesFrom(s, at, code, done, total).value.sizes,
+                8 * len(a) + sizesFrom(s, at, code, done, total).value.next
+            )
+        )
+    decreases total - len(done)
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    if len(done) >= total:
+        assert len(done) == total
+        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
+        assert sizesFrom(a + s, there, code, done, total) == Ok(Sizes(done, there))
+    else:
+        match symbol(code, s, at):
+            case Err(why):
+                assert sizesFrom(s, at, code, done, total) == Err(why)
+                assert false
+            case Ok(found):
+                symbolNext(code, s, at)
+                symbolShift(code, a, s, at)
+                next = 8 * len(a) + found.next
+                assert symbol(code, a + s, there) == Ok(Found(found.symbol, next))
+                if found.symbol < 16:
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
+                    assert sizesFrom(a + s, there, code, done, total)
+                        == sizesFrom(a + s, next, code, done + [found.symbol], total)
+                    sizesFromShift(a, s, found.next, code, done + [found.symbol], total)
+                else:
+                    morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
+                    if found.next + morebits > 8 * len(s):
+                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
+                        assert false
+                    if found.symbol == 16 and len(done) == 0:
+                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
+                        assert false
+                    bitsShift(a, s, found.next, morebits)
+                    n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
+                    assert n == bits(a + s, next, morebits) + (11 if found.symbol == 18 else 3)
+                    val = done[len(done) - 1] if found.symbol == 16 else 0
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
+                    assert next + morebits == 8 * len(a) + (found.next + morebits)
+                    assert sizesFrom(a + s, there, code, done, total)
+                        == sizesFrom(
+                            a + s,
+                            8 * len(a) + (found.next + morebits),
+                            code,
+                            repeated(done, val, n),
+                            total
+                        )
+                    if len(repeated(done, val, n)) > total:
+                        assert sizesFrom(
+                            s, found.next + morebits, code, repeated(done, val, n), total
+                        )
+                            == Err(Bad)
+                        assert false
+                    sizesFromShift(a, s, found.next + morebits, code, repeated(done, val, n), total)
+
+proof partShift(a: Bytes, s: Bytes, at: int, x: Bytes, out: Bytes, most: int, bigger: int):
+    require 0 <= at and at <= 8 * len(s) and len(x) + most <= bigger
+    require part(s, at, out, most) is Ok
+    ensure part(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(
+            Step(
+                x + part(s, at, out, most).value.out, 8 * len(a) + part(s, at, out, most).value.next
+            )
+        )
+    decreases 8 * len(s) - at
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    if at >= 8 * len(s):
+        assert part(s, at, out, most) == Ok(Step(out, at))
+        assert part(a + s, there, x + out, bigger) == Ok(Step(x + out, there))
+    else:
+        if at + 3 > 8 * len(s):
+            assert part(s, at, out, most) == Err(Cut)
+            assert false
+        match block(s, at, out, most):
+            case Err(why):
+                assert part(s, at, out, most) == Err(why)
+                assert false
+            case Ok(step):
+                if bit(s, at) != 0 or step.next <= at:
+                    assert part(s, at, out, most) == Err(Bad)
+                    assert false
+                blockBound(s, at, out, most)
+                blockShift(a, s, at, x, out, most, bigger)
+                bitShift(a, s, at)
+                assert part(s, at, out, most) == part(s, step.next, step.out, most)
+                assert part(a + s, there, x + out, bigger)
+                    == part(a + s, 8 * len(a) + step.next, x + step.out, bigger)
+                partShift(a, s, step.next, x, step.out, most, bigger)
+
+proof partsEnd(a: Bytes, x: Bytes, b: Bytes, most: int):
+    bigger = len(x) + most
+    assert part(a, 0, "", len(x)) == Ok(Step(x, 8 * len(a)))
+    partThenBlocks(a, b, 0, "", len(x), x, bigger)
+    assert blocks(b, 0, "", most) is Ok
+    blocksShift(a, b, 0, x, "", most, bigger)
+    assert x + "" == x
+
+proof partThenBlocks(a: Bytes, b: Bytes, at: int, out: Bytes, most: int, data: Bytes, bigger: int):
+    require 0 <= at and at <= 8 * len(a) and most <= bigger
+    require part(a, at, out, most) == Ok(Step(data, 8 * len(a)))
+    ensure blocks(a + b, at, out, bigger) == blocks(a + b, 8 * len(a), data, bigger)
+    decreases 8 * len(a) - at
+    if at >= 8 * len(a):
+        assert part(a, at, out, most) == Ok(Step(out, at))
+        assert out == data
+    else:
+        partStep(a, b, at, out, most, bigger)
+        step = block(a, at, out, most).value
+        assert at + 3 <= 8 * len(a + b)
+        assert blocks(a + b, at, out, bigger) == blocks(a + b, step.next, step.out, bigger)
+        partThenBlocks(a, b, step.next, step.out, most, data, bigger)
+
+proof blocksShift(a: Bytes, s: Bytes, at: int, x: Bytes, out: Bytes, most: int, bigger: int):
+    require 0 <= at and at <= 8 * len(s) and len(x) + most <= bigger
+    require blocks(s, at, out, most) is Ok
+    ensure blocks(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(
+            Whole(
+                x + blocks(s, at, out, most).value.data,
+                len(a) + blocks(s, at, out, most).value.used
+            )
+        )
+    decreases 8 * len(s) - at
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    if at + 3 > 8 * len(s):
+        assert blocks(s, at, out, most) == Err(Cut)
+        assert false
+    match block(s, at, out, most):
+        case Err(why):
+            assert blocks(s, at, out, most) == Err(why)
+            assert false
+        case Ok(step):
+            blockBound(s, at, out, most)
+            blockShift(a, s, at, x, out, most, bigger)
+            bitShift(a, s, at)
+            assert there + 3 <= 8 * len(a + s)
+            if bit(s, at) == 1:
+                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                shiftedByte(len(a), step.next + 7)
+                assert (8 * len(a) + step.next + 7) // 8 == len(a) + (step.next + 7) // 8
+                assert blocks(a + s, there, x + out, bigger)
+                    == Ok(Whole(x + step.out, len(a) + (step.next + 7) // 8))
+            else:
+                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
+                assert blocks(a + s, there, x + out, bigger)
+                    == blocks(a + s, 8 * len(a) + step.next, x + step.out, bigger)
+                blocksShift(a, s, step.next, x, step.out, most, bigger)

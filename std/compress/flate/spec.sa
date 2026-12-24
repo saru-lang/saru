@@ -263,3 +263,34 @@ law readsNoMore(s: Bytes, more: Bytes, most: int):
 fn write(data: Bytes) -> s: Bytes:
     require len(data) < 0x1000000000000
     ensure blocks(s, 0, "", len(data)) == Ok(Whole(data, len(s)))
+
+# Data in parts. Each part can be made without the others, and all of them, one after
+# the other and then what write gives for the rest, are compressed data as a whole.
+
+# Blocks of which none is the last one, up to the end of s.
+private fn part(s: Bytes, at: int, out: Bytes, most: int) -> Result[Step, Problem]:
+    decreases 8 * len(s) - at
+    if at >= 8 * len(s):
+        return Ok(Step(out, at))
+    if at + 3 > 8 * len(s):
+        return Err(Cut)
+    match try block(s, at, out, most):
+        case Step(now, next):
+            return part(s, next, now, most) if bit(s, at) == 0 and next > at else Err(Bad)
+
+fn isPart(s: Bytes, data: Bytes) -> bool:
+    return part(s, 0, "", len(data)) == Ok(Step(data, 8 * len(s)))
+
+fn writePart(data: Bytes) -> s: Bytes:
+    require len(data) < 0x1000000000000
+    ensure isPart(s, data)
+
+law partsJoin(a: Bytes, x: Bytes, b: Bytes, y: Bytes):
+    require isPart(a, x) and isPart(b, y)
+    ensure isPart(a + b, x + y)
+
+law partsEnd(a: Bytes, x: Bytes, b: Bytes, most: int):
+    require isPart(a, x) and 0 <= most and len(x) + most < 0x1000000000000 and len(a) + len(b) < 0x1000000000000
+    require read(b, most) is Ok
+    ensure read(a + b, len(x) + most)
+        == Ok(Whole(x + read(b, most).value.data, len(a) + read(b, most).value.used))

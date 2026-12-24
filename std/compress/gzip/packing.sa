@@ -1,0 +1,426 @@
+# Writing in pieces. Each piece is a part of compressed data, and a member ends with
+# an empty block, so that its data can be read with any room to spare.
+
+use std.compress.flate
+use std.encoding.binary
+use std.errors
+use std.hash.crc32
+use std.io
+use std.math.bits
+
+# How much is held before it is compressed.
+const piece = 0x100000
+
+struct Packing[W: io.Writer]:
+    to: W
+    held: Bytes
+    crc: int
+    length: int
+    started: bool
+    proof finished: List[Finished]
+    proof body: Bytes
+    proof bodyData: Bytes
+    proof seen: Bytes
+    proof given: Bytes
+
+    self = Packing(self.to, self.seen, self.given)
+    invariant len(self.held) < piece
+    invariant all(flate.isPart(m.body, m.data) for m in self.finished)
+    invariant flate.isPart(self.body, self.bodyData)
+    invariant self.started or len(self.body) == 0 and len(self.bodyData) == 0
+    invariant self.seen == dataFrom(self.finished, 0) + self.bodyData + self.held
+    invariant self.given
+        == bytesFrom(self.finished, 0) + (header() + self.body if self.started else "")
+    invariant self.crc == crc32.sum(self.bodyData) and 0 <= self.crc < 0x100000000
+    invariant self.length == len(self.bodyData) % 0x100000000
+
+    impl new(take to: W) -> Packing[W]:
+        proof:
+            assert flate.isPart("", "")
+            assert dataFrom([], 0) == ""
+            assert bytesFrom([], 0) == ""
+            assert crc32.sum("") == 0
+        return Packing(to, "", 0, 0, false, [], "", "", "", "")
+
+    impl inner(self) -> view W:
+        return self.to
+
+    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        n = len(data)
+        mut i = 0
+        proof:
+            assert data[:0] == ""
+            assert self.seen + "" == self.seen
+        while i < n:
+            invariant 0 <= i <= n
+            invariant len(self.held) < piece
+            invariant self.seen == old(self).seen + data[:i]
+            invariant sound(
+                self.finished,
+                self.body,
+                self.bodyData,
+                self.held,
+                self.started,
+                self.crc,
+                self.length,
+                self.seen,
+                self.given
+            )
+            decreases n - i
+            if len(self.held) == 0 and n - i >= piece:
+                proof:
+                    assert data[:i] + data[i:i + piece] == data[:i + piece]
+                    assert (old(self).seen + data[:i]) + data[i:i + piece]
+                        == old(self).seen + (data[:i] + data[i:i + piece])
+                try self.pack(data[i:i + piece])
+                i += piece
+            else:
+                room = piece - len(self.held)
+                fits = room if room < n - i else n - i
+                proof:
+                    assert data[:i] + data[i:i + fits] == data[:i + fits]
+                    assert (old(self).seen + data[:i]) + data[i:i + fits]
+                        == old(self).seen + (data[:i] + data[i:i + fits])
+                if len(self.held) + fits < piece:
+                    proof:
+                        before = self.held
+                    self.held.append(data[i:i + fits])
+                    proof:
+                        front = dataFrom(self.finished, 0) + self.bodyData
+                        more = data[i:i + fits]
+                        assert self.held == before + more
+                        assert self.seen == front + before
+                        assert (front + before) + more == front + (before + more)
+                        was = self.seen
+                        assert was == old(self).seen + data[:i]
+                        self.seen = was + more
+                        assert self.seen == front + self.held
+                        assert self.seen == (old(self).seen + data[:i]) + data[i:i + fits]
+                        assert self.seen == old(self).seen + data[:i + fits]
+                else:
+                    mut full = self.held.replace([])
+                    proof:
+                        self.seen = dataFrom(self.finished, 0) + self.bodyData
+                        assert self.seen + "" == self.seen
+                        assert self.seen + full == old(self).seen + data[:i]
+                    proof:
+                        head = full
+                    full.append(data[i:i + fits])
+                    proof:
+                        was = self.seen
+                        assert full == head + data[i:i + fits]
+                        assert was + head == old(self).seen + data[:i]
+                        assert was + (head + data[i:i + fits]) == (was + head) + data[i:i + fits]
+                        assert was + full == old(self).seen + data[:i + fits]
+                    try self.pack(full)
+                    proof:
+                        assert self.seen == old(self).seen + data[:i + fits]
+                i += fits
+        proof:
+            assert data[:n] == data
+        return Ok
+
+    impl finish(mut self) -> Result[Nothing, errors.Problem]:
+        if len(self.held) > 0:
+            full = self.held.replace([])
+            proof:
+                self.seen = dataFrom(self.finished, 0) + self.bodyData
+                assert self.seen + "" == self.seen
+                assert self.seen + full == old(self).seen
+            try self.pack(full)
+        proof:
+            assert self.seen == old(self).seen
+            assert len(self.held) == 0
+        started = self.started
+        mut tail: Bytes = []
+        tail.push(3)
+        tail.push(0)
+        tail.append(binary.asLittle(self.crc, 4))
+        tail.append(binary.asLittle(self.length, 4))
+        proof:
+            done = Finished(self.body, self.bodyData)
+            before = self.finished
+            assert tail == trailed(done.data)
+            appended(before, done, 0)
+            self.finished = before + [done]
+            assert all(flate.isPart(m.body, m.data) for m in self.finished)
+            headed = bytesFrom(before, 0) + (header() + done.body)
+            assert self.given == (headed if started else bytesFrom(before, 0))
+            self.given = bytesFrom(self.finished, 0)
+            assert self.given == bytesFrom(before, 0) + (header() + done.body + trailed(done.data))
+            assert dataFrom(self.finished, 0) == self.seen
+            readsAll(self.given, self.finished, 0, "", len(self.seen))
+            self.body = ""
+            self.bodyData = ""
+            assert flate.isPart("", "")
+            assert crc32.sum("") == 0
+            assert self.seen + "" + "" == self.seen
+            assert self.given + "" == self.given
+        self.started = false
+        self.crc = 0
+        self.length = 0
+        if not started:
+            try self.to.write(header())
+        return self.to.write(tail)
+
+    # Compresses a piece and gives it on. What was seen and given counts whether or
+    # not the writer takes it, as after a failure nothing is promised about it.
+    fn pack(mut self, chunk: Bytes) -> Result[Nothing, errors.Problem]:
+        require 0 < len(chunk) <= piece and len(self.held) == 0
+        ensure result is Ok or errors.possible(result.why)
+        ensure self.seen == old(self).seen + chunk
+        ensure len(self.held) == 0 and self.finished == old(self).finished
+        ensure sound(
+            self.finished,
+            self.body,
+            self.bodyData,
+            self.held,
+            self.started,
+            self.crc,
+            self.length,
+            self.seen,
+            self.given
+        )
+        part = flate.writePart(chunk)
+        started = self.started
+        proof:
+            crc32.goesOn(0, crc32.ieee, self.bodyData, chunk)
+            crc32.updateFits(self.crc, crc32.ieee, chunk)
+            flate.partsJoin(self.body, self.bodyData, part, chunk)
+        self.crc = crc32.update(self.crc, crc32.ieee, chunk)
+        self.length = (self.length + len(chunk)) % 0x100000000
+        self.started = true
+        proof:
+            front = bytesFrom(self.finished, 0)
+            nothing: Bytes = ""
+            assert self.seen == dataFrom(self.finished, 0) + self.bodyData + nothing
+            assert self.seen == dataFrom(self.finished, 0) + self.bodyData
+            assert self.seen + chunk == dataFrom(self.finished, 0) + (self.bodyData + chunk)
+            assert front + nothing == front
+            assert nothing + part == part
+            assert self.given == (front + (header() + self.body) if started else front)
+            modAdd(len(self.bodyData), len(chunk))
+            self.body = self.body + part
+            self.bodyData = self.bodyData + chunk
+            self.seen = self.seen + chunk
+            assert self.seen == dataFrom(self.finished, 0) + self.bodyData + self.held
+            self.given = front + (header() + self.body)
+        if not started:
+            try self.to.write(header())
+        return self.to.write(part)
+
+fn dataFrom(members: List[Finished], i: int) -> Bytes:
+    require 0 <= i
+    decreases len(members) - i
+    if i >= len(members):
+        return ""
+    return members[i].data + dataFrom(members, i + 1)
+
+# The members from the one at i on.
+fn bytesFrom(members: List[Finished], i: int) -> Bytes:
+    require 0 <= i
+    decreases len(members) - i
+    if i >= len(members):
+        return ""
+    return header() + members[i].body + trailed(members[i].data) + bytesFrom(members, i + 1)
+
+# What stands before the data of a member that says nothing of itself.
+fn header() -> Bytes:
+    return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
+
+# What always holds of a Packing, for after a call that changes it.
+fn sound(
+    finished: List[Finished],
+    body: Bytes,
+    bodyData: Bytes,
+    held: Bytes,
+    started: bool,
+    crc: int,
+    length: int,
+    seen: Bytes,
+    given: Bytes
+) -> bool:
+    return all(flate.isPart(m.body, m.data) for m in finished)
+        and flate.isPart(body, bodyData)
+        and (started or len(body) == 0 and len(bodyData) == 0)
+        and seen == dataFrom(finished, 0) + bodyData + held
+        and given == bytesFrom(finished, 0) + (header() + body if started else "")
+        and crc == crc32.sum(bodyData)
+        and 0 <= crc < 0x100000000
+        and length == len(bodyData) % 0x100000000
+
+# What stands after its parts.
+fn trailed(data: Bytes) -> Bytes:
+    return "\x03\x00"
+        + binary.asLittle(crc32.sum(data), 4)
+        + binary.asLittle(len(data) % 0x100000000, 4)
+
+proof appended(members: List[Finished], more: Finished, i: int):
+    require 0 <= i <= len(members)
+    ensure bytesFrom(members + [more], i)
+        == bytesFrom(members, i) + (header() + more.body + trailed(more.data))
+    ensure dataFrom(members + [more], i) == dataFrom(members, i) + more.data
+    decreases len(members) - i
+    both = members + [more]
+    one = header() + more.body + trailed(more.data)
+    nothing: Bytes = ""
+    if i == len(members):
+        assert both[i] == more
+        assert bytesFrom(both, i + 1) == nothing
+        assert dataFrom(both, i + 1) == nothing
+        assert bytesFrom(members, i) == nothing and dataFrom(members, i) == nothing
+        assert one + nothing == one and nothing + one == one
+        assert more.data + nothing == more.data and nothing + more.data == more.data
+        assert bytesFrom(both, i) == one
+        assert dataFrom(both, i) == more.data
+    else:
+        appended(members, more, i + 1)
+        assert both[i] == members[i]
+        here = header() + members[i].body + trailed(members[i].data)
+        assert bytesFrom(both, i) == here + (bytesFrom(members, i + 1) + one)
+        assert bytesFrom(members, i) == here + bytesFrom(members, i + 1)
+        assert here + (bytesFrom(members, i + 1) + one) == (here + bytesFrom(members, i + 1)) + one
+        assert dataFrom(both, i) == members[i].data + (dataFrom(members, i + 1) + more.data)
+        assert members[i].data + (dataFrom(members, i + 1) + more.data)
+            == (members[i].data + dataFrom(members, i + 1)) + more.data
+
+proof readsAll(s: Bytes, finished: List[Finished], i: int, out: Bytes, most: int):
+    require 0 <= i < len(finished) and all(flate.isPart(m.body, m.data) for m in finished)
+    require len(s) >= len(bytesFrom(finished, i))
+    require s[len(s) - len(bytesFrom(finished, i)):] == bytesFrom(finished, i)
+    require most == len(out) + len(dataFrom(finished, i))
+    ensure len(s) >= 0x1000000000000
+        or most >= 0x1000000000000
+        or members(s, len(s) - len(bytesFrom(finished, i)), out, most)
+            == Ok(out + dataFrom(finished, i))
+    decreases len(finished) - i
+    if len(s) < 0x1000000000000 and most < 0x1000000000000:
+        at = len(s) - len(bytesFrom(finished, i))
+        m = finished[i]
+        assert flate.isPart(m.body, m.data)
+        one = header() + m.body + trailed(m.data)
+        after = bytesFrom(finished, i + 1)
+        assert bytesFrom(finished, i) == one + after
+        assert dataFrom(finished, i) == m.data + dataFrom(finished, i + 1)
+        binary.comesBack(len(m.data) % 0x100000000, 4)
+        crc32.updateFits(0, crc32.ieee, m.data)
+        binary.comesBack(crc32.sum(m.data), 4)
+        assert len(trailed(m.data)) == 10
+        next = at + len(one)
+        memberAt(s, at, m, after, most - len(out))
+        assert member(s, at, most - len(out)) == Ok(Member(Header("", "", 0), m.data, next))
+        assert next == len(s) - len(after)
+        if next >= len(s):
+            assert len(after) == 0
+            if i + 1 < len(finished):
+                longer(finished, i + 1)
+                assert false
+            nothing: Bytes = ""
+            assert dataFrom(finished, i + 1) == nothing
+            assert m.data + nothing == m.data
+            assert members(s, at, out, most) == Ok(out + m.data)
+        else:
+            assert i + 1 < len(finished):
+                if i + 1 >= len(finished):
+                    assert len(after) == 0
+            assert members(s, at, out, most) == members(s, next, out + m.data, most)
+            assert s[next:] == after:
+                assert s[at:] == one + after
+                assert s[next:] == s[at:][len(one):]
+                assert (one + after)[len(one):] == after
+            readsAll(s, finished, i + 1, out + m.data, most)
+            assert (out + m.data) + dataFrom(finished, i + 1)
+                == out + (m.data + dataFrom(finished, i + 1))
+
+proof memberAt(s: Bytes, at: int, m: Finished, after: Bytes, most: int):
+    require 0 <= at <= len(s) and len(s) < 0x1000000000000 and most < 0x1000000000000
+    require flate.isPart(m.body, m.data) and len(m.data) <= most
+    require s[at:] == header() + m.body + trailed(m.data) + after
+    ensure member(s, at, most)
+        == Ok(Member(Header("", "", 0), m.data, at + len(header() + m.body + trailed(m.data))))
+    start = at + 10
+    end2: Bytes = "\x03\x00"
+    crcB = binary.asLittle(crc32.sum(m.data), 4)
+    lenB = binary.asLittle(len(m.data) % 0x100000000, 4)
+    crc32.updateFits(0, crc32.ieee, m.data)
+    binary.comesBack(crc32.sum(m.data), 4)
+    binary.comesBack(len(m.data) % 0x100000000, 4)
+    assert len(crcB) == 4 and len(lenB) == 4
+    head = header()
+    assert len(head) == 10
+    stream = m.body + end2
+    trail = crcB + lenB
+    rest = trail + after
+    assert s[at:] == head + (stream + rest):
+        assert trailed(m.data) == end2 + crcB + lenB
+        assert head + m.body + trailed(m.data) + after == head + (stream + rest)
+    assert len(s) - at == 10 + len(stream) + 8 + len(after)
+    assert all(s[at + k] == head[k] for k in range(10)):
+        assert s[at + k] == s[at:][k]
+        frontAt(head, stream + rest, k)
+    assert s[start:] == stream + rest:
+        assert s[start:] == s[at:][10:]
+        sliceAfter(head, stream + rest)
+    assert s[at] == 0x1f and s[at + 1] == 0x8b and s[at + 2] == 8 and s[at + 3] == 0
+    assert s[at + 4] == 0 and s[at + 5] == 0 and s[at + 6] == 0 and s[at + 7] == 0
+    littleZeros(s, at + 4, 4)
+    assert opened(s, at) == Ok(Opened(Header("", "", 0), start))
+    emptyEnd(most - len(m.data))
+    flate.partsEnd(m.body, m.data, end2, most - len(m.data))
+    assert m.data + "" == m.data
+    assert flate.read(stream, most) == Ok(flate.Whole(m.data, len(stream)))
+    flate.readsNoMore(stream, rest, most)
+    assert flate.read(s[start:], most) == Ok(flate.Whole(m.data, len(stream)))
+    end = start + len(stream)
+    assert all(s[end + k] == trail[k] for k in range(8)):
+        assert s[end + k] == s[start:][len(stream) + k]
+        concatAt(stream, rest, k)
+        frontAt(trail, after, k)
+    assert all(s[end + k] == crcB[k] for k in range(4)):
+        assert s[end + k] == trail[k]
+        frontAt(crcB, lenB, k)
+    assert all(s[end + 4 + k] == lenB[k] for k in range(4)):
+        assert s[end + (4 + k)] == trail[4 + k]
+        concatAt(crcB, lenB, k)
+    littleSame(s, end, crcB, 0, 4)
+    littleSame(s, end + 4, lenB, 0, 4)
+    memberHere(s, at, m.data, len(stream), most)
+
+proof emptyEnd(most: int):
+    require 0 <= most and most < 0x1000000000000
+    ensure flate.read("\x03\x00", most) == Ok(flate.Whole("", 2))
+    assert flate.read("\x03\x00", most) == Ok(flate.Whole("", 2))
+
+proof memberHere(s: Bytes, at: int, data: Bytes, used: int, most: int):
+    require 0 <= at <= len(s) and len(s) < 0x1000000000000
+    require 0 <= most < 0x1000000000000 and 0 <= used and at + 10 + used + 8 <= len(s)
+    require opened(s, at) == Ok(Opened(Header("", "", 0), at + 10))
+    require flate.read(s[at + 10:], most) == Ok(flate.Whole(data, used))
+    require binary.little(s, at + 10 + used, 4) == crc32.sum(data)
+    require binary.little(s, at + 10 + used + 4, 4) == len(data) % 0x100000000
+    ensure member(s, at, most) == Ok(Member(Header("", "", 0), data, at + 10 + used + 8))
+    assert member(s, at, most) == Ok(Member(Header("", "", 0), data, at + 10 + used + 8))
+
+proof longer(finished: List[Finished], i: int):
+    require 0 <= i < len(finished)
+    ensure len(bytesFrom(finished, i)) > 0
+    m = finished[i]
+    assert bytesFrom(finished, i)
+        == header() + m.body + trailed(m.data) + bytesFrom(finished, i + 1)
+    assert len(header()) == 10
+
+proof modAdd(a: int, b: int):
+    require 0 <= a and 0 <= b
+    ensure (a % 0x100000000 + b) % 0x100000000 == (a + b) % 0x100000000
+    m = 0x100000000
+    q = a // m
+    r = a % m
+    assert a == m * q + r and 0 <= r and r < m
+    t = (r + b) % m
+    u = (r + b) // m
+    assert r + b == m * u + t and 0 <= t and t < m
+    assert a + b == m * (q + u) + t
+    bits.divided(a + b, m, q + u, t)
+
+# A member that is complete: its parts, and what they hold.
+type Finished(body: Bytes, data: Bytes)

@@ -518,6 +518,8 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 	switch e.Kind {
 	case core.Var, core.Field, core.Index:
 		return c.place(e)
+	case core.Shown:
+		return e // it was found to be a place already
 	}
 	c.looks = true
 	e = c.value(e, want)
