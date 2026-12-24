@@ -116,7 +116,7 @@ func schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
 	// ended has the lowest limit of each mode with which it saw all there is
 	// to see. More of the same would find nothing new.
 	ended, n := map[mode]int{}, newNotes()
-	if !plain(sq.Goal) {
+	if !n.plain(sq.Goal) {
 		ended[plainOnly] = 0
 	}
 	for _, t := range tries {
@@ -151,16 +151,16 @@ const (
 	thorough
 )
 
-func plain(t *kernel.Term) bool {
-	if t.Op == kernel.OpApp || t.Op == kernel.OpForall || t.Op == kernel.OpEq && t.Args[0].Sort != kernel.Int {
-		return false
-	}
-	for _, a := range t.Args {
-		if !plain(a) {
-			return false
+func (n *notes) plain(t *kernel.Term) bool {
+	is, ok := n.plains[t]
+	if !ok {
+		is = t.Op != kernel.OpApp && t.Op != kernel.OpForall && (t.Op != kernel.OpEq || t.Args[0].Sort == kernel.Int)
+		for _, a := range t.Args {
+			is = is && n.plain(a)
 		}
+		n.plains[t] = is
 	}
-	return true
+	return is
 }
 
 // attempt also says whether a higher limit or more effort could make a
@@ -181,7 +181,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, limit int, m mode, ef
 	s.next = len(as)
 	var end *result
 	for i, h := range as {
-		if m == plainOnly && !plain(h) {
+		if m == plainOnly && !n.plain(h) {
 			continue
 		}
 		if end = s.add(i, h, 0); end != nil {
