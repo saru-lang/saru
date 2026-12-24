@@ -49,12 +49,14 @@ law either_fits(a: int, b: int) for either:
     check not (0 <= a < 0x100 and 0 <= b < 0x100) or either(a, b) < 0x100
     check not (0 <= a < 0x10000 and 0 <= b < 0x10000) or either(a, b) < 0x10000
     check not (0 <= a < 0x100000000 and 0 <= b < 0x100000000) or either(a, b) < 0x100000000
+    check not (0 <= a < 0x10000000000000000 and 0 <= b < 0x10000000000000000) or either(a, b) < 0x10000000000000000
 
 law differ_fits(a: int, b: int) for differ:
     check not (0 <= a and 0 <= b) or 0 <= differ(a, b) <= a + b
     check not (0 <= a < 0x100 and 0 <= b < 0x100) or differ(a, b) < 0x100
     check not (0 <= a < 0x10000 and 0 <= b < 0x10000) or differ(a, b) < 0x10000
     check not (0 <= a < 0x100000000 and 0 <= b < 0x100000000) or differ(a, b) < 0x100000000
+    check not (0 <= a < 0x10000000000000000 and 0 <= b < 0x10000000000000000) or differ(a, b) < 0x10000000000000000
 
 # The others are used by name, as in proof bits.differ_twice(a, b).
 
