@@ -1,6 +1,7 @@
 use std.internal.patterns
 use std.internal.ways
 use std.math.bits
+use std.strings
 use std.unicode.utf8
 
 # What is left to do when a way ends: another to try, a mark to set back, or a
@@ -34,7 +35,41 @@ impl machine(steps: List[Step]) -> Machine:
             numbers.push(0)
     plain = plainOf(steps)
     begins = beginsOf(steps, plain)
-    return Machine(steps.clone(), numbers, forks, deepest, plain, begins)
+    start = leadOf(steps)
+    return Machine(steps.clone(), numbers, forks, deepest, plain, begins, start)
+
+fn leadOf(steps: List[Step]) -> start: Bytes:
+    ensure start == lead(steps, 0)
+    mut start: Bytes = []
+    mut pc = 0
+    while pc < len(steps):
+        invariant 0 <= pc <= len(steps)
+        invariant start + lead(steps, pc) == lead(steps, 0)
+        decreases len(steps) - pc
+        match steps[pc]:
+            case Keep(mark):
+                assert lead(steps, pc) == lead(steps, pc + 1)
+            case One(classes, others, folds, depth):
+                if others or folds or len(classes) != 1:
+                    break
+                if classes[0].others or len(classes[0].spans) != 1:
+                    break
+                first = classes[0].spans[0].first
+                if first != classes[0].spans[0].last or first < 0 or first >= 128:
+                    break
+                c: u8 = first
+                proof:
+                    assert lead(steps, pc) == [first] + lead(steps, pc + 1)
+                start.push(c)
+            case _:
+                break
+        pc += 1
+    proof:
+        if pc < len(steps):
+            assert lead(steps, pc) == ""
+        else:
+            assert lead(steps, pc) == ""
+    return start
 
 # Which characters below 128 each step takes. A step like the one before it is
 # not asked again.
@@ -437,6 +472,11 @@ impl find(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> Option[w
         invariant i <= from <= len(s) and isTrue(memo, m, s)
         invariant firstFrom(m.steps, s, from, groups) == firstFrom(m.steps, s, i, groups)
         decreases len(s) - from
+        match startFrom(m.steps, m.start, s, from, groups):
+            case None:
+                return None
+            case Some(at):
+                from = at
         proof:
             start = from
         while from < len(s):
@@ -555,6 +595,156 @@ proof cannotBegin(steps: List[Step], pc: int, s: Bytes, p: ways.Point):
                 assert out == []
             case Done:
                 assert false
+
+# The next place from i on where a way can begin, as far as the plain characters
+# that every way takes first tell. None if there is no way at all.
+fn startFrom(
+    steps: List[Step], start: Bytes, s: Bytes, i: int, groups: int
+) -> r: Option[int]:
+    require 0 <= i <= len(s) and 0 <= groups and start == lead(steps, 0)
+    ensure r is None or i <= r.value <= len(s)
+    ensure r is None or firstFrom(steps, s, r.value, groups) == firstFrom(steps, s, i, groups)
+    ensure r is Some or firstFrom(steps, s, i, groups) is None
+    if len(start) == 0:
+        return Some(i)
+    rest = s[i:]
+    hit = strings.index(rest, start)
+    proof:
+        strings.indexIsFirst(rest, start)
+    if hit is None:
+        proof:
+            assert not strings.contains(rest, start)
+            assert all(not strings.isAt(s, start, k) for k in range(i, len(s) + 1)):
+                assert rest[k - i:k - i + len(start)] == s[k:k + len(start)]
+                assert not strings.isAt(rest, start, k - i)
+            noneLeft(steps, s, i, groups)
+        return None
+    rel = hit.value
+    proof:
+        found(rest, start)
+        assert strings.index(rest, start) == Some(rel)
+        assert strings.isAt(rest, start, rel)
+        assert rest[rel:rel + len(start)] == s[i + rel:i + rel + len(start)]
+        assert strings.isAt(s, start, i + rel)
+        assert all(not strings.isAt(s, start, k) for k in range(i, i + rel)):
+            assert rest[k - i:k - i + len(start)] == s[k:k + len(start)]
+            assert not strings.isAt(rest, start, k - i)
+        passes(steps, s, i, i + rel, groups)
+    return Some(i + rel)
+
+# What index gives is a place where part stands.
+proof found(t: Bytes, part: Bytes):
+    ensure strings.index(t, part) is None or strings.isAt(t, part, strings.index(t, part).value)
+    if strings.index(t, part) is Some:
+        at = strings.index(t, part).value
+        assert strings.isAt(t, part, at)
+
+# Where the plain characters do not stand, there is no way.
+proof lacks(steps: List[Step], pc: int, s: Bytes, p: ways.Point, far: int):
+    require 0 <= pc and 0 <= p.at <= len(s) and not strings.isAt(s, lead(steps, pc), p.at)
+    ensure runs(steps, pc, s, p, far) == []
+    decreases len(steps) - pc
+    out = runs(steps, pc, s, p, far)
+    if pc >= len(steps) or far < 0:
+        assert out == []
+    else:
+        text = lead(steps, pc)
+        match steps[pc]:
+            case Keep(mark):
+                next = ways.marked(p, mark)
+                assert next.at == p.at
+                lacks(steps, pc + 1, s, next, far)
+                assert out == runs(steps, pc + 1, s, next, far)
+            case One(classes, others, folds, depth):
+                assert len(text) > 0
+                c = classes[0].spans[0].first
+                rest = lead(steps, pc + 1)
+                assert text == [c] + rest
+                if p.at < len(s):
+                    got = utf8.charAt(s, p.at)
+                    if ways.isOneOf(got.value, classes, folds) != others:
+                        x = classes[0]
+                        assert x.spans == [patterns.Span(c, c)]
+                        assert x == patterns.Class([patterns.Span(c, c)], false)
+                        assert classes == [patterns.Class([patterns.Span(c, c)], false)]
+                        only(got.value, c)
+                        low(s, p.at)
+                        next = ways.Point(p.at + 1, p.marks)
+                        if strings.isAt(s, rest, p.at + 1):
+                            assert s[p.at:p.at + len(text)] == [s[p.at]] + s[p.at + 1:p.at + 1 + len(rest)]
+                            assert strings.isAt(s, text, p.at)
+                        lacks(steps, pc + 1, s, next, depth)
+                        assert out == runs(steps, pc + 1, s, next, depth)
+                    else:
+                        assert out == []
+                else:
+                    assert out == []
+            case _:
+                assert text == ""
+                assert s[p.at:p.at] == ""
+                assert false
+
+# A class of one character alone has no other.
+proof only(v: int, c: int):
+    require ways.isOneOf(v, [patterns.Class([patterns.Span(c, c)], false)], false)
+    ensure v == c
+    pass
+
+# A character below 128 is one byte.
+proof low(s: Bytes, i: int):
+    require 0 <= i < len(s) and utf8.charAt(s, i).value < 128
+    ensure s[i] == utf8.charAt(s, i).value and utf8.charAt(s, i).size == 1
+    pass
+
+# No character goes past the end.
+proof charFits(s: Bytes, i: int):
+    require 0 <= i < len(s)
+    ensure i + utf8.charAt(s, i).size <= len(s)
+    c = utf8.charAt(s, i)
+
+# No character goes past a byte below 128.
+proof within(s: Bytes, i: int, at: int):
+    require 0 <= i < at < len(s) and s[at] < 128
+    ensure i + utf8.charAt(s, i).size <= at
+    c = utf8.charAt(s, i)
+
+proof passes(steps: List[Step], s: Bytes, i: int, at: int, groups: int):
+    require 0 <= i <= at < len(s) and 0 <= groups and len(lead(steps, 0)) > 0
+    require strings.isAt(s, lead(steps, 0), at)
+    require all(not strings.isAt(s, lead(steps, 0), k) for k in range(i, at))
+    ensure firstFrom(steps, s, i, groups) == firstFrom(steps, s, at, groups)
+    decreases at - i
+    if i < at:
+        text = lead(steps, 0)
+        leadLow(steps, 0)
+        assert s[at:at + len(text)][0] == s[at]
+        within(s, i, at)
+        lacks(steps, 0, s, ways.Point(i, unmarked(groups)), 0)
+        next = i + utf8.charAt(s, i).size
+        assert firstFrom(steps, s, i, groups) == firstFrom(steps, s, next, groups)
+        passes(steps, s, next, at, groups)
+
+proof noneLeft(steps: List[Step], s: Bytes, i: int, groups: int):
+    require 0 <= i <= len(s) and 0 <= groups
+    require all(not strings.isAt(s, lead(steps, 0), k) for k in range(i, len(s) + 1))
+    ensure firstFrom(steps, s, i, groups) is None
+    decreases len(s) - i
+    lacks(steps, 0, s, ways.Point(i, unmarked(groups)), 0)
+    assert runs(steps, 0, s, ways.Point(i, unmarked(groups)), 0) == []
+    if i < len(s):
+        charFits(s, i)
+        noneLeft(steps, s, i + utf8.charAt(s, i).size, groups)
+
+proof leadLow(steps: List[Step], pc: int):
+    require 0 <= pc
+    ensure len(lead(steps, pc)) == 0 or lead(steps, pc)[0] < 128
+    decreases len(steps) - pc
+    if pc < len(steps):
+        match steps[pc]:
+            case Keep(mark):
+                leadLow(steps, pc + 1)
+            case _:
+                pass
 
 # The marks of a way that has not come to any group.
 fn unmarked(groups: int) -> List[int]:

@@ -58,7 +58,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `mime/multipart` | Forms with files, and other bodies of several parts | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
-| `regexp` | Regular expressions, whose time grows only as fast as the text | faster searches for texts that begin with something fixed |
+| `regexp` | Regular expressions, whose time grows only as fast as the text | |
 | `html` | Text within HTML | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
 | `path` | Paths with `/`, and patterns for them | |
