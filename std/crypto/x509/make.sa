@@ -1,0 +1,323 @@
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.encoding.asn1
+use std.encoding.binary
+use std.encoding.pem
+use std.strings
+use std.time
+
+impl nameOf(name: Bytes) -> Bytes:
+    if len(name) == 0:
+        r = tagged(asn1.rowKind, "")
+        assert r == nameOf(name)
+        return r
+    mut one = tagged(asn1.nameKind, "\x55\x04\x03")
+    text = tagged(0x0c, name)
+    one.append(text)
+    first = tagged(asn1.rowKind, one)
+    set = tagged(asn1.setKind, first)
+    r = tagged(asn1.rowKind, set)
+    assert r == nameOf(name)
+    return r
+
+impl writeKey(k: Private) -> Bytes:
+    data = wrappedWritten(k)
+    r = pem.write(data, "PRIVATE KEY")
+    assert r == writeKey(k)
+    return r
+
+impl wrappedWritten(k: Private) -> Bytes:
+    match k:
+        case EcOwner(key):
+            mut kind = tagged(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x02\x01")
+            if key.kind is P256:
+                kind.append(tagged(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x03\x01\x07"))
+            else:
+                kind.append(tagged(asn1.nameKind, "\x2b\x81\x04\x00\x22"))
+            one: Bytes = [1]
+            mut inner = tagged(asn1.numberKind, one)
+            inner.append(tagged(asn1.bytesKind, key.secret))
+            return keyWritten(kind, tagged(asn1.rowKind, inner))
+        case EdOwner(key):
+            return keyWritten(tagged(asn1.nameKind, "\x2b\x65\x70"), tagged(asn1.bytesKind, key.secret))
+        case RsaOwner(key):
+            return ""
+
+impl keyWritten(kind: Bytes, secret: Bytes) -> Bytes:
+    zero: Bytes = [0]
+    mut body = tagged(asn1.numberKind, zero)
+    body.append(tagged(asn1.rowKind, kind))
+    body.append(tagged(asn1.bytesKind, secret))
+    return tagged(asn1.rowKind, body)
+
+impl isOwner(k: Private) -> bool:
+    match k:
+        case EcOwner(key):
+            assert all(0 <= b < 256 for b in key.secret)
+            match ecdsa.owner(key.kind, key.secret.clone()):
+                case Some(made):
+                    ok = made == key
+                    assert ok == isOwner(k)
+                    return ok
+                case None:
+                    assert not isOwner(k)
+                    return false
+        case EdOwner(key):
+            assert all(0 <= b < 256 for b in key.secret)
+            if len(key.secret) != 32:
+                assert not isOwner(k)
+                return false
+            made = ed25519.owner(key.secret.clone())
+            ok = made == key
+            assert ok == isOwner(k)
+            return ok
+        case RsaOwner(key):
+            assert not isOwner(k)
+            return false
+
+impl isWritable(host: Bytes) -> bool:
+    if len(host) == 0 or len(host) >= 256:
+        assert not isWritable(host)
+        return false
+    for i in range(len(host)):
+        invariant all(' ' < c < 127 for c in host[:i])
+        if host[i] <= ' ' or host[i] >= 127:
+            assert not all(' ' < c < 127 for c in host)
+            return false
+    assert all(' ' < c < 127 for c in host)
+    return true
+
+impl isPossible(w: Wanted) -> bool:
+    if len(w.name) >= 0x10000 or len(w.hosts) >= 0x10000:
+        assert not isPossible(w)
+        return false
+    if w.since < 0 or w.until < w.since or w.until >= 253402300800:
+        assert not isPossible(w)
+        return false
+    for i in range(len(w.hosts)):
+        invariant all(isWritable(h) for h in w.hosts[:i])
+        if not isWritable(w.hosts[i]):
+            assert not all(isWritable(h) for h in w.hosts)
+            assert not isPossible(w)
+            return false
+    assert all(isWritable(h) for h in w.hosts)
+    assert isPossible(w)
+    return true
+
+impl isMade(c: Cert, w: Wanted, key: Key, issuer: Bytes, owner: Private) -> bool:
+    mut names: List[Bytes] = []
+    for i in range(len(w.hosts)):
+        invariant names == [strings.toLower(h) for h in w.hosts[:i]]
+        names.push(strings.toLower(w.hosts[i]))
+    assert names == [strings.toLower(h) for h in w.hosts]
+    name = nameOf(w.name)
+    signer = public(owner)
+    issued = isIssued(c, issuer, signer)
+    ok = c.since == w.since and c.until == w.until and c.key == key and c.subject == name and c.hosts == names and c.isAuthority == w.isAuthority and c.mayCertify == w.isAuthority and c.maySign and c.mayServe and c.depth is None and not c.hasUnknown and issued
+    assert ok == isMade(c, w, key, issuer, owner)
+    return ok
+
+# The certificate is written and then read back: only one that says what is
+# wanted and has the signature of the owner leaves.
+impl make(w: Wanted, key: Key, issuer: Bytes, owner: Private, number: Bytes, chance: Bytes) -> Option[Bytes]:
+    algorithm = try algorithmOf(owner)
+    signed = try signedPart(w, key, issuer, algorithm, number)
+    signature = try sign(owner, signed, chance)
+    mut all3: Bytes = []
+    all3.append(signed)
+    all3.append(algorithm)
+    all3.append(try bitsItem(signature))
+    der = try item(asn1.rowKind, all3)
+    match read(der):
+        case Some(c):
+            if not isMade(c, w, key, issuer, owner):
+                return None
+            assert read(der) == Some(c)
+            return Some(der)
+        case None:
+            return None
+
+# asn1.write for a body of any length, which the promises of nameOf and of the
+# file of a key speak of without a bound.
+fn tagged(kind: int, body: Bytes) -> Bytes:
+    require 0 <= kind < 256
+    ensure result == asn1.write(kind, body)
+    n = len(body)
+    mut out: Bytes = []
+    out.push(kind)
+    if n < 128:
+        out.push(n)
+    elif n < 0x100:
+        out.append([0x81, n])
+    elif n < 0x10000:
+        out.append([0x82, n // 256, n % 256])
+        proof:
+            assert binary.asBig(n // 256 // 256, 0) == ""
+            assert binary.asBig(n // 256, 1) == [n // 256 % 256]
+            assert binary.asBig(n, 2) == [n // 256 % 256, n % 256]
+            assert 0 <= n // 256 < 256 and n // 256 % 256 == n // 256
+            assert binary.asBig(n, 2) == [n // 256, n % 256]
+    else:
+        out.append([0x83, n // 0x10000 % 256, n // 256 % 256, n % 256])
+        proof:
+            assert binary.asBig(n // 256 // 256 // 256, 0) == ""
+            assert binary.asBig(n // 256 // 256, 1) == [n // 0x10000 % 256]
+            assert binary.asBig(n // 256, 2) == [n // 0x10000 % 256, n // 256 % 256]
+            assert binary.asBig(n, 3) == [n // 0x10000 % 256, n // 256 % 256, n % 256]
+    out.append(body)
+    return out
+
+# An item, unless the body is longer than DER as asn1 has it can say.
+fn item(kind: int, body: Bytes) -> Option[Bytes]:
+    require 0 <= kind < 256
+    if len(body) >= 0x1000000:
+        return None
+    return Some(asn1.write(kind, body))
+
+# Bits, of which there are whole bytes.
+fn bitsItem(s: Bytes) -> Option[Bytes]:
+    mut body: Bytes = [0]
+    body.append(s)
+    return item(asn1.bitsKind, body)
+
+# How the owner signs, as sign does it, without parameters.
+fn algorithmOf(owner: Private) -> Option[Bytes]:
+    mut name: Bytes = []
+    match owner:
+        case EcOwner(key):
+            name.append("\x2a\x86\x48\xce\x3d\x04\x03")
+            name.push(2 if key.kind is P256 else 3)
+        case EdOwner(key):
+            name.append("\x2b\x65\x70")
+        case RsaOwner(key):
+            return None
+    return item(asn1.rowKind, try item(asn1.nameKind, name))
+
+# A number that is not below zero, in as few bytes as DER asks for.
+fn numberItem(s: Bytes) -> Option[Bytes]:
+    mut i = 0
+    while i + 1 < len(s) and s[i] == 0:
+        invariant 0 <= i <= len(s)
+        decreases len(s) - i
+        i += 1
+    mut body: Bytes = []
+    if i >= len(s) or s[i] >= 128:
+        body.push(0)
+    if i < len(s):
+        body.append(s[i:])
+    return item(asn1.numberKind, body)
+
+# The kind of the key and the key, as keyOf reads them.
+fn keyInfo(key: Key) -> Option[Bytes]:
+    mut kind: Bytes = []
+    mut content: Bytes = []
+    match key:
+        case Rsa(k):
+            kind.append(try item(asn1.nameKind, "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"))
+            kind.append(try item(0x05, ""))
+            mut numbers: Bytes = []
+            numbers.append(try numberItem(k.n))
+            numbers.append(try numberItem(k.e))
+            content.append(try item(asn1.rowKind, numbers))
+        case Ec(curve, point):
+            kind.append(try item(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x02\x01"))
+            if curve is P256:
+                kind.append(try item(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x03\x01\x07"))
+            else:
+                kind.append(try item(asn1.nameKind, "\x2b\x81\x04\x00\x22"))
+            content.append(point)
+        case Ed(point):
+            kind.append(try item(asn1.nameKind, "\x2b\x65\x70"))
+            content.append(point)
+        case Other:
+            return None
+    mut both: Bytes = []
+    both.append(try item(asn1.rowKind, kind))
+    both.append(try bitsItem(content))
+    return item(asn1.rowKind, both)
+
+fn pushTwo(mut out: Bytes, n: int):
+    require 0 <= n < 100
+    ensure len(out) == len(old(out)) + 2
+    out.push('0' + n // 10)
+    out.push('0' + n % 10)
+
+# UTCTime up to 2049 and GeneralizedTime from 2050 on, as RFC 5280 asks.
+fn timeItem(t: int) -> Option[Bytes]:
+    require 0 <= t < 253402300800
+    day = t // 86400
+    rest = t % 86400
+    assert 0 <= day <= 2932896
+    date = time.dateOf(day)
+    assert time.isDate(date)
+    year = date.year
+    mut body: Bytes = []
+    if year >= 2050:
+        pushTwo(mut body, year // 100)
+    pushTwo(mut body, year % 100)
+    pushTwo(mut body, date.month)
+    pushTwo(mut body, date.day)
+    pushTwo(mut body, rest // 3600)
+    pushTwo(mut body, rest % 3600 // 60)
+    pushTwo(mut body, rest % 60)
+    body.push('Z')
+    return item(0x17 if year < 2050 else 0x18, body)
+
+fn extensionItem(name: Bytes, critical: bool, value: Bytes) -> Option[Bytes]:
+    mut body: Bytes = []
+    body.append(try item(asn1.nameKind, name))
+    if critical:
+        body.append(try item(0x01, "\xff"))
+    body.append(try item(asn1.bytesKind, value))
+    return item(asn1.rowKind, body)
+
+# The names of a server, each as a dNSName.
+fn hostsItem(hosts: List[Bytes]) -> Option[Bytes]:
+    mut names: Bytes = []
+    for i in range(len(hosts)):
+        invariant 0 <= i <= len(hosts)
+        names.append(try item(0x82, hosts[i]))
+    return item(asn1.rowKind, names)
+
+fn extensions(w: Wanted) -> Option[Bytes]:
+    mut list: Bytes = []
+
+    # For what the key is: digitalSignature, and for an authority also
+    # keyCertSign and cRLSign. The first byte counts the bits that are not used.
+    mut usage: Bytes = [7, 0x80]
+    if w.isAuthority:
+        usage = [1, 0x86]
+    list.append(try extensionItem("\x55\x1d\x0f", true, try item(asn1.bitsKind, usage)))
+
+    if not w.isAuthority:
+        mut purposes: Bytes = []
+        purposes.append(try item(asn1.nameKind, "\x2b\x06\x01\x05\x05\x07\x03\x01"))
+        purposes.append(try item(asn1.nameKind, "\x2b\x06\x01\x05\x05\x07\x03\x02"))
+        list.append(try extensionItem("\x55\x1d\x25", false, try item(asn1.rowKind, purposes)))
+
+    mut limits: Bytes = []
+    if w.isAuthority:
+        limits.append(try item(0x01, "\xff"))
+    list.append(try extensionItem("\x55\x1d\x13", true, try item(asn1.rowKind, limits)))
+
+    if len(w.hosts) > 0:
+        list.append(try extensionItem("\x55\x1d\x11", len(w.name) == 0, try hostsItem(w.hosts)))
+
+    return item(0xa3, try item(asn1.rowKind, list))
+
+# What the signature is for.
+fn signedPart(w: Wanted, key: Key, issuer: Bytes, algorithm: Bytes, number: Bytes) -> Option[Bytes]:
+    require isPossible(w)
+    mut body: Bytes = []
+    body.append(try item(0xa0, try item(asn1.numberKind, "\x02")))
+    body.append(try numberItem(number))
+    body.append(algorithm)
+    body.append(issuer)
+    mut times: Bytes = []
+    times.append(try timeItem(w.since))
+    times.append(try timeItem(w.until))
+    body.append(try item(asn1.rowKind, times))
+    body.append(nameOf(w.name))
+    body.append(try keyInfo(key))
+    body.append(try extensions(w))
+    return item(asn1.rowKind, body)

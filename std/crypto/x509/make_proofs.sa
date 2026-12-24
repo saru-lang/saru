@@ -1,0 +1,199 @@
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.encoding.asn1
+use std.encoding.pem
+
+# The parts of an item that was written, when its body is these two or three.
+proof oneItem(kind: int, body: Bytes):
+    require 0 <= kind < 256 and len(body) < 0x1000000
+    ensure asn1.items(asn1.write(kind, body)) == Some([asn1.Item(kind, asn1.write(kind, body), body)])
+    s = asn1.write(kind, body)
+    assert asn1.items("") == Some([])
+    asn1.readsBack(kind, body, "")
+    assert s + "" == s
+    assert asn1.items("").value == []
+
+proof rowOfTwo(a: int, x: Bytes, b: int, y: Bytes):
+    require 0 <= a < 256 and 0 <= b < 256 and len(x) < 1000 and len(y) < 1000
+    ensure parts(asn1.write(asn1.rowKind, asn1.write(a, x) + asn1.write(b, y)), asn1.rowKind) == [asn1.Item(a, asn1.write(a, x), x), asn1.Item(b, asn1.write(b, y), y)]
+    r = asn1.write(a, x)
+    s = asn1.write(b, y)
+    shortLength(a, x)
+    shortLength(b, y)
+    oneItem(b, y)
+    asn1.readsBack(a, x, s)
+    assert asn1.items(r + s) == Some([asn1.Item(a, r, x), asn1.Item(b, s, y)])
+    asn1.readsWithin(asn1.rowKind, r + s)
+
+proof shortLength(kind: int, body: Bytes):
+    require 0 <= kind < 256 and len(body) < 1000
+    ensure len(asn1.write(kind, body)) <= len(body) + 4
+    pass
+
+# A wrapped key: the version, the kind and the secret.
+proof wrappedParts(kind: Bytes, secret: Bytes):
+    require len(kind) < 1000 and len(secret) < 1000
+    ensure parts(keyWritten(kind, secret), asn1.rowKind) == [asn1.Item(asn1.numberKind, asn1.write(asn1.numberKind, [0]), [0]), asn1.Item(asn1.rowKind, asn1.write(asn1.rowKind, kind), kind), asn1.Item(asn1.bytesKind, asn1.write(asn1.bytesKind, secret), secret)]
+    zero: Bytes = [0]
+    v = asn1.write(asn1.numberKind, zero)
+    k = asn1.write(asn1.rowKind, kind)
+    s = asn1.write(asn1.bytesKind, secret)
+    shortLength(asn1.numberKind, zero)
+    shortLength(asn1.rowKind, kind)
+    shortLength(asn1.bytesKind, secret)
+    oneItem(asn1.bytesKind, secret)
+    asn1.readsBack(asn1.rowKind, kind, s)
+    assert asn1.items(k + s) == Some([asn1.Item(asn1.rowKind, k, kind), asn1.Item(asn1.bytesKind, s, secret)])
+    asn1.readsBack(asn1.numberKind, zero, k + s)
+    assert v + (k + s) == v + k + s
+    assert asn1.items(v + k + s) == Some([asn1.Item(asn1.numberKind, v, zero), asn1.Item(asn1.rowKind, k, kind), asn1.Item(asn1.bytesKind, s, secret)])
+    asn1.readsWithin(asn1.rowKind, v + k + s)
+
+proof edComesBack(key: ed25519.Private):
+    require isOwner(EdOwner(key))
+    ensure wrappedKey(wrappedWritten(EdOwner(key))) == Some(EdOwner(key))
+    name = asn1.write(asn1.nameKind, edKey)
+    secret = asn1.write(asn1.bytesKind, key.secret)
+    shortLength(asn1.nameKind, edKey)
+    shortLength(asn1.bytesKind, key.secret)
+    wrappedParts(name, secret)
+    oneItem(asn1.nameKind, edKey)
+    asn1.readsWithin(asn1.rowKind, name)
+    assert parts(asn1.write(asn1.rowKind, name), asn1.rowKind) == [asn1.Item(asn1.nameKind, name, edKey)]
+    oneItem(asn1.bytesKind, key.secret)
+    assert edOwner(secret) == Some(EdOwner(key))
+    assert edKey != rsaKey + [1]
+
+proof ecComesBack(key: ecdsa.Private):
+    require isOwner(EcOwner(key))
+    ensure wrappedKey(wrappedWritten(EcOwner(key))) == Some(EcOwner(key))
+    curve = p256 if key.kind is P256 else p384
+    assert ecdsa.owner(key.kind, key.secret) == Some(key)
+    assert len(key.secret) <= 48
+    one: Bytes = [1]
+    kind = asn1.write(asn1.nameKind, ecKey) + asn1.write(asn1.nameKind, curve)
+    inner = asn1.write(asn1.numberKind, one) + asn1.write(asn1.bytesKind, key.secret)
+    secret = asn1.write(asn1.rowKind, inner)
+    shortLength(asn1.nameKind, ecKey)
+    shortLength(asn1.nameKind, curve)
+    shortLength(asn1.numberKind, one)
+    shortLength(asn1.bytesKind, key.secret)
+    shortLength(asn1.rowKind, inner)
+    wrappedParts(kind, secret)
+    rowOfTwo(asn1.nameKind, ecKey, asn1.nameKind, curve)
+    rowOfTwo(asn1.numberKind, one, asn1.bytesKind, key.secret)
+    got = parts(secret, asn1.rowKind)
+    assert len(got) == 2 and got[0].body == one and got[1].kind == asn1.bytesKind and got[1].body == key.secret
+    assert curve != ""
+    match key.kind:
+        case P256:
+            assert curve == p256
+            assert key.kind == ecdsa.P256
+            found = ecdsa.owner(ecdsa.P256, key.secret)
+            assert found == ecdsa.owner(key.kind, key.secret)
+            assert found == Some(key)
+            assert owned(found) == Some(EcOwner(found.value))
+            assert owned(found) == Some(EcOwner(key))
+        case P384:
+            assert curve == p384 and curve != p256
+            assert key.kind == ecdsa.P384
+            found384 = ecdsa.owner(ecdsa.P384, key.secret)
+            assert found384 == ecdsa.owner(key.kind, key.secret)
+            assert found384 == Some(key)
+            assert owned(found384) == Some(EcOwner(found384.value))
+            assert owned(found384) == Some(EcOwner(key))
+    assert ecOwner(secret, curve) == Some(EcOwner(key))
+    assert ecKey != rsaKey + [1] and ecKey != edKey
+
+fn secretOf(k: Private) -> Bytes:
+    match k:
+        case EcOwner(key):
+            return key.secret
+        case EdOwner(key):
+            return key.secret
+        case RsaOwner(key):
+            return ""
+
+# The file holds bytes, since every length in it is a short one.
+proof keyBytes(k: Private):
+    require isOwner(k) and all(0 <= b < 256 for b in secretOf(k))
+    ensure all(0 <= b < 256 for b in wrappedWritten(k))
+    zero: Bytes = [0]
+    one: Bytes = [1]
+    match k:
+        case EcOwner(key):
+            assert ecdsa.owner(key.kind, key.secret) == Some(key)
+            assert len(key.secret) <= 48
+            assert secretOf(k) == key.secret
+            curve = p256 if key.kind is P256 else p384
+            assert all(0 <= b < 256 for b in ecKey)
+            assert all(0 <= b < 256 for b in curve)
+            kind = asn1.write(asn1.nameKind, ecKey) + asn1.write(asn1.nameKind, curve)
+            shortBytes(asn1.nameKind, ecKey)
+            shortBytes(asn1.nameKind, curve)
+            assert all(0 <= b < 256 for b in kind)
+            version = asn1.write(asn1.numberKind, one)
+            body = asn1.write(asn1.bytesKind, key.secret)
+            shortBytes(asn1.numberKind, one)
+            shortBytes(asn1.bytesKind, key.secret)
+            assert all(0 <= b < 256 for b in version + body)
+            shortBytes(asn1.rowKind, version + body)
+            wrappedBytes(kind, asn1.write(asn1.rowKind, version + body))
+        case EdOwner(key):
+            assert len(key.secret) == 32
+            assert secretOf(k) == key.secret
+            assert all(0 <= b < 256 for b in edKey)
+            shortBytes(asn1.nameKind, edKey)
+            shortBytes(asn1.bytesKind, key.secret)
+            wrappedBytes(asn1.write(asn1.nameKind, edKey), asn1.write(asn1.bytesKind, key.secret))
+        case RsaOwner(key):
+            assert not isOwner(k)
+
+proof shortBytes(kind: int, body: Bytes):
+    require 0 <= kind < 256 and len(body) < 128 and all(0 <= b < 256 for b in body)
+    ensure all(0 <= b < 256 for b in asn1.write(kind, body))
+    ensure len(asn1.write(kind, body)) == len(body) + 2
+    shortWrite(kind, body)
+    head = [kind, len(body)]
+    assert all(0 <= b < 256 for b in head)
+    assert all(0 <= b < 256 for b in head + body)
+
+proof wrappedBytes(kind: Bytes, secret: Bytes):
+    require len(kind) < 40 and len(secret) < 64
+    require all(0 <= b < 256 for b in kind) and all(0 <= b < 256 for b in secret)
+    ensure all(0 <= b < 256 for b in keyWritten(kind, secret))
+    zero: Bytes = [0]
+    a = asn1.write(asn1.numberKind, zero)
+    b = asn1.write(asn1.rowKind, kind)
+    c = asn1.write(asn1.bytesKind, secret)
+    shortBytes(asn1.numberKind, zero)
+    shortBytes(asn1.rowKind, kind)
+    shortBytes(asn1.bytesKind, secret)
+    assert all(0 <= x < 256 for x in a + b)
+    assert all(0 <= x < 256 for x in a + b + c)
+    shortBytes(asn1.rowKind, a + b + c)
+
+# keyComesBack for a secret of bytes, which is what a key can hold.
+proof comesBackForBytes(k: Private):
+    require isOwner(k) and all(0 <= b < 256 for b in secretOf(k))
+    ensure readKey(writeKey(k)) == Some(k)
+    match k:
+        case EcOwner(key):
+            ecComesBack(key)
+        case EdOwner(key):
+            edComesBack(key)
+        case RsaOwner(key):
+            assert not isOwner(k)
+    data = wrappedWritten(k)
+    label: Bytes = "PRIVATE KEY"
+    keyBytes(k)
+    assert all(' ' <= c <= '~' for c in label)
+    pem.comesBack(data, label)
+    assert pem.read(writeKey(k), "PRIVATE KEY") == [data]
+    assert readKey(writeKey(k)) == wrappedKey(data)
+
+# The law speaks of any integers as the elements of a secret, so the first step
+# cannot be proved: spec.sa lacks that they are bytes.
+proof keyComesBack(k: Private):
+    assert all(0 <= b < 256 for b in secretOf(k))
+    comesBackForBytes(k)

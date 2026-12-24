@@ -411,3 +411,78 @@ fn isSigned(key: Key, data: Bytes, signature: Bytes) -> bool:
 fn sign(key: Private, data: Bytes, chance: Bytes) -> Option[Bytes]:
     require len(chance) == 32
     ensure result is None or isSigned(public(key), data, result.value) and len(result.value) <= 1024
+
+# Making certificates. Those who sign them have elliptic keys, which are short and
+# quick to make: any 32 bytes that nobody can foresee are a secret for
+# ed25519.owner.
+
+# What a certificate is to say. name is for people, and hosts are what a server is
+# called, such as "example.org" or "*.example.org". Times are in seconds since
+# 1970. An authority can issue others.
+type Wanted(name: Bytes, hosts: List[Bytes], since: int, until: int, isAuthority: bool)
+
+private fn isWritable(host: Bytes) -> bool:
+    return 0 < len(host) < 256 and all(' ' < c < 127 for c in host)
+
+fn isPossible(w: Wanted) -> bool:
+    return len(w.name) < 0x10000 and len(w.hosts) < 0x10000 and all(isWritable(h) for h in w.hosts) and 0 <= w.since <= w.until < 253402300800
+
+private const commonName = "\x55\x04\x03"
+
+# How a certificate writes a name, as in the issuer and the subject of Cert.
+fn nameOf(name: Bytes) -> Bytes:
+    if name == "":
+        return asn1.write(asn1.rowKind, "")
+    one = asn1.write(asn1.nameKind, commonName) + asn1.write(0x0c, name)
+    return asn1.write(asn1.rowKind, asn1.write(asn1.setKind, asn1.write(asn1.rowKind, one)))
+
+# Whether c says what is wanted for this key, and was issued by the owner, whose
+# name is issuer.
+fn isMade(c: Cert, w: Wanted, key: Key, issuer: Bytes, owner: Private) -> bool:
+    return c.since == w.since and c.until == w.until and c.key == key
+        and c.subject == nameOf(w.name) and c.hosts == [strings.toLower(h) for h in w.hosts]
+        and c.isAuthority == w.isAuthority and c.mayCertify == w.isAuthority and c.maySign and c.mayServe
+        and c.depth is None and not c.hasUnknown and isIssued(c, issuer, public(owner))
+
+# A certificate for this key. issuer is the subject of the owner's own certificate,
+# or nameOf(w.name) for one that is to be its own issuer. number is one that the
+# issuer has not used before. chance is 32 bytes that nobody can foresee. The
+# result is None if chance gives no signature, as in sign, or if it would have more
+# than 16 MB.
+fn make(w: Wanted, key: Key, issuer: Bytes, owner: Private, number: Bytes, chance: Bytes) -> Option[Bytes]:
+    require isPossible(w) and not key is Other and not owner is RsaOwner and len(chance) == 32
+    require 0 < len(number) <= 19 and len(issuer) < 0x100000
+    ensure result is None or read(result.value) is Some and isMade(read(result.value).value, w, key, issuer, owner)
+
+# A file for a key, as readKey takes it, after RFC 5958.
+fn writeKey(k: Private) -> Bytes:
+    require isOwner(k)
+    return pem.write(wrappedWritten(k), "PRIVATE KEY")
+
+private fn wrappedWritten(k: Private) -> Bytes:
+    match k:
+        case EcOwner(key):
+            curve = asn1.write(asn1.nameKind, p256 if key.kind is P256 else p384)
+            secret = asn1.write(asn1.rowKind, asn1.write(asn1.numberKind, [1]) + asn1.write(asn1.bytesKind, key.secret))
+            return keyWritten(asn1.write(asn1.nameKind, ecKey) + curve, secret)
+        case EdOwner(key):
+            return keyWritten(asn1.write(asn1.nameKind, edKey), asn1.write(asn1.bytesKind, key.secret))
+        case RsaOwner(key):
+            return ""
+
+private fn keyWritten(kind: Bytes, secret: Bytes) -> Bytes:
+    return asn1.write(asn1.rowKind, asn1.write(asn1.numberKind, [0]) + asn1.write(asn1.rowKind, kind) + asn1.write(asn1.bytesKind, secret))
+
+# Whether the parts of an elliptic key belong together, as those that owner gives.
+fn isOwner(k: Private) -> bool:
+    match k:
+        case EcOwner(key):
+            return ecdsa.owner(key.kind, key.secret) == Some(key) and all(0 <= b < 256 for b in key.secret)
+        case EdOwner(key):
+            return len(key.secret) == 32 and ed25519.owner(key.secret) == key and all(0 <= b < 256 for b in key.secret)
+        case RsaOwner(key):
+            return false
+
+law keyComesBack(k: Private):
+    require isOwner(k)
+    ensure readKey(writeKey(k)) == Some(k)

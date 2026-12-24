@@ -42,14 +42,14 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines | |
 | `expvar` | Numbers by which a program shows how it does | |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
-| `crypto/x509` | Certificates and the files with their keys | making them, revocation |
+| `crypto/x509` | Certificates and the files with their keys, also making both | revocation, and numbers of keys in the certificates that it makes |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
 | `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
-| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
+| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys for RSA |
 | `crypto/mldsa` | Signatures that quantum computers cannot forge either | |
 | `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first | keys that hold against quantum computers |
 | `crypto/rand` | Bytes that nobody can foresee | |
