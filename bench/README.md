@@ -6,33 +6,33 @@
 
 | Program | Saru | C | C++ | Rust | Go | Against the fastest | Memory | Smallest other |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nbody` | 253 ms ± 1% | 157 ms ± 2% | 158 ms ± 0% | 193 ms ± 1% | 273 ms ± 3% | 0.62x, behind | 6 MB | 6 MB |
-| `spectral` | 143 ms ± 1% | 35 ms ± 5% | 35 ms ± 4% | 34 ms ± 1% | 245 ms ± 2% | 0.23x, behind | 6 MB | 6 MB |
-| `fannkuch` | 138 ms ± 2% | 138 ms ± 2% | 137 ms ± 2% | 132 ms ± 1% | 170 ms ± 2% | 0.96x | 6 MB | 6 MB |
-| `mandelbrot` | 61 ms ± 4% | 42 ms ± 3% | 44 ms ± 3% | 39 ms ± 4% | 196 ms ± 4% | 0.64x, behind | 6 MB | 6 MB |
-| `matrix` | 78 ms ± 2% | 81 ms ± 2% | 81 ms ± 1% | 92 ms ± 4% | 154 ms ± 2% | 1.03x | 11 MB | 20 MB |
+| `nbody` | 247 ms ± 1% | 155 ms ± 1% | 156 ms ± 1% | 190 ms ± 1% | 303 ms ± 2% | 0.63x, behind | 6 MB | 6 MB |
+| `spectral` | 142 ms ± 1% | 32 ms ± 4% | 32 ms ± 2% | 32 ms ± 2% | 236 ms ± 2% | 0.22x, behind | 6 MB | 6 MB |
+| `fannkuch` | 126 ms ± 1% | 131 ms ± 0% | 131 ms ± 0% | 126 ms ± 2% | 159 ms ± 0% | 1.00x | 6 MB | 6 MB |
+| `mandelbrot` | 52 ms ± 2% | 38 ms ± 1% | 38 ms ± 2% | 34 ms ± 0% | 168 ms ± 1% | 0.66x, behind | 6 MB | 6 MB |
+| `matrix` | 74 ms ± 1% | 74 ms ± 1% | 76 ms ± 1% | 83 ms ± 1% | 150 ms ± 1% | 1.00x | 11 MB | 20 MB |
 | **compute** | | | | | | **0.62x** | | |
-| `trees` | 32 ms ± 2% | | 31 ms ± 3% | 31 ms ± 3% | 37 ms ± 3% | 0.94x, behind | 16 MB | 18 MB |
-| `table` | 532 ms ± 3% | | 293 ms ± 3% | 260 ms ± 4% | 318 ms ± 2% | 0.49x, behind | 32 MB | 28 MB |
-| `sort` | 121 ms ± 1% | | 321 ms ± 0% | 76 ms ± 1% | 392 ms ± 0% | 0.63x, behind | 38 MB | 40 MB |
-| `paths` | 249 ms ± 8% | | 194 ms ± 4% | 154 ms ± 11% | 204 ms ± 2% | 0.62x, behind | 23 MB | 25 MB |
-| **memory** | | | | | | **0.65x** | | |
-| `words` | 150 ms ± 4% | | 151 ms ± 2% | 154 ms ± 2% | 204 ms ± 5% | 1.01x | 68 MB | 69 MB |
-| `json` | 74 ms ± 1% | | 72 ms ± 1% | 77 ms ± 1% | 99 ms ± 2% | 0.97x | 110 MB | 112 MB |
-| **text** | | | | | | **0.99x** | | |
-| `ledger` | 96 ms ± 1% | | 105 ms ± 1% | 108 ms ± 3% | 166 ms ± 1% | 1.09x | 65 MB | 67 MB |
-| `shop` | 443 ms ± 9% | | 498 ms ± 3% | 404 ms ± 6% | 622 ms ± 2% | 0.91x, behind | 188 MB | 189 MB |
-| **business** | | | | | | **1.00x** | | |
-| `matrix-all` | 26 ms ± 8% | | 27 ms ± 4% | 30 ms ± 3% | 49 ms ± 3% | 1.02x | 14 MB | 20 MB |
-| `tree` | 24 ms ± 2% | | | | 1233 ms ± 19% | 50.42x | 6 MB | 266 MB |
-| `pool` | 102 ms ± 4% | | | | 138 ms ± 5% | 1.35x | 6 MB | 6 MB |
-| **concurrency** | | | | | | **4.12x** | | |
-| `checksum` | 17 ms ± 3% | | 29 ms ± 1% | 28 ms ± 3% | 84 ms ± 2% | 1.66x | 256 MB | 258 MB |
-| `rle` | 26 ms ± 2% | | 25 ms ± 3% | 27 ms ± 1% | 71 ms ± 1% | 0.95x, behind | 74 MB | 76 MB |
+| `trees` | 31 ms ± 0% | | 30 ms ± 1% | 28 ms ± 2% | 37 ms ± 1% | 0.91x, behind | 16 MB | 18 MB |
+| `table` | 484 ms ± 6% | | 280 ms ± 2% | 236 ms ± 5% | 301 ms ± 3% | 0.49x, behind | 32 MB | 27 MB |
+| `sort` | 110 ms ± 1% | | 318 ms ± 1% | 76 ms ± 1% | 393 ms ± 1% | 0.69x, behind | 38 MB | 40 MB |
+| `paths` | 101 ms ± 6% | | 108 ms ± 6% | 86 ms ± 1% | 133 ms ± 5% | 0.86x, behind | 21 MB | 23 MB |
+| **memory** | | | | | | **0.71x** | | |
+| `words` | 146 ms ± 5% | | 145 ms ± 1% | 142 ms ± 1% | 187 ms ± 2% | 0.97x | 68 MB | 69 MB |
+| `json` | 71 ms ± 2% | | 69 ms ± 1% | 76 ms ± 0% | 96 ms ± 0% | 0.98x | 110 MB | 112 MB |
+| **text** | | | | | | **0.97x** | | |
+| `ledger` | 95 ms ± 2% | | 98 ms ± 2% | 106 ms ± 1% | 161 ms ± 1% | 1.04x | 65 MB | 67 MB |
+| `shop` | 380 ms ± 9% | | 461 ms ± 4% | 384 ms ± 11% | 582 ms ± 2% | 1.01x | 188 MB | 189 MB |
+| **business** | | | | | | **1.02x** | | |
+| `matrix-all` | 26 ms ± 3% | | 29 ms ± 7% | 33 ms ± 3% | 49 ms ± 5% | 1.12x | 14 MB | 20 MB |
+| `tree` | 27 ms ± 13% | | | | 1570 ms ± 8% | 57.49x | 6 MB | 229 MB |
+| `pool` | 125 ms ± 8% | | | | 176 ms ± 4% | 1.41x | 6 MB | 6 MB |
+| **concurrency** | | | | | | **4.50x** | | |
+| `checksum` | 22 ms ± 7% | | 35 ms ± 8% | 33 ms ± 10% | 92 ms ± 3% | 1.46x | 256 MB | 258 MB |
+| `rle` | 28 ms ± 8% | | 27 ms ± 3% | 28 ms ± 1% | 76 ms ± 3% | 0.95x | 74 MB | 76 MB |
 
-These are the medians of 15 runs at commit a1d637a on a virtual machine with 4 processors of an AMD EPYC that it shares with others, with clang 19.1, rustc 1.94 and Go 1.27. Its runs differ too much for `-save`, so differences of less than a tenth say nothing.
+These are the medians of 15 runs at commit a959458 on a virtual machine with 4 processors of an AMD EPYC that it shares with others, with clang 19.1, rustc 1.94 and Go 1.27. Its runs differ too much for `-save`, so differences of less than a tenth say nothing.
 
-Saru is behind in computing and in memory. In `spectral` half of the gap is the processor: the others use its AVX-512 instructions, while a program of Saru keeps to those of x86-64-v3, for which the version in C++ takes 68 ms. The rest of it, `mandelbrot` and `nbody` wait for the compiler: a vector loop writes to only one sequence, and straight code computes with one float at a time. In `table`, the map of the library keeps its entries in the order in which they were put, so each lookup goes to memory twice.
+Saru is behind in computing and in memory. In `spectral` half of the gap is the processor: the others use its AVX-512 instructions, while a program of Saru keeps to those of x86-64-v3, for which the version in C++ takes 68 ms. The rest of it, `mandelbrot` and `nbody` wait for the compiler: a vector loop writes to only one sequence, and straight code computes with one float at a time. In `table`, each lookup of the library's map goes to memory twice, because a list cannot have places without a value, in which a table could keep the entries themselves. `sort` splits a list with more instructions for each element than the others, and starts to put in single elements at 6 where Rust sorts 32 at once.
 
 The aim is that in every group the geometric mean is above 1, that no program is below 0.95x, and that none needs more than 1.1 times the memory of the smallest rival. Programs that miss the aim stay in the table and say so.
 
