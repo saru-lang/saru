@@ -52,7 +52,7 @@ fn files() -> int:
     same(mut c, syscall.mode(file), 33184)
     mut got: Bytes = []
     got.reserve(100)
-    r1 = syscall.read(file, mut got)
+    r1 = syscall.read(file, mut got, syscall.most)
     same(mut c, r1, -9)
     same(mut c, syscall.truncate(file, 5), 0)
     same(mut c, syscall.truncate(file, -5), -22)
@@ -68,16 +68,21 @@ fn files() -> int:
     same(mut c, syscall.put(more, " there"), 0)
     same(mut c, syscall.close(more), 0)
     again = syscall.open("d/f\0")
-    r2 = syscall.read(again, mut got)
+    r2 = syscall.read(again, mut got, syscall.most)
     same(mut c, r2, 11)
     holds(mut c, got == "hello there")
-    r3 = syscall.read(again, mut got)
+    r3 = syscall.read(again, mut got, syscall.most)
     same(mut c, r3, 0)
-    r4 = syscall.readAt(again, mut got, 6)
+    r4 = syscall.readAt(again, mut got, syscall.most, 6)
     same(mut c, r4, 5)
     holds(mut c, got == "hello therethere")
-    r5 = syscall.readAt(again, mut got, 11)
+    r5 = syscall.readAt(again, mut got, syscall.most, 11)
     same(mut c, r5, 0)
+    some = syscall.readAt(again, mut got, 3, 6)
+    same(mut c, some, 3)
+    holds(mut c, got == "hello theretherethe")
+    nothing = syscall.readAt(again, mut got, 0, 6)
+    same(mut c, nothing, 0)
     same(mut c, syscall.put(again, "!"), 0)
     same(mut c, syscall.length(again), 12)
     same(mut c, syscall.close(again), 0)
@@ -141,12 +146,12 @@ fn files() -> int:
         same(mut c, syscall.write(ends[1], "ab"), 2)
         holds(mut c, syscall.ready(ends[0], 0, 0))
         got.clear()
-        r9 = syscall.read(ends[0], mut got)
+        r9 = syscall.read(ends[0], mut got, syscall.most)
         same(mut c, r9, 2)
         holds(mut c, got == "ab")
         same(mut c, syscall.patience(ends[0]), -38)
         same(mut c, syscall.close(ends[1]), 0)
-        r10 = syscall.read(ends[0], mut got)
+        r10 = syscall.read(ends[0], mut got, syscall.most)
         same(mut c, r10, 0)
         same(mut c, syscall.close(ends[0]), 0)
     return c.failed
@@ -186,16 +191,16 @@ fn connections(port: int, closed: int) -> int:
     same(mut c, r14, 0)
     mut got: Bytes = []
     got.reserve(10)
-    r15 = syscall.read(far, mut got)
+    r15 = syscall.read(far, mut got, syscall.most)
     same(mut c, r15, -35)
-    r16 = syscall.read(near, mut got)
+    r16 = syscall.read(near, mut got, syscall.most)
     same(mut c, r16, -35)
     same(mut c, syscall.write(near, "hello"), 5)
     r17 = syscall.wait(queue, mut events, 10000)
     same(mut c, r17, 1)
     same(mut c, events[0], far)
     same(mut c, events[1], 0)
-    r18 = syscall.read(far, mut got)
+    r18 = syscall.read(far, mut got, syscall.most)
     same(mut c, r18, 5)
     holds(mut c, got == "hello")
     mut much: Bytes = []
@@ -226,7 +231,7 @@ fn connections(port: int, closed: int) -> int:
             break
         mut part: Bytes = []
         part.reserve(65536)
-        n = syscall.read(near, mut part)
+        n = syscall.read(near, mut part, syscall.most)
         if n <= 0:
             break
         taken = taken + n if taken < 1000000000 else 0
@@ -240,7 +245,7 @@ fn connections(port: int, closed: int) -> int:
     same(mut c, syscall.close(near), 0)
     r22 = syscall.wait(queue, mut events, 10000)
     same(mut c, r22, 1)
-    r23 = syscall.read(far, mut got)
+    r23 = syscall.read(far, mut got, syscall.most)
     same(mut c, r23, 0)
     for i in range(100):
         last = syscall.write(far, "more")
@@ -373,10 +378,11 @@ func TestDeclarations(t *testing.T) {
 		"no number":           {"extern fn f() -> int:\n    linux-arm64 = true\n", "the number of a system call stands here"},
 		"no symbol":           {"extern fn f() -> int:\n    macos-arm64 = \"a b\"\n", "the number of a system call stands here"},
 		"a large number":      {"extern fn f() -> int:\n    linux-arm64 = 65536\n", "the number of a system call stands here"},
-		"too many values":     {"extern fn f(a: int, b: int, c: int, d: int, e: int, mut g: Bytes) -> int:\n    linux-arm64 = 3\n", "f passes 7 values"},
+		"too many values":     {"extern fn f(a: int, b: int, c: int, d: int, e: int, mut g: Bytes, h: int) -> int:\n    linux-arm64 = 3\n", "f passes 7 values"},
 		"a list of lists":     {"extern fn f(a: List[Bytes]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
 		"a list to add to":    {"extern fn f(mut a: List[int]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
-		"two lists to add to": {"extern fn f(mut a: Bytes, mut b: Bytes) -> int:\n    linux-arm64 = 3\n", "the system cannot take b"},
+		"two lists to add to": {"extern fn f(mut a: Bytes, n: int, mut b: Bytes, m: int) -> int:\n    linux-arm64 = 3\n", "the system cannot take b"},
+		"no number of bytes":  {"extern fn f(mut a: Bytes, b: Bytes) -> int:\n    linux-arm64 = 3\n", "after a stands an int"},
 		"a bool":              {"extern fn f(a: bool) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
 		"a list as a result":  {"extern fn f() -> Bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
 		"types":               {"extern fn f[T](a: int) -> int:\n    linux-arm64 = 3\n", "the system, which knows no types"},

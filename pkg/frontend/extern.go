@@ -17,9 +17,11 @@ import (
 //	    linux-arm64 = 46
 //
 // The system gets the parameters in order: a number as it is, and a list as the
-// address of its elements, or 0 if it has none. A mut Bytes takes two places,
-// where its bytes end and how many more it has room for, and then has as many
-// more as the result says. A result below 0 is minus the number of an error.
+// address of its elements, or 0 if it has none. After a mut Bytes comes the
+// number of bytes that may be added to it. The system gets where its bytes end
+// and that number, or how many more it has room for if that is less. Then it has
+// as many more as the result says. A result below 0 is minus the number of an
+// error.
 
 // home is what use lines call a module, also when it is the one at hand.
 func (m *module) home() string {
@@ -122,13 +124,16 @@ func passable(f *core.Fn) {
 	if f.On == nil {
 		return
 	}
-	words, adds := len(f.Params), false
-	for _, p := range f.Params {
+	adds := false
+	for i, p := range f.Params {
 		switch t := p.Type; {
 		case p.Mode == core.Own && t.IsInt():
 		case t.Kind == core.Slice && t.Elem.IsInt():
 		case t.Kind == core.Vec && p.Mode == core.MutRef && t.Elem.Kind == core.U8 && !adds:
-			words, adds = words+1, true
+			adds = true
+			if i+1 == len(f.Params) || !f.Params[i+1].Type.IsInt() {
+				core.Fail(f.Pos, "extern", "after %s stands an int, the number of bytes that may be added to it", p.Name)
+			}
 		default:
 			core.Fail(f.Pos, "extern", "the system cannot take %s: it takes numbers, lists of numbers, mut views of them and one mut Bytes that it adds to", p.Name)
 		}
@@ -136,7 +141,7 @@ func passable(f *core.Fn) {
 	if f.Result.Kind != core.I64 && (f.Result.Kind != core.Unit || adds) {
 		core.Fail(f.Pos, "extern", "the result of %s has to be an int, which is what the system gives", f.Name)
 	}
-	if words > registers {
+	if words := len(f.Params); words > registers {
 		core.Fail(f.Pos, "extern", "%s passes %d values, and a system takes at most %d", f.Name, words, registers)
 	}
 }
