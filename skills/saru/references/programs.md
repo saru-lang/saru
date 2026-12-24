@@ -33,7 +33,7 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target linux-arm64` or `--target macos-arm64` builds for the other system.
+A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, 6 when a service cannot use its port or its log, and 7 when every task [waits](tasks.md#when-every-task-waits). With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target linux-arm64` or `--target macos-arm64` builds for the other system.
 
 ## Programs that use the system
 

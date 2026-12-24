@@ -3,13 +3,14 @@ package toolchain
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
 // The programs in skills/saru are proved as they stand there.
 func TestLanguageExamples(t *testing.T) {
 	var text []byte
-	for _, name := range []string{"SKILL.md", "references/types.md"} {
+	for _, name := range []string{"SKILL.md", "references/types.md", "references/tasks.md"} {
 		b, err := os.ReadFile("../../skills/saru/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -35,6 +36,21 @@ func TestLanguageExamples(t *testing.T) {
 		{"a.sa": find("fn shorter")},
 		{"spec.sa": find("type Problem")},
 		{"spec.sa": find("type Queue"), "a.sa": find("struct Queue")},
+		{
+			"spec.sa": "fn pool(n: int) -> int:\n    ensure true\n",
+			"a.sa": "use std.errors\n" + find("type Job") + `
+fn feed(out: Sender[Job], n: int) -> Result[Nothing, errors.Problem]:
+    for i in range(n):
+        try out.send(Job(i, i % 101))
+    return Ok
+fn count(inbox: Receiver[int]) -> int:
+    mut last = 0
+    for x in inbox:
+        last = x
+    return last
+`,
+		},
+		{"a.sa": "use std.errors\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
 	} {
 		for _, d := range check(t, files).Diagnostics {
 			t.Error(d)

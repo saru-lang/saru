@@ -39,7 +39,7 @@ law decodeUndoesEncode(xs: Bytes):
 
 - **Proofs in place of tests.** A proof covers all inputs, so there is no test command. The compiler also proves that no index is out of range, no arithmetic overflows and no recursion goes on for ever.
 - **Memory without a garbage collector or lifetime annotations.** Every value has one owner and is freed when that owner is gone. The compiler finds out by itself how long a reference is good for.
-- **Tasks without data races.** Any function can run beside the others with `start`, at less cost than a goroutine, and tasks share nothing that can change. [skills/saru/references/tasks.md](skills/saru/references/tasks.md) describes them.
+- **Tasks without data races.** Any function can run beside the others with `start`, at less cost than a goroutine, and tasks share nothing that can change. They talk through channels, whose messages keep the promises of their type. [skills/saru/references/tasks.md](skills/saru/references/tasks.md) describes them.
 - **Nothing is paid for at run time.** Invariants and proofs produce no machine code. [In the benchmarks](bench/README.md) it is as fast as C++ and Rust or faster.
 - **Object-oriented and generic.** Types have methods, private fields and invariants. Interfaces carry laws that every type behind them has to keep.
 - **One toolchain, with nothing below it.** The prover, the proof checker, the code generator and the writer of executables are its own. There is no LLVM, no external solver and no linker.

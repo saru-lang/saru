@@ -13,7 +13,7 @@ impl order(xs: List[int]) -> List[int]:
     return merged(first, right)
 ```
 
-Any function can be started, and none is written differently for it. A task costs little: a million that are started and waited for take about 20 ms, and one that waits takes from a few hundred bytes. The program runs them on all processors. While a task waits for a time, a connection or another task, its processor does something else.
+Any function can be started, and none is written differently for it. A task costs little: a million that are started and waited for take about 20 ms, and one that waits takes from a few hundred bytes. The program runs them on all processors. While a task waits for a time, a connection, a message or another task, its processor does something else.
 
 Promises say nothing of tasks: `start` and `wait` belong to code. For the same call with many numbers, `parallel` in [numbers](numbers.md) is shorter.
 
@@ -30,17 +30,18 @@ In invariants and proofs a task is its result. `t = start square(x)` tells of `t
 
 A function that starts itself has `decreases`, as for a call.
 
-A function that may never end, because it waits for the system or calls one that does, promises nothing until its task was waited for. After `t.wait()` its `ensure` is known if `t` is the variable that it was started in. Out of a list, only what the type of the result says is known, so give such a function a result with an `invariant`.
+A function that may never end, because it waits for the system or for a message, or calls one that does, promises nothing until its task was waited for. After `t.wait()` its `ensure` is known if `t` is the variable that it was started in. Out of a list, only what the type of the result says is known, so give such a function a result with an `invariant`.
 
 ## What a task may use
 
-Tasks share nothing that can change, so there are no locks and no races.
+Tasks share nothing that can change, so there are no locks and no races. They hand values to each other through [channels](#channels).
 
 | Argument | What happens |
 | --- | --- |
 | a number, or a record without lists | is copied |
 | lent for reading | stays lent until the task was waited for; changing, moving or freeing it before that is an error |
 | `take` | moves into the task |
+| an end of a channel | belongs to the task as well while it runs |
 | `mut` | is refused |
 
 The result cannot be a view.
@@ -48,6 +49,94 @@ The result cannot be a view.
 A task ends within the function that started it. One that nobody has waited for is waited for at the end of its scope, on every path, and when another value takes its place. So what it reads outlives it.
 
 `Task[T]` is the type of a task, and `Task` that of one that gives nothing. A task stands in a variable, in a list that is a variable, or in a `take` parameter. It can be moved and waited for once, and nothing else can be done with it. It comes out of a list by `x = ts.pop().wait()` or `t = ts[i].replace(start f(x))`.
+
+## Channels
+
+Tasks talk through channels. A channel has an end to send and an end to receive, each with its own type:
+
+```python
+type Job(id: int, share: int):
+    invariant 0 <= self.share <= 100
+
+fn work(todo: Receiver[Job], done: Sender[int]) -> Result[Nothing, errors.Problem]:
+    for job in todo:
+        try done.send(job.share * 2)
+    return Ok
+
+impl pool(n: int) -> int:
+    out, todo = channel[Job](16)
+    done, results = channel[int](16)
+    feeder = start feed(out, n)
+    out.close()
+    mut team: List[Task[Result[Nothing, errors.Problem]]] = []
+    for i in range(4):
+        team.push(start work(todo, done))
+    done.close()
+    return count(results)
+```
+
+The number in `channel[T](n)` is how many messages may lie in it. With 0, a sender waits until somebody takes the message.
+
+| Call | Result |
+| --- | --- |
+| `out.send(x)` | `Ok`, or `Err(Closed)` when nobody can receive any more |
+| `inbox.receive()` | `Some(x)`, or `None` when the channel is empty and nobody can send any more |
+| `for x in inbox:` | receives until that `None` |
+| `out.send(x, ms)`, `inbox.receive(ms)` | a `Result` that waits so many milliseconds at most, and is `Err(TimedOut)` after that. With 0 it does not wait |
+| `out.close()`, `inbox.close()` | gives up an end that a variable owns |
+
+`Closed` and `TimedOut` are cases of `Problem` in `std.errors`.
+
+An end that is lent to a task belongs to that task as well until it is done. So the owner may close its end, or give it away with `take`, while tasks still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its tasks. This is why `pool` closes `out` and `done` as soon as the tasks have them: `count` would otherwise wait for messages that `pool` itself could still send.
+
+Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no task and no `Receiver`. It can hold a `Sender`, for the answer. A task cannot give an end as its result. An end cannot be copied or compared, and `spec.sa` says nothing of channels.
+
+### What is known of a message
+
+The `invariant` of its type, which every sender had to prove. A message whose receiver needs to know more gets a type of its own that says so, such as `Job` above. Which message comes, and whether one comes, is not known.
+
+### The usual programs
+
+One channel can bring messages of several kinds, if its type is a choice such as `type Event = Line(text: Bytes) | Stop`. That is how a task waits for several others at once.
+
+- **Workers** share both ends, as `pool` shows. Many tasks that send to one do the same with one channel.
+- **A pipeline** gives each stage the end that the one before it fills:
+
+  ```python
+      for i in range(stages):
+          out, next = channel[Job](0)
+          ts.push(start stage(from, out))
+          from = next
+  ```
+
+- **Something at regular times** is a `receive` with a limit: `Err(TimedOut)` is the tick.
+- **All stop when one fails** once the receiver leaves. `try` gives up `results`, each `send` of the others then says `Closed`, and they end:
+
+  ```python
+      for r in results:
+          last = try r
+  ```
+
+- **A server that answers** owns its data alone, and each question brings the end for its answer. It shuts down when nobody can ask any more:
+
+  ```python
+  type Ask(id: int, reply: Sender[int])
+
+  fn answer(asks: Receiver[Ask]):
+      mut last = 0
+      for ask in asks:
+          sent = ask.reply.send(last)
+          last = ask.id
+
+  fn previous(asks: Sender[Ask], id: int) -> Result[int, errors.Problem]:
+      reply, back = channel[int](1)
+      try asks.send(Ask(id, reply))
+      return back.receive(1000)
+  ```
+
+### When every task waits
+
+A program in which every task waits for another, and no time, file or thread can wake one, says so and exits with 7. The usual cause is an end that its owner still has while it waits: close it first.
 
 ## A thread of its own
 

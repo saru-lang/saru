@@ -1778,7 +1778,7 @@ func (c *compiler) main(f *core.Fn) {
 }
 
 // Codes that a program ends with when it cannot do its work. The library takes 6,
-// for a service that cannot listen or keep its log.
+// for a service that cannot listen or keep its log, and 7, when every task waits.
 const (
 	ExitBadArguments = 2
 	ExitPrecondition = 3

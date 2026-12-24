@@ -14,6 +14,7 @@ Run one with `saru run`, as in `bin/saru run examples/basics sort 3 1 2`.
 | [shop](../examples/shop) | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
 | [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; writing it never loses a task that it had, and a file that cannot be read stays as it is |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
+| [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
 | [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS; it shows a reply only when it is whole |
 | [compiler](../examples/compiler) | Compiling arithmetic for a stack machine keeps its value |
 

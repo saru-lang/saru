@@ -6,12 +6,12 @@ Saru is meant for every kind of software, so what it cannot do is work to be don
 
 In this order:
 
-1. **Channels** between tasks, with promises about the messages.
-2. **Calling C libraries**, declared in the same way as system calls, which opens the way to the interfaces of each system, databases and graphics.
-3. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
+1. **Calling C libraries**, declared in the same way as system calls, which opens the way to the interfaces of each system, databases and graphics.
+2. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
 
 To be placed in that order when their turn comes:
 
+- a promise about the messages of a channel that depends on a value at hand, such as that all jobs are less than the length of a list which the workers share
 - a task that computes for long lets others have a turn
 - a task that runs on the main thread, as windows on macOS need
 - a task that runs out of memory or stack ends alone, without the program
@@ -25,7 +25,7 @@ To be placed in that order when their turn comes:
 
 The compiler is written in Go for as long as the language still changes, because each change to the language would otherwise have to be made in the compiler's own source too. The move starts when these hold:
 
-- Step 1 above is done, and the syntax has settled.
+- The syntax has settled.
 - Programs run on x86-64 as well as on ARM64.
 - The standard library has what a compiler needs: files, text, tables, and tasks to prove on all processors.
 
@@ -39,7 +39,7 @@ It is done when the compiler builds itself and the result, building it once more
 
 ## Platforms
 
-ARM64 on macOS and Linux comes first. x86-64 on Linux follows as soon as channels are done, because channels still change the runtime, which each processor has its own version of. It comes before the compiler moves to Saru, since most servers need it. Windows, phones and WebAssembly come after that.
+ARM64 on macOS and Linux comes first. x86-64 on Linux follows. It comes before the compiler moves to Saru, since most servers need it. Windows, phones and WebAssembly come after that.
 
 ## The standard library
 

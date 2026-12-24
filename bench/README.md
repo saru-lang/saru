@@ -26,9 +26,9 @@
 
 The other programs use their standard libraries and no hand-written vector code. A specialised library can still win: on a JSON file of 600 MB, the `minify` function of simdjson, which does not check the structure of the file, takes 0.15 s where `json` takes 0.46 s.
 
-## Tasks against goroutines
+## Tasks and channels against those of Go
 
-`go run ./bench/tasks` does the same work with [tasks](tasks/tasks.sa) and with [goroutines](tasks/goroutines/main.go) that answer over a channel. These are the best of 9 runs with Go 1.27 on an Apple M4.
+`go run ./bench/tasks` does the same work with [tasks](tasks/tasks.sa) and with [goroutines](tasks/goroutines/main.go) that answer over a channel, and then sends messages through [channels](tasks/channels.sa) of [both](tasks/goroutines/channels.go). These are the best of 9 runs with Go 1.27 on an Apple M4.
 
 | Tasks | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -37,5 +37,12 @@ The other programs use their standard libraries and no hand-written vector code.
 | `tree 32`, tasks that start tasks | 8 ms | 577 ms | 55 ms | 4505 ms | 2 MB | 226 MB |
 | `chain 100000`, each waits for the next | 6 ms | 104 ms | 6 ms | 268 ms | 16 MB | 277 MB |
 | `naps 100000`, all sleep for 500 ms | 537 ms | 554 ms | 51 ms | 274 ms | 89 MB | 280 MB |
+| `pingPong 1000000`, a message there and back | 68 ms | 183 ms | 134 ms | 259 ms | 1 MB | 4 MB |
+| `flow 3000000 0`, from one task to another | 104 ms | 265 ms | 207 ms | 370 ms | 1 MB | 4 MB |
+| `flow 3000000 1`, with room for one | 77 ms | 209 ms | 151 ms | 290 ms | 1 MB | 4 MB |
+| `flow 3000000 128`, with room for 128 | 71 ms | 76 ms | 141 ms | 99 ms | 1 MB | 4 MB |
+| `gather 10000 100`, from each of 100 tasks to one | 120 ms | 245 ms | 354 ms | 802 ms | 1 MB | 4 MB |
+| `pipe 1000 1000`, through 1000 tasks in a row | 25 ms | 41 ms | 118 ms | 385 ms | 3 MB | 7 MB |
+| `pool 100000 10`, jobs for 10 workers | 71 ms | 101 ms | 408 ms | 499 ms | 2 MB | 4 MB |
 
-`single` and `tree` gain most from one difference: a task that nobody has begun when it is waited for runs as a plain call. Go needs less memory for `many` when the goroutines write into one list and share a `sync.WaitGroup`: 24 MB. It also takes the processor away from a goroutine that computes for long, which Saru does not.
+`single` and `tree` gain most from one difference: a task that nobody has begun when it is waited for runs as a plain call. Go needs less memory for `many` when the goroutines write into one list and share a `sync.WaitGroup`: 24 MB. It also takes the processor away from a goroutine that computes for long, which Saru does not. With much room in the channel the two are equally fast, and Saru uses more processor time, because the sender and the receiver work on two processors that pass the channel back and forth.

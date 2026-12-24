@@ -22,7 +22,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/http` | HTTP/1.1 | in the server: TLS, a task for each connection, a log that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
 | `net/url` | URLs and percent encoding | `JoinPath` |
-| `time` | The clock, dates and their text in RFC 3339 and HTTP | durations, time zones, other formats, timers |
+| `time` | The clock, dates and their text in RFC 3339 and HTTP | durations, time zones, other formats |
 | `crypto/tls` | TLS 1.3 | the side of a server; AES, P-256 and resuming |
 | `crypto/x509` | Certificates | making them, revocation |
 | `crypto/sha256`, `crypto/sha512` | SHA-2 | SHA-224; hashing piece by piece |
@@ -44,16 +44,18 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate` | Compressing and its reverse | |
 | `syscall` | System calls, which only the library uses | |
-| `internal/tasks`, `internal/machine` | The scheduler of [tasks](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
+| `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
 | `internal/modular`, `internal/padding` | Arithmetic modulo a large number; the end of a message that is hashed | |
+
+`sync`, `context` and the timers of `time` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, and a timer is a `receive` with a limit.
 
 ## What comes next, in this order
 
 1. What the table names for the basic modules: `strings`, `strconv`, `slices`, `map`, `time`, `math/bits`.
 2. More basic modules: `unicode`, `math`, `math/rand`, `log`.
-3. Streams and tasks: `io`, `io/fs`, `iter`, readers and writers in `bufio`, and what `sync` and `context` do, on tasks and channels.
+3. Streams: `io`, `io/fs`, `iter`, readers and writers in `bufio`.
 4. Compression and sums: `hash`, `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
 5. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
 6. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.

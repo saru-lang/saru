@@ -1,0 +1,56 @@
+use std.errors
+use std.strconv
+
+impl weakKeys(limit: int, workers: int, keys: List[int]) -> List[Weak]:
+    out, todo = channel[int](16)
+    report, found = channel[Weak](16)
+    feeder = start feed(keys, out)
+    out.close()
+    mut team: List[Task[Result[Nothing, errors.Problem]]] = []
+    for i in range(workers):
+        team.push(start examine(todo, limit, report))
+    todo.close()
+    report.close()
+    mut weak: List[Weak] = []
+    for key in found:
+        invariant all(1 < w.factor < w.key and w.key % w.factor == 0 for w in weak)
+        weak.push(key)
+    return weak
+
+fn feed(keys: List[int], out: Sender[int]) -> Result[Nothing, errors.Problem]:
+    for i in range(len(keys)):
+        try out.send(keys[i])
+    return Ok
+
+fn examine(
+    todo: Receiver[int], limit: int, report: Sender[Weak]
+) -> Result[Nothing, errors.Problem]:
+    require 0 <= limit <= 1000000000
+    for key in todo:
+        match factorOf(key, limit):
+            case Some(factor):
+                try report.send(Weak(key, factor))
+            case None:
+                pass
+    return Ok
+
+fn factorOf(key: int, limit: int) -> Option[int]:
+    ensure result is None or 1 < result.value < key and key % result.value == 0
+    for d in range(2, limit):
+        if d >= key:
+            break
+        if key % d == 0:
+            return Some(d)
+    return None
+
+impl audit(limit: int, workers: int, keys: List[int]) -> Bytes:
+    weak = weakKeys(limit, workers, keys)
+    mut out: Bytes = []
+    for i in range(len(weak)):
+        strconv.appendInt(mut out, weak[i].key)
+        out.append(" = ")
+        strconv.appendInt(mut out, weak[i].factor)
+        out.append(" * ")
+        strconv.appendInt(mut out, weak[i].key // weak[i].factor)
+        out.append("\n")
+    return out

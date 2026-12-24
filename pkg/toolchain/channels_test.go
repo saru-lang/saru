@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -440,6 +441,33 @@ func TestNoChannelNoCode(t *testing.T) {
 	for _, target := range []string{MacOS, Linux} {
 		if string(tasked(t, quiet, spec, "run", target)) != string(tasked(t, loud, spec, "run", target)) {
 			t.Errorf("a channel that nobody makes is in the program for %s", target)
+		}
+	}
+}
+
+// Which worker finds a weak key first changes from run to run, and nothing else.
+func TestKeys(t *testing.T) {
+	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/keys")}, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
+	}
+	code, err := executable(prog, prog.Fn("audit"), true, Host())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "keys")
+	if err := os.WriteFile(exe, code, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		got, err := output(t, exe, "1000", "3", "1009", "35", "97", "1000001", "999999999986", "1018081")
+		lines := strings.Split(strings.TrimSpace(got), "\n")
+		slices.Sort(lines)
+		if err != nil || strings.Join(lines, "; ") != "1000001 = 101 * 9901; 35 = 5 * 7; 999999999986 = 2 * 499999999993" {
+			t.Fatalf("got %q, %v", got, err)
 		}
 	}
 }
