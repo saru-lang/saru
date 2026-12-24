@@ -1868,3 +1868,28 @@ func TestStackEndsCleanly(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Which case of a statement about all numbers is of use shows where it reads a
+// list, also in steps of more than one and from the end.
+func TestStatementsAboutPlacesInSteps(t *testing.T) {
+	for _, c := range []struct {
+		all, one string
+		right    bool
+	}{
+		{"xs[2 * k + 1] == 7", "xs[2 * i + 1] == 7", true},
+		{"xs[len(xs) - 1 - k] == 7", "xs[len(xs) - 1 - i] == 7", true},
+		{"xs[len(xs) - 1 - 2 * k] == 7", "xs[len(xs) - 2 * i - 1] == 7", true},
+		{"xs[2 * k + 1] == 7", "xs[2 * i] == 7", false},
+		{"xs[2 * k] == 7", "xs[i] == 7", false},
+	} {
+		for _, spec := range []string{
+			"law one(xs: List[int], i: int):\n    require 0 <= i < len(xs) // 2 and all(%s for k in range(len(xs) // 2))\n    ensure %s\n",
+			"law one(xs: List[int], i: int):\n    require 0 <= i < len(xs) // 2 and %[2]s\n    ensure any(%[1]s for k in range(len(xs) // 2))\n",
+		} {
+			r := check(t, map[string]string{"spec.sa": fmt.Sprintf(spec, c.all, c.one), "a.sa": "proof one(xs: List[int], i: int):\n    pass\n"})
+			if (len(r.Diagnostics) == 0) != c.right {
+				t.Errorf("%s from %s: %v", c.one, c.all, r.Diagnostics)
+			}
+		}
+	}
+}

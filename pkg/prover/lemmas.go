@@ -552,20 +552,30 @@ func (s *search) solve(pattern, target *kernel.Term, bound string) *kernel.Term 
 	return w
 }
 
-// solve finds the value of the variable bound that makes pattern the target.
+// solve finds the value of the variable bound that makes pattern the target, if
+// what the variable is multiplied by divides all of the rest.
 func solve(pattern, target *kernel.Term, bound string) *kernel.Term {
-	key := kernel.Var(bound, kernel.Int).Key()
-	c := pattern.Poly().Of(key)
-	if c == nil || c.Cmp(big.NewInt(1)) != 0 {
+	v := kernel.Var(bound, kernel.Int)
+	c := pattern.Poly().Of(v.Key())
+	if c == nil || c.Sign() == 0 {
 		return nil
 	}
-	rest := kernel.Sub(pattern, kernel.Var(bound, kernel.Int)).Poly()
-	parts := []*kernel.Term{target, kernel.BigNum(new(big.Int).Neg(rest.Const))}
+	rest := kernel.Sub(target, kernel.Sub(pattern, kernel.Mul(kernel.BigNum(c), v))).Poly()
+	over := func(n *big.Int) (*kernel.Term, bool) {
+		q, r := new(big.Int).QuoRem(n, c, new(big.Int))
+		return kernel.BigNum(q), r.Sign() == 0
+	}
+	n, ok := over(rest.Const)
+	if !ok {
+		return nil
+	}
+	parts := []*kernel.Term{n}
 	for _, x := range rest.Parts {
-		if !x.Atom.Closed() {
+		by, ok := over(x.By)
+		if !ok || !x.Atom.Closed() {
 			return nil
 		}
-		parts = append(parts, kernel.Mul(kernel.BigNum(new(big.Int).Neg(x.By)), x.Atom))
+		parts = append(parts, kernel.Mul(by, x.Atom))
 	}
 	return simplify(kernel.Add(parts...))
 }
