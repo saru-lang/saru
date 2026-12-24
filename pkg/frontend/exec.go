@@ -198,7 +198,14 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			return kind(k)
 		}
 		for i := range e.Args {
-			e.Args[i] = c.value(e.Args[i], stored(f.Takes))
+			want := stored(f.Takes)
+			if e.Name == "ofBits" && e.Args[i].Kind != core.Num {
+				// Only the lowest 64 bits count, which an i64 has as well.
+				if e.Args[i] = c.value(e.Args[i], nil); e.Args[i].Type.Kind == core.I64 {
+					continue
+				}
+			}
+			e.Args[i] = c.value(e.Args[i], want)
 		}
 		e.Type = stored(f.Gives)
 	case core.Not:
@@ -266,6 +273,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		case core.Same(a, b):
 		case a.IsInt() && b.IsInt() && (a.Kind == core.U64) == (b.Kind == core.U64):
 			e.Type = word64
+		case a.IsInt() && b.IsInt():
+			e.Args[1], e.Args[2], e.Type = c.fit(e.Args[1], long), c.fit(e.Args[2], long), long
 		default:
 			core.Fail(e.Pos, "type", "one side is %s and the other %s", a, b)
 		}

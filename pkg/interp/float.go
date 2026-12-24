@@ -59,7 +59,7 @@ func float(e *core.Expr, a []*Value) *Value {
 	case "isNan":
 		return BoolValue(math.IsNaN(a[0].F))
 	case "bits":
-		return IntValue(int64(math.Float64bits(a[0].F)))
+		return number(new(big.Int).SetUint64(math.Float64bits(a[0].F)))
 	case "ofBits":
 		// Only the lowest 64 bits of a number count.
 		return bits(new(big.Int).And(a[0].I, new(big.Int).SetUint64(math.MaxUint64)).Uint64())

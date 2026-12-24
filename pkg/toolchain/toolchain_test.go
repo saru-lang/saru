@@ -1587,6 +1587,8 @@ impl counted(xs: List[int]) -> List[int]:
         x = xs[i]
         word: u64 = x if x >= 0 else -(x + 1)
         note(mut out, word, x)
+        put(mut out, word ^ (0x8000000000000000 if x > 0 else 0))
+        put(mut out, float.bits(float.ofBits(word) * 0.5))
         for places in range(1, 5):
             note(mut out, (word << 13 * places) % 0x10000000000000000 ^ word, -places)
             note(mut out, word >> 15 * places, places * 17)

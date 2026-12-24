@@ -164,7 +164,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 	switch e.Kind {
 	case core.Math:
 		if e.Type.IsInt() {
-			st.assume(machineInt(out))
+			st.assume(ranged(out, e.Type))
 		}
 	case core.BitAnd, core.BitOr, core.BitXor:
 		// The bits above a word are all like the first one of an i64, or 0

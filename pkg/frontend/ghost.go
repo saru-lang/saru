@@ -94,9 +94,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		f := core.Functions[e.Name]
 		arity(e, f.Params)
 		for i := range e.Args {
-			sub(i, kind(f.Takes))
+			sub(i, kind(f.Takes).Logic())
 		}
-		e.Type = kind(f.Gives)
+		e.Type = kind(f.Gives).Logic()
 	case core.Neg:
 		sub(0, nil)
 		e.Type = numeric(e, integer)

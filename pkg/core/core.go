@@ -117,8 +117,8 @@ var Functions = map[string]Function{
 	"fma":    {3, Float, Float},
 	"trunc":  {1, Float, Int},
 	"isNan":  {1, Float, Bool},
-	"bits":   {1, Float, Int},
-	"ofBits": {1, Int, Float},
+	"bits":   {1, Float, U64},
+	"ofBits": {1, U64, Float},
 }
 
 // Narrow gives the bits of a type for numbers that are kept in less memory

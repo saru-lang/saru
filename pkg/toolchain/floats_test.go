@@ -19,6 +19,10 @@ import (
 // floats uses every operation on floats, more of them at once than there are
 // registers, in memory, across calls and in recursion.
 const floats = `
+fn signed(x: float) -> int:
+    word = float.bits(x)
+    low: int = word % 0x8000000000000000
+    return low if word < 0x8000000000000000 else low - 0x7fffffffffffffff - 1
 type Pair(x: float, tag: u8, y: float)
 type Shape = Dot | Line(length: float) | Box(w: float, h: float)
 fn less(a: float, b: float) -> bool:
@@ -132,12 +136,12 @@ impl floats(xs: List[int]) -> List[int]:
             shape = Box(x, 2.5)
         if x > 100.0:
             shape = Line(y)
-        out.push(float.bits(area(shape)))
-        out.push(float.bits(float.sqrt(x)))
-        out.push(float.bits(float.floor(y)))
-        out.push(float.bits(float.ceil(y)))
-        out.push(float.bits(float.abs(-x)))
-        out.push(float.bits(float.fma(x, y, sum)))
+        out.push(signed(area(shape)))
+        out.push(signed(float.sqrt(x)))
+        out.push(signed(float.floor(y)))
+        out.push(signed(float.ceil(y)))
+        out.push(signed(float.abs(-x)))
+        out.push(signed(float.fma(x, y, sum)))
         out.push(float.trunc(x))
         out.push(float.trunc(-y))
         if less(y, x):
@@ -151,22 +155,25 @@ impl floats(xs: List[int]) -> List[int]:
         p = pairs[i].clone()
         pairs[i].y = p.x - p.y
         every[i] = pairs[i].y
-        out.push(float.bits(many(p.x, pairs[i].y)))
+        out.push(signed(many(p.x, pairs[i].y)))
     mut long = every.clone()
     long.append(every)
     long.append(every)
     mut wide = across(long, 1.25)
     for n in range(1, 12):
         wide.append(passes(long, n))
+    mut words: List[u64] = []
     for i in range(len(wide)):
-        out.push(float.bits(wide[i]))
+        words.push(float.bits(wide[i]))
+    for i in range(len(words)):
+        out.push(signed(float.ofBits(words[i])))
     if every == other:
         out.push(4)
     out.push(nans)
-    out.push(float.bits(sum))
-    out.push(float.bits(low))
-    out.push(float.bits(-0.0))
-    out.push(float.bits(-31.0 + 0.1328125 - 1.0e-9))
+    out.push(signed(sum))
+    out.push(signed(low))
+    out.push(signed(-0.0))
+    out.push(signed(-31.0 + 0.1328125 - 1.0e-9))
     return out
 fn ifSmall(x: float) -> float:
     mut y = x / 7.0
@@ -178,6 +185,10 @@ fn ifSmall(x: float) -> float:
 // odds takes the bits of floats and gives those of what each operation makes of
 // them, alone, through a choice, a loop, a field and memory, and in vectors.
 const odds = `
+fn signed(x: float) -> int:
+    word = float.bits(x)
+    low: int = word % 0x8000000000000000
+    return low if word < 0x8000000000000000 else low - 0x7fffffffffffffff - 1
 type Kept(x: float, y: float)
 fn chosen(a: float, b: float, c: float) -> float:
     mut out = a * b
@@ -193,37 +204,37 @@ impl odds(xs: List[int]) -> List[int]:
         fs.push(float.ofBits(xs[i]))
     for i in range(len(fs)):
         x = fs[i]
-        out.push(float.bits(x))
-        out.push(float.bits(-x))
-        out.push(float.bits(float.abs(x)))
-        out.push(float.bits(float.sqrt(x)))
-        out.push(float.bits(float.floor(x)))
-        out.push(float.bits(float.ceil(x)))
-        out.push(float.bits(-(x + 1.0)))
-        out.push(float.bits(float.abs(x * 0.5)))
+        out.push(signed(x))
+        out.push(signed(-x))
+        out.push(signed(float.abs(x)))
+        out.push(signed(float.sqrt(x)))
+        out.push(signed(float.floor(x)))
+        out.push(signed(float.ceil(x)))
+        out.push(signed(-(x + 1.0)))
+        out.push(signed(float.abs(x * 0.5)))
         out.push(float.trunc(x))
         mut run = x
         for j in range(len(fs)):
             y = fs[j]
-            out.push(float.bits(x + y))
-            out.push(float.bits(x - y))
-            out.push(float.bits(x * y))
-            out.push(float.bits(x / y))
-            out.push(float.bits(float.fma(x, y, fs[(i + j) % len(fs)])))
-            out.push(float.bits(float.fma(1.5, x, y)))
-            out.push(float.bits(chosen(x, y, 2.0)))
-            out.push(float.bits(chosen(1.0, x, y)))
+            out.push(signed(x + y))
+            out.push(signed(x - y))
+            out.push(signed(x * y))
+            out.push(signed(x / y))
+            out.push(signed(float.fma(x, y, fs[(i + j) % len(fs)])))
+            out.push(signed(float.fma(1.5, x, y)))
+            out.push(signed(chosen(x, y, 2.0)))
+            out.push(signed(chosen(1.0, x, y)))
             mut kept = Kept(x, x - y)
             if y < x:
                 kept.x = y / x
-            out.push(float.bits(kept.x))
-            out.push(float.bits(kept.y))
+            out.push(signed(kept.x))
+            out.push(signed(kept.y))
             out.push((1 if x < y else 0) + (2 if x <= y else 0) + (4 if x == y else 0) + (8 if float.isNan(x + y) else 0))
             if j % 3 == 1:
                 run = run + y
             elif j % 3 == 2:
                 run = -run
-            out.push(float.bits(run))
+            out.push(signed(run))
     for shift in range(0 if len(fs) == 0 else len(fs)):
         mut a: List[float] = []
         for i in range(len(fs)):
@@ -232,28 +243,28 @@ impl odds(xs: List[int]) -> List[int]:
         for i in range(len(b)):
             b[i] = a[i] * fs[i] + 1.0
         for i in range(len(b)):
-            out.push(float.bits(b[i]))
+            out.push(signed(b[i]))
         for i in range(len(b)):
             b[i] = a[i]
         for i in range(len(b)):
             b[i] = -(a[i] - fs[i])
         for i in range(len(b)):
-            out.push(float.bits(b[i]))
+            out.push(signed(b[i]))
         for i in range(len(b)):
             b[i] = float.fma(a[i], fs[i], b[i])
         for i in range(len(b)):
-            out.push(float.bits(b[i]))
+            out.push(signed(b[i]))
         for i in range(len(b)):
             mut z = fs[i]
             if a[i] < fs[i]:
                 z = float.sqrt(a[i])
             b[i] = z
         for i in range(len(b)):
-            out.push(float.bits(b[i]))
+            out.push(signed(b[i]))
         for i in range(len(b)):
             b[i] = float.abs(float.floor(a[i] / 3.0))
         for i in range(len(b)):
-            out.push(float.bits(b[i]))
+            out.push(signed(b[i]))
     return out
 `
 
