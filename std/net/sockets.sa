@@ -226,9 +226,21 @@ struct PacketConn:
             ip = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
             ip.append(to.ip)
         place = syscall.place(ip, to.port)
+        return self.post(data, place)
+
+    impl write(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+        return self.post(data, [])
+
+    # place is empty where the socket knows the other side.
+    fn post(self, data: view Bytes, place: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
         while true:
             syscall.attend(self.id, 1)
-            n = syscall.sendTo(self.id, data, place)
+            mut n = 0
+            if len(place) == 0:
+                n = syscall.send(self.id, data)
+            else:
+                n = syscall.sendTo(self.id, data, place)
             if n != syscall.later:
                 syscall.leftOver(self.id, 1)
             if n >= 0:
@@ -372,6 +384,30 @@ fn reachPlace(place: Bytes, until: int) -> Result[Conn, errors.Problem]:
 
 impl listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
     id = try serve(address, true)
+    return Ok(PacketConn.of(id))
+
+impl dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
+    match parted(address):
+        case Some(a):
+            here: Bytes = [127, 0, 0, 1]
+            places = placesOf(a.ip, here)
+            mut last = errors.problem(68)
+            for i in range(len(places)):
+                invariant errors.possible(last)
+                if len(places[i]) == 4 or len(places[i]) == 16:
+                    match errors.given(syscall.dialAt(syscall.place(places[i], a.port), true)):
+                        case Ok(id):
+                            return Ok(PacketConn.of(id))
+                        case Err(why):
+                            last = why
+            return Err(last)
+        case None:
+            return Err(errors.Invalid)
+
+impl dialUnixPacket(path: Bytes) -> Result[PacketConn, errors.Problem]:
+    if not isPath(path):
+        return Err(errors.Invalid)
+    id = try errors.given(syscall.dialAt(syscall.placeOfFile(path), true))
     return Ok(PacketConn.of(id))
 
 impl listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:

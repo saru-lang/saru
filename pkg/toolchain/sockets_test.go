@@ -180,7 +180,7 @@ fn kinds(path: Bytes) -> int:
         case Err(why):
             if not why is NotFound:
                 return -16
-    n += datagrams("127.0.0.1:0") + datagrams("[::1]:0") + datagrams("0.0.0.0:0")
+    n += datagrams("127.0.0.1:0") + datagrams("[::1]:0") + datagrams("0.0.0.0:0") + posts("127.0.0.1:0") + posts("[::1]:0")
     if nextFile() < first + 1000 and nextFile() > first + 3:
         return -1000
     return n
@@ -231,6 +231,25 @@ fn datagrams(address: Bytes) -> int:
                     return -300004
         case Err(why):
             return -300005
+# Datagrams to one address, which answers.
+fn posts(address: Bytes) -> int:
+    match net.listenPacket(address):
+        case Ok(b):
+            to = textOf(b.localAddr())
+            t = start back(b)
+            match net.dialPacket(to):
+                case Ok(given):
+                    mut a = given
+                    a.setReadDeadline(time.now() + 5000)
+                    sent = a.write("hello")
+                    mut got: Bytes = []
+                    who = a.readFrom(mut got)
+                    return t.wait() if sent is Ok and who is Ok and got == "hello" else -600000
+                case Err(why):
+                    say(errors.text(why))
+                    return -600001
+        case Err(why):
+            return -600002
 fn back(b: net.PacketConn) -> int:
     mut data: Bytes = []
     match b.readFrom(mut data):
@@ -442,7 +461,7 @@ func TestSockets(t *testing.T) {
 		kind, a, b string
 		want       string
 	}{
-		"kinds": {"2", "0", "0", "300022\n"},
+		"kinds": {"2", "0", "0", "300024\n"},
 		"crowd": {"3", "100", "50", "5100\n"},
 		"shut":  {"4", "5000", "0", "1\n"},
 		"long":  {"4", "2000000000", "0", "1\n"}, // more milliseconds than the system waits

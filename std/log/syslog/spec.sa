@@ -1,0 +1,113 @@
+# Lines for the log of the system, or for a computer that collects those of
+# others, after RFC 5424.
+
+use std.errors
+use std.net
+use std.strconv
+use std.time
+
+type Severity = Emergency | Alert | Critical | Error | Warning | Notice | Info | Debug
+
+# Which part of a system a line is about. Local is for what a program likes, with
+# a number from 0 to 7.
+type Facility = Kernel | User | Mail | Daemon | Auth | Syslog | Printer | News | Uucp | Clock | Private | Ftp | Local(n: int)
+
+private fn rank(s: Severity) -> int:
+    match s:
+        case Emergency:
+            return 0
+        case Alert:
+            return 1
+        case Critical:
+            return 2
+        case Error:
+            return 3
+        case Warning:
+            return 4
+        case Notice:
+            return 5
+        case Info:
+            return 6
+        case Debug:
+            return 7
+
+private fn number(f: Facility) -> int:
+    match f:
+        case Kernel:
+            return 0
+        case User:
+            return 1
+        case Mail:
+            return 2
+        case Daemon:
+            return 3
+        case Auth:
+            return 4
+        case Syslog:
+            return 5
+        case Printer:
+            return 6
+        case News:
+            return 7
+        case Uucp:
+            return 8
+        case Clock:
+            return 9
+        case Private:
+            return 10
+        case Ftp:
+            return 11
+        case Local(n):
+            return 16 + (n if 0 <= n < 8 else 0)
+
+fn priority(f: Facility, s: Severity) -> n: int:
+    ensure 0 <= n < 192
+    return number(f) * 8 + rank(s)
+
+# A line has no other line within, whatever the text says.
+private fn plain(text: Bytes) -> Bytes:
+    return [' ' if c < 32 or c == 127 else c for c in text]
+
+private fn isSign(c: int) -> bool:
+    return '!' <= c <= '~' and c != '[' and c != ']' and c != ':'
+
+# Whether s can say which program or computer a line is from.
+fn isTag(s: Bytes) -> bool:
+    return 0 < len(s) <= 48 and all(isSign(c) for c in s)
+
+# What the log of the system gets, which knows the time and the computer itself.
+fn local(f: Facility, s: Severity, tag: Bytes, id: int, text: Bytes) -> Bytes:
+    require isTag(tag)
+    return "<" + strconv.intText(priority(f, s)) + ">" + tag + "[" + strconv.intText(id) + "]: " + plain(text)
+
+# What another computer gets.
+fn remote(f: Facility, s: Severity, at: time.Moment, host: Bytes, tag: Bytes, id: int, text: Bytes) -> Bytes:
+    require isTag(tag) and isTag(host) and time.isMoment(at)
+    return "<" + strconv.intText(priority(f, s)) + ">1 " + time.formatRfc3339(at) + " " + host + " " + tag + " " + strconv.intText(id) + " - - " + plain(text)
+
+# Writes lines. tag is the name of the program.
+type Writer(facility: Facility, tag: Bytes):
+    invariant isTag(self.tag)
+
+    # If the connection was lost, it connects once more.
+    fn write(mut self, s: Severity, text: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure self == old(self) and (result is Ok or errors.possible(result.why))
+
+# For the log of this computer.
+fn open(f: Facility, tag: Bytes) -> Result[Writer, errors.Problem]:
+    require isTag(tag)
+    ensure result is Err or result.value == Writer(f, tag)
+    ensure result is Ok or errors.possible(result.why)
+
+# For the computer at an address as net.dial takes it, whose usual port is 514.
+# With datagrams nobody knows whether a line arrives, and with a connection each
+# one ends with '\n'.
+fn dial(address: Bytes, f: Facility, tag: Bytes) -> Result[Writer, errors.Problem]:
+    require isTag(tag)
+    ensure result is Err or result.value == Writer(f, tag)
+    ensure result is Ok or errors.possible(result.why)
+
+fn dialStream(address: Bytes, f: Facility, tag: Bytes) -> Result[Writer, errors.Problem]:
+    require isTag(tag)
+    ensure result is Err or result.value == Writer(f, tag)
+    ensure result is Ok or errors.possible(result.why)

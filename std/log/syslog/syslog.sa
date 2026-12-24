@@ -1,0 +1,147 @@
+use std.errors
+use std.net
+use std.os
+use std.strconv
+use std.time
+
+# How lines go. Lost says that there is no connection now.
+type Line = Lost | Datagrams(to: net.PacketConn) | Stream(to: net.Conn)
+
+# Where they go. Here is the log of this computer.
+type Goal = Here | Packets(address: Bytes) | Connection(address: Bytes)
+
+struct Writer:
+    facility: Facility
+    tag: Bytes
+    goal: Goal
+    line: Line
+    host: Bytes
+    id: int
+
+    self = Writer(self.facility, self.tag)
+    invariant isTag(self.tag) and isTag(self.host)
+
+    impl write(mut self, s: Severity, text: Bytes) -> Result[Nothing, errors.Problem]:
+        mut out: Bytes = []
+        if self.goal is Here:
+            out = local(self.facility, s, self.tag, self.id, text)
+        else:
+            match current():
+                case Some(at):
+                    out = remote(self.facility, s, at, self.host, self.tag, self.id, text)
+                case None:
+                    return Err(errors.Invalid)
+        if self.goal is Connection:
+            out.push('\n')
+        if self.line is Lost:
+            self.line = try reach(self.goal)
+        else:
+            if put(self.line, out) is Ok:
+                return Ok
+            self.line = Lost
+            self.line = try reach(self.goal)
+        done = put(self.line, out)
+        if done is Err:
+            self.line = Lost
+        return done
+
+    fn started(f: Facility, tag: Bytes, take goal: Goal) -> Result[Writer, errors.Problem]:
+        require isTag(tag)
+        ensure result is Err or result.value == Writer(f, tag)
+        ensure result is Ok or errors.possible(result.why)
+        line = try reach(goal)
+        mut host: Bytes = "-"
+        match os.hostName():
+            case Ok(name):
+                if isTag(name):
+                    host = name
+            case Err(why):
+                pass
+        return Ok(Writer(f.clone(), tag.clone(), goal, line, host, os.processId()))
+
+fn put(l: Line, data: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    match l:
+        case Lost:
+            return Err(errors.Closed)
+        case Datagrams(to):
+            return to.write(data)
+        case Stream(to):
+            return to.write(data)
+
+fn reach(goal: Goal) -> Result[Line, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    match goal:
+        case Here:
+            paths: List[Bytes] = ["/dev/log", "/var/run/syslog", "/var/run/log"]
+            mut last = errors.problem(2)
+            for i in range(len(paths)):
+                invariant errors.possible(last)
+                match net.dialUnixPacket(paths[i]):
+                    case Ok(c):
+                        return Ok(Datagrams(c))
+                    case Err(why):
+                        last = why
+            return Err(last)
+        case Packets(address):
+            return Ok(Datagrams(try net.dialPacket(address)))
+        case Connection(address):
+            return Ok(Stream(try net.dial(address)))
+
+fn current() -> Option[time.Moment]:
+    ensure result is None or time.isMoment(result.value)
+    t = time.now()
+    if t < -719161 * time.dayLength or t >= 2932896 * time.dayLength:
+        return None
+    return Some(time.moment(t, 0))
+
+impl open(f: Facility, tag: Bytes) -> Result[Writer, errors.Problem]:
+    return Writer.started(f, tag, Here)
+
+impl dial(address: Bytes, f: Facility, tag: Bytes) -> Result[Writer, errors.Problem]:
+    return Writer.started(f, tag, Packets(address.clone()))
+
+impl dialStream(address: Bytes, f: Facility, tag: Bytes) -> Result[Writer, errors.Problem]:
+    return Writer.started(f, tag, Connection(address.clone()))
+
+fn addPlain(mut out: Bytes, text: Bytes):
+    ensure out == old(out) + plain(text)
+    for i in range(len(text)):
+        invariant out == old(out) + plain(text[:i])
+        c = text[i]
+        out.push(' ' if c < 32 or c == 127 else c)
+    assert text[:len(text)] == text
+
+impl isTag(s: Bytes) -> bool:
+    for i in range(len(s)):
+        invariant all(isSign(c) for c in s[:i])
+        if not isSign(s[i]):
+            return false
+    assert s[:len(s)] == s
+    return 0 < len(s) <= 48
+
+impl local(f: Facility, s: Severity, tag: Bytes, id: int, text: Bytes) -> Bytes:
+    mut out: Bytes = "<"
+    strconv.appendInt(mut out, priority(f, s))
+    out.push('>')
+    out.append(tag)
+    out.push('[')
+    strconv.appendInt(mut out, id)
+    out.append("]: ")
+    addPlain(mut out, text)
+    return out
+
+impl remote(f: Facility, s: Severity, at: time.Moment, host: Bytes, tag: Bytes, id: int, text: Bytes) -> Bytes:
+    mut out: Bytes = "<"
+    strconv.appendInt(mut out, priority(f, s))
+    out.append(">1 ")
+    out.append(time.formatRfc3339(at))
+    out.push(' ')
+    out.append(host)
+    out.push(' ')
+    out.append(tag)
+    out.push(' ')
+    strconv.appendInt(mut out, id)
+    out.append(" - - ")
+    addPlain(mut out, text)
+    return out
