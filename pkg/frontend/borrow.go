@@ -253,6 +253,8 @@ func (t *tracker) held(e *core.Expr) sources {
 			return t.held(e.Args[0])
 		}
 		return t.held(e.Args[0].Args[0])
+	case core.Cond:
+		return t.held(e.Args[1]).add(t.held(e.Args[2]))
 	case core.Make, core.ListOf:
 		var out sources
 		for _, a := range e.Args {

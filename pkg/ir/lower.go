@@ -412,12 +412,12 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		return one(l.choice(func(yes, no *Block) { l.cond(e, yes, no) }))
 	case core.Cond:
-		return one(l.either(func(yes, no *Block) { l.cond(e.Args[0], yes, no) }, func(yes bool) *Value {
+		return l.eitherOf(l.words(e.Type), func(yes, no *Block) { l.cond(e.Args[0], yes, no) }, func(yes bool) []*Value {
 			if yes {
-				return l.value(e.Args[1])[0]
+				return l.value(e.Args[1])
 			}
-			return l.value(e.Args[2])[0]
-		}))
+			return l.value(e.Args[2])
+		})
 	case core.Make:
 		s := l.shape(e.Type)
 		out := make([]*Value, len(s.sizes))
@@ -544,17 +544,30 @@ func (l *lowering) choice(decide func(yes, no *Block)) *Value {
 
 // either gives one of two values, depending on where decide goes.
 func (l *lowering) either(decide func(yes, no *Block), give func(yes bool) *Value) *Value {
+	return l.eitherOf(1, decide, func(yes bool) []*Value { return []*Value{give(yes)} })[0]
+}
+
+// eitherOf is either for a value of n words.
+func (l *lowering) eitherOf(n int, decide func(yes, no *Block), give func(yes bool) []*Value) []*Value {
 	yes, no, end := l.block(), l.block(), l.block()
-	out := l.fresh(1)[0]
+	out := l.fresh(n)
+	set := func(vs []*Value) {
+		for i, x := range out {
+			l.write(x, vs[i])
+		}
+		l.jump(end)
+	}
 	decide(yes, no)
 	l.begin(yes)
-	l.write(out, give(true))
-	l.jump(end)
+	set(give(true))
 	l.begin(no)
-	l.write(out, give(false))
-	l.jump(end)
+	set(give(false))
 	l.begin(end)
-	return l.read(out)
+	vs := make([]*Value, n)
+	for i, x := range out {
+		vs[i] = l.read(x)
+	}
+	return vs
 }
 
 // simple gives the truth of a condition that needs no jump, or nil. Both sides

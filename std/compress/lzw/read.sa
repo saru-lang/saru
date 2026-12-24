@@ -1,0 +1,322 @@
+use std.math.bits
+
+impl read(s: Bytes, order: Order, width: int, most: int) -> Result[Bytes, Problem]:
+    first = 1 << width
+    low = order is Low
+    mut out: Bytes = []
+    mut starts: List[int] = []
+    mut lengths: List[int] = []
+    mut lastStart = 0
+    mut lastLength = 0
+    mut w = width + 1
+    mut acc = 0
+    mut n = 0
+    mut pos = 0
+    mut at = 0
+    proof:
+        twoSmall()
+        assert first == bits.two(width)
+        mut meanings: List[Bytes] = []
+        mut last: Bytes = []
+    while true:
+        invariant 0 <= at and 0 <= pos <= len(s) and at + n == 8 * pos and 0 <= n <= 20
+        invariant width + 1 <= w <= longest
+        invariant acc == val(stream(s, order), at, n, order)
+        invariant len(starts) == len(meanings) and len(lengths) == len(meanings)
+        invariant len(meanings) <= 4096
+        invariant holds(meanings, starts, lengths, out)
+        invariant 0 <= lastStart and 0 <= lastLength and lastStart + lastLength == len(out)
+        invariant last == out[lastStart:lastStart + lastLength] and len(last) == lastLength
+        invariant len(out) <= most
+        invariant readFrom(s, at, order, width, w, Codes(meanings, last), out, most)
+            == read(s, order, width, most)
+        decreases 8 * len(s) - at
+        while n < w:
+            invariant 0 <= pos <= len(s) and at + n == 8 * pos and 0 <= n <= 20
+            invariant acc == val(stream(s, order), at, n, order)
+            decreases w - n
+            if pos >= len(s):
+                proof:
+                    assert at + w > 8 * len(s)
+                return Err(Cut)
+            x = s[pos]
+            proof:
+                assert 0 <= s[pos] < 256
+                wholeByte(s, pos, order)
+                split(stream(s, order), at, n, 8, order)
+                valBound(stream(s, order), at, n, order)
+                twoUpTo(n)
+                assert bits.two(8) == 256
+            if low:
+                acc += x << n
+            else:
+                acc = acc * 256 + x
+            n += 8
+            pos += 1
+        proof:
+            codeIsVal(s, at, w, order)
+            split(stream(s, order), at, w, n - w, order)
+            valBound(stream(s, order), at, w, order)
+            valBound(stream(s, order), at + w, n - w, order)
+            twoUpTo(w)
+            twoUpTo(n - w)
+            front = code(s, at, w, order)
+            rest = val(stream(s, order), at + w, n - w, order)
+            if order is Low:
+                assert acc == front + bits.two(w) * rest
+                quotient(acc, rest, bits.two(w), front)
+            else:
+                assert acc == front * bits.two(n - w) + rest
+                quotient(acc, front, bits.two(n - w), rest)
+        mut c = 0
+        if low:
+            high = acc >> w
+            c = acc - (high << w)
+            acc = high
+        else:
+            c = acc >> (n - w)
+            acc = acc - (c << (n - w))
+        proof:
+            assert c == code(s, at, w, order)
+            assert acc == val(stream(s, order), at + w, n - w, order)
+        n -= w
+        now = at
+        proof:
+            assert readFrom(s, now, order, width, w, Codes(meanings, last), out, most)
+                == read(s, order, width, most)
+        at += w
+        if c == first:
+            proof:
+                assert readFrom(s, at, order, width, width + 1, Codes([], ""), out, most)
+                    == read(s, order, width, most)
+                meanings = []
+                last = []
+            starts.clear()
+            lengths.clear()
+            lastStart = len(out)
+            lastLength = 0
+            w = width + 1
+        elif c == first + 1:
+            return Ok(out)
+        else:
+            before = len(out)
+            k = c - first - 2
+            proof:
+                codes = Codes(meanings, last)
+                old_ = out
+                assert next(codes, first) == first + 2 + len(starts)
+                oldMeanings = meanings
+                oldStarts = starts
+                oldLengths = lengths
+                wOld = w
+                assert lastLength > 0 or codes.last == ""
+                assert lastLength == 0 or codes.last != ""
+                assert c >= 0 and c != first and c != first + 1
+            mut length = 0
+            if c < first:
+                length = 1
+            elif 0 <= k < len(starts):
+                length = lengths[k]
+            elif k == len(starts) and lastLength > 0:
+                length = lastLength + 1
+            else:
+                proof:
+                    assert meaning(codes, first, c) is None
+                return Err(Bad)
+            proof:
+                assert meaning(codes, first, c) is Some
+                assert len(meaning(codes, first, c).value) == length
+            if before + length > most:
+                return Err(TooLong)
+            if c < first:
+                out.push(c)
+            elif k < len(starts):
+                from = starts[k]
+                out.append(out[from:from + length])
+            else:
+                out.append(out[lastStart:lastStart + lastLength])
+                head = out[lastStart]
+                out.push(head)
+            proof:
+                text = meaning(codes, first, c).value
+                assert out == old_ + text
+                assert out[before:before + length] == text
+                assert out[:before] == old_
+                if lastLength > 0:
+                    assert out[lastStart:lastStart + lastLength] == last
+                    assert out[lastStart + lastLength] == text[0]
+                    assert lastStart + lastLength == len(old_) and lastStart + lastLength < len(out)
+                    oneMore(out, lastStart, lastStart + lastLength)
+                    assert out[lastStart:lastStart + lastLength + 1] == last + [text[0]]
+                tableKeeps(oldMeanings, oldStarts, oldLengths, old_, text)
+            proof:
+                assert bits.two(12) == 4096 and next(codes, first) == first + 2 + len(starts)
+                text_ = meaning(codes, first, c).value
+                if lastLength == 0 or len(starts) + first + 2 >= 4096:
+                    learnsNone(meanings, last, first, text_)
+                else:
+                    learnsOne(meanings, last, first, text_)
+            if lastLength > 0 and len(starts) + first + 2 < 4096:
+                starts.push(lastStart)
+                lengths.push(lastLength + 1)
+                proof:
+                    meanings = meanings + [last + [meaning(codes, first, c).value[0]]]
+            proof:
+                added = meaning(codes, first, c).value
+                if lastLength > 0 and len(oldStarts) + first + 2 < 4096:
+                    text2 = last + [added[0]]
+                    assert starts == oldStarts + [lastStart]
+                        and lengths == oldLengths + [lastLength + 1]
+                    assert meanings == oldMeanings + [text2]
+                    tableGrows(
+                        oldMeanings, oldStarts, oldLengths, out, lastStart, lastLength + 1, text2
+                    )
+                else:
+                    assert starts == oldStarts and lengths == oldLengths and meanings == oldMeanings
+                assert holds(meanings, starts, lengths, out)
+                assert Codes(meanings, added) == learned(codes, first, added)
+            lastStart = before
+            lastLength = length
+            proof:
+                last = meaning(codes, first, c).value
+                assert out[before:before + length] == last
+            w = wider(w, len(starts), first, meanings, last)
+            proof:
+                assert out == old_ + added and last == added
+                assert Codes(meanings, last) == learned(codes, first, added)
+                stepRead(s, now, order, width, wOld, codes, old_, most, c)
+                assert readFrom(s, at, order, width, w, Codes(meanings, last), out, most)
+                    == read(s, order, width, most)
+
+proof twoSmall():
+    ensure all(4 <= bits.two(k) <= 256 for k in range(2, 9))
+    assert bits.two(2) == 4 and bits.two(3) == 8 and bits.two(4) == 16 and bits.two(5) == 32
+    assert bits.two(6) == 64 and bits.two(7) == 128 and bits.two(8) == 256
+
+# Each meaning is where the two numbers say in what was read.
+fn holds(meanings: List[Bytes], starts: List[int], lengths: List[int], x: Bytes) -> bool:
+    return len(starts) == len(meanings)
+        and len(lengths) == len(meanings)
+        and all(
+            0 <= starts[k]
+                and 1 <= lengths[k]
+                and starts[k] + lengths[k] <= len(x)
+                and meanings[k] == x[starts[k]:starts[k] + lengths[k]]
+            for k in range(len(meanings))
+        )
+
+proof twoUpTo(n: int):
+    require 0 <= n <= 24
+    ensure 1 <= bits.two(n) <= 16777216
+    decreases 24 - n
+    assert bits.two(24) == 16777216
+    if n < 24:
+        twoUpTo(n + 1)
+        assert bits.two(n + 1) == 2 * bits.two(n)
+
+proof oneMore(x: Bytes, a: int, b: int):
+    require 0 <= a <= b < len(x)
+    ensure x[a:b + 1] == x[a:b] + [x[b]]
+    pass
+
+proof tableKeeps(meanings: List[Bytes], starts: List[int], lengths: List[int], x: Bytes, y: Bytes):
+    require holds(meanings, starts, lengths, x)
+    ensure holds(meanings, starts, lengths, x + y)
+    assert all(
+        0 <= starts[k]
+            and 1 <= lengths[k]
+            and starts[k] + lengths[k] <= len(x + y)
+            and meanings[k] == (x + y)[starts[k]:starts[k] + lengths[k]]
+        for k in range(len(meanings))
+    ):
+        keeps(x, y, starts[k], starts[k] + lengths[k])
+
+proof keeps(x: Bytes, y: Bytes, a: int, b: int):
+    require 0 <= a <= b <= len(x)
+    ensure (x + y)[a:b] == x[a:b]
+    pass
+
+proof learnsNone(meanings: List[Bytes], last: Bytes, first: int, text: Bytes):
+    require len(last) == 0 or first + 2 + len(meanings) >= 4096
+    ensure learned(Codes(meanings, last), first, text) == Codes(meanings, text)
+    assert bits.two(12) == 4096
+    assert next(Codes(meanings, last), first) == first + 2 + len(meanings)
+    assert len(last) != 0 or last == ""
+
+proof learnsOne(meanings: List[Bytes], last: Bytes, first: int, text: Bytes):
+    require len(last) > 0 and len(text) > 0 and first + 2 + len(meanings) < 4096
+    ensure learned(Codes(meanings, last), first, text) == Codes(meanings + [last + [text[0]]], text)
+    assert bits.two(12) == 4096
+    assert next(Codes(meanings, last), first) == first + 2 + len(meanings)
+    assert last != ""
+
+proof tableGrows(
+    meanings: List[Bytes],
+    starts: List[int],
+    lengths: List[int],
+    x: Bytes,
+    a: int,
+    n: int,
+    text: Bytes
+):
+    require holds(meanings, starts, lengths, x) and 0 <= a and 1 <= n and a + n <= len(x)
+    require x[a:a + n] == text
+    ensure holds(meanings + [text], starts + [a], lengths + [n], x)
+    m2 = meanings + [text]
+    s2 = starts + [a]
+    l2 = lengths + [n]
+    assert all(
+        0 <= s2[k] and 1 <= l2[k] and s2[k] + l2[k] <= len(x) and m2[k] == x[s2[k]:s2[k] + l2[k]]
+        for k in range(len(m2))
+    ):
+        if k < len(meanings):
+            assert m2[k] == meanings[k] and s2[k] == starts[k] and l2[k] == lengths[k]
+        else:
+            assert m2[k] == text and s2[k] == a and l2[k] == n
+
+# How many bits the next code has, after count codes beyond the bytes.
+fn wider(w: int, count: int, first: int, proof meanings: List[Bytes], proof last: Bytes) -> r: int:
+    require 0 <= w <= longest
+        and 0 <= count <= 8192
+        and 0 <= first <= 256
+        and len(meanings) == count
+    ensure r == (w + 1 if w < longest and first + 2 + count >= bits.two(w) else w)
+    ensure r == widened(Codes(meanings, last), first, w)
+    proof:
+        twoUpTo(w)
+        widens(meanings, last, first, w)
+    if w < longest and first + 2 + count >= 1 << w:
+        return w + 1
+    return w
+
+proof widens(meanings: List[Bytes], last: Bytes, first: int, w: int):
+    ensure widened(Codes(meanings, last), first, w)
+        == (w + 1 if w < 12 and first + 2 + len(meanings) >= bits.two(w) else w)
+    assert next(Codes(meanings, last), first) == first + 2 + len(meanings)
+    assert longest == 12
+
+# One code that stands for bytes.
+proof stepRead(
+    s: Bytes, at: int, order: Order, width: int, w: int, codes: Codes, out: Bytes, most: int, c: int
+):
+    require 2 <= width <= 8 and 0 <= at and 0 < w and at + w <= 8 * len(s)
+    require code(s, at, w, order) == c and c != bits.two(width) and c != bits.two(width) + 1
+    require meaning(codes, bits.two(width), c) is Some
+    require meaning(codes, bits.two(width), c).value != ""
+    require len(out) + len(meaning(codes, bits.two(width), c).value) <= most
+    ensure readFrom(s, at, order, width, w, codes, out, most)
+        == readFrom(
+            s,
+            at + w,
+            order,
+            width,
+            widened(
+                learned(codes, bits.two(width), meaning(codes, bits.two(width), c).value),
+                bits.two(width),
+                w
+            ),
+            learned(codes, bits.two(width), meaning(codes, bits.two(width), c).value),
+            out + meaning(codes, bits.two(width), c).value,
+            most
+        )
+    pass

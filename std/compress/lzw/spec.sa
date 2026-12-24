@@ -1,0 +1,87 @@
+# Compressed data in the way of Lempel, Ziv and Welch, as GIF, TIFF and PDF hold
+# it. Each code stands for a byte or for some bytes that came before.
+
+use std.math.bits
+
+private const longest = 12  # bits of a code
+
+# Which bits of a byte come first: the low ones, as in GIF, or the high ones, as
+# in TIFF and PDF.
+type Order = Low | High
+
+type Problem = Cut  # the input ends too early
+    | Bad  # it is not compressed data
+    | TooLong  # there is more than most
+
+# What the codes stand for that come after the bytes. The first two of them are no
+# data: one forgets all others, and one is the end. last is what the code before
+# stood for, and "" if there was none.
+private type Codes(meanings: List[Bytes], last: Bytes)
+
+# width is how many bits each byte of the data has, 8 or fewer. most is how long
+# the data may get, so that a few bytes cannot fill the memory.
+fn read(s: Bytes, order: Order, width: int, most: int) -> Result[Bytes, Problem]:
+    require 2 <= width <= 8 and len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
+    return readFrom(s, 0, order, width, width + 1, Codes([], ""), "", most)
+
+private fn readFrom(
+    s: Bytes, at: int, order: Order, width: int, w: int, codes: Codes, out: Bytes, most: int
+) -> Result[Bytes, Problem]:
+    decreases 8 * len(s) - at
+    if at < 0 or w <= 0 or at + w > 8 * len(s):
+        return Err(Cut)
+    first = bits.two(width)
+    c = code(s, at, w, order)
+    if c == first:
+        return readFrom(s, at + w, order, width, width + 1, Codes([], ""), out, most)
+    if c == first + 1:
+        return Ok(out)
+    text = meaning(codes, first, c)
+    if text is None or text.value == "":
+        return Err(Bad)
+    if len(out) + len(text.value) > most:
+        return Err(TooLong)
+    now = learned(codes, first, text.value)
+    return readFrom(s, at + w, order, width, widened(now, first, w), now, out + text.value, most)
+
+# The number in n bits from at on.
+private fn code(s: Bytes, at: int, n: int, order: Order) -> c: int:
+    decreases n
+    ensure c >= 0
+    if n <= 0:
+        return 0
+    b = bit(s, at + n - 1, order)
+    before = code(s, at, n - 1, order)
+    return before + b * bits.two(n - 1) if order is Low else 2 * before + b
+
+private fn bit(s: Bytes, at: int, order: Order) -> b: int:
+    ensure 0 <= b <= 1
+    return s[at // 8] // bits.two(at % 8 if order is Low else 7 - at % 8) % 2
+
+# What a code stands for. It may be the one that comes about only with it, which
+# is what came last and the first byte of that.
+private fn meaning(codes: Codes, first: int, c: int) -> Option[Bytes]:
+    if c < first:
+        return Some([c])
+    if first + 2 <= c < next(codes, first):
+        return Some(codes.meanings[c - first - 2])
+    return Some(codes.last + [codes.last[0]])
+        if c == next(codes, first) and codes.last != ""
+        else None
+
+# The number of the next code. The table is full at 4096.
+private fn next(codes: Codes, first: int) -> int:
+    return first + 2 + len(codes.meanings)
+
+private fn learned(codes: Codes, first: int, text: Bytes) -> Codes:
+    if codes.last == "" or next(codes, first) >= bits.two(longest):
+        return Codes(codes.meanings, text)
+    return Codes(codes.meanings + [codes.last + [text[0]]], text)
+
+# How many bits the next code has.
+private fn widened(codes: Codes, first: int, w: int) -> int:
+    return w + 1 if w < longest and next(codes, first) >= bits.two(w) else w
+
+fn write(data: Bytes, order: Order, width: int) -> s: Bytes:
+    require 2 <= width <= 8 and len(data) < 0x1000000000 and all(b < bits.two(width) for b in data)
+    ensure read(s, order, width, len(data)) == Ok(data)

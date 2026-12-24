@@ -4,7 +4,7 @@ use std.strconv
 struct Value =
       Null
     | Bool(value: bool)
-    | Number(digits: view Bytes)
+    | Number(digits: Bytes)
     | Text(value: Bytes)
     | Array(items: List[Value])
     | Object(members: List[Member])
@@ -205,7 +205,7 @@ fn readQuoted(s: Bytes, at: int) -> Result[Quoted, SyntaxError]:
             out.append(s[from:j])
             i = j
 
-impl word(s: Bytes, at: int, name: Bytes, take value: Value) -> Result[Found, SyntaxError] from value:
+impl word(s: Bytes, at: int, name: Bytes, take value: Value) -> Result[Found, SyntaxError]:
     if len(s) - at < len(name):
         return Err(SyntaxError(at))
     if s[at:at + len(name)] != name:
@@ -249,7 +249,7 @@ impl valueAt(s: Bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
         return r
     match afterNumber(s, at):
         case Some(end):
-            return Ok(Found(Number(s[at:end]), end))
+            return Ok(Found(Number(s[at:end].own()), end))
         case None:
             return Err(SyntaxError(at))
 
@@ -319,7 +319,7 @@ impl read(s: Bytes) -> Result[Value, SyntaxError]:
                 return Ok(value)
             return Err(SyntaxError(rest))
 
-impl memberFrom(members: List[Member], name: Bytes, i: int) -> Value from members:
+impl memberFrom(members: List[Member], name: Bytes, i: int) -> Value:
     if i < 0 or i >= len(members):
         return Null
     mut j = i
@@ -333,7 +333,7 @@ impl memberFrom(members: List[Member], name: Bytes, i: int) -> Value from member
         return res
     return Null
 
-impl member(v: Value, name: Bytes) -> Value from v:
+impl member(v: Value, name: Bytes) -> Value:
     match v:
         case Object(members):
             res = memberFrom(members, name, 0)
@@ -368,8 +368,7 @@ fn appendInString(mut out: Bytes, c: int):
         return
     out.push(c)
 
-fn appendText(mut out: Bytes, s: Bytes):
-    ensure out == old(out) + text(s)
+impl appendText(mut out: Bytes, s: Bytes):
     out.push('"')
     mut i = 0
     while i < len(s):
@@ -431,6 +430,47 @@ fn appendMembers(mut out: Bytes, members: List[Member]):
         out.push(':')
         appendValue(mut out, members[i].value)
         i += 1
+
+impl text(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    appendText(mut out, s)
+    return out
+
+impl inside(members: List[Member]) -> Bytes:
+    mut out: Bytes = []
+    appendMembers(mut out, members)
+    return out
+
+impl appendInside(mut out: Bytes, members: List[Member]):
+    appendMembers(mut out, members)
+
+proof insideOfFirst(a: List[Member], b: List[Member], n: int):
+    require 0 <= n <= len(a)
+    ensure membersWritten(a + b, n) == membersWritten(a, n)
+    decreases n
+    if n > 0:
+        insideOfFirst(a, b, n - 1)
+        assert (a + b)[n - 1] == a[n - 1]
+
+proof insideOfRest(a: List[Member], b: List[Member], n: int):
+    require 0 <= n <= len(b)
+    ensure membersWritten(a + b, len(a) + n)
+        == inside(a) + ("," if len(a) > 0 and n > 0 else "") + membersWritten(b, n)
+    decreases n
+    if n == 0:
+        insideOfFirst(a, b, len(a))
+    else:
+        insideOfRest(a, b, n - 1)
+        assert (a + b)[len(a) + n - 1] == b[n - 1]
+
+proof insideOfOne(m: Member):
+    assert membersWritten([m], 1) == membersWritten([m], 0) + text(m.name) + ":" + written(m.value)
+
+proof insideOfBoth(a: List[Member], b: List[Member]):
+    insideOfRest(a, b, len(b))
+
+proof objectWritten(members: List[Member]):
+    pass
 
 impl write(v: Value) -> Bytes:
     mut out: Bytes = []

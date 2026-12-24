@@ -1,0 +1,225 @@
+use std.encoding.json
+use std.errors
+use std.strconv
+use std.syscall
+use std.time
+
+struct Logger:
+    file: int
+    form: Form
+    least: Level
+    fields: List[json.Member]
+
+    impl new(take form: Form, take least: Level) -> Logger:
+        return Logger(2, form, least, [])
+
+    impl open(path: Bytes, take form: Form, take least: Level) -> Result[Logger, errors.Problem]:
+        name = try named(path)
+        file = try errors.given(syscall.openTo(name, 2, 0o644))
+        return Ok(Logger(file, form, least, []))
+
+    impl more(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
+        mut all_ = joined(self.fields, fields)
+        mut file = 2
+        if self.file != 2:
+            file = try errors.given(syscall.duplicate(self.file))
+        return Ok(Logger(file, sameForm(self.form), sameLevel(self.least), all_))
+
+    impl print(self, level: Level, message: Bytes, fields: List[json.Member]):
+        if self.writes(level):
+            at = current()
+            if at is Some:
+                if len(self.fields) == 0:
+                    written = syscall.put(
+                        self.file, line(self.form, at.value, level, message, fields)
+                    )
+                else:
+                    all_ = joined(self.fields, fields)
+                    written = syscall.put(
+                        self.file, line(self.form, at.value, level, message, all_)
+                    )
+
+    impl debug(self, message: Bytes):
+        self.print(Debug, message, [])
+
+    impl info(self, message: Bytes):
+        self.print(Info, message, [])
+
+    impl warn(self, message: Bytes):
+        self.print(Warn, message, [])
+
+    impl error(self, message: Bytes):
+        self.print(Error, message, [])
+
+    fn drop(self):
+        if self.file != 2:
+            closed = syscall.close(self.file)
+
+fn named(path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or 0 < len(result.value) and result.value[len(result.value) - 1] == 0
+    match syscall.ended(path):
+        case Some(name):
+            return Ok(name)
+        case None:
+            return Err(errors.Invalid)
+
+fn joined(a: List[json.Member], b: List[json.Member]) -> List[json.Member]:
+    ensure result == a + b
+    mut out = a.clone()
+    for i in range(len(b)):
+        invariant out == a + b[:i]
+        out.push(b[i].clone())
+    return out
+
+fn sameForm(form: Form) -> Form:
+    ensure result == form
+    match form:
+        case Plain:
+            return Plain
+        case Json:
+            return Json
+
+fn sameLevel(level: Level) -> Level:
+    ensure result == level
+    match level:
+        case Debug:
+            return Debug
+        case Info:
+            return Info
+        case Warn:
+            return Warn
+        case Error:
+            return Error
+
+fn current() -> Option[time.Moment]:
+    ensure result is None or time.isMoment(result.value)
+    t = time.now()
+    if t < -719161 * time.dayLength or t >= 2932896 * time.dayLength:
+        return None
+    proof:
+        assert -719161 * time.dayLength <= t and t < 2932896 * time.dayLength
+    return Some(time.moment(t, 0))
+
+impl nameOf(level: Level) -> Bytes:
+    match level:
+        case Debug:
+            return "DEBUG"
+        case Info:
+            return "INFO"
+        case Warn:
+            return "WARN"
+        case Error:
+            return "ERROR"
+
+impl text(take name: Bytes, take value: Bytes) -> json.Member:
+    return json.Member(name, json.Text(value))
+
+impl number(take name: Bytes, value: int) -> json.Member:
+    return json.Member(name, json.Number(strconv.intText(value)))
+
+impl line(
+    form: Form, at: time.Moment, level: Level, message: Bytes, fields: List[json.Member]
+) -> Bytes:
+    stamp = time.formatRfc3339(at)
+    if form is Json:
+        mut object: Bytes = []
+        object.push('{')
+        object.append("\"time\":")
+        json.appendText(mut object, stamp)
+        object.append(",\"level\":")
+        json.appendText(mut object, nameOf(level))
+        object.append(",\"msg\":")
+        json.appendText(mut object, message)
+        proof:
+            head = [text("time", stamp), text("level", nameOf(level)), text("msg", message)]
+            headInside(stamp, nameOf(level), message)
+            assert object == "{" + json.inside(head)
+        if len(fields) > 0:
+            object.push(',')
+        json.appendInside(mut object, fields)
+        object.append("}\n")
+        proof:
+            json.insideOfBoth(head, fields)
+            json.objectWritten(head + fields)
+            assert object == "{" + json.inside(head + fields) + "}" + "\n"
+        return object
+    mut out: Bytes = []
+    out.append("time=")
+    out.append(stamp)
+    out.append(" level=")
+    out.append(nameOf(level))
+    out.append(" msg=")
+    appendQuoted(mut out, message)
+    appendMembers(mut out, "", fields)
+    out.push('\n')
+    return out
+
+proof headInside(stamp: Bytes, level: Bytes, message: Bytes):
+    ensure json.inside([text("time", stamp), text("level", level), text("msg", message)])
+        == "\"time\":"
+            + json.text(stamp)
+            + ",\"level\":"
+            + json.text(level)
+            + ",\"msg\":"
+            + json.text(message)
+    a = text("time", stamp)
+    b = text("level", level)
+    c = text("msg", message)
+    json.insideOfOne(a)
+    json.insideOfOne(b)
+    json.insideOfOne(c)
+    json.insideOfBoth([a], [b])
+    json.insideOfBoth([a, b], [c])
+    assert [a] + [b] == [a, b]
+    assert [a, b] + [c] == [a, b, c]
+
+fn appendQuoted(mut out: Bytes, s: Bytes):
+    ensure out == old(out) + quotedIfNeeded(s)
+    if isBare(s):
+        out.append(s)
+    else:
+        json.appendText(mut out, s)
+
+# Whether a text can stand without quotes.
+fn isBare(s: Bytes) -> bool:
+    ensure result == (s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s))
+    if len(s) == 0:
+        return false
+    for i in range(len(s)):
+        invariant all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s[:i])
+        c = s[i]
+        if c <= ' ' or c == '"' or c == '=' or c == 127:
+            return false
+    return true
+
+fn appendMembers(mut out: Bytes, ahead: Bytes, members: List[json.Member]):
+    decreases size(members), 0
+    ensure out == old(out) + plainFirst(ahead, members, len(members))
+    for i in range(len(members)):
+        invariant out == old(out) + plainFirst(ahead, members, i)
+        mut name = ahead.clone()
+        name.append(members[i].name)
+        appendPlain(mut out, name, members[i].value)
+        proof:
+            assert plainFirst(ahead, members, i + 1)
+                == plainFirst(ahead, members, i) + plain(ahead + members[i].name, members[i].value)
+
+fn appendPlain(mut out: Bytes, name: Bytes, v: json.Value):
+    decreases size(v), 0
+    ensure out == old(out) + plain(name, v)
+    match v:
+        case Text(value):
+            out.push(' ')
+            appendQuoted(mut out, name)
+            out.push('=')
+            appendQuoted(mut out, value)
+        case Object(members):
+            mut ahead = name.clone()
+            ahead.push('.')
+            appendMembers(mut out, ahead, members)
+        case _:
+            out.push(' ')
+            appendQuoted(mut out, name)
+            out.push('=')
+            appendQuoted(mut out, json.write(v))

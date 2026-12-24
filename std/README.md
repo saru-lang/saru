@@ -33,6 +33,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/url` | URLs and percent encoding | |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
 | `log` | Lines with a time for the standard error or a file | |
+| `log/slog` | The same with fields that other programs can read | |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
@@ -66,6 +67,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `uuid` | Names that nobody else gives to anything | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
+| `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
 | `hash` | What all hashes have in common, so that code can take any of them | |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
 | `syscall` | System calls, which only the library uses | |
@@ -87,9 +89,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. The system: `os/user`, `log/slog`.
+3. The system: `os/user`.
 4. Text: `text/template`, `html/template`, `encoding/xml`.
-5. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
+5. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`.
 6. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
 7. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 8. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.

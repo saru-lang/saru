@@ -275,7 +275,13 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = boolean
 	case core.Cond:
 		e.Args[0] = c.value(e.Args[0], boolean)
-		c.steady(e.Pos, func() { e.Args[1], e.Args[2] = c.value(e.Args[1], want), c.value(e.Args[2], want) })
+		c.steady(e.Pos, func() {
+			e.Args[1] = c.value(e.Args[1], want)
+			if t := e.Args[1].Type; c.prog.Owns(t) {
+				core.Fail(e.Pos, "type", "within a statement, if chooses between values that can be copied; for %s write an if statement", t)
+			}
+			e.Args[2] = c.value(e.Args[2], want)
+		})
 		a, b := e.Args[1].Type, e.Args[2].Type
 		switch e.Type = a; {
 		case core.Same(a, b):
@@ -285,9 +291,6 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Args[1], e.Args[2], e.Type = c.fit(e.Args[1], long), c.fit(e.Args[2], long), long
 		default:
 			core.Fail(e.Pos, "type", "one side is %s and the other %s", a, b)
-		}
-		if e.Type.Kind != core.Bool && e.Type.Kind != core.Float && !e.Type.IsInt() {
-			core.Fail(e.Pos, "type", "within a statement, if chooses between numbers or truths; for %s write an if statement", e.Type)
 		}
 	case core.Len:
 		arity(e, 1)

@@ -1,0 +1,732 @@
+use std.math.bits
+
+const slots = 16384
+
+# What the reader knows before it reads a code. Only proofs use it.
+type Step(w: int, codes: Codes, out: Bytes)
+
+impl write(data: Bytes, order: Order, width: int) -> Bytes:
+    first = 1 << width
+    low = order is Low
+    proof:
+        twoSmall()
+        assert first == bits.two(width)
+        assert bits.two(width + 1) == 2 * first
+    room = 4096 - first - 2
+    mut table: List[int] = []
+    for j in range(slots):
+        invariant len(table) == j and all(table[k] == 0 for k in range(len(table)))
+        table.push(0)
+    mut keys: List[int] = []
+    mut out: Bytes = []
+    mut acc = 0
+    mut n = 0
+    mut w = width + 1
+    mut learnedCount = 0
+    mut hasLast = false
+    proof:
+        mut all_: List[int] = []
+        mut vals: List[int] = []
+        start0 = Step(width + 1, Codes([], ""), "")
+        mut steps: List[Step] = [start0]
+        mut poss: List[int] = [0]
+        mut texts: List[Bytes] = []
+        extend(all_, vals, steps, poss, first, start0, order, width, len(data), w)
+    emit(mut out, mut acc, mut n, first, w, order, all_)
+    proof:
+        all_ = all_ + bitsOf(first, w, order)
+        vals = vals + [first]
+        steps = steps + [start0]
+        poss = poss + [len(all_)]
+    if len(data) == 0:
+        proof:
+            widthRoom(first, 0, w)
+            assert data == ""
+        close(mut out, mut acc, mut n, w, order, width, data, all_, vals, steps, poss)
+        return out
+    else:
+        mut cur = data[0] + 0
+        proof:
+            mut from = 0
+        for i in range(1, len(data)):
+            invariant 0 <= from < i and width + 1 <= w <= longest and 0 <= n < 8
+            invariant len(out) <= 6 * i and len(table) == slots and len(keys) <= room
+            invariant all(0 <= table[k] <= len(keys) for k in range(slots))
+            invariant 0 <= learnedCount and w == longest or first + 2 + learnedCount < bits.two(w)
+            invariant 0 <= learnedCount <= room
+            invariant len(all_) == 8 * len(out) + n and flushed(out, all_, order)
+            invariant acc == val(all_, 8 * len(out), n, order)
+            invariant len(steps) == len(vals) + 1 and len(poss) == len(vals) + 1
+            invariant all(
+                good(all_, vals, steps, poss, j, order, width, len(data)) for j in range(len(vals))
+            )
+            invariant poss[0] == 0 and steps[0] == start0 and poss[len(vals)] == len(all_)
+            invariant steps[len(vals)].w == w and steps[len(vals)].out == data[:from]
+            invariant len(steps[len(vals)].codes.meanings) == learnedCount
+            invariant hasLast == (steps[len(vals)].codes.last != "")
+            invariant hasLast or learnedCount == 0 and len(keys) == 0
+            invariant not hasLast or len(keys) == learnedCount + 1
+            invariant len(texts) == len(keys)
+            invariant texts[:learnedCount] == steps[len(vals)].codes.meanings
+            invariant not hasLast
+                or texts[learnedCount] == steps[len(vals)].codes.last + [data[from]]
+            invariant all(
+                0 <= keys[k]
+                    and (keys[k] // 256 < first or first + 2 <= keys[k] // 256 < first + 2 + k)
+                    and texts[k] == textOf(texts, first, keys[k] // 256) + [keys[k] % 256]
+                for k in range(len(keys))
+            )
+            invariant 0 <= cur < first or first + 2 <= cur < first + 2 + len(keys)
+            invariant textOf(texts, first, cur) == data[from:i]
+            b = data[i]
+            key = cur * 256 + b
+            mut h = ((key >> 12) ^ key) & (slots - 1)
+            mut found = 0
+            for probe in range(slots):
+                invariant 0 <= h < slots and found == 0
+                e = table[h]
+                if e == 0:
+                    break
+                if keys[e - 1] == key:
+                    found = e
+                    break
+                h = (h + 1) % slots
+            if found > 0:
+                k = found - 1
+                proof:
+                    assert keys[k] == key
+                    assert key // 256 == cur and key % 256 == b
+                    assert texts[k] == textOf(texts, first, cur) + [b]
+                    assert data[from:i + 1] == data[from:i] + [b]
+                cur = first + 2 + k
+            else:
+                proof:
+                    a = steps[len(vals)]
+                    text = data[from:i]
+                    codeMeans(a.codes, texts, first, cur, data[from])
+                    next_ = learned(a.codes, first, text)
+                    after = Step(widened(next_, first, w), next_, data[:i])
+                    assert data[:i] == data[:from] + text
+                    assert stepOk(a, cur, after, width, len(data))
+                    twoUpTo(w)
+                    extend(all_, vals, steps, poss, cur, after, order, width, len(data), w)
+                emit(mut out, mut acc, mut n, cur, w, order, all_)
+                proof:
+                    all_ = all_ + bitsOf(cur, w, order)
+                    vals = vals + [cur]
+                    steps = steps + [after]
+                    poss = poss + [len(all_)]
+                if hasLast:
+                    learnedCount += 1
+                hasLast = true
+                if w < longest and first + 2 + learnedCount >= 1 << w:
+                    w += 1
+                    proof:
+                        assert bits.two(w) == 2 * bits.two(w - 1)
+                proof:
+                    assert next_.meanings == texts
+                    from = i
+                if len(keys) < room:
+                    proof:
+                        oldTexts = texts
+                        texts = texts + [text + [b]]
+                        assert key // 256 == cur and key % 256 == b
+                        assert textOf(texts, first, cur) == text
+                    keys.push(key)
+                    table[h] = len(keys)
+                    proof:
+                        assert all(
+                            texts[k] == textOf(texts, first, keys[k] // 256) + [keys[k] % 256]
+                            for k in range(len(keys))
+                        ):
+                            if k < len(oldTexts):
+                                assert texts[k] == oldTexts[k]
+                                assert textOf(texts, first, keys[k] // 256)
+                                    == textOf(oldTexts, first, keys[k] // 256)
+                else:
+                    proof:
+                        cleared = Step(width + 1, Codes([], ""), data[:i])
+                        twoUpTo(w)
+                        extend(all_, vals, steps, poss, first, cleared, order, width, len(data), w)
+                    emit(mut out, mut acc, mut n, first, w, order, all_)
+                    proof:
+                        all_ = all_ + bitsOf(first, w, order)
+                        vals = vals + [first]
+                        steps = steps + [cleared]
+                        poss = poss + [len(all_)]
+                        texts = []
+                    w = width + 1
+                    learnedCount = 0
+                    hasLast = false
+                    keys.clear()
+                    for j in range(slots):
+                        invariant len(table) == slots and all(table[k] == 0 for k in range(j))
+                        table[j] = 0
+                cur = b
+        proof:
+            a = steps[len(vals)]
+            text = data[from:]
+            assert textOf(texts, first, cur) == text and text != "" and text[0] == data[from]
+            codeFits(cur, first, len(keys), learnedCount, hasLast, w)
+            codeMeans(a.codes, texts, first, cur, data[from])
+            next_ = learned(a.codes, first, text)
+            after = Step(widened(next_, first, w), next_, data)
+            assert data == data[:from] + text
+            lastStep(a, cur, after, width, data, from)
+            extend(all_, vals, steps, poss, cur, after, order, width, len(data), w)
+        emit(mut out, mut acc, mut n, cur, w, order, all_)
+        proof:
+            vals = vals + [cur]
+            steps = steps + [after]
+            poss = poss + [len(all_) + w]
+            all_ = all_ + bitsOf(cur, w, order)
+            assert all(
+                good(all_, vals, steps, poss, j, order, width, len(data)) for j in range(len(vals))
+            )
+            assert poss[0] == 0 and steps[0] == start0 and poss[len(vals)] == len(all_)
+            assert steps[len(vals)] == after
+        if hasLast:
+            learnedCount += 1
+        proof:
+            assert len(next_.meanings) == learnedCount
+        proof:
+            wBefore = w
+            twoUpTo(w)
+        w = wider(w, learnedCount, first, next_.meanings, next_.last)
+        proof:
+            roomAfter(first, learnedCount, wBefore, w)
+        proof:
+            assert steps[len(vals)] == after and after.out == data
+            assert steps[len(vals)].w == w
+    proof:
+        widthRoom(first, learnedCount, w)
+    close(mut out, mut acc, mut n, w, order, width, data, all_, vals, steps, poss)
+    return out
+
+# One more code keeps all of them good.
+proof extend(
+    all_: List[int],
+    vals: List[int],
+    steps: List[Step],
+    poss: List[int],
+    c: int,
+    b: Step,
+    order: Order,
+    width: int,
+    most: int,
+    w: int
+):
+    require 2 <= width <= 8 and len(steps) == len(vals) + 1 and len(poss) == len(vals) + 1
+    require w == steps[len(vals)].w
+    require all(good(all_, vals, steps, poss, j, order, width, most) for j in range(len(vals)))
+    require poss[len(vals)] == len(all_) and 0 < steps[len(vals)].w <= longest
+    require 0 <= c < bits.two(w) and stepOk(steps[len(vals)], c, b, width, most)
+    ensure all(
+        good(
+            all_ + bitsOf(c, w, order),
+            vals + [c],
+            steps + [b],
+            poss + [len(all_) + w],
+            j,
+            order,
+            width,
+            most
+        )
+        for j in range(len(vals) + 1)
+    )
+    more = bitsOf(c, w, order)
+    all2 = all_ + more
+    vals2 = vals + [c]
+    steps2 = steps + [b]
+    poss2 = poss + [len(all_) + w]
+    assert all(
+        good(all2, vals2, steps2, poss2, j, order, width, most) for j in range(len(vals) + 1)
+    ):
+        if j < len(vals):
+            assert good(all_, vals, steps, poss, j, order, width, most)
+            unchanged(all_, more, poss[j], steps[j].w, order)
+            assert steps2[j] == steps[j] and steps2[j + 1] == steps[j + 1] and vals2[j] == vals[j]
+            assert poss2[j] == poss[j] and poss2[j + 1] == poss[j + 1]
+        else:
+            bitsValue(all_, c, w, order)
+
+proof unchanged(x: List[int], y: List[int], at: int, n: int, order: Order):
+    require 0 <= at and at + n <= len(x)
+    ensure val(x + y, at, n, order) == val(x, at, n, order)
+    assert all(bitAt(x + y, i) == bitAt(x, i) for i in range(at, at + n))
+    sameBits(x + y, x, at, n, order)
+
+proof bitsValue(before: List[int], c: int, w: int, order: Order):
+    require 0 <= w and 0 <= c < bits.two(w)
+    ensure val(before + bitsOf(c, w, order), len(before), w, order) == c
+    decreases w
+    if w > 0:
+        rest = bitsOf(c // 2, w - 1, order)
+        assert bits.two(w) == 2 * bits.two(w - 1)
+        assert bits.two(1) == 2
+        all_ = before + bitsOf(c, w, order)
+        if order is Low:
+            head = before + [c % 2]
+            assert all_ == head + rest
+            bitsValue(head, c // 2, w - 1, order)
+            split(all_, len(before), 1, w - 1, order)
+            assert bitAt(all_, len(before)) == c % 2
+            assert val(all_, len(before), 1, order) == c % 2
+            assert val(all_, len(before) + 1, w - 1, order) == c // 2
+        else:
+            bitsValue(before, c // 2, w - 1, order)
+            assert all_ == (before + rest) + [c % 2]
+            unchanged(before + rest, [c % 2], len(before), w - 1, order)
+            assert bitAt(all_, len(before) + w - 1) == c % 2
+            assert val(all_, len(before), w, order)
+                == 2 * val(all_, len(before), w - 1, order) + c % 2
+
+# Adds the w bits of c. Fewer than 8 bits wait in acc.
+fn emit(
+    mut out: Bytes, mut acc: int, mut n: int, c: int, w: int, order: Order, proof all_: List[int]
+):
+    require 0 <= n < 8 and 1 <= w <= longest and 0 <= c < bits.two(w)
+    require len(all_) == 8 * len(out) + n and flushed(out, all_, order)
+    require acc == val(all_, 8 * len(out), n, order) and len(out) < 0x10000000000000
+    ensure 0 <= n < 8 and len(all_ + bitsOf(c, w, order)) == 8 * len(out) + n
+    ensure flushed(out, all_ + bitsOf(c, w, order), order)
+    ensure acc == val(all_ + bitsOf(c, w, order), 8 * len(out), n, order)
+    ensure len(out) <= len(old(out)) + 3
+    low = order is Low
+    proof:
+        full = all_ + bitsOf(c, w, order)
+        base = 8 * len(out)
+        bitsValue(all_, c, w, order)
+        unchanged(all_, bitsOf(c, w, order), base, n, order)
+        split(full, base, n, w, order)
+        valBound(full, base, n, order)
+        twoUpTo(n)
+        twoUpTo(w)
+        assert all(out[q] == val(full, 8 * q, 8, order) for q in range(len(out))):
+            unchanged(all_, bitsOf(c, w, order), 8 * q, 8, order)
+    if low:
+        acc += c << n
+    else:
+        acc = (acc << w) + c
+    n += w
+    while n >= 8:
+        invariant 0 <= n < 20 and len(full) == 8 * len(out) + n and flushed(out, full, order)
+        invariant acc == val(full, 8 * len(out), n, order)
+        invariant 8 * len(out) + n == 8 * len(old(out)) + old(n) + w
+        decreases n
+        proof:
+            at = 8 * len(out)
+            split(full, at, 8, n - 8, order)
+            valBound(full, at, 8, order)
+            valBound(full, at + 8, n - 8, order)
+            valBound(full, at, n, order)
+            twoUpTo(n - 8)
+            twoUpTo(n)
+            assert bits.two(8) == 256
+            before = out
+        if low:
+            proof:
+                assert order is Low
+                assert acc == val(full, at, 8, order) + 256 * val(full, at + 8, n - 8, order)
+                assert acc // 256 == val(full, at + 8, n - 8, order)
+                assert acc - acc // 256 * 256 == val(full, at, 8, order)
+            high = acc >> 8
+            out.push(acc - (high << 8))
+            acc = high
+        else:
+            proof:
+                assert order is High
+                part = bits.two(n - 8)
+                whole = val(full, at, 8, order)
+                rest = val(full, at + 8, n - 8, order)
+                assert acc == whole * part + rest
+                quotient(acc, whole, part, rest)
+            top = acc >> (n - 8)
+            out.push(top)
+            acc = acc - (top << (n - 8))
+        n -= 8
+        proof:
+            assert out[len(before)] == val(full, at, 8, order)
+            assert all(out[q] == val(full, 8 * q, 8, order) for q in range(len(out))):
+                if q < len(before):
+                    assert out[q] == before[q]
+
+proof quotient(x: int, q: int, p: int, r: int):
+    require x == q * p + r and 0 <= r < p and 0 <= q
+    ensure x // p == q and x - q * p == r
+    pass
+
+fn bitsOf(c: int, w: int, order: Order) -> r: List[int]:
+    decreases w
+    require 0 <= c
+    ensure w < 0 or len(r) == w
+    if w <= 0:
+        return []
+    if order is Low:
+        return [c % 2] + bitsOf(c // 2, w - 1, order)
+    return bitsOf(c // 2, w - 1, order) + [c % 2]
+
+# One more code, after which the list of good ones is as long as the codes.
+proof widthRoom(first: int, count: int, w: int):
+    require 4 <= first <= 256 and 0 <= count <= 4096 and 1 <= w <= 12
+    require w == 12 or first + 2 + count < bits.two(w)
+    ensure first + 1 < bits.two(w)
+    assert bits.two(12) == 4096
+
+# Writes the end code and the bits that still wait.
+fn close(
+    mut out: Bytes,
+    mut acc: int,
+    mut n: int,
+    w: int,
+    order: Order,
+    width: int,
+    proof data: Bytes,
+    proof all_: List[int],
+    proof vals: List[int],
+    proof steps: List[Step],
+    proof poss: List[int]
+):
+    require 2 <= width <= 8 and len(data) < 0x1000000000
+    require 0 <= n < 8 and 1 <= w <= longest and 0 <= bits.two(width) + 1 < bits.two(w)
+    require len(all_) == 8 * len(out) + n and flushed(out, all_, order)
+    require acc == val(all_, 8 * len(out), n, order) and len(out) < 0x10000000000
+    require len(steps) == len(vals) + 1 and len(poss) == len(vals) + 1
+    require all(good(all_, vals, steps, poss, j, order, width, len(data)) for j in range(len(vals)))
+    require poss[0] == 0
+        and steps[0] == Step(width + 1, Codes([], ""), "")
+        and poss[len(vals)] == len(all_)
+    require steps[len(vals)].w == w and steps[len(vals)].out == data
+    ensure read(out, order, width, len(data)) == Ok(data)
+    end_ = (1 << width) + 1
+    proof:
+        twoSmall()
+        assert end_ == bits.two(width) + 1
+        twoUpTo(w)
+        total = all_ + bitsOf(end_, w, order)
+    emit(mut out, mut acc, mut n, end_, w, order, all_)
+    proof:
+        ended = out
+        base = 8 * len(out)
+    if n > 0:
+        proof:
+            padding(total, base, n, acc, order)
+        if order is Low:
+            out.push(acc)
+            proof:
+                lastByte(ended, out, total, acc, order)
+        else:
+            out.push(acc << (8 - n))
+            proof:
+                lastByte(ended, out, total, acc * bits.two(8 - n), order)
+    proof:
+        finish(out, all_, vals, steps, poss, data, order, width, w)
+
+# The last bits fill a byte with zeros.
+proof padding(all_: List[int], base: int, n: int, acc: int, order: Order):
+    require 0 < n < 8 and base >= 0 and len(all_) == base + n and acc == val(all_, base, n, order)
+    ensure 0 <= acc < 128
+    ensure order is High or val(all_, base, 8, order) == acc
+    ensure order is Low or val(all_, base, 8, order) == acc * bits.two(8 - n) < 256
+    split(all_, base, n, 8 - n, order)
+    zerosBeyond(all_, base + n, 8 - n, order)
+    valBound(all_, base, 8, order)
+    valBound(all_, base, n, order)
+    twoUpTo(n)
+    twoUpTo(8 - n)
+    twoAdds(n, 8 - n)
+    assert bits.two(7) == 128 and bits.two(8) == 256
+    if n < 7:
+        twoAdds(n, 7 - n)
+        twoUpTo(7 - n)
+    assert bits.two(n) <= 128
+
+proof zerosBeyond(all_: List[int], at: int, n: int, order: Order):
+    require at >= len(all_)
+    ensure val(all_, at, n, order) == 0
+    decreases n
+    if n > 0:
+        zerosBeyond(all_, at, n - 1, order)
+        assert bitAt(all_, at + n - 1) == 0
+
+proof lastByte(ended: Bytes, out: Bytes, all_: List[int], x: int, order: Order):
+    require flushed(ended, all_, order)
+        and out == ended + [x]
+        and val(all_, 8 * len(ended), 8, order) == x
+    ensure flushed(out, all_, order)
+    assert all(out[q] == val(all_, 8 * q, 8, order) for q in range(len(out))):
+        if q < len(ended):
+            assert out[q] == ended[q]
+        else:
+            assert q == len(ended) and out[q] == x
+
+# After the end code the reader has all of the data.
+proof finish(
+    out: Bytes,
+    all_: List[int],
+    vals: List[int],
+    steps: List[Step],
+    poss: List[int],
+    data: Bytes,
+    order: Order,
+    width: int,
+    w: int
+):
+    require 2 <= width <= 8 and len(data) < 0x1000000000
+    require len(steps) == len(vals) + 1 and len(poss) == len(vals) + 1
+    require all(good(all_, vals, steps, poss, j, order, width, len(data)) for j in range(len(vals)))
+    require poss[0] == 0
+        and steps[0] == Step(width + 1, Codes([], ""), "")
+        and poss[len(vals)] == len(all_)
+    require steps[len(vals)].w == w and steps[len(vals)].out == data and 1 <= w <= longest
+    require 0 <= bits.two(width) + 1 < bits.two(w)
+    require len(all_ + bitsOf(bits.two(width) + 1, w, order)) <= 8 * len(out)
+    require flushed(out, all_ + bitsOf(bits.two(width) + 1, w, order), order)
+    ensure read(out, order, width, len(data)) == Ok(data)
+    end_ = bits.two(width) + 1
+    more = bitsOf(end_, w, order)
+    total = all_ + more
+    last = len(vals)
+    bitsValue(all_, end_, w, order)
+    assert all(
+        good(total, vals, steps, poss, j, order, width, len(data)) for j in range(len(vals))
+    ):
+        assert good(all_, vals, steps, poss, j, order, width, len(data))
+        unchanged(all_, more, poss[j], steps[j].w, order)
+    replay(out, total, vals, steps, poss, last, order, width, len(data))
+    agrees(out, total, len(all_), w, order)
+    assert code(out, len(all_), w, order) == end_
+    twoSmall()
+    endRead(out, len(all_), order, width, w, steps[last].codes, data, len(data))
+
+# The reader that has read all codes is where the last step says.
+proof replay(
+    s: Bytes,
+    all_: List[int],
+    vals: List[int],
+    steps: List[Step],
+    poss: List[int],
+    m: int,
+    order: Order,
+    width: int,
+    most: int
+):
+    require 2 <= width <= 8
+        and 0 <= m <= len(vals)
+        and len(steps) == len(vals) + 1
+        and len(poss) == len(vals) + 1
+    require all(good(all_, vals, steps, poss, j, order, width, most) for j in range(len(vals)))
+    require len(all_) <= 8 * len(s) and flushed(s, all_, order)
+    require poss[0] == 0 and steps[0] == Step(width + 1, Codes([], ""), "")
+    ensure 0 <= poss[m] <= len(all_) and 0 < steps[m].w <= longest or m == len(vals)
+    ensure readFrom(s, 0, order, width, width + 1, Codes([], ""), "", most)
+        == readFrom(s, poss[m], order, width, steps[m].w, steps[m].codes, steps[m].out, most)
+    decreases m
+    if m > 0:
+        j = m - 1
+        replay(s, all_, vals, steps, poss, j, order, width, most)
+        assert good(all_, vals, steps, poss, j, order, width, most)
+        if m < len(vals):
+            assert good(all_, vals, steps, poss, m, order, width, most)
+        a = steps[j]
+        agrees(s, all_, poss[j], a.w, order)
+        oneStep(s, poss[j], a, vals[j], steps[m], order, width, most)
+    else:
+        if len(vals) > 0:
+            assert good(all_, vals, steps, poss, 0, order, width, most)
+
+proof oneStep(s: Bytes, at: int, a: Step, c: int, b: Step, order: Order, width: int, most: int):
+    require 2 <= width <= 8 and 0 <= at and 0 < a.w and at + a.w <= 8 * len(s)
+    require code(s, at, a.w, order) == c and stepOk(a, c, b, width, most)
+    ensure readFrom(s, at, order, width, a.w, a.codes, a.out, most)
+        == readFrom(s, at + a.w, order, width, b.w, b.codes, b.out, most)
+    pass
+
+# The stream of the bytes agrees with the bits they were made from.
+proof agrees(s: Bytes, all_: List[int], at: int, n: int, order: Order):
+    require 0 <= at and 0 <= n and at + n <= len(all_) <= 8 * len(s) and flushed(s, all_, order)
+    ensure code(s, at, n, order) == val(all_, at, n, order)
+    codeIsVal(s, at, n, order)
+    x = stream(s, order)
+    assert all(bitAt(x, i) == bitAt(all_, i) for i in range(at, at + n)):
+        q = i // 8
+        assert 0 <= q < len(s) and i == 8 * q + i % 8
+        assert s[q] == val(all_, 8 * q, 8, order)
+        byteBit(all_, q, i % 8, order)
+        assert bitAt(x, i) == bit(s, i, order)
+    sameBits(x, all_, at, n, order)
+
+proof byteBit(all_: List[int], q: int, r: int, order: Order):
+    require 0 <= q and 0 <= r < 8
+    ensure val(all_, 8 * q, 8, order) // bits.two(r if order is Low else 7 - r) % 2
+        == bitAt(all_, 8 * q + r)
+    at = 8 * q
+    b0 = bitAt(all_, at)
+    b1 = bitAt(all_, at + 1)
+    b2 = bitAt(all_, at + 2)
+    b3 = bitAt(all_, at + 3)
+    b4 = bitAt(all_, at + 4)
+    b5 = bitAt(all_, at + 5)
+    b6 = bitAt(all_, at + 6)
+    b7 = bitAt(all_, at + 7)
+    x = val(all_, at, 8, order)
+    assert bits.two(0) == 1 and bits.two(1) == 2 and bits.two(2) == 4 and bits.two(3) == 8
+    assert bits.two(4) == 16 and bits.two(5) == 32 and bits.two(6) == 64 and bits.two(7) == 128
+    sum8(all_, at, order)
+    if order is Low:
+        digits8(x, b0, b1, b2, b3, b4, b5, b6, b7)
+        if r == 0:
+            assert bits.two(r) == 1
+            assert x // 1 % 2 == b0
+        elif r == 1:
+            assert bits.two(r) == 2
+            assert x // 2 % 2 == b1
+        elif r == 2:
+            assert bits.two(r) == 4
+            assert x // 4 % 2 == b2
+        elif r == 3:
+            assert bits.two(r) == 8
+            assert x // 8 % 2 == b3
+        elif r == 4:
+            assert bits.two(r) == 16
+            assert x // 16 % 2 == b4
+        elif r == 5:
+            assert bits.two(r) == 32
+            assert x // 32 % 2 == b5
+        elif r == 6:
+            assert bits.two(r) == 64
+            assert x // 64 % 2 == b6
+        else:
+            assert bits.two(r) == 128
+            assert x // 128 % 2 == b7
+    else:
+        digits8(x, b7, b6, b5, b4, b3, b2, b1, b0)
+        if r == 0:
+            assert bits.two(7 - r) == 128
+            assert x // 128 % 2 == b0
+        elif r == 1:
+            assert bits.two(7 - r) == 64
+            assert x // 64 % 2 == b1
+        elif r == 2:
+            assert bits.two(7 - r) == 32
+            assert x // 32 % 2 == b2
+        elif r == 3:
+            assert bits.two(7 - r) == 16
+            assert x // 16 % 2 == b3
+        elif r == 4:
+            assert bits.two(7 - r) == 8
+            assert x // 8 % 2 == b4
+        elif r == 5:
+            assert bits.two(7 - r) == 4
+            assert x // 4 % 2 == b5
+        elif r == 6:
+            assert bits.two(7 - r) == 2
+            assert x // 2 % 2 == b6
+        else:
+            assert bits.two(7 - r) == 1
+            assert x // 1 % 2 == b7
+
+proof endRead(
+    s: Bytes, at: int, order: Order, width: int, w: int, codes: Codes, out: Bytes, most: int
+):
+    require 2 <= width <= 8 and 0 <= at and 0 < w and at + w <= 8 * len(s)
+    require code(s, at, w, order) == bits.two(width) + 1
+    ensure readFrom(s, at, order, width, w, codes, out, most) == Ok(out)
+    assert bits.two(width) + 1 != bits.two(width)
+
+# The bytes of out are the first bits of the stream.
+fn flushed(out: Bytes, all_: List[int], order: Order) -> bool:
+    return all(out[q] == val(all_, 8 * q, 8, order) for q in range(len(out)))
+
+# The j-th code of those written so far stands in the stream, and leads on.
+fn good(
+    all_: List[int],
+    vals: List[int],
+    steps: List[Step],
+    poss: List[int],
+    j: int,
+    order: Order,
+    width: int,
+    most: int
+) -> bool:
+    require 2 <= width <= 8
+        and 0 <= j < len(vals)
+        and len(steps) == len(vals) + 1
+        and len(poss) == len(vals) + 1
+    return 0 <= poss[j]
+        and 0 < steps[j].w <= longest
+        and poss[j + 1] == poss[j] + steps[j].w
+        and poss[j + 1] <= len(all_)
+        and val(all_, poss[j], steps[j].w, order) == vals[j]
+        and stepOk(steps[j], vals[j], steps[j + 1], width, most)
+
+# What a code stands for in a table of texts.
+fn textOf(table_: List[Bytes], first: int, c: int) -> Bytes:
+    if c < first:
+        return [c]
+    return table_[c - first - 2] if 0 <= c - first - 2 < len(table_) else ""
+
+# The code of the current bytes means them to the reader, also when it comes about
+# only with it.
+proof codeMeans(codes: Codes, texts: List[Bytes], first: int, c: int, head: int):
+    require 4 <= first <= 256
+    require codes.last == "" and len(codes.meanings) == 0 and len(texts) == 0
+        or codes.last != ""
+            and len(texts) == len(codes.meanings) + 1
+            and texts[:len(codes.meanings)] == codes.meanings
+            and texts[len(codes.meanings)] == codes.last + [head]
+    require 0 <= c < first or first + 2 <= c < first + 2 + len(texts)
+    require textOf(texts, first, c) != "" and textOf(texts, first, c)[0] == head
+    ensure meaning(codes, first, c) == Some(textOf(texts, first, c))
+    if c >= first:
+        k = c - first - 2
+        if k < len(codes.meanings):
+            assert codes.meanings[k] == texts[k]
+        else:
+            assert textOf(texts, first, c) == codes.last + [head]
+            assert textOf(texts, first, c)[0] == codes.last[0]
+
+# The reader gets from a to b by the code c.
+fn stepOk(a: Step, c: int, b: Step, width: int, most: int) -> bool:
+    require 2 <= width <= 8
+    first = bits.two(width)
+    if c == first:
+        return b.w == width + 1 and b.codes == Codes([], "") and b.out == a.out
+    if c == first + 1:
+        return false
+    text = meaning(a.codes, first, c)
+    return text is Some
+        and text.value != ""
+        and len(a.out) + len(text.value) <= most
+        and b.codes == learned(a.codes, first, text.value)
+        and b.w == widened(b.codes, first, a.w)
+        and b.out == a.out + text.value
+
+proof codeFits(c: int, first: int, keys: int, count: int, hasLast: bool, w: int):
+    require 4 <= first <= 256 and 0 <= keys <= 4096 - first - 2 and 0 <= count and 1 <= w <= 12
+    require w == 12 or first + 2 + count < bits.two(w)
+    require hasLast and keys == count + 1 or not hasLast and count == 0 and keys == 0
+    require 0 <= c < first or first + 2 <= c < first + 2 + keys
+    ensure 0 <= c < bits.two(w)
+    assert bits.two(12) == 4096
+
+proof lastStep(a: Step, c: int, b: Step, width: int, data: Bytes, from: int):
+    require 2 <= width <= 8 and 0 <= from < len(data) and a.out == data[:from]
+    require c != bits.two(width) and c != bits.two(width) + 1
+    require meaning(a.codes, bits.two(width), c) == Some(data[from:])
+    require b.codes == learned(a.codes, bits.two(width), data[from:])
+    require b.w == widened(b.codes, bits.two(width), a.w) and b.out == data
+    ensure stepOk(a, c, b, width, len(data))
+    text = data[from:]
+    assert data == data[:from] + text
+    assert len(a.out) + len(text) == len(data) and text != ""
+
+# A width that has grown if it had to still has room for one more code.
+proof roomAfter(first: int, count: int, before: int, w: int):
+    require 4 <= first <= 256 and 0 <= count <= 4096 and 1 <= before <= 12
+    require before == 12 or first + 2 + count <= bits.two(before)
+    require w == (before + 1 if before < 12 and first + 2 + count >= bits.two(before) else before)
+    ensure 1 <= w <= 12 and (w == 12 or first + 2 + count < bits.two(w))
+    assert bits.two(12) == 4096
+    if before < 12:
+        assert bits.two(before + 1) == 2 * bits.two(before)
