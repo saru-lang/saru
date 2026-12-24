@@ -30,7 +30,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/tls` | TLS 1.3 | AES, P-256, ML-KEM, choosing a protocol (ALPN) or a certificate by the name of the host, certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
-| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | SHA-224; SHA-3 in pieces |
+| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | SHA-224; reading and writing SHAKE in pieces |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
 | `crypto/ecdh` | Agreement on a key | P-256, P-384 |

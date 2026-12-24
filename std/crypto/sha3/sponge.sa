@@ -21,29 +21,6 @@ proof prefixLittle(a: Bytes, b: Bytes, at: int, n: int):
         assert binary.little(a, at, n) == binary.little(a, at, n - 1) + a[at + n - 1] * bits.two(8 * (n - 1))
         prefixByte(a, b, at + n - 1)
 
-proof littleFilledPrefix(data: Bytes, block: int, mark: int, at: int, n: int):
-    require 8 <= block <= 168 and 0 <= at and at + n <= len(data)
-    ensure binary.little(filled(data, block, mark), at, n) == binary.little(data, at, n)
-    free = block - len(data) % block
-    if free == 1:
-        assert filled(data, block, mark) == data + [mark ^ 0x80]
-        prefixLittle(data, [mark ^ 0x80], at, n)
-        assert binary.little(filled(data, block, mark), at, n) == binary.little(data + [mark ^ 0x80], at, n)
-        assert binary.little(filled(data, block, mark), at, n) == binary.little(data, at, n)
-    else:
-        zeros = [0 for i in range(free - 2)]
-        tail = [mark] + (zeros + [0x80])
-        assert filled(data, block, mark) == data + [mark] + zeros + [0x80]
-        catAssoc(data + [mark], zeros, [0x80])
-        catAssoc(data, [mark], zeros + [0x80])
-        assert filled(data, block, mark) == data + tail
-        prefixLittle(data, tail, at, n)
-        assert binary.little(filled(data, block, mark), at, n) == binary.little(data + tail, at, n)
-        assert binary.little(data + tail, at, n) == binary.little(data, at, n)
-        assert binary.little(filled(data, block, mark), at, n) == binary.little(data, at, n)
-
-
-
 fn xor9Core(s: Cube, data: view Bytes, at: int) -> Cube:
     require 0 <= at and at + 72 <= len(data)
     return Cube(s.a0 ^ binary.little64(data, at + 0), s.a1 ^ binary.little64(data, at + 8), s.a2 ^ binary.little64(data, at + 16), s.a3 ^ binary.little64(data, at + 24), s.a4 ^ binary.little64(data, at + 32), s.a5 ^ binary.little64(data, at + 40), s.a6 ^ binary.little64(data, at + 48), s.a7 ^ binary.little64(data, at + 56), s.a8 ^ binary.little64(data, at + 64), s.a9, s.a10, s.a11, s.a12, s.a13, s.a14, s.a15, s.a16, s.a17, s.a18, s.a19, s.a20, s.a21, s.a22, s.a23, s.a24)
@@ -1589,10 +1566,6 @@ proof catAssoc(a: Bytes, b: Bytes, c: Bytes):
     ensure (a + b) + c == a + (b + c)
     pass
 
-proof concatTail(a: Bytes, b: Bytes):
-    ensure (a + b)[len(a):] == b
-    pass
-
 proof concatSlice(a: Bytes, b: Bytes, at: int, n: int):
     require 0 <= at and at + n <= len(b)
     ensure (a + b)[len(a) + at:len(a) + at + n] == b[at:at + n]
@@ -1668,28 +1641,6 @@ proof filledTailSlice(data: Bytes, block: int, mark: int):
         rangeLen(free - 2)
         assert len(s) == free
         concatSlice(data[:k], rest + s, 0, len(rest + s))
-
-proof filledTailLittle(data: Bytes, block: int, mark: int):
-    require 8 <= block <= 168
-    ensure all(binary.little(filled(data, block, mark), len(data) // block * block + 8 * j, 8)
-        == binary.little(filled(data[len(data) // block * block:], block, mark), 8 * j, 8)
-        for j in range(block // 8))
-    k = len(data) // block * block
-    filledLen(data, block, mark)
-    filledTailSlice(data, block, mark)
-    assert filled(data, block, mark)[k:k + block] == filled(data[k:], block, mark)
-    assert all(binary.little(filled(data, block, mark), k + 8 * j, 8)
-        == binary.little(filled(data, block, mark)[k:k + block], 8 * j, 8)
-        for j in range(block // 8)):
-        littleSlice(filled(data, block, mark), k + 8 * j, 8)
-
-proof filledWords(data: Bytes, block: int, mark: int, at: int):
-    require 8 <= block <= 168 and 0 <= at and at + block <= len(data)
-    ensure all(binary.little(filled(data, block, mark), at + 8 * j, 8) == binary.little(data, at + 8 * j, 8)
-        for j in range(block // 8))
-    assert all(binary.little(filled(data, block, mark), at + 8 * j, 8) == binary.little(data, at + 8 * j, 8)
-        for j in range(block // 8)):
-        littleFilledPrefix(data, block, mark, at + 8 * j, 8)
 
 proof absorbSame(data: Bytes, p: Bytes, atD: int, atP: int, block: int, a: List[int]):
     require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0
@@ -1769,126 +1720,130 @@ proof takenNext(data: Bytes, block: int, n: int):
     assert w == [taken(data, block, n)[j] ^ (binary.little(data, block * n + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
     assert rounds(w, 24) == rounds([taken(data, block, n)[j] ^ (binary.little(data, block * n + 8 * j, 8) if 8 * j < block else 0) for j in range(25)], 24)
 
-fn spongeFast(data: Bytes, block: int, mark: int, n: int) -> d: Bytes:
+# Takes count blocks of data from at on into a state, which is the one after the
+# first before blocks of full.
+fn absorbed(s: Cube, data: view Bytes, at: int, count: int, block: int, proof full: Bytes, proof before: int) -> Cube:
     require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
-    require 8 <= block <= 168 and block % 8 == 0
-    require mark == 0x06 or mark == 0x1f
-    require n >= 0
-    ensure len(d) == n
-    ensure d == sponge(data, block, mark, n)
-    proof:
-        p = filled(data, block, mark)
-        filledLen(data, block, mark)
-        assert len(p) == (len(data) // block * block + block)
-        assert len(p) // block == len(data) // block + 1
-    whole = len(data) // block
-    mut st = Cube(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    proof:
-        assert words(st) == [0 for i in range(25)]
-        assert taken(p, block, 0) == [0 for i in range(25)]
-    mut i = 0
-    while i < whole:
-        invariant 0 <= i and i <= whole
-        invariant words(st) == taken(p, block, i)
-        decreases whole - i
-        prev = st
-        mid = blockXor(prev, data, block * i, block)
+    require 0 <= at and 0 <= count and at + block * count <= len(data)
+    require 0 <= before and block * (before + count) <= len(full)
+    require full[block * before:block * (before + count)] == data[at:at + block * count]
+    require words(s) == taken(full, block, before)
+    ensure words(result) == taken(full, block, before + count)
+    mut st = s
+    for i in range(count):
+        invariant words(st) == taken(full, block, before + i)
         proof:
-            filledWords(data, block, mark, block * i)
-            absorbSame(data, p, block * i, block * i, block, taken(p, block, i))
-            assert words(mid) == [taken(p, block, i)[j] ^ (binary.little(p, block * i + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-        st = permute(mid)
+            both = data[at:at + block * count]
+            assert full[block * (before + i):block * (before + i) + block] == both[block * i:block * i + block]
+            assert data[at + block * i:at + block * i + block] == both[block * i:block * i + block]
+            sameWords(data, full, at + block * i, block * (before + i), block)
+            absorbSame(data, full, at + block * i, block * (before + i), block, taken(full, block, before + i))
+            takenNext(full, block, before + i)
+        mixed = blockXor(st, data, at + block * i, block)
         proof:
-            assert words(st) == rounds(words(mid), 24)
-            takenNext(p, block, i)
-            assert taken(p, block, i + 1) == rounds([taken(p, block, i)[j] ^ (binary.little(p, block * i + 8 * j, 8) if 8 * j < block else 0) for j in range(25)], 24)
-        i += 1
+            was = taken(full, block, before + i)
+            from = block * (before + i)
+            assert words(mixed) == [was[j] ^ (binary.little(full, from + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
+            assert rounds(words(mixed), 24) == taken(full, block, before + i + 1)
+        st = permute(mixed)
+    return st
+
+proof sameWords(a: Bytes, b: Bytes, atA: int, atB: int, block: int):
+    require block % 8 == 0 and 0 <= block and 0 <= atA and atA + block <= len(a) and 0 <= atB and atB + block <= len(b)
+    require a[atA:atA + block] == b[atB:atB + block]
+    ensure all(binary.little(b, atB + 8 * j, 8) == binary.little(a, atA + 8 * j, 8) for j in range(block // 8))
+    assert all(binary.little(b, atB + 8 * j, 8) == binary.little(a, atA + 8 * j, 8) for j in range(block // 8)):
+        littleSlice(a, atA + 8 * j, 8)
+        littleSlice(b, atB + 8 * j, 8)
+        assert a[atA:atA + block][8 * j:8 * j + 8] == a[atA + 8 * j:atA + 8 * j + 8]
+        assert b[atB:atB + block][8 * j:8 * j + 8] == b[atB + 8 * j:atB + 8 * j + 8]
+
+# The first n bytes that a state gives.
+fn squeezed(s: Cube, block: int, n: int) -> Bytes:
+    require (block == 72 or block == 104 or block == 136 or block == 144 or block == 168) and n >= 0
+    ensure result == given(words(s), block, n // block + 1)[:n] and len(result) == n
     proof:
-        assert i == whole
-        assert words(st) == taken(p, block, whole)
-    rest = data[whole * block:]
-    tail = padTail(rest, block, mark)
-    proof:
-        filledTailLittle(data, block, mark)
-        assert len(tail) == block
-        assert 0 <= block * whole and block * whole + block <= len(p)
-        assert words(st) == taken(p, block, whole)
-    prev2 = st
-    mid2 = blockXor(prev2, tail, 0, block)
-    proof:
-        absorbSame(tail, p, 0, block * whole, block, taken(p, block, whole))
-        assert words(mid2) == [taken(p, block, whole)[j] ^ (binary.little(p, block * whole + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-    st = permute(mid2)
-    proof:
-        takenNext(p, block, whole)
-        assert taken(p, block, whole + 1) == rounds([taken(p, block, whole)[j] ^ (binary.little(p, block * whole + 8 * j, 8) if 8 * j < block else 0) for j in range(25)], 24)
-        assert words(st) == taken(p, block, whole + 1)
-        assert len(p) // block == whole + 1
-    proof:
-        a0 = taken(p, block, whole + 1)
-    k = n // block + 1
+        start = words(s)
+        manyZero(start)
+        givenLen(start, block, n // block)
+        givenLen(start, block, n // block + 1)
+    mut st = s
     mut out: Bytes = []
     out.reserve(n)
-    proof:
-        manyZero(a0)
-        assert words(st) == many(a0, 0)
-        assert given(a0, block, 0) == ""
-    mut j = 0
-    while j < k - 1:
-        invariant 0 <= j and j <= k - 1
-        invariant out == given(a0, block, j)
-        invariant words(st) == many(a0, j)
-        decreases k - 1 - j
-        bts = blockBytes(st, block)
+    for j in range(n // block):
+        invariant out == given(start, block, j) and words(st) == many(start, j)
+        out.append(blockBytes(st, block))
         proof:
-            givenStep(a0, block, j)
-            assert bts == wordBytes(many(a0, j), block // 8)
-        out.append(bts)
-        proof:
-            assert out == given(a0, block, j) + wordBytes(many(a0, j), block // 8)
-            assert out == given(a0, block, j + 1)
+            givenStep(start, block, j)
+            manyNext(start, j)
         st = permute(st)
-        proof:
-            assert words(st) == rounds(many(a0, j), 24)
-            manyNext(a0, j)
-            assert words(st) == many(a0, j + 1)
-        j += 1
-    bts2 = blockBytes(st, block)
     proof:
-        assert k >= 1
-        assert j == k - 1
-        assert words(st) == many(a0, k - 1)
-        givenStep(a0, block, k - 1)
-        assert bts2 == wordBytes(many(a0, k - 1), block // 8)
-    out.append(bts2)
+        givenStep(start, block, n // block)
+    out.append(blockBytes(st, block)[:n % block])
+    return out
+
+fn empty() -> Cube:
+    ensure words(result) == [0 for i in range(25)]
+    return Cube(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+# The end of a hash: st is the state after the whole blocks of data, and left the
+# bytes after them.
+fn ended(st: Cube, left: view Bytes, block: int, mark: int, n: int, proof data: Bytes) -> Bytes:
+    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
+    require (mark == 0x06 or mark == 0x1f) and n >= 0
+    require words(st) == taken(data, block, len(data) // block) and left == data[len(data) // block * block:]
+    ensure result == sponge(data, block, mark, n) and len(result) == n
+    tail = padTail(left, block, mark)
     proof:
-        assert out == given(a0, block, k)
-        assert sponge(data, block, mark, n) == given(taken(p, block, len(p) // block), block, n // block + 1)[:n]
-        assert len(p) // block == whole + 1
-        givenLen(a0, block, k)
-        assert len(out) == block * k
-        assert n <= len(out)
-        assert out[:n] == given(a0, block, k)[:n]
-    res = out[:n].own()
-    proof:
-        assert res == out[:n]
-    return res
+        p = filled(data, block, mark)
+        whole = len(data) // block
+        filledLen(data, block, mark)
+        filledTailSlice(data, block, mark)
+        assert p[:block * whole] == data[:block * whole]
+        takenSame(data, p, block, whole)
+        assert p[block * whole:block * (whole + 1)] == tail[0:0 + block * 1]
+        bits.divided(len(p), block, whole + 1, 0)
+        assert sponge(data, block, mark, n) == given(taken(p, block, whole + 1), block, n // block + 1)[:n]
+    return squeezed(absorbed(st, tail, 0, 1, block, p, whole), block, n)
+
+proof takenSame(a: Bytes, b: Bytes, block: int, n: int):
+    require 8 <= block <= 168 and block % 8 == 0
+    require 0 <= n and block * n <= len(a) and block * n <= len(b) and a[:block * n] == b[:block * n]
+    ensure taken(a, block, n) == taken(b, block, n)
+    decreases n
+    if n > 0:
+        at = block * (n - 1)
+        assert a[:at] == a[:block * n][:at]
+        assert b[:at] == b[:block * n][:at]
+        takenSame(a, b, block, n - 1)
+        assert a[at:at + block] == a[:block * n][at:at + block]
+        assert b[at:at + block] == b[:block * n][at:at + block]
+        sameWords(a, b, at, at, block)
+        absorbSame(a, b, at, at, block, taken(a, block, n - 1))
+        takenNext(a, block, n - 1)
+        takenNext(b, block, n - 1)
+
+fn whole(data: Bytes, block: int, mark: int, n: int) -> Bytes:
+    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
+    require (mark == 0x06 or mark == 0x1f) and n >= 0
+    ensure result == sponge(data, block, mark, n) and len(result) == n
+    count = len(data) // block
+    return ended(absorbed(empty(), data, 0, count, block, data, 0), data[count * block:], block, mark, n, data)
 
 impl sum224(data: Bytes) -> Bytes:
-    return spongeFast(data, 144, 0x06, 28)
+    return whole(data, 144, 0x06, 28)
 
 impl sum256(data: Bytes) -> Bytes:
-    return spongeFast(data, 136, 0x06, 32)
+    return whole(data, 136, 0x06, 32)
 
 impl sum384(data: Bytes) -> Bytes:
-    return spongeFast(data, 104, 0x06, 48)
+    return whole(data, 104, 0x06, 48)
 
 impl sum512(data: Bytes) -> Bytes:
-    return spongeFast(data, 72, 0x06, 64)
+    return whole(data, 72, 0x06, 64)
 
 impl shake128(data: Bytes, n: int) -> Bytes:
-    return spongeFast(data, 168, 0x1f, n)
+    return whole(data, 168, 0x1f, n)
 
 impl shake256(data: Bytes, n: int) -> Bytes:
-    return spongeFast(data, 136, 0x1f, n)
-
+    return whole(data, 136, 0x1f, n)

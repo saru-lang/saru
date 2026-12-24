@@ -60,6 +60,12 @@ impl f(s: Bytes) -> Bytes:
     out.append(pieces(sha256.new(), s))
     out.append(pieces(sha512.new384(), s))
     out.append(pieces(sha512.new(), s))
+    out.append(pieces(sha3.new224(), s))
+    out.append(pieces(sha3.new256(), s))
+    out.append(pieces(sha3.new384(), s))
+    out.append(pieces(sha3.new512(), s))
+    out.append(sha3.shake128(s, 1000))
+    out.append(sha3.shake256(s[:136], 272))
     mut code = hmac.new(sha512.new(), s)
     code.add(s[:100])
     code.restart()
@@ -82,7 +88,11 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 		code.Write(data)
 		want = code.Sum(bytes.Join([][]byte{want, lower(part), a[:], b[:], c[:], d[:]}, nil))
 	}
-	for _, kind := range []func() hash.Hash{sha1.New, sha256.New, sha512.New384, sha512.New} {
+	for _, kind := range []func() hash.Hash{
+		sha1.New, sha256.New, sha512.New384, sha512.New,
+		func() hash.Hash { return sha3.New224() }, func() hash.Hash { return sha3.New256() },
+		func() hash.Hash { return sha3.New384() }, func() hash.Hash { return sha3.New512() },
+	} {
 		whole, at := kind(), 0
 		for i := range len(data) {
 			to := min(at+i, len(data))
@@ -93,6 +103,7 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 		whole.Write(data)
 		want = whole.Sum(want)
 	}
+	want = append(append(want, sha3.SumSHAKE128(data, 1000)...), sha3.SumSHAKE256(data[:136], 272)...)
 	code := hmac.New(sha512.New, data)
 	code.Write(data)
 	want = code.Sum(want)
