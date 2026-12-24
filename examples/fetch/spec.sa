@@ -21,22 +21,22 @@ fn stop(why: Bytes) -> os.Next[State]:
     return os.Next(Ending(1), os.Warn(why))
 
 fn call(u: url.Url) -> http.Call:
-    host = u.host + (":" + strconv.intText(u.port) if u.port >= 0 else "")
+    host = u.host + (":" + strconv.intText(u.port.value) if u.port is Some else "")
     target = u.path + ("?" + u.query if u.query != "" else "")
     return http.Call("GET", host, target, [http.Header("User-Agent", "saru")], "")
 
 fn port(u: url.Url, usual: int) -> int:
-    return u.port if u.port >= 0 else usual
+    return u.port.value if u.port is Some else usual
 
 fn begin(address: Bytes) -> os.Next[State]:
     match url.parse(address):
-        case Good(u):
+        case Some(u):
             if u.scheme == "https":
                 return os.Next(Opening(http.writeCall(call(u))), os.Net(net.Secure(u.host, port(u, 443))))
             if u.scheme == "http":
                 return os.Next(Opening(http.writeCall(call(u))), os.Net(net.Connect(u.host, port(u, 80))))
             return stop("the address does not begin with http\n")
-        case Bad:
+        case None:
             return stop("this is no address of the web\n")
 
 # Only a whole reply is shown. When the connection was cut, the reply must say how
@@ -64,10 +64,10 @@ fn step(s: State, e: os.Event) -> os.Next[State]:
             match e:
                 case Opened(id):
                     return os.Next(Sending(id), os.Net(net.Send(id, call)))
-                case Failed(error):
-                    if error == net.unknownHost:
+                case Failed(why):
+                    if why is UnknownHost:
                         return stop("nobody knows this host\n")
-                    if error == net.untrusted:
+                    if why is Untrusted:
                         return stop("this host cannot show that it is the right one\n")
                     return stop("cannot connect\n")
                 case _:

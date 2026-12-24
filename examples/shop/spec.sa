@@ -19,62 +19,73 @@ type Order(customer: int, items: List[stock.Item], total: int, refunded: bool)
 # till is the money that the shop has earned.
 type Shop(money: map.Map[int, int], shelves: stock.Shelves, orders: List[Order], till: int)
 
-type Answer = Welcome | Stocked | Sold(order: int, total: int) | Refunded(total: int) | Refused(why: Bytes)
+type Answer = Welcome | Stocked | Sold(order: int, total: int) | Refunded(total: int)
 
-type Outcome(shop: Shop, answer: Answer)
+type Problem = Unreadable
+    | CustomerExists
+    | TooManyCustomers
+    | ProductExists
+    | UnknownCustomer
+    | UnknownProduct
+    | TooFew  # in stock
+    | TooPoor
+    | UnknownOrder
+    | RefundedAlready
 
-fn refuse(shop: Shop, why: Bytes) -> Outcome:
-    return Outcome(shop, Refused(why))
+type Outcome(shop: Shop, answer: Result[Answer, Problem])
+
+fn refuse(shop: Shop, why: Problem) -> Outcome:
+    return Outcome(shop, Err(why))
 
 fn pay(money: map.Map[int, int], customer: int, amount: int) -> map.Map[int, int]:
     return map.put(money, customer, map.get(money, customer, 0) + amount)
 
 fn addCustomer(shop: Shop, id: int, money: int) -> Outcome:
     if map.has(shop.money, id):
-        return refuse(shop, "customer exists")
+        return refuse(shop, CustomerExists)
     if len(shop.money) >= limit:
-        return refuse(shop, "too many customers")
-    return Outcome(shop.with(money = map.put(shop.money, id, money)), Welcome)
+        return refuse(shop, TooManyCustomers)
+    return Outcome(shop.with(money = map.put(shop.money, id, money)), Ok(Welcome))
 
 fn addProduct(shop: Shop, id: int, price: int, count: int) -> Outcome:
     if map.has(shop.shelves, id):
-        return refuse(shop, "product exists")
-    return Outcome(shop.with(shelves = map.put(shop.shelves, id, stock.Product(price, count, 0))), Stocked)
+        return refuse(shop, ProductExists)
+    return Outcome(shop.with(shelves = map.put(shop.shelves, id, stock.Product(price, count, 0))), Ok(Stocked))
 
 fn order(shop: Shop, customer: int, items: List[stock.Item]) -> Outcome:
     total = stock.cost(shop.shelves, items)
     if not map.has(shop.money, customer):
-        return refuse(shop, "unknown customer")
+        return refuse(shop, UnknownCustomer)
     if not all(map.has(shop.shelves, i.product) for i in items):
-        return refuse(shop, "unknown product")
+        return refuse(shop, UnknownProduct)
     if not stock.available(shop.shelves, items):
-        return refuse(shop, "not enough in stock")
+        return refuse(shop, TooFew)
     if total > map.get(shop.money, customer, 0):
-        return refuse(shop, "not enough money")
+        return refuse(shop, TooPoor)
     after = shop.with(
         money = pay(shop.money, customer, -total),
         shelves = stock.sell(shop.shelves, items),
         orders = shop.orders + [Order(customer, items, total, false)],
         till = shop.till + total)
-    return Outcome(after, Sold(len(shop.orders), total))
+    return Outcome(after, Ok(Sold(len(shop.orders), total)))
 
 fn refund(shop: Shop, id: int) -> Outcome:
     if not 0 <= id < len(shop.orders):
-        return refuse(shop, "unknown order")
+        return refuse(shop, UnknownOrder)
     o = shop.orders[id]
     if o.refunded:
-        return refuse(shop, "refunded already")
+        return refuse(shop, RefundedAlready)
     after = shop.with(
         money = pay(shop.money, o.customer, o.total),
         shelves = stock.takeBack(shop.shelves, o.items),
         orders = set(shop.orders, id, o.with(refunded = true)),
         till = shop.till - o.total)
-    return Outcome(after, Refunded(o.total))
+    return Outcome(after, Ok(Refunded(o.total)))
 
 # The requests as text.
 
 type Request = NewCustomer(id: int, money: int) | NewProduct(id: int, price: int, count: int)
-    | NewOrder(customer: int, items: List[stock.Item]) | NewRefund(order: int) | Unreadable
+    | NewOrder(customer: int, items: List[stock.Item]) | NewRefund(order: int)
 
 fn amount(s: Bytes) -> bool:
     return strconv.isNumber(s) and strconv.number(s) <= limit
@@ -83,21 +94,21 @@ fn amount(s: Bytes) -> bool:
 fn itemsOf(ns: List[int]) -> List[stock.Item]:
     return [stock.Item(ns[2 * i + 1], ns[2 * i + 2]) for i in range(len(ns) // 2)]
 
-fn request(line: Bytes) -> Request:
+fn request(line: Bytes) -> Option[Request]:
     parts = strings.split(line, ',')
     if not all(amount(p) for p in parts[1:]):
-        return Unreadable
+        return None
     word = parts[0]
     ns = [strconv.number(p) for p in parts[1:]]
     if word == "customer" and len(ns) == 2:
-        return NewCustomer(ns[0], ns[1])
+        return Some(NewCustomer(ns[0], ns[1]))
     if word == "product" and len(ns) == 3:
-        return NewProduct(ns[0], ns[1], ns[2])
+        return Some(NewProduct(ns[0], ns[1], ns[2]))
     if word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1:
-        return NewOrder(ns[0], itemsOf(ns))
+        return Some(NewOrder(ns[0], itemsOf(ns)))
     if word == "refund" and len(ns) == 1:
-        return NewRefund(ns[0])
-    return Unreadable
+        return Some(NewRefund(ns[0]))
+    return None
 
 fn perform(shop: Shop, r: Request) -> Outcome:
     match r:
@@ -109,21 +120,51 @@ fn perform(shop: Shop, r: Request) -> Outcome:
             return order(shop, customer, items)
         case NewRefund(id):
             return refund(shop, id)
-        case Unreadable:
-            return refuse(shop, "unreadable")
 
-fn answerText(a: Answer) -> Bytes:
-    match a:
-        case Welcome:
-            return "welcome"
-        case Stocked:
-            return "stocked"
-        case Sold(id, total):
-            return "order " + strconv.intText(id) + " costs " + strconv.intText(total)
-        case Refunded(total):
-            return "refunded " + strconv.intText(total)
-        case Refused(why):
-            return "refused: " + why
+fn performLine(shop: Shop, line: Bytes) -> Outcome:
+    match request(line):
+        case Some(r):
+            return perform(shop, r)
+        case None:
+            return refuse(shop, Unreadable)
+
+fn reason(p: Problem) -> Bytes:
+    match p:
+        case Unreadable:
+            return "unreadable"
+        case CustomerExists:
+            return "customer exists"
+        case TooManyCustomers:
+            return "too many customers"
+        case ProductExists:
+            return "product exists"
+        case UnknownCustomer:
+            return "unknown customer"
+        case UnknownProduct:
+            return "unknown product"
+        case TooFew:
+            return "not enough in stock"
+        case TooPoor:
+            return "not enough money"
+        case UnknownOrder:
+            return "unknown order"
+        case RefundedAlready:
+            return "refunded already"
+
+fn answerText(answer: Result[Answer, Problem]) -> Bytes:
+    match answer:
+        case Err(why):
+            return "refused: " + reason(why)
+        case Ok(a):
+            match a:
+                case Welcome:
+                    return "welcome"
+                case Stocked:
+                    return "stocked"
+                case Sold(id, total):
+                    return "order " + strconv.intText(id) + " costs " + strconv.intText(total)
+                case Refunded(total):
+                    return "refunded " + strconv.intText(total)
 
 # The shop and all that it said after the first n lines.
 type Day(shop: Shop, said: Bytes)
@@ -135,7 +176,7 @@ fn day(lines: List[Bytes], n: int) -> Day:
     before = day(lines, n - 1)
     if lines[n - 1] == "":
         return before
-    now = perform(before.shop, request(lines[n - 1]))
+    now = performLine(before.shop, lines[n - 1])
     return Day(now.shop, before.said + answerText(now.answer) + "\n")
 
 fn shop(input: Bytes) -> Bytes:
@@ -172,7 +213,7 @@ law moneyIsKept(shop: Shop, r: Request):
     ensure worth(perform(shop, r).shop) == worth(shop)
 
 law refundUndoesOrder(shop: Shop, customer: int, items: List[stock.Item]):
-    require order(shop, customer, items).answer is Sold
+    require order(shop, customer, items).answer is Ok
     after = refund(order(shop, customer, items).shop, len(shop.orders)).shop
     ensure after.shelves == shop.shelves and after.till == shop.till
     ensure map.get(after.money, customer, 0) == map.get(shop.money, customer, 0)
@@ -188,25 +229,25 @@ fn openShop() -> Shop:
 fn plain(status: int, body: Bytes) -> http.Response:
     return http.Response(status, http.Plain, body)
 
-# The number that follows a prefix in a path, or -1.
-fn idIn(path: Bytes, prefix: Bytes) -> int:
+# The number that follows a prefix in a path.
+fn idIn(path: Bytes, prefix: Bytes) -> Option[int]:
     rest = path[len(prefix):]
-    return strconv.number(rest) if path[:len(prefix)] == prefix and strconv.isNumber(rest) else -1
+    return Some(strconv.number(rest)) if path[:len(prefix)] == prefix and strconv.isNumber(rest) else None
 
 fn look(shop: Shop, r: http.Request) -> http.Response:
     customer = idIn(r.path, "/customer/")
-    if customer >= 0 and map.has(shop.money, customer):
-        return plain(200, strconv.intText(map.get(shop.money, customer, 0)))
+    if customer is Some and map.has(shop.money, customer.value):
+        return plain(200, strconv.intText(map.get(shop.money, customer.value, 0)))
     product = idIn(r.path, "/product/")
-    if product >= 0 and map.has(shop.shelves, product):
-        return plain(200, strconv.intText(stock.left(stock.product(shop.shelves, product))))
+    if product is Some and map.has(shop.shelves, product.value):
+        return plain(200, strconv.intText(stock.left(stock.product(shop.shelves, product.value))))
     return plain(404, "not found")
 
 fn act(shop: Shop, r: http.Request) -> http.Step[Shop]:
     if r.method != "POST" or r.path != "/":
         return http.Step(shop, plain(404, "not found"))
-    now = perform(shop, request(r.body))
-    return http.Step(now.shop, plain(409 if now.answer is Refused else 200, answerText(now.answer)))
+    now = performLine(shop, r.body)
+    return http.Step(now.shop, plain(409 if now.answer is Err else 200, answerText(now.answer)))
 
 service online = http.Server(openShop, look, act)
 

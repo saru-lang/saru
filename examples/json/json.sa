@@ -1,9 +1,8 @@
-impl char(s: Bytes, i: int) -> int:
-    ensure -1 <= result <= 255
-    ensure result == -1 or 0 <= i < len(s)
+impl char(s: Bytes, i: int) -> Option[int]:
+    ensure result is None or 0 <= result.value <= 255 and 0 <= i < len(s)
     if 0 <= i and i < len(s):
-        return s[i]
-    return -1
+        return Some(s[i])
+    return None
 
 impl isDigit(c: int) -> bool:
     return '0' <= c and c <= '9'
@@ -31,66 +30,52 @@ impl afterDigits(s: Bytes, at: int) -> int:
         i += 1
     return i
 
-impl afterInteger(s: Bytes, at: int) -> int:
-    ensure result == -1 or at < result <= len(s)
-    if char(s, at) == '0':
-        return at + 1
+impl afterInteger(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at < result.value <= len(s)
+    if char(s, at) == Some('0'):
+        return Some(at + 1)
     end = afterDigits(s, at)
-    if end == at:
-        return -1
-    return end
+    return Some(end) if end > at else None
 
-impl afterFraction(s: Bytes, at: int) -> int:
-    ensure result == -1 or at <= result <= len(s)
-    if char(s, at) != '.':
-        return at
+impl afterFraction(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at <= result.value <= len(s)
+    if char(s, at) != Some('.'):
+        return Some(at)
     end = afterDigits(s, at + 1)
-    if end == at + 1:
-        return -1
-    return end
+    return Some(end) if end > at + 1 else None
 
-impl afterExponent(s: Bytes, at: int) -> int:
-    ensure result == -1 or at <= result <= len(s)
-    e = char(s, at)
-    if e != 'e' and e != 'E':
-        return at
-    sign = char(s, at + 1)
+impl afterExponent(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at <= result.value <= len(s)
+    if char(s, at) != Some('e') and char(s, at) != Some('E'):
+        return Some(at)
     mut start = at + 1
-    if sign == '+' or sign == '-':
+    if char(s, at + 1) == Some('+') or char(s, at + 1) == Some('-'):
         start = at + 2
     end = afterDigits(s, start)
-    if end == start:
-        return -1
-    return end
+    return Some(end) if end > start else None
 
-impl afterNumber(s: Bytes, at: int) -> int:
-    ensure result == -1 or at < result <= len(s)
-    mut whole = -1
+impl afterNumber(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at < result.value <= len(s)
+    mut start = at
     if s[at] == '-':
-        whole = afterInteger(s, at + 1)
-    else:
-        whole = afterInteger(s, at)
-    if whole == -1:
-        return -1
-    part = afterFraction(s, whole)
-    if part == -1:
-        return -1
-    return afterExponent(s, part)
+        start = at + 1
+    whole = try afterInteger(s, start)
+    return afterExponent(s, try afterFraction(s, whole))
 
 impl isEscaped(c: int) -> bool:
     return c == '"' or c == '\\' or c == '/' or c == 'b' or c == 'f' or c == 'n' or c == 'r' or c == 't'
 
 impl isUnicode(s: Bytes, at: int) -> bool:
-    ensure not result or at + 4 <= len(s)
+    if at + 4 > len(s):
+        return false
     for k in range(4):
-        invariant all(isHex(char(s, at + j)) for j in range(k))
-        invariant at + k <= len(s)
-        if not isHex(char(s, at + k)):
+        invariant all(isHex(s[at + j]) for j in range(k))
+        if not isHex(s[at + k]):
             return false
     return true
 
-impl afterString(s: Bytes, at: int) -> int:
-    ensure result == -1 or at < result <= len(s) and s[result - 1] == '"'
+impl afterString(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at < result.value <= len(s) and s[result.value - 1] == '"'
     mut i = at
     while true:
         invariant at <= i <= len(s)
@@ -102,46 +87,38 @@ impl afterString(s: Bytes, at: int) -> int:
             invariant from <= i <= len(s)
             invariant afterString(s, i) == afterString(s, at)
             decreases len(s) - i
-            assert char(s, i) == s[i]
+            assert char(s, i) == Some(s[i])
             i += 1
-        c = char(s, i)
+        c = try char(s, i)
         if c == '"':
-            return i + 1
+            return Some(i + 1)
         if c != '\\':
-            return -1
-        e = char(s, i + 1)
+            return None
+        e = try char(s, i + 1)
         if isEscaped(e):
             i += 2
         else:
             if e != 'u' or not isUnicode(s, i + 2):
-                return -1
+                return None
             i += 6
 
-# The value that was read, if one was.
-fn read(r: Read) -> Json:
+# Whether r was written after what out had, and ends where end says. Of what
+# is no value anything may have been written.
+fn wrote(r: Option[Found], end: Option[int], before: Bytes, out: Bytes) -> bool:
     match r:
-        case Bad:
-            return Null
-        case Good(v, end):
-            return v
+        case Some(found):
+            return end == Some(found.end) and out == before + show(found.value)
+        case None:
+            return end is None
 
-# Where the reading ended, or -1.
-fn endOf(r: Read) -> int:
-    match r:
-        case Bad:
-            return -1
-        case Good(v, end):
-            return end
-
-fn copyWord(mut out: Bytes, s: Bytes, at: int, word: Bytes) -> int:
+fn copyWord(mut out: Bytes, s: Bytes, at: int, word: Bytes) -> Option[int]:
     require 0 <= at <= len(s) and 0 < len(word) <= 10
-    ensure result == (at + len(word) if s[at:at + len(word)] == word else -1)
-    ensure result == -1 or out == old(out) + word
-    ensure result <= len(s)
+    ensure result == (Some(at + len(word)) if s[at:at + len(word)] == word else None)
+    ensure result is None or out == old(out) + word and result.value <= len(s)
     if len(s) - at < len(word) or s[at:at + len(word)] != word:
-        return -1
+        return None
     out.append(word)
-    return at + len(word)
+    return Some(at + len(word))
 
 proof quoted(s: Bytes, from: int, to: int):
     require 0 <= from and from + 2 <= to <= len(s) and s[from] == '"' and s[to - 1] == '"'
@@ -149,55 +126,49 @@ proof quoted(s: Bytes, from: int, to: int):
     assert s[from:to - 1] == "\"" + s[from + 1:to - 1]
 
 # Reads a value and writes it at the end of out without spaces, in one pass.
-# What it wrote is of no use if the value turns out to be bad.
-fn copyValue(mut out: Bytes, s: Bytes, start: int, depth: int) -> int:
+fn copyValue(mut out: Bytes, s: Bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(s) and 0 <= depth
-    ensure result == endOf(readValue(s, start, depth)) and result <= len(s)
-    ensure result == -1 or out == old(out) + show(read(readValue(s, start, depth)))
+    ensure wrote(readValue(s, start, depth), result, old(out), out) and (result is None or result.value <= len(s))
     decreases len(s) - start, 1
     at = afterSpaces(s, start)
-    c = char(s, at)
-    if c == -1:
-        return -1
+    c = try char(s, at)
     if c == 'n':
         end = copyWord(mut out, s, at, "null")
-        assert end == endOf(readWord(s, at, "null", Null))
+        assert wrote(readWord(s, at, "null", Null), end, old(out), out)
         return end
     if c == 't':
         end = copyWord(mut out, s, at, "true")
-        assert end == endOf(readWord(s, at, "true", Bool(true)))
+        assert wrote(readWord(s, at, "true", Bool(true)), end, old(out), out)
         return end
     if c == 'f':
         end = copyWord(mut out, s, at, "false")
-        assert end == endOf(readWord(s, at, "false", Bool(false)))
+        assert wrote(readWord(s, at, "false", Bool(false)), end, old(out), out)
         return end
     if c == '"':
-        end = afterString(s, at + 1)
-        if end != -1:
-            proof:
-                quoted(s, at, end)
-            out.append(s[at:end])
-        return end
+        end = try afterString(s, at + 1)
+        proof:
+            quoted(s, at, end)
+        out.append(s[at:end])
+        return Some(end)
     if c == '[':
         if depth == 0:
-            return -1
+            return None
         first = afterSpaces(s, at + 1)
-        if char(s, first) == ']':
+        if char(s, first) == Some(']'):
             out.append("[]")
-            return first + 1
+            return Some(first + 1)
         return copyItems(mut out, s, at + 1, depth - 1)
     if c == '{':
         if depth == 0:
-            return -1
+            return None
         first = afterSpaces(s, at + 1)
-        if char(s, first) == '}':
+        if char(s, first) == Some('}'):
             out.append("{}")
-            return first + 1
+            return Some(first + 1)
         return copyMembers(mut out, s, at + 1, depth - 1)
-    end = afterNumber(s, at)
-    if end != -1:
-        out.append(s[at:end])
-    return end
+    end = try afterNumber(s, at)
+    out.append(s[at:end])
+    return Some(end)
 
 # Appending to a list changes nothing of how its start is written.
 proof sameItems(a: List[Json], v: Json, n: int):
@@ -218,10 +189,9 @@ proof lastMember(a: List[Member], m: Member):
     ensure showMembers(a + [m], len(a) + 1) == showMembers(a, len(a)) + ("," if len(a) > 0 else "") + "\"" + m.key + "\":" + show(m.value)
     sameMembers(a, m, len(a))
 
-fn copyItems(mut out: Bytes, s: Bytes, start: int, depth: int) -> int:
+fn copyItems(mut out: Bytes, s: Bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(s) and 0 <= depth
-    ensure result == endOf(readItems(s, start, depth, [])) and result <= len(s)
-    ensure result == -1 or out == old(out) + show(read(readItems(s, start, depth, [])))
+    ensure wrote(readItems(s, start, depth, []), result, old(out), out) and (result is None or result.value <= len(s))
     decreases len(s) - start, 2
     out.push('[')
     proof:
@@ -232,45 +202,39 @@ fn copyItems(mut out: Bytes, s: Bytes, start: int, depth: int) -> int:
         invariant readItems(s, at, depth, done) == readItems(s, start, depth, [])
         invariant out == old(out) + "[" + showItems(done, len(done)) + ("," if len(done) > 0 else "")
         decreases len(s) - at
+        end = try copyValue(mut out, s, at, depth)
         proof:
-            value = read(readValue(s, at, depth))
-        end = copyValue(mut out, s, at, depth)
-        if end == -1:
-            return -1
-        proof:
+            value = readValue(s, at, depth).value.value
             sameItems(done, value, len(done))
             done = done + [value]
         assert out == old(out) + "[" + showItems(done, len(done))
         next = afterSpaces(s, end)
-        c = char(s, next)
+        c = try char(s, next)
         if c == ']':
             out.push(']')
-            return next + 1
+            return Some(next + 1)
         if c != ',':
-            return -1
+            return None
         out.push(',')
         at = next + 1
 
 # What reading members comes to once the first of them was read.
 proof oneMember(s: Bytes, from: int, depth: int, done: List[Member], at: int, quote: int, colon: int, value: Json, end: int):
-    require at == afterSpaces(s, from) and char(s, at) == '"'
-    require quote == afterString(s, at + 1) and quote != -1
-    require colon == afterSpaces(s, quote) and char(s, colon) == ':'
-    require readValue(s, colon + 1, depth) == Good(value, end)
+    require at == afterSpaces(s, from) and char(s, at) == Some('"')
+    require afterString(s, at + 1) == Some(quote)
+    require colon == afterSpaces(s, quote) and char(s, colon) == Some(':')
+    require readValue(s, colon + 1, depth) == Some(Found(value, end))
     ensure readMembers(s, from, depth, done) == moreMembers(s, afterSpaces(s, end), depth, done + [Member(s[at + 1:quote - 1], value)])
     pass
 
-fn moreMembers(s: Bytes, next: int, depth: int, done: List[Member]) -> Read:
-    if char(s, next) == ',':
+fn moreMembers(s: Bytes, next: int, depth: int, done: List[Member]) -> Option[Found]:
+    if char(s, next) == Some(','):
         return readMembers(s, next + 1, depth, done)
-    if char(s, next) == '}':
-        return Good(Object(done), next + 1)
-    return Bad
+    return Some(Found(Object(done), next + 1)) if char(s, next) == Some('}') else None
 
-fn copyMembers(mut out: Bytes, s: Bytes, start: int, depth: int) -> int:
+fn copyMembers(mut out: Bytes, s: Bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(s) and 0 <= depth
-    ensure result == endOf(readMembers(s, start, depth, [])) and result <= len(s)
-    ensure result == -1 or out == old(out) + show(read(readMembers(s, start, depth, [])))
+    ensure wrote(readMembers(s, start, depth, []), result, old(out), out) and (result is None or result.value <= len(s))
     decreases len(s) - start, 2
     out.push('{')
     proof:
@@ -282,43 +246,41 @@ fn copyMembers(mut out: Bytes, s: Bytes, start: int, depth: int) -> int:
         invariant out == old(out) + "{" + showMembers(done, len(done)) + ("," if len(done) > 0 else "")
         decreases len(s) - from
         at = afterSpaces(s, from)
-        if char(s, at) != '"':
-            return -1
-        quote = afterString(s, at + 1)
-        if quote == -1:
-            return -1
+        if char(s, at) != Some('"'):
+            return None
+        quote = try afterString(s, at + 1)
         proof:
             quoted(s, at, quote)
         colon = afterSpaces(s, quote)
-        if char(s, colon) != ':':
-            return -1
+        if char(s, colon) != Some(':'):
+            return None
         out.append(s[at:quote])
         out.push(':')
-        proof:
-            member = Member(s[at + 1:quote - 1], read(readValue(s, colon + 1, depth)))
-        end = copyValue(mut out, s, colon + 1, depth)
-        if end == -1:
-            return -1
-        assert readValue(s, colon + 1, depth) == Good(member.value, end)
+        end = try copyValue(mut out, s, colon + 1, depth)
         next = afterSpaces(s, end)
-        c = char(s, next)
         proof:
+            member = Member(s[at + 1:quote - 1], readValue(s, colon + 1, depth).value.value)
             oneMember(s, from, depth, done, at, quote, colon, member.value, end)
             lastMember(done, member)
             done = done + [member]
         assert out == old(out) + "{" + showMembers(done, len(done))
+        c = try char(s, next)
         if c == '}':
             out.push('}')
-            return next + 1
+            assert readMembers(s, start, depth, []) == Some(Found(Object(done), next + 1))
+            return Some(next + 1)
         if c != ',':
-            return -1
+            return None
         out.push(',')
         from = next + 1
 
 impl compact(input: Bytes) -> Bytes:
     mut out: Bytes = []
-    end = copyValue(mut out, input, 0, deepest)
-    if end == -1 or afterSpaces(input, end) < len(input):
-        return "not JSON\n"
-    out.push('\n')
-    return out
+    match copyValue(mut out, input, 0, deepest):
+        case Some(end):
+            if afterSpaces(input, end) < len(input):
+                return "not JSON\n"
+            out.push('\n')
+            return out
+        case None:
+            return "not JSON\n"

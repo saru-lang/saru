@@ -76,47 +76,49 @@ struct Store:
         ensure result == Shop([], [], [], 0)
         return Store(map.Map[int, int].new(), map.Map[int, stock.Product].new(), Book.new(), 0)
 
-    fn addCustomer(mut self, id: int, money: int) -> Answer:
+    fn addCustomer(mut self, id: int, money: int) -> Result[Answer, Problem]:
         require 0 <= money <= limit
         ensure Outcome(self, result) == addCustomer(old(self), id, money)
         proof:
             fairAfterCustomer(self, id, money)
-        if self.money.find(id) >= 0:
-            return Refused("customer exists")
+        if self.money.find(id) is Some:
+            return Err(CustomerExists)
         if self.money.len() >= limit:
-            return Refused("too many customers")
+            return Err(TooManyCustomers)
         self.money.add(id, money)
-        return Welcome
+        return Ok(Welcome)
 
-    fn addProduct(mut self, id: int, price: int, count: int) -> Answer:
+    fn addProduct(mut self, id: int, price: int, count: int) -> Result[Answer, Problem]:
         require 0 <= price <= limit and 0 <= count <= limit
         ensure Outcome(self, result) == addProduct(old(self), id, price, count)
         proof:
             fairAfterProduct(self, id, price, count)
-        if self.shelves.find(id) >= 0:
-            return Refused("product exists")
+        if self.shelves.find(id) is Some:
+            return Err(ProductExists)
         self.shelves.add(id, stock.Product(price, count, 0))
-        return Stocked
+        return Ok(Stocked)
 
-    fn order(mut self, customer: int, items: List[stock.Item]) -> Answer:
+    fn order(mut self, customer: int, items: List[stock.Item]) -> Result[Answer, Problem]:
         require stock.small(items) and 0 <= customer <= limit
         ensure Outcome(self, result) == order(old(self), customer, items)
         proof:
             before = self
             fairAfterOrder(before, customer, items)
-        at = self.money.find(customer)
-        if at < 0:
-            return Refused("unknown customer")
+        account = self.money.find(customer)
+        if account is None:
+            return Err(UnknownCustomer)
+        at = account.value
         held = self.money.entries()[at].value
-        total = stock.sellItems(mut self.shelves, items)
-        if total == -1:
-            proof:
-                orderOfUnknown(before, customer, items)
-            return Refused("unknown product")
-        if total == -2:
+        sold = stock.sellItems(mut self.shelves, items)
+        if sold is Err:
+            if sold.why is UnknownProduct:
+                proof:
+                    orderOfUnknown(before, customer, items)
+                return Err(UnknownProduct)
             proof:
                 orderWithoutStock(before, customer, items)
-            return Refused("not enough in stock")
+            return Err(TooFew)
+        total = sold.value
         assert held == map.get(before.money, customer, 0)
         proof:
             orderWithStock(before, customer, items, total)
@@ -124,30 +126,31 @@ struct Store:
             proof:
                 stock.canGiveBack(before.shelves, items)
             stock.takeBackItems(mut self.shelves, items)
-            return Refused("not enough money")
+            return Err(TooPoor)
         proof:
             bounded(before, at)
             paid(before.money, customer, -total)
         self.money.setValue(at, held - total)
         self.till += total
         self.orders.add(customer, items, total)
-        return Sold(self.orders.len() - 1, total)
+        return Ok(Sold(self.orders.len() - 1, total))
 
-    fn refund(mut self, id: int) -> Answer:
+    fn refund(mut self, id: int) -> Result[Answer, Problem]:
         ensure Outcome(self, result) == refund(old(self), id)
         proof:
             before = self
             fairAfterRefund(before, id)
         if id < 0 or id >= self.orders.len():
-            return Refused("unknown order")
+            return Err(UnknownOrder)
         slip = self.orders.slip(id)
         if slip.refunded:
-            return Refused("refunded already")
+            return Err(RefundedAlready)
         total = slip.total
         assert fits(before, before.orders[id])
         proof:
             part(before.orders, 0, id, len(before.orders))
-        at = self.money.find(slip.customer)
+        account = self.money.find(slip.customer)
+        at = account.value
         proof:
             bounded(before, at)
             paid(before.money, slip.customer, total)
@@ -155,44 +158,40 @@ struct Store:
         stock.takeBackItems(mut self.shelves, self.orders.items(id))
         self.till -= total
         self.orders.markRefunded(id)
-        return Refunded(total)
+        return Ok(Refunded(total))
 
-    # The money that a customer has, or -1.
-    fn moneyOf(self, id: int) -> int:
-        ensure result == (map.get(self.money, id, 0) if map.has(self.money, id) else -1)
-        ensure map.has(self.money, id) == (result >= 0)
-        at = self.money.find(id)
-        if at < 0:
-            return -1
+    # The money that a customer has.
+    fn moneyOf(self, id: int) -> Option[int]:
+        ensure result == (Some(map.get(self.money, id, 0)) if map.has(self.money, id) else None)
+        ensure result is None or result.value >= 0
+        at = try self.money.find(id)
         assert self.money[at].value >= 0
-        return self.money.entries()[at].value
+        return Some(self.money.entries()[at].value)
 
-    # The units of a product that can be bought, or -1.
-    fn leftOf(self, id: int) -> int:
-        ensure result == (stock.left(stock.product(self.shelves, id)) if map.has(self.shelves, id) else -1)
-        ensure map.has(self.shelves, id) == (result >= 0)
-        at = self.shelves.find(id)
-        if at < 0:
-            return -1
+    # The units of a product that can be bought.
+    fn leftOf(self, id: int) -> Option[int]:
+        ensure result == (Some(stock.left(stock.product(self.shelves, id))) if map.has(self.shelves, id) else None)
+        ensure result is None or result.value >= 0
+        at = try self.shelves.find(id)
         assert 0 <= self.shelves[at].value.sold <= self.shelves[at].value.supplied
         p = self.shelves.entries()[at].value.clone()
-        return p.supplied - p.sold
+        return Some(p.supplied - p.sold)
 
 proof orderOfUnknown(shop: Shop, customer: int, items: List[stock.Item]):
     require map.has(shop.money, customer) and not stock.known(shop.shelves, items)
-    ensure order(shop, customer, items) == refuse(shop, "unknown product")
+    ensure order(shop, customer, items) == refuse(shop, UnknownProduct)
     assert not all(map.has(shop.shelves, i.product) for i in items)
 
 proof orderWithoutStock(shop: Shop, customer: int, items: List[stock.Item]):
     require map.has(shop.money, customer) and stock.known(shop.shelves, items) and not stock.available(shop.shelves, items)
-    ensure order(shop, customer, items) == refuse(shop, "not enough in stock")
+    ensure order(shop, customer, items) == refuse(shop, TooFew)
     assert all(map.has(shop.shelves, i.product) for i in items)
 
 proof orderWithStock(shop: Shop, customer: int, items: List[stock.Item], total: int):
     require map.has(shop.money, customer) and stock.known(shop.shelves, items) and stock.available(shop.shelves, items)
     require total == stock.cost(shop.shelves, items)
-    ensure total <= map.get(shop.money, customer, 0) or order(shop, customer, items) == refuse(shop, "not enough money")
-    ensure total > map.get(shop.money, customer, 0) or order(shop, customer, items) == Outcome(Shop(pay(shop.money, customer, -total), stock.sell(shop.shelves, items), shop.orders + [Order(customer, items, total, false)], shop.till + total), Sold(len(shop.orders), total))
+    ensure total <= map.get(shop.money, customer, 0) or order(shop, customer, items) == refuse(shop, TooPoor)
+    ensure total > map.get(shop.money, customer, 0) or order(shop, customer, items) == Outcome(Shop(pay(shop.money, customer, -total), stock.sell(shop.shelves, items), shop.orders + [Order(customer, items, total, false)], shop.till + total), Ok(Sold(len(shop.orders), total)))
     assert all(map.has(shop.shelves, i.product) for i in items)
 
 # All sums of money stay far below what an i64 holds.
@@ -269,16 +268,16 @@ proof firstPart(line: Bytes, end: int):
     assert line[end:][1:] == line[end + 1:]
 
 # A request once its amounts are read.
-fn asked(word: Bytes, ns: List[int]) -> Request:
+fn asked(word: Bytes, ns: List[int]) -> Option[Request]:
     if word == "customer" and len(ns) == 2:
-        return NewCustomer(ns[0], ns[1])
+        return Some(NewCustomer(ns[0], ns[1]))
     if word == "product" and len(ns) == 3:
-        return NewProduct(ns[0], ns[1], ns[2])
+        return Some(NewProduct(ns[0], ns[1], ns[2]))
     if word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1:
-        return NewOrder(ns[0], itemsOf(ns))
+        return Some(NewOrder(ns[0], itemsOf(ns)))
     if word == "refund" and len(ns) == 1:
-        return NewRefund(ns[0])
-    return Unreadable
+        return Some(NewRefund(ns[0]))
+    return None
 
 proof asks(line: Bytes, ns: List[int]):
     require all(amount(p) for p in strings.split(line, ',')[1:])
@@ -289,12 +288,12 @@ proof asks(line: Bytes, ns: List[int]):
 
 proof asksNothing(line: Bytes):
     require not all(amount(p) for p in strings.split(line, ',')[1:])
-    ensure request(line) == Unreadable
+    ensure request(line) is None
     pass
 
 proof asksOrder(word: Bytes, ns: List[int]):
     require word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1
-    ensure asked(word, ns) == NewOrder(ns[0], itemsOf(ns))
+    ensure asked(word, ns) == Some(NewOrder(ns[0], itemsOf(ns)))
     pass
 
 proof asksElse(word: Bytes, ns: List[int]):
@@ -302,11 +301,11 @@ proof asksElse(word: Bytes, ns: List[int]):
     require word != "refund" or len(ns) != 1
     require word != "customer" or len(ns) != 2
     require word != "product" or len(ns) != 3
-    ensure asked(word, ns) == Unreadable
+    ensure asked(word, ns) is None
     pass
 
-fn performLine(mut store: Store, mut desk: Desk, line: Bytes) -> Answer:
-    ensure Outcome(store, result) == perform(old(store), request(line))
+fn handle(mut store: Store, mut desk: Desk, line: Bytes) -> Result[Answer, Problem]:
+    ensure Outcome(store, result) == performLine(old(store), line)
     end = strings.partEnd(line, ',')
     word = line[:end]
     proof:
@@ -315,7 +314,7 @@ fn performLine(mut store: Store, mut desk: Desk, line: Bytes) -> Answer:
     if not readable:
         proof:
             asksNothing(line)
-        return Refused("unreadable")
+        return Err(Unreadable)
     proof:
         asks(line, desk.ns)
     assert request(line) == asked(word, desk.ns)
@@ -328,36 +327,38 @@ fn performLine(mut store: Store, mut desk: Desk, line: Bytes) -> Answer:
             smallItems(desk.ns)
         return store.order(desk.ns[0], desk.items)
     if word == "refund" and n == 1:
-        assert request(line) == NewRefund(desk.ns[0])
+        assert request(line) == Some(NewRefund(desk.ns[0]))
         return store.refund(desk.ns[0])
     if word == "customer" and n == 2:
-        assert request(line) == NewCustomer(desk.ns[0], desk.ns[1])
+        assert request(line) == Some(NewCustomer(desk.ns[0], desk.ns[1]))
         return store.addCustomer(desk.ns[0], desk.ns[1])
     if word == "product" and n == 3:
-        assert request(line) == NewProduct(desk.ns[0], desk.ns[1], desk.ns[2])
+        assert request(line) == Some(NewProduct(desk.ns[0], desk.ns[1], desk.ns[2]))
         return store.addProduct(desk.ns[0], desk.ns[1], desk.ns[2])
     proof:
         asksElse(word, desk.ns)
-    return Refused("unreadable")
+    return Err(Unreadable)
 
-fn writeAnswer(mut out: Bytes, a: Answer):
-    ensure out == old(out) + answerText(a)
-    match a:
-        case Welcome:
-            out.append("welcome")
-        case Stocked:
-            out.append("stocked")
-        case Sold(id, total):
-            out.append("order ")
-            strconv.appendInt(mut out, id)
-            out.append(" costs ")
-            strconv.appendInt(mut out, total)
-        case Refunded(total):
-            out.append("refunded ")
-            strconv.appendInt(mut out, total)
-        case Refused(why):
+fn writeAnswer(mut out: Bytes, answer: Result[Answer, Problem]):
+    ensure out == old(out) + answerText(answer)
+    match answer:
+        case Err(why):
             out.append("refused: ")
-            out.append(why)
+            out.append(reason(why))
+        case Ok(a):
+            match a:
+                case Welcome:
+                    out.append("welcome")
+                case Stocked:
+                    out.append("stocked")
+                case Sold(id, total):
+                    out.append("order ")
+                    strconv.appendInt(mut out, id)
+                    out.append(" costs ")
+                    strconv.appendInt(mut out, total)
+                case Refunded(total):
+                    out.append("refunded ")
+                    strconv.appendInt(mut out, total)
 
 proof sameDay(done: List[Bytes], more: List[Bytes], n: int):
     require n <= len(done)
@@ -369,8 +370,8 @@ proof sameDay(done: List[Bytes], more: List[Bytes], n: int):
 # What one more line does to the day before it.
 proof nextDay(done: List[Bytes], line: Bytes):
     ensure line != "" or day(done + [line], len(done) + 1) == day(done, len(done))
-    ensure line == "" or day(done + [line], len(done) + 1).shop == perform(day(done, len(done)).shop, request(line)).shop
-    ensure line == "" or day(done + [line], len(done) + 1).said == day(done, len(done)).said + answerText(perform(day(done, len(done)).shop, request(line)).answer) + "\n"
+    ensure line == "" or day(done + [line], len(done) + 1).shop == performLine(day(done, len(done)).shop, line).shop
+    ensure line == "" or day(done + [line], len(done) + 1).said == day(done, len(done)).said + answerText(performLine(day(done, len(done)).shop, line).answer) + "\n"
     sameDay(done, [line], len(done))
 
 impl shop(input: Bytes) -> Bytes:
@@ -388,7 +389,7 @@ impl shop(input: Bytes) -> Bytes:
         end = strings.partEnd(rest, '\n')
         line = rest[:end]
         if end > 0:
-            answer = performLine(mut store, mut desk, line)
+            answer = handle(mut store, mut desk, line)
             writeAnswer(mut out, answer)
             out.push('\n')
         proof:
@@ -434,7 +435,7 @@ proof part(orders: List[Order], product: int, at: int, n: int):
 # Paying changes one account.
 proof paid(money: map.Map[int, int], customer: int, amount: int):
     require map.has(money, customer)
-    ensure pay(money, customer, amount) == set(money, map.find(money, customer, len(money)), map.Entry(customer, map.get(money, customer, 0) + amount))
+    ensure pay(money, customer, amount) == set(money, map.find(money, customer, len(money)).value, map.Entry(customer, map.get(money, customer, 0) + amount))
     ensure sum(e.value for e in pay(money, customer, amount)) == sum(e.value for e in money) + amount
     pass
 
@@ -453,8 +454,6 @@ proof moneyIsKept(shop: Shop, r: Request):
         case NewCustomer(id, money):
             pass
         case NewProduct(id, price, count):
-            pass
-        case Unreadable:
             pass
 
 proof refundUndoesOrder(shop: Shop, customer: int, items: List[stock.Item]):
@@ -509,7 +508,7 @@ proof fairWithOrder(shop: Shop, o: Order, after: Shop):
 proof fairAfterOrder(shop: Shop, customer: int, items: List[stock.Item]):
     require fair(shop) and stock.small(items)
     ensure fair(order(shop, customer, items).shop)
-    if order(shop, customer, items).answer is Sold:
+    if order(shop, customer, items).answer is Ok:
         o = Order(customer, items, stock.cost(shop.shelves, items), false)
         stock.costPositive(shop.shelves, items, len(items))
         fairWithOrder(shop, o, order(shop, customer, items).shop)
@@ -536,7 +535,7 @@ proof fairWithRefund(shop: Shop, id: int, o: Order, after: Shop):
 proof fairAfterRefund(shop: Shop, id: int):
     require fair(shop)
     ensure fair(refund(shop, id).shop)
-    if refund(shop, id).answer is Refunded:
+    if refund(shop, id).answer is Ok:
         fairWithRefund(shop, id, shop.orders[id], refund(shop, id).shop)
 
 # No order holds a product that there is not.
@@ -582,7 +581,7 @@ proof fairWithCustomer(shop: Shop, e: map.Entry[int, int], after: Shop):
 proof fairAfterCustomer(shop: Shop, id: int, money: int):
     require fair(shop) and 0 <= money <= limit
     ensure fair(addCustomer(shop, id, money).shop)
-    if addCustomer(shop, id, money).answer is Welcome:
+    if addCustomer(shop, id, money).answer is Ok:
         fairWithCustomer(shop, map.Entry(id, money), addCustomer(shop, id, money).shop)
 
 fn inBounds(r: Request) -> bool:
@@ -594,8 +593,6 @@ fn inBounds(r: Request) -> bool:
         case NewOrder(customer, items):
             return stock.small(items)
         case NewRefund(id):
-            return true
-        case Unreadable:
             return true
 
 proof smallItems(ns: List[int]):
@@ -612,14 +609,18 @@ proof amountsInBounds(given: List[Bytes]):
         assert amount(given[k])
         strconv.numberPositive(given[k], len(given[k]))
 
+proof askedInBounds(word: Bytes, ns: List[int]):
+    require all(0 <= n <= limit for n in ns)
+    ensure asked(word, ns) is None or inBounds(asked(word, ns).value)
+    if word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1:
+        smallItems(ns)
+
 proof requestInBounds(line: Bytes):
-    ensure inBounds(request(line))
-    given = strings.split(line, ',')[1:]
-    ns = [strconv.number(p) for p in given]
-    if all(amount(p) for p in given):
-        amountsInBounds(given)
-        if len(ns) < 1000 and len(ns) % 2 == 1:
-            smallItems(ns)
+    ensure request(line) is None or inBounds(request(line).value)
+    if all(amount(p) for p in strings.split(line, ',')[1:]):
+        ns = [strconv.number(p) for p in strings.split(line, ',')[1:]]
+        asks(line, ns)
+        askedInBounds(strings.split(line, ',')[0], ns)
 
 proof fairAfter(shop: Shop, r: Request):
     require fair(shop) and inBounds(r)
@@ -633,8 +634,13 @@ proof fairAfter(shop: Shop, r: Request):
             fairAfterOrder(shop, customer, items)
         case NewRefund(id):
             fairAfterRefund(shop, id)
-        case Unreadable:
-            pass
+
+proof fairAfterLine(shop: Shop, line: Bytes):
+    require fair(shop)
+    ensure fair(performLine(shop, line).shop)
+    requestInBounds(line)
+    if request(line) is Some:
+        fairAfter(shop, request(line).value)
 
 proof alwaysFair(lines: List[Bytes], n: int):
     require 0 <= n <= len(lines)
@@ -642,8 +648,7 @@ proof alwaysFair(lines: List[Bytes], n: int):
     decreases n
     if n > 0:
         alwaysFair(lines, n - 1)
-        requestInBounds(lines[n - 1])
-        fairAfter(day(lines, n - 1).shop, request(lines[n - 1]))
+        fairAfterLine(day(lines, n - 1).shop, lines[n - 1])
     else:
         assert fair(Shop([], [], [], 0))
 

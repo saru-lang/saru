@@ -27,7 +27,7 @@ fn allKnown(shelves: map.Map[int, Product], items: List[Item]) -> bool:
     ensure result == known(shelves, items)
     for i in range(len(items)):
         invariant all(map.has(shelves, items[k].product) for k in range(i))
-        if shelves.find(items[i].product) < 0:
+        if shelves.find(items[i].product) is None:
             return false
     return true
 
@@ -89,7 +89,8 @@ impl takeBackItems(mut shelves: map.Map[int, Product], items: List[Item]):
         invariant shelves == takeBack(before, items[:i])
         proof:
             map.findByKeys(before, shelves, items[i].product, len(before))
-        at = shelves.find(items[i].product)
+        found = shelves.find(items[i].product)
+        at = found.value
         p = shelves.entries()[at].value.clone()
         proof:
             wantedSmall(items, items[i].product, i)
@@ -172,12 +173,12 @@ proof unknownAt(shelves: Shelves, items: List[Item], n: int):
 
 # The fields of the entry for a product after some items are sold.
 proof soldSoFar(shelves: Shelves, items: List[Item], id: int, at: int):
-    require map.unique(shelves) and at == map.find(shelves, id, len(shelves)) and at >= 0
-    ensure map.find(sell(shelves, items), id, len(shelves)) == at and at < len(shelves)
+    require map.unique(shelves) and map.find(shelves, id, len(shelves)) == Some(at)
+    ensure map.find(sell(shelves, items), id, len(shelves)) == Some(at) and at < len(shelves)
     ensure sell(shelves, items)[at].value == product(shelves, id).with(sold = product(shelves, id).sold + wanted(items, id))
     map.findByKeys(shelves, sell(shelves, items), id, len(shelves))
 
-impl sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> int:
+impl sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> Result[int, Problem]:
     proof:
         before = shelves
         nothingSold(before, items)
@@ -189,13 +190,14 @@ impl sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> int:
         proof:
             canGiveBack(before, items[:i])
             map.findByKeys(before, shelves, items[i].product, len(before))
-        at = shelves.find(items[i].product)
+        found = shelves.find(items[i].product)
         count = items[i].count
-        if at < 0:
+        if found is None:
             proof:
                 unknownAt(before, items, i)
             takeBackItems(mut shelves, items[:i])
-            return -1
+            return Err(UnknownProduct)
+        at = found.value
         proof:
             soldSoFar(before, items[:i], items[i].product, at)
         p = shelves.entries()[at].value.clone()
@@ -205,8 +207,8 @@ impl sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> int:
                 notEnough(before, items, i)
             takeBackItems(mut shelves, items[:i])
             if not allKnown(shelves, items):
-                return -1
-            return -2
+                return Err(UnknownProduct)
+            return Err(TooFew)
         proof:
             wantedSmall(items, items[i].product, i)
             enoughWith(before, items, i)
@@ -218,7 +220,7 @@ impl sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> int:
         assert shelves[at] == moreSold(sell(before, items[:i])[at], count)
         n += p.price * count
     assert items[:len(items)] == items
-    return n
+    return Ok(n)
 
 proof canGiveBack(before: Shelves, items: List[Item]):
     inOrderAfterSelling(before, items)
