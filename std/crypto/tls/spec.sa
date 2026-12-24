@@ -1,11 +1,12 @@
-# The side of a client in TLS 1.3, after RFC 8446. It touches no network: it
-# says what to send, and is told what came.
+# Both sides of TLS 1.3, after RFC 8446. It touches no network: it says what to
+# send, and is told what came.
 #
-#   start      gives the first bytes to send
+#   start      gives a client the first bytes to send
+#   meet       gives a server its answer to them
 #   receive    is given whatever came, and gives data once the connection is open
 #   send       gives the bytes that carry data
 #
-# It offers one set of methods: X25519 to agree on a key, ChaCha20 with Poly1305
+# It knows one set of methods: X25519 to agree on a key, ChaCha20 with Poly1305
 # to encrypt and SHA-256. The server must show a certificate for the host. No
 # time that anything here takes is proved not to tell a secret.
 
@@ -17,6 +18,7 @@ use std.crypto.sha256
 use std.crypto.sha512
 use std.crypto.x509
 use std.encoding.binary
+use std.encoding.pem
 use std.internal.sealed
 
 # One direction: the secret that its keys come from, and how many records have
@@ -25,9 +27,10 @@ type Side(secret: Bytes, key: Bytes, nonce: Bytes, count: int)
 
 # What is waited for. Data flows only when it is open.
 type Stage = Hello | Extensions | Certificates | Proof | Finish | Open
-    | Closed  # the server has said that no more comes
+    | Confirm  # a server waits for the client to show that it saw the same messages
+    | Closed  # the other side has said that no more comes
     | Broken(why: Why)
-type Why = Refused  # the server gave up
+type Why = Refused  # the other side gave up
     | Wrong  # a message that is not as it must be
     | Forged  # somebody changed or made up what came
     | Untrusted(why: x509.Problem)
@@ -36,6 +39,8 @@ type Why = Refused  # the server gave up
 # seen is all messages of the greeting so far, and secret what the next keys
 # come from. input is the start of a record of which the rest has not come, and
 # message the start of a message.
+# A server has no host, and in Confirm its secret is the one from which the keys
+# of the client come next.
 type Tls(stage: Stage, host: Bytes, seen: Bytes, secret: Bytes, key: x509.Key, ours: Side, theirs: Side, input: Bytes, message: Bytes)
 
 # The state after something came, what to send now, and the data that came.
@@ -139,7 +144,7 @@ private fn hello(host: Bytes, chance: Bytes, public: Bytes) -> Bytes:
     return [1] + binary.asBig(len(body), 3) + body
 
 fn isSound(t: Tls) -> bool:
-    return 0 < len(t.host) <= 253 and len(t.secret) == 32 and isSide(t.ours) and isSide(t.theirs)
+    return len(t.host) <= 253 and len(t.secret) == 32 and isSide(t.ours) and isSide(t.theirs)
         and len(t.input) < 65540 and len(t.message) < longest
 
 # chance and secret are 32 bytes each that nobody can foresee and that never
@@ -255,6 +260,13 @@ private fn finished(r: Received, m: Bytes) -> Received:
             theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32))),
         r.reply + wrapped(t.ours, greetingKind, [20, 0, 0, 32] + finish(t.ours.secret, seen)), r.data)
 
+# The client has shown that it saw the same messages.
+private fn confirmed(r: Received, m: Bytes) -> Received:
+    t = r.state
+    if m[0] != 20 or m[4:] != finish(t.theirs.secret, t.seen):
+        return broken(r, Forged)
+    return r.with(state = t.with(stage = Open, seen = "", secret = zeros(32), theirs = side(t.secret)))
+
 private fn renewed(s: Side) -> Side:
     return side(derived(s.secret, "traffic upd", "", 32))
 
@@ -286,6 +298,8 @@ private fn answer(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert],
             return proved(r, m)
         case Finish:
             return finished(r, m) if isLast else broken(r, Wrong)
+        case Confirm:
+            return confirmed(r, m) if isLast else broken(r, Wrong)
         case Open:
             if m[0] == 4:
                 return r  # a ticket for a later visit, which is not used
@@ -357,20 +371,20 @@ fn receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> r: Receiv
 type Sent(state: Tls, reply: Bytes)
 
 # The records that carry the first n pieces of data.
-private fn pieces(s: Side, data: Bytes, n: int) -> Bytes:
+private fn pieces(s: Side, kind: int, data: Bytes, n: int) -> Bytes:
     decreases n
     require isSide(s) and 0 <= n and s.count + n <= limit
-    require n == (len(data) + pieceLimit - 1) // pieceLimit
+    require 0 < kind < 256 and n == (len(data) + pieceLimit - 1) // pieceLimit
     if n <= 0:
         return ""
-    return pieces(s, data, n - 1) + wrapped(s.with(count = s.count + n - 1), dataKind, data[pieceLimit * (n - 1):pieceLimit * n])
+    return pieces(s, kind, data, n - 1) + wrapped(s.with(count = s.count + n - 1), kind, data[pieceLimit * (n - 1):pieceLimit * n])
 
 fn send(t: Tls, data: Bytes) -> r: Sent:
     require isSound(t) and t.stage is Open
     n = (len(data) + pieceLimit - 1) // pieceLimit
     if t.ours.count + n > limit:
         return Sent(t.with(stage = Broken(Worn)), "")
-    return Sent(t.with(ours = t.ours.with(count = t.ours.count + n)), pieces(t.ours, data, n))
+    return Sent(t.with(ours = t.ours.with(count = t.ours.count + n)), pieces(t.ours, dataKind, data, n))
 
 # Tells the server that no more comes.
 fn finishSending(t: Tls) -> r: Sent:
@@ -392,3 +406,174 @@ law noDataTooEarly(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
 law allConcat(a: Bytes, b: Bytes):
     require all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
     ensure all(0 <= x < 256 for x in a + b)
+
+# The side of a server
+
+# The certificates to show, its own first and each issued by the next, and the
+# key of the first.
+type Identity(chain: List[Bytes], key: x509.Private)
+
+# From two files with blocks of PEM. None unless the key is that of the first
+# certificate.
+fn identity(certificates: Bytes, key: Bytes) -> Option[Identity]:
+    chain = pem.read(certificates, "CERTIFICATE")
+    own = try x509.readKey(key)
+    if not 1 <= len(chain) <= 10 or any(len(c) > 10000 for c in chain):
+        return None
+    first = try x509.read(chain[0])
+    return Some(Identity(chain, own)) if first.key == x509.public(own) else None
+
+fn isFit(id: Identity) -> bool:
+    return len(id.chain) <= 10 and all(len(c) <= 10000 for c in id.chain)
+
+# What a client offers: its public key for X25519, the kinds of signatures it
+# can check, and a text that it wants to see again.
+type Offer(public: Bytes, kinds: Bytes, session: Bytes)
+
+# Why a client is turned away, as the number of an alert.
+private const unexpected = 10
+private const noCommon = 40
+private const unreadable = 50
+private const otherVersion = 70
+
+# What a client has sent holds its whole first message, which fills the records
+# up to end, or a part of it, or something else.
+private type First = Whole(message: Bytes, end: int) | Part | Other(alert: int)
+
+# got is what the records before at carry.
+private fn firstOf(s: Bytes, at: int, got: Bytes) -> First:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    if len(got) >= 4:
+        length = 4 + binary.big(got, 1, 3)
+        if got[0] != 1 or length >= longest or len(got) > length:
+            return Other(unexpected)
+        if len(got) == length:
+            return Whole(got, at)
+    if at < 0 or at + 5 > len(s):
+        return Part
+    end = at + 5 + binary.big(s, at + 3, 2)
+    if s[at] != greetingKind or end <= at + 5 or end > at + 5 + pieceLimit:
+        return Other(unexpected)
+    return Part if end > len(s) else firstOf(s, end, got + s[at + 5:end])
+
+# Whether one of the numbers of two bytes that s consists of is x.
+private fn has(s: Bytes, x: int) -> bool:
+    return any(binary.big(s, 2 * i, 2) == x for i in range(len(s) // 2))
+
+private type Reading = Offered(offer: Offer) | Unfit(alert: int)
+
+# A message has two bytes that say nothing, 32 that nobody could foresee, the
+# text to repeat, the ways to encrypt, one byte for no compression, and extensions.
+private fn reading(m: Bytes) -> Reading:
+    require 4 <= len(m) < longest
+    if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
+        return Unfit(unreadable)
+    ways = 41 + m[38]
+    end = ways + binary.big(m, ways - 2, 2)
+    if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0] or binary.big(m, end + 2, 2) != len(m) - end - 4:
+        return Unfit(unreadable)
+    return chosen(m[39:39 + m[38]], m[ways:end], m[end + 4:])
+
+private fn chosen(session: Bytes, ways: Bytes, extensions: Bytes) -> Reading:
+    require len(session) <= 32 and len(ways) < longest and len(extensions) < longest
+    versions = valueOf(extensions, 43, 0)
+    if versions is None or not has(versions.value[1:], 0x0304):
+        return Unfit(otherVersion)
+    kinds = valueOf(extensions, 13, 0)
+    shares = valueOf(extensions, 51, 0)
+    if kinds is None or shares is None or not has(ways, 0x1303):
+        return Unfit(noCommon)
+    public = valueOf(shares.value[2:], 0x1d, 0)
+    if public is None:
+        return Unfit(noCommon)
+    return Offered(Offer(public.value, kinds.value[2:], session)) if len(public.value) == 32 else Unfit(unreadable)
+
+private fn answerOf(o: Offer, chance: Bytes, public: Bytes) -> Bytes:
+    require len(chance) == 32 and len(public) == 32 and len(o.session) <= 32
+    more = extension(43, [3, 4]) + extension(51, [0, 0x1d, 0, 32] + public)
+    body = [3, 3] + chance + [len(o.session)] + o.session + [0x13, 3, 0] + binary.asBig(len(more), 2) + more
+    return [2] + binary.asBig(len(body), 3) + body
+
+private fn listed(chain: List[Bytes], n: int) -> Bytes:
+    decreases n
+    require 0 <= n <= len(chain)
+    if n <= 0:
+        return ""
+    return listed(chain, n - 1) + binary.asBig(len(chain[n - 1]), 3) + chain[n - 1] + [0, 0]
+
+# That it wants nothing more, and the certificates.
+private fn shown(chain: List[Bytes]) -> Bytes:
+    body = listed(chain, len(chain))
+    return [8, 0, 0, 2, 0, 0] + [11] + binary.asBig(len(body) + 4, 3) + [0] + binary.asBig(len(body), 3) + body
+
+private fn kindOf(k: x509.Key) -> int:
+    match k:
+        case Rsa(key):
+            return 0x0804
+        case Ec(curve, point):
+            return 0x0403 if curve is P256 else 0x0503
+        case Other:
+            return 0
+
+# What both sides know after the answer of the server.
+private fn common(o: Offer, secret: Bytes) -> Bytes:
+    require len(o.public) == 32 and len(secret) == 32
+    return nextSecret(firstSecret(), ecdh.shared(secret, o.public))
+
+# The answer to a client that sent the message m with the offer o. signature is
+# for all that both sides have said up to the certificates. The server may send
+# data at once, and rest is what else has come from the client.
+private fn welcome(id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes, secret: Bytes, signature: Bytes) -> Received:
+    require isFit(id) and len(chance) == 32 and len(secret) == 32 and len(o.public) == 32 and len(o.session) <= 32
+    require len(signature) <= 1024
+    first = answerOf(o, chance, ecdh.publicKey(secret))
+    before = common(o, secret)
+    ours = side(derived(before, "s hs traffic", sha256.sha256(m + first), 32))
+    proving = shown(id.chain) + [15] + binary.asBig(len(signature) + 4, 3)
+        + binary.asBig(kindOf(x509.public(id.key)), 2) + binary.asBig(len(signature), 2) + signature
+    whole = proving + [20, 0, 0, 32] + finish(ours.secret, m + first + proving)
+    seen = m + first + whole
+    after = nextSecret(before, zeros(32))
+    state = Tls(Confirm, "", seen, derived(after, "c ap traffic", sha256.sha256(seen), 32), x509.Other,
+        side(derived(after, "s ap traffic", sha256.sha256(seen), 32)),
+        side(derived(before, "c hs traffic", sha256.sha256(m + first), 32)), rest, "")
+    return Received(state, [greetingKind, 3, 3] + binary.asBig(len(first), 2) + first
+        + [20, 3, 3, 0, 1, 1]  # which old equipment on the way wants to see
+        + pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit), "")
+
+# What a server says to the first bytes of a client. More asks for the rest of
+# them. TurnedAway has an alert to send before the connection ends.
+type Meeting = More | TurnedAway(reply: Bytes) | Met(first: Received)
+
+private fn turnedAway(alert: int) -> Meeting:
+    return TurnedAway([alertKind, 3, 3, 0, 2, 2, alert])
+
+# s is all that has come from the client. chance, secret and salt are 32 bytes
+# each that nobody can foresee and that never serve again. After Met, receive
+# goes on with nothing new, as the client may have sent more already.
+fn meet(id: Identity, s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
+    require isFit(id) and len(s) < 65540 and len(chance) == 32 and len(secret) == 32 and len(salt) == 32
+    ensure not result is Met or isSound(result.first.state)
+    ensure not firstOf(s, 0, "") is Part or result is More
+    ensure not firstOf(s, 0, "") is Other or result == turnedAway(firstOf(s, 0, "").alert)
+    ensure not firstOf(s, 0, "") is Whole or isReply(id, s, firstOf(s, 0, ""), chance, secret, result)
+
+# Only a client that can check the signature is let in.
+private fn isReply(id: Identity, s: Bytes, first: First, chance: Bytes, secret: Bytes, m: Meeting) -> bool:
+    require first is Whole
+    match reading(first.message):
+        case Unfit(alert):
+            return m == turnedAway(alert)
+        case Offered(o):
+            if not has(o.kinds, kindOf(x509.public(id.key))) or ecdh.shared(secret, o.public) == zeros(32):
+                return m == turnedAway(noCommon)
+            return m == turnedAway(80) or m is Met and isWelcome(id, first.message, o, s[first.end:], chance, secret, m.first)
+
+# Whether there is a signature with which this is the answer: it stands in what
+# has been said, ahead of the last message, which has 36 bytes.
+private fn isWelcome(id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes, secret: Bytes, r: Received) -> bool:
+    before = m + answerOf(o, chance, ecdh.publicKey(secret)) + shown(id.chain)
+    signature = r.state.seen[len(before) + 8:len(r.state.seen) - 36]
+    return len(signature) <= 1024 and r == welcome(id, m, o, rest, chance, secret, signature)
+        and x509.isSigned(x509.public(id.key), claim(before), signature)

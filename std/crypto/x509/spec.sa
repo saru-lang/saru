@@ -1,5 +1,6 @@
-# Certificates, after RFC 5280, as far as a client needs them to know whom it
-# is talking to: reading one, and following a chain of them to one it trusts.
+# Certificates, after RFC 5280, as far as two sides need them to know whom they
+# are talking to: reading one, following a chain of them to one it trusts, and
+# the key with which the owner of one shows that it is theirs.
 
 use std.crypto.ecdsa
 use std.crypto.rsa
@@ -311,3 +312,77 @@ fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Resul
     if not own.maySign or not own.mayServe or own.hasUnknown:
         return Err(Unfit)
     return Ok(own.key) if isBacked(certs, 0, trusted, now) else Err(Unknown)
+
+# The key of an owner.
+type Private = RsaOwner(key: rsa.Private) | EcOwner(key: ecdsa.Private)
+
+# The key that a certificate of this owner has.
+fn public(k: Private) -> Key:
+    match k:
+        case RsaOwner(key):
+            return Rsa(key.key)
+        case EcOwner(key):
+            return Ec(key.kind, key.public)
+
+# The first key in a file such as those that come with a certificate: a block
+# PRIVATE KEY after RFC 5958, EC PRIVATE KEY after RFC 5915, or RSA PRIVATE KEY
+# after RFC 8017. One that is encrypted is not read.
+fn readKey(file: Bytes) -> Option[Private]:
+    plain = pem.read(file, "PRIVATE KEY")
+    if len(plain) > 0:
+        return wrappedKey(plain[0])
+    ec = pem.read(file, "EC PRIVATE KEY")
+    if len(ec) > 0:
+        return ecOwner(ec[0], "")
+    ofRsa = pem.read(file, "RSA PRIVATE KEY")
+    return rsaOwner(ofRsa[0]) if len(ofRsa) > 0 else None
+
+# A version, the kind of the key as a certificate has it, and the key.
+private fn wrappedKey(s: Bytes) -> Option[Private]:
+    p = parts(s, asn1.rowKind)
+    if len(p) < 3 or p[0].kind != asn1.numberKind or p[2].kind != asn1.bytesKind:
+        return None
+    kind = parts(p[1].whole, asn1.rowKind)
+    if len(kind) == 0 or kind[0].kind != asn1.nameKind:
+        return None
+    if kind[0].body == rsaKey + [1]:
+        return rsaOwner(p[2].body)
+    return ecOwner(p[2].body, kind[1].body) if len(kind) == 2 and kind[0].body == ecKey else None
+
+# A version, the secret, and the curve unless it is known already.
+private fn ecOwner(s: Bytes, known: Bytes) -> Option[Private]:
+    p = parts(s, asn1.rowKind)
+    if len(p) < 2 or p[0].body != [1] or p[1].kind != asn1.bytesKind:
+        return None
+    named = parts(p[2].whole, 0xa0) if len(p) > 2 else []
+    curve = named[0].body if known == "" and len(named) == 1 else known
+    if curve == p256:
+        return owned(ecdsa.owner(ecdsa.P256, p[1].body))
+    return owned(ecdsa.owner(ecdsa.P384, p[1].body)) if curve == p384 else None
+
+private fn owned(k: Option[ecdsa.Private]) -> Option[Private]:
+    return Some(EcOwner(k.value)) if k is Some else None
+
+# A version, n, e, d, the primes p and q, d % (p - 1), d % (q - 1) and the
+# inverse of q modulo p.
+private fn rsaOwner(s: Bytes) -> Option[Private]:
+    p = parts(s, asn1.rowKind)
+    if len(p) != 9 or p[0].body != [0] or not all(x.kind == asn1.numberKind for x in p):
+        return None
+    return Some(RsaOwner(rsa.Private(rsa.Key(bare(p[1].body), bare(p[2].body)),
+        bare(p[4].body), bare(p[5].body), bare(p[6].body), bare(p[7].body), bare(p[8].body))))
+
+# Whether the owner of the key made the signature, in the way that TLS 1.3 asks for.
+fn isSigned(key: Key, data: Bytes, signature: Bytes) -> bool:
+    match key:
+        case Rsa(k):
+            return rsa.verifyPss(k, sha256.sha256(data), signature)
+        case Ec(kind, point):
+            return isEcSigned(kind, point, sha256.sha256(data) if kind is P256 else sha512.sha384(data), signature)
+        case Other:
+            return false
+
+# chance is 32 bytes that nobody can foresee.
+fn sign(key: Private, data: Bytes, chance: Bytes) -> Option[Bytes]:
+    require len(chance) == 32
+    ensure result is None or isSigned(public(key), data, result.value) and len(result.value) <= 1024

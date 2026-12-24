@@ -1,6 +1,7 @@
-# Checking signatures made with elliptic curves, after FIPS 186-5, on the
-# curves P-256 and P-384.
+# Signatures with elliptic curves, after FIPS 186-5, on the curves P-256 and
+# P-384.
 
+use std.encoding.binary
 use std.internal.modular
 
 # The points with y**2 == x**3 - 3 * x + b modulo p. Counting one of them, the
@@ -83,3 +84,30 @@ fn isSigned(c: Curve, key: Bytes, digest: Bytes, r: int, s: int) -> bool:
 fn verify(k: Kind, key: Bytes, digest: Bytes, r: Bytes, s: Bytes) -> bool:
     require len(digest) >= 1 and len(digest) <= 64 and len(r) <= 1000 and len(s) <= 1000
     return isKey(curve(k), key) and isSigned(curve(k), key, digest, modular.number(r), modular.number(s))
+
+# secret is a number that nobody else may know, and public the point that
+# belongs to it, as verify takes it.
+type Private(kind: Kind, secret: Bytes, public: Bytes)
+
+# The key with this secret, which has 32 bytes for P-256 and 48 for P-384.
+fn owner(k: Kind, secret: Bytes) -> Option[Private]:
+    c = curve(k)
+    if len(secret) != c.width or not 0 < modular.number(secret) < c.n:
+        return None
+    match times(c, modular.number(secret), At(c.x, c.y)):
+        case Nowhere:
+            return None
+        case At(x, y):
+            return Some(Private(k, secret, [4] + binary.asBig(x, c.width) + binary.asBig(y, c.width)))
+
+# Two numbers, each in as many bytes as the secret.
+type Signature(r: Bytes, s: Bytes)
+
+# A signature is worthless to others, but two that were made with one number k
+# give the secret away. k comes from the secret, the digest and chance, which is
+# 32 bytes that nobody can foresee, so it differs even if chance fails. What the
+# code does, and how long that takes, must not depend on the secret or on k.
+fn sign(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
+    require 1 <= len(digest) <= 64 and len(chance) == 32
+    ensure result is None or len(result.value.r) == curve(key.kind).width and len(result.value.s) == curve(key.kind).width
+    ensure result is None or verify(key.kind, key.public, digest, result.value.r, result.value.s)
