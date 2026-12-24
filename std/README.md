@@ -73,7 +73,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `regexp` | Regular expressions, whose time grows only as fast as the text | |
 | `html` | Text within HTML | |
 | `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script | values in styles, in texts of scripts and in attributes without quotes |
-| `text/template` | Texts with places that values of JSON fill | `printf` |
+| `text/template` | Texts with places that values of JSON fill | |
 | `text/scanner` | The words, numbers, texts and signs of small languages | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
 | `path` | Paths with `/`, and patterns for them | |

@@ -1,0 +1,234 @@
+use std.encoding.json
+use std.math.big
+use std.strconv
+use std.unicode.utf8
+
+impl holeAt(s: Bytes, at: int) -> Option[Hole]:
+    mut flag = 0
+    mut start = at
+    if at < len(s) and (s[at] == '-' or s[at] == '0'):
+        flag = s[at]
+        start = at + 1
+    proof:
+        assert at >= len(s) or s[at:at + 1] == [s[at]]
+    assert flag == (s[at] if s[at:at + 1] == "-" or s[at:at + 1] == "0" else 0)
+    assert start == (at if flag == 0 else at + 1)
+    dot = afterDigits(s, start)
+    if dot >= len(s):
+        return None
+    width = try smallNumber(s[start:dot])
+    assert s[dot:dot + 1] == [s[dot]]
+    if s[dot] != '.':
+        return Some(Hole(flag, width, None, s[dot], dot + 1))
+    end = afterDigits(s, dot + 1)
+    if end >= len(s):
+        return None
+    places = try smallNumber(s[dot + 1:end])
+    return Some(Hole(flag, width, Some(places), s[end], end + 1))
+
+impl afterDigits(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i < len(s) and strconv.isDigit(s[i]):
+        invariant at <= i and (i <= len(s) or i == at)
+        invariant afterDigits(s, i) == afterDigits(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl isWhole(digits: Bytes) -> bool:
+    if strconv.isNumber(digits):
+        return true
+    if len(digits) == 0 or digits[0] != '-':
+        return false
+    assert digits[:1] == "-"
+    return strconv.isNumber(digits[1:])
+
+# What printf gives for its arguments, of which the first is the format.
+fn printfValue(args: List[Got]) -> r: Option[json.Value]:
+    require len(args) > 0
+    ensure r == called("printf", [at(a) for a in args])
+    proof:
+        vs = [at(a) for a in args]
+        rest = vs[1:]
+    first = at(args[0])
+    assert vs[0] == first
+    match first:
+        case json.Text(f):
+            proof:
+                calledPrintf(vs, f)
+            mut out: Bytes = []
+            mut i = 0
+            mut used = 0
+            while i < len(f):
+                invariant 0 <= i <= len(f) and 0 <= used <= len(rest)
+                invariant formatted(f, rest, 0, 0) == ahead(out, formatted(f, rest, i, used))
+                decreases len(f) - i
+                proof:
+                    left = formatted(f, rest, i, used)
+                if f[i] != '%':
+                    assert left == ahead([f[i]], formatted(f, rest, i + 1, used))
+                    proof:
+                        aheadTwice(out, [f[i]], formatted(f, rest, i + 1, used))
+                    out.push(f[i])
+                    i += 1
+                elif i + 1 < len(f) and f[i + 1] == '%':
+                    assert f[i:i + 2] == "%%"
+                    assert left == ahead("%", formatted(f, rest, i + 2, used))
+                    proof:
+                        aheadTwice(out, "%", formatted(f, rest, i + 2, used))
+                    out.push('%')
+                    i += 2
+                else:
+                    assert f[i:i + 2] != "%%"
+                    match holeAt(f, i + 1):
+                        case Some(h):
+                            if used >= len(args) - 1:
+                                assert left is None
+                                return None
+                            assert rest[used] == at(args[used + 1])
+                            value = at(args[used + 1])
+                            proof:
+                                before = out
+                                after = formatted(f, rest, h.next, used + 1)
+                            fits = appendPadded(mut out, h, value)
+                            if not fits:
+                                assert left is None
+                                return None
+                            proof:
+                                piece = padded(h, rest[used]).value
+                                assert left == ahead(piece, after)
+                                aheadTwice(before, piece, after)
+                            i = h.next
+                            used += 1
+                        case None:
+                            assert left is None
+                            return None
+            if used != len(args) - 1:
+                return None
+            return Some(json.Text(out))
+        case _:
+            assert json.asText(vs[0]) is None
+            return None
+
+proof calledPrintf(vs: List[json.Value], f: Bytes):
+    require len(vs) > 0 and vs[0] == json.Text(f)
+    ensure called("printf", vs) == asValue(formatted(f, vs[1:], 0, 0))
+    assert json.asText(vs[0]) == Some(f)
+
+fn asValue(text: Option[Bytes]) -> Option[json.Value]:
+    match text:
+        case Some(t):
+            return Some(json.Text(t))
+        case None:
+            return None
+
+# What has been written, ahead of what is left.
+fn ahead(out: Bytes, left: Option[Bytes]) -> Option[Bytes]:
+    match left:
+        case Some(text):
+            return Some(out + text)
+        case None:
+            return None
+
+proof aheadTwice(out: Bytes, piece: Bytes, left: Option[Bytes]):
+    ensure ahead(out, ahead(piece, left)) == ahead(out + piece, left)
+    match left:
+        case Some(text):
+            assert out + (piece + text) == out + piece + text
+        case None:
+            pass
+
+# Writes the value as its place asks, or says that it cannot stand there.
+fn appendPadded(mut out: Bytes, h: Hole, v: json.Value) -> ok: bool:
+    require 0 <= h.width < 1000 and (h.places is None or 0 <= h.places.value < 1000)
+    ensure ok == (padded(h, v) is Some)
+    ensure not ok or out == old(out) + padded(h, v).value
+    if h.way == 'v' or h.way == 's':
+        if h.places is Some:
+            return false
+        match v:
+            case json.Null:
+                appendFilled(mut out, h, "")
+            case json.Text(s):
+                appendFilled(mut out, h, s)
+            case json.Number(digits):
+                assert json.write(v) == digits
+                appendFilled(mut out, h, digits)
+            case _:
+                text = json.write(v)
+                appendFilled(mut out, h, text)
+        return true
+    match v:
+        case json.Number(digits):
+            if h.way == 'd':
+                if h.places is Some or not isWhole(digits):
+                    return false
+                appendFilled(mut out, h, digits)
+                return true
+            if h.way != 'f':
+                return false
+            match big.parseFraction(digits):
+                case Some(x):
+                    mut places = 6
+                    match h.places:
+                        case Some(n):
+                            places = n
+                        case None:
+                            pass
+                    text = x.decimal(places)
+                    appendFilled(mut out, h, text)
+                    return true
+                case None:
+                    return false
+        case _:
+            return false
+
+fn appendFilled(mut out: Bytes, h: Hole, body: Bytes):
+    require 0 <= h.width < 1000
+    ensure out == old(out) + filledTo(h, body)
+    if h.width == 0:
+        out.append(body)
+        return
+    gap = h.width - utf8.count(body)
+    if gap <= 0:
+        out.append(body)
+    elif h.flag == '-':
+        out.append(body)
+        appendRepeated(mut out, ' ', gap)
+    elif h.flag != '0' or h.way == 'v' or h.way == 's':
+        appendRepeated(mut out, ' ', gap)
+        out.append(body)
+    else:
+        proof:
+            assert len(body) == 0 or body[0] == '-' or body[:1] != "-"
+        mut from = 0
+        if len(body) > 0 and body[0] == '-':
+            assert body[:1] == "-"
+            out.push('-')
+            from = 1
+        appendRepeated(mut out, '0', gap)
+        out.append(body[from:])
+        proof:
+            sign = "-" if body[:1] == "-" else ""
+            assert from == len(sign)
+            zeros: Bytes = ['0' for i in range(gap)]
+            assert filledTo(h, body) == sign + zeros + body[from:]
+
+# A written value, brought to the width of its place.
+fn filledTo(h: Hole, body: Bytes) -> Bytes:
+    gap = h.width - utf8.count(body)
+    if gap <= 0:
+        return body
+    if h.flag == '-':
+        return body + [' ' for i in range(gap)]
+    if h.flag != '0' or h.way == 'v' or h.way == 's':
+        return [' ' for i in range(gap)] + body
+    sign = "-" if body[:1] == "-" else ""
+    return sign + ['0' for i in range(gap)] + body[len(sign):]
+
+fn appendRepeated(mut out: Bytes, c: int, n: int):
+    require 0 <= c < 256 and 0 <= n < 1000
+    ensure out == old(out) + [c for i in range(n)]
+    for i in range(n):
+        invariant out == old(out) + [c for k in range(i)]
+        out.push(c)

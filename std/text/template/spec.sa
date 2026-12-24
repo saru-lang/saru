@@ -12,9 +12,11 @@
 use std.cmp
 use std.encoding.json
 use std.html
+use std.math.big
 use std.net.url
 use std.strconv
 use std.strings
+use std.unicode.utf8
 
 const deepest = 1000  # templates may use each other, and their parts nest, this far
 
@@ -130,8 +132,9 @@ fn shown(v: json.Value) -> Bytes:
 # Functions
 
 # and, or and not; comparing with eq, ne, lt, le, gt and ge; len, index and slice;
-# print and println. json gives JSON that can stand within a script of a web page,
-# html and urlquery give text that can stand in a page and in a query. link gives
+# print, println and printf, which writes numbers as in "%.2f" and "%05d", and any
+# value as in "%v" and "%-10s". json gives JSON that can stand within a script of a
+# web page, html and urlquery give text that can stand in a page and in a query. link gives
 # an address that leads to a page and runs no code, and trusted what print does; a
 # page that std.html.template makes takes it as it is.
 fn isFunction(name: Bytes) -> bool:
@@ -151,6 +154,7 @@ fn isFunction(name: Bytes) -> bool:
             "slice",
             "print",
             "println",
+            "printf",
             "json",
             "html",
             "urlquery",
@@ -282,6 +286,8 @@ private fn called(name: Bytes, vs: List[json.Value]) -> Option[json.Value]:
         return Some(json.Text(link(address, len(address)) if isHarmless(address) else "#"))
     if len(vs) == 0:
         return None
+    if name == "printf":
+        return Some(json.Text(try formatted(try json.asText(vs[0]), vs[1:], 0, 0)))
     if name == "index":
         return insideAll(vs[0], vs, 1)
     if name == "eq":
@@ -315,6 +321,83 @@ private fn called(name: Bytes, vs: List[json.Value]) -> Option[json.Value]:
     if name == "ge":
         return Some(json.Bool(not try comesBefore(vs[0], vs[1])))
     return None
+
+# What printf gives: the text f from a place on, where the values from used on stand
+# in place of "%v" and its like. None if there are more values than places for them,
+# or fewer.
+private fn formatted(f: Bytes, vs: List[json.Value], at: int, used: int) -> Option[Bytes]:
+    decreases len(f) - at
+    if at < 0 or at >= len(f):
+        return Some("") if used == len(vs) else None
+    if f[at] != '%':
+        return Some([f[at]] + try formatted(f, vs, at + 1, used))
+    if f[at:at + 2] == "%%":
+        return Some("%" + try formatted(f, vs, at + 2, used))
+    h = try holeAt(f, at + 1)
+    if used < 0 or used >= len(vs):
+        return None
+    return Some(try padded(h, vs[used]) + try formatted(f, vs, h.next, used + 1))
+
+# A place for a value, as in "%-8s", "%05d" and "%.2f": what stands ahead of the
+# width, the width, how many digits come after the point, and how the value is
+# written.
+private type Hole(flag: int, width: int, places: Option[int], way: int, next: int)
+
+# Where the digits from a place on end.
+private fn afterDigits(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at and (end <= len(s) or end == at)
+    return afterDigits(s, at + 1) if 0 <= at < len(s) and strconv.isDigit(s[at]) else at
+
+private fn holeAt(s: Bytes, at: int) -> h: Option[Hole]:
+    require 0 <= at
+    ensure h is None or at < h.value.next <= len(s) and 0 <= h.value.width < 1000 and (h.value.places is None or 0 <= h.value.places.value < 1000)
+    flag = s[at] if s[at:at + 1] == "-" or s[at:at + 1] == "0" else 0
+    start = at if flag == 0 else at + 1
+    dot = afterDigits(s, start)
+    width = try smallNumber(s[start:dot])
+    if s[dot:dot + 1] != ".":
+        return Some(Hole(flag, width, None, s[dot], dot + 1)) if dot < len(s) else None
+    end = afterDigits(s, dot + 1)
+    places = try smallNumber(s[dot + 1:end])
+    return Some(Hole(flag, width, Some(places), s[end], end + 1)) if end < len(s) else None
+
+private fn smallNumber(s: Bytes) -> n: Option[int]:
+    ensure n is None or 0 <= n.value < 1000
+    if s == "":
+        return Some(0)
+    return Some(strconv.number(s)) if strconv.isNumber(s) and 0 <= strconv.number(s) < 1000 else None
+
+private fn padded(h: Hole, v: json.Value) -> Option[Bytes]:
+    body = try written(h, v)
+    gap = h.width - utf8.count(body)
+    if gap <= 0:
+        return Some(body)
+    if h.flag == '-':
+        return Some(body + [' ' for i in range(gap)])
+    if h.flag != '0' or h.way == 'v' or h.way == 's':
+        return Some([' ' for i in range(gap)] + body)
+    sign = "-" if body[:1] == "-" else ""
+    return Some(sign + ['0' for i in range(gap)] + body[len(sign):])
+
+# "v" and "s" are for any value, "d" for a whole number, and "f" for any number,
+# rounded to six digits after the point if nothing else is said.
+private fn written(h: Hole, v: json.Value) -> Option[Bytes]:
+    if h.way == 'v' or h.way == 's':
+        return Some(shown(v)) if h.places is None else None
+    match v:
+        case json.Number(digits):
+            if h.way == 'd':
+                return Some(digits) if h.places is None and isWhole(digits) else None
+            if h.way != 'f':
+                return None
+            x = try big.parseFraction(digits)
+            return Some(x.decimal(h.places.value if h.places is Some else 6))
+        case _:
+            return None
+
+private fn isWhole(digits: Bytes) -> bool:
+    return strconv.isNumber(digits) or digits[:1] == "-" and strconv.isNumber(digits[1:])
 
 # Texts stand next to each other, and other values have a space between them.
 private fn printed(vs: List[json.Value], n: int) -> Bytes:

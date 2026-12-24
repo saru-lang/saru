@@ -73,7 +73,8 @@ func (r phrases) value(depth int) string {
 	a, b := r.value(depth-1), r.value(depth-1)
 	return "(" + r.one("and "+a+" "+b, "or "+a+" "+b, "not "+a, "len .list", "len .name", "index .list 1", "index .at \"x\"",
 		"slice .name 1 3", "slice .name 2", "eq .n 5", "eq .name \"Ada\" "+r.one(`"Bob"`, `"Ada & Bob"`), "ne .n 5", "lt .n 7", "ge .n .zero", "le .name \"B\"",
-		"print "+a+" 5", "html .name", "urlquery .plain", "print .name | len") + ")"
+		"print "+a+" 5", `printf "%s|%-9s|%7s" .name .empty .plain`,
+		`printf "%d%%|%05d|%-4d|%4d|%v" .n -7 .n .zero .yes`, `printf "%.1f|%08.3f|%-7.2f|%f" 2.5 -0.125 10.0 0.5`, "html .name", "urlquery .plain", "print .name | len") + ")"
 }
 
 func (r phrases) text(depth int, inRange bool) string {
