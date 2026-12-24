@@ -71,6 +71,17 @@ private fn anyFrom(s: Bytes, these: Bytes, i: int) -> at: Option[int]:
 fn indexAny(s: Bytes, these: Bytes) -> Option[int]:
     return anyFrom(s, these, 0)
 
+# The last place of any of the bytes in these.
+fn lastIndexAny(s: Bytes, these: Bytes) -> Option[int]:
+    return lastAny(s, these, len(s))
+
+private fn lastAny(s: Bytes, these: Bytes, n: int) -> at: Option[int]:
+    decreases n
+    ensure at is None or 0 <= at.value < n and s[at.value] in these
+    if n <= 0:
+        return None
+    return Some(n - 1) if s[n - 1] in these else lastAny(s, these, n - 1)
+
 # How often part is in s, where one ends before the next begins.
 private fn countFrom(s: Bytes, part: Bytes, i: int) -> n: int:
     decreases len(s) - i
@@ -100,6 +111,11 @@ fn splitFirst(s: Bytes, by: int, n: int) -> List[Bytes]:
 fn split(s: Bytes, by: int) -> List[Bytes]:
     return splitFirst(s, by, len(s))
 
+# The same, but each part still has the byte that ended it.
+fn splitAfter(s: Bytes, by: int) -> List[Bytes]:
+    parts = split(s, by)
+    return [parts[i] + ([by] if i < len(parts) - 1 else []) for i in range(len(parts))]
+
 private fn joinFirst(parts: List[Bytes], by: Bytes, n: int) -> Bytes:
     decreases n
     if n <= 0:
@@ -114,6 +130,9 @@ fn join(parts: List[Bytes], by: Bytes) -> Bytes:
 
 law splitComesBack(s: Bytes, by: int):
     ensure joinFirst(split(s, by), [by], len(split(s, by))) == s
+
+law splitAfterComesBack(s: Bytes, by: int):
+    ensure join(splitAfter(s, by), "") == s
 
 # The words of s, which have white space between them. No word is empty.
 private fn wordsFirst(s: Bytes, n: int) -> List[Bytes]:
@@ -130,6 +149,22 @@ private fn wordsFirst(s: Bytes, n: int) -> List[Bytes]:
 
 fn fields(s: Bytes) -> List[Bytes]:
     return wordsFirst(s, len(s))
+
+# The parts of s between gaps, which are the bytes that isGap says. No part is empty.
+fn fieldsBy(s: Bytes, isGap: fn(int) -> bool) -> List[Bytes]:
+    return fieldsFirst(s, isGap, len(s))
+
+private fn fieldsFirst(s: Bytes, isGap: fn(int) -> bool, n: int) -> List[Bytes]:
+    decreases n
+    if n <= 0:
+        return []
+    before = fieldsFirst(s, isGap, n - 1)
+    if isGap(s[n - 1]):
+        return before
+    if n == 1 or isGap(s[n - 2]):
+        return before + [[s[n - 1]]]
+    last = len(before) - 1
+    return set(before, last, before[last] + [s[n - 1]])
 
 # The lines of s, each with the line feed that ends it. The last may have none.
 private fn linesFirst(s: Bytes, n: int) -> List[Bytes]:
@@ -156,6 +191,13 @@ fn cut(s: Bytes, by: Bytes) -> Option[Cut]:
 fn cutLast(s: Bytes, by: Bytes) -> Option[Cut]:
     at = try lastIndex(s, by)
     return Some(Cut(s[:at], s[at + len(by):]))
+
+# What is left without part at the start, or None if s does not start with it.
+fn cutPrefix(s: Bytes, part: Bytes) -> Option[Bytes]:
+    return Some(s[len(part):]) if hasPrefix(s, part) else None
+
+fn cutSuffix(s: Bytes, part: Bytes) -> Option[Bytes]:
+    return Some(s[:len(s) - len(part)]) if hasSuffix(s, part) else None
 
 # At most n parts, the last of which may still have by in it.
 fn splitN(s: Bytes, by: Bytes, n: int) -> List[Bytes]:
@@ -203,6 +245,30 @@ fn trim(s: Bytes, these: Bytes) -> Bytes:
 fn trimSpace(s: Bytes) -> Bytes:
     return trim(s, " \t\n\x0b\x0c\r")
 
+# Without the bytes at the start that unwanted says.
+fn trimLeftBy(s: Bytes, unwanted: fn(int) -> bool) -> Bytes:
+    return s[leftBy(s, unwanted, 0):]
+
+private fn leftBy(s: Bytes, unwanted: fn(int) -> bool, i: int) -> n: int:
+    decreases len(s) - i
+    ensure i < 0 or i > len(s) or i <= n <= len(s)
+    if i < 0 or i >= len(s) or not unwanted(s[i]):
+        return i
+    return leftBy(s, unwanted, i + 1)
+
+fn trimRightBy(s: Bytes, unwanted: fn(int) -> bool) -> Bytes:
+    return s[:rightBy(s, unwanted, len(s))]
+
+private fn rightBy(s: Bytes, unwanted: fn(int) -> bool, n: int) -> at: int:
+    decreases n
+    ensure n < 0 or 0 <= at <= n
+    if n <= 0 or not unwanted(s[n - 1]):
+        return n
+    return rightBy(s, unwanted, n - 1)
+
+fn trimBy(s: Bytes, unwanted: fn(int) -> bool) -> Bytes:
+    return trimLeftBy(trimRightBy(s, unwanted), unwanted)
+
 fn trimPrefix(s: Bytes, part: Bytes) -> Bytes:
     return s[len(part):] if hasPrefix(s, part) else s
 
@@ -223,6 +289,20 @@ fn replaced(s: Bytes, part: Bytes, new: Bytes, i: int) -> Bytes:
 
 fn replace(s: Bytes, part: Bytes, new: Bytes) -> Bytes:
     return replaced(s, part, new, 0)
+
+# The same for the first n parts alone.
+fn replaceFirst(s: Bytes, part: Bytes, new: Bytes, n: int) -> Bytes:
+    return replacedFirst(s, part, new, n, 0)
+
+private fn replacedFirst(s: Bytes, part: Bytes, new: Bytes, n: int, i: int) -> Bytes:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return ""
+    if n <= 0:
+        return s[i:]
+    if part != "" and isAt(s, part, i):
+        return new + replacedFirst(s, part, new, n - 1, i + len(part))
+    return [s[i]] + replacedFirst(s, part, new, n, i + 1)
 
 # Several changes in one pass. Where more than one part begins, the first in
 # the list counts, and what is put in is not looked at again.
