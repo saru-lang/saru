@@ -20,7 +20,7 @@ type compiler struct {
 	texts map[string]string
 	order []string
 	tidy  bool
-	// crewed says that the program runs calls in parallel.
+	// crewed says that the program may have several threads.
 	crewed bool
 	// tasked says that the program has tasks, and room how much of the stack
 	// each function needs.
@@ -93,8 +93,9 @@ func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error)
 		c.funcs[f.Name] = f
 	}
 	wg.Wait()
-	c.crewed = hasCrew(funcs)
 	c.tasked = c.funcs["~tasks.begin"] != nil
+	// A channel brings the scheduler, and so its threads, even if nothing is started.
+	c.crewed = c.tasked || hasCrew(funcs)
 	c.pins()
 	c.start()
 	for _, f := range funcs {

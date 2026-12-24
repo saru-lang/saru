@@ -433,6 +433,41 @@ func TestSilence(t *testing.T) {
 	}
 }
 
+const lonely = `
+type Letter(back: Sender[List[int]], text: Bytes)
+
+fn told(inbox: Receiver[List[int]]) -> int:
+    match inbox.receive(1):
+        case Ok(xs):
+            return len(xs)
+        case Err(why):
+            return 0
+
+impl lonely(n: int) -> int:
+    out, inbox = channel[Letter](5)
+    mut sum = 0
+    for i in range(n):
+        reply, back = channel[List[int]](1)
+        first = reply.send([i, i, i], 0)
+        sent = out.send(Letter(reply, "never read".own()), 0)
+        got = told(back)
+        none = told(back)
+        if 0 <= sum <= 1000000 and 0 <= got <= 3 and none == 0:
+            sum += got
+    return sum
+`
+
+// A channel in a program that starts no task. Waiting with a limit may still
+// bring in another thread, and what nobody receives is freed.
+func TestChannelsWithoutTasks(t *testing.T) {
+	exe := program(t, lonely, "fn lonely(n: int) -> int:\n    ensure true\n", "lonely")
+	for range 100 {
+		if got, err := output(t, exe, "20"); err != nil || got != "60\n" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	}
+}
+
 // Only a program that makes a channel has any of their code.
 func TestNoChannelNoCode(t *testing.T) {
 	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = start half(n)\n    return t.wait()\n"
