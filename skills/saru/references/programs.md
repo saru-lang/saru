@@ -33,6 +33,8 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
 
+A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target linux-arm64` or `--target macos-arm64` builds for the other system.
+
 ## Programs that use the system
 
 A function of the kind above only computes. A program that reads and writes files, talks over the network or needs the time is declared in `spec.sa`, as a function of its state and of what happened last:
@@ -65,7 +67,7 @@ program notes = os.Program(start, step)
 
 Laws can speak of `step`, and of `notesAfter(events)`, the state after any events. That is how `examples/tasks` states that no answer of the system makes it lose a task.
 
-`saru run DIR notes ARGUMENTS` passes the arguments on. The program ends with the code in `Done`.
+`saru run DIR notes ARGUMENTS` passes the arguments on. The program ends with the code in `Done`, which it chooses besides those above.
 
 ## Services
 
@@ -78,5 +80,7 @@ service online = http.Server(openShop, look, act)
 ```
 
 `openShop()` is the state at the start. `look(state, request)` answers a `GET` or `HEAD` and changes nothing. `act(state, request)` answers any other request and gives an `http.Step` with the new state. The implementation is a struct that `implements online` and has `start`, `look` and `act`, and stands for the state. `examples/shop/online.sa` shows one.
+
+`saru run DIR online 8080 shop.log` starts it, with its port and the file of its log. A port alone answers this machine only, and `0.0.0.0:8080` lets others in. A connection that does nothing for a minute is closed.
 
 The server in `std.net.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`.

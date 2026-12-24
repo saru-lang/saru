@@ -1,30 +1,24 @@
 # The standard library
 
-[Libraries](../README.md#libraries) says what belongs here. This page compares the library with that of Go 1.27, package by package: what there is, what it lacks, what comes next and what will not come.
+A common program, such as a network service or a command-line tool, should need little else than the standard library. It is to cover what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
-A module has the path of the package in Go's standard library that does the same. Where Go has no such package, the tables say so. Code calls a module by the last part of its path, as in `use std.encoding.json` and `json.read`, so no two modules share that part. Only the standard library can use `syscall` and what is in `internal`. Only `os`, `net`, `time`, `crypto/rand` and `net/http` call the system; the others compute.
-
-Three differences from Go run through all modules:
-
-- `sortBy`, `find`, `filter` and `map` of `slices` take a function. Go's other functions of that kind, such as `MinFunc` and `CompactFunc`, have no counterpart.
-- There are no streams. A module gets the bytes that came and gives the bytes to send, so readers, writers and iterators have no counterpart either.
-- Text is `Bytes`, which is both of Go's `string` and `[]byte`.
+A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std.encoding.json` and `json.read`, so no two modules share that part. Text is `Bytes`, which is both of Go's `string` and `[]byte`. Only the standard library can use `syscall` and what is in `internal`.
 
 ## What there is
 
-"Lacks" names what Go's package has and this one should have as well.
+"To come" names what Go's package has and this one will have as well.
 
-| Module | Purpose | Lacks |
+| Module | Purpose | To come |
 | --- | --- | --- |
 | `cmp` | Which of two values comes first | |
-| `slices` | Finding, changing and sorting lists of any type | `Replace`, `Compare`; sorting numbers takes about seven times as long as in Rust |
+| `slices` | Finding, changing and sorting lists of any type | `Replace`, `Compare`, `MinFunc`, `CompactFunc` and their kin; faster sorting of numbers |
 | `map` | Hash table, which in Go is part of the language, with what `maps` does | `Keys`, `Values` |
 | `strings` | Text; also Go's `bytes` | `Compare`, `ContainsAny`, `LastIndexAny`, `Map`, `SplitAfter`, `ToValidUTF8`; letter case beyond ASCII |
 | `strconv` | Numbers in text | floats |
 | `math/bits` | What `& \| ^ << >>` mean, and laws about them | the functions for fewer than 64 bits |
 | `os` | Programs, files, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
 | `net` | TCP connections, with TLS or without | listening, UDP, Unix sockets |
-| `net/http` | HTTP/1.1 | in the server: TLS, more than one thread, a log that does not grow for ever; in the client: redirects, cookies, compression; HTTP/2 |
+| `net/http` | HTTP/1.1 | in the server: TLS, a task for each connection, a log that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
 | `net/url` | URLs and percent encoding | `JoinPath` |
 | `time` | The clock, dates and their text in RFC 3339 and HTTP | durations, time zones, other formats, timers |
@@ -55,37 +49,37 @@ Three differences from Go run through all modules:
 
 ## What comes next, in this order
 
-1. What the table says the basic modules lack: `strings`, `strconv`, `slices`, `map`, `time`, `math/bits`.
-2. More basic modules: `unicode`, `math`, `math/rand`, `log`.
-3. Compression and sums: `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
-4. What `net`, `net/http` and `crypto/tls` lack, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
-5. The system: `os/exec`, `os/signal`, `os/user`, `log/slog`.
-6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.
-7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
-8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-9. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+1. `Result` and `Option` in every module, in place of the types that each made for its own failures.
+2. What the table names for the basic modules: `strings`, `strconv`, `slices`, `map`, `time`, `math/bits`.
+3. More basic modules: `unicode`, `math`, `math/rand`, `log`.
+4. Streams and tasks: `io`, `io/fs`, `iter`, readers and writers in `bufio`, and what `sync` and `context` do, on tasks and channels.
+5. Compression and sums: `hash`, `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
+6. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
+7. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
+8. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.
+9. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
+10. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
+11. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `hash/crc64`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+12. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
-## What will not come
+## Where the rest of Go's library went
 
-| Go's packages | Instead |
+These have no module of their own, because something else does their work or they are about Go itself.
+
+| Go's packages | In Saru |
 | --- | --- |
 | `bytes` | `strings` |
 | `maps` | `map` |
 | `sort` | `slices` |
-| `errors` | a type with a case for each outcome |
-| `io`, `io/fs`, `io/ioutil`, `iter`, `embed` | `os.Read`, `os.Write` and the pieces that `net` hands over |
-| `path/filepath` | `path`, as there is no Windows yet |
-| `sync`, `sync/atomic`, `context` | `[parallel f(i) for i in range(n)]`; nothing else is shared between threads |
+| `errors` | `Result`, with a type that has a case for each failure |
 | `container/ring` | a list and `%` |
-| `encoding`, `hash`, `crypto`, `crypto/subtle`, `crypto/elliptic`, `crypto/x509/pkix` | nothing: they hold interfaces and parts for other packages of Go |
-| `encoding/json/v2` | `encoding/json` |
-| `encoding/gob`, `net/rpc`, `net/rpc/jsonrpc` | `encoding/json`; both are formats of Go alone |
-| `encoding/ascii85`, `mime/quotedprintable`, `hash/crc64`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa` | packages outside of the library, as few programs need them |
-| `crypto/des`, `crypto/dsa`, `crypto/rc4`, `crypto/md5` | nothing: they are broken |
-| `crypto/fips140` | nothing: it is about a certified build of Go |
-| `math/rand/v2` | `math/rand`, which takes its place |
-| `time/tzdata` | `time`, once it has time zones |
-| `runtime` and what is below it, `reflect`, `unsafe`, `unique`, `weak`, `structs`, `plugin` | nothing: there is no garbage collector and no type at run time |
+| `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
+| `encoding`, `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
+| `time/tzdata` | `time` |
+| `unsafe` | direct access to memory, in the [roadmap](../ROADMAP.md) |
 | `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check` |
 | `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |
-| `go/...`, `debug/...`, `regexp/syntax`, `text/template/parse` | nothing: they are parts of Go's tools |
+| `encoding/gob`, `net/rpc`, `net/rpc/jsonrpc` | `encoding/json`; `gob` and `net/rpc` speak formats of Go alone |
+| `crypto/des`, `crypto/dsa`, `crypto/rc4`, `crypto/md5` | left out, because they are broken |
+| `runtime` and what is below it, `reflect`, `unique`, `weak`, `structs`, `plugin` | left out: there is no garbage collector and no type at run time |
+| `go/...`, `debug/...`, `regexp/syntax`, `text/template/parse`, `crypto/fips140` | left out: they are parts of Go's tools and builds |

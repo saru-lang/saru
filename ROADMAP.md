@@ -1,0 +1,46 @@
+# Roadmap
+
+Saru is meant for every kind of software, so what it cannot do is work to be done and not a boundary, unless this page or [std/README.md](std/README.md) says that it is left out on purpose.
+
+## The language
+
+In this order:
+
+1. **Tasks.** `t = start f(x)` runs a function beside the others, and `t.wait()` gives its result. A task is as light as a goroutine, waiting for the network does not hold up a processor, and a task shares no data that can change. A task can also have a thread of the system to itself, as windows and sound need.
+2. **Errors.** `Result[T, E]` and `Option[T]` belong to the language, and `try` hands a failure to the caller. The standard library uses them throughout.
+3. **`saru fmt`.** One layout and one order of declarations for every file.
+4. **Channels** between tasks, with promises about the messages.
+5. **Calling C libraries**, which opens the way to the interfaces of each system, databases and graphics.
+6. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
+
+To be placed in that order when their turn comes:
+
+- a task that runs out of memory or stack ends alone, without the program
+- functions kept in variables, fields and lists
+- interfaces whose methods call themselves on the values inside, as a group of shapes does
+- signed numbers of 8, 16 and 32 bits, and `f32`
+- proofs of how exact a result in floats is
+- proofs that code on secrets takes the same time for each of them
+
+## Platforms
+
+ARM64 on macOS and Linux comes first. x86-64 follows, then Windows, phones and WebAssembly.
+
+## The standard library
+
+It is to cover what Go's does. [std/README.md](std/README.md) compares the two and says what comes next. After that come windows, drawing and input.
+
+## The toolchain
+
+- `check` points out functions and proofs that nothing uses, and code that is there twice
+- a public record of the digests of packages, so that the first `saru add` is protected as well
+- a compiler written in Saru
+
+## Left out on purpose
+
+- **Inheritance.** Interfaces and composition do its work, and a proof can rest on them.
+- **Exceptions and panics.** A mistake in the program is ruled out by proof, and a failure from outside is a value.
+- **`async` and `await`.** A function is the same whether or not a task runs it.
+- **A garbage collector.**
+- **A test command.** A `law` says more than a test, and it is proved.
+- **Approval of promises by the compiler.** The repository decides who may change `spec.sa`.
