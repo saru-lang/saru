@@ -1,0 +1,883 @@
+use std.math.bits
+
+const wide = 0x10000000000000000
+
+type Step(lo: u64, hi: u64)
+
+type Acc(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64)
+
+type Six(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64)
+
+proof modTimes(x: int, c: int, n: int):
+    require n > 0
+    ensure (x % n) * c % n == x * c % n
+    assert x == (x // n) * n + x % n
+    assert x * c == (x % n) * c + (x // n) * c * n
+    sameRest(x * c, (x % n) * c, (x // n) * c, n)
+
+proof sameRest(x: int, y: int, q: int, n: int):
+    require n > 0 and x == y + q * n
+    ensure x % n == y % n
+    bits.divided(x, n, q + y // n, y % n)
+
+fn add3(x: u64, y: u64, c: u64) -> Step:
+    require c <= 1
+    ensure x + y + c == result.lo + result.hi * wide
+    ensure result.hi <= 1
+    s = (x + y) % wide
+    b1: u64 = 1 if s < x else 0
+    lo = (s + c) % wide
+    b2: u64 = 1 if lo < s else 0
+    proof:
+        add3Lemma(x, y, c, s, b1, lo, b2)
+    carry = b1 + b2
+    return Step(lo, carry)
+
+proof add3Lemma(x: int, y: int, c: int, s: int, b1: int, lo: int, b2: int):
+    require 0 <= x < wide and 0 <= y < wide and 0 <= c <= 1
+    require s == (x + y) % wide and b1 == (1 if s < x else 0)
+    require lo == (s + c) % wide and b2 == (1 if lo < s else 0)
+    ensure x + y + c == lo + (b1 + b2) * wide
+    ensure b1 + b2 <= 1
+    addLemma(x, y, s, b1)
+    addLemma(s, c, lo, b2)
+    if b1 == 1:
+        assert s <= wide - 2
+        assert s + c <= wide - 1
+        assert b2 == 0
+    assert x + y == s + b1 * wide
+    assert s + c == lo + b2 * wide
+    assert x + y + c == lo + (b1 + b2) * wide
+
+proof addLemma(x: int, y: int, lo: int, hi: int):
+    require 0 <= x < wide and 0 <= y < wide
+    require lo == (x + y) % wide and hi == (1 if lo < x else 0)
+    ensure x + y == lo + hi * wide and hi <= 1
+    assert x + y < 2 * wide and 0 <= x + y
+    q = (x + y) // wide
+    assert x + y == q * wide + lo
+    assert q == (1 if x + y >= wide else 0)
+    assert hi == q
+    assert x + y == lo + hi * wide
+
+fn montMulP(x: Six, y: Six) -> Acc:
+    require val6(x.a, x.b, x.c, x.d, x.e, x.f) < val6(p0, p1, p2, p3, p4, p5)
+    require val6(y.a, y.b, y.c, y.d, y.e, y.f) < val6(p0, p1, p2, p3, p4, p5)
+    require (p0 * k0P + 1) % wide == 0
+    require val6(p0, p1, p2, p3, p4, p5) > 0
+    ensure val6(result.a, result.b, result.c, result.d, result.e, result.f)
+        < val6(p0, p1, p2, p3, p4, p5)
+    ensure val6(result.a, result.b, result.c, result.d, result.e, result.f)
+            * wide
+            * wide
+            * wide
+            * wide
+            * wide
+            * wide
+            % val6(p0, p1, p2, p3, p4, p5)
+        == val6(x.a, x.b, x.c, x.d, x.e, x.f)
+            * val6(y.a, y.b, y.c, y.d, y.e, y.f)
+            % val6(p0, p1, p2, p3, p4, p5)
+    zero = Acc(0, 0, 0, 0, 0, 0, 0)
+    r1 = montRoundP(zero, x.a, y)
+    r2 = montRoundP(r1, x.b, y)
+    r3 = montRoundP(r2, x.c, y)
+    r4 = montRoundP(r3, x.d, y)
+    r5 = montRoundP(r4, x.e, y)
+    r6 = montRoundP(r5, x.f, y)
+    res = settle(r6.a, r6.b, r6.c, r6.d, r6.e, r6.f, r6.g, p0, p1, p2, p3, p4, p5)
+    proof:
+        m = val6(p0, p1, p2, p3, p4, p5)
+        a = val6(x.a, x.b, x.c, x.d, x.e, x.f)
+        b = val6(y.a, y.b, y.c, y.d, y.e, y.f)
+        T1 = val7(r1.a, r1.b, r1.c, r1.d, r1.e, r1.f, r1.g)
+        T2 = val7(r2.a, r2.b, r2.c, r2.d, r2.e, r2.f, r2.g)
+        T3 = val7(r3.a, r3.b, r3.c, r3.d, r3.e, r3.f, r3.g)
+        T4 = val7(r4.a, r4.b, r4.c, r4.d, r4.e, r4.f, r4.g)
+        T5 = val7(r5.a, r5.b, r5.c, r5.d, r5.e, r5.f, r5.g)
+        T6 = val7(r6.a, r6.b, r6.c, r6.d, r6.e, r6.f, r6.g)
+        q0 = roundQ(0, y.a, x.a, k0P)
+        q1 = roundQ(r1.a, y.a, x.b, k0P)
+        q2 = roundQ(r2.a, y.a, x.c, k0P)
+        q3 = roundQ(r3.a, y.a, x.d, k0P)
+        q4 = roundQ(r4.a, y.a, x.e, k0P)
+        q5 = roundQ(r5.a, y.a, x.f, k0P)
+        assert T1 * wide == x.a * b + q0 * m
+        assert T2 * wide == T1 + x.b * b + q1 * m
+        assert T3 * wide == T2 + x.c * b + q2 * m
+        assert T4 * wide == T3 + x.d * b + q3 * m
+        assert T5 * wide == T4 + x.e * b + q4 * m
+        assert T6 * wide == T5 + x.f * b + q5 * m
+        times(wide, T1 + x.b * b + q1 * m, T2 * wide)
+        assert T2 * wide * wide == T1 * wide + x.b * b * wide + q1 * m * wide
+        assert T2 * wide * wide == x.a * b + q0 * m + x.b * b * wide + q1 * m * wide
+        assert T2 * wide * wide == (x.a + x.b * wide) * b + (q0 + q1 * wide) * m
+        times(wide * wide, T2 + x.c * b + q2 * m, T3 * wide)
+        assert T3 * wide * wide * wide
+            == T2 * wide * wide + x.c * b * wide * wide + q2 * m * wide * wide
+        assert T3 * wide * wide * wide
+            == (x.a + x.b * wide + x.c * wide * wide) * b + (q0 + q1 * wide + q2 * wide * wide) * m
+        times(wide * wide * wide, T3 + x.d * b + q3 * m, T4 * wide)
+        assert T4 * wide * wide * wide * wide
+            == T3 * wide * wide * wide + x.d * b * wide * wide * wide + q3 * m * wide * wide * wide
+        assert T4 * wide * wide * wide * wide
+            == (x.a + x.b * wide + x.c * wide * wide + x.d * wide * wide * wide) * b
+                + (q0 + q1 * wide + q2 * wide * wide + q3 * wide * wide * wide) * m
+        times(wide * wide * wide * wide, T4 + x.e * b + q4 * m, T5 * wide)
+        assert T5 * wide * wide * wide * wide * wide
+            == T4 * wide * wide * wide * wide
+                + x.e * b * wide * wide * wide * wide
+                + q4 * m * wide * wide * wide * wide
+        assert T5 * wide * wide * wide * wide * wide
+            == (
+                    x.a
+                        + x.b * wide
+                        + x.c * wide * wide
+                        + x.d * wide * wide * wide
+                        + x.e * wide * wide * wide * wide
+                )
+                    * b
+                + (
+                    q0
+                        + q1 * wide
+                        + q2 * wide * wide
+                        + q3 * wide * wide * wide
+                        + q4 * wide * wide * wide * wide
+                )
+                    * m
+        times(wide * wide * wide * wide * wide, T5 + x.f * b + q5 * m, T6 * wide)
+        assert T6 * wide * wide * wide * wide * wide * wide
+            == T5 * wide * wide * wide * wide * wide
+                + x.f * b * wide * wide * wide * wide * wide
+                + q5 * m * wide * wide * wide * wide * wide
+        assert a
+            == x.a
+                + x.b * wide
+                + x.c * wide * wide
+                + x.d * wide * wide * wide
+                + x.e * wide * wide * wide * wide
+                + x.f * wide * wide * wide * wide * wide
+        assert T6 * wide * wide * wide * wide * wide * wide
+            == a * b
+                + (
+                    q0
+                        + q1 * wide
+                        + q2 * wide * wide
+                        + q3 * wide * wide * wide
+                        + q4 * wide * wide * wide * wide
+                        + q5 * wide * wide * wide * wide * wide
+                )
+                    * m
+        R = val6(res.a, res.b, res.c, res.d, res.e, res.f)
+        assert R == T6 % m and R < m
+        Q = q0
+            + q1 * wide
+            + q2 * wide * wide
+            + q3 * wide * wide * wide
+            + q4 * wide * wide * wide * wide
+            + q5 * wide * wide * wide * wide * wide
+        assert T6 * wide * wide * wide * wide * wide * wide == a * b + Q * m
+        sameRest(T6 * wide * wide * wide * wide * wide * wide, a * b, Q, m)
+        assert T6 * wide * wide * wide * wide * wide * wide % m == a * b % m
+        assert T6 == (T6 // m) * m + R
+        assert T6 * wide * wide * wide * wide * wide * wide
+            == R * wide * wide * wide * wide * wide * wide
+                + (T6 // m) * m * wide * wide * wide * wide * wide * wide
+        sameRest(
+            T6 * wide * wide * wide * wide * wide * wide,
+            R * wide * wide * wide * wide * wide * wide,
+            (T6 // m) * wide * wide * wide * wide * wide * wide,
+            m
+        )
+        assert R * wide * wide * wide * wide * wide * wide % m
+            == T6 * wide * wide * wide * wide * wide * wide % m
+    return res
+
+fn val6(a: int, b: int, c: int, d: int, e: int, f: int) -> int:
+    ensure result
+        == a
+            + b * wide
+            + c * wide * wide
+            + d * wide * wide * wide
+            + e * wide * wide * wide * wide
+            + f * wide * wide * wide * wide * wide
+    return a
+        + b * wide
+        + c * wide * wide
+        + d * wide * wide * wide
+        + e * wide * wide * wide * wide
+        + f * wide * wide * wide * wide * wide
+
+fn montRoundP(acc: Acc, ai: u64, b: Six) -> Acc:
+    require val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g) < 2 * val6(p0, p1, p2, p3, p4, p5)
+    require val6(b.a, b.b, b.c, b.d, b.e, b.f) < val6(p0, p1, p2, p3, p4, p5)
+    require (p0 * k0P + 1) % wide == 0
+    require val6(p0, p1, p2, p3, p4, p5) > 0
+    ensure val7(result.a, result.b, result.c, result.d, result.e, result.f, result.g)
+        < 2 * val6(p0, p1, p2, p3, p4, p5)
+    ensure val7(result.a, result.b, result.c, result.d, result.e, result.f, result.g) * wide
+        == val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+            + ai * val6(b.a, b.b, b.c, b.d, b.e, b.f)
+            + roundQ(acc.a, b.a, ai, k0P) * val6(p0, p1, p2, p3, p4, p5)
+    s0 = stepAdd(acc.a, ai, b.a, 0)
+    t0 = s0.lo
+    ca1 = s0.hi
+    s1 = stepAdd(acc.b, ai, b.b, ca1)
+    t1 = s1.lo
+    ca2 = s1.hi
+    s2 = stepAdd(acc.c, ai, b.c, ca2)
+    t2 = s2.lo
+    ca3 = s2.hi
+    s3 = stepAdd(acc.d, ai, b.d, ca3)
+    t3 = s3.lo
+    ca4 = s3.hi
+    s4 = stepAdd(acc.e, ai, b.e, ca4)
+    t4 = s4.lo
+    ca5 = s4.hi
+    s5 = stepAdd(acc.f, ai, b.f, ca5)
+    t5 = s5.lo
+    ca6 = s5.hi
+    s6 = addStep(acc.g, ca6)
+    t6 = s6.lo
+    t7 = s6.hi
+    q = (t0 * k0P) % wide
+    r0 = stepAdd(t0, q, p0, 0)
+    proof:
+        roundZero(t0, q, p0, k0P)
+        assert r0.lo == 0
+    cr1 = r0.hi
+    r1 = stepAdd(t1, q, p1, cr1)
+    n0 = r1.lo
+    cr2 = r1.hi
+    r2 = stepAdd(t2, q, p2, cr2)
+    n1 = r2.lo
+    cr3 = r2.hi
+    r3 = stepAdd(t3, q, p3, cr3)
+    n2 = r3.lo
+    cr4 = r3.hi
+    r4 = stepAdd(t4, q, p4, cr4)
+    n3 = r4.lo
+    cr5 = r4.hi
+    r5 = stepAdd(t5, q, p5, cr5)
+    n4 = r5.lo
+    cr6 = r5.hi
+    r6 = addStep(t6, cr6)
+    n5 = r6.lo
+    cr7 = r6.hi
+    n6 = t7 + cr7
+    proof:
+        assert acc.a + ai * b.a == t0 + ca1 * wide
+        assert acc.b + ai * b.b + ca1 == t1 + ca2 * wide
+        assert acc.c + ai * b.c + ca2 == t2 + ca3 * wide
+        assert acc.d + ai * b.d + ca3 == t3 + ca4 * wide
+        assert acc.e + ai * b.e + ca4 == t4 + ca5 * wide
+        assert acc.f + ai * b.f + ca5 == t5 + ca6 * wide
+        assert acc.g + ca6 == t6 + t7 * wide
+        assert acc.b + ai * b.b == t1 + ca2 * wide - ca1
+        assert acc.c + ai * b.c == t2 + ca3 * wide - ca2
+        assert acc.d + ai * b.d == t3 + ca4 * wide - ca3
+        assert acc.e + ai * b.e == t4 + ca5 * wide - ca4
+        assert acc.f + ai * b.f == t5 + ca6 * wide - ca5
+        assert acc.g == t6 + t7 * wide - ca6
+        assert val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+                + ai * val6(b.a, b.b, b.c, b.d, b.e, b.f)
+            == t0
+                + t1 * wide
+                + t2 * wide * wide
+                + t3 * wide * wide * wide
+                + t4 * wide * wide * wide * wide
+                + t5 * wide * wide * wide * wide * wide
+                + t6 * wide * wide * wide * wide * wide * wide
+                + t7 * wide * wide * wide * wide * wide * wide * wide
+        assert t0 + q * p0 == cr1 * wide
+        assert t1 + q * p1 + cr1 == n0 + cr2 * wide
+        assert t2 + q * p2 + cr2 == n1 + cr3 * wide
+        assert t3 + q * p3 + cr3 == n2 + cr4 * wide
+        assert t4 + q * p4 + cr4 == n3 + cr5 * wide
+        assert t5 + q * p5 + cr5 == n4 + cr6 * wide
+        assert t6 + cr6 == n5 + cr7 * wide
+        assert t7 + cr7 == n6
+        assert t1 + q * p1 == n0 + cr2 * wide - cr1
+        assert t2 + q * p2 == n1 + cr3 * wide - cr2
+        assert t3 + q * p3 == n2 + cr4 * wide - cr3
+        assert t4 + q * p4 == n3 + cr5 * wide - cr4
+        assert t5 + q * p5 == n4 + cr6 * wide - cr5
+        assert t6 == n5 + cr7 * wide - cr6
+        assert t7 == n6 - cr7
+        assert q * val6(p0, p1, p2, p3, p4, p5)
+            == q * p0
+                + q * p1 * wide
+                + q * p2 * wide * wide
+                + q * p3 * wide * wide * wide
+                + q * p4 * wide * wide * wide * wide
+                + q * p5 * wide * wide * wide * wide * wide
+        assert t0
+                + t1 * wide
+                + t2 * wide * wide
+                + t3 * wide * wide * wide
+                + t4 * wide * wide * wide * wide
+                + t5 * wide * wide * wide * wide * wide
+                + t6 * wide * wide * wide * wide * wide * wide
+                + t7 * wide * wide * wide * wide * wide * wide * wide
+                + q * val6(p0, p1, p2, p3, p4, p5)
+            == val7(n0, n1, n2, n3, n4, n5, n6) * wide
+        assert q == roundQ(acc.a, b.a, ai, k0P)
+        assert val7(n0, n1, n2, n3, n4, n5, n6) * wide
+            == val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+                + ai * val6(b.a, b.b, b.c, b.d, b.e, b.f)
+                + q * val6(p0, p1, p2, p3, p4, p5)
+        assert val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+            < 2 * val6(p0, p1, p2, p3, p4, p5)
+        assert ai <= wide - 1
+            and val6(b.a, b.b, b.c, b.d, b.e, b.f) <= val6(p0, p1, p2, p3, p4, p5) - 1
+        assert val6(p0, p1, p2, p3, p4, p5) <= wide * wide * wide * wide * wide * wide - 1
+        assert q <= wide - 1
+        m = val6(p0, p1, p2, p3, p4, p5)
+        atLeast(wide - 1, ai, m - 1)
+        assert ai * val6(b.a, b.b, b.c, b.d, b.e, b.f) <= (wide - 1) * (m - 1)
+        atLeast(wide - 1, q, m)
+        assert q * m <= (wide - 1) * m
+        assert val7(n0, n1, n2, n3, n4, n5, n6) * wide < 2 * wide * m
+        atLeast(wide, wide, 2 * m)
+        assert val7(n0, n1, n2, n3, n4, n5, n6) < 2 * m
+    return Acc(n0, n1, n2, n3, n4, n5, n6)
+
+fn stepAdd(t: u64, x: u64, y: u64, c: u64) -> Step:
+    ensure result.lo == (t + x * y + c) % wide
+    ensure t + x * y + c == result.lo + result.hi * wide
+    pl = (x * y) % wide
+    ph = x * y >> 64
+    s = (t + pl) % wide
+    c1: u64 = 1 if s < t else 0
+    u = (s + c) % wide
+    c2: u64 = 1 if u < s else 0
+    proof:
+        stepAddLemma(t, x, y, c, pl, ph, s, c1, u, c2)
+    carry = ph + c1 + c2
+    return Step(u, carry)
+
+proof stepAddLemma(
+    t: int, x: int, y: int, c: int, lo: int, hi: int, s: int, c1: int, u: int, c2: int
+):
+    require 0 <= t < wide and 0 <= x < wide and 0 <= y < wide and 0 <= c < wide
+    require lo == (x * y) % wide and hi == x * y // wide
+    require s == (t + lo) % wide and c1 == (1 if s < t else 0)
+    require u == (s + c) % wide and c2 == (1 if u < s else 0)
+    ensure hi + c1 + c2 < wide
+    ensure t + x * y + c == u + (hi + c1 + c2) * wide
+    ensure u == (t + x * y + c) % wide
+    assert x * y == lo + hi * wide
+    assert t + lo < 2 * wide and 0 <= t + lo
+    assert s + c < 2 * wide and 0 <= s + c
+    q1 = (t + lo) // wide
+    assert t + lo == q1 * wide + s
+    assert q1 == (1 if t + lo >= wide else 0)
+    assert c1 == q1
+    q2 = (s + c) // wide
+    assert s + c == q2 * wide + u
+    assert q2 == (1 if s + c >= wide else 0)
+    assert c2 == q2
+    assert t + lo == s + c1 * wide
+    assert s + c == u + c2 * wide
+    assert x <= wide - 1 and y <= wide - 1
+    assert hi <= wide - 2
+    if hi <= wide - 3:
+        assert hi + c1 + c2 <= wide - 1
+    else:
+        assert hi == wide - 2
+        assert x * y >= (wide - 2) * wide
+        if x < wide - 1:
+            assert x <= wide - 2
+            atLeast(wide - 1, y, wide - 2)
+            assert (wide - 2) * y <= (wide - 2) * (wide - 1)
+            assert (wide - 2) * (wide - 1) == wide * wide - 3 * wide + 2
+            assert (wide - 2) * wide == wide * wide - 2 * wide
+            assert false
+        assert x == wide - 1
+        if y < wide - 1:
+            assert y <= wide - 2
+            atLeast(wide - 1, x, y)
+            assert (wide - 2) * (wide - 1) == wide * wide - 3 * wide + 2
+            assert x * y <= (wide - 1) * (wide - 2)
+            assert false
+        assert y == wide - 1
+        assert x * y == (wide - 2) * wide + 1
+        assert lo == 1
+        if c1 == 1:
+            assert t + lo >= wide
+            assert t == wide - 1
+            assert s == 0
+            assert s + c < wide
+            assert c2 == 0
+        assert c1 + c2 <= 1
+        assert hi + c1 + c2 <= wide - 1
+    assert t + x * y + c == u + (hi + c1 + c2) * wide
+    sameRest(t + x * y + c, t + lo + c, hi, wide)
+    sameRest(t + lo + c, s + c, c1, wide)
+    sameRest(s + c, u, c2, wide)
+
+fn addStep(x: u64, y: u64) -> Step:
+    ensure x + y == result.lo + result.hi * wide
+    ensure result.hi <= 1
+    lo = (x + y) % wide
+    hi: u64 = 1 if lo < x else 0
+    proof:
+        addLemma(x, y, lo, hi)
+    return Step(lo, hi)
+
+proof roundZero(t0: int, q: int, m0: int, k0: int):
+    require 0 <= t0 < wide and 0 <= m0 < wide and 0 <= k0 < wide
+    require q == (t0 * k0) % wide
+    require (m0 * k0 + 1) % wide == 0
+    ensure (t0 + q * m0) % wide == 0
+    a = t0 * k0 // wide
+    assert t0 * k0 == q + a * wide
+    c = (m0 * k0 + 1) // wide
+    assert m0 * k0 + 1 == c * wide
+    assert m0 * k0 == c * wide - 1
+    times(t0, k0 * m0, k0 * m0)
+    assert t0 * k0 * m0 == t0 * (k0 * m0)
+    times(t0, k0 * m0, m0 * k0)
+    assert t0 * (k0 * m0) == t0 * (m0 * k0)
+    times(t0, m0 * k0, c * wide - 1)
+    assert t0 * (m0 * k0) == t0 * (c * wide - 1)
+    assert t0 * (c * wide - 1) == t0 * c * wide - t0
+    assert q * m0 == t0 * k0 * m0 - a * wide * m0
+    assert a * wide * m0 == a * m0 * wide
+    e = t0 * c - a * m0
+    assert t0 + q * m0 == e * wide
+    bits.divided(t0 + q * m0, wide, e, 0)
+
+proof atLeast(a: int, b: int, p: int):
+    require a >= b and p >= 0
+    ensure a * p >= b * p
+    assert (a - b) * p >= 0
+
+fn settle(
+    t0: u64,
+    t1: u64,
+    t2: u64,
+    t3: u64,
+    t4: u64,
+    t5: u64,
+    t6: u64,
+    m0: u64,
+    m1: u64,
+    m2: u64,
+    m3: u64,
+    m4: u64,
+    m5: u64
+) -> Acc:
+    require val7(t0, t1, t2, t3, t4, t5, t6) < 2 * val6(m0, m1, m2, m3, m4, m5)
+    require val6(m0, m1, m2, m3, m4, m5) > 0
+    ensure result.g == 0
+    ensure val6(result.a, result.b, result.c, result.d, result.e, result.f)
+        < val6(m0, m1, m2, m3, m4, m5)
+    ensure val6(result.a, result.b, result.c, result.d, result.e, result.f)
+        == val7(t0, t1, t2, t3, t4, t5, t6) % val6(m0, m1, m2, m3, m4, m5)
+    s0 = subStep(t0, m0, 0)
+    d0 = s0.lo
+    br1 = s0.hi
+    s1 = subStep(t1, m1, br1)
+    d1 = s1.lo
+    br2 = s1.hi
+    s2 = subStep(t2, m2, br2)
+    d2 = s2.lo
+    br3 = s2.hi
+    s3 = subStep(t3, m3, br3)
+    d3 = s3.lo
+    br4 = s3.hi
+    s4 = subStep(t4, m4, br4)
+    d4 = s4.lo
+    br5 = s4.hi
+    s5 = subStep(t5, m5, br5)
+    d5 = s5.lo
+    br6 = s5.hi
+    under: u64 = 1 if t6 < br6 else 0
+    keep = under
+    drop = 1 - under
+    r0 = (t0 * keep + d0 * drop) % wide
+    r1 = (t1 * keep + d1 * drop) % wide
+    r2 = (t2 * keep + d2 * drop) % wide
+    r3 = (t3 * keep + d3 * drop) % wide
+    r4 = (t4 * keep + d4 * drop) % wide
+    r5 = (t5 * keep + d5 * drop) % wide
+    proof:
+        m = val6(m0, m1, m2, m3, m4, m5)
+        T = val7(t0, t1, t2, t3, t4, t5, t6)
+        D = val6(d0, d1, d2, d3, d4, d5)
+        assert T < 2 * m and m > 0
+        assert m <= wide * wide * wide * wide * wide * wide - 1
+        assert t0 - m0 == d0 - br1 * wide
+        assert t1 - m1 - br1 == d1 - br2 * wide
+        assert t2 - m2 - br2 == d2 - br3 * wide
+        assert t3 - m3 - br3 == d3 - br4 * wide
+        assert t4 - m4 - br4 == d4 - br5 * wide
+        assert t5 - m5 - br5 == d5 - br6 * wide
+        assert T - m == D + (t6 - br6) * wide * wide * wide * wide * wide * wide
+        assert under == (1 if t6 < br6 else 0)
+        assert keep == under and drop == 1 - under
+        if under == 1:
+            assert t6 < br6
+            assert T < m
+            assert keep == 1 and drop == 0
+            assert r0 == t0 and r1 == t1 and r2 == t2
+            assert r3 == t3 and r4 == t4 and r5 == t5
+            assert val6(r0, r1, r2, r3, r4, r5) == T
+            bits.divided(T, m, 0, T)
+            assert T % m == T
+        else:
+            assert t6 >= br6
+            assert t6 - br6 >= 0
+            if t6 - br6 >= 1:
+                assert T - m >= wide * wide * wide * wide * wide * wide
+                assert T - m < m
+                assert m < wide * wide * wide * wide * wide * wide
+                assert false
+            assert t6 == br6
+            assert D == T - m
+            assert D < m
+            assert keep == 0 and drop == 1
+            assert r0 == d0 and r1 == d1 and r2 == d2
+            assert r3 == d3 and r4 == d4 and r5 == d5
+            assert val6(r0, r1, r2, r3, r4, r5) == D
+            assert D >= 0
+            bits.divided(D, m, 0, D)
+            assert D % m == D
+            sameRest(T, D, 1, m)
+            assert T % m == D
+        assert val6(r0, r1, r2, r3, r4, r5) == T % m
+    return Acc(r0, r1, r2, r3, r4, r5, 0)
+
+fn subStep(x: u64, y: u64, b: u64) -> Step:
+    require b <= 1
+    ensure x - y - b == result.lo - result.hi * wide
+    ensure result.hi <= 1
+    s = (x - y) % wide
+    b1: u64 = 1 if x < y else 0
+    d = (s - b) % wide
+    b2: u64 = 1 if s < b else 0
+    proof:
+        subLemma(x, y, b, s, b1, d, b2)
+    borrow = b1 + b2
+    return Step(d, borrow)
+
+proof subLemma(x: int, y: int, b: int, s: int, b1: int, d: int, b2: int):
+    require 0 <= x < wide and 0 <= y < wide and 0 <= b <= 1
+    require s == (x - y) % wide and b1 == (1 if x < y else 0)
+    require d == (s - b) % wide and b2 == (1 if s < b else 0)
+    ensure x - y - b == d - (b1 + b2) * wide
+    ensure b1 + b2 <= 1
+    if x < y:
+        assert b1 == 1
+        assert x - y + wide == s
+        assert s >= 1 and s < wide
+        assert b2 == 0
+    else:
+        assert b1 == 0
+        assert s == x - y
+        assert s >= 0 and s < wide
+    if s < b:
+        assert b2 == 1
+        assert s == 0 and b == 1
+        assert d == wide - 1
+        assert s - b == d - wide
+    else:
+        assert b2 == 0
+        assert d == s - b
+    assert x - y == s - b1 * wide
+    assert s - b == d - b2 * wide
+    assert x - y - b == d - (b1 + b2) * wide
+
+fn val7(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int:
+    ensure result
+        == a
+            + b * wide
+            + c * wide * wide
+            + d * wide * wide * wide
+            + e * wide * wide * wide * wide
+            + f * wide * wide * wide * wide * wide
+            + g * wide * wide * wide * wide * wide * wide
+    return a
+        + b * wide
+        + c * wide * wide
+        + d * wide * wide * wide
+        + e * wide * wide * wide * wide
+        + f * wide * wide * wide * wide * wide
+        + g * wide * wide * wide * wide * wide * wide
+
+fn roundQ(a: int, b0: int, ai: int, k0: int) -> int:
+    ensure result == ((a + ai * b0) % wide) * k0 % wide
+    return ((a + ai * b0) % wide) * k0 % wide
+
+proof times(a: int, x: int, y: int):
+    require x == y
+    ensure a * x == a * y
+    pass
+
+fn montMulO(x: Six, y: Six) -> Acc:
+    require val6(x.a, x.b, x.c, x.d, x.e, x.f) < val6(o0, o1, o2, o3, o4, o5)
+    require val6(y.a, y.b, y.c, y.d, y.e, y.f) < val6(o0, o1, o2, o3, o4, o5)
+    require (o0 * k0O + 1) % wide == 0
+    require val6(o0, o1, o2, o3, o4, o5) > 0
+    ensure val6(result.a, result.b, result.c, result.d, result.e, result.f)
+        < val6(o0, o1, o2, o3, o4, o5)
+    ensure val6(result.a, result.b, result.c, result.d, result.e, result.f)
+            * wide
+            * wide
+            * wide
+            * wide
+            * wide
+            * wide
+            % val6(o0, o1, o2, o3, o4, o5)
+        == val6(x.a, x.b, x.c, x.d, x.e, x.f)
+            * val6(y.a, y.b, y.c, y.d, y.e, y.f)
+            % val6(o0, o1, o2, o3, o4, o5)
+    zero = Acc(0, 0, 0, 0, 0, 0, 0)
+    r1 = montRoundO(zero, x.a, y)
+    r2 = montRoundO(r1, x.b, y)
+    r3 = montRoundO(r2, x.c, y)
+    r4 = montRoundO(r3, x.d, y)
+    r5 = montRoundO(r4, x.e, y)
+    r6 = montRoundO(r5, x.f, y)
+    res = settle(r6.a, r6.b, r6.c, r6.d, r6.e, r6.f, r6.g, o0, o1, o2, o3, o4, o5)
+    proof:
+        m = val6(o0, o1, o2, o3, o4, o5)
+        a = val6(x.a, x.b, x.c, x.d, x.e, x.f)
+        b = val6(y.a, y.b, y.c, y.d, y.e, y.f)
+        T1 = val7(r1.a, r1.b, r1.c, r1.d, r1.e, r1.f, r1.g)
+        T2 = val7(r2.a, r2.b, r2.c, r2.d, r2.e, r2.f, r2.g)
+        T3 = val7(r3.a, r3.b, r3.c, r3.d, r3.e, r3.f, r3.g)
+        T4 = val7(r4.a, r4.b, r4.c, r4.d, r4.e, r4.f, r4.g)
+        T5 = val7(r5.a, r5.b, r5.c, r5.d, r5.e, r5.f, r5.g)
+        T6 = val7(r6.a, r6.b, r6.c, r6.d, r6.e, r6.f, r6.g)
+        q0 = roundQ(0, y.a, x.a, k0O)
+        q1 = roundQ(r1.a, y.a, x.b, k0O)
+        q2 = roundQ(r2.a, y.a, x.c, k0O)
+        q3 = roundQ(r3.a, y.a, x.d, k0O)
+        q4 = roundQ(r4.a, y.a, x.e, k0O)
+        q5 = roundQ(r5.a, y.a, x.f, k0O)
+        assert T1 * wide == x.a * b + q0 * m
+        assert T2 * wide == T1 + x.b * b + q1 * m
+        assert T3 * wide == T2 + x.c * b + q2 * m
+        assert T4 * wide == T3 + x.d * b + q3 * m
+        assert T5 * wide == T4 + x.e * b + q4 * m
+        assert T6 * wide == T5 + x.f * b + q5 * m
+        times(wide, T1 + x.b * b + q1 * m, T2 * wide)
+        assert T2 * wide * wide == T1 * wide + x.b * b * wide + q1 * m * wide
+        assert T2 * wide * wide == x.a * b + q0 * m + x.b * b * wide + q1 * m * wide
+        assert T2 * wide * wide == (x.a + x.b * wide) * b + (q0 + q1 * wide) * m
+        times(wide * wide, T2 + x.c * b + q2 * m, T3 * wide)
+        assert T3 * wide * wide * wide
+            == T2 * wide * wide + x.c * b * wide * wide + q2 * m * wide * wide
+        assert T3 * wide * wide * wide
+            == (x.a + x.b * wide + x.c * wide * wide) * b + (q0 + q1 * wide + q2 * wide * wide) * m
+        times(wide * wide * wide, T3 + x.d * b + q3 * m, T4 * wide)
+        assert T4 * wide * wide * wide * wide
+            == T3 * wide * wide * wide + x.d * b * wide * wide * wide + q3 * m * wide * wide * wide
+        assert T4 * wide * wide * wide * wide
+            == (x.a + x.b * wide + x.c * wide * wide + x.d * wide * wide * wide) * b
+                + (q0 + q1 * wide + q2 * wide * wide + q3 * wide * wide * wide) * m
+        times(wide * wide * wide * wide, T4 + x.e * b + q4 * m, T5 * wide)
+        assert T5 * wide * wide * wide * wide * wide
+            == T4 * wide * wide * wide * wide
+                + x.e * b * wide * wide * wide * wide
+                + q4 * m * wide * wide * wide * wide
+        assert T5 * wide * wide * wide * wide * wide
+            == (
+                    x.a
+                        + x.b * wide
+                        + x.c * wide * wide
+                        + x.d * wide * wide * wide
+                        + x.e * wide * wide * wide * wide
+                )
+                    * b
+                + (
+                    q0
+                        + q1 * wide
+                        + q2 * wide * wide
+                        + q3 * wide * wide * wide
+                        + q4 * wide * wide * wide * wide
+                )
+                    * m
+        times(wide * wide * wide * wide * wide, T5 + x.f * b + q5 * m, T6 * wide)
+        assert T6 * wide * wide * wide * wide * wide * wide
+            == T5 * wide * wide * wide * wide * wide
+                + x.f * b * wide * wide * wide * wide * wide
+                + q5 * m * wide * wide * wide * wide * wide
+        assert a
+            == x.a
+                + x.b * wide
+                + x.c * wide * wide
+                + x.d * wide * wide * wide
+                + x.e * wide * wide * wide * wide
+                + x.f * wide * wide * wide * wide * wide
+        assert T6 * wide * wide * wide * wide * wide * wide
+            == a * b
+                + (
+                    q0
+                        + q1 * wide
+                        + q2 * wide * wide
+                        + q3 * wide * wide * wide
+                        + q4 * wide * wide * wide * wide
+                        + q5 * wide * wide * wide * wide * wide
+                )
+                    * m
+        R = val6(res.a, res.b, res.c, res.d, res.e, res.f)
+        assert R == T6 % m and R < m
+        Q = q0
+            + q1 * wide
+            + q2 * wide * wide
+            + q3 * wide * wide * wide
+            + q4 * wide * wide * wide * wide
+            + q5 * wide * wide * wide * wide * wide
+        assert T6 * wide * wide * wide * wide * wide * wide == a * b + Q * m
+        sameRest(T6 * wide * wide * wide * wide * wide * wide, a * b, Q, m)
+        assert T6 * wide * wide * wide * wide * wide * wide % m == a * b % m
+        assert T6 == (T6 // m) * m + R
+        assert T6 * wide * wide * wide * wide * wide * wide
+            == R * wide * wide * wide * wide * wide * wide
+                + (T6 // m) * m * wide * wide * wide * wide * wide * wide
+        sameRest(
+            T6 * wide * wide * wide * wide * wide * wide,
+            R * wide * wide * wide * wide * wide * wide,
+            (T6 // m) * wide * wide * wide * wide * wide * wide,
+            m
+        )
+        assert R * wide * wide * wide * wide * wide * wide % m
+            == T6 * wide * wide * wide * wide * wide * wide % m
+    return res
+
+fn montRoundO(acc: Acc, ai: u64, b: Six) -> Acc:
+    require val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g) < 2 * val6(o0, o1, o2, o3, o4, o5)
+    require val6(b.a, b.b, b.c, b.d, b.e, b.f) < val6(o0, o1, o2, o3, o4, o5)
+    require (o0 * k0O + 1) % wide == 0
+    require val6(o0, o1, o2, o3, o4, o5) > 0
+    ensure val7(result.a, result.b, result.c, result.d, result.e, result.f, result.g)
+        < 2 * val6(o0, o1, o2, o3, o4, o5)
+    ensure val7(result.a, result.b, result.c, result.d, result.e, result.f, result.g) * wide
+        == val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+            + ai * val6(b.a, b.b, b.c, b.d, b.e, b.f)
+            + roundQ(acc.a, b.a, ai, k0O) * val6(o0, o1, o2, o3, o4, o5)
+    s0 = stepAdd(acc.a, ai, b.a, 0)
+    t0 = s0.lo
+    ca1 = s0.hi
+    s1 = stepAdd(acc.b, ai, b.b, ca1)
+    t1 = s1.lo
+    ca2 = s1.hi
+    s2 = stepAdd(acc.c, ai, b.c, ca2)
+    t2 = s2.lo
+    ca3 = s2.hi
+    s3 = stepAdd(acc.d, ai, b.d, ca3)
+    t3 = s3.lo
+    ca4 = s3.hi
+    s4 = stepAdd(acc.e, ai, b.e, ca4)
+    t4 = s4.lo
+    ca5 = s4.hi
+    s5 = stepAdd(acc.f, ai, b.f, ca5)
+    t5 = s5.lo
+    ca6 = s5.hi
+    s6 = addStep(acc.g, ca6)
+    t6 = s6.lo
+    t7 = s6.hi
+    q = (t0 * k0O) % wide
+    r0 = stepAdd(t0, q, o0, 0)
+    proof:
+        roundZero(t0, q, o0, k0O)
+        assert r0.lo == 0
+    cr1 = r0.hi
+    r1 = stepAdd(t1, q, o1, cr1)
+    n0 = r1.lo
+    cr2 = r1.hi
+    r2 = stepAdd(t2, q, o2, cr2)
+    n1 = r2.lo
+    cr3 = r2.hi
+    r3 = stepAdd(t3, q, o3, cr3)
+    n2 = r3.lo
+    cr4 = r3.hi
+    r4 = stepAdd(t4, q, o4, cr4)
+    n3 = r4.lo
+    cr5 = r4.hi
+    r5 = stepAdd(t5, q, o5, cr5)
+    n4 = r5.lo
+    cr6 = r5.hi
+    r6 = addStep(t6, cr6)
+    n5 = r6.lo
+    cr7 = r6.hi
+    n6 = t7 + cr7
+    proof:
+        assert acc.a + ai * b.a == t0 + ca1 * wide
+        assert acc.b + ai * b.b + ca1 == t1 + ca2 * wide
+        assert acc.c + ai * b.c + ca2 == t2 + ca3 * wide
+        assert acc.d + ai * b.d + ca3 == t3 + ca4 * wide
+        assert acc.e + ai * b.e + ca4 == t4 + ca5 * wide
+        assert acc.f + ai * b.f + ca5 == t5 + ca6 * wide
+        assert acc.g + ca6 == t6 + t7 * wide
+        assert acc.b + ai * b.b == t1 + ca2 * wide - ca1
+        assert acc.c + ai * b.c == t2 + ca3 * wide - ca2
+        assert acc.d + ai * b.d == t3 + ca4 * wide - ca3
+        assert acc.e + ai * b.e == t4 + ca5 * wide - ca4
+        assert acc.f + ai * b.f == t5 + ca6 * wide - ca5
+        assert acc.g == t6 + t7 * wide - ca6
+        assert val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+                + ai * val6(b.a, b.b, b.c, b.d, b.e, b.f)
+            == t0
+                + t1 * wide
+                + t2 * wide * wide
+                + t3 * wide * wide * wide
+                + t4 * wide * wide * wide * wide
+                + t5 * wide * wide * wide * wide * wide
+                + t6 * wide * wide * wide * wide * wide * wide
+                + t7 * wide * wide * wide * wide * wide * wide * wide
+        assert t0 + q * o0 == cr1 * wide
+        assert t1 + q * o1 + cr1 == n0 + cr2 * wide
+        assert t2 + q * o2 + cr2 == n1 + cr3 * wide
+        assert t3 + q * o3 + cr3 == n2 + cr4 * wide
+        assert t4 + q * o4 + cr4 == n3 + cr5 * wide
+        assert t5 + q * o5 + cr5 == n4 + cr6 * wide
+        assert t6 + cr6 == n5 + cr7 * wide
+        assert t7 + cr7 == n6
+        assert t1 + q * o1 == n0 + cr2 * wide - cr1
+        assert t2 + q * o2 == n1 + cr3 * wide - cr2
+        assert t3 + q * o3 == n2 + cr4 * wide - cr3
+        assert t4 + q * o4 == n3 + cr5 * wide - cr4
+        assert t5 + q * o5 == n4 + cr6 * wide - cr5
+        assert t6 == n5 + cr7 * wide - cr6
+        assert t7 == n6 - cr7
+        assert q * val6(o0, o1, o2, o3, o4, o5)
+            == q * o0
+                + q * o1 * wide
+                + q * o2 * wide * wide
+                + q * o3 * wide * wide * wide
+                + q * o4 * wide * wide * wide * wide
+                + q * o5 * wide * wide * wide * wide * wide
+        assert t0
+                + t1 * wide
+                + t2 * wide * wide
+                + t3 * wide * wide * wide
+                + t4 * wide * wide * wide * wide
+                + t5 * wide * wide * wide * wide * wide
+                + t6 * wide * wide * wide * wide * wide * wide
+                + t7 * wide * wide * wide * wide * wide * wide * wide
+                + q * val6(o0, o1, o2, o3, o4, o5)
+            == val7(n0, n1, n2, n3, n4, n5, n6) * wide
+        assert q == roundQ(acc.a, b.a, ai, k0O)
+        assert val7(n0, n1, n2, n3, n4, n5, n6) * wide
+            == val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+                + ai * val6(b.a, b.b, b.c, b.d, b.e, b.f)
+                + q * val6(o0, o1, o2, o3, o4, o5)
+        assert val7(acc.a, acc.b, acc.c, acc.d, acc.e, acc.f, acc.g)
+            < 2 * val6(o0, o1, o2, o3, o4, o5)
+        assert ai <= wide - 1
+            and val6(b.a, b.b, b.c, b.d, b.e, b.f) <= val6(o0, o1, o2, o3, o4, o5) - 1
+        assert val6(o0, o1, o2, o3, o4, o5) <= wide * wide * wide * wide * wide * wide - 1
+        assert q <= wide - 1
+        m = val6(o0, o1, o2, o3, o4, o5)
+        atLeast(wide - 1, ai, m - 1)
+        assert ai * val6(b.a, b.b, b.c, b.d, b.e, b.f) <= (wide - 1) * (m - 1)
+        atLeast(wide - 1, q, m)
+        assert q * m <= (wide - 1) * m
+        assert val7(n0, n1, n2, n3, n4, n5, n6) * wide < 2 * wide * m
+        atLeast(wide, wide, 2 * m)
+        assert val7(n0, n1, n2, n3, n4, n5, n6) < 2 * m
+    return Acc(n0, n1, n2, n3, n4, n5, n6)

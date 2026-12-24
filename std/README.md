@@ -53,7 +53,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
-| `internal/modular` | Arithmetic modulo a large number | |
+| `internal/modular`, `internal/field25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
 | `internal/padding` | The end of a message that is hashed | |
 
 `sync`, `context` and the timers of `time` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, and a timer is a `receive` with a limit.
