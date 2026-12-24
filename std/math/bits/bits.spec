@@ -90,3 +90,60 @@ law sum_of_bits(a: int, b: int):
 law either_apart(a: int, b: int, n: int):
     require n >= 0 and 0 <= b < two(n)
     check either(a * two(n), b) == a * two(n) + b
+
+# Looking at the 64 bits of a word
+
+# The bits needed to write n: none for 0, 3 for 5.
+def length(n: int) -> r: int:
+    decreases n
+    check r >= 0
+    if n <= 0: return 0
+    return length(n // 2) + 1
+
+spec len64(x: int) -> int:
+    require 0 <= x < 0x10000000000000000
+    return length(x)
+
+law len64_bounds(x: int) for len64:
+    require 0 <= x < 0x10000000000000000
+    check 0 <= len64(x) <= 64 and x < two(len64(x)) and (x == 0 or two(len64(x) - 1) <= x)
+
+spec leading_zeros64(x: int) -> int:
+    require 0 <= x < 0x10000000000000000
+    return 64 - length(x)
+
+# How often 2 divides x, or 64 for 0.
+def zeros_after(x: int, n: int) -> r: int:
+    decreases n
+    check n < 0 or 0 <= r <= n
+    if n <= 0 or x % 2 == 1: return 0
+    return zeros_after(x // 2, n - 1) + 1
+
+spec trailing_zeros64(x: int) -> n: int:
+    require 0 <= x < 0x10000000000000000
+    check 0 <= n <= 64
+    return zeros_after(x, 64)
+
+# How many of the last n bits are one.
+def ones(x: int, n: int) -> r: int:
+    decreases n
+    check n < 0 or 0 <= r <= n
+    if n <= 0: return 0
+    return ones(x // 2, n - 1) + x % 2
+
+spec ones_count64(x: int) -> n: int:
+    require 0 <= x < 0x10000000000000000
+    check 0 <= n <= 64
+    return ones(x, 64)
+
+# The last n bits in the opposite order.
+def reversed(x: int, n: int) -> r: int:
+    decreases n
+    check 0 <= r < two(n)
+    if n <= 0: return 0
+    return x % 2 * two(n - 1) + reversed(x // 2, n - 1)
+
+spec reverse64(x: int) -> y: int:
+    require 0 <= x < 0x10000000000000000
+    check 0 <= y < 0x10000000000000000
+    return reversed(x, 64)
