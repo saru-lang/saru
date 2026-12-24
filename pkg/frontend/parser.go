@@ -736,8 +736,8 @@ func (p *parser) extend(at token, names []token) {
 }
 
 // interfaces reads what an interface asks of a type: functions, of which one
-// that says nothing of its result can be used in specs and proofs as well,
-// functions for proofs only, and laws.
+// that changes nothing and says nothing of its result can be used in specs and
+// proofs as well, functions for proofs only, and laws.
 func (p *parser) interfaces() {
 	at := p.next()
 	d := &interfaceDecl{decl: decl{mod: p.src, pos: at.pos}, name: p.name().text}
@@ -751,7 +751,8 @@ func (p *parser) interfaces() {
 			}
 			proof := p.is("proof")
 			f := p.function()
-			if !proof && len(f.Requires)+len(f.Ensures) > 0 {
+			changes := f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.MutRef })
+			if !proof && (changes || len(f.Requires)+len(f.Ensures) > 0) {
 				d.fns = append(d.fns, f)
 				return
 			}

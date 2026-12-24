@@ -389,7 +389,7 @@ func (t *tracker) unknown(of *core.Type) (names []string, sure bool) {
 			return
 		}
 		d := t.prog.Type(ty.Name)
-		if d.Opaque {
+		if d.Opaque && !d.Owned {
 			names = append(names, d.Name)
 		}
 		for _, x := range d.Speaks {

@@ -58,6 +58,8 @@ type checker struct {
 	calls      map[string][]string
 	promised   map[string][]string
 	gathers    map[string]string
+	mixes      map[string]*mixed // the interfaces that are types of values
+	mixing     []*mixed
 	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
 	over    map[string]string
@@ -416,6 +418,7 @@ func (c *checker) promisedFn(self *core.Type, name string) *core.Fn {
 			c.signature(f, p)
 			c.later(func() { c.contract(f, p) })
 		})
+		c.chooses(self, f, nil, name)
 		return f
 	}
 	return nil
@@ -437,7 +440,9 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 		if d := c.prog.Def(q.mod.full(def.Name)); d != nil {
 			return d
 		}
-		return c.def(&q, nil)
+		d := c.def(&q, nil)
+		c.chooses(self, nil, d, name)
+		return d
 	}
 	return nil
 }
@@ -921,6 +926,9 @@ func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 				return i
 			}
 		}
+	}
+	if c.mixes[t.Name] != nil {
+		core.Fail(pos, "type", "%s is an interface, and match cannot tell what type a value of it has; give the interface a method for what differs", t)
 	}
 	core.Fail(pos, "type", "%s is not a constructor of %s", name, t)
 	return 0

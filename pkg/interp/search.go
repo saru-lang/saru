@@ -280,7 +280,7 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return v
 	}
 	d := g.prog.Type(t.Name)
-	if d.Opaque {
+	if d.Opaque && len(d.Machine) == 0 {
 		return IntValue(int64(g.r.Intn(2*size + 3)))
 	}
 	variants := d.Machine

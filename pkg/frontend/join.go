@@ -148,6 +148,7 @@ func (m *module) joinTypes() {
 			gone[s] = true
 			d.implements, d.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
 		case s.Model != nil:
+			s.implements = append(slices.Clone(d.implements), s.implements...)
 			m.apart(s)
 			if d.alias == nil && len(d.Always) > 0 {
 				core.Fail(d.Pos, "syntax", "%s has a struct with other fields, so the invariant belongs there", d.Name)
@@ -242,7 +243,8 @@ func (m *module) joinFns() {
 		case s != nil && !s.Law:
 			f.implements = &token{text: f.Name, pos: f.Pos}
 		case of != nil && of.pure != nil:
-			f.Ensures = append([]*core.Expr{f.equals()}, f.Ensures...)
+			f.adds()
+			f.Requires, f.Ensures = of.Requires, append([]*core.Expr{f.equals()}, f.Ensures...)
 		case f.Self != "" && m.promised(f):
 			// What an interface asks for says what it does.
 		default:
@@ -289,11 +291,16 @@ func (m *module) joinFns() {
 	m.fns = slices.DeleteFunc(m.fns, func(f *fnDecl) bool { return gone[f] })
 }
 
-// carry gives an impl the clauses of its promise.
-func (f *fnDecl) carry(of *fnDecl) {
+// adds refuses an impl that works for fewer inputs than its promise says.
+func (f *fnDecl) adds() {
 	if len(f.Requires) > 0 {
 		core.Fail(f.Requires[0].Pos, "weakened-spec", "%s implements a promise, so it cannot add a require", f.Name)
 	}
+}
+
+// carry gives an impl the clauses of its promise.
+func (f *fnDecl) carry(of *fnDecl) {
+	f.adds()
 	if len(f.params) != len(of.params) || !slices.EqualFunc(f.params, of.params, func(a, b typeParam) bool { return a.name == b.name }) ||
 		!slices.EqualFunc(f.Params, of.Params, func(a, b core.Param) bool {
 			return a.Name == b.Name && a.Ghost == b.Ghost && (a.Mode == core.MutRef) == (b.Mode == core.MutRef)

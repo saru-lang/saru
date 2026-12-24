@@ -57,6 +57,9 @@ func (c *checker) field(e *core.Expr, stored bool) {
 	if t.Kind == core.Named {
 		d = c.prog.Type(t.Name)
 	}
+	if c.mixes[t.Name] != nil {
+		core.Fail(e.Pos, "type", "%s is an interface, so its methods are all that its values have", t)
+	}
 	if d == nil || !d.Struct {
 		core.Fail(e.Pos, "type", "%s has no fields; use match on an enum", t)
 	}
@@ -298,6 +301,9 @@ func peeked(e *core.Expr, want *core.Type) *core.Expr {
 func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Narrow() > 0 || e.Type.Narrow() > 0 && e.Type.Narrow() < want.Unsigned() {
 		return e
+	}
+	if x := c.given(e, want, true); x != nil {
+		return x
 	}
 	if want.IsInt() && e.Type.IsInt() {
 		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
@@ -576,6 +582,9 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		return c.fit(a, want)
 	}
 	a = c.lookAs(a, want)
+	if m := c.mixes[want.Name]; want.Kind == core.Named && m != nil && c.fulfils(a.Type, m.of) {
+		core.Fail(a.Pos, "type", "this lends a %s where a %s is wanted, and only a value of its own can become one; give it a name first, as in x: %s = ...", a.Type, want, want)
+	}
 	if !core.Same(a.Type, want) {
 		core.Fail(a.Pos, "type", "expected %s, found %s", want, a.Type)
 	}

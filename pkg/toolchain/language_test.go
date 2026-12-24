@@ -30,6 +30,7 @@ func TestLanguageExamples(t *testing.T) {
 		{"spec.pavo": find("const limit"), "a.pavo": find("impl sumAll")},
 		{"spec.pavo": find("use std.cmp"), "a.pavo": "use std.cmp\n" + find("struct Version")},
 		{"spec.pavo": find("interface Ordered")},
+		{"spec.pavo": find("interface Discount"), "a.pavo": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
 		{"spec.pavo": find("use std.slices"), "a.pavo": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
 		{"a.pavo": find("fn shorter")},
 		{"spec.pavo": find("type Queue"), "a.pavo": find("struct Queue")},

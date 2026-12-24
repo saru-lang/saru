@@ -282,7 +282,16 @@ func (s *search) define(k known, try maker) *result {
 	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
 		return give(kernel.ListLen, t, k.gen)
 	case kernel.OpCon:
-		return give(kernel.ConFacts, t, k.gen)
+		if r := give(kernel.ConFacts, t, k.gen); r != nil || len(t.Free()) > 0 {
+			return r
+		}
+		for i, a := range t.Args {
+			if a.Sort == kernel.Bool {
+				if r := give(kernel.Compute, kernel.Field(t, t.Variant, i, kernel.Bool), k.gen); r != nil {
+					return r
+				}
+			}
+		}
 	case kernel.OpTag:
 		return give(kernel.TagRange, t, k.gen)
 	case kernel.OpDiv, kernel.OpMod:

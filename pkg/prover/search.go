@@ -279,7 +279,9 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id, other}}, id, other)
 	}
 	if told {
-		if f.Op != kernel.OpEq || f.Args[1].Op == kernel.OpNum && f.Args[0].Op == kernel.OpNum {
+		// A truth in a value written out is one of all values equal to that.
+		part := f.Op == kernel.OpField || f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpField
+		if !part && (f.Op != kernel.OpEq || f.Args[1].Op == kernel.OpNum && f.Args[0].Op == kernel.OpNum) {
 			return nil // it was said of the whole fact, or of a condition
 		}
 	} else if done, r := s.settle(f, gen); done {

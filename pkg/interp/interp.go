@@ -228,7 +228,11 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	case core.Call:
 		defer m.enter()()
 		d := m.prog.Def(e.Name)
-		if d.Body == nil {
+		body := d.Body
+		if body == nil {
+			body = d.Sense
+		}
+		if body == nil {
 			panic(errPromised)
 		}
 		if of, ok := strings.CutPrefix(d.Name, m.prog.Bits); ok && operations[of] != 0 {
@@ -239,7 +243,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		for i, p := range d.Params {
 			at[p.Name] = arg(i)
 		}
-		return m.eval(d.Body, at)
+		return m.eval(body, at)
 	case core.All, core.Any:
 		return BoolValue(m.quantify(e, in))
 	}

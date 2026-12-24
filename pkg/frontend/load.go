@@ -82,7 +82,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, lambdas: map[string]*typeEntry{}, over: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -165,7 +165,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		}
 		c.def(d, any)
 	}
-	c.work()
+	c.mix()
 	c.layouts()
 	c.owned()
 	c.sortDefs()
@@ -351,7 +351,7 @@ func (c *checker) later(run func()) {
 // general says that args are the stand-ins of anyTypes, or that there are none.
 func (c *checker) general(args []*core.Type) bool {
 	for _, a := range args {
-		if a.Kind != core.Named || !c.prog.Type(a.Name).Opaque {
+		if a.Kind != core.Named || !c.prog.Type(a.Name).Opaque || c.prog.Type(a.Name).Mixed {
 			return false
 		}
 	}
@@ -540,11 +540,14 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", d.Name, of.name, what, name)
 	}
 	for _, f := range of.defs {
-		of := d.Name
-		if b := builtinTypes[of]; b != nil {
-			of = methodsOf(b.Logic(), false)
+		owner := d.Name
+		if b := builtinTypes[owner]; b != nil {
+			owner = methodsOf(b.Logic(), false)
 		}
-		if c.defs[d.mod.full(of+"."+f.Name)] == nil {
+		if c.defs[d.mod.full(owner+"."+f.Name)] == nil {
+			if d.Model != nil {
+				core.Fail(d.Pos, "type", "%s has a struct with other fields, so to implement %s it needs %s as a fn of the struct alone", strings.TrimSuffix(d.Name, stored), of.name, f.Name)
+			}
 			missing("fn", f.Name)
 		}
 	}
@@ -619,10 +622,13 @@ func (c *checker) around(pos core.Pos, name string, instance bool, group map[str
 	if !instance {
 		return
 	}
-	plain := c.generic[c.source[name]]
+	plain, chooses := c.generic[c.source[name]], c.mixes[name[:max(0, strings.LastIndexByte(name, '.'))]] != nil
 	for _, n := range calls[name] {
 		if g, ok := group[n]; !ok || g != group[name] {
 			continue
+		}
+		if chooses {
+			core.Fail(pos, "termination", "%s can lead to itself through %s, so nothing shows that this ends; a method of an interface cannot call the same one of a value that it holds", name, n)
 		}
 		found := false
 		for _, m := range calls[plain] {
@@ -644,6 +650,9 @@ func (c *checker) around(pos core.Pos, name string, instance bool, group map[str
 // interface promises that they do not.
 func (c *checker) owned() {
 	for _, d := range c.prog.Types {
+		if args := c.made[d.Name].args; len(args) > 0 && c.general(args) {
+			continue // what it holds is seen where the type is used
+		}
 		c.promises(c.made[d.Name].of, func(of *interfaceDecl) {
 			if c.prog.Views(&core.Type{Kind: core.Named, Name: d.Name}) {
 				core.Fail(d.Pos, "reference", "%s holds a view, so it cannot implement %s", d.Name, of.name)

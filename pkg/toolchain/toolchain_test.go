@@ -25,7 +25,7 @@ import (
 	"github.com/saltbo/attest/std"
 )
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -978,6 +978,179 @@ fn codes(xs: List[Safe]) -> List[int]:
 	}
 }
 
+// An interface as the type of a value.
+func TestInterfacesAsTypes(t *testing.T) {
+	const shape = "interface Shape:\n    fn area(self) -> int\n"
+	const square = "type Square(n: int) implements Shape:\n    fn area(self) -> int:\n        return self.n\n"
+	const bad = "interface Bad:\n    fn f(self) -> int\n    law up(self):\n        ensure self.f() > 0\n    law down(self):\n        ensure self.f() < 0\n"
+	const single = "fn go(n: int) -> int:\n    return n\n"
+	const wrong = "law wrong(n: int):\n    ensure n == n + 1\n"
+	for _, c := range []struct{ name, spec, impl, code, says string }{
+		{"a value", shape + square + single, `impl go(n: int) -> int:
+    s: Shape = Square(n)
+    return s.area()`, "", ""},
+		{"a value written out", shape + `type Halves(half: int, odd: bool) implements Shape:
+    invariant 0 <= self.half <= 1000
+    fn area(self) -> int:
+        return self.half * 2 + (1 if self.odd else 0)
+` + single, `impl go(n: int) -> int:
+    ss: List[Shape] = [Halves(3, false), Halves(3, true)]
+    assert ss[0].area() == 6 and ss[1].area() == 7
+    return n`, "", ""},
+		{"for code of any type", shape + square + `fn first[T: Shape](xs: List[T]) -> int:
+    require len(xs) > 0
+    return xs[0].area()
+` + single, `impl go(n: int) -> int:
+    ss: List[Shape] = [Square(n), Square(4)]
+    return first(ss)`, "", ""},
+		{"a type that takes types", shape + `type Box[T](x: T, n: int) implements Shape:
+    fn area(self) -> int:
+        return self.n
+` + single, `impl go(n: int) -> int:
+    ss: List[Shape] = [Box(true, 1), Box("abc", 2), Box(5, n)]
+    return ss[2].area()`, "", ""},
+		{"a struct with other fields", `interface Log:
+    fn write(mut self, x: int)
+type Kept = List[int]:
+    fn new() -> Kept:
+        ensure result == []
+` + single, `struct Kept implements Log:
+    items: List[int]
+    self = self.items
+    impl new() -> Kept:
+        return Kept([])
+    fn write(mut self, x: int):
+        self.items.push(x)
+impl go(n: int) -> int:
+    mut log: Log = Kept.new()
+    log.write(n)
+    return n`, "", ""},
+		{"a struct with other fields and a fn for promises", shape + "type Square(n: int):\n    fn new(n: int) -> Square:\n        ensure result == Square(n)\n" + single, `struct Square implements Shape:
+    m: int
+    self = Square(self.m)
+    impl new(n: int) -> Square:
+        ensure result.area() == n
+        return Square(n)
+    fn area(self) -> int:
+        return self.m
+impl go(n: int) -> int:
+    s: Shape = Square.new(n)
+    return s.area()`, "", ""},
+		{"a struct with other fields and a fn of the type", shape + square + single, `struct Square:
+    m: int
+    self = Square(self.m)
+    impl area(self) -> int:
+        return self.m`, "type", "it needs area as a fn of the struct alone"},
+		{"which types there are", shape + `type Four(n: int) implements Shape:
+    fn area(self) -> int:
+        return 4
+law four(s: Shape):
+    ensure s.area() == 4
+` + single, `impl go(n: int) -> int:
+    s: Shape = Four(n)
+    return s.area() + n - 4
+proof four(s: Shape):
+    pass`, "unproved", ""},
+		{"a promise that no type keeps", bad + wrong, `proof both(xs: List[Bad]):
+    ensure 1 == 2
+    xs[0].up()
+    xs[0].down()
+proof wrong(n: int):
+    both([])`, "type", "nothing shows that what it promises is possible"},
+		{"a promise that rests on itself", bad + "type Loop(xs: List[Bad], n: int):\n    fn f(self) -> int:\n        return self.n\n" + wrong, `struct Loop implements Bad:
+    proof up(self):
+        up(self)
+    proof down(self):
+        down(self)
+proof up(b: Bad):
+    ensure b.f() > 0
+    b.up()
+proof down(b: Bad):
+    ensure b.f() < 0
+    b.down()
+proof wrong(n: int):
+    up(Loop([], n))
+    down(Loop([], n))`, "termination", ""},
+		{"a circle", shape + square + `type Group(all1: List[Shape]) implements Shape:
+    fn area(self) -> int:
+        return self.all1[0].area()
+` + single, `impl go(n: int) -> int:
+    s: Shape = Group([Square(n)])
+    return s.area()`, "termination", "can lead to itself"},
+		{"two values of one type", "use std.cmp\nfn go(xs: List[cmp.Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
+		{"a type that does not implement it", shape + square + single, `impl go(n: int) -> int:
+    s: Shape = n
+    return s.area()`, "type", "expected Shape, found int"},
+		{"a list of one type", shape + square + "fn go(ss: List[Square]) -> int:\n    ensure result == len(ss)\n", `fn many(ss: List[Shape]) -> int:
+    ensure result == len(ss)
+    return len(ss)
+impl go(ss: List[Square]) -> int:
+    return many(ss)`, "type", "expected view List[Shape]"},
+		{"a value of another owner", shape + "type Names(xs: List[int]) implements Shape:\n    fn area(self) -> int:\n        return len(self.xs)\nfn go(ns: Names) -> int:\n    return ns.area()\n", `fn see(s: Shape) -> int:
+    ensure result == s.area()
+    return s.area()
+impl go(ns: Names) -> int:
+    return see(ns)`, "type", "give it a name first"},
+		{"a type that holds a view", shape + "fn go(xs: List[int]) -> int:\n    return len(xs)\n", `type Look(xs: view List[int]) implements Shape:
+    fn area(self) -> int:
+        return len(self.xs)
+impl go(xs: List[int]) -> int:
+    s: Shape = Look(xs)
+    return s.area()`, "reference", "holds a view"},
+		{"a view that has ended", single, `interface Holder:
+    fn parts(self) -> view List[int]:
+        ensure len(result) == 2
+type Two(xs: List[int], n: int) implements Holder:
+    invariant len(self.xs) == 2
+    fn parts(self) -> view List[int]:
+        return self.xs
+impl go(n: int) -> int:
+    mut h: Holder = Two([n, n], n)
+    ps = h.parts()
+    h = Two([1, 2], n)
+    return ps[0]`, "ended-view", "ps looks into memory that was changed"},
+		{"a field", shape + square + single, `impl go(n: int) -> int:
+    s: Shape = Square(n)
+    return s.n`, "type", "its methods are all that its values have"},
+		{"the type of a value", shape + square + single, `impl go(n: int) -> int:
+    s: Shape = Square(n)
+    match s:
+        case Square(m):
+            return m`, "type", "match cannot tell"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{"spec.pavo": c.spec}
+			if c.impl != "" {
+				files["a.pavo"] = c.impl + "\n"
+			}
+			ds := check(t, files).Diagnostics
+			if c.code == "" {
+				for _, d := range ds {
+					t.Error(d)
+				}
+				return
+			}
+			if len(ds) == 0 || ds[0].Code != c.code || !strings.Contains(ds[0].Message, c.says) {
+				t.Errorf("got %v, not %s: %s", ds, c.code, c.says)
+			}
+		})
+	}
+}
+
+// What a method requires holds for the impl of it in a struct as well, and the
+// impl cannot require more.
+func TestImplHasTheRequireOfItsMethod(t *testing.T) {
+	const spec = "type Order(price: int, xs: List[int]):\n    fn half(self) -> int:\n        require self.price >= 0\n        return self.price // 2\n"
+	const impl = "struct Order:\n    impl half(self) -> int:\n"
+	if ds := check(t, map[string]string{"spec.pavo": spec, "a.pavo": impl + "        return self.price // 2\n"}).Diagnostics; len(ds) > 0 {
+		t.Error(ds)
+	}
+	ds := check(t, map[string]string{"spec.pavo": spec, "a.pavo": impl + "        require self.price > 5\n        return self.price // 2\n"}).Diagnostics
+	if len(ds) == 0 || ds[0].Code != "weakened-spec" {
+		t.Errorf("got %v, not weakened-spec", ds)
+	}
+}
+
 func TestBadDefIsRejected(t *testing.T) {
 	for name, spec := range map[string]string{
 		"endless": `fn bad(n: int) -> int:
@@ -1193,7 +1366,7 @@ func TestMutants(t *testing.T) {
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
 		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions") {
+	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)

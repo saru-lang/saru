@@ -1,4 +1,4 @@
-# Types, methods, interfaces and functions as parameters
+# Types, methods, interfaces, mixed values and functions as parameters
 
 ## Structs and methods
 
@@ -90,6 +90,51 @@ struct Version implements cmp.Ordered:
 ```
 
 An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+
+## Values of different types in one place
+
+The name of an interface is also a type. A variable, field, parameter or list of that type holds values of every type that implements the interface. In `spec.pavo`:
+
+```python
+interface Discount:
+    fn apply(self, price: int) -> int
+
+type HalfPrice(least: int) implements Discount:
+    fn apply(self, price: int) -> int:
+        return price // 2 if 0 <= self.least <= price else price
+
+type Minus(least: int, off: int) implements Discount:
+    fn apply(self, price: int) -> int:
+        return price - self.off if 0 <= self.off <= price and self.least <= price else price
+
+fn after(price: int, discounts: List[Discount], n: int) -> int:
+    decreases n
+    if n <= 0 or n > len(discounts):
+        return price
+    return discounts[n - 1].apply(after(price, discounts, n - 1))
+
+fn finalPrice(price: int, discounts: List[Discount]) -> int:
+    return after(price, discounts, len(discounts))
+```
+
+and in the code:
+
+```python
+fn offer(price: int) -> int:
+    return finalPrice(price, [HalfPrice(100), Minus(50, 5)])
+```
+
+A new type that implements `Discount` can be given at once, and nothing that takes a `Discount` changes. Use this when values of different types stand together, and `[T: Discount]` when all are of one type or two of them are compared.
+
+- A value of a type that implements the interface becomes one of the interface where that is wanted, and is moved into it. A value that is only lent has to be cloned and named first: `d: Discount = lent.clone()`. A `List[Minus]` does not become a `List[Discount]`.
+- Only the methods of the interface can be used on it. `match` cannot tell what type it was, so what differs between types belongs in a method.
+- A proof knows what the interface promises, and nothing of which types there are. That a value made from `Minus(50, 5)` acts as that one does is known. State as a `law` of the interface what callers need of every type.
+- An interface that promises something needs at least one type in the program that implements it.
+- An interface with a method that has a second `Self`, or none, is not a type of values. `cmp.Ordered` is one of those.
+- A method cannot call the method of the same name of an interface value that it holds, as a group of shapes that adds up its parts would. A type that contains itself does that: `type Shape = Square(n: int) | Group(parts: List[Shape])`.
+- A type whose struct has fields of its own implements a method such as `apply` with a `fn` in the struct, not with an `impl` of one that the type has in `spec.pavo`.
+
+A call is a branch on the type, as a `match` written by hand is, and costs the same.
 
 ## A function as a parameter
 

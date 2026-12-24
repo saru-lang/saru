@@ -260,7 +260,7 @@ func (l *lowering) place(e *core.Expr) place {
 		return place{t: e.Type, vars: l.frame.vars[e.Name], frozen: l.frozen[e.Name]}
 	case core.Field:
 		p := l.place(e.Args[0])
-		words := l.shape(e.Args[0].Type).fields[0][e.Index]
+		words := l.shape(e.Args[0].Type).fields[e.Variant][e.Index]
 		return l.inside(p, words, e.Type)
 	case core.Index:
 		p := l.place(e.Args[0])

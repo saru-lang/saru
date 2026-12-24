@@ -190,6 +190,9 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if s := c.types[name+stored]; s != nil && machine {
 		e = s
 	}
+	if of := c.interfaces[name]; e == nil && of != nil {
+		return c.mixed(pos, of)
+	}
 	if e == nil {
 		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
 	}
@@ -471,7 +474,7 @@ func anyOpaque(prog *core.Program, args []*core.Type) bool {
 		if t.Elem != nil {
 			return anyOpaque(prog, []*core.Type{t.Elem})
 		}
-		return t.Kind == core.Named && (prog.Type(t.Name).Opaque || anyOpaque(prog, t.Args))
+		return t.Kind == core.Named && (prog.Type(t.Name).Opaque && !prog.Type(t.Name).Mixed || anyOpaque(prog, t.Args))
 	})
 }
 

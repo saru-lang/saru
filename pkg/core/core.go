@@ -291,6 +291,9 @@ type TypeDecl struct {
 	Machine []Variant
 	// Opaque stands for any type at all, where generic code is checked.
 	Opaque bool
+	// Mixed says that it is an interface used as a type. Machine has a case for
+	// each type whose values it may be, and proofs know nothing of them.
+	Mixed bool
 	// Speaks has, for an opaque function, the types that it takes and gives.
 	Speaks []*Type
 	// Owned says that a value looks into no memory but its own.
@@ -312,9 +315,12 @@ type Def struct {
 	Checks     []*Expr
 	Decreases  []*Expr
 	Body       *Expr
-	Group      int
-	Module     string
-	Ghost      bool
+	// Sense computes it where a program is tried and not proved. Proofs do not
+	// know it.
+	Sense  *Expr
+	Group  int
+	Module string
+	Ghost  bool
 	// Instance says that this is generic code for particular types, which was
 	// checked for all types at once.
 	Instance bool

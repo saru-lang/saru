@@ -10,6 +10,9 @@ import (
 // ghost checks an expression of a spec or a proof. Its types are mathematical.
 func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
 	e = c.meaning(e, want)
+	if x := c.given(e, want, false); x != nil {
+		return x
+	}
 	if want == nil || !core.Same(e.Type, want) {
 		e = c.abstract(e)
 	}
