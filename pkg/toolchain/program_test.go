@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/std"
 )
 
 // tool builds the first program of a package. Freed memory is spoiled and a

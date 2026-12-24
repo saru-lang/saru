@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // A sum or a list made with for becomes a call of a def that the checker

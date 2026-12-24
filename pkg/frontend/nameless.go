@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // A parameter that is a function gives its declaration one more type parameter,

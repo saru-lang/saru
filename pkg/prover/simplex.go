@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/saltbo/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/kernel"
 )
 
 type limit struct {

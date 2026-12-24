@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // Value is a number, a truth value, a list or a value of a declared type.

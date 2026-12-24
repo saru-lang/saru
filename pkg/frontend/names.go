@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // typeEntry joins what the spec and the implementation declare of one type.

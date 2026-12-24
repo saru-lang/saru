@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // Library returns the files of a module of the standard library, or nil.

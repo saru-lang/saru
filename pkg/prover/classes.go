@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/kernel"
 )
 
 // classes groups terms known to be equal. For each member the search holds a

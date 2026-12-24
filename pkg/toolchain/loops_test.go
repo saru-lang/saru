@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/saru/pkg/arm64"
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/arm64"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/std"
 )
 
 // Loops that are run many rounds at a time, each with the same in Go.

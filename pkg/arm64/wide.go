@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/ir"
 )
 
 // The vector registers belong to the code in this file, from one instruction

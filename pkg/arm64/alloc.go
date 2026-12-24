@@ -4,7 +4,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/saltbo/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/ir"
 )
 
 // Registers x0 to x14 are free to use, and what a function does to them is

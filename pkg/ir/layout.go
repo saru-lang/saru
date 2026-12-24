@@ -3,7 +3,7 @@ package ir
 import (
 	"slices"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // A value of any type is a row of words. Each has a size in memory, 1 or 8

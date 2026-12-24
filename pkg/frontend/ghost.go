@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // ghost checks an expression of a spec or a proof. Its types are mathematical.

@@ -3,7 +3,7 @@ package frontend
 import (
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // A service has a state and answers requests. The spec names the module that

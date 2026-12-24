@@ -10,8 +10,8 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/saltbo/saru/pkg/packages"
-	"github.com/saltbo/saru/pkg/toolchain"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
 const usage = `usage: saru COMMAND [FLAGS] DIR ...

@@ -3,7 +3,7 @@ package arm64
 import (
 	"slices"
 
-	"github.com/saltbo/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/ir"
 )
 
 // A program with parallel calls has a crew: threads that take parts of a range

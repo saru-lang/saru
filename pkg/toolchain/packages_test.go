@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/saru/pkg/packages"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/std"
 )
 
 // forge stands for the servers that have the repositories of packages.

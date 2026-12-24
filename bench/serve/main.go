@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saltbo/saru/pkg/toolchain"
+	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
 const headers = "Host: 127.0.0.1:8080\r\n" +

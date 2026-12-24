@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 func (m *machine) call(f *core.Fn, args []*Value) *Value {

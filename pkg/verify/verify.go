@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/saltbo/saru/pkg/core"
-	"github.com/saltbo/saru/pkg/kernel"
-	"github.com/saltbo/saru/pkg/prover"
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/prover"
 )
 
 func sortedNames(m map[string]bool) []string {

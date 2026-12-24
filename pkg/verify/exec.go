@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/saltbo/saru/pkg/core"
-	"github.com/saltbo/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
 )
 
 // spot is a place in memory: a variable and the way from it to a part.

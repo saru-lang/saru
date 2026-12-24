@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/saltbo/saru/pkg/core"
-	"github.com/saltbo/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
 )
 
 // Obligations lists everything that must hold for the program to be correct.

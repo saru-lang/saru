@@ -1,6 +1,6 @@
 package arm64
 
-import "github.com/saltbo/saru/pkg/ir"
+import "github.com/saru-lang/saru/pkg/ir"
 
 // words runs a Map over elements of eight bytes, two in a register.
 func (c *compiler) words(v *ir.Value) {

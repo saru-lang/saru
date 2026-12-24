@@ -12,15 +12,15 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/saltbo/saru/pkg/arm64"
-	"github.com/saltbo/saru/pkg/core"
-	"github.com/saltbo/saru/pkg/elf"
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/pkg/interp"
-	"github.com/saltbo/saru/pkg/macho"
-	"github.com/saltbo/saru/pkg/packages"
-	"github.com/saltbo/saru/pkg/verify"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/arm64"
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/elf"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/macho"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/pkg/verify"
+	"github.com/saru-lang/saru/std"
 )
 
 type Result struct {

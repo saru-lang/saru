@@ -14,15 +14,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/saru/pkg/arm64"
-	"github.com/saltbo/saru/pkg/core"
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/pkg/interp"
-	"github.com/saltbo/saru/pkg/kernel"
-	"github.com/saltbo/saru/pkg/packages"
-	"github.com/saltbo/saru/pkg/prover"
-	"github.com/saltbo/saru/pkg/verify"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/arm64"
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/pkg/prover"
+	"github.com/saru-lang/saru/pkg/verify"
+	"github.com/saru-lang/saru/std"
 )
 
 var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed"}

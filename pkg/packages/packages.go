@@ -30,7 +30,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/frontend"
 )
 
 // Manifest is the file that lists what a package needs.

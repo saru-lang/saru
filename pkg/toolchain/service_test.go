@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/std"
 )
 
 type server struct {

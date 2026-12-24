@@ -5,9 +5,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/pkg/interp"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/std"
 )
 
 const mixed = `

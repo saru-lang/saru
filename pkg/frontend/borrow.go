@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // A view may be stored and returned, so the compiler follows where each one

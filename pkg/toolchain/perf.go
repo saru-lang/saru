@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saltbo/saru/pkg/arm64"
-	"github.com/saltbo/saru/pkg/core"
-	"github.com/saltbo/saru/pkg/frontend"
-	"github.com/saltbo/saru/pkg/packages"
-	"github.com/saltbo/saru/std"
+	"github.com/saru-lang/saru/pkg/arm64"
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/std"
 )
 
 // Profile says how fast a program is and where its time goes.

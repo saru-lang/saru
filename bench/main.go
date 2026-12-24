@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saltbo/saru/pkg/toolchain"
+	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
 type task struct {
