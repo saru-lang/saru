@@ -20,8 +20,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
-| `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files, reacting to signals (`os/signal`) |
+| `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files |
 | `os/exec` | Starting other programs, talking to them and waiting for their end | |
+| `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
 | `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
 | `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
@@ -79,7 +80,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 2. Streams: `io/fs`.
 3. Sums: `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`.
-5. The system: `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
+5. The system: `os/user`, `path/filepath`, `log/slog`, `embed`.
 6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `unicode/utf16`, `uuid`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
 8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.

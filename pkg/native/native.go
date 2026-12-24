@@ -30,6 +30,7 @@ type Compiler struct {
 	Tasked   bool
 	room     map[string]int
 	profiled bool
+	heeds    bool     // it watches signals
 	Needs    []string // the functions of the system's library that the code calls
 	marks    []Mark
 
@@ -82,6 +83,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		c.funcs[f.Name] = f
 	}
 	wg.Wait()
+	c.heeds = c.uses(setSignals)
 	c.Tasked = c.funcs["~tasks.begin"] != nil
 	// A channel brings the scheduler, and so its threads, even if nothing is started.
 	c.Crewed = c.Tasked || hasCrew(funcs)
