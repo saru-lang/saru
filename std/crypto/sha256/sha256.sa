@@ -12,8 +12,10 @@ struct State:
     g: u32
     h: u32
 
-# The hash of data that comes in pieces.
-struct Hash:
+# What both hashes do with data in pieces.
+type Core(init: State, added: Bytes)
+
+struct Core:
     a: u32
     b: u32
     c: u32
@@ -24,25 +26,24 @@ struct Hash:
     h: u32
     rest: Bytes
     count: u64
+    proof init: State
     proof added: Bytes
 
-    self = Hash(self.added)
+    self = Core(self.init, self.added)
     invariant len(self.rest) < 64
     invariant self.count == len(self.added) % 0x10000000000000000
     invariant stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
-        == blocks(self.added, len(self.added) // 64)
+        == blocks(self.init, self.added, len(self.added) // 64)
     invariant self.rest == self.added[len(self.added) // 64 * 64:]
 
-    impl of(self, data: Bytes) -> Bytes:
-        return sha256(data)
+    fn start(s: State) -> Core:
+        ensure result == Core(s, "")
+        proof:
+            assert blocks(s, "", 0) == s
+        return Core(s.a, s.b, s.c, s.d, s.e, s.f, s.g, s.h, "", 0, s, "")
 
-    impl width(self) -> int:
-        return 32
-
-    impl block(self) -> int:
-        return 64
-
-    impl add(mut self, data: Bytes):
+    fn add(mut self, data: Bytes):
+        ensure self.added == old(self).added + data and self.init == old(self).init
         self.count = (self.count + len(data)) % 0x10000000000000000
         proof:
             self.added = self.added + data
@@ -57,13 +58,13 @@ struct Hash:
                 proof:
                     assert len(old(self).added) % 64 == 0
                     assert self.added[:len(old(self).added)] == old(self).added
-                    wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
-                    wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+                    wholeBlocks(self.init, old(self).added, self.added, len(old(self).added) // 64)
+                    wholeBlocks(self.init, self.added, self.added, len(old(self).added) // 64)
                     assert self.added[64 * (len(old(self).added) // 64):] == data
-                    restBlocks(self.added, len(old(self).added) // 64, data, whole)
+                    restBlocks(self.init, self.added, len(old(self).added) // 64, data, whole)
                     assert len(self.added) // 64 == len(old(self).added) // 64 + whole
-                    assert stateOf(st) == blocks(self.added, len(old(self).added) // 64)
-                    assert blocks(self.added, len(self.added) // 64)
+                    assert stateOf(st) == blocks(self.init, self.added, len(old(self).added) // 64)
+                    assert blocks(self.init, self.added, len(self.added) // 64)
                         == blocksFrom(stateOf(st), data, 0, whole)
                 compress(mut st, data, 0, whole)
                 self.a = st[0]
@@ -75,17 +76,17 @@ struct Hash:
                 self.g = st[6]
                 self.h = st[7]
                 proof:
-                    assert stateOf(st) == blocks(self.added, len(self.added) // 64)
+                    assert stateOf(st) == blocks(self.init, self.added, len(self.added) // 64)
             else:
                 proof:
                     assert len(old(self).added) % 64 == 0
                     assert len(data) < 64
                     assert len(self.added) // 64 == len(old(self).added) // 64
                     assert self.added[:len(old(self).added)] == old(self).added
-                    wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
-                    wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+                    wholeBlocks(self.init, old(self).added, self.added, len(old(self).added) // 64)
+                    wholeBlocks(self.init, self.added, self.added, len(old(self).added) // 64)
                     assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
-                        == blocks(self.added, len(self.added) // 64)
+                        == blocks(self.init, self.added, len(self.added) // 64)
             if len(data) % 64 > 0:
                 self.rest = data[whole * 64:].own()
                 proof:
@@ -123,11 +124,11 @@ struct Hash:
                 assert self.added == old(self).added[:len(old(self).added) // 64 * 64] + self.rest
                 assert len(self.added) == len(old(self).added) + len(data)
                 assert self.added[:len(old(self).added)] == old(self).added
-                wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
-                wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+                wholeBlocks(self.init, old(self).added, self.added, len(old(self).added) // 64)
+                wholeBlocks(self.init, self.added, self.added, len(old(self).added) // 64)
                 assert self.rest == self.added[len(self.added) // 64 * 64:]
                 assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
-                    == blocks(self.added, len(self.added) // 64)
+                    == blocks(self.init, self.added, len(self.added) // 64)
             return
         mut block = self.rest.clone()
         block.append(data[:need])
@@ -139,12 +140,12 @@ struct Hash:
             assert old(self).added[len(old(self).added) // 64 * 64:] == old(self).rest
             assert self.added[:len(old(self).added)] == old(self).added
             assert self.added[64 * (len(old(self).added) // 64):] == old(self).rest + data
-            wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
-            wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+            wholeBlocks(self.init, old(self).added, self.added, len(old(self).added) // 64)
+            wholeBlocks(self.init, self.added, self.added, len(old(self).added) // 64)
             assert block == old(self).rest + data[:need]
             concatTake(old(self).rest, data, need)
             assert block == (old(self).rest + data)[:64]
-            assert stateOf(st) == blocks(self.added, len(old(self).added) // 64)
+            assert stateOf(st) == blocks(self.init, self.added, len(old(self).added) // 64)
             assert blocksFrom(stateOf(st), block, 0, 1)
                 == blocksFrom(stateOf(st), old(self).rest + data, 0, 1)
         compress(mut st, block, 0, 1)
@@ -164,8 +165,8 @@ struct Hash:
             assert old(self).added[len(old(self).added) // 64 * 64:] == old(self).rest
             assert self.added[:len(old(self).added)] == old(self).added
             assert self.added[64 * (len(old(self).added) // 64):] == old(self).rest + data
-            wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
-            wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+            wholeBlocks(self.init, old(self).added, self.added, len(old(self).added) // 64)
+            wholeBlocks(self.init, self.added, self.added, len(old(self).added) // 64)
             assert stateOf(
                 [
                     old(self).a,
@@ -178,16 +179,16 @@ struct Hash:
                     old(self).h
                 ]
             )
-                == blocks(self.added, len(old(self).added) // 64)
+                == blocks(self.init, self.added, len(old(self).added) // 64)
             assert stateOf(st)
                 == blocksFrom(
-                    blocks(self.added, len(old(self).added) // 64), old(self).rest + data, 0, 1
+                    blocks(self.init, self.added, len(old(self).added) // 64), old(self).rest + data, 0, 1
                 )
             assert len(self.added) // 64 == len(old(self).added) // 64 + 1 + whole
             assert (old(self).rest + data)[64:64 + 64 * whole] == data[need:need + 64 * whole]
-            restBlocks(self.added, len(old(self).added) // 64, old(self).rest + data, 1 + whole)
+            restBlocks(self.init, self.added, len(old(self).added) // 64, old(self).rest + data, 1 + whole)
             blocksFromSplit(
-                blocks(self.added, len(old(self).added) // 64),
+                blocks(self.init, self.added, len(old(self).added) // 64),
                 old(self).rest + data,
                 0,
                 1 + whole,
@@ -197,7 +198,7 @@ struct Hash:
             assert blocksFrom(stateOf(st), data, at, whole)
                 == blocksFrom(stateOf(st), old(self).rest + data, 64, whole)
             assert blocksFrom(stateOf(st), data, at, whole)
-                == blocks(self.added, len(self.added) // 64)
+                == blocks(self.init, self.added, len(self.added) // 64)
         if whole > 0:
             mut st2 = [self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h]
             compress(mut st2, data, at, whole)
@@ -210,11 +211,11 @@ struct Hash:
             self.g = st2[6]
             self.h = st2[7]
             proof:
-                assert stateOf(st2) == blocks(self.added, len(self.added) // 64)
+                assert stateOf(st2) == blocks(self.init, self.added, len(self.added) // 64)
         else:
             proof:
                 assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
-                    == blocks(self.added, len(self.added) // 64)
+                    == blocks(self.init, self.added, len(self.added) // 64)
         at += 64 * whole
         if at < len(data):
             self.rest = data[at:].own()
@@ -248,57 +249,94 @@ struct Hash:
                 assert self.added[len(self.added) // 64 * 64:] == ""
         return
 
-    impl sum(self) -> Bytes:
+    fn sum(self) -> Bytes:
+        ensure result == digest(self.init, self.added)
         mut st = [self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h]
         p = padding.last(self.rest, 0, self.count, 64)
         proof:
             whole = len(self.added) // 64
             padding.lastIsRest(self.added, 0, self.count, 64)
             full = padding.padded(self.added, 64)
-            assert stateOf(st) == blocks(self.added, whole)
-            wholeBlocks(self.added, full, whole)
-            wholeBlocks(full, full, whole)
-            assert blocks(full, whole) == blocks(self.added, whole)
+            assert stateOf(st) == blocks(self.init, self.added, whole)
+            wholeBlocks(self.init, self.added, full, whole)
+            wholeBlocks(self.init, full, full, whole)
+            assert blocks(self.init, full, whole) == blocks(self.init, self.added, whole)
             assert full[whole * 64:] == p
-            restBlocks(full, whole, p, len(p) // 64)
+            restBlocks(self.init, full, whole, p, len(p) // 64)
             assert len(full) // 64 == whole + len(p) // 64
         compress(mut st, p, 0, len(p) // 64)
         proof:
-            assert stateOf(st) == blocks(full, len(full) // 64)
-            assert sha256(self.added) == stateBytes(blocks(full, len(full) // 64))
-            assert stateBytes(stateOf(st)) == sha256(self.added)
+            assert stateOf(st) == blocks(self.init, full, len(full) // 64)
+            assert digest(self.init, self.added) == stateBytes(blocks(self.init, full, len(full) // 64))
+            assert stateBytes(stateOf(st)) == digest(self.init, self.added)
         return bytesOf(st)
 
-    impl fresh(self) -> Hash:
-        return Hash.blank()
+struct Hash:
+    core: Core
 
-    fn blank() -> Hash:
+    self = Hash(self.core.added)
+    invariant self.core.init == first256()
+
+    fn build() -> Hash:
         ensure result == Hash("")
-        proof:
-            assert first()
-                == State(
-                    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
-                )
-            assert blocks("", 0) == first()
-        return Hash(
-            0x6a09e667,
-            0xbb67ae85,
-            0x3c6ef372,
-            0xa54ff53a,
-            0x510e527f,
-            0x9b05688c,
-            0x1f83d9ab,
-            0x5be0cd19,
-            "",
-            0,
-            ""
-        )
+        return Hash(Core.start(start256()))
+
+    impl of(self, data: Bytes) -> Bytes:
+        return sha256(data)
+
+    impl width(self) -> int:
+        return 32
+
+    impl block(self) -> int:
+        return 64
+
+    impl add(mut self, data: Bytes):
+        self.core.add(data)
+
+    impl sum(self) -> Bytes:
+        return self.core.sum()
+
+    impl fresh(self) -> Hash:
+        return Hash.build()
 
     proof shape(self, data: Bytes):
         pass
 
     proof alike(self, b: Hash, data: Bytes):
+        pass
+
+struct Hash224:
+    core: Core
+
+    self = Hash224(self.core.added)
+    invariant self.core.init == first224()
+
+    fn build() -> Hash224:
+        ensure result == Hash224("")
+        return Hash224(Core.start(start224()))
+
+    impl of(self, data: Bytes) -> Bytes:
+        return sha224(data)
+
+    impl width(self) -> int:
+        return 28
+
+    impl block(self) -> int:
+        return 64
+
+    impl add(mut self, data: Bytes):
+        self.core.add(data)
+
+    impl sum(self) -> Bytes:
+        return self.core.sum()[:28].own()
+
+    impl fresh(self) -> Hash224:
+        return Hash224.build()
+
+    proof shape(self, data: Bytes):
+        pass
+
+    proof alike(self, b: Hash224, data: Bytes):
         pass
 
 fn stateOf(s: List[int]) -> State:
@@ -323,23 +361,23 @@ proof modAdd(a: int, b: int, d: int, m: int):
     bits.divided(b + d, m, q2, ra)
     assert (a + d) % m == ra and (b + d) % m == ra
 
-proof wholeBlocks(p: Bytes, data: Bytes, n: int):
+proof wholeBlocks(init: State, p: Bytes, data: Bytes, n: int):
     require 0 <= n and 64 * n <= len(data) and 64 * n <= len(p) and p[:64 * n] == data[:64 * n]
-    ensure blocks(p, n) == blocksFrom(first(), data, 0, n)
+    ensure blocks(init, p, n) == blocksFrom(init, data, 0, n)
     decreases n
     if n > 0:
         assert p[:64 * (n - 1)] == p[:64 * n][:64 * (n - 1)]
         assert data[:64 * (n - 1)] == data[:64 * n][:64 * (n - 1)]
-        wholeBlocks(p, data, n - 1)
+        wholeBlocks(init, p, data, n - 1)
         assert p[64 * (n - 1):64 * n] == p[:64 * n][64 * (n - 1):]
         assert data[64 * (n - 1):64 * n] == data[:64 * n][64 * (n - 1):]
 
-proof restBlocks(p: Bytes, whole: int, rest: Bytes, n: int):
+proof restBlocks(init: State, p: Bytes, whole: int, rest: Bytes, n: int):
     require 0 <= whole and 0 <= n and 64 * n <= len(rest) and p[64 * whole:] == rest
-    ensure blocks(p, whole + n) == blocksFrom(blocks(p, whole), rest, 0, n)
+    ensure blocks(init, p, whole + n) == blocksFrom(blocks(init, p, whole), rest, 0, n)
     decreases n
     if n > 0:
-        restBlocks(p, whole, rest, n - 1)
+        restBlocks(init, p, whole, rest, n - 1)
         assert p[64 * (whole + n - 1):64 * (whole + n)] == rest[64 * (n - 1):64 * n]
 
 fn blocksFrom(s: State, data: Bytes, at: int, n: int) -> State:
@@ -568,19 +606,24 @@ fn bytesOf(s: List[u32]) -> out: Bytes:
     out.append(binary.asBig(s[7], 4))
     return out
 
-impl sha256(data: Bytes) -> Bytes:
+fn digestOf(init: State, data: Bytes) -> Bytes:
+    ensure result == digest(init, data)
     whole = len(data) // 64
-    mut st: List[u32] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
-    ]
+    mut st: List[u32] = [init.a, init.b, init.c, init.d, init.e, init.f, init.g, init.h]
+    proof:
+        assert stateOf(st) == init
     compress(mut st, data, 0, whole)
     rest = padding.rest(data, 64)
     proof:
         p = padding.padded(data, 64)
-        wholeBlocks(p, data, whole)
-        restBlocks(p, whole, rest, len(rest) // 64)
+        wholeBlocks(init, p, data, whole)
+        restBlocks(init, p, whole, rest, len(rest) // 64)
+        assert stateOf(st) == blocks(init, p, whole)
+        assert len(p) // 64 == whole + len(rest) // 64
     compress(mut st, rest, 0, len(rest) // 64)
+    proof:
+        assert stateOf(st) == blocks(init, p, len(p) // 64)
+        assert digest(init, data) == stateBytes(stateOf(st))
     mut out: Bytes = []
     out.reserve(32)
     binary.putBig32(mut out, st[0])
@@ -593,10 +636,33 @@ impl sha256(data: Bytes) -> Bytes:
     binary.putBig32(mut out, st[7])
     return out
 
+fn start256() -> State:
+    ensure result == first256()
+    return State(
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    )
+
+fn start224() -> State:
+    ensure result == first224()
+    return State(
+        0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
+        0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4
+    )
+
+impl sha256(data: Bytes) -> Bytes:
+    return digestOf(start256(), data)
+
+impl sha224(data: Bytes) -> Bytes:
+    return digestOf(start224(), data)[:28].own()
+
 impl turned(x: int, n: int) -> int:
     proof:
         bits.twoGrows(32 - n, 30)
     return (x >> n | x << 32 - n) % wordRange
 
 impl new() -> Hash:
-    return Hash.blank()
+    return Hash.build()
+
+impl new224() -> Hash224:
+    return Hash224.build()

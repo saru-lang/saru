@@ -51,6 +51,8 @@ fn pieces[H: hash.Hash](kind: H, s: Bytes) -> Bytes:
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
+    if len(s) != 300:
+        return out
     for i in range(len(s) + 1):
         part = s[:i]
         out.append(strings.toLower(part))
@@ -60,7 +62,9 @@ impl f(s: Bytes) -> Bytes:
         out.append(sha3.sum256(part))
         out.append(hmac.hmac(sha256.new(), part, s))
     out.append(pieces(sha1.new(), s))
+    out.append(pieces(sha256.new224(), s))
     out.append(pieces(sha256.new(), s))
+    out.append(pieces(sha512.new256(), s))
     out.append(pieces(sha512.new384(), s))
     out.append(pieces(sha512.new(), s))
     out.append(pieces(sha3.new224(), s))
@@ -69,6 +73,14 @@ impl f(s: Bytes) -> Bytes:
     out.append(pieces(sha3.new512(), s))
     out.append(sha3.shake128(s, 1000))
     out.append(sha3.shake256(s[:136], 272))
+    mut narrow = sha3.newShake128()
+    mut broad = sha3.newShake256()
+    for i in range(10):
+        narrow.add(s[i * 30:i * 30 + 30])
+        broad.add(s[i * 20:i * 20 + 20])
+    for i in range(60):
+        narrow.read(i * 7, mut out)
+        broad.read(i, mut out)
     mut code = hmac.new(sha512.new(), s)
     code.add(s[:100])
     code.restart()
@@ -92,7 +104,7 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 		want = code.Sum(bytes.Join([][]byte{want, lower(part), a[:], b[:], c[:], d[:]}, nil))
 	}
 	for _, kind := range []func() hash.Hash{
-		sha1.New, sha256.New, sha512.New384, sha512.New,
+		sha1.New, sha256.New224, sha256.New, sha512.New512_256, sha512.New384, sha512.New,
 		func() hash.Hash { return sha3.New224() }, func() hash.Hash { return sha3.New256() },
 		func() hash.Hash { return sha3.New384() }, func() hash.Hash { return sha3.New512() },
 	} {
@@ -107,6 +119,15 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 		want = whole.Sum(want)
 	}
 	want = append(append(want, sha3.SumSHAKE128(data, 1000)...), sha3.SumSHAKE256(data[:136], 272)...)
+	narrow, broad := sha3.NewSHAKE128(), sha3.NewSHAKE256()
+	narrow.Write(data)
+	broad.Write(data[:200])
+	for i := range 60 {
+		a, b := make([]byte, 7*i), make([]byte, i)
+		narrow.Read(a)
+		broad.Read(b)
+		want = append(append(want, a...), b...)
+	}
 	code := hmac.New(sha512.New, data)
 	code.Write(data)
 	want = code.Sum(want)
@@ -154,7 +175,13 @@ func alike(t *testing.T, code string, data, want []byte) {
 		}
 		out, err := output(t, exe, file)
 		if got := bytes.TrimSuffix([]byte(out), []byte("\n")); err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("%q: another result, %v; %d bytes, not %d", processor, err, len(got), len(want))
+			n := 0
+			for n < min(len(got), len(want)) && got[n] == want[n] {
+				n++
+			}
+			from := max(n-40, 0)
+			t.Fatalf("%q: another result, %v; %d bytes, not %d; %q, not %q", processor, err, len(got), len(want),
+				got[from:min(n+40, len(got))], want[from:min(n+40, len(want))])
 		}
 	}
 }
