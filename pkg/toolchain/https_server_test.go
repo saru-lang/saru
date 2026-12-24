@@ -49,20 +49,11 @@ fn runSafely(id: tls.Identity) -> int:
 impl safely(certificates: Bytes, key: Bytes) -> int:
     match tls.identity(certificates, key):
         case Some(id):
-            if not fits(id):
-                return -3
+            proof:
+                tls.identityIsFit(certificates, key)
             return runSafely(id)
         case None:
             return -2
-fn fits(id: tls.Identity) -> bool:
-    ensure result == tls.isFit(id)
-    if len(id.chain) > 10:
-        return false
-    for i in range(len(id.chain)):
-        invariant len(id.chain) <= 10 and all(len(c) <= 10000 for c in id.chain[:i])
-        if len(id.chain[i]) > 10000:
-            return false
-    return true
 `
 
 func TestHTTPSServer(t *testing.T) {
@@ -205,6 +196,21 @@ func TestHTTPSServer(t *testing.T) {
 				t.Error("in crumbs:", err)
 			}
 			slow.Close()
+
+			// This client sends the key that the server wants at once. Those above are
+			// asked to begin once more.
+			direct := config.Clone()
+			direct.CurvePreferences = []tls.CurveID{tls.X25519}
+			for want, config := range map[string]*tls.Config{"asked again": config, "direct": direct} {
+				c, err := tls.Dial("tcp", address, config)
+				if err != nil {
+					t.Fatal(want, err)
+				}
+				if c.ConnectionState().HelloRetryRequest != (want == "asked again") {
+					t.Error(want, "was not what happened")
+				}
+				c.Close()
+			}
 
 			// Clients that know no way that the server knows.
 			for what, change := range map[string]func(*tls.Config){

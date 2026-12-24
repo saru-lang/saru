@@ -418,13 +418,19 @@ type Identity(chain: List[Bytes], key: x509.Private)
 fn identity(certificates: Bytes, key: Bytes) -> Option[Identity]:
     chain = pem.read(certificates, "CERTIFICATE")
     own = try x509.readKey(key)
-    if not 1 <= len(chain) <= 10 or any(len(c) > 10000 for c in chain):
+    if len(chain) == 0 or not areShort(chain):
         return None
     first = try x509.read(chain[0])
     return Some(Identity(chain, own)) if first.key == x509.public(own) else None
 
+private fn areShort(chain: List[Bytes]) -> bool:
+    return len(chain) <= 10 and all(len(c) <= 10000 for c in chain)
+
 fn isFit(id: Identity) -> bool:
-    return len(id.chain) <= 10 and all(len(c) <= 10000 for c in id.chain)
+    return areShort(id.chain)
+
+law identityIsFit(certificates: Bytes, key: Bytes):
+    ensure identity(certificates, key) is None or isFit(identity(certificates, key).value)
 
 # What a client offers: its public key for X25519, the kinds of signatures it
 # can check, and a text that it wants to see again.
@@ -440,7 +446,8 @@ private const otherVersion = 70
 # up to end, or a part of it, or something else.
 private type First = Whole(message: Bytes, end: int) | Part | Other(alert: int)
 
-# got is what the records before at carry.
+# got is what the records before at carry. Ahead of a second attempt, a client may
+# send the record that old equipment on the way wants to see.
 private fn firstOf(s: Bytes, at: int, got: Bytes) -> First:
     decreases len(s) - at
     require 0 <= at <= len(s)
@@ -453,6 +460,8 @@ private fn firstOf(s: Bytes, at: int, got: Bytes) -> First:
     if at < 0 or at + 5 > len(s):
         return Part
     end = at + 5 + binary.big(s, at + 3, 2)
+    if s[at] == 20 and got == "" and end == at + 6:
+        return Part if end > len(s) else firstOf(s, end, "")
     if s[at] != greetingKind or end <= at + 5 or end > at + 5 + pieceLimit:
         return Other(unexpected)
     return Part if end > len(s) else firstOf(s, end, got + s[at + 5:end])
@@ -461,7 +470,8 @@ private fn firstOf(s: Bytes, at: int, got: Bytes) -> First:
 private fn has(s: Bytes, x: int) -> bool:
     return any(binary.big(s, 2 * i, 2) == x for i in range(len(s) // 2))
 
-private type Reading = Offered(offer: Offer) | Unfit(alert: int)
+# Without says that the client knows X25519 but has sent no key for it.
+private type Reading = Offered(offer: Offer) | Without(session: Bytes) | Unfit(alert: int)
 
 # A message has two bytes that say nothing, 32 that nobody could foresee, the
 # text to repeat, the ways to encrypt, one byte for no compression, and extensions.
@@ -486,14 +496,32 @@ private fn chosen(session: Bytes, ways: Bytes, extensions: Bytes) -> Reading:
         return Unfit(noCommon)
     public = valueOf(shares.value[2:], 0x1d, 0)
     if public is None:
-        return Unfit(noCommon)
+        groups = valueOf(extensions, 10, 0)
+        return Without(session) if groups is Some and has(groups.value[2:], 0x1d) else Unfit(noCommon)
     return Offered(Offer(public.value, kinds.value[2:], session)) if len(public.value) == 32 else Unfit(unreadable)
 
 private fn answerOf(o: Offer, chance: Bytes, public: Bytes) -> Bytes:
     require len(chance) == 32 and len(public) == 32 and len(o.session) <= 32
-    more = extension(43, [3, 4]) + extension(51, [0, 0x1d, 0, 32] + public)
-    body = [3, 3] + chance + [len(o.session)] + o.session + [0x13, 3, 0] + binary.asBig(len(more), 2) + more
+    return choice(o.session, chance, [0, 0x1d, 0, 32] + public)
+
+private fn choice(session: Bytes, chance: Bytes, share: Bytes) -> Bytes:
+    require len(chance) == 32 and len(session) <= 32 and len(share) <= 36
+    more = extension(43, [3, 4]) + extension(51, share)
+    body = [3, 3] + chance + [len(session)] + session + [0x13, 3, 0] + binary.asBig(len(more), 2) + more
     return [2] + binary.asBig(len(body), 3) + body
+
+# The same message with these bytes in place of chance asks the client to begin
+# once more, with a key for X25519.
+private fn onceMore(session: Bytes) -> Bytes:
+    require len(session) <= 32
+    return choice(session,
+        "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+        [0, 0x1d])
+
+# What counts as said after that: the first message by its digest alone.
+private fn shortened(m: Bytes, session: Bytes) -> Bytes:
+    require len(session) <= 32
+    return [0xfe, 0, 0, 32] + sha256.sha256(m) + onceMore(session)
 
 private fn listed(chain: List[Bytes], n: int) -> Bytes:
     decreases n
@@ -521,7 +549,7 @@ private fn common(o: Offer, secret: Bytes) -> Bytes:
     require len(o.public) == 32 and len(secret) == 32
     return nextSecret(firstSecret(), ecdh.shared(secret, o.public))
 
-# The answer to a client that sent the message m with the offer o. signature is
+# The answer to a client with the offer o, where m is all that was said so far. signature is
 # for all that both sides have said up to the certificates. The server may send
 # data at once, and rest is what else has come from the client.
 private fn welcome(id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes, secret: Bytes, signature: Bytes) -> Received:
@@ -543,32 +571,45 @@ private fn welcome(id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes,
         + pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit), "")
 
 # What a server says to the first bytes of a client. More asks for the rest of
-# them. TurnedAway has an alert to send before the connection ends.
-type Meeting = More | TurnedAway(reply: Bytes) | Met(first: Received)
+# them. TurnedAway has an alert to send before the connection ends. After Again,
+# reply is sent and the client begins once more: meet is called with said as it
+# is given here, and with rest and what comes after it.
+type Meeting = More | TurnedAway(reply: Bytes) | Again(reply: Bytes, said: Bytes, rest: Bytes) | Met(first: Received)
 
 private fn turnedAway(alert: int) -> Meeting:
+    require 0 <= alert < 256
     return TurnedAway([alertKind, 3, 3, 0, 2, 2, alert])
 
-# s is all that has come from the client. chance, secret and salt are 32 bytes
-# each that nobody can foresee and that never serve again. After Met, receive
-# goes on with nothing new, as the client may have sent more already.
-fn meet(id: Identity, s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
-    require isFit(id) and len(s) < 65540 and len(chance) == 32 and len(secret) == 32 and len(salt) == 32
+# s is all that has come from the client since said, which is "" at first.
+# chance, secret and salt are 32 bytes each that nobody can foresee and that
+# never serve again. After Met, receive goes on with nothing new, as the client
+# may have sent more already.
+fn meet(id: Identity, said: Bytes, s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
+    require isFit(id) and len(said) <= 200 and len(s) < 65540
+    require len(chance) == 32 and len(secret) == 32 and len(salt) == 32
     ensure not result is Met or isSound(result.first.state)
+    ensure not result is Again or said == "" and len(result.said) <= 200 and len(result.rest) <= len(s)
     ensure not firstOf(s, 0, "") is Part or result is More
     ensure not firstOf(s, 0, "") is Other or result == turnedAway(firstOf(s, 0, "").alert)
-    ensure not firstOf(s, 0, "") is Whole or isReply(id, s, firstOf(s, 0, ""), chance, secret, result)
+    ensure not firstOf(s, 0, "") is Whole or isReply(id, said, s, firstOf(s, 0, ""), chance, secret, result)
 
 # Only a client that can check the signature is let in.
-private fn isReply(id: Identity, s: Bytes, first: First, chance: Bytes, secret: Bytes, m: Meeting) -> bool:
+private fn isReply(id: Identity, said: Bytes, s: Bytes, first: First, chance: Bytes, secret: Bytes, m: Meeting) -> bool:
     require first is Whole
     match reading(first.message):
         case Unfit(alert):
             return m == turnedAway(alert)
+        case Without(session):
+            if said != "":
+                return m == turnedAway(noCommon)
+            message = onceMore(session)
+            return m == Again([greetingKind, 3, 3] + binary.asBig(len(message), 2) + message,
+                shortened(first.message, session), s[first.end:])
         case Offered(o):
             if not has(o.kinds, kindOf(x509.public(id.key))) or ecdh.shared(secret, o.public) == zeros(32):
                 return m == turnedAway(noCommon)
-            return m == turnedAway(80) or m is Met and isWelcome(id, first.message, o, s[first.end:], chance, secret, m.first)
+            return m == turnedAway(80)
+                or m is Met and isWelcome(id, said + first.message, o, s[first.end:], chance, secret, m.first)
 
 # Whether there is a signature with which this is the answer: it stands in what
 # has been said, ahead of the last message, which has 36 bytes.

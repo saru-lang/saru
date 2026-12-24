@@ -1,0 +1,712 @@
+use std.crypto.sha256
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+const limbBase = 0x40000000
+
+impl signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
+    if not isKey(k.key):
+        return None
+    if not fits(k):
+        return None
+    L = len(k.key.n)
+    sizeOf = L - 33
+    mut mh: Bytes = [0, 0, 0, 0, 0, 0, 0, 0]
+    mh.append(digest)
+    mh.append(salt)
+    h = sha256.sha256(mh)
+    blocks = (sizeOf + 31) // 32
+    dbMask = maskBytes(h, blocks)
+    mut db: Bytes = []
+    db.reserve(sizeOf)
+    for i in range(sizeOf - 33):
+        invariant 0 <= i <= sizeOf - 33 and len(db) == i
+        db.push(0)
+    db.push(1)
+    db.append(salt)
+    assert len(db) == sizeOf
+    mut masked: Bytes = []
+    masked.reserve(sizeOf)
+    for i in range(sizeOf):
+        invariant 0 <= i <= sizeOf and len(masked) == i
+        masked.push(db[i] ^ dbMask[i])
+    assert len(masked) == sizeOf
+    assert len(masked) > 0
+    masked[0] = masked[0] % 128
+    mut em: Bytes = []
+    em.reserve(L)
+    em.append(masked)
+    em.append(h)
+    em.push(0xbc)
+    assert len(em) == L
+    proof:
+        lowBit(k.key.n, len(k.key.n))
+        moreThanOne(k.key.n, len(k.key.n))
+        lowBit(k.p, len(k.p))
+        lowBit(k.q, len(k.q))
+        moreThanOne(k.p, len(k.p))
+        moreThanOne(k.q, len(k.q))
+        bytesLessByLength(k.p, k.key.n)
+        bytesLessByLength(k.q, k.key.n)
+    mp = modular.modulus(k.p)
+    mq = modular.modulus(k.q)
+    emP = modular.read(em, mp)
+    emQ = modular.read(em, mq)
+    dpPad = pad(k.dp, len(k.p))
+    dqPad = pad(k.dq, len(k.q))
+    bases: List[List[int]] = [emP, emQ]
+    exps: List[Bytes] = [dpPad, dqPad]
+    mods: List[modular.Modulus] = [mp.clone(), mq.clone()]
+    proof:
+        assert len(bases) == 2 and len(exps) == 2 and len(mods) == 2
+        assert modular.ready(mods[0]) and modular.ready(mods[1])
+        assert modular.below(bases[0], mods[0]) and modular.below(bases[1], mods[1])
+        assert len(exps[0]) <= 1024 and len(exps[1]) <= 1024
+    rows = [parallel powAt(i, bases, exps, mods) for i in range(2)]
+    proof:
+        assert modular.below(rows[0], mods[0]) and modular.below(rows[1], mods[1])
+        assert modular.below(rows[0], mp) and modular.below(rows[1], mq)
+    s1 = rows[0].clone()
+    s2 = rows[1].clone()
+    proof:
+        binary.fits(k.p, 0, len(k.p))
+        binary.fits(k.q, 0, len(k.q))
+        binary.fits(k.key.n, 0, len(k.key.n))
+        assert modular.ready(mp) and modular.ready(mq)
+        assert modular.of(mp.n) == modular.number(k.p)
+        assert modular.of(mq.n) == modular.number(k.q)
+        assert modular.below(s1, mp) and modular.below(s2, mq)
+        assert modular.of(s1) < modular.of(mp.n)
+        assert modular.of(s2) < modular.of(mq.n)
+    s2b = modular.written(s2, len(k.q))
+    proof:
+        assert modular.number(s2b) == modular.of(s2)
+    d = modular.minus(s1, modular.read(s2b, mp), mp)
+    invp = modular.read(k.inverse, mp)
+    hval = modular.product(d, invp, mp)
+    qlimbs = mq.n.clone()
+    proof:
+        assert modular.areLimbs(qlimbs)
+        assert modular.of(qlimbs) == modular.number(k.q)
+        assert modular.below(hval, mp) and modular.below(s2, mq)
+        assert modular.of(hval) < modular.of(mp.n)
+        assert modular.of(s2) < modular.of(mq.n)
+        assert modular.of(qlimbs) < bits.two(8 * len(k.q))
+        assert modular.of(hval) < bits.two(8 * len(k.p))
+        assert modular.of(s2) < bits.two(8 * len(k.q))
+        assert len(qlimbs) >= 1 and len(hval) >= 1 and len(s2) >= 1
+        assert len(s2) <= len(qlimbs)
+    s = mulAdd(qlimbs, hval, s2)
+    proof:
+        assert modular.of(s) == modular.of(qlimbs) * modular.of(hval) + modular.of(s2)
+        assert modular.of(qlimbs) == modular.number(k.q)
+        assert modular.of(hval) < modular.number(k.p)
+        assert modular.of(s2) < modular.number(k.q)
+        modular.valueRange(s2, len(s2))
+        modular.valueRange(hval, len(hval))
+        modular.valueRange(qlimbs, len(qlimbs))
+        assert 0 <= modular.of(qlimbs) and 0 <= modular.of(hval) and 0 <= modular.of(s2)
+        assert modular.of(hval) <= modular.number(k.p) - 1
+        assert modular.of(s2) <= modular.number(k.q) - 1
+        assert modular.of(qlimbs) * modular.of(hval) <= modular.number(k.q) * (modular.number(k.p) - 1)
+        assert modular.of(qlimbs) * modular.of(hval) + modular.of(s2) < modular.number(k.q) * modular.number(k.p)
+        assert modular.of(qlimbs) * modular.of(hval) + modular.of(s2) < modular.number(k.p) * modular.number(k.q)
+        assert modular.number(k.p) < bits.two(8 * len(k.p))
+        assert modular.number(k.q) < bits.two(8 * len(k.q))
+        assert 0 <= modular.number(k.p) and 0 <= modular.number(k.q)
+        assert modular.number(k.p) * modular.number(k.q) < bits.two(8 * len(k.p)) * bits.two(8 * len(k.q))
+        bits.twoAdds(8 * len(k.p), 8 * len(k.q))
+        assert bits.two(8 * len(k.p)) * bits.two(8 * len(k.q)) == bits.two(8 * (len(k.p) + len(k.q)))
+        bits.twoGrows(8 * (len(k.p) + len(k.q)), 8 * len(k.key.n))
+        assert modular.of(s) < bits.two(8 * len(k.key.n))
+    sig = modular.written(s, len(k.key.n))
+    if verifyPss(k.key, digest, sig):
+        return Some(sig)
+    return None
+
+fn fits(k: Private) -> bool:
+    ensure result == (
+        isKey(k.key) and 2 <= len(k.p) and len(k.p) <= 512 and 2 <= len(k.q) and len(k.q) <= 512
+        and k.p[0] >= 128 and k.q[0] >= 128
+        and k.p[len(k.p) - 1] % 2 == 1 and k.q[len(k.q) - 1] % 2 == 1
+        and len(k.dp) <= len(k.p) and len(k.dq) <= len(k.q) and len(k.inverse) <= len(k.p)
+        and len(k.p) < len(k.key.n) and len(k.q) < len(k.key.n)
+        and len(k.p) + len(k.q) <= len(k.key.n))
+    if not isKey(k.key):
+        return false
+    if len(k.p) < 2 or len(k.p) > 512:
+        return false
+    if len(k.q) < 2 or len(k.q) > 512:
+        return false
+    if k.p[0] < 128 or k.q[0] < 128:
+        return false
+    if k.p[len(k.p) - 1] % 2 != 1 or k.q[len(k.q) - 1] % 2 != 1:
+        return false
+    if len(k.dp) > len(k.p) or len(k.dq) > len(k.q) or len(k.inverse) > len(k.p):
+        return false
+    if len(k.p) >= len(k.key.n) or len(k.q) >= len(k.key.n):
+        return false
+    if len(k.p) + len(k.q) > len(k.key.n):
+        return false
+    return true
+
+fn pad(e: Bytes, to: int) -> Bytes:
+    require len(e) <= to and to <= 1024
+    ensure len(result) == to
+    mut out: Bytes = []
+    out.reserve(to)
+    for i in range(to - len(e)):
+        invariant 0 <= i <= to - len(e) and len(out) == i
+        out.push(0)
+    out.append(e)
+    return out
+
+proof bigZeroFront(s: Bytes, n: int):
+    require 0 <= n and n <= len(s)
+    ensure binary.big([0] + s, 0, n + 1) == binary.big(s, 0, n)
+    decreases n
+    if n <= 0:
+        assert binary.big([0] + s, 0, 1) == 0
+    else:
+        bigZeroFront(s, n - 1)
+        assert binary.big([0] + s, 0, n + 1) == 256 * binary.big([0] + s, 0, n) + ([0] + s)[n]
+        assert ([0] + s)[n] == s[n - 1]
+        assert binary.big(s, 0, n) == 256 * binary.big(s, 0, n - 1) + s[n - 1]
+
+proof numberZeroFront(s: Bytes):
+    ensure modular.number([0] + s) == modular.number(s)
+    bigZeroFront(s, len(s))
+    assert len([0] + s) == len(s) + 1
+    assert modular.number([0] + s) == binary.big([0] + s, 0, len(s) + 1)
+    assert modular.number(s) == binary.big(s, 0, len(s))
+
+
+proof bigLowerFront(s: Bytes, n: int):
+    require 1 <= n and n <= len(s) and all(0 <= b and b < 256 for b in s)
+    ensure binary.big(s, 0, n) >= s[0] * bits.two(8 * (n - 1))
+    decreases n
+    if n == 1:
+        assert binary.big(s, 0, 1) == s[0]
+        assert bits.two(0) == 1
+    else:
+        bigLowerFront(s, n - 1)
+        assert binary.big(s, 0, n) == 256 * binary.big(s, 0, n - 1) + s[n - 1]
+        bits.twoAdds(8, 8 * (n - 2))
+        assert bits.two(8 * (n - 1)) == 256 * bits.two(8 * (n - 2))
+        assert 256 * binary.big(s, 0, n - 1) >= 256 * (s[0] * bits.two(8 * (n - 2)))
+        assert 256 * (s[0] * bits.two(8 * (n - 2))) == s[0] * bits.two(8 * (n - 1))
+        assert 0 <= s[n - 1] and s[n - 1] < 256
+
+proof bytesLessByLength(a: Bytes, b: Bytes):
+    require len(a) >= 1 and len(b) >= 1 and len(a) < len(b) and b[0] >= 128
+    require all(0 <= x and x < 256 for x in a) and all(0 <= x and x < 256 for x in b)
+    ensure modular.number(a) < modular.number(b)
+    binary.fits(a, 0, len(a))
+    binary.fits(b, 0, len(b))
+    bigLowerFront(b, len(b))
+    assert modular.number(b) >= b[0] * bits.two(8 * (len(b) - 1))
+    assert modular.number(b) >= 128 * bits.two(8 * (len(b) - 1))
+    bits.twoGrows(8 * len(a), 8 * (len(b) - 1))
+    assert modular.number(a) < bits.two(8 * len(a))
+    assert bits.two(8 * len(a)) <= bits.two(8 * (len(b) - 1))
+    assert 128 * bits.two(8 * (len(b) - 1)) >= bits.two(8 * (len(b) - 1))
+    assert modular.number(a) < modular.number(b)
+
+proof placeAdds(m: int, n: int):
+    require m >= 0 and n >= 0
+    ensure modular.place(m + n) == modular.place(m) * modular.place(n)
+    decreases n
+    if n <= 0:
+        assert modular.place(0) == 1
+        modular.nextPlace(0)
+    else:
+        placeAdds(m, n - 1)
+        modular.nextPlace(m + n - 1)
+        modular.nextPlace(n - 1)
+        assert modular.place(m + n) == limbBase * modular.place(m + n - 1)
+        assert modular.place(n) == limbBase * modular.place(n - 1)
+        assert limbBase * (modular.place(m) * modular.place(n - 1)) == modular.place(m) * (limbBase * modular.place(n - 1))
+
+proof limbsAfterSet(xs: List[int], i: int, x: int):
+    require modular.areLimbs(xs) and 0 <= i and i < len(xs) and 0 <= x and x < limbBase
+    ensure modular.areLimbs(set(xs, i, x))
+    assert all(0 <= y and y < limbBase for y in set(xs, i, x))
+
+proof valueSet(xs: List[int], i: int, x: int, n: int):
+    require 0 <= i and i < n and n <= len(xs)
+    ensure modular.value(set(xs, i, x), n) == modular.value(xs, n) + (x - xs[i]) * modular.place(i)
+    decreases n
+    if n == i + 1:
+        assert all(set(xs, i, x)[t] == xs[t] for t in range(i))
+        modular.sameValue(set(xs, i, x), xs, i)
+        modular.oneMore(set(xs, i, x), i, x)
+        modular.oneMore(xs, i, xs[i])
+    else:
+        assert n - 1 > i
+        valueSet(xs, i, x, n - 1)
+        assert set(xs, i, x)[n - 1] == xs[n - 1]
+        modular.oneMore(set(xs, i, x), n - 1, xs[n - 1])
+        modular.oneMore(xs, n - 1, xs[n - 1])
+
+proof valuePrefix(xs: List[int], n: int, m: int):
+    require 0 <= n and n <= m and m <= len(xs) and modular.areLimbs(xs)
+    ensure modular.value(xs, n) <= modular.value(xs, m)
+    decreases m - n
+    if n < m:
+        modular.nextPlace(m - 1)
+        modular.oneMore(xs, m - 1, xs[m - 1])
+        modular.valueRange(xs, m - 1)
+        assert 0 <= xs[m - 1] and xs[m - 1] < limbBase
+        assert xs[m - 1] * modular.place(m - 1) >= 0
+        valuePrefix(xs, n, m - 1)
+        assert modular.value(xs, m) == modular.value(xs, m - 1) + xs[m - 1] * modular.place(m - 1)
+
+proof placeGrows(m: int, n: int):
+    require 0 <= m and m <= n
+    ensure modular.place(m) <= modular.place(n)
+    bits.twoGrows(30 * m, 30 * n)
+    assert modular.place(m) == bits.two(30 * m)
+    assert modular.place(n) == bits.two(30 * n)
+
+proof topZero(xs: List[int], k: int, n: int):
+    require k >= 0 and k <= n and n <= len(xs) and modular.areLimbs(xs)
+    require modular.value(xs, n) < modular.place(k)
+    ensure modular.value(xs, n) == modular.value(xs, k)
+    decreases n - k
+    if n > k:
+        modular.oneMore(xs, n - 1, xs[n - 1])
+        modular.valueRange(xs, n - 1)
+        bits.twoGrows(30 * k, 30 * (n - 1))
+        if xs[n - 1] > 0:
+            assert xs[n - 1] * modular.place(n - 1) >= modular.place(k)
+        assert xs[n - 1] == 0
+        assert modular.value(xs, n) == modular.value(xs, n - 1)
+        topZero(xs, k, n - 1)
+
+fn fitLimbs(x: List[int], k: int) -> List[int]:
+    require modular.areLimbs(x) and k >= 1 and modular.of(x) < modular.place(k)
+    ensure len(result) == k and modular.areLimbs(result) and modular.of(result) == modular.of(x)
+    n = len(x)
+    mut keep = n
+    if keep > k:
+        keep = k
+    mut out: List[int] = []
+    out.reserve(k)
+    for i in range(keep):
+        invariant 0 <= i <= keep and keep <= n and len(out) == i and modular.areLimbs(out)
+        invariant modular.value(out, i) == modular.value(x, i)
+        proof:
+            before = out
+            modular.oneLimbMore(out, x[i])
+        out.push(x[i])
+        proof:
+            modular.sameValue(before, out, i)
+            modular.oneMore(out, i, x[i])
+            modular.oneMore(x, i, x[i])
+    assert len(out) == keep
+    if n > k:
+        assert keep == k
+        proof:
+            topZero(x, k, n)
+        assert modular.of(x) == modular.value(x, k)
+        assert modular.value(out, k) == modular.value(x, k)
+    else:
+        assert keep == n
+        assert modular.of(out) == modular.of(x)
+        while len(out) < k:
+            invariant n <= len(out) <= k and modular.areLimbs(out)
+            invariant modular.value(out, len(out)) == modular.of(x)
+            decreases k - len(out)
+            l = len(out)
+            proof:
+                before = out
+                modular.oneLimbMore(out, 0)
+            out.push(0)
+            proof:
+                modular.sameValue(before, out, l)
+                modular.oneMore(out, l, 0)
+    assert len(out) == k
+    assert modular.of(out) == modular.of(x)
+    return out
+
+fn pick(a: int, b: int, bit: int) -> int:
+    require 0 <= a and a < limbBase and 0 <= b and b < limbBase and (bit == 0 or bit == 1)
+    ensure 0 <= result and result < limbBase
+    ensure (bit == 0 and result == a) or (bit == 1 and result == b)
+    proof:
+        assert -limbBase < b - a and b - a < limbBase
+        assert -limbBase < (b - a) * bit and (b - a) * bit < limbBase
+        assert -limbBase < a + (b - a) * bit and a + (b - a) * bit < 2 * limbBase
+    val = a + (b - a) * bit
+    proof:
+        if bit == 0:
+            assert val == a
+            assert 0 <= val and val < limbBase
+        else:
+            assert bit == 1
+            assert val == b
+            assert 0 <= val and val < limbBase
+    return val
+
+fn select(table: List[List[int]], digit: int, m: modular.Modulus) -> List[int]:
+    require modular.ready(m) and len(table) == 16 and all(modular.below(t, m) for t in table)
+    require 0 <= digit and digit < 16
+    ensure modular.below(result, m)
+    b0 = digit % 2
+    b1 = (digit // 2) % 2
+    b2 = (digit // 4) % 2
+    b3 = (digit // 8) % 2
+    k = len(m.n)
+    proof:
+        assert b0 == 0 or b0 == 1
+        assert b1 == 0 or b1 == 1
+        assert b2 == 0 or b2 == 1
+        assert b3 == 0 or b3 == 1
+        assert modular.below(table[0], m) and len(table[0]) == k and modular.areLimbs(table[0])
+        assert modular.below(table[1], m) and len(table[1]) == k and modular.areLimbs(table[1])
+        assert modular.below(table[2], m) and len(table[2]) == k and modular.areLimbs(table[2])
+        assert modular.below(table[3], m) and len(table[3]) == k and modular.areLimbs(table[3])
+        assert modular.below(table[4], m) and len(table[4]) == k and modular.areLimbs(table[4])
+        assert modular.below(table[5], m) and len(table[5]) == k and modular.areLimbs(table[5])
+        assert modular.below(table[6], m) and len(table[6]) == k and modular.areLimbs(table[6])
+        assert modular.below(table[7], m) and len(table[7]) == k and modular.areLimbs(table[7])
+        assert modular.below(table[8], m) and len(table[8]) == k and modular.areLimbs(table[8])
+        assert modular.below(table[9], m) and len(table[9]) == k and modular.areLimbs(table[9])
+        assert modular.below(table[10], m) and len(table[10]) == k and modular.areLimbs(table[10])
+        assert modular.below(table[11], m) and len(table[11]) == k and modular.areLimbs(table[11])
+        assert modular.below(table[12], m) and len(table[12]) == k and modular.areLimbs(table[12])
+        assert modular.below(table[13], m) and len(table[13]) == k and modular.areLimbs(table[13])
+        assert modular.below(table[14], m) and len(table[14]) == k and modular.areLimbs(table[14])
+        assert modular.below(table[15], m) and len(table[15]) == k and modular.areLimbs(table[15])
+        assert modular.below(table[digit], m) and len(table[digit]) == k
+    mut out: List[int] = []
+    out.reserve(k)
+    for i in range(k):
+        invariant 0 <= i <= k and len(out) == i and modular.areLimbs(out)
+        invariant all(out[t] == table[digit][t] for t in range(i))
+        invariant modular.value(out, i) == modular.value(table[digit], i)
+        proof:
+            assert 0 <= table[0][i] and table[0][i] < limbBase
+            assert 0 <= table[1][i] and table[1][i] < limbBase
+            assert 0 <= table[2][i] and table[2][i] < limbBase
+            assert 0 <= table[3][i] and table[3][i] < limbBase
+            assert 0 <= table[4][i] and table[4][i] < limbBase
+            assert 0 <= table[5][i] and table[5][i] < limbBase
+            assert 0 <= table[6][i] and table[6][i] < limbBase
+            assert 0 <= table[7][i] and table[7][i] < limbBase
+            assert 0 <= table[8][i] and table[8][i] < limbBase
+            assert 0 <= table[9][i] and table[9][i] < limbBase
+            assert 0 <= table[10][i] and table[10][i] < limbBase
+            assert 0 <= table[11][i] and table[11][i] < limbBase
+            assert 0 <= table[12][i] and table[12][i] < limbBase
+            assert 0 <= table[13][i] and table[13][i] < limbBase
+            assert 0 <= table[14][i] and table[14][i] < limbBase
+            assert 0 <= table[15][i] and table[15][i] < limbBase
+        v0 = pick(table[0][i], table[1][i], b0)
+        v1 = pick(table[2][i], table[3][i], b0)
+        v2 = pick(table[4][i], table[5][i], b0)
+        v3 = pick(table[6][i], table[7][i], b0)
+        v4 = pick(table[8][i], table[9][i], b0)
+        v5 = pick(table[10][i], table[11][i], b0)
+        v6 = pick(table[12][i], table[13][i], b0)
+        v7 = pick(table[14][i], table[15][i], b0)
+        w0 = pick(v0, v1, b1)
+        w1 = pick(v2, v3, b1)
+        w2 = pick(v4, v5, b1)
+        w3 = pick(v6, v7, b1)
+        u0 = pick(w0, w1, b2)
+        u1 = pick(w2, w3, b2)
+        val = pick(u0, u1, b3)
+        proof:
+            if digit == 0:
+                assert b0 == 0 and b1 == 0 and b2 == 0 and b3 == 0
+                assert val == table[0][i]
+            elif digit == 1:
+                assert b0 == 1 and b1 == 0 and b2 == 0 and b3 == 0
+                assert val == table[1][i]
+            elif digit == 2:
+                assert b0 == 0 and b1 == 1 and b2 == 0 and b3 == 0
+                assert val == table[2][i]
+            elif digit == 3:
+                assert b0 == 1 and b1 == 1 and b2 == 0 and b3 == 0
+                assert val == table[3][i]
+            elif digit == 4:
+                assert b0 == 0 and b1 == 0 and b2 == 1 and b3 == 0
+                assert val == table[4][i]
+            elif digit == 5:
+                assert b0 == 1 and b1 == 0 and b2 == 1 and b3 == 0
+                assert val == table[5][i]
+            elif digit == 6:
+                assert b0 == 0 and b1 == 1 and b2 == 1 and b3 == 0
+                assert val == table[6][i]
+            elif digit == 7:
+                assert b0 == 1 and b1 == 1 and b2 == 1 and b3 == 0
+                assert val == table[7][i]
+            elif digit == 8:
+                assert b0 == 0 and b1 == 0 and b2 == 0 and b3 == 1
+                assert val == table[8][i]
+            elif digit == 9:
+                assert b0 == 1 and b1 == 0 and b2 == 0 and b3 == 1
+                assert val == table[9][i]
+            elif digit == 10:
+                assert b0 == 0 and b1 == 1 and b2 == 0 and b3 == 1
+                assert val == table[10][i]
+            elif digit == 11:
+                assert b0 == 1 and b1 == 1 and b2 == 0 and b3 == 1
+                assert val == table[11][i]
+            elif digit == 12:
+                assert b0 == 0 and b1 == 0 and b2 == 1 and b3 == 1
+                assert val == table[12][i]
+            elif digit == 13:
+                assert b0 == 1 and b1 == 0 and b2 == 1 and b3 == 1
+                assert val == table[13][i]
+            elif digit == 14:
+                assert b0 == 0 and b1 == 1 and b2 == 1 and b3 == 1
+                assert val == table[14][i]
+            elif digit == 15:
+                assert b0 == 1 and b1 == 1 and b2 == 1 and b3 == 1
+                assert val == table[15][i]
+            assert val == table[digit][i]
+        proof:
+            before = out
+        out.push(val)
+        proof:
+            assert out[i] == val
+            assert val == table[digit][i]
+            assert all(before[t] == table[digit][t] for t in range(i))
+            modular.sameValue(before, table[digit], i)
+            modular.sameValue(before, out, i)
+            assert modular.value(out, i) == modular.value(before, i)
+            assert modular.value(out, i) == modular.value(table[digit], i)
+            modular.oneMore(out, i, val)
+            modular.oneMore(table[digit], i, table[digit][i])
+            assert modular.value(out, i + 1) == modular.value(table[digit], i + 1)
+            assert all(out[t] == table[digit][t] for t in range(i + 1))
+            assert modular.areLimbs(out)
+    proof:
+        assert len(table[digit]) == k and modular.areLimbs(table[digit])
+        assert modular.value(out, k) == modular.value(table[digit], k)
+        assert modular.value(table[digit], k) < modular.value(m.n, k)
+        assert modular.below(out, m)
+    return out
+
+fn square4(x: List[int], m: modular.Modulus) -> List[int]:
+    require modular.ready(m) and modular.below(x, m)
+    ensure modular.below(result, m)
+    mut y = x.clone()
+    for j in range(4):
+        invariant 0 <= j <= 4 and modular.below(y, m)
+        y = modular.productIn(y, y, m)
+    return y
+
+
+fn mulAdd(q: List[int], h: List[int], c: List[int]) -> List[int]:
+    require modular.areLimbs(q) and modular.areLimbs(h) and modular.areLimbs(c)
+    require len(q) >= 1 and len(h) >= 1 and len(c) <= len(q)
+    ensure modular.areLimbs(result)
+    ensure modular.of(result) == modular.of(q) * modular.of(h) + modular.of(c)
+    lq = len(q)
+    lh = len(h)
+    lc = len(c)
+    L = lq + lh + 2
+    proof:
+        modular.nextPlace(0)
+        assert limbBase == modular.place(1)
+    mut res: List[int] = []
+    res.reserve(L)
+    for i in range(lc):
+        invariant 0 <= i <= lc and len(res) == i and modular.areLimbs(res)
+        invariant modular.value(res, i) == modular.value(c, i)
+        proof:
+            before = res
+            modular.oneLimbMore(res, c[i])
+        res.push(c[i])
+        proof:
+            modular.sameValue(before, res, i)
+            modular.oneMore(res, i, c[i])
+            modular.oneMore(c, i, c[i])
+    proof:
+        assert modular.of(res) == modular.of(c)
+    while len(res) < L:
+        invariant lc <= len(res) <= L and modular.areLimbs(res)
+        invariant modular.value(res, len(res)) == modular.of(c)
+        decreases L - len(res)
+        t = len(res)
+        proof:
+            before = res
+            modular.oneLimbMore(res, 0)
+        res.push(0)
+        proof:
+            modular.sameValue(before, res, t)
+            modular.oneMore(res, t, 0)
+    assert len(res) == L
+    assert modular.value(res, L) == modular.of(c)
+    for j in range(lh):
+        invariant 0 <= j <= lh and len(res) == L and modular.areLimbs(res)
+        invariant modular.value(res, L) == modular.of(c) + modular.value(h, j) * modular.of(q)
+        mut carry = 0
+        for i in range(lq):
+            invariant 0 <= i <= lq and len(res) == L and modular.areLimbs(res)
+            invariant 0 <= carry and carry < limbBase
+            invariant modular.value(res, L) + carry * modular.place(i + j) == modular.of(c) + modular.value(h, j) * modular.of(q) + h[j] * modular.value(q, i) * modular.place(j)
+            idx = i + j
+            proof:
+                assert 0 <= h[j] and h[j] < limbBase
+                assert 0 <= q[i] and q[i] < limbBase
+                assert 0 <= res[idx] and res[idx] < limbBase
+                assert 0 <= h[j] * q[i] and h[j] * q[i] <= 0x3fffffff * 0x3fffffff
+                assert 0 <= res[idx] + h[j] * q[i] + carry and res[idx] + h[j] * q[i] + carry <= 0x3fffffff * 0x3fffffff + 0x7ffffffe
+                modular.nextPlace(idx)
+                assert modular.place(idx + 1) == limbBase * modular.place(idx)
+            proof:
+                before = res
+            wasLimb = res[idx]
+            oldCarry = carry
+            u = wasLimb + h[j] * q[i] + oldCarry
+            proof:
+                assert u >= 0 and u < limbBase * limbBase
+                assert 0 <= u % limbBase and u % limbBase < limbBase
+                assert 0 <= u // limbBase and u // limbBase < limbBase
+                limbsAfterSet(before, idx, u % limbBase)
+                valueSet(before, idx, u % limbBase, L)
+                modular.oneMore(q, i, q[i])
+            res[idx] = u % limbBase
+            carry = u // limbBase
+            proof:
+                assert modular.value(res, L) == modular.value(before, L) + ((u % limbBase) - wasLimb) * modular.place(idx)
+                assert u == (u % limbBase) + carry * limbBase
+                assert (u % limbBase) - wasLimb == h[j] * q[i] + oldCarry - carry * limbBase
+                assert modular.place(idx + 1) == limbBase * modular.place(idx)
+                assert (h[j] * q[i] + oldCarry - carry * limbBase) * modular.place(idx) == (h[j] * q[i] + oldCarry) * modular.place(idx) - (carry * limbBase) * modular.place(idx)
+                assert (carry * limbBase) * modular.place(idx) == carry * modular.place(idx + 1)
+                modular.times(modular.place(idx), (u % limbBase) - wasLimb, h[j] * q[i] + oldCarry - carry * limbBase)
+                assert ((u % limbBase) - wasLimb) * modular.place(idx) == (h[j] * q[i] + oldCarry - carry * limbBase) * modular.place(idx)
+                assert ((u % limbBase) - wasLimb) * modular.place(idx) == (h[j] * q[i] + oldCarry) * modular.place(idx) - carry * modular.place(idx + 1)
+                assert modular.value(res, L) + carry * modular.place(idx + 1) == modular.value(before, L) + (h[j] * q[i] + oldCarry) * modular.place(idx)
+                assert modular.value(before, L) + oldCarry * modular.place(idx) == modular.of(c) + modular.value(h, j) * modular.of(q) + h[j] * modular.value(q, i) * modular.place(j)
+                modular.oneMore(q, i, q[i])
+                placeAdds(i, j)
+                assert modular.place(i + j) == modular.place(i) * modular.place(j)
+                assert h[j] * modular.value(q, i + 1) * modular.place(j) == h[j] * (modular.value(q, i) + q[i] * modular.place(i)) * modular.place(j)
+                assert h[j] * (modular.value(q, i) + q[i] * modular.place(i)) * modular.place(j) == h[j] * modular.value(q, i) * modular.place(j) + h[j] * q[i] * modular.place(i + j)
+                assert h[j] * modular.value(q, i + 1) * modular.place(j) == h[j] * modular.value(q, i) * modular.place(j) + h[j] * q[i] * modular.place(idx)
+                assert modular.value(res, L) + carry * modular.place(i + 1 + j) == modular.of(c) + modular.value(h, j) * modular.of(q) + h[j] * modular.value(q, i + 1) * modular.place(j)
+        proof:
+            assert modular.value(res, L) + carry * modular.place(lq + j) == modular.of(c) + modular.value(h, j + 1) * modular.of(q)
+        mut t = lq + j
+        while t < L:
+            invariant lq + j <= t <= L and len(res) == L and modular.areLimbs(res)
+            invariant 0 <= carry and carry < limbBase
+            invariant modular.value(res, L) + carry * modular.place(t) == modular.of(c) + modular.value(h, j + 1) * modular.of(q)
+            decreases L - t
+            proof:
+                assert 0 <= res[t] and res[t] < limbBase
+                assert 0 <= res[t] + carry and res[t] + carry < 2 * limbBase
+                modular.nextPlace(t)
+                assert modular.place(t + 1) == limbBase * modular.place(t)
+            proof:
+                before = res
+            wasLimb = res[t]
+            oldCarry = carry
+            u = wasLimb + oldCarry
+            proof:
+                assert u >= 0 and u < 2 * limbBase
+                assert 0 <= u % limbBase and u % limbBase < limbBase
+                assert 0 <= u // limbBase and u // limbBase < limbBase
+                limbsAfterSet(before, t, u % limbBase)
+                valueSet(before, t, u % limbBase, L)
+            res[t] = u % limbBase
+            carry = u // limbBase
+            proof:
+                assert modular.value(res, L) == modular.value(before, L) + ((u % limbBase) - wasLimb) * modular.place(t)
+                assert u == (u % limbBase) + carry * limbBase
+                assert (u % limbBase) - wasLimb == oldCarry - carry * limbBase
+                assert modular.place(t + 1) == limbBase * modular.place(t)
+                assert (oldCarry - carry * limbBase) * modular.place(t) == oldCarry * modular.place(t) - (carry * limbBase) * modular.place(t)
+                assert (carry * limbBase) * modular.place(t) == carry * modular.place(t + 1)
+                modular.times(modular.place(t), (u % limbBase) - wasLimb, oldCarry - carry * limbBase)
+                assert ((u % limbBase) - wasLimb) * modular.place(t) == (oldCarry - carry * limbBase) * modular.place(t)
+                assert ((u % limbBase) - wasLimb) * modular.place(t) == oldCarry * modular.place(t) - carry * modular.place(t + 1)
+                assert modular.value(res, L) + carry * modular.place(t + 1) == modular.value(before, L) + oldCarry * modular.place(t)
+                assert modular.value(before, L) + oldCarry * modular.place(t) == modular.of(c) + modular.value(h, j + 1) * modular.of(q)
+            t += 1
+        proof:
+            assert t == L
+            assert modular.value(res, L) + carry * modular.place(L) == modular.of(c) + modular.value(h, j + 1) * modular.of(q)
+            modular.valueRange(c, lc)
+            modular.valueRange(q, lq)
+            modular.valueRange(h, lh)
+            assert modular.of(c) < modular.place(lc)
+            assert modular.value(q, lq) < modular.place(lq)
+            assert modular.value(h, lh) < modular.place(lh)
+            modular.valueRange(res, L)
+            assert modular.of(c) >= 0 and modular.value(res, L) >= 0
+            assert carry * modular.place(L) <= modular.of(c) + modular.value(h, j + 1) * modular.of(q)
+            placeAdds(lh, lq)
+            valuePrefix(h, j + 1, lh)
+            assert modular.value(h, j + 1) <= modular.value(h, lh)
+            assert modular.value(h, j + 1) * modular.of(q) < modular.place(lh) * modular.place(lq)
+            assert modular.place(lh) * modular.place(lq) == modular.place(lh + lq)
+            placeGrows(lc, lq)
+            assert modular.place(lc) <= modular.place(lq)
+            placeGrows(lq, lh + lq)
+            assert modular.place(lq) <= modular.place(lh + lq)
+            assert modular.place(lh + lq) >= 1
+            modular.nextPlace(lh + lq)
+            assert modular.place(lh + lq + 1) == limbBase * modular.place(lh + lq)
+            assert limbBase >= 2
+            assert modular.of(c) + modular.value(h, j + 1) * modular.of(q) < 2 * modular.place(lh + lq)
+            assert 2 * modular.place(lh + lq) <= limbBase * modular.place(lh + lq)
+            assert modular.of(c) + modular.value(h, j + 1) * modular.of(q) < modular.place(lh + lq + 1)
+            placeGrows(lh + lq + 1, L)
+            assert modular.place(lh + lq + 1) <= modular.place(L)
+            assert carry * modular.place(L) < modular.place(L)
+            assert modular.place(L) > 0
+            assert carry == 0
+    proof:
+        assert modular.of(res) == modular.of(c) + modular.of(h) * modular.of(q)
+        assert modular.of(res) == modular.of(q) * modular.of(h) + modular.of(c)
+    return res
+
+fn raise(base: List[int], e: Bytes, m: modular.Modulus) -> List[int]:
+    require modular.ready(m) and modular.below(base, m) and len(e) <= 1024
+    ensure modular.below(result, m)
+    oneM = modular.enter(modular.one(m), m)
+    baseM = modular.enter(base, m)
+    mut table: List[List[int]] = []
+    table.reserve(16)
+    table.push(oneM.clone())
+    table.push(baseM.clone())
+    for i in range(2, 16):
+        invariant 2 <= i <= 16 and len(table) == i and all(modular.below(t, m) for t in table)
+        table.push(modular.productIn(table[i - 1], baseM, m))
+    assert len(table) == 16
+    mut out = oneM.clone()
+    for i in range(len(e)):
+        invariant 0 <= i <= len(e) and modular.below(out, m)
+        b = e[i]
+        proof:
+            assert 0 <= b and b < 256
+            assert 0 <= b // 16 and b // 16 < 16
+            assert 0 <= b % 16 and b % 16 < 16
+        out = square4(out, m)
+        hi = select(table, b // 16, m)
+        out = modular.productIn(out, hi, m)
+        out = square4(out, m)
+        lo = select(table, b % 16, m)
+        out = modular.productIn(out, lo, m)
+    return modular.leave(out, m)
+
+
+fn powAt(i: int, bases: List[List[int]], exps: List[Bytes], mods: List[modular.Modulus]) -> List[int]:
+    require len(bases) == 2 and len(exps) == 2 and len(mods) == 2 and 0 <= i and i < 2
+    require modular.ready(mods[0]) and modular.ready(mods[1])
+    require modular.below(bases[0], mods[0]) and modular.below(bases[1], mods[1])
+    require len(exps[0]) <= 1024 and len(exps[1]) <= 1024
+    ensure modular.below(result, mods[i])
+    proof:
+        assert modular.ready(mods[i])
+        assert modular.below(bases[i], mods[i])
+        assert len(exps[i]) <= 1024
+    return raise(bases[i], exps[i], mods[i])

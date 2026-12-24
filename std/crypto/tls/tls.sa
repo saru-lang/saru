@@ -817,6 +817,23 @@ fn takeFinished(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     state.theirs = newTheirs
     assert Received(state, reply, data) == finished(Received(old(state), old(reply), old(data)), m)
 
+fn takeConfirmed(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
+    require isSound(state) and 4 <= len(m) and len(m) < longest
+    ensure Received(state, reply, data) == confirmed(Received(old(state), old(reply), old(data)), m)
+    body = m[4:]
+    expected = finish(state.theirs.secret, state.seen)
+    if m[0] != 20 or body != expected:
+        breakOff(mut state, mut reply, mut data, Forged)
+        assert Received(state, reply, data) == confirmed(Received(old(state), old(reply), old(data)), m)
+        return
+    newTheirs = side(state.secret)
+    assert newTheirs == side(state.secret)
+    state.stage = Open
+    state.seen = ""
+    state.secret = zeros(32)
+    state.theirs = newTheirs
+    assert Received(state, reply, data) == confirmed(Received(old(state), old(reply), old(data)), m)
+
 fn takeUpdate(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     require isSound(state) and len(m) < longest
     ensure Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
@@ -890,6 +907,13 @@ fn takeMessage(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes, isLa
             breakOff(mut state, mut reply, mut data, Wrong)
         assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
+    if state.stage is Confirm:
+        if isLast:
+            takeConfirmed(mut state, mut reply, mut data, m)
+        else:
+            breakOff(mut state, mut reply, mut data, Wrong)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        return
     if state.stage is Open:
         if m[0] == 4:
             assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
@@ -939,7 +963,6 @@ proof answeredSound(r: Received, m: Bytes):
             sideIsSide(derived(secret, "c hs traffic", sha256.sha256(seen), 32))
             sideIsSide(derived(secret, "s hs traffic", sha256.sha256(seen), 32))
             assert isSide(ours) and isSide(theirs)
-            assert 0 < len(next.host) and len(next.host) <= 253
             assert len(next.secret) == 32
             assert isSide(next.ours) and isSide(next.theirs)
             assert len(next.input) < 65540 and len(next.message) < longest
@@ -1005,8 +1028,25 @@ proof finishedSound(r: Received, m: Bytes):
         sideIsSide(derived(secret, "s ap traffic", sha256.sha256(seen), 32))
         assert len(zeros(32)) == 32
         assert isSide(next.ours) and isSide(next.theirs)
-        assert 0 < len(next.host) and len(next.host) <= 253
         assert len(next.secret) == 32
+        assert len(next.input) < 65540 and len(next.message) < longest
+        assert isSound(next)
+
+proof confirmedSound(r: Received, m: Bytes):
+    require isSound(r.state) and 4 <= len(m)
+    ensure isSound(confirmed(r, m).state)
+    if m[0] != 20 or m[4:] != finish(r.state.theirs.secret, r.state.seen):
+        assert confirmed(r, m) == broken(r, Forged)
+        brokenSound(r, Forged)
+    else:
+        t = r.state
+        next = t.with(stage = Open, seen = "", secret = zeros(32), theirs = side(t.secret))
+        assert confirmed(r, m) == Received(next, r.reply, r.data)
+        sideIsSide(t.secret)
+        assert len(zeros(32)) == 32
+        assert len(next.secret) == 32
+        assert isSide(next.ours) and isSide(next.theirs)
+        assert len(next.host) <= 253
         assert len(next.input) < 65540 and len(next.message) < longest
         assert isSound(next)
 
@@ -1063,6 +1103,13 @@ proof answerSound(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert],
             if isLast:
                 assert answer(r, m, isLast, trusted, now) == finished(r, m)
                 finishedSound(r, m)
+            else:
+                assert answer(r, m, isLast, trusted, now) == broken(r, Wrong)
+                brokenSound(r, Wrong)
+        case Confirm:
+            if isLast:
+                assert answer(r, m, isLast, trusted, now) == confirmed(r, m)
+                confirmedSound(r, m)
             else:
                 assert answer(r, m, isLast, trusted, now) == broken(r, Wrong)
                 brokenSound(r, Wrong)
@@ -1679,6 +1726,7 @@ proof recordsSound(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now
 fn safe(r: Received) -> bool:
     return (r.data == "" or r.state.stage is Open or r.state.stage is Closed or r.state.stage is Broken)
         and (not (r.state.stage is Open or r.state.stage is Finish or r.data != "") or r.state.key != x509.Other)
+        and not r.state.stage is Confirm
 
 proof signedNotOther(key: x509.Key, seen: Bytes, kind: int, signature: Bytes):
     require isSigned(key, seen, kind, signature)
@@ -1765,6 +1813,13 @@ proof finishedSafe(r: Received, m: Bytes):
         assert r.state.key != x509.Other
         assert safe(finished(r, m))
 
+proof confirmedSafe(r: Received, m: Bytes):
+    require safe(r) and r.state.stage is Confirm and 4 <= len(m)
+    ensure safe(confirmed(r, m))
+    assert not r.state.stage is Confirm
+    assert false
+    assert safe(confirmed(r, m))
+
 proof updatedSafe(r: Received, m: Bytes):
     require safe(r) and r.state.stage is Open
     ensure safe(updated(r, m))
@@ -1814,6 +1869,13 @@ proof answerSafe(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert], 
             if isLast:
                 assert answer(r, m, isLast, trusted, now) == finished(r, m)
                 finishedSafe(r, m)
+            else:
+                assert answer(r, m, isLast, trusted, now) == broken(r, Wrong)
+                brokenSafe(r, Wrong)
+        case Confirm:
+            if isLast:
+                assert answer(r, m, isLast, trusted, now) == confirmed(r, m)
+                confirmedSafe(r, m)
             else:
                 assert answer(r, m, isLast, trusted, now) == broken(r, Wrong)
                 brokenSafe(r, Wrong)

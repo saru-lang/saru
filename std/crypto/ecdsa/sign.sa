@@ -1,0 +1,752 @@
+use std.crypto.hmac
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+const base = 0x40000000
+
+proof stillLimbs(xs: List[int], i: int, x: int):
+    require modular.areLimbs(xs) and 0 <= i < len(xs) and 0 <= x < base
+    ensure modular.areLimbs(set(xs, i, x))
+    pass
+
+proof changedValue(xs: List[int], i: int, x: int, n: int):
+    require 0 <= i < n and n <= len(xs)
+    ensure modular.value(set(xs, i, x), n) == modular.value(xs, n) + (x - xs[i]) * modular.place(i)
+    decreases n
+    ys = set(xs, i, x)
+    modular.oneMore(xs, n - 1, xs[n - 1])
+    modular.oneMore(ys, n - 1, ys[n - 1])
+    if n - 1 == i:
+        modular.sameValue(xs, ys, n - 1)
+        assert ys[n - 1] == x
+    else:
+        changedValue(xs, i, x, n - 1)
+        assert ys[n - 1] == xs[n - 1]
+
+fn shrink(mut xs: List[int]) -> int:
+    require modular.areLimbs(xs)
+    ensure modular.areLimbs(xs) and len(xs) == len(old(xs)) and 0 <= result < 256
+    ensure modular.of(old(xs)) == 256 * modular.of(xs) + result
+    proof:
+        was = xs
+    k = len(xs)
+    mut rest = 0
+    mut j = k
+    while j > 0:
+        invariant len(xs) == k and 0 <= j <= k and modular.areLimbs(xs) and 0 <= rest < 256
+        invariant all(xs[i] == was[i] for i in range(j))
+        invariant modular.value(was, k) - modular.value(was, j) == 256 * (modular.value(xs, k) - modular.value(xs, j)) + rest * modular.place(j)
+        decreases j
+        j = j - 1
+        u = rest * base + xs[j]
+        proof:
+            before = xs
+            oldRest = rest
+            changedValue(xs, j, u // 256, k)
+            stillLimbs(xs, j, u // 256)
+        xs[j] = u // 256
+        rest = u % 256
+        proof:
+            modular.sameValue(before, xs, j)
+            modular.sameValue(before, was, j)
+            modular.oneMore(before, j, was[j])
+            modular.oneMore(was, j, was[j])
+            modular.nextPlace(j)
+            shrinkStep(modular.place(j), modular.place(j + 1), was[j], oldRest, u // 256, rest)
+    proof:
+        modular.nextPlace(0)
+    return rest
+
+proof shrinkStep(p: int, next: int, x: int, rest: int, high: int, low: int):
+    require next == base * p and rest * base + x == 256 * high + low
+    ensure rest * next + x * p == 256 * (high * p) + low * p
+    modular.times(p, rest * base + x, 256 * high + low)
+    modular.times(rest, next, base * p)
+
+proof numberPut(s: Bytes, i: int, x: int):
+    require 0 <= i < len(s) and 0 <= x < 256 and s[len(s) - 1 - i] == 0
+    ensure modular.number(set(s, len(s) - 1 - i, x)) == modular.number(s) + x * bits.two(8 * i)
+    binary.bigSet(s, len(s) - 1 - i, x, len(s))
+    assert len(s) - 1 - (len(s) - 1 - i) == i
+
+proof numberZero(s: Bytes, n: int):
+    require 0 <= n <= len(s) and all(x == 0 for x in s)
+    ensure binary.big(s, 0, n) == 0
+    decreases n
+    if n > 0:
+        numberZero(s, n - 1)
+
+fn toBytes(x: List[int], room: int) -> Bytes:
+    require modular.areLimbs(x) and 0 <= room and room < 0x10000
+    require modular.of(x) < bits.two(8 * room)
+    ensure len(result) == room and all(0 <= b and b < 256 for b in result)
+    ensure modular.number(result) == modular.of(x)
+    mut out: Bytes = []
+    out.reserve(room)
+    while len(out) < room:
+        invariant 0 <= len(out) <= room and all(b == 0 for b in out)
+        decreases room - len(out)
+        out.push(0)
+    proof:
+        numberZero(out, room)
+    mut rest = x.clone()
+    mut i = 0
+    while i < room:
+        invariant 0 <= i <= room and len(out) == room and modular.areLimbs(rest)
+        invariant all(out[j] == 0 for j in range(room - i))
+        invariant all(0 <= b and b < 256 for b in out)
+        invariant modular.of(x) == modular.of(rest) * bits.two(8 * i) + modular.number(out)
+        decreases room - i
+        proof:
+            was = modular.of(rest)
+        low = shrink(mut rest)
+        proof:
+            before = modular.number(out)
+            numberPut(out, i, low)
+        out[room - 1 - i] = low
+        assert all(0 <= b and b < 256 for b in out)
+        assert modular.number(out) == before + low * bits.two(8 * i)
+        proof:
+            bits.twoAdds(8, 8 * i)
+            assert bits.two(8) == 256 and 8 + 8 * i == 8 * (i + 1)
+            writtenStep(was, modular.of(rest), low, bits.two(8 * i), bits.two(8 * (i + 1)))
+        i = i + 1
+    assert i == room
+    proof:
+        binary.fits(out, 0, room)
+        modular.valueRange(rest, len(rest))
+        noneOrMore(modular.of(rest), bits.two(8 * room))
+        modular.times(bits.two(8 * room), modular.of(rest), 0)
+    return out
+
+proof writtenStep(was: int, rest: int, low: int, p: int, next: int):
+    require was == 256 * rest + low and next == 256 * p
+    ensure was * p == rest * next + low * p
+    modular.times(p, was, 256 * rest + low)
+    modular.times(rest, next, 256 * p)
+
+proof noneOrMore(a: int, p: int):
+    require a >= 0 and p >= 0
+    ensure a == 0 or a * p >= p
+    if a > 0:
+        atLeast(a, 1, p)
+
+proof atLeast(a: int, b: int, p: int):
+    require a >= b and b >= 1 and p >= 0
+    ensure a * p >= p
+    pass
+
+proof bytesOfNumber(s: Bytes, x: int, room: int):
+    require len(s) == room and 0 <= room and all(0 <= b and b < 256 for b in s)
+    require modular.number(s) == x and 0 <= x and x < bits.two(8 * room)
+    ensure s == binary.asBig(x, room)
+    binary.comesBack(x, room)
+    binary.goesBack(s)
+    assert binary.asBig(binary.big(s, 0, room), room) == s
+    assert binary.big(s, 0, room) == x
+    assert s == binary.asBig(x, room)
+
+impl owner(k: Kind, take secret: Bytes) -> Option[Private]:
+    width = widthOf(k)
+    proof:
+        c = curve(k)
+    assert width == c.width
+    assert width == 32 or width == 48
+    if len(secret) != width:
+        return None
+    assert len(secret) < 0x10000
+    e = shape(k)
+    assert fits(e, c)
+    proof:
+        fitsParts(e, c)
+    assert e.width == width
+    sl = modular.limbs(secret)
+    assert modular.areLimbs(sl) and modular.of(sl) == modular.number(secret)
+    assert modular.of(e.n) == c.n
+    if not positiveLimbs(sl) or not lessNumbers(sl, e.n):
+        return None
+    assert modular.areLimbs(e.nm.n)
+    assert len(e.nm.n) >= 1
+    proof:
+        modular.valueRange(e.nm.n, len(e.nm.n))
+    assert modular.of(sl) < modular.place(len(e.nm.n))
+    se = fit(sl, len(e.nm.n))
+    assert modular.below(se, e.nm)
+    assert modular.of(se) == modular.number(secret)
+    basePt = Here(e.gx.clone(), e.gy.clone())
+    assert belowSpot(e, basePt)
+    assert stands(e, basePt) == At(c.x, c.y)
+    pa = timesSpot(e, se, basePt, c)
+    match pa:
+        case Away:
+            assert times(c, modular.number(secret), At(c.x, c.y)) == Nowhere
+            return None
+        case Here(x, y):
+            assert modular.below(x, e.pm) and modular.below(y, e.pm)
+            assert modular.areLimbs(x) and len(x) == len(e.pm.n)
+            assert modular.areLimbs(y) and len(y) == len(e.pm.n)
+            proof:
+                modular.valueRange(x, len(e.pm.n))
+                modular.valueRange(y, len(e.pm.n))
+            assert modular.of(x) < c.p and modular.of(y) < c.p
+            assert stands(e, Here(x, y)) == At(modular.of(x), modular.of(y))
+            assert times(c, modular.number(secret), At(c.x, c.y)) == At(modular.of(x), modular.of(y))
+            assert c.p < bits.two(8 * c.width)
+            assert 8 * width == 8 * c.width
+            assert width < 0x10000
+            xb = toBytes(x, width)
+            yb = toBytes(y, width)
+            assert len(xb) == width and len(yb) == width
+            assert all(0 <= b and b < 256 for b in xb)
+            assert all(0 <= b and b < 256 for b in yb)
+            assert modular.number(xb) == modular.of(x)
+            assert modular.number(yb) == modular.of(y)
+            assert modular.of(x) < bits.two(8 * width)
+            assert modular.of(y) < bits.two(8 * width)
+            proof:
+                bytesOfNumber(xb, modular.of(x), width)
+                bytesOfNumber(yb, modular.of(y), width)
+            assert xb == binary.asBig(modular.of(x), width)
+            assert yb == binary.asBig(modular.of(y), width)
+            mut pub: Bytes = [4]
+            pub.append(xb)
+            pub.append(yb)
+            return Some(Private(k, secret, pub))
+
+type P3(x: List[int], y: List[int], z: List[int])
+type Table3(xs: List[List[int]], ys: List[List[int]], zs: List[List[int]])
+
+fn sameDigit(a: int, b: int) -> int:
+    require 0 <= a and a < 16 and 0 <= b and b < 16
+    d = a - b
+    z = d * d
+    return 1 - ((z + 255) >> 8)
+
+proof sameDigitValue(a: int, b: int):
+    require 0 <= a and a < 16 and 0 <= b and b < 16
+    ensure sameDigit(a, b) == 0 or sameDigit(a, b) == 1
+    ensure sameDigit(a, b) == (1 if a == b else 0)
+    d = a - b
+    z = d * d
+    assert -15 <= d and d <= 15
+    if d >= 0:
+        assert 0 <= d and d <= 15
+        assert 0 <= d * d and d * d <= 225
+    else:
+        assert -15 <= d and d < 0
+        assert 0 <= d * d and d * d <= 225
+    assert 0 <= z and z <= 225
+    if a == b:
+        assert d == 0
+        assert z == 0
+        assert (z + 255) >> 8 == 0
+    else:
+        assert d != 0
+        if d > 0:
+            assert d >= 1 and z >= 1
+        else:
+            assert d <= -1 and z >= 1
+        assert 1 <= z and z <= 225
+        assert (z + 255) >> 8 == 1
+
+proof oneHot(d: int):
+    require 0 <= d and d < 16
+    ensure sum(sameDigit(j, d) for j in range(16)) == 1
+    assert all(sameDigit(j, d) == (1 if j == d else 0) for j in range(16)):
+        sameDigitValue(j, d)
+    assert all(sum((1 if j == d2 else 0) for j in range(16)) == 1 for d2 in range(16)):
+        pass
+    assert sum(sameDigit(j, d) for j in range(16)) == sum((1 if j == d else 0) for j in range(16))
+
+fn pick(rows: List[List[int]], k: int, d: int, pm: modular.Modulus) -> int:
+    require modular.ready(pm) and len(rows) == 16 and 0 <= k and k < len(pm.n)
+    require all(len(row) == len(pm.n) and modular.areLimbs(row) for row in rows)
+    require 0 <= d and d < 16
+    ensure 0 <= result and result < base
+    ensure result == rows[d][k]
+    mut acc = 0
+    mut j = 0
+    while j < 16:
+        invariant 0 <= j and j <= 16 and 0 <= acc
+        invariant acc == rows[d][k] * sum(sameDigit(t, d) for t in range(j))
+        invariant 0 <= sum(sameDigit(t, d) for t in range(j)) and sum(sameDigit(t, d) for t in range(j)) <= j
+        decreases 16 - j
+        proof:
+            assert 0 <= rows[j][k] and rows[j][k] < base
+            sameDigitValue(j, d)
+        eq = sameDigit(j, d)
+        proof:
+            sameDigitValue(j, d)
+            assert eq == 0 or eq == 1
+            if j == d:
+                assert eq == 1
+                assert rows[j][k] * eq == rows[d][k] * eq
+            else:
+                assert eq == 0
+                assert rows[j][k] * eq == rows[d][k] * eq
+            assert sum(sameDigit(t, d) for t in range(j + 1)) == sum(sameDigit(t, d) for t in range(j)) + eq
+            assert acc + rows[j][k] * eq <= base * 16
+        acc = acc + rows[j][k] * eq
+        j = j + 1
+    proof:
+        oneHot(d)
+        assert j == 16
+    return acc
+
+fn selectPoint(table: Table3, d: int, pm: modular.Modulus) -> P3:
+    require modular.ready(pm) and 0 <= d and d < 16
+    require len(table.xs) == 16 and len(table.ys) == 16 and len(table.zs) == 16
+    require all(len(row) == len(pm.n) and modular.areLimbs(row) for row in table.xs)
+    require all(len(row) == len(pm.n) and modular.areLimbs(row) for row in table.ys)
+    require all(len(row) == len(pm.n) and modular.areLimbs(row) for row in table.zs)
+    require all(modular.below(row, pm) for row in table.xs)
+    require all(modular.below(row, pm) for row in table.ys)
+    require all(modular.below(row, pm) for row in table.zs)
+    ensure modular.below(result.x, pm) and modular.below(result.y, pm) and modular.below(result.z, pm)
+    L = len(pm.n)
+    mut xs: List[int] = []
+    mut ys: List[int] = []
+    mut zs: List[int] = []
+    xs.reserve(L)
+    ys.reserve(L)
+    zs.reserve(L)
+    mut k = 0
+    while k < L:
+        invariant 0 <= k and k <= L
+        invariant len(xs) == k and len(ys) == k and len(zs) == k
+        invariant modular.areLimbs(xs) and modular.areLimbs(ys) and modular.areLimbs(zs)
+        invariant all(xs[i] == table.xs[d][i] for i in range(k))
+        invariant all(ys[i] == table.ys[d][i] for i in range(k))
+        invariant all(zs[i] == table.zs[d][i] for i in range(k))
+        decreases L - k
+        xk = pick(table.xs, k, d, pm)
+        yk = pick(table.ys, k, d, pm)
+        zk = pick(table.zs, k, d, pm)
+        proof:
+            beforeX = xs
+            beforeY = ys
+            beforeZ = zs
+            modular.oneLimbMore(xs, xk)
+            modular.oneLimbMore(ys, yk)
+            modular.oneLimbMore(zs, zk)
+        xs.push(xk)
+        ys.push(yk)
+        zs.push(zk)
+        proof:
+            assert xs == beforeX + [xk]
+            assert ys == beforeY + [yk]
+            assert zs == beforeZ + [zk]
+        k = k + 1
+    assert len(xs) == L and len(ys) == L and len(zs) == L
+    assert modular.areLimbs(xs) and modular.areLimbs(ys) and modular.areLimbs(zs)
+    proof:
+        modular.sameValue(xs, table.xs[d], L)
+        modular.sameValue(ys, table.ys[d], L)
+        modular.sameValue(zs, table.zs[d], L)
+        assert modular.of(xs) == modular.of(table.xs[d])
+        assert modular.of(ys) == modular.of(table.ys[d])
+        assert modular.of(zs) == modular.of(table.zs[d])
+        assert modular.of(table.xs[d]) < modular.of(pm.n)
+        assert modular.of(table.ys[d]) < modular.of(pm.n)
+        assert modular.of(table.zs[d]) < modular.of(pm.n)
+        belowOf(xs, pm)
+        belowOf(ys, pm)
+        belowOf(zs, pm)
+    assert modular.below(xs, pm) and modular.below(ys, pm) and modular.below(zs, pm)
+    return P3(xs, ys, zs)
+
+fn completeAdd(pm: modular.Modulus, bm: List[int], P: P3, Q: P3) -> P3:
+    require modular.ready(pm) and modular.below(bm, pm)
+    require modular.below(P.x, pm) and modular.below(P.y, pm) and modular.below(P.z, pm)
+    require modular.below(Q.x, pm) and modular.below(Q.y, pm) and modular.below(Q.z, pm)
+    ensure modular.below(result.x, pm) and modular.below(result.y, pm) and modular.below(result.z, pm)
+    X1 = P.x.clone()
+    Y1 = P.y.clone()
+    Z1 = P.z.clone()
+    X2 = Q.x.clone()
+    Y2 = Q.y.clone()
+    Z2 = Q.z.clone()
+    mut t0 = modular.productIn(X1, X2, pm)
+    mut t1 = modular.productIn(Y1, Y2, pm)
+    mut t2 = modular.productIn(Z1, Z2, pm)
+    mut t3 = modular.productIn(modular.plusIn(X1, Y1, pm), modular.plusIn(X2, Y2, pm), pm)
+    mut t4 = modular.plusIn(t0, t1, pm)
+    t3 = modular.minusIn(t3, t4, pm)
+    t4 = modular.productIn(modular.plusIn(Y1, Z1, pm), modular.plusIn(Y2, Z2, pm), pm)
+    mut X3 = modular.plusIn(t1, t2, pm)
+    t4 = modular.minusIn(t4, X3, pm)
+    X3 = modular.productIn(modular.plusIn(X1, Z1, pm), modular.plusIn(X2, Z2, pm), pm)
+    mut Y3 = modular.plusIn(t0, t2, pm)
+    Y3 = modular.minusIn(X3, Y3, pm)
+    mut Z3 = modular.productIn(bm, t2, pm)
+    X3 = modular.minusIn(Y3, Z3, pm)
+    Z3 = modular.plusIn(X3, X3, pm)
+    X3 = modular.plusIn(X3, Z3, pm)
+    Z3 = modular.minusIn(t1, X3, pm)
+    X3 = modular.plusIn(t1, X3, pm)
+    Y3 = modular.productIn(bm, Y3, pm)
+    t1 = modular.plusIn(t2, t2, pm)
+    t2 = modular.plusIn(t1, t2, pm)
+    Y3 = modular.minusIn(Y3, t2, pm)
+    Y3 = modular.minusIn(Y3, t0, pm)
+    t1 = modular.plusIn(Y3, Y3, pm)
+    Y3 = modular.plusIn(t1, Y3, pm)
+    t1 = modular.plusIn(t0, t0, pm)
+    t0 = modular.plusIn(t1, t0, pm)
+    t0 = modular.minusIn(t0, t2, pm)
+    t1 = modular.productIn(t4, Y3, pm)
+    t2 = modular.productIn(t0, Y3, pm)
+    Y3 = modular.productIn(X3, Z3, pm)
+    Y3 = modular.plusIn(Y3, t2, pm)
+    X3 = modular.productIn(t3, X3, pm)
+    X3 = modular.minusIn(X3, t1, pm)
+    Z3 = modular.productIn(t4, Z3, pm)
+    t1 = modular.productIn(t3, t0, pm)
+    Z3 = modular.plusIn(Z3, t1, pm)
+    return P3(X3, Y3, Z3)
+
+fn completeDouble(pm: modular.Modulus, bm: List[int], P: P3) -> P3:
+    require modular.ready(pm) and modular.below(bm, pm)
+    require modular.below(P.x, pm) and modular.below(P.y, pm) and modular.below(P.z, pm)
+    ensure modular.below(result.x, pm) and modular.below(result.y, pm) and modular.below(result.z, pm)
+    X1 = P.x.clone()
+    Y1 = P.y.clone()
+    Z1 = P.z.clone()
+    mut t0 = modular.productIn(X1, X1, pm)
+    t1 = modular.productIn(Y1, Y1, pm)
+    mut t2 = modular.productIn(Z1, Z1, pm)
+    mut t3 = modular.productIn(X1, Y1, pm)
+    t3 = modular.plusIn(t3, t3, pm)
+    mut Z3 = modular.productIn(X1, Z1, pm)
+    Z3 = modular.plusIn(Z3, Z3, pm)
+    mut Y3 = modular.productIn(bm, t2, pm)
+    Y3 = modular.minusIn(Y3, Z3, pm)
+    mut X3 = modular.plusIn(Y3, Y3, pm)
+    Y3 = modular.plusIn(X3, Y3, pm)
+    X3 = modular.minusIn(t1, Y3, pm)
+    Y3 = modular.plusIn(t1, Y3, pm)
+    Y3 = modular.productIn(X3, Y3, pm)
+    X3 = modular.productIn(X3, t3, pm)
+    t3 = modular.plusIn(t2, t2, pm)
+    t2 = modular.plusIn(t2, t3, pm)
+    Z3 = modular.productIn(bm, Z3, pm)
+    Z3 = modular.minusIn(Z3, t2, pm)
+    Z3 = modular.minusIn(Z3, t0, pm)
+    t3 = modular.plusIn(Z3, Z3, pm)
+    Z3 = modular.plusIn(Z3, t3, pm)
+    t3 = modular.plusIn(t0, t0, pm)
+    t0 = modular.plusIn(t3, t0, pm)
+    t0 = modular.minusIn(t0, t2, pm)
+    t0 = modular.productIn(t0, Z3, pm)
+    Y3 = modular.plusIn(Y3, t0, pm)
+    t0 = modular.productIn(Y1, Z1, pm)
+    t0 = modular.plusIn(t0, t0, pm)
+    Z3 = modular.productIn(t0, Z3, pm)
+    X3 = modular.minusIn(X3, Z3, pm)
+    Z3 = modular.productIn(t0, t1, pm)
+    Z3 = modular.plusIn(Z3, Z3, pm)
+    Z3 = modular.plusIn(Z3, Z3, pm)
+    return P3(X3, Y3, Z3)
+
+fn buildTable(pm: modular.Modulus, bm: List[int], P: P3) -> Table3:
+    require modular.ready(pm) and modular.below(bm, pm)
+    require modular.below(P.x, pm) and modular.below(P.y, pm) and modular.below(P.z, pm)
+    ensure len(result.xs) == 16 and len(result.ys) == 16 and len(result.zs) == 16
+    ensure all(modular.below(row, pm) for row in result.xs)
+    ensure all(modular.below(row, pm) for row in result.ys)
+    ensure all(modular.below(row, pm) for row in result.zs)
+    zeroX = modular.read([0], pm)
+    oneP = modular.one(pm)
+    OneY = modular.enter(oneP, pm)
+    zeroZ = modular.read([0], pm)
+    mut xs: List[List[int]] = []
+    mut ys: List[List[int]] = []
+    mut zs: List[List[int]] = []
+    xs.push(zeroX)
+    ys.push(OneY)
+    zs.push(zeroZ)
+    mut cur = P3(P.x.clone(), P.y.clone(), P.z.clone())
+    mut j = 1
+    while j < 16:
+        invariant 1 <= j and j <= 16
+        invariant len(xs) == j and len(ys) == j and len(zs) == j
+        invariant all(modular.below(row, pm) for row in xs)
+        invariant all(modular.below(row, pm) for row in ys)
+        invariant all(modular.below(row, pm) for row in zs)
+        invariant modular.below(cur.x, pm) and modular.below(cur.y, pm) and modular.below(cur.z, pm)
+        decreases 16 - j
+        xs.push(cur.x.clone())
+        ys.push(cur.y.clone())
+        zs.push(cur.z.clone())
+        proof:
+            assert modular.below(xs[j], pm)
+            assert modular.below(ys[j], pm)
+            assert modular.below(zs[j], pm)
+        cur = completeAdd(pm, bm, cur, P)
+        j = j + 1
+    assert len(xs) == 16 and len(ys) == 16 and len(zs) == 16
+    return Table3(xs, ys, zs)
+
+fn scalarTimes(pm: modular.Modulus, bm: List[int], table: Table3, k: Bytes) -> P3:
+    require modular.ready(pm) and modular.below(bm, pm)
+    require len(table.xs) == 16 and len(table.ys) == 16 and len(table.zs) == 16
+    require all(modular.below(row, pm) for row in table.xs)
+    require all(modular.below(row, pm) for row in table.ys)
+    require all(modular.below(row, pm) for row in table.zs)
+    require all(0 <= b and b < 256 for b in k)
+    ensure modular.below(result.x, pm) and modular.below(result.y, pm) and modular.below(result.z, pm)
+    mut acc = selectPoint(table, 0, pm)
+    mut i = 0
+    while i < len(k):
+        invariant 0 <= i and i <= len(k)
+        invariant modular.below(acc.x, pm) and modular.below(acc.y, pm) and modular.below(acc.z, pm)
+        decreases len(k) - i
+        b = k[i]
+        proof:
+            assert 0 <= b and b < 256
+        hi = b // 16
+        lo = b % 16
+        proof:
+            assert 0 <= hi and hi < 16 and 0 <= lo and lo < 16
+        acc = completeDouble(pm, bm, acc)
+        acc = completeDouble(pm, bm, acc)
+        acc = completeDouble(pm, bm, acc)
+        acc = completeDouble(pm, bm, acc)
+        mut q = selectPoint(table, hi, pm)
+        acc = completeAdd(pm, bm, acc, q)
+        acc = completeDouble(pm, bm, acc)
+        acc = completeDouble(pm, bm, acc)
+        acc = completeDouble(pm, bm, acc)
+        acc = completeDouble(pm, bm, acc)
+        q = selectPoint(table, lo, pm)
+        acc = completeAdd(pm, bm, acc, q)
+        i = i + 1
+    return acc
+
+fn repeat(value: int, n: int) -> Bytes:
+    require 0 <= value and value < 256 and 0 <= n
+    ensure len(result) == n and all(b == value for b in result)
+    mut out: Bytes = []
+    out.reserve(n)
+    while len(out) < n:
+        invariant 0 <= len(out) and len(out) <= n and all(b == value for b in out)
+        decreases n - len(out)
+        proof:
+            assert 0 <= value and value < 256
+        out.push(value)
+    return out
+
+fn exponentP(k: Kind) -> Bytes:
+    ensure len(result) < 0x10000
+    match k:
+        case P256:
+            b: Bytes = [0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd]
+            assert len(b) == 32
+            return b
+        case P384:
+            b: Bytes = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xfd]
+            assert len(b) == 48
+            return b
+
+fn exponentN(k: Kind) -> Bytes:
+    ensure len(result) < 0x10000
+    match k:
+        case P256:
+            b: Bytes = [0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x4f]
+            assert len(b) == 32
+            return b
+        case P384:
+            b: Bytes = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x71]
+            assert len(b) == 48
+            return b
+
+impl sign(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
+    k = key.kind
+    width = widthOf(k)
+    proof:
+        c = curve(k)
+    assert width == c.width
+    assert width == 32 or width == 48
+    e = shape(k)
+    assert fits(e, c)
+    proof:
+        fitsParts(e, c)
+    assert e.width == width
+    if len(key.secret) != width:
+        return None
+    assert len(key.secret) < 0x10000
+    sl = modular.limbs(key.secret)
+    assert modular.areLimbs(sl) and modular.of(sl) == modular.number(key.secret)
+    assert modular.of(e.n) == c.n
+    if not positiveLimbs(sl) or not lessNumbers(sl, e.n):
+        return None
+    assert modular.areLimbs(e.nm.n)
+    assert len(e.nm.n) >= 1
+    proof:
+        modular.valueRange(e.nm.n, len(e.nm.n))
+    assert modular.of(sl) < modular.place(len(e.nm.n))
+    d = fit(sl, len(e.nm.n))
+    assert modular.below(d, e.nm)
+    assert modular.of(d) == modular.number(key.secret)
+    assert len(digest) >= 1 and len(digest) <= 64
+    assert len(chance) == 32
+    mut end = width
+    if len(digest) < end:
+        end = len(digest)
+    assert 0 <= end and end <= len(digest)
+    dpart = digest[:end]
+    assert dpart == digest[:width]
+    assert len(dpart) <= width and len(dpart) <= 64
+    assert len(dpart) < 0x10000
+    el = modular.read(dpart, e.nm)
+    assert modular.below(el, e.nm)
+    assert modular.of(el) == modular.number(dpart) % c.n
+    assert width < 0x10000
+    assert modular.of(el) < bits.two(8 * width)
+    eb = modular.written(el, width)
+    assert len(eb) == width
+    mut V = repeat(1, 32)
+    mut K = repeat(0, 32)
+    assert len(V) == 32 and len(K) == 32
+    sep0: Bytes = [0]
+    mut data0: Bytes = []
+    data0.append(V)
+    data0.append(sep0)
+    data0.append(key.secret)
+    data0.append(eb)
+    data0.append(chance)
+    K = hmac.hmac(K, data0)
+    V = hmac.hmac(K, V)
+    assert len(V) == 32 and len(K) == 32
+    sep1: Bytes = [1]
+    mut data1: Bytes = []
+    data1.append(V)
+    data1.append(sep1)
+    data1.append(key.secret)
+    data1.append(eb)
+    data1.append(chance)
+    K = hmac.hmac(K, data1)
+    V = hmac.hmac(K, V)
+    assert len(V) == 32 and len(K) == 32
+    mut kBytes = repeat(0, width)
+    mut found = false
+    mut round = 0
+    while round < 100 and not found:
+        invariant 0 <= round and round <= 100
+        invariant not found or (len(kBytes) == width and all(0 <= b and b < 256 for b in kBytes))
+        decreases 100 - round
+        mut T: Bytes = []
+        while len(T) < width:
+            invariant 0 <= len(T) and len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
+            decreases width + 32 - len(T)
+            V = hmac.hmac(K, V)
+            assert len(V) == 32 and all(0 <= b and b < 256 for b in V)
+            T.append(V)
+            proof:
+                assert len(T) % 32 == 0
+                assert all(0 <= b and b < 256 for b in T)
+        assert len(T) >= width and all(0 <= b and b < 256 for b in T)
+        cand = T[:width]
+        assert len(cand) == width and all(0 <= b and b < 256 for b in cand)
+        cl = modular.limbs(cand)
+        assert modular.areLimbs(cl) and modular.of(cl) == modular.number(cand)
+        if positiveLimbs(cl) and lessNumbers(cl, e.n):
+            kBytes = cand.own()
+            assert len(kBytes) == width and all(0 <= b and b < 256 for b in kBytes)
+            found = true
+        else:
+            mut bad: Bytes = []
+            bad.append(V)
+            bad.append(sep0)
+            K = hmac.hmac(K, bad)
+            V = hmac.hmac(K, V)
+            assert len(V) == 32 and len(K) == 32
+        round = round + 1
+    if not found:
+        return None
+    assert len(kBytes) == width and all(0 <= b and b < 256 for b in kBytes)
+    kl = modular.limbs(kBytes)
+    assert modular.areLimbs(kl) and modular.of(kl) == modular.number(kBytes)
+    assert modular.of(e.n) == c.n
+    if not positiveLimbs(kl) or not lessNumbers(kl, e.n):
+        return None
+    assert modular.of(kl) < modular.place(len(e.nm.n))
+    kf = fit(kl, len(e.nm.n))
+    assert modular.below(kf, e.nm)
+    assert modular.of(kf) == modular.number(kBytes)
+    assert modular.of(e.b) == c.b
+    bm = modular.enter(e.b, e.pm)
+    assert modular.below(bm, e.pm)
+    oneP = modular.one(e.pm)
+    assert modular.below(oneP, e.pm)
+    P0 = P3(modular.enter(e.gx, e.pm), modular.enter(e.gy, e.pm), modular.enter(oneP, e.pm))
+    assert modular.below(P0.x, e.pm) and modular.below(P0.y, e.pm) and modular.below(P0.z, e.pm)
+    table = buildTable(e.pm, bm, P0)
+    assert len(table.xs) == 16 and len(table.ys) == 16 and len(table.zs) == 16
+    assert all(modular.below(row, e.pm) for row in table.xs)
+    assert all(modular.below(row, e.pm) for row in table.ys)
+    assert all(modular.below(row, e.pm) for row in table.zs)
+    R = scalarTimes(e.pm, bm, table, kBytes)
+    assert modular.below(R.x, e.pm) and modular.below(R.y, e.pm) and modular.below(R.z, e.pm)
+    Zl = modular.leave(R.z, e.pm)
+    assert modular.below(Zl, e.pm)
+    expP = exponentP(k)
+    assert len(expP) < 0x10000
+    zinv = modular.raised(Zl, expP, e.pm)
+    assert modular.below(zinv, e.pm)
+    Xl = modular.leave(R.x, e.pm)
+    assert modular.below(Xl, e.pm)
+    xaff = modular.product(Xl, zinv, e.pm)
+    assert modular.below(xaff, e.pm)
+    assert modular.areLimbs(xaff)
+    proof:
+        modular.valueRange(xaff, len(xaff))
+    assert modular.of(xaff) < c.p
+    assert c.p < bits.two(8 * c.width)
+    assert 8 * width == 8 * c.width
+    assert width < 0x10000
+    xb = toBytes(xaff, width)
+    assert len(xb) == width and len(xb) < 0x10000
+    rl = modular.read(xb, e.nm)
+    assert modular.below(rl, e.nm)
+    assert modular.areLimbs(rl)
+    if not positiveLimbs(rl):
+        return None
+    assert modular.of(rl) > 0
+    assert modular.of(rl) < c.n
+    assert modular.of(rl) < bits.two(8 * width)
+    rb = modular.written(rl, width)
+    assert len(rb) == width
+    rd = modular.product(rl, d, e.nm)
+    assert modular.below(rd, e.nm)
+    sum = modular.plus(el, rd, e.nm)
+    assert modular.below(sum, e.nm)
+    expN = exponentN(k)
+    assert len(expN) < 0x10000
+    kinv = modular.raised(kf, expN, e.nm)
+    assert modular.below(kinv, e.nm)
+    sl2 = modular.product(kinv, sum, e.nm)
+    assert modular.below(sl2, e.nm)
+    assert modular.areLimbs(sl2)
+    if not positiveLimbs(sl2):
+        return None
+    assert modular.of(sl2) > 0
+    assert modular.of(sl2) < c.n
+    assert modular.of(sl2) < bits.two(8 * width)
+    sb = modular.written(sl2, width)
+    assert len(sb) == width
+    assert len(digest) >= 1 and len(digest) <= 64
+    assert len(rb) <= 1000 and len(sb) <= 1000
+    if verify(k, key.public, digest, rb, sb):
+        assert len(rb) == width and len(sb) == width
+        assert width == curve(key.kind).width
+        assert verify(key.kind, key.public, digest, rb, sb)
+        return Some(Signature(rb, sb))
+    return None
+
+proof belowOf(xs: List[int], m: modular.Modulus):
+    require modular.ready(m) and len(xs) == len(m.n) and modular.areLimbs(xs)
+    require modular.of(xs) < modular.of(m.n)
+    ensure modular.below(xs, m)
+    pass

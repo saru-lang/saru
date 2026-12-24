@@ -1,0 +1,1420 @@
+use std.encoding.binary
+
+impl meet(id: Identity, said: Bytes, s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
+    assert all(0 <= b < 256 for b in s)
+    first = firstOf(s, 0, "")
+    assert first == firstOf(s, 0, "")
+    match first:
+        case Part:
+            assert firstOf(s, 0, "") is Part
+            return More
+        case Other(alert):
+            assert firstOf(s, 0, "") == Other(alert)
+            assert firstOf(s, 0, "").alert == alert
+            proof:
+                firstOfOtherAlert(s, 0, "", alert)
+            assert alert == unexpected
+            assert 0 <= alert and alert < 256
+            r = turnedAway(alert)
+            assert r == turnedAway(firstOf(s, 0, "").alert)
+            return r
+        case Whole(msg, end):
+            assert firstOf(s, 0, "") == Whole(msg, end)
+            assert firstOf(s, 0, "").message == msg
+            assert firstOf(s, 0, "").end == end
+            proof:
+                firstOfWhole(s, 0, "", msg, end)
+            match reading(msg):
+                case Unfit(alert):
+                    assert reading(msg) == Unfit(alert)
+                    assert reading(firstOf(s, 0, "").message) == Unfit(alert)
+                    proof:
+                        readingUnfit(msg, alert)
+                    assert 0 <= alert and alert < 256
+                    r = turnedAway(alert)
+                    assert r == turnedAway(alert)
+                    assert isReply(id, said, s, firstOf(s, 0, ""), chance, secret, r)
+                    return r
+                case Without(session):
+                    assert reading(msg) == Without(session)
+                    assert reading(firstOf(s, 0, "").message) == Without(session)
+                    proof:
+                        readingWithout(msg, session)
+                    assert len(session) <= 32
+                    if said != "":
+                        assert not said == ""
+                        r = turnedAway(noCommon)
+                        assert r == turnedAway(noCommon)
+                        assert isReply(id, said, s, firstOf(s, 0, ""), chance, secret, r)
+                        return r
+                    assert said == ""
+                    assert len(said) <= 200
+                    message = onceMore(session)
+                    assert message == onceMore(session)
+                    proof:
+                        shortenedLen(msg, session)
+                    nextSaid = shortened(msg, session)
+                    assert nextSaid == shortened(firstOf(s, 0, "").message, session)
+                    assert len(nextSaid) <= 200
+                    assert end == firstOf(s, 0, "").end
+                    rest = s[end:].own()
+                    assert rest == s[firstOf(s, 0, "").end:]
+                    assert len(rest) <= len(s)
+                    mut reply: Bytes = []
+                    reply.reserve(5 + len(message))
+                    reply.push(greetingKind)
+                    reply.push(3)
+                    reply.push(3)
+                    reply.append(binary.asBig(len(message), 2))
+                    reply.append(message)
+                    assert reply
+                        == [greetingKind, 3, 3]
+                            + binary.asBig(len(onceMore(session)), 2)
+                            + onceMore(session)
+                    r = Again(reply, nextSaid, rest)
+                    assert r
+                        == Again(
+                            [greetingKind, 3, 3]
+                                + binary.asBig(len(onceMore(session)), 2)
+                                + onceMore(session),
+                            shortened(firstOf(s, 0, "").message, session),
+                            s[firstOf(s, 0, "").end:]
+                        )
+                    assert isReply(id, said, s, firstOf(s, 0, ""), chance, secret, r)
+                    return r
+                case Offered(o):
+                    assert reading(msg) == Offered(o)
+                    assert reading(firstOf(s, 0, "").message) == Offered(o)
+                    proof:
+                        readingOffered(msg, o)
+                    assert len(o.public) == 32
+                    assert len(o.session) <= 32
+                    pubKey = x509.public(id.key)
+                    assert pubKey == x509.public(id.key)
+                    kind = kindOf(pubKey)
+                    assert kind == kindOf(x509.public(id.key))
+                    okKind = has(o.kinds, kind)
+                    assert okKind == has(o.kinds, kindOf(x509.public(id.key)))
+                    shared = ecdh.shared(secret, o.public)
+                    assert shared == ecdh.shared(secret, o.public)
+                    z = zeros(32)
+                    assert z == zeros(32)
+                    if not okKind or shared == z:
+                        assert not has(o.kinds, kindOf(x509.public(id.key)))
+                            or ecdh.shared(secret, o.public) == zeros(32)
+                        r = turnedAway(noCommon)
+                        assert r == turnedAway(noCommon)
+                        assert isReply(id, said, s, firstOf(s, 0, ""), chance, secret, r)
+                        return r
+                    assert okKind
+                    assert shared != z
+                    assert has(o.kinds, kindOf(x509.public(id.key)))
+                    assert not ecdh.shared(secret, o.public) == zeros(32)
+                    pub = ecdh.publicKey(secret)
+                    assert pub == ecdh.publicKey(secret)
+                    answer = answerOf(o, chance, pub)
+                    assert answer == answerOf(o, chance, ecdh.publicKey(secret))
+                    shownChain = shown(id.chain)
+                    assert shownChain == shown(id.chain)
+                    mSaid = joined(said, msg)
+                    assert mSaid == said + msg
+                    mAnswer = joined(mSaid, answer)
+                    assert mAnswer == said + msg + answerOf(o, chance, ecdh.publicKey(secret))
+                    before = joined(mAnswer, shownChain)
+                    assert before
+                        == said + msg + answerOf(o, chance, ecdh.publicKey(secret)) + shown(id.chain)
+                    assert before
+                        == mSaid + answerOf(o, chance, ecdh.publicKey(secret)) + shown(id.chain)
+                    cl = claim(before)
+                    assert cl == claim(before)
+                    signed = x509.sign(id.key, cl, salt)
+                    match signed:
+                        case None:
+                            r = turnedAway(80)
+                            assert r == turnedAway(80)
+                            assert isReply(id, said, s, firstOf(s, 0, ""), chance, secret, r)
+                            return r
+                        case Some(signature):
+                            assert signed == Some(signature)
+                            assert len(signature) <= 1024
+                            assert x509.isSigned(x509.public(id.key), claim(before), signature)
+                            assert end == firstOf(s, 0, "").end
+                            rest = s[end:].own()
+                            assert rest == s[firstOf(s, 0, "").end:]
+                            assert len(rest) <= len(s)
+                            assert len(rest) < 65540
+                            w = welcome(id, mSaid, o, rest, chance, secret, signature)
+                            assert w == welcome(id, mSaid, o, rest, chance, secret, signature)
+                            proof:
+                                welcomeSound(id, mSaid, o, rest, chance, secret, signature)
+                                welcomeSlice(id, mSaid, o, rest, chance, secret, signature)
+                                assert isSound(w.state)
+                                assert before
+                                    == said
+                                        + msg
+                                        + answerOf(o, chance, ecdh.publicKey(secret))
+                                        + shown(id.chain)
+                                assert len(before)
+                                    == len(
+                                        said
+                                            + msg
+                                            + answerOf(o, chance, ecdh.publicKey(secret))
+                                            + shown(id.chain)
+                                    )
+                                assert w.state.seen[
+                                    len(
+                                        said
+                                            + msg
+                                            + answerOf(o, chance, ecdh.publicKey(secret))
+                                            + shown(id.chain)
+                                    )
+                                        + 8:len(w.state.seen) - 36
+                                ]
+                                    == signature
+                                assert x509.isSigned(x509.public(id.key), claim(before), signature)
+                                assert w == welcome(
+                                    id, said + msg, o, rest, chance, secret, signature
+                                )
+                                assert isWelcome(id, said + msg, o, rest, chance, secret, w)
+                                assert isReply(id, said, s, firstOf(s, 0, ""), chance, secret, Met(w))
+                            return Met(w)
+
+proof firstOfOtherAlert(s: Bytes, at: int, got: Bytes, alert: int):
+    require 0 <= at and at <= len(s)
+    require firstOf(s, at, got) == Other(alert)
+    ensure alert == unexpected
+    decreases len(s) - at
+    if len(got) >= 4:
+        length = 4 + binary.big(got, 1, 3)
+        if got[0] != 1 or length >= longest or len(got) > length:
+            assert firstOf(s, at, got) == Other(unexpected)
+            assert alert == unexpected
+        elif len(got) == length:
+            assert firstOf(s, at, got) == Whole(got, at)
+            assert false
+        else:
+            if at < 0 or at + 5 > len(s):
+                assert firstOf(s, at, got) == Part
+                assert false
+            else:
+                end0 = at + 5 + binary.big(s, at + 3, 2)
+                if s[at] == 20 and got == "" and end0 == at + 6:
+                    if end0 > len(s):
+                        assert firstOf(s, at, got) == Part
+                        assert false
+                    else:
+                        assert firstOf(s, at, got) == firstOf(s, end0, "")
+                        firstOfOtherAlert(s, end0, "", alert)
+                elif s[at] != greetingKind or end0 <= at + 5 or end0 > at + 5 + pieceLimit:
+                    assert firstOf(s, at, got) == Other(unexpected)
+                    assert alert == unexpected
+                elif end0 > len(s):
+                    assert firstOf(s, at, got) == Part
+                    assert false
+                else:
+                    assert firstOf(s, at, got) == firstOf(s, end0, got + s[at + 5:end0])
+                    firstOfOtherAlert(s, end0, got + s[at + 5:end0], alert)
+    else:
+        if at < 0 or at + 5 > len(s):
+            assert firstOf(s, at, got) == Part
+            assert false
+        else:
+            end0 = at + 5 + binary.big(s, at + 3, 2)
+            if s[at] == 20 and got == "" and end0 == at + 6:
+                if end0 > len(s):
+                    assert firstOf(s, at, got) == Part
+                    assert false
+                else:
+                    assert firstOf(s, at, got) == firstOf(s, end0, "")
+                    firstOfOtherAlert(s, end0, "", alert)
+            elif s[at] != greetingKind or end0 <= at + 5 or end0 > at + 5 + pieceLimit:
+                assert firstOf(s, at, got) == Other(unexpected)
+                assert alert == unexpected
+            elif end0 > len(s):
+                assert firstOf(s, at, got) == Part
+                assert false
+            else:
+                assert firstOf(s, at, got) == firstOf(s, end0, got + s[at + 5:end0])
+                firstOfOtherAlert(s, end0, got + s[at + 5:end0], alert)
+
+proof firstOfWhole(s: Bytes, at: int, got: Bytes, message: Bytes, end: int):
+    require 0 <= at and at <= len(s)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in got)
+    require firstOf(s, at, got) == Whole(message, end)
+    ensure 0 <= end and end <= len(s)
+    ensure 4 <= len(message) and len(message) < longest
+    ensure all(0 <= b < 256 for b in message)
+    decreases len(s) - at
+    if len(got) >= 4:
+        length = 4 + binary.big(got, 1, 3)
+        if got[0] != 1 or length >= longest or len(got) > length:
+            assert firstOf(s, at, got) == Other(unexpected)
+            assert false
+        elif len(got) == length:
+            assert firstOf(s, at, got) == Whole(got, at)
+            assert message == got
+            assert end == at
+            assert 4 <= len(message) and len(message) < longest
+            assert 0 <= end and end <= len(s)
+            assert all(0 <= b < 256 for b in message)
+        else:
+            if at < 0 or at + 5 > len(s):
+                assert firstOf(s, at, got) == Part
+                assert false
+            else:
+                end0 = at + 5 + binary.big(s, at + 3, 2)
+                if s[at] == 20 and got == "" and end0 == at + 6:
+                    if end0 > len(s):
+                        assert firstOf(s, at, got) == Part
+                        assert false
+                    else:
+                        assert firstOf(s, at, got) == firstOf(s, end0, "")
+                        assert all(0 <= b < 256 for b in "")
+                        firstOfWhole(s, end0, "", message, end)
+                elif s[at] != greetingKind or end0 <= at + 5 or end0 > at + 5 + pieceLimit:
+                    assert firstOf(s, at, got) == Other(unexpected)
+                    assert false
+                elif end0 > len(s):
+                    assert firstOf(s, at, got) == Part
+                    assert false
+                else:
+                    assert firstOf(s, at, got) == firstOf(s, end0, got + s[at + 5:end0])
+                    assert all(0 <= b < 256 for b in s[at + 5:end0])
+                    allConcat(got, s[at + 5:end0])
+                    assert all(0 <= b < 256 for b in got + s[at + 5:end0])
+                    firstOfWhole(s, end0, got + s[at + 5:end0], message, end)
+    else:
+        if at < 0 or at + 5 > len(s):
+            assert firstOf(s, at, got) == Part
+            assert false
+        else:
+            end0 = at + 5 + binary.big(s, at + 3, 2)
+            if s[at] == 20 and got == "" and end0 == at + 6:
+                if end0 > len(s):
+                    assert firstOf(s, at, got) == Part
+                    assert false
+                else:
+                    assert firstOf(s, at, got) == firstOf(s, end0, "")
+                    assert all(0 <= b < 256 for b in "")
+                    firstOfWhole(s, end0, "", message, end)
+            elif s[at] != greetingKind or end0 <= at + 5 or end0 > at + 5 + pieceLimit:
+                assert firstOf(s, at, got) == Other(unexpected)
+                assert false
+            elif end0 > len(s):
+                assert firstOf(s, at, got) == Part
+                assert false
+            else:
+                assert firstOf(s, at, got) == firstOf(s, end0, got + s[at + 5:end0])
+                assert all(0 <= b < 256 for b in s[at + 5:end0])
+                allConcat(got, s[at + 5:end0])
+                assert all(0 <= b < 256 for b in got + s[at + 5:end0])
+                firstOfWhole(s, end0, got + s[at + 5:end0], message, end)
+
+proof chosenUnfit(session: Bytes, ways: Bytes, extensions: Bytes, alert: int):
+    require len(session) <= 32 and len(ways) < longest and len(extensions) < longest
+    require chosen(session, ways, extensions) == Unfit(alert)
+    ensure 0 <= alert and alert < 256
+    versions = valueOf(extensions, 43, 0)
+    if versions is None:
+        assert chosen(session, ways, extensions) == Unfit(otherVersion)
+        assert alert == otherVersion
+    else:
+        if not has(versions.value[1:], 0x0304):
+            assert chosen(session, ways, extensions) == Unfit(otherVersion)
+            assert alert == otherVersion
+        else:
+            kinds = valueOf(extensions, 13, 0)
+            shares = valueOf(extensions, 51, 0)
+            if kinds is None:
+                assert chosen(session, ways, extensions) == Unfit(noCommon)
+                assert alert == noCommon
+            else:
+                if shares is None:
+                    assert chosen(session, ways, extensions) == Unfit(noCommon)
+                    assert alert == noCommon
+                else:
+                    if not has(ways, 0x1303):
+                        assert chosen(session, ways, extensions) == Unfit(noCommon)
+                        assert alert == noCommon
+                    else:
+                        public = valueOf(shares.value[2:], 0x1d, 0)
+                        if public is None:
+                            groups = valueOf(extensions, 10, 0)
+                            if groups is Some and has(groups.value[2:], 0x1d):
+                                assert chosen(session, ways, extensions) == Without(session)
+                                assert false
+                            else:
+                                assert chosen(session, ways, extensions) == Unfit(noCommon)
+                                assert alert == noCommon
+                        else:
+                            if len(public.value) != 32:
+                                assert chosen(session, ways, extensions) == Unfit(unreadable)
+                                assert alert == unreadable
+                            else:
+                                assert chosen(session, ways, extensions)
+                                    == Offered(Offer(public.value, kinds.value[2:], session))
+                                assert false
+    assert 0 <= alert and alert < 256
+
+proof chosenOffered(session: Bytes, ways: Bytes, extensions: Bytes, o: Offer):
+    require len(session) <= 32 and len(ways) < longest and len(extensions) < longest
+    require chosen(session, ways, extensions) == Offered(o)
+    ensure len(o.public) == 32 and len(o.session) <= 32
+    versions = valueOf(extensions, 43, 0)
+    if versions is None:
+        assert chosen(session, ways, extensions) == Unfit(otherVersion)
+        assert false
+    else:
+        if not has(versions.value[1:], 0x0304):
+            assert chosen(session, ways, extensions) == Unfit(otherVersion)
+            assert false
+        else:
+            kinds = valueOf(extensions, 13, 0)
+            shares = valueOf(extensions, 51, 0)
+            if kinds is None:
+                assert chosen(session, ways, extensions) == Unfit(noCommon)
+                assert false
+            else:
+                if shares is None:
+                    assert chosen(session, ways, extensions) == Unfit(noCommon)
+                    assert false
+                else:
+                    if not has(ways, 0x1303):
+                        assert chosen(session, ways, extensions) == Unfit(noCommon)
+                        assert false
+                    else:
+                        public = valueOf(shares.value[2:], 0x1d, 0)
+                        if public is None:
+                            groups = valueOf(extensions, 10, 0)
+                            if groups is Some and has(groups.value[2:], 0x1d):
+                                assert chosen(session, ways, extensions) == Without(session)
+                                assert false
+                            else:
+                                assert chosen(session, ways, extensions) == Unfit(noCommon)
+                                assert false
+                        else:
+                            if len(public.value) != 32:
+                                assert chosen(session, ways, extensions) == Unfit(unreadable)
+                                assert false
+                            else:
+                                assert chosen(session, ways, extensions)
+                                    == Offered(Offer(public.value, kinds.value[2:], session))
+                                assert o == Offer(public.value, kinds.value[2:], session)
+                                assert len(o.public) == 32
+                                assert len(o.session) <= 32
+
+proof chosenWithoutLen(session: Bytes, ways: Bytes, extensions: Bytes, out: Bytes):
+    require len(session) <= 32 and len(ways) < longest and len(extensions) < longest
+    require chosen(session, ways, extensions) == Without(out)
+    ensure len(out) <= 32
+    versions = valueOf(extensions, 43, 0)
+    if versions is None:
+        assert chosen(session, ways, extensions) == Unfit(otherVersion)
+        assert false
+    else:
+        if not has(versions.value[1:], 0x0304):
+            assert chosen(session, ways, extensions) == Unfit(otherVersion)
+            assert false
+        else:
+            kinds = valueOf(extensions, 13, 0)
+            shares = valueOf(extensions, 51, 0)
+            if kinds is None:
+                assert chosen(session, ways, extensions) == Unfit(noCommon)
+                assert false
+            else:
+                if shares is None:
+                    assert chosen(session, ways, extensions) == Unfit(noCommon)
+                    assert false
+                else:
+                    if not has(ways, 0x1303):
+                        assert chosen(session, ways, extensions) == Unfit(noCommon)
+                        assert false
+                    else:
+                        public = valueOf(shares.value[2:], 0x1d, 0)
+                        if public is None:
+                            groups = valueOf(extensions, 10, 0)
+                            if groups is Some and has(groups.value[2:], 0x1d):
+                                assert chosen(session, ways, extensions) == Without(session)
+                                assert out == session
+                                assert len(out) <= 32
+                            else:
+                                assert chosen(session, ways, extensions) == Unfit(noCommon)
+                                assert false
+                        else:
+                            if len(public.value) != 32:
+                                assert chosen(session, ways, extensions) == Unfit(unreadable)
+                                assert false
+                            else:
+                                assert chosen(session, ways, extensions)
+                                    == Offered(Offer(public.value, kinds.value[2:], session))
+                                assert false
+
+proof readingUnfit(m: Bytes, alert: int):
+    require 4 <= len(m) < longest
+    require all(0 <= b < 256 for b in m)
+    require reading(m) == Unfit(alert)
+    ensure 0 <= alert and alert < 256
+    if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
+        assert reading(m) == Unfit(unreadable)
+        assert alert == unreadable
+    else:
+        ways = 41 + m[38]
+        end = ways + binary.big(m, ways - 2, 2)
+        if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0]
+            or binary.big(m, end + 2, 2) != len(m) - end - 4:
+            assert reading(m) == Unfit(unreadable)
+            assert alert == unreadable
+        else:
+            session = m[39:39 + m[38]]
+            assert 38 < len(m)
+            assert 0 <= m[38] and m[38] < 256
+            assert 0 <= ways and ways <= len(m)
+            assert 0 <= ways - 2 and ways - 2 + 2 <= len(m)
+            binary.fits(m, ways - 2, 2)
+            assert 0 <= binary.big(m, ways - 2, 2)
+            assert ways <= end
+            assert end + 4 <= len(m)
+            assert end <= len(m)
+            assert 0 <= end + 4 and end + 4 <= len(m)
+            assert len(session) == m[38]
+            assert len(session) <= 32
+            assert len(m[ways:end]) == end - ways
+            assert len(m[end + 4:]) == len(m) - end - 4
+            assert end < longest
+            assert end - ways < longest
+            assert len(m) - end - 4 < longest
+            assert len(m[ways:end]) < longest
+            assert len(m[end + 4:]) < longest
+            assert reading(m) == chosen(session, m[ways:end], m[end + 4:])
+            assert chosen(session, m[ways:end], m[end + 4:]) == Unfit(alert)
+            chosenUnfit(session, m[ways:end], m[end + 4:], alert)
+    assert 0 <= alert and alert < 256
+
+proof readingOffered(m: Bytes, o: Offer):
+    require 4 <= len(m) < longest
+    require all(0 <= b < 256 for b in m)
+    require reading(m) == Offered(o)
+    ensure len(o.public) == 32 and len(o.session) <= 32
+    if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
+        assert reading(m) == Unfit(unreadable)
+        assert false
+    else:
+        ways = 41 + m[38]
+        end = ways + binary.big(m, ways - 2, 2)
+        if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0]
+            or binary.big(m, end + 2, 2) != len(m) - end - 4:
+            assert reading(m) == Unfit(unreadable)
+            assert false
+        else:
+            session = m[39:39 + m[38]]
+            assert 38 < len(m)
+            assert 0 <= m[38] and m[38] < 256
+            assert 0 <= ways and ways <= len(m)
+            assert 0 <= ways - 2 and ways - 2 + 2 <= len(m)
+            binary.fits(m, ways - 2, 2)
+            assert 0 <= binary.big(m, ways - 2, 2)
+            assert ways <= end
+            assert end + 4 <= len(m)
+            assert end <= len(m)
+            assert 0 <= end + 4 and end + 4 <= len(m)
+            assert len(session) == m[38]
+            assert len(session) <= 32
+            assert len(m[ways:end]) == end - ways
+            assert len(m[end + 4:]) == len(m) - end - 4
+            assert end < longest
+            assert end - ways < longest
+            assert len(m) - end - 4 < longest
+            assert len(m[ways:end]) < longest
+            assert len(m[end + 4:]) < longest
+            assert reading(m) == chosen(session, m[ways:end], m[end + 4:])
+            assert chosen(session, m[ways:end], m[end + 4:]) == Offered(o)
+            chosenOffered(session, m[ways:end], m[end + 4:], o)
+
+proof readingWithout(m: Bytes, session: Bytes):
+    require 4 <= len(m) < longest
+    require all(0 <= b < 256 for b in m)
+    require reading(m) == Without(session)
+    ensure len(session) <= 32
+    if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
+        assert reading(m) == Unfit(unreadable)
+        assert false
+    else:
+        ways = 41 + m[38]
+        end = ways + binary.big(m, ways - 2, 2)
+        if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0]
+            or binary.big(m, end + 2, 2) != len(m) - end - 4:
+            assert reading(m) == Unfit(unreadable)
+            assert false
+        else:
+            s0 = m[39:39 + m[38]]
+            assert 38 < len(m)
+            assert 0 <= m[38] and m[38] < 256
+            assert 0 <= ways and ways <= len(m)
+            assert 0 <= ways - 2 and ways - 2 + 2 <= len(m)
+            binary.fits(m, ways - 2, 2)
+            assert 0 <= binary.big(m, ways - 2, 2)
+            assert ways <= end
+            assert end + 4 <= len(m)
+            assert end <= len(m)
+            assert 0 <= end + 4 and end + 4 <= len(m)
+            assert len(s0) == m[38]
+            assert len(s0) <= 32
+            assert len(m[ways:end]) == end - ways
+            assert len(m[end + 4:]) == len(m) - end - 4
+            assert end < longest
+            assert end - ways < longest
+            assert len(m) - end - 4 < longest
+            assert len(m[ways:end]) < longest
+            assert len(m[end + 4:]) < longest
+            assert reading(m) == chosen(s0, m[ways:end], m[end + 4:])
+            assert chosen(s0, m[ways:end], m[end + 4:]) == Without(session)
+            chosenWithoutLen(s0, m[ways:end], m[end + 4:], session)
+
+proof choiceLen(session: Bytes, chance: Bytes, share: Bytes):
+    require len(chance) == 32 and len(session) <= 32 and len(share) <= 36
+    ensure len(choice(session, chance, share)) == 54 + len(session) + len(share)
+    more = extension(43, [3, 4]) + extension(51, share)
+    body = [3, 3] + chance + [len(session)] + session + [0x13, 3, 0]
+        + binary.asBig(len(more), 2) + more
+    assert len(extension(43, [3, 4])) == 6
+    assert len(binary.asBig(51, 2)) == 2
+    assert len(binary.asBig(len(share), 2)) == 2
+    assert extension(51, share) == binary.asBig(51, 2) + binary.asBig(len(share), 2) + share
+    assert len(extension(51, share)) == 4 + len(share)
+    assert len(more) == 10 + len(share)
+    assert len(binary.asBig(len(more), 2)) == 2
+    assert len(body) == 50 + len(session) + len(share)
+    assert len(binary.asBig(len(body), 3)) == 3
+    assert choice(session, chance, share) == "\x02" + binary.asBig(len(body), 3) + body
+    assert len(choice(session, chance, share)) == 54 + len(session) + len(share)
+
+proof onceMoreLen(session: Bytes):
+    require len(session) <= 32
+    ensure len(onceMore(session)) == 56 + len(session)
+    assert onceMore(session) == choice(session,
+        "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+        [0, 0x1d])
+    choiceLen(session,
+        "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+        [0, 0x1d])
+    assert len([0, 0x1d]) == 2
+    assert len(onceMore(session)) == 56 + len(session)
+
+proof shortenedLen(m: Bytes, session: Bytes):
+    require len(session) <= 32
+    ensure len(shortened(m, session)) <= 200
+    assert shortened(m, session) == "\xfe\x00\x00 " + sha256.sha256(m) + onceMore(session)
+    onceMoreLen(session)
+    assert len(sha256.sha256(m)) == 32
+    assert len(shortened(m, session)) == 92 + len(session)
+    assert len(shortened(m, session)) <= 124
+    assert len(shortened(m, session)) <= 200
+
+proof welcomeSound(
+    id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes, secret: Bytes, signature: Bytes
+):
+    require isFit(id) and len(chance) == 32 and len(secret) == 32 and len(o.public) == 32
+    require len(o.session) <= 32 and len(signature) <= 1024 and len(rest) < 65540
+    ensure isSound(welcome(id, m, o, rest, chance, secret, signature).state)
+    first = answerOf(o, chance, ecdh.publicKey(secret))
+    before = common(o, secret)
+    ours = side(derived(before, "s hs traffic", sha256.sha256(m + first), 32))
+    proving = shown(id.chain)
+        + [15]
+        + binary.asBig(len(signature) + 4, 3)
+        + binary.asBig(kindOf(x509.public(id.key)), 2)
+        + binary.asBig(len(signature), 2)
+        + signature
+    whole = proving + [20, 0, 0, 32] + finish(ours.secret, m + first + proving)
+    seen = m + first + whole
+    after = nextSecret(before, zeros(32))
+    assert welcome(id, m, o, rest, chance, secret, signature).state
+        == Tls(
+            Confirm,
+            "",
+            seen,
+            derived(after, "c ap traffic", sha256.sha256(seen), 32),
+            x509.Other,
+            side(derived(after, "s ap traffic", sha256.sha256(seen), 32)),
+            side(derived(before, "c hs traffic", sha256.sha256(m + first), 32)),
+            rest,
+            ""
+        )
+    assert len(sha256.sha256(seen)) == 32
+    derivedLen(after, "c ap traffic", sha256.sha256(seen), 32)
+    assert len(derived(after, "c ap traffic", sha256.sha256(seen), 32)) == 32
+    derivedLen(after, "s ap traffic", sha256.sha256(seen), 32)
+    sideIsSide(derived(after, "s ap traffic", sha256.sha256(seen), 32))
+    derivedLen(before, "c hs traffic", sha256.sha256(m + first), 32)
+    sideIsSide(derived(before, "c hs traffic", sha256.sha256(m + first), 32))
+    assert len("") == 0 and len("") <= 253
+    assert len(rest) < 65540
+    assert len("") < longest
+
+proof welcomeSlice(
+    id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes, secret: Bytes, signature: Bytes
+):
+    require isFit(id) and len(chance) == 32 and len(secret) == 32 and len(o.public) == 32
+    require len(o.session) <= 32 and len(signature) <= 1024
+    ensure welcome(id, m, o, rest, chance, secret, signature).state.seen[
+        len(m + answerOf(o, chance, ecdh.publicKey(secret)) + shown(id.chain))
+            + 8:len(welcome(id, m, o, rest, chance, secret, signature).state.seen) - 36
+    ]
+        == signature
+    first = answerOf(o, chance, ecdh.publicKey(secret))
+    before = common(o, secret)
+    ours = side(derived(before, "s hs traffic", sha256.sha256(m + first), 32))
+    proving = shown(id.chain)
+        + [15]
+        + binary.asBig(len(signature) + 4, 3)
+        + binary.asBig(kindOf(x509.public(id.key)), 2)
+        + binary.asBig(len(signature), 2)
+        + signature
+    whole = proving + [20, 0, 0, 32] + finish(ours.secret, m + first + proving)
+    seen = m + first + whole
+    after = nextSecret(before, zeros(32))
+    state = Tls(
+        Confirm,
+        "",
+        seen,
+        derived(after, "c ap traffic", sha256.sha256(seen), 32),
+        x509.Other,
+        side(derived(after, "s ap traffic", sha256.sha256(seen), 32)),
+        side(derived(before, "c hs traffic", sha256.sha256(m + first), 32)),
+        rest,
+        ""
+    )
+    assert welcome(id, m, o, rest, chance, secret, signature).state == state
+    assert state.seen
+        == (m + first)
+            + (
+                (
+                    (
+                        (
+                            (
+                                ((shown(id.chain) + [15]) + binary.asBig(len(signature) + 4, 3))
+                                    + binary.asBig(kindOf(x509.public(id.key)), 2)
+                            )
+                                + binary.asBig(len(signature), 2)
+                        )
+                            + signature
+                    )
+                        + [20, 0, 0, 32]
+                )
+                    + finish(ours.secret, m + first + proving)
+            )
+    h1 = [15]
+    h2 = binary.asBig(len(signature) + 4, 3)
+    h3 = binary.asBig(kindOf(x509.public(id.key)), 2)
+    h4 = binary.asBig(len(signature), 2)
+    t1 = [20, 0, 0, 32]
+    fin = finish(ours.secret, m + first + proving)
+    finishLen(ours.secret, m + first + proving)
+    assert len(h1) == 1
+    assert len(h2) == 3
+    assert len(h3) == 2
+    assert len(h4) == 2
+    assert len(t1) == 4
+    assert len(fin) == 32
+    assert len(h1) + len(h2) + len(h3) + len(h4) == 8
+    assert len(t1) + len(fin) == 36
+    sliceWelcome(m, first, id.chain, h1, h2, h3, h4, signature, t1, fin)
+    assert len(m + answerOf(o, chance, ecdh.publicKey(secret)) + shown(id.chain))
+        == len(m) + len(first) + len(shown(id.chain))
+    assert state.seen
+        == (m + first) + (((((((shown(id.chain) + h1) + h2) + h3) + h4) + signature) + t1) + fin)
+    assert state.seen[len(m + first + shown(id.chain)) + 8:len(state.seen) - 36] == signature
+    assert state.seen[
+        len(m + answerOf(o, chance, ecdh.publicKey(secret)) + shown(id.chain))
+            + 8:len(state.seen) - 36
+    ]
+        == signature
+
+proof sliceWelcome(
+    m: Bytes,
+    first: Bytes,
+    chain: List[Bytes],
+    h1: Bytes,
+    h2: Bytes,
+    h3: Bytes,
+    h4: Bytes,
+    signature: Bytes,
+    t1: Bytes,
+    fin: Bytes
+):
+    require len(h1) + len(h2) + len(h3) + len(h4) == 8
+    require len(t1) + len(fin) == 36
+    ensure ((m + first) + (((((((shown(chain) + h1) + h2) + h3) + h4) + signature) + t1) + fin))[
+        len(m + first + shown(chain)) + 8:len(
+            (m + first) + (((((((shown(chain) + h1) + h2) + h3) + h4) + signature) + t1) + fin)
+        )
+            - 36
+    ]
+        == signature
+    pass
+
+impl firstOf(s: Bytes, at: int, got: Bytes) -> First:
+    mut i = at
+    mut buf = got.own()
+    assert buf == got
+    assert 0 <= i and i <= len(s)
+    while i <= len(s):
+        invariant 0 <= i and i <= len(s)
+        invariant firstOf(s, at, got) == firstOf(s, i, buf)
+        decreases len(s) - i
+        if len(buf) >= 4:
+            length = 4 + binary.big(buf, 1, 3)
+            assert length == 4 + binary.big(buf, 1, 3)
+            if buf[0] != 1 or length >= longest or len(buf) > length:
+                assert firstOf(s, i, buf) == Other(unexpected)
+                assert firstOf(s, at, got) == Other(unexpected)
+                return Other(unexpected)
+            if len(buf) == length:
+                assert firstOf(s, i, buf) == Whole(buf, i)
+                assert firstOf(s, at, got) == Whole(buf, i)
+                return Whole(buf, i)
+        if i < 0 or i + 5 > len(s):
+            assert firstOf(s, i, buf) == Part
+            assert firstOf(s, at, got) == Part
+            return Part
+        end = i + 5 + binary.big(s, i + 3, 2)
+        assert end == i + 5 + binary.big(s, i + 3, 2)
+        if s[i] == 20 and buf == "" and end == i + 6:
+            if end > len(s):
+                assert firstOf(s, i, buf) == Part
+                assert firstOf(s, at, got) == Part
+                return Part
+            assert firstOf(s, i, buf) == firstOf(s, end, "")
+            assert firstOf(s, end, "") == firstOf(s, end, buf)
+            i = end
+            assert firstOf(s, at, got) == firstOf(s, i, buf)
+        else:
+            if s[i] != greetingKind or end <= i + 5 or end > i + 5 + pieceLimit:
+                assert firstOf(s, i, buf) == Other(unexpected)
+                assert firstOf(s, at, got) == Other(unexpected)
+                return Other(unexpected)
+            if end > len(s):
+                assert firstOf(s, i, buf) == Part
+                assert firstOf(s, at, got) == Part
+                return Part
+            piece = s[i + 5:end]
+            assert piece == s[i + 5:end]
+            assert firstOf(s, i, buf) == firstOf(s, end, buf + piece)
+            proof:
+                before = buf
+            buf.append(piece)
+            assert buf == before + piece
+            i = end
+            assert firstOf(s, at, got) == firstOf(s, i, buf)
+    assert false
+    return Part
+
+impl reading(m: Bytes) -> Reading:
+    if len(m) < 41:
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    if m[38] > 32:
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    if 41 + m[38] > len(m):
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    ways = 41 + m[38]
+    assert ways == 41 + m[38]
+    suites = binary.big(m, ways - 2, 2)
+    assert suites == binary.big(m, ways - 2, 2)
+    end = ways + suites
+    assert end == ways + binary.big(m, ways - 2, 2)
+    if end < ways:
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    if end + 4 > len(m):
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    comp = m[end:end + 2]
+    assert comp == m[end:end + 2]
+    if comp != [1, 0]:
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    extLen = binary.big(m, end + 2, 2)
+    assert extLen == binary.big(m, end + 2, 2)
+    if extLen != len(m) - end - 4:
+        assert reading(m) == Unfit(unreadable)
+        return Unfit(unreadable)
+    session = m[39:39 + m[38]]
+    assert session == m[39:39 + m[38]]
+    waysBytes = m[ways:end]
+    assert waysBytes == m[ways:end]
+    extensions = m[end + 4:]
+    assert extensions == m[end + 4:]
+    r = chosen(session, waysBytes, extensions)
+    assert r == chosen(m[39:39 + m[38]], m[ways:end], m[end + 4:])
+    assert r == reading(m)
+    return r
+
+impl chosen(session: Bytes, ways: Bytes, extensions: Bytes) -> Reading:
+    versions = valueOf(extensions, 43, 0)
+    assert versions == valueOf(extensions, 43, 0)
+    if versions is None:
+        assert chosen(session, ways, extensions) == Unfit(otherVersion)
+        return Unfit(otherVersion)
+    versionBody = versions.value
+    assert versionBody == versions.value
+    versionList = after1(versionBody)
+    assert versionList == versions.value[1:]
+    okVersion = has(versionList, 0x0304)
+    assert okVersion == has(versions.value[1:], 0x0304)
+    if not okVersion:
+        assert chosen(session, ways, extensions) == Unfit(otherVersion)
+        return Unfit(otherVersion)
+    kinds = valueOf(extensions, 13, 0)
+    assert kinds == valueOf(extensions, 13, 0)
+    shares = valueOf(extensions, 51, 0)
+    assert shares == valueOf(extensions, 51, 0)
+    if kinds is None:
+        assert chosen(session, ways, extensions) == Unfit(noCommon)
+        return Unfit(noCommon)
+    if shares is None:
+        assert chosen(session, ways, extensions) == Unfit(noCommon)
+        return Unfit(noCommon)
+    okWays = has(ways, 0x1303)
+    assert okWays == has(ways, 0x1303)
+    if not okWays:
+        assert chosen(session, ways, extensions) == Unfit(noCommon)
+        return Unfit(noCommon)
+    shareBody = shares.value
+    assert shareBody == shares.value
+    shareList = after2(shareBody)
+    assert shareList == shares.value[2:]
+    proof:
+        valueOfLen(extensions, 51, 0, shareBody)
+        assert len(shareBody) <= len(extensions)
+        assert len(extensions) <= 0x100000000
+    assert len(shareList) <= 0x100000000
+    public = valueOf(shareList, 0x1d, 0)
+    assert public == valueOf(shares.value[2:], 0x1d, 0)
+    if public is None:
+        groups = valueOf(extensions, 10, 0)
+        assert groups == valueOf(extensions, 10, 0)
+        if groups is Some:
+            groupBody = groups.value
+            assert groupBody == groups.value
+            proof:
+                valueOfLen(extensions, 10, 0, groupBody)
+                assert len(groupBody) <= len(extensions)
+                assert len(extensions) <= 0x100000000
+            groupList = after2(groupBody)
+            assert groupList == groups.value[2:]
+            okGroup = has(groupList, 0x1d)
+            assert okGroup == has(groups.value[2:], 0x1d)
+            if okGroup:
+                ownSession = session.own()
+                assert ownSession == session
+                found = Without(ownSession)
+                assert found == Without(session)
+                assert found == chosen(session, ways, extensions)
+                return found
+            assert not has(groups.value[2:], 0x1d)
+        else:
+            assert not (groups is Some and has(groups.value[2:], 0x1d))
+        assert chosen(session, ways, extensions) == Unfit(noCommon)
+        return Unfit(noCommon)
+    publicKey = public.value
+    assert publicKey == public.value
+    if len(publicKey) != 32:
+        assert chosen(session, ways, extensions) == Unfit(unreadable)
+        return Unfit(unreadable)
+    ownKey = publicKey.own()
+    assert ownKey == publicKey
+    kindsAll = kinds.value
+    assert kindsAll == kinds.value
+    proof:
+        valueOfLen(extensions, 13, 0, kindsAll)
+        assert len(kindsAll) <= len(extensions)
+        assert len(extensions) <= 0x100000000
+    kindList = after2(kindsAll)
+    assert kindList == kinds.value[2:]
+    assert len(kindList) <= 0x100000000
+    ownKinds = kindList.own()
+    assert ownKinds == kindList
+    ownSession = session.own()
+    assert ownSession == session
+    found = Offered(Offer(ownKey, ownKinds, ownSession))
+    assert found == Offered(Offer(public.value, kinds.value[2:], session))
+    assert found == chosen(session, ways, extensions)
+    return found
+
+fn after1(s: Bytes) -> view Bytes:
+    ensure result == s[1:]
+    if len(s) > 0:
+        return s[1:]
+    assert s[1:] == ""
+    return ""
+
+fn after2(s: Bytes) -> view Bytes:
+    ensure result == s[2:]
+    if len(s) >= 2:
+        return s[2:]
+    assert s[2:] == ""
+    return ""
+
+proof valueOfLen(s: Bytes, kind: int, at: int, v: Bytes):
+    require 0 <= at and at <= len(s) and len(s) <= 0x100000000
+    require valueOf(s, kind, at) == Some(v)
+    ensure len(v) <= len(s)
+    decreases len(s) - at
+    if at < 0 or at + 4 > len(s):
+        assert valueOf(s, kind, at) is None
+    else:
+        end = at + 4 + binary.big(s, at + 2, 2)
+        if end < at + 4 or end > len(s):
+            assert valueOf(s, kind, at) is None
+        elif binary.big(s, at, 2) == kind:
+            assert valueOf(s, kind, at) == Some(s[at + 4:end])
+            assert v == s[at + 4:end]
+            assert len(v) <= len(s)
+        else:
+            assert valueOf(s, kind, at) == valueOf(s, kind, end)
+            assert end >= at + 4 and end <= len(s)
+            valueOfLen(s, kind, end, v)
+
+impl has(s: Bytes, x: int) -> bool:
+    mut i = 0
+    while i < len(s) // 2:
+        invariant 0 <= i and i <= len(s) // 2
+        invariant not any(binary.big(s, 2 * k, 2) == x for k in range(i))
+        decreases len(s) // 2 - i
+        v = binary.big(s, 2 * i, 2)
+        assert v == binary.big(s, 2 * i, 2)
+        if v == x:
+            assert binary.big(s, 2 * i, 2) == x
+            assert 0 <= i and i < len(s) // 2
+            assert any(binary.big(s, 2 * k, 2) == x for k in range(len(s) // 2))
+            assert has(s, x)
+            return true
+        assert not (binary.big(s, 2 * i, 2) == x)
+        i += 1
+    assert i == len(s) // 2
+    assert not any(binary.big(s, 2 * k, 2) == x for k in range(len(s) // 2))
+    assert not has(s, x)
+    return false
+
+impl answerOf(o: Offer, chance: Bytes, public: Bytes) -> Bytes:
+    e43 = extension(43, [3, 4])
+    assert e43 == extension(43, [3, 4])
+    mut v51: Bytes = [0, 0x1d, 0, 32]
+    v51.append(public)
+    assert v51 == [0, 0x1d, 0, 32] + public
+    e51 = extension(51, v51)
+    assert e51 == extension(51, [0, 0x1d, 0, 32] + public)
+    mut more: Bytes = []
+    more.reserve(len(e43) + len(e51))
+    more.append(e43)
+    assert more == extension(43, [3, 4])
+    more.append(e51)
+    assert more == extension(43, [3, 4]) + extension(51, [0, 0x1d, 0, 32] + public)
+    mut body: Bytes = []
+    body.reserve(2 + len(chance) + 1 + len(o.session) + 3 + 2 + len(more))
+    body.push(3)
+    body.push(3)
+    assert body == [3, 3]
+    body.append(chance)
+    assert body == [3, 3] + chance
+    assert 0 <= len(o.session) and len(o.session) <= 255
+    body.push(len(o.session))
+    assert body == [3, 3] + chance + [len(o.session)]
+    body.append(o.session)
+    assert body == [3, 3] + chance + [len(o.session)] + o.session
+    body.append([0x13, 3, 0])
+    assert body == [3, 3] + chance + [len(o.session)] + o.session + [0x13, 3, 0]
+    body.append(binary.asBig(len(more), 2))
+    assert body
+        == [3, 3]
+            + chance
+            + [len(o.session)]
+            + o.session
+            + [0x13, 3, 0]
+            + binary.asBig(len(more), 2)
+    body.append(more)
+    assert body
+        == [3, 3]
+            + chance
+            + [len(o.session)]
+            + o.session
+            + [0x13, 3, 0]
+            + binary.asBig(len(more), 2)
+            + more
+    mut out: Bytes = []
+    out.reserve(4 + len(body))
+    out.push(2)
+    assert out == [2]
+    out.append(binary.asBig(len(body), 3))
+    assert out == [2] + binary.asBig(len(body), 3)
+    out.append(body)
+    assert out == [2] + binary.asBig(len(body), 3) + body
+    assert out == choice(o.session, chance, [0, 0x1d, 0, 32] + public)
+    assert out == answerOf(o, chance, public)
+    return out
+
+impl choice(session: Bytes, chance: Bytes, share: Bytes) -> Bytes:
+    e43 = extension(43, [3, 4])
+    assert e43 == extension(43, [3, 4])
+    e51 = extension(51, share)
+    assert e51 == extension(51, share)
+    mut more: Bytes = []
+    more.reserve(len(e43) + len(e51))
+    more.append(e43)
+    assert more == extension(43, [3, 4])
+    more.append(e51)
+    assert more == extension(43, [3, 4]) + extension(51, share)
+    mut body: Bytes = []
+    body.reserve(2 + len(chance) + 1 + len(session) + 3 + 2 + len(more))
+    body.push(3)
+    body.push(3)
+    assert body == [3, 3]
+    body.append(chance)
+    assert body == [3, 3] + chance
+    assert 0 <= len(session) and len(session) <= 255
+    body.push(len(session))
+    assert body == [3, 3] + chance + [len(session)]
+    body.append(session)
+    assert body == [3, 3] + chance + [len(session)] + session
+    body.append([0x13, 3, 0])
+    assert body == [3, 3] + chance + [len(session)] + session + [0x13, 3, 0]
+    body.append(binary.asBig(len(more), 2))
+    assert body
+        == [3, 3] + chance + [len(session)] + session + [0x13, 3, 0]
+            + binary.asBig(len(more), 2)
+    body.append(more)
+    assert body
+        == [3, 3] + chance + [len(session)] + session + [0x13, 3, 0]
+            + binary.asBig(len(more), 2) + more
+    mut out: Bytes = []
+    out.reserve(4 + len(body))
+    out.push(2)
+    assert out == [2]
+    out.append(binary.asBig(len(body), 3))
+    assert out == [2] + binary.asBig(len(body), 3)
+    out.append(body)
+    assert out == [2] + binary.asBig(len(body), 3) + body
+    assert out == choice(session, chance, share)
+    return out
+
+impl onceMore(session: Bytes) -> Bytes:
+    out = choice(session,
+        "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+        [0, 0x1d])
+    assert out == choice(session,
+        "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+        [0, 0x1d])
+    assert out == onceMore(session)
+    return out
+
+impl shortened(m: Bytes, session: Bytes) -> Bytes:
+    digest = sha256.sha256(m)
+    assert digest == sha256.sha256(m)
+    more = onceMore(session)
+    assert more == onceMore(session)
+    mut out: Bytes = []
+    out.reserve(4 + len(digest) + len(more))
+    out.append("\xfe\x00\x00 ")
+    assert out == "\xfe\x00\x00 "
+    out.append(digest)
+    assert out == "\xfe\x00\x00 " + sha256.sha256(m)
+    out.append(more)
+    assert out == "\xfe\x00\x00 " + sha256.sha256(m) + onceMore(session)
+    assert out == [0xfe, 0, 0, 32] + sha256.sha256(m) + onceMore(session)
+    assert out == shortened(m, session)
+    return out
+
+impl shown(chain: List[Bytes]) -> Bytes:
+    body = listed(chain, len(chain))
+    assert body == listed(chain, len(chain))
+    mut out: Bytes = []
+    out.reserve(14 + len(body))
+    out.append([8, 0, 0, 2, 0, 0])
+    assert out == [8, 0, 0, 2, 0, 0]
+    out.push(11)
+    assert out == [8, 0, 0, 2, 0, 0] + [11]
+    out.append(binary.asBig(len(body) + 4, 3))
+    assert out == [8, 0, 0, 2, 0, 0] + [11] + binary.asBig(len(body) + 4, 3)
+    out.push(0)
+    assert out == [8, 0, 0, 2, 0, 0] + [11] + binary.asBig(len(body) + 4, 3) + [0]
+    out.append(binary.asBig(len(body), 3))
+    assert out
+        == [8, 0, 0, 2, 0, 0]
+            + [11]
+            + binary.asBig(len(body) + 4, 3)
+            + [0]
+            + binary.asBig(len(body), 3)
+    out.append(body)
+    assert out
+        == [8, 0, 0, 2, 0, 0]
+            + [11]
+            + binary.asBig(len(body) + 4, 3)
+            + [0]
+            + binary.asBig(len(body), 3)
+            + body
+    assert out == shown(chain)
+    return out
+
+impl listed(chain: List[Bytes], n: int) -> Bytes:
+    assert 0 <= 5 * n and 5 * n <= 720575940379279360
+    mut out: Bytes = []
+    out.reserve(5 * n)
+    assert out == ""
+    mut i = 0
+    while i < n:
+        invariant 0 <= i <= n
+        invariant out == listed(chain, i)
+        decreases n - i
+        assert listed(chain, i + 1)
+            == listed(chain, i) + binary.asBig(len(chain[i]), 3) + chain[i] + [0, 0]
+        out.append(binary.asBig(len(chain[i]), 3))
+        assert out == listed(chain, i) + binary.asBig(len(chain[i]), 3)
+        out.append(chain[i])
+        assert out == listed(chain, i) + binary.asBig(len(chain[i]), 3) + chain[i]
+        out.append([0, 0])
+        assert out == listed(chain, i + 1)
+        i += 1
+    assert out == listed(chain, n)
+    return out
+
+impl welcome(
+    id: Identity, m: Bytes, o: Offer, rest: Bytes, chance: Bytes, secret: Bytes, signature: Bytes
+) -> Received:
+    first = answerOf(o, chance, ecdh.publicKey(secret))
+    assert first == answerOf(o, chance, ecdh.publicKey(secret))
+    before = common(o, secret)
+    assert before == common(o, secret)
+    mFirst = joined(m, first)
+    assert mFirst == m + first
+    hFirst = sha256.sha256(mFirst)
+    assert hFirst == sha256.sha256(m + first)
+    ours = side(derived(before, "s hs traffic", hFirst, 32))
+    assert ours == side(derived(before, "s hs traffic", sha256.sha256(m + first), 32))
+    shownChain = shown(id.chain)
+    assert shownChain == shown(id.chain)
+    kind = kindOf(x509.public(id.key))
+    assert kind == kindOf(x509.public(id.key))
+    mut proving: Bytes = []
+    proving.reserve(len(shownChain) + 8 + len(signature))
+    proving.append(shownChain)
+    assert proving == shown(id.chain)
+    proving.push(15)
+    assert proving == shown(id.chain) + [15]
+    proving.append(binary.asBig(len(signature) + 4, 3))
+    assert proving == shown(id.chain) + [15] + binary.asBig(len(signature) + 4, 3)
+    proving.append(binary.asBig(kind, 2))
+    assert proving
+        == shown(id.chain)
+            + [15]
+            + binary.asBig(len(signature) + 4, 3)
+            + binary.asBig(kindOf(x509.public(id.key)), 2)
+    proving.append(binary.asBig(len(signature), 2))
+    assert proving
+        == shown(id.chain)
+            + [15]
+            + binary.asBig(len(signature) + 4, 3)
+            + binary.asBig(kindOf(x509.public(id.key)), 2)
+            + binary.asBig(len(signature), 2)
+    proving.append(signature)
+    assert proving
+        == shown(id.chain)
+            + [15]
+            + binary.asBig(len(signature) + 4, 3)
+            + binary.asBig(kindOf(x509.public(id.key)), 2)
+            + binary.asBig(len(signature), 2)
+            + signature
+    mFirstProving = joined(mFirst, proving)
+    assert mFirstProving == m + first + proving
+    f = finish(ours.secret, mFirstProving)
+    assert f == finish(ours.secret, m + first + proving)
+    proof:
+        finishLen(ours.secret, m + first + proving)
+    assert len(f) == 32
+    mut whole: Bytes = []
+    whole.reserve(len(proving) + 4 + len(f))
+    whole.append(proving)
+    assert whole == proving
+    whole.append([20, 0, 0, 32])
+    assert whole == proving + [20, 0, 0, 32]
+    whole.append(f)
+    assert whole == proving + [20, 0, 0, 32] + finish(ours.secret, m + first + proving)
+    assert whole
+        == shown(id.chain)
+            + [15]
+            + binary.asBig(len(signature) + 4, 3)
+            + binary.asBig(kindOf(x509.public(id.key)), 2)
+            + binary.asBig(len(signature), 2)
+            + signature
+            + [20, 0, 0, 32]
+            + finish(ours.secret, m + first + proving)
+    seen = joined(mFirst, whole)
+    assert seen == m + first + whole
+    hSeen = sha256.sha256(seen)
+    assert hSeen == sha256.sha256(seen)
+    after = nextSecret(before, zeros(32))
+    assert after == nextSecret(before, zeros(32))
+    secretAp = derived(after, "c ap traffic", hSeen, 32)
+    assert secretAp == derived(after, "c ap traffic", sha256.sha256(seen), 32)
+    oursSide = side(derived(after, "s ap traffic", hSeen, 32))
+    assert oursSide == side(derived(after, "s ap traffic", sha256.sha256(seen), 32))
+    theirsSide = side(derived(before, "c hs traffic", hFirst, 32))
+    assert theirsSide == side(derived(before, "c hs traffic", sha256.sha256(m + first), 32))
+    restCopy = rest.own()
+    assert restCopy == rest
+    state = Tls(Confirm, "", seen, secretAp, x509.Other, oursSide, theirsSide, restCopy, "")
+    assert state
+        == Tls(
+            Confirm,
+            "",
+            seen,
+            derived(after, "c ap traffic", sha256.sha256(seen), 32),
+            x509.Other,
+            side(derived(after, "s ap traffic", sha256.sha256(seen), 32)),
+            side(derived(before, "c hs traffic", sha256.sha256(m + first), 32)),
+            rest,
+            ""
+        )
+    n = (len(whole) + pieceLimit - 1) // pieceLimit
+    assert n == (len(whole) + pieceLimit - 1) // pieceLimit
+    proof:
+        derivedLen(before, "s hs traffic", hFirst, 32)
+        assert len(derived(before, "s hs traffic", hFirst, 32)) == 32
+        sideIsSide(derived(before, "s hs traffic", hFirst, 32))
+        assert isSide(ours)
+        assert ours.count == 0
+        assert len(sha256.sha256(m + first)) == 32
+        derivedLen(after, "c ap traffic", hSeen, 32)
+        derivedLen(after, "s ap traffic", hSeen, 32)
+        derivedLen(before, "c hs traffic", hFirst, 32)
+        sideIsSide(derived(after, "s ap traffic", hSeen, 32))
+        sideIsSide(derived(before, "c hs traffic", hFirst, 32))
+        assert len([20, 0, 0, 32] + finish(ours.secret, m + first + proving)) == 36
+        wholeLen(
+            id.chain,
+            kindOf(x509.public(id.key)),
+            signature,
+            [20, 0, 0, 32] + finish(ours.secret, m + first + proving)
+        )
+        assert len(whole) <= 101132
+        assert 0 <= n and n <= 7
+        assert ours.count + n <= limit
+    assert isSide(ours)
+    assert 0 <= n and n <= 7
+    assert ours.count + n <= limit
+    assert 0 < greetingKind and greetingKind < 256
+    records = pieces(ours, greetingKind, whole, n)
+    assert records == pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
+    mut reply: Bytes = []
+    reply.reserve(5 + len(first) + 6 + len(records))
+    reply.push(greetingKind)
+    reply.push(3)
+    reply.push(3)
+    assert reply == [greetingKind, 3, 3]
+    reply.append(binary.asBig(len(first), 2))
+    assert reply == [greetingKind, 3, 3] + binary.asBig(len(first), 2)
+    reply.append(first)
+    assert reply == [greetingKind, 3, 3] + binary.asBig(len(first), 2) + first
+    reply.append([20, 3, 3, 0, 1, 1])
+    assert reply == [greetingKind, 3, 3] + binary.asBig(len(first), 2) + first + [20, 3, 3, 0, 1, 1]
+    reply.append(records)
+    assert reply
+        == [greetingKind, 3, 3]
+            + binary.asBig(len(first), 2)
+            + first
+            + [20, 3, 3, 0, 1, 1]
+            + pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
+    assert Received(state, reply, "") == welcome(id, m, o, rest, chance, secret, signature)
+    return Received(state, reply, "")
+
+proof wholeLen(chain: List[Bytes], kind: int, signature: Bytes, tail: Bytes):
+    require len(chain) <= 10 and all(len(c) <= 10000 for c in chain)
+    require len(signature) <= 1024 and len(tail) == 36
+    ensure len(
+        shown(chain)
+            + [15]
+            + binary.asBig(len(signature) + 4, 3)
+            + binary.asBig(kind, 2)
+            + binary.asBig(len(signature), 2)
+            + signature
+            + tail
+    )
+        <= 101132
+    shownLen(chain)
+    assert len(binary.asBig(len(signature) + 4, 3)) == 3
+    assert len(binary.asBig(kind, 2)) == 2
+    assert len(binary.asBig(len(signature), 2)) == 2
+
+proof shownLen(chain: List[Bytes]):
+    require len(chain) <= 10 and all(len(c) <= 10000 for c in chain)
+    ensure len(shown(chain)) <= 100064
+    body = listed(chain, len(chain))
+    listedBound(chain, len(chain))
+    assert len(body) <= 5 * len(chain) + 10000 * len(chain)
+    assert len(shown(chain)) == 14 + len(body)
+
+proof listedBound(chain: List[Bytes], n: int):
+    require 0 <= n <= len(chain)
+    require n <= 10 and all(len(c) <= 10000 for c in chain)
+    ensure len(listed(chain, n)) <= 5 * n + 10000 * n
+    decreases n
+    if n <= 0:
+        assert listed(chain, n) == ""
+    else:
+        listedBound(chain, n - 1)
+        assert listed(chain, n)
+            == listed(chain, n - 1) + binary.asBig(len(chain[n - 1]), 3) + chain[n - 1] + [0, 0]
+        assert len(binary.asBig(len(chain[n - 1]), 3)) == 3
+        assert len(chain[n - 1]) <= 10000
+        assert len(listed(chain, n)) == len(listed(chain, n - 1)) + 5 + len(chain[n - 1])
+
+proof answerOfLen(o: Offer, chance: Bytes, public: Bytes):
+    require len(chance) == 32 and len(public) == 32 and len(o.session) <= 32
+    ensure len(answerOf(o, chance, public)) == 90 + len(o.session)
+    assert len(extension(43, [3, 4])) == 6
+    assert len([0, 0x1d, 0, 32] + public) == 36
+    assert extension(51, [0, 0x1d, 0, 32] + public)
+        == binary.asBig(51, 2)
+            + binary.asBig(len([0, 0x1d, 0, 32] + public), 2)
+            + [0, 0x1d, 0, 32]
+            + public
+    assert len(binary.asBig(51, 2)) == 2
+    assert len(binary.asBig(len([0, 0x1d, 0, 32] + public), 2)) == 2
+    assert len(binary.asBig(51, 2) + binary.asBig(len([0, 0x1d, 0, 32] + public), 2)) == 4
+    assert len(
+        binary.asBig(51, 2) + binary.asBig(len([0, 0x1d, 0, 32] + public), 2) + [0, 0x1d, 0, 32]
+    )
+        == 8
+    assert len(
+        binary.asBig(51, 2)
+            + binary.asBig(len([0, 0x1d, 0, 32] + public), 2)
+            + [0, 0x1d, 0, 32]
+            + public
+    )
+        == 40
+    assert len(extension(51, [0, 0x1d, 0, 32] + public)) == 40
+    assert len(answerOf(o, chance, public)) == 1 + 3 + (2 + 32 + 1 + len(o.session) + 3 + 2 + 46)
+
+proof sliceFour(a: Bytes, b: Bytes, c: Bytes, d: Bytes):
+    require len(d) == 36
+    ensure (a + b + c + d)[len(a) + len(b):len(a) + len(b) + len(c)] == c
+    ensure len(a + b + c + d) - 36 == len(a) + len(b) + len(c)
+    pass
+
+proof catAssoc(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b) + c == a + (b + c)
+    pass
+
+impl areShort(chain: List[Bytes]) -> bool:
+    if len(chain) > 10:
+        return false
+    for i in range(len(chain)):
+        invariant all(len(c) <= 10000 for c in chain[:i])
+        if len(chain[i]) > 10000:
+            return false
+    return true
+
+proof identityIsFit(certificates: Bytes, key: Bytes):
+    pass

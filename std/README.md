@@ -21,21 +21,21 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `math/rand` | Random numbers that a seed decides | numbers with a normal or exponential distribution, `ChaCha8`, `Zipf` |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
 | `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
-| `net` | Listeners and connections over TCP and Unix sockets, UDP, TLS for clients | choosing the local address of a connection |
-| `net/http` | HTTP/1.1 | in the server: TLS, `Expect: 100-continue`, bodies in pieces, and a log of a service that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
+| `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
+| `net/http` | HTTP/1.1 | in the server: `Expect: 100-continue`, bodies in pieces, and a log of a service that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
 | `net/url` | URLs and percent encoding | `JoinPath` |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
 | `log` | Lines with a time for the standard error or a file | |
-| `crypto/tls` | TLS 1.3 | the side of a server; AES, P-256 and resuming |
-| `crypto/x509` | Certificates | making them, revocation |
+| `crypto/tls` | TLS 1.3 | AES, P-256, ML-KEM, choosing a protocol (ALPN) or a certificate by the name of the host, certificates of clients, and resuming |
+| `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/sha256`, `crypto/sha512` | SHA-2 | SHA-224; hashing piece by piece |
 | `crypto/hmac`, `crypto/hkdf` | Codes and keys made with a hash | hashes other than SHA-256 |
 | `crypto/ecdh` | Agreement on a key | P-256, P-384 |
-| `crypto/rsa`, `crypto/ecdsa` | Signatures | making keys and signatures |
+| `crypto/rsa`, `crypto/ecdsa` | Signatures | making keys |
 | `crypto/rand` | Bytes that nobody can foresee | |
 | `encoding/hex`, `encoding/base64` | Bytes as text | `Dump` |
-| `encoding/pem`, `encoding/asn1` | What certificates are written in | writing it |
+| `encoding/pem`, `encoding/asn1` | What certificates are written in | writing PEM |
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
@@ -53,7 +53,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
-| `internal/modular`, `internal/padding` | Arithmetic modulo a large number; the end of a message that is hashed | |
+| `internal/modular` | Arithmetic modulo a large number | |
+| `internal/padding` | The end of a message that is hashed | |
 
 `sync`, `context` and the timers of `time` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, and a timer is a `receive` with a limit.
 

@@ -81,3 +81,286 @@ impl within(s: Bytes, kind: int) -> Option[List[Item]]:
         return None
     w = try width(s, 0)
     return collect(s[1 + w:], 0)
+
+proof itemsFromSome(s: Bytes, at: int, end: int, w: int):
+    require 0 <= at and at < len(s)
+    require itemEnd(s, at) == Some(end) and width(s, at) == Some(w)
+    require itemsFrom(s, end) is Some
+    ensure itemsFrom(s, at) == Some([Item(s[at], s[at:end], s[at + 1 + w:end])] + itemsFrom(s, end).value)
+    assert itemsFrom(s, at) == Some([Item(s[at], s[at:end], s[at + 1 + w:end])] + itemsFrom(s, end).value)
+
+proof itemsFromNone(s: Bytes, at: int, end: int, w: int):
+    require 0 <= at and at < len(s)
+    require itemEnd(s, at) == Some(end) and width(s, at) == Some(w)
+    require itemsFrom(s, end) is None
+    ensure itemsFrom(s, at) is None
+    assert itemsFrom(s, at) is None
+
+proof widthShift(p: Bytes, rest: Bytes, i: int):
+    require 0 <= i and i <= len(rest)
+    ensure width(p + rest, len(p) + i) == width(rest, i)
+    assert len(p + rest) == len(p) + len(rest)
+    if i + 2 > len(rest):
+        pass
+    else:
+        assert (p + rest)[len(p) + i] == rest[i]
+        assert (p + rest)[len(p) + i + 1] == rest[i + 1]
+        if rest[i + 1] < 128:
+            pass
+        else:
+            if rest[i + 1] - 128 < 1 or rest[i + 1] - 128 > 3 or i + 2 + (rest[i + 1] - 128) > len(rest):
+                pass
+            else:
+                assert (p + rest)[len(p) + i + 2] == rest[i + 2]
+
+proof lengthShift(p: Bytes, rest: Bytes, i: int, w: int):
+    require 0 <= i and i <= len(rest) and w >= 1 and i + 1 + w <= len(rest)
+    ensure length(p + rest, len(p) + i, w) == length(rest, i, w)
+    assert len(p + rest) == len(p) + len(rest)
+    if w == 1:
+        assert len(p) + i + 1 < len(p + rest)
+        assert (p + rest)[len(p) + i + 1] == rest[i + 1]
+    else:
+        assert all((p + rest)[len(p) + i + 2 + j] == rest[i + 2 + j] for j in range(w - 1))
+        binary.bigSame(p + rest, len(p) + i + 2, rest, i + 2, w - 1)
+
+proof itemEndShift(p: Bytes, rest: Bytes, i: int):
+    require 0 <= i and i <= len(rest)
+    ensure itemEnd(rest, i) is None or itemEnd(p + rest, len(p) + i) == Some(len(p) + itemEnd(rest, i).value)
+    ensure itemEnd(rest, i) is Some or itemEnd(p + rest, len(p) + i) is None
+    assert width(p + rest, len(p) + i) == width(rest, i)
+    assert len(p + rest) == len(p) + len(rest)
+    match width(rest, i):
+        case None:
+            assert width(p + rest, len(p) + i) == None
+        case Some(w):
+            assert width(p + rest, len(p) + i) == Some(w)
+            assert i + 1 + w <= len(rest)
+            lengthShift(p, rest, i, w)
+            assert length(p + rest, len(p) + i, w) == length(rest, i, w)
+            assert (len(p) + i) + 1 + w + length(rest, i, w) == len(p) + (i + 1 + w + length(rest, i, w))
+            if length(rest, i, w) < 0:
+                assert itemEnd(rest, i) is None
+                assert itemEnd(p + rest, len(p) + i) is None
+            else:
+                end = i + 1 + w + length(rest, i, w)
+                assert itemEnd(rest, i) == (Some(end) if end <= len(rest) else None)
+                assert itemEnd(p + rest, len(p) + i) == (Some(len(p) + end) if len(p) + end <= len(p + rest) else None)
+
+proof suffixItems(p: Bytes, rest: Bytes, i: int):
+    require 0 <= i and i <= len(rest)
+    ensure itemsFrom(p + rest, len(p) + i) == itemsFrom(rest, i)
+    decreases len(rest) - i
+    assert len(p + rest) == len(p) + len(rest)
+    if i >= len(rest):
+        assert len(p) + i >= len(p + rest)
+    else:
+        itemEndShift(p, rest, i)
+        match itemEnd(rest, i):
+            case None:
+                assert itemEnd(p + rest, len(p) + i) is None
+            case Some(end):
+                assert itemEnd(p + rest, len(p) + i) == Some(len(p) + end)
+                assert width(p + rest, len(p) + i) == width(rest, i)
+                match width(rest, i):
+                    case None:
+                        assert width(p + rest, len(p) + i) is None
+                    case Some(w):
+                        assert width(p + rest, len(p) + i) == Some(w)
+                        assert (p + rest)[len(p) + i] == rest[i]
+                        assert (p + rest)[len(p) + i + 1 + w:len(p) + end] == rest[i + 1 + w:end]
+                        assert (p + rest)[len(p) + i:len(p) + end] == rest[i:end]
+                        assert Item((p + rest)[len(p) + i], (p + rest)[len(p) + i:len(p) + end], (p + rest)[len(p) + i + 1 + w:len(p) + end])
+                            == Item(rest[i], rest[i:end], rest[i + 1 + w:end])
+                        suffixItems(p, rest, end)
+                        match itemsFrom(rest, end):
+                            case None:
+                                assert itemsFrom(p + rest, len(p) + end) is None
+                                itemsFromNone(p + rest, len(p) + i, len(p) + end, w)
+                                assert itemsFrom(p + rest, len(p) + i) is None
+                            case Some(more):
+                                assert itemsFrom(p + rest, len(p) + end) == Some(more)
+                                itemsFromSome(p + rest, len(p) + i, len(p) + end, w)
+                                assert itemsFrom(p + rest, len(p) + i) == Some([Item(rest[i], rest[i:end], rest[i + 1 + w:end])] + more)
+                                assert itemsFrom(rest, i) == Some([Item(rest[i], rest[i:end], rest[i + 1 + w:end])] + more)
+
+proof sizedGood(kind: int, n: int):
+    require 0 <= n and n < 0x1000000
+    ensure len(sized(n)) == (1 if n < 128 else 2 if n < 0x100 else 3 if n < 0x10000 else 4)
+    ensure all(0 <= b < 256 for b in sized(n))
+    ensure width([kind] + sized(n), 0) == Some(len(sized(n)))
+    ensure length([kind] + sized(n), 0, len(sized(n))) == n
+    if n < 128:
+        assert sized(n) == [n]
+        assert all(0 <= b < 256 for b in sized(n))
+        assert width([kind] + sized(n), 0) == Some(1)
+    elif n < 0x100:
+        assert sized(n) == [0x81, n]
+        assert all(0 <= b < 256 for b in sized(n))
+        assert width([kind] + sized(n), 0) == Some(2)
+        assert length([kind] + sized(n), 0, 2) == n
+    elif n < 0x10000:
+        assert sized(n) == [0x82] + binary.asBig(n, 2)
+        assert len(binary.asBig(n, 2)) == 2
+        assert all(0 <= b < 256 for b in binary.asBig(n, 2))
+        assert all(0 <= b < 256 for b in sized(n))
+        assert binary.asBig(n, 2)[0] == n // 256
+        assert binary.asBig(n, 2)[0] >= 1
+        assert width([kind] + sized(n), 0) == Some(3)
+        assert ([kind] + sized(n))[2:4] == binary.asBig(n, 2)
+        binary.comesBack(n, 2)
+        assert binary.big([kind] + sized(n), 2, 2) == n
+        assert length([kind] + sized(n), 0, 3) == n
+    else:
+        assert sized(n) == [0x83] + binary.asBig(n, 3)
+        assert len(binary.asBig(n, 3)) == 3
+        assert all(0 <= b < 256 for b in binary.asBig(n, 3))
+        assert all(0 <= b < 256 for b in sized(n))
+        assert binary.asBig(n, 3)[0] == n // 65536
+        assert binary.asBig(n, 3)[0] >= 1
+        assert width([kind] + sized(n), 0) == Some(4)
+        assert ([kind] + sized(n))[2:5] == binary.asBig(n, 3)
+        binary.comesBack(n, 3)
+        assert binary.big([kind] + sized(n), 2, 3) == n
+        assert length([kind] + sized(n), 0, 4) == n
+
+proof widthAppend(a: Bytes, b: Bytes, at: int):
+    require 0 <= at and width(a, at) is Some
+    ensure width(a + b, at) == width(a, at)
+    assert len(a + b) == len(a) + len(b)
+    match width(a, at):
+        case None:
+            pass
+        case Some(w):
+            assert at + 1 + w <= len(a)
+            assert all((a + b)[j] == a[j] for j in range(at + 1 + w))
+            assert (a + b)[at + 1] == a[at + 1]
+            if a[at + 1] < 128:
+                pass
+            else:
+                assert (a + b)[at + 2] == a[at + 2]
+                if w == 1:
+                    pass
+                else:
+                    pass
+
+proof lengthAppend(a: Bytes, b: Bytes, at: int, w: int):
+    require 0 <= at and width(a, at) == Some(w)
+    ensure length(a + b, at, w) == length(a, at, w)
+    assert len(a + b) == len(a) + len(b)
+    assert at + 1 + w <= len(a)
+    if w == 1:
+        assert (a + b)[at + 1] == a[at + 1]
+    else:
+        assert all((a + b)[at + 2 + j] == a[at + 2 + j] for j in range(w - 1))
+        binary.bigSame(a + b, at + 2, a, at + 2, w - 1)
+
+proof itemEndAppend(a: Bytes, b: Bytes, at: int):
+    require 0 <= at and itemEnd(a, at) is Some
+    ensure itemEnd(a + b, at) == itemEnd(a, at)
+    assert len(a + b) == len(a) + len(b)
+    widthAppend(a, b, at)
+    match width(a, at):
+        case None:
+            pass
+        case Some(w):
+            lengthAppend(a, b, at, w)
+            end = itemEnd(a, at).value
+            assert end == at + 1 + w + length(a, at, w)
+            assert end <= len(a)
+            assert itemEnd(a + b, at) == Some(at + 1 + w + length(a + b, at, w))
+
+proof writeGood(kind: int, body: Bytes):
+    require len(body) < 0x1000000
+    ensure len(write(kind, body)) == 1 + len(sized(len(body))) + len(body)
+    ensure write(kind, body)[0] == kind
+    ensure width(write(kind, body), 0) == Some(len(sized(len(body))))
+    ensure length(write(kind, body), 0, len(sized(len(body)))) == len(body)
+    ensure itemEnd(write(kind, body), 0) == Some(len(write(kind, body)))
+    ensure write(kind, body)[1 + len(sized(len(body))):] == body
+    ensure write(kind, body)[1:1 + len(sized(len(body)))] == sized(len(body))
+    n = len(body)
+    sizedGood(kind, n)
+    w = len(sized(n))
+    s = write(kind, body)
+    assert s == [kind] + sized(n) + body
+    assert len(s) == 1 + w + n
+    assert s[0] == kind
+    assert s[1:1 + w] == sized(n)
+    assert s[1 + w:] == body
+    assert s == ([kind] + sized(n)) + body
+    widthAppend([kind] + sized(n), body, 0)
+    assert width(s, 0) == Some(w)
+    lengthAppend([kind] + sized(n), body, 0, w)
+    assert length(s, 0, w) == n
+    assert itemEnd(s, 0) == Some(len(s))
+
+proof readsBack(kind: int, body: Bytes, rest: Bytes):
+    s = write(kind, body)
+    writeGood(kind, body)
+    w = len(sized(len(body)))
+    assert s[0] == kind
+    assert len(s) == 1 + w + len(body)
+    assert items(rest) == itemsFrom(rest, 0)
+    assert itemsFrom(rest, 0) is Some
+    assert len(s + rest) == len(s) + len(rest)
+    suffixItems(s, rest, 0)
+    assert itemsFrom(s + rest, len(s)) == itemsFrom(rest, 0)
+    itemEndAppend(s, rest, 0)
+    assert itemEnd(s + rest, 0) == Some(len(s))
+    widthAppend(s, rest, 0)
+    assert width(s + rest, 0) == Some(w)
+    assert (s + rest)[0] == kind
+    assert (s + rest)[0:len(s)] == s
+    assert (s + rest)[1 + w:len(s)] == body
+    assert Item((s + rest)[0], (s + rest)[0:len(s)], (s + rest)[1 + w:len(s)]) == Item(kind, s, body)
+    itemsFromSome(s + rest, 0, len(s), w)
+    assert itemsFrom(s + rest, 0) == Some([Item(kind, s, body)] + items(rest).value)
+    assert items(s + rest) == itemsFrom(s + rest, 0)
+    assert items(s + rest) == Some([Item(kind, s, body)] + items(rest).value)
+
+proof readsWithin(kind: int, body: Bytes):
+    s = write(kind, body)
+    writeGood(kind, body)
+    w = len(sized(len(body)))
+    assert s[0] == kind
+    assert itemEnd(s, 0) == Some(len(s))
+    assert width(s, 0) == Some(w)
+    assert s[1 + w:] == body
+    assert within(s, kind) == items(s[1 + w:])
+    assert s[1 + w:] == body
+    assert items(s[1 + w:]) == items(body)
+    assert within(s, kind) == items(body)
+
+impl write(kind: int, body: Bytes) -> Bytes:
+    n = len(body)
+    mut out: Bytes = []
+    out.reserve(n + 5)
+    out.push(kind)
+    if n < 128:
+        out.push(n)
+    elif n < 0x100:
+        out.append([0x81, n])
+    elif n < 0x10000:
+        out.append([0x82, n // 256, n % 256])
+        proof:
+            twoPlaces(n)
+    else:
+        out.append([0x83, n // 0x10000, n // 256 % 256, n % 256])
+        proof:
+            threePlaces(n)
+    assert out == [kind] + sized(n)
+    out.append(body)
+    return out
+
+proof twoPlaces(n: int):
+    require 0 <= n < 0x10000
+    ensure binary.asBig(n, 2) == [n // 256, n % 256]
+    assert 0 <= n // 256 < 256 and n // 256 % 256 == n // 256
+    assert binary.asBig(n // 256 // 256, 0) == ""
+    assert binary.asBig(n // 256, 1) == [n // 256]
+
+proof threePlaces(n: int):
+    require 0 <= n < 0x1000000
+    ensure binary.asBig(n, 3) == [n // 0x10000, n // 256 % 256, n % 256]
+    twoPlaces(n // 256)
