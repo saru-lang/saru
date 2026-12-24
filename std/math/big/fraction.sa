@@ -1,0 +1,306 @@
+# A fraction is its two parts, in lowest terms with the bottom above 0.
+
+use std.math.bits
+
+struct Fraction:
+    top: Int
+    bottom: Int
+
+    invariant isLowest(self.top, self.bottom)
+
+    impl of(top: Int, bottom: Int) -> Fraction:
+        return lowest(top.clone(), bottom.clone())
+
+    impl ofFloat(x: float) -> Option[Fraction]:
+        whole: u64 = float.bits(x)
+        size: u64 = whole % 0x8000000000000000
+        if size >= beyond:
+            return None
+        exponent: u64 = size // unitPart
+        mut digitsOf: u64 = size % unitPart
+        if exponent > 0:
+            digitsOf += unitPart
+        held: int = digitsOf
+        mut signed = Int.of(held)
+        if whole >= 0x8000000000000000:
+            signed.negate()
+        e: int = exponent
+        shift = (e if e > 0 else 1) - 1075
+        mut bottom = Int.of(1)
+        if shift >= 0:
+            signed.shiftLeft(shift)
+        else:
+            bottom.shiftLeft(-shift)
+            proof:
+                twoPositive(-shift)
+        return Some(lowest(signed, bottom))
+
+    impl before(self, b: Fraction) -> bool:
+        x = product(self.top, b.bottom)
+        y = product(b.top, self.bottom)
+        return x.before(y)
+
+    impl add(mut self, b: Fraction):
+        if isOne(self.bottom) and isOne(b.bottom):
+            proof:
+                wholeIsLowest(self.top + b.top)
+                wholeReduced(self.top + b.top)
+            self.top.add(b.top)
+            return
+        mut top = product(self.top, b.bottom)
+        other = product(b.top, self.bottom)
+        top.add(other)
+        bottom = product(self.bottom, b.bottom)
+        proof:
+            positiveProduct(self.bottom, b.bottom)
+        self = lowest(top, bottom)
+
+    impl sub(mut self, b: Fraction):
+        if isOne(self.bottom) and isOne(b.bottom):
+            proof:
+                wholeIsLowest(self.top - b.top)
+                wholeReduced(self.top - b.top)
+            self.top.sub(b.top)
+            return
+        mut top = product(self.top, b.bottom)
+        other = product(b.top, self.bottom)
+        top.sub(other)
+        bottom = product(self.bottom, b.bottom)
+        proof:
+            positiveProduct(self.bottom, b.bottom)
+        self = lowest(top, bottom)
+
+    impl multiply(mut self, b: Fraction):
+        top = product(self.top, b.top)
+        bottom = product(self.bottom, b.bottom)
+        proof:
+            positiveProduct(self.bottom, b.bottom)
+        self = lowest(top, bottom)
+
+    impl divide(mut self, b: Fraction):
+        top = product(self.top, b.bottom)
+        bottom = product(self.bottom, b.top)
+        proof:
+            nonzeroProduct(self.bottom, b.top)
+        self = lowest(top, bottom)
+
+    impl floor(self) -> Int:
+        mut d = divide(self.top, self.bottom)
+        proof:
+            restIs(self.top, self.bottom, d.quotient, d.rest)
+        whole = d.quotient.replace(Int.of(0))
+        return whole
+
+    impl text(self) -> Bytes:
+        mut out = text(self.top, 10)
+        if not isOne(self.bottom):
+            out.push('/')
+            below = text(self.bottom, 10)
+            out.append(below)
+        return out
+
+    impl decimal(self, places: int) -> Bytes:
+        ten = Int.of(10)
+        unit = power(ten, places)
+        proof:
+            tenPositive(places)
+            assert unit == raised(10, places)
+        size = sizeOf(self.top)
+        mut m = product(size, unit)
+        m.shiftLeft(1)
+        m.add(self.bottom)
+        mut twice = self.bottom.clone()
+        twice.shiftLeft(1)
+        proof:
+            assert bits.two(1) == 2
+            atLeast(magnitude(self.top), 0, unit)
+        d = divide(m, twice)
+        proof:
+            restIs(m, twice, d.quotient, d.rest)
+            assert m == 2 * magnitude(self.top) * unit + self.bottom
+            assert d.quotient >= 0:
+                if d.quotient < 0:
+                    atLeast(-1, d.quotient, twice)
+        parts = divide(d.quotient, unit)
+        proof:
+            restIs(d.quotient, unit, parts.quotient, parts.rest)
+        mut out: Bytes = []
+        if self.top.sign() < 0:
+            out.push('-')
+        whole = text(parts.quotient, 10)
+        out.append(whole)
+        proof:
+            assert whole == digits(parts.quotient, 10)
+            n = (2 * magnitude(self.top) * raised(10, places) + self.bottom) // (2 * self.bottom)
+            assert n == d.quotient
+            sign = "-" if self.top < 0 else ""
+            front = sign + whole
+            assert out == front
+        if places > 0:
+            out.push('.')
+            rest = text(parts.rest, 10)
+            proof:
+                head = out
+                assert rest == digits(n % raised(10, places), 10)
+            for i in range(places - len(rest)):
+                invariant out == head + ['0' for j in range(i)]
+                out.push('0')
+                proof:
+                    assert ['0' for j in range(i + 1)] == ['0' for j in range(i)] + ['0']
+            out.append(rest)
+            proof:
+                zeros = ['0' for i in range(places - len(rest))]
+                assert ['0' for j in range(places - len(rest))] == zeros
+                assert out == front + "." + zeros + rest
+                joined(front, ".", zeros, rest)
+                assert out == front + ("." + zeros + rest)
+                assert out == decimalOf(self.top, self.bottom, raised(10, places), places)
+        else:
+            proof:
+                assert front + "" == front
+                assert out == decimalOf(self.top, self.bottom, raised(10, places), places)
+        return out
+
+    impl nearest(self) -> float:
+        negative = self.top.sign() < 0
+        mut size = sizeOf(self.top)
+        found = bitsNear(size, self.bottom)
+        whole: u64 = found + 0x8000000000000000 if negative else found
+        return float.ofBits(whole)
+
+# The fraction that is top over bottom, which it takes apart.
+fn lowest(take top: Int, take bottom: Int) -> Fraction:
+    require bottom != 0
+    ensure result == reduced(top, bottom)
+    if isOne(bottom):
+        proof:
+            wholeIsLowest(top)
+            wholeReduced(top)
+        return Fraction(top, bottom)
+    g = gcd(top, bottom)
+    proof:
+        G = gcdOf(magnitude(top), magnitude(bottom))
+        assert g == G
+        coprime(magnitude(top), magnitude(bottom))
+        exact(top, bottom, G)
+    negative = bottom.sign() < 0
+    mut above = top
+    mut below = bottom
+    if negative:
+        above.negate()
+        below.negate()
+    if isOne(g):
+        return Fraction(above, below)
+    mut x = divide(above, g)
+    mut y = divide(below, g)
+    proof:
+        restIs(above, g, x.quotient, x.rest)
+        restIs(below, g, y.quotient, y.rest)
+    over = x.quotient.replace(Int.of(0))
+    under = y.quotient.replace(Int.of(0))
+    return Fraction(over, under)
+
+proof coprime(a: int, b: int):
+    require a >= 0 and b > 0
+    ensure gcdOf(a, b) > 0 and a % gcdOf(a, b) == 0 and b % gcdOf(a, b) == 0
+    ensure b // gcdOf(a, b) > 0 and gcdOf(a // gcdOf(a, b), b // gcdOf(a, b)) == 1
+    gcdDivides(a, b)
+    g = gcdOf(a, b)
+    x = a // g
+    y = b // g
+    assert a == g * x and b == g * y
+    assert x >= 0:
+        if x < 0:
+            atLeast(-1, x, g)
+    assert y > 0:
+        if y <= 0:
+            atLeast(0, y, g)
+    gcdDivides(x, y)
+    h = gcdOf(x, y)
+    assert h > 0
+    i = x // h
+    j = y // h
+    assert x == h * i and y == h * j
+    d = g * h
+    atLeast(h, 1, g)
+    assert a == d * i and b == d * j
+    multiple(d, i)
+    multiple(d, j)
+    gcdIsLargest(a, b, d)
+    assert d <= g
+    if h > 1:
+        atLeast(h, 2, g)
+        assert false
+
+# The parts after the common divisor is taken out, with the sign moved to the top.
+proof exact(top: int, bottom: int, g: int):
+    require bottom != 0
+        and g == gcdOf(magnitude(top), magnitude(bottom))
+        and g > 0
+        and magnitude(top) % g == 0
+        and magnitude(bottom) % g == 0
+        and gcdOf(magnitude(top) // g, magnitude(bottom) // g) == 1
+        and magnitude(bottom) // g > 0
+    ensure isLowest((top if bottom > 0 else -top) // g, magnitude(bottom) // g)
+    x = magnitude(top) // g
+    assert magnitude(top) == x * g
+    signed = top if bottom > 0 else -top
+    p = x if signed >= 0 else -x
+    assert signed == p * g
+    bits.divided(signed, g, p, 0)
+    assert magnitude(p) == x
+
+fn isOne(a: Int) -> bool:
+    ensure result == (a == 1)
+    v = a.value()
+    match v:
+        case Some(n):
+            return n == 1
+        case None:
+            return false
+
+proof wholeIsLowest(top: int):
+    ensure isLowest(top, 1)
+    a = magnitude(top)
+    assert a % 1 == 0
+    assert gcdOf(a, 1) == gcdOf(1, 0)
+
+proof wholeReduced(top: int):
+    ensure reduced(top, 1) == Fraction(top, 1)
+    wholeIsLowest(top)
+    assert gcdOf(magnitude(top), 1) == 1
+    assert top // 1 == top
+
+proof positiveProduct(a: int, b: int):
+    require a > 0 and b > 0
+    ensure a * b > 0
+    atLeast(a, 1, b)
+
+proof nonzeroProduct(a: int, b: int):
+    require a > 0 and b != 0
+    ensure a * b != 0
+    if b > 0:
+        positiveProduct(a, b)
+    else:
+        positiveProduct(a, -b)
+        assert a * b == -(a * -b)
+
+proof tenPositive(n: int):
+    require n >= 0
+    ensure raised(10, n) > 0
+    decreases n
+    if n > 0:
+        tenPositive(n - 1)
+        assert raised(10, n) == 10 * raised(10, n - 1)
+
+proof joined(a: Bytes, b: Bytes, c: Bytes, d: Bytes):
+    ensure a + b + c + d == a + (b + c + d)
+    pass
+
+impl isLowest(top: Int, bottom: Int) -> bool:
+    if bottom.sign() <= 0:
+        return false
+    g = gcd(top, bottom)
+    proof:
+        assert magnitude(bottom) == bottom
+    return isOne(g)

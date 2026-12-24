@@ -17,7 +17,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `strconv` | Numbers in text | |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode | |
 | `math` | Functions on floats | |
-| `math/big` | Whole numbers of any size, and prime numbers | fractions, and floats with as many digits as wanted |
+| `math/big` | Whole numbers of any size, fractions, and prime numbers | floats with as many digits as wanted |
 | `math/cmplx` | Complex numbers | |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |

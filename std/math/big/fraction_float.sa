@@ -1,0 +1,157 @@
+# Fractions and floats. A float is a whole number times a power of 2.
+
+use std.math.bits
+
+const unitPart = 0x10000000000000  # 2**52
+const beyond = 0x7ff0000000000000
+
+# The bits of the float next to top / bottom, without a sign.
+fn bitsNear(top: Int, bottom: Int) -> u64:
+    require 0 <= top and 0 < bottom
+    ensure result == nearestBits(top, bottom) and result <= beyond
+    if top.sign() == 0:
+        return 0
+    a = top.bits()
+    b = bottom.bits()
+    proof:
+        halvingsIsBits(top, a)
+        halvingsIsBits(bottom, b)
+    guess = a - b
+    if guess > 1100:
+        proof:
+            tooLarge(top, bottom)
+        return beyond
+    mut p = -1022
+    if guess >= -1100:
+        high = atLeastTwo(top, bottom, guess)
+        p = guess if high else guess - 1
+        if p < -1022:
+            p = -1022
+    proof:
+        assert p == binade(top, bottom)
+    shift = 52 - p
+    mut num = top.clone()
+    mut den = bottom.clone()
+    if shift >= 0:
+        num.shiftLeft(shift)
+    else:
+        den.shiftLeft(-shift)
+        proof:
+            twoPositive(-shift)
+            positiveProduct(bottom, 1 << -shift)
+            assert den == bottom << -shift
+    n = rounded(num, den)
+    proof:
+        assert n
+            == (
+                halfToEven(top << shift, bottom)
+                    if shift >= 0
+                    else halfToEven(top, bottom << -shift)
+            )
+        assert nearestBits(top, bottom)
+            == ((p + 1022) * part + n if (p + 1022) * part + n < infinite else infinite)
+    e: int = p + 1022
+    if e >= 2047:
+        return beyond
+    scaled: u64 = e
+    low: u64 = scaled * unitPart
+    match n.value():
+        case None:
+            return beyond
+        case Some(v):
+            proof:
+                assert v >= 0
+            if v >= 0x7ff0000000000000:
+                return beyond
+            w: u64 = v
+            sum: u64 = low + w
+            return sum if sum < beyond else beyond
+
+proof halvingsIsBits(n: int, width: int):
+    require n > 0 and width >= 0 and n < 1 << width and 1 << width <= 2 * n
+    ensure halvings(n) == width - 1
+    decreases width
+    assert bits.two(width) == (1 << width)
+    assert bits.two(0) == 1
+    assert width >= 1
+    bits.twoAdds(1, width - 1)
+    assert bits.two(1) == 2
+    if n == 1:
+        if width > 1:
+            bits.twoGrows(2, width)
+            assert bits.two(2) == 4
+            assert false
+    else:
+        if width == 1:
+            assert false
+        h = n // 2
+        bits.twoAdds(1, width - 2)
+        assert bits.two(width - 1) == 2 * bits.two(width - 2)
+        assert bits.two(width - 1) <= n
+        assert n == 2 * h + n % 2
+        assert bits.two(width - 2) <= h
+        assert bits.two(width - 1) == (1 << width - 1)
+        halvingsIsBits(h, width - 1)
+
+# A number whose top is far above its bottom is beyond all floats.
+proof tooLarge(top: int, bottom: int):
+    require top > 0 and bottom > 0 and halvings(top) - halvings(bottom) > 1100
+    ensure nearestBits(top, bottom) == infinite
+    power = binade(top, bottom)
+    assert power >= 1100
+    shift = 52 - power
+    n = halfToEven(top, bottom << -shift)
+    twoPositive(-shift)
+    positiveProduct(bottom, 1 << -shift)
+    roundedPositive(top, bottom << -shift)
+    atLeast(power + 1022, 2047, part)
+
+proof roundedPositive(top: int, bottom: int):
+    require top >= 0 and bottom > 0
+    ensure halfToEven(top, bottom) >= 0
+    q = top // bottom
+    assert q >= 0
+
+# Whether top / bottom is at least 2**power.
+fn atLeastTwo(top: Int, bottom: Int, power: int) -> bool:
+    require -1100 <= power <= 1100
+    ensure result == isAtLeast(top, bottom, power)
+    if power >= 0:
+        mut low = bottom.clone()
+        low.shiftLeft(power)
+        return not top.before(low)
+    mut high = top.clone()
+    high.shiftLeft(-power)
+    return not high.before(bottom)
+
+proof twoPositive(n: int):
+    require n >= 0
+    ensure (1 << n) > 0 and (1 << n) == bits.two(n)
+    assert (1 << n) == bits.two(n)
+
+# halfToEven of two numbers.
+fn rounded(num: Int, den: Int) -> Int:
+    require 0 <= num and 0 < den
+    ensure result == halfToEven(num, den) and result >= 0
+    mut d = divide(num, den)
+    proof:
+        restIs(num, den, d.quotient, d.rest)
+        assert d.quotient >= 0:
+            if d.quotient < 0:
+                atLeast(-1, d.quotient, den)
+    mut twice = d.rest.clone()
+    twice.shiftLeft(1)
+    proof:
+        assert bits.two(1) == 2
+        assert twice == 2 * d.rest
+    mut q = d.quotient.replace(Int.of(0))
+    mut up = den.before(twice)
+    if not up and not twice.before(den):
+        up = q.bit(0)
+        proof:
+            assert bits.two(1) == 2 and bits.two(0) == 1
+            bits.bothLow(q, 1)
+            assert q >> 0 == q
+    if up:
+        q.add(Int.of(1))
+    return q
