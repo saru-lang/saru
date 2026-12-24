@@ -102,6 +102,15 @@ func (c *compiler) machine(v *ir.Value) {
 		}
 		return 16
 	}
+	// given gives a register for the value. A constant is part of the
+	// instruction, so a register that another use of it has may be taken here.
+	given := func() reg {
+		if x := v.Args[1]; x.Op == ir.Const && x.Imm != 0 {
+			c.make(x, 15)
+			return 15
+		}
+		return c.in(v.Args[1], 15)
+	}
 	switch v.Sym {
 	case "get":
 		c.out(v, func(d reg) {
@@ -112,16 +121,16 @@ func (c *compiler) machine(v *ir.Value) {
 			}
 		})
 	case "put":
-		c.str(c.in(v.Args[1], 15), c.in(v.Args[0], 16), at/8)
+		c.str(given(), c.in(v.Args[0], 16), at/8)
 	case "count":
-		n, base := c.in(v.Args[1], 15), c.in(v.Args[0], 16)
+		n, base := given(), c.in(v.Args[0], 16)
 		c.ldr(17, base, at/8)
 		c.add(17, 17, n)
 		c.str(17, base, at/8)
 	case "observe":
 		c.out(v, func(d reg) { c.observeWord(d, place(c.in(v.Args[0], 16))) })
 	case "release":
-		c.release(c.in(v.Args[1], 15), place(c.in(v.Args[0], 16)))
+		c.release(given(), place(c.in(v.Args[0], 16)))
 	case "self":
 		c.out(v, func(d reg) { c.ldr(d, 28, heapSelf) })
 	case "end":
