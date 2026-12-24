@@ -29,6 +29,14 @@ func (s *search) first(kind, a, b int) bool {
 	return true
 }
 
+// deep says that a fact is as far from the claim as this attempt goes.
+func (s *search) deep(gen int) bool {
+	if gen >= s.limit {
+		s.held = true
+	}
+	return gen >= s.limit
+}
+
 type maker func(name string, gen int, step *kernel.Step) *result
 
 func (s *search) lemmaRound() (bool, *result) {
@@ -61,7 +69,7 @@ func (s *search) lemmaRound() (bool, *result) {
 		} else if s.env.Data[sort] == nil {
 			continue
 		}
-		if s.gens[id] >= s.limit {
+		if s.deep(s.gens[id]) {
 			continue
 		}
 		if r := try(fmt.Sprintf("differ:%d", f.Key()), s.gens[id]+1, &kernel.Step{Rule: rule, Hyps: []int{id}}); r != nil {
@@ -71,7 +79,7 @@ func (s *search) lemmaRound() (bool, *result) {
 	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
 		f := s.scope[id]
 		for _, c := range s.candidates(f, terms) {
-			if c.gen >= s.limit {
+			if s.deep(c.gen) {
 				continue
 			}
 			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
@@ -132,7 +140,7 @@ func (s *search) products(try maker) *result {
 			for _, j := range recent(bounds[p[1]]) {
 				name := fmt.Sprintf("mul:%d:%d", min(i, j), max(i, j))
 				gen := max(s.gens[i], s.gens[j])
-				if gen >= s.limit {
+				if s.deep(gen) {
 					continue
 				}
 				if r := try(name, gen+1, &kernel.Step{Rule: kernel.Product, Hyps: []int{i, j}}); r != nil {
@@ -187,7 +195,7 @@ func (s *search) expand(p known, try maker) *result {
 			if id, ok := s.byKey[kernel.Eq(f, s.eq.rootOf(f)).Key()]; ok {
 				gen = max(gen, s.gens[id])
 			}
-			if gen >= s.limit || s.lemmas[name] {
+			if s.lemmas[name] || s.deep(gen) {
 				continue
 			}
 			id, r := s.equate(f, m, gen)
@@ -265,7 +273,7 @@ func (s *search) define(k known, try maker) *result {
 		if r := s.told(k, try); r != nil {
 			return r
 		}
-		if s.env.Defs[t.Name].Shut && !ground(t) && k.gen+2 >= s.limit {
+		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}
 		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] {
@@ -289,14 +297,14 @@ func (s *search) define(k known, try maker) *result {
 			s.follow(t)
 			return give(kernel.Unfold, t, k.gen)
 		}
-		if k.gen < s.limit {
+		if !s.deep(k.gen) {
 			return give(kernel.Unfold, t, k.gen+1)
 		}
 	case kernel.OpAt:
 		for _, l := range s.eq.group(s.eq.rootOf(t.Args[0])) {
 			switch l.Op {
 			case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice:
-				if !s.first(-1, l.Key(), t.Args[1].Key()) {
+				if l.Op != kernel.OpSet && s.whole(l) || !s.first(-1, l.Key(), t.Args[1].Key()) {
 					continue
 				}
 				if r := give(kernel.ListRead, kernel.At(l, t.Args[1]), k.gen); r != nil {
@@ -309,7 +317,7 @@ func (s *search) define(k known, try maker) *result {
 			return r
 		}
 		for _, p := range s.eq.group(s.eq.rootOf(t.Args[0])) {
-			if (p.Op == kernel.OpField || p.Op == kernel.OpAt) && k.gen < s.limit {
+			if (p.Op == kernel.OpField || p.Op == kernel.OpAt) && !s.deep(k.gen) {
 				if r := give(kernel.RankPart, p, k.gen+1); r != nil {
 					return r
 				}

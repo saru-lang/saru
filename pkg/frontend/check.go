@@ -284,7 +284,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
 	self = c.resolve(t.Pos, self, true)
-	c.promises(c.made[self.Name].of, func(of *interfaceDecl) {
+	c.promises(c.entry(self), func(of *interfaceDecl) {
 		for _, p := range of.fns {
 			if t.Name != t.Self+"."+p.Name {
 				continue

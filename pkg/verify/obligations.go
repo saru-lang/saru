@@ -70,8 +70,12 @@ func (g *gen) about(visit func(s *core.Spec, by *core.Fn)) {
 // told adds to what is known of each def the laws that are for it. Only the
 // module that has the def looks further than these.
 func (g *gen) told(module string) *kernel.Env {
-	out := g.env
-	g.about(func(s *core.Spec, _ *core.Fn) {
+	out, kept := g.env, map[core.Pos]bool{}
+	g.about(func(s *core.Spec, _ *core.Fn) { kept[s.Pos] = true })
+	for _, s := range g.prog.Specs {
+		if s.About == "" || !kept[s.Pos] {
+			continue // nothing proves it
+		}
 		k, at := &kernel.Lemma{Whole: true}, env{}
 		for _, p := range s.Params {
 			at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
@@ -83,7 +87,7 @@ func (g *gen) told(module string) *kernel.Env {
 		}
 		out = admit(out, s.About, k)
 		out.Defs[s.About].Shut = g.prog.Def(s.About).Module != module
-	})
+	}
 	return out
 }
 

@@ -197,6 +197,15 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	if e.Name == "clone" {
 		return g.run(st, e.Args[0])
 	}
+	if e.Name == "swap" {
+		w := g.run(st, e.Args[2])
+		p := g.place(st, e.Args[0].Args[0])
+		g.prove(st, e.Pos, "the index is in range", inRange(p.term, v))
+		g.prove(st, e.Pos, "the index is in range", inRange(p.term, w))
+		st.assume(inRange(p.term, v), inRange(p.term, w))
+		g.write(st, p, kernel.Set(kernel.Set(p.term, v, kernel.At(p.term, w)), w, kernel.At(p.term, v)))
+		return nil
+	}
 	p := g.place(st, e.Args[0].Args[0])
 	switch e.Name {
 	case "append":

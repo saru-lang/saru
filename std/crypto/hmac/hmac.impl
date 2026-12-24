@@ -14,16 +14,9 @@ fn fill_short(mut out: bytes, short: bytes, pad: i64)
         if i < len(short) {
             v = short[i]
         }
-        assert 0 <= v and v < 256
-        proof bits.differ_fits(v, pad)
         let b = v ^ pad
-        assert 0 <= b and b < 256
-        assert b == (short[i] if i < len(short) else 0) ^ pad
         out.push(b)
-        assert [(short[j] if j < len(short) else 0) ^ pad for j in range(i + 1)]
-            == [(short[j] if j < len(short) else 0) ^ pad for j in range(i)] + [b]
     }
-    assert out == old(out) + [(short[i] if i < len(short) else 0) ^ pad for i in range(64)]
 }
 
 fn filled_key(key: bytes, pad: i64) -> bytes
@@ -34,16 +27,10 @@ fn filled_key(key: bytes, pad: i64) -> bytes
     let mut out: bytes = []
     if len(key) <= 64 {
         fill_short(mut out, key, pad)
-        assert out == [(key[i] if i < len(key) else 0) ^ pad for i in range(64)]
-        assert filled(key, pad) == out
         return out
     }
     let h = sha256.sha256(key)
-    assert len(h) == 32
     fill_short(mut out, h, pad)
-    assert h == sha256.sha256(key)
-    assert out == [(h[i] if i < len(h) else 0) ^ pad for i in range(64)]
-    assert filled(key, pad) == out
     return out
 }
 
@@ -56,67 +43,19 @@ fn hmac(key: bytes, data: bytes) -> bytes
     msg.append(inner_key)
     assert msg == inner_key
     msg.append(data)
-    assert msg == inner_key + data
-    assert inner_key == filled(key, 0x36)
     let inner = sha256.sha256(msg)
-    assert inner == sha256.sha256(filled(key, 0x36) + data)
     let outer_key = filled_key(key, 0x5c)
     let mut out: bytes = []
     out.reserve(64 + 32)
     out.append(outer_key)
     assert out == outer_key
     out.append(inner)
-    assert out == outer_key + inner
-    assert outer_key == filled(key, 0x5c)
     let res = sha256.sha256(out)
-    assert res == sha256.sha256(filled(key, 0x5c) + sha256.sha256(filled(key, 0x36) + data))
     return res
-}
-
-proof fn either_zero(a: int, b: int)
-    requires a >= 0 and b >= 0
-    ensures (bits.either(a, b) == 0) == (a == 0 and b == 0)
-{
-    proof bits.either_fits(a, b)
-    if a == 0 and b == 0 {
-        assert bits.either(a, b) <= a + b
-        assert bits.either(a, b) >= a
-        assert bits.either(a, b) == 0
-    } else {
-        assert a > 0 or b > 0
-        assert bits.either(a, b) >= a and bits.either(a, b) >= b
-        assert bits.either(a, b) != 0
-    }
 }
 
 proof fn square_zero(d: int)
     ensures (d * d == 0) == (d == 0)
-{
-    if d > 0 {
-        assert d * d >= 1
-    } else if d < 0 {
-        assert d * d >= 1
-    }
-}
-
-proof fn square_bounds(d: int)
-    requires -255 <= d and d <= 255
-    ensures 0 <= d * d and d * d <= 65025
-{
-    if d >= 0 {
-        assert 0 <= d and d <= 255
-        assert 0 <= d * d and d * d <= 255 * 255
-    } else {
-        assert -255 <= d and d < 0
-        assert 0 <= -d and -d <= 255
-        assert d * d == (-d) * (-d)
-        assert 0 <= d * d and d * d <= 255 * 255
-    }
-}
-
-proof fn all_step(a: bytes, b: bytes, i: int)
-    requires 0 <= i and i < len(a) and i < len(b)
-    ensures all(a[j] == b[j] for j in range(i + 1)) == (all(a[j] == b[j] for j in range(i)) and a[i] == b[i])
 {
 }
 
@@ -132,75 +71,23 @@ proof fn slice_elem_at(s: bytes, n: int, k: int)
 {
 }
 
-proof fn slice_take_equal(a: bytes, b: bytes, n: int, k: int)
-    requires 0 <= k and k <= n and n <= len(a) and n <= len(b)
-    requires a[:n] == b[:n]
-    ensures a[:k] == b[:k]
-{
-    proof slice_take(a, n, k)
-    proof slice_take(b, n, k)
-    assert a[:n][:k] == b[:n][:k]
-}
-
-proof fn same_prefix(a: bytes, b: bytes, n: int)
-    requires len(a) == len(b) and 0 <= n and n <= len(a)
-    ensures (a[:n] == b[:n]) == all(a[j] == b[j] for j in range(n))
-    decreases n
-{
-    if n == 0 {
-        assert a[:0] == "" and b[:0] == ""
-    } else {
-        proof same_prefix(a, b, n - 1)
-        proof all_step(a, b, n - 1)
-        assert a[:n] == a[:n - 1] + [a[n - 1]]
-        assert b[:n] == b[:n - 1] + [b[n - 1]]
-        if a[:n] == b[:n] {
-            proof slice_take_equal(a, b, n, n - 1)
-            assert a[:n - 1] == b[:n - 1]
-            proof slice_elem_at(a, n, n - 1)
-            proof slice_elem_at(b, n, n - 1)
-            assert a[:n][n - 1] == b[:n][n - 1]
-            assert a[n - 1] == b[n - 1]
-        }
-        if a[:n - 1] == b[:n - 1] and a[n - 1] == b[n - 1] {
-            assert a[:n] == b[:n]
-        }
-        assert all(a[j] == b[j] for j in range(n)) == (all(a[j] == b[j] for j in range(n - 1)) and a[n - 1] == b[n - 1])
-    }
-}
-
 fn same(a: bytes, b: bytes) -> bool
     implements same
 {
     if len(a) != len(b) {
-        assert a != b
         return False
     }
     let n = len(a)
     let mut diff: i64 = 0
     for i in range(n)
-        invariant 0 <= i <= n
         invariant 0 <= diff and diff < 65536
         invariant (diff == 0) == all(a[j] == b[j] for j in range(i))
     {
         let d = a[i] - b[i]
-        assert -255 <= d and d <= 255
-        proof square_bounds(d)
         let s = d * d
-        assert 0 <= s and s <= 65025
         proof square_zero(d)
-        assert (s == 0) == (a[i] == b[i])
         let nd = diff | s
-        assert nd == bits.either(diff, s)
-        proof bits.either_fits(diff, s)
-        assert 0 <= nd and nd < 65536
-        proof either_zero(diff, s)
-        assert (nd == 0) == (diff == 0 and s == 0)
-        proof all_step(a, b, i)
         diff = nd
     }
-    assert (diff == 0) == all(a[j] == b[j] for j in range(n))
-    proof same_prefix(a, b, n)
-    assert all(a[j] == b[j] for j in range(n)) == (a == b)
     return diff == 0
 }

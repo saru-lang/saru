@@ -148,6 +148,10 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		return r, nil
 	}
 	r.program = prog
+	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
+		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
+		return nil, fmt.Errorf("there is no function named %s", fn)
+	}
 	file := filepath.Join(dir, lockFile)
 	if o.Approved != "" {
 		file = o.Approved
@@ -235,7 +239,7 @@ func open(prog *core.Program) []*core.Diagnostic {
 	}
 	var out []*core.Diagnostic
 	for _, s := range prog.Specs {
-		if !met[s] {
+		if !met[s] && !s.Instance {
 			d := &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name}
 			if s.Law {
 				d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s))

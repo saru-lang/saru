@@ -116,6 +116,18 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	if len(e.Args) > 1 {
 		v = m.run(e.Args[1], at)
 	}
+	if e.Name == "swap" {
+		w := m.run(e.Args[2], at)
+		p := m.look(e.Args[0].Args[0], at)
+		for _, i := range []*Value{v, w} {
+			if i.I.Sign() < 0 || i.I.Cmp(big.NewInt(int64(len(p.Parts)))) >= 0 {
+				fail(e.Pos, "index out of range")
+			}
+		}
+		i, j := v.I.Int64(), w.I.Int64()
+		p.Parts[i], p.Parts[j] = p.Parts[j], p.Parts[i]
+		return &Value{}
+	}
 	p := m.look(e.Args[0].Args[0], at)
 	switch e.Name {
 	case "append":

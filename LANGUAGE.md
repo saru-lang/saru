@@ -51,7 +51,34 @@ law joining_adds(a: list[Account], b: list[Account]):   # true for all inputs
 - A `spec` that computes its answer can be used by its name in laws and other specs. One that judges cannot, because it has no single value.
 - A `spec` that computes may have a `check` ahead of its body, as `check len(d) == 32` of a digest. It is proved from the spec itself and known wherever the spec is used.
 
-A law can be for a def: `law twice_grows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`. Outside of its module such a def is known by these laws only and is not unfolded, which keeps proofs short.
+A law can be for a def: `law twice_grows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`. Outside of its module such a def is known by these laws only and is not unfolded, which keeps proofs short. If the def is for any type, as `max[T: cmp.Ordered]` is, the law has the same type parameters.
+
+### Any type that keeps some laws
+
+```python
+use std.cmp
+use std.slices
+
+type Version(major: int, minor: int)
+
+def Version.before(self, b: Version) -> bool:       # a method: v.before(w)
+    return self.major < b.major or self.major == b.major and self.minor < b.minor
+
+spec newest(versions: list[Version]) -> Version:
+    require len(versions) > 0
+    return slices.max(versions)
+```
+
+`slices.max` takes a list of any type `T` that keeps the laws of `cmp.Ordered`. An `interface` in a spec states such laws:
+
+```python
+interface Ordered:
+    spec before(self, b: Self) -> bool
+    law one_way(self, b: Self):
+        check not (self.before(b) and b.before(self))
+```
+
+A type keeps them if it has the defs of the interface, and its struct says `implements cmp.Ordered` and has the proofs. A `spec` in an interface asks for a def and for a `fn` that computes it. Numbers, `bool` and `bytes` implement `cmp.Ordered` already.
 
 `private` before a `def`, `type`, `const`, `fn`, `struct`, `enum` or `interface` keeps the name within its module, in both kinds of file.
 
@@ -103,7 +130,7 @@ proof fn joining_adds(a: list[Account], b: list[Account])
 - A shift is by 0 to 62 bits, or to 63 for a `u64`. `a << n` is `a * 2**n` and has to fit in its type, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/math/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
 - `==` compares values of any type, sequences by their elements.
 - A list of numbers written out, as in `let keys: view [u32] = [0x428a2f98, 0x71374491]`, is part of the program, and a view of it takes no time to make.
-- Sequences have `push`, `append`, `pop`, `clear` and `reserve`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
+- Sequences have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a sequence.
 - A `def`, `all`, `any`, `sum`, `in`, `a if c else b` and lists with `for` belong to contracts and proofs. Code that runs uses loops, `parallel` and a `fn` that says `ensures result == NAME(...)` for a def it needs.
 
 ### Floats
@@ -198,7 +225,7 @@ fn smaller_first[T: Ordered](a: T, b: T) -> bool
 - `private` fields can be used only by the methods of the struct.
 - `always` states what is true of every value outside its methods. It is proved for each method that makes or changes a value and may be used everywhere.
 - `model` is what a value stands for in contracts. Callers reason about `model(x)` and never about the fields.
-- An interface has functions, their contracts and laws. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+- An interface has functions, their contracts and laws. Generic code is proved once, for every type that keeps the laws. There is no inheritance. Declare an interface in the spec if specs speak of it, and in an `.impl` file otherwise.
 - A function without `self` is called on the type, as in `Counter.new()`, or `T.start()` for a type parameter.
 - A type that implements an `owned interface` may hold sequences, so a value of type `T` moves and is not copied.
 

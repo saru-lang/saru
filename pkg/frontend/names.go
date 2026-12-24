@@ -34,8 +34,43 @@ type context struct {
 	args map[string]*core.Type
 }
 
+// builtinTypes are the types that the language has by itself. Their methods
+// have the same name in every module.
+var builtinTypes = map[string]*core.Type{
+	"int": integer, "bool": boolean, "float": float, "bytes": ownBytes,
+	"i64": word64, "u64": long, "u8": octet, "u16": {Kind: core.U16}, "u32": {Kind: core.U32},
+}
+
+// methodsOf gives the name that the methods of a type of the language itself
+// go by, in specs or in code that runs.
+func methodsOf(t *core.Type, machine bool) string {
+	for _, n := range []string{"bool", "float", "bytes", "int", "i64", "u64", "u8", "u16", "u32"} {
+		of := builtinTypes[n]
+		if !machine {
+			of = of.Logic()
+		} else if t.Kind == core.Slice {
+			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
+		}
+		if core.Same(of, t) {
+			return n
+		}
+	}
+	return ""
+}
+
+// entry finds the declaration that says what a type implements.
+func (c *checker) entry(t *core.Type) *typeEntry {
+	if t.Kind == core.Named {
+		return c.made[t.Name].of
+	}
+	return c.types[methodsOf(t, true)]
+}
+
+// std says whether a module belongs to the standard library.
+func (m *module) std() bool { return m.pkg == nil || m.pkg.Std }
+
 func (m *module) full(name string) string {
-	if m.path == "" {
+	if of, _, _ := strings.Cut(name, "."); m.path == "" || builtinTypes[of] != nil {
 		return name
 	}
 	return m.prefix + "." + name
@@ -74,6 +109,12 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	}
 	if t.Kind != core.Named {
 		return t
+	}
+	if b := builtinTypes[t.Name]; b != nil {
+		if !machine {
+			b = b.Logic()
+		}
+		return b
 	}
 	if a := c.at.args[t.Name]; a != nil {
 		if !machine {
@@ -276,13 +317,23 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 				if c.opaque[args[i].Name] == want {
 					return
 				}
-			} else if m := c.made[args[i].Name]; args[i].Kind == core.Named && m.of != nil && m.of.machine != nil {
-				for _, n := range m.of.machine.implements {
+			} else if e := c.entry(args[i]); e != nil && e.machine != nil {
+				for _, n := range e.machine.implements {
 					ok := false
-					c.in(context{m.of.machine.mod, nil}, func() { ok = c.interfaceOf(&n) == want })
+					c.in(context{e.machine.mod, nil}, func() { ok = c.interfaceOf(&n) == want })
 					if ok {
 						return
 					}
+				}
+			}
+			// A spec needs only the meaning of it.
+			name := methodsOf(args[i], false)
+			if e := c.made[args[i].Name].of; name == "" && e != nil {
+				name = e.name
+			}
+			if mathematical(args[i]) || args[i].Kind == core.Named && args[i].Spec == "" {
+				if name != "" && !slices.ContainsFunc(want.defs, func(d *defDecl) bool { return c.defs[name+"."+d.Name] == nil }) {
+					return
 				}
 			}
 			core.Fail(pos, "type", "%s does not implement %s", args[i], want.name)

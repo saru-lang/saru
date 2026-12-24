@@ -76,15 +76,30 @@ type Options struct {
 // cannot be proved takes the longest.
 const patience = 4
 
+// Named says whether full, such as "map.Map[K, V].find", is what a person means
+// by name, such as "find" or "Map.find".
+func Named(full, name string) bool {
+	var plain strings.Builder
+	depth := 0
+	for _, c := range full {
+		switch {
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+		case depth == 0:
+			plain.WriteRune(c)
+		}
+	}
+	return strings.HasSuffix("."+plain.String(), "."+name)
+}
+
 // Verify proves every obligation. The kernel checks each proof whatever its
 // origin.
 func Verify(prog *core.Program, opt Options) (*Report, error) {
 	todo := Obligations(prog, opt.StdProved)
 	if opt.Only != "" {
-		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
-			name, _, _ := strings.Cut(o.Fn, "[")
-			return name != opt.Only && !strings.HasSuffix(name, "."+opt.Only)
-		})
+		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !Named(o.Fn, opt.Only) })
 	}
 	for _, o := range todo {
 		for _, f := range o.Sequent.Assumptions() {

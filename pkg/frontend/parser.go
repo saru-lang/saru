@@ -18,6 +18,8 @@ type parser struct {
 	owner []typeParam
 	// promises says that an interface is being read, which gives no bodies.
 	promises bool
+	// extends says that the methods of a type of the language itself are read.
+	extends bool
 }
 
 // typeParam is a type parameter and the interface it must implement, if any.
@@ -89,6 +91,7 @@ type module struct {
 	specs      []*specDecl
 	fns        []*fnDecl
 	interfaces []*interfaceDecl
+	extended   []*typeDecl // what types of the language itself implement
 	consts     map[string]*core.Expr
 	hidden     map[string]bool    // the names that other modules cannot use
 	uses       map[string]token   // short name to module path
@@ -173,7 +176,12 @@ func (p *parser) name() token {
 
 // path parses a name that may start with the name of a module.
 func (p *parser) path() token {
-	t := p.name()
+	t := p.peek()
+	if builtinTypes[t.text] != nil && p.toks[p.at+1].text == "." {
+		p.next()
+	} else {
+		t = p.name()
+	}
 	if p.is(".") {
 		p.next()
 		t.text += "." + p.name().text
@@ -234,6 +242,8 @@ func (p *parser) typ(machine bool) *core.Type {
 		e := p.typ(machine)
 		p.expect("]")
 		return &core.Type{Kind: core.List, Elem: e}
+	case t.text == selfType && p.extends:
+		return p.self
 	case !reserved[t.text]:
 		p.at--
 		out := &core.Type{Kind: core.Named, Name: p.path().text}
@@ -371,6 +381,9 @@ func (p *parser) def(pos core.Pos, ghost bool) *defDecl {
 	d.Name = p.path().text
 	self := p.self
 	if of, _, ok := strings.Cut(d.Name, "."); ok {
+		if builtinTypes[of] != nil && !p.src.std() {
+			core.Fail(pos, "syntax", "only the standard library gives %s methods", of)
+		}
 		if self != nil {
 			core.Fail(pos, "syntax", "a method inside a type is written without the type's name")
 		}
@@ -481,6 +494,9 @@ func (p *parser) specFile() {
 			p.defBody(d)
 			callable(d.Pos, d.Name)
 			p.src.defs = append(p.src.defs, d)
+		case "interface":
+			p.at--
+			p.interfaceSpec()
 		case "service", "program":
 			p.service(t.pos, t.text)
 		case "spec", "law":
@@ -536,7 +552,7 @@ func (p *parser) specFile() {
 			callable(s.Pos, s.Name)
 			p.src.specs = append(p.src.specs, s)
 		default:
-			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec, law, service or program, found %q", t.text)
+			core.Fail(t.pos, "syntax", "expected use, const, type, def, spec, law, interface, service or program, found %q", t.text)
 		}
 	}
 }
@@ -624,6 +640,8 @@ func (p *parser) implFile() {
 			f := p.fn()
 			f.Extern, p.promises = true, false
 			p.src.fns = append(p.src.fns, f)
+		case builtinTypes[t.text] != nil:
+			p.extend()
 		default:
 			f := p.fn()
 			callable(f.Pos, f.Name)
@@ -652,6 +670,114 @@ func (p *parser) inside(name string, params []typeParam, run func()) {
 	p.self, p.owner = self, params
 	run()
 	p.self, p.owner = nil, nil
+}
+
+// extend reads "i64, u8 implements NAME { ... }", which gives types that the
+// language has by itself what an interface asks for.
+func (p *parser) extend() {
+	from := p.at
+	var names []string
+	for {
+		names = append(names, p.next().text)
+		if !p.accept(",") {
+			break
+		}
+	}
+	if t := p.peek(); !p.src.std() || !p.accept("implements") {
+		core.Fail(t.pos, "syntax", "expected fn or another declaration; only the standard library gives %s methods", p.toks[from].text)
+	}
+	of, at := p.path(), p.at
+	for _, n := range names {
+		p.at = at
+		if builtinTypes[n] == nil || n == "int" {
+			core.Fail(p.toks[from].pos, "type", "%s is no type of code that runs", n)
+		}
+		d := &typeDecl{decl: decl{mod: p.src, pos: p.toks[from].pos}, TypeDecl: &core.TypeDecl{Pos: p.toks[from].pos, Name: n}, implements: []token{of}}
+		p.extends = true
+		p.inside(n, nil, func() {
+			p.lines(func() {
+				f := p.fn()
+				f.Self, f.Name = n, n+"."+f.Name
+				p.src.fns = append(p.src.fns, f)
+			})
+		})
+		p.extends = false
+		p.src.extended = append(p.src.extended, d)
+	}
+}
+
+// interfaceSpec reads an interface in a spec file. What it asks for is indented:
+// a spec, which is a def and a fn that computes the same, a def or a law.
+func (p *parser) interfaceSpec() {
+	pos := p.next().pos
+	d := &interfaceDecl{decl: decl{mod: p.src, pos: pos}, name: p.name().text, owned: true}
+	p.expect(":")
+	p.promises = true
+	p.inside(selfType, nil, func() {
+		for p.peek().kind != 'e' && p.peek().pos.Col > pos.Col {
+			t := p.next()
+			switch t.text {
+			case "def", "spec":
+				f := p.def(t.pos, false)
+				d.defs = append(d.defs, f)
+				if t.text == "spec" {
+					d.fns = append(d.fns, computes(f))
+				}
+			case "law":
+				d.fns = append(d.fns, p.promisedLaw(t.pos))
+			default:
+				core.Fail(t.pos, "syntax", "an interface has specs, defs and laws, found %q", t.text)
+			}
+		}
+	})
+	p.promises = false
+	p.src.interfaces = append(p.src.interfaces, d)
+}
+
+// computes gives the fn that has to exist for a def of an interface.
+func computes(d *defDecl) *fnDecl {
+	f := &fnDecl{decl: decl{mod: d.mod, pos: d.Pos}, Fn: &core.Fn{Pos: d.Pos, Name: d.Name, Result: runs(d.Result)}}
+	call := node(core.Method, d.Pos)
+	for _, q := range d.Params {
+		f.Params = append(f.Params, core.Param{Name: q.Name, Type: runs(q.Type), Mode: unsettled})
+		v := node(core.Var, d.Pos)
+		v.Name = q.Name
+		call.Args = append(call.Args, v)
+	}
+	call.Name = d.Name
+	v := node(core.Var, d.Pos)
+	v.Name = "result"
+	f.Ensures = []*core.Expr{node(core.Eq, d.Pos, v, call)}
+	return f
+}
+
+// runs gives the type that code which runs has for one of specifications.
+func runs(t *core.Type) *core.Type {
+	switch {
+	case t.Kind == core.Int:
+		return word64
+	case core.Same(t, text):
+		return ownBytes
+	case t.Kind == core.List:
+		return &core.Type{Kind: core.Vec, Elem: runs(t.Elem)}
+	}
+	return t
+}
+
+func (p *parser) promisedLaw(pos core.Pos) *fnDecl {
+	f := &fnDecl{decl: decl{mod: p.src, pos: pos}, Fn: &core.Fn{Pos: pos, Proof: true, Result: nothing}}
+	f.Name = p.name().text
+	f.Params = p.params(false)
+	p.expect(":")
+	for p.accept("require") {
+		f.Requires = append(f.Requires, p.expr())
+	}
+	p.expect("check")
+	f.Ensures = append(f.Ensures, p.expr())
+	for p.accept("check") {
+		f.Ensures = append(f.Ensures, p.expr())
+	}
+	return f
 }
 
 func (p *parser) structure(pos core.Pos) {
@@ -714,19 +840,7 @@ func (p *parser) interfaces(pos core.Pos, owned bool) {
 				return
 			}
 			if p.accept("law") {
-				f := &fnDecl{decl: decl{mod: p.src, pos: t.pos}, Fn: &core.Fn{Pos: t.pos, Proof: true, Result: nothing}}
-				f.Name = p.name().text
-				f.Params = p.params(false)
-				p.expect(":")
-				for p.accept("require") {
-					f.Requires = append(f.Requires, p.expr())
-				}
-				p.expect("check")
-				f.Ensures = append(f.Ensures, p.expr())
-				for p.accept("check") {
-					f.Ensures = append(f.Ensures, p.expr())
-				}
-				d.fns = append(d.fns, f)
+				d.fns = append(d.fns, p.promisedLaw(t.pos))
 				return
 			}
 			if p.is("proof") {

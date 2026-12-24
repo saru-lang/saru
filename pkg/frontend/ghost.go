@@ -293,6 +293,13 @@ func (c *checker) proofCall(s *core.Stmt) {
 		} else {
 			r := c.ghost(duplicate(e.Args[0]), nil).Type
 			m := c.made[r.Name]
+			if of := methodsOf(r, false); of != "" {
+				if of == "int" {
+					of = "i64" // the laws of all whole numbers are the same
+				}
+				c.proofOf(s, e, c.fns[of+"."+e.Name], nil)
+				return
+			}
 			if r.Kind != core.Named {
 				core.Fail(e.Pos, "unknown-name", "%s has no methods", r)
 			}
@@ -357,10 +364,11 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		return
 	}
 	t := c.ghost(duplicate(e.Args[0]), nil).Type
-	if t.Kind != core.Named {
+	name := methodsOf(t, false)
+	if t.Kind != core.Named && name == "" {
 		core.Fail(e.Pos, "unknown-name", "%s has no methods in specs and proofs", t)
 	}
-	if d := c.prog.Type(t.Name); d.Opaque {
+	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		p := c.promisedDef(t, e.Name)
 		if p == nil {
 			core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a def named %s", t, e.Name)
@@ -368,7 +376,10 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		e.Kind, e.Name, e.Index = core.Call, p.Name, resolved
 		return
 	}
-	name := c.made[t.Name].of.name + "." + e.Name
+	if t.Kind == core.Named {
+		name = c.made[t.Name].of.name
+	}
+	name += "." + e.Name
 	if c.defs[name] == nil {
 		core.Fail(e.Pos, "unknown-name", "there is no def named %s", name)
 	}

@@ -210,6 +210,12 @@ func (c *checker) declareAll(m *module) {
 		}
 		variant(e, vs, d.Pos)
 	}
+	for _, d := range m.extended {
+		if c.types[d.Name] != nil {
+			core.Fail(d.Pos, "duplicate", "%s implements an interface already", d.Name)
+		}
+		c.types[d.Name] = &typeEntry{name: d.Name, machine: d}
+	}
 	for _, d := range m.interfaces {
 		n := m.full(d.name)
 		if c.interfaces[n] != nil || c.types[n] != nil || !capital(d.name) {
@@ -271,6 +277,11 @@ func (c *checker) checkAll(m *module) {
 	}
 	for _, d := range m.machine {
 		c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), true)
+		for _, n := range d.implements {
+			c.delivers(d, c.interfaceOf(&n))
+		}
+	}
+	for _, d := range m.extended {
 		for _, n := range d.implements {
 			c.delivers(d, c.interfaceOf(&n))
 		}
@@ -367,6 +378,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 			c.calls[d.Name] = append(c.calls[d.Name], c.called...)
 			c.promised[d.Name] = c.called
 			c.adoptDef(d, t, args)
+			c.lawsFor(t, args)
 		})
 	})
 	return d
@@ -377,7 +389,8 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	if s := c.prog.Spec(name); s != nil {
 		return s
 	}
-	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law, Instance: !c.general(args)}
+	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
+	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{t.mod, nil}))
 	c.prog.Specs = append(c.prog.Specs, s)
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
@@ -403,26 +416,49 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 			for _, e := range t.Checks {
 				s.Checks = append(s.Checks, c.ghost(duplicate(e), boolean))
 			}
-			c.about(s, t)
+			c.about(s, t, args)
 		})
 	})
 	return s
 }
 
 // about links a law to the def that it is for.
-func (c *checker) about(s *core.Spec, t *specDecl) {
+func (c *checker) about(s *core.Spec, t *specDecl, args []*core.Type) {
 	if t.about == nil {
 		return
 	}
 	d := c.defs[c.absolute(t.about.text)]
-	if d == nil || len(d.params) > 0 || len(t.params) > 0 {
-		core.Fail(t.about.pos, "unknown-name", "a law can be for a def without type parameters, and %s is none", t.about.text)
+	if d == nil {
+		core.Fail(t.about.pos, "unknown-name", "a law can be for a def or for a spec that computes, and %s is neither", t.about.text)
 	}
-	of := c.def(d, nil)
+	if !slices.EqualFunc(d.params, t.params, func(p, q typeParam) bool {
+		return p.name == q.name && (p.bound == nil) == (q.bound == nil) && (p.bound == nil || c.interfaceOf(q.bound) == c.boundOf(d, p))
+	}) {
+		core.Fail(t.about.pos, "signature", "a law for %s has the type parameters of %s", t.about.text, t.about.text)
+	}
+	of := c.def(d, args)
 	if !slices.EqualFunc(of.Params, s.Params, func(p, q core.Param) bool { return p.Name == q.Name && core.Same(p.Type, q.Type) }) {
 		core.Fail(t.about.pos, "signature", "a law for %s has the parameters of %s", t.about.text, t.about.text)
 	}
 	s.About = of.Name
+}
+
+func (c *checker) boundOf(d *defDecl, p typeParam) (of *interfaceDecl) {
+	c.in(context{d.mod, nil}, func() { of = c.interfaceOf(p.bound) })
+	return of
+}
+
+// lawsFor gives the laws for a def of any type their meaning for the types
+// that it is used with.
+func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
+	if len(args) == 0 {
+		return
+	}
+	for _, t := range d.mod.specs {
+		if t.about != nil && t.about.text == d.Name {
+			c.spec(t, args)
+		}
+	}
 }
 
 // specOnly keeps a specification from resting on what the implementer wrote.
@@ -447,7 +483,11 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", d.Name, of.name, what, name)
 	}
 	for _, f := range of.defs {
-		if c.defs[d.mod.full(d.Name+"."+f.Name)] == nil {
+		of := d.Name
+		if b := builtinTypes[of]; b != nil {
+			of = methodsOf(b.Logic(), false)
+		}
+		if c.defs[d.mod.full(of+"."+f.Name)] == nil {
 			missing("def", f.Name)
 		}
 	}
@@ -477,8 +517,8 @@ func (c *checker) promises(e *typeEntry, visit func(of *interfaceDecl)) {
 func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
 	of, short, method := strings.Cut(t.Name, ".")
 	e := c.types[t.mod.full(of)]
-	if !method || e == nil || t.self != nil {
-		return
+	if !method || e == nil || t.self != nil || builtinTypes[of] != nil {
+		return // delivers looks at those of the language's own types
 	}
 	c.promises(e, func(i *interfaceDecl) {
 		for _, p := range i.defs {

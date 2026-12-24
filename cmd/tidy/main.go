@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 
 var (
 	starts = regexp.MustCompile(`^(\s*)(?:private )?(proof fn|fn) (\w+)`)
+	owner  = regexp.MustCompile(`^(?:private )?struct (\w+)`)
 	lemma  = regexp.MustCompile(`^(?:private )?(?:proof fn|def) (\w+)`)
 	quoted = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`)
 	slow   = regexp.MustCompile(`(?m)^slow: ([\d.]+)s`)
@@ -57,7 +57,7 @@ func main() {
 	}
 	work := make(chan *job)
 	var wait sync.WaitGroup
-	for range min(len(jobs), max(1, runtime.NumCPU()*2/3)) {
+	for range min(len(jobs), max(1, 4)) {
 		wait.Go(func() {
 			dir := must(os.MkdirTemp("", "tidy"))
 			defer os.RemoveAll(dir)
@@ -108,7 +108,13 @@ func check(err error) {
 }
 
 func functions(file string, lines []string) (jobs []*job) {
+	in := ""
 	for i := 0; i < len(lines); i++ {
+		if m := owner.FindStringSubmatch(lines[i]); m != nil {
+			in = m[1] + "."
+		} else if lines[i] == "}" {
+			in = ""
+		}
 		m := starts.FindStringSubmatch(lines[i])
 		if m == nil {
 			continue
@@ -118,7 +124,11 @@ func functions(file string, lines []string) (jobs []*job) {
 		if open < 0 || shut < open {
 			continue
 		}
-		jobs = append(jobs, &job{file: file, name: m[3], from: i, to: i + shut + 1, proof: m[2] == "proof fn", lines: slices.Clone(lines[i : i+shut+1])})
+		name := m[3]
+		if m[1] != "" {
+			name = in + name
+		}
+		jobs = append(jobs, &job{file: file, name: name, from: i, to: i + shut + 1, proof: m[2] == "proof fn", lines: slices.Clone(lines[i : i+shut+1])})
 		i += shut
 	}
 	return jobs
@@ -308,7 +318,11 @@ func (w *worker) empty(j *job) {
 // whether there were any.
 func unused(lib, dir string) bool {
 	texts := map[string][]string{}
-	check(filepath.WalkDir(lib, func(p string, d os.DirEntry, err error) error {
+	root := lib
+	if _, err := os.Stat(filepath.Join(lib, "..", "examples")); err == nil {
+		root = filepath.Dir(lib) // the examples use lemmas too
+	}
+	check(filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err == nil && (strings.HasSuffix(p, ".impl") || strings.HasSuffix(p, ".spec")) {
 			texts[p] = strings.Split(string(must(os.ReadFile(p))), "\n")
 		}

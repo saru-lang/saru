@@ -24,7 +24,7 @@ import (
 	"github.com/saltbo/attest/std"
 )
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -68,7 +68,7 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
-	for _, p := range append(examples(t), "testdata/shapes") {
+	for _, p := range append(examples(t), "testdata/shapes", "testdata/order") {
 		t.Run(filepath.Base(p), func(t *testing.T) {
 			t.Parallel()
 			for _, d := range check(t, load(t, p)).Diagnostics {
@@ -289,6 +289,59 @@ fn wide(x: i64) -> i64 implements nothing { return 0 }`, "unknown-spec", ""},
 				t.Fatalf("got %s, counterexample %q", d, d.Counterexample)
 			}
 		})
+	}
+}
+
+func TestInterfacesInSpecs(t *testing.T) {
+	const ordered = `use std.cmp
+type Size(n: int)
+def Size.before(self, b: Size) -> bool: return self.n <= b.n
+`
+	for name, c := range map[string]struct {
+		spec, impl, code string
+	}{
+		"a law that does not hold": {ordered, `use std.cmp
+struct Size implements cmp.Ordered { n: i64
+fn before(self, b: Size) -> bool { return self.n <= b.n }
+proof fn one_way(self, b: Size) { }
+proof fn leads_on(self, b: Size, c: Size) { }
+proof fn decides(self, b: Size) { } }`, "unproved"},
+		"a law without a proof": {ordered, `use std.cmp
+struct Size implements cmp.Ordered { n: i64
+fn before(self, b: Size) -> bool { return self.n <= b.n } }`, "missing-method"},
+		"a type without an order": {`use std.slices
+type Size(n: int)
+spec least(xs: list[Size]) -> Size:
+    require len(xs) > 0
+    return slices.min(xs)`, "", "type"},
+		"methods for numbers":         {"def int.twice(self) -> int: return 2 * self", "", "syntax"},
+		"a law for other types":       {"def same[T](x: T) -> T: return x\nlaw l[U](x: U) for same: check same(x) == x", "", "signature"},
+		"a false law for any type":    {"def same[T](x: T) -> T: return x\nlaw l[T](x: T) for same: check same(x) != x", "proof fn l[T](x: T) implements l { }", "unproved"},
+		"a law that rests on itself":  {"def odd[T](x: T) -> int: return 1\nlaw l[T](x: T) for odd: check odd(x) == 2", "proof fn l[T](x: T) implements l { assert odd(x) == 2 }", "unproved"},
+		"a law that is left unproved": {"def one[T](x: T) -> int: return 1\nlaw l[T](x: T) for one: check one(x) == 1", "", "unimplemented-spec"},
+		"places that are not there":   {"", "fn turn(mut xs: [i64]) { xs.swap(0, 1) }", "unproved"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := check(t, map[string]string{"a.spec": c.spec, "a.impl": c.impl})
+			if r.OK || r.Diagnostics[0].Code != c.code {
+				t.Fatalf("got %v", r.Diagnostics)
+			}
+		})
+	}
+}
+
+// A name that stands for no function would otherwise look like one that is fine.
+func TestOnlyOneFunction(t *testing.T) {
+	dir := write(t, map[string]string{"a.impl": `struct Pair[T] { a: T
+fn first(self) -> i64 { return 9223372036854775807 + 1 } }
+fn fine() -> i64 { return 1 }`})
+	for name, ok := range map[string]bool{"first": false, "Pair.first": false, "fine": true} {
+		if r, err := CheckWith(dir, Options{Only: name}); err != nil || r.OK != ok {
+			t.Errorf("%s: %v, %v", name, r, err)
+		}
+	}
+	if _, err := CheckWith(dir, Options{Only: "second"}); err == nil {
+		t.Error("found a function that does not exist")
 	}
 }
 

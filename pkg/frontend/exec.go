@@ -354,7 +354,7 @@ func (c *checker) test(e *core.Expr) {
 }
 
 // builtins are the methods that values have by themselves.
-var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "reserve": true, "clone": true, "own": true, "replace": true}
+var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "reserve": true, "clone": true, "own": true, "replace": true, "swap": true}
 
 // execMethod turns a method call in code that runs into a call or a builtin.
 func (c *checker) execMethod(e *core.Expr) {
@@ -379,9 +379,13 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	e.Args[0] = r
 	t := r.Type
-	if t.Kind == core.Named {
+	if of := methodsOf(t, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
 		var f *core.Fn
-		if c.prog.Type(t.Name).Opaque {
+		if t.Kind != core.Named {
+			if d := c.fns[of+"."+e.Name]; !d.Proof {
+				f = c.fn(d, nil)
+			}
+		} else if c.prog.Type(t.Name).Opaque {
 			if f = c.promisedFn(t, e.Name); f != nil && f.Proof {
 				core.Fail(e.Pos, "ghost", "%s is a law, so only proof can use it", e.Name)
 			}
@@ -573,7 +577,11 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 			core.Fail(e.Pos, "type", "%s changes a variable, a field or an element", e.Name)
 		}
 		c.borrow(e.Args[0], nil)
-		if e.Name != "replace" && t.Kind != core.Vec {
+		if e.Name == "swap" {
+			if !t.IsSeq() {
+				core.Fail(e.Pos, "type", "swap changes two elements of a sequence, found %s", t)
+			}
+		} else if e.Name != "replace" && t.Kind != core.Vec {
 			core.Fail(e.Pos, "type", "%s changes the length, so it needs a sequence of its own, found %s", e.Name, t)
 		}
 	} else {
@@ -584,6 +592,8 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	switch e.Name {
 	case "push", "append", "reserve", "replace":
 		args = 2
+	case "swap":
+		args = 3
 	}
 	if len(e.Args) != args {
 		core.Fail(e.Pos, "type", "%s takes %d arguments, found %d", e.Name, args-1, len(e.Args)-1)
@@ -603,6 +613,8 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		}
 	case "reserve":
 		e.Args[1] = c.value(e.Args[1], word64)
+	case "swap":
+		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
 	case "pop":
 		e.Type = t.Elem
 	case "replace":

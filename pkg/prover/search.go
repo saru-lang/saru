@@ -62,6 +62,7 @@ type search struct {
 	steps   []pending
 	next    int
 	limit   int
+	held    bool // whether the limit kept anything back
 	bounds  map[*kernel.Term]*kernel.Bound
 	parts   map[*kernel.Term][]*kernel.Term
 	out     map[int]bool
@@ -107,20 +108,28 @@ func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
 // at everything with ever deeper unfolding.
 func deepen(env *kernel.Env, sq kernel.Sequent, m mode, effort int) *kernel.Step {
 	if m == usual && plain(sq.Goal) {
-		if p := attempt(env, sq, 1, plainOnly, effort); p != nil {
+		if p, _ := attempt(env, sq, 1, plainOnly, effort); p != nil {
 			return p
 		}
 	}
 	if m == usual {
 		for limit := 1; limit <= 2; limit++ {
-			if p := attempt(env, sq, limit, folded, effort/3); p != nil {
+			p, more := attempt(env, sq, limit, folded, effort/3)
+			if p != nil {
 				return p
+			}
+			if !more {
+				break
 			}
 		}
 	}
 	for limit := 1; limit <= maxGeneration; limit++ {
-		if p := attempt(env, sq, limit, m, effort); p != nil {
+		p, more := attempt(env, sq, limit, m, effort)
+		if p != nil {
 			return p
+		}
+		if !more {
+			break
 		}
 	}
 	return nil
@@ -153,7 +162,8 @@ func plain(t *kernel.Term) bool {
 	return true
 }
 
-func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) *kernel.Step {
+// attempt also says whether a higher limit would make a difference.
+func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) (*kernel.Step, bool) {
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
@@ -180,9 +190,9 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) 
 		end = s.run()
 	}
 	if end == nil {
-		return nil
+		return nil, s.held
 	}
-	return s.wrap(0, end).step
+	return s.wrap(0, end).step, false
 }
 
 func leaf(step *kernel.Step, uses ...int) *result {

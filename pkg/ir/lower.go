@@ -1158,8 +1158,8 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 		return nil
 	}
 	var given []*Value
-	if len(e.Args) > 1 {
-		given = l.value(e.Args[1])
+	for _, a := range e.Args[1:] {
+		given = append(given, l.value(a)...)
 	}
 	return l.apply(e, given)
 }
@@ -1195,6 +1195,15 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 	t := p.t.Elem
 	stride := l.spread(t).stride
 	switch e.Name {
+	case "swap":
+		at := func(i *Value) place {
+			return place{t: t, base: l.element(v[0], i, t), elem: t, at: upTo(l.words(t))}
+		}
+		a, b := at(given[0]), at(given[1])
+		x, y := l.get(a), l.get(b)
+		l.set(a, y)
+		l.set(b, x)
+		return nil
 	case "push":
 		v = l.room(v, l.op(Add, v[1], l.num(1)), t)
 		l.set(place{t: t, base: l.element(v[0], v[1], t), elem: t, at: upTo(l.words(t))}, given)
