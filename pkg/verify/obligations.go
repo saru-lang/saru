@@ -3,7 +3,6 @@ package verify
 import (
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 
@@ -444,10 +443,12 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		yes, no := st.fork(), st.fork()
 		yes.assume(c)
 		no.assume(kernel.Not(c))
-		g.block(s.Then, yes, rest)
-		g.block(s.Else, no, rest)
+		g.split(st, func(end func(*state)) {
+			g.block(s.Then, yes, end)
+			g.block(s.Else, no, end)
+		}, rest)
 	case core.Match:
-		g.match(s, st, rest)
+		g.split(st, func(end func(*state)) { g.match(s, st, end) }, rest)
 	case core.Break:
 		g.breaks[len(g.breaks)-1](st)
 	case core.Return:
@@ -516,24 +517,8 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	assigned(s.Then, changed)
 	at := st.fork()
 	for _, n := range sortedNames(changed) {
-		old, ok := at.env[n]
-		if !ok {
-			continue
-		}
-		v := g.fresh(n, old.Sort)
-		at.env[n] = v
-		delete(at.due, n)
-		if _, runs := g.fn.Locals[n]; !runs {
-			continue
-		}
-		t := g.fn.Locals[n].Type
-		if g.open(&core.Expr{Kind: core.Var, Name: n}) {
-			at.assume(g.held(v, t)...)
-		} else {
-			at.assume(g.stored(v, t)...)
-		}
-		if t.Kind == core.Slice && g.fn.Locals[n].Mode == core.MutRef {
-			at.assume(kernel.Eq(kernel.Len(v), kernel.Len(old)))
+		if at.env[n] != nil {
+			g.renew(at, n)
 		}
 	}
 	for _, e := range s.Invariants {
@@ -544,25 +529,20 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	body.assume(c)
 	after.assume(kernel.Not(c))
 	rank := g.meanings(s.Decreases, body.env)
-	// The list is cut off, for a loop in what follows must not write over the
-	// place of this one, which the next break needs.
-	g.breaks = append(slices.Clip(g.breaks), func(st *state) {
-		inside := g.breaks
-		g.breaks = inside[:len(inside)-1]
-		rest(st)
-		g.breaks = inside
-	})
-	g.block(s.Then, body, func(st *state) {
-		hold(st, "after an iteration")
-		if s.Hears {
-			return // what follows is proved of the case that it ends
+	g.split(st, func(end func(*state)) {
+		g.breaks = append(g.breaks, end)
+		g.block(s.Then, body, func(st *state) {
+			hold(st, "after an iteration")
+			if s.Hears {
+				return // what follows is proved of the case that it ends
+			}
+			g.prove(st, s.Decreases[0].Pos, "the loop ends", smaller(g.meanings(s.Decreases, st.env), rank))
+		})
+		g.breaks = g.breaks[:len(g.breaks)-1]
+		if !s.Expr.Endless() {
+			end(after)
 		}
-		g.prove(st, s.Decreases[0].Pos, "the loop ends", smaller(g.meanings(s.Decreases, st.env), rank))
-	})
-	g.breaks = g.breaks[:len(g.breaks)-1]
-	if !s.Expr.Endless() {
-		rest(after)
-	}
+	}, rest)
 }
 
 func assigned(b []*core.Stmt, out map[string]bool) {

@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"math"
@@ -83,6 +84,7 @@ type Term struct {
 	closed int8
 
 	settled bool
+	print   [sha256.Size]byte
 }
 
 func Var(name string, s Sort) *Term { return &Term{Op: OpVar, Sort: s, Name: name} }
@@ -634,5 +636,29 @@ func (t *Term) Settle() {
 	if t.Sort == Int {
 		t.Poly()
 	}
+	t.print = t.digest()
 	t.settled = true
+}
+
+// Print tells the term from every other one that is written in another way. The
+// term has to be settled.
+func (t *Term) Print() [sha256.Size]byte { return t.print }
+
+func (t *Term) digest() [sha256.Size]byte {
+	var room [512]byte
+	b := append(room[:0], byte(t.Op))
+	b = strconv.AppendInt(b, int64(t.Variant), 10)
+	b = strconv.AppendInt(append(b, ' '), int64(t.Index), 10)
+	b = append(append(b, ' '), t.Sort...)
+	b = append(append(b, 0), t.Name...)
+	b = append(b, 0)
+	if t.Num != nil {
+		b = t.Num.Append(b, 16)
+	}
+	b = append(b, 0)
+	b = strconv.AppendInt(b, int64(len(t.Args)), 10)
+	for _, a := range t.Args {
+		b = append(append(b, 0), a.print[:]...)
+	}
+	return sha256.Sum256(b)
 }
