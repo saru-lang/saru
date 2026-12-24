@@ -499,6 +499,9 @@ type Fn struct {
 	// take long, so that other tasks go on meanwhile.
 	On   map[string]Entry
 	Slow bool
+	// Embeds says that it gives a file of the package, which is as long as it
+	// promises.
+	Embeds bool
 	// Known says of a function that an interface promises that promises can
 	// speak of it, so that it has a value for all that it is given.
 	Known bool

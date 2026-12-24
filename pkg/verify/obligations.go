@@ -44,7 +44,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 	plain, blind := g.env, g.blind(rests)
 	told := map[bool]map[string]*kernel.Env{false: {}, true: {}}
 	for _, f := range prog.Fns {
-		if !f.Instance && !f.Extern && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
+		if !f.Instance && !f.Extern && !f.Embeds && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
 			low, base := humble[f.Pos], plain
 			if low {
 				base = blind

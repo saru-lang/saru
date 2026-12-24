@@ -20,6 +20,7 @@ type Library func(module string) map[string]string
 type Package struct {
 	Name  string // what tells it from the others, and "" for the package at hand
 	Files map[string]string
+	Data  map[string]string   // the files that embed may name
 	Needs map[string]*Package // by the name that a use line begins with
 	Std   bool                // whether this is a module of the standard library
 	Path  string              // of a module of the standard library: what use lines call it

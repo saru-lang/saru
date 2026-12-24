@@ -1779,7 +1779,7 @@ func (c *compiler) main(f *core.Fn) {
 	// owned lists the memory that the program itself has to free.
 	var owned [][2]*Value
 	keep := func(t *core.Type, v []*Value) {
-		if len(v) == 3 {
+		if t.Elem != nil && len(v) == 3 {
 			owned = append(owned, [2]*Value{v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride))})
 		}
 	}

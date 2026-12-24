@@ -161,7 +161,8 @@ type module struct {
 	uses       map[string]token   // short name to module path
 	seen       map[string]*module // what uses names
 	services   []*service
-	language   bool // whether it declares what belongs to the language
+	embedded   map[string]bool // the paths whose files the module has
+	language   bool            // whether it declares what belongs to the language
 }
 
 var reserved = map[string]bool{}
@@ -180,7 +181,7 @@ func init() {
 
 // builtin has the functions of the language whose names can also be given to
 // variables, fields and methods, because only a call with "(" means them.
-var builtin = map[string]bool{"set": true, "size": true, "hash": true}
+var builtin = map[string]bool{"set": true, "size": true, "hash": true, "embed": true}
 
 // callable refuses the name of such a function for another one, which nobody
 // could call.

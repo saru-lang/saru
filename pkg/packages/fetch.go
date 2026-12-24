@@ -3,6 +3,7 @@ package packages
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,9 +104,8 @@ func download(n Need, dir string) error {
 	}
 	// Only sources are kept.
 	files := map[string]string{}
-	for name, text := range s.files {
-		files[name] = text
-	}
+	maps.Copy(files, s.files)
+	maps.Copy(files, s.data)
 	if s.text != "" {
 		files[Manifest] = s.text
 	}

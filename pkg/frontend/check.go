@@ -158,7 +158,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
+	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Embeds: t.Embeds, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
 	if t.lazy && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}

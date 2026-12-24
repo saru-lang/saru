@@ -25,6 +25,12 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
 - A package cannot use `std.syscall`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.os`.
 
+## Files in a program
+
+`embed("logo.png")` in code is what a file of the package holds, as a `view Bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along.
+
+A proof knows how many bytes there are, but not which. `spec.sa` cannot name such a file.
+
 ## Functions as programs
 
 `saru build DIR FUNCTION` makes an executable of a function that `spec.sa` declares. An `int` parameter is read from an argument, a `Bytes` parameter from the file its argument names (`-` is standard input), and a last `List[int]` parameter from all remaining arguments. The result is printed.
