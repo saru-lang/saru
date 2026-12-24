@@ -687,7 +687,7 @@ func (c *checker) layouts() {
 		state[d.Name] = 1
 		for _, v := range d.Machine {
 			for _, f := range v.Fields {
-				if f.Type.Kind == core.Named {
+				if f.Type.Kind == core.Named && !f.Ghost {
 					visit(c.prog.Type(f.Type.Name))
 				}
 			}

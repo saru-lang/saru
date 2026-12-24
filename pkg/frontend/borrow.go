@@ -317,7 +317,7 @@ func (t *tracker) walk(e *core.Expr) {
 		}
 	}
 	for i, a := range e.Args {
-		if e.Kind != core.Call || !t.prog.Fn(e.Name).Params[i].Ghost {
+		if !t.prog.Unseen(e, i) {
 			t.walk(a)
 		}
 	}
@@ -454,8 +454,10 @@ func (t *tracker) unknown(of *core.Type) (names []string, sure bool) {
 		}
 		for _, v := range d.Machine {
 			for _, f := range v.Fields {
-				sure = sure || f.Mode == core.Ref
-				visit(f.Type)
+				if !f.Ghost {
+					sure = sure || f.Mode == core.Ref
+					visit(f.Type)
+				}
 			}
 		}
 	}

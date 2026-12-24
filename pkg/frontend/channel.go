@@ -231,3 +231,10 @@ func (c *checker) single(pos core.Pos, t *core.Type, why string) {
 		core.Fail(pos, "owner", "a %s is closed when its owner gives it up, so there is only one, and nothing that holds one can be %s", t, why)
 	}
 }
+
+// whole refuses to do with t what needs all that proofs know of its values.
+func (c *checker) whole(pos core.Pos, t *core.Type, why string) {
+	if c.prog.Partial(t) {
+		core.Fail(pos, "ghost", "a %s has a field that exists only in proofs, so when the program runs it cannot be %s", t, why)
+	}
+}

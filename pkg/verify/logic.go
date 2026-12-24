@@ -265,7 +265,9 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		}
 		var out []*kernel.Term
 		for i, f := range d.Machine[0].Fields {
-			out = append(out, g.stored(field(v, 0, i, sortOf(f.Type)), f.Type)...)
+			if !f.Ghost {
+				out = append(out, g.stored(field(v, 0, i, sortOf(f.Type)), f.Type)...)
+			}
 		}
 		return out
 	}

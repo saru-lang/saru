@@ -324,7 +324,7 @@ type Param struct {
 	Mode Mode
 	// Private fields belong to the methods of their type.
 	Private bool
-	// Ghost says that the parameter exists only in proofs.
+	// Ghost says that the parameter or field exists only in proofs.
 	Ghost bool
 }
 
@@ -671,7 +671,7 @@ func (p *Program) owns(t *Type, seen map[string]bool) bool {
 	}
 	for _, v := range p.types[t.Name].Machine {
 		for _, f := range v.Fields {
-			if f.Mode != Ref && p.owns(f.Type, seen) {
+			if f.Mode != Ref && !f.Ghost && p.owns(f.Type, seen) {
 				return true
 			}
 		}
@@ -699,7 +699,7 @@ func (p *Program) views(t *Type, seen map[string]bool) bool {
 	}
 	for _, v := range d.Machine {
 		for _, f := range v.Fields {
-			if f.Mode == Ref || p.views(f.Type, seen) {
+			if f.Mode == Ref || !f.Ghost && p.views(f.Type, seen) {
 				return true
 			}
 		}
@@ -729,6 +729,28 @@ func (p *Program) Receives(t *Type) bool {
 	return p.within(t, func(t *Type) bool { return t.Kind == Receiver }, map[string]bool{})
 }
 
+// Partial says whether a value of type t is or holds a struct with a field that
+// exists only in proofs, so that its memory does not tell all that it is.
+func (p *Program) Partial(t *Type) bool {
+	return p.within(t, func(t *Type) bool {
+		return t.Kind == Named && slices.ContainsFunc(p.types[t.Name].Machine, func(v Variant) bool {
+			return slices.ContainsFunc(v.Fields, func(f Param) bool { return f.Ghost })
+		})
+	}, map[string]bool{})
+}
+
+// Unseen says that the argument i of e exists only in proofs.
+func (p *Program) Unseen(e *Expr, i int) bool {
+	switch e.Kind {
+	case Call:
+		return p.Fn(e.Name).Params[i].Ghost
+	case Make:
+		m := p.types[e.Type.Name].Machine
+		return m != nil && m[e.Variant].Fields[i].Ghost
+	}
+	return false
+}
+
 // within looks for a type among those of the parts of a value. What a channel
 // carries is no part of its ends.
 func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) bool {
@@ -743,7 +765,7 @@ func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) boo
 	seen[t.Name] = true
 	for _, v := range p.types[t.Name].Machine {
 		for _, f := range v.Fields {
-			if p.within(f.Type, is, seen) {
+			if !f.Ghost && p.within(f.Type, is, seen) {
 				return true
 			}
 		}

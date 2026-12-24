@@ -80,6 +80,9 @@ func (c *checker) field(e *core.Expr, stored bool) {
 					}
 				}
 			}
+			if stored && f.Ghost && !c.proof {
+				core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
+			}
 			e.Index, e.Type = i, f.Type
 			return
 		}
@@ -240,6 +243,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		t := e.Args[0].Type
 		still(e.Pos, t)
 		c.single(e.Pos, t, "compared")
+		c.whole(e.Pos, t, "compared")
 		switch {
 		case t.IsInt():
 			numbers()
@@ -293,6 +297,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.look(e.Args[0])
 		still(e.Pos, e.Args[0].Type)
 		c.single(e.Pos, e.Args[0].Type, "hashed")
+		c.whole(e.Pos, e.Args[0].Type, "hashed")
 		e.Type = word64
 	case core.Is:
 		e.Args[0] = c.look(e.Args[0])
@@ -301,6 +306,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		fields := c.prog.Type(e.Type.Name).Machine[e.Variant].Fields
 		arity(e, len(fields))
 		for i, f := range fields {
+			if f.Ghost {
+				e.Args[i] = c.ghost(e.Args[i], f.Type)
+				continue
+			}
 			if f.Mode == core.Ref {
 				e.Args[i] = c.lend(e.Args[i], f.Type)
 				continue

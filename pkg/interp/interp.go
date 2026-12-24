@@ -340,6 +340,9 @@ func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
 	var err error
 	defer func() { ok = ok && err == nil }()
 	defer guard(&err)
+	if prog.Partial(t) {
+		return false
+	}
 	switch {
 	case t.Kind == core.Task:
 		return sound(prog, v, t.Elem)

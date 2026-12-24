@@ -725,7 +725,7 @@ func (p *parser) member(d *typeDecl, stores bool) {
 	private := p.is("private") && p.ahead(1).text == "fn" && p.private()
 	t, after := p.peek(), p.ahead(1).text
 	switch {
-	case p.is("fn") || p.is("impl") || p.is("proof"):
+	case p.is("fn") || p.is("impl") || p.is("proof") && (p.spec || p.ahead(2).text != ":"):
 		if p.spec && t.text != "fn" {
 			core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
 		}
@@ -755,7 +755,8 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		d.Model = p.expr()
 	case stores:
 		private := p.accept("private")
-		q := core.Param{Name: p.fresh().text, Private: private}
+		ghost := p.accept("proof")
+		q := core.Param{Name: p.fresh().text, Private: private, Ghost: ghost}
 		p.expect(":")
 		q.Type = p.typ()
 		d.Machine[0].Fields = append(d.Machine[0].Fields, q)
@@ -1290,8 +1291,8 @@ func (p *parser) stmt() []*core.Stmt {
 		e := p.expr()
 		p.out.needed(from)
 		s.Kind, s.Expr = core.Do, e
-		if p.ghost {
-			s.Ghost = true
+		s.Ghost = p.ghost
+		if p.ghost && (e.Kind != core.Field || !p.is("=") && !p.is("+=")) {
 			break
 		}
 		if e.Kind == core.Start && !p.spec {

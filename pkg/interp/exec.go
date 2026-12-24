@@ -108,6 +108,9 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		}
 		return out
 	}
+	if e.Kind == core.Make && m.prog.Partial(e.Type) {
+		panic(errPromised) // what proofs do to its fields is no part of a run
+	}
 	args := make([]*Value, len(e.Args))
 	for i, a := range e.Args {
 		args[i] = m.run(a, at)

@@ -58,7 +58,9 @@ func (t *text) within(s span, depth int) []*declaration {
 			}
 			d.word = word()
 		}
-		if at++; depth > 0 && !d.is("fn", "impl", "proof", "law", "invariant") {
+		if at++; depth > 0 && d.word == "proof" && at+1 < len(t.Words) && t.Words[at+1].Text == ":" {
+			d.word = "field"
+		} else if depth > 0 && !d.is("fn", "impl", "proof", "law", "invariant") {
 			d.word = "field"
 			if at--; word() == "self" {
 				d.word = "self"

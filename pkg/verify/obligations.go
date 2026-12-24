@@ -420,7 +420,8 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		rest(st)
 	case core.Assign:
 		if s.Ghost {
-			st.env[s.Place.Name] = g.meaning(s.Expr, st.env)
+			v := g.meaning(s.Expr, st.env)
+			g.write(st, g.place(st, s.Place), v)
 			rest(st)
 			return
 		}

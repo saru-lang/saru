@@ -366,7 +366,10 @@ func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Va
 	for i, v := range vs {
 		out[i] = core.Variant{Name: d.mod.full(v.Name)}
 		for _, f := range v.Fields {
-			f.Type = c.resolve(d.Pos, f.Type, machine)
+			f.Type = c.resolve(d.Pos, f.Type, machine && !f.Ghost)
+			if f.Ghost {
+				f.Type = f.Type.Logic()
+			}
 			noTasks(d.Pos, []*core.Type{f.Type})
 			if e := c.types[d.Name]; machine && e != nil && e.nameless {
 				// It holds no values of its own, but looks at those of others.

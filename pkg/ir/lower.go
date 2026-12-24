@@ -95,8 +95,9 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (func
 	return c.funcs, nil
 }
 
-// forget drops the parameters and arguments that exist only in proofs.
+// forget drops the parameters, fields and arguments that exist only in proofs.
 func forget(prog *core.Program) {
+	forgetFields(prog)
 	ghost := map[string][]bool{}
 	for _, f := range prog.Fns {
 		if !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {
@@ -124,6 +125,55 @@ func forget(prog *core.Program) {
 					}
 				}
 				e.Args = args
+			}
+		})
+	}
+}
+
+func forgetFields(prog *core.Program) {
+	type field struct {
+		at    int // where it is among those that stay
+		ghost bool
+	}
+	changed := map[string][]field{}
+	for _, d := range prog.Types {
+		if !d.Struct || d.Machine == nil || !slices.ContainsFunc(d.Machine[0].Fields, func(f core.Param) bool { return f.Ghost }) {
+			continue
+		}
+		v := core.Variant{Name: d.Machine[0].Name}
+		for _, f := range d.Machine[0].Fields {
+			changed[d.Name] = append(changed[d.Name], field{len(v.Fields), f.Ghost})
+			if !f.Ghost {
+				v.Fields = append(v.Fields, f)
+			}
+		}
+		d.Machine = []core.Variant{v}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	done := map[*core.Expr]bool{}
+	for _, f := range prog.Fns {
+		statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) {
+			if done[e] {
+				return
+			}
+			done[e] = true
+			switch e.Kind {
+			case core.Field:
+				if fields := changed[e.Args[0].Type.Name]; fields != nil {
+					e.Index = fields[e.Index].at
+				}
+			case core.Make:
+				if fields := changed[e.Type.Name]; fields != nil {
+					var args []*core.Expr
+					for i, a := range e.Args {
+						if !fields[i].ghost {
+							args = append(args, a)
+						}
+					}
+					e.Args = args
+				}
 			}
 		})
 	}

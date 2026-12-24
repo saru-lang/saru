@@ -741,7 +741,7 @@ func (c *checker) stmt(s *core.Stmt) {
 	if c.proof && (s.Kind == core.Let || s.Kind == core.Do) {
 		s.Ghost = true
 	}
-	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign || s.Kind == core.Break) {
+	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign && !s.Ghost || s.Kind == core.Break) {
 		core.Fail(s.Pos, "ghost", "a proof holds only names for values, calls of proofs, assert, if and match")
 	}
 	switch s.Kind {
@@ -773,6 +773,10 @@ func (c *checker) stmt(s *core.Stmt) {
 		}
 		s.Name = c.scope[s.Name].id
 	case core.Assign:
+		if s.Ghost && s.Place.Kind != core.Var {
+			c.assignField(s)
+			return
+		}
 		if s.Ghost {
 			b := c.lookup(s.Place)
 			if !b.ghost {
@@ -1133,6 +1137,33 @@ func (c *checker) alive(e *core.Expr) {
 	for _, a := range e.Args {
 		c.alive(a)
 	}
+}
+
+// assignField checks what a proof does to a field that exists only in proofs.
+func (c *checker) assignField(s *core.Stmt) {
+	for at := s.Place; at.Kind != core.Var; at = at.Args[0] {
+		if at.Kind != core.Field && (at.Kind != core.Index || calls(at.Args[1])) {
+			core.Fail(s.Pos, "ghost", "a proof changes only names of its own and fields that exist only in proofs")
+		}
+	}
+	defer func(outer bool) { c.proof = outer }(c.proof)
+	c.proof = true
+	s.Place = c.place(s.Place)
+	if e := s.Place; e.Kind != core.Field || !c.unseen(e) {
+		core.Fail(s.Pos, "ghost", "this exists when the program runs, so a proof cannot change it")
+	}
+	c.changes(s.Place)
+	s.Expr = c.ghost(s.Expr, s.Place.Type)
+}
+
+func calls(e *core.Expr) bool {
+	return e.Kind == core.Call || e.Kind == core.Method || slices.ContainsFunc(e.Args, calls)
+}
+
+// unseen says that the field of a struct that e reads exists only in proofs.
+func (c *checker) unseen(e *core.Expr) bool {
+	d := c.prog.Type(e.Args[0].Type.Name)
+	return d.Struct && d.Machine[0].Fields[e.Index].Ghost
 }
 
 func (c *checker) lookup(e *core.Expr) *binding {

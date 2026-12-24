@@ -29,13 +29,16 @@ func (g *gen) place(st *state, e *core.Expr) spot {
 		return spot{term: g.run(st, e)}
 	case core.Field:
 		p := g.place(st, e.Args[0])
-		if d := g.prog.Type(e.Args[0].Type.Name); !d.Struct {
+		d := g.prog.Type(e.Args[0].Type.Name)
+		if !d.Struct {
 			is := hasTag(p.term, e.Variant)
 			g.prove(st, e.Pos, "the value is "+core.Plain(d.Logic[e.Variant].Name), is)
 			st.assume(is)
 		}
 		t := field(p.term, e.Variant, e.Index, sortOf(e.Type))
-		st.assume(g.stored(t, e.Type)...)
+		if d.Machine == nil || !d.Machine[e.Variant].Fields[e.Index].Ghost {
+			st.assume(g.stored(t, e.Type)...)
+		}
 		return spot{p.root, append(p.path[:len(p.path):len(p.path)], hop{field: e.Index}), t}
 	}
 	p := g.place(st, e.Args[0])
@@ -137,7 +140,11 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 	}
 	args := make([]*kernel.Term, len(e.Args))
 	for i, a := range e.Args {
-		args[i] = g.run(st, a)
+		if g.prog.Unseen(e, i) {
+			args[i] = g.meaning(a, st.env)
+		} else {
+			args[i] = g.run(st, a)
+		}
 	}
 	out := g.apply(e, args, st.env)
 	claim := func(what string, f *kernel.Term) {
