@@ -91,7 +91,6 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	c.start()
 	for _, f := range funcs {
 		c.function(f)
-		c.Settle(0)
 	}
 	size := runtimeSize
 	for _, s := range c.order {
@@ -240,6 +239,7 @@ func (c *Compiler) function(f *ir.Func) {
 		c.late[i]() // which may add more
 	}
 	c.late = nil
+	c.Settle(0)
 }
 
 // Listing shows the code of a program before it becomes instructions.
