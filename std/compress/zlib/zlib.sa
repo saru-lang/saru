@@ -1,0 +1,66 @@
+use std.compress.flate
+use std.encoding.binary
+use std.hash.adler32
+
+impl read(s: Bytes, most: int) -> Result[Whole, Problem]:
+    if len(s) < 2:
+        return Err(Cut)
+    if s[0] % 16 != 8 or s[0] >= 128 or (s[0] * 256 + s[1]) % 31 != 0 or s[1] & 32 != 0:
+        return Err(Bad)
+    match take flate.read(s[2:], most):
+        case Err(why):
+            return Err(problem(why))
+        case Ok(whole):
+            mut w = whole
+            end = 2 + w.used
+            if end + 4 > len(s):
+                return Err(Cut)
+            if binary.big(s, end, 4) != adler32.sum(w.data):
+                return Err(Damaged)
+            data = w.data.replace([])
+            return Ok(Whole(data, end + 4))
+
+impl problem(why: flate.Problem) -> Problem:
+    return Cut if why is flate.Cut else TooLong if why is flate.TooLong else Bad
+
+impl write(data: Bytes) -> Bytes:
+    comp = flate.write(data)
+    sum = adler32.sum(data)
+    mut out: Bytes = []
+    out.reserve(2 + len(comp) + 4)
+    out.push(0x78)
+    out.push(0x9c)
+    out.append(comp)
+    out.append(binary.asBig(sum, 4))
+    if len(out) >= 0x1000000000000:
+        return out
+    proof:
+        s = out
+        n = len(data)
+        tail = binary.asBig(sum, 4)
+        assert len(tail) == 4
+        assert out == [0x78, 0x9c] + comp + tail
+        assert len(out) == 2 + len(comp) + 4
+        assert adler32.isSum(1)
+        adler32.staysSum(1, data)
+        assert adler32.isSum(sum)
+        assert 0 <= sum and sum < 0x100000000
+        binary.comesBack(sum, 4)
+        assert binary.big(tail, 0, 4) == sum
+        assert out[2:] == comp + tail
+        assert flate.read(comp, n) == Ok(flate.Whole(data, len(comp)))
+        assert len(comp) + len(tail) < 0x1000000000000
+        flate.readsNoMore(comp, tail, n)
+        assert flate.read(comp + tail, n) == Ok(flate.Whole(data, len(comp)))
+        assert flate.read(out[2:], n) == Ok(flate.Whole(data, len(comp)))
+        assert out[0] == 0x78 and out[1] == 0x9c
+        assert out[0] % 16 == 8 and out[0] < 128
+        assert (out[0] * 256 + out[1]) % 31 == 0
+        assert out[1] & 32 == 0
+        end = 2 + len(comp)
+        assert all(out[end + i] == tail[i] for i in range(4))
+        binary.bigSame(out, end, tail, 0, 4)
+        assert binary.big(out, end, 4) == sum
+        assert end + 4 == len(out)
+        assert read(out, n) == Ok(Whole(data, len(out)))
+    return out

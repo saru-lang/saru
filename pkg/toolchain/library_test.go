@@ -2,17 +2,21 @@ package toolchain
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	_ "embed"
 	"fmt"
 	"hash/adler32"
 	"hash/crc32"
 	"hash/crc64"
 	"hash/fnv"
+	"io"
 	"math"
 	"math/big"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -425,5 +429,99 @@ func TestSumsAreThoseOfGo(t *testing.T) {
 			t.Fatalf("%d bytes give %s, not %s", size, lines[min(n, len(lines)-1)], want)
 		}
 		n++
+	}
+}
+
+// The first byte of the input says what to do with the rest.
+const archives = `use std.compress.gzip
+use std.compress.zlib
+
+impl f(s: Bytes) -> Bytes:
+    if len(s) == 0:
+        return "".own()
+    rest = s[1:]
+    if s[0] == 'g':
+        return gzip.write(rest)
+    if s[0] == 'n':
+        return gzip.writeNamed(gzip.Header("a name", "a comment", 1000000000), rest)
+    if s[0] == 'z':
+        return zlib.write(rest)
+    if s[0] == 'G':
+        match take gzip.read(rest, 1000000):
+            case Ok(data):
+                return data
+            case Err(why):
+                return "failed".own()
+    match take zlib.read(rest, 1000000):
+        case Ok(whole):
+            mut out = whole
+            return out.data.replace([])
+        case Err(why):
+            return "failed".own()
+`
+
+func TestArchivesAreThoseOfGo(t *testing.T) {
+	exe, dir := program(t, archives, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), t.TempDir()
+	run := func(what byte, data []byte) []byte {
+		t.Helper()
+		file := filepath.Join(dir, "in")
+		if err := os.WriteFile(file, append([]byte{what}, data...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := output(t, exe, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(strings.TrimSuffix(out, "\n"))
+	}
+	packed := func(name string, data []byte) []byte {
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		w.Name = name
+		w.Write(data)
+		w.Close()
+		return b.Bytes()
+	}
+	r := rand.New(rand.NewSource(1))
+	noise := make([]byte, 70000)
+	r.Read(noise)
+	words := strings.Fields("a compiler proves that what is written comes back as it was before")
+	var text []byte
+	for len(text) < 300000 {
+		text = append(append(text, words[r.Intn(len(words))]...), ' ')
+	}
+	for _, data := range [][]byte{{}, {7}, []byte("hello hello hello hello"), noise, text, bytes.Repeat([]byte{0}, 200000)} {
+		for _, what := range []byte("gn") {
+			g, err := gzip.NewReader(bytes.NewReader(run(what, data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(g); err != nil || !bytes.Equal(got, data) || what == 'n' && (g.Name != "a name" || g.Comment != "a comment" || g.ModTime.Unix() != 1000000000) {
+				t.Errorf("Go reads something else from %d bytes, %v", len(data), err)
+			}
+		}
+		z, err := zlib.NewReader(bytes.NewReader(run('z', data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(z); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("Go reads something else from zlib of %d bytes, %v", len(data), err)
+		}
+		var b bytes.Buffer
+		w := zlib.NewWriter(&b)
+		w.Write(data)
+		w.Close()
+		if got := run('Z', b.Bytes()); !bytes.Equal(got, bytes.TrimSuffix(data, []byte("\n"))) {
+			t.Errorf("zlib of %d bytes gives %d", len(data), len(got))
+		}
+		if got := run('G', append(packed("x", data), packed("", data)...)); !bytes.Equal(got, slices.Concat(data, data)) {
+			t.Errorf("two members of %d bytes give %d", len(data), len(got))
+		}
+	}
+	whole := packed("name", []byte("hello hello hello hello"))
+	for i := range whole {
+		if got := run('G', whole[:i]); string(got) != "failed" {
+			t.Errorf("%d bytes of %d give %q", i, len(whole), got)
+		}
 	}
 }

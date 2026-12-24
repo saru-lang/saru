@@ -1,0 +1,751 @@
+use std.compress.flate
+use std.encoding.binary
+use std.hash.crc32
+
+impl member(s: Bytes, at: int, most: int) -> Result[Member, Problem]:
+    head = try opened(s, at)
+    start = head.next
+    proof:
+        assert all(0 <= b < 256 for b in s)
+        openedBounds(s, at)
+        assert 0 <= start and start <= len(s)
+    match take flate.read(s[start:], most):
+        case Err(why):
+            return Err(problem(why))
+        case Ok(whole):
+            mut w = whole
+            data = w.data.replace([])
+            proof:
+                flate.staysWithin(s[start:], most)
+                assert 0 < w.used and w.used <= len(s) - start
+            end = start + w.used
+            if end + 8 > len(s):
+                return Err(Cut)
+            if binary.little32(s, end) != crc32.sum(data)
+                    or binary.little32(s, end + 4) != len(data) % 0x100000000:
+                return Err(Damaged)
+            mut h = head
+            header = h.header.replace(Header("", "", 0))
+            return Ok(Member(header, data, end + 8))
+
+proof openedBounds(s: Bytes, at: int):
+    require 0 <= at and at <= len(s) and all(0 <= b < 256 for b in s)
+    require opened(s, at) is Ok
+    ensure at < opened(s, at).value.next and opened(s, at).value.next <= len(s)
+    if at + 10 > len(s):
+        assert opened(s, at) == Err(Cut)
+        assert false
+    has = s[at + 3]
+    if s[at] != 0x1f or s[at + 1] != 0x8b or s[at + 2] != 8 or has >= 32:
+        assert opened(s, at) == Err(Bad)
+        assert false
+    if has & 4 != 0 and at + 12 > len(s):
+        assert opened(s, at) == Err(Cut)
+        assert false
+    if has & 4 != 0:
+        binary.fits(s, at + 10, 2)
+        assert 0 <= binary.little(s, at + 10, 2)
+        assert binary.little(s, at + 10, 2) < 0x10000
+    more = at + 10 + (2 + binary.little(s, at + 10, 2) if has & 4 != 0 else 0)
+    assert at + 10 <= more
+    if more > len(s):
+        assert opened(s, at) == Err(Cut)
+        assert false
+    match textIf(has & 8 != 0, s, more):
+        case Err(why):
+            assert opened(s, at) == Err(why)
+            assert false
+        case Ok(name):
+            textIfBounds(has & 8 != 0, s, more)
+            match textIf(has & 16 != 0, s, name.next):
+                case Err(why):
+                    assert opened(s, at) == Err(why)
+                    assert false
+                case Ok(comment):
+                    textIfBounds(has & 16 != 0, s, name.next)
+                    assert at < comment.next and comment.next <= len(s)
+                    if has & 2 == 0:
+                        assert opened(s, at)
+                            == Ok(
+                                Opened(
+                                    Header(name.text, comment.text, binary.little(s, at + 4, 4)),
+                                    comment.next
+                                )
+                            )
+                    else:
+                        if comment.next + 2 > len(s):
+                            assert opened(s, at) == Err(Cut)
+                            assert false
+                        if crc32.sum(s[at:comment.next]) % 65536
+                                != binary.little(s, comment.next, 2):
+                            assert opened(s, at) == Err(Damaged)
+                            assert false
+                        assert opened(s, at)
+                            == Ok(
+                                Opened(
+                                    Header(name.text, comment.text, binary.little(s, at + 4, 4)),
+                                    comment.next + 2
+                                )
+                            )
+
+proof textIfBounds(there: bool, s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require textIf(there, s, at) is Ok
+    ensure at <= textIf(there, s, at).value.next and textIf(there, s, at).value.next <= len(s)
+    if there:
+        assert textIf(there, s, at) == textAt(s, at)
+        textAtBounds(s, at)
+    else:
+        assert textIf(there, s, at) == Ok(Text("", at))
+
+proof textAtBounds(s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require textAt(s, at) is Ok
+    ensure at < textAt(s, at).value.next and textAt(s, at).value.next <= len(s)
+    decreases len(s) - at
+    if at >= len(s):
+        assert textAt(s, at) == Err(Cut)
+        assert false
+    if s[at] == 0:
+        assert textAt(s, at) == Ok(Text("", at + 1))
+    else:
+        assert textAt(s, at + 1) is Ok
+        textAtBounds(s, at + 1)
+        assert textAt(s, at)
+            == Ok(Text([s[at]] + textAt(s, at + 1).value.text, textAt(s, at + 1).value.next))
+        assert textAt(s, at).value.next == textAt(s, at + 1).value.next
+
+impl opened(s: Bytes, at: int) -> Result[Opened, Problem]:
+    if at + 10 > len(s):
+        return Err(Cut)
+    has = s[at + 3]
+    if s[at] != 0x1f or s[at + 1] != 0x8b or s[at + 2] != 8 or has >= 32:
+        return Err(Bad)
+    if has & 4 != 0 and at + 12 > len(s):
+        return Err(Cut)
+    proof:
+        assert all(0 <= b < 256 for b in s)
+        if has & 4 != 0:
+            assert at + 12 <= len(s)
+            binary.fits(s, at + 10, 2)
+            assert 0 <= binary.little(s, at + 10, 2)
+            assert binary.little(s, at + 10, 2) < 0x10000
+    mut more = at + 10
+    if has & 4 != 0:
+        more += 2 + binary.little16(s, at + 10)
+    if more > len(s):
+        return Err(Cut)
+    name = try textIf(has & 8 != 0, s, more)
+    proof:
+        textIfBounds(has & 8 != 0, s, more)
+        assert more <= name.next and name.next <= len(s)
+    comment = try textIf(has & 16 != 0, s, name.next)
+    proof:
+        textIfBounds(has & 16 != 0, s, name.next)
+        assert at <= comment.next and comment.next <= len(s)
+    mut n = name
+    mut c = comment
+    ntext = n.text.replace([])
+    ctext = c.text.replace([])
+    cnext = c.next
+    header = Header(ntext, ctext, binary.little32(s, at + 4))
+    if has & 2 == 0:
+        return Ok(Opened(header, cnext))
+    if cnext + 2 > len(s):
+        return Err(Cut)
+    if crc32.sum(s[at:cnext]) % 65536 != binary.little16(s, cnext):
+        return Err(Damaged)
+    return Ok(Opened(header, cnext + 2))
+
+impl textIf(there: bool, s: Bytes, at: int) -> Result[Text, Problem]:
+    return textAt(s, at) if there else Ok(Text("", at))
+
+impl textAt(s: Bytes, at: int) -> Result[Text, Problem]:
+    if at < 0 or at >= len(s):
+        return Err(Cut)
+    mut i = at
+    mut out: Bytes = []
+    while i < len(s) and s[i] != 0:
+        invariant 0 <= at and at <= i and i <= len(s)
+        invariant all(s[k] != 0 for k in range(at, i))
+        invariant out == s[at:i]
+        decreases len(s) - i
+        out.push(s[i])
+        i += 1
+    if i >= len(s):
+        proof:
+            textAtEnd(s, at)
+        return Err(Cut)
+    proof:
+        textAtZeroAt(s, at, i)
+    return Ok(Text(out, i + 1))
+
+proof textAtEnd(s: Bytes, at: int):
+    require 0 <= at and at <= len(s) and all(s[k] != 0 for k in range(at, len(s)))
+    ensure textAt(s, at) == Err(Cut)
+    decreases len(s) - at
+    if at < len(s):
+        assert s[at] != 0
+        textAtEnd(s, at + 1)
+        assert textAt(s, at) == Err(Cut)
+    else:
+        assert textAt(s, at) == Err(Cut)
+
+proof textAtZeroAt(s: Bytes, at: int, i: int):
+    require 0 <= at and at <= i and i < len(s)
+    require all(s[k] != 0 for k in range(at, i)) and s[i] == 0
+    ensure textAt(s, at) == Ok(Text(s[at:i], i + 1))
+    decreases i - at
+    if at == i:
+        assert textAt(s, at) == Ok(Text("", at + 1))
+        assert s[at:i] == ""
+    else:
+        assert s[at] != 0
+        textAtZeroAt(s, at + 1, i)
+        assert textAt(s, at) == Ok(Text([s[at]] + s[at + 1:i], i + 1))
+        assert [s[at]] + s[at + 1:i] == s[at:i]
+
+impl problem(why: flate.Problem) -> Problem:
+    return Cut if why is flate.Cut else TooLong if why is flate.TooLong else Bad
+
+impl read(s: Bytes, most: int) -> Result[Bytes, Problem]:
+    mut pos = 0
+    mut buf: Bytes = []
+    while true:
+        invariant 0 <= pos and pos <= len(s)
+        invariant len(buf) <= most
+        invariant members(s, pos, buf, most) == members(s, 0, "", most)
+        decreases len(s) - pos
+        proof:
+            assert all(0 <= b < 256 for b in s)
+            assert 0 <= most - len(buf) and most - len(buf) < 0x1000000000000
+        match take member(s, pos, most - len(buf)):
+            case Err(why):
+                proof:
+                    assert members(s, pos, buf, most) == Err(why)
+                return Err(why)
+            case Ok(one):
+                mut m = one
+                data = m.data.replace([])
+                next = m.next
+                proof:
+                    memberFits(s, pos, most - len(buf))
+                    memberBounds(s, pos, most - len(buf))
+                    assert pos < next and next <= len(s)
+                    assert len(data) <= most - len(buf)
+                if next >= len(s):
+                    if len(buf) == 0:
+                        proof:
+                            assert buf == ""
+                            assert members(s, pos, buf, most) == Ok(buf + data)
+                            assert buf + data == data
+                        return Ok(data)
+                    proof:
+                        beforeBuf = buf
+                    buf.append(data)
+                    proof:
+                        assert buf == beforeBuf + data
+                        assert members(s, pos, beforeBuf, most) == Ok(beforeBuf + data)
+                    return Ok(buf)
+                if next <= pos:
+                    proof:
+                        assert members(s, pos, buf, most) == Err(Bad)
+                    return Err(Bad)
+                proof:
+                    beforeBuf = buf
+                buf.append(data)
+                proof:
+                    assert buf == beforeBuf + data
+                    assert len(buf) <= most
+                    assert members(s, pos, beforeBuf, most) == members(s, next, buf, most)
+                pos = next
+
+proof memberFits(s: Bytes, at: int, most: int):
+    require 0 <= at
+        and at <= len(s)
+        and len(s) < 0x1000000000000
+        and 0 <= most
+        and most < 0x1000000000000
+    require all(0 <= b < 256 for b in s)
+    require member(s, at, most) is Ok
+    ensure len(member(s, at, most).value.data) <= most
+    match opened(s, at):
+        case Err(why):
+            assert member(s, at, most) == Err(why)
+            assert false
+        case Ok(head):
+            openedBounds(s, at)
+            match flate.read(s[head.next:], most):
+                case Err(why):
+                    assert member(s, at, most) == Err(problem(why))
+                    assert false
+                case Ok(whole):
+                    flate.staysWithin(s[head.next:], most)
+                    end = head.next + whole.used
+                    if end + 8 > len(s):
+                        assert member(s, at, most) == Err(Cut)
+                        assert false
+                    if binary.little(s, end, 4) != crc32.sum(whole.data)
+                            or binary.little(s, end + 4, 4) != len(whole.data) % 0x100000000:
+                        assert member(s, at, most) == Err(Damaged)
+                        assert false
+                    assert member(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
+                    assert member(s, at, most).value.data == whole.data
+
+proof memberBounds(s: Bytes, at: int, most: int):
+    require 0 <= at
+        and at <= len(s)
+        and len(s) < 0x1000000000000
+        and 0 <= most
+        and most < 0x1000000000000
+    require all(0 <= b < 256 for b in s)
+    require member(s, at, most) is Ok
+    ensure at < member(s, at, most).value.next and member(s, at, most).value.next <= len(s)
+    match opened(s, at):
+        case Err(why):
+            assert member(s, at, most) == Err(why)
+            assert false
+        case Ok(head):
+            openedBounds(s, at)
+            match flate.read(s[head.next:], most):
+                case Err(why):
+                    assert member(s, at, most) == Err(problem(why))
+                    assert false
+                case Ok(whole):
+                    flate.staysWithin(s[head.next:], most)
+                    assert 0 < whole.used
+                    end = head.next + whole.used
+                    if end + 8 > len(s):
+                        assert member(s, at, most) == Err(Cut)
+                        assert false
+                    if binary.little(s, end, 4) != crc32.sum(whole.data)
+                            or binary.little(s, end + 4, 4) != len(whole.data) % 0x100000000:
+                        assert member(s, at, most) == Err(Damaged)
+                        assert false
+                    assert member(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
+
+impl write(data: Bytes) -> Bytes:
+    n = len(data)
+    comp = flate.write(data)
+    crc = crc32.sum(data)
+    mut out: Bytes = []
+    out.reserve(10 + len(comp) + 8)
+    out.push(0x1f)
+    out.push(0x8b)
+    out.push(8)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0xff)
+    out.append(comp)
+    out.append(binary.asLittle(crc, 4))
+    out.append(binary.asLittle(n % 0x100000000, 4))
+    if len(out) >= 0x1000000000000:
+        return out
+    proof:
+        s = out
+        tail = binary.asLittle(crc, 4) + binary.asLittle(n % 0x100000000, 4)
+        assert len(binary.asLittle(crc, 4)) == 4
+        assert len(binary.asLittle(n % 0x100000000, 4)) == 4
+        assert len(tail) == 8
+        assert out == [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp + tail
+        assert len(out) == 10 + len(comp) + 8
+        assert crc32.sum(data) == crc32.update(0, crc32.ieee, data)
+        crc32.updateFits(0, crc32.ieee, data)
+        assert 0 <= crc and crc < 0x100000000
+        binary.comesBack(crc, 4)
+        binary.comesBack(n % 0x100000000, 4)
+        assert binary.little(binary.asLittle(crc, 4), 0, 4) == crc
+        assert binary.little(binary.asLittle(n % 0x100000000, 4), 0, 4) == n % 0x100000000
+        assert flate.read(comp, n) == Ok(flate.Whole(data, len(comp)))
+        assert len(comp) + len(tail) < 0x1000000000000
+        flate.readsNoMore(comp, tail, n)
+        assert flate.read(comp + tail, n) == Ok(flate.Whole(data, len(comp)))
+        assert out[10:] == comp + tail
+        assert out[0] == 0x1f and out[1] == 0x8b and out[2] == 8 and out[3] == 0
+        assert out[4] == 0 and out[5] == 0 and out[6] == 0 and out[7] == 0
+        littleZeros(out, 4, 4)
+        assert binary.little(out, 4, 4) == 0
+        assert opened(out, 0) == Ok(Opened(Header("", "", 0), 10))
+        assert opened(out, 0) is Ok
+        assert opened(out, 0).value.header == Header("", "", 0)
+        assert opened(out, 0).value.next == 10
+        assert flate.read(out[10:], n) == Ok(flate.Whole(data, len(comp)))
+        end = 10 + len(comp)
+        crcB = binary.asLittle(crc, 4)
+        lenB = binary.asLittle(n % 0x100000000, 4)
+        assert tail == crcB + lenB
+        assert out == (([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp) + tail)
+        assert end == len([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp)
+        assert all(out[end + i] == tail[i] for i in range(8)):
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, i)
+        assert all(out[end + i] == crcB[i] for i in range(4)):
+            assert tail[i] == crcB[i]
+            frontAt(crcB, lenB, i)
+        assert out[end] == crcB[0]
+                and out[end + 1] == crcB[1]
+                and out[end + 2] == crcB[2]
+                and out[end + 3] == crcB[3]:
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 0)
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 1)
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 2)
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 3)
+            assert tail[0] == crcB[0]
+                and tail[1] == crcB[1]
+                and tail[2] == crcB[2]
+                and tail[3] == crcB[3]
+        assert out[end + 4] == lenB[0]
+                and out[end + 5] == lenB[1]
+                and out[end + 6] == lenB[2]
+                and out[end + 7] == lenB[3]:
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 4)
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 5)
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 6)
+            concatAt([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp, tail, 7)
+            concatAt(crcB, lenB, 0)
+            concatAt(crcB, lenB, 1)
+            concatAt(crcB, lenB, 2)
+            concatAt(crcB, lenB, 3)
+            assert tail[5] == lenB[1]
+        littleSame4(out, end, crcB)
+        littleSame4(out, end + 4, lenB)
+        assert binary.little(out, end, 4) == crc
+        assert binary.little(out, end + 4, 4) == n % 0x100000000
+        assert crc32.sum(data) == crc
+        assert len(data) == n
+        assert end + 8 == len(out)
+        assert end + 8 <= len(out) and not (end + 8 > len(out))
+        memberWritten(out, data, Header("", "", 0), 10, len(comp), n)
+        assert member(out, 0, n) == Ok(Member(Header("", "", 0), data, len(out)))
+        assert member(out, 0, n).value.next >= len(out)
+        membersSingle(out, n)
+        assert members(out, 0, "", n) == Ok(data)
+        assert read(out, n) == Ok(data)
+    return out
+
+proof littleZeros(s: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s)
+    require all(s[at + k] == 0 for k in range(n))
+    ensure binary.little(s, at, n) == 0
+    decreases n
+    if n > 0:
+        binary.littleFront(s, at, n)
+        littleZeros(s, at + 1, n - 1)
+        assert s[at] == 0
+    else:
+        assert binary.little(s, at, n) == 0
+
+proof concatAt(a: Bytes, b: Bytes, k: int):
+    require 0 <= k and k < len(b)
+    ensure (a + b)[len(a) + k] == b[k]
+    decreases k
+    if k > 0:
+        concatAt(a, b, k - 1)
+
+proof frontAt(a: Bytes, b: Bytes, k: int):
+    require 0 <= k and k < len(a)
+    ensure (a + b)[k] == a[k]
+    pass
+
+proof littleSame4(s: Bytes, at: int, t: Bytes):
+    require 0 <= at and at + 4 <= len(s) and 4 <= len(t)
+    require s[at] == t[0] and s[at + 1] == t[1] and s[at + 2] == t[2] and s[at + 3] == t[3]
+    ensure binary.little(s, at, 4) == binary.little(t, 0, 4)
+    binary.littleFront(s, at, 4)
+    binary.littleFront(s, at + 1, 3)
+    binary.littleFront(s, at + 2, 2)
+    binary.littleFront(s, at + 3, 1)
+    binary.littleFront(t, 0, 4)
+    binary.littleFront(t, 1, 3)
+    binary.littleFront(t, 2, 2)
+    binary.littleFront(t, 3, 1)
+    assert binary.little(s, at + 4, 0) == 0 and binary.little(t, 4, 0) == 0
+    assert binary.little(s, at, 4)
+        == s[at] + 256 * (s[at + 1] + 256 * (s[at + 2] + 256 * s[at + 3]))
+    assert binary.little(t, 0, 4) == t[0] + 256 * (t[1] + 256 * (t[2] + 256 * t[3]))
+
+proof memberWritten(s: Bytes, data: Bytes, header: Header, head: int, used: int, most: int):
+    require 0 <= most and most < 0x1000000000000
+    require opened(s, 0) == Ok(Opened(header, head))
+    require flate.read(s[head:], most) == Ok(flate.Whole(data, used))
+    require head + used + 8 <= len(s)
+    require binary.little(s, head + used, 4) == crc32.sum(data)
+    require binary.little(s, head + used + 4, 4) == len(data) % 0x100000000
+    ensure member(s, 0, most) == Ok(Member(header, data, head + used + 8))
+    match opened(s, 0):
+        case Err(why):
+            assert false
+        case Ok(h):
+            assert h == Opened(header, head)
+            assert h.header == header and h.next == head
+            match flate.read(s[h.next:], most):
+                case Err(why):
+                    assert false
+                case Ok(whole):
+                    assert whole.data == data and whole.used == used
+                    end = h.next + whole.used
+                    assert end + 8 <= len(s)
+                    assert binary.little(s, end, 4) == crc32.sum(whole.data)
+                    assert binary.little(s, end + 4, 4) == len(whole.data) % 0x100000000
+                    assert member(s, 0, most) == Ok(Member(h.header, whole.data, end + 8))
+
+proof membersSingle(s: Bytes, most: int):
+    require 0 <= most and most < 0x1000000000000 and len(s) < 0x1000000000000
+    require member(s, 0, most) is Ok
+    require member(s, 0, most).value.next >= len(s)
+    ensure members(s, 0, "", most) == Ok(member(s, 0, most).value.data)
+    match member(s, 0, most):
+        case Err(why):
+            assert false
+        case Ok(one):
+            assert one.next >= len(s)
+            assert members(s, 0, "", most) == Ok("" + one.data)
+
+impl writeNamed(header: Header, data: Bytes) -> Bytes:
+    n = len(data)
+    comp = flate.write(data)
+    crc = crc32.sum(data)
+    mut out: Bytes = []
+    out.push(0x1f)
+    out.push(0x8b)
+    out.push(8)
+    out.push(24)
+    out.append(binary.asLittle(header.modified, 4))
+    out.push(0)
+    out.push(0xff)
+    out.append(header.name)
+    out.push(0)
+    out.append(header.comment)
+    out.push(0)
+    out.append(comp)
+    out.append(binary.asLittle(crc, 4))
+    out.append(binary.asLittle(n % 0x100000000, 4))
+    if len(out) >= 0x1000000000000:
+        return out
+    proof:
+        modB = binary.asLittle(header.modified, 4)
+        crcB = binary.asLittle(crc, 4)
+        lenB = binary.asLittle(n % 0x100000000, 4)
+        tail = crcB + lenB
+        prefix = [0x1f, 0x8b, 8, 24]
+        beforeName = prefix + modB + [0, 0xff]
+        beforeComment = beforeName + header.name + [0]
+        afterComment = [0] + comp + tail
+        headBytes = beforeName + header.name + [0] + header.comment + [0]
+        restAll = [0, 0xff] + header.name + [0] + header.comment + [0] + comp + tail
+        restName = [0] + header.comment + [0] + comp + tail
+        assert len(prefix) == 4
+        assert len(modB) == 4
+        assert len(beforeName) == 10
+        assert len(beforeComment) == 10 + len(header.name) + 1
+        assert len(tail) == 8
+        assert len(crcB) == 4
+        assert len(lenB) == 4
+        assert len(binary.asLittle(crc, 4)) == 4
+        assert len(binary.asLittle(n % 0x100000000, 4)) == 4
+        assert crc == crc32.sum(data)
+        assert n == len(data)
+        assert out == beforeName + header.name + restName
+        assert out == beforeComment + header.comment + afterComment
+        assert out == headBytes + comp + tail
+        assert crc32.sum(data) == crc32.update(0, crc32.ieee, data)
+        crc32.updateFits(0, crc32.ieee, data)
+        assert 0 <= crc and crc < 0x100000000
+        binary.comesBack(crc, 4)
+        binary.comesBack(n % 0x100000000, 4)
+        binary.comesBack(header.modified, 4)
+        assert binary.little(modB, 0, 4) == header.modified
+        assert binary.little(crcB, 0, 4) == crc
+        assert binary.little(lenB, 0, 4) == n % 0x100000000
+        assert flate.read(comp, n) == Ok(flate.Whole(data, len(comp)))
+        assert len(comp) + len(tail) < 0x1000000000000
+        flate.readsNoMore(comp, tail, n)
+        assert flate.read(comp + tail, n) == Ok(flate.Whole(data, len(comp)))
+        assert out[4] == modB[0] and out[5] == modB[1] and out[6] == modB[2] and out[7] == modB[3]:
+            inMiddle(prefix, modB, restAll, 0)
+            inMiddle(prefix, modB, restAll, 1)
+            inMiddle(prefix, modB, restAll, 2)
+            inMiddle(prefix, modB, restAll, 3)
+        littleSame4(out, 4, modB)
+        assert binary.little(out, 4, 4) == header.modified
+        assert all(out[10 + k] == header.name[k] for k in range(len(header.name))):
+            inMiddle(beforeName, header.name, restName, k)
+        assert all(out[10 + k] != 0 for k in range(len(header.name))):
+            assert header.name[k] != 0
+        assert out[10 + len(header.name)] == 0:
+            concatAt(beforeName + header.name, restName, 0)
+            assert restName[0] == 0
+        middle(beforeName, header.name, restName, 10)
+        textAtZeroAt(out, 10, 10 + len(header.name))
+        assert textAt(out, 10) == Ok(Text(header.name, 10 + len(header.name) + 1))
+        assert len(beforeComment) == 10 + len(header.name) + 1
+        assert out == beforeComment + header.comment + afterComment
+        assert all(
+            out[10 + len(header.name) + 1 + k] == header.comment[k]
+            for k in range(len(header.comment))
+        ):
+            assert len(beforeName) == 10
+            assert out == beforeName + header.name + [0] + header.comment + [0] + comp + crcB + lenB
+            commentAt(beforeName, header.name, header.comment, [0], comp, crcB, lenB, k)
+        assert all(out[10 + len(header.name) + 1 + k] != 0 for k in range(len(header.comment))):
+            assert header.comment[k] != 0
+        assert out[10 + len(header.name) + 1 + len(header.comment)] == 0:
+            concatAt(beforeComment + header.comment, afterComment, 0)
+            assert afterComment[0] == 0
+        middle(beforeComment, header.comment, afterComment, 10 + len(header.name) + 1)
+        textAtZeroAt(
+            out, 10 + len(header.name) + 1, 10 + len(header.name) + 1 + len(header.comment)
+        )
+        assert textAt(out, 10 + len(header.name) + 1)
+            == Ok(Text(header.comment, 10 + len(header.name) + 1 + len(header.comment) + 1))
+        headerLen = 10 + len(header.name) + 1 + len(header.comment) + 1
+        assert len(beforeComment + header.comment + [0]) == headerLen
+        assert out[0] == 0x1f and out[1] == 0x8b and out[2] == 8 and out[3] == 24
+        assert out[3] & 8 != 0 and out[3] & 16 != 0
+        assert out[3] & 4 == 0 and out[3] & 2 == 0
+        assert 10 + 10 <= len(out)
+        assert not (out[0] != 0x1f or out[1] != 0x8b or out[2] != 8 or out[3] >= 32)
+        assert not (out[3] & 4 != 0 and 12 > len(out))
+        assert (10 + (2 + binary.little(out, 10, 2) if out[3] & 4 != 0 else 0)) == 10
+        assert not (10 > len(out))
+        assert textIf(out[3] & 8 != 0, out, 10) == Ok(Text(header.name, 10 + len(header.name) + 1))
+        assert textIf(out[3] & 8 != 0, out, 10) is Ok
+        assert textIf(out[3] & 8 != 0, out, 10).value.text == header.name
+        assert textIf(out[3] & 8 != 0, out, 10).value.next == 10 + len(header.name) + 1
+        assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1)
+            == Ok(Text(header.comment, headerLen))
+        assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1) is Ok
+        assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1).value.text == header.comment
+        assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1).value.next == headerLen
+        assert Header(header.name, header.comment, header.modified) == header
+        assert not (out[3] & 2 != 0)
+        assert opened(out, 0) == Ok(Opened(header, headerLen))
+        assert out == headBytes + (comp + tail)
+        sliceAfter(headBytes, comp + tail)
+        assert out[headerLen:] == comp + tail
+        assert flate.read(out[headerLen:], n) == Ok(flate.Whole(data, len(comp)))
+        end = headerLen + len(comp)
+        assert len(headBytes) == headerLen
+        assert end == len(headBytes + comp)
+        assert all(out[end + i] == tail[i] for i in range(8)):
+            assert out == headBytes + comp + crcB + lenB
+            assert end == len(headBytes) + len(comp)
+            trailerAt(headBytes, comp, crcB, lenB, i)
+        assert out[end] == crcB[0]
+                and out[end + 1] == crcB[1]
+                and out[end + 2] == crcB[2]
+                and out[end + 3] == crcB[3]:
+            assert out == headBytes + comp + crcB + lenB
+            trailerAt(headBytes, comp, crcB, lenB, 0)
+            trailerAt(headBytes, comp, crcB, lenB, 1)
+            trailerAt(headBytes, comp, crcB, lenB, 2)
+            trailerAt(headBytes, comp, crcB, lenB, 3)
+            assert tail[0] == crcB[0]
+                and tail[1] == crcB[1]
+                and tail[2] == crcB[2]
+                and tail[3] == crcB[3]
+        assert out[end + 4] == lenB[0]:
+            assert out == headBytes + comp + crcB + lenB
+            trailerAt(headBytes, comp, crcB, lenB, 4)
+            assert len(crcB) == 4
+            tailByte4(crcB, lenB, 0)
+        assert out[end + 5] == lenB[1]:
+            assert out == headBytes + comp + crcB + lenB
+            trailerAt(headBytes, comp, crcB, lenB, 5)
+            assert len(crcB) == 4
+            tailByte4(crcB, lenB, 1)
+        assert out[end + 6] == lenB[2]:
+            assert out == headBytes + comp + crcB + lenB
+            trailerAt(headBytes, comp, crcB, lenB, 6)
+            assert len(crcB) == 4
+            tailByte4(crcB, lenB, 2)
+        assert out[end + 7] == lenB[3]:
+            assert out == headBytes + comp + crcB + lenB
+            trailerAt(headBytes, comp, crcB, lenB, 7)
+            assert len(crcB) == 4
+            tailByte4(crcB, lenB, 3)
+        littleSame4(out, end, crcB)
+        littleSame4(out, end + 4, lenB)
+        assert binary.little(out, end, 4) == crc
+        assert binary.little(out, end + 4, 4) == n % 0x100000000
+        assert crc32.sum(data) == crc and len(data) == n
+        assert end + 8 == len(out)
+        memberWritten(out, data, header, headerLen, len(comp), n)
+        assert member(out, 0, n) == Ok(Member(header, data, len(out)))
+    return out
+
+proof inMiddle(a: Bytes, b: Bytes, rest: Bytes, k: int):
+    require 0 <= k and k < len(b)
+    ensure (a + b + rest)[len(a) + k] == b[k]
+    frontAt(a + b, rest, len(a) + k)
+    concatAt(a, b, k)
+    assert (a + b + rest)[len(a) + k] == (a + b)[len(a) + k]
+
+proof middle(before: Bytes, s: Bytes, after: Bytes, n: int):
+    require n == len(before)
+    ensure (before + s + after)[n:n + len(s)] == s
+    pass
+
+proof commentAt(
+    p: Bytes, name: Bytes, comment: Bytes, r1: Bytes, r2: Bytes, r3: Bytes, r4: Bytes, k: int
+):
+    require len(p) == 10 and 0 <= k and k < len(comment)
+    ensure (p + name + [0] + comment + r1 + r2 + r3 + r4)[10 + len(name) + 1 + k] == comment[k]
+    a0 = p + name + [0]
+    e1 = a0 + comment
+    e2 = e1 + r1
+    e3 = e2 + r2
+    e4 = e3 + r3
+    e5 = e4 + r4
+    assert len(a0) == 10 + len(name) + 1
+    assert e5[10 + len(name) + 1 + k] == e4[10 + len(name) + 1 + k]:
+        frontAt(e4, r4, 10 + len(name) + 1 + k)
+    assert e4[10 + len(name) + 1 + k] == e3[10 + len(name) + 1 + k]:
+        frontAt(e3, r3, 10 + len(name) + 1 + k)
+    assert e3[10 + len(name) + 1 + k] == e2[10 + len(name) + 1 + k]:
+        frontAt(e2, r2, 10 + len(name) + 1 + k)
+    assert e2[10 + len(name) + 1 + k] == e1[10 + len(name) + 1 + k]:
+        frontAt(e1, r1, 10 + len(name) + 1 + k)
+    concatAt(a0, comment, k)
+    assert e1[len(a0) + k] == comment[k]
+
+proof sliceAfter(a: Bytes, b: Bytes):
+    ensure (a + b)[len(a):] == b
+    pass
+
+proof trailerAt(head: Bytes, comp: Bytes, crcB: Bytes, lenB: Bytes, k: int):
+    require 0 <= k and k < len(crcB) + len(lenB)
+    ensure (head + comp + crcB + lenB)[len(head) + len(comp) + k] == (crcB + lenB)[k]
+    base = head + comp
+    if k < len(crcB):
+        frontAt(base + crcB, lenB, len(base) + k)
+        concatAt(base, crcB, k)
+        frontAt(crcB, lenB, k)
+    else:
+        k2 = k - len(crcB)
+        concatAt(base + crcB, lenB, k2)
+        concatAt(crcB, lenB, k2)
+
+proof tailByte4(a: Bytes, b: Bytes, k: int):
+    require len(a) == 4 and 0 <= k and k < 4 and 4 <= len(b)
+    ensure (a + b)[4 + k] == b[k]
+    concatAt(a, b, k)
+    assert len(a) + k == 4 + k
+
+proof littleSame0(s: Bytes, at: int, t: Bytes, n: int):
+    require 0 <= n and at + n <= len(s) and n <= len(t)
+    require all(s[at + k] == t[k] for k in range(n))
+    ensure binary.little(s, at, n) == binary.little(t, 0, n)
+    littleSame(s, at, t, 0, n)
+
+proof littleSame(s: Bytes, at: int, t: Bytes, from: int, n: int):
+    require 0 <= n and at + n <= len(s) and from + n <= len(t)
+    require all(s[at + k] == t[from + k] for k in range(n))
+    ensure binary.little(s, at, n) == binary.little(t, from, n)
+    decreases n
+    if n > 0:
+        littleSame(s, at, t, from, n - 1)
+        assert s[at + n - 1] == t[from + n - 1]
