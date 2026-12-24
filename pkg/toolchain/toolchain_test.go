@@ -1363,7 +1363,8 @@ func TestMutants(t *testing.T) {
 	}
 	swaps := [][2]string{
 		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
-		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
+		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return None", "return Some(0)"},
+		{" is None", " is Some"}, {" is Some", " is None"}, {" is Ok", " is Err"}, {" is Err", " is Ok"}, {"Some(", "Some(1 + "}, {"Ok(", "Ok(1 + "},
 		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
 	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/tasks") {
