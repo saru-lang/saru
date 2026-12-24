@@ -1,0 +1,244 @@
+use std.crypto.rand
+use std.slices
+
+const factorLow = 4865540595714422341
+const factorHigh = 2549297995355413924
+const moreLow = 1442695040888963407
+const moreHigh = 6364136223846793005
+const cheapMultiplier = 0xda942042e4dd58b5
+
+struct Rand:
+    high: u64
+    low: u64
+
+    self = Rand(self.high * word + self.low)
+    invariant 0 <= self.state < bigWord
+
+    impl new(high: u64, low: u64) -> Rand:
+        return Rand(high, low)
+
+    impl unknown() -> Rand:
+        bytes = rand.read(16)
+        mut high: u64 = 0
+        mut low: u64 = 0
+        for i in range(8):
+            invariant 0 <= high < word and 0 <= low < word
+            high = (high * 256 + bytes[i]) % word
+            low = (low * 256 + bytes[i + 8]) % word
+        return Rand(high, low)
+
+    impl next(mut self) -> u64:
+        oldLow = self.low
+        oldHigh = self.high
+        proof:
+            before = self.state
+            assert before == oldHigh * word + oldLow
+        productLow = lowPart(oldLow, factorLow)
+        productHigh = highPart(oldLow, factorLow)
+        nextLow = (productLow + moreLow) % word
+        carry: u64 = 1 if nextLow < productLow else 0
+        nextHigh = (oldHigh * factorLow + oldLow * factorHigh + productHigh + moreHigh + carry)
+            % word
+        self.high = nextHigh
+        self.low = nextLow
+        proof:
+            assert oldLow * factorLow == productHigh * word + productLow
+            sumWithCarry(productLow, moreLow)
+            assert productLow + moreLow == carry * word + nextLow
+            assert self.state == nextHigh * word + nextLow
+            assert factor == factorHigh * word + factorLow
+            assert more == moreHigh * word + moreLow
+            middle = oldHigh * factorLow + oldLow * factorHigh + productHigh + moreHigh + carry
+            assert nextHigh == middle % word
+            assert middle == (middle // word) * word + nextHigh
+            assert before * factor + more
+                == (oldHigh * factorHigh + middle // word) * bigWord + nextHigh * word + nextLow
+            remainderOf(
+                before * factor + more,
+                bigWord,
+                oldHigh * factorHigh + middle // word,
+                nextHigh * word + nextLow
+            )
+            assert (before * factor + more) % bigWord == nextHigh * word + nextLow
+            assert self.state == stepped(before)
+            assert self.state // word == nextHigh
+            assert self.state % word == nextLow
+        shiftedHigh = nextHigh ^ nextHigh >> 32
+        once = lowPart(shiftedHigh, cheapMultiplier)
+        folded = once ^ once >> 48
+        answer = lowPart(folded, nextLow | 1)
+        proof:
+            assert answer == mixed(self.state)
+        return answer
+
+    impl below(mut self, n: u64) -> u64:
+        if n & (n - 1) == 0:
+            x = self.next()
+            return x & (n - 1)
+        mut x = self.next()
+        mut productLow = lowPart(x, n)
+        mut productHigh = highPart(x, n)
+        if productLow < n:
+            threshold = ((0 - n) % word) % n
+            if productLow < threshold:
+                for round in range(9223372036854775807):
+                    x = self.next()
+                    productLow = lowPart(x, n)
+                    productHigh = highPart(x, n)
+                    if productLow >= threshold:
+                        proof:
+                            assert productHigh == x * n // word
+                            assert productHigh < n
+                        return productHigh
+                return 0
+        proof:
+            assert productHigh == x * n // word
+            assert productHigh < n
+        return productHigh
+
+    impl unit(mut self) -> float:
+        value = self.next()
+        proof:
+            assert self.state == stepped(old(self).state)
+            assert value == mixed(self.state)
+            assert value % 0x20000000000000 == mixed(stepped(old(self).state)) % 0x20000000000000
+        return float(value % 0x20000000000000) * 1.1102230246251565e-16
+
+    impl shuffle[T](mut self, mut xs: List[T]):
+        n = len(xs)
+        for k in range(n - 1):
+            invariant len(xs) == n
+            invariant all(slices.count(xs, y) == slices.count(old(xs), y) for y in old(xs))
+            invariant all(y in old(xs) for y in xs)
+            i = n - 1 - k
+            j = self.below(i + 1)
+            proof:
+                assert 0 <= i < n and 0 <= j <= i
+                beforeSwap = xs
+            xs.swap(i, j)
+            proof:
+                assert all(slices.count(xs, y) == slices.count(beforeSwap, y) for y in old(xs)):
+                    swapKeepsCount(beforeSwap, i, j, y)
+                assert all(y in old(xs) for y in xs):
+                    if y in xs:
+                        swapKeepsMembers(beforeSwap, i, j, y)
+        proof:
+            assert all(slices.count(xs, y) == slices.count(old(xs), y) for y in old(xs) + xs):
+                if y in xs:
+                    pass
+
+    impl order(mut self, n: int) -> List[int]:
+        mut xs: List[int] = []
+        xs.reserve(n)
+        for i in range(n):
+            invariant len(xs) == i and all(xs[k] == k for k in range(i))
+            xs.push(i)
+        proof:
+            before = xs
+        self.shuffle(mut xs)
+        proof:
+            assert all(i in xs for i in range(n)):
+                assert before[i] == i
+                countOfRange(before, i)
+                inWhenCountPositive(xs, i)
+        return xs
+
+fn lowPart(x: u64, y: u64) -> u64:
+    ensure result == (x * y) % word
+    return (x * y) % word
+
+fn highPart(x: u64, y: u64) -> u64:
+    ensure result == (x * y) // word
+    return x * y >> 64
+
+proof sumWithCarry(x: int, y: int):
+    require 0 <= x < word and 0 <= y < word
+    ensure x + y == (1 if (x + y) % word < x else 0) * word + (x + y) % word
+    if x + y < word:
+        pass
+    else:
+        pass
+
+proof remainderOf(a: int, by: int, q: int, r: int):
+    require by > 0 and a == by * q + r and 0 <= r < by
+    ensure a // by == q and a % by == r
+    pass
+
+proof swapKeepsCount[T](xs: List[T], i: int, j: int, y: T):
+    require 0 <= i < len(xs) and 0 <= j < len(xs)
+    ensure slices.count(set(set(xs, i, xs[j]), j, xs[i]), y) == slices.count(xs, y)
+    slices.countSet(xs, i, xs[j], y)
+    mid = set(xs, i, xs[j])
+    assert mid[j] == xs[j]
+    slices.countSet(mid, j, xs[i], y)
+
+proof swapKeepsMembers[T](xs: List[T], i: int, j: int, y: T):
+    require 0 <= i < len(xs) and 0 <= j < len(xs)
+    ensure (y in set(set(xs, i, xs[j]), j, xs[i])) == (y in xs)
+    ys = set(set(xs, i, xs[j]), j, xs[i])
+    swapKeepsCount(xs, i, j, y)
+    if y in xs:
+        countWhenIn(xs, y)
+        inWhenCountPositive(ys, y)
+    if y in ys:
+        countWhenIn(ys, y)
+        inWhenCountPositive(xs, y)
+
+proof countWhenIn[T](xs: List[T], y: T):
+    require y in xs
+    ensure slices.count(xs, y) > 0
+    j = slices.index(xs, y).value
+    slices.countAppend(xs[:j], xs[j:], y)
+    slices.countParts(xs[j:], y)
+    assert xs[j:][0] == xs[j] and xs[j:][1:] == xs[j + 1:]
+    slices.countAppend([y], xs[j + 1:], y)
+    slices.countSingle(y, y)
+    countNotNegative(xs[:j], y)
+    countNotNegative(xs[j + 1:], y)
+
+proof countNotNegative[T](xs: List[T], y: T):
+    ensure slices.count(xs, y) >= 0
+    decreases len(xs)
+    if len(xs) > 0:
+        slices.countParts(xs, y)
+        countNotNegative(xs[1:], y)
+
+proof countOfRange(xs: List[int], i: int):
+    require all(xs[k] == k for k in range(len(xs))) and 0 <= i < len(xs)
+    ensure slices.count(xs, i) == 1
+    decreases len(xs)
+    last = len(xs) - 1
+    assert xs == xs[:last] + [xs[last]]
+    slices.countAppend(xs[:last], [xs[last]], i)
+    assert all(xs[k] == k for k in range(last))
+    if i == last:
+        assert all(x != i for x in xs[:last])
+        countZeroWhenAbsent(xs[:last], i)
+        assert xs[last] == i
+        slices.countSingle(i, i)
+    else:
+        assert i < last
+        countOfRange(xs[:last], i)
+        assert xs[last] != i
+        slices.countSingle(xs[last], i)
+
+proof countZeroWhenAbsent(xs: List[int], y: int):
+    require all(x != y for x in xs)
+    ensure slices.count(xs, y) == 0
+    decreases len(xs)
+    if len(xs) > 0:
+        slices.countParts(xs, y)
+        assert xs[0] != y
+        slices.countSingle(xs[0], y)
+        assert all(x != y for x in xs[1:])
+        countZeroWhenAbsent(xs[1:], y)
+
+proof inWhenCountPositive[T](xs: List[T], y: T):
+    require slices.count(xs, y) > 0
+    ensure y in xs
+    decreases len(xs)
+    if len(xs) > 0:
+        if xs[len(xs) - 1] == y:
+            pass
+        else:
+            inWhenCountPositive(xs[:len(xs) - 1], y)
