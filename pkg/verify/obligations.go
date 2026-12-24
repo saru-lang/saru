@@ -3,6 +3,7 @@ package verify
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -543,7 +544,9 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	body.assume(c)
 	after.assume(kernel.Not(c))
 	rank := g.meanings(s.Decreases, body.env)
-	g.breaks = append(g.breaks, func(st *state) {
+	// The list is cut off, for a loop in what follows must not write over the
+	// place of this one, which the next break needs.
+	g.breaks = append(slices.Clip(g.breaks), func(st *state) {
 		inside := g.breaks
 		g.breaks = inside[:len(inside)-1]
 		rest(st)

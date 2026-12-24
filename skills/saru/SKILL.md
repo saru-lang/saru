@@ -145,7 +145,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=` and `-=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases`, `for i in range(a, b)`, both with `invariant` lines ahead of what they do, `break`, `match`, `return`, `pass` and calls.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
-- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.
+- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.
 - `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
 
 ## Failures

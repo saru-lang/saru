@@ -401,6 +401,25 @@ type S(n: int) implements Lies:
             break
         i += 1
     return i`, "unproved", ""},
+		// What follows the first loop is proved for each of its breaks.
+		{"wrong after the second break", `fn f(xs: List[int]) -> int:
+    ensure result == 0
+    mut j = 0
+    mut found = 0
+    mut out = 0
+    while j < len(xs):
+        invariant 0 <= j <= len(xs) and found == 0
+        decreases len(xs) - j
+        if xs[j] == 1:
+            break
+        elif xs[j] == 2:
+            found = 7
+            break
+        j += 1
+    out = found
+    for k in range(3):
+        pass
+    return out`, "unproved", "f([2])"},
 		{"hash known", `fn f(x: int) -> int:
     ensure result == 7
     return hash(x)`, "unproved", ""},
@@ -1499,6 +1518,40 @@ func reachable(o *verify.Obligation) bool {
 	return prover.Prove(o.Env, kernel.Sequent{Hyps: o.Sequent.Hyps, Goal: kernel.False()}) == nil
 }
 
+// rows appends elements that hold memory of their own, and changes the copies.
+const rows = `
+type Row(cells: List[int], next: Option[List[int]], n: int)
+fn extend[T](mut a: List[T], b: List[T]):
+    ensure a == old(a) + b
+    a.append(b)
+impl rows(xs: List[int]) -> List[int]:
+    mut all_: List[Row] = []
+    for i in range(len(xs)):
+        if i % 3 == 0:
+            all_.push(Row(xs[:i].own(), Some(xs[i:].own()), i))
+        else:
+            all_.push(Row(xs[:i].own(), None, i))
+    mut twice: List[Row] = []
+    extend(mut twice, all_)
+    extend(mut twice, all_[len(all_) // 2:])
+    twice.append(all_)
+    for i in range(len(twice)):
+        twice[i].cells.push(i)
+    mut numbers: List[int] = []
+    extend(mut numbers, xs)
+    extend(mut numbers, xs)
+    for i in range(len(twice)):
+        numbers.append(twice[i].cells)
+        match twice[i].next:
+            case Some(more):
+                numbers.append(more)
+            case None:
+                numbers.push(twice[i].n)
+    for i in range(len(all_)):
+        numbers.append(all_[i].cells)
+    return numbers
+`
+
 func TestMachineCodeAgreesWithInterpreter(t *testing.T) {
 	target := tested(t)
 	files := map[string]string{
@@ -1582,6 +1635,10 @@ impl kept(n: int, step: int) -> List[int]:
 	files["above.sa"] = `impl above(n: int) -> u64:
     return 0x8000000000000000 + n
 `
+	files["spec.sa"] += `fn rows(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["rows.sa"] = rows
 	sources := []map[string]string{files}
 	for _, p := range samples {
 		sources = append(sources, load(t, p))
