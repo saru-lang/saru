@@ -104,6 +104,8 @@ func ok(body string, more string) string {
 	return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\n%s\r\n%s", len(body), more, body)
 }
 
+// It runs alone, because TestSockets can fill all the memory that the system
+// has for connections, and clients then fail to send.
 func TestServer(t *testing.T) {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "site")
@@ -118,7 +120,6 @@ func TestServer(t *testing.T) {
 	if err := os.WriteFile(exe, code, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Parallel()
 
 	t.Run("clients of Go", func(t *testing.T) {
 		r := serving(t, exe, 0, "60000", "30000", "30000")
