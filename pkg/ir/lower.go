@@ -76,7 +76,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (func
 		}
 	}()
 	forget(prog)
-	prog = decided(prog, target)
+	prog = decided(prog, entry, target)
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
@@ -412,6 +412,8 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return l.parallel(e)
 	case core.Start:
 		return one(l.task(e))
+	case core.Channel:
+		return one(l.opened(e))
 	}
 	panic("value has no machine code at " + e.Pos.String())
 }
@@ -738,6 +740,9 @@ func (l *lowering) bind(name string, t *core.Type, vs []*Value) {
 }
 
 func (l *lowering) drops(names []string) {
+	if l.apart(names) {
+		return
+	}
 	for _, n := range names {
 		l.drop(l.fn.Locals[n].Type, l.reads(l.frame.vars[n]))
 	}
@@ -909,13 +914,7 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 	}
 	n := l.value(e.Args[1])[0]
 	t := e.Type.Elem
-	enough, over := l.block(), l.block()
-	over.Cold = true
-	l.branch(l.op(Le, n, l.num(1<<40)), enough, over)
-	l.begin(over)
-	l.runtime("exit", 0, l.num(ExitNoMemory))
-	l.jump(enough)
-	l.begin(enough)
+	l.bounded(n)
 	ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t).stride)))
 	home := l.emit(Slot, 0)
 	for k, v := range words {
@@ -1186,6 +1185,12 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if e.Name == "wait" {
 		return l.join(l.value(e.Args[0])[0], e.Args[0].Type.Elem)
 	}
+	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
+		l.giveUp(t, l.value(e.Args[0])[0])
+		return nil
+	} else if t.IsEnd() && e.Name != "replace" {
+		return l.talk(e)
+	}
 	if e.Name == "clone" {
 		a := e.Args[0].Args[0]
 		return l.clone(a.Type, l.value(a), e.Type.Kind == core.Vec && a.Type.Kind == core.Slice)
@@ -1256,7 +1261,7 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 	case "reserve":
 		v = l.room(v, l.op(Add, v[1], given[0]), t)
 	case "clear":
-		l.dropAll(t, v)
+		l.dropAll(t, v, false)
 		v[1] = l.num(0)
 	case "pop":
 		v[1] = l.op(Sub, v[1], l.num(1))
@@ -1347,35 +1352,51 @@ func (l *lowering) variants(t *core.Type, tag *Value, body func(v int)) {
 	l.begin(end)
 }
 
-func (l *lowering) drop(t *core.Type, v []*Value) {
+func (l *lowering) drop(t *core.Type, v []*Value) { l.dropped(t, v, false) }
+
+// dropped frees what a value owns. With given, the ends of channels in it were
+// given up before.
+func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
+	given = given && l.prog.Ends(t)
 	switch {
 	case !l.prog.Owns(t):
 	case t.Kind == core.Task:
 		l.drop(t.Elem, l.join(v[0], t.Elem))
+	case t.IsEnd():
+		if !given {
+			l.giveUp(t, v[0])
+		}
 	case t.Kind == core.Vec:
-		l.dropAll(t.Elem, v)
+		l.dropAll(t.Elem, v, given)
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
 	case l.prog.Type(t.Name).Struct:
-		l.dropFields(t, 0, v)
+		l.dropFields(t, 0, v, given)
 	default:
-		l.helper("drop", t, 0, func(l *lowering, in []*Value) []*Value {
-			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in) })
+		l.helper(dropping("drop", given), t, 0, func(l *lowering, in []*Value) []*Value {
+			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in, given) })
 			return nil
 		}, v...)
 	}
 }
 
-func (l *lowering) dropFields(t *core.Type, variant int, v []*Value) {
+func dropping(what string, given bool) string {
+	if given {
+		return what + " but ends"
+	}
+	return what
+}
+
+func (l *lowering) dropFields(t *core.Type, variant int, v []*Value, given bool) {
 	for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
-		l.drop(f.Type, pick(v, l.shape(t).fields[variant][i]))
+		l.dropped(f.Type, pick(v, l.shape(t).fields[variant][i]), given)
 	}
 }
 
 // dropAll drops the elements of a sequence, which keeps its memory.
-func (l *lowering) dropAll(t *core.Type, v []*Value) {
+func (l *lowering) dropAll(t *core.Type, v []*Value, given bool) {
 	if l.prog.Owns(t) {
-		l.helper("drop all", t, 0, func(l *lowering, in []*Value) []*Value {
-			l.each(in[0], in[1], t, func(at, _ *Value) { l.drop(t, l.at(at, t)) })
+		l.helper(dropping("drop all", given), t, 0, func(l *lowering, in []*Value) []*Value {
+			l.each(in[0], in[1], t, func(at, _ *Value) { l.dropped(t, l.at(at, t), given) })
 			return nil
 		}, v[0], v[1])
 	}

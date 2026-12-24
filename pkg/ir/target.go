@@ -6,18 +6,23 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
+// known says which of the truths that the toolchain sets hold.
+type known map[string]bool
+
 // decided gives the program for one target: code that only runs elsewhere is
-// gone, and with it the calls that this target may not have.
-func decided(prog *core.Program, target string) *core.Program {
+// gone, and with it the calls that this target may not have. So is what only a
+// program with a channel needs, if entry leads to none.
+func decided(prog *core.Program, entry *core.Fn, target string) *core.Program {
+	k := known{core.OnLinux: target == core.Linux, core.WithChannels: channels(prog, entry)}
 	out := *prog
 	out.Fns = slices.Clone(prog.Fns)
 	out.Index()
 	for i, f := range prog.Fns {
 		if tests := false; !f.Proof {
-			statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) { tests = tests || e.Kind == core.Truth && e.Name == core.OnLinux })
+			statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) { tests = tests || e.Settled() })
 			if tests {
 				g := *f
-				g.Body = decide(f.Body, target)
+				g.Body = k.decide(f.Body)
 				out.Replace(i, &g)
 			}
 		}
@@ -26,29 +31,29 @@ func decided(prog *core.Program, target string) *core.Program {
 }
 
 // decide copies the statements that can run.
-func decide(b []*core.Stmt, target string) []*core.Stmt {
+func (k known) decide(b []*core.Stmt) []*core.Stmt {
 	var out []*core.Stmt
 	for _, s := range b {
 		if s.Ghost {
 			continue
 		}
 		c := *s
-		c.Expr, c.Place = known(s.Expr, target), known(s.Place, target)
+		c.Expr, c.Place = k.value(s.Expr), k.value(s.Place)
 		if s.Kind == core.If && c.Expr.Kind == core.Truth {
 			chosen := s.Else
 			if c.Expr.Endless() {
 				chosen = s.Then
 			}
-			more := decide(chosen, target)
+			more := k.decide(chosen)
 			if out = append(out, more...); leaves(more) {
 				return out
 			}
 			continue
 		}
-		c.Then, c.Else, c.Arms = decide(s.Then, target), decide(s.Else, target), nil
+		c.Then, c.Else, c.Arms = k.decide(s.Then), k.decide(s.Else), nil
 		for _, a := range s.Arms {
 			arm := *a
-			arm.Body = decide(a.Body, target)
+			arm.Body = k.decide(a.Body)
 			c.Arms = append(c.Arms, &arm)
 		}
 		if out = append(out, &c); leaves(out) {
@@ -63,8 +68,8 @@ func leaves(b []*core.Stmt) bool {
 	return len(b) > 0 && (b[len(b)-1].Kind == core.Return || b[len(b)-1].Kind == core.Break)
 }
 
-// known copies an expression without the parts that never run on the target.
-func known(e *core.Expr, target string) *core.Expr {
+// value copies an expression without the parts that never run.
+func (k known) value(e *core.Expr) *core.Expr {
 	if e == nil {
 		return nil
 	}
@@ -72,12 +77,12 @@ func known(e *core.Expr, target string) *core.Expr {
 	truth := func(is bool) *core.Expr {
 		return &core.Expr{Kind: core.Truth, Pos: e.Pos, Type: e.Type, Name: map[bool]string{true: "True", false: "False"}[is]}
 	}
-	if e.Kind == core.Truth && e.Name == core.OnLinux {
-		return truth(target == core.Linux)
+	if e.Settled() {
+		return truth(k[e.Name])
 	}
 	c.Args = make([]*core.Expr, len(e.Args))
 	for i, a := range e.Args {
-		c.Args[i] = known(a, target)
+		c.Args[i] = k.value(a)
 	}
 	if len(c.Args) == 0 || c.Args[0].Kind != core.Truth {
 		return &c
@@ -97,4 +102,21 @@ func known(e *core.Expr, target string) *core.Expr {
 		return c.Args[2]
 	}
 	return &c
+}
+
+// channels says whether a function may come to make a channel.
+func channels(prog *core.Program, entry *core.Fn) bool {
+	seen := map[string]bool{}
+	var visit func(f *core.Fn) bool
+	visit = func(f *core.Fn) (found bool) {
+		if f == nil || seen[f.Name] {
+			return false
+		}
+		seen[f.Name] = true
+		statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) {
+			found = found || e.Kind == core.Channel || e.Kind == core.Call && visit(prog.Fn(e.Name))
+		})
+		return found
+	}
+	return visit(entry)
 }

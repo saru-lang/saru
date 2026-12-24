@@ -127,6 +127,8 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		return g.call(st, e)
 	case core.Builtin:
 		return g.builtin(st, e)
+	case core.Channel:
+		return g.channel(st, e)
 	case core.Spread:
 		return g.spread(st, e)
 	case core.Start:
@@ -216,6 +218,9 @@ func (g *gen) finished(st *state, pos core.Pos, v *kernel.Term, t *core.Type) {
 func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	if e.Name == "wait" {
 		return g.wait(st, e)
+	}
+	if t := e.Args[0].Type; t.IsEnd() && e.Name != "replace" {
+		return g.talk(st, e)
 	}
 	var v *kernel.Term
 	if len(e.Args) > 1 {

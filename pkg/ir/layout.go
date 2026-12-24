@@ -45,7 +45,7 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8}
 	case core.Vec:
 		s.sizes = []int{8, 8, 8}
-	case core.Task:
+	case core.Task, core.Sender, core.Receiver:
 		s.sizes = []int{8}
 	case core.Named:
 		d := l.prog.Type(t.Name)
@@ -113,12 +113,13 @@ type callGraph struct {
 	sites   map[string]int
 	writes  map[string]map[string]*core.Type
 	circles map[string]bool
-	tasks   bool // whether any call runs as a task
+	tasks   bool // whether any call runs as a task, or a channel is made
 }
 
 // graph looks at everything that entry can call.
 func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, false}
+	talks := false
 	var visit func(f *core.Fn)
 	visit = func(f *core.Fn) {
 		if g.writes[f.Name] != nil {
@@ -143,7 +144,8 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			}
 		}, func(e *core.Expr) {
 			size++
-			g.tasks = g.tasks || e.Kind == core.Start
+			g.tasks = g.tasks || e.Kind == core.Start || e.Kind == core.Channel
+			talks = talks || e.Kind == core.Channel
 			switch {
 			case e.Kind == core.Call:
 				g.calls[f.Name] = append(g.calls[f.Name], e.Name)
@@ -165,6 +167,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	visit(entry)
 	if g.tasks {
 		for _, n := range scheduling {
+			visit(prog.Fn(prog.Tasks + n))
+		}
+	}
+	if talks {
+		for _, n := range talking {
 			visit(prog.Fn(prog.Tasks + n))
 		}
 	}

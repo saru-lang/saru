@@ -55,6 +55,9 @@ func (c *checker) start(e *core.Expr) {
 	if c.prog.Views(f.Result) && !anyOpaque(c.prog, []*core.Type{f.Result}) {
 		core.Fail(e.Pos, "task", "%s gives a view, and the result of a task has to be a value of its own", f.Name)
 	}
+	if c.prog.Ends(f.Result) {
+		core.Fail(e.Pos, "task", "%s gives an end of a channel, and nobody could give that up before the task was waited for; make the channel here and pass an end", f.Name)
+	}
 	e.Type = &core.Type{Kind: core.Task, Elem: f.Result}
 }
 

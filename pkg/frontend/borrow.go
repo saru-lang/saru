@@ -240,6 +240,9 @@ func (t *tracker) held(e *core.Expr) sources {
 	case core.Start:
 		var out sources
 		for i, p := range t.prog.Fn(e.Args[0].Name).Params {
+			if p.Type.IsEnd() {
+				continue // the task has it like the variable, however long that lives
+			}
 			if p.Mode == core.Own || t.prog.Owns(p.Type) || t.prog.Views(p.Type) { // the rest is copied
 				out = out.add(t.read(e.Args[0].Args[i]))
 			}
@@ -349,8 +352,10 @@ func (t *tracker) walk(e *core.Expr) {
 
 // asks finds a function of the system that a function may call.
 func (t *tracker) asks(name string, seen map[string]bool) string {
-	if t.prog.Fn(name).Extern {
+	if f := t.prog.Fn(name); f.Extern {
 		return name
+	} else if f.Talks {
+		return "a channel in " + name
 	}
 	seen[name] = true
 	for _, n := range t.calls["fn "+name] {

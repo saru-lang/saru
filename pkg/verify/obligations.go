@@ -551,6 +551,9 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	})
 	g.block(s.Then, body, func(st *state) {
 		hold(st, "after an iteration")
+		if s.Hears {
+			return // what follows is proved of the case that it ends
+		}
 		g.prove(st, s.Decreases[0].Pos, "the loop ends", smaller(g.meanings(s.Decreases, st.env), rank))
 	})
 	g.breaks = g.breaks[:len(g.breaks)-1]

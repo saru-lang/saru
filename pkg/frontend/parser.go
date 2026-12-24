@@ -322,6 +322,9 @@ func (p *parser) typ() *core.Type {
 		if p.is("[") && !p.peek().newline {
 			p.list("[", "]", func() { out.Args = append(out.Args, p.typ()) })
 		}
+		if out.Name == senderType || out.Name == receiverType {
+			p.src.uses[errorsUse] = token{text: errorsPath, pos: t.pos}
+		}
 		return out
 	}
 	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, float, Bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
@@ -1197,6 +1200,8 @@ func (p *parser) stmt() []*core.Stmt {
 	one := []*core.Stmt{s}
 	after := p.ahead(1).text
 	switch {
+	case p.opens():
+		return p.channel()
 	case p.is("mut") || t.kind == 'n' && !reserved[t.text] && (after == "=" || after == ":"):
 		p.binding(s)
 	case p.is("proof"):
@@ -1339,11 +1344,13 @@ func (p *parser) loop(s *core.Stmt, of int, known ...string) {
 	p.names = p.names[:len(p.names)-1]
 }
 
-// counted rewrites a for loop as a while loop that knows its own bounds.
+// counted rewrites a for loop over numbers as a while loop that knows its own bounds.
 func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 	i := p.fresh()
 	p.expect("in")
-	p.expect("range")
+	if !p.accept("range") {
+		return p.heard(s, of, i)
+	}
 	args := p.args()
 	if len(args) == 1 {
 		args = append([]*core.Expr{number(i.pos, 0)}, args...)

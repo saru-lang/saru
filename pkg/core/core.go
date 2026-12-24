@@ -34,6 +34,9 @@ const (
 	Vec   // elements this value owns
 	Named
 	Task // a call that may still run; Elem is what it gives
+	// The two ends of a channel, whose messages are values of the type Elem.
+	Sender
+	Receiver
 )
 
 // Type is a type of either language. A Named type with Args is an instance of
@@ -64,6 +67,10 @@ func (t *Type) String() string {
 			return Stored + "Task"
 		}
 		return Stored + "Task[" + t.Elem.String() + "]"
+	case Sender:
+		return Stored + "Sender[" + t.Elem.String() + "]"
+	case Receiver:
+		return Stored + "Receiver[" + t.Elem.String() + "]"
 	}
 	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "u64", "bool", "float"}[t.Kind]
 }
@@ -127,6 +134,9 @@ func (t *Type) Narrow() int {
 	}
 	return 0
 }
+
+// IsEnd says that t is an end of a channel.
+func (t *Type) IsEnd() bool { return t.Kind == Sender || t.Kind == Receiver }
 func (t *Type) IsSeq() bool { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
 
 // Logic returns the type's mathematical counterpart, which proofs reason about.
@@ -138,6 +148,8 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
 	case t.Kind == Task:
 		return t.Elem.Logic()
+	case t.IsEnd():
+		return &Type{Kind: t.Kind, Elem: t.Elem.Logic()}
 	case t.Kind == Named && t.Spec != "":
 		args := make([]*Type, len(t.Args))
 		for i, a := range t.Args {
@@ -207,8 +219,15 @@ const (
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 	Start  // the call Args[0] as a task, which has a thread of its own if Name is Alone
-	Try    // the value in Args[0]; reading a function makes it a match
+	// Channel makes a channel with room for Args[0] messages and gives the end
+	// to send, or gives the other end of the one in the variable Args[0], if
+	// Index is 1.
+	Channel
+	Try // the value in Args[0]; reading a function makes it a match
 )
+
+// Got is the message in what receiving one gives.
+const Got = ".got"
 
 // Alone marks a task with a thread of its own.
 const Alone = "alone"
@@ -409,6 +428,9 @@ type Stmt struct {
 	Decreases  []*Expr
 	// DropOld says that an assignment replaces a live value that owns memory.
 	DropOld bool
+	// Hears says that this is the loop over what a channel gives, which nobody
+	// shows to end.
+	Hears bool
 	// Drops names the variables whose memory is freed: by Return and Break
 	// before they leave, by Free in place.
 	Drops []string
@@ -447,6 +469,9 @@ type Fn struct {
 	// take long, so that other tasks go on meanwhile.
 	On   map[string]Entry
 	Slow bool
+	// Talks says that the function itself sends or receives, so that it may
+	// wait for ever.
+	Talks bool
 	// Asked says that this code was made because other code calls it, so the
 	// module it belongs to was proved without it.
 	Asked bool
@@ -468,9 +493,17 @@ type Entry struct {
 	Symbol string
 }
 
-// OnLinux is the name of a truth that depends on the target. A proof knows
-// nothing of it, so what is proved holds for every target.
-const OnLinux = "linux"
+// The names of truths that depend on the target, and on whether the program has
+// a channel. A proof knows nothing of them, so what is proved holds either way.
+const (
+	OnLinux      = "linux"
+	WithChannels = "channels"
+)
+
+// Settled says that e is one of these.
+func (e *Expr) Settled() bool {
+	return e.Kind == Truth && (e.Name == OnLinux || e.Name == WithChannels)
+}
 
 // Output is the parameter whose final value is the function's result, when it
 // returns none.
@@ -570,7 +603,7 @@ func (p *Program) Spec(name string) *Spec {
 func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
 
 func (p *Program) owns(t *Type, seen map[string]bool) bool {
-	if t.Kind == Vec || t.Kind == Task {
+	if t.Kind == Vec || t.Kind == Task || t.IsEnd() {
 		return true
 	}
 	if t.Kind != Named || seen[t.Name] {
@@ -621,6 +654,39 @@ func (p *Program) views(t *Type, seen map[string]bool) bool {
 // Tasks says whether a value of type t is a task or holds some.
 func (t *Type) Tasks() bool {
 	return t.Kind == Task || t.Elem != nil && t.Elem.Tasks() || slices.ContainsFunc(t.Args, (*Type).Tasks)
+}
+
+// Ends says whether a value of type t is an end of a channel or holds some.
+// Of a type of which nothing is known it says no.
+func (p *Program) Ends(t *Type) bool {
+	return p.within(t, (*Type).IsEnd, map[string]bool{})
+}
+
+// Receives says whether a value of type t is or holds an end that receives.
+func (p *Program) Receives(t *Type) bool {
+	return p.within(t, func(t *Type) bool { return t.Kind == Receiver }, map[string]bool{})
+}
+
+// within looks for a type among those of the parts of a value. What a channel
+// carries is no part of its ends.
+func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) bool {
+	switch {
+	case is(t):
+		return true
+	case t.IsSeq() || t.Kind == Task:
+		return p.within(t.Elem, is, seen)
+	case t.Kind != Named || seen[t.Name]:
+		return false
+	}
+	seen[t.Name] = true
+	for _, v := range p.types[t.Name].Machine {
+		for _, f := range v.Fields {
+			if p.within(f.Type, is, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Root returns the variable a place starts from, or nil when e is no place.

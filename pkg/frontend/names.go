@@ -196,6 +196,9 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if e == nil && t.Name == "Task" {
 		return c.task(pos, t, machine)
 	}
+	if e == nil && (t.Name == senderType || t.Name == receiverType) {
+		return c.end(pos, t, machine)
+	}
 	if e == nil {
 		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
 	}
@@ -351,7 +354,7 @@ func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args [
 
 // mathematical says whether t is a type that only specifications have.
 func mathematical(t *core.Type) bool {
-	return t.Kind == core.Int || t.Kind == core.List || t.Spec == "" && slices.ContainsFunc(t.Args, mathematical)
+	return t.Kind == core.Int || t.Kind == core.List || t.IsEnd() && mathematical(t.Elem) || t.Spec == "" && slices.ContainsFunc(t.Args, mathematical)
 }
 
 func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Variant {

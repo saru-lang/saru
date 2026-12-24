@@ -820,7 +820,7 @@ func (c *checker) while(s *core.Stmt) {
 	for i, e := range s.Invariants {
 		s.Invariants[i] = c.ghost(e, boolean)
 	}
-	if s.Decreases == nil {
+	if s.Decreases == nil && !s.Hears {
 		core.Fail(s.Pos, "termination", "a loop needs a decreases line")
 	}
 	c.measure(s.Decreases)
@@ -899,7 +899,7 @@ func (c *checker) match(s *core.Stmt) {
 				continue
 			}
 			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Take}
-			if !s.Take && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec) {
+			if !s.Take && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd()) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)

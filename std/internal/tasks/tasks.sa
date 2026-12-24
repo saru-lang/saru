@@ -75,6 +75,8 @@ const unusedEndAt = 38
 const crewAt = 39  # how many workers there may be
 const fullAt = 40  # 1 when the system gives no more threads
 const alonesAt = 41  # threads that wait for a task of their own
+const outsideAt = 42  # how many calls of the system are under way that may take long
+const engagedAt = 43  # how much the threads that belong to one task have to do
 const queueAt = 48  # of the system, or 0
 const bellAt = 49
 const watchedAt = 50  # how many tasks wait for the system or for a time
@@ -320,6 +322,8 @@ fn hand(shared: int, worker: int, t: int) -> int:
         push(machine.get(shared, sharedAt), t)
         call(shared)
     else:
+        if channels:
+            before = machine.add(shared, engagedAt, 1)
         push(pin, t)
         knock(pin)
     return 0
@@ -333,6 +337,8 @@ fn knock(worker: int):
 impl alone(task: int):
     shared = machine.get(machine.self(), allAt)
     machine.put(task, stateAt, begun)
+    if channels:
+        before = machine.add(shared, engagedAt, 1)
     hold(shared)
     idle = machine.get(shared, alonesAt)
     if idle != 0:
@@ -346,6 +352,8 @@ impl alone(task: int):
     machine.put(worker, aloneAt, 1)
     machine.put(worker, giftAt, task)
     if machine.hire(worker) != 0:
+        if channels:
+            before = machine.add(shared, engagedAt, -1)
         start(task)  # without a thread it runs like any other
 
 # What a thread does that belongs to one task at a time. Nobody else takes tasks
@@ -363,6 +371,11 @@ fn serve(shared: int, worker: int):
                 hold(shared)
                 machine.put(worker, belowAt, machine.get(shared, alonesAt))
                 machine.put(shared, alonesAt, worker)
+                release(shared)
+            if channels and t == 0:
+                before = machine.add(shared, engagedAt, -1)
+                hold(shared)
+                despair(shared)
                 release(shared)
         else:
             before = machine.swap(worker, asleepAt, 1)
@@ -480,6 +493,8 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
             machine.put(worker, belowAt, machine.get(shared, sleepersAt))
             machine.put(shared, sleepersAt, worker)
         machine.count(shared, seatsAt, 1)
+        if channels:
+            despair(shared)
         release(shared)
         if seeking:
             seekers(shared, -1)

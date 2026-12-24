@@ -1,0 +1,238 @@
+use std.errors
+use std.time
+
+type Load(name: Bytes, parts: List[List[int]], tag: int)
+
+type Ask = Square(n: int, reply: Sender[Bytes]) | Many(names: List[Bytes]) | Stop
+
+impl talks(kind: int, n: int) -> int:
+    if n < 0 or n > 100000:
+        return -1
+    if kind == 0:
+        return crowd(n, 0)
+    if kind == 1:
+        return crowd(n, 1)
+    if kind == 2:
+        return crowd(n, 16)
+    if kind == 3:
+        return leaves(n, 0)
+    if kind == 4:
+        return leaves(n, 5)
+    if kind == 5:
+        return pipe(n, 50, 0 - 1)
+    if kind == 6:
+        return pipe(n, 50, 3)
+    if kind == 7:
+        return served(n)
+    if kind == 8:
+        return timed(n, 0)
+    if kind == 9:
+        return timed(n, 3)
+    return fan(n, 3)
+
+# Many senders and many receivers.
+fn crowd(n: int, space: int) -> int:
+    if space < 0:
+        return 0
+    out, inbox = channel[Load](space)
+    mut makers: List[Task[Result[Nothing, errors.Problem]]] = []
+    mut users: List[Task[int]] = []
+    for i in range(7):
+        makers.push(start produce(out, n))
+        users.push(start count(inbox))
+    out.close()
+    mut sum = 0
+    for i in range(7):
+        x = users.pop().wait()
+        if 0 <= x and x < 1000000 and sum < 100000000:
+            sum += x
+    return sum
+
+fn produce(out: Sender[Load], n: int) -> Result[Nothing, errors.Problem]:
+    for i in range(n):
+        try out.send(made(i))
+    return Ok
+
+fn made(i: int) -> Load:
+    mut parts: List[List[int]] = []
+    for k in range(i % 5 if i >= 0 else 0):
+        mut part: List[int] = []
+        for j in range(k * 3):
+            part.push(j)
+        parts.push(part)
+    mut name = "load ".own()
+    name.push(97)
+    return Load(name, parts, i)
+
+fn count(inbox: Receiver[Load]) -> int:
+    mut n = 0
+    for l in inbox:
+        if n < 1000000 and weight(l) >= 0:
+            n += 1
+    return n
+
+fn weight(l: Load) -> int:
+    mut n = turn(len(l.name), 1)
+    for k in range(len(l.parts)):
+        n = turn(n, len(l.parts[k]))
+    return n
+
+fn turn(n: int, k: int) -> int:
+    if n < 0 or n > 10000000 or k < 0 or k > 10000000:
+        return 7
+    return (n * 31 + k) % 1000003
+
+# The receiver stops early, so messages are left, and senders wait.
+fn leaves(n: int, space: int) -> int:
+    if space < 0:
+        return 0
+    out, inbox = channel[Load](space)
+    mut ts = [start produce(out, n), start produce(out, n)]
+    ts.push(start produce(out, n))
+    for i in range(3):
+        match inbox.receive():
+            case None:
+                return -1
+            case Some(l):
+                if weight(l) < 0:
+                    return -2
+    return 1
+
+fn pipe(n: int, stages: int, stop: int) -> int:
+    first, inbox = channel[Load](0)
+    mut ts = [start produce(first, n)]
+    first.close()
+    mut from = inbox
+    for i in range(stages):
+        out, next = channel[Load](i % 2)
+        ts.push(start stage(from, out))
+        from = next
+    mut got = 0
+    for l in from:
+        if got >= 1000000:
+            return 0
+        got += 1
+        if got == stop:
+            return got
+    return got
+
+fn stage(take inbox: Receiver[Load], take out: Sender[Load]) -> Result[Nothing, errors.Problem]:
+    for l in inbox:
+        try out.send(l)
+    return Ok
+
+fn served(n: int) -> int:
+    out, asks = channel[Ask](2)
+    s = start serve(asks)
+    mut sum = 0
+    mut ts = [start client(out, n), start client(out, n), start client(out, n)]
+    for i in range(3):
+        x = ts.pop().wait()
+        if 0 <= x and x <= 1000000:
+            sum += x
+    if n % 2 == 0:
+        if out.send(Stop) is Err:
+            return -1
+    return sum
+
+# A server that answers through a channel in the request.
+fn serve(asks: Receiver[Ask]) -> int:
+    mut n = 0
+    for a in asks:
+        match take a:
+            case Square(k, reply):
+                mut text = "square ".own()
+                text.push(k % 26 + 97 if k >= 0 else 97)
+                if k % 7 != 3:
+                    if reply.send(text) is Err:
+                        n = turn(n, 1)
+            case Many(names):
+                n = turn(n, len(names))
+            case Stop:
+                return n
+    return n
+
+fn client(asks: Sender[Ask], n: int) -> int:
+    mut ok = 0
+    for i in range(n):
+        reply, answer = channel[Bytes](i % 2)
+        if asks.send(Square(i, reply)) is Err:
+            return ok
+        match answer.receive():
+            case Some(b):
+                if ok < 1000000 and len(b) == 8:
+                    ok += 1
+            case None:
+                pass
+        if asks.send(Many(["a".own(), "b".own()])) is Err:
+            return ok
+    return ok
+
+fn timed(n: int, space: int) -> int:
+    if space < 0:
+        return 0
+    out, inbox = channel[Load](space)
+    a = start ticks(out, n)
+    b = start ticks(out, n)
+    c = start alone ticks(out, n)
+    out.close()
+    mut got = 0
+    mut waited = 0
+    for i in range(10000000):
+        match inbox.receive(1 if i % 5 != 0 else 0):
+            case Ok(l):
+                got += 1
+            case Err(why):
+                if why is Closed:
+                    break
+                waited += 1
+    x = a.wait()
+    y = b.wait()
+    z = c.wait()
+    if 0 <= x
+            and x < 1000000
+            and 0 <= y
+            and y < 1000000
+            and 0 <= z
+            and z < 1000000
+            and x + y + z == got:
+        return 1
+    return 0
+
+# Times that end at about the time at which a message comes.
+fn ticks(out: Sender[Load], n: int) -> int:
+    mut sent = 0
+    for i in range(n):
+        if i % 3 == 0:
+            z = time.sleep(1)
+        match out.send(made(i), 1):
+            case Ok:
+                sent += 1
+            case Err(why):
+                if why is Closed:
+                    return sent
+    return sent
+
+fn fan(n: int, k: int) -> int:
+    mut outs: List[Sender[Load]] = []
+    mut ins: List[Receiver[Load]] = []
+    for i in range(k):
+        out, inbox = channel[Load](1)
+        outs.push(out)
+        ins.push(inbox)
+    mut users: List[Task[int]] = []
+    s = start spray(outs, n)
+    r = start alone spray(outs, n)
+    if n < 0 or n % 2 == 1:
+        return 5
+    for i in range(len(ins)):
+        users.push(start count(ins[i]))
+    return 6
+
+# Ends in lists, and lists that are lent.
+fn spray(outs: List[Sender[Load]], n: int) -> int:
+    for i in range(n):
+        for k in range(len(outs)):
+            if outs[k].send(made(i)) is Err:
+                return i
+    return n

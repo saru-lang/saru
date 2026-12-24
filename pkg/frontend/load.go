@@ -128,6 +128,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				m.prefix = "syscall"
 			} else if path == tasksPath || path == machinePath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
+			} else if short = strings.TrimPrefix(short, tasksUse); names[short] == 0 {
+				names[short], m.prefix = 1, short
 			} else if names[short]++; names[short] > 1 {
 				m.prefix = fmt.Sprintf("%s'%d", short, names[short])
 			}
@@ -386,7 +388,7 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view
-		case k == core.Slice && p.Mode != core.MutRef, p.Mode == unsettled && k == core.Named:
+		case k == core.Slice && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || p.Type.IsEnd()):
 			p.Mode = core.Ref
 		case p.Mode == unsettled:
 			p.Mode = core.Own

@@ -326,6 +326,9 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type 
 	}
 	for _, v := range r.values {
 		t := c.kind(v, machine)
+		if t.IsEnd() {
+			core.Fail(v.Pos, "channel", "a nameless function cannot use an end of a channel")
+		}
 		if t.Kind == core.Slice {
 			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
 		}

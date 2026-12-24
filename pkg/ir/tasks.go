@@ -198,9 +198,12 @@ func (l *lowering) task(e *core.Expr) *Value {
 	call := e.Args[0]
 	f := l.prog.Fn(call.Name)
 	var words []*Value
+	args := make([][]*Value, len(f.Params))
 	for i, p := range f.Params {
-		words = append(words, l.value(call.Args[i])[:l.words(p.Type)]...)
+		args[i] = l.value(call.Args[i])[:l.words(p.Type)]
+		words = append(words, args[i]...)
 	}
+	l.lent("lend", f, func(i int) []*Value { return args[i] }, (*lowering).lend)
 	size := l.num(8 * int64(recordArgs+max(len(words), l.words(f.Result))))
 	record := l.emit(Alloc, 0, size)
 	l.sites++
@@ -250,6 +253,7 @@ func (c *compiler) stub(name string, f *core.Fn, call *core.Expr) {
 	for k, v := range l.value(&again) {
 		l.store(8, v, in[0], int64(8*(recordArgs+k)))
 	}
+	l.lent("return", f, func(i int) []*Value { return l.reads(l.frame.vars[f.Params[i].Name]) }, (*lowering).giveUp)
 	l.cur.Out = nil
 }
 

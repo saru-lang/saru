@@ -73,7 +73,12 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		if e.Name == "wait" {
 			return m.run(e.Args[0], at)
 		}
+		if e.Args[0].Type != nil && e.Args[0].Type.IsEnd() && e.Name != "replace" {
+			panic(errPromised) // what comes through a channel is up to other tasks
+		}
 		return m.builtin(e, at)
+	case core.Channel:
+		panic(errPromised)
 	case core.Start: // when a task runs makes no difference to what it gives
 		return m.run(e.Args[0], at)
 	case core.Call:

@@ -20,7 +20,7 @@ func sortOf(t *core.Type) kernel.Sort {
 		return real
 	case core.List:
 		return kernel.ListOf(sortOf(t.Elem))
-	case core.Unit: // what a task gives that gives nothing
+	case core.Unit, core.Sender, core.Receiver: // nothing is known of them
 		return kernel.Int
 	}
 	return kernel.Sort(t.Name)
@@ -216,6 +216,8 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
 	case core.Task:
 		return g.plain(v, t.Elem)
+	case core.Sender, core.Receiver:
+		return nil
 	case core.Named:
 		d := g.prog.Type(t.Name)
 		if !d.Struct || d.Machine == nil {
@@ -351,7 +353,7 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 	case core.Num:
 		return kernel.BigNum(e.Num)
 	case core.Truth:
-		if e.Name == core.OnLinux {
+		if e.Settled() {
 			return kernel.App("on "+e.Name, kernel.Bool)
 		}
 		if e.Name == "True" {

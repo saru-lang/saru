@@ -383,8 +383,8 @@ func TestDeclarations(t *testing.T) {
 		"a bool":              {"extern fn f(a: bool) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
 		"a list as a result":  {"extern fn f() -> Bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
 		"types":               {"extern fn f[T](a: int) -> int:\n    linux-arm64 = 3\n", "the system, which knows no types"},
-		"another constant":    {"extern const windows\n", "linux is the only constant"},
-		"the constant twice":  {"extern const linux\nextern const linux\n", "linux is the only constant"},
+		"another constant":    {"extern const windows\n", "linux and channels are the only constants"},
+		"the constant twice":  {"extern const linux\nextern const linux\n", "linux and channels are the only constants"},
 	} {
 		_, d := load(c.source + use)
 		if d == nil || !strings.Contains(d.Error(), c.want) {

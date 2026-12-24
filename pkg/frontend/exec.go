@@ -232,6 +232,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.look(e.Args[0])
 		t := e.Args[0].Type
 		still(e.Pos, t)
+		c.single(e.Pos, t, "compared")
 		switch {
 		case t.IsInt():
 			numbers()
@@ -282,6 +283,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		arity(e, 1)
 		e.Args[0] = c.look(e.Args[0])
 		still(e.Pos, e.Args[0].Type)
+		c.single(e.Pos, e.Args[0].Type, "hashed")
 		e.Type = word64
 	case core.Is:
 		e.Args[0] = c.look(e.Args[0])
@@ -322,6 +324,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.spread(e)
 	case core.Start:
 		c.start(e)
+	case core.Channel:
+		c.channel(e)
 	case core.Try:
 		misplacedTry(e.Pos)
 	case core.Borrow:
@@ -491,6 +495,10 @@ func (c *checker) execMethod(e *core.Expr) {
 	t := r.Type
 	if t.Kind == core.Task && e.Name != "replace" {
 		c.wait(e)
+		return
+	}
+	if t.IsEnd() && e.Name != "replace" {
+		c.talk(e)
 		return
 	}
 	if of := methodsOf(t, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
@@ -693,6 +701,9 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		e.Type = t.Elem
 		return
 	}
+	if e.Type != nil {
+		return // talk has checked it
+	}
 	mut := e.Name != "clone" && e.Name != "own"
 	if mut && !top {
 		core.Fail(e.Pos, "nested-call", "%s stands alone, as in x = v.%s(...)", e.Name, e.Name)
@@ -751,6 +762,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		e.Args[1] = c.value(e.Args[1], t)
 	case "clone":
 		still(e.Pos, t)
+		c.single(e.Pos, t, "copied")
 		e.Type = t
 		if b := c.byID(r.Name); r.Kind == core.Var && b != nil {
 			e.Type = b.declared()
@@ -760,6 +772,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 			core.Fail(e.Pos, "type", "own copies a sequence, found %s; use clone", t)
 		}
 		still(e.Pos, t)
+		c.single(e.Pos, t, "copied")
 		e.Name, e.Type = "clone", &core.Type{Kind: core.Vec, Elem: t.Elem}
 	}
 	c.alive(r)

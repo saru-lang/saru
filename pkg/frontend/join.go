@@ -401,8 +401,15 @@ func (f *fnDecl) stored() bool {
 // do no more than compute a value from others that they can use.
 func (c *checker) definable(mods []*module) {
 	is := map[*fnDecl]bool{}
+	given := map[string]bool{} // methods that some declared type has
 	for _, m := range mods {
+		for _, d := range m.interfaces {
+			for _, f := range d.defs {
+				given[f.Name] = true
+			}
+		}
 		for _, f := range m.fns {
+			given[f.Name[strings.LastIndexByte(f.Name, '.')+1:]] = f.Self != ""
 			is[f] = f.pure != nil && !f.carries && f.implements == nil && !f.Extern
 		}
 	}
@@ -418,7 +425,7 @@ func (c *checker) definable(mods []*module) {
 	var plain func(m *module, e *core.Expr) bool
 	plain = func(m *module, e *core.Expr) bool {
 		switch e.Kind {
-		case core.Spread, core.Start:
+		case core.Spread, core.Start, core.Channel:
 			return false
 		case core.Call:
 			// A struct with fields of its own is made by code only.
@@ -426,7 +433,7 @@ func (c *checker) definable(mods []*module) {
 				return false
 			}
 		case core.Method:
-			if of := e.Args[0]; builtins[e.Name] || opaque[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			if of := e.Args[0]; builtins[e.Name] || opaque[e.Name] || talks[e.Name] && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}

@@ -1,0 +1,320 @@
+use std.internal.machine
+use std.syscall
+
+# Channels. The compiler calls this for the ends that a program has. Whoever has
+# an end counts: its owner, and every task that borrows it. A side that nobody
+# has any more is gone, and the channel is freed when both are.
+#
+# A task that has to wait leaves a note in its own stack, with room for one
+# message. Whoever ends the wait moves the message from there or to it, writes
+# down what came of it, and only then changes the state of the note, which is
+# like that of a task. After that the note may be gone.
+#
+# A wait with a limit of time is known in two places, the channel and the times.
+# Who puts a 1 in its word claimAt ends it, and nobody else. The task that waited
+# takes the note out of both places, under the lock of each, before it goes on.
+# So whoever finds a note under one of these locks can still read it.
+
+# The words of a channel after its lock.
+const noteAt = 1  # the first note, and the last one
+const lastNoteAt = 2
+const heldAt = 3  # how many messages are in it
+const spaceAt = 4  # and for how many it has room
+const widthAt = 5  # how many words a message has
+const oldestAt = 6  # the place of the oldest message, and that for the next one
+const freshAt = 7
+const goneAt = 8
+const sendersAt = 9  # how many have each end
+const receiversAt = 10
+const endAt = 11  # where the room for messages ends, and here is where it begins
+const roomAt = 12
+
+# What goneAt says, added up.
+const unsent = 1  # nobody can send any more
+const unheard = 2  # nobody can receive any more
+const drained = 4  # and what was left is freed
+
+# The words of a note besides those of a wait in waits.sa.
+const answerAt = 3
+const sideAt = 4  # which side it waits for, or 0 when the channel does not have it
+const claimAt = 13
+const messageAt = 16  # where its message begins
+
+const sending = 1
+const receiving = 2
+const anyTime = 2  # what claimAt has if there is no limit
+const ofChannel = -2  # what fileAt has, unlike that of any other wait
+
+# What becomes of a message.
+const went = 0
+const closed = 1
+const late = 2
+
+const stuck = 7  # what a program ends with when every task waits
+
+impl channel(space: int, width: int) -> int:
+    at = machine.alloc(8 * (roomAt + space * width))
+    for i in range(roomAt):
+        machine.put(at, i, 0)
+    machine.put(at, spaceAt, space)
+    machine.put(at, widthAt, width)
+    machine.put(at, oldestAt, roomAt)
+    machine.put(at, freshAt, roomAt)
+    machine.put(at, endAt, roomAt + space * width)
+    machine.put(at, sendersAt, 1)
+    machine.put(at, receiversAt, 1)
+    return at
+
+impl send(channel: int, note: int, time: int) -> int:
+    hold(channel)
+    if machine.get(channel, goneAt) != 0:
+        release(channel)
+        return closed
+    width = machine.get(channel, widthAt)
+    other = partner(channel, receiving)
+    if other != 0:
+        release(channel)
+        move(note, messageAt, other, messageAt, width)
+        answer(other, went)
+        return went
+    if machine.get(channel, heldAt) < machine.get(channel, spaceAt):
+        keep(channel, note, width)
+        release(channel)
+        return went
+    return stand(channel, note, sending, time)
+
+# Takes the first note of a side out of the channel, whose lock the caller holds,
+# and claims it. The result is 0 if there is none. Both sides never wait at once:
+# who comes first takes out what the other side left.
+fn partner(channel: int, side: int) -> int:
+    for n in range(ever):
+        note = machine.get(channel, noteAt)
+        if note == 0:
+            return 0
+        if machine.get(note, sideAt) != side:
+            return 0
+        remove(channel, note)
+        if machine.get(note, claimAt) == anyTime or machine.swap(note, claimAt, 1) == 0:
+            return note
+    return 0
+
+fn remove(channel: int, note: int):
+    next = machine.get(note, nextAt)
+    before = machine.get(note, previousAt)
+    if before == 0:
+        machine.put(channel, noteAt, next)
+    else:
+        machine.put(before, nextAt, next)
+    if next == 0:
+        machine.put(channel, lastNoteAt, before)
+    else:
+        machine.put(next, previousAt, before)
+    machine.put(note, sideAt, 0)
+
+fn move(source: int, start: int, target: int, begin: int, width: int):
+    require -machine.limit < start < machine.limit
+        and -machine.limit < begin < machine.limit
+        and width < machine.limit
+    for i in range(width):
+        machine.put(target, begin + i, machine.get(source, start + i))
+
+# Lets a task go on that waits with a note that the caller has claimed.
+fn answer(note: int, what: int):
+    machine.put(note, answerAt, what)
+    waiter = machine.swap(note, stateAt, done)
+    if waiter == begun:
+        return  # it has not left yet, and will not
+    worker = machine.self()
+    shared = machine.get(worker, allAt)
+    t = hand(shared, worker, waiter)
+    if t != 0:
+        push(worker, t)
+        call(shared)
+
+# Puts the message of a note in the channel, which has room for it.
+fn keep(channel: int, note: int, width: int):
+    require -machine.limit < width < machine.limit
+    at = machine.get(channel, freshAt)
+    move(note, messageAt, channel, at, width)
+    machine.put(channel, freshAt, after(channel, at, width))
+    machine.count(channel, heldAt, 1)
+
+fn after(channel: int, at: int, width: int) -> int:
+    require -machine.limit < at < machine.limit and -machine.limit < width < machine.limit
+    return at + width if at + width < machine.get(channel, endAt) else roomAt
+
+# Waits for the other side. The caller holds the lock of the channel.
+fn stand(channel: int, note: int, side: int, time: int) -> int:
+    if time == 0:
+        release(channel)
+        return late
+    machine.put(note, stateAt, begun)
+    machine.put(note, sideAt, side)
+    machine.put(note, claimAt, anyTime if time < 0 else 0)
+    machine.put(note, nextAt, 0)
+    last = machine.get(channel, lastNoteAt)
+    machine.put(note, previousAt, last)
+    if last == 0:
+        machine.put(channel, noteAt, note)
+    else:
+        machine.put(last, nextAt, note)
+    machine.put(channel, lastNoteAt, note)
+    if time < 0:
+        release(channel)
+        leave(note, 0)
+        return machine.get(note, answerAt)
+    machine.put(note, timeAt, 0)
+    release(channel)
+    limit(note, wide(time))
+    leave(note, 0)
+    # The thread may be another one now.
+    timers = machine.get(machine.get(machine.self(), allAt), timesAt)
+    hold(timers)
+    if machine.get(note, timeAt) != 0:
+        dropTime(timers, note)
+        before = machine.add(machine.get(machine.self(), allAt), watchedAt, -1)
+    release(timers)
+    hold(channel)
+    if machine.get(note, sideAt) != 0:
+        remove(channel, note)
+    release(channel)
+    return machine.get(note, answerAt)
+
+# Ends the wait of a note after so many microseconds.
+fn limit(note: int, time: int):
+    shared = machine.get(machine.self(), allAt)
+    timers = machine.get(shared, timesAt)
+    machine.put(note, fileAt, ofChannel)
+    machine.put(note, childOf, 0)
+    machine.put(note, besideOf, 0)
+    hold(timers)
+    queue = queueOf(shared)
+    machine.put(
+        note, timeAt, machine.clock() + (time if 0 <= time < machine.limit else machine.limit)
+    )
+    addTime(timers, note)
+    soonest = machine.get(timers, soonestAt) == note
+    before = machine.add(shared, watchedAt, 1)
+    release(timers)
+    if soonest and machine.observe(shared, pollerAt) != 0:
+        machine.ring(machine.get(shared, bellAt))
+    elif unasked(shared):
+        call(shared)
+
+impl receive(channel: int, note: int, time: int) -> int:
+    hold(channel)
+    width = machine.get(channel, widthAt)
+    if machine.get(channel, heldAt) > 0:
+        takeOldest(channel, note, width)
+        other = partner(channel, sending)
+        if other != 0:
+            keep(channel, other, width)
+        release(channel)
+        if other != 0:
+            answer(other, went)
+        return went
+    other = partner(channel, sending)
+    if other != 0:
+        release(channel)
+        move(other, messageAt, note, messageAt, width)
+        answer(other, went)
+        return went
+    if machine.get(channel, goneAt) != 0:
+        release(channel)
+        return closed
+    return stand(channel, note, receiving, time)
+
+# Moves the oldest message of the channel to a note.
+fn takeOldest(channel: int, note: int, width: int):
+    require -machine.limit < width < machine.limit
+    at = machine.get(channel, oldestAt)
+    move(channel, at, note, messageAt, width)
+    machine.put(channel, oldestAt, after(channel, at, width))
+    machine.count(channel, heldAt, -1)
+
+impl lend(channel: int, side: int):
+    before = machine.add(channel, countOf(side), 1)
+
+fn countOf(side: int) -> int:
+    return sendersAt if side == sending else receiversAt
+
+impl giveUp(channel: int, side: int) -> int:
+    if machine.add(channel, countOf(side), -1) != 1:
+        return 0
+    hold(channel)
+    machine.count(channel, goneAt, unsent if side == sending else unheard)
+    # Nobody comes to wait any more, so these are all.
+    mut others = 0
+    for n in range(ever):
+        other = partner(channel, receiving if side == sending else sending)
+        if other == 0:
+            break
+        machine.put(other, nextAt, others)
+        others = other
+    last = machine.get(channel, goneAt) == unsent + unheard + drained
+    release(channel)
+    for n in range(ever):
+        if others == 0:
+            break
+        other = others
+        others = machine.get(other, nextAt)
+        answer(other, closed)
+    if last:
+        dispose(channel)
+    return 0 if side == sending else 1
+
+fn dispose(channel: int):
+    end = machine.get(channel, endAt)
+    if 0 <= end < 1152921504606846976:
+        machine.free(channel, 8 * end)
+
+impl leftover(channel: int, note: int) -> int:
+    if machine.get(channel, heldAt) == 0:
+        return 0
+    takeOldest(channel, note, machine.get(channel, widthAt))
+    return 1
+
+impl drain(channel: int):
+    hold(channel)
+    machine.count(channel, goneAt, drained)
+    last = machine.get(channel, goneAt) == unsent + unheard + drained
+    release(channel)
+    if last:
+        dispose(channel)
+
+# Does what over() does, for a note whose time is over. The times do not have it
+# any more.
+fn expire(shared: int, note: int, ready: int) -> int:
+    machine.put(note, timeAt, 0)
+    before = machine.add(shared, watchedAt, -1)
+    if machine.swap(note, claimAt, 1) != 0:
+        return ready
+    machine.put(note, answerAt, late)
+    waiter = machine.swap(note, stateAt, done)
+    if waiter == begun:
+        return ready
+    machine.put(waiter, nextAt, ready)
+    return waiter
+
+# Ends the program if nothing can wake a task any more. The caller holds the lock
+# of what all share, and is about to sleep. Whoever is awake may still wake
+# others, and so may the system: a file, a time, or a call that takes long.
+fn despair(shared: int):
+    if machine.get(shared, seatsAt) != machine.get(shared, crewAt)
+            or machine.get(shared, outsideAt) != 0:
+        return
+    if machine.observe(shared, engagedAt) != 0
+            or machine.observe(shared, watchedAt) != 0
+            or waiting(shared):
+        return
+    if machine.observe(shared, pollingAt) != 0:
+        # The one that asks the system still waits for a time that nobody needs
+        # any more. It comes here when it is awake.
+        if machine.get(shared, pollerAt) != 0:
+            machine.put(shared, pollerAt, 0)
+            machine.count(shared, seatsAt, -1)
+            seekers(shared, 1)
+            machine.ring(machine.get(shared, bellAt))
+        return
+    told = syscall.put(2, "every task waits, and nothing can wake one\n")
+    syscall.exit(stuck)
