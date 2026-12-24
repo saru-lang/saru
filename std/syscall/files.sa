@@ -24,6 +24,10 @@ impl openTo(path: Bytes, how: int, mode: int) -> int:
         flags = 0x80241 if linux else 0x01000601
     if how == 2:
         flags = 0x80441 if linux else 0x01000209
+    if how == 3:
+        flags = 0x800c2 if linux else 0x01000a02
+    if how == 4:
+        flags = 0x80042 if linux else 0x01000202
     return common(sysOpenat(here(), path, flags, mode))
 
 impl read(file: int, mut buf: Bytes, count: int) -> int:
@@ -36,6 +40,12 @@ impl readAt(file: int, mut buf: Bytes, count: int, start: int) -> int:
 
 impl write(file: int, data: view Bytes) -> int:
     return common(sysWrite(file, data, len(data) if len(data) < most else most))
+
+impl writeAt(file: int, data: view Bytes, start: int) -> int:
+    return common(sysPwrite(file, data, len(data) if len(data) < most else most, start))
+
+impl seek(file: int, place: int) -> int:
+    return common(sysLseek(file, place, 0))
 
 impl close(file: int) -> int:
     return common(sysClose(file))
@@ -82,6 +92,43 @@ impl mode(file: int) -> int:
         return failed
     return about[1 if not linux else 6 if x86 else 4] % 65536
 
+impl about(path: Bytes, follows: bool) -> About:
+    mut found = nothing()
+    done = sysFstatat(here(), path, mut found, 0 if follows else 0x100 if linux else 0x20)
+    return known(done, found)
+
+impl aboutOpen(file: int) -> About:
+    mut found = nothing()
+    done = sysFstat(file, mut found)
+    return known(done, found)
+
+fn known(done: int, a: List[u32]) -> About:
+    require -4096 < done <= 0 and len(a) == 36
+    if done < 0:
+        return About(common(done), 0, 0, 0, 0, 0)
+    mode = a[1 if not linux else 6 if x86 else 4] % 65536
+    size_ = 12 if linux else 24
+    length = signed(a[size_], a[size_ + 1])
+    time = 22 if linux else 12
+    changed = momentOf(signed(a[time], a[time + 1]), a[time + 2])
+    device = signed(a[0], a[1]) if linux else a[0]
+    return About(0, mode, length if length > 0 else 0, changed, device, signed(a[2], a[3]))
+
+# The signed number whose halves are these.
+fn signed(low: u32, high: u32) -> int:
+    top: int = high
+    return low + 4294967296 * (top if top < 2147483648 else top - 4294967296)
+
+fn momentOf(seconds: int, nanoseconds: int) -> int:
+    require 0 <= nanoseconds < 4294967296
+    ensure -9007199254740992 < result < 9007199254740992
+    if seconds < -9007199254740 or seconds >= 9007199254740:
+        return 0
+    return seconds * 1000 + (nanoseconds // 1000000 if nanoseconds < 1000000000 else 0)
+
+impl permitAt(path: Bytes, mode: int) -> int:
+    return common(sysFchmodat(here(), path, mode, 0))
+
 impl permit(file: int, mode: int) -> int:
     return common(sysFchmod(file, mode))
 
@@ -96,6 +143,9 @@ impl makeDirectory(path: Bytes) -> int:
 
 impl removeDirectory(path: Bytes) -> int:
     return common(sysUnlinkat(here(), path, 0x200 if linux else 0x80))
+
+impl link(path: Bytes, to: Bytes) -> int:
+    return common(sysLinkat(here(), path, here(), to, 0))
 
 impl symlink(to: Bytes, path: Bytes) -> int:
     return common(sysSymlinkat(to, here(), path))

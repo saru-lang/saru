@@ -12,10 +12,14 @@ fn cappedFirst(nodes: List[patterns.Node], n: int) -> int:
     ensure result == capped(lengthFirst(nodes, n)) and result >= 0
     if n <= 0 or n > len(nodes):
         return 0
-    proof:
-        lengthFirstPositive(nodes, n - 1)
-        lengthPositive(nodes[n - 1])
-    return capped(cappedFirst(nodes, n - 1) + cappedLength(nodes[n - 1]))
+    mut total = 0
+    for i in range(n):
+        invariant total == capped(lengthFirst(nodes, i)) and total >= 0
+        proof:
+            lengthFirstPositive(nodes, i)
+            lengthPositive(nodes[i])
+        total = capped(total + cappedLength(nodes[i]))
+    return total
 
 fn capped(n: int) -> int:
     return n if n < tooLong else tooLong
@@ -84,12 +88,15 @@ fn cappedWays(ways: List[patterns.Way], n: int) -> int:
     ensure result == capped(lengthOfWays(ways, n)) and result >= 0
     if n <= 0 or n > len(ways):
         return 1
-    proof:
-        lengthOfWaysPositive(ways, n - 1)
-        lengthFirstPositive(ways[n - 1].nodes, len(ways[n - 1].nodes))
-    before = cappedWays(ways, n - 1)
-    one = cappedFirst(ways[n - 1].nodes, len(ways[n - 1].nodes))
-    return capped(before + 2 + one)
+    mut total = 1
+    for i in range(n):
+        invariant total == capped(lengthOfWays(ways, i)) and total >= 0
+        proof:
+            lengthOfWaysPositive(ways, i)
+            lengthFirstPositive(ways[i].nodes, len(ways[i].nodes))
+        one = cappedFirst(ways[i].nodes, len(ways[i].nodes))
+        total = capped(total + 2 + one)
+    return total
 
 # A product of two numbers that are not too large.
 fn bounded(a: int, b: int) -> int:
@@ -117,7 +124,11 @@ fn deepFirst(nodes: List[patterns.Node], n: int) -> int:
     ensure result == atMost(loopsFirst(nodes, n)) and result >= 0
     if n <= 0 or n > len(nodes):
         return 0
-    return larger(deepFirst(nodes, n - 1), deep(nodes[n - 1]))
+    mut most = 0
+    for i in range(n):
+        invariant most == atMost(loopsFirst(nodes, i)) and most >= 0
+        most = larger(most, deep(nodes[i]))
+    return most
 
 fn atMost(n: int) -> int:
     return n if n < 1000 else 1000
@@ -141,8 +152,11 @@ fn deepWays(ways: List[patterns.Way], n: int) -> int:
     ensure result == atMost(loopsOfWays(ways, n)) and result >= 0
     if n <= 0 or n > len(ways):
         return 0
-    before = deepWays(ways, n - 1)
-    return larger(before, deepFirst(ways[n - 1].nodes, len(ways[n - 1].nodes)))
+    mut most = 0
+    for i in range(n):
+        invariant most == atMost(loopsOfWays(ways, i)) and most >= 0
+        most = larger(most, deepFirst(ways[i].nodes, len(ways[i].nodes)))
+    return most
 
 impl steps(p: patterns.Pattern) -> List[matching.Step]:
     mut out: List[matching.Step] = [matching.Keep(0)]
@@ -157,8 +171,9 @@ fn addNodes(ns: List[patterns.Node], n: int, depth: int, mut out: List[matching.
     ensure out == old(out) + nodes(ns, n, len(old(out)), depth)
     if n <= 0 or n > len(ns):
         return
-    addNodes(ns, n - 1, depth, mut out)
-    addNode(ns[n - 1], depth, mut out)
+    for i in range(n):
+        invariant out == old(out) + nodes(ns, i, len(old(out)), depth)
+        addNode(ns[i], depth, mut out)
 
 # Writes the steps of a node behind those that are there.
 fn addNode(n: patterns.Node, depth: int, mut out: List[matching.Step]):
@@ -176,15 +191,10 @@ fn addNode(n: patterns.Node, depth: int, mut out: List[matching.Step]):
             addNodes(inner, len(inner), depth, mut out)
             out.push(matching.Keep(ways.mark(number) + 1))
         case Either(choices):
-            addWays(choices, 0, depth, mut out)
+            addWays(choices, depth, mut out)
             proof:
                 end = pc + lengthWays(choices, len(choices), depth) + 1
-                restIsEach(choices, 0, pc, depth, end)
-                waysLength(choices, len(choices), pc, pc, depth, end, end)
-                restLength(choices, 0, pc, pc, depth, len(out), end)
-                assert eachWay(choices, 0, pc, depth, end) == []
-                assert rest(choices, 0, pc, depth, end)
-                    == eachWay(choices, len(choices), pc, depth, end) + [matching.Fail]
+                waysLength(choices, len(choices), pc, pc, depth, len(out), end)
                 assert len(out) == end
         case Repeat(inner, least, most, lazy):
             match most:
@@ -194,32 +204,68 @@ fn addNode(n: patterns.Node, depth: int, mut out: List[matching.Step]):
                     addEndless(inner, least, lazy, depth, mut out)
 
 # A way's end is where all the ways end, which is known when they are written.
-fn addWays(choices: List[patterns.Way], i: int, depth: int, mut out: List[matching.Step]):
-    require 0 <= depth <= len(out) and 0 <= i <= len(choices)
-    decreases size(choices), 0, len(choices) - i, 0
-    ensure out == old(out) + rest(choices, i, len(old(out)), depth, len(out))
-    if i == len(choices):
+# Until then its jump leads to 0.
+fn addWays(choices: List[patterns.Way], depth: int, mut out: List[matching.Step]):
+    require 0 <= depth <= len(out)
+    decreases size(choices), 0, 0, 0
+    ensure out
+        == old(out)
+            + eachWay(choices, len(choices), len(old(out)), depth, len(out))
+            + [matching.Fail]
+    start = len(out)
+    mut jumps: List[int] = []
+    for i in range(len(choices)):
+        invariant len(jumps) == i
+        invariant out == old(out) + eachWay(choices, i, start, depth, 0)
+        invariant all(
+            jumps[k] == start + len(eachWay(choices, k + 1, start, depth, 0)) - 1 for k in range(i)
+        )
+        pc = len(out)
         out.push(matching.Fail)
-        return
-    pc = len(out)
+        addNodes(choices[i].nodes, len(choices[i].nodes), depth, mut out)
+        jumps.push(len(out))
+        out.push(matching.Jump(0))
+        out[pc] = matching.Fork(pc + 1, len(out))
+        proof:
+            body = nodes(choices[i].nodes, len(choices[i].nodes), pc + 1, depth)
+            assert out
+                == old(out)
+                    + eachWay(choices, i, start, depth, 0)
+                    + [matching.Fork(pc + 1, pc + len(body) + 2)]
+                    + body
+                    + [matching.Jump(0)]
     out.push(matching.Fail)
-    addNodes(choices[i].nodes, len(choices[i].nodes), depth, mut out)
-    jump = len(out)
-    out.push(matching.Fail)
-    next = len(out)
-    out[pc] = matching.Fork(pc + 1, next)
-    addWays(choices, i + 1, depth, mut out)
-    out[jump] = matching.Jump(len(out))
+    end = len(out)
     proof:
-        body = nodes(choices[i].nodes, len(choices[i].nodes), pc + 1, depth)
-        restLength(choices, i + 1, next, next, depth, len(out), len(out))
-        assert jump == pc + 1 + len(body)
-        assert out
+        restIsEach(choices, 0, start, depth, 0)
+        assert eachWay(choices, 0, start, depth, 0) == []
+        assert eachWay(choices, 0, start, depth, end) == []
+        assert rest(choices, 0, start, depth, 0)
+            == eachWay(choices, len(choices), start, depth, 0) + [matching.Fail]
+        assert out == old(out) + rest(choices, 0, start, depth, 0)
+    for k in range(len(choices)):
+        invariant len(out) == end
+        invariant out
             == old(out)
-                + [matching.Fork(pc + 1, next)]
-                + body
-                + [matching.Jump(len(out))]
-                + rest(choices, i + 1, next, depth, len(out))
+                + eachWay(choices, k, start, depth, end)
+                + rest(choices, k, start + len(eachWay(choices, k, start, depth, 0)), depth, 0)
+        proof:
+            before = eachWay(choices, k, start, depth, end)
+            at = start + len(eachWay(choices, k, start, depth, 0))
+            body = nodes(choices[k].nodes, len(choices[k].nodes), at + 1, depth)
+            next = at + len(body) + 2
+            tail = rest(choices, k + 1, next, depth, 0)
+            waysLength(choices, k, start, start, depth, end, 0)
+            assert len(eachWay(choices, k + 1, start, depth, 0)) == next - start
+            assert jumps[k] == next - 1
+            head = old(out) + before + [matching.Fork(at + 1, next)] + body
+            assert out == head + [matching.Jump(0)] + tail
+            assert len(head) == jumps[k]
+        out[jumps[k]] = matching.Jump(end)
+        proof:
+            assert out == head + [matching.Jump(end)] + tail
+            assert eachWay(choices, k + 1, start, depth, end)
+                == before + [matching.Fork(at + 1, next)] + body + [matching.Jump(end)]
 
 # The steps for the ways from the one numbered i on, the first of which has the number pc.
 fn rest(choices: List[patterns.Way], i: int, pc: int, depth: int, end: int) -> List[matching.Step]:
