@@ -96,7 +96,7 @@ type File(id: int) implements io.Reader, io.Writer:
     fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
 ```
 
-An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. The type gives it a meaning with a `fn` in `spec.sa`, as in `fn value(self) -> int:` with `return self.n`. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
 
 ## Values of different types in one place
 
@@ -139,7 +139,6 @@ A new type that implements `Discount` can be given at once, and nothing that tak
 - An interface that promises something needs at least one type in the program that implements it.
 - An interface with a method that has a second `Self`, or none, is not a type of values. `cmp.Ordered` is one of those.
 - A method cannot call the method of the same name of an interface value that it holds, as a group of shapes that adds up its parts would. A type that contains itself does that: `type Shape = Square(n: int) | Group(parts: List[Shape])`.
-- A type whose struct has fields of its own implements a method such as `apply` with a `fn` in the struct, not with an `impl` of one that the type has in `spec.sa`.
 
 A call is a branch on the type, as a `match` written by hand is, and costs the same.
 

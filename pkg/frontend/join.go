@@ -417,6 +417,51 @@ func (c *checker) storable(mods []*module) {
 	}
 }
 
+// selves lets a struct with fields of its own implement an interface with what
+// its type says in the promises: there a method speaks of the value that the
+// struct stands for. An interface knows values only as they are stored, so that
+// is what the parameters of its laws are.
+func (c *checker) selves(mods []*module) {
+	for _, m := range mods {
+		for _, d := range m.machine {
+			if d.Model == nil {
+				continue
+			}
+			as := func(wanted, given []core.Param) []core.Param {
+				out := slices.Clone(given)
+				for i, q := range out {
+					if i < len(wanted) && wanted[i].Type.Name == selfType && q.Type.Name+stored == d.Name {
+						t := *q.Type
+						t.Name = d.Name
+						out[i].Type = &t
+					}
+				}
+				return out
+			}
+			c.promises(c.types[m.full(d.Name)], func(of *interfaceDecl) {
+				for _, p := range of.defs {
+					name := d.Name + "." + p.Name
+					means := c.defs[m.full(strings.Replace(name, stored, "", 1))]
+					if means == nil || c.defs[m.full(name)] != nil {
+						continue
+					}
+					own, def := *means, *means.Def
+					def.Name, def.Ghost, def.Params = name, true, as(p.Params, def.Params)
+					def.Body, def.Checks = duplicate(def.Body), duplicates(def.Checks)
+					own.Def = &def
+					m.defs = append(m.defs, &own)
+					c.defs[m.full(name)] = &own
+				}
+				for _, p := range of.fns {
+					if g := c.fns[m.full(d.Name+"."+p.Name)]; g != nil && g.Proof {
+						g.Params = as(p.Params, g.Params)
+					}
+				}
+			})
+		}
+	}
+}
+
 // stored says whether a function speaks of how values are stored, so that it is
 // for code that runs.
 func (f *fnDecl) stored() bool {
@@ -452,6 +497,22 @@ func (c *checker) definable(mods []*module) {
 		return f == nil || c.defs[n] != nil || is[f]
 	}
 	var opaque map[string]bool // methods of some type that only code can call
+	var asked map[string]bool  // the same of the interfaces that a function names
+	asks := func(m *module, f *fnDecl) map[string]bool {
+		out := map[string]bool{}
+		for _, p := range f.params {
+			if p.bound == nil {
+				continue
+			}
+			c.in(context{m, nil}, func() {
+				of := c.interfaceOf(p.bound)
+				for _, g := range of.fns {
+					out[g.Name] = out[g.Name] || !g.Proof && !slices.ContainsFunc(of.defs, func(d *defDecl) bool { return d.Name == g.Name })
+				}
+			})
+		}
+		return out
+	}
 	var plain func(m *module, e *core.Expr) bool
 	plain = func(m *module, e *core.Expr) bool {
 		switch e.Kind {
@@ -469,7 +530,7 @@ func (c *checker) definable(mods []*module) {
 				if !means(m, of.Name+"."+e.Name) {
 					return false
 				}
-			} else if builtins[e.Name] || opaque[e.Name] || talks[e.Name] && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] || opaque[e.Name] || asked[e.Name] || talks[e.Name] && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}
@@ -495,7 +556,10 @@ func (c *checker) definable(mods []*module) {
 		}
 		for _, m := range mods {
 			for _, f := range m.fns {
-				if is[f] && !f.spec && !plain(m, f.pure) {
+				if !is[f] || f.spec {
+					continue
+				}
+				if asked = asks(m, f); !plain(m, f.pure) {
 					is[f], again = false, true
 				}
 			}

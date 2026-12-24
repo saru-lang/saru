@@ -116,3 +116,101 @@ impl wrong(k: int) -> int:
 		}
 	}
 }
+
+// TestMeaningForAnInterface has a type that is stored in another way than its
+// promises describe, and that tells an interface what its values mean.
+func TestMeaningForAnInterface(t *testing.T) {
+	const spec = `
+interface Number:
+    proof value(self) -> int
+    proof most(self) -> int
+
+    law alike(self, b: Self):
+        ensure self.most() == b.most()
+
+    fn plus(self, b: Self) -> Self:
+        ensure result.value() == (self.value() + b.value()) % self.most()
+
+    fn isZero(self) -> bool:
+        ensure result == (self.value() == 0)
+
+type Small(n: int) implements Number:
+    invariant 0 <= self.n < 100
+
+    fn value(self) -> int:
+        return self.n
+
+    fn most(self) -> int:
+        return 100
+
+    fn plus(self, b: Small) -> Small:
+        return Small((self.n + b.n) % 100)
+
+    fn isZero(self) -> bool:
+        return self.n == 0
+
+fn small(k: int) -> Small:
+    require 0 <= k < 100
+    return Small(k)
+
+fn twice[N: Number](x: N) -> N:
+    require 0 <= x.value() < x.most()
+    ensure result.value() == (x.value() + x.value()) % x.most()
+
+fn fine() -> bool:
+    ensure result == false
+`
+	const code = `
+struct Small:
+    private tens: int
+    private ones: int
+
+    self = Small(self.tens * 10 + self.ones)
+    invariant 0 <= self.tens < 10 and 0 <= self.ones < 10
+
+    fn of(k: int) -> Small:
+        require 0 <= k < 100
+        ensure result.n == k
+        return Small(k // 10, k % 10)
+
+    impl plus(self, b: Small) -> Small:
+        return Small.of((self.tens * 10 + self.ones + b.tens * 10 + b.ones) % 100)
+
+    impl isZero(self) -> bool:
+        return self.tens == 0 and self.ones == 0
+
+    proof alike(self, b: Small):
+        pass
+
+impl small(k: int) -> Small:
+    return Small.of(k)
+
+# Only code can call plus, so this is for code only as well.
+fn both[N: Number](x: N, y: N) -> N:
+    ensure result.value() == (x.value() + y.value()) % x.most()
+    return x.plus(y)
+
+impl twice[N: Number](x: N) -> N:
+    two = both(x, x)
+    proof:
+        x.alike(two)
+        assert two.most() == x.most()
+    return two
+
+impl fine() -> bool:
+    return twice(small(33)).isZero()
+`
+	if d := check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics; len(d) != 0 {
+		t.Fatalf("%s: %s", d[0].Message, d[0].Goal)
+	}
+	program(t, code, spec, "fine")
+	for old, wrong := range map[string]string{
+		"        return self.n\n\n    fn most": "        return self.n + 1\n\n    fn most",
+		"return 100":                           "return self.n",
+	} {
+		changed := strings.Replace(spec, old, wrong, 1)
+		if d := check(t, map[string]string{"spec.sa": changed, "a.sa": code}).Diagnostics; changed == spec || len(d) == 0 {
+			t.Errorf("proved with %q", wrong)
+		}
+	}
+}

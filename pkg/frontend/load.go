@@ -143,6 +143,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	}
 	c.storable(order)
 	c.definable(order)
+	c.selves(order)
 	for _, f := range first.fns {
 		if f.Name == root.Entry && len(f.params) == 0 {
 			f.lazy = false
@@ -551,7 +552,7 @@ func (c *checker) specOnly(pos core.Pos, t *core.Type) {
 // delivers requires a type to have what an interface promises.
 func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 	missing := func(what, name string) {
-		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", d.Name, of.name, what, name)
+		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", strings.TrimSuffix(d.Name, stored), of.name, what, name)
 	}
 	for _, f := range of.defs {
 		owner := d.Name
@@ -559,9 +560,6 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 			owner = methodsOf(b.Logic(), false)
 		}
 		if c.defs[d.mod.full(owner+"."+f.Name)] == nil {
-			if d.Model != nil {
-				core.Fail(d.Pos, "type", "%s has a struct with other fields, so to implement %s it needs %s as a fn of the struct alone", strings.TrimSuffix(d.Name, stored), of.name, f.Name)
-			}
 			missing("fn", f.Name)
 		}
 	}

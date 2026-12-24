@@ -1103,7 +1103,7 @@ impl go(n: int) -> int:
     m: int
     self = Square(self.m)
     impl area(self) -> int:
-        return self.m`, "type", "it needs area as a fn of the struct alone"},
+        return self.m`, "", ""},
 		{"which types there are", shape + `type Four(n: int) implements Shape:
     fn area(self) -> int:
         return 4
