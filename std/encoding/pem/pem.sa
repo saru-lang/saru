@@ -75,3 +75,194 @@ impl read(s: Bytes, label: Bytes) -> List[Bytes]:
     lines = strings.split(s, '\n')
     res = allBlocks(lines, label)
     return res
+
+impl write(data: Bytes, label: Bytes) -> Bytes:
+    text = base64.encode(data, base64.Standard, true)
+    n = len(text)
+    lines = (n + lineWidth - 1) // lineWidth
+    begin = begins(label)
+    end = ends(label)
+    mut out: Bytes = []
+    out.reserve(len(begin) + n + lines + len(end) + 2)
+    out.append(begin)
+    out.push('\n')
+    proof:
+        head = out
+    for i in range(lines):
+        invariant out == head + broken(text, i)
+        lo = lineWidth * i
+        mut hi = lo + lineWidth
+        if n < hi:
+            hi = n
+        proof:
+            assert text[lo:hi] == text[lineWidth * i:lineWidth * (i + 1)]
+        out.append(text[lo:hi])
+        out.push('\n')
+    out.append(end)
+    out.push('\n')
+    return out
+
+# The lines of base64 from the one numbered i on.
+fn linesFrom(text: Bytes, i: int, n: int) -> List[Bytes]:
+    decreases n - i
+    require 0 <= i
+    ensure len(result) == (0 if i >= n else n - i)
+    if i >= n:
+        return []
+    return [text[lineWidth * i:lineWidth * (i + 1)]] + linesFrom(text, i + 1, n)
+
+fn brokenFrom(text: Bytes, i: int, n: int) -> Bytes:
+    decreases n - i
+    require 0 <= i
+    if i >= n:
+        return ""
+    return text[lineWidth * i:lineWidth * (i + 1)] + "\n" + brokenFrom(text, i + 1, n)
+
+proof brokenSplit(text: Bytes, i: int, n: int):
+    require 0 <= i <= n
+    ensure broken(text, i) + brokenFrom(text, i, n) == broken(text, n)
+    decreases n - i
+    if i < n:
+        brokenSplit(text, i + 1, n)
+        line = text[lineWidth * i:lineWidth * (i + 1)]
+        assert broken(text, i + 1) == broken(text, i) + line + "\n"
+        assert brokenFrom(text, i, n) == line + "\n" + brokenFrom(text, i + 1, n)
+
+proof splitLine(line: Bytes, rest: Bytes):
+    require all(c != '\n' for c in line)
+    ensure strings.split(line + "\n" + rest, '\n') == [line] + strings.split(rest, '\n')
+    s = line + "\n" + rest
+    assert all(s[k] != '\n' for k in range(len(line)))
+    assert s[len(line)] == '\n'
+    strings.splitAt(s, '\n', len(line))
+    assert s[:len(line)] == line
+    assert s[len(line) + 1:] == rest
+
+proof splitLines(text: Bytes, i: int, n: int, rest: Bytes):
+    require 0 <= i <= n and all(c != '\n' for c in text)
+    require n <= 0 or lineWidth * (n - 1) <= len(text)
+    ensure strings.split(brokenFrom(text, i, n) + rest, '\n') == linesFrom(text, i, n) + strings.split(rest, '\n')
+    decreases n - i
+    if i < n:
+        splitLines(text, i + 1, n, rest)
+        line = text[lineWidth * i:lineWidth * (i + 1)]
+        piece(text, lineWidth * i, lineWidth * (i + 1), '\n')
+        tail = brokenFrom(text, i + 1, n) + rest
+        assert brokenFrom(text, i, n) + rest == line + "\n" + tail
+        splitLine(line, tail)
+        assert linesFrom(text, i, n) == [line] + linesFrom(text, i + 1, n)
+    else:
+        assert brokenFrom(text, i, n) + rest == rest
+
+proof nextFinds(lines: List[Bytes], line: Bytes, i: int, at: int):
+    require 0 <= i <= at < len(lines) and bare(lines[at]) == line
+    require all(bare(lines[j]) != line for j in range(i, at))
+    ensure nextLine(lines, line, i) == at
+    decreases at - i
+    if i < at:
+        assert bare(lines[i]) != line
+        nextFinds(lines, line, i + 1, at)
+
+proof linesAre(text: Bytes, i: int, n: int, k: int):
+    require 0 <= i <= k < n
+    ensure linesFrom(text, i, n)[k - i] == text[lineWidth * k:lineWidth * (k + 1)]
+    decreases k - i
+    if i < k:
+        linesAre(text, i + 1, n, k)
+
+proof joinedLines(lines: List[Bytes], text: Bytes, n: int, m: int):
+    require 0 <= m <= n and n + 1 <= len(lines)
+    require n <= 0 or lineWidth * (n - 1) <= len(text)
+    require all(bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)] for k in range(n))
+    ensure joined(lines, 1, 1 + m) == text[:lineWidth * m]
+    decreases m
+    if m > 0:
+        joinedLines(lines, text, n, m - 1)
+        k = m - 1
+        assert bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)]
+        sliceGrows(text, lineWidth * k, lineWidth * (k + 1))
+
+proof sliceGrows(s: Bytes, a: int, b: int):
+    require 0 <= a <= b and a <= len(s)
+    ensure s[:a] + s[a:b] == s[:b]
+    if b <= len(s):
+        assert s[:a] + s[a:b] == s[:b]
+    else:
+        assert s[a:b] == s[a:]
+        assert s[:b] == s
+        assert s[:a] + s[a:] == s
+
+proof piece(s: Bytes, a: int, b: int, c: int):
+    require 0 <= a <= len(s) and a <= b and all(x != c for x in s)
+    ensure all(x != c for x in s[a:b])
+    mut hi = b
+    if len(s) < b:
+        hi = len(s)
+        assert s[a:b] == s[a:hi]
+    assert all(s[a:hi][k] != c for k in range(hi - a)):
+        assert s[a:hi][k] == s[a + k]
+
+# What has '-' in it is no base64.
+proof noDash(s: Bytes):
+    require base64.decode(s, base64.Standard) is Some
+    ensure all(c != '-' for c in s)
+    assert all(s[k] != '-' for k in range(len(s))):
+        if s[k] == '-':
+            mut bare = s
+            if len(s) % 4 == 0 and s[len(s) - 1] == '=':
+                bare = s[:len(s) - 1]
+                if s[len(s) - 2] == '=':
+                    bare = s[:len(s) - 2]
+            assert k < len(bare)
+            assert bare[k] == '-'
+            assert base64.decode(s, base64.Standard) is None
+
+proof comesBack(data: Bytes, label: Bytes):
+    text = base64.encode(data, base64.Standard, true)
+    base64.comesBack(data, base64.Standard, true)
+    base64.encodesPlainly(data, base64.Standard, true)
+    noDash(text)
+    n = (len(text) + lineWidth - 1) // lineWidth
+    begin = begins(label)
+    end = ends(label)
+    assert all(c != '\n' for c in begin)
+    assert all(c != '\n' for c in end)
+    assert all(c != '\n' for c in text)
+    brokenSplit(text, 0, n)
+    assert broken(text, n) == brokenFrom(text, 0, n)
+    w = write(data, label)
+    last = end + "\n" + ""
+    body = brokenFrom(text, 0, n) + last
+    assert w == begin + "\n" + body
+    splitLine(begin, body)
+    splitLines(text, 0, n, last)
+    splitLine(end, "")
+    assert strings.split("", '\n') == [""]
+    mid = linesFrom(text, 0, n)
+    lines = strings.split(w, '\n')
+    assert lines == [begin] + mid + [end, ""]
+    assert len(lines) == n + 3
+    assert lines[0] == begin and lines[n + 1] == end and lines[n + 2] == ""
+    assert bare(begin) == begin
+    assert bare(end) == end
+    assert all(bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)] and bare(lines[k + 1]) != end for k in range(n)):
+        linesAre(text, 0, n, k)
+        line = text[lineWidth * k:lineWidth * (k + 1)]
+        assert lines[k + 1] == line
+        assert lineWidth * k < len(text) and len(line) > 0
+        assert line[len(line) - 1] in text
+        assert bare(line) == line
+        assert line[0] in text
+        assert line[0] != '-' and end[0] == '-'
+    nextFinds(lines, begin, 0, 0)
+    assert all(bare(lines[j]) != end for j in range(1, n + 1)):
+        k = j - 1
+        assert bare(lines[k + 1]) != end
+    nextFinds(lines, end, 1, n + 1)
+    joinedLines(lines, text, n, n)
+    assert text[:lineWidth * n] == text
+    assert joined(lines, 1, n + 1) == text
+    assert bare("") == ""
+    assert nextLine(lines, begin, n + 2) == n + 3
+    assert blocks(lines, label, n + 2) == []
+    assert blocks(lines, label, 0) == [data]

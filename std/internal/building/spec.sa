@@ -1,0 +1,156 @@
+# The steps that find where a regular expression fits.
+
+use std.internal.matching
+use std.internal.patterns
+use std.internal.ways
+
+# Whether there are not too many steps for the machine.
+fn isShort(p: patterns.Pattern) -> bool:
+    return lengthFirst(p.nodes, len(p.nodes)) <= 0x80000
+        and loopsFirst(p.nodes, len(p.nodes)) < 1000
+
+private fn lengthFirst(nodes: List[patterns.Node], n: int) -> int:
+    decreases size(nodes), n
+    return 0 if n <= 0 or n > len(nodes) else lengthFirst(nodes, n - 1) + length(nodes[n - 1])
+
+# About how many steps it takes to go once through all of an expression, whose
+# repeated parts are written out as often as they have to come.
+private fn length(n: patterns.Node) -> int:
+    decreases size(n), 0
+    match n:
+        case Group(number, inner):
+            return 2 + lengthFirst(inner, len(inner))
+        case Either(ways):
+            return lengthOfWays(ways, len(ways))
+        case Repeat(inner, least, most, lazy):
+            most_ = most.value if most is Some else (least if least > 0 else 0) + 1
+            return 1 + (3 + lengthFirst(inner, len(inner))) * (most_ if most_ > 0 else 0)
+        case _:
+            return 1
+
+private fn lengthOfWays(ways: List[patterns.Way], n: int) -> int:
+    decreases size(ways), n
+    if n <= 0 or n > len(ways):
+        return 1
+    way = ways[n - 1]
+    return lengthOfWays(ways, n - 1) + 2 + lengthFirst(way.nodes, len(way.nodes))
+
+private fn loopsFirst(nodes: List[patterns.Node], n: int) -> int:
+    decreases size(nodes), n
+    return 0 if n <= 0 or n > len(nodes) else larger(loopsFirst(nodes, n - 1), loops(nodes[n - 1]))
+
+private fn larger(a: int, b: int) -> int:
+    return a if a > b else b
+
+# How many loops stand in each other.
+private fn loops(n: patterns.Node) -> int:
+    decreases size(n), 0
+    match n:
+        case Group(number, inner):
+            return loopsFirst(inner, len(inner))
+        case Either(ways):
+            return loopsOfWays(ways, len(ways))
+        case Repeat(inner, least, most, lazy):
+            return 1 + loopsFirst(inner, len(inner))
+        case _:
+            return 0
+
+private fn loopsOfWays(choices: List[patterns.Way], n: int) -> int:
+    decreases size(choices), n
+    if n <= 0 or n > len(choices):
+        return 0
+    way = choices[n - 1]
+    return larger(loopsOfWays(choices, n - 1), loopsFirst(way.nodes, len(way.nodes)))
+
+# The steps for a node that stands in depth loops. The first has the number pc.
+fn node(n: patterns.Node, pc: int, depth: int) -> List[matching.Step]:
+    decreases size(n), 0, 0, 0
+    match n:
+        case OneOf(spans, others, folds):
+            return [matching.One(spans, others, folds, depth)]
+        case At(place):
+            return [matching.Check(place)]
+        case Group(number, inner):
+            return [matching.Keep(ways.mark(number))]
+                + nodes(inner, len(inner), pc + 1, depth)
+                + [matching.Keep(ways.mark(number) + 1)]
+        case Either(choices):
+            end = pc + lengthWays(choices, len(choices), depth) + 1
+            return eachWay(choices, len(choices), pc, depth, end) + [matching.Fail]
+        case Repeat(inner, least, most, lazy):
+            if most is Some:
+                return counted(inner, least, most.value, lazy, pc, depth)
+            return endless(inner, least, lazy, pc, depth)
+
+# Those for the first n of some nodes, one after the other.
+fn nodes(ns: List[patterns.Node], n: int, pc: int, depth: int) -> List[matching.Step]:
+    decreases size(ns), 0, n, 0
+    if n <= 0 or n > len(ns):
+        return []
+    before = nodes(ns, n - 1, pc, depth)
+    return before + node(ns[n - 1], pc + len(before), depth)
+
+# How many steps there are for the first n of some ways.
+fn lengthWays(choices: List[patterns.Way], n: int, depth: int) -> int:
+    decreases size(choices), 0, n, 0
+    if n <= 0 or n > len(choices):
+        return 0
+    way = choices[n - 1]
+    return lengthWays(choices, n - 1, depth) + 2 + len(nodes(way.nodes, len(way.nodes), 0, depth))
+
+# Each way begins with a choice between it and the next one.
+fn eachWay(
+    choices: List[patterns.Way], n: int, pc: int, depth: int, end: int
+) -> List[matching.Step]:
+    decreases size(choices), 1, n, 0
+    if n <= 0 or n > len(choices):
+        return []
+    before = eachWay(choices, n - 1, pc, depth, end)
+    at = pc + len(before)
+    way = choices[n - 1]
+    steps = nodes(way.nodes, len(way.nodes), at + 1, depth)
+    return before + [matching.Fork(at + 1, at + len(steps) + 2)] + steps + [matching.Jump(end)]
+
+# What is repeated at most so many times is there as many times.
+fn counted(
+    ns: List[patterns.Node], least: int, most: int, lazy: bool, pc: int, depth: int
+) -> List[matching.Step]:
+    decreases size(ns), 1, most, 0
+    if most <= 0:
+        return []
+    if least > 0:
+        once = nodes(ns, len(ns), pc, depth)
+        return once + counted(ns, least - 1, most - 1, lazy, pc + len(once), depth)
+    once = nodes(ns, len(ns), pc + 1, depth)
+    end = pc + most * (len(once) + 1)
+    first = matching.Fork(end, pc + 1) if lazy else matching.Fork(pc + 1, end)
+    return [first] + once + counted(ns, 0, most - 1, lazy, pc + 1 + len(once), depth)
+
+fn endless(
+    ns: List[patterns.Node], least: int, lazy: bool, pc: int, depth: int
+) -> List[matching.Step]:
+    decreases size(ns), 1, least if least > 0 else 0, 0
+    if least > 1:
+        once = nodes(ns, len(ns), pc, depth)
+        return once + endless(ns, least - 1, lazy, pc + len(once), depth)
+    if least == 1:
+        return [matching.Round(depth)]
+            + nodes(ns, len(ns), pc + 1, depth + 1)
+            + [matching.Loop(pc + 1, depth, lazy)]
+    round = [matching.Round(depth)]
+        + nodes(ns, len(ns), pc + 2, depth + 1)
+        + [matching.Loop(pc + 2, depth, lazy)]
+    end = pc + 1 + len(round)
+    return [matching.Fork(end, pc + 1) if lazy else matching.Fork(pc + 1, end)] + round
+
+# All steps for a pattern.
+fn steps(p: patterns.Pattern) -> List[matching.Step]:
+    return node(patterns.Group(0, p.nodes), 0, 0) + [matching.Done]
+
+law stepsFit(p: patterns.Pattern):
+    require isShort(p)
+    ensure 0 < len(steps(p)) <= 0x100000 and all(0 <= matching.depthOf(x) <= 1000 for x in steps(p))
+
+law stepsMean(p: patterns.Pattern, s: Bytes, from: ways.Point):
+    require isShort(p) and 0 <= from.at <= len(s)
+    ensure matching.runs(steps(p), 0, s, from, 0) == ways.after(patterns.Group(0, p.nodes), s, from)

@@ -40,6 +40,8 @@ func needs(v *ir.Value) int {
 			return 16
 		}
 		switch {
+		case v.Sym == setSignals:
+			return 96
 		case strings.HasPrefix(v.Sym, ir.SystemCall):
 			return 0
 		case strings.HasPrefix(v.Sym, ir.LibraryCall):
@@ -242,7 +244,7 @@ func (c *Compiler) tasks() {
 	c.enlist()
 	c.Mov(19, 0)
 	c.Strict()
-	if c.profiled {
+	if c.handles() {
 		c.aside()
 	}
 	c.Pin()
@@ -280,8 +282,8 @@ func (c *Compiler) leaks() {
 	c.Cbnz(2, "each heap")
 }
 
-// aside gives the thread another stack for the samples of a profile, since that
-// of a task may have no room for them. It changes x0 to x5.
+// aside gives the thread another stack for what handles signals, since that of
+// a task may have no room for it. It changes x0 to x5.
 func (c *Compiler) aside() {
 	const size = 1 << 16
 	c.Load(1, size)

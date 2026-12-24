@@ -1,0 +1,134 @@
+use std.internal.patterns
+use std.internal.ways
+use std.unicode.utf8
+
+# Whether all points are from low to high.
+fn isWithin(points: List[ways.Point], low: int, high: int) -> bool:
+    return all(low <= q.at <= high for q in points)
+
+proof withinJoin(a: List[ways.Point], b: List[ways.Point], low: int, high: int):
+    require isWithin(a, low, high) and isWithin(b, low, high)
+    ensure isWithin(a + b, low, high)
+    both = a + b
+    assert all(low <= both[i].at <= high for i in range(len(both))):
+        if i < len(a):
+            assert both[i] == a[i]
+            assert a[i] in a
+        else:
+            assert both[i] == b[i - len(a)]
+            assert b[i - len(a)] in b
+
+proof withinLower(a: List[ways.Point], low: int, lower: int, high: int):
+    require isWithin(a, low, high) and lower <= low
+    ensure isWithin(a, lower, high)
+
+# A way through a node never goes back, nor past the end of the text.
+proof afterWithin(n: patterns.Node, s: Bytes, p: ways.Point):
+    require 0 <= p.at <= len(s)
+    decreases size(n), 0, 0, 0, 0, 0
+    ensure isWithin(ways.after(n, s, p), p.at, len(s))
+    match n:
+        case OneOf(spans, others, folds):
+            if p.at < len(s):
+                c = utf8.charAt(s, p.at)
+                assert p.at + c.size <= len(s)
+        case At(place):
+            pass
+        case Group(number, inner):
+            q = ways.marked(p, ways.mark(number))
+            sequenceWithin(inner, len(inner), s, q)
+            points = ways.sequence(inner, len(inner), s, q)
+            result_ = ways.after(n, s, p)
+            assert all(p.at <= result_[i].at <= len(s) for i in range(len(result_))):
+                assert result_[i] == ways.marked(points[i], ways.mark(number) + 1)
+                assert points[i] in points
+        case Either(choices):
+            choicesWithin(choices, len(choices), s, p)
+        case Repeat(inner, least, most, lazy):
+            againWithin(inner, least, most, lazy, s, p)
+
+proof sequenceWithin(nodes: List[patterns.Node], n: int, s: Bytes, p: ways.Point):
+    require 0 <= p.at <= len(s)
+    decreases size(nodes), 0, n, 0, 0, 0
+    ensure isWithin(ways.sequence(nodes, n, s, p), p.at, len(s))
+    if 0 < n <= len(nodes):
+        sequenceWithin(nodes, n - 1, s, p)
+        before = ways.sequence(nodes, n - 1, s, p)
+        spreadWithin(nodes[n - 1], s, before, len(before), p.at)
+
+proof spreadWithin(n: patterns.Node, s: Bytes, points: List[ways.Point], k: int, low: int):
+    require 0 <= low and isWithin(points, low, len(s))
+    decreases size(n), 1, k, 0, 0, 0
+    ensure isWithin(ways.spread(n, s, points, k), low, len(s))
+    if 0 < k <= len(points):
+        q = points[k - 1]
+        assert q in points
+        spreadWithin(n, s, points, k - 1, low)
+        afterWithin(n, s, q)
+        withinLower(ways.after(n, s, q), q.at, low, len(s))
+        withinJoin(ways.spread(n, s, points, k - 1), ways.after(n, s, q), low, len(s))
+
+proof choicesWithin(choices: List[patterns.Way], n: int, s: Bytes, p: ways.Point):
+    require 0 <= p.at <= len(s)
+    decreases size(choices), 0, n, 0, 0, 0
+    ensure isWithin(ways.choices(choices, n, s, p), p.at, len(s))
+    if 0 < n <= len(choices):
+        way = choices[n - 1]
+        choicesWithin(choices, n - 1, s, p)
+        sequenceWithin(way.nodes, len(way.nodes), s, p)
+        withinJoin(
+            ways.choices(choices, n - 1, s, p),
+            ways.sequence(way.nodes, len(way.nodes), s, p),
+            p.at,
+            len(s)
+        )
+
+proof againWithin(
+    nodes: List[patterns.Node], least: int, most: Option[int], lazy: bool, s: Bytes, p: ways.Point
+):
+    require 0 <= p.at <= len(s)
+    decreases size(nodes), 1, ways.rounds(least, most), len(s) - p.at, 1, 0
+    ensure isWithin(ways.again(nodes, least, most, lazy, s, p), p.at, len(s))
+    assert isWithin([p], p.at, len(s))
+    if most is Some and most.value <= 0:
+        pass
+    else:
+        once = ways.sequence(nodes, len(nodes), s, p)
+        sequenceWithin(nodes, len(nodes), s, p)
+        onwardWithin(nodes, least, most, lazy, s, p.at, once, len(once))
+        more = ways.onward(nodes, least, most, lazy, s, p.at, once, len(once))
+        withinJoin([p], more, p.at, len(s))
+        withinJoin(more, [p], p.at, len(s))
+
+proof onwardWithin(
+    nodes: List[patterns.Node],
+    least: int,
+    most: Option[int],
+    lazy: bool,
+    s: Bytes,
+    from: int,
+    points: List[ways.Point],
+    k: int
+):
+    require 0 <= from <= len(s) and isWithin(points, from, len(s))
+    decreases size(nodes), 1, ways.rounds(least, most), len(s) - from, 0, k
+    ensure isWithin(ways.onward(nodes, least, most, lazy, s, from, points, k), from, len(s))
+    if 0 < k <= len(points):
+        onwardWithin(nodes, least, most, lazy, s, from, points, k - 1)
+        before = ways.onward(nodes, least, most, lazy, s, from, points, k - 1)
+        q = points[k - 1]
+        assert q in points
+        assert isWithin([q], from, len(s))
+        if most is None and least <= 1 and q.at <= from:
+            withinJoin(before, [q], from, len(s))
+        elif most is Some:
+            if most.value > 0:
+                again_ = ways.again(nodes, ways.fewer(least), Some(most.value - 1), lazy, s, q)
+                againWithin(nodes, ways.fewer(least), Some(most.value - 1), lazy, s, q)
+                withinLower(again_, q.at, from, len(s))
+                withinJoin(before, again_, from, len(s))
+        else:
+            again_ = ways.again(nodes, ways.fewer(least), None, lazy, s, q)
+            againWithin(nodes, ways.fewer(least), None, lazy, s, q)
+            withinLower(again_, q.at, from, len(s))
+            withinJoin(before, again_, from, len(s))

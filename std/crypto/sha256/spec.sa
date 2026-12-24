@@ -1,4 +1,4 @@
-# SHA-256, after FIPS 180-4.
+# SHA-256 and SHA-224, after FIPS 180-4.
 
 use std.encoding.binary
 use std.hash
@@ -38,9 +38,12 @@ private fn keys() -> List[int]:
 
 type State(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int)
 
-# The first 32 bits of the fractions of the square roots of the first 8 primes.
-fn first() -> State:
+# The first 32 bits of the fractions of the square roots of the first 8 primes,
+# and the second 32 bits of those of the 8 after them.
+private fn first256() -> State:
     return State(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19)
+private fn first224() -> State:
+    return State(0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4)
 
 # The first n words that a block is stretched to.
 private fn schedule(block: Bytes, n: int) -> w: List[int]:
@@ -68,23 +71,31 @@ fn add(s: State, t: State) -> State:
     return State((s.a + t.a) % wordRange, (s.b + t.b) % wordRange, (s.c + t.c) % wordRange, (s.d + t.d) % wordRange,
         (s.e + t.e) % wordRange, (s.f + t.f) % wordRange, (s.g + t.g) % wordRange, (s.h + t.h) % wordRange)
 
-# The state after the first n blocks.
-private fn blocks(data: Bytes, n: int) -> State:
+# The state after the first n blocks, if it is s before them.
+private fn blocks(s: State, data: Bytes, n: int) -> State:
     decreases n
     if n <= 0:
-        return first()
-    s = blocks(data, n - 1)
-    return add(s, steps(s, schedule(data[64 * (n - 1):64 * n], 64), 64))
+        return s
+    t = blocks(s, data, n - 1)
+    return add(t, steps(t, schedule(data[64 * (n - 1):64 * n], 64), 64))
 
 private fn stateBytes(s: State) -> b: Bytes:
     ensure len(b) == 32 and all(0 <= c < 256 for c in b)
     return binary.asBig(s.a, 4) + binary.asBig(s.b, 4) + binary.asBig(s.c, 4) + binary.asBig(s.d, 4)
         + binary.asBig(s.e, 4) + binary.asBig(s.f, 4) + binary.asBig(s.g, 4) + binary.asBig(s.h, 4)
 
-fn sha256(data: Bytes) -> d: Bytes:
+private fn digest(s: State, data: Bytes) -> d: Bytes:
     ensure len(d) == 32 and all(0 <= b < 256 for b in d)
     p = padding.padded(data, 64)
-    return stateBytes(blocks(p, len(p) // 64))
+    return stateBytes(blocks(s, p, len(p) // 64))
+
+fn sha256(data: Bytes) -> d: Bytes:
+    ensure len(d) == 32 and all(0 <= b < 256 for b in d)
+    return digest(first256(), data)
+
+fn sha224(data: Bytes) -> d: Bytes:
+    ensure len(d) == 28 and all(0 <= b < 256 for b in d)
+    return digest(first224(), data)[:28]
 
 # The hash of data that comes in pieces.
 type Hash(added: Bytes) implements hash.Hash:
@@ -111,3 +122,29 @@ type Hash(added: Bytes) implements hash.Hash:
 
 fn new() -> Hash:
     return Hash("")
+
+# The same for SHA-224.
+type Hash224(added: Bytes) implements hash.Hash:
+    fn seen(self) -> Bytes:
+        return self.added
+
+    fn of(self, data: Bytes) -> Bytes:
+        return sha224(data)
+
+    fn width(self) -> int:
+        return 28
+
+    fn block(self) -> int:
+        return 64
+
+    fn add(mut self, data: Bytes):
+        ensure self.added == old(self).added + data
+
+    fn sum(self) -> Bytes:
+        return sha224(self.added)
+
+    fn fresh(self) -> Hash224:
+        return Hash224("")
+
+fn new224() -> Hash224:
+    return Hash224("")

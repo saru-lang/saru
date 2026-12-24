@@ -113,7 +113,10 @@ type Instructions interface {
 	Finish() (code []byte, at func(int) int, err error)
 	Word(n uint64)            // 8 bytes that are data, ahead of a function
 	Bytes(label, data string) // between functions
-	Align()                   // comes ahead of a function, for processors that like them in some places
+	// Settle comes between functions, for processors whose jumps do not reach
+	// everywhere, and behind the last one with the size of what follows.
+	Settle(size int)
+	Align() // comes ahead of a function, for processors that like them in some places
 
 	B(to string)
 	Bl(to string)
@@ -272,6 +275,10 @@ const (
 	SysTimer
 	SysAltStack
 	SysReturn
+	SysDup
+	SysDirectory
+	SysClosing
+	SysProgram
 )
 
 // Float says that a register holds floats.

@@ -1,6 +1,6 @@
-use std.crypto.ecdh
 use std.crypto.x509
 use std.encoding.binary
+use std.internal.groups
 use std.internal.suites
 
 # What is known of the parts of an answer.
@@ -24,8 +24,8 @@ proof firstShape(s: Bytes, at: int, got: Bytes):
 proof readingShape(m: Bytes):
     require 4 <= len(m) < longest
     ensure not (reading(m) is Unfit) or 0 <= reading(m).alert < 256
-    ensure not (reading(m) is Without) or len(reading(m).session) <= 32 and reading(m).group != ecdh.P384
-    ensure not (reading(m) is Offered) or len(reading(m).offer.session) <= 32 and reading(m).offer.group != ecdh.P384
+    ensure not (reading(m) is Without) or len(reading(m).session) <= 32
+    ensure not (reading(m) is Offered) or len(reading(m).offer.session) <= 32
     pass
 
 proof identityShape(ids: List[Identity], kinds: Bytes, host: Bytes, i: int):
@@ -51,12 +51,18 @@ proof dealShape(by: Config, o: Offer):
     protocolShape(by.protocols, o.protocols, 0)
 
 proof commonShape(o: Offer, secret: Bytes):
-    require len(secret) == ecdh.width(o.group) and o.group != ecdh.P384
-    ensure commonOf(o, secret) is None or len(commonOf(o, secret).value.public) <= 96 and commonOf(o, secret).value.offer == o
-    ecdh.shape(o.group, secret, o.public)
+    require len(secret) == 64
+    ensure commonOf(o, secret) is None or len(commonOf(o, secret).value.public) <= 1120 and commonOf(o, secret).value.offer == o
+    groups.shape(o.group, zeros(groups.kept), secret, o.public)
+    made = groups.answer(o.group, secret, o.public)
+    if made is None:
+        assert commonOf(o, secret) is None
+    else:
+        assert len(made.value.public) <= 1120
+        assert commonOf(o, secret) == Some(Common(o, made.value.public, made.value.shared))
 
 proof welcomeSound(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
-    require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 96 and len(c.offer.session) <= 32
+    require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
     require len(signature) <= 1024 and len(rest) < 65540
     ensure isSound(welcome(by, m, c, rest, chance, signature).state)
     s = c.offer.suite
@@ -72,7 +78,7 @@ proof welcomeSound(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, 
 
 # The signature stands where isWelcome looks for it.
 proof signatureStands(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
-    require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 96 and len(c.offer.session) <= 32
+    require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
     require len(signature) <= 1024
     require x509.isSigned(x509.public(by.id.key), claim(c.offer.suite, m + answerOf(c, chance) + shown(by)), signature)
     ensure isWelcome(by, m, c, rest, chance, welcome(by, m, c, rest, chance, signature))

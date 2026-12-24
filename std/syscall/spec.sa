@@ -21,11 +21,13 @@ fn open(path: Bytes) -> int:
     require 0 < len(path) and path[len(path) - 1] == 0
     ensure -4096 < result < most
 
-# Opens the file at path: 0 to read it, 1 to write it anew and 2 to add to its
-# end. For 1 and 2 a file that does not exist is made, with the permissions in
-# mode as far as the user lets programs give them. 0 opens a directory as well.
+# Opens the file at path: 0 to read it, 1 to write it anew, 2 to add to its end,
+# 3 to read and write a new one, which must not exist, and 4 to read and write
+# what there is. But for 0 a file that does not exist is made, with the
+# permissions in mode as far as the user lets programs give them. 0 opens a
+# directory as well.
 fn openTo(path: Bytes, how: int, mode: int) -> int:
-    require 0 < len(path) and path[len(path) - 1] == 0 and 0 <= how <= 2 and 0 <= mode < 4096
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 <= how <= 4 and 0 <= mode < 4096
     ensure -4096 < result < most
 
 # Reads what there is, at most count bytes and as far as buf has room, and adds
@@ -40,6 +42,16 @@ fn readAt(file: int, mut buf: Bytes, count: int, start: int) -> int:
     require 0 <= count and 0 <= start
     ensure -4096 < result <= most and result <= count and (result < 0 or len(buf) == len(old(buf)) + result)
     ensure buf[:len(old(buf))] == old(buf) and (result >= 0 or buf == old(buf))
+
+# Writes some of data at a place in the file. The result is how much.
+fn writeAt(file: int, data: Bytes, start: int) -> int:
+    require 0 <= start
+    ensure -4096 < result <= len(data)
+
+# Says where the next read or write begins.
+fn seek(file: int, place: int) -> int:
+    require 0 <= place
+    ensure -4096 < result
 
 # Adds all that a file still has to data, which has room for some of it, and
 # gives 0 or an error.
@@ -82,6 +94,25 @@ fn length(file: int) -> int:
 fn mode(file: int) -> int:
     ensure -4096 < result < 65536
 
+# What the system knows of a file. If it cannot tell, error is below 0. mode is as
+# above, and changed the milliseconds between the start of 1970 and its last
+# change. No two files have the same device and number.
+type About(error: int, mode: int, length: int, changed: int, device: int, number: int):
+    invariant -4096 < self.error <= 0 and 0 <= self.mode < 65536 and 0 <= self.length
+    invariant -9007199254740992 < self.changed < 9007199254740992
+
+# If follows, a symbolic link stands for what it leads to, and else for itself.
+fn about(path: Bytes, follows: bool) -> About:
+    require 0 < len(path) and path[len(path) - 1] == 0
+    ensure true
+
+fn aboutOpen(file: int) -> About:
+    ensure true
+
+fn permitAt(path: Bytes, mode: int) -> int:
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 <= mode < 4096
+    ensure -4096 < result <= 0
+
 fn permit(file: int, mode: int) -> int:
     require 0 <= mode < 4096
     ensure -4096 < result <= 0
@@ -102,6 +133,11 @@ fn removeDirectory(path: Bytes) -> int:
     require 0 < len(path) and path[len(path) - 1] == 0
     ensure -4096 < result <= 0
 
+# Gives a file one more name.
+fn link(path: Bytes, to: Bytes) -> int:
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 < len(to) and to[len(to) - 1] == 0
+    ensure -4096 < result <= 0
+
 # Makes path a symbolic link to another path, which need not exist.
 fn symlink(to: Bytes, path: Bytes) -> int:
     require 0 < len(to) and to[len(to) - 1] == 0 and 0 < len(path) and path[len(path) - 1] == 0
@@ -119,10 +155,28 @@ fn setTimes(path: Bytes, read: int, changed: int) -> int:
     require 0 < len(path) and path[len(path) - 1] == 0 and 0 <= read and 0 <= changed
     ensure -4096 < result <= 0
 
+# Where paths start that do not begin with "/", and changing that. These add a
+# path to out, and give 0 or an error.
+fn directory(mut out: Bytes) -> int:
+    ensure -4096 < result <= 0 and out[:len(old(out))] == old(out)
+
+fn enter(path: Bytes) -> int:
+    require 0 < len(path) and path[len(path) - 1] == 0
+    ensure -4096 < result <= 0
+
+# The file with this program.
+fn programPath(mut out: Bytes) -> int:
+    ensure -4096 < result <= 0 and out[:len(old(out))] == old(out)
+
+# The name of this computer.
+fn hostName(mut out: Bytes) -> int:
+    ensure -4096 < result <= 0 and out[:len(old(out))] == old(out)
+
 # Adds two files to ends. What is written to the second can be read from the
 # first.
 fn pipe(mut ends: List[int]) -> int:
     ensure -4096 < result <= 0 and len(ends) == len(old(ends)) + (2 if result == 0 else 0)
+    ensure result < 0 or 0 <= ends[len(old(ends))] < 2147483648 and 0 <= ends[len(old(ends)) + 1] < 2147483648
 
 # Adds entries of a directory to buf, as the system writes them: bytes 16 and
 # 17 give the size of an entry. The result is how much was added, and 0 at the
@@ -312,3 +366,78 @@ fn sleep(ms: int) -> int:
 # A number that nobody can foresee.
 fn random() -> int:
     ensure 0 <= result < 281474976710656
+
+# Other programs.
+
+# Starts the program at path with arguments, of which the first is its own name,
+# and with variables such as "HOME=/root". It gets the three files as its files
+# 0, 1 and 2 and no others, and starts in a directory, or in that of this program
+# if there is none. The result is the number of the program.
+fn spawn(path: Bytes, args: List[Bytes], variables: List[Bytes], directory: Bytes, files: List[int]) -> int:
+    require 0 < len(path) and path[len(path) - 1] == 0 and len(files) == 3
+    ensure -4096 < result < most
+
+# Gives how a program that was started has ended: its code, or 256 and the number
+# of the signal that ended it. If it still runs, this waits, or gives running.
+const running = 1000
+
+fn endedProgram(program: int, waits: bool) -> int:
+    ensure -4096 < result <= running
+
+fn signal(program: int, signal: int) -> int:
+    require 0 < program and 0 <= signal < 65
+    ensure -4096 < result <= 0
+
+fn program() -> int:
+    ensure 0 < result < most
+
+# The numbers of the user and of the group that this program works for.
+fn user() -> int:
+    ensure 0 <= result < 4294967296
+
+fn group() -> int:
+    ensure 0 <= result < 4294967296
+
+# Adds the variables that this program was started with to out, each with a zero
+# after it.
+fn variables(mut out: Bytes) -> int:
+    ensure -4096 < result <= 0
+
+# Whether path is a program that this one may start.
+fn isProgram(path: Bytes) -> bool:
+    require 0 < len(path) and path[len(path) - 1] == 0
+    ensure true
+
+# Calls for the file fail instead of waiting after this.
+fn hurry(file: int):
+    ensure true
+
+const disturbed = -4  # a signal came before anything else
+
+const later = -35  # a call that would have had to wait
+
+# Waits until a call for one of the files would not wait, for input where whats
+# has 0 and for room to write where it has 1, and gives which one that is. A file
+# below 0 is never ready.
+fn readyAmong(files: List[int], whats: List[int]) -> int:
+    require len(files) == len(whats) <= 1000
+    ensure -4096 < result < len(files) or result == 0
+
+# Signals that come to this program. One part of it at a time has them, and gets
+# the two ends of a pipe from hear, which gives taken if another part has them.
+# deaf ends that.
+const taken = -4095
+
+fn hear(mut ends: List[int]) -> int:
+    ensure -4096 < result <= 0 and (result < 0 or len(ends) == len(old(ends)) + 2)
+    ensure result < 0 or 0 <= ends[len(old(ends))] < 2147483648 and 0 <= ends[len(old(ends)) + 1] < 2147483648
+
+fn deaf(input: int, output: int):
+    require 0 <= input < 2147483648 and 0 <= output < 2147483648
+    ensure true
+
+# Has a signal written to a file, as a byte with its number, instead of what it
+# would do. Below 0 there is no file, and it does that again.
+fn heed(signal: int, file: int):
+    require 0 < signal < 32
+    ensure true

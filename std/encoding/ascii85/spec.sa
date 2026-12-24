@@ -1,0 +1,80 @@
+# Bytes as text with five characters for each four bytes, as PostScript and PDF
+# have it. They put "<~" ahead of the text and "~>" behind it, which is no part
+# of what is written and read here.
+
+# What the first characters say: the bytes of whole groups, and the number of
+# the n characters after them.
+private type Reading(out: Bytes, value: int, n: int)
+
+fn encode(data: Bytes) -> Bytes:
+    whole = len(data) // 4
+    return groups(data, whole) + (group(data[4 * whole:]) if len(data) % 4 > 0 else "")
+
+# The first n fours of bytes.
+private fn groups(data: Bytes, n: int) -> Bytes:
+    decreases n
+    return "" if n <= 0 else groups(data, n - 1) + group(data[4 * n - 4:4 * n])
+
+# Fewer than 4 bytes take one character more than there are bytes.
+private fn group(s: Bytes) -> Bytes:
+    require len(s) <= 4
+    v = number(s)
+    return "z" if v == 0 and len(s) == 4 else digits(v, 5)[:len(s) + 1]
+
+# The number that up to 4 bytes say, as if zeros came after them.
+private fn number(s: Bytes) -> int:
+    require len(s) <= 4
+    a = s[0] if len(s) > 0 else 0
+    b = s[1] if len(s) > 1 else 0
+    c = s[2] if len(s) > 2 else 0
+    d = s[3] if len(s) > 3 else 0
+    return a * 0x1000000 + b * 0x10000 + c * 0x100 + d
+
+# The last n digits of a number to the base 85.
+private fn digits(v: int, n: int) -> Bytes:
+    decreases n
+    return "" if n <= 0 else digits(v // 85, n - 1) + ['!' + v % 85]
+
+# Spaces and ends of lines may be anywhere in the text. The answer is None if
+# something else is wrong with it.
+fn decode(s: Bytes) -> Option[Bytes]:
+    whole = readFirst(s, len(s))
+    if whole is None or whole.value.n == 1:
+        return None
+    r = whole.value
+    if r.n == 0:
+        return Some(r.out)
+    # The characters that are not there are taken for the largest.
+    v = (r.value + 1) * power(5 - r.n) - 1
+    return Some(r.out + bytesOf(v)[:r.n - 1]) if v < 0x100000000 else None
+
+law comesBack(data: Bytes):
+    require all(0 <= b < 256 for b in data)
+    ensure decode(encode(data)) == Some(data)
+
+private fn readFirst(s: Bytes, k: int) -> Option[Reading]:
+    decreases k
+    if k <= 0:
+        return Some(Reading("", 0, 0))
+    before = readFirst(s, k - 1)
+    if before is None:
+        return None
+    r = before.value
+    c = s[k - 1]
+    if c <= ' ':
+        return before
+    if c == 'z' and r.n == 0:
+        return Some(Reading(r.out + [0, 0, 0, 0], 0, 0))
+    if c < '!' or c > 'u':
+        return None
+    v = r.value * 85 + c - '!'
+    if r.n < 4:
+        return Some(Reading(r.out, v, r.n + 1))
+    return Some(Reading(r.out + bytesOf(v), 0, 0)) if v < 0x100000000 else None
+
+private fn power(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else 85 * power(n - 1)
+
+private fn bytesOf(v: int) -> Bytes:
+    return [v // 0x1000000, v // 0x10000 % 256, v // 0x100 % 256, v % 256]

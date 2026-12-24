@@ -1,0 +1,249 @@
+use std.internal.matching
+use std.internal.patterns
+use std.internal.ways
+use std.unicode.utf8
+
+proof stepsMean(p: patterns.Pattern, s: Bytes, from: ways.Point):
+    whole = patterns.Group(0, p.nodes)
+    body = node(whole, 0, 0)
+    all_ = steps(p)
+    assert all_ == body + [matching.Done]
+    assert isAt(all_, 0, body)
+    means(whole, all_, 0, 0, s, from, 0)
+    points = ways.after(whole, s, from)
+    afterWithin(whole, s, from)
+    withinLower(points, from.at, 0, len(s))
+    flatDone(all_, len(body), s, points, len(points), from.at, 0, 0)
+    assert points[:len(points)] == points
+
+# Whether these steps stand at pc.
+fn isAt(steps: List[matching.Step], pc: int, part: List[matching.Step]) -> bool:
+    return 0 <= pc
+        and pc + len(part) <= len(steps)
+        and all(steps[pc + i] == part[i] for i in range(len(part)))
+
+proof flatDone(
+    steps: List[matching.Step],
+    next: int,
+    s: Bytes,
+    points: List[ways.Point],
+    k: int,
+    at: int,
+    far: int,
+    depth: int
+):
+    require 0 <= next < len(steps) and steps[next] == matching.Done and 0 <= far and 0 <= depth
+    require isWithin(points, 0, len(s)) and 0 <= k <= len(points)
+    decreases k
+    ensure flat(steps, next, s, points, k, at, far, depth) == points[:k]
+    if k > 0:
+        q = points[k - 1]
+        assert q in points
+        flatDone(steps, next, s, points, k - 1, at, far, depth)
+        assert points[:k] == points[:k - 1] + [q]
+
+# Where the first k points lead from next on, one after the other. A point that
+# is farther than at has taken something in depth loops.
+fn flat(
+    steps: List[matching.Step],
+    next: int,
+    s: Bytes,
+    points: List[ways.Point],
+    k: int,
+    at: int,
+    far: int,
+    depth: int
+) -> List[ways.Point]:
+    decreases k
+    if k <= 0 or k > len(points):
+        return []
+    q = points[k - 1]
+    return flat(steps, next, s, points, k - 1, at, far, depth)
+        + matching.runs(steps, next, s, q, depth if q.at > at else far)
+
+proof split(steps: List[matching.Step], pc: int, a: List[matching.Step], b: List[matching.Step]):
+    require isAt(steps, pc, a + b)
+    ensure isAt(steps, pc, a) and isAt(steps, pc + len(a), b)
+    both = a + b
+    assert all(steps[pc + i] == a[i] for i in range(len(a))):
+        assert both[i] == a[i]
+        assert steps[pc + i] == both[i]
+    assert all(steps[pc + len(a) + i] == b[i] for i in range(len(b))):
+        assert both[len(a) + i] == b[i]
+        assert steps[pc + (len(a) + i)] == both[len(a) + i]
+
+proof single(steps: List[matching.Step], pc: int, x: matching.Step):
+    require isAt(steps, pc, [x])
+    ensure 0 <= pc < len(steps) and steps[pc] == x
+    assert [x][0] == x
+    assert steps[pc + 0] == [x][0]
+
+proof flatOne(
+    steps: List[matching.Step], next: int, s: Bytes, q: ways.Point, at: int, far: int, depth: int
+):
+    ensure flat(steps, next, s, [q], 1, at, far, depth)
+        == matching.runs(steps, next, s, q, depth if q.at > at else far)
+    assert flat(steps, next, s, [q], 0, at, far, depth) == []
+
+proof flatJoin(
+    steps: List[matching.Step],
+    next: int,
+    s: Bytes,
+    a: List[ways.Point],
+    b: List[ways.Point],
+    k: int,
+    at: int,
+    far: int,
+    depth: int
+):
+    require 0 <= k <= len(b)
+    decreases k
+    ensure flat(steps, next, s, a + b, len(a) + k, at, far, depth)
+        == flat(steps, next, s, a, len(a), at, far, depth)
+            + flat(steps, next, s, b, k, at, far, depth)
+    if k > 0:
+        both = a + b
+        assert both[len(a) + k - 1] == b[k - 1]
+        flatJoin(steps, next, s, a, b, k - 1, at, far, depth)
+    else:
+        flatPrefix(steps, next, s, a, b, len(a), at, far, depth)
+
+proof flatPrefix(
+    steps: List[matching.Step],
+    next: int,
+    s: Bytes,
+    a: List[ways.Point],
+    b: List[ways.Point],
+    k: int,
+    at: int,
+    far: int,
+    depth: int
+):
+    require 0 <= k <= len(a)
+    decreases k
+    ensure flat(steps, next, s, a + b, k, at, far, depth)
+        == flat(steps, next, s, a, k, at, far, depth)
+    if k > 0:
+        both = a + b
+        assert both[k - 1] == a[k - 1]
+        flatPrefix(steps, next, s, a, b, k - 1, at, far, depth)
+
+# Points that are no farther back than q can be counted from q.
+proof flatFarther(
+    steps: List[matching.Step],
+    next: int,
+    s: Bytes,
+    points: List[ways.Point],
+    k: int,
+    q: int,
+    at: int,
+    far: int,
+    depth: int
+):
+    require at <= q and isWithin(points, q, len(s))
+    decreases k
+    ensure flat(steps, next, s, points, k, q, depth if q > at else far, depth)
+        == flat(steps, next, s, points, k, at, far, depth)
+    if 0 < k <= len(points):
+        r = points[k - 1]
+        assert r in points
+        flatFarther(steps, next, s, points, k - 1, q, at, far, depth)
+
+proof flatJump(
+    steps: List[matching.Step],
+    next: int,
+    to: int,
+    s: Bytes,
+    points: List[ways.Point],
+    k: int,
+    at: int,
+    far: int,
+    depth: int
+):
+    require 0 <= next < len(steps) and steps[next] == matching.Jump(to) and to > next
+    decreases k
+    ensure flat(steps, next, s, points, k, at, far, depth)
+        == flat(steps, to, s, points, k, at, far, depth)
+    if 0 < k <= len(points):
+        q = points[k - 1]
+        f = depth if q.at > at else far
+        assert matching.runs(steps, next, s, q, f) == matching.runs(steps, to, s, q, f)
+        flatJump(steps, next, to, s, points, k - 1, at, far, depth)
+
+proof flatKeep(
+    steps: List[matching.Step],
+    next: int,
+    mark: int,
+    s: Bytes,
+    points: List[ways.Point],
+    k: int,
+    at: int,
+    far: int,
+    depth: int
+):
+    require 0 <= next < len(steps) and steps[next] == matching.Keep(mark)
+    decreases k
+    ensure flat(steps, next, s, points, k, at, far, depth)
+        == flat(steps, next + 1, s, allMarked(points, mark), k, at, far, depth)
+    if 0 < k <= len(points):
+        q = points[k - 1]
+        f = depth if q.at > at else far
+        assert allMarked(points, mark)[k - 1] == ways.marked(q, mark)
+        assert ways.marked(q, mark).at == q.at
+        assert matching.runs(steps, next, s, q, f)
+            == matching.runs(steps, next + 1, s, ways.marked(q, mark), f)
+        flatKeep(steps, next, mark, s, points, k - 1, at, far, depth)
+
+fn allMarked(points: List[ways.Point], mark: int) -> List[ways.Point]:
+    return [ways.marked(q, mark) for q in points]
+
+proof roundStep(steps: List[matching.Step], pc: int, depth: int, s: Bytes, p: ways.Point, far: int):
+    require 0 <= pc < len(steps) and steps[pc] == matching.Round(depth)
+    require 0 <= far <= depth and 0 <= p.at <= len(s)
+    ensure matching.runs(steps, pc, s, p, far) == matching.runs(steps, pc + 1, s, p, far)
+    match steps[pc]:
+        case Round(d):
+            assert d == depth
+            assert matching.runs(steps, pc, s, p, far)
+                == matching.runs(steps, pc + 1, s, p, far if far < d else d)
+        case _:
+            pass
+
+# A round that took nothing is not followed by another one.
+proof loopEnds(
+    steps: List[matching.Step],
+    pc: int,
+    body: int,
+    depth: int,
+    lazy: bool,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require 0 <= pc < len(steps) and steps[pc] == matching.Loop(body, depth, lazy)
+    require 0 <= far <= depth and 0 <= p.at <= len(s)
+    ensure matching.runs(steps, pc, s, p, far) == matching.runs(steps, pc + 1, s, p, far)
+    match steps[pc]:
+        case Loop(b, d, l):
+            assert b == body and d == depth
+            assert matching.runs(steps, pc, s, p, far)
+                == matching.runs(steps, pc + 1, s, p, far if far < d else d)
+        case _:
+            pass
+
+proof loopRepeats(
+    steps: List[matching.Step], pc: int, body: int, depth: int, lazy: bool, s: Bytes, p: ways.Point
+):
+    require 0 <= pc < len(steps) and steps[pc] == matching.Loop(body, depth, lazy)
+    require 0 <= depth and 0 <= p.at <= len(s)
+    ensure lazy
+        or matching.runs(steps, pc, s, p, depth + 1)
+            == matching.runs(steps, body, s, p, depth) + matching.runs(steps, pc + 1, s, p, depth)
+    ensure not lazy
+        or matching.runs(steps, pc, s, p, depth + 1)
+            == matching.runs(steps, pc + 1, s, p, depth) + matching.runs(steps, body, s, p, depth)
+    match steps[pc]:
+        case Loop(b, d, l):
+            assert b == body and d == depth and l == lazy
+        case _:
+            pass

@@ -1,0 +1,271 @@
+# escape and unescape copy the text that stays as it is in whole runs. unescape
+# writes what a reference stands for to its output, so it makes no memory for it.
+
+use std.internal.entities
+use std.unicode.utf8
+
+impl escape(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(len(s))
+    mut from = 0
+    for i in range(len(s)):
+        invariant 0 <= from and from <= i
+        invariant out + s[from:i] == escapedFirst(s, i)
+        c = s[i]
+        if c <= '>' and (c == '&' or c == '<' or c == '>' or c == '"' or c == '\''):
+            out.append(s[from:i])
+            from = i + 1
+            if c == '&':
+                out.append("&amp;")
+            elif c == '<':
+                out.append("&lt;")
+            elif c == '>':
+                out.append("&gt;")
+            elif c == '"':
+                out.append("&#34;")
+            else:
+                out.append("&#39;")
+    out.append(s[from:])
+    return out
+
+impl unescape(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(len(s))
+    mut from = 0
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= from and from <= i and i <= len(s)
+        invariant out + s[from:i] + unescapedFrom(s, i) == unescapedFrom(s, 0)
+        decreases len(s) - i
+        if s[i] != '&':
+            next = nextReference(s, i)
+            proof:
+                plainRun(s, i, next)
+                assert s[from:next] == s[from:i] + s[i:next]
+            i = next
+        else:
+            out.append(s[from:i])
+            at = putReference(mut out, s, i)
+            i = at if at > i else i + 1
+            from = i
+    out.append(s[from:])
+    return out
+
+proof comesBack(s: Bytes):
+    readsFrom(s, 0)
+    assert escapedFirst(s, 0) == ""
+
+# The text from the escape of s[k] on reads as the rest of s.
+proof readsFrom(s: Bytes, k: int):
+    require 0 <= k and k <= len(s)
+    ensure unescapedFrom(escape(s), len(escapedFirst(s, k))) == s[k:]
+    decreases len(s) - k
+    e = escape(s)
+    at = len(escapedFirst(s, k))
+    if k < len(s):
+        next = escapedFirst(s, k + 1)
+        assert next == escapedFirst(s, k) + escapedByte(s[k])
+        beginsWith(s, k + 1, len(s))
+        assert e[:len(next)] == next
+        assert e[:len(next)][at:] == escapedByte(s[k])
+        assert e[at:len(next)] == escapedByte(s[k])
+        assert at + len(escapedByte(s[k])) == len(next)
+        readsByte(e, at, s[k])
+        readsFrom(s, k + 1)
+        assert s[k:] == [s[k]] + s[k + 1:]
+    else:
+        assert e == escapedFirst(s, k)
+
+proof beginsWith(s: Bytes, k: int, n: int):
+    require 0 <= k and k <= n and n <= len(s)
+    ensure len(escapedFirst(s, k)) <= len(escapedFirst(s, n))
+    ensure escapedFirst(s, n)[:len(escapedFirst(s, k))] == escapedFirst(s, k)
+    decreases n - k
+    if k < n:
+        beginsWith(s, k, n - 1)
+        assert escapedFirst(s, n) == escapedFirst(s, n - 1) + escapedByte(s[n - 1])
+
+proof readsByte(e: Bytes, at: int, c: int):
+    require 0 <= at and at + len(escapedByte(c)) <= len(e)
+    require e[at:at + len(escapedByte(c))] == escapedByte(c)
+    ensure unescapedFrom(e, at) == [c] + unescapedFrom(e, at + len(escapedByte(c)))
+    w = escapedByte(c)
+    assert all(e[at + j] == w[j] for j in range(len(w))):
+        assert e[at + j] == e[at:at + len(w)][j]
+    if c == '&' or c == '<' or c == '>':
+        name = w[1:]
+        end = at + len(w) - 1
+        assert e[at] == w[0] and e[at + 1] == w[1] and e[end] == ';'
+        assert e[at + 2] == w[2] and e[at + 3] == w[3]
+        if c == '&':
+            assert e[at + 4] == w[4]
+        assert nameEnd(e, end) == end
+        assert nameEnd(e, at + 1) == end
+        assert e[at + 1:end + 1] == name
+        assert entities.textOf(e[at + 1:end + 1]) == [c]
+        assert reference(e, at) == Read([c], at + len(w))
+    elif c == '\'' or c == '"':
+        assert e[at] == w[0] and e[at + 1] == w[1] and e[at + 2] == w[2]
+        assert e[at + 3] == w[3] and e[at + 4] == w[4]
+        assert digitsEnd(e, at + 4, 10) == at + 4
+        assert digitsEnd(e, at + 2, 10) == at + 4
+        assert number(e, at + 2, 0, 10) == 0
+        assert number(e, at + 2, 1, 10) == 3
+        assert number(e, at + 2, 2, 10) == c
+        assert utf8.encode(c) == [c]
+        assert numbered(e, at) == Read([c], at + 5)
+    else:
+        assert e[at] == c
+
+# Where the next "&" at or after i is, or the end. It looks at eight bytes a turn.
+fn nextReference(s: Bytes, i: int) -> at: int:
+    require 0 <= i and i <= len(s)
+    ensure i <= at and at <= len(s)
+    ensure all(s[k] != '&' for k in range(i, at))
+    ensure at == len(s) or s[at] == '&'
+    mut at = i
+    while at + 8 <= len(s)
+            and s[at] != '&'
+            and s[at + 1] != '&'
+            and s[at + 2] != '&'
+            and s[at + 3] != '&'
+            and s[at + 4] != '&'
+            and s[at + 5] != '&'
+            and s[at + 6] != '&'
+            and s[at + 7] != '&':
+        invariant i <= at and at <= len(s)
+        invariant all(s[k] != '&' for k in range(i, at))
+        decreases len(s) - at
+        at += 8
+    while at < len(s) and s[at] != '&':
+        invariant i <= at and at <= len(s)
+        invariant all(s[k] != '&' for k in range(i, at))
+        decreases len(s) - at
+        at += 1
+    return at
+
+proof plainRun(s: Bytes, i: int, end: int):
+    require 0 <= i and i <= end and end <= len(s)
+    require all(s[k] != '&' for k in range(i, end))
+    ensure unescapedFrom(s, i) == s[i:end] + unescapedFrom(s, end)
+    decreases end - i
+    if i < end:
+        plainRun(s, i + 1, end)
+        assert s[i:end] == [s[i]] + s[i + 1:end]
+
+# Writes what reference(s, i) gives, and says where the text goes on.
+fn putReference(mut out: Bytes, s: Bytes, i: int) -> at: int:
+    require 0 <= i and i < len(s)
+    ensure out == old(out) + reference(s, i).text
+    ensure at == reference(s, i).at and at <= len(s)
+    if i + 1 < len(s) and s[i + 1] == '#':
+        return putNumbered(mut out, s, i)
+    end = scanName(s, i + 1)
+    if end < len(s) and s[end] == ';':
+        text = entities.textOf(s[i + 1:end + 1])
+        if text != "":
+            out.append(text)
+            return end + 1
+    bare = end - i - 1
+    mut n = bare if bare < entities.longestBare else entities.longestBare
+    while n >= 2:
+        invariant 0 <= n and i + 1 + n <= len(s) and out == old(out)
+        invariant named(s, i + 1, n) == reference(s, i)
+        decreases n
+        text = entities.textOf(s[i + 1:i + 1 + n])
+        if text != "":
+            out.append(text)
+            return i + 1 + n
+        n -= 1
+    out.push('&')
+    return i + 1
+
+fn putNumbered(mut out: Bytes, s: Bytes, i: int) -> at: int:
+    require 0 <= i and i + 1 < len(s)
+    ensure out == old(out) + numbered(s, i).text
+    ensure at == numbered(s, i).at and at <= len(s)
+    hex = i + 2 < len(s) and (s[i + 2] == 'x' or s[i + 2] == 'X')
+    base = 16 if hex else 10
+    from = i + 3 if hex else i + 2
+    mut end = from
+    mut n = 0
+    while end < len(s) and digitOf(s[end], base) >= 0:
+        invariant from <= end and (end <= len(s) or end == from)
+        invariant digitsEnd(s, end, base) == digitsEnd(s, from, base)
+        invariant n == number(s, from, end - from, base) and 0 <= n and n <= tooLarge
+        decreases len(s) - end
+        more = n * base + digitOf(s[end], base)
+        n = more if more < tooLarge else tooLarge
+        end += 1
+    if end == from:
+        out.push('&')
+        return i + 1
+    putChar(mut out, numberChar(n))
+    if end < len(s) and s[end] == ';':
+        return end + 1
+    return end
+
+fn digitOf(c: int, base: int) -> d: int:
+    ensure d == digit(c, base) and d < 16
+    if '0' <= c and c <= '9':
+        return c - '0'
+    if base == 16 and 'a' <= c and c <= 'f':
+        return c - 'a' + 10
+    if base == 16 and 'A' <= c and c <= 'F':
+        return c - 'A' + 10
+    return -1
+
+fn putChar(mut out: Bytes, c: int):
+    ensure out == old(out) + utf8.encoded(c)
+    if not utf8.isChar(c):
+        out.append("\xef\xbf\xbd")
+    elif c < 0x80:
+        out.push(c)
+    elif c < 0x800:
+        out.push(0xc0 + c // 64)
+        out.push(0x80 + c % 64)
+    elif c < 0x10000:
+        out.push(0xe0 + c // 4096)
+        out.push(0x80 + c // 64 % 64)
+        out.push(0x80 + c % 64)
+    else:
+        out.push(0xf0 + c // 262144)
+        out.push(0x80 + c // 4096 % 64)
+        out.push(0x80 + c // 64 % 64)
+        out.push(0x80 + c % 64)
+
+fn numberChar(n: int) -> c: int:
+    require 0 <= n and n <= tooLarge
+    ensure c == charOf(n)
+    if 0x80 <= n and n < 0xa0:
+        table = windowsTable()
+        return table[n - 0x80]
+    if n > 0 and utf8.isChar(n):
+        return n
+    return utf8.replacement
+
+fn windowsTable() -> view List[u32]:
+    ensure len(result) == 32
+    ensure all(result[k] == windows()[k] for k in range(32))
+    return [
+        0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021,
+        0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+        0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178
+    ]
+
+fn scanName(s: Bytes, i: int) -> end: int:
+    require 0 <= i and i <= len(s)
+    ensure end == nameEnd(s, i) and i <= end and end <= len(s)
+    mut end = i
+    while end < len(s)
+            and (
+                'a' <= s[end] and s[end] <= 'z'
+                    or 'A' <= s[end] and s[end] <= 'Z'
+                    or '0' <= s[end] and s[end] <= '9'
+            ):
+        invariant i <= end and end <= len(s)
+        invariant nameEnd(s, end) == nameEnd(s, i)
+        decreases len(s) - end
+        end += 1
+    return end

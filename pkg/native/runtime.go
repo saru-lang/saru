@@ -82,10 +82,13 @@ func (c *Compiler) start() {
 		c.Skills(9)
 		c.Str(9, 28, heapSeed+1)
 	}
+	if c.Tasked && c.handles() {
+		c.aside()
+	}
+	if c.heeds {
+		c.listen()
+	}
 	if c.profiled {
-		if c.Tasked {
-			c.aside()
-		}
 		c.watch()
 	}
 	c.Pin()
@@ -143,6 +146,12 @@ func (c *Compiler) runtime() {
 	c.mark(ir.Place{Fn: "ending"})
 	if c.profiled {
 		c.sample()
+	}
+	if c.heeds {
+		c.heard()
+	}
+	if c.handles() {
+		c.handled()
 	}
 	c.quit("no stack", ExitNoStack)
 	c.quit("no memory", ExitNoMemory)

@@ -1,0 +1,832 @@
+use std.internal.patterns
+use std.internal.ways
+use std.math.bits
+use std.unicode.utf8
+
+# What is left to do when a way ends: another to try, a mark to set back, or a
+# step with its choice that has failed once all above it has.
+type Frame = Try(pc: int, at: int, far: int)
+    | Restore(mark: int, was: int)
+    | After(pc: int, at: int, far: int)
+
+# What a way does after one step: it goes on from a state, fails or is done.
+type Next = Go(pc: int, at: int, far: int) | Dead | Arrived
+
+impl machine(steps: List[Step]) -> Machine:
+    mut numbers: List[int] = []
+    mut forks: List[int] = []
+    mut deepest = 0
+    for pc in range(len(steps)):
+        invariant len(numbers) == pc and len(forks) <= pc and 0 <= deepest <= 1000
+        invariant all(0 <= depthOf(steps[k]) <= deepest for k in range(pc))
+        invariant all(0 <= x < pc for x in forks)
+        invariant all(
+            not chooses(steps[k]) or 0 <= numbers[k] < len(forks) and forks[numbers[k]] == k
+            for k in range(pc)
+        )
+        d = depthOf(steps[pc])
+        if d > deepest:
+            deepest = d
+        if chooses(steps[pc]):
+            numbers.push(len(forks))
+            forks.push(pc)
+        else:
+            numbers.push(0)
+    return Machine(steps.clone(), numbers, forks, deepest)
+
+impl find(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> Option[ways.Point]:
+    mut from = i
+    while true:
+        invariant i <= from <= len(s) and isTrue(memo, m, s)
+        invariant firstFrom(m.steps, s, from, groups) == firstFrom(m.steps, s, i, groups)
+        decreases len(s) - from
+        found = tryFrom(m, s, from, groups, mut memo)
+        assert found == firstEnd(runs(m.steps, 0, s, ways.Point(from, unmarked(groups)), 0))
+        if found is Some:
+            return found
+        if from == len(s):
+            return None
+        size = utf8.charAt(s, from).size
+        if from + size > len(s):
+            assert firstFrom(m.steps, s, from + size, groups) == None
+            return None
+        from += size
+
+# The best way from i on: the others are tried in turn from a stack.
+fn tryFrom(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> r: Option[ways.Point]:
+    require 0 <= i <= len(s) <= 0x100000000
+        and 0 <= groups <= 0x3fffffffffffffff
+        and isTrue(memo, m, s)
+    ensure r == firstEnd(runs(m.steps, 0, s, ways.Point(i, unmarked(groups)), 0))
+        and isTrue(memo, m, s)
+    mut marks: List[int] = []
+    for k in range(2 * groups):
+        invariant len(marks) == k and all(x == -1 for x in marks)
+        marks.push(-1)
+    assert marks == unmarked(groups)
+    mut stack: List[Frame] = [Try(0, i, 0)]
+    proof:
+        whole = runs(m.steps, 0, s, ways.Point(i, marks), 0)
+        assert meaning(m.steps, s, stack, 0, marks) == []
+        assert meaning(m.steps, s, stack, 1, marks) == whole
+        assert honest(m.steps, s, stack, 0, worth(m.steps, 0, s, i, 0))
+    while len(stack) > 0:
+        invariant isTrue(memo, m, s) and all(fits(m, s, f) for f in stack)
+        invariant meaning(m.steps, s, stack, len(stack), marks) == whole
+        invariant honest(m.steps, s, stack, len(stack), 0)
+        decreases weight(m.steps, s, stack, len(stack))
+        proof:
+            full = stack
+        top = stack.pop()
+        proof:
+            assert full == stack + [top]
+            pushed(m, s, stack, top, marks, 0)
+            assert fits(m, s, top)
+        match top:
+            case Restore(mark, was):
+                proof:
+                    back = restored(marks, mark, was)
+                    pushed(m, s, stack, top, back, 0)
+                    assert meaning(m.steps, s, full, len(full), marks)
+                        == meaning(m.steps, s, stack, len(stack), back)
+                if 0 <= mark < len(marks):
+                    marks[mark] = was
+            case After(pc, at, far):
+                proof:
+                    assert not has(m.steps, pc, s, at, far)
+                remember(m, s, pc, at, far, mut memo)
+            case Try(from, begin, depth):
+                proof:
+                    before = weight(m.steps, s, full, len(full))
+                    pushed(m, s, stack, top, marks, worth(m.steps, from, s, begin, depth))
+                mut pc = from
+                mut at = begin
+                mut far = depth
+                mut going = true
+                while going:
+                    invariant isTrue(memo, m, s) and all(fits(m, s, f) for f in stack)
+                    invariant 0 <= at <= len(s) and 0 <= far <= m.deepest
+                    invariant (runs(m.steps, pc, s, ways.Point(at, marks), far) if going else [])
+                            + meaning(m.steps, s, stack, len(stack), marks)
+                        == whole
+                    invariant honest(
+                        m.steps,
+                        s,
+                        stack,
+                        len(stack),
+                        worth(m.steps, pc, s, at, far) if going else 0
+                    )
+                    invariant weight(m.steps, s, stack, len(stack))
+                            + (cost(m.steps, pc, s, at, far) if going else 0)
+                        < before + (1 if going else 0)
+                    decreases 1 if going else 0,
+                        len(s) - at,
+                        far,
+                        len(m.steps) - pc if pc < len(m.steps) else 0
+                    match takeStep(m, s, pc, at, far, mut marks, mut stack, memo):
+                        case Go(to, on, deep):
+                            pc = to
+                            at = on
+                            far = deep
+                        case Dead:
+                            going = false
+                        case Arrived:
+                            return Some(ways.Point(at, marks))
+    return None
+
+# Where the first n frames of a stack still lead, the top one first.
+fn meaning(
+    steps: List[Step], s: Bytes, stack: List[Frame], n: int, marks: List[int]
+) -> List[ways.Point]:
+    decreases n
+    if n <= 0 or n > len(stack):
+        return []
+    match stack[n - 1]:
+        case Try(pc, at, far):
+            return runs(steps, pc, s, ways.Point(at, marks), far)
+                + meaning(steps, s, stack, n - 1, marks)
+        case Restore(mark, was):
+            return meaning(steps, s, stack, n - 1, restored(marks, mark, was))
+        case After(pc, at, far):
+            return meaning(steps, s, stack, n - 1, marks)
+
+# Every step that waits to be known to fail has a way only if one was seen above
+# it: hope counts those above the first n frames.
+fn honest(steps: List[Step], s: Bytes, stack: List[Frame], n: int, hope: int) -> bool:
+    decreases n
+    if n <= 0 or n > len(stack):
+        return true
+    match stack[n - 1]:
+        case Try(pc, at, far):
+            return honest(steps, s, stack, n - 1, hope + worth(steps, pc, s, at, far))
+        case Restore(mark, was):
+            return honest(steps, s, stack, n - 1, hope)
+        case After(pc, at, far):
+            return (worth(steps, pc, s, at, far) == 0 or hope > 0)
+                and honest(steps, s, stack, n - 1, hope)
+
+# One if the steps from a state on have a way, so that ways can be counted.
+fn worth(steps: List[Step], pc: int, s: Bytes, at: int, far: int) -> r: int:
+    ensure 0 <= r <= 1 and (r > 0) == has(steps, pc, s, at, far)
+    if has(steps, pc, s, at, far):
+        return 1
+    return 0
+
+# Whether a frame can stand on the stack of a machine.
+fn fits(m: Machine, s: Bytes, f: Frame) -> bool:
+    match f:
+        case Try(pc, at, far):
+            return 0 <= at <= len(s) and 0 <= far <= m.deepest
+        case Restore(mark, was):
+            return true
+        case After(pc, at, far):
+            return 0 <= pc < len(m.steps)
+                and chooses(m.steps[pc])
+                and 0 <= at <= len(s)
+                and 0 <= far <= m.deepest
+
+fn weight(steps: List[Step], s: Bytes, stack: List[Frame], n: int) -> r: int:
+    decreases n
+    ensure r >= 0
+    if n <= 0 or n > len(stack):
+        return 0
+    match stack[n - 1]:
+        case Try(pc, at, far):
+            return cost(steps, pc, s, at, far) + weight(steps, s, stack, n - 1)
+        case _:
+            return 1 + weight(steps, s, stack, n - 1)
+
+proof pushed(m: Machine, s: Bytes, stack: List[Frame], f: Frame, marks: List[int], hope: int):
+    require all(fits(m, s, x) for x in stack) and fits(m, s, f)
+    ensure all(fits(m, s, x) for x in stack + [f])
+    ensure meaning(m.steps, s, stack + [f], len(stack), marks)
+        == meaning(m.steps, s, stack, len(stack), marks)
+    ensure honest(m.steps, s, stack + [f], len(stack), hope)
+        == honest(m.steps, s, stack, len(stack), hope)
+    ensure weight(m.steps, s, stack + [f], len(stack)) == weight(m.steps, s, stack, len(stack))
+    ensure (stack + [f])[len(stack)] == f
+    assert (stack + [f])[:len(stack)] == stack
+    below(m.steps, s, stack + [f], stack, len(stack), marks, hope)
+
+# The first n frames of a stack are all that these three look at.
+proof below(
+    steps: List[Step], s: Bytes, a: List[Frame], b: List[Frame], n: int, marks: List[int], hope: int
+):
+    require 0 <= n <= len(a) and n <= len(b) and a[:n] == b[:n]
+    ensure meaning(steps, s, a, n, marks) == meaning(steps, s, b, n, marks)
+    ensure honest(steps, s, a, n, hope) == honest(steps, s, b, n, hope)
+    ensure weight(steps, s, a, n) == weight(steps, s, b, n)
+    decreases n
+    if n > 0:
+        assert a[n - 1] == a[:n][n - 1] and b[n - 1] == b[:n][n - 1]
+        assert a[:n - 1] == a[:n][:n - 1] and b[:n - 1] == b[:n][:n - 1]
+        match a[n - 1]:
+            case Try(pc, at, far):
+                below(steps, s, a, b, n - 1, marks, hope + worth(steps, pc, s, at, far))
+            case Restore(mark, was):
+                below(steps, s, a, b, n - 1, restored(marks, mark, was), hope)
+            case After(pc, at, far):
+                below(steps, s, a, b, n - 1, marks, hope)
+
+fn restored(marks: List[int], mark: int, was: int) -> List[int]:
+    return set(marks, mark, was) if 0 <= mark < len(marks) else marks
+
+# Whether the steps from a state on have a way, whatever the marks are.
+fn has(steps: List[Step], pc: int, s: Bytes, at: int, far: int) -> bool:
+    return runs(steps, pc, s, ways.Point(at, []), far) != []
+
+fn remember(m: Machine, s: Bytes, pc: int, at: int, far: int, mut memo: Memo):
+    require 0 <= pc < len(m.steps) and chooses(m.steps[pc])
+    require 0 <= at <= len(s) <= 0x100000000 and 0 <= far <= m.deepest and isTrue(memo, m, s)
+    require not has(m.steps, pc, s, at, far)
+    ensure isTrue(memo, m, s)
+    n = place(m, s, pc, at, far)
+    w = n // 64
+    proof:
+        was = memo.bits
+    while len(memo.bits) <= w:
+        invariant len(was) <= len(memo.bits) and memo.bits[:len(was)] == was
+        invariant all(memo.bits[j] == 0 for j in range(len(was), len(memo.bits)))
+        decreases w + 1 - len(memo.bits)
+        memo.bits.push(0)
+    proof:
+        grown = memo.bits
+        assert all(grown[j] == (was[j] if j < len(was) else 0) for j in range(len(grown))):
+            if j < len(was):
+                assert grown[j] == grown[:len(was)][j]
+    memo.bits[w] = withBit(memo.bits[w], n % 64)
+    proof:
+        now = memo.bits
+        number = m.numbers[pc]
+        count = len(m.forks)
+        assert all(
+            all(
+                all(
+                    not isSet(now, bitOf(m, other, a, f))
+                        or runs(m.steps, m.forks[other], s, ways.Point(a, []), f) == []
+                    for f in range(m.deepest + 1)
+                )
+                for other in range(count)
+            )
+            for a in range(len(s) + 1)
+        ):
+            assert all(
+                all(
+                    not isSet(now, bitOf(m, other, a, f))
+                        or runs(m.steps, m.forks[other], s, ways.Point(a, []), f) == []
+                    for f in range(m.deepest + 1)
+                )
+                for other in range(count)
+            ):
+                assert all(
+                    not isSet(now, bitOf(m, other, a, f))
+                        or runs(m.steps, m.forks[other], s, ways.Point(a, []), f) == []
+                    for f in range(m.deepest + 1)
+                ):
+                    k = bitOf(m, other, a, f)
+                    times(0, a, count)
+                    times(0, m.deepest + 1, a * count + other)
+                    oneSet(was, now, n, k)
+                    assert not isSet(was, k)
+                        or runs(m.steps, m.forks[other], s, ways.Point(a, []), f) == []
+                    if k == n:
+                        digits(a * count + other, f, at * count + number, far, m.deepest + 1)
+                        digits(a, other, at, number, count)
+                        assert m.forks[number] == pc
+
+# Where the bit of a state is, which has to be one of a step that chooses.
+fn place(m: Machine, s: Bytes, pc: int, at: int, far: int) -> n: int:
+    require 0 <= pc < len(m.steps) and chooses(m.steps[pc])
+    require 0 <= at <= len(s) <= 0x100000000 and 0 <= far <= m.deepest
+    ensure 0 <= n and n == bitOf(m, m.numbers[pc], at, far)
+    number = m.numbers[pc]
+    count = len(m.forks)
+    assert 0 <= number < count <= 0x100000
+    proof:
+        times(at, 0x100000000, count)
+        times(count, 0x100000, 0x100000000)
+    assert 0 <= at * count <= 0x10000000000000
+    base = at * count + number
+    proof:
+        times(base, 0x10000000000000 + 0x100000, m.deepest + 1)
+        times(0, base, m.deepest + 1)
+        times(m.deepest + 1, 1001, 0x10000000000000 + 0x100000)
+    return base * (m.deepest + 1) + far
+
+# Sets one bit of a word, the highest of which makes it negative.
+fn withBit(w: int, r: int) -> v: int:
+    require 0 <= r < 64
+    return w | (1 << r if r < 63 else -0x7fffffffffffffff - 1)
+
+proof times(a: int, b: int, d: int):
+    require 0 <= a <= b and 0 <= d
+    ensure a * d <= b * d
+    decreases b - a
+    if a < b:
+        times(a, b - 1, d)
+        assert b * d == (b - 1) * d + d
+
+proof oneSet(was: List[int], now: List[int], n: int, k: int):
+    require 0 <= n and 0 <= k and n // 64 < len(now) and len(was) <= len(now)
+    require now[n // 64] == withBit(was[n // 64] if n // 64 < len(was) else 0, n % 64)
+    require all(j == n // 64 or now[j] == (was[j] if j < len(was) else 0) for j in range(len(now)))
+    ensure not isSet(now, k) or isSet(was, k) or k == n
+    j = k // 64
+    if j < len(now):
+        if j == n // 64:
+            oneBit(was[j] if j < len(was) else 0, n % 64, k % 64)
+            emptyWord(k % 64)
+        else:
+            assert now[j] == (was[j] if j < len(was) else 0)
+            emptyWord(k % 64)
+
+proof oneBit(w: int, r: int, j: int):
+    require 0 <= r < 64 and 0 <= j < 64
+    ensure (withBit(w, r) >> j & 1 == 1) == (j == r or w >> j & 1 == 1)
+    mask = bits.two(r) if r < 63 else -bits.two(63)
+    assert bits.two(63) == 0x8000000000000000
+    assert withBit(w, r) == bits.either(w, mask)
+    lowest(withBit(w, r), j)
+    lowest(w, j)
+    joinedBits(w, mask, j)
+    powerBit(r, j)
+
+# The bit r of a number is whether it is odd without the r bits below.
+proof lowest(w: int, r: int):
+    require 0 <= r
+    ensure w >> r & 1 == w // bits.two(r) % 2
+    ensure (w >> r & 1 == 1) == (w // bits.two(r) % 2 == 1)
+    bits.bothLow(w // bits.two(r), 1)
+
+proof joinedBits(a: int, b: int, j: int):
+    require 0 <= j
+    ensure (bits.either(a, b) // bits.two(j) % 2 == 1)
+        == (a // bits.two(j) % 2 == 1 or b // bits.two(j) % 2 == 1)
+    decreases j
+    bits.eitherStep(a, b)
+    e = bits.either(a, b)
+    half = bits.either(a // 2, b // 2)
+    odd = 1 if a % 2 == 1 or b % 2 == 1 else 0
+    if j == 0:
+        bits.divided(e, 2, half, odd)
+    else:
+        bits.divided(e, 2, half, odd)
+        joinedBits(a // 2, b // 2, j - 1)
+        halves(e, j)
+        halves(a, j)
+        halves(b, j)
+
+proof halves(a: int, j: int):
+    require 0 < j
+    ensure a // 2 // bits.two(j - 1) == a // bits.two(j)
+    bits.twoAdds(1, j - 1)
+    d = bits.two(j - 1)
+    h = a // 2
+    q = h // d
+    assert bits.two(j) == 2 * d
+    assert a == 2 * h + a % 2 and h == d * q + h % d
+    assert a == 2 * d * q + (2 * (h % d) + a % 2)
+    bits.divided(a, bits.two(j), q, 2 * (h % d) + a % 2)
+
+# A power of two has one bit, and its negative has all from there on.
+proof powerBit(r: int, j: int):
+    require 0 <= r and 0 <= j
+    ensure (bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
+    ensure j > r or (-bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
+    if j < r:
+        d = r - j
+        bits.twoAdds(d, j)
+        bits.twoAdds(1, d - 1)
+        bits.divided(bits.two(r), bits.two(j), bits.two(d), 0)
+        bits.divided(bits.two(d), 2, bits.two(d - 1), 0)
+        bits.divided(-bits.two(r), bits.two(j), -bits.two(d), 0)
+        bits.divided(-bits.two(d), 2, -bits.two(d - 1), 0)
+    elif j == r:
+        bits.divided(bits.two(r), bits.two(j), 1, 0)
+        bits.divided(-bits.two(r), bits.two(j), -1, 0)
+    else:
+        bits.twoAdds(1, j - 1)
+        bits.twoGrows(r, j - 1)
+        bits.divided(bits.two(r), bits.two(j), 0, bits.two(r))
+
+proof emptyWord(j: int):
+    require 0 <= j < 64
+    ensure 0 >> j & 1 == 0
+    pass
+
+# Of two numbers written with the same base both digits are the same.
+proof digits(a: int, x: int, b: int, y: int, d: int):
+    require 0 <= x < d and 0 <= y < d and a * d + x == b * d + y
+    ensure a == b and x == y
+    if a < b:
+        times(1, b - a, d)
+        assert b * d == a * d + (b - a) * d
+    if b < a:
+        times(1, a - b, d)
+        assert a * d == b * d + (a - b) * d
+
+# More than the number of turns that the steps from a state on can take.
+fn cost(steps: List[Step], pc: int, s: Bytes, at: int, far: int) -> r: int:
+    decreases len(s) - at, far, len(steps) - pc
+    ensure r >= 1
+    if pc < 0 or pc >= len(steps) or at < 0 or at > len(s) or far < 0:
+        return 1
+    match steps[pc]:
+        case One(spans, others, folds, depth):
+            if at >= len(s) or depth < 0:
+                return 1
+            return 1 + cost(steps, pc + 1, s, at + utf8.charAt(s, at).size, depth)
+        case Check(place):
+            return 1 + cost(steps, pc + 1, s, at, far)
+        case Keep(mark):
+            return 2 + cost(steps, pc + 1, s, at, far)
+        case Jump(to):
+            return 1 + cost(steps, to, s, at, far) if to > pc else 1
+        case Fork(first, second):
+            if first <= pc or second <= pc:
+                return 1
+            return 3 + cost(steps, first, s, at, far) + cost(steps, second, s, at, far)
+        case Round(depth):
+            return 1 + cost(steps, pc + 1, s, at, least(far, depth))
+                if least(far, depth) >= 0
+                else 1
+        case Loop(body, depth, lazy):
+            fewest = least(far, depth)
+            if fewest >= 0 and far > depth and depth >= 0:
+                return 3 + cost(steps, pc + 1, s, at, fewest) + cost(steps, body, s, at, depth)
+            if fewest >= 0:
+                return 3 + cost(steps, pc + 1, s, at, fewest)
+            if far > depth and depth >= 0:
+                return 3 + cost(steps, body, s, at, depth)
+            return 3
+        case Fail:
+            return 1
+        case Done:
+            return 1
+
+# Takes the step of a state.
+fn takeStep(
+    m: Machine,
+    s: Bytes,
+    pc: int,
+    at: int,
+    far: int,
+    mut marks: List[int],
+    mut stack: List[Frame],
+    memo: Memo
+) -> next: Next:
+    require 0 <= at <= len(s) <= 0x100000000 and 0 <= far <= m.deepest and isTrue(memo, m, s)
+    require all(fits(m, s, f) for f in stack)
+    require honest(m.steps, s, stack, len(stack), worth(m.steps, pc, s, at, far))
+    ensure all(fits(m, s, f) for f in stack)
+    ensure ahead(m, s, next, pc, at, marks, far) + meaning(m.steps, s, stack, len(stack), marks)
+        == runs(m.steps, pc, s, ways.Point(at, old(marks)), far)
+            + meaning(m.steps, s, old(stack), len(old(stack)), old(marks))
+    ensure next is Arrived or honest(m.steps, s, stack, len(stack), left(m, s, next))
+    ensure weight(m.steps, s, stack, len(stack))
+            + (cost(m.steps, next.pc, s, next.at, next.far) if next is Go else 0)
+        < weight(m.steps, s, old(stack), len(old(stack))) + cost(m.steps, pc, s, at, far)
+    ensure not next is Go or at <= next.at <= len(s) and 0 <= next.far <= m.deepest
+    ensure not next is Go or 0 <= pc < len(m.steps)
+    ensure not next is Go or next.at > at or next.far < far or next.far == far and next.pc > pc
+    ensure not next is Arrived
+        or runs(m.steps, pc, s, ways.Point(at, marks), far) == [ways.Point(at, marks)]
+    proof:
+        anyMarks(m.steps, pc, s, at, marks, far)
+    if pc < 0 or pc >= len(m.steps):
+        return Dead
+    assert 0 <= depthOf(m.steps[pc]) <= m.deepest
+    match m.steps[pc]:
+        case One(spans, others, folds, depth):
+            if at >= len(s):
+                return Dead
+            c = utf8.charAt(s, at)
+            if ways.isOneOf(c.value, spans, folds) == others or at + c.size > len(s):
+                proof:
+                    if at + c.size > len(s):
+                        assert runs(m.steps, pc + 1, s, ways.Point(at + c.size, marks), depth) == []
+                return Dead
+            proof:
+                anyMarks(m.steps, pc + 1, s, at + c.size, marks, depth)
+            return Go(pc + 1, at + c.size, depth)
+        case Check(where):
+            if not ways.isPlace(where, s, at):
+                return Dead
+            proof:
+                anyMarks(m.steps, pc + 1, s, at, marks, far)
+            return Go(pc + 1, at, far)
+        case Keep(mark):
+            proof:
+                was = stack
+                before = marks
+                anyMarks(
+                    m.steps, pc + 1, s, at, ways.marked(ways.Point(at, marks), mark).marks, far
+                )
+            if 0 <= mark < len(marks):
+                frame = Restore(mark, marks[mark])
+                stack.push(frame)
+                marks[mark] = at
+                proof:
+                    assert restored(marks, mark, before[mark]) == before
+                    pushed(m, s, was, frame, before, worth(m.steps, pc, s, at, far))
+                    assert meaning(m.steps, s, stack, len(stack), marks)
+                        == meaning(m.steps, s, stack, len(was), before)
+                    assert marks == ways.marked(ways.Point(at, before), mark).marks
+            return Go(pc + 1, at, far)
+        case Jump(to):
+            if to <= pc:
+                return Dead
+            proof:
+                anyMarks(m.steps, to, s, at, marks, far)
+            return Go(to, at, far)
+        case Fork(first, second):
+            if first <= pc or second <= pc or known(m, s, pc, at, far, memo):
+                proof:
+                    anyMarks(m.steps, pc, s, at, marks, far)
+                return Dead
+            proof:
+                was = stack
+                anyMarks(m.steps, first, s, at, marks, far)
+                anyMarks(m.steps, second, s, at, marks, far)
+                chosen(
+                    m,
+                    s,
+                    pc,
+                    at,
+                    far,
+                    second,
+                    at,
+                    far,
+                    was,
+                    marks,
+                    worth(m.steps, first, s, at, far)
+                )
+            choose(m, s, pc, at, far, second, at, far, mut stack, marks)
+            return Go(first, at, far)
+        case Round(depth):
+            proof:
+                anyMarks(m.steps, pc + 1, s, at, marks, least(far, depth))
+            return Go(pc + 1, at, least(far, depth))
+        case Loop(body, depth, lazy):
+            fewest = far if far < depth else depth
+            if far <= depth:
+                proof:
+                    anyMarks(m.steps, pc + 1, s, at, marks, fewest)
+                return Go(pc + 1, at, fewest)
+            if known(m, s, pc, at, far, memo):
+                return Dead
+            proof:
+                assert fewest == least(far, depth) and depth >= 0
+                on = runs(m.steps, pc + 1, s, ways.Point(at, marks), fewest)
+                more = runs(m.steps, body, s, ways.Point(at, marks), depth)
+                assert runs(m.steps, pc, s, ways.Point(at, marks), far)
+                    == (on + more if lazy else more + on)
+                assert cost(m.steps, pc, s, at, far)
+                    == 3 + cost(m.steps, pc + 1, s, at, fewest) + cost(m.steps, body, s, at, depth)
+                was = stack
+                anyMarks(m.steps, pc + 1, s, at, marks, fewest)
+                anyMarks(m.steps, body, s, at, marks, depth)
+            if lazy:
+                proof:
+                    chosen(
+                        m,
+                        s,
+                        pc,
+                        at,
+                        far,
+                        body,
+                        at,
+                        depth,
+                        was,
+                        marks,
+                        worth(m.steps, pc + 1, s, at, fewest)
+                    )
+                choose(m, s, pc, at, far, body, at, depth, mut stack, marks)
+                return Go(pc + 1, at, fewest)
+            proof:
+                chosen(
+                    m,
+                    s,
+                    pc,
+                    at,
+                    far,
+                    pc + 1,
+                    at,
+                    fewest,
+                    was,
+                    marks,
+                    worth(m.steps, body, s, at, depth)
+                )
+            choose(m, s, pc, at, far, pc + 1, at, fewest, mut stack, marks)
+            return Go(body, at, depth)
+        case Fail:
+            return Dead
+        case Done:
+            return Arrived
+
+# Where the way at hand still leads.
+fn ahead(
+    m: Machine, s: Bytes, next: Next, pc: int, at: int, marks: List[int], far: int
+) -> List[ways.Point]:
+    match next:
+        case Go(to, on, depth):
+            return runs(m.steps, to, s, ways.Point(on, marks), depth)
+        case Dead:
+            return []
+        case Arrived:
+            return runs(m.steps, pc, s, ways.Point(at, marks), far)
+
+# How many ways are seen from where the way at hand goes on.
+fn left(m: Machine, s: Bytes, next: Next) -> r: int:
+    ensure 0 <= r <= 1
+    match next:
+        case Go(pc, at, far):
+            return worth(m.steps, pc, s, at, far)
+        case _:
+            return 0
+
+proof anyMarks(steps: List[Step], pc: int, s: Bytes, at: int, marks: List[int], far: int):
+    ensure (runs(steps, pc, s, ways.Point(at, marks), far) != []) == has(steps, pc, s, at, far)
+    sameEnds(steps, pc, s, at, marks, [], far)
+
+proof sameEnds(steps: List[Step], pc: int, s: Bytes, at: int, a: List[int], b: List[int], far: int):
+    ensure (runs(steps, pc, s, ways.Point(at, a), far) == [])
+        == (runs(steps, pc, s, ways.Point(at, b), far) == [])
+    decreases len(s) - at, far, len(steps) - pc
+    if pc >= 0 and pc < len(steps) and at >= 0 and at <= len(s) and far >= 0:
+        match steps[pc]:
+            case One(spans, others, folds, depth):
+                if at < len(s):
+                    c = utf8.charAt(s, at)
+                    if depth >= 0:
+                        sameEnds(steps, pc + 1, s, at + c.size, a, b, depth)
+            case Check(place):
+                sameEnds(steps, pc + 1, s, at, a, b, far)
+            case Keep(mark):
+                sameEnds(
+                    steps,
+                    pc + 1,
+                    s,
+                    at,
+                    ways.marked(ways.Point(at, a), mark).marks,
+                    ways.marked(ways.Point(at, b), mark).marks,
+                    far
+                )
+            case Jump(to):
+                if to > pc:
+                    sameEnds(steps, to, s, at, a, b, far)
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    sameEnds(steps, first, s, at, a, b, far)
+                    sameEnds(steps, second, s, at, a, b, far)
+            case Round(depth):
+                if least(far, depth) >= 0:
+                    sameEnds(steps, pc + 1, s, at, a, b, least(far, depth))
+            case Loop(body, depth, lazy):
+                if least(far, depth) >= 0:
+                    sameEnds(steps, pc + 1, s, at, a, b, least(far, depth))
+                if far > depth and depth >= 0:
+                    sameEnds(steps, body, s, at, a, b, depth)
+            case Fail:
+                pass
+            case Done:
+                pass
+
+fn known(m: Machine, s: Bytes, pc: int, at: int, far: int, memo: Memo) -> r: bool:
+    require 0 <= pc < len(m.steps) and chooses(m.steps[pc])
+    require 0 <= at <= len(s) <= 0x100000000 and 0 <= far <= m.deepest and isTrue(memo, m, s)
+    ensure not r or not has(m.steps, pc, s, at, far)
+    n = place(m, s, pc, at, far)
+    w = n // 64
+    if w >= len(memo.bits):
+        return false
+    found = hasBit(memo.bits[w], n % 64)
+    proof:
+        number = m.numbers[pc]
+        assert found == isSet(memo.bits, bitOf(m, number, at, far))
+        assert m.forks[number] == pc
+        assert not found or runs(m.steps, m.forks[number], s, ways.Point(at, []), far) == []
+    return found
+
+# The memo.
+
+# Whether a word has a bit, the highest of which is the one of numbers below zero.
+fn hasBit(w: int, r: int) -> v: bool:
+    require 0 <= r < 64 and -0x7fffffffffffffff - 1 <= w <= 0x7fffffffffffffff
+    ensure v == (w >> r & 1 == 1)
+    proof:
+        lowest(w, r)
+        if r < 63:
+            picks(w, r)
+        else:
+            assert bits.two(63) == 0x8000000000000000
+            bits.divided(w, bits.two(63), -1 if w < 0 else 0, w + bits.two(63) if w < 0 else w)
+    return w & (1 << r) != 0 if r < 63 else w < 0
+
+proof picks(w: int, r: int):
+    require 0 <= r
+    ensure (bits.both(w, bits.two(r)) != 0) == (w // bits.two(r) % 2 == 1)
+    decreases r
+    if r == 0:
+        bits.bothLow(w, 1)
+    else:
+        bits.twoAdds(1, r - 1)
+        bits.divided(bits.two(r), 2, bits.two(r - 1), 0)
+        bits.bothStep(w, bits.two(r))
+        picks(w // 2, r - 1)
+        halves(w, r)
+
+proof chosen(
+    m: Machine,
+    s: Bytes,
+    pc: int,
+    at: int,
+    far: int,
+    to: int,
+    on: int,
+    deep: int,
+    stack: List[Frame],
+    marks: List[int],
+    hope: int
+):
+    require 0 <= pc < len(m.steps) and chooses(m.steps[pc])
+    require 0 <= at <= len(s)
+        and 0 <= far <= m.deepest
+        and 0 <= on <= len(s)
+        and 0 <= deep <= m.deepest
+    require all(fits(m, s, f) for f in stack) and 0 <= hope
+    require has(m.steps, pc, s, at, far) == (hope > 0 or has(m.steps, to, s, on, deep))
+    ensure honest(m.steps, s, stack + [After(pc, at, far), Try(to, on, deep)], len(stack) + 2, hope)
+        == honest(m.steps, s, stack, len(stack), worth(m.steps, pc, s, at, far))
+    first = stack + [After(pc, at, far)]
+    whole = first + [Try(to, on, deep)]
+    assert whole == stack + [After(pc, at, far), Try(to, on, deep)]
+    assert whole[len(stack) + 1] == Try(to, on, deep) and len(whole) == len(stack) + 2
+    assert first[len(stack)] == After(pc, at, far) and len(first) == len(stack) + 1
+    more = hope + worth(m.steps, to, s, on, deep)
+    assert honest(m.steps, s, whole, len(stack) + 2, hope)
+        == honest(m.steps, s, whole, len(stack) + 1, more)
+    pushed(m, s, first, Try(to, on, deep), marks, more)
+    assert honest(m.steps, s, first, len(stack) + 1, more)
+        == honest(m.steps, s, first, len(stack), more)
+    pushed(m, s, stack, After(pc, at, far), marks, more)
+    anyHope(m.steps, s, stack, len(stack), more, worth(m.steps, pc, s, at, far))
+
+# Only whether there is one matters.
+proof anyHope(steps: List[Step], s: Bytes, stack: List[Frame], n: int, a: int, b: int):
+    require 0 <= a and 0 <= b and (a > 0) == (b > 0)
+    ensure honest(steps, s, stack, n, a) == honest(steps, s, stack, n, b)
+    decreases n
+    if n > 0 and n <= len(stack):
+        match stack[n - 1]:
+            case Try(pc, at, far):
+                w = worth(steps, pc, s, at, far)
+                anyHope(steps, s, stack, n - 1, a + w, b + w)
+            case Restore(mark, was):
+                anyHope(steps, s, stack, n - 1, a, b)
+            case After(pc, at, far):
+                anyHope(steps, s, stack, n - 1, a, b)
+
+# Goes the first of two ways, keeping the second for later, and notes that the
+# state that chose has failed once both have.
+fn choose(
+    m: Machine,
+    s: Bytes,
+    pc: int,
+    at: int,
+    far: int,
+    to: int,
+    on: int,
+    deep: int,
+    mut stack: List[Frame],
+    marks: List[int]
+):
+    require 0 <= pc < len(m.steps) and chooses(m.steps[pc])
+    require 0 <= at <= len(s)
+        and 0 <= far <= m.deepest
+        and 0 <= on <= len(s)
+        and 0 <= deep <= m.deepest
+    require all(fits(m, s, f) for f in stack)
+    ensure stack == old(stack) + [After(pc, at, far), Try(to, on, deep)]
+        and all(fits(m, s, f) for f in stack)
+    ensure meaning(m.steps, s, stack, len(stack), marks)
+        == runs(m.steps, to, s, ways.Point(on, marks), deep)
+            + meaning(m.steps, s, old(stack), len(old(stack)), marks)
+    ensure weight(m.steps, s, stack, len(stack))
+        == weight(m.steps, s, old(stack), len(old(stack))) + 1 + cost(m.steps, to, s, on, deep)
+    proof:
+        first = stack
+    stack.push(After(pc, at, far))
+    proof:
+        pushed(m, s, first, After(pc, at, far), marks, 0)
+        middle = stack
+    stack.push(Try(to, on, deep))
+    proof:
+        pushed(m, s, middle, Try(to, on, deep), marks, 0)
+
+fn firstEnd(ends: List[ways.Point]) -> Option[ways.Point]:
+    return Some(ends[0]) if len(ends) > 0 else None
+
+# The marks of a way that has not come to any group.
+fn unmarked(groups: int) -> List[int]:
+    return [-1 for k in range(2 * groups)]

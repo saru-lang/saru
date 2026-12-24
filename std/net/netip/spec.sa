@@ -1,6 +1,7 @@
 # Addresses of the internet protocol. An address is the bytes that a packet has
 # for it: 4 of them for version 4, and 16 for version 6.
 
+use std.encoding.binary
 use std.encoding.hex
 use std.math.bits
 use std.strconv
@@ -136,8 +137,15 @@ private fn fourText(a: Bytes) -> Bytes:
     require len(a) == 4
     return strconv.digits(a[0]) + "." + strconv.digits(a[1]) + "." + strconv.digits(a[2]) + "." + strconv.digits(a[3])
 
+# An address of version 4 can be written as one of version 6, and looks like it
+# then, as in "::ffff:192.0.2.1".
+private fn holdsFour(a: Bytes) -> bool:
+    return len(a) == 16 and a[:12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
+
 private fn sixText(a: Bytes) -> Bytes:
     require len(a) == 16
+    if holdsFour(a):
+        return "::ffff:" + fourText(a[12:])
     at = longest(a, 8)
     n = run(a, at)
     if n < 2:
@@ -161,3 +169,42 @@ private fn bit(a: Bytes, i: int) -> int:
 fn within(a: Bytes, net: Bytes, length: int) -> bool:
     require 0 <= length <= 8 * len(net)
     return len(a) == len(net) and all(bit(a, i) == bit(net, i) for i in range(length))
+
+# The address after this one, and the one before it. None at the end of all.
+fn next(a: Bytes) -> Option[Bytes]:
+    return None if all(b == 255 for b in a) else Some(binary.asBig(binary.big(a, 0, len(a)) + 1, len(a)))
+
+fn prev(a: Bytes) -> Option[Bytes]:
+    return None if all(b == 0 for b in a) else Some(binary.asBig(binary.big(a, 0, len(a)) - 1, len(a)))
+
+law nextAndBack(a: Bytes):
+    require all(0 <= b < 256 for b in a)
+    ensure next(a) is None or prev(next(a).value) == Some(a)
+    ensure prev(a) is None or next(prev(a).value) == Some(a)
+
+# The address of version 4 that one of version 6 holds, or else a itself.
+fn plain(a: Bytes) -> Bytes:
+    return a[12:] if holdsFour(a) else a
+
+# What the ranges are for that the IANA has set aside.
+
+# This computer itself.
+fn isLoopback(a: Bytes) -> bool:
+    return within(plain(a), [127, 0, 0, 0], 8) or a == zeros(15) + [1]
+
+# Networks of a house or a company, which nobody outside can reach.
+fn isPrivate(a: Bytes) -> bool:
+    p = plain(a)
+    return within(p, [10, 0, 0, 0], 8) or within(p, [172, 16, 0, 0], 12) or within(p, [192, 168, 0, 0], 16) or within(p, [0xfc] + zeros(15), 7)
+
+# The same cable or radio, where computers name themselves.
+fn isLinkLocal(a: Bytes) -> bool:
+    return within(plain(a), [169, 254, 0, 0], 16) or within(a, [0xfe, 0x80] + zeros(14), 10)
+
+# Many computers at once.
+fn isMulticast(a: Bytes) -> bool:
+    return within(plain(a), [224, 0, 0, 0], 4) or within(a, [0xff] + zeros(15), 8)
+
+# The address that stands for none, or for all of this computer.
+fn isUnspecified(a: Bytes) -> bool:
+    return a == zeros(4) or a == zeros(16)

@@ -57,6 +57,9 @@ func (t *text) within(s span, depth int) []*declaration {
 				at++
 			}
 			d.word = word()
+		} else if d.word == "pure" {
+			at++
+			d.word = word()
 		}
 		if at++; depth > 0 && d.word == "proof" && at+1 < len(t.Words) && t.Words[at+1].Text == ":" {
 			d.word = "field"

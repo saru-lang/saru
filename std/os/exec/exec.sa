@@ -1,0 +1,190 @@
+use std.errors
+use std.os
+use std.strings
+use std.syscall
+
+const piece = 65536
+
+struct Process:
+    impl takeInput(mut self) -> Option[os.File]:
+        return self.input.replace(None)
+
+    impl takeOutput(mut self) -> Option[os.File]:
+        return self.output.replace(None)
+
+    impl takeProblems(mut self) -> Option[os.File]:
+        return self.problems.replace(None)
+
+    impl closeInput(mut self):
+        self.input = None
+
+    impl wait(mut self) -> Result[End, errors.Problem]:
+        self.input = None
+        if self.end is Some:
+            return Ok(self.end.value)
+        end = endOf(try errors.given(syscall.endedProgram(self.id, true)))
+        self.end = Some(end)
+        return Ok(end)
+
+    impl look(mut self) -> Result[Option[End], errors.Problem]:
+        if self.end is None:
+            came = try errors.given(syscall.endedProgram(self.id, false))
+            if came != syscall.running:
+                self.end = Some(endOf(came))
+        return Ok(self.end)
+
+    impl signal(self, number: int) -> Result[Nothing, errors.Problem]:
+        if self.end is Some:
+            return Ok
+        return errors.done(syscall.signal(self.id, number))
+
+fn endOf(came: int) -> End:
+    ensure isEnd(result)
+    if came <= 256:
+        return Code(came if 0 <= came < 256 else 255)
+    return Signal(came - 256 if came < 384 else 127)
+
+impl command(name: Bytes, args: List[Bytes]) -> Command:
+    return Command(name.own(), args.clone(), "", None)
+
+impl run(c: Command, input: Bytes) -> Result[Output, errors.Problem]:
+    mut way: Way = Nowhere
+    if len(input) > 0:
+        way = Pipe
+    mut p = try start(c, way, Pipe, Pipe)
+    mut data: Bytes = []
+    mut problems: Bytes = []
+    mut sent = 0
+    mut toIt = -1
+    if p.input is Some:
+        toIt = p.input.value.id
+        syscall.hurry(toIt)
+    mut fromIt = p.output.value.id if p.output is Some else -1
+    mut ofProblems = p.problems.value.id if p.problems is Some else -1
+    # Whichever pipe is ready goes on, so that neither side waits for the other.
+    while true:
+        invariant 0 <= sent <= len(input) and p.end is None
+        if fromIt < 0 and ofProblems < 0:
+            end = try p.wait()
+            return Ok(Output(end, data, problems))
+        which = try errors.given(syscall.readyAmong([fromIt, ofProblems, toIt], [0, 0, 1]))
+        if which == 0:
+            data.reserve(piece)
+            n = syscall.read(fromIt, mut data, piece)
+            if n <= 0:
+                fromIt = -1
+        elif which == 1:
+            problems.reserve(piece)
+            n = syscall.read(ofProblems, mut problems, piece)
+            if n <= 0:
+                ofProblems = -1
+        else:
+            n = syscall.write(toIt, input[sent:])
+            if n > 0:
+                sent += n
+            if n < 0 and n != syscall.later or sent == len(input):
+                # It has all, or wants no more.
+                toIt = -1
+                p.closeInput()
+
+impl start(c: Command, input: Way, output: Way, problems: Way) -> Result[Process, errors.Problem]:
+    match find(c.name):
+        case None:
+            return Err(errors.NotFound)
+        case Some(path):
+            match syscall.ended(path):
+                case None:
+                    return Err(errors.Invalid)
+                case Some(ended):
+                    return startAt(ended, c, input, output, problems)
+
+fn startAt(
+    path: Bytes, c: Command, input: Way, output: Way, problems: Way
+) -> Result[Process, errors.Problem]:
+    require 0 < len(path) and path[len(path) - 1] == 0
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.end is None
+    mut args: List[Bytes] = [c.name.own()]
+    for i in range(len(c.args)):
+        args.push(c.args[i].own())
+    mut variables: List[Bytes] = []
+    match c.variables:
+        case Some(given):
+            variables = given.clone()
+        case None:
+            variables = os.variables()
+    if not areWhole(args) or not areWhole(variables) or not isWhole(c.directory):
+        return Err(errors.Invalid)
+    mut theirs: List[os.File] = []
+    mut toIt: Option[os.File] = None
+    mut fromIt: Option[os.File] = None
+    mut ofProblems: Option[os.File] = None
+    first = try connected(input, 0, mut theirs, mut toIt)
+    second = try connected(output, 1, mut theirs, mut fromIt)
+    third = try connected(problems, 2, mut theirs, mut ofProblems)
+    id = try errors.given(syscall.spawn(path, args, variables, c.directory, [first, second, third]))
+    if id == 0:
+        return Err(errors.Invalid)
+    return Ok(Process(id, toIt, fromIt, ofProblems, None))
+
+fn areWhole(parts: List[Bytes]) -> bool:
+    for i in range(len(parts)):
+        if not isWhole(parts[i]):
+            return false
+    return true
+
+# A zero would end a text for the system.
+fn isWhole(s: Bytes) -> bool:
+    for i in range(len(s)):
+        if s[i] == 0:
+            return false
+    return true
+
+# Gives the number of what the program gets as its file number to, and keeps the
+# other end of a pipe. What is in theirs is closed here once the program has it.
+fn connected(
+    w: Way, to: int, mut theirs: List[os.File], mut ours: Option[os.File]
+) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    match w:
+        case Nowhere:
+            id = try errors.given(syscall.openTo("/dev/null\0", 0 if to == 0 else 1, 438))
+            theirs.push(os.File(id))
+            return Ok(id)
+        case Same:
+            return Ok(to)
+        case To(file):
+            return Ok(file)
+        case Pipe:
+            mut ends: List[int] = []
+            made = syscall.pipe(mut ends)
+            try errors.done(made)
+            if len(ends) != 2:
+                return Err(errors.Invalid)
+            its = ends[0 if to == 0 else 1]
+            theirs.push(os.File(its))
+            ours = Some(os.File(ends[1 if to == 0 else 0]))
+            return Ok(its)
+
+impl find(name: Bytes) -> Option[Bytes]:
+    if strings.contains(name, "/"):
+        return runnable(name)
+    match os.variable("PATH"):
+        case None:
+            return None
+        case Some(places):
+            parts = strings.split(places, ':')
+            for i in range(len(parts)):
+                mut path = parts[i].own()
+                if len(path) == 0:
+                    path.push('.')
+                path.push('/')
+                path.append(name)
+                found = runnable(path)
+                if found is Some:
+                    return found
+            return None
+
+fn runnable(path: Bytes) -> Option[Bytes]:
+    ended = try syscall.ended(path)
+    return Some(path.own()) if syscall.isProgram(ended) else None
