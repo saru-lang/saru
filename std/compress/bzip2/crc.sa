@@ -1,0 +1,160 @@
+# The sum of a block, a byte at a time with a table.
+
+use std.math.bits
+
+fn sumFast(data: Bytes) -> sum: int:
+    require len(data) < 0x1000000000000
+    ensure sum == sumOf(data, len(data))
+    table = makeTable()
+    mut x = 0xffffffff
+    for i in range(len(data)):
+        invariant x == sumOf(data, i) and 0 <= x < 0x100000000
+        b: int = data[i]
+        proof:
+            bits.differFits(x // 0x1000000, b)
+        k = x // 0x1000000 ^ b
+        proof:
+            byteStep(x, b, table[k])
+            shiftedFits(x ^ b << 24, 8)
+            assert sumOf(data, i + 1) == shifted(x ^ b << 24, 8)
+        x = x % 0x1000000 * 256 ^ table[k]
+    return x
+
+fn makeTable() -> t: List[int]:
+    ensure len(t) == 256
+    ensure all(t[i] == shifted(i * 0x1000000, 8) and 0 <= t[i] < 0x100000000 for i in range(256))
+    mut out: List[int] = []
+    for i in range(256):
+        invariant len(out) == i
+        invariant all(
+            out[k] == shifted(k * 0x1000000, 8) and 0 <= out[k] < 0x100000000 for k in range(i)
+        )
+        mut x = i * 0x1000000
+        for n in range(8):
+            invariant x == shifted(i * 0x1000000, n) and 0 <= x < 0x100000000
+            proof:
+                stepFits(x)
+                assert shifted(i * 0x1000000, n + 1) == step(x)
+            twice = 2 * x % 0x100000000
+            if x >= 0x80000000:
+                x = twice ^ 0x04c11db7
+            else:
+                x = twice
+        out.push(x)
+    return out
+
+proof stepFits(x: int):
+    require 0 <= x < 0x100000000
+    ensure 0 <= step(x) < 0x100000000
+    bits.differFits(2 * x % 0x100000000, 0x04c11db7)
+
+fn step(x: int) -> int:
+    twice = 2 * x % 0x100000000
+    return twice ^ 0x04c11db7 if x >= 0x80000000 else twice
+
+proof byteStep(sum: int, b: int, t: int):
+    require 0 <= sum < 0x100000000 and 0 <= b < 256
+    require t == shifted((sum // 0x1000000 ^ b) * 0x1000000, 8)
+    ensure shifted(sum ^ b << 24, 8) == sum % 0x1000000 * 256 ^ t
+    top = sum // 0x1000000
+    high = top ^ b
+    low = sum % 0x1000000
+    assert bits.two(24) == 0x1000000
+    assert b << 24 == b * 0x1000000
+    differApart(top, low, 24)
+    assert sum == top * 0x1000000 ^ low
+    differAssoc(top * 0x1000000, low, b * 0x1000000)
+    bits.differTurned(low, b * 0x1000000)
+    differAssoc(top * 0x1000000, b * 0x1000000, low)
+    differScale(top, b, 24)
+    assert sum ^ b << 24 == high * 0x1000000 ^ low
+    bits.differFits(sum // 0x1000000, b)
+    assert 0 <= high < 256
+    shiftedLinear(high * 0x1000000, low, 8)
+    shiftedLow(low, 8)
+    assert bits.two(8) == 256
+    assert shifted(low, 8) == low * 256
+    shiftedFits(high * 0x1000000, 8)
+    bits.differTurned(t, low * 256)
+
+proof shiftedLinear(a: int, b: int, n: int):
+    require 0 <= a < 0x100000000 and 0 <= b < 0x100000000
+    ensure shifted(a ^ b, n) == shifted(a, n) ^ shifted(b, n)
+    decreases n
+    if n > 0:
+        shiftedLinear(a, b, n - 1)
+        shiftedFits(a, n - 1)
+        shiftedFits(b, n - 1)
+        stepLinear(shifted(a, n - 1), shifted(b, n - 1))
+
+proof stepLinear(a: int, b: int):
+    require 0 <= a < 0x100000000 and 0 <= b < 0x100000000
+    ensure step(a ^ b) == step(a) ^ step(b)
+    p = 0x04c11db7
+    bits.differFits(a, b)
+    assert bits.two(31) == 0x80000000 and bits.two(32) == 0x100000000
+    assert 0 <= a ^ b < 0x100000000
+    differMod(a, b, 31)
+    am = a % 0x80000000
+    bm = b % 0x80000000
+    at = a // 0x80000000
+    bt = b // 0x80000000
+    stepParts(a)
+    stepParts(b)
+    stepParts(a ^ b)
+    differDouble(am, 0, 2 * bm)
+    assert (2 * am) ^ (2 * bm) == 2 * (am ^ bm)
+    bits.differFits(am, bm)
+    pa = p if at == 1 else 0
+    pb = p if bt == 1 else 0
+    differ4(2 * am, pa, 2 * bm, pb)
+    assert at == 0 or at == 1
+    assert bt == 0 or bt == 1
+    differZero(0)
+    differZero(p)
+    bits.differTurned(0, p)
+    differSelf(p)
+    differZero(1)
+    differSelf(1)
+    bits.differTurned(0, 1)
+    assert pa ^ pb == (p if at ^ bt == 1 else 0)
+    assert (a ^ b) % 0x80000000 == am ^ bm
+    assert (a ^ b) // 0x80000000 == at ^ bt
+    pc = p if (a ^ b) // 0x80000000 == 1 else 0
+    assert pc == (p if at ^ bt == 1 else 0)
+    assert pc == pa ^ pb
+    low = (a ^ b) % 0x80000000
+    assert step(a ^ b) == 2 * low ^ pc
+    assert 2 * low == 2 * (am ^ bm)
+    assert step(a ^ b) == 2 * (am ^ bm) ^ (pa ^ pb)
+    assert step(a) == 2 * am ^ pa
+    assert step(b) == 2 * bm ^ pb
+    assert step(a) ^ step(b) == (2 * am ^ 2 * bm) ^ (pa ^ pb)
+
+proof stepParts(x: int):
+    require 0 <= x < 0x100000000
+    ensure step(x) == 2 * (x % 0x80000000) ^ (0x04c11db7 if x // 0x80000000 == 1 else 0)
+    bits.divided(2 * x, 0x100000000, x // 0x80000000, 2 * (x % 0x80000000))
+    differZero(2 * (x % 0x80000000))
+
+# Eight steps of a number below 2^24 only move it.
+proof shiftedLow(x: int, n: int):
+    require 0 <= x < 0x1000000 and 0 <= n <= 8
+    ensure shifted(x, n) == x * bits.two(n)
+    decreases n
+    if n > 0:
+        shiftedLow(x, n - 1)
+        twoBelow(n - 1, 7)
+        assert bits.two(7) == 128
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert x * bits.two(n - 1) <= x * 128
+    else:
+        assert bits.two(0) == 1
+
+proof shiftedFits(x: int, n: int):
+    require 0 <= x < 0x100000000
+    ensure 0 <= shifted(x, n) < 0x100000000
+    decreases n
+    if n > 0:
+        shiftedFits(x, n - 1)
+        stepFits(shifted(x, n - 1))

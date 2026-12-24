@@ -1,0 +1,196 @@
+# Reading bits: one by one for the heads, and a window of 32 for the symbols.
+
+use std.math.bits
+
+fn number(s: Bytes, at: int, n: int) -> v: int:
+    require 0 <= at and 0 <= n <= 48 and at + n <= 8 * len(s) and len(s) < 0x1000000000000
+    ensure v == bits(s, at, n)
+    ensure 0 <= v < bits.two(n)
+    mut x = 0
+    for i in range(n):
+        invariant x == bits(s, at, i) and 0 <= x < bits.two(i) and bits.two(i) <= 0x1000000000000
+        proof:
+            bitsFits(s, at, i + 1)
+            twoBelow(i + 1, 48)
+            assert bits.two(48) == 0x1000000000000
+            twoBelow(i, 47)
+            assert bits.two(47) == 0x800000000000
+            assert bits.two(i + 1) == 2 * bits.two(i)
+        x = 2 * x + one(s, at + i)
+    proof:
+        bitsFits(s, at, n)
+    return x
+
+proof bitsFits(s: Bytes, at: int, n: int):
+    require n >= 0
+    ensure 0 <= bits(s, at, n) < bits.two(n)
+    decreases n
+    if n > 0:
+        bitsFits(s, at, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+
+proof twoBelow(a: int, b: int):
+    require a <= b
+    ensure bits.two(a) <= bits.two(b)
+    bits.twoGrows(a, b)
+
+fn one(s: Bytes, at: int) -> b: int:
+    require 0 <= at < 8 * len(s)
+    ensure b == bit(s, at) and 0 <= b <= 1
+    x: int = s[at // 8]
+    return (x >> 7 - at % 8) % 2
+
+# The n bits from at on.
+fn window(s: Bytes, at: int, n: int) -> v: int:
+    require 0 <= at and 1 <= n <= 24 and at + n <= 8 * len(s) and len(s) < 0x1000000000000
+    ensure v == bits(s, at, n)
+    w = wordAt(s, at // 8)
+    proof:
+        j = (at % 8 + n + 7) // 8
+        assert 1 <= j <= 4 and at // 8 + j <= len(s)
+        assert bits.two(0) == 1 and bits.two(8) == 0x100 and bits.two(16) == 0x10000
+        assert bits.two(24) == 0x1000000
+        if j == 1:
+            assert bits(s, 8 * (at // 8), 8 * j) == w // bits.two(32 - 8 * j)
+        elif j == 2:
+            assert bits(s, 8 * (at // 8), 8 * j) == w // bits.two(32 - 8 * j)
+        elif j == 3:
+            assert bits(s, 8 * (at // 8), 8 * j) == w // bits.two(32 - 8 * j)
+        else:
+            assert bits(s, 8 * (at // 8), 8 * j) == w // bits.two(32 - 8 * j)
+        windowHas(s, at, n, w)
+        bits.twoFits(n)
+        k = 32 - at % 8 - n
+        assert w >> k == w // bits.two(k)
+    return (w >> 32 - at % 8 - n) % (1 << n)
+
+# The four bytes from k on, the first one highest. Zeros stand for those past the end.
+fn wordAt(s: Bytes, k: int) -> w: int:
+    require 0 <= k < 0x1000000000000
+    ensure 0 <= w < 0x100000000
+    ensure k + 1 > len(s) or bits(s, 8 * k, 8) == w // 0x1000000
+    ensure k + 2 > len(s) or bits(s, 8 * k, 16) == w // 0x10000
+    ensure k + 3 > len(s) or bits(s, 8 * k, 24) == w // 0x100
+    ensure k + 4 > len(s) or bits(s, 8 * k, 32) == w
+    mut a = 0
+    mut b = 0
+    mut c = 0
+    mut d = 0
+    if k + 4 <= len(s):
+        a = s[k]
+        b = s[k + 1]
+        c = s[k + 2]
+        d = s[k + 3]
+        proof:
+            byteBits(s, k)
+            byteBits(s, k + 1)
+            byteBits(s, k + 2)
+            byteBits(s, k + 3)
+    else:
+        a = byteAt(s, k)
+        b = byteAt(s, k + 1)
+        c = byteAt(s, k + 2)
+        d = byteAt(s, k + 3)
+    proof:
+        if k + 2 <= len(s):
+            bitsAppend(s, 8 * k, 8, 8)
+            assert bits.two(8) == 256
+            assert 8 * (k + 1) == 8 * k + 8
+            assert bits(s, 8 * k, 16) == a * 256 + b
+        if k + 3 <= len(s):
+            bitsAppend(s, 8 * k, 16, 8)
+            assert 8 * (k + 2) == 8 * k + 16
+            assert bits(s, 8 * k, 24) == a * 0x10000 + b * 256 + c
+        if k + 4 <= len(s):
+            bitsAppend(s, 8 * k, 24, 8)
+            assert 8 * (k + 3) == 8 * k + 24
+            assert bits(s, 8 * k, 32) == a * 0x1000000 + b * 0x10000 + c * 0x100 + d
+    return a * 0x1000000 + b * 0x10000 + c * 0x100 + d
+
+proof byteBits(s: Bytes, j: int):
+    require 0 <= j < len(s) and 0 <= s[j] and s[j] < 256
+    ensure bits(s, 8 * j, 8) == s[j]
+    x = s[j]
+    assert 0 <= x < 256
+    assert bit(s, 8 * j) == x // 128 % 2
+    assert bit(s, 8 * j + 1) == x // 64 % 2
+    assert bit(s, 8 * j + 2) == x // 32 % 2
+    assert bit(s, 8 * j + 3) == x // 16 % 2
+    assert bit(s, 8 * j + 4) == x // 8 % 2
+    assert bit(s, 8 * j + 5) == x // 4 % 2
+    assert bit(s, 8 * j + 6) == x // 2 % 2
+    assert bit(s, 8 * j + 7) == x % 2
+    assert x // 128 == 0 or x // 128 == 1
+    assert x // 128 % 2 == x // 128
+    assert bits(s, 8 * j, 0) == 0
+    assert bits(s, 8 * j, 1) == x // 128
+    assert bits(s, 8 * j, 2) == x // 64
+    assert bits(s, 8 * j, 3) == x // 32
+    assert bits(s, 8 * j, 4) == x // 16
+    assert bits(s, 8 * j, 5) == x // 8
+    assert bits(s, 8 * j, 6) == x // 4
+    assert bits(s, 8 * j, 7) == x // 2
+
+fn byteAt(s: Bytes, k: int) -> b: int:
+    require 0 <= k
+    ensure 0 <= b < 256
+    ensure k >= len(s) or b == bits(s, 8 * k, 8)
+    if k >= len(s):
+        return 0
+    b: int = s[k]
+    proof:
+        byteBits(s, k)
+    return b
+
+proof bitsAppend(s: Bytes, at: int, n: int, m: int):
+    require n >= 0 and m >= 0
+    ensure bits(s, at, n + m) == bits(s, at, n) * bits.two(m) + bits(s, at + n, m)
+    decreases m
+    if m == 0:
+        assert bits.two(0) == 1
+        assert bits(s, at + n, 0) == 0
+    else:
+        bitsAppend(s, at, n, m - 1)
+        assert bits.two(m) == 2 * bits.two(m - 1)
+        assert bits(s, at, n) * bits.two(m) == 2 * (bits(s, at, n) * bits.two(m - 1))
+        assert bits(s, at + n, m) == 2 * bits(s, at + n, m - 1) + bit(s, at + n + m - 1)
+
+proof windowHas(s: Bytes, at: int, n: int, w: int):
+    require 0 <= at and 1 <= n <= 24 and at + n <= 8 * len(s) and w >= 0
+    require bits(s, 8 * (at // 8), 8 * ((at % 8 + n + 7) // 8))
+        == w // bits.two(32 - 8 * ((at % 8 + n + 7) // 8))
+    ensure bits(s, at, n) == w // bits.two(32 - at % 8 - n) % bits.two(n)
+    k = at // 8
+    r = at % 8
+    m = r + n
+    j = (m + 7) // 8
+    assert at == 8 * k + r
+    rest = 8 * j - m
+    bitsAppend(s, 8 * k, m, rest)
+    assert m + rest == 8 * j
+    bitsFits(s, 8 * k + m, rest)
+    top = bits(s, 8 * k, m)
+    low = bits(s, 8 * k + m, rest)
+    bits.divided(bits(s, 8 * k, 8 * j), bits.two(rest), top, low)
+    assert top == bits(s, 8 * k, 8 * j) // bits.two(rest)
+    bits.twoAdds(32 - 8 * j, rest)
+    assert 32 - 8 * j + rest == 32 - m
+    divTwice(w, bits.two(32 - 8 * j), bits.two(rest))
+    assert top == w // bits.two(32 - m)
+    bitsAppend(s, 8 * k, r, n)
+    bitsFits(s, at, n)
+    bits.divided(top, bits.two(n), bits(s, 8 * k, r), bits(s, at, n))
+
+proof divTwice(x: int, a: int, b: int):
+    require x >= 0 and a > 0 and b > 0
+    ensure x // a // b == x // (a * b)
+    q = x // a
+    p = q // b
+    r = x % a
+    t = q % b
+    assert x == q * a + r
+    assert q == p * b + t
+    assert t <= b - 1
+    assert t * a <= (b - 1) * a
+    assert x == p * (a * b) + (t * a + r)
+    bits.divided(x, a * b, p, t * a + r)
