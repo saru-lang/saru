@@ -1,0 +1,201 @@
+# Messages for the owner of a public key, whom nobody has to talk to first, after
+# RFC 9180 in its base mode.
+
+use std.crypto.ecdh
+use std.crypto.hkdf
+use std.crypto.sha256
+use std.crypto.sha512
+use std.encoding.binary
+use std.internal.suites
+
+const largest = 0xffffff00  # how many bytes a message, and what is sent with it, may have
+
+type Hash = Sha256 | Sha384 | Sha512
+
+type Cipher = Aes128 | Aes256 | ChaCha
+
+# What both sides have to agree on.
+type Suite(kind: ecdh.Kind, hash: Hash, cipher: Cipher)
+
+# The side that writes. count is how many messages there were.
+type Sender(state: State, count: int):
+    invariant 0 <= self.count and isState(self.state)
+
+    # The next message. Nobody else can read data. open is known to the other side,
+    # which finds out whether it is the same.
+    fn seal(mut self, open: Bytes, data: Bytes) -> Bytes:
+        require len(open) < largest and len(data) < largest and self.count < 0x7fffffffffffffff
+        ensure self == old(self).with(count = old(self).count + 1)
+        ensure result == self.state.key.seal(nonceOf(self.state, old(self).count), open, data)
+
+    # Bytes that both sides know and nobody else. context says what they are for.
+    fn export(self, context: Bytes, length: int) -> Bytes:
+        require 0 <= length <= 255 * width(self.state.suite.hash)
+        return exported(self.state, context, length)
+
+private fn exported(s: State, context: Bytes, length: int) -> Bytes:
+    require 0 <= length <= 255 * width(s.suite.hash)
+    return expanded(s.suite.hash, name(s.suite), s.exports, "sec", context, length)
+
+private fn expanded(
+    h: Hash, its: Bytes, key: Bytes, label: Bytes, info: Bytes, length: int
+) -> Bytes:
+    require 0 <= length <= 255 * width(h)
+    data = binary.asBig(length, 2) + "HPKE-v1" + its + label + info
+    match h:
+        case Sha256:
+            return hkdf.expand(sha256.new(), key, data, length)
+        case Sha384:
+            return hkdf.expand(sha512.new384(), key, data, length)
+        case Sha512:
+            return hkdf.expand(sha512.new(), key, data, length)
+
+# The names that go into every hash, so that no two uses give the same.
+
+private fn name(s: Suite) -> Bytes:
+    return "HPKE"
+        + binary.asBig(kindNumber(s.kind), 2)
+        + binary.asBig(hashNumber(s.hash), 2)
+        + binary.asBig(cipherNumber(s.cipher), 2)
+
+private fn kindNumber(k: ecdh.Kind) -> int:
+    match k:
+        case ecdh.P256:
+            return 0x10
+        case ecdh.P384:
+            return 0x11
+        case ecdh.X25519:
+            return 0x20
+
+private fn hashNumber(h: Hash) -> int:
+    match h:
+        case Sha256:
+            return 1
+        case Sha384:
+            return 2
+        case Sha512:
+            return 3
+
+private fn cipherNumber(c: Cipher) -> int:
+    match c:
+        case Aes128:
+            return 1
+        case Aes256:
+            return 2
+        case ChaCha:
+            return 3
+
+# The side that reads.
+type Receiver(state: State, count: int):
+    invariant 0 <= self.count and isState(self.state)
+
+    # The data of the next message, or None if it is another one or was changed.
+    # Then the same one can still come.
+    fn unseal(mut self, open: Bytes, message: Bytes) -> Option[Bytes]:
+        require len(open) < largest and len(message) < largest and self.count < 0x7fffffffffffffff
+        ensure result == self.state.key.unseal(nonceOf(self.state, old(self).count), open, message)
+        ensure self
+            == (old(self) if result is None else old(self).with(count = old(self).count + 1))
+
+    fn export(self, context: Bytes, length: int) -> Bytes:
+        require 0 <= length <= 255 * width(self.state.suite.hash)
+        return exported(self.state, context, length)
+
+# start goes to the other side ahead of the messages.
+type Started(start: Bytes, sender: Sender)
+
+# What the shared secret of a connection becomes.
+type State(suite: Suite, key: suites.Key, nonce: Bytes, exports: Bytes)
+
+# Begins messages to the owner of public. info is known to both. chance is as many
+# bytes as ecdh.width says that nobody can foresee, new ones each time. None if
+# public is no key, or in one of 2**32 cases for the curves of NIST, where other
+# bytes will do.
+fn send(suite: Suite, public: Bytes, info: Bytes, chance: Bytes) -> Option[Started]:
+    require len(chance) == ecdh.width(suite.kind)
+    start = try ecdh.publicKey(suite.kind, chance)
+    secret = try ecdh.shared(suite.kind, chance, public)
+    return Some(
+        Started(
+            start, Sender(stateOf(suite, sharedSecret(suite.kind, secret, start, public), info), 0)
+        )
+    )
+
+private fn stateOf(suite: Suite, shared: Bytes, info: Bytes) -> State:
+    h = suite.hash
+    its = name(suite)
+    context = [0]
+        + extracted(h, its, "", "psk_id_hash", "")
+        + extracted(h, its, "", "info_hash", info)
+    secret = extracted(h, its, shared, "secret", "")
+    cipher = cipherOf(suite.cipher)
+    return State(
+        suite,
+        suites.Key(cipher, expanded(h, its, secret, "key", context, suites.keyWidth(cipher))),
+        expanded(h, its, secret, "base_nonce", context, 12),
+        expanded(h, its, secret, "exp", context, width(h))
+    )
+
+private fn extracted(h: Hash, its: Bytes, salt: Bytes, label: Bytes, secret: Bytes) -> Bytes:
+    data = "HPKE-v1" + its + label + secret
+    match h:
+        case Sha256:
+            return hkdf.extract(sha256.new(), salt, data)
+        case Sha384:
+            return hkdf.extract(sha512.new384(), salt, data)
+        case Sha512:
+            return hkdf.extract(sha512.new(), salt, data)
+
+# The secret that ecdh gives is spread evenly, together with both public keys.
+private fn sharedSecret(k: ecdh.Kind, agreed: Bytes, start: Bytes, public: Bytes) -> Bytes:
+    h = Sha384 if k is ecdh.P384 else Sha256
+    its = "KEM" + binary.asBig(kindNumber(k), 2)
+    return expanded(
+        h, its, extracted(h, its, "", "eae_prk", agreed), "shared_secret", start + public, width(h)
+    )
+
+# Begins to read what comes after start. secret is the private key. None if start
+# is none that anyone sends.
+fn receive(suite: Suite, secret: Bytes, start: Bytes, info: Bytes) -> Option[Receiver]:
+    require len(secret) == ecdh.width(suite.kind)
+    public = try ecdh.publicKey(suite.kind, secret)
+    agreed = try ecdh.shared(suite.kind, secret, start)
+    return Some(Receiver(stateOf(suite, sharedSecret(suite.kind, agreed, start, public), info), 0))
+
+fn width(h: Hash) -> int:
+    match h:
+        case Sha256:
+            return 32
+        case Sha384:
+            return 48
+        case Sha512:
+            return 64
+
+fn isState(s: State) -> bool:
+    return len(s.nonce) == 12
+        and all(0 <= b < 256 for b in s.nonce)
+        and s.key.suite == cipherOf(s.suite.cipher)
+        and len(s.key.bytes) == suites.keyWidth(s.key.suite)
+
+fn cipherOf(c: Cipher) -> suites.Suite:
+    match c:
+        case Aes128:
+            return suites.Aes128
+        case Aes256:
+            return suites.Aes256
+        case ChaCha:
+            return suites.ChaCha
+
+# Each message has a nonce of its own.
+fn nonceOf(s: State, count: int) -> n: Bytes:
+    require len(s.nonce) == 12 and all(0 <= b < 256 for b in s.nonce) and 0 <= count
+    ensure len(n) == 12
+    return [s.nonce[i] ^ binary.asBig(count, 12)[i] for i in range(12)]
+
+# A side that has the state of the other one reads what that one wrote.
+law comesBack(a: Sender, open: Bytes, data: Bytes):
+    require len(open) < largest and len(data) < largest and 0 <= a.count and isState(a.state)
+    ensure a.state.key.unseal(
+        nonceOf(a.state, a.count), open, a.state.key.seal(nonceOf(a.state, a.count), open, data)
+    )
+        == Some(data)

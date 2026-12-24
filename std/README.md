@@ -46,6 +46,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
+| `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first | keys that hold against quantum computers |
 | `crypto/rand` | Bytes that nobody can foresee | |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | |
 | `encoding/ascii85` | Bytes as text in PostScript and PDF | |
@@ -79,6 +80,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
 | `image`, `image/color` | Pictures in memory, their parts and colors | gray pictures, and those with 16 bits for each part |
 | `image/draw` | Putting pictures, colors and letters on a picture | |
+| `image/jpeg` | Photographs as JPEG files | |
 | `image/gif` | Pictures and short films with up to 256 colors each, as GIF files | |
 | `index/suffixarray` | Finding words in a long text that stays as it is | |
 | `hash` | What all hashes have in common, so that code can take any of them | |
@@ -103,8 +105,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
 3. Text: `text/template`, `html/template`.
-4. Pictures: `image/png`, `image/jpeg`.
-5. What fewer programs need: `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+4. Pictures: `image/png`.
+5. What fewer programs need: `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
 6. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went

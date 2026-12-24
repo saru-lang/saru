@@ -1,0 +1,129 @@
+use std.crypto.ecdh
+use std.crypto.hkdf
+use std.crypto.sha256
+use std.crypto.sha512
+use std.encoding.binary
+use std.internal.suites
+
+struct Sender:
+    state: State
+    count: int
+
+    impl seal(mut self, open: Bytes, data: Bytes) -> Bytes:
+        nonce = nonceOf(self.state, self.count)
+        self.count += 1
+        return self.state.key.seal(nonce, open, data)
+
+    impl export(self, context: Bytes, length: int) -> Bytes:
+        return exported(self.state, context, length)
+
+struct Receiver:
+    state: State
+    count: int
+
+    impl unseal(mut self, open: Bytes, message: Bytes) -> Option[Bytes]:
+        data = self.state.key.unseal(nonceOf(self.state, self.count), open, message)
+        if data is Some:
+            self.count += 1
+        return data
+
+    impl export(self, context: Bytes, length: int) -> Bytes:
+        return exported(self.state, context, length)
+
+impl expanded(h: Hash, its: Bytes, key: Bytes, label: Bytes, info: Bytes, length: int) -> Bytes:
+    ensure len(result) == length and all(0 <= b < 256 for b in result)
+    proof:
+        expandedShape(h, its, key, label, info, length)
+    mut data = binary.asBig(length, 2)
+    data.append("HPKE-v1")
+    data.append(its)
+    data.append(label)
+    data.append(info)
+    match h:
+        case Sha256:
+            return hkdf.expand(sha256.new(), key, data, length)
+        case Sha384:
+            return hkdf.expand(sha512.new384(), key, data, length)
+        case Sha512:
+            return hkdf.expand(sha512.new(), key, data, length)
+
+proof expandedShape(h: Hash, its: Bytes, key: Bytes, label: Bytes, info: Bytes, length: int):
+    require 0 <= length <= 255 * width(h)
+    ensure len(expanded(h, its, key, label, info, length)) == length
+    ensure all(0 <= b < 256 for b in expanded(h, its, key, label, info, length))
+    data = binary.asBig(length, 2) + "HPKE-v1" + its + label + info
+    match h:
+        case Sha256:
+            hkdf.shape(sha256.new(), key, data, length)
+        case Sha384:
+            hkdf.shape(sha512.new384(), key, data, length)
+        case Sha512:
+            hkdf.shape(sha512.new(), key, data, length)
+
+impl name(s: Suite) -> Bytes:
+    mut out = "HPKE".own()
+    out.append(binary.asBig(kindNumber(s.kind), 2))
+    out.append(binary.asBig(hashNumber(s.hash), 2))
+    out.append(binary.asBig(cipherNumber(s.cipher), 2))
+    return out
+
+impl send(suite: Suite, public: Bytes, info: Bytes, chance: Bytes) -> Option[Started]:
+    start = try ecdh.publicKey(suite.kind, chance)
+    agreed = try ecdh.shared(suite.kind, chance, public)
+    state = stateOf(suite, sharedSecret(suite.kind, agreed, start, public), info)
+    return Some(Started(start, Sender(state, 0)))
+
+impl stateOf(suite: Suite, shared: Bytes, info: Bytes) -> State:
+    ensure isState(result)
+    h = suite.hash
+    its = name(suite)
+    mut context: Bytes = [0]
+    context.append(extracted(h, its, "", "psk_id_hash", ""))
+    context.append(extracted(h, its, "", "info_hash", info))
+    secret = extracted(h, its, shared, "secret", "")
+    cipher = cipherOf(suite.cipher)
+    key = suites.key(cipher, expanded(h, its, secret, "key", context, suites.keyWidth(cipher)))
+    nonce = expanded(h, its, secret, "base_nonce", context, 12)
+    return State(suite, key, nonce, expanded(h, its, secret, "exp", context, width(h)))
+
+impl extracted(h: Hash, its: Bytes, salt: Bytes, label: Bytes, secret: Bytes) -> Bytes:
+    mut data = "HPKE-v1".own()
+    data.append(its)
+    data.append(label)
+    data.append(secret)
+    match h:
+        case Sha256:
+            return hkdf.extract(sha256.new(), salt, data)
+        case Sha384:
+            return hkdf.extract(sha512.new384(), salt, data)
+        case Sha512:
+            return hkdf.extract(sha512.new(), salt, data)
+
+impl sharedSecret(k: ecdh.Kind, agreed: Bytes, start: Bytes, public: Bytes) -> Bytes:
+    mut h = Sha256
+    if k is ecdh.P384:
+        h = Sha384
+    mut its = "KEM".own()
+    its.append(binary.asBig(kindNumber(k), 2))
+    mut both = start.clone()
+    both.append(public)
+    return expanded(
+        h, its, extracted(h, its, "", "eae_prk", agreed), "shared_secret", both, width(h)
+    )
+
+impl receive(suite: Suite, secret: Bytes, start: Bytes, info: Bytes) -> Option[Receiver]:
+    public = try ecdh.publicKey(suite.kind, secret)
+    agreed = try ecdh.shared(suite.kind, secret, start)
+    return Some(Receiver(stateOf(suite, sharedSecret(suite.kind, agreed, start, public), info), 0))
+
+impl nonceOf(s: State, count: int) -> Bytes:
+    mine = binary.asBig(count, 12)
+    mut out: Bytes = []
+    out.reserve(12)
+    for i in range(12):
+        invariant out == [s.nonce[k] ^ mine[k] for k in range(i)]
+        out.push(s.nonce[i] ^ mine[i])
+    return out
+
+proof comesBack(a: Sender, open: Bytes, data: Bytes):
+    suites.comesBack(a.state.key, nonceOf(a.state, a.count), open, data)
