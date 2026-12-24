@@ -1,0 +1,2579 @@
+# Portions of this file are derived from Go's strconv package.
+#
+# Copyright 2009 The Go Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+use std.math.bits
+
+const word = 0x10000000000000000
+const half = 0x8000000000000000
+const base = 100000000
+const maxFactor = 152587890625
+const dpLimit = 100000000000000000
+
+type ReadInfo(d: u64, exp: int, trunc: bool)
+
+type Parsed(bits: u64, overflow: bool)
+
+type Short(d: u64, p: int)
+
+type FloatParts = Normal(neg: bool, mant: u64, exp: int) | Zero(neg: bool) | Inf(neg: bool) | NaN
+
+type ExpPart(e: int, sign: int, end: int)
+
+type Trimmed(d: u64, p: int)
+
+type BigDec(limbs: List[u64], dp: int, trunc: bool)
+
+type Dec(d: Bytes, nd: int, dp: int, trunc: bool)
+
+impl isFloat(s: Bytes) -> bool:
+    mut plain: view Bytes = s
+    if len(s) > 0 and (s[0] == '+' or s[0] == '-'):
+        plain = s[1:]
+    if plain == "Inf" or s == "NaN":
+        return true
+    whole = digitsEnd(plain, 0)
+    part = digitsEnd(plain, whole + 1) if whole < len(plain) and plain[whole] == '.' else whole
+    if whole == 0 and part <= 1:
+        return false
+    if part == len(plain):
+        return true
+    return (plain[part] == 'e' or plain[part] == 'E') and isExponent(plain[part + 1:])
+
+impl digitsEnd(s: Bytes, i: int) -> int:
+    decreases len(s) - i
+    if i < 0 or i >= len(s) or not isDigit(s[i]):
+        return i
+    mut j = i
+    while j < len(s) and isDigit(s[j]):
+        invariant i <= j and j <= len(s)
+        invariant digitsEnd(s, i) == digitsEnd(s, j)
+        decreases len(s) - j
+        assert digitsEnd(s, j) == digitsEnd(s, j + 1)
+        j += 1
+    assert digitsEnd(s, j) == j
+    return j
+
+impl isExponent(s: Bytes) -> bool:
+    mut plain: view Bytes = s
+    if len(s) > 0 and (s[0] == '+' or s[0] == '-'):
+        plain = s[1:]
+    return len(plain) > 0 and digitsEnd(plain, 0) == len(plain)
+
+# Reading a number.
+
+fn readExp(s: Bytes, j: int) -> ExpPart:
+    require 0 <= j and j <= len(s)
+    ensure 0 <= result.e and result.e <= 99999
+    ensure result.sign == 1 or result.sign == -1
+    ensure j <= result.end and result.end <= len(s)
+    mut k = j
+    mut sign = 1
+    if k < len(s) and (s[k] == '+' or s[k] == '-'):
+        if s[k] == '-':
+            sign = -1
+        k += 1
+    mut e = 0
+    while k < len(s) and '0' <= s[k] and s[k] <= '9':
+        invariant 0 <= e and e <= 99999
+        invariant j <= k and k <= len(s)
+        decreases len(s) - k
+        if e < 10000:
+            assert e * 10 + 9 <= 99999
+            e = e * 10 + (s[k] - '0')
+        k += 1
+    return ExpPart(e, sign, k)
+
+fn readFast(s: Bytes, start: int) -> ReadInfo:
+    require 0 <= start and start <= len(s)
+    mut mant: u64 = 0
+    mut nd = 0
+    mut ndMant = 0
+    mut dp = 0
+    mut sawDot = false
+    mut trunc = false
+    mut j = start
+    mut esign = 1
+    mut e = 0
+    while j < len(s):
+        invariant start <= j and j <= len(s)
+        invariant 0 <= nd and nd <= j
+        invariant 0 <= ndMant and ndMant <= nd and ndMant <= 19
+        invariant -j - 100000 <= dp and dp <= j + 100000
+        decreases len(s) - j
+        c = s[j]
+        if c == '.':
+            if sawDot:
+                break
+            sawDot = true
+            dp = nd
+            j += 1
+        elif c == 'e' or c == 'E':
+            break
+        elif c < '0' or c > '9':
+            break
+        elif c == '0' and nd == 0:
+            dp -= 1
+            j += 1
+        else:
+            nd += 1
+            if ndMant < 19:
+                mant = (mant * 10 + (c - '0')) % word
+                ndMant += 1
+            elif c != '0':
+                trunc = true
+            j += 1
+    if not sawDot:
+        dp = nd
+    if j < len(s) and (s[j] == 'e' or s[j] == 'E'):
+        ep = readExp(s, j + 1)
+        dp += ep.e * ep.sign
+    exp = dp - ndMant
+    return ReadInfo(mant, exp, trunc)
+
+impl parseFloat(s: Bytes) -> Result[float, Problem]:
+    if not isFloat(s):
+        return Err(NotNumber)
+    mut start = 0
+    mut neg = false
+    if len(s) > 0 and (s[0] == '-' or s[0] == '+'):
+        neg = s[0] == '-'
+        start = 1
+    plain = s[start:]
+    if plain == "Inf":
+        bits: u64 = half if neg else 0
+        return Ok(float.ofBits(bits | 0x7ff0000000000000))
+    if s == "NaN":
+        return Ok(float.ofBits(0x7ff8000000000001))
+    info = readFast(s, start)
+    sign: u64 = half if neg else 0
+    if info.d == 0:
+        return Ok(float.ofBits(sign))
+    p = info.exp
+    if p > 310:
+        return Err(TooLarge)
+    if p < -345:
+        return Ok(float.ofBits(sign))
+    f = parseFloat64(info.d, p, sign)
+    if not info.trunc:
+        if f.overflow:
+            return Err(TooLarge)
+        return Ok(float.ofBits(f.bits))
+    nextD = (info.d + 1) % word
+    if nextD != 0:
+        g = parseFloat64(nextD, p, sign)
+        if f.bits == g.bits:
+            if f.overflow:
+                return Err(TooLarge)
+            return Ok(float.ofBits(f.bits))
+    exact = exactFloat(s, start, neg)
+    if exact.overflow:
+        return Err(TooLarge)
+    return Ok(float.ofBits(exact.bits))
+
+fn exactFloat(s: Bytes, start: int, neg: bool) -> Parsed:
+    require 0 <= start and start <= len(s)
+    mut dec = readBig(s, start)
+    return decFloatBits(mut dec, neg)
+
+fn parseFloat64(d: u64, p: int, sign: u64) -> Parsed:
+    require d > 0 and -345 <= p <= 310
+    b = bits.len64(d)
+    proof:
+        bits.len64Bounds(d)
+        assert 1 <= b and b <= 64
+    lp = log2Pow10(p)
+    mut e = 53 - b - lp
+    if e > 1074:
+        e = 1074
+    assert -1074 <= e and e <= 1074
+    s = 64 - b - e - lp - 3
+    if s >= 64:
+        return Parsed(sign, false)
+    assert 0 <= s and s < 64
+    idx = p + 348
+    assert 0 <= idx and idx < 696
+    pmHi = pow10Hi()[idx]
+    pmLo = pow10Lo()[idx]
+    sh = 64 - b
+    x = (d << sh) % word
+    mut u = uscale(x, pmHi, pmLo, s)
+    if u >= unmin(1 << 53):
+        u = unroundRsh(u, 1)
+        e -= 1
+    m = (sign | unroundRound(u)) % word
+    assert -1074 <= -e and -e <= 1074
+    return pack64(m, -e)
+
+fn log2Pow10(x: int) -> int:
+    require -360 <= x and x <= 360
+    ensure result == ((x * 262144) // 78913 if x >= 0 else -((-x * 262144 + 78912) // 78913))
+    ensure -1200 <= result and result <= 1200
+    ensure x > 0 or result <= 0
+    ensure x < 0 or result >= 0
+    ensure x > 310 or result <= 1030
+    ensure x < -345 or result >= -1150
+    if x >= 0:
+        return (x * 262144) // 78913
+    return -((-x * 262144 + 78912) // 78913)
+
+proof logApprox(y: int):
+    require -1074 <= y and y <= 1050
+    ensure 0 <= y + log2Pow10(-log10Pow2(y))
+    ensure y + log2Pow10(-log10Pow2(y)) <= 4
+    pass
+
+proof skewedApprox(y: int):
+    require -1100 <= y and y <= 1100
+    ensure 0 <= y + log2Pow10(-skewed(y))
+    ensure y + log2Pow10(-skewed(y)) <= 4
+    pass
+
+proof shortApprox(y: int):
+    require -1074 <= y and y <= 982
+    ensure 0 <= 8 - (y + log2Pow10(-log10Pow2(y)))
+    ensure 8 - (y + log2Pow10(-log10Pow2(y))) < 64
+    pass
+
+proof fixedApprox(y: int, n: int):
+    require -1074 <= y and y <= 1034 and 1 <= n and n <= 18
+    ensure 0 <= -(y - 63 + log2Pow10(n - 1 - log10Pow2(y)) + 3)
+    ensure -(y - 63 + log2Pow10(n - 1 - log10Pow2(y)) + 3) < 64
+    pass
+
+proof log2Pow10Same(a: int, b: int):
+    require a == b
+    ensure log2Pow10(a) == log2Pow10(b)
+    pass
+
+proof log10Pow2Same(a: int, b: int):
+    require a == b
+    ensure log10Pow2(a) == log10Pow2(b)
+    pass
+
+fn uscale(x: u64, pmHi: u64, pmLo: u64, s: int) -> u64:
+    require 0 <= s and s < 64
+    r = s & 63
+    mask = ((1 << r) - 1) % word
+    hi = x * pmHi >> 64
+    if (hi & mask) != 0:
+        return (hi >> r) | 1
+    mid = (x * pmHi) % word
+    mid2 = x * pmLo >> 64
+    borrow: u64 = 1 if mid < mid2 else 0
+    hi2 = (hi - borrow) % word
+    diff = (mid - mid2) % word
+    sticky: u64 = 1 if diff > 1 else 0
+    return (hi2 >> r) | sticky
+
+fn unmin(x: u64) -> u64:
+    return ((x << 2) - 2) % word
+
+fn unroundRsh(u: u64, s: int) -> u64:
+    r = s & 63
+    mask = ((1 << r) - 1) % word
+    sticky: u64 = 1 if (u & mask) != 0 else 0
+    return (u >> r) | (u & 1) | sticky
+
+fn unroundRound(u: u64) -> u64:
+    return ((u + 1 + ((u >> 2) & 1)) % word) >> 2
+
+fn pack64(m: u64, e: int) -> Parsed:
+    require -1074 <= e and e <= 1074
+    if m & 0x0010000000000000 == 0:
+        return Parsed(m, false)
+    if e >= 972:
+        return Parsed((m & half) | 0x7ff0000000000000, true)
+    assert 0 <= e + 1075 and e + 1075 <= 2046
+    fu: u64 = e + 1075
+    bits = ((m & 0x800fffffffffffff) | ((fu << 52) % word)) % word
+    return Parsed(bits, false)
+
+# Exact decimal reading with big integers in base 10^8.
+
+proof mulBound(limb: u64, f: u64, carry: u64):
+    require limb < base and 0 < f and f <= maxFactor and 0 <= carry and carry < f
+    ensure limb * f + carry < word
+    ensure (limb * f + carry) // base < f
+    pass
+
+fn mulSmall(mut limbs: List[u64], f: u64):
+    require 0 < f and f <= maxFactor and all(x < base for x in limbs)
+    require len(limbs) > 0 and limbs[len(limbs) - 1] > 0
+    ensure all(x < base for x in limbs)
+    ensure len(limbs) <= len(old(limbs)) + 2
+    ensure len(limbs) > 0 and limbs[len(limbs) - 1] > 0
+    n = len(limbs)
+    mut carry: u64 = 0
+    for i in range(n - 1):
+        invariant len(limbs) == n
+        invariant all(limbs[k] < base for k in range(n))
+        invariant limbs[n - 1] > 0
+        invariant 0 <= carry and carry < f
+        proof:
+            mulBound(limbs[i], f, carry)
+        val = limbs[i] * f + carry
+        q = val // base
+        limbs[i] = val % base
+        carry = q
+    top = limbs[n - 1]
+    assert 0 < top and top < base
+    proof:
+        mulBound(top, f, carry)
+    val = top * f + carry
+    q = val // base
+    r = val % base
+    limbs[n - 1] = r
+    if q == 0:
+        assert r > 0
+    else:
+        q2 = q // base
+        assert q2 < base
+        limbs.push(q % base)
+        if q2 > 0:
+            limbs.push(q2)
+        else:
+            assert q % base > 0
+
+fn pow2Table() -> view List[u64]:
+    ensure len(result) == 38
+    ensure all(0 < result[i] and result[i] <= maxFactor for i in range(38))
+    return [
+        1, 2, 4, 8, 16, 32, 64, 128,
+        256, 512, 1024, 2048, 4096, 8192, 16384, 32768,
+        65536, 131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608,
+        16777216, 33554432, 67108864, 134217728, 268435456, 536870912, 1073741824, 2147483648,
+        4294967296, 8589934592, 17179869184, 34359738368, 68719476736, 137438953472
+    ]
+
+fn pow5Table() -> view List[u64]:
+    ensure len(result) == 17
+    ensure all(0 < result[i] and result[i] <= maxFactor for i in range(17))
+    return [
+        1, 5, 25, 125, 625, 3125, 15625, 78125,
+        390625, 1953125, 9765625, 48828125, 244140625, 1220703125, 6103515625,
+        30517578125, 152587890625
+    ]
+
+fn pow2Chunk(k: int) -> u64:
+    require 1 <= k and k <= 37
+    ensure 0 < result and result <= maxFactor
+    return pow2Table()[k]
+
+fn pow5Chunk(k: int) -> u64:
+    require 1 <= k and k <= 16
+    ensure 0 < result and result <= maxFactor
+    return pow5Table()[k]
+
+fn mulPow2(mut limbs: List[u64], n: int):
+    require 0 <= n and n <= 1200 and len(limbs) <= 100000
+    require len(limbs) > 0 and all(x < base for x in limbs) and limbs[len(limbs) - 1] > 0
+    ensure all(x < base for x in limbs)
+    ensure len(limbs) > 0 and len(limbs) <= len(old(limbs)) + 2 * n
+    ensure limbs[len(limbs) - 1] > 0
+    mut left = n
+    while left > 0:
+        invariant 0 <= left and left <= n
+        invariant len(limbs) <= len(old(limbs)) + 2 * (n - left)
+        invariant all(x < base for x in limbs)
+        invariant len(limbs) > 0 and limbs[len(limbs) - 1] > 0
+        decreases left
+        k = 37 if left >= 37 else left
+        mulSmall(mut limbs, pow2Chunk(k))
+        left -= k
+
+fn mulPow5(mut limbs: List[u64], n: int):
+    require 0 <= n and n <= 1200 and len(limbs) <= 100000
+    require len(limbs) > 0 and all(x < base for x in limbs) and limbs[len(limbs) - 1] > 0
+    ensure all(x < base for x in limbs)
+    ensure len(limbs) > 0 and len(limbs) <= len(old(limbs)) + 2 * n
+    ensure limbs[len(limbs) - 1] > 0
+    mut left = n
+    while left > 0:
+        invariant 0 <= left and left <= n
+        invariant len(limbs) <= len(old(limbs)) + 2 * (n - left)
+        invariant all(x < base for x in limbs)
+        invariant len(limbs) > 0 and limbs[len(limbs) - 1] > 0
+        decreases left
+        k = 16 if left >= 16 else left
+        mulSmall(mut limbs, pow5Chunk(k))
+        left -= k
+
+fn scaleLeft(mut dec: BigDec, n: int) -> int:
+    require 0 <= n and n <= 1200 and len(dec.limbs) <= 100000
+    require len(dec.limbs) > 0 and all(x < base for x in dec.limbs) and dec.limbs[len(dec.limbs) - 1] > 0
+    ensure all(x < base for x in dec.limbs)
+    ensure len(dec.limbs) > 0 and len(dec.limbs) <= len(old(dec).limbs) + 2 * n
+    ensure dec.limbs[len(dec.limbs) - 1] > 0
+    ensure dec.dp == old(dec).dp and dec.trunc == old(dec).trunc
+    ensure -1000000 <= result and result <= 1000000
+    oldNd = bigDigits(dec.limbs)
+    mulPow2(mut dec.limbs, n)
+    newNd = bigDigits(dec.limbs)
+    return newNd - oldNd
+
+fn scaleRight(mut dec: BigDec, n: int) -> int:
+    require 0 <= n and n <= 1200 and len(dec.limbs) <= 100000
+    require len(dec.limbs) > 0 and all(x < base for x in dec.limbs) and dec.limbs[len(dec.limbs) - 1] > 0
+    ensure all(x < base for x in dec.limbs)
+    ensure len(dec.limbs) > 0 and len(dec.limbs) <= len(old(dec).limbs) + 2 * n
+    ensure dec.limbs[len(dec.limbs) - 1] > 0
+    ensure dec.dp == old(dec).dp and dec.trunc == old(dec).trunc
+    ensure -1000000 <= result and result <= 1000000
+    oldNd = bigDigits(dec.limbs)
+    mulPow5(mut dec.limbs, n)
+    newNd = bigDigits(dec.limbs)
+    return newNd - oldNd - n
+
+fn topDigits(x: u64) -> int:
+    require 0 < x and x < base
+    ensure 1 <= result and result <= 8
+    if x >= 10000000:
+        return 8
+    if x >= 1000000:
+        return 7
+    if x >= 100000:
+        return 6
+    if x >= 10000:
+        return 5
+    if x >= 1000:
+        return 4
+    if x >= 100:
+        return 3
+    if x >= 10:
+        return 2
+    return 1
+
+fn bigDigits(limbs: List[u64]) -> int:
+    require all(x < base for x in limbs)
+    ensure 0 <= result and result <= 8 * len(limbs)
+    if len(limbs) == 0:
+        return 0
+    top = limbs[len(limbs) - 1]
+    assert top < base
+    if top == 0:
+        return 8 * (len(limbs) - 1)
+    return 8 * (len(limbs) - 1) + topDigits(top)
+
+fn firstDigit(limbs: List[u64]) -> int:
+    require len(limbs) > 0 and all(x < base for x in limbs) and limbs[len(limbs) - 1] > 0
+    ensure 1 <= result and result <= 9
+    top = limbs[len(limbs) - 1]
+    assert top < base
+    if top >= 10000000:
+        q = top // 10000000
+        assert q < 10
+        v: int = q
+        return v
+    if top >= 1000000:
+        q = top // 1000000
+        assert q < 10
+        v: int = q
+        return v
+    if top >= 100000:
+        q = top // 100000
+        assert q < 10
+        v: int = q
+        return v
+    if top >= 10000:
+        q = top // 10000
+        assert q < 10
+        v: int = q
+        return v
+    if top >= 1000:
+        q = top // 1000
+        assert q < 10
+        v: int = q
+        return v
+    if top >= 100:
+        q = top // 100
+        assert q < 10
+        v: int = q
+        return v
+    if top >= 10:
+        q = top // 10
+        assert q < 10
+        v: int = q
+        return v
+    v: int = top
+    return v
+
+fn digitValue(u: u64) -> int:
+    require u < 10
+    ensure 0 <= result and result < 10
+    v: int = u
+    return v
+
+fn appendFixed8(mut out: Bytes, x: u64):
+    require x < base
+    ensure len(out) == len(old(out)) + 8
+    ensure out[:len(old(out))] == old(out)
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    for i in range(8):
+        invariant len(out) == len(old(out)) + i
+        invariant out[:len(old(out))] == old(out)
+        invariant all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+        p = pow10Small()[7 - i]
+        d = (x // p) % 10
+        out.push('0' + digitValue(d))
+
+proof digitsAreDigits(n: int):
+    require 0 <= n and n <= 9223372036854775807
+    ensure all(isDigit(c) for c in digits(n))
+    decreases n
+    if n < 10:
+        assert digits(n) == ['0' + n]
+    else:
+        digitsAreDigits(n // 10)
+        assert digits(n) == digits(n // 10) + ['0' + n % 10]
+        assert all(isDigit(c) for c in digits(n)):
+            if c == '0' + n % 10:
+                assert isDigit(c)
+            else:
+                assert c in digits(n // 10)
+
+proof digitsKeep(oldb: Bytes, newb: Bytes, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(oldb) and newb[:len(oldb)] == oldb
+    require all(isDigit(oldb[k]) for k in range(a, b))
+    ensure all(isDigit(newb[k]) for k in range(a, b))
+    assert all(isDigit(newb[k]) for k in range(a, b)):
+        assert newb[k] == oldb[k]
+
+proof prefixByte(a: Bytes, b: Bytes, i: int):
+    require 0 <= i and i < len(a) and b[:len(a)] == a
+    ensure b[i] == a[i]
+    assert b[i] == a[i]
+
+fn appendTop(mut out: Bytes, x: u64):
+    require 0 < x and x < base
+    ensure len(out) >= len(old(out)) + 1
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    n: int = x
+    proof:
+        digitsAreDigits(n)
+    appendDigits(mut out, n)
+    proof:
+        assert all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+
+fn bigDigitsText(limbs: List[u64]) -> Bytes:
+    require len(limbs) > 0 and all(x < base for x in limbs)
+    require limbs[len(limbs) - 1] > 0
+    ensure all(isDigit(c) for c in result)
+    mut out: Bytes = []
+    out.reserve(8 * len(limbs))
+    appendTop(mut out, limbs[len(limbs) - 1])
+    proof:
+        assert all(isDigit(out[k]) for k in range(len(out)))
+        mut prev = out
+    mut idx = len(limbs) - 1
+    while idx > 0:
+        invariant 0 <= idx and idx <= len(limbs) - 1
+        invariant len(limbs) > 0 and all(x < base for x in limbs)
+        invariant limbs[len(limbs) - 1] > 0
+        invariant all(isDigit(out[k]) for k in range(len(out)))
+        decreases idx
+        idx -= 1
+        proof:
+            prev = out
+        appendFixed8(mut out, limbs[idx])
+        proof:
+            assert out[:len(prev)] == prev
+            digitsKeep(prev, out, 0, len(prev))
+            assert all(isDigit(out[k]) for k in range(len(out)))
+    return out
+
+fn buildLimbs(digits: Bytes) -> List[u64]:
+    require all('0' <= c and c <= '9' for c in digits)
+    ensure all(x < base for x in result)
+    ensure len(result) <= (len(digits) + 7) // 8
+    ensure len(result) == 0 or result[len(result) - 1] > 0
+    mut limbs: List[u64] = []
+    mut end = len(digits)
+    while end > 8:
+        invariant 0 <= end and end <= len(digits)
+        invariant all(x < base for x in limbs)
+        invariant len(limbs) == (len(digits) - end) // 8
+        decreases end
+        start = end - 8
+        mut v: u64 = 0
+        for i in range(start, end):
+            invariant 0 <= v and v < base
+            c = digits[i]
+            assert '0' <= c and c <= '9'
+            d: u64 = c - '0'
+            v = ((v * 10 + d) % word) % base
+        limbs.push(v)
+        end = start
+    if end > 0:
+        mut v: u64 = 0
+        for i in range(end):
+            invariant 0 <= v and v < base
+            c = digits[i]
+            assert '0' <= c and c <= '9'
+            d: u64 = c - '0'
+            v = ((v * 10 + d) % word) % base
+        limbs.push(v)
+    while len(limbs) > 0 and limbs[len(limbs) - 1] == 0:
+        invariant all(x < base for x in limbs)
+        invariant len(limbs) <= (len(digits) + 7) // 8
+        decreases len(limbs)
+        dropped = limbs.pop()
+    return limbs
+
+fn readBig(s: Bytes, start: int) -> BigDec:
+    require 0 <= start and start <= len(s)
+    ensure -len(s) - 100000 <= result.dp and result.dp <= len(s) + 100000
+    ensure all(x < base for x in result.limbs)
+    ensure len(result.limbs) <= 100
+    ensure len(result.limbs) == 0 or result.limbs[len(result.limbs) - 1] > 0
+    mut digits: Bytes = []
+    digits.reserve(800)
+    mut stored = 0
+    mut dp = 0
+    mut trunc = false
+    mut j = start
+    mut sawDot = false
+    while j < len(s):
+        invariant start <= j and j <= len(s)
+        invariant 0 <= stored and stored <= j and stored <= 800 and len(digits) == stored
+        invariant all('0' <= digits[k] and digits[k] <= '9' for k in range(stored))
+        invariant -j <= dp and dp <= j
+        decreases len(s) - j
+        c = s[j]
+        if c == '.':
+            if sawDot:
+                break
+            sawDot = true
+            dp = stored
+            j += 1
+        elif c == 'e' or c == 'E':
+            break
+        elif c < '0' or c > '9':
+            break
+        elif c == '0' and stored == 0:
+            dp -= 1
+            j += 1
+        else:
+            if stored < 800:
+                assert '0' <= c and c <= '9'
+                digits.push(c)
+                stored += 1
+            elif c != '0':
+                trunc = true
+            j += 1
+    if not sawDot:
+        dp = stored
+    assert -len(s) <= dp and dp <= len(s)
+    if j < len(s) and (s[j] == 'e' or s[j] == 'E'):
+        ep = readExp(s, j + 1)
+        dp += ep.e * ep.sign
+    assert -len(s) - 100000 <= dp and dp <= len(s) + 100000
+    limbs = buildLimbs(digits)
+    return BigDec(limbs, dp, trunc)
+
+fn shouldRoundUp(digits: Bytes, nd: int, n: int, trunc: bool) -> bool:
+    require 0 <= nd and nd <= len(digits)
+    if n < 0:
+        return false
+    if n >= nd:
+        return false
+    if digits[n] == '5' and n + 1 == nd:
+        if trunc:
+            return true
+        if n == 0:
+            return false
+        return (digits[n - 1] - '0') & 1 != 0
+    return digits[n] >= '5'
+
+fn roundedInteger(digits: Bytes, nd: int, dp: int, trunc: bool) -> u64:
+    require 0 <= nd and nd <= len(digits) and all(isDigit(c) for c in digits)
+    if dp > 20:
+        return 0xffffffffffffffff
+    mut i = 0
+    mut n: u64 = 0
+    if dp > 0:
+        while i < dp and i < nd:
+            invariant 0 <= i and i <= dp and i <= nd and nd <= len(digits)
+            decreases nd - i
+            assert isDigit(digits[i])
+            c: u64 = digits[i] - '0'
+            n = (n * 10 + c) % word
+            i += 1
+        while i < dp:
+            invariant 0 <= i and i <= dp and dp <= 20
+            decreases dp - i
+            n = (n * 10) % word
+            i += 1
+    if shouldRoundUp(digits, nd, dp, trunc):
+        n = (n + 1) % word
+    return n
+
+fn normalizeSmall(mut dec: BigDec, exp: int) -> int:
+    require -100000 <= exp and exp <= 100000
+    require -100000000 <= dec.dp and dec.dp <= 100000000
+    require len(dec.limbs) > 0 and len(dec.limbs) <= 90000
+    require all(x < base for x in dec.limbs) and dec.limbs[len(dec.limbs) - 1] > 0
+    ensure -200000000 <= dec.dp and dec.dp <= 200000000
+    ensure len(dec.limbs) > 0 and len(dec.limbs) <= len(old(dec).limbs) + 12
+    ensure all(x < base for x in dec.limbs) and dec.limbs[len(dec.limbs) - 1] > 0
+    ensure dec.trunc == old(dec).trunc
+    ensure exp - 7 <= result and result <= exp
+    mut e = exp
+    if dec.dp < 0:
+        change = scaleLeft(mut dec, 3)
+        dec.dp += change
+        e -= 3
+    if firstDigit(dec.limbs) < 5:
+        change = scaleLeft(mut dec, 1)
+        dec.dp += change
+        e -= 1
+    if firstDigit(dec.limbs) < 5:
+        change = scaleLeft(mut dec, 1)
+        dec.dp += change
+        e -= 1
+    if firstDigit(dec.limbs) < 5:
+        change = scaleLeft(mut dec, 1)
+        dec.dp += change
+        e -= 1
+    return e
+
+fn finishDec(sign: u64, mant0: u64, exp0: int) -> Parsed:
+    require -1022 <= exp0 and exp0 <= 1023
+    mut mant = mant0
+    mut exp = exp0
+    if mant == 9007199254740992:
+        mant = mant >> 1
+        exp += 1
+        if exp >= 1024:
+            return Parsed(sign | 0x7ff0000000000000, true)
+    if mant & 0x0010000000000000 == 0:
+        exp = -1023
+    assert -1023 <= exp and exp <= 1023
+    fi = exp + 1023
+    assert 0 <= fi and fi <= 2046
+    fu: u64 = fi
+    bits = ((mant & 0x000fffffffffffff) | ((fu << 52) % word)) % word
+    return Parsed(bits | sign, false)
+
+fn decFloatBits(mut dec: BigDec, neg: bool) -> Parsed:
+    require all(x < base for x in dec.limbs)
+    require len(dec.limbs) == 0 or dec.limbs[len(dec.limbs) - 1] > 0
+    require len(dec.limbs) <= 120
+    require -dpLimit <= dec.dp and dec.dp <= dpLimit
+    sign: u64 = half if neg else 0
+    if len(dec.limbs) == 0:
+        return Parsed(sign, false)
+    if dec.dp > 310:
+        return Parsed(sign | 0x7ff0000000000000, true)
+    if dec.dp < -330:
+        return Parsed(sign, false)
+    mut exp = 0
+    if dec.dp > 0:
+        s = log2Pow10(dec.dp) + 1
+        change = scaleRight(mut dec, s)
+        dec.dp += change
+        exp += s
+    elif dec.dp < 0:
+        s = log2Pow10(-dec.dp)
+        change = scaleLeft(mut dec, s)
+        dec.dp += change
+        exp -= s
+    assert -100000 <= exp and exp <= 100000
+    assert -100000000 <= dec.dp and dec.dp <= 100000000
+    assert len(dec.limbs) <= 90000
+    exp = normalizeSmall(mut dec, exp)
+    exp -= 1
+    if exp < -1022:
+        n = -1022 - exp
+        assert 0 <= n and n <= 1200
+        change = scaleRight(mut dec, n)
+        dec.dp += change
+        exp += n
+    if exp >= 1024:
+        return Parsed(sign | 0x7ff0000000000000, true)
+    change = scaleLeft(mut dec, 53)
+    dec.dp += change
+    text = bigDigitsText(dec.limbs)
+    mut nd = len(text)
+    while nd > 0 and text[nd - 1] == '0':
+        invariant 0 <= nd and nd <= len(text)
+        decreases nd
+        nd -= 1
+    mant = roundedInteger(text, nd, dec.dp, dec.trunc)
+    assert -1022 <= exp and exp <= 1023
+    return finishDec(sign, mant, exp)
+
+# Splitting a float and the fast formatting path.
+
+fn splitFloat(x: float) -> FloatParts:
+    ensure result is Zero or result is Inf or result is NaN or (0 < result.mant and result.mant < 0x0020000000000000 and -1022 <= result.exp and result.exp <= 1023)
+    bits = float.bits(x)
+    neg = (bits & half) != 0
+    expField = expFieldOf(bits)
+    mut mant = bits & 0x000fffffffffffff
+    if expField == 2047:
+        if mant != 0:
+            return NaN
+        return Inf(neg)
+    mut exp = expField - 1023
+    if expField == 0:
+        exp = -1022
+    else:
+        mant = (mant | 0x0010000000000000) % word
+    if mant == 0:
+        return Zero(neg)
+    return Normal(neg, mant, exp)
+
+fn expFieldOf(bits: u64) -> int:
+    ensure 0 <= result and result <= 2047
+    u = (bits >> 52) & 2047
+    v: int = u
+    return v
+
+fn shortFloat(m: u64, e: int) -> Short:
+    require -1137 <= e and e <= 971
+    ensure -348 <= result.p and result.p <= 347
+    mut p = 0
+    mut lp = 0
+    mut minv: u64 = 0
+    mut maxv: u64 = 0
+    mut odd: u64 = 0
+    if m == half and e > -1085:
+        p = -skewed(e + 11)
+        minv = (m - 512) % word
+        maxv = (m + 1024) % word
+        odd = (m >> 11) & 1
+        proof:
+            skewedApprox(e + 11)
+            assert -348 <= p and p <= 347
+        lp = log2Pow10(p)
+        proof:
+            assert p == -skewed(e + 11)
+            log2Pow10Same(p, -skewed(e + 11))
+            assert lp == log2Pow10(-skewed(e + 11))
+            assert 0 <= -(e + lp + 3) and -(e + lp + 3) < 64
+    elif e >= -1085:
+        p = -log10Pow2(e + 11)
+        step = (1 << 10) % word
+        minv = (m - step) % word
+        maxv = (m + step) % word
+        odd = (m >> 11) & 1
+        proof:
+            shortApprox(e + 11)
+            assert -348 <= p and p <= 347
+        lp = log2Pow10(p)
+        proof:
+            assert p == -log10Pow2(e + 11)
+            log2Pow10Same(p, -log10Pow2(e + 11))
+            assert lp == log2Pow10(-log10Pow2(e + 11))
+            assert 0 <= -(e + lp + 3) and -(e + lp + 3) < 64
+    else:
+        z2 = 11 + (-1085 - e)
+        p = -log10Pow2(e + z2)
+        step = (1 << ((z2 - 1) & 63)) % word
+        minv = (m - step) % word
+        maxv = (m + step) % word
+        odd = (m >> (z2 & 63)) & 1
+        proof:
+            assert e + z2 == -1074
+            logApprox(e + z2)
+            assert -348 <= p and p <= 347
+            assert 12 <= z2 and z2 <= 63
+        lp = log2Pow10(p)
+        proof:
+            assert p == -log10Pow2(e + z2)
+            log2Pow10Same(p, -log10Pow2(e + z2))
+            assert lp == log2Pow10(-log10Pow2(e + z2))
+            assert 0 <= -(e + lp + 3) and -(e + lp + 3) < 64
+    s = -(e + lp + 3)
+    assert -348 <= p and p <= 347
+    idx = p + 348
+    assert 0 <= idx and idx < 696
+    pmHi = pow10Hi()[idx]
+    pmLo = pow10Lo()[idx]
+    uMin = uscale(minv, pmHi, pmLo, s)
+    uMax = uscale(maxv, pmHi, pmLo, s)
+    negOdd: u64 = (0 - odd) % word
+    dmin = unroundCeil(unroundNudge(uMin, odd))
+    dmax = unroundFloor(unroundNudge(uMax, negOdd))
+    mut d = dmax // 10
+    if (d * 10) % word >= dmin:
+        return Short(d, 1 - p)
+    d = dmin
+    if dmin < dmax:
+        d = unroundRound(uscale(m, pmHi, pmLo, s))
+    return Short(d, -p)
+
+fn skewed(e: int) -> int:
+    require -1100 <= e and e <= 1100
+    ensure result == (((e * 631305 - 261663) >> 21) if e * 631305 - 261663 >= 0 else -((-(e * 631305 - 261663) + 2097151) >> 21))
+    ensure -340 <= result and result <= 340
+    n = e * 631305 - 261663
+    if n >= 0:
+        return n >> 21
+    return -((-n + 2097151) >> 21)
+
+fn log10Pow2(x: int) -> int:
+    require -1080 <= x and x <= 1050
+    ensure result == ((x * 78913) // 262144 if x >= 0 else -((-x * 78913 + 262143) // 262144))
+    ensure -330 <= result and result <= 320
+    ensure x <= 0 or result >= 0
+    ensure x > 64 or result <= 19
+    if x >= 0:
+        return (x * 78913) // 262144
+    return -((-x * 78913 + 262143) // 262144)
+
+fn unroundCeil(u: u64) -> u64:
+    return ((u + 3) % word) >> 2
+
+fn unroundNudge(u: u64, d: u64) -> u64:
+    return (u + d) % word
+
+fn unroundFloor(u: u64) -> u64:
+    return u >> 2
+
+fn fixedWidthFloat(m: u64, e: int, n: int, prec: int, isFixed: bool) -> Short:
+    require -1137 <= e and e <= 971 and 1 <= n and n <= 18 and 0 <= prec and prec <= 1000
+    ensure -348 <= result.p and result.p <= 347
+    mut p = n - 1 - log10Pow2(e + 63)
+    proof:
+        fixedApprox(e + 63, n)
+        assert -348 <= p and p <= 347
+    lp = log2Pow10(p)
+    s = -(e + lp + 3)
+    proof:
+        assert p == n - 1 - log10Pow2(e + 63)
+        log2Pow10Same(p, n - 1 - log10Pow2(e + 63))
+        assert lp == log2Pow10(n - 1 - log10Pow2(e + 63))
+        assert 0 <= s and s < 64
+    assert -348 <= p and p <= 347
+    idx = p + 348
+    assert 0 <= idx and idx < 696
+    pmHi = pow10Hi()[idx]
+    pmLo = pow10Lo()[idx]
+    mut u = uscale(m, pmHi, pmLo, s)
+    powN = pow10Small()[n]
+    if u >= unmin(powN):
+        u = unroundDiv(u, 10)
+        p -= 1
+    if isFixed:
+        if p > prec:
+            while p > prec:
+                invariant prec <= p and p <= 347
+                decreases p - prec
+                u = unroundDiv(u, 10)
+                p -= 1
+    return Short(unroundRound(u), -p)
+
+fn unroundDiv(u: u64, d: u64) -> u64:
+    require d > 0
+    ensure true
+    sticky: u64 = 1 if u % d != 0 else 0
+    return (u // d) | (u & 1) | sticky
+
+
+proof digitsLenAtMost(n: int, k: int):
+    require 0 <= n and n < power10(k) and 1 <= k
+    ensure len(digits(n)) <= k
+    decreases n
+    if n < 10:
+        assert digits(n) == ['0' + n]
+        assert len(digits(n)) == 1
+    else:
+        assert n // 10 < power10(k - 1)
+        digitsLenAtMost(n // 10, k - 1)
+        assert digits(n) == digits(n // 10) + ['0' + n % 10]
+        assert len(digits(n)) == len(digits(n // 10)) + 1
+
+
+proof digitsNonEmpty(n: int):
+    require 0 <= n
+    ensure len(digits(n)) >= 1
+    decreases n
+    if n < 10:
+        assert digits(n) == ['0' + n]
+    else:
+        digitsNonEmpty(n // 10)
+        assert digits(n) == digits(n // 10) + ['0' + n % 10]
+
+fn appendDigitsOf(mut out: Bytes, d: u64):
+    ensure len(out) <= len(old(out)) + 20
+    ensure len(out) >= len(old(out)) + 1
+    ensure out[:len(old(out))] == old(out)
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    if d <= 9223372036854775807:
+        n: int = d
+        proof:
+            assert n < power10(19)
+            digitsLenAtMost(n, 19)
+            digitsNonEmpty(n)
+            assert 1 <= len(digits(n)) and len(digits(n)) <= 19
+            digitsAreDigits(n)
+        appendDigits(mut out, n)
+        proof:
+            assert len(out) == len(old(out)) + len(digits(n))
+            assert len(out) <= len(old(out)) + 20
+            assert out[:len(old(out))] == old(out)
+            assert all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+        return
+    hi = d // 10000000000
+    lo = d % 10000000000
+    hiInt: int = hi
+    assert 0 < hiInt and hiInt <= 9223372036854775807
+    proof:
+        assert hiInt < power10(10)
+        digitsLenAtMost(hiInt, 10)
+        assert len(digits(hiInt)) <= 10
+        digitsAreDigits(hiInt)
+    p0 = len(out)
+    appendDigits(mut out, hiInt)
+    proof:
+        assert len(out) == p0 + len(digits(hiInt))
+        assert len(out) <= p0 + 10
+        assert len(out) >= p0 + 1
+        assert all(isDigit(out[k]) for k in range(p0, len(out)))
+        s1 = out
+    p1 = len(out)
+    t = lo // 100000000
+    assert t < 100
+    out.push('0' + digitValue(t // 10))
+    proof:
+        assert len(out) == p1 + 1
+        assert isDigit(out[p1])
+        assert all(isDigit(out[k]) for k in range(p1, p1 + 1))
+        assert out[:len(s1)] == s1
+        s2 = out
+    out.push('0' + digitValue(t % 10))
+    proof:
+        assert len(out) == p1 + 2
+        assert isDigit(out[p1 + 1])
+        assert all(isDigit(out[k]) for k in range(p1 + 1, p1 + 2))
+        assert out[:len(s2)] == s2
+    p2 = len(out)
+    appendFixed8(mut out, lo % 100000000)
+    proof:
+        assert len(out) == p2 + 8
+        assert all(isDigit(out[k]) for k in range(p2, p2 + 8))
+        assert out[:len(s1)] == s1
+        assert out[:len(s2)] == s2
+        digitsKeep(s1, out, p0, p1)
+        assert all(isDigit(out[k]) for k in range(p0, p1))
+        allRangeJoin(out, p0, p1, p1 + 2)
+        assert all(isDigit(out[k]) for k in range(p0, p1 + 2))
+        allRangeJoin(out, p0, p1 + 2, p2 + 8)
+        assert all(isDigit(out[k]) for k in range(p0, len(out)))
+        assert len(out) == p0 + len(digits(hiInt)) + 10
+        assert len(out) <= p0 + 20
+        assert out[:len(old(out))] == old(out)
+
+fn appendExp(mut out: Bytes, exp: int):
+    require -2000000000000000000 <= exp and exp <= 2000000000000000000
+    ensure len(out) >= len(old(out)) + 4
+    ensure out[:len(old(out))] == old(out)
+    ensure out[len(old(out))] == 'e'
+    ensure out[len(old(out)) + 1] == '-' or out[len(old(out)) + 1] == '+'
+    ensure all(isDigit(out[k]) for k in range(len(old(out)) + 2, len(out)))
+    out.push('e')
+    mut e = exp
+    if e < 0:
+        out.push('-')
+        e = -e
+    else:
+        out.push('+')
+    if e < 10:
+        out.push('0')
+        out.push('0' + e)
+    elif e < 100:
+        out.push('0' + e // 10)
+        out.push('0' + e % 10)
+    else:
+        proof:
+            digitsAreDigits(e)
+        appendInt(mut out, e)
+        proof:
+            assert all(isDigit(out[k]) for k in range(len(old(out)) + 2, len(out)))
+
+# Writing formatted numbers.
+
+proof zerosTextAll():
+    ensure all(c == '0' for c in zerosText())
+    assert all(c == '0' for c in zerosText())
+
+fn zerosText() -> view Bytes:
+    return "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn appendZeros(mut out: Bytes, n: int):
+    require n >= 0
+    ensure len(out) == len(old(out)) + n
+    ensure out[:len(old(out))] == old(out)
+    ensure all(out[k] == '0' for k in range(len(old(out)), len(out)))
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    mut left = n
+    while left >= 64:
+        invariant left >= 0
+        invariant len(out) == len(old(out)) + (n - left)
+        invariant out[:len(old(out))] == old(out)
+        invariant all(out[k] == '0' for k in range(len(old(out)), len(out)))
+        decreases left
+        proof:
+            zerosTextAll()
+        out.append(zerosText())
+        left -= 64
+    if left > 0:
+        proof:
+            zerosTextAll()
+            assert all(c == '0' for c in zerosText()[:left])
+        out.append(zerosText()[:left])
+
+fn appendDigitPart(mut out: Bytes, digits: Bytes, a: int, b: int):
+    require all(isDigit(c) for c in digits) and 0 <= a and a <= b and b <= len(digits)
+    ensure len(out) == len(old(out)) + (b - a)
+    ensure out[:len(old(out))] == old(out)
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    out.append(digits[a:b])
+    proof:
+        assert all(isDigit(digits[a:b][k]) for k in range(len(digits[a:b]))):
+            assert 0 <= a + k and a + k < b and b <= len(digits)
+            assert digits[a:b][k] == digits[a + k]
+        assert all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+
+# Proofs that a shape is a float.
+
+proof allRangeJoin(s: Bytes, a: int, b: int, c: int):
+    require 0 <= a and a <= b and b <= c and c <= len(s)
+    require all(isDigit(s[k]) for k in range(a, b)) and all(isDigit(s[k]) for k in range(b, c))
+    ensure all(isDigit(s[k]) for k in range(a, c))
+    assert all(isDigit(s[k]) for k in range(a, c)):
+        if k < b:
+            assert isDigit(s[k])
+        else:
+            assert isDigit(s[k])
+
+
+proof sliceAllDigits(s: Bytes, start: int, a: int, b: int):
+    require 0 <= start and start <= len(s) and 0 <= a and a <= b and b <= len(s) - start
+    require all(isDigit(s[k]) for k in range(start + a, start + b))
+    ensure all(isDigit(s[start:][k]) for k in range(a, b))
+    assert all(isDigit(s[start:][k]) for k in range(a, b)):
+        assert s[start:][k] == s[start + k]
+
+proof digitsEndStops(s: Bytes, i: int, j: int):
+    require 0 <= i and i <= j and j <= len(s) and all(isDigit(s[k]) for k in range(i, j))
+    require j == len(s) or not isDigit(s[j])
+    ensure digitsEnd(s, i) == j
+    decreases j - i
+    if i < j:
+        assert isDigit(s[i])
+        assert all(isDigit(s[k]) for k in range(i + 1, j))
+        digitsEndStops(s, i + 1, j)
+        assert digitsEnd(s, i + 1) == j
+        assert i < len(s) and isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+
+proof digitsEndAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and all(isDigit(s[k]) for k in range(i, len(s)))
+    ensure digitsEnd(s, i) == len(s)
+    decreases len(s) - i
+    if i < len(s):
+        assert isDigit(s[i])
+        digitsEndAll(s, i + 1)
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+
+proof digitsEndSlice(s: Bytes, i: int):
+    require 0 <= i and i <= len(s)
+    ensure digitsEnd(s, i) == i + digitsEnd(s[i:], 0)
+    decreases len(s) - i
+    if i < len(s):
+        if isDigit(s[i]):
+            assert s[i:][0] == s[i]
+            assert s[i:][1:] == s[i + 1:]
+            assert digitsEnd(s[i:], 0) == digitsEnd(s[i:], 1)
+            digitsEndSlice(s[i:], 1)
+            assert digitsEnd(s[i:], 1) == 1 + digitsEnd(s[i + 1:], 0)
+            digitsEndSlice(s, i + 1)
+            assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        else:
+            assert digitsEnd(s, i) == i
+            assert digitsEnd(s[i:], 0) == 0
+    else:
+        assert s[i:] == ""
+
+proof digitsEndSame(s: Bytes, i: int, j: int):
+    require i == j
+    ensure digitsEnd(s, i) == digitsEnd(s, j)
+    pass
+
+proof isExponentSigned(e: Bytes):
+    require len(e) >= 2 and (e[0] == '+' or e[0] == '-') and all(isDigit(e[k]) for k in range(1, len(e)))
+    ensure isExponent(e)
+    assert len(e) > 0 and (e[0] == '+' or e[0] == '-')
+    digitsEndAll(e[1:], 0)
+    assert digitsEnd(e[1:], 0) == len(e[1:])
+    assert isExponent(e)
+
+proof isFloatDotShape(s: Bytes, a: int):
+    require len(s) > 0 and not (s[0] in "+-")
+    require digitsEnd(s, 0) == a
+    require a < len(s) and s[a] == '.'
+    require digitsEnd(s, a + 1) == len(s)
+    require not (a == 0 and len(s) <= 1)
+    ensure isFloat(s)
+    assert isFloat(s)
+
+proof isFloatNoDotShape(s: Bytes, a: int):
+    require len(s) > 0 and not (s[0] in "+-")
+    require digitsEnd(s, 0) == a
+    require a == len(s) and a > 0
+    ensure isFloat(s)
+    assert isFloat(s)
+
+proof isFloatExpShape(s: Bytes, a: int, part: int):
+    require len(s) > 0 and not (s[0] in "+-")
+    require digitsEnd(s, 0) == a
+    require a < len(s) and s[a] == '.'
+    require digitsEnd(s, a + 1) == part
+    require part < len(s) and (s[part] == 'e' or s[part] == 'E')
+    require isExponent(s[part + 1:])
+    require not (a == 0 and part <= 1)
+    ensure isFloat(s)
+    assert isFloat(s)
+
+proof isFloatNoDotExpShape(s: Bytes, a: int):
+    require len(s) > 0 and not (s[0] in "+-")
+    require digitsEnd(s, 0) == a
+    require a > 0 and a < len(s)
+    require s[a] == 'e' or s[a] == 'E'
+    require isExponent(s[a + 1:])
+    ensure isFloat(s)
+    assert isFloat(s)
+
+proof isFloatSignedDotShape(s: Bytes, a: int):
+    require len(s) > 0 and s[0] == '-'
+    require digitsEnd(s, 1) == a
+    require a < len(s) and s[a] == '.'
+    require digitsEnd(s, a + 1) == len(s)
+    require not (a == 1 and len(s) <= 2)
+    ensure isFloat(s)
+    assert s[0] in "+-"
+    digitsEndSlice(s, 1)
+    assert digitsEnd(s[1:], 0) == a - 1
+    assert len(s[1:]) == len(s) - 1
+    assert a - 1 < len(s[1:]) and s[1:][a - 1] == '.'
+    digitsEndSlice(s, a + 1)
+    assert digitsEnd(s, a + 1) == a + 1 + digitsEnd(s[a + 1:], 0)
+    digitsEndSlice(s[1:], a)
+    assert s[1:][a:] == s[a + 1:]
+    assert digitsEnd(s[1:], a) == a + digitsEnd(s[a + 1:], 0)
+    assert digitsEnd(s[1:], a) == len(s[1:])
+    assert not (a - 1 == 0 and len(s[1:]) <= 1)
+    assert digitsEnd(s[1:], digitsEnd(s[1:], 0) + 1) == len(s[1:])
+    assert isFloat(s)
+
+proof isFloatSignedNoDotShape(s: Bytes, a: int):
+    require len(s) > 1 and s[0] == '-'
+    require digitsEnd(s, 1) == a
+    require a == len(s) and a > 1
+    ensure isFloat(s)
+    assert s[0] in "+-"
+    digitsEndSlice(s, 1)
+    assert digitsEnd(s[1:], 0) == a - 1
+    assert len(s[1:]) == len(s) - 1
+    assert digitsEnd(s[1:], 0) == len(s[1:]) and a - 1 > 0
+    assert isFloat(s)
+
+proof isFloatSignedExpShape(s: Bytes, a: int, part: int):
+    require len(s) > 0 and s[0] == '-'
+    require digitsEnd(s, 1) == a
+    require a < len(s) and s[a] == '.'
+    require digitsEnd(s, a + 1) == part
+    require part < len(s) and (s[part] == 'e' or s[part] == 'E')
+    require isExponent(s[part + 1:])
+    require not (a == 1 and part <= 2)
+    ensure isFloat(s)
+    assert s[0] in "+-"
+    digitsEndSlice(s, 1)
+    assert digitsEnd(s[1:], 0) == a - 1
+    assert len(s[1:]) == len(s) - 1
+    assert a - 1 < len(s[1:]) and s[1:][a - 1] == '.'
+    digitsEndSlice(s, a + 1)
+    assert digitsEnd(s, a + 1) == a + 1 + digitsEnd(s[a + 1:], 0)
+    digitsEndSlice(s[1:], a)
+    assert s[1:][a:] == s[a + 1:]
+    assert digitsEnd(s[1:], a) == a + digitsEnd(s[a + 1:], 0)
+    assert digitsEnd(s[1:], a) == part - 1
+    assert part - 1 < len(s[1:]) and s[1:][part - 1] == s[part]
+    assert digitsEnd(s[1:], digitsEnd(s[1:], 0) + 1) == part - 1
+    assert not (a - 1 == 0 and part - 1 <= 1)
+    assert isFloat(s)
+
+proof isFloatSignedNoDotExpShape(s: Bytes, a: int):
+    require len(s) > 0 and s[0] == '-'
+    require digitsEnd(s, 1) == a
+    require a > 1 and a < len(s)
+    require s[a] == 'e' or s[a] == 'E'
+    require isExponent(s[a + 1:])
+    ensure isFloat(s)
+    assert s[0] in "+-"
+    digitsEndSlice(s, 1)
+    assert digitsEnd(s[1:], 0) == a - 1
+    assert len(s[1:]) == len(s) - 1
+    assert a - 1 > 0 and a - 1 < len(s[1:])
+    assert s[1:][a - 1] == s[a]
+    assert digitsEnd(s[1:], 0) == a - 1
+    assert isFloat(s)
+
+
+
+proof checkUnsignedDot(out: Bytes, start: int, wholeLen: int):
+    require 0 <= start and start <= len(out)
+    require wholeLen > 0 and start + wholeLen < len(out)
+    require all(isDigit(out[k]) for k in range(start, start + wholeLen))
+    require out[start + wholeLen] == '.'
+    require all(isDigit(out[k]) for k in range(start + wholeLen + 1, len(out)))
+    ensure isFloat(out[start:])
+    assert isDigit(out[start])
+    assert not (out[start] in "+-")
+    digitsEndStops(out, start, start + wholeLen)
+    assert digitsEnd(out, start) == start + wholeLen
+    digitsEndStops(out, start + wholeLen + 1, len(out))
+    assert digitsEnd(out, start + wholeLen + 1) == len(out)
+    isFloatSuffixDotShape(out, start, wholeLen)
+
+proof checkSignedDot(out: Bytes, start: int, wholeLen: int):
+    require 0 <= start and start < len(out) and out[start] == '-'
+    require wholeLen > 0 and start + 1 + wholeLen < len(out)
+    require all(isDigit(out[k]) for k in range(start + 1, start + 1 + wholeLen))
+    require out[start + 1 + wholeLen] == '.'
+    require all(isDigit(out[k]) for k in range(start + 1 + wholeLen + 1, len(out)))
+    ensure isFloat(out[start:])
+    digitsEndStops(out, start + 1, start + 1 + wholeLen)
+    assert digitsEnd(out, start + 1) == start + 1 + wholeLen
+    digitsEndStops(out, start + 1 + wholeLen + 1, len(out))
+    assert digitsEnd(out, start + 1 + wholeLen + 1) == len(out)
+    isFloatSuffixSignedDotShape(out, start, 1 + wholeLen)
+
+proof checkUnsignedNoDot(out: Bytes, start: int):
+    require 0 <= start and start < len(out)
+    require all(isDigit(out[k]) for k in range(start, len(out)))
+    ensure isFloat(out[start:])
+    assert isDigit(out[start])
+    assert not (out[start] in "+-")
+    digitsEndStops(out, start, len(out))
+    assert digitsEnd(out, start) == len(out)
+    isFloatSuffixNoDotShape(out, start, len(out) - start)
+
+proof checkSignedNoDot(out: Bytes, start: int):
+    require 0 <= start and start + 1 < len(out) and out[start] == '-'
+    require all(isDigit(out[k]) for k in range(start + 1, len(out)))
+    ensure isFloat(out[start:])
+    digitsEndStops(out, start + 1, len(out))
+    assert digitsEnd(out, start + 1) == len(out)
+    isFloatSuffixSignedNoDotShape(out, start, len(out) - start)
+
+proof checkUnsignedExp(out: Bytes, start: int, wholeLen: int, eAt: int):
+    require 0 <= start and start <= len(out)
+    require wholeLen > 0 and start + wholeLen < len(out)
+    require all(isDigit(out[k]) for k in range(start, start + wholeLen))
+    require out[start + wholeLen] == '.'
+    require start + wholeLen + 1 <= eAt
+    require all(isDigit(out[k]) for k in range(start + wholeLen + 1, eAt))
+    require eAt < len(out) and (out[eAt] == 'e' or out[eAt] == 'E')
+    require isExponent(out[eAt + 1:])
+    ensure isFloat(out[start:])
+    assert isDigit(out[start])
+    assert not (out[start] in "+-")
+    digitsEndStops(out, start, start + wholeLen)
+    assert digitsEnd(out, start) == start + wholeLen
+    digitsEndStops(out, start + wholeLen + 1, eAt)
+    assert digitsEnd(out, start + wholeLen + 1) == eAt
+    isFloatSuffixExpShape(out, start, wholeLen, eAt - start)
+
+proof checkSignedExp(out: Bytes, start: int, wholeLen: int, eAt: int):
+    require 0 <= start and start < len(out) and out[start] == '-'
+    require wholeLen > 0 and start + 1 + wholeLen < len(out)
+    require all(isDigit(out[k]) for k in range(start + 1, start + 1 + wholeLen))
+    require out[start + 1 + wholeLen] == '.'
+    require start + 1 + wholeLen + 1 <= eAt
+    require all(isDigit(out[k]) for k in range(start + 1 + wholeLen + 1, eAt))
+    require eAt < len(out) and (out[eAt] == 'e' or out[eAt] == 'E')
+    require isExponent(out[eAt + 1:])
+    ensure isFloat(out[start:])
+    digitsEndStops(out, start + 1, start + 1 + wholeLen)
+    assert digitsEnd(out, start + 1) == start + 1 + wholeLen
+    digitsEndStops(out, start + 1 + wholeLen + 1, eAt)
+    assert digitsEnd(out, start + 1 + wholeLen + 1) == eAt
+    isFloatSuffixSignedExpShape(out, start, 1 + wholeLen, eAt - start)
+
+proof checkUnsignedNoDotExp(out: Bytes, start: int, eAt: int):
+    require 0 <= start and start < len(out)
+    require all(isDigit(out[k]) for k in range(start, eAt))
+    require eAt > start and eAt < len(out) and (out[eAt] == 'e' or out[eAt] == 'E')
+    require isExponent(out[eAt + 1:])
+    ensure isFloat(out[start:])
+    assert isDigit(out[start])
+    assert not (out[start] in "+-")
+    digitsEndStops(out, start, eAt)
+    assert digitsEnd(out, start) == eAt
+    isFloatSuffixNoDotExpShape(out, start, eAt - start)
+
+proof checkSignedNoDotExp(out: Bytes, start: int, eAt: int):
+    require 0 <= start and start + 1 < len(out) and out[start] == '-'
+    require all(isDigit(out[k]) for k in range(start + 1, eAt))
+    require eAt > start + 1 and eAt < len(out) and (out[eAt] == 'e' or out[eAt] == 'E')
+    require isExponent(out[eAt + 1:])
+    ensure isFloat(out[start:])
+    digitsEndStops(out, start + 1, eAt)
+    assert digitsEnd(out, start + 1) == eAt
+    isFloatSuffixSignedNoDotExpShape(out, start, eAt - start)
+
+proof isFloatSuffixDotShape(out: Bytes, start: int, a: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and not (out[start] in "+-")
+    require digitsEnd(out, start) == start + a
+    require start + a < len(out) and out[start + a] == '.'
+    require digitsEnd(out, start + a + 1) == len(out)
+    require not (a == 0 and len(out) - start <= 1)
+    ensure isFloat(out[start:])
+    digitsEndSlice(out, start)
+    assert digitsEnd(out[start:], 0) == a
+    assert len(out[start:]) == len(out) - start
+    assert out[start:][a] == out[start + a]
+    digitsEndSlice(out, start + a + 1)
+    assert digitsEnd(out, start + a + 1) == start + a + 1 + digitsEnd(out[start + a + 1:], 0)
+    digitsEndSlice(out[start:], a + 1)
+    assert out[start:][a + 1:] == out[start + a + 1:]
+    assert digitsEnd(out[start:], a + 1) == a + 1 + digitsEnd(out[start + a + 1:], 0)
+    assert digitsEnd(out[start:], a + 1) == len(out[start:])
+    assert out[start:][a] == '.'
+    assert not (a == 0 and len(out[start:]) <= 1)
+    isFloatDotShape(out[start:], a)
+
+proof isFloatSuffixNoDotShape(out: Bytes, start: int, a: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and not (out[start] in "+-")
+    require digitsEnd(out, start) == start + a
+    require a == len(out) - start and a > 0
+    ensure isFloat(out[start:])
+    digitsEndSlice(out, start)
+    assert digitsEnd(out[start:], 0) == a
+    assert len(out[start:]) == a
+    assert len(out[start:]) > 0 and not (out[start:][0] in "+-")
+    isFloatNoDotShape(out[start:], a)
+
+proof isFloatSuffixSignedDotShape(out: Bytes, start: int, a: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and out[start] == '-'
+    require digitsEnd(out, start + 1) == start + a
+    require start + a < len(out) and out[start + a] == '.'
+    require digitsEnd(out, start + a + 1) == len(out)
+    require not (a == 1 and len(out) - start <= 2)
+    ensure isFloat(out[start:])
+    assert out[start:][0] == '-'
+    assert out[start:][1:] == out[start + 1:]
+    digitsEndSlice(out, start + 1)
+    assert digitsEnd(out[start + 1:], 0) == a - 1
+    digitsEndSlice(out[start:], 1)
+    assert digitsEnd(out[start:], 1) == 1 + digitsEnd(out[start + 1:], 0)
+    assert digitsEnd(out[start:], 1) == a
+    assert len(out[start:]) == len(out) - start
+    assert out[start:][a] == out[start + a]
+    digitsEndSlice(out, start + a + 1)
+    assert digitsEnd(out, start + a + 1) == start + a + 1 + digitsEnd(out[start + a + 1:], 0)
+    digitsEndSlice(out[start:], a + 1)
+    assert out[start:][a + 1:] == out[start + a + 1:]
+    assert digitsEnd(out[start:], a + 1) == a + 1 + digitsEnd(out[start + a + 1:], 0)
+    assert digitsEnd(out[start:], a + 1) == len(out[start:])
+    assert out[start:][a] == '.'
+    assert not (a == 1 and len(out[start:]) <= 2)
+    isFloatSignedDotShape(out[start:], a)
+
+proof isFloatSuffixSignedNoDotShape(out: Bytes, start: int, a: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and out[start] == '-'
+    require digitsEnd(out, start + 1) == len(out)
+    require a == len(out) - start and a > 1
+    ensure isFloat(out[start:])
+    assert out[start:][0] == '-'
+    assert out[start:][1:] == out[start + 1:]
+    digitsEndSlice(out, start + 1)
+    assert digitsEnd(out[start + 1:], 0) == len(out[start + 1:])
+    digitsEndSlice(out[start:], 1)
+    assert digitsEnd(out[start:], 1) == 1 + digitsEnd(out[start + 1:], 0)
+    assert digitsEnd(out[start:], 1) == len(out[start:])
+    assert len(out[start:]) == a
+    assert digitsEnd(out[start:], 1) == a and a > 1
+    isFloatSignedNoDotShape(out[start:], a)
+
+proof isFloatSuffixExpShape(out: Bytes, start: int, a: int, part: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and not (out[start] in "+-")
+    require digitsEnd(out, start) == start + a
+    require start + a < len(out) and out[start + a] == '.'
+    require digitsEnd(out, start + a + 1) == start + part
+    require start + part < len(out) and (out[start + part] == 'e' or out[start + part] == 'E')
+    require isExponent(out[start + part + 1:])
+    require not (a == 0 and part <= 1)
+    ensure isFloat(out[start:])
+    digitsEndSlice(out, start)
+    assert digitsEnd(out[start:], 0) == a
+    assert len(out[start:]) == len(out) - start
+    assert out[start:][a] == out[start + a]
+    digitsEndSlice(out, start + a + 1)
+    assert digitsEnd(out, start + a + 1) == start + a + 1 + digitsEnd(out[start + a + 1:], 0)
+    digitsEndSlice(out[start:], a + 1)
+    assert out[start:][a + 1:] == out[start + a + 1:]
+    assert digitsEnd(out[start:], a + 1) == a + 1 + digitsEnd(out[start + a + 1:], 0)
+    assert digitsEnd(out[start:], a + 1) == part
+    assert out[start:][part] == out[start + part]
+    assert out[start:][part + 1:] == out[start + part + 1:]
+    assert isExponent(out[start:][part + 1:])
+    assert not (a == 0 and part <= 1)
+    isFloatExpShape(out[start:], a, part)
+
+proof isFloatSuffixSignedExpShape(out: Bytes, start: int, a: int, part: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and out[start] == '-'
+    require digitsEnd(out, start + 1) == start + a
+    require start + a < len(out) and out[start + a] == '.'
+    require digitsEnd(out, start + a + 1) == start + part
+    require start + part < len(out) and (out[start + part] == 'e' or out[start + part] == 'E')
+    require isExponent(out[start + part + 1:])
+    require not (a == 1 and part <= 2)
+    ensure isFloat(out[start:])
+    assert out[start:][0] == '-'
+    assert out[start:][1:] == out[start + 1:]
+    digitsEndSlice(out, start + 1)
+    assert digitsEnd(out[start + 1:], 0) == a - 1
+    digitsEndSlice(out[start:], 1)
+    assert digitsEnd(out[start:], 1) == 1 + digitsEnd(out[start + 1:], 0)
+    assert digitsEnd(out[start:], 1) == a
+    assert len(out[start:]) == len(out) - start
+    assert out[start:][a] == out[start + a]
+    digitsEndSlice(out, start + a + 1)
+    assert digitsEnd(out, start + a + 1) == start + a + 1 + digitsEnd(out[start + a + 1:], 0)
+    digitsEndSlice(out[start:], a + 1)
+    assert out[start:][a + 1:] == out[start + a + 1:]
+    assert digitsEnd(out[start:], a + 1) == a + 1 + digitsEnd(out[start + a + 1:], 0)
+    assert digitsEnd(out[start:], a + 1) == part
+    assert out[start:][part] == out[start + part]
+    assert out[start:][part + 1:] == out[start + part + 1:]
+    assert isExponent(out[start:][part + 1:])
+    assert not (a == 1 and part <= 2)
+    isFloatSignedExpShape(out[start:], a, part)
+
+proof isFloatSuffixNoDotExpShape(out: Bytes, start: int, a: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and not (out[start] in "+-")
+    require digitsEnd(out, start) == start + a
+    require a > 0 and start + a < len(out)
+    require out[start + a] == 'e' or out[start + a] == 'E'
+    require isExponent(out[start + a + 1:])
+    ensure isFloat(out[start:])
+    digitsEndSlice(out, start)
+    assert digitsEnd(out[start:], 0) == a
+    assert len(out[start:]) == len(out) - start
+    assert out[start:][a] == out[start + a]
+    assert out[start:][a + 1:] == out[start + a + 1:]
+    assert isExponent(out[start:][a + 1:])
+    isFloatNoDotExpShape(out[start:], a)
+
+proof isFloatSuffixSignedNoDotExpShape(out: Bytes, start: int, a: int):
+    require 0 <= start and start <= len(out)
+    require len(out) > start and out[start] == '-'
+    require digitsEnd(out, start + 1) == start + a
+    require a > 1 and start + a < len(out)
+    require out[start + a] == 'e' or out[start + a] == 'E'
+    require isExponent(out[start + a + 1:])
+    ensure isFloat(out[start:])
+    assert out[start:][0] == '-'
+    assert out[start:][1:] == out[start + 1:]
+    digitsEndSlice(out, start + 1)
+    assert digitsEnd(out[start + 1:], 0) == a - 1
+    digitsEndSlice(out[start:], 1)
+    assert digitsEnd(out[start:], 1) == 1 + digitsEnd(out[start + 1:], 0)
+    assert digitsEnd(out[start:], 1) == a
+    assert len(out[start:]) == len(out) - start
+    assert out[start:][a] == out[start + a]
+    assert out[start:][a + 1:] == out[start + a + 1:]
+    assert isExponent(out[start:][a + 1:])
+    isFloatSignedNoDotExpShape(out[start:], a)
+
+fn appendFixedInt(mut out: Bytes, digits: Bytes, nd: int, dp: int) -> int:
+    require all(isDigit(c) for c in digits) and 0 <= nd and nd <= len(digits)
+    require -1000000000000000000 <= dp and dp <= 1000000000000000000
+    ensure result > 0
+    ensure len(out) == len(old(out)) + result
+    ensure out[:len(old(out))] == old(out)
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    proof:
+        mut orig = out
+        mut s1 = out
+    p0 = len(out)
+    if dp > 0:
+        mut m = nd
+        if dp < m:
+            m = dp
+        appendDigitPart(mut out, digits, 0, m)
+        proof:
+            assert len(out) == p0 + m
+            assert all(isDigit(out[k]) for k in range(p0, p0 + m))
+            assert out[:len(orig)] == orig
+            s1 = out
+        p1 = len(out)
+        appendZeros(mut out, dp - m)
+        proof:
+            assert len(out) == p1 + dp - m
+            assert all(isDigit(out[k]) for k in range(p1, p1 + dp - m))
+            assert out[:len(orig)] == orig
+            assert out[:len(s1)] == s1
+            digitsKeep(s1, out, p0, p1)
+            allRangeJoin(out, p0, p1, p1 + dp - m)
+            assert all(isDigit(out[k]) for k in range(p0, p0 + dp))
+        return dp
+    out.push('0')
+    proof:
+        assert len(out) == p0 + 1
+        assert isDigit(out[p0])
+        assert all(isDigit(out[k]) for k in range(p0, p0 + 1))
+        assert out[:len(orig)] == orig
+    return 1
+
+fn appendFixedFrac(mut out: Bytes, digits: Bytes, nd: int, dp: int, prec: int):
+    require all(isDigit(c) for c in digits) and 0 <= nd and nd <= len(digits)
+    require -1000000000000000000 <= dp and dp <= 1000000000000000000
+    require 1 <= prec and prec <= 1000
+    ensure len(out) == len(old(out)) + 1 + prec
+    ensure out[:len(old(out))] == old(out)
+    ensure out[len(old(out))] == '.'
+    ensure all(isDigit(out[k]) for k in range(len(old(out)) + 1, len(out)))
+    proof:
+        mut orig = out
+        mut fs1 = out
+        mut midSnap = out
+    dot = len(out)
+    out.push('.')
+    proof:
+        assert len(out) == dot + 1
+        assert out[dot] == '.'
+        assert out[:len(orig)] == orig
+    mut lz = 0
+    if dp <= 0:
+        lz = -dp
+        if lz > prec:
+            lz = prec
+    off = dp + lz
+    mut mid = prec - lz
+    if off < nd:
+        avail = nd - off
+        if avail < mid:
+            mid = avail
+    else:
+        mid = 0
+    pf = len(out)
+    appendZeros(mut out, lz)
+    proof:
+        assert len(out) == pf + lz
+        assert all(isDigit(out[k]) for k in range(pf, pf + lz))
+        assert out[:len(orig)] == orig
+        fs1 = out
+    pg = len(out)
+    if mid > 0:
+        assert 0 <= off and off + mid <= nd
+        appendDigitPart(mut out, digits, off, off + mid)
+        proof:
+            assert len(out) == pg + mid
+            assert all(isDigit(out[k]) for k in range(pg, pg + mid))
+            assert out[:len(orig)] == orig
+            assert out[:len(fs1)] == fs1
+            midSnap = out
+    ph = len(out)
+    appendZeros(mut out, prec - lz - mid)
+    proof:
+        assert len(out) == ph + prec - lz - mid
+        assert all(isDigit(out[k]) for k in range(ph, ph + prec - lz - mid))
+        assert out[:len(orig)] == orig
+        assert out[:len(fs1)] == fs1
+        if mid > 0:
+            assert out[:len(midSnap)] == midSnap
+        digitsKeep(fs1, out, pf, pg)
+        assert all(isDigit(out[k]) for k in range(pf, pg))
+        if mid > 0:
+            digitsKeep(midSnap, out, pg, ph)
+            assert all(isDigit(out[k]) for k in range(pg, ph))
+            allRangeJoin(out, pf, pg, ph)
+            allRangeJoin(out, pf, ph, ph + prec - lz - mid)
+        else:
+            allRangeJoin(out, pf, pg, ph + prec - lz - mid)
+        assert all(isDigit(out[k]) for k in range(pf, len(out)))
+
+fn writeFixed(mut out: Bytes, neg: bool, digits: Bytes, nd: int, dp: int, prec: int):
+    require all(isDigit(c) for c in digits) and 0 <= nd and nd <= len(digits) and 0 <= prec and prec <= 1000
+    require -1000000000000000000 <= dp and dp <= 1000000000000000000
+    ensure isFloat(out[len(old(out)):])
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    start = len(out)
+    proof:
+        mut orig = out
+        mut signSnap = out
+        mut intSnap = out
+    if neg:
+        out.push('-')
+    ustart = len(out)
+    proof:
+        signSnap = out
+        assert out[:len(orig)] == orig
+        if neg:
+            assert out[start] == '-'
+    intLen = appendFixedInt(mut out, digits, nd, dp)
+    proof:
+        assert out[:len(orig)] == orig
+        assert len(out) == ustart + intLen
+        intSnap = out
+    if prec > 0:
+        appendFixedFrac(mut out, digits, nd, dp, prec)
+        proof:
+            assert out[:len(orig)] == orig
+            assert out[:len(intSnap)] == intSnap
+            digitsKeep(intSnap, out, ustart, ustart + intLen)
+            assert all(isDigit(out[k]) for k in range(ustart, ustart + intLen))
+            assert len(out) == ustart + intLen + 1 + prec
+            if neg:
+                prefixByte(signSnap, out, start)
+                assert out[start] == '-'
+                digitsEndStops(out, ustart, ustart + intLen)
+                assert digitsEnd(out, ustart) == ustart + intLen
+                assert ustart + intLen < len(out) and out[ustart + intLen] == '.'
+                digitsEndStops(out, ustart + intLen + 1, len(out))
+                assert digitsEnd(out, ustart + intLen + 1) == len(out)
+                assert not (1 + intLen == 1 and len(out) - start <= 2)
+                isFloatSuffixSignedDotShape(out, start, 1 + intLen)
+            else:
+                assert isDigit(out[start])
+                assert not (out[start] in "+-")
+                digitsEndStops(out, start, start + intLen)
+                assert digitsEnd(out, start) == start + intLen
+                assert start + intLen < len(out) and out[start + intLen] == '.'
+                digitsEndStops(out, start + intLen + 1, len(out))
+                assert digitsEnd(out, start + intLen + 1) == len(out)
+                assert not (intLen == 0 and len(out) - start <= 1)
+                isFloatSuffixDotShape(out, start, intLen)
+    else:
+        proof:
+            assert len(out) == ustart + intLen
+            if neg:
+                prefixByte(signSnap, out, start)
+                assert out[start] == '-'
+                digitsEndStops(out, ustart, len(out))
+                assert digitsEnd(out, ustart) == len(out) and len(out) - start > 1
+                isFloatSuffixSignedNoDotShape(out, start, len(out) - start)
+            else:
+                assert isDigit(out[start])
+                assert not (out[start] in "+-")
+                digitsEndStops(out, start, len(out))
+                assert digitsEnd(out, start) == len(out) and len(out) - start > 0
+                isFloatSuffixNoDotShape(out, start, len(out) - start)
+
+fn bigDec(mant: u64, e: int) -> Dec:
+    require 0 < mant and mant < 0x0020000000000000 and -1074 <= e and e <= 971
+    ensure 0 <= result.nd and result.nd <= len(result.d) and all(isDigit(c) for c in result.d)
+    ensure -1074 <= result.dp and result.dp <= 72057594037927936
+    mut limbs = fromU64(mant)
+    if e >= 0:
+        mulPow2(mut limbs, e)
+        digits = bigDigitsText(limbs)
+        mut nd = len(digits)
+        dp = nd
+        while nd > 0 and digits[nd - 1] == '0':
+            invariant 0 <= nd and nd <= len(digits)
+            decreases nd
+            nd -= 1
+        return Dec(digits, nd, dp, false)
+    n = -e
+    mulPow5(mut limbs, n)
+    digits = bigDigitsText(limbs)
+    mut nd = len(digits)
+    dp = nd - n
+    while nd > 0 and digits[nd - 1] == '0':
+        invariant 0 <= nd and nd <= len(digits)
+        decreases nd
+        nd -= 1
+    return Dec(digits, nd, dp, false)
+
+fn fromU64(v: u64) -> List[u64]:
+    require 0 < v and v < 10000000000000000
+    ensure all(x < base for x in result)
+    ensure 1 <= len(result) and len(result) <= 2
+    ensure result[len(result) - 1] > 0
+    lo = v % base
+    hi = v // base
+    mut limbs: List[u64] = []
+    limbs.push(lo)
+    if hi > 0:
+        limbs.push(hi)
+    return limbs
+
+impl formatFloat(x: float) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(24)
+    writeFloat(mut out, x)
+    proof:
+        assert out[0:] == out
+        assert isFloat(out)
+    return out
+
+
+proof allRangePart(s: Bytes, a: int, b: int, c: int):
+    require 0 <= a and a <= b and b <= c and c <= len(s)
+    require all(isDigit(s[k]) for k in range(a, c))
+    ensure all(isDigit(s[k]) for k in range(b, c))
+    assert all(isDigit(s[k]) for k in range(b, c)):
+        assert isDigit(s[k])
+
+fn makeRoom(mut out: Bytes, pos: int, n: int):
+    require 0 <= pos and pos <= len(out) and 1 <= n
+    require all(isDigit(out[k]) for k in range(pos, len(out)))
+    ensure len(out) == len(old(out)) + n
+    ensure out[:pos] == old(out)[:pos]
+    ensure all(isDigit(out[k]) for k in range(pos + n, len(out)))
+    oldLen = len(out)
+    for i in range(n):
+        invariant len(out) == oldLen + i
+        invariant out[:pos] == old(out)[:pos]
+        invariant all(isDigit(out[j]) for j in range(pos, oldLen))
+        out.push(0)
+    mut k = oldLen
+    while k > pos:
+        invariant pos <= k and k <= oldLen
+        invariant len(out) == oldLen + n
+        invariant out[:pos] == old(out)[:pos]
+        invariant all(isDigit(out[j]) for j in range(pos, k))
+        invariant all(isDigit(out[j]) for j in range(k + n, len(out)))
+        decreases k - pos
+        out[k + n - 1] = out[k - 1]
+        k -= 1
+    assert all(isDigit(out[j]) for j in range(pos + n, len(out)))
+
+
+
+
+proof prefixTake(a: Bytes, b: Bytes, n: int, k: int):
+    require 0 <= k and k <= n and n <= len(a) and n <= len(b) and b[:n] == a[:n]
+    ensure b[:k] == a[:k]
+    decreases k
+    if k > 0:
+        prefixTake(a, b, n, k - 1)
+        assert len(b[:n]) == n and len(a[:n]) == n
+        assert k - 1 < n
+        assert b[k - 1] == b[:n][k - 1]
+        assert a[k - 1] == a[:n][k - 1]
+        assert b[k - 1] == a[k - 1]
+        assert b[:k] == b[:k - 1] + [b[k - 1]]
+        assert a[:k] == a[:k - 1] + [a[k - 1]]
+
+proof setPrefix(s: Bytes, i: int, v: int, k: int):
+    require 0 <= k and k <= i and i < len(s)
+    ensure set(s, i, v)[:k] == s[:k]
+    assert set(s, i, v)[:k] == s[:k]
+
+proof digitsPrefix(oldb: Bytes, newb: Bytes, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(oldb) and b <= len(newb) and newb[:b] == oldb[:b]
+    require all(isDigit(oldb[k]) for k in range(a, b))
+    ensure all(isDigit(newb[k]) for k in range(a, b))
+    assert all(isDigit(newb[k]) for k in range(a, b)):
+        assert k < b and k < len(newb)
+        assert len(newb[:b]) == b and len(oldb[:b]) == b
+        assert newb[k] == newb[:b][k]
+        assert oldb[k] == oldb[:b][k]
+        assert newb[k] == oldb[k]
+
+fn digitsCountU64(d: u64) -> int:
+    require d > 0
+    ensure 1 <= result and result <= 20
+    b = bits.len64(d)
+    proof:
+        bits.len64Bounds(d)
+        assert 1 <= b and b <= 64
+    nd = log10Pow2(b)
+    proof:
+        assert 0 <= nd and nd <= 19
+    if nd == 0:
+        return 1
+    if d >= pow10Small()[nd]:
+        return nd + 1
+    return nd
+
+fn appendPaddedDigits(mut out: Bytes, v: u64, width: int):
+    require 1 <= width and width <= 20
+    ensure out[:len(old(out))] == old(out)
+    ensure len(out) >= len(old(out)) + 1
+    ensure all(isDigit(out[k]) for k in range(len(old(out)), len(out)))
+    mut dg = 1
+    if v > 0:
+        dg = digitsCountU64(v)
+    proof:
+        mut orig = out
+        mut zerosEnd = out
+    if width > dg:
+        appendZeros(mut out, width - dg)
+        proof:
+            assert out[:len(orig)] == orig
+            assert all(isDigit(out[k]) for k in range(len(orig), len(out)))
+            zerosEnd = out
+    else:
+        proof:
+            zerosEnd = out
+    p0 = len(out)
+    appendDigitsOf(mut out, v)
+    proof:
+        assert out[:len(orig)] == orig
+        assert out[:len(zerosEnd)] == zerosEnd
+        assert all(isDigit(out[k]) for k in range(p0, len(out)))
+        if width > dg:
+            digitsKeep(zerosEnd, out, len(orig), p0)
+            assert all(isDigit(out[k]) for k in range(len(orig), p0))
+            allRangeJoin(out, len(orig), p0, len(out))
+        assert all(isDigit(out[k]) for k in range(len(orig), len(out)))
+
+
+fn trimDecimal(d: u64, p: int) -> Trimmed:
+    require -348 <= p and p <= 347
+    ensure p <= result.p and result.p <= p + 20
+    mut dd = d
+    mut pp = p
+    for i in range(20):
+        invariant p <= pp and pp <= p + i
+        if dd > 0 and dd % 10 == 0:
+            dd = dd // 10
+            pp += 1
+        else:
+            break
+    return Trimmed(dd, pp)
+
+
+fn writeShortExp(mut out: Bytes, neg: bool, dd: u64, nd: int, exp10: int):
+    require 1 <= nd and nd <= 20 and -400 <= exp10 and exp10 <= 400
+    ensure isFloat(out[len(old(out)):])
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    start = len(out)
+    proof:
+        mut orig = out
+        mut signSnap = out
+        mut preExp = out
+        mut d1 = out
+    if neg:
+        out.push('-')
+    ustart = len(out)
+    proof:
+        signSnap = out
+        assert out[:len(orig)] == orig
+        if neg:
+            assert out[start] == '-'
+    p0 = len(out)
+    if dd > 0:
+        pow = pow10Small()[nd - 1]
+        proof:
+            assert pow > 0
+        lead = dd // pow
+        rest = dd % pow
+        out.push('0' + digitValue(lead % 10))
+        proof:
+            assert len(out) == p0 + 1
+            assert isDigit(out[p0])
+            assert all(isDigit(out[k]) for k in range(p0, p0 + 1))
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            d1 = out
+        if nd > 1:
+            dot = len(out)
+            out.push('.')
+            proof:
+                assert len(out) == dot + 1
+                assert out[dot] == '.'
+                assert out[:len(orig)] == orig
+                assert out[:len(signSnap)] == signSnap
+                assert out[:len(d1)] == d1
+            p1 = len(out)
+            appendPaddedDigits(mut out, rest, nd - 1)
+            proof:
+                assert out[:len(orig)] == orig
+                assert out[:len(signSnap)] == signSnap
+                assert out[:len(d1)] == d1
+                assert all(isDigit(out[k]) for k in range(p1, len(out)))
+                preExp = out
+                assert preExp[:len(signSnap)] == signSnap
+        else:
+            proof:
+                preExp = out
+                assert preExp[:len(signSnap)] == signSnap
+    else:
+        out.push('0')
+        proof:
+            assert len(out) == p0 + 1
+            assert isDigit(out[p0])
+            assert all(isDigit(out[k]) for k in range(p0, p0 + 1))
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            d1 = out
+            preExp = out
+            assert preExp[:len(signSnap)] == signSnap
+    eStart = len(out)
+    appendExp(mut out, exp10)
+    proof:
+        assert out[:len(orig)] == orig
+        assert out[:len(signSnap)] == signSnap
+        assert out[:len(preExp)] == preExp
+        assert len(out) >= eStart + 4
+        assert out[eStart] == 'e'
+        assert out[eStart + 1] == '-' or out[eStart + 1] == '+'
+        assert all(isDigit(out[k]) for k in range(eStart + 2, len(out)))
+        assert len(out[eStart + 1:]) >= 2
+        assert out[eStart + 1:][0] == out[eStart + 1]
+        sliceAllDigits(out, eStart + 1, 1, len(out) - (eStart + 1))
+        assert all(isDigit(out[eStart + 1:][k]) for k in range(1, len(out[eStart + 1:])))
+        isExponentSigned(out[eStart + 1:])
+        assert isExponent(out[eStart + 1:])
+        if neg:
+            prefixByte(signSnap, out, start)
+            assert out[start] == '-'
+        if nd > 1 and dd > 0:
+            digitsKeep(preExp, out, ustart, ustart + 1)
+            assert all(isDigit(out[k]) for k in range(ustart, ustart + 1))
+            digitsKeep(preExp, out, ustart + 2, eStart)
+            assert all(isDigit(out[k]) for k in range(ustart + 2, eStart))
+            assert out[ustart + 1] == '.'
+            if neg:
+                checkSignedExp(out, start, 1, eStart)
+            else:
+                assert isDigit(out[start])
+                checkUnsignedExp(out, start, 1, eStart)
+        else:
+            digitsKeep(preExp, out, ustart, eStart)
+            assert all(isDigit(out[k]) for k in range(ustart, eStart))
+            assert eStart == ustart + 1
+            if neg:
+                checkSignedNoDotExp(out, start, eStart)
+            else:
+                assert isDigit(out[start])
+                checkUnsignedNoDotExp(out, start, eStart)
+
+fn writeShortFixed(mut out: Bytes, neg: bool, dd: u64, pp: int):
+    require -348 <= pp and pp <= 367
+    ensure isFloat(out[len(old(out)):])
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    start = len(out)
+    proof:
+        mut orig = out
+        mut signSnap = out
+        mut preZero = out
+    if neg:
+        out.push('-')
+    ustart = len(out)
+    proof:
+        signSnap = out
+        assert out[:len(orig)] == orig
+        if neg:
+            assert out[start] == '-'
+    p0 = len(out)
+    appendDigitsOf(mut out, dd)
+    nd2 = len(out) - p0
+    dp2 = nd2 + pp
+    proof:
+        assert out[:len(orig)] == orig
+        assert out[:len(signSnap)] == signSnap
+        assert all(isDigit(out[k]) for k in range(p0, len(out)))
+    if dp2 <= 0:
+        shift = 2 - dp2
+        proof:
+            assert 2 <= shift
+            preZero = out
+            assert preZero[:len(orig)] == orig
+            assert preZero[:len(signSnap)] == signSnap
+            assert ustart <= len(out)
+        makeRoom(mut out, ustart, shift)
+        out[ustart] = '0'
+        out[ustart + 1] = '.'
+        proof:
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            assert out[ustart] == '0'
+            assert out[ustart + 1] == '.'
+            assert all(isDigit(out[k]) for k in range(ustart + 2, ustart + 2))
+        for i in range(-dp2):
+            invariant 0 <= i and i <= -dp2
+            invariant len(out) == ustart + shift + nd2
+            invariant out[:len(orig)] == orig
+            invariant out[:len(signSnap)] == signSnap
+            invariant out[ustart] == '0'
+            invariant out[ustart + 1] == '.'
+            invariant all(isDigit(out[k]) for k in range(ustart + 2, ustart + 2 + i))
+            invariant all(isDigit(out[k]) for k in range(ustart + 2 - dp2, len(out)))
+            out[ustart + 2 + i] = '0'
+        proof:
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            assert out[ustart] == '0'
+            assert out[ustart + 1] == '.'
+            assert all(isDigit(out[k]) for k in range(ustart + 2, ustart + 2 - dp2))
+            assert all(isDigit(out[k]) for k in range(ustart + 2 - dp2, len(out)))
+            allRangeJoin(out, ustart + 2, ustart + 2 - dp2, len(out))
+            assert all(isDigit(out[k]) for k in range(ustart + 2, len(out)))
+            assert isDigit(out[ustart])
+            if neg:
+                prefixByte(signSnap, out, start)
+                assert out[start] == '-'
+                checkSignedDot(out, start, 1)
+            else:
+                assert isDigit(out[start])
+                checkUnsignedDot(out, start, 1)
+    elif dp2 >= nd2:
+        proof:
+            preZero = out
+            assert preZero[:len(orig)] == orig
+            assert preZero[:len(signSnap)] == signSnap
+        appendZeros(mut out, dp2 - nd2)
+        proof:
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            assert out[:len(preZero)] == preZero
+            assert all(isDigit(out[k]) for k in range(len(preZero), len(out)))
+            digitsKeep(preZero, out, ustart, len(preZero))
+            allRangeJoin(out, ustart, len(preZero), len(out))
+            assert all(isDigit(out[k]) for k in range(ustart, len(out)))
+            if neg:
+                prefixByte(signSnap, out, start)
+                assert out[start] == '-'
+                assert len(out) - start > 1
+                checkSignedNoDot(out, start)
+            else:
+                assert isDigit(out[start])
+                checkUnsignedNoDot(out, start)
+    else:
+        dot = ustart + dp2
+        proof:
+            assert ustart < dot and dot < len(out)
+            allRangePart(out, ustart, dot, len(out))
+            preZero = out
+            assert preZero[:len(orig)] == orig
+            assert preZero[:len(signSnap)] == signSnap
+            assert len(orig) <= dot and len(signSnap) <= dot
+        makeRoom(mut out, dot, 1)
+        proof:
+            assert out[:dot] == preZero[:dot]
+            prefixTake(preZero, out, dot, len(orig))
+            prefixTake(preZero, out, dot, len(signSnap))
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            afterRoom = out
+        out[dot] = '.'
+        proof:
+            assert out == set(afterRoom, dot, '.')
+            setPrefix(afterRoom, dot, '.', len(orig))
+            setPrefix(afterRoom, dot, '.', len(signSnap))
+            assert out[:len(orig)] == orig
+            assert out[:len(signSnap)] == signSnap
+            assert out[dot] == '.'
+            assert out[:dot] == preZero[:dot]
+            digitsPrefix(preZero, out, ustart, dot)
+            assert all(isDigit(out[k]) for k in range(ustart, dot))
+            assert all(isDigit(out[k]) for k in range(dot + 1, len(out)))
+            assert dp2 > 0
+            if neg:
+                prefixByte(signSnap, out, start)
+                assert out[start] == '-'
+                checkSignedDot(out, start, dp2)
+            else:
+                assert isDigit(out[start])
+                checkUnsignedDot(out, start, dp2)
+
+
+fn writeFloat(mut out: Bytes, x: float):
+    ensure isFloat(out[len(old(out)):])
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    start = len(out)
+    match splitFloat(x):
+        case NaN:
+            out.append("NaN")
+            proof:
+                assert out[start:] == "NaN"
+                assert isFloat("NaN")
+                assert isFloat(out[start:])
+        case Inf(neg):
+            if neg:
+                out.append("-Inf")
+                proof:
+                    assert out[start:] == "-Inf"
+                    assert isFloat("-Inf")
+                    assert isFloat(out[start:])
+            else:
+                out.append("Inf")
+                proof:
+                    assert out[start:] == "Inf"
+                    assert isFloat("Inf")
+                    assert isFloat(out[start:])
+        case Zero(neg):
+            if neg:
+                out.append("-0")
+                proof:
+                    assert out[start:] == "-0"
+                    assert isFloat("-0")
+                    assert isFloat(out[start:])
+            else:
+                out.append("0")
+                proof:
+                    assert out[start:] == "0"
+                    assert isFloat("0")
+                    assert isFloat(out[start:])
+        case Normal(neg, mant, exp):
+            assert 0 < mant and mant < 0x0020000000000000 and -1022 <= exp and exp <= 1023
+            b = bits.len64(mant)
+            proof:
+                bits.len64Bounds(mant)
+                assert 1 <= b and b <= 64
+            sShift = 64 - b
+            m = (mant << sShift) % word
+            e = exp - sShift - 52
+            assert -1137 <= e and e <= 971
+            sh = shortFloat(m, e)
+            d = sh.d
+            p = sh.p
+            assert -348 <= p and p <= 347
+            tr = trimDecimal(d, p)
+            dd = tr.d
+            pp = tr.p
+            assert p <= pp and pp <= p + 20
+            mut nd = 1
+            if dd > 0:
+                nd = digitsCountU64(dd)
+            assert 1 <= nd and nd <= 20
+            dp = nd + pp
+            exp10 = dp - 1
+            assert -400 <= exp10 and exp10 <= 400
+            assert out == old(out)
+            if exp10 < -6 or exp10 >= 21:
+                writeShortExp(mut out, neg, dd, nd, exp10)
+            else:
+                writeShortFixed(mut out, neg, dd, pp)
+
+impl formatFixed(x: float, places: int) -> Bytes:
+    match splitFloat(x):
+        case NaN:
+            return "NaN"
+        case Inf(neg):
+            return "-Inf" if neg else "Inf"
+        case Zero(neg):
+            mut out: Bytes = []
+            writeFixed(mut out, neg, "", 0, 0, places)
+            return out
+        case Normal(neg, mant, exp):
+            assert 0 < mant and mant < 0x0020000000000000 and -1022 <= exp and exp <= 1023
+            mut out: Bytes = []
+            mut digits: Bytes = []
+            mut nd = 0
+            mut dp = 0
+            mut estimate = 0
+            if exp >= 0:
+                estimate = 1 + log10Pow2(1 + exp) + places
+            else:
+                estimate = 1 + places - log10Pow2(-exp)
+            if estimate <= 18:
+                if estimate > 0:
+                    b = bits.len64(mant)
+                    proof:
+                        bits.len64Bounds(mant)
+                        assert 1 <= b and b <= 64
+                    sShift = 64 - b
+                    m = (mant << sShift) % word
+                    e = exp - sShift - 52
+                    assert -1137 <= e and e <= 971
+                    sh = fixedWidthFloat(m, e, estimate, places, true)
+                    d = sh.d
+                    p = sh.p
+                    if d != 0:
+                        appendDigitsOf(mut digits, d)
+                        nd = len(digits)
+                        dp = nd + p
+                        while nd > 0 and digits[nd - 1] == '0':
+                            invariant 0 <= nd and nd <= len(digits)
+                            decreases nd
+                            nd -= 1
+            else:
+                assert -1074 <= exp - 52 and exp - 52 <= 971
+                mut dec = bigDec(mant, exp - 52)
+                decRound(mut dec, dec.dp + places)
+                writeFixed(mut out, neg, dec.d, dec.nd, dec.dp, places)
+                return out
+            writeFixed(mut out, neg, digits, nd, dp, places)
+            return out
+
+impl formatExponent(x: float, places: int) -> Bytes:
+    match splitFloat(x):
+        case NaN:
+            return "NaN"
+        case Inf(neg):
+            return "-Inf" if neg else "Inf"
+        case Zero(neg):
+            mut out: Bytes = []
+            writeExp(mut out, neg, "", 0, 0, places)
+            return out
+        case Normal(neg, mant, exp):
+            assert 0 < mant and mant < 0x0020000000000000 and -1022 <= exp and exp <= 1023
+            mut out: Bytes = []
+            digitsNeeded = places + 1
+            mut digits: Bytes = []
+            mut nd = 0
+            mut dp = 0
+            if digitsNeeded <= 18:
+                b = bits.len64(mant)
+                proof:
+                    bits.len64Bounds(mant)
+                    assert 1 <= b and b <= 64
+                sShift = 64 - b
+                m = (mant << sShift) % word
+                e = exp - sShift - 52
+                assert -1137 <= e and e <= 971
+                sh = fixedWidthFloat(m, e, digitsNeeded, places, false)
+                d = sh.d
+                p = sh.p
+                if d != 0:
+                    appendDigitsOf(mut digits, d)
+                    nd = len(digits)
+                    dp = nd + p
+                    while nd > 0 and digits[nd - 1] == '0':
+                        invariant 0 <= nd and nd <= len(digits)
+                        decreases nd
+                        nd -= 1
+            else:
+                assert -1074 <= exp - 52 and exp - 52 <= 971
+                mut dec = bigDec(mant, exp - 52)
+                decRound(mut dec, places + 1)
+                writeExp(mut out, neg, dec.d, dec.nd, dec.dp, places)
+                return out
+            writeExp(mut out, neg, digits, nd, dp, places)
+            return out
+
+fn appendExpNumber(mut out: Bytes, digits: Bytes, nd: int, prec: int):
+    require all(isDigit(c) for c in digits) and 0 <= nd and nd <= len(digits) and 0 <= prec and prec <= 1000
+    ensure len(out) == len(old(out)) + (1 if prec == 0 else prec + 2)
+    ensure out[:len(old(out))] == old(out)
+    ensure isDigit(out[len(old(out))])
+    ensure prec == 0 or out[len(old(out)) + 1] == '.'
+    ensure all(isDigit(out[k]) for k in range(len(old(out)) + (2 if prec > 0 else 1), len(out)))
+    proof:
+        mut orig = out
+        mut d1 = out
+        mut fracSnap = out
+    p0 = len(out)
+    if nd > 0:
+        appendDigitPart(mut out, digits, 0, 1)
+        proof:
+            assert len(out) == p0 + 1
+            assert all(isDigit(out[k]) for k in range(p0, p0 + 1))
+            assert out[:len(orig)] == orig
+            d1 = out
+    else:
+        out.push('0')
+        proof:
+            assert len(out) == p0 + 1
+            assert isDigit(out[p0])
+            assert all(isDigit(out[k]) for k in range(p0, p0 + 1))
+            assert out[:len(orig)] == orig
+            d1 = out
+    if prec > 0:
+        dot = len(out)
+        out.push('.')
+        proof:
+            assert len(out) == dot + 1
+            assert out[dot] == '.'
+            assert out[:len(orig)] == orig
+            assert out[:len(d1)] == d1
+        p1 = len(out)
+        mut m = prec + 1
+        if nd < m:
+            m = nd
+        mut i = 1
+        if i < m:
+            assert 1 <= m and m <= nd
+            appendDigitPart(mut out, digits, 1, m)
+            proof:
+                assert len(out) == p1 + m - 1
+                assert all(isDigit(out[k]) for k in range(p1, p1 + m - 1))
+                assert out[:len(orig)] == orig
+                assert out[:len(d1)] == d1
+                fracSnap = out
+            i = m
+        else:
+            proof:
+                fracSnap = out
+        p2 = len(out)
+        if prec + 1 - i > 0:
+            appendZeros(mut out, prec + 1 - i)
+            proof:
+                assert len(out) == p2 + prec + 1 - i
+                assert all(isDigit(out[k]) for k in range(p2, p2 + prec + 1 - i))
+                assert out[:len(orig)] == orig
+                assert out[:len(d1)] == d1
+                assert out[:len(fracSnap)] == fracSnap
+                if i > 1:
+                    digitsKeep(fracSnap, out, p1, p2)
+                    assert all(isDigit(out[k]) for k in range(p1, p2))
+                    allRangeJoin(out, p1, p2, p2 + prec + 1 - i)
+                else:
+                    assert p2 == p1
+                    allRangeJoin(out, p1, p1, p2 + prec + 1 - i)
+                assert all(isDigit(out[k]) for k in range(p1, len(out)))
+        else:
+            proof:
+                assert out[:len(orig)] == orig
+                assert out[:len(d1)] == d1
+                assert out[:len(fracSnap)] == fracSnap
+                if i > 1:
+                    digitsKeep(fracSnap, out, p1, p2)
+                    assert all(isDigit(out[k]) for k in range(p1, p2))
+                    assert all(isDigit(out[k]) for k in range(p1, len(out)))
+                else:
+                    assert p2 == p1
+                    assert all(isDigit(out[k]) for k in range(p1, len(out)))
+        proof:
+            assert len(out) == p0 + 2 + prec
+            assert out[:len(orig)] == orig
+    proof:
+        assert len(orig) == p0
+        assert out[:len(d1)] == d1
+        digitsKeep(d1, out, p0, p0 + 1)
+        assert isDigit(out[p0])
+        if prec > 0:
+            assert out[p0 + 1] == '.'
+            assert all(isDigit(out[k]) for k in range(p0 + 2, len(out)))
+
+fn writeExp(mut out: Bytes, neg: bool, digits: Bytes, nd: int, dp: int, prec: int):
+    require all(isDigit(c) for c in digits) and 0 <= nd and nd <= len(digits) and 0 <= prec and prec <= 1000
+    require -1000000000000000000 <= dp and dp <= 1000000000000000000
+    ensure isFloat(out[len(old(out)):])
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    start = len(out)
+    proof:
+        mut orig = out
+        mut signSnap = out
+        mut preExp = out
+    if neg:
+        out.push('-')
+    ustart = len(out)
+    proof:
+        signSnap = out
+        assert out[:len(orig)] == orig
+        if neg:
+            assert out[start] == '-'
+    appendExpNumber(mut out, digits, nd, prec)
+    proof:
+        assert out[:len(orig)] == orig
+        assert len(out) == ustart + (1 if prec == 0 else prec + 2)
+        assert isDigit(out[ustart])
+        if prec > 0:
+            assert out[ustart + 1] == '.'
+            assert all(isDigit(out[k]) for k in range(ustart + 2, len(out)))
+        else:
+            assert all(isDigit(out[k]) for k in range(ustart + 1, len(out)))
+        preExp = out
+    mut exp10 = dp - 1
+    if nd == 0:
+        exp10 = 0
+    eStart = len(out)
+    appendExp(mut out, exp10)
+    proof:
+        assert out[:len(orig)] == orig
+        assert out[:len(signSnap)] == signSnap
+        assert out[:len(preExp)] == preExp
+        assert len(out) >= eStart + 4
+        assert out[eStart] == 'e'
+        assert out[eStart + 1] == '-' or out[eStart + 1] == '+'
+        assert all(isDigit(out[k]) for k in range(eStart + 2, len(out)))
+        if neg:
+            prefixByte(signSnap, out, start)
+            assert out[start] == '-'
+        assert len(out[eStart + 1:]) >= 2
+        assert out[eStart + 1:][0] == out[eStart + 1]
+        sliceAllDigits(out, eStart + 1, 1, len(out) - (eStart + 1))
+        assert all(isDigit(out[eStart + 1:][k]) for k in range(1, len(out[eStart + 1:])))
+        isExponentSigned(out[eStart + 1:])
+        assert isExponent(out[eStart + 1:])
+        digitsKeep(preExp, out, ustart, ustart + 1)
+        assert all(isDigit(out[k]) for k in range(ustart, ustart + 1))
+        if prec > 0:
+            digitsKeep(preExp, out, ustart + 2, eStart)
+            assert all(isDigit(out[k]) for k in range(ustart + 2, eStart))
+            assert out[ustart + 1] == '.'
+            if neg:
+                checkSignedExp(out, start, 1, eStart)
+            else:
+                assert isDigit(out[start])
+                checkUnsignedExp(out, start, 1, eStart)
+        else:
+            assert eStart == ustart + 1
+            if neg:
+                checkSignedNoDotExp(out, start, eStart)
+            else:
+                checkUnsignedNoDotExp(out, start, eStart)
+
+impl appendFloat(mut out: Bytes, x: float):
+    writeFloat(mut out, x)
+
+fn decRound(mut dec: Dec, n: int):
+    require all(isDigit(c) for c in dec.d) and 0 <= dec.nd and dec.nd <= len(dec.d)
+    require -999999999999999000 <= dec.dp and dec.dp <= 999999999999999000
+    ensure all(isDigit(c) for c in dec.d) and 0 <= dec.nd and dec.nd <= len(dec.d)
+    ensure -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+    if n < 0 or n >= dec.nd:
+        assert -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+        return
+    if shouldRoundUp(dec.d, dec.nd, n, dec.trunc):
+        decRoundUp(mut dec, n)
+        assert -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+    else:
+        decRoundDown(mut dec, n)
+        assert -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+
+fn decRoundUp(mut dec: Dec, n: int):
+    require all(isDigit(c) for c in dec.d) and 0 <= dec.nd and dec.nd <= len(dec.d)
+    require -999999999999999000 <= dec.dp and dec.dp <= 999999999999999000
+    ensure all(isDigit(c) for c in dec.d) and 0 <= dec.nd and dec.nd <= len(dec.d)
+    ensure -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+    if n < 0 or n >= dec.nd:
+        return
+    assert dec.nd > 0 and len(dec.d) > 0
+    mut i = n - 1
+    while i >= 0:
+        invariant -1 <= i and i < dec.nd and dec.nd <= len(dec.d)
+        invariant len(dec.d) > 0
+        invariant -999999999999999000 <= dec.dp and dec.dp <= 999999999999999000
+        invariant all(isDigit(c) for c in dec.d)
+        decreases i + 1
+        c = dec.d[i]
+        if c < '9':
+            dec.d[i] = c + 1
+            proof:
+                assert all(isDigit(c) for c in dec.d):
+                    if c == dec.d[i]:
+                        assert '0' <= c and c <= '9'
+            dec.nd = i + 1
+            return
+        i -= 1
+    dec.d[0] = '1'
+    proof:
+        assert all(isDigit(c) for c in dec.d):
+            if c == '1':
+                assert isDigit(c)
+    dec.nd = 1
+    assert -999999999999999000 <= dec.dp and dec.dp <= 999999999999999000
+    dec.dp += 1
+    assert -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+
+fn decRoundDown(mut dec: Dec, n: int):
+    require all(isDigit(c) for c in dec.d) and 0 <= dec.nd and dec.nd <= len(dec.d)
+    require -999999999999999000 <= dec.dp and dec.dp <= 999999999999999000
+    ensure all(isDigit(c) for c in dec.d) and 0 <= dec.nd and dec.nd <= len(dec.d)
+    ensure -1000000000000000000 <= dec.dp and dec.dp <= 1000000000000000000
+    if n < 0 or n >= dec.nd:
+        return
+    dec.nd = n
