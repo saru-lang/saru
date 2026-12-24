@@ -2,8 +2,8 @@ package ir
 
 import "slices"
 
-// Loops that work on eight bytes in each round, floats for the most part, run
-// two of them in one register. No round needs what another has computed, so
+// Loops that work on eight bytes in each round, floats and numbers, run several
+// of them in one register. No round needs what another has computed, so
 // each result is the same to the last bit.
 
 // words is Shift of a Map over elements of eight bytes.
@@ -104,6 +104,28 @@ func (l *lanes) word(v *Value) *Lane {
 		return &Lane{Op: Load, N: at}
 	case FAdd, FSub, FMul, FDiv, FNeg, FAbs, FSqrt, FFloor, FCeil, FMA, FOf:
 		return l.lane(v, l.word)
+	case Phi:
+		// It counts the rounds.
+		if d, ok := l.step(v); !ok || d != 1 {
+			return nil
+		}
+		round := l.node(Round, nil, nil)
+		if from := l.start(v); !isConst(from, 0) {
+			return l.node(Add, l.word(from), round)
+		}
+		return round
+	case Add, Sub, Mul:
+		if v.Size == 0 {
+			return l.lane(v, l.word)
+		}
+	case Shl, Shr:
+		if by := v.Args[1]; v.Size == 0 && by.Op == Const && by.Imm > 0 && by.Imm < 64 {
+			if x := l.word(v.Args[0]); x != nil {
+				out := l.node(v.Op, x, nil)
+				out.N = int(by.Imm)
+				return out
+			}
+		}
 	case Select:
 		c := l.test(v.Args[0])
 		x, y := l.word(v.Args[1]), l.word(v.Args[2])
@@ -148,13 +170,24 @@ func (l *lanes) lane(v *Value, part func(*Value) *Lane) *Lane {
 }
 
 func (l *lanes) roomy(body *Lane) bool {
-	return l.size <= 40 && body.Depth()+len(l.bases)+len(l.params) <= l.limits.Words && len(l.bases)+len(l.params) <= 8 && 2+len(l.bases) <= l.limits.General
+	return l.size <= 40 && body.Depth()+body.counts()+len(l.bases)+len(l.params) <= l.limits.Words && len(l.bases)+len(l.params) <= 8 && 2+len(l.bases) <= l.limits.General
+}
+
+// counts is how many registers it takes to know the number of the round.
+func (x *Lane) counts() int {
+	n := 0
+	x.visit(func(x *Lane) {
+		if x.Op == Round {
+			n = 2
+		}
+	})
+	return n
 }
 
 // Depth is how many registers a Lane over words needs on the way. Its second
 // operand is computed after the first, and the third first.
 func (x *Lane) Depth() int {
-	leaf := func(x *Lane) bool { return x.Op == Load || x.Op == Param }
+	leaf := func(x *Lane) bool { return x.Op == Load || x.Op == Param || x.Op == Round }
 	switch {
 	case leaf(x):
 		return 0
@@ -163,9 +196,13 @@ func (x *Lane) Depth() int {
 	case x.Z != nil:
 		return max(3, x.Z.Depth(), 1+x.X.Depth(), 2+x.Y.Depth())
 	}
+	least := 1
+	if x.Op == Mul {
+		least = 3 // it is put together from products of halves
+	}
 	first := 1
 	if leaf(x.X) {
 		first = 0
 	}
-	return max(1, x.X.Depth(), first+x.Y.Depth())
+	return max(least, x.X.Depth(), first+x.Y.Depth())
 }

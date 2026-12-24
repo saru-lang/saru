@@ -45,6 +45,7 @@ type lane struct {
 	v      *ir.Value
 	params []hw
 	loads  []hw
+	round  hw          // the numbers of the rounds, if they matter
 	base   []hw        // the registers with the addresses
 	next   hw          // the first that is free for what is computed on the way
 	at     hw          // how many rounds are done

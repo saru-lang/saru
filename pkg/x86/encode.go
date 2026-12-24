@@ -377,6 +377,7 @@ const (
 	addB   = v66 | t0F | 0xFC
 	add4   = v66 | t0F | 0xFE
 	add8   = v66 | t0F | 0xD4
+	sub8   = v66 | t0F | 0xFB
 	subB   = v66 | t0F | 0xF8
 	andV   = v66 | t0F | 0xDB
 	orV    = v66 | t0F | 0xEB

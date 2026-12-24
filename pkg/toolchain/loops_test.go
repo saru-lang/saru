@@ -3,6 +3,7 @@ package toolchain
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -245,6 +246,43 @@ var loops = []struct {
 			}
 		}
 		return fmt.Sprint(n)
+	}},
+	{"rounds", "map", `
+    mut xs: List[int] = []
+    for i in range(len(s)):
+        xs.push((s[i] - 100) * 0x1234567)
+    for i in range(len(xs)):
+        xs[i] = xs[i] * (i - 7) - (i << 33) + 5
+    mut h = 0
+    for i in range(len(xs)):
+        h = (h * 31 + xs[i] + 0x10000000000000) % 1000003
+    strconv.appendInt(mut out, h)`, func(s []byte) string {
+		h := 0
+		for i, x := range s {
+			h = (h*31 + (int(x)-100)*0x1234567*(i-7) - (i << 33) + 5 + (1 << 52)) % 1000003
+		}
+		return fmt.Sprint(h)
+	}},
+	{"cells", "map", `
+    mut xs: List[float] = []
+    for i in range(len(s)):
+        xs.push(float(s[i]))
+    for j in range(5):
+        for i in range(len(xs)):
+            xs[i] = xs[i] + 1.0 / float((i + j) * (i + j + 1) // 2 + i + 1)
+    mut h: u64 = 0
+    for i in range(len(xs)):
+        h = (h * 31 + float.bits(xs[i])) % 0x10000000000000000
+    strconv.appendInt(mut out, h >> 1)`, func(s []byte) string {
+		var h uint64
+		for i, c := range s {
+			x := float64(c)
+			for j := range 5 {
+				x += 1 / float64((i+j)*(i+j+1)/2+i+1)
+			}
+			h = h*31 + math.Float64bits(x)
+		}
+		return fmt.Sprint(h >> 1)
 	}},
 }
 

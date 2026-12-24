@@ -97,12 +97,13 @@ const (
 	FNaN  // whether Args[0] is NaN
 	Trunc // the number that a float has before its point
 	Plain // Args[0], where every NaN is the one that operations give
+	Round // in a Lane, how many rounds were before
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
 	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "clear", "ones", "flip", "udiv", "umod", "start", "machine",
-	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain"}
+	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain", "round"}
 
 // Place is a statement of a function in the program text.
 type Place struct {

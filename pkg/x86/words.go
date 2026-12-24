@@ -13,7 +13,17 @@ func (c *compiler) eights(v *ir.Value) {
 	alone := map[int]bool{}
 	uses := map[int]int{}
 	count(v.Lane, uses, alone)
+	if uses[rounds] > 0 {
+		l.round = l.next
+		l.next++
+	}
 	each := func(x *ir.Lane, load, store vop, behind int) {
+		if uses[rounds] > 0 {
+			c.vex(loadX, l.round, nothing, in(l.at))
+			c.vex(every8|v256, l.round, nothing, in(l.round))
+			c.vex(shift8|v256, right, l.round, in(l.round), 3)
+			c.vex(add8|v256, l.round, l.round, c.data(ramp(behind/8)))
+		}
 		l.near = map[int]arg{}
 		for i, b := range l.base {
 			from := indexed(b, l.at, 0, behind)
@@ -90,10 +100,27 @@ func (c *compiler) eights(v *ir.Value) {
 	c.Label(end)
 }
 
+// rounds stands for the number of the round among what a Lane uses.
+const rounds = -1
+
+const (
+	right = 2 // operations of shift8 on eight bytes each
+	left  = 6
+)
+
+// ramp gives four numbers that follow each other.
+func ramp(from int) string {
+	var s string
+	for i := range 4 {
+		s += word(uint64(from + i))
+	}
+	return s
+}
+
 // sides gives the two operands of x, the one that may come from memory last.
 func sides(x *ir.Lane) (first, last *ir.Lane) {
 	switch x.Op {
-	case ir.FAdd, ir.FMul, ir.And, ir.Or:
+	case ir.FAdd, ir.FMul, ir.And, ir.Or, ir.Add:
 		if x.X.Op == ir.Load {
 			return x.Y, x.X
 		}
@@ -107,11 +134,15 @@ func count(x *ir.Lane, uses map[int]int, alone map[int]bool) {
 	if x == nil {
 		return
 	}
-	if x.Op == ir.Load {
+	switch x.Op {
+	case ir.Load:
 		uses[x.N]++
 		return
+	case ir.Round:
+		uses[rounds]++
+		return
 	}
-	if _, y := sides(x); y != nil && y.Op == ir.Load && x.Z == nil {
+	if _, y := sides(x); y != nil && y.Op == ir.Load && x.Z == nil && x.Op != ir.Mul {
 		alone[y.N] = true
 	}
 	for _, y := range []*ir.Lane{x.X, x.Y, x.Z} {
@@ -133,6 +164,8 @@ func (l *lane) word(x *ir.Lane, t hw) hw {
 		return l.loads[x.N]
 	case ir.Param:
 		return l.params[x.N]
+	case ir.Round:
+		return l.round
 	case ir.FMA:
 		z := l.word(x.Z, t)
 		p := l.word(x.X, t+1)
@@ -147,6 +180,10 @@ func (l *lane) word(x *ir.Lane, t hw) hw {
 	first, last := sides(x)
 	p := l.word(first, t)
 	switch x.Op {
+	case ir.Shr:
+		op(shift8, right, t, in(p), byte(x.N))
+	case ir.Shl:
+		op(shift8, left, t, in(p), byte(x.N))
 	case ir.FNeg:
 		op(xorPD, t, p, l.data(signBits))
 	case ir.FAbs:
@@ -187,8 +224,18 @@ func (l *lane) word(x *ir.Lane, t hw) hw {
 		op(cmpSD^packed, t, p, q, 17)
 	case ir.FLe:
 		op(cmpSD^packed, t, p, q, 18)
+	case ir.Mul:
+		// The upper halves count for the upper half of the product alone.
+		op(shift8, right, 14, in(p), 32)
+		op(mul4, 14, 14, q)
+		op(shift8, right, 15, q, 32)
+		op(mul4, 15, 15, in(p))
+		op(add8, 14, 14, in(15))
+		op(shift8, left, 14, in(14), 32)
+		op(mul4, t, p, q)
+		op(add8, t, t, in(14))
 	default:
-		op(map[ir.Op]vop{ir.FAdd: addSD ^ packed, ir.FSub: subSD ^ packed, ir.FMul: mulSD ^ packed, ir.FDiv: divSD ^ packed, ir.And: andPD, ir.Or: orPD}[x.Op], t, p, q)
+		op(map[ir.Op]vop{ir.FAdd: addSD ^ packed, ir.FSub: subSD ^ packed, ir.FMul: mulSD ^ packed, ir.FDiv: divSD ^ packed, ir.And: andPD, ir.Or: orPD, ir.Add: add8, ir.Sub: sub8}[x.Op], t, p, q)
 	}
 	return t
 }

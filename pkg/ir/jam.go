@@ -126,7 +126,7 @@ func (x *Lane) visit(see func(*Lane)) {
 func (x *Lane) fit(n needs, limits Limits) bool {
 	size := 0
 	x.visit(func(*Lane) { size++ })
-	return size <= 60 && x.Depth()+len(n.bases)+len(n.params) <= limits.Words && 2+len(n.bases)+len(n.params) <= 12 && 2+len(n.bases) <= limits.General
+	return size <= 60 && x.Depth()+x.counts()+len(n.bases)+len(n.params) <= limits.Words && 2+len(n.bases)+len(n.params) <= 12 && 2+len(n.bases) <= limits.General
 }
 
 // repeat gives a Lane that does what x does so many times. The base own holds
@@ -158,7 +158,7 @@ func (x *Lane) repeat(times, own int, bases, params []*Value, outside func(*Valu
 			case x.Op == Param:
 				return &Lane{Op: Param, N: add(&n.params, from{x.N, round}, params)}
 			}
-			return &Lane{Op: x.Op, X: copied(x.X), Y: copied(x.Y), Z: copied(x.Z)}
+			return &Lane{Op: x.Op, X: copied(x.X), Y: copied(x.Y), Z: copied(x.Z), N: x.N}
 		}
 		last = copied(x)
 	}
