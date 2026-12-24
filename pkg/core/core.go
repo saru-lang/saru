@@ -249,6 +249,26 @@ func (e *Expr) Fixed() *big.Int {
 	return nil
 }
 
+// Repeats says that e adds a part of a list to the end of the same list.
+func (e *Expr) Repeats() bool {
+	if e.Kind != Builtin || e.Name != "append" {
+		return false
+	}
+	from := e.Args[1]
+	for from.Kind == SliceOf || from.Kind == Borrow {
+		from = from.Args[0]
+	}
+	return from.within(e.Args[0].Args[0])
+}
+
+// within says that two expressions are the same field of the same variable.
+func (e *Expr) within(o *Expr) bool {
+	if e.Kind != o.Kind || e.Name != o.Name || e.Variant != o.Variant || e.Index != o.Index {
+		return false
+	}
+	return e.Kind == Var || e.Kind == Field && e.Args[0].within(o.Args[0])
+}
+
 // Table says that e is a list of fixed numbers, which is part of the program
 // and takes no time to make.
 func (e *Expr) Table() bool {

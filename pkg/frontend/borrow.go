@@ -333,7 +333,7 @@ func (t *tracker) walk(e *core.Expr) {
 		place := e.Args[0].Args[0]
 		s := t.cell(place)
 		for _, a := range e.Args[1:] {
-			if s.overlap(t.held(a)) {
+			if s.overlap(t.held(a)) && !e.Repeats() {
 				core.Fail(a.Pos, "aliasing", "%s is read and changed by one call", shown(s))
 			}
 		}

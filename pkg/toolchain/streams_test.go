@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,54 @@ func TestTypesThatAreToldToBeOthers(t *testing.T) {
 		}
 		if out, err := output(t, exe, file); err != nil || strings.TrimSuffix(out, "\n") != in+want {
 			t.Errorf("%q gives %q, %v", in, out, err)
+		}
+	}
+}
+
+// Each two bytes of the input say which part of what there is comes again.
+const again = `type Box(n: int, xs: List[int])
+impl f(s: Bytes) -> Bytes:
+    mut out = "seed".own()
+    mut box = Box(1, [1, 2, 3])
+    mut words: List[Bytes] = ["ab".own(), "c".own()]
+    for i in range(len(s) // 2):
+        invariant len(out) >= 4 and len(words) >= 2
+        from = s[2 * i] * 97 % len(out)
+        size = s[2 * i + 1] * 31 % (len(out) - from + 1)
+        if len(out) < 100000:
+            out.append(out[from:from + size])
+        if i < 4:
+            box.xs.append(box.xs)
+            words.append(words[1:2])
+    for w in range(len(words)):
+        out.append(words[w])
+    for k in range(len(box.xs)):
+        x = box.xs[k]
+        out.push('0' + x if 0 <= x < 10 else 'x')
+    return out
+`
+
+func TestListsThatTakeTheirOwnParts(t *testing.T) {
+	exe := program(t, again, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	r := rand.New(rand.NewSource(1))
+	for range 60 {
+		in := make([]byte, 2*(4+r.Intn(200)))
+		r.Read(in)
+		want := []byte("seed")
+		for i := 0; i < len(in); i += 2 {
+			from := int(in[i]) * 97 % len(want)
+			size := int(in[i+1]) * 31 % (len(want) - from + 1)
+			if len(want) < 100000 {
+				want = append(want, want[from:from+size]...)
+			}
+		}
+		want = append(append(want, "abccccc"...), strings.Repeat("123", 16)...)
+		file := filepath.Join(t.TempDir(), "in")
+		if err := os.WriteFile(file, in, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := output(t, exe, file); err != nil || strings.TrimSuffix(out, "\n") != string(want) {
+			t.Fatalf("%d bytes instead of %d, %v", len(out), len(want), err)
 		}
 	}
 }
