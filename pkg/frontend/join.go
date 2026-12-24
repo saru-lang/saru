@@ -150,8 +150,13 @@ func (m *module) joinTypes() {
 		case s.Model != nil:
 			s.implements = append(slices.Clone(d.implements), s.implements...)
 			m.apart(s)
-			if d.alias == nil && len(d.Always) > 0 {
-				core.Fail(d.Pos, "syntax", "%s has a struct with other fields, so the invariant belongs there", d.Name)
+			if d.alias == nil {
+				// What always holds of the values of the type holds of what the
+				// struct stands for.
+				for _, x := range d.Always {
+					s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
+				}
+				d.Always = nil
 			}
 			if d.derived {
 				gone[d] = true
@@ -201,6 +206,20 @@ func (m *module) apart(s *typeDecl) {
 			f.Params[0].Type = &t
 		}
 	}
+}
+
+// inPlaceOfSelf puts model in the place of self.
+func inPlaceOfSelf(e, model *core.Expr) *core.Expr {
+	if e.Kind == core.Var && e.Name == "self" {
+		return duplicate(model)
+	}
+	for i, a := range e.Args {
+		e.Args[i] = inPlaceOfSelf(a, model)
+	}
+	for _, a := range e.Arms {
+		a.Result = inPlaceOfSelf(a.Result, model)
+	}
+	return e
 }
 
 func (m *module) joinFns() {

@@ -45,7 +45,7 @@ struct Queue:
 ```
 
 - `self = ...` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use.
-- `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value and may be used everywhere.
+- `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value and may be used everywhere. On a type in `spec.sa` it speaks of what the value stands for, and on a struct with a line `self = ...` of the fields.
 - Without a line `self = ...` the struct has the fields of its type. `private` before a field keeps it to the methods.
 - A method without `self` is called on the type, as in `Queue.new()`, or `T.start()` for a type parameter.
 - A method that the type in `spec.sa` does not list is a `fn` of the struct, and other modules cannot call it.
