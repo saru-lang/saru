@@ -1475,6 +1475,24 @@ impl thirds(n: int) -> int:
 	}
 }
 
+// What a struct stands for cannot be said with values that stand for something
+// only when that is known.
+func TestEndlessModelIsRejected(t *testing.T) {
+	spec := "type Node(value: int, next: Option[Node])\n\nfn node(v: int) -> Node:\n    return Node(v, None)\n"
+	for _, fields := range []string{
+		"    v: int\n    rest: Option[Node]\n    self = Node(self.v, self.rest)\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n",
+		"    v: int\n    rest: List[Node]\n    self = Node(self.v, None if self.rest == [] else Some(self.rest[0]))\n\nimpl node(v: int) -> Node:\n    return Node(v, [])\n",
+	} {
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": "struct Node:\n" + fields})
+		if r.OK || r.Diagnostics[0].Code != "endless" {
+			t.Error(r.Diagnostics)
+		}
+	}
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": "struct Node:\n    value: int\n    next: Option[Node]\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n"}); !r.OK {
+		t.Error(r.Diagnostics)
+	}
+}
+
 func TestUnmetSpecIsRejected(t *testing.T) {
 	r := check(t, map[string]string{"spec.sa": `law sum(x: int):
     ensure x + x == 2 * x

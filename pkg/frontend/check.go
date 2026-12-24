@@ -391,7 +391,11 @@ func (c *checker) carriesEach(t *core.Type) bool {
 		return true
 	}
 	elem := t.Elem.Logic()
-	if elem.Kind != core.Named && !elem.IsSeq() || c.modelling[elem.Name] {
+	if elem.Kind != core.Named && !elem.IsSeq() {
+		return false
+	}
+	if c.modelling[elem.Name] {
+		c.endless(elem)
 		return false
 	}
 	to := c.stands(elem)
@@ -479,9 +483,20 @@ func (c *checker) piecewise(d *core.TypeDecl, t, to *core.Type) *core.Expr {
 	return out
 }
 
+// endless refuses a struct that says with "self =" what it stands for, where that
+// takes what another value of the struct stands for.
+func (c *checker) endless(t *core.Type) {
+	if of := c.made[t.Name].of.machine; of.twin == nil {
+		core.Fail(of.Pos, "endless", "what a %s stands for is made from what others of its kind stand for; only a struct with the fields of its type, and without \"self =\", can hold itself", t)
+	}
+}
+
 // modelNow checks the model of a struct ahead of its turn, because a signature
 // depends on its type.
 func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
+	if c.modelling[t.Name] {
+		c.endless(t)
+	}
 	c.modelling[t.Name] = true
 	defer delete(c.modelling, t.Name)
 	save := *c
