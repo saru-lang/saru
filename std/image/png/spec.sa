@@ -1,0 +1,340 @@
+# Pictures as PNG files, which lose nothing. Of colors with 16 bits a part the
+# upper 8 are read.
+
+use std.compress.zlib
+use std.encoding.binary
+use std.hash.crc32
+use std.image
+
+# What a file says of its picture before the picture comes. bits is the size of
+# a sample. laced says that a rough picture comes first and gets finer.
+type Header(width: int, height: int, bits: int, kind: Kind, laced: bool)
+type Kind = Gray | Full | Listed | GrayAlpha | FullAlpha
+
+type Problem = Cut  # the file ends too early
+    | Bad  # it is no PNG file, or breaks its rules
+    | Damaged  # a sum is another one
+    | TooLarge  # there are more pixels than most
+
+private const signature = "\x89PNG\r\n\x1a\n"
+
+# The byte at i, or 0 beyond the end.
+private fn byteAt(s: Bytes, i: int) -> int:
+    return s[i] if 0 <= i < len(s) else 0
+
+private fn kindOf(n: int) -> Option[Kind]:
+    if n == 0:
+        return Some(Gray)
+    if n == 2:
+        return Some(Full)
+    if n == 3:
+        return Some(Listed)
+    if n == 4:
+        return Some(GrayAlpha)
+    return Some(FullAlpha) if n == 6 else None
+
+# How many samples a pixel has.
+private fn samples(kind: Kind) -> n: int:
+    ensure 1 <= n <= 4
+    match kind:
+        case Gray:
+            return 1
+        case Full:
+            return 3
+        case Listed:
+            return 1
+        case GrayAlpha:
+            return 2
+        case FullAlpha:
+            return 4
+
+private fn fits(kind: Kind, bits: int) -> bool:
+    if bits == 8:
+        return true
+    if bits == 16:
+        return not (kind is Listed)
+    return (bits == 1 or bits == 2 or bits == 4) and (kind is Gray or kind is Listed)
+
+# The parts of a file
+
+type Chunk(name: Bytes, data: Bytes, end: int)
+
+# The chunk that starts at a place, whose sum is right.
+private fn chunkAt(s: Bytes, at: int) -> c: Result[Chunk, Problem]:
+    require 0 <= at <= len(s)
+    ensure c is Err or at + 12 <= c.value.end <= len(s)
+    if at + 12 > len(s):
+        return Err(Cut)
+    n = binary.big(s, at, 4)
+    if n < 0 or n >= 0x80000000:
+        return Err(Bad)
+    if at + 12 + n > len(s):
+        return Err(Cut)
+    if crc32.sum(s[at + 4:at + 8 + n]) != binary.big(s, at + 8 + n, 4):
+        return Err(Damaged)
+    return Ok(Chunk(s[at + 4:at + 8], s[at + 8:at + 8 + n], at + 12 + n))
+
+fn header(s: Bytes) -> Result[Header, Problem]:
+    if len(s) < 8:
+        return Err(Cut)
+    if s[:8] != signature:
+        return Err(Bad)
+    c = try chunkAt(s, 8)
+    if c.name != "IHDR" or len(c.data) != 13:
+        return Err(Bad)
+    width = binary.big(c.data, 0, 4)
+    height = binary.big(c.data, 4, 4)
+    if width <= 0 or width >= 0x80000000 or height <= 0 or height >= 0x80000000:
+        return Err(Bad)
+    if c.data[10] != 0 or c.data[11] != 0 or not (0 <= c.data[12] <= 1):
+        return Err(Bad)
+    match kindOf(c.data[9]):
+        case Some(kind):
+            if not fits(kind, c.data[8]):
+                return Err(Bad)
+            return Ok(Header(width, height, c.data[8], kind, c.data[12] == 1))
+        case None:
+            return Err(Bad)
+
+# The colors that a file lists, what is said of clear ones, and the compressed
+# picture.
+type Parts(colors: Bytes, clear: Bytes, packed: Bytes)
+
+# All parts up to the end. What a file has besides them is passed over, unless
+# the picture cannot be understood without it.
+private fn partsFrom(s: Bytes, at: int, got: Parts) -> Result[Parts, Problem]:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    c = try chunkAt(s, at)
+    if c.name == "IEND":
+        return Ok(got)
+    if c.name == "IDAT":
+        return partsFrom(s, c.end, got.with(packed = got.packed + c.data))
+    if c.name == "PLTE":
+        if len(c.data) % 3 != 0 or len(c.data) == 0 or len(c.data) > 768 or got.colors != "" or got.packed != "":
+            return Err(Bad)
+        return partsFrom(s, c.end, got.with(colors = c.data))
+    if c.name == "tRNS":
+        if got.clear != "" or got.packed != "":
+            return Err(Bad)
+        return partsFrom(s, c.end, got.with(clear = c.data))
+    return partsFrom(s, c.end, got) if byteAt(c.name, 0) & 32 != 0 else Err(Bad)
+
+private fn isWhole(h: Header, p: Parts) -> bool:
+    match h.kind:
+        case Gray:
+            return p.clear == "" or len(p.clear) == 2
+        case Full:
+            return p.clear == "" or len(p.clear) == 6
+        case Listed:
+            return p.colors != "" and len(p.clear) * 3 <= len(p.colors)
+        case _:
+            return p.clear == ""
+
+# Lines. A picture that is not laced comes in one pass, others in 7, each of
+# which has every so many pixels of every so many lines.
+
+type Pass(x: int, y: int, right: int, down: int):
+    invariant 0 <= self.x < 8 and 0 <= self.y < 8 and 0 < self.right <= 8 and 0 < self.down <= 8
+
+private fn passOf(laced: bool, k: int) -> Pass:
+    if not laced:
+        return Pass(0, 0, 1, 1)
+    if k <= 0:
+        return Pass(0, 0, 8, 8)
+    if k == 1:
+        return Pass(4, 0, 8, 8)
+    if k == 2:
+        return Pass(0, 4, 4, 8)
+    if k == 3:
+        return Pass(2, 0, 4, 4)
+    if k == 4:
+        return Pass(0, 2, 2, 4)
+    return Pass(1, 0, 2, 2) if k == 5 else Pass(0, 1, 1, 2)
+
+private fn passes(h: Header) -> int:
+    return 7 if h.laced else 1
+
+# Which pass brings a pixel.
+private fn passFor(laced: bool, x: int, y: int) -> int:
+    if not laced:
+        return 0
+    if y % 2 == 1:
+        return 6
+    if x % 2 == 1:
+        return 5
+    if y % 4 == 2:
+        return 4
+    if x % 4 == 2:
+        return 3
+    if y % 8 == 4:
+        return 2
+    return 1 if x % 8 == 4 else 0
+
+# How many of n places a pass has that starts at one and takes every so many.
+private fn count(n: int, start: int, every: int) -> c: int:
+    require 0 < every
+    ensure 0 <= c
+    return (n - start + every - 1) // every if n > start else 0
+
+private fn wide(h: Header, k: int) -> int:
+    return count(h.width, passOf(h.laced, k).x, passOf(h.laced, k).right)
+
+private fn high(h: Header, k: int) -> int:
+    return count(h.height, passOf(h.laced, k).y, passOf(h.laced, k).down)
+
+# The bytes of a line with n pixels, without the one ahead that says how it is
+# written.
+private fn lineLength(h: Header, n: int) -> int:
+    return (n * samples(h.kind) * h.bits + 7) // 8
+
+# The bytes that a pass has.
+private fn passLength(h: Header, k: int) -> int:
+    return high(h, k) * (lineLength(h, wide(h, k)) + 1) if wide(h, k) > 0 else 0
+
+# Where a pass starts, which is also how much all before it have.
+private fn passStart(h: Header, k: int) -> int:
+    decreases k
+    return passStart(h, k - 1) + passLength(h, k - 1) if k > 0 else 0
+
+# How far the byte is away that a byte is compared with.
+private fn step(h: Header) -> int:
+    return samples(h.kind) * h.bits // 8 if h.bits >= 8 else 1
+
+private fn distance(a: int, b: int) -> int:
+    return a - b if a > b else b - a
+
+# The one of the three neighbors that is closest to left + up - corner.
+private fn nearest(left: int, up: int, corner: int) -> int:
+    p = left + up - corner
+    if distance(p, left) <= distance(p, up) and distance(p, left) <= distance(p, corner):
+        return left
+    return up if distance(p, up) <= distance(p, corner) else corner
+
+private fn guess(way: int, left: int, up: int, corner: int) -> int:
+    if way == 1:
+        return left
+    if way == 2:
+        return up
+    if way == 3:
+        return (left + up) // 2
+    return nearest(left, up, corner) if way == 4 else 0
+
+# The first n bytes that a line stands for, whose bytes are what a guess leaves.
+private fn line(way: int, rest: Bytes, above: Bytes, step: int, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    done = line(way, rest, above, step, n - 1)
+    k = n - 1
+    return done + [(byteAt(rest, k) + guess(way, byteAt(done, k - step), byteAt(above, k), byteAt(above, k - step))) % 256]
+
+# The first n lines from a place on, one after the other, each with so many bytes.
+private fn lines(raw: Bytes, at: int, length: int, step: int, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or length <= 0:
+        return ""
+    done = lines(raw, at, length, step, n - 1)
+    from = at + (n - 1) * (length + 1)
+    return done + line(byteAt(raw, from), raw[from + 1:from + 1 + length], done[len(done) - length:], step, length)
+
+# Whether every line of a pass is written in a way that there is.
+private fn areWays(raw: Bytes, at: int, length: int, n: int) -> bool:
+    return all(way(raw, at, length, i) <= 4 for i in range(n))
+
+# How line i of a pass is written.
+private fn way(raw: Bytes, at: int, length: int, i: int) -> int:
+    return byteAt(raw, at + i * (length + 1))
+
+# Pixels
+
+# The sample k of a line.
+private fn sample(s: Bytes, start: int, bits: int, k: int) -> int:
+    if bits == 16:
+        return byteAt(s, start + 2 * k) * 256 + byteAt(s, start + 2 * k + 1)
+    if bits == 8:
+        return byteAt(s, start + k)
+    if bits == 4:
+        return byteAt(s, start + k // 2) // (16 if k % 2 == 0 else 1) % 16
+    if bits == 2:
+        return byteAt(s, start + k // 4) >> (6 - 2 * (k % 4)) & 3
+    return byteAt(s, start + k // 8) >> (7 - k % 8) & 1
+
+# A sample with 8 bits.
+private fn scaled(n: int, bits: int) -> int:
+    if bits == 16:
+        return n // 256
+    if bits == 8:
+        return n
+    if bits == 4:
+        return n * 17
+    return n * 85 if bits == 2 else n * 255
+
+# The 4 bytes of pixel x of a line.
+private fn pixel(h: Header, p: Parts, s: Bytes, start: int, x: int) -> Bytes:
+    a = sample(s, start, h.bits, x * samples(h.kind))
+    b = sample(s, start, h.bits, x * samples(h.kind) + 1)
+    c = sample(s, start, h.bits, x * samples(h.kind) + 2)
+    d = sample(s, start, h.bits, x * samples(h.kind) + 3)
+    one = scaled(a, h.bits)
+    match h.kind:
+        case Gray:
+            return [one, one, one, 0 if p.clear != "" and a == binary.big(p.clear, 0, 2) else 255]
+        case Full:
+            isClear = p.clear != "" and a == binary.big(p.clear, 0, 2) and b == binary.big(p.clear, 2, 2) and c == binary.big(p.clear, 4, 2)
+            return [one, scaled(b, h.bits), scaled(c, h.bits), 0 if isClear else 255]
+        case Listed:
+            return [byteAt(p.colors, a * 3), byteAt(p.colors, a * 3 + 1), byteAt(p.colors, a * 3 + 2), p.clear[a] if 0 <= a < len(p.clear) else 255]
+        case GrayAlpha:
+            return [one, one, one, scaled(b, h.bits)]
+        case FullAlpha:
+            return [one, scaled(b, h.bits), scaled(c, h.bits), scaled(d, h.bits)]
+
+# The lines of pass k.
+private fn passLines(h: Header, raw: Bytes, k: int) -> Bytes:
+    return lines(raw, passStart(h, k), lineLength(h, wide(h, k)), step(h), high(h, k))
+
+private fn pixelAt(h: Header, p: Parts, raw: Bytes, x: int, y: int) -> Bytes:
+    k = passFor(h.laced, x, y)
+    its = passOf(h.laced, k)
+    return pixel(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
+
+# The first n pixels.
+private fn pixels(h: Header, p: Parts, raw: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or h.width <= 0:
+        return ""
+    return pixels(h, p, raw, n - 1) + pixelAt(h, p, raw, (n - 1) % h.width, (n - 1) // h.width)
+
+private fn areAllWays(h: Header, raw: Bytes) -> bool:
+    return all(wide(h, k) <= 0 or areWays(raw, passStart(h, k), lineLength(h, wide(h, k)), high(h, k)) for k in range(passes(h)))
+
+private fn unpacked(why: zlib.Problem) -> Problem:
+    if why is zlib.Cut:
+        return Cut
+    return Damaged if why is zlib.Damaged else Bad
+
+# most is how many pixels there may be, so that a few bytes cannot fill the
+# memory.
+fn read(s: Bytes, most: int) -> Result[image.Image, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
+    h = try header(s)
+    if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
+        return Err(TooLarge)
+    p = try partsFrom(s, 33, Parts("", "", ""))
+    if not isWhole(h, p):
+        return Err(Bad)
+    length = passStart(h, passes(h))
+    match zlib.read(p.packed, length):
+        case Err(why):
+            return Err(unpacked(why))
+        case Ok(raw):
+            if len(raw.data) < length:
+                return Err(Cut)
+            if not areAllWays(h, raw.data):
+                return Err(Bad)
+            return Ok(image.Image(h.width, h.height, pixels(h, p, raw.data, h.width * h.height)))
+
+fn write(p: image.Image) -> s: Bytes:
+    require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
+    ensure len(s) >= 0x1000000000000 or read(s, p.width * p.height) == Ok(p)

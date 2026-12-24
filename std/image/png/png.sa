@@ -1,0 +1,496 @@
+use std.compress.zlib
+use std.encoding.binary
+use std.hash.crc32
+use std.image
+
+const piece = 0x40000000  # no chunk of data is longer
+
+impl write(p: image.Image) -> Bytes:
+    n = p.width * p.height
+    proof:
+        small(p.width, 0x1000000, p.height, 0x1000000)
+    full = opaque(p.pixels, n)
+    size = 3 if full else 4
+    kind: Kind = Full if full else FullAlpha
+    mut plain: Bytes = []
+    if full:
+        plain = colorsOf(p.pixels, n)
+    else:
+        plain.append(p.pixels)
+    length = p.width * size
+    proof:
+        small(length, p.width * 4, p.height, p.height)
+        assert p.height * length == n * size
+        assert p.height * (p.width * 4) == n * 4
+        assert len(plain) == p.height * length
+        bufSmall(p.width, p.height, length)
+        assert p.height * (length + 1) == p.height * length + p.height
+    rows = sieve(plain, length, size, p.height)
+    packed = zlib.write(rows)
+    mut head: Bytes = []
+    head.append(binary.asBig(p.width, 4))
+    head.append(binary.asBig(p.height, 4))
+    head.push(8)
+    head.push(2 if full else 6)
+    head.push(0)
+    head.push(0)
+    head.push(0)
+    if len(packed) >= 0x1000000000000:
+        return packed
+    mut out: Bytes = []
+    out.append(signature)
+    putChunk(mut out, "IHDR", head)
+    putShort(mut out, packed)
+    putChunk(mut out, "IEND", "")
+    proof:
+        if len(out) < 0x1000000000000:
+            h = Header(p.width, p.height, 8, kind, false)
+            assert out == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
+            assert zlib.read(packed, len(rows)) == Ok(zlib.Whole(rows, len(packed)))
+            fileReads(out, h, head, packed)
+            headed = Parts("", "", packed)
+            pictureReads(p, h, headed, size, length, plain, rows)
+            assert isWhole(h, headed)
+            assert passStart(h, passes(h)) == len(rows)
+            assert areAllWays(h, rows)
+            assert pixels(h, headed, rows, n) == p.pixels
+            assert read(out, n) == Ok(p)
+    return out
+
+# Whether every pixel hides what is below it.
+fn opaque(pixels: Bytes, n: int) -> b: bool:
+    require 0 <= n <= 0x1000000000000 and len(pixels) == n * 4
+    ensure b == all(pixels[i * 4 + 3] == 255 for i in range(n))
+    for i in range(n):
+        invariant all(pixels[j * 4 + 3] == 255 for j in range(i))
+        if pixels[i * 4 + 3] != 255:
+            return false
+    return true
+
+# The pixels without the fourth byte.
+fn colorsOf(pixels: Bytes, n: int) -> out: Bytes:
+    require 0 <= n <= 0x100000000 and len(pixels) == n * 4
+    ensure len(out) == n * 3
+    ensure all(all(out[i * 3 + j] == pixels[i * 4 + j] for j in range(3)) for i in range(n))
+    mut out: Bytes = []
+    out.reserve(n * 3)
+    for i in range(n):
+        invariant len(out) == i * 3
+        invariant all(all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i))
+        proof:
+            before = out
+        out.push(pixels[i * 4])
+        out.push(pixels[i * 4 + 1])
+        out.push(pixels[i * 4 + 2])
+        proof:
+            assert all(
+                all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i + 1)
+            ):
+                assert all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)):
+                    if m < i:
+                        assert all(before[m * 3 + t] == pixels[m * 4 + t] for t in range(3))
+                        assert out[m * 3 + j] == before[m * 3 + j]
+                    else:
+                        assert m * 3 == len(before)
+                        assert out[m * 3] == pixels[m * 4] and out[m * 3 + 1] == pixels[m * 4 + 1]
+                        assert out[m * 3 + 2] == pixels[m * 4 + 2]
+    return out
+
+# Every line, each with the way that it is written ahead of it.
+fn sieve(plain: Bytes, length: int, step: int, n: int) -> out: Bytes:
+    require 0 < length <= 0x8000000 and 1 <= step <= 8 and 0 <= n < 0x1000000
+    require len(plain) == n * length and len(plain) < 0x1000000000000
+    ensure len(out) == n * (length + 1)
+    ensure areWays(out, 0, length, n)
+    ensure lines(out, 0, length, step, n) == plain
+    mut out: Bytes = []
+    for r in range(n):
+        invariant len(out) == r * (length + 1)
+        invariant all(way(out, 0, length, j) <= 4 for j in range(r))
+        invariant lines(out, 0, length, step, r) == plain[:r * length]
+        proof:
+            small(r + 1, n, length, length)
+            small(0, r, length, length)
+            small(r, n, length + 1, length + 1)
+            assert (r + 1) * length == r * length + length
+            assert (r + 1) * (length + 1) == r * (length + 1) + length + 1
+            if r > 0:
+                small(1, r, length, length)
+            before = out
+        base = r * length
+        way = bestWay(plain, base, length, step)
+        out.push(way)
+        proof:
+            row = plain[base:base + length]
+            above = plain[base - length:base]
+        for k in range(length):
+            invariant len(out) == r * (length + 1) + 1 + k
+            invariant out == before + [way] + diffs(way, row, above, step, k)
+            v = leftOf(plain, base, length, step, way, k)
+            proof:
+                assert diffs(way, row, above, step, k + 1) == diffs(way, row, above, step, k) + [v]
+            out.push(v)
+        proof:
+            rest = diffs(way, row, above, step, length)
+            sieved(before, out, way, rest, plain, length, step, r)
+            assert all(way(out, 0, length, j) <= 4 for j in range(r + 1)):
+                assert way(out, 0, length, j) == byteAt(out, j * (length + 1))
+                if j < r:
+                    small(j + 1, r, length + 1, length + 1)
+                    assert (j + 1) * (length + 1) == j * (length + 1) + length + 1
+                    assert byteAt(out, j * (length + 1)) == byteAt(before, j * (length + 1))
+                    assert way(before, 0, length, j) <= 4
+                    assert way(before, 0, length, j) == byteAt(before, j * (length + 1))
+                else:
+                    assert out[r * (length + 1)] == way
+    proof:
+        assert plain[:n * length] == plain
+    return out
+
+# The way to write a line that leaves the smallest numbers, as libpng chooses it.
+fn bestWay(plain: Bytes, base: int, length: int, step: int) -> way: int:
+    require 0 <= base
+        and base + length <= len(plain) < 0x1000000000000
+        and 0 <= length <= 0x8000000
+        and 1 <= step <= 8
+    require base == 0 or base >= length
+    ensure 0 <= way <= 4
+    mut best = 0
+    mut least = 0
+    for w in range(5):
+        invariant 0 <= best <= 4
+        mut total = 0
+        for k in range(length):
+            invariant 0 <= total <= k * 256
+            d = leftOf(plain, base, length, step, w, k)
+            total += d if d < 128 else 256 - d
+        if w == 0 or total < least:
+            best = w
+            least = total
+    return best
+
+# What a guess leaves of the first n bytes of a line.
+fn diffs(way: int, row: Bytes, above: Bytes, step: int, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return []
+    k = n - 1
+    return diffs(way, row, above, step, k)
+        + [
+            (
+                byteAt(row, k)
+                    - guess(way, byteAt(row, k - step), byteAt(above, k), byteAt(above, k - step))
+                    + 256
+            )
+                % 256
+        ]
+
+# What is left of byte k of the line that starts at base.
+fn leftOf(plain: Bytes, base: int, length: int, step: int, way: int, k: int) -> d: int:
+    require 0 <= base
+        and base + length <= len(plain) < 0x1000000000000
+        and 0 <= k < length
+        and 1 <= step <= 8
+    require base == 0 or base >= length
+    ensure 0 <= d < 256
+    ensure d
+        == (
+            byteAt(plain[base:base + length], k)
+                - guess(
+                    way,
+                    byteAt(plain[base:base + length], k - step),
+                    byteAt(plain[base - length:base], k),
+                    byteAt(plain[base - length:base], k - step)
+                )
+                + 256
+        )
+            % 256
+    mut left = 0
+    mut up = 0
+    mut corner = 0
+    if k >= step:
+        left = byteOf(plain, base + k - step)
+    if base > 0:
+        up = byteOf(plain, base - length + k)
+        if k >= step:
+            corner = byteOf(plain, base - length + k - step)
+    mut g = 0
+    if way == 1:
+        g = left
+    elif way == 2:
+        g = up
+    elif way == 3:
+        g = (left + up) // 2
+    elif way == 4:
+        g = nearer(left, up, corner)
+    proof:
+        row = plain[base:base + length]
+        above = plain[base - length:base]
+        assert byteAt(row, k) == plain[base + k]
+        assert byteAt(row, k - step) == left
+        if base > 0:
+            assert len(above) == length
+            assert byteAt(above, k) == up
+            assert byteAt(above, k - step) == corner
+        else:
+            assert above == ""
+        assert g == guess(way, left, up, corner)
+    return (byteOf(plain, base + k) - g + 256) % 256
+
+# A line that is added reads back as it was.
+proof sieved(
+    before: Bytes, out: Bytes, way: int, rest: Bytes, plain: Bytes, length: int, step: int, r: int
+):
+    require 0 < length
+        and 1 <= step
+        and 0 <= r
+        and len(before) == r * (length + 1)
+        and (r + 1) * length <= len(plain)
+    require 0 <= way <= 4 and out == before + [way] + rest and all(0 <= b < 256 for b in plain)
+    require rest
+        == diffs(
+            way,
+            plain[r * length:r * length + length],
+            plain[r * length - length:r * length],
+            step,
+            length
+        )
+    require lines(before, 0, length, step, r) == plain[:r * length]
+    ensure lines(out, 0, length, step, r + 1) == plain[:(r + 1) * length]
+    base = r * length
+    small(0, r, length, length)
+    assert (r + 1) * length == base + length
+    row = plain[base:base + length]
+    above = plain[base - length:base]
+    diffsLength(way, row, above, step, length)
+    from = r * (length + 1)
+    linesKept(before, [way] + rest, length, step, r)
+    assert out == before + ([way] + rest)
+    done = lines(out, 0, length, step, r)
+    assert done == plain[:base]
+    assert byteAt(out, from) == way
+    assert out[from + 1:from + 1 + length] == rest
+    if r > 0:
+        small(1, r, length, length)
+        assert done[len(done) - length:] == above
+    else:
+        assert above == "" and done == ""
+    undone(way, row, above, step, length)
+    assert row[:length] == row
+    assert line(way, rest, done[len(done) - length:], step, length) == row
+    assert lines(out, 0, length, step, r + 1)
+        == done + line(way, rest, done[len(done) - length:], step, length)
+    assert plain[:base + length] == plain[:base] + row
+
+proof diffsLength(way: int, row: Bytes, above: Bytes, step: int, n: int):
+    require 0 <= n
+    ensure len(diffs(way, row, above, step, n)) == n
+    decreases n
+    if n > 0:
+        diffsLength(way, row, above, step, n - 1)
+
+proof linesKept(before: Bytes, more: Bytes, length: int, step: int, n: int):
+    require 0 < length and 0 <= n and n * (length + 1) <= len(before)
+    ensure lines(before + more, 0, length, step, n) == lines(before, 0, length, step, n)
+    decreases n
+    if n > 0:
+        small(n - 1, n, length + 1, length + 1)
+        assert n * (length + 1) == (n - 1) * (length + 1) + length + 1
+        linesKept(before, more, length, step, n - 1)
+        from = (n - 1) * (length + 1)
+        s = before + more
+        assert byteAt(s, from) == byteAt(before, from)
+        assert s[from + 1:from + 1 + length] == before[from + 1:from + 1 + length]
+
+proof undone(way: int, row: Bytes, above: Bytes, step: int, n: int):
+    require 0 <= n <= len(row)
+        and 1 <= step
+        and all(0 <= b < 256 for b in row)
+        and all(0 <= b < 256 for b in above)
+    ensure line(way, diffs(way, row, above, step, len(row)), above, step, n) == row[:n]
+    decreases n
+    if n > 0:
+        undone(way, row, above, step, n - 1)
+        k = n - 1
+        rest = diffs(way, row, above, step, len(row))
+        done = line(way, rest, above, step, k)
+        assert done == row[:k]
+        diffsAt(way, row, above, step, len(row), k)
+        left = byteAt(row, k - step)
+        up = byteAt(above, k)
+        corner = byteAt(above, k - step)
+        assert byteAt(done, k - step) == left
+        assert 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
+        g = guess(way, left, up, corner)
+        assert 0 <= g < 256
+        x = row[k]
+        assert byteAt(rest, k) == (x - g + 256) % 256
+        assert ((x - g + 256) % 256 + g) % 256 == x
+        assert line(way, rest, above, step, n) == done + [x]
+        assert row[:n] == row[:k] + [x]
+
+proof diffsAt(way: int, row: Bytes, above: Bytes, step: int, n: int, k: int):
+    require 0 <= k < n
+    ensure byteAt(diffs(way, row, above, step, n), k)
+        == (
+            byteAt(row, k)
+                - guess(way, byteAt(row, k - step), byteAt(above, k), byteAt(above, k - step))
+                + 256
+        )
+            % 256
+    decreases n
+    diffsLength(way, row, above, step, n - 1)
+    if k < n - 1:
+        diffsAt(way, row, above, step, n - 1, k)
+        diffsLength(way, row, above, step, n)
+
+# The header and the parts of the file that is written.
+proof fileReads(s: Bytes, h: Header, head: Bytes, packed: Bytes):
+    require 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000 and h.bits == 8 and not h.laced
+    require h.kind is Full or h.kind is FullAlpha
+    require head
+        == binary.asBig(h.width, 4)
+            + binary.asBig(h.height, 4)
+            + [8, 2 if h.kind is Full else 6, 0, 0, 0]
+    require s == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
+    ensure header(s) == Ok(h)
+    ensure partsFrom(s, 33, Parts("", "", "")) == Ok(Parts("", "", packed))
+    wide = binary.asBig(h.width, 4)
+    tall = binary.asBig(h.height, 4)
+    assert len(head) == 13
+    first = framed("IHDR", head)
+    middle = idats(packed)
+    last = framed("IEND", "")
+    assert len(first) == 25 and len(last) == 12
+    assert s[:8] == signature
+    assert s[8:33] == first
+    chunkReads(s, 8, "IHDR", head)
+    binary.comesBack(h.width, 4)
+    binary.comesBack(h.height, 4)
+    assert all(head[0 + i] == wide[0 + i] for i in range(4))
+    binary.bigSame(head, 0, wide, 0, 4)
+    assert all(head[4 + i] == tall[0 + i] for i in range(4))
+    binary.bigSame(head, 4, tall, 0, 4)
+    assert head[8] == 8 and head[10] == 0 and head[11] == 0 and head[12] == 0
+    assert head[9] == (2 if h.kind is Full else 6)
+    if h.kind is Full:
+        assert head[9] == 2
+        assert kindOf(head[9]) == Some(h.kind)
+    else:
+        assert head[9] == 6
+        assert kindOf(head[9]) == Some(h.kind)
+    assert chunkAt(s, 8) == Ok(Chunk("IHDR", head, 33))
+    assert binary.big(head, 0, 4) == h.width and binary.big(head, 4, 4) == h.height
+    assert fits(h.kind, 8)
+    assert header(s) == Ok(Header(h.width, h.height, 8, h.kind, false))
+    assert h == Header(h.width, h.height, 8, h.kind, false)
+    at = 33 + len(middle)
+    assert s == signature + first + middle + last
+    between(signature + first, middle, last)
+    between(signature, first, middle + last)
+    assert s[33:at] == middle
+    idatsRead(s, 33, packed, Parts("", "", ""))
+    got = Parts("", "", packed)
+    assert Parts("", "", "").with(packed = "" + packed) == got
+    assert s[at:at + 12] == last
+    chunkReads(s, at, "IEND", "")
+    assert partsFrom(s, at, got) == Ok(got)
+
+proof between(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+    pass
+
+# The lines of the file that is written give the pixels of the picture.
+proof pictureReads(
+    p: image.Image, h: Header, q: Parts, size: int, length: int, plain: Bytes, rows: Bytes
+):
+    require 0 < p.width < 0x1000000
+        and 0 < p.height < 0x1000000
+        and h == Header(p.width, p.height, 8, h.kind, false)
+    require q.clear == ""
+    require h.kind is Full and size == 3 or h.kind is FullAlpha and size == 4
+    require length == p.width * size
+        and len(plain) == p.height * length
+        and len(rows) == p.height * (length + 1)
+    require len(p.pixels) == p.width * p.height * 4 and len(p.pixels) == p.width * p.height * 4
+    require h.kind is FullAlpha and plain == p.pixels
+        or h.kind is Full
+            and all(p.pixels[i * 4 + 3] == 255 for i in range(p.width * p.height))
+            and all(
+                all(plain[i * 3 + j] == p.pixels[i * 4 + j] for j in range(3))
+                for i in range(p.width * p.height)
+            )
+    require areWays(rows, 0, length, p.height) and lines(rows, 0, length, size, p.height) == plain
+    ensure passStart(h, passes(h)) == len(rows)
+    ensure areAllWays(h, rows)
+    ensure pixels(h, q, rows, p.width * p.height) == p.pixels
+    assert wide(h, 0) == p.width and high(h, 0) == p.height
+    assert samples(h.kind) == size and step(h) == size
+    assert lineLength(h, p.width) == length
+    assert passStart(h, 0) == 0
+    assert passStart(h, 1) == passStart(h, 0) + passLength(h, 0)
+    assert passLines(h, rows, 0) == plain
+    small(p.width, p.width, p.height, p.height)
+    picture(p, h, q, size, length, plain, rows, p.width * p.height)
+    assert p.pixels[:p.width * p.height * 4] == p.pixels
+
+proof picture(
+    p: image.Image, h: Header, q: Parts, size: int, length: int, plain: Bytes, rows: Bytes, n: int
+):
+    require 0 < p.width
+        and 0 < p.height
+        and h == Header(p.width, p.height, 8, h.kind, false)
+        and q.clear == ""
+    require h.kind is Full and size == 3 or h.kind is FullAlpha and size == 4
+    require length == p.width * size and len(plain) == p.height * length
+    require len(p.pixels) == p.width * p.height * 4 and 0 <= n <= p.width * p.height
+    require h.kind is FullAlpha and plain == p.pixels
+        or h.kind is Full
+            and all(p.pixels[i * 4 + 3] == 255 for i in range(p.width * p.height))
+            and all(
+                all(plain[i * 3 + j] == p.pixels[i * 4 + j] for j in range(3))
+                for i in range(p.width * p.height)
+            )
+    require passLines(h, rows, 0) == plain and lineLength(h, p.width) == length
+    ensure pixels(h, q, rows, n) == p.pixels[:n * 4]
+    decreases n
+    if n > 0:
+        picture(p, h, q, size, length, plain, rows, n - 1)
+        m = n - 1
+        x = m % p.width
+        y = m // p.width
+        assert m == y * p.width + x and 0 <= x < p.width and 0 <= y
+        if y >= p.height:
+            small(p.height, y, p.width, p.width)
+        assert y < p.height
+        start = y * length
+        assert start + x * size == m * size
+        small(m + 1, p.width * p.height, size, size)
+        assert p.height * length == p.width * p.height * size
+        flat(h, q, rows, x, y, length)
+        assert pixelAt(h, q, rows, x, y) == pixel(h, q, plain, start, x)
+        four = p.pixels[m * 4:m * 4 + 4]
+        assert samples(h.kind) == size
+        assert sample(plain, start, 8, x * size) == plain[m * size]
+        assert y * length + x * size + 1 == m * size + 1
+        assert byteAt(plain, start + x * size + 1) == plain[m * size + 1]
+        assert sample(plain, start, 8, x * size + 1) == plain[m * size + 1]
+        assert y * length + x * size + 2 == m * size + 2
+        assert byteAt(plain, start + x * size + 2) == plain[m * size + 2]
+        assert sample(plain, start, 8, x * size + 2) == plain[m * size + 2]
+        if h.kind is Full:
+            assert all(plain[m * 3 + j] == p.pixels[m * 4 + j] for j in range(3))
+            assert plain[m * 3 + 0] == p.pixels[m * 4 + 0]
+                and plain[m * 3 + 1] == p.pixels[m * 4 + 1]
+            assert plain[m * 3 + 2] == p.pixels[m * 4 + 2] and p.pixels[m * 4 + 3] == 255
+            assert pixel(h, q, plain, start, x)
+                == [plain[m * 3], plain[m * 3 + 1], plain[m * 3 + 2], 255]
+        else:
+            assert sample(plain, start, 8, x * size + 3) == plain[m * size + 3]
+            assert pixel(h, q, plain, start, x)
+                == [plain[m * 4], plain[m * 4 + 1], plain[m * 4 + 2], plain[m * 4 + 3]]
+        assert four
+            == [p.pixels[m * 4], p.pixels[m * 4 + 1], p.pixels[m * 4 + 2], p.pixels[m * 4 + 3]]
+        assert pixel(h, q, plain, start, x) == four
+        assert pixels(h, q, rows, n) == pixels(h, q, rows, m) + pixelAt(h, q, rows, x, y)
+        assert p.pixels[:n * 4] == p.pixels[:m * 4] + four

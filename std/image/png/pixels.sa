@@ -1,0 +1,276 @@
+use std.encoding.binary
+
+# The picture that is not laced, row by row.
+fn straight(h: Header, p: Parts, raw: Bytes) -> out: Bytes:
+    require not h.laced and 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000
+    require h.width * h.height < 0x100000000 and fits(h.kind, h.bits) and isWhole(h, p)
+    require passStart(h, 1) <= len(raw) < 0x1000000000000 and areAllWays(h, raw)
+    ensure out == pixels(h, p, raw, h.width * h.height)
+    proof:
+        small(h.width * samples(h.kind), 0x4000000, h.bits, 16)
+        assert wide(h, 0) == h.width and high(h, 0) == h.height and passStart(h, 0) == 0
+        assert areWays(raw, passStart(h, 0), lineLength(h, wide(h, 0)), high(h, 0))
+        assert passStart(h, 1) == passStart(h, 0) + passLength(h, 0)
+        assert passLength(h, 0) == h.height * (lineLength(h, h.width) + 1)
+    length = lengthOf(h, h.width)
+    buf = unfilter(raw, 0, length, stepOf(h), h.height)
+    proof:
+        small(h.width, 0x1000000, h.height, 0x1000000)
+        bufSmall(h.width, h.height, length)
+        assert passLines(h, raw, 0) == buf[length:]
+    n = h.width * h.height
+    mut out: Bytes = []
+    out.reserve(n * 4)
+    table = listedTable(h, p)
+    for y in range(h.height):
+        invariant out == pixels(h, p, raw, y * h.width) and len(out) == y * h.width * 4
+        proof:
+            small(y, h.height, h.width, h.width)
+            small(y + 1, h.height, h.width, h.width)
+            small(y + 1, h.height, length, length)
+            assert (y + 1) * h.width == y * h.width + h.width
+            assert (y + 2) * length == (y + 1) * length + length
+            before = out
+        base = (y + 1) * length
+        if h.bits == 8 and h.kind is FullAlpha:
+            fullAlphaRow(mut out, h, p, buf, base, h.width)
+        elif h.bits == 8 and h.kind is Full and len(p.clear) == 0:
+            fullRow(mut out, h, p, buf, base, h.width)
+        elif h.bits == 8 and h.kind is Gray and len(p.clear) == 0:
+            grayRow(mut out, h, p, buf, base, h.width)
+        elif h.bits == 8 and h.kind is Listed:
+            listedRow(mut out, h, p, table, buf, base, h.width)
+        else:
+            anyRow(mut out, h, p, buf, base, h.width)
+        proof:
+            rowPixels(h, p, raw, buf, length, y, h.width)
+            rowLength(h, p, buf, base, h.width)
+            assert out == before + rowOf(h, p, buf, base, h.width)
+            assert (y + 1) * h.width * 4 == y * h.width * 4 + h.width * 4
+    return out
+
+# The lines of a picture of so many pixels are short of what code can count.
+proof bufSmall(w: int, high: int, length: int):
+    require 0 <= w < 0x1000000
+        and 0 <= high < 0x1000000
+        and w * high < 0x100000000
+        and 0 <= length <= w * 8
+    ensure 0 <= (high + 1) * length < 0x1000000000000
+    small(high + 1, high + 1, length, w * 8)
+    assert (high + 1) * (w * 8) == w * high * 8 + w * 8
+
+# The colors of all 256 numbers that a byte of a listed picture can be.
+fn listedTable(h: Header, p: Parts) -> t: Bytes:
+    ensure len(t) == 1024
+    ensure all(all(t[a * 4 + j] == entry(p, a)[j] for j in range(4)) for a in range(256))
+    mut t: Bytes = []
+    for a in range(256):
+        invariant len(t) == a * 4
+        invariant all(all(t[b * 4 + j] == entry(p, b)[j] for j in range(4)) for b in range(a))
+        clear = p.clear[a] if a < len(p.clear) else 255
+        proof:
+            before = t
+        t.push(byteOf(p.colors, a * 3))
+        t.push(byteOf(p.colors, a * 3 + 1))
+        t.push(byteOf(p.colors, a * 3 + 2))
+        t.push(clear)
+        proof:
+            assert t == before + entry(p, a)
+            assert all(all(t[b * 4 + j] == entry(p, b)[j] for j in range(4)) for b in range(a + 1)):
+                assert all(t[b * 4 + j] == entry(p, b)[j] for j in range(4)):
+                    if b < a:
+                        assert t[b * 4 + j] == before[b * 4 + j]
+    return t
+
+fn entry(p: Parts, a: int) -> Bytes:
+    return [
+        byteAt(p.colors, a * 3),
+        byteAt(p.colors, a * 3 + 1),
+        byteAt(p.colors, a * 3 + 2),
+        p.clear[a] if 0 <= a < len(p.clear) else 255
+    ]
+
+fn fullAlphaRow(mut out: Bytes, h: Header, p: Parts, buf: Bytes, base: int, w: int):
+    require h.bits == 8 and h.kind is FullAlpha
+    require 0 <= w < 0x1000000 and 0 <= base and base + w * 4 <= len(buf)
+    ensure out == old(out) + rowOf(h, p, buf, base, w)
+    proof:
+        copied(h, p, buf, base, w)
+    out.append(buf[base:base + w * 4])
+
+proof copied(h: Header, p: Parts, s: Bytes, start: int, n: int):
+    require h.bits == 8
+        and h.kind is FullAlpha
+        and 0 <= n
+        and 0 <= start
+        and start + n * 4 <= len(s)
+    ensure rowOf(h, p, s, start, n) == s[start:start + n * 4]
+    decreases n
+    if n > 0:
+        copied(h, p, s, start, n - 1)
+        at = start + (n - 1) * 4
+        assert pixel(h, p, s, start, n - 1) == [s[at], s[at + 1], s[at + 2], s[at + 3]]
+        assert s[start:start + n * 4] == s[start:at] + [s[at], s[at + 1], s[at + 2], s[at + 3]]
+
+fn fullRow(mut out: Bytes, h: Header, p: Parts, buf: Bytes, base: int, w: int):
+    require h.bits == 8 and h.kind is Full and len(p.clear) == 0
+    require 0 <= w < 0x1000000 and 0 <= base and base + w * 3 <= len(buf) < 0x1000000000000
+    ensure out == old(out) + rowOf(h, p, buf, base, w)
+    proof:
+        start = out
+    for x in range(w):
+        invariant out == start + rowOf(h, p, buf, base, x)
+        at = base + x * 3
+        proof:
+            before = out
+            assert samples(h.kind) == 3
+            assert sample(buf, base, 8, x * 3) == buf[at]
+            assert sample(buf, base, 8, x * 3 + 1) == buf[at + 1]
+            assert sample(buf, base, 8, x * 3 + 2) == buf[at + 2]
+            assert pixel(h, p, buf, base, x) == [buf[at], buf[at + 1], buf[at + 2], 255]
+        out.push(buf[at])
+        out.push(buf[at + 1])
+        out.push(buf[at + 2])
+        out.push(255)
+        proof:
+            assert out == before + pixel(h, p, buf, base, x)
+
+fn grayRow(mut out: Bytes, h: Header, p: Parts, buf: Bytes, base: int, w: int):
+    require h.bits == 8 and h.kind is Gray and len(p.clear) == 0
+    require 0 <= w < 0x1000000 and 0 <= base and base + w <= len(buf) < 0x1000000000000
+    ensure out == old(out) + rowOf(h, p, buf, base, w)
+    proof:
+        start = out
+    for x in range(w):
+        invariant out == start + rowOf(h, p, buf, base, x)
+        v = buf[base + x]
+        proof:
+            before = out
+            assert samples(h.kind) == 1
+            assert sample(buf, base, 8, x * 1) == v
+            assert pixel(h, p, buf, base, x) == [v, v, v, 255]
+        out.push(v)
+        out.push(v)
+        out.push(v)
+        out.push(255)
+        proof:
+            assert out == before + pixel(h, p, buf, base, x)
+
+fn listedRow(mut out: Bytes, h: Header, p: Parts, table: Bytes, buf: Bytes, base: int, w: int):
+    require h.bits == 8 and h.kind is Listed and len(table) == 1024
+    require all(all(table[a * 4 + j] == entry(p, a)[j] for j in range(4)) for a in range(256))
+    require 0 <= w < 0x1000000 and 0 <= base and base + w <= len(buf) < 0x1000000000000
+    ensure out == old(out) + rowOf(h, p, buf, base, w)
+    proof:
+        start = out
+    for x in range(w):
+        invariant out == start + rowOf(h, p, buf, base, x)
+        a = buf[base + x]
+        at = a * 4
+        proof:
+            before = out
+            assert samples(h.kind) == 1
+            assert sample(buf, base, 8, x * 1) == a
+            assert pixel(h, p, buf, base, x) == entry(p, a)
+            assert table[a * 4 + 0] == entry(p, a)[0] and table[a * 4 + 1] == entry(p, a)[1]
+            assert table[a * 4 + 2] == entry(p, a)[2] and table[a * 4 + 3] == entry(p, a)[3]
+        out.push(table[at])
+        out.push(table[at + 1])
+        out.push(table[at + 2])
+        out.push(table[at + 3])
+        proof:
+            assert out == before + pixel(h, p, buf, base, x)
+
+fn anyRow(mut out: Bytes, h: Header, p: Parts, buf: Bytes, base: int, w: int):
+    require 0 <= base <= len(buf) < 0x1000000000000
+        and 0 <= w < 0x1000000
+        and fits(h.kind, h.bits)
+        and isWhole(h, p)
+    ensure out == old(out) + rowOf(h, p, buf, base, w)
+    proof:
+        start = out
+    for x in range(w):
+        invariant out == start + rowOf(h, p, buf, base, x)
+        proof:
+            small(x, w, 1, 1)
+        pixelInto(mut out, h, p, buf, base, x)
+
+# The pixels of a row of a picture that is not laced are those of its line.
+proof rowPixels(h: Header, p: Parts, raw: Bytes, buf: Bytes, length: int, y: int, n: int):
+    require not h.laced and 0 < h.width and 0 <= y < h.height and 0 <= n <= h.width
+    require length == lineLength(h, h.width)
+        and 0 <= length
+        and passLines(h, raw, 0) == buf[length:]
+    require length <= len(buf)
+    ensure pixels(h, p, raw, y * h.width + n)
+        == pixels(h, p, raw, y * h.width) + rowOf(h, p, buf, (y + 1) * length, n)
+    decreases n
+    if n > 0:
+        rowPixels(h, p, raw, buf, length, y, n - 1)
+        small(0, y, h.width, h.width)
+        small(0, y, length, length)
+        m = y * h.width + n - 1
+        divides(y, h.width, n - 1)
+        flat(h, p, raw, n - 1, y, length)
+        shifted(h, p, buf, length, y * length, n - 1)
+        assert (y + 1) * length == length + y * length
+        assert pixels(h, p, raw, m + 1) == pixels(h, p, raw, m) + pixelAt(h, p, raw, n - 1, y)
+
+proof divides(y: int, w: int, x: int):
+    require 0 <= y and 0 <= x < w
+    ensure (y * w + x) % w == x and (y * w + x) // w == y
+    n = y * w + x
+    q = n // w
+    r = n % w
+    assert n == q * w + r and 0 <= r < w
+    if q < y:
+        small(q + 1, y, w, w)
+        assert (q + 1) * w == q * w + w
+    elif q > y:
+        small(y + 1, q, w, w)
+        assert (y + 1) * w == y * w + w
+
+# A pixel of a picture that is not laced is in the line of its row.
+proof flat(h: Header, p: Parts, raw: Bytes, x: int, y: int, length: int):
+    require not h.laced
+        and 0 <= x < h.width
+        and 0 <= y < h.height
+        and length == lineLength(h, h.width)
+    ensure pixelAt(h, p, raw, x, y) == pixel(h, p, passLines(h, raw, 0), y * length, x)
+    assert passFor(h.laced, x, y) == 0
+    its = passOf(h.laced, 0)
+    assert its == Pass(0, 0, 1, 1)
+    assert wide(h, 0) == h.width
+    assert y // its.down == y and x // its.right == x
+
+# A pixel of a line that starts later in longer bytes is the same.
+proof shifted(h: Header, p: Parts, s: Bytes, skip: int, start: int, x: int):
+    require 0 <= skip <= len(s) and 0 <= start and 0 <= x
+    ensure pixel(h, p, s, skip + start, x) == pixel(h, p, s[skip:], start, x)
+    k = x * samples(h.kind)
+    small(0, x, samples(h.kind), samples(h.kind))
+    sameSample(h.bits, s, skip, start, k)
+    sameSample(h.bits, s, skip, start, k + 1)
+    sameSample(h.bits, s, skip, start, k + 2)
+    sameSample(h.bits, s, skip, start, k + 3)
+
+proof sameSample(bits: int, s: Bytes, skip: int, start: int, k: int):
+    require 0 <= skip <= len(s) and 0 <= start and 0 <= k
+    ensure sample(s, skip + start, bits, k) == sample(s[skip:], start, bits, k)
+    rest = s[skip:]
+    assert all(byteAt(rest, i) == byteAt(s, skip + i) for i in range(start + 2 * k + 2))
+
+proof rowLength(h: Header, p: Parts, s: Bytes, start: int, n: int):
+    require 0 <= n
+    ensure len(rowOf(h, p, s, start, n)) == n * 4
+    decreases n
+    if n > 0:
+        rowLength(h, p, s, start, n - 1)
+        four(h, p, s, start, n - 1)
+
+# The first n pixels of a line.
+fn rowOf(h: Header, p: Parts, s: Bytes, start: int, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return []
+    return rowOf(h, p, s, start, n - 1) + pixel(h, p, s, start, n - 1)

@@ -1,0 +1,267 @@
+use std.compress.zlib
+use std.encoding.binary
+use std.hash.crc32
+use std.image
+
+impl header(s: Bytes) -> Result[Header, Problem]:
+    if len(s) < 8:
+        return Err(Cut)
+    if s[:8] != signature:
+        return Err(Bad)
+    n = try lengthAt(s, 8)
+    proof:
+        assert chunkAt(s, 8) == Ok(Chunk(s[12:16], s[16:16 + n], 20 + n))
+    if s[12:16] != "IHDR" or n != 13:
+        return Err(Bad)
+    data = s[16:29]
+    width = binary.big(data, 0, 4)
+    height = binary.big(data, 4, 4)
+    if width <= 0 or width >= 0x80000000 or height <= 0 or height >= 0x80000000:
+        return Err(Bad)
+    if data[10] != 0 or data[11] != 0 or not (0 <= data[12] <= 1):
+        return Err(Bad)
+    match kindOf(data[9]):
+        case Some(kind):
+            if not fits(kind, data[8]):
+                return Err(Bad)
+            return Ok(Header(width, height, data[8], kind, data[12] == 1))
+        case None:
+            return Err(Bad)
+
+# How much data the chunk at a place has, if the chunk is whole and its sum right.
+fn lengthAt(s: Bytes, at: int) -> r: Result[int, Problem]:
+    require 0 <= at <= len(s) and at <= 0x1000000000000
+    ensure r is Ok or chunkAt(s, at) == Err(r.why)
+    ensure r is Err or 0 <= r.value and at + 12 + r.value <= len(s)
+    ensure r is Err
+        or chunkAt(s, at)
+            == Ok(Chunk(s[at + 4:at + 8], s[at + 8:at + 8 + r.value], at + 12 + r.value))
+    if at + 12 > len(s):
+        return Err(Cut)
+    n = binary.big(s, at, 4)
+    if n < 0 or n >= 0x80000000:
+        return Err(Bad)
+    if at + 12 + n > len(s):
+        return Err(Cut)
+    if crc32.sum(s[at + 4:at + 8 + n]) != binary.big(s, at + 8 + n, 4):
+        return Err(Damaged)
+    return Ok(n)
+
+impl read(s: Bytes, most: int) -> Result[image.Image, Problem]:
+    h = try header(s)
+    proof:
+        headerSizes(s)
+    if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
+        return Err(TooLarge)
+    p = try parts(s)
+    if not isWhole(h, p):
+        return Err(Bad)
+    proof:
+        bounded(h)
+    length = startOf(h, passes(h))
+    match take zlib.read(p.packed, length):
+        case Err(why):
+            return Err(unpacked(why))
+        case Ok(whole):
+            mut w = whole
+            if len(w.data) < length:
+                return Err(Cut)
+            if not allFit(h, w.data):
+                return Err(Bad)
+            raw = w.data.replace([])
+            mut out: Bytes = []
+            if h.laced:
+                out = laced(h, p, raw)
+            else:
+                out = straight(h, p, raw)
+            proof:
+                pixelsLength(h, p, raw, h.width * h.height)
+            return Ok(image.Image(h.width, h.height, out))
+
+proof headerSizes(s: Bytes):
+    require header(s) is Ok
+    ensure 0 < header(s).value.width < 0x80000000 and 0 < header(s).value.height < 0x80000000
+    ensure fits(header(s).value.kind, header(s).value.bits) and len(s) >= 33
+    pass
+
+# All parts of the file, taken one after the other.
+fn parts(s: Bytes) -> r: Result[Parts, Problem]:
+    require 33 <= len(s) < 0x1000000000000
+    ensure r == partsFrom(s, 33, Parts("", "", ""))
+    ensure r is Err or len(r.value.packed) <= len(s)
+    mut colors: Bytes = []
+    mut clear: Bytes = []
+    mut packed: Bytes = []
+    mut at = 33
+    while true:
+        invariant 33 <= at <= len(s) and len(packed) <= at
+        invariant partsFrom(s, at, Parts(colors, clear, packed))
+            == partsFrom(s, 33, Parts("", "", ""))
+        decreases len(s) - at
+        size = try lengthAt(s, at)
+        name = s[at + 4:at + 8]
+        data = s[at + 8:at + 8 + size]
+        end = at + 12 + size
+        proof:
+            got = Parts(colors, clear, packed)
+            c = Chunk(s[at + 4:at + 8], s[at + 8:at + 8 + size], at + 12 + size)
+            assert chunkAt(s, at) == Ok(c)
+        if name == "IEND":
+            return Ok(Parts(colors, clear, packed))
+        if name == "IDAT":
+            packed.append(data)
+            proof:
+                assert Parts(colors, clear, packed) == got.with(packed = got.packed + data)
+        elif name == "PLTE":
+            if len(data) % 3 != 0
+                    or len(data) == 0
+                    or len(data) > 768
+                    or len(colors) != 0
+                    or len(packed) != 0:
+                return Err(Bad)
+            proof:
+                assert colors == "" and colors + data == data
+            colors.append(data)
+            proof:
+                assert colors == data
+                assert Parts(colors, clear, packed) == got.with(colors = data)
+        elif name == "tRNS":
+            if len(clear) != 0 or len(packed) != 0:
+                return Err(Bad)
+            proof:
+                assert clear == "" and clear + data == data
+            clear.append(data)
+            proof:
+                assert clear == data
+                assert Parts(colors, clear, packed) == got.with(clear = data)
+        elif byteAt(name, 0) & 32 == 0:
+            return Err(Bad)
+        at = end
+
+# The sizes of a picture that is not too large are small enough to count with.
+proof bounded(h: Header):
+    require 0 <= h.width < 0x1000000 and 0 <= h.height < 0x1000000
+    require h.width * h.height < 0x100000000 and fits(h.kind, h.bits)
+    ensure 0 <= passStart(h, passes(h)) < 0x1000000000000
+    ensure all(
+        0 <= passStart(h, k) and passStart(h, k) + passLength(h, k) <= passStart(h, passes(h))
+        for k in range(passes(h))
+    )
+    ensure all(0 <= wide(h, k) <= h.width and 0 <= high(h, k) <= h.height for k in range(passes(h)))
+    assert all(0 <= wide(h, k) <= h.width and 0 <= high(h, k) <= h.height for k in range(7)):
+        passSize(h, k)
+    assert all(0 <= passLength(h, k) <= 0x1000000000 for k in range(7)):
+        passSize(h, k)
+        lengthBound(h, k)
+    assert passStart(h, 0) == 0
+    assert passStart(h, 1) == passStart(h, 0) + passLength(h, 0)
+    assert passStart(h, 2) == passStart(h, 1) + passLength(h, 1)
+    assert passStart(h, 3) == passStart(h, 2) + passLength(h, 2)
+    assert passStart(h, 4) == passStart(h, 3) + passLength(h, 3)
+    assert passStart(h, 5) == passStart(h, 4) + passLength(h, 4)
+    assert passStart(h, 6) == passStart(h, 5) + passLength(h, 5)
+    assert passStart(h, 7) == passStart(h, 6) + passLength(h, 6)
+    assert all(
+        0 <= passStart(h, k) and passStart(h, k) + passLength(h, k) <= passStart(h, passes(h))
+        for k in range(passes(h))
+    ):
+        startsGrow(h, k, k)
+        startsGrow(h, k + 1, passes(h))
+        assert passStart(h, k + 1) == passStart(h, k) + passLength(h, k)
+
+proof passSize(h: Header, k: int):
+    require 0 <= h.width and 0 <= h.height and 0 <= k < 7
+    require not h.laced or true
+    ensure 0 <= wide(h, k) <= h.width and 0 <= high(h, k) <= h.height
+    its = passOf(h.laced, k)
+    countBound(h.width, its.x, its.right)
+    countBound(h.height, its.y, its.down)
+
+proof countBound(n: int, start: int, every: int):
+    require 0 <= n and 0 <= start and 0 < every
+    ensure 0 <= count(n, start, every) <= n
+
+proof lengthBound(h: Header, k: int):
+    require 0 <= h.width < 0x1000000 and 0 <= h.height < 0x1000000 and fits(h.kind, h.bits)
+    require h.width * h.height < 0x100000000
+        and 0 <= wide(h, k) <= h.width
+        and 0 <= high(h, k) <= h.height
+    ensure 0 <= passLength(h, k) <= 0x1000000000
+    w = wide(h, k)
+    small(w, w, samples(h.kind), 4)
+    small(w * samples(h.kind), w * 4, h.bits, 16)
+    assert 0 <= lineLength(h, w) <= w * 8
+    small(high(h, k), h.height, lineLength(h, w) + 1, h.width * 8 + 1)
+    assert h.height * (h.width * 8 + 1) == h.width * h.height * 8 + h.height
+
+proof startsGrow(h: Header, k: int, n: int):
+    require 0 <= k <= n <= 7 and all(passLength(h, j) >= 0 for j in range(7))
+    ensure 0 <= passStart(h, k) <= passStart(h, n)
+    decreases n
+    if n > k:
+        startsGrow(h, k, n - 1)
+        assert passStart(h, n) == passStart(h, n - 1) + passLength(h, n - 1)
+    elif k > 0:
+        startsGrow(h, k - 1, k - 1)
+        assert passStart(h, k) == passStart(h, k - 1) + passLength(h, k - 1)
+
+fn allFit(h: Header, raw: Bytes) -> b: bool:
+    require 0 <= h.width < 0x1000000 and 0 <= h.height < 0x1000000
+    require h.width * h.height < 0x100000000 and fits(h.kind, h.bits)
+    ensure b == areAllWays(h, raw)
+    proof:
+        bounded(h)
+    for k in range(passes(h)):
+        invariant all(
+            wide(h, j) <= 0 or areWays(raw, passStart(h, j), lineLength(h, wide(h, j)), high(h, j))
+            for j in range(k)
+        )
+        proof:
+            passSize(h, k)
+            small(wide(h, k) * samples(h.kind), 0x4000000, h.bits, 16)
+            assert passStart(h, k) + passLength(h, k) <= passStart(h, passes(h))
+        w = wideOf(h, k)
+        if w > 0:
+            if not waysFit(raw, startOf(h, k), lengthOf(h, w), highOf(h, k)):
+                return false
+    return true
+
+fn waysFit(raw: Bytes, at: int, length: int, n: int) -> b: bool:
+    require 0 <= at <= 0x1000000000000 and 0 <= length <= 0x10000000 and 0 <= n < 0x1000000
+    ensure b == areWays(raw, at, length, n)
+    for i in range(n):
+        invariant all(way(raw, at, length, j) <= 4 for j in range(i))
+        proof:
+            small(i, n, length + 1, 0x10000001)
+            assert way(raw, at, length, i) == byteAt(raw, at + i * (length + 1))
+        if byteAt(raw, at + i * (length + 1)) > 4:
+            return false
+    return true
+
+proof pixelsLength(h: Header, p: Parts, raw: Bytes, n: int):
+    require 0 <= n and 0 < h.width
+    ensure len(pixels(h, p, raw, n)) == n * 4
+    decreases n
+    if n > 0:
+        pixelsLength(h, p, raw, n - 1)
+        fourBytes(h, p, raw, (n - 1) % h.width, (n - 1) // h.width)
+
+proof fourBytes(h: Header, p: Parts, raw: Bytes, x: int, y: int):
+    ensure len(pixelAt(h, p, raw, x, y)) == 4
+    k = passFor(h.laced, x, y)
+    its = passOf(h.laced, k)
+    four(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
+
+proof four(h: Header, p: Parts, s: Bytes, start: int, x: int):
+    ensure len(pixel(h, p, s, start, x)) == 4
+    match h.kind:
+        case Gray:
+            pass
+        case Full:
+            pass
+        case Listed:
+            pass
+        case GrayAlpha:
+            pass
+        case FullAlpha:
+            pass

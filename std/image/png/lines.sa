@@ -1,0 +1,241 @@
+# Taking the guesses out of the lines, one line after the other.
+
+# The lines of a pass, with a line of zeros ahead, so that every line has one above.
+fn unfilter(raw: Bytes, at: int, length: int, step: int, n: int) -> out: Bytes:
+    require 0 < length <= 0x10000000 and 1 <= step <= 8 and 0 <= n < 0x1000000
+    require 0 <= at and at + n * (length + 1) <= len(raw) and len(raw) < 0x1000000000000
+    require areWays(raw, at, length, n)
+    ensure len(out) == (n + 1) * length
+    ensure out[length:] == lines(raw, at, length, step, n) and out[:length] == zerosOf(length)
+    proof:
+        small(n + 1, 0x1000000, length, 0x10000001)
+    mut got = zeros(length)
+    got.reserve((n + 1) * length)
+    proof:
+        start = got
+        sameZeros(start, length)
+    for r in range(n):
+        invariant len(got) == (r + 1) * length
+        invariant got == start + lines(raw, at, length, step, r)
+        proof:
+            small(r, n, length + 1, length + 1)
+            small(r + 1, n, length + 1, length + 1)
+            assert (r + 1) * (length + 1) == r * (length + 1) + length + 1
+            assert (r + 2) * length == (r + 1) * length + length
+            before = got
+        from = at + r * (length + 1)
+        proof:
+            assert way(raw, at, length, r) <= 4
+            assert way(raw, at, length, r) == byteAt(raw, from)
+        unline(mut got, raw, from, length, step)
+        proof:
+            done = lines(raw, at, length, step, r)
+            rest = raw[from + 1:from + 1 + length]
+            way = byteAt(raw, from)
+            if r == 0:
+                assert done == ""
+                lineNoAbove(
+                    way,
+                    rest,
+                    before[len(before) - length:],
+                    done[len(done) - length:],
+                    step,
+                    length
+                )
+            else:
+                assert lines(raw, at, length, step, r) == done
+                linesLength(raw, at, length, step, r)
+                assert len(done) == r * length
+                small(1, r, length, length)
+                assert before[len(before) - length:] == done[len(done) - length:]
+            assert lines(raw, at, length, step, r + 1)
+                == done + line(way, rest, done[len(done) - length:], step, length)
+            assert got == start + lines(raw, at, length, step, r + 1)
+    proof:
+        linesLength(raw, at, length, step, n)
+        assert got[length:] == lines(raw, at, length, step, n)
+        assert got[:length] == start
+    return got
+
+fn zerosOf(n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return []
+    return zerosOf(n - 1) + [0]
+
+# A product is no larger than that of larger numbers.
+proof small(a: int, b: int, c: int, d: int):
+    require 0 <= a <= b and 0 <= c <= d
+    ensure 0 <= a * c <= b * d
+    assert a * c >= 0
+    assert (b - a) * c >= 0
+    assert (b - a) * c == b * c - a * c
+    assert b * (d - c) >= 0
+    assert b * (d - c) == b * d - b * c
+
+fn zeros(n: int) -> b: Bytes:
+    require 0 <= n
+    ensure len(b) == n and all(b[i] == 0 for i in range(n))
+    mut out: Bytes = []
+    out.reserve(n)
+    for i in range(n):
+        invariant len(out) == i and all(out[j] == 0 for j in range(i))
+        out.push(0)
+    return out
+
+proof sameZeros(b: Bytes, n: int):
+    require len(b) == n and all(b[i] == 0 for i in range(n))
+    ensure b == zerosOf(n)
+    decreases n
+    if n > 0:
+        sameZeros(b[:n - 1], n - 1)
+        assert b == b[:n - 1] + [b[n - 1]]
+
+# One line, after the lines that out has.
+fn unline(mut out: Bytes, raw: Bytes, from: int, length: int, step: int):
+    require 0 < length <= 0x10000000 and 1 <= step <= 8 and length <= len(out) < 0x1000000000000
+    require 0 <= from and from + 1 + length <= len(raw) < 0x1000000000000
+    require byteAt(raw, from) <= 4
+    ensure out
+        == old(out)
+            + line(
+                byteAt(raw, from),
+                raw[from + 1:from + 1 + length],
+                old(out)[len(old(out)) - length:],
+                step,
+                length
+            )
+    ensure len(out) == len(old(out)) + length
+    proof:
+        start = out
+        rest = raw[from + 1:from + 1 + length]
+        above = start[len(start) - length:]
+    way = raw[from]
+    base = len(out) - length
+    first = step if step < length else length
+    if way == 0:
+        for k in range(length):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            v = raw[from + 1 + k]
+            proof:
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+    elif way == 1:
+        for k in range(first):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            v = raw[from + 1 + k]
+            proof:
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+        for k in range(first, length):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            v = (raw[from + 1 + k] + out[len(out) - step]) % 256
+            proof:
+                sees(start, out, way, rest, above, step, k, k - step)
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+    elif way == 2:
+        for k in range(length):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            v = (raw[from + 1 + k] + out[base + k]) % 256
+            proof:
+                assert out[base + k] == above[k]
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+    elif way == 3:
+        for k in range(first):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            v = (raw[from + 1 + k] + out[base + k] // 2) % 256
+            proof:
+                assert out[base + k] == above[k]
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+        for k in range(first, length):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            left = out[len(out) - step]
+            v = (raw[from + 1 + k] + (left + out[base + k]) // 2) % 256
+            proof:
+                sees(start, out, way, rest, above, step, k, k - step)
+                assert out[base + k] == above[k]
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+    else:
+        for k in range(first):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            v = (raw[from + 1 + k] + out[base + k]) % 256
+            proof:
+                assert out[base + k] == above[k]
+                assert nearest(0, above[k], 0) == above[k]
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+        for k in range(first, length):
+            invariant len(out) == len(start) + k and out == start + line(way, rest, above, step, k)
+            left = out[len(out) - step]
+            up = out[base + k]
+            corner = out[base + k - step]
+            v = (raw[from + 1 + k] + nearer(left, up, corner)) % 256
+            proof:
+                sees(start, out, way, rest, above, step, k, k - step)
+                assert up == above[k]
+                assert corner == above[k - step]
+                pushed(start, out, way, rest, above, step, k, v)
+            out.push(v)
+
+# What a byte of the line becomes is what stands for it.
+proof pushed(
+    start: Bytes, out: Bytes, way: int, rest: Bytes, above: Bytes, step: int, k: int, v: int
+):
+    require 0 <= k and 1 <= step and 0 <= v < 256 and out == start + line(way, rest, above, step, k)
+    require v
+        == (
+            byteAt(rest, k)
+                + guess(
+                    way,
+                    byteAt(line(way, rest, above, step, k), k - step),
+                    byteAt(above, k),
+                    byteAt(above, k - step)
+                )
+        )
+            % 256
+    ensure out + [v] == start + line(way, rest, above, step, k + 1)
+    assert line(way, rest, above, step, k + 1) == line(way, rest, above, step, k) + [v]
+
+proof sees(
+    start: Bytes, out: Bytes, way: int, rest: Bytes, above: Bytes, step: int, k: int, i: int
+):
+    require 0 <= i < k and out == start + line(way, rest, above, step, k)
+    ensure len(line(way, rest, above, step, k)) == k
+    ensure byteAt(line(way, rest, above, step, k), i) == out[len(start) + i]
+    lineLengthOf(way, rest, above, step, k)
+
+proof lineLengthOf(way: int, rest: Bytes, above: Bytes, step: int, n: int):
+    require 0 <= n
+    ensure len(line(way, rest, above, step, n)) == n
+    decreases n
+    if n > 0:
+        lineLengthOf(way, rest, above, step, n - 1)
+
+proof lineNoAbove(way: int, rest: Bytes, a: Bytes, b: Bytes, step: int, n: int):
+    require all(byteAt(a, i) == 0 for i in range(len(a))) and b == ""
+    ensure line(way, rest, a, step, n) == line(way, rest, b, step, n)
+    decreases n
+    if n > 0:
+        lineNoAbove(way, rest, a, b, step, n - 1)
+        assert byteAt(a, n - 1) == 0 and byteAt(a, n - 1 - step) == 0
+
+proof linesLength(raw: Bytes, at: int, length: int, step: int, n: int):
+    require 0 <= n and 0 < length
+    ensure len(lines(raw, at, length, step, n)) == n * length
+    decreases n
+    if n > 0:
+        linesLength(raw, at, length, step, n - 1)
+        from = at + (n - 1) * (length + 1)
+        done = lines(raw, at, length, step, n - 1)
+        lineLengthOf(
+            byteAt(raw, from),
+            raw[from + 1:from + 1 + length],
+            done[len(done) - length:],
+            step,
+            length
+        )
+        assert n * length == (n - 1) * length + length

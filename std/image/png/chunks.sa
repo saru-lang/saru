@@ -1,0 +1,153 @@
+use std.encoding.binary
+use std.hash.crc32
+
+fn putShort(mut out: Bytes, d: Bytes):
+    require len(out) < 0x10000 and len(d) < 0x1000000000000
+    ensure out == old(out) + idats(d)
+    ensure len(out) <= 0x10000 + len(d) * 13
+    proof:
+        start = out
+    mut at = 0
+    while at < len(d):
+        invariant 0 <= at <= len(d) and out + idats(d[at:]) == start + idats(d)
+        invariant len(out) <= 0x10000 + at * 13
+        decreases len(d) - at
+        end = at + piece if len(d) - at > piece else len(d)
+        proof:
+            rest = d[at:]
+            before = out
+            if len(rest) > piece:
+                assert rest[:piece] == d[at:end] and rest[piece:] == d[end:]
+                assert idats(rest) == framed("IDAT", d[at:end]) + idats(d[end:])
+            else:
+                assert rest == d[at:end] and d[end:] == ""
+                assert idats(rest) == framed("IDAT", d[at:end]) + idats(d[end:])
+        putChunk(mut out, "IDAT", d[at:end])
+        proof:
+            assert out + idats(d[end:]) == before + idats(rest)
+        at = end
+
+# The chunks that hold the compressed picture.
+fn idats(d: Bytes) -> Bytes:
+    decreases len(d)
+    if len(d) <= 0:
+        return []
+    if len(d) <= piece:
+        return framed("IDAT", d)
+    return framed("IDAT", d[:piece]) + idats(d[piece:])
+
+# A chunk as it stands in a file.
+fn framed(name: Bytes, data: Bytes) -> Bytes:
+    return binary.asBig(len(data), 4) + name + data + binary.asBig(crc32.sum(name + data), 4)
+
+fn putChunk(mut out: Bytes, name: Bytes, data: view Bytes):
+    require len(name) == 4 and len(data) <= piece and len(out) < 0x100000000000000
+    ensure out == old(out) + framed(name, data)
+    ensure len(out) == len(old(out)) + 12 + len(data)
+    mut body: Bytes = []
+    body.reserve(4 + len(data))
+    body.append(name)
+    body.append(data)
+    sum = crc32.sum(body)
+    size = binary.asBig(len(data), 4)
+    tail = binary.asBig(sum, 4)
+    proof:
+        assert body == name + data
+        start = out
+    out.append(size)
+    out.append(body)
+    out.append(tail)
+    proof:
+        joined(start, size, name, data, tail)
+
+proof joined(x: Bytes, size: Bytes, name: Bytes, data: Bytes, tail: Bytes):
+    ensure x + size + (name + data) + tail == x + (size + name + data + tail)
+    pass
+
+proof idatsLonger(d: Bytes):
+    ensure len(idats(d)) >= len(d)
+    decreases len(d)
+    if len(d) > piece:
+        idatsLonger(d[piece:])
+
+proof idatsRead(s: Bytes, at: int, d: Bytes, got: Parts):
+    require 0 <= at and at + len(idats(d)) <= len(s) and s[at:at + len(idats(d))] == idats(d)
+    ensure partsFrom(s, at, got)
+        == partsFrom(s, at + len(idats(d)), got.with(packed = got.packed + d))
+    decreases len(d)
+    if len(d) == 0:
+        assert idats(d) == ""
+        assert got.packed + d == got.packed
+        assert got.with(packed = got.packed + d) == got
+    else:
+        m = len(d) if len(d) <= piece else piece
+        one = d[:m]
+        rest = d[m:]
+        f = framed("IDAT", one)
+        assert len(f) == 12 + m
+        if len(d) <= piece:
+            assert one == d and rest == ""
+        assert idats(d) == f + idats(rest)
+        e = at + len(f)
+        splitSlice(s, at, f, idats(rest))
+        chunkReads(s, at, "IDAT", one)
+        next = got.with(packed = got.packed + one)
+        assert partsFrom(s, at, got) == partsFrom(s, e, next)
+        idatsRead(s, e, rest, next)
+        assert got.packed + one + rest == got.packed + d
+        assert next.with(packed = next.packed + rest) == got.with(packed = got.packed + d)
+
+proof splitSlice(s: Bytes, at: int, a: Bytes, b: Bytes):
+    require 0 <= at and at + len(a) + len(b) <= len(s) and s[at:at + len(a) + len(b)] == a + b
+    ensure s[at:at + len(a)] == a and s[at + len(a):at + len(a) + len(b)] == b
+    whole = s[at:at + len(a) + len(b)]
+    assert whole[:len(a)] == s[at:at + len(a)]
+    assert (a + b)[:len(a)] == a
+    assert whole[len(a):len(a) + len(b)] == s[at + len(a):at + len(a) + len(b)]
+    assert (a + b)[len(a):len(a) + len(b)] == b
+
+# A chunk that stands at a place is read as what it was made of.
+proof chunkReads(s: Bytes, at: int, name: Bytes, data: Bytes):
+    require 0 <= at and len(name) == 4 and len(data) <= piece and at + 12 + len(data) <= len(s)
+    require s[at:at + 12 + len(data)] == framed(name, data)
+    ensure chunkAt(s, at) == Ok(Chunk(name, data, at + 12 + len(data)))
+    n = len(data)
+    f = framed(name, data)
+    size = binary.asBig(n, 4)
+    sum = crc32.sum(name + data)
+    tail = binary.asBig(sum, 4)
+    crc32.updateFits(0, crc32.ieee, name + data)
+    assert 0 <= sum < 0x100000000
+    binary.comesBack(n, 4)
+    binary.comesBack(sum, 4)
+    joined("", size, name, data, tail)
+    assert f == size + name + data + tail
+    middle(size + name, data, tail)
+    middle(size, name, data + tail)
+    assert len(f) == 12 + n
+    assert f[:4] == size and f[4:8] == name and f[8:8 + n] == data and f[4:8 + n] == name + data
+    assert f[8 + n:12 + n] == tail
+    assert all(s[at + i] == f[i] for i in range(12 + n))
+    assert all(s[at + i] == size[0 + i] for i in range(4))
+    binary.bigSame(s, at, size, 0, 4)
+    assert all(s[at + 8 + n + i] == tail[0 + i] for i in range(4))
+    binary.bigSame(s, at + 8 + n, tail, 0, 4)
+    assert s[at + 4:at + 8] == name
+    assert s[at + 8:at + 8 + n] == data
+    assert s[at + 4:at + 8 + n] == name + data
+    assert binary.big(s, at, 4) == n
+    assert binary.big(s, at + 8 + n, 4) == sum
+    assert crc32.sum(s[at + 4:at + 8 + n]) == sum
+    assert 0 <= n < 0x80000000 and at + 12 + n <= len(s)
+    assert not (at + 12 > len(s))
+        and not (binary.big(s, at, 4) < 0 or binary.big(s, at, 4) >= 0x80000000)
+    assert not (at + 12 + binary.big(s, at, 4) > len(s))
+    m = binary.big(s, at, 4)
+    assert m == n
+    assert s[at + 4:at + 8 + m] == name + data
+    assert crc32.sum(s[at + 4:at + 8 + m]) == sum
+    assert binary.big(s, at + 8 + m, 4) == sum
+
+proof middle(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+    pass
