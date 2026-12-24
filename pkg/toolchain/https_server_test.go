@@ -215,6 +215,7 @@ func TestHTTPSServer(t *testing.T) {
 				again  bool
 				used   tls.CurveID
 			}{
+				{nil, false, tls.X25519MLKEM768},
 				{[]tls.CurveID{tls.X25519}, false, tls.X25519},
 				{[]tls.CurveID{tls.CurveP256}, false, tls.CurveP256},
 				{[]tls.CurveID{tls.CurveP384, tls.X25519}, true, tls.X25519},

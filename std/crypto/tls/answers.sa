@@ -1,6 +1,6 @@
-use std.crypto.ecdh
 use std.crypto.x509
 use std.encoding.binary
+use std.internal.groups
 use std.internal.suites
 
 impl valueOf(s: Bytes, kind: int, at: int) -> Option[view Bytes] from s:
@@ -29,14 +29,15 @@ impl suiteOf(m: Bytes) -> Option[suites.Suite]:
         case None:
             return None
 
-impl agreed(m: Bytes, k: ecdh.Kind, secret: Bytes) -> Option[Bytes]:
+impl agreed(m: Bytes, asked: Option[groups.Group], secret: Bytes) -> Option[Bytes]:
     more = m[44:]
     theirs = try valueOf(more, 51, 0)
-    if k is P384 or len(theirs) < 4 or binary.big(theirs, 0, 2) != groupNumber(k) or binary.big(theirs, 2, 2) != len(theirs) - 4:
+    if len(theirs) < 4 or binary.big(theirs, 2, 2) != len(theirs) - 4:
         return None
-    if k is X25519:
-        return ecdh.shared(k, secret[:32], theirs[4:])
-    return ecdh.shared(k, secret[32:], theirs[4:])
+    g = try groups.numbered(binary.big(theirs, 0, 2))
+    if not isSent(asked, g):
+        return None
+    return groups.shared(g, secret, theirs[4:])
 
 impl hashOnly(s: suites.Suite, m: Bytes) -> Bytes:
     mut out: Bytes = [0xfe, 0, 0, suites.width(s)]
@@ -90,10 +91,10 @@ fn takeHello(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
                     if asked:
                         startAgain(mut t, mut reply, m, s, data)
                     else:
-                        encrypt(mut t, m, s, ecdh.X25519, reply, data)
+                        encrypt(mut t, m, s, None, reply, data)
 
-fn encrypt(mut t: Tls, m: Bytes, s: suites.Suite, group: ecdh.Kind, reply: Bytes, data: Bytes):
-    require 44 <= len(m) < longest and len(t.secret) == 64
+fn encrypt(mut t: Tls, m: Bytes, s: suites.Suite, group: Option[groups.Group], reply: Bytes, data: Bytes):
+    require 44 <= len(m) < longest and len(t.secret) == groups.kept
     ensure Received(t, reply, data) == encrypted(Received(old(t), reply, data), m, s, group)
     match agreed(m, group, t.secret):
         case None:
@@ -106,7 +107,7 @@ fn encrypt(mut t: Tls, m: Bytes, s: suites.Suite, group: ecdh.Kind, reply: Bytes
             t.stage = Extensions
 
 fn startAgain(mut t: Tls, mut reply: Bytes, m: Bytes, s: suites.Suite, data: Bytes):
-    require 44 <= len(m) < longest and len(t.secret) == 64 and len(t.seen) >= 38
+    require 44 <= len(m) < longest and len(t.secret) == groups.kept and len(t.seen) >= 38
     ensure Received(t, reply, data) == retried(Received(old(t), old(reply), data), m, s)
     more = m[44:]
     wanted = valueOf(more, 51, 0)
@@ -114,23 +115,20 @@ fn startAgain(mut t: Tls, mut reply: Bytes, m: Bytes, s: suites.Suite, data: Byt
     if wanted is Some and wanted.value != [0, 0x17] or wanted is None and cookie is None or cookie is Some and len(cookie.value) > 8000:
         t.stage = Broken(Wrong)
         return
-    mut group = ecdh.X25519
-    mut from = 0
+    mut asked: Option[groups.Group] = None
     if wanted is Some:
-        group = ecdh.P256
-        from = 32
-    public = ecdh.publicKey(group, t.secret[from:from + 32])
-    match public:
+        asked = Some(groups.P256)
+    match shares(asked, t.secret):
         case None:
             t.stage = Broken(Wrong)
-        case Some(key):
+        case Some(mine):
             mut again: Bytes = []
             if cookie is Some:
                 again = cookie.value.own()
-            second = hello(t.host, t.protocols, t.seen[6:38], share(group, key), again)
+            second = hello(t.host, t.protocols, t.seen[6:38], mine, again)
             mut seen = hashOnly(s, t.seen)
             seen.append(m)
             seen.append(second)
             t.seen = seen
-            t.stage = Repeat(s, group)
+            t.stage = Repeat(s, asked)
             reply.append(plain(greetingKind, 3, second))

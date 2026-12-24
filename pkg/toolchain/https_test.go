@@ -211,10 +211,13 @@ func TestHTTPS(t *testing.T) {
 			}
 		})
 	}
-	// A server that wants another key than the one that comes first.
-	port := serve(t, good, whole, same, false, tls.CurveP256)
-	if out, code := runIn(t, t.TempDir(), fetch, "", "https://localhost:"+port+"/"); out != string(body) || code != 0 {
-		t.Errorf("with P-256 came %d bytes, %.80q", len(out), out)
+	// Servers that know only one way to agree on a key. The client sends keys for
+	// the first two at once, and one for the last when it is asked to.
+	for _, curve := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256} {
+		port := serve(t, good, whole, same, false, curve)
+		if out, code := runIn(t, t.TempDir(), fetch, "", "https://localhost:"+port+"/"); out != string(body) || code != 0 {
+			t.Errorf("with %v came %d bytes, %.80q", curve, len(out), out)
+		}
 	}
 	if openssl := openssl(); openssl != "" {
 		dir := t.TempDir()

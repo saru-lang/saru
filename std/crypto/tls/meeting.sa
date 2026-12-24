@@ -1,6 +1,6 @@
-use std.crypto.ecdh
 use std.crypto.x509
 use std.encoding.binary
+use std.internal.groups
 use std.internal.suites
 
 # What a server answers.
@@ -22,8 +22,8 @@ impl choice(s: suites.Suite, session: Bytes, chance: Bytes, mine: Bytes) -> Byte
     out.append(body)
     return out
 
-impl onceMore(s: suites.Suite, group: ecdh.Kind, session: Bytes) -> Bytes:
-    return choice(s, session, retry, binary.asBig(groupNumber(group), 2))
+impl onceMore(s: suites.Suite, group: groups.Group, session: Bytes) -> Bytes:
+    return choice(s, session, retry, binary.asBig(groups.number(group), 2))
 
 impl listed(chain: List[Bytes], n: int) -> Bytes:
     mut out: Bytes = []
@@ -54,9 +54,14 @@ impl shown(c: Choice) -> Bytes:
     return out
 
 impl commonOf(o: Offer, secret: Bytes) -> Option[Common]:
-    public = try ecdh.publicKey(o.group, secret)
-    shared = try ecdh.shared(o.group, secret, o.public)
-    return Some(Common(o.clone(), public, shared))
+    mut made = groups.answer(o.group, secret, o.public)
+    match take made:
+        case None:
+            return None
+        case Some(mine):
+            match take mine:
+                case Answer(public, shared):
+                    return Some(Common(o.clone(), public, shared))
 
 impl answerOf(c: Common, chance: Bytes) -> Bytes:
     return choice(c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public))
@@ -114,7 +119,7 @@ impl meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret: By
 
 fn replyTo(by: Config, before: Option[Retry], message: Bytes, rest: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
     require isReady(by) and 4 <= len(message) < longest and len(rest) < 65540 and (before is None or len(before.value.said) <= 300)
-    require len(chance) == 32 and len(secret) == 32 and len(salt) == 32
+    require len(chance) == 32 and len(secret) == 64 and len(salt) == 32
     ensure not (result is Met) or isSound(result.first.state)
     ensure not (result is Again) or before is None and len(result.before.said) <= 300 and len(result.rest) <= len(rest)
     ensure isReply(by, before, rest, Whole(message, 0), chance, secret, result)

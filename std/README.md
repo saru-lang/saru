@@ -31,7 +31,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/url` | URLs and percent encoding | `JoinPath` |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
 | `log` | Lines with a time for the standard error or a file | |
-| `crypto/tls` | TLS 1.3, with the choice of a protocol (ALPN) and of a certificate by the name of the host | agreeing on keys with ML-KEM, certificates of clients, and resuming |
+| `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
 | `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | SHA-224; reading and writing SHAKE in pieces |
@@ -66,7 +66,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
 | `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
 | `internal/curves` | Points of the curves P-256 and P-384 | |
-| `internal/suites` | The ways to hash and to encrypt that TLS knows | |
+| `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows | |
 | `internal/ghash` | The sum that GCM makes its tags from | |
 | `internal/padding` | The end of a message that is hashed | |
 

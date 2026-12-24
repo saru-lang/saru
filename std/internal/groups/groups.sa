@@ -1,0 +1,102 @@
+use std.crypto.ecdh
+use std.crypto.mlkem
+
+impl publicKey(g: Group, secret: Bytes) -> Option[Bytes]:
+    match g:
+        case Mixed:
+            mut out = mlkem.key(mlkem.Kem768, secret[64:]).public()
+            match ecdh.publicKey(ecdh.X25519, secret[:32]):
+                case Some(second):
+                    out.append(second)
+                    return Some(out)
+                case None:
+                    return None
+        case X25519:
+            return ecdh.publicKey(ecdh.X25519, secret[:32])
+        case P256:
+            return ecdh.publicKey(ecdh.P256, secret[32:64])
+
+proof mixedEnds(secret: Bytes):
+    mlkem.shape(mlkem.Kem768, secret[64:], "", secret[:32])
+
+impl shared(g: Group, secret: Bytes, answer: Bytes) -> Option[Bytes]:
+    match g:
+        case Mixed:
+            key = mlkem.key(mlkem.Kem768, secret[64:])
+            mut out = try key.shared(answer[:sent if sent < len(answer) else len(answer)])
+            second = try ecdh.shared(
+                ecdh.X25519, secret[:32], answer[sent if sent < len(answer) else len(answer):]
+            )
+            out.append(second)
+            return Some(out)
+        case X25519:
+            return ecdh.shared(ecdh.X25519, secret[:32], answer)
+        case P256:
+            return ecdh.shared(ecdh.P256, secret[32:64], answer)
+
+impl answer(g: Group, secret: Bytes, theirs: Bytes) -> Option[Answer]:
+    match g:
+        case Mixed:
+            cut = open if open < len(theirs) else len(theirs)
+            first = try mlkem.send(mlkem.Kem768, theirs[:cut], secret[32:])
+            second = try simple(ecdh.X25519, secret[:32], theirs[cut:])
+            mut public = first.sent.clone()
+            public.append(second.public)
+            mut both = first.shared.clone()
+            both.append(second.shared)
+            return Some(Answer(public, both))
+        case X25519:
+            return simple(ecdh.X25519, secret[:32], theirs)
+        case P256:
+            return simple(ecdh.P256, secret[:32], theirs)
+
+proof shape(g: Group, secret: Bytes, own: Bytes, theirs: Bytes):
+    publicShape(g, secret)
+    answerShape(g, own, theirs)
+
+proof publicShape(g: Group, secret: Bytes):
+    require len(secret) == kept
+    ensure publicKey(g, secret) is None or len(publicKey(g, secret).value) <= 1216
+    ensure g is P256 or publicKey(g, secret) is Some
+    match g:
+        case Mixed:
+            mlkem.shape(mlkem.Kem768, secret[64:], "", secret[:32])
+            ecdh.shape(ecdh.X25519, secret[:32], "")
+            first = mlkem.key(mlkem.Kem768, secret[64:]).public()
+            assert len(first) == open
+            second = ecdh.publicKey(ecdh.X25519, secret[:32])
+            assert second is Some and len(second.value) == 32
+            assert publicKey(g, secret) == Some(first + second.value)
+        case X25519:
+            ecdh.shape(ecdh.X25519, secret[:32], "")
+        case P256:
+            ecdh.shape(ecdh.P256, secret[32:64], "")
+
+proof answerShape(g: Group, own: Bytes, theirs: Bytes):
+    require len(own) == 64
+    ensure answer(g, own, theirs) is None or len(answer(g, own, theirs).value.public) <= 1120
+    match g:
+        case Mixed:
+            mlkem.shape(mlkem.Kem768, own, theirs[:open], own[32:])
+            simpleShape(ecdh.X25519, own[:32], theirs[open:])
+            first = mlkem.send(mlkem.Kem768, theirs[:open], own[32:])
+            second = simple(ecdh.X25519, own[:32], theirs[open:])
+            if first is None or second is None:
+                assert answer(g, own, theirs) is None
+            else:
+                assert answer(g, own, theirs).value.public == first.value.sent + second.value.public
+        case X25519:
+            simpleShape(ecdh.X25519, own[:32], theirs)
+        case P256:
+            simpleShape(ecdh.P256, own[:32], theirs)
+
+proof simpleShape(k: ecdh.Kind, secret: Bytes, theirs: Bytes):
+    require len(secret) == ecdh.width(k) and k != ecdh.P384
+    ensure simple(k, secret, theirs) is None
+        or len(simple(k, secret, theirs).value.public) == (32 if k is X25519 else 65)
+    ecdh.shape(k, secret, theirs)
+
+impl simple(k: ecdh.Kind, secret: Bytes, theirs: Bytes) -> Option[Answer]:
+    public = try ecdh.publicKey(k, secret)
+    shared = try ecdh.shared(k, secret, theirs)
+    return Some(Answer(public, shared))
