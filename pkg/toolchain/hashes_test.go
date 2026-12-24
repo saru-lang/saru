@@ -24,11 +24,13 @@ use std.crypto.sha1
 use std.crypto.sha256
 use std.crypto.sha3
 use std.crypto.sha512
+use std.strings
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     for i in range(len(s) + 1):
         part = s[:i]
+        out.append(strings.toLower(part))
         out.append(sha256.sha256(part))
         out.append(sha1.sha1(part))
         out.append(sha512.sha512(part))
@@ -47,7 +49,7 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 		a, b, c, d := sha256.Sum256(part), sha1.Sum(part), sha512.Sum512(part), sha3.Sum256(part)
 		code := hmac.New(sha256.New, part)
 		code.Write(data)
-		want = code.Sum(bytes.Join([][]byte{want, a[:], b[:], c[:], d[:]}, nil))
+		want = code.Sum(bytes.Join([][]byte{want, lower(part), a[:], b[:], c[:], d[:]}, nil))
 	}
 	key, err := pbkdf2.Key(sha256.New, string(data[:20]), data[20:30], 3, 70)
 	if err != nil {
@@ -55,6 +57,18 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 	}
 	want = append(want, key...)
 	alike(t, hashes, data, want)
+}
+
+// lower changes only the letters of English. The program does that on many bytes
+// at once, with constants in registers that the instructions for hashes use too.
+func lower(s []byte) []byte {
+	out := bytes.Clone(s)
+	for i, b := range out {
+		if 'A' <= b && b <= 'Z' {
+			out[i] = b + 32
+		}
+	}
+	return out
 }
 
 // alike runs f of a program with data as its input, on processors with
@@ -66,7 +80,7 @@ func alike(t *testing.T, code string, data, want []byte) {
 		t.Fatal(err)
 	}
 	exe := program(t, code, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
-	for _, processor := range []string{"", "Haswell", "Haswell,-aes,-pclmulqdq"} {
+	for _, processor := range []string{"", "Haswell-noTSX", "Haswell-noTSX,-aes,-pclmulqdq"} {
 		if processor != "" {
 			t.Setenv("QEMU_CPU", processor)
 		}

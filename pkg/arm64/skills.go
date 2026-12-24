@@ -95,6 +95,7 @@ func (c *compiler) Compress() {
 	c.Subi(5, 5, 1)
 	c.Cbnz(5, "compress")
 	c.one(store2, 0, 0)
+	c.Pin() // the constants of the program are in some of these registers
 	c.Label("compressed")
 }
 
@@ -187,6 +188,7 @@ func (c *compiler) CrossBlocks() {
 	c.Subi(6, 6, 1)
 	c.B("cross few")
 	c.Label("crossed")
+	c.Pin()
 }
 
 // AddUp takes the sum at x0 and the key at x2, each as two numbers with the
@@ -286,4 +288,5 @@ func (c *compiler) AddUp() {
 	c.one(bits, sum, sum)
 	c.one(words, sum, sum)
 	c.one(0x3D800000, sum, 0)
+	c.Pin()
 }
