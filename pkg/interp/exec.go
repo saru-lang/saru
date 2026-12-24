@@ -148,7 +148,9 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	p := m.look(e.Args[0].Args[0], at)
 	switch e.Name {
 	case "append":
-		p.Parts = append(p.Parts, v.Parts...)
+		for _, x := range v.Parts {
+			p.Parts = append(p.Parts, x.copy())
+		}
 		return &Value{}
 	case "clear":
 		p.Parts = nil

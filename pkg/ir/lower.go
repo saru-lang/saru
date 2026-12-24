@@ -1256,6 +1256,14 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 	case "append":
 		n := l.op(Add, v[1], given[1])
 		v = l.room(v, n, t)
+		if l.prog.Owns(t) {
+			to := l.element(v[0], v[1], t)
+			l.each(given[0], given[1], t, func(at, i *Value) {
+				l.set(place{t: t, base: l.element(to, i, t), elem: t, at: upTo(l.words(t))}, l.clone(t, l.at(at, t), false))
+			})
+			v[1] = n
+			break
+		}
 		c := l.emit(Copy, 0, l.element(v[0], v[1], t), given[0], l.op(Mul, given[1], l.num(stride)), l.op(Mul, l.op(Sub, v[2], v[1]), l.num(stride)))
 		for k := range l.words(t) {
 			l.write(l.class(t, k), c)

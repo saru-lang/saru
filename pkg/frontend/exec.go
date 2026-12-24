@@ -739,9 +739,8 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	case "push":
 		e.Args[1] = c.value(e.Args[1], t.Elem)
 	case "append":
-		if c.prog.Owns(t.Elem) {
-			core.Fail(e.Pos, "moved", "append copies, and %s holds memory of its own; push clones one by one", t.Elem)
-		}
+		still(e.Pos, t)
+		c.single(e.Pos, t.Elem, "copied")
 		if a := e.Args[1]; a.Kind == core.ListOf && len(a.Args) > 0 {
 			// The elements go straight to their places.
 			e.Args[1] = c.value(a, &core.Type{Kind: core.Vec, Elem: t.Elem})
