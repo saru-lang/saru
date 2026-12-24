@@ -45,6 +45,7 @@ type lane struct {
 	v      *ir.Value
 	params []hw
 	loads  []hw
+	round  hw          // the numbers of the rounds, if they matter
 	base   []hw        // the registers with the addresses
 	next   hw          // the first that is free for what is computed on the way
 	at     hw          // how many rounds are done
@@ -202,6 +203,26 @@ func (c *compiler) wide(v *ir.Value) {
 	}
 }
 
+// guess goes on with small numbers in x by a jump for each. What follows a scan
+// often waits for how far it got, as where the next one begins. The processor
+// foresees a jump and does not wait.
+func (c *compiler) guess(x hw, done string) {
+	const most = 8
+	names := make([]string, most)
+	for i := range names {
+		names[i] = c.Unique("guess")
+		c.with(wide, cmp, in(x), i)
+		c.Bcond(native.Eq, names[i])
+	}
+	c.After(func() {
+		for i, name := range names {
+			c.Label(name)
+			c.load(x, uint64(i))
+			c.B(done)
+		}
+	})
+}
+
 func (c *compiler) scan(v *ir.Value) {
 	l := c.prepare(v)
 	// look leaves a bit for each byte in rcx, set where the search ends.
@@ -255,6 +276,7 @@ func (c *compiler) scan(v *ir.Value) {
 	look()
 	c.Bcond(native.Eq, more)
 	first(rdi)
+	c.guess(rdi, done)
 	c.After(func() {
 		// With fewer rounds than that, their number is as if it were the place
 		// of a byte that ends the search.
@@ -269,6 +291,7 @@ func (c *compiler) scan(v *ir.Value) {
 		look()
 		c.op(0, 0x0FAB, rdi, in(rcx)) // bts
 		first(rdi)
+		c.guess(rdi, done)
 		c.B(done)
 		c.Label(none)
 		c.load(rdi, 0)

@@ -573,7 +573,7 @@ func (l *lowering) eitherOf(n int, decide func(yes, no *Block), give func(yes bo
 // simple gives the truth of a condition that needs no jump, or nil. Both sides
 // of an and or an or are then computed.
 func (l *lowering) simple(e *core.Expr) *Value {
-	if !l.cheap(e, 4) {
+	if !l.cheap(e, 5) {
 		return nil
 	}
 	switch e.Kind {

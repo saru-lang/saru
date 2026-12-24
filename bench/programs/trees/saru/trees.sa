@@ -1,30 +1,33 @@
+# A node of a tree: where its kids stand in the list of all nodes, counted from
+# 1. A leaf is no node and is told by 0.
+type Node(left: u32, right: u32)
+
 impl trees(most: int) -> int:
-    stays = build(most)
+    proof:
+        powerFits(most)
+    mut lasting: List[Node] = []
+    lasting.reserve(1 << most)
+    stays = build(mut lasting, most)
     mut total = 0
+    mut nodes: List[Node] = []
     for k in range(1, most // 4 + 1):
         invariant total == rounds(most, 4 * k - 4) and 0 <= total <= k * 0x80000000000000
         depth = 4 * k
         times = 1 << most - depth
         proof:
             powerFits(most - depth)
+            powerFits(depth)
         mut sum = 0
         for i in range(times):
             invariant sum == i * count(full(depth)) and 0 <= sum <= i * 0x4000000
-            t = build(depth)
-            sum += countOf(t, depth)
+            nodes.clear()
+            t = build(mut nodes, depth)
+            sum += countOf(nodes, t, depth)
         assert sum == times * count(full(depth))
         assert rounds(most, depth) == rounds(most, depth - 4) + times * count(full(depth))
         total += sum
         assert total == rounds(most, depth)
-    return total + countOf(stays, most)
-
-fn build(depth: int) -> Tree:
-    require 0 <= depth <= 30
-    ensure result == full(depth)
-    decreases depth
-    if depth == 0:
-        return Tree([])
-    return Tree([build(depth - 1), build(depth - 1)])
+    return total + countOf(lasting, stays, most)
 
 proof powerFits(n: int):
     require 0 <= n <= 25
@@ -36,21 +39,73 @@ proof powerFits(n: int):
     else:
         assert n == 25 and 1 << 25 == 0x2000000
 
-fn countOf(t: Tree, proof depth: int) -> int:
-    require 0 <= depth <= 24 and t == full(depth)
-    ensure result == count(t) and 1 <= result <= 0x4000000
+fn build(mut nodes: List[Node], depth: int) -> int:
+    require 0 <= depth <= 24 and len(nodes) + (1 << depth) <= 0x2000000
+    ensure isFull(nodes, result, depth) and 0 <= result <= len(nodes)
+    ensure len(old(nodes)) <= len(nodes) < len(old(nodes)) + (1 << depth)
+    ensure all(nodes[k] == old(nodes)[k] for k in range(len(old(nodes))))
+    decreases depth
+    if depth == 0:
+        return 0
+    proof:
+        doubles(depth)
+    left = build(mut nodes, depth - 1)
+    proof:
+        half = nodes
+    right = build(mut nodes, depth - 1)
+    proof:
+        staysFull(half, nodes, left, depth - 1)
+        whole = nodes
+    nodes.push(Node(left, right))
+    proof:
+        staysFull(whole, nodes, left, depth - 1)
+        staysFull(whole, nodes, right, depth - 1)
+    return len(nodes)
+
+# Whether the node at a place is the root of a full tree. Its kids stand before
+# it.
+fn isFull(nodes: List[Node], at: int, depth: int) -> bool:
+    decreases depth
+    if depth <= 0:
+        return at == 0
+    return 0 < at <= len(nodes)
+        and isFull(nodes, nodes[at - 1].left, depth - 1)
+        and isFull(nodes, nodes[at - 1].right, depth - 1)
+
+proof doubles(depth: int):
+    require 0 < depth <= 30
+    ensure 1 << depth == 2 * (1 << depth - 1) and 1 << depth - 1 >= 1
+    decreases depth
+    if depth > 1:
+        doubles(depth - 1)
+
+# More nodes change nothing for those that are there.
+proof staysFull(nodes: List[Node], more: List[Node], at: int, depth: int):
+    require isFull(nodes, at, depth) and len(nodes) <= len(more)
+    require all(more[k] == nodes[k] for k in range(len(nodes)))
+    ensure isFull(more, at, depth)
+    decreases depth
+    if depth > 0:
+        staysFull(nodes, more, nodes[at - 1].left, depth - 1)
+        staysFull(nodes, more, nodes[at - 1].right, depth - 1)
+
+fn countOf(nodes: view List[Node], at: int, proof depth: int) -> int:
+    require 0 <= depth <= 24 and isFull(nodes, at, depth)
+    ensure result == count(full(depth)) and 1 <= result <= 0x4000000
     decreases depth
     proof:
         countFits(depth)
-    if len(t.kids) == 0:
+    if at == 0:
         return 1
-    return countOf(t.kids[0], depth - 1) + countOf(t.kids[1], depth - 1) + 1
+    node = nodes[at - 1]
+    return countOf(nodes, node.left, depth - 1) + countOf(nodes, node.right, depth - 1) + 1
 
 # A full tree has fewer than 2**(depth + 1) nodes.
 proof countFits(depth: int):
     require 0 <= depth <= 24
     ensure 1 <= count(full(depth)) <= 0x4000000
     ensure count(full(depth)) < 1 << depth + 1
+    ensure depth == 0 or count(full(depth)) == 1 + 2 * count(full(depth - 1))
     decreases depth
     powerFits(depth + 1)
     if depth > 0:

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/cache"
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
@@ -23,6 +24,29 @@ import (
 	"github.com/saru-lang/saru/pkg/verify"
 	"github.com/saru-lang/saru/std"
 )
+
+// TestMain keeps the proofs of the tests apart, so that a proof from an earlier
+// run cannot hide that the prover no longer finds it. Those of the standard
+// library take too long for that.
+func TestMain(m *testing.M) {
+	os.Exit(func() int {
+		usual, err := cache.Dir()
+		if err != nil {
+			panic(err)
+		}
+		dir, err := os.MkdirTemp("", "saru-cache")
+		if err != nil {
+			panic(err)
+		}
+		defer os.RemoveAll(dir)
+		lib := filepath.Join(cache.Proofs(usual), "std")
+		if err := errors.Join(os.MkdirAll(lib, 0o755), os.MkdirAll(cache.Proofs(dir), 0o755),
+			os.Symlink(lib, filepath.Join(cache.Proofs(dir), "std")), os.Setenv("SARU_CACHE", dir)); err != nil {
+			panic(err)
+		}
+		return m.Run()
+	}())
+}
 
 var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/tasks"}
 
@@ -1270,28 +1294,37 @@ func TestBadDefIsRejected(t *testing.T) {
 	}
 }
 
-// A package that was proved is proved again at once.
+// What was proved in one worktree is not proved again in another, and neither
+// gets any files of its own.
+// [spec: proving/worktrees-share-proofs]
 func TestProofsAreReused(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
 	files := load(t, "../../examples/rooms")
-	dir := write(t, files)
-	for range 2 {
-		if r, err := Check(dir); err != nil || !r.OK {
-			t.Fatal(err, r)
-		}
+	if r, err := Check(write(t, files)); err != nil || !r.OK {
+		t.Fatal(err, r)
 	}
-	names := map[string]bool{}
 	for range 5 {
+		dir := write(t, files)
 		if r, err := Check(dir); err != nil || r.Reused != r.Proved {
 			t.Fatalf("only %d of %d proofs are reused: %v", r.Reused, r.Proved, err)
 		}
-		kept, err := os.Stat(filepath.Join(dir, ".saru", "proofs", "package"))
-		if err != nil {
-			t.Fatal(err)
+		if _, err := os.Stat(filepath.Join(dir, ".saru")); err == nil {
+			t.Error("the package has files of the cache")
 		}
-		names[fmt.Sprint(kept.Size())] = true
 	}
-	if len(names) != 1 {
-		t.Errorf("the same claims get other names: %v", names)
+}
+
+func TestSameProgramIsKeptOnce(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	one, err := keep("f", []byte("code"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if two, err := keep("f", []byte("code")); err != nil || two != one {
+		t.Error("the same program has two places", one, two, err)
+	}
+	if other, err := keep("f", []byte("other")); err != nil || other == one {
+		t.Error("another program has the same place", err)
 	}
 }
 
@@ -1502,13 +1535,9 @@ func TestMutants(t *testing.T) {
 			}
 			order := rand.New(rand.NewSource(1)).Perm(len(mutants))
 			order = order[:min(sample, len(order))]
-			// The mutants share proofs, because most claims stay as they were.
-			proofs := t.TempDir()
 			refused := 0
 			for _, i := range order {
-				if d := write(t, mutants[i]); os.Symlink(proofs, filepath.Join(d, ".saru")) != nil {
-					t.Fatal("cannot share proofs")
-				} else if r, err := CheckWith(d, Options{First: true}); err != nil {
+				if r, err := CheckWith(write(t, mutants[i]), Options{First: true}); err != nil {
 					t.Fatal(err)
 				} else if !r.OK {
 					refused++

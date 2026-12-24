@@ -1,29 +1,172 @@
+# So many points of a row are worked out together.
+const wide = 64
+
 impl mandelbrot(n: int) -> int:
+    mut cs: List[float] = []
+    mut counts: List[int] = []
+    for k in range(wide):
+        invariant len(cs) == k and len(counts) == k
+        cs.push(0.0)
+        counts.push(0)
+    mut xs = cs.clone()
+    mut ys = cs.clone()
+    mut ts = cs.clone()
     mut total = 0
     for row in range(n):
         invariant total
             == sum(sum(steps(at(n, r, column), 0) for column in range(n)) for r in range(row))
         invariant 0 <= total <= row * n * most
+        invariant len(cs) == wide and len(counts) == wide
+        invariant len(xs) == wide and len(ys) == wide and len(ts) == wide
         cy = 2.0 * float(row) / float(n) - 1.0
         mut line = 0
-        for column in range(n):
-            invariant line == sum(steps(at(n, row, c), 0) for c in range(column))
-            invariant 0 <= line <= column * most
-            line += stepsOf(2.0 * float(column) / float(n) - 1.5, cy)
+        mut from = 0
+        while from < n:
+            invariant 0 <= from <= n and 0 <= line <= from * most
+            invariant line == sum(steps(at(n, row, c), 0) for c in range(from))
+            invariant len(cs) == wide and len(counts) == wide
+            invariant len(xs) == wide and len(ys) == wide and len(ts) == wide
+            decreases n - from
+            for k in range(wide):
+                invariant len(cs) == wide
+                invariant all(Point(cs[q], cy) == at(n, row, from + q) for q in range(k))
+                cs[k] = 2.0 * float(from + k) / float(n) - 1.5
+            count(cs, cy, mut xs, mut ys, mut ts, mut counts)
+            here = wide if n - from >= wide else n - from
+            for k in range(here):
+                invariant 0 <= line <= (from + k) * most
+                invariant line == sum(steps(at(n, row, c), 0) for c in range(from + k))
+                assert counts[k] == steps(at(n, row, from + k), 0)
+                line += counts[k]
+            from += here
         total += line
     return total
 
-fn stepsOf(cx: float, cy: float) -> int:
-    ensure result == steps(Point(cx, cy), 0) and 0 <= result <= most
-    mut x = 0.0
-    mut y = 0.0
-    for i in range(most):
-        invariant Point(x, y) == after(Point(cx, cy), i)
-        invariant steps(Point(cx, cy), 0) == steps(Point(cx, cy), i)
-        xx = x * x
-        yy = y * y
-        if not xx + yy <= 4.0:
-            return i
-        y = 2.0 * x * y + cy
-        x = xx - yy + cx
-    return most
+# Counts the steps of each of the points.
+fn count(
+    cs: view List[float],
+    cy: float,
+    mut xs: List[float],
+    mut ys: List[float],
+    mut ts: List[float],
+    mut counts: List[int]
+):
+    require len(cs) == wide and len(counts) == wide
+    require len(xs) == wide and len(ys) == wide and len(ts) == wide
+    ensure len(counts) == wide and len(xs) == wide and len(ys) == wide and len(ts) == wide
+    ensure all(
+        counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
+    )
+    for k in range(wide):
+        invariant len(counts) == wide and len(xs) == wide and len(ys) == wide
+        invariant all(xs[q] == 0.0 and ys[q] == 0.0 and counts[q] == 0 for q in range(k))
+        xs[k] = 0.0
+        ys[k] = 0.0
+        counts[k] = 0
+    for i in range(most // 2):
+        invariant len(counts) == wide and len(xs) == wide and len(ys) == wide and len(ts) == wide
+        invariant all(fits(Point(cs[k], cy), 2 * i, xs[k], ys[k], counts[k]) for k in range(wide))
+        go = step(cs, cy, 2 * i, xs, mut ts, mut ys, mut counts)
+        if not go:
+            return
+        more = step(cs, cy, 2 * i + 1, ts, mut xs, mut ys, mut counts)
+        if not more:
+            return
+    assert all(
+        counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
+    ):
+        assert fits(Point(cs[k], cy), most, xs[k], ys[k], counts[k])
+
+# Whether a point is known as it should be after i rounds: where it is while its
+# steps are as many, and how many they are in the end.
+fn fits(c: Point, i: int, x: float, y: float, count: int) -> bool:
+    if count == i:
+        return i >= 0 and Point(x, y) == after(c, i) and steps(c, 0) == steps(c, i)
+    return 0 <= count < i and count == steps(c, 0)
+
+# Counts step i of the points that are still inside, and leaves in to where each
+# goes across. It says whether there are any, for otherwise the counts stay.
+fn step(
+    cs: view List[float],
+    cy: float,
+    i: int,
+    xs: view List[float],
+    mut to: List[float],
+    mut ys: List[float],
+    mut counts: List[int]
+) -> bool:
+    require 0 <= i < most and len(cs) == wide and len(counts) == wide
+    require len(xs) == wide and len(ys) == wide and len(to) == wide
+    require all(fits(Point(cs[k], cy), i, xs[k], ys[k], counts[k]) for k in range(wide))
+    ensure len(to) == wide and len(ys) == wide and len(counts) == wide
+    ensure not result
+        or all(fits(Point(cs[k], cy), i + 1, to[k], ys[k], counts[k]) for k in range(wide))
+    ensure result
+        or all(
+            counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
+        )
+    proof:
+        before = counts
+        y = ys
+    stay(xs, ys, i, mut counts)
+    if not has(counts, i + 1):
+        assert all(
+            counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
+        ):
+            assert fits(Point(cs[k], cy), i, xs[k], y[k], before[k])
+        return false
+    goAcross(xs, ys, cs, mut to)
+    goUp(xs, cy, mut ys)
+    assert all(fits(Point(cs[k], cy), i + 1, to[k], ys[k], counts[k]) for k in range(wide)):
+        assert fits(Point(cs[k], cy), i, xs[k], y[k], before[k])
+        if counts[k] == i + 1:
+            assert after(Point(cs[k], cy), i) == Point(xs[k], y[k])
+            assert steps(Point(cs[k], cy), i) == steps(Point(cs[k], cy), i + 1)
+            assert after(Point(cs[k], cy), i + 1) == Point(to[k], ys[k])
+    return true
+
+fn stay(xs: view List[float], ys: view List[float], i: int, mut counts: List[int]):
+    require len(xs) == wide and len(ys) == wide and len(counts) == wide and 0 <= i < most
+    ensure len(counts) == wide
+    ensure all(
+        counts[k]
+            == (i + 1 if old(counts)[k] == i and inside(Point(xs[k], ys[k])) else old(counts)[k])
+        for k in range(wide)
+    )
+    for k in range(wide):
+        invariant len(counts) == wide and all(counts[q] == old(counts)[q] for q in range(k, wide))
+        invariant all(
+            counts[q]
+                == (
+                    i + 1 if old(counts)[q] == i and inside(Point(xs[q], ys[q])) else old(counts)[q]
+                )
+            for q in range(k)
+        )
+        was = counts[k]
+        far = xs[k] * xs[k] + ys[k] * ys[k]
+        counts[k] = i + 1 if was == i and far <= 4.0 else was
+
+fn has(counts: view List[int], n: int) -> bool:
+    ensure result or all(c != n for c in counts)
+    for k in range(len(counts)):
+        invariant all(counts[q] != n for q in range(k))
+        if counts[k] == n:
+            return true
+    return false
+
+fn goAcross(xs: view List[float], ys: view List[float], cs: view List[float], mut out: List[float]):
+    require len(xs) == wide and len(ys) == wide and len(cs) == wide and len(out) == wide
+    ensure len(out) == wide
+    ensure all(out[k] == xs[k] * xs[k] - ys[k] * ys[k] + cs[k] for k in range(wide))
+    for k in range(wide):
+        invariant len(out) == wide
+        invariant all(out[q] == xs[q] * xs[q] - ys[q] * ys[q] + cs[q] for q in range(k))
+        out[k] = xs[k] * xs[k] - ys[k] * ys[k] + cs[k]
+
+fn goUp(xs: view List[float], cy: float, mut ys: List[float]):
+    require len(xs) == wide and len(ys) == wide
+    ensure len(ys) == wide and all(ys[k] == 2.0 * xs[k] * old(ys)[k] + cy for k in range(wide))
+    for k in range(wide):
+        invariant len(ys) == wide and all(ys[q] == old(ys)[q] for q in range(k, wide))
+        invariant all(ys[q] == 2.0 * xs[q] * old(ys)[q] + cy for q in range(k))
+        ys[k] = 2.0 * xs[k] * ys[k] + cy

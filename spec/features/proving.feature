@@ -12,3 +12,10 @@ Feature: Proving a package
     And a claim after them that does not hold
     When the package is checked
     Then the check names the claim and shows its goal shortened to what a person can read
+
+  @proving/worktrees-share-proofs
+  Scenario: What was proved in one worktree is not proved again in another
+    Given a package that was proved
+    When a copy of it in another directory is checked
+    Then all its proofs are used again
+    And the copy gets no files of the cache

@@ -23,6 +23,7 @@ func Optimize(f *Func, limits Limits) {
 	b.thread(false)
 	b.renumber()
 	b.clean()
+	b.unroll()
 	b.gather()
 	b.scatter()
 	b.narrow()
@@ -513,7 +514,7 @@ func (b *builder) selects() {
 		return n <= 2
 	}
 	for changed := true; changed; {
-		if changed = b.unite(); changed {
+		if changed = b.unite() || b.once(); changed {
 			b.clean()
 		}
 		for _, x := range b.Blocks {
@@ -573,6 +574,67 @@ func (b *builder) selects() {
 			b.clean()
 		}
 	}
+}
+
+// once stores what was chosen, where two sides stored something at one address.
+func (b *builder) once() bool {
+	changed := false
+	// only gives the store of a side that does little else.
+	only := func(s, x *Block) *Value {
+		if len(s.Preds) != 1 || s.Preds[0] != x || len(s.Succs) != 1 || len(s.Phis) > 0 {
+			return nil
+		}
+		var store *Value
+		n := 0
+		for _, v := range s.Values {
+			switch {
+			case v.Op == Const:
+			case v.Op == Store && store == nil:
+				store = v
+			case v.ordered() || v.Op == Load || v.slow():
+				return nil
+			default:
+				n++
+			}
+		}
+		if n > 2 {
+			return nil
+		}
+		return store
+	}
+	for _, x := range b.Blocks {
+		if x.If == nil || len(x.Succs) != 2 || x.Succs[0] == x.Succs[1] || x.Succs[0].Succs == nil {
+			continue
+		}
+		yes, no := x.Succs[0], x.Succs[1]
+		u, w := only(yes, x), only(no, x)
+		if u == nil || w == nil || yes.Succs[0] != no.Succs[0] || !slices.Equal(u.Args[1:], w.Args[1:]) || u.Imm != w.Imm || u.Size != w.Size || u.Shift != w.Shift {
+			continue
+		}
+		for _, s := range []*Block{yes, no} {
+			for _, v := range s.Values {
+				if v.Op != Store {
+					v.Block = x
+					x.Values = append(x.Values, v)
+				}
+			}
+			s.Values = nil
+		}
+		b.cur = x
+		v := u.Args[0]
+		if v != w.Args[0] {
+			v = b.pick(x.If, v, w.Args[0])
+		}
+		u.Args = append([]*Value{v}, u.Args[1:]...)
+		u.Block = x
+		x.Values = append(x.Values, u)
+		w.same = u
+		changed = true
+	}
+	if changed {
+		b.rewrite()
+	}
+	return changed
 }
 
 // pick gives u if c is true, and else w.

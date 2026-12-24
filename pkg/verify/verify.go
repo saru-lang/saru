@@ -2,9 +2,6 @@ package verify
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -50,9 +47,10 @@ type outcome struct {
 }
 
 type Options struct {
-	// Cache is where proofs are kept. Shared is the same for claims of the
-	// standard library, which many packages have in common.
-	Cache, Shared string
+	// Proofs is the directory where proofs are kept for all packages.
+	Proofs string
+	// Std says that the program is itself a module of the standard library.
+	Std bool
 	// Only names a function whose claims alone are proved.
 	Only string
 	// Quick leaves out all but the first attempt.
@@ -116,26 +114,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			}
 		}
 	}
-	for _, at := range []string{opt.Cache, opt.Shared} {
-		if at != "" {
-			if err := os.MkdirAll(at, 0o755); err != nil {
-				return nil, err
-			}
-		}
-	}
-	shelves, prints := map[string]*shelf{}, &printer{}
-	shelve := func(o *Obligation) string {
-		name := shelfOf(o.Pos.File)
-		if opt.Shared != "" && strings.HasPrefix(o.Pos.File, "std/") {
-			return filepath.Join(opt.Shared, name)
-		}
-		return filepath.Join(opt.Cache, name)
-	}
-	for _, o := range todo {
-		if at := shelve(o); shelves[at] == nil {
-			shelves[at] = openShelf(at)
-		}
-	}
+	kept, prints := openLibrary(opt.Proofs, opt.Std, time.Now()), &printer{}
 	done := make([]outcome, len(todo))
 	attempt := func(prove prove, patience int) (open int) {
 		failed := map[string]*atomic.Int64{}
@@ -149,22 +128,24 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		}
 		var next atomic.Int64
 		var wg sync.WaitGroup
-		for range max(1, runtime.NumCPU()/2) {
+		for range cap(turns) {
 			wg.Go(func() {
 				for i := next.Add(1) - 1; int(i) < len(todo); i = next.Add(1) - 1 {
 					if done[i].proved || done[i].err != nil {
 						continue
 					}
-					failures := failed[todo[i].Fn]
-					if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
-						continue
-					}
-					start, before := time.Now(), done[i].took
-					done[i] = settle(todo[i], prints.of(todo[i]), shelves[shelve(todo[i])], prove)
-					done[i].took = before + time.Since(start)
-					if !done[i].proved {
-						failures.Add(1)
-					}
+					InTurn(func() {
+						failures := failed[todo[i].Fn]
+						if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
+							return
+						}
+						start, before := time.Now(), done[i].took
+						done[i] = settle(todo[i], prints.of(todo[i]), kept, prove)
+						done[i].took = before + time.Since(start)
+						if !done[i].proved {
+							failures.Add(1)
+						}
+					})
 				}
 			})
 		}
@@ -198,10 +179,8 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			attempt(prover.Prove, allowed)
 		}
 	}
-	for _, s := range shelves {
-		if err := s.save(); err != nil {
-			return nil, err
-		}
+	if err := kept.save(); err != nil {
+		return nil, err
 	}
 	r := &Report{}
 	for i, d := range done {
@@ -229,8 +208,8 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 
 type prove func(*kernel.Env, kernel.Sequent) *kernel.Step
 
-func settle(o *Obligation, name print, kept *shelf, prove prove) outcome {
-	if proof := kept.load(name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
+func settle(o *Obligation, name print, kept *library, prove prove) outcome {
+	if proof := kept.load(o, name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
 		return outcome{proved: true, reused: true}
 	}
 	proof := prove(o.Env, o.Sequent)
@@ -240,7 +219,7 @@ func settle(o *Obligation, name print, kept *shelf, prove prove) outcome {
 	if err := kernel.Check(o.Env, o.Sequent, proof); err != nil {
 		return outcome{err: fmt.Errorf("the kernel rejected a proof of %q at %s: %w", o.What, o.Pos, err)}
 	}
-	return outcome{proved: true, err: kept.store(name, proof)}
+	return outcome{proved: true, err: kept.store(o, name, proof)}
 }
 
 func failure(o *Obligation) *core.Diagnostic {
