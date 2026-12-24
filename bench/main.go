@@ -30,6 +30,13 @@ import (
 const behind = 0.95
 
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == starter {
+		if err := start(os.Args[2], os.Args[3:]); err != nil {
+			fmt.Fprintln(os.Stderr, "bench:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	times := flag.Int("n", 9, "how often each program runs; the median counts")
 	cpu := flag.String("cpu", "native", "the processor that the other programs are built for, such as x86-64-v3")
 	mega := flag.Int("mb", 64, "how large the inputs are")

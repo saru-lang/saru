@@ -20,22 +20,55 @@ type run struct {
 	sum    [32]byte
 }
 
-func measure(exe string, args []string) (run, error) {
+// starter is the argument with which this program starts another one, in place
+// of comparing. Linux counts the memory of the process that starts a program as
+// the program's own, and the one that compares has built and proved all of them.
+const starter = "start"
+
+// start runs a program and tells its parent how long it took and how much
+// memory it had.
+func start(exe string, args []string) error {
 	cmd := exec.Command(exe, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	from := time.Now()
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	took := time.Since(from)
+	memory := cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
+	if runtime.GOOS == "linux" {
+		memory *= 1024
+	}
+	_, err := fmt.Fprintln(os.NewFile(3, "parent"), int64(took), memory)
+	return err
+}
+
+func measure(exe string, args []string) (run, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return run{}, err
+	}
 	out, err := os.CreateTemp(filepath.Dir(exe), "out")
 	if err != nil {
 		return run{}, err
 	}
 	defer os.Remove(out.Name())
 	defer out.Close()
-	cmd.Stdout, cmd.Stderr = out, os.Stderr
-	start := time.Now()
-	if err := cmd.Run(); err != nil {
+	from, to, err := os.Pipe()
+	if err != nil {
+		return run{}, err
+	}
+	defer from.Close()
+	cmd := exec.Command(self, append([]string{starter, exe}, args...)...)
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = out, os.Stderr, []*os.File{to}
+	err = cmd.Run()
+	to.Close()
+	if err != nil {
 		return run{}, fmt.Errorf("%s: %w", filepath.Base(exe), err)
 	}
-	r := run{took: time.Since(start), memory: cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss}
-	if runtime.GOOS == "linux" {
-		r.memory *= 1024
+	var r run
+	if _, err := fmt.Fscan(from, (*int64)(&r.took), &r.memory); err != nil {
+		return run{}, err
 	}
 	h := sha256.New()
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
