@@ -1,8 +1,13 @@
 package toolchain
 
 import (
+	"bytes"
 	_ "embed"
 	"fmt"
+	"hash/adler32"
+	"hash/crc32"
+	"hash/crc64"
+	"hash/fnv"
 	"math"
 	"math/big"
 	"math/rand"
@@ -356,5 +361,69 @@ fn each(mut out: Bytes, x: float, y: float):
 				t.Errorf("%s(%v, %v) is %v, not %v", f.name, x[0], x[1], math.Float64frombits(got), want)
 			}
 		}
+	}
+}
+
+const sums = `use std.hash.adler32
+use std.hash.crc32
+use std.hash.crc64
+use std.hash.fnv
+use std.strconv
+
+fn put(mut out: Bytes, n: int):
+    strconv.appendInt(mut out, n)
+    out.push(' ')
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    mut size = 0
+    while size <= len(s):
+        invariant 0 <= size
+        decreases len(s) + 1 - size
+        part = s[:size]
+        put(mut out, crc32.sum(part))
+        put(mut out, crc32.update(0, crc32.castagnoli, part))
+        put(mut out, crc32.update(0, 0xeb31d82e, part))
+        put(mut out, adler32.sum(part))
+        put(mut out, fnv.sum32(part))
+        iso = crc64.update(0, crc64.iso, part)
+        put(mut out, iso >> 32)
+        put(mut out, iso % 0x100000000)
+        ecma = crc64.update(0, crc64.ecma, part)
+        put(mut out, ecma >> 32)
+        put(mut out, ecma % 0x100000000)
+        long = fnv.sum64(part)
+        put(mut out, long >> 32)
+        put(mut out, long % 0x100000000)
+        out.push('\n')
+        size += 1 + size // 8
+    return out
+`
+
+func TestSumsAreThoseOfGo(t *testing.T) {
+	data := make([]byte, 100000)
+	rand.New(rand.NewSource(1)).Read(data)
+	copy(data[20000:40000], bytes.Repeat([]byte{0xff}, 20000)) // the largest sums
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := output(t, program(t, sums, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, n := strings.Split(out, "\n"), 0
+	for size := 0; size <= len(data); size += 1 + size/8 {
+		part := data[:size]
+		iso, ecma := crc64.Checksum(part, crc64.MakeTable(crc64.ISO)), crc64.Checksum(part, crc64.MakeTable(crc64.ECMA))
+		small, large := fnv.New32a(), fnv.New64a()
+		small.Write(part)
+		large.Write(part)
+		want := fmt.Sprintln(crc32.ChecksumIEEE(part), crc32.Checksum(part, crc32.MakeTable(crc32.Castagnoli)), crc32.Checksum(part, crc32.MakeTable(crc32.Koopman)),
+			adler32.Checksum(part), small.Sum32(), iso>>32, iso&0xffffffff, ecma>>32, ecma&0xffffffff, large.Sum64()>>32, large.Sum64()&0xffffffff)
+		if n >= len(lines) || strings.TrimSpace(lines[n]) != strings.TrimSpace(want) {
+			t.Fatalf("%d bytes give %s, not %s", size, lines[min(n, len(lines)-1)], want)
+		}
+		n++
 	}
 }

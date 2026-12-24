@@ -1,0 +1,210 @@
+use std.math.bits
+
+const chunk = 5552
+
+impl sum(data: Bytes) -> int:
+    return update(1, data)
+
+impl update(before: int, data: Bytes) -> int:
+    a = before % 65536
+    b = before // 65536
+    proof:
+        assert 0 <= a and a < base and 0 <= b and b < base
+        bits.divided(before, 65536, b, a)
+    mut s1 = a
+    mut s2 = b
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        invariant 0 <= s1 and s1 < base and 0 <= s2 and s2 < base
+        invariant s1 == low(a, data, at) and s2 == high(a, b, data, at)
+        decreases len(data) - at
+        mut end = at + chunk
+        if end > len(data):
+            end = len(data)
+        assert at < end and end <= len(data) and end - at <= chunk
+        mut u1 = s1
+        mut u2 = s2
+        mut i = at
+        while i < end:
+            invariant at <= i and i <= end
+            invariant 0 <= u1 and 0 <= u2
+            invariant u1 <= 65520 + 255 * (i - at)
+            invariant u2 <= 65520 + (i - at) * (65520 + 255 * chunk)
+            invariant u1 % base == low(a, data, i)
+            invariant u2 % base == high(a, b, data, i)
+            decreases end - i
+            x = data[i]
+            proof:
+                assert 0 <= x and x <= 255
+                underBase(x)
+                modSum(u1, x)
+                assert low(a, data, i + 1) == (low(a, data, i) + x) % base
+                assert (u1 + x) % base == (low(a, data, i) + x) % base
+                assert 65520 + 255 * (i - at) + 255 <= 65520 + 255 * (i + 1 - at)
+                assert u1 + x <= 65520 + 255 * (i + 1 - at)
+                assert 0 <= u1 + x
+            u1 += x
+            assert u1 % base == low(a, data, i + 1)
+            proof:
+                modSum(u2, u1)
+                assert high(a, b, data, i + 1) == (high(a, b, data, i) + low(a, data, i + 1)) % base
+                assert (u2 + u1) % base == (high(a, b, data, i) + low(a, data, i + 1)) % base
+                assert u1 <= 65520 + 255 * chunk
+                assert 65520 + (i - at) * (65520 + 255 * chunk) + u1
+                    <= 65520 + (i + 1 - at) * (65520 + 255 * chunk)
+                assert u2 + u1 <= 65520 + (i + 1 - at) * (65520 + 255 * chunk)
+                assert 0 <= u2 + u1
+            u2 += u1
+            assert u2 % base == high(a, b, data, i + 1)
+            i += 1
+        s1 = u1 % base
+        s2 = u2 % base
+        assert s1 == low(a, data, end) and s2 == high(a, b, data, end)
+        at = end
+    assert s1 == low(a, data, len(data)) and s2 == high(a, b, data, len(data))
+    assert 0 <= s2 * 65536 + s1 and s2 * 65536 + s1 <= 0x100000000
+    return s2 * 65536 + s1
+
+proof staysSum(before: int, data: Bytes):
+    a = before % 65536
+    b = before // 65536
+    assert 0 <= a and a < base and 0 <= b and b < base
+    l = low(a, data, len(data))
+    h = high(a, b, data, len(data))
+    assert 0 <= l and l < base and 0 <= h and h < base
+    n = h * 65536 + l
+    assert update(before, data) == n
+    assert 0 <= n
+    assert l < 65536
+    bits.divided(n, 65536, h, l)
+    assert n % 65536 == l and n // 65536 == h
+    assert n % 65536 < base and n // 65536 < base
+
+proof goesOn(before: int, a: Bytes, b: Bytes):
+    lo = before % 65536
+    hi = before // 65536
+    assert 0 <= lo and lo < base and 0 <= hi and hi < base
+    lx = low(lo, a, len(a))
+    hx = high(lo, hi, a, len(a))
+    assert 0 <= lx and lx < base and 0 <= hx and hx < base
+    lowConcat(lo, a, b, len(b))
+    highConcat(lo, hi, a, b, len(b))
+    assert len(a + b) == len(a) + len(b)
+    assert low(lo, a + b, len(a) + len(b)) == low(lx, b, len(b))
+    assert high(lo, hi, a + b, len(a) + len(b)) == high(lx, hx, b, len(b))
+    assert update(before, a) == hx * 65536 + lx
+    staysSum(before, a)
+    bits.divided(hx * 65536 + lx, 65536, hx, lx)
+    assert update(before, a) % 65536 == lx and update(before, a) // 65536 == hx
+    assert update(update(before, a), b) == high(lx, hx, b, len(b)) * 65536 + low(lx, b, len(b))
+    assert update(before, a + b)
+        == high(lo, hi, a + b, len(a) + len(b)) * 65536 + low(lo, a + b, len(a) + len(b))
+    assert update(update(before, a), b) == update(before, a + b)
+
+proof lowConcat(first: int, x: Bytes, y: Bytes, m: int):
+    require 0 <= first and first < base and 0 <= m and m <= len(y)
+    ensure low(first, x + y, len(x) + m) == low(low(first, x, len(x)), y, m)
+    decreases m
+    if m <= 0:
+        assert all((x + y)[i] == x[i] for i in range(len(x)))
+        lowSame(first, x + y, x, len(x))
+        assert low(first, x + y, len(x)) == low(first, x, len(x))
+        assert low(low(first, x, len(x)), y, 0) == low(first, x, len(x))
+    else:
+        lowConcat(first, x, y, m - 1)
+        concatAt(x, y, m - 1)
+        assert len(x + y) == len(x) + len(y)
+        assert (x + y)[len(x) + m - 1] == y[m - 1]
+        assert low(first, x + y, len(x) + m)
+            == (low(first, x + y, len(x) + m - 1) + (x + y)[len(x) + m - 1]) % base
+        assert low(low(first, x, len(x)), y, m)
+            == (low(low(first, x, len(x)), y, m - 1) + y[m - 1]) % base
+
+proof lowSame(first: int, x: Bytes, y: Bytes, n: int):
+    require 0 <= first and first < base and 0 <= n and n <= len(x) and n <= len(y)
+    require all(x[i] == y[i] for i in range(n))
+    ensure low(first, x, n) == low(first, y, n)
+    decreases n
+    if n <= 0:
+        assert low(first, x, 0) == first
+        assert low(first, y, 0) == first
+    else:
+        lowSame(first, x, y, n - 1)
+        assert x[n - 1] == y[n - 1]
+        assert low(first, x, n) == (low(first, x, n - 1) + x[n - 1]) % base
+        assert low(first, y, n) == (low(first, y, n - 1) + y[n - 1]) % base
+
+proof concatAt(a: Bytes, b: Bytes, k: int):
+    require 0 <= k < len(b)
+    ensure (a + b)[len(a) + k] == b[k]
+    decreases k
+    if k > 0:
+        concatAt(a, b, k - 1)
+
+proof highConcat(first: int, before: int, x: Bytes, y: Bytes, m: int):
+    require 0 <= first and first < base and 0 <= before and before < base
+    require 0 <= m and m <= len(y)
+    ensure high(first, before, x + y, len(x) + m)
+        == high(low(first, x, len(x)), high(first, before, x, len(x)), y, m)
+    decreases m
+    if m <= 0:
+        assert all((x + y)[i] == x[i] for i in range(len(x)))
+        highSame(first, before, x + y, x, len(x))
+        assert high(first, before, x + y, len(x)) == high(first, before, x, len(x))
+        assert high(low(first, x, len(x)), high(first, before, x, len(x)), y, 0)
+            == high(first, before, x, len(x))
+    else:
+        highConcat(first, before, x, y, m - 1)
+        lowConcat(first, x, y, m)
+        assert len(x + y) == len(x) + len(y)
+        assert len(x) + m - 1 == len(x) + (m - 1)
+        assert low(first, x + y, len(x) + m) == low(low(first, x, len(x)), y, m)
+        assert high(first, before, x + y, len(x) + m)
+            == (high(first, before, x + y, len(x) + m - 1) + low(first, x + y, len(x) + m)) % base
+        assert high(low(first, x, len(x)), high(first, before, x, len(x)), y, m)
+            == (
+                high(low(first, x, len(x)), high(first, before, x, len(x)), y, m - 1)
+                    + low(low(first, x, len(x)), y, m)
+            )
+                % base
+
+proof highSame(first: int, before: int, x: Bytes, y: Bytes, n: int):
+    require 0 <= first and first < base and 0 <= before and before < base
+    require 0 <= n and n <= len(x) and n <= len(y)
+    require all(x[i] == y[i] for i in range(n))
+    ensure high(first, before, x, n) == high(first, before, y, n)
+    decreases n
+    if n <= 0:
+        assert high(first, before, x, 0) == before
+        assert high(first, before, y, 0) == before
+    else:
+        highSame(first, before, x, y, n - 1)
+        lowSame(first, x, y, n)
+        assert high(first, before, x, n)
+            == (high(first, before, x, n - 1) + low(first, x, n)) % base
+        assert high(first, before, y, n)
+            == (high(first, before, y, n - 1) + low(first, y, n)) % base
+
+proof underBase(x: int):
+    require 0 <= x and x < base
+    ensure x % base == x and x // base == 0
+    bits.divided(x, base, 0, x)
+
+proof modSum(x: int, y: int):
+    require 0 <= x and 0 <= y
+    ensure (x + y) % base == (x % base + y % base) % base
+    bits.divided(x, base, x // base, x % base)
+    bits.divided(y, base, y // base, y % base)
+    assert 0 <= x % base and x % base < base and 0 <= y % base and y % base < base
+    assert x + y == base * (x // base + y // base) + (x % base + y % base)
+    assert x + y
+        == base * (x // base + y // base + (x % base + y % base) // base)
+            + (x % base + y % base) % base
+    assert 0 <= (x % base + y % base) % base and (x % base + y % base) % base < base
+    bits.divided(
+        x + y,
+        base,
+        x // base + y // base + (x % base + y % base) // base,
+        (x % base + y % base) % base
+    )
