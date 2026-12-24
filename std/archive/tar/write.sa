@@ -1,0 +1,652 @@
+# Writing the heads.
+
+use std.strconv
+
+impl isSound(h: Header) -> bool:
+    if len(h.name) == 0 or not isText(h.name) or not isText(h.owner) or not isText(h.team):
+        return false
+    if h.permissions < 0 or h.permissions >= 4096 or h.changed <= -1000000000000000 or h.changed >= 1000000000000000:
+        return false
+    if h.user < 0 or h.user >= 1000000000000000 or h.group < 0 or h.group >= 1000000000000000:
+        return false
+    match h.kind:
+        case Symlink(to):
+            return isText(to)
+        case Link(to):
+            return isText(to)
+        case _:
+            return true
+
+impl isText(s: Bytes) -> bool:
+    if len(s) >= 1000000:
+        return false
+    for i in range(len(s)):
+        invariant not 0 in s[:i]
+        if s[i] == 0:
+            return false
+    return true
+
+# A block holds what it can, in the fields of ustar. What does not fit is said
+# once more, or instead, by records of pax in a block ahead of it.
+impl head(h: Header, length: int) -> Bytes:
+    mut to: Bytes = []
+    mut flag = '0'
+    match h.kind:
+        case File:
+            pass
+        case Directory:
+            flag = '5'
+        case Symlink(target):
+            flag = '2'
+            to.append(target)
+        case Link(target):
+            flag = '1'
+            to.append(target)
+        case Special:
+            flag = '3'
+    proof:
+        assert flag == flagOf(h.kind) and to == targetOf(h.kind)
+        assert to == "" or isText(to)
+        assert all(to[k] != 0 for k in range(len(to)))
+    seconds = h.changed // 1000 if h.changed >= 0 else 0
+    cut = nameCut(h.name)
+    mut said: Bytes = []
+    proof:
+        assert records(said) == Ok([])
+        none: List[Record] = []
+    longName = len(h.name) > 100 and cut == 0
+    sayIf(mut said, longName, "path", h.name, none)
+    proof:
+        rs1 = maybe(none, longName, "path", h.name)
+    longTo = len(to) > 100
+    sayIf(mut said, longTo, "linkpath", to, rs1)
+    proof:
+        rs2 = maybe(rs1, longTo, "linkpath", to)
+    longOwner = len(h.owner) > 32
+    sayIf(mut said, longOwner, "uname", h.owner, rs2)
+    proof:
+        rs3 = maybe(rs2, longOwner, "uname", h.owner)
+    longTeam = len(h.team) > 32
+    sayIf(mut said, longTeam, "gname", h.team, rs3)
+    proof:
+        rs4 = maybe(rs3, longTeam, "gname", h.team)
+    largeUser = h.user >= 2097152
+    sayNumberIf(mut said, largeUser, "uid", h.user, rs4)
+    proof:
+        rs5 = maybe(rs4, largeUser, "uid", strconv.intText(h.user))
+    largeGroup = h.group >= 2097152
+    sayNumberIf(mut said, largeGroup, "gid", h.group, rs5)
+    proof:
+        rs6 = maybe(rs5, largeGroup, "gid", strconv.intText(h.group))
+    # A record says at most 15 digits. A larger size is in the block alone.
+    largeSize = length >= 8589934592 and length < 1000000000000000
+    sayNumberIf(mut said, largeSize, "size", length, rs6)
+    proof:
+        rs7 = maybe(rs6, largeSize, "size", strconv.intText(length))
+    exactTime = h.changed < 0 or h.changed % 1000 != 0 or seconds >= 8589934592
+    sayTimeIf(mut said, exactTime, h.changed, rs7)
+    proof:
+        rs = maybe(rs7, exactTime, "mtime", timeSpec(h.changed))
+        numberText(h.user)
+        numberText(h.group)
+        if largeSize:
+            numberText(length)
+        digitsRead((h.changed if h.changed >= 0 else -h.changed) // 1000)
+        saidValues(
+            longName,
+            h.name,
+            longTo,
+            to,
+            longOwner,
+            h.owner,
+            longTeam,
+            h.team,
+            largeUser,
+            strconv.intText(h.user),
+            largeGroup,
+            strconv.intText(h.group),
+            largeSize,
+            strconv.intText(length),
+            exactTime,
+            timeSpec(h.changed)
+        )
+
+    proof:
+        assert rs
+            == eight(
+                longName,
+                h.name,
+                longTo,
+                to,
+                longOwner,
+                h.owner,
+                longTeam,
+                h.team,
+                largeUser,
+                strconv.intText(h.user),
+                largeGroup,
+                strconv.intText(h.group),
+                largeSize,
+                strconv.intText(length),
+                exactTime,
+                timeSpec(h.changed)
+            )
+        assert exactTime
+            == (h.changed < 0 or h.changed % 1000 != 0 or h.changed // 1000 >= 8589934592)
+        assert valueOf(rs, "path") == kept(longName, h.name)
+        assert valueOf(rs, "linkpath") == kept(len(targetOf(h.kind)) > 100, targetOf(h.kind))
+        assert valueOf(rs, "uname") == kept(len(h.owner) > 32, h.owner)
+        assert valueOf(rs, "gname") == kept(len(h.team) > 32, h.team)
+        assert valueOf(rs, "uid") == kept(h.user >= 2097152, strconv.intText(h.user))
+        assert valueOf(rs, "gid") == kept(h.group >= 2097152, strconv.intText(h.group))
+        assert valueOf(rs, "size")
+            == kept(length >= 8589934592 and length < 1000000000000000, strconv.intText(length))
+        assert valueOf(rs, "mtime")
+            == kept(
+                h.changed < 0 or h.changed % 1000 != 0 or h.changed // 1000 >= 8589934592,
+                timeSpec(h.changed)
+            )
+
+    mut before = h.name[0:0]
+    mut short = h.name[0:len(h.name)]
+    if cut > 0:
+        before = h.name[0:cut]
+        short = h.name[cut + 1:len(h.name)]
+    proof:
+        assert all(h.name[k] != 0 for k in range(len(h.name)))
+        assert before == beforeOf(h.name, cut)
+        assert short == shortOf(h.name, cut)
+        assert all(before[k] != 0 for k in range(len(before)))
+        assert all(short[k] != 0 for k in range(len(short)))
+        assert all(h.owner[k] != 0 for k in range(len(h.owner)))
+        assert all(h.team[k] != 0 for k in range(len(h.team)))
+    one = headerBlock(
+        short, before, to, flag, h.permissions, h.user, h.group, length, seconds, h.owner, h.team
+    )
+    proof:
+        headerReads(one, rs, h, length, cut)
+    out = assembled(said, one, h, length, rs)
+    return out
+
+# Where a long name can be taken apart into a prefix of up to 155 bytes and a
+# name of up to 100, or 0 where it need not or cannot be.
+fn nameCut(name: Bytes) -> at: int:
+    ensure at == 0 or 0 < at <= 155 and at + 1 < len(name) <= at + 101 and name[at] == '/'
+    ensure at == 0 or len(name) > 100
+    if len(name) <= 100 or len(name) > 256:
+        return 0
+    mut i = len(name) - 101
+    if i < 1:
+        i = 1
+    while i <= 155 and i + 1 < len(name):
+        invariant 1 <= i and len(name) <= i + 101 and 100 < len(name)
+        decreases len(name) - i
+        if name[i] == '/':
+            return i
+        i += 1
+    return 0
+
+fn sayIf(mut out: Bytes, needed: bool, key: Bytes, value: Bytes, proof rs: List[Record]):
+    require isKey(key) and len(value) < 1000000 and len(out) < 0x1000000 and records(out) == Ok(rs)
+    ensure len(out) <= len(old(out)) + len(value) + 40
+    ensure records(out) == Ok(maybe(rs, needed, key, value))
+    if needed:
+        sayRecord(mut out, key, value, rs)
+
+# Adds a record to records that say rs.
+fn sayRecord(mut out: Bytes, key: Bytes, value: Bytes, proof rs: List[Record]):
+    require isKey(key) and len(value) < 1000000 and len(out) < 0x1000000 and records(out) == Ok(rs)
+    ensure len(out) <= len(old(out)) + len(value) + 40
+    ensure records(out) == Ok(rs + [Record(key, value)])
+    base = len(key) + len(value) + 3
+    mut n = base + width(base)
+    n = base + width(n)
+    proof:
+        lengthSettles(base)
+        assert ten(10) == 10000000000
+        digitsShort(n, 10)
+        assert strconv.intText(n) == strconv.digits(n)
+        assert n == len(line(n, key, value))
+        first = out
+    strconv.appendInt(mut out, n)
+    out.push(' ')
+    out.append(key)
+    out.push('=')
+    out.append(value)
+    out.push('\n')
+    proof:
+        assert out == first + line(n, key, value)
+        recordAdded(first, rs, n, key, value)
+
+# How many digits a number has.
+fn width(n: int) -> w: int:
+    require 0 <= n < 100000000
+    ensure 1 <= w <= 9 and w == len(strconv.digits(n))
+    mut rest = n
+    mut w_ = 1
+    mut top = 100000000
+    proof:
+        assert ten(8) == 100000000
+        digitsShort(n, 8)
+    while rest >= 10 and w_ < 9:
+        invariant 1 <= w_ <= 9 and rest >= 0
+        invariant len(strconv.digits(rest)) + w_ - 1 == len(strconv.digits(n))
+        invariant len(strconv.digits(n)) <= 8
+        decreases 9 - w_
+        rest = rest // 10
+        w_ += 1
+    return w_
+
+# A number below ten to the power of k has no more than k digits.
+proof digitsShort(n: int, k: int):
+    require 0 <= n < ten(k) and k >= 1
+    ensure len(strconv.digits(n)) <= k and len(strconv.intText(n)) <= k
+    decreases k
+    if n >= 10:
+        assert ten(1) == 10
+        assert ten(k) == 10 * ten(k - 1)
+        digitsShort(n // 10, k - 1)
+
+fn sayNumberIf(mut out: Bytes, needed: bool, key: Bytes, n: int, proof rs: List[Record]):
+    require isKey(key) and len(out) < 0x1000000 and records(out) == Ok(rs)
+    require not needed or 0 <= n < 1000000000000000
+    ensure len(out) <= len(old(out)) + 70
+    ensure records(out) == Ok(maybe(rs, needed, key, strconv.intText(n)))
+    if needed:
+        mut text: Bytes = []
+        strconv.appendInt(mut text, n)
+        proof:
+            numberText(n)
+            assert text == strconv.intText(n)
+        sayRecord(mut out, key, text, rs)
+
+fn sayTimeIf(mut out: Bytes, needed: bool, changed: int, proof rs: List[Record]):
+    require -1000000000000000 < changed < 1000000000000000
+        and len(out) < 0x1000000
+        and records(out) == Ok(rs)
+    ensure len(out) <= len(old(out)) + 70
+    ensure records(out) == Ok(maybe(rs, needed, "mtime", timeSpec(changed)))
+    if needed:
+        time = timeText(changed)
+        sayRecord(mut out, "mtime", time, rs)
+
+# Seconds, with places after a point where they are not whole.
+fn timeText(changed: int) -> out: Bytes:
+    require -1000000000000000 < changed < 1000000000000000
+    ensure len(out) <= 30 and out == timeSpec(changed)
+    mut text: Bytes = []
+    mut all_ = changed
+    if changed < 0:
+        text.push('-')
+        all_ = -changed
+    strconv.appendInt(mut text, all_ // 1000)
+    proof:
+        digitsShort(all_ // 1000, 15)
+    part = all_ % 1000
+    if part != 0:
+        text.push('.')
+        text.push('0' + part // 100)
+        text.push('0' + part // 10 % 10)
+        text.push('0' + part % 10)
+    proof:
+        assert text == timeSpec(changed)
+    return text
+
+fn headerBlock(
+    name: Bytes,
+    before: Bytes,
+    to: Bytes,
+    flag: int,
+    permissions: int,
+    user: int,
+    group: int,
+    size: int,
+    seconds: int,
+    owner: Bytes,
+    team: Bytes
+) -> b: Bytes:
+    require 0 <= flag <= 255
+        and 0 <= permissions < limit
+        and 0 <= user < limit
+        and 0 <= group < limit
+    require 0 <= size < limit and 0 <= seconds < limit
+    require all(c != 0 for c in name) and all(c != 0 for c in before) and all(c != 0 for c in to)
+    require all(c != 0 for c in owner) and all(c != 0 for c in team)
+    ensure len(b) == 512 and b[156] == flag and b[257:265] == "ustar\x0000"
+    ensure len(name) > 100 or textAt(b, 0, 100) == name
+    ensure len(to) > 100 or textAt(b, 157, 100) == to
+    ensure len(owner) > 32 or textAt(b, 265, 32) == owner
+    ensure len(team) > 32 or textAt(b, 297, 32) == team
+    ensure len(before) > 155 or textAt(b, 345, 155) == before
+    ensure numberAt(b, 100, 8) == Some(permissions)
+    ensure numberAt(b, 108, 8) == Some(user) and numberAt(b, 116, 8) == Some(group)
+    ensure numberAt(b, 124, 12) == Some(size) and numberAt(b, 136, 12) == Some(seconds)
+    ensure numberAt(b, 148, 8) == Some(sumTo(b, 0, 512))
+    ensure not all(c == 0 for c in b[0:512])
+    mut out: Bytes = []
+    zeros(mut out, 512)
+    proof:
+        s0 = out
+        assert all(s0[k] == 0 for k in range(512))
+    putField(mut out, 0, 100, name)
+    proof:
+        s1 = out
+        zeroTail(s0, s1, 100)
+        f1 = out[0:100]
+        if len(name) <= 100:
+            fieldText(f1, name, 100)
+    putNumber(mut out, 100, 8, permissions)
+    proof:
+        s2 = out
+        zeroTail(s1, s2, 108)
+        f2 = out[100:108]
+    putNumber(mut out, 108, 8, user)
+    proof:
+        s3 = out
+        zeroTail(s2, s3, 116)
+        f3 = out[108:116]
+    putNumber(mut out, 116, 8, group)
+    proof:
+        s4 = out
+        zeroTail(s3, s4, 124)
+        f4 = out[116:124]
+    putNumber(mut out, 124, 12, size)
+    proof:
+        s5 = out
+        zeroTail(s4, s5, 136)
+        f5 = out[124:136]
+    putNumber(mut out, 136, 12, seconds)
+    proof:
+        s6 = out
+        zeroTail(s5, s6, 148)
+        f6 = out[136:148]
+    putField(mut out, 148, 8, "        ")
+    proof:
+        s7 = out
+        zeroTail(s6, s7, 156)
+        assert all(s7[148 + k] == 32 for k in range(8))
+        assert s7[148:156] == "        "
+    out[156] = flag
+    proof:
+        s8 = out
+        assert all(s8[k] == 0 for k in range(157, 512)):
+            assert s8[k] == s7[k]
+        assert s8[148:156] == s7[148:156]
+    putField(mut out, 157, 100, to)
+    proof:
+        s9 = out
+        stays(s8, s9, 157)
+        zeroTail(s8, s9, 257)
+        f9 = out[157:257]
+        if len(to) <= 100:
+            fieldText(f9, to, 100)
+    putField(mut out, 257, 8, "ustar\x0000")
+    proof:
+        s10 = out
+        stays(s9, s10, 257)
+        zeroTail(s9, s10, 265)
+        f10 = out[257:265]
+        assert f10 == "ustar\x0000"
+    putField(mut out, 265, 32, owner)
+    proof:
+        s11 = out
+        stays(s10, s11, 265)
+        zeroTail(s10, s11, 297)
+        f11 = out[265:297]
+        if len(owner) <= 32:
+            fieldText(f11, owner, 32)
+    putField(mut out, 297, 32, team)
+    proof:
+        s12 = out
+        stays(s11, s12, 297)
+        zeroTail(s11, s12, 329)
+        f12 = out[297:329]
+        if len(team) <= 32:
+            fieldText(f12, team, 32)
+    putField(mut out, 345, 155, before)
+    proof:
+        s13 = out
+        stays(s12, s13, 345)
+        f13 = out[345:500]
+        if len(before) <= 155:
+            fieldText(f13, before, 155)
+    mut total = 0
+    proof:
+        assert out[148:156] == "        "
+        assert all(out[k] == 32 for k in range(148, 156)):
+            assert out[148:156][k - 148] == out[k]
+    for i in range(512):
+        invariant len(out) == 512 and 0 <= total <= 255 * i and total == sumTo(out, 0, i)
+        total += out[i]
+    proof:
+        assert pow8(6) == 262144
+    putNumber(mut out, 148, 7, total)
+    proof:
+        s14 = out
+    out[155] = ' '
+    proof:
+        assert s14[155:] == s13[155:]
+        assert all(out[156:][k] == s13[156:][k] for k in range(356)):
+            assert out[156 + k] == s14[156 + k]
+            assert s14[155:][1 + k] == s13[155:][1 + k]
+        assert out[156:] == s13[156:]
+        assert out[:148] == s14[:148]
+        assert out[:148] == s13[:148]
+        keptFields(s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, out)
+        sumSame(s13, out, 512)
+        textSlice(out, f1, 0, 100)
+        numberSlice(out, f2, 100, 8)
+        numberSlice(out, f3, 108, 8)
+        numberSlice(out, f4, 116, 8)
+        numberSlice(out, f5, 124, 12)
+        numberSlice(out, f6, 136, 12)
+        textSlice(out, f9, 157, 100)
+        textSlice(out, f11, 265, 32)
+        textSlice(out, f12, 297, 32)
+        textSlice(out, f13, 345, 155)
+        assert out[257:265] == f10
+        assert out[148:154] == s14[148:155 - 1]
+        assert out[154] == s14[154]
+        sumField(out, total)
+        assert f10[0] == 'u'
+        assert out[257:265][0] == out[257]
+        assert out[0:512][257] == out[257]
+        assert out[0:512][257] == 'u'
+    return out
+
+fn zeros(mut out: Bytes, n: int):
+    require 0 <= n <= 1024
+    ensure len(out) == len(old(out)) + n and out[:len(old(out))] == old(out)
+    ensure all(out[k] == 0 for k in range(len(old(out)), len(out)))
+    for i in range(n):
+        invariant len(out) == len(old(out)) + i and out[:len(old(out))] == old(out)
+        invariant all(out[k] == 0 for k in range(len(old(out)), len(out)))
+        out.push(0)
+
+# Sets the bytes from at on, which are zeros, to as much of data as n bytes hold.
+fn putField(mut b: Bytes, at: int, n: int, data: Bytes):
+    require 0 <= at and 0 <= n and at + n <= len(b) and all(b[k] == 0 for k in range(at, at + n))
+    ensure len(b) == len(old(b)) and b[:at] == old(b)[:at] and b[at + n:] == old(b)[at + n:]
+    ensure all(b[at + k] == (data[k] if k < len(data) else 0) for k in range(n))
+    for i in range(n):
+        invariant len(b) == len(old(b))
+        invariant all(b[k] == old(b)[k] for k in range(len(b)) if k < at or k >= at + i)
+        invariant all(b[at + k] == data[k] for k in range(i)) and i <= len(data)
+        if i >= len(data):
+            break
+        b[at + i] = data[i]
+
+# n - 1 digits to the base 8 and a zero, or, where they are too few, a byte with
+# the first bit set and the number to the base 256.
+fn putNumber(mut b: Bytes, at: int, n: int, x: int):
+    require 0 <= at and 2 <= n <= 12 and at + n <= len(b) and 0 <= x < limit
+    require n >= 8 or x < pow8(n - 1)
+    ensure len(b) == len(old(b)) and b[:at] == old(b)[:at] and b[at + n:] == old(b)[at + n:]
+    ensure numberAt(b[at:at + n], 0, n) == Some(x)
+    ensure x >= pow8(n - 1) or b[at:at + n - 1] == octalDigits(x, n - 1) and b[at + n - 1] == 0
+    mut rest = x
+    mut i = n - 2
+    proof:
+        assert b[at + n - 1:at + n - 1] == ""
+        assert octalDigits(x, n - 1) + "" == octalDigits(x, n - 1)
+    while i >= 0:
+        invariant -1 <= i <= n - 2 and rest >= 0 and len(b) == len(old(b))
+        invariant all(b[k] == old(b)[k] for k in range(len(b)) if k < at or k >= at + n)
+        invariant octalDigits(rest, i + 1) + b[at + i + 1:at + n - 1] == octalDigits(x, n - 1)
+        invariant (x < pow8(n - 1)) == (rest < pow8(i + 1))
+        decreases i + 1
+        proof:
+            assert pow8(i + 1) == 8 * pow8(i)
+            was = b[at + i + 1:at + n - 1]
+            assert octalDigits(rest, i + 1) == octalDigits(rest // 8, i) + ['0' + rest % 8]
+            mid = ['0' + rest % 8]
+            assert octalDigits(rest // 8, i) + mid + was == octalDigits(rest // 8, i) + (mid + was)
+        b[at + i] = '0' + rest % 8
+        proof:
+            assert b[at + i:at + n - 1] == mid + was
+        rest = rest // 8
+        i -= 1
+    b[at + n - 1] = 0
+    proof:
+        assert pow8(0) == 1
+        assert octalDigits(rest, 0) == ""
+    if rest == 0:
+        proof:
+            field = b[at:at + n]
+            assert field[:n - 1] == b[at:at + n - 1]
+            assert "" + b[at:at + n - 1] == b[at:at + n - 1]
+            octalField(field, x, n)
+        return
+    rest = x
+    mut k = n - 1
+    proof:
+        assert b[at + n:at + n] == ""
+        assert bigDigits(x, n - 1) + "" == bigDigits(x, n - 1)
+    while k > 0:
+        invariant 0 <= k <= n - 1 and rest >= 0 and len(b) == len(old(b))
+        invariant all(b[j] == old(b)[j] for j in range(len(b)) if j < at or j >= at + n)
+        invariant bigDigits(rest, k) + b[at + k + 1:at + n] == bigDigits(x, n - 1)
+        decreases k
+        proof:
+            later = b[at + k + 1:at + n]
+            assert bigDigits(rest, k) == bigDigits(rest // 256, k - 1) + [rest % 256]
+            low = [rest % 256]
+            assert bigDigits(rest // 256, k - 1) + low + later
+                == bigDigits(rest // 256, k - 1) + (low + later)
+        b[at + k] = rest % 256
+        proof:
+            assert b[at + k:at + n] == low + later
+        rest = rest // 256
+        k -= 1
+    b[at] = 0x80
+    proof:
+        field = b[at:at + n]
+        assert bigDigits(rest, 0) == ""
+        assert "" + b[at + 1:at + n] == b[at + 1:at + n]
+        assert field[1:n] == b[at + 1:at + n]
+        bigField(field, x, n)
+
+# The blocks of pax, where there are records, and then that of the member.
+fn assembled(said: Bytes, one: Bytes, h: Header, length: int, proof rs: List[Record]) -> out: Bytes:
+    require len(said) < 0x1000000 and records(said) == Ok(rs) and plain(rs)
+    require len(one) == 512 and one[156] == flagOf(h.kind) and not all(c == 0 for c in one[0:512])
+    require numberAt(one, 148, 8) == Some(sumTo(one, 0, 512))
+    require headerAt(one, 0, rs) == Ok(h) and numberOf(rs, "size", one, 124, 12) == Ok(length)
+    require 0 <= length < limit and (h.kind is File or length == 0)
+    ensure headAt(out, 0) == Ok(Some(Head(h, length, len(out), len(out) + padded(length))))
+    ensure len(out) % 512 == 0 and len(out) < 0x10000000
+    mut out_: Bytes = []
+    proof:
+        mut told: Bytes = []
+    if len(said) > 0:
+        extra = headerBlock("PaxHeader", "", "", 'x', 0o644, 0, 0, len(said), 0, "", "")
+        out_.append(extra)
+        out_.append(said)
+        proof:
+            told = extra
+            mid = out_
+            assert mid == extra + said
+            partsOf(extra, said, "")
+            assert extra + said + "" == mid
+            assert extra[156] == 'x' and numberAt(extra, 124, 12) == Some(len(said))
+        zeros(mut out_, rounded(len(said)) - len(said))
+        proof:
+            assert out_[:len(mid)] == mid
+            assert out_[:512] == mid[:512]
+            assert out_[512:512 + len(said)] == mid[512:512 + len(said)]
+            assert out_[:512] == told
+            assert out_[512:512 + len(said)] == said
+    proof:
+        start = out_
+        wholeBlocks(len(said))
+    out_.append(one)
+    proof:
+        assert out_ == start + one
+        partsOf(start, one, "")
+        assert start + one + "" == out_
+        assert out_[len(start):len(start) + 512] == one
+        assert out_[:len(start)] == start
+        assert len(out_) == len(start) + 512
+        if len(said) > 0:
+            assert len(start) == 512 + padded(len(said))
+            assert out_[:512] == start[:512]
+            assert out_[512:512 + len(said)] == start[512:512 + len(said)]
+            assert out_[:512] == told
+            assert out_[512:512 + len(said)] == said
+        assert len(said) > 0 or len(start) == 0
+        readsBack(out_, len(start), said, told, rs, one, h, length)
+    return out_
+
+proof wholeBlocks(length: int):
+    require 0 <= length
+    ensure padded(length) % 512 == 0 and (512 + padded(length) + 512) % 512 == 0
+    q = (length + 511) // 512
+    manyBlocks(q)
+    manyBlocks(q + 2)
+
+proof manyBlocks(q: int):
+    require 0 <= q
+    ensure (512 * q) % 512 == 0
+    decreases q
+    if q > 0:
+        manyBlocks(q - 1)
+        assert 512 * q == 512 * (q - 1) + 512
+
+impl member(h: Header, data: Bytes) -> Bytes:
+    mut out = head(h, len(data))
+    proof:
+        first = out
+    out.append(data)
+    proof:
+        assert out == first + data
+    zeros(mut out, rounded(len(data)) - len(data))
+    proof:
+        rest = out[len(first) + len(data):]
+        assert out == first + data + rest
+        parted(first, data, rest)
+        assert len(out) - padded(len(data)) == len(first)
+        assert out[len(first):len(first) + len(data)] == data
+        dataAt(out, data, len(first))
+        from_ = dataStart(out, len(data))
+        assert from_ == len(first)
+        sameStart(out, data, from_, len(first))
+    return out
+
+proof parted(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b + c)[:len(a)] == a
+    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+
+# The data of a member stands as far from its end as the blocks that it fills.
+proof dataAt(w: Bytes, data: Bytes, n: int):
+    require 0 <= n and n + len(data) <= len(w) and n == len(w) - padded(len(data))
+    require w[n:n + len(data)] == data
+    ensure w[len(w) - padded(len(data)):len(w) - padded(len(data)) + len(data)] == data
+
+proof sameStart(w: Bytes, data: Bytes, a: int, b: int):
+    require a == b and w[b:b + len(data)] == data
+    ensure w[a:a + len(data)] == data
+
+impl ending() -> Bytes:
+    mut out: Bytes = []
+    zeros(mut out, 1024)
+    return out

@@ -67,6 +67,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `uuid` | Names that nobody else gives to anything | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
+| `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree | |
 | `archive/zip` | Archives of files, read whole or as a tree, and written | |
 | `compress/bzip2` | Reading what bzip2 has compressed | |
 | `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
@@ -93,7 +94,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 2. What the table names for `net`, `net/http` and `crypto/tls`.
 3. The system: `os/user`.
 4. Text: `text/template`, `html/template`, `encoding/xml`.
-5. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `math/big`, `encoding/json/jsontext`.
+5. Data: `database/sql` with `database/sql/driver`, `math/big`, `encoding/json/jsontext`.
 6. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
 7. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 8. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.

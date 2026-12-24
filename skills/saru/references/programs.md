@@ -27,7 +27,7 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 
 ## Files in a program
 
-`embed("logo.png")` in code is what a file of the package holds, as a `view Bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along.
+`embed("logo.png")` in code is what a file of the package holds, as a `view Bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.of(embed("assets/")))` from `std.archive.tar` makes a tree of such a directory, where `read` and `list` find its files.
 
 A proof knows how many bytes there are, but not which. `spec.sa` cannot name such a file.
 
