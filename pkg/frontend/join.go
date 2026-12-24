@@ -433,7 +433,13 @@ func (c *checker) definable(mods []*module) {
 				return false
 			}
 		case core.Method:
-			if of := e.Args[0]; builtins[e.Name] || opaque[e.Name] || talks[e.Name] && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			// What another module declares has nothing to do with the methods of
+			// the same name.
+			if of := e.Args[0]; of.Kind == core.Var && m.seen[of.Name] != nil && c.fns[m.seen[of.Name].full(e.Name)] != nil {
+				if !means(m, of.Name+"."+e.Name) {
+					return false
+				}
+			} else if builtins[e.Name] || opaque[e.Name] || talks[e.Name] && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}

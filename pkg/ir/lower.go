@@ -1247,6 +1247,9 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		l.set(b, x)
 		return nil
 	case "push":
+		if r := core.Root(e.Args[0].Args[0]); t.Kind == core.Task && r.Name == core.Loose {
+			v = l.swept(v, t)
+		}
 		v = l.room(v, l.op(Add, v[1], l.num(1)), t)
 		l.set(place{t: t, base: l.element(v[0], v[1], t), elem: t, at: upTo(l.words(t))}, given)
 		v[1] = l.op(Add, v[1], l.num(1))
@@ -1370,6 +1373,9 @@ func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
 		l.dropAll(t.Elem, v, given)
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
 	case l.prog.Type(t.Name).Struct:
+		if d := l.prog.Type(t.Name); d.Drop != "" {
+			l.invoke(l.prog.Fn(d.Drop), [][]*Value{v})
+		}
 		l.dropFields(t, 0, v, given)
 	default:
 		l.helper(dropping("drop", given), t, 0, func(l *lowering, in []*Value) []*Value {

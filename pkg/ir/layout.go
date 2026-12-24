@@ -165,6 +165,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 		}
 	}
 	visit(entry)
+	for _, t := range prog.Types {
+		if t.Drop != "" {
+			visit(prog.Fn(t.Drop))
+		}
+	}
 	if g.tasks {
 		for _, n := range scheduling {
 			visit(prog.Fn(prog.Tasks + n))

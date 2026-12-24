@@ -4,6 +4,7 @@ const filterIn = 0xffff
 const filterRoom = 0xfffe
 const once = 0x110000
 const drop = 0x20000
+const always = 0x210000
 
 impl yield():
     sysSchedYield()
@@ -22,6 +23,14 @@ impl sleep(at: int, i: int, value: int):
     else:
         done = sysUlockWait(1, placeOf(at, i), value, 0)
 
+impl rest(at: int, i: int, value: int, time: int):
+    if linux:
+        put(at, i + 1, 0)
+        put(at, i + 2, time * 1000)
+        done = sysFutex(placeOf(at, i), 128, value, placeOf(at, i + 1))
+    else:
+        done = sysUlockWait(1, placeOf(at, i), value, time)
+
 # The address of a word.
 fn placeOf(at: int, i: int) -> int:
     return at + 8 * i if -limit < at and at < limit and 0 <= i and i < 65536 else 0
@@ -37,17 +46,38 @@ impl expect(queue: int, file: int, what: int, token: int) -> int:
         # Once for input or for room.
         flags = 0x40000001 if what == 0 else 0x40000004
         if x86:
-            # A token is below limit, and so its first bit is 0.
-            packed: List[u32] = [flags, token & 0xffffffff, (token & 0x7fffffffffffffff) >> 32]
-            if sysEpollCtlPacked(queue, 3, file, packed) == 0:
+            small = packed(flags, token)
+            if sysEpollCtlPacked(queue, 3, file, small) == 0:
                 return 0
-            return sysEpollCtlPacked(queue, 1, file, packed)
+            return sysEpollCtlPacked(queue, 1, file, small)
         event = [flags, token]
         # The queue may know the file from the last time.
         if sysEpollCtl(queue, 3, file, event) == 0:
             return 0
         return sysEpollCtl(queue, 1, file, event)
     return sysKeventTell(queue, [file, once + (filterIn if what == 0 else filterRoom), 0, token], 1, 0, 0, 0)
+
+# An event as x86-64 has it. A token is below limit, and so its first bit is 0.
+fn packed(flags: int, token: int) -> List[u32]:
+    ensure len(result) == 3
+    return [flags & 0xffffffff, token & 0xffffffff, (token & 0x7fffffffffffffff) >> 32]
+
+impl follow(queue: int, file: int, what: int, token: int) -> int:
+    if linux:
+        # For input, its end and room to write. It tells of room only after there
+        # was none, unlike macOS.
+        flags = 0x80002005
+        if x86:
+            small = packed(flags, token)
+            if sysEpollCtlPacked(queue, 1, file, small) == 0:
+                return 0
+            return sysEpollCtlPacked(queue, 3, file, small)
+        event = [flags, token]
+        # The queue may know the file from an attempt to connect.
+        if sysEpollCtl(queue, 1, file, event) == 0:
+            return 0
+        return sysEpollCtl(queue, 3, file, event)
+    return sysKeventTell(queue, [file, always + (filterIn if what == 0 else filterRoom), 0, token], 1, 0, 0, 0)
 
 impl forget(queue: int, file: int, what: int):
     if linux:
@@ -75,19 +105,43 @@ impl events(queue: int, at: int, most: int, time: int) -> int:
         n = sysKevent(queue, 0, 0, at, most, at)
     if n > most:
         return 0
+    if x86:
+        unpack(at, n if n < 65536 else 65536)
     for i in range(n if n < 65536 else 65536):
-        if x86:
-            put(at, i, get(placeOf(at, 0) + 12 * i + 4, 0))
-        else:
-            put(at, i, get(at, each * i + each - 1))
+        told = get(at, each * i if linux else each * i + 1)
+        token = get(at, each * i + each - 1)
+        put(at, 2 * i, token)
+        put(at, 2 * i + 1, meaning(told))
     return n
+
+# Gives each of n events of 12 bytes the two words that it has elsewhere, the last
+# one first, because it moves the farthest.
+fn unpack(at: int, n: int):
+    require n <= 65536
+    for k in range(n):
+        i = n - 1 - k
+        event = placeOf(at, 0) + 12 * i
+        told = get(event, 0) & 0xffffffff
+        token = get(event + 4, 0)
+        put(at, 2 * i, told)
+        put(at, 2 * i + 1, token)
+
+# What the system says of an event, in the way of events.
+fn meaning(told: int) -> int:
+    if linux:
+        ends = told & 0x2018 != 0  # the input has ended, or the file is of no use
+        lost = told & 0x18 != 0
+        return (1 if told & 1 != 0 else 0) + (2 if told & 4 != 0 or lost else 0) + (4 if ends else 0)
+    if told & 0xffff == filterRoom:
+        return 2
+    return 5 if told & 0x80000000 != 0 else 1
 
 impl bell(queue: int) -> int:
     if linux:
         bell = sysEventfd2(0, 0x80800)
         # Each ring counts, so nobody has to read it.
         if x86:
-            done = sysEpollCtlPacked(queue, 1, bell, [0x80000001, 0, 0])
+            done = sysEpollCtlPacked(queue, 1, bell, packed(0x80000001, 0))
         else:
             done = sysEpollCtl(queue, 1, bell, [0x80000001, 0])
         return bell

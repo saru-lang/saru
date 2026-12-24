@@ -331,6 +331,10 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 				core.Fail(e.machine.Pos, "type", "%s must have the cases and fields that its type gives it", e.name)
 			}
 		})
+		if m := c.fns[e.name+"."+dropping]; m != nil {
+			d.Drop = c.fnName(m, args)
+			c.later(func() { c.fn(m, args) })
+		}
 		if len(e.machine.Always) > 0 || e.machine.Model != nil {
 			c.later(func() { c.selfFacts(e, d, t, args) })
 		}

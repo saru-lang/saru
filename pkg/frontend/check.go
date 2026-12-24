@@ -823,6 +823,7 @@ func (c *checker) while(s *core.Stmt) {
 	if s.Decreases == nil && !s.Hears {
 		core.Fail(s.Pos, "termination", "a loop needs a decreases line")
 	}
+	c.fnc.Hears = c.fnc.Hears || s.Hears
 	c.measure(s.Decreases)
 	l := &loop{start: start}
 	c.loops = append(c.loops, l)

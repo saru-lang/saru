@@ -400,6 +400,7 @@ func TestDeclarations(t *testing.T) {
 		"unused":          {lacks + use, false},
 		"on the other":    {lacks + "impl main(n: int) -> int:\n    return n if linux else sysOnly()\n", false},
 		"after returning": {lacks + "impl main(n: int) -> int:\n    if linux:\n        return n\n    return sysOnly()\n", false},
+		"after a choice":  {lacks + "impl main(n: int) -> int:\n    if linux:\n        return n if n > 0 else 1\n    return sysOnly()\n", false},
 		"on this one":     {lacks + "impl main(n: int) -> int:\n    if linux:\n        return sysOnly()\n    return n\n", true},
 	} {
 		prog, d := load(c.source)

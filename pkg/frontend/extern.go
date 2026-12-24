@@ -29,6 +29,18 @@ func (m *module) home() string {
 	return m.path
 }
 
+// dropping names the method of a struct that runs when a value of it is given
+// up: when its owner goes out of scope, and when another value takes its place.
+const dropping = "drop"
+
+// drops requires that such a method can run anywhere.
+func (p *parser) drops(f *fnDecl) {
+	p.system(f.Pos)
+	if len(f.Params) != 1 || f.Params[0].Name != "self" || f.Params[0].Mode != unsettled || f.Result.Kind != core.Unit || len(f.Requires) > 0 {
+		core.Fail(f.Pos, "signature", "drop takes self and nothing else, gives nothing and requires nothing")
+	}
+}
+
 // slow marks calls that may take long, during which other tasks go on.
 const slow = "slow"
 

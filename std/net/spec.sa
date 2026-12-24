@@ -1,9 +1,130 @@
-# TCP connections, with TLS or without. A program asks for these through os.Net.
+# Connections, listeners and datagrams.
+#
+# A listener and a connection are values with an owner, and are closed when that
+# gives them up. Their calls let other tasks go on while they wait, and several
+# tasks can share one by lending it.
 
 use std.crypto.tls
 use std.errors
+use std.net.netip
+use std.strconv
 use std.syscall
 
+# Where a socket is. ip has 4 bytes or 16, and none for a socket that is a file.
+type Addr(ip: Bytes, port: int):
+    # As in "127.0.0.1:80" and "[::1]:80".
+    fn text(self) -> Bytes:
+        if len(self.ip) == 4:
+            return netip.format(self.ip) + ":" + strconv.intText(self.port)
+        if len(self.ip) == 16:
+            return "[" + netip.format(self.ip) + "]:" + strconv.intText(self.port)
+        return ""
+
+# Takes connections. A loop `for c in l:` goes over them until the listener is
+# shut down, and only waits when the system cannot open another one for lack of
+# files.
+type Listener(id: int, path: Bytes):
+    # Fails with Closed when the listener is shut down.
+    fn accept(self) -> Result[Conn, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+    fn receive(self) -> Option[Conn]:
+        ensure true
+
+    # Takes no more connections. Those that are open go on.
+    fn shutdown(self):
+        ensure true
+
+    fn addr(self) -> Addr:
+        ensure true
+
+# A connection. One task can read from it while another one writes.
+type Conn(id: int, readBy: int, writeBy: int):
+    # Adds what comes next to into, as far as that has room, and makes room if
+    # there is little. The result is how much came, and 0 at the end.
+    fn read(self, mut into: Bytes) -> Result[int, errors.Problem]:
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value
+
+    # The same, but also fails with Closed when the listener is shut down and
+    # nothing has come. A server waits with this for the next request.
+    fn readOpen(self, mut into: Bytes, l: Listener) -> Result[int, errors.Problem]:
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value
+
+    # Gives what comes next, so that a loop `for data in c:` goes over all of it.
+    # The result is None at the end, and also when the connection fails or its
+    # time is over.
+    fn receive(self) -> Option[Bytes]:
+        ensure true
+
+    # Writes all of data.
+    fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+    # Reads and writes fail with TimedOut from this moment on, which is a time as
+    # time.now gives it, or 0 for never.
+    fn setDeadline(mut self, at: int):
+        ensure true
+
+    fn setReadDeadline(mut self, at: int):
+        ensure true
+
+    fn setWriteDeadline(mut self, at: int):
+        ensure true
+
+    # Does what setDeadline does, for a moment that is so many milliseconds away.
+    fn setTimeout(mut self, ms: int):
+        ensure true
+
+    # Says that no more is sent, and still reads.
+    fn closeWrite(self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+    fn localAddr(self) -> Addr:
+        ensure true
+
+    fn remoteAddr(self) -> Addr:
+        ensure true
+
+# Sends and receives datagrams.
+type PacketConn(id: int, readBy: int):
+    # Adds the next datagram to into, as far as that has room, and gives where it
+    # came from.
+    fn readFrom(self, mut into: Bytes) -> Result[Addr, errors.Problem]:
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+
+    fn writeTo(self, data: Bytes, to: Addr) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+    fn setReadDeadline(mut self, at: int):
+        ensure true
+
+    fn localAddr(self) -> Addr:
+        ensure true
+
+# An address is a host and a port, as in "127.0.0.1:8080", "[::1]:8080" or
+# "localhost:8080". ":8080" stands for all addresses of this computer, and with
+# port 0 the system picks one.
+fn listen(address: Bytes) -> Result[Listener, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn dial(address: Bytes) -> Result[Conn, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# The same for a socket that is a file, which goes away with the listener.
+fn listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# What a program asks for through os.Net: TCP connections, with TLS or without.
 type Ask =
     # Opens a connection to a host, which is a name or an address such as
     # "127.0.0.1" or "[::1]". The answer is os.Opened with the number of the

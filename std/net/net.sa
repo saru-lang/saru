@@ -16,14 +16,11 @@ impl connect(host: Bytes, port: int) -> Result[int, errors.Problem]:
             return reach([a.clone()], port, errors.UnknownHost)
         case None:
             pass
-    mut packed: Bytes = []
-    packed.reserve(17 * 32)
-    known = syscall.resolve(name.value, mut packed)
-    if known != syscall.noLibrary:
-        return reach(unpacked(packed), port, errors.UnknownHost)
-    written = inHosts(host)
-    if len(written) > 0:
-        return reach(written, port, errors.UnknownHost)
+    match known(name.value, host):
+        case Some(addresses):
+            return reach(addresses, port, errors.UnknownHost)
+        case None:
+            pass
     settings = nameServer()
     if settings is None:
         return Err(errors.UnknownHost)
@@ -32,6 +29,38 @@ impl connect(host: Bytes, port: int) -> Result[int, errors.Problem]:
             return Ok(id)
         case Err(why):
             return reach(askServer(settings.value, host, dns.V6), port, why)
+
+# What the library of the system says, or the file of hosts. The result is None
+# if a name server has to be asked. name is host with a zero at its end.
+fn known(name: Bytes, host: Bytes) -> Option[List[Bytes]]:
+    require len(name) > 0 and name[len(name) - 1] == 0
+    mut packed: Bytes = []
+    packed.reserve(17 * 32)
+    done = syscall.resolve(name, mut packed)
+    if done != syscall.noLibrary:
+        return Some(unpacked(packed))
+    written = inHosts(host)
+    return Some(written) if len(written) > 0 else None
+
+# All addresses of a host.
+fn lookup(host: Bytes) -> List[Bytes]:
+    match syscall.ended(host):
+        case Some(name):
+            match known(name, host):
+                case Some(addresses):
+                    return addresses.clone()
+                case None:
+                    pass
+            settings = nameServer()
+            if settings is None:
+                return []
+            mut out = askServer(settings.value, host, dns.V4)
+            others = askServer(settings.value, host, dns.V6)
+            for i in range(len(others)):
+                out.push(others[i].clone())
+            return out
+        case None:
+            return []
 
 # Connects to the first of the addresses that takes the connection. If none
 # does, the last one says why, and otherwise does if there is none.
