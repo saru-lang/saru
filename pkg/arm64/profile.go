@@ -37,12 +37,12 @@ func (c *compiler) watch() {
 	c.load(2, 0)
 	// The handler gets the registers, and system calls go on after it.
 	if c.linux {
-		c.load(3, 0x10000004)
+		c.load(3, 0x18000004)
 		c.str(3, sp, 1)
 		c.load(3, 8)
 		c.syscall(sysSignal)
 	} else {
-		c.load(3, 0x42<<32)
+		c.load(3, 0x43<<32)
 		c.str(3, sp, 1)
 		c.library("_sigaction")
 	}

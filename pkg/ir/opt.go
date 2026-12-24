@@ -299,7 +299,7 @@ func resolve(v *Value) {
 // Acts says that an instruction does more than give a value.
 func (v *Value) Acts() bool {
 	switch v.Op {
-	case Store, Call, Free, Grow, Copy, Alloc, Map, Fill:
+	case Store, Call, Free, Grow, Copy, Alloc, Map, Fill, Machine:
 		return true
 	}
 	return false

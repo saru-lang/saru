@@ -144,7 +144,7 @@ func constant(v *ir.Value, at int) bool {
 		return at > 0 && n == 0
 	case ir.Sub, ir.Neg:
 		return n == 0
-	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Same, ir.Digest, ir.Copy, ir.Phi, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Same, ir.Digest, ir.Copy, ir.Phi, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask, ir.Machine:
 		return true
 	}
 	return false
@@ -212,6 +212,10 @@ func harm(v *ir.Value, known func(string) regs) regs {
 		return first(6) | allVectors
 	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
 		return first(len(v.Args)+2) | allVectors
+	case ir.Machine:
+		if atomic(v) {
+			return first(6)
+		}
 	}
 	return 0
 }
@@ -313,12 +317,12 @@ func allocate(f *ir.Func, known func(string) regs, floats []reg) *allocation {
 			case ir.Param:
 				close(v, 0)
 				continue
-			case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+			case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask, ir.Machine:
 				for _, r := range a.results[v] {
 					close(r, at+1)
 				}
 				bad := harm(v, known)
-				a.leaf = a.leaf && ((v.Op == ir.Copy || v.Op == ir.Same) && small(v) || v.Op >= ir.Scan && v.Op <= ir.Mask)
+				a.leaf = a.leaf && ((v.Op == ir.Copy || v.Op == ir.Same) && small(v) || v.Op >= ir.Scan && v.Op <= ir.Mask || v.Op == ir.Machine)
 				for r := range reg(64) {
 					if bad.has(r) {
 						fixed[r] = append(fixed[r], span{at, at + 1})

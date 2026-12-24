@@ -21,7 +21,11 @@ type compiler struct {
 	order []string
 	tidy  bool
 	// crewed says that the program runs calls in parallel.
-	crewed   bool
+	crewed bool
+	// tasked says that the program has tasks, and room how much of the stack
+	// each function needs.
+	tasked   bool
+	room     map[string]int
 	profiled bool
 	needs    []string
 	marks    []Mark
@@ -77,7 +81,7 @@ func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error)
 	}
 	c := &compiler{
 		asm: &asm{labels: map[string]int{}, linux: o.Linux}, funcs: map[string]*ir.Func{}, harms: map[string]regs{},
-		busy: map[string]bool{}, texts: map[string]string{}, tidy: o.CheckMemory, profiled: o.Profile,
+		busy: map[string]bool{}, room: map[string]int{}, texts: map[string]string{}, tidy: o.CheckMemory, profiled: o.Profile,
 	}
 	var wg sync.WaitGroup
 	for _, f := range funcs {
@@ -86,6 +90,7 @@ func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error)
 	}
 	wg.Wait()
 	c.crewed = hasCrew(funcs)
+	c.tasked = c.funcs["~tasks.begin"] != nil
 	c.pins()
 	c.start()
 	for _, f := range funcs {
@@ -165,6 +170,18 @@ func (c *compiler) function(f *ir.Func) {
 	}
 	c.frame = int(area) + 8*c.slots
 	c.where = "fn " + f.Name
+	if c.tasked {
+		need := c.need(f)
+		c.room[f.Name] = need
+		if f.Task {
+			if c.tidy && need != unknown {
+				need += 16 // for the mark that guard leaves
+			}
+			// The scheduler reads this ahead of the code.
+			c.emit(uint32(need % unknown))
+			c.emit(0)
+		}
+	}
 	c.label(c.where)
 	c.mark(ir.Place{Fn: f.Name})
 	if f.Deep {
@@ -578,6 +595,8 @@ func (c *compiler) value(v *ir.Value) {
 	}
 	switch v.Op {
 	case ir.Param, ir.Result, ir.Start, ir.Phi:
+	case ir.Machine:
+		c.machine(v)
 	case ir.Const, ir.Data, ir.Slot, ir.Code:
 		c.out(v, func(d reg) { c.make(v, d) })
 	case ir.Seed:

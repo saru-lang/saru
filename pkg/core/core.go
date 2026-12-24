@@ -478,6 +478,8 @@ type Program struct {
 	// Bits is ahead of the names of the defs of std.math.bits, which say what
 	// the operations on bits mean.
 	Bits string
+	// Tasks is ahead of the names of the functions of the scheduler.
+	Tasks string
 
 	types map[string]*TypeDecl
 	defs  map[string]*Def

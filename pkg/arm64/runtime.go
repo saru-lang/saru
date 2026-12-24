@@ -32,6 +32,11 @@ const (
 	heapBusy  = classes + 7
 	heapSpare = classes + 8
 	heapLeft  = heapSpare + classes
+	// And these in a program with tasks.
+	heapSelf = heapLeft + classes     // the worker
+	heapLoop = heapLeft + classes + 1 // where its loop waits
+	heapPeer = heapLeft + classes + 2 // the heap of another thread
+
 	chunkSize = 1 << 20
 	farSize   = 1 << 17
 	reserved  = 1 << 30
@@ -73,15 +78,27 @@ func (c *compiler) start() {
 	c.load(2, 0)
 	c.syscall(sysEntropy)
 	if c.profiled {
+		if c.tasked {
+			c.aside()
+		}
 		c.watch()
 	}
 	c.pin(func(reg) bool { return true })
 	c.mov(0, 19)
 	c.mov(1, 20)
+	if c.tasked {
+		c.mov(2, 1)
+		c.mov(1, 0)
+		c.adr(0, "program")
+		c.bl(beginTasks)
+	}
 	c.bl("fn main")
 }
 
 func (c *compiler) heapWords() int {
+	if c.tasked {
+		return heapPeer + 2 // an even number
+	}
 	if c.crewed {
 		return heapLeft + classes
 	}
@@ -107,7 +124,10 @@ func (c *compiler) runtime() {
 		c.mark(ir.Place{Fn: part.name})
 		part.make()
 	}
-	if c.crewed {
+	if c.tasked {
+		c.mark(ir.Place{Fn: "starting threads"})
+		c.tasks()
+	} else if c.crewed {
 		c.mark(ir.Place{Fn: "handing out parallel calls"})
 		c.crew()
 	}
@@ -120,6 +140,9 @@ func (c *compiler) runtime() {
 	c.quit("bad arguments", ExitBadArguments)
 	c.label("leaks")
 	c.ldr(1, 28, heapLive)
+	if c.tasked {
+		c.leaks()
+	}
 	c.cbnz(1, "leak")
 	c.ret()
 	c.quit("leak", ExitLeak)

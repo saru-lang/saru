@@ -64,9 +64,26 @@ func (c *compiler) library(name string) {
 		n = len(c.needs)
 		c.needs = append(c.needs, name)
 	}
+	if !c.tasked {
+		c.adr(16, "imports")
+		c.ldr(16, 16, n)
+		c.blr(16)
+		return
+	}
+	// It may need more of the stack than a task has.
+	same := c.unique("same")
+	c.addi(17, sp, 0)
+	c.ldr(16, 28, heapLoop)
+	c.cbz(16, same)
+	c.addi(sp, 16, 0)
+	c.label(same)
+	c.subi(sp, sp, 16)
+	c.str(17, sp, 0)
 	c.adr(16, "imports")
 	c.ldr(16, 16, n)
 	c.blr(16)
+	c.ldr(17, sp, 0)
+	c.addi(sp, 17, 0)
 }
 
 func (c *compiler) strict() {

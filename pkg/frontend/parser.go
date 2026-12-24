@@ -903,7 +903,7 @@ func (p *parser) function() *fnDecl {
 	proof := false
 	switch {
 	case p.accept("extern"):
-		if p.src.path != "std/syscall" && (p.src.pkg == nil || !p.src.pkg.Std) {
+		if p.src.path != "std/syscall" && p.src.path != machinePath && (p.src.pkg == nil || !p.src.pkg.Std) {
 			core.Fail(at.pos, "extern", "only std.syscall reaches the operating system")
 		}
 		f.Extern = true

@@ -154,6 +154,10 @@ const (
 	sysMakeDirectory
 	sysConnect
 	sysSleep
+	sysSleepOn
+	sysWakeUp
+	sysYield
+	sysAltStack
 )
 
 // numbers gives the number of each call on macOS and on Linux.
@@ -165,6 +169,7 @@ var numbers = [][2]int{
 	sysAffinity: {0, 123}, sysClone: {0, 220}, sysLeave: {0, 93}, sysFutex: {0, 98}, sysTimer: {83, 103},
 	sysReadAt: {153, 67}, sysEntries: {344, 61}, sysPermit: {124, 52}, sysRename: {128, 38}, sysRemove: {10, 35}, sysRemoveDirectory: {137, 35},
 	sysMakeDirectory: {136, 34}, sysConnect: {98, 203}, sysSleep: {93, 101},
+	sysSleepOn: {515, 0}, sysWakeUp: {516, 0}, sysYield: {-59, 124}, sysAltStack: {53, 132},
 }
 
 // load puts a constant in a register, in as few instructions as it can.

@@ -97,6 +97,10 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	if root.Path == bitsPath {
 		c.prog.Bits = ""
 	}
+	c.prog.Tasks = inner + "tasks."
+	if root.Path == tasksPath {
+		c.prog.Tasks = ""
+	}
 	names := map[string]int{"bits": 1}
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
@@ -106,7 +110,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
-			if !mine && slices.Contains(strings.Split(u.text, "/"), "internal") {
+			if !mine && short != tasksUse && slices.Contains(strings.Split(u.text, "/"), "internal") {
 				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", strings.ReplaceAll(u.text, "/", "."))
 			}
 			if m := c.mods[path]; m != nil {
@@ -120,6 +124,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 			m := &module{pkg: pkg, path: path, prefix: short}
 			if path == bitsPath {
 				m.prefix = "bits"
+			} else if path == tasksPath || path == machinePath {
+				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
 			} else if names[short]++; names[short] > 1 {
 				m.prefix = fmt.Sprintf("%s'%d", short, names[short])
 			}

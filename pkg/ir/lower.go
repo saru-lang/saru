@@ -80,6 +80,10 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool) (funcs []*Func, err 
 		graph:   graph(prog, entry), queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
 	}
 	c.main(entry)
+	if c.graph.tasks {
+		c.function(prog.Fn(prog.Tasks + "begin"))
+		c.function(prog.Fn(prog.Tasks + "thread"))
+	}
 	for len(c.queue) > 0 {
 		next := c.queue[0]
 		c.queue = c.queue[1:]
@@ -404,10 +408,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	case core.Spread:
 		return l.parallel(e)
 	case core.Start:
-		if vs := l.value(e.Args[0]); len(vs) > 0 {
-			return vs
-		}
-		return one(l.num(0))
+		return one(l.task(e))
 	}
 	panic("value has no machine code at " + e.Pos.String())
 }
@@ -846,6 +847,9 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 			l.set(*out[i], vs)
 		}
 	}
+	if vs, ok := l.instruct(f, in); ok {
+		return vs
+	}
 	if !l.inline(f) {
 		result, changed := l.invoke(f, in)
 		for i := range f.Params {
@@ -916,15 +920,14 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 	l.later(name, func() { l.part(name, f, call, e.Name) })
 	code := l.emit(Code, 0)
 	code.Sym = name
-	run := l.emit(Call, int64(8*len(words)), code, home, n, ptr)
-	run.Sym = ".parallel"
-	writes := maps.Clone(l.graph.writes[f.Name])
-	writes[t.String()] = t
-	for _, k := range slices.Sorted(maps.Keys(writes)) {
-		for w := range l.words(writes[k]) {
-			l.write(l.class(writes[k], w), run)
-		}
+	var run *Value
+	if area := int64(8 * len(words)); l.graph.tasks {
+		run = l.scheduler("spread", area, code, home, n, ptr)
+	} else {
+		run = l.emit(Call, area, code, home, n, ptr)
+		run.Sym = ".parallel"
 	}
+	l.touched(run, f, t)
 	return []*Value{ptr, n, n}
 }
 
@@ -932,7 +935,7 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 // with the arguments at in[0] and the results at in[3].
 func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string) {
 	l, in := c.start(name, 4)
-	l.Deep = true
+	l.Deep, l.Helps = true, true
 	l.here = Place{f.Name, call.Pos}
 	given := l.emit(Start, 0)
 	given.State = true
@@ -1172,7 +1175,7 @@ func (c *compiler) function(f *core.Fn) {
 
 func (l *lowering) builtin(e *core.Expr) []*Value {
 	if e.Name == "wait" {
-		return l.value(e.Args[0])
+		return l.join(l.value(e.Args[0])[0], e.Args[0].Type.Elem)
 	}
 	if e.Name == "clone" {
 		a := e.Args[0].Args[0]
@@ -1280,7 +1283,7 @@ func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowerin
 	}
 	l.later(name, func() {
 		m, in := l.start(name, len(words))
-		m.Deep = true
+		m.Deep, m.Helps = true, true
 		m.frame = &frame{vars: map[string][]int{}}
 		m.cur.Out = body(m, in)
 	})
@@ -1339,7 +1342,7 @@ func (l *lowering) drop(t *core.Type, v []*Value) {
 	switch {
 	case !l.prog.Owns(t):
 	case t.Kind == core.Task:
-		l.drop(t.Elem, v)
+		l.drop(t.Elem, l.join(v[0], t.Elem))
 	case t.Kind == core.Vec:
 		l.dropAll(t.Elem, v)
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))

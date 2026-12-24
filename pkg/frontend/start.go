@@ -18,9 +18,20 @@ const starting = "."
 // waits is the name of the method that gives the result of a task.
 const waits = "wait"
 
+// tasksUse stands for the module that every program with tasks needs, which
+// reaches the processor through another.
+const (
+	tasksUse    = "&"
+	tasksPath   = "std/internal/tasks"
+	machinePath = "std/internal/machine"
+	// inner begins the names of both, so that no other module has them.
+	inner = "~"
+)
+
 // start parses start f(x) and start alone f(x).
 func (p *parser) start() *core.Expr {
 	e := node(core.Start, p.next().pos)
+	p.src.uses[tasksUse] = token{text: tasksPath, pos: e.Pos}
 	if n := p.toks[p.at+1]; p.is(core.Alone) && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		e.Name = p.next().text
 	}

@@ -76,8 +76,9 @@ const (
 	Low     // the place of the lowest bit that is set
 	Udiv    // of any words, taken as numbers without a sign
 	Umod
-	Start // the state of memory when the function starts
-	FAdd  // the operations on floats
+	Start   // the state of memory when the function starts
+	Machine // what the scheduler of tasks does with the processor, as Sym says
+	FAdd    // the operations on floats
 	FSub
 	FMul
 	FDiv
@@ -96,7 +97,7 @@ const (
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
 	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
-	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "udiv", "umod", "start",
+	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "udiv", "umod", "start", "machine",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
 
 // Place is a statement of a function in the program text.
@@ -185,6 +186,10 @@ type Func struct {
 	Blocks []*Block
 	// Deep says that the function can call itself, so it must watch the stack.
 	Deep bool
+	// Helps says that Deep is only a guess, for code that has no name.
+	Helps bool
+	// Task says that a task begins here, whose stack may be just large enough.
+	Task bool
 
 	ids    int
 	blocks int
