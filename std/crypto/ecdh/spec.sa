@@ -1,10 +1,76 @@
-# Two sides that see only each other's public key agree on a secret, after
-# RFC 7748. The curve is y**2 == x**3 + 486662 * x**2 + x modulo P, and only
-# the x of a point is used, as the quotient x // z.
+# Two sides that see only each other's public key agree on a secret: with
+# X25519, after RFC 7748, or on the curves P-256 and P-384, after NIST SP 800-56A.
 
 use std.encoding.binary
+use std.internal.curves
 use std.internal.modular
 use std.math.bits
+
+type Kind = X25519 | P256 | P384
+
+# How many bytes a private key and the secret have.
+fn width(k: Kind) -> int:
+    return 48 if k is P384 else 32
+
+# The public key that belongs to a private one. For X25519 any bytes are a
+# private key. For the others they are a number, and there is None if that is 0
+# or not below the count of points, which chance gives once in 2**32 times.
+fn publicKey(k: Kind, secret: Bytes) -> Option[Bytes]:
+    require len(secret) == width(k)
+    match k:
+        case X25519:
+            return Some(crossed(secret, 9))
+        case P256:
+            return pointKey(curves.p256(), secret)
+        case P384:
+            return pointKey(curves.p384(), secret)
+
+# The secret that both sides know. None if the other side sent something that is
+# no public key, or that gives the same secret to all.
+fn shared(k: Kind, secret: Bytes, public: Bytes) -> Option[Bytes]:
+    require len(secret) == width(k)
+    match k:
+        case X25519:
+            if len(public) != 32:
+                return None
+            s = crossed(secret, binary.little(public, 0, 32) % bits.two(255) % prime)
+            return None if s == [0 for i in range(32)] else Some(s)
+        case P256:
+            return pointShared(curves.p256(), secret, public)
+        case P384:
+            return pointShared(curves.p384(), secret, public)
+
+law shape(k: Kind, secret: Bytes, public: Bytes):
+    require len(secret) == width(k)
+    ensure publicKey(k, secret) is None or len(publicKey(k, secret).value) == (32 if k is X25519 else 1 + 2 * width(k))
+    ensure shared(k, secret, public) is None or len(shared(k, secret, public).value) == width(k)
+
+# P-256 and P-384.
+
+private fn isSecret(c: curves.Curve, secret: Bytes) -> bool:
+    return len(secret) == c.width and 0 < modular.number(secret) < c.n
+
+private fn pointKey(c: curves.Curve, secret: Bytes) -> Option[Bytes]:
+    if not isSecret(c, secret):
+        return None
+    match curves.times(c, modular.number(secret), curves.At(c.x, c.y)):
+        case curves.Nowhere:
+            return None
+        case curves.At(x, y):
+            return Some([4] + binary.asBig(x, c.width) + binary.asBig(y, c.width))
+
+private fn pointShared(c: curves.Curve, secret: Bytes, public: Bytes) -> Option[Bytes]:
+    if not isSecret(c, secret) or not curves.isKey(c, public):
+        return None
+    theirs = curves.At(modular.number(public[1:1 + c.width]), modular.number(public[1 + c.width:]))
+    match curves.times(c, modular.number(secret), theirs):
+        case curves.Nowhere:
+            return None
+        case curves.At(u, v):
+            return Some(binary.asBig(u, c.width))
+
+# X25519. The curve is y**2 == x**3 + 486662 * x**2 + x modulo P, and only
+# the x of a point is used, as the quotient x // z.
 
 private const prime = 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed  # 2**255 - 19
 
@@ -35,7 +101,7 @@ private fn times(m: int, x: int) -> Pair:
         return Pair(middle, twice(half.high))
     return Pair(twice(half.low), middle)
 
-# A private key is any 32 bytes. Some of their bits are always taken to be the same.
+# Some bits of a private key are always taken to be the same.
 private fn secretNumber(key: Bytes) -> int:
     return binary.little(key, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
 
@@ -43,12 +109,6 @@ private fn sharedNumber(m: int, x: int) -> int:
     p = times(m, x).low
     return p.x * modular.power(p.z, prime - 2, prime) % prime
 
-# All zeros if the other side sent a point that gives no secret, which TLS refuses.
-fn shared(secret: Bytes, public: Bytes) -> Bytes:
-    require len(secret) == 32 and len(public) == 32
-    return binary.asLittle(sharedNumber(secretNumber(secret), binary.little(public, 0, 32) % bits.two(255) % prime), 32)
-
-# The public key that belongs to a private one.
-fn publicKey(secret: Bytes) -> Bytes:
-    require len(secret) == 32
-    return binary.asLittle(sharedNumber(secretNumber(secret), 9), 32)
+private fn crossed(secret: Bytes, x: int) -> Bytes:
+    require len(secret) == 32 and 0 <= x < prime
+    return binary.asLittle(sharedNumber(secretNumber(secret), x), 32)

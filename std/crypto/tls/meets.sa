@@ -1,0 +1,98 @@
+use std.crypto.ecdh
+use std.crypto.x509
+use std.encoding.binary
+use std.internal.suites
+
+# What is known of the parts of an answer.
+
+proof firstShape(s: Bytes, at: int, got: Bytes):
+    require 0 <= at <= len(s)
+    ensure not (firstOf(s, at, got) is Other) or firstOf(s, at, got).alert == unexpected
+    ensure not (firstOf(s, at, got) is Whole) or 4 <= len(firstOf(s, at, got).message) < longest and at <= firstOf(s, at, got).end <= len(s)
+    decreases len(s) - at
+    length = 4 + binary.big(got, 1, 3)
+    if len(got) >= 4 and (got[0] != 1 or length >= longest or len(got) >= length):
+        pass
+    elif at + 5 <= len(s):
+        end = at + 5 + binary.big(s, at + 3, 2)
+        if s[at] == 20 and got == "" and end == at + 6:
+            if end <= len(s):
+                firstShape(s, end, "")
+        elif s[at] == greetingKind and at + 5 < end <= at + 5 + pieceLimit and end <= len(s):
+            firstShape(s, end, got + s[at + 5:end])
+
+proof readingShape(m: Bytes):
+    require 4 <= len(m) < longest
+    ensure not (reading(m) is Unfit) or 0 <= reading(m).alert < 256
+    ensure not (reading(m) is Without) or len(reading(m).session) <= 32 and reading(m).group != ecdh.P384
+    ensure not (reading(m) is Offered) or len(reading(m).offer.session) <= 32 and reading(m).offer.group != ecdh.P384
+    pass
+
+proof identityShape(ids: List[Identity], kinds: Bytes, host: Bytes, i: int):
+    require 0 <= i and all(isFit(id) for id in ids)
+    ensure identityFor(ids, kinds, host, i) is None or isFit(identityFor(ids, kinds, host, i).value)
+    decreases len(ids) - i
+    if i < len(ids):
+        identityShape(ids, kinds, host, i + 1)
+
+proof protocolShape(ours: List[Bytes], theirs: List[Bytes], i: int):
+    require 0 <= i and all(1 <= len(p) <= 255 for p in ours)
+    ensure protocolFor(ours, theirs, i) is None or len(protocolFor(ours, theirs, i).value) <= 255
+    decreases len(ours) - i
+    if i < len(ours):
+        protocolShape(ours, theirs, i + 1)
+
+proof dealShape(by: Config, o: Offer):
+    require isReady(by)
+    ensure not (dealOf(by, o) is Agreed) or isFit(dealOf(by, o).choice.id) and len(dealOf(by, o).choice.protocol) <= 255
+    ensure not (dealOf(by, o) is Refusal) or 0 <= dealOf(by, o).alert < 256
+    identityShape(by.identities, o.kinds, o.host, 0)
+    identityShape(by.identities, o.kinds, "", 0)
+    protocolShape(by.protocols, o.protocols, 0)
+
+proof commonShape(o: Offer, secret: Bytes):
+    require len(secret) == ecdh.width(o.group) and o.group != ecdh.P384
+    ensure commonOf(o, secret) is None or len(commonOf(o, secret).value.public) <= 96 and commonOf(o, secret).value.offer == o
+    ecdh.shape(o.group, secret, o.public)
+
+proof welcomeSound(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
+    require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 96 and len(c.offer.session) <= 32
+    require len(signature) <= 1024 and len(rest) < 65540
+    ensure isSound(welcome(by, m, c, rest, chance, signature).state)
+    s = c.offer.suite
+    first = answerOf(c, chance)
+    before = nextSecret(s, firstSecret(s), c.shared)
+    after = nextSecret(s, before, zeros(suites.width(s)))
+    seen = welcome(by, m, c, rest, chance, signature).state.seen
+    secretShape(s, after, "c ap traffic", seen)
+    secretShape(s, after, "s ap traffic", seen)
+    secretShape(s, before, "c hs traffic", m + first)
+    sideShape(s, secretFor(s, after, "s ap traffic", seen))
+    sideShape(s, secretFor(s, before, "c hs traffic", m + first))
+
+# The signature stands where isWelcome looks for it.
+proof signatureStands(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
+    require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 96 and len(c.offer.session) <= 32
+    require len(signature) <= 1024
+    require x509.isSigned(x509.public(by.id.key), claim(c.offer.suite, m + answerOf(c, chance) + shown(by)), signature)
+    ensure isWelcome(by, m, c, rest, chance, welcome(by, m, c, rest, chance, signature))
+    s = c.offer.suite
+    first = answerOf(c, chance)
+    ours = side(s, secretFor(s, nextSecret(s, firstSecret(s), c.shared), "s hs traffic", m + first))
+    last = finish(s, ours.secret, m + first + proving(by, signature))
+    finishShape(s, ours.secret, m + first + proving(by, signature))
+    seen = welcome(by, m, c, rest, chance, signature).state.seen
+    assert seen == m + first + (proving(by, signature) + last)
+    provingShape(by, signature)
+    front = m + first + shown(by)
+    whole = m + first + proving(by, signature)
+    assert seen == whole + last and len(seen) - 4 - suites.width(s) == len(whole)
+    assert seen[len(front) + 8:len(whole)] == proving(by, signature)[len(shown(by)) + 8:]
+
+proof provingShape(by: Choice, signature: Bytes):
+    require len(by.protocol) <= 255
+    ensure len(proving(by, signature)) == len(shown(by)) + 8 + len(signature)
+    ensure proving(by, signature)[len(shown(by)) + 8:] == signature
+    ahead = [15] + binary.asBig(len(signature) + 4, 3) + binary.asBig(kindOf(x509.public(by.id.key)), 2) + binary.asBig(len(signature), 2)
+    assert len(ahead) == 8
+    assert proving(by, signature) == shown(by) + ahead + signature

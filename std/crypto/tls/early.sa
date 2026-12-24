@@ -1,0 +1,110 @@
+use std.crypto.ecdh
+use std.crypto.x509
+use std.encoding.binary
+
+# No data before the server has shown who it is.
+fn isSafe(r: Received) -> bool:
+    match r.state.stage:
+        case Finish:
+            return r.state.key != x509.Other
+        case Open:
+            return r.state.key != x509.Other
+        case Confirm:
+            return false
+        case _:
+            return r.data == "" or isOver(r.state.stage) and r.state.key != x509.Other
+
+proof answerSafe(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int):
+    require isSafe(r) and 4 <= len(m) < longest and isSound(r.state)
+    ensure isSafe(answer(r, m, isLast, trusted, now))
+    match r.state.stage:
+        case Hello:
+            answeredSafe(r, m)
+        case Repeat(suite, group):
+            answeredSafe(r, m)
+        case Extensions:
+            assert isSafe(extended(r, m))
+        case Certificates:
+            assert isSafe(judged(r, m, trusted, now))
+        case Proof:
+            assert isSafe(proved(r, m))
+        case Finish:
+            assert isSafe(finished(r, m))
+        case Confirm:
+            assert isSafe(confirmed(r, m))
+        case Open:
+            assert isSafe(updated(r, m))
+        case _:
+            pass
+
+proof answeredSafe(r: Received, m: Bytes):
+    require isSafe(r) and len(m) < longest and isSound(r.state) and (r.state.stage is Hello or r.state.stage is Repeat)
+    ensure isSafe(answered(r, m))
+    match suiteOf(m):
+        case None:
+            pass
+        case Some(s):
+            match r.state.stage:
+                case Repeat(suite, group):
+                    if s == suite and m[6:38] != retry:
+                        assert isSafe(encrypted(r, m, s, group))
+                case _:
+                    if m[6:38] == retry:
+                        assert isSafe(retried(r, m, s))
+                    else:
+                        assert isSafe(encrypted(r, m, s, ecdh.X25519))
+
+proof answersSafe(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+    require isSafe(r) and isSound(r.state) and 0 <= at <= len(s)
+    ensure isSafe(answers(r, s, at, trusted, now))
+    decreases len(s) - at
+    if not isOver(r.state.stage) and at + 4 <= len(s):
+        end = at + 4 + binary.big(s, at + 1, 3)
+        if at + 4 <= end < at + longest and end <= len(s):
+            answerSound(r, s[at:end], end == len(s), trusted, now)
+            answerSafe(r, s[at:end], end == len(s), trusted, now)
+            answersSafe(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
+
+proof contentSafe(r: Received, kind: int, data: Bytes, trusted: List[x509.Cert], now: int):
+    require isSafe(r) and isSound(r.state)
+    ensure isSafe(content(r, kind, data, trusted, now))
+    if kind == greetingKind and data != "":
+        answersSafe(r.with(state = r.state.with(message = "")), r.state.message + data, 0, trusted, now)
+
+proof recordSafe(r: Received, whole: Bytes, trusted: List[x509.Cert], now: int):
+    require isSafe(r) and isSound(r.state) and 5 <= len(whole) < 65541
+    ensure isSafe(record(r, whole, trusted, now))
+    t = r.state
+    assert isSafe(broken(r, Wrong)) and isSafe(broken(r, Worn)) and isSafe(broken(r, Forged))
+    if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open):
+        assert record(r, whole, trusted, now) == r
+    elif t.stage is Hello or t.stage is Repeat:
+        contentSafe(r, whole[0], whole[5:], trusted, now)
+    elif whole[0] != dataKind or len(whole) > pieceLimit + 261:
+        assert record(r, whole, trusted, now) == broken(r, Wrong)
+    elif t.theirs.count >= limit:
+        assert record(r, whole, trusted, now) == broken(r, Worn)
+    else:
+        match unwrapped(t.theirs, whole):
+            case None:
+                assert record(r, whole, trusted, now) == broken(r, Forged)
+            case Some(found):
+                next = r.with(state = t.with(theirs = used(t.theirs)))
+                assert isSafe(next) and isSound(next.state)
+                contentSafe(next, found.kind, found.data, trusted, now)
+                assert record(r, whole, trusted, now) == content(next, found.kind, found.data, trusted, now)
+
+proof recordsSafe(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+    require isSafe(r) and isSound(r.state) and 0 <= at <= len(s) and all(0 <= b < 256 for b in s)
+    ensure isSafe(records(r, s, at, trusted, now))
+    decreases len(s) - at
+    if not isOver(r.state.stage) and at + 5 <= len(s):
+        binary.fits(s, at + 3, 2)
+        end = at + 5 + binary.big(s, at + 3, 2)
+        if end <= len(s):
+            recordSound(r, s[at:end], trusted, now)
+            recordSafe(r, s[at:end], trusted, now)
+            recordsSafe(record(r, s[at:end], trusted, now), s, end, trusted, now)
+
+proof noDataTooEarly(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
+    recordsSafe(Received(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)

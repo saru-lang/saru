@@ -116,7 +116,7 @@ impl hello() -> bool:
 
 `right` says which answers are right for a request, and `serve` is proved to give one. Many tasks call `serve` at once and only read the handler. What changes belongs to one task that the handler asks through a `Sender` in a field, as [a server that answers](tasks.md#the-usual-programs) does; a type with such a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
 
-For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, id, h)` then serves with it, and `http.serveSecure` takes a listener.
+For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.Config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. With several identities, a client is shown the one for the host that it asks for.
 
 A service, below, is the choice when the state must survive a restart or laws are to speak of it. It answers one request after the other.
 

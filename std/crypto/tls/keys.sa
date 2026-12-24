@@ -1,0 +1,91 @@
+use std.encoding.binary
+use std.internal.suites
+
+impl zeros(n: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(n)
+    for i in range(n):
+        invariant out == zeros(i)
+        out.push(0)
+    return out
+
+impl label(name: Bytes, context: Bytes, length: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(10 + len(name) + len(context))
+    out.append(binary.asBig(length, 2))
+    out.push(6 + len(name))
+    out.append("tls13 ")
+    out.append(name)
+    out.push(len(context))
+    out.append(context)
+    return out
+
+impl derived(s: suites.Suite, secret: Bytes, name: Bytes, context: Bytes, length: int) -> Bytes:
+    if length < 0 or length > 8160:
+        return ""
+    return suites.expanded(s, secret, label(name, context, length), length)
+
+impl side(s: suites.Suite, secret: Bytes) -> Side:
+    key = derived(s, secret, "key", "", suites.keyWidth(s))
+    proof:
+        derivedShape(s, secret, "key", "", suites.keyWidth(s))
+    return Side(secret.own(), suites.key(s, key), derived(s, secret, "iv", "", 12), 0)
+
+impl secretFor(s: suites.Suite, secret: Bytes, name: Bytes, seen: Bytes) -> Bytes:
+    proof:
+        suites.shape(s, "", seen, 0)
+    return derived(s, secret, name, suites.hashed(s, seen), suites.width(s))
+
+impl nextSecret(s: suites.Suite, secret: Bytes, mixedIn: Bytes) -> Bytes:
+    return suites.extracted(s, secretFor(s, secret, "derived", ""), mixedIn)
+
+impl firstSecret(s: suites.Suite) -> Bytes:
+    return suites.extracted(s, "", zeros(suites.width(s)))
+
+impl finish(s: suites.Suite, secret: Bytes, seen: Bytes) -> Bytes:
+    mut out: Bytes = [20, 0, 0, suites.width(s)]
+    out.append(suites.code(s, derived(s, secret, "finished", "", suites.width(s)), suites.hashed(s, seen)))
+    return out
+
+impl renewed(s: Side) -> Side:
+    by = s.key.which()
+    return side(by, derived(by, s.secret, "traffic upd", "", suites.width(by)))
+
+# What is known of lengths
+
+proof derivedShape(s: suites.Suite, secret: Bytes, name: Bytes, context: Bytes, length: int):
+    require 0 <= length <= 8160 and len(name) <= 249 and len(context) <= 255
+    ensure len(derived(s, secret, name, context, length)) == length
+    ensure all(0 <= b < 256 for b in derived(s, secret, name, context, length))
+    suites.shape(s, secret, label(name, context, length), length)
+
+proof secretShape(s: suites.Suite, secret: Bytes, name: Bytes, seen: Bytes):
+    require len(name) <= 249
+    ensure len(secretFor(s, secret, name, seen)) == suites.width(s)
+    suites.shape(s, "", seen, 0)
+    derivedShape(s, secret, name, suites.hashed(s, seen), suites.width(s))
+
+proof nextShape(s: suites.Suite, secret: Bytes, mixedIn: Bytes):
+    ensure len(nextSecret(s, secret, mixedIn)) == suites.width(s)
+    suites.shape(s, secretFor(s, secret, "derived", ""), mixedIn, 0)
+
+proof finishShape(s: suites.Suite, secret: Bytes, seen: Bytes):
+    ensure len(finish(s, secret, seen)) == 4 + suites.width(s)
+    suites.shape(s, derived(s, secret, "finished", "", suites.width(s)), suites.hashed(s, seen), 0)
+
+proof sideShape(s: suites.Suite, secret: Bytes):
+    require len(secret) == suites.width(s)
+    ensure isSide(side(s, secret)) and side(s, secret).key.suite == s and side(s, secret).count == 0
+    derivedShape(s, secret, "key", "", suites.keyWidth(s))
+    derivedShape(s, secret, "iv", "", 12)
+
+proof renewedShape(s: Side):
+    require isSide(s)
+    ensure isSide(renewed(s)) and renewed(s).key.suite == s.key.suite
+    derivedShape(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite))
+    sideShape(s.key.suite, derived(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite)))
+
+# The keys that nobody knows yet.
+fn nothingYet() -> Side:
+    ensure result == nobody()
+    return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0)

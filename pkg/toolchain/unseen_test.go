@@ -476,3 +476,34 @@ func TestOldIsForTheEnd(t *testing.T) {
 		t.Error(ds)
 	}
 }
+
+// A list of fixed numbers is part of the program, so it may be compared where
+// it is not known whether that happens.
+func TestComparedWithFixedNumbers(t *testing.T) {
+	spec := `const first = 3
+
+fn has(s: Bytes) -> bool:
+    return len(s) >= 3 and s[:2] == [first, 4] or s == [9]
+
+fn run(n: int) -> int:
+    require 0 <= n < 65536
+    ensure result >= 0
+`
+	code := `impl has(s: Bytes) -> bool:
+    return len(s) >= 3 and s[:2] == [first, 4] or s == [9]
+
+impl run(n: int) -> int:
+    long: Bytes = [n // 256, n % 256, 7]
+    short: Bytes = [n % 256]
+    return (2 if has(long) else 0) + (1 if has(short) else 0)
+`
+	exe := program(t, code, spec, "run")
+	for in, want := range map[string]string{"772": "2\n", "9": "1\n", "773": "0\n"} {
+		if out, err := output(t, exe, in); out != want || err != nil {
+			t.Errorf("%s: %q, %v", in, out, err)
+		}
+	}
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {
+		t.Error(d)
+	}
+}

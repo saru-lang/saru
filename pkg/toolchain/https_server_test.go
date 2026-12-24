@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -30,8 +31,8 @@ import (
 // safeSite is the server of site with TLS, and gives its files a name on the
 // command line.
 const safeSite = `
-fn runSafely(id: tls.Identity) -> int:
-    require tls.isFit(id)
+fn runSafely(by: tls.Config) -> int:
+    require tls.isReady(by)
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             a = l.addr()
@@ -42,18 +43,23 @@ fn runSafely(id: tls.Identity) -> int:
             seen, all_ = channel[int](100)
             t = start total(all_, l)
             all_.close()
-            http.serveSecure(l, id, Site(seen), http.Limits(2000, 2000, 2000))
+            http.serveSecure(l, by, Site(seen), http.Limits(2000, 2000, 2000))
             return t.wait()
         case Err(why):
             return -1
-impl safely(certificates: Bytes, key: Bytes) -> int:
+impl safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> int:
+    mut ids: List[tls.Identity] = []
     match tls.identity(certificates, key):
         case Some(id):
-            proof:
-                tls.identityIsFit(certificates, key)
-            return runSafely(id)
+            ids.push(id)
         case None:
             return -2
+    match tls.identity(others, otherKey):
+        case Some(id):
+            ids.push(id)
+        case None:
+            pass
+    return runSafely(tls.Config(ids, ["spoken/2", "http/1.1"]))
 `
 
 func TestHTTPSServer(t *testing.T) {
@@ -62,7 +68,7 @@ func TestHTTPSServer(t *testing.T) {
 	exe := filepath.Join(dir, "site")
 	files := map[string]string{
 		"a.sa":    strings.Replace(site, "use std.net\n", "use std.crypto.tls\nuse std.net\n", 1) + safeSite,
-		"spec.sa": siteSpec + "fn safely(certificates: Bytes, key: Bytes) -> int:\n    ensure true\n",
+		"spec.sa": siteSpec + "fn safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> int:\n    ensure true\n",
 	}
 	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
 	if d != nil {
@@ -88,6 +94,8 @@ func TestHTTPSServer(t *testing.T) {
 	second := made(p384, err)
 	r2048, err := rsa.GenerateKey(rand.Reader, 2048)
 	third := made(r2048, err)
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
+	fourth := made(ed, err)
 	ca := issue(t, second, nil, func(c *x509.Certificate) {
 		c.IsCA, c.KeyUsage, c.ExtKeyUsage = true, x509.KeyUsageCertSign, nil
 	})
@@ -122,13 +130,16 @@ func TestHTTPSServer(t *testing.T) {
 		"P-256":     {first, modern(first)},
 		"P-384":     {second, block("EC PRIVATE KEY", old)},
 		"RSA":       {third, modern(third)},
+		"Ed25519":   {fourth, modern(fourth)},
 		"RSA PKCS1": {third, block("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(r2048))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			here := t.TempDir()
 			own := issue(t, c.key, &ca, plain)
 			chain := write(filepath.Join(here, "chain.pem"), append(block("CERTIFICATE", own.Certificate[0]), block("CERTIFICATE", ca.Certificate[0])...))
-			cmd := exec.Command(exe, chain, write(filepath.Join(here, "key.pem"), c.file))
+			another := issue(t, first, &ca, func(c *x509.Certificate) { c.DNSNames = []string{"another.example"} })
+			cmd := exec.Command(exe, chain, write(filepath.Join(here, "key.pem"), c.file),
+				write(filepath.Join(here, "another.pem"), block("CERTIFICATE", another.Certificate[0])), write(filepath.Join(here, "another.key"), modern(first)))
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
 			if err != nil {
@@ -197,25 +208,60 @@ func TestHTTPSServer(t *testing.T) {
 			}
 			slow.Close()
 
-			// This client sends the key that the server wants at once. Those above are
-			// asked to begin once more.
-			direct := config.Clone()
-			direct.CurvePreferences = []tls.CurveID{tls.X25519}
-			for want, config := range map[string]*tls.Config{"asked again": config, "direct": direct} {
-				c, err := tls.Dial("tcp", address, config)
+			// The first of these keys is all that a client sends at once. If the server
+			// does not know its kind, it asks for one of another.
+			for _, c := range []struct {
+				curves []tls.CurveID
+				again  bool
+				used   tls.CurveID
+			}{
+				{[]tls.CurveID{tls.X25519}, false, tls.X25519},
+				{[]tls.CurveID{tls.CurveP256}, false, tls.CurveP256},
+				{[]tls.CurveID{tls.CurveP384, tls.X25519}, true, tls.X25519},
+				{[]tls.CurveID{tls.CurveP384, tls.CurveP256}, true, tls.CurveP256},
+			} {
+				config := config.Clone()
+				config.CurvePreferences = c.curves
+				conn, err := tls.Dial("tcp", address, config)
 				if err != nil {
-					t.Fatal(want, err)
+					t.Fatal(c.curves, err)
 				}
-				if c.ConnectionState().HelloRetryRequest != (want == "asked again") {
-					t.Error(want, "was not what happened")
+				if s := conn.ConnectionState(); s.HelloRetryRequest != c.again || s.CurveID != c.used {
+					t.Errorf("%v: asked again: %v, used %v", c.curves, s.HelloRetryRequest, s.CurveID)
 				}
-				c.Close()
+				conn.Close()
+			}
+
+			// The certificate is that for the host, and the protocol the first one of
+			// the server that the client knows too.
+			for name, protocols := range map[string][]string{"localhost": {"http/1.1", "spoken/2"}, "another.example": {"h2", "http/1.1"}} {
+				config := config.Clone()
+				config.ServerName, config.NextProtos = name, protocols
+				conn, err := tls.Dial("tcp", address, config)
+				if err != nil {
+					t.Fatal(name, err)
+				}
+				if s := conn.ConnectionState(); s.PeerCertificates[0].DNSNames[0] != name || s.NegotiatedProtocol != protocols[1] {
+					t.Errorf("%s: %v, %s", name, s.PeerCertificates[0].DNSNames, s.NegotiatedProtocol)
+				}
+				conn.Close()
+			}
+			if openssl := openssl(); openssl != "" {
+				for _, suite := range suites {
+					cmd := exec.Command(openssl, "s_client", "-connect", address, "-CAfile", roots, "-verify_return_error", "-servername", "localhost", "-ciphersuites", suite, "-ign_eof")
+					cmd.Stdin = strings.NewReader("GET /openssl HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+					got, err := cmd.CombinedOutput()
+					if err != nil || !strings.Contains(string(got), "GET /openssl ") || !strings.Contains(string(got), suite) {
+						t.Errorf("%s: %v, %s", suite, err, got)
+					}
+				}
 			}
 
 			// Clients that know no way that the server knows.
 			for what, change := range map[string]func(*tls.Config){
 				"TLS 1.2":     func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 },
-				"other curve": func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP256} },
+				"other curve": func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP384} },
+				"other word":  func(c *tls.Config) { c.NextProtos = []string{"h2"} },
 			} {
 				other := config.Clone()
 				change(other)
@@ -251,7 +297,8 @@ func TestHTTPSServer(t *testing.T) {
 			if curl, err := exec.LookPath("curl"); err == nil {
 				got, err := exec.Command(curl, "-sS", "--cacert", roots, "--resolve", "localhost:"+port+":127.0.0.1", "https://localhost:"+port+"/curl").CombinedOutput()
 				// The curl of an old system does not know TLS 1.3.
-				if string(got) != "GET /curl " && !strings.Contains(string(got), "protocol version") {
+				// One that cannot check Ed25519 is shown the other certificate.
+				if string(got) != "GET /curl " && !strings.Contains(string(got), "protocol version") && !(name == "Ed25519" && strings.Contains(string(got), "no alternative certificate")) {
 					t.Errorf("curl got %q, %v", got, err)
 				}
 			}

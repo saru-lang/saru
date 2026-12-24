@@ -1,0 +1,70 @@
+use std.crypto.ecdh
+use std.crypto.x509
+use std.encoding.binary
+
+impl named(protocols: List[Bytes], n: int) -> Bytes:
+    mut out: Bytes = []
+    for i in range(n):
+        invariant out == named(protocols, i)
+        out.append(binary.asBig(len(protocols[i]), 1))
+        out.append(protocols[i])
+    return out
+
+impl share(k: ecdh.Kind, public: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(4 + len(public))
+    out.append(binary.asBig(groupNumber(k), 2))
+    out.append(binary.asBig(len(public), 2))
+    out.append(public)
+    return out
+
+# The value of an extension that is a list with its length ahead of it.
+fn measured(s: Bytes) -> Bytes:
+    ensure result == binary.asBig(len(s), 2) + s
+    mut out: Bytes = []
+    out.reserve(2 + len(s))
+    out.append(binary.asBig(len(s), 2))
+    out.append(s)
+    return out
+
+impl offers(host: Bytes, protocols: List[Bytes], mine: Bytes, cookie: Bytes) -> Bytes:
+    mut name = binary.asBig(len(host) + 3, 2)
+    name.push(0)
+    name.append(measured(host))
+    assert name == binary.asBig(len(host) + 3, 2) + [0] + binary.asBig(len(host), 2) + host
+    mut out: Bytes = []
+    out.reserve(400 + len(mine) + len(cookie))
+    addExtension(mut out, 0, name)
+    addExtension(mut out, 10, [0, 4, 0, 0x1d, 0, 0x17])
+    addExtension(mut out, 13, "\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
+    addExtension(mut out, 43, [2, 3, 4])
+    addExtension(mut out, 51, measured(mine))
+    if len(cookie) > 0:
+        addExtension(mut out, 44, cookie)
+    if len(protocols) > 0:
+        addExtension(mut out, 16, measured(named(protocols, len(protocols))))
+    return out
+
+impl hello(host: Bytes, protocols: List[Bytes], chance: Bytes, mine: Bytes, cookie: Bytes) -> Bytes:
+    offered = offers(host, protocols, mine, cookie)
+    mut body: Bytes = [3, 3]
+    body.reserve(50 + len(offered))
+    body.append(chance)
+    body.append([0, 0, 6, 0x13, 1, 0x13, 2, 0x13, 3, 1, 0])
+    body.append(measured(offered))
+    assert body == [3, 3] + chance + [0, 0, 6, 0x13, 1, 0x13, 2, 0x13, 3, 1, 0] + binary.asBig(len(offered), 2) + offered
+    mut out: Bytes = [1]
+    out.reserve(4 + len(body))
+    out.append(binary.asBig(len(body), 3))
+    out.append(body)
+    return out
+
+impl start(host: Bytes, protocols: List[Bytes], chance: Bytes, secret: Bytes) -> Received:
+    public = ecdh.publicKey(ecdh.X25519, secret[:32])
+    match public:
+        case Some(mine):
+            message = hello(host, protocols, chance, share(ecdh.X25519, mine), "")
+            first = plain(greetingKind, 1, message)
+            return Received(Tls(Hello, host.own(), protocols.clone(), "", message, secret.own(), x509.Other, nothingYet(), nothingYet(), "", ""), first, "")
+        case None:
+            return Received(Tls(Hello, "", [], "", "", "", x509.Other, nothingYet(), nothingYet(), "", ""), "", "")

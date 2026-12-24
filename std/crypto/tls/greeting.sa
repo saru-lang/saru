@@ -1,0 +1,136 @@
+use std.crypto.x509
+use std.encoding.binary
+use std.internal.suites
+
+# What becomes of the state with each message. The functions change it in place
+# and add to reply.
+
+fn takeExtensions(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
+    require 4 <= len(m) < longest
+    ensure Received(t, reply, data) == extended(Received(old(t), reply, data), m)
+    if m[0] != 8 or len(m) < 6 or binary.big(m, 4, 2) != len(m) - 6:
+        t.stage = Broken(Wrong)
+        return
+    more = m[6:]
+    chosen = valueOf(more, 16, 0)
+    if chosen is Some:
+        s = chosen.value
+        if len(s) < 3 or binary.big(s, 0, 2) != len(s) - 2 or s[2] != len(s) - 3 or not isAmong(s[3:], t.protocols):
+            t.stage = Broken(Wrong)
+            return
+        t.protocol = s[3:].own()
+    t.seen.append(m)
+    t.stage = Certificates
+
+fn isAmong(x: Bytes, xs: List[Bytes]) -> bool:
+    ensure result == (x in xs)
+    for i in range(len(xs)):
+        invariant all(xs[k] != x for k in range(i))
+        if xs[i] == x:
+            return true
+    return false
+
+fn takeCertificates(mut t: Tls, m: Bytes, trusted: List[x509.Cert], now: int, reply: Bytes, data: Bytes):
+    ensure Received(t, reply, data) == judged(Received(old(t), reply, data), m, trusted, now)
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
+        t.stage = Broken(Wrong)
+        return
+    verdict = x509.judge(t.host, certificates(m, 8), trusted, now)
+    match take verdict:
+        case Ok(key):
+            t.key = key
+            t.seen.append(m)
+            t.stage = Proof
+        case Err(why):
+            t.stage = Broken(Untrusted(why))
+
+fn takeProof(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
+    ensure Received(t, reply, data) == proved(Received(old(t), reply, data), m)
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
+        t.stage = Broken(Wrong)
+        return
+    said = claim(t.ours.key.which(), t.seen)
+    if t.key is Other or binary.big(m, 4, 2) != kindOf(t.key) or not x509.isSigned(t.key, said, m[8:]):
+        t.stage = Broken(Forged)
+        return
+    t.seen.append(m)
+    t.stage = Finish
+
+fn takeFinished(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
+    require isSound(t)
+    ensure Received(t, reply, data) == finished(Received(old(t), old(reply), data), m)
+    s = t.ours.key.which()
+    if finish(s, t.theirs.secret, t.seen) != m:
+        t.stage = Broken(Forged)
+        return
+    if t.ours.count >= limit:
+        t.stage = Broken(Worn)
+        return
+    t.seen.append(m)
+    secret = nextSecret(s, t.secret, zeros(suites.width(s)))
+    last = finish(s, t.ours.secret, t.seen)
+    proof:
+        finishShape(s, t.ours.secret, t.seen)
+    wrap(mut t.ours, greetingKind, last, mut reply)
+    t.ours = side(s, secretFor(s, secret, "c ap traffic", t.seen))
+    t.theirs = side(s, secretFor(s, secret, "s ap traffic", t.seen))
+    t.secret = zeros(suites.width(s))
+    t.seen = ""
+    t.stage = Open
+
+fn takeConfirmed(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
+    require isSound(t)
+    ensure Received(t, reply, data) == confirmed(Received(old(t), reply, data), m)
+    s = t.ours.key.which()
+    if finish(s, t.theirs.secret, t.seen) != m:
+        t.stage = Broken(Forged)
+        return
+    t.theirs = side(s, t.secret)
+    t.secret = zeros(suites.width(s))
+    t.seen = ""
+    t.stage = Open
+
+fn takeUpdate(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
+    require isSound(t)
+    ensure Received(t, reply, data) == updated(Received(old(t), old(reply), data), m)
+    if len(m) != 5 or m[4] > 1:
+        t.stage = Broken(Wrong)
+        return
+    if m[4] == 1:
+        if t.ours.count >= limit:
+            t.stage = Broken(Worn)
+            return
+        wrap(mut t.ours, greetingKind, [24, 0, 0, 1, 0], mut reply)
+        t.ours = renewed(t.ours)
+    t.theirs = renewed(t.theirs)
+
+fn takeMessage(mut t: Tls, mut reply: Bytes, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int, data: Bytes):
+    require isSound(t) and 4 <= len(m) < longest
+    ensure Received(t, reply, data) == answer(Received(old(t), old(reply), data), m, isLast, trusted, now)
+    if not isLast and (t.stage is Hello or t.stage is Repeat or t.stage is Finish or t.stage is Confirm):
+        t.stage = Broken(Wrong)
+        return
+    match t.stage.clone():
+        case Hello:
+            takeHello(mut t, mut reply, m, data)
+        case Repeat(suite, group):
+            takeHello(mut t, mut reply, m, data)
+        case Extensions:
+            takeExtensions(mut t, m, reply, data)
+        case Certificates:
+            takeCertificates(mut t, m, trusted, now, reply, data)
+        case Proof:
+            takeProof(mut t, m, reply, data)
+        case Finish:
+            takeFinished(mut t, mut reply, m, data)
+        case Confirm:
+            takeConfirmed(mut t, m, reply, data)
+        case Open:
+            if m[0] == 4:
+                return
+            if m[0] == 24 and isLast:
+                takeUpdate(mut t, mut reply, m, data)
+            else:
+                t.stage = Broken(Wrong)
+        case _:
+            pass

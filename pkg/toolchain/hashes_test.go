@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/hmac"
@@ -246,4 +247,70 @@ func TestSignaturesAreThoseOfGo(t *testing.T) {
 		want = append(want, 1, 0, 0, 0)
 	}
 	alike(t, signatures, data, want)
+}
+
+const agreements = `use std.crypto.ecdh
+
+fn both(mut out: Bytes, k: ecdh.Kind, one: Bytes, other: Bytes):
+    require len(one) == ecdh.width(k) and len(other) == ecdh.width(k)
+    ensure true
+    a = ecdh.publicKey(k, one)
+    b = ecdh.publicKey(k, other)
+    if a is Some and b is Some:
+        out.append(a.value)
+        x = ecdh.shared(k, one, b.value)
+        y = ecdh.shared(k, other, a.value)
+        if x is Some and y is Some:
+            out.append(x.value)
+            out.push(1 if x.value == y.value else 0)
+        mut wrong = b.value.clone()
+        if len(wrong) > 40:
+            wrong[40] = wrong[40] ^ 1
+        out.push(1 if ecdh.shared(k, one, wrong) is None else 0)
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) != 300:
+        return out
+    for i in range(20):
+        both(mut out, ecdh.X25519, s[i:i + 32], s[i + 50:i + 82])
+        both(mut out, ecdh.P256, s[i:i + 32], s[i + 50:i + 82])
+        both(mut out, ecdh.P384, s[i:i + 48], s[i + 50:i + 98])
+    mut zeros: Bytes = []
+    for i in range(32):
+        invariant len(zeros) == i
+        zeros.push(0)
+    out.push(1 if ecdh.shared(ecdh.X25519, s[:32], zeros) is None else 0)
+    out.push(1 if ecdh.publicKey(ecdh.P256, zeros) is None else 0)
+    return out
+`
+
+func TestAgreementsAreThoseOfGo(t *testing.T) {
+	data := make([]byte, 300)
+	rand.New(rand.NewSource(4)).Read(data)
+	var want []byte
+	for i := range 20 {
+		for k, curve := range []ecdh.Curve{ecdh.X25519(), ecdh.P256(), ecdh.P384()} {
+			width := []int{32, 32, 48}[k]
+			one, err := curve.NewPrivateKey(data[i : i+width])
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := curve.NewPrivateKey(data[i+50 : i+50+width])
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared, err := one.ECDH(other.PublicKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(append(append(want, one.PublicKey().Bytes()...), shared...), 1)
+			if k == 0 {
+				want = append(want, 0) // every number is a point
+			} else {
+				want = append(want, 1)
+			}
+		}
+	}
+	alike(t, agreements, data, append(want, 1, 1))
 }

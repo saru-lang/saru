@@ -1,0 +1,162 @@
+use std.crypto.ecdh
+use std.crypto.x509
+use std.encoding.binary
+use std.internal.suites
+
+# What a server answers.
+
+impl choice(s: suites.Suite, session: Bytes, chance: Bytes, mine: Bytes) -> Bytes:
+    mut more: Bytes = []
+    addExtension(mut more, 43, [3, 4])
+    addExtension(mut more, 51, mine)
+    mut body: Bytes = [3, 3]
+    body.append(chance)
+    body.push(len(session))
+    body.append(session)
+    body.append(binary.asBig(suites.number(s), 2))
+    body.push(0)
+    body.append(measured(more))
+    assert body == [3, 3] + chance + [len(session)] + session + binary.asBig(suites.number(s), 2) + [0] + binary.asBig(len(more), 2) + more
+    mut out: Bytes = [2]
+    out.append(binary.asBig(len(body), 3))
+    out.append(body)
+    return out
+
+impl onceMore(s: suites.Suite, group: ecdh.Kind, session: Bytes) -> Bytes:
+    return choice(s, session, retry, binary.asBig(groupNumber(group), 2))
+
+impl listed(chain: List[Bytes], n: int) -> Bytes:
+    mut out: Bytes = []
+    for i in range(n):
+        invariant out == listed(chain, i)
+        out.append(binary.asBig(len(chain[i]), 3))
+        out.append(chain[i])
+        out.append([0, 0])
+    return out
+
+impl shown(c: Choice) -> Bytes:
+    mut protocol: Bytes = []
+    if len(c.protocol) > 0:
+        mut name = binary.asBig(len(c.protocol) + 1, 2)
+        name.push(len(c.protocol))
+        name.append(c.protocol)
+        addExtension(mut protocol, 16, name)
+    body = listed(c.id.chain, len(c.id.chain))
+    mut out: Bytes = [8]
+    out.reserve(20 + len(protocol) + len(body))
+    out.append(binary.asBig(len(protocol) + 2, 3))
+    out.append(measured(protocol))
+    out.push(11)
+    out.append(binary.asBig(len(body) + 4, 3))
+    out.push(0)
+    out.append(binary.asBig(len(body), 3))
+    out.append(body)
+    return out
+
+impl commonOf(o: Offer, secret: Bytes) -> Option[Common]:
+    public = try ecdh.publicKey(o.group, secret)
+    shared = try ecdh.shared(o.group, secret, o.public)
+    return Some(Common(o.clone(), public, shared))
+
+impl answerOf(c: Common, chance: Bytes) -> Bytes:
+    return choice(c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public))
+
+impl turnedAway(alert: int) -> Meeting:
+    return TurnedAway([alertKind, 3, 3, 0, 2, 2, alert])
+
+impl proving(by: Choice, signature: Bytes) -> Bytes:
+    mut out = shown(by)
+    out.push(15)
+    out.append(binary.asBig(len(signature) + 4, 3))
+    out.append(binary.asBig(kindOf(x509.public(by.id.key)), 2))
+    out.append(measured(signature))
+    return out
+
+impl welcome(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes) -> Received:
+    s = c.offer.suite
+    first = answerOf(c, chance)
+    before = nextSecret(s, firstSecret(s), c.shared)
+    mut seen = m.own()
+    seen.append(first)
+    mut ours = side(s, secretFor(s, before, "s hs traffic", seen))
+    theirs = side(s, secretFor(s, before, "c hs traffic", seen))
+    proof:
+        secretShape(s, before, "s hs traffic", seen)
+        sideShape(s, secretFor(s, before, "s hs traffic", seen))
+    mut whole = proving(by, signature)
+    seen.append(whole)
+    last = finish(s, ours.secret, seen)
+    whole.append(last)
+    seen.append(last)
+    assert seen == m + first + whole
+    after = nextSecret(s, before, zeros(suites.width(s)))
+    mut reply = plain(greetingKind, 3, first)
+    reply.append([20, 3, 3, 0, 1, 1])
+    proof:
+        hidden = pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
+    wrapAll(mut ours, greetingKind, whole, mut reply)
+    assert reply == plain(greetingKind, 3, first) + [20, 3, 3, 0, 1, 1] + hidden
+    next = secretFor(s, after, "c ap traffic", seen)
+    data = side(s, secretFor(s, after, "s ap traffic", seen))
+    state = Tls(Confirm, "", [], by.protocol.own(), seen, next, x509.Other, data, theirs, rest.own(), "")
+    return Received(state, reply, "")
+
+impl meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
+    proof:
+        firstShape(s, 0, "")
+    match firstOf(s, 0, ""):
+        case Part:
+            return More
+        case Other(alert):
+            return turnedAway(alert)
+        case Whole(message, end):
+            return replyTo(by, before, message, s[end:], chance, secret, salt)
+
+fn replyTo(by: Config, before: Option[Retry], message: Bytes, rest: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
+    require isReady(by) and 4 <= len(message) < longest and len(rest) < 65540 and (before is None or len(before.value.said) <= 300)
+    require len(chance) == 32 and len(secret) == 32 and len(salt) == 32
+    ensure not (result is Met) or isSound(result.first.state)
+    ensure not (result is Again) or before is None and len(result.before.said) <= 300 and len(result.rest) <= len(rest)
+    ensure isReply(by, before, rest, Whole(message, 0), chance, secret, result)
+    proof:
+        readingShape(message)
+    match reading(message):
+        case Unfit(alert):
+            return turnedAway(alert)
+        case Without(suite, group, session):
+            if before is Some:
+                return turnedAway(changedMind)
+            again = onceMore(suite, group, session)
+            mut said = hashOnly(suite, message)
+            said.append(again)
+            return Again(plain(greetingKind, 3, again), Retry(suite, group, said), rest.own())
+        case Offered(o):
+            if before is Some and (before.value.suite != o.suite or before.value.group != o.group):
+                return turnedAway(changedMind)
+            proof:
+                commonShape(o, secret)
+                dealShape(by, o)
+            match commonOf(o, secret):
+                case None:
+                    return turnedAway(changedMind)
+                case Some(common):
+                    match dealOf(by, o):
+                        case Refusal(alert):
+                            return turnedAway(alert)
+                        case Agreed(choice):
+                            mut said: Bytes = []
+                            if before is Some:
+                                said.append(before.value.said)
+                            said.append(message)
+                            assert said == (before.value.said if before is Some else "") + message
+                            mut shows = said.own()
+                            shows.append(answerOf(common, chance))
+                            shows.append(shown(choice))
+                            match x509.sign(choice.id.key, claim(o.suite, shows), salt):
+                                case None:
+                                    return turnedAway(inside)
+                                case Some(signature):
+                                    proof:
+                                        welcomeSound(choice, said, common, rest, chance, signature)
+                                        signatureStands(choice, said, common, rest, chance, signature)
+                                    return Met(welcome(choice, said, common, rest, chance, signature))

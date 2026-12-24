@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -16,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,9 +51,24 @@ func issue(t *testing.T, key crypto.Signer, by *tls.Certificate, change func(*x5
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
+var suites = []string{"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256"}
+
+// openssl finds the program of that name, which can be told how to encrypt. It
+// gives "" if there is none, or one that is too old.
+func openssl() string {
+	name, err := exec.LookPath("openssl")
+	if err != nil {
+		return ""
+	}
+	if out, _ := exec.Command(name, "version").Output(); !bytes.HasPrefix(out, []byte("OpenSSL ")) || bytes.HasPrefix(out, []byte("OpenSSL 1")) {
+		return ""
+	}
+	return name
+}
+
 // serve answers every connection with a page and gives the port. Between the
 // two sides, spoil may change what the server sends.
-func serve(t *testing.T, c tls.Certificate, page []byte, spoil func(net.Conn) net.Conn, quiet bool) string {
+func serve(t *testing.T, c tls.Certificate, page []byte, spoil func(net.Conn) net.Conn, quiet bool, curves ...tls.CurveID) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -66,7 +83,7 @@ func serve(t *testing.T, c tls.Certificate, page []byte, spoil func(net.Conn) ne
 			}
 			go func() {
 				defer raw.Close()
-				s := tls.Server(spoil(raw), &tls.Config{Certificates: []tls.Certificate{c}, MinVersion: tls.VersionTLS13})
+				s := tls.Server(spoil(raw), &tls.Config{Certificates: []tls.Certificate{c}, MinVersion: tls.VersionTLS13, CurvePreferences: curves})
 				if _, err := s.Read(make([]byte, 4096)); err != nil {
 					return
 				}
@@ -105,6 +122,10 @@ func TestHTTPS(t *testing.T) {
 		return k
 	}
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +179,7 @@ func TestHTTPS(t *testing.T) {
 		"P-256":             {good, whole, same, false, string(body)},
 		"P-384":             {issue(t, ecKey(elliptic.P384()), &ca, plain), whole, same, false, string(body)},
 		"RSA":               {issue(t, rsaKey, &ca, plain), whole, same, false, string(body)},
+		"Ed25519":           {issue(t, ed, &ca, plain), whole, same, false, string(body)},
 		"no length":         {good, endless, same, false, string(body)},
 		"no word at end":    {good, whole, same, true, string(body)},
 		"cut without word":  {good, endless, same, true, cut},
@@ -180,6 +202,45 @@ func TestHTTPS(t *testing.T) {
 				t.Error("ended with", code)
 			}
 		})
+	}
+	// A server that wants another key than the one that comes first.
+	port := serve(t, good, whole, same, false, tls.CurveP256)
+	if out, code := runIn(t, t.TempDir(), fetch, "", "https://localhost:"+port+"/"); out != string(body) || code != 0 {
+		t.Errorf("with P-256 came %d bytes, %.80q", len(out), out)
+	}
+	if openssl := openssl(); openssl != "" {
+		dir := t.TempDir()
+		der, err := x509.MarshalPKCS8PrivateKey(p256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		both := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: good.Certificate[0]}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})...)
+		if err := os.WriteFile(filepath.Join(dir, "both.pem"), both, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "page"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, suite := range suites {
+			port := freePort(t)
+			cmd := exec.Command(openssl, "s_server", "-accept", "127.0.0.1:"+port, "-cert", "both.pem", "-ciphersuites", suite, "-WWW", "-quiet")
+			cmd.Dir = dir
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for range 100 {
+				if c, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
+					c.Close()
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if out, code := runIn(t, t.TempDir(), fetch, "", "https://localhost:"+port+"/page"); out != string(body) || code != 0 {
+				t.Errorf("with %s came %d bytes, %.80q", suite, len(out), out)
+			}
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
 	}
 	if out, _ := runIn(t, t.TempDir(), fetch, "", "http://localhost:"+serveOnce(t, whole)+"/"); out != string(body) {
 		t.Error("a page without TLS came as", len(out), "bytes")

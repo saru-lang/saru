@@ -1,0 +1,136 @@
+use std.crypto.ecdh
+use std.crypto.x509
+use std.encoding.binary
+use std.internal.suites
+
+impl valueOf(s: Bytes, kind: int, at: int) -> Option[view Bytes] from s:
+    mut i = at
+    while 0 <= i and i + 4 <= len(s):
+        invariant 0 <= i <= len(s) and valueOf(s, kind, at) == valueOf(s, kind, i)
+        decreases len(s) - i
+        end = i + 4 + binary.big(s, i + 2, 2)
+        if end < i + 4 or end > len(s):
+            return None
+        if binary.big(s, i, 2) == kind:
+            return Some(s[i + 4:end])
+        i = end
+    return None
+
+impl suiteOf(m: Bytes) -> Option[suites.Suite]:
+    if len(m) < 44 or m[0] != 2 or m[4:6] != [3, 3] or m[38] != 0 or m[41] != 0 or binary.big(m, 42, 2) != len(m) - 44:
+        return None
+    more = m[44:]
+    version = valueOf(more, 43, 0)
+    match version:
+        case Some(v):
+            if v == [3, 4]:
+                return suites.numbered(binary.big(m, 39, 2))
+            return None
+        case None:
+            return None
+
+impl agreed(m: Bytes, k: ecdh.Kind, secret: Bytes) -> Option[Bytes]:
+    more = m[44:]
+    theirs = try valueOf(more, 51, 0)
+    if k is P384 or len(theirs) < 4 or binary.big(theirs, 0, 2) != groupNumber(k) or binary.big(theirs, 2, 2) != len(theirs) - 4:
+        return None
+    if k is X25519:
+        return ecdh.shared(k, secret[:32], theirs[4:])
+    return ecdh.shared(k, secret[32:], theirs[4:])
+
+impl hashOnly(s: suites.Suite, m: Bytes) -> Bytes:
+    mut out: Bytes = [0xfe, 0, 0, suites.width(s)]
+    out.append(suites.hashed(s, m))
+    return out
+
+impl certificates(m: Bytes, at: int) -> List[Bytes]:
+    mut out: List[Bytes] = []
+    mut i = at
+    while 0 <= i and i + 3 <= len(m):
+        invariant 0 <= i <= len(m) and out + certificates(m, i) == certificates(m, at)
+        decreases len(m) - i
+        end = i + 3 + binary.big(m, i, 3)
+        if end < i + 3 or end + 2 > len(m):
+            break
+        after = end + 2 + binary.big(m, end, 2)
+        if after < end + 2 or after > len(m):
+            break
+        out.push(m[i + 3:end].own())
+        i = after
+    return out
+
+impl claim(s: suites.Suite, seen: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(146)
+    for k in range(64):
+        invariant out == [' ' for i in range(k)]
+        out.push(' ')
+    out.append("TLS 1.3, server CertificateVerify")
+    out.push(0)
+    out.append(suites.hashed(s, seen))
+    return out
+
+# What a client does with a message.
+
+fn takeHello(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
+    require isSound(t) and len(m) < longest and (t.stage is Hello or t.stage is Repeat)
+    ensure Received(t, reply, data) == answered(Received(old(t), old(reply), data), m)
+    match suiteOf(m):
+        case None:
+            t.stage = Broken(Wrong)
+        case Some(s):
+            asked = m[6:38] == retry
+            match t.stage.clone():
+                case Repeat(suite, group):
+                    if s == suite and not asked:
+                        encrypt(mut t, m, s, group, reply, data)
+                    else:
+                        t.stage = Broken(Wrong)
+                case _:
+                    if asked:
+                        startAgain(mut t, mut reply, m, s, data)
+                    else:
+                        encrypt(mut t, m, s, ecdh.X25519, reply, data)
+
+fn encrypt(mut t: Tls, m: Bytes, s: suites.Suite, group: ecdh.Kind, reply: Bytes, data: Bytes):
+    require 44 <= len(m) < longest and len(t.secret) == 64
+    ensure Received(t, reply, data) == encrypted(Received(old(t), reply, data), m, s, group)
+    match agreed(m, group, t.secret):
+        case None:
+            t.stage = Broken(Wrong)
+        case Some(shared):
+            t.secret = nextSecret(s, firstSecret(s), shared)
+            t.seen.append(m)
+            t.ours = side(s, secretFor(s, t.secret, "c hs traffic", t.seen))
+            t.theirs = side(s, secretFor(s, t.secret, "s hs traffic", t.seen))
+            t.stage = Extensions
+
+fn startAgain(mut t: Tls, mut reply: Bytes, m: Bytes, s: suites.Suite, data: Bytes):
+    require 44 <= len(m) < longest and len(t.secret) == 64 and len(t.seen) >= 38
+    ensure Received(t, reply, data) == retried(Received(old(t), old(reply), data), m, s)
+    more = m[44:]
+    wanted = valueOf(more, 51, 0)
+    cookie = valueOf(more, 44, 0)
+    if wanted is Some and wanted.value != [0, 0x17] or wanted is None and cookie is None or cookie is Some and len(cookie.value) > 8000:
+        t.stage = Broken(Wrong)
+        return
+    mut group = ecdh.X25519
+    mut from = 0
+    if wanted is Some:
+        group = ecdh.P256
+        from = 32
+    public = ecdh.publicKey(group, t.secret[from:from + 32])
+    match public:
+        case None:
+            t.stage = Broken(Wrong)
+        case Some(key):
+            mut again: Bytes = []
+            if cookie is Some:
+                again = cookie.value.own()
+            second = hello(t.host, t.protocols, t.seen[6:38], share(group, key), again)
+            mut seen = hashOnly(s, t.seen)
+            seen.append(m)
+            seen.append(second)
+            t.seen = seen
+            t.stage = Repeat(s, group)
+            reply.append(plain(greetingKind, 3, second))

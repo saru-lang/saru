@@ -1,4 +1,5 @@
 use std.crypto.ecdsa
+use std.crypto.ed25519
 use std.crypto.rsa
 use std.crypto.sha256
 use std.crypto.sha512
@@ -19,6 +20,8 @@ impl public(k: Private) -> Key:
             assert r == Ec(key.kind, key.public)
             assert public(k) == r
             return r
+        case EdOwner(key):
+            return Ed(key.public.own())
 
 impl readKey(file: Bytes) -> Option[Private]:
     plain = pem.read(file, "PRIVATE KEY")
@@ -56,6 +59,8 @@ impl wrappedKey(s: Bytes) -> Option[Private]:
         assert r == rsaOwner(p[2].body)
         assert wrappedKey(s) == r
         return r
+    if kind[0].body == "\x2b\x65\x70":
+        return edOwner(p[2].body)
     if len(kind) == 2 and kind[0].body == "\x2a\x86\x48\xce\x3d\x02\x01":
         r = ecOwner(p[2].body, kind[1].body)
         assert r == ecOwner(p[2].body, kind[1].body)
@@ -91,6 +96,15 @@ impl ecOwner(s: Bytes, known: Bytes) -> Option[Private]:
         return r
     assert ecOwner(s, known) is None
     return None
+
+impl edOwner(s: Bytes) -> Option[Private]:
+    match asn1.items(s):
+        case None:
+            return None
+        case Some(p):
+            if len(p) != 1 or p[0].kind != asn1.bytesKind or len(p[0].body) != 32:
+                return None
+            return Some(EdOwner(ed25519.owner(p[0].body.own())))
 
 impl owned(take k: Option[ecdsa.Private]) -> Option[Private]:
     match take k:
@@ -147,6 +161,8 @@ impl isSigned(key: Key, data: Bytes, signature: Bytes) -> bool:
             assert ok == isEcSigned(kind, point, sha256.sha256(data) if kind is P256 else sha512.sha384(data), signature)
             assert isSigned(key, data, signature) == ok
             return ok
+        case Ed(point):
+            return ed25519.verify(point, data, signature)
         case Other:
             assert not isSigned(key, data, signature)
             return false
@@ -167,6 +183,11 @@ impl sign(key: Private, data: Bytes, chance: Bytes) -> Option[Bytes]:
                     return Some(sig)
                 case None:
                     return None
+        case EdOwner(k):
+            made = ed25519.sign(k, data)
+            if not ed25519.verify(k.public, data, made):
+                return None
+            return Some(made)
         case EcOwner(k):
             mut d = sha256.sha256(data)
             if k.kind is P384:

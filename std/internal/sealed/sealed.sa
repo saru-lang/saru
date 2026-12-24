@@ -141,3 +141,35 @@ impl unseal(key: Bytes, nonce: Bytes, open: Bytes, s: Bytes) -> Option[Bytes]:
     proof:
         cipherMatchesCrossed(key, nonce, hidden, data)
     return Some(data)
+
+proof crossedTwice(key: Bytes, nonce: Bytes, data: Bytes):
+    require len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000
+    ensure crossed(key, nonce, crossed(key, nonce, data)) == data
+    hidden = crossed(key, nonce, data)
+    assert len(hidden) == len(data)
+    assert all(crossed(key, nonce, hidden)[i] == data[i] for i in range(len(data))):
+        b = chacha20.block(key, 1 + i // 64, nonce)[i % 64]
+        assert hidden[i] == data[i] ^ b
+        assert crossed(key, nonce, hidden)[i] == hidden[i] ^ b
+        bits.differTwice(data[i], b)
+        assert (data[i] ^ b) ^ b == data[i]
+    assert crossed(key, nonce, hidden) == data
+
+proof comesBack(key: Bytes, nonce: Bytes, open: Bytes, data: Bytes):
+    hidden = crossed(key, nonce, data)
+    tag = tagOf(key, nonce, open, hidden)
+    whole = seal(key, nonce, open, data)
+    assert whole == hidden + tag
+    assert len(hidden) == len(data)
+    blockLen(key, nonce)
+    assert len(keyOfTag(key, nonce)) == 32
+    tagLen(keyOfTag(key, nonce), covered(open, hidden))
+    assert len(tag) == 16
+    assert len(whole) == len(hidden) + 16
+    assert whole[:len(whole) - 16] == hidden
+    assert hidden[len(hidden):] == ""
+    assert whole[len(hidden):] == tag
+    assert len(whole) >= 16
+    assert unseal(key, nonce, open, whole) == Some(crossed(key, nonce, hidden))
+    crossedTwice(key, nonce, data)
+    assert unseal(key, nonce, open, whole) == Some(data)

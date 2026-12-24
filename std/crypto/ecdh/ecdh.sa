@@ -340,27 +340,54 @@ fn sharedElement(c: Bytes, x: field25519.Element) -> field25519.Element:
         assert res.n == p.x * inv.n % prime
     return res
 
-impl shared(secret: Bytes, public: Bytes) -> Bytes:
+fn crossedWith(secret: Bytes, x: field25519.Element) -> Bytes:
+    require len(secret) == 32
+    ensure result == crossed(secret, x.n)
     c = clamp(secret)
-    x = field25519.read(public)
     res = sharedElement(c, x)
-    out = res.bytes()
-    proof:
-        assert binary.little(c, 0, 32) == secretNumber(secret)
-        assert x.n == binary.little(public, 0, 32) % bits.two(255) % prime
-        assert res.n == sharedNumber(secretNumber(secret), binary.little(public, 0, 32) % bits.two(255) % prime)
-        assert out == binary.asLittle(res.n, 32)
-        assert res.n == sharedNumber(secretNumber(secret), binary.little(public, 0, 32) % bits.two(255) % prime)
-    return out
+    assert binary.little(c, 0, 32) == secretNumber(secret)
+    return res.bytes()
 
-impl publicKey(secret: Bytes) -> Bytes:
-    c = clamp(secret)
-    x = field25519.small(9)
-    res = sharedElement(c, x)
-    out = res.bytes()
-    proof:
-        assert binary.little(c, 0, 32) == secretNumber(secret)
-        assert x.n == 9
-        assert res.n == sharedNumber(secretNumber(secret), 9)
-        assert out == binary.asLittle(res.n, 32)
-    return out
+# How long it takes does not tell where a byte is that is not 0.
+fn isBlank(s: Bytes) -> bool:
+    require len(s) == 32
+    ensure result == (s == [0 for i in range(32)])
+    mut all8 = 0
+    for i in range(32):
+        invariant len(s) == 32 and 0 <= all8 < 256
+        invariant (all8 == 0) == all(b == 0 for b in s[:i])
+        proof:
+            was = all8
+            orZero(was, s[i])
+            assert s[:i + 1] == s[:i] + [s[i]]
+        all8 = all8 | s[i]
+    assert s[:32] == s
+    return all8 == 0
+
+proof orZero(a: int, b: int):
+    require 0 <= a < 256 and 0 <= b < 256
+    ensure 0 <= a | b < 256 and (a | b == 0) == (a == 0 and b == 0)
+
+impl publicKey(k: Kind, secret: Bytes) -> Option[Bytes]:
+    match k:
+        case X25519:
+            return Some(crossedWith(secret, field25519.small(9)))
+        case P256:
+            return key256(secret)
+        case P384:
+            return key384(secret)
+
+impl shared(k: Kind, secret: Bytes, public: Bytes) -> Option[Bytes]:
+    match k:
+        case X25519:
+            if len(public) != 32:
+                return None
+            s = crossedWith(secret, field25519.read(public))
+            return None if isBlank(s) else Some(s)
+        case P256:
+            return shared256(secret, public)
+        case P384:
+            return shared384(secret, public)
+
+proof shape(k: Kind, secret: Bytes, public: Bytes):
+    pass

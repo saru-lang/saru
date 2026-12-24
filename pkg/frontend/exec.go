@@ -255,7 +255,11 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			if e.Args[1].Type == nil && undecided(e.Args[1]) {
 				e.Args[1] = c.value(e.Args[1], t)
 			}
-			e.Args[1] = c.look(e.Args[1])
+			if a := e.Args[1]; t.IsSeq() && a.Kind == core.ListOf {
+				e.Args[1] = c.lend(a, &core.Type{Kind: core.Slice, Elem: t.Elem})
+			} else {
+				e.Args[1] = c.look(a)
+			}
 			if !core.Same(t.Logic(), e.Args[1].Type.Logic()) {
 				core.Fail(e.Pos, "type", "cannot compare %s with %s", t, e.Args[1].Type)
 			}

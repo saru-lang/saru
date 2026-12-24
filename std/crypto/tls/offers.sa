@@ -1,0 +1,173 @@
+use std.crypto.ecdh
+use std.crypto.x509
+use std.encoding.binary
+use std.encoding.pem
+use std.internal.suites
+use std.strings
+
+# What a server reads.
+
+impl identity(certificates: Bytes, key: Bytes) -> Option[Identity]:
+    chain = pem.read(certificates, "CERTIFICATE")
+    own = try x509.readKey(key)
+    if len(chain) == 0 or not areShort(chain):
+        return None
+    first = try x509.read(chain[0])
+    if first.key == x509.public(own):
+        return Some(Identity(chain, own, first.hosts.clone()))
+    return None
+
+impl firstOf(s: Bytes, at: int, got: Bytes) -> First:
+    mut i = at
+    mut have = got.own()
+    while true:
+        invariant 0 <= i <= len(s) and firstOf(s, at, got) == firstOf(s, i, have)
+        decreases len(s) - i
+        if len(have) >= 4:
+            length = 4 + binary.big(have, 1, 3)
+            if have[0] != 1 or length >= longest or len(have) > length:
+                return Other(unexpected)
+            if len(have) == length:
+                return Whole(have, i)
+        if i + 5 > len(s):
+            return Part
+        end = i + 5 + binary.big(s, i + 3, 2)
+        says = not (s[i] == 20 and len(have) == 0 and end == i + 6)
+        if says and (s[i] != greetingKind or end <= i + 5 or end > i + 5 + pieceLimit):
+            return Other(unexpected)
+        if end > len(s):
+            return Part
+        if says:
+            have.append(s[i + 5:end])
+        i = end
+
+impl reading(m: Bytes) -> Reading:
+    if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
+        return Unfit(unreadable)
+    ways = 41 + m[38]
+    end = ways + binary.big(m, ways - 2, 2)
+    if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0] or binary.big(m, end + 2, 2) != len(m) - end - 4:
+        return Unfit(unreadable)
+    return chosen(m[39:39 + m[38]], m[ways:end], m[end + 4:])
+
+# What follows the first n bytes, or nothing if there are not as many.
+fn beyond(s: Bytes, n: int) -> view Bytes from s:
+    require 0 <= n
+    ensure result == s[n:]
+    return s[n if n < len(s) else len(s):]
+
+proof valueShape(s: Bytes, kind: int, at: int):
+    require 0 <= at <= len(s) <= 0x100000000
+    ensure valueOf(s, kind, at) is None or len(valueOf(s, kind, at).value) <= len(s)
+    decreases len(s) - at
+    if at + 4 <= len(s):
+        end = at + 4 + binary.big(s, at + 2, 2)
+        if at + 4 <= end <= len(s) and binary.big(s, at, 2) != kind:
+            valueShape(s, kind, end)
+
+impl chosen(session: Bytes, ways: Bytes, extensions: Bytes) -> Reading:
+    versions = valueOf(extensions, 43, 0)
+    if versions is None or not has(beyond(versions.value, 1), 0x0304):
+        return Unfit(otherVersion)
+    kinds = valueOf(extensions, 13, 0)
+    shares = valueOf(extensions, 51, 0)
+    groups = valueOf(extensions, 10, 0)
+    match suiteAmong(ways, 0):
+        case None:
+            return Unfit(noCommon)
+        case Some(s):
+            if kinds is None or shares is None or groups is None:
+                return Unfit(noCommon)
+            offered = beyond(shares.value, 2)
+            proof:
+                valueShape(extensions, 51, 0)
+            for25519 = valueOf(offered, 0x1d, 0)
+            forP256 = valueOf(offered, 0x17, 0)
+            host = hostOf(valueOf(extensions, 0, 0))
+            protocols = protocolsOf(valueOf(extensions, 16, 0))
+            if for25519 is Some:
+                return Offered(Offer(s, ecdh.X25519, for25519.value.own(), beyond(kinds.value, 2).own(), session.own(), host, protocols))
+            if forP256 is Some:
+                return Offered(Offer(s, ecdh.P256, forP256.value.own(), beyond(kinds.value, 2).own(), session.own(), host, protocols))
+            if has(beyond(groups.value, 2), 0x1d):
+                return Without(s, ecdh.X25519, session.own())
+            if has(beyond(groups.value, 2), 0x17):
+                return Without(s, ecdh.P256, session.own())
+            return Unfit(noCommon)
+
+impl hostOf(value: Option[view Bytes]) -> Bytes:
+    if value is None:
+        return ""
+    s = value.value
+    if 5 < len(s) <= 258 and s[2] == 0 and binary.big(s, 3, 2) == len(s) - 5:
+        return strings.toLower(s[5:])
+    return ""
+
+impl protocolsOf(value: Option[view Bytes]) -> List[Bytes]:
+    if value is None or len(value.value) > 65535:
+        return []
+    return namesOf(value.value, 2)
+
+impl namesOf(s: Bytes, at: int) -> List[Bytes]:
+    mut out: List[Bytes] = []
+    mut i = at
+    while i < len(s) and s[i] >= 1 and i + 1 + s[i] <= len(s):
+        invariant 0 <= i and out + namesOf(s, i) == namesOf(s, at)
+        decreases len(s) - i
+        out.push(s[i + 1:i + 1 + s[i]].own())
+        i += 1 + s[i]
+    return out
+
+impl identityFor(ids: List[Identity], kinds: Bytes, host: Bytes, i: int) -> Option[Identity]:
+    for k in range(i, len(ids)):
+        invariant identityFor(ids, kinds, host, i) == identityFor(ids, kinds, host, k)
+        if has(kinds, kindOf(x509.public(ids[k].key))) and (len(host) == 0 or isFor(ids[k].hosts, host)):
+            return Some(ids[k].clone())
+    return None
+
+fn isFor(names: List[Bytes], host: Bytes) -> bool:
+    ensure result == any(x509.isHost(name, host) for name in names)
+    for i in range(len(names)):
+        invariant not any(x509.isHost(name, host) for name in names[:i])
+        if x509.isHost(names[i], host):
+            return true
+    return false
+
+impl protocolFor(ours: List[Bytes], theirs: List[Bytes], i: int) -> Option[Bytes]:
+    for k in range(i, len(ours)):
+        invariant protocolFor(ours, theirs, i) == protocolFor(ours, theirs, k)
+        if isAmong(ours[k], theirs):
+            return Some(ours[k].own())
+    return None
+
+impl dealOf(by: Config, o: Offer) -> Deal:
+    mut found = identityFor(by.identities, o.kinds, o.host, 0)
+    if found is None:
+        found = identityFor(by.identities, o.kinds, "", 0)
+    match take found:
+        case None:
+            return Refusal(noCommon)
+        case Some(id):
+            if len(by.protocols) == 0 or len(o.protocols) == 0:
+                return Agreed(Choice(id, ""))
+            match protocolFor(by.protocols, o.protocols, 0):
+                case None:
+                    return Refusal(noProtocol)
+                case Some(protocol):
+                    return Agreed(Choice(id, protocol))
+
+impl areShort(chain: List[Bytes]) -> bool:
+    if len(chain) > 10:
+        return false
+    for i in range(len(chain)):
+        invariant all(len(c) <= 10000 for c in chain[:i])
+        if len(chain[i]) > 10000:
+            return false
+    return true
+
+impl has(s: Bytes, x: int) -> bool:
+    for i in range(len(s) // 2):
+        invariant all(binary.big(s, 2 * k, 2) != x for k in range(i))
+        if binary.big(s, 2 * i, 2) == x:
+            return true
+    return false

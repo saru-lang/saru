@@ -63,6 +63,9 @@ interface Stream:
     fn closeWrite(mut self) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
 
+    fn sayEnd(mut self):
+        ensure true
+
 # A connection. One task can read from it while another one writes.
 type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer, Stream:
     # Adds what comes next to into, at most so many bytes. The result is how much
@@ -104,6 +107,10 @@ type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer, S
     # Says that no more is sent, and still reads.
     fn closeWrite(self) -> Result[Nothing, errors.Problem]
 
+    # What a server does before it gives up a connection. Here there is nothing
+    # to do, as the end of a connection says that no more comes.
+    fn sayEnd(self)
+
     fn localAddr(self) -> Addr:
         ensure true
 
@@ -133,9 +140,17 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool) 
     fn remoteAddr(self) -> Addr:
         ensure true
 
+    # The protocol that both sides chose of those that they offered, or "".
+    fn protocol(self) -> Bytes:
+        return self.state.protocol
+
     # Tells the other side that no more is sent. This side cannot read any more
     # either.
     fn closeWrite(mut self) -> Result[Nothing, errors.Problem]
+
+    # Tells the other side that no more comes. Without that, it cannot know
+    # whether somebody has cut the connection.
+    fn sayEnd(mut self)
 
 # Sends and receives datagrams.
 type PacketConn(id: int, readBy: int):
@@ -165,13 +180,16 @@ fn dial(address: Bytes) -> Result[Conn, errors.Problem]:
 # The side of a server in TLS 1.3, over a connection that was accepted. It waits
 # for the first messages of the client, as long as the timeout of c allows. Fails
 # with Garbled if they make no sense or the client knows no way that fits.
-fn secured(c: Conn, id: tls.Identity) -> Result[SecureConn, errors.Problem]:
-    require tls.isFit(id)
+fn secured(c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
+    require tls.isReady(by)
     ensure result is Ok or errors.possible(result.why)
 
 # Connects with TLS to an address as dial takes it. The host must show a
 # certificate for its name that one of the certificates of the system stands for.
-fn dialSecure(address: Bytes) -> Result[SecureConn, errors.Problem]:
+# protocols are names such as "h2", the best first, for what this side can talk,
+# or [] to leave that out.
+fn dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+    require tls.areNames(protocols)
     ensure result is Ok or errors.possible(result.why)
 
 fn listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
@@ -211,7 +229,7 @@ type Line(id: int, state: tls.Tls, early: Bytes, ended: bool):
         ensure result is Ok or errors.possible(result.why)
 
     # Says that this is the end.
-    fn close(self) -> Result[Nothing, errors.Problem]:
+    fn close(mut self) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
 
 # Gives the number of a connection.

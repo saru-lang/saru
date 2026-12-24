@@ -1,0 +1,98 @@
+use std.encoding.binary
+use std.internal.suites
+
+impl nonce(s: Side) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(12)
+    out.append(s.nonce[:4])
+    for i in range(8):
+        invariant out == s.nonce[:4] + [s.nonce[4 + k] ^ (s.count >> 8 * (7 - k)) % 256 for k in range(i)]
+        out.push(s.nonce[4 + i] ^ (s.count >> 8 * (7 - i)) % 256)
+    return out
+
+impl head(length: int) -> Bytes:
+    mut out: Bytes = [dataKind, 3, 3]
+    out.append(binary.asBig(length, 2))
+    return out
+
+impl plain(kind: int, version: int, message: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(5 + len(message))
+    out.append([kind, 3, version])
+    out.append(binary.asBig(len(message), 2))
+    out.append(message)
+    return out
+
+# Adds a record to out and counts it.
+fn wrap(mut s: Side, kind: int, data: Bytes, mut out: Bytes):
+    require isSide(s) and s.count < limit and 0 < kind < 256 and len(data) <= pieceLimit
+    ensure s == used(old(s)) and out == old(out) + wrapped(old(s), kind, data)
+    begin = head(len(data) + 17)
+    mut hidden: Bytes = []
+    hidden.reserve(len(data) + 1)
+    hidden.append(data)
+    hidden.push(kind)
+    sealed = s.key.seal(nonce(s), begin, hidden)
+    assert begin == head(len(data) + 17) and hidden == data + [kind]
+    assert sealed == s.key.seal(nonce(s), head(len(data) + 17), data + [kind])
+    assert begin + sealed == wrapped(s, kind, data)
+    out.append(begin)
+    out.append(sealed)
+    s.count += 1
+
+# Adds the records that carry data.
+fn wrapAll(mut s: Side, kind: int, data: Bytes, mut out: Bytes):
+    require isSide(s) and 0 < kind < 256 and s.count + (len(data) + pieceLimit - 1) // pieceLimit <= limit
+    ensure s == old(s).with(count = old(s).count + (len(data) + pieceLimit - 1) // pieceLimit)
+    ensure out == old(out) + pieces(old(s), kind, data, (len(data) + pieceLimit - 1) // pieceLimit)
+    n = (len(data) + pieceLimit - 1) // pieceLimit
+    out.reserve(len(data) + 22 * n)
+    for i in range(n):
+        invariant s == old(s).with(count = old(s).count + i)
+        invariant out == old(out) + pieces(old(s), kind, data, i)
+        end = pieceLimit * (i + 1)
+        part = data[pieceLimit * i:end if end < len(data) else len(data)]
+        assert part == data[pieceLimit * i:pieceLimit * (i + 1)]
+        wrap(mut s, kind, part, mut out)
+
+# Takes the zeros and the kind from the end of what a record held.
+fn stripped(take given: Bytes) -> Option[Inner]:
+    ensure result == inner(given, len(given))
+    mut s = given
+    while len(s) > 0:
+        invariant inner(given, len(given)) == inner(given, len(s)) and s == given[:len(s)] and len(s) <= len(given)
+        decreases len(s)
+        kind = s.pop()
+        if kind != 0:
+            return Some(Inner(kind, s))
+    return None
+
+impl unwrapped(s: Side, whole: Bytes) -> Option[Inner]:
+    opened = s.key.unseal(nonce(s), whole[:5], whole[5:])
+    match take opened:
+        case Some(data):
+            return stripped(data)
+        case None:
+            return None
+
+proof comesBack(s: Side, kind: int, data: Bytes):
+    begin = head(len(data) + 17)
+    tail = s.key.seal(nonce(s), begin, data + [kind])
+    whole = wrapped(s, kind, data)
+    assert whole[:5] == begin and whole[5:] == tail
+    suites.comesBack(s.key, nonce(s), begin, data + [kind])
+    assert (data + [kind])[:len(data)] == data
+    assert inner(data + [kind], len(data) + 1) == Some(Inner(kind, data))
+
+impl extension(kind: int, value: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(4 + len(value))
+    addExtension(mut out, kind, value)
+    return out
+
+fn addExtension(mut out: Bytes, kind: int, value: Bytes):
+    require 0 <= kind
+    ensure out == old(out) + extension(kind, value)
+    out.append(binary.asBig(kind, 2))
+    out.append(binary.asBig(len(value), 2))
+    out.append(value)
