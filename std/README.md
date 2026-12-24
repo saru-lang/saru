@@ -15,7 +15,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `map` | Hash table, which in Go is part of the language, with what `maps` does | |
 | `strings` | Text; also Go's `bytes` | |
 | `strconv` | Numbers in text | |
-| `unicode` | What kind a character is, and letter case, for all of Unicode | the names of scripts and categories |
+| `unicode` | What kind a character is, its script and letter case, for all of Unicode | |
 | `math` | Functions on floats | |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |
@@ -57,7 +57,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `mime/multipart` | Forms with files, and other bodies of several parts | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
-| `regexp` | Regular expressions, whose time grows only as fast as the text | classes such as `\p{Greek}`; faster searches |
+| `regexp` | Regular expressions, whose time grows only as fast as the text | faster searches for texts that begin with something fixed |
 | `html` | Text within HTML | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
 | `path` | Paths with `/`, and patterns for them | |

@@ -32,40 +32,558 @@ impl machine(steps: List[Step]) -> Machine:
             forks.push(pc)
         else:
             numbers.push(0)
-    return Machine(steps.clone(), numbers, forks, deepest)
+    plain = plainOf(steps)
+    begins = beginsOf(steps, plain)
+    return Machine(steps.clone(), numbers, forks, deepest, plain, begins)
+
+# Which characters below 128 each step takes. A step like the one before it is
+# not asked again.
+fn plainOf(steps: List[Step]) -> plain: List[int]:
+    require 0 < len(steps) <= 0x100000
+    ensure len(plain) == 2 * len(steps)
+    ensure all(
+        all(isSet(plain, 128 * pc + c) == takes(steps[pc], c) for c in range(128))
+        for pc in range(len(steps))
+    )
+    mut plain: List[int] = []
+    mut last = 0
+    for pc in range(len(steps)):
+        invariant len(plain) == 2 * pc and 0 <= last and (last < pc or pc == 0 and last == 0)
+        invariant all(holds(steps, plain, k) for k in range(pc))
+        mut low = 0
+        mut high = 0
+        if pc > 0 and steps[pc] == steps[last]:
+            low = plain[2 * last]
+            high = plain[2 * last + 1]
+            proof:
+                assert holds(steps, plain, last)
+        else:
+            low = takenFrom(steps[pc], 0)
+            high = takenFrom(steps[pc], 64)
+            if steps[pc] is One:
+                last = pc
+        proof:
+            was = plain
+        plain.push(low)
+        plain.push(high)
+        proof:
+            now = plain
+            assert all(holds(steps, now, k) for k in range(pc + 1)):
+                if k < pc:
+                    assert holds(steps, was, k)
+                    assert now[2 * k] == was[2 * k] and now[2 * k + 1] == was[2 * k + 1]
+                else:
+                    assert now[2 * k] == low and now[2 * k + 1] == high
+    proof:
+        done = plain
+        assert all(
+            all(isSet(done, 128 * pc + c) == takes(steps[pc], c) for c in range(128))
+            for pc in range(len(steps))
+        ):
+            assert all(isSet(done, 128 * pc + c) == takes(steps[pc], c) for c in range(128)):
+                assert holds(steps, done, pc)
+                plainBit(done, pc, c)
+                if c < 64:
+                    assert (done[2 * pc] >> c & 1 == 1) == takes(steps[pc], c)
+                else:
+                    r = c - 64
+                    assert c // 64 == 1 and c % 64 == r
+                    assert (done[2 * pc + 1] >> r & 1 == 1) == takes(steps[pc], 64 + r)
+    return plain
+
+# Whether the two words of a step say what it takes.
+fn holds(steps: List[Step], plain: List[int], pc: int) -> bool:
+    require 0 <= pc < len(steps) and 2 * pc + 1 < len(plain)
+    return all((plain[2 * pc] >> r & 1 == 1) == takes(steps[pc], r) for r in range(64))
+        and all((plain[2 * pc + 1] >> r & 1 == 1) == takes(steps[pc], 64 + r) for r in range(64))
+
+# A word with a bit for each of 64 characters that a step takes.
+fn takenFrom(step: Step, first: int) -> w: int:
+    require 0 <= first <= 64
+    ensure all((w >> r & 1 == 1) == takes(step, first + r) for r in range(64))
+    mut w = 0
+    proof:
+        assert all(not (0 >> j & 1 == 1) for j in range(64)):
+            emptyWord(j)
+    for r in range(64):
+        invariant all((w >> j & 1 == 1) == (j < r and takes(step, first + j)) for j in range(64))
+        if takes(step, first + r):
+            proof:
+                was = w
+                assert all(
+                    (withBit(was, r) >> j & 1 == 1) == (j == r or was >> j & 1 == 1)
+                    for j in range(64)
+                ):
+                    oneBit(was, r, j)
+            w = withBit(w, r)
+    return w
+
+proof emptyWord(j: int):
+    require 0 <= j < 64
+    ensure 0 >> j & 1 == 0
+    pass
+
+# Sets one bit of a word, the highest of which makes it negative.
+fn withBit(w: int, r: int) -> v: int:
+    require 0 <= r < 64
+    return w | (1 << r if r < 63 else -0x7fffffffffffffff - 1)
+
+proof oneBit(w: int, r: int, j: int):
+    require 0 <= r < 64 and 0 <= j < 64
+    ensure (withBit(w, r) >> j & 1 == 1) == (j == r or w >> j & 1 == 1)
+    mask = bits.two(r) if r < 63 else -bits.two(63)
+    assert bits.two(63) == 0x8000000000000000
+    assert withBit(w, r) == bits.either(w, mask)
+    lowest(withBit(w, r), j)
+    lowest(w, j)
+    joinedBits(w, mask, j)
+    powerBit(r, j)
+
+# The bit r of a number is whether it is odd without the r bits below.
+proof lowest(w: int, r: int):
+    require 0 <= r
+    ensure w >> r & 1 == w // bits.two(r) % 2
+    ensure (w >> r & 1 == 1) == (w // bits.two(r) % 2 == 1)
+    bits.bothLow(w // bits.two(r), 1)
+
+proof joinedBits(a: int, b: int, j: int):
+    require 0 <= j
+    ensure (bits.either(a, b) // bits.two(j) % 2 == 1)
+        == (a // bits.two(j) % 2 == 1 or b // bits.two(j) % 2 == 1)
+    decreases j
+    bits.eitherStep(a, b)
+    e = bits.either(a, b)
+    half = bits.either(a // 2, b // 2)
+    odd = 1 if a % 2 == 1 or b % 2 == 1 else 0
+    if j == 0:
+        bits.divided(e, 2, half, odd)
+    else:
+        bits.divided(e, 2, half, odd)
+        joinedBits(a // 2, b // 2, j - 1)
+        halves(e, j)
+        halves(a, j)
+        halves(b, j)
+
+proof halves(a: int, j: int):
+    require 0 < j
+    ensure a // 2 // bits.two(j - 1) == a // bits.two(j)
+    bits.twoAdds(1, j - 1)
+    d = bits.two(j - 1)
+    h = a // 2
+    q = h // d
+    assert bits.two(j) == 2 * d
+    assert a == 2 * h + a % 2 and h == d * q + h % d
+    assert a == 2 * d * q + (2 * (h % d) + a % 2)
+    bits.divided(a, bits.two(j), q, 2 * (h % d) + a % 2)
+
+# A power of two has one bit, and its negative has all from there on.
+proof powerBit(r: int, j: int):
+    require 0 <= r and 0 <= j
+    ensure (bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
+    ensure j > r or (-bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
+    if j < r:
+        d = r - j
+        bits.twoAdds(d, j)
+        bits.twoAdds(1, d - 1)
+        bits.divided(bits.two(r), bits.two(j), bits.two(d), 0)
+        bits.divided(bits.two(d), 2, bits.two(d - 1), 0)
+        bits.divided(-bits.two(r), bits.two(j), -bits.two(d), 0)
+        bits.divided(-bits.two(d), 2, -bits.two(d - 1), 0)
+    elif j == r:
+        bits.divided(bits.two(r), bits.two(j), 1, 0)
+        bits.divided(-bits.two(r), bits.two(j), -1, 0)
+    else:
+        bits.twoAdds(1, j - 1)
+        bits.twoGrows(r, j - 1)
+        bits.divided(bits.two(r), bits.two(j), 0, bits.two(r))
+
+proof plainBit(plain: List[int], pc: int, c: int):
+    require 0 <= pc and 0 <= c < 128 and 2 * pc + 1 < len(plain)
+    ensure isSet(plain, 128 * pc + c) == (plain[2 * pc + c // 64] >> (c % 64) & 1 == 1)
+    n = 128 * pc + c
+    assert n // 64 == 2 * pc + c // 64
+    assert n % 64 == c % 64
+
+# For each step four words with a bit for each byte that may come first, found
+# from the last step back, so each takes the same time.
+fn beginsOf(steps: List[Step], plain: List[int]) -> table: List[int]:
+    require 0 < len(steps) <= 0x100000 and len(plain) == 2 * len(steps)
+    require all(
+        all(isSet(plain, 128 * pc + c) == takes(steps[pc], c) for c in range(128))
+        for pc in range(len(steps))
+    )
+    ensure all(isSet(table, b) or not mayBegin(steps, 0, b) for b in range(256))
+    n = len(steps)
+    mut table: List[int] = []
+    for k in range(4 * n):
+        invariant len(table) == k
+        table.push(0)
+    for back in range(n):
+        invariant len(table) == 4 * n
+        invariant all(covers(steps, table, k) for k in range(n - back, n))
+        pc = n - 1 - back
+        a = beginsWord(steps, plain, table, pc, 0)
+        b = beginsWord(steps, plain, table, pc, 1)
+        c = beginsWord(steps, plain, table, pc, 2)
+        d = beginsWord(steps, plain, table, pc, 3)
+        proof:
+            was = table
+        table[4 * pc] = a
+        table[4 * pc + 1] = b
+        table[4 * pc + 2] = c
+        table[4 * pc + 3] = d
+        proof:
+            now = table
+            assert all(covers(steps, now, k) for k in range(pc, n)):
+                if k == pc:
+                    assert now[4 * pc] == a and now[4 * pc + 1] == b
+                    assert now[4 * pc + 2] == c and now[4 * pc + 3] == d
+                else:
+                    assert covers(steps, was, k)
+                    assert now[4 * k] == was[4 * k] and now[4 * k + 1] == was[4 * k + 1]
+                    assert now[4 * k + 2] == was[4 * k + 2] and now[4 * k + 3] == was[4 * k + 3]
+    proof:
+        done = table
+        assert covers(steps, done, 0)
+        assert all(isSet(done, b) or not mayBegin(steps, 0, b) for b in range(256)):
+            r = b % 64
+            w = b // 64
+            assert b == 64 * w + r
+            assert isSet(done, b) == (done[w] >> r & 1 == 1)
+            if w == 0:
+                assert coversWord(steps, done[0], 0, 0)
+            elif w == 1:
+                assert coversWord(steps, done[1], 0, 1)
+            elif w == 2:
+                assert coversWord(steps, done[2], 0, 2)
+            else:
+                assert w == 3 and coversWord(steps, done[3], 0, 3)
+            assert coversWord(steps, done[w], 0, w)
+            assert done[w] >> r & 1 == 1 or not mayBegin(steps, 0, 64 * w + r)
+    return table
+
+fn covers(steps: List[Step], table: List[int], k: int) -> bool:
+    require 0 <= k < len(steps) and 4 * k + 3 < len(table)
+    return coversWord(steps, table[4 * k], k, 0)
+        and coversWord(steps, table[4 * k + 1], k, 1)
+        and coversWord(steps, table[4 * k + 2], k, 2)
+        and coversWord(steps, table[4 * k + 3], k, 3)
+
+fn beginsWord(steps: List[Step], plain: List[int], table: List[int], pc: int, w: int) -> v: int:
+    require 0 <= pc < len(steps) <= 0x100000 and 0 <= w < 4
+    require len(plain) == 2 * len(steps) and len(table) == 4 * len(steps)
+    require all(
+        all(isSet(plain, 128 * k + c) == takes(steps[k], c) for c in range(128))
+        for k in range(len(steps))
+    )
+    require all(covers(steps, table, k) for k in range(pc + 1, len(steps)))
+    ensure coversWord(steps, v, pc, w)
+    match steps[pc]:
+        case One(classes, others, folds, depth):
+            if w >= 2:
+                proof:
+                    allCovers(steps, pc, w)
+                return -1
+            v = plain[2 * pc + w]
+            proof:
+                plainCovers(steps, plain, pc, w)
+            return v
+        case Jump(to):
+            if to <= pc or to >= len(steps):
+                proof:
+                    noneCovers(steps, pc, w)
+                return 0
+            v = table[4 * to + w]
+            proof:
+                assert covers(steps, table, to)
+                jumpCovers(steps, table, pc, to, w)
+            return v
+        case Fork(first, second):
+            mut a = 0
+            mut b = 0
+            if first > pc and first < len(steps):
+                a = table[4 * first + w]
+                proof:
+                    assert covers(steps, table, first)
+                    entry(steps, table, first, w)
+            else:
+                proof:
+                    pastCovers(steps, first, w, pc)
+            if second > pc and second < len(steps):
+                b = table[4 * second + w]
+                proof:
+                    assert covers(steps, table, second)
+                    entry(steps, table, second, w)
+            else:
+                proof:
+                    pastCovers(steps, second, w, pc)
+            v = a | b
+            proof:
+                forkCovers(steps, pc, first, second, w, a, b)
+            return v
+        case Fail:
+            proof:
+                noneCovers(steps, pc, w)
+            return 0
+        case Done:
+            proof:
+                allCovers(steps, pc, w)
+            return -1
+        case _:
+            if pc + 1 >= len(steps):
+                proof:
+                    nextCovers(steps, pc, 0, w)
+                return 0
+            v = table[4 * (pc + 1) + w]
+            proof:
+                assert covers(steps, table, pc + 1)
+                entry(steps, table, pc + 1, w)
+                nextCovers(steps, pc, v, w)
+            return v
+
+proof allCovers(steps: List[Step], pc: int, w: int):
+    ensure coversWord(steps, -1, pc, w)
+    assert all(-1 >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64)):
+        fullWord(r)
+
+proof fullWord(r: int):
+    require 0 <= r
+    ensure -1 >> r & 1 == 1
+    lowest(-1, r)
+    d = bits.two(r)
+    bits.divided(-1, d, -1, d - 1)
+
+proof plainCovers(steps: List[Step], plain: List[int], pc: int, w: int):
+    require 0 <= pc < len(steps) and 0 <= w < 2 and len(plain) == 2 * len(steps)
+    require steps[pc] is One
+    require all(isSet(plain, 128 * pc + c) == takes(steps[pc], c) for c in range(128))
+    ensure coversWord(steps, plain[2 * pc + w], pc, w)
+    v = plain[2 * pc + w]
+    assert all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64)):
+        c = 64 * w + r
+        assert c // 64 == w and c % 64 == r
+        plainBit(plain, pc, c)
+        assert isSet(plain, 128 * pc + c) == takes(steps[pc], c)
+
+proof noneCovers(steps: List[Step], pc: int, w: int):
+    require 0 <= pc < len(steps)
+    require steps[pc] is Fail
+        or steps[pc] is Jump and (steps[pc].to <= pc or steps[pc].to >= len(steps))
+    ensure coversWord(steps, 0, pc, w)
+    pass
+
+proof jumpCovers(steps: List[Step], table: List[int], pc: int, to: int, w: int):
+    require 0 <= pc < to < len(steps) and 4 * to + 3 < len(table) and 0 <= w < 4
+    require steps[pc] is Jump and steps[pc].to == to and covers(steps, table, to)
+    ensure coversWord(steps, table[4 * to + w], pc, w)
+    entry(steps, table, to, w)
+    v = table[4 * to + w]
+    assert all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64)):
+        assert mayBegin(steps, pc, 64 * w + r) == mayBegin(steps, to, 64 * w + r)
+
+proof entry(steps: List[Step], table: List[int], k: int, w: int):
+    require 0 <= k < len(steps) and 4 * k + 3 < len(table) and 0 <= w < 4
+    require covers(steps, table, k)
+    ensure coversWord(steps, table[4 * k + w], k, w)
+    pass
+
+# A way of a fork that is none has nothing.
+proof pastCovers(steps: List[Step], to: int, w: int, pc: int):
+    require 0 <= pc < len(steps) and (to <= pc or to >= len(steps))
+    ensure all(to <= pc or not mayBegin(steps, to, 64 * w + r) for r in range(64))
+    pass
+
+proof forkCovers(steps: List[Step], pc: int, first: int, second: int, w: int, a: int, b: int):
+    require 0 <= pc < len(steps) and steps[pc] == Fork(first, second)
+    require first > pc and first < len(steps) and coversWord(steps, a, first, w)
+        or (all(first <= pc or not mayBegin(steps, first, 64 * w + r) for r in range(64)))
+    require second > pc and second < len(steps) and coversWord(steps, b, second, w)
+        or (all(second <= pc or not mayBegin(steps, second, 64 * w + r) for r in range(64)))
+    ensure coversWord(steps, a | b, pc, w)
+    assert all((a | b) >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64)):
+        eitherBit(a, b, r)
+
+proof eitherBit(a: int, b: int, r: int):
+    require 0 <= r
+    ensure ((a | b) >> r & 1 == 1) == (a >> r & 1 == 1 or b >> r & 1 == 1)
+    assert a | b == bits.either(a, b)
+    lowest(a | b, r)
+    lowest(a, r)
+    lowest(b, r)
+    joinedBits(a, b, r)
+
+proof nextCovers(steps: List[Step], pc: int, v: int, w: int):
+    require 0 <= pc < len(steps)
+    require not steps[pc] is One
+        and not steps[pc] is Jump
+        and not steps[pc] is Fork
+        and not steps[pc] is Fail
+        and not steps[pc] is Done
+    require pc + 1 >= len(steps) and v == 0
+        or pc + 1 < len(steps) and coversWord(steps, v, pc + 1, w)
+    ensure coversWord(steps, v, pc, w)
+    assert all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64)):
+        assert mayBegin(steps, pc, 64 * w + r) == mayBegin(steps, pc + 1, 64 * w + r)
+
+# Whether a word has a bit for every byte of its 64 that may come first.
+fn coversWord(steps: List[Step], v: int, pc: int, w: int) -> bool:
+    return all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64))
 
 impl find(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> Option[ways.Point]:
     mut from = i
+    mut marks: List[int] = []
+    mut stack: List[Frame] = []
     while true:
         invariant i <= from <= len(s) and isTrue(memo, m, s)
         invariant firstFrom(m.steps, s, from, groups) == firstFrom(m.steps, s, i, groups)
         decreases len(s) - from
-        found = tryFrom(m, s, from, groups, mut memo)
+        proof:
+            start = from
+        while from < len(s):
+            invariant i <= start <= from <= len(s)
+            invariant firstFrom(m.steps, s, from, groups) == firstFrom(m.steps, s, i, groups)
+            decreases len(s) - from
+            b = s[from]
+            k = b // 64
+            if k >= len(m.begins) or hasBit(m.begins[k], b % 64):
+                break
+            mut size = 1
+            if b >= 128:
+                size = utf8.charAt(s, from).size
+            proof:
+                assert not isSet(m.begins, b)
+                assert not mayBegin(m.steps, 0, b)
+                cannotBegin(m.steps, 0, s, ways.Point(from, unmarked(groups)))
+                assert size == utf8.charAt(s, from).size
+            from += size
+        found = tryFrom(m, s, from, groups, mut memo, mut marks, mut stack)
         assert found == firstEnd(runs(m.steps, 0, s, ways.Point(from, unmarked(groups)), 0))
         if found is Some:
             return found
         if from == len(s):
             return None
-        size = utf8.charAt(s, from).size
-        if from + size > len(s):
-            assert firstFrom(m.steps, s, from + size, groups) == None
-            return None
-        from += size
+        from += utf8.charAt(s, from).size
+
+# The memo.
+
+# Whether a word has a bit, the highest of which is the one of numbers below zero.
+fn hasBit(w: int, r: int) -> v: bool:
+    require 0 <= r < 64 and -0x7fffffffffffffff - 1 <= w <= 0x7fffffffffffffff
+    ensure v == (w >> r & 1 == 1)
+    proof:
+        lowest(w, r)
+        if r < 63:
+            picks(w, r)
+        else:
+            assert bits.two(63) == 0x8000000000000000
+            bits.divided(w, bits.two(63), -1 if w < 0 else 0, w + bits.two(63) if w < 0 else w)
+    return w & (1 << r) != 0 if r < 63 else w < 0
+
+proof picks(w: int, r: int):
+    require 0 <= r
+    ensure (bits.both(w, bits.two(r)) != 0) == (w // bits.two(r) % 2 == 1)
+    decreases r
+    if r == 0:
+        bits.bothLow(w, 1)
+    else:
+        bits.twoAdds(1, r - 1)
+        bits.divided(bits.two(r), 2, bits.two(r - 1), 0)
+        bits.bothStep(w, bits.two(r))
+        picks(w // 2, r - 1)
+        halves(w, r)
+
+# Where the first byte cannot begin what the steps from pc on take, and no loop
+# has taken anything, they have no way.
+proof cannotBegin(steps: List[Step], pc: int, s: Bytes, p: ways.Point):
+    require 0 <= p.at < len(s) and 0 <= s[p.at] < 256 and not mayBegin(steps, pc, s[p.at])
+    ensure runs(steps, pc, s, p, 0) == []
+    decreases len(steps) - pc
+    out = runs(steps, pc, s, p, 0)
+    if pc < 0 or pc >= len(steps):
+        assert out == []
+    else:
+        match steps[pc]:
+            case One(classes, others, folds, depth):
+                assert s[p.at] < 128
+                c = utf8.charAt(s, p.at)
+                assert c.value == s[p.at]
+                assert ways.isOneOf(c.value, classes, folds) == others
+                assert out == []
+            case Check(place):
+                cannotBegin(steps, pc + 1, s, p)
+                if ways.isPlace(place, s, p.at):
+                    assert out == runs(steps, pc + 1, s, p, 0)
+                else:
+                    assert out == []
+            case Keep(mark):
+                next = ways.marked(p, mark)
+                assert next.at == p.at
+                cannotBegin(steps, pc + 1, s, next)
+                assert out == runs(steps, pc + 1, s, next, 0)
+            case Jump(to):
+                if to > pc:
+                    cannotBegin(steps, to, s, p)
+                    assert out == runs(steps, to, s, p, 0)
+                else:
+                    assert out == []
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    cannotBegin(steps, first, s, p)
+                    cannotBegin(steps, second, s, p)
+                    assert out == runs(steps, first, s, p, 0) + runs(steps, second, s, p, 0)
+                else:
+                    assert out == []
+            case Round(depth):
+                if depth >= 0:
+                    cannotBegin(steps, pc + 1, s, p)
+                    assert least(0, depth) == 0
+                    assert out == runs(steps, pc + 1, s, p, 0)
+                else:
+                    assert least(0, depth) == depth
+                    assert runs(steps, pc + 1, s, p, depth) == []
+                    assert out == []
+            case Loop(body, depth, lazy):
+                if depth >= 0:
+                    cannotBegin(steps, pc + 1, s, p)
+                    assert least(0, depth) == 0
+                    assert out == runs(steps, pc + 1, s, p, 0)
+                else:
+                    assert least(0, depth) == depth
+                    assert runs(steps, pc + 1, s, p, depth) == []
+                    assert out == []
+            case Fail:
+                assert out == []
+            case Done:
+                assert false
+
+# The marks of a way that has not come to any group.
+fn unmarked(groups: int) -> List[int]:
+    return [-1 for k in range(2 * groups)]
 
 # The best way from i on: the others are tried in turn from a stack.
-fn tryFrom(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> r: Option[ways.Point]:
+fn tryFrom(
+    m: Machine,
+    s: Bytes,
+    i: int,
+    groups: int,
+    mut memo: Memo,
+    mut marks: List[int],
+    mut stack: List[Frame]
+) -> r: Option[ways.Point]:
     require 0 <= i <= len(s) <= 0x100000000
         and 0 <= groups <= 0x3fffffffffffffff
         and isTrue(memo, m, s)
     ensure r == firstEnd(runs(m.steps, 0, s, ways.Point(i, unmarked(groups)), 0))
         and isTrue(memo, m, s)
-    mut marks: List[int] = []
+    marks.clear()
     for k in range(2 * groups):
         invariant len(marks) == k and all(x == -1 for x in marks)
         marks.push(-1)
     assert marks == unmarked(groups)
-    mut stack: List[Frame] = [Try(0, i, 0)]
+    stack.clear()
+    stack.push(Try(0, i, 0))
     proof:
+        assert stack == [Try(0, i, 0)]
         whole = runs(m.steps, 0, s, ways.Point(i, marks), 0)
         assert meaning(m.steps, s, stack, 0, marks) == []
         assert meaning(m.steps, s, stack, 1, marks) == whole
@@ -131,7 +649,7 @@ fn tryFrom(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> r: Opti
                         case Dead:
                             going = false
                         case Arrived:
-                            return Some(ways.Point(at, marks))
+                            return Some(ways.Point(at, marks.clone()))
     return None
 
 # Where the first n frames of a stack still lead, the top one first.
@@ -313,11 +831,6 @@ fn place(m: Machine, s: Bytes, pc: int, at: int, far: int) -> n: int:
         times(m.deepest + 1, 1001, 0x10000000000000 + 0x100000)
     return base * (m.deepest + 1) + far
 
-# Sets one bit of a word, the highest of which makes it negative.
-fn withBit(w: int, r: int) -> v: int:
-    require 0 <= r < 64
-    return w | (1 << r if r < 63 else -0x7fffffffffffffff - 1)
-
 proof times(a: int, b: int, d: int):
     require 0 <= a <= b and 0 <= d
     ensure a * d <= b * d
@@ -339,80 +852,6 @@ proof oneSet(was: List[int], now: List[int], n: int, k: int):
         else:
             assert now[j] == (was[j] if j < len(was) else 0)
             emptyWord(k % 64)
-
-proof oneBit(w: int, r: int, j: int):
-    require 0 <= r < 64 and 0 <= j < 64
-    ensure (withBit(w, r) >> j & 1 == 1) == (j == r or w >> j & 1 == 1)
-    mask = bits.two(r) if r < 63 else -bits.two(63)
-    assert bits.two(63) == 0x8000000000000000
-    assert withBit(w, r) == bits.either(w, mask)
-    lowest(withBit(w, r), j)
-    lowest(w, j)
-    joinedBits(w, mask, j)
-    powerBit(r, j)
-
-# The bit r of a number is whether it is odd without the r bits below.
-proof lowest(w: int, r: int):
-    require 0 <= r
-    ensure w >> r & 1 == w // bits.two(r) % 2
-    ensure (w >> r & 1 == 1) == (w // bits.two(r) % 2 == 1)
-    bits.bothLow(w // bits.two(r), 1)
-
-proof joinedBits(a: int, b: int, j: int):
-    require 0 <= j
-    ensure (bits.either(a, b) // bits.two(j) % 2 == 1)
-        == (a // bits.two(j) % 2 == 1 or b // bits.two(j) % 2 == 1)
-    decreases j
-    bits.eitherStep(a, b)
-    e = bits.either(a, b)
-    half = bits.either(a // 2, b // 2)
-    odd = 1 if a % 2 == 1 or b % 2 == 1 else 0
-    if j == 0:
-        bits.divided(e, 2, half, odd)
-    else:
-        bits.divided(e, 2, half, odd)
-        joinedBits(a // 2, b // 2, j - 1)
-        halves(e, j)
-        halves(a, j)
-        halves(b, j)
-
-proof halves(a: int, j: int):
-    require 0 < j
-    ensure a // 2 // bits.two(j - 1) == a // bits.two(j)
-    bits.twoAdds(1, j - 1)
-    d = bits.two(j - 1)
-    h = a // 2
-    q = h // d
-    assert bits.two(j) == 2 * d
-    assert a == 2 * h + a % 2 and h == d * q + h % d
-    assert a == 2 * d * q + (2 * (h % d) + a % 2)
-    bits.divided(a, bits.two(j), q, 2 * (h % d) + a % 2)
-
-# A power of two has one bit, and its negative has all from there on.
-proof powerBit(r: int, j: int):
-    require 0 <= r and 0 <= j
-    ensure (bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
-    ensure j > r or (-bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
-    if j < r:
-        d = r - j
-        bits.twoAdds(d, j)
-        bits.twoAdds(1, d - 1)
-        bits.divided(bits.two(r), bits.two(j), bits.two(d), 0)
-        bits.divided(bits.two(d), 2, bits.two(d - 1), 0)
-        bits.divided(-bits.two(r), bits.two(j), -bits.two(d), 0)
-        bits.divided(-bits.two(d), 2, -bits.two(d - 1), 0)
-    elif j == r:
-        bits.divided(bits.two(r), bits.two(j), 1, 0)
-        bits.divided(-bits.two(r), bits.two(j), -1, 0)
-    else:
-        bits.twoAdds(1, j - 1)
-        bits.twoGrows(r, j - 1)
-        bits.divided(bits.two(r), bits.two(j), 0, bits.two(r))
-
-proof emptyWord(j: int):
-    require 0 <= j < 64
-    ensure 0 >> j & 1 == 0
-    pass
 
 # Of two numbers written with the same base both digits are the same.
 proof digits(a: int, x: int, b: int, y: int, d: int):
@@ -500,6 +939,18 @@ fn takeStep(
         case One(spans, others, folds, depth):
             if at >= len(s):
                 return Dead
+            b = s[at]
+            if b < 128:
+                proof:
+                    plainBit(m.plain, pc, b)
+                    assert isSet(m.plain, 128 * pc + b) == takes(m.steps[pc], b)
+                    c = utf8.charAt(s, at)
+                    assert c.value == b and c.size == 1
+                if not hasBit(m.plain[2 * pc + b // 64], b % 64):
+                    return Dead
+                proof:
+                    anyMarks(m.steps, pc + 1, s, at + 1, marks, depth)
+                return Go(pc + 1, at + 1, depth)
             c = utf8.charAt(s, at)
             if ways.isOneOf(c.value, spans, folds) == others or at + c.size > len(s):
                 proof:
@@ -708,34 +1159,6 @@ fn known(m: Machine, s: Bytes, pc: int, at: int, far: int, memo: Memo) -> r: boo
         assert not found or runs(m.steps, m.forks[number], s, ways.Point(at, []), far) == []
     return found
 
-# The memo.
-
-# Whether a word has a bit, the highest of which is the one of numbers below zero.
-fn hasBit(w: int, r: int) -> v: bool:
-    require 0 <= r < 64 and -0x7fffffffffffffff - 1 <= w <= 0x7fffffffffffffff
-    ensure v == (w >> r & 1 == 1)
-    proof:
-        lowest(w, r)
-        if r < 63:
-            picks(w, r)
-        else:
-            assert bits.two(63) == 0x8000000000000000
-            bits.divided(w, bits.two(63), -1 if w < 0 else 0, w + bits.two(63) if w < 0 else w)
-    return w & (1 << r) != 0 if r < 63 else w < 0
-
-proof picks(w: int, r: int):
-    require 0 <= r
-    ensure (bits.both(w, bits.two(r)) != 0) == (w // bits.two(r) % 2 == 1)
-    decreases r
-    if r == 0:
-        bits.bothLow(w, 1)
-    else:
-        bits.twoAdds(1, r - 1)
-        bits.divided(bits.two(r), 2, bits.two(r - 1), 0)
-        bits.bothStep(w, bits.two(r))
-        picks(w // 2, r - 1)
-        halves(w, r)
-
 proof chosen(
     m: Machine,
     s: Bytes,
@@ -826,7 +1249,3 @@ fn choose(
 
 fn firstEnd(ends: List[ways.Point]) -> Option[ways.Point]:
     return Some(ends[0]) if len(ends) > 0 else None
-
-# The marks of a way that has not come to any group.
-fn unmarked(groups: int) -> List[int]:
-    return [-1 for k in range(2 * groups)]

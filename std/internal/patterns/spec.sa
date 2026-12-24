@@ -2,11 +2,9 @@
 # is that of RE2 and Go.
 
 use std.encoding.hex
+use std.unicode
 use std.unicode.utf8
 
-# Classes. All spans of a class that has a name go up, with gaps between them.
-
-private const last = 0x10ffff
 private const mostTimes = 1000
 
 # Reading patterns.
@@ -15,9 +13,12 @@ private const deepest = 1000  # groups may nest this far
 
 type Span(first: int, last: int)
 
+# The characters in one of the spans, or all others.
+type Class(spans: List[Span], others: bool)
+
 type Place = TextStart | TextEnd | LineStart | LineEnd | Boundary | NoBoundary
 
-type Node = OneOf(spans: List[Span], others: bool, folds: bool)  # a character
+type Node = OneOf(classes: List[Class], others: bool, folds: bool)  # a character in one of the classes, or one in none
     | At(place: Place)
     | Group(number: int, inner: List[Node])
     | Either(ways: List[Way])  # one of them, and the first one that leads on
@@ -99,7 +100,7 @@ private fn readFrom(
         quoted = quotedFrom(s, i + 2, end, f, st.nodes)
         if quoted is None:
             return None
-        return readFrom(s, end + 2, f, depth, end > i + 2, st.with(nodes = quoted.value))
+        return readFrom(s, end + 2, f, depth, true, st.with(nodes = quoted.value))
     t = times(s, i)
     if t is Some:
         if not ready or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
@@ -199,7 +200,7 @@ private fn char(s: Bytes, i: int) -> r: Option[Read[int]]:
     return None if c.value == utf8.replacement and c.size == 1 else Some(Read(c.value, i + c.size))
 
 private fn oneChar(c: int, f: Flags) -> Node:
-    return OneOf([Span(c, c)], false, f.folds)
+    return OneOf([Class([Span(c, c)], false)], false, f.folds)
 
 private fn times(s: Bytes, i: int) -> Option[Read[Times]]:
     if isAt(s, i, '*'):
@@ -281,17 +282,17 @@ private fn simple(s: Bytes, i: int, f: Flags) -> Option[Read[Node]]:
         return None
     c = s[i]
     if c == '.':
-        return Some(Read(OneOf([] if f.everything else [Span(10, 10)], true, false), i + 1))
+        return Some(Read(OneOf([] if f.everything else [Class([Span(10, 10)], false)], true, false), i + 1))
     if c == '^':
         return Some(Read(At(LineStart if f.lines else TextStart), i + 1))
     if c == '$':
         return Some(Read(At(LineEnd if f.lines else TextEnd), i + 1))
     if c == '[':
         others = isAt(s, i + 1, '^')
-        spans = classFrom(s, i + 2 if others else i + 1, true, [])
+        classes = classFrom(s, i + 2 if others else i + 1, true, [])
         return None
-            if spans is None
-            else Some(Read(OneOf(spans.value.value, others, f.folds), spans.value.at))
+            if classes is None
+            else Some(Read(OneOf(classes.value.value, others, f.folds), classes.value.at))
     if c != '\\':
         one = char(s, i)
         return None if one is None else Some(Read(oneChar(one.value.value, f), one.value.at))
@@ -308,12 +309,17 @@ private fn simple(s: Bytes, i: int, f: Flags) -> Option[Read[Node]]:
             else NoBoundary
         return Some(Read(At(place), i + 2))
     if letterClass(e) is Some:
-        return Some(Read(OneOf(letterClass(e).value, false, f.folds), i + 2))
+        return Some(Read(OneOf([letterClass(e).value], false, f.folds), i + 2))
+    known = unicodeClass(s, i)
+    if known is Some:
+        if known.value.value is None or known.value.at <= i:
+            return None
+        return Some(Read(OneOf([known.value.value.value], false, f.folds), known.value.at))
     one = escaped(s, i + 1)
     return None if one is None else Some(Read(oneChar(one.value.value, f), one.value.at))
 
-# The spans from i up to "]", which may stand for itself if it comes first.
-private fn classFrom(s: Bytes, i: int, first: bool, done: List[Span]) -> Option[Read[List[Span]]]:
+# The classes from i up to "]", which may stand for itself if it comes first.
+private fn classFrom(s: Bytes, i: int, first: bool, done: List[Class]) -> Option[Read[List[Class]]]:
     decreases len(s) - i
     if i < 0 or i >= len(s):
         return None
@@ -323,30 +329,32 @@ private fn classFrom(s: Bytes, i: int, first: bool, done: List[Span]) -> Option[
     if inner is Some:
         if inner.value.value is None or inner.value.at <= i:
             return None
-        return classFrom(s, inner.value.at, false, done + inner.value.value.value)
+        return classFrom(s, inner.value.at, false, done + [inner.value.value.value])
     low = classChar(s, i)
     if low is None or low.value.at <= i:
         return None
     at = low.value.at
     if not isAt(s, at, '-') or at + 1 >= len(s) or s[at + 1] == ']':
-        return classFrom(s, at, false, done + [Span(low.value.value, low.value.value)])
+        return classFrom(s, at, false, done + [Class([Span(low.value.value, low.value.value)], false)])
     high = classChar(s, at + 1)
     if high is None or high.value.at <= i or high.value.value < low.value.value:
         return None
-    return classFrom(s, high.value.at, false, done + [Span(low.value.value, high.value.value)])
+    return classFrom(s, high.value.at, false, done + [Class([Span(low.value.value, high.value.value)], false)])
 
 # A class within brackets that begins at i with "[:" or "\". None if what is
 # there is no class, but may be a character.
-private fn innerClass(s: Bytes, i: int) -> Option[Read[Option[List[Span]]]]:
+private fn innerClass(s: Bytes, i: int) -> Option[Read[Option[Class]]]:
+    known = unicodeClass(s, i)
+    if known is Some:
+        return known
     if isAt(s, i, '\\') and i + 1 < len(s) and letterClass(s[i + 1]) is Some:
         return Some(Read(letterClass(s[i + 1]), i + 2))
     if not isAt(s, i, '[') or not isAt(s, i + 1, ':') or classEnd(s, i + 2) is None:
         return None
     end = classEnd(s, i + 2).value
     if isAt(s, i + 2, '^'):
-        found = namedClass(s[i + 3:end])
-        return Some(Read(None if found is None else Some(outside(found.value)), end + 2))
-    return Some(Read(namedClass(s[i + 2:end]), end + 2))
+        return Some(Read(classNamed(s[i + 3:end], true), end + 2))
+    return Some(Read(classNamed(s[i + 2:end], false), end + 2))
 
 # Where the first ":]" from i on is.
 private fn classEnd(s: Bytes, i: int) -> Option[int]:
@@ -354,6 +362,10 @@ private fn classEnd(s: Bytes, i: int) -> Option[int]:
     if i < 0 or i + 1 >= len(s):
         return None
     return Some(i) if s[i] == ':' and s[i + 1] == ']' else classEnd(s, i + 1)
+
+private fn classNamed(name: Bytes, others: bool) -> Option[Class]:
+    spans = namedClass(name)
+    return None if spans is None else Some(Class(spans.value, others))
 
 # What "[:alpha:]" and its kin stand for within brackets.
 private fn namedClass(name: Bytes) -> Option[List[Span]]:
@@ -390,33 +402,48 @@ private fn namedClass(name: Bytes) -> Option[List[Span]]:
 private fn wordSpans() -> List[Span]:
     return [Span('0', '9'), Span('A', 'Z'), Span('_', '_'), Span('a', 'z')]
 
-private fn outside(spans: List[Span]) -> List[Span]:
-    return outsideFrom(spans, 0, 0)
+# A class of Unicode that begins at i with "\": "\pN" or "\p{Greek}", or "\PN",
+# "\P{Greek}" or "\p{^Greek}" for all that is not in it. None if nothing of this
+# kind is there, and None in place of the class if it has no such name.
+private fn unicodeClass(s: Bytes, i: int) -> Option[Read[Option[Class]]]:
+    if not isAt(s, i, '\\') or not (isAt(s, i + 1, 'p') or isAt(s, i + 1, 'P')):
+        return None
+    others = s[i + 1] == 'P'
+    if not isAt(s, i + 2, '{'):
+        c = char(s, i + 2)
+        if c is None:
+            return Some(Read(None, i))
+        return Some(Read(unicodeNamed(s[i + 2:c.value.at], others), c.value.at))
+    stop = braceEnd(s, i + 3)
+    if stop is None:
+        return Some(Read(None, i))
+    if isAt(s, i + 3, '^'):
+        return Some(Read(unicodeNamed(s[i + 4:stop.value], not others), stop.value + 1))
+    return Some(Read(unicodeNamed(s[i + 3:stop.value], others), stop.value + 1))
 
-private fn outsideFrom(spans: List[Span], i: int, first: int) -> List[Span]:
-    decreases len(spans) - i
-    if i < 0 or i >= len(spans):
-        return [Span(first, last)] if first <= last else []
-    before = [Span(first, spans[i].first - 1)] if first < spans[i].first else []
-    return before + outsideFrom(spans, i + 1, spans[i].last + 1)
+private fn braceEnd(s: Bytes, i: int) -> Option[int]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return None
+    return Some(i) if s[i] == '}' else braceEnd(s, i + 1)
+
+private fn unicodeNamed(name: Bytes, others: bool) -> Option[Class]:
+    xs = unicode.spansOf(name)
+    if len(xs) == 0:
+        return None
+    return Some(Class([Span(xs[2 * k], xs[2 * k + 1]) for k in range(len(xs) // 2)], others))
 
 private fn classChar(s: Bytes, i: int) -> Option[Read[int]]:
     return escaped(s, i + 1) if isAt(s, i, '\\') else char(s, i)
 
 # What "\d" and its kin stand for.
-private fn letterClass(c: int) -> Option[List[Span]]:
-    if c == 'd':
-        return Some([Span('0', '9')])
-    if c == 'D':
-        return Some(outside([Span('0', '9')]))
-    if c == 's':
-        return Some([Span(9, 10), Span(12, 13), Span(' ', ' ')])
-    if c == 'S':
-        return Some(outside([Span(9, 10), Span(12, 13), Span(' ', ' ')]))
-    if c == 'w':
-        return Some(wordSpans())
-    if c == 'W':
-        return Some(outside(wordSpans()))
+private fn letterClass(c: int) -> Option[Class]:
+    if c == 'd' or c == 'D':
+        return Some(Class([Span('0', '9')], c == 'D'))
+    if c == 's' or c == 'S':
+        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], c == 'S'))
+    if c == 'w' or c == 'W':
+        return Some(Class(wordSpans(), c == 'W'))
     return None
 
 # The character that "\" and what follows it at i stand for.
