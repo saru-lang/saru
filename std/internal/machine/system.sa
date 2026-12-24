@@ -1,0 +1,137 @@
+# These calls take the addresses of words, which only the scheduler has. None is
+# slow: the scheduler itself knows what it waits for.
+
+extern fn sysSchedYield():
+    macos-arm64 = -59
+    linux-arm64 = 124
+
+extern fn sysExit(code: int):
+    macos-arm64 = 1
+    linux-arm64 = 94
+
+extern fn sysMmap(at: int, size: int, access: int, how: int, file: int, start: int) -> int:
+    macos-arm64 = 197
+    linux-arm64 = 222
+
+# Sleeps while the 4 bytes at an address have the value, and wakes one that does.
+extern fn sysUlockWait(what: int, at: int, value: int, time: int) -> int:
+    macos-arm64 = 515
+
+extern fn sysUlockWake(what: int, at: int, value: int) -> int:
+    macos-arm64 = 516
+
+extern fn sysFutex(at: int, what: int, value: int, time: int) -> int:
+    linux-arm64 = 98
+
+# A queue, with addresses for what to change and for the events.
+extern fn sysKevent(queue: int, changes: int, changed: int, events: int, room: int, time: view List[int]) -> int:
+    ensure -4096 < result
+    macos-arm64 = 363
+
+# The same call, when it only makes a change and does not wait.
+extern fn sysKeventTell(queue: int, changes: view List[int], changed: int, events: int, room: int, time: int) -> int:
+    require len(changes) == 4 * changed and events == 0 and room == 0 and time == 0
+    ensure -4096 < result
+    macos-arm64 = 363
+
+extern fn sysEpollPwait(queue: int, events: int, room: int, ms: int, signals: int, size: int) -> int:
+    ensure -4096 < result
+    linux-arm64 = 22
+
+extern fn sysEpollCtl(queue: int, change: int, file: int, event: view List[int]) -> int:
+    require len(event) == 0 or len(event) == 2
+    ensure -4096 < result
+    linux-arm64 = 21
+
+extern fn sysEventfd2(start: int, how: int) -> int:
+    ensure -4096 < result < 2147483648
+    linux-arm64 = 19
+
+extern fn sysWrite(file: int, words: view List[int], size: int) -> int:
+    require 0 <= size <= 8 * len(words)
+    ensure -4096 < result <= size
+    linux-arm64 = 64
+
+impl yield():
+    sysSchedYield()
+
+impl pages(bytes: int) -> int:
+    # Private, of no file, and nothing is set aside for them.
+    at = sysMmap(0, bytes, 3, 0x4022 if linux else 0x1042, -1, 0)
+    if at < 0 or at >= limit:
+        sysExit(4)
+        return 0
+    return at
+
+# The address of a word.
+fn placeOf(at: int, i: int) -> int:
+    return at + 8 * i if -limit < at and at < limit and 0 <= i and i < 65536 else 0
+
+impl sleep(at: int, i: int, value: int):
+    if linux:
+        done = sysFutex(placeOf(at, i), 128, value, 0)
+    else:
+        done = sysUlockWait(1, placeOf(at, i), value, 0)
+
+impl wake(at: int, i: int):
+    if linux:
+        done = sysFutex(placeOf(at, i), 129, 1, 0)
+    else:
+        done = sysUlockWake(1, placeOf(at, i), 0)
+
+# What the queue of macOS is told of a file: a filter for input or for room, and
+# whether to add it for one time or to drop it.
+const filterIn = 0xffff
+const filterRoom = 0xfffe
+const once = 0x110000
+const drop = 0x20000
+
+
+impl expect(queue: int, file: int, what: int, token: int) -> int:
+    if linux:
+        # Once for input or for room.
+        event = [0x40000001 if what == 0 else 0x40000004, token]
+        # The queue may know the file from the last time.
+        if sysEpollCtl(queue, 3, file, event) == 0:
+            return 0
+        return sysEpollCtl(queue, 1, file, event)
+    return sysKeventTell(queue, [file, once + (filterIn if what == 0 else filterRoom), 0, token], 1, 0, 0, 0)
+
+impl forget(queue: int, file: int, what: int):
+    if linux:
+        done = sysEpollCtl(queue, 2, file, [])
+    else:
+        done = sysKeventTell(queue, [file, drop + (filterIn if what == 0 else filterRoom), 0, 0], 1, 0, 0, 0)
+
+impl events(queue: int, at: int, most: int, time: int) -> int:
+    mut n = 0
+    mut each = 4  # words of an event, of which the last is the token
+    if linux:
+        each = 2
+        ms = -1 if time < 0 else 0 if time == 0 else (time - 1) // 1000 + 1
+        n = sysEpollPwait(queue, at, most, ms if ms < 1073741824 else 1073741824, 0, 8)
+    elif time < 0:
+        n = sysKevent(queue, 0, 0, at, most, [])
+    else:
+        n = sysKevent(queue, 0, 0, at, most, [time // 1000000, time % 1000000 * 1000])
+    if n > most:
+        return 0
+    for i in range(n if n < 65536 else 65536):
+        put(at, i, get(at, each * i + each - 1))
+    return n
+
+impl bell(queue: int) -> int:
+    if linux:
+        bell = sysEventfd2(0, 0x80800)
+        # Each ring counts, so nobody has to read it.
+        done = sysEpollCtl(queue, 1, bell, [0x80000001, 0])
+        return bell
+    # One that user code rings, and that is quiet again when it was told of.
+    done = sysKeventTell(queue, [0, 0x21fff6, 0, 0], 1, 0, 0, 0)
+    return queue if -limit < queue and queue < limit else 0
+
+impl ring(bell: int):
+    if linux:
+        done = sysWrite(bell, [1], 8)
+    else:
+        done = sysKeventTell(bell, [0, 0xfff6, 0x1000000, 0], 1, 0, 0, 0)

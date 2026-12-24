@@ -410,17 +410,20 @@ func TestNoTasksInPromises(t *testing.T) {
 }
 
 // Nothing may be learned from a task that may never end before it was waited
-// for. The functions of the system in here promise what is never true, so all
-// that is learned too early shows.
+// for. The extern functions in here promise what is never true, so all that is
+// learned too early shows.
 func TestEndlessTasksProveNothing(t *testing.T) {
 	const head = `
 type Never(n: int):
     invariant 1 == 2
 extern fn stops() -> int:
     ensure 1 == 2
+    linux-arm64 = 1
 extern fn rests():
     ensure 1 == 2
-extern fn never() -> Never
+    linux-arm64 = 2
+fn never() -> Never:
+    return Never(stops())
 fn deep() -> int:
     ensure 1 == 2
     return stops()

@@ -35,8 +35,14 @@ func needs(v *ir.Value) int {
 			return unknown
 		case "leave":
 			return 8 * keptWords
-		case "run", "wake", "yield", "clock":
+		case "run", "clock":
 			return 16
+		}
+		switch {
+		case strings.HasPrefix(v.Sym, ir.SystemCall):
+			return 0
+		case strings.HasPrefix(v.Sym, ir.LibraryCall):
+			return 48
 		}
 		return 512
 	}
@@ -208,19 +214,19 @@ func (c *compiler) back() {
 }
 
 func init() {
-	system[machine+"run"] = func(c *compiler) {
+	parts[machine+"run"] = func(c *compiler) {
 		c.mov(16, 0)
 		c.mov(0, 1)
 		c.br(16)
 	}
-	system[machine+"part"] = func(c *compiler) {
+	parts[machine+"part"] = func(c *compiler) {
 		c.mov(16, 0)
 		for r := reg(0); r < 4; r++ {
 			c.mov(r, r+1)
 		}
 		c.br(16)
 	}
-	system[machine+"enter"] = func(c *compiler) {
+	parts[machine+"enter"] = func(c *compiler) {
 		c.away()
 		c.addi(16, sp, 0)
 		c.str(16, 28, heapLoop)
@@ -238,21 +244,20 @@ func init() {
 		c.str(zr, 28, heapLoop)
 		c.back()
 	}
-	system[machine+"resume"] = func(c *compiler) {
+	parts[machine+"resume"] = func(c *compiler) {
 		c.away()
 		c.addi(16, sp, 0)
 		c.str(16, 28, heapLoop)
 		c.addi(sp, 0, 0)
 		c.back()
 	}
-	system[machine+"leave"] = func(c *compiler) {
+	parts[machine+"leave"] = func(c *compiler) {
 		c.away()
 		c.addi(0, sp, 0)
 		c.b("back to the loop")
 	}
-	system[machine+"become"] = func(c *compiler) { c.str(0, 28, heapSelf) }
-	system[machine+"yield"] = func(c *compiler) { c.syscall(sysYield) }
-	system[machine+"clock"] = func(c *compiler) {
+	parts[machine+"become"] = func(c *compiler) { c.str(0, 28, heapSelf) }
+	parts[machine+"clock"] = func(c *compiler) {
 		c.emit(0xD53BE040 | 1) // cntvct_el0
 		c.emit(0xD53BE000 | 2) // cntfrq_el0
 		c.load(3, 1000000)
@@ -262,11 +267,7 @@ func init() {
 		c.udiv(1, 1, 2)
 		c.madd(0, 0, 3, 1)
 	}
-	system[machine+"pages"] = func(c *compiler) {
-		c.mov(1, 0)
-		c.mmap("no memory")
-	}
-	system[machine+"processors"] = func(c *compiler) {
+	parts[machine+"processors"] = func(c *compiler) {
 		c.subi(sp, sp, 16)
 		c.str(20, sp, 0)
 		c.str(lr, sp, 1)
@@ -277,33 +278,7 @@ func init() {
 		c.ldr(lr, sp, 1)
 		c.addi(sp, sp, 16)
 	}
-	system[machine+"sleep"] = func(c *compiler) {
-		c.addShift(0, 0, 1, 3)
-		if c.linux {
-			c.load(1, 128) // wait, within the program
-			c.load(3, 0)
-			c.syscall(sysFutex)
-			return
-		}
-		c.mov(1, 0)
-		c.load(0, 1) // compare and wait
-		c.load(3, 0)
-		c.syscall(sysSleepOn)
-	}
-	system[machine+"wake"] = func(c *compiler) {
-		c.addShift(0, 0, 1, 3)
-		if c.linux {
-			c.load(1, 129) // wake one, within the program
-			c.load(2, 1)
-			c.syscall(sysFutex)
-			return
-		}
-		c.mov(1, 0)
-		c.load(0, 1)
-		c.load(2, 0)
-		c.syscall(sysWakeUp)
-	}
-	system[machine+"hire"] = (*compiler).hireWorker
+	parts[machine+"hire"] = (*compiler).hireWorker
 }
 
 // hireWorker starts a thread for the worker at x0.

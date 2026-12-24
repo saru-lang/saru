@@ -351,6 +351,9 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 	case core.Num:
 		return kernel.BigNum(e.Num)
 	case core.Truth:
+		if e.Name == core.OnLinux {
+			return kernel.App("on "+e.Name, kernel.Bool)
+		}
 		if e.Name == "True" {
 			return kernel.True()
 		}

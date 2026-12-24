@@ -99,8 +99,21 @@ func (a *asm) push(r reg)             { a.emit(0xF81F0FE0 | uint32(r)) }
 func (a *asm) pop(r reg)              { a.emit(0xF84107E0 | uint32(r)) }
 func (a *asm) ret()                   { a.emit(0xD65F03C0) }
 
-// syscall calls the system. A failure sets the carry flag and leaves its
-// number in x0.
+// invoke calls the system by the number of a call. A failure leaves minus the
+// number of the error in x0.
+func (a *asm) invoke(number int) {
+	if a.linux {
+		a.load(8, uint64(number))
+		a.emit(0xD4000001)
+		return
+	}
+	a.load(16, uint64(number))
+	a.emit(0xD4001001)
+	a.rrr(0xDA800400|uint32(lo)<<12, 0, 0, 0) // csneg x0, x0, x0, lo
+}
+
+// syscall is for the runtime itself. A failure sets the carry flag and leaves
+// its number in x0.
 func (a *asm) syscall(n int) {
 	if !a.linux {
 		a.load(16, uint64(numbers[n][0]))
@@ -115,65 +128,30 @@ func (a *asm) syscall(n int) {
 	a.rrr(0xDA800400|uint32(lo)<<12, 0, 0, 0) // csneg x0, x0, x0, lo
 }
 
-// What the system is asked for.
+// What the runtime asks the system for.
 const (
 	sysExit = iota
 	sysRead
 	sysWrite
 	sysOpen
-	sysClose
 	sysMmap
 	sysMunmap
 	sysFstat
 	sysEntropy
-	sysTruncate
-	sysSync
-	sysTime
-	sysSocket
-	sysBind
-	sysListen
-	sysAccept
-	sysSetOpt
-	sysFcntl
-	sysQueue
-	sysWatch
-	sysWait
 	sysSignal
-	sysFlush
 	sysAffinity
 	sysClone
 	sysLeave
 	sysFutex
 	sysTimer
-	sysReadAt
-	sysEntries
-	sysPermit
-	sysRename
-	sysRemove
-	sysRemoveDirectory
-	sysMakeDirectory
-	sysConnect
-	sysSleep
-	sysSleepOn
-	sysWakeUp
-	sysYield
 	sysAltStack
-	sysPoll
-	sysGetOpt
-	sysBell
 )
 
 // numbers gives the number of each call on macOS and on Linux.
 var numbers = [][2]int{
-	sysExit: {1, 94}, sysRead: {3, 63}, sysWrite: {4, 64}, sysOpen: {5, 56}, sysClose: {6, 57}, sysMmap: {197, 222}, sysMunmap: {73, 215},
-	sysFstat: {339, 80}, sysEntropy: {500, 278}, sysTruncate: {201, 46}, sysSync: {92, 82}, sysTime: {116, 113}, sysSocket: {97, 198},
-	sysBind: {104, 200}, sysListen: {106, 201}, sysAccept: {30, 242}, sysSetOpt: {105, 208}, sysFcntl: {92, 25},
-	sysQueue: {362, 20}, sysWatch: {363, 21}, sysWait: {363, 22}, sysSignal: {0, 134}, sysFlush: {0, 81},
-	sysAffinity: {0, 123}, sysClone: {0, 220}, sysLeave: {0, 93}, sysFutex: {0, 98}, sysTimer: {83, 103},
-	sysReadAt: {153, 67}, sysEntries: {344, 61}, sysPermit: {124, 52}, sysRename: {128, 38}, sysRemove: {10, 35}, sysRemoveDirectory: {137, 35},
-	sysMakeDirectory: {136, 34}, sysConnect: {98, 203}, sysSleep: {93, 101},
-	sysSleepOn: {515, 0}, sysWakeUp: {516, 0}, sysYield: {-59, 124}, sysAltStack: {53, 132}, sysPoll: {230, 73},
-	sysGetOpt: {118, 209}, sysBell: {0, 19},
+	sysExit: {1, 94}, sysRead: {3, 63}, sysWrite: {4, 64}, sysOpen: {5, 56}, sysMmap: {197, 222}, sysMunmap: {73, 215},
+	sysFstat: {339, 80}, sysEntropy: {500, 278}, sysSignal: {0, 134}, sysAffinity: {0, 123},
+	sysClone: {0, 220}, sysLeave: {0, 93}, sysFutex: {0, 98}, sysTimer: {83, 103}, sysAltStack: {53, 132},
 }
 
 // load puts a constant in a register, in as few instructions as it can.

@@ -1,0 +1,445 @@
+package toolchain
+
+import (
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/prover"
+	"github.com/saru-lang/saru/pkg/verify"
+	"github.com/saru-lang/saru/std"
+)
+
+// calls uses each function of std.syscall and gives 0, or the number of the
+// first check that fails.
+const calls = `
+use std.syscall
+type Checks(n: int, failed: int)
+fn same(mut c: Checks, got: int, want: int):
+    n = c.n + 1 if c.n < 1000 else 1000
+    c.n = n
+    if got != want and c.failed == 0:
+        c.failed = n * 1000000 + got % 1000000 if got >= 0 else 0 - n * 1000000 - (0 - got) % 1000000
+fn holds(mut c: Checks, ok: bool):
+    same(mut c, 1 if ok else 0, 1)
+fn sizeOf(path: Bytes) -> int:
+    require len(path) > 0 and path[len(path) - 1] == 0
+    file = syscall.openTo(path, 0, 0)
+    if file < 0:
+        return file
+    n = syscall.length(file)
+    gone = syscall.close(file)
+    return n
+fn files() -> int:
+    mut c = Checks(0, 0)
+    same(mut c, sizeOf("none\0"), -2)
+    same(mut c, syscall.makeDirectory("d\0"), 0)
+    same(mut c, syscall.makeDirectory("d\0"), -17)
+    file = syscall.openTo("d/f\0", 1, 384)
+    holds(mut c, file > 2)
+    same(mut c, syscall.write(file, "hello world"), 11)
+    same(mut c, syscall.write(file, ""), 0)
+    same(mut c, syscall.length(file), 11)
+    same(mut c, syscall.mode(file), 33152)
+    same(mut c, syscall.permit(file, 416), 0)
+    same(mut c, syscall.mode(file), 33184)
+    mut got: Bytes = []
+    got.reserve(100)
+    r1 = syscall.read(file, mut got)
+    same(mut c, r1, -9)
+    same(mut c, syscall.truncate(file, 5), 0)
+    same(mut c, syscall.truncate(file, -5), -22)
+    same(mut c, syscall.length(file), 5)
+    holds(mut c, syscall.sync(file) >= 0)
+    holds(mut c, syscall.order(file) >= 0)
+    same(mut c, syscall.close(file), 0)
+    same(mut c, syscall.close(file), -9)
+    same(mut c, syscall.write(file, "a"), -9)
+    same(mut c, syscall.length(file), -9)
+    same(mut c, syscall.mode(file), -9)
+    more = syscall.openTo("d/f\0", 2, 384)
+    same(mut c, syscall.put(more, " there"), 0)
+    same(mut c, syscall.close(more), 0)
+    again = syscall.open("d/f\0")
+    r2 = syscall.read(again, mut got)
+    same(mut c, r2, 11)
+    holds(mut c, got == "hello there")
+    r3 = syscall.read(again, mut got)
+    same(mut c, r3, 0)
+    r4 = syscall.readAt(again, mut got, 6)
+    same(mut c, r4, 5)
+    holds(mut c, got == "hello therethere")
+    r5 = syscall.readAt(again, mut got, 11)
+    same(mut c, r5, 0)
+    same(mut c, syscall.put(again, "!"), 0)
+    same(mut c, syscall.length(again), 12)
+    same(mut c, syscall.close(again), 0)
+    fresh = syscall.open("d/new\0")
+    same(mut c, syscall.mode(fresh), 33152)
+    same(mut c, syscall.close(fresh), 0)
+    same(mut c, syscall.rename("d/new\0", "d/g\0"), 0)
+    same(mut c, syscall.rename("d/new\0", "d/g\0"), -2)
+    same(mut c, syscall.removeDirectory("d\0"), -66)
+    same(mut c, sizeOf("d/f/f\0"), -20)
+    mut long: Bytes = []
+    for i in range(300):
+        long.push(97)
+    same(mut c, sizeOf(syscall.ended(long)), -63)
+    directory = syscall.openTo("d\0", 0, 0)
+    mut names: Bytes = []
+    names.reserve(8192)
+    mut count = 0
+    for round in range(10):
+        n = syscall.entries(directory, mut names)
+        if n <= 0:
+            same(mut c, n, 0)
+            break
+    mut at = 0
+    for i in range(100):
+        invariant 0 <= at
+        if at + 24 > len(names):
+            break
+        kind = names[at + syscall.entryKind()]
+        count += 100 if kind == 4 else 1 if kind == 8 else 1000
+        at += names[at + 16] + 256 * names[at + 17]
+    same(mut c, count, 202)
+    same(mut c, syscall.close(directory), 0)
+
+    same(mut c, syscall.symlink("f\0", "d/link\0"), 0)
+    same(mut c, syscall.symlink("f\0", "d/link\0"), -17)
+    same(mut c, sizeOf("d/link\0"), 12)
+    got.clear()
+    r6 = syscall.readLink("d/link\0", mut got)
+    same(mut c, r6, 1)
+    holds(mut c, got == "f")
+    r7 = syscall.readLink("d/f\0", mut got)
+    same(mut c, r7, -22)
+    same(mut c, syscall.symlink("round\0", "d/round\0"), 0)
+    same(mut c, sizeOf("d/round\0"), -62)
+    same(mut c, syscall.setTimes("d/f\0", 1000, 1234567890123), 0)
+    same(mut c, syscall.setTimes("none\0", 0, 0), -2)
+    same(mut c, syscall.remove("d/link\0"), 0)
+    same(mut c, syscall.remove("d/round\0"), 0)
+    same(mut c, syscall.remove("d/g\0"), 0)
+    same(mut c, syscall.remove("d/g\0"), -2)
+
+    mut ends: List[int] = []
+    r8 = syscall.pipe(mut ends)
+    same(mut c, r8, 0)
+    same(mut c, len(ends), 2)
+    if len(ends) == 2:
+        holds(mut c, syscall.blocks(ends[0]))
+        holds(mut c, not syscall.ready(ends[0], 0, 0))
+        holds(mut c, syscall.ready(ends[1], 1, 0))
+        same(mut c, syscall.write(ends[1], "ab"), 2)
+        holds(mut c, syscall.ready(ends[0], 0, 0))
+        got.clear()
+        r9 = syscall.read(ends[0], mut got)
+        same(mut c, r9, 2)
+        holds(mut c, got == "ab")
+        same(mut c, syscall.patience(ends[0]), -38)
+        same(mut c, syscall.close(ends[1]), 0)
+        r10 = syscall.read(ends[0], mut got)
+        same(mut c, r10, 0)
+        same(mut c, syscall.close(ends[0]), 0)
+    return c.failed
+fn connections(port: int, closed: int) -> int:
+    require 0 <= port < 65536 and 0 <= closed < 65536
+    mut c = Checks(0, 0)
+    same(mut c, syscall.connect([127, 0, 0, 1], closed, 0, 5), -61)
+    listener = syscall.listen([127, 0, 0, 1], port)
+    holds(mut c, listener > 2)
+    same(mut c, syscall.listen([127, 0, 0, 1], port), -48)
+    same(mut c, syscall.accept(listener), -35)
+    same(mut c, syscall.accept(99), -9)
+    queue = syscall.queue()
+    same(mut c, syscall.watch(queue, listener, 0), 0)
+    same(mut c, syscall.watch(queue, 99, 0), -9)
+    mut events: List[int] = []
+    for i in range(64):
+        events.push(7)
+    r11 = syscall.wait(queue, mut events, 0)
+    same(mut c, r11, 0)
+    begin = syscall.now()
+    r12 = syscall.wait(queue, mut events, 30)
+    same(mut c, r12, 0)
+    holds(mut c, 29 <= syscall.now() - begin)
+    near = syscall.connect([127, 0, 0, 1], port, 0, 1)
+    holds(mut c, near > 2)
+    r13 = syscall.wait(queue, mut events, -1)
+    same(mut c, r13, 1)
+    same(mut c, events[0], listener)
+    same(mut c, events[1], 0)
+    far = syscall.accept(listener)
+    holds(mut c, far > 2)
+    holds(mut c, not syscall.blocks(far) and not syscall.blocks(listener))
+    same(mut c, syscall.patience(near), 1000)
+    same(mut c, syscall.patience(far), 0)
+    same(mut c, syscall.outcome(near), 0)
+    same(mut c, syscall.watch(queue, far, 0), 0)
+    r14 = syscall.wait(queue, mut events, 0)
+    same(mut c, r14, 0)
+    mut got: Bytes = []
+    got.reserve(10)
+    r15 = syscall.read(far, mut got)
+    same(mut c, r15, -35)
+    start = syscall.now()
+    r16 = syscall.read(near, mut got)
+    same(mut c, r16, -35)
+    holds(mut c, 900 <= syscall.now() - start)
+    same(mut c, syscall.write(near, "hello"), 5)
+    r17 = syscall.wait(queue, mut events, -1)
+    same(mut c, r17, 1)
+    same(mut c, events[0], far)
+    same(mut c, events[1], 0)
+    r18 = syscall.read(far, mut got)
+    same(mut c, r18, 5)
+    holds(mut c, got == "hello")
+    mut much: Bytes = []
+    for i in range(1000000):
+        much.push(i % 251)
+    mut sent = 0
+    mut last = 0
+    for i in range(1000):
+        last = syscall.write(far, much)
+        if last < 0:
+            break
+        sent = sent + last if sent < 1000000000 else 0
+    same(mut c, last, -35)
+    holds(mut c, not syscall.ready(far, 1, 0))
+    same(mut c, syscall.watch(queue, far, 1), 0)
+    r19 = syscall.wait(queue, mut events, 0)
+    same(mut c, r19, 0)
+    mut taken = 0
+    for i in range(100000):
+        if taken >= sent:
+            break
+        mut part: Bytes = []
+        part.reserve(65536)
+        n = syscall.read(near, mut part)
+        if n <= 0:
+            break
+        taken = taken + n if taken < 1000000000 else 0
+    same(mut c, taken, sent)
+    r20 = syscall.wait(queue, mut events, -1)
+    same(mut c, r20, 1)
+    same(mut c, events[0], far)
+    same(mut c, events[1], 1)
+    r21 = syscall.wait(queue, mut events, 0)
+    same(mut c, r21, 0)
+    same(mut c, syscall.close(near), 0)
+    r22 = syscall.wait(queue, mut events, -1)
+    same(mut c, r22, 1)
+    r23 = syscall.read(far, mut got)
+    same(mut c, r23, 0)
+    for i in range(100):
+        last = syscall.write(far, "more")
+        if last < 0:
+            break
+        nap = syscall.sleep(1)
+    same(mut c, last, -32)
+    same(mut c, syscall.close(far), 0)
+    waiting = syscall.beginConnect([127, 0, 0, 1], closed, 0, 5)
+    if waiting >= 0:
+        holds(mut c, syscall.ready(waiting, 1, 1000))
+        same(mut c, syscall.outcome(waiting), -61)
+        same(mut c, syscall.close(waiting), 0)
+    else:
+        same(mut c, waiting, -61)
+    six = syscall.connect([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], closed, 0, 5)
+    holds(mut c, six < 0)
+    datagrams = syscall.connect([127, 0, 0, 1], closed, 1, 5)
+    holds(mut c, datagrams > 2)
+    same(mut c, syscall.close(datagrams), 0)
+    return c.failed
+fn others() -> int:
+    mut c = Checks(0, 0)
+    begin = syscall.now()
+    same(mut c, syscall.sleep(20), 0)
+    took = syscall.now() - begin
+    holds(mut c, 19 <= took and took < 5000)
+    holds(mut c, syscall.random() != syscall.random())
+    holds(mut c, not syscall.ready(-1, 0, 0))
+    mut out: Bytes = []
+    found = syscall.resolve("localhost\0", mut out)
+    if found == syscall.noLibrary:
+        same(mut c, len(out), 0)
+        return c.failed
+    same(mut c, found, 0)
+    same(mut c, len(out) % 17, 0)
+    mut seen = false
+    for i in range(len(out) // 17):
+        if out[17 * i] == 4 and out[17 * i + 1] == 127 and out[17 * i + 4] == 1:
+            seen = true
+    holds(mut c, seen)
+    r24 = syscall.resolve("no such host\0", mut out)
+    same(mut c, r24, -68)
+    return c.failed
+impl calls(kind: int, port: int, closed: int) -> int:
+    if kind == 0:
+        return files()
+    if kind == 1:
+        return connections(port % 65536, closed % 65536) if port >= 0 and closed >= 0 else 0
+    if kind == 2:
+        return others()
+    nap = start others()
+    a = files()
+    b = connections(port % 65536, closed % 65536) if port >= 0 and closed >= 0 else 0
+    c = nap.wait()
+    return a if a != 0 else b if b != 0 else c
+`
+
+// freePort gives a port that nobody uses.
+func freePort(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+func TestSystem(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("programs run on ARM64 only")
+	}
+	// Without tasks and with them, where some functions have another in their
+	// place.
+	plain := strings.Replace(calls, "nap = start others()", "nap = others()", 1)
+	plain = strings.Replace(plain, "c = nap.wait()", "c = nap", 1)
+	for name, source := range map[string]string{"plain": plain, "tasks": calls} {
+		t.Run(name, func(t *testing.T) {
+			exe := filepath.Join(t.TempDir(), "calls")
+			files := map[string]string{"a.sa": source, "spec.sa": "fn calls(kind: int, port: int, closed: int) -> int:\n    ensure true\n"}
+			prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+			if d != nil {
+				t.Fatal(d)
+			}
+			for _, target := range []string{MacOS, Linux} {
+				code, err := executable(prog, prog.Fn("calls"), true, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if target != Host() {
+					continue
+				}
+				if err := os.WriteFile(exe, code, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for kind, what := range []string{"files", "connections", "others", "all"} {
+				dir := t.TempDir()
+				cmd := exec.Command(exe, strconv.Itoa(kind), freePort(t), freePort(t))
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				if err != nil || string(out) != "0\n" {
+					t.Errorf("%s: check and result %q, %v", what, out, err)
+				}
+				if kind == 0 {
+					about, err := os.Stat(filepath.Join(dir, "d/f"))
+					if err != nil || !about.ModTime().Equal(time.UnixMilli(1234567890123)) {
+						t.Errorf("the times of a file: %v, %v", about, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A declaration says how each target is reached, in one form.
+func TestDeclarations(t *testing.T) {
+	load := func(source string) (*core.Program, *core.Diagnostic) {
+		files := map[string]string{"a.sa": source, "spec.sa": "fn main(n: int) -> int:\n    ensure true\n"}
+		return frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
+	}
+	const use = "impl main(n: int) -> int:\n    return n\n"
+	for name, c := range map[string]struct{ source, want string }{
+		"no target":           {"extern fn f() -> int\n", "f does not say how it is reached"},
+		"an unknown target":   {"extern fn f() -> int:\n    plan9-arm64 = 3\n", "there is no target plan9-arm64"},
+		"a target twice":      {"extern fn f() -> int:\n    linux-arm64 = 3\n    linux-arm64 = 4\n", "f says twice"},
+		"no number":           {"extern fn f() -> int:\n    linux-arm64 = true\n", "the number of a system call stands here"},
+		"no symbol":           {"extern fn f() -> int:\n    macos-arm64 = \"a b\"\n", "the number of a system call stands here"},
+		"a large number":      {"extern fn f() -> int:\n    linux-arm64 = 65536\n", "the number of a system call stands here"},
+		"too many values":     {"extern fn f(a: int, b: int, c: int, d: int, e: int, mut g: Bytes) -> int:\n    linux-arm64 = 3\n", "f passes 7 values"},
+		"a list of lists":     {"extern fn f(a: List[Bytes]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
+		"a list to add to":    {"extern fn f(mut a: List[int]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
+		"two lists to add to": {"extern fn f(mut a: Bytes, mut b: Bytes) -> int:\n    linux-arm64 = 3\n", "the system cannot take b"},
+		"a bool":              {"extern fn f(a: bool) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
+		"a list as a result":  {"extern fn f() -> Bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
+		"types":               {"extern fn f[T](a: int) -> int:\n    linux-arm64 = 3\n", "the system, which knows no types"},
+		"another constant":    {"extern const windows\n", "linux is the only constant"},
+		"the constant twice":  {"extern const linux\nextern const linux\n", "linux is the only constant"},
+	} {
+		_, d := load(c.source + use)
+		if d == nil || !strings.Contains(d.Error(), c.want) {
+			t.Errorf("%s: %v", name, d)
+		}
+	}
+
+	// What a system lacks is found when a program is built for it, and only if
+	// the program can get there.
+	const lacks = "extern const linux\nextern fn sysOnly() -> int:\n    macos-arm64 = 20\n"
+	for name, c := range map[string]struct {
+		source string
+		fails  bool
+	}{
+		"used":            {lacks + "impl main(n: int) -> int:\n    return sysOnly()\n", true},
+		"unused":          {lacks + use, false},
+		"on the other":    {lacks + "impl main(n: int) -> int:\n    return n if linux else sysOnly()\n", false},
+		"after returning": {lacks + "impl main(n: int) -> int:\n    if linux:\n        return n\n    return sysOnly()\n", false},
+		"on this one":     {lacks + "impl main(n: int) -> int:\n    if linux:\n        return sysOnly()\n    return n\n", true},
+	} {
+		prog, d := load(c.source)
+		if d != nil {
+			t.Fatal(name, d)
+		}
+		if _, err := executable(prog, prog.Fn("main"), false, Linux); (err != nil) != c.fails || err != nil && !strings.Contains(err.Error(), "says nothing of that system") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := executable(prog, prog.Fn("main"), false, MacOS); err != nil && name != "on this one" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// Both answers of the constant are proved.
+	for name, body := range map[string]string{"linux": "1 if linux else 2", "macOS": "2 if linux else 1"} {
+		files := map[string]string{"a.sa": "extern const linux\nfn f() -> int:\n    ensure result == 2\n    return " + body + "\n", "spec.sa": "fn main(n: int) -> int:\n    ensure true\n", "b.sa": use}
+		prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
+		if d != nil {
+			t.Fatal(d)
+		}
+		if checked(prog) {
+			t.Errorf("what is wrong on %s alone is proved", name)
+		}
+	}
+
+	// The packages of users reach nothing of it.
+	for name, source := range map[string]string{
+		"a function": "extern fn f() -> int:\n    linux-arm64 = 3\n",
+		"a slow one": "extern slow fn f() -> int:\n    linux-arm64 = 3\n",
+		"a constant": "extern const linux\n",
+	} {
+		_, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": source + use, "spec.sa": "fn main(n: int) -> int:\n    ensure true\n"}}, std.Module)
+		if d == nil || d.Code != "extern" || !strings.Contains(d.Error(), "only the standard library reaches the operating system") {
+			t.Errorf("%s: %v", name, d)
+		}
+	}
+}
+
+// checked says whether all of f is proved.
+func checked(prog *core.Program) bool {
+	for _, o := range verify.Obligations(prog, true) {
+		if o.Fn == "f" && prover.Prove(o.Env, o.Sequent) == nil {
+			return false
+		}
+	}
+	return true
+}

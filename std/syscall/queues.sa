@@ -1,0 +1,38 @@
+impl queue() -> int:
+    if linux:
+        return common(sysEpollCreate1(0))
+    return sysKqueue()
+
+impl watch(queue: int, file: int, what: int) -> int:
+    if linux:
+        # Asking for room changes what the queue watches the file for; wait
+        # changes it back.
+        if what == 0:
+            return common(sysEpollCtl(queue, 1, file, [1, file]))
+        return common(sysEpollCtl(queue, 3, file, [5, file]))
+    # To add it for input, or to add it once for room to write.
+    return sysKeventTell(queue, [file, 0x0001ffff if what == 0 else 0x0011fffe, 0, 0], 1, 0, 0, 0)
+
+impl wait(queue: int, mut events: view List[int], ms: int) -> int:
+    if linux:
+        time = ms if ms < most else most
+        done = sysEpollPwait(queue, mut events, len(events) // 2, time if time >= 0 else -1, 0, 8)
+        n = common(done)
+        for i in range(n):
+            # When there is room and input, the input is told of the next time.
+            what = events[2 * i] & 4
+            file = events[2 * i + 1]
+            events[2 * i] = file
+            events[2 * i + 1] = 0 if what == 0 else 1
+            if what != 0:
+                changed = sysEpollCtl(queue, 3, file, [1, file])
+        return n
+    mut time: List[int] = []
+    if ms >= 0:
+        time.push(ms // 1000)
+        time.push(ms % 1000 * 1000000)
+    n = sysKevent(queue, [], 0, mut events, len(events) // 4, time)
+    for i in range(n):
+        events[2 * i] = events[4 * i]
+        events[2 * i + 1] = 1 - (events[4 * i + 1] & 1)  # the filters are -1 and -2
+    return n

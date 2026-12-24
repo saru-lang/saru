@@ -144,7 +144,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
+	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
 	if t.lazy && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
@@ -162,6 +162,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			c.agrees(f, t.contract)
 		}
 		if t.Extern {
+			passable(f)
 			c.later(func() { c.contract(f, t) })
 			return
 		}

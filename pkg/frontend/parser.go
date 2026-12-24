@@ -507,10 +507,13 @@ func (p *parser) file() {
 			core.Fail(t.pos, "syntax", "a declaration starts at the start of a line")
 		}
 		private := p.private()
-		t, name := p.peek(), p.toks[min(p.at+1, len(p.toks)-1)].text
+		t, at := p.peek(), p.at+1
 		if t.text == "extern" {
-			name = p.toks[min(p.at+2, len(p.toks)-1)].text
+			if at++; p.toks[min(p.at+1, len(p.toks)-1)].text == slow {
+				at++
+			}
 		}
+		name := p.toks[min(at, len(p.toks)-1)].text
 		if private && (t.text == "use" || t.text == "service" || t.text == "program") {
 			core.Fail(t.pos, "syntax", "%s cannot be private", t.text)
 		}
@@ -543,6 +546,10 @@ func (p *parser) file() {
 			}
 			if t.text == "struct" {
 				p.structure()
+				break
+			}
+			if t.text == "extern" && p.toks[p.at+1].text == "const" {
+				p.condition()
 				break
 			}
 			p.src.fns = append(p.src.fns, p.function())
@@ -903,10 +910,9 @@ func (p *parser) function() *fnDecl {
 	proof := false
 	switch {
 	case p.accept("extern"):
-		if p.src.path != "std/syscall" && p.src.path != machinePath && (p.src.pkg == nil || !p.src.pkg.Std) {
-			core.Fail(at.pos, "extern", "only std.syscall reaches the operating system")
-		}
+		p.system(at.pos)
 		f.Extern = true
+		f.Slow = p.accept(slow)
 		// The system takes its values as they are stored.
 		defer func(spec bool) { p.spec = spec }(p.spec)
 		p.spec = false
@@ -970,6 +976,7 @@ func (p *parser) function() *fnDecl {
 	p.ghost = proof
 	if bare && !p.is(":") {
 		p.names = outer
+		p.reached(f)
 		return f
 	}
 	p.block(at.col, func() {
@@ -996,6 +1003,8 @@ func (p *parser) function() *fnDecl {
 				}
 			}
 			f.Ensures = append(f.Ensures, renamed(e, answer, "result"))
+		case f.Extern && t.kind == 'n' && !reserved[t.text]:
+			p.entry(f)
 		case f.Body == nil && p.accept("decreases"):
 			f.Decreases = p.exprs()
 		case bare:
@@ -1005,6 +1014,7 @@ func (p *parser) function() *fnDecl {
 		}
 	})
 	p.names, p.ghost = outer, false
+	p.reached(f)
 	if p.spec && len(f.Ensures) > 0 && !slices.ContainsFunc(f.Body, func(s *core.Stmt) bool { return s.Kind != core.Let }) {
 		f.Body = nil // names that only the ensure lines use
 	}

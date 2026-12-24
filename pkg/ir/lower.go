@@ -36,6 +36,7 @@ type compiler struct {
 	classes map[string]int
 	sites   int // of parallel calls
 	tidy    bool
+	target  string
 }
 
 // lowering turns one function into code, and those it calls in place.
@@ -64,7 +65,7 @@ type frame struct {
 // Compile lowers entry and all it needs. Its command line is that of
 // "main", which reads the arguments and prints the result. With tidy, the
 // program frees all memory before it ends.
-func Compile(prog *core.Program, entry *core.Fn, tidy bool) (funcs []*Func, err error) {
+func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (funcs []*Func, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			u, ok := r.(Unsupported)
@@ -75,9 +76,11 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool) (funcs []*Func, err 
 		}
 	}()
 	forget(prog)
+	prog = decided(prog, target)
+	entry = prog.Fn(entry.Name)
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
-		graph:   graph(prog, entry), queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
+		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
 	}
 	c.main(entry)
 	if c.graph.tasks {
@@ -850,8 +853,11 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	if vs, ok := l.instruct(f, in); ok {
 		return vs
 	}
-	if !l.inline(f) {
-		result, changed := l.asks(f, in)
+	if g := l.instead(f); g != nil || !l.inline(f) {
+		if g == nil {
+			g = f
+		}
+		result, changed := l.asks(g, in)
 		for i := range f.Params {
 			back(i, changed[i])
 		}
@@ -1031,6 +1037,9 @@ func (l *layouts) passing(f *core.Fn) passing {
 // invoke calls the code of f, and returns its result and what became of the
 // parameters it changes.
 func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
+	if f.On != nil {
+		return l.system(f, in)
+	}
 	if !f.Extern {
 		l.function(f)
 	}

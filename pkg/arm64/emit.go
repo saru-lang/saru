@@ -75,7 +75,11 @@ func Program(prog *core.Program, entry *core.Fn, o Options) (*Image, error) {
 }
 
 func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error) {
-	funcs, err := ir.Compile(prog, entry, o.CheckMemory)
+	target := core.MacOS
+	if o.Linux {
+		target = core.Linux
+	}
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory, target)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +110,7 @@ func translate(prog *core.Program, entry *core.Fn, o Options) (*compiler, error)
 
 // Listing shows the code of a program before it becomes instructions.
 func Listing(prog *core.Program, entry *core.Fn) (string, error) {
-	funcs, err := ir.Compile(prog, entry, false)
+	funcs, err := ir.Compile(prog, entry, false, core.MacOS)
 	out := ""
 	for _, f := range funcs {
 		ir.Optimize(f)

@@ -438,10 +438,35 @@ type Fn struct {
 	Private  bool
 	Extern   bool
 	Instance bool
+	// On says for each target how an extern function is reached there. It is nil
+	// for those that the compiler itself makes. Slow says that such a call may
+	// take long, so that other tasks go on meanwhile.
+	On   map[string]Entry
+	Slow bool
 	// Asked says that this code was made because other code calls it, so the
 	// module it belongs to was proved without it.
 	Asked bool
 }
+
+// The targets that programs are built for: a system and a processor.
+const (
+	MacOS = "macos-arm64"
+	Linux = "linux-arm64"
+)
+
+// Targets lists them all.
+var Targets = []string{MacOS, Linux}
+
+// Entry is where the system takes a call: the number of a system call, or the
+// name of a function of the system's library.
+type Entry struct {
+	Number int
+	Symbol string
+}
+
+// OnLinux is the name of a truth that depends on the target. A proof knows
+// nothing of it, so what is proved holds for every target.
+const OnLinux = "linux"
 
 // Output is the parameter whose final value is the function's result, when it
 // returns none.
@@ -516,6 +541,9 @@ func (p *Program) AddFn(f *Fn) {
 	p.Fns = append(p.Fns, f)
 	p.fns[f.Name] = f
 }
+
+// Replace puts f in the place of the function at i, which has its name.
+func (p *Program) Replace(i int, f *Fn) { p.Fns[i], p.fns[f.Name] = f, f }
 
 // Lemma makes f known by name, though it is no part of the program.
 func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }

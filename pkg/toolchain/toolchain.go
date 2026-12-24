@@ -209,8 +209,8 @@ func open(prog *core.Program) []*core.Diagnostic {
 
 // The systems that programs are built for.
 const (
-	MacOS = "macos-arm64"
-	Linux = "linux-arm64"
+	MacOS = core.MacOS
+	Linux = core.Linux
 )
 
 // Host is the system that a program is built for unless another is named.

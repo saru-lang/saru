@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -22,26 +23,26 @@ const (
 // scheduling lists the functions of the scheduler that the compiler calls.
 var scheduling = []string{"start", "alone", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep"}
 
-// How a program with tasks calls the system. Some calls have another function in
-// their place, which lets other tasks run while it waits. Those that never take
-// long stay as they are, and the others are announced to the scheduler.
-var (
-	gentle = map[string]bool{"read": true, "write": true, "connect": true, "sleep": true}
-	brief  = map[string]bool{
-		"accept": true, "close": true, "entryKind": true, "exit": true, "length": true, "listen": true, "mode": true,
-		"now": true, "permit": true, "queue": true, "random": true, "watch": true,
-	}
-)
+// gentle lists the functions of std/syscall that have another one in their place
+// in a program with tasks, which lets other tasks run while it waits.
+var gentle = map[string]bool{"read": true, "write": true, "connect": true, "sleep": true}
 
-// asks calls the system for a function other than those of the scheduler.
-func (l *lowering) asks(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
+// instead gives that function for f, unless the scheduler or what is below it
+// calls f.
+func (l *lowering) instead(f *core.Fn) *core.Fn {
 	name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
-	inside := l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, l.prog.Tasks)
-	switch {
-	case !l.graph.tasks || f.Module != "std/syscall" || brief[name] || inside:
+	inside := l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, inner)
+	if !l.graph.tasks || f.Module != "std/syscall" || !gentle[name] || inside {
+		return nil
+	}
+	return l.prog.Fn(l.prog.Tasks + name)
+}
+
+// asks calls the code of f. The scheduler is told of a call of the system that
+// may take long.
+func (l *lowering) asks(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
+	if !l.graph.tasks || !f.Slow {
 		return l.invoke(f, in)
-	case gentle[name]:
-		return l.invoke(l.prog.Fn(l.prog.Tasks+name), in)
 	}
 	l.scheduler("aside", 0)
 	result, changed = l.invoke(f, in)
@@ -49,8 +50,84 @@ func (l *lowering) asks(f *core.Fn, in [][]*Value) (result []*Value, changed [][
 	return result, changed
 }
 
+// Calls of the system have these names, followed by the number or the symbol.
+const (
+	SystemCall  = ".call "
+	LibraryCall = ".library "
+)
+
+// atMost is how many bytes one call may add to a list.
+const atMost = 1 << 30
+
+// system calls the system as the declaration of f says.
+func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
+	changed = make([][]*Value, len(f.Params))
+	var words []*Value
+	grows := -1
+	for i, p := range f.Params {
+		v := in[i]
+		switch p.Type.Kind {
+		case core.Slice:
+			at := v[0]
+			if n := find(v[1]); n.Op != Const || n.Imm == 0 {
+				at = l.either(func(yes, no *Block) { l.branch(l.op(Eq, n, l.num(0)), yes, no) }, func(none bool) *Value {
+					if none {
+						return l.num(0)
+					}
+					return v[0]
+				})
+			}
+			words = append(words, at)
+		case core.Vec:
+			grows = i
+			room := l.op(Sub, v[2], v[1])
+			words = append(words, l.op(Add, v[0], v[1]), l.least(room, l.num(atMost)))
+		default:
+			words = append(words, v[0])
+		}
+	}
+	call := l.emit(Call, 0, words...)
+	if on := f.On[l.target]; on.Symbol != "" {
+		call.Sym = LibraryCall + on.Symbol
+	} else {
+		call.Sym = SystemCall + strconv.Itoa(on.Number)
+	}
+	writes := l.graph.writes[f.Name]
+	for _, n := range slices.Sorted(maps.Keys(writes)) {
+		l.write(l.class(writes[n], 0), call)
+	}
+	if f.Result.Kind == core.Unit {
+		return nil, changed
+	}
+	n := l.emit(Result, 0, call)
+	if grows >= 0 {
+		v := in[grows]
+		more := l.either(func(yes, no *Block) { l.branch(l.op(Lt, n, l.num(0)), yes, no) }, func(failed bool) *Value {
+			if failed {
+				return l.num(0)
+			}
+			return n
+		})
+		changed[grows] = []*Value{v[0], l.op(Add, v[1], more), v[2]}
+	}
+	return []*Value{n}, changed
+}
+
+// least gives the smaller of two numbers.
+func (l *lowering) least(x, y *Value) *Value {
+	return l.either(func(yes, no *Block) { l.branch(l.op(Lt, x, y), yes, no) }, func(first bool) *Value {
+		if first {
+			return x
+		}
+		return y
+	})
+}
+
 // machine is ahead of the names of what only the processor can do.
-const machine = "~machine."
+const (
+	inner   = "~"
+	machine = inner + "machine."
+)
 
 // direct lists the functions of the machine that are single instructions, or
 // few.

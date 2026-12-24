@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/big"
+	"runtime"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -90,7 +91,7 @@ func pure(e *core.Expr, a []*Value) *Value {
 	case core.Num:
 		return number(e.Num)
 	case core.Truth:
-		return BoolValue(e.Name == "True")
+		return BoolValue(e.Name == "True" || e.Name == core.OnLinux && runtime.GOOS == "linux")
 	case core.Text:
 		return TextValue(e.Name)
 	case core.Neg:

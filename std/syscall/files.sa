@@ -1,0 +1,123 @@
+# A number in place of a directory, which says that a path starts in the current
+# one.
+fn here() -> int:
+    return -100 if linux else -2
+
+impl open(path: Bytes) -> int:
+    if not linux:
+        return sysOpenat(here(), path, 0x0100020a, 384)
+    file = sysOpenat(here(), path, 0x80402, 0)
+    if file >= 0:
+        return file
+    made = sysOpenat(here(), path, 0x80442, 384)
+    if made >= 0:
+        # Syncing a file need not keep its name, so a new one is kept here.
+        sysSync()
+    return common(made)
+
+impl openTo(path: Bytes, how: int, mode: int) -> int:
+    # Each is closed when another program starts.
+    mut flags = 0x80000 if linux else 0x01000000
+    if how == 1:
+        flags = 0x80241 if linux else 0x01000601
+    if how == 2:
+        flags = 0x80441 if linux else 0x01000209
+    return common(sysOpenat(here(), path, flags, mode))
+
+impl read(file: int, mut buf: Bytes) -> int:
+    n = sysRead(file, mut buf)
+    return common(n)
+
+impl readAt(file: int, mut buf: Bytes, start: int) -> int:
+    n = sysPread(file, mut buf, start)
+    return common(n)
+
+impl write(file: int, data: view Bytes) -> int:
+    return common(sysWrite(file, data, len(data) if len(data) < most else most))
+
+impl close(file: int) -> int:
+    return common(sysClose(file))
+
+impl truncate(file: int, length: int) -> int:
+    return common(sysFtruncate(file, length))
+
+impl sync(file: int) -> int:
+    if linux:
+        return common(sysFsync(file))
+    return sysFcntlSync(file, 51, 0)  # F_FULLFSYNC
+
+impl order(file: int) -> int:
+    if linux:
+        return common(sysFsync(file))
+    return sysFcntlSync(file, 85, 0)  # F_BARRIERFSYNC
+
+impl length(file: int) -> int:
+    mut about = nothing()
+    done = sysFstat(file, mut about)
+    failed = common(done)
+    if failed < 0:
+        return failed
+    low = about[12 if linux else 24]
+    high = about[13 if linux else 25]
+    if high >= 2147483648:
+        return -tooLarge
+    return low + 4294967296 * high
+
+const tooLarge = 84
+
+impl mode(file: int) -> int:
+    mut about = nothing()
+    done = sysFstat(file, mut about)
+    failed = common(done)
+    if failed < 0:
+        return failed
+    return about[4 if linux else 1] % 65536
+
+# Room for what the system knows of a file.
+fn nothing() -> List[u32]:
+    ensure len(result) == 36
+    zeros: view List[u32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    return zeros.own()
+
+impl permit(file: int, mode: int) -> int:
+    return common(sysFchmod(file, mode))
+
+impl rename(path: Bytes, to: Bytes) -> int:
+    return common(sysRenameat(here(), path, here(), to))
+
+impl remove(path: Bytes) -> int:
+    return common(sysUnlinkat(here(), path, 0))
+
+impl makeDirectory(path: Bytes) -> int:
+    return common(sysMkdirat(here(), path, 511))
+
+impl removeDirectory(path: Bytes) -> int:
+    return common(sysUnlinkat(here(), path, 0x200 if linux else 0x80))
+
+impl symlink(to: Bytes, path: Bytes) -> int:
+    return common(sysSymlinkat(to, here(), path))
+
+impl readLink(path: Bytes, mut out: Bytes) -> int:
+    n = sysReadlinkat(here(), path, mut out)
+    return common(n)
+
+impl setTimes(path: Bytes, read: int, changed: int) -> int:
+    return common(sysUtimensat(here(), path, [read // 1000, read % 1000 * 1000000, changed // 1000, changed % 1000 * 1000000], 0))
+
+impl pipe(mut ends: List[int]) -> int:
+    mut made: List[u32] = [0, 0]
+    done = sysPipe(mut made, 0x80000)
+    failed = common(done)
+    if failed < 0:
+        return failed
+    for i in range(2):
+        invariant len(ends) == len(old(ends)) + i
+        if not linux:
+            closing = sysFcntl(made[i], 2, 1)  # when another program starts
+        ends.push(made[i])
+    return 0
+
+impl entries(directory: int, mut buf: Bytes) -> int:
+    mut place = [0]
+    n = sysGetdents(directory, mut buf, mut place)
+    return common(n)

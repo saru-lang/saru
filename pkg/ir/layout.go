@@ -117,7 +117,7 @@ type callGraph struct {
 }
 
 // graph looks at everything that entry can call.
-func graph(prog *core.Program, entry *core.Fn) *callGraph {
+func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, false}
 	var visit func(f *core.Fn)
 	visit = func(f *core.Fn) {
@@ -127,6 +127,9 @@ func graph(prog *core.Program, entry *core.Fn) *callGraph {
 		g.writes[f.Name] = map[string]*core.Type{}
 		size := 0
 		if f.Extern {
+			if _, ok := f.On[target]; f.On != nil && !ok {
+				unsupported("%s cannot call %s, which says nothing of that system", target, f.Name)
+			}
 			for _, p := range f.Params {
 				if p.Mode == core.MutRef {
 					g.writes[f.Name][p.Type.Elem.String()] = p.Type.Elem
