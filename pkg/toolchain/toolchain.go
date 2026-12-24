@@ -2,6 +2,7 @@
 package toolchain
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
@@ -11,8 +12,10 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/saru-lang/saru/pkg/arm64"
+	"github.com/saru-lang/saru/pkg/cache"
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/elf"
 	"github.com/saru-lang/saru/pkg/frontend"
@@ -45,16 +48,6 @@ type Result struct {
 	Unmade []string `json:"unmade,omitempty"`
 
 	program *core.Program
-}
-
-// shared is where proofs of the standard library are kept for all packages of
-// a person, or empty if there is no such place.
-func shared() string {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "saru", "proofs")
 }
 
 // moduleOf gives the files of a module by its path in the whole program.
@@ -112,10 +105,9 @@ func library(name string) (*frontend.Package, error) {
 func CheckWith(dir string, o Options) (*Result, error) {
 	fn := o.Only
 	root, err := packages.Load(dir)
-	proofs, own := filepath.Join(dir, ".saru", "proofs"), strings.HasPrefix(dir, "std.")
+	own := strings.HasPrefix(dir, "std.")
 	if own {
 		root, err = library(dir)
-		proofs = shared()
 	}
 	if err != nil {
 		return nil, err
@@ -132,22 +124,28 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
 	}
+	kept, err := cache.Dir()
+	if err != nil {
+		return nil, err
+	}
+	if err := cache.Trim(kept, time.Now()); err != nil {
+		return nil, err
+	}
 	shown, sure := map[string]string{}, false
-	report, err := verify.Verify(prog, verify.Options{Cache: proofs, Shared: shared(), Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded() || o.Entry == "", Wrong: func(open map[string]bool) bool {
+	report, err := verify.Verify(prog, verify.Options{Proofs: cache.Proofs(kept), Std: own, Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded() || o.Entry == "", Wrong: func(open map[string]bool) bool {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
-		room := make(chan bool, max(1, runtime.NumCPU()/2))
 		for _, f := range prog.Fns {
 			if open[f.Name] {
 				wg.Go(func() {
-					room <- true
-					defer func() { <-room }()
-					if bad, _ := interp.Counterexample(prog, f); bad != "" {
-						mu.Lock()
-						shown[f.Name] = bad
-						sure = sure || !strings.HasSuffix(bad, interp.Endless)
-						mu.Unlock()
-					}
+					verify.InTurn(func() {
+						if bad, _ := interp.Counterexample(prog, f); bad != "" {
+							mu.Lock()
+							shown[f.Name] = bad
+							sure = sure || !strings.HasSuffix(bad, interp.Endless)
+							mu.Unlock()
+						}
+					})
 				})
 			}
 		}
@@ -305,18 +303,40 @@ func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error
 	return r, install(out, code)
 }
 
-// Run builds fn and becomes that program, so it returns only if it cannot.
+// Run proves the package and becomes the program that runs fn, so it returns
+// only if it cannot.
 func Run(dir, fn string, checkMemory bool, args []string) (*Result, error) {
-	bin := filepath.Join(dir, ".saru", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		return nil, err
-	}
-	exe := filepath.Join(bin, fn)
-	r, err := Build(dir, fn, exe, checkMemory, Host())
-	if err != nil || !r.OK {
+	r, f, err := proved(dir, fn)
+	if f == nil {
 		return r, err
 	}
+	code, err := executable(r.program, f, checkMemory, Host())
+	if err != nil {
+		return nil, err
+	}
+	exe, err := keep(fn, code)
+	if err != nil {
+		return nil, err
+	}
 	return r, syscall.Exec(exe, append([]string{fn}, args...), os.Environ())
+}
+
+// keep puts a program into the cache, where the same one has the same place
+// whatever package or worktree it comes from.
+func keep(fn string, code []byte) (string, error) {
+	dir, err := cache.Dir()
+	if err != nil {
+		return "", err
+	}
+	dir = cache.Programs(dir)
+	exe, now := filepath.Join(dir, fmt.Sprintf("%x-%s", sha256.Sum256(code), fn)), time.Now()
+	if os.Chtimes(exe, now, now) == nil {
+		return exe, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return exe, install(exe, code)
 }
 
 // writeProgram writes an executable. A process that another goroutine starts in
@@ -329,7 +349,7 @@ func writeProgram(name string, code []byte) error {
 }
 
 func install(path string, code []byte) error {
-	tmp := path + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid()) // two runs may install the same program
 	if err := writeProgram(tmp, code); err != nil {
 		return err
 	}

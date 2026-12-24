@@ -77,6 +77,14 @@ A package is a git repository, and a version of it is a tag such as `v1.2.0`. `s
 
 A proof shows that the code does what `spec.sa` says. Whether `spec.sa` says the right thing is for a person to judge. [docs/trust.md](docs/trust.md) lists what else has to be right for a proof to hold.
 
+## The cache
+
+Proofs and the programs of `saru run` are kept in one place for all packages and worktrees, so a second worktree proves only what differs and takes no room of its own. That place is `saru` in the cache directory of the user, such as `~/Library/Caches` or `~/.cache`, or what `SARU_CACHE` names. What nobody has used for 30 days is removed. All of it can be deleted at any time, and costs only the time to prove again.
+
+## The processors
+
+A check proves on half of the processors. `GOMAXPROCS=2 saru check DIR` keeps it to two in all, which helps when several checks run at once.
+
 ## Development
 
 ```sh
