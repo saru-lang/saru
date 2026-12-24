@@ -65,7 +65,11 @@ func (k known) decide(b []*core.Stmt) []*core.Stmt {
 
 // leaves says that nothing after these statements runs.
 func leaves(b []*core.Stmt) bool {
-	return len(b) > 0 && (b[len(b)-1].Kind == core.Return || b[len(b)-1].Kind == core.Break)
+	if len(b) == 0 {
+		return false
+	}
+	last := b[len(b)-1]
+	return last.Kind == core.Return || last.Kind == core.Break || last.Kind == core.If && leaves(last.Then) && leaves(last.Else)
 }
 
 // value copies an expression without the parts that never run.

@@ -61,6 +61,16 @@ fn f():
     ts.pop().wait()
     u = start nap()
     ts.push(u)`,
+		"tasks without names": `
+fn f(n: int, xs: List[int]) -> int:
+    ensure result == n
+    for i in range(n):
+        start rest(xs, i)
+        if i == 7:
+            start nap()
+    return n
+fn rest(xs: List[int], i: int):
+    start nap()`,
 		"what is lent comes back": `
 fn f() -> int:
     ensure result == 3
@@ -370,6 +380,18 @@ fn f(xs: List[int]) -> List[int]:
     return slices.map(xs, fn(x) = len(ts)) #!`, "task", "nowhere else"},
 		{"no name", `fn f():
     start square(1) #!`, "unused-result", ""},
+		{"a change after a task without a name", `fn look(xs: List[int]):
+    pass
+fn f():
+    mut xs = [1]
+    start look(xs)
+    xs.push(2) #!`, "lent", ""},
+		{"what ends before a task without a name", `fn look(xs: List[int]):
+    pass
+fn f():
+    for i in range(3): #!
+        xs = [i]
+        start look(xs)`, "lent", ""},
 		{"in a proof", `proof f(x: int):
     ensure x == x
     assert start square(1) == 1`, "ghost", ""},
@@ -450,6 +472,17 @@ interface Odd:
 type Real(n: int) implements Odd:
     fn go(self) -> int:
         return stops()
+type Same(n: int)
+struct Same:
+    n: int
+    fn receive(self) -> Option[int]:
+        return Some(1)
+fn listens() -> int:
+    ensure 1 == 2
+    s = Same(1)
+    for x in s:
+        pass
+    return 1
 `
 	prove := func(body string) bool {
 		p := &frontend.Package{Std: true, Path: "std/odd", Files: map[string]string{"a.sa": head + "fn f(b: bool):\n    " + strings.ReplaceAll(body, "\n", "\n    ") + "\n"}}
@@ -473,6 +506,7 @@ type Real(n: int) implements Odd:
 		"t = start deeper(3)\nassert 1 == 2",
 		"t = start waits()\nassert 1 == 2",
 		"t = start alone stops()\nassert 1 == 2",
+		"t = start listens()\nassert 1 == 2",
 		"u = start takes(start never())\nassert 1 == 2",
 		"t = start Real(1).go()\nassert 1 == 2",
 		"r: Odd = Real(1)\nt = start r.go()\nassert 1 == 2",

@@ -1,0 +1,183 @@
+const inet = 2
+const tcp = 6
+
+impl place(address: Bytes, port: int) -> Bytes:
+    return placeOf(address, port)
+
+impl placeOfFile(path: Bytes) -> Bytes:
+    mut out: Bytes = [1, 0]
+    if not linux:
+        out = [len(path) + 3, 1]
+    out.append(path)
+    out.push(0)
+    return out
+
+impl addressIn(place: view Bytes) -> Bytes:
+    if familyOf(place) == inet and len(place) >= 8:
+        return place[4:8].own()
+    if familyOf(place) != inet6() or len(place) < 24:
+        return []
+    if place[8:20] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]:
+        return place[20:24].own()
+    return place[8:24].own()
+
+fn familyOf(place: view Bytes) -> int:
+    if len(place) < 2:
+        return 0
+    return place[0] if linux else place[1]
+
+fn inet6() -> int:
+    return 10 if linux else 30
+
+impl portIn(place: view Bytes) -> int:
+    if len(place) < 4 or familyOf(place) != inet and familyOf(place) != inet6():
+        return 0
+    return 256 * place[2] + place[3]
+
+impl serveAt(place: Bytes, datagrams: bool) -> int:
+    socket = newSocket(place, datagrams)
+    if socket < 0:
+        return socket
+    if not datagrams:
+        turnOn(socket, 2 if linux else 4)  # the port may have been in use a moment ago
+    if familyOf(place) == inet6():
+        done = sysSetsockopt(socket, 41, 26 if linux else 27, [0], 4)
+    mut failed = common(sysBind(socket, place, len(place)))
+    if failed == 0 and not datagrams:
+        failed = common(sysListen(socket, 65535))
+    if failed < 0:
+        gone = close(socket)
+        return failed
+    return socket
+
+fn newSocket(place: view Bytes, datagrams: bool) -> int:
+    ensure -4096 < result < most
+    socket = common(sysSocket(familyOf(place), 2 if datagrams else 1, 0))
+    if socket >= 0:
+        deafen()
+        deafenSocket(socket)
+        unblock(socket)
+        if not datagrams and familyOf(place) != 1:
+            # Small messages go out at once. After 15 seconds of silence the
+            # system asks whether the other side is still there, up to 9 times.
+            done = sysSetsockopt(socket, tcp, 1, [1], 4)
+            turnOn(socket, 9 if linux else 8)
+            idle = sysSetsockopt(socket, tcp, 4 if linux else 0x10, [15], 4)
+            between = sysSetsockopt(socket, tcp, 5 if linux else 0x101, [15], 4)
+            often = sysSetsockopt(socket, tcp, 6 if linux else 0x102, [9], 4)
+    return socket
+
+impl dialAt(place: Bytes, datagrams: bool) -> int:
+    socket = newSocket(place, datagrams)
+    if socket < 0:
+        return socket
+    failed = common(sysConnect(socket, place, len(place)))
+    if failed == 0 or failed == underWay:
+        return socket
+    gone = close(socket)
+    return failed
+
+# What a listener is set to holds for its connections as well, except that Linux
+# has to hear that their calls never wait.
+impl next(listener: int) -> int:
+    if linux:
+        return common(sysAccept4(listener, 0, 0, 0x80800))
+    return sysAccept(listener, 0, 0)
+
+impl receive(socket: int, mut buf: Bytes) -> int:
+    n = sysRead(socket, mut buf)
+    return common(n)
+
+impl send(socket: int, data: view Bytes) -> int:
+    return common(sysWrite(socket, data, len(data)))
+
+impl receiveFrom(socket: int, mut buf: Bytes, mut place: Bytes) -> int:
+    mut words = emptyPlace()
+    mut size: List[u32] = [128]
+    done = sysRecvfrom(socket, mut buf, 0, mut words, mut size)
+    n = common(done)
+    place.clear()
+    if n >= 0:
+        addPlace(mut place, words, size[0])
+    return n
+
+fn emptyPlace() -> List[u32]:
+    ensure len(result) == 32
+    return [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+
+fn addPlace(mut out: Bytes, words: view List[u32], size: int):
+    require len(words) == 32
+    for i in range(size if 0 <= size <= 128 else 0):
+        out.push(
+            words[i // 4]
+                // (1 if i % 4 == 0 else 256 if i % 4 == 1 else 65536 if i % 4 == 2 else 16777216)
+                % 256
+        )
+
+impl sendTo(socket: int, data: view Bytes, place: Bytes) -> int:
+    return common(sysSendto(socket, data, len(data), 0, place, len(place)))
+
+impl placeAt(socket: int, far: bool) -> Bytes:
+    mut words = emptyPlace()
+    mut size: List[u32] = [128]
+    mut failed = 0
+    if far:
+        failed = sysGetpeername(socket, mut words, mut size)
+    else:
+        failed = sysGetsockname(socket, mut words, mut size)
+    mut out: Bytes = []
+    if failed == 0:
+        addPlace(mut out, words, size[0])
+    return out
+
+impl endSending(socket: int) -> int:
+    return common(sysShutdown(socket, 1))
+
+# Without tasks, nobody else looks at a socket.
+impl attend(socket: int, what: int):
+    pass
+
+impl leftOver(socket: int, what: int):
+    pass
+
+impl await(socket: int, what: int, until: int, listener: int) -> int:
+    for round in range(9223372036854775807):
+        if listener >= 0 and outcome(listener) < 0:
+            return 2  # it is no socket any more
+        left = until - ticks() if until > 0 else 1000000
+        if left <= 0:
+            return 0
+        if ready(socket, what, left):
+            return 1
+    return 0
+
+impl stop(listener: int):
+    # The system has no other way that also refuses connections from now on.
+    for file in range(3):
+        if file != listener:
+            done = sysDup3(file, listener, 0) if linux else sysDup2(file, listener)
+            if done >= 0:
+                return
+
+impl hangUp(socket: int) -> int:
+    return close(socket)
+
+impl ticks() -> int:
+    mut time: List[u32] = [0, 0, 0, 0]
+    failed = sysClockSteady(1 if linux else 6, mut time)
+    return milliseconds(time, 1000000)
+
+impl manyFiles():
+    what = 7 if linux else 8
+    mut limit = [0, 0]
+    failed = sysGetrlimit(what, mut limit)
+    # macOS says that there is no limit, and then takes only its own.
+    tries = [limit[1], 1048576, 65536, 10240]
+    for i in range(4):
+        if failed != 0 or limit[0] >= tries[i]:
+            return
+        if sysSetrlimit(what, [tries[i], limit[1]]) == 0:
+            return

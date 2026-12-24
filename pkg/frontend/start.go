@@ -39,6 +39,27 @@ func (p *parser) start() *core.Expr {
 	return e
 }
 
+// left gives what start f(x) means when it stands alone: the task belongs to
+// the function at hand, which waits for it before it returns. All such tasks
+// are in one list, from which those that are done are taken when it is full.
+func left(e *core.Expr) *core.Expr {
+	e.Index = noName
+	all := node(core.Var, e.Pos)
+	all.Name = core.Loose
+	add := node(core.Method, e.Pos, all, e)
+	add.Name = "push"
+	return add
+}
+
+// noName marks a start whose task has no name.
+const noName = 1
+
+// crew makes the list for them.
+func crew(pos core.Pos) *core.Stmt {
+	return &core.Stmt{Kind: core.Let, Pos: pos, Name: core.Loose, Mut: true, Expr: node(core.ListOf, pos),
+		Type: &core.Type{Kind: core.Vec, Elem: named("Task")}}
+}
+
 // start checks a call that runs as a task.
 func (c *checker) start(e *core.Expr) {
 	c.top = true // what is wrong with a change is said below
@@ -57,6 +78,9 @@ func (c *checker) start(e *core.Expr) {
 	}
 	if c.prog.Ends(f.Result) {
 		core.Fail(e.Pos, "task", "%s gives an end of a channel, and nobody could give that up before the task was waited for; make the channel here and pass an end", f.Name)
+	}
+	if e.Index == noName && f.Result.Kind != core.Unit {
+		core.Fail(e.Pos, "unused-result", "%s gives a result, which nobody would get; name the task, as in t = start %s(...), and wait for it", f.Name, f.Name)
 	}
 	e.Type = &core.Type{Kind: core.Task, Elem: f.Result}
 }

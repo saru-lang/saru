@@ -23,6 +23,8 @@ type parser struct {
 	ghost bool
 	// names holds the variables in reach, and whether each can change.
 	names []map[string]bool
+	// loose says that the function has a start that stands alone.
+	loose bool
 	// tries counts the tries that were read in a function.
 	tries int
 	// col is where the lines of the block at hand start.
@@ -720,6 +722,9 @@ func (p *parser) member(d *typeDecl, stores bool) {
 			core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
 		}
 		f := p.function()
+		if f.Name == dropping && stores {
+			p.drops(f)
+		}
 		f.Self, f.Name, f.stores = d.Name, d.Name+"."+f.Name, stores
 		switch p.open(f.Name, private); {
 		case p.spec && f.pure == nil:
@@ -960,6 +965,8 @@ func (p *parser) function() *fnDecl {
 	default:
 		p.expect("fn")
 	}
+	defer func(loose bool) { p.loose = loose }(p.loose)
+	p.loose = false
 	self := p.self
 	if p.self != nil && p.accept("len") {
 		f.Name = "len" // x.len() cannot be mistaken for len(x)
@@ -1053,6 +1060,9 @@ func (p *parser) function() *fnDecl {
 		}
 	})
 	f.Body = p.tried(f.Body)
+	if p.loose {
+		f.Body = append([]*core.Stmt{crew(at.pos)}, f.Body...)
+	}
 	p.names, p.ghost = outer, false
 	p.reached(f)
 	if p.spec && len(f.Ensures) > 0 && !slices.ContainsFunc(f.Body, func(s *core.Stmt) bool { return s.Kind != core.Let }) {
@@ -1271,6 +1281,11 @@ func (p *parser) stmt() []*core.Stmt {
 		s.Kind, s.Expr = core.Do, e
 		if p.ghost {
 			s.Ghost = true
+			break
+		}
+		if e.Kind == core.Start && !p.spec {
+			p.loose = true
+			s.Expr = left(e)
 			break
 		}
 		op := p.peek()

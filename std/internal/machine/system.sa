@@ -4,6 +4,7 @@ const filterIn = 0xffff
 const filterRoom = 0xfffe
 const once = 0x110000
 const drop = 0x20000
+const always = 0x210000
 
 impl yield():
     sysSchedYield()
@@ -21,6 +22,14 @@ impl sleep(at: int, i: int, value: int):
         done = sysFutex(placeOf(at, i), 128, value, 0)
     else:
         done = sysUlockWait(1, placeOf(at, i), value, 0)
+
+impl rest(at: int, i: int, value: int, time: int):
+    if linux:
+        put(at, i + 1, 0)
+        put(at, i + 2, time * 1000)
+        done = sysFutex(placeOf(at, i), 128, value, placeOf(at, i + 1))
+    else:
+        done = sysUlockWait(1, placeOf(at, i), value, time)
 
 # The address of a word.
 fn placeOf(at: int, i: int) -> int:
@@ -41,6 +50,17 @@ impl expect(queue: int, file: int, what: int, token: int) -> int:
             return 0
         return sysEpollCtl(queue, 1, file, event)
     return sysKeventTell(queue, [file, once + (filterIn if what == 0 else filterRoom), 0, token], 1, 0, 0, 0)
+
+impl follow(queue: int, file: int, what: int, token: int) -> int:
+    if linux:
+        # For input, its end and room to write. It tells of room only after there
+        # was none, unlike macOS.
+        event = [0x80002005, token]
+        # The queue may know the file from an attempt to connect.
+        if sysEpollCtl(queue, 1, file, event) == 0:
+            return 0
+        return sysEpollCtl(queue, 3, file, event)
+    return sysKeventTell(queue, [file, always + (filterIn if what == 0 else filterRoom), 0, token], 1, 0, 0, 0)
 
 impl forget(queue: int, file: int, what: int):
     if linux:
@@ -66,8 +86,21 @@ impl events(queue: int, at: int, most: int, time: int) -> int:
     if n > most:
         return 0
     for i in range(n if n < 65536 else 65536):
-        put(at, i, get(at, each * i + each - 1))
+        told = get(at, each * i if linux else each * i + 1)
+        token = get(at, each * i + each - 1)
+        put(at, 2 * i, token)
+        put(at, 2 * i + 1, meaning(told))
     return n
+
+# What the system says of an event, in the way of events.
+fn meaning(told: int) -> int:
+    if linux:
+        ends = told & 0x2018 != 0  # the input has ended, or the file is of no use
+        lost = told & 0x18 != 0
+        return (1 if told & 1 != 0 else 0) + (2 if told & 4 != 0 or lost else 0) + (4 if ends else 0)
+    if told & 0xffff == filterRoom:
+        return 2
+    return 5 if told & 0x80000000 != 0 else 1
 
 impl bell(queue: int) -> int:
     if linux:

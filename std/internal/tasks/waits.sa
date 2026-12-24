@@ -158,7 +158,8 @@ fn queueOf(shared: int) -> int:
     machine.put(shared, bellAt, machine.bell(queue))
     machine.put(shared, eventsAt, machine.pages(pageSize))
     machine.put(shared, filesAt, machine.pages(8 * files))
-    machine.put(shared, queueAt, queue)
+    machine.put(shared, socketsAt, machine.pages(socketSize * files))
+    machine.release(shared, queueAt, queue)
     return queue
 
 # How many microseconds there are until the first wait ends, or -1.
@@ -183,15 +184,20 @@ fn poll(shared: int, worker: int, time: int) -> int:
     timers = machine.get(shared, timesAt)
     queue = machine.get(shared, queueAt)
     told = machine.get(shared, eventsAt)
+    machine.release(shared, askedAt, machine.get(shared, askedAt) + 1)
     count = machine.events(queue, told, atOnce, time)
     mut ready = 0
+    for i in range(count):
+        token = machine.get(told, 2 * i)
+        if token > 0 and token & 1 == 1:
+            ready = happened(shared, token, machine.get(told, 2 * i + 1), ready)
     hold(timers)
     for i in range(count):
-        wait = machine.get(told, i)
-        if wait != 0:
+        wait = machine.get(told, 2 * i)
+        if wait != 0 and wait & 1 == 0:
             if machine.get(wait, timeAt) != 0:
                 dropTime(timers, wait)
-            ready = over(shared, wait, 1, ready)
+            ready = finish(shared, wait, 1, ready)
     now = machine.clock()
     for n in range(ever):
         wait = machine.get(timers, soonestAt)
@@ -200,12 +206,14 @@ fn poll(shared: int, worker: int, time: int) -> int:
         if machine.get(wait, timeAt) > now:
             break
         dropTime(timers, wait)
-        if machine.get(wait, fileAt) >= 0:
-            machine.forget(queue, machine.get(wait, fileAt), machine.get(wait, whatAt))
-        if channels and machine.get(wait, fileAt) == ofChannel:
+        if machine.get(wait, fileAt) == ofSocket:
+            ready = tooLate(wait, ready)
+        elif channels and machine.get(wait, fileAt) == ofChannel:
             ready = expire(shared, wait, ready)
         else:
-            ready = over(shared, wait, 0, ready)
+            if machine.get(wait, fileAt) >= 0:
+                machine.forget(queue, machine.get(wait, fileAt), machine.get(wait, whatAt))
+            ready = finish(shared, wait, 0, ready)
     release(timers)
     mut out = 0
     for n in range(ever):
@@ -221,7 +229,7 @@ fn poll(shared: int, worker: int, time: int) -> int:
     return out
 
 # Ends a wait. The task that has left for it comes ahead of those in ready.
-fn over(shared: int, wait: int, came: int, ready: int) -> int:
+fn finish(shared: int, wait: int, came: int, ready: int) -> int:
     machine.put(wait, cameAt, came)
     file = machine.get(wait, fileAt)
     if file >= 0:

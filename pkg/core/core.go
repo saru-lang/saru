@@ -229,6 +229,9 @@ const (
 // Got is the message in what receiving one gives.
 const Got = ".got"
 
+// Loose is the list of the tasks that a function started without a name.
+const Loose = ".loose"
+
 // Alone marks a task with a thread of its own.
 const Alone = "alone"
 
@@ -334,6 +337,9 @@ type TypeDecl struct {
 	// see. Model is what specifications take a value for. Both speak of self.
 	Always []*Expr
 	Model  *Expr
+	// Drop names the method that runs when a value is given up, such as one that
+	// closes a connection. Such a value has one owner, like memory.
+	Drop string
 }
 
 // Def is a total function of the specification language. Checks hold for each
@@ -472,6 +478,8 @@ type Fn struct {
 	// Talks says that the function itself sends or receives, so that it may
 	// wait for ever.
 	Talks bool
+	// Hears says that it has a loop over what comes, which nobody showed to end.
+	Hears bool
 	// Asked says that this code was made because other code calls it, so the
 	// module it belongs to was proved without it.
 	Asked bool
@@ -610,7 +618,7 @@ func (p *Program) owns(t *Type, seen map[string]bool) bool {
 		return false
 	}
 	seen[t.Name] = true
-	if p.types[t.Name].Opaque {
+	if d := p.types[t.Name]; d.Opaque || d.Drop != "" {
 		return true
 	}
 	for _, v := range p.types[t.Name].Machine {
@@ -660,6 +668,12 @@ func (t *Type) Tasks() bool {
 // Of a type of which nothing is known it says no.
 func (p *Program) Ends(t *Type) bool {
 	return p.within(t, (*Type).IsEnd, map[string]bool{})
+}
+
+// Closes says whether a value of type t is one that something is done with when
+// it is given up, or holds some.
+func (p *Program) Closes(t *Type) bool {
+	return p.within(t, func(t *Type) bool { return t.Kind == Named && p.types[t.Name].Drop != "" }, map[string]bool{})
 }
 
 // Receives says whether a value of type t is or holds an end that receives.

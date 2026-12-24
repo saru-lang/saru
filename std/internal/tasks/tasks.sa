@@ -56,7 +56,7 @@ const awaitedAt = 33
 const childAt = 34  # a task to begin while another one waits for it
 const stackAt = 35  # a large one to use again
 const allAt = 36
-const aloneAt = 37  # 1 for a thread that belongs to one task at a time
+const aloneAt = 37  # 1 for a thread that belongs to one task at a time, and guards
 const roundsAt = 38
 # What others change seldom.
 const asleepAt = 64
@@ -86,6 +86,11 @@ const eventsAt = 53
 const timesAt = 54  # what keeps the times, see waits.sa
 const sharedAt = 55  # the queue for tasks from elsewhere, which is like that of a worker
 const filesAt = 56  # the wait of each file that the queue watches, or 0
+const socketsAt = 57  # what sockets.sa keeps for each
+const mostAt = 58  # the largest number of a socket that ever waited
+const alertAt = 59  # 1 while the guard is awake; the next two words are its own
+const guardAt = 62  # the worker that is the guard, or 0
+const askedAt = 63  # how often a worker has asked the queue
 const mainAt = 64  # the record of the program itself
 const timersAt = 96  # where what timesAt gives begins
 const commonsAt = 256  # where what sharedAt gives begins
@@ -94,6 +99,8 @@ const stackSize = 8388608
 const stackSpare = 1048576  # for code that does not look whether there is room
 const stackLast = 1048575  # the last word
 const pageSize = 65536
+const guards = 2
+const watch = 10000  # microseconds
 const patience = 40  # microseconds to look for work before a thread sleeps
 
 fn hold(at: int):
@@ -223,6 +230,18 @@ impl wait(task: int) -> int:
             break
     return machine.get(task, sizeAt)
 
+impl sweep(at: int, n: int) -> int:
+    mut left = 0
+    for i in range(n):
+        invariant 0 <= left and left <= i
+        task = machine.get(at, i)
+        if machine.observe(task, stateAt) == done:
+            machine.free(task, machine.get(task, sizeAt))
+        else:
+            machine.put(at, left, task)
+            left += 1
+    return left
+
 # Takes a task out of its queue, if it is still in one.
 fn claim(t: int) -> bool:
     worker = machine.observe(t, homeAt)
@@ -271,6 +290,9 @@ impl begin(main: int, count: int, words: int):
 impl thread(worker: int):
     machine.become(worker)
     shared = machine.get(worker, allAt)
+    if machine.get(worker, aloneAt) == guards:
+        guard(shared)
+        return
     if machine.get(worker, aloneAt) != 0:
         serve(shared, worker)
         return
@@ -307,7 +329,10 @@ fn lookAround(shared: int, worker: int, t: int) -> int:
                 out = ready
             else:
                 push(worker, ready)
-        offer(shared)
+        if unasked(shared):
+            alert(shared)
+        if waiting(shared):
+            call(shared)
     if out == 0:
         out = steal(machine.get(shared, sharedAt))
     return out
@@ -509,8 +534,13 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
                 machine.count(shared, seatsAt, -1)
             release(shared)
             machine.release(shared, pollingAt, 0)
+            if unasked(shared):
+                alert(shared)
             if t != 0:
-                found(shared, seeking)
+                if seeking:
+                    seekers(shared, -1)
+                if waiting(shared):
+                    call(shared)
                 return t
         else:
             doze(worker)
@@ -523,6 +553,43 @@ fn found(shared: int, seeking: bool):
     if seeking:
         seekers(shared, -1)
     offer(shared)
+
+# A worker that got a task from the queue of the system soon asks again, so none
+# is woken for that. But the task may take long, or the worker finds others. For
+# this there is a guard, a thread that looks now and then whether somebody has
+# asked, as long as nobody does.
+fn guard(shared: int):
+    mut last = 0
+    for n in range(ever):
+        machine.rest(shared, alertAt, 1, watch)
+        asked = machine.observe(shared, askedAt)
+        if asked == last:
+            if unasked(shared):
+                call(shared)
+            else:
+                before = machine.swap(shared, alertAt, 0)
+                if unasked(shared):
+                    machine.release(shared, alertAt, 1)
+                for k in range(ever):
+                    if machine.observe(shared, alertAt) != 0:
+                        break
+                    machine.sleep(shared, alertAt, 0)
+        last = asked
+
+# Says that nobody asks the system for the tasks that wait for it.
+fn alert(shared: int):
+    if machine.observe(shared, alertAt) != 0 or machine.swap(shared, alertAt, 1) != 0:
+        return
+    if machine.get(shared, guardAt) != 0:
+        machine.wake(shared, alertAt)
+        return
+    worker = newWorker(shared)
+    machine.put(worker, aloneAt, guards)
+    machine.put(shared, guardAt, worker)
+    if machine.hire(worker) != 0:
+        machine.put(shared, guardAt, 0)
+        machine.release(shared, alertAt, 0)
+        call(shared)
 
 # Whether tasks wait for the system and no worker asks for them.
 fn unasked(shared: int) -> bool:

@@ -21,11 +21,14 @@ const (
 )
 
 // scheduling lists the functions of the scheduler that the compiler calls.
-var scheduling = []string{"start", "alone", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep"}
+var scheduling = []string{"start", "alone", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks"}
 
 // gentle lists the functions of std/syscall that have another one in their place
 // in a program with tasks, which lets other tasks run while it waits.
-var gentle = map[string]bool{"read": true, "write": true, "connect": true, "sleep": true}
+var gentle = map[string]bool{
+	"read": true, "write": true, "connect": true, "sleep": true,
+	"attend": true, "leftOver": true, "await": true, "stop": true, "hangUp": true, "ticks": true,
+}
 
 // instead gives that function for f, unless the scheduler or what is below it
 // calls f.
@@ -255,6 +258,29 @@ func (c *compiler) stub(name string, f *core.Fn, call *core.Expr) {
 	}
 	l.lent("return", f, func(i int) []*Value { return l.reads(l.frame.vars[f.Params[i].Name]) }, (*lowering).giveUp)
 	l.cur.Out = nil
+}
+
+// swept makes room in a full list of tasks that have no names, where nobody
+// knows a place by its number: those that are done are freed. If most still
+// run, the list gets longer, so that a task costs the same however many run.
+func (l *lowering) swept(v []*Value, t *core.Type) []*Value {
+	n, room := l.fresh(1)[0], l.fresh(2)
+	full, longer, end := l.block(), l.block(), l.block()
+	l.write(n, v[1])
+	l.writes(room, []*Value{v[0], v[2]})
+	l.branch(l.op(Lt, v[1], v[2]), end, full)
+	l.begin(full)
+	call := l.scheduler("sweep", 0, v[0], v[1])
+	l.write(l.class(t, 0), call)
+	left := l.emit(Result, 0, call)
+	l.write(n, left)
+	l.branch(l.op(Lt, l.op(Mul, left, l.num(2)), v[2]), end, longer)
+	l.begin(longer)
+	more := l.room([]*Value{v[0], left, v[2]}, l.op(Add, l.op(Mul, v[2], l.num(2)), l.num(8)), t)
+	l.writes(room, []*Value{more[0], more[2]})
+	l.jump(end)
+	l.begin(end)
+	return []*Value{l.read(room[0]), l.read(n), l.read(room[1])}
 }
 
 // join waits for a task and gives its result. All memory that the task changed

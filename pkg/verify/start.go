@@ -74,7 +74,7 @@ func (g *gen) wait(st *state, e *core.Expr) *kernel.Term {
 // that is not known here, nor what waits for a channel, nor the tasks that a
 // function is given, which it may wait for.
 func (g *gen) ends(f *core.Fn, seen map[string]bool) bool {
-	if f.Extern || f.Talks || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Type.Tasks() }) {
+	if f.Extern || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Type.Tasks() }) {
 		return false
 	}
 	seen[f.Name] = true

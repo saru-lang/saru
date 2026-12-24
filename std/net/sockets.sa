@@ -1,0 +1,375 @@
+use std.errors
+use std.net.netip
+use std.strconv
+use std.strings
+use std.syscall
+
+const ever = 9223372036854775807
+const again = -35  # nothing has come, or there is no room
+const disturbed = -4  # a signal came first
+const least = 4096  # the least room to read into
+const noPlace = -49
+const dialTime = 30000  # milliseconds
+const timedOut = -60
+const closed = -57
+
+struct Addr:
+    impl text(self) -> Bytes:
+        mut out: Bytes = []
+        if len(self.ip) != 4 and len(self.ip) != 16:
+            return out
+        if len(self.ip) == 16:
+            out.push('[')
+        out.append(netip.format(self.ip))
+        if len(self.ip) == 16:
+            out.push(']')
+        out.push(':')
+        strconv.appendInt(mut out, self.port)
+        return out
+
+struct Listener:
+    private id: int
+    private path: Bytes
+
+    impl accept(self) -> Result[Conn, errors.Problem]:
+        for round in range(ever):
+            if syscall.await(self.id, 0, 0, self.id) == 2:
+                return Err(errors.Closed)
+            syscall.attend(self.id, 0)
+            socket = syscall.next(self.id)
+            if socket != again:
+                syscall.leftOver(self.id, 0)
+                if socket >= 0:
+                    return Ok(Conn.of(socket))
+                if socket != disturbed:
+                    return Err(errors.problem(-socket))
+        return Err(errors.Closed)
+
+    impl receive(self) -> Option[Conn]:
+        mut pause = 5
+        for round in range(ever):
+            invariant 0 <= pause <= 1000
+            match self.accept():
+                case Ok(c):
+                    return Some(c)
+                case Err(why):
+                    if why is Closed:
+                        return None
+            slept = syscall.sleep(pause)
+            pause = pause * 2 if pause < 500 else 1000
+        return None
+
+    impl shutdown(self):
+        syscall.stop(self.id)
+
+    impl addr(self) -> Addr:
+        place = syscall.placeAt(self.id, false)
+        return addrOf(place)
+
+    fn of(id: int, path: Bytes) -> Listener:
+        return Listener(id, path.clone())
+
+    fn number(self) -> int:
+        return self.id
+
+    fn drop(self):
+        done = syscall.hangUp(self.id)
+        if len(self.path) > 0:
+            match syscall.ended(self.path):
+                case Some(path):
+                    gone = syscall.remove(path)
+                case None:
+                    pass
+
+fn addrOf(place: Bytes) -> Addr:
+    return Addr(syscall.addressIn(place), syscall.portIn(place))
+
+struct Conn:
+    private id: int
+    private readBy: int
+    private writeBy: int
+
+    invariant 0 <= self.readBy and 0 <= self.writeBy
+
+    impl read(self, mut into: Bytes) -> Result[int, errors.Problem]:
+        n = pull(self.id, mut into, self.readBy, -1)
+        return errors.given(n)
+
+    impl readOpen(self, mut into: Bytes, l: Listener) -> Result[int, errors.Problem]:
+        n = pull(self.id, mut into, self.readBy, l.number())
+        return errors.given(n)
+
+    impl receive(self) -> Option[Bytes]:
+        mut data: Bytes = []
+        n = pull(self.id, mut data, self.readBy, -1)
+        return Some(data) if n > 0 else None
+
+    impl write(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+        mut done = 0
+        for round in range(ever):
+            invariant 0 <= done <= len(data)
+            if done == len(data):
+                break
+            if syscall.await(self.id, 1, self.writeBy, -1) != 1:
+                return Err(errors.TimedOut)
+            syscall.attend(self.id, 1)
+            n = syscall.send(self.id, data[done:])
+            if n >= 0:
+                done += n
+                if done == len(data):
+                    syscall.leftOver(self.id, 1)
+            elif n == disturbed:
+                syscall.leftOver(self.id, 1)
+            elif n != again:
+                return Err(errors.problem(-n))
+        return Ok
+
+    impl setDeadline(mut self, at: int):
+        self.setReadDeadline(at)
+        self.writeBy = self.readBy
+
+    impl setReadDeadline(mut self, at: int):
+        self.readBy = ticksAt(at)
+
+    impl setWriteDeadline(mut self, at: int):
+        self.writeBy = ticksAt(at)
+
+    impl setTimeout(mut self, ms: int):
+        self.readBy = syscall.ticks() + (ms if 0 < ms < syscall.most else 1)
+        self.writeBy = self.readBy
+
+    impl closeWrite(self) -> Result[Nothing, errors.Problem]:
+        return errors.done(syscall.endSending(self.id))
+
+    impl localAddr(self) -> Addr:
+        place = syscall.placeAt(self.id, false)
+        return addrOf(place)
+
+    impl remoteAddr(self) -> Addr:
+        place = syscall.placeAt(self.id, true)
+        return addrOf(place)
+
+    fn of(id: int) -> Conn:
+        return Conn(id, 0, 0)
+
+    fn drop(self):
+        done = syscall.hangUp(self.id)
+
+# Waits for input and adds it to into. Only then it makes room, so that a
+# connection where nothing happens takes no memory for that.
+fn pull(socket: int, mut into: Bytes, until: int, listener: int) -> int:
+    require 0 <= until
+    ensure -4096 < result and into[:len(old(into))] == old(into)
+    ensure len(into) == len(old(into)) + (result if result >= 0 else 0)
+    for round in range(ever):
+        invariant into == old(into)
+        how = syscall.await(socket, 0, until, listener)
+        if how != 1:
+            return timedOut if how == 0 else closed
+        syscall.attend(socket, 0)
+        if len(into) == 0:
+            into.clear()
+        into.reserve(least)
+        n = syscall.receive(socket, mut into)
+        if n >= least or n == disturbed:
+            syscall.leftOver(socket, 0)
+        if n != again and n != disturbed:
+            return n
+        if len(into) == 0:
+            into = []
+    return closed
+
+# A moment of time.now as syscall.ticks counts it.
+fn ticksAt(at: int) -> int:
+    ensure 0 <= result
+    if at <= 0:
+        return 0
+    left = at - syscall.now()
+    return syscall.ticks() + left if 0 < left < syscall.most else 1 if left <= 0 else 0
+
+struct PacketConn:
+    private id: int
+    private readBy: int
+
+    invariant 0 <= self.readBy
+
+    impl readFrom(self, mut into: Bytes) -> Result[Addr, errors.Problem]:
+        mut place: Bytes = []
+        for round in range(ever):
+            invariant into == old(into)
+            if syscall.await(self.id, 0, self.readBy, -1) != 1:
+                return Err(errors.TimedOut)
+            syscall.attend(self.id, 0)
+            into.reserve(least)
+            n = syscall.receiveFrom(self.id, mut into, mut place)
+            if n != again:
+                syscall.leftOver(self.id, 0)
+                if n >= 0:
+                    return Ok(addrOf(place))
+                if n != disturbed:
+                    return Err(errors.problem(-n))
+        return Err(errors.Closed)
+
+    impl writeTo(self, data: view Bytes, to: Addr) -> Result[Nothing, errors.Problem]:
+        if len(to.ip) != 4 and len(to.ip) != 16 or not 0 <= to.port < 65536:
+            return Err(errors.Invalid)
+        mut ip = to.ip.clone()
+        own = syscall.placeAt(self.id, false)
+        if len(ip) == 4 and len(own) > 16:
+            # A socket of IPv6 writes such an address in its own way.
+            ip = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
+            ip.append(to.ip)
+        place = syscall.place(ip, to.port)
+        for round in range(ever):
+            syscall.attend(self.id, 1)
+            n = syscall.sendTo(self.id, data, place)
+            if n != again:
+                syscall.leftOver(self.id, 1)
+            if n >= 0:
+                return Ok
+            if n != again and n != disturbed:
+                return Err(errors.problem(-n))
+            came = syscall.await(self.id, 1, 0, -1)
+        return Err(errors.Closed)
+
+    impl setReadDeadline(mut self, at: int):
+        self.readBy = ticksAt(at)
+
+    impl localAddr(self) -> Addr:
+        place = syscall.placeAt(self.id, false)
+        return addrOf(place)
+
+    fn of(id: int) -> PacketConn:
+        return PacketConn(id, 0)
+
+    fn drop(self):
+        done = syscall.hangUp(self.id)
+
+impl listen(address: Bytes) -> Result[Listener, errors.Problem]:
+    syscall.manyFiles()
+    id = try serve(address, false)
+    return Ok(Listener.of(id, []))
+
+fn serve(address: Bytes, datagrams: bool) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    match parted(address):
+        case Some(a):
+            anywhere: Bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            mut places = placesOf(a.ip, anywhere)
+            if len(a.ip) == 0:
+                places.push([0, 0, 0, 0])  # for a computer without IPv6
+            mut last = errors.problem(68)
+            for i in range(len(places)):
+                invariant errors.possible(last)
+                if len(places[i]) == 4 or len(places[i]) == 16:
+                    place = syscall.place(places[i], a.port)
+                    match errors.given(syscall.serveAt(place, datagrams)):
+                        case Ok(id):
+                            return Ok(id)
+                        case Err(why):
+                            last = why
+                            if why is InUse or why is Denied:
+                                break
+            return Err(last)
+        case None:
+            return Err(errors.Invalid)
+
+# A host and a port, or None if the text is something else.
+fn parted(address: Bytes) -> Option[Addr]:
+    ensure result is None or 0 <= result.value.port < 65536
+    match strings.cutLast(address, ":"):
+        case Some(c):
+            if not strconv.isNumber(c.after) or len(c.after) > 5:
+                return None
+            port = strconv.number(c.after)
+            if port >= 65536:
+                return None
+            return Some(Addr(c.before.own(), port))
+        case None:
+            return None
+
+# The addresses of the host in the text ahead of a port. Without one, they stand
+# for this computer.
+fn placesOf(host: Bytes, none: Bytes) -> List[Bytes]:
+    if len(host) == 0:
+        return [none.clone()]
+    if len(host) > 2 and host[0] == '[' and host[len(host) - 1] == ']':
+        match netip.parse(host[1:len(host) - 1]):
+            case Some(a):
+                return [a.clone()]
+            case None:
+                return []
+    match netip.parse(host):
+        case Some(a):
+            return [a.clone()]
+        case None:
+            return lookup(host)
+
+impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
+    match parted(address):
+        case Some(a):
+            here: Bytes = [127, 0, 0, 1]
+            places = placesOf(a.ip, here)
+            mut last = errors.problem(68)
+            for i in range(len(places)):
+                invariant errors.possible(last)
+                if len(places[i]) == 4 or len(places[i]) == 16:
+                    place = syscall.place(places[i], a.port)
+                    match reachPlace(place):
+                        case Ok(c):
+                            return Ok(c)
+                        case Err(why):
+                            last = why
+            return Err(last)
+        case None:
+            return Err(errors.Invalid)
+
+# Connects to a place. Now and then the system finds no port for this side that
+# is free, or takes the one that it connects to, so that the socket has itself as
+# the other side. Another attempt helps.
+fn reachPlace(place: Bytes) -> Result[Conn, errors.Problem]:
+    require len(place) > 0
+    ensure result is Ok or errors.possible(result.why)
+    for attempt in range(3):
+        id = syscall.dialAt(place, false)
+        if id >= 0:
+            c = Conn.of(id)
+            syscall.attend(id, 1)
+            if syscall.await(id, 1, syscall.ticks() + dialTime, -1) == 0:
+                return Err(errors.TimedOut)
+            failed = syscall.outcome(id)
+            here = syscall.placeAt(id, false)
+            there = syscall.placeAt(id, true)
+            if failed == 0 and (here != there or syscall.portIn(here) == 0):
+                return Ok(c)
+            if failed != 0 and failed != noPlace:
+                return Err(errors.problem(-failed))
+        elif id != noPlace:
+            return Err(errors.problem(-id))
+    return Err(errors.problem(-noPlace))
+
+impl listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
+    id = try serve(address, true)
+    return Ok(PacketConn.of(id))
+
+impl listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
+    if not isPath(path):
+        return Err(errors.Invalid)
+    syscall.manyFiles()
+    place = syscall.placeOfFile(path)
+    id = try errors.given(syscall.serveAt(place, false))
+    return Ok(Listener.of(id, path))
+
+# Whether the system takes this for the name of a socket.
+fn isPath(path: Bytes) -> bool:
+    ensure not result or 0 < len(path) <= 100
+    for i in range(len(path)):
+        if path[i] == 0:
+            return false
+    return 0 < len(path) <= 100
+
+impl dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
+    if not isPath(path):
+        return Err(errors.Invalid)
+    place = syscall.placeOfFile(path)
+    return reachPlace(place)
