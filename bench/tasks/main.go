@@ -1,4 +1,5 @@
-// Command tasks compares tasks with goroutines: go run ./bench/tasks
+// Command tasks compares tasks and channels with those of Go:
+// go run ./bench/tasks [name ...]
 package main
 
 import (
@@ -6,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -46,7 +49,15 @@ func main() {
 	}
 	fmt.Println("| Tasks | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |")
 	fmt.Println("| --- | --- | --- | --- | --- | --- | --- |")
-	for _, t := range []struct{ name, n string }{{"single", "1000000"}, {"many", "1000000"}, {"tree", "32"}, {"chain", "100000"}, {"naps", "100000"}} {
+	for _, t := range []struct{ name, n string }{
+		{"single", "1000000"}, {"many", "1000000"}, {"tree", "32"}, {"chain", "100000"}, {"naps", "100000"},
+		{"pingPong", "1000000"}, {"flow", "3000000 0"}, {"flow", "3000000 1"}, {"flow", "3000000 128"},
+		{"gather", "10000 100"}, {"pipe", "1000 1000"}, {"pool", "100000 10"},
+	} {
+		if only := os.Args[1:]; len(only) > 0 && !slices.Contains(only, t.name) {
+			continue
+		}
+		args := strings.Fields(t.n)
 		exe := filepath.Join(dir, t.name)
 		r, err := toolchain.Build("bench/tasks", t.name, exe, false, toolchain.Host())
 		must(err)
@@ -55,7 +66,7 @@ func main() {
 		}
 		var best [2]result
 		for i := range 9 {
-			for k, r := range []result{run(exe, t.n), run(golang, t.name, t.n)} {
+			for k, r := range []result{run(exe, args...), run(golang, append([]string{t.name}, args...)...)} {
 				if i == 0 {
 					best[k] = r
 				}

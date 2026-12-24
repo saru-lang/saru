@@ -1,4 +1,4 @@
-// Command goroutines does what bench/tasks/tasks.sa does.
+// Command goroutines does what the programs in bench/tasks do.
 package main
 
 import (
@@ -63,6 +63,13 @@ func naps(n int) (sum int) {
 }
 
 func main() {
-	n, _ := strconv.Atoi(os.Args[2])
-	fmt.Println(map[string]func(int) int{"single": single, "many": many, "tree": tree, "chain": chain, "naps": naps}[os.Args[1]](n))
+	var n [2]int
+	for i, a := range os.Args[2:] {
+		n[i], _ = strconv.Atoi(a)
+	}
+	if f := map[string]func(int) int{"single": single, "many": many, "tree": tree, "chain": chain, "naps": naps}[os.Args[1]]; f != nil {
+		fmt.Println(f(n[0]))
+		return
+	}
+	fmt.Println(map[string]func(int, int) int{"pingPong": pingPong, "flow": flow, "gather": gather, "pipe": pipe, "pool": pool}[os.Args[1]](n[0], n[1]))
 }
