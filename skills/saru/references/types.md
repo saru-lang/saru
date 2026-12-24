@@ -44,7 +44,7 @@ struct Queue:
         return self.items[self.taken - 1]
 ```
 
-- `self = ...` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. An `Option`, a `Result` or a record of your own with such a value in it stands for one with what the value stands for.
+- `self = ...` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. Every type that holds such a value, as `Option[Queue]` or `type State = Idle | Busy(work: Queue)`, stands for one that holds what the value stands for; it needs no struct for that.
 - `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value and may be used everywhere. On a type in `spec.sa` it speaks of what the value stands for, and on a struct with a line `self = ...` of the fields.
 - Without a line `self = ...` the struct has the fields of its type. `private` before a field keeps it to the methods.
 - `proof` before a field keeps it to the proofs, as in `proof seen: Bytes`. See below.

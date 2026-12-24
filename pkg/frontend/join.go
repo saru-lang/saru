@@ -355,15 +355,31 @@ func (m *module) promised(f *fnDecl) bool {
 	return false
 }
 
-// storable leaves out the storage that follows from a type if there is none: a
-// value cannot contain itself, and one whose parts stand for something else
-// needs a struct that says for what.
+// How the values of a type can be stored if its declaration is all that says so.
+const (
+	unstored = iota // it contains itself, or a list of values that stand for others
+	byParts         // like it says, but a part of it stands for something else
+	asItIs          // just like it says
+)
+
+// storable finds how the values of each type without a struct are stored. If a
+// part stands for something else, so does the whole: then the type gets a twin
+// for code that runs, which holds the parts as they are stored. There is no
+// storage at all if a value would contain itself, or if a list in it has
+// elements that stand for something else.
 func (c *checker) storable(mods []*module) {
-	state := map[*typeEntry]int{} // 1 while it is looked at, 2 if it can be stored, 3 if not
-	var visit func(e *typeEntry) bool
-	var holds func(m *module, t *core.Type, apart bool) bool
-	// apart says that t is not part of the value itself, but behind a list.
-	holds = func(m *module, t *core.Type, apart bool) bool {
+	kinds := map[*typeEntry]int{}
+	find := func(m *module, name string) (*module, *typeEntry) {
+		if short, rest, ok := strings.Cut(name, "."); ok && m.seen[short] != nil {
+			m, name = m.seen[short], rest
+		}
+		return m, c.types[m.full(name)]
+	}
+	state := map[*typeEntry]int{} // 1 while it is looked at, 2 if it is finite, 3 if not
+	var finite func(e *typeEntry) bool
+	var holds func(m *module, t *core.Type, behind bool) bool
+	// behind says that t is not part of the value itself, but in a list.
+	holds = func(m *module, t *core.Type, behind bool) bool {
 		if t.Elem != nil {
 			return holds(m, t.Elem, true)
 		}
@@ -375,22 +391,16 @@ func (c *checker) storable(mods []*module) {
 				return false
 			}
 		}
-		of, name := m, t.Name
-		if short, rest, ok := strings.Cut(t.Name, "."); ok && m.seen[short] != nil {
-			of, name = m.seen[short], rest
-		}
-		e := c.types[of.full(name)]
+		of, e := find(m, t.Name)
 		switch {
-		case e == nil:
+		case e == nil || c.types[e.name+stored] != nil:
 			return true // a type parameter, or a mistake that is reported later
-		case c.types[e.name+stored] != nil:
-			return false
 		case e.logic != nil && e.logic.alias != nil:
-			return holds(of, e.logic.alias, apart)
+			return holds(of, e.logic.alias, behind)
 		}
-		return apart && state[e] == 1 || visit(e)
+		return behind && state[e] == 1 || finite(e)
 	}
-	visit = func(e *typeEntry) bool {
+	finite = func(e *typeEntry) bool {
 		if state[e] != 0 {
 			return state[e] == 2
 		}
@@ -409,17 +419,143 @@ func (c *checker) storable(mods []*module) {
 		}
 		return ok
 	}
-	for _, m := range mods {
-		for _, d := range m.machine {
-			if d.derived && !visit(c.types[m.full(d.Name)]) {
-				c.types[m.full(d.Name)].machine = nil
-				if len(d.implements)+len(d.Always) > 0 {
-					core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has a struct with other fields; so it needs a struct with fields of its own", d.Name)
+	inside := map[*typeEntry]bool{} // while it is looked at with other arguments
+	var kind func(m *module, t *core.Type, args map[string]int) int
+	whole := func(e *typeEntry, args map[string]int) int {
+		out := asItIs
+		for _, v := range e.machine.Machine {
+			for _, f := range v.Fields {
+				if !f.Ghost {
+					out = min(out, kind(e.machine.mod, f.Type, args))
 				}
 			}
 		}
-		m.machine = slices.DeleteFunc(m.machine, func(d *typeDecl) bool { return d.derived && c.types[m.full(d.Name)].machine == nil })
+		return out
 	}
+	kind = func(m *module, t *core.Type, args map[string]int) int {
+		if t.Elem != nil {
+			if kind(m, t.Elem, args) == asItIs {
+				return asItIs
+			}
+			return unstored
+		}
+		if k, ok := args[t.Name]; ok && t.Kind == core.Named {
+			return k
+		}
+		if t.Kind != core.Named || builtinTypes[t.Name] != nil {
+			return asItIs
+		}
+		of, e := find(m, t.Name)
+		if e == nil {
+			return asItIs
+		}
+		given, least := map[string]int{}, asItIs
+		for i, a := range t.Args {
+			k := kind(m, a, args)
+			if least = min(least, k); i < len(e.params) {
+				given[e.params[i].name] = k
+			}
+		}
+		switch {
+		case least == unstored:
+			return unstored
+		case c.types[e.name+stored] != nil:
+			return byParts
+		case e.logic != nil && e.logic.alias != nil:
+			return kind(of, e.logic.alias, given)
+		case e.machine == nil:
+			return unstored
+		case least == asItIs:
+			return kinds[e]
+		case inside[e]:
+			return unstored
+		}
+		inside[e] = true
+		defer delete(inside, e)
+		return min(byParts, kinds[e], whole(e, given))
+	}
+	var all []*typeEntry
+	for _, m := range mods {
+		for _, d := range m.machine {
+			e := c.types[m.full(d.Name)]
+			if kinds[e] = unstored; finite(e) {
+				kinds[e] = asItIs
+			}
+			if d.derived {
+				all = append(all, e)
+			}
+		}
+	}
+	for again := true; again; {
+		again = false
+		for _, e := range all {
+			if k := min(kinds[e], whole(e, nil)); k != kinds[e] {
+				kinds[e], again = k, true
+			}
+		}
+	}
+	for _, e := range all {
+		switch d := e.machine; kinds[e] {
+		case byParts:
+			c.twin(e)
+		case unstored:
+			e.machine = nil
+			d.mod.machine = slices.DeleteFunc(d.mod.machine, func(x *typeDecl) bool { return x == d })
+			if len(d.implements)+len(d.Always) > 0 {
+				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a list of values that have a struct with other fields; so it needs a struct with fields of its own", d.Name)
+			}
+		}
+	}
+}
+
+// twin gives a type another one for code that runs, with the same cases and
+// fields, but of the types that the parts are stored as. Its values stand for
+// those of the first, part by part.
+func (c *checker) twin(e *typeEntry) {
+	d := e.machine
+	e.machine = nil
+	t := *d.TypeDecl
+	d.TypeDecl, d.twin = &t, e
+	t.Name += stored
+	t.Model = node(core.Truth, t.Pos) // standsFor makes it for each instance
+	self := node(core.Var, t.Pos)
+	self.Name = "self"
+	for i, x := range t.Always {
+		t.Always[i] = inPlaceOfSelf(duplicate(x), node(core.Model, x.Pos, self))
+	}
+	by := &typeEntry{name: e.name + stored, params: e.params, machine: d}
+	c.types[by.name] = by
+	for i, v := range t.Machine {
+		c.variants[d.mod.full(v.Name)+stored] = variantRef{by, i}
+	}
+}
+
+// standsFor gives what a value of the type d stands for.
+func (c *checker) standsFor(m made, d *core.TypeDecl, t *core.Type) *core.Expr {
+	of := m.of.machine
+	if of.twin == nil {
+		return c.ghost(c.model(m, d.Pos), nil)
+	}
+	args := make([]*core.Type, len(m.args))
+	for i, a := range m.args {
+		args[i] = c.stands(a)
+	}
+	out := c.piecewise(d, t, c.instance(d.Pos, of.twin, args, false))
+	if out == nil {
+		core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored, so it needs a struct with fields of its own", d.Name)
+	}
+	return out
+}
+
+// twins says that e was made as a twin of another type.
+func (e *typeEntry) twins() bool { return e != nil && e.machine != nil && e.machine.twin != nil }
+
+// methodOf finds the code or the proof of a method of a type.
+func (c *checker) methodOf(e *typeEntry, name string) *fnDecl {
+	if f := c.fns[e.name+"."+name]; f != nil || !e.twins() {
+		return f
+	}
+	return c.fns[e.machine.twin.name+"."+name]
 }
 
 // selves lets a struct with fields of its own implement an interface with what
@@ -525,7 +661,7 @@ func (c *checker) definable(mods []*module) {
 			return false
 		case core.Call:
 			// A struct with fields of its own is made by code only.
-			if _, made := c.variants[m.full(e.Name)+stored]; made || !means(m, e.Name) {
+			if v, made := c.variants[m.full(e.Name)+stored]; made && !v.of.twins() || !means(m, e.Name) {
 				return false
 			}
 		case core.Method:

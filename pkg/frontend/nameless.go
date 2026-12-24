@@ -634,7 +634,7 @@ func (c *checker) said(e *core.Expr, t *core.Type) *core.Expr {
 	if t.Kind != core.Named || m == nil || c.defs[m.name+"."+e.Name] != nil {
 		return nil
 	}
-	f := c.fns[m.name+"."+e.Name]
+	f := c.methodOf(m, e.Name)
 	if f == nil || f.Proof || len(f.Params) != len(e.Args) || f.Params[0].Name != "self" || len(e.Targs) > 0 {
 		return nil
 	}

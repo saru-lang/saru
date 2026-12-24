@@ -87,6 +87,8 @@ type checker struct {
 	called []string
 	// judged says that the expression is part of a specification.
 	judged bool
+	// before says that the expression speaks of the start of a call.
+	before bool
 	// proof says that the statements being checked are steps of a proof.
 	proof  bool
 	fnc    *core.Fn
@@ -112,7 +114,7 @@ type loop struct {
 
 func (c *checker) begin(ps []core.Param, pos core.Pos) {
 	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
-	c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = false, false, nil, nil, nil, ""
+	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = false, false, false, nil, nil, nil, ""
 	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
 	c.hoisted, c.loops = nil, nil
 	for _, p := range ps {
@@ -160,6 +162,9 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	c.origin(name, t, f.Instance)
 	if t.Self != "" {
 		f.Self = t.mod.full(t.Self)
+		if of := c.types[f.Self+stored]; of.twins() && !t.Proof {
+			f.Self = of.name
+		}
 	}
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
@@ -375,10 +380,17 @@ func (c *checker) carries(t *core.Type) bool {
 	if !changed {
 		return false
 	}
-	to := c.instance(d.Pos, m.of, args, false)
+	d.Model = c.piecewise(d, t.Logic(), c.instance(d.Pos, m.of, args, false))
+	return d.Model != nil
+}
+
+// piecewise says that a value of type t, which d declares, stands for the one
+// of type to with the same case that holds what the parts stand for. It gives
+// nil if some part cannot be turned into what is wanted.
+func (c *checker) piecewise(d *core.TypeDecl, t, to *core.Type) *core.Expr {
 	into := c.prog.Type(to.Name)
 	self := node(core.Var, d.Pos)
-	self.Name, self.Type = "self", t.Logic()
+	self.Name, self.Type = "self", t
 	out := node(core.Case, d.Pos, self)
 	out.Type = to
 	for i, v := range d.Logic {
@@ -390,7 +402,7 @@ func (c *checker) carries(t *core.Type) bool {
 			part.Name, part.Type = f.Name, f.Type
 			if want := into.Logic[i].Fields[k].Type; !core.Same(f.Type, want) {
 				if !core.Same(c.stands(f.Type), want) {
-					return false // a list of them, or the type itself again
+					return nil // a list of them, or the type itself again
 				}
 				part = c.abstract(part)
 			}
@@ -399,8 +411,7 @@ func (c *checker) carries(t *core.Type) bool {
 		arm.Result = whole
 		out.Arms = append(out.Arms, arm)
 	}
-	d.Model = out
-	return true
+	return out
 }
 
 // modelNow checks the model of a struct ahead of its turn, because a signature
@@ -410,7 +421,7 @@ func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 	c.in(context{m.of.machine.mod, bindings(m.of.params, m.args)}, func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
 		c.owner = m.of.name
-		d.Model = c.ghost(c.model(m, d.Pos), nil)
+		d.Model = c.standsFor(m, d, t.Logic())
 	})
 	work := c.queue
 	*c = save
@@ -523,9 +534,11 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 }
 
 func (c *checker) clauses(f *core.Fn) {
+	c.before = true
 	for i, e := range f.Requires {
 		f.Requires[i] = c.ghost(e, boolean)
 	}
+	c.before = false
 	c.measure(f.Decreases)
 	if f.Result.Kind != core.Unit {
 		c.result = f.Result
@@ -1040,8 +1053,10 @@ func (c *checker) byID(id string) *binding {
 // module.
 func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 	if t.Kind == core.Named && c.made[t.Name].of != nil {
-		if v, ok := c.variants[c.absolute(name)]; ok && v.of == c.made[t.Name].of {
-			return v.at
+		for _, full := range []string{c.absolute(name), c.absolute(name) + stored} {
+			if v, ok := c.variants[full]; ok && v.of == c.made[t.Name].of {
+				return v.at
+			}
 		}
 		for i, v := range c.prog.Type(t.Name).Logic {
 			if v.Name[strings.LastIndexByte(v.Name, '.')+1:] == name {

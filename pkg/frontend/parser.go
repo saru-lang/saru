@@ -78,6 +78,9 @@ type typeDecl struct {
 	stores bool
 	// derived says that the storage follows from the declaration of the type.
 	derived bool
+	// twin is the type that this one stands for part by part, if it was made
+	// because a part is stored in another way.
+	twin *typeEntry
 }
 
 type defDecl struct {

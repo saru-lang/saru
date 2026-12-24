@@ -87,6 +87,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		if b == nil || !b.param || c.fnc == nil {
 			core.Fail(e.Pos, "unknown-name", "old takes a parameter of the function")
 		}
+		if c.before {
+			core.Fail(e.Pos, "syntax", "require speaks of the start of a call, where %s is not changed yet; leave out old", e.Name)
+		}
 		e.Type = b.typ.Logic()
 	case core.Real:
 		e.Type = float
@@ -257,7 +260,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.raw(e.Args[0])
 		// A type that only holds what a struct stores has the same fields.
 		if t := e.Args[0].Type; t.Kind == core.Named && c.made[t.Name].of != nil && !c.carries(t) {
-			if of := c.made[t.Name].of; c.owner != of.name || !slices.ContainsFunc(c.prog.Type(t.Name).Logic[0].Fields, func(f core.Param) bool { return f.Name == e.Name }) {
+			if of := c.made[t.Name].of; c.owner != of.name || of.twins() || !slices.ContainsFunc(c.prog.Type(t.Name).Logic[0].Fields, func(f core.Param) bool { return f.Name == e.Name }) {
 				e.Args[0] = c.abstract(e.Args[0])
 			} else if c.inner != nil {
 				*c.inner = true

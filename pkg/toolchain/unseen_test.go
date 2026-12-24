@@ -216,3 +216,160 @@ impl run(x: int) -> int:
 		t.Errorf("a type that does not say that it keeps the law: %q", out)
 	}
 }
+
+// A type holds values that stand for others without a struct of its own.
+func TestPartsThatStandForOthers(t *testing.T) {
+	spec := `type Tally(seen: List[int]):
+    fn new() -> Tally:
+        ensure result.seen == []
+
+    fn push(mut self, x: int):
+        require 0 <= x < 1000 and len(self.seen) < 1000
+        ensure self.seen == old(self).seen + [x]
+
+    fn many(self) -> int:
+        ensure result == len(self.seen)
+
+interface Named:
+    fn name(self) -> int
+
+type State = Idle | Busy(work: Tally, id: int) | Ended(last: Option[Tally]) implements Named:
+    fn name(self) -> int:
+        return self.id if self is Busy else 0
+
+type Pair[T](one: T, tally: Tally)
+
+type Line(state: State, sent: int):
+    invariant 0 <= self.sent
+    fn new() -> Line:
+        ensure result == Line(Idle, 0)
+
+    fn start(mut self, id: int):
+        ensure self == Line(Busy(Tally([]), id), old(self).sent)
+
+    fn add(mut self, x: int):
+        require 0 <= x < 1000 and self.sent < 1000
+        require self.state is Ended or self.state is Idle or len(self.state.work.seen) < 1000
+        ensure self.sent == old(self).sent + 1
+        ensure (self.state is Busy) == (old(self).state is Busy)
+        ensure not (old(self).state is Busy) or self.state.work.seen == old(self).state.work.seen + [x]
+
+    fn stop(mut self):
+        ensure self.sent == old(self).sent
+        ensure not (self.state is Busy)
+        ensure not (old(self).state is Busy) or self.state == Ended(Some(old(self).state.work))
+
+fn count(s: State) -> int:
+    match s:
+        case Busy(w, _):
+            return len(w.seen)
+        case Ended(last):
+            return len(last.value.seen) if last is Some else 0
+        case Idle:
+            return 0
+
+fn nameOf[T: Named](x: T) -> int:
+    ensure result == x.name()
+
+fn run(n: int) -> int:
+    require 0 <= n < 1000
+    ensure result == 90332
+`
+	code := `struct Tally:
+    now: int
+    size: int
+    proof seen: List[int]
+    self = Tally(self.seen)
+    invariant 0 <= self.size == len(self.seen) and 0 <= self.now <= self.size * 1000
+
+    impl new() -> Tally:
+        return Tally(0, 0, [])
+
+    impl push(mut self, x: int):
+        self.now = (self.now + x) % 1000
+        self.size += 1
+        proof:
+            self.seen = self.seen + [x]
+
+    impl many(self) -> int:
+        return self.size
+
+struct Line:
+    impl new() -> Line:
+        return Line(Idle, 0)
+
+    impl start(mut self, id: int):
+        self.state = Busy(Tally.new(), id)
+
+    impl add(mut self, x: int):
+        self.sent += 1
+        state = self.state.replace(Idle)
+        match take state:
+            case Busy(w, id):
+                mut work = w
+                work.push(x)
+                self.state = Busy(work, id)
+            case Ended(w):
+                self.state = Ended(w)
+            case Idle:
+                pass
+
+    impl stop(mut self):
+        state = self.state.replace(Idle)
+        match take state:
+            case Busy(w, _):
+                self.state = Ended(Some(w))
+            case Ended(w):
+                self.state = Ended(w)
+            case Idle:
+                pass
+
+impl count(s: State) -> int:
+    match s:
+        case Busy(w, _):
+            return w.many()
+        case Ended(last):
+            match last:
+                case Some(w):
+                    return w.many()
+                case None:
+                    return 0
+        case Idle:
+            return 0
+
+impl nameOf[T: Named](x: T) -> int:
+    return x.name()
+
+impl run(n: int) -> int:
+    mut l = Line.new()
+    a = count(l.state)
+    l.start(9)
+    name = nameOf(l.state)
+    l.add(5)
+    l.add(n)
+    l.add(n)
+    b = count(l.state)
+    l.stop()
+    c = count(l.state)
+    p = Pair(l.state.clone(), Tally.new())
+    d = 2 if p.one is Ended and p.tally.many() == 0 else 1
+    return a + name * 10000 + b * 100 + c * 10 + d
+`
+	exe := program(t, code, spec, "run")
+	if out, err := output(t, exe, "7"); out != "90332\n" || err != nil {
+		t.Errorf("%q, %v", out, err)
+	}
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {
+		t.Error(d)
+	}
+}
+
+func TestOldIsForTheEnd(t *testing.T) {
+	ds := check(t, map[string]string{
+		"spec.sa": "fn cut(mut xs: List[int], n: int):\n    require n <= len(old(xs))\n    ensure len(xs) == 0\n",
+		"a.sa":    "impl cut(mut xs: List[int], n: int):\n    xs.clear()\n",
+	}).Diagnostics
+	if len(ds) == 0 || !strings.Contains(ds[0].Message, "leave out old") {
+		t.Error(ds)
+	}
+}

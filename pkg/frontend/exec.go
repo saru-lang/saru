@@ -529,7 +529,7 @@ func (c *checker) execMethod(e *core.Expr) {
 			if f = c.promisedFn(t, e.Name); f != nil && f.Proof {
 				core.Fail(e.Pos, "ghost", "%s is a law, so only proof can use it", e.Name)
 			}
-		} else if d := c.fns[c.made[t.Name].of.name+"."+e.Name]; d != nil && !d.Proof {
+		} else if d := c.methodOf(c.made[t.Name].of, e.Name); d != nil && !d.Proof {
 			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
 		}
 		if f != nil {
@@ -557,7 +557,7 @@ func (c *checker) ofType(e *core.Expr, t *core.Type) {
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		f = c.promisedFn(t, e.Name)
 	} else if m := c.made[t.Name]; t.Kind == core.Named && m.of != nil {
-		if d := c.fns[m.of.name+"."+e.Name]; d != nil {
+		if d := c.methodOf(m.of, e.Name); d != nil {
 			f = c.fn(d, m.args)
 		}
 	}

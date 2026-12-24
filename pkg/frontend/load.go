@@ -141,10 +141,10 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	for _, m := range order {
 		c.declareAll(m)
 	}
+	c.storable(order)
 	for _, m := range order {
 		c.lawsOfTypes(m)
 	}
-	c.storable(order)
 	c.definable(order)
 	c.selves(order)
 	for _, f := range first.fns {
@@ -601,7 +601,7 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		if f.Proof {
 			what = "proof"
 		}
-		g := c.fns[d.mod.full(d.Name+"."+f.Name)]
+		g := c.methodOf(c.types[d.mod.full(d.Name)], f.Name)
 		if g == nil && f.Proof {
 			g = c.fns[d.mod.full(strings.TrimSuffix(d.Name, stored)+"."+f.Name)]
 		}
