@@ -13,6 +13,24 @@ import (
 // than an instruction.
 var parts = map[string]func(c *Compiler){}
 
+func init() {
+	parts[ir.Skill+"std/crypto/sha256.compress"] = func(c *Compiler) { c.Compress() }
+	parts[ir.Skill+"std/crypto/aes.crossBlocks"] = func(c *Compiler) { c.CrossBlocks() }
+	parts[ir.Skill+"std/internal/ghash.addUp"] = func(c *Compiler) { c.AddUp() }
+}
+
+// skilled says whether the program asks what the processor can do.
+func (c *Compiler) skilled() bool {
+	for _, f := range c.funcs {
+		for _, b := range f.Blocks {
+			if slices.ContainsFunc(b.Values, func(v *ir.Value) bool { return v.Op == ir.Seed && v.Imm == 1 }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // asked writes what the program needs to call the system, and those functions.
 func (c *Compiler) asked() {
 	used := map[string]bool{}

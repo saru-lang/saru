@@ -1,0 +1,843 @@
+use std.encoding.binary
+use std.math.bits
+
+struct Key:
+    bytes: Bytes
+    schedule: Bytes
+
+    self = Key(self.bytes)
+    invariant self.schedule == stretched(self.bytes)
+
+    impl encrypt(self, s: Bytes) -> Bytes:
+        mut out: Bytes = []
+        out.reserve(16)
+        for i in range(16):
+            invariant len(out) == i and all(b == 0 for b in out)
+            out.push(0)
+        proof:
+            known(self.bytes)
+            whole(s)
+            before = out
+        crossBlocks(mut out, self.schedule, s, 1, self.bytes, s[:12], binary.big(s, 12, 4))
+        proof:
+            t = block(self.bytes, s)
+            assert all(out[i] == before[i] ^ t[i] for i in range(16)):
+                assert i // 16 == 0 and i % 16 == i
+            overZeros(before, t, out)
+        return out
+
+    impl crossed(self, nonce: Bytes, count: int, data: Bytes) -> Bytes:
+        proof:
+            known(self.bytes)
+        mut out = data.clone()
+        n = len(data) // 16
+        first = numberedC(nonce, count)
+        crossBlocks(mut out, self.schedule, first, n, self.bytes, nonce, count)
+        if len(data) % 16 > 0:
+            next = numberedC(nonce, count + n)
+            t = blockWith(self.schedule, next, self.bytes)
+            for i in range(16 * n, len(data)):
+                invariant len(out) == len(data)
+                invariant all(
+                    out[j] == data[j] ^ block(self.bytes, numbered(nonce, count + j // 16))[j % 16]
+                    for j in range(i)
+                )
+                invariant all(out[j] == data[j] for j in range(i, len(data)))
+                proof:
+                    bits.divided(i, 16, n, i - 16 * n)
+                out[i] = data[i] ^ t[i - 16 * n]
+        assert out
+            == [
+                data[i] ^ block(self.bytes, numbered(nonce, count + i // 16))[i % 16]
+                for i in range(len(data))
+            ]
+        return out
+
+    fn make(take bytes: Bytes, take schedule: Bytes) -> Key:
+        require len(bytes) == 16 or len(bytes) == 24 or len(bytes) == 32
+        require schedule == stretched(bytes)
+        ensure result == Key(bytes)
+        return Key(bytes, schedule)
+
+fn afterC(s: Bytes, w: Bytes, n: int) -> t: Bytes:
+    require len(s) == 16
+    require 0 <= n and 16 * (n + 1) <= len(w)
+    decreases n
+    ensure len(t) == 16
+    ensure t == after(s, w, n)
+    if n <= 0:
+        return addRoundKey(s, w, 0)
+    inner = afterC(s, w, n - 1)
+    proof:
+        assert inner == after(s, w, n - 1)
+    m1 = shiftRows(inner)
+    proof:
+        assert m1 == moved(inner)
+    m2 = mixColumns(m1)
+    proof:
+        assert m2 == mixed(m1)
+    res = addRoundKey(m2, w, 16 * n)
+    proof:
+        assert res == changed(mixed(moved(after(s, w, n - 1))), w, 16 * n)
+        assert after(s, w, n) == res
+    return res
+
+fn mixColumns(s: Bytes) -> t: Bytes:
+    require len(s) == 16
+    ensure len(t) == 16
+    ensure t == mixed(s)
+    mut out: Bytes = []
+    out.reserve(16)
+    for i in range(16):
+        invariant len(out) == i
+        invariant all(
+            out[j] == times(s[j], 2) ^ times(below(s, j, 1), 3) ^ below(s, j, 2) ^ below(s, j, 3)
+            for j in range(i)
+        )
+        a = s[i]
+        b1 = belowByte(s, i, 1)
+        b2 = belowByte(s, i, 2)
+        b3 = belowByte(s, i, 3)
+        proof:
+            assert 0 <= a and a < 256
+            assert 0 <= b1 and b1 < 256
+            assert 0 <= b2 and b2 < 256
+            assert 0 <= b3 and b3 < 256
+            timesStep(a, 1, 0)
+            timesOne(a)
+            xorZero(doubled(a))
+            assert times(a, 2) == doubled(a)
+            timesStep(b1, 1, 1)
+            timesOne(b1)
+            assert times(b1, 3) == doubled(b1) ^ b1
+        da = double8(a)
+        db1 = double8(b1)
+        tb = db1 ^ b1
+        proof:
+            assert tb == times(b1, 3)
+            assert da == times(a, 2)
+            bits.differFits(db1, b1)
+            assert 0 <= tb and tb < 256
+        v = da ^ tb ^ b2 ^ b3
+        proof:
+            bits.differFits(da, tb)
+            bits.differFits(da ^ tb, b2)
+            bits.differFits(da ^ tb ^ b2, b3)
+            assert 0 <= v and v < 256
+            assert v == times(s[i], 2) ^ times(below(s, i, 1), 3) ^ below(s, i, 2) ^ below(s, i, 3)
+            before = out
+        out.push(v)
+        proof:
+            assert out == before + [v]
+            assert [
+                times(s[j], 2) ^ times(below(s, j, 1), 3) ^ below(s, j, 2) ^ below(s, j, 3)
+                for j in range(i + 1)
+            ]
+                == [
+                    times(s[j], 2) ^ times(below(s, j, 1), 3) ^ below(s, j, 2) ^ below(s, j, 3)
+                    for j in range(i)
+                ]
+                    + [times(s[i], 2) ^ times(below(s, i, 1), 3) ^ below(s, i, 2) ^ below(s, i, 3)]
+            assert all(
+                out[j]
+                    == times(s[j], 2) ^ times(below(s, j, 1), 3) ^ below(s, j, 2) ^ below(s, j, 3)
+                for j in range(i + 1)
+            ):
+                if j < i:
+                    pass
+                else:
+                    assert j == i
+                    assert out[j] == v
+    return out
+
+fn belowByte(s: Bytes, i: int, n: int) -> int:
+    require len(s) == 16 and 0 <= i and i < 16 and 0 <= n and n <= 3
+    ensure 0 <= result and result < 256
+    ensure result == below(s, i, n)
+    idx = i // 4 * 4 + (i + n) % 4
+    proof:
+        assert 0 <= idx and idx < 16
+        assert below(s, i, n) == s[idx]
+    return s[idx]
+
+proof timesStep(x: int, q: int, b: int):
+    require 0 <= q and (b == 0 or b == 1)
+    ensure times(x, 2 * q + b) == doubled(times(x, q)) ^ (x if b == 1 else 0)
+    assert doubled(0) == 0
+    if q == 0 and b == 0:
+        assert 2 * q + b == 0
+        assert times(x, 0) == 0
+        assert doubled(times(x, 0)) == 0
+        xorZero(0)
+    else:
+        assert 2 * q + b > 0
+        bits.divided(2 * q + b, 2, q, b)
+        assert (2 * q + b) // 2 == q
+        assert (2 * q + b) % 2 == b
+        assert times(x, 2 * q + b)
+            == (doubled(times(x, q)) ^ x if (2 * q + b) % 2 == 1 else doubled(times(x, q)))
+        if b == 1:
+            assert (2 * q + b) % 2 == 1
+        else:
+            assert b == 0
+            assert (2 * q + b) % 2 == 0
+            xorZero(doubled(times(x, q)))
+
+proof timesOne(x: int):
+    require x >= 0
+    ensure times(x, 1) == x
+    assert times(x, 0) == 0
+    assert doubled(0) == 0
+    xorZero(x)
+    assert times(x, 1) == 0 ^ x
+
+proof xorZero(a: int):
+    ensure a ^ 0 == a
+    decreases a if a >= 0 else -a
+    if a == 0:
+        pass
+    elif a == -1:
+        pass
+    else:
+        xorZero(a // 2)
+        assert a ^ 0 == 2 * (a // 2) + (1 if a % 2 != 0 else 0)
+        assert a == 2 * (a // 2) + a % 2
+        assert a % 2 == 0 or a % 2 == 1
+
+fn double8(x: int) -> int:
+    require 0 <= x and x < 256
+    ensure 0 <= result and result < 256
+    ensure result == doubled(x)
+    v = (x << 1 ^ 0x1b * (x >> 7)) % 256
+    proof:
+        if x < 128:
+            assert x >> 7 == 0
+            assert x * 2 < 256
+            bits.divided(x * 2, 256, 0, x * 2)
+            assert doubled(x) == x * 2
+            xorZero(x * 2)
+            assert bits.differ(x * 2, 0) % 256 == x * 2
+        else:
+            assert x >> 7 == 1
+            bits.divided(x, 128, 1, x - 128)
+            assert x * 2 % 256 == (x - 128) * 2
+            assert doubled(x) == bits.differ(x * 2, 27) % 256
+            assert bits.differ(x * 2, 27 * 1) == bits.differ(x * 2, 27)
+        assert 0 <= x << 1 and x << 1 < 512
+        bits.differFits(x << 1, 0x1b * (x >> 7))
+        assert 0 <= (x << 1 ^ 0x1b * (x >> 7))
+        assert (x << 1 ^ 0x1b * (x >> 7)) % 256 < 256
+    return v
+
+fn shiftRows(s: Bytes) -> t: Bytes:
+    require len(s) == 16
+    ensure len(t) == 16
+    ensure t == moved(s)
+    mut out: Bytes = []
+    out.reserve(16)
+    for i in range(16):
+        invariant len(out) == i
+        invariant all(out[j] == other(s[(j + 4 * (j % 4)) % 16]) for j in range(i))
+        idx = (i + 4 * (i % 4)) % 16
+        proof:
+            assert 0 <= idx and idx < 16
+            assert 0 <= s[idx] and s[idx] < 256
+        v = sbox(s[idx])
+        proof:
+            before = out
+            assert v == other(s[idx])
+            assert v >= 0 and v < 256
+        out.push(v)
+        proof:
+            assert out == before + [v]
+            assert [other(s[(j + 4 * (j % 4)) % 16]) for j in range(i + 1)]
+                == [other(s[(j + 4 * (j % 4)) % 16]) for j in range(i)] + [other(s[idx])]
+            assert all(out[j] == other(s[(j + 4 * (j % 4)) % 16]) for j in range(i + 1))
+    return out
+
+fn sbox(x: int) -> int:
+    require 0 <= x and x < 256
+    ensure 0 <= result and result < 256
+    ensure result == other(x)
+    y = pow254(x)
+    t1 = rotl8(y, 1)
+    t2 = rotl8(y, 2)
+    t3 = rotl8(y, 3)
+    t4 = rotl8(y, 4)
+    v = y ^ t1 ^ t2 ^ t3 ^ t4 ^ 0x63
+    proof:
+        bits.differFits(y, t1)
+        bits.differFits(y ^ t1, t2)
+        bits.differFits(y ^ t1 ^ t2, t3)
+        bits.differFits(y ^ t1 ^ t2 ^ t3, t4)
+        bits.differFits(y ^ t1 ^ t2 ^ t3 ^ t4, 0x63)
+        assert 0 <= v and v < 256
+        assert other(x) == v
+    return v
+
+fn pow254(x: int) -> int:
+    require 0 <= x and x < 256
+    ensure 0 <= result and result < 256
+    ensure result == power(x, 254)
+    y1 = times8(1, x)
+    y3 = times8(times8(y1, y1), x)
+    y7 = times8(times8(y3, y3), x)
+    y15 = times8(times8(y7, y7), x)
+    y31 = times8(times8(y15, y15), x)
+    y63 = times8(times8(y31, y31), x)
+    y127 = times8(times8(y63, y63), x)
+    y254 = times8(y127, y127)
+    proof:
+        assert times(1, 1) == 1
+        assert power(x, 0) == 1
+        powerStep(x, 0, 1)
+        assert power(x, 1) == times(times(1, 1), x)
+        assert y1 == power(x, 1)
+        powerStep(x, 1, 1)
+        assert y3 == power(x, 3)
+        powerStep(x, 3, 1)
+        assert y7 == power(x, 7)
+        powerStep(x, 7, 1)
+        assert y15 == power(x, 15)
+        powerStep(x, 15, 1)
+        assert y31 == power(x, 31)
+        powerStep(x, 31, 1)
+        assert y63 == power(x, 63)
+        powerStep(x, 63, 1)
+        assert y127 == power(x, 127)
+        powerStep(x, 127, 0)
+        assert y254 == power(x, 254)
+    return y254
+
+fn times8(x: int, y: int) -> int:
+    require 0 <= x and x < 256 and 0 <= y and y < 256
+    ensure 0 <= result and result < 256
+    ensure result == times(x, y)
+    mut r = 0
+    for k in range(8):
+        invariant 0 <= r and r < 256
+        invariant r == times(x, y >> (8 - k))
+        i = 7 - k
+        bit = (y >> i) % 2
+        proof:
+            before = r
+            assert before == times(x, y >> (8 - k))
+            shiftStep(y, 8 - k)
+            assert y >> i == 2 * (y >> (8 - k)) + bit
+            assert 0 <= y >> (8 - k)
+            timesStep(x, y >> (8 - k), bit)
+            if bit == 1:
+                assert x * bit == x
+            else:
+                assert x * bit == 0
+        r = double8(r) ^ x * bit
+        proof:
+            assert r == times(x, y >> i)
+            assert r == times(x, y >> (7 - k))
+            assert 7 - k == 8 - (k + 1)
+            assert 0 <= r and r < 256
+    proof:
+        shiftZero(y)
+    return r
+
+proof shiftStep(y: int, q: int):
+    require y >= 0 and q >= 1
+    ensure y >> (q - 1) == 2 * (y >> q) + (y >> (q - 1)) % 2
+    bits.twoAdds(q - 1, 1)
+    assert bits.two(q) == 2 * bits.two(q - 1)
+    divMul(y, bits.two(q - 1), 2)
+    assert y >> q == (y >> (q - 1)) // 2
+    bits.divided(y >> (q - 1), 2, (y >> (q - 1)) // 2, (y >> (q - 1)) % 2)
+    assert y >> (q - 1) == 2 * (y >> q) + (y >> (q - 1)) % 2
+
+proof divMul(x: int, a: int, b: int):
+    require x >= 0 and a > 0 and b > 0
+    ensure (x // a) // b == x // (a * b)
+    q = x // a
+    r = x % a
+    bits.divided(x, a, q, r)
+    q2 = q // b
+    r2 = q % b
+    bits.divided(q, b, q2, r2)
+    assert x == a * (b * q2 + r2) + r
+    assert x == a * b * q2 + (a * r2 + r)
+    assert 0 <= r2 and r2 < b and 0 <= r and r < a
+    assert 0 <= a * r2 + r and a * r2 + r < a * b
+    bits.divided(x, a * b, q2, a * r2 + r)
+
+proof shiftZero(y: int):
+    require y >= 0
+    ensure y >> 0 == y
+    bits.divided(y, 1, y, 0)
+
+proof powerStep(x: int, q: int, b: int):
+    require 0 <= q and (b == 0 or b == 1)
+    ensure power(x, 2 * q + b)
+        == (
+            times(times(power(x, q), power(x, q)), x) if b == 1 else times(power(x, q), power(x, q))
+        )
+    if q == 0 and b == 0:
+        assert 2 * q + b == 0
+        assert power(x, 0) == 1
+        assert times(1, 1) == 1
+    else:
+        assert 2 * q + b > 0
+        bits.divided(2 * q + b, 2, q, b)
+        assert (2 * q + b) // 2 == q
+        assert (2 * q + b) % 2 == b
+        assert power(x, 2 * q + b)
+            == (
+                times(times(power(x, q), power(x, q)), x)
+                    if (2 * q + b) % 2 == 1
+                    else times(power(x, q), power(x, q))
+            )
+
+fn rotl8(x: int, n: int) -> int:
+    require 0 <= x and x < 256 and 1 <= n and n <= 7
+    ensure 0 <= result and result < 256
+    ensure result == turned(x, n)
+    v = (x << n | x >> 8 - n) % 256
+    proof:
+        bits.twoAdds(n, 8 - n)
+        assert x << n >= 0
+        assert x >> 8 - n >= 0
+        bits.eitherFits(x << n, x >> 8 - n)
+        assert v >= 0 and v < 256
+        assert turned(x, n) == v
+    return v
+
+fn addRoundKey(s: Bytes, k: Bytes, at: int) -> t: Bytes:
+    require len(s) == 16 and 0 <= at and at + 16 <= len(k)
+    ensure len(t) == 16
+    ensure t == changed(s, k, at)
+    mut out: Bytes = []
+    out.reserve(16)
+    for i in range(16):
+        invariant len(out) == i
+        invariant all(out[j] == s[j] ^ k[at + j] for j in range(i))
+        proof:
+            assert 0 <= s[i] and s[i] < 256
+            assert 0 <= k[at + i] and k[at + i] < 256
+            bits.differFits(s[i], k[at + i])
+        v = s[i] ^ k[at + i]
+        proof:
+            assert 0 <= v and v < 256
+            before = out
+        out.push(v)
+        proof:
+            assert out == before + [v]
+            assert [s[j] ^ k[at + j] for j in range(i + 1)]
+                == [s[j] ^ k[at + j] for j in range(i)] + [s[i] ^ k[at + i]]
+            assert all(out[j] == s[j] ^ k[at + j] for j in range(i + 1))
+    return out
+
+proof divAtMost(a: int, b: int, k: int):
+    require 0 <= a and a <= b and k >= 1
+    ensure a // k <= b // k
+    bits.divided(a, k, a // k, a % k)
+    bits.divided(b, k, b // k, b % k)
+    if a // k > b // k:
+        assert a // k >= b // k + 1
+        assert k * (a // k) >= k * (b // k + 1)
+        assert k * (b // k + 1) == k * (b // k) + k
+        assert k * (b // k) + k > b
+        assert a >= k * (a // k)
+        assert a > b
+
+fn numberedC(nonce: Bytes, n: int) -> s: Bytes:
+    require len(nonce) == 12 and 0 <= n and n < 0x100000000
+    ensure len(s) == 16
+    ensure s == numbered(nonce, n)
+    mut out = nonce.clone()
+    proof:
+        assert out == nonce
+        assert nonce[:12] == nonce
+        assert n // 0x1000000 >= 0 and n // 0x1000000 % 256 < 256
+        assert n // 0x10000 >= 0 and n // 0x10000 % 256 < 256
+        assert n // 0x100 >= 0 and n // 0x100 % 256 < 256
+        assert n % 256 < 256
+        b0 = out
+    out.push(n // 0x1000000 % 256)
+    proof:
+        assert out == b0 + [n // 0x1000000 % 256]
+        b1 = out
+    out.push(n // 0x10000 % 256)
+    proof:
+        assert out == b1 + [n // 0x10000 % 256]
+        assert out == nonce + [n // 0x1000000 % 256, n // 0x10000 % 256]
+        b2 = out
+    out.push(n // 0x100 % 256)
+    proof:
+        assert out == b2 + [n // 0x100 % 256]
+        assert out == nonce + [n // 0x1000000 % 256, n // 0x10000 % 256, n // 0x100 % 256]
+        b3 = out
+    out.push(n % 256)
+    proof:
+        assert out == b3 + [n % 256]
+        assert out == nonce + [n // 0x1000000 % 256, n // 0x10000 % 256, n // 0x100 % 256, n % 256]
+        assert numbered(nonce, n) == out
+    return out
+
+proof modShift(x: int, k: int):
+    require x >= 0 and k >= 1
+    ensure (x + k) % k == x % k
+    bits.divided(x, k, x // k, x % k)
+    assert x + k == k * (x // k + 1) + x % k
+    bits.divided(x + k, k, x // k + 1, x % k)
+
+impl key(take bytes: Bytes) -> Key:
+    w = stretchedC(bytes)
+    proof:
+        assert w == stretched(bytes)
+    return Key.make(bytes, w)
+
+fn stretchedC(key: Bytes) -> w: Bytes:
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    ensure len(w) == 4 * (4 * rounds(key) + 4)
+    ensure w == stretched(key)
+    proof:
+        assert 4 * (4 * rounds(key) + 4) == 4 * (4 * rounds(key) + 4)
+    return wordsC(key, 4 * rounds(key) + 4)
+
+fn wordsC(kb: Bytes, n: int) -> out: Bytes:
+    require len(kb) == 16 or len(kb) == 24 or len(kb) == 32
+    require 0 <= n and n <= 4 * rounds(kb) + 4
+    decreases n
+    ensure len(out) == 4 * n
+    ensure out == words(kb, n)
+    if n <= 0:
+        assert words(kb, 0) == []
+        return []
+    prev = wordsC(kb, n - 1)
+    kw = len(kb) // 4
+    i = n - 1
+    proof:
+        assert prev == words(kb, n - 1)
+        assert len(prev) == 4 * (n - 1)
+        assert kw == 4 or kw == 6 or kw == 8
+        assert rounds(kb) == len(kb) // 4 + 6
+    if i < kw:
+        proof:
+            assert 4 * i + 3 < len(kb)
+            assert words(kb, n) == prev + [kb[4 * i], kb[4 * i + 1], kb[4 * i + 2], kb[4 * i + 3]]
+        return appended(prev, kb[4 * i], kb[4 * i + 1], kb[4 * i + 2], kb[4 * i + 3])
+    a = prev[4 * i - 4]
+    b = prev[4 * i - 3]
+    c = prev[4 * i - 2]
+    d = prev[4 * i - 1]
+    j = 4 * (i - kw)
+    proof:
+        assert 0 <= a and a < 256
+        assert 0 <= b and b < 256
+        assert 0 <= c and c < 256
+        assert 0 <= d and d < 256
+        assert 0 <= j and j + 3 < len(prev)
+        assert 0 <= prev[j] and prev[j] < 256
+        assert 0 <= prev[j + 1] and prev[j + 1] < 256
+        assert 0 <= prev[j + 2] and prev[j + 2] < 256
+        assert 0 <= prev[j + 3] and prev[j + 3] < 256
+    if i % kw == 0:
+        e = i // kw - 1
+        proof:
+            assert e >= 0
+            divLeSelf(i, kw)
+            assert e <= i
+            assert i <= n
+            assert n <= 4 * rounds(kb) + 4
+            divLeSelf(len(kb), 4)
+            assert rounds(kb) <= len(kb) + 6
+            assert n <= 4 * (len(kb) + 6) + 4
+            assert n <= 156
+            assert e < 256
+        sb = sbox(b)
+        sc = sbox(c)
+        sd = sbox(d)
+        sa = sbox(a)
+        p = pow2(e)
+        proof:
+            assert sb == other(b) and sc == other(c) and sd == other(d) and sa == other(a)
+            assert p == power(2, e)
+            bits.differFits(prev[j], sb)
+            bits.differFits(prev[j] ^ sb, p)
+            bits.differFits(prev[j + 1], sc)
+            bits.differFits(prev[j + 2], sd)
+            bits.differFits(prev[j + 3], sa)
+        x0 = prev[j] ^ sb ^ p
+        x1 = prev[j + 1] ^ sc
+        x2 = prev[j + 2] ^ sd
+        x3 = prev[j + 3] ^ sa
+        proof:
+            assert 0 <= x0 and x0 < 256
+            assert 0 <= x1 and x1 < 256
+            assert 0 <= x2 and x2 < 256
+            assert 0 <= x3 and x3 < 256
+            assert words(kb, n)
+                == prev
+                    + [
+                        prev[j] ^ other(b) ^ power(2, e),
+                        prev[j + 1] ^ other(c),
+                        prev[j + 2] ^ other(d),
+                        prev[j + 3] ^ other(a)
+                    ]
+        return appended(prev, x0, x1, x2, x3)
+    if kw == 8 and i % kw == 4:
+        sa = sbox(a)
+        sb = sbox(b)
+        sc = sbox(c)
+        sd = sbox(d)
+        proof:
+            assert sa == other(a) and sb == other(b) and sc == other(c) and sd == other(d)
+            bits.differFits(prev[j], sa)
+            bits.differFits(prev[j + 1], sb)
+            bits.differFits(prev[j + 2], sc)
+            bits.differFits(prev[j + 3], sd)
+        x0 = prev[j] ^ sa
+        x1 = prev[j + 1] ^ sb
+        x2 = prev[j + 2] ^ sc
+        x3 = prev[j + 3] ^ sd
+        proof:
+            assert 0 <= x0 and x0 < 256
+            assert 0 <= x1 and x1 < 256
+            assert 0 <= x2 and x2 < 256
+            assert 0 <= x3 and x3 < 256
+            assert words(kb, n)
+                == prev
+                    + [
+                        prev[j] ^ other(a),
+                        prev[j + 1] ^ other(b),
+                        prev[j + 2] ^ other(c),
+                        prev[j + 3] ^ other(d)
+                    ]
+        return appended(prev, x0, x1, x2, x3)
+    proof:
+        bits.differFits(prev[j], a)
+        bits.differFits(prev[j + 1], b)
+        bits.differFits(prev[j + 2], c)
+        bits.differFits(prev[j + 3], d)
+        assert 0 <= prev[j] ^ a and prev[j] ^ a < 256
+        assert 0 <= prev[j + 1] ^ b and prev[j + 1] ^ b < 256
+        assert 0 <= prev[j + 2] ^ c and prev[j + 2] ^ c < 256
+        assert 0 <= prev[j + 3] ^ d and prev[j + 3] ^ d < 256
+        assert words(kb, n)
+            == prev + [prev[j] ^ a, prev[j + 1] ^ b, prev[j + 2] ^ c, prev[j + 3] ^ d]
+    return appended(prev, prev[j] ^ a, prev[j + 1] ^ b, prev[j + 2] ^ c, prev[j + 3] ^ d)
+
+fn appended(w: Bytes, a: int, b: int, c: int, d: int) -> r: Bytes:
+    require 0 <= a and a < 256 and 0 <= b and b < 256 and 0 <= c and c < 256 and 0 <= d and d < 256
+    ensure len(r) == len(w) + 4
+    ensure r == w + [a, b, c, d]
+    mut out = w.clone()
+    proof:
+        assert out == w
+        b1 = out
+    out.push(a)
+    proof:
+        assert out == b1 + [a]
+        assert out == w + [a]
+        b2 = out
+    out.push(b)
+    proof:
+        assert out == b2 + [b]
+        assert out == w + [a, b]
+        b3 = out
+    out.push(c)
+    proof:
+        assert out == b3 + [c]
+        assert out == w + [a, b, c]
+        b4 = out
+    out.push(d)
+    proof:
+        assert out == b4 + [d]
+        assert out == w + [a, b, c, d]
+    return out
+
+proof divLeSelf(a: int, b: int):
+    require a >= 0 and b >= 1
+    ensure a // b <= a
+    bits.divided(a, b, a // b, a % b)
+    assert a == b * (a // b) + a % b
+    assert a >= a // b
+
+fn pow2(e: int) -> int:
+    require 0 <= e and e < 256
+    ensure 0 <= result and result < 256
+    ensure result == power(2, e)
+    mut r = 1
+    for k in range(8):
+        invariant 0 <= r and r < 256
+        invariant r == power(2, e >> (8 - k))
+        i = 7 - k
+        bit = (e >> i) % 2
+        proof:
+            before = r
+            assert before == power(2, e >> (8 - k))
+            shiftStep(e, 8 - k)
+            assert e >> i == 2 * (e >> (8 - k)) + bit
+            assert 0 <= e >> (8 - k)
+            powerStep(2, e >> (8 - k), bit)
+            assert times(before, before) == times(power(2, e >> (8 - k)), power(2, e >> (8 - k)))
+            if bit == 0:
+                assert times(before, before) == power(2, e >> i)
+            else:
+                assert times(times(before, before), 2) == power(2, e >> i)
+            assert 1 + bit == 1 or 1 + bit == 2
+        sq = times8(r, r)
+        r = times8(sq, 1 + bit)
+        proof:
+            assert sq == times(before, before)
+            if bit == 0:
+                assert sq == power(2, e >> i)
+                assert times(sq, 1) == sq
+            else:
+                assert times(sq, 2) == power(2, e >> i)
+            assert r == power(2, e >> i)
+            assert r == power(2, e >> (7 - k))
+            assert 7 - k == 8 - (k + 1)
+            assert 0 <= r and r < 256
+    proof:
+        shiftZero(e)
+    return r
+
+
+fn blockWith(w: view Bytes, s: Bytes, proof key: Bytes) -> t: Bytes:
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require len(s) == 16 and w == stretched(key)
+    ensure len(t) == 16
+    ensure t == block(key, s)
+    n = len(w) // 16 - 1
+    proof:
+        assert len(w) == 4 * (4 * rounds(key) + 4)
+        assert n == rounds(key)
+        assert n == len(key) // 4 + 6
+        assert n >= 10
+        assert len(w) == 4 * (4 * n + 4)
+        assert 16 * (n - 1 + 1) <= len(w)
+    a0 = afterC(s, w, n - 1)
+    proof:
+        assert a0 == after(s, w, n - 1)
+    m = shiftRows(a0)
+    proof:
+        assert m == moved(after(s, w, n - 1))
+    res = addRoundKey(m, w, 16 * n)
+    proof:
+        assert res == changed(moved(after(s, w, n - 1)), w, 16 * n)
+        assert block(key, s) == res
+    return res
+
+# Changes the first n blocks of out as Key.crossed does, where the key is
+# stretched already and start has the first number. The compiler puts the
+# instructions of the processor for that in its place, if there are any.
+fn crossBlocks(
+    mut out: view Bytes, w: view Bytes, start: view Bytes, n: int,
+    proof key: Bytes, proof nonce: Bytes, proof count: int
+):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require w == stretched(key) and len(w) == 4 * (4 * rounds(key) + 4)
+    require len(start) == 16 and start == numbered(nonce, count) and len(nonce) == 12
+    require 0 <= n and 16 * n <= len(out) and 0 <= count < 0x100000000 and count + n <= 0x100000000
+    ensure len(out) == len(old(out))
+    ensure all(
+        out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
+        for i in range(16 * n)
+    )
+    ensure all(out[i] == old(out)[i] for i in range(16 * n, len(out)))
+    ensure n == 0 or all(0 <= b < 256 for b in block(key, start))
+    base = start[:12].own()
+    first = binary.big32(start, 12)
+    proof:
+        numberBack(nonce, count)
+        assert first == count
+    for k in range(n):
+        invariant len(out) == len(old(out))
+        invariant all(
+            out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
+            for i in range(16 * k)
+        )
+        invariant all(out[i] == old(out)[i] for i in range(16 * k, len(out)))
+        invariant k == 0 or all(0 <= b < 256 for b in block(key, start))
+        s = numberedC(base, first + k)
+        assert s == numbered(nonce, count + k)
+        t = blockWith(w, s, key)
+        proof:
+            if k == 0:
+                assert s == start
+                assert all(0 <= b < 256 for b in t)
+        for j in range(16):
+            invariant len(out) == len(old(out))
+            invariant all(
+                out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
+                for i in range(16 * k + j)
+            )
+            invariant all(out[i] == old(out)[i] for i in range(16 * k + j, len(out)))
+            proof:
+                bits.divided(16 * k + j, 16, k, j)
+            out[16 * k + j] = out[16 * k + j] ^ t[j]
+
+proof numberBack(nonce: Bytes, n: int):
+    require len(nonce) == 12 and 0 <= n < 0x100000000
+    ensure binary.big(numbered(nonce, n), 12, 4) == n and numbered(nonce, n)[:12] == nonce
+    s = numbered(nonce, n)
+    lastFour(s)
+    q = n // 256
+    p = q // 256
+    o = p // 256
+    bits.divided(n, 256, q, n % 256)
+    bits.divided(q, 256, p, q % 256)
+    bits.divided(p, 256, o, p % 256)
+    bits.divided(n, 0x10000, p, q % 256 * 256 + n % 256)
+    bits.divided(n, 0x1000000, o, (p % 256 * 256 + q % 256) * 256 + n % 256)
+    bits.divided(o, 256, 0, o)
+    assert s[12] == o and s[13] == p % 256 and s[14] == q % 256 and s[15] == n % 256
+
+proof lastFour(s: Bytes):
+    require len(s) == 16
+    ensure binary.big(s, 12, 4) == 256 * (256 * (256 * s[12] + s[13]) + s[14]) + s[15]
+    assert binary.big(s, 12, 1) == s[12]
+    assert binary.big(s, 12, 2) == 256 * s[12] + s[13]
+    assert binary.big(s, 12, 3) == 256 * (256 * s[12] + s[13]) + s[14]
+
+proof whole(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure numbered(s[:12], binary.big(s, 12, 4)) == s
+    ensure 0 <= binary.big(s, 12, 4) < 0x100000000
+    lastFour(s)
+    n = binary.big(s, 12, 4)
+    a = s[12]
+    b = s[13]
+    c = s[14]
+    d = s[15]
+    bits.divided(n, 0x100, 256 * (256 * a + b) + c, d)
+    bits.divided(n, 0x10000, 256 * a + b, 256 * c + d)
+    bits.divided(n, 0x1000000, a, 256 * (256 * b + c) + d)
+    bits.divided(256 * (256 * a + b) + c, 256, 256 * a + b, c)
+    bits.divided(256 * a + b, 256, a, b)
+    bits.divided(a, 256, 0, a)
+    t = numbered(s[:12], n)
+    assert all(t[i] == s[i] for i in range(16)):
+        if i >= 12:
+            assert t[i] == [a, b, c, d][i - 12]
+
+proof known(key: Bytes):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    ensure len(stretched(key)) == 4 * (4 * rounds(key) + 4)
+
+proof zeroGives(x: int):
+    require x >= 0
+    ensure bits.differ(0, x) == x
+    decreases x
+    if x > 0:
+        zeroGives(x // 2)
+
+proof overZeros(zeros: Bytes, t: Bytes, out: Bytes):
+    require len(zeros) == 16 and len(t) == 16 and len(out) == 16
+    require all(z == 0 for z in zeros) and all(0 <= b < 256 for b in t)
+    require all(out[i] == zeros[i] ^ t[i] for i in range(16))
+    ensure out == t
+    assert all(out[i] == t[i] for i in range(16)):
+        assert zeros[i] == 0
+        zeroGives(t[i])
+    alike(out, t)
+
+proof alike(a: Bytes, b: Bytes):
+    require len(a) == 16 and len(b) == 16 and all(a[i] == b[i] for i in range(16))
+    ensure a == b

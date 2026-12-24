@@ -1,0 +1,56 @@
+package ir
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// What only some processors have instructions for. Each is a bit of the word
+// that a Seed with Imm 1 gives.
+const (
+	SkillSHA256 = 1 << iota
+	SkillAES    // with the products that GCM needs
+)
+
+// Skill is ahead of the names of the parts of the runtime that use these.
+const Skill = inner + "skills."
+
+// skilled lists functions of the standard library that such instructions do
+// many times faster. They only change lists that they are lent. What they do is
+// proved, and the parts of the runtime do the same.
+var skilled = map[string]int64{
+	"std/crypto/sha256.compress": SkillSHA256,
+	"std/crypto/aes.crossBlocks": SkillAES,
+	"std/internal/ghash.addUp":   SkillAES,
+}
+
+// skill calls the part of the runtime that does the work of f, or f itself on a
+// processor without the instructions, and says whether there is such a part.
+func (l *lowering) skill(f *core.Fn, in [][]*Value) bool {
+	name := f.Module + "." + f.Name[strings.LastIndexByte(f.Name, '.')+1:]
+	bit := skilled[name]
+	if bit == 0 {
+		return false
+	}
+	quick := func() {
+		call := l.emit(Call, 0, slices.Concat(in...)...)
+		call.Sym = "." + Skill + name
+		l.wrote(f, call)
+	}
+	if l.target == core.MacOS {
+		quick() // all of these machines can
+		return true
+	}
+	yes, no, end := l.block(), l.block(), l.block()
+	l.branch(l.op(And, l.emit(Seed, 1), l.num(bit)), yes, no)
+	l.begin(yes)
+	quick()
+	l.jump(end)
+	l.begin(no)
+	l.invoke(f, in)
+	l.jump(end)
+	l.begin(end)
+	return true
+}

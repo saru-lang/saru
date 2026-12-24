@@ -1,0 +1,118 @@
+# The block cipher AES, after FIPS 197, with keys of 16, 24 and 32 bytes. What
+# the code does, and how long that takes, must not depend on the key or on what
+# is encrypted.
+
+# A byte is a sum of powers of X, with a bit for each, and X**8 is
+# X**4 + X**3 + X + 1. This is x times X, and then x times y.
+private fn doubled(x: int) -> int:
+    return (x << 1 ^ 0x1b) % 256 if x >= 128 else x << 1
+
+private fn times(x: int, y: int) -> int:
+    decreases y
+    if y <= 0:
+        return 0
+    z = doubled(times(x, y // 2))
+    return z ^ x if y % 2 == 1 else z
+
+private fn power(x: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1
+    half = power(x, n // 2)
+    square = times(half, half)
+    return times(square, x) if n % 2 == 1 else square
+
+# x turned n places to the left within 8 bits.
+private fn turned(x: int, n: int) -> int:
+    return (x << n | x >> 8 - n) % 256
+
+# What takes the place of a byte. 1 is power(x, 255) for all x but 0.
+private fn other(x: int) -> int:
+    y = power(x, 254)
+    return y ^ turned(y, 1) ^ turned(y, 2) ^ turned(y, 3) ^ turned(y, 4) ^ 0x63
+
+# The 16 bytes of a block are the four columns of a table, one after the other.
+# Each byte gives way to another one, and row n moves n places to the left.
+private fn moved(s: Bytes) -> t: Bytes:
+    ensure len(t) == 16
+    return [other(s[(i + 4 * (i % 4)) % 16]) for i in range(16)]
+
+# The byte n places below the byte i, in the same column.
+private fn below(s: Bytes, i: int, n: int) -> int:
+    return s[i // 4 * 4 + (i + n) % 4]
+
+private fn mixed(s: Bytes) -> t: Bytes:
+    ensure len(t) == 16
+    return [times(s[i], 2) ^ times(below(s, i, 1), 3) ^ below(s, i, 2) ^ below(s, i, 3) for i in range(16)]
+
+private fn changed(s: Bytes, k: Bytes, at: int) -> t: Bytes:
+    ensure len(t) == 16
+    return [s[i] ^ k[at + i] for i in range(16)]
+
+# The first n words of 4 bytes that a key is stretched to.
+private fn words(key: Bytes, n: int) -> w: Bytes:
+    decreases n
+    ensure n < 0 or len(w) == 4 * n
+    if n <= 0:
+        return []
+    w = words(key, n - 1)
+    size = len(key) // 4
+    i = n - 1
+    if i < size:
+        return w + [key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]
+    a = w[4 * i - 4]
+    b = w[4 * i - 3]
+    c = w[4 * i - 2]
+    d = w[4 * i - 1]
+    j = 4 * (i - size)
+    if i % size == 0:
+        return w + [w[j] ^ other(b) ^ power(2, i // size - 1), w[j + 1] ^ other(c), w[j + 2] ^ other(d), w[j + 3] ^ other(a)]
+    if size == 8 and i % size == 4:
+        return w + [w[j] ^ other(a), w[j + 1] ^ other(b), w[j + 2] ^ other(c), w[j + 3] ^ other(d)]
+    return w + [w[j] ^ a, w[j + 1] ^ b, w[j + 2] ^ c, w[j + 3] ^ d]
+
+private fn rounds(key: Bytes) -> int:
+    return len(key) // 4 + 6
+
+private fn stretched(key: Bytes) -> Bytes:
+    return words(key, 4 * rounds(key) + 4)
+
+# The block after n rounds that are not the last one.
+private fn after(s: Bytes, w: Bytes, n: int) -> t: Bytes:
+    decreases n
+    ensure len(t) == 16
+    if n <= 0:
+        return changed(s, w, 0)
+    return changed(mixed(moved(after(s, w, n - 1))), w, 16 * n)
+
+fn block(key: Bytes, s: Bytes) -> t: Bytes:
+    ensure len(t) == 16
+    w = stretched(key)
+    n = rounds(key)
+    return changed(moved(after(s, w, n - 1)), w, 16 * n)
+
+# A key that is ready for use, made from its bytes.
+type Key(bytes: Bytes):
+    invariant len(self.bytes) == 16 or len(self.bytes) == 24 or len(self.bytes) == 32
+
+    fn encrypt(self, s: Bytes) -> Bytes:
+        require len(s) == 16
+        return block(self.bytes, s)
+
+    # Encrypts data, and decrypts what was encrypted, with the blocks that the
+    # nonce gives with the numbers from count on behind it. One key must never
+    # take the same nonce and number twice.
+    fn crossed(self, nonce: Bytes, count: int, data: Bytes) -> Bytes:
+        require len(nonce) == 12 and 0 <= count and count + len(data) // 16 < 0x100000000
+        return stream(self.bytes, nonce, count, data)
+
+private fn numbered(nonce: Bytes, n: int) -> Bytes:
+    return nonce[:12] + [n // 0x1000000 % 256, n // 0x10000 % 256, n // 0x100 % 256, n % 256]
+
+fn stream(key: Bytes, nonce: Bytes, count: int, data: Bytes) -> t: Bytes:
+    ensure len(t) == len(data)
+    return [data[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16] for i in range(len(data))]
+
+fn key(bytes: Bytes) -> Key:
+    require len(bytes) == 16 or len(bytes) == 24 or len(bytes) == 32
+    return Key(bytes)

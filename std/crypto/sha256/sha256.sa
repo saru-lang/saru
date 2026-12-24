@@ -111,35 +111,80 @@ fn oneBlock(mut w: view List[u32], keys: view List[u32], s: State, data: view By
         a = na
     return State((s.a + a) % wordRange, (s.b + b) % wordRange, (s.c + c) % wordRange, (s.d + d) % wordRange, (s.e + e) % wordRange, (s.f + f) % wordRange, (s.g + g) % wordRange, (s.h + h) % wordRange)
 
-impl sha256(data: Bytes) -> Bytes:
+fn stateOf(s: List[int]) -> State:
+    require len(s) == 8
+    return State(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+
+fn blocksFrom(s: State, data: Bytes, at: int, n: int) -> State:
+    decreases n
+    if n <= 0:
+        return s
+    t = blocksFrom(s, data, at, n - 1)
+    return add(t, steps(t, schedule(data[at + 64 * (n - 1):at + 64 * n], 64), 64))
+
+# Adds count blocks from at on to a state. The compiler puts the instructions
+# of the processor for that in its place, if there are any.
+fn compress(mut s: view List[u32], data: view Bytes, at: int, count: int):
+    require len(s) == 8 and 0 <= at and 0 <= count and at + 64 * count <= len(data)
+    ensure len(s) == 8 and stateOf(s) == blocksFrom(stateOf(old(s)), data, at, count)
     keys = keysTable()
     mut w: List[u32] = []
     w.reserve(64)
     for i in range(64):
         invariant len(w) == i
         w.push(0)
+    mut st = State(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+    for i in range(count):
+        invariant len(w) == 64 and st == blocksFrom(stateOf(old(s)), data, at, i)
+        st = oneBlock(mut w, keys, st, data, at + 64 * i)
+    s[0] = st.a
+    s[1] = st.b
+    s[2] = st.c
+    s[3] = st.d
+    s[4] = st.e
+    s[5] = st.f
+    s[6] = st.g
+    s[7] = st.h
+
+proof wholeBlocks(p: Bytes, data: Bytes, n: int):
+    require 0 <= n and 64 * n <= len(data) and 64 * n <= len(p) and p[:64 * n] == data[:64 * n]
+    ensure blocks(p, n) == blocksFrom(first(), data, 0, n)
+    decreases n
+    if n > 0:
+        assert p[:64 * (n - 1)] == p[:64 * n][:64 * (n - 1)]
+        assert data[:64 * (n - 1)] == data[:64 * n][:64 * (n - 1)]
+        wholeBlocks(p, data, n - 1)
+        assert p[64 * (n - 1):64 * n] == p[:64 * n][64 * (n - 1):]
+        assert data[64 * (n - 1):64 * n] == data[:64 * n][64 * (n - 1):]
+
+proof restBlocks(p: Bytes, whole: int, rest: Bytes, n: int):
+    require 0 <= whole and 0 <= n and 64 * n <= len(rest) and p[64 * whole:] == rest
+    ensure blocks(p, whole + n) == blocksFrom(blocks(p, whole), rest, 0, n)
+    decreases n
+    if n > 0:
+        restBlocks(p, whole, rest, n - 1)
+        assert p[64 * (whole + n - 1):64 * (whole + n)] == rest[64 * (n - 1):64 * n]
+
+impl sha256(data: Bytes) -> Bytes:
+    whole = len(data) // 64
+    mut st: List[u32] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ]
+    compress(mut st, data, 0, whole)
+    rest = padding.rest(data, 64)
     proof:
         p = padding.padded(data, 64)
-    whole = len(data) // 64
-    mut st = State(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19)
-    for i in range(whole):
-        invariant len(w) == 64 and st == blocks(p, i)
-        invariant 0 <= st.a < wordRange and 0 <= st.b < wordRange and 0 <= st.c < wordRange and 0 <= st.d < wordRange
-        invariant 0 <= st.e < wordRange and 0 <= st.f < wordRange and 0 <= st.g < wordRange and 0 <= st.h < wordRange
-        assert p[64 * i:64 * (i + 1)] == data[64 * i:64 * i + 64]
-        st = oneBlock(mut w, keys, st, data, 64 * i)
-    rest = padding.rest(data, 64)
-    for i in range(len(rest) // 64):
-        invariant len(w) == 64 and st == blocks(p, whole + i)
-        st = oneBlock(mut w, keys, st, rest, 64 * i)
+        wholeBlocks(p, data, whole)
+        restBlocks(p, whole, rest, len(rest) // 64)
+    compress(mut st, rest, 0, len(rest) // 64)
     mut out: Bytes = []
     out.reserve(32)
-    binary.putBig32(mut out, st.a)
-    binary.putBig32(mut out, st.b)
-    binary.putBig32(mut out, st.c)
-    binary.putBig32(mut out, st.d)
-    binary.putBig32(mut out, st.e)
-    binary.putBig32(mut out, st.f)
-    binary.putBig32(mut out, st.g)
-    binary.putBig32(mut out, st.h)
+    binary.putBig32(mut out, st[0])
+    binary.putBig32(mut out, st[1])
+    binary.putBig32(mut out, st[2])
+    binary.putBig32(mut out, st[3])
+    binary.putBig32(mut out, st[4])
+    binary.putBig32(mut out, st[5])
+    binary.putBig32(mut out, st[6])
+    binary.putBig32(mut out, st[7])
     return out

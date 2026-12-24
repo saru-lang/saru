@@ -1,0 +1,134 @@
+use std.encoding.binary
+use std.internal.padding
+use std.math.bits
+
+impl turned(x: int, n: int) -> int:
+    proof:
+        bits.twoGrows(n, 31)
+    return (x << n | x >> 32 - n) % wordRange
+
+fn mixedFn(t: int, x: int, y: int, z: int) -> int:
+    require 0 <= t < 80 and 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
+    ensure result == mixed(t, x, y, z)
+    ensure 0 <= result < wordRange
+    if t < 20:
+        v = x & y ^ (wordRange - 1 - x) & z
+        assert v == mixed(t, x, y, z)
+        return v
+    if 40 <= t < 60:
+        v = x & y ^ x & z ^ y & z
+        assert v == mixed(t, x, y, z)
+        return v
+    v = x ^ y ^ z
+    assert v == mixed(t, x, y, z)
+    return v
+
+fn keyFn(t: int) -> int:
+    require 0 <= t < 80
+    ensure result == key(t)
+    ensure 0 <= result < wordRange
+    if t < 20:
+        v = 0x5a827999
+        assert v == key(t)
+        return v
+    if t < 40:
+        v = 0x6ed9eba1
+        assert v == key(t)
+        return v
+    if t < 60:
+        v = 0x8f1bbcdc
+        assert v == key(t)
+        return v
+    v = 0xca62c1d6
+    assert v == key(t)
+    return v
+
+struct State:
+    a: u32
+    b: u32
+    c: u32
+    d: u32
+    e: u32
+
+fn oneBlock(mut w: view List[u32], s: State, data: view Bytes, at: int) -> State:
+    require len(w) == 80
+    require 0 <= at and at + 64 <= len(data)
+    require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange
+    require 0 <= s.d < wordRange and 0 <= s.e < wordRange
+    ensure result == add(s, steps(s, schedule(data[at:at + 64], 80), 80))
+    ensure len(w) == 80
+    ensure 0 <= result.a < wordRange and 0 <= result.b < wordRange and 0 <= result.c < wordRange
+    ensure 0 <= result.d < wordRange and 0 <= result.e < wordRange
+    for k in range(16):
+        invariant w[:k] == schedule(data[at:at + 64], k)
+        v = binary.big32(data, at + 4 * k)
+        proof:
+            binary.bigSame(data[at:at + 64], 4 * k, data, at + 4 * k, 4)
+        w[k] = v
+    for k in range(16, 80):
+        invariant w[:k] == schedule(data[at:at + 64], k)
+        x = w[k - 3]
+        y = w[k - 8]
+        z = w[k - 14]
+        t = w[k - 16]
+        v = turned((x ^ y ^ z ^ t) % wordRange, 1)
+        assert 0 <= v < wordRange
+        assert v == schedule(data[at:at + 64], k + 1)[k]
+        w[k] = v
+    mut a = s.a
+    mut b = s.b
+    mut c = s.c
+    mut d = s.d
+    mut e = s.e
+    for k in range(80):
+        invariant State(a, b, c, d, e) == steps(s, schedule(data[at:at + 64], 80), k)
+        invariant 0 <= a < wordRange and 0 <= b < wordRange and 0 <= c < wordRange
+        invariant 0 <= d < wordRange and 0 <= e < wordRange
+        wk = w[k]
+        kk = keyFn(k)
+        mx = mixedFn(k, b, c, d)
+        na = (turned(a, 5) + mx + e + kk + wk) % wordRange
+        nc = turned(b, 30)
+        assert 0 <= nc < wordRange
+        assert a % wordRange == a and b % wordRange == b
+        assert wk == schedule(data[at:at + 64], 80)[k]
+        assert na == (turned(a % wordRange, 5) + mixed(k, b, c, d) + e + key(k) + wk) % wordRange
+        assert nc == turned(b % wordRange, 30)
+        assert State(na, a, nc, c, d) == step(State(a, b, c, d, e), k, schedule(data[at:at + 64], 80)[k])
+        e = d
+        d = c
+        c = nc
+        b = a
+        a = na
+    return State((s.a + a) % wordRange, (s.b + b) % wordRange, (s.c + c) % wordRange, (s.d + d) % wordRange, (s.e + e) % wordRange)
+
+impl sha1(data: Bytes) -> Bytes:
+    mut w: List[u32] = []
+    w.reserve(80)
+    for i in range(80):
+        invariant len(w) == i
+        w.push(0)
+    proof:
+        p = padding.padded(data, 64)
+    whole = len(data) // 64
+    mut st = State(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
+    for i in range(whole):
+        invariant len(w) == 80 and st == blocks(p, i)
+        invariant 0 <= st.a < wordRange and 0 <= st.b < wordRange and 0 <= st.c < wordRange
+        invariant 0 <= st.d < wordRange and 0 <= st.e < wordRange
+        assert p[64 * i:64 * (i + 1)] == data[64 * i:64 * i + 64]
+        st = oneBlock(mut w, st, data, 64 * i)
+    rest = padding.rest(data, 64)
+    for i in range(len(rest) // 64):
+        invariant len(w) == 80 and st == blocks(p, whole + i)
+        invariant 0 <= st.a < wordRange and 0 <= st.b < wordRange and 0 <= st.c < wordRange
+        invariant 0 <= st.d < wordRange and 0 <= st.e < wordRange
+        st = oneBlock(mut w, st, rest, 64 * i)
+    mut out: Bytes = []
+    out.reserve(20)
+    binary.putBig32(mut out, st.a)
+    binary.putBig32(mut out, st.b)
+    binary.putBig32(mut out, st.c)
+    binary.putBig32(mut out, st.d)
+    binary.putBig32(mut out, st.e)
+    return out

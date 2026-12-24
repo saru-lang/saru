@@ -1,0 +1,70 @@
+# SHA-1, after FIPS 180-4. Two messages with the same result can be made, so it
+# is only for formats that ask for it, such as the start of a WebSocket.
+
+use std.encoding.binary
+use std.internal.padding
+
+private const wordRange = 0x100000000
+
+# x turned n places to the left within 32 bits.
+private fn turned(x: int, n: int) -> int:
+    require 0 <= x < wordRange and 1 <= n < 32
+    return (x << n | x >> 32 - n) % wordRange
+
+type State(a: int, b: int, c: int, d: int, e: int)
+
+private fn first() -> State:
+    return State(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
+
+# How step t mixes three words, and the number that it adds.
+private fn mixed(t: int, x: int, y: int, z: int) -> int:
+    if t < 20:
+        return x & y ^ (wordRange - 1 - x) & z
+    if 40 <= t < 60:
+        return x & y ^ x & z ^ y & z
+    return x ^ y ^ z
+
+private fn key(t: int) -> int:
+    if t < 20:
+        return 0x5a827999
+    if t < 40:
+        return 0x6ed9eba1
+    return 0x8f1bbcdc if t < 60 else 0xca62c1d6
+
+# The first n words that a block is stretched to.
+private fn schedule(block: Bytes, n: int) -> w: List[int]:
+    decreases n
+    ensure n < 0 or len(w) == n
+    if n <= 0:
+        return []
+    w = schedule(block, n - 1)
+    if n <= 16:
+        return w + [binary.big(block, 4 * (n - 1), 4)]
+    return w + [turned((w[n - 4] ^ w[n - 9] ^ w[n - 15] ^ w[n - 17]) % wordRange, 1)]
+
+private fn step(s: State, t: int, word: int) -> State:
+    x = (turned(s.a % wordRange, 5) + mixed(t, s.b, s.c, s.d) + s.e + key(t) + word) % wordRange
+    return State(x, s.a, turned(s.b % wordRange, 30), s.c, s.d)
+
+private fn steps(s: State, w: List[int], n: int) -> State:
+    decreases n
+    if n <= 0:
+        return s
+    return step(steps(s, w, n - 1), n - 1, w[n - 1])
+
+private fn add(s: State, t: State) -> State:
+    return State((s.a + t.a) % wordRange, (s.b + t.b) % wordRange, (s.c + t.c) % wordRange, (s.d + t.d) % wordRange, (s.e + t.e) % wordRange)
+
+# The state after the first n blocks.
+private fn blocks(data: Bytes, n: int) -> State:
+    decreases n
+    if n <= 0:
+        return first()
+    s = blocks(data, n - 1)
+    return add(s, steps(s, schedule(data[64 * (n - 1):64 * n], 80), 80))
+
+fn sha1(data: Bytes) -> d: Bytes:
+    ensure len(d) == 20 and all(0 <= b < 256 for b in d)
+    p = padding.padded(data, 64)
+    s = blocks(p, len(p) // 64)
+    return binary.asBig(s.a, 4) + binary.asBig(s.b, 4) + binary.asBig(s.c, 4) + binary.asBig(s.d, 4) + binary.asBig(s.e, 4)

@@ -55,7 +55,7 @@ const (
 	Load    // from Args[0] + Args[1] << Shift + Imm; there may be no Args[1]
 	Store   // Args[0] at Args[1] + Args[2] << Shift + Imm
 	Data    // the address of the constant bytes Sym
-	Seed    // a number that is chosen when the program starts
+	Seed    // a number that is chosen when the program starts, or what the processor can do if Imm is 1
 	Slot    // the address of Imm bytes in the frame
 	Code    // the address of the function Sym
 	Call    // of Sym

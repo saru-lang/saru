@@ -1,0 +1,53 @@
+use std.crypto.hmac
+use std.encoding.binary
+
+impl key(password: Bytes, salt: Bytes, rounds: int, length: int) -> Bytes:
+    count = (length + 31) // 32
+    mut out: Bytes = []
+    out.reserve(count * 32)
+    for i in range(count):
+        invariant out == parts(password, salt, rounds, i)
+        mut start: Bytes = []
+        start.reserve(len(salt) + 4)
+        start.append(salt)
+        start.append(binary.asBig(i + 1, 4))
+        proof:
+            assert start == salt + binary.asBig(i + 1, 4)
+        b = blockXor(password, start, rounds)
+        out.append(b)
+        proof:
+            assert b == mixed(password, salt + binary.asBig(i + 1, 4), rounds)
+            assert out == parts(password, salt, rounds, i) + b
+            assert parts(password, salt, rounds, i + 1)
+                == parts(password, salt, rounds, i)
+                    + mixed(password, salt + binary.asBig(i + 1, 4), rounds)
+    assert out == parts(password, salt, rounds, count)
+    return out[:length].own()
+
+fn blockXor(password: Bytes, start: Bytes, rounds: int) -> Bytes:
+    require rounds >= 1
+    ensure result == mixed(password, start, rounds)
+    ensure len(result) == 32
+    mut u = hmac.hmac(password, start)
+    mut acc = u.clone()
+    proof:
+        assert u == round(password, start, 1)
+        assert acc == mixed(password, start, 1)
+    mut r = 1
+    while r < rounds:
+        invariant 1 <= r and r <= rounds
+        invariant u == round(password, start, r)
+        invariant acc == mixed(password, start, r)
+        decreases rounds - r
+        u = hmac.hmac(password, u)
+        proof:
+            assert u == round(password, start, r + 1)
+            before = mixed(password, start, r)
+            now = round(password, start, r + 1)
+        for j in range(32):
+            invariant acc == [before[i] ^ now[i] for i in range(j)] + before[j:]
+            acc[j] = acc[j] ^ u[j]
+        proof:
+            assert acc == mixed(password, start, r + 1)
+        r += 1
+    return acc

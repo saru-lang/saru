@@ -205,6 +205,17 @@ type Runtime interface {
 	// Pin puts constants back into registers that others may have changed.
 	Pin()
 
+	// Skills leaves in a register what the processor can do of what not all
+	// can. The program has just started: 19 counts its arguments, and 20 points
+	// at them.
+	Skills(d Reg)
+	// These are functions of the standard library, which say what they do:
+	// compress of crypto/sha256, crossBlocks of crypto/aes and addUp of
+	// internal/ghash.
+	Compress()
+	CrossBlocks()
+	AddUp()
+
 	// Copy moves the bytes that register 2 counts from register 1 to register
 	// 0, and changes 0 to 3. Same says in register 0 whether as many bytes at 0
 	// and 1 are equal, and changes 0 to 4. Both end with Ret.

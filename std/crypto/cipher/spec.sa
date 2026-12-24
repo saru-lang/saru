@@ -1,0 +1,37 @@
+# Messages that nobody without the key can read, or change without being
+# noticed: AES in the mode GCM, after NIST SP 800-38D.
+
+use std.crypto.aes
+use std.encoding.binary
+use std.internal.ghash
+
+# Zeros that make a length a multiple of 16.
+private fn filling(n: int) -> Bytes:
+    return [0 for i in range((16 - n % 16) % 16)]
+
+# What the tag is made for: open is sent as it is, and hidden is encrypted.
+private fn covered(open: Bytes, hidden: Bytes) -> Bytes:
+    return open + filling(len(open)) + hidden + filling(len(hidden))
+        + binary.asBig(8 * len(open), 8) + binary.asBig(8 * len(hidden), 8)
+
+private fn zeros() -> Bytes:
+    return [0 for i in range(16)]
+
+private fn tagOf(key: Bytes, nonce: Bytes, open: Bytes, hidden: Bytes) -> Bytes:
+    return aes.stream(key, nonce, 1, ghash.ghash(aes.block(key, zeros()), covered(open, hidden)))
+
+# One key must never take the same nonce for two messages.
+fn seal(key: aes.Key, nonce: Bytes, open: Bytes, data: Bytes) -> Bytes:
+    require len(nonce) == 12 and len(data) < 0x100000000 and len(open) < 0x100000000
+    hidden = aes.stream(key.bytes, nonce, 2, data)
+    return hidden + tagOf(key.bytes, nonce, open, hidden)
+
+# The data, or None if somebody changed what was sealed.
+fn unseal(key: aes.Key, nonce: Bytes, open: Bytes, s: Bytes) -> Option[Bytes]:
+    require len(nonce) == 12 and len(s) < 0x100000000 and len(open) < 0x100000000
+    if len(s) < 16:
+        return None
+    hidden = s[:len(s) - 16]
+    if tagOf(key.bytes, nonce, open, hidden) != s[len(hidden):]:
+        return None
+    return Some(aes.stream(key.bytes, nonce, 2, hidden))

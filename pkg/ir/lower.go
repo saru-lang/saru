@@ -858,6 +858,9 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	if vs, ok := l.instruct(f, in); ok {
 		return vs
 	}
+	if l.skill(f, in) {
+		return nil
+	}
 	if g := l.instead(f); g != nil || !l.inline(f) {
 		if g == nil {
 			g = f
@@ -1033,6 +1036,17 @@ func (l *layouts) passing(f *core.Fn) passing {
 	return p
 }
 
+// wrote says that a call changed all the memory that f may change.
+func (l *lowering) wrote(f *core.Fn, call *Value) {
+	writes := l.graph.writes[f.Name]
+	for _, n := range slices.Sorted(maps.Keys(writes)) {
+		t := writes[n]
+		for k := range l.words(t) {
+			l.write(l.class(t, k), call)
+		}
+	}
+}
+
 // invoke calls the code of f, and returns its result and what became of the
 // parameters it changes.
 func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
@@ -1072,13 +1086,7 @@ func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [
 	if f.Extern {
 		call.Sym = "." + f.Name
 	}
-	writes := l.graph.writes[f.Name]
-	for _, n := range slices.Sorted(maps.Keys(writes)) {
-		t := writes[n]
-		for k := range l.words(t) {
-			l.write(l.class(t, k), call)
-		}
-	}
+	l.wrote(f, call)
 	at := int64(0)
 	collect := func(from *Value, t *core.Type) []*Value {
 		sizes := l.shape(t).sizes

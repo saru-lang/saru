@@ -1,0 +1,538 @@
+use std.encoding.binary
+use std.math.bits
+
+const wide = 0x10000000000000000
+const half = 0x8000000000000000
+const poly = 0xe100000000000000
+const ones = 0xffffffffffffffff
+
+type Wide(hi: int, lo: int)
+
+struct Wide:
+    hi: u64
+    lo: u64
+
+impl ghash(key: Bytes, data: Bytes) -> Bytes:
+    n = len(data) // 16
+    proof:
+        assert 0 <= 0 and 0 + 8 <= len(key)
+        assert 0 <= 8 and 8 + 8 <= len(key)
+    hhi = binary.big64(key, 0)
+    hlo = binary.big64(key, 8)
+    proof:
+        assert 0 <= n
+        assert len(data) == 16 * n + len(data) % 16
+        bits.divided(len(data), 16, n, len(data) % 16)
+        assert len(data) % 16 == 0
+        assert 16 * n <= len(data)
+    mut acc: List[u64] = [0, 0]
+    h: List[u64] = [hhi, hlo]
+    addUp(mut acc, h, data, n)
+    proof:
+        bigSplit(key, 0, 8, 8)
+        assert bits.two(8 * 8) == wide
+        assert binary.big(key, 0, 16)
+            == binary.big(key, 0, 8) * bits.two(8 * 8) + binary.big(key, 8, 8)
+        assert hhi == binary.big(key, 0, 8)
+        assert hlo == binary.big(key, 8, 8)
+        mulSame(binary.big(key, 0, 8), hhi, bits.two(8 * 8))
+        assert binary.big(key, 0, 8) * bits.two(8 * 8) == hhi * bits.two(8 * 8)
+        mulRight(hhi, bits.two(8 * 8), wide)
+        assert hhi * bits.two(8 * 8) == hhi * wide
+        assert binary.big(key, 0, 16) == hhi * wide + hlo
+        assert acc[0] * wide + acc[1] == sumOf(hhi * wide + hlo, data, n)
+        assert acc[0] * wide + acc[1] == sumOf(binary.big(key, 0, 16), data, n)
+        asBigPair(acc[0], acc[1])
+    high = binary.asBig(acc[0], 8)
+    low = binary.asBig(acc[1], 8)
+    proof:
+        asBigPair(acc[0], acc[1])
+    mut out: Bytes = []
+    out.reserve(16)
+    out.append(high)
+    out.append(low)
+    proof:
+        assert out == high + low
+    return out
+
+# Adds the first n blocks of data to a sum, whose number and that of the key are
+# given by their upper and lower halves. The compiler puts the instructions of
+# the processor for that in its place, if there are any.
+fn addUp(mut acc: view List[u64], h: view List[u64], data: view Bytes, n: int):
+    require len(acc) == 2 and len(h) == 2 and 0 <= n and 16 * n <= len(data)
+    require acc[0] == 0 and acc[1] == 0
+    ensure len(acc) == 2
+    ensure acc[0] * wide + acc[1] == sumOf(h[0] * wide + h[1], data, n)
+    hhi = h[0]
+    hlo = h[1]
+    mut ahi: u64 = 0
+    mut alo: u64 = 0
+    proof:
+        H = hhi * wide + hlo
+        assert 0 <= H
+        assert sumOf(H, data, 0) == 0
+    for i in range(n):
+        invariant 0 <= i <= n
+        invariant ahi * wide + alo == sumOf(H, data, i)
+        proof:
+            oldAhi = ahi
+            oldAlo = alo
+            assert 16 * i + 16 <= 16 * n
+            assert 16 * i + 16 <= len(data)
+            assert 0 <= 16 * i and 16 * i + 8 <= len(data)
+        hi = binary.big64(data, 16 * i)
+        lo = binary.big64(data, 16 * i + 8)
+        xhi = ahi ^ hi
+        xlo = alo ^ lo
+        r = times128(xhi, xlo, hhi, hlo)
+        ahi = r.hi
+        alo = r.lo
+        proof:
+            bigSplit(data, 16 * i, 8, 8)
+            assert bits.two(64) == wide
+            assert binary.big(data, 16 * i, 16)
+                == binary.big(data, 16 * i, 8) * bits.two(64) + binary.big(data, 16 * i + 8, 8)
+            assert hi == binary.big(data, 16 * i, 8)
+            assert lo == binary.big(data, 16 * i + 8, 8)
+            assert hi * wide + lo == binary.big(data, 16 * i, 16)
+            xorSplit(oldAhi, oldAlo, hi, lo, 64)
+            assert xhi * wide + xlo == (oldAhi * wide + oldAlo) ^ (hi * wide + lo)
+            assert oldAhi * wide + oldAlo == sumOf(H, data, i)
+            assert r.hi * wide + r.lo == times(xhi * wide + xlo, H, 128)
+            assert xhi * wide + xlo == sumOf(H, data, i) ^ binary.big(data, 16 * i, 16)
+            assert i + 1 > 0
+            assert sumOf(H, data, i + 1)
+                == times(sumOf(H, data, i) ^ binary.big(data, 16 * i, 16), H, 128)
+            assert ahi * wide + alo == sumOf(H, data, i + 1)
+    acc[0] = ahi
+    acc[1] = alo
+
+fn times128(xhi: u64, xlo: u64, yhi: u64, ylo: u64) -> Wide:
+    ensure result.hi * wide + result.lo == times(xhi * wide + xlo, yhi * wide + ylo, 128)
+    mut ahi: u64 = xhi
+    mut alo: u64 = xlo
+    mut rhi: u64 = 0
+    mut rlo: u64 = 0
+    proof:
+        X = xhi * wide + xlo
+        Y = yhi * wide + ylo
+        pairBelow(xhi, xlo)
+        assert X < bits.two(128)
+        assert bits.two(0) == 1
+        bits.divided(X, bits.two(0), X, 0)
+        assert X // bits.two(0) == X and X % bits.two(0) == 0
+        assert times(0, Y, 0) == 0
+    for i in range(128):
+        invariant ahi * wide + alo == X // bits.two(i)
+        invariant rhi * wide + rlo == times(X % bits.two(i), Y, i)
+        proof:
+            oldAhi = ahi
+            oldAlo = alo
+            oldRhi = rhi
+            oldRlo = rlo
+        bit = alo & 1
+        xmask = (ones * bit) % wide
+        rbit = rlo & 1
+        rmask = (ones * rbit) % wide
+        nhi = (rhi >> 1) ^ (poly & rmask)
+        nlo = (rlo >> 1) + (rhi & 1) * half
+        rhi = nhi ^ (yhi & xmask)
+        rlo = nlo ^ (ylo & xmask)
+        alo = (alo >> 1) + (ahi & 1) * half
+        ahi = ahi >> 1
+        proof:
+            nextPair(oldRhi, oldRlo)
+            assert nhi * wide + nlo == next(oldRhi * wide + oldRlo)
+            assert oldRhi * wide + oldRlo == times(X % bits.two(i), Y, i)
+            assert nhi * wide + nlo == next(times(X % bits.two(i), Y, i))
+            bits.bothLow(oldAlo, 1)
+            assert bit == oldAlo % 2
+            div2Split(oldAhi, oldAlo)
+            assert (oldAhi * wide + oldAlo) % 2 == oldAlo % 2
+            assert bit == (X // bits.two(i)) % 2
+            modSplit(X, i)
+            assert (X % bits.two(i + 1)) // bits.two(i) == (X // bits.two(i)) % 2
+            assert (X % bits.two(i + 1)) // bits.two(i) == bit
+            assert bit == 0 or bit == 1
+            bits.divided(bit, 2, 0, bit)
+            assert bit % 2 == bit
+            assert bit == (X % bits.two(i + 1)) // bits.two(i) % 2
+            assert (X % bits.two(i + 1)) % bits.two(i) == X % bits.two(i)
+            xorMasked(nhi, nlo, yhi, ylo, bit)
+            assert rhi * wide + rlo == (nhi * wide + nlo) ^ (Y if bit == 1 else 0)
+            n = i + 1
+            x1 = X % bits.two(n)
+            assert n > 0
+            assert x1 % bits.two(n - 1) == X % bits.two(i)
+            assert x1 // bits.two(n - 1) % 2 == bit
+            assert 0 <= x1 and 0 <= Y
+            assert 0 <= nhi * wide + nlo
+            assert nhi * wide + nlo == next(times(x1 % bits.two(n - 1), Y, n - 1))
+            timesStep(x1, Y, n, nhi * wide + nlo, bit)
+            assert times(x1, Y, n) == (nhi * wide + nlo) ^ (Y if bit == 1 else 0)
+            assert times(X % bits.two(i + 1), Y, i + 1) == rhi * wide + rlo
+            shiftPair(oldAhi, oldAlo)
+            assert ahi * wide + alo == (oldAhi * wide + oldAlo) // 2
+            bits.twoAdds(i, 1)
+            assert bits.two(i + 1) == 2 * bits.two(i)
+            assert oldAhi * wide + oldAlo == X // bits.two(i)
+            divBy2T(X, bits.two(i))
+            assert (X // bits.two(i)) // 2 == X // bits.two(i + 1)
+    proof:
+        assert X < bits.two(128)
+        bits.divided(X, bits.two(128), 0, X)
+        assert X % bits.two(128) == X
+    return Wide(rhi, rlo)
+
+proof pairBelow(hi: int, lo: int):
+    require 0 <= hi < wide and 0 <= lo < wide
+    ensure hi * wide + lo < bits.two(128)
+    bits.twoAdds(64, 64)
+    assert bits.two(64) == wide
+    assert hi * wide <= (wide - 1) * wide
+    assert (wide - 1) * wide + (wide - 1) == wide * wide - 1
+    assert hi * wide + lo <= (wide - 1) * wide + (wide - 1)
+    assert hi * wide + lo < wide * wide
+
+proof nextPair(hi: int, lo: int):
+    require 0 <= hi < wide and 0 <= lo < wide
+    ensure ((hi >> 1) ^ (poly & ((ones * (lo & 1)) % wide))) * wide + ((lo >> 1) + (hi & 1) * half)
+        == next(hi * wide + lo)
+    assert bits.two(64) == wide
+    assert wide == 2 * half
+    assert 0xe1000000000000000000000000000000 == poly * wide
+    div2Split(hi, lo)
+    bits.bothLow(lo, 1)
+    bits.bothLow(hi, 1)
+    assert (lo & 1) == lo % 2 and (hi & 1) == hi % 2
+    assert (hi >> 1) == hi // 2 and (lo >> 1) == lo // 2
+    q = (lo >> 1) + (hi & 1) * half
+    assert q == lo // 2 + (hi % 2) * half
+    A = hi // 2
+    assert (hi * wide + lo) // 2 == A * wide + q
+    if (lo & 1) == 0:
+        assert (hi * wide + lo) % 2 == 0
+        assert ones * (lo & 1) == 0
+        assert 0 <= ones * (lo & 1) < wide
+        modWide(ones * (lo & 1))
+        assert (ones * (lo & 1)) % wide == 0
+        assert poly & ((ones * (lo & 1)) % wide) == 0
+        xorZero(A)
+        assert ((hi >> 1) ^ (poly & ((ones * (lo & 1)) % wide))) == A
+        xorZero((hi * wide + lo) // 2)
+        assert next(hi * wide + lo)
+            == (hi * wide + lo) // 2
+                ^ (0xe1000000000000000000000000000000 if (hi * wide + lo) % 2 == 1 else 0)
+        assert (0xe1000000000000000000000000000000 if (hi * wide + lo) % 2 == 1 else 0) == 0
+        assert next(hi * wide + lo) == (hi * wide + lo) // 2
+    else:
+        assert (lo & 1) == 1
+        assert (hi * wide + lo) % 2 == 1
+        assert ones * (lo & 1) == ones
+        assert 0 <= ones * (lo & 1) < wide
+        modWide(ones * (lo & 1))
+        assert (ones * (lo & 1)) % wide == ones
+        assert ones == wide - 1
+        bits.bothLow(poly, 64)
+        modWide(poly)
+        assert poly % wide == poly
+        assert poly & ones == poly
+        assert poly & ((ones * (lo & 1)) % wide) == poly
+        assert 0 <= q < wide
+        xorSplit(A, q, poly, 0, 64)
+        assert (A * bits.two(64) + q) ^ (poly * bits.two(64) + 0)
+            == (A ^ poly) * bits.two(64) + (q ^ 0)
+        xorZero(q)
+        assert A * bits.two(64) == A * wide
+        assert poly * bits.two(64) == poly * wide
+        assert q ^ 0 == q
+        assert (A * wide + q) ^ (poly * wide) == (A ^ poly) * wide + q
+        assert ((hi >> 1) ^ poly) == A ^ poly
+        assert (hi * wide + lo) // 2 == A * wide + q
+        assert next(hi * wide + lo)
+            == (hi * wide + lo) // 2
+                ^ (0xe1000000000000000000000000000000 if (hi * wide + lo) % 2 == 1 else 0)
+        assert (0xe1000000000000000000000000000000 if (hi * wide + lo) % 2 == 1 else 0)
+            == poly * wide
+        assert (hi * wide + lo) // 2
+                ^ (0xe1000000000000000000000000000000 if (hi * wide + lo) % 2 == 1 else 0)
+            == (A * wide + q) ^ (poly * wide)
+
+proof modWide(x: int):
+    require 0 <= x < wide
+    ensure x % wide == x
+    bits.divided(x, wide, 0, x)
+
+proof xorZero(x: int):
+    require x >= 0
+    ensure (x ^ 0) == x
+    bits.differTurned(x, 0)
+    assert bits.differ(0, x) == x
+
+proof div2Split(hi: int, lo: int):
+    require 0 <= hi < wide and 0 <= lo < wide
+    ensure (hi * wide + lo) // 2 == (hi // 2) * wide + (lo // 2 + (hi % 2) * half)
+    ensure (hi * wide + lo) % 2 == lo % 2
+    assert bits.two(64) == wide
+    assert wide == 2 * half
+    q = (hi // 2) * wide + (lo // 2 + (hi % 2) * half)
+    r = lo % 2
+    assert 0 <= r and r < 2
+    assert hi * wide + lo == 2 * q + r
+    bits.divided(hi * wide + lo, 2, q, r)
+
+proof modSplit(X: int, i: int):
+    require X >= 0 and i >= 0
+    ensure (X % bits.two(i + 1)) // bits.two(i) == (X // bits.two(i)) % 2
+    ensure (X % bits.two(i + 1)) % bits.two(i) == X % bits.two(i)
+    T = bits.two(i)
+    assert T >= 1
+    bits.twoAdds(i, 1)
+    assert bits.two(i + 1) == 2 * T
+    q = X // T
+    r = X % T
+    q2 = q // 2
+    qb = q % 2
+    assert 0 <= r and r < T
+    assert X == q * T + r
+    assert q == 2 * q2 + qb
+    assert qb == 0 or qb == 1
+    assert 0 <= qb * T + r and qb * T + r < 2 * T
+    assert X == q2 * (2 * T) + (qb * T + r)
+    bits.divided(X, 2 * T, q2, qb * T + r)
+    assert X % (2 * T) == qb * T + r
+    assert X // (2 * T) == q2
+    bits.divided(qb * T + r, T, qb, r)
+    assert (qb * T + r) // T == qb
+    assert (qb * T + r) % T == r
+
+proof xorMasked(ahi: int, alo: int, yhi: int, ylo: int, bit: int):
+    require 0 <= ahi < wide and 0 <= alo < wide
+    require 0 <= yhi < wide and 0 <= ylo < wide and (bit == 0 or bit == 1)
+    ensure (ahi ^ (yhi & ((ones * bit) % wide))) * wide + (alo ^ (ylo & ((ones * bit) % wide)))
+        == (ahi * wide + alo) ^ ((yhi * wide + ylo) if bit == 1 else 0)
+    assert bits.two(64) == wide
+    if bit == 0:
+        assert (ones * bit) % wide == 0
+        assert yhi & 0 == 0 and ylo & 0 == 0
+        assert yhi & ((ones * bit) % wide) == 0 and ylo & ((ones * bit) % wide) == 0
+        assert ((yhi * wide + ylo) if bit == 1 else 0) == 0
+        xorZero(ahi)
+        xorZero(alo)
+        assert (ahi ^ (yhi & ((ones * bit) % wide))) == ahi
+        assert (alo ^ (ylo & ((ones * bit) % wide))) == alo
+        xorZero(ahi * wide + alo)
+        assert bits.differ(ahi * wide + alo, 0) == ahi * wide + alo
+        assert bits.differ(ahi * wide + alo, (yhi * wide + ylo) if bit == 1 else 0)
+            == ahi * wide + alo
+    else:
+        assert bit == 1
+        assert (ones * bit) % wide == ones
+        assert ones == wide - 1
+        bits.bothLow(yhi, 64)
+        bits.bothLow(ylo, 64)
+        modWide(yhi)
+        modWide(ylo)
+        assert yhi % wide == yhi and ylo % wide == ylo
+        assert yhi & ones == yhi and ylo & ones == ylo
+        assert ((yhi * wide + ylo) if bit == 1 else 0) == yhi * wide + ylo
+        xorSplit(ahi, alo, yhi, ylo, 64)
+        assert (ahi * bits.two(64) + alo) ^ (yhi * bits.two(64) + ylo)
+            == (ahi ^ yhi) * bits.two(64) + (alo ^ ylo)
+        assert ahi * bits.two(64) == ahi * wide
+        assert yhi * bits.two(64) == yhi * wide
+        assert (ahi ^ yhi) * bits.two(64) == (ahi ^ yhi) * wide
+
+proof timesStep(x: int, y: int, n: int, r: int, b: int):
+    require x >= 0 and y >= 0 and n > 0 and r >= 0
+    require b == 0 or b == 1
+    require b == x // bits.two(n - 1) % 2
+    require r == next(times(x % bits.two(n - 1), y, n - 1))
+    ensure times(x, y, n) == r ^ (y if b == 1 else 0)
+    if b == 1:
+        assert x // bits.two(n - 1) % 2 == 1
+        assert times(x, y, n) == r ^ y
+    else:
+        assert b == 0
+        assert x // bits.two(n - 1) % 2 == 0
+        xorZero(r)
+        assert times(x, y, n) == r
+
+proof shiftPair(hi: int, lo: int):
+    require 0 <= hi < wide and 0 <= lo < wide
+    ensure (hi >> 1) * wide + ((lo >> 1) + (hi & 1) * half) == (hi * wide + lo) // 2
+    assert bits.two(1) == 2
+    assert (hi >> 1) == hi // 2 and (lo >> 1) == lo // 2
+    bits.bothLow(hi, 1)
+    assert (hi & 1) == hi % 2
+    div2Split(hi, lo)
+
+proof divBy2T(a: int, T: int):
+    require a >= 0 and T > 0
+    ensure (a // T) // 2 == a // (2 * T)
+    q = a // T
+    r = a % T
+    q2 = q // 2
+    qb = q % 2
+    assert 0 <= r and r < T
+    assert a == q * T + r
+    assert q == 2 * q2 + qb
+    assert qb == 0 or qb == 1
+    assert 0 <= qb * T + r and qb * T + r < 2 * T
+    assert a == q2 * (2 * T) + (qb * T + r)
+    bits.divided(a, 2 * T, q2, qb * T + r)
+
+proof xorSplit(a: int, b: int, c: int, d: int, n: int):
+    require n >= 0 and 0 <= a and 0 <= c
+    require 0 <= b < bits.two(n) and 0 <= d < bits.two(n)
+    ensure (a * bits.two(n) + b) ^ (c * bits.two(n) + d) == (a ^ c) * bits.two(n) + (b ^ d)
+    decreases n
+    if n <= 0:
+        assert bits.two(0) == 1
+        assert b == 0 and d == 0
+        assert (b ^ d) == 0
+    else:
+        T = bits.two(n - 1)
+        assert bits.two(n) == 2 * T
+        assert T >= 1
+        assert 0 <= b // 2 < T and 0 <= d // 2 < T
+        X = a * bits.two(n) + b
+        Y = c * bits.two(n) + d
+        Q = a * T + b // 2
+        R = c * T + d // 2
+        assert X == 2 * Q + b % 2
+        assert Y == 2 * R + d % 2
+        bits.divided(X, 2, Q, b % 2)
+        bits.divided(Y, 2, R, d % 2)
+        xorStep(X, Y)
+        assert (X ^ Y) == 2 * (Q ^ R) + (1 if b % 2 != d % 2 else 0)
+        xorSplit(a, b // 2, c, d // 2, n - 1)
+        assert (Q ^ R) == (a ^ c) * T + (b // 2 ^ d // 2)
+        xorStep(b, d)
+        assert (b ^ d) == 2 * (b // 2 ^ d // 2) + (1 if b % 2 != d % 2 else 0)
+        assert 2 * ((a ^ c) * T + (b // 2 ^ d // 2)) + (1 if b % 2 != d % 2 else 0)
+            == (a ^ c) * (2 * T) + (2 * (b // 2 ^ d // 2) + (1 if b % 2 != d % 2 else 0))
+
+proof xorStep(a: int, b: int):
+    require a >= 0 and b >= 0
+    ensure (a ^ b) == 2 * ((a // 2) ^ (b // 2)) + (1 if a % 2 != b % 2 else 0)
+    if a == 0:
+        assert bits.differ(0, b) == b
+        assert bits.differ(0, b // 2) == b // 2
+        bits.bothLow(b, 1)
+    else:
+        assert bits.differ(a, b) == 2 * bits.differ(a // 2, b // 2) + (1 if a % 2 != b % 2 else 0)
+
+proof bigSplit(s: Bytes, at: int, n: int, m: int):
+    require 0 <= at and 0 <= n and 0 <= m and at + n + m <= len(s)
+    ensure binary.big(s, at, n + m)
+        == binary.big(s, at, n) * bits.two(8 * m) + binary.big(s, at + n, m)
+    decreases m
+    if m <= 0:
+        assert m == 0
+        assert bits.two(0) == 1
+        assert binary.big(s, at + n, 0) == 0
+    else:
+        bigSplit(s, at, n, m - 1)
+        assert at + n + (m - 1) <= len(s)
+        assert at + n + m - 1 == at + n + (m - 1)
+        assert bits.two(8) == 256
+        assert 8 * (m - 1) + 8 == 8 * m
+        bits.twoAdds(8 * (m - 1), 8)
+        assert bits.two(8 * m) == 256 * bits.two(8 * (m - 1))
+        assert binary.big(s, at, n + m) == 256 * binary.big(s, at, n + m - 1) + s[at + n + m - 1]
+        assert binary.big(s, at + n, m) == 256 * binary.big(s, at + n, m - 1) + s[at + n + m - 1]
+        assert 256 * (binary.big(s, at, n) * bits.two(8 * (m - 1)) + binary.big(s, at + n, m - 1))
+                + s[at + n + m - 1]
+            == binary.big(s, at, n) * bits.two(8 * m)
+                + (256 * binary.big(s, at + n, m - 1) + s[at + n + m - 1])
+
+proof mulSame(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+    pass
+
+proof mulRight(a: int, c: int, d: int):
+    require c == d
+    ensure a * c == a * d
+    pass
+
+proof asBigPair(hi: int, lo: int):
+    require 0 <= hi < wide and 0 <= lo < wide
+    ensure binary.asBig(hi, 8) + binary.asBig(lo, 8) == binary.asBig(hi * wide + lo, 16)
+    A = binary.asBig(hi, 8)
+    B = binary.asBig(lo, 8)
+    C = A + B
+    assert len(A) == 8 and len(B) == 8
+    assert all(0 <= c < 256 for c in A) and all(0 <= c < 256 for c in B)
+    allAppend(A, B)
+    assert all(0 <= c < 256 for c in C)
+    assert len(C) == 16
+    binary.comesBack(hi, 8)
+    binary.comesBack(lo, 8)
+    assert binary.big(A, 0, 8) == hi
+    assert binary.big(B, 0, 8) == lo
+    bigSplit(C, 0, 8, 8)
+    assert bits.two(64) == wide
+    assert C[:8] == A and C[8:16] == B
+    assert all(C[i] == A[i] for i in range(8))
+    assert all(C[8 + i] == B[i] for i in range(8))
+    binary.bigSame(C, 0, A, 0, 8)
+    binary.bigSame(C, 8, B, 0, 8)
+    assert binary.big(C, 0, 8) == hi
+    assert binary.big(C, 8, 8) == lo
+    assert bits.two(8 * 8) == wide
+    b0 = binary.big(C, 0, 8)
+    b1 = binary.big(C, 8, 8)
+    T = bits.two(8 * 8)
+    assert b0 == hi and b1 == lo
+    assert binary.big(C, 0, 16) == b0 * T + b1
+    mulSame(b0, hi, T)
+    assert b0 * T == hi * T
+    assert b0 * T + b1 == hi * T + lo
+    assert binary.big(C, 0, 16) == hi * T + lo
+    assert T == wide
+    mulRight(hi, T, wide)
+    assert hi * T == hi * wide
+    assert binary.big(C, 0, 16) == hi * wide + lo
+    pairBelow(hi, lo)
+    bits.twoAdds(64, 64)
+    assert bits.two(128) == wide * wide
+    assert hi * wide + lo < bits.two(128)
+    binary.comesBack(hi * wide + lo, 16)
+    assert binary.big(binary.asBig(hi * wide + lo, 16), 0, 16) == hi * wide + lo
+    binary.goesBack(C)
+    binary.goesBack(binary.asBig(hi * wide + lo, 16))
+    assert binary.asBig(binary.big(C, 0, 16), 16) == C
+    assert binary.asBig(binary.big(binary.asBig(hi * wide + lo, 16), 0, 16), 16)
+        == binary.asBig(hi * wide + lo, 16)
+
+proof allAppend(a: Bytes, b: Bytes):
+    require all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
+    ensure all(0 <= x < 256 for x in a + b)
+    decreases len(b)
+    if len(b) <= 0:
+        assert b == []
+        assert a + b == a
+    else:
+        allAppend(a, b[:len(b) - 1])
+        assert b == b[:len(b) - 1] + [b[len(b) - 1]]
+        assert a + b == (a + b[:len(b) - 1]) + [b[len(b) - 1]]
+        assert 0 <= b[len(b) - 1] and b[len(b) - 1] < 256
+
+proof xorBelow(a: int, b: int, n: int):
+    require n >= 0 and 0 <= a < bits.two(n) and 0 <= b < bits.two(n)
+    ensure 0 <= (a ^ b) < bits.two(n)
+    decreases n
+    if n <= 0:
+        assert bits.two(0) == 1
+        assert a == 0 and b == 0
+        assert (a ^ b) == 0
+    else:
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert 0 <= a // 2 < bits.two(n - 1)
+        assert 0 <= b // 2 < bits.two(n - 1)
+        xorBelow(a // 2, b // 2, n - 1)
+        xorStep(a, b)
+        assert 2 * ((a // 2) ^ (b // 2)) + 1 <= 2 * (bits.two(n - 1) - 1) + 1
+        assert 2 * (bits.two(n - 1) - 1) + 1 < 2 * bits.two(n - 1)

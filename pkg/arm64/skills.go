@@ -1,0 +1,289 @@
+package arm64
+
+import (
+	"encoding/binary"
+
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/native"
+)
+
+// Skills asks Linux, which leaves what the processor can do behind the
+// arguments and the environment.
+func (c *compiler) Skills(d reg) {
+	const hardware = 16 // the name of the word, whose bits these are
+	const aes, pmull, sha2 = 3, 4, 6
+	c.AddShift(16, 20, 19, 3)
+	c.Label("environment")
+	c.Addi(16, 16, 8) // behind the zero after the arguments, and on to the next
+	c.Ldr(17, 16, 0)
+	c.Cbnz(17, "environment")
+	c.Addi(16, 16, 8)
+	c.Load(d, 0)
+	c.Label("next fact")
+	c.Ldr(17, 16, 0)
+	c.Cbz(17, "all facts")
+	c.Addi(16, 16, 16)
+	c.Cmpi(17, hardware)
+	c.Bcond(ne, "next fact")
+	c.LdrNear(16, 16, -8)
+	c.Lsri(17, 16, sha2)
+	c.Andi(d, 17, ir.SkillSHA256)
+	c.Lsri(17, 16, aes)
+	c.Lsri(16, 16, pmull)
+	c.And(16, 16, 17)
+	c.Andi(16, 16, 1)
+	c.AddShift(d, d, 16, 1) // SkillAES
+	c.Label("all facts")
+}
+
+const (
+	load4 = 0x4CDF2000 // ld1 of four registers, and the address moves on
+	put4  = 0x4C9F2000 // st1, the same
+	extB  = 0x6E000000 // 16 bytes of n and m behind it, from a place on
+)
+
+// keys256 are the constants of SHA-256.
+var keys256 = func() string {
+	var b []byte
+	for _, k := range native.Keys256 {
+		b = binary.LittleEndian.AppendUint32(b, k)
+	}
+	return string(b)
+}()
+
+// Compress takes the state at x0, the data from x2 + x4 on and the count of
+// blocks in x5.
+func (c *compiler) Compress() {
+	const (
+		load2  = 0x4C40A000
+		store2 = 0x4C00A000
+		turn   = 0x6E200800 // rev32
+		h, h2  = 0x5E004000, 0x5E005000
+		su0    = 0x5E282800
+		su1    = 0x5E006000
+	)
+	c.Cmpi(5, 1)
+	c.Bcond(lt, "compressed")
+	c.Add(2, 2, 4)
+	c.Adr(16, c.Data(keys256))
+	for k := reg(16); k < 32; k += 4 {
+		c.one(load4, k, 16)
+	}
+	c.one(load2, 0, 0)
+	c.Label("compress")
+	c.one(load4, 4, 2)
+	for m := reg(4); m < 8; m++ {
+		c.one(turn, m, m)
+	}
+	c.rrr(orrV, 2, 0, 0)
+	c.rrr(orrV, 3, 1, 1)
+	for i := range reg(16) {
+		m := func(n reg) reg { return 4 + (i+n)%4 }
+		c.rrr(addS, 8, m(0), 16+i)
+		if i < 12 {
+			c.one(su0, m(0), m(1))
+		}
+		c.rrr(orrV, 9, 2, 2)
+		c.rrr(h, 2, 3, 8)
+		c.rrr(h2, 3, 9, 8)
+		if i < 12 {
+			c.rrr(su1, m(0), m(2), m(3))
+		}
+	}
+	c.rrr(addS, 0, 0, 2)
+	c.rrr(addS, 1, 1, 3)
+	c.Subi(5, 5, 1)
+	c.Cbnz(5, "compress")
+	c.one(store2, 0, 0)
+	c.Label("compressed")
+}
+
+// CrossBlocks takes the blocks to change at x0, the stretched key at x2 with
+// its length in x3, the first number at x4, in the last bytes of its block,
+// and the count of blocks in x6.
+func (c *compiler) CrossBlocks() {
+	const (
+		round = 0x4E284800 // aese: adds a part of the key, and then all but mixes the columns
+		mix   = 0x4E286800 // aesmc
+		last  = 30         // the register of the last part of the key
+		start = 31
+	)
+	c.one(quad, start, 4)
+	c.near(loadW, 7, 4, 12)
+	c.emit(0x5AC00800 | 7<<5 | 7) // rev w7, w7
+	// The last 11 parts of the key are in v20 to v30 for each length.
+	c.Cmpi(3, 16*13)
+	c.Bcond(lo, "aes 128")
+	c.Bcond(eq, "aes 192")
+	c.near(loadQ, 16, 2, 0)
+	c.near(loadQ, 17, 2, 16)
+	c.Addi(2, 2, 32)
+	c.Label("aes 192")
+	c.near(loadQ, 18, 2, 0)
+	c.near(loadQ, 19, 2, 16)
+	c.Addi(2, 2, 32)
+	c.Label("aes 128")
+	c.one(load4, 20, 2)
+	c.one(load4, 24, 2)
+	for k := reg(28); k <= last; k++ {
+		c.near(loadQ, k, 2, 16*int(k-28))
+	}
+	// stream leaves in v0 and on the bits for the next blocks.
+	stream := func(blocks reg) {
+		name := "eight"
+		if blocks == 1 {
+			name = "one"
+		}
+		for i := range blocks {
+			c.Addi(16, 7, int(i))
+			c.emit(0x5AC00800 | 16<<5 | 16)
+			c.rrr(orrV, i, start, start)
+			c.one(0x4E1C1C00, i, 16) // mov v.s[3], w16
+		}
+		c.Addi(7, 7, int(blocks))
+		rounds := func(from, to reg) {
+			for k := from; k < to; k++ {
+				for i := range blocks {
+					c.one(round, i, k)
+					c.one(mix, i, i)
+				}
+			}
+		}
+		c.Cmpi(3, 16*13)
+		c.Bcond(lo, name+" 128")
+		c.Bcond(eq, name+" 192")
+		rounds(16, 18)
+		c.Label(name + " 192")
+		rounds(18, 20)
+		c.Label(name + " 128")
+		rounds(20, last-1)
+		for i := range blocks {
+			c.one(round, i, last-1)
+			c.rrr(eorV, i, i, last)
+		}
+	}
+	c.Label("cross eight")
+	c.Cmpi(6, 8)
+	c.Bcond(lt, "cross few")
+	stream(8)
+	c.Mov(16, 0)
+	c.one(load4, 8, 16)
+	c.one(load4, 12, 16)
+	for i := range reg(8) {
+		c.rrr(eorV, i, i, 8+i)
+	}
+	c.one(put4, 0, 0)
+	c.one(put4, 4, 0)
+	c.Subi(6, 6, 8)
+	c.B("cross eight")
+	c.Label("cross few")
+	c.Cmpi(6, 1)
+	c.Bcond(lt, "crossed")
+	stream(1)
+	c.one(quad, 8, 0)
+	c.rrr(eorV, 0, 0, 8)
+	c.one(0x3D800000, 0, 0)
+	c.Addi(0, 0, 16)
+	c.Subi(6, 6, 1)
+	c.B("cross few")
+	c.Label("crossed")
+}
+
+// AddUp takes the sum at x0 and the key at x2, each as two numbers with the
+// higher one first, the data at x4 and the count of blocks in x6.
+//
+// With the bits of each byte turned around, bit n of a register stands for the
+// power n of X. A product has twice as many, and as X**128 is
+// X**7 + X**2 + X + 1, which is the number 0x87, its upper half comes down as a
+// multiple of that.
+func (c *compiler) AddUp() {
+	const (
+		bits    = 0x6E605800 // turns the bits of each byte around
+		words   = 0x4E200800 // turns the bytes of each word around
+		mulLow  = 0x0EE0E000 // of the lower words
+		mulHigh = 0x4EE0E000
+		sum     = 0
+		powers  = 16 // the key, its square and so on, and from 20 on the same with their words exchanged
+		zero    = 24
+		poly    = 25
+	)
+	swap := func(d, n reg) { c.rrr(extB|8<<11, d, n, n) }
+	// times adds the product of x and a power to v1 (lower), v2 and v3 (middle).
+	times := func(x, power reg) {
+		c.rrr(mulLow, 26, x, powers+power)
+		c.rrr(mulHigh, 27, x, powers+power)
+		c.rrr(mulLow, 28, x, powers+4+power)
+		c.rrr(mulHigh, 29, x, powers+4+power)
+		c.rrr(eorV, 1, 1, 26)
+		c.rrr(eorV, 2, 2, 27)
+		c.rrr(eorV, 3, 3, 28)
+		c.rrr(eorV, 3, 3, 29)
+	}
+	clear := func() {
+		for r := reg(1); r < 4; r++ {
+			c.rrr(eorV, r, r, r)
+		}
+	}
+	// down leaves in d what all that makes.
+	down := func(d reg) {
+		c.rrr(extB|8<<11, 26, zero, 3)
+		c.rrr(extB|8<<11, 27, 3, zero)
+		c.rrr(eorV, 1, 1, 26)
+		c.rrr(eorV, 2, 2, 27)
+		c.rrr(mulHigh, 28, 2, poly)
+		c.rrr(extB|8<<11, 26, zero, 28)
+		c.rrr(extB|8<<11, 27, 28, zero)
+		c.rrr(eorV, 1, 1, 26)
+		c.rrr(eorV, 2, 2, 27)
+		c.rrr(mulLow, 28, 2, poly)
+		c.rrr(eorV, d, 1, 28)
+	}
+	c.rrr(eorV, zero, zero, zero)
+	c.Load(16, 0x87)
+	c.one(0x4E080C00, poly, 16) // dup v.2d, x16
+	c.one(quad, sum, 0)
+	c.one(words, sum, sum)
+	c.one(bits, sum, sum)
+	c.one(quad, powers, 2)
+	c.one(words, powers, powers)
+	c.one(bits, powers, powers)
+	swap(powers+4, powers)
+	c.Cmpi(6, 4)
+	c.Bcond(lt, "add few")
+	for i := reg(1); i < 4; i++ {
+		clear()
+		times(powers+i-1, 0)
+		down(powers + i)
+		swap(powers+4+i, powers+i)
+	}
+	c.Label("add four")
+	c.one(load4, 4, 4)
+	for i := range reg(4) {
+		c.one(bits, 4+i, 4+i)
+	}
+	c.rrr(eorV, 4, 4, sum)
+	clear()
+	for i := range reg(4) {
+		times(4+i, 3-i)
+	}
+	down(sum)
+	c.Subi(6, 6, 4)
+	c.Cmpi(6, 4)
+	c.Bcond(ge, "add four")
+	c.Label("add few")
+	c.Cmpi(6, 1)
+	c.Bcond(lt, "added up")
+	c.one(quad, 4, 4)
+	c.Addi(4, 4, 16)
+	c.one(bits, 4, 4)
+	c.rrr(eorV, 4, 4, sum)
+	clear()
+	times(4, 0)
+	down(sum)
+	c.Subi(6, 6, 1)
+	c.B("add few")
+	c.Label("added up")
+	c.one(bits, sum, sum)
+	c.one(words, sum, sum)
+	c.one(0x3D800000, sum, 0)
+}

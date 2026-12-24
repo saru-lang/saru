@@ -25,7 +25,7 @@ const (
 	heapEnd   = classes + 1
 	heapLive  = classes + 2
 	HeapStack = classes + 3
-	heapSeed  = classes + 4
+	heapSeed  = classes + 4 // and what the processor can do
 	heapWords = classes + 6
 	// The rest is there in a program with parallel calls.
 	heapCrew  = classes + 6
@@ -78,6 +78,10 @@ func (c *Compiler) start() {
 	c.Load(1, 8)
 	c.Load(2, 0)
 	c.Syscall(SysEntropy)
+	if c.skilled() {
+		c.Skills(9)
+		c.Str(9, 28, heapSeed+1)
+	}
 	if c.profiled {
 		if c.Tasked {
 			c.aside()
