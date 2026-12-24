@@ -1,6 +1,10 @@
 package toolchain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // A value may hold a truth that takes more steps to compute than a search has.
 // Then the search does without it.
@@ -24,5 +28,28 @@ proof keeps(k: int):
 `})
 	for _, d := range r.Diagnostics {
 		t.Error(d)
+	}
+}
+
+// A long text written out is one value: neither the search nor the kernel
+// takes it apart byte by byte.
+func TestLongTextsAreCheckedAtOnce(t *testing.T) {
+	text := strings.Repeat("bzxz", 12500)
+	begun := time.Now()
+	r := check(t, map[string]string{"spec.sa": `
+fn long_() -> int:
+    ensure result == 50000
+`, "a.sa": `
+fn long() -> view Bytes:
+    return "` + text + `"
+
+impl long_() -> int:
+    return len(long())
+`})
+	for _, d := range r.Diagnostics {
+		t.Error(d)
+	}
+	if took := time.Since(begun); took > 20*time.Second {
+		t.Errorf("a text of %d bytes took %v", len(text), took)
 	}
 }
