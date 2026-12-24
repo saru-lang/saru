@@ -3,7 +3,6 @@ package toolchain
 import (
 	"errors"
 	"math"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -281,7 +280,7 @@ func TestBitsOfFloats(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(t.TempDir(), "odds")
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	defer func(n int) { interp.Budget = n }(interp.Budget)
@@ -329,7 +328,7 @@ func TestOldProcessor(t *testing.T) {
 	}
 	exe := filepath.Join(t.TempDir(), "same")
 	code := tasked(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n", "same", LinuxX86)
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("QEMU_CPU", "Nehalem")

@@ -30,7 +30,7 @@ func tool(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(t.TempDir(), "tool")
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	return exe
