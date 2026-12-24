@@ -1,0 +1,55 @@
+# Pictures and short films as GIF files, with up to 256 colors for each picture.
+
+use std.image
+
+# What is seen for so many milliseconds. A file may keep only what changes from
+# one picture to the next, but here each is whole.
+type Frame(picture: image.Image, ms: int)
+
+# rounds is how often the film is played, or 0 if it never stops.
+type Film(frames: List[Frame], rounds: int)
+
+type Size(width: int, height: int)
+
+type Problem = Cut  # the file ends too early
+    | Bad  # it is no GIF file, or breaks its rules
+    | TooLarge  # there are more pixels than most
+
+fn header(s: Bytes) -> Result[Size, Problem]:
+    if len(s) < 13:
+        return Err(Cut)
+    if s[:6] != "GIF87a" and s[:6] != "GIF89a":
+        return Err(Bad)
+    return Ok(Size(s[6] + s[7] * 256, s[8] + s[9] * 256))
+
+fn hasSize(p: image.Image, z: Size) -> bool:
+    return p.width == z.width and p.height == z.height
+
+# most is how many pixels all pictures may have together, so that a few bytes
+# cannot fill the memory. There is at least one picture.
+fn read(s: Bytes, most: int) -> Result[Film, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x10000000000
+    ensure header(s) is Ok or result == Err(header(s).why)
+    ensure result is Err
+        or header(s) is Ok
+            and 0 < len(result.value.frames)
+            and len(result.value.frames) * header(s).value.width * header(s).value.height <= most
+            and all(hasSize(f.picture, header(s).value) and 0 <= f.ms for f in result.value.frames)
+            and 0 <= result.value.rounds <= 65535
+
+fn isWritable(f: Film) -> bool:
+    return len(f.frames) > 0
+        and 0 <= f.rounds <= 65535
+        and 0 < f.frames[0].picture.width < 65536
+        and 0 < f.frames[0].picture.height < 65536
+        and all(
+            hasSize(x.picture, Size(f.frames[0].picture.width, f.frames[0].picture.height))
+                and 0 <= x.ms < 655360
+            for x in f.frames
+        )
+
+# Times are kept to a hundredth of a second. A picture with more than 255 colors
+# gets those that come near to its own. A pixel is either full or clear.
+fn write(f: Film) -> Bytes:
+    require isWritable(f)
+    ensure header(result) == Ok(Size(f.frames[0].picture.width, f.frames[0].picture.height))

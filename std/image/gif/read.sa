@@ -1,0 +1,291 @@
+use std.compress.lzw
+use std.image
+
+# What the block ahead of a picture says about it. clear is the color that is not
+# drawn, or 256.
+type Control(disposal: int, clear: int, ms: int)
+
+# Where a picture stands on the screen.
+type Place(left: int, top: int, width: int, height: int, mixed: bool)
+
+impl read(s: Bytes, most: int) -> Result[Film, Problem]:
+    head = header(s)
+    if head is Err:
+        return Err(head.why)
+    size = head.value
+    width = size.width
+    height = size.height
+    proof:
+        assert len(s) >= 13
+        assert size == Size(s[6] + s[7] * 256, s[8] + s[9] * 256)
+        assert 0 <= s[6] < 256 and 0 <= s[7] < 256 and 0 <= s[8] < 256 and 0 <= s[9] < 256
+        assert 0 <= width < 65536 and 0 <= height < 65536
+        area(width, height)
+    pixels = width * height
+    mut at = 13
+    mut shared: Bytes = []
+    if s[10] & 0x80 != 0:
+        n = 3 << ((s[10] & 7) + 1)
+        if n > len(s) - at:
+            return Err(Cut)
+        shared = palette(s[at:at + n])
+        at += n
+    mut canvas: Bytes = []
+    mut frames: List[Frame] = []
+    mut used = 0
+    mut rounds = 1
+    mut control = Control(0, 256, 0)
+    while true:
+        invariant 13 <= at <= len(s)
+        invariant 0 <= used <= most and used == len(frames) * width * height
+        invariant all(hasSize(f.picture, size) and 0 <= f.ms for f in frames)
+        invariant 0 <= rounds <= 65535
+        invariant 0 <= control.ms and 0 <= control.clear <= 256
+        invariant len(canvas) == 0 or len(canvas) == pixels * 4
+        invariant len(shared) % 4 == 0
+        decreases len(s) - at
+        if at >= len(s):
+            return Err(Cut)
+        kind = s[at]
+        at += 1
+        if kind == 0x3b:
+            if len(frames) == 0:
+                return Err(Bad)
+            return Ok(Film(frames, rounds))
+        if kind == 0x21:
+            if at >= len(s):
+                return Err(Cut)
+            label = s[at]
+            at += 1
+            if label == 0xf9:
+                if at + 5 > len(s):
+                    return Err(Cut)
+                if s[at] != 4:
+                    return Err(Bad)
+                flags = s[at + 1]
+                clear = s[at + 4] + 0 if flags & 1 != 0 else 256
+                ms = (s[at + 2] + s[at + 3] * 256) * 10
+                control = Control((flags >> 2) & 7, clear, ms)
+            elif label == 0x01:
+                control = Control(0, 256, 0)
+            elif label == 0xff and at + 16 <= len(s):
+                if s[at] == 11
+                        and s[at + 1:at + 12] == "NETSCAPE2.0"
+                        and s[at + 12] == 3
+                        and s[at + 13] == 1:
+                    again = s[at + 14] + s[at + 15] * 256
+                    rounds = 0 if again == 0 else again + 1 if again < 65535 else 65535
+            at = try skipped(s, at)
+        elif kind == 0x2c:
+            if at + 9 > len(s):
+                return Err(Cut)
+            place = Place(
+                s[at] + s[at + 1] * 256,
+                s[at + 2] + s[at + 3] * 256,
+                s[at + 4] + s[at + 5] * 256,
+                s[at + 6] + s[at + 7] * 256,
+                s[at + 8] & 0x40 != 0
+            )
+            flags = s[at + 8]
+            at += 9
+            if place.left + place.width > width or place.top + place.height > height:
+                return Err(Bad)
+            mut own: Bytes = []
+            if flags & 0x80 != 0:
+                n = 3 << ((flags & 7) + 1)
+                if n > len(s) - at:
+                    return Err(Cut)
+                own = palette(s[at:at + n])
+                at += n
+            elif len(shared) == 0:
+                return Err(Bad)
+            if at >= len(s):
+                return Err(Cut)
+            start = s[at] + 0
+            at += 1
+            if start < 2 or start > 8:
+                return Err(Bad)
+            mut data: Bytes = []
+            at = try joined(s, at, mut data)
+            if pixels > most - used:
+                return Err(TooLarge)
+            proof:
+                area(place.width, place.height)
+            count = place.width * place.height
+            unpacked = lzw.read(data, lzw.Low, start, count)
+            if unpacked is Err:
+                return Err(Bad)
+            indices = unpacked.value.clone()
+            if len(indices) != count:
+                return Err(Bad)
+            if len(canvas) != pixels * 4:
+                canvas = blank(pixels)
+            mut picture: Bytes = []
+            if control.disposal == 3:
+                picture = canvas.clone()
+                if len(own) > 0:
+                    try drawn(mut picture, indices, own, control.clear, place, width, height)
+                else:
+                    try drawn(mut picture, indices, shared, control.clear, place, width, height)
+            else:
+                if len(own) > 0:
+                    try drawn(mut canvas, indices, own, control.clear, place, width, height)
+                else:
+                    try drawn(mut canvas, indices, shared, control.clear, place, width, height)
+                picture = canvas.clone()
+                if control.disposal == 2:
+                    erase(mut canvas, place, width, height)
+            proof:
+                before = frames
+                assert (len(frames) + 1) * width * height
+                    == len(frames) * width * height + width * height
+            frames.push(Frame(image.Image.of(width, height, picture), control.ms))
+            used += pixels
+            control = Control(0, 256, 0)
+        else:
+            return Err(Bad)
+
+# The colors of a table, each with 4 bytes.
+fn palette(table: Bytes) -> r: Bytes:
+    ensure len(r) % 4 == 0
+    n = len(table) // 3
+    mut out: Bytes = []
+    out.reserve(n * 4)
+    for i in range(n):
+        invariant len(out) == i * 4
+        out.push(table[i * 3])
+        out.push(table[i * 3 + 1])
+        out.push(table[i * 3 + 2])
+        out.push(255)
+    proof:
+        four(n)
+    return out
+
+# A screen of which nothing is seen.
+fn blank(pixels: int) -> r: Bytes:
+    require 0 <= pixels < 0x100000000
+    ensure len(r) == pixels * 4
+    n = pixels * 4
+    mut out: Bytes = []
+    out.reserve(n)
+    for i in range(n):
+        invariant len(out) == i
+        out.push(0)
+    return out
+
+fn drawn(
+    mut screen: Bytes,
+    indices: Bytes,
+    colors: Bytes,
+    clear: int,
+    place: Place,
+    across: int,
+    down: int
+) -> Result[Nothing, Problem]:
+    require 0 <= across < 65536 and 0 <= down < 65536 and len(screen) == across * down * 4
+    require 0 <= place.left and 0 <= place.width and place.left + place.width <= across
+    require 0 <= place.top and 0 <= place.height and place.top + place.height <= down
+    require len(indices) == place.width * place.height and len(colors) % 4 == 0
+    ensure len(screen) == len(old(screen))
+    width = place.width
+    for y in range(place.height):
+        invariant len(screen) == across * down * 4
+        row = source(y, place.height) if place.mixed else y
+        proof:
+            times(row + 1, place.height, width)
+            times(0, row, width)
+            assert (row + 1) * width == row * width + width
+            assert place.height * width == width * place.height
+            rowWithin(place.left, place.top + y, width, across, down)
+            area(width, place.height)
+            area(across, down)
+            times(0, place.top + y, across)
+        from = row * width
+        to = ((place.top + y) * across + place.left) * 4
+        for x in range(width):
+            invariant len(screen) == across * down * 4
+            i = indices[from + x] + 0
+            if i != clear:
+                c = i * 4
+                if c + 4 > len(colors):
+                    return Err(Bad)
+                t = to + x * 4
+                screen[t] = colors[c]
+                screen[t + 1] = colors[c + 1]
+                screen[t + 2] = colors[c + 2]
+                screen[t + 3] = colors[c + 3]
+    return Ok
+
+# Which row of the data is the row y of a picture whose rows are mixed: every
+# eighth comes first, then those half way between, and so on.
+fn source(y: int, height: int) -> r: int:
+    require 0 <= y < height < 65536
+    ensure 0 <= r < height
+    q = y // 8
+    r = y % 8
+    eighths = (height + 7) // 8
+    fourths = eighths + (height + 3) // 8
+    halves = fourths + (height + 1) // 4
+    proof:
+        passes(height)
+        assert y == q * 8 + r
+    if r == 0:
+        return q
+    if r == 4:
+        return eighths + q
+    if r == 2 or r == 6:
+        return fourths + q * 2 + r // 4
+    proof:
+        assert r == 1 or r == 3 or r == 5 or r == 7
+        if r == 1:
+            assert r // 2 == 0
+        elif r == 3:
+            assert r // 2 == 1
+        elif r == 5:
+            assert r // 2 == 2
+        else:
+            assert r == 7 and r // 2 == 3
+        m = q * 4 + r // 2
+        assert r == r // 2 * 2 + 1
+        assert y == m * 2 + 1
+        assert m * 2 + 2 <= height
+        assert m < height // 2
+    return halves + q * 4 + r // 2
+
+# The four passes have together as many rows as the picture.
+proof passes(height: int):
+    require 0 <= height
+    ensure (height + 7) // 8 + (height + 3) // 8 + (height + 1) // 4 + height // 2 == height
+    decreases height
+    if height >= 8:
+        passes(height - 8)
+        h = height - 8
+        assert (height + 7) // 8 == (h + 7) // 8 + 1 and (height + 3) // 8 == (h + 3) // 8 + 1
+        assert (height + 1) // 4 == (h + 1) // 4 + 2 and height // 2 == h // 2 + 4
+    else:
+        assert height == 0
+            or height == 1
+            or height == 2
+            or height == 3
+            or height == 4
+            or height == 5
+            or height == 6
+            or height == 7
+
+# Makes the part of the screen clear where a picture stood.
+fn erase(mut screen: Bytes, place: Place, across: int, down: int):
+    require 0 <= across < 65536 and 0 <= down < 65536 and len(screen) == across * down * 4
+    require 0 <= place.left and 0 <= place.width and place.left + place.width <= across
+    require 0 <= place.top and 0 <= place.height and place.top + place.height <= down
+    ensure len(screen) == len(old(screen))
+    n = place.width * 4
+    for y in range(place.height):
+        invariant len(screen) == across * down * 4
+        proof:
+            rowWithin(place.left, place.top + y, place.width, across, down)
+            area(across, down)
+            times(0, place.top + y, across)
+        to = ((place.top + y) * across + place.left) * 4
+        for x in range(n):
+            invariant len(screen) == across * down * 4
+            screen[to + x] = 0

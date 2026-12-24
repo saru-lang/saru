@@ -1,0 +1,405 @@
+use std.math.bits
+
+# The colors of a picture, and for each pixel which of them it takes. The first
+# color stands for the pixels that are clear.
+
+const slots = 1024
+const cells = 32768  # colors that differ in the upper 5 bits of a part
+const many = 0x1000000000000  # counts and sums stop here
+
+# table has 3 bytes for each color and 2 to the power of bits colors. Each of
+# indices is less than that.
+type Indexed(table: Bytes, indices: Bytes, bits: int, clear: bool)
+
+# A part of the space of colors, with both ends.
+type Box(r0: int, r1: int, g0: int, g1: int, b0: int, b1: int, count: int)
+
+fn indexed(pixels: Bytes) -> r: Indexed:
+    require len(pixels) % 4 == 0 and len(pixels) < 0x400000000
+    ensure len(r.indices) == len(pixels) // 4
+    ensure 2 <= r.bits <= 8 and all(x < bits.two(r.bits) for x in r.indices)
+    ensure 2 <= r.bits <= 8 and len(r.table) == 3 * bits.two(r.bits)
+    match exact(pixels):
+        case Some(value):
+            return value
+        case None:
+            return reduced(pixels)
+
+# The colors of a picture with no more than 255 of them.
+fn exact(pixels: Bytes) -> r: Option[Indexed]:
+    require len(pixels) % 4 == 0 and len(pixels) < 0x400000000
+    ensure r is None
+        or len(r.value.indices) == len(pixels) // 4
+            and 2 <= r.value.bits <= 8
+            and all(x < bits.two(r.value.bits) for x in r.value.indices)
+            and len(r.value.table) == 3 * bits.two(r.value.bits)
+    n = len(pixels) // 4
+    mut keys: List[int] = []
+    for i in range(slots):
+        invariant len(keys) == i and all(k >= 0 for k in keys)
+        keys.push(0)
+    mut values: Bytes = []
+    for i in range(slots):
+        invariant len(values) == i and all(v == 0 for v in values)
+        values.push(0)
+    mut table: Bytes = [0, 0, 0]
+    mut indices: Bytes = []
+    indices.reserve(n)
+    mut count = 1
+    mut clear = false
+    mut last = 0
+    mut lastIndex = 0
+    for p in range(n):
+        invariant len(keys) == slots and len(values) == slots
+        invariant 1 <= count <= 256 and len(table) == count * 3
+        invariant len(indices) == p and all(x < count for x in indices)
+        invariant all(v < count for v in values)
+        invariant 0 <= last and 0 <= lastIndex < count
+        at = p * 4
+        if pixels[at + 3] < 128:
+            clear = true
+            indices.push(0)
+        else:
+            key = pixels[at] * 65536 + pixels[at + 1] * 256 + pixels[at + 2] + 1
+            if key != last:
+                mut h = key * 40503 // 256 % slots
+                mut found = false
+                for step in range(slots):
+                    invariant 0 <= h < slots and len(keys) == slots and len(values) == slots
+                    invariant 1 <= count <= 256 and len(table) == count * 3
+                    invariant all(v < count for v in values) and all(x < count for x in indices)
+                    invariant 0 <= lastIndex < count
+                    if keys[h] == key:
+                        lastIndex = values[h] + 0
+                        found = true
+                        break
+                    if keys[h] == 0:
+                        if count == 256:
+                            return None
+                        keys[h] = key
+                        values[h] = count
+                        lastIndex = count
+                        table.push(pixels[at])
+                        table.push(pixels[at + 1])
+                        table.push(pixels[at + 2])
+                        count += 1
+                        found = true
+                        break
+                    h = (h + 1) % slots
+                if not found:
+                    return None
+                last = key
+            indices.push(lastIndex)
+    size = bitsFor(count)
+    proof:
+        twoSmall()
+    padded(mut table, 1 << size)
+    return Some(Indexed(table, indices, size, clear))
+
+# How many bits count colors need, at least 2.
+fn bitsFor(count: int) -> r: int:
+    require 0 <= count <= 256
+    ensure 2 <= r <= 8 and count <= bits.two(r) <= 256
+    proof:
+        twoSmall()
+    if count <= 4:
+        return 2
+    if count <= 8:
+        return 3
+    if count <= 16:
+        return 4
+    if count <= 32:
+        return 5
+    if count <= 64:
+        return 6
+    if count <= 128:
+        return 7
+    return 8
+
+proof twoSmall():
+    ensure bits.two(2) == 4 and bits.two(3) == 8 and bits.two(4) == 16 and bits.two(5) == 32
+    ensure bits.two(6) == 64 and bits.two(7) == 128 and bits.two(8) == 256
+    pass
+
+# Adds black until there are so many colors.
+fn padded(mut table: Bytes, colors: int):
+    require 0 <= colors <= 256 and len(table) <= colors * 3
+    ensure len(table) == colors * 3
+    while len(table) < colors * 3:
+        invariant len(table) <= colors * 3
+        decreases colors * 3 - len(table)
+        table.push(0)
+
+# 255 colors that come near to those of a picture, by cutting the space of colors
+# where half of the pixels lie on either side.
+fn reduced(pixels: Bytes) -> r: Indexed:
+    require len(pixels) % 4 == 0 and len(pixels) < 0x400000000
+    ensure len(r.indices) == len(pixels) // 4
+    ensure r.bits == 8 and all(x < bits.two(r.bits) for x in r.indices)
+    ensure 2 <= r.bits <= 8 and len(r.table) == 3 * bits.two(r.bits)
+    n = len(pixels) // 4
+    mut hist = zeros()
+    mut reds = zeros()
+    mut greens = zeros()
+    mut blues = zeros()
+    mut clear = false
+    for p in range(n):
+        invariant len(hist) == cells and len(reds) == cells
+        invariant len(greens) == cells and len(blues) == cells
+        invariant counted(hist) and counted(reds) and counted(greens) and counted(blues)
+        at = p * 4
+        if pixels[at + 3] < 128:
+            clear = true
+        else:
+            red = pixels[at] + 0
+            green = pixels[at + 1] + 0
+            blue = pixels[at + 2] + 0
+            c = cellOf(red, green, blue)
+            if hist[c] < many:
+                hist[c] += 1
+            if reds[c] < many:
+                reds[c] += red
+            if greens[c] < many:
+                greens[c] += green
+            if blues[c] < many:
+                blues[c] += blue
+    boxes = cut(hist)
+    mut table: Bytes = [0, 0, 0]
+    for i in range(len(boxes)):
+        invariant len(table) == 3 + i * 3
+        x = boxes[i]
+        if isBox(x):
+            table.push(mean(reds, hist, x))
+            table.push(mean(greens, hist, x))
+            table.push(mean(blues, hist, x))
+        else:
+            table.push(0)
+            table.push(0)
+            table.push(0)
+    padded(mut table, 256)
+    near = nearest(hist, reds, greens, blues, table, len(boxes) + 1)
+    mut indices: Bytes = []
+    indices.reserve(n)
+    for p in range(n):
+        invariant len(indices) == p
+        at = p * 4
+        if pixels[at + 3] < 128:
+            indices.push(0)
+        else:
+            c = cellOf(pixels[at] + 0, pixels[at + 1] + 0, pixels[at + 2] + 0)
+            indices.push(near[c])
+    proof:
+        twoSmall()
+    return Indexed(table, indices, 8, clear)
+
+fn zeros() -> r: List[int]:
+    ensure len(r) == cells and counted(r)
+    mut out: List[int] = []
+    out.reserve(cells)
+    for i in range(cells):
+        invariant len(out) == i and counted(out)
+        out.push(0)
+    return out
+
+fn counted(xs: List[int]) -> bool:
+    return all(0 <= x <= many + 255 for x in xs)
+
+# The cell of a color.
+fn cellOf(red: int, green: int, blue: int) -> c: int:
+    require 0 <= red < 256 and 0 <= green < 256 and 0 <= blue < 256
+    ensure 0 <= c < cells
+    return (red >> 3) * 1024 + (green >> 3) * 32 + (blue >> 3)
+
+# No more than 255 boxes that hold all colors of the picture.
+fn cut(hist: List[int]) -> r: List[Box]:
+    require len(hist) == cells and counted(hist)
+    ensure len(r) <= 255
+    mut boxes: List[Box] = [measured(hist, Box(0, 31, 0, 31, 0, 31, 0))]
+    while len(boxes) < 255:
+        invariant 1 <= len(boxes) <= 255
+        decreases 255 - len(boxes)
+        mut best = 0
+        mut score = 0
+        for i in range(len(boxes)):
+            invariant 0 <= best < len(boxes) and score >= 0
+            x = boxes[i]
+            if isBox(x) and 0 <= x.count < 0x10000000000000:
+                most = longest(x)
+                if x.count * most > score:
+                    score = x.count * most
+                    best = i
+        x = boxes[best]
+        if score == 0 or not isBox(x):
+            break
+        long = longest(x)
+        axis = 0 if x.r1 - x.r0 == long else 1 if x.g1 - x.g0 == long else 2
+        low = x.r0 if axis == 0 else x.g0 if axis == 1 else x.b0
+        high = x.r1 if axis == 0 else x.g1 if axis == 1 else x.b1
+        if low >= high:
+            break
+        middle = halfway(hist, x, axis, low, high)
+        first = Box(
+            x.r0,
+            middle if axis == 0 else x.r1,
+            x.g0,
+            middle if axis == 1 else x.g1,
+            x.b0,
+            middle if axis == 2 else x.b1,
+            0
+        )
+        second = Box(
+            middle + 1 if axis == 0 else x.r0,
+            x.r1,
+            middle + 1 if axis == 1 else x.g0,
+            x.g1,
+            middle + 1 if axis == 2 else x.b0,
+            x.b1,
+            0
+        )
+        boxes[best] = measured(hist, first)
+        boxes.push(measured(hist, second))
+    return boxes
+
+# The box without the empty ends, and with the number of its pixels.
+fn measured(hist: List[int], x: Box) -> r: Box:
+    require len(hist) == cells and counted(hist) and isBox(x)
+    ensure isBox(r)
+    mut r0 = x.r1
+    mut r1 = x.r0
+    mut g0 = x.g1
+    mut g1 = x.g0
+    mut b0 = x.b1
+    mut b1 = x.b0
+    mut count = 0
+    for red in range(x.r0, x.r1 + 1):
+        invariant 0 <= count <= 2 * many + 255
+        invariant x.r0 <= r0 <= x.r1 and x.r0 <= r1 <= x.r1
+        invariant x.g0 <= g0 <= x.g1 and x.g0 <= g1 <= x.g1
+        invariant x.b0 <= b0 <= x.b1 and x.b0 <= b1 <= x.b1
+        for green in range(x.g0, x.g1 + 1):
+            invariant 0 <= count <= 2 * many + 255
+            invariant x.r0 <= r0 <= x.r1 and x.r0 <= r1 <= x.r1
+            invariant x.g0 <= g0 <= x.g1 and x.g0 <= g1 <= x.g1
+            invariant x.b0 <= b0 <= x.b1 and x.b0 <= b1 <= x.b1
+            for blue in range(x.b0, x.b1 + 1):
+                invariant 0 <= count <= 2 * many + 255
+                invariant x.r0 <= r0 <= x.r1 and x.r0 <= r1 <= x.r1
+                invariant x.g0 <= g0 <= x.g1 and x.g0 <= g1 <= x.g1
+                invariant x.b0 <= b0 <= x.b1 and x.b0 <= b1 <= x.b1
+                here = hist[red * 1024 + green * 32 + blue]
+                if here > 0:
+                    if count < many:
+                        count += here
+                    r0 = red if red < r0 else r0
+                    r1 = red if red > r1 else r1
+                    g0 = green if green < g0 else g0
+                    g1 = green if green > g1 else g1
+                    b0 = blue if blue < b0 else b0
+                    b1 = blue if blue > b1 else b1
+    if r0 > r1 or g0 > g1 or b0 > b1:
+        return Box(x.r0, x.r0, x.g0, x.g0, x.b0, x.b0, 0)
+    return Box(r0, r1, g0, g1, b0, b1, count)
+
+fn longest(x: Box) -> r: int:
+    require isBox(x)
+    ensure 0 <= r < 32
+    red = x.r1 - x.r0
+    green = x.g1 - x.g0
+    blue = x.b1 - x.b0
+    most = red if red > green else green
+    return most if most > blue else blue
+
+# Where to cut a box along an axis, so that half of its pixels are below.
+fn halfway(hist: List[int], x: Box, axis: int, low: int, high: int) -> r: int:
+    require len(hist) == cells and counted(hist) and isBox(x) and 0 <= low < high < 32
+    ensure low <= r < high
+    mut sums: List[int] = []
+    for i in range(32):
+        invariant len(sums) == i and counted(sums)
+        sums.push(0)
+    for red in range(x.r0, x.r1 + 1):
+        invariant len(sums) == 32 and counted(sums)
+        for green in range(x.g0, x.g1 + 1):
+            invariant len(sums) == 32 and counted(sums)
+            for blue in range(x.b0, x.b1 + 1):
+                invariant len(sums) == 32 and counted(sums)
+                v = red if axis == 0 else green if axis == 1 else blue
+                if 0 <= v < 32:
+                    here = hist[red * 1024 + green * 32 + blue]
+                    if sums[v] < many and here < 256:
+                        sums[v] += here
+                    elif sums[v] < many:
+                        sums[v] = many if here >= many - sums[v] else sums[v] + here
+    mut total = 0
+    for i in range(32):
+        invariant 0 <= total <= 2 * many + 255
+        if total < many:
+            total += sums[i]
+    mut below = 0
+    for i in range(low, high):
+        invariant 0 <= below <= 2 * many + 255
+        if below < many:
+            below += sums[i]
+        if below * 2 >= total:
+            return i
+    return high - 1
+
+fn isBox(x: Box) -> bool:
+    return 0 <= x.r0 <= x.r1 < 32 and 0 <= x.g0 <= x.g1 < 32 and 0 <= x.b0 <= x.b1 < 32
+
+# The mean of one part of the colors in a box.
+fn mean(sums: List[int], hist: List[int], x: Box) -> r: int:
+    require len(sums) == cells
+        and len(hist) == cells
+        and counted(sums)
+        and counted(hist)
+        and isBox(x)
+    ensure 0 <= r < 256
+    mut sum = 0
+    mut count = 0
+    for red in range(x.r0, x.r1 + 1):
+        invariant 0 <= sum <= 2 * many + 255 and 0 <= count <= 2 * many + 255
+        for green in range(x.g0, x.g1 + 1):
+            invariant 0 <= sum <= 2 * many + 255 and 0 <= count <= 2 * many + 255
+            for blue in range(x.b0, x.b1 + 1):
+                invariant 0 <= sum <= 2 * many + 255 and 0 <= count <= 2 * many + 255
+                c = red * 1024 + green * 32 + blue
+                if sum < many and count < many:
+                    sum += sums[c]
+                    count += hist[c]
+    if count == 0:
+        return 0
+    value = (sum + count // 2) // count
+    return value if value < 256 else 255
+
+# For each cell that has pixels, the color of the table that is nearest to their
+# mean. The colors from 1 to below count are used.
+fn nearest(
+    hist: List[int], reds: List[int], greens: List[int], blues: List[int], table: Bytes, count: int
+) -> r: Bytes:
+    require len(hist) == cells and counted(hist) and len(reds) == cells and len(greens) == cells
+    require counted(hist) and counted(reds) and counted(greens) and counted(blues)
+    require len(blues) == cells and len(table) == 768 and 1 <= count <= 256
+    ensure len(r) == cells
+    mut out: Bytes = []
+    out.reserve(cells)
+    for c in range(cells):
+        invariant len(out) == c
+        k = hist[c] + 0
+        mut best = 1
+        if k > 0:
+            red = reds[c] // k % 256
+            green = greens[c] // k % 256
+            blue = blues[c] // k % 256
+            mut least = 1000000
+            for i in range(1, count):
+                invariant 1 <= best < 256
+                dr = table[i * 3] - red
+                dg = table[i * 3 + 1] - green
+                db = table[i * 3 + 2] - blue
+                d = dr * dr + dg * dg + db * db
+                if d < least:
+                    least = d
+                    best = i
+        out.push(best)
+    return out
