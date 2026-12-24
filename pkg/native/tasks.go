@@ -253,7 +253,7 @@ func (c *Compiler) tasks() {
 	c.Label("program")
 	c.Ldr(1, 0, 7)
 	c.Ldr(0, 0, 6)
-	c.B("fn main")
+	c.B("fn ~main")
 }
 
 // enlist adds the heap of the thread to the list of all, which leaks reads. The

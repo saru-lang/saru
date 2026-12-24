@@ -97,7 +97,7 @@ func (c *Compiler) start() {
 		c.Adr(0, "program")
 		c.Bl(beginTasks)
 	}
-	c.Bl("fn main")
+	c.Bl("fn ~main")
 }
 
 func (c *Compiler) heapWords() int {

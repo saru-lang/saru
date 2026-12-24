@@ -1904,3 +1904,12 @@ func TestStatementsAboutPlacesInSteps(t *testing.T) {
 		}
 	}
 }
+
+// TestFunctionCalledMain runs a function with the name that others give to the
+// begin of a program.
+func TestFunctionCalledMain(t *testing.T) {
+	exe := program(t, "impl main() -> int:\n    return 7\n", "fn main() -> int:\n    return 7\n", "main")
+	if out, err := output(t, exe); out != "7\n" || err != nil {
+		t.Fatalf("%q, %v", out, err)
+	}
+}

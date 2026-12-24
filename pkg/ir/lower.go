@@ -63,7 +63,7 @@ type frame struct {
 }
 
 // Compile lowers entry and all it needs. Its command line is that of
-// "main", which reads the arguments and prints the result. With tidy, the
+// ~main, which reads the arguments and prints the result. With tidy, the
 // program frees all memory before it ends.
 func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (funcs []*Func, err error) {
 	defer func() {
@@ -1630,7 +1630,7 @@ func (l *lowering) runtime(sym string, results int, args ...*Value) []*Value {
 // service runs a program that goes on. Its arguments are where to listen and
 // the path of a log, and f gives the code to end with.
 func (c *compiler) service(f *core.Fn) {
-	l, regs := c.start("main", 2)
+	l, regs := c.start(inner+"main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
 	state := l.emit(Start, 0)
 	state.State = true
@@ -1652,7 +1652,7 @@ func (c *compiler) service(f *core.Fn) {
 // program runs f with the arguments and the environment, and ends with the code
 // that it gives.
 func (c *compiler) program(f *core.Fn) {
-	l, regs := c.start("main", 2)
+	l, regs := c.start(inner+"main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
 	state := l.emit(Start, 0)
 	state.State = true
@@ -1695,7 +1695,7 @@ func (c *compiler) main(f *core.Fn) {
 	if f.Implements == nil {
 		unsupported("%s implements no spec, so it cannot be a program", f.Name)
 	}
-	l, regs := c.start("main", 2)
+	l, regs := c.start(inner+"main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
 	run := l.runtime
 	quit := func(code int) { run("exit", 0, l.num(int64(code))) }
