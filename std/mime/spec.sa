@@ -1,0 +1,182 @@
+# What kind of data a file or a message holds, after RFC 2045 and RFC 9110. In
+#
+#   text/html; charset=utf-8
+#
+# the kind is "text/html", and the parameter "charset" has the value "utf-8".
+
+use std.strings
+
+type Parameter(name: Bytes, value: Bytes)
+type Media(kind: Bytes, parameters: List[Parameter])
+
+# The kind of a file by what its name ends with, which path.ext gives.
+fn typeOf(ending: Bytes) -> Option[Bytes]:
+    e = strings.toLower(ending)
+    if e == ".html" or e == ".htm":
+        return Some("text/html; charset=utf-8")
+    if e == ".css":
+        return Some("text/css; charset=utf-8")
+    if e == ".js" or e == ".mjs":
+        return Some("text/javascript; charset=utf-8")
+    if e == ".txt":
+        return Some("text/plain; charset=utf-8")
+    if e == ".csv":
+        return Some("text/csv; charset=utf-8")
+    if e == ".md":
+        return Some("text/markdown; charset=utf-8")
+    if e == ".xml":
+        return Some("text/xml; charset=utf-8")
+    if e == ".json" or e == ".map":
+        return Some("application/json")
+    if e == ".pdf":
+        return Some("application/pdf")
+    if e == ".wasm":
+        return Some("application/wasm")
+    if e == ".zip":
+        return Some("application/zip")
+    if e == ".gz":
+        return Some("application/gzip")
+    if e == ".png":
+        return Some("image/png")
+    if e == ".jpg" or e == ".jpeg":
+        return Some("image/jpeg")
+    if e == ".gif":
+        return Some("image/gif")
+    if e == ".webp":
+        return Some("image/webp")
+    if e == ".avif":
+        return Some("image/avif")
+    if e == ".svg":
+        return Some("image/svg+xml")
+    if e == ".ico":
+        return Some("image/x-icon")
+    if e == ".woff":
+        return Some("font/woff")
+    if e == ".woff2":
+        return Some("font/woff2")
+    if e == ".ttf":
+        return Some("font/ttf")
+    if e == ".otf":
+        return Some("font/otf")
+    if e == ".mp3":
+        return Some("audio/mpeg")
+    if e == ".wav":
+        return Some("audio/wav")
+    if e == ".mp4":
+        return Some("video/mp4")
+    if e == ".webm":
+        return Some("video/webm")
+    return None
+
+# Whether c can be in a word that needs no quotes.
+private fn isPlain(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c in "!#$%&'*+-.^_`|~"
+
+fn isWord(s: Bytes) -> bool:
+    return len(s) > 0 and all(isPlain(c) for c in s)
+
+private fn wordEnd(s: Bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at <= len(s) or at == i)
+    return wordEnd(s, i + 1) if 0 <= i < len(s) and isPlain(s[i]) else i
+
+private fn blankEnd(s: Bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at <= len(s) or at == i)
+    return blankEnd(s, i + 1) if 0 <= i < len(s) and (s[i] == ' ' or s[i] == '\t') else i
+
+private type Piece(text: Bytes, end: int)
+
+# What is in quotes that were opened before i. After '\' any character stands
+# for itself.
+private fn quoted(s: Bytes, i: int) -> p: Option[Piece]:
+    decreases len(s) - i
+    ensure p is None or i < p.value.end <= len(s)
+    if i < 0 or i >= len(s) or s[i] == '\\' and i + 1 == len(s):
+        return None
+    if s[i] == '"':
+        return Some(Piece("", i + 1))
+    at = i + 1 if s[i] == '\\' else i
+    rest = try quoted(s, at + 1)
+    return Some(Piece([s[at]] + rest.text, rest.end))
+
+private fn valueAt(s: Bytes, i: int) -> p: Option[Piece]:
+    ensure p is None or i < p.value.end <= len(s)
+    if 0 <= i < len(s) and s[i] == '"':
+        return quoted(s, i + 1)
+    e = wordEnd(s, i)
+    return Some(Piece(s[i:e], e)) if e > i else None
+
+private type Found(parameter: Parameter, end: int)
+
+private fn parameterAt(s: Bytes, i: int) -> f: Option[Found]:
+    ensure f is None or i < f.value.end <= len(s)
+    e = wordEnd(s, i)
+    if e == i or e >= len(s) or s[e] != '=':
+        return None
+    v = try valueAt(s, e + 1)
+    return Some(Found(Parameter(strings.toLower(s[i:e]), v.text), v.end))
+
+# What follows the kind. No name may come twice.
+private fn parametersFrom(s: Bytes, i: int) -> Option[List[Parameter]]:
+    decreases len(s) - i
+    semicolon = blankEnd(s, i)
+    if semicolon >= len(s):
+        return Some([])
+    if s[semicolon] != ';':
+        return None
+    start = blankEnd(s, semicolon + 1)
+    if start >= len(s):
+        return Some([])
+    f = try parameterAt(s, start)
+    rest = try parametersFrom(s, f.end)
+    return None if any(p.name == f.parameter.name for p in rest) else Some([f.parameter] + rest)
+
+# The kind, which is a word or two with a '/' between, and names come in small
+# letters.
+fn parse(s: Bytes) -> Option[Media]:
+    start = blankEnd(s, 0)
+    first = wordEnd(s, start)
+    if first == start:
+        return None
+    if first >= len(s) or s[first] != '/':
+        return Some(Media(strings.toLower(s[start:first]), try parametersFrom(s, first)))
+    second = wordEnd(s, first + 1)
+    if second == first + 1:
+        return None
+    return Some(Media(strings.toLower(s[start:second]), try parametersFrom(s, second)))
+
+private fn escaped(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return ""
+    c = s[len(s) - 1]
+    return escaped(s[:len(s) - 1]) + (['\\', c] if c == '"' or c == '\\' else [c])
+
+private fn parameterText(p: Parameter) -> Bytes:
+    return "; " + p.name + "=" + (p.value if isWord(p.value) else "\"" + escaped(p.value) + "\"")
+
+# The first n parameters.
+private fn written(ps: List[Parameter], n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return written(ps, n - 1) + parameterText(ps[n - 1])
+
+fn write(m: Media) -> Bytes:
+    return m.kind + written(m.parameters, len(m.parameters))
+
+private fn isSmallWord(s: Bytes) -> bool:
+    return isWord(s) and strings.toLower(s) == s
+
+private fn isKind(s: Bytes) -> bool:
+    return isSmallWord(s) or any(s[i] == '/' and isSmallWord(s[:i]) and isSmallWord(s[i + 1:]) for i in range(len(s)))
+
+# Whether write makes something of m that parse can read.
+fn isSound(m: Media) -> bool:
+    return isKind(m.kind) and all(isSmallWord(p.name) for p in m.parameters)
+        and all(all(i == j or m.parameters[i].name != m.parameters[j].name for j in range(len(m.parameters))) for i in range(len(m.parameters)))
+
+law comesBack(m: Media):
+    require isSound(m)
+    ensure parse(write(m)) == Some(m)

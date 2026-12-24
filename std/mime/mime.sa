@@ -1,0 +1,309 @@
+impl isWord(s: Bytes) -> bool:
+    if len(s) == 0:
+        return false
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant all(isPlain(c) for c in s[:i])
+        decreases len(s) - i
+        if not isPlain(s[i]):
+            return false
+        i += 1
+    return true
+
+impl isPlain(c: int) -> bool:
+    return 'a' <= c <= 'z'
+        or 'A' <= c <= 'Z'
+        or '0' <= c <= '9'
+        or c == '!'
+        or c == '#'
+        or c == '$'
+        or c == '%'
+        or c == '&'
+        or c == '\''
+        or c == '*'
+        or c == '+'
+        or c == '-'
+        or c == '.'
+        or c == '^'
+        or c == '_'
+        or c == '`'
+        or c == '|'
+        or c == '~'
+
+impl parse(s: Bytes) -> Option[Media]:
+    start = blankEnd(s, 0)
+    first = wordEnd(s, start)
+    if first == start:
+        return None
+    mut kind: view Bytes = s[start:first]
+    mut pos = first
+    if first < len(s) and s[first] == '/':
+        second = wordEnd(s, first + 1)
+        if second == first + 1:
+            return None
+        kind = s[start:second]
+        pos = second
+    mut done: List[Parameter] = []
+    mut j = pos
+    while true:
+        invariant 0 <= pos <= len(s)
+        invariant 0 <= j <= len(s)
+        invariant all(
+            all(a == b or done[a].name != done[b].name for b in range(len(done)))
+            for a in range(len(done))
+        )
+        invariant parametersFrom(s, pos)
+            == (
+                Some(done + parametersFrom(s, j).value)
+                    if parametersFrom(s, j) is Some
+                        and all(
+                            all(a == b or done[a].name != done[b].name for b in range(len(done)))
+                            for a in range(len(done))
+                        )
+                        and all(
+                            all(p.name != q.name for q in parametersFrom(s, j).value) for p in done
+                        )
+                    else None
+            )
+        decreases len(s) - j
+        semicolon = blankEnd(s, j)
+        if semicolon >= len(s):
+            assert parametersFrom(s, j) == Some([])
+            assert parametersFrom(s, pos) == Some(done)
+            return Some(Media(strings.toLower(kind), done))
+        if s[semicolon] != ';':
+            assert parametersFrom(s, j) is None
+            assert parametersFrom(s, pos) is None
+            return None
+        startp = blankEnd(s, semicolon + 1)
+        if startp >= len(s):
+            assert parametersFrom(s, j) == Some([])
+            assert parametersFrom(s, pos) == Some(done)
+            return Some(Media(strings.toLower(kind), done))
+        f = parameterAt(s, startp)
+        match f:
+            case None:
+                assert parametersFrom(s, j) is None
+                assert parametersFrom(s, pos) is None
+                return None
+            case Some(found):
+                proof:
+                    parametersFromStepOpt(s, j, semicolon, startp, found)
+                mut q = 0
+                while q < len(done):
+                    invariant 0 <= q <= len(done)
+                    invariant all(done[t].name != found.parameter.name for t in range(q))
+                    decreases len(done) - q
+                    if done[q].name == found.parameter.name:
+                        assert parametersFrom(s, j) is None
+                            or parametersFrom(s, j).value
+                                    == [found.parameter] + parametersFrom(s, found.end).value
+                                and parametersFrom(s, found.end) is Some
+                        assert parametersFrom(s, j) is None or len(parametersFrom(s, j).value) > 0
+                        assert parametersFrom(s, j) is None
+                            or parametersFrom(s, j).value[0].name == found.parameter.name
+                        assert parametersFrom(s, j) is None
+                            or done[q].name == parametersFrom(s, j).value[0].name
+                        assert not (
+                            parametersFrom(s, j) is Some
+                                and all(
+                                    all(
+                                        a == b or done[a].name != done[b].name
+                                        for b in range(len(done))
+                                    )
+                                    for a in range(len(done))
+                                )
+                                and all(
+                                    all(p.name != q2.name for q2 in parametersFrom(s, j).value)
+                                    for p in done
+                                )
+                        )
+                        assert parametersFrom(s, pos) is None
+                        return None
+                    q += 1
+                assert all(p.name != found.parameter.name for p in done)
+                proof:
+                    oldDone = done
+                    oldJ = j
+                    parametersFromStepOpt(s, oldJ, semicolon, startp, found)
+                    assert parametersFrom(s, pos)
+                        == (
+                            Some(oldDone + parametersFrom(s, oldJ).value)
+                                if parametersFrom(s, oldJ) is Some
+                                    and all(
+                                        all(
+                                            a == b or oldDone[a].name != oldDone[b].name
+                                            for b in range(len(oldDone))
+                                        )
+                                        for a in range(len(oldDone))
+                                    )
+                                    and all(
+                                        all(
+                                            p.name != q2.name
+                                            for q2 in parametersFrom(s, oldJ).value
+                                        )
+                                        for p in oldDone
+                                    )
+                                else None
+                        )
+                endFound = found.end
+                param = found.parameter.clone()
+                assert param == found.parameter
+                done.push(param)
+                j = endFound
+                assert done == oldDone + [param]
+                assert j == found.end
+                assert parametersFrom(s, pos)
+                    == (
+                        Some(done + parametersFrom(s, j).value)
+                            if parametersFrom(s, j) is Some
+                                and all(
+                                    all(
+                                        a == b or done[a].name != done[b].name
+                                        for b in range(len(done))
+                                    )
+                                    for a in range(len(done))
+                                )
+                                and all(
+                                    all(p.name != q2.name for q2 in parametersFrom(s, j).value)
+                                    for p in done
+                                )
+                            else None
+                    )
+
+impl blankEnd(s: Bytes, i: int) -> int:
+    if not (0 <= i < len(s)):
+        return i
+    mut j = i
+    while j < len(s) and (s[j] == ' ' or s[j] == '\t'):
+        invariant i <= j <= len(s)
+        invariant blankEnd(s, j) == blankEnd(s, i)
+        decreases len(s) - j
+        j += 1
+    assert blankEnd(s, j) == j
+    return j
+
+impl wordEnd(s: Bytes, i: int) -> int:
+    if not (0 <= i < len(s)):
+        return i
+    mut j = i
+    while j < len(s) and isPlain(s[j]):
+        invariant i <= j <= len(s)
+        invariant wordEnd(s, j) == wordEnd(s, i)
+        decreases len(s) - j
+        j += 1
+    assert wordEnd(s, j) == j
+    return j
+
+impl parameterAt(s: Bytes, i: int) -> Option[Found]:
+    e = wordEnd(s, i)
+    if e == i or e >= len(s) or s[e] != '=':
+        return None
+    match valueAt(s, e + 1):
+        case None:
+            return None
+        case Some(v):
+            end = v.end
+            name = strings.toLower(s[i:e])
+            text = v.text.clone()
+            return Some(Found(Parameter(name, text), end))
+
+impl valueAt(s: Bytes, i: int) -> Option[Piece]:
+    if 0 <= i < len(s) and s[i] == '"':
+        return quoted(s, i + 1)
+    e = wordEnd(s, i)
+    if e > i:
+        return Some(Piece(s[i:e].own(), e))
+    return None
+
+impl quoted(s: Bytes, i: int) -> Option[Piece]:
+    if i < 0 or i >= len(s) or s[i] == '\\' and i + 1 == len(s):
+        return None
+    mut out: Bytes = []
+    mut k = i
+    while true:
+        invariant i <= k <= len(s)
+        invariant (quoted(s, k) is None and quoted(s, i) is None)
+            or (
+                quoted(s, k) is Some
+                    and quoted(s, i)
+                        == Some(Piece(out + quoted(s, k).value.text, quoted(s, k).value.end))
+            )
+        decreases len(s) - k
+        if k >= len(s) or (s[k] == '\\' and k + 1 == len(s)):
+            return None
+        if s[k] == '"':
+            return Some(Piece(out, k + 1))
+        at = k + 1 if s[k] == '\\' else k
+        out.push(s[at])
+        k = at + 1
+
+impl write(m: Media) -> Bytes:
+    mut out: Bytes = m.kind.clone()
+    for i in range(len(m.parameters)):
+        invariant out == m.kind + written(m.parameters, i)
+        out.append(parameterText(m.parameters[i]))
+    return out
+
+impl parameterText(p: Parameter) -> Bytes:
+    mut out: Bytes = []
+    out.append("; ")
+    out.append(p.name)
+    out.push('=')
+    if isWord(p.value):
+        out.append(p.value)
+    else:
+        out.push('"')
+        out.append(escaped(p.value))
+        out.push('"')
+    return out
+
+impl escaped(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s)):
+        invariant out == escaped(s[:i])
+        c = s[i]
+        if c == '"' or c == '\\':
+            out.push('\\')
+        out.push(c)
+    return out
+
+impl isSound(m: Media) -> bool:
+    if not isKind(m.kind):
+        return false
+    for i in range(len(m.parameters)):
+        invariant all(isSmallWord(p.name) for p in m.parameters[:i])
+        if not isSmallWord(m.parameters[i].name):
+            return false
+    for i in range(len(m.parameters)):
+        invariant all(
+            all(a == b or m.parameters[a].name != m.parameters[b].name for b in range(i))
+            for a in range(i)
+        )
+        for j in range(i):
+            invariant all(a == i or m.parameters[a].name != m.parameters[i].name for a in range(j))
+            if m.parameters[i].name == m.parameters[j].name:
+                return false
+    return true
+
+impl isKind(s: Bytes) -> bool:
+    if isSmallWord(s):
+        return true
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant all(
+            s[k] != '/' or not (isSmallWord(s[:k]) and isSmallWord(s[k + 1:])) for k in range(i)
+        )
+        decreases len(s) - i
+        if s[i] == '/' and isSmallWord(s[:i]) and isSmallWord(s[i + 1:]):
+            return true
+        i += 1
+    return false
+
+impl isSmallWord(s: Bytes) -> bool:
+    if not isWord(s):
+        return false
+    lowered = strings.toLower(s)
+    return lowered == s
