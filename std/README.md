@@ -79,6 +79,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `compress/bzip2` | Reading what bzip2 has compressed | |
 | `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
 | `image`, `image/color` | Pictures in memory, their parts and colors | gray pictures, and those with 16 bits for each part |
+| `image/color/palette` | Lists of colors for pictures that have few, and the nearest in one | |
 | `image/draw` | Putting pictures, colors and letters on a picture | |
 | `image/jpeg` | Photographs as JPEG files | |
 | `image/gif` | Pictures and short films with up to 256 colors each, as GIF files | |
@@ -106,7 +107,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 2. What the table names for `net`, `net/http` and `crypto/tls`.
 3. Text: `text/template`, `html/template`.
 4. Pictures: `image/png`.
-5. What fewer programs need: `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
+5. What fewer programs need: `text/scanner`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
 6. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
