@@ -682,6 +682,13 @@ fn swap(mut a: int, mut b: int):
     proof:
         bits.differTurned(x, y)
         bits.differTwice(y, x)`,
+		"a claim about a few places holds for a place that is not given": `
+proof alike(x: Bytes, y: Bytes):
+    require len(x) == 16 and len(y) == 16 and all(x[i] == y[i] for i in range(16))
+    ensure x == y
+proof one(x: Bytes, y: Bytes, z: Bytes, k: int):
+    require len(x) == 16 and all(x[i] == y[i] ^ z[i] for i in range(16)) and 3 <= k < len(x)
+    ensure x[k] == y[k] ^ z[k]`,
 		"words without a sign": `
 const whole = 0x10000000000000000
 fn total(x: u64, y: u64, z: u64) -> u64:

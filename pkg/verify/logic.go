@@ -73,6 +73,9 @@ type gen struct {
 	skip bool
 	// breaks holds what follows each loop around the statement at hand.
 	breaks []func(*state)
+	// ranges has, for a claim that was written out case by case, the same claim
+	// about any number of the range.
+	ranges map[int]*kernel.Term
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
@@ -89,6 +92,19 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 		return
 	}
 	hyps := append(st.hyps[:len(st.hyps):len(st.hyps)], g.narrow(st, goal)...)
+	var whole func(f *kernel.Term)
+	whole = func(f *kernel.Term) {
+		if all := g.ranges[f.Key()]; all != nil {
+			hyps = append(hyps, all)
+		} else if f.Op == kernel.OpAnd {
+			for _, part := range f.Args {
+				whole(part)
+			}
+		}
+	}
+	for _, h := range st.hyps {
+		whole(h)
+	}
 	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: hyps, Goal: goal}, g.env})
 }
 
@@ -512,11 +528,23 @@ func (g *gen) quantified(e *core.Expr, in env, guard []*kernel.Term, visit seen)
 		for i, x := range cases {
 			all[i] = g.term(e.Args[len(e.Args)-1], in.with(e.Name, g.term(x, in, guard, visit)), guard, visit)
 		}
-		if e.Kind == core.All {
-			return kernel.And(all...)
+		if e.Kind != core.All {
+			return kernel.Or(all...)
 		}
-		return kernel.Or(all...)
+		out := kernel.And(all...)
+		if len(e.Args) == 3 && len(all) > 1 {
+			if g.ranges == nil {
+				g.ranges = map[int]*kernel.Term{}
+			}
+			g.ranges[out.Key()] = g.whole(e, in, guard, visit)
+		}
+		return out
 	}
+	return g.whole(e, in, guard, visit)
+}
+
+// whole states a claim about all or some values with a quantifier.
+func (g *gen) whole(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kernel.Term {
 	v := g.binder(e)
 	of, domain := g.domain(e, in, v, guard, visit)
 	var out []*kernel.Term
