@@ -1,0 +1,118 @@
+use std.strings
+use std.unicode.utf8
+
+impl escape(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    appendEscaped(mut out, s, true)
+    return out
+
+# The run of bytes that stand for themselves is appended at once.
+fn appendEscaped(mut out: Bytes, s: Bytes, inQuotes: bool):
+    ensure inQuotes or out == old(out) + escaped(s, len(s))
+    ensure not inQuotes or out == old(out) + escapedInQuotes(s, len(s))
+    mut from = 0
+    for i in range(len(s)):
+        invariant 0 <= from and from <= i
+        invariant inQuotes or out + s[from:i] == old(out) + escaped(s, i)
+        invariant not inQuotes or out + s[from:i] == old(out) + escapedInQuotes(s, i)
+        c = s[i]
+        if c == '<'
+                or c == '>'
+                or c == '&'
+                or c == '\r'
+                or inQuotes and (c == '"' or c == '\n' or c == '\t'):
+            out.append(s[from:i])
+            proof:
+                before = out
+            assert inQuotes or before == old(out) + escaped(s, i)
+            assert not inQuotes or before == old(out) + escapedInQuotes(s, i)
+            if c == '<':
+                out.append("&lt;")
+            elif c == '>':
+                out.append("&gt;")
+            elif c == '&':
+                out.append("&amp;")
+            elif c == '\r':
+                out.append("&#13;")
+            elif c == '"':
+                out.append("&quot;")
+            elif c == '\n':
+                out.append("&#10;")
+            else:
+                out.append("&#9;")
+            from = i + 1
+            assert inQuotes or out == before + inText(c)
+            assert not inQuotes or out == before + inAttribute(c)
+            assert out + s[i + 1:i + 1] == out
+            assert inQuotes or out == old(out) + escaped(s, i + 1)
+            assert not inQuotes or out == old(out) + escapedInQuotes(s, i + 1)
+            assert s[i + 1:i + 1] == ""
+            assert inQuotes or escaped(s, i + 1) == escaped(s, i) + inText(c)
+            assert not inQuotes
+                or escapedInQuotes(s, i + 1) == escapedInQuotes(s, i) + inAttribute(c)
+        else:
+            assert s[from:i + 1] == s[from:i] + [c]
+            assert inQuotes or inText(c) == [c] and escaped(s, i + 1) == escaped(s, i) + [c]
+            assert not inQuotes or inAttribute(c) == [c]
+            assert not inQuotes or escapedInQuotes(s, i + 1) == escapedInQuotes(s, i) + [c]
+            assert out + s[from:i + 1] == (out + s[from:i]) + [c]
+            assert inQuotes or out + s[from:i + 1] == old(out) + escaped(s, i + 1)
+            assert not inQuotes or out + s[from:i + 1] == old(out) + escapedInQuotes(s, i + 1)
+    out.append(s[from:])
+    assert s[from:] == s[from:len(s)]
+
+impl write(nodes: List[Node]) -> Bytes:
+    mut out: Bytes = []
+    appendNodes(mut out, nodes)
+    return out
+
+fn appendNodes(mut out: Bytes, nodes: List[Node]):
+    ensure out == old(out) + allWritten(nodes, len(nodes))
+    decreases size(nodes), 0
+    for i in range(len(nodes)):
+        invariant out == old(out) + allWritten(nodes, i)
+        appendNode(mut out, nodes[i])
+
+fn appendNode(mut out: Bytes, n: Node):
+    ensure out == old(out) + written(n)
+    decreases size(n), 0
+    match n:
+        case Element(name, attributes, inside):
+            out.push('<')
+            out.append(name)
+            appendAttributes(mut out, attributes)
+            if len(inside) == 0:
+                out.append("/>")
+            else:
+                out.push('>')
+                appendNodes(mut out, inside)
+                out.append("</")
+                out.append(name)
+                out.push('>')
+        case Text(value):
+            appendEscaped(mut out, value, false)
+        case Comment(value):
+            out.append("<!--")
+            out.append(value)
+            out.append("-->")
+        case Instruction(name, data):
+            out.append("<?")
+            out.append(name)
+            if len(data) > 0:
+                out.push(' ')
+                out.append(data)
+            out.append("?>")
+        case Directive(text):
+            out.append("<!")
+            out.append(text)
+            out.push('>')
+
+fn appendAttributes(mut out: Bytes, attributes: List[Attribute]):
+    ensure out == old(out) + attributesWritten(attributes, len(attributes))
+    for i in range(len(attributes)):
+        invariant out == old(out) + attributesWritten(attributes, i)
+        out.push(' ')
+        out.append(attributes[i].name)
+        out.append("=\"")
+        appendEscaped(mut out, attributes[i].value, true)
+        out.push('"')

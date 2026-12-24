@@ -1,0 +1,69 @@
+# Which names an element has already. A few are looked through one by one; for many,
+# table says under the hash of a name where it stands, so that reading stays fast.
+
+const slots = 4096
+const few = 64
+
+fn hasName(done: List[Attribute], table: List[List[int]], name: Bytes) -> bool:
+    require isIndexed(done, table)
+    ensure result == any(a.name == name for a in done)
+    if len(table) == 0:
+        for k in range(len(done)):
+            invariant all(done[m].name != name for m in range(k))
+            if done[k].name == name:
+                return true
+        return false
+    h = slot(name)
+    for i in range(len(table[h])):
+        invariant all(not (0 <= m < len(done) and done[m].name == name) for m in table[h][:i])
+        k = table[h][i]
+        assert table[h][:i + 1] == table[h][:i] + [k]
+        if 0 <= k < len(done) and done[k].name == name:
+            return true
+    assert table[h][:len(table[h])] == table[h]
+    assert all(done[m].name != name for m in range(len(done))):
+        if done[m].name == name:
+            assert m in table[h]
+    return false
+
+fn isIndexed(done: List[Attribute], table: List[List[int]]) -> bool:
+    return len(table) == 0
+        or len(table) == slots
+            and all(m in table[hashed(done[m].name, len(done[m].name))] for m in range(len(done)))
+
+fn hashed(s: Bytes, n: int) -> h: int:
+    decreases n
+    ensure 0 <= h and h < slots
+    if n <= 0 or n > len(s):
+        return 0
+    return (hashed(s, n - 1) * 131 + s[n - 1]) % slots
+
+fn slot(s: Bytes) -> int:
+    ensure result == hashed(s, len(s)) and 0 <= result and result < slots
+    mut h = 0
+    for i in range(len(s)):
+        invariant h == hashed(s, i) and 0 <= h and h < slots
+        h = (h * 131 + s[i]) % slots
+    return h
+
+fn addAttribute(mut done: List[Attribute], mut table: List[List[int]], take a: Attribute):
+    require isIndexed(done, table)
+    ensure done == old(done) + [a] and isIndexed(done, table)
+    done.push(a)
+    if len(table) == 0:
+        if len(done) != few:
+            return
+        for i in range(slots):
+            invariant len(table) == i and done == old(done) + [a]
+            table.push([])
+        for i in range(len(done) - 1):
+            invariant len(table) == slots and done == old(done) + [a]
+            invariant all(m in table[hashed(done[m].name, len(done[m].name))] for m in range(i))
+            enter(mut table, slot(done[i].name), i)
+    enter(mut table, slot(done[len(done) - 1].name), len(done) - 1)
+
+fn enter(mut table: List[List[int]], h: int, k: int):
+    require 0 <= h and h < len(table)
+    ensure len(table) == len(old(table)) and table[h] == old(table)[h] + [k]
+    ensure all(table[g] == old(table)[g] for g in range(len(table)) if g != h)
+    table[h].push(k)
