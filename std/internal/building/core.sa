@@ -1,0 +1,688 @@
+use std.internal.matching
+use std.internal.patterns
+use std.internal.ways
+use std.unicode.utf8
+
+# The steps of a node lead from p to where the node leads, and from each of
+# those points on behind them.
+proof means(
+    n: patterns.Node,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require isAt(steps, pc, node(n, pc, depth)) and 0 <= far <= depth and 0 <= p.at <= len(s)
+    decreases size(n), 0, 0, 0, 0, 0, 0
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            pc + len(node(n, pc, depth)),
+            s,
+            ways.after(n, s, p),
+            len(ways.after(n, s, p)),
+            p.at,
+            far,
+            depth
+        )
+    match n:
+        case OneOf(spans, others, folds):
+            meansOne(n, steps, pc, depth, s, p, far)
+        case At(place):
+            meansPlace(n, steps, pc, depth, s, p, far)
+        case Group(number, inner):
+            head = [matching.Keep(ways.mark(number))]
+            body = nodes(inner, len(inner), pc + 1, depth)
+            tail = [matching.Keep(ways.mark(number) + 1)]
+            assert node(n, pc, depth) == head + body + tail
+            split(steps, pc, head + body, tail)
+            split(steps, pc, head, body)
+            single(steps, pc, matching.Keep(ways.mark(number)))
+            e = pc + 1 + len(body)
+            single(steps, e, matching.Keep(ways.mark(number) + 1))
+            q = ways.marked(p, ways.mark(number))
+            assert q.at == p.at
+            meansNodes(inner, len(inner), steps, pc + 1, depth, s, q, far)
+            points = ways.sequence(inner, len(inner), s, q)
+            flatKeep(steps, e, ways.mark(number) + 1, s, points, len(points), p.at, far, depth)
+            assert ways.after(n, s, p) == allMarked(points, ways.mark(number) + 1)
+            assert matching.runs(steps, pc, s, p, far) == matching.runs(steps, pc + 1, s, q, far)
+            assert pc + len(node(n, pc, depth)) == e + 1
+            assert len(allMarked(points, ways.mark(number) + 1)) == len(points)
+            assert matching.runs(steps, pc, s, p, far)
+                == flat(
+                    steps,
+                    e + 1,
+                    s,
+                    allMarked(points, ways.mark(number) + 1),
+                    len(points),
+                    p.at,
+                    far,
+                    depth
+                )
+        case Either(choices):
+            end = pc + lengthWays(choices, len(choices), depth) + 1
+            ways_ = eachWay(choices, len(choices), pc, depth, end)
+            assert node(n, pc, depth) == ways_ + [matching.Fail]
+            waysLength(choices, len(choices), pc, pc, depth, end, end)
+            split(steps, pc, ways_, [matching.Fail])
+            single(steps, pc + len(ways_), matching.Fail)
+            meansWays(choices, len(choices), steps, pc, depth, end, s, p, far)
+            assert matching.runs(steps, pc + len(ways_), s, p, far) == []
+            assert ways.after(n, s, p) == ways.choices(choices, len(choices), s, p)
+            assert pc + len(node(n, pc, depth)) == end
+            found = ways.choices(choices, len(choices), s, p)
+            assert matching.runs(steps, pc, s, p, far)
+                == flat(steps, end, s, found, len(found), p.at, far, depth)
+        case Repeat(inner, least, most, lazy):
+            if most is Some:
+                assert node(n, pc, depth) == counted(inner, least, most.value, lazy, pc, depth)
+                assert most == Some(most.value)
+                meansCounted(inner, least, most.value, lazy, steps, pc, depth, s, p, far)
+                assert ways.after(n, s, p) == ways.again(inner, least, most, lazy, s, p)
+            else:
+                assert node(n, pc, depth) == endless(inner, least, lazy, pc, depth)
+                meansEndless(inner, least, lazy, steps, pc, depth, s, p, far)
+                assert ways.after(n, s, p) == ways.again(inner, least, most, lazy, s, p)
+                assert most == None
+
+proof meansOne(
+    n: patterns.Node,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require n is OneOf
+    require isAt(steps, pc, node(n, pc, depth)) and 0 <= far <= depth and 0 <= p.at <= len(s)
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            pc + len(node(n, pc, depth)),
+            s,
+            ways.after(n, s, p),
+            len(ways.after(n, s, p)),
+            p.at,
+            far,
+            depth
+        )
+    match n:
+        case OneOf(spans, others, folds):
+            x = matching.One(spans, others, folds, depth)
+            assert node(n, pc, depth) == [x]
+            single(steps, pc, x)
+            if p.at < len(s):
+                c = utf8.charAt(s, p.at)
+                if ways.isOneOf(c.value, spans, folds) != others:
+                    q = ways.Point(p.at + c.size, p.marks)
+                    assert ways.after(n, s, p) == [q]
+                    flatOne(steps, pc + 1, s, q, p.at, far, depth)
+                else:
+                    assert ways.after(n, s, p) == []
+            else:
+                assert ways.after(n, s, p) == []
+        case _:
+            pass
+
+proof meansPlace(
+    n: patterns.Node,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require n is At
+    require isAt(steps, pc, node(n, pc, depth)) and 0 <= far <= depth and 0 <= p.at <= len(s)
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            pc + len(node(n, pc, depth)),
+            s,
+            ways.after(n, s, p),
+            len(ways.after(n, s, p)),
+            p.at,
+            far,
+            depth
+        )
+    match n:
+        case At(place):
+            x = matching.Check(place)
+            assert node(n, pc, depth) == [x]
+            single(steps, pc, x)
+            if ways.isPlace(place, s, p.at):
+                assert ways.after(n, s, p) == [p]
+                flatOne(steps, pc + 1, s, p, p.at, far, depth)
+            else:
+                assert ways.after(n, s, p) == []
+        case _:
+            pass
+
+proof meansNodes(
+    ns: List[patterns.Node],
+    n: int,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require isAt(steps, pc, nodes(ns, n, pc, depth)) and 0 <= far <= depth and 0 <= p.at <= len(s)
+    decreases size(ns), 0, n if n > 0 else 0, 0, 0, 0, 0
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            pc + len(nodes(ns, n, pc, depth)),
+            s,
+            ways.sequence(ns, n, s, p),
+            len(ways.sequence(ns, n, s, p)),
+            p.at,
+            far,
+            depth
+        )
+    if 0 < n <= len(ns):
+        before = nodes(ns, n - 1, pc, depth)
+        mid = pc + len(before)
+        part = node(ns[n - 1], mid, depth)
+        assert nodes(ns, n, pc, depth) == before + part
+        split(steps, pc, before, part)
+        meansNodes(ns, n - 1, steps, pc, depth, s, p, far)
+        points = ways.sequence(ns, n - 1, s, p)
+        sequenceWithin(ns, n - 1, s, p)
+        meansSpread(ns[n - 1], steps, mid, depth, s, points, len(points), p.at, far)
+        assert ways.sequence(ns, n, s, p) == ways.spread(ns[n - 1], s, points, len(points))
+    else:
+        assert nodes(ns, n, pc, depth) == []
+        assert ways.sequence(ns, n, s, p) == [p]
+        flatOne(steps, pc, s, p, p.at, far, depth)
+
+proof meansSpread(
+    n: patterns.Node,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    points: List[ways.Point],
+    k: int,
+    at: int,
+    far: int
+):
+    require isAt(steps, pc, node(n, pc, depth)) and 0 <= far <= depth and 0 <= at <= len(s)
+    require isWithin(points, at, len(s)) and 0 <= k <= len(points)
+    decreases size(n), 1, k, 0, 0, 0, 0
+    ensure flat(steps, pc, s, points, k, at, far, depth)
+        == flat(
+            steps,
+            pc + len(node(n, pc, depth)),
+            s,
+            ways.spread(n, s, points, k),
+            len(ways.spread(n, s, points, k)),
+            at,
+            far,
+            depth
+        )
+    if k > 0:
+        end = pc + len(node(n, pc, depth))
+        q = points[k - 1]
+        assert q in points
+        f = depth if q.at > at else far
+        meansSpread(n, steps, pc, depth, s, points, k - 1, at, far)
+        means(n, steps, pc, depth, s, q, f)
+        found = ways.after(n, s, q)
+        afterWithin(n, s, q)
+        flatFarther(steps, end, s, found, len(found), q.at, at, far, depth)
+        before = ways.spread(n, s, points, k - 1)
+        flatJoin(steps, end, s, before, found, len(found), at, far, depth)
+        assert ways.spread(n, s, points, k) == before + found
+    else:
+        assert ways.spread(n, s, points, k) == []
+
+proof meansWays(
+    choices: List[patterns.Way],
+    n: int,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    end: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require isAt(steps, pc, eachWay(choices, n, pc, depth, end))
+        and pc + len(eachWay(choices, n, pc, depth, end)) < end
+    require 0 <= far <= depth and 0 <= p.at <= len(s)
+    decreases size(choices), 0, n if n > 0 else 0, 0, 0, 0, 0
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            end,
+            s,
+            ways.choices(choices, n, s, p),
+            len(ways.choices(choices, n, s, p)),
+            p.at,
+            far,
+            depth
+        )
+            + matching.runs(steps, pc + len(eachWay(choices, n, pc, depth, end)), s, p, far)
+    if 0 < n <= len(choices):
+        way = choices[n - 1]
+        before = eachWay(choices, n - 1, pc, depth, end)
+        at = pc + len(before)
+        body = nodes(way.nodes, len(way.nodes), at + 1, depth)
+        next = at + len(body) + 2
+        first = matching.Fork(at + 1, next)
+        last = matching.Jump(end)
+        assert eachWay(choices, n, pc, depth, end) == before + [first] + body + [last]
+        split(steps, pc, before + [first] + body, [last])
+        split(steps, pc, before + [first], body)
+        split(steps, pc, before, [first])
+        single(steps, at, first)
+        j = at + 1 + len(body)
+        single(steps, j, last)
+        meansWays(choices, n - 1, steps, pc, depth, end, s, p, far)
+        meansNodes(way.nodes, len(way.nodes), steps, at + 1, depth, s, p, far)
+        here = ways.sequence(way.nodes, len(way.nodes), s, p)
+        flatJump(steps, j, end, s, here, len(here), p.at, far, depth)
+        earlier = ways.choices(choices, n - 1, s, p)
+        flatJoin(steps, end, s, earlier, here, len(here), p.at, far, depth)
+        assert ways.choices(choices, n, s, p) == earlier + here
+        assert matching.runs(steps, at, s, p, far)
+            == matching.runs(steps, at + 1, s, p, far) + matching.runs(steps, next, s, p, far)
+        assert pc + len(eachWay(choices, n, pc, depth, end)) == next
+    else:
+        assert eachWay(choices, n, pc, depth, end) == []
+        assert ways.choices(choices, n, s, p) == []
+
+proof meansCounted(
+    ns: List[patterns.Node],
+    least: int,
+    most: int,
+    lazy: bool,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require isAt(steps, pc, counted(ns, least, most, lazy, pc, depth))
+        and 0 <= far <= depth
+        and 0 <= p.at <= len(s)
+    decreases size(ns), 1, most if most > 0 else 0, 1, 0, 0, 0
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            pc + len(counted(ns, least, most, lazy, pc, depth)),
+            s,
+            ways.again(ns, least, Some(most), lazy, s, p),
+            len(ways.again(ns, least, Some(most), lazy, s, p)),
+            p.at,
+            far,
+            depth
+        )
+    if most <= 0:
+        assert counted(ns, least, most, lazy, pc, depth) == []
+        assert ways.again(ns, least, Some(most), lazy, s, p) == [p]
+        flatOne(steps, pc, s, p, p.at, far, depth)
+    elif least > 0:
+        once = nodes(ns, len(ns), pc, depth)
+        mid = pc + len(once)
+        others = counted(ns, least - 1, most - 1, lazy, mid, depth)
+        assert counted(ns, least, most, lazy, pc, depth) == once + others
+        split(steps, pc, once, others)
+        meansNodes(ns, len(ns), steps, pc, depth, s, p, far)
+        points = ways.sequence(ns, len(ns), s, p)
+        sequenceWithin(ns, len(ns), s, p)
+        assert ways.fewer(least) == least - 1
+        countedEach(ns, least, most, lazy, steps, mid, depth, s, p.at, far, points, len(points))
+        assert ways.again(ns, least, Some(most), lazy, s, p)
+            == ways.onward(ns, least, Some(most), lazy, s, p.at, points, len(points))
+    else:
+        once = nodes(ns, len(ns), pc + 1, depth)
+        mid = pc + 1 + len(once)
+        others = counted(ns, 0, most - 1, lazy, mid, depth)
+        end = pc + most * (len(once) + 1)
+        optionalLength(ns, most - 1, lazy, mid, depth)
+        nodesLength(ns, len(ns), pc + 1, 0, depth)
+        assert (most - 1) * (len(once) + 1) + len(once) + 1 == most * (len(once) + 1)
+        assert end == mid + len(others)
+        mut first = matching.Fork(pc + 1, end)
+        if lazy:
+            first = matching.Fork(end, pc + 1)
+        assert counted(ns, least, most, lazy, pc, depth) == [first] + once + others
+        split(steps, pc, [first] + once, others)
+        split(steps, pc, [first], once)
+        single(steps, pc, first)
+        meansNodes(ns, len(ns), steps, pc + 1, depth, s, p, far)
+        points = ways.sequence(ns, len(ns), s, p)
+        sequenceWithin(ns, len(ns), s, p)
+        assert ways.fewer(least) == 0
+        countedEach(ns, least, most, lazy, steps, mid, depth, s, p.at, far, points, len(points))
+        more = ways.onward(ns, least, Some(most), lazy, s, p.at, points, len(points))
+        flatOne(steps, end, s, p, p.at, far, depth)
+        if lazy:
+            flatJoin(steps, end, s, [p], more, len(more), p.at, far, depth)
+            assert ways.again(ns, least, Some(most), lazy, s, p) == [p] + more
+        else:
+            flatJoin(steps, end, s, more, [p], 1, p.at, far, depth)
+            assert ways.again(ns, least, Some(most), lazy, s, p) == more + [p]
+
+# The rounds that may follow each of the first k points.
+proof countedEach(
+    ns: List[patterns.Node],
+    least: int,
+    most: int,
+    lazy: bool,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    at: int,
+    far: int,
+    points: List[ways.Point],
+    k: int
+):
+    require most > 0 and isAt(steps, pc, counted(ns, ways.fewer(least), most - 1, lazy, pc, depth))
+    require 0 <= far <= depth
+        and 0 <= at <= len(s)
+        and isWithin(points, at, len(s))
+        and 0 <= k <= len(points)
+    decreases size(ns), 1, most, 0, k, 0, 0
+    ensure flat(steps, pc, s, points, k, at, far, depth)
+        == flat(
+            steps,
+            pc + len(counted(ns, ways.fewer(least), most - 1, lazy, pc, depth)),
+            s,
+            ways.onward(ns, least, Some(most), lazy, s, at, points, k),
+            len(ways.onward(ns, least, Some(most), lazy, s, at, points, k)),
+            at,
+            far,
+            depth
+        )
+    if k > 0:
+        end = pc + len(counted(ns, ways.fewer(least), most - 1, lazy, pc, depth))
+        q = points[k - 1]
+        assert q in points
+        f = depth if q.at > at else far
+        countedEach(ns, least, most, lazy, steps, pc, depth, s, at, far, points, k - 1)
+        meansCounted(ns, ways.fewer(least), most - 1, lazy, steps, pc, depth, s, q, f)
+        found = ways.again(ns, ways.fewer(least), Some(most - 1), lazy, s, q)
+        againWithin(ns, ways.fewer(least), Some(most - 1), lazy, s, q)
+        flatFarther(steps, end, s, found, len(found), q.at, at, far, depth)
+        before = ways.onward(ns, least, Some(most), lazy, s, at, points, k - 1)
+        flatJoin(steps, end, s, before, found, len(found), at, far, depth)
+        assert ways.onward(ns, least, Some(most), lazy, s, at, points, k) == before + found
+    else:
+        assert ways.onward(ns, least, Some(most), lazy, s, at, points, k) == []
+
+proof meansEndless(
+    ns: List[patterns.Node],
+    least: int,
+    lazy: bool,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    p: ways.Point,
+    far: int
+):
+    require isAt(steps, pc, endless(ns, least, lazy, pc, depth))
+        and 0 <= far <= depth
+        and 0 <= p.at <= len(s)
+    decreases size(ns), 1, least if least > 0 else 0, 1, 0, 0, 0
+    ensure matching.runs(steps, pc, s, p, far)
+        == flat(
+            steps,
+            pc + len(endless(ns, least, lazy, pc, depth)),
+            s,
+            ways.again(ns, least, None, lazy, s, p),
+            len(ways.again(ns, least, None, lazy, s, p)),
+            p.at,
+            far,
+            depth
+        )
+    points = ways.sequence(ns, len(ns), s, p)
+    sequenceWithin(ns, len(ns), s, p)
+    if least > 1:
+        once = nodes(ns, len(ns), pc, depth)
+        mid = pc + len(once)
+        others = endless(ns, least - 1, lazy, mid, depth)
+        assert endless(ns, least, lazy, pc, depth) == once + others
+        split(steps, pc, once, others)
+        meansNodes(ns, len(ns), steps, pc, depth, s, p, far)
+        assert ways.fewer(least) == least - 1
+        endlessEach(ns, least, lazy, steps, mid, depth, s, p.at, far, points, len(points))
+        assert ways.again(ns, least, None, lazy, s, p)
+            == ways.onward(ns, least, None, lazy, s, p.at, points, len(points))
+    elif least == 1:
+        body = nodes(ns, len(ns), pc + 1, depth + 1)
+        last = matching.Loop(pc + 1, depth, lazy)
+        assert endless(ns, least, lazy, pc, depth) == [matching.Round(depth)] + body + [last]
+        split(steps, pc, [matching.Round(depth)], body + [last])
+        assert [matching.Round(depth)] + body + [last] == [matching.Round(depth)] + (body + [last])
+        single(steps, pc, matching.Round(depth))
+        loopMeans(ns, steps, pc + 1, depth, lazy, s, p, far)
+        onwardSame(ns, least, lazy, s, p.at, points, len(points))
+        assert ways.again(ns, least, None, lazy, s, p)
+            == ways.onward(ns, least, None, lazy, s, p.at, points, len(points))
+        roundStep(steps, pc, depth, s, p, far)
+    else:
+        body = nodes(ns, len(ns), pc + 2, depth + 1)
+        last = matching.Loop(pc + 2, depth, lazy)
+        round = [matching.Round(depth)] + body + [last]
+        end = pc + 1 + len(round)
+        mut first = matching.Fork(pc + 1, end)
+        if lazy:
+            first = matching.Fork(end, pc + 1)
+        assert endless(ns, least, lazy, pc, depth) == [first] + round
+        split(steps, pc, [first], round)
+        assert round == [matching.Round(depth)] + (body + [last])
+        split(steps, pc + 1, [matching.Round(depth)], body + [last])
+        single(steps, pc, first)
+        single(steps, pc + 1, matching.Round(depth))
+        loopMeans(ns, steps, pc + 2, depth, lazy, s, p, far)
+        onwardSame(ns, least, lazy, s, p.at, points, len(points))
+        more = ways.onward(ns, least, None, lazy, s, p.at, points, len(points))
+        onwardWithin(ns, 0, None, lazy, s, p.at, points, len(points))
+        flatOne(steps, end, s, p, p.at, far, depth)
+        roundStep(steps, pc + 1, depth, s, p, far)
+        if lazy:
+            flatJoin(steps, end, s, [p], more, len(more), p.at, far, depth)
+            assert ways.again(ns, least, None, lazy, s, p) == [p] + more
+        else:
+            flatJoin(steps, end, s, more, [p], 1, p.at, far, depth)
+            assert ways.again(ns, least, None, lazy, s, p) == more + [p]
+
+proof endlessEach(
+    ns: List[patterns.Node],
+    least: int,
+    lazy: bool,
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    s: Bytes,
+    at: int,
+    far: int,
+    points: List[ways.Point],
+    k: int
+):
+    require least > 1 and isAt(steps, pc, endless(ns, least - 1, lazy, pc, depth))
+    require 0 <= far <= depth
+        and 0 <= at <= len(s)
+        and isWithin(points, at, len(s))
+        and 0 <= k <= len(points)
+    decreases size(ns), 1, least, 0, k, 0, 0
+    ensure flat(steps, pc, s, points, k, at, far, depth)
+        == flat(
+            steps,
+            pc + len(endless(ns, least - 1, lazy, pc, depth)),
+            s,
+            ways.onward(ns, least, None, lazy, s, at, points, k),
+            len(ways.onward(ns, least, None, lazy, s, at, points, k)),
+            at,
+            far,
+            depth
+        )
+    if k > 0:
+        end = pc + len(endless(ns, least - 1, lazy, pc, depth))
+        q = points[k - 1]
+        assert q in points
+        f = depth if q.at > at else far
+        endlessEach(ns, least, lazy, steps, pc, depth, s, at, far, points, k - 1)
+        meansEndless(ns, least - 1, lazy, steps, pc, depth, s, q, f)
+        assert ways.fewer(least) == least - 1
+        found = ways.again(ns, least - 1, None, lazy, s, q)
+        againWithin(ns, least - 1, None, lazy, s, q)
+        flatFarther(steps, end, s, found, len(found), q.at, at, far, depth)
+        before = ways.onward(ns, least, None, lazy, s, at, points, k - 1)
+        flatJoin(steps, end, s, before, found, len(found), at, far, depth)
+        assert ways.onward(ns, least, None, lazy, s, at, points, k) == before + found
+    else:
+        assert ways.onward(ns, least, None, lazy, s, at, points, k) == []
+
+# The body of a loop, which the loop goes back to.
+proof loopMeans(
+    ns: List[patterns.Node],
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    lazy: bool,
+    s: Bytes,
+    q: ways.Point,
+    far: int
+):
+    require isAt(steps, pc, nodes(ns, len(ns), pc, depth + 1) + [matching.Loop(pc, depth, lazy)])
+    require 0 <= far <= depth and 0 <= q.at <= len(s)
+    decreases size(ns), 1, 0, 0, len(s) - q.at, 1, 0
+    ensure matching.runs(steps, pc, s, q, far)
+        == flat(
+            steps,
+            pc + len(nodes(ns, len(ns), pc, depth + 1)) + 1,
+            s,
+            ways.onward(
+                ns,
+                0,
+                None,
+                lazy,
+                s,
+                q.at,
+                ways.sequence(ns, len(ns), s, q),
+                len(ways.sequence(ns, len(ns), s, q))
+            ),
+            len(
+                ways.onward(
+                    ns,
+                    0,
+                    None,
+                    lazy,
+                    s,
+                    q.at,
+                    ways.sequence(ns, len(ns), s, q),
+                    len(ways.sequence(ns, len(ns), s, q))
+                )
+            ),
+            q.at,
+            far,
+            depth
+        )
+    body = nodes(ns, len(ns), pc, depth + 1)
+    split(steps, pc, body, [matching.Loop(pc, depth, lazy)])
+    meansNodes(ns, len(ns), steps, pc, depth + 1, s, q, far)
+    points = ways.sequence(ns, len(ns), s, q)
+    sequenceWithin(ns, len(ns), s, q)
+    loopEach(ns, steps, pc, depth, lazy, s, q.at, far, points, len(points))
+
+proof loopEach(
+    ns: List[patterns.Node],
+    steps: List[matching.Step],
+    pc: int,
+    depth: int,
+    lazy: bool,
+    s: Bytes,
+    from: int,
+    far: int,
+    points: List[ways.Point],
+    k: int
+):
+    require isAt(steps, pc, nodes(ns, len(ns), pc, depth + 1) + [matching.Loop(pc, depth, lazy)])
+    require 0 <= far <= depth
+        and 0 <= from <= len(s)
+        and isWithin(points, from, len(s))
+        and 0 <= k <= len(points)
+    decreases size(ns), 1, 0, 0, len(s) - from, 0, k
+    ensure flat(
+        steps, pc + len(nodes(ns, len(ns), pc, depth + 1)), s, points, k, from, far, depth + 1
+    )
+        == flat(
+            steps,
+            pc + len(nodes(ns, len(ns), pc, depth + 1)) + 1,
+            s,
+            ways.onward(ns, 0, None, lazy, s, from, points, k),
+            len(ways.onward(ns, 0, None, lazy, s, from, points, k)),
+            from,
+            far,
+            depth
+        )
+    body = nodes(ns, len(ns), pc, depth + 1)
+    l = pc + len(body)
+    if k > 0:
+        r = points[k - 1]
+        assert r in points
+        split(steps, pc, body, [matching.Loop(pc, depth, lazy)])
+        single(steps, l, matching.Loop(pc, depth, lazy))
+        loopEach(ns, steps, pc, depth, lazy, s, from, far, points, k - 1)
+        before = ways.onward(ns, 0, None, lazy, s, from, points, k - 1)
+        if r.at <= from:
+            loopEnds(steps, l, pc, depth, lazy, s, r, far)
+            flatOne(steps, l + 1, s, r, from, far, depth)
+            flatJoin(steps, l + 1, s, before, [r], 1, from, far, depth)
+            assert ways.onward(ns, 0, None, lazy, s, from, points, k) == before + [r]
+        else:
+            inner = ways.sequence(ns, len(ns), s, r)
+            sequenceWithin(ns, len(ns), s, r)
+            later = ways.onward(ns, 0, None, lazy, s, r.at, inner, len(inner))
+            onwardWithin(ns, 0, None, lazy, s, r.at, inner, len(inner))
+            loopMeans(ns, steps, pc, depth, lazy, s, r, depth)
+            flatFarther(steps, l + 1, s, later, len(later), r.at, from, far, depth)
+            flatOne(steps, l + 1, s, r, from, far, depth)
+            again_ = ways.again(ns, 0, None, lazy, s, r)
+            assert ways.fewer(0) == 0
+            assert matching.runs(steps, l + 1, s, r, depth)
+                == flat(steps, l + 1, s, [r], 1, from, far, depth)
+            if lazy:
+                flatJoin(steps, l + 1, s, [r], later, len(later), from, far, depth)
+                assert again_ == [r] + later
+            else:
+                flatJoin(steps, l + 1, s, later, [r], 1, from, far, depth)
+                assert again_ == later + [r]
+            loopRepeats(steps, l, pc, depth, lazy, s, r)
+            assert matching.runs(steps, l, s, r, depth + 1)
+                == flat(steps, l + 1, s, again_, len(again_), from, far, depth)
+            flatJoin(steps, l + 1, s, before, again_, len(again_), from, far, depth)
+            assert ways.onward(ns, 0, None, lazy, s, from, points, k) == before + again_
+    else:
+        assert ways.onward(ns, 0, None, lazy, s, from, points, k) == []
+
+# With at most one round that has to come, what follows a round is the same.
+proof onwardSame(
+    ns: List[patterns.Node],
+    least: int,
+    lazy: bool,
+    s: Bytes,
+    from: int,
+    points: List[ways.Point],
+    k: int
+):
+    require least <= 1
+    decreases k
+    ensure ways.onward(ns, least, None, lazy, s, from, points, k)
+        == ways.onward(ns, 0, None, lazy, s, from, points, k)
+    if 0 < k <= len(points):
+        onwardSame(ns, least, lazy, s, from, points, k - 1)
+        assert ways.fewer(least) == 0 and ways.fewer(0) == 0

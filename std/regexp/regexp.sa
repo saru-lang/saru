@@ -1,0 +1,591 @@
+use std.internal.building
+use std.internal.matching
+use std.internal.patterns
+use std.internal.ways
+use std.unicode.utf8
+
+struct Regexp:
+    text: Bytes
+    groupNames: List[Bytes]
+    machine: matching.Machine
+
+    self = Regexp(self.text)
+    invariant isReady(self.text)
+    invariant self.groupNames == patterns.parse(self.text).value.names
+    invariant self.machine.steps == building.steps(patterns.parse(self.text).value)
+
+    impl names(self) -> List[Bytes]:
+        return self.groupNames.clone()
+
+    impl matches(self, s: Bytes) -> bool:
+        mut memo = matching.empty()
+        found = self.search(s, 0, mut memo)
+        return found is Some
+
+    impl find(self, s: Bytes) -> Option[Match]:
+        mut memo = matching.empty()
+        found = self.search(s, 0, mut memo)
+        if found is None:
+            return None
+        return Some(matched(found.value))
+
+    impl findAll(self, s: Bytes) -> List[Match]:
+        proof:
+            p = patterns.parse(self.text).value
+        mut memo = matching.empty()
+        mut out: List[Match] = []
+        mut i = 0
+        mut ended = -1
+        while i <= len(s):
+            invariant 0 <= i and matching.isTrue(memo, self.machine, s)
+            invariant out + allFrom(p, s, i, ended) == allFrom(p, s, 0, -1)
+            decreases len(s) - i
+            hit = self.nextHit(s, i, ended, mut memo)
+            if hit is None:
+                return out
+            proof:
+                was = out
+                assert allFrom(p, s, i, ended)
+                    == [matchOf(hit.value.point)] + allFrom(p, s, hit.value.next, hit.value.ended)
+            m = matched(hit.value.point)
+            out.push(m)
+            proof:
+                assert out == was + [matchOf(hit.value.point)]
+            i = hit.value.next
+            ended = hit.value.ended
+        proof:
+            assert allFrom(p, s, i, ended) == []
+        return out
+
+    impl replace(self, s: Bytes, new: Bytes) -> Bytes:
+        proof:
+            p = patterns.parse(self.text).value
+            names = p.names
+            all_ = allFrom(p, s, 0, -1)
+            mut seen: List[Match] = []
+        mut memo = matching.empty()
+        mut out: Bytes = []
+        mut rest = 0
+        mut i = 0
+        mut ended = -1
+        while i <= len(s):
+            invariant 0 <= i and matching.isTrue(memo, self.machine, s)
+            invariant seen + allFrom(p, s, i, ended) == all_
+            invariant out == replacedFirst(s, seen, len(seen), new, names)
+            invariant rest == (spanOf(seen[len(seen) - 1]).stop if len(seen) > 0 else 0)
+            invariant 0 <= rest <= len(s)
+            decreases len(s) - i
+            hit = self.nextHit(s, i, ended, mut memo)
+            if hit is None:
+                break
+            proof:
+                m = matchOf(hit.value.point)
+                before = seen
+                seen = seen + [m]
+                assert allFrom(p, s, i, ended)
+                    == [m] + allFrom(p, s, hit.value.next, hit.value.ended)
+                assert seen + allFrom(p, s, hit.value.next, hit.value.ended) == all_
+                sameReplaced(s, before, seen, len(before), new, names)
+                assert seen[len(before)] == m and len(seen) == len(before) + 1
+                assert replacedFirst(s, seen, len(seen), new, names)
+                    == replacedFirst(s, before, len(before), new, names)
+                        + s[rest:spanOf(m).start]
+                        + filledFrom(new, 0, s, m, names)
+            out.append(part(s, rest, hit.value.at.start))
+            fill(mut out, new, s, hit.value.point, self.groupNames)
+            rest = hit.value.at.stop
+            i = hit.value.next
+            ended = hit.value.ended
+        proof:
+            assert allFrom(p, s, i, ended) == []
+            assert seen == all_
+        out.append(part(s, rest, len(s)))
+        proof:
+            assert s[rest:len(s)] == s[rest:]
+        return out
+
+    impl split(self, s: Bytes) -> List[Bytes]:
+        proof:
+            p = patterns.parse(self.text).value
+            all_ = allFrom(p, s, 0, -1)
+            mut seen: List[Match] = []
+        if len(self.text) != 0 and len(s) == 0:
+            proof:
+                assert self.text != "" and s == ""
+                assert self.split(s) == [s]
+            return [s.own()]
+        mut memo = matching.empty()
+        mut parts: List[Bytes] = []
+        mut from = 0
+        mut start = 0
+        mut any_ = false
+        mut i = 0
+        mut ended = -1
+        while i <= len(s):
+            invariant 0 <= i and matching.isTrue(memo, self.machine, s)
+            invariant seen + allFrom(p, s, i, ended) == all_
+            invariant parts == between(s, seen, len(seen))
+            invariant any_ == (len(seen) > 0)
+            invariant from == (spanOf(seen[len(seen) - 1]).stop if len(seen) > 0 else 0)
+            invariant 0 <= from <= len(s)
+            invariant len(seen) == 0 or start == spanOf(seen[len(seen) - 1]).start
+            decreases len(s) - i
+            hit = self.nextHit(s, i, ended, mut memo)
+            if hit is None:
+                break
+            proof:
+                m = matchOf(hit.value.point)
+                before = seen
+                seen = seen + [m]
+                assert allFrom(p, s, i, ended)
+                    == [m] + allFrom(p, s, hit.value.next, hit.value.ended)
+                assert seen + allFrom(p, s, hit.value.next, hit.value.ended) == all_
+                sameBetween(s, before, seen, len(before))
+                assert seen[len(before)] == m and len(seen) == len(before) + 1
+                assert between(s, seen, len(seen))
+                    == between(s, before, len(before))
+                        + ([s[from:spanOf(m).start]] if spanOf(m).stop > 0 else [])
+            if hit.value.at.stop > 0:
+                parts.push(part(s, from, hit.value.at.start).own())
+            from = hit.value.at.stop
+            start = hit.value.at.start
+            any_ = true
+            i = hit.value.next
+            ended = hit.value.ended
+        proof:
+            assert allFrom(p, s, i, ended) == []
+            assert seen == all_
+            assert self.findAll(s) == all_
+            assert not (self.text != "" and s == "")
+        if not any_:
+            assert len(all_) == 0
+            return [s.own()]
+        proof:
+            last_ = spanOf(all_[len(all_) - 1])
+            assert from == last_.stop and start == last_.start
+            assert parts == between(s, all_, len(all_))
+            assert self.split(s) == parts + ([s[from:]] if start != len(s) else [])
+        if start != len(s):
+            parts.push(part(s, from, len(s)).own())
+            proof:
+                assert s[from:len(s)] == s[from:]
+        return parts
+
+    # One from what was made of its text.
+    fn of(take text: Bytes, take names: List[Bytes], take machine: matching.Machine) -> r: Regexp:
+        require isReady(text) and names == patterns.parse(text).value.names
+        require machine.steps == building.steps(patterns.parse(text).value)
+        ensure r == Regexp(text)
+        return Regexp(text, names, machine)
+
+    fn search(self, s: Bytes, i: int, mut memo: matching.Memo) -> r: Option[ways.Point]:
+        require 0 <= i <= len(s) <= largest and matching.isTrue(memo, self.machine, s)
+        ensure r == firstFrom(patterns.parse(self.text).value, s, i)
+            and matching.isTrue(memo, self.machine, s)
+        ensure r is None or isWithin(r.value.marks, len(s))
+        proof:
+            sameSearch(patterns.parse(self.text).value, s, i)
+            foundWithin(self.machine.steps, s, i, len(self.groupNames))
+        return matching.find(self.machine, s, i, len(self.groupNames), mut memo)
+
+    # Passes over the places that do not count.
+    fn nextHit(self, s: Bytes, i: int, ended: int, mut memo: matching.Memo) -> r: Option[Hit]:
+        require 0 <= i and len(s) <= largest and matching.isTrue(memo, self.machine, s)
+        ensure matching.isTrue(memo, self.machine, s)
+        ensure r is Some or allFrom(patterns.parse(self.text).value, s, i, ended) == []
+        ensure r is None or r.value.next > i and r.value.at == spanOf(matchOf(r.value.point))
+        ensure r is None or isWithin(r.value.point.marks, len(s))
+        ensure r is None or 0 <= r.value.at.start <= len(s) and 0 <= r.value.at.stop <= len(s)
+        ensure r is None
+            or allFrom(patterns.parse(self.text).value, s, i, ended)
+                == [matchOf(r.value.point)]
+                    + allFrom(patterns.parse(self.text).value, s, r.value.next, r.value.ended)
+        proof:
+            p = patterns.parse(self.text).value
+        mut from = i
+        mut last = ended
+        while from <= len(s):
+            invariant i <= from and matching.isTrue(memo, self.machine, s)
+            invariant allFrom(p, s, i, ended) == allFrom(p, s, from, last)
+            decreases len(s) - from
+            found = self.search(s, from, mut memo)
+            if found is None:
+                return None
+            at = spanAt(found.value)
+            proof:
+                if len(found.value.marks) >= 2:
+                    assert found.value.marks[0] <= len(s) and found.value.marks[1] <= len(s)
+            empty = at.start == at.stop
+            mut counts = at.start != last
+            mut next = from + 1
+            if at.stop > from:
+                counts = not empty or at.start != last
+                next = at.stop
+            elif from < len(s):
+                next = from + utf8.charAt(s, from).size
+            if counts:
+                return Some(Hit(found.value.clone(), at, next, at.stop))
+            proof:
+                assert allFrom(p, s, from, last) == allFrom(p, s, next, at.stop)
+            from = next
+            last = at.stop
+        return None
+
+fn matched(p: ways.Point) -> r: Match:
+    ensure r == matchOf(p)
+    mut groups: List[Option[Span]] = []
+    groups.reserve(len(p.marks) // 2)
+    for k in range(len(p.marks) // 2):
+        invariant len(groups) == k
+        invariant all(groups[j] == matchOf(p).groups[j] for j in range(k))
+        mut group: Option[Span] = None
+        if p.marks[2 * k] >= 0 and p.marks[2 * k + 1] >= 0:
+            group = Some(Span(p.marks[2 * k], p.marks[2 * k + 1]))
+        groups.push(group)
+    return Match(groups)
+
+# The first n places are all that these two look at.
+proof sameReplaced(
+    s: Bytes, a: List[Match], b: List[Match], n: int, new: Bytes, names: List[Bytes]
+):
+    require 0 <= n <= len(a) and n <= len(b) and b[:len(a)] == a and len(a) == n
+    ensure replacedFirst(s, b, n, new, names) == replacedFirst(s, a, n, new, names)
+    assert all(a[k] == b[k] for k in range(n)):
+        assert b[:len(a)][k] == b[k]
+    replacedAlike(s, a, b, n, new, names)
+
+proof replacedAlike(
+    s: Bytes, a: List[Match], b: List[Match], n: int, new: Bytes, names: List[Bytes]
+):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure replacedFirst(s, b, n, new, names) == replacedFirst(s, a, n, new, names)
+    decreases n
+    if n > 0:
+        replacedAlike(s, a, b, n - 1, new, names)
+        assert a[n - 1] == b[n - 1]
+        if n > 1:
+            assert a[n - 2] == b[n - 2]
+
+# The slice, up to the end of the text if b lies beyond it.
+fn part(s: Bytes, a: int, b: int) -> r: view Bytes from s:
+    require 0 <= a <= len(s)
+    ensure r == s[a:b]
+    to = a if b < a else len(s) if b > len(s) else b
+    return s[a:to]
+
+# Adds new with the groups of a place in it.
+fn fill(mut out: Bytes, new: Bytes, s: Bytes, p: ways.Point, names: List[Bytes]):
+    require isWithin(p.marks, len(s))
+    ensure out == old(out) + filledFrom(new, 0, s, matchOf(p), names)
+    proof:
+        m = matchOf(p)
+        all_ = old(out) + filledFrom(new, 0, s, m, names)
+    mut i = 0
+    while i < len(new):
+        invariant 0 <= i and out + filledFrom(new, i, s, m, names) == all_
+        decreases len(new) - i
+        proof:
+            was = out
+        if new[i] != '$':
+            out.push(new[i])
+            proof:
+                assert filledFrom(new, i, s, m, names)
+                    == [new[i]] + filledFrom(new, i + 1, s, m, names)
+                assert out + filledFrom(new, i + 1, s, m, names) == all_
+            i += 1
+        else:
+            next = after(mut out, new, i, s, p, names)
+            i = next
+    proof:
+        assert filledFrom(new, i, s, m, names) == []
+
+# What stands for the "$" at i, and where the text goes on.
+fn after(mut out: Bytes, new: Bytes, i: int, s: Bytes, p: ways.Point, names: List[Bytes]) -> r: int:
+    require 0 <= i < len(new) and new[i] == '$' and isWithin(p.marks, len(s))
+    ensure r > i
+    ensure out + filledFrom(new, r, s, matchOf(p), names)
+        == old(out) + filledFrom(new, i, s, matchOf(p), names)
+    proof:
+        m = matchOf(p)
+    if i + 1 < len(new):
+        if new[i + 1] == '$':
+            out.push('$')
+            proof:
+                assert filledFrom(new, i, s, m, names) == "$" + filledFrom(new, i + 2, s, m, names)
+            return i + 2
+    mut inBraces = false
+    if i + 1 < len(new):
+        inBraces = new[i + 1] == '{'
+    start = i + 2 if inBraces else i + 1
+    stop = nameStop(new, start)
+    mut plain = stop == start
+    if not plain and inBraces:
+        if stop >= len(new):
+            plain = true
+        else:
+            plain = new[stop] != '}'
+    if plain:
+        out.push('$')
+        proof:
+            assert filledFrom(new, i, s, m, names) == "$" + filledFrom(new, i + 1, s, m, names)
+        return i + 1
+    proof:
+        nameStays(new, start)
+        was = out
+    name = new[start:stop]
+    k = number(name)
+    if k >= 0:
+        addGroup(mut out, s, p, k)
+    else:
+        addNamed(mut out, s, p, names, name)
+    r = stop + 1 if inBraces else stop
+    proof:
+        group = groupText(s, m, k) if k >= 0 else namedText(s, m, names, name, 0)
+        assert out == was + group
+        assert filledFrom(new, i, s, m, names) == group + filledFrom(new, r, s, m, names)
+    return r
+
+proof nameStays(t: Bytes, i: int):
+    require 0 <= i <= len(t)
+    ensure nameStop(t, i) <= len(t)
+    decreases len(t) - i
+    if i < len(t) and isNameChar(t[i]):
+        nameStays(t, i + 1)
+
+fn number(name: Bytes) -> r: int:
+    ensure r == numberOf(name, len(name))
+    mut k = 0
+    for n in range(len(name)):
+        invariant k == numberOf(name, n) and -1 <= k < 1000000000
+        c = name[n]
+        k = k * 10 + c - '0' if '0' <= c <= '9' and 0 <= k < 100000000 else -1
+        assert k == numberOf(name, n + 1)
+    return k
+
+fn addGroup(mut out: Bytes, s: Bytes, p: ways.Point, k: int):
+    require isWithin(p.marks, len(s))
+    ensure out == old(out) + groupText(s, matchOf(p), k)
+    if 0 <= k < len(p.marks) // 2:
+        if p.marks[2 * k] >= 0 and p.marks[2 * k + 1] >= 0:
+            out.append(part(s, p.marks[2 * k], p.marks[2 * k + 1]))
+
+fn addNamed(mut out: Bytes, s: Bytes, p: ways.Point, names: List[Bytes], name: Bytes):
+    require isWithin(p.marks, len(s))
+    ensure out == old(out) + namedText(s, matchOf(p), names, name, 0)
+    for k in range(len(names)):
+        invariant out == old(out)
+        invariant namedText(s, matchOf(p), names, name, k)
+            == namedText(s, matchOf(p), names, name, 0)
+        if k >= len(p.marks) // 2:
+            return
+        if names[k] == name:
+            if p.marks[2 * k] >= 0 and p.marks[2 * k + 1] >= 0:
+                addGroup(mut out, s, p, k)
+                return
+
+proof sameBetween(s: Bytes, a: List[Match], b: List[Match], n: int):
+    require 0 <= n <= len(a) and n <= len(b) and b[:len(a)] == a and len(a) == n
+    ensure between(s, b, n) == between(s, a, n)
+    assert all(a[k] == b[k] for k in range(n)):
+        assert b[:len(a)][k] == b[k]
+    betweenAlike(s, a, b, n)
+
+proof betweenAlike(s: Bytes, a: List[Match], b: List[Match], n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure between(s, b, n) == between(s, a, n)
+    decreases n
+    if n > 0:
+        betweenAlike(s, a, b, n - 1)
+        assert a[n - 1] == b[n - 1]
+        if n > 1:
+            assert a[n - 2] == b[n - 2]
+
+# Whether no mark is beyond the end of a text.
+fn isWithin(marks: List[int], n: int) -> bool:
+    return all(x <= n for x in marks)
+
+# The search by steps finds what the search by the parts does.
+proof sameSearch(p: patterns.Pattern, s: Bytes, i: int):
+    require building.isShort(p)
+    ensure matching.firstFrom(building.steps(p), s, i, len(p.names)) == firstFrom(p, s, i)
+    decreases len(s) - i
+    if 0 <= i <= len(s):
+        begun = ways.Point(i, [-1 for k in range(2 * len(p.names))])
+        building.stepsMean(p, s, begun)
+        if i < len(s):
+            sameSearch(p, s, i + utf8.charAt(s, i).size)
+
+proof foundWithin(steps: List[matching.Step], s: Bytes, i: int, groups: int):
+    require 0 <= groups
+    ensure matching.firstFrom(steps, s, i, groups) is None
+        or isWithin(matching.firstFrom(steps, s, i, groups).value.marks, len(s))
+    decreases len(s) - i
+    if 0 <= i <= len(s):
+        begun = ways.Point(i, [-1 for k in range(2 * groups)])
+        assert isWithin(begun.marks, len(s))
+        endsWithin(steps, 0, s, begun, 0)
+        ends = matching.runs(steps, 0, s, begun, 0)
+        if len(ends) > 0:
+            assert isWithin(ends[0].marks, len(s))
+            assert matching.firstFrom(steps, s, i, groups) == Some(ends[0])
+        elif i < len(s):
+            next = i + utf8.charAt(s, i).size
+            foundWithin(steps, s, next, groups)
+            assert matching.firstFrom(steps, s, i, groups)
+                == matching.firstFrom(steps, s, next, groups)
+        else:
+            assert matching.firstFrom(steps, s, i, groups) is None
+
+proof endsWithin(steps: List[matching.Step], pc: int, s: Bytes, p: ways.Point, far: int):
+    require isWithin(p.marks, len(s))
+    ensure areWithin(matching.runs(steps, pc, s, p, far), len(s))
+    decreases len(s) - p.at, far, len(steps) - pc
+    out = matching.runs(steps, pc, s, p, far)
+    if pc < 0 or pc >= len(steps) or p.at < 0 or p.at > len(s) or far < 0:
+        assert out == []
+    else:
+        match steps[pc]:
+            case One(spans, others, folds, depth):
+                if p.at >= len(s):
+                    assert out == []
+                else:
+                    c = utf8.charAt(s, p.at)
+                    if ways.isOneOf(c.value, spans, folds) != others:
+                        next = ways.Point(p.at + c.size, p.marks)
+                        assert out == matching.runs(steps, pc + 1, s, next, depth)
+                        if depth >= 0:
+                            endsWithin(steps, pc + 1, s, next, depth)
+                        else:
+                            assert out == []
+                    else:
+                        assert out == []
+            case Check(place):
+                if ways.isPlace(place, s, p.at):
+                    endsWithin(steps, pc + 1, s, p, far)
+                    assert out == matching.runs(steps, pc + 1, s, p, far)
+                else:
+                    assert out == []
+            case Keep(mark):
+                next = ways.marked(p, mark)
+                assert isWithin(next.marks, len(s)) and next.at == p.at
+                endsWithin(steps, pc + 1, s, next, far)
+                assert out == matching.runs(steps, pc + 1, s, next, far)
+            case Jump(to):
+                if to > pc:
+                    endsWithin(steps, to, s, p, far)
+                    assert out == matching.runs(steps, to, s, p, far)
+                else:
+                    assert out == []
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    a = matching.runs(steps, first, s, p, far)
+                    b = matching.runs(steps, second, s, p, far)
+                    endsWithin(steps, first, s, p, far)
+                    endsWithin(steps, second, s, p, far)
+                    bothWithin(a, b, len(s))
+                    assert out == a + b
+                else:
+                    assert out == []
+            case Round(depth):
+                fewest = far if far < depth else depth
+                assert out == matching.runs(steps, pc + 1, s, p, fewest)
+                if fewest >= 0:
+                    endsWithin(steps, pc + 1, s, p, fewest)
+                else:
+                    assert out == []
+            case Loop(body, depth, lazy):
+                fewest = far if far < depth else depth
+                on = matching.runs(steps, pc + 1, s, p, fewest)
+                if fewest >= 0:
+                    endsWithin(steps, pc + 1, s, p, fewest)
+                else:
+                    assert on == []
+                assert areWithin(on, len(s))
+                if far <= depth or depth < 0:
+                    assert out == on
+                else:
+                    more = matching.runs(steps, body, s, p, depth)
+                    endsWithin(steps, body, s, p, depth)
+                    bothWithin(on, more, len(s))
+                    bothWithin(more, on, len(s))
+                    assert out == (on + more if lazy else more + on)
+            case Fail:
+                assert out == []
+            case Done:
+                assert out == [p]
+
+fn areWithin(ends: List[ways.Point], n: int) -> bool:
+    return all(isWithin(q.marks, n) for q in ends)
+
+proof bothWithin(a: List[ways.Point], b: List[ways.Point], n: int):
+    require areWithin(a, n) and areWithin(b, n)
+    ensure areWithin(a + b, n)
+    assert all(isWithin((a + b)[k].marks, n) for k in range(len(a + b))):
+        if k < len(a):
+            assert (a + b)[k] == a[k]
+        else:
+            assert (a + b)[k] == b[k - len(a)]
+
+# The place of the whole, without the other groups.
+fn spanAt(p: ways.Point) -> r: Span:
+    ensure r == spanOf(matchOf(p))
+    ensure 0 <= r.start and 0 <= r.stop
+    ensure r.start == 0 and r.stop == 0
+        or len(p.marks) >= 2 and r.start == p.marks[0] and r.stop == p.marks[1]
+    if len(p.marks) >= 2:
+        if p.marks[0] >= 0 and p.marks[1] >= 0:
+            return Span(p.marks[0], p.marks[1])
+    return Span(0, 0)
+
+# The next place that counts, where it is, and where the search for the one
+# after it goes on.
+type Hit(point: ways.Point, at: Span, next: int, ended: int)
+
+impl nameStop(t: Bytes, i: int) -> int:
+    mut k = i
+    while 0 <= k < len(t) and isNameChar(t[k]):
+        invariant i <= k and nameStop(t, k) == nameStop(t, i)
+        decreases len(t) - k
+        k += 1
+    return k
+
+impl isNameChar(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_'
+
+impl compile(text: Bytes) -> Option[Regexp]:
+    p = patterns.parse(text)
+    if p is None:
+        return None
+    if not building.isShort(p.value):
+        return None
+    proof:
+        building.stepsFit(p.value)
+    machine = matching.machine(building.steps(p.value))
+    return Some(Regexp.of(text.clone(), p.value.names.clone(), machine))
+
+impl quote(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s)):
+        invariant out == quotedFirst(s, i)
+        c = s[i]
+        if isSpecial(c):
+            out.push('\\')
+        out.push(c)
+        assert out == quotedFirst(s, i + 1)
+    return out
+
+impl isSpecial(c: int) -> bool:
+    return c == '\\'
+        or c == '.'
+        or c == '+'
+        or c == '*'
+        or c == '?'
+        or c == '('
+        or c == ')'
+        or c == '|'
+        or c == '['
+        or c == ']'
+        or c == '{'
+        or c == '}'
+        or c == '^'
+        or c == '$'

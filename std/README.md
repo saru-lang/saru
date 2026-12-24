@@ -56,6 +56,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `mime/multipart` | Forms with files, and other bodies of several parts | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
+| `regexp` | Regular expressions, whose time grows only as fast as the text | classes such as `\p{Greek}`; faster searches |
+| `html` | Text within HTML | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
 | `path` | Paths with `/`, and patterns for them | |
 | `unicode/utf8` | Characters in bytes | |
@@ -74,6 +76,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/curves` | Points of the curves P-256 and P-384 | |
 | `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows | |
 | `internal/ghash` | The sum that GCM makes its tags from | |
+| `internal/patterns`, `internal/ways`, `internal/building`, `internal/matching` | Regular expressions: reading them, what they mean, the steps that search for them, and the machine that goes through the steps | |
+| `internal/entities` | The names that HTML has for characters | |
 | `internal/padding` | The end of a message that is hashed | |
 
 `sync`, `context` and the timers of `time` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, and a timer is a `receive` with a limit.
@@ -85,7 +89,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 3. Sums: `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`.
 5. The system: `os/user`, `path/filepath`, `log/slog`, `embed`.
-6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`.
+6. Text: `text/template`, `html/template`, `encoding/xml`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
 8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
 9. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
