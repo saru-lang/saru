@@ -115,6 +115,18 @@ func (v *Value) equal(w *Value) bool {
 	return true
 }
 
+// copied copies what the program at hand copies. Each element is a step, or a
+// list that doubles would fill the memory before the steps run out.
+func (m *machine) copied(v *Value) *Value {
+	m.tick()
+	w := *v
+	w.Parts = make([]*Value, len(v.Parts))
+	for i, p := range v.Parts {
+		w.Parts[i] = m.copied(p)
+	}
+	return &w
+}
+
 func (v *Value) copy() *Value {
 	w := *v
 	w.Parts = make([]*Value, len(v.Parts))

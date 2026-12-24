@@ -4,6 +4,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -104,5 +105,22 @@ func TestListsThatTakeTheirOwnParts(t *testing.T) {
 		if out, err := output(t, exe, file); err != nil || strings.TrimSuffix(out, "\n") != string(want) {
 			t.Fatalf("%d bytes instead of %d, %v", len(out), len(want), err)
 		}
+	}
+}
+
+// The search for an input that breaks the code tries large numbers, too.
+func TestListsThatDoubleDoNotFillTheMemory(t *testing.T) {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	r := check(t, map[string]string{"spec.sa": "fn f(n: int) -> int:\n    require 0 <= n < 0x1000000000000\n    ensure true\n", "a.sa": `impl f(n: int) -> int:
+    mut out = "ab".own()
+    while len(out) < n:
+        decreases n - len(out)
+        out.append(out)
+    return len(out)
+`})
+	runtime.ReadMemStats(&after)
+	if r.OK || after.TotalAlloc-before.TotalAlloc > 6<<30 {
+		t.Errorf("%d MB, %v", (after.TotalAlloc-before.TotalAlloc)>>20, r.Diagnostics)
 	}
 }

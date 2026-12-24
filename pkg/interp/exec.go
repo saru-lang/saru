@@ -44,7 +44,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 			moved := *v
 			return &moved
 		}
-		return v.copy()
+		return m.copied(v)
 	case core.Borrow:
 		return m.run(e.Args[0], at)
 	case core.Eq, core.Ne, core.Len, core.Is, core.Hash:
@@ -59,7 +59,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		if from.Sign() < 0 || from.Cmp(to) > 0 || to.Cmp(big.NewInt(int64(len(l)))) > 0 {
 			fail(e.Pos, "bounds %s:%s out of range for length %d", from, to, len(l))
 		}
-		return (&Value{Kind: core.List, Parts: l[from.Int64():to.Int64()]}).copy()
+		return m.copied(&Value{Kind: core.List, Parts: l[from.Int64():to.Int64()]})
 	case core.And:
 		return BoolValue(m.run(e.Args[0], at).B && m.run(e.Args[1], at).B)
 	case core.Or:
@@ -149,7 +149,7 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	switch e.Name {
 	case "append":
 		for _, x := range v.Parts {
-			p.Parts = append(p.Parts, x.copy())
+			p.Parts = append(p.Parts, m.copied(x))
 		}
 		return &Value{}
 	case "clear":
@@ -173,7 +173,7 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 		*p = *v
 		return &old
 	}
-	return p.copy()
+	return m.copied(p)
 }
 
 // look gives a value that is only read, without copying it.
