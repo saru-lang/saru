@@ -1,0 +1,244 @@
+# To and from bytes, the largest place first.
+
+use std.math.bits
+
+impl fromBytes(s: Bytes) -> Int:
+    return Int.read(s)
+
+impl toBytes(a: Int, n: int) -> Bytes:
+    return a.written(n)
+
+# The limbs of the number that the bytes give.
+fn limbsOf(s: Bytes) -> List[u64]:
+    ensure full(result) and worthOf(result, len(result)) == bytesFirst(s, len(s))
+    n = len(s)
+    mut out: List[u64] = []
+    mut cur: u64 = 0
+    mut scale: u64 = 1
+    mut held = 0
+    proof:
+        firstPlace()
+        assert bits.two(0) == 1
+    for i in range(n):
+        invariant 0 <= held < 8
+            and i == 8 * len(out) + held
+            and scale == bits.two(8 * held)
+            and cur < scale
+        invariant worthOf(out, len(out)) + cur * place(len(out)) == lastBytes(s, n, i)
+        b: u64 = s[n - 1 - i]
+        proof:
+            byteScale(held, cur, b)
+            owed = cur
+            k = len(out)
+            assert place(k) * scale == bits.two(8 * i):
+                bits.twoAdds(64 * k, 8 * held)
+            assert lastBytes(s, n, i + 1) == lastBytes(s, n, i) + s[n - 1 - i] * bits.two(8 * i)
+            byteAdd(cur, b, scale, place(k))
+        cur += b * scale
+        held += 1
+        if held == 8:
+            proof:
+                before = out
+                nextPlace(k)
+            out.push(cur)
+            proof:
+                sameValue(before, out, k)
+                oneMore(out, k, cur)
+            cur = 0
+            scale = 1
+            held = 0
+        else:
+            scale *= 256
+    proof:
+        cut(s, n, n)
+        assert bytesFirst(s, 0) == 0
+        before = out
+        same(bytesFirst(s, n - n), 0, bits.two(8 * n))
+    out.push(cur)
+    proof:
+        sameValue(before, out, len(before))
+        oneMore(out, len(before), cur)
+    trim(mut out)
+    return out
+
+# What the last i of the first n bytes give.
+fn lastBytes(s: Bytes, n: int, i: int) -> int:
+    decreases i
+    if i <= 0:
+        return 0
+    return lastBytes(s, n, i - 1) + s[n - i] * bits.two(8 * (i - 1))
+
+proof byteScale(held: int, cur: int, b: int):
+    require 0 <= held < 8 and 0 <= cur < bits.two(8 * held) and 0 <= b < 256
+    ensure 0 <= cur + b * bits.two(8 * held) < bits.two(8 * held + 8)
+        and 0 <= b * bits.two(8 * held)
+    ensure bits.two(8 * held + 8) == 256 * bits.two(8 * held)
+    ensure held == 7 or bits.two(8 * held + 8) <= 0x100000000000000
+    ensure held != 7 or bits.two(8 * held + 8) == word
+    t = bits.two(8 * held)
+    bits.twoAdds(8, 8 * held)
+    assert bits.two(8) == 256
+    assert bits.two(8 * held + 8) == 256 * t
+    atLeast(255, b, t)
+    atLeast(b, 0, t)
+    assert bits.two(56) == 0x100000000000000
+    assert bits.two(64) == word
+    if held < 7:
+        bits.twoGrows(8 * held + 8, 56)
+
+proof byteAdd(cur: int, b: int, scale: int, p: int):
+    ensure (cur + b * scale) * p == cur * p + b * (p * scale)
+    pass
+
+# The bytes split into the last i and those before.
+proof cut(s: Bytes, n: int, i: int):
+    require 0 <= i <= n <= len(s)
+    ensure bytesFirst(s, n) == bytesFirst(s, n - i) * bits.two(8 * i) + lastBytes(s, n, i)
+    decreases i
+    assert bits.two(0) == 1
+    if i > 0:
+        cut(s, n, i - 1)
+        byteStep(s, n - i + 1)
+        bits.twoAdds(8, 8 * (i - 1))
+        assert bits.two(8) == 256
+        assert bits.two(8 * i) == 256 * bits.two(8 * (i - 1))
+        cutStep(
+            bytesFirst(s, n - i),
+            s[n - i],
+            bytesFirst(s, n - i + 1),
+            bits.two(8 * (i - 1)),
+            bits.two(8 * i),
+            lastBytes(s, n, i - 1)
+        )
+
+proof byteStep(s: Bytes, n: int):
+    require 0 < n <= len(s)
+    ensure bytesFirst(s, n) == 256 * bytesFirst(s, n - 1) + s[n - 1]
+    pass
+
+proof cutStep(head: int, b: int, longer: int, p: int, next: int, tail: int):
+    require longer == 256 * head + b and next == 256 * p
+    ensure longer * p + tail == head * next + tail + b * p
+    assert longer * p == (256 * head + b) * p
+    assert head * next == 256 * head * p
+
+# The number of the limbs in n bytes.
+fn bytesOfLimbs(xs: List[u64], n: int) -> Bytes:
+    require 0 <= n < 0x100000000 and worthOf(xs, len(xs)) < bits.two(8 * n)
+    ensure len(result) == n
+        and all(0 <= b < 256 for b in result)
+        and bytesFirst(result, n) == worthOf(xs, len(xs))
+    mut out: Bytes = []
+    out.reserve(n)
+    while len(out) < n:
+        invariant 0 <= len(out) <= n
+        decreases n - len(out)
+        out.push(0)
+    size = len(xs)
+    mut cur: u64 = 0
+    mut left = 0
+    mut k = 0
+    proof:
+        assert bits.two(0) == 1
+        assert all(0 <= w < word for w in xs)
+        split(xs, 0, size)
+        firstPlace()
+    for i in range(n):
+        invariant len(out) == n and 0 <= k <= size and 0 <= left < 8 and cur < bits.two(8 * left)
+        invariant i + left == 8 * k or k == size and cur == 0
+        invariant 0 <= lastBytes(out, n, i) < bits.two(8 * i)
+        invariant worthOf(xs, size)
+            == lastBytes(out, n, i)
+                + bits.two(8 * i) * (cur + bits.two(8 * left) * above(xs, k, size))
+        if left == 0:
+            proof:
+                assert bits.two(0) == 1 and cur == 0
+            if k < size:
+                cur = xs[k]
+                proof:
+                    aboveFirst(xs, k, size)
+                    assert bits.two(64) == word
+                left = 8
+                k += 1
+            else:
+                left = 8
+                proof:
+                    assert above(xs, k, size) == 0
+                    assert bits.two(64) == word
+        proof:
+            owed = cur
+            room = left
+            rest = above(xs, k, size)
+        b: u8 = cur % 256
+        proof:
+            before = out
+        out[n - 1 - i] = b
+        cur = cur // 256
+        left -= 1
+        proof:
+            sameLast(before, out, n, i)
+            assert lastBytes(out, n, i + 1) == lastBytes(out, n, i) + b * bits.two(8 * i)
+            peel(i, room, owed, b, cur, rest)
+            grown(lastBytes(before, n, i), b, i)
+    proof:
+        cut(out, n, n)
+        assert bytesFirst(out, 0) == 0
+        same(bytesFirst(out, n - n), 0, bits.two(8 * n))
+        T = bits.two(8 * n)
+        more = cur + bits.two(8 * left) * above(xs, k, size)
+        split(xs, k, size)
+        if more > 0:
+            atLeast(more, 1, T)
+        assert more >= 0:
+            atLeast(above(xs, k, size), 0, bits.two(8 * left))
+    return out
+
+proof aboveFirst(xs: List[int], k: int, n: int):
+    require 0 <= k < n <= len(xs)
+    ensure above(xs, k, n) == xs[k] + word * above(xs, k + 1, n)
+    decreases n - k
+    firstPlace()
+    if n > k + 1:
+        aboveFirst(xs, k, n - 1)
+        nextPlace(n - 2 - k)
+        assert place(n - 1 - k) == word * place(n - 2 - k)
+        assert xs[n - 1] * place(n - 1 - k) == word * (xs[n - 1] * place(n - 2 - k))
+
+proof sameLast(a: Bytes, b: Bytes, n: int, i: int):
+    require 0 <= i <= n <= len(a)
+        and len(b) == len(a)
+        and all(a[j] == b[j] for j in range(n - i, n))
+    ensure lastBytes(a, n, i) == lastBytes(b, n, i)
+    decreases i
+    if i > 0:
+        sameLast(a, b, n, i - 1)
+        assert a[n - i] == b[n - i]
+
+proof peel(i: int, room: int, cur: int, b: int, next: int, rest: int):
+    require i >= 0
+        and 1 <= room <= 8
+        and 0 <= cur < bits.two(8 * room)
+        and b == cur % 256
+        and next == cur // 256
+    ensure next < bits.two(8 * (room - 1))
+    ensure bits.two(8 * i) * (cur + bits.two(8 * room) * rest)
+        == b * bits.two(8 * i) + bits.two(8 * (i + 1)) * (next + bits.two(8 * (room - 1)) * rest)
+    p = bits.two(8 * i)
+    q = bits.two(8 * (room - 1))
+    bits.twoAdds(8, 8 * i)
+    bits.twoAdds(8, 8 * (room - 1))
+    assert bits.two(8) == 256
+    assert bits.two(8 * (i + 1)) == 256 * p
+    assert bits.two(8 * room) == 256 * q
+    assert cur == 256 * next + b
+    assert p * (cur + 256 * q * rest) == b * p + 256 * p * (next + q * rest)
+
+proof grown(t: int, b: int, i: int):
+    require i >= 0 and 0 <= t < bits.two(8 * i) and 0 <= b < 256
+    ensure 0 <= t + b * bits.two(8 * i) < bits.two(8 * (i + 1))
+    p = bits.two(8 * i)
+    bits.twoAdds(8, 8 * i)
+    assert bits.two(8) == 256
+    assert bits.two(8 * (i + 1)) == 256 * p
+    atLeast(255, b, p)
+    atLeast(b, 0, p)

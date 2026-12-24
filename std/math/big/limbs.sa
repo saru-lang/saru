@@ -1,0 +1,391 @@
+# The number that the limbs of a list give, and what is done with such lists.
+
+use std.math.bits
+
+const word = 0x10000000000000000
+
+type Step(lo: u64, hi: u64)
+
+proof placesAdd(m: int, n: int):
+    require m >= 0 and n >= 0
+    ensure place(m + n) == place(m) * place(n)
+    bits.twoAdds(64 * m, 64 * n)
+    assert 64 * (m + n) == 64 * m + 64 * n
+
+# What limb n counts.
+fn place(n: int) -> int:
+    return bits.two(64 * n)
+
+proof setValue(xs: List[int], ys: List[int], k: int, x: int, n: int):
+    require 0 <= k < n <= len(xs) and ys == set(xs, k, x)
+    ensure worthOf(ys, n) == worthOf(xs, n) + (x - xs[k]) * place(k)
+    decreases n
+    if n - 1 == k:
+        sameValue(xs, ys, k)
+        oneMore(xs, k, xs[k])
+        oneMore(ys, k, x)
+    else:
+        setValue(xs, ys, k, x, n - 1)
+        assert ys[n - 1] == xs[n - 1]
+        oneMore(xs, n - 1, xs[n - 1])
+        oneMore(ys, n - 1, ys[n - 1])
+
+# The number that the first n limbs give.
+fn worthOf(xs: List[int], n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return worthOf(xs, n - 1) + xs[n - 1] * place(n - 1)
+
+proof sameValue(xs: List[int], ys: List[int], n: int):
+    require 0 <= n <= len(xs) and n <= len(ys) and all(xs[i] == ys[i] for i in range(n))
+    ensure worthOf(xs, n) == worthOf(ys, n)
+    decreases n
+    if n > 0:
+        sameValue(xs, ys, n - 1)
+        assert xs[n - 1] == ys[n - 1]
+
+proof oneMore(xs: List[int], n: int, x: int):
+    require 0 <= n < len(xs) and xs[n] == x
+    ensure worthOf(xs, n + 1) == worthOf(xs, n) + x * place(n)
+
+# A number of one limb or none.
+fn single(x: u64) -> List[u64]:
+    ensure full(result) and worthOf(result, len(result)) == x and len(result) <= 1
+    mut t: List[u64] = []
+    if x != 0:
+        t.push(x)
+        proof:
+            firstPlace()
+            oneMore(t, 0, x)
+    return t
+
+# The highest limb is not 0.
+fn full(xs: List[int]) -> bool:
+    return len(xs) == 0 or xs[len(xs) - 1] != 0
+
+proof firstPlace():
+    ensure place(0) == 1
+    assert bits.two(0) == 1
+
+# -1, 0 or 1 as the number of a is smaller than, the same as or larger than that of b.
+fn order(a: List[u64], b: List[u64]) -> int:
+    require full(a) and full(b)
+    ensure result == -1 or result == 0 or result == 1
+    ensure result == -1 and worthOf(a, len(a)) < worthOf(b, len(b))
+        or result == 0 and worthOf(a, len(a)) == worthOf(b, len(b))
+        or result == 1 and worthOf(a, len(a)) > worthOf(b, len(b))
+    n = len(a)
+    if n != len(b):
+        if n < len(b):
+            proof:
+                assert all(0 <= w < word for w in a) and all(0 <= w < word for w in b)
+                valueRange(a, n)
+                topBig(b)
+                placeGrows(n, len(b) - 1)
+            return -1
+        proof:
+            assert all(0 <= w < word for w in a) and all(0 <= w < word for w in b)
+            valueRange(b, len(b))
+            topBig(a)
+            placeGrows(len(b), n - 1)
+        return 1
+    mut i = n
+    while i > 0:
+        invariant 0 <= i <= n
+        invariant worthOf(a, n) - worthOf(a, i) == worthOf(b, n) - worthOf(b, i)
+        decreases i
+        i -= 1
+        proof:
+            oneMore(a, i, a[i])
+            oneMore(b, i, b[i])
+            assert all(0 <= w < word for w in a) and all(0 <= w < word for w in b)
+            valueRange(a, i)
+            valueRange(b, i)
+            placeGrows(0, i)
+        if a[i] < b[i]:
+            proof:
+                atLeast(b[i], a[i] + 1, place(i))
+            return -1
+        if a[i] > b[i]:
+            proof:
+                atLeast(a[i], b[i] + 1, place(i))
+            return 1
+    return 0
+
+proof valueRange(xs: List[int], n: int):
+    require 0 <= n <= len(xs) and all(0 <= w < word for w in xs)
+    ensure 0 <= worthOf(xs, n) < place(n)
+    decreases n
+    firstPlace()
+    if n > 0:
+        valueRange(xs, n - 1)
+        nextPlace(n - 1)
+        x = xs[n - 1]
+        assert 0 <= x < word
+        atLeast(word - 1, x, place(n - 1))
+        atLeast(x, 0, place(n - 1))
+
+proof nextPlace(n: int):
+    require n >= 0
+    ensure place(n + 1) == word * place(n) and place(n) >= 1
+    bits.twoAdds(64, 64 * n)
+    assert bits.two(64) == word
+    assert 64 * (n + 1) == 64 + 64 * n
+
+proof topBig(xs: List[int]):
+    require all(0 <= w < word for w in xs) and full(xs) and len(xs) > 0
+    ensure worthOf(xs, len(xs)) >= place(len(xs) - 1) >= 1
+    n = len(xs)
+    valueRange(xs, n - 1)
+    oneMore(xs, n - 1, xs[n - 1])
+    placeGrows(0, n - 1)
+    atLeast(xs[n - 1], 1, place(n - 1))
+
+proof placeGrows(m: int, n: int):
+    require 0 <= m <= n
+    ensure 1 <= place(m) <= place(n)
+    bits.twoGrows(64 * m, 64 * n)
+
+proof atLeast(a: int, b: int, p: int):
+    require a >= b and p >= 0
+    ensure a * p >= b * p
+    assert (a - b) * p >= 0
+
+# a * b + c + d, which two limbs always hold.
+fn mulStep(a: u64, b: u64, c: u64, d: u64) -> Step:
+    ensure result.lo + result.hi * word == a * b + c + d
+    low = (a * b) % word
+    high = a * b >> 64
+    s = (low + c) % word
+    first: u64 = 1 if s < low else 0
+    t = (s + d) % word
+    second: u64 = 1 if t < s else 0
+    proof:
+        mulBound(a, b, c, d)
+        assert low + high * word == a * b
+        assert s + first * word == low + c
+        assert t + second * word == s + d
+        assert t + (high + first + second) * word == a * b + c + d
+    return Step(t, high + first + second)
+
+proof mulBound(a: int, b: int, c: int, d: int):
+    require 0 <= a < word and 0 <= b < word and 0 <= c < word and 0 <= d < word
+    ensure 0 <= a * b + c + d < word * word and 0 <= a * b
+    atLeast(word - 1, a, b)
+    atLeast(word - 1, b, word - 1)
+    atLeast(a, 0, b)
+
+# The number of a becomes that of a and b.
+fn addTo(mut a: List[u64], b: List[u64]):
+    require full(a) and full(b)
+    ensure full(a) and worthOf(a, len(a)) == worthOf(old(a), len(old(a))) + worthOf(b, len(b))
+    proof:
+        start = a
+    while len(a) < len(b):
+        invariant len(start) <= len(a) and len(a) <= len(b) or len(a) == len(start)
+        invariant len(a) >= len(start) and all(a[i] == start[i] for i in range(len(start)))
+        invariant all(a[i] == 0 for i in range(len(start), len(a)))
+        decreases len(b) - len(a)
+        a.push(0)
+    proof:
+        was = a
+        zeroTail(was, len(start), len(was))
+        sameValue(start, was, len(start))
+        firstPlace()
+    n = len(a)
+    mut carry: u64 = 0
+    mut i = 0
+    while i < len(b):
+        invariant len(a) == n and 0 <= i <= len(b) <= n and carry <= 1
+        invariant all(a[j] == was[j] for j in range(i, n))
+        invariant worthOf(a, i) + carry * place(i) == worthOf(was, i) + worthOf(b, i)
+        decreases len(b) - i
+        s = (a[i] + b[i]) % word
+        over: u64 = 1 if s < a[i] else 0
+        t = (s + carry) % word
+        more: u64 = 1 if t < s else 0
+        proof:
+            before = a
+            owed = carry
+            assert t + (over + more) * word == a[i] + b[i] + carry
+            assert over + more <= 1
+        a[i] = t
+        carry = over + more
+        proof:
+            sameValue(before, a, i)
+            oneMore(a, i, t)
+            oneMore(was, i, was[i])
+            oneMore(b, i, b[i])
+            nextPlace(i)
+            addStep(place(i), place(i + 1), was[i], b[i], owed, t, carry)
+        i += 1
+    while i < n and carry != 0:
+        invariant len(a) == n and len(b) <= i <= n and carry <= 1
+        invariant all(a[j] == was[j] for j in range(i, n))
+        invariant worthOf(a, i) + carry * place(i) == worthOf(was, i) + worthOf(b, len(b))
+        decreases n - i
+        t = (a[i] + carry) % word
+        more: u64 = 1 if t < carry else 0
+        proof:
+            before = a
+            owed = carry
+            assert t + more * word == a[i] + carry
+        a[i] = t
+        carry = more
+        proof:
+            sameValue(before, a, i)
+            oneMore(a, i, t)
+            oneMore(was, i, was[i])
+            nextPlace(i)
+            addStep(place(i), place(i + 1), was[i], 0, owed, t, carry)
+        i += 1
+    proof:
+        if i < n:
+            assert carry == 0
+            restSame(a, was, i, n)
+        assert carry * place(n) + worthOf(a, n) == worthOf(was, n) + worthOf(b, len(b))
+        last = a
+    if carry != 0:
+        a.push(carry)
+        proof:
+            sameValue(last, a, n)
+            oneMore(a, n, carry)
+    trim(mut a)
+
+# Limbs from m on that are 0 add nothing.
+proof zeroTail(xs: List[int], m: int, n: int):
+    require 0 <= m <= n <= len(xs) and all(xs[i] == 0 for i in range(m, n))
+    ensure worthOf(xs, n) == worthOf(xs, m)
+    decreases n - m
+    if m < n:
+        zeroTail(xs, m, n - 1)
+        assert xs[n - 1] == 0
+        oneMore(xs, n - 1, 0)
+
+proof addStep(p: int, next: int, x: int, y: int, carry: int, low: int, high: int):
+    require next == word * p and x + y + carry == low + word * high
+    ensure low * p + high * next == x * p + y * p + carry * p
+    same(x + y + carry, low + word * high, p)
+
+proof same(a: int, b: int, p: int):
+    require a == b
+    ensure a * p == b * p
+
+# What is above i is as it was.
+proof restSame(a: List[int], was: List[int], i: int, n: int):
+    require 0 <= i <= n <= len(a) and n <= len(was) and all(a[j] == was[j] for j in range(i, n))
+    ensure worthOf(a, n) - worthOf(a, i) == worthOf(was, n) - worthOf(was, i)
+    decreases n - i
+    if i < n:
+        restSame(a, was, i, n - 1)
+        assert a[n - 1] == was[n - 1]
+        oneMore(a, n - 1, a[n - 1])
+        oneMore(was, n - 1, was[n - 1])
+
+# Drops the zeros at the top.
+fn trim(mut xs: List[u64]):
+    ensure full(xs)
+        and len(xs) <= len(old(xs))
+        and worthOf(xs, len(xs)) == worthOf(old(xs), len(old(xs)))
+    ensure all(xs[i] == old(xs)[i] for i in range(len(xs)))
+    proof:
+        was = xs
+    while len(xs) > 0 and xs[len(xs) - 1] == 0:
+        invariant len(xs) <= len(was) and all(xs[i] == was[i] for i in range(len(xs)))
+        invariant worthOf(xs, len(xs)) == worthOf(was, len(was))
+        decreases len(xs)
+        proof:
+            before = xs
+            oneMore(before, len(before) - 1, 0)
+        last = xs.pop()
+        proof:
+            sameValue(before, xs, len(xs))
+
+# The number of a becomes that of a without b.
+fn takeFrom(mut a: List[u64], b: List[u64]):
+    require full(a) and full(b) and worthOf(a, len(a)) >= worthOf(b, len(b))
+    ensure full(a) and worthOf(a, len(a)) == worthOf(old(a), len(old(a))) - worthOf(b, len(b))
+    proof:
+        was = a
+        firstPlace()
+        assert all(0 <= w < word for w in a) and all(0 <= w < word for w in b)
+        longer(a, b)
+    n = len(a)
+    mut borrow: u64 = 0
+    mut i = 0
+    while i < len(b):
+        invariant len(a) == n and 0 <= i <= len(b) <= n and borrow <= 1
+        invariant all(a[j] == was[j] for j in range(i, n))
+        invariant worthOf(a, i) == worthOf(was, i) - worthOf(b, i) + borrow * place(i)
+        decreases len(b) - i
+        s = (a[i] - b[i]) % word
+        under: u64 = 1 if a[i] < b[i] else 0
+        t = (s - borrow) % word
+        more: u64 = 1 if s < borrow else 0
+        proof:
+            before = a
+            owed = borrow
+            assert t - (under + more) * word == a[i] - b[i] - borrow
+            assert under + more <= 1
+        a[i] = t
+        borrow = under + more
+        proof:
+            sameValue(before, a, i)
+            oneMore(a, i, t)
+            oneMore(was, i, was[i])
+            oneMore(b, i, b[i])
+            nextPlace(i)
+            subStep(place(i), place(i + 1), was[i], b[i], owed, t, borrow)
+        i += 1
+    while i < n and borrow != 0:
+        invariant len(a) == n and len(b) <= i <= n and borrow <= 1
+        invariant all(a[j] == was[j] for j in range(i, n))
+        invariant worthOf(a, i) == worthOf(was, i) - worthOf(b, len(b)) + borrow * place(i)
+        decreases n - i
+        t = (a[i] - borrow) % word
+        more: u64 = 1 if a[i] < borrow else 0
+        proof:
+            before = a
+            owed = borrow
+            assert t - more * word == a[i] - borrow
+        a[i] = t
+        borrow = more
+        proof:
+            sameValue(before, a, i)
+            oneMore(a, i, t)
+            oneMore(was, i, was[i])
+            nextPlace(i)
+            subStep(place(i), place(i + 1), was[i], 0, owed, t, borrow)
+        i += 1
+    proof:
+        if i < n:
+            assert borrow == 0
+            restSame(a, was, i, n)
+        assert worthOf(a, n) == worthOf(was, n) - worthOf(b, len(b)) + borrow * place(n)
+        assert all(0 <= w < word for w in a)
+            and all(0 <= w < word for w in was)
+            and all(0 <= w < word for w in b)
+        valueRange(a, n)
+        valueRange(was, n)
+        valueRange(b, len(b))
+        if borrow == 1:
+            assert false
+    trim(mut a)
+
+# The number that is at least as large has at least as many limbs.
+proof longer(a: List[int], b: List[int]):
+    require all(0 <= w < word for w in a)
+        and all(0 <= w < word for w in b)
+        and full(b)
+        and worthOf(a, len(a)) >= worthOf(b, len(b))
+    ensure len(b) <= len(a)
+    if len(b) > len(a):
+        valueRange(a, len(a))
+        topBig(b)
+        placeGrows(len(a), len(b) - 1)
+
+proof subStep(p: int, next: int, x: int, y: int, borrow: int, low: int, out: int):
+    require next == word * p and low - out * word == x - y - borrow
+    ensure low * p == x * p - y * p - borrow * p + out * next
+    same(low - out * word, x - y - borrow, p)

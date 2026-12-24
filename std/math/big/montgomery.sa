@@ -1,0 +1,449 @@
+# Powers modulo an odd number after Montgomery: with R for place(len(m)), products are divided by R
+# instead of by m, which takes no division.
+
+use std.math.bits
+
+# A number that m0 times it, plus 1, is a multiple of the word, found one bit after the other.
+fn undoing(m0: u64) -> r: u64:
+    require m0 % 2 == 1
+    ensure (m0 * r + 1) % word == 0
+    mut inv: u64 = 0
+    mut bit: u64 = 1
+    proof:
+        assert bits.two(0) == 1
+    for i in range(64):
+        invariant i == 64 or bit == bits.two(i)
+        invariant inv < bits.two(i) and (m0 * inv + 1) % bits.two(i) == 0
+        low = (m0 * inv + 1) % word
+        set = (low >> i) % 2 == 1
+        proof:
+            assert bits.two(64) == word
+            bits.twoAdds(1, i)
+            assert bits.two(1) == 2
+            bits.twoGrows(i + 1, 64)
+            lift(m0, inv, i, low)
+        proof:
+            before = inv
+            digit = (low >> i) % 2
+            assert digit == 0 or digit == 1
+        if set:
+            inv += bit
+        proof:
+            assert inv == before + digit * bits.two(i)
+        if i < 63:
+            proof:
+                bits.twoGrows(i + 1, 63)
+                assert bits.two(63) == 0x8000000000000000
+            bit *= 2
+    proof:
+        assert bits.two(64) == word
+    return inv
+
+proof lift(m0: int, inv: int, i: int, low: int):
+    require 0 <= i < 64
+        and m0 >= 0
+        and m0 % 2 == 1
+        and inv >= 0
+        and (m0 * inv + 1) % bits.two(i) == 0
+    require low == (m0 * inv + 1) % word
+    ensure low >> i & 1 == (low >> i) % 2
+    ensure (m0 * (inv + ((low >> i) % 2) * bits.two(i)) + 1) % bits.two(i + 1) == 0
+    p = bits.two(i)
+    u = bits.two(63 - i)
+    bits.twoAdds(i, 63 - i)
+    assert bits.two(63) == 0x8000000000000000
+    assert word == 2 * p * u
+    bits.twoAdds(1, i)
+    assert bits.two(1) == 2
+    atLeast(m0, 0, inv)
+    x = m0 * inv + 1
+    k = x // p
+    assert x == p * k
+    h = x // word
+    assert x == word * h + low
+    j = k - 2 * u * h
+    assert low == p * j:
+        assert word * h == p * (2 * u * h)
+    bits.divided(low, p, j, 0)
+    b = j % 2
+    assert low >> i == j
+    bits.bothLow(low >> i, 1)
+    assert k == j + 2 * (u * h)
+    m = m0 // 2
+    assert m0 == 2 * m + 1
+    y = m0 * (inv + b * p) + 1
+    assert y == x + m0 * b * p
+    assert m0 * b * p == (2 * m + 1) * (b * p)
+    assert y == p * (k + b + 2 * m * b)
+    half = j // 2
+    assert j == 2 * half + b
+    n = half + u * h + b + m * b
+    assert k + b + 2 * m * b == 2 * n
+    assert y == 2 * p * n:
+        assert p * (2 * n) == 2 * p * n
+    bits.divided(y, 2 * p, n, 0)
+
+# x * y / R modulo m.
+fn redc(x: List[u64], y: List[u64], m: List[u64], inv: u64) -> List[u64]:
+    require full(x) and full(y) and full(m) and len(m) > 0 and (m[0] * inv + 1) % word == 0
+    require worthOf(x, len(x)) < worthOf(m, len(m)) and worthOf(y, len(y)) < worthOf(m, len(m))
+    ensure full(result) and worthOf(result, len(result)) < worthOf(m, len(m))
+    ensure (worthOf(result, len(result)) * place(len(m)) - worthOf(x, len(x)) * worthOf(y, len(y)))
+            % worthOf(m, len(m))
+        == 0
+    n = len(m)
+    mut t = times(x, y)
+    proof:
+        firstPlace()
+        X = worthOf(x, len(x))
+        Y = worthOf(y, len(y))
+        M = worthOf(m, n)
+        R = place(n)
+        assert all(0 <= w < word for w in m)
+        assert all(0 <= w < word for w in x)
+        assert all(0 <= w < word for w in y)
+        assert all(0 <= w < word for w in t)
+        valueRange(m, n)
+        valueRange(x, len(x))
+        valueRange(y, len(y))
+        atLeast(X, 0, Y)
+        T = X * Y
+        atLeast(M, X, Y)
+        atLeast(M, Y, M)
+        atLeast(R, M, M)
+        assert T <= M * R
+        placesAdd(n, n)
+        nextPlace(2 * n)
+        shortList(t, 2 * n)
+        start = t
+    t.reserve(2 * n + 1)
+    while len(t) < 2 * n + 1:
+        invariant len(start) <= len(t) <= 2 * n + 1
+            and all(t[k] == start[k] for k in range(len(start)))
+        invariant all(t[k] == 0 for k in range(len(start), len(t)))
+        decreases 2 * n + 1 - len(t)
+        t.push(0)
+    proof:
+        zeroTail(t, len(start), len(t))
+        sameValue(start, t, len(start))
+        mut Q = 0
+    for i in range(n):
+        invariant len(t) == 2 * n + 1 and worthOf(t, i) == 0 and 0 <= Q < place(i)
+        invariant worthOf(t, 2 * n + 1) == T + Q * M
+        q = (t[i] * inv) % word
+        proof:
+            before = t
+            nextPlace(i)
+            placeGrows(i + 1, n)
+            z = t[i]
+            atLeast(word - 1, q, place(i))
+            atLeast(place(i + 1), Q + q * place(i) + 1, M)
+            atLeast(R, Q + q * place(i) + 1, M)
+            assert T + (Q + q * place(i)) * M < place(2 * n + 1):
+                assert (Q + q * place(i)) * M <= M * R
+                assert M * R <= R * R
+            assert q * M * place(i) == q * place(i) * M
+            assert (Q + q * place(i)) * M == Q * M + q * place(i) * M
+        clear(mut t, m, i, q)
+        proof:
+            clears(z, inv, m[0], q)
+            assert (t[i] - z - m[0] * q) % word == 0
+            zeroRest(t[i], z + m[0] * q)
+            sameValue(before, t, i)
+            oneMore(t, i, 0)
+            atLeast(word - 1, q, place(i))
+            atLeast(q, 0, place(i))
+            Q = Q + q * place(i)
+    mut out: List[u64] = []
+    out.append(t[n:2 * n + 1])
+    proof:
+        highPart(t, out, n, n + 1)
+        H = worthOf(out, n + 1)
+        assert H * R == T + Q * M
+        assert all(0 <= w < word for w in out)
+        valueRange(out, n + 1)
+        atLeast(R, Q + 1, M)
+        if H >= 2 * M:
+            atLeast(H, 2 * M, R)
+            assert false
+    trim(mut out)
+    proof:
+        L = worthOf(out, len(out))
+        assert L == H
+    if order(out, m) >= 0:
+        takeFrom(mut out, m)
+        proof:
+            r = H - M
+            assert worthOf(out, len(out)) == r
+            assert r * R - T == (Q - R) * M:
+                assert (H - M) * R == H * R - M * R
+                assert (Q - R) * M == Q * M - M * R
+            multiple(M, Q - R)
+            assert worthOf(out, len(out)) * R - X * Y == M * (Q - R)
+        return out
+    proof:
+        assert H * R - T == Q * M
+        multiple(M, Q)
+    return out
+
+# Adds q * m at limb i, which makes that limb 0.
+fn clear(mut t: List[u64], m: List[u64], i: int, q: u64):
+    require 0 <= i < len(m) and len(t) == 2 * len(m) + 1
+    require worthOf(t, len(t)) + q * worthOf(m, len(m)) * place(i) < place(len(t))
+    ensure len(t) == len(old(t)) and all(t[k] == old(t)[k] for k in range(i))
+    ensure worthOf(t, len(t)) == worthOf(old(t), len(t)) + q * worthOf(m, len(m)) * place(i)
+    ensure (t[i] - old(t)[i] - m[0] * q) % word == 0
+    n = len(m)
+    size = len(t)
+    proof:
+        was = t
+        firstPlace()
+    mut c: u64 = 0
+    for j in range(n):
+        invariant len(t) == size
+            and all(t[k] == was[k] for k in range(i))
+            and all(t[k] == was[k] for k in range(i + j, size))
+        invariant worthOf(t, i + j) + c * place(i + j)
+            == worthOf(was, i + j) + q * worthOf(m, j) * place(i)
+        invariant j == 0 and c == 0 or j > 0 and (t[i] - was[i] - m[0] * q) % word == 0
+        y = m[j]
+        z = t[i + j]
+        s = mulStep(y, q, z, c)
+        proof:
+            before = t
+            owed = c
+            if j == 0:
+                bits.divided(s.lo - z - y * q, word, -s.hi, 0)
+        t[i + j] = s.lo
+        c = s.hi
+        proof:
+            sameValue(before, t, i + j)
+            oneMore(t, i + j, s.lo)
+            oneMore(was, i + j, z)
+            oneMore(m, j, y)
+            nextPlace(i + j)
+            placesAdd(i, j)
+            clearRow(
+                place(i + j),
+                place(i + j + 1),
+                place(i),
+                place(j),
+                y,
+                q,
+                z,
+                owed,
+                s.lo,
+                s.hi,
+                worthOf(was, i + j),
+                worthOf(m, j)
+            )
+    mut k = i + n
+    while k < size and c != 0:
+        invariant len(t) == size
+            and i + n <= k <= size
+            and all(t[e] == was[e] for e in range(i))
+            and all(t[e] == was[e] for e in range(k, size))
+        invariant worthOf(t, k) + c * place(k) == worthOf(was, k) + q * worthOf(m, n) * place(i)
+        invariant (t[i] - was[i] - m[0] * q) % word == 0
+        decreases size - k
+        z = t[k]
+        d = (z + c) % word
+        more: u64 = 1 if d < z else 0
+        proof:
+            before = t
+            owed = c
+            carryOut(z, c, d, more)
+        t[k] = d
+        c = more
+        proof:
+            sameValue(before, t, k)
+            oneMore(t, k, d)
+            oneMore(was, k, z)
+            nextPlace(k)
+            addStep(place(k), place(k + 1), z, 0, owed, d, c)
+        k += 1
+    proof:
+        if k < size:
+            assert c == 0
+            restSame(t, was, k, size)
+        else:
+            assert all(0 <= w < word for w in t)
+            valueRange(t, size)
+            if c != 0:
+                atLeast(c, 1, place(size))
+
+proof clearRow(
+    p: int,
+    next: int,
+    pi: int,
+    pj: int,
+    y: int,
+    q: int,
+    z: int,
+    owed: int,
+    lo: int,
+    hi: int,
+    w: int,
+    v: int
+):
+    require next == word * p and p == pi * pj and lo + hi * word == y * q + z + owed
+    ensure lo * p + hi * next + w + q * v * pi == w + z * p + q * (v + y * pj) * pi + owed * p
+    same(lo + hi * word, y * q + z + owed, p)
+    assert y * q * p == q * (y * pj) * pi
+
+proof carryOut(x: int, y: int, low: int, over: int):
+    require 0 <= x < word
+        and 0 <= y < word
+        and low == (x + y) % word
+        and over == (1 if low < x else 0)
+    ensure low + over * word == x + y
+    q = (x + y) // word
+    assert x + y == word * q + low
+    assert q == (1 if x + y >= word else 0)
+
+# t + q * m is a multiple of the word.
+proof clears(t: int, inv: int, m0: int, q: int):
+    require (m0 * inv + 1) % word == 0 and q == t * inv % word
+    ensure (t + m0 * q) % word == 0
+    c = (m0 * inv + 1) // word
+    d = t * inv // word
+    assert t * inv == word * d + q
+    assert m0 * inv + 1 == word * c
+    assert m0 * q == m0 * (t * inv) - m0 * (word * d)
+    assert m0 * (t * inv) == t * (m0 * inv)
+    same(m0 * inv + 1, word * c, t)
+    assert t * (m0 * inv) + t == word * c * t
+    e = t * c - m0 * d
+    assert t + m0 * q == word * e
+    bits.divided(t + m0 * q, word, e, 0)
+
+proof zeroRest(low: int, sum: int):
+    require 0 <= low < word and (low - sum) % word == 0 and sum % word == 0
+    ensure low == 0
+    a = (low - sum) // word
+    b = sum // word
+    assert low == word * (a + b)
+    bits.divided(low, word, 0, low)
+    bits.divided(low, word, a + b, 0)
+
+# z * R = x * y, x = a * R and y = b * R, all modulo m, give z = a * b * R.
+proof carried(z: int, x: int, y: int, a: int, b: int, n: int, m: int):
+    require m > 0 and m % 2 == 1 and n >= 0
+    require (z * place(n) - x * y) % m == 0
+        and (x - a * place(n)) % m == 0
+        and (y - b * place(n)) % m == 0
+    ensure (z - a * b * place(n)) % m == 0
+    R = place(n)
+    u = (x - a * R) // m
+    v = (y - b * R) // m
+    w = (z * R - x * y) // m
+    assert x == a * R + u * m
+    assert y == b * R + v * m
+    k = a * R * v + b * R * u + u * v * m + w
+    assert x * y == a * R * (b * R) + (a * R * v + b * R * u + u * v * m) * m
+    d = z - a * b * R
+    assert d * R == z * R - a * R * (b * R)
+    assert d * R == k * m
+    multiple(m, k)
+    cancelTwo(d, m, 64 * n)
+
+# x and y leave the same rest.
+proof cancelTwo(d: int, m: int, e: int):
+    require m > 0 and m % 2 == 1 and e >= 0 and (d * bits.two(e)) % m == 0
+    ensure d % m == 0
+    decreases e
+    if e == 0:
+        assert bits.two(0) == 1
+    else:
+        p = bits.two(e - 1)
+        assert bits.two(e) == 2 * p
+        k = (d * bits.two(e)) // m
+        assert d * (2 * p) == k * m
+        assert 2 * (d * p) == k * m
+        h = k // 2
+        g = m // 2
+        assert m == 2 * g + 1
+        if k % 2 == 1:
+            assert k == 2 * h + 1
+            assert k * m == 2 * (h * m + g) + 1:
+                assert (2 * h + 1) * m == 2 * (h * m) + m
+            assert false
+        assert k == 2 * h
+        assert k * m == 2 * (h * m)
+        assert d * p == h * m
+        multiple(m, h)
+        cancelTwo(d, m, e - 1)
+
+# The same for leaving: z * R = x and x = a * R give z = a modulo m.
+proof left(z: int, x: int, a: int, n: int, m: int):
+    require m > 0 and m % 2 == 1 and n >= 0
+    require (z * place(n) - x) % m == 0 and (x - a * place(n)) % m == 0
+    ensure (z - a) % m == 0
+    R = place(n)
+    u = (x - a * R) // m
+    w = (z * R - x) // m
+    d = z - a
+    assert d * R == (u + w) * m
+    multiple(m, u + w)
+    cancelTwo(d, m, 64 * n)
+
+# The same difference of multiples of m.
+proof restsAgree(x: int, y: int, m: int):
+    require m > 0 and (x - y) % m == 0
+    ensure x % m == y % m
+    q = (x - y) // m
+    sameRest(x, y, q, m)
+
+proof agreeing(x: int, y: int, m: int):
+    require m > 0 and x % m == y % m
+    ensure (x - y) % m == 0
+    q = x // m - y // m
+    assert x - y == m * q
+    multiple(m, q)
+
+# Entering: z * R = a * v with v = R * R gives z = a * R modulo m.
+proof carried0(z: int, a: int, v: int, n: int, m: int):
+    require m > 0
+        and m % 2 == 1
+        and n >= 0
+        and (z * place(n) - a * v) % m == 0
+        and (v - place(n) * place(n)) % m == 0
+    ensure (z - a * place(n)) % m == 0
+    R = place(n)
+    u = (v - R * R) // m
+    w = (z * R - a * v) // m
+    d = z - a * R
+    assert v == R * R + u * m
+    assert a * v == a * R * R + a * u * m
+    assert d * R == (a * u + w) * m
+    multiple(m, a * u + w)
+    cancelTwo(d, m, 64 * n)
+
+proof oddFirst(xs: List[int]):
+    require all(0 <= w < word for w in xs) and len(xs) > 0 and worthOf(xs, len(xs)) % 2 == 1
+    ensure xs[0] % 2 == 1
+    split(xs, 1, len(xs))
+    firstPlace()
+    nextPlace(0)
+    oneMore(xs, 0, xs[0])
+    h = above(xs, 1, len(xs))
+    W = worthOf(xs, len(xs))
+    assert W == xs[0] + word * h
+    k = W // 2
+    assert xs[0] == 2 * (k - 0x8000000000000000 * h) + 1
+    bits.divided(xs[0], 2, k - 0x8000000000000000 * h, 1)
+
+proof oneNot(xs: List[int]):
+    require all(0 <= w < word for w in xs)
+        and full(xs)
+        and len(xs) > 0
+        and not (len(xs) == 1 and xs[0] == 1)
+    require worthOf(xs, len(xs)) % 2 == 1
+    ensure worthOf(xs, len(xs)) > 1
+    firstPlace()
+    topBig(xs)
+    if len(xs) == 1:
+        oneMore(xs, 0, xs[0])
+    else:
+        nextPlace(0)
+        placeGrows(1, len(xs) - 1)

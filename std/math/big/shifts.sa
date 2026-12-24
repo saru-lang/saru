@@ -1,0 +1,320 @@
+# Moving the bits of a number.
+
+use std.math.bits
+
+type Lowered(limbs: List[u64], dropped: bool)
+
+fn timesTwo(xs: List[u64], k: int, s: int) -> List[u64]:
+    require full(xs) and 0 <= k and 0 <= s < 64
+    ensure full(result)
+        and worthOf(result, len(result)) == worthOf(xs, len(xs)) * bits.two(64 * k + s)
+    mut out: List[u64] = []
+    while len(out) < k:
+        invariant 0 <= len(out) <= k and all(x == 0 for x in out)
+        decreases k - len(out)
+        out.push(0)
+    proof:
+        zeroTail(out, 0, len(out))
+        firstPlace()
+    mut carry: u64 = 0
+    n = len(xs)
+    for i in range(n):
+        invariant len(out) == k + i and carry < bits.two(s)
+        invariant worthOf(out, k + i) + carry * place(k + i)
+            == worthOf(xs, i) * bits.two(s) * place(k)
+        x = xs[i]
+        mut lo = x
+        mut hi: u64 = 0
+        proof:
+            splitShift(x, s, carry)
+            if s == 0:
+                assert bits.two(s) == 1 and carry == 0
+        if s > 0:
+            lo = (x << s) % word + carry
+            hi = x >> (64 - s)
+        proof:
+            owed = carry
+            before = out
+            assert lo + hi * word == x * bits.two(s) + owed
+        out.push(lo)
+        carry = hi
+        proof:
+            sameValue(before, out, k + i)
+            oneMore(out, k + i, lo)
+            oneMore(xs, i, x)
+            nextPlace(k + i)
+            placesAdd(k, i)
+            shiftStep(
+                place(k + i), place(k + i + 1), place(k), place(i), x, bits.two(s), owed, lo, hi
+            )
+    proof:
+        before = out
+    out.push(carry)
+    proof:
+        sameValue(before, out, k + n)
+        oneMore(out, k + n, carry)
+        bits.twoAdds(64 * k, s)
+        assert bits.two(64 * k + s) == place(k) * bits.two(s)
+        assert worthOf(out, k + n + 1) == worthOf(xs, n) * bits.two(s) * place(k)
+        assert worthOf(xs, n) * bits.two(s) * place(k) == worthOf(xs, n) * (place(k) * bits.two(s))
+    trim(mut out)
+    return out
+
+# A limb moved s places to the left: what stays and what goes to the next one.
+proof splitShift(x: int, s: int, c: int):
+    require 0 <= s < 64 and 0 <= x < word and 0 <= c < bits.two(s)
+    ensure bits.two(s) * bits.two(64 - s) == word
+    ensure x * bits.two(s) == x * bits.two(s) % word + x // bits.two(64 - s) * word
+    ensure 0 <= x * bits.two(s) % word + c < word
+    ensure 0 <= x // bits.two(64 - s) < bits.two(s)
+    t = bits.two(s)
+    u = bits.two(64 - s)
+    bits.twoAdds(s, 64 - s)
+    assert bits.two(64) == word
+    assert t * u == word
+    h = x // u
+    r = x % u
+    assert x == u * h + r
+    atLeast(u - 1, r, t)
+    assert x * t == word * h + r * t
+    bits.divided(x * t, word, h, r * t)
+    if h >= t:
+        atLeast(h, t, u)
+
+proof shiftStep(p: int, next: int, pk: int, pi: int, x: int, t: int, owed: int, lo: int, hi: int):
+    require next == word * p and p == pk * pi and lo + hi * word == x * t + owed
+    ensure lo * p + hi * next == x * pi * t * pk + owed * p
+    same(lo + hi * word, x * t + owed, p)
+
+# The number without its last 64 * k + s bits, and whether they were not all 0.
+fn overTwo(xs: List[u64], k: int, s: int) -> Lowered:
+    require full(xs) and 0 <= k < len(xs) and 0 <= s < 64
+    ensure full(result.limbs)
+        and worthOf(result.limbs, len(result.limbs)) == worthOf(xs, len(xs)) // bits.two(64 * k + s)
+    ensure result.dropped == (worthOf(xs, len(xs)) % bits.two(64 * k + s) != 0)
+    n = len(xs)
+    mut out: List[u64] = []
+    mut low: u64 = xs[k]
+    proof:
+        splitShift(0, s, 0)
+        firstPlace()
+    if s == 0:
+        low = 0
+    else:
+        low = ((xs[k] << (64 - s)) % word) >> (64 - s)
+        proof:
+            lowBits(xs[k], s)
+    proof:
+        if s == 0:
+            assert bits.two(0) == 1
+        assert low == xs[k] % bits.two(s)
+        same(low, xs[k] % bits.two(s), place(k))
+        assert worthOf(out, 0) == 0
+        same(worthOf(out, 0), 0, bits.two(s))
+        same(bits.two(s) * worthOf(out, 0) + low, low, place(k))
+    mut j = 0
+    while k + j + 1 < n:
+        invariant 0 <= j and k + j + 1 <= n and len(out) == j
+        invariant worthOf(xs, k) + place(k) * (bits.two(s) * worthOf(out, j) + low)
+            == worthOf(xs, k + j) + place(k + j) * (xs[k + j] % bits.two(s))
+        decreases n - j
+        x = xs[k + j]
+        y = xs[k + j + 1]
+        mut v = x
+        if s > 0:
+            proof:
+                joinBits(x, y, s)
+            v = (x >> s) + (y << (64 - s)) % word
+        proof:
+            if s == 0:
+                assert bits.two(0) == 1
+                assert y % 1 == 0
+            assert bits.two(s) * v == x - x % bits.two(s) + y % bits.two(s) * word
+            before = out
+        out.push(v)
+        proof:
+            sameValue(before, out, j)
+            oneMore(out, j, v)
+            oneMore(xs, k + j, x)
+            nextPlace(k + j)
+            placesAdd(k, j)
+            downStep(
+                place(k),
+                place(j),
+                place(k + j),
+                place(k + j + 1),
+                bits.two(s),
+                v,
+                x,
+                x % bits.two(s),
+                y % bits.two(s),
+                worthOf(before, j),
+                worthOf(out, j + 1)
+            )
+        j += 1
+    x = xs[n - 1]
+    mut v = x
+    if s > 0:
+        v = x >> s
+    proof:
+        if s == 0:
+            assert bits.two(0) == 1
+            assert x % 1 == 0
+        assert bits.two(s) * v == x - x % bits.two(s)
+        before = out
+    out.push(v)
+    proof:
+        sameValue(before, out, j)
+        oneMore(out, j, v)
+        oneMore(xs, n - 1, x)
+        placesAdd(k, j)
+        lastDown(
+            place(k),
+            place(j),
+            place(k + j),
+            bits.two(s),
+            v,
+            x,
+            x % bits.two(s),
+            worthOf(before, j),
+            worthOf(out, j + 1)
+        )
+        t = bits.two(s)
+        P = place(k)
+        W = worthOf(xs, k) + P * low
+        Q = worthOf(out, j + 1)
+        assert worthOf(xs, n) == worthOf(xs, k) + P * (t * Q + low)
+        bits.twoAdds(64 * k, s)
+        T = bits.two(64 * k + s)
+        assert T == P * t
+        valueRange(xs, k)
+        atLeast(t - 1, low, P)
+        assert 0 <= W < T
+        assert worthOf(xs, n) == T * Q + W
+        bits.divided(worthOf(xs, n), T, Q, W)
+        placeGrows(0, k)
+        if low != 0:
+            atLeast(low, 1, P)
+        assert worthOf(xs, n) % T == W
+        if low == 0:
+            same(low, 0, P)
+        else:
+            atLeast(low, 1, P)
+            assert P * low >= 1
+        assert W == worthOf(xs, k) + P * low and worthOf(xs, k) >= 0
+        assert (worthOf(xs, n) % T != 0) == (low != 0 or worthOf(xs, k) != 0)
+    mut dropped = low != 0
+    if not dropped:
+        dropped = anyBelow(xs, k)
+    trim(mut out)
+    return Lowered(out, dropped)
+
+proof lowBits(x: int, s: int):
+    require 0 < s < 64 and 0 <= x < word
+    ensure (x * bits.two(64 - s) % word) // bits.two(64 - s) == x % bits.two(s)
+    t = bits.two(s)
+    u = bits.two(64 - s)
+    splitShift(x, 64 - s, 0)
+    h = x // t
+    r = x % t
+    assert t * u == word
+    atLeast(t - 1, r, u)
+    assert x * u == word * h + r * u
+    bits.divided(x * u, word, h, r * u)
+    bits.divided(r * u, u, r, 0)
+
+proof joinBits(x: int, y: int, s: int):
+    require 0 < s < 64 and 0 <= x < word and 0 <= y < word
+    ensure 0 <= x // bits.two(s) + y * bits.two(64 - s) % word < word
+    ensure bits.two(s) * (x // bits.two(s) + y * bits.two(64 - s) % word)
+        == x - x % bits.two(s) + y % bits.two(s) * word
+    t = bits.two(s)
+    u = bits.two(64 - s)
+    splitShift(y, 64 - s, 0)
+    assert t * u == word
+    h = y // t
+    r = y % t
+    assert y == t * h + r
+    atLeast(t - 1, r, u)
+    assert y * u == word * h + r * u
+    bits.divided(y * u, word, h, r * u)
+    a = x // t
+    assert x == t * a + x % t
+    if a >= u:
+        atLeast(a, u, t)
+
+proof downStep(
+    pk: int,
+    pj: int,
+    p: int,
+    next: int,
+    t: int,
+    v: int,
+    x: int,
+    lx: int,
+    ly: int,
+    old_: int,
+    new_: int
+):
+    require next == word * p
+        and p == pk * pj
+        and new_ == old_ + v * pj
+        and t * v == x - lx + ly * word
+    ensure pk * t * new_ + p * lx == pk * t * old_ + x * p + next * ly
+    assert pk * t * new_ == pk * t * old_ + pk * pj * (t * v)
+    assert p * (t * v) == p * (x - lx + ly * word)
+
+proof lastDown(pk: int, pj: int, p: int, t: int, v: int, x: int, lx: int, old_: int, new_: int):
+    require p == pk * pj and new_ == old_ + v * pj and t * v == x - lx
+    ensure pk * t * new_ + p * lx == pk * t * old_ + x * p
+    assert pk * t * new_ == pk * t * old_ + pk * pj * (t * v)
+    assert p * (t * v) == p * (x - lx)
+
+# Whether any of the first k limbs is not 0.
+fn anyBelow(xs: List[u64], k: int) -> bool:
+    require 0 <= k <= len(xs)
+    ensure result == (worthOf(xs, k) != 0)
+    mut i = 0
+    while i < k:
+        invariant 0 <= i <= k and worthOf(xs, i) == 0
+        decreases k - i
+        if xs[i] != 0:
+            proof:
+                oneMore(xs, i, xs[i])
+                valueRange(xs, i)
+                placeGrows(0, i)
+                atLeast(xs[i], 1, place(i))
+                valueRange(xs, k)
+                grows(xs, i + 1, k)
+            return true
+        proof:
+            oneMore(xs, i, 0)
+        i += 1
+    return false
+
+proof grows(xs: List[int], m: int, n: int):
+    require 0 <= m <= n <= len(xs) and all(0 <= w < word for w in xs)
+    ensure worthOf(xs, m) <= worthOf(xs, n)
+    split(xs, m, n)
+    placeGrows(0, m)
+    atLeast(above(xs, m, n), 0, place(m))
+
+proof split(xs: List[int], m: int, n: int):
+    require 0 <= m <= n <= len(xs) and all(0 <= w < word for w in xs)
+    ensure worthOf(xs, n) == worthOf(xs, m) + place(m) * above(xs, m, n)
+    ensure above(xs, m, n) >= 0
+    decreases n - m
+    if n > m:
+        split(xs, m, n - 1)
+        oneMore(xs, n - 1, xs[n - 1])
+        placesAdd(m, n - 1 - m)
+        placeGrows(0, n - 1 - m)
+        atLeast(xs[n - 1], 0, place(n - 1 - m))
+        assert xs[n - 1] * place(n - 1) == place(m) * (xs[n - 1] * place(n - 1 - m))
+
+# The number of xs from limb m on, with m as the first.
+fn above(xs: List[int], m: int, n: int) -> int:
+    decreases n
+    if n <= m or m < 0:
+        return 0
+    return above(xs, m, n - 1) + xs[n - 1] * place(n - 1 - m)

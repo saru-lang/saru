@@ -17,6 +17,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `strconv` | Numbers in text | |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode | |
 | `math` | Functions on floats | |
+| `math/big` | Whole numbers of any size, and prime numbers | fractions, and floats with as many digits as wanted |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
@@ -95,7 +96,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
 3. Text: `text/template`, `html/template`.
-4. Data: `database/sql` with `database/sql/driver`, `math/big`, `encoding/json/jsontext`.
+4. Data: `database/sql` with `database/sql/driver`, `encoding/json/jsontext`.
 5. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
 6. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 7. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.

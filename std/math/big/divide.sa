@@ -1,0 +1,512 @@
+# Division, digit by digit as Knuth does it. A digit is first guessed from the top limbs and then
+# corrected by what it leaves, so the guess needs no proof.
+
+use std.math.bits
+
+type Pieces(quotient: List[u64], rest: List[u64])
+
+impl product(a: Int, b: Int) -> Int:
+    return a.times(b)
+
+impl divide(a: Int, b: Int) -> Division:
+    return a.over(b)
+
+# As long, for any sizes and with the divisor moved up to a full limb, so that the guesses are good.
+fn divided(a: List[u64], b: List[u64]) -> Pieces:
+    require full(a) and full(b) and len(b) > 0
+    ensure full(result.quotient) and full(result.rest)
+    ensure worthOf(a, len(a))
+        == worthOf(result.quotient, len(result.quotient)) * worthOf(b, len(b))
+            + worthOf(result.rest, len(result.rest))
+    ensure worthOf(result.rest, len(result.rest)) < worthOf(b, len(b))
+    if order(a, b) < 0:
+        mut rest: List[u64] = []
+        rest.append(a)
+        proof:
+            sameValue(a, rest, len(a))
+            firstPlace()
+        none: List[u64] = []
+        return Pieces(none, rest)
+    proof:
+        assert all(0 <= w < word for w in a)
+        assert all(0 <= w < word for w in b)
+        longer(a, b)
+    top = b[len(b) - 1]
+    proof:
+        assert top != 0
+        assert bits.length(top) == bits.length(top // 2) + 1
+    s = bits.leadingZeros64(top)
+    if s == 0:
+        return long(a, b)
+    wide = timesTwo(a, 0, s)
+    by = timesTwo(b, 0, s)
+    proof:
+        t = bits.two(s)
+        A = worthOf(a, len(a))
+        B = worthOf(b, len(b))
+        topBig(b)
+        atLeast(t, 1, B)
+        atLeast(t, 1, A)
+        assert B * t >= B and A * t >= A
+        assert all(0 <= w < word for w in by)
+        assert all(0 <= w < word for w in wide)
+        longer(by, b)
+        longer(wide, by)
+        atLeast(A, B, t)
+    d = long(wide, by)
+    if len(d.rest) == 0:
+        proof:
+            firstPlace()
+            backDown(A, B, worthOf(d.quotient, len(d.quotient)), 0, t)
+        return Pieces(d.quotient.clone(), d.rest.clone())
+    low = overTwo(d.rest, 0, s)
+    proof:
+        assert all(0 <= w < word for w in d.rest)
+        valueRange(d.rest, len(d.rest))
+        Q = worthOf(d.quotient, len(d.quotient))
+        R = worthOf(d.rest, len(d.rest))
+        backDown(A, B, Q, R, t)
+        bits.divided(R, t, A - Q * B, 0)
+    return Pieces(d.quotient.clone(), low.limbs.clone())
+
+# a = quotient * b + rest, with the rest below b.
+fn long(a: List[u64], b: List[u64]) -> Pieces:
+    require full(a) and full(b) and len(b) > 0 and len(b) <= len(a)
+    ensure full(result.quotient) and full(result.rest)
+    ensure worthOf(a, len(a))
+        == worthOf(result.quotient, len(result.quotient)) * worthOf(b, len(b))
+            + worthOf(result.rest, len(result.rest))
+    ensure worthOf(result.rest, len(result.rest)) < worthOf(b, len(b))
+    n = len(b)
+    na = len(a)
+    m = na - n
+    mut u: List[u64] = []
+    u.reserve(na + 1)
+    u.append(a)
+    u.push(0)
+    mut q: List[u64] = []
+    q.reserve(m + 1)
+    while len(q) < m + 1:
+        invariant 0 <= len(q) <= m + 1 and all(x == 0 for x in q)
+        decreases m + 1 - len(q)
+        q.push(0)
+    mut k = m + 1
+    proof:
+        zeroTail(q, 0, len(q))
+        assert all(0 <= w < word for w in a)
+        assert all(0 <= w < word for w in b)
+        sameValue(a, u, na)
+        oneMore(u, na, 0)
+        valueRange(a, na)
+        topBig(b)
+        placesAdd(n - 1, m + 1)
+        placeGrows(0, m + 1)
+        atLeast(worthOf(b, n), place(n - 1), place(m + 1))
+    while k > 0:
+        invariant len(u) == na + 1 and len(q) == m + 1 and 0 <= k <= m + 1
+        invariant all(q[i] == 0 for i in range(k))
+        invariant worthOf(a, na) == worthOf(q, m + 1) * worthOf(b, n) + worthOf(u, na + 1)
+        invariant worthOf(u, na + 1) < worthOf(b, n) * place(k)
+        decreases k
+        j = k - 1
+        qhat = guess(u, b, j)
+        t = settleDigit(mut u, b, j, qhat)
+        proof:
+            before = q
+        q[j] = t
+        proof:
+            setValue(before, q, j, t, m + 1)
+            digitStep(worthOf(before, m + 1), worthOf(q, m + 1), t, place(j), worthOf(b, n))
+        k = j
+    proof:
+        firstPlace()
+        assert worthOf(u, na + 1) < worthOf(b, n)
+        kept = u
+        all_ = q
+    trim(mut u)
+    trim(mut q)
+    return Pieces(q, u)
+
+# The next digit, guessed from the two top limbs and made sharper by the third.
+fn guess(u: List[u64], v: List[u64], j: int) -> u64:
+    require 0 <= j and len(v) < len(u) - j and len(v) > 0 and full(v)
+    n = len(v)
+    top = u[j + n]
+    next = u[j + n - 1]
+    first = v[n - 1]
+    if top >= first:
+        return 0xffffffffffffffff
+    d = bits.div64(top, next, first)
+    mut q: u64 = d.quotient
+    mut r: u64 = d.rest
+    if n >= 2:
+        second = v[n - 2]
+        third = u[j + n - 2]
+        for i in range(2):
+            high = q * second >> 64
+            low = (q * second) % word
+            if q > 0 and (high > r or high == r and low > third):
+                q -= 1
+                sum = (r + first) % word
+                if sum < r:
+                    break
+                r = sum
+    return q
+
+# Takes v * q * place(j) away with the right q, which starts from the guess.
+fn settleDigit(mut u: List[u64], v: List[u64], j: int, guessed: u64) -> t: u64:
+    require 0 <= j and len(v) < len(u) - j and len(v) > 0 and full(v)
+    require worthOf(u, len(u)) < worthOf(v, len(v)) * place(j + 1)
+    ensure len(u) == len(old(u))
+    ensure worthOf(old(u), len(u)) == worthOf(u, len(u)) + t * worthOf(v, len(v)) * place(j)
+    ensure worthOf(u, len(u)) < worthOf(v, len(v)) * place(j)
+    n = len(v)
+    size = len(u)
+    mut q = guessed
+    proof:
+        was = u
+        T = j + n + 1
+        V = worthOf(v, n)
+        P = place(j)
+        R = worthOf(u, size)
+        valueRange(v, n)
+        topBig(v)
+        assert all(0 <= w < word for w in v)
+        assert all(0 <= w < word for w in u)
+        nextPlace(j)
+        placesAdd(n, j + 1)
+        placeGrows(0, j + 1)
+        atLeast(place(n), V + 1, place(j + 1))
+        valueRange(u, size)
+        highZero(u, T)
+        placeGrows(0, j)
+    mut neg = subAt(mut u, v, j, q)
+    proof:
+        atLeast(V, 0, P)
+        atLeast(q, 0, V * P)
+        assert q * V * P == q * (V * P)
+    while neg == 1:
+        invariant len(u) == size and neg <= 1 and all(u[i] == 0 for i in range(T, size))
+        invariant worthOf(u, T) - neg * place(T) == R - q * V * P
+        decreases q + neg
+        proof:
+            assert all(0 <= w < word for w in u)
+            valueRange(u, T)
+            if q == 0:
+                assert q * V * P == 0
+            less(q, V, P)
+            before = u
+        q -= 1
+        carry = addAt(mut u, v, j)
+        if carry == 1:
+            neg = 0
+        proof:
+            assert all(0 <= w < word for w in u)
+            valueRange(u, T)
+    proof:
+        assert all(0 <= w < word for w in u)
+        valueRange(u, T)
+        assert worthOf(u, T) == R - q * V * P
+    while reaches(u, v, j):
+        invariant len(u) == size and all(u[i] == 0 for i in range(T, size))
+        invariant worthOf(u, T) == R - q * V * P and worthOf(u, T) >= 0
+        decreases word - q
+        proof:
+            more(q, V, P)
+            assert V * place(j + 1) == word * (V * P)
+            atLeast(V * P, 1, 1)
+            atLeast(V, 1, P)
+            if q >= word - 1:
+                atLeast(q + 1, word, V * P)
+        over = subAt(mut u, v, j, 1)
+        proof:
+            assert all(0 <= w < word for w in u)
+            valueRange(u, T)
+            assert over == 0
+        q += 1
+    proof:
+        sameZeros(u, T, size)
+    return q
+
+# A number below what limb m counts has only zeros from there on.
+proof highZero(xs: List[int], m: int):
+    require 0 <= m <= len(xs) and all(0 <= w < word for w in xs) and worthOf(xs, len(xs)) < place(m)
+    ensure all(xs[i] == 0 for i in range(m, len(xs))) and worthOf(xs, len(xs)) == worthOf(xs, m)
+    assert all(xs[i] == 0 for i in range(m, len(xs))):
+        if xs[i] != 0:
+            oneMore(xs, i, xs[i])
+            valueRange(xs, i)
+            placeGrows(m, i)
+            atLeast(xs[i], 1, place(i))
+            grows(xs, i + 1, len(xs))
+    zeroTail(xs, m, len(xs))
+
+# The limbs j to j + len(v) lose v * q. The result is what has to be borrowed above them.
+fn subAt(mut u: List[u64], v: List[u64], j: int, q: u64) -> r: u64:
+    require 0 <= j and len(v) < len(u) - j
+    ensure len(u) == len(old(u)) and r <= 1
+    ensure all(u[i] == old(u)[i] for i in range(j + len(v) + 1, len(u)))
+    ensure worthOf(u, j + len(v) + 1) - r * place(j + len(v) + 1)
+        == worthOf(old(u), j + len(v) + 1) - q * worthOf(v, len(v)) * place(j)
+    proof:
+        was = u
+        firstPlace()
+    n = len(v)
+    size = len(u)
+    mut c: u64 = 0
+    for i in range(n):
+        invariant len(u) == size and c < word and all(u[m] == was[m] for m in range(j + i, size))
+        invariant worthOf(u, j + i) - c * place(j + i)
+            == worthOf(was, j + i) - q * worthOf(v, i) * place(j)
+        y = v[i]
+        s = mulStep(y, q, c, 0)
+        x = u[j + i]
+        d = (x - s.lo) % word
+        under: u64 = 1 if x < s.lo else 0
+        proof:
+            before = u
+            owed = c
+            mulBound(y, q, c, 0)
+            atLeast(word - 1, y, q)
+            atLeast(word - 1, q, word - 1)
+            assert s.lo + s.hi * word <= (word - 1) * word
+            assert s.hi + under <= word - 1
+            assert d - under * word == x - s.lo
+        u[j + i] = d
+        c = s.hi + under
+        proof:
+            sameValue(before, u, j + i)
+            oneMore(u, j + i, d)
+            oneMore(was, j + i, x)
+            oneMore(v, i, y)
+            nextPlace(j + i)
+            placesAdd(j, i)
+            subRow(
+                place(j + i),
+                place(j + i + 1),
+                place(j),
+                place(i),
+                x,
+                y,
+                q,
+                owed,
+                s.lo,
+                s.hi,
+                under,
+                d,
+                worthOf(v, i)
+            )
+    x = u[j + n]
+    d = (x - c) % word
+    r: u64 = 1 if x < c else 0
+    proof:
+        before = u
+        assert d - r * word == x - c
+    u[j + n] = d
+    proof:
+        sameValue(before, u, j + n)
+        oneMore(u, j + n, d)
+        oneMore(was, j + n, x)
+        nextPlace(j + n)
+        topSub(place(j + n), place(j + n + 1), x, c, d, r)
+    return r
+
+proof subRow(
+    p: int,
+    next: int,
+    pj: int,
+    pi: int,
+    x: int,
+    y: int,
+    q: int,
+    owed: int,
+    lo: int,
+    hi: int,
+    under: int,
+    d: int,
+    v: int
+):
+    require next == word * p
+        and p == pj * pi
+        and lo + hi * word == y * q + owed
+        and d - under * word == x - lo
+    ensure d * p - (hi + under) * next == x * p - owed * p - q * (y * pi) * pj
+    same(d - under * word, x - lo, p)
+    same(lo + hi * word, y * q + owed, p)
+    assert y * q * p == q * (y * pi) * pj
+
+proof topSub(p: int, next: int, x: int, c: int, d: int, r: int):
+    require next == word * p and d - r * word == x - c
+    ensure d * p - r * next == x * p - c * p
+    same(d - r * word, x - c, p)
+
+proof less(q: int, v: int, p: int):
+    ensure q * v * p - v * p == (q - 1) * v * p
+
+# The limbs j to j + len(v) get v more. The result is what is carried above them.
+fn addAt(mut u: List[u64], v: List[u64], j: int) -> r: u64:
+    require 0 <= j and len(v) < len(u) - j
+    ensure len(u) == len(old(u)) and r <= 1
+    ensure all(u[i] == old(u)[i] for i in range(j + len(v) + 1, len(u)))
+    ensure worthOf(u, j + len(v) + 1) + r * place(j + len(v) + 1)
+        == worthOf(old(u), j + len(v) + 1) + worthOf(v, len(v)) * place(j)
+    proof:
+        was = u
+        firstPlace()
+    n = len(v)
+    size = len(u)
+    mut c: u64 = 0
+    for i in range(n):
+        invariant len(u) == size and c <= 1 and all(u[m] == was[m] for m in range(j + i, size))
+        invariant worthOf(u, j + i) + c * place(j + i)
+            == worthOf(was, j + i) + worthOf(v, i) * place(j)
+        y = v[i]
+        x = u[j + i]
+        s = (x + y) % word
+        over: u64 = 1 if s < x else 0
+        d = (s + c) % word
+        more: u64 = 1 if d < s else 0
+        proof:
+            before = u
+            owed = c
+            assert d + (over + more) * word == x + y + c
+            assert over + more <= 1
+        u[j + i] = d
+        c = over + more
+        proof:
+            sameValue(before, u, j + i)
+            oneMore(u, j + i, d)
+            oneMore(was, j + i, x)
+            oneMore(v, i, y)
+            nextPlace(j + i)
+            placesAdd(j, i)
+            addRow(
+                place(j + i), place(j + i + 1), place(j), place(i), x, y, owed, d, c, worthOf(v, i)
+            )
+    x = u[j + n]
+    d = (x + c) % word
+    r: u64 = 1 if d < c else 0
+    proof:
+        before = u
+        assert d + r * word == x + c
+    u[j + n] = d
+    proof:
+        sameValue(before, u, j + n)
+        oneMore(u, j + n, d)
+        oneMore(was, j + n, x)
+        nextPlace(j + n)
+        topAdd(place(j + n), place(j + n + 1), x, c, d, r)
+    return r
+
+proof addRow(
+    p: int, next: int, pj: int, pi: int, x: int, y: int, owed: int, d: int, c: int, v: int
+):
+    require next == word * p and p == pj * pi and d + c * word == x + y + owed
+    ensure d * p + c * next == x * p + owed * p + y * pi * pj
+    same(d + c * word, x + y + owed, p)
+
+proof topAdd(p: int, next: int, x: int, c: int, d: int, r: int):
+    require next == word * p and d + r * word == x + c
+    ensure d * p + r * next == x * p + c * p
+    same(d + r * word, x + c, p)
+
+# Whether the limbs j to j + len(v) reach v.
+fn reaches(u: List[u64], v: List[u64], j: int) -> bool:
+    require 0 <= j and len(v) < len(u) - j
+    ensure result == (worthOf(u, j + len(v) + 1) >= worthOf(v, len(v)) * place(j))
+    n = len(v)
+    top = u[j + n]
+    proof:
+        firstPlace()
+        assert all(0 <= w < word for w in u)
+        assert all(0 <= w < word for w in v)
+        split(u, j, j + n + 1)
+        split(u, j, j + n)
+        valueRange(u, j)
+        valueRange(v, n)
+        aboveRange(u, j, j + n)
+        placeGrows(0, j)
+        W = above(u, j, j + n)
+        V = worthOf(v, n)
+        P = place(j)
+        assert above(u, j, j + n + 1) == W + top * place(n)
+    if top != 0:
+        proof:
+            atLeast(top, 1, place(n))
+            atLeast(above(u, j, j + n + 1), V, P)
+        return true
+    mut i = n
+    while i > 0:
+        invariant 0 <= i <= n
+        invariant above(u, j, j + n) - above(u, j, j + i) == worthOf(v, n) - worthOf(v, i)
+        decreases i
+        i -= 1
+        x = u[j + i]
+        y = v[i]
+        proof:
+            oneMore(v, i, y)
+            valueRange(v, i)
+            aboveRange(u, j, j + i)
+            placeGrows(0, i)
+            assert above(u, j, j + i + 1) == above(u, j, j + i) + x * place(i)
+        if x > y:
+            proof:
+                atLeast(x, y + 1, place(i))
+                assert W > V
+                atLeast(W, V, P)
+            return true
+        if x < y:
+            proof:
+                atLeast(y, x + 1, place(i))
+                assert W + 1 <= V
+                atLeast(V, W + 1, P)
+            return false
+    proof:
+        assert W == V
+        atLeast(W, V, P)
+    return true
+
+proof aboveRange(xs: List[int], m: int, n: int):
+    require 0 <= m <= n <= len(xs) and all(0 <= w < word for w in xs)
+    ensure 0 <= above(xs, m, n) < place(n - m)
+    decreases n - m
+    firstPlace()
+    if n > m:
+        aboveRange(xs, m, n - 1)
+        nextPlace(n - 1 - m)
+        x = xs[n - 1]
+        atLeast(word - 1, x, place(n - 1 - m))
+        atLeast(x, 0, place(n - 1 - m))
+
+proof more(q: int, v: int, p: int):
+    ensure q * v * p + v * p == (q + 1) * v * p and (q + 1) * v * p == (q + 1) * (v * p)
+
+proof sameZeros(u: List[int], m: int, n: int):
+    require 0 <= m <= n <= len(u) and all(u[i] == 0 for i in range(m, n))
+    ensure worthOf(u, n) == worthOf(u, m)
+    zeroTail(u, m, n)
+
+proof digitStep(old_: int, new_: int, t: int, p: int, v: int):
+    require new_ == old_ + t * p
+    ensure new_ * v == old_ * v + t * v * p
+    assert new_ * v == (old_ + t * p) * v
+
+proof backDown(a: int, b: int, q: int, r: int, t: int):
+    require t > 0 and b > 0 and a * t == q * (b * t) + r and 0 <= r < b * t
+    ensure r == t * (a - q * b) and 0 <= a - q * b < b
+    d = a - q * b
+    assert t * d == r
+    if d < 0:
+        atLeast(-1, d, t)
+    if d >= b:
+        atLeast(d, b, t)
+
+proof signs(x: int, y: int):
+    ensure (-x) * y == -(x * y) and x * (-y) == -(x * y) and (-x) * (-y) == x * y
+    ensure x < 0 or y < 0 or x * y >= 0
+    ensure x != 0 and y != 0 or x * y == 0
+    ensure not (x > 0 and y > 0) or x * y > 0
+    if x > 0 and y > 0:
+        atLeast(x, 1, y)
+    if x >= 0 and y >= 0:
+        atLeast(x, 0, y)

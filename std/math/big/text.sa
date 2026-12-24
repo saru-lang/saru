@@ -1,0 +1,343 @@
+# Text. Both ways take as many digits at a time as one limb holds.
+
+use std.math.bits
+
+impl text(a: Int, base: int) -> Bytes:
+    return a.shown(base)
+
+impl parse(s: Bytes, base: int) -> Option[Int]:
+    return Int.parsed(s, base)
+
+proof comesBack(a: Int, base: int):
+    s = text(a, base)
+    if a < 0:
+        readsBack(-a, base)
+        d = digits(-a, base)
+        assert s == "-" + d
+        assert s[:1] == "-"
+        assert s[1:] == d
+        assert len(d) == len(s) - 1
+    else:
+        readsBack(a, base)
+        assert s == digits(a, base)
+        assert s[:1][0] == s[0]
+        assert s[:1] != "-"
+
+# The digits of a number read back as it.
+proof readsBack(n: int, base: int):
+    require n >= 0 and 2 <= base <= 36
+    ensure len(digits(n, base)) >= 1 and digits(n, base)[0] != '-'
+    ensure numberFrom(digits(n, base), base, len(digits(n, base))) == Some(n)
+    decreases n
+    s = digits(n, base)
+    if n < base:
+        assert s == [digit(n)]
+        assert worth(digit(n)) == n
+    else:
+        head = digits(n // base, base)
+        readsBack(n // base, base)
+        peelDigit(n, base)
+        d = n % base
+        assert worth(digit(d)) == d
+        k = len(head)
+        assert len(s) == k + 1 and s[k] == digit(d) and s[0] == head[0]
+        samePrefix(s, head, base, k)
+        assert n == base * (n // base) + d
+
+# The last digit comes off.
+proof peelDigit(n: int, base: int):
+    require 2 <= base and n >= base
+    ensure digits(n, base) == digits(n // base, base) + [digit(n % base)]
+    pass
+
+proof samePrefix(s: Bytes, t: Bytes, base: int, n: int):
+    require 2 <= base <= 36
+        and 0 <= n <= len(s)
+        and n <= len(t)
+        and all(s[i] == t[i] for i in range(n))
+    ensure numberFrom(s, base, n) == numberFrom(t, base, n)
+    decreases n
+    if n > 0:
+        samePrefix(s, t, base, n - 1)
+        assert s[n - 1] == t[n - 1]
+
+fn textOf(below: bool, xs: List[u64], base: int) -> Bytes:
+    require 2 <= base <= 36 and full(xs) and (not below or len(xs) > 0)
+    ensure result
+        == (
+            "-" + digits(worthOf(xs, len(xs)), base)
+                if below
+                else digits(worthOf(xs, len(xs)), base)
+        )
+    radix: u64 = base
+    mut group = radix
+    mut k = 1
+    proof:
+        firstPlace()
+        assert raise(base, 0) == 1 and raise(base, 1) == base
+    while group <= 0x100000000000000:
+        invariant group == raise(base, k) and 1 <= k and base <= group < word and k <= group
+        decreases word - group
+        proof:
+            assert raise(base, k + 1) == base * raise(base, k)
+            atLeast(radix, 2, group)
+        group *= radix
+        k += 1
+    mut m: List[u64] = []
+    m.append(xs)
+    proof:
+        sameValue(m, xs, len(m))
+        size = worthOf(xs, len(xs))
+        assert all(0 <= w < word for w in xs)
+        valueRange(xs, len(xs))
+    mut out: Bytes = []
+    proof:
+        assert backwards(out) == ""
+    while len(m) > 1:
+        invariant full(m) and worthOf(m, len(m)) >= 0
+        invariant digits(size, base) == digits(worthOf(m, len(m)), base) + backwards(out)
+        decreases worthOf(m, len(m))
+        proof:
+            was = worthOf(m, len(m))
+            assert all(0 <= w < word for w in m)
+            topBig(m)
+            placeGrows(1, len(m) - 1)
+            nextPlace(0)
+        mut r = divSmall(mut m, group)
+        proof:
+            Q = worthOf(m, len(m))
+            assert all(0 <= w < word for w in m)
+            valueRange(m, len(m))
+            if Q == 0:
+                assert Q * group == 0
+            assert Q >= 1
+            atLeast(Q, 0, group - 2)
+            atLeast(group, 2, Q)
+            assert Q < was
+        mut t = k
+        while t > 0:
+            invariant 0 <= t <= k and r < raise(base, t)
+            invariant digits(size, base) == digits(Q * raise(base, t) + r, base) + backwards(out)
+            decreases t
+            c = letter(r % radix)
+            proof:
+                before = out
+                P = raise(base, t - 1)
+                assert raise(base, t) == base * P
+                raisePositive(base, t - 1)
+                N = Q * raise(base, t) + r
+                shiftDigit(N, Q, P, r, base)
+                peelDigit(N, base)
+                back = backwards(out)
+                head = digits(Q * P + r // base, base)
+                assert digits(N, base) == head + [c]
+                assert digits(size, base) == (head + [c]) + back
+                assert (head + [c]) + back == head + ([c] + back)
+            out.push(c)
+            proof:
+                turnedPush(before, c, out)
+                assert digits(size, base) == head + backwards(out)
+            r = r // radix
+            t -= 1
+        proof:
+            assert t == 0 and raise(base, 0) == 1 and r == 0
+            same(raise(base, t), 1, Q)
+            assert Q * raise(base, t) + r == Q
+    proof:
+        assert all(0 <= w < word for w in m)
+        if len(m) == 1:
+            oneMore(m, 0, m[0])
+    mut low: u64 = 0
+    if len(m) == 1:
+        low = m[0]
+    mut res: Bytes = []
+    if below:
+        res.push('-')
+    lastDigits(mut out, low, radix, "", digits(size, base))
+    proof:
+        head = res
+    n = len(out)
+    for i in range(n):
+        invariant res == head + backwards(out)[:i]
+        res.push(out[n - 1 - i])
+        proof:
+            assert backwards(out)[:i + 1] == backwards(out)[:i] + [out[n - 1 - i]]
+    proof:
+        assert backwards(out)[:n] == backwards(out)
+    return res
+
+# What times the base to the t is.
+fn raise(base: int, t: int) -> int:
+    decreases t
+    if t <= 0:
+        return 1
+    return base * raise(base, t - 1)
+
+# The digits in the order opposite to that of xs.
+fn backwards(xs: Bytes) -> Bytes:
+    return [xs[len(xs) - 1 - i] for i in range(len(xs))]
+
+# Divides by one limb, from the top, and gives the rest.
+fn divSmall(mut xs: List[u64], d: u64) -> r: u64:
+    require full(xs) and d > 0
+    ensure full(xs) and r < d
+    ensure worthOf(old(xs), len(old(xs))) == worthOf(xs, len(xs)) * d + r
+    proof:
+        was = xs
+        firstPlace()
+    n = len(xs)
+    mut rest: u64 = 0
+    mut i = n
+    while i > 0:
+        invariant 0 <= i <= n
+            and len(xs) == n
+            and rest < d
+            and all(xs[j] == was[j] for j in range(i))
+        invariant worthOf(was, n) - worthOf(was, i)
+            == (worthOf(xs, n) - worthOf(xs, i)) * d + rest * place(i)
+        decreases i
+        i -= 1
+        x = xs[i]
+        s = bits.div64(rest, x, d)
+        q: u64 = s.quotient
+        t: u64 = s.rest
+        proof:
+            before = xs
+            owed = rest
+        xs[i] = q
+        rest = t
+        proof:
+            setValue(before, xs, i, q, n)
+            setValue(before, xs, i, q, i + 1)
+            sameValue(before, xs, i)
+            oneMore(was, i, x)
+            oneMore(before, i, x)
+            oneMore(xs, i, q)
+            nextPlace(i)
+            smallStep(place(i), place(i + 1), x, q, d, owed, t, worthOf(before, n), worthOf(xs, n))
+    trim(mut xs)
+    return rest
+
+proof smallStep(
+    p: int, next: int, x: int, q: int, d: int, owed: int, rest: int, was: int, now: int
+):
+    require next == word * p and q * d + rest == owed * word + x and now == was + (q - x) * p
+    ensure now * d + rest * p == was * d + owed * next + x * p - x * d * p
+    assert now * d == was * d + (q - x) * p * d
+    assert (q - x) * p * d == (q * d) * p - x * d * p
+    same(q * d, owed * word + x - rest, p)
+
+# The digit for n, which is below 36.
+fn letter(n: u64) -> u8:
+    require n < 36
+    ensure result == digit(n)
+    c: u8 = 48 + n if n < 10 else 87 + n
+    return c
+
+proof raisePositive(base: int, t: int):
+    require base >= 1
+    ensure raise(base, t) >= 1
+    decreases t
+    if t > 0:
+        raisePositive(base, t - 1)
+        atLeast(base, 1, raise(base, t - 1))
+
+proof shiftDigit(n: int, q: int, p: int, r: int, base: int):
+    require base >= 2 and q >= 1 and p >= 1 and 0 <= r < base * p and n == q * (base * p) + r
+    ensure n >= base and n // base == q * p + r // base and n % base == r % base and r // base < p
+    assert r == base * (r // base) + r % base
+    assert n == base * (q * p + r // base) + r % base
+    bits.divided(n, base, q * p + r // base, r % base)
+    atLeast(p, 1, base)
+    atLeast(q, 1, base * p)
+    if r // base >= p:
+        atLeast(r // base, p, base)
+
+proof turnedPush(xs: Bytes, d: int, ys: Bytes):
+    require ys == xs + [d]
+    ensure backwards(ys) == [d] + backwards(xs)
+    assert len(backwards(ys)) == len([d] + backwards(xs))
+    assert all(backwards(ys)[i] == ([d] + backwards(xs))[i] for i in range(len(ys)))
+
+# Writes n, above 0 or first, as digits, the smallest first.
+fn lastDigits(mut out: Bytes, n: u64, base: u64, proof front: Bytes, proof goal: Bytes):
+    require 2 <= base <= 36 and goal == front + digits(n, base) + backwards(out)
+    ensure goal == front + backwards(out)
+    mut m = n
+    while m >= base:
+        invariant goal == front + digits(m, base) + backwards(out)
+        decreases m
+        c = letter(m % base)
+        proof:
+            before = out
+            peelDigit(m, base)
+        out.push(c)
+        proof:
+            turnedPush(before, c, out)
+        m = m // base
+    c = letter(m)
+    proof:
+        before = out
+    out.push(c)
+    proof:
+        turnedPush(before, c, out)
+
+# The limbs of the number that s writes, if it writes one.
+fn magnitudeFrom(s: Bytes, base: int) -> Option[List[u64]]:
+    require 2 <= base <= 36
+    ensure (result is None) == (numberFrom(s, base, len(s)) is None)
+    ensure result is None
+        or full(result.value)
+            and numberFrom(s, base, len(s)) == Some(worthOf(result.value, len(result.value)))
+    n = len(s)
+    if n == 0:
+        return None
+    radix: u64 = base
+    mut xs: List[u64] = []
+    mut held: u64 = 0
+    mut scale: u64 = 1
+    for i in range(n):
+        invariant full(xs) and held < scale <= 0x100000000000000
+        invariant i == 0 and len(xs) == 0 and held == 0 and scale == 1
+            or i > 0 and numberFrom(s, base, i) == Some(worthOf(xs, len(xs)) * scale + held)
+        one = valueOf(s[i])
+        if one >= radix:
+            proof:
+                stops(s, base, i + 1, n)
+            return None
+        proof:
+            W = worthOf(xs, len(xs))
+            owed = held
+            was = scale
+            assert numberFrom(s, base, i + 1) == Some(base * (W * scale + held) + one)
+            atLeast(radix, 2, scale)
+            atLeast(scale, held + 1, radix)
+            atLeast(36, radix, scale)
+        held = held * radix + one
+        scale *= radix
+        proof:
+            assert base * (W * was + owed) + one == W * scale + held:
+                assert base * (W * was) == W * (was * base)
+        if scale > 0x1000000000000:
+            mulAdd(mut xs, scale, held)
+            held = 0
+            scale = 1
+    mulAdd(mut xs, scale, held)
+    return Some(xs)
+
+fn valueOf(c: u8) -> u64:
+    ensure result == worth(c)
+    if '0' <= c <= '9':
+        return c - '0'
+    if 'a' <= c <= 'z':
+        return c - 'a' + 10
+    if 'A' <= c <= 'Z':
+        return c - 'A' + 10
+    return 99
+
+proof stops(s: Bytes, base: int, i: int, n: int):
+    require 2 <= base <= 36 and 1 <= i <= n <= len(s) and worth(s[i - 1]) >= base
+    ensure numberFrom(s, base, n) is None
+    decreases n - i
+    if n > i:
+        stops(s, base, i, n - 1)

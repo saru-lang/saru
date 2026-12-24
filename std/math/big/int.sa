@@ -1,0 +1,524 @@
+# A number is stored as its sign and the limbs of its size, the smallest first.
+
+use std.math.bits
+
+struct Int:
+    below: bool
+    limbs: List[u64]
+
+    self = -worthOf(self.limbs, len(self.limbs))
+        if self.below
+        else worthOf(self.limbs, len(self.limbs))
+    invariant full(self.limbs) and (not self.below or len(self.limbs) > 0)
+
+    impl of(n: int) -> Int:
+        if n >= 0:
+            m: u64 = n
+            return Int(false, single(m))
+        mut m: u64 = -(n + 1)
+        m += 1
+        t = single(m)
+        proof:
+            assert len(t) > 0
+        return Int(true, t)
+
+    impl value(self) -> Option[int]:
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+        n = len(self.limbs)
+        if n == 0:
+            return Some(0)
+        if n > 1:
+            proof:
+                assert all(0 <= w < word for w in self.limbs)
+                topBig(self.limbs)
+                placeGrows(1, n - 1)
+                nextPlace(0)
+                firstPlace()
+            return None
+        x = self.limbs[0]
+        proof:
+            firstPlace()
+            oneMore(self.limbs, 0, x)
+            assert x == worthOf(self.limbs, len(self.limbs))
+        if self.below:
+            if x > 0x8000000000000000:
+                return None
+            less: int = x - 1
+            return Some(-less - 1)
+        if x >= 0x8000000000000000:
+            return None
+        y: int = x
+        return Some(y)
+
+    impl before(self, b: Int) -> bool:
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            assert all(0 <= w < word for w in b.limbs)
+            facts(b.limbs)
+        if self.below != b.below:
+            return self.below
+        o = order(self.limbs, b.limbs)
+        return o == 1 if self.below else o == -1
+
+    impl sign(self) -> int:
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+        if len(self.limbs) == 0:
+            return 0
+        return -1 if self.below else 1
+
+    impl add(mut self, b: Int):
+        addSigned(mut self.below, mut self.limbs, b.below, b.limbs)
+
+    impl sub(mut self, b: Int):
+        proof:
+            assert all(0 <= w < word for w in b.limbs)
+            facts(b.limbs)
+        addSigned(mut self.below, mut self.limbs, not b.below and len(b.limbs) > 0, b.limbs)
+
+    impl negate(mut self):
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+        if len(self.limbs) > 0:
+            self.below = not self.below
+
+    impl scale(mut self, small: int, more: int):
+        m: u64 = small
+        c: u64 = more
+        mut t: List[u64] = []
+        t.append(self.limbs)
+        proof:
+            sameValue(t, self.limbs, len(t))
+        mulAdd(mut t, m, 0)
+        proof:
+            assert all(0 <= w < word for w in t)
+            facts(t)
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            was = self.below
+            size = worthOf(self.limbs, len(self.limbs))
+            assert worthOf(t, len(t)) == size * small
+        mut under = self.below and len(t) > 0
+        mut limbs = t
+        addSigned(mut under, mut limbs, false, single(c))
+        self.below = under
+        self.limbs = limbs
+
+    impl shiftLeft(mut self, n: int):
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            size = worthOf(self.limbs, len(self.limbs))
+        t = timesTwo(self.limbs, n // 64, n % 64)
+        proof:
+            assert all(0 <= w < word for w in t)
+            facts(t)
+            assert 64 * (n // 64) + n % 64 == n
+            T = bits.two(n)
+            atLeast(T, 1, size)
+        self.limbs = t
+
+    impl shiftRight(mut self, n: int):
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            size = worthOf(self.limbs, len(self.limbs))
+        k = n // 64
+        s = n % 64
+        proof:
+            assert 64 * k + s == n
+            T = bits.two(n)
+        if k >= len(self.limbs):
+            proof:
+                valueRange(self.limbs, len(self.limbs))
+                placeGrows(len(self.limbs), k)
+                bits.twoGrows(64 * k, n)
+                assert size < T
+                bits.divided(size, T, 0, size)
+                if size > 0:
+                    bits.divided(-size, T, -1, T - size)
+            under = self.below
+            self.limbs = single(1 if under else 0)
+            return
+        low = overTwo(self.limbs, k, s)
+        mut t = low.limbs.clone()
+        proof:
+            q = size // T
+            r = size % T
+            assert size == T * q + r
+            if self.below:
+                if r == 0:
+                    bits.divided(-size, T, -q, 0)
+                else:
+                    bits.divided(-size, T, -q - 1, T - r)
+        if self.below and low.dropped:
+            one = single(1)
+            addTo(mut t, one)
+        proof:
+            assert all(0 <= w < word for w in t)
+            facts(t)
+        if len(t) == 0:
+            self.below = false
+        self.limbs = t
+
+    impl bits(self) -> int:
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            firstPlace()
+        n = len(self.limbs)
+        if n == 0:
+            return 0
+        top = self.limbs[n - 1]
+        l = bits.len64(top)
+        proof:
+            assert top != 0
+            if l < 1:
+                assert bits.two(l) == 1
+            assert all(0 <= w < word for w in self.limbs)
+            topBits(self.limbs, l)
+        return 64 * (n - 1) + l
+
+    impl bit(self, i: int) -> bool:
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            size = worthOf(self.limbs, len(self.limbs))
+            if self.below:
+                assert size == 0
+            a = (-size if self.below else size) // bits.two(i)
+            assert a == size // bits.two(i)
+            bits.bothLow(a, 1)
+            assert bits.two(1) == 2
+            assert bits.both(a, 1) == a % 2
+        k = i // 64
+        s = i % 64
+        if k >= len(self.limbs):
+            proof:
+                valueRange(self.limbs, len(self.limbs))
+                placeGrows(len(self.limbs), k)
+                bits.twoGrows(64 * k, i)
+                bits.divided(size, bits.two(i), 0, size)
+                assert a == 0
+            return false
+        x = self.limbs[k]
+        y = x >> s
+        proof:
+            assert y == x // bits.two(s)
+            oneBit(self.limbs, k, s, i)
+            assert y % 2 == a % 2
+        return y % 2 == 1
+
+    fn read(s: Bytes) -> Int:
+        ensure result == bytesFirst(s, len(s))
+        return Int(false, limbsOf(s))
+
+    fn written(self, n: int) -> Bytes:
+        require 0 <= self < 1 << 8 * n and 0 <= n < 0x100000000
+        ensure len(result) == n
+            and all(0 <= b < 256 for b in result)
+            and bytesFirst(result, n) == self
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+        return bytesOfLimbs(self.limbs, n)
+
+    fn shown(self, base: int) -> Bytes:
+        require 2 <= base <= 36
+        ensure result == ("-" + digits(-self, base) if self < 0 else digits(self, base))
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+        return textOf(self.below, self.limbs, base)
+
+    fn parsed(s: Bytes, base: int) -> Option[Int]:
+        require 2 <= base <= 36
+        ensure result == parse(s, base)
+        if len(s) > 0 and s[0] == '-':
+            proof:
+                assert s[:1] == "-"
+                assert s[1:len(s)] == s[1:]
+            match magnitudeFrom(s[1:len(s)], base):
+                case None:
+                    return None
+                case Some(xs):
+                    proof:
+                        assert all(0 <= w < word for w in xs)
+                        facts(xs)
+                    under = len(xs) > 0
+                    return Some(Int(under, xs.clone()))
+        proof:
+            if len(s) > 0:
+                assert s[:1][0] == s[0]
+            assert s[:1] != "-"
+        match magnitudeFrom(s, base):
+            case None:
+                return None
+            case Some(xs):
+                proof:
+                    assert all(0 <= w < word for w in xs)
+                    facts(xs)
+                return Some(Int(false, xs.clone()))
+
+    fn powerOdd(self, n: Int, m: Int) -> Int:
+        require 0 <= self < m and 0 <= n and m % 2 == 1
+        ensure result == raised(self, n) % m
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            assert all(0 <= w < word for w in m.limbs)
+            facts(self.limbs)
+            facts(m.limbs)
+            M = worthOf(m.limbs, len(m.limbs))
+            A = worthOf(self.limbs, len(self.limbs))
+            assert not self.below or A == 0
+            assert self == A and m == M
+            firstPlace()
+        size = len(m.limbs)
+        first = m.limbs[0]
+        proof:
+            oddFirst(m.limbs)
+        inv = undoing(first)
+        unit = single(1)
+        square = timesTwo(unit, 2 * size, 0)
+        reduced = divided(square, m.limbs)
+        by = reduced.rest.clone()
+        proof:
+            assert bits.two(64 * (2 * size) + 0) == place(2 * size)
+            placesAdd(size, size)
+            R = place(size)
+            assert worthOf(square, len(square)) == R * R
+            QQ = worthOf(reduced.quotient, len(reduced.quotient))
+            V = worthOf(by, len(by))
+            assert V - R * R == M * (-QQ):
+                assert R * R == QQ * M + V
+            multiple(M, -QQ)
+        small = unit.clone()
+        if len(m.limbs) == 1 and m.limbs[0] == 1:
+            proof:
+                oneMore(m.limbs, 0, 1)
+                assert M == 1
+                assert raised(A, n) % 1 == 0
+            return Int(false, single(0))
+        proof:
+            oneNot(m.limbs)
+            assert M > 1
+            assert worthOf(small, len(small)) == 1
+        mut x: List[u64] = []
+        x.append(self.limbs)
+        proof:
+            sameValue(x, self.limbs, len(x))
+        base = redc(x, by, m.limbs, inv)
+        mut r = redc(small, by, m.limbs, inv)
+        proof:
+            B = worthOf(base, len(base))
+            assert all(0 <= w < word for w in by)
+            valueRange(by, len(by))
+            bits.divided(R * R, M, QQ, V)
+            bits.divided(V, M, 0, V)
+            assert V % M == R * R % M
+            agreeing(V, R * R, M)
+            carried0(B, A, V, size, M)
+            carried0(worthOf(r, len(r)), 1, V, size, M)
+            assert bits.two(0) == 1
+        mut i = n.bits()
+        proof:
+            assert (1 << i) == bits.two(i)
+            bits.divided(n, bits.two(i), 0, n)
+            assert n >> i == 0
+            assert raised(A, 0) == 1
+        while i > 0:
+            invariant 0 <= i and full(r) and worthOf(r, len(r)) < M
+            invariant (worthOf(r, len(r)) - raised(A, n >> i) * R) % M == 0
+            decreases i
+            i -= 1
+            set = n.bit(i)
+            proof:
+                k = n >> (i + 1)
+                v = n >> i
+                twoHalves(n, i)
+                bits.bothLow(v, 1)
+                assert bits.two(1) == 2
+                w = raised(A, k)
+                doubled(A, k)
+                old_ = worthOf(r, len(r))
+            r = redc(r, r, m.limbs, inv)
+            proof:
+                mid = worthOf(r, len(r))
+                carried(mid, old_, old_, w, w, size, M)
+                assert raised(A, 2 * k) == w * w
+            if set:
+                r = redc(r, base, m.limbs, inv)
+                proof:
+                    carried(worthOf(r, len(r)), mid, B, w * w, A, size, M)
+                    assert v == 2 * k + 1
+                    assert raised(A, 2 * k + 1) == A * raised(A, 2 * k)
+                    assert w * w * A == raised(A, v)
+            else:
+                proof:
+                    assert v == 2 * k
+        out = redc(r, small, m.limbs, inv)
+        proof:
+            assert n >> 0 == n
+            O = worthOf(out, len(out))
+            left(O, worthOf(r, len(r)), raised(A, n), size, M)
+            restsAgree(O, raised(A, n), M)
+            assert all(0 <= w < word for w in out)
+            valueRange(out, len(out))
+            bits.divided(O, M, 0, O)
+        return Int(false, out)
+
+    fn times(self, b: Int) -> Int:
+        ensure result == self * b
+        t = times(self.limbs, b.limbs)
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            assert all(0 <= w < word for w in b.limbs)
+            facts(b.limbs)
+            assert all(0 <= w < word for w in t)
+            facts(t)
+            signs(worthOf(self.limbs, len(self.limbs)), worthOf(b.limbs, len(b.limbs)))
+        under = len(t) > 0 and self.below != b.below
+        return Int(under, t)
+
+    fn over(self, b: Int) -> Division:
+        require b != 0
+        ensure self == result.quotient * b + result.rest
+        ensure 0 <= result.rest < b or b < result.rest <= 0
+        proof:
+            assert all(0 <= w < word for w in self.limbs)
+            facts(self.limbs)
+            assert all(0 <= w < word for w in b.limbs)
+            facts(b.limbs)
+            A = worthOf(self.limbs, len(self.limbs))
+            B = worthOf(b.limbs, len(b.limbs))
+        d = divided(self.limbs, b.limbs)
+        proof:
+            assert all(0 <= w < word for w in d.quotient)
+            facts(d.quotient)
+            assert all(0 <= w < word for w in d.rest)
+            facts(d.rest)
+            Q = worthOf(d.quotient, len(d.quotient))
+            R = worthOf(d.rest, len(d.rest))
+            signs(Q, B)
+        if self.below == b.below:
+            under = b.below and len(d.rest) > 0
+            return Division(Int(false, d.quotient.clone()), Int(under, d.rest.clone()))
+        if len(d.rest) == 0:
+            below = len(d.quotient) > 0
+            return Division(Int(below, d.quotient.clone()), Int(false, d.rest.clone()))
+        mut q = d.quotient.clone()
+        one = single(1)
+        addTo(mut q, one)
+        mut r = b.limbs.clone()
+        takeFrom(mut r, d.rest)
+        proof:
+            assert all(0 <= w < word for w in q)
+            facts(q)
+            assert all(0 <= w < word for w in r)
+            facts(r)
+            signs(Q + 1, B)
+            assert (Q + 1) * B == Q * B + B
+        return Division(Int(true, q), Int(b.below, r))
+
+# What a list of limbs without a zero at its top is known to be.
+proof facts(xs: List[int]):
+    require all(0 <= w < word for w in xs) and full(xs)
+    ensure worthOf(xs, len(xs)) >= 0 and (worthOf(xs, len(xs)) == 0) == (len(xs) == 0)
+    valueRange(xs, len(xs))
+    if len(xs) > 0:
+        topBig(xs)
+
+# Adds the number of the sign bb and the limbs b.
+fn addSigned(mut below: bool, mut a: List[u64], bb: bool, b: List[u64]):
+    require full(a) and (not below or len(a) > 0) and full(b) and (not bb or len(b) > 0)
+    ensure full(a) and (not below or len(a) > 0)
+    ensure signed(below, a) == signed(old(below), old(a)) + signed(bb, b)
+    proof:
+        assert all(0 <= w < word for w in a)
+        facts(a)
+        assert all(0 <= w < word for w in b)
+        facts(b)
+    if below == bb:
+        addTo(mut a, b)
+        proof:
+            assert all(0 <= w < word for w in a)
+            facts(a)
+        return
+    o = order(a, b)
+    if o >= 0:
+        takeFrom(mut a, b)
+        proof:
+            assert all(0 <= w < word for w in a)
+            facts(a)
+        if len(a) == 0:
+            below = false
+        return
+    mut t: List[u64] = []
+    t.append(b)
+    proof:
+        sameValue(t, b, len(b))
+    takeFrom(mut t, a)
+    proof:
+        assert all(0 <= w < word for w in t)
+        facts(t)
+    a = t
+    below = bb
+
+fn signed(below: bool, xs: List[int]) -> int:
+    return -worthOf(xs, len(xs)) if below else worthOf(xs, len(xs))
+
+proof topBits(xs: List[int], l: int):
+    require all(0 <= w < word for w in xs) and full(xs) and len(xs) > 0
+    require xs[len(xs) - 1] < bits.two(l) and bits.two(l - 1) <= xs[len(xs) - 1] and l >= 1
+    ensure worthOf(xs, len(xs)) < bits.two(64 * (len(xs) - 1) + l)
+    ensure bits.two(64 * (len(xs) - 1) + l) <= 2 * worthOf(xs, len(xs))
+    n = len(xs)
+    top = xs[n - 1]
+    p = place(n - 1)
+    valueRange(xs, n - 1)
+    oneMore(xs, n - 1, top)
+    placeGrows(0, n - 1)
+    bits.twoAdds(64 * (n - 1), l)
+    assert bits.two(64 * (n - 1) + l) == p * bits.two(l)
+    atLeast(bits.two(l), top + 1, p)
+    bits.twoAdds(1, l - 1)
+    assert bits.two(1) == 2
+    assert bits.two(l) == 2 * bits.two(l - 1)
+    atLeast(top, bits.two(l - 1), p)
+
+proof oneBit(xs: List[int], k: int, s: int, i: int):
+    require all(0 <= w < word for w in xs) and 0 <= k < len(xs) and 0 <= s < 64 and i == 64 * k + s
+    ensure worthOf(xs, len(xs)) // bits.two(i) % 2 == xs[k] // bits.two(s) % 2
+    n = len(xs)
+    x = xs[k]
+    split(xs, k + 1, n)
+    h = above(xs, k + 1, n)
+    oneMore(xs, k, x)
+    valueRange(xs, k)
+    nextPlace(k)
+    P = place(k)
+    t = bits.two(s)
+    u = bits.two(63 - s)
+    bits.twoAdds(s, 63 - s)
+    bits.twoAdds(1, 63)
+    assert bits.two(63) == 0x8000000000000000
+    assert t * u == 0x8000000000000000
+    bits.twoAdds(64 * k, s)
+    assert bits.two(i) == P * t
+    a = x // t
+    b = x % t
+    q = a + 2 * u * h
+    W = worthOf(xs, k) + P * b
+    atLeast(t - 1, b, P)
+    assert worthOf(xs, n) == worthOf(xs, k) + x * P + word * P * h
+    assert P * t * q == P * t * a + P * h * word
+    assert worthOf(xs, n) == P * t * q + W
+    assert 0 <= W < P * t
+    bits.divided(worthOf(xs, n), P * t, q, W)
+    bits.divided(q, 2, a // 2 + u * h, a % 2)
