@@ -22,20 +22,28 @@ struct Account {
 
 fn numbers(line: &[u8]) -> Option<([i64; 3], usize)> {
     let mut v = [0; 3];
-    let mut n = 0;
-    for part in line.split(|&c| c == b',') {
-        if n == 3 || part.is_empty() || part.len() > 18 {
-            return None;
-        }
-        for &c in part {
-            if !c.is_ascii_digit() {
+    let (mut n, mut at) = (0, 0);
+    loop {
+        let from = at;
+        let mut x = 0;
+        while let Some(c) = line.get(at).map(|c| c.wrapping_sub(b'0')).filter(|&c| c < 10) {
+            if at - from == 18 {
                 return None;
             }
-            v[n] = v[n] * 10 + (c - b'0') as i64;
+            x = x * 10 + c as i64;
+            at += 1;
         }
+        if at == from || n == 3 {
+            return None;
+        }
+        v[n] = x;
         n += 1;
+        match line.get(at) {
+            None => return Some((v, n)),
+            Some(b',') => at += 1,
+            Some(_) => return None,
+        }
     }
-    Some((v, n))
 }
 
 fn main() {

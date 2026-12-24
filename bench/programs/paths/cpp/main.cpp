@@ -3,20 +3,23 @@
 #include <limits>
 #include <queue>
 
-struct Road { int64_t to, length; };
+struct Road { uint32_t to, length; };
 struct Stop {
   int64_t far, place;
-  auto operator<=>(const Stop &) const = default;
+  // Compared as one number, which takes no branch that could be guessed wrong.
+  unsigned __int128 rank() const { return static_cast<unsigned __int128>(far) << 64 | place; }
+  bool operator>(const Stop &b) const { return rank() > b.rank(); }
 };
 constexpr int64_t roads = 4, unknown = std::numeric_limits<int64_t>::max();
 
 int main(int, char **argv) {
   const int64_t n = number(argv);
   std::vector<Road> net;
+  net.reserve(n * roads);
   uint64_t x = 1;
   for (int64_t i = 0; i < n * roads; i++) {
     x = following(x);
-    net.push_back({static_cast<int64_t>((x >> 32) % n), static_cast<int64_t>((x >> 20) % 1000 + 1)});
+    net.push_back({static_cast<uint32_t>((x >> 32) % n), static_cast<uint32_t>((x >> 20) % 1000 + 1)});
   }
   std::vector<int64_t> far(n, unknown);
   far[0] = 0;

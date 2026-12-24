@@ -3,9 +3,16 @@
 struct Reader {
   const char *p, *end;
   char *out;
+  // Pieces are short, and to copy 16 bytes needs no call. There is room behind out.
+  void copy(const char *from) {
+    size_t n = p - from;
+    if (n <= 16 && end - from >= 16) memcpy(out, from, 16);
+    else memcpy(out, from, n);
+    out += n;
+  }
   int at() { return p < end ? static_cast<uint8_t>(*p) : -1; }
   void spaces() { while (p < end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r')) p++; }
-  bool digits() { const char *from = p; while (p < end && *p >= '0' && *p <= '9') *out++ = *p++; return p > from; }
+  bool digits() { const char *from = p; while (p < end && *p >= '0' && *p <= '9') p++; return p > from; }
   bool word(const char *w, size_t n) {
     if (static_cast<size_t>(end - p) < n || memcmp(p, w, n) != 0) return false;
     memcpy(out, w, n); out += n; p += n;
@@ -24,20 +31,21 @@ struct Reader {
       } else if (!memchr("\"\\/bfnrt", *p, 8)) return false;
     }
     p++;
-    memcpy(out, from, p - from);
-    out += p - from;
+    copy(from);
     return true;
   }
   bool number() {
-    if (at() == '-') *out++ = *p++;
-    if (at() == '0') *out++ = *p++;
+    const char *from = p;
+    if (at() == '-') p++;
+    if (at() == '0') p++;
     else if (!digits()) return false;
-    if (at() == '.') { *out++ = *p++; if (!digits()) return false; }
+    if (at() == '.') { p++; if (!digits()) return false; }
     if (at() == 'e' || at() == 'E') {
-      *out++ = *p++;
-      if (at() == '+' || at() == '-') *out++ = *p++;
+      p++;
+      if (at() == '+' || at() == '-') p++;
       if (!digits()) return false;
     }
+    copy(from);
     return true;
   }
   bool value(int depth) {
@@ -84,7 +92,7 @@ struct Reader {
 };
 int main(int, char **argv) {
   std::string_view s = input(argv);
-  char *buf = static_cast<char *>(malloc(s.size() + 16));
+  char *buf = static_cast<char *>(malloc(s.size() + 32));
   Reader r{s.data(), s.data() + s.size(), buf};
   bool ok = r.value(1000);
   if (ok) { r.spaces(); ok = r.p == r.end; }

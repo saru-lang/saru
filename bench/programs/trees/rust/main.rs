@@ -1,32 +1,44 @@
 #[path = "../../shared/rust/io.rs"]
 mod io;
 
-/// A leaf is no node, as a tree without kids takes no memory in Saru either.
+/// A leaf is no node, as a tree without kids takes no memory in Saru either. The
+/// nodes of a tree lie in one list and go together, so they name each other by
+/// their places in it.
 struct Node {
-    left: Tree,
-    right: Tree,
+    left: u32,
+    right: u32,
 }
-type Tree = Option<Box<Node>>;
+const LEAF: u32 = u32::MAX;
 
-fn build(depth: i64) -> Tree {
+fn build(nodes: &mut Vec<Node>, depth: i64) -> u32 {
     if depth == 0 {
-        return None;
+        return LEAF;
     }
-    Some(Box::new(Node { left: build(depth - 1), right: build(depth - 1) }))
+    let (left, right) = (build(nodes, depth - 1), build(nodes, depth - 1));
+    nodes.push(Node { left, right });
+    nodes.len() as u32 - 1
 }
 
-fn count(t: &Tree) -> i64 {
-    t.as_ref().map_or(1, |n| 1 + count(&n.left) + count(&n.right))
+fn count(nodes: &[Node], at: u32) -> i64 {
+    if at == LEAF {
+        return 1;
+    }
+    let node = &nodes[at as usize];
+    1 + count(nodes, node.left) + count(nodes, node.right)
 }
 
 fn main() {
     let most = io::number();
-    let stays = build(most);
+    let mut lasting = Vec::with_capacity(1 << most);
+    let stays = build(&mut lasting, most);
     let mut total = 0;
     for depth in (4..=most).step_by(4) {
+        let mut nodes = Vec::with_capacity(1 << depth);
         for _ in 0..1i64 << (most - depth) {
-            total += count(&build(depth));
+            nodes.clear();
+            let root = build(&mut nodes, depth);
+            total += count(&nodes, root);
         }
     }
-    println!("{}", total + count(&stays));
+    println!("{}", total + count(&lasting, stays));
 }

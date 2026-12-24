@@ -20,7 +20,7 @@ type order struct {
 type shop struct {
 	money               []int64
 	shelves             []product
-	customers, products map[int64]uint32
+	customers, products shared.Index
 	items               []item // of all orders, one after the other
 	orders              []order
 	ns                  []int64
@@ -52,7 +52,7 @@ func (s *shop) numbers(p []byte) bool {
 }
 
 func (s *shop) order() {
-	c, ok := s.customers[s.ns[0]]
+	c, ok := s.customers.Find(s.ns[0])
 	if !ok {
 		s.refuse("unknown customer")
 		return
@@ -63,7 +63,7 @@ func (s *shop) order() {
 		s.refuse(why)
 	}
 	for i := 1; i < len(s.ns); i += 2 {
-		p, ok := s.products[s.ns[i]]
+		p, ok := s.products.Find(s.ns[i])
 		if !ok {
 			fail("unknown product")
 			return
@@ -137,7 +137,7 @@ func (s *shop) line(p []byte) {
 	case word == "refund" && n == 1:
 		s.refund()
 	case word == "customer" && n == 2:
-		if _, ok := s.customers[s.ns[0]]; ok {
+		if _, ok := s.customers.Find(s.ns[0]); ok {
 			s.refuse("customer exists")
 			return
 		}
@@ -145,15 +145,15 @@ func (s *shop) line(p []byte) {
 			s.refuse("too many customers")
 			return
 		}
-		s.customers[s.ns[0]] = uint32(len(s.money))
+		s.customers.Add(s.ns[0], uint32(len(s.money)))
 		s.money = append(s.money, s.ns[1])
 		s.say("welcome")
 	case word == "product" && n == 3:
-		if _, ok := s.products[s.ns[0]]; ok {
+		if _, ok := s.products.Find(s.ns[0]); ok {
 			s.refuse("product exists")
 			return
 		}
-		s.products[s.ns[0]] = uint32(len(s.shelves))
+		s.products.Add(s.ns[0], uint32(len(s.shelves)))
 		s.shelves = append(s.shelves, product{s.ns[1], s.ns[2], 0})
 		s.say("stocked")
 	default:
@@ -162,8 +162,9 @@ func (s *shop) line(p []byte) {
 }
 
 func main() {
-	s := shop{customers: map[int64]uint32{}, products: map[int64]uint32{}}
-	for line := range bytes.SplitSeq(shared.Input(), []byte{'\n'}) {
+	in := shared.Input()
+	s := shop{customers: shared.NewIndex(), products: shared.NewIndex(), out: make([]byte, 0, len(in))}
+	for line := range bytes.SplitSeq(in, []byte{'\n'}) {
 		s.line(line)
 	}
 	shared.Output(s.out)

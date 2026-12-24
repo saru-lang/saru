@@ -21,7 +21,7 @@ inline std::string_view input(char **argv) {
   return {static_cast<const char *>(p), static_cast<size_t>(st.st_size)};
 }
 
-inline void output(const std::string &s) {
+inline void output(std::string_view s) {
   for (size_t at = 0; at < s.size();) {
     ssize_t n = write(1, s.data() + at, s.size() - at);
     if (n <= 0) exit(2);

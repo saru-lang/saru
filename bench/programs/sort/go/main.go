@@ -7,9 +7,10 @@ import (
 )
 
 func main() {
-	var xs []int64
+	n := shared.Number()
+	xs := make([]int64, 0, n)
 	x := uint64(1)
-	for range shared.Number() {
+	for range n {
 		x = shared.Following(x)
 		xs = append(xs, int64(x>>24))
 	}

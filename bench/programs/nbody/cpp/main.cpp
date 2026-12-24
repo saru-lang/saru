@@ -2,6 +2,10 @@
 #include <array>
 #include <cmath>
 
+// Kept apart, multiplications and additions run side by side here and are
+// faster than fused ones.
+#pragma STDC FP_CONTRACT OFF
+
 struct Body { double x, y, z, vx, vy, vz, mass; };
 using Bodies = std::array<Body, 5>;
 

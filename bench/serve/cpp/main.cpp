@@ -107,9 +107,9 @@ struct Online {
     int64_t id;
     body.clear();
     if (r.path.starts_with("/customer/") && number(r.path.substr(10), id)) {
-      if (auto c = shop.customers.find(id); c != shop.customers.end()) append(body, shop.money[c->second]);
+      if (auto c = shop.customers.find(id); c != Index::none) append(body, shop.money[c]);
     } else if (r.path.starts_with("/product/") && number(r.path.substr(9), id)) {
-      if (auto p = shop.products.find(id); p != shop.products.end()) append(body, shop.shelves[p->second].supplied - shop.shelves[p->second].sold);
+      if (auto p = shop.products.find(id); p != Index::none) append(body, shop.shelves[p].supplied - shop.shelves[p].sold);
     }
     int status = body.empty() ? 404 : 200;
     if (body.empty()) body = "not found";

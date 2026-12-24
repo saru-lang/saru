@@ -2,9 +2,10 @@
 mod io;
 
 fn main() {
+    let n = io::number();
     let mut x = 1;
-    let mut xs = Vec::new();
-    for _ in 0..io::number() {
+    let mut xs = Vec::with_capacity(n as usize);
+    for _ in 0..n {
         x = io::following(x);
         xs.push((x >> 24) as i64);
     }

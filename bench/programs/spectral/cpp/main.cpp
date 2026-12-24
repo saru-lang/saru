@@ -2,14 +2,15 @@
 #include <cmath>
 #include <span>
 
-static double cell(int64_t i, int64_t j) { return 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1); }
-
-template <bool turned> static void multiply(std::span<const double> v, std::span<double> out) {
-  const int64_t n = v.size();
-  for (int64_t i = 0; i < n; i++) {
-    double s = 0;
-    for (int64_t j = 0; j < n; j++) s += (turned ? cell(j, i) : cell(i, j)) * v[j];
-    out[i] = s;
+// The loop over the rows is the inner one, so that several rows are worked out
+// at once. Each still adds in the same order.
+template <bool turned> static void multiply(std::span<const double> v, std::vector<double> &to) {
+  const uint32_t n = v.size();
+  double *__restrict out = to.data();
+  std::fill(out, out + n, 0.0);
+  for (uint32_t j = 0; j < n; j++) {
+    const double x = v[j];
+    for (uint32_t i = 0; i < n; i++) out[i] += 1.0 / ((i + j) * (i + j + 1) / 2 + (turned ? j : i) + 1) * x;
   }
 }
 

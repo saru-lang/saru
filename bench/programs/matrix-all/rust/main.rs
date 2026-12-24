@@ -2,36 +2,53 @@
 mod io;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
 use std::thread;
+
+/// The right matrix is laid out in strips of WIDE columns. A strip fits the
+/// nearest cache, and the sums of ROWS rows for it fit the registers.
 const N: usize = 1024;
+const ROWS: usize = 4;
+const WIDE: usize = 8;
 
 fn small(x: f64) -> i64 {
     let n = x as i64;
     if n > 0 { n % 65536 } else { 0 }
 }
 
-fn main() {
-    let s = io::input();
+fn times(left: &[f64], strip: &[f64]) -> i64 {
+    let (rows, _) = left.as_chunks::<N>();
+    let rows: &[[f64; N]; ROWS] = rows.try_into().unwrap();
+    let strip: &[[f64; WIDE]; N] = strip.as_chunks().0.try_into().unwrap();
+    let mut sums = [[0.0; WIDE]; ROWS];
+    for k in 0..N {
+        for r in 0..ROWS {
+            for w in 0..WIDE {
+                sums[r][w] = rows[r][k].mul_add(strip[k][w], sums[r][w]);
+            }
+        }
+    }
+    sums.iter().flatten().map(|&x| small(x)).sum()
+}
+
+/// The two matrices, the right one in strips.
+fn scaled(s: &[u8]) -> (Vec<f64>, Vec<f64>) {
     assert!(s.len() == 2 * N * N);
-    let cells: Vec<f64> = s.iter().map(|&b| b as f64 * 0.0625).collect();
-    let (left, right) = cells.split_at(N * N);
+    let (left, right) = s.split_at(N * N);
+    let mut strips = Vec::with_capacity(N * N);
+    for j in (0..N).step_by(WIDE) {
+        for row in right.chunks_exact(N) {
+            strips.extend(row[j..j + WIDE].iter().map(|&b| b as f64 * 0.0625));
+        }
+    }
+    (left.iter().map(|&b| b as f64 * 0.0625).collect(), strips)
+}
+
+fn main() {
+    let (left, right) = scaled(io::input());
     let (next, total) = (AtomicUsize::new(0), AtomicI64::new(0));
     let work = || {
-        let mut line = vec![0.0; N];
         let mut sum = 0;
-        loop {
-            let first = next.fetch_add(4, Relaxed);
-            if first >= N {
-                break;
-            }
-            for a in left[first * N..(first + 4) * N].chunks_exact(N) {
-                line.fill(0.0);
-                for (&f, r) in a.iter().zip(right.chunks_exact(N)) {
-                    for (o, &x) in line.iter_mut().zip(r) {
-                        *o += f * x;
-                    }
-                }
-                sum += line.iter().map(|&x| small(x)).sum::<i64>();
-            }
+        while let Some(strip) = right.chunks_exact(N * WIDE).nth(next.fetch_add(1, Relaxed)) {
+            sum += left.chunks_exact(N * ROWS).map(|rows| times(rows, strip)).sum::<i64>();
         }
         total.fetch_add(sum, Relaxed);
     };
@@ -41,8 +58,5 @@ fn main() {
         }
         work();
     });
-    let mut out = Vec::new();
-    io::append(&mut out, total.into_inner());
-    out.push(b'\n');
-    io::output(&out);
+    println!("{}", total.into_inner());
 }

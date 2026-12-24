@@ -1,5 +1,5 @@
 #include "../../shared/cpp/io.h"
-#include <unordered_map>
+#include "../../shared/cpp/index.h"
 constexpr int64_t limit = 1000000;
 struct Product { int64_t price, supplied, sold; };
 struct Item { uint32_t product, count; };
@@ -9,7 +9,7 @@ struct Order { uint32_t customer, from, to; bool refunded; int64_t total; };
 struct Shop {
   std::vector<int64_t> money;
   std::vector<Product> shelves;
-  std::unordered_map<int64_t, uint32_t> customers, products;
+  Index customers, products;
   std::vector<Item> items; // of all orders, one after the other
   std::vector<Order> orders;
   std::vector<int64_t> ns;
@@ -31,13 +31,13 @@ struct Shop {
   }
   void order() {
     auto c = customers.find(ns[0]);
-    if (c == customers.end()) return refuse("unknown customer");
+    if (c == Index::none) return refuse("unknown customer");
     uint32_t from = items.size();
     auto fail = [&](std::string_view why) { items.resize(from); refuse(why); };
     for (size_t i = 1; i < ns.size(); i += 2) {
       auto p = products.find(ns[i]);
-      if (p == products.end()) return fail("unknown product");
-      items.push_back({p->second, static_cast<uint32_t>(ns[i + 1])});
+      if (p == Index::none) return fail("unknown product");
+      items.push_back({p, static_cast<uint32_t>(ns[i + 1])});
     }
     int64_t total = 0;
     for (size_t i = from; i < items.size(); i++) {
@@ -48,15 +48,15 @@ struct Shop {
       if (wanted > p.supplied - p.sold) return fail("not enough in stock");
       total += p.price * items[i].count;
     }
-    if (total > money[c->second]) return fail("not enough money");
-    money[c->second] -= total;
+    if (total > money[c]) return fail("not enough money");
+    money[c] -= total;
     for (size_t i = from; i < items.size(); i++) shelves[items[i].product].sold += items[i].count;
     out += "order ";
     append(out, orders.size());
     out += " costs ";
     append(out, total);
     out += '\n';
-    orders.push_back({c->second, from, static_cast<uint32_t>(items.size()), false, total});
+    orders.push_back({c, from, static_cast<uint32_t>(items.size()), false, total});
   }
   void line(const char *p, const char *end) {
     if (p == end) return;
@@ -77,13 +77,13 @@ struct Shop {
       append(out, o.total);
       out += '\n';
     } else if (word == "customer" && ns.size() == 2) {
-      if (customers.contains(ns[0])) return refuse("customer exists");
+      if (customers.find(ns[0]) != Index::none) return refuse("customer exists");
       if (money.size() >= limit) return refuse("too many customers");
-      customers.emplace(ns[0], money.size());
+      customers.add(ns[0], money.size());
       money.push_back(ns[1]);
       out += "welcome\n";
     } else if (word == "product" && ns.size() == 3) {
-      if (!products.try_emplace(ns[0], shelves.size()).second) return refuse("product exists");
+      if (!products.add(ns[0], shelves.size())) return refuse("product exists");
       shelves.push_back({ns[1], ns[2], 0});
       out += "stocked\n";
     } else {

@@ -1,18 +1,41 @@
 #include "../../shared/cpp/io.h"
+#include <algorithm>
+#include <array>
+
+// The second sum counts each byte as often as there are bytes from it to the end
+// of its block, which can be worked out for many bytes at once.
+constexpr size_t block = 128;
+constexpr auto often = [] {
+  std::array<uint8_t, block> n;
+  for (size_t i = 0; i < block; i++) n[i] = block - i;
+  return n;
+}();
+
 int main(int, char **argv) {
   uint64_t a = 1, b = 0;
   std::string_view s = input(argv);
-  // Sums stay below 2^64 for this many bytes, so the remainder can wait.
-  for (size_t i = 0; i < s.size();) {
-    size_t end = std::min(s.size(), i + 5552);
-    for (; i < end; i++) {
-      a += static_cast<uint8_t>(s[i]);
-      b += a;
+  const uint8_t *p = reinterpret_cast<const uint8_t *>(s.data());
+  size_t left = s.size();
+  while (left >= block) {
+    // The sums of so many blocks fit 32 bits.
+    const size_t blocks = std::min<size_t>(left / block, 32);
+    uint32_t sum = 0, earlier = 0, own = 0;
+    for (size_t k = 0; k < blocks; k++, p += block) {
+      earlier += sum;
+      for (size_t i = 0; i < block; i++) {
+        sum += p[i];
+        own += uint32_t{p[i]} * often[i];
+      }
     }
-    a %= 65521;
-    b %= 65521;
+    b = (b + a * blocks * block + uint64_t{earlier} * block + own) % 65521;
+    a = (a + sum) % 65521;
+    left -= blocks * block;
+  }
+  for (; left > 0; left--) {
+    a += *p++;
+    b += a;
   }
   std::string out;
-  append(out, b * 65536 + a);
+  append(out, b % 65521 * 65536 + a % 65521);
   output(out);
 }

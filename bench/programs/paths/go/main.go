@@ -8,7 +8,7 @@ import (
 
 const roads = 4
 
-type road struct{ to, length int }
+type road struct{ to, length uint32 }
 type stop struct{ far, place int }
 
 func (a stop) before(b stop) bool { return a.far < b.far || a.far == b.far && a.place < b.place }
@@ -51,11 +51,11 @@ func (q *queue) pop() stop {
 
 func main() {
 	n := shared.Number()
-	var net []road
+	net := make([]road, 0, n*roads)
 	x := uint64(1)
 	for range n * roads {
 		x = shared.Following(x)
-		net = append(net, road{int((x >> 32) % uint64(n)), int((x>>20)%1000) + 1})
+		net = append(net, road{uint32((x >> 32) % uint64(n)), uint32((x>>20)%1000) + 1})
 	}
 	far := make([]int, n)
 	for i := range far {
@@ -69,9 +69,9 @@ func main() {
 			continue
 		}
 		for _, r := range net[s.place*roads : s.place*roads+roads] {
-			if d := s.far + r.length; d < far[r.to] {
+			if d := s.far + int(r.length); d < far[r.to] {
 				far[r.to] = d
-				q.push(stop{d, r.to})
+				q.push(stop{d, int(r.to)})
 			}
 		}
 	}

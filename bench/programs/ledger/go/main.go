@@ -37,7 +37,7 @@ func numbers(line []byte) (v [3]int64, n int) {
 
 func main() {
 	var book []account
-	index := map[int64]uint32{}
+	index := shared.NewIndex()
 	s := shared.Input()
 	for more := true; more; {
 		var line []byte
@@ -48,13 +48,12 @@ func main() {
 		}
 		switch v, n := numbers(line); n {
 		case 2:
-			if _, ok := index[v[0]]; !ok {
-				index[v[0]] = uint32(len(book))
+			if index.Add(v[0], uint32(len(book))) {
 				book = append(book, account{v[0], v[1]})
 			}
 		case 3:
-			a, known := index[v[0]]
-			b, alsoKnown := index[v[1]]
+			a, known := index.Find(v[0])
+			b, alsoKnown := index.Find(v[1])
 			if !known || !alsoKnown || a == b {
 				continue
 			}

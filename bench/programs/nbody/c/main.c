@@ -1,6 +1,10 @@
 #include "../../shared/c/io.h"
 #include <math.h>
 
+// Kept apart, multiplications and additions run side by side here and are
+// faster than fused ones.
+#pragma STDC FP_CONTRACT OFF
+
 typedef struct { double x, y, z, vx, vy, vz, mass; } Body;
 
 static Body bodies[] = {

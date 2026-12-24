@@ -57,3 +57,17 @@ pub fn number() -> i64 {
 pub fn following(x: u64) -> u64 {
     x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
 }
+
+/// Gives a bit for each of 64 bytes, the first one lowest. To go through the
+/// bits that are set takes one branch for each of them, where asking every byte
+/// is guessed wrong at each change.
+#[allow(dead_code)]
+#[inline(always)]
+pub fn bits(is: &[bool; 64]) -> u64 {
+    let mut all = 0;
+    for (k, part) in is.chunks_exact(8).enumerate() {
+        let x = u64::from_le_bytes(std::array::from_fn(|i| part[i] as u8));
+        all |= (x.wrapping_mul(0x0102040810204080) >> 56) << (8 * k);
+    }
+    all
+}
