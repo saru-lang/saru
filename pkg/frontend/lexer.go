@@ -86,7 +86,7 @@ func scan(file, src string, comment func(Comment)) []token {
 			}
 			if j < len(src) && src[j] == 'e' {
 				from := j + 1
-				if from < len(src) && src[from] == '-' {
+				if from < len(src) && (src[from] == '-' || src[from] == '+') {
 					from++
 				}
 				if digits(from) > from {

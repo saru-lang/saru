@@ -1,0 +1,225 @@
+# Rounding and the two remainders.
+#
+# The remainder follows FreeBSD's e_remainder.c and Go's math/remainder.go.
+#
+# ====================================================
+# Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+#
+# Developed at SunPro, a Sun Microsystems, Inc. business.
+# Permission to use, copy, modify, and distribute this
+# software is freely granted, provided that this notice
+# is preserved.
+# ====================================================
+#
+# Copyright 2010 The Go Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license.
+
+use std.math.bits
+
+type Sig(m: u64, e: int)
+
+impl trunc(x: float) -> float:
+    one: u64 = 1
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field >= 1075:
+        return x
+    if field < 1023:
+        return copySign(0.0, x)
+    k = 1075 - field
+    proof:
+        assert 1 <= k and k <= 52
+    m = ((one << k) - 1) % word
+    return float.ofBits(u - (u & m))
+
+impl round(x: float) -> float:
+    one: u64 = 1
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field >= 1075:
+        return x
+    if field < 1022:
+        return copySign(0.0, x)
+    if field == 1022:
+        return copySign(1.0, x)
+    k = 1075 - field
+    proof:
+        assert 1 <= k and k <= 52
+    add = (one << (k - 1)) % word
+    v = (u + add) % word
+    m = ((one << k) - 1) % word
+    return float.ofBits(v - (v & m))
+
+impl roundToEven(x: float) -> float:
+    one: u64 = 1
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field >= 1075:
+        return x
+    if field < 1022:
+        return copySign(0.0, x)
+    if field == 1022:
+        frac = u & 0x000fffffffffffff
+        if frac != 0:
+            return copySign(1.0, x)
+        return copySign(0.0, x)
+    k = 1075 - field
+    proof:
+        assert 1 <= k and k <= 52
+    parity = (u >> k) & 1
+    add = (((one << (k - 1)) - 1) % word) + parity
+    v = (u + add) % word
+    m = ((one << k) - 1) % word
+    return float.ofBits(v - (v & m))
+
+impl mod(x: float, y: float) -> float:
+    ux = float.bits(x)
+    uy = float.bits(y)
+    fracX = ux & 0x000fffffffffffff
+    fracY = uy & 0x000fffffffffffff
+    fxU = (ux >> 52) & 0x7ff
+    fyU = (uy >> 52) & 0x7ff
+    fx: int = fxU
+    fy: int = fyU
+    if fx == 2047:
+        return nanF()
+    if fy == 2047:
+        if fracY != 0:
+            return nanF()
+        return x
+    if fy == 0 and fracY == 0:
+        return nanF()
+    if fx == 0 and fracX == 0:
+        return x
+    ax = float.abs(x)
+    ay = float.abs(y)
+    if ax < ay:
+        return x
+    if ax == ay:
+        return copySign(0.0, x)
+    sx = significand(x)
+    sy = significand(y)
+    n = sx.e - sy.e
+    if n < 0:
+        return x
+    r0 = sx.m % sy.m
+    r = shiftMod(r0, n, sy.m)
+    return copySign(scale(float(r), sy.e), x)
+
+fn significand(x: float) -> Sig:
+    require ((float.bits(x) >> 52) & 0x7ff) != 0 or (float.bits(x) & 0x000fffffffffffff) != 0
+    require ((float.bits(x) >> 52) & 0x7ff) != 2047
+    ensure -1126 <= result.e and result.e <= 971
+    ensure 0x0010000000000000 <= result.m and result.m < 0x0020000000000000
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    frac = u & 0x000fffffffffffff
+    if field == 0:
+        L = bits.len64(frac)
+        shift = 53 - L
+        proof:
+            bits.len64Bounds(frac)
+            assert 1 <= L
+            if L > 52:
+                bits.twoGrows(52, L - 1)
+                assert false
+            assert L <= 52
+            assert 1 <= shift and shift <= 52
+            bits.twoAdds(L, 53 - L)
+            bits.twoAdds(L - 1, 53 - L)
+            c = bits.two(53 - L)
+            assert c > 0
+            assert bits.two(53) == bits.two(L) * c
+            assert bits.two(52) == bits.two(L - 1) * c
+            mulLess(frac, bits.two(L), c)
+            assert frac * c < bits.two(53)
+            mulNoMore(bits.two(L - 1), frac, c)
+            assert bits.two(52) <= frac * c
+            assert frac * c < word
+            bits.divided(frac * c, word, 0, frac * c)
+            assert (frac * c) % word == frac * c
+            assert 0x0010000000000000 <= (frac << shift) % word
+            assert (frac << shift) % word < 0x0020000000000000
+        m = (frac << shift) % word
+        return Sig(m, L - 1127)
+    m = frac | 0x0010000000000000
+    proof:
+        bits.bothFits(u, 0x000fffffffffffff)
+        bits.eitherFits(frac, 0x0010000000000000)
+        assert 0x0010000000000000 <= m and m < 0x0020000000000000
+    return Sig(m, field - 1075)
+
+proof mulLess(a: int, b: int, c: int):
+    require 0 <= a and a < b and c > 0
+    ensure a * c < b * c
+    assert b - a >= 1
+    assert (b - a) * c >= c
+    assert b * c - a * c == (b - a) * c
+
+proof mulNoMore(a: int, b: int, c: int):
+    require 0 <= a and a <= b and c > 0
+    ensure a * c <= b * c
+    if a < b:
+        mulLess(a, b, c)
+
+fn shiftMod(v: u64, n: int, y: u64) -> u64:
+    require 0 <= n and 0 <= v and v < y and 0 < y
+    ensure 0 <= result and result < y
+    mut r = v
+    mut k = n
+    while k > 0:
+        invariant 0 <= r and r < y and 0 <= k
+        decreases k
+        step = 63 if k > 63 else k
+        proof:
+            assert 1 <= step and step <= 63
+        high = r >> (64 - step)
+        low = (r << step) % word
+        proof:
+            assert high < y
+        q = bits.div64(high, low, y)
+        r = q.rest
+        k = k - step
+    return r
+
+impl remainder(x: float, y: float) -> float:
+    tiny = float.ofBits(0x0020000000000000)
+    halfMax = 1.7976931348623157e308 / 2.0
+    if float.isNan(x) or float.isNan(y) or isInf(x):
+        return nanF()
+    if (float.bits(y) & 0x7fffffffffffffff) == 0:
+        return nanF()
+    if isInf(y):
+        return x
+    mut a = x
+    mut b = y
+    mut sign = false
+    if a < 0.0:
+        a = -a
+        sign = true
+    if b < 0.0:
+        b = -b
+    if a == b:
+        if sign:
+            return -0.0
+        return 0.0
+    if b <= halfMax:
+        a = mod(a, b + b)
+    if b < tiny:
+        if a + a > b:
+            a = a - b
+            if a + a >= b:
+                a = a - b
+    else:
+        bHalf = 0.5 * b
+        if a > bHalf:
+            a = a - b
+            if a >= bHalf:
+                a = a - b
+    if sign:
+        a = -a
+    return a

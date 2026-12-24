@@ -1,0 +1,125 @@
+# The parts of a float, and moving between floats.
+
+use std.math.bits
+
+#
+# split and scale follow Go's Frexp and Ldexp, which are translations of the C
+# code in FreeBSD's /usr/src/lib/msun/src/s_frexp.c and s_ldexp.c.
+#
+# Copyright 2009 The Go Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license.
+#
+# ====================================================
+# Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+#
+# Developed at SunPro, a Sun Microsystems, Inc. business.
+# Permission to use, copy, modify, and distribute this
+# software is freely granted, provided that this notice
+# is preserved.
+# ====================================================
+
+const word = 0x10000000000000000
+const high = 0x8000000000000000
+
+impl split(x: float) -> Parts:
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field == 0:
+        frac = u & 0x000fffffffffffff
+        if frac == 0:
+            return Parts(x, 0)
+        L = bits.len64(frac)
+        proof:
+            bits.len64Bounds(frac)
+            assert 1 <= L
+            if L > 52:
+                bits.twoGrows(52, L - 1)
+                assert false
+            assert L <= 52
+        shift = 53 - L
+        proof:
+            assert 1 <= shift and shift <= 52
+        norm = ((frac << shift) % word) & 0x000fffffffffffff
+        part = float.ofBits((u & high) | 0x3fe0000000000000 | norm)
+        return Parts(part, L - 1074)
+    if field == 2047:
+        return Parts(x, 0)
+    part = float.ofBits((u & 0x800fffffffffffff) | 0x3fe0000000000000)
+    return Parts(part, field - 1022)
+
+impl scale(part: float, power: int) -> float:
+    u = float.bits(part)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field != 0 and field != 2047 and power >= -1024 and power <= 1024:
+        e = power + field - 1023
+        if e >= -1022 and e <= 1023:
+            proof:
+                assert 1 <= e + 1023 and e + 1023 <= 2046
+            be: u64 = e + 1023
+            return float.ofBits((u & 0x800fffffffffffff) | (be << 52))
+    return scaleSlow(part, power)
+
+fn scaleSlow(part: float, power: int) -> float:
+    u0 = float.bits(part)
+    if (u0 & 0x7fffffffffffffff) == 0 or float.isNan(part) or isInf(part):
+        return part
+    if power < -2000000:
+        return copySign(0.0, part)
+    if power > 2000000:
+        return copySign(inf(), part)
+    mut f = part
+    mut e = power
+    if float.abs(f) < 2.2250738585072014e-308:
+        f = f * 4503599627370496.0
+        e = e - 52
+    u = float.bits(f)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    e = e + field - 1023
+    if e > 1023:
+        return copySign(inf(), f)
+    if e < -1075:
+        return copySign(0.0, f)
+    if e < -1022:
+        e = e + 53
+        proof:
+            assert 1 <= e + 1023 and e + 1023 <= 53
+        be: u64 = e + 1023
+        newBits = (u & 0x800fffffffffffff) | (be << 52)
+        return 1.1102230246251565e-16 * float.ofBits(newBits)
+    proof:
+        assert 1 <= e + 1023 and e + 1023 <= 2046
+    be: u64 = e + 1023
+    newBits = (u & 0x800fffffffffffff) | (be << 52)
+    return float.ofBits(newBits)
+
+impl nextAfter(x: float, y: float) -> float:
+    if x == y:
+        return x
+    if float.isNan(x) or float.isNan(y):
+        return nanF()
+    if x <= y and y <= x:
+        return x
+    if (float.bits(x) & 0x7fffffffffffffff) == 0:
+        return copySign(float.ofBits(1), y)
+    if (y > x) == (x > 0.0):
+        return float.ofBits((float.bits(x) + 1) % word)
+    return float.ofBits((float.bits(x) - 1) % word)
+
+fn nanF() -> float:
+    return float.ofBits(0x7ff8000000000001)
+
+fn scaleE(part: float, power: int) -> float:
+    if power >= -2046 and power <= 2046:
+        u = float.bits(part)
+        fieldU = (u >> 52) & 0x7ff
+        field: int = fieldU
+        nf = field + power
+        if nf >= 1 and nf <= 2046:
+            proof:
+                assert 1 <= nf and nf <= 2046
+            be: u64 = nf
+            return float.ofBits((u & 0x800fffffffffffff) | (be << 52))
+    return scaleSlow(part, power)

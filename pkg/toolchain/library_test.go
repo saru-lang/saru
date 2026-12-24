@@ -1,6 +1,8 @@
 package toolchain
 
 import (
+	_ "embed"
+	"fmt"
 	"math"
 	"math/big"
 	"math/rand"
@@ -206,6 +208,153 @@ func TestFloatsAreThoseOfGo(t *testing.T) {
 				break
 			}
 			t.Errorf("%.60q gives %.200q, not %.200q", texts[i], got[min(i, len(got)-1)], want[i])
+		}
+	}
+}
+
+// functions names those of math, with how many units in the last place they may
+// be away from the exact value. Those that have no error are compared with Go.
+// The others of Go are less exact, so testdata/math.txt says what is right.
+var functions = []struct {
+	name string
+	near uint64
+	one  func(x float64) float64
+	two  func(x, y float64) float64
+}{
+	{"trunc", 0, math.Trunc, nil}, {"round", 0, math.Round, nil}, {"roundToEven", 0, math.RoundToEven, nil},
+	{"mod", 0, nil, math.Mod}, {"remainder", 0, nil, math.Remainder}, {"nextAfter", 0, nil, math.Nextafter},
+	{name: "exp", near: 2}, {name: "exp2", near: 2}, {name: "expm1", near: 2}, {name: "log", near: 2},
+	{name: "log2", near: 2}, {name: "log10", near: 2}, {name: "log1p", near: 2}, {name: "cbrt", near: 2},
+	{name: "sin", near: 2}, {name: "cos", near: 2}, {name: "tan", near: 2}, {name: "asin", near: 2},
+	{name: "acos", near: 2}, {name: "atan", near: 2}, {name: "sinh", near: 2}, {name: "cosh", near: 2},
+	{name: "tanh", near: 2}, {name: "asinh", near: 2}, {name: "acosh", near: 2}, {name: "atanh", near: 2},
+	{name: "gamma", near: 6}, {name: "logGamma", near: 3}, {name: "erf", near: 2}, {name: "erfc", near: 4},
+	{name: "pow", near: 2}, {name: "hypot", near: 2}, {name: "atan2", near: 2},
+}
+
+//go:embed testdata/math.txt
+var exact string
+
+// Two numbers stand on each line of the input. Each gives a line with the bits
+// of all results.
+func TestMathIsThatOfGo(t *testing.T) {
+	var code strings.Builder
+	code.WriteString(`use std.math
+use std.strconv
+
+fn number(s: Bytes) -> float:
+    match strconv.parseFloat(s):
+        case Ok(x):
+            return x
+        case Err(why):
+            return 0.0
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    mut start = 0
+    mut x = 0.0e+00
+    mut second = false
+    for end in range(len(s)):
+        invariant 0 <= start <= end
+        if s[end] == '\n':
+            now = number(s[start:end])
+            start = end + 1
+            if second:
+                each(mut out, x, now)
+            second = not second
+            x = now
+    return out
+
+fn put(mut out: Bytes, x: float):
+    bits = float.bits(x)
+    for i in range(16):
+        digit = (bits >> 60 - 4 * i) % 16
+        out.push('0' + digit if digit < 10 else 'a' + digit - 10)
+    out.push(' ')
+
+fn each(mut out: Bytes, x: float, y: float):
+`)
+	for _, f := range functions {
+		if f.two == nil && !strings.Contains(" pow hypot atan2 ", " "+f.name+" ") {
+			code.WriteString("    put(mut out, math." + f.name + "(x))\n")
+		} else {
+			code.WriteString("    put(mut out, math." + f.name + "(x, y))\n")
+		}
+	}
+	code.WriteString("    out.push('\\n')\n")
+
+	r := rand.New(rand.NewSource(1))
+	edges := []float64{0, math.Copysign(0, -1), 0.5, 1, -1, 1.5, 2.5, -2.5, 3, 1e-300, 1e300, 5e-324, math.MaxFloat64, math.Pi / 2, math.Inf(1), math.Inf(-1), math.NaN()}
+	var xs [][2]float64
+	for _, x := range edges {
+		for _, y := range edges {
+			xs = append(xs, [2]float64{x, y})
+		}
+	}
+	for range 5000 {
+		xs = append(xs, [2]float64{r.NormFloat64(), r.NormFloat64()}, [2]float64{r.NormFloat64() * 50, r.NormFloat64() * 10},
+			[2]float64{math.Float64frombits(r.Uint64()), math.Float64frombits(r.Uint64())}, [2]float64{r.Float64(), r.Float64() * 1e6})
+	}
+	tried := len(xs)
+	type value struct {
+		name string
+		want float64
+	}
+	var values []value
+	for line := range strings.Lines(exact) {
+		var v value
+		var x [2]float64
+		if _, err := fmt.Sscan(line, &v.name, &x[0], &x[1], &v.want); err != nil {
+			t.Fatal(err)
+		}
+		values, xs = append(values, v), append(xs, x)
+	}
+	var in strings.Builder
+	for _, x := range xs {
+		for _, x := range x {
+			in.WriteString(strings.TrimPrefix(strconv.FormatFloat(x, 'g', -1, 64), "+") + "\n")
+		}
+	}
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte(in.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := program(t, code.String(), "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	out, err := output(t, exe, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, bad := strings.Split(out, "\n"), 0
+	if len(lines) != len(xs)+1 {
+		t.Fatalf("%d lines, not %d", len(lines), len(xs)+1)
+	}
+	for i, x := range xs {
+		for k, word := range strings.Fields(lines[i]) {
+			f := functions[k]
+			var want float64
+			switch {
+			case i >= tried && values[i-tried].name == f.name:
+				want = values[i-tried].want
+			case i >= tried:
+				continue
+			case f.one != nil:
+				want = f.one(x[0])
+			case f.two != nil:
+				want = f.two(x[0], x[1])
+			default:
+				continue
+			}
+			bits, err := strconv.ParseUint(word, 16, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, need := bits, math.Float64bits(want)
+			if off := max(got, need) - min(got, need); off > f.near && !(math.IsNaN(want) && math.IsNaN(math.Float64frombits(got))) {
+				if bad++; bad > 20 {
+					t.FailNow()
+				}
+				t.Errorf("%s(%v, %v) is %v, not %v", f.name, x[0], x[1], math.Float64frombits(got), want)
+			}
 		}
 	}
 }

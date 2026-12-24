@@ -1,0 +1,163 @@
+# Hyperbolic functions.
+#
+# sinh, cosh and tanh follow musl's sinh.c, cosh.c and __expo2.c; asinh, acosh
+# and atanh follow FreeBSD's s_asinh.c, e_acosh.c and e_atanh.c as in Go's
+# math package.
+#
+# ====================================================
+# Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+#
+# Developed at SunPro, a Sun Microsystems, Inc. business.
+# Permission to use, copy, modify, and distribute this
+# software is freely granted, provided that this notice
+# is preserved.
+# ====================================================
+#
+# Copyright 2009-2010 The Go Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license.
+
+const expoScale = 2.247116418577895e307
+const expoKln2 = 1416.0996898839683
+
+impl sinh(x: float) -> float:
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field == 2047:
+        return x + x
+    a = float.abs(x)
+    w = float.bits(a) >> 32
+    mut h = 0.5
+    if u >= 0x8000000000000000:
+        h = -0.5
+    if w < 0x40862e42:
+        t = expm1(a)
+        if w < 0x3ff00000:
+            if w < 0x3e500000:
+                return x
+            return h * float.fma(-t, t / (t + 1.0), 2.0 * t)
+        return h * float.fma(t, 1.0 / (t + 1.0), t)
+    return expo2(a, 2.0 * h)
+
+fn expo2(x: float, sign: float) -> float:
+    return exp(x - expoKln2) * (sign * expoScale) * expoScale
+
+impl cosh(x: float) -> float:
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field == 2047:
+        return x * x
+    a = float.abs(x)
+    w = float.bits(a) >> 32
+    if w < 0x3fe62e42:
+        if w < 0x3e500000:
+            return 1.0
+        t = expm1(a)
+        return float.fma(0.5 * t, t / (1.0 + t), 1.0)
+    if w < 0x40862e42:
+        t = exp(a)
+        return 0.5 * (t + 1.0 / t)
+    return expo2(a, 1.0)
+
+impl tanh(x: float) -> float:
+    u = float.bits(x)
+    if (u & 0x7fffffffffffffff) == 0:
+        return x
+    z = float.abs(x)
+    if z > 44.014845965556525:
+        if x < 0.0:
+            return -1.0
+        return 1.0
+    if z >= 0.625:
+        s = exp(2.0 * z)
+        r = 1.0 - 2.0 / (s + 1.0)
+        if x < 0.0:
+            return -r
+        return r
+    s = x * x
+    return x
+        + x
+            * s
+            * (
+                (-9.64399179425052238628e-1 * s + -9.92877231001918586564e1) * s
+                    + -1.61468768441708447952e3
+            )
+            / (
+                ((s + 1.12811678491632931402e2) * s + 2.23548839060100448583e3) * s
+                    + 4.84406305325125486048e3
+            )
+
+impl asinh(x: float) -> float:
+    u = float.bits(x)
+    absBits = u & 0x7fffffffffffffff
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    if field == 2047 or absBits == 0:
+        return x
+    a = float.abs(x)
+    sign = x < 0.0
+    mut temp = 0.0
+    if a > 268435456.0:
+        temp = log(a) + ln2
+    elif a > 2.0:
+        temp = log(2.0 * a + 1.0 / (float.sqrt(a * a + 1.0) + a))
+    elif a < 3.725290298461914e-9:
+        temp = a
+    else:
+        temp = log1p(a + a * a / (1.0 + float.sqrt(1.0 + a * a)))
+    if sign:
+        return -temp
+    return temp
+
+impl acosh(x: float) -> float:
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    frac = u & 0x000fffffffffffff
+    if field == 2047:
+        if frac != 0 or u >= 0x8000000000000000:
+            return nanF()
+        return inf()
+    if x < 1.0:
+        return nanF()
+    if u == 0x3ff0000000000000:
+        return 0.0
+    if x >= 268435456.0:
+        return log(x) + ln2
+    if x > 2.0:
+        return log(2.0 * x - 1.0 / (x + float.sqrt(x * x - 1.0)))
+    t = x - 1.0
+    return log1p(t + float.sqrt(2.0 * t + t * t))
+
+impl atanh(x: float) -> float:
+    u = float.bits(x)
+    absBits = u & 0x7fffffffffffffff
+    fieldU = (u >> 52) & 0x7ff
+    field: int = fieldU
+    frac = u & 0x000fffffffffffff
+    if field == 2047:
+        if frac != 0 or u >= 0x8000000000000000:
+            return nanF()
+        return nanF()
+    if x < -1.0 or x > 1.0:
+        return nanF()
+    if u == 0x3ff0000000000000:
+        return inf()
+    if u == 0xbff0000000000000:
+        return -inf()
+    if absBits == 0:
+        return x
+    sign = x < 0.0
+    a = float.abs(x)
+    mut temp = 0.0
+    if a < 3.725290298461914e-9:
+        temp = a
+    elif a < 0.5:
+        t = a + a
+        temp = 0.5 * log1p(t + t * a / (1.0 - a))
+    else:
+        temp = 0.5 * log1p((a + a) / (1.0 - a))
+    if sign:
+        return -temp
+    return temp
