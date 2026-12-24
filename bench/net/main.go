@@ -143,6 +143,7 @@ func measure(k kind, clients int, long time.Duration, name string, args ...strin
 	took := time.Since(start)
 	used := spent(s.Process.Pid) - before
 	for _, c := range conns {
+		c.(*net.TCPConn).SetLinger(0) // or its port would not be free for the next load
 		c.Close()
 	}
 	s.Process.Kill()
@@ -156,6 +157,7 @@ func main() {
 	times := flag.Int("n", 3, "how often each load runs; the best counts")
 	long := flag.Duration("t", 2*time.Second, "how long each load runs")
 	only := flag.String("only", "", "the only server to measure: echo or http")
+	conns := flag.Int("c", 0, "the only number of connections to measure")
 	flag.Parse()
 	dir, err := os.MkdirTemp("", "saru-net")
 	must(err)
@@ -176,7 +178,11 @@ func main() {
 		if !r.OK {
 			must(fmt.Errorf("%v", r.Diagnostics[0]))
 		}
-		for _, clients := range []int{1, 100, 10000} {
+		loads := []int{1, 100, 10000}
+		if *conns > 0 {
+			loads = []int{*conns}
+		}
+		for _, clients := range loads {
 			var best [2]result
 			for i := range *times {
 				for w, r := range []result{measure(k, clients, *long, exe), measure(k, clients, *long, golang, k.name)} {
