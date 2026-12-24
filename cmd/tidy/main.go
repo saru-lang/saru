@@ -157,7 +157,7 @@ func (w *worker) ask(j *job) (bool, float64) {
 		args = append(args, "--quick")
 	}
 	c := exec.CommandContext(ctx, w.saru, append(args, "std."+strings.ReplaceAll(w.module, "/", "."))...)
-	c.Env = append(os.Environ(), "SARU_STD="+filepath.Join(w.dir, "std"), "HOME="+w.dir, "GOMAXPROCS=2")
+	c.Env = append(os.Environ(), "SARU_STD="+filepath.Join(w.dir, "std"), "SARU_CACHE="+filepath.Join(w.dir, "cache"), "GOMAXPROCS=2")
 	out, _ := c.CombinedOutput()
 	took := 0.0
 	for _, m := range slow.FindAllStringSubmatch(string(out), -1) {

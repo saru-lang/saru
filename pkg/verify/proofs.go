@@ -2,102 +2,212 @@ package verify
 
 import (
 	"bytes"
+	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/cache"
 	"github.com/saru-lang/saru/pkg/kernel"
 )
 
 type print = [sha256.Size]byte
 
-const (
-	// fullShelf is the size at which a file forgets proofs that nobody asked for.
-	fullShelf = 64 << 20
-	// flushEvery bounds the work that is lost when a check is stopped.
-	flushEvery = 5 * time.Second
-)
+// flushEvery bounds the work that is lost when a check is stopped.
+const flushEvery = 5 * time.Second
 
-// shelf keeps the proofs of one module in one file: each is a fingerprint, a
-// length and the encoded proof. What it returns is not trusted, so a damaged
-// file costs no more than the time to prove its claims again.
-type shelf struct {
-	file   string
-	lock   sync.Mutex
-	proofs map[print][]byte
-	asked  map[print]bool
-	size   int
-	fresh  bool
+// library keeps proofs in a directory that all packages and worktrees of a
+// person share. What it returns is not trusted, so a damaged file costs no more
+// than the time to prove its claims again.
+type library struct {
+	dir   string
+	std   bool // whether files without a prefix are of the standard library
+	today uint32
+
+	lock    sync.Mutex
+	shelves map[string]*shelf
+
+	saving sync.Mutex
 	saved  time.Time
 }
 
-func openShelf(file string) *shelf {
-	s := &shelf{file: file, proofs: map[print][]byte{}, asked: map[print]bool{}, saved: time.Now()}
-	data, _ := os.ReadFile(file)
-	for len(data) > sha256.Size+4 {
-		n := int(binary.LittleEndian.Uint32(data[sha256.Size:]))
-		if len(data)-sha256.Size-4 < n {
-			break
-		}
-		proof := data[sha256.Size+4:][:n:n]
-		s.proofs[print(data)] = proof
-		s.size += n
-		data = data[sha256.Size+4+n:]
+// shelf keeps the proofs of one function in one file, whatever package or
+// version of it they are for. Most are far smaller than a block of the disk and
+// much alike, so a file for each would take many times the room.
+type shelf struct {
+	file   string
+	lock   sync.Mutex
+	proofs map[print]*kept
+	stale  bool // the file lacks a proof or the day of its last use
+}
+
+// kept is an encoded proof and the day of its last use.
+type kept struct {
+	used  uint32
+	proof []byte
+}
+
+func openLibrary(dir string, std bool, now time.Time) *library {
+	return &library{dir: dir, std: std, today: day(now), shelves: map[string]*shelf{}, saved: now}
+}
+
+func day(at time.Time) uint32 { return uint32(at.Unix() / (24 * 60 * 60)) }
+
+func (l *library) shelf(o *Obligation) *shelf {
+	l.lock.Lock()
+	s := l.shelves[o.Fn]
+	if s == nil {
+		s = &shelf{file: filepath.Join(l.dir, l.shelfOf(o))}
+		l.shelves[o.Fn] = s
 	}
+	l.lock.Unlock()
 	return s
 }
 
-func (s *shelf) load(p print) *kernel.Step {
+// shelfOf names the file for the proofs of a function. Those of the standard
+// library stand apart, so that tests can use them and no others.
+func (l *library) shelfOf(o *Obligation) string {
+	part := "own"
+	if l.std || strings.HasPrefix(o.Pos.File, "std/") {
+		part = "std"
+	}
+	name := fmt.Sprintf("%x", sha256.Sum256([]byte(o.Fn)))
+	return filepath.Join(part, name[:2], name)
+}
+
+const headSize = sha256.Size + 4 + 4 // the print, the day and the length of the proof
+
+func readShelf(file string) map[print]*kept {
+	out := map[print]*kept{}
+	packed, err := os.ReadFile(file)
+	if err != nil {
+		return out
+	}
+	data, _ := io.ReadAll(flate.NewReader(bytes.NewReader(packed)))
+	for len(data) > headSize {
+		used := binary.LittleEndian.Uint32(data[sha256.Size:])
+		n := int(binary.LittleEndian.Uint32(data[sha256.Size+4:]))
+		if len(data)-headSize < n {
+			break
+		}
+		out[print(data)] = &kept{used, data[headSize:][:n:n]}
+		data = data[headSize+n:]
+	}
+	return out
+}
+
+// open reads the file when the shelf is first asked. The caller has the lock.
+func (s *shelf) open() {
+	if s.proofs == nil {
+		s.proofs = readShelf(s.file)
+	}
+}
+
+func (l *library) load(o *Obligation, p print) *kernel.Step {
+	s := l.shelf(o)
 	s.lock.Lock()
-	data := s.proofs[p]
-	s.asked[p] = true
+	s.open()
+	k := s.proofs[p]
+	if k != nil && k.used != l.today {
+		k.used, s.stale = l.today, true
+	}
 	s.lock.Unlock()
 	step := &kernel.Step{}
-	if data == nil || gob.NewDecoder(bytes.NewReader(data)).Decode(step) != nil {
+	if k == nil || gob.NewDecoder(bytes.NewReader(k.proof)).Decode(step) != nil {
 		return nil
 	}
 	return step
 }
 
-func (s *shelf) store(p print, step *kernel.Step) error {
+func (l *library) store(o *Obligation, p print, step *kernel.Step) error {
 	var b bytes.Buffer
 	if err := gob.NewEncoder(&b).Encode(step); err != nil {
 		return err
 	}
+	s := l.shelf(o)
 	s.lock.Lock()
-	defer s.lock.Unlock()
-	s.size += b.Len() - len(s.proofs[p])
-	s.proofs[p], s.fresh = b.Bytes(), true
-	if time.Since(s.saved) < flushEvery {
+	s.open()
+	s.proofs[p], s.stale = &kept{l.today, bytes.Clone(b.Bytes())}, true
+	s.lock.Unlock()
+	if !l.saving.TryLock() {
 		return nil
 	}
-	return s.save()
+	defer l.saving.Unlock()
+	if time.Since(l.saved) < flushEvery {
+		return nil
+	}
+	return l.save()
 }
 
-// save writes the file anew. Another check may read it at the same time.
-func (s *shelf) save() error {
-	if !s.fresh {
+func (l *library) save() error {
+	l.lock.Lock()
+	shelves := slices.Collect(maps.Values(l.shelves))
+	l.lock.Unlock()
+	for _, s := range shelves {
+		if err := s.save(l.today); err != nil {
+			return err
+		}
+	}
+	l.saved = time.Now()
+	return nil
+}
+
+// save adds to the file what it lacks and leaves out what nobody has used for
+// long. Other checks may read and write the same file: a reader sees it as it
+// was before or after, and writers take turns.
+func (s *shelf) save(today uint32) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if !s.stale {
 		return nil
 	}
+	dir := filepath.Dir(s.file)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	turn, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer turn.Close()
+	if err := syscall.Flock(int(turn.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	all := readShelf(s.file)
+	for p, k := range s.proofs {
+		if old := all[p]; old == nil || old.used <= k.used {
+			all[p] = k
+		}
+	}
 	var b bytes.Buffer
-	for p, proof := range s.proofs {
-		if s.size > fullShelf && !s.asked[p] {
+	w, err := flate.NewWriter(&b, flate.BestSpeed)
+	if err != nil {
+		return err
+	}
+	for _, p := range slices.SortedFunc(maps.Keys(all), func(a, b print) int { return bytes.Compare(a[:], b[:]) }) {
+		k := all[p]
+		if k.used+uint32(cache.Unused/(24*time.Hour)) < today {
 			continue
 		}
-		b.Write(p[:])
-		b.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(proof))))
-		b.Write(proof)
+		head := binary.LittleEndian.AppendUint32(p[:], k.used)
+		w.Write(binary.LittleEndian.AppendUint32(head, uint32(len(k.proof))))
+		w.Write(k.proof)
 	}
-	part, err := os.CreateTemp(filepath.Dir(s.file), "part")
+	if err := w.Close(); err != nil {
+		return err
+	}
+	part, err := os.CreateTemp(dir, "part")
 	if err != nil {
 		return err
 	}
@@ -105,16 +215,8 @@ func (s *shelf) save() error {
 	if err := errors.Join(err, part.Close()); err != nil {
 		return errors.Join(err, os.Remove(part.Name()))
 	}
-	s.fresh, s.saved = false, time.Now()
+	s.stale = false
 	return os.Rename(part.Name(), s.file)
-}
-
-// shelfOf names the file for the proofs of the claims made in a source file.
-func shelfOf(source string) string {
-	if strings.HasPrefix(source, "std/") {
-		return strings.ReplaceAll(path.Dir(source), "/", ".")
-	}
-	return "package"
 }
 
 // printer tells one claim from another by all that its proof can rest on. The
