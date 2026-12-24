@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -167,19 +166,17 @@ fn crowds(xs: List[int]) -> out: List[int]:
 
 // Races show seldom, so the same program runs many times.
 func TestCrowds(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
-	for _, target := range []string{MacOS, Linux} {
-		if target != Host() {
-			tasked(t, crowds, crowdsSpec, "crowds", target)
+	target := tested(t)
+	for _, each := range Targets {
+		if each != target {
+			tasked(t, crowds, crowdsSpec, "crowds", each)
 		}
 	}
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": crowds, "spec.sa": crowdsSpec}}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
-	code := tasked(t, crowds, crowdsSpec, "crowds", Host())
+	code := tasked(t, crowds, crowdsSpec, "crowds", target)
 	defer func(n int) { interp.Budget = n }(interp.Budget)
 	interp.Budget *= 100
 	compare(t, rand.New(rand.NewSource(7)), prog, prog.Fn("crowds"), code)
@@ -222,11 +219,9 @@ impl depths(kind: int, n: int) -> int:
 // A task that calls too deep ends the program as any other code does, and tasks
 // that wait for each other need no more than memory.
 func TestDepths(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "depths")
-	code := tasked(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", Host())
+	code := tasked(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", target)
 	if err := os.WriteFile(exe, code, 0o755); err != nil {
 		t.Fatal(err)
 	}

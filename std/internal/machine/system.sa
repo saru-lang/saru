@@ -35,7 +35,14 @@ impl wake(at: int, i: int):
 impl expect(queue: int, file: int, what: int, token: int) -> int:
     if linux:
         # Once for input or for room.
-        event = [0x40000001 if what == 0 else 0x40000004, token]
+        flags = 0x40000001 if what == 0 else 0x40000004
+        if x86:
+            # A token is below limit, and so its first bit is 0.
+            packed: List[u32] = [flags, token & 0xffffffff, (token & 0x7fffffffffffffff) >> 32]
+            if sysEpollCtlPacked(queue, 3, file, packed) == 0:
+                return 0
+            return sysEpollCtlPacked(queue, 1, file, packed)
+        event = [flags, token]
         # The queue may know the file from the last time.
         if sysEpollCtl(queue, 3, file, event) == 0:
             return 0
@@ -44,7 +51,10 @@ impl expect(queue: int, file: int, what: int, token: int) -> int:
 
 impl forget(queue: int, file: int, what: int):
     if linux:
-        done = sysEpollCtl(queue, 2, file, [])
+        if x86:
+            done = sysEpollCtlPacked(queue, 2, file, [])
+        else:
+            done = sysEpollCtl(queue, 2, file, [])
     else:
         done = sysKeventTell(queue, [file, drop + (filterIn if what == 0 else filterRoom), 0, 0], 1, 0, 0, 0)
 
@@ -66,14 +76,20 @@ impl events(queue: int, at: int, most: int, time: int) -> int:
     if n > most:
         return 0
     for i in range(n if n < 65536 else 65536):
-        put(at, i, get(at, each * i + each - 1))
+        if x86:
+            put(at, i, get(placeOf(at, 0) + 12 * i + 4, 0))
+        else:
+            put(at, i, get(at, each * i + each - 1))
     return n
 
 impl bell(queue: int) -> int:
     if linux:
         bell = sysEventfd2(0, 0x80800)
         # Each ring counts, so nobody has to read it.
-        done = sysEpollCtl(queue, 1, bell, [0x80000001, 0])
+        if x86:
+            done = sysEpollCtlPacked(queue, 1, bell, [0x80000001, 0, 0])
+        else:
+            done = sysEpollCtl(queue, 1, bell, [0x80000001, 0])
         return bell
     # One that user code rings, and that is quiet again when it was told of.
     done = sysKeventTell(queue, [0, 0x21fff6, 0, 0], 1, 0, 0, 0)

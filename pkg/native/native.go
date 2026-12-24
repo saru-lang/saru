@@ -89,8 +89,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	}
 	c.runtime()
 	for _, s := range c.order {
-		c.Label(c.texts[s])
-		c.Bytes(s)
+		c.Bytes(c.texts[s], s)
 	}
 	code, at, err := c.Finish()
 	for i := range c.marks {
@@ -175,6 +174,7 @@ func (c *Compiler) function(f *ir.Func) {
 	}
 	c.frame = int(area) + 8*c.slots
 	c.where = "fn " + f.Name
+	c.Align()
 	if c.Tasked {
 		need := c.need(f)
 		c.room[f.Name] = need

@@ -21,6 +21,7 @@ import (
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/pkg/verify"
+	"github.com/saru-lang/saru/pkg/x86"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -216,35 +217,46 @@ func open(prog *core.Program) []*core.Diagnostic {
 
 // The systems that programs are built for.
 const (
-	MacOS = core.MacOS
-	Linux = core.Linux
+	MacOS    = core.MacOS
+	Linux    = core.Linux
+	LinuxX86 = core.LinuxX86
 )
+
+// Targets lists them all.
+var Targets = core.Targets
 
 // Host is the system that a program is built for unless another is named.
 func Host() string {
-	if runtime.GOOS == "linux" {
-		return Linux
+	switch {
+	case runtime.GOOS != "linux":
+		return MacOS
+	case runtime.GOARCH == "amd64":
+		return LinuxX86
 	}
-	return MacOS
+	return Linux
 }
 
 func executable(prog *core.Program, f *core.Fn, checkMemory bool, target string) ([]byte, error) {
-	if target != MacOS && target != Linux {
-		return nil, fmt.Errorf("there is no target %s: name %s or %s", target, MacOS, Linux)
+	if !slices.Contains(Targets, target) {
+		return nil, fmt.Errorf("there is no target %s: name one of %s", target, strings.Join(Targets, ", "))
 	}
 	code, _, err := image(prog, f, native.Options{CheckMemory: checkMemory, Target: target})
 	return code, err
 }
 
 func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.Mark, error) {
-	m, err := arm64.Program(prog, f, o)
+	compile, machine := arm64.Program, elf.ARM64
+	if o.Target == LinuxX86 {
+		compile, machine = x86.Program, elf.X86
+	}
+	m, err := compile(prog, f, o)
 	if err != nil {
 		return nil, nil, err
 	}
-	if o.Target != MacOS {
-		return elf.Executable(m.Code), m.Marks, nil
+	if o.Target == MacOS {
+		return macho.Executable(m.Code, m.Needs), m.Marks, nil
 	}
-	return macho.Executable(m.Code, m.Needs), m.Marks, nil
+	return elf.Executable(m.Code, machine), m.Marks, nil
 }
 
 // proved gives a function of a package, or the one that runs a service, and nil

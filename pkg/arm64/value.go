@@ -194,7 +194,7 @@ func (c *compiler) Value(v *ir.Value) {
 		c.Out(v, func(d reg) { c.Sub(d, zr, c.In(v.Args[0], 16)) })
 	case ir.Repunit:
 		c.Out(v, func(d reg) {
-			c.Adr(17, c.Data(repunits))
+			c.Adr(17, c.Data(native.Repunits))
 			c.rrr(0xF8607800, d, 17, c.In(v.Args[0], 16)) // ldr from x17 + 8n
 		})
 	case ir.Low:

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
@@ -543,7 +542,7 @@ fn both(xs: List[int], i: int) -> Digit:
 		if d != nil {
 			t.Fatal(d)
 		}
-		list, err := native.Listing(prog, prog.Fn("run"), arm64.Traits.Limits)
+		list, err := native.Listing(prog, prog.Fn("run"), limits(Host()))
 		if err != nil {
 			t.Fatal(err)
 		}

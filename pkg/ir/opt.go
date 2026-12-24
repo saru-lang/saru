@@ -26,6 +26,9 @@ func Optimize(f *Func, limits Limits) {
 	b.gather()
 	b.narrow()
 	b.combine()
+	if limits.Loose {
+		b.plain()
+	}
 	b.sweep()
 	b.arrange()
 }

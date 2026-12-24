@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -316,12 +315,10 @@ const chatterSpec = "fn talks(kind: int, n: int) -> int:\n    ensure true\n"
 
 func program(t *testing.T, code, spec, fn string) string {
 	t.Helper()
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	exe := filepath.Join(t.TempDir(), fn)
-	for _, target := range []string{MacOS, Linux} {
-		if made := tasked(t, code, spec, fn, target); target == Host() {
+	for _, each := range Targets {
+		if made := tasked(t, code, spec, fn, each); each == target {
 			if err := os.WriteFile(exe, made, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -473,9 +470,9 @@ func TestNoChannelNoCode(t *testing.T) {
 	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = start half(n)\n    return t.wait()\n"
 	const loud = quiet + "fn unused():\n    out, inbox = channel[int](1)\n    r = out.send(1)\n"
 	const spec = "fn run(n: int) -> int:\n    ensure true\n"
-	for _, target := range []string{MacOS, Linux} {
-		if string(tasked(t, quiet, spec, "run", target)) != string(tasked(t, loud, spec, "run", target)) {
-			t.Errorf("a channel that nobody makes is in the program for %s", target)
+	for _, each := range Targets {
+		if string(tasked(t, quiet, spec, "run", each)) != string(tasked(t, loud, spec, "run", each)) {
+			t.Errorf("a channel that nobody makes is in the program for %s", each)
 		}
 	}
 }
@@ -486,10 +483,8 @@ func TestKeys(t *testing.T) {
 	if d != nil {
 		t.Fatal(d)
 	}
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
-	code, err := executable(prog, prog.Fn("audit"), true, Host())
+	target := tested(t)
+	code, err := executable(prog, prog.Fn("audit"), true, target)
 	if err != nil {
 		t.Fatal(err)
 	}

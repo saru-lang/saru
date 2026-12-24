@@ -106,6 +106,10 @@ func (c *Compiler) heapWords() int {
 	return heapWords + c.Extra
 }
 
+// ExtraAt says where the words of the processor are, counted from the state of
+// the heap.
+func (c *Compiler) ExtraAt() int { return c.heapWords() - c.Extra }
+
 func (c *Compiler) quit(label string, code int) {
 	c.Label(label)
 	c.Load(0, uint64(code))

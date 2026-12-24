@@ -8,28 +8,41 @@ import (
 
 const (
 	base   = 0x400000
-	page   = 0x10000 // the largest that Linux has on ARM64
+	page   = 0x10000 // the largest that Linux has on any processor
 	header = 64 + 2*56
 )
 
-// Executable wraps position-independent ARM64 code that begins at its entry.
-func Executable(code []byte) []byte {
+// Machine is the number of a processor.
+type Machine uint16
+
+const (
+	X86   Machine = 62
+	ARM64 Machine = 183
+)
+
+// Executable wraps position-independent code that begins at its entry.
+func Executable(code []byte, machine Machine) []byte {
+	start := header
+	if machine == X86 {
+		start = (header + 31) &^ 31 // the code has places that are multiples of 32
+	}
 	var b bytes.Buffer
 	put := func(vs ...any) {
 		for _, v := range vs {
 			_ = binary.Write(&b, binary.LittleEndian, v)
 		}
 	}
-	size := uint64(header + len(code))
+	size := uint64(start + len(code))
 	b.WriteString("\x7fELF\x02\x01\x01")
 	b.Write(make([]byte, 9))
-	// An executable for ARM64: its entry, its program headers, no sections.
-	put(uint16(2), uint16(183), uint32(1), uint64(base+header), uint64(64), uint64(0))
+	// An executable: its entry, its program headers, no sections.
+	put(uint16(2), uint16(machine), uint32(1), uint64(base+start), uint64(64), uint64(0))
 	put(uint32(0), uint16(64), uint16(56), uint16(2), uint16(0), uint16(0), uint16(0))
 	// The file itself, to read and to run.
 	put(uint32(1), uint32(5), uint64(0), uint64(base), uint64(base), size, size, uint64(page))
 	// A stack that holds no code.
 	put(uint32(0x6474E551), uint32(6), uint64(0), uint64(0), uint64(0), uint64(0), uint64(0), uint64(16))
+	b.Write(make([]byte, start-header))
 	b.Write(code)
 	return b.Bytes()
 }

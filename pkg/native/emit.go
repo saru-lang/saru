@@ -216,6 +216,14 @@ func (c *Compiler) Place(v *ir.Value) (Reg, bool) {
 	return none, false
 }
 
+// Slot gives the slot of the frame that a value has, if there is one.
+func (c *Compiler) Slot(v *ir.Value) (int, bool) {
+	if l := c.lives[v]; l != nil && l.root().reg == none && l.root().slot >= 0 {
+		return c.slotAt(l.root()), true
+	}
+	return 0, false
+}
+
 // Fused says that v only decides what the next instruction does, and has no
 // register.
 func (c *Compiler) Fused(v *ir.Value) bool { return c.fused[v] }

@@ -1,0 +1,527 @@
+package x86
+
+import (
+	"math/bits"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/native"
+)
+
+// The registers for vectors belong to the code in this file, from one
+// instruction of a program to the next: 0 to 10 for what a Lane computes, and
+// the others for sums. A constant is an operand in the program.
+
+const (
+	// below is how much of the stack a loop writes to without taking it.
+	below = 64
+	block = 32
+)
+
+// both gives sixteen bytes for each half of a register, as lookups want them.
+func both(s string) string { return s + s }
+
+func same(n int) string { return native.Ramp(n, 0, block) }
+
+var (
+	columns  = both("\x01\x02\x04\x08\x10\x20\x40\x80" + native.Ramp(255, 0, 8)) // no bit for what is not below 128
+	falling  = native.Ramp(64, -1, 64) + native.Ramp(0, 0, block)
+	leading  = native.Ramp(255, 0, block) + native.Ramp(0, 0, block)
+	pairs    = strings.Repeat("\x01\x00", block/2)
+	tens     = strings.Repeat("\x0a\x01", 8)
+	hundreds = strings.Repeat("\x64\x00\x01\x00", 4)
+	myriads  = strings.Repeat("\x10\x27\x00\x00\x00\x00\x00\x00", 2)
+	oneNaN   = strings.Repeat(word(ir.NaN), 4)
+
+	// What turns the halves of a number into floats, and what that adds to them.
+	lowHalf  = strings.Repeat(word(0x4330000000000000), 4)
+	highHalf = strings.Repeat(word(0x4530000080000000), 4)
+	bothOf   = strings.Repeat(word(0x4530000080100000), 4)
+)
+
+// lane computes on 32 bytes at once.
+type lane struct {
+	*compiler
+	v      *ir.Value
+	params []hw
+	loads  []hw
+	base   []hw // the registers with the addresses
+	next   hw   // the first that is free for what is computed on the way
+	at     hw   // how many rounds are done
+	size   vop  // v256, or 0 to compute on one element
+}
+
+func (c *compiler) data(s string) arg { return text(c.Data(s), 0) }
+
+// prepare puts all that stays the same in registers.
+func (c *compiler) prepare(v *ir.Value) *lane {
+	n := 1 + int(v.Imm)
+	l := &lane{compiler: c, v: v, at: home(reg(n + v.Size)), size: v256}
+	for i := range v.Size {
+		l.base = append(l.base, home(reg(n+i)))
+	}
+	every := every1
+	if v.Shift == 3 {
+		every = every8
+	}
+	for i := n + v.Size; i < len(v.Args); i++ {
+		x := c.arg(reg(i))
+		if x.reg != nothing {
+			c.vex(loadX, l.next, nothing, x)
+			x = in(l.next)
+		}
+		c.vex(every|v256, l.next, nothing, x)
+		l.params = append(l.params, l.next)
+		l.next++
+	}
+	for range l.base {
+		l.loads = append(l.loads, l.next)
+		l.next++
+	}
+	return l
+}
+
+// run gives the register with the result of x, or a constant. Those from t on
+// are free, as is the one behind all that a Lane may need.
+const behind hw = 11
+
+func (l *lane) run(x *ir.Lane, t hw) arg {
+	switch x.Op {
+	case ir.Load:
+		return in(l.loads[x.N])
+	case ir.Param:
+		return in(l.params[x.N])
+	case ir.Const:
+		return l.data(same(x.N))
+	}
+	op := func(o vop, d, n hw, m arg) { l.vex(o|v256, d, n, m) }
+	if x.Op == ir.Xor && x.Y.Op == ir.Const && x.Y.N == 255 {
+		if x.X.Op == ir.Ult {
+			return l.run(&ir.Lane{Op: ir.Ule, X: x.X.Y, Y: x.X.X}, t)
+		}
+		op(xorV, t, l.sure(l.run(x.X, t), t), l.data(same(255)))
+		return in(t)
+	}
+	p := l.sure(l.run(x.X, t), t)
+	if x.Op == ir.In {
+		l.vex(shift2|v256, 2, behind, in(p), 4)
+		op(andV, behind, behind, l.data(same(15)))
+		op(loadV, t+1, nothing, l.data(both(x.Table)))
+		op(lookup, t, t+1, in(p)) // which gives 0 for what is not below 128
+		op(loadV, t+1, nothing, l.data(columns))
+		op(lookup, behind, t+1, in(behind))
+		op(andV, t, t, in(behind))
+		op(sameB, t, t, in(behind))
+		return in(t)
+	}
+	q := l.run(x.Y, t+1)
+	switch x.Op {
+	case ir.Select:
+		r := l.sure(l.run(x.Z, t+2), t+2)
+		l.vex(pickB|v256, t, r, q, byte(p)<<4)
+	case ir.Ule:
+		op(minB, behind, p, q)
+		op(sameB, t, behind, in(p))
+	case ir.Ult:
+		// Not q <= p.
+		op(minB, behind, p, q)
+		op(sameB, t, behind, q)
+		op(xorV, t, t, l.data(same(255)))
+	default:
+		op(map[ir.Op]vop{ir.Add: addB, ir.Sub: subB, ir.And: andV, ir.Or: orV, ir.Xor: xorV, ir.Eq: sameB}[x.Op], t, p, q)
+	}
+	return in(t)
+}
+
+// sure gives a register with x, which is t if x is a constant.
+func (l *lane) sure(x arg, t hw) hw {
+	if x.reg == nothing {
+		l.vex(loadV|v256, t, nothing, x)
+		return t
+	}
+	return x.reg
+}
+
+// full reads 32 bytes at each address and so many behind it.
+func (l *lane) full(behind int) {
+	for i, b := range l.base {
+		l.vex(loadV|v256, l.loads[i], nothing, indexed(b, l.at, 0, behind))
+	}
+}
+
+// part reads as many bytes at each address as rcx says, which are at most 32,
+// and others after them. It never reads from a page that the wanted bytes are
+// not on.
+func (l *lane) part() {
+	for i, b := range l.base {
+		cross, done := l.Unique("cross"), l.Unique("done")
+		l.crossing(indexed(b, l.at, 0, 0), cross)
+		l.vex(loadV|v256, l.loads[i], nothing, indexed(b, l.at, 0, 0))
+		l.After(func() {
+			// Read the bytes that end with the last one, and move them.
+			l.Label(cross)
+			l.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
+			l.vex(loadV|v256, l.loads[i], nothing, indexed(r11, rcx, 0, -block))
+			l.vex(storeV|v256, l.loads[i], nothing, at(rsp, -below))
+			l.move(r11, in(rsp))
+			l.op(wide, sub, r11, in(rcx))
+			l.vex(loadV|v256, l.loads[i], nothing, at(r11, block-below))
+			l.B(done)
+		})
+		l.Label(done)
+	}
+}
+
+// crossing jumps if 32 bytes at an address are on two pages.
+func (c *compiler) crossing(from arg, to string) {
+	c.op(0, 0x8D, r11, from)
+	c.with(0, and, in(r11), 4095)
+	c.with(0, cmp, in(r11), 4096-block)
+	c.Bcond(native.Hi, to)
+}
+
+func (c *compiler) wide(v *ir.Value) {
+	switch v.Op {
+	case ir.Scan:
+		c.scan(v)
+	case ir.Map:
+		if v.Shift == 3 {
+			c.eights(v)
+		} else {
+			c.mapping(v)
+		}
+	case ir.Fill:
+		c.fill(v)
+	case ir.Fold:
+		c.fold(v)
+	case ir.Decimal:
+		c.decimal()
+	case ir.Mask:
+		c.mask(v)
+	}
+}
+
+func (c *compiler) scan(v *ir.Value) {
+	l := c.prepare(v)
+	// look leaves a bit for each byte in rcx, set where the search ends.
+	look := func() {
+		body, not := v.Lane, true
+		if body.Op == ir.Xor && body.Y.Op == ir.Const && body.Y.N == 255 {
+			body, not = body.X, false
+		}
+		c.vex(signs|v256, rcx, nothing, in(l.sure(l.run(body, l.next), l.next)))
+		if not {
+			c.with(0, xor, in(rcx), -1)
+		} else {
+			c.op(0, 0x85, rcx, in(rcx))
+		}
+	}
+	first := func(d hw) { c.op(pF3, 0x0FBC, d, in(rcx)) } // tzcnt
+	again, tail, found, end, done := c.Unique("scan"), c.Unique("tail"), c.Unique("found"), c.Unique("end"), c.Unique("done")
+	if v.Shift == 1 {
+		// Nobody has said that there is something to read at all addresses.
+		c.load(l.at, 0)
+		c.Label(again)
+		c.op(wide, cmp, l.at, in(rdi))
+		c.Bcond(native.Ge, end)
+		for _, b := range l.base {
+			c.crossing(indexed(b, l.at, 0, 0), end)
+		}
+		l.full(0)
+		look()
+		c.Bcond(native.Ne, found)
+		c.with(wide, add, in(l.at), block)
+		c.B(again)
+		c.Label(found)
+		first(rcx)
+		c.op(wide, add, l.at, in(rcx))
+		c.Label(end)
+		// It gets no further than it was to go, which is nowhere if that is
+		// below 0.
+		c.load(rcx, 0)
+		c.test(in(rdi))
+		c.op(wide, 0x0F48, rdi, in(rcx)) // cmovs
+		c.op(wide, cmp, rdi, in(l.at))
+		c.op(wide, 0x0F47, rdi, in(l.at)) // cmova
+		return
+	}
+	short, none, careful, last, more := c.Unique("short"), c.Unique("none"), c.Unique("careful"), c.Unique("last"), c.Unique("more")
+	c.with(wide, cmp, in(rdi), block)
+	c.Bcond(native.Lt, short)
+	for i, b := range l.base {
+		c.vex(loadV|v256, l.loads[i], nothing, at(b, 0))
+	}
+	look()
+	c.Bcond(native.Eq, more)
+	first(rdi)
+	c.After(func() {
+		// With fewer rounds than that, their number is as if it were the place
+		// of a byte that ends the search.
+		c.Label(short)
+		c.test(in(rdi))
+		c.Bcond(native.Le, none)
+		for i, b := range l.base {
+			c.crossing(at(b, 0), careful)
+			c.vex(loadV|v256, l.loads[i], nothing, at(b, 0))
+		}
+		c.Label(last)
+		look()
+		c.op(0, 0x0FAB, rdi, in(rcx)) // bts
+		first(rdi)
+		c.B(done)
+		c.Label(none)
+		c.load(rdi, 0)
+		c.B(done)
+		c.Label(careful)
+		c.load(l.at, 0)
+		c.move(rcx, in(rdi))
+		l.part()
+		c.B(last)
+
+		c.Label(more)
+		c.load(l.at, block)
+		c.Label(again)
+		c.op(wide, 0x8D, r11, at(l.at, block))
+		c.op(wide, cmp, r11, in(rdi))
+		c.Bcond(native.Gt, tail)
+		l.full(0)
+		look()
+		c.Bcond(native.Ne, found)
+		c.with(wide, add, in(l.at), block)
+		c.B(again)
+		c.Label(tail)
+		// The last bytes come with some that were looked at before.
+		c.op(wide, cmp, l.at, in(rdi))
+		c.Bcond(native.Ge, done)
+		c.op(wide, 0x8D, l.at, at(rdi, -block))
+		l.full(0)
+		look()
+		c.Bcond(native.Eq, done)
+		c.Label(found)
+		first(rcx)
+		c.op(wide, 0x8D, rdi, indexed(l.at, rcx, 0, 0))
+		c.B(done)
+	})
+	c.Label(done)
+}
+
+// mask leaves in rdi one bit for each of 64 rounds, or for as many as are left.
+func (c *compiler) mask(v *ir.Value) {
+	const kept = 12
+	l := c.prepare(v)
+	few, one, none, done := c.Unique("few"), c.Unique("one"), c.Unique("none"), c.Unique("done")
+	look := func(d hw) {
+		c.vex(signs|v256, d, nothing, in(l.sure(l.run(v.Lane, l.next), l.next)))
+	}
+	c.load(l.at, 0)
+	c.with(wide, cmp, in(rdi), 2*block)
+	c.Bcond(native.Lt, few)
+	l.full(0)
+	look(rcx)
+	l.full(block)
+	look(rdi)
+	c.op(wide, 0xC1, 4, in(rdi), block)
+	c.op(wide, or, rdi, in(rcx))
+	c.After(func() {
+		c.Label(few)
+		c.test(in(rdi))
+		c.Bcond(native.Le, none)
+		c.move(rcx, in(rdi))
+		c.with(wide, cmp, in(rdi), block)
+		c.Bcond(native.Le, one)
+		l.full(0)
+		look(rcx)
+		c.vex(load4, kept, nothing, in(rcx))
+		c.op(wide, 0x8D, rcx, at(rdi, -block))
+		c.load(l.at, block)
+		l.part()
+		look(rcx)
+		c.op(wide, 0xC1, 4, in(rcx), block)
+		c.vex(storeX&^vW, kept, nothing, in(r11))
+		c.op(wide, or, rcx, in(r11))
+		c.vex(cutX, rdi, rdi, in(rcx))
+		c.B(done)
+		c.Label(one)
+		l.part()
+		look(rcx)
+		c.vex(cutX, rdi, rdi, in(rcx))
+		c.B(done)
+		c.Label(none)
+		c.load(rdi, 0)
+		c.B(done)
+	})
+	c.Label(done)
+}
+
+// decimal adds up pairs of digits, pairs of those, and so on. A digit may be any
+// byte, and no sum on the way is too large for its place.
+func (c *compiler) decimal() {
+	cross, done := c.Unique("cross"), c.Unique("done")
+	c.op(0, 0x8D, r11, indexed(rsi, rdi, 0, -1))
+	c.with(0, and, in(r11), 4095)
+	c.with(0, cmp, in(r11), 15)
+	c.Bcond(native.Lo, cross)
+	c.op(wide, 0x8D, r11, c.data(native.LastOnes))
+	c.vex(loadV, 0, nothing, indexed(rsi, rdi, 0, -16))
+	c.vex(andV, 0, 0, indexed(r11, rdi, 0, 0))
+	c.After(func() {
+		c.Label(cross)
+		c.op(wide, 0x8D, r11, c.data(native.MovedUp))
+		c.vex(loadV, 0, nothing, at(rsi, 0))
+		c.vex(lookup, 0, 0, indexed(r11, rdi, 0, 0))
+		c.B(done)
+	})
+	c.Label(done)
+	c.vex(pairs1, 0, 0, c.data(tens))
+	c.vex(pairs2, 0, 0, c.data(hundreds))
+	c.vex(mul4, 1, 0, c.data(myriads))
+	c.vex(shift8, 2, 0, in(0), 32)
+	c.vex(add8, 0, 0, in(1))
+	c.vex(storeX, 0, nothing, in(r11))
+	c.vex(take8, 0, nothing, in(rdi), 1)
+	c.op(wide, 0x69, r11, in(r11), small(100000000)...)
+	c.op(wide, add, rdi, in(r11))
+}
+
+func (c *compiler) fill(v *ir.Value) {
+	again := c.Unique("fill")
+	c.vex(loadX, 0, nothing, in(rdx))
+	c.vex(map[int64]vop{1: every1, 2: every2, 4: every4, 8: every8}[v.Imm]|v256, 0, nothing, in(0))
+	if v.Imm > 1 {
+		c.op(wide, 0xC1, 4, in(rdi), byte(bits.TrailingZeros(uint(v.Imm))))
+	}
+	c.Label(again)
+	c.vex(storeV|v256, 0, nothing, at(rsi, 0))
+	c.with(wide, add, in(rsi), block)
+	c.with(wide, sub, in(rdi), block)
+	c.Bcond(native.Gt, again)
+}
+
+func (c *compiler) mapping(v *ir.Value) {
+	l := c.prepare(v)
+	again, tail, end := c.Unique("map"), c.Unique("tail"), c.Unique("end")
+	put := func() {
+		r := l.sure(l.run(v.Lane, l.next), l.next)
+		c.vex(storeV|v256, r, nothing, indexed(rsi, l.at, 0, 0))
+	}
+	c.load(l.at, 0)
+	c.with(wide, cmp, in(rdi), block)
+	c.Bcond(native.Lt, tail)
+	c.Label(again)
+	l.full(0)
+	put()
+	c.with(wide, add, in(l.at), block)
+	c.op(wide, 0x8D, r11, at(l.at, block))
+	c.op(wide, cmp, r11, in(rdi))
+	c.Bcond(native.Le, again)
+	c.Label(tail)
+	c.move(rcx, in(rdi))
+	c.op(wide, sub, rcx, in(l.at))
+	c.Bcond(native.Le, end)
+	l.part()
+	put()
+	c.Label(end)
+}
+
+// fold adds up bytes, 64 in a round. If each sum is added up too, a byte counts
+// as often as there are sums from its own on, and all that was there before a
+// round counts 64 times.
+func (c *compiler) fold(v *ir.Value) {
+	const plain, weighted, before, spare = 12, 13, 14, 15
+	l := c.prepare(v)
+	twice := v.Shift == 1
+	big, again, small, end := c.Unique("big"), c.Unique("again"), c.Unique("small"), c.Unique("end")
+	zeros := c.data(same(0))
+	// sum adds the four numbers in x to a register.
+	sum := func(to, x hw) {
+		c.vex(upper, x, nothing, in(spare), 1)
+		c.vex(add8, x, x, in(spare))
+		c.vex(storeX, x, nothing, in(r11))
+		c.op(wide, add, to, in(r11))
+		c.vex(take8, x, nothing, in(r11), 1)
+		c.op(wide, add, to, in(r11))
+	}
+	// widen makes four numbers of eight.
+	widen := func(x hw) {
+		c.vex(shift8|v256, 2, spare, in(x), 32)
+		c.vex(andV|v256, x, x, c.data(strings.Repeat(word(1<<32-1), 4)))
+		c.vex(add8|v256, x, x, in(spare))
+	}
+	c.load(l.at, 0)
+	c.with(wide, cmp, in(rdi), 2*block)
+	c.Bcond(native.Lt, small)
+	c.Label(big)
+	// The sums with weights have 32 bits, which is enough for so many rounds.
+	c.move(rcx, in(rdi))
+	c.op(wide, 0xC1, 5, in(rcx), 6)
+	c.load(r11, 16384)
+	c.op(wide, cmp, rcx, in(r11))
+	c.op(wide, 0x0F47, rcx, in(r11)) // cmova
+	c.move(r11, in(rcx))
+	c.op(wide, 0xC1, 4, in(r11), 6)
+	c.op(wide, sub, rdi, in(r11))
+	if twice {
+		c.op(wide, 0x0FAF, r11, in(rsi))
+		c.op(wide, add, rdx, in(r11))
+	}
+	for x := hw(plain); x <= before; x++ {
+		c.vex(xorV, x, x, in(x))
+	}
+	c.Label(again)
+	if twice {
+		c.vex(add8|v256, before, before, in(plain))
+	}
+	for i := range 2 {
+		l.full(block * i)
+		r := l.sure(l.run(v.Lane, l.next), l.next)
+		if twice {
+			c.vex(pairs1|v256, spare, r, text(c.Data(falling), block*i))
+			c.vex(pairs2|v256, spare, spare, c.data(pairs))
+			c.vex(add4|v256, weighted, weighted, in(spare))
+		}
+		c.vex(sumB|v256, spare, r, zeros)
+		c.vex(add8|v256, plain, plain, in(spare))
+	}
+	c.with(wide, add, in(l.at), 2*block)
+	c.with(wide, sub, in(rcx), 1)
+	c.Bcond(native.Ne, again)
+	if twice {
+		widen(weighted)
+		c.vex(shift8|v256, 6, before, in(before), 6) // times 64
+		c.vex(add8|v256, weighted, weighted, in(before))
+		sum(rdx, weighted)
+	}
+	sum(rsi, plain)
+	c.with(wide, cmp, in(rdi), 2*block)
+	c.Bcond(native.Ge, big)
+	c.Label(small)
+	c.test(in(rdi))
+	c.Bcond(native.Le, end)
+	c.load(rcx, block)
+	c.op(wide, cmp, rdi, in(rcx))
+	c.op(wide, 0x0F4C, rcx, in(rdi)) // cmovl
+	l.part()
+	r := l.sure(l.run(v.Lane, l.next), l.next)
+	c.op(wide, 0x8D, r11, text(c.Data(leading), block))
+	c.op(wide, sub, r11, in(rcx))
+	c.vex(andV|v256, plain, r, at(r11, 0))
+	if twice {
+		c.op(wide, 0x8D, r11, text(c.Data(falling), 2*block))
+		c.op(wide, sub, r11, in(rcx))
+		c.vex(pairs1|v256, weighted, plain, at(r11, 0))
+		c.vex(pairs2|v256, weighted, weighted, c.data(pairs))
+		widen(weighted)
+		sum(rdx, weighted)
+		c.move(r11, in(rcx))
+		c.op(wide, 0x0FAF, r11, in(rsi))
+		c.op(wide, add, rdx, in(r11))
+	}
+	c.vex(sumB|v256, plain, plain, zeros)
+	sum(rsi, plain)
+	c.op(wide, add, l.at, in(rcx))
+	c.op(wide, sub, rdi, in(rcx))
+	c.B(small)
+	c.Label(end)
+	c.move(rdi, in(rsi))
+	c.move(rsi, in(rdx))
+}

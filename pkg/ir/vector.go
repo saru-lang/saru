@@ -271,17 +271,18 @@ func (l *lanes) node(op Op, x, y *Lane) *Lane {
 func constant(n int64) *Lane { return &Lane{Op: Const, N: int(n & 255)} }
 
 // Limits say how far a processor goes with loops that work on several elements
-// at once.
+// at once, and what else the code has to know of it.
 type Limits struct {
-	Reach   int // the bytes that it computes at once
-	Bytes   int // how many registers a Lane over bytes may take
-	Words   int // the same for elements of eight bytes
-	General int // how many words a loop may keep apart from that, such as addresses
+	Reach   int  // the bytes that it computes at once
+	Bytes   int  // how many registers a Lane over bytes may take
+	Words   int  // the same for elements of eight bytes
+	General int  // how many words a loop may keep apart from that, such as addresses
+	Loose   bool // operations on floats give a NaN other bits than was promised
 }
 
 // fits says that there are enough registers for all that body needs at once:
 // its constants, its arguments, and what is computed on the way. The loop has
-// so many words besides the addresses that it reads from.
+// so many words besides the addresses that it reads from, and counts in one more.
 func (l *lanes) fits(body *Lane, words int) bool {
 	constants := map[int]bool{}
 	tables := 0
@@ -302,7 +303,7 @@ func (l *lanes) fits(body *Lane, words int) bool {
 		return max(2, depth(x.X), 1+depth(x.Y), 2+depth(x.Z))
 	}
 	n := depth(body)
-	return l.size <= 40 && n+tables+len(constants)+len(l.bases)+len(l.params) <= l.limits.Bytes && len(l.bases)+len(l.params) <= 8 && words+len(l.bases) <= l.limits.General
+	return l.size <= 40 && n+tables+len(constants)+len(l.bases)+len(l.params) <= l.limits.Bytes && len(l.bases)+len(l.params) <= 8 && 1+words+len(l.bases) <= l.limits.General
 }
 
 func (v *Value) complete() bool {

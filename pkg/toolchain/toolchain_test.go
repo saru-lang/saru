@@ -8,13 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
@@ -1216,9 +1214,7 @@ func TestUnmetLawIsTried(t *testing.T) {
 // The profile has to name the line that takes the time, even when the loop it
 // is in was rewritten.
 func TestPerfFindsTheSlowLine(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	hosted(t)
 	dir := write(t, map[string]string{
 		"spec.sa": `fn work(n: int) -> r: int:
     require 0 <= n <= 1000
@@ -1459,9 +1455,7 @@ func reachable(o *verify.Obligation) bool {
 }
 
 func TestMachineCodeAgreesWithInterpreter(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	files := map[string]string{
 		"spec.sa": `
 fn ops(a: int, b: int) -> int:
@@ -1560,11 +1554,11 @@ impl kept(n: int, step: int) -> List[int]:
 				continue
 			}
 			if f.Name == "floats" {
-				if list, err := native.Listing(prog, f, arm64.Traits.Limits); err != nil || strings.Count(list, "= map") != 8 {
+				if list, err := native.Listing(prog, f, limits(target)); err != nil || strings.Count(list, "= map") != 8 {
 					t.Errorf("%d loops of floats run two rounds at a time, not 8: %v", strings.Count(list, "= map"), err)
 				}
 			}
-			code, err := executable(prog, f, true, Host())
+			code, err := executable(prog, f, true, target)
 			if errors.Is(err, nil) {
 				compare(t, r, prog, f, code)
 			} else if f.Name != "find" { // what it requires is no check at run time
@@ -1642,9 +1636,7 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 // Programs that read and write bytes, run as machine code on inputs pieced
 // together from the literals of their specs.
 func TestProgramsAgreeWithSpecs(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
@@ -1653,7 +1645,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 				t.Fatal(d)
 			}
 			f := prog.Fn(name)
-			code, err := executable(prog, f, true, Host())
+			code, err := executable(prog, f, true, target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1690,9 +1682,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 }
 
 func TestStackEndsCleanly(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	dir := write(t, map[string]string{
 		"spec.sa": `fn same(n: int) -> int:
     require n >= 0
@@ -1706,7 +1696,7 @@ func TestStackEndsCleanly(t *testing.T) {
     return m + 1`,
 	})
 	exe := filepath.Join(dir, "same")
-	if r, err := Build(dir, "same", exe, false, Host()); err != nil || !r.OK {
+	if r, err := Build(dir, "same", exe, false, target); err != nil || !r.OK {
 		t.Fatal(err, r)
 	}
 	if out, err := exec.Command(exe, "10000").Output(); err != nil || string(out) != "10000\n" {

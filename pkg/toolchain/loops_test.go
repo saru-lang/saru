@@ -7,11 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
@@ -251,9 +249,7 @@ var loops = []struct {
 }
 
 func TestWideLoops(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	impl, spec := "use std.strconv\n", ""
 	for _, l := range loops {
 		impl += "impl " + l.name + "(s: Bytes) -> Bytes:\n    mut out: Bytes = []" + l.code + "\n    return out\n"
@@ -266,14 +262,14 @@ func TestWideLoops(t *testing.T) {
 	for _, l := range loops {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
-			list, err := native.Listing(prog, prog.Fn(l.name), arm64.Traits.Limits)
+			list, err := native.Listing(prog, prog.Fn(l.name), limits(target))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(list, "= "+l.op+" ") {
 				t.Errorf("the loop does not become a %s:\n%s", l.op, list)
 			}
-			code, err := executable(prog, prog.Fn(l.name), true, Host())
+			code, err := executable(prog, prog.Fn(l.name), true, target)
 			if err != nil {
 				t.Fatal(err)
 			}

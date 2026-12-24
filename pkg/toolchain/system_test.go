@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -309,9 +308,7 @@ func freePort(t *testing.T) string {
 }
 
 func TestSystem(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	// Without tasks and with them, where some functions have another in their
 	// place.
 	plain := strings.Replace(calls, "nap = start others()", "nap = others()", 1)
@@ -324,12 +321,12 @@ func TestSystem(t *testing.T) {
 			if d != nil {
 				t.Fatal(d)
 			}
-			for _, target := range []string{MacOS, Linux} {
-				code, err := executable(prog, prog.Fn("calls"), true, target)
+			for _, each := range Targets {
+				code, err := executable(prog, prog.Fn("calls"), true, each)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if target != Host() {
+				if each != target {
 					continue
 				}
 				if err := os.WriteFile(exe, code, 0o755); err != nil {
@@ -383,8 +380,8 @@ func TestDeclarations(t *testing.T) {
 		"a bool":              {"extern fn f(a: bool) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
 		"a list as a result":  {"extern fn f() -> Bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
 		"types":               {"extern fn f[T](a: int) -> int:\n    linux-arm64 = 3\n", "the system, which knows no types"},
-		"another constant":    {"extern const windows\n", "linux and channels are the only constants"},
-		"the constant twice":  {"extern const linux\nextern const linux\n", "linux and channels are the only constants"},
+		"another constant":    {"extern const windows\n", "linux, x86 and channels are the only constants"},
+		"the constant twice":  {"extern const linux\nextern const linux\n", "linux, x86 and channels are the only constants"},
 	} {
 		_, d := load(c.source + use)
 		if d == nil || !strings.Contains(d.Error(), c.want) {

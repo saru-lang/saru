@@ -479,12 +479,13 @@ type Fn struct {
 
 // The targets that programs are built for: a system and a processor.
 const (
-	MacOS = "macos-arm64"
-	Linux = "linux-arm64"
+	MacOS    = "macos-arm64"
+	Linux    = "linux-arm64"
+	LinuxX86 = "linux-x86-64"
 )
 
 // Targets lists them all.
-var Targets = []string{MacOS, Linux}
+var Targets = []string{MacOS, Linux, LinuxX86}
 
 // Entry is where the system takes a call: the number of a system call, or the
 // name of a function of the system's library.
@@ -497,12 +498,13 @@ type Entry struct {
 // a channel. A proof knows nothing of them, so what is proved holds either way.
 const (
 	OnLinux      = "linux"
+	OnX86        = "x86"
 	WithChannels = "channels"
 )
 
 // Settled says that e is one of these.
 func (e *Expr) Settled() bool {
-	return e.Kind == Truth && (e.Name == OnLinux || e.Name == WithChannels)
+	return e.Kind == Truth && (e.Name == OnLinux || e.Name == OnX86 || e.Name == WithChannels)
 }
 
 // Output is the parameter whose final value is the function's result, when it

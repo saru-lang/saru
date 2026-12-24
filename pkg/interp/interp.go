@@ -91,7 +91,7 @@ func pure(e *core.Expr, a []*Value) *Value {
 	case core.Num:
 		return number(e.Num)
 	case core.Truth:
-		return BoolValue(e.Name == "True" || e.Name == core.OnLinux && runtime.GOOS == "linux")
+		return BoolValue(e.Name == "True" || e.Name == core.OnLinux && runtime.GOOS == "linux" || e.Name == core.OnX86 && runtime.GOARCH == "amd64")
 	case core.Text:
 		return TextValue(e.Name)
 	case core.Neg:

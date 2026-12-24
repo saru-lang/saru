@@ -1784,6 +1784,7 @@ const (
 	ExitPrecondition = 3
 	ExitNoMemory     = 4
 	ExitNoStack      = 5
+	ExitProcessor    = 8 // it is too old
 	ExitLeak         = 9
 )
 

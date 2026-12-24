@@ -93,12 +93,13 @@ const (
 	FLe
 	FNaN  // whether Args[0] is NaN
 	Trunc // the number that a float has before its point
+	Plain // Args[0], where every NaN is the one that operations give
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
 	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "udiv", "umod", "start", "machine",
-	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc"}
+	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain"}
 
 // Place is a statement of a function in the program text.
 type Place struct {
@@ -423,7 +424,7 @@ func compute(op Op, x, y int64) (int64, bool) {
 func (v *Value) Tests() bool { return v.Op >= Eq && v.Op <= In || v.Op >= FLt && v.Op <= FNaN }
 
 // Float says that an instruction gives a float.
-func (v *Value) Float() bool { return v.Op >= FAdd && v.Op <= FOf }
+func (v *Value) Float() bool { return v.Op >= FAdd && v.Op <= FOf || v.Op == Plain }
 
 // TakesFloats says that all operands of an instruction are floats.
 func (v *Value) TakesFloats() bool { return v.Op >= FAdd && v.Op != FOf }

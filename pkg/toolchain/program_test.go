@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,14 +20,12 @@ import (
 // leak ends the program with a code of its own.
 func tool(t *testing.T, dir string) string {
 	t.Helper()
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	prog, d := frontend.Load(&frontend.Package{Files: load(t, dir)}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Services[0].Run, true, Host())
+	code, err := executable(prog, prog.Services[0].Run, true, target)
 	if err != nil {
 		t.Fatal(err)
 	}

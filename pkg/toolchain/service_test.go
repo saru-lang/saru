@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -151,15 +150,13 @@ func answer(status, body string) string {
 
 func serveShop(t *testing.T) *server {
 	t.Helper()
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/shop")}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
 	// Freed memory is spoiled, so that using it shows.
-	code, err := executable(prog, prog.Services[0].Run, true, Host())
+	code, err := executable(prog, prog.Services[0].Run, true, target)
 	if err != nil {
 		t.Fatal(err)
 	}

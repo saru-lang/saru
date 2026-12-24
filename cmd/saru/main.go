@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/saru-lang/saru/pkg/packages"
@@ -103,7 +104,7 @@ func run(args []string) error {
 	case "build":
 		out := flags.String("o", "", "the executable to write")
 		memory := flags.Bool("check-memory", false, spoil)
-		target := flags.String("target", toolchain.Host(), "the system to build for: "+toolchain.MacOS+" or "+toolchain.Linux)
+		target := flags.String("target", toolchain.Host(), "the system to build for: "+strings.Join(toolchain.Targets, ", "))
 		rest, err := parse(2, 2)
 		if err != nil {
 			return err

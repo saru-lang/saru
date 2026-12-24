@@ -1,5 +1,21 @@
 package toolchain
 
+import (
+	"errors"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/std"
+)
+
 // floats uses every operation on floats, more of them at once than there are
 // registers, in memory, across calls and in recursion.
 const floats = `
@@ -158,3 +174,160 @@ fn ifSmall(x: float) -> float:
         y = x + 0.3
     return y
 `
+
+// odds takes the bits of floats and gives those of what each operation makes of
+// them, alone, through a choice, a loop, a field and memory, and in vectors.
+const odds = `
+type Kept(x: float, y: float)
+fn chosen(a: float, b: float, c: float) -> float:
+    mut out = a * b
+    if a < c:
+        out = b
+    elif c < b:
+        out = c - a
+    return out
+impl odds(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    mut fs: List[float] = []
+    for i in range(len(xs)):
+        fs.push(float.ofBits(xs[i]))
+    for i in range(len(fs)):
+        x = fs[i]
+        out.push(float.bits(x))
+        out.push(float.bits(-x))
+        out.push(float.bits(float.abs(x)))
+        out.push(float.bits(float.sqrt(x)))
+        out.push(float.bits(float.floor(x)))
+        out.push(float.bits(float.ceil(x)))
+        out.push(float.bits(-(x + 1.0)))
+        out.push(float.bits(float.abs(x * 0.5)))
+        out.push(float.trunc(x))
+        mut run = x
+        for j in range(len(fs)):
+            y = fs[j]
+            out.push(float.bits(x + y))
+            out.push(float.bits(x - y))
+            out.push(float.bits(x * y))
+            out.push(float.bits(x / y))
+            out.push(float.bits(float.fma(x, y, fs[(i + j) % len(fs)])))
+            out.push(float.bits(float.fma(1.5, x, y)))
+            out.push(float.bits(chosen(x, y, 2.0)))
+            out.push(float.bits(chosen(1.0, x, y)))
+            mut kept = Kept(x, x - y)
+            if y < x:
+                kept.x = y / x
+            out.push(float.bits(kept.x))
+            out.push(float.bits(kept.y))
+            out.push((1 if x < y else 0) + (2 if x <= y else 0) + (4 if x == y else 0) + (8 if float.isNan(x + y) else 0))
+            if j % 3 == 1:
+                run = run + y
+            elif j % 3 == 2:
+                run = -run
+            out.push(float.bits(run))
+    for shift in range(0 if len(fs) == 0 else len(fs)):
+        mut a: List[float] = []
+        for i in range(len(fs)):
+            a.push(fs[(i + shift) % len(fs)])
+        mut b = a.clone()
+        for i in range(len(b)):
+            b[i] = a[i] * fs[i] + 1.0
+        for i in range(len(b)):
+            out.push(float.bits(b[i]))
+        for i in range(len(b)):
+            b[i] = a[i]
+        for i in range(len(b)):
+            b[i] = -(a[i] - fs[i])
+        for i in range(len(b)):
+            out.push(float.bits(b[i]))
+        for i in range(len(b)):
+            b[i] = float.fma(a[i], fs[i], b[i])
+        for i in range(len(b)):
+            out.push(float.bits(b[i]))
+        for i in range(len(b)):
+            mut z = fs[i]
+            if a[i] < fs[i]:
+                z = float.sqrt(a[i])
+            b[i] = z
+        for i in range(len(b)):
+            out.push(float.bits(b[i]))
+        for i in range(len(b)):
+            b[i] = float.abs(float.floor(a[i] / 3.0))
+        for i in range(len(b)):
+            out.push(float.bits(b[i]))
+    return out
+`
+
+// A NaN that an operation gives has the same bits everywhere, and one that is
+// only passed on keeps its own.
+func TestBitsOfFloats(t *testing.T) {
+	target := tested(t)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": odds, "spec.sa": "fn odds(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n"}}, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	code, err := executable(prog, prog.Fn("odds"), true, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "odds")
+	if err := os.WriteFile(exe, code, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer func(n int) { interp.Budget = n }(interp.Budget)
+	interp.Budget *= 100
+	least := math.MinInt64
+	var given []int64
+	var args []string
+	for _, n := range []int{
+		0, least, // the two zeros
+		0x3FF0000000000000, 0x4004000000000000, -0x3FFC000000000000,
+		1, least + 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, // the smallest
+		0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000, least + 0x7FF0000000000000, // the largest, and more
+		0x7FF8000000000000, least + 0x7FF8000000000000, 0x7FF8000000000123, 0x7FF0000000000001, -1, // none
+		0x43DFFFFFFFFFFFFF, 0x43E0000000000000, least + 0x43E0000000000000, // around the largest int
+		0x3FDFFFFFFFFFFFFF, 0x3FE0000000000000, 0x4330000000000001,
+	} {
+		given = append(given, int64(n))
+		args = append(args, strconv.Itoa(n))
+	}
+	want, err := interp.Run(prog, prog.Fn("odds"), []*interp.Value{interp.ListValue(given...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := output(t, exe, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(out)
+	if len(got) != len(want.Parts) {
+		t.Fatalf("%d numbers, not %d", len(got), len(want.Parts))
+	}
+	for i, w := range want.Parts {
+		if n, _ := strconv.ParseInt(got[i], 10, 64); got[i] != w.String() {
+			m, _ := strconv.ParseInt(w.String(), 10, 64)
+			t.Errorf("number %d is %x, not %x", i, uint64(n), uint64(m))
+		}
+	}
+}
+
+// What an old processor lacks is found before anything else happens. An
+// emulator takes the name of one from its environment.
+func TestOldProcessor(t *testing.T) {
+	if tested(t) != LinuxX86 {
+		t.Skip("programs for ARM64 run on all of them")
+	}
+	exe := filepath.Join(t.TempDir(), "same")
+	code := tasked(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n", "same", LinuxX86)
+	if err := os.WriteFile(exe, code, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QEMU_CPU", "Nehalem")
+	out, err := output(t, exe, "5")
+	if err == nil && out == "5\n" {
+		t.Skip("this processor is not emulated")
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != ir.ExitProcessor || !strings.HasPrefix(out, "this processor is too old") {
+		t.Errorf("got %q, %v", out, err)
+	}
+}

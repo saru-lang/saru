@@ -2,12 +2,12 @@ package arm64
 
 import (
 	"cmp"
-	"encoding/binary"
 	"math/bits"
 	"slices"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/native"
 )
 
 // The vector registers belong to the code in this file, from one instruction
@@ -34,38 +34,14 @@ const (
 	quad  = 0x3DC00000 // from n
 )
 
-// ones gives the numbers 0, 1, 11, 111 and so on.
-func ones() string {
-	var b []byte
-	n := uint64(0)
-	for range 17 {
-		b = binary.LittleEndian.AppendUint64(b, n)
-		n = n*10 + 1
-	}
-	return string(b)
-}
-
-func ramp(from, step, n int) string {
-	var b strings.Builder
-	for i := range n {
-		b.WriteByte(byte(from + i*step))
-	}
-	return b.String()
-}
-
 var (
-	shifted  = ramp(0, 1, 16) + ramp(128, 0, 16) // lookups past the end give 0
-	masks    = ramp(255, 0, 16) + ramp(0, 0, 16)
 	eight    = "\x01\x02\x04\x08\x10\x20\x40\x80\x01\x02\x04\x08\x10\x20\x40\x80"
 	tens     = strings.Repeat("\x0a\x01", 8)
 	hundreds = strings.Repeat("\x64\x00\x01\x00", 4)
 	myriads  = strings.Repeat("\x10\x27\x00\x00\x01\x00\x00\x00", 2)
-	lastOnes = ramp(0, 0, 16) + ramp(255, 0, 16)
-	movedUp  = ramp(128, 0, 16) + ramp(0, 1, 16)
-	repunits = ones()
-	nibble   = ramp(15, 0, 16)
-	columns  = "\x01\x02\x04\x08\x10\x20\x40\x80" + ramp(0, 0, 8)
-	weights  = ramp(64, -1, 64)
+	nibble   = native.Ramp(15, 0, 16)
+	columns  = "\x01\x02\x04\x08\x10\x20\x40\x80" + native.Ramp(0, 0, 8)
+	weights  = native.Ramp(64, -1, 64)
 )
 
 func (a *asm) movi(d reg, n int) {
@@ -94,7 +70,7 @@ type lane struct {
 func fixed(x *ir.Lane) []string {
 	switch x.Op {
 	case ir.Const:
-		return []string{ramp(x.N, 0, 16)}
+		return []string{native.Ramp(x.N, 0, 16)}
 	case ir.In:
 		return []string{x.Table, columns, nibble}
 	}
@@ -113,7 +89,7 @@ func wants(v *ir.Value) []string {
 }
 
 func (c *compiler) splat(d reg, s string) {
-	if s == ramp(int(s[0]), 0, 16) {
+	if s == native.Ramp(int(s[0]), 0, 16) {
 		c.movi(d, int(s[0]))
 		return
 	}
@@ -232,7 +208,7 @@ func (l *lane) run(x *ir.Lane, t reg) reg {
 	case ir.Param:
 		return l.params[x.N]
 	case ir.Const:
-		return l.tables[ramp(x.N, 0, 16)]
+		return l.tables[native.Ramp(x.N, 0, 16)]
 	}
 	p := l.run(x.X, t)
 	if x.Op == ir.Xor && x.Y.Op == ir.Const && x.Y.N == 255 {
@@ -284,7 +260,7 @@ func (l *lane) part() {
 			l.Label(cross)
 			l.Add(16, 16, 17)
 			l.near(loadQ, l.loads[i], 16, -16)
-			l.Adr(15, l.Data(shifted))
+			l.Adr(15, l.Data(native.MovedDown))
 			l.Addi(15, 15, 16)
 			l.Sub(15, 15, 17)
 			l.one(quad, 12, 15)
@@ -502,13 +478,13 @@ func (c *compiler) decimal(v *ir.Value) {
 	c.Cmpi(16, 15)
 	c.Bcond(lo, cross)
 	c.near(loadQ, 12, 17, -16)
-	c.Adr(16, c.Data(lastOnes))
+	c.Adr(16, c.Data(native.LastOnes))
 	c.rrr(readQ, 13, 16, 0)
 	c.rrr(andV, 12, 12, 13)
 	c.After(func() {
 		c.Label(cross)
 		c.one(quad, 12, 1)
-		c.Adr(16, c.Data(movedUp))
+		c.Adr(16, c.Data(native.MovedUp))
 		c.rrr(readQ, 13, 16, 0)
 		c.rrr(tblB, 12, 12, 13)
 		c.B(done)
@@ -632,13 +608,13 @@ func (c *compiler) fold(v *ir.Value) {
 	c.smaller(17, 0)
 	l.part()
 	r := l.run(v.Lane, l.next)
-	c.Adr(16, c.Data(masks))
+	c.Adr(16, c.Data(native.FirstOnes))
 	c.Addi(16, 16, 16)
 	c.Sub(16, 16, 17)
 	c.one(quad, 12, 16)
 	c.rrr(andV, 12, 12, r)
 	if twice {
-		c.Adr(16, c.Data(shifted))
+		c.Adr(16, c.Data(native.MovedDown))
 		c.one(quad, 14, 16)
 		c.dup(13, 17)
 		c.rrr(subB, 13, 13, 14)

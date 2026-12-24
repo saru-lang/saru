@@ -265,8 +265,12 @@ func (a *asm) Word(n uint64) { a.emit(uint32(n)); a.emit(uint32(n >> 32)) }
 // Here is the number of the next instruction.
 func (a *asm) Here() int { return len(a.code) }
 
+// Align has nothing to do: all instructions have the same size.
+func (a *asm) Align() {}
+
 // Bytes places data between functions, aligned to an instruction.
-func (a *asm) Bytes(s string) {
+func (a *asm) Bytes(label, s string) {
+	a.Label(label)
 	for len(s)%4 != 0 {
 		s += "\x00"
 	}

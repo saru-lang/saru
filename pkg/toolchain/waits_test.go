@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,21 +110,19 @@ impl waits(kind: int, a: int, b: int) -> int:
 `
 
 func TestWaits(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("programs run on ARM64 only")
-	}
+	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "waits")
 	files := map[string]string{"a.sa": waits, "spec.sa": "fn waits(kind: int, a: int, b: int) -> int:\n    ensure true\n"}
-	for _, target := range []string{MacOS, Linux} {
+	for _, each := range Targets {
 		prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}
-		code, err := executable(prog, prog.Fn("waits"), true, target)
+		code, err := executable(prog, prog.Fn("waits"), true, each)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if target != Host() {
+		if each != target {
 			continue
 		}
 		if err := os.WriteFile(exe, code, 0o755); err != nil {

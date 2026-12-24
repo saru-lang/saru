@@ -111,8 +111,9 @@ type Instructions interface {
 	// with the way to turn such a place into a distance from its start.
 	Here() int
 	Finish() (code []byte, at func(int) int, err error)
-	Word(n uint64)     // 8 bytes that are data, ahead of a function
-	Bytes(data string) // between functions
+	Word(n uint64)            // 8 bytes that are data, ahead of a function
+	Bytes(label, data string) // between functions
+	Align()                   // comes ahead of a function, for processors that like them in some places
 
 	B(to string)
 	Bl(to string)
@@ -198,8 +199,7 @@ type Values interface {
 // Runtime is the part of the runtime that is best said in the instructions of a
 // processor.
 type Runtime interface {
-	// Begin comes first in the program and in each thread, when the stack is
-	// all there is. Strict makes all operations on floats give one NaN.
+	// Begin comes first in the program, when the stack is all there is. Strict makes all operations on floats give one NaN.
 	Begin()
 	Strict()
 	// Pin puts constants back into registers that others may have changed.
