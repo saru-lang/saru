@@ -34,6 +34,16 @@ type Problem = Unreadable
 
 type Outcome(shop: Shop, answer: Result[Answer, Problem])
 
+# The requests as text.
+
+type Request = NewCustomer(id: int, money: int)
+    | NewProduct(id: int, price: int, count: int)
+    | NewOrder(customer: int, items: List[stock.Item])
+    | NewRefund(order: int)
+
+# The shop and all that it said after the first n lines.
+type Day(shop: Shop, said: Bytes)
+
 fn refuse(shop: Shop, why: Problem) -> Outcome:
     return Outcome(shop, Err(why))
 
@@ -50,7 +60,9 @@ fn addCustomer(shop: Shop, id: int, money: int) -> Outcome:
 fn addProduct(shop: Shop, id: int, price: int, count: int) -> Outcome:
     if map.has(shop.shelves, id):
         return refuse(shop, ProductExists)
-    return Outcome(shop.with(shelves = map.put(shop.shelves, id, stock.Product(price, count, 0))), Ok(Stocked))
+    return Outcome(
+        shop.with(shelves = map.put(shop.shelves, id, stock.Product(price, count, 0))), Ok(Stocked)
+    )
 
 fn order(shop: Shop, customer: int, items: List[stock.Item]) -> Outcome:
     total = stock.cost(shop.shelves, items)
@@ -66,7 +78,8 @@ fn order(shop: Shop, customer: int, items: List[stock.Item]) -> Outcome:
         money = pay(shop.money, customer, -total),
         shelves = stock.sell(shop.shelves, items),
         orders = shop.orders + [Order(customer, items, total, false)],
-        till = shop.till + total)
+        till = shop.till + total
+    )
     return Outcome(after, Ok(Sold(len(shop.orders), total)))
 
 fn refund(shop: Shop, id: int) -> Outcome:
@@ -79,13 +92,15 @@ fn refund(shop: Shop, id: int) -> Outcome:
         money = pay(shop.money, o.customer, o.total),
         shelves = stock.takeBack(shop.shelves, o.items),
         orders = set(shop.orders, id, o.with(refunded = true)),
-        till = shop.till - o.total)
+        till = shop.till - o.total
+    )
     return Outcome(after, Ok(Refunded(o.total)))
 
-# The requests as text.
-
-type Request = NewCustomer(id: int, money: int) | NewProduct(id: int, price: int, count: int)
-    | NewOrder(customer: int, items: List[stock.Item]) | NewRefund(order: int)
+law refundUndoesOrder(shop: Shop, customer: int, items: List[stock.Item]):
+    require order(shop, customer, items).answer is Ok
+    after = refund(order(shop, customer, items).shop, len(shop.orders)).shop
+    ensure after.shelves == shop.shelves and after.till == shop.till
+    ensure map.get(after.money, customer, 0) == map.get(shop.money, customer, 0)
 
 fn amount(s: Bytes) -> bool:
     return strconv.isNumber(s) and strconv.number(s) <= limit
@@ -166,9 +181,6 @@ fn answerText(answer: Result[Answer, Problem]) -> Bytes:
                 case Refunded(total):
                     return "refunded " + strconv.intText(total)
 
-# The shop and all that it said after the first n lines.
-type Day(shop: Shop, said: Bytes)
-
 fn day(lines: List[Bytes], n: int) -> Day:
     decreases n
     if n <= 0:
@@ -187,6 +199,11 @@ fn shop(input: Bytes) -> Bytes:
 
 fn worth(shop: Shop) -> int:
     return shop.till + sum(e.value for e in shop.money)
+
+# Orders and refunds move money and never make or lose any.
+law moneyIsKept(shop: Shop, r: Request):
+    require r is NewOrder or r is NewRefund
+    ensure worth(perform(shop, r).shop) == worth(shop)
 
 # What the orders that were not refunded cost, and their units of a product.
 fn earned(orders: List[Order]) -> int:
@@ -207,17 +224,6 @@ law booksAlwaysAgree(input: Bytes):
     lines = strings.split(input, '\n')
     ensure sound(day(lines, len(lines)).shop)
 
-# Orders and refunds move money and never make or lose any.
-law moneyIsKept(shop: Shop, r: Request):
-    require r is NewOrder or r is NewRefund
-    ensure worth(perform(shop, r).shop) == worth(shop)
-
-law refundUndoesOrder(shop: Shop, customer: int, items: List[stock.Item]):
-    require order(shop, customer, items).answer is Ok
-    after = refund(order(shop, customer, items).shop, len(shop.orders)).shop
-    ensure after.shelves == shop.shelves and after.till == shop.till
-    ensure map.get(after.money, customer, 0) == map.get(shop.money, customer, 0)
-
 # The shop as a server. Requests that change the shop are posted to / with one
 # line as their body, as in "order,1,7,2". These only look:
 #   GET /customer/ID     what money a customer has
@@ -232,7 +238,9 @@ fn plain(status: int, body: Bytes) -> http.Response:
 # The number that follows a prefix in a path.
 fn idIn(path: Bytes, prefix: Bytes) -> Option[int]:
     rest = path[len(prefix):]
-    return Some(strconv.number(rest)) if path[:len(prefix)] == prefix and strconv.isNumber(rest) else None
+    return Some(strconv.number(rest))
+        if path[:len(prefix)] == prefix and strconv.isNumber(rest)
+        else None
 
 fn look(shop: Shop, r: http.Request) -> http.Response:
     customer = idIn(r.path, "/customer/")

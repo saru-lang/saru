@@ -2,11 +2,17 @@
 
 use std.map
 
+const limit = 1000000
+
 # Of the units supplied, those sold are gone and the rest can be bought.
 type Product(price: int, supplied: int, sold: int)
+
 type Shelves = map.Map[int, Product]
 
 type Item(product: int, count: int)
+
+# Why items are not sold.
+type Problem = UnknownProduct | TooFew
 
 fn left(p: Product) -> int:
     return p.supplied - p.sold
@@ -18,6 +24,10 @@ fn product(shelves: Shelves, id: int) -> Product:
 fn wanted(items: List[Item], id: int) -> int:
     return sum(i.count for i in items if i.product == id)
 
+law notWanted(items: List[Item], id: int, n: int):
+    require 0 <= n <= len(items) and all(i.product != id for i in items)
+    ensure wanted(items[:n], id) == 0
+
 fn available(shelves: Shelves, items: List[Item]) -> bool:
     return all(wanted(items, i.product) <= left(product(shelves, i.product)) for i in items)
 
@@ -25,13 +35,9 @@ fn cost(shelves: Shelves, items: List[Item]) -> int:
     return sum(product(shelves, i.product).price * i.count for i in items)
 
 fn sell(shelves: Shelves, items: List[Item]) -> Shelves:
-    return [e.with(value = e.value.with(sold = e.value.sold + wanted(items, e.key))) for e in shelves]
-
-fn takeBack(shelves: Shelves, items: List[Item]) -> Shelves:
-    return [e.with(value = e.value.with(sold = e.value.sold - wanted(items, e.key))) for e in shelves]
-
-law takingBackUndoesSelling(shelves: Shelves, items: List[Item]):
-    ensure takeBack(sell(shelves, items), items) == shelves
+    return [
+        e.with(value = e.value.with(sold = e.value.sold + wanted(items, e.key))) for e in shelves
+    ]
 
 # Selling what is available never leaves less than nothing.
 law neverOversold(shelves: Shelves, items: List[Item]):
@@ -39,32 +45,48 @@ law neverOversold(shelves: Shelves, items: List[Item]):
     require available(shelves, items)
     ensure all(0 <= left(e.value) for e in sell(shelves, items))
 
-law notWanted(items: List[Item], id: int, n: int):
-    require 0 <= n <= len(items) and all(i.product != id for i in items)
-    ensure wanted(items[:n], id) == 0
+fn takeBack(shelves: Shelves, items: List[Item]) -> Shelves:
+    return [
+        e.with(value = e.value.with(sold = e.value.sold - wanted(items, e.key))) for e in shelves
+    ]
+
+law takingBackUndoesSelling(shelves: Shelves, items: List[Item]):
+    ensure takeBack(sell(shelves, items), items) == shelves
 
 # Bounds that keep all the arithmetic below within an i64.
 fn small(items: List[Item]) -> bool:
     return len(items) < 1000 and all(0 <= i.count <= limit for i in items)
 
-fn inOrder(shelves: Shelves) -> bool:
-    return map.unique(shelves)
-        and all(0 <= e.value.price <= limit and 0 <= e.value.sold <= e.value.supplied <= limit for e in shelves)
-
-fn known(shelves: Shelves, items: List[Item]) -> bool:
-    return all(map.has(shelves, i.product) for i in items)
-
 law wantedSmall(items: List[Item], id: int, n: int):
     require small(items) and 0 <= n <= len(items)
     ensure 0 <= wanted(items[:n], id) <= n * limit
 
-fn takeBackItems(mut shelves: map.Map[int, Product], items: List[Item]):
-    require small(items) and inOrder(shelves) and known(shelves, items)
-    ensure shelves == takeBack(old(shelves), items)
+fn inOrder(shelves: Shelves) -> bool:
+    return map.unique(shelves)
+        and all(
+            0 <= e.value.price <= limit and 0 <= e.value.sold <= e.value.supplied <= limit
+            for e in shelves
+        )
 
 law costPositive(shelves: Shelves, items: List[Item], n: int):
     require inOrder(shelves) and small(items) and 0 <= n <= len(items)
     ensure 0 <= cost(shelves, items[:n])
+
+fn known(shelves: Shelves, items: List[Item]) -> bool:
+    return all(map.has(shelves, i.product) for i in items)
+
+law knownWithMore(shelves: Shelves, e: map.Entry[int, Product], items: List[Item]):
+    require known(shelves, items)
+    ensure known(shelves + [e], items)
+
+law canGiveBack(before: Shelves, items: List[Item]):
+    require small(items) and inOrder(before) and known(before, items) and available(before, items)
+    ensure inOrder(sell(before, items)) and known(sell(before, items), items)
+    ensure takeBack(sell(before, items), items) == before
+
+fn takeBackItems(mut shelves: map.Map[int, Product], items: List[Item]):
+    require small(items) and inOrder(shelves) and known(shelves, items)
+    ensure shelves == takeBack(old(shelves), items)
 
 # Changing no key changes no answer to which products there are.
 fn sameProducts(a: Shelves, b: Shelves) -> bool:
@@ -79,28 +101,18 @@ law inOrderAfterSelling(shelves: Shelves, items: List[Item]):
     ensure inOrder(sell(shelves, items)) and sameProducts(shelves, sell(shelves, items))
 
 law inOrderAfterReturn(shelves: Shelves, items: List[Item]):
-    require inOrder(shelves) and small(items) and all(wanted(items, e.key) <= e.value.sold for e in shelves)
+    require inOrder(shelves)
+        and small(items)
+        and all(wanted(items, e.key) <= e.value.sold for e in shelves)
     ensure inOrder(takeBack(shelves, items)) and sameProducts(shelves, takeBack(shelves, items))
-
-law knownWithMore(shelves: Shelves, e: map.Entry[int, Product], items: List[Item]):
-    require known(shelves, items)
-    ensure known(shelves + [e], items)
-
-# Why items are not sold.
-type Problem = UnknownProduct | TooFew
 
 # Sells all the items and gives what they cost, or sells nothing.
 fn sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> Result[int, Problem]:
     require small(items) and inOrder(shelves)
     ensure (result == Err(UnknownProduct)) == (not known(old(shelves), items))
-    ensure result == Err(UnknownProduct) or (result == Err(TooFew)) == (not available(old(shelves), items))
+    ensure result == Err(UnknownProduct)
+        or (result == Err(TooFew)) == (not available(old(shelves), items))
     ensure result is Ok or shelves == old(shelves)
-    ensure result is Err or shelves == sell(old(shelves), items) and result.value == cost(old(shelves), items)
+    ensure result is Err
+        or shelves == sell(old(shelves), items) and result.value == cost(old(shelves), items)
     ensure result is Err or 0 <= result.value <= 1000000000000000
-
-law canGiveBack(before: Shelves, items: List[Item]):
-    require small(items) and inOrder(before) and known(before, items) and available(before, items)
-    ensure inOrder(sell(before, items)) and known(sell(before, items), items)
-    ensure takeBack(sell(before, items), items) == before
-
-const limit = 1000000
