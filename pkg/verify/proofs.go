@@ -5,7 +5,6 @@ import (
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
@@ -123,22 +122,25 @@ func (l *library) load(o *Obligation, p print) *kernel.Step {
 		k.used, s.stale = l.today, true
 	}
 	s.lock.Unlock()
-	step := &kernel.Step{}
-	if k == nil || gob.NewDecoder(bytes.NewReader(k.proof)).Decode(step) != nil {
+	if k == nil {
+		return nil
+	}
+	step, err := unpack(k.proof)
+	if err != nil {
 		return nil
 	}
 	return step
 }
 
 func (l *library) store(o *Obligation, p print, step *kernel.Step) error {
-	var b bytes.Buffer
-	if err := gob.NewEncoder(&b).Encode(step); err != nil {
+	proof, err := pack(step)
+	if err != nil {
 		return err
 	}
 	s := l.shelf(o)
 	s.lock.Lock()
 	s.open()
-	s.proofs[p], s.stale = &kept{l.today, bytes.Clone(b.Bytes())}, true
+	s.proofs[p], s.stale = &kept{l.today, bytes.Clone(proof)}, true
 	s.lock.Unlock()
 	if !l.saving.TryLock() {
 		return nil

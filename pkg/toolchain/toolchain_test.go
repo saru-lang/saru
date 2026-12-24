@@ -1296,6 +1296,7 @@ func TestBadDefIsRejected(t *testing.T) {
 
 // What was proved in one worktree is not proved again in another, and neither
 // gets any files of its own.
+// [spec: proving/worktrees-share-proofs]
 func TestProofsAreReused(t *testing.T) {
 	t.Setenv("SARU_CACHE", t.TempDir())
 	files := load(t, "../../examples/rooms")
