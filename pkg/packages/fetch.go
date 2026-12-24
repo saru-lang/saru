@@ -46,7 +46,7 @@ func fetch(n Need, digest string) (*source, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(at, filepath.FromSlash(n.Source)+"@"+n.Version)
+	dir := filepath.Join(at, filepath.FromSlash(apart(n.Source))+"@"+n.Version)
 	if s, err := read(dir); err == nil && (digest == "" || s.digest() == digest) {
 		return s, nil
 	}
@@ -62,6 +62,20 @@ func fetch(n Need, digest string) (*source, error) {
 		return nil, changed(n, s)
 	}
 	return s, err
+}
+
+// apart marks capital letters, because most disks here take two names that
+// differ in nothing else for one, and git servers do not.
+func apart(source string) string {
+	var out strings.Builder
+	for _, r := range source {
+		if 'A' <= r && r <= 'Z' {
+			out.WriteByte('!')
+			r += 'a' - 'A'
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
 }
 
 func download(n Need, dir string) error {

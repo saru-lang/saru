@@ -130,6 +130,22 @@ func TestPackages(t *testing.T) {
 	}
 }
 
+// Two places that differ in capital letters alone are two packages, also where
+// the disk takes their names for one.
+func TestCapitalsTellPackagesApart(t *testing.T) {
+	f := newForge(t)
+	f.release("example.com/ann/num", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": twiceImpl})
+	one := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
+	add(t, one, "example.com/ann/num", "")
+	f.release("example.com/Ann/num", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": strings.Replace(twiceImpl, "n + n", "n", 1)})
+	two := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
+	add(t, two, "example.com/Ann/num", "")
+	if r, err := Check(two); err != nil || r.OK {
+		t.Errorf("one package stands for the other: %v", err)
+	}
+	accept(t, one)
+}
+
 // A version is what it was when somebody chose it.
 func TestMovedVersionIsRefused(t *testing.T) {
 	f := newForge(t)
