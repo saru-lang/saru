@@ -1,0 +1,184 @@
+use std.internal.matching
+use std.internal.patterns
+
+proof stepsFit(p: patterns.Pattern):
+    whole = patterns.Group(0, p.nodes)
+    nodeFit(whole, 0, 0)
+    assert length(whole) == 2 + lengthFirst(p.nodes, len(p.nodes))
+    assert loops(whole) == loopsFirst(p.nodes, len(p.nodes))
+    body = node(whole, 0, 0)
+    assert len(body) >= 0
+    assert steps(p) == body + [matching.Done]
+
+proof nodeFit(n: patterns.Node, pc: int, depth: int):
+    require depth >= 0
+    decreases size(n), 0, 0, 0
+    ensure len(node(n, pc, depth)) <= length(n) and isShallow(node(n, pc, depth), depth + loops(n))
+    ensure loops(n) >= 0
+    loopsPositive(n)
+    match n:
+        case Group(number, inner):
+            nodesFit(inner, len(inner), pc + 1, depth)
+        case Either(choices):
+            end = pc + lengthWays(choices, len(choices), depth) + 1
+            waysFit(choices, len(choices), pc, depth, end)
+        case Repeat(inner, least, most, lazy):
+            lengthFirstPositive(inner, len(inner))
+            loopsFirstPositive(inner, len(inner))
+            many = most.value if most is Some else (least if least > 0 else 0) + 1
+            times = many if many > 0 else 0
+            all_ = lengthFirst(inner, len(inner))
+            assert length(n) == 1 + (3 + all_) * times
+            assert (3 + all_) * times >= 0
+            once = len(nodes(inner, len(inner), 0, depth))
+            if most is Some:
+                countedFit(inner, least, most.value, lazy, pc, depth)
+                if most.value > 0:
+                    nodesFit(inner, len(inner), 0, depth)
+                    assert (3 + all_) * times >= (once + 1) * times
+            else:
+                endlessFit(inner, least, lazy, pc, depth)
+                nodesFit(inner, len(inner), 0, depth)
+                nodesFit(inner, len(inner), 0, depth + 1)
+                nodesLengthDeeper(inner, len(inner), depth, depth + 1)
+                if least > 1:
+                    assert (3 + all_) * (least + 1) >= least * once + 3
+                else:
+                    assert (3 + all_) * times >= once + 3
+        case _:
+            pass
+
+# Whether no step stands in more loops than hi.
+fn isShallow(xs: List[matching.Step], hi: int) -> bool:
+    return all(0 <= matching.depthOf(x) <= hi for x in xs)
+
+proof loopsPositive(n: patterns.Node):
+    decreases size(n), 0
+    ensure loops(n) >= 0
+    match n:
+        case Group(number, inner):
+            loopsFirstPositive(inner, len(inner))
+        case Either(ways):
+            loopsOfWaysPositive(ways, len(ways))
+        case Repeat(inner, least, most, lazy):
+            loopsFirstPositive(inner, len(inner))
+        case _:
+            pass
+
+proof loopsOfWaysPositive(ways: List[patterns.Way], n: int):
+    decreases size(ways), n
+    ensure loopsOfWays(ways, n) >= 0
+    if 0 < n <= len(ways):
+        loopsOfWaysPositive(ways, n - 1)
+        loopsFirstPositive(ways[n - 1].nodes, len(ways[n - 1].nodes))
+
+proof nodesFit(ns: List[patterns.Node], n: int, pc: int, depth: int):
+    require depth >= 0
+    decreases size(ns), 0, n, 0
+    ensure len(nodes(ns, n, pc, depth)) <= lengthFirst(ns, n)
+    ensure isShallow(nodes(ns, n, pc, depth), depth + loopsFirst(ns, n))
+    if 0 < n <= len(ns):
+        before = nodes(ns, n - 1, pc, depth)
+        nodesFit(ns, n - 1, pc, depth)
+        nodeFit(ns[n - 1], pc + len(before), depth)
+
+proof waysFit(choices: List[patterns.Way], n: int, pc: int, depth: int, end: int):
+    require depth >= 0
+    decreases size(choices), 1, n, 0
+    ensure len(eachWay(choices, n, pc, depth, end)) + 1 <= lengthOfWays(choices, n)
+    ensure isShallow(eachWay(choices, n, pc, depth, end), depth + loopsOfWays(choices, n))
+    if 0 < n <= len(choices):
+        waysFit(choices, n - 1, pc, depth, end)
+        way = choices[n - 1]
+        at = pc + len(eachWay(choices, n - 1, pc, depth, end))
+        nodesFit(way.nodes, len(way.nodes), at + 1, depth)
+        before = eachWay(choices, n - 1, pc, depth, end)
+        body = nodes(way.nodes, len(way.nodes), at + 1, depth)
+        hi = depth + loopsOfWays(choices, n)
+        shallowWider(before, depth + loopsOfWays(choices, n - 1), hi)
+        shallowWider(body, depth + loopsFirst(way.nodes, len(way.nodes)), hi)
+        loopsOfWaysPositive(choices, n)
+        first = matching.Fork(at + 1, at + len(body) + 2)
+        assert matching.depthOf(first) == 0
+        assert matching.depthOf(matching.Jump(end)) == 0
+        assert eachWay(choices, n, pc, depth, end) == before + [first] + body + [matching.Jump(end)]
+        shallowJoin(before, [first], hi)
+        shallowJoin(before + [first], body, hi)
+        shallowJoin(before + [first] + body, [matching.Jump(end)], hi)
+
+proof shallowWider(a: List[matching.Step], hi: int, more: int):
+    require isShallow(a, hi) and hi <= more
+    ensure isShallow(a, more)
+
+proof shallowJoin(a: List[matching.Step], b: List[matching.Step], hi: int):
+    require isShallow(a, hi) and isShallow(b, hi)
+    ensure isShallow(a + b, hi)
+    both = a + b
+    assert all(0 <= matching.depthOf(both[i]) <= hi for i in range(len(both))):
+        if i < len(a):
+            assert both[i] == a[i]
+            assert a[i] in a
+        else:
+            assert both[i] == b[i - len(a)]
+            assert b[i - len(a)] in b
+
+proof loopsFirstPositive(nodes: List[patterns.Node], n: int):
+    decreases size(nodes), n
+    ensure loopsFirst(nodes, n) >= 0
+    if 0 < n <= len(nodes):
+        loopsFirstPositive(nodes, n - 1)
+        loopsPositive(nodes[n - 1])
+
+proof countedFit(ns: List[patterns.Node], least: int, most: int, lazy: bool, pc: int, depth: int):
+    require depth >= 0
+    decreases size(ns), 1, most if most > 0 else 0, 0
+    ensure len(counted(ns, least, most, lazy, pc, depth))
+        <= (most if most > 0 else 0) * (len(nodes(ns, len(ns), 0, depth)) + 1)
+    ensure isShallow(counted(ns, least, most, lazy, pc, depth), depth + loopsFirst(ns, len(ns)))
+    once = len(nodes(ns, len(ns), 0, depth))
+    if most > 0:
+        assert (most - 1) * (once + 1) + once + 1 == most * (once + 1)
+        at = pc if least > 0 else pc + 1
+        nodesFit(ns, len(ns), at, depth)
+        nodesLength(ns, len(ns), at, 0, depth)
+        countedFit(ns, least - 1 if least > 0 else 0, most - 1, lazy, at + once, depth)
+        loopsFirstPositive(ns, len(ns))
+        hi = depth + loopsFirst(ns, len(ns))
+        body = nodes(ns, len(ns), at, depth)
+        tail = counted(ns, least - 1 if least > 0 else 0, most - 1, lazy, at + once, depth)
+        shallowJoin(body, tail, hi)
+        if least <= 0:
+            end = pc + most * (once + 1)
+            first = matching.Fork(end, pc + 1) if lazy else matching.Fork(pc + 1, end)
+            assert matching.depthOf(first) == 0
+            shallowJoin([first], body, hi)
+            shallowJoin([first] + body, tail, hi)
+            assert counted(ns, least, most, lazy, pc, depth) == [first] + body + tail
+        else:
+            assert counted(ns, least, most, lazy, pc, depth) == body + tail
+
+proof endlessFit(ns: List[patterns.Node], least: int, lazy: bool, pc: int, depth: int):
+    require depth >= 0
+    decreases size(ns), 1, least if least > 0 else 0, 0
+    ensure least <= 1
+        or len(endless(ns, least, lazy, pc, depth)) == least * len(nodes(ns, len(ns), 0, depth)) + 2
+    ensure least > 1
+        or len(endless(ns, least, lazy, pc, depth)) <= len(nodes(ns, len(ns), 0, depth + 1)) + 3
+    ensure isShallow(endless(ns, least, lazy, pc, depth), depth + 1 + loopsFirst(ns, len(ns)))
+    loopsFirstPositive(ns, len(ns))
+    if least > 1:
+        once = len(nodes(ns, len(ns), 0, depth))
+        nodesFit(ns, len(ns), pc, depth)
+        nodesLength(ns, len(ns), pc, 0, depth)
+        endlessFit(ns, least - 1, lazy, pc + once, depth)
+        if least == 2:
+            nodesLengthDeeper(ns, len(ns), depth, depth + 1)
+            nodesLength(ns, len(ns), pc + once + 1, 0, depth + 1)
+        else:
+            assert (least - 1) * once + once == least * once
+    elif least == 1:
+        nodesFit(ns, len(ns), pc + 1, depth + 1)
+        nodesLength(ns, len(ns), pc + 1, 0, depth + 1)
+    else:
+        nodesFit(ns, len(ns), pc + 2, depth + 1)
+        nodesLength(ns, len(ns), pc + 2, 0, depth + 1)

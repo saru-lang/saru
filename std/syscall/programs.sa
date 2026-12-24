@@ -1,0 +1,180 @@
+# Other programs.
+
+# A C library calls the end of a list of texts a 0. These are the texts one after
+# the other, and where in them each begins.
+fn texts(parts: List[Bytes], mut whole: Bytes) -> List[int]:
+    ensure len(result) == len(parts) + 1 and result[len(parts)] == 0
+    mut starts: List[int] = []
+    starts.reserve(len(parts) + 1)
+    for i in range(len(parts)):
+        invariant len(starts) == i
+        starts.push(len(whole))
+        whole.append(parts[i])
+        whole.push(0)
+    starts.push(0)
+    return starts
+
+impl spawn(path: Bytes, args: List[Bytes], variables: List[Bytes], directory: Bytes, files: List[int]) -> int:
+    deafen()
+    mut argTexts: Bytes = []
+    mut argPlaces = texts(args, mut argTexts)
+    mut variableTexts: Bytes = []
+    mut variablePlaces = texts(variables, mut variableTexts)
+    sysPlaces(argTexts, mut argPlaces, len(args))
+    assert argPlaces[len(args):][0] == 0
+    sysPlaces(variableTexts, mut variablePlaces, len(variables))
+    assert variablePlaces[len(variables):][0] == 0
+    mut where: Bytes = []
+    if len(directory) > 0:
+        where.append(directory)
+        where.push(0)
+    # The files get numbers that are none of 0, 1 and 2, so that each can take
+    # its place without driving another one out.
+    mut own: List[int] = []
+    for i in range(3):
+        invariant len(own) == i
+        file = common(sysFcntl(files[i], 1030 if linux else 67, 3))
+        if file < 0:
+            closeAll(own)
+            return file
+        own.push(file)
+    mut child = 0
+    if linux:
+        mut failed = [0, 0, 0, 0, 0]
+        n = sysSpawn(path, argPlaces, variablePlaces, own, where, mut failed)
+        child = common(n)
+        if failed[0] > 0:
+            if n > 0:
+                mut status: List[u32] = [0]
+                gone = sysWait4(n, mut status, 0, 0)
+            child = common(-failed[0])
+    else:
+        child = spawnByLibrary(path, argPlaces, variablePlaces, own, where)
+    closeAll(own)
+    return child
+
+fn closeAll(files: List[int]):
+    for i in range(len(files)):
+        done = close(files[i])
+
+fn spawnByLibrary(path: Bytes, args: view List[int], variables: view List[int], files: List[int], directory: Bytes) -> int:
+    require 0 < len(path) and path[len(path) - 1] == 0 and len(files) == 3
+    require len(args) > 0 and args[len(args) - 1] == 0 and len(variables) > 0 and variables[len(variables) - 1] == 0
+    require len(directory) == 0 or directory[len(directory) - 1] == 0
+    ensure -4096 < result < most
+    mut actions = [0]
+    mut ways = [0]
+    begun = sysSpawnActions(mut actions)
+    begunWays = sysSpawnWays(mut ways)
+    for i in range(3):
+        invariant len(actions) == 1
+        added = sysSpawnFile(mut actions, files[i], i)
+    if len(directory) > 0:
+        added = sysSpawnDirectory(mut actions, directory)
+    signals = sysSpawnSignals(mut ways, [1 << 12])
+    flagged = sysSpawnFlags(mut ways, 0x4004)  # these signals, and none of our files
+    mut program: List[u32] = [0]
+    failed = sysPosixSpawn(mut program, path, actions, ways, args, variables)
+    ended = sysSpawnActionsEnd(mut actions)
+    endedWays = sysSpawnWaysEnd(mut ways)
+    return program[0] if failed == 0 else -failed
+
+impl endedProgram(program: int, waits: bool) -> int:
+    mut status: List[u32] = [0]
+    while true:
+        invariant len(status) == 1
+        came = sysWait4(program, mut status, 0 if waits else 1, 0)
+        n = common(came)
+        if n == 0:
+            return running
+        if n > 0:
+            low = status[0] % 128
+            return status[0] // 256 % 256 if low == 0 else 256 + low
+        if n != disturbed:
+            return n
+
+impl signal(program: int, signal: int) -> int:
+    return common(sysKill(program, signal, 1))
+
+impl program() -> int:
+    return sysGetpid()
+
+impl variables(mut out: Bytes) -> int:
+    if linux:
+        file = openTo("/proc/self/environ\0", 0, 0)
+        if file < 0:
+            return file
+        out.reserve(65536)
+        done = readAll(file, mut out)
+        closed = close(file)
+        return done
+    mut words: List[u32] = []
+    words.reserve(262144)
+    for i in range(262144):
+        invariant len(words) == i
+        words.push(0)
+    mut size = [4 * len(words)]
+    done = sysSysctl([1, 49, sysGetpid()], 3, mut words, mut size, 0, 0)
+    if done < 0:
+        return done
+    # The number of arguments, the path of the program, zeros, the arguments and
+    # then the variables, up to one that is empty.
+    end = size[0]
+    mut at = 4
+    while at < end and byteOf(words, at) != 0:
+        invariant 4 <= at and end <= 4 * len(words)
+        decreases end - at
+        at += 1
+    while at < end and byteOf(words, at) == 0:
+        invariant 4 <= at and end <= 4 * len(words)
+        decreases end - at
+        at += 1
+    mut left = words[0]
+    while at < end:
+        invariant 4 <= at and end <= 4 * len(words)
+        decreases end - at
+        c = byteOf(words, at)
+        if left == 0:
+            if c == 0 and (len(out) == 0 or out[len(out) - 1] == 0):
+                return 0
+            out.push(c)
+        elif c == 0:
+            left -= 1
+        at += 1
+    return 0
+
+fn byteOf(words: List[u32], at: int) -> int:
+    require 0 <= at < 4 * len(words)
+    ensure 0 <= result < 256
+    return words[at // 4] >> 8 * (at % 4) & 255
+
+impl isProgram(path: Bytes) -> bool:
+    if sysFaccessat(here(), path, 1, 0) != 0:
+        return false
+    mut inside = path[:len(path) - 1].own()
+    inside.append("/\0")
+    return sysFaccessat(here(), inside, 0, 0) != 0
+
+impl hurry(file: int):
+    unblock(file)
+
+impl readyAmong(files: List[int], whats: List[int]) -> int:
+    while true:
+        mut asked: List[u32] = []
+        for i in range(len(files)):
+            invariant len(asked) == 2 * i
+            file = files[i]
+            asked.push(file if 0 <= file < 2147483648 else 4294967295)
+            asked.push(1 if whats[i] == 0 else 4)
+        mut n = 0
+        if linux:
+            came = sysPpollLong(mut asked, len(files), [], 0, 0)
+            n = common(came)
+        else:
+            n = sysPollLong(mut asked, len(files), -1)
+        if n < 0 and n != disturbed:
+            return n
+        for i in range(len(files)):
+            invariant len(asked) == 2 * len(files)
+            if asked[2 * i + 1] // 65536 != 0:
+                return i

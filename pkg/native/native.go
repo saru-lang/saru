@@ -30,6 +30,7 @@ type Compiler struct {
 	Tasked   bool
 	room     map[string]int
 	profiled bool
+	heeds    bool     // it watches signals
 	Needs    []string // the functions of the system's library that the code calls
 	marks    []Mark
 
@@ -61,6 +62,9 @@ type Mark struct {
 	ir.Place
 }
 
+// runtimeSize is more than the runtime needs in bytes.
+const runtimeSize = 1 << 15
+
 // Program compiles the code that runs a fn as a command: it reads the
 // arguments, checks the precondition, calls the fn and prints the result.
 func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, processor func(*Compiler, []*ir.Func) Processor) (*Image, error) {
@@ -79,6 +83,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		c.funcs[f.Name] = f
 	}
 	wg.Wait()
+	c.heeds = c.uses(setSignals)
 	c.Tasked = c.funcs["~tasks.begin"] != nil
 	// A channel brings the scheduler, and so its threads, even if nothing is started.
 	c.Crewed = c.Tasked || hasCrew(funcs)
@@ -86,16 +91,25 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	c.start()
 	for _, f := range funcs {
 		c.function(f)
+		c.Settle(0)
 	}
+	size := runtimeSize
+	for _, s := range c.order {
+		size += len(s)
+	}
+	c.Settle(size)
 	c.runtime()
 	for _, s := range c.order {
 		c.Bytes(c.texts[s], s)
 	}
 	code, at, err := c.Finish()
+	if err != nil {
+		return nil, err
+	}
 	for i := range c.marks {
 		c.marks[i].At = at(c.marks[i].At)
 	}
-	return &Image{code, c.Needs, c.marks}, err
+	return &Image{code, c.Needs, c.marks}, nil
 }
 
 // Unique makes a name for a label.
@@ -113,6 +127,15 @@ func (c *Compiler) Data(s string) string {
 		c.order = append(c.order, s)
 	}
 	return name
+}
+
+// Text gives the bytes that have a label.
+func (c *Compiler) Text(label string) (string, bool) {
+	var n int
+	if _, err := fmt.Sscanf(label, "text %d", &n); err != nil {
+		return "", false
+	}
+	return c.order[n], true
 }
 
 // After has code written behind that of the function.

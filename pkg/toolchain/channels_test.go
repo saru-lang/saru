@@ -2,7 +2,6 @@ package toolchain
 
 import (
 	_ "embed"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -319,7 +318,7 @@ func program(t *testing.T, code, spec, fn string) string {
 	exe := filepath.Join(t.TempDir(), fn)
 	for _, each := range Targets {
 		if made := tasked(t, code, spec, fn, each); each == target {
-			if err := os.WriteFile(exe, made, 0o755); err != nil {
+			if err := writeProgram(exe, made); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -489,7 +488,7 @@ func TestKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(t.TempDir(), "keys")
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	for range 100 {

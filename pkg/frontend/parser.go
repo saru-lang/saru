@@ -102,6 +102,8 @@ type specDecl struct {
 	about *token // the def that a law is for
 	// plain says that no other code computes it.
 	plain bool
+	// steady says that it gives the same whenever it is asked the same.
+	steady bool
 }
 
 type fnDecl struct {
@@ -554,6 +556,8 @@ func (p *parser) file() {
 			if at++; p.toks[min(p.at+1, len(p.toks)-1)].text == slow {
 				at++
 			}
+		} else if t.text == steady && p.ahead(1).text == "fn" {
+			at++
 		}
 		name := p.toks[min(at, len(p.toks)-1)].text
 		if private && (t.text == "use" || t.text == "service" || t.text == "program") {
@@ -576,6 +580,14 @@ func (p *parser) file() {
 			p.service(t.pos, t.text)
 		case "law":
 			p.law()
+		case steady:
+			p.next()
+			if !p.spec || !p.is("fn") {
+				core.Fail(t.pos, "syntax", "pure stands before a fn of %s, and says that its result depends on nothing but its parameters", specFile)
+			}
+			p.toks[p.at].col = t.col
+			p.promise()
+			p.steady(t.pos)
 		case "fn":
 			if p.spec {
 				p.promise()

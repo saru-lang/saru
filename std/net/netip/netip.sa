@@ -1,3 +1,4 @@
+use std.encoding.binary
 use std.encoding.hex
 use std.math.bits
 use std.strconv
@@ -250,7 +251,25 @@ impl fourText(a: Bytes) -> Bytes:
     out.append(digits(a[3]))
     return out
 
+impl holdsFour(a: Bytes) -> bool:
+    if len(a) != 16:
+        return false
+    pad = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
+    for i in range(12):
+        invariant all(a[k] == pad[k] for k in range(i))
+        if a[i] != pad[i]:
+            proof:
+                assert a[:12][i] == a[i]
+            return false
+    proof:
+        assert all(a[:12][k] == a[k] for k in range(12))
+    return true
+
 impl sixText(a: Bytes) -> Bytes:
+    if holdsFour(a):
+        mut mixed: Bytes = "::ffff:".own()
+        mixed.append(fourText(a[12:]))
+        return mixed
     at = longest(a, 8)
     n = run(a, at)
     if n < 2:
@@ -277,6 +296,301 @@ impl within(a: Bytes, net: Bytes, length: int) -> bool:
         if bit(a, i) != bit(net, i):
             return false
     return true
+
+impl next(a: Bytes) -> Option[Bytes]:
+    n = len(a)
+    mut i = n - 1
+    while i >= 0 and a[i] == 255:
+        invariant -1 <= i < n and all(a[k] == 255 for k in range(i + 1, n))
+        decreases i + 1
+        i -= 1
+    if i < 0:
+        return None
+    proof:
+        assert a[i] != 255 and a[i] in a
+        nextForm(a, i, n)
+        assert a[:n] == a
+    mut out: Bytes = []
+    out.reserve(n)
+    out.append(a[:i])
+    out.push(a[i] + 1)
+    for k in range(i + 1, n):
+        invariant out == a[:i] + [a[i] + 1] + zeros(k - i - 1)
+        out.push(0)
+    return Some(out)
+
+impl prev(a: Bytes) -> Option[Bytes]:
+    n = len(a)
+    mut i = n - 1
+    while i >= 0 and a[i] == 0:
+        invariant -1 <= i < n and all(a[k] == 0 for k in range(i + 1, n))
+        decreases i + 1
+        i -= 1
+    if i < 0:
+        return None
+    proof:
+        assert a[i] != 0 and a[i] in a
+        prevForm(a, i, n)
+        assert a[:n] == a
+    mut out: Bytes = []
+    out.reserve(n)
+    out.append(a[:i])
+    out.push(a[i] - 1)
+    for k in range(i + 1, n):
+        invariant out == a[:i] + [a[i] - 1] + ones(k - i - 1)
+        out.push(255)
+    return Some(out)
+
+# n bytes of 255.
+fn ones(n: int) -> Bytes:
+    require 0 <= n
+    ensure len(result) == n and all(b == 255 for b in result)
+    decreases n
+    if n <= 0:
+        return ""
+    return ones(n - 1) + [255]
+
+proof zerosAre(n: int):
+    require 0 <= n
+    ensure len(zeros(n)) == n and all(b == 0 for b in zeros(n))
+    decreases n
+    if n > 0:
+        zerosAre(n - 1)
+
+proof bytesAgain(a: Bytes, n: int):
+    require 0 <= n <= len(a) and all(0 <= b < 256 for b in a)
+    ensure binary.asBig(binary.big(a, 0, n), n) == a[:n]
+    decreases n
+    if n > 0:
+        bytesAgain(a, n - 1)
+        x = binary.big(a, 0, n)
+        assert x == 256 * binary.big(a, 0, n - 1) + a[n - 1]
+        assert x // 256 == binary.big(a, 0, n - 1)
+        assert x % 256 == a[n - 1]
+        assert a[:n - 1] + [a[n - 1]] == a[:n]
+
+proof nextForm(a: Bytes, i: int, n: int):
+    require 0 <= i < n <= len(a) and all(0 <= b < 256 for b in a)
+    require a[i] < 255 and all(a[k] == 255 for k in range(i + 1, n))
+    ensure binary.asBig(binary.big(a, 0, n) + 1, n) == a[:i] + [a[i] + 1] + zeros(n - 1 - i)
+    decreases n
+    x = binary.big(a, 0, n) + 1
+    assert binary.big(a, 0, n) == 256 * binary.big(a, 0, n - 1) + a[n - 1]
+    assert binary.asBig(x, n) == binary.asBig(x // 256, n - 1) + [x % 256]
+    if i == n - 1:
+        assert x // 256 == binary.big(a, 0, n - 1)
+        assert x % 256 == a[i] + 1
+        bytesAgain(a, n - 1)
+        assert zeros(0) == ""
+    else:
+        assert a[n - 1] == 255
+        assert x // 256 == binary.big(a, 0, n - 1) + 1
+        assert x % 256 == 0
+        nextForm(a, i, n - 1)
+        assert zeros(n - 1 - i) == zeros(n - 2 - i) + [0]
+
+proof prevForm(a: Bytes, i: int, n: int):
+    require 0 <= i < n <= len(a) and all(0 <= b < 256 for b in a)
+    require a[i] > 0 and all(a[k] == 0 for k in range(i + 1, n))
+    ensure binary.asBig(binary.big(a, 0, n) - 1, n) == a[:i] + [a[i] - 1] + ones(n - 1 - i)
+    decreases n
+    x = binary.big(a, 0, n) - 1
+    assert binary.big(a, 0, n) == 256 * binary.big(a, 0, n - 1) + a[n - 1]
+    assert binary.asBig(x, n) == binary.asBig(x // 256, n - 1) + [x % 256]
+    if i == n - 1:
+        assert x // 256 == binary.big(a, 0, n - 1)
+        assert x % 256 == a[i] - 1
+        bytesAgain(a, n - 1)
+        assert ones(0) == ""
+    else:
+        assert a[n - 1] == 0
+        assert x // 256 == binary.big(a, 0, n - 1) - 1
+        assert x % 256 == 255
+        prevForm(a, i, n - 1)
+        assert ones(n - 1 - i) == ones(n - 2 - i) + [255]
+
+# The last byte before n that is not v, or -1.
+fn lastOther(a: Bytes, v: int, n: int) -> i: int:
+    require 0 <= n <= len(a)
+    ensure -1 <= i < n and (i < 0 or a[i] != v) and all(a[k] == v for k in range(i + 1, n))
+    decreases n
+    if n <= 0:
+        return -1
+    if a[n - 1] != v:
+        return n - 1
+    return lastOther(a, v, n - 1)
+
+# A list is what is ahead of a place, the byte there and what follows.
+proof glue(a: Bytes, i: int, x: int, tail: Bytes):
+    require 0 <= i < len(a) and x == a[i] and tail == a[i + 1:]
+    ensure a[:i] + [x] + tail == a
+    front = a[:i]
+    one: Bytes = [x]
+    s = front + one + tail
+    assert len(s) == len(a)
+    assert all(s[k] == a[k] for k in range(len(a))):
+        if k > i:
+            assert s[k] == tail[k - i - 1]
+
+proof stepOn(a: Bytes, n: int):
+    require n == len(a) and not all(c == 255 for c in a)
+    ensure next(a) == Some(binary.asBig(binary.big(a, 0, n) + 1, n))
+    pass
+
+proof stepBack(a: Bytes, n: int):
+    require n == len(a) and not all(c == 0 for c in a)
+    ensure prev(a) == Some(binary.asBig(binary.big(a, 0, n) - 1, n))
+    pass
+
+proof backFromNext(a: Bytes, i: int):
+    require 0 <= i < len(a) and all(0 <= b < 256 for b in a)
+    require a[i] < 255 and all(a[k] == 255 for k in range(i + 1, len(a)))
+    ensure next(a) is Some and prev(next(a).value) == Some(a)
+    n = len(a)
+    nextForm(a, i, n)
+    assert a[:n] == a
+    assert a[i] != 255 and a[i] in a
+    zerosAre(n - 1 - i)
+    front = a[:i]
+    turned = [a[i] + 1]
+    rest = zeros(n - 1 - i)
+    b = front + turned + rest
+    assert next(a) == Some(b)
+    assert len(front) == i and len(b) == n
+    assert b[i] == a[i] + 1
+    assert all(b[k] == 0 for k in range(i + 1, n)):
+        assert b[k] == rest[k - i - 1]
+    assert all(0 <= c < 256 for c in b):
+        assert all(0 <= c < 256 for c in front)
+    assert b[i] in b and b[i] != 0
+    prevForm(b, i, n)
+    assert b[:n] == b
+    assert b[:i] == front
+    tail = ones(n - 1 - i)
+    assert tail == a[i + 1:]:
+        assert len(tail) == len(a[i + 1:])
+        assert all(tail[k] == a[i + 1:][k] for k in range(len(tail)))
+    assert front + [a[i]] + a[i + 1:] == a
+    assert not all(c == 0 for c in b)
+    stepBack(b, n)
+    assert binary.asBig(binary.big(b, 0, n) - 1, n) == front + [b[i] - 1] + tail
+    glue(a, i, b[i] - 1, tail)
+    y = binary.asBig(binary.big(b, 0, n) - 1, n)
+    assert y == a
+    assert len(b) == n
+    stepBack(b, n)
+    assert prev(b) == Some(y)
+    assert prev(b) == Some(a)
+
+proof backFromPrev(a: Bytes, i: int):
+    require 0 <= i < len(a) and all(0 <= b < 256 for b in a)
+    require a[i] > 0 and all(a[k] == 0 for k in range(i + 1, len(a)))
+    ensure prev(a) is Some and next(prev(a).value) == Some(a)
+    n = len(a)
+    prevForm(a, i, n)
+    assert a[:n] == a
+    assert a[i] != 0 and a[i] in a
+    front = a[:i]
+    turned = [a[i] - 1]
+    rest = ones(n - 1 - i)
+    b = front + turned + rest
+    assert prev(a) == Some(b)
+    assert len(front) == i and len(b) == n
+    assert b[i] == a[i] - 1
+    assert all(b[k] == 255 for k in range(i + 1, n)):
+        assert b[k] == rest[k - i - 1]
+    assert all(0 <= c < 256 for c in b):
+        assert all(0 <= c < 256 for c in front)
+    assert b[i] in b and b[i] != 255
+    nextForm(b, i, n)
+    assert b[:n] == b
+    assert b[:i] == front
+    zerosAre(n - 1 - i)
+    tail = zeros(n - 1 - i)
+    assert tail == a[i + 1:]:
+        assert len(tail) == len(a[i + 1:])
+        assert all(tail[k] == a[i + 1:][k] for k in range(len(tail)))
+    assert front + [a[i]] + a[i + 1:] == a
+    assert not all(c == 255 for c in b)
+    stepOn(b, n)
+    assert binary.asBig(binary.big(b, 0, n) + 1, n) == front + [b[i] + 1] + tail
+    glue(a, i, b[i] + 1, tail)
+    y = binary.asBig(binary.big(b, 0, n) + 1, n)
+    assert y == a
+    assert len(b) == n
+    stepOn(b, n)
+    assert next(b) == Some(y)
+    assert next(b) == Some(a)
+
+proof nextAndBack(a: Bytes):
+    n = len(a)
+    i = lastOther(a, 255, n)
+    if i >= 0:
+        backFromNext(a, i)
+    else:
+        assert all(c == 255 for c in a)
+        assert next(a) is None
+    j = lastOther(a, 0, n)
+    if j >= 0:
+        backFromPrev(a, j)
+    else:
+        assert all(c == 0 for c in a)
+        assert prev(a) is None
+
+impl plain(a: Bytes) -> view Bytes:
+    if holdsFour(a):
+        return a[12:]
+    return a
+
+# Whether a is n bytes that are all zero but the last, which is last.
+fn isEnd(a: Bytes, n: int, last: u8) -> bool:
+    require 0 < n <= 16
+    ensure result == (a == zeros(n - 1) + [last])
+    proof:
+        zerosAre(n - 1)
+    if len(a) != n:
+        return false
+    for i in range(n - 1):
+        invariant all(a[k] == 0 for k in range(i))
+        if a[i] != 0:
+            return false
+    proof:
+        assert a[n - 1] != last or a == zeros(n - 1) + [last]
+    return a[n - 1] == last
+
+impl isLoopback(a: Bytes) -> bool:
+    net: Bytes = [127, 0, 0, 0]
+    return within(plain(a), net, 8) or isEnd(a, 16, 1)
+
+impl isPrivate(a: Bytes) -> bool:
+    p = plain(a)
+    ten: Bytes = [10, 0, 0, 0]
+    house: Bytes = [172, 16, 0, 0]
+    home: Bytes = [192, 168, 0, 0]
+    mut local: Bytes = [0xfc]
+    local.append(zeros(15))
+    proof:
+        zerosAre(15)
+    return within(p, ten, 8) or within(p, house, 12) or within(p, home, 16) or within(p, local, 7)
+
+impl isLinkLocal(a: Bytes) -> bool:
+    four: Bytes = [169, 254, 0, 0]
+    mut six: Bytes = [0xfe, 0x80]
+    six.append(zeros(14))
+    proof:
+        zerosAre(14)
+    return within(plain(a), four, 16) or within(a, six, 10)
+
+impl isMulticast(a: Bytes) -> bool:
+    four: Bytes = [224, 0, 0, 0]
+    mut six: Bytes = [0xff]
+    six.append(zeros(15))
+    proof:
+        zerosAre(15)
+    return within(plain(a), four, 4) or within(a, six, 8)
+
+impl isUnspecified(a: Bytes) -> bool:
+    return isEnd(a, 4, 0) or isEnd(a, 16, 0)
 
 proof splitFirstGe1(s: Bytes, by: int, n: int):
     require n >= 0

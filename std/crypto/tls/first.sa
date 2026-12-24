@@ -1,6 +1,6 @@
-use std.crypto.ecdh
 use std.crypto.x509
 use std.encoding.binary
+use std.internal.groups
 
 impl named(protocols: List[Bytes], n: int) -> Bytes:
     mut out: Bytes = []
@@ -10,10 +10,10 @@ impl named(protocols: List[Bytes], n: int) -> Bytes:
         out.append(protocols[i])
     return out
 
-impl share(k: ecdh.Kind, public: Bytes) -> Bytes:
+impl share(g: groups.Group, public: Bytes) -> Bytes:
     mut out: Bytes = []
     out.reserve(4 + len(public))
-    out.append(binary.asBig(groupNumber(k), 2))
+    out.append(binary.asBig(groups.number(g), 2))
     out.append(binary.asBig(len(public), 2))
     out.append(public)
     return out
@@ -35,7 +35,7 @@ impl offers(host: Bytes, protocols: List[Bytes], mine: Bytes, cookie: Bytes) -> 
     mut out: Bytes = []
     out.reserve(400 + len(mine) + len(cookie))
     addExtension(mut out, 0, name)
-    addExtension(mut out, 10, [0, 4, 0, 0x1d, 0, 0x17])
+    addExtension(mut out, 10, [0, 6, 0x11, 0xec, 0, 0x1d, 0, 0x17])
     addExtension(mut out, 13, "\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
     addExtension(mut out, 43, [2, 3, 4])
     addExtension(mut out, 51, measured(mine))
@@ -59,11 +59,25 @@ impl hello(host: Bytes, protocols: List[Bytes], chance: Bytes, mine: Bytes, cook
     out.append(body)
     return out
 
+impl shares(asked: Option[groups.Group], secret: Bytes) -> Option[Bytes]:
+    match asked:
+        case Some(g):
+            public = try groups.publicKey(g, secret)
+            return Some(share(g, public))
+        case None:
+            mixed = try groups.publicKey(groups.Mixed, secret)
+            proof:
+                groups.shape(groups.X25519, secret, secret[:64], "")
+                groups.mixedEnds(secret)
+            mut out = share(groups.Mixed, mixed)
+            # The key for X25519 alone ends the one for both.
+            out.append(share(groups.X25519, beyond(mixed, 1184)))
+            return Some(out)
+
 impl start(host: Bytes, protocols: List[Bytes], chance: Bytes, secret: Bytes) -> Received:
-    public = ecdh.publicKey(ecdh.X25519, secret[:32])
-    match public:
+    match shares(None, secret):
         case Some(mine):
-            message = hello(host, protocols, chance, share(ecdh.X25519, mine), "")
+            message = hello(host, protocols, chance, mine, "")
             first = plain(greetingKind, 1, message)
             return Received(Tls(Hello, host.own(), protocols.clone(), "", message, secret.own(), x509.Other, nothingYet(), nothingYet(), "", ""), first, "")
         case None:

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -117,7 +116,7 @@ func TestServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 
@@ -331,7 +330,7 @@ func TestPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(t.TempDir(), "poll")
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	free, err := net.Listen("tcp", "127.0.0.1:0")

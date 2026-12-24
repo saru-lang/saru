@@ -92,7 +92,8 @@ func (s *search) compute(t *kernel.Term, gen int) (done bool, end *result) {
 }
 
 // settle decides a fact without variables. It says no if the fact has more to
-// tell: what a term is equal to.
+// tell: what a term is equal to, or what holds for all numbers and so for those
+// that come up later.
 func (s *search) settle(f *kernel.Term, gen int) (done bool, end *result) {
 	if len(f.Free()) > 0 {
 		return false, nil
@@ -108,7 +109,7 @@ func (s *search) settle(f *kernel.Term, gen int) (done bool, end *result) {
 	if (v.Key() == t.Key()) != (f == t) {
 		return true, s.take(&kernel.Step{Rule: kernel.Compute, Terms: []*kernel.Term{t}}, gen)
 	}
-	return f.Op != kernel.OpEq, nil
+	return f.Op != kernel.OpEq && f.Op != kernel.OpForall, nil
 }
 
 // long says that the value of t is a list too long to look at in passing.

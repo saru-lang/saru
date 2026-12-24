@@ -178,6 +178,7 @@ func TestRulesAreTrue(t *testing.T) {
 			{Rule: Regroup, Terms: []*Term{Concat(Concat(l, m), l), Concat(l, Concat(m, l))}},
 			{Rule: Congruence, Hyps: []int{-1, -1}, Terms: []*Term{At(l, n), At(l, r.number(2))}},
 			{Rule: Congruence, Hyps: []int{-1, -1, -1}, Terms: []*Term{Slice(l, n, Num(3)), Slice(l, r.number(2), Num(3))}},
+			{Rule: Congruence, Hyps: []int{-1, -1, -1}, Terms: []*Term{Ite(r.truth(2), n, Num(1)), Ite(r.truth(2), n, Num(1))}},
 			{Rule: Compute, Terms: []*Term{n}}, {Rule: Compute, Terms: []*Term{l}}, {Rule: Compute, Terms: []*Term{r.truth(4)}},
 			{Rule: Decide, Terms: []*Term{n, Num(2)}},
 		}

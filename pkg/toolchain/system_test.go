@@ -130,6 +130,63 @@ fn files() -> int:
     same(mut c, sizeOf("d/round\0"), -62)
     same(mut c, syscall.setTimes("d/f\0", 1000, 1234567890123), 0)
     same(mut c, syscall.setTimes("none\0", 0, 0), -2)
+    about = syscall.about("d/f\0", false)
+    same(mut c, about.error, 0)
+    same(mut c, about.mode, 33184)
+    same(mut c, about.length, 12)
+    holds(mut c, about.changed == 1234567890123)
+    same(mut c, syscall.about("none\0", true).error, -2)
+    same(mut c, syscall.about("d/link\0", false).mode // 4096, 10)
+    follows = syscall.about("d/link\0", true)
+    holds(mut c, follows.device == about.device and follows.number == about.number and about.number != 0)
+    holds(mut c, syscall.about("d\0", true).number != about.number)
+    same(mut c, syscall.permitAt("d/f\0", 384), 0)
+    same(mut c, syscall.about("d/link\0", true).mode, 33152)
+    same(mut c, syscall.link("d/f\0", "d/other\0"), 0)
+    same(mut c, syscall.link("d/f\0", "d/other\0"), -17)
+    holds(mut c, syscall.about("d/other\0", false).number == about.number)
+    same(mut c, syscall.remove("d/other\0"), 0)
+    same(mut c, syscall.openTo("d/f\0", 3, 384), -17)
+    both = syscall.openTo("d/both\0", 3, 384)
+    same(mut c, syscall.put(both, "abcdef"), 0)
+    same(mut c, syscall.writeAt(both, "XY", 2), 2)
+    same(mut c, syscall.seek(both, 1), 1)
+    got.clear()
+    took = syscall.read(both, mut got, 4)
+    holds(mut c, got == "bXYe")
+    same(mut c, syscall.aboutOpen(both).length, 6)
+    same(mut c, syscall.close(both), 0)
+    same(mut c, syscall.aboutOpen(both).error, -9)
+    changing = syscall.openTo("d/both\0", 4, 384)
+    same(mut c, syscall.write(changing, "Z"), 1)
+    got.clear()
+    tookAll = syscall.readAt(changing, mut got, 100, 0)
+    holds(mut c, got == "ZbXYef")
+    same(mut c, syscall.close(changing), 0)
+    same(mut c, syscall.remove("d/both\0"), 0)
+    mut start: Bytes = "in "
+    startDone = syscall.directory(mut start)
+    same(mut c, startDone, 0)
+    holds(mut c, start[:4] == "in /")
+    same(mut c, syscall.enter("d\0"), 0)
+    same(mut c, sizeOf("f\0"), 12)
+    mut inner: Bytes = "in "
+    innerDone = syscall.directory(mut inner)
+    same(mut c, innerDone, 0)
+    start.append("/d")
+    holds(mut c, inner == start)
+    same(mut c, syscall.enter("..\0"), 0)
+    same(mut c, syscall.enter("none\0"), -2)
+    mut path: Bytes = []
+    pathDone = syscall.programPath(mut path)
+    same(mut c, pathDone, 0)
+    path.push(0)
+    holds(mut c, syscall.isProgram(path))
+    mut host: Bytes = []
+    hostDone = syscall.hostName(mut host)
+    same(mut c, hostDone, 0)
+    holds(mut c, len(host) > 0)
+    holds(mut c, syscall.user() < 100000 and syscall.group() < 100000)
     same(mut c, syscall.remove("d/link\0"), 0)
     same(mut c, syscall.remove("d/round\0"), 0)
     same(mut c, syscall.remove("d/g\0"), 0)
@@ -288,6 +345,54 @@ fn others() -> int:
     r24 = syscall.resolve("no such host\0", mut out)
     same(mut c, r24, -68)
     return c.failed
+# A shell writes to a pipe where it runs, what its variable has and what it is
+# given, and ends with a code. Another one is ended by a signal.
+fn programs() -> int:
+    mut c = Checks(0, 0)
+    mut ends: List[int] = []
+    same(mut c, syscall.makeDirectory("in\0"), 0)
+    first = syscall.pipe(mut ends)
+    same(mut c, first, 0)
+    second = syscall.pipe(mut ends)
+    same(mut c, second, 0)
+    if len(ends) != 4:
+        return c.failed
+    args: List[Bytes] = ["sh", "-c", "basename \"$(pwd)\"; echo $WORD $#; cat; exit 3", "", "a b"]
+    shell = syscall.spawn("/bin/sh\0", args, ["WORD=hello", "PATH=/usr/bin:/bin"], "in", [ends[0], ends[3], 2])
+    holds(mut c, shell > 0)
+    same(mut c, syscall.close(ends[0]), 0)
+    same(mut c, syscall.close(ends[3]), 0)
+    same(mut c, syscall.endedProgram(shell, false), syscall.running)
+    same(mut c, syscall.put(ends[1], "from here"), 0)
+    same(mut c, syscall.close(ends[1]), 0)
+    mut got: Bytes = []
+    got.reserve(100)
+    read = syscall.readAll(ends[2], mut got)
+    same(mut c, read, 0)
+    holds(mut c, got == "in\nhello 1\nfrom here")
+    same(mut c, syscall.close(ends[2]), 0)
+    same(mut c, syscall.endedProgram(shell, true), 3)
+    same(mut c, syscall.endedProgram(shell, true), -10)
+    sleeper = syscall.spawn("/bin/sleep\0", ["sleep", "20"], [], "", [0, 1, 2])
+    holds(mut c, sleeper > 0)
+    if sleeper > 0:
+        same(mut c, syscall.signal(sleeper, 15), 0)
+    same(mut c, syscall.endedProgram(sleeper, true), 256 + 15)
+    same(mut c, syscall.spawn("/none\0", ["none"], [], "", [0, 1, 2]), -2)
+    same(mut c, syscall.spawn("/bin/sh\0", ["sh"], [], "none", [0, 1, 2]), -2)
+    same(mut c, syscall.spawn("/bin/sh\0", ["sh"], [], "", [0, 1, 999]), -9)
+    holds(mut c, syscall.program() > 1)
+    mut all1: Bytes = []
+    known = syscall.variables(mut all1)
+    same(mut c, known, 0)
+    holds(mut c, len(all1) > 10 and all1[len(all1) - 1] == 0)
+    mut word = 0
+    for i in range(len(all1)):
+        if i + 13 <= len(all1):
+            if all1[i:i + 13] == "\0SARU_WORD=x\0":
+                word += 1
+    same(mut c, word, 1)
+    return c.failed
 impl calls(kind: int, port: int, closed: int) -> int:
     if kind == 0:
         return files()
@@ -295,6 +400,8 @@ impl calls(kind: int, port: int, closed: int) -> int:
         return connections(port % 65536, closed % 65536) if port >= 0 and closed >= 0 else 0
     if kind == 2:
         return others()
+    if kind == 4:
+        return programs()
     nap = start others()
     a = files()
     b = connections(port % 65536, closed % 65536) if port >= 0 and closed >= 0 else 0
@@ -334,17 +441,18 @@ func TestSystem(t *testing.T) {
 				if each != target {
 					continue
 				}
-				if err := os.WriteFile(exe, code, 0o755); err != nil {
+				if err := writeProgram(exe, code); err != nil {
 					t.Fatal(err)
 				}
 			}
-			for kind, what := range []string{"files", "connections", "others", "all"} {
+			for kind, what := range []string{"files", "connections", "others", "all", "programs"} {
 				// How long the program waits at least. The clock of the system
 				// may be set meanwhile, so the program cannot tell.
-				least := []time.Duration{0, 1030, 20, 1030}[kind] * time.Millisecond
+				least := []time.Duration{0, 1030, 20, 1030, 0}[kind] * time.Millisecond
 				begin := time.Now()
 				dir := t.TempDir()
 				cmd := exec.Command(exe, strconv.Itoa(kind), freePort(t), freePort(t))
+				cmd.Env = append(os.Environ(), "SARU_WORD=x", "SARU_END=y")
 				cmd.Dir = dir
 				out, err := cmd.CombinedOutput()
 				if err != nil || string(out) != "0\n" {

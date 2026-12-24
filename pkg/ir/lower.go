@@ -873,10 +873,7 @@ func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
 
 // inline says whether a call of f is best replaced by its code.
 func (l *lowering) inline(f *core.Fn) bool {
-	if f.Extern || l.graph.circles[f.Name] {
-		return false
-	}
-	return l.graph.sizes[f.Name] <= 80 || l.graph.sites[f.Name] == 1 && len(l.Blocks) < 2000
+	return l.graph.inside[f.Name] && (l.graph.sizes[f.Name] <= smallFn || l.graph.sites[f.Name] == 1 && len(l.Blocks) < 2000)
 }
 
 // call gives the result of a call. With yes and no it may instead go to one of

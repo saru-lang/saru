@@ -1,0 +1,149 @@
+# What the parts of a regular expression mean: where each leads to from a place
+# in a text, with the way that it prefers first.
+
+use std.internal.patterns
+use std.unicode
+use std.unicode.utf8
+
+# How far a way through the expression has come, and where each group began and
+# ended last: group k at marks 2 * k and 2 * k + 1, which are -1 before that.
+type Point(at: int, marks: List[int])
+
+# Whether a class has a character, or a letter that differs only in its case.
+fn isOneOf(c: int, spans: List[patterns.Span], folds: bool) -> bool:
+    low = unicode.toLower(c)
+    high = unicode.toUpper(c)
+    return isIn(c, spans)
+        or folds
+            and (
+                isIn(low, spans)
+                    or isIn(high, spans)
+                    or isIn(unicode.toLower(high), spans)
+                    or isIn(unicode.toUpper(low), spans)
+            )
+
+private fn isIn(c: int, spans: List[patterns.Span]) -> bool:
+    return any(s.first <= c <= s.last for s in spans)
+
+fn isPlace(place: patterns.Place, s: Bytes, i: int) -> bool:
+    require 0 <= i <= len(s)
+    match place:
+        case TextStart:
+            return i == 0
+        case TextEnd:
+            return i == len(s)
+        case LineStart:
+            return i == 0 or s[i - 1] == '\n'
+        case LineEnd:
+            return i == len(s) or s[i] == '\n'
+        case Boundary:
+            return isWord(s, i - 1) != isWord(s, i)
+        case NoBoundary:
+            return isWord(s, i - 1) == isWord(s, i)
+
+private fn isWord(s: Bytes, i: int) -> bool:
+    return 0 <= i < len(s)
+        and ('a' <= s[i] <= 'z' or 'A' <= s[i] <= 'Z' or '0' <= s[i] <= '9' or s[i] == '_')
+
+# Where the start of a group is marked. A number that code cannot double has none.
+fn mark(number: int) -> int:
+    return 2 * number if 0 <= number < 0x40000000 else -2
+
+fn marked(p: Point, k: int) -> Point:
+    return Point(p.at, set(p.marks, k, p.at)) if 0 <= k < len(p.marks) else p
+
+# Where a node leads to from a point, with the way that it prefers first.
+fn after(n: patterns.Node, s: Bytes, p: Point) -> List[Point]:
+    decreases size(n), 0, 0, 0, 0, 0
+    if p.at < 0 or p.at > len(s):
+        return []
+    match n:
+        case OneOf(spans, others, folds):
+            if p.at >= len(s):
+                return []
+            c = utf8.charAt(s, p.at)
+            return [Point(p.at + c.size, p.marks)]
+                if isOneOf(c.value, spans, folds) != others
+                else []
+        case At(place):
+            return [p] if isPlace(place, s, p.at) else []
+        case Group(number, inner):
+            return [
+                marked(q, mark(number) + 1)
+                for q in sequence(inner, len(inner), s, marked(p, mark(number)))
+            ]
+        case Either(ways):
+            return choices(ways, len(ways), s, p)
+        case Repeat(inner, least, most, lazy):
+            return again(inner, least, most, lazy, s, p)
+
+# The same for the first n of some nodes, one after the other.
+fn sequence(nodes: List[patterns.Node], n: int, s: Bytes, p: Point) -> List[Point]:
+    decreases size(nodes), 0, n, 0, 0, 0
+    if n <= 0 or n > len(nodes):
+        return [p]
+    before = sequence(nodes, n - 1, s, p)
+    return spread(nodes[n - 1], s, before, len(before))
+
+# The same for a node from the first k of some points.
+fn spread(n: patterns.Node, s: Bytes, points: List[Point], k: int) -> List[Point]:
+    decreases size(n), 1, k, 0, 0, 0
+    if k <= 0 or k > len(points):
+        return []
+    return spread(n, s, points, k - 1) + after(n, s, points[k - 1])
+
+fn choices(ways: List[patterns.Way], n: int, s: Bytes, p: Point) -> List[Point]:
+    decreases size(ways), 0, n, 0, 0, 0
+    if n <= 0 or n > len(ways):
+        return []
+    way = ways[n - 1]
+    return choices(ways, n - 1, s, p) + sequence(way.nodes, len(way.nodes), s, p)
+
+fn fewer(n: int) -> int:
+    return n - 1 if n > 0 else 0
+
+fn rounds(least: int, most: Option[int]) -> int:
+    return (least if least > 0 else 0) + (most.value if most is Some and most.value > 0 else 0)
+
+# The same for nodes that come at least so many times and at most so many.
+fn again(
+    nodes: List[patterns.Node], least: int, most: Option[int], lazy: bool, s: Bytes, p: Point
+) -> List[Point]:
+    decreases size(nodes), 1, rounds(least, most), len(s) - p.at, 1, 0
+    if p.at < 0 or p.at > len(s):
+        return []
+    if most is Some and most.value <= 0:
+        return [p]
+    once = sequence(nodes, len(nodes), s, p)
+    more = onward(nodes, least, most, lazy, s, p.at, once, len(once))
+    if least > 0:
+        return more
+    return [p] + more if lazy else more + [p]
+
+# What follows the first k points after one round that began at from. A round
+# that takes nothing is the last one, if there is no other limit.
+fn onward(
+    nodes: List[patterns.Node],
+    least: int,
+    most: Option[int],
+    lazy: bool,
+    s: Bytes,
+    from: int,
+    points: List[Point],
+    k: int
+) -> List[Point]:
+    decreases size(nodes), 1, rounds(least, most), len(s) - from, 0, k
+    if k <= 0 or k > len(points) or from > len(s):
+        return []
+    before = onward(nodes, least, most, lazy, s, from, points, k - 1)
+    q = points[k - 1]
+    if most is None and least <= 1 and q.at <= from:
+        return before + [q]
+    if most is Some:
+        return before
+            + (
+                again(nodes, fewer(least), Some(most.value - 1), lazy, s, q)
+                    if most.value > 0
+                    else []
+            )
+    return before + again(nodes, fewer(least), None, lazy, s, q)

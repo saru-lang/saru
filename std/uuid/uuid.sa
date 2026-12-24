@@ -1,0 +1,356 @@
+use std.crypto.rand
+use std.encoding.binary
+use std.encoding.hex
+use std.slices
+use std.time
+
+struct Timed:
+    impl new() -> Timed:
+        return Timed(0)
+
+    impl next(mut self) -> Option[Bytes]:
+        ms = time.now()
+        if ms >= 0x1000000000000:
+            return None
+        mut stamp = ms * 4096
+        if self.last + 1 > stamp:
+            stamp = self.last + 1
+        if stamp >= 0x1000000000000000:
+            return None
+        chance = rand.read(8)
+        self.last = stamp
+        id = ofTime(stamp, chance)
+        proof:
+            tailBytes(stamp, chance)
+            assert id == ofTime(stamp, id[8:])
+            assert len(id) == 16 and old(self).last < stamp
+            assert all(0 <= b < 256 for b in id)
+        return Some(id)
+
+# What ofTime writes, and that its last 8 bytes give it again.
+proof tailBytes(stamp: int, chance: Bytes):
+    require 0 <= stamp < 0x1000000000000000
+        and len(chance) == 8
+        and all(0 <= c < 256 for c in chance)
+    ensure len(ofTime(stamp, chance)) == 16
+    ensure ofTime(stamp, chance)[8:] == [0x80 + chance[0] % 64] + chance[1:]
+    ensure ofTime(stamp, ofTime(stamp, chance)[8:]) == ofTime(stamp, chance)
+    head = binary.asBig(stamp // 4096, 6) + [0x70 + stamp // 256 % 16, stamp % 256]
+    assert len(head) == 8
+    tail = [0x80 + chance[0] % 64] + chance[1:]
+    assert ofTime(stamp, chance) == head + tail
+    assert 0x80 + tail[0] % 64 == tail[0] and tail[1:] == chance[1:]
+    assert ofTime(stamp, tail) == head + tail
+
+impl ofChance(chance: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(16)
+    out.append(chance[:6])
+    out.push(0x40 + chance[6] % 16)
+    out.push(chance[7])
+    out.push(0x80 + chance[8] % 64)
+    out.append(chance[9:])
+    return out
+
+impl new() -> Bytes:
+    chance = rand.read(16)
+    return ofChance(chance)
+
+impl ofTime(stamp: int, chance: Bytes) -> Bytes:
+    mut out = binary.asBig(stamp // 4096, 6)
+    proof:
+        head = out
+    out.push(0x70 + stamp // 256 % 16)
+    out.push(stamp % 256)
+    out.push(0x80 + chance[0] % 64)
+    out.append(chance[1:])
+    proof:
+        assert out
+            == head + [0x70 + stamp // 256 % 16, stamp % 256, 0x80 + chance[0] % 64] + chance[1:]
+    return out
+
+proof timeGoesUp(a: int, b: int, x: Bytes, y: Bytes):
+    s = ofTime(a, x)
+    t = ofTime(b, y)
+    p = a // 4096
+    q = b // 4096
+    sixBytes(p)
+    sixBytes(q)
+    assert len(s) == 16 and len(t) == 16
+    assert s[0] == p // 0x10000000000 and s[1] == p // 0x100000000 % 256
+    assert s[2] == p // 0x1000000 % 256 and s[3] == p // 0x10000 % 256
+    assert s[4] == p // 256 % 256 and s[5] == p % 256
+    assert s[6] == 0x70 + a // 256 % 16 and s[7] == a % 256
+    assert t[0] == q // 0x10000000000 and t[1] == q // 0x100000000 % 256
+    assert t[2] == q // 0x1000000 % 256 and t[3] == q // 0x10000 % 256
+    assert t[4] == q // 256 % 256 and t[5] == q % 256
+    assert t[6] == 0x70 + b // 256 % 16 and t[7] == b % 256
+    if s[0] == t[0]
+            and s[1] == t[1]
+            and s[2] == t[2]
+            and s[3] == t[3]
+            and s[4] == t[4]
+            and s[5] == t[5]:
+        assert p == q
+    firstDecides(s, t)
+
+proof sixBytes(x: int):
+    require 0 <= x < 0x1000000000000
+    ensure binary.asBig(x, 6)
+        == [
+            x // 0x10000000000,
+            x // 0x100000000 % 256,
+            x // 0x1000000 % 256,
+            x // 0x10000 % 256,
+            x // 256 % 256,
+            x % 256
+        ]
+    a = x // 256
+    b = a // 256
+    c = b // 256
+    d = c // 256
+    e = d // 256
+    assert b == x // 0x10000 and c == x // 0x1000000
+    assert d == x // 0x100000000 and e == x // 0x10000000000
+    assert 0 <= e < 256
+    assert binary.asBig(e, 1) == [e % 256]
+    assert binary.asBig(d, 2) == [e % 256, d % 256]
+    assert binary.asBig(c, 3) == [e % 256, d % 256, c % 256]
+    assert binary.asBig(b, 4) == [e % 256, d % 256, c % 256, b % 256]
+    assert binary.asBig(a, 5) == [e % 256, d % 256, c % 256, b % 256, a % 256]
+    assert binary.asBig(x, 6) == [e % 256, d % 256, c % 256, b % 256, a % 256, x % 256]
+    assert e % 256 == x // 0x10000000000
+    assert d % 256 == x // 0x100000000 % 256 and c % 256 == x // 0x1000000 % 256
+    assert b % 256 == x // 0x10000 % 256 and a % 256 == x // 256 % 256
+
+# The first of eight bytes that differ says which list comes first.
+proof firstDecides(s: Bytes, t: Bytes):
+    require len(s) == 16 and len(t) == 16 and s[0] <= t[0] and (s[0] < t[0] or s[1] <= t[1])
+    require s[0] < t[0] or s[1] < t[1] or s[2] <= t[2]
+    require s[0] < t[0] or s[1] < t[1] or s[2] < t[2] or s[3] <= t[3]
+    require s[0] < t[0] or s[1] < t[1] or s[2] < t[2] or s[3] < t[3] or s[4] <= t[4]
+    require s[0] < t[0] or s[1] < t[1] or s[2] < t[2] or s[3] < t[3] or s[4] < t[4] or s[5] <= t[5]
+    require s[0] < t[0]
+        or s[1] < t[1]
+        or s[2] < t[2]
+        or s[3] < t[3]
+        or s[4] < t[4]
+        or s[5] < t[5]
+        or s[6] <= t[6]
+    require s[0] < t[0]
+        or s[1] < t[1]
+        or s[2] < t[2]
+        or s[3] < t[3]
+        or s[4] < t[4]
+        or s[5] < t[5]
+        or s[6] < t[6]
+        or s[7] < t[7]
+    ensure slices.isBefore(s, t)
+    if s[0] < t[0]:
+        slices.beforeAt(s, t, 0)
+    elif s[1] < t[1]:
+        slices.beforeAt(s, t, 1)
+    elif s[2] < t[2]:
+        slices.beforeAt(s, t, 2)
+    elif s[3] < t[3]:
+        slices.beforeAt(s, t, 3)
+    elif s[4] < t[4]:
+        slices.beforeAt(s, t, 4)
+    elif s[5] < t[5]:
+        slices.beforeAt(s, t, 5)
+    elif s[6] < t[6]:
+        slices.beforeAt(s, t, 6)
+    else:
+        slices.beforeAt(s, t, 7)
+
+impl version(id: Bytes) -> int:
+    return id[6] // 16
+
+impl format(id: Bytes) -> Bytes:
+    mut out = hex.encode(id)
+    proof:
+        hex.encodesPlainly(id)
+        s = out
+    out.append("----")
+    dashBefore(mut out, 20, 12, 4)
+    proof:
+        a = "-" + s[20:]
+        assert out[:20] == s[:20] and out[23:] == a
+    proof:
+        beforeb = out
+        assert beforeb[16:20] == s[16:20]
+    dashBefore(mut out, 16, 4, 3)
+    proof:
+        b = "-" + s[16:20] + a
+        assert beforeb[23:] == a
+        midb = "-" + beforeb[16:20] + beforeb[23:]
+        assert midb == b
+        assert out == beforeb[:18] + midb
+        assert len(beforeb[:18]) == 18
+        assert out[18:] == midb
+        assert out[:16] == s[:16]
+    proof:
+        beforec = out
+        assert beforec[12:16] == s[12:16]
+        assert beforec[:12] == s[:12]
+        assert beforec[8:12] == s[8:12]
+    dashBefore(mut out, 12, 4, 2)
+    proof:
+        c = "-" + s[12:16] + b
+        assert beforec[18:] == b
+        midc = "-" + beforec[12:16] + beforec[18:]
+        assert midc == c
+        assert out == beforec[:13] + midc
+        assert out[:12] == beforec[:12]
+        assert out[8:12] == beforec[8:12]
+        assert len(beforec[:13]) == 13
+        assert out[13:] == midc
+        assert out[:12] == s[:12]
+    proof:
+        last = out
+        assert last[8:12] == s[8:12]
+    dashBefore(mut out, 8, 4, 1)
+    proof:
+        assert last[:12] == s[:12]
+        startKeeps(last[:8], last[8:12], 0, 8)
+        assert last[:12] == last[:8] + last[8:12]
+        assert s[:12] == s[:8] + s[8:12]
+        startKeeps(s[:8], s[8:12], 0, 8)
+        assert last[:8] == s[:8]
+        assert last[13:] == c
+        assert out == last[:8] + "-" + last[8:12] + last[13:]
+        front = s[:8] + "-" + s[8:12]
+        assert out == front + c
+        joined(front, "-", s[12:16], b)
+        joined(front + "-" + s[12:16], "-", s[16:20], a)
+        joined(front + "-" + s[12:16] + "-" + s[16:20], "-", s[20:], "")
+    return out
+
+# Moves the n bytes from at on to the right by some places, and puts "-" ahead of
+# where they begin then.
+fn dashBefore(mut out: Bytes, at: int, n: int, by: int):
+    require 0 <= at and 0 <= n and 0 < by and at <= 64 and n <= 64 and by <= 64
+    require at + n + by <= len(out)
+    ensure out == old(out)[:at + by - 1] + "-" + old(out)[at:at + n] + old(out)[at + n + by:]
+    for k in range(n):
+        invariant len(out) == len(old(out))
+        invariant all(
+            out[i] == (old(out)[i - by] if at + by + n - k <= i < at + by + n else old(out)[i])
+            for i in range(len(out))
+        )
+        j = at + n - 1 - k
+        out[j + by] = out[j]
+    out[at + by - 1] = '-'
+    proof:
+        want = old(out)[:at + by - 1] + "-" + old(out)[at:at + n] + old(out)[at + n + by:]
+        assert len(want) == len(out)
+        assert all(out[i] == want[i] for i in range(len(out)))
+
+proof startKeeps(x: Bytes, y: Bytes, i: int, j: int):
+    require 0 <= i <= j <= len(x)
+    ensure (x + y)[i:j] == x[i:j]
+    pass
+
+proof joined(x: Bytes, y: Bytes, z: Bytes, w: Bytes):
+    ensure x + (y + z + w) == x + y + z + w
+    pass
+
+impl parse(s: Bytes) -> Option[Bytes]:
+    if len(s) == 32:
+        return hex.decode(s)
+    if len(s) == 45 and s[:9] == "urn:uuid:":
+        return grouped(s[9:])
+    if len(s) == 38 and s[0] == '{' and s[37] == '}':
+        return grouped(s[1:37])
+    return grouped(s)
+
+proof comesBack(id: Bytes):
+    s = hex.encode(id)
+    hex.encodesPlainly(id)
+    hex.comesBack(id)
+    a = s[:8]
+    b = s[8:12]
+    c = s[12:16]
+    d = s[16:20]
+    e = s[20:]
+    assert len(a) == 8 and len(b) == 4 and len(c) == 4 and len(d) == 4 and len(e) == 12
+    p = a + "-"
+    q = p + b
+    r = q + "-"
+    u = r + c
+    v = u + "-"
+    w = v + d
+    x = w + "-"
+    f = x + e
+    assert format(id) == f
+    assert len(p) == 9 and len(q) == 13 and len(r) == 14 and len(u) == 18
+    assert len(v) == 19 and len(w) == 23 and len(x) == 24 and len(f) == 36
+    endIs(p, b)
+    endIs(r, c)
+    endIs(v, d)
+    endIs(x, e)
+    assert q[9:13] == b and u[14:18] == c and w[19:23] == d and f[24:] == e
+    startKeeps(a, "-", 0, 8)
+    startKeeps(p, b, 0, 8)
+    startKeeps(q, "-", 0, 8)
+    startKeeps(r, c, 0, 8)
+    startKeeps(u, "-", 0, 8)
+    startKeeps(v, d, 0, 8)
+    startKeeps(w, "-", 0, 8)
+    startKeeps(x, e, 0, 8)
+    assert f[:8] == a
+    startKeeps(q, "-", 9, 13)
+    startKeeps(r, c, 9, 13)
+    startKeeps(u, "-", 9, 13)
+    startKeeps(v, d, 9, 13)
+    startKeeps(w, "-", 9, 13)
+    startKeeps(x, e, 9, 13)
+    assert f[9:13] == b
+    startKeeps(u, "-", 14, 18)
+    startKeeps(v, d, 14, 18)
+    startKeeps(w, "-", 14, 18)
+    startKeeps(x, e, 14, 18)
+    assert f[14:18] == c
+    startKeeps(w, "-", 19, 23)
+    startKeeps(x, e, 19, 23)
+    assert f[19:23] == d
+    assert f[8] == '-' and f[13] == '-' and f[18] == '-' and f[23] == '-'
+    assert a + b == s[:12]
+    assert a + b + c == s[:16]
+    assert a + b + c + d == s[:20]
+    assert s[:20] + e == s
+    assert a + b + c + d + e == s
+    assert f[:8] + f[9:13] + f[14:18] + f[19:23] + f[24:] == s
+    assert len(s) == 32 and hex.decode(s) == Some(id)
+    parseDashed(f)
+    assert parse(f) == Some(id)
+
+proof endIs(x: Bytes, y: Bytes):
+    ensure (x + y)[len(x):] == y
+    pass
+
+proof parseDashed(f: Bytes):
+    require len(f) == 36 and f[8] == '-' and f[13] == '-' and f[18] == '-' and f[23] == '-'
+    ensure parse(f) == hex.decode(f[:8] + f[9:13] + f[14:18] + f[19:23] + f[24:])
+    pass
+
+# The bytes of digits that stand in groups with "-" between them.
+fn grouped(t: Bytes) -> Option[Bytes]:
+    ensure len(t) == 36 and t[8] == '-' and t[13] == '-' and t[18] == '-' and t[23] == '-'
+        or result is None
+    ensure not (len(t) == 36 and t[8] == '-' and t[13] == '-' and t[18] == '-' and t[23] == '-')
+        or result == hex.decode(t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:])
+    if len(t) != 36:
+        return None
+    if t[8] != '-' or t[13] != '-' or t[18] != '-' or t[23] != '-':
+        return None
+    mut d: Bytes = []
+    d.reserve(32)
+    d.append(t[:8])
+    d.append(t[9:13])
+    d.append(t[14:18])
+    d.append(t[19:23])
+    d.append(t[24:])
+    proof:
+        assert d == t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:]
+    return hex.decode(d)

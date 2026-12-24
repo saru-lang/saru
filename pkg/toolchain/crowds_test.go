@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math/rand"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -181,7 +180,7 @@ func TestCrowds(t *testing.T) {
 	interp.Budget *= 100
 	compare(t, rand.New(rand.NewSource(7)), prog, prog.Fn("crowds"), code)
 	exe := filepath.Join(t.TempDir(), "crowds")
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	want, err := output(t, exe, "4", "8", "15", "16", "23", "42")
@@ -222,7 +221,7 @@ func TestDepths(t *testing.T) {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "depths")
 	code := tasked(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", target)
-	if err := os.WriteFile(exe, code, 0o755); err != nil {
+	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ kind, n, want string }{{"0", "50000", "100000\n"}, {"1", "1000000", "1000000\n"}} {

@@ -1,0 +1,74 @@
+# Where this program is.
+
+fn room() -> List[u32]:
+    ensure len(result) == 1024 and all(w == 0 for w in result)
+    mut out: List[u32] = []
+    out.reserve(1024)
+    for i in range(1024):
+        invariant len(out) == i and all(w == 0 for w in out)
+        out.push(0)
+    return out
+
+# Adds the bytes from a place in words up to the first zero.
+fn addText(mut out: Bytes, words: List[u32], from: int):
+    require 0 <= from
+    ensure out[:len(old(out))] == old(out)
+    mut i = from
+    while i < 4 * len(words):
+        invariant from <= i and len(old(out)) <= len(out) and out[:len(old(out))] == old(out)
+        decreases 4 * len(words) - i
+        b = (words[i // 4] >> 8 * (i % 4)) & 255
+        if b == 0:
+            return
+        out.push(b)
+        i += 1
+
+impl directory(mut out: Bytes) -> int:
+    mut found = room()
+    mut done = 0
+    if linux:
+        done = sysGetcwd(mut found, 4096)
+    else:
+        file = openTo(".\0", 0, 0)
+        if file < 0:
+            return file
+        done = sysFcntlPath(file, 50, mut found)
+        closed = close(file)
+    if done < 0:
+        return common(done)
+    addText(mut out, found, 0)
+    return 0
+
+impl enter(path: Bytes) -> int:
+    return common(sysChdir(path))
+
+impl programPath(mut out: Bytes) -> int:
+    if linux:
+        out.reserve(4096)
+        n = readLink("/proc/self/exe\0", mut out)
+        return n if n < 0 else 0
+    mut found = room()
+    mut size_: List[u32] = [4096]
+    done = sysExecutablePath(mut found, mut size_)
+    if done != 0:
+        return -tooLarge
+    addText(mut out, found, 0)
+    return 0
+
+impl hostName(mut out: Bytes) -> int:
+    mut found = room()
+    mut done = 0
+    if linux:
+        done = sysUname(mut found)
+        addText(mut out, found, 65)
+    else:
+        mut size_ = [4096]
+        done = sysSysctl([1, 10], 2, mut found, mut size_, 0, 0)
+        addText(mut out, found, 0)
+    return common(done)
+
+impl user() -> int:
+    return sysGetuid()
+
+impl group() -> int:
+    return sysGetgid()

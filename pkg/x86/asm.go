@@ -364,6 +364,7 @@ var numbers = [...]uint64{
 	native.SysExit: 231, native.SysRead: 0, native.SysWrite: 1, native.SysOpen: 257, native.SysMmap: 9, native.SysMunmap: 11,
 	native.SysFstat: 5, native.SysEntropy: 318, native.SysSignal: 13, native.SysAffinity: 204, native.SysClone: 56,
 	native.SysLeave: 60, native.SysFutex: 202, native.SysTimer: 38, native.SysAltStack: 131, native.SysReturn: 15,
+	native.SysDup: 292, native.SysDirectory: 80, native.SysClosing: 436, native.SysProgram: 59,
 }
 
 func (c *asm) Invoke(number int) {

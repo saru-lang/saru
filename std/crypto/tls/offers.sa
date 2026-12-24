@@ -1,7 +1,7 @@
-use std.crypto.ecdh
 use std.crypto.x509
 use std.encoding.binary
 use std.encoding.pem
+use std.internal.groups
 use std.internal.suites
 use std.strings
 
@@ -70,30 +70,49 @@ impl chosen(session: Bytes, ways: Bytes, extensions: Bytes) -> Reading:
     if versions is None or not has(beyond(versions.value, 1), 0x0304):
         return Unfit(otherVersion)
     kinds = valueOf(extensions, 13, 0)
-    shares = valueOf(extensions, 51, 0)
-    groups = valueOf(extensions, 10, 0)
+    keys = valueOf(extensions, 51, 0)
+    known = valueOf(extensions, 10, 0)
     match suiteAmong(ways, 0):
         case None:
             return Unfit(noCommon)
         case Some(s):
-            if kinds is None or shares is None or groups is None:
+            if kinds is None or keys is None or known is None:
                 return Unfit(noCommon)
-            offered = beyond(shares.value, 2)
             proof:
                 valueShape(extensions, 51, 0)
-            for25519 = valueOf(offered, 0x1d, 0)
-            forP256 = valueOf(offered, 0x17, 0)
-            host = hostOf(valueOf(extensions, 0, 0))
-            protocols = protocolsOf(valueOf(extensions, 16, 0))
-            if for25519 is Some:
-                return Offered(Offer(s, ecdh.X25519, for25519.value.own(), beyond(kinds.value, 2).own(), session.own(), host, protocols))
-            if forP256 is Some:
-                return Offered(Offer(s, ecdh.P256, forP256.value.own(), beyond(kinds.value, 2).own(), session.own(), host, protocols))
-            if has(beyond(groups.value, 2), 0x1d):
-                return Without(s, ecdh.X25519, session.own())
-            if has(beyond(groups.value, 2), 0x17):
-                return Without(s, ecdh.P256, session.own())
-            return Unfit(noCommon)
+            mut found = keyAmong(beyond(keys.value, 2))
+            match take found:
+                case Some(k):
+                    match take k:
+                        case Public(group, public):
+                            host = hostOf(valueOf(extensions, 0, 0))
+                            protocols = protocolsOf(valueOf(extensions, 16, 0))
+                            return Offered(Offer(s, group, public, beyond(kinds.value, 2).own(), session.own(), host, protocols))
+                case None:
+                    match groupAmong(beyond(known.value, 2)):
+                        case None:
+                            return Unfit(noCommon)
+                        case Some(group):
+                            return Without(s, group, session.own())
+
+impl keyAmong(s: Bytes) -> Option[Public]:
+    mixed = valueOf(s, groups.number(groups.Mixed), 0)
+    if mixed is Some:
+        return Some(Public(groups.Mixed, mixed.value.own()))
+    x25519 = valueOf(s, groups.number(groups.X25519), 0)
+    if x25519 is Some:
+        return Some(Public(groups.X25519, x25519.value.own()))
+    p256 = try valueOf(s, groups.number(groups.P256), 0)
+    return Some(Public(groups.P256, p256.own()))
+
+impl groupAmong(s: Bytes) -> Option[groups.Group]:
+    if has(s, groups.number(groups.Mixed)):
+        return Some(groups.Mixed)
+    if has(s, groups.number(groups.X25519)):
+        return Some(groups.X25519)
+    if has(s, groups.number(groups.P256)):
+        return Some(groups.P256)
+    return None
 
 impl hostOf(value: Option[view Bytes]) -> Bytes:
     if value is None:

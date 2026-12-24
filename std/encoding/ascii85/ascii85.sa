@@ -1,0 +1,341 @@
+impl encode(data: Bytes) -> Bytes:
+    whole = len(data) // 4
+    mut out: Bytes = []
+    out.reserve(whole * 5 + 5)
+    for i in range(whole):
+        invariant out == groups(data, i)
+        putGroup(mut out, data[4 * i:4 * i + 4])
+    if len(data) % 4 > 0:
+        putGroup(mut out, data[4 * whole:])
+    return out
+
+fn putGroup(mut out: Bytes, s: Bytes):
+    require 1 <= len(s) and len(s) <= 4
+    ensure out == old(out) + group(s)
+    mut a = 0
+    mut b = 0
+    mut c = 0
+    mut d = 0
+    a = s[0]
+    if len(s) > 1:
+        b = s[1]
+    if len(s) > 2:
+        c = s[2]
+    if len(s) > 3:
+        d = s[3]
+    v = a * 0x1000000 + b * 0x10000 + c * 0x100 + d
+    proof:
+        assert v == number(s)
+    if v == 0 and len(s) == 4:
+        out.push('z')
+        return
+    q1 = v // 85
+    q2 = q1 // 85
+    q3 = q2 // 85
+    q4 = q3 // 85
+    c0 = '!' + q4 % 85
+    c1 = '!' + q3 % 85
+    c2 = '!' + q2 % 85
+    c3 = '!' + q1 % 85
+    c4 = '!' + v % 85
+    proof:
+        fiveDigits(v)
+        before = out
+    out.push(c0)
+    out.push(c1)
+    if len(s) > 1:
+        out.push(c2)
+    if len(s) > 2:
+        out.push(c3)
+    if len(s) > 3:
+        out.push(c4)
+    proof:
+        all5 = [c0, c1, c2, c3, c4]
+        assert digits(v, 5) == all5
+        if len(s) == 1:
+            assert all5[:2] == [c0, c1]
+        elif len(s) == 2:
+            assert all5[:3] == [c0, c1, c2]
+        elif len(s) == 3:
+            assert all5[:4] == [c0, c1, c2, c3]
+        else:
+            assert all5[:5] == all5
+
+proof fiveDigits(v: int):
+    require 0 <= v < 0x100000000
+    ensure digits(v, 5)
+        == [
+            '!' + v // 85 // 85 // 85 // 85 % 85,
+            '!' + v // 85 // 85 // 85 % 85,
+            '!' + v // 85 // 85 % 85,
+            '!' + v // 85 % 85,
+            '!' + v % 85
+        ]
+    q1 = v // 85
+    q2 = q1 // 85
+    q3 = q2 // 85
+    q4 = q3 // 85
+    assert digits(q4, 1) == ['!' + q4 % 85]
+    assert digits(q3, 2) == ['!' + q4 % 85, '!' + q3 % 85]
+    assert digits(q2, 3) == ['!' + q4 % 85, '!' + q3 % 85, '!' + q2 % 85]
+    assert digits(q1, 4) == ['!' + q4 % 85, '!' + q3 % 85, '!' + q2 % 85, '!' + q1 % 85]
+
+impl decode(s: Bytes) -> Option[Bytes]:
+    mut out: Bytes = []
+    out.reserve(len(s) // 5 * 4 + 4)
+    mut value = 0
+    mut n = 0
+    for i in range(len(s)):
+        invariant readFirst(s, i) == Some(Reading(out, value, n))
+        invariant 0 <= n <= 4 and 0 <= value < power(n)
+        c = s[i]
+        if c <= ' ':
+            pass
+        elif c == 'z' and n == 0:
+            proof:
+                before = out
+            out.push(0)
+            out.push(0)
+            out.push(0)
+            out.push(0)
+            proof:
+                assert out == before + [0, 0, 0, 0]
+        elif c < '!' or c > 'u':
+            proof:
+                assert readFirst(s, i + 1) is None
+                staysNone(s, i + 1, len(s))
+            return None
+        else:
+            proof:
+                assert power(n + 1) == 85 * power(n)
+                assert power(0) == 1 and power(1) == 85 and power(2) == 7225
+                assert power(3) == 614125 and power(4) == 52200625
+                assert n == 0 or n == 1 or n == 2 or n == 3 or n == 4
+                assert power(n) <= 52200625
+            v = value * 85 + c - '!'
+            if n < 4:
+                value = v
+                n += 1
+            elif v < 0x100000000:
+                proof:
+                    before = out
+                out.push(v // 0x1000000)
+                out.push(v // 0x10000 % 256)
+                out.push(v // 0x100 % 256)
+                out.push(v % 256)
+                proof:
+                    assert out == before + bytesOf(v)
+                value = 0
+                n = 0
+            else:
+                proof:
+                    assert readFirst(s, i + 1) is None
+                    staysNone(s, i + 1, len(s))
+                return None
+    if n == 1:
+        return None
+    if n == 0:
+        return Some(out)
+    proof:
+        assert power(1) == 85 and power(2) == 7225 and power(3) == 614125
+        assert power(4) == 52200625
+    mut scale = 85
+    if n == 3:
+        scale = 7225
+    elif n == 2:
+        scale = 614125
+    proof:
+        assert scale == power(5 - n)
+    v = (value + 1) * scale - 1
+    if v >= 0x100000000:
+        return None
+    proof:
+        before = out
+        rest = bytesOf(v)
+    out.push(v // 0x1000000)
+    if n > 2:
+        out.push(v // 0x10000 % 256)
+    if n > 3:
+        out.push(v // 0x100 % 256)
+    proof:
+        if n == 2:
+            assert rest[:1] == [rest[0]]
+        elif n == 3:
+            assert rest[:2] == [rest[0], rest[1]]
+        else:
+            assert rest[:3] == [rest[0], rest[1], rest[2]]
+        assert out == before + rest[:n - 1]
+    return Some(out)
+
+proof comesBack(data: Bytes):
+    whole = len(data) // 4
+    readGroups(data, whole)
+    p = groups(data, whole)
+    if len(data) % 4 > 0:
+        s = data[4 * whole:]
+        assert data == data[:4 * whole] + s
+        readShort(p, data[:4 * whole], s)
+    else:
+        assert data[:4 * whole] == data
+        assert encode(data) == p
+
+proof readGroups(data: Bytes, n: int):
+    require all(0 <= b < 256 for b in data) and 0 <= n and 4 * n <= len(data)
+    ensure readFirst(groups(data, n), len(groups(data, n))) == Some(Reading(data[:4 * n], 0, 0))
+    decreases n
+    if n == 0:
+        assert groups(data, n) == ""
+        assert data[:4 * n] == ""
+        assert readFirst("", 0) == Some(Reading("", 0, 0))
+    else:
+        readGroups(data, n - 1)
+        s = data[4 * n - 4:4 * n]
+        o = data[:4 * n - 4]
+        p = groups(data, n - 1)
+        assert data[:4 * n] == o + s
+        readGroup(p, o, s)
+        t = p + group(s)
+        assert groups(data, n) == t
+        assert readFirst(t, len(t)) == Some(Reading(o + s, 0, 0))
+
+# A whole group gives back its 4 bytes.
+proof readGroup(p: Bytes, o: Bytes, s: Bytes):
+    require len(s) == 4 and all(0 <= b < 256 for b in s)
+    require readFirst(p, len(p)) == Some(Reading(o, 0, 0))
+    ensure readFirst(p + group(s), len(p + group(s))) == Some(Reading(o + s, 0, 0))
+    numberBytes(s)
+    v = number(s)
+    g = group(s)
+    t = p + g
+    k = len(p)
+    readPrefix(p, g, k)
+    if v == 0:
+        assert g == "z"
+        assert t[k] == 'z'
+        assert s == [0, 0, 0, 0]
+        assert readFirst(t, k + 1) == Some(Reading(o + [0, 0, 0, 0], 0, 0))
+    else:
+        fiveDigits(v)
+        q1 = v // 85
+        q2 = q1 // 85
+        q3 = q2 // 85
+        q4 = q3 // 85
+        assert g == digits(v, 5)
+        assert len(g) == 5 and 0 <= q4 < 85
+        assert t[k] == '!' + q4 and t[k + 1] == '!' + q3 % 85 and t[k + 2] == '!' + q2 % 85
+        assert t[k + 3] == '!' + q1 % 85 and t[k + 4] == '!' + v % 85
+        readDigit(t, k, o, 0, 0)
+        readDigit(t, k + 1, o, q4, 1)
+        assert q4 * 85 + q3 % 85 == q3
+        readDigit(t, k + 2, o, q3, 2)
+        assert q3 * 85 + q2 % 85 == q2
+        readDigit(t, k + 3, o, q2, 3)
+        assert q2 * 85 + q1 % 85 == q1
+        assert q1 * 85 + v % 85 == v
+        readLast(t, k + 4, o, q1)
+
+proof numberBytes(s: Bytes):
+    require len(s) == 4 and all(0 <= b < 256 for b in s)
+    ensure 0 <= number(s) < 0x100000000 and bytesOf(number(s)) == s
+    v = number(s)
+    assert v == s[0] * 0x1000000 + s[1] * 0x10000 + s[2] * 0x100 + s[3]
+    assert v // 0x1000000 == s[0] and v // 0x10000 % 256 == s[1]
+    assert v // 0x100 % 256 == s[2] and v % 256 == s[3]
+    assert s == [s[0], s[1], s[2], s[3]]
+
+proof readPrefix(a: Bytes, b: Bytes, k: int):
+    require 0 <= k <= len(a)
+    ensure readFirst(a + b, k) == readFirst(a, k)
+    decreases k
+    if k > 0:
+        readPrefix(a, b, k - 1)
+        assert (a + b)[k - 1] == a[k - 1]
+
+# One character that is a digit, after what has been read.
+proof readDigit(t: Bytes, k: int, o: Bytes, value: int, n: int):
+    require 0 <= k < len(t) and '!' <= t[k] <= 'u' and 0 <= n < 4
+    require readFirst(t, k) == Some(Reading(o, value, n))
+    ensure readFirst(t, k + 1) == Some(Reading(o, value * 85 + t[k] - '!', n + 1))
+    pass
+
+proof readLast(t: Bytes, k: int, o: Bytes, value: int):
+    require 0 <= k < len(t) and '!' <= t[k] <= 'u'
+    require readFirst(t, k) == Some(Reading(o, value, 4))
+    require 0 <= value * 85 + t[k] - '!' < 0x100000000
+    ensure readFirst(t, k + 1) == Some(Reading(o + bytesOf(value * 85 + t[k] - '!'), 0, 0))
+    pass
+
+# The last group, of fewer than 4 bytes, and the number it stands for.
+proof readShort(p: Bytes, o: Bytes, s: Bytes):
+    require 1 <= len(s) <= 3 and all(0 <= b < 256 for b in s)
+    require readFirst(p, len(p)) == Some(Reading(o, 0, 0))
+    ensure decode(p + group(s)) == Some(o + s)
+    v = number(s)
+    g = group(s)
+    t = p + g
+    k = len(p)
+    m = len(s)
+    readPrefix(p, g, k)
+    fiveDigits(v)
+    q1 = v // 85
+    q2 = q1 // 85
+    q3 = q2 // 85
+    q4 = q3 // 85
+    assert g == digits(v, 5)[:m + 1]
+    assert len(g) == m + 1 and 0 <= q4 < 85
+    assert t[k] == '!' + q4 and t[k + 1] == '!' + q3 % 85
+    readDigit(t, k, o, 0, 0)
+    readDigit(t, k + 1, o, q4, 1)
+    assert q4 * 85 + q3 % 85 == q3
+    assert power(1) == 85 and power(2) == 7225 and power(3) == 614125
+    if m == 1:
+        w = (q3 + 1) * 614125 - 1
+        assert v == s[0] * 0x1000000
+        assert v <= w < v + 0x1000000 and w < 0x100000000
+        assert w // 0x1000000 == s[0]
+        assert bytesOf(w)[:1] == [w // 0x1000000]
+        assert s == [s[0]]
+        assert len(t) == k + 2
+        assert readFirst(t, len(t)) == Some(Reading(o, q3, 2))
+        assert power(5 - 2) == 614125
+        assert bytesOf(w)[:1] == s
+        assert decode(t) == Some(o + s)
+    else:
+        assert t[k + 2] == '!' + q2 % 85
+        readDigit(t, k + 2, o, q3, 2)
+        assert q3 * 85 + q2 % 85 == q2
+        if m == 2:
+            w = (q2 + 1) * 7225 - 1
+            assert v == s[0] * 0x1000000 + s[1] * 0x10000
+            assert v <= w < v + 0x10000 and w < 0x100000000
+            assert w // 0x1000000 == s[0] and w // 0x10000 % 256 == s[1]
+            assert bytesOf(w)[:2] == [w // 0x1000000, w // 0x10000 % 256]
+            assert s == [s[0], s[1]]
+            assert len(t) == k + 3
+            assert readFirst(t, len(t)) == Some(Reading(o, q2, 3))
+            assert power(5 - 3) == 7225
+            assert bytesOf(w)[:2] == s
+            assert decode(t) == Some(o + s)
+        else:
+            assert t[k + 3] == '!' + q1 % 85
+            readDigit(t, k + 3, o, q2, 3)
+            assert q2 * 85 + q1 % 85 == q1
+            w = (q1 + 1) * 85 - 1
+            assert v == s[0] * 0x1000000 + s[1] * 0x10000 + s[2] * 0x100
+            assert v <= w < v + 0x100 and w < 0x100000000
+            assert w // 0x1000000 == s[0] and w // 0x10000 % 256 == s[1]
+            assert w // 0x100 % 256 == s[2]
+            assert bytesOf(w)[:3] == [w // 0x1000000, w // 0x10000 % 256, w // 0x100 % 256]
+            assert s == [s[0], s[1], s[2]]
+            assert len(t) == k + 4
+            assert readFirst(t, len(t)) == Some(Reading(o, q1, 4))
+            assert power(5 - 4) == 85
+            assert bytesOf(w)[:3] == s
+            assert decode(t) == Some(o + s)
+
+proof staysNone(s: Bytes, k: int, m: int):
+    require 0 <= k <= m <= len(s) and readFirst(s, k) is None
+    ensure readFirst(s, m) is None
+    decreases m - k
+    if k < m:
+        staysNone(s, k, m - 1)

@@ -1,0 +1,78 @@
+# Names of 16 bytes that nobody else gives to anything, after RFC 9562.
+
+use std.encoding.binary
+use std.encoding.hex
+use std.slices
+
+# Gives names of version 7. Each comes after all that it gave before, even if
+# somebody turns back the clock. last is the stamp of the last one.
+type Timed(last: int):
+    invariant 0 <= self.last < 0x1000000000000000
+
+    fn new() -> Timed:
+        return Timed(0)
+
+    # There is no name after the year 10000.
+    fn next(mut self) -> Option[Bytes]:
+        ensure result is None or old(self).last < self.last and isTimed(result.value, self.last)
+
+private fn isTimed(id: Bytes, stamp: int) -> bool:
+    require 0 <= stamp < 0x1000000000000000
+    return len(id) == 16 and all(0 <= b < 256 for b in id) and id == ofTime(stamp, id[8:])
+
+# A name of version 4, which is chance but for 6 bits.
+fn ofChance(chance: Bytes) -> Bytes:
+    require len(chance) == 16 and all(0 <= b < 256 for b in chance)
+    return chance[:6] + [0x40 + chance[6] % 16, chance[7], 0x80 + chance[8] % 64] + chance[9:]
+
+fn new() -> Bytes:
+    ensure len(result) == 16 and all(0 <= b < 256 for b in result) and version(result) == 4
+
+# A name of version 7, which begins with the time, so that a database finds what
+# was made together in one place. The stamp is that time in 4096ths of a
+# millisecond.
+fn ofTime(stamp: int, chance: Bytes) -> Bytes:
+    require 0 <= stamp < 0x1000000000000000
+        and len(chance) == 8
+        and all(0 <= b < 256 for b in chance)
+    return binary.asBig(stamp // 4096, 6)
+        + [0x70 + stamp // 256 % 16, stamp % 256, 0x80 + chance[0] % 64]
+        + chance[1:]
+
+law timeGoesUp(a: int, b: int, x: Bytes, y: Bytes):
+    require 0 <= a < b < 0x1000000000000000 and len(x) == 8 and len(y) == 8
+    require all(0 <= c < 256 for c in x) and all(0 <= c < 256 for c in y)
+    ensure slices.isBefore(ofTime(a, x), ofTime(b, y))
+
+# The version is in what every name of this kind has, whoever made it.
+fn version(id: Bytes) -> int:
+    require len(id) == 16
+    return id[6] // 16
+
+# As in "f81d4fae-7dec-11d0-a765-00a0c91e6bf6".
+fn format(id: Bytes) -> Bytes:
+    require len(id) == 16 and all(0 <= b < 256 for b in id)
+    s = hex.encode(id)
+    return s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:]
+
+# Takes the text also in capitals, without the "-", in braces and after
+# "urn:uuid:".
+fn parse(s: Bytes) -> Option[Bytes]:
+    d = digits(s)
+    return None if d is None else hex.decode(d.value)
+
+law comesBack(id: Bytes):
+    require len(id) == 16 and all(0 <= b < 256 for b in id)
+    ensure parse(format(id)) == Some(id)
+
+private fn digits(s: Bytes) -> Option[Bytes]:
+    if len(s) == 32:
+        return Some(s)
+    t = s[9:]
+        if len(s) == 45 and s[:9] == "urn:uuid:"
+        else s[1:37]
+        if len(s) == 38 and s[0] == '{' and s[37] == '}'
+        else s
+    if len(t) != 36 or t[8] != '-' or t[13] != '-' or t[18] != '-' or t[23] != '-':
+        return None
+    return Some(t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:])

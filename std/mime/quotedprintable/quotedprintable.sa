@@ -1,0 +1,689 @@
+use std.encoding.hex
+use std.strings
+
+impl write(data: Bytes, binary: bool) -> Bytes:
+    mut out: Bytes = []
+    if binary:
+        putLine(mut out, data)
+        return out
+    proof:
+        all_ = writtenFrom(data, 0, "")
+        assert data[0:0] == ""
+    mut start = 0
+    mut i = 0
+    while i < len(data):
+        invariant 0 <= start <= i <= len(data)
+        invariant out + writtenFrom(data, i, data[start:i]) == all_
+        decreases len(data) - i
+        n = lineEnd(data, i)
+        proof:
+            before = out
+            line = data[start:i]
+            assert n == 0 or n == 1 or n == 2 and i + 2 <= len(data)
+        if n > 0:
+            putLine(mut out, data[start:i])
+            out.append("\r\n")
+            i += n
+            start = i
+            proof:
+                assert data[start:i] == ""
+                assert out == before + written(line) + "\r\n"
+                assert before + (written(line) + "\r\n" + writtenFrom(data, i, ""))
+                    == out + writtenFrom(data, i, "")
+        else:
+            proof:
+                assert data[start:i + 1] == data[start:i] + [data[i]]
+            i += 1
+    proof:
+        before = out
+        assert writtenFrom(data, i, data[start:i]) == written(data[start:i])
+        assert data[start:len(data)] == data[start:i]
+    putLine(mut out, data[start:len(data)])
+    return out
+
+# Writes one line of the text, broken where it gets too long.
+fn putLine(mut out: Bytes, line: Bytes):
+    require all(0 <= b < 256 for b in line)
+    ensure out == old(out) + written(line)
+    proof:
+        before = out
+    mut used = 0
+    for i in range(len(line)):
+        invariant out == before + row(line, i).out and used == row(line, i).used
+        invariant 0 <= used <= width
+        c = line[i]
+        plain = '!' <= c and c <= '~' and c != '=' or (c == ' ' or c == '\t') and i < len(line) - 1
+        size = 1 if plain else 3
+        proof:
+            assert len(cell(line, i)) == size
+            upto = out
+        if used + size > width:
+            out.append("=\r\n")
+            used = 0
+        proof:
+            broken = out
+        if plain:
+            out.push(c)
+            proof:
+                assert out == broken + cell(line, i)
+        else:
+            out.push('=')
+            out.push(upperDigit(c // 16 % 16))
+            out.push(upperDigit(c % 16))
+            proof:
+                assert out == broken + cell(line, i)
+        used += size
+
+fn upperDigit(n: int) -> r: u8:
+    require 0 <= n < 16
+    ensure r == capital(n)
+    if n < 10:
+        return '0' + n
+    return 'A' + n - 10
+
+impl lineEnd(s: Bytes, i: int) -> int:
+    if s[i] == '\n':
+        assert s[i:i + 2] != "\r\n"
+        return 1
+    if s[i] != '\r':
+        assert s[i:i + 2] != "\r\n"
+        return 0
+    if i + 1 < len(s):
+        if s[i + 1] == '\n':
+            assert s[i:i + 2] == "\r\n"
+            return 2
+    assert s[i:i + 2] != "\r\n"
+    return 1
+
+impl read(s: Bytes) -> Option[Bytes]:
+    mut out: Bytes = []
+    mut start = 0
+    proof:
+        lines = strings.splitAfter(s, '\n')
+        parts = strings.split(s, '\n')
+        splitSome(s, len(s))
+        assert len(lines) == len(parts)
+        assert s[0:] == s
+        mut k = 0
+        assert parts[0:] == parts
+    while true:
+        invariant 0 <= start <= len(s) and 0 <= k < len(parts)
+        invariant strings.split(s[start:], '\n') == parts[k:]
+        invariant linesRead(lines, k) == Some(out)
+        decreases len(s) - start
+        mut e = start
+        while e < len(s) and s[e] != '\n':
+            invariant start <= e <= len(s) and all(s[j] != '\n' for j in range(start, e))
+            decreases len(s) - e
+            e += 1
+        proof:
+            tail = s[start:]
+            assert all(tail[j] != '\n' for j in range(e - start)):
+                assert tail[j] == s[start + j]
+            if e < len(s):
+                assert tail[e - start] == '\n'
+            strings.splitAt(tail, '\n', e - start)
+            assert parts[k] == parts[k:][0]
+            assert tail[:e - start] == s[start:e]
+            before = out
+        mut next = len(s)
+        if e < len(s):
+            next = e + 1
+        line = s[start:next]
+        proof:
+            if e < len(s):
+                after = s[e + 1:]
+                assert tail[e - start + 1:] == after
+                splitSome(after, len(after))
+                assert parts[k:] == [s[start:e]] + strings.split(after, '\n')
+                assert len(parts[k:]) == 1 + len(strings.split(after, '\n'))
+                assert k + 1 < len(parts)
+                assert lines[k] == parts[k] + "\n"
+                assert s[e] == '\n'
+                lineCut(s, start, e)
+                assert parts[k + 1:] == parts[k:][1:]
+            else:
+                assert tail[:e - start] == tail
+                assert parts[k:] == [tail]
+                assert len(parts[k:]) == 1
+                assert k == len(parts) - 1
+                assert lines[k] == parts[k] + ""
+                assert parts[k] + "" == parts[k]
+                assert line == tail
+            assert line == lines[k]
+        fine = putRead(mut out, line)
+        if not fine:
+            proof:
+                noneStays(lines, k + 1, len(lines))
+            return None
+        proof:
+            assert linesRead(lines, k + 1) == Some(out)
+        if e >= len(s):
+            return Some(out)
+        start = e + 1
+        proof:
+            k = k + 1
+
+proof comesBack(data: Bytes):
+    n = len(data)
+    rowReads(data, n)
+    out = write(data, true)
+    assert out == row(data, n).out
+    h = heads(data, n)
+    b = body(data, n)
+    m = full(data, n)
+    parts = strings.split(out, '\n')
+    assert parts == h + [b]
+    lines = strings.splitAfter(out, '\n')
+    assert len(lines) == len(h) + 1
+    assert all(lines[k] == ended(h)[k] for k in range(len(h))):
+        assert parts[k] == h[k]
+    assert lines[len(h)] == b + ""
+    assert b + "" == b
+    linesSame(lines, ended(h), len(h))
+    assert linesRead(lines, len(h)) == Some(data[:m])
+    plainRead(b)
+    assert lineRead(lines[len(h)]) == Some(data[m:n])
+    assert linesRead(lines, len(h) + 1) == Some(data[:m] + data[m:n])
+    assert data[:m] + data[m:n] == data[:n]
+    assert data[:n] == data
+
+proof rowReads(data: Bytes, n: int):
+    require 0 <= n <= len(data) and all(0 <= b < 256 for b in data)
+    ensure strings.split(row(data, n).out, '\n') == heads(data, n) + [body(data, n)]
+    ensure len(body(data, n)) == row(data, n).used and whole(body(data, n))
+    ensure bytesFrom(body(data, n), 0) == Some(data[full(data, n):n])
+    ensure len(body(data, n)) == 0 or body(data, n)[len(body(data, n)) - 1] != '='
+    ensure n < len(data)
+        or len(body(data, n)) == 0
+        or not body(data, n)[len(body(data, n)) - 1] in " \t\r\n"
+    ensure linesRead(ended(heads(data, n)), len(heads(data, n))) == Some(data[:full(data, n)])
+    decreases n
+    if n <= 0:
+        assert row(data, n).out == ""
+        assert strings.split("", '\n') == [""]
+        assert data[0:0] == ""
+        assert data[:0] == ""
+    else:
+        rowReads(data, n - 1)
+        cellReads(data, n - 1)
+        before = row(data, n - 1)
+        c = cell(data, n - 1)
+        h = heads(data, n - 1)
+        b = body(data, n - 1)
+        m = full(data, n - 1)
+        if before.used + len(c) > width:
+            assert row(data, n).out == before.out + "=\r\n" + c
+            splitAdd(before.out, "=\r", h, b)
+            soft = b + "=\r"
+            splitPush(before.out + "=\r", '\n', h, soft)
+            assert before.out + "=\r" + ['\n'] == before.out + "=\r\n"
+            splitAdd(before.out + "=\r\n", c, h + [soft], "")
+            assert "" + c == c
+            assert data[n - 1:n] == [data[n - 1]]
+            next = heads(data, n)
+            assert next == h + [soft]
+            linesSame(ended(next), ended(h), len(h))
+            softRead(b)
+            assert soft + "\n" == b + "=\r\n"
+            assert ended(next)[len(h)] == b + "=\r\n"
+            assert data[:m] + data[m:n - 1] == data[:n - 1]
+        else:
+            assert row(data, n).out == before.out + c
+            splitAdd(before.out, c, h, b)
+            wholeBoth(b, c)
+            bytesAfter(b, c, 0)
+            assert data[m:n - 1] + [data[n - 1]] == data[m:n]
+            assert (b + c)[len(b + c) - 1] == c[len(c) - 1]
+
+# No "=" of it lacks its two digits.
+fn whole(a: Bytes) -> bool:
+    return all(
+        a[k] != '='
+            or k + 2 < len(a) and hex.value(a[k + 1]) is Some and hex.value(a[k + 2]) is Some
+        for k in range(len(a))
+    )
+
+proof cellReads(line: Bytes, i: int):
+    require 0 <= i < len(line) and 0 <= line[i] < 256
+    ensure 1 <= len(cell(line, i)) <= 3 and whole(cell(line, i))
+    ensure bytesFrom(cell(line, i), 0) == Some([line[i]])
+    ensure all(b != '\n' for b in cell(line, i))
+    ensure cell(line, i)[len(cell(line, i)) - 1] != '='
+    ensure i < len(line) - 1 or not cell(line, i)[len(cell(line, i)) - 1] in " \t\r\n"
+    c = cell(line, i)
+    b = line[i]
+    if len(c) == 1:
+        assert c == [b]
+        assert bytesFrom(c, 1) == Some("")
+        assert [b] + "" == [b]
+    else:
+        hi = b // 16 % 16
+        lo = b % 16
+        assert c == ['=', capital(hi), capital(lo)]
+        assert hex.value(capital(hi)) == Some(hi)
+        assert hex.value(capital(lo)) == Some(lo)
+        assert hi * 16 + lo == b
+        assert bytesFrom(c, 3) == Some("")
+        assert [b] + "" == [b]
+
+proof splitAdd(s: Bytes, add: Bytes, before: List[Bytes], last: Bytes):
+    require strings.split(s, '\n') == before + [last] and all(b != '\n' for b in add)
+    ensure strings.split(s + add, '\n') == before + [last + add]
+    decreases len(add)
+    if len(add) == 0:
+        assert s + add == s
+        assert last + add == last
+    else:
+        first = add[:len(add) - 1]
+        c = add[len(add) - 1]
+        assert first + [c] == add
+        splitAdd(s, first, before, last)
+        splitPush(s + first, c, before, last + first)
+        assert s + first + [c] == s + add
+        assert last + first + [c] == last + add
+
+proof splitPush(s: Bytes, c: int, before: List[Bytes], last: Bytes):
+    require strings.split(s, '\n') == before + [last]
+    ensure c != '\n' or strings.split(s + [c], '\n') == before + [last] + [""]
+    ensure c == '\n' or strings.split(s + [c], '\n') == before + [last + [c]]
+    t = s + [c]
+    splitKeeps(s, c, len(s))
+    assert t[len(s)] == c
+    parts = before + [last]
+    assert strings.splitFirst(t, '\n', len(s)) == parts
+    if c != '\n':
+        assert strings.split(t, '\n') == set(parts, len(before), parts[len(before)] + [c])
+        assert set(parts, len(before), last + [c]) == before + [last + [c]]
+
+proof splitKeeps(s: Bytes, c: int, n: int):
+    require 0 <= n <= len(s)
+    ensure strings.splitFirst(s + [c], '\n', n) == strings.splitFirst(s, '\n', n)
+    decreases n
+    if n > 0:
+        splitKeeps(s, c, n - 1)
+        assert (s + [c])[n - 1] == s[n - 1]
+
+proof softRead(b: Bytes):
+    ensure lineRead(b + "=\r\n") == bytesFrom(b, 0)
+    line = b + "=\r\n"
+    n = len(b)
+    assert line[n] == '=' and line[n + 1] == '\r' and line[n + 2] == '\n'
+    softTrim(b + "=\r\n", " \t\r\n", len(b))
+    bare = strings.trimRight(line, " \t\r\n")
+    assert bare == line[:n + 1]
+    assert line[n + 1:] == "\r\n"
+    assert strings.trimLeft("\r\n", " \t") == "\r\n"
+    assert bare[:n] == b
+
+# Of a line that goes on, only its end is taken off.
+proof softTrim(x: Bytes, these: Bytes, n: int):
+    require 0 <= n and len(x) == n + 3 and x[n] == '=' and x[n + 1] == '\r' and x[n + 2] == '\n'
+    require '\r' in these and '\n' in these and not '=' in these
+    ensure strings.trimRight(x, these) == x[:n + 1]
+    j = lead(x, these, 0)
+    assert j <= n
+    front = x[:j]
+    kept = x[j:n + 1]
+    end = x[n + 1:]
+    assert kept[0] == x[j] and kept[len(kept) - 1] == '='
+    assert all(front[k] in these for k in range(len(front))):
+        assert front[k] == x[k]
+    assert all(c in these for c in front)
+    assert all(c in these for c in end)
+    assert strings.isBare(kept, these)
+    assert front + kept + end == x
+    strings.trimTakesOnlyThese(front, kept, end, these)
+    y = strings.trimRight(x, these)
+    assert strings.trimLeft(y, these) == kept
+    r = len(y)
+    assert r <= n + 2
+    assert y == x[:r]
+    leftEnd(y, these, kept)
+    size = len(kept)
+    l = r - size
+    assert l >= 0 and size > 0
+    assert y[l + (size - 1)] == kept[size - 1]
+    assert y[r - 1] == '='
+    assert r != n + 2
+    assert y[l + 0] == kept[0]
+    assert x[l] == kept[0]
+    assert not kept[0] in these
+    if l < j:
+        assert front[l] == x[l]
+        assert x[l] in these
+        assert not x[l] in these
+    assert l >= j
+    assert r == n + 1
+    assert y == x[:n + 1]
+
+# Where the bytes at the start of s that are among these end.
+fn lead(s: Bytes, these: Bytes, i: int) -> at: int:
+    require 0 <= i <= len(s) and all(s[k] in these for k in range(i))
+    ensure i <= at <= len(s) and all(s[k] in these for k in range(at))
+    ensure at == len(s) or not s[at] in these
+    decreases len(s) - i
+    if i >= len(s) or not s[i] in these:
+        return i
+    return lead(s, these, i + 1)
+
+# What trimLeft gives is the end of what it is given.
+proof leftEnd(y: Bytes, these: Bytes, kept: Bytes):
+    require strings.trimLeft(y, these) == kept
+    ensure len(kept) <= len(y)
+    ensure all(y[len(y) - len(kept) + k] == kept[k] for k in range(len(kept)))
+    t = strings.trimLeft(y, these)
+    assert len(t) <= len(y)
+    d = len(y) - len(t)
+    assert all(t[k] == y[d + k] for k in range(len(t)))
+
+proof wholeBoth(a: Bytes, b: Bytes):
+    require whole(a) and whole(b)
+    ensure whole(a + b)
+    s = a + b
+    assert all(
+        s[k] != '='
+            or k + 2 < len(s) and hex.value(s[k + 1]) is Some and hex.value(s[k + 2]) is Some
+        for k in range(len(s))
+    ):
+        if k < len(a):
+            assert s[k] == a[k]
+            if a[k] == '=':
+                assert s[k + 1] == a[k + 1] and s[k + 2] == a[k + 2]
+        else:
+            j = k - len(a)
+            assert s[k] == b[j]
+            if b[j] == '=':
+                assert s[k + 1] == b[j + 1] and s[k + 2] == b[j + 2]
+
+proof bytesAfter(a: Bytes, t: Bytes, i: int):
+    require 0 <= i <= len(a) and whole(a)
+    ensure bytesFrom(a + t, i) == joinedReads(bytesFrom(a, i), bytesFrom(t, 0))
+    decreases len(a) - i
+    s = a + t
+    if i == len(a):
+        bytesShift(a, t, 0)
+        rest = bytesFrom(t, 0)
+        if rest is Some:
+            assert "" + rest.value == rest.value
+    else:
+        c = a[i]
+        assert s[i] == c
+        here = bytesFrom(a, i)
+        there = bytesFrom(s, i)
+        tail = bytesFrom(t, 0)
+        if c < ' ' and c != '\t' and c != '\r' and c != '\n' or c == 127:
+            assert here is None and there is None
+        elif c == '=':
+            assert i + 2 < len(a)
+            assert s[i + 1] == a[i + 1]
+            assert s[i + 2] == a[i + 2]
+            bytesAfter(a, t, i + 3)
+            v = hex.value(a[i + 1]).value * 16 + hex.value(a[i + 2]).value
+            rest = bytesFrom(a, i + 3)
+            assert here == (None if rest is None else Some([v] + rest.value))
+            more = bytesFrom(s, i + 3)
+            assert there == (None if more is None else Some([v] + more.value))
+            if rest is Some and tail is Some:
+                assert [v] + (rest.value + tail.value) == ([v] + rest.value) + tail.value
+        else:
+            bytesAfter(a, t, i + 1)
+            rest = bytesFrom(a, i + 1)
+            assert here == (None if rest is None else Some([c] + rest.value))
+            more = bytesFrom(s, i + 1)
+            assert there == (None if more is None else Some([c] + more.value))
+            if rest is Some and tail is Some:
+                assert [c] + (rest.value + tail.value) == ([c] + rest.value) + tail.value
+
+fn joinedReads(a: Option[Bytes], b: Option[Bytes]) -> Option[Bytes]:
+    return None if a is None or b is None else Some(a.value + b.value)
+
+# What is read after a text is read as it is alone.
+proof bytesShift(a: Bytes, t: Bytes, j: int):
+    require 0 <= j <= len(t)
+    ensure bytesFrom(a + t, len(a) + j) == bytesFrom(t, j)
+    decreases len(t) - j
+    s = a + t
+    if j < len(t):
+        i = len(a) + j
+        assert s[i] == t[j]
+        bytesShift(a, t, j + 1)
+        if j + 1 < len(t):
+            assert s[i + 1] == t[j + 1]
+        if j + 2 < len(t):
+            assert s[i + 2] == t[j + 2]
+        if j + 3 <= len(t):
+            bytesShift(a, t, j + 3)
+
+# The full lines of what is written for the first n bytes, without their "\n".
+fn heads(data: Bytes, n: int) -> List[Bytes]:
+    decreases n
+    if n <= 0:
+        return []
+    if row(data, n - 1).used + len(cell(data, n - 1)) > width:
+        return heads(data, n - 1) + [body(data, n - 1) + "=\r"]
+    return heads(data, n - 1)
+
+# The line that is not full yet.
+fn body(data: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    if row(data, n - 1).used + len(cell(data, n - 1)) > width:
+        return cell(data, n - 1)
+    return body(data, n - 1) + cell(data, n - 1)
+
+# How many bytes stand in the full lines.
+fn full(data: Bytes, n: int) -> r: int:
+    decreases n
+    ensure n < 0 or 0 <= r <= n
+    if n <= 0:
+        return 0
+    if row(data, n - 1).used + len(cell(data, n - 1)) > width:
+        return n - 1
+    return full(data, n - 1)
+
+fn ended(lines: List[Bytes]) -> List[Bytes]:
+    return [x + "\n" for x in lines]
+
+proof linesSame(a: List[Bytes], b: List[Bytes], n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure linesRead(a, n) == linesRead(b, n)
+    decreases n
+    if n > 0:
+        linesSame(a, b, n - 1)
+
+proof plainRead(b: Bytes):
+    require len(b) == 0 or not b[len(b) - 1] in " \t\r\n" and b[len(b) - 1] != '='
+    ensure lineRead(b) == bytesFrom(b, 0)
+    bare = strings.trimRight(b, " \t\r\n")
+    assert bare == b
+    assert b[len(b):] == ""
+    k = len(b)
+    if k >= 2:
+        assert b[k - 2:k][1] == b[k - 1]
+    if k >= 1:
+        assert b[k - 1:k][0] == b[k - 1]
+    assert not strings.hasSuffix(b, "\r\n")
+    assert not strings.hasSuffix(b, "\n")
+    assert b + "" == b
+
+proof splitSome(s: Bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure len(strings.splitFirst(s, '\n', n)) >= 1
+    decreases n
+    if n > 0:
+        splitSome(s, n - 1)
+
+proof lineCut(s: Bytes, start: int, e: int):
+    require 0 <= start <= e < len(s) and s[e] == '\n'
+    ensure s[start:e + 1] == s[start:e] + "\n"
+    pass
+
+# Reads a line with its end, and says whether it could.
+fn putRead(mut out: Bytes, line: Bytes) -> bool:
+    ensure result == (lineRead(line) is Some)
+    ensure not result or out == old(out) + lineRead(line).value
+    proof:
+        before = out
+    bare = strings.trimRight(line, " \t\r\n")
+    assert len(bare) <= len(line)
+    end = strings.trimLeft(line[len(bare):], " \t")
+    if len(bare) == 0 or bare[len(bare) - 1] != '=':
+        mut ends: Bytes = ""
+        if strings.hasSuffix(line, "\r\n"):
+            ends = "\r\n"
+        elif strings.hasSuffix(line, "\n"):
+            ends = "\n"
+        proof:
+            endsAfter(bare, ends)
+            lineKept(line, ends)
+        fine = putBytes(mut out, bare)
+        if not fine:
+            return false
+        out.append(ends)
+        proof:
+            assert before + (bytesFrom(bare, 0).value + ends) == out
+        return true
+    if end != "\n" and end != "\r\n" and (end != "" or len(bare) == 1):
+        return false
+    done = putBytes(mut out, bare[:len(bare) - 1])
+    return done
+
+proof endsAfter(bare: Bytes, ends: Bytes):
+    require ends == "" or ends == "\n" or ends == "\r\n"
+    require len(bare) == 0 or bare[len(bare) - 1] != '='
+    ensure bytesFrom(bare + ends, 0) == joinedEnds(bytesFrom(bare, 0), ends)
+    endsFrom(bare, ends, 0)
+
+fn joinedEnds(read: Option[Bytes], ends: Bytes) -> Option[Bytes]:
+    return None if read is None else Some(read.value + ends)
+
+proof endsFrom(bare: Bytes, ends: Bytes, i: int):
+    require ends == "" or ends == "\n" or ends == "\r\n"
+    require len(bare) == 0 or bare[len(bare) - 1] != '='
+    require 0 <= i <= len(bare)
+    ensure bytesFrom(bare + ends, i) == joinedEnds(bytesFrom(bare, i), ends)
+    decreases len(bare) - i
+    s = bare + ends
+    if i == len(bare):
+        bytesShift(bare, ends, 0)
+        if ends == "":
+            assert bytesFrom(ends, 0) == Some("")
+        elif ends == "\n":
+            assert bytesFrom("\n", 0) == Some("\n")
+        else:
+            assert bytesFrom("\r\n", 0) == Some("\r\n")
+        assert "" + ends == ends
+    else:
+        c = bare[i]
+        assert s[i] == c
+        here = bytesFrom(bare, i)
+        there = bytesFrom(s, i)
+        if i + 1 < len(bare):
+            assert s[i + 1] == bare[i + 1]
+        else:
+            assert c != '='
+        if i + 2 < len(bare):
+            assert s[i + 2] == bare[i + 2]
+        if c < ' ' and c != '\t' and c != '\r' and c != '\n' or c == 127:
+            assert here is None and there is None
+        elif c == '=' and (bare[i + 1] == '\r' or bare[i + 1] == '\n'):
+            assert here is None and there is None
+        elif c == '='
+                and i + 2 < len(bare)
+                and hex.value(bare[i + 1]) is Some
+                and hex.value(bare[i + 2]) is Some:
+            endsFrom(bare, ends, i + 3)
+            v = hex.value(bare[i + 1]).value * 16 + hex.value(bare[i + 2]).value
+            rest = bytesFrom(bare, i + 3)
+            assert here == (None if rest is None else Some([v] + rest.value))
+            more = bytesFrom(s, i + 3)
+            assert there == (None if more is None else Some([v] + more.value))
+            if rest is Some:
+                assert [v] + (rest.value + ends) == ([v] + rest.value) + ends
+        else:
+            endsFrom(bare, ends, i + 1)
+            if c == '=' and i + 2 == len(bare) and i + 2 < len(s):
+                assert s[i + 2] == '\r' or s[i + 2] == '\n'
+                assert hex.value(s[i + 2]) is None
+            rest = bytesFrom(bare, i + 1)
+            assert here == (None if rest is None else Some([c] + rest.value))
+            more = bytesFrom(s, i + 1)
+            assert there == (None if more is None else Some([c] + more.value))
+            if rest is Some:
+                assert [c] + (rest.value + ends) == ([c] + rest.value) + ends
+
+# A line that does not go on is read with the end that it has.
+proof lineKept(line: Bytes, ends: Bytes):
+    require len(strings.trimRight(line, " \t\r\n")) == 0
+        or strings.trimRight(line, " \t\r\n")[len(strings.trimRight(line, " \t\r\n")) - 1] != '='
+    require ends
+        == (
+            "\r\n"
+                if strings.hasSuffix(line, "\r\n")
+                else "\n"
+                if strings.hasSuffix(line, "\n")
+                else ""
+        )
+    ensure lineRead(line) == bytesFrom(strings.trimRight(line, " \t\r\n") + ends, 0)
+    pass
+
+# Reads a text that stands on one line, and says whether it could.
+fn putBytes(mut out: Bytes, s: Bytes) -> bool:
+    ensure result == (bytesFrom(s, 0) is Some)
+    ensure not result or out == old(out) + bytesFrom(s, 0).value
+    proof:
+        all_ = joinedBytes(out, bytesFrom(s, 0))
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant joinedBytes(out, bytesFrom(s, i)) == all_
+        decreases len(s) - i
+        c = s[i]
+        if c < ' ' and c != '\t' and c != '\r' and c != '\n' or c == 127:
+            return false
+        if c == '=' and (i + 1 >= len(s) or s[i + 1] == '\r' or s[i + 1] == '\n'):
+            return false
+        proof:
+            before = out
+            here = i
+        mut plain = true
+        if c == '=' and i + 2 < len(s):
+            hi = hex.value(s[i + 1])
+            lo = hex.value(s[i + 2])
+            match hi:
+                case Some(h):
+                    match lo:
+                        case Some(l):
+                            out.push(h * 16 + l)
+                            i += 3
+                            plain = false
+                        case None:
+                            pass
+                case None:
+                    pass
+        if plain:
+            out.push(c)
+            i += 1
+        proof:
+            added = out[len(out) - 1]
+            assert out == before + [added]
+            assert bytesFrom(s, here) == joinedBytes([added], bytesFrom(s, i))
+            rest = bytesFrom(s, i)
+            if rest is Some:
+                assert before + ([added] + rest.value) == out + rest.value
+    assert bytesFrom(s, i) == Some("")
+    assert out + "" == out
+    return true
+
+# What was read, and then what is left.
+fn joinedBytes(done: Bytes, rest: Option[Bytes]) -> Option[Bytes]:
+    return None if rest is None else Some(done + rest.value)
+
+proof noneStays(lines: List[Bytes], k: int, n: int):
+    require 0 <= k <= n <= len(lines) and linesRead(lines, k) is None
+    ensure linesRead(lines, n) is None
+    decreases n - k
+    if k < n:
+        noneStays(lines, k, n - 1)

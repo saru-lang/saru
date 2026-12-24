@@ -339,9 +339,18 @@ func keep(fn string, code []byte) (string, error) {
 	return exe, install(exe, code)
 }
 
+// writeProgram writes an executable. A process that another goroutine starts in
+// the meantime would hold the file open for writing, and Linux does not run a
+// file while anybody does.
+func writeProgram(name string, code []byte) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(name, code, 0o755)
+}
+
 func install(path string, code []byte) error {
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid()) // two runs may install the same program
-	if err := os.WriteFile(tmp, code, 0o755); err != nil {
+	if err := writeProgram(tmp, code); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

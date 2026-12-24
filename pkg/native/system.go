@@ -45,7 +45,9 @@ func (c *Compiler) asked() {
 	}
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		c.Label(name[1:])
-		if symbol, ok := strings.CutPrefix(name, ir.LibraryCall); ok {
+		if part := own[strings.TrimPrefix(name, ir.LibraryCall)]; part != nil {
+			part(c)
+		} else if symbol, ok := strings.CutPrefix(name, ir.LibraryCall); ok {
 			c.Ask("_" + symbol)
 		} else if number, ok := strings.CutPrefix(name, ir.SystemCall); ok {
 			n, _ := strconv.Atoi(number)

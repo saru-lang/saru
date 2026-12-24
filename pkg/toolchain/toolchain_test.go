@@ -1801,7 +1801,7 @@ func numbers(f *core.Fn) bool {
 
 func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []byte) {
 	path := filepath.Join(t.TempDir(), f.Name)
-	if err := os.WriteFile(path, exe, 0o755); err != nil {
+	if err := writeProgram(path, exe); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 40; i++ {
@@ -1872,7 +1872,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(t.TempDir(), name)
-			if err := os.WriteFile(path, code, 0o755); err != nil {
+			if err := writeProgram(path, code); err != nil {
 				t.Fatal(err)
 			}
 			g := interp.NewSampler(prog, 5)

@@ -113,12 +113,13 @@ type callGraph struct {
 	sites   map[string]int
 	writes  map[string]map[string]*core.Type
 	circles map[string]bool
+	inside  map[string]bool
 	tasks   bool // whether any call runs as a task, or a channel is made
 }
 
 // graph looks at everything that entry can call.
 func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
-	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, false}
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, false}
 	talks := false
 	var visit func(f *core.Fn)
 	visit = func(f *core.Fn) {
@@ -211,8 +212,38 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 		}
 		g.circles[n] = reach(n)
 	}
+	weights := map[string]int{}
+	var weigh func(n string) int
+	weigh = func(n string) int {
+		if w, ok := weights[n]; ok {
+			return w
+		}
+		w := g.sizes[n]
+		for _, m := range g.calls[n] {
+			if g.circles[m] || prog.Fn(m).Extern {
+				continue
+			}
+			if inner := weigh(m); g.sizes[m] <= smallFn || g.sites[m] == 1 && inner <= largeFn {
+				g.inside[m] = true
+				w += inner
+			}
+		}
+		weights[n] = w
+		return w
+	}
+	for n := range g.sizes {
+		weigh(n)
+	}
 	return g
 }
+
+// Every call of a small function is replaced by its code, and so is the only
+// call of another one, unless with all that this brings along it is so large
+// that a call is nothing beside it.
+const (
+	smallFn = 80
+	largeFn = 4000
+)
 
 // changes records whose elements an assignment to a place writes.
 func (g *callGraph) changes(f *core.Fn, e *core.Expr) {

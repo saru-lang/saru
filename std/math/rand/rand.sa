@@ -1,4 +1,5 @@
 use std.crypto.rand
+use std.math
 use std.slices
 
 const factorLow = 4865540595714422341
@@ -6,6 +7,13 @@ const factorHigh = 2549297995355413924
 const moreLow = 1442695040888963407
 const moreHigh = 6364136223846793005
 const cheapMultiplier = 0xda942042e4dd58b5
+
+# Where the outermost strips of the ziggurats begin.
+const normalTail = 3.442619855899
+const exponentialTail = 7.69711747013105
+
+# A rejection is rare, so these many are never all used up.
+const tries = 0x7fffffffffffffff
 
 struct Rand:
     high: u64
@@ -104,6 +112,51 @@ struct Rand:
             assert value % 0x20000000000000 == mixed(stepped(old(self).state)) % 0x20000000000000
         return float(value % 0x20000000000000) * 1.1102230246251565e-16
 
+    # The ziggurat of Marsaglia and Tsang, with the tables of Go.
+    impl normal(mut self) -> float:
+        for round in range(tries):
+            u = self.next()
+            low = u & 0xffffffff
+            strip = (u >> 32) & 0x7f
+            proof:
+                assert strip < 128
+            negative = low >= 0x80000000
+            size: u64 = (0x100000000 - low) % 0x100000000 if negative else low
+            signedLow: int = low
+            j = signedLow - 0x100000000 if negative else signedLow
+            x = float(j) * normalWidth(strip)
+            if size < normalEdge(strip):
+                return x
+            if strip == 0:
+                return self.normalBeyond(j > 0)
+            here = normalHeight(strip)
+            step = normalHeight(strip - 1) - here
+            drawn = self.unit()
+            if drawn * step + here < math.exp(-0.5 * x * x):
+                return x
+        return 0.0
+
+    impl exponential(mut self) -> float:
+        for round in range(tries):
+            u = self.next()
+            j = u & 0xffffffff
+            strip = (u >> 32) & 0xff
+            proof:
+                assert strip < 256
+            signedJ: int = j
+            x = float(signedJ) * exponentialWidth(strip)
+            if j < exponentialEdge(strip):
+                return x
+            if strip == 0:
+                last = self.unit()
+                return exponentialTail - math.log(last)
+            here = exponentialHeight(strip)
+            step = exponentialHeight(strip - 1) - here
+            drawn = self.unit()
+            if drawn * step + here < math.exp(-x):
+                return x
+        return 0.0
+
     impl shuffle[T](mut self, mut xs: List[T]):
         n = len(xs)
         for k in range(n - 1):
@@ -142,6 +195,19 @@ struct Rand:
                 countOfRange(before, i)
                 inWhenCountPositive(xs, i)
         return xs
+
+    fn normalBeyond(mut self, positive: bool) -> float:
+        for round in range(tries):
+            first = self.unit()
+            a = math.log(first)
+            x = -a * (1.0 / normalTail)
+            second = self.unit()
+            y = -math.log(second)
+            if y + y >= x * x:
+                if positive:
+                    return normalTail + x
+                return -normalTail - x
+        return 0.0
 
 fn lowPart(x: u64, y: u64) -> u64:
     ensure result == (x * y) % word
@@ -242,3 +308,54 @@ proof inWhenCountPositive[T](xs: List[T], y: T):
             pass
         else:
             inWhenCountPositive(xs[:len(xs) - 1], y)
+
+struct Zipf:
+    power: float
+    first: float
+    most: int
+    oneMinus: float
+    inverse: float
+    top: float
+    span: float
+    near: float
+
+    self = Zipf(self.power, self.first, self.most)
+
+    impl new(power: float, first: float, most: int) -> Zipf:
+        oneMinus = 1.0 - power
+        inverse = 1.0 / oneMinus
+        top = area(float(most) + 0.5, first, oneMinus, inverse)
+        span = area(0.5, first, oneMinus, inverse) - math.exp(-(math.log(first) * power)) - top
+        edge = area(1.5, first, oneMinus, inverse) - math.exp(-(power * math.log(first + 1.0)))
+        near = 1.0 - areaInverse(edge, first, oneMinus, inverse)
+        return Zipf(power, first, most, oneMinus, inverse, top, span, near)
+
+    impl next(self, mut from: Rand) -> int:
+        for round in range(tries):
+            r = from.unit()
+            ur = r * self.span + self.top
+            x = areaInverse(ur, self.first, self.oneMinus, self.inverse)
+            k = float.floor(x + 0.5)
+            if k - x <= self.near:
+                return clamped(k, self.most)
+            next = area(k + 0.5, self.first, self.oneMinus, self.inverse)
+            if ur >= next - math.exp(-(math.log(k + self.first) * self.power)):
+                return clamped(k, self.most)
+        return 0
+
+fn area(x: float, first: float, oneMinus: float, inverse: float) -> float:
+    return math.exp(oneMinus * math.log(first + x)) * inverse
+
+fn areaInverse(x: float, first: float, oneMinus: float, inverse: float) -> float:
+    return math.exp(inverse * math.log(oneMinus * x)) - first
+
+# The whole number k as an int, and most for what is beyond it.
+fn clamped(k: float, most: int) -> int:
+    require 0 <= most
+    ensure 0 <= result <= most
+    if not (k >= 0.0):
+        return 0
+    if k >= float(most):
+        return most
+    n = float.trunc(k)
+    return n if 0 <= n <= most else most
