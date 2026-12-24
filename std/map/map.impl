@@ -13,6 +13,7 @@ struct Map[K, V] {
     model self.items
     always unique(self.items)
     always not self.complete or indexed(self.slots, self.items, len(self.items))
+    always not self.complete or len(self.items) < 4294967295
 
     fn new() -> Map[K, V]
         ensures model(result) == []
@@ -20,7 +21,7 @@ struct Map[K, V] {
         return Map([], zeros(16), True)
     }
 
-    fn count(self) -> i64
+    fn len(self) -> i64
         ensures result == len(model(self))
     {
         return len(self.items)
@@ -50,18 +51,30 @@ struct Map[K, V] {
             invariant walk(self.slots, self.items, key, at, left) == find(self.items, key, len(self.items))
             decreases left
         {
-            let i = self.slots[at] - 1
-            if i < 0 {
+            let s = self.slots[at]
+            if s == 0 {
                 return -1
             }
-            if self.items[i].key == key {
-                return i
+            if s == 4294967295 {
+                at += 1
+                if at == width {
+                    at = 0
+                }
+                left -= 1
+            } else {
+                let i = s - 1
+                if i < 0 or i >= len(self.items) {
+                    return -1
+                }
+                if self.items[i].key == key {
+                    return i
+                }
+                at += 1
+                if at == width {
+                    at = 0
+                }
+                left -= 1
             }
-            at += 1
-            if at == width {
-                at = 0
-            }
-            left -= 1
         }
         return -1
     }
@@ -109,7 +122,7 @@ struct Map[K, V] {
         let n = len(self.items)
         self.items.push(Entry(key.clone(), value))
         proof unique_after_push(before, Entry(key, value))
-        if n >= 4294967295 {
+        if n >= 4294967294 {
             self.complete = False
             return
         }
@@ -120,6 +133,7 @@ struct Map[K, V] {
         }
         self.slots = zeros(8 * n + 16)
         self.complete = True
+        assert slot_ok(self.slots, 0)
         for i in range(len(self.items))
             invariant not self.complete or indexed(self.slots, self.items, i)
             invariant self.items == before + [Entry(key, value)]
@@ -129,6 +143,105 @@ struct Map[K, V] {
             }
         }
     }
+
+    fn remove(mut self, key: K) -> bool
+        ensures model(self) == remove(model(old(self)), key)
+        ensures result == has(model(old(self)), key)
+    {
+        ghost let old_items = self.items
+        ghost let old_slots = self.slots
+        let at = self.find(key)
+        if at == -1 {
+            return False
+        }
+        let n = len(self.items)
+        let last = n - 1
+        let mut p_key = -1
+        let mut p_last = -1
+        if self.complete {
+            p_key = slot_of(self.slots, self.items, key, at)
+            if at != last {
+                p_last = slot_of(self.slots, self.items, self.items[last].key, last)
+            }
+        }
+        if at == last {
+            let removed = self.items.pop()
+        } else {
+            self.items.swap(at, last)
+            let removed = self.items.pop()
+            assert self.items == set(old_items, at, old_items[last])[:last]
+        }
+        if self.complete {
+            if at == last {
+                self.slots[p_key] = 4294967295
+                proof indexed_after_remove_last(old_slots, old_items, p_key, at)
+            } else {
+                self.slots[p_key] = 4294967295
+                self.slots[p_last] = at + 1
+                proof indexed_after_remove_swap(old_slots, old_items, p_key, p_last, at)
+            }
+        }
+        proof unique_after_remove(old_items, key)
+        return True
+    }
+
+    fn is_same(self, b: Map[K, V]) -> bool
+        ensures result == same(model(self), model(b))
+    {
+        if len(self.items) != len(b.items) {
+            return False
+        }
+        for i in range(len(self.items))
+            invariant all(has(b.items, self.items[k].key) and b.items[find(b.items, self.items[k].key, len(b.items))].value == self.items[k].value for k in range(i))
+        {
+            let at = b.find(self.items[i].key)
+            if at == -1 {
+                return False
+            }
+            if b.items[at].value != self.items[i].value {
+                return False
+            }
+        }
+        return True
+    }
+}
+
+fn slot_of[K, V](slots: [u32], items: [Entry[K, V]], key: K, at: i64) -> i64
+    requires indexed(slots, items, len(items)) and unique(items)
+    requires 0 <= at < len(items) and items[at].key == key
+    ensures 0 <= result < len(slots) and slots[result] == at + 1
+{
+    let width = len(slots)
+    let mut p = hash(key) % width
+    let mut left = width
+    while left > 0
+        invariant walk(slots, items, key, p, left) == at
+        decreases left
+    {
+        let s = slots[p]
+        if s == 0 {
+            return -1
+        }
+        if s == 4294967295 {
+            p += 1
+            if p == width {
+                p = 0
+            }
+            left -= 1
+        } else {
+            let j = s - 1
+            if j == at {
+                return p
+            }
+            assert items[j].key != key
+            p += 1
+            if p == width {
+                p = 0
+            }
+            left -= 1
+        }
+    }
+    return -1
 }
 
 fn zeros(n: i64) -> [u32]
@@ -161,7 +274,7 @@ fn search[K, V](items: [Entry[K, V]], key: K) -> i64
 
 # Puts entry i in the ring, or says that the ring is full.
 fn place[K, V](mut slots: view [u32], items: [Entry[K, V]], i: i64) -> bool
-    requires indexed(slots, items, i) and 0 <= i < len(items) and i < 4294967295
+    requires indexed(slots, items, i) and 0 <= i < len(items) and i < 4294967294
     requires find(items, items[i].key, i) == -1
     ensures not result or indexed(slots, items, i + 1)
 {
@@ -171,13 +284,17 @@ fn place[K, V](mut slots: view [u32], items: [Entry[K, V]], i: i64) -> bool
     let mut left = width
     while left > 0
         invariant 0 <= at < width and left <= width and slots == old(slots)
+        invariant all(s == 0 or s == tomb() or 1 <= s <= i for s in slots)
         invariant all(not reaches(slots, i, at, left, p) or reaches(slots, i, start, width, p) for p in range(width))
         decreases left
     {
-        if slots[at] == 0 {
+        if slots[at] == 0 or slots[at] == 4294967295 {
             proof placed(slots, items, i, at)
             slots[at] = i + 1
             return True
+        }
+        ghost let was = at
+        assert all(not reaches(slots, i, after(was, width), left - 1, p) or reaches(slots, i, was, left, p) for p in range(width)) {
         }
         at += 1
         if at == width {
@@ -191,11 +308,17 @@ fn place[K, V](mut slots: view [u32], items: [Entry[K, V]], i: i64) -> bool
 def after(at: int, width: int) -> int:
     return 0 if at + 1 == width else at + 1
 
+def tomb() -> int:
+    return 4294967295
+
 def walk[K, V](slots: list[int], items: list[Entry[K, V]], key: K, at: int, left: int) -> i: int:
     decreases left
     check i == -1 or 0 <= i < len(items) and items[i].key == key
     if left <= 0 or at < 0 or at >= len(slots): return -1
-    i = slots[at] - 1
+    s = slots[at]
+    if s == 0: return -1
+    if s == tomb() or s > len(items): return walk(slots, items, key, after(at, len(slots)), left - 1)
+    i = s - 1
     if i < 0 or i >= len(items): return -1
     if items[i].key == key: return i
     return walk(slots, items, key, after(at, len(slots)), left - 1)
@@ -206,11 +329,16 @@ def reaches(slots: list[int], n: int, at: int, left: int, p: int) -> bool:
     decreases left
     if left <= 0 or at < 0 or at >= len(slots): return False
     if at == p: return True
-    if slots[at] <= 0 or slots[at] > n: return False
+    if slots[at] <= 0: return False
+    if slots[at] > n and slots[at] != tomb(): return False
     return reaches(slots, n, after(at, len(slots)), left - 1, p)
 
+def slot_ok(slots: list[int], n: int) -> bool:
+    return all(s == 0 or s == tomb() or 1 <= s <= n for s in slots)
+        and all(all(slots[i] != slots[j] or slots[i] == 0 or slots[i] == tomb() for i in range(j)) for j in range(len(slots)))
+
 def indexed[K, V](slots: list[int], items: list[Entry[K, V]], n: int) -> bool:
-    return len(slots) > 0 and all(0 <= s <= n for s in slots)
+    return len(slots) > 0 and slot_ok(slots, n)
         and all(walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == i for i in range(n))
 
 proof fn absent[K, V](items: list[Entry[K, V]], key: K, i: int, n: int)
@@ -238,9 +366,6 @@ proof fn found_among[K, V](items: list[Entry[K, V]], i: int, n: int)
 {
     if i < n - 1 {
         proof found_among(items, i, n - 1)
-        if items[n - 1].key == items[i].key {
-            proof absent(items, items[n - 1].key, i, n - 1)
-        }
     }
 }
 
@@ -252,9 +377,6 @@ proof fn walk_finds[K, V](slots: list[int], items: list[Entry[K, V]], key: K)
     ghost let at = find(items, key, len(items))
     if at == -1 and i != -1 {
         proof absent(items, key, i, len(items))
-    }
-    if at != -1 {
-        assert walk(slots, items, items[at].key, hash(items[at].key) % len(slots), len(slots)) == at
     }
 }
 
@@ -298,12 +420,17 @@ proof fn unique_after_push[K, V](a: list[Entry[K, V]], e: Entry[K, V])
 # same keys, even if more follow them.
 proof fn walk_by_keys[K, V](slots: list[int], a: list[Entry[K, V]], b: list[Entry[K, V]], key: K, at: int, left: int)
     requires len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    requires all(s == 0 or s == tomb() or 1 <= s <= len(a) for s in slots)
     requires walk(slots, a, key, at, left) != -1
     ensures walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
     decreases left
 {
-    if left > 0 and 0 <= at < len(slots) and 0 < slots[at] <= len(a) and a[slots[at] - 1].key != key {
-        proof walk_by_keys(slots, a, b, key, after(at, len(slots)), left - 1)
+    if left > 0 and 0 <= at < len(slots) {
+        if slots[at] == tomb() {
+            proof walk_by_keys(slots, a, b, key, after(at, len(slots)), left - 1)
+        } else if 0 < slots[at] <= len(a) and a[slots[at] - 1].key != key {
+            proof walk_by_keys(slots, a, b, key, after(at, len(slots)), left - 1)
+        }
     }
 }
 
@@ -312,7 +439,6 @@ proof fn indexed_by_keys[K, V](slots: list[int], a: list[Entry[K, V]], b: list[E
     ensures indexed(slots, b, len(a))
 {
     assert all(walk(slots, b, b[i].key, hash(b[i].key) % len(slots), len(slots)) == i for i in range(len(a))) {
-        assert walk(slots, a, a[i].key, hash(a[i].key) % len(slots), len(slots)) == i
         proof walk_by_keys(slots, a, b, a[i].key, hash(a[i].key) % len(slots), len(slots))
     }
 }
@@ -324,45 +450,372 @@ proof fn indexed_after_push[K, V](slots: list[int], a: list[Entry[K, V]], e: Ent
     proof indexed_by_keys(slots, a, a + [e])
 }
 
-# Filling an empty slot changes no walk that ends at an entry.
+# Filling an empty or marked slot changes no walk that ends at an entry.
 proof fn walk_after_set[K, V](slots: list[int], items: list[Entry[K, V]], key: K, at: int, left: int, p: int, x: int)
-    requires 0 <= p < len(slots) and slots[p] == 0
+    requires 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
+    requires 0 < x <= len(items) and x != tomb() and key != items[x - 1].key
     requires walk(slots, items, key, at, left) != -1
     ensures walk(set(slots, p, x), items, key, at, left) == walk(slots, items, key, at, left)
     decreases left
 {
-    if left > 0 and 0 <= at < len(slots) and 0 < slots[at] <= len(items) and items[slots[at] - 1].key != key {
-        proof walk_after_set(slots, items, key, after(at, len(slots)), left - 1, p, x)
+    if left > 0 and 0 <= at < len(slots) {
+        if at == p {
+            if slots[at] == 0 {
+            } else {
+                proof walk_after_set(slots, items, key, after(at, len(slots)), left - 1, p, x)
+            }
+        } else {
+            if slots[at] == tomb() or slots[at] > len(items) {
+                proof walk_after_set(slots, items, key, after(at, len(slots)), left - 1, p, x)
+            } else if slots[at] == 0 {
+            } else if items[slots[at] - 1].key != key {
+                proof walk_after_set(slots, items, key, after(at, len(slots)), left - 1, p, x)
+            }
+        }
     }
 }
 
 proof fn walk_to_new[K, V](slots: list[int], items: list[Entry[K, V]], n: int, at: int, left: int, p: int)
-    requires 0 <= p < len(slots) and slots[p] == 0 and 0 <= n < len(items)
+    requires 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb()) and 0 <= n < len(items) and n < 4294967294
     requires reaches(slots, n, at, left, p) and find(items, items[n].key, n) == -1
     ensures walk(set(slots, p, n + 1), items, items[n].key, at, left) == n
     decreases left
 {
-    if at != p {
-        proof absent(items, items[n].key, slots[at] - 1, n)
-        proof walk_to_new(slots, items, n, after(at, len(slots)), left - 1, p)
+    ghost let next = set(slots, p, n + 1)
+    if at == p {
+    } else {
+        if slots[at] == tomb() {
+            proof walk_to_new(slots, items, n, after(at, len(slots)), left - 1, p)
+        } else {
+            proof absent(items, items[n].key, slots[at] - 1, n)
+            proof walk_to_new(slots, items, n, after(at, len(slots)), left - 1, p)
+        }
     }
 }
 
 proof fn placed[K, V](slots: list[int], items: list[Entry[K, V]], n: int, p: int)
-    requires indexed(slots, items, n) and 0 <= n < len(items) and find(items, items[n].key, n) == -1
-    requires 0 <= p < len(slots) and slots[p] == 0
+    requires indexed(slots, items, n) and 0 <= n < len(items) and n < 4294967294 and find(items, items[n].key, n) == -1
+    requires 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
     requires reaches(slots, n, hash(items[n].key) % len(slots), len(slots), p)
     ensures indexed(set(slots, p, n + 1), items, n + 1)
 {
     ghost let next = set(slots, p, n + 1)
     proof walk_to_new(slots, items, n, hash(items[n].key) % len(slots), len(slots), p)
-    assert all(0 <= next[j] <= n + 1 for j in range(len(next))) {
-        assert j == p or next[j] == slots[j]
+    assert all(next[j] == 0 or next[j] == tomb() or 1 <= next[j] <= n + 1 for j in range(len(next))) {
+        if j != p {
+            assert slots[j] == 0 or slots[j] == tomb() or 1 <= slots[j] <= n
+        }
+    }
+    assert all(all(next[a] != next[b] or next[a] == 0 or next[a] == tomb() for a in range(b)) for b in range(len(next))) {
+        assert all(next[a] != next[b] or next[a] == 0 or next[a] == tomb() for a in range(b)) {
+            if a == p {
+            } else if b == p {
+            } else {
+                assert slots[a] != slots[b] or slots[a] == 0 or slots[a] == tomb()
+            }
+        }
     }
     assert all(walk(next, items, items[i].key, hash(items[i].key) % len(next), len(next)) == i for i in range(n + 1)) {
         if i < n {
-            assert walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == i
+            proof absent(items, items[n].key, i, n)
             proof walk_after_set(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots), p, n + 1)
+        }
+    }
+}
+
+proof fn slot_unique(slots: list[int], n: int, i: int, j: int)
+    requires slot_ok(slots, n) and 0 <= i < len(slots) and 0 <= j < len(slots) and i != j
+    requires slots[i] > 0 and slots[i] != tomb() and slots[j] > 0 and slots[j] != tomb()
+    ensures slots[i] != slots[j]
+{
+}
+
+proof fn keys_apart[K, V](items: list[Entry[K, V]], i: int, j: int)
+    requires unique(items) and 0 <= i < len(items) and 0 <= j < len(items) and i != j
+    ensures items[i].key != items[j].key
+{
+    proof found(items, i)
+    proof found(items, j)
+}
+
+proof fn walk_shrink_last[K, V](slots: list[int], items: list[Entry[K, V]], key: K, p: int, at: int, left: int)
+    requires len(slots) > 0 and len(items) > 0 and len(items) < tomb() and slot_ok(slots, len(items))
+    requires 0 <= p < len(slots) and slots[p] == len(items)
+    requires 0 <= at < len(slots) and walk(slots, items, key, at, left) != -1
+    requires key != items[len(items) - 1].key
+    ensures walk(set(slots, p, tomb()), items[:len(items) - 1], key, at, left) == walk(slots, items, key, at, left)
+    decreases left
+{
+    if left > 0 and 0 <= at < len(slots) {
+        let s = slots[at]
+        if s == 0 {
+        } else if s == tomb() {
+            proof walk_shrink_last(slots, items, key, p, after(at, len(slots)), left - 1)
+        } else if s > len(items) - 1 {
+            proof walk_shrink_last(slots, items, key, p, after(at, len(slots)), left - 1)
+        } else {
+            if items[s - 1].key == key {
+            } else {
+                proof walk_shrink_last(slots, items, key, p, after(at, len(slots)), left - 1)
+            }
+        }
+    }
+}
+
+proof fn walk_swap_other[K, V](slots: list[int], items: list[Entry[K, V]], key: K, p_key: int, p_last: int, at: int, pos: int, left: int)
+    requires len(slots) > 0 and 2 <= len(items) and len(items) < tomb() and slot_ok(slots, len(items))
+    requires unique(items) and 0 <= at < len(items) - 1
+    requires 0 <= p_key < len(slots) and slots[p_key] == at + 1
+    requires 0 <= p_last < len(slots) and slots[p_last] == len(items)
+    requires key != items[at].key and key != items[len(items) - 1].key
+    requires 0 <= pos < len(slots) and walk(slots, items, key, pos, left) != -1
+    ensures walk(set(set(slots, p_key, tomb()), p_last, at + 1), set(items, at, items[len(items) - 1])[:len(items) - 1], key, pos, left) == walk(slots, items, key, pos, left)
+    decreases left
+{
+    ghost let next_slots = set(set(slots, p_key, tomb()), p_last, at + 1)
+    ghost let next_items = set(items, at, items[len(items) - 1])[:len(items) - 1]
+    if left > 0 and 0 <= pos < len(slots) {
+        let s = slots[pos]
+        if s == 0 {
+        } else if s == tomb() {
+            proof walk_swap_other(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+        } else if s == at + 1 {
+            if pos != p_key {
+                proof slot_unique(slots, len(items), pos, p_key)
+            }
+            proof walk_swap_other(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+        } else if s == len(items) {
+            if pos != p_last {
+                proof slot_unique(slots, len(items), pos, p_last)
+            }
+            proof walk_swap_other(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+        } else {
+            assert 1 <= s <= len(items) - 1 and s - 1 != at
+            assert next_slots[pos] == slots[pos]
+            if items[s - 1].key == key {
+            } else {
+                assert walk(slots, items, key, pos, left) == walk(slots, items, key, after(pos, len(slots)), left - 1)
+                proof walk_swap_other(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+            }
+        }
+    }
+}
+
+proof fn walk_swap_last[K, V](slots: list[int], items: list[Entry[K, V]], key: K, p_key: int, p_last: int, at: int, pos: int, left: int)
+    requires len(slots) > 0 and 2 <= len(items) and len(items) < tomb() and slot_ok(slots, len(items))
+    requires unique(items) and 0 <= at < len(items) - 1
+    requires 0 <= p_key < len(slots) and slots[p_key] == at + 1
+    requires 0 <= p_last < len(slots) and slots[p_last] == len(items)
+    requires key == items[len(items) - 1].key
+    requires 0 <= pos < len(slots) and walk(slots, items, key, pos, left) == len(items) - 1
+    ensures walk(set(set(slots, p_key, tomb()), p_last, at + 1), set(items, at, items[len(items) - 1])[:len(items) - 1], key, pos, left) == at
+    decreases left
+{
+    ghost let next_slots = set(set(slots, p_key, tomb()), p_last, at + 1)
+    ghost let next_items = set(items, at, items[len(items) - 1])[:len(items) - 1]
+    assert len(next_slots) == len(slots) and len(next_items) == len(items) - 1
+    let s = slots[pos]
+    if s == 0 {
+    } else if s == tomb() {
+        assert next_slots[pos] == tomb()
+        proof walk_swap_last(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+    } else if s == len(items) {
+    } else if s == at + 1 {
+        assert pos == p_key and next_slots[pos] == tomb()
+        proof keys_apart(items, at, len(items) - 1)
+        assert items[at].key != key
+        assert walk(slots, items, key, pos, left) == walk(slots, items, key, after(pos, len(slots)), left - 1)
+        proof walk_swap_last(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+    } else {
+        proof walk_continues(next_slots, next_items, key, pos, left)
+        proof walk_swap_last(slots, items, key, p_key, p_last, at, after(pos, len(slots)), left - 1)
+    }
+}
+
+proof fn walk_continues[K, V](slots: list[int], items: list[Entry[K, V]], key: K, pos: int, left: int)
+    requires 0 <= pos < len(slots) and left > 0
+    requires 1 <= slots[pos] <= len(items) and slots[pos] != tomb()
+    requires items[slots[pos] - 1].key != key
+    ensures walk(slots, items, key, pos, left) == walk(slots, items, key, after(pos, len(slots)), left - 1)
+{
+}
+
+proof fn indexed_after_remove_last[K, V](slots: list[int], items: list[Entry[K, V]], p: int, at: int)
+    requires indexed(slots, items, len(items)) and unique(items)
+    requires 0 < len(items) and len(items) < tomb()
+    requires at == len(items) - 1
+    requires 0 <= p < len(slots) and slots[p] == len(items)
+    ensures indexed(set(slots, p, tomb()), items[:len(items) - 1], len(items) - 1)
+{
+    ghost let next = set(slots, p, tomb())
+    ghost let less = items[:len(items) - 1]
+    assert all(walk(next, less, less[i].key, hash(less[i].key) % len(next), len(next)) == i for i in range(len(less))) {
+        proof walk_shrink_last(slots, items, items[i].key, p, hash(items[i].key) % len(slots), len(slots))
+    }
+}
+
+proof fn indexed_after_remove_swap[K, V](slots: list[int], items: list[Entry[K, V]], p_key: int, p_last: int, at: int)
+    requires indexed(slots, items, len(items)) and unique(items)
+    requires 2 <= len(items) and len(items) < tomb() and 0 <= at < len(items) - 1
+    requires 0 <= p_key < len(slots) and slots[p_key] == at + 1
+    requires 0 <= p_last < len(slots) and slots[p_last] == len(items)
+    ensures indexed(set(set(slots, p_key, tomb()), p_last, at + 1), set(items, at, items[len(items) - 1])[:len(items) - 1], len(items) - 1)
+{
+    ghost let next_slots = set(set(slots, p_key, tomb()), p_last, at + 1)
+    ghost let next_items = set(items, at, items[len(items) - 1])[:len(items) - 1]
+    assert all(next_slots[j] == 0 or next_slots[j] == tomb() or 1 <= next_slots[j] <= len(items) - 1 for j in range(len(next_slots))) {
+        if j == p_key {
+        } else if j == p_last {
+        }
+    }
+    assert all(all(next_slots[a] != next_slots[b] or next_slots[a] == 0 or next_slots[a] == tomb() for a in range(b)) for b in range(len(next_slots))) {
+        assert all(next_slots[a] != next_slots[b] or next_slots[a] == 0 or next_slots[a] == tomb() for a in range(b)) {
+            if a == p_key {
+            } else if b == p_key {
+            } else if a == p_last {
+            } else if b == p_last {
+            }
+        }
+    }
+    assert all(walk(next_slots, next_items, next_items[i].key, hash(next_items[i].key) % len(next_slots), len(next_slots)) == i for i in range(len(next_items))) {
+        if i == at {
+            proof walk_swap_last(slots, items, items[len(items) - 1].key, p_key, p_last, at, hash(items[len(items) - 1].key) % len(slots), len(slots))
+        } else {
+            proof walk_swap_other(slots, items, items[i].key, p_key, p_last, at, hash(items[i].key) % len(slots), len(slots))
+        }
+    }
+}
+
+proof fn unique_apart[K, V](items: list[Entry[K, V]], i: int, j: int)
+    requires unique(items) and 0 <= i < j < len(items)
+    ensures items[i].key != items[j].key
+{
+    proof absent(items, items[j].key, i, j)
+}
+
+proof fn unique_after_remove[K, V](m: list[Entry[K, V]], key: K)
+    requires unique(m)
+    ensures unique(remove(m, key))
+{
+    ghost let at = find(m, key, len(m))
+    if at == -1 {
+    } else if at == len(m) - 1 {
+        ghost let r = m[:len(m) - 1]
+        assert all(find(r, r[i].key, i) == -1 for i in range(len(r))) {
+            proof find_by_keys(m, r, r[i].key, i)
+        }
+    } else {
+        ghost let r = set(m, at, m[len(m) - 1])[:len(m) - 1]
+        assert all(find(r, r[i].key, i) == -1 for i in range(len(r))) {
+            let j = find(r, r[i].key, i)
+            if j != -1 {
+                let oi = len(m) - 1 if i == at else i
+                let oj = len(m) - 1 if j == at else j
+                if oj < oi {
+                    proof unique_apart(m, oj, oi)
+                } else {
+                    proof unique_apart(m, oi, oj)
+                }
+            }
+        }
+    }
+}
+
+proof fn present_has[K, V](items: list[Entry[K, V]], key: K, j: int)
+    requires 0 <= j < len(items) and items[j].key == key
+    ensures has(items, key)
+{
+    if find(items, key, len(items)) == -1 {
+        proof absent(items, key, j, len(items))
+    }
+}
+
+proof fn remove_removes[K, V](m: list[Entry[K, V]], key: K, other: K)
+    implements remove_removes
+{
+    proof unique_after_remove(m, key)
+    ghost let at = find(m, key, len(m))
+    if at == -1 {
+    } else if at == len(m) - 1 {
+        ghost let last = len(m) - 1
+        ghost let r = m[:last]
+        assert all(r[i].key != key for i in range(len(r))) {
+            proof unique_apart(m, i, last)
+        }
+        if other != key {
+            if has(m, other) {
+                let j = find(m, other, len(m))
+                proof present_has(r, other, j)
+            }
+            if has(r, other) {
+                let j = find(r, other, len(r))
+                proof present_has(m, other, j)
+            }
+        }
+    } else {
+        ghost let last = len(m) - 1
+        ghost let r = set(m, at, m[last])[:last]
+        assert all(r[i].key != key for i in range(len(r))) {
+            if i == at {
+            } else {
+                if i < at {
+                    proof unique_apart(m, i, at)
+                } else {
+                    proof unique_apart(m, at, i)
+                }
+            }
+        }
+        assert not has(r, key)
+        if other != key {
+            if has(m, other) {
+                let j = find(m, other, len(m))
+                if j == last {
+                    proof present_has(r, other, at)
+                } else {
+                    proof present_has(r, other, j)
+                }
+            }
+            if has(r, other) {
+                let j = find(r, other, len(r))
+                if j == at {
+                } else {
+                    proof present_has(m, other, j)
+                }
+            }
+        }
+    }
+}
+
+proof fn remove_keeps[K, V](m: list[Entry[K, V]], key: K, other: K, missing: V)
+    implements remove_keeps
+{
+    proof unique_after_remove(m, key)
+    ghost let at = find(m, key, len(m))
+    if at == -1 {
+    } else if at == len(m) - 1 {
+        ghost let last = len(m) - 1
+        ghost let r = m[:last]
+        let jm = find(m, other, len(m))
+        assert jm == find(m, other, last)
+        proof find_by_keys(m, r, other, last)
+    } else {
+        ghost let last = len(m) - 1
+        ghost let r = set(m, at, m[last])[:last]
+        let jm = find(m, other, len(m))
+        let jr = find(r, other, len(r))
+        if jm == -1 {
+            if jr != -1 {
+                if jr == at {
+                } else {
+                    proof present_has(m, other, jr)
+                }
+            }
+        } else {
+            if jm == last {
+                proof found(r, at)
+            } else {
+                proof found(r, jm)
+            }
         }
     }
 }

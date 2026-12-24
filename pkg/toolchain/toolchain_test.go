@@ -391,6 +391,7 @@ fn fine() -> i64 { return 1 }`})
 }
 
 const counterType = `struct Counter { private n: i64
+fn len(self) -> i64 ensures result == self.n { return self.n }
 always self.n >= 0 }
 `
 

@@ -26,3 +26,23 @@ def has[K, V](m: Table[K, V], key: K) -> bool:
 # Whether no key appears twice, as is true of every map.Map.
 def unique[K, V](m: Table[K, V]) -> bool:
     return all(find(m, m[i].key, i) == -1 for i in range(len(m)))
+
+# Without key. The last entry takes its place, so nothing else moves.
+def remove[K, V](m: Table[K, V], key: K) -> Table[K, V]:
+    at = find(m, key, len(m))
+    last = len(m) - 1
+    if at == -1: return m
+    return m[:last] if at == last else set(m, at, m[last])[:last]
+
+# Whether two tables give the same value for every key.
+def same[K, V](a: Table[K, V], b: Table[K, V]) -> bool:
+    return len(a) == len(b) and all(has(b, e.key) and b[find(b, e.key, len(b))].value == e.value for e in a)
+
+law remove_removes[K, V](m: Table[K, V], key: K, other: K):
+    require unique(m)
+    check unique(remove(m, key)) and not has(remove(m, key), key)
+    check other == key or has(remove(m, key), other) == has(m, other)
+
+law remove_keeps[K, V](m: Table[K, V], key: K, other: K, missing: V):
+    require unique(m) and other != key
+    check get(remove(m, key), other, missing) == get(m, other, missing)

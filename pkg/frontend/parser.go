@@ -861,7 +861,11 @@ func (p *parser) fn() *fnDecl {
 	f.Proof = p.accept("proof")
 	f.Result = nothing
 	p.expect("fn")
-	f.Name = p.name().text
+	if p.self != nil && p.accept("len") {
+		f.Name = "len" // x.len() cannot be mistaken for len(x)
+	} else {
+		f.Name = p.name().text
+	}
 	f.params = p.typeParams()
 	f.Params = p.params(!f.Proof)
 	if p.accept("->") {
