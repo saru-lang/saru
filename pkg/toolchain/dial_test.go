@@ -3,6 +3,8 @@ package toolchain
 import (
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -92,5 +94,51 @@ impl f(port: int, ms: int, web: int) -> int:
 		if took := time.Since(began); err != nil || strings.TrimSpace(got) != c.want || took < c.least || took > c.least+4*time.Second {
 			t.Errorf("%+v gives %q, %v after %v", c, got, err, took)
 		}
+	}
+}
+
+func TestDialsFromAnAddress(t *testing.T) {
+	exe := program(t, `use std.net
+use std.strings
+impl f(s: Bytes) -> Bytes:
+    lines = strings.split(s, '\n')
+    if len(lines) != 2:
+        return "?"
+    match net.dialFrom(lines[0], lines[1], 5000):
+        case Ok(c):
+            return "yes"
+        case Err(_):
+            return "no"
+`, bytesToBytes, "f")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	from := make(chan string, 9)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			from <- c.RemoteAddr().String()
+			c.Close()
+		}
+	}()
+	here := "127.0.0.1:" + freePort(t)
+	for _, c := range []struct{ local, want string }{
+		{here, "yes"}, {"127.0.0.1:0", "yes"}, {"203.0.113.7:0", "no"}, {"[::1]:0", "no"}, {"here", "no"},
+	} {
+		in := filepath.Join(t.TempDir(), "in")
+		if err := os.WriteFile(in, []byte(c.local+"\n"+l.Addr().String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := output(t, exe, in); err != nil || got != c.want {
+			t.Errorf("%s: %q, not %q, %v", c.local, got, c.want, err)
+		}
+	}
+	if got := <-from; got != here {
+		t.Errorf("the connection comes from %s, not %s", got, here)
 	}
 }

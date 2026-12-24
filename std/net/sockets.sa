@@ -323,14 +323,27 @@ fn placesOf(host: Bytes, none: Bytes) -> List[Bytes]:
             return lookup(host)
 
 impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
-    return firstOf(address, 0)
+    return firstOf("", address, 0)
 
 impl dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    return firstOf(address, ms)
+    return firstOf("", address, ms)
+
+impl dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
+    match parted(local):
+        case Some(a):
+            here: Bytes = [127, 0, 0, 1]
+            places = placesOf(a.ip, here)
+            if len(places) == 1:
+                if len(places[0]) == 4 or len(places[0]) == 16:
+                    return firstOf(syscall.place(places[0], a.port), address, ms)
+            return Err(errors.Invalid)
+        case None:
+            return Err(errors.Invalid)
 
 # Connects to the first address of a host that takes the connection, for which
-# they share ms milliseconds. If ms is 0, each has the usual time.
-fn firstOf(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
+# they share ms milliseconds. If ms is 0, each has the usual time. from is the
+# place on this side, or "" for any.
+fn firstOf(from: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
     require 0 <= ms < 0x100000000
     ensure result is Ok or errors.possible(result.why)
     match parted(address):
@@ -349,7 +362,7 @@ fn firstOf(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
                     until = now + 1 + (end - now) // (len(places) - i)
                 if len(places[i]) == 4 or len(places[i]) == 16:
                     place = syscall.place(places[i], a.port)
-                    match reachPlace(place, until):
+                    match reachPlace(from, place, until):
                         case Ok(c):
                             return Ok(c)
                         case Err(why):
@@ -361,11 +374,11 @@ fn firstOf(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
 # Connects to a place before the clock reaches until. Now and then the system finds no port for this side that
 # is free, or takes the one that it connects to, so that the socket has itself as
 # the other side. Another attempt helps.
-fn reachPlace(place: Bytes, until: int) -> Result[Conn, errors.Problem]:
+fn reachPlace(from: Bytes, place: Bytes, until: int) -> Result[Conn, errors.Problem]:
     require len(place) > 0 and 0 < until
     ensure result is Ok or errors.possible(result.why)
     for attempt in range(3):
-        id = syscall.dialAt(place, false)
+        id = syscall.dialAt(from, place, false)
         if id >= 0:
             c = Conn.of(id)
             syscall.attend(id, 1)
@@ -395,7 +408,7 @@ impl dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
             for i in range(len(places)):
                 invariant errors.possible(last)
                 if len(places[i]) == 4 or len(places[i]) == 16:
-                    match errors.given(syscall.dialAt(syscall.place(places[i], a.port), true)):
+                    match errors.given(syscall.dialAt("", syscall.place(places[i], a.port), true)):
                         case Ok(id):
                             return Ok(PacketConn.of(id))
                         case Err(why):
@@ -407,7 +420,7 @@ impl dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
 impl dialUnixPacket(path: Bytes) -> Result[PacketConn, errors.Problem]:
     if not isPath(path):
         return Err(errors.Invalid)
-    id = try errors.given(syscall.dialAt(syscall.placeOfFile(path), true))
+    id = try errors.given(syscall.dialAt("", syscall.placeOfFile(path), true))
     return Ok(PacketConn.of(id))
 
 impl listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
@@ -430,4 +443,4 @@ impl dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
     if not isPath(path):
         return Err(errors.Invalid)
     place = syscall.placeOfFile(path)
-    return reachPlace(place, syscall.ticks() + dialTime)
+    return reachPlace("", place, syscall.ticks() + dialTime)
