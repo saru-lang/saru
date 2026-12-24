@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/gob"
 	"errors"
 	"fmt"
 	"os"
@@ -61,22 +60,25 @@ func (s *shelf) load(p print) *kernel.Step {
 	data := s.proofs[p]
 	s.asked[p] = true
 	s.lock.Unlock()
-	step := &kernel.Step{}
-	if data == nil || gob.NewDecoder(bytes.NewReader(data)).Decode(step) != nil {
+	if data == nil {
+		return nil
+	}
+	step, err := unpack(data)
+	if err != nil {
 		return nil
 	}
 	return step
 }
 
 func (s *shelf) store(p print, step *kernel.Step) error {
-	var b bytes.Buffer
-	if err := gob.NewEncoder(&b).Encode(step); err != nil {
+	data, err := pack(step)
+	if err != nil {
 		return err
 	}
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	s.size += b.Len() - len(s.proofs[p])
-	s.proofs[p], s.fresh = b.Bytes(), true
+	s.size += len(data) - len(s.proofs[p])
+	s.proofs[p], s.fresh = data, true
 	if time.Since(s.saved) < flushEvery {
 		return nil
 	}
