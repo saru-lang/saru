@@ -286,7 +286,11 @@ func (c *checker) defOf(t *core.Type, name string) *core.Def {
 
 func (c *checker) fnOf(t *core.Type, name string) *core.Fn {
 	full, args := c.methodName(t, name, true)
-	return c.fn(c.fns[full], args)
+	f := c.fns[full]
+	if e := c.entry(t); f == nil && e != nil {
+		f = c.methodOf(e, name)
+	}
+	return c.fn(f, args)
 }
 
 // meansCase says what a method of an interface gives: what that of the case

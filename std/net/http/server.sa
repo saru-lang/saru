@@ -23,6 +23,7 @@ fn converse[C: net.Stream, H: Handler](take given: C, l: net.Listener, h: H, lim
     mut c = given
     mut input: Bytes = []
     mut full = false  # whether input may hold a whole request already
+    mut told = false  # whether goOn went out for the request that waits
     proof:
         mut es: List[Exchange] = []
         mut read: Bytes = []
@@ -78,9 +79,20 @@ fn converse[C: net.Stream, H: Handler](take given: C, l: net.Listener, h: H, lim
             more = keep and now.length > 0 and used < len(input)
             full = more and len(out) >= large
             more = more and not full
+        if used > 0:
+            told = false
         if len(out) > 0:
             c.setTimeout(limits.write)
             match c.write(out):
+                case Ok:
+                    pass
+                case Err(why):
+                    return
+            c.setTimeout(limits.read)
+        if used == 0 and keep and not told and isWaiting(input, at):
+            told = true
+            c.setTimeout(limits.write)
+            match c.write(goOn):
                 case Ok:
                     pass
                 case Err(why):
@@ -118,9 +130,9 @@ fn answerFirst[H: Handler](h: H, mut out: Bytes, s: Bytes, at: int) -> Served:
     ensure refusalTo(s, at) == "" or not result.keep
     match parse(s, at):
         case More:
-            return Served(0, Response(0, Plain, []), true)
+            return Served(0, Response(0, Plain, [], ""), true)
         case Bad(status):
-            why = Response(status, Plain, reason(status).own())
+            why = Response(status, Plain, [], reason(status).own())
             appendResponse(mut out, why, false, false)
             return Served(0, why, false)
         case Got(r, length, keep):

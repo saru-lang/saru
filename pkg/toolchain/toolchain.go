@@ -39,6 +39,10 @@ type Result struct {
 	// Reminder says that the files have not the layout or the order that Format
 	// gives them, which is no mistake.
 	Reminder string `json:"reminder,omitempty"`
+	// Unmade names the public functions that only promises and proofs can use,
+	// which is a mistake if programs are meant to call them. A package that is a
+	// program itself has none.
+	Unmade []string `json:"unmade,omitempty"`
 
 	program *core.Program
 }
@@ -166,6 +170,9 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
+		if len(prog.Services) == 0 {
+			r.Unmade = frontend.Unmade(root, std.Module)
+		}
 	}
 	return r, nil
 }

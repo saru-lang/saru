@@ -22,7 +22,7 @@ fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int
         case More:
             return Turn(0, true)
         case Bad(status):
-            why = Response(status, Plain, reason(status).own())
+            why = Response(status, Plain, [], reason(status).own())
             appendResponse(mut out, why, false, false)
             return Turn(0, false)
         case Got(r, length, keep):
@@ -59,6 +59,17 @@ proof parsed(s: Bytes, at: int):
     ensure not parse(s, at) is Got or parse(s, at) == parseRequest(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
     pass
 
+# What a request with a body in chunks is, when its head is in order.
+proof inChunks(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int, body: Bytes, last: int):
+    require len(first) == 3 and first[0] != "" and first[1] != "" and first[2] == "HTTP/1.1\r" and all(isHeader(line) for line in lines)
+    require len(values(lines, "transfer-encoding")) == 1 and len(values(lines, "content-length")) == 0
+    require strings.equalFold(values(lines, "transfer-encoding")[0], "chunked")
+    require taken(bodies.chunked(), s[end:]) == All(body, last) and last <= bodyLimit
+    ensure parseRequest(s, end, lines, first, at)
+        == Got(Request(first[0], first[1], s[len(first[0]) + len(first[1]) + len(first[2]) + 3:end - 3], body, at), end + last,
+            not any(strings.equalFold(v, "close") for v in values(lines, "connection")))
+    pass
+
 proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int):
     require 4 <= end <= len(s) and parseRequest(s, end, lines, first, at) is Got
     ensure end <= parseRequest(s, end, lines, first, at).length <= len(s) and parseRequest(s, end, lines, first, at).length <= end + bodyLimit
@@ -66,12 +77,14 @@ proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], a
     codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
     if len(codings) > 0:
+        assert first[2] == "HTTP/1.1\r" and len(codings) == 1 and len(lengths) == 0
         rest = s[end:]
-        c = chunks(rest, 0)
+        c = taken(bodies.chunked(), rest)
         assert c is All
         last = c.end
         assert last <= bodyLimit
-        chunksFit(rest, 0)
+        assert bodies.used(bodies.chunked(), rest) == last
+        assert bodies.after(bodies.chunked(), rest) is bodies.Over
         assert last <= len(rest)
         n = end + last
         assert parseRequest(s, end, lines, first, at).length == n
@@ -80,8 +93,14 @@ proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], a
         assert s[:n][start:end - 3] == s[start:end - 3]
         assert s[:n][end:] == rest[:last]
         assert s[:n][end:] == s[end:n]
-        chunksPrefix(rest, 0, last)
-        assert chunks(s[:n][end:], 0) == c
+        bodies.endsThere(bodies.chunked(), rest)
+        bodies.pieces(bodies.chunked(), rest[:last], rest[last:])
+        assert bodies.after(bodies.chunked(), rest[:last]) is bodies.Over
+        assert bodies.given(bodies.chunked(), rest[:last]) == bodies.given(bodies.chunked(), rest)
+        assert bodies.used(bodies.chunked(), rest[:last]) == last
+        assert taken(bodies.chunked(), s[:n][end:]) == c
+        inChunks(s, end, lines, first, at, c.body, last)
+        inChunks(s[:n], end, lines, first, at, c.body, last)
         assert parseRequest(s[:n], end, lines, first, at) == parseRequest(s, end, lines, first, at)
     else:
         length = strconv.number(lengths[0]) if len(lengths) > 0 else 0
@@ -221,9 +240,9 @@ proof startOfRecord(log: Bytes, n: int):
     recordSays(log, n)
     joinedParts(log, 7, n)
     joinedParts(log, 14, n)
-    readStart(head, rest, 7)
-    readStart(head[7:], rest, 7)
-    readStart(head[14:], rest, 7)
+    readsPrefix(head, rest, 7)
+    readsPrefix(head[7:], rest, 7)
+    readsPrefix(head[14:], rest, 7)
     assert head[21:n] == log[21:n] and len(head) == n
     assert fromBytes(head, 7) == n - 21 and fromBytes(head[14:], 7) == fromBytes(log[14:], 7)
     assert fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)

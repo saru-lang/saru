@@ -8,6 +8,8 @@ import (
 	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/hmac"
+	"crypto/mlkem"
+	"crypto/mlkem/mlkemtest"
 	"crypto/pbkdf2"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -313,4 +315,89 @@ func TestAgreementsAreThoseOfGo(t *testing.T) {
 		}
 	}
 	alike(t, agreements, data, append(want, 1, 1))
+}
+
+const enclosures = `use std.crypto.mlkem
+
+fn both(mut out: Bytes, k: mlkem.Kind, seed: Bytes, chance: Bytes):
+    require len(seed) == 64 and len(chance) == 32
+    ensure true
+    key = mlkem.key(k, seed.own())
+    public = key.public()
+    out.append(public)
+    match mlkem.send(k, public, chance):
+        case Some(s):
+            out.append(s.shared)
+            out.append(s.sent)
+            mut sent = s.sent.clone()
+            match key.shared(sent):
+                case Some(x):
+                    out.append(x)
+                case None:
+                    pass
+            if len(sent) > 700:
+                sent[700] = sent[700] ^ 1
+            match key.shared(sent):
+                case Some(x):
+                    out.append(x)
+                case None:
+                    pass
+            out.push(1 if key.shared(sent[1:]) is None else 0)
+        case None:
+            pass
+    mut wrong = public.clone()
+    if len(wrong) > 2:
+        wrong[0] = 0xff
+        wrong[1] = 0xff
+    out.push(1 if mlkem.send(k, wrong, chance) is None else 0)
+    out.push(1 if mlkem.send(k, public[1:], chance) is None else 0)
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) != 300:
+        return out
+    for i in range(10):
+        both(mut out, mlkem.Kem768, s[i:i + 64], s[i + 90:i + 122])
+        both(mut out, mlkem.Kem1024, s[i:i + 64], s[i + 90:i + 122])
+    return out
+`
+
+func TestEnclosuresAreThoseOfGo(t *testing.T) {
+	data := make([]byte, 300)
+	rand.New(rand.NewSource(5)).Read(data)
+	var want []byte
+	must := func(b []byte, err error) []byte {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for i := range 10 {
+		seed, chance := data[i:i+64], data[i+90:i+122]
+		add := func(public, shared, sent []byte, open func([]byte) ([]byte, error)) {
+			want = append(append(append(want, public...), shared...), sent...)
+			want = append(want, must(open(sent))...)
+			sent[700] ^= 1
+			want = append(append(want, must(open(sent))...), 1, 1, 1)
+		}
+		small, err := mlkem.NewDecapsulationKey768(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared, sent, err := mlkemtest.Encapsulate768(small.EncapsulationKey(), chance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(small.EncapsulationKey().Bytes(), shared, sent, small.Decapsulate)
+		large, err := mlkem.NewDecapsulationKey1024(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared, sent, err = mlkemtest.Encapsulate1024(large.EncapsulationKey(), chance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(large.EncapsulationKey().Bytes(), shared, sent, large.Decapsulate)
+	}
+	alike(t, enclosures, data, want)
 }

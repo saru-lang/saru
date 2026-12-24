@@ -228,6 +228,9 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		left = built(core.Sub, e, integer, n, low)
 		rest.Args = append(rest.Args, low)
 	}
+	if e.Kind == core.Each && heavy(body) {
+		body = c.apart(e, g, body, name)
+	}
 	d.Params = append(d.Params, g.params...)
 	for _, p := range g.params {
 		rest.Args = append(rest.Args, variable(e, p.Name, p.Type))
@@ -268,6 +271,109 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		w.properties()
 	}
 	return d
+}
+
+// heavy says that an element of a list takes a lot of room to describe.
+func heavy(body *core.Expr) bool {
+	nodes, cases := 0, false
+	visit(body, func(x *core.Expr) {
+		nodes++
+		cases = cases || x.Kind == core.Cond || x.Kind == core.Case
+	})
+	return cases && nodes > 40
+}
+
+// apart gives such an element a def of its own, so that what is known of the
+// list, such as its length, does not depend on what the elements are. The def
+// takes the elements of other lists that are read at the round, and not those
+// lists, so that the properties of the list can be found as ever.
+func (c *checker) apart(e *core.Expr, g *gathered, body *core.Expr, of string) *core.Expr {
+	d := &core.Def{Pos: e.Pos, Name: "element of " + of, Result: body.Type, ResultName: "result"}
+	call := built(core.Call, body, body.Type)
+	call.Name, call.Index = d.Name, resolved
+	take := func(name string, x *core.Expr) *core.Expr {
+		if !slices.ContainsFunc(d.Params, func(p core.Param) bool { return p.Name == name }) {
+			d.Params = append(d.Params, core.Param{Name: name, Type: x.Type})
+			call.Args = append(call.Args, x)
+		}
+		return variable(x, name, x.Type)
+	}
+	params := map[string]bool{round: true}
+	for _, p := range g.params {
+		params[p.Name] = true
+	}
+	var taken func(x *core.Expr) *core.Expr
+	taken = func(x *core.Expr) *core.Expr {
+		if x.Kind == core.Var && params[x.Name] {
+			return take(x.Name, x)
+		}
+		if x.Kind == core.Index && x.Args[0].Kind == core.Var && params[x.Args[0].Name] && x.Args[1].Kind == core.Var && x.Args[1].Name == round {
+			return take(x.Args[0].Name+"[i]", x)
+		}
+		out := *x
+		out.Args, out.Arms = nil, nil
+		for _, a := range x.Args {
+			out.Args = append(out.Args, taken(a))
+		}
+		for _, a := range x.Arms {
+			arm := *a
+			arm.Result = taken(a.Result)
+			out.Arms = append(out.Arms, &arm)
+		}
+		return &out
+	}
+	d.Body = taken(body)
+	c.calls[d.Name] = callees(d.Body)
+	c.prog.AddDef(d)
+	c.elements[d.Name] = of
+	return call
+}
+
+// together puts elements back into their lists where a def calls itself through
+// one, so that only the list has to show that this ends. It says whether there
+// were any.
+func (c *checker) together(group map[string]int) (some bool) {
+	for name, of := range c.elements {
+		if g, ok := group[of]; !ok || g != group[name] {
+			continue
+		}
+		some = true
+		element, list := c.prog.Def(name), c.prog.Def(of)
+		var in func(e *core.Expr) *core.Expr
+		in = func(e *core.Expr) *core.Expr {
+			out := *e
+			out.Args = nil
+			for _, a := range e.Args {
+				out.Args = append(out.Args, in(a))
+			}
+			if e.Kind != core.Call || e.Name != name {
+				return &out
+			}
+			by := map[string]*core.Expr{}
+			for i, p := range element.Params {
+				by[p.Name] = out.Args[i]
+			}
+			return replaced(element.Body, by)
+		}
+		all := func(es []*core.Expr) {
+			for i, e := range es {
+				es[i] = in(e)
+			}
+		}
+		list.Body = in(list.Body)
+		all(list.Checks)
+		for _, l := range list.Lemmas {
+			all(l.Fn.Requires)
+			all(l.Fn.Ensures)
+		}
+		c.promised[of] = nil
+		for _, x := range list.Checks {
+			c.promised[of] = append(c.promised[of], callees(x)...)
+		}
+		c.calls[of] = append(append(callees(list.Body), of), c.promised[of]...)
+		c.prog.Defs = slices.DeleteFunc(c.prog.Defs, func(d *core.Def) bool { return d == element })
+	}
+	return some
 }
 
 // nested lets defs call themselves from a sum or a list made with for, as one

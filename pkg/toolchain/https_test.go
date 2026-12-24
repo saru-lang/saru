@@ -113,29 +113,9 @@ func (s *spoiler) Write(b []byte) (int, error) {
 	return s.Conn.Write(b)
 }
 
-func TestHTTPS(t *testing.T) {
-	ecKey := func(c elliptic.Curve) crypto.Signer {
-		k, err := ecdsa.GenerateKey(c, rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return k
-	}
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, ed, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p256 := ecKey(elliptic.P256())
-	plain := func(*x509.Certificate) {}
-	authority := func(c *x509.Certificate) { c.IsCA, c.KeyUsage, c.ExtKeyUsage = true, x509.KeyUsageCertSign, nil }
-	ca := issue(t, ecKey(elliptic.P384()), nil, authority)
-	stranger := issue(t, p256, nil, authority)
-
-	// A library that trusts this authority in place of those of the system.
+// trust makes a library that trusts an authority in place of those of the system.
+func trust(t *testing.T, ca tls.Certificate) {
+	t.Helper()
 	lib := t.TempDir()
 	if err := os.CopyFS(lib, os.DirFS("../../std")); err != nil {
 		t.Fatal(err)
@@ -157,6 +137,34 @@ func TestHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SARU_STD", lib)
+}
+
+func authority(c *x509.Certificate) {
+	c.IsCA, c.KeyUsage, c.ExtKeyUsage = true, x509.KeyUsageCertSign, nil
+}
+
+func TestHTTPS(t *testing.T) {
+	ecKey := func(c elliptic.Curve) crypto.Signer {
+		k, err := ecdsa.GenerateKey(c, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256 := ecKey(elliptic.P256())
+	plain := func(*x509.Certificate) {}
+	ca := issue(t, ecKey(elliptic.P384()), nil, authority)
+	stranger := issue(t, p256, nil, authority)
+
+	trust(t, ca)
 	fetch := tool(t, "../../examples/fetch")
 
 	body := make([]byte, 300000)

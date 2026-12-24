@@ -1,0 +1,101 @@
+# Sending mail to a server, after RFC 5321.
+
+use std.encoding.base64
+use std.errors
+use std.net.mail
+use std.net.textproto
+use std.strconv
+use std.strings
+
+# What went wrong: the connection, or the server said no.
+type Problem = Lost(why: errors.Problem)
+    | Refused(code: int, text: Bytes)
+
+# What the client says, each ended by a line end.
+
+private fn hello(name: Bytes) -> Bytes:
+    return "EHLO " + name + "\r\n"
+
+private fn isWide(at: Bytes) -> bool:
+    return any(c >= 128 for c in at)
+
+# from may be "", for a message that nobody is to answer, such as one that tells
+# that another could not be delivered.
+private fn sender(from: Bytes, wide: bool) -> Bytes:
+    return "MAIL FROM:<" + from + ">" + (" BODY=8BITMIME SMTPUTF8" if wide else "") + "\r\n"
+
+private fn receiver(to: Bytes) -> Bytes:
+    return "RCPT TO:<" + to + ">\r\n"
+
+private fn login(name: Bytes, password: Bytes) -> Bytes:
+    return "AUTH PLAIN " + base64.encode([0] + name + [0] + password, base64.Standard, true) + "\r\n"
+
+private fn withoutEnd(line: Bytes) -> Bytes:
+    return strings.trimSuffix(strings.trimSuffix(line, "\n"), "\r")
+
+# A message as it follows the command DATA. No line of it can end it too early.
+fn wire(message: Bytes) -> Bytes:
+    return textproto.dotted([withoutEnd(line) for line in strings.lines(message)])
+
+# A command is one line, so that what is sent as an address or a name cannot be
+# another command.
+law eachIsOneLine(from: Bytes, to: Bytes, wide: bool, name: Bytes, password: Bytes):
+    require from == "" or mail.isAddress(from)
+    require mail.isAddress(to) and all(0 <= c < 256 for c in name + password)
+    ensure all(textproto.isText(s[:len(s) - 2]) for s in [sender(from, wide), receiver(to), login(name, password)])
+
+private fn offered(can: List[Bytes], word: Bytes, kind: Bytes) -> bool:
+    return any(says(line, word, kind) for line in can)
+
+private fn says(line: Bytes, word: Bytes, kind: Bytes) -> bool:
+    words = strings.fields(line)
+    return len(words) > 0 and strings.equalFold(words[0], word) and (kind == "" or any(strings.equalFold(w, kind) for w in words[1:]))
+
+# A server at work. host is its name, can is what it offers, and secret says that
+# nobody else can read along. No step may take longer than so many milliseconds.
+type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int):
+    invariant 0 < self.ms
+
+    # Whether the server offers something, such as "STARTTLS", or something of a
+    # kind, such as "AUTH" and "PLAIN".
+    fn offers(self, word: Bytes, kind: Bytes) -> bool:
+        return offered(self.can, word, kind)
+
+    fn isSecret(self) -> bool:
+        return self.secret
+
+    # Goes on with TLS. The server must show a certificate for its name.
+    fn startTls(mut self) -> Result[Nothing, Problem]:
+        ensure self.ms == old(self).ms and (result is Err or self.secret)
+
+    # A password only goes where nobody can read along.
+    fn login(mut self, name: Bytes, password: Bytes) -> Result[Nothing, Problem]:
+        require self.secret
+        ensure self.ms == old(self).ms and self.secret
+
+    # Sends one message to all of these. The addresses in its headers mean nothing
+    # here.
+    fn send(mut self, from: Bytes, to: List[Bytes], message: Bytes) -> Result[Nothing, Problem]:
+        require (from == "" or mail.isAddress(from)) and len(to) > 0 and all(mail.isAddress(at) for at in to)
+        ensure self.ms == old(self).ms and self.secret == old(self).secret
+
+    fn quit(mut self) -> Result[Nothing, Problem]:
+        ensure self.ms == old(self).ms
+
+# Connects to an address such as "mail.example.com:587" and says hello as name,
+# which is that of this computer, or "localhost". dialSecure has TLS from the
+# start, as servers have it at port 465.
+fn dial(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
+    require 0 < ms and textproto.isText(name)
+    ensure result is Err or result.value.ms == ms
+
+fn dialSecure(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
+    require 0 < ms and textproto.isText(name)
+    ensure result is Err or result.value.ms == ms and result.value.secret
+
+fn text(p: Problem) -> Bytes:
+    match p:
+        case Lost(why):
+            return errors.text(why)
+        case Refused(code, said):
+            return "the server says " + strconv.intText(code) + " " + said

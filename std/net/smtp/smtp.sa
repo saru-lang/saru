@@ -1,0 +1,391 @@
+use std.encoding.base64
+use std.errors
+use std.net
+use std.net.mail
+use std.net.textproto
+use std.strconv
+use std.strings
+
+const most = 65536  # how long a reply may be
+const piece = 4096  # how much is read at once
+
+# The connection, if there still is one.
+type Link = Plain(conn: net.Conn) | Safe(safe: net.SecureConn) | Shut
+
+struct Client:
+    host: Bytes
+    can: List[Bytes]
+    secret: bool
+    ms: int
+    link: Link
+    rest: Bytes  # what came and was not used yet
+    name: Bytes  # what this side calls itself
+
+    self = Client(self.host, self.can, self.secret, self.ms)
+    invariant 0 < self.ms
+
+    # One that has only just connected.
+    fn over(take conn: net.Conn, host: Bytes, name: Bytes, ms: int) -> Client:
+        require 0 < ms
+        ensure result.ms == ms
+        return Client(host.clone(), [], false, ms, Plain(conn), [], name.clone())
+
+    impl offers(self, word: Bytes, kind: Bytes) -> bool:
+        return offered(self.can, word, kind)
+
+    impl isSecret(self) -> bool:
+        return self.secret
+
+    impl startTls(mut self) -> Result[Nothing, Problem]:
+        go = try self.ask("STARTTLS\r\n", 2)
+        # What came before the keys could be from anybody.
+        if len(self.rest) > 0:
+            self.link = Shut
+            return Err(Lost(errors.Garbled))
+        try self.encrypt()
+        return self.greet()
+
+    impl login(mut self, name: Bytes, password: Bytes) -> Result[Nothing, Problem]:
+        done = try self.ask(login(name, password), 2)
+        return Ok
+
+    impl send(mut self, from: Bytes, to: List[Bytes], message: Bytes) -> Result[Nothing, Problem]:
+        mut wide = isWide(from)
+        for i in range(len(to)):
+            invariant self.ms == old(self).ms and self.secret == old(self).secret
+            if isWide(to[i]):
+                wide = true
+        if wide and not offered(self.can, "SMTPUTF8", ""):
+            return Err(Lost(errors.Invalid))
+        match self.transfer(from, to, wide, message):
+            case Ok:
+                return Ok
+            case Err(why):
+                match why:
+                    case Refused(code, said):
+                        done = self.ask("RSET\r\n", 2)
+                    case Lost(lost):
+                        pass
+                return Err(why.clone())
+
+    impl quit(mut self) -> Result[Nothing, Problem]:
+        answer = self.ask("QUIT\r\n", 2)
+        self.close()
+        match answer:
+            case Ok(reply):
+                return Ok
+            case Err(why):
+                return Err(why.clone())
+
+    # One mail from its start to its end.
+    fn transfer(mut self, from: Bytes, to: List[Bytes], wide: bool, message: Bytes) -> Result[Nothing, Problem]:
+        ensure self.ms == old(self).ms and self.secret == old(self).secret
+        begun = try self.ask(sender(from, wide), 2)
+        for i in range(len(to)):
+            invariant self.ms == old(self).ms and self.secret == old(self).secret
+            named = try self.ask(receiver(to[i]), 2)
+        go = try self.ask("DATA\r\n", 3)
+        sent = try self.ask(wire(message), 2)
+        return Ok
+
+    # Says hello and learns what the server offers.
+    fn greet(mut self) -> Result[Nothing, Problem]:
+        ensure self.ms == old(self).ms and self.secret == old(self).secret
+        self.can = []
+        match self.ask(hello(self.name), 2):
+            case Ok(reply):
+                for i in range(1, len(reply.lines)):
+                    invariant self.ms == old(self).ms and self.secret == old(self).secret
+                    self.can.push(reply.lines[i].clone())
+                return Ok
+            case Err(why):
+                match why:
+                    case Refused(code, said):
+                        plain = try self.ask(oldHello(self.name), 2)
+                        return Ok
+                    case Lost(lost):
+                        return Err(why.clone())
+
+    # Goes on with TLS over the plain connection.
+    fn encrypt(mut self) -> Result[Nothing, Problem]:
+        ensure self.ms == old(self).ms and (result is Err or self.secret)
+        link = self.link.replace(Shut)
+        match take link:
+            case Plain(conn):
+                match net.securedTo(conn, self.host, []):
+                    case Ok(safe):
+                        self.link = Safe(safe)
+                        self.secret = true
+                        return Ok
+                    case Err(why):
+                        return Err(Lost(why))
+            case Safe(safe):
+                self.link = Safe(safe)
+                return Err(Lost(errors.Invalid))
+            case Shut:
+                return Err(Lost(errors.Closed))
+
+    # Writes a command, if there is one, and reads the reply. want is the first
+    # digit of the code that says yes.
+    fn ask(mut self, command: Bytes, want: int) -> Result[textproto.Reply, Problem]:
+        require 2 <= want <= 3
+        ensure self.ms == old(self).ms and self.secret == old(self).secret
+        self.wait()
+        if len(command) > 0:
+            match self.put(command):
+                case Ok:
+                    pass
+                case Err(why):
+                    return Err(Lost(why))
+        while true:
+            invariant self.ms == old(self).ms and self.secret == old(self).secret
+            match textproto.readReply(self.rest, 0):
+                case Ok(reply):
+                    self.rest = self.rest[reply.next:].own()
+                    if not want * 100 <= reply.code < want * 100 + 100:
+                        return Err(Refused(reply.code, joined(reply.lines)))
+                    return Ok(reply.clone())
+                case Err(why):
+                    if why is Bad:
+                        return Err(Lost(errors.Garbled))
+            if len(self.rest) >= most:
+                return Err(Lost(errors.TooLong))
+            match self.more():
+                case Ok(n):
+                    if n == 0:
+                        return Err(Lost(errors.Cut))
+                case Err(why):
+                    return Err(Lost(why))
+
+    # No step may take longer than ms.
+    fn wait(mut self):
+        ensure self.ms == old(self).ms and self.secret == old(self).secret and self.rest == old(self).rest
+        link = self.link.replace(Shut)
+        match take link:
+            case Plain(conn):
+                mut c = conn
+                c.setTimeout(self.ms)
+                self.link = Plain(c)
+            case Safe(safe):
+                mut s = safe
+                s.setTimeout(self.ms)
+                self.link = Safe(s)
+            case Shut:
+                pass
+
+    fn put(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure self.ms == old(self).ms and self.secret == old(self).secret
+        link = self.link.replace(Shut)
+        match take link:
+            case Plain(conn):
+                c = conn
+                done = c.write(data)
+                self.link = Plain(c)
+                return done
+            case Safe(safe):
+                mut s = safe
+                done = s.write(data)
+                self.link = Safe(s)
+                return done
+            case Shut:
+                return Err(errors.Closed)
+
+    # Adds what comes next to rest.
+    fn more(mut self) -> Result[int, errors.Problem]:
+        ensure self.ms == old(self).ms and self.secret == old(self).secret
+        link = self.link.replace(Shut)
+        match take link:
+            case Plain(conn):
+                c = conn
+                came = c.read(mut self.rest, piece)
+                self.link = Plain(c)
+                return came
+            case Safe(safe):
+                mut s = safe
+                came = s.read(mut self.rest, piece)
+                self.link = Safe(s)
+                return came
+            case Shut:
+                return Err(errors.Closed)
+
+    fn close(mut self):
+        ensure self.ms == old(self).ms
+        link = self.link.replace(Shut)
+        match take link:
+            case Plain(conn):
+                pass
+            case Safe(safe):
+                mut s = safe
+                s.sayEnd()
+            case Shut:
+                pass
+
+# The lines of a reply as one text.
+fn joined(lines: List[Bytes]) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(lines)):
+        if i > 0:
+            out.push('\n')
+        out.append(lines[i])
+    return out
+
+# The name of the host in an address with a port.
+fn hostOf(address: Bytes) -> Result[Bytes, Problem]:
+    match strings.cutLast(address, ":"):
+        case Some(parts):
+            return Ok(parts.before.own())
+        case None:
+            return Err(Lost(errors.Invalid))
+
+impl dial(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
+    host = try hostOf(address)
+    match net.dial(address):
+        case Ok(conn):
+            mut c = Client.over(conn, host, name, ms)
+            ready = try c.ask("", 2)
+            try c.greet()
+            return Ok(c)
+        case Err(why):
+            return Err(Lost(why))
+
+impl dialSecure(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
+    host = try hostOf(address)
+    match net.dial(address):
+        case Ok(conn):
+            mut c = Client.over(conn, host, name, ms)
+            c.wait()
+            try c.encrypt()
+            ready = try c.ask("", 2)
+            try c.greet()
+            return Ok(c)
+        case Err(why):
+            return Err(Lost(why))
+
+impl hello(name: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.append("EHLO ")
+    out.append(name)
+    out.append("\r\n")
+    return out
+
+# For a server that does not know EHLO.
+fn oldHello(name: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.append("HELO ")
+    out.append(name)
+    out.append("\r\n")
+    return out
+
+impl isWide(at: Bytes) -> bool:
+    for i in range(len(at)):
+        invariant all(at[k] < 128 for k in range(i))
+        if at[i] >= 128:
+            return true
+    return false
+
+impl sender(from: Bytes, wide: bool) -> Bytes:
+    mut out: Bytes = []
+    out.append("MAIL FROM:<")
+    out.append(from)
+    out.append(">")
+    if wide:
+        out.append(" BODY=8BITMIME SMTPUTF8")
+    out.append("\r\n")
+    return out
+
+impl receiver(to: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.append("RCPT TO:<")
+    out.append(to)
+    out.append(">\r\n")
+    return out
+
+impl login(name: Bytes, password: Bytes) -> Bytes:
+    mut secret: Bytes = []
+    secret.push(0)
+    secret.append(name)
+    secret.push(0)
+    secret.append(password)
+    assert secret == [0] + name + [0] + password
+    mut out: Bytes = []
+    out.append("AUTH PLAIN ")
+    out.append(base64.encode(secret, base64.Standard, true))
+    out.append("\r\n")
+    return out
+
+impl withoutEnd(line: Bytes) -> Bytes:
+    return strings.trimSuffix(strings.trimSuffix(line, "\n"), "\r").own()
+
+# textproto.dotted takes no views, so each line is copied once on the way.
+impl wire(message: Bytes) -> Bytes:
+    lines = strings.lines(message)
+    mut bare: List[Bytes] = []
+    for i in range(len(lines)):
+        invariant bare == [withoutEnd(line) for line in lines[:i]]
+        bare.push(withoutEnd(lines[i]))
+        assert [withoutEnd(line) for line in lines[:i + 1]] == bare
+    assert lines[:len(lines)] == lines
+    return textproto.dotted(bare)
+
+impl offered(can: List[Bytes], word: Bytes, kind: Bytes) -> bool:
+    for i in range(len(can)):
+        invariant all(not says(can[k], word, kind) for k in range(i))
+        if says(can[i], word, kind):
+            return true
+    return false
+
+impl says(line: Bytes, word: Bytes, kind: Bytes) -> bool:
+    words = strings.fields(line)
+    if len(words) == 0 or not strings.equalFold(words[0], word):
+        return false
+    if kind == "":
+        return true
+    for i in range(1, len(words)):
+        invariant all(not strings.equalFold(words[k], kind) for k in range(1, i))
+        if strings.equalFold(words[i], kind):
+            return true
+    return false
+
+impl text(p: Problem) -> Bytes:
+    match p:
+        case Lost(why):
+            return errors.text(why)
+        case Refused(code, said):
+            mut out: Bytes = []
+            out.append("the server says ")
+            strconv.appendInt(mut out, code)
+            out.append(" ")
+            out.append(said)
+            return out
+
+proof lineJoins(a: Bytes, b: Bytes):
+    require textproto.isText(a) and textproto.isText(b)
+    ensure textproto.isText(a + b)
+    pass
+
+proof eachIsOneLine(from: Bytes, to: Bytes, wide: bool, name: Bytes, password: Bytes):
+    if from != "":
+        mail.addressIsOneLine(from)
+    mail.addressIsOneLine(to)
+    secret = [0] + name + [0] + password
+    assert secret == [0] + (name + ([0] + password))
+    assert all(0 <= c < 256 for c in name + password)
+    assert all(0 <= c < 256 for c in name) and all(0 <= c < 256 for c in password)
+    assert all(0 <= c < 256 for c in secret)
+    base64.encodesPlainly(secret, base64.Standard, true)
+    code = base64.encode(secret, base64.Standard, true)
+    a = sender(from, wide)
+    b = receiver(to)
+    c = login(name, password)
+    assert textproto.isText(from)
+    if wide:
+        lineJoins("MAIL FROM:<", from)
+        lineJoins("MAIL FROM:<" + from, "> BODY=8BITMIME SMTPUTF8")
+        assert a[:len(a) - 2] == "MAIL FROM:<" + from + "> BODY=8BITMIME SMTPUTF8"
+        assert textproto.isText(a[:len(a) - 2])
+    else:
+        assert a[:len(a) - 2] == "MAIL FROM:<" + from + ">"
+        assert textproto.isText(a[:len(a) - 2])
+    assert b[:len(b) - 2] == "RCPT TO:<" + to + ">"
+    assert c[:len(c) - 2] == "AUTH PLAIN " + code
+    assert textproto.isText(a[:len(a) - 2]) and textproto.isText(b[:len(b) - 2]) and textproto.isText(c[:len(c) - 2])

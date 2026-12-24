@@ -22,18 +22,23 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
 | `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
-| `net/http` | HTTP/1.1 | in the server: `Expect: 100-continue`, bodies in pieces, and a log of a service that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
+| `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
+| `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
+| `net/textproto` | The headers and replies that HTTP, mail and other text protocols share | |
+| `net/mail` | Messages, addresses and dates of mail | |
+| `net/smtp` | Sending mail | |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
 | `net/url` | URLs and percent encoding | `JoinPath` |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
 | `log` | Lines with a time for the standard error or a file | |
-| `crypto/tls` | TLS 1.3, with the choice of a protocol (ALPN) and of a certificate by the name of the host | ML-KEM, certificates of clients, and resuming |
+| `crypto/tls` | TLS 1.3, with the choice of a protocol (ALPN) and of a certificate by the name of the host | agreeing on keys with ML-KEM, certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
 | `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | SHA-224; reading and writing SHAKE in pieces |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
+| `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
 | `crypto/rand` | Bytes that nobody can foresee | |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | `Dump` |
@@ -43,7 +48,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/csv` | Tables as text | |
 | `io` | What can be read from and written to, as interfaces, and what joins, cuts and copies such streams | reading from a place (`ReadSeeker`, `SectionReader`), pipes |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |
-| `mime` | Which type a file has by its name, and types with parameters as headers hold them | |
+| `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers | |
+| `mime/multipart` | Forms with files, and other bodies of several parts | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
@@ -55,6 +61,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
 | `syscall` | System calls, which only the library uses | |
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
+| `internal/bodies` | Where the body of an HTTP message ends, whose size is said before or comes in chunks | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
 | `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
@@ -70,7 +77,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 1. What the table names for the basic modules, `slices` and `math/rand`.
 2. Streams: `io/fs`, `iter`.
 3. Sums: `hash/maphash`.
-4. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/mlkem`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
+4. What the table names for `net`, `net/http` and `crypto/tls`.
 5. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
 6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `unicode/utf16`, `uuid`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.

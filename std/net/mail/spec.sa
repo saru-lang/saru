@@ -1,0 +1,276 @@
+# Messages of mail and the addresses in them, after RFC 5322.
+
+use std.mime
+use std.net.textproto
+use std.strconv
+use std.strings
+use std.time
+
+# A message as it is sent: its headers and what follows them.
+type Message(headers: List[textproto.Header], body: Bytes)
+
+fn read(s: Bytes) -> Result[Message, textproto.Problem]:
+    head = try textproto.read(s, 0)
+    return Ok(Message(head.headers, s[head.next:]))
+
+fn write(m: Message) -> Bytes:
+    return textproto.write(m.headers) + m.body
+
+law messageComesBack(m: Message):
+    require textproto.isSound(m.headers)
+    ensure read(write(m)) == Ok(m)
+
+# The text of the first header with a name, with its words as they are meant.
+fn text(m: Message, name: Bytes) -> Option[Bytes]:
+    return Some(mime.decodeWords(try textproto.get(m.headers, name)))
+
+# Addresses. In
+#
+#   Ann Lee <ann@example.com>
+#
+# the name is "Ann Lee" and at is "ann@example.com". The name is in UTF-8 and may
+# be empty.
+type Address(name: Bytes, at: Bytes)
+
+private type Piece(text: Bytes, end: int)
+
+# Whether c can be in a word without quotes.
+private fn isPlain(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c >= 128 or c in "!#$%&'*+-/=?^_`{|}~."
+
+private fn isBlank(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\r' or c == '\n'
+
+# Where the comment ends that depth brackets opened before i. After '\' any
+# character stands for itself.
+private fn commentEnd(s: Bytes, i: int, depth: int) -> e: Option[int]:
+    decreases len(s) - i
+    ensure e is None or i <= e.value <= len(s)
+    if i < 0 or i > len(s):
+        return None
+    if depth <= 0:
+        return Some(i)
+    if i == len(s) or s[i] == '\\' and i + 1 == len(s):
+        return None
+    if s[i] == '\\':
+        return commentEnd(s, i + 2, depth)
+    return commentEnd(s, i + 1, depth + 1 if s[i] == '(' else depth - 1 if s[i] == ')' else depth)
+
+# What follows blanks and comments.
+private fn skipped(s: Bytes, i: int) -> e: Option[int]:
+    decreases len(s) - i
+    ensure e is None or i <= e.value <= len(s)
+    if i < 0 or i > len(s):
+        return None
+    if i < len(s) and isBlank(s[i]):
+        return skipped(s, i + 1)
+    if i < len(s) and s[i] == '(':
+        end = try commentEnd(s, i + 1, 1)
+        return skipped(s, end)
+    return Some(i)
+
+private fn wordEnd(s: Bytes, i: int) -> e: int:
+    decreases len(s) - i
+    ensure i <= e and (e <= len(s) or e == i)
+    return wordEnd(s, i + 1) if 0 <= i < len(s) and isPlain(s[i]) else i
+
+# What is in quotes that were opened before i.
+private fn quoted(s: Bytes, i: int) -> p: Option[Piece]:
+    decreases len(s) - i
+    ensure p is None or i < p.value.end <= len(s)
+    if i < 0 or i >= len(s) or s[i] == '\\' and i + 1 == len(s):
+        return None
+    if s[i] == '"':
+        return Some(Piece("", i + 1))
+    at = i + 1 if s[i] == '\\' else i
+    if s[at] < ' ' and s[at] != '\t' or s[at] == 127:
+        return None
+    rest = try quoted(s, at + 1)
+    return Some(Piece([s[at]] + rest.text, rest.end))
+
+# Words with single dots between them.
+private fn isDotted(s: Bytes) -> bool:
+    return s != "" and all(part != "" for part in strings.split(s, '.'))
+
+private fn dottedAt(s: Bytes, i: int) -> p: Option[Piece]:
+    ensure p is None or i <= p.value.end <= len(s)
+    end = wordEnd(s, i)
+    return Some(Piece(s[i:end], end)) if 0 <= i <= len(s) and isDotted(s[i:end]) else None
+
+# A number for a host, as in "[127.0.0.1]". An '@' in it would make two hosts of
+# the address for one that looks for the last.
+private fn literalEnd(s: Bytes, i: int) -> e: Option[int]:
+    decreases len(s) - i
+    ensure e is None or i < e.value <= len(s)
+    if i < 0 or i >= len(s) or not '!' <= s[i] <= '~' or s[i] in "[\\@":
+        return None
+    return Some(i + 1) if s[i] == ']' else literalEnd(s, i + 1)
+
+private fn hostAt(s: Bytes, i: int) -> p: Option[Piece]:
+    ensure p is None or i <= p.value.end <= len(s)
+    if 0 <= i < len(s) and s[i] == '[':
+        end = try literalEnd(s, i + 1)
+        return Some(Piece(s[i:end], end))
+    return dottedAt(s, i)
+
+private fn firstPart(s: Bytes, i: int) -> p: Option[Piece]:
+    ensure p is None or i <= p.value.end <= len(s)
+    if 0 <= i < len(s) and s[i] == '"':
+        return quoted(s, i + 1)
+    return dottedAt(s, i)
+
+# "ann@example.com"
+private fn bareAt(s: Bytes, i: int) -> p: Option[Piece]:
+    ensure p is None or i < p.value.end <= len(s)
+    first = try firstPart(s, i)
+    if first.text == "" or first.end >= len(s) or s[first.end] != '@':
+        return None
+    host = try hostAt(s, first.end + 1)
+    return Some(Piece(first.text + "@" + host.text, host.end))
+
+private fn wordAt(s: Bytes, i: int) -> p: Option[Piece]:
+    require 0 <= i <= len(s)
+    ensure p is None or i <= p.value.end <= len(s)
+    if i < len(s) and s[i] == '"':
+        return quoted(s, i + 1)
+    end = wordEnd(s, i)
+    return Some(Piece(s[i:end], end))
+
+# The name ahead of an address: words with blanks between, where a word may be in
+# quotes. Those in quotes are not looked through for coded words.
+private fn nameAt(s: Bytes, i: int) -> p: Option[Piece]:
+    decreases len(s) - i
+    ensure p is None or 0 <= i <= p.value.end <= len(s)
+    if i < 0 or i > len(s):
+        return None
+    word = try wordAt(s, i)
+    if word.end == i:
+        return Some(word)
+    rest = try nameAt(s, try skipped(s, word.end))
+    return Some(Piece(word.text + (" " if rest.text != "" else "") + rest.text, rest.end))
+
+private fn nameOf(s: Bytes, i: int, p: Piece) -> Bytes:
+    require 0 <= i <= p.end <= len(s)
+    return p.text if '"' in s[i:p.end] else mime.decodeWords(p.text)
+
+private type Found(address: Address, end: int)
+
+private fn addressAt(s: Bytes, i: int) -> f: Option[Found]:
+    ensure f is None or i < f.value.end <= len(s)
+    bare = bareAt(s, i)
+    if bare is Some:
+        return Some(Found(Address("", bare.value.text), try skipped(s, bare.value.end)))
+    name = try nameAt(s, i)
+    if name.end >= len(s) or s[name.end] != '<':
+        return None
+    inner = try bareAt(s, try skipped(s, name.end + 1))
+    end = try skipped(s, inner.end)
+    if end >= len(s) or s[end] != '>':
+        return None
+    return Some(Found(Address(nameOf(s, i, name), inner.text), try skipped(s, end + 1)))
+
+fn parse(s: Bytes) -> Option[Address]:
+    f = try addressAt(s, try skipped(s, 0))
+    return Some(f.address) if f.end == len(s) else None
+
+# Addresses with commas between. Those of a group, as in "Friends: ann@example.com,
+# bob@example.com;", count like all others. grouped says that one is open.
+private fn addressesAt(s: Bytes, i: int, grouped: bool) -> Option[List[Address]]:
+    decreases len(s) - i
+    start = try skipped(s, i)
+    if start == len(s):
+        return None if grouped else Some([])
+    if s[start] == ',':
+        return addressesAt(s, start + 1, grouped)
+    if s[start] == ';':
+        return addressesAt(s, start + 1, false) if grouped else None
+    f = addressAt(s, start)
+    if f is Some:
+        end = f.value.end
+        if end < len(s) and s[end] != ',' and s[end] != ';':
+            return None
+        return Some([f.value.address] + try addressesAt(s, end, grouped))
+    name = try nameAt(s, start)
+    if grouped or name.end == start or name.end >= len(s) or s[name.end] != ':':
+        return None
+    return addressesAt(s, name.end + 1, true)
+
+fn parseList(s: Bytes) -> Option[List[Address]]:
+    return addressesAt(s, 0, false)
+
+private fn escaped(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return ""
+    c = s[len(s) - 1]
+    return escaped(s[:len(s) - 1]) + (['\\', c] if c == '"' or c == '\\' else [c])
+
+# The part of an address before the last '@' goes into quotes if it has to.
+private fn bareText(at: Bytes) -> Bytes:
+    cut = strings.lastIndex(at, "@")
+    if cut is None:
+        return at
+    first = at[:cut.value]
+    return (first if isDotted(first) and all(isPlain(c) for c in first) else "\"" + escaped(first) + "\"") + at[cut.value:]
+
+fn format(a: Address) -> Bytes:
+    if a.name == "":
+        return "<" + bareText(a.at) + ">"
+    if all(' ' <= c <= '~' for c in a.name):
+        return "\"" + escaped(a.name) + "\" <" + bareText(a.at) + ">"
+    return mime.encodeWords(a.name) + " <" + bareText(a.at) + ">"
+
+# Whether an address is one that a server can take: a name and a host.
+fn isAddress(at: Bytes) -> bool:
+    p = bareAt(at, 0)
+    return p is Some and p.value.end == len(at) and p.value.text == at and not '"' in at
+
+# So it can stand in a header or a command.
+law addressIsOneLine(at: Bytes):
+    require isAddress(at)
+    ensure all(c > ' ' and c != 127 for c in at)
+
+law addressComesBack(a: Address):
+    require isAddress(a.at) and all(' ' <= c <= '~' for c in a.name)
+    ensure parse(format(a)) == Some(a)
+
+# Dates, as in "Wed, 23 Dec 2026 19:04:05 +0100". The day of the week and the
+# seconds may be missing.
+
+private fn zoneOf(s: Bytes) -> Option[int]:
+    if s in ["GMT", "UT", "UTC", "Z"]:
+        return Some(0)
+    if len(s) != 5 or s[0] != '+' and s[0] != '-' or not strconv.isNumber(s[1:]):
+        return None
+    minutes = strconv.number(s[1:3]) * 60 + strconv.number(s[3:])
+    return Some(minutes if s[0] == '+' else -minutes)
+
+private fn monthOf(s: Bytes, month: int) -> Option[int]:
+    decreases 13 - month
+    require 1 <= month
+    if month > 12:
+        return None
+    return Some(month) if strings.equalFold(s, time.monthName(month)[:3]) else monthOf(s, month + 1)
+
+private fn yearOf(s: Bytes) -> int:
+    n = strconv.number(s)
+    return n if len(s) > 2 else n + 2000 if n < 50 else n + 1900
+
+fn parseDate(s: Bytes) -> Option[time.Moment]:
+    ensure result is None or time.isMoment(result.value)
+    words = strings.fields(s)
+    start = 1 if len(words) > 0 and strings.hasSuffix(words[0], ",") else 0
+    if len(words) < start + 5:
+        return None
+    day = words[start]
+    year = words[start + 2]
+    clock = strings.split(words[start + 3], ':')
+    if not strconv.isNumber(day) or not strconv.isNumber(year) or len(year) < 2 or not 2 <= len(clock) <= 3 or not all(strconv.isNumber(w) for w in clock):
+        return None
+    date = time.Date(yearOf(year), try monthOf(words[start + 1], 1), strconv.number(day))
+    m = time.Moment(date, strconv.number(clock[0]), strconv.number(clock[1]), strconv.number(clock[2]) if len(clock) == 3 else 0, 0, try zoneOf(words[start + 4]))
+    return Some(m) if time.isMoment(m) else None
+
+fn formatDate(m: time.Moment) -> Bytes:
+    require time.isMoment(m)
+    return time.format(m, "Mon, 02 Jan 2006 15:04:05 -0700")

@@ -1,0 +1,378 @@
+# That an address comes back from its text.
+
+use std.mime
+use std.strings
+
+proof addressComesBack(a: Address):
+    assert all(a.at[k] != '"' for k in range(len(a.at)))
+    bare = bareText(a.at)
+    textStays(a.at)
+    assert bare == a.at
+    startsPlain(a.at)
+    if a.name == "":
+        unnamedComesBack(a)
+    else:
+        namedComesBack(a)
+
+proof unnamedComesBack(a: Address):
+    require isAddress(a.at) and a.name == "" and bareText(a.at) == a.at
+    require len(a.at) > 0 and isPlain(a.at[0])
+    ensure parse(format(a)) == Some(a)
+    s = format(a)
+    assert s == "<" + a.at + ">" + ""
+    n = len(a.at)
+    assert len(s) == n + 2 and s[0] == '<' and s[1] == a.at[0] and s[n + 1] == '>'
+    bareReads("<", a.at, "")
+    assert bareAt(s, 1) == Some(Piece(a.at, 1 + n))
+    readsUnnamed(s, a.at)
+    assert a == Address("", a.at)
+
+proof readsUnnamed(s: Bytes, at: Bytes):
+    require len(at) > 0 and len(s) == len(at) + 2 and isPlain(at[0])
+    require s[0] == '<' and s[1] == at[0] and s[len(at) + 1] == '>'
+    require bareAt(s, 1) == Some(Piece(at, 1 + len(at)))
+    ensure parse(s) == Some(Address("", at))
+    n = len(at)
+    plainIsNoMark(s[1])
+    assert skipped(s, 0) == Some(0)
+    assert wordEnd(s, 0) == 0
+    assert s[0:0] == ""
+    assert not isDotted("")
+    assert firstPart(s, 0) is None
+    assert bareAt(s, 0) is None
+    assert wordAt(s, 0) == Some(Piece("", 0))
+    assert nameAt(s, 0) == Some(Piece("", 0))
+    assert skipped(s, 1) == Some(1)
+    assert skipped(s, n + 1) == Some(n + 1)
+    assert skipped(s, n + 2) == Some(n + 2)
+    nameless(s)
+    assert addressAt(s, 0) == Some(Found(Address("", at), n + 2))
+
+proof nameless(s: Bytes):
+    require len(s) >= 0
+    ensure nameOf(s, 0, Piece("", 0)) == ""
+    assert s[0:0] == ""
+    assert not ('"' in s[0:0])
+    assert mime.decodeWords("") == ""
+
+proof plainIsNoMark(c: int):
+    require isPlain(c)
+    ensure not isBlank(c) and c != '(' and c != '"'
+
+proof namedComesBack(a: Address):
+    require isAddress(a.at) and a.name != "" and bareText(a.at) == a.at
+    require all(' ' <= c <= '~' for c in a.name)
+    require len(a.at) > 0 and isPlain(a.at[0])
+    ensure parse(format(a)) == Some(a)
+    s = format(a)
+    q = escaped(a.name)
+    assert s == "\"" + q + "\" <" + a.at + ">"
+    assert s == "\"" + q + "\"" + (" <" + a.at + ">")
+    n = len(a.at)
+    e = len(q) + 2
+    pre = "\"" + q + "\" <"
+    assert s == pre + a.at + ">" + ""
+    assert len(pre) == e + 2
+    assert len(s) == e + n + 3
+    assert s[0] == '"' and s[e] == ' ' and s[e + 1] == '<' and s[e + 2] == a.at[0]
+    assert s[e + 2 + n] == '>'
+    quotedReads("\"", a.name, " <" + a.at + ">")
+    assert quoted(s, 1) == Some(Piece(a.name, e))
+    bareReads(pre, a.at, "")
+    assert bareAt(s, e + 2) == Some(Piece(a.at, e + 2 + n))
+    readsNamed(s, a.name, a.at, e)
+    assert a == Address(a.name, a.at)
+
+proof readsNamed(s: Bytes, name: Bytes, at: Bytes, e: int):
+    require name != "" and len(at) > 0 and isPlain(at[0])
+    require 2 <= e and len(s) == e + len(at) + 3
+    require s[0] == '"' and s[e] == ' ' and s[e + 1] == '<' and s[e + 2] == at[0]
+    require s[e + 2 + len(at)] == '>'
+    require quoted(s, 1) == Some(Piece(name, e))
+    require bareAt(s, e + 2) == Some(Piece(at, e + 2 + len(at)))
+    ensure parse(s) == Some(Address(name, at))
+    n = len(at)
+    plainIsNoMark(s[e + 2])
+    assert skipped(s, 0) == Some(0)
+    assert firstPart(s, 0) == Some(Piece(name, e))
+    assert bareAt(s, 0) is None
+    assert skipped(s, e) == skipped(s, e + 1)
+    assert skipped(s, e + 1) == Some(e + 1)
+    assert wordAt(s, 0) == Some(Piece(name, e))
+    assert wordEnd(s, e + 1) == e + 1
+    assert s[e + 1:e + 1] == ""
+    assert wordAt(s, e + 1) == Some(Piece("", e + 1))
+    assert nameAt(s, e + 1) == Some(Piece("", e + 1))
+    assert name + "" + "" == name
+    assert nameAt(s, 0) == Some(Piece(name, e + 1))
+    assert skipped(s, e + 2) == Some(e + 2)
+    assert skipped(s, e + 2 + n) == Some(e + 2 + n)
+    assert skipped(s, e + 3 + n) == Some(e + 3 + n)
+    keptName(s, Piece(name, e + 1))
+    assert addressAt(s, 0) == Some(Found(Address(name, at), len(s)))
+
+# A name that begins with a quote is not looked through for coded words.
+proof keptName(s: Bytes, p: Piece):
+    require 0 < p.end <= len(s) and s[0] == '"'
+    ensure nameOf(s, 0, p) == p.text
+    part = s[0:p.end]
+    assert part[0] == '"'
+    assert '"' in part
+
+# What a quoted name was made of is read again.
+proof quotedReads(pre: Bytes, s: Bytes, rest: Bytes):
+    require all(' ' <= c <= '~' for c in s)
+    ensure quoted(pre + escaped(s) + "\"" + rest, len(pre))
+        == Some(Piece(s, len(pre) + len(escaped(s)) + 1))
+    decreases len(s)
+    t = pre + escaped(s) + "\"" + rest
+    n = len(pre)
+    if len(s) == 0:
+        assert escaped(s) == ""
+        assert t[n] == '"'
+        assert s == ""
+    else:
+        c = s[0]
+        unit: Bytes = ['\\', c] if c == '"' or c == '\\' else [c]
+        tail = s[1:]
+        escapedFront(s)
+        assert escaped(s) == unit + escaped(tail)
+        assert t == (pre + unit) + escaped(tail) + "\"" + rest
+        assert all(' ' <= tail[k] <= '~' for k in range(len(tail))):
+            assert tail[k] == s[k + 1]
+        quotedReads(pre + unit, tail, rest)
+        assert t[n] == unit[0]
+        after = len(pre + unit)
+        assert after + len(escaped(tail)) == n + len(escaped(s))
+        assert [c] + tail == s
+        next = Piece(tail, after + len(escaped(tail)) + 1)
+        if c == '"' or c == '\\':
+            assert after == n + 2 and n + 1 < len(t)
+            assert t[n] == '\\' and t[n + 1] == c
+            assert quoted(t, after) == Some(next)
+        else:
+            assert after == n + 1 and n < len(t)
+            assert t[n] == c
+            assert quoted(t, after) == Some(next)
+        readsOne(t, n, after, c, next)
+
+# One character of a quoted text, with '\' ahead of it if it needs one.
+proof readsOne(t: Bytes, n: int, after: int, c: int, p: Piece):
+    require ' ' <= c <= '~'
+    require 0 <= n < len(t)
+    require c != '"' and c != '\\' or n + 1 < len(t) and t[n] == '\\' and t[n + 1] == c
+    require c == '"' or c == '\\' or t[n] == c
+    require n <= after and after == n + (2 if c == '"' or c == '\\' else 1)
+    require quoted(t, after) == Some(p)
+    ensure quoted(t, n) == Some(Piece([c] + p.text, p.end))
+    if c == '"' or c == '\\':
+        assert t[n + 1] >= ' ' and t[n + 1] != 127
+    else:
+        assert t[n] != '"' and t[n] != '\\'
+        assert t[n] >= ' ' and t[n] != 127
+
+proof escapedFront(s: Bytes):
+    require len(s) > 0
+    ensure escaped(s)
+        == (['\\', s[0]] if s[0] == '"' or s[0] == '\\' else [s[0]]) + escaped(s[1:])
+    decreases len(s)
+    n = len(s)
+    last: Bytes = ['\\', s[n - 1]] if s[n - 1] == '"' or s[n - 1] == '\\' else [s[n - 1]]
+    head: Bytes = ['\\', s[0]] if s[0] == '"' or s[0] == '\\' else [s[0]]
+    assert escaped(s) == escaped(s[:n - 1]) + last
+    if n == 1:
+        assert s[:0] == "" and s[1:] == ""
+        assert escaped("") == ""
+    else:
+        shorter = s[:n - 1]
+        escapedFront(shorter)
+        assert shorter[0] == s[0]
+        mid = s[1:n - 1]
+        assert shorter[1:] == mid
+        rest = s[1:]
+        assert rest[:n - 2] == mid and rest[n - 2] == s[n - 1]
+        assert escaped(rest) == escaped(mid) + last
+        assert head + escaped(mid) + last == head + (escaped(mid) + last)
+
+proof wordIsPlain(s: Bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure all(isPlain(s[k]) for k in range(i, wordEnd(s, i)))
+    ensure wordEnd(s, i) == len(s) or not isPlain(s[wordEnd(s, i)])
+    decreases len(s) - i
+    if i < len(s) and isPlain(s[i]):
+        wordIsPlain(s, i + 1)
+        assert wordEnd(s, i) == wordEnd(s, i + 1)
+    else:
+        assert wordEnd(s, i) == i
+
+proof wordEndsAt(s: Bytes, i: int, e: int):
+    require 0 <= i <= e <= len(s)
+    require all(isPlain(s[k]) for k in range(i, e))
+    require e == len(s) or not isPlain(s[e])
+    ensure wordEnd(s, i) == e
+    decreases e - i
+    if i < e:
+        wordEndsAt(s, i + 1, e)
+        assert wordEnd(s, i) == wordEnd(s, i + 1)
+
+# A host in brackets is read the same wherever it stands.
+proof literalMoves(at: Bytes, t: Bytes, n: int, i: int):
+    require 0 <= i <= len(at) and 0 <= n and n + len(at) <= len(t)
+    require all(t[n + k] == at[k] for k in range(len(at)))
+    require literalEnd(at, i) is Some
+    ensure literalEnd(t, n + i) == Some(n + literalEnd(at, i).value)
+    ensure all(at[k] != '@' for k in range(i, literalEnd(at, i).value))
+    decreases len(at) - i
+    assert i < len(at)
+    assert t[n + i] == at[i]
+    if at[i] != ']':
+        assert literalEnd(at, i) == literalEnd(at, i + 1)
+        literalMoves(at, t, n, i + 1)
+        assert literalEnd(t, n + i) == literalEnd(t, n + i + 1)
+
+# An address has a word with dots, one '@' and a host, so it needs no quotes.
+proof bareParts(at: Bytes):
+    require isAddress(at)
+    ensure wordEnd(at, 0) < len(at) and at[wordEnd(at, 0)] == '@'
+    ensure isDotted(at[0:wordEnd(at, 0)])
+    ensure hostAt(at, wordEnd(at, 0) + 1) is Some
+    ensure hostAt(at, wordEnd(at, 0) + 1).value.end == len(at)
+    ensure all(at[k] != '@' for k in range(wordEnd(at, 0) + 1, len(at)))
+    p = bareAt(at, 0).value
+    assert all(at[k] != '"' for k in range(len(at)))
+    assert len(at) > 0 and at[0] != '"'
+    assert firstPart(at, 0) == dottedAt(at, 0)
+    w = wordEnd(at, 0)
+    first = dottedAt(at, 0).value
+    assert first.end == w and first.text == at[0:w]
+    host = hostAt(at, w + 1).value
+    assert host.end == len(at)
+    h = w + 1
+    if h < len(at) and at[h] == '[':
+        literalMoves(at, at, 0, h + 1)
+    else:
+        assert hostAt(at, h) == dottedAt(at, h)
+        wordIsPlain(at, h)
+        assert wordEnd(at, h) == len(at)
+        assert not isPlain('@')
+
+proof startsPlain(at: Bytes):
+    require isAddress(at)
+    ensure len(at) > 0 and isPlain(at[0])
+    bareParts(at)
+    w = wordEnd(at, 0)
+    wordIsPlain(at, 0)
+    assert at[0:w] != ""
+    assert w > 0
+
+proof textStays(at: Bytes):
+    require isAddress(at)
+    ensure bareText(at) == at
+    bareParts(at)
+    w = wordEnd(at, 0)
+    wordIsPlain(at, 0)
+    first = at[:w]
+    assert first == at[0:w]
+    assert all(isPlain(first[k]) for k in range(len(first))):
+        assert first[k] == at[k]
+    assert all(isPlain(c) for c in first)
+    cut = strings.lastIndex(at, "@")
+    if cut is Some:
+        k = cut.value
+        assert strings.isAt(at, "@", k)
+        assert at[k:k + 1] == "@"
+        assert at[k] == '@'
+        if k < w:
+            assert isPlain(at[k])
+            assert false
+        assert k == w
+    unchanged(at, w)
+
+proof unchanged(at: Bytes, w: int):
+    require 0 <= w <= len(at)
+    require strings.lastIndex(at, "@") is None or strings.lastIndex(at, "@") == Some(w)
+    require isDotted(at[:w]) and all(isPlain(c) for c in at[:w])
+    ensure bareText(at) == at
+    cut = strings.lastIndex(at, "@")
+    if cut is None:
+        assert bareText(at) == at
+    else:
+        assert cut.value == w
+        first = at[:cut.value]
+        assert first == at[:w]
+        assert isDotted(first)
+        assert all(isPlain(first[k]) for k in range(len(first))):
+            assert first[k] == at[:w][k]
+        assert all(isPlain(c) for c in first)
+        assert at[:w] + at[w:] == at
+        assert bareText(at) == first + at[cut.value:]
+
+proof bareReads(pre: Bytes, at: Bytes, rest: Bytes):
+    require isAddress(at)
+    ensure bareAt(pre + at + ">" + rest, len(pre)) == Some(Piece(at, len(pre) + len(at)))
+    t = pre + at + ">" + rest
+    n = len(pre)
+    m = len(at)
+    bareParts(at)
+    startsPlain(at)
+    w = wordEnd(at, 0)
+    wordIsPlain(at, 0)
+    assert all(t[n + k] == at[k] for k in range(m))
+    assert t[n + m] == '>'
+    assert t[n] == at[0] and t[n + w] == '@'
+    assert all(isPlain(t[k]) for k in range(n, n + w)):
+        assert t[n + (k - n)] == at[k - n]
+    wordEndsAt(t, n, n + w)
+    first = at[0:w]
+    assert t[n:n + w] == first
+    assert dottedAt(t, n) == Some(Piece(first, n + w))
+    assert firstPart(t, n) == Some(Piece(first, n + w))
+    h = w + 1
+    host = hostAt(at, h).value
+    if h < m and at[h] == '[':
+        literalMoves(at, t, n, h + 1)
+        assert t[n + h] == '['
+        assert host.text == at[h:m]
+        assert t[n + h:n + m] == at[h:m]
+    else:
+        assert hostAt(at, h) == dottedAt(at, h)
+        assert h <= m
+        wordIsPlain(at, h)
+        assert wordEnd(at, h) == m
+        assert all(isPlain(t[k]) for k in range(n + h, n + m)):
+            assert t[n + (k - n)] == at[k - n]
+        wordEndsAt(t, n + h, n + m)
+        assert host.text == at[h:m]
+        assert t[n + h:n + m] == at[h:m]
+    assert hostAt(t, n + h) == Some(Piece(at[h:m], n + m))
+    assert first + "@" + at[h:m] == at
+    assert first != ""
+    joins(t, n, Piece(first, n + w), Piece(at[h:m], n + m), at)
+
+proof joins(t: Bytes, n: int, first: Piece, host: Piece, at: Bytes):
+    require 0 <= n <= len(t)
+    require firstPart(t, n) == Some(first) and first.text != ""
+    require first.end < len(t) and t[first.end] == '@'
+    require hostAt(t, first.end + 1) == Some(host)
+    require first.text + "@" + host.text == at
+    ensure bareAt(t, n) == Some(Piece(at, host.end))
+
+proof literalIsPlain(at: Bytes, i: int):
+    require literalEnd(at, i) is Some
+    ensure all('!' <= at[k] <= '~' for k in range(i, literalEnd(at, i).value))
+    decreases len(at) - i
+    if at[i] != ']':
+        literalIsPlain(at, i + 1)
+        assert literalEnd(at, i) == literalEnd(at, i + 1)
+
+proof addressIsOneLine(at: Bytes):
+    bareParts(at)
+    w = wordEnd(at, 0)
+    wordIsPlain(at, 0)
+    assert all(at[k] > ' ' and at[k] != 127 for k in range(w + 1))
+    if w + 1 < len(at) and at[w + 1] == '[':
+        assert literalEnd(at, w + 1 + 1) is Some
+        literalIsPlain(at, w + 1 + 1)
+    else:
+        wordIsPlain(at, w + 1)
+    assert all(at[k] > ' ' and at[k] != 127 for k in range(w + 1, len(at)))

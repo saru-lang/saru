@@ -3,9 +3,11 @@ package frontend
 import (
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -68,7 +70,7 @@ func (p *Package) find(use string, lib Library) (of *Package, path string, files
 func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	proofs := map[string]bool{}
 	for {
-		prog, trying, diag := load(root, lib, proofs)
+		prog, trying, diag := load(root, lib, proofs, "")
 		if diag == nil || trying == "" {
 			return prog, diag
 		}
@@ -76,13 +78,53 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	}
 }
 
-func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
+// Unmade lists the functions that others may name but not call when a program
+// runs: a spec says what they give in a way that no code can compute, and no
+// impl does it another way. They are those of a package that Load takes.
+func Unmade(root *Package, lib Library) []string {
+	m := &module{pkg: root}
+	var diag *core.Diagnostic
+	func() {
+		defer core.Catch(&diag)
+		m.parse(root.Module(""))
+	}()
+	if diag != nil {
+		return nil
+	}
+	var names []string
+	for _, s := range m.specs {
+		if s.plain && !s.Law && m.open[s.Name] {
+			names = append(names, s.Name)
+		}
+	}
+	made := make([]bool, len(names))
+	var all sync.WaitGroup
+	free := make(chan bool, runtime.GOMAXPROCS(0))
+	for i, n := range names {
+		all.Go(func() {
+			free <- true
+			_, _, diag := load(root, lib, map[string]bool{}, n)
+			made[i] = diag == nil
+			<-free
+		})
+	}
+	all.Wait()
+	var out []string
+	for i, n := range names {
+		if !made[i] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func load(root *Package, lib Library, proofs map[string]bool, called string) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -159,6 +201,12 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		c.services(m)
 	}
 	c.work()
+	if called != "" {
+		f := c.fns[first.full(called)]
+		c.at = context{mod: first}
+		c.fn(f, c.anyTypes(f.params, c.at))
+		c.work()
+	}
 	// What nothing uses is still worth a look.
 	for _, d := range first.defs {
 		if !d.lazy {
@@ -170,7 +218,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		if c.prog.Def(n) != nil || f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
 			continue
 		}
-		if f != nil && !proofs[n] {
+		if f != nil && !proofs[n] && called == "" {
 			trying = n
 			c.fn(f, any)
 			c.work()
@@ -742,6 +790,9 @@ func (c *checker) layouts() {
 
 func (c *checker) sortDefs() {
 	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	if c.together(group) {
+		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	}
 	c.nested(group)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {

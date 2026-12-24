@@ -8,6 +8,7 @@ use std.syscall
 # Connections with TLS, for one task each.
 
 const piece = 65536  # how much is encrypted at once
+const greetTime = 30000  # how long the first messages may take, in milliseconds
 
 struct SecureConn:
     private line: Conn
@@ -152,19 +153,25 @@ impl secured(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]
 impl dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
     match strings.cutLast(address, ":"):
         case Some(parts):
-            host = small(parts.before)
-            if len(host) < 1 or len(host) > 253:
-                return Err(errors.UnknownHost)
-            c = try dial(address)
-            chance = rand.read(32)
-            secret = rand.read(64)
-            first = tls.start(host, protocols, chance, secret)
-            try c.write(first.reply)
-            trusted = roots()
-            came = try some(c)
-            return agree(c, first.state.clone(), came, trusted, syscall.now() // 1000)
+            mut c = try dial(address)
+            c.setTimeout(greetTime)
+            mut safe = try securedTo(c, parts.before, protocols)
+            safe.setDeadline(0)
+            return Ok(safe)
         case None:
             return Err(errors.Invalid)
+
+impl securedTo(take c: Conn, host: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+    name = small(host)
+    if len(name) < 1 or len(name) > 253:
+        return Err(errors.UnknownHost)
+    chance = rand.read(32)
+    secret = rand.read(64)
+    first = tls.start(name, protocols, chance, secret)
+    try c.write(first.reply)
+    trusted = roots()
+    came = try some(c)
+    return agree(c, first.state.clone(), came, trusted, syscall.now() // 1000)
 
 fn some(c: Conn) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)

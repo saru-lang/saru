@@ -1,0 +1,590 @@
+impl needsNone(s: Bytes) -> bool:
+    for i in range(len(s)):
+        invariant all(' ' <= c <= '~' for c in s[:i])
+        if not ' ' <= s[i] <= '~':
+            return false
+    assert all(' ' <= c <= '~' for c in s)
+    return not strings.contains(s, "=?")
+
+impl coded(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s)):
+        invariant out == coded(s[:i])
+        c = s[i]
+        plain = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '-' or c == '.' or c == '/'
+        if c == ' ':
+            out.push('_')
+            assert coded(s[:i + 1]) == coded(s[:i]) + "_"
+        elif plain:
+            out.push(c)
+            assert coded(s[:i + 1]) == coded(s[:i]) + [c]
+        else:
+            out.push('=')
+            out.push(capital(c // 16))
+            out.push(capital(c % 16))
+            assert coded(s[:i + 1]) == coded(s[:i]) + ['=', capital(c // 16), capital(c % 16)]
+    return out
+
+impl codedFrom(s: Bytes, i: int, n: int) -> Bytes:
+    if i < 0 or i >= len(s):
+        return ""
+    mut out: Bytes = []
+    mut k = i
+    mut used = n
+    while k < len(s):
+        invariant 0 <= k
+        invariant out + codedFrom(s, k, used) == codedFrom(s, i, n)
+        decreases len(s) - k
+        size = utf8.charAt(s, k).size
+        next = coded(s[k:k + size])
+        proof:
+            codedLen(s[k:k + size])
+        assert len(next) <= 12
+        if used > 0 and used > wordLimit - len(next):
+            assert codedFrom(s, k, used)
+                == "?= =?utf-8?q?" + next + codedFrom(s, k + size, len(next))
+            out.append("?= =?utf-8?q?")
+            out.append(next)
+            k += size
+            used = len(next)
+        else:
+            assert codedFrom(s, k, used) == next + codedFrom(s, k + size, used + len(next))
+            out.append(next)
+            k += size
+            used += len(next)
+    assert codedFrom(s, k, used) == ""
+    return out
+
+impl encodeWords(s: Bytes) -> Bytes:
+    if needsNone(s):
+        return s.clone()
+    mut out: Bytes = []
+    out.append("=?utf-8?q?")
+    mut k = 0
+    mut used = 0
+    while k < len(s):
+        invariant 0 <= k
+        invariant out + codedFrom(s, k, used) + "?=" == "=?utf-8?q?" + codedFrom(s, 0, 0) + "?="
+        decreases len(s) - k
+        size = utf8.charAt(s, k).size
+        next = coded(s[k:k + size])
+        proof:
+            codedLen(s[k:k + size])
+        assert len(next) <= 12
+        if used > 0 and used > wordLimit - len(next):
+            assert codedFrom(s, k, used)
+                == "?= =?utf-8?q?" + next + codedFrom(s, k + size, len(next))
+            out.append("?= =?utf-8?q?")
+            out.append(next)
+            k += size
+            used = len(next)
+        else:
+            assert codedFrom(s, k, used) == next + codedFrom(s, k + size, used + len(next))
+            out.append(next)
+            k += size
+            used += len(next)
+    assert codedFrom(s, k, used) == ""
+    out.append("?=")
+    return out
+
+impl uncoded(s: Bytes, i: int) -> Option[Bytes]:
+    if i < 0 or i >= len(s):
+        return Some("")
+    mut out: Bytes = []
+    mut k = i
+    while k < len(s):
+        invariant 0 <= k <= len(s)
+        invariant (uncoded(s, k) is None and uncoded(s, i) is None)
+            or (
+                uncoded(s, k) is Some
+                    and uncoded(s, i) is Some
+                    and out + uncoded(s, k).value == uncoded(s, i).value
+            )
+        decreases len(s) - k
+        if s[k] != '=':
+            assert uncoded(s, k)
+                == (
+                    Some([' ' if s[k] == '_' else s[k]] + uncoded(s, k + 1).value)
+                        if uncoded(s, k + 1) is Some
+                        else None
+                )
+            out.push(' ' if s[k] == '_' else s[k])
+            k += 1
+        else:
+            if k + 2 >= len(s):
+                assert uncoded(s, k) is None
+                return None
+            hi = hex.value(s[k + 1])
+            lo = hex.value(s[k + 2])
+            assert uncoded(s, k)
+                == (
+                    None
+                        if uncoded(s, k + 3) is None
+                            or hi is None
+                            or lo is None
+                        else Some([hi.value * 16 + lo.value] + uncoded(s, k + 3).value)
+                )
+            if hi is None or lo is None:
+                return None
+            out.push(hi.value * 16 + lo.value)
+            k += 3
+    assert uncoded(s, k) == Some("")
+    return Some(out)
+
+impl latin(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s)):
+        invariant out == latin(s[:i])
+        out.append(utf8.encoded(s[i]))
+    return out
+
+impl find(s: Bytes, c: int, i: int) -> int:
+    if i < 0 or i >= len(s):
+        return len(s)
+    mut k = i
+    while k < len(s) and s[k] != c:
+        invariant i <= k <= len(s)
+        invariant all(s[j] != c for j in range(i, k))
+        invariant find(s, c, i) == find(s, c, k)
+        decreases len(s) - k
+        assert find(s, c, k) == find(s, c, k + 1)
+        k += 1
+    if k < len(s):
+        assert s[k] == c
+        assert find(s, c, k) == k
+    else:
+        assert find(s, c, k) == len(s)
+    assert find(s, c, i) == k
+    assert k <= len(s) and (i > len(s) or i <= k)
+    return k
+
+impl wordAt(s: Bytes, i: int) -> Option[Word]:
+    if i < 0 or i >= len(s) or len(s) - i < 2 or s[i:i + 2] != "=?":
+        return None
+    a = find(s, '?', i + 2)
+    b = find(s, '?', a + 1)
+    c = find(s, '?', b + 1)
+    if c + 1 >= len(s) or s[c + 1] != '=' or a < i + 2 or b < a or c < b:
+        return None
+    code = s[b + 1:c]
+    kind = s[a + 1:b]
+    if strings.equalFold(kind, "q"):
+        text = try inUtf8(s[i + 2:a], try uncoded(code, 0))
+        return Some(Word(text, c + 2))
+    if strings.equalFold(kind, "b"):
+        text = try inUtf8(s[i + 2:a], try base64.decode(code, base64.Standard))
+        return Some(Word(text, c + 2))
+    return None
+
+impl decodedFrom(s: Bytes, i: int, after: bool) -> Bytes:
+    if i < 0 or i >= len(s):
+        return ""
+    mut out: Bytes = []
+    mut k = i
+    mut afterWord = after
+    while k < len(s):
+        invariant 0 <= k <= len(s)
+        invariant out + decodedFrom(s, k, afterWord) == decodedFrom(s, i, after)
+        decreases len(s) - k
+        w = wordAt(s, k)
+        if w is Some:
+            out.append(w.value.text)
+            k = w.value.end
+            afterWord = true
+        else:
+            gap = blankEnd(s, k)
+            nextw = wordAt(s, gap)
+            if afterWord and gap > k and nextw is Some:
+                k = gap
+                afterWord = true
+            else:
+                out.push(s[k])
+                k += 1
+                afterWord = false
+    assert decodedFrom(s, k, afterWord) == ""
+    return out
+
+impl decodeWords(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    mut k = 0
+    mut afterWord = false
+    while k < len(s):
+        invariant 0 <= k <= len(s)
+        invariant out + decodedFrom(s, k, afterWord) == decodedFrom(s, 0, false)
+        decreases len(s) - k
+        w = wordAt(s, k)
+        if w is Some:
+            out.append(w.value.text)
+            k = w.value.end
+            afterWord = true
+        else:
+            gap = blankEnd(s, k)
+            nextw = wordAt(s, gap)
+            if afterWord and gap > k and nextw is Some:
+                k = gap
+                afterWord = true
+            else:
+                out.push(s[k])
+                k += 1
+                afterWord = false
+    assert decodedFrom(s, k, afterWord) == ""
+    return out
+
+proof codedLen(s: Bytes):
+    ensure len(s) <= len(coded(s)) <= 3 * len(s)
+    decreases len(s)
+    if len(s) == 0:
+        assert coded(s) == ""
+    else:
+        c = s[len(s) - 1]
+        rest = s[:len(s) - 1]
+        codedLen(rest)
+        plain = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+            or c == '-' or c == '.' or c == '/'
+        if c == ' ':
+            assert coded(s) == coded(rest) + "_"
+        elif plain:
+            assert coded(s) == coded(rest) + [c]
+        else:
+            assert coded(s) == coded(rest) + ['=', capital(c // 16), capital(c % 16)]
+        assert len(s) <= len(coded(s)) <= 3 * len(s)
+
+proof wordsComeBack(s: Bytes):
+    if needsNone(s):
+        assert not strings.contains(s, "=?")
+        plainDecodes(s, 0)
+        assert s[0:] == s
+    else:
+        assert len(s) > 0
+        assert s[0:] == s
+        wordsDecode(s, 0, false)
+
+# A text without "=?" stands for itself.
+proof plainDecodes(s: Bytes, i: int):
+    require 0 <= i <= len(s) and not strings.contains(s, "=?")
+    ensure decodedFrom(s, i, false) == s[i:]
+    decreases len(s) - i
+    if i < len(s):
+        if i + 2 <= len(s):
+            assert s[i:i + 2] != "=?":
+                assert not strings.isAt(s, "=?", i)
+        assert wordAt(s, i) is None
+        plainDecodes(s, i + 1)
+        assert s[i:] == [s[i]] + s[i + 1:]
+
+# Where the word that begins at i ends, when it has n bytes of code already.
+fn chunkEnd(s: Bytes, i: int, n: int) -> int:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return i
+    size = utf8.charAt(s, i).size
+    next = coded(s[i:i + size])
+    if n > 0 and n + len(next) > wordLimit:
+        return i
+    return chunkEnd(s, i + size, n + len(next))
+
+# What stands after the code of the word that ends at e.
+fn afterChunk(s: Bytes, e: int) -> Bytes:
+    if e >= len(s):
+        return ""
+    return "?= =?utf-8?q?" + codedFrom(s, e, 0)
+
+proof chunk(s: Bytes, i: int, n: int):
+    require 0 <= i <= len(s) and 0 <= n <= wordLimit
+    require utf8.isValid(s[i:])
+    ensure i <= chunkEnd(s, i, n) <= len(s)
+    ensure n > 0 or i == len(s) or i < chunkEnd(s, i, n)
+    ensure codedFrom(s, i, n) == coded(s[i:chunkEnd(s, i, n)]) + afterChunk(s, chunkEnd(s, i, n))
+    ensure n + len(coded(s[i:chunkEnd(s, i, n)])) <= wordLimit
+    ensure utf8.isValid(s[i:chunkEnd(s, i, n)]) and utf8.isValid(s[chunkEnd(s, i, n):])
+    decreases len(s) - i
+    if i >= len(s):
+        assert s[i:i] == ""
+        assert coded("") == ""
+    else:
+        size = utf8.charAt(s, i).size
+        assert utf8.charAt(s[i:], 0).size == size
+        assert i + size <= len(s)
+        first = s[i:i + size]
+        next = coded(first)
+        codedLen(first)
+        if n > 0 and n + len(next) > wordLimit:
+            assert chunkEnd(s, i, n) == i
+            assert s[i:i] == ""
+            assert coded("") == ""
+            assert codedFrom(s, i, 0) == next + codedFrom(s, i + size, len(next))
+        else:
+            assert utf8.charAt(first, 0).size == size
+            assert utf8.isValid(first)
+            assert s[i:] == first + s[i + size:]
+            utf8.validStays(first, s[i + size:])
+            chunk(s, i + size, n + len(next))
+            e = chunkEnd(s, i, n)
+            assert e == chunkEnd(s, i + size, n + len(next))
+            assert s[i:e] == first + s[i + size:e]
+            codedJoin(first, s[i + size:e])
+            utf8.validStays(first, s[i + size:e])
+
+proof codedJoin(a: Bytes, b: Bytes):
+    ensure coded(a + b) == coded(a) + coded(b)
+    decreases len(b)
+    if len(b) == 0:
+        assert a + b == a
+        assert coded(b) == ""
+    else:
+        rest = b[:len(b) - 1]
+        codedJoin(a, rest)
+        assert (a + b)[:len(a + b) - 1] == a + rest
+        assert (a + b)[len(a + b) - 1] == b[len(b) - 1]
+        c = b[len(b) - 1]
+        plain = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+            or c == '-' or c == '.' or c == '/'
+        if c == ' ':
+            assert coded(a + b) == coded(a + rest) + "_"
+            assert coded(b) == coded(rest) + "_"
+        elif plain:
+            assert coded(a + b) == coded(a + rest) + [c]
+            assert coded(b) == coded(rest) + [c]
+        else:
+            tail = ['=', capital(c // 16), capital(c % 16)]
+            assert coded(a + b) == coded(a + rest) + tail
+            assert coded(b) == coded(rest) + tail
+
+# The code of a word has no '?' in it.
+proof codedPlain(s: Bytes):
+    require all(0 <= c < 256 for c in s)
+    ensure all(c != '?' for c in coded(s))
+    decreases len(s)
+    if len(s) == 0:
+        assert coded(s) == ""
+    else:
+        codedPlain(s[:len(s) - 1])
+
+proof uncodedShift(p: Bytes, t: Bytes, i: int):
+    require 0 <= i <= len(t)
+    ensure uncoded(p + t, len(p) + i) == uncoded(t, i)
+    decreases len(t) - i
+    if i < len(t):
+        assert (p + t)[len(p) + i] == t[i]
+        if t[i] != '=':
+            uncodedShift(p, t, i + 1)
+        elif i + 2 < len(t):
+            assert (p + t)[len(p) + i + 1] == t[i + 1]
+            assert (p + t)[len(p) + i + 2] == t[i + 2]
+            uncodedShift(p, t, i + 3)
+
+proof uncodedCoded(s: Bytes):
+    require all(0 <= c < 256 for c in s)
+    ensure uncoded(coded(s), 0) == Some(s)
+    decreases len(s)
+    if len(s) == 0:
+        assert coded(s) == ""
+    else:
+        c = s[0]
+        rest = s[1:]
+        assert s == [c] + rest
+        codedJoin([c], rest)
+        uncodedCoded(rest)
+        one = coded([c])
+        codedOne(c)
+        t = coded(rest)
+        uncodedShift(one, t, 0)
+        u = one + t
+        assert coded(s) == u
+        assert uncoded(t, 0) == Some(rest)
+        if c == ' ':
+            assert one == "_"
+            assert u[0] == '_' and uncoded(u, 1) == Some(rest)
+            assert uncoded(u, 0) == Some([c] + rest)
+        elif 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+            or c == '-' or c == '.' or c == '/':
+            assert one == [c]
+            assert len(one) == 1 and u[0] == c and u[0] != '=' and u[0] != '_'
+            assert uncoded(u, 1) == Some(rest)
+            assert uncoded(u, 0) == Some([u[0]] + uncoded(u, 1).value)
+            assert uncoded(u, 0) == Some([c] + rest)
+        else:
+            assert one == ['=', capital(c // 16), capital(c % 16)]
+            hexCapital(c // 16)
+            hexCapital(c % 16)
+            assert u[0] == '=' and u[1] == capital(c // 16) and u[2] == capital(c % 16)
+            assert len(one) == 3
+            assert uncoded(u, len(one)) == Some(rest)
+            assert uncoded(u, 3) == Some(rest)
+            assert c // 16 * 16 + c % 16 == c
+            assert hex.value(u[1]) == Some(c // 16) and hex.value(u[2]) == Some(c % 16)
+            uncodedHex(u, c // 16, c % 16, rest)
+            assert uncoded(u, 0) == Some([c] + rest)
+
+proof uncodedHex(u: Bytes, high: int, low: int, rest: Bytes):
+    require len(u) > 2 and u[0] == '=' and uncoded(u, 3) == Some(rest)
+    require hex.value(u[1]) == Some(high) and hex.value(u[2]) == Some(low)
+    ensure uncoded(u, 0) == Some([high * 16 + low] + rest)
+    pass
+
+proof codedOne(c: int):
+    ensure c != ' ' or coded([c]) == "_"
+    ensure c == ' ' or coded([c])
+        == (
+            [c]
+                if 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+                    or c == '-' or c == '.' or c == '/'
+                else ['=', capital(c // 16), capital(c % 16)]
+        )
+    s = [c]
+    rest = s[:len(s) - 1]
+    assert rest == ""
+    assert coded(rest) == ""
+    assert s[len(s) - 1] == c
+
+proof hexCapital(n: int):
+    require 0 <= n < 16
+    ensure hex.value(capital(n)) == Some(n)
+    if n < 10:
+        assert capital(n) == '0' + n
+    else:
+        assert capital(n) == 'A' + n - 10
+
+proof findAt(s: Bytes, c: int, i: int, e: int):
+    require 0 <= i <= e < len(s) and s[e] == c and all(s[j] != c for j in range(i, e))
+    ensure find(s, c, i) == e
+    decreases e - i
+    if i < e:
+        findAt(s, c, i + 1, e)
+
+# The word that holds the code of x, at the head of a text.
+proof wordAtHead(x: Bytes, rest: Bytes):
+    require all(0 <= c < 256 for c in x) and utf8.isValid(x) and len(x) <= wordLimit
+    ensure wordAt("=?utf-8?q?" + coded(x) + "?=" + rest, 0)
+        == Some(Word(x, len("=?utf-8?q?" + coded(x) + "?=")))
+    code = coded(x)
+    head = "=?utf-8?q?"
+    w = head + code + "?=" + rest
+    n = 10 + len(code)
+    codedPlain(x)
+    assert len(head) == 10
+    assert all(w[j] == head[j] for j in range(10))
+    assert w[n] == '?' and w[n + 1] == '='
+    assert all(w[j] == code[j - 10] for j in range(10, n))
+    findAt(w, '?', 2, 7)
+    findAt(w, '?', 8, 9)
+    findAt(w, '?', 10, n)
+    assert w[0:2] == "=?"
+    assert w[10:n] == code
+    assert w[8:9] == "q"
+    assert w[2:7] == head[2:7]
+    assert head[2:7] == "utf-8"
+    uncodedCoded(x)
+    utf8.validStays(x, "")
+    assert strings.equalFold("q", "q")
+    assert strings.equalFold("utf-8", "utf-8")
+    assert inUtf8("utf-8", x) == Some(x)
+    assert find(w, '?', 2) == 7 and find(w, '?', 8) == 9 and find(w, '?', 10) == n
+    assert inUtf8(w[2:7], x) == Some(x)
+    assert uncoded(w[10:n], 0) == Some(x)
+    assert len(head + code + "?=") == n + 2 and n + 2 <= len(w)
+    assert w[n + 1] == '=' and strings.equalFold(w[8:9], "q")
+    wordAtQ(w, 7, 9, n, x)
+
+# What a word with the encoding q stands for.
+proof wordAtQ(s: Bytes, a: int, b: int, c: int, x: Bytes):
+    require 2 <= a <= b <= c and c + 2 <= len(s) and s[0:2] == "=?" and s[c + 1] == '='
+    require find(s, '?', 2) == a and find(s, '?', a + 1) == b and find(s, '?', b + 1) == c
+    require strings.equalFold(s[a + 1:b], "q") and uncoded(s[b + 1:c], 0) is Some
+    require inUtf8(s[2:a], uncoded(s[b + 1:c], 0).value) == Some(x)
+    ensure wordAt(s, 0) == Some(Word(x, c + 2))
+    pass
+
+proof findShift(p: Bytes, t: Bytes, c: int, i: int):
+    require 0 <= i
+    ensure find(p + t, c, len(p) + i) == len(p) + find(t, c, i)
+    decreases len(t) - i
+    if i < len(t):
+        assert (p + t)[len(p) + i] == t[i]
+        if t[i] != c:
+            findShift(p, t, c, i + 1)
+
+# What wordAt finds does not depend on what stands before.
+proof wordAtShift(p: Bytes, t: Bytes, i: int):
+    require 0 <= i <= len(t)
+    ensure (wordAt(p + t, len(p) + i) is None) == (wordAt(t, i) is None)
+    ensure wordAt(t, i) is None
+        or wordAt(p + t, len(p) + i)
+            == Some(Word(wordAt(t, i).value.text, len(p) + wordAt(t, i).value.end))
+    w = p + t
+    n = len(p)
+    if i + 2 <= len(t):
+        assert w[n + i:n + i + 2] == t[i:i + 2]
+        a = find(t, '?', i + 2)
+        b = find(t, '?', a + 1)
+        c = find(t, '?', b + 1)
+        findShift(p, t, '?', i + 2)
+        findShift(p, t, '?', a + 1)
+        findShift(p, t, '?', b + 1)
+        assert find(w, '?', n + i + 2) == n + a
+        assert find(w, '?', n + a + 1) == n + b
+        assert find(w, '?', n + b + 1) == n + c
+        if not (c + 1 >= len(t) or t[c + 1] != '=' or a < i + 2 or b < a or c < b):
+            assert w[n + c + 1] == t[c + 1]
+            assert w[n + b + 1:n + c] == t[b + 1:c]
+            assert w[n + a + 1:n + b] == t[a + 1:b]
+            assert w[n + i + 2:n + a] == t[i + 2:a]
+
+proof decodedShift(p: Bytes, t: Bytes, i: int, after: bool):
+    require 0 <= i <= len(t)
+    ensure decodedFrom(p + t, len(p) + i, after) == decodedFrom(t, i, after)
+    decreases len(t) - i
+    if i < len(t):
+        wordAtShift(p, t, i)
+        assert (p + t)[len(p) + i] == t[i]
+        if wordAt(t, i) is Some:
+            decodedShift(p, t, wordAt(t, i).value.end, true)
+        else:
+            gap = blankEnd(t, i)
+            blankEndLater(p, t, i)
+            wordAtShift(p, t, gap)
+            if after and gap > i and wordAt(t, gap) is Some:
+                decodedShift(p, t, gap, true)
+            else:
+                decodedShift(p, t, i + 1, false)
+
+# What stands for s from k on, in words.
+proof wordsDecode(s: Bytes, k: int, after: bool):
+    require 0 <= k < len(s) and all(0 <= c < 256 for c in s) and utf8.isValid(s[k:])
+    ensure wordAt("=?utf-8?q?" + codedFrom(s, k, 0) + "?=", 0) is Some
+    ensure decodedFrom("=?utf-8?q?" + codedFrom(s, k, 0) + "?=", 0, after) == s[k:]
+    decreases len(s) - k
+    chunk(s, k, 0)
+    e = chunkEnd(s, k, 0)
+    x = s[k:e]
+    codedLen(x)
+    head = "=?utf-8?q?" + coded(x) + "?="
+    w = "=?utf-8?q?" + codedFrom(s, k, 0) + "?="
+    if e >= len(s):
+        assert w == head + ""
+        wordAtHead(x, "")
+        assert x == s[k:]
+        assert decodedFrom(w, len(w), true) == ""
+    else:
+        next = "=?utf-8?q?" + codedFrom(s, e, 0) + "?="
+        tail = " " + next
+        assert w == head + tail
+        wordAtHead(x, tail)
+        n = len(head)
+        wordsDecode(s, e, true)
+        assert w[n] == ' '
+        if n + 2 <= len(w):
+            assert w[n:n + 2] != "=?"
+        assert wordAt(w, n) is None
+        before = head + " "
+        assert w == before + next
+        assert len(before) == n + 1
+        wordAtShift(before, next, 0)
+        assert w[n + 1] == '='
+        blankEndStop(w, n + 1)
+        blankEndBlank(w, n)
+        assert blankEnd(w, n) == n + 1
+        decodedShift(before, next, 0, true)
+        assert decodedFrom(w, len(before), true) == s[e:]
+        assert decodedFrom(w, n, true) == s[e:]
+        assert s[k:] == x + s[e:]

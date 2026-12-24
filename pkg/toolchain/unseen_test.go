@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -505,5 +506,82 @@ impl run(n: int) -> int:
 	}
 	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {
 		t.Error(d)
+	}
+}
+
+// An element that takes long to describe has a def of its own, unless that would
+// be part of a circle.
+func TestLargeElementsOfLists(t *testing.T) {
+	spec := `type Tree = Leaf(n: int) | Node(kids: List[Tree])
+
+fn depths(t: Tree) -> List[int]:
+    decreases size(t)
+    match t:
+        case Leaf(n):
+            return [n]
+        case Node(kids):
+            return [len(depths(k)) * 2 if len(depths(k)) > 3 else 7 + len(depths(k)) * 5 % 11 for k in kids]
+
+fn mixed(xs: List[int], d: int) -> List[int]:
+    require 1 <= d
+    return [(x * x + d * x) % 3329 if x % (2 * d) < d else (x * d - x * x * x) % 3329 for x in xs]
+
+law shape(xs: List[int], d: int, x: int):
+    require 1 <= d
+    ensure len(mixed(xs, d)) == len(xs)
+    ensure mixed(xs + [x], d)[:len(xs)] == mixed(xs, d)
+    ensure len(depths(Node([Leaf(1), Leaf(x)]))) == 2
+`
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": "proof shape(xs: List[int], d: int, x: int):\n    pass\n"}).Diagnostics {
+		t.Error(d)
+	}
+}
+
+// A slice that is known element by element tells of the list it is cut from.
+func TestSlicesThatAreSpelledOut(t *testing.T) {
+	spec := `law one(s: Bytes, at: int, c: int):
+    require 0 <= at < len(s) and s[at:at + 1] == [c]
+    ensure s[at] == c
+
+law two(s: Bytes, at: int):
+    require 0 <= at <= len(s) - 2 and s[at:at + 2] == "=?"
+    ensure s[at] == '=' and s[at + 1] == '?'
+`
+	code := `proof one(s: Bytes, at: int, c: int):
+    pass
+
+proof two(s: Bytes, at: int):
+    pass
+`
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {
+		t.Error(d)
+	}
+}
+
+func TestFunctionsWithoutCodeAreNamed(t *testing.T) {
+	spec := `fn twice(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn next(n: int) -> int:
+    require n < 100
+    return n + 1
+
+private fn inner(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn even(xs: List[int]) -> bool:
+    return len(twice(xs)) % 4 == 0
+
+fn made(xs: List[int]) -> List[int]:
+    return xs + xs
+`
+	code := `impl made(xs: List[int]) -> List[int]:
+    mut out = xs.own()
+    out.append(xs)
+    return out
+`
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	if want := []string{"twice", "even"}; !r.OK || !slices.Equal(r.Unmade, want) {
+		t.Errorf("got %v and %q", r.Diagnostics, r.Unmade)
 	}
 }

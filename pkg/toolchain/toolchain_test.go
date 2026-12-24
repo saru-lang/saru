@@ -1111,6 +1111,28 @@ impl go(n: int) -> int:
     self = Square(self.m)
     impl area(self) -> int:
         return self.m`, "", ""},
+		{"a type that holds a struct with other fields", shape + `type Side(n: int):
+    fn long(self) -> int:
+        return self.n
+    fn new(n: int) -> Side:
+        ensure result == Side(n)
+type Square(side: Side) implements Shape:
+    fn area(self) -> int:
+        return self.side.long()
+` + single, `struct Side:
+    m: int
+    self = Side(self.m)
+    impl long(self) -> int:
+        return self.m
+    impl new(n: int) -> Side:
+        return Side(n)
+struct Square:
+    side: Side
+    impl area(self) -> int:
+        return self.side.long()
+impl go(n: int) -> int:
+    s: Shape = Square(Side.new(n))
+    return s.area()`, "", ""},
 		{"which types there are", shape + `type Four(n: int) implements Shape:
     fn area(self) -> int:
         return 4
