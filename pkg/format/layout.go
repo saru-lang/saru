@@ -70,6 +70,9 @@ func number(s string) string {
 	if hex, ok := strings.CutPrefix(s, "0x"); ok {
 		return "0x" + strings.ToLower(hex)
 	}
+	if strings.HasPrefix(s, "0o") {
+		return s
+	}
 	last := len(s) - 1
 	return strings.TrimLeft(s[:last], "0") + s[last:]
 }

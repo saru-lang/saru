@@ -1,0 +1,218 @@
+use std.errors
+use std.io.fs
+use std.path
+use std.slices
+use std.strings
+use std.syscall
+
+struct Folder:
+    impl info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        return infoFrom(try aboutAt(try placeIn(self.path, path), true))
+
+    impl read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
+        return read(try placeIn(self.path, path))
+
+    impl list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        mut entries = try entriesOf(try placeIn(self.path, path))
+        proof:
+            before = entries
+        slices.sortBy(mut entries, fn(e) = e.name)
+        proof:
+            assert all(fs.isName(e.name) for e in entries):
+                slices.sortByHas(before, fn(x) = x.name, e)
+        return Ok(entries)
+
+fn infoFrom(found: syscall.About) -> Result[fs.Info, errors.Problem]:
+    ensure result is Ok and 0 <= result.value.length
+    kind = kindOf(found.mode // 4096)
+    return Ok(fs.Info(kind, found.length, found.changed, found.mode % 4096))
+
+fn aboutAt(path: Bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return known(syscall.about(try named(path), follows))
+
+# What the system tells of a thing, if it could.
+fn known(found: syscall.About) -> Result[syscall.About, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    try errors.done(found.error)
+    return Ok(found)
+
+# The path of a place in the tree below a directory.
+fn placeIn(directory: Bytes, path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure fs.isPath(path) if result is Ok else errors.possible(result.why)
+    if not fs.isPath(path):
+        return Err(errors.Invalid)
+    if len(directory) == 0:
+        return Err(errors.NotFound)
+    if path == ".":
+        return Ok(directory.clone())
+    return Ok(fs.below(directory, path))
+
+# What is known of one thing that is yet to be removed.
+type Doomed(path: Bytes, kind: fs.Kind, emptied: bool)
+
+impl info(path: Bytes) -> Result[fs.Info, errors.Problem]:
+    return infoFrom(try aboutAt(path, true))
+
+impl infoOfLink(path: Bytes) -> Result[fs.Info, errors.Problem]:
+    return infoFrom(try aboutAt(path, false))
+
+impl isSame(a: Bytes, b: Bytes) -> Result[bool, errors.Problem]:
+    first = try aboutAt(a, true)
+    second = try aboutAt(b, true)
+    return Ok(first.device == second.device and first.number == second.number)
+
+impl setPermissions(path: Bytes, permissions: int) -> Result[Nothing, errors.Problem]:
+    return errors.done(syscall.permitAt(try named(path), permissions))
+
+# The time of the last reading becomes now.
+impl setChanged(path: Bytes, ms: int) -> Result[Nothing, errors.Problem]:
+    return errors.done(syscall.setTimes(try named(path), syscall.now(), ms))
+
+impl link(path: Bytes, to: Bytes) -> Result[Nothing, errors.Problem]:
+    return errors.done(syscall.link(try named(path), try named(to)))
+
+impl symlink(to: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]:
+    return errors.done(syscall.symlink(try named(to), try named(path)))
+
+impl readLink(path: Bytes) -> Result[Bytes, errors.Problem]:
+    name = try named(path)
+    mut out: Bytes = []
+    out.reserve(4096)
+    n = syscall.readLink(name, mut out)
+    try errors.done(n)
+    return Ok(out)
+
+impl makeDirectories(path: Bytes) -> Result[Nothing, errors.Problem]:
+    for i in range(1, len(path)):
+        if path[i] == '/':
+            try haveDirectory(path[:i])
+    return haveDirectory(path)
+
+fn haveDirectory(path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    made = makeDirectory(path)
+    if made is Ok:
+        return made
+    match aboutAt(path, true):
+        case Ok(found):
+            if found.mode // 4096 == 4:
+                return Ok
+            return Err(errors.NotDirectory)
+        case Err(_):
+            return made
+
+# A directory is listed, and comes again when what was in it is gone.
+impl removeAll(path: Bytes) -> Result[Nothing, errors.Problem]:
+    found = syscall.about(try named(path), false)
+    if found.error == -2:
+        return Ok
+    try errors.done(found.error)
+    mut doomed = [Doomed(path.clone(), kindOf(found.mode // 4096), false)]
+    while true:
+        if len(doomed) == 0:
+            return Ok
+        next = doomed.pop()
+        if next.kind is Directory and not next.emptied:
+            inside = try entriesOf(next.path)
+            doomed.push(Doomed(next.path.clone(), next.kind, true))
+            for i in range(len(inside)):
+                below = fs.below(next.path, inside[i].name)
+                doomed.push(Doomed(below, inside[i].kind, false))
+        else:
+            name = try named(next.path)
+            code = syscall.removeDirectory(name) if next.emptied else syscall.remove(name)
+            # Somebody else may have been first.
+            if code != -2:
+                try errors.done(code)
+
+impl createTemporary(prefix: Bytes) -> Result[Named, errors.Problem]:
+    for attempt in range(100):
+        name = try freshName(prefix)
+        id = syscall.openTo(try named(name), 3, 0o600)
+        if id >= 0:
+            return Ok(Named(name, File(id)))
+        if id != -17:
+            try errors.done(id)
+    return Err(errors.Exists)
+
+# A path in the temporary directory that nobody can foresee.
+fn freshName(prefix: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    for i in range(len(prefix)):
+        if prefix[i] == '/' or prefix[i] == 0:
+            return Err(errors.Invalid)
+    mut name = temporaryDirectory()
+    name.push('/')
+    name.append(prefix)
+    mut number = syscall.random()
+    for i in range(12):
+        invariant 0 <= number
+        name.push('a' + number % 16)
+        number = number // 16
+    return Ok(name)
+
+impl makeTemporary(prefix: Bytes) -> Result[Bytes, errors.Problem]:
+    for attempt in range(100):
+        name = try freshName(prefix)
+        ended = try named(name)
+        code = syscall.makeDirectory(ended)
+        if code >= 0:
+            try errors.done(syscall.permitAt(ended, 0o700))
+            return Ok(name)
+        if code != -17:
+            try errors.done(code)
+    return Err(errors.Exists)
+
+impl temporaryDirectory() -> Bytes:
+    match variable("TMPDIR"):
+        case Some(set_):
+            if len(set_) > 0:
+                return set_.clone()
+        case None:
+            pass
+    mut out: Bytes = []
+    out.append("/tmp")
+    return out
+
+impl currentDirectory() -> Result[Bytes, errors.Problem]:
+    mut out: Bytes = []
+    out.reserve(4096)
+    code = syscall.directory(mut out)
+    try errors.done(code)
+    return Ok(out)
+
+impl enter(path: Bytes) -> Result[Nothing, errors.Problem]:
+    return errors.done(syscall.enter(try named(path)))
+
+impl absolute(place: Bytes) -> Result[Bytes, errors.Problem]:
+    if path.isAbs(place):
+        return Ok(path.clean(place))
+    here = try currentDirectory()
+    # Linux can tell of a place that no path leads to.
+    if not path.isAbs(here):
+        return Err(errors.NotFound)
+    return Ok(path.join(here, place))
+
+impl homeDirectory() -> Option[Bytes]:
+    match variable("HOME"):
+        case Some(home):
+            if len(home) > 0:
+                return Some(home.clone())
+        case None:
+            pass
+    return None
+
+impl programPath() -> Result[Bytes, errors.Problem]:
+    mut out: Bytes = []
+    out.reserve(4096)
+    code = syscall.programPath(mut out)
+    try errors.done(code)
+    return Ok(out)
+
+impl hostName() -> Result[Bytes, errors.Problem]:
+    mut out: Bytes = []
+    out.reserve(256)
+    code = syscall.hostName(mut out)
+    try errors.done(code)
+    return Ok(out)

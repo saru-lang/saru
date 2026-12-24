@@ -71,12 +71,19 @@ func scan(file, src string, comment func(Comment)) []token {
 				}
 				return at
 			}
-			if strings.HasPrefix(src[j:], "0x") {
-				for j += 2; j < len(src) && strings.IndexByte("0123456789abcdefABCDEF", src[j]) >= 0; {
+			known := ""
+			switch {
+			case strings.HasPrefix(src[j:], "0x"):
+				known = "0123456789abcdefABCDEF"
+			case strings.HasPrefix(src[j:], "0o"):
+				known = "01234567"
+			}
+			if known != "" {
+				for j += 2; j < len(src) && strings.IndexByte(known, src[j]) >= 0; {
 					j++
 				}
 				if j == i+2 {
-					core.Fail(pos, "syntax", "0x needs digits")
+					core.Fail(pos, "syntax", "%s needs digits", src[i:j])
 				}
 				break
 			}

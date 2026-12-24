@@ -18,8 +18,36 @@ interface Writer:
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
 
+# What has data at places, such as a file.
+interface ReaderAt:
+    # Adds what is at start and after it to into, at most so many bytes. The
+    # result is how much that was, and 0 at the end.
+    fn readAt(self, mut into: Bytes, most: int, start: int) -> Result[int, errors.Problem]:
+        require 0 < most and 0 <= start
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+
+    # How much there is.
+    fn length(self) -> Result[int, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or 0 <= result.value
+
+# Reads what is from at to end, one after the other. Setting at goes elsewhere.
+type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
+    invariant 0 <= self.at
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure self.end == old(self).end
+            and self.at == old(self).at + (result.value if result is Ok else 0)
+        ensure self.at <= self.end or self.at == old(self).at
+
+    fn seek(mut self, to: int):
+        require 0 <= to
+        ensure self == old(self).with(at = to)
+
 # Data in memory that was written and not yet read.
-type Buffer = Bytes implements Reader, Writer:
+type Buffer = Bytes implements Reader, Writer, ReaderAt:
     fn new() -> Buffer:
         ensure result == ""
 
@@ -35,6 +63,18 @@ type Buffer = Bytes implements Reader, Writer:
 
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Ok and self == old(self) + data
+
+    fn readAt(self, mut into: Bytes, most: int, start: int) -> Result[int, errors.Problem]:
+        ensure into
+            == old(into)
+                + (
+                    self[start:start + most if start + most < len(self) else len(self)]
+                        if start < len(self)
+                        else ""
+                )
+
+    fn length(self) -> Result[int, errors.Problem]:
+        ensure result == Ok(len(self))
 
 # The next so many bytes of another reader, and then the end.
 type Limited[R: Reader](from: R, left: int) implements Reader:
