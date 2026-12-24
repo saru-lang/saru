@@ -1,0 +1,146 @@
+# The curves that signatures and keys are made with, and how to count a point
+# of one, whatever holds its coordinates.
+
+use std.internal.modular
+
+# The points with y**2 == x**3 - 3 * x + b modulo p. Counting one of them, the
+# base at x and y, n times leads back to the start. Numbers have width bytes.
+type Curve(p: int, b: int, n: int, x: int, y: int, width: int)
+
+fn p256() -> Curve:
+    return Curve(
+        0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff,
+        0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b,
+        0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551,
+        0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
+        0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5,
+        32
+    )
+
+fn p384() -> Curve:
+    return Curve(
+        0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff,
+        0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef,
+        0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973,
+        0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7,
+        0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f,
+        48
+    )
+
+type Point = Nowhere | At(x: int, y: int)
+
+# The line through two points, or the one that touches a point that is taken
+# twice, meets the curve once more. The sum is on the other side of the x axis
+# from there.
+private fn third(c: Curve, slope: int, x: int, y: int, u: int) -> Point:
+    w = (slope * slope - x - u) % c.p
+    return At(w, (slope * (x - w) - y) % c.p)
+
+fn sumOf(c: Curve, s: Point, t: Point) -> Point:
+    match s:
+        case Nowhere:
+            return t
+        case At(x, y):
+            match t:
+                case Nowhere:
+                    return s
+                case At(u, v):
+                    if x != u:
+                        return third(c, (v - y) * modular.inverse(u - x, c.p) % c.p, x, y, u)
+                    if (y + v) % c.p == 0:
+                        return Nowhere
+                    return third(c, (3 * x * x - 3) * modular.inverse(2 * y, c.p) % c.p, x, y, u)
+
+# s added k times.
+fn times(c: Curve, k: int, s: Point) -> Point:
+    decreases k
+    if k <= 0:
+        return Nowhere
+    half = times(c, k // 2, s)
+    twice = sumOf(c, half, half)
+    return sumOf(c, twice, s) if k % 2 == 1 else twice
+
+fn isOn(c: Curve, x: int, y: int) -> bool:
+    return x < c.p and y < c.p and y * y % c.p == (x * x * x - 3 * x + c.b) % c.p
+
+# What holds a number modulo another one.
+interface Number:
+    proof value(self) -> int
+    proof modulus(self) -> int
+
+    law alike(self, b: Self):
+        ensure self.modulus() == b.modulus()
+
+    fn times(self, b: Self) -> Self:
+        ensure result.value() == self.value() * b.value() % self.modulus()
+
+    fn squared(self) -> Self:
+        ensure result.value() == self.value() * self.value() % self.modulus()
+
+    fn plus(self, b: Self) -> Self:
+        ensure result.value() == (self.value() + b.value()) % self.modulus()
+
+    fn minus(self, b: Self) -> Self:
+        ensure result.value() == (self.value() - b.value()) % self.modulus()
+
+    fn inverse(self) -> Self:
+        ensure result.value() == modular.inverse(self.value(), self.modulus())
+
+    fn isZero(self) -> bool:
+        ensure result == (self.value() == 0)
+
+    # This one if first is 1, and b if it is 0. No branch depends on which.
+    fn chosen(self, b: Self, first: int) -> Self:
+        require 0 <= first <= 1
+        ensure result.value() == (self.value() if first == 1 else b.value())
+
+    # With the largest place first.
+    fn bytes(self) -> Bytes:
+        ensure len(result) <= 64 and modular.number(result) == self.value()
+
+    # The number 1, whatever this one is.
+    fn unit(self) -> Self:
+        ensure result.value() == 1
+
+# A point with coordinates of its own kind.
+type Spot[E: Number](x: E, y: E)
+
+fn place[E: Number](s: Option[Spot[E]]) -> Point:
+    match s:
+        case None:
+            return Nowhere
+        case Some(t):
+            return At(t.x.value(), t.y.value())
+
+# Whether x can be a coordinate of a point of c.
+fn fits[E: Number](x: E, c: Curve) -> bool:
+    return 0 <= x.value() < c.p and x.modulus() == c.p and c.p > 3 and c.p % 2 == 1
+
+fn within[E: Number](s: Option[Spot[E]], c: Curve) -> bool:
+    match s:
+        case None:
+            return true
+        case Some(t):
+            return fits(t.x, c) and fits(t.y, c)
+
+# The point at x and y counted as often as k says, the largest place first. How
+# long that takes depends on k.
+fn multiple[E: Number](k: Bytes, x: E, y: E, proof c: Curve) -> Option[Spot[E]]:
+    require len(k) <= 64 and fits(x, c) and fits(y, c)
+    ensure within(result, c)
+    ensure place(result) == times(c, modular.number(k), At(x.value(), y.value()))
+
+# The same for a k that nobody may learn: what is done and how long that takes
+# depends on its length alone. b is the number of the curve with that name.
+# Nothing is promised of the result, which has to be checked in another way.
+fn hidden[E: Number](k: Bytes, x: E, y: E, b: E) -> Option[Spot[E]]:
+    require len(k) <= 64
+    ensure true
+
+fn added[E: Number](s: Option[Spot[E]], t: Option[Spot[E]], proof c: Curve) -> Option[Spot[E]]:
+    require within(s, c) and within(t, c)
+    ensure within(result, c) and place(result) == sumOf(c, place(s), place(t))
+
+fn stands[E: Number](x: E, y: E, b: E, proof c: Curve) -> bool:
+    require fits(x, c) and fits(y, c) and fits(b, c) and b.value() == c.b
+    ensure result == isOn(c, x.value(), y.value())
