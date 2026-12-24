@@ -728,6 +728,13 @@ func apart(s *core.Stmt) {
 }
 
 func (c *checker) stmt(s *core.Stmt) {
+	if s.Ghost && !c.proof {
+		switch s.Kind {
+		case core.If, core.Match, core.While, core.Return, core.Break:
+			c.proof = true
+			defer func() { c.proof = false }()
+		}
+	}
 	if !c.proof {
 		apart(s)
 	}
@@ -836,7 +843,7 @@ func (c *checker) stmt(s *core.Stmt) {
 		l.broken, c.done = true, true
 	case core.Return:
 		if c.proof && !c.fnc.Proof {
-			core.Fail(s.Pos, "ghost", "the steps of an assert cannot return")
+			core.Fail(s.Pos, "ghost", "a proof within code cannot return")
 		}
 		if (s.Expr == nil) != (c.fnc.Result.Kind == core.Unit) {
 			core.Fail(s.Pos, "type", "this function returns %s", c.fnc.Result)
