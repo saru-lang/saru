@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/saltbo/attest/pkg/toolchain"
+	"github.com/saltbo/saru/pkg/toolchain"
 )
 
 // most is how many instructions a program may take for each byte of its input,

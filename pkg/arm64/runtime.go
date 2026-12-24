@@ -1,6 +1,6 @@
 package arm64
 
-import "github.com/saltbo/attest/pkg/ir"
+import "github.com/saltbo/saru/pkg/ir"
 
 const (
 	ExitBadArguments = ir.ExitBadArguments

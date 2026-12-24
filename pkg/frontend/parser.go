@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 type parser struct {
@@ -498,7 +498,7 @@ func (p *parser) private() bool {
 }
 
 // specFile is the name of the file with the promises of a module.
-const specFile = "spec.pavo"
+const specFile = "spec.sa"
 
 // file reads the declarations of a file.
 func (p *parser) file() {

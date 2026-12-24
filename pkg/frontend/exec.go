@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 func sortNames(ns []string) { sort.Strings(ns) }

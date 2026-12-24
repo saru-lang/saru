@@ -11,11 +11,11 @@ import (
 
 // store is where this machine keeps the packages that it has fetched.
 func store() (string, error) {
-	if dir := os.Getenv("ATTEST_PACKAGES"); dir != "" {
+	if dir := os.Getenv("SARU_PACKAGES"); dir != "" {
 		return dir, nil
 	}
 	dir, err := os.UserCacheDir()
-	return filepath.Join(dir, "attest", "packages"), err
+	return filepath.Join(dir, "saru", "packages"), err
 }
 
 // git runs git in a directory. It never asks for a password, because an agent

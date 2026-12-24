@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 var (

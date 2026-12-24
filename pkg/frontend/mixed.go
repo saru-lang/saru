@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 // An interface can be the type of a value. What such a value is depends on the

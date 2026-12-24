@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 func joins(t *kernel.Term) bool {

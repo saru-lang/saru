@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 type fact struct {

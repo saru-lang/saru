@@ -1,13 +1,13 @@
 ---
-name: attest
-description: Write, change, prove, run or review programs in the attest language, whose files end in .pavo. Use it when a repository has .pavo files or an attest.deps, when the attest command reports a claim that is not proved, or when somebody asks for a program whose behavior is proved.
+name: saru
+description: Write, change, prove, run or review programs in the Saru language, whose files end in .sa. Use it when a repository has .sa files or a saru.deps, when the saru command reports a claim that is not proved, or when somebody asks for a program whose behavior is proved.
 ---
 
-# Attest
+# Saru
 
-A program in attest says what must be true and how to compute it. `attest check` proves that the second does the first for every input, so there are no tests to write. A person reads and approves the promises. The code and the proofs are the agent's.
+A program in Saru says what must be true and how to compute it. `saru check` proves that the second does the first for every input, so there are no tests to write. A person reads and approves the promises. The code and the proofs are the agent's.
 
-A directory is a module. Its file `spec.pavo` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. `use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `attest.deps`.
+A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. `use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.deps`.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, say so to the person it belongs to, because a weaker promise is proved more easily and says less.
 
@@ -18,21 +18,21 @@ A failed claim is settled in the code or the proof. When the promise itself is w
 | Code uses floats, unsigned numbers, bits, or several processors | [numbers](references/numbers.md) |
 | The result is a command, a program that uses files or the network, a service, or a package for others | [programs](references/programs.md) |
 
-What a module of the library offers is in its `spec.pavo`, in `std/` of the repository of attest, and `std/README.md` there lists the modules.
+What a module of the library offers is in its `spec.sa`, in `std/` of the repository of Saru, and `std/README.md` there lists the modules.
 
 ## The words of a declaration
 
-| In `spec.pavo` | In the other files |
+| In `spec.sa` | In the other files |
 | --- | --- |
 | `fn` says what a function gives | `impl` with the same name computes it, and `fn` is a function that only this module knows |
 | `type` says what a value is | `struct` with the same name says how it is stored, and has the methods |
 | `law` states what holds for all inputs | `proof` with the same name proves it, and any other `proof` is a lemma |
 
-`const`, `interface` and `type` may stand in every file. `impl`, `struct` and `proof` in `spec.pavo` are errors.
+`const`, `interface` and `type` may stand in every file. `impl`, `struct` and `proof` in `spec.sa` are errors.
 
-Other modules can use what `spec.pavo` declares, and nothing else. `private` before a declaration there keeps the name within the module: a reader sees it, because promises rest on it, but nobody else can write it. What a caller has to know, which is the types of a function and its `require`, cannot be private. A module below a directory named `internal` is for its own package only.
+Other modules can use what `spec.sa` declares, and nothing else. `private` before a declaration there keeps the name within the module: a reader sees it, because promises rest on it, but nobody else can write it. What a caller has to know, which is the types of a function and its `require`, cannot be private. A module below a directory named `internal` is for its own package only.
 
-A promise can use only names that a `spec.pavo` declares, so nothing that it says depends on the other files.
+A promise can use only names that a `spec.sa` declares, so nothing that it says depends on the other files.
 
 ## Promises
 
@@ -148,11 +148,11 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 
 | Command | What it does |
 | --- | --- |
-| `attest check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
-| `attest check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
-| `attest run DIR FUNCTION ARGUMENTS` | Proves, then runs |
-| `attest build -o FILE DIR FUNCTION` | Proves, then writes an executable |
-| `attest perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
-| `attest add DIR PACKAGE` | Lets the package use another one |
+| `saru check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
+| `saru check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
+| `saru run DIR FUNCTION ARGUMENTS` | Proves, then runs |
+| `saru build -o FILE DIR FUNCTION` | Proves, then writes an executable |
+| `saru perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
+| `saru add DIR PACKAGE` | Lets the package use another one |
 
 The work is done when `check` ends with `0 failed`.

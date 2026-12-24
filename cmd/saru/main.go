@@ -10,14 +10,14 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/saltbo/attest/pkg/packages"
-	"github.com/saltbo/attest/pkg/toolchain"
+	"github.com/saltbo/saru/pkg/packages"
+	"github.com/saltbo/saru/pkg/toolchain"
 )
 
-const usage = `usage: attest COMMAND [FLAGS] DIR ...
+const usage = `usage: saru COMMAND [FLAGS] DIR ...
 
   check   [--json] [--only FUNCTION] [--quick] DIR
-          prove that the package in DIR does what its spec.pavo says
+          prove that the package in DIR does what its spec.sa says
   run     [--check-memory] DIR FUNCTION [ARGUMENTS]
           prove the package, then run a function, a program or a service of it
   build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
@@ -39,7 +39,7 @@ func main() {
 	debug.SetMemoryLimit(400 << 20)
 	if err := run(os.Args[1:]); err != nil {
 		if err != errRejected {
-			fmt.Fprintln(os.Stderr, "attest:", err)
+			fmt.Fprintln(os.Stderr, "saru:", err)
 			os.Exit(2)
 		}
 		os.Exit(1)

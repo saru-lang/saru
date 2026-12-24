@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/saltbo/attest/pkg/ir"
+	"github.com/saltbo/saru/pkg/ir"
 )
 
 // The functions of std.syscall, which ask the operating system for something. A

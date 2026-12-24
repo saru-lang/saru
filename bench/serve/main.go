@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saltbo/attest/pkg/toolchain"
+	"github.com/saltbo/saru/pkg/toolchain"
 )
 
 const headers = "Host: 127.0.0.1:8080\r\n" +
@@ -142,19 +142,19 @@ func main() {
 	times := flag.Int("n", 3, "how often each load runs; the least processor time counts")
 	long := flag.Duration("t", 1500*time.Millisecond, "how long each load runs")
 	flag.Parse()
-	dir, err := os.MkdirTemp("", "attest-serve")
+	dir, err := os.MkdirTemp("", "saru-serve")
 	must(err)
 	defer os.RemoveAll(dir)
 	exe := func(kind string) string { return filepath.Join(dir, kind) }
-	r, err := toolchain.Build("examples/shop", "online", exe("attest"), false, toolchain.Host())
+	r, err := toolchain.Build("examples/shop", "online", exe("saru"), false, toolchain.Host())
 	must(err)
 	if !r.OK {
 		must(fmt.Errorf("%v", r.Diagnostics[0]))
 	}
 	command("clang++", "-std=c++20", "-O3", "-mcpu=native", "-o", exe("cpp"), "bench/cpp/online.cpp")
 	command("rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=native", "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe("rust"), "bench/rust/online.rs")
-	kinds := []string{"attest", "cpp", "rust"}
-	fmt.Println("| requests | attest | C++ | Rust | speed against the faster | attest | C++ | Rust |")
+	kinds := []string{"saru", "cpp", "rust"}
+	fmt.Println("| requests | Saru | C++ | Rust | speed against the faster | Saru | C++ | Rust |")
 	fmt.Println("|---|---|---|---|---|---|---|---|")
 	for _, l := range loads {
 		best := make([]result, len(kinds))

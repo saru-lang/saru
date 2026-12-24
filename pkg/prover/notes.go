@@ -3,7 +3,7 @@ package prover
 import (
 	"fmt"
 
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 // notes remember what the kernel says about terms while one claim is worked on.

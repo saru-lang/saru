@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/ir"
-	"github.com/saltbo/attest/pkg/macho"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/ir"
+	"github.com/saltbo/saru/pkg/macho"
 )
 
 type compiler struct {

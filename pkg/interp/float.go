@@ -4,7 +4,7 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 // There is one NaN that operations give. The processor is told to do the same.

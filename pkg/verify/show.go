@@ -5,8 +5,8 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 // show writes a formula the way the languages write it, for people and agents

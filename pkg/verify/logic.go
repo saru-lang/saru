@@ -5,8 +5,8 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 func sortOf(t *core.Type) kernel.Sort {

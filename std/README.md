@@ -86,6 +86,6 @@ Three differences from Go run through all modules:
 | `math/rand/v2` | `math/rand`, which takes its place |
 | `time/tzdata` | `time`, once it has time zones |
 | `runtime` and what is below it, `reflect`, `unsafe`, `unique`, `weak`, `structs`, `plugin` | nothing: there is no garbage collector and no type at run time |
-| `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `attest check` |
-| `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `attest perf` |
+| `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check` |
+| `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |
 | `go/...`, `debug/...`, `regexp/syntax`, `text/template/parse` | nothing: they are parts of Go's tools |

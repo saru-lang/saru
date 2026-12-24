@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 type print = [sha256.Size]byte

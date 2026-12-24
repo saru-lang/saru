@@ -2,7 +2,7 @@
 
 ## Stored sizes
 
-- Code can also store numbers as `u64`, `u32`, `u16` and `u8`, which are never negative. `Bytes` is `List[u8]`. Arithmetic is done in `u64` if one of its two numbers has that type or is written out and too large for an `int`. A number becomes one of another type where it is proved to fit. These types say how a value is stored, so `spec.pavo` cannot use them.
+- Code can also store numbers as `u64`, `u32`, `u16` and `u8`, which are never negative. `Bytes` is `List[u8]`. Arithmetic is done in `u64` if one of its two numbers has that type or is written out and too large for an `int`. A number becomes one of another type where it is proved to fit. These types say how a value is stored, so `spec.sa` cannot use them.
 - Arithmetic modulo 2^64 is written `(EXPRESSION) % 0x10000000000000000`, or with a `const` of that value. The sums, differences, products and `<<` inside may then have any size, and all numbers in it are of type `u64`. The upper half of a product of two of them is `a * b >> 64`. Each takes one instruction, as does turning, `x >> n | (x << 64 - n) % 0x10000000000000000`.
 - A shift is by 0 to 62 bits, or to 63 for a `u64`. `a << n` is `a * 2**n` and has to fit in its type, and `a >> n` is `a // 2**n`, so `a` is at least 0. The laws of `std/math/bits` relate the operations on bits to arithmetic; proofs know those about the size of a result on their own.
 - A list of numbers written out, as in `keys: view List[u32] = [0x428a2f98, 0x71374491]`, is part of the program, and a view of it takes no time to make.

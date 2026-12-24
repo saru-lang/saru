@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saltbo/attest/pkg/arm64"
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/pkg/packages"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/arm64"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saltbo/saru/pkg/packages"
+	"github.com/saltbo/saru/std"
 )
 
 // Profile says how fast a program is and where its time goes.
@@ -61,7 +61,7 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 			return nil, nil, errors.New("a service does not end, so perf cannot measure it")
 		}
 	}
-	tmp, err := os.MkdirTemp("", "attest-perf")
+	tmp, err := os.MkdirTemp("", "saru-perf")
 	if err != nil {
 		return nil, nil, err
 	}

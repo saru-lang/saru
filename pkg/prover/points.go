@@ -3,7 +3,7 @@ package prover
 import (
 	"slices"
 
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 // maxPoints is how many assignments are remembered.

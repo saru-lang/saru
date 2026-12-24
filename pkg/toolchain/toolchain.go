@@ -12,15 +12,15 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/saltbo/attest/pkg/arm64"
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/elf"
-	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/pkg/interp"
-	"github.com/saltbo/attest/pkg/macho"
-	"github.com/saltbo/attest/pkg/packages"
-	"github.com/saltbo/attest/pkg/verify"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/arm64"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/elf"
+	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saltbo/saru/pkg/interp"
+	"github.com/saltbo/saru/pkg/macho"
+	"github.com/saltbo/saru/pkg/packages"
+	"github.com/saltbo/saru/pkg/verify"
+	"github.com/saltbo/saru/std"
 )
 
 type Result struct {
@@ -44,7 +44,7 @@ func shared() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "attest", "proofs")
+	return filepath.Join(dir, "saru", "proofs")
 }
 
 // moduleOf gives the files of a module by its path in the whole program.
@@ -100,7 +100,7 @@ func library(name string) (*frontend.Package, error) {
 func CheckWith(dir string, o Options) (*Result, error) {
 	fn := o.Only
 	root, err := packages.Load(dir)
-	proofs, own := filepath.Join(dir, ".attest", "proofs"), strings.HasPrefix(dir, "std.")
+	proofs, own := filepath.Join(dir, ".saru", "proofs"), strings.HasPrefix(dir, "std.")
 	if own {
 		root, err = library(dir)
 		proofs = shared()
@@ -275,7 +275,7 @@ func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error
 
 // Run builds fn and becomes that program, so it returns only if it cannot.
 func Run(dir, fn string, checkMemory bool, args []string) (*Result, error) {
-	bin := filepath.Join(dir, ".attest", "bin")
+	bin := filepath.Join(dir, ".saru", "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		return nil, err
 	}

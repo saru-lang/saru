@@ -7,14 +7,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 // Library returns the files of a module of the standard library, or nil.
 type Library func(module string) map[string]string
 
 // Package is a tree of source files and the packages that they may use. The
-// file spec.pavo of a directory holds its promises.
+// file spec.sa of a directory holds its promises.
 type Package struct {
 	Name  string // what tells it from the others, and "" for the package at hand
 	Files map[string]string
@@ -102,7 +102,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
 			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program, which spec.pavo declares")
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program, which spec.sa declares")
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)

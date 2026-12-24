@@ -14,15 +14,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/attest/pkg/arm64"
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/pkg/interp"
-	"github.com/saltbo/attest/pkg/kernel"
-	"github.com/saltbo/attest/pkg/packages"
-	"github.com/saltbo/attest/pkg/prover"
-	"github.com/saltbo/attest/pkg/verify"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/arm64"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saltbo/saru/pkg/interp"
+	"github.com/saltbo/saru/pkg/kernel"
+	"github.com/saltbo/saru/pkg/packages"
+	"github.com/saltbo/saru/pkg/prover"
+	"github.com/saltbo/saru/pkg/verify"
+	"github.com/saltbo/saru/std"
 )
 
 var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed"}
@@ -414,7 +414,7 @@ impl nothing(x: int) -> int:
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := check(t, map[string]string{"spec.pavo": spec, "a.pavo": c.impl})
+			r := check(t, map[string]string{"spec.sa": spec, "a.sa": c.impl})
 			if r.OK {
 				t.Fatal("accepted")
 			}
@@ -519,7 +519,7 @@ impl size(xs: List[int]) -> int:
     xs.swap(0, 1)`, "unproved"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := check(t, map[string]string{"spec.pavo": c.spec, "a.pavo": c.impl})
+			r := check(t, map[string]string{"spec.sa": c.spec, "a.sa": c.impl})
 			if r.OK || r.Diagnostics[0].Code != c.code {
 				t.Fatalf("got %v", r.Diagnostics)
 			}
@@ -529,12 +529,12 @@ impl size(xs: List[int]) -> int:
 
 // A function for one type takes the place of the generic one.
 func TestFittedFunction(t *testing.T) {
-	r := check(t, map[string]string{"spec.pavo": `fn count[T](xs: List[T], x: T) -> int:
+	r := check(t, map[string]string{"spec.sa": `fn count[T](xs: List[T], x: T) -> int:
     return len([y for y in xs if y == x])
 
 fn zeros(xs: List[int]) -> int:
     return count(xs, 0)
-`, "a.pavo": `
+`, "a.sa": `
 impl count[T](xs: List[T], x: T) -> int:
     mut n = 0
     for i in range(len(xs)):
@@ -563,7 +563,7 @@ impl zeros(xs: List[int]) -> int:
 
 // A name that stands for no function would otherwise look like one that is fine.
 func TestOnlyOneFunction(t *testing.T) {
-	dir := write(t, map[string]string{"a.pavo": `type Pair[T](a: T):
+	dir := write(t, map[string]string{"a.sa": `type Pair[T](a: T):
     fn first(self) -> int:
         return 9223372036854775807 + 1
 fn fine() -> int:
@@ -888,7 +888,7 @@ fn lines(rows: List[List[int]]) -> int:
     return last.sum`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, d := range check(t, map[string]string{"a.pavo": impl}).Diagnostics {
+			for _, d := range check(t, map[string]string{"a.sa": impl}).Diagnostics {
 				t.Errorf("%s\n goal %s", d, d.Goal)
 			}
 		})
@@ -960,9 +960,9 @@ fn codes(xs: List[Safe]) -> List[int]:
     return slices.map(xs, fn(x) = x.code)`, "", "private", "code of Safe is private"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			files := map[string]string{"spec.pavo": head + c.spec + "\n"}
+			files := map[string]string{"spec.sa": head + c.spec + "\n"}
 			if c.impl != "" {
-				files["a.pavo"] = "use std.slices\n" + c.impl + "\n"
+				files["a.sa"] = "use std.slices\n" + c.impl + "\n"
 			}
 			ds := check(t, files).Diagnostics
 			if c.code == "" {
@@ -1119,9 +1119,9 @@ impl go(n: int) -> int:
             return m`, "type", "match cannot tell"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			files := map[string]string{"spec.pavo": c.spec}
+			files := map[string]string{"spec.sa": c.spec}
 			if c.impl != "" {
-				files["a.pavo"] = c.impl + "\n"
+				files["a.sa"] = c.impl + "\n"
 			}
 			ds := check(t, files).Diagnostics
 			if c.code == "" {
@@ -1142,10 +1142,10 @@ impl go(n: int) -> int:
 func TestImplHasTheRequireOfItsMethod(t *testing.T) {
 	const spec = "type Order(price: int, xs: List[int]):\n    fn half(self) -> int:\n        require self.price >= 0\n        return self.price // 2\n"
 	const impl = "struct Order:\n    impl half(self) -> int:\n"
-	if ds := check(t, map[string]string{"spec.pavo": spec, "a.pavo": impl + "        return self.price // 2\n"}).Diagnostics; len(ds) > 0 {
+	if ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl + "        return self.price // 2\n"}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
-	ds := check(t, map[string]string{"spec.pavo": spec, "a.pavo": impl + "        require self.price > 5\n        return self.price // 2\n"}).Diagnostics
+	ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl + "        require self.price > 5\n        return self.price // 2\n"}).Diagnostics
 	if len(ds) == 0 || ds[0].Code != "weakened-spec" {
 		t.Errorf("got %v, not weakened-spec", ds)
 	}
@@ -1172,7 +1172,7 @@ func TestBadDefIsRejected(t *testing.T) {
     return bad(bad(n))
 `,
 	} {
-		if check(t, map[string]string{"spec.pavo": spec}).OK {
+		if check(t, map[string]string{"spec.sa": spec}).OK {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -1192,7 +1192,7 @@ func TestProofsAreReused(t *testing.T) {
 		if r, err := Check(dir); err != nil || r.Reused != r.Proved {
 			t.Fatalf("only %d of %d proofs are reused: %v", r.Reused, r.Proved, err)
 		}
-		kept, err := os.Stat(filepath.Join(dir, ".attest", "proofs", "package"))
+		kept, err := os.Stat(filepath.Join(dir, ".saru", "proofs", "package"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1204,7 +1204,7 @@ func TestProofsAreReused(t *testing.T) {
 }
 
 func TestUnmetLawIsTried(t *testing.T) {
-	r := check(t, map[string]string{"spec.pavo": `law grows(x: int):
+	r := check(t, map[string]string{"spec.sa": `law grows(x: int):
     ensure x * x > x
 `})
 	if r.OK || !strings.Contains(r.Diagnostics[0].Counterexample, "grows(") {
@@ -1219,11 +1219,11 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 		t.Skip("programs run on ARM64 only")
 	}
 	dir := write(t, map[string]string{
-		"spec.pavo": `fn work(n: int) -> r: int:
+		"spec.sa": `fn work(n: int) -> r: int:
     require 0 <= n <= 1000
     ensure r == 0
 `,
-		"a.pavo": `impl work(n: int) -> int:
+		"a.sa": `impl work(n: int) -> int:
     mut xs: List[float] = []
     for i in range(4096):
         invariant len(xs) == i
@@ -1246,7 +1246,7 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 
 func TestPrivateNames(t *testing.T) {
 	inner := map[string]string{
-		"own/spec.pavo": `const three = 3
+		"own/spec.sa": `const three = 3
 
 fn double(n: int) -> int:
     return n + n
@@ -1269,7 +1269,7 @@ fn thirds(n: int) -> int:
     require n >= 0
     ensure result == third(n)
 `,
-		"own/own.pavo": `struct Total:
+		"own/own.sa": `struct Total:
     impl shown(self) -> int:
         return self.n
 
@@ -1336,7 +1336,7 @@ impl thirds(n: int) -> int:
         own.lemma(1)
     return 0`: true,
 	} {
-		inner["a.pavo"] = "use own\n" + use + "\n"
+		inner["a.sa"] = "use own\n" + use + "\n"
 		r := check(t, inner)
 		if bad == r.OK || bad && r.Diagnostics[0].Code != "private" {
 			t.Errorf("%s: %v", use, r.Diagnostics)
@@ -1345,7 +1345,7 @@ impl thirds(n: int) -> int:
 }
 
 func TestUnmetSpecIsRejected(t *testing.T) {
-	r := check(t, map[string]string{"spec.pavo": `law sum(x: int):
+	r := check(t, map[string]string{"spec.sa": `law sum(x: int):
     ensure x + x == 2 * x
 `})
 	if r.OK || r.Diagnostics[0].Code != "unimplemented-spec" {
@@ -1376,7 +1376,7 @@ func TestMutants(t *testing.T) {
 			var mutants []map[string]string
 			var where []string
 			for name, src := range files {
-				if !strings.HasSuffix(name, ".pavo") || filepath.Base(name) == "spec.pavo" {
+				if !strings.HasSuffix(name, ".sa") || filepath.Base(name) == "spec.sa" {
 					continue
 				}
 				for _, s := range swaps {
@@ -1399,7 +1399,7 @@ func TestMutants(t *testing.T) {
 			proofs := t.TempDir()
 			refused := 0
 			for _, i := range order {
-				if d := write(t, mutants[i]); os.Symlink(proofs, filepath.Join(d, ".attest")) != nil {
+				if d := write(t, mutants[i]); os.Symlink(proofs, filepath.Join(d, ".saru")) != nil {
 					t.Fatal("cannot share proofs")
 				} else if r, err := CheckWith(d, Options{First: true}); err != nil {
 					t.Fatal(err)
@@ -1461,7 +1461,7 @@ func TestMachineCodeAgreesWithInterpreter(t *testing.T) {
 		t.Skip("programs run on ARM64 only")
 	}
 	files := map[string]string{
-		"spec.pavo": `
+		"spec.sa": `
 fn ops(a: int, b: int) -> int:
     require -1000 <= a <= 1000 and 0 <= b <= 1000
     return (a * b - a + b // 7 + b % 7) * (-1) if a < b and not (a == 3 or b == 5) else a - b
@@ -1472,7 +1472,7 @@ fn kept(n: int, step: int) -> xs: List[int]:
     require 0 <= n <= 1000 and 0 <= step <= 1000
     ensure len(xs) == 9 and all(xs[i] == (n * 1000 + step * i) * 3000 for i in range(9))
 `,
-		"ops.pavo": `
+		"ops.sa": `
 fn helper(a: int, b: int) -> int:
     require -1000 <= a <= 1000 and 0 <= b <= 1000
     ensure result == a * b - a
@@ -1514,27 +1514,27 @@ impl kept(n: int, step: int) -> List[int]:
         out.push(d - shorts[i] + m.c + words[i] - m.d)
     return out
 `}
-	files["spec.pavo"] += `fn floats(xs: List[int]) -> out: List[int]:
+	files["spec.sa"] += `fn floats(xs: List[int]) -> out: List[int]:
     ensure len(out) >= 0
 `
-	files["floats.pavo"] = floats
-	files["spec.pavo"] += `fn crews(xs: List[int]) -> out: List[int]:
+	files["floats.sa"] = floats
+	files["spec.sa"] += `fn crews(xs: List[int]) -> out: List[int]:
     ensure len(out) >= 0
 `
-	files["crews.pavo"] = crews
-	files["spec.pavo"] += `fn mixed(xs: List[int]) -> out: List[int]:
+	files["crews.sa"] = crews
+	files["spec.sa"] += `fn mixed(xs: List[int]) -> out: List[int]:
     ensure len(out) >= 0
 `
-	files["mixed.pavo"] = mixed
-	files["spec.pavo"] += `fn longs(xs: List[int]) -> out: List[int]:
+	files["mixed.sa"] = mixed
+	files["spec.sa"] += `fn longs(xs: List[int]) -> out: List[int]:
     ensure len(out) >= 0
 `
-	files["longs.pavo"] = longs
-	files["spec.pavo"] += `fn above(n: int) -> int:
+	files["longs.sa"] = longs
+	files["spec.sa"] += `fn above(n: int) -> int:
     require n >= 0
     return 0x8000000000000000 + n
 `
-	files["above.pavo"] = `impl above(n: int) -> u64:
+	files["above.sa"] = `impl above(n: int) -> u64:
     return 0x8000000000000000 + n
 `
 	sources := []map[string]string{files}
@@ -1688,11 +1688,11 @@ func TestStackEndsCleanly(t *testing.T) {
 		t.Skip("programs run on ARM64 only")
 	}
 	dir := write(t, map[string]string{
-		"spec.pavo": `fn same(n: int) -> int:
+		"spec.sa": `fn same(n: int) -> int:
     require n >= 0
     return n
 `,
-		"a.pavo": `impl same(n: int) -> int:
+		"a.sa": `impl same(n: int) -> int:
     decreases n
     if n == 0:
         return 0

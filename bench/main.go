@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saltbo/attest/pkg/toolchain"
+	"github.com/saltbo/saru/pkg/toolchain"
 )
 
 type task struct {
@@ -157,17 +157,17 @@ func main() {
 	mega := flag.Int("mb", 64, "how large the inputs are")
 	flag.Parse()
 	size = *mega << 20
-	dir, err := os.MkdirTemp("", "attest-bench")
+	dir, err := os.MkdirTemp("", "saru-bench")
 	must(err)
 	defer os.RemoveAll(dir)
-	fmt.Println("| program | attest | C++ | Rust | speed against the faster | attest | C++ | Rust | memory against the smaller |")
+	fmt.Println("| program | Saru | C++ | Rust | speed against the faster | Saru | C++ | Rust | memory against the smaller |")
 	fmt.Println("|---|---|---|---|---|---|---|---|---|")
 	for _, t := range tasks {
 		if flag.NArg() > 0 && !slices.Contains(flag.Args(), t.name) {
 			continue
 		}
 		exe := func(kind string) string { return filepath.Join(dir, t.name+"."+kind) }
-		r, err := toolchain.Build(t.dir, t.fn, exe("attest"), false, toolchain.Host())
+		r, err := toolchain.Build(t.dir, t.fn, exe("saru"), false, toolchain.Host())
 		must(err)
 		if !r.OK {
 			must(fmt.Errorf("%s: %v", t.name, r.Diagnostics[0]))
@@ -177,7 +177,7 @@ func main() {
 		var w bytes.Buffer
 		t.input(rand.New(rand.NewSource(1)), &w)
 		must(os.WriteFile(exe("in"), w.Bytes(), 0o644))
-		kinds := []string{"attest", "cpp", "rust"}
+		kinds := []string{"saru", "cpp", "rust"}
 		best := make([]result, 3)
 		for i := range *times {
 			for k, kind := range kinds {

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saltbo/saru/std"
 )
 
 type server struct {
@@ -77,7 +77,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	if err := os.CopyFS(lib, os.DirFS("../../std")); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(lib, "net", "http", "serve.pavo")
+	file := filepath.Join(lib, "net", "http", "serve.sa")
 	source, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	if err := os.WriteFile(file, []byte(quick), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ATTEST_STD", lib)
+	t.Setenv("SARU_STD", lib)
 	s := serveShop(t)
 	c, err := net.Dial("tcp", s.address())
 	if err != nil {

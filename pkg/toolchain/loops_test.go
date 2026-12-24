@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/attest/pkg/arm64"
-	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/arm64"
+	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saltbo/saru/std"
 )
 
 // Loops that are run many rounds at a time, each with the same in Go.
@@ -258,7 +258,7 @@ func TestWideLoops(t *testing.T) {
 		impl += "impl " + l.name + "(s: Bytes) -> Bytes:\n    mut out: Bytes = []" + l.code + "\n    return out\n"
 		spec += "fn " + l.name + "(s: Bytes) -> Bytes:\n    return s\n"
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.pavo": impl, "spec.pavo": spec}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.sa": impl, "spec.sa": spec}}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

@@ -3,7 +3,7 @@ package prover
 import (
 	"fmt"
 
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 // shorter gives a call of a def for a sum or a list with its count written

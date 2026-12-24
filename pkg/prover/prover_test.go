@@ -3,7 +3,7 @@ package prover
 import (
 	"testing"
 
-	. "github.com/saltbo/attest/pkg/kernel"
+	. "github.com/saltbo/saru/pkg/kernel"
 )
 
 func sq(hyps []*Term, goal *Term) Sequent { return Sequent{Hyps: hyps, Goal: goal} }

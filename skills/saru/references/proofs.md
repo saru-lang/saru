@@ -1,6 +1,6 @@
 # Proofs
 
-A caller knows only what `require` and `ensure` say, not the body. If a function in another file than `spec.pavo` has neither and does no more than compute a value, that value is known. After a loop, only its invariants and the negated condition are known about variables that it changed.
+A caller knows only what `require` and `ensure` say, not the body. If a function in another file than `spec.sa` has neither and does no more than compute a value, that value is known. After a loop, only its invariants and the negated condition are known about variables that it changed.
 
 - `assert FACT` proves a step and makes it known afterwards. There is no `implies`: write `not A or B`.
 - What has no variables in it is computed: `assert 14 ^ 13 == 3`, `assert sha256.sha256("abc")[0] == 0xba` and `assert all(table()[i] == entry(i) for i in range(256))` need no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known. A proof never needs a lemma for one number.
@@ -19,4 +19,4 @@ A caller knows only what `require` and `ensure` say, not the body. If a function
 4. If a step needs induction, write a lemma. One also helps where many facts are known, because its proof sees only what it requires.
 5. Split a function that has many branches, best along the functions of its promise. Each path is proved apart, so paths multiply.
 
-A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left, as `readAmounts` in `examples/shop/shop.pavo` has.
+A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left, as `readAmounts` in `examples/shop/shop.sa` has.

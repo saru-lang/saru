@@ -1,12 +1,12 @@
 // Package packages finds the packages that a package needs. A package is
 // known by where its git repository is, as in github.com/owner/name, and its
-// versions are the tags of that repository. The file attest.deps gives, for
+// versions are the tags of that repository. The file saru.deps gives, for
 // each package needed, a version and the digest of what that version holds:
 //
 //	toml = github.com/owner/toml 1.2.0 sha256:4f0c...
 //	mine = ../mine
 //
-// The digest covers the attest.deps of the package as well, so it fixes
+// The digest covers the saru.deps of the package as well, so it fixes
 // everything below it, and no other file has to list the whole.
 package packages
 
@@ -25,11 +25,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/saltbo/attest/pkg/frontend"
+	"github.com/saltbo/saru/pkg/frontend"
 )
 
 // Manifest is the file that lists what a package needs.
-const Manifest = "attest.deps"
+const Manifest = "saru.deps"
 
 // Need is a line of the manifest. A package on this machine has only a path.
 type Need struct {
@@ -153,7 +153,7 @@ func read(dir string) (*source, error) {
 			return err
 		}
 		ext := filepath.Ext(p)
-		if n != Manifest && ext != ".pavo" || !d.Type().IsRegular() {
+		if n != Manifest && ext != ".sa" || !d.Type().IsRegular() {
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -171,7 +171,7 @@ func read(dir string) (*source, error) {
 		return nil, err
 	}
 	if len(s.files) == 0 {
-		return nil, fmt.Errorf("%s holds no .pavo file", dir)
+		return nil, fmt.Errorf("%s holds no .sa file", dir)
 	}
 	s.needs, err = parse(s.text)
 	return s, err
@@ -318,7 +318,7 @@ func Add(dir, what, name string) (*Added, error) {
 		n.Name = root.needs[at].Name
 	}
 	if n.Name == "" {
-		n.Name = strings.ReplaceAll(strings.TrimPrefix(path.Base(n.Source), "attest-"), "-", "_")
+		n.Name = strings.ReplaceAll(strings.TrimPrefix(path.Base(n.Source), "saru-"), "-", "_")
 	}
 	if err := n.check(); err != nil {
 		return nil, err
@@ -376,7 +376,7 @@ func Add(dir, what, name string) (*Added, error) {
 func specs(files map[string]string) map[string]string {
 	out := map[string]string{}
 	for n, s := range files {
-		if path.Base(n) == "spec.pavo" {
+		if path.Base(n) == "spec.sa" {
 			out[n] = s
 		}
 	}

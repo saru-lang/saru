@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// The programs in skills/attest are proved as they stand there.
+// The programs in skills/saru are proved as they stand there.
 func TestLanguageExamples(t *testing.T) {
 	var text []byte
 	for _, name := range []string{"SKILL.md", "references/types.md"} {
-		b, err := os.ReadFile("../../skills/attest/" + name)
+		b, err := os.ReadFile("../../skills/saru/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -27,13 +27,13 @@ func TestLanguageExamples(t *testing.T) {
 		return ""
 	}
 	for _, files := range []map[string]string{
-		{"spec.pavo": find("const limit"), "a.pavo": find("impl sumAll")},
-		{"spec.pavo": find("use std.cmp"), "a.pavo": "use std.cmp\n" + find("struct Version")},
-		{"spec.pavo": find("interface Ordered")},
-		{"spec.pavo": find("interface Discount"), "a.pavo": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
-		{"spec.pavo": find("use std.slices"), "a.pavo": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
-		{"a.pavo": find("fn shorter")},
-		{"spec.pavo": find("type Queue"), "a.pavo": find("struct Queue")},
+		{"spec.sa": find("const limit"), "a.sa": find("impl sumAll")},
+		{"spec.sa": find("use std.cmp"), "a.sa": "use std.cmp\n" + find("struct Version")},
+		{"spec.sa": find("interface Ordered")},
+		{"spec.sa": find("interface Discount"), "a.sa": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
+		{"spec.sa": find("use std.slices"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
+		{"a.sa": find("fn shorter")},
+		{"spec.sa": find("type Queue"), "a.sa": find("struct Queue")},
 	} {
 		for _, d := range check(t, files).Diagnostics {
 			t.Error(d)

@@ -3,8 +3,8 @@ package verify
 import (
 	"math"
 
-	"github.com/saltbo/attest/pkg/core"
-	"github.com/saltbo/attest/pkg/kernel"
+	"github.com/saltbo/saru/pkg/core"
+	"github.com/saltbo/saru/pkg/kernel"
 )
 
 // Proofs know of an operation on floats only that it gives one result, so code

@@ -123,7 +123,7 @@ func TestHTTPS(t *testing.T) {
 	if err := os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Certificate[0]}), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(lib, "net", "secure.pavo")
+	file := filepath.Join(lib, "net", "secure.sa")
 	source, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestHTTPS(t *testing.T) {
 	if err := os.WriteFile(file, []byte(strings.Replace(string(source), of, roots, 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ATTEST_STD", lib)
+	t.Setenv("SARU_STD", lib)
 	fetch := tool(t, "../../examples/fetch")
 
 	body := make([]byte, 300000)

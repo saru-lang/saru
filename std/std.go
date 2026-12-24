@@ -10,26 +10,26 @@ import (
 	"strings"
 )
 
-//go:embed */*.pavo */*/*.pavo
+//go:embed */*.sa */*/*.sa
 var files embed.FS
 
 // Embedded says that the modules are those that come with the toolchain, which
-// its tests prove, and not those in the directory that ATTEST_STD names, for
+// its tests prove, and not those in the directory that SARU_STD names, for
 // whoever works on them.
-func Embedded() bool { return os.Getenv("ATTEST_STD") == "" }
+func Embedded() bool { return os.Getenv("SARU_STD") == "" }
 
 func source() fs.FS {
 	if Embedded() {
 		return files
 	}
-	return os.DirFS(os.Getenv("ATTEST_STD"))
+	return os.DirFS(os.Getenv("SARU_STD"))
 }
 
 // Modules lists the modules as use lines name them.
 func Modules() []string {
 	var out []string
 	fs.WalkDir(source(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && strings.HasSuffix(p, ".pavo") {
+		if err == nil && strings.HasSuffix(p, ".sa") {
 			if m := "std." + strings.ReplaceAll(path.Dir(p), "/", "."); !slices.Contains(out, m) {
 				out = append(out, m)
 			}
@@ -52,7 +52,7 @@ func Module(name string) map[string]string {
 	}
 	var out map[string]string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".pavo") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sa") {
 			continue
 		}
 		b, err := fs.ReadFile(from, path.Join(dir, e.Name()))

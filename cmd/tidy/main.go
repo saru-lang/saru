@@ -1,9 +1,9 @@
 // Command tidy takes out of a module of the standard library the steps of
 // proofs that are not needed, and then the lemmas that nothing uses.
 //
-//	go run ./cmd/tidy ATTEST std crypto/hmac [FUNCTION]
+//	go run ./cmd/tidy SARU std crypto/hmac [FUNCTION]
 //
-// ATTEST is the compiler to ask. A step goes if the function is still proved
+// SARU is the compiler to ask. A step goes if the function is still proved
 // without it, with little effort, so what is left is also quick to check.
 package main
 
@@ -41,14 +41,14 @@ type job struct {
 
 func main() {
 	if len(os.Args) < 4 {
-		fmt.Fprintln(os.Stderr, "usage: tidy ATTEST LIBRARY MODULE [FUNCTION]")
+		fmt.Fprintln(os.Stderr, "usage: tidy SARU LIBRARY MODULE [FUNCTION]")
 		os.Exit(2)
 	}
-	attest, lib, module := must(filepath.Abs(os.Args[1])), must(filepath.Abs(os.Args[2])), os.Args[3]
+	saru, lib, module := must(filepath.Abs(os.Args[1])), must(filepath.Abs(os.Args[2])), os.Args[3]
 	var jobs []*job
 	files := map[string][]string{}
-	for _, f := range must(filepath.Glob(filepath.Join(lib, module, "*.pavo"))) {
-		if filepath.Base(f) == "spec.pavo" {
+	for _, f := range must(filepath.Glob(filepath.Join(lib, module, "*.sa"))) {
+		if filepath.Base(f) == "spec.sa" {
 			continue
 		}
 		files[f] = strings.Split(string(must(os.ReadFile(f))), "\n")
@@ -66,7 +66,7 @@ func main() {
 			defer os.RemoveAll(dir)
 			check(os.CopyFS(filepath.Join(dir, "std"), os.DirFS(lib)))
 			for j := range work {
-				w := &worker{attest: attest, dir: dir, lib: lib, module: module, files: files}
+				w := &worker{saru: saru, dir: dir, lib: lib, module: module, files: files}
 				w.tidy(j)
 			}
 		})
@@ -133,11 +133,11 @@ func functions(file string, lines []string) (jobs []*job) {
 }
 
 type worker struct {
-	attest, dir, lib, module string
-	files                    map[string][]string
-	allowed                  float64 // seconds that slow claims took at first
-	quick                    bool
-	limit                    time.Duration
+	saru, dir, lib, module string
+	files                  map[string][]string
+	allowed                float64 // seconds that slow claims took at first
+	quick                  bool
+	limit                  time.Duration
 }
 
 // proved says whether the function is proved when its lines are these.
@@ -156,8 +156,8 @@ func (w *worker) ask(j *job) (bool, float64) {
 	if w.quick {
 		args = append(args, "--quick")
 	}
-	c := exec.CommandContext(ctx, w.attest, append(args, "std."+strings.ReplaceAll(w.module, "/", "."))...)
-	c.Env = append(os.Environ(), "ATTEST_STD="+filepath.Join(w.dir, "std"), "HOME="+w.dir, "GOMAXPROCS=2")
+	c := exec.CommandContext(ctx, w.saru, append(args, "std."+strings.ReplaceAll(w.module, "/", "."))...)
+	c.Env = append(os.Environ(), "SARU_STD="+filepath.Join(w.dir, "std"), "HOME="+w.dir, "GOMAXPROCS=2")
 	out, _ := c.CombinedOutput()
 	took := 0.0
 	for _, m := range slow.FindAllStringSubmatch(string(out), -1) {
@@ -348,14 +348,14 @@ func unused(lib, dir string) bool {
 		root = filepath.Dir(lib) // the examples use lemmas too
 	}
 	check(filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil && strings.HasSuffix(p, ".pavo") {
+		if err == nil && strings.HasSuffix(p, ".sa") {
 			texts[p] = strings.Split(string(must(os.ReadFile(p))), "\n")
 		}
 		return err
 	}))
 	found := false
 	for p, lines := range texts {
-		if filepath.Dir(p) != dir || filepath.Base(p) == "spec.pavo" {
+		if filepath.Dir(p) != dir || filepath.Base(p) == "spec.sa" {
 			continue
 		}
 		for i := 0; i < len(lines); i++ {

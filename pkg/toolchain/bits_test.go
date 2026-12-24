@@ -5,9 +5,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/saltbo/attest/pkg/frontend"
-	"github.com/saltbo/attest/pkg/interp"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/frontend"
+	"github.com/saltbo/saru/pkg/interp"
+	"github.com/saltbo/saru/std"
 )
 
 const mixed = `
@@ -133,11 +133,11 @@ impl longs(xs: List[int]) -> List[int]:
 
 // The operators on bits do what the defs of std.math.bits say.
 func TestBitsMeanWhatTheyAreSaidTo(t *testing.T) {
-	spec, err := os.ReadFile("../../std/math/bits/spec.pavo")
+	spec, err := os.ReadFile("../../std/math/bits/spec.sa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.pavo": string(spec) + `
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": string(spec) + `
 law operators(a: int, b: int, n: int):
     require both(a, b) == (a & b) and either(a, b) == (a | b) and differ(a, b) == (a ^ b)
     require a << n == a * two(n) and a >> n == a // two(n)

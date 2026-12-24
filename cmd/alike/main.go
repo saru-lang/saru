@@ -44,7 +44,7 @@ func init() {
 
 func read(root string) (items []*item) {
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Ext(path) != ".pavo" {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".sa" {
 			return err
 		}
 		text, err := os.ReadFile(path)

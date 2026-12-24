@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saltbo/attest/pkg/packages"
-	"github.com/saltbo/attest/std"
+	"github.com/saltbo/saru/pkg/packages"
+	"github.com/saltbo/saru/std"
 )
 
 // forge stands for the servers that have the repositories of packages.
@@ -19,7 +19,7 @@ type forge struct {
 
 func newForge(t *testing.T) *forge {
 	f := &forge{t, t.TempDir()}
-	t.Setenv("ATTEST_PACKAGES", t.TempDir())
+	t.Setenv("SARU_PACKAGES", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+f.dir+"/.insteadOf")
@@ -101,29 +101,29 @@ impl four(n: int) -> int:
 
 func TestPackages(t *testing.T) {
 	f := newForge(t)
-	f.release("example.com/ann/num", "1.0.0", map[string]string{"spec.pavo": twiceSpec, "num.pavo": twiceImpl})
-	dir := write(t, map[string]string{"spec.pavo": useTwice, "a.pavo": useImpl})
+	f.release("example.com/ann/num", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": twiceImpl})
+	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
 	if a := add(t, dir, "example.com/ann/num", ""); a.Version != "1.0.0" || a.Old != "" {
 		t.Fatalf("%+v", a)
 	}
 	accept(t, dir)
 
 	// New code under the old specs.
-	f.release("example.com/ann/num", "1.1.0", map[string]string{"num.pavo": strings.Replace(twiceImpl, "n + n", "2 * n", 1)})
+	f.release("example.com/ann/num", "1.1.0", map[string]string{"num.sa": strings.Replace(twiceImpl, "n + n", "2 * n", 1)})
 	if a := add(t, dir, "example.com/ann/num", ""); a.Version != "1.1.0" || a.Old != "1.0.0" || !a.SameSpecs {
 		t.Fatalf("%+v", a)
 	}
 	accept(t, dir)
 
 	// Another spec.
-	f.release("example.com/ann/num", "1.2.0", map[string]string{"spec.pavo": strings.Replace(twiceSpec, "2 * n", "n + n", 1)})
+	f.release("example.com/ann/num", "1.2.0", map[string]string{"spec.sa": strings.Replace(twiceSpec, "2 * n", "n + n", 1)})
 	if a := add(t, dir, "example.com/ann/num@1.2.0", ""); a.SameSpecs {
 		t.Fatalf("%+v", a)
 	}
 	accept(t, dir)
 
 	// A version whose code is wrong is refused, whoever says that it is proved.
-	f.release("example.com/ann/num", "1.3.0", map[string]string{"num.pavo": strings.Replace(twiceImpl, "n + n", "n", 1)})
+	f.release("example.com/ann/num", "1.3.0", map[string]string{"num.sa": strings.Replace(twiceImpl, "n + n", "n", 1)})
 	add(t, dir, "example.com/ann/num", "")
 	if r, err := Check(dir); err != nil || r.OK || !strings.HasPrefix(r.Diagnostics[0].Pos.File, "example.com/ann/num@1.3.0/") {
 		t.Errorf("wrong code in a package passes: %v %+v", err, r)
@@ -133,21 +133,21 @@ func TestPackages(t *testing.T) {
 // A version is what it was when somebody chose it.
 func TestMovedVersionIsRefused(t *testing.T) {
 	f := newForge(t)
-	f.release("example.com/ann/num", "1.0.0", map[string]string{"spec.pavo": twiceSpec, "num.pavo": twiceImpl})
-	dir := write(t, map[string]string{"spec.pavo": useTwice, "a.pavo": useImpl})
+	f.release("example.com/ann/num", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": twiceImpl})
+	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
 	add(t, dir, "example.com/ann/num", "")
-	f.release("example.com/ann/num", "1.0.0", map[string]string{"num.pavo": twiceImpl + "\n"})
+	f.release("example.com/ann/num", "1.0.0", map[string]string{"num.sa": twiceImpl + "\n"})
 	accept(t, dir)
 
 	// Damage in the store heals, and a version that moved does not pass.
-	stored := filepath.Join(os.Getenv("ATTEST_PACKAGES"), "example.com/ann/num@1.0.0/num.pavo")
+	stored := filepath.Join(os.Getenv("SARU_PACKAGES"), "example.com/ann/num@1.0.0/num.sa")
 	if err := os.WriteFile(stored, []byte("damaged"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Check(dir); err == nil || !strings.Contains(err.Error(), "is not what attest.deps promises") {
+	if _, err := Check(dir); err == nil || !strings.Contains(err.Error(), "is not what saru.deps promises") {
 		t.Errorf("a version that moved passes: %v", err)
 	}
-	f.release("example.com/ann/num", "1.0.0", map[string]string{"num.pavo": twiceImpl})
+	f.release("example.com/ann/num", "1.0.0", map[string]string{"num.sa": twiceImpl})
 	accept(t, dir)
 }
 
@@ -156,10 +156,10 @@ func TestMovedVersionIsRefused(t *testing.T) {
 func TestPackagesOfPackages(t *testing.T) {
 	f := newForge(t)
 	base := func(n string) map[string]string {
-		return map[string]string{"spec.pavo": `fn step() -> int:
+		return map[string]string{"spec.sa": `fn step() -> int:
     return ` + n + `
 type Mark(at: int)
-`, "text/spec.pavo": `fn mine() -> int:
+`, "text/spec.sa": `fn mine() -> int:
     return ` + n + "\n"}
 	}
 	f.release("example.com/bob/base", "1.0.0", base("1"))
@@ -168,7 +168,7 @@ type Mark(at: int)
 	user := func(name, version string) {
 		// Its module text has names of its own next to those of base.text.
 		dir := write(t, map[string]string{
-			"spec.pavo": `use base
+			"spec.sa": `use base
 use text
 use deep
 fn value() -> int:
@@ -176,17 +176,17 @@ fn value() -> int:
 fn mark() -> base.Mark:
     return base.Mark(1)
 `,
-			"text/spec.pavo": `fn own() -> int:
+			"text/spec.sa": `fn own() -> int:
     return 7
 `,
-			"deep/spec.pavo": `use base.text
+			"deep/spec.sa": `use base.text
 fn value() -> int:
     return 1000000 * text.mine()
 `,
 		})
 		add(t, dir, "example.com/bob/base@"+version, "")
 		files := map[string]string{}
-		for _, n := range []string{"spec.pavo", "text/spec.pavo", "deep/spec.pavo", packages.Manifest} {
+		for _, n := range []string{"spec.sa", "text/spec.sa", "deep/spec.sa", packages.Manifest} {
 			b, err := os.ReadFile(filepath.Join(dir, n))
 			if err != nil {
 				t.Fatal(err)
@@ -199,14 +199,14 @@ fn value() -> int:
 	user("mid", "1.4.0")
 	user("new", "2.0.0")
 	dir := write(t, map[string]string{
-		"spec.pavo": `use far
+		"spec.sa": `use far
 use mid
 use new
 use std.strconv
 law values():
     ensure far.value() == 14001407 and mid.value() == 14001407 and new.value() == 2000207 and far.mark() == mid.mark() and strconv.intText(7) == "7"
 `,
-		"a.pavo": `proof values():
+		"a.sa": `proof values():
     pass
 `,
 	})
@@ -217,17 +217,17 @@ law values():
 }
 
 func TestPackageOnThisMachine(t *testing.T) {
-	t.Setenv("ATTEST_PACKAGES", t.TempDir())
+	t.Setenv("SARU_PACKAGES", t.TempDir())
 	home := t.TempDir()
 	put(t, home, map[string]string{
-		"num/spec.pavo": twiceSpec, "num/num.pavo": twiceImpl,
-		"more/spec.pavo": strings.Replace(useTwice, "fn four", "fn much", 1), "more/more.pavo": strings.ReplaceAll(useImpl, "four", "much"),
-		"app/spec.pavo": useTwice + `use more
+		"num/spec.sa": twiceSpec, "num/num.sa": twiceImpl,
+		"more/spec.sa": strings.Replace(useTwice, "fn four", "fn much", 1), "more/more.sa": strings.ReplaceAll(useImpl, "four", "much"),
+		"app/spec.sa": useTwice + `use more
 law same(n: int):
     require 0 <= n <= 100
     ensure four(n) == more.much(n)
 `,
-		"app/a.pavo": useImpl + `proof same(n: int):
+		"app/a.sa": useImpl + `proof same(n: int):
     pass
 `,
 	})
@@ -239,9 +239,9 @@ law same(n: int):
 
 func TestBadPackagesAreRefused(t *testing.T) {
 	f := newForge(t)
-	good := map[string]string{"spec.pavo": twiceSpec}
+	good := map[string]string{"spec.sa": twiceSpec}
 	f.release("example.com/ann/num", "1.0.0", good)
-	f.release("example.com/ann/local", "1.0.0", map[string]string{"spec.pavo": twiceSpec, packages.Manifest: "num = ../num\n"})
+	f.release("example.com/ann/local", "1.0.0", map[string]string{"spec.sa": twiceSpec, packages.Manifest: "num = ../num\n"})
 	f.release("example.com/ann/empty", "1.0.0", map[string]string{"README.md": "nothing"})
 	zero := "sha256:" + strings.Repeat("0", 64)
 	for name, c := range map[string]struct{ deps, want string }{
@@ -257,14 +257,14 @@ func TestBadPackagesAreRefused(t *testing.T) {
 		"a directory":      {"mine = ../num", "names both"},
 		"not here":         {"num = ../nowhere", "no such file"},
 	} {
-		dir := write(t, map[string]string{"spec.pavo": twiceSpec, "mine/spec.pavo": twiceSpec})
+		dir := write(t, map[string]string{"spec.sa": twiceSpec, "mine/spec.sa": twiceSpec})
 		put(t, filepath.Join(dir, "../num"), good)
 		put(t, dir, map[string]string{packages.Manifest: c.deps + "\n"})
 		if _, err := Check(dir); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	dir := write(t, map[string]string{"spec.pavo": twiceSpec})
+	dir := write(t, map[string]string{"spec.sa": twiceSpec})
 	for _, what := range []string{"example.com/ann/local", "example.com/ann/empty", "example.com/ann/nothing", "example.com/ann/num@1", "num"} {
 		if _, err := packages.Add(dir, what, ""); err == nil {
 			t.Errorf("%s was added", what)
@@ -279,13 +279,13 @@ func TestBadPackagesAreRefused(t *testing.T) {
 func TestInternalModules(t *testing.T) {
 	f := newForge(t)
 	f.release("example.com/ann/num", "1.0.0", map[string]string{
-		"spec.pavo": twiceSpec, "num.pavo": "use internal.sums\nimpl twice(n: int) -> int:\n    return sums.both(n, n)\n",
-		"internal/sums/spec.pavo": "fn both(a: int, b: int) -> int:\n    require -1000 <= a <= 1000 and -1000 <= b <= 1000\n    return a + b\n",
+		"spec.sa": twiceSpec, "num.sa": "use internal.sums\nimpl twice(n: int) -> int:\n    return sums.both(n, n)\n",
+		"internal/sums/spec.sa": "fn both(a: int, b: int) -> int:\n    require -1000 <= a <= 1000 and -1000 <= b <= 1000\n    return a + b\n",
 	})
-	dir := write(t, map[string]string{"spec.pavo": useTwice, "a.pavo": useImpl})
+	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
 	add(t, dir, "example.com/ann/num", "")
 	accept(t, dir)
-	put(t, dir, map[string]string{"b.pavo": "use num.internal.sums\nfn three() -> int:\n    return sums.both(1, 2)\n"})
+	put(t, dir, map[string]string{"b.sa": "use num.internal.sums\nfn three() -> int:\n    return sums.both(1, 2)\n"})
 	if r, err := Check(dir); err != nil || r.OK || r.Diagnostics[0].Code != "internal" {
 		t.Errorf("another package uses an internal module: %v %+v", err, r)
 	}
@@ -298,10 +298,10 @@ fn stop(code: int):
     gone = syscall.exit(code)
 `
 	for name, files := range map[string]map[string]string{
-		"a directory std":  {"a.pavo": "use std.evil\n", "std/evil/e.pavo": steal},
-		"its own syscall":  {"a.pavo": "use std.syscall\n", "std/syscall/s.pavo": "extern fn exit(code: int) -> int\n"},
-		"a module syscall": {"a.pavo": "use syscall\n", "syscall/s.pavo": "extern fn exit(code: int) -> int\n"},
-		"what std keeps":   {"a.pavo": "use std.internal.modular\n"},
+		"a directory std":  {"a.sa": "use std.evil\n", "std/evil/e.sa": steal},
+		"its own syscall":  {"a.sa": "use std.syscall\n", "std/syscall/s.sa": "extern fn exit(code: int) -> int\n"},
+		"a module syscall": {"a.sa": "use syscall\n", "syscall/s.sa": "extern fn exit(code: int) -> int\n"},
+		"what std keeps":   {"a.sa": "use std.internal.modular\n"},
 	} {
 		if r := check(t, files); r.OK {
 			t.Errorf("%s is accepted", name)
@@ -336,17 +336,17 @@ func TestStdByName(t *testing.T) {
 		t.Error("found a module that does not exist")
 	}
 	dir := t.TempDir()
-	t.Setenv("ATTEST_STD", dir)
+	t.Setenv("SARU_STD", dir)
 	if err := os.MkdirAll(filepath.Join(dir, "time"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "time", "time.pavo"), []byte(`fn one() -> int:
+	if err := os.WriteFile(filepath.Join(dir, "time", "time.sa"), []byte(`fn one() -> int:
     ensure result == 1
     return 2
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if r, err := Check("std.time"); err != nil || r.OK {
-		t.Error("the library in ATTEST_STD is not the one that is checked", err)
+		t.Error("the library in SARU_STD is not the one that is checked", err)
 	}
 }

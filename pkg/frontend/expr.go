@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/saltbo/attest/pkg/core"
+	"github.com/saltbo/saru/pkg/core"
 )
 
 func number(pos core.Pos, n int64) *core.Expr {
