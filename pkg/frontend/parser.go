@@ -323,8 +323,11 @@ func (p *parser) typ() *core.Type {
 		core.Fail(t.pos, "syntax", "%s says how a value is stored, which is for a struct or an impl to say", t.text)
 	case t.text == "view":
 		v := p.typ()
+		if v.Kind == core.Named {
+			return &core.Type{Kind: core.Lent, Elem: v}
+		}
 		if v.Kind != core.Vec {
-			core.Fail(t.pos, "reference", "view takes a list, as in view List[int]")
+			core.Fail(t.pos, "reference", "view takes a list or a declared type, as in view List[int]")
 		}
 		return &core.Type{Kind: core.Slice, Elem: v.Elem}
 	case t.text == "u8" || t.text == "u16" || t.text == "u32" || t.text == "u64":
@@ -353,6 +356,8 @@ func meant(t *core.Type) *core.Type {
 		return nil
 	case t.IsInt():
 		return integer
+	case t.Kind == core.Lent:
+		return meant(t.Elem)
 	case t.IsSeq():
 		return &core.Type{Kind: core.List, Elem: meant(t.Elem)}
 	case t.Kind == core.Named && builtinTypes[t.Name] != nil:

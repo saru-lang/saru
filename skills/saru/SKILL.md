@@ -146,7 +146,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another task, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
-- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.
+- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
 - `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
 
 ## Failures
@@ -216,9 +216,9 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
     return b
 ```
 
-- `xs[a:b]` is a view and copies nothing. Views can be stored and returned. Using one after what it points into has changed or is gone is an error when compiling.
+- `xs[a:b]` is a view and copies nothing. `view Tree` is a view of one value of a declared type, whose fields, methods and `match` work as those of the value do, and in generic code `view T` serves any type. Views can be stored and returned, as in `Option[view Tree]` or `List[view Tree]`. The promise of such an `impl` says `Tree`. Using one after what it points into has changed or is gone is an error when compiling.
 - `from a, b` says which parameters a returned view may point into. It is needed only when there is more than one candidate.
-- A part cannot be moved out of its owner; use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
+- A part cannot be moved out of its owner. A function that finds one returns a view of it; to own it, use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
 - A call that changes an argument stands alone, as in `x = next(mut state)` or `x = try next(mut state)`.
 
 ## Commands

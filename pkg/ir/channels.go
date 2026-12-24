@@ -147,7 +147,9 @@ func (l *lowering) ends(what string, all bool, t *core.Type, v []*Value, do func
 		}
 	}
 	switch {
-	case t.Kind == core.Task || !l.prog.Ends(t) || t.Kind == core.Slice && !all:
+	case t.Kind == core.Task || !l.prog.Ends(t) || t.IsView() && !all:
+	case t.Kind == core.Lent:
+		l.ends(what, all, t.Elem, v, do)
 	case t.IsEnd():
 		do(l, t, v[0])
 	case t.IsSeq():

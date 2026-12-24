@@ -315,6 +315,10 @@ func (l *lowering) place(e *core.Expr) place {
 	switch e.Kind {
 	case core.Var:
 		return place{t: e.Type, vars: l.frame.vars[e.Name], frozen: l.frozen[e.Name]}
+	case core.Shown:
+		p := l.place(e.Args[0])
+		p.t = e.Type
+		return p
 	case core.Field:
 		p := l.place(e.Args[0])
 		words := l.shape(e.Args[0].Type).fields[e.Variant][e.Index]
@@ -358,7 +362,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 			return l.clone(&core.Type{Kind: core.Slice, Elem: &core.Type{Kind: core.U8}}, out, true)
 		}
 		return out
-	case core.Var, core.Field, core.Index:
+	case core.Var, core.Field, core.Index, core.Shown:
 		return l.get(l.place(e))
 	case core.Borrow:
 		vs := l.value(e.Args[0])
@@ -883,6 +887,14 @@ func (l *lowering) match(s *core.Stmt) {
 }
 
 func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
+
+// seen gives the type of what a view shows, and any other type as it is.
+func seen(t *core.Type) *core.Type {
+	if t.Kind == core.Lent {
+		return t.Elem
+	}
+	return t
+}
 
 // inline says whether a call of f is best replaced by its code.
 func (l *lowering) inline(f *core.Fn) bool {
@@ -1580,7 +1592,7 @@ func (l *lowering) flat(t *core.Type) bool {
 // equal goes to yes or no, by whether two values are equal. Their types may
 // store them differently, as [i64] and bytes do.
 func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
-	switch {
+	switch t, u = seen(t), seen(u); {
 	case scalar(t):
 		l.branch(l.op(Eq, v[0], w[0]), yes, no)
 	case t.IsSeq():
@@ -1643,7 +1655,7 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 		h = l.op(Mul, l.op(Xor, h, x), l.num(-0x61C8864680B583EB))
 		return l.op(Xor, h, l.op(Shr, h, l.num(32)))
 	}
-	switch {
+	switch t = seen(t); {
 	case scalar(t):
 		return mix(h, v[0])
 	case t.IsSeq() && l.flat(t.Elem):

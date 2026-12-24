@@ -166,6 +166,9 @@ func (c *checker) in(at context, run func()) {
 
 // resolve gives a type written in the program text its meaning.
 func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
+	if t.Kind == core.Lent {
+		return c.lent(c.resolve(pos, t.Elem, machine), machine)
+	}
 	if t.Elem != nil {
 		return &core.Type{Kind: t.Kind, Elem: c.resolve(pos, t.Elem, machine)}
 	}
@@ -225,6 +228,20 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		return out
 	}
 	return c.instance(pos, e, args, machine)
+}
+
+// lent gives the type of a view of a value of type t. What holds no memory is
+// copied as fast as looked at, and proofs know nothing of views.
+func (c *checker) lent(t *core.Type, machine bool) *core.Type {
+	switch {
+	case !machine:
+		return t
+	case t.Kind == core.Vec:
+		return &core.Type{Kind: core.Slice, Elem: t.Elem}
+	case t.Kind == core.Named:
+		return &core.Type{Kind: core.Lent, Elem: t}
+	}
+	return t
 }
 
 // unnamed gives what a type stands for if it is another name, with its type
@@ -519,12 +536,22 @@ func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core
 			c.unify(at, u, found, solved)
 			return
 		}
+		if found.Kind == core.Lent {
+			found = found.Elem
+		}
 		m := c.made[found.Name]
 		if found.Kind == core.Named && len(t.Args) == len(m.args) {
 			for i := range t.Args {
 				c.unify(at, t.Args[i], m.args[i], solved)
 			}
 		}
+		return
+	}
+	if t.Kind == core.Lent && found.Kind != core.Lent {
+		if found.Kind == core.Slice {
+			found = &core.Type{Kind: core.Vec, Elem: found.Elem}
+		}
+		c.unify(at, t.Elem, found, solved)
 		return
 	}
 	if t.Elem != nil && found.Elem != nil {
@@ -645,7 +672,7 @@ func (c *checker) typeOf(x *core.Expr, machine bool) *core.Type {
 		return c.raw(x).Type
 	}
 	if x.Kind == core.Borrow {
-		return c.place(x.Args[0]).Type
+		return c.spot(x.Args[0]).Type
 	}
 	if x.Kind == core.Text {
 		return ownBytes

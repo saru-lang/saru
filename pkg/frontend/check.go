@@ -104,6 +104,8 @@ type checker struct {
 	declared []string
 	done     bool
 	top      bool
+	// looks says that a view does as well as the value that is wanted.
+	looks bool
 	// hoisted holds the values that the statement at hand needs a place for.
 	hoisted []*core.Stmt
 	loops   []*loop
@@ -257,9 +259,10 @@ func (c *checker) signature(f *core.Fn, t *fnDecl) {
 	c.tasks(f)
 	c.prog.AddFn(f)
 	if !c.prog.Views(f.Result) {
-		if len(f.From) > 0 {
+		if len(f.From) > 0 && !f.Instance { // a view of a number is the number
 			core.Fail(f.Pos, "reference", "%s returns no view, so there is no from", f.Name)
 		}
+		f.From = nil
 		return
 	}
 	var from []string
@@ -371,6 +374,9 @@ func (c *checker) stands(t *core.Type) *core.Type {
 			c.modelNow(m, d, t)
 		}
 		return d.Model.Type
+	}
+	if t.Kind == core.Lent {
+		return c.stands(t.Elem)
 	}
 	if c.carries(t) {
 		return c.prog.Meaning(t).Type
@@ -1041,7 +1047,10 @@ func (c *checker) match(s *core.Stmt) {
 			core.Fail(s.Pos, "moved", "match take needs a variable that holds the value")
 		}
 		s.Expr = c.value(s.Expr, nil)
-		t = s.Expr.Type
+		if t = s.Expr.Type; t.Kind == core.Lent {
+			s.Take, s.Expr = false, behind(s.Expr) // the parts stay where they are
+			t = t.Elem
+		}
 	} else if c.proof {
 		s.Expr = c.ghost(s.Expr, nil)
 		t = s.Expr.Type
@@ -1204,7 +1213,7 @@ func (c *checker) assign(s *core.Stmt) {
 		}
 		return
 	}
-	s.Place = c.place(s.Place)
+	s.Place = c.spot(s.Place)
 	c.changes(s.Place)
 	s.Expr = c.outermost(s.Expr, s.Place.Type)
 	s.DropOld = c.prog.Owns(s.Place.Type)
@@ -1279,6 +1288,9 @@ func (c *checker) changes(e *core.Expr) {
 	c.writable(root, c.byID(root.Name))
 	for at := e; at != root; at = at.Args[0] {
 		in := at.Args[0]
+		if at.Kind == core.Shown {
+			core.Fail(e.Pos, "immutable", "a view is only for reading")
+		}
 		if in.Type.Kind == core.Slice && !(in == root && c.byID(root.Name).mode == core.MutRef) {
 			core.Fail(e.Pos, "immutable", "a view is only for reading")
 		}

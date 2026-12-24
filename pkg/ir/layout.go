@@ -45,6 +45,8 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8}
 	case core.Vec:
 		s.sizes = []int{8, 8, 8}
+	case core.Lent:
+		*s = *l.shape(t.Elem)
 	case core.Task, core.Sender, core.Receiver:
 		s.sizes = []int{8}
 	case core.Named:

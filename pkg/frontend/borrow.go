@@ -153,7 +153,7 @@ func (t *tracker) local(name string) core.Param { return t.fn.Locals[name] }
 func (t *tracker) storage(e *core.Expr) sources {
 	switch e.Kind {
 	case core.Var:
-		if e.Type.Kind == core.Slice {
+		if e.Type.IsView() {
 			return t.views[e.Name]
 		}
 		if b, ok := t.base[e.Name]; ok {
@@ -161,15 +161,17 @@ func (t *tracker) storage(e *core.Expr) sources {
 		}
 		return sources{{e.Name, ""}: true}
 	case core.Field:
-		if e.Type.Kind == core.Slice {
+		if e.Type.IsView() {
 			return t.held(e)
 		}
 		return t.storage(e.Args[0]).into(t.part(e))
 	case core.Index:
-		if e.Type.Kind == core.Slice {
+		if e.Type.IsView() {
 			return t.held(e)
 		}
 		return t.storage(e.Args[0]).into("*")
+	case core.Shown:
+		return t.held(e.Args[0])
 	}
 	return t.held(e)
 }
@@ -185,7 +187,7 @@ func (t *tracker) part(e *core.Expr) string {
 
 // cell gives the memory that a place itself takes, even when it holds a view.
 func (t *tracker) cell(e *core.Expr) sources {
-	if e.Type.Kind == core.Slice {
+	if e.Type.IsView() {
 		switch e.Kind {
 		case core.Var:
 			if t.local(e.Name).Mode == core.MutRef {
@@ -207,6 +209,8 @@ func (t *tracker) held(e *core.Expr) sources {
 		return nil
 	}
 	switch e.Kind {
+	case core.Shown:
+		return t.held(e.Args[0])
 	case core.Var, core.Field, core.Index:
 		n := core.Root(e).Name
 		out := t.views[n]
@@ -442,7 +446,7 @@ func (t *tracker) unknown(of *core.Type) (names []string, sure bool) {
 			return
 		}
 		seen[ty.String()] = true
-		sure = sure || ty.Kind == core.Slice && ty != of
+		sure = sure || ty.IsView() && ty != of
 		visit(ty.Elem)
 		if ty.Kind != core.Named {
 			return
@@ -590,7 +594,7 @@ func (t *tracker) match(s *core.Stmt, inner map[string]bool) bool {
 			if t.prog.Views(p.Type) {
 				arm.views[n] = held
 			}
-			if p.Mode == core.Ref && p.Type.Kind != core.Slice {
+			if p.Mode == core.Ref && !p.Type.IsView() {
 				arm.base[n] = storage.into(fmt.Sprintf("%d:%d", a.Variant, i))
 			}
 		}
