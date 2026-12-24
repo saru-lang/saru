@@ -231,11 +231,11 @@ func (b *builder) gathered(v *Value, parts []*Value, order map[*Value]int) {
 		}
 		loads[at/8] = p
 	}
-	base, first := address(loads[0])
+	base, first := address(loads[0], 0)
 	last := loads[0]
 	up, down := true, true
 	for i, p := range loads {
-		terms, off := address(p)
+		terms, off := address(p, 0)
 		if p.Mem != loads[0].Mem || !slices.Equal(terms, base) {
 			return
 		}
@@ -258,8 +258,9 @@ func (b *builder) gathered(v *Value, parts []*Value, order map[*Value]int) {
 	v.Op, v.Args, v.Size = Rev, []*Value{last}, n
 }
 
-// address splits the address that v loads from into terms and a distance.
-func address(v *Value) (terms []*Value, off int64) {
+// address splits an address, which is argument at of v, into terms and a
+// distance.
+func address(v *Value, at int) (terms []*Value, off int64) {
 	off = v.Imm
 	var split func(a *Value)
 	split = func(a *Value) {
@@ -273,7 +274,111 @@ func address(v *Value) (terms []*Value, off int64) {
 			terms = append(terms, a)
 		}
 	}
-	split(v.Args[0])
+	split(v.Args[at])
 	slices.SortFunc(terms, func(p, q *Value) int { return p.ID - q.ID })
 	return terms, off
+}
+
+// scatter writes the bytes of a number in one go when they lie side by side.
+func (b *builder) scatter() {
+	b.sweep()
+	for _, x := range b.Blocks {
+		b.cur = x
+		old := x.Values
+		x.Values = nil
+		var run []*Value
+		flush := func() {
+			for len(run) > 0 {
+				n := 8
+				for n > 1 && !b.scattered(run, n) {
+					n /= 2
+				}
+				run = run[n:]
+			}
+		}
+		for _, v := range old {
+			// Between the stores there is nothing that looks at memory.
+			single := v.Op == Store && v.Size == 1 && len(v.Args) == 2
+			if !single && (v.Acts() || v.ordered() || v.Op == Load || v.Mem != nil) {
+				flush()
+			}
+			x.Values = append(x.Values, v)
+			if single {
+				run = append(run, v)
+			}
+		}
+		flush()
+	}
+	b.cur = nil
+	b.rewrite()
+	b.sweep()
+}
+
+// byteOf says that a byte that is stored is the one of w that begins at bit.
+func byteOf(v *Value) (w *Value, bit int64) {
+	for {
+		switch {
+		case v.Op == And && v.Args[1].Op == Const && v.Args[1].Imm&(0xff<<uint(bit)) == 0xff<<uint(bit) && bit <= 48:
+			v = v.Args[0]
+		case v.Op == Shr && v.Size == 0 && v.Args[1].Op == Const && v.Args[1].Imm%8 == 0 && bit+v.Args[1].Imm < 64:
+			v, bit = v.Args[0], bit+v.Args[1].Imm
+		default:
+			return v, bit
+		}
+	}
+}
+
+// scattered joins the first n stores of run into one, if it can.
+func (b *builder) scattered(run []*Value, n int) bool {
+	if len(run) < n {
+		return false
+	}
+	base, first := address(run[0], 1)
+	of, bit := byteOf(run[0].Args[0])
+	known := uint64(0)
+	up, down, fixed := true, true, true
+	for i, v := range run[:n] {
+		terms, off := address(v, 1)
+		if !slices.Equal(terms, base) || off != first+int64(i) {
+			return false
+		}
+		if v.Args[0].Op == Const {
+			known |= uint64(v.Args[0].Imm&0xff) << uint(8*i)
+		} else {
+			fixed = false
+		}
+		w, at := byteOf(v.Args[0])
+		up = up && w == of && at == bit+int64(8*i)
+		down = down && w == of && at == bit-int64(8*i)
+	}
+	if run[0].Imm%int64(n) != 0 || !fixed && !up && !down {
+		return false
+	}
+	// The last one becomes the store of all, and what it needs goes before it.
+	last := run[n-1]
+	at := slices.Index(b.cur.Values, last)
+	rest := slices.Clone(b.cur.Values[at:])
+	b.cur.Values = b.cur.Values[:at]
+	x := of
+	switch {
+	case fixed:
+		x = b.num(int64(known))
+	case !up:
+		bit -= int64(8 * (n - 1))
+		fallthrough
+	default:
+		if bit > 0 {
+			x = b.emit(Shr, 0, of, b.num(bit))
+		}
+		if !up {
+			x = b.emit(Rev, 0, x)
+			x.Size = n
+		}
+	}
+	last.Args, last.Imm, last.Size = []*Value{x, run[0].Args[1]}, run[0].Imm, n
+	b.cur.Values = append(b.cur.Values, rest...)
+	for _, v := range run[:n-1] {
+		v.same = last
+	}
+	return true
 }

@@ -24,6 +24,7 @@ func Optimize(f *Func, limits Limits) {
 	b.renumber()
 	b.clean()
 	b.gather()
+	b.scatter()
 	b.narrow()
 	b.combine()
 	if limits.Loose {
