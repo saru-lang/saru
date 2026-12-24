@@ -12,6 +12,13 @@ func value(t *Term) any {
 	list := func(i int) []int64 { return value(t.Args[i]).([]int64) }
 	truth := func(i int) bool { return value(t.Args[i]).(bool) }
 	switch t.Op {
+	case OpForall: // the statements made here hold for all large numbers
+		for i := int64(-40); i <= 40; i++ {
+			if !value(t.Args[1].Subst(map[string]*Term{"#1": Num(i)})).(bool) {
+				return false
+			}
+		}
+		return true
 	case OpNum:
 		return t.Num.Int64()
 	case OpTrue, OpFalse:
@@ -156,7 +163,8 @@ func TestRulesAreTrue(t *testing.T) {
 	r := maker{rand.New(rand.NewSource(1))}
 	env := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}
 	facts := map[Rule]int{}
-	for range 60000 {
+	k := Var("#1", Int)
+	for round := range 60000 {
 		n, l, m := r.number(4), r.list(4), r.list(4)
 		steps := []*Step{
 			{Rule: IteCases, Terms: []*Term{n}}, {Rule: DivMod, Terms: []*Term{n}}, {Rule: ListRead, Terms: []*Term{n}},
@@ -169,7 +177,12 @@ func TestRulesAreTrue(t *testing.T) {
 			{Rule: Regroup, Terms: []*Term{Concat(Concat(l, m), l), Concat(l, Concat(m, l))}},
 			{Rule: Congruence, Hyps: []int{-1, -1}, Terms: []*Term{At(l, n), At(l, r.number(2))}},
 			{Rule: Congruence, Hyps: []int{-1, -1, -1}, Terms: []*Term{Slice(l, n, Num(3)), Slice(l, r.number(2), Num(3))}},
+			{Rule: Compute, Terms: []*Term{n}}, {Rule: Compute, Terms: []*Term{l}}, {Rule: Compute, Terms: []*Term{r.truth(4)}},
 			{Rule: Decide, Terms: []*Term{n, Num(2)}},
+		}
+		if round%10 == 0 {
+			steps = append(steps, &Step{Rule: Compute, Terms: []*Term{
+				Forall(k, Or(Lt(k, r.number(1)), Le(r.number(2), k), Le(r.number(1), At(l, k)), Le(k, r.number(1))))}})
 		}
 		for _, s := range steps {
 			branches, err := Apply(env, map[int]*Term{}, s)
@@ -197,7 +210,7 @@ func TestRulesAreTrue(t *testing.T) {
 			t.Fatal("a comparison has no bound")
 		}
 	}
-	for _, rule := range []Rule{IteCases, DivMod, ListRead, LenNonNegative, ListLen, Regroup, Sliced, Adjoin, Congruence, Decide} {
+	for _, rule := range []Rule{IteCases, DivMod, ListRead, LenNonNegative, ListLen, Regroup, Sliced, Adjoin, Congruence, Compute, Decide} {
 		if facts[rule] < 300 {
 			t.Errorf("rule %d was tried only %d times", rule, facts[rule])
 		}

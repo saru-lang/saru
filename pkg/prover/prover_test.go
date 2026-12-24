@@ -21,6 +21,7 @@ func TestProve(t *testing.T) {
 	}}}}
 	list := ListOf(Int)
 	m, e := Var("m", list), Var("e", Int)
+	lit := Push(Push(Empty(list), Num(5)), Num(7))
 	d1, d2 := Var("d1", data), Var("d2", data)
 	kids := Var("kids", ListOf(data))
 	cases := []struct {
@@ -47,6 +48,10 @@ func TestProve(t *testing.T) {
 		{"products distribute", sq(nil, Eq(Mul(Add(x, y), z), Add(Mul(z, x), Mul(y, z)))), true},
 		{"push then read", sq([]*Term{Eq(m, Push(l, e))}, Eq(At(m, Len(l)), e)), true},
 		{"push keeps", sq([]*Term{Eq(m, Push(l, e)), Le(Num(0), x), Lt(x, Len(l))}, Eq(At(m, x), At(l, x))), true},
+		{"computed", sq(nil, Eq(App("sum", Int, lit, Num(2)), Num(12))), true},
+		{"computed wrong", sq(nil, Eq(App("sum", Int, lit, Num(2)), Num(13))), false},
+		{"computed of a name", sq([]*Term{Eq(l, lit), Eq(x, Num(1))}, Eq(App("sum", Int, l, Add(x, Num(1))), Num(12))), true},
+		{"computed place", sq([]*Term{Eq(m, lit)}, Eq(At(Concat(l, m), Add(Len(l), Num(1))), Num(7))), true},
 		{"push may change nothing else", sq([]*Term{Eq(m, Push(l, e))}, Eq(Len(m), Len(l))), false},
 		{"slice of push", sq(nil, Eq(Slice(Push(l, e), Num(0), Len(l)), l)), true},
 		{"concat associates", sq(nil, Eq(Concat(Concat(l, m), l), Concat(l, Concat(m, l)))), true},

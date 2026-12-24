@@ -57,6 +57,7 @@ type defDecl struct {
 }
 
 type specDecl struct {
+	promised []*core.Expr // checks of an answer that the spec computes
 	decl
 	*core.Spec
 	about *token // the def that a law is for
@@ -526,8 +527,11 @@ func (p *parser) specFile() {
 				for p.accept("check") {
 					s.Checks = append(s.Checks, within(p.expr()))
 				}
-			} else {
+			}
+			if t := p.peek(); !s.Law && (len(s.Checks) == 0 || p.is("return") || p.is("if") || p.is("match") ||
+				t.kind == 'n' && !reserved[t.text] && p.toks[p.at+1].text == "=") {
 				s.Returns = within(p.returns())
+				s.promised, s.Checks = s.Checks, nil
 			}
 			callable(s.Pos, s.Name)
 			p.src.specs = append(p.src.specs, s)

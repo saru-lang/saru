@@ -1,3 +1,4 @@
+use std.encoding.binary
 use std.internal.chacha20
 use std.internal.poly1305
 use std.math.bits
@@ -67,39 +68,6 @@ fn append_filling(mut out: bytes, n: i64)
     assert out == old(out) + filling(n)
 }
 
-fn small_end_impl(n: i64, count: i64) -> bytes
-    requires n >= 0 and count >= 0
-    ensures result == poly1305.small_end(n, count)
-    ensures len(result) == count
-{
-    let mut out: bytes = []
-    out.reserve(count)
-    let mut cur = n
-    let mut k = 0
-    while k < count
-        invariant 0 <= k <= count
-        invariant cur >= 0
-        invariant len(out) == k
-        invariant out + poly1305.small_end(cur, count - k) == poly1305.small_end(n, count)
-        decreases count - k
-    {
-        assert count - k > 0
-        assert poly1305.small_end(cur, count - k) == [cur % 256] + poly1305.small_end(cur // 256, count - k - 1)
-        ghost let before = out
-        let byte = cur % 256
-        out.push(byte)
-        assert out == before + [byte]
-        cur = cur // 256
-        assert cur >= 0
-        assert out + poly1305.small_end(cur, count - (k + 1)) == poly1305.small_end(n, count)
-        k += 1
-    }
-    assert count - k == 0
-    assert poly1305.small_end(cur, 0) == ""
-    assert out == poly1305.small_end(n, count)
-    return out
-}
-
 fn covered_impl(open: bytes, hidden: bytes) -> bytes
     requires len(open) < 0x100000000 and len(hidden) < 0x100000000
     ensures result == covered(open, hidden)
@@ -114,35 +82,21 @@ fn covered_impl(open: bytes, hidden: bytes) -> bytes
     assert out == open + filling(len(open)) + hidden
     append_filling(mut out, len(hidden))
     assert out == open + filling(len(open)) + hidden + filling(len(hidden))
-    let lo = small_end_impl(len(open), 8)
-    assert lo == poly1305.small_end(len(open), 8)
+    let lo = binary.as_little(len(open), 8)
+    assert lo == binary.as_little(len(open), 8)
     out.append(lo)
-    let lh = small_end_impl(len(hidden), 8)
-    assert lh == poly1305.small_end(len(hidden), 8)
+    let lh = binary.as_little(len(hidden), 8)
+    assert lh == binary.as_little(len(hidden), 8)
     out.append(lh)
     assert out == covered(open, hidden)
     return out
-}
-
-proof fn small_end_len(n: int, count: int)
-    requires count >= 0
-    ensures len(poly1305.small_end(n, count)) == count
-    decreases count
-{
-    if count > 0 {
-        assert poly1305.small_end(n, count) == [n % 256] + poly1305.small_end(n // 256, count - 1)
-        proof small_end_len(n // 256, count - 1)
-    } else {
-        assert poly1305.small_end(n, 0) == ""
-    }
 }
 
 proof fn tag_len(key: bytes, s: bytes)
     requires len(key) == 32
     ensures len(poly1305.tag(key, s)) == 16
 {
-    assert poly1305.tag(key, s) == poly1305.small_end(poly1305.sum_of(s, poly1305.factor(key), (len(s) + 15) // 16) + poly1305.number(key[16:], 16), 16)
-    proof small_end_len(poly1305.sum_of(s, poly1305.factor(key), (len(s) + 15) // 16) + poly1305.number(key[16:], 16), 16)
+    assert poly1305.tag(key, s) == binary.as_little(poly1305.sum_of(s, poly1305.factor(key), (len(s) + 15) // 16) + binary.little(key[16:], 0, 16), 16)
 }
 
 fn tag_of_impl(key: bytes, nonce: bytes, open: bytes, hidden: bytes) -> bytes

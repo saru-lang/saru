@@ -49,6 +49,7 @@ law joining_adds(a: list[Account], b: list[Account]):   # true for all inputs
 - A `def` has no `require`: it gives a value for every input, even one it is not meant for. A `check` can then say `not (sensible input) or (...)`.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
 - A `spec` that computes its answer can be used by its name in laws and other specs. One that judges cannot, because it has no single value.
+- A `spec` that computes may have a `check` ahead of its body, as `check len(d) == 32` of a digest. It is proved from the spec itself and known wherever the spec is used.
 
 A law can be for a def: `law twice_grows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`. Outside of its module such a def is known by these laws only and is not unfolded, which keeps proofs short.
 
@@ -206,7 +207,8 @@ fn smaller_first[T: Ordered](a: T, b: T) -> bool
 A caller knows only what `requires` and `ensures` say, not the body. After a loop, only its invariants and the negated condition are known about variables that it changed.
 
 - `assert FACT` proves a step and makes it known afterwards. There is no `implies`: write `not A or B`.
-- A def that calls itself is unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
+- What has no variables in it is computed: `assert 14 ^ 13 == 3`, `assert sha256.sha256("abc")[0] == 0xba` and `assert all(table()[i] == entry(i) for i in range(256))` need no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known. A proof never needs a lemma for one number.
+- A def that calls itself is otherwise unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
 - `assert all(P(k) for k in range(n)) { ... }` proves the claim for any one `k` with the steps in the block. The whole claim is known afterwards.
 - `proof fn name(...) requires ... ensures ... decreases ... { ... }` is a lemma, and `proof name(...)` uses it. It may call itself on a smaller case, which is induction.
 - `ghost let x = ...` names a value for proofs. Within a `proof fn`, `let x = ...` does the same. `ghost let mut x: list[int] = []` with `ghost x = x + [1]` follows a loop. `def` in an `.impl` file declares a function for proofs.

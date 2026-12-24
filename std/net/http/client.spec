@@ -1,5 +1,6 @@
 # HTTP/1.1 for programs that ask others, after RFC 9112.
 
+use std.encoding.hex
 use std.strconv
 use std.strings
 
@@ -53,23 +54,12 @@ def header(line: bytes) -> Header:
 # end, as many bytes and a line end. One of size 0 is the last, and header
 # lines may follow it.
 
-def digit(c: int) -> int:
-    if '0' <= c <= '9': return c - '0'
-    if 'a' <= c <= 'f': return c - 'a' + 10
-    if 'A' <= c <= 'F': return c - 'A' + 10
-    return -1
-
 # How many digits s has from i on.
 def digits(s: bytes, i: int) -> n: int:
     decreases len(s) - i
     check n >= 0 and (i > len(s) or i + n <= len(s))
-    if i >= len(s) or i < 0 or digit(s[i]) < 0: return 0
+    if i >= len(s) or i < 0 or hex.value(s[i]) < 0: return 0
     return 1 + digits(s, i + 1)
-
-def hex_number(s: bytes, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return 16 * hex_number(s, n - 1) + digit(s[n - 1])
 
 # Where the first line end from i on begins, or -1.
 def line_end(s: bytes, i: int) -> at: int:
@@ -96,7 +86,7 @@ def chunks(s: bytes, at: int) -> Chunks:
     if end < 0: return Short if len(s) - at <= LINE else Wrong
     n = digits(s[at:end], 0)
     if n == 0 or n > 8: return Wrong
-    length = hex_number(s[at:end], n)
+    length = hex.number(s[at:end], n)
     if length <= 0: return finished(s, end + 2)
     next = end + 2 + length
     if next + 2 > len(s): return Short
@@ -116,7 +106,7 @@ def body_of(method: bytes, status: int, lines: list[bytes], rest: bytes, ended: 
     if is_bare(method, status): return All("", 0)
     codings = values(lines, "transfer-encoding")
     if len(codings) > 0:
-        return chunks(rest, 0) if len(codings) == 1 and alike(codings[0], "chunked") else Wrong
+        return chunks(rest, 0) if len(codings) == 1 and strings.equal_fold(codings[0], "chunked") else Wrong
     lengths = values(lines, "content-length")
     if len(lengths) == 0: return All(rest, len(rest)) if ended else Short
     if not all(strconv.is_number(v) and v == lengths[0] for v in lengths): return Wrong

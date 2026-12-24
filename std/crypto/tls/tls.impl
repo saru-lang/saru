@@ -6,6 +6,7 @@ use std.crypto.rsa
 use std.crypto.sha256
 use std.crypto.sha512
 use std.crypto.x509
+use std.encoding.binary
 use std.internal.chacha20
 use std.internal.poly1305
 use std.internal.sealed
@@ -67,46 +68,6 @@ struct Sent {
 
 # Keys
 
-fn two(n: i64) -> bytes
-    requires n >= 0
-    ensures result == two(n)
-{
-    return [n // 256 % 256, n % 256]
-}
-
-fn three(n: i64) -> bytes
-    requires n >= 0
-    ensures result == three(n)
-{
-    return [n // 65536 % 256, n // 256 % 256, n % 256]
-}
-
-fn number(s: bytes, at: i64, count: i64) -> i64
-    requires 0 <= at and 0 <= count and count <= 3 and at + count <= len(s)
-    ensures result == number(s, at, count)
-{
-    if count <= 0 {
-        assert number(s, at, count) == 0
-        return 0
-    }
-    if count == 1 {
-        assert number(s, at, 1) == s[at]
-        return s[at]
-    }
-    if count == 2 {
-        assert number(s, at, 1) == s[at]
-        assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
-        return 256 * s[at] + s[at + 1]
-    }
-    assert count == 3
-    assert number(s, at, 1) == s[at]
-    assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
-    assert number(s, at, 3) == 256 * number(s, at, 2) + s[at + 2]
-    let v = 65536 * s[at] + 256 * s[at + 1] + s[at + 2]
-    assert v == number(s, at, 3)
-    return v
-}
-
 fn zeros(n: i64) -> bytes
     requires n >= 0
     ensures result == zeros(n)
@@ -130,18 +91,18 @@ fn label(name: bytes, context: bytes, length: i64) -> bytes
 {
     let mut out: bytes = []
     out.reserve(2 + 1 + 6 + len(name) + 1 + len(context))
-    out.append(two(length))
-    assert out == two(length)
+    out.append(binary.as_big(length, 2))
+    assert out == binary.as_big(length, 2)
     out.push(6 + len(name))
-    assert out == two(length) + [6 + len(name)]
+    assert out == binary.as_big(length, 2) + [6 + len(name)]
     out.append("tls13 ")
-    assert out == two(length) + [6 + len(name)] + "tls13 "
+    assert out == binary.as_big(length, 2) + [6 + len(name)] + "tls13 "
     out.append(name)
-    assert out == two(length) + [6 + len(name)] + "tls13 " + name
+    assert out == binary.as_big(length, 2) + [6 + len(name)] + "tls13 " + name
     out.push(len(context))
-    assert out == two(length) + [6 + len(name)] + "tls13 " + name + [len(context)]
+    assert out == binary.as_big(length, 2) + [6 + len(name)] + "tls13 " + name + [len(context)]
     out.append(context)
-    assert out == two(length) + [6 + len(name)] + "tls13 " + name + [len(context)] + context
+    assert out == binary.as_big(length, 2) + [6 + len(name)] + "tls13 " + name + [len(context)] + context
     return out
 }
 
@@ -238,8 +199,8 @@ fn head(length: i64) -> bytes
 {
     let mut out: bytes = [DATA, 3, 3]
     assert out == [DATA, 3, 3]
-    out.append(two(length))
-    assert out == [DATA, 3, 3] + two(length)
+    out.append(binary.as_big(length, 2))
+    assert out == [DATA, 3, 3] + binary.as_big(length, 2)
     return out
 }
 
@@ -404,7 +365,6 @@ proof fn seal_round_trip(key: bytes, nonce: bytes, open: bytes, data: bytes)
     proof hkdf.concat_prefix_left(hidden, tag, len(hidden))
     proof hkdf.slice_whole(hidden, len(hidden))
     assert whole[:len(whole) - 16] == hidden
-    proof sha512.concat_from(hidden, tag, len(hidden))
     assert hidden[len(hidden):] == ""
     assert whole[len(hidden):] == tag
     assert len(whole) >= 16
@@ -424,7 +384,6 @@ proof fn comes_back(s: Side, kind: int, data: bytes)
     proof hkdf.concat_prefix_left(begin, tail, 5)
     proof hkdf.slice_whole(begin, 5)
     assert whole[:5] == begin
-    proof sha512.concat_from(begin, tail, 5)
     assert begin[5:] == ""
     assert whole[5:] == tail
     proof seal_round_trip(s.key, nonce(s), begin, data + [kind])
@@ -448,12 +407,12 @@ fn extension(kind: i64, value: bytes) -> bytes
 {
     let mut out: bytes = []
     out.reserve(4 + len(value))
-    out.append(two(kind))
-    assert out == two(kind)
-    out.append(two(len(value)))
-    assert out == two(kind) + two(len(value))
+    out.append(binary.as_big(kind, 2))
+    assert out == binary.as_big(kind, 2)
+    out.append(binary.as_big(len(value), 2))
+    assert out == binary.as_big(kind, 2) + binary.as_big(len(value), 2)
     out.append(value)
-    assert out == two(kind) + two(len(value)) + value
+    assert out == binary.as_big(kind, 2) + binary.as_big(len(value), 2) + value
     return out
 }
 
@@ -462,16 +421,16 @@ fn offers(host: bytes, public: bytes) -> bytes
 {
     let mut name_value: bytes = []
     name_value.reserve(5 + len(host))
-    name_value.append(two(len(host) + 3))
-    assert name_value == two(len(host) + 3)
+    name_value.append(binary.as_big(len(host) + 3, 2))
+    assert name_value == binary.as_big(len(host) + 3, 2)
     name_value.push(0)
-    assert name_value == two(len(host) + 3) + [0]
-    name_value.append(two(len(host)))
-    assert name_value == two(len(host) + 3) + [0] + two(len(host))
+    assert name_value == binary.as_big(len(host) + 3, 2) + [0]
+    name_value.append(binary.as_big(len(host), 2))
+    assert name_value == binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2)
     name_value.append(host)
-    assert name_value == two(len(host) + 3) + [0] + two(len(host)) + host
+    assert name_value == binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host
     let e0 = extension(0, name_value)
-    assert e0 == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    assert e0 == extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)
     let e1 = extension(10, [0, 2, 0, 0x1d])
     assert e1 == extension(10, [0, 2, 0, 0x1d])
     let e2 = extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
@@ -487,21 +446,21 @@ fn offers(host: bytes, public: bytes) -> bytes
     let mut out: bytes = []
     out.reserve(len(e0) + len(e1) + len(e2) + len(e3) + len(e4))
     out.append(e0)
-    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    assert out == extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)
     out.append(e1)
-    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    assert out == extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)
         + extension(10, [0, 2, 0, 0x1d])
     out.append(e2)
-    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    assert out == extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)
         + extension(10, [0, 2, 0, 0x1d])
         + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
     out.append(e3)
-    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    assert out == extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)
         + extension(10, [0, 2, 0, 0x1d])
         + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
         + extension(43, [2, 3, 4])
     out.append(e4)
-    assert out == extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)
+    assert out == extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)
         + extension(10, [0, 2, 0, 0x1d])
         + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
         + extension(43, [2, 3, 4])
@@ -524,18 +483,18 @@ fn hello(host: bytes, chance: bytes, public: bytes) -> bytes
     assert body == [3, 3] + chance
     body.append([0, 0, 2, 0x13, 3, 1, 0])
     assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0]
-    body.append(two(len(offered)))
-    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + two(len(offered))
+    body.append(binary.as_big(len(offered), 2))
+    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + binary.as_big(len(offered), 2)
     body.append(offered)
-    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + two(len(offered)) + offered
+    assert body == [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + binary.as_big(len(offered), 2) + offered
     let mut out: bytes = []
     out.reserve(4 + len(body))
     out.push(1)
     assert out == [1]
-    out.append(three(len(body)))
-    assert out == [1] + three(len(body))
+    out.append(binary.as_big(len(body), 3))
+    assert out == [1] + binary.as_big(len(body), 3)
     out.append(body)
-    assert out == [1] + three(len(body)) + body
+    assert out == [1] + binary.as_big(len(body), 3) + body
     assert out == hello(host, chance, public)
     return out
 }
@@ -553,10 +512,10 @@ fn start(host: bytes, chance: bytes, secret: bytes) -> Result
     reply.push(3)
     reply.push(1)
     assert reply == [GREETING, 3, 1]
-    reply.append(two(len(message)))
-    assert reply == [GREETING, 3, 1] + two(len(message))
+    reply.append(binary.as_big(len(message), 2))
+    assert reply == [GREETING, 3, 1] + binary.as_big(len(message), 2)
     reply.append(message)
-    assert reply == [GREETING, 3, 1] + two(len(message)) + message
+    assert reply == [GREETING, 3, 1] + binary.as_big(len(message), 2) + message
     let z1 = zeros(32)
     let z2 = zeros(32)
     let z3 = zeros(32)
@@ -576,45 +535,6 @@ fn start(host: bytes, chance: bytes, secret: bytes) -> Result
 
 # Proofs about lengths and bounds
 
-proof fn number_bounds(s: bytes, at: int, count: int)
-    requires 0 <= count and count <= 3 and 0 <= at and at + count <= len(s)
-    requires all(0 <= b < 256 for b in s)
-    ensures 0 <= number(s, at, count)
-    ensures number(s, at, count) < 0x1000000
-{
-    if count <= 0 {
-        assert number(s, at, count) == 0
-    } else if count == 1 {
-        assert number(s, at, 1) == s[at]
-        assert 0 <= s[at] and s[at] < 256
-    } else if count == 2 {
-        assert number(s, at, 1) == s[at]
-        assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
-        assert 0 <= s[at] and s[at] < 256 and 0 <= s[at + 1] and s[at + 1] < 256
-        assert number(s, at, 2) < 0x1000000
-    } else {
-        assert count == 3
-        assert number(s, at, 1) == s[at]
-        assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
-        assert number(s, at, 3) == 256 * number(s, at, 2) + s[at + 2]
-        assert 0 <= s[at] and s[at] < 256 and 0 <= s[at + 1] and s[at + 1] < 256
-        assert 0 <= s[at + 2] and s[at + 2] < 256
-        assert number(s, at, 2) < 0x10000
-        assert number(s, at, 3) < 0x1000000
-    }
-}
-
-proof fn number_two_bound(s: bytes, at: int)
-    requires 0 <= at and at + 2 <= len(s)
-    requires all(0 <= b < 256 for b in s)
-    ensures 0 <= number(s, at, 2)
-    ensures number(s, at, 2) <= 65535
-{
-    assert number(s, at, 1) == s[at]
-    assert number(s, at, 2) == 256 * number(s, at, 1) + s[at + 1]
-    assert 0 <= s[at] and s[at] < 256 and 0 <= s[at + 1] and s[at + 1] < 256
-}
-
 proof fn derived_len(secret: bytes, name: bytes, context: bytes, length: int)
     requires 0 <= length and length <= 8160 and len(name) <= 249 and len(context) <= 255
     ensures len(derived(secret, name, context, length)) == length
@@ -622,7 +542,6 @@ proof fn derived_len(secret: bytes, name: bytes, context: bytes, length: int)
     assert derived(secret, name, context, length) == hkdf.expand(secret, label(name, context, length), length)
     assert hkdf.expand(secret, label(name, context, length), length)
         == hkdf.parts(secret, label(name, context, length), (length + 31) // 32)[:length]
-    proof hkdf.parts_len(secret, label(name, context, length), (length + 31) // 32)
     assert len(hkdf.parts(secret, label(name, context, length), (length + 31) // 32)) >= length
     assert len(hkdf.parts(secret, label(name, context, length), (length + 31) // 32)[:length]) == length
 }
@@ -631,7 +550,6 @@ proof fn finish_len(secret: bytes, seen: bytes)
     ensures len(finish(secret, seen)) == 32
 {
     assert finish(secret, seen) == hmac.hmac(derived(secret, "finished", "", 32), sha256.sha256(seen))
-    proof hmac.hmac_len(derived(secret, "finished", "", 32), sha256.sha256(seen))
 }
 
 proof fn next_secret_len(secret: bytes, mixed_in: bytes)
@@ -640,16 +558,6 @@ proof fn next_secret_len(secret: bytes, mixed_in: bytes)
     assert next_secret(secret, mixed_in) == hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
     assert hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
         == hmac.hmac(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
-    proof hmac.hmac_len(derived(secret, "derived", sha256.sha256(""), 32), mixed_in)
-}
-
-proof fn sha384_len(data: bytes)
-    ensures len(sha512.sha384(data)) == 48
-{
-    assert sha512.sha384(data) == sha512.digest(sha512.first384(), data)[:48]
-    assert len(sha512.state_bytes(sha512.blocks(sha512.first384(), sha512.padded(data), len(sha512.padded(data)) // 128))) == 64
-    assert len(sha512.digest(sha512.first384(), data)) == 64
-    assert len(sha512.digest(sha512.first384(), data)[:48]) == 48
 }
 
 proof fn side_is_side(secret: bytes)
@@ -731,16 +639,16 @@ fn value_of(s: bytes, kind: i64, at: i64) -> view bytes from s
         invariant value_of(s, kind, at) == value_of(s, kind, i)
         decreases len(s) - i
     {
-        let len2 = number(s, i + 2, 2)
-        assert len2 == number(s, i + 2, 2)
-        proof number_two_bound(s, i + 2)
+        let len2 = binary.big(s, i + 2, 2)
+        assert len2 == binary.big(s, i + 2, 2)
+        proof binary.fits(s, i + 2, 2)
         assert 0 <= len2 and len2 <= 65535
         let end = i + 4 + len2
         if end < i + 4 or end > len(s) {
             assert value_of(s, kind, i) == ""
             return ""
         }
-        if number(s, i, 2) == kind {
+        if binary.big(s, i, 2) == kind {
             assert value_of(s, kind, i) == s[i + 4:end]
             return s[i + 4:end]
         }
@@ -773,7 +681,7 @@ fn is_answer(m: bytes) -> bool
         assert not is_answer(m)
         return False
     }
-    if number(m, 42, 2) != len(m) - 44 {
+    if binary.big(m, 42, 2) != len(m) - 44 {
         assert not is_answer(m)
         return False
     }
@@ -854,8 +762,8 @@ fn certificates(m: bytes, at: i64) -> [bytes]
         invariant out + certificates(m, i) == certificates(m, at)
         decreases len(m) - i
     {
-        let len3 = number(m, i, 3)
-        proof number_bounds(m, i, 3)
+        let len3 = binary.big(m, i, 3)
+        proof binary.fits(m, i, 3)
         assert 0 <= len3
         let end = i + 3 + len3
         if end < i + 3 or end + 2 > len(m) {
@@ -863,8 +771,8 @@ fn certificates(m: bytes, at: i64) -> [bytes]
             assert out == certificates(m, at)
             return out
         }
-        let len2 = number(m, end, 2)
-        proof number_bounds(m, end, 2)
+        let len2 = binary.big(m, end, 2)
+        proof binary.fits(m, end, 2)
         assert 0 <= len2
         let after = end + 2 + len2
         if after < end + 2 or after > len(m) {
@@ -902,7 +810,6 @@ fn is_signed(key: x509.Key, seen: bytes, kind: i64, signature: bytes) -> bool
     match key {
         x509.Rsa(k) => {
             let d = sha256.sha256(claim(seen))
-            proof hmac.sha_len(claim(seen))
             assert d == sha256.sha256(claim(seen))
             let ok = rsa.verify_pss(k, d, signature)
             assert ok == rsa.verify_pss(k, sha256.sha256(claim(seen)), signature)
@@ -914,7 +821,6 @@ fn is_signed(key: x509.Key, seen: bytes, kind: i64, signature: bytes) -> bool
             match curve {
                 ecdsa.P256 => {
                     let d = sha256.sha256(claim(seen))
-                    proof hmac.sha_len(claim(seen))
                     assert d == sha256.sha256(claim(seen))
                     assert len(d) == 32
                     let ok = x509.is_ec_signed(curve, point, d, signature)
@@ -925,7 +831,6 @@ fn is_signed(key: x509.Key, seen: bytes, kind: i64, signature: bytes) -> bool
                 }
                 ecdsa.P384 => {
                     let d = sha512.sha384(claim(seen))
-                    proof sha384_len(claim(seen))
                     assert d == sha512.sha384(claim(seen))
                     assert len(d) == 48
                     let ok = x509.is_ec_signed(curve, point, d, signature)
@@ -944,20 +849,6 @@ fn is_signed(key: x509.Key, seen: bytes, kind: i64, signature: bytes) -> bool
 }
 
 
-proof fn sha_big_end_bounded(n: int, count: int)
-    requires n >= 0 and count >= 0
-    ensures all(0 <= b < 256 for b in sha256.big_end(n, count))
-    decreases count
-{
-    if count <= 0 {
-        assert sha256.big_end(n, count) == ""
-    } else {
-        assert sha256.big_end(n, count) == sha256.big_end(n // 256, count - 1) + [n % 256]
-        proof sha_big_end_bounded(n // 256, count - 1)
-        assert 0 <= n % 256 and n % 256 < 256
-    }
-}
-
 proof fn all_concat(a: bytes, b: bytes)
     requires all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
     ensures all(0 <= x < 256 for x in a + b)
@@ -971,149 +862,12 @@ proof fn all_slice(a: bytes, start: int, end: int)
 {
 }
 
-def sha_in_range(s: sha256.State) -> bool:
-    return 0 <= s.a and s.a < sha256.WORD and 0 <= s.b and s.b < sha256.WORD
-        and 0 <= s.c and s.c < sha256.WORD and 0 <= s.d and s.d < sha256.WORD
-        and 0 <= s.e and s.e < sha256.WORD and 0 <= s.f and s.f < sha256.WORD
-        and 0 <= s.g and s.g < sha256.WORD and 0 <= s.h and s.h < sha256.WORD
-
-proof fn sha_step_ok(s: sha256.State, key: int, word: int)
-    requires sha_in_range(s)
-    ensures sha_in_range(sha256.step(s, key, word))
-{
-    ghost let x = s.h + sha256.big1(s.e) + sha256.choose(s.e, s.f, s.g) + key + word
-    ghost let y = sha256.big0(s.a) + sha256.major(s.a, s.b, s.c)
-    assert sha256.step(s, key, word) == sha256.State((x + y) % sha256.WORD, s.a, s.b, s.c, (s.d + x) % sha256.WORD, s.e, s.f, s.g)
-    assert sha256.WORD > 0
-    assert 0 <= (x + y) % sha256.WORD and (x + y) % sha256.WORD < sha256.WORD
-    assert 0 <= (s.d + x) % sha256.WORD and (s.d + x) % sha256.WORD < sha256.WORD
-}
-
-proof fn sha_steps_ok(s: sha256.State, w: list[int], n: int)
-    requires n >= 0 and n <= 64 and sha_in_range(s)
-    ensures sha_in_range(sha256.steps(s, w, n))
-    decreases n
-{
-    if n <= 0 {
-        assert sha256.steps(s, w, n) == s
-    } else {
-        proof sha_steps_ok(s, w, n - 1)
-        ghost let t = sha256.steps(s, w, n - 1)
-        assert sha256.steps(s, w, n) == sha256.step(t, sha256.keys()[n - 1], w[n - 1])
-        proof sha_step_ok(t, sha256.keys()[n - 1], w[n - 1])
-    }
-}
-
-proof fn sha_add_ok(s: sha256.State, t: sha256.State)
-    requires sha_in_range(s) and sha_in_range(t)
-    ensures sha_in_range(sha256.add(s, t))
-{
-    assert sha256.add(s, t) == sha256.State((s.a + t.a) % sha256.WORD, (s.b + t.b) % sha256.WORD,
-        (s.c + t.c) % sha256.WORD, (s.d + t.d) % sha256.WORD, (s.e + t.e) % sha256.WORD,
-        (s.f + t.f) % sha256.WORD, (s.g + t.g) % sha256.WORD, (s.h + t.h) % sha256.WORD)
-    assert sha256.WORD > 0
-}
-
-proof fn sha_blocks_ok(data: bytes, n: int)
-    requires n >= 0
-    ensures sha_in_range(sha256.blocks(data, n))
-    decreases n
-{
-    if n <= 0 {
-        assert sha256.blocks(data, n) == sha256.first()
-    } else {
-        proof sha_blocks_ok(data, n - 1)
-        ghost let s = sha256.blocks(data, n - 1)
-        ghost let w = sha256.schedule(data, 64 * (n - 1), 64)
-        assert sha256.blocks(data, n) == sha256.add(s, sha256.steps(s, w, 64))
-        proof sha_steps_ok(s, w, 64)
-        proof sha_add_ok(s, sha256.steps(s, w, 64))
-    }
-}
-
-proof fn sha_state_bytes_bounded(s: sha256.State)
-    requires sha_in_range(s)
-    ensures all(0 <= b < 256 for b in sha256.state_bytes(s))
-{
-    proof sha_big_end_bounded(s.a, 4)
-    proof sha_big_end_bounded(s.b, 4)
-    proof sha_big_end_bounded(s.c, 4)
-    proof sha_big_end_bounded(s.d, 4)
-    proof sha_big_end_bounded(s.e, 4)
-    proof sha_big_end_bounded(s.f, 4)
-    proof sha_big_end_bounded(s.g, 4)
-    proof sha_big_end_bounded(s.h, 4)
-    assert sha256.state_bytes(s) == sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4)
-        + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4)
-        + sha256.big_end(s.e, 4) + sha256.big_end(s.f, 4)
-        + sha256.big_end(s.g, 4) + sha256.big_end(s.h, 4)
-    proof all_concat(sha256.big_end(s.a, 4), sha256.big_end(s.b, 4))
-    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4), sha256.big_end(s.c, 4))
-    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4), sha256.big_end(s.d, 4))
-    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4), sha256.big_end(s.e, 4))
-    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4) + sha256.big_end(s.e, 4), sha256.big_end(s.f, 4))
-    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4) + sha256.big_end(s.e, 4) + sha256.big_end(s.f, 4), sha256.big_end(s.g, 4))
-    proof all_concat(sha256.big_end(s.a, 4) + sha256.big_end(s.b, 4) + sha256.big_end(s.c, 4) + sha256.big_end(s.d, 4) + sha256.big_end(s.e, 4) + sha256.big_end(s.f, 4) + sha256.big_end(s.g, 4), sha256.big_end(s.h, 4))
-}
-
-proof fn sha_bounded(data: bytes)
-    ensures all(0 <= b < 256 for b in sha256.sha256(data))
-{
-    assert sha256.sha256(data) == sha256.state_bytes(sha256.blocks(sha256.padded(data), len(sha256.padded(data)) // 64))
-    proof sha_blocks_ok(sha256.padded(data), len(sha256.padded(data)) // 64)
-    proof sha_state_bytes_bounded(sha256.blocks(sha256.padded(data), len(sha256.padded(data)) // 64))
-}
-
-proof fn hmac_bounded(key: bytes, data: bytes)
-    ensures all(0 <= b < 256 for b in hmac.hmac(key, data))
-{
-    assert hmac.hmac(key, data) == sha256.sha256(hmac.filled(key, 0x5c) + sha256.sha256(hmac.filled(key, 0x36) + data))
-    proof sha_bounded(hmac.filled(key, 0x5c) + sha256.sha256(hmac.filled(key, 0x36) + data))
-}
-
-proof fn part_bounded(key: bytes, info: bytes, n: int)
-    requires n >= 1
-    ensures all(0 <= b < 256 for b in hkdf.part(key, info, n))
-{
-    assert hkdf.part(key, info, n) == hmac.hmac(key, hkdf.part(key, info, n - 1) + info + [n])
-    proof hmac_bounded(key, hkdf.part(key, info, n - 1) + info + [n])
-}
-
-proof fn parts_bounded(key: bytes, info: bytes, n: int)
-    requires n >= 0
-    ensures all(0 <= b < 256 for b in hkdf.parts(key, info, n))
-    decreases n
-{
-    if n <= 0 {
-        assert hkdf.parts(key, info, n) == ""
-    } else {
-        proof parts_bounded(key, info, n - 1)
-        assert hkdf.parts(key, info, n) == hkdf.parts(key, info, n - 1) + hkdf.part(key, info, n)
-        proof part_bounded(key, info, n)
-        proof all_concat(hkdf.parts(key, info, n - 1), hkdf.part(key, info, n))
-    }
-}
-
-proof fn expand_bounded(key: bytes, info: bytes, length: int)
-    requires 0 <= length and length <= 8160
-    ensures all(0 <= b < 256 for b in hkdf.expand(key, info, length))
-{
-    ghost let n = (length + 31) // 32
-    assert hkdf.expand(key, info, length) == hkdf.parts(key, info, n)[:length]
-    proof parts_bounded(key, info, n)
-    proof hkdf.parts_len(key, info, n)
-    assert len(hkdf.parts(key, info, n)) >= length
-    assert hkdf.parts(key, info, n)[:length] == hkdf.parts(key, info, n)[0:length]
-    proof all_slice(hkdf.parts(key, info, n), 0, length)
-}
-
 proof fn derived_bounded(secret: bytes, name: bytes, context: bytes, length: int)
     requires len(name) <= 249 and len(context) <= 255
     ensures all(0 <= b < 256 for b in derived(secret, name, context, length))
 {
     if 0 <= length and length <= 8160 {
         assert derived(secret, name, context, length) == hkdf.expand(secret, label(name, context, length), length)
-        proof expand_bounded(secret, label(name, context, length), length)
     } else {
         assert derived(secret, name, context, length) == ""
     }
@@ -1178,8 +932,8 @@ fn judged(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes, trusted: 
         assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
         return
     }
-    let len3 = number(m, 5, 3)
-    assert len3 == number(m, 5, 3)
+    let len3 = binary.big(m, 5, 3)
+    assert len3 == binary.big(m, 5, 3)
     if len3 != len(m) - 8 {
         broken(mut state, mut reply, mut data, Wrong)
         assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
@@ -1243,18 +997,18 @@ fn proved(mut state: Tls, mut reply: bytes, mut data: bytes, m: bytes)
         assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
         return
     }
-    let len2 = number(m, 6, 2)
-    assert len2 == number(m, 6, 2)
+    let len2 = binary.big(m, 6, 2)
+    assert len2 == binary.big(m, 6, 2)
     if len2 != len(m) - 8 {
         broken(mut state, mut reply, mut data, Wrong)
         assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
         return
     }
-    let kind = number(m, 4, 2)
-    assert kind == number(m, 4, 2)
+    let kind = binary.big(m, 4, 2)
+    assert kind == binary.big(m, 4, 2)
     let ok = is_signed(state.key, state.seen, kind, m[8:])
-    proof is_signed_same(state.key, state.seen, kind, number(m, 4, 2), m[8:])
-    assert ok == is_signed(state.key, state.seen, number(m, 4, 2), m[8:])
+    proof is_signed_same(state.key, state.seen, kind, binary.big(m, 4, 2), m[8:])
+    assert ok == is_signed(state.key, state.seen, binary.big(m, 4, 2), m[8:])
     if not ok {
         broken(mut state, mut reply, mut data, Forged)
         assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
@@ -1451,7 +1205,6 @@ proof fn answered_sound(r: Result, m: bytes)
             assert answered(r, m) == Result(next, r.reply, r.data)
             proof next_secret_len(first_secret(), shared)
             assert len(secret) == 32
-            proof hmac.sha_len(seen)
             assert len(sha256.sha256(seen)) == 32
             proof derived_len(secret, "c hs traffic", sha256.sha256(seen), 32)
             proof derived_len(secret, "s hs traffic", sha256.sha256(seen), 32)
@@ -1473,7 +1226,7 @@ proof fn judged_sound(r: Result, m: bytes, trusted: list[x509.Cert], now: int)
     requires is_sound(r.state)
     ensures is_sound(judged(r, m, trusted, now).state)
 {
-    if len(m) < 8 or m[0] != 11 or m[4] != 0 or number(m, 5, 3) != len(m) - 8 {
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8 {
         assert judged(r, m, trusted, now) == broken(r, Wrong)
         proof broken_sound(r, Wrong)
     } else {
@@ -1496,10 +1249,10 @@ proof fn proved_sound(r: Result, m: bytes)
     requires is_sound(r.state)
     ensures is_sound(proved(r, m).state)
 {
-    if len(m) < 8 or m[0] != 15 or number(m, 6, 2) != len(m) - 8 {
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8 {
         assert proved(r, m) == broken(r, Wrong)
         proof broken_sound(r, Wrong)
-    } else if not is_signed(r.state.key, r.state.seen, number(m, 4, 2), m[8:]) {
+    } else if not is_signed(r.state.key, r.state.seen, binary.big(m, 4, 2), m[8:]) {
         assert proved(r, m) == broken(r, Forged)
         proof broken_sound(r, Forged)
     } else {
@@ -1530,7 +1283,6 @@ proof fn finished_sound(r: Result, m: bytes)
             r.reply + wrapped(t.ours, GREETING, [20, 0, 0, 32] + finish(t.ours.secret, seen)), r.data)
         proof next_secret_len(t.secret, zeros(32))
         assert len(secret) == 32
-        proof hmac.sha_len(seen)
         assert len(sha256.sha256(seen)) == 32
         proof derived_len(secret, "c ap traffic", sha256.sha256(seen), 32)
         proof derived_len(secret, "s ap traffic", sha256.sha256(seen), 32)
@@ -1664,9 +1416,9 @@ fn answers(mut state: Tls, mut reply: bytes, mut data: bytes, s: bytes, at: i64,
             assert Result(state, reply, data) == answers(before, s, i, trusted, now)
             return
         }
-        let len3 = number(s, i + 1, 3)
-        assert len3 == number(s, i + 1, 3)
-        proof number_bounds(s, i + 1, 3)
+        let len3 = binary.big(s, i + 1, 3)
+        assert len3 == binary.big(s, i + 1, 3)
+        proof binary.fits(s, i + 1, 3)
         assert 0 <= len3 and len3 < 0x1000000
         let end = i + 4 + len3
         if end >= i + LONGEST or end < i + 4 {
@@ -1692,31 +1444,31 @@ fn answers(mut state: Tls, mut reply: bytes, mut data: bytes, s: bytes, at: i64,
         assert Result(state, reply, data) == answer(before, s[i:end], end == len(s), trusted, now)
         proof answer_sound(before, s[i:end], end == len(s), trusted, now)
         assert is_sound(state)
-        assert i + 4 <= i + 4 + number(s, i + 1, 3)
-        assert end == i + 4 + number(s, i + 1, 3)
+        assert i + 4 <= i + 4 + binary.big(s, i + 1, 3)
+        assert end == i + 4 + binary.big(s, i + 1, 3)
         assert end < i + LONGEST and end <= len(s)
         proof answers_step(before, s, i, trusted, now)
         assert answers(before, s, i, trusted, now)
-            == answers(answer(before, s[i:i + 4 + number(s, i + 1, 3)],
-                i + 4 + number(s, i + 1, 3) == len(s), trusted, now),
-                s, i + 4 + number(s, i + 1, 3), trusted, now)
-        assert piece == s[i:i + 4 + number(s, i + 1, 3)]
-        assert last == (i + 4 + number(s, i + 1, 3) == len(s))
-        proof answer_same(before, before, piece, s[i:i + 4 + number(s, i + 1, 3)],
-            last, i + 4 + number(s, i + 1, 3) == len(s), trusted, trusted, now, now)
+            == answers(answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
+                i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now),
+                s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
+        assert piece == s[i:i + 4 + binary.big(s, i + 1, 3)]
+        assert last == (i + 4 + binary.big(s, i + 1, 3) == len(s))
+        proof answer_same(before, before, piece, s[i:i + 4 + binary.big(s, i + 1, 3)],
+            last, i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, trusted, now, now)
         assert answer(before, piece, last, trusted, now)
-            == answer(before, s[i:i + 4 + number(s, i + 1, 3)],
-                i + 4 + number(s, i + 1, 3) == len(s), trusted, now)
+            == answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
+                i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now)
         proof answers_same(Result(state, reply, data),
-            answer(before, s[i:i + 4 + number(s, i + 1, 3)],
-                i + 4 + number(s, i + 1, 3) == len(s), trusted, now),
-            s, i + 4 + number(s, i + 1, 3), trusted, now)
-        assert answers(Result(state, reply, data), s, i + 4 + number(s, i + 1, 3), trusted, now)
-            == answers(answer(before, s[i:i + 4 + number(s, i + 1, 3)],
-                i + 4 + number(s, i + 1, 3) == len(s), trusted, now),
-                s, i + 4 + number(s, i + 1, 3), trusted, now)
+            answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
+                i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now),
+            s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
+        assert answers(Result(state, reply, data), s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
+            == answers(answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
+                i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now),
+                s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
         assert answers(Result(state, reply, data), s, end, trusted, now)
-            == answers(Result(state, reply, data), s, i + 4 + number(s, i + 1, 3), trusted, now)
+            == answers(Result(state, reply, data), s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
         i = end
     }
     assert is_over(state.stage)
@@ -1740,13 +1492,13 @@ fn is_over(s: Stage) -> bool
 proof fn answers_step(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int)
     requires not is_over(r.state.stage)
     requires at >= 0 and at + 4 <= len(s)
-    requires at + 4 <= at + 4 + number(s, at + 1, 3)
-    requires at + 4 + number(s, at + 1, 3) < at + LONGEST
-    requires at + 4 + number(s, at + 1, 3) <= len(s)
+    requires at + 4 <= at + 4 + binary.big(s, at + 1, 3)
+    requires at + 4 + binary.big(s, at + 1, 3) < at + LONGEST
+    requires at + 4 + binary.big(s, at + 1, 3) <= len(s)
     ensures answers(r, s, at, trusted, now)
-        == answers(answer(r, s[at:at + 4 + number(s, at + 1, 3)],
-            at + 4 + number(s, at + 1, 3) == len(s), trusted, now),
-            s, at + 4 + number(s, at + 1, 3), trusted, now)
+        == answers(answer(r, s[at:at + 4 + binary.big(s, at + 1, 3)],
+            at + 4 + binary.big(s, at + 1, 3) == len(s), trusted, now),
+            s, at + 4 + binary.big(s, at + 1, 3), trusted, now)
 {
 }
 
@@ -1819,7 +1571,7 @@ proof fn answers_sound(r: Result, s: bytes, at: int, trusted: list[x509.Cert], n
         assert len(next.message) < LONGEST
         assert is_sound(next)
     } else {
-        ghost let end = at + 4 + number(s, at + 1, 3)
+        ghost let end = at + 4 + binary.big(s, at + 1, 3)
         if end >= at + LONGEST or end < at + 4 {
             assert answers(r, s, at, trusted, now) == broken(r, Wrong)
             proof broken_sound(r, Wrong)
@@ -2049,8 +1801,8 @@ fn record(mut state: Tls, mut reply: bytes, mut data: bytes, whole: bytes,
 proof fn records_step(r: Result, s: bytes, at: int, end: int, trusted: list[x509.Cert], now: int)
     requires not is_over(r.state.stage) and at >= 0
     requires at + 5 <= len(s)
-    requires at + 5 <= at + 5 + number(s, at + 3, 2)
-    requires end == at + 5 + number(s, at + 3, 2)
+    requires at + 5 <= at + 5 + binary.big(s, at + 3, 2)
+    requires end == at + 5 + binary.big(s, at + 3, 2)
     requires end <= len(s)
     ensures records(r, s, at, trusted, now)
         == records(record(r, s[at:end], trusted, now), s, end, trusted, now)
@@ -2082,9 +1834,9 @@ fn records(mut state: Tls, mut reply: bytes, mut data: bytes, s: bytes, at: i64,
             assert Result(state, reply, data) == records(before, s, i, trusted, now)
             return
         }
-        let len2 = number(s, i + 3, 2)
-        assert len2 == number(s, i + 3, 2)
-        proof number_two_bound(s, i + 3)
+        let len2 = binary.big(s, i + 3, 2)
+        assert len2 == binary.big(s, i + 3, 2)
+        proof binary.fits(s, i + 3, 2)
         assert 0 <= len2 and len2 <= 65535
         if len(s) - i - 5 < len2 {
             let tail = s[i:]
@@ -2301,9 +2053,9 @@ proof fn records_sound(r: Result, s: bytes, at: int, trusted: list[x509.Cert], n
         assert len(next.input) < 65540
         assert is_sound(next)
     } else {
-        ghost let end = at + 5 + number(s, at + 3, 2)
-        proof number_two_bound(s, at + 3)
-        assert 0 <= number(s, at + 3, 2) and number(s, at + 3, 2) <= 65535
+        ghost let end = at + 5 + binary.big(s, at + 3, 2)
+        proof binary.fits(s, at + 3, 2)
+        assert 0 <= binary.big(s, at + 3, 2) and binary.big(s, at + 3, 2) <= 65535
         if end > len(s) or end < at + 5 {
             ghost let next = r.state.with(input = s[at:])
             assert records(r, s, at, trusted, now) == Result(next, r.reply, r.data)
@@ -2311,7 +2063,7 @@ proof fn records_sound(r: Result, s: bytes, at: int, trusted: list[x509.Cert], n
             assert end > len(s)
             assert len(s[at:]) == len(s) - at
             assert len(s) - at < end - at
-            assert end - at == 5 + number(s, at + 3, 2)
+            assert end - at == 5 + binary.big(s, at + 3, 2)
             assert len(next.input) < 65540
             assert is_sound(next)
         } else {
@@ -2373,7 +2125,7 @@ proof fn judged_safe(r: Result, m: bytes, trusted: list[x509.Cert], now: int)
     requires safe(r) and r.state.stage is Certificates
     ensures safe(judged(r, m, trusted, now))
 {
-    if len(m) < 8 or m[0] != 11 or m[4] != 0 or number(m, 5, 3) != len(m) - 8 {
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8 {
         assert judged(r, m, trusted, now) == broken(r, Wrong)
         proof broken_safe(r, Wrong)
     } else {
@@ -2397,14 +2149,14 @@ proof fn proved_safe(r: Result, m: bytes)
     requires safe(r) and r.state.stage is Proof
     ensures safe(proved(r, m))
 {
-    if len(m) < 8 or m[0] != 15 or number(m, 6, 2) != len(m) - 8 {
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8 {
         assert proved(r, m) == broken(r, Wrong)
         proof broken_safe(r, Wrong)
-    } else if not is_signed(r.state.key, r.state.seen, number(m, 4, 2), m[8:]) {
+    } else if not is_signed(r.state.key, r.state.seen, binary.big(m, 4, 2), m[8:]) {
         assert proved(r, m) == broken(r, Forged)
         proof broken_safe(r, Forged)
     } else {
-        proof signed_not_other(r.state.key, r.state.seen, number(m, 4, 2), m[8:])
+        proof signed_not_other(r.state.key, r.state.seen, binary.big(m, 4, 2), m[8:])
         ghost let next = r.state.with(stage = Finish, seen = r.state.seen + m)
         assert proved(r, m) == Result(next, r.reply, r.data)
         assert r.data == ""
@@ -2596,7 +2348,7 @@ proof fn answers_safe(r: Result, s: bytes, at: int, trusted: list[x509.Cert], no
         assert answers(r, s, at, trusted, now) == next
         assert safe(next)
     } else {
-        ghost let end = at + 4 + number(s, at + 1, 3)
+        ghost let end = at + 4 + binary.big(s, at + 1, 3)
         if end >= at + LONGEST or end < at + 4 {
             assert answers(r, s, at, trusted, now) == broken(r, Wrong)
             proof broken_safe(r, Wrong)
@@ -2628,7 +2380,7 @@ proof fn records_safe(r: Result, s: bytes, at: int, trusted: list[x509.Cert], no
         assert records(r, s, at, trusted, now) == next
         assert safe(next)
     } else {
-        ghost let end = at + 5 + number(s, at + 3, 2)
+        ghost let end = at + 5 + binary.big(s, at + 3, 2)
         if end > len(s) or end < at + 5 {
             ghost let next = r.with(state = r.state.with(input = s[at:]))
             assert records(r, s, at, trusted, now) == next

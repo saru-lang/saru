@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 
 	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
@@ -12,7 +13,7 @@ import (
 // Obligations lists everything that must hold for the program to be correct.
 // It leaves out the standard library when that was proved before.
 func Obligations(prog *core.Program, stdProved bool) []*Obligation {
-	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}}}
+	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true
@@ -116,7 +117,7 @@ func admit(e *kernel.Env, name string, k *kernel.Lemma) *kernel.Env {
 // defs handles functions that call each other. That they end is proved before
 // any of their definitions may be used.
 func (g *gen) defs(ds []*core.Def) {
-	full := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data, Opaque: g.env.Opaque}
+	full := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data, Opaque: g.env.Opaque, Computed: g.env.Computed}
 	for n, x := range g.env.Defs {
 		full.Defs[n] = x
 	}

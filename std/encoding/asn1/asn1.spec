@@ -2,6 +2,8 @@
 # Everything is an item: a byte that says its kind, a length and as many bytes,
 # which for some kinds are items themselves.
 
+use std.encoding.binary
+
 type Item(kind: int, whole: bytes, body: bytes)     # whole is the item with its kind and length
 type Items = All(items: list[Item]) | Broken
 
@@ -11,12 +13,6 @@ const BYTES = 0x04
 const NAME = 0x06       # an object identifier
 const ROW = 0x30        # a sequence of items
 const SET = 0x31
-
-# The number that n bytes from at on give, the largest place first.
-def big(s: bytes, at: int, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return 256 * big(s, at, n - 1) + s[at + n - 1]
 
 # How many bytes say the length of the item that begins at at, or 0 if they are
 # wrong. A length below 128 is one byte. Otherwise the first byte says how many
@@ -30,7 +26,7 @@ def width(s: bytes, at: int) -> n: int:
     return 0 if count == 1 and s[at + 2] < 128 else 1 + count
 
 def length(s: bytes, at: int) -> int:
-    return s[at + 1] if width(s, at) == 1 else big(s, at + 2, width(s, at) - 1)
+    return s[at + 1] if width(s, at) == 1 else binary.big(s, at + 2, width(s, at) - 1)
 
 # Where the item that begins at at ends, or -1.
 def item_end(s: bytes, at: int) -> end: int:

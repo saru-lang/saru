@@ -152,7 +152,16 @@ func (s *search) expand(p known, try maker) *result {
 	if len(fs) > 4 {
 		return nil
 	}
+	known := 0 // a factor whose number is known; without it the rest is simpler
+	for k, x := range fs {
+		if known == 0 && s.eq.rootOf(x).Op == kernel.OpNum {
+			known = 1 << k
+		}
+	}
 	for i := 1; i < 1<<len(fs)-1; i++ {
+		if known != 0 && i != known {
+			continue
+		}
 		// Bit k of i says that factor k belongs to the part that is replaced.
 		var f, rest *kernel.Term
 		for k, x := range fs {
@@ -168,7 +177,7 @@ func (s *search) expand(p known, try maker) *result {
 		}
 		root := s.eq.rootOf(f)
 		for _, m := range s.eq.group(root) {
-			if root.Op == kernel.OpNum && m != root {
+			if root.Op == kernel.OpNum && m.Op != kernel.OpNum {
 				continue // a number is as simple as it gets
 			}
 			if m.Key() == f.Key() || m != root && m.Op != kernel.OpAdd && m.Op != kernel.OpMul && m.Op != kernel.OpNum {
@@ -210,11 +219,19 @@ func sortedPairs(m map[[2]int]bool) [][2]int {
 // define adds the facts that give a term its meaning.
 func (s *search) define(k known, try maker) *result {
 	t := k.t
+	if s.computed[t.Key()] {
+		return nil
+	}
 	give := func(rule kernel.Rule, t *kernel.Term, gen int) *result {
 		if !s.first(int(rule), t.Key(), 0) {
 			return nil
 		}
 		return try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Terms: []*kernel.Term{t}})
+	}
+	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.thorough || s.recurs(t.Name)) {
+		if known, r := s.concrete(k, try); known || r != nil {
+			return r
+		}
 	}
 	switch t.Op {
 	case kernel.OpIte:
@@ -253,6 +270,9 @@ func (s *search) define(k known, try maker) *result {
 		}
 		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] {
 			break
+		}
+		if f := s.fact(t); f != nil && long(f, t) && !s.hasty {
+			break // what is said of the whole list may be enough
 		}
 		if len(s.env.Defs[t.Name].Lemmas) > 0 {
 			if wait, r := s.shorter(k, try); r != nil || wait {

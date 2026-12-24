@@ -1,3 +1,4 @@
+use std.encoding.hex
 use std.strconv
 use std.strings
 
@@ -24,38 +25,10 @@ fn letter_ok(c: i64) -> bool
     return 'a' <= c and c <= 'z' or 'A' <= c and c <= 'Z'
 }
 
-fn digit_ok(c: i64) -> bool
-    ensures result == strconv.is_digit(c)
-{
-    return '0' <= c and c <= '9'
-}
-
 fn plain_ok(c: i64) -> bool
     ensures result == is_plain(c)
 {
-    return letter_ok(c) or digit_ok(c) or c == '-' or c == '.' or c == '_' or c == '~'
-}
-
-fn lower_char(c: i64) -> i64
-    ensures result == lower(c)
-{
-    if 'A' <= c and c <= 'Z' {
-        return c + 32
-    }
-    return c
-}
-
-fn lower_bytes(s: bytes) -> bytes
-    ensures result == lowered(s)
-{
-    let mut out: bytes = []
-    out.reserve(len(s))
-    for i in range(len(s))
-        invariant out == [lower(c) for c in s[:i]]
-    {
-        out.push(lower_char(s[i]))
-    }
-    return out
+    return letter_ok(c) or strconv.is_digit(c) or c == '-' or c == '.' or c == '_' or c == '~'
 }
 
 fn find_byte(s: bytes, c: i64, i: i64) -> i64
@@ -111,27 +84,12 @@ fn allowed_ok(c: i64) -> bool
     return plain_ok(c) or contains_byte(":/?#[]@!$&'()*+,;=%", c)
 }
 
-fn digit_val(c: i64) -> i64
-    ensures result == digit(c)
-{
-    if '0' <= c and c <= '9' {
-        return c - '0'
-    }
-    if 'a' <= c and c <= 'f' {
-        return c - 'a' + 10
-    }
-    if 'A' <= c and c <= 'F' {
-        return c - 'A' + 10
-    }
-    return -1
-}
-
 fn written_ok(s: bytes) -> bool
     ensures result == is_written(s)
 {
     for i in range(len(s))
         invariant all(is_allowed(c) for c in s[:i])
-        invariant all(s[k] != '%' or k + 2 < len(s) and digit(s[k + 1]) >= 0 and digit(s[k + 2]) >= 0 for k in range(i))
+        invariant all(s[k] != '%' or k + 2 < len(s) and hex.value(s[k + 1]) >= 0 and hex.value(s[k + 2]) >= 0 for k in range(i))
     {
         let c = s[i]
         if not allowed_ok(c) {
@@ -141,7 +99,7 @@ fn written_ok(s: bytes) -> bool
             if i + 2 >= len(s) {
                 return False
             }
-            if digit_val(s[i + 1]) < 0 or digit_val(s[i + 2]) < 0 {
+            if hex.value(s[i + 1]) < 0 or hex.value(s[i + 2]) < 0 {
                 return False
             }
         }
@@ -162,7 +120,7 @@ fn scheme_ok(s: bytes) -> bool
         invariant all(is_letter(s[k]) or strconv.is_digit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.' for k in range(i))
     {
         let c = s[i]
-        if not (letter_ok(c) or digit_ok(c) or c == '+' or c == '-' or c == '.') {
+        if not (letter_ok(c) or strconv.is_digit(c) or c == '+' or c == '-' or c == '.') {
             return False
         }
     }
@@ -228,7 +186,7 @@ fn build_server(scheme: bytes, server: bytes, path: bytes, query: bytes, fragmen
     assert number == (strconv.number(port[1:]) if len(port) > 1 else -1)
     assert whole == ("/" if path == "" else path)
     assert place == (after(server, '@') if '@' in server else server)
-    return Good(Url(lower_bytes(scheme), user.own(), lower_bytes(place[:end]), number, whole, query.own(), fragment.own()))
+    return Good(Url(strings.to_lower(scheme), user.own(), strings.to_lower(place[:end]), number, whole, query.own(), fragment.own()))
 }
 
 fn prefix2(s: bytes) -> view bytes
@@ -349,9 +307,9 @@ fn decode(s: bytes, plus: bool) -> bytes
         invariant out + decode_from(s, plus, i) == decode_from(s, plus, 0)
         decreases len(s) - i
     {
-        if s[i] == '%' and i + 2 < len(s) and digit_val(s[i + 1]) >= 0 and digit_val(s[i + 2]) >= 0 {
-            let hi = digit_val(s[i + 1])
-            let lo = digit_val(s[i + 2])
+        if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0 {
+            let hi = hex.value(s[i + 1])
+            let lo = hex.value(s[i + 2])
             assert decode_from(s, plus, i) == [hi * 16 + lo] + decode_from(s, plus, i + 3)
             out.push(hi * 16 + lo)
             i += 3
@@ -400,14 +358,14 @@ fn fields(query: bytes) -> [Field]
 
 proof fn digit_capital(n: int)
     requires 0 <= n < 16
-    ensures digit(capital(n)) == n
+    ensures hex.value(capital(n)) == n
 {
     if n < 10 {
         assert capital(n) == '0' + n
-        assert digit('0' + n) == n
+        assert hex.value('0' + n) == n
     } else {
         assert capital(n) == 'A' + n - 10
-        assert digit('A' + n - 10) == n
+        assert hex.value('A' + n - 10) == n
     }
 }
 
@@ -441,9 +399,9 @@ proof fn decoded_char(c: int, plus: bool, t: bytes)
     } else {
         proof digit_capital(c // 16)
         proof digit_capital(c % 16)
-        assert digit(capital(c // 16)) >= 0
-        assert digit(capital(c % 16)) >= 0
-        assert digit(capital(c // 16)) * 16 + digit(capital(c % 16)) == c
+        assert hex.value(capital(c // 16)) >= 0
+        assert hex.value(capital(c % 16)) >= 0
+        assert hex.value(capital(c // 16)) * 16 + hex.value(capital(c % 16)) == c
         assert (['%', capital(c // 16), capital(c % 16)] + t)[0] == '%'
         assert (['%', capital(c // 16), capital(c % 16)] + t)[1] == capital(c // 16)
         assert (['%', capital(c // 16), capital(c % 16)] + t)[2] == capital(c % 16)
@@ -523,7 +481,7 @@ proof fn cut_is_clean(s: bytes, n: int)
 
 proof fn lowered_is_clean(s: bytes)
     requires is_clean(s)
-    ensures is_clean(lowered(s))
+    ensures is_clean(strings.to_lower(s))
 {
 }
 

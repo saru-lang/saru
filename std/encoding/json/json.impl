@@ -1,3 +1,6 @@
+use std.encoding.hex
+use std.strconv
+
 enum Value {
     Null,
     Bool(value: bool),
@@ -43,12 +46,6 @@ fn is_space(c: i64) -> bool
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
 }
 
-fn is_digit(c: i64) -> bool
-    ensures result == is_digit(c)
-{
-    return '0' <= c and c <= '9'
-}
-
 fn after_spaces(s: bytes, at: i64) -> i64
     ensures result == after_spaces(s, at)
     ensures result >= at
@@ -89,11 +86,11 @@ fn after_digits(s: bytes, at: i64) -> i64
         decreases len(s) - i
     {
         assert char(s, i) == s[i]
-        assert is_digit(char(s, i))
+        assert strconv.is_digit(char(s, i))
         assert after_digits(s, i) == after_digits(s, i + 1)
         i += 1
     }
-    assert not is_digit(char(s, i))
+    assert not strconv.is_digit(char(s, i))
     assert after_digits(s, i) == i
     return i
 }
@@ -183,26 +180,10 @@ fn after_number(s: bytes, at: i64) -> i64
     return end
 }
 
-fn hex_digit(c: i64) -> i64
-    ensures result == hex_digit(c)
-    ensures -1 <= result and result < 16
-{
-    if '0' <= c and c <= '9' {
-        return c - '0'
-    }
-    if 'a' <= c and c <= 'f' {
-        return c - 'a' + 10
-    }
-    if 'A' <= c and c <= 'F' {
-        return c - 'A' + 10
-    }
-    return -1
-}
-
 def hex_prefix(s: bytes, at: int, k: int) -> int:
     decreases k
     if k <= 0: return 0
-    return hex_prefix(s, at, k - 1) * 16 + hex_digit(char(s, at + k - 1))
+    return hex_prefix(s, at, k - 1) * 16 + hex.value(char(s, at + k - 1))
 
 fn unit(s: bytes, at: i64) -> i64
     requires 0 <= at
@@ -214,13 +195,13 @@ fn unit(s: bytes, at: i64) -> i64
     let mut k = 0
     while k < 4
         invariant 0 <= k and k <= 4
-        invariant all(hex_digit(char(s, at + j)) >= 0 for j in range(k))
+        invariant all(hex.value(char(s, at + j)) >= 0 for j in range(k))
         invariant n == hex_prefix(s, at, k)
         decreases 4 - k
     {
-        let d = hex_digit(char(s, at + k))
+        let d = hex.value(char(s, at + k))
         if d < 0 {
-            assert not all(hex_digit(char(s, at + j)) >= 0 for j in range(4))
+            assert not all(hex.value(char(s, at + j)) >= 0 for j in range(4))
             assert unit(s, at) == -1
             return -1
         }
@@ -228,12 +209,12 @@ fn unit(s: bytes, at: i64) -> i64
         n = n * 16 + d
         k += 1
     }
-    assert all(hex_digit(char(s, at + j)) >= 0 for j in range(4))
-    assert hex_digit(char(s, at + 3)) >= 0
+    assert all(hex.value(char(s, at + j)) >= 0 for j in range(4))
+    assert hex.value(char(s, at + 3)) >= 0
     assert char(s, at + 3) >= 0
     assert at + 3 < len(s)
     assert at + 4 <= len(s)
-    assert hex_prefix(s, at, 4) == hex_digit(char(s, at)) * 4096 + hex_digit(char(s, at + 1)) * 256 + hex_digit(char(s, at + 2)) * 16 + hex_digit(char(s, at + 3))
+    assert hex_prefix(s, at, 4) == hex.value(char(s, at)) * 4096 + hex.value(char(s, at + 1)) * 256 + hex.value(char(s, at + 2)) * 16 + hex.value(char(s, at + 3))
     assert unit(s, at) == n
     return n
 }
@@ -768,17 +749,6 @@ fn member(v: Value, name: bytes) -> Value from v
     }
 }
 
-fn hex_letter(n: i64) -> i64
-    requires 0 <= n and n < 16
-    ensures result == hex_letter(n)
-    ensures '0' <= result and result <= 'f'
-{
-    if n < 10 {
-        return '0' + n
-    }
-    return 'a' + n - 10
-}
-
 fn append_in_string(mut out: bytes, c: i64)
     requires 0 <= c and c < 256
     ensures out == old(out) + in_string(c)
@@ -814,11 +784,11 @@ fn append_in_string(mut out: bytes, c: i64)
         return
     }
     if 0 <= c and c < ' ' {
-        let hi = hex_letter(c // 16)
-        let lo = hex_letter(c % 16)
+        let hi = hex.digit(c // 16)
+        let lo = hex.digit(c % 16)
         assert 0 <= c // 16 and c // 16 < 16
         assert 0 <= c % 16 and c % 16 < 16
-        assert hi == hex_letter(c // 16) and lo == hex_letter(c % 16)
+        assert hi == hex.digit(c // 16) and lo == hex.digit(c % 16)
         assert in_string(c) == "\\u00" + [hi, lo]
         out.append("\\u00")
         out.push(hi)
@@ -1013,12 +983,12 @@ proof fn char_of_concat_b(a: bytes, b: bytes, i: int)
 
 proof fn hex_letter_digit(n: int)
     requires 0 <= n and n < 16
-    ensures hex_digit(hex_letter(n)) == n
+    ensures hex.value(hex.digit(n)) == n
 {
     if n < 10 {
-        assert hex_letter(n) == '0' + n
+        assert hex.digit(n) == '0' + n
     } else {
-        assert hex_letter(n) == 'a' + n - 10
+        assert hex.digit(n) == 'a' + n - 10
     }
 }
 
@@ -1138,8 +1108,8 @@ proof fn quoted_char(s: bytes, at: int, c: int, done: bytes)
         proof hex_letter_digit(c % 16)
         assert 0 <= c // 16 and c // 16 < 16
         assert 0 <= c % 16 and c % 16 < 16
-        ghost let hi = hex_letter(c // 16)
-        ghost let lo = hex_letter(c % 16)
+        ghost let hi = hex.digit(c // 16)
+        ghost let lo = hex.digit(c % 16)
         assert in_string(c) == "\\u00" + [hi, lo]
         assert len(in_string(c)) == 6
         assert in_string(c)[0] == '\\'
@@ -1258,7 +1228,7 @@ proof fn quoted_text(before: bytes, value: bytes, after: bytes)
 proof fn stops_facts(y: bytes)
     requires stops_number(y)
     ensures len(y) == 0 or (y[0] == ',' or y[0] == ']' or y[0] == '}')
-    ensures len(y) == 0 or not is_digit(y[0])
+    ensures len(y) == 0 or not strconv.is_digit(y[0])
     ensures len(y) == 0 or y[0] != '.'
     ensures len(y) == 0 or y[0] != 'e'
     ensures len(y) == 0 or y[0] != 'E'
@@ -1268,11 +1238,11 @@ proof fn stops_facts(y: bytes)
     if len(y) > 0 {
         assert y[0] == ',' or y[0] == ']' or y[0] == '}'
         if y[0] == ',' {
-            assert not is_digit(y[0])
+            assert not strconv.is_digit(y[0])
         } else if y[0] == ']' {
-            assert not is_digit(y[0])
+            assert not strconv.is_digit(y[0])
         } else {
-            assert not is_digit(y[0])
+            assert not strconv.is_digit(y[0])
         }
     }
 }
@@ -1301,15 +1271,15 @@ proof fn after_digits_le(s: bytes, at: int)
 {
     if at == len(s) {
         assert char(s, at) == -1
-        assert not is_digit(-1)
+        assert not strconv.is_digit(-1)
         assert after_digits(s, at) == at
-    } else if is_digit(s[at]) {
+    } else if strconv.is_digit(s[at]) {
         assert char(s, at) == s[at]
         assert after_digits(s, at) == after_digits(s, at + 1)
         proof after_digits_le(s, at + 1)
     } else {
         assert char(s, at) == s[at]
-        assert not is_digit(s[at])
+        assert not strconv.is_digit(s[at])
         assert after_digits(s, at) == at
     }
 }
@@ -1374,12 +1344,12 @@ proof fn after_digits_shift(prefix: bytes, s: bytes, at: int)
 {
     if at == len(s) {
         assert char(s, at) == -1
-        assert not is_digit(-1)
+        assert not strconv.is_digit(-1)
         assert after_digits(s, at) == at
         assert len(prefix + s) == len(prefix) + at
         assert char(prefix + s, len(prefix) + at) == -1
         assert after_digits(prefix + s, len(prefix) + at) == len(prefix) + at
-    } else if is_digit(s[at]) {
+    } else if strconv.is_digit(s[at]) {
         assert char(s, at) == s[at]
         proof char_shift(prefix, s, at)
         assert char(prefix + s, len(prefix) + at) == s[at]
@@ -1390,7 +1360,7 @@ proof fn after_digits_shift(prefix: bytes, s: bytes, at: int)
     } else {
         assert char(s, at) == s[at]
         proof char_shift(prefix, s, at)
-        assert not is_digit(char(prefix + s, len(prefix) + at))
+        assert not strconv.is_digit(char(prefix + s, len(prefix) + at))
         assert after_digits(s, at) == at
         assert after_digits(prefix + s, len(prefix) + at) == len(prefix) + at
     }
@@ -1398,34 +1368,34 @@ proof fn after_digits_shift(prefix: bytes, s: bytes, at: int)
 
 proof fn after_digits_stop(s: bytes, y: bytes, at: int)
     requires 0 <= at and at <= len(s)
-    requires after_digits(s, at) < len(s) or len(y) == 0 or not is_digit(y[0])
+    requires after_digits(s, at) < len(s) or len(y) == 0 or not strconv.is_digit(y[0])
     ensures after_digits(s + y, at) == after_digits(s, at)
     decreases len(s) - at
 {
     if at == len(s) {
         assert after_digits(s, at) == at
         assert len(s) == at
-        assert len(y) == 0 or not is_digit(y[0])
+        assert len(y) == 0 or not strconv.is_digit(y[0])
         if len(y) > 0 {
             assert char(s + y, at) == y[0]
-            assert not is_digit(char(s + y, at))
+            assert not strconv.is_digit(char(s + y, at))
         } else {
             assert char(s + y, at) == -1
-            assert not is_digit(-1)
+            assert not strconv.is_digit(-1)
         }
         assert after_digits(s + y, at) == at
-    } else if is_digit(s[at]) {
+    } else if strconv.is_digit(s[at]) {
         assert char(s, at) == s[at]
         assert after_digits(s, at) == after_digits(s, at + 1)
-        assert after_digits(s, at + 1) < len(s) or len(y) == 0 or not is_digit(y[0])
+        assert after_digits(s, at + 1) < len(s) or len(y) == 0 or not strconv.is_digit(y[0])
         proof after_digits_stop(s, y, at + 1)
     } else {
         assert char(s, at) == s[at]
-        assert not is_digit(s[at])
+        assert not strconv.is_digit(s[at])
         proof char_of_concat(s, y, at)
         assert (s + y)[at] == s[at]
         assert char(s + y, at) == s[at]
-        assert not is_digit(char(s + y, at))
+        assert not strconv.is_digit(char(s + y, at))
         assert after_digits(s, at) == at
         assert after_digits(s + y, at) == at
     }
@@ -1760,10 +1730,10 @@ proof fn written_head(v: Value, depth: int)
                     proof after_digits_le(digits, 0)
                     assert after_digits(digits, 0) > 0
                     assert char(digits, 0) == digits[0]
-                    assert is_digit(digits[0])
+                    assert strconv.is_digit(digits[0])
                 }
             }
-            assert digits[0] == '-' or is_digit(digits[0])
+            assert digits[0] == '-' or strconv.is_digit(digits[0])
             assert not is_space(digits[0])
             assert digits[0] != ']' and digits[0] != '}' and digits[0] != ','
         }
@@ -2363,10 +2333,10 @@ proof fn value_at_written(before: bytes, v: Value, after: bytes, depth: int)
                     proof after_digits_le(digits, 0)
                     assert after_digits(digits, 0) > 0
                     assert char(digits, 0) == digits[0]
-                    assert is_digit(digits[0])
+                    assert strconv.is_digit(digits[0])
                 }
             }
-            assert digits[0] == '-' or is_digit(digits[0])
+            assert digits[0] == '-' or strconv.is_digit(digits[0])
             assert char(s, len(before)) == digits[0]
             assert char(s, len(before)) != 'n' and char(s, len(before)) != 't' and char(s, len(before)) != 'f'
             assert char(s, len(before)) != '"' and char(s, len(before)) != '[' and char(s, len(before)) != '{'

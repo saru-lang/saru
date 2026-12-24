@@ -1,15 +1,11 @@
 # Arithmetic with whole numbers of any size modulo an odd number, on which RSA
 # and the elliptic curves rest.
 
+use std.encoding.binary
 use std.math.bits
 
-# The number that the first n bytes give, the largest place first.
-def number_first(s: bytes, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return 256 * number_first(s, n - 1) + s[n - 1]
-
-def number(s: bytes) -> int: return number_first(s, len(s))
+# The number that bytes give, the largest place first.
+def number(s: bytes) -> int: return binary.big(s, 0, len(s))
 
 # x multiplied n times, modulo m.
 def power(x: int, n: int, m: int) -> int:

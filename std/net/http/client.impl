@@ -1,3 +1,4 @@
+use std.encoding.hex
 use std.strconv
 use std.strings
 
@@ -74,24 +75,6 @@ fn write_call(c: Call) -> bytes
     return out
 }
 
-fn digit_impl(c: i64) -> i64
-    ensures result == digit(c)
-{
-    if '0' <= c and c <= '9' { return c - '0' }
-    if 'a' <= c and c <= 'f' { return c - 'a' + 10 }
-    if 'A' <= c and c <= 'F' { return c - 'A' + 10 }
-    return -1
-}
-
-proof fn digit_small(c: int)
-    ensures -1 <= digit(c) and digit(c) <= 15
-{
-    if '0' <= c and c <= '9' {
-    } else if 'a' <= c and c <= 'f' {
-    } else if 'A' <= c and c <= 'F' {
-    }
-}
-
 fn is_status_impl(line: bytes) -> bool
     ensures result == is_status(line)
 {
@@ -114,87 +97,21 @@ fn digits_impl(s: bytes, start: i64) -> i64
     requires 0 <= start <= len(s)
     ensures result == digits(s, start)
     ensures 0 <= result <= len(s) - start
-    ensures all(digit(s[k]) >= 0 for k in range(start, start + result))
+    ensures all(hex.value(s[k]) >= 0 for k in range(start, start + result))
 {
     let mut i = start
-    while i < len(s) and digit_impl(s[i]) >= 0
+    while i < len(s) and hex.value(s[i]) >= 0
         invariant start <= i <= len(s)
         invariant digits(s, start) == (i - start) + digits(s, i)
-        invariant all(digit(s[k]) >= 0 for k in range(start, i))
+        invariant all(hex.value(s[k]) >= 0 for k in range(start, i))
         decreases len(s) - i
     {
-        assert digit(s[i]) >= 0
+        assert hex.value(s[i]) >= 0
         assert digits(s, i) == 1 + digits(s, i + 1)
         i += 1
     }
     assert digits(s, i) == 0
     return i - start
-}
-
-def pow16(n: int) -> int:
-    decreases n
-    if n <= 0: return 1
-    return 16 * pow16(n - 1)
-
-proof fn pow16_pos(n: int)
-    requires 0 <= n
-    ensures 1 <= pow16(n)
-    decreases n
-{
-    if n > 0 {
-        proof pow16_pos(n - 1)
-    }
-}
-
-proof fn pow16_grows(a: int, b: int)
-    requires 0 <= a <= b
-    ensures 1 <= pow16(a) and pow16(a) <= pow16(b)
-    decreases b - a
-{
-    if a == b {
-        proof pow16_pos(a)
-    } else {
-        proof pow16_grows(a, b - 1)
-        proof pow16_pos(b - 1)
-    }
-}
-
-proof fn pow16_bound(n: int)
-    requires 0 <= n <= 8
-    ensures 1 <= pow16(n) <= 4294967296
-{
-    proof pow16_grows(n, 8)
-    assert pow16(1) == 16
-    assert pow16(2) == 256
-    assert pow16(3) == 4096
-    assert pow16(4) == 65536
-    assert pow16(5) == 1048576
-    assert pow16(6) == 16777216
-    assert pow16(7) == 268435456
-    assert pow16(8) == 4294967296
-}
-
-fn hex_number_impl(s: bytes, n: i64) -> i64
-    requires 0 <= n <= len(s) and n <= 8
-    requires all(0 <= digit(s[k]) < 16 for k in range(n))
-    ensures result == hex_number(s, n)
-{
-    let mut value = 0
-    let mut i = 0
-    while i < n
-        invariant 0 <= i <= n and i <= 8
-        invariant all(0 <= digit(s[k]) < 16 for k in range(i))
-        invariant value == hex_number(s, i) and 0 <= value < pow16(i)
-        decreases n - i
-    {
-        assert 0 <= digit(s[i]) and digit(s[i]) < 16
-        assert hex_number(s, i + 1) == 16 * hex_number(s, i) + digit(s[i])
-        assert pow16(i + 1) == 16 * pow16(i)
-        proof pow16_bound(i + 1)
-        value = 16 * value + digit_impl(s[i])
-        i += 1
-    }
-    return value
 }
 
 fn line_end_impl(s: bytes, start: i64) -> i64
@@ -308,10 +225,8 @@ fn read_chunks(s: bytes, start: i64) -> Chunks
             assert joined(body, Wrong) == Wrong
             return Wrong
         }
-        assert all(0 <= digit(line[k]) < 16 for k in range(n)) {
-            proof digit_small(line[k])
-        }
-        let length = hex_number_impl(line, n)
+        assert all(hex.value(line[k]) >= 0 for k in range(n))
+        let length = hex.number(line, n)
         if length <= 0 {
             assert chunks(s, at) == finished(s, end + 2)
             let f = finished_impl(s, end + 2)
@@ -460,13 +375,13 @@ fn body_of_impl(method: bytes, status: i64, lines: [view bytes], rest: bytes, en
     for i in range(len(lines))
         invariant 0 <= i <= len(lines)
         invariant te_count == len(values(lines[:i], "transfer-encoding"))
-        invariant te_count == 0 or (te_first == values(lines[:i], "transfer-encoding")[0] and te_chunked == alike(te_first, "chunked"))
+        invariant te_count == 0 or (te_first == values(lines[:i], "transfer-encoding")[0] and te_chunked == strings.equal_fold(te_first, "chunked"))
     {
         if is_named(lines[i], "transfer-encoding") {
             let v = value(lines[i], "transfer-encoding")
             if te_count == 0 {
                 te_first = v
-                te_chunked = alike(v, "chunked")
+                te_chunked = strings.equal_fold(v, "chunked")
             }
             te_count += 1
         }
@@ -645,7 +560,7 @@ proof fn chunks_fit(s: bytes, at: int)
         let n = digits(s[at:end], 0)
         if n == 0 or n > 8 {
         } else {
-            let length = hex_number(s[at:end], n)
+            let length = hex.number(s[at:end], n)
             if length <= 0 {
                 proof finished_fit(s, end + 2)
                 assert chunks(s, at) == finished(s, end + 2)
@@ -740,7 +655,7 @@ proof fn chunks_prefix(s: bytes, at: int, m: int)
     assert end >= 0
     let n = digits(s[at:end], 0)
     assert n != 0 and n <= 8
-    let length = hex_number(s[at:end], n)
+    let length = hex.number(s[at:end], n)
     if length <= 0 {
         assert chunks(s, at) == finished(s, end + 2)
         assert finished(s, end + 2) is All

@@ -2,22 +2,11 @@
 # RFC 7748. The curve is y**2 == x**3 + 486662 * x**2 + x modulo P, and only
 # the x of a point is used, as the quotient x // z.
 
+use std.encoding.binary
 use std.internal.modular
 use std.math.bits
 
 const P = 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed     # 2**255 - 19
-
-# The number that the first n bytes give, the smallest place first.
-def number(s: bytes, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return number(s, n - 1) + s[n - 1] * bits.two(8 * (n - 1))
-
-# The last count bytes of n, the smallest place first.
-def small_end(n: int, count: int) -> bytes:
-    decreases count
-    if count <= 0: return ""
-    return [n % 256] + small_end(n // 256, count - 1)
 
 type Point(x: int, z: int)
 
@@ -46,7 +35,7 @@ def times(m: int, x: int) -> Pair:
 
 # A private key is any 32 bytes. Some of their bits are always taken to be the same.
 def secret_number(key: bytes) -> int:
-    return number(key, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+    return binary.little(key, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
 
 def shared_number(m: int, x: int) -> int:
     p = times(m, x).low
@@ -55,9 +44,9 @@ def shared_number(m: int, x: int) -> int:
 # All zeros if the other side sent a point that gives no secret, which TLS refuses.
 spec shared(secret: bytes, public: bytes) -> bytes:
     require len(secret) == 32 and len(public) == 32
-    return small_end(shared_number(secret_number(secret), number(public, 32) % bits.two(255) % P), 32)
+    return binary.as_little(shared_number(secret_number(secret), binary.little(public, 0, 32) % bits.two(255) % P), 32)
 
 # The public key that belongs to a private one.
 spec public_key(secret: bytes) -> bytes:
     require len(secret) == 32
-    return small_end(shared_number(secret_number(secret), 9), 32)
+    return binary.as_little(shared_number(secret_number(secret), 9), 32)

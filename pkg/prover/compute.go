@@ -1,6 +1,169 @@
 package prover
 
-import "github.com/saltbo/attest/pkg/kernel"
+import (
+	"fmt"
+	"math/big"
+
+	"github.com/saltbo/attest/pkg/kernel"
+)
+
+// longList is how many parts the value of a list may have for it to be
+// worth writing out.
+const longList = 100
+
+// fewSteps are what the first look at a claim spends on one term.
+const fewSteps = 1 << 14
+
+// computed is what became of a term: the fact that says its value, or how many
+// steps were too few.
+type computed struct {
+	fact  *kernel.Term
+	tried int
+}
+
+// fact gives what the kernel computes a term without variables to be, or nil.
+func (s *search) fact(t *kernel.Term) *kernel.Term {
+	if len(t.Free()) > 0 {
+		return nil
+	}
+	if s.env.Computed == nil {
+		f, _ := kernel.Value(s.env, t, kernel.MaxSteps)
+		return f
+	}
+	steps := fewSteps
+	if s.patient {
+		steps = kernel.MaxSteps
+	}
+	if c, ok := s.env.Computed.Load(t.Key()); ok && (c.(computed).fact != nil || c.(computed).tried >= steps) {
+		return c.(computed).fact
+	}
+	f, err := kernel.Value(s.env, t, steps)
+	if f != nil {
+		f.Settle()
+	}
+	if err == nil || err == kernel.ErrLarge {
+		s.env.Computed.Store(t.Key(), computed{f, steps})
+	}
+	return f
+}
+
+// compute learns the value of a term that has no variables, so that nothing
+// has to be known of its parts. It says no if there is none to learn.
+func (s *search) compute(t *kernel.Term, gen int) (done bool, end *result) {
+	switch t.Op {
+	case kernel.OpNum, kernel.OpAdd, kernel.OpMul, kernel.OpEmpty, kernel.OpPush, kernel.OpCon, kernel.OpVar:
+		return false, nil
+	}
+	f := s.fact(t)
+	if f == nil || long(f, t) {
+		return false, nil
+	}
+	s.computed[t.Key()] = true
+	s.undo = append(s.undo, func() { delete(s.computed, t.Key()) })
+	if r := s.see(t, gen); r != nil {
+		return true, r
+	}
+	return true, s.take(&kernel.Step{Rule: kernel.Compute, Terms: []*kernel.Term{t}}, gen)
+}
+
+// settle decides a fact without variables. It says no if the fact has more to
+// tell: what a term is equal to.
+func (s *search) settle(f *kernel.Term, gen int) (done bool, end *result) {
+	if len(f.Free()) > 0 {
+		return false, nil
+	}
+	t := f
+	if f.Op == kernel.OpNot {
+		t = f.Args[0]
+	}
+	v := s.fact(t)
+	if v == nil {
+		return false, nil
+	}
+	if (v.Key() == t.Key()) != (f == t) {
+		return true, s.take(&kernel.Step{Rule: kernel.Compute, Terms: []*kernel.Term{t}}, gen)
+	}
+	return f.Op != kernel.OpEq, nil
+}
+
+// long says that the value of t is a list too long to look at in passing.
+func long(f, t *kernel.Term) bool {
+	return t.Sort != kernel.Int && t.Sort != kernel.Bool && size(f.Args[1]) > longList
+}
+
+func size(t *kernel.Term) int {
+	n := 1
+	for _, a := range t.Args {
+		n += size(a)
+	}
+	return n
+}
+
+// amount gives the number that a sum comes to, if its parts are known.
+func (s *search) amount(t *kernel.Term) *kernel.Term {
+	p := t.Poly()
+	sum := new(big.Int).Set(p.Const)
+	for k, x := range p.Atoms {
+		n := s.eq.rootOf(x)
+		if n.Op != kernel.OpNum {
+			return nil
+		}
+		sum.Add(sum, new(big.Int).Mul(p.Coef[k], n.Num))
+	}
+	return kernel.BigNum(sum)
+}
+
+// concrete puts what is known to equal the arguments of a call in their place,
+// if the value of the call can then be computed. It says whether that is so.
+func (s *search) concrete(k known, try maker) (known bool, end *result) {
+	t := k.t
+	if len(t.Free()) == 0 {
+		return false, nil
+	}
+	args := make([]*kernel.Term, len(t.Args))
+	for i, a := range t.Args {
+		if len(a.Free()) == 0 {
+			args[i] = a
+			continue
+		}
+		for _, m := range s.eq.group(s.eq.rootOf(a)) {
+			if len(m.Free()) == 0 {
+				args[i] = m
+				break
+			}
+		}
+		if args[i] == nil && a.Sort == kernel.Int {
+			args[i] = s.amount(a)
+		}
+		if args[i] == nil {
+			return false, nil
+		}
+	}
+	u := &kernel.Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Args: args, Variant: t.Variant, Index: t.Index}
+	name := fmt.Sprintf("concrete:%d:%d", t.Key(), u.Key())
+	if s.lemmas[name] {
+		return true, nil
+	}
+	if s.fact(u) == nil {
+		return false, nil
+	}
+	if u.Key() == t.Key() {
+		return true, try(name, k.gen, &kernel.Step{Rule: kernel.Compute, Terms: []*kernel.Term{u}})
+	}
+	hyps := make([]int, len(args))
+	for i, a := range args {
+		hyps[i] = -1
+		if a.Key() == t.Args[i].Key() || s.eq.find(a) != s.eq.find(t.Args[i]) {
+			continue // the arithmetic knows
+		}
+		id, r := s.equate(t.Args[i], a, k.gen)
+		if r != nil {
+			return true, r
+		}
+		hyps[i] = id
+	}
+	return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
+}
 
 // fewRounds is how often a call may repeat itself that is worked out although
 // some of its arguments are not known.
@@ -25,6 +188,16 @@ func (s *search) computable(t *kernel.Term) bool {
 	if !known {
 		is = repeats(s.env.Defs[t.Name].Body, t.Name) && !undecided(s.round(t))
 		s.counts[t.Key()] = is
+	}
+	return is
+}
+
+// recurs says whether a def calls itself.
+func (s *search) recurs(name string) bool {
+	is, known := s.loops[name]
+	if !known {
+		is = s.env.Defs[name] != nil && s.env.Defs[name].Body != nil && repeats(s.env.Defs[name].Body, name)
+		s.loops[name] = is
 	}
 	return is
 }

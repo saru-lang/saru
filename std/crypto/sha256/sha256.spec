@@ -1,5 +1,8 @@
 # SHA-256, after FIPS 180-4.
 
+use std.encoding.binary
+use std.internal.padding
+
 const WORD = 0x100000000
 
 # x turned n places to the right within 32 bits.
@@ -30,17 +33,13 @@ type State(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int)
 def first() -> State:
     return State(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19)
 
-# The number that four bytes from at on give, the largest place first.
-def word_at(data: bytes, at: int) -> int:
-    return data[at] * 0x1000000 + data[at + 1] * 0x10000 + data[at + 2] * 0x100 + data[at + 3]
-
-# The first n words that the block of 64 bytes from at on is stretched to.
-def schedule(data: bytes, at: int, n: int) -> w: list[int]:
+# The first n words that a block is stretched to.
+def schedule(block: bytes, n: int) -> w: list[int]:
     decreases n
     check n < 0 or len(w) == n
     if n <= 0: return []
-    w = schedule(data, at, n - 1)
-    if n <= 16: return w + [word_at(data, at + 4 * (n - 1))]
+    w = schedule(block, n - 1)
+    if n <= 16: return w + [binary.big(block, 4 * (n - 1), 4)]
     return w + [(small1(w[n - 3]) + w[n - 8] + small0(w[n - 16]) + w[n - 17]) % WORD]
 
 def step(s: State, key: int, word: int) -> State:
@@ -62,29 +61,14 @@ def blocks(data: bytes, n: int) -> State:
     decreases n
     if n <= 0: return first()
     s = blocks(data, n - 1)
-    return add(s, steps(s, schedule(data, 64 * (n - 1), 64), 64))
+    return add(s, steps(s, schedule(data[64 * (n - 1):64 * n], 64), 64))
 
-# The last count bytes of n, the largest place first.
-def big_end(n: int, count: int) -> b: bytes:
-    decreases count
-    check count < 0 or len(b) == count
-    if count <= 0: return ""
-    return big_end(n // 256, count - 1) + [n % 256]
+def state_bytes(s: State) -> b: bytes:
+    check len(b) == 32 and all(0 <= c < 256 for c in b)
+    return binary.as_big(s.a, 4) + binary.as_big(s.b, 4) + binary.as_big(s.c, 4) + binary.as_big(s.d, 4)
+        + binary.as_big(s.e, 4) + binary.as_big(s.f, 4) + binary.as_big(s.g, 4) + binary.as_big(s.h, 4)
 
-def zeros(n: int) -> z: bytes:
-    decreases n
-    check n < 0 or len(z) == n
-    if n <= 0: return ""
-    return zeros(n - 1) + [0]
-
-# A bit, zeros and the length in bits fill up the last block.
-def padded(data: bytes) -> bytes:
-    return data + [0x80] + zeros((119 - len(data) % 64) % 64) + big_end(8 * len(data), 8)
-
-def state_bytes(s: State) -> bytes:
-    return big_end(s.a, 4) + big_end(s.b, 4) + big_end(s.c, 4) + big_end(s.d, 4)
-        + big_end(s.e, 4) + big_end(s.f, 4) + big_end(s.g, 4) + big_end(s.h, 4)
-
-spec sha256(data: bytes) -> bytes:
-    p = padded(data)
+spec sha256(data: bytes) -> d: bytes:
+    check len(d) == 32 and all(0 <= b < 256 for b in d)
+    p = padding.padded(data, 64)
     return state_bytes(blocks(p, len(p) // 64))

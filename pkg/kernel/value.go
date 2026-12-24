@@ -1,0 +1,411 @@
+package kernel
+
+import (
+	"errors"
+	"maps"
+	"math/big"
+)
+
+// What computing one term may cost. A proof that needs more has to name steps
+// between.
+const (
+	MaxSteps  = 1 << 22
+	maxNested = 20000
+	maxBits   = 1 << 16
+)
+
+var (
+	errOpen = errors.New("the term has no single value")
+	// ErrLarge says that more steps would be needed.
+	ErrLarge = errors.New("the term takes too long to compute")
+)
+
+// record is a value of a data type.
+type record struct {
+	variant int
+	fields  []any
+}
+
+// machine computes terms by the definitions of what they are made of. A value
+// is a *big.Int, a bool, a []any or a record.
+type machine struct {
+	env   *Env
+	left  int
+	depth int
+}
+
+// Value computes a term that has no variables, and gives the fact that says
+// what it is. It refuses what the rules leave open, such as an element outside
+// of a list, and what takes more steps than it is given.
+func Value(env *Env, t *Term, steps int) (*Term, error) {
+	if len(t.Free()) > 0 {
+		return nil, errOpen
+	}
+	m := &machine{env: env, left: steps}
+	v, err := m.value(t, &frame{})
+	if err != nil {
+		return nil, err
+	}
+	if truth, ok := v.(bool); ok {
+		if truth {
+			return t, nil
+		}
+		return Not(t), nil
+	}
+	return Eq(t, env.literal(v, t.Sort)), nil
+}
+
+// literal writes a value as a term.
+func (e *Env) literal(v any, s Sort) *Term {
+	switch v := v.(type) {
+	case *big.Int:
+		return BigNum(v)
+	case bool:
+		if v {
+			return True()
+		}
+		return False()
+	case []any:
+		list := Empty(s)
+		for _, x := range v {
+			list = Push(list, e.literal(x, s.Elem()))
+		}
+		return list
+	}
+	r := v.(record)
+	args := make([]*Term, len(r.fields))
+	for i, f := range r.fields {
+		args[i] = e.literal(f, e.Data[s].Variants[r.variant].Fields[i])
+	}
+	return Con(s, r.variant, args...)
+}
+
+// frame holds what the variables of a definition stand for in one call, and
+// the values found in it: a name for a part stands in every place that uses it.
+type frame struct {
+	vars  map[string]any
+	found map[int]any
+}
+
+func (m *machine) spend(steps int) error {
+	if m.left -= steps; m.left < 0 || m.depth > maxNested {
+		return ErrLarge
+	}
+	return nil
+}
+
+func (m *machine) number(t *Term, at *frame) (*big.Int, error) {
+	v, err := m.value(t, at)
+	if err != nil {
+		return nil, err
+	}
+	return v.(*big.Int), nil
+}
+
+func (m *machine) list(t *Term, at *frame) ([]any, error) {
+	v, err := m.value(t, at)
+	if err != nil {
+		return nil, err
+	}
+	l := v.([]any)
+	return l, m.spend(len(l) / 4)
+}
+
+func (m *machine) truth(t *Term, at *frame) (bool, error) {
+	v, err := m.value(t, at)
+	if err != nil {
+		return false, err
+	}
+	return v.(bool), nil
+}
+
+// place gives i as a place in a list of n elements.
+func place(i *big.Int, n int) (int, error) {
+	if i.Sign() < 0 || i.Cmp(big.NewInt(int64(n))) >= 0 {
+		return 0, errOpen
+	}
+	return int(i.Int64()), nil
+}
+
+func (m *machine) value(t *Term, at *frame) (any, error) {
+	deep := false
+	for _, a := range t.Args {
+		deep = deep || len(a.Args) > 0
+	}
+	if !deep {
+		return m.work(t, at)
+	}
+	key := t.Key()
+	if v, ok := at.found[key]; ok {
+		return v, nil
+	}
+	v, err := m.work(t, at)
+	if err == nil {
+		if at.found == nil {
+			at.found = map[int]any{}
+		}
+		at.found[key] = v
+	}
+	return v, err
+}
+
+func (m *machine) work(t *Term, at *frame) (any, error) {
+	m.depth++
+	defer func() { m.depth-- }()
+	if err := m.spend(1); err != nil {
+		return nil, err
+	}
+	switch t.Op {
+	case OpVar:
+		if v, ok := at.vars[t.Name]; ok {
+			return v, nil
+		}
+	case OpNum:
+		return t.Num, nil
+	case OpTrue, OpFalse:
+		return t.Op == OpTrue, nil
+	case OpAdd:
+		sum := new(big.Int)
+		for _, a := range t.Args {
+			x, err := m.number(a, at)
+			if err != nil {
+				return nil, err
+			}
+			sum.Add(sum, x)
+		}
+		return sum, m.spend(sum.BitLen() / 64)
+	case OpMul, OpDiv, OpMod, OpLe:
+		return m.arith(t, at)
+	case OpNot:
+		x, err := m.truth(t.Args[0], at)
+		return !x, err
+	case OpAnd, OpOr:
+		stop := t.Op == OpOr
+		for _, a := range t.Args {
+			if x, err := m.truth(a, at); err != nil || x == stop {
+				return x, err
+			}
+		}
+		return !stop, nil
+	case OpIte:
+		yes, err := m.truth(t.Args[0], at)
+		if err != nil {
+			return nil, err
+		}
+		if yes {
+			return m.value(t.Args[1], at)
+		}
+		return m.value(t.Args[2], at)
+	case OpEq:
+		x, err := m.value(t.Args[0], at)
+		if err != nil {
+			return nil, err
+		}
+		y, err := m.value(t.Args[1], at)
+		if err != nil {
+			return nil, err
+		}
+		return m.alike(x, y)
+	case OpForall:
+		return m.every(t, at)
+	case OpApp:
+		return m.call(t, at)
+	case OpTag:
+		x, err := m.value(t.Args[0], at)
+		if err != nil {
+			return nil, err
+		}
+		return big.NewInt(int64(x.(record).variant)), nil
+	case OpField:
+		x, err := m.value(t.Args[0], at)
+		if err != nil {
+			return nil, err
+		}
+		if r := x.(record); r.variant == t.Variant {
+			return r.fields[t.Index], nil
+		}
+	case OpCon:
+		r := record{t.Variant, make([]any, len(t.Args))}
+		for i, a := range t.Args {
+			x, err := m.value(a, at)
+			if err != nil {
+				return nil, err
+			}
+			r.fields[i] = x
+		}
+		return r, nil
+	case OpEmpty:
+		return []any(nil), nil
+	case OpLen, OpAt, OpSet, OpPush, OpConcat, OpSlice:
+		return m.lists(t, at)
+	}
+	return nil, errOpen
+}
+
+func (m *machine) arith(t *Term, at *frame) (any, error) {
+	x, err := m.number(t.Args[0], at)
+	if err != nil {
+		return nil, err
+	}
+	y, err := m.number(t.Args[1], at)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case t.Op == OpLe:
+		return x.Cmp(y) <= 0, nil
+	case t.Op == OpMul:
+		if x.BitLen()+y.BitLen() > maxBits {
+			return nil, ErrLarge
+		}
+		return new(big.Int).Mul(x, y), m.spend(x.BitLen()/64 + x.BitLen()/64*(y.BitLen()/64)/4)
+	case y.Sign() <= 0:
+		return nil, errOpen
+	case t.Op == OpDiv:
+		return new(big.Int).Div(x, y), m.spend(x.BitLen() / 64)
+	}
+	return new(big.Int).Mod(x, y), m.spend(x.BitLen() / 64)
+}
+
+func (m *machine) call(t *Term, at *frame) (any, error) {
+	def := m.env.Defs[t.Name]
+	if def == nil || def.Body == nil {
+		return nil, errOpen
+	}
+	in := make(map[string]any, len(t.Args))
+	for i, a := range t.Args {
+		x, err := m.value(a, at)
+		if err != nil {
+			return nil, err
+		}
+		in[def.Params[i].Name] = x
+	}
+	return m.value(def.Body, &frame{vars: in})
+}
+
+func (m *machine) lists(t *Term, at *frame) (any, error) {
+	l, err := m.list(t.Args[0], at)
+	if err != nil {
+		return nil, err
+	}
+	n := len(l)
+	switch t.Op {
+	case OpLen:
+		return big.NewInt(int64(n)), nil
+	case OpPush:
+		x, err := m.value(t.Args[1], at)
+		return append(l[:n:n], x), err
+	case OpConcat:
+		r, err := m.list(t.Args[1], at)
+		return append(l[:n:n], r...), err
+	}
+	i, err := m.number(t.Args[1], at)
+	if err != nil {
+		return nil, err
+	}
+	if t.Op == OpSlice {
+		j, err := m.number(t.Args[2], at)
+		if err != nil {
+			return nil, err
+		}
+		from, err := place(i, n+1)
+		if err != nil {
+			return nil, err
+		}
+		to, err := place(j, n+1)
+		if err != nil || to < from {
+			return nil, errOpen
+		}
+		return l[from:to:to], nil
+	}
+	k, err := place(i, n)
+	if err != nil {
+		return nil, err
+	}
+	if t.Op == OpAt {
+		return l[k], nil
+	}
+	x, err := m.value(t.Args[2], at)
+	set := append([]any(nil), l...)
+	set[k] = x
+	return set, err
+}
+
+func (m *machine) alike(x, y any) (bool, error) {
+	if err := m.spend(1); err != nil {
+		return false, err
+	}
+	var a, b []any
+	switch x := x.(type) {
+	case *big.Int:
+		return x.Cmp(y.(*big.Int)) == 0, nil
+	case bool:
+		return x == y.(bool), nil
+	case []any:
+		a, b = x, y.([]any)
+	case record:
+		if x.variant != y.(record).variant {
+			return false, nil
+		}
+		a, b = x.fields, y.(record).fields
+	}
+	if len(a) != len(b) {
+		return false, nil
+	}
+	for i := range a {
+		if same, err := m.alike(a[i], b[i]); err != nil || !same {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// every decides a statement about all numbers that lets go of those below one
+// bound and of those from another on: forall k: k < a or b <= k or ….
+func (m *machine) every(t *Term, at *frame) (any, error) {
+	k, body := t.Args[0], t.Args[1]
+	if k.Sort != Int || body.Op != OpOr {
+		return nil, errOpen
+	}
+	var from, to *big.Int
+	for _, a := range body.Args {
+		// a says that 0 <= b, where b counts k once.
+		b := difference(a)
+		if b == nil {
+			continue
+		}
+		p := b.Poly()
+		c := p.Coef[k.Key()]
+		once := c != nil && c.IsInt64() && (c.Int64() == 1 || c.Int64() == -1)
+		for key, x := range p.Atoms {
+			once = once && (key == k.Key() || !x.Free()[k.Name])
+		}
+		if !once {
+			continue
+		}
+		zero := map[string]*Term{k.Name: Num(0)}
+		x, err := m.number(b.Subst(zero), at)
+		if err != nil {
+			continue
+		}
+		if c.Sign() < 0 && from == nil { // holds up to k == x
+			from = new(big.Int).Add(x, big.NewInt(1))
+		} else if c.Sign() > 0 && to == nil { // holds from k == -x on
+			to = new(big.Int).Neg(x)
+		}
+	}
+	if from == nil || to == nil {
+		return nil, errOpen
+	}
+	in := maps.Clone(at.vars)
+	if in == nil {
+		in = map[string]any{}
+	}
+	for i := from; i.Cmp(to) < 0; i = new(big.Int).Add(i, big.NewInt(1)) {
+		in[k.Name] = i
+		if yes, err := m.truth(body, &frame{vars: in}); err != nil || !yes {
+			return false, err
+		}
+	}
+	return true, nil
+}

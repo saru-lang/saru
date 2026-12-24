@@ -15,10 +15,11 @@ type classes struct {
 	members map[int][]*kernel.Term
 	users   map[int][]known
 	signed  map[string]*kernel.Term
+	joining map[[2]int]bool
 }
 
 func newClasses() *classes {
-	return &classes{map[int]*kernel.Term{}, map[int][]*kernel.Term{}, map[int][]known{}, map[string]*kernel.Term{}}
+	return &classes{map[int]*kernel.Term{}, map[int][]*kernel.Term{}, map[int][]known{}, map[string]*kernel.Term{}, map[[2]int]bool{}}
 }
 
 func (c *classes) rootOf(t *kernel.Term) *kernel.Term {
@@ -135,12 +136,20 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 	if ra.Key() == rb.Key() {
 		return nil
 	}
+	joining := [2]int{min(ra.Key(), rb.Key()), max(ra.Key(), rb.Key())}
+	if s.eq.joining[joining] {
+		return nil // this is one of the facts that the two are joined with
+	}
+	s.eq.joining[joining] = true
+	defer delete(s.eq.joining, joining)
 	if len(s.eq.group(ra)) < len(s.eq.group(rb)) || ra.Op != kernel.OpNum && rb.Op == kernel.OpNum {
 		a, b, ra, rb = b, a, rb, ra
 	}
-	moved := s.eq.group(rb)
-	facts := make([]*kernel.Term, 0, len(moved))
-	for _, m := range moved {
+	// The facts added here can join other classes, these two among them.
+	moves := func() bool { return s.eq.rootOf(a).Key() != ra.Key() || s.eq.rootOf(b).Key() != rb.Key() }
+	var facts []*kernel.Term
+	for len(facts) < len(s.eq.group(rb)) && !moves() {
+		m := s.eq.group(rb)[len(facts)]
 		if m.Key() != b.Key() {
 			if _, r := s.equate(m, b, gen); r != nil {
 				return r
@@ -156,8 +165,9 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 		}
 		facts = append(facts, m)
 	}
-	if s.eq.rootOf(a).Key() != ra.Key() || s.eq.rootOf(b).Key() != rb.Key() {
-		return nil
+	if moves() {
+		delete(s.eq.joining, joining)
+		return s.relate(id, f, gen)
 	}
 	oldA, oldB := s.eq.members[ra.Key()], s.eq.members[rb.Key()]
 	joined := append(append([]*kernel.Term{}, s.eq.group(ra)...), facts...)
@@ -184,6 +194,20 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 	for _, d := range s.differ[:len(s.differ):len(s.differ)] {
 		if r := s.separate(d, gen); r != nil {
 			return r
+		}
+	}
+	if x, y := written(joined[:len(joined)-len(facts)]), written(facts); x != nil && y != nil {
+		_, r := s.equate(x, y, gen) // two values written out are compared at once
+		return r
+	}
+	return nil
+}
+
+// written gives a member of a class that has no variables, if there is one.
+func written(ms []*kernel.Term) *kernel.Term {
+	for _, m := range ms {
+		if m.Sort != kernel.Int && len(m.Free()) == 0 {
+			return m
 		}
 	}
 	return nil

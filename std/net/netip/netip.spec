@@ -1,6 +1,7 @@
 # Addresses of the internet protocol. An address is the bytes that a packet has
 # for it: 4 of them for version 4, and 16 for version 6.
 
+use std.encoding.hex
 use std.math.bits
 use std.strconv
 use std.strings
@@ -24,23 +25,11 @@ def four(s: bytes) -> bytes:
 # colons between them. The last two may be written like version 4. "::" stands
 # for one or more groups of zeros, as in "2001:db8::1" and "::ffff:192.0.2.1".
 
-# What a digit stands for, or -1.
-def digit(c: int) -> int:
-    if '0' <= c <= '9': return c - '0'
-    if 'a' <= c <= 'f': return c - 'a' + 10
-    if 'A' <= c <= 'F': return c - 'A' + 10
-    return -1
-
 def is_group(s: bytes) -> bool:
-    return 1 <= len(s) <= 4 and all(digit(c) >= 0 for c in s)
-
-def group_first(s: bytes, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return 16 * group_first(s, n - 1) + digit(s[n - 1])
+    return 1 <= len(s) <= 4 and all(hex.value(c) >= 0 for c in s)
 
 def group(s: bytes) -> int:
-    return group_first(s, len(s))
+    return hex.number(s, len(s))
 
 # Where the first "::" among the first n bytes begins, or -1.
 def gap(s: bytes, n: int) -> at: int:
@@ -95,9 +84,8 @@ spec parse(s: bytes) -> Parsed:
 
 def hex_text(n: int) -> bytes:
     decreases n
-    last = '0' + n % 16 if n % 16 < 10 else 'a' + n % 16 - 10
-    if n < 16: return [last]
-    return hex_text(n // 16) + [last]
+    if n < 16: return [hex.digit(n % 16)]
+    return hex_text(n // 16) + [hex.digit(n % 16)]
 
 def group_at(a: bytes, i: int) -> int:
     return a[2 * i] * 256 + a[2 * i + 1]

@@ -1,128 +1,116 @@
+use std.math.bits
+
 enum Varint { Got(x: u64, read: i64), More, Bad }
 
-def big_at(s: bytes, start: int, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return 256 * big_at(s, start, n - 1) + s[start + n - 1]
-
-def little_at(s: bytes, start: int, n: int) -> int:
-    decreases n
-    if n <= 0: return 0
-    return s[start] + 256 * little_at(s, start + 1, n - 1)
-
-proof fn big_prefix(s: list[int], m: int, n: int)
-    requires 0 <= n and n <= m and m <= len(s)
-    ensures big(s[:m], n) == big(s[:n], n)
-    decreases n
+fn big(s: view bytes, at: i64, n: i64) -> i64
+    requires 0 <= at and 0 <= n <= 7 and at + n <= len(s)
+    ensures result == big(s, at, n)
+    ensures 0 <= result < bits.two(8 * n)
 {
-    if n > 0 {
-        proof big_prefix(s, m, n - 1)
-        proof big_prefix(s, n, n - 1)
-        assert s[:m][n - 1] == s[n - 1]
-        assert s[:n][n - 1] == s[n - 1]
-        assert big(s[:m], n) == 256 * big(s[:m], n - 1) + s[:m][n - 1]
-        assert big(s[:n], n) == 256 * big(s[:n], n - 1) + s[:n][n - 1]
-        assert big(s[:m], n - 1) == big(s[:n - 1], n - 1)
-        assert big(s[:n], n - 1) == big(s[:n - 1], n - 1)
+    let mut x = 0
+    for i in range(n)
+        invariant i <= n and x == big(s, at, i) and 0 <= x < bits.two(8 * i)
+    {
+        proof bits.two_adds(8 * i, 8)
+        proof bits.two_grows(8 * (i + 1), 56)
+        x = 256 * x + s[at + i]
     }
+    return x
 }
 
-proof fn big_is_at(s: list[int], start: int, n: int)
-    requires 0 <= start and start + n <= len(s) and n >= 0
-    ensures big(s[start:start + n], n) == big_at(s, start, n)
+fn as_big(x: u64, n: i64) -> bytes
+    requires 0 <= n
+    ensures result == as_big(x, n)
     decreases n
 {
-    if n > 0 {
-        proof big_is_at(s, start, n - 1)
-        ghost let part = s[start:start + n]
-        assert part[:n - 1] == s[start:start + n - 1]
-        proof big_prefix(part, n, n - 1)
-        assert part[n - 1] == s[start + n - 1]
-        assert big(part, n) == 256 * big(part, n - 1) + part[n - 1]
+    if n == 0 {
+        return ""
     }
+    let mut out = as_big(x >> 8, n - 1)
+    out.push(x % 256)
+    return out
 }
 
-proof fn little_tail(s: list[int], start: int, n: int)
-    requires 0 <= start and start + n <= len(s) and n >= 0
-    ensures little(s[start:start + n]) == little_at(s, start, n)
-    decreases n
+fn as_little(x: u64, n: i64) -> bytes
+    requires 0 <= n
+    ensures result == as_little(x, n)
 {
-    if n > 0 {
-        proof little_tail(s, start + 1, n - 1)
-        ghost let part = s[start:start + n]
-        assert part[1:] == s[start + 1:start + n]
-        assert part[0] == s[start]
-        assert little(part) == part[0] + 256 * little(part[1:])
+    let mut out: bytes = []
+    let mut rest = x
+    for i in range(n)
+        invariant out + as_little(rest, n - i) == as_little(x, n)
+    {
+        out.push(rest % 256)
+        rest = rest >> 8
     }
+    return out
 }
 
 fn big16(s: view bytes, at: i64) -> i64
     implements big16
+    ensures 0 <= result < 0x10000
 {
     let a = s[at]
     let b = s[at + 1]
-    proof big_is_at(s, at, 2)
-    assert big_at(s, at, 2) == a * 256 + b
+    assert big(s, at, 2) == a * 256 + b
     return a * 256 + b
 }
 
 fn big32(s: view bytes, at: i64) -> i64
     implements big32
+    ensures 0 <= result < 0x100000000
 {
     let a = s[at]
     let b = s[at + 1]
     let c = s[at + 2]
     let d = s[at + 3]
-    proof big_is_at(s, at, 4)
     let v = a * 0x1000000 + b * 0x10000 + c * 256 + d
-    assert big_at(s, at, 4) == v
+    assert big(s, at, 4) == v
     return v
 }
 
 fn big64(s: view bytes, at: i64) -> u64
     implements big64
 {
-    proof big_is_at(s, at, 8)
     let v = (s[at] * 0x100000000000000 + s[at + 1] * 0x1000000000000
         + s[at + 2] * 0x10000000000 + s[at + 3] * 0x100000000
         + s[at + 4] * 0x1000000 + s[at + 5] * 0x10000
         + s[at + 6] * 0x100 + s[at + 7]) % 0x10000000000000000
-    assert big_at(s, at, 8) == v
+    assert big(s, at, 8) == v
     return v
 }
 
 fn little16(s: view bytes, at: i64) -> i64
     implements little16
+    ensures 0 <= result < 0x10000
 {
     let a = s[at]
     let b = s[at + 1]
-    proof little_tail(s, at, 2)
-    assert little_at(s, at, 2) == a + 256 * b
+    assert little(s, at, 2) == a + 256 * b
     return a + 256 * b
 }
 
 fn little32(s: view bytes, at: i64) -> i64
     implements little32
+    ensures 0 <= result < 0x100000000
 {
     let a = s[at]
     let b = s[at + 1]
     let c = s[at + 2]
     let d = s[at + 3]
-    proof little_tail(s, at, 4)
     let v = a + 256 * b + 0x10000 * c + 0x1000000 * d
-    assert little_at(s, at, 4) == v
+    assert little(s, at, 4) == v
     return v
 }
 
 fn little64(s: view bytes, at: i64) -> u64
     implements little64
 {
-    proof little_tail(s, at, 8)
     let v = (s[at] + 256 * s[at + 1] + 0x10000 * s[at + 2]
         + 0x1000000 * s[at + 3] + 0x100000000 * s[at + 4]
         + 0x10000000000 * s[at + 5] + 0x1000000000000 * s[at + 6]
         + 0x100000000000000 * s[at + 7]) % 0x10000000000000000
-    assert little_at(s, at, 8) == v
+    assert little(s, at, 8) == v
     return v
 }
 
@@ -341,6 +329,7 @@ fn varint(s: view bytes) -> Varint
                 return Bad
             }
             if b >= 2 {
+                assert b * place == b * 0x8000000000000000
                 assert low + b * place >= 0x10000000000000000
                 assert varint_at(s, n, low, place) == Bad
                 return Bad
@@ -390,100 +379,6 @@ fn varint(s: view bytes) -> Varint
     assert n == 10
     assert varint_at(s, n, low, place) == Bad
     return Bad
-}
-
-proof fn limit_pos(n: int)
-    requires n >= 0
-    ensures limit(n) >= 1
-    decreases n
-{
-    if n > 0 {
-        proof limit_pos(n - 1)
-        assert limit(n) == 256 * limit(n - 1)
-    }
-}
-
-proof fn as_big_len(x: int, n: int)
-    requires n >= 0
-    ensures len(as_big(x, n)) == n
-    decreases n
-{
-    if n > 0 {
-        proof as_big_len(x // 256, n - 1)
-        assert as_big(x, n) == as_big(x // 256, n - 1) + [x % 256]
-    }
-}
-
-proof fn big_append(s: list[int], t: list[int], n: int)
-    requires 0 <= n and n <= len(s)
-    ensures big(s + t, n) == big(s, n)
-    decreases n
-{
-    if n > 0 {
-        proof big_append(s, t, n - 1)
-        assert (s + t)[n - 1] == s[n - 1]
-        assert big(s + t, n) == 256 * big(s + t, n - 1) + (s + t)[n - 1]
-        assert big(s, n) == 256 * big(s, n - 1) + s[n - 1]
-    }
-}
-
-proof fn comes_back_big(x: int, n: int)
-    requires n >= 0 and x >= 0 and x < limit(n)
-    ensures big(as_big(x, n), n) == x
-    decreases n
-{
-    if n <= 0 {
-        assert x == 0
-        assert as_big(x, n) == ""
-        assert big("", n) == 0
-    } else {
-        proof limit_pos(n - 1)
-        assert limit(n) == 256 * limit(n - 1)
-        assert x // 256 < limit(n - 1)
-        assert 0 <= x % 256 and x % 256 < 256
-        proof comes_back_big(x // 256, n - 1)
-        ghost let prefix = as_big(x // 256, n - 1)
-        proof as_big_len(x // 256, n - 1)
-        assert len(prefix) == n - 1
-        assert as_big(x, n) == prefix + [x % 256]
-        assert (prefix + [x % 256])[n - 1] == x % 256
-        proof big_append(prefix, [x % 256], n - 1)
-        assert big(prefix + [x % 256], n) == 256 * big(prefix + [x % 256], n - 1) + (prefix + [x % 256])[n - 1]
-        assert big(prefix, n - 1) == x // 256
-        assert 256 * (x // 256) + x % 256 == x
-    }
-}
-
-proof fn comes_back_little(x: int, n: int)
-    requires n >= 0 and x >= 0 and x < limit(n)
-    ensures little(as_little(x, n)) == x
-    decreases n
-{
-    if n <= 0 {
-        assert x == 0
-        assert as_little(x, n) == ""
-        assert little("") == 0
-    } else {
-        proof limit_pos(n - 1)
-        assert limit(n) == 256 * limit(n - 1)
-        assert x // 256 < limit(n - 1)
-        assert 0 <= x % 256 and x % 256 < 256
-        proof comes_back_little(x // 256, n - 1)
-        ghost let tail = as_little(x // 256, n - 1)
-        assert as_little(x, n) == [x % 256] + tail
-        assert ([x % 256] + tail)[0] == x % 256
-        assert ([x % 256] + tail)[1:] == tail
-        assert little([x % 256] + tail) == x % 256 + 256 * little(tail)
-        assert little(tail) == x // 256
-        assert 256 * (x // 256) + x % 256 == x
-    }
-}
-
-proof fn comes_back(x: int, n: int)
-    implements comes_back
-{
-    proof comes_back_big(x, n)
-    proof comes_back_little(x, n)
 }
 
 proof fn pow128_ten()
@@ -597,4 +492,145 @@ proof fn varint_comes_back(x: int, rest: bytes)
     assert empty + as_varint(x) + rest == as_varint(x) + rest
     assert varint(as_varint(x) + rest) == varint_at(as_varint(x) + rest, 0, 0, 1)
     assert varint(as_varint(x) + rest) == Got(x, len(as_varint(x)))
+}
+
+# A number depends on nothing but the bytes it is made of.
+proof fn big_same(s: bytes, at: int, t: bytes, from: int, n: int)
+    requires all(s[at + i] == t[from + i] for i in range(n))
+    ensures big(s, at, n) == big(t, from, n)
+    decreases n
+{
+    if n > 0 {
+        proof big_same(s, at, t, from, n - 1)
+    }
+}
+
+proof fn little_same(s: bytes, at: int, t: bytes, from: int, n: int)
+    requires all(s[at + i] == t[from + i] for i in range(n))
+    ensures little(s, at, n) == little(t, from, n)
+    decreases n
+{
+    if n > 0 {
+        proof little_same(s, at, t, from, n - 1)
+    }
+}
+
+# The first byte is the smallest place, and all others count 256 times as much.
+proof fn little_front(s: bytes, at: int, n: int)
+    requires n >= 1
+    ensures little(s, at, n) == s[at] + 256 * little(s, at + 1, n - 1)
+    decreases n
+{
+    if n > 1 {
+        proof little_front(s, at, n - 1)
+        proof bits.two_adds(8, 8 * (n - 2))
+        assert little(s, at + 1, n - 1) == little(s, at + 1, n - 2) + s[at + n - 1] * bits.two(8 * (n - 2))
+        proof scaled(s[at + n - 1], bits.two(8 * (n - 2)))
+    }
+}
+
+proof fn scaled(b: int, place: int)
+    ensures b * (256 * place) == 256 * (b * place)
+{
+}
+
+proof fn comes_back(x: int, n: int)
+    implements comes_back
+    decreases n
+{
+    if n > 0 {
+        proof bits.two_adds(8, 8 * (n - 1))
+        proof comes_back(x // 256, n - 1)
+        ghost let front = as_big(x // 256, n - 1)
+        proof big_same(as_big(x, n), 0, front, 0, n - 1)
+        ghost let rest = as_little(x // 256, n - 1)
+        proof little_front(as_little(x, n), 0, n)
+        proof little_same(as_little(x, n), 1, rest, 0, n - 1)
+    }
+}
+
+proof fn fits(s: bytes, at: int, n: int)
+    implements fits
+    decreases n
+{
+    if n > 0 {
+        proof fits(s, at, n - 1)
+        proof bits.two_adds(8, 8 * (n - 1))
+        ghost let place = bits.two(8 * (n - 1))
+        assert s[at + n - 1] * place <= 255 * place
+    }
+}
+
+# What becomes of a number when one of its bytes is replaced.
+proof fn big_set(s: bytes, i: int, x: int, n: int)
+    requires 0 <= i < len(s) and 0 <= n <= len(s)
+    ensures n > i or big(set(s, i, x), 0, n) == big(s, 0, n)
+    ensures n <= i or big(set(s, i, x), 0, n) == big(s, 0, n) + (x - s[i]) * bits.two(8 * (n - 1 - i))
+    decreases n
+{
+    if n > 0 {
+        proof big_set(s, i, x, n - 1)
+        if n - 1 > i {
+            proof bits.two_adds(8, 8 * (n - 2 - i))
+            proof scaled(x - s[i], bits.two(8 * (n - 2 - i)))
+        }
+    }
+}
+
+proof fn little_set(s: bytes, i: int, x: int, n: int)
+    requires 0 <= i < len(s) and 0 <= n <= len(s)
+    ensures n > i or little(set(s, i, x), 0, n) == little(s, 0, n)
+    ensures n <= i or little(set(s, i, x), 0, n) == little(s, 0, n) + (x - s[i]) * bits.two(8 * i)
+    decreases n
+{
+    if n > 0 {
+        proof little_set(s, i, x, n - 1)
+        if n - 1 == i {
+            ghost let place = bits.two(8 * i)
+            assert little(s, 0, n) == little(s, 0, i) + s[i] * place
+            assert little(set(s, i, x), 0, n) == little(set(s, i, x), 0, i) + x * place
+        }
+    }
+}
+
+# Turning the bytes around changes one kind of number into the other.
+proof fn turned_around(s: bytes, at: int, t: bytes, n: int)
+    requires all(t[i] == s[at + n - 1 - i] for i in range(n))
+    ensures big(t, 0, n) == little(s, at, n)
+    decreases n
+{
+    if n > 0 {
+        proof turned_around(s, at + 1, t, n - 1)
+        proof little_front(s, at, n)
+    }
+}
+
+proof fn goes_back(s: bytes)
+    implements goes_back
+{
+    proof big_back(s, len(s))
+    proof little_back(s, 0, len(s))
+}
+
+proof fn big_back(s: bytes, n: int)
+    requires 0 <= n <= len(s) and all(0 <= b < 256 for b in s)
+    ensures as_big(big(s, 0, n), n) == s[:n]
+    decreases n
+{
+    if n > 0 {
+        proof big_back(s, n - 1)
+        proof bits.divided(big(s, 0, n), 256, big(s, 0, n - 1), s[n - 1])
+    }
+}
+
+proof fn little_back(s: bytes, at: int, n: int)
+    requires 0 <= at and 0 <= n and at + n <= len(s) and all(0 <= b < 256 for b in s)
+    ensures as_little(little(s, at, n), n) == s[at:at + n]
+    decreases n
+{
+    if n > 0 {
+        proof little_back(s, at + 1, n - 1)
+        proof little_front(s, at, n)
+        proof bits.divided(little(s, at, n), 256, little(s, at + 1, n - 1), s[at])
+    }
 }

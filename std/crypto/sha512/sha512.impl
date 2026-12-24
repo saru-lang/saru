@@ -1,3 +1,5 @@
+use std.encoding.binary
+use std.internal.padding
 use std.math.bits
 
 # (a + b) % WORD is the same as adding the reduced parts and reducing again.
@@ -149,28 +151,7 @@ proof fn keys_ok(ks: list[int])
     ensures len(ks) == 80
     ensures all(0 <= ks[i] < WORD for i in range(80))
 {
-}
-
-fn word(s: view bytes, at: i64) -> u64
-    requires 0 <= at and at + 8 <= len(s)
-    ensures result == word_at(s, at)
-    ensures 0 <= result < WORD
-{
-    let b0 = s[at]
-    let b1 = s[at + 1]
-    let b2 = s[at + 2]
-    let b3 = s[at + 3]
-    let b4 = s[at + 4]
-    let b5 = s[at + 5]
-    let b6 = s[at + 6]
-    let b7 = s[at + 7]
-    assert b0 < 256 and b1 < 256 and b2 < 256 and b3 < 256
-    assert b4 < 256 and b5 < 256 and b6 < 256 and b7 < 256
-    let v = (b0 * 0x100000000000000 + b1 * 0x1000000000000 + b2 * 0x10000000000
-        + b3 * 0x100000000 + b4 * 0x1000000 + b5 * 0x10000
-        + b6 * 0x100 + b7) % WORD
-    assert v == word_at(s, at)
-    return v
+    assert len(keys()) == 80 and all(0 <= keys()[i] < WORD for i in range(80))
 }
 
 fn turned(x: u64, n: i64) -> u64
@@ -244,42 +225,28 @@ fn major_fn(x: u64, y: u64, z: u64) -> u64
 
 struct State { a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64 }
 
-proof fn schedule_step(data: bytes, at: int, n: int)
-    requires n >= 1
-    ensures schedule(data, at, n) == schedule(data, at, n - 1) + [
-        (word_at(data, at + 8 * (n - 1)) if n <= 16 else
-        (small1(schedule(data, at, n - 1)[n - 3]) + schedule(data, at, n - 1)[n - 8]
-            + small0(schedule(data, at, n - 1)[n - 16]) + schedule(data, at, n - 1)[n - 17]) % WORD)]
-{
-}
-
-proof fn steps_step(s: State, w: list[int], n: int)
-    requires n >= 1
-    ensures steps(s, w, n) == step(steps(s, w, n - 1), keys()[n - 1], w[n - 1])
-{
-}
-
 fn one_block(mut w: view [u64], keys: view [u64], s: State, data: view bytes, at: i64) -> State
     requires len(w) == 80 and len(keys) == 80 and keys == keys()
     requires all(0 <= keys[i] < WORD for i in range(80))
     requires 0 <= at and at + 128 <= len(data)
     requires 0 <= s.a < WORD and 0 <= s.b < WORD and 0 <= s.c < WORD and 0 <= s.d < WORD
     requires 0 <= s.e < WORD and 0 <= s.f < WORD and 0 <= s.g < WORD and 0 <= s.h < WORD
-    ensures result == add(s, steps(s, schedule(data, at, 80), 80))
+    ensures result == add(s, steps(s, schedule(data[at:at + 128], 80), 80))
     ensures len(w) == 80
     ensures 0 <= result.a < WORD and 0 <= result.b < WORD and 0 <= result.c < WORD and 0 <= result.d < WORD
     ensures 0 <= result.e < WORD and 0 <= result.f < WORD and 0 <= result.g < WORD and 0 <= result.h < WORD
 {
     for k in range(16)
-        invariant w[:k] == schedule(data, at, k)
+        invariant w[:k] == schedule(data[at:at + 128], k)
         invariant all(0 <= w[j] < WORD for j in range(k))
     {
-        let v = word(data, at + 8 * k)
+        let v = binary.big64(data, at + 8 * k)
+        proof binary.big_same(data[at:at + 128], 8 * k, data, at + 8 * k, 8)
         w[k] = v
-        assert w[:k + 1] == schedule(data, at, k + 1)
+        assert w[:k + 1] == schedule(data[at:at + 128], k + 1)
     }
     for k in range(16, 80)
-        invariant w[:k] == schedule(data, at, k)
+        invariant w[:k] == schedule(data[at:at + 128], k)
         invariant all(0 <= w[j] < WORD for j in range(k))
     {
         let x = w[k - 2]
@@ -290,17 +257,16 @@ fn one_block(mut w: view [u64], keys: view [u64], s: State, data: view bytes, at
         let s0 = small0_fn(z)
         assert s1 == small1(x) and s0 == small0(z)
         let v = (s1 + y + s0 + t) % WORD
-        proof schedule_step(data, at, k + 1)
-        assert schedule(data, at, k)[k - 2] == x
-        assert schedule(data, at, k)[k - 7] == y
-        assert schedule(data, at, k)[k - 15] == z
-        assert schedule(data, at, k)[k - 16] == t
-        assert v == (small1(schedule(data, at, k)[k - 2]) + schedule(data, at, k)[k - 7]
-            + small0(schedule(data, at, k)[k - 15]) + schedule(data, at, k)[k - 16]) % WORD
+        assert schedule(data[at:at + 128], k)[k - 2] == x
+        assert schedule(data[at:at + 128], k)[k - 7] == y
+        assert schedule(data[at:at + 128], k)[k - 15] == z
+        assert schedule(data[at:at + 128], k)[k - 16] == t
+        assert v == (small1(schedule(data[at:at + 128], k)[k - 2]) + schedule(data[at:at + 128], k)[k - 7]
+            + small0(schedule(data[at:at + 128], k)[k - 15]) + schedule(data[at:at + 128], k)[k - 16]) % WORD
         w[k] = v
-        assert w[:k + 1] == schedule(data, at, k + 1)
+        assert w[:k + 1] == schedule(data[at:at + 128], k + 1)
     }
-    assert w[:80] == schedule(data, at, 80)
+    assert w[:80] == schedule(data[at:at + 128], 80)
     let mut a = s.a
     let mut b = s.b
     let mut c = s.c
@@ -310,7 +276,7 @@ fn one_block(mut w: view [u64], keys: view [u64], s: State, data: view bytes, at
     let mut g = s.g
     let mut h = s.h
     for k in range(80)
-        invariant State(a, b, c, d, e, f, g, h) == steps(s, schedule(data, at, 80), k)
+        invariant State(a, b, c, d, e, f, g, h) == steps(s, schedule(data[at:at + 128], 80), k)
         invariant 0 <= a < WORD and 0 <= b < WORD and 0 <= c < WORD and 0 <= d < WORD
         invariant 0 <= e < WORD and 0 <= f < WORD and 0 <= g < WORD and 0 <= h < WORD
     {
@@ -319,7 +285,7 @@ fn one_block(mut w: view [u64], keys: view [u64], s: State, data: view bytes, at
         assert 0 <= key < WORD
         assert key == keys()[k]
         assert 0 <= wk < WORD
-        assert wk == schedule(data, at, 80)[k]
+        assert wk == schedule(data[at:at + 128], 80)[k]
         let b1 = big1_fn(e)
         let ch = choose_fn(e, f, g)
         let b0 = big0_fn(a)
@@ -337,9 +303,8 @@ fn one_block(mut w: view [u64], keys: view [u64], s: State, data: view bytes, at
             + (big0(a) + major(a, b, c))) % WORD
         proof add_mod(h + big1(e) + choose(e, f, g) + key + wk, d)
         assert ne == (d + (h + big1(e) + choose(e, f, g) + key + wk)) % WORD
-        assert State(na, a, b, c, ne, e, f, g) == step(State(a, b, c, d, e, f, g, h), keys()[k], schedule(data, at, 80)[k])
-        proof steps_step(s, schedule(data, at, 80), k + 1)
-        assert State(na, a, b, c, ne, e, f, g) == steps(s, schedule(data, at, 80), k + 1)
+        assert State(na, a, b, c, ne, e, f, g) == step(State(a, b, c, d, e, f, g, h), keys()[k], schedule(data[at:at + 128], 80)[k])
+        assert State(na, a, b, c, ne, e, f, g) == steps(s, schedule(data[at:at + 128], 80), k + 1)
         h = g
         g = f
         f = e
@@ -349,212 +314,9 @@ fn one_block(mut w: view [u64], keys: view [u64], s: State, data: view bytes, at
         b = a
         a = na
     }
-    assert State(a, b, c, d, e, f, g, h) == steps(s, schedule(data, at, 80), 80)
+    assert State(a, b, c, d, e, f, g, h) == steps(s, schedule(data[at:at + 128], 80), 80)
     assert add(s, State(a, b, c, d, e, f, g, h)) == State((s.a + a) % WORD, (s.b + b) % WORD, (s.c + c) % WORD, (s.d + d) % WORD, (s.e + e) % WORD, (s.f + f) % WORD, (s.g + g) % WORD, (s.h + h) % WORD)
     return State((s.a + a) % WORD, (s.b + b) % WORD, (s.c + c) % WORD, (s.d + d) % WORD, (s.e + e) % WORD, (s.f + f) % WORD, (s.g + g) % WORD, (s.h + h) % WORD)
-}
-
-proof fn zeros_step(n: int)
-    requires n >= 0
-    ensures zeros(n + 1) == zeros(n) + [0]
-{
-}
-
-fn big_bytes(x: u64, count: i64) -> bytes
-    requires 0 <= count and count <= 16
-    ensures result == big_end(x, count)
-    ensures len(result) == count
-    decreases count
-{
-    if count <= 0 {
-        assert big_end(x, count) == ""
-        return []
-    }
-    let mut out = big_bytes(x // 256, count - 1)
-    let b = x % 256
-    assert 0 <= b and b < 256
-    out.push(b)
-    assert out == big_end(x // 256, count - 1) + [x % 256]
-    assert big_end(x, count) == big_end(x // 256, count - 1) + [x % 256]
-    return out
-}
-
-fn length_bytes(n: i64) -> bytes
-    requires n >= 0
-    ensures result == big_end(8 * n, 16)
-    ensures len(result) == 16
-{
-    let m = n // 32
-    let b = (n % 32) * 8
-    assert 0 <= m
-    assert m < WORD
-    assert 0 <= b and b < 256
-    assert 8 * n // 256 == m
-    assert 8 * n % 256 == b
-    let mut out = big_bytes(m, 15)
-    out.push(b)
-    assert out == big_end(m, 15) + [b]
-    assert big_end(8 * n, 16) == big_end(m, 15) + [b]
-    return out
-}
-
-fn put_word(mut out: bytes, x: u64)
-    requires 0 <= x < WORD
-    ensures out == old(out) + big_end(x, 8)
-{
-    let b0 = (x >> 56) % 256
-    let b1 = (x >> 48) % 256
-    let b2 = (x >> 40) % 256
-    let b3 = (x >> 32) % 256
-    let b4 = (x >> 24) % 256
-    let b5 = (x >> 16) % 256
-    let b6 = (x >> 8) % 256
-    let b7 = x % 256
-    assert b0 < 256 and b1 < 256 and b2 < 256 and b3 < 256
-    assert b4 < 256 and b5 < 256 and b6 < 256 and b7 < 256
-    out.push(b0)
-    out.push(b1)
-    out.push(b2)
-    out.push(b3)
-    out.push(b4)
-    out.push(b5)
-    out.push(b6)
-    out.push(b7)
-    assert out == old(out) + [b0, b1, b2, b3, b4, b5, b6, b7]
-    assert big_end(x, 8) == [b0, b1, b2, b3, b4, b5, b6, b7]
-}
-
-proof fn padded_prefix(data: bytes)
-    ensures padded(data)[:len(data)] == data
-{
-    assert padded(data) == data + [0x80] + zeros((239 - len(data) % 128) % 128) + big_end(8 * len(data), 16)
-}
-
-proof fn padded_slice(data: bytes, start: int, end: int)
-    requires 0 <= start <= end <= len(data)
-    ensures padded(data)[start:end] == data[start:end]
-{
-    proof padded_prefix(data)
-    assert padded(data)[:len(data)][start:end] == padded(data)[start:end]
-}
-
-proof fn padded_suffix(data: bytes, start: int)
-    requires 0 <= start <= len(data)
-    ensures padded(data)[start:] == data[start:] + [0x80] + zeros((239 - len(data) % 128) % 128) + big_end(8 * len(data), 16)
-{
-    assert padded(data) == data + ([0x80] + zeros((239 - len(data) % 128) % 128) + big_end(8 * len(data), 16))
-    proof concat_from(data, [0x80] + zeros((239 - len(data) % 128) % 128) + big_end(8 * len(data), 16), start)
-}
-
-proof fn concat_from(a: list[int], b: list[int], start: int)
-    requires 0 <= start <= len(a)
-    ensures (a + b)[start:] == a[start:] + b
-    decreases start
-{
-    if start > 0 {
-        proof concat_from(a, b, start - 1)
-        assert (a + b)[start:] == (a + b)[start - 1:][1:]
-        assert a[start:] == a[start - 1:][1:]
-        assert (a[start - 1:] + b)[1:] == a[start - 1:][1:] + b
-    }
-}
-
-proof fn slice_at(s: bytes, start: int, end: int, k: int)
-    requires 0 <= start and 0 <= k and start + k < end and end <= len(s)
-    ensures s[start:end][k] == s[start + k]
-{
-}
-
-proof fn word_at_same(a: bytes, aat: int, b: bytes, bat: int)
-    requires 0 <= aat and aat + 8 <= len(a) and 0 <= bat and bat + 8 <= len(b)
-    requires a[aat:aat + 8] == b[bat:bat + 8]
-    ensures word_at(a, aat) == word_at(b, bat)
-{
-    proof slice_at(a, aat, aat + 8, 0)
-    proof slice_at(a, aat, aat + 8, 1)
-    proof slice_at(a, aat, aat + 8, 2)
-    proof slice_at(a, aat, aat + 8, 3)
-    proof slice_at(a, aat, aat + 8, 4)
-    proof slice_at(a, aat, aat + 8, 5)
-    proof slice_at(a, aat, aat + 8, 6)
-    proof slice_at(a, aat, aat + 8, 7)
-    proof slice_at(b, bat, bat + 8, 0)
-    proof slice_at(b, bat, bat + 8, 1)
-    proof slice_at(b, bat, bat + 8, 2)
-    proof slice_at(b, bat, bat + 8, 3)
-    proof slice_at(b, bat, bat + 8, 4)
-    proof slice_at(b, bat, bat + 8, 5)
-    proof slice_at(b, bat, bat + 8, 6)
-    proof slice_at(b, bat, bat + 8, 7)
-    assert a[aat:aat + 8][0] == b[bat:bat + 8][0] and a[aat:aat + 8][1] == b[bat:bat + 8][1]
-    assert a[aat:aat + 8][2] == b[bat:bat + 8][2] and a[aat:aat + 8][3] == b[bat:bat + 8][3]
-    assert a[aat:aat + 8][4] == b[bat:bat + 8][4] and a[aat:aat + 8][5] == b[bat:bat + 8][5]
-    assert a[aat:aat + 8][6] == b[bat:bat + 8][6] and a[aat:aat + 8][7] == b[bat:bat + 8][7]
-    assert a[aat] == b[bat] and a[aat + 1] == b[bat + 1] and a[aat + 2] == b[bat + 2] and a[aat + 3] == b[bat + 3]
-    assert a[aat + 4] == b[bat + 4] and a[aat + 5] == b[bat + 5] and a[aat + 6] == b[bat + 6] and a[aat + 7] == b[bat + 7]
-}
-
-proof fn schedule_same(a: bytes, aat: int, b: bytes, bat: int, n: int)
-    requires 0 <= n and 0 <= aat and aat + 128 <= len(a) and 0 <= bat and bat + 128 <= len(b)
-    requires a[aat:aat + 128] == b[bat:bat + 128]
-    ensures schedule(a, aat, n) == schedule(b, bat, n)
-    decreases n
-{
-    if n > 0 {
-        proof schedule_same(a, aat, b, bat, n - 1)
-        proof schedule_step(a, aat, n)
-        proof schedule_step(b, bat, n)
-        if n <= 16 {
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 0)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 1)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 2)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 3)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 4)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 5)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 6)
-            proof slice_at(a, aat, aat + 128, 8 * (n - 1) + 7)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 0)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 1)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 2)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 3)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 4)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 5)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 6)
-            proof slice_at(b, bat, bat + 128, 8 * (n - 1) + 7)
-            assert a[aat:aat + 128][8 * (n - 1) + 0] == b[bat:bat + 128][8 * (n - 1) + 0]
-            assert a[aat:aat + 128][8 * (n - 1) + 1] == b[bat:bat + 128][8 * (n - 1) + 1]
-            assert a[aat:aat + 128][8 * (n - 1) + 2] == b[bat:bat + 128][8 * (n - 1) + 2]
-            assert a[aat:aat + 128][8 * (n - 1) + 3] == b[bat:bat + 128][8 * (n - 1) + 3]
-            assert a[aat:aat + 128][8 * (n - 1) + 4] == b[bat:bat + 128][8 * (n - 1) + 4]
-            assert a[aat:aat + 128][8 * (n - 1) + 5] == b[bat:bat + 128][8 * (n - 1) + 5]
-            assert a[aat:aat + 128][8 * (n - 1) + 6] == b[bat:bat + 128][8 * (n - 1) + 6]
-            assert a[aat:aat + 128][8 * (n - 1) + 7] == b[bat:bat + 128][8 * (n - 1) + 7]
-            assert a[aat + 8 * (n - 1)] == b[bat + 8 * (n - 1)]
-            assert a[aat + 8 * (n - 1) + 1] == b[bat + 8 * (n - 1) + 1]
-            assert a[aat + 8 * (n - 1) + 2] == b[bat + 8 * (n - 1) + 2]
-            assert a[aat + 8 * (n - 1) + 3] == b[bat + 8 * (n - 1) + 3]
-            assert a[aat + 8 * (n - 1) + 4] == b[bat + 8 * (n - 1) + 4]
-            assert a[aat + 8 * (n - 1) + 5] == b[bat + 8 * (n - 1) + 5]
-            assert a[aat + 8 * (n - 1) + 6] == b[bat + 8 * (n - 1) + 6]
-            assert a[aat + 8 * (n - 1) + 7] == b[bat + 8 * (n - 1) + 7]
-            proof word_at_same(a, aat + 8 * (n - 1), b, bat + 8 * (n - 1))
-            assert schedule(a, aat, n) == schedule(a, aat, n - 1) + [word_at(a, aat + 8 * (n - 1))]
-            assert schedule(b, bat, n) == schedule(b, bat, n - 1) + [word_at(b, bat + 8 * (n - 1))]
-        } else {
-            assert schedule(a, aat, n - 1)[n - 3] == schedule(b, bat, n - 1)[n - 3]
-            assert schedule(a, aat, n - 1)[n - 8] == schedule(b, bat, n - 1)[n - 8]
-            assert schedule(a, aat, n - 1)[n - 16] == schedule(b, bat, n - 1)[n - 16]
-            assert schedule(a, aat, n - 1)[n - 17] == schedule(b, bat, n - 1)[n - 17]
-            assert schedule(a, aat, n) == schedule(a, aat, n - 1) + [(small1(schedule(a, aat, n - 1)[n - 3]) + schedule(a, aat, n - 1)[n - 8] + small0(schedule(a, aat, n - 1)[n - 16]) + schedule(a, aat, n - 1)[n - 17]) % WORD]
-            assert schedule(b, bat, n) == schedule(b, bat, n - 1) + [(small1(schedule(b, bat, n - 1)[n - 3]) + schedule(b, bat, n - 1)[n - 8] + small0(schedule(b, bat, n - 1)[n - 16]) + schedule(b, bat, n - 1)[n - 17]) % WORD]
-        }
-    }
-}
-
-proof fn blocks_step(s: State, data: bytes, n: int)
-    requires n >= 1
-    ensures blocks(s, data, n) == add(blocks(s, data, n - 1), steps(blocks(s, data, n - 1), schedule(data, 128 * (n - 1), 80), 80))
-{
 }
 
 fn digest_state(init: State, data: bytes) -> bytes
@@ -562,10 +324,6 @@ fn digest_state(init: State, data: bytes) -> bytes
     requires 0 <= init.e < WORD and 0 <= init.f < WORD and 0 <= init.g < WORD and 0 <= init.h < WORD
     ensures result == digest(init, data)
 {
-    let n = len(data)
-    let full = n // 128
-    let r = n % 128
-    let z = (239 - r) % 128
     let keys = keys_table()
     proof keys_ok(keys)
     let mut w: [u64] = []
@@ -575,107 +333,36 @@ fn digest_state(init: State, data: bytes) -> bytes
     {
         w.push(0)
     }
-    assert len(w) == 80 and len(keys) == 80
+    ghost let p = padding.padded(data, 128)
+    let whole = len(data) // 128
     let mut st = init
-    assert st == blocks(init, padded(data), 0)
-    assert 0 <= st.a < WORD and 0 <= st.b < WORD and 0 <= st.c < WORD and 0 <= st.d < WORD
-    assert 0 <= st.e < WORD and 0 <= st.f < WORD and 0 <= st.g < WORD and 0 <= st.h < WORD
-    assert len(padded(data)) >= len(data)
-    for i in range(full)
-        invariant 0 <= i <= full
-        invariant len(w) == 80
-        invariant st == blocks(init, padded(data), i)
+    for i in range(whole)
+        invariant len(w) == 80 and st == blocks(init, p, i)
         invariant 0 <= st.a < WORD and 0 <= st.b < WORD and 0 <= st.c < WORD and 0 <= st.d < WORD
         invariant 0 <= st.e < WORD and 0 <= st.f < WORD and 0 <= st.g < WORD and 0 <= st.h < WORD
     {
-        let at = 128 * i
-        assert 128 * full <= n
-        assert at + 128 <= 128 * full
-        assert at + 128 <= n
-        proof padded_slice(data, at, at + 128)
-        proof schedule_same(padded(data), at, data, at, 80)
-        let next = one_block(mut w, keys, st, data, at)
-        assert next == add(st, steps(st, schedule(data, at, 80), 80))
-        assert schedule(data, at, 80) == schedule(padded(data), at, 80)
-        assert next == add(st, steps(st, schedule(padded(data), at, 80), 80))
-        proof blocks_step(init, padded(data), i + 1)
-        assert blocks(init, padded(data), i + 1) == add(blocks(init, padded(data), i), steps(blocks(init, padded(data), i), schedule(padded(data), 128 * ((i + 1) - 1), 80), 80))
-        assert next == blocks(init, padded(data), i + 1)
-        st = next
+        assert p[128 * i:128 * (i + 1)] == data[128 * i:128 * i + 128]
+        st = one_block(mut w, keys, st, data, 128 * i)
     }
-    let mut buf: bytes = []
-    if r <= 111 {
-        buf.reserve(128)
-    } else {
-        buf.reserve(256)
-    }
-    buf.append(data[128 * full:])
-    buf.push(0x80)
-    assert buf == data[128 * full:] + [0x80] + zeros(0)
-    for i in range(z)
-        invariant 0 <= i <= z
-        invariant buf == data[128 * full:] + [0x80] + zeros(i)
+    let rest = padding.rest(data, 128)
+    for i in range(len(rest) // 128)
+        invariant len(w) == 80 and st == blocks(init, p, whole + i)
+        invariant 0 <= st.a < WORD and 0 <= st.b < WORD and 0 <= st.c < WORD and 0 <= st.d < WORD
+        invariant 0 <= st.e < WORD and 0 <= st.f < WORD and 0 <= st.g < WORD and 0 <= st.h < WORD
     {
-        buf.push(0)
-        proof zeros_step(i)
-        assert buf == data[128 * full:] + [0x80] + zeros(i + 1)
-    }
-    buf.append(length_bytes(n))
-    assert buf == data[128 * full:] + [0x80] + zeros(z) + big_end(8 * n, 16)
-    proof padded_suffix(data, 128 * full)
-    assert buf == padded(data)[128 * full:]
-    assert len(w) == 80
-    assert len(buf) == (r + 1 + z + 16)
-    if r <= 111 {
-        assert z == 111 - r
-        assert len(buf) == 128
-        assert len(padded(data)) == 128 * full + 128
-        assert padded(data)[128 * full:128 * full + 128] == buf[0:128]
-        proof schedule_same(padded(data), 128 * full, buf, 0, 80)
-        let next = one_block(mut w, keys, st, buf, 0)
-        assert next == add(st, steps(st, schedule(buf, 0, 80), 80))
-        assert schedule(buf, 0, 80) == schedule(padded(data), 128 * full, 80)
-        assert next == add(st, steps(st, schedule(padded(data), 128 * full, 80), 80))
-        proof blocks_step(init, padded(data), full + 1)
-        assert blocks(init, padded(data), full + 1) == add(blocks(init, padded(data), full), steps(blocks(init, padded(data), full), schedule(padded(data), 128 * full, 80), 80))
-        assert next == blocks(init, padded(data), full + 1)
-        st = next
-        assert len(padded(data)) // 128 == full + 1
-    } else {
-        assert z == 239 - r
-        assert len(buf) == 256
-        assert len(padded(data)) == 128 * full + 256
-        assert padded(data)[128 * full:128 * full + 128] == buf[0:128]
-        assert padded(data)[128 * full + 128:128 * full + 256] == buf[128:256]
-        proof schedule_same(padded(data), 128 * full, buf, 0, 80)
-        let first_next = one_block(mut w, keys, st, buf, 0)
-        assert first_next == add(st, steps(st, schedule(buf, 0, 80), 80))
-        assert schedule(buf, 0, 80) == schedule(padded(data), 128 * full, 80)
-        assert first_next == add(st, steps(st, schedule(padded(data), 128 * full, 80), 80))
-        proof blocks_step(init, padded(data), full + 1)
-        assert blocks(init, padded(data), full + 1) == add(blocks(init, padded(data), full), steps(blocks(init, padded(data), full), schedule(padded(data), 128 * full, 80), 80))
-        assert first_next == blocks(init, padded(data), full + 1)
-        proof schedule_same(padded(data), 128 * full + 128, buf, 128, 80)
-        let second_next = one_block(mut w, keys, first_next, buf, 128)
-        assert second_next == add(first_next, steps(first_next, schedule(buf, 128, 80), 80))
-        assert schedule(buf, 128, 80) == schedule(padded(data), 128 * full + 128, 80)
-        assert second_next == add(first_next, steps(first_next, schedule(padded(data), 128 * full + 128, 80), 80))
-        proof blocks_step(init, padded(data), full + 2)
-        assert blocks(init, padded(data), full + 2) == add(blocks(init, padded(data), full + 1), steps(blocks(init, padded(data), full + 1), schedule(padded(data), 128 * ((full + 2) - 1), 80), 80))
-        assert second_next == blocks(init, padded(data), full + 2)
-        st = second_next
-        assert len(padded(data)) // 128 == full + 2
+        assert p[128 * (whole + i):128 * (whole + i + 1)] == rest[128 * i:128 * i + 128]
+        st = one_block(mut w, keys, st, rest, 128 * i)
     }
     let mut out: bytes = []
     out.reserve(64)
-    put_word(mut out, st.a)
-    put_word(mut out, st.b)
-    put_word(mut out, st.c)
-    put_word(mut out, st.d)
-    put_word(mut out, st.e)
-    put_word(mut out, st.f)
-    put_word(mut out, st.g)
-    put_word(mut out, st.h)
+    binary.put_big64(mut out, st.a)
+    binary.put_big64(mut out, st.b)
+    binary.put_big64(mut out, st.c)
+    binary.put_big64(mut out, st.d)
+    binary.put_big64(mut out, st.e)
+    binary.put_big64(mut out, st.f)
+    binary.put_big64(mut out, st.g)
+    binary.put_big64(mut out, st.h)
     assert out == state_bytes(st)
     return out
 }

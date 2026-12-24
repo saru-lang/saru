@@ -9,6 +9,7 @@ use std.encoding.asn1
 use std.encoding.pem
 use std.net.url
 use std.strconv
+use std.strings
 
 type Key = Rsa(key: rsa.Key) | Ec(kind: ecdsa.Kind, point: bytes) | Other
 
@@ -147,7 +148,7 @@ def cert_of(outer: list[asn1.Item], fields: list[asn1.Item], at: int, since: int
     depth = limits[1].body[0] if len(limits) == 2 and limits[1].kind == asn1.NUMBER and len(limits[1].body) == 1 else -1
     return Cert(outer[0].whole, signing_of(outer[1].whole), outer[2].body[1:], fields[at + 2].whole, fields[at + 4].whole, since, until,
         key_of(fields[at + 5].whole),
-        [url.lowered(h.body) for h in parts(value_of(es, HOSTS, 0), asn1.ROW) if h.kind == 0x82],
+        [strings.to_lower(h.body) for h in parts(value_of(es, HOSTS, 0), asn1.ROW) if h.kind == 0x82],
         is_flag(limits), depth, allows(value_of(es, USAGE, 0), 0x04), allows(value_of(es, USAGE, 0), 0x80),
         allows_serving(value_of(es, PURPOSES, 0)), any(is_unknown(e) for e in es))
 

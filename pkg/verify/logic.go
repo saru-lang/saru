@@ -177,7 +177,7 @@ func machineInt(t *kernel.Term) *kernel.Term { return between(math.MinInt64, mat
 
 // maxLen bounds the length of a stored sequence. The allocator stops the
 // program long before one grows this large.
-const maxLen = 1 << 60
+const maxLen = 1 << 56
 
 // always gives the clauses that hold of a finished value of a struct.
 func (g *gen) always(v *kernel.Term, t *core.Type) []*kernel.Term {

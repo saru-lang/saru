@@ -12,11 +12,18 @@ spec encode(data: bytes) -> bytes:
     return encode_first(data, len(data))
 
 # What a digit stands for, or -1. Capital letters are digits as well.
-def value(c: int) -> int:
+def value(c: int) -> v: int:
+    check -1 <= v < 16
     if '0' <= c <= '9': return c - '0'
     if 'a' <= c <= 'f': return c - 'a' + 10
     if 'A' <= c <= 'F': return c - 'A' + 10
     return -1
+
+# The number that the first n digits write.
+def number(s: bytes, n: int) -> int:
+    decreases n
+    if n <= 0: return 0
+    return 16 * number(s, n - 1) + value(s[n - 1])
 
 type Decoded = Good(data: bytes) | Bad
 

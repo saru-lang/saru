@@ -235,10 +235,18 @@ func (c *checker) declareAll(m *module) {
 		c.specs[n] = s
 		// A spec that computes its answer is also a def, so that laws and other
 		// specs can speak of it.
-		if s.Returns != nil && c.defs[n] == nil {
+		if s.Returns != nil && (c.defs[n] == nil || len(s.promised) > 0) {
+			// What is checked of the answer needs to hold only where the spec does.
+			var checks []*core.Expr
+			for _, e := range s.promised {
+				for _, r := range s.Requires {
+					e = node(core.Or, e.Pos, node(core.Not, e.Pos, duplicate(r)), e)
+				}
+				checks = append(checks, e)
+			}
 			define(&defDecl{decl: s.decl, Def: &core.Def{
 				Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
-				Decreases: s.Decreases, Body: s.Returns,
+				Decreases: s.Decreases, Checks: checks, Body: s.Returns,
 			}})
 		}
 	}

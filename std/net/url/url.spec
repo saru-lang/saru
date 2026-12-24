@@ -6,6 +6,7 @@
 # the path "/a/b", the query "x=1" and the fragment "top". No part has its
 # percent signs decoded.
 
+use std.encoding.hex
 use std.strconv
 use std.strings
 
@@ -19,12 +20,6 @@ def is_letter(c: int) -> bool:
 # Whether c needs no percent sign anywhere.
 def is_plain(c: int) -> bool:
     return is_letter(c) or strconv.is_digit(c) or c == '-' or c == '.' or c == '_' or c == '~'
-
-def lower(c: int) -> int:
-    return c + 32 if 'A' <= c <= 'Z' else c
-
-def lowered(s: bytes) -> bytes:
-    return [lower(c) for c in s]
 
 # Where c is first, looking from i on, or len(s).
 def find(s: bytes, c: int, i: int) -> at: int:
@@ -45,15 +40,9 @@ def after(s: bytes, c: int) -> bytes:
 def is_allowed(c: int) -> bool:
     return is_plain(c) or c in ":/?#[]@!$&'()*+,;=%"
 
-def digit(c: int) -> int:
-    if '0' <= c <= '9': return c - '0'
-    if 'a' <= c <= 'f': return c - 'a' + 10
-    if 'A' <= c <= 'F': return c - 'A' + 10
-    return -1
-
 def is_written(s: bytes) -> bool:
     return all(is_allowed(c) for c in s)
-        and all(s[i] != '%' or i + 2 < len(s) and digit(s[i + 1]) >= 0 and digit(s[i + 2]) >= 0 for i in range(len(s)))
+        and all(s[i] != '%' or i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0 for i in range(len(s)))
 
 def is_scheme(s: bytes) -> bool:
     return len(s) > 0 and is_letter(s[0]) and all(is_letter(c) or strconv.is_digit(c) or c == '+' or c == '-' or c == '.' for c in s)
@@ -71,7 +60,7 @@ def with_server(scheme: bytes, server: bytes, path: bytes, query: bytes, fragmen
     if end <= 0 or '@' in place: return Bad
     port = place[end:]
     if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and strconv.is_number(port[1:]) and strconv.number(port[1:]) < 65536): return Bad
-    return Good(Url(lowered(scheme), user, lowered(place[:end]), strconv.number(port[1:]) if len(port) > 1 else -1,
+    return Good(Url(strings.to_lower(scheme), user, strings.to_lower(place[:end]), strconv.number(port[1:]) if len(port) > 1 else -1,
         "/" if path == "" else path, query, fragment))
 
 # Only addresses with a host, as those of the web have.
@@ -113,8 +102,8 @@ spec encode(s: bytes) -> bytes:
 def decode_from(s: bytes, plus: bool, i: int) -> bytes:
     decreases len(s) - i
     if i >= len(s): return ""
-    if s[i] == '%' and i + 2 < len(s) and digit(s[i + 1]) >= 0 and digit(s[i + 2]) >= 0:
-        return [digit(s[i + 1]) * 16 + digit(s[i + 2])] + decode_from(s, plus, i + 3)
+    if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0:
+        return [hex.value(s[i + 1]) * 16 + hex.value(s[i + 2])] + decode_from(s, plus, i + 3)
     return [' ' if plus and s[i] == '+' else s[i]] + decode_from(s, plus, i + 1)
 
 spec decode(s: bytes, plus: bool) -> bytes:

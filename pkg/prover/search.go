@@ -51,13 +51,20 @@ type search struct {
 	goal   map[int]bool
 	differ []int
 	needed map[int]bool
-	undo   []func()
-	steps  []pending
-	next   int
-	limit  int
-	bounds map[*kernel.Term]*kernel.Bound
-	parts  map[*kernel.Term][]*kernel.Term
-	out    map[int]bool
+	// computed holds the terms whose value is known, and telling says that the
+	// next fact is what the kernel computed.
+	computed map[int]bool
+	telling  bool
+	// patient lets the kernel compute for long.
+	patient bool
+	loops   map[string]bool // which defs call themselves
+	undo    []func()
+	steps   []pending
+	next    int
+	limit   int
+	bounds  map[*kernel.Term]*kernel.Bound
+	parts   map[*kernel.Term][]*kernel.Term
+	out     map[int]bool
 	// budget is spent by the work done: looks counts what was looked at since
 	// it was last charged.
 	budget int
@@ -129,8 +136,8 @@ const (
 	// see what follows from facts that speak of the same defs.
 	folded
 	// thorough also finds that products of equal factors are equal and looks
-	// for elements of joined lists. This matters seldom and takes effort away
-	// from other steps.
+	// for elements of joined lists, and computes calls that could be unfolded
+	// just as well. This matters seldom and takes effort away from other steps.
 	thorough
 )
 
@@ -150,7 +157,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) 
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, limit: limit, budget: effort, given: map[[3]int]bool{}, counts: map[int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded,
+		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, loops: map[string]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, counts: map[int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -219,12 +226,17 @@ func (s *search) wrap(mark int, r *result) *result {
 }
 
 func (s *search) take(step *kernel.Step, gen int) *result {
-	branches, err := kernel.Apply(s.env, s.scope, step)
-	if err != nil {
-		panic(fmt.Sprintf("prover took an invalid step: %v", err))
+	var facts []*kernel.Term
+	if s.telling = step.Rule == kernel.Compute; s.telling {
+		facts = []*kernel.Term{s.fact(step.Terms[0])}
+	} else {
+		branches, err := kernel.Apply(s.env, s.scope, step)
+		if err != nil {
+			panic(fmt.Sprintf("prover took an invalid step: %v", err))
+		}
+		facts = branches[0]
 	}
 	s.budget -= 5
-	facts := branches[0]
 	step.Out = s.next
 	s.next += len(facts)
 	s.steps = append(s.steps, pending{step, len(facts)})
@@ -237,6 +249,8 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 }
 
 func (s *search) add(id int, f *kernel.Term, gen int) *result {
+	told := s.telling
+	s.telling = false
 	if f.Op == kernel.OpTrue {
 		return nil
 	}
@@ -255,6 +269,13 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	}
 	if other, ok := s.byKey[kernel.Not(f).Key()]; ok {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id, other}}, id, other)
+	}
+	if told {
+		if f.Op != kernel.OpEq || f.Args[1].Op == kernel.OpNum && f.Args[0].Op == kernel.OpNum {
+			return nil // it was said of the whole fact, or of a condition
+		}
+	} else if done, r := s.settle(f, gen); done {
+		return r
 	}
 	if r := s.collect(f, gen); r != nil {
 		return r
@@ -306,6 +327,11 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 	if atom && s.termSeen[t.Key()] {
 		return nil // its parts have been seen too
 	}
+	if atom && len(t.Free()) == 0 {
+		if done, r := s.compute(t, gen); done {
+			return r
+		}
+	}
 	for _, a := range t.Args {
 		if r := s.collect(a, gen); r != nil {
 			return r
@@ -314,6 +340,11 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 	if !atom || !t.Closed() || t.Op == kernel.OpNum || t.Op == kernel.OpAdd || t.Op == kernel.OpMul {
 		return nil
 	}
+	return s.see(t, gen)
+}
+
+// see puts a term in play.
+func (s *search) see(t *kernel.Term, gen int) *result {
 	key := t.Key()
 	s.termSeen[key] = true
 	s.terms = append(s.terms, known{t, gen})

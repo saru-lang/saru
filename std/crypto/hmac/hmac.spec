@@ -9,7 +9,8 @@ def filled(key: bytes, pad: int) -> k: bytes:
     short = key if len(key) <= 64 else sha256.sha256(key)
     return [(short[i] if i < len(short) else 0) ^ pad for i in range(64)]
 
-spec hmac(key: bytes, data: bytes) -> bytes:
+spec hmac(key: bytes, data: bytes) -> code: bytes:
+    check len(code) == 32 and all(0 <= b < 256 for b in code)
     return sha256.sha256(filled(key, 0x5c) + sha256.sha256(filled(key, 0x36) + data))
 
 # Whether two codes are the same. The time it takes does not tell where they differ.

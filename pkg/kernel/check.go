@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 )
 
 type Def struct {
@@ -48,6 +49,9 @@ type Env struct {
 	Data map[Sort]*Data
 	// Opaque lists sorts of which nothing is known but equality.
 	Opaque map[Sort]bool
+	// Computed is for a search to remember values in. The kernel does not look
+	// at it.
+	Computed *sync.Map
 }
 
 // at gives f, which speaks of the parameters of d, for one call of d.
@@ -92,6 +96,7 @@ const (
 	Regroup
 	Sliced
 	Adjoin
+	Compute
 )
 
 type Coef struct {
@@ -262,6 +267,16 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 
 	case Regroup:
 		return regroup(s)
+
+	case Compute:
+		if t == nil {
+			return refuse("a term")
+		}
+		f, err := Value(env, t, MaxSteps)
+		if err != nil {
+			return nil, err
+		}
+		return one(f)
 
 	case Adjoin:
 		if len(s.Terms) != 2 {

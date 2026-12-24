@@ -1,6 +1,7 @@
 # Checking RSA signatures, after RFC 8017.
 
 use std.crypto.sha256
+use std.encoding.binary
 use std.internal.modular
 
 # n is a product of two primes, and e the public exponent.
@@ -9,16 +10,9 @@ type Key(n: bytes, e: bytes)
 def is_key(k: Key) -> bool:
     return 128 <= len(k.n) <= 1024 and 1 <= len(k.e) <= 8 and k.n[0] >= 128 and k.n[len(k.n) - 1] % 2 == 1
 
-# The number x in count bytes, the largest place first.
-def big_end(x: int, count: int) -> b: bytes:
-    decreases count
-    check count < 0 or len(b) == count
-    if count <= 0: return ""
-    return big_end(x // 256, count - 1) + [x % 256]
-
 # What was signed, as far as the key can tell: signature ** e % n.
 def opened(k: Key, signature: bytes) -> bytes:
-    return big_end(modular.power(modular.number(signature), modular.number(k.e), modular.number(k.n)), len(k.n))
+    return binary.as_big(modular.power(modular.number(signature), modular.number(k.e), modular.number(k.n)), len(k.n))
 
 # A signature is a number below n in as many bytes.
 def is_sound(k: Key, signature: bytes) -> bool:
@@ -43,7 +37,7 @@ def mask(seed: bytes, n: int) -> m: bytes:
     decreases n
     check n < 0 or len(m) == 32 * n
     if n <= 0: return ""
-    return mask(seed, n - 1) + sha256.sha256(seed + big_end(n - 1, 4))
+    return mask(seed, n - 1) + sha256.sha256(seed + binary.as_big(n - 1, 4))
 
 def mixed(a: bytes, b: bytes) -> m: bytes:
     check len(m) == len(a)

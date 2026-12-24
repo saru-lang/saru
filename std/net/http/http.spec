@@ -30,12 +30,6 @@ def head_end(s: bytes, n: int) -> e: int:
     if before > 0: return before
     return n if s[n - 4:n] == "\r\n\r\n" else 0
 
-def lower(c: int) -> int:
-    return c + 32 if 'A' <= c <= 'Z' else c
-
-def alike(a: bytes, b: bytes) -> bool:
-    return len(a) == len(b) and all(lower(a[i]) == lower(b[i]) for i in range(len(a)))
-
 def is_blank(c: int) -> bool:
     return c == ' ' or c == '\t'
 
@@ -56,7 +50,7 @@ def is_header(line: bytes) -> bool:
         and any(line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]) for i in range(1, len(line)))
 
 def is_named(line: bytes, name: bytes) -> bool:
-    return len(name) < len(line) - 1 and line[len(name)] == ':' and alike(line[:len(name)], name)
+    return len(name) < len(line) - 1 and line[len(name)] == ':' and strings.equal_fold(line[:len(name)], name)
 
 def value(line: bytes, name: bytes) -> bytes:
     return trim(line[len(name) + 1:len(line) - 1])
@@ -71,12 +65,12 @@ def parse_request(s: bytes, end: int, lines: list[bytes], first: list[bytes], at
     if not all(is_header(line) for line in lines): return Bad(400)
     codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
-    keep = first[2] == "HTTP/1.1\r" and not any(alike(v, "close") for v in values(lines, "connection"))
+    keep = first[2] == "HTTP/1.1\r" and not any(strings.equal_fold(v, "close") for v in values(lines, "connection"))
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
     if len(codings) > 0:
         # Two answers to how long a body is would let one request hide another.
         if len(codings) > 1 or len(lengths) > 0 or first[2] != "HTTP/1.1\r": return Bad(400)
-        if not alike(codings[0], "chunked"): return Bad(501)
+        if not strings.equal_fold(codings[0], "chunked"): return Bad(501)
         match chunks(s[end:], 0):
             case All(body, last):
                 if last > BODY: return Bad(413)

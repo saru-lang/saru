@@ -4,6 +4,9 @@
 # A number keeps the characters it is written with, so none loses a digit.
 # Members of an object keep their order, and all of those with one name are kept.
 
+use std.encoding.hex
+use std.strconv
+
 const DEEPEST = 1000    # arrays and objects may nest this far
 
 type Value = Null | Bool(value: bool) | Number(digits: bytes) | Text(value: bytes)
@@ -19,9 +22,6 @@ def char(s: bytes, i: int) -> int:
 def is_space(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
 
-def is_digit(c: int) -> bool:
-    return '0' <= c <= '9'
-
 def after_spaces(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     check end >= at
@@ -32,7 +32,7 @@ def after_spaces(s: bytes, at: int) -> end: int:
 def after_digits(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     check end >= at
-    return after_digits(s, at + 1) if is_digit(char(s, at)) else at
+    return after_digits(s, at + 1) if strconv.is_digit(char(s, at)) else at
 
 def after_integer(s: bytes, at: int) -> end: int:
     check end == -1 or end > at
@@ -62,17 +62,11 @@ def after_number(s: bytes, at: int) -> end: int:
 
 # Strings
 
-def hex_digit(c: int) -> int:
-    if '0' <= c <= '9': return c - '0'
-    if 'a' <= c <= 'f': return c - 'a' + 10
-    if 'A' <= c <= 'F': return c - 'A' + 10
-    return -1
-
 # What four hexadecimal digits at a place say, or -1.
 def unit(s: bytes, at: int) -> n: int:
     check -1 <= n < 65536
-    if not all(hex_digit(char(s, at + k)) >= 0 for k in range(4)): return -1
-    return hex_digit(char(s, at)) * 4096 + hex_digit(char(s, at + 1)) * 256 + hex_digit(char(s, at + 2)) * 16 + hex_digit(char(s, at + 3))
+    if not all(hex.value(char(s, at + k)) >= 0 for k in range(4)): return -1
+    return hex.value(char(s, at)) * 4096 + hex.value(char(s, at + 1)) * 256 + hex.value(char(s, at + 2)) * 16 + hex.value(char(s, at + 3))
 
 def utf8(c: int) -> bytes:
     if c < 0x80: return [c]
@@ -210,16 +204,13 @@ spec member(v: Value, name: bytes) -> Value:
 
 # Writing, without any spaces
 
-def hex_letter(n: int) -> int:
-    return '0' + n if n < 10 else 'a' + n - 10
-
 def in_string(c: int) -> bytes:
     if c == '"': return "\\\""
     if c == '\\': return "\\\\"
     if c == 10: return "\\n"
     if c == 13: return "\\r"
     if c == 9: return "\\t"
-    if 0 <= c < ' ': return "\\u00" + [hex_letter(c // 16), hex_letter(c % 16)]
+    if 0 <= c < ' ': return "\\u00" + [hex.digit(c // 16), hex.digit(c % 16)]
     return [c]
 
 def in_quotes(s: bytes, n: int) -> bytes:

@@ -1,3 +1,4 @@
+use std.encoding.binary
 use std.internal.modular
 use std.math.bits
 
@@ -83,74 +84,13 @@ proof fn div_twice(x: int, a: int, b: int)
     assert bits.two(a + b) == p * q
 }
 
-# number(s, n) stays below 2**(8n).
-proof fn number_range(s: bytes, n: int)
-    requires 0 <= n <= len(s) and all(0 <= x < 256 for x in s)
-    ensures 0 <= number(s, n) < bits.two(8 * n)
-    decreases n
-{
-    if n > 0 {
-        proof number_range(s, n - 1)
-        proof bits.two_adds(8, 8 * (n - 1))
-        assert bits.two(8) == 256
-        assert 8 + 8 * (n - 1) == 8 * n
-        assert 0 <= s[n - 1] and s[n - 1] < 256
-        assert number(s, n) == number(s, n - 1) + s[n - 1] * bits.two(8 * (n - 1))
-        assert s[n - 1] * bits.two(8 * (n - 1)) <= 255 * bits.two(8 * (n - 1))
-        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
-    }
-}
-
-# Changing byte i leaves the number of the first n bytes alone when n <= i.
-proof fn number_out(s: bytes, i: int, x: int, n: int)
-    requires 0 <= i < len(s) and 0 <= n <= len(s) and n <= i and 0 <= x < 256
-    ensures number(set(s, i, x), n) == number(s, n)
-    decreases n
-{
-    if n > 0 {
-        proof number_out(s, i, x, n - 1)
-        assert set(s, i, x)[n - 1] == s[n - 1]
-    }
-}
-
-# Changing byte i of s changes number(s, n) by (x - s[i]) * 2**(8i).
-proof fn number_put_le(s: bytes, i: int, x: int, n: int)
-    requires 0 <= i < n and n <= len(s) and 0 <= x < 256
-    ensures number(set(s, i, x), n) == number(s, n) + (x - s[i]) * bits.two(8 * i)
-    decreases n
-{
-    let t = set(s, i, x)
-    if n == i + 1 {
-        proof number_out(s, i, x, i)
-        assert number(t, n) == number(t, n - 1) + t[n - 1] * bits.two(8 * (n - 1))
-        assert number(s, n) == number(s, n - 1) + s[n - 1] * bits.two(8 * (n - 1))
-        assert t[n - 1] == x
-        assert n - 1 == i
-    } else {
-        proof number_put_le(s, i, x, n - 1)
-        assert number(t, n) == number(t, n - 1) + t[n - 1] * bits.two(8 * (n - 1))
-        assert number(s, n) == number(s, n - 1) + s[n - 1] * bits.two(8 * (n - 1))
-        assert t[n - 1] == s[n - 1]
-    }
-}
-
-# The lowest byte of number(s, n) is s[0].
-proof fn number_low(s: bytes, n: int)
+# The lowest byte of a number is its first.
+proof fn low_byte(s: bytes, n: int)
     requires 1 <= n <= len(s) and all(0 <= x < 256 for x in s)
-    ensures number(s, n) % 256 == s[0]
-    decreases n
+    ensures binary.little(s, 0, n) % 256 == s[0]
 {
-    if n == 1 {
-        assert number(s, 1) == s[0]
-    } else {
-        proof number_low(s, n - 1)
-        proof bits.two_adds(8, 8 * (n - 2))
-        assert bits.two(8) == 256
-        assert 8 + 8 * (n - 2) == 8 * (n - 1)
-        ghost let more = s[n - 1] * bits.two(8 * (n - 2))
-        assert number(s, n) == number(s, n - 1) + more * 256
-        proof modular.same_rest(number(s, n), number(s, n - 1), more, 256)
-    }
+    proof binary.little_front(s, 0, n)
+    proof bits.divided(binary.little(s, 0, n), 256, binary.little(s, 1, n - 1), s[0])
 }
 
 proof fn clamp_arith(n: int, l: int, s0: int, s31: int)
@@ -186,7 +126,7 @@ proof fn clamp_arith(n: int, l: int, s0: int, s31: int)
 # Clamping the first and last bytes gives secret_number.
 proof fn clamp_number(s: bytes)
     requires len(s) == 32 and all(0 <= x < 256 for x in s)
-    ensures number(set(set(s, 0, s[0] - s[0] % 8), 31, s[31] % 64 + 64), 32) == secret_number(s)
+    ensures binary.little(set(set(s, 0, s[0] - s[0] % 8), 31, s[31] % 64 + 64), 0, 32) == secret_number(s)
 {
     ghost let low = s[0] - s[0] % 8
     ghost let high = s[31] % 64 + 64
@@ -196,14 +136,14 @@ proof fn clamp_number(s: bytes)
     assert 0 <= low and low < 256
     assert 0 <= s[31] % 64 and s[31] % 64 < 64
     assert 0 <= high and high < 256
-    proof number_put_le(s, 0, low, 32)
-    assert number(t, 32) == number(s, 32) - s[0] % 8
-    proof number_put_le(t, 31, high, 32)
-    ghost let n = number(s, 32)
-    ghost let l = number(s, 31)
-    proof number_range(s, 31)
-    proof number_range(s, 32)
-    proof number_low(s, 32)
+    proof binary.little_set(s, 0, low, 32)
+    assert binary.little(t, 0, 32) == binary.little(s, 0, 32) - s[0] % 8
+    proof binary.little_set(t, 31, high, 32)
+    ghost let n = binary.little(s, 0, 32)
+    ghost let l = binary.little(s, 0, 31)
+    proof binary.fits(s, 0, 31)
+    proof binary.fits(s, 0, 32)
+    proof low_byte(s, 32)
     proof bits.two_adds(8, 240)
     assert bits.two(8) == 256
     assert 8 + 240 == 248
@@ -212,9 +152,9 @@ proof fn clamp_number(s: bytes)
     assert n == (n // 256) * 256 + n % 256
     proof modular.same_rest(n, n % 256, (n // 256) * 32, 8)
     assert n % 8 == s[0] % 8
-    assert number(t, 32) == n - s[0] % 8
+    assert binary.little(t, 0, 32) == n - s[0] % 8
     assert t[31] == s[31]
-    assert number(u, 32) == n - s[0] % 8 + (high - s[31]) * bits.two(248)
+    assert binary.little(u, 0, 32) == n - s[0] % 8 + (high - s[31]) * bits.two(248)
     proof clamp_arith(n, l, s[0], s[31])
     assert secret_number(s) == n % bits.two(254) // 8 * 8 + bits.two(254)
 }
@@ -222,16 +162,16 @@ proof fn clamp_number(s: bytes)
 
 proof fn clamped_range(s: bytes)
     requires len(s) == 32 and all(0 <= x < 256 for x in s) and 64 <= s[31] and s[31] < 128
-    ensures bits.two(254) <= number(s, 32) and number(s, 32) < bits.two(255)
+    ensures bits.two(254) <= binary.little(s, 0, 32) and binary.little(s, 0, 32) < bits.two(255)
 {
-    proof number_range(s, 31)
-    ghost let l = number(s, 31)
+    proof binary.fits(s, 0, 31)
+    ghost let l = binary.little(s, 0, 31)
     proof bits.two_adds(6, 248)
     proof bits.two_adds(7, 248)
     assert bits.two(6) == 64 and bits.two(7) == 128
     assert bits.two(254) == 64 * bits.two(248)
     assert bits.two(255) == 128 * bits.two(248)
-    assert number(s, 32) == l + s[31] * bits.two(248)
+    assert binary.little(s, 0, 32) == l + s[31] * bits.two(248)
     assert l >= 0 and l < bits.two(248)
     assert s[31] * bits.two(248) >= 64 * bits.two(248)
     assert l + s[31] * bits.two(248) >= 64 * bits.two(248)
@@ -245,8 +185,8 @@ fn clamp(s: bytes) -> bytes
     requires len(s) == 32
     ensures len(result) == 32 and all(0 <= x < 256 for x in result)
     ensures result == set(set(s, 0, s[0] - s[0] % 8), 31, s[31] % 64 + 64)
-    ensures number(result, 32) == secret_number(s)
-    ensures bits.two(254) <= number(result, 32) and number(result, 32) < bits.two(255)
+    ensures binary.little(result, 0, 32) == secret_number(s)
+    ensures bits.two(254) <= binary.little(result, 0, 32) and binary.little(result, 0, 32) < bits.two(255)
     ensures 64 <= result[31] and result[31] < 128
 {
     let mut out = s.clone()
@@ -444,38 +384,38 @@ proof fn p_is_p(s: bytes)
     requires s == [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xed]
     ensures modular.number(s) == P
 {
-    assert modular.number_first(s, 1) == 0x7f
-    assert modular.number_first(s, 2) == 0x7fff
-    assert modular.number_first(s, 3) == 0x7fffff
-    assert modular.number_first(s, 4) == 0x7fffffff
-    assert modular.number_first(s, 5) == 0x7fffffffff
-    assert modular.number_first(s, 6) == 0x7fffffffffff
-    assert modular.number_first(s, 7) == 0x7fffffffffffff
-    assert modular.number_first(s, 8) == 0x7fffffffffffffff
-    assert modular.number_first(s, 9) == 0x7fffffffffffffffff
-    assert modular.number_first(s, 10) == 0x7fffffffffffffffffff
-    assert modular.number_first(s, 11) == 0x7fffffffffffffffffffff
-    assert modular.number_first(s, 12) == 0x7fffffffffffffffffffffff
-    assert modular.number_first(s, 13) == 0x7fffffffffffffffffffffffff
-    assert modular.number_first(s, 14) == 0x7fffffffffffffffffffffffffff
-    assert modular.number_first(s, 15) == 0x7fffffffffffffffffffffffffffff
-    assert modular.number_first(s, 16) == 0x7fffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 17) == 0x7fffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 18) == 0x7fffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 19) == 0x7fffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 20) == 0x7fffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 21) == 0x7fffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 22) == 0x7fffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 23) == 0x7fffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 24) == 0x7fffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 25) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 26) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 27) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 28) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 29) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 30) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 31) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 32) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed
+    assert binary.big(s, 0, 1) == 0x7f
+    assert binary.big(s, 0, 2) == 0x7fff
+    assert binary.big(s, 0, 3) == 0x7fffff
+    assert binary.big(s, 0, 4) == 0x7fffffff
+    assert binary.big(s, 0, 5) == 0x7fffffffff
+    assert binary.big(s, 0, 6) == 0x7fffffffffff
+    assert binary.big(s, 0, 7) == 0x7fffffffffffff
+    assert binary.big(s, 0, 8) == 0x7fffffffffffffff
+    assert binary.big(s, 0, 9) == 0x7fffffffffffffffff
+    assert binary.big(s, 0, 10) == 0x7fffffffffffffffffff
+    assert binary.big(s, 0, 11) == 0x7fffffffffffffffffffff
+    assert binary.big(s, 0, 12) == 0x7fffffffffffffffffffffff
+    assert binary.big(s, 0, 13) == 0x7fffffffffffffffffffffffff
+    assert binary.big(s, 0, 14) == 0x7fffffffffffffffffffffffffff
+    assert binary.big(s, 0, 15) == 0x7fffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 16) == 0x7fffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 17) == 0x7fffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 18) == 0x7fffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 19) == 0x7fffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 20) == 0x7fffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 21) == 0x7fffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 22) == 0x7fffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 23) == 0x7fffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 24) == 0x7fffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 25) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 26) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 27) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 28) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 29) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 30) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 31) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 32) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed
 }
 
 fn exponent_bytes() -> bytes
@@ -488,47 +428,47 @@ proof fn exp_is_p2(s: bytes)
     requires s == [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xeb]
     ensures modular.number(s) == P - 2
 {
-    assert modular.number_first(s, 1) == 0x7f
-    assert modular.number_first(s, 2) == 0x7fff
-    assert modular.number_first(s, 3) == 0x7fffff
-    assert modular.number_first(s, 4) == 0x7fffffff
-    assert modular.number_first(s, 5) == 0x7fffffffff
-    assert modular.number_first(s, 6) == 0x7fffffffffff
-    assert modular.number_first(s, 7) == 0x7fffffffffffff
-    assert modular.number_first(s, 8) == 0x7fffffffffffffff
-    assert modular.number_first(s, 9) == 0x7fffffffffffffffff
-    assert modular.number_first(s, 10) == 0x7fffffffffffffffffff
-    assert modular.number_first(s, 11) == 0x7fffffffffffffffffffff
-    assert modular.number_first(s, 12) == 0x7fffffffffffffffffffffff
-    assert modular.number_first(s, 13) == 0x7fffffffffffffffffffffffff
-    assert modular.number_first(s, 14) == 0x7fffffffffffffffffffffffffff
-    assert modular.number_first(s, 15) == 0x7fffffffffffffffffffffffffffff
-    assert modular.number_first(s, 16) == 0x7fffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 17) == 0x7fffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 18) == 0x7fffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 19) == 0x7fffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 20) == 0x7fffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 21) == 0x7fffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 22) == 0x7fffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 23) == 0x7fffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 24) == 0x7fffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 25) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 26) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 27) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 28) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 29) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 30) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 31) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    assert modular.number_first(s, 32) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeb
+    assert binary.big(s, 0, 1) == 0x7f
+    assert binary.big(s, 0, 2) == 0x7fff
+    assert binary.big(s, 0, 3) == 0x7fffff
+    assert binary.big(s, 0, 4) == 0x7fffffff
+    assert binary.big(s, 0, 5) == 0x7fffffffff
+    assert binary.big(s, 0, 6) == 0x7fffffffffff
+    assert binary.big(s, 0, 7) == 0x7fffffffffffff
+    assert binary.big(s, 0, 8) == 0x7fffffffffffffff
+    assert binary.big(s, 0, 9) == 0x7fffffffffffffffff
+    assert binary.big(s, 0, 10) == 0x7fffffffffffffffffff
+    assert binary.big(s, 0, 11) == 0x7fffffffffffffffffffff
+    assert binary.big(s, 0, 12) == 0x7fffffffffffffffffffffff
+    assert binary.big(s, 0, 13) == 0x7fffffffffffffffffffffffff
+    assert binary.big(s, 0, 14) == 0x7fffffffffffffffffffffffffff
+    assert binary.big(s, 0, 15) == 0x7fffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 16) == 0x7fffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 17) == 0x7fffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 18) == 0x7fffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 19) == 0x7fffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 20) == 0x7fffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 21) == 0x7fffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 22) == 0x7fffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 23) == 0x7fffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 24) == 0x7fffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 25) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 26) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 27) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 28) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 29) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 30) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 31) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    assert binary.big(s, 0, 32) == 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeb
 }
 
 proof fn small_is(s: bytes)
     requires s == [1, 0xdb, 0x41]
     ensures modular.number(s) == 121665
 {
-    assert modular.number_first(s, 1) == 1
-    assert modular.number_first(s, 2) == 0x1db
-    assert modular.number_first(s, 3) == 0x1db41
+    assert binary.big(s, 0, 1) == 1
+    assert binary.big(s, 0, 2) == 0x1db
+    assert binary.big(s, 0, 3) == 0x1db41
 }
 
 fn small_element(m: modular.Modulus) -> [i64]
@@ -549,289 +489,6 @@ fn nine_element(m: modular.Modulus) -> [i64]
     assert modular.number(s) == 9
     proof modular.small_rest(9, P)
     return modular.read(s, m)
-}
-
-
-proof fn small_end_append(n: int, i: int)
-    requires n >= 0 and i >= 0
-    ensures small_end(n, i + 1) == small_end(n, i) + [(n // bits.two(8 * i)) % 256]
-    decreases i
-{
-    if i == 0 {
-        assert bits.two(0) == 1
-        assert small_end(n, 0) == ""
-        assert small_end(n, 1) == [n % 256]
-        assert n // 1 == n
-    } else {
-        proof small_end_append(n // 256, i - 1)
-        proof bits.two_adds(8, 8 * (i - 1))
-        proof div_twice(n, 8, 8 * (i - 1))
-        assert bits.two(8) == 256
-        assert 8 + 8 * (i - 1) == 8 * i
-        assert small_end(n, i + 1) == [n % 256] + small_end(n // 256, i)
-        assert small_end(n, i) == [n % 256] + small_end(n // 256, i - 1)
-        assert small_end(n, i + 1) == small_end(n, i) + [(n // bits.two(8 * i)) % 256]
-    }
-}
-
-fn bytes_out(x: [i64], m: modular.Modulus) -> bytes
-    requires modular.ready(m) and modular.below(x, m)
-    ensures len(result) == 32 and result == small_end(modular.of(x), 32)
-{
-    let mut out: bytes = []
-    out.reserve(32)
-    let mut rest = x.clone()
-    ghost let orig = modular.of(x)
-    ghost let k = len(rest)
-    proof modular.value_range(x, len(x))
-    assert 0 <= orig
-    let mut i = 0
-    while i < 32
-        invariant 0 <= i <= 32 and len(out) == i and len(rest) == k
-        invariant modular.are_limbs(rest)
-        invariant modular.of(rest) == orig // bits.two(8 * i)
-        invariant out == small_end(orig, i)
-        decreases 32 - i
-    {
-        ghost let before = modular.of(rest)
-        let low = modular.shrink(mut rest)
-        proof bits.divided(before, 256, modular.of(rest), low)
-        assert modular.of(rest) == before // 256
-        proof div_twice(orig, 8 * i, 8)
-        assert 8 * i + 8 == 8 * (i + 1)
-        proof bits.two_adds(8, 8 * i)
-        assert bits.two(8) == 256
-        assert 8 + 8 * i == 8 * (i + 1)
-        assert modular.of(rest) == orig // bits.two(8 * (i + 1))
-        proof small_end_append(orig, i)
-        out.push(low)
-        assert out == small_end(orig, i + 1)
-        i = i + 1
-    }
-    assert i == 32
-    return out
-}
-
-
-proof fn number_same_prefix(s: bytes, t: bytes, n: int)
-    requires 0 <= n <= len(s) and n <= len(t) and all(s[i] == t[i] for i in range(n))
-    ensures number(s, n) == number(t, n)
-    decreases n
-{
-    if n > 0 {
-        assert all(s[i] == t[i] for i in range(n - 1))
-        proof number_same_prefix(s, t, n - 1)
-        assert s[n - 1] == t[n - 1]
-    }
-}
-
-proof fn number_prepend(x: int, t: bytes, n: int)
-    requires len(t) == n and 0 <= x < 256
-    ensures number([x] + t, n + 1) == 256 * number(t, n) + x
-    decreases n
-{
-    if n == 0 {
-        assert t == ""
-        assert [x] + t == [x]
-        assert number([x], 1) == x
-    } else {
-        ghost let u = t[:n - 1]
-        ghost let y = t[n - 1]
-        assert len(u) == n - 1
-        assert t == u + [y]
-        assert [x] + t == ([x] + u) + [y]
-        assert all(([x] + t)[j] == ([x] + u)[j] for j in range(n))
-        proof number_same_prefix([x] + t, [x] + u, n)
-        assert all(t[j] == u[j] for j in range(n - 1))
-        proof number_same_prefix(t, u, n - 1)
-        proof number_prepend(x, u, n - 1)
-        proof bits.two_adds(8, 8 * (n - 1))
-        assert bits.two(8) == 256
-        assert 8 + 8 * (n - 1) == 8 * n
-        assert number([x] + t, n + 1) == number([x] + t, n) + y * bits.two(8 * n)
-        assert number([x] + u, n) == 256 * number(u, n - 1) + x
-        assert number(t, n) == number(u, n - 1) + y * bits.two(8 * (n - 1))
-    }
-}
-
-def suffix_number(s: bytes, i: int) -> int:
-    decreases i
-    if i <= 0: return 0
-    return 256 * suffix_number(s, i - 1) + s[len(s) - i]
-
-proof fn suffix_number_is(s: bytes, i: int)
-    requires 0 <= i <= len(s) and all(0 <= x < 256 for x in s)
-    ensures suffix_number(s, i) == number(s[len(s) - i:len(s)], i)
-    decreases i
-{
-    if i == 0 {
-        assert s[len(s):len(s)] == ""
-        assert number("", 0) == 0
-    } else {
-        proof suffix_number_is(s, i - 1)
-        ghost let start = len(s) - i
-        assert s[start:len(s)] == [s[start]] + s[start + 1:len(s)]
-        assert start + 1 == len(s) - (i - 1)
-        proof number_prepend(s[start], s[start + 1:len(s)], i - 1)
-        assert 0 <= s[start] and s[start] < 256
-        assert suffix_number(s, i) == 256 * suffix_number(s, i - 1) + s[start]
-    }
-}
-
-def rev_prefix(s: bytes, i: int) -> bytes:
-    return [s[len(s) - 1 - j] for j in range(i)]
-
-proof fn rev_prefix_append(s: bytes, i: int)
-    requires 0 <= i < len(s)
-    ensures rev_prefix(s, i + 1) == rev_prefix(s, i) + [s[len(s) - 1 - i]]
-{
-    assert [s[len(s) - 1 - j] for j in range(i + 1)] == [s[len(s) - 1 - j] for j in range(i)] + [s[len(s) - 1 - i]]
-}
-
-proof fn number_first_prefix(s: bytes, x: int, n: int)
-    requires 0 <= n <= len(s) and 0 <= x < 256
-    ensures modular.number_first(s + [x], n) == modular.number_first(s, n)
-    decreases n
-{
-    if n > 0 {
-        proof number_first_prefix(s, x, n - 1)
-        assert (s + [x])[n - 1] == s[n - 1]
-    }
-}
-
-proof fn number_first_append(s: bytes, n: int, x: int)
-    requires len(s) == n and 0 <= x < 256
-    ensures modular.number_first(s + [x], n + 1) == 256 * modular.number_first(s, n) + x
-{
-    proof number_first_prefix(s, x, n)
-    assert (s + [x])[n] == x
-}
-
-proof fn rev_prefix_number(s: bytes, i: int)
-    requires len(s) == 32 and 0 <= i <= 32 and all(0 <= x < 256 for x in s)
-    ensures modular.number_first(rev_prefix(s, i), i) == suffix_number(s, i)
-    decreases i
-{
-    if i == 0 {
-        assert rev_prefix(s, 0) == ""
-        assert modular.number_first("", 0) == 0
-    } else {
-        proof rev_prefix_number(s, i - 1)
-        proof rev_prefix_append(s, i - 1)
-        ghost let x = s[32 - i]
-        assert 0 <= x and x < 256
-        proof number_first_append(rev_prefix(s, i - 1), i - 1, x)
-        assert suffix_number(s, i) == 256 * suffix_number(s, i - 1) + x
-    }
-}
-
-proof fn reverse_number(s: bytes)
-    requires len(s) == 32 and all(0 <= x < 256 for x in s)
-    ensures modular.number(rev_prefix(s, 32)) == number(s, 32)
-{
-    proof rev_prefix_number(s, 32)
-    proof suffix_number_is(s, 32)
-    assert len(rev_prefix(s, 32)) == 32
-    assert s[0:32] == s
-}
-
-proof fn number_first_first(s: bytes, n: int)
-    requires 1 <= n <= len(s)
-    ensures modular.number_first(s, n) == s[0] * bits.two(8 * (n - 1)) + modular.number_first(s[1:len(s)], n - 1)
-    decreases n
-{
-    if n == 1 {
-        assert modular.number_first(s, 0) == 0
-        assert modular.number_first(s, 1) == s[0]
-        assert bits.two(0) == 1
-        assert modular.number_first(s[1:len(s)], 0) == 0
-        assert 8 * 0 == 0
-        proof mul_two0(s[0])
-        assert modular.number_first(s, 1) == s[0] * bits.two(8 * 0) + modular.number_first(s[1:len(s)], 0)
-        assert n == 1 and n - 1 == 0
-        assert 8 * (n - 1) == 8 * 0
-        assert bits.two(8 * (n - 1)) == bits.two(8 * 0)
-        proof modular.times(s[0], bits.two(8 * (n - 1)), bits.two(8 * 0))
-        assert s[0] * bits.two(8 * (n - 1)) == s[0] * bits.two(8 * 0)
-        assert modular.number_first(s[1:len(s)], n - 1) == modular.number_first(s[1:len(s)], 0)
-        assert modular.number_first(s, n) == modular.number_first(s, 1)
-        assert modular.number_first(s, n) == s[0] * bits.two(8 * (n - 1)) + modular.number_first(s[1:len(s)], n - 1)
-    } else {
-        proof number_first_first(s, n - 1)
-        proof bits.two_adds(8, 8 * (n - 2))
-        assert bits.two(8) == 256
-        assert 8 + 8 * (n - 2) == 8 * (n - 1)
-        ghost let tail = s[1:len(s)]
-        assert len(tail) == len(s) - 1
-        assert tail[n - 2] == s[n - 1]
-        ghost let rest = modular.number_first(tail, n - 2)
-        assert modular.number_first(s, n - 1) == s[0] * bits.two(8 * (n - 2)) + rest
-        assert modular.number_first(tail, n - 1) == 256 * rest + tail[n - 2]
-        assert modular.number_first(s, n) == 256 * modular.number_first(s, n - 1) + s[n - 1]
-        assert 256 * (s[0] * bits.two(8 * (n - 2))) == s[0] * bits.two(8 * (n - 1))
-        assert 256 * modular.number_first(s, n - 1) == s[0] * bits.two(8 * (n - 1)) + 256 * rest
-        assert modular.number_first(s, n) == s[0] * bits.two(8 * (n - 1)) + 256 * rest + s[n - 1]
-        assert modular.number_first(tail, n - 1) == 256 * rest + s[n - 1]
-        assert modular.number_first(s, n) == s[0] * bits.two(8 * (n - 1)) + modular.number_first(tail, n - 1)
-    }
-}
-
-proof fn clear_top(s: bytes)
-    requires len(s) == 32 and all(0 <= x < 256 for x in s)
-    ensures modular.number(set(s, 0, s[0] % 128)) == modular.number(s) % bits.two(255)
-{
-    ghost let top = s[0] % 128
-    assert 0 <= top and top < 256
-    proof modular.number_changed(s, 0, top, 32)
-    assert modular.number(set(s, 0, top)) == modular.number(s) + (top - s[0]) * bits.two(248)
-    proof number_first_first(s, 32)
-    ghost let rest = modular.number_first(s[1:], 31)
-    assert all(0 <= x < 256 for x in s[1:])
-    proof modular.number_ends(s[1:], 31)
-    assert rest >= 0 and rest < bits.two(248)
-    assert modular.number(s) == s[0] * bits.two(248) + rest
-    proof bits.two_adds(7, 248)
-    assert bits.two(7) == 128
-    assert bits.two(255) == 128 * bits.two(248)
-    assert top * bits.two(248) < 128 * bits.two(248)
-    ghost let fresh = rest + top * bits.two(248)
-    assert 0 <= fresh and fresh < bits.two(255)
-    assert s[0] == 128 * (s[0] // 128) + top
-    assert s[0] - top == 128 * (s[0] // 128)
-    assert (s[0] - top) * bits.two(248) == (s[0] // 128) * bits.two(255)
-    assert modular.number(s) == fresh + (s[0] // 128) * bits.two(255)
-    proof bits.divided(modular.number(s), bits.two(255), s[0] // 128, fresh)
-    assert modular.number(s) % bits.two(255) == fresh
-    assert modular.number(set(s, 0, top)) == fresh
-}
-
-fn point_x(public: bytes, m: modular.Modulus) -> [i64]
-    requires len(public) == 32 and modular.ready(m) and modular.of(m.n) == P
-    ensures modular.below(result, m)
-    ensures modular.of(result) == number(public, 32) % bits.two(255) % P
-{
-    let mut rev: bytes = []
-    rev.reserve(32)
-    for i in range(32)
-        invariant 0 <= i <= 32 and len(rev) == i
-        invariant rev == rev_prefix(public, i)
-    {
-        rev.push(public[31 - i])
-        assert rev == rev_prefix(public, i + 1)
-    }
-    assert rev == rev_prefix(public, 32)
-    assert all(0 <= x < 256 for x in public)
-    proof reverse_number(public)
-    assert len(rev) == 32
-    assert modular.number(rev) == number(public, 32)
-    let top = rev[0] % 128
-    assert 0 <= top and top < 256
-    ghost let was = rev
-    rev[0] = top
-    assert rev == set(was, 0, top)
-    proof clear_top(was)
-    assert modular.number(rev) == number(public, 32) % bits.two(255)
-    return modular.read(rev, m)
 }
 
 
@@ -887,38 +544,38 @@ proof fn bit_ignores_high(a: int, b: int, q: int, pos: int)
 
 proof fn bit_of_number(s: bytes, n: int, pos: int)
     requires 0 <= n <= len(s) and all(0 <= x < 256 for x in s) and 0 <= pos < 8 * n
-    ensures (number(s, n) // bits.two(pos)) % 2 == (s[pos // 8] // bits.two(pos % 8)) % 2
+    ensures (binary.little(s, 0, n) // bits.two(pos)) % 2 == (s[pos // 8] // bits.two(pos % 8)) % 2
     decreases n
 {
     if n > 0 {
-        proof number_range(s, n - 1)
+        proof binary.fits(s, 0, n - 1)
         if pos < 8 * (n - 1) {
             proof bit_of_number(s, n - 1, pos)
-            ghost let a = number(s, n - 1)
+            ghost let a = binary.little(s, 0, n - 1)
             ghost let x = s[n - 1]
             ghost let rest = 8 * (n - 1) - (pos + 1)
             proof bits.two_adds(pos + 1, rest)
             assert pos + 1 + rest == 8 * (n - 1)
             ghost let q = x * bits.two(rest)
             assert x * bits.two(8 * (n - 1)) == q * bits.two(pos + 1)
-            assert number(s, n) == a + x * bits.two(8 * (n - 1))
+            assert binary.little(s, 0, n) == a + x * bits.two(8 * (n - 1))
             proof bit_ignores_high(a, x * bits.two(8 * (n - 1)), q, pos)
             assert pos // 8 < n - 1
         } else {
             ghost let r = pos - 8 * (n - 1)
             assert 0 <= r and r < 8
             ghost let big = bits.two(8 * (n - 1))
-            ghost let a = number(s, n - 1)
+            ghost let a = binary.little(s, 0, n - 1)
             assert 0 <= a and a < big
-            assert number(s, n) == a + s[n - 1] * big
-            assert number(s, n) == big * s[n - 1] + a
-            proof bits.divided(number(s, n), big, s[n - 1], a)
-            assert number(s, n) // big == s[n - 1]
+            assert binary.little(s, 0, n) == a + s[n - 1] * big
+            assert binary.little(s, 0, n) == big * s[n - 1] + a
+            proof bits.divided(binary.little(s, 0, n), big, s[n - 1], a)
+            assert binary.little(s, 0, n) // big == s[n - 1]
             proof bits.two_adds(8 * (n - 1), r)
             assert pos == 8 * (n - 1) + r
             assert bits.two(pos) == big * bits.two(r)
-            proof div_twice(number(s, n), 8 * (n - 1), r)
-            assert number(s, n) // bits.two(pos) == s[n - 1] // bits.two(r)
+            proof div_twice(binary.little(s, 0, n), 8 * (n - 1), r)
+            assert binary.little(s, 0, n) // bits.two(pos) == s[n - 1] // bits.two(r)
             proof bits.divided(pos, 8, n - 1, r)
             assert pos // 8 == n - 1 and pos % 8 == r
         }
@@ -1008,6 +665,63 @@ proof fn sum_of_at(X: int, Z: int, Y: int, W: int, C: int, A: int, B: int)
     ensures sum_of(Point(X, Z), Point(Y, W), C) == Point((A + B) * (A + B) % P, C * ((A - B) * (A - B)) % P)
 {
     assert sum_of(Point(X, Z), Point(Y, W), C) == Point((A + B) * (A + B) % P, C * ((A - B) * (A - B)) % P)
+}
+
+fn turned_around(s: bytes) -> bytes
+    requires len(s) == 32
+    ensures len(result) == 32 and all(result[k] == s[31 - k] for k in range(32))
+{
+    let mut out: bytes = []
+    out.reserve(32)
+    for i in range(32)
+        invariant len(out) == i and i <= 32 and all(out[k] == s[31 - k] for k in range(i))
+    {
+        out.push(s[31 - i])
+    }
+    return out
+}
+
+fn bytes_out(x: [i64], m: modular.Modulus) -> bytes
+    requires modular.ready(m) and modular.below(x, m) and modular.of(m.n) == P
+    ensures len(result) == 32 and result == binary.as_little(modular.of(x), 32)
+{
+    proof modular.value_range(x, len(x))
+    proof two_255()
+    let s = modular.written(x, 32)
+    let out = turned_around(s)
+    proof binary.turned_around(out, 0, s, 32)
+    proof binary.goes_back(out)
+    return out
+}
+
+proof fn clear_top(s: bytes)
+    requires len(s) == 32 and all(0 <= x < 256 for x in s)
+    ensures binary.little(set(s, 31, s[31] % 128), 0, 32) == binary.little(s, 0, 32) % bits.two(255)
+{
+    ghost let top = s[31] % 128
+    ghost let more = s[31] // 128
+    ghost let rest = binary.little(s, 0, 31)
+    proof binary.little_set(s, 31, top, 32)
+    proof binary.fits(s, 0, 31)
+    proof bits.two_adds(7, 248)
+    assert s[31] == 128 * more + top
+    assert binary.little(s, 0, 32) == rest + s[31] * bits.two(248)
+    assert s[31] * bits.two(248) == more * bits.two(255) + top * bits.two(248)
+    assert top * bits.two(248) <= 127 * bits.two(248)
+    proof bits.divided(binary.little(s, 0, 32), bits.two(255), more, rest + top * bits.two(248))
+}
+
+fn point_x(public: bytes, m: modular.Modulus) -> [i64]
+    requires len(public) == 32 and modular.ready(m) and modular.of(m.n) == P
+    ensures modular.below(result, m)
+    ensures modular.of(result) == binary.little(public, 0, 32) % bits.two(255) % P
+{
+    let mut s = turned_around(public)
+    let top = s[0] % 128
+    s[0] = top
+    proof binary.turned_around(set(public, 31, public[31] % 128), 0, s, 32)
+    proof clear_top(public)
+    return modular.read(s, m)
 }
 
 fn double_point(px: [i64], pz: [i64], small: [i64], m: modular.Modulus) -> Spot
@@ -1199,7 +913,7 @@ proof fn same_shared_number(m: int, m2: int, x: int, x2: int)
 
 proof fn same_small_end(n: int, n2: int, count: int)
     requires n == n2
-    ensures small_end(n, count) == small_end(n2, count)
+    ensures binary.as_little(n, count) == binary.as_little(n2, count)
 {
 }
 
@@ -1209,9 +923,9 @@ fn shared_element(c: bytes, x: [i64], m: modular.Modulus) -> [i64]
     requires len(c) == 32 and all(0 <= b < 256 for b in c)
     requires 64 <= c[31] and c[31] < 128
     ensures modular.below(result, m)
-    ensures modular.of(result) == shared_number(number(c, 32), modular.of(x))
+    ensures modular.of(result) == shared_number(binary.little(c, 0, 32), modular.of(x))
 {
-    ghost let M = number(c, 32)
+    ghost let M = binary.little(c, 0, 32)
     ghost let cx = modular.of(x)
     let small = small_element(m)
     let mut low_x = modular.one(m)
@@ -1284,9 +998,9 @@ fn shared(secret: bytes, public: bytes) -> bytes
     let x = point_x(public, m)
     let res = shared_element(c, x, m)
     let out = bytes_out(res, m)
-    assert modular.of(res) == shared_number(secret_number(secret), number(public, 32) % bits.two(255) % P)
-    proof same_small_end(modular.of(res), shared_number(secret_number(secret), number(public, 32) % bits.two(255) % P), 32)
-    assert out == small_end(shared_number(secret_number(secret), number(public, 32) % bits.two(255) % P), 32)
+    assert modular.of(res) == shared_number(secret_number(secret), binary.little(public, 0, 32) % bits.two(255) % P)
+    proof same_small_end(modular.of(res), shared_number(secret_number(secret), binary.little(public, 0, 32) % bits.two(255) % P), 32)
+    assert out == binary.as_little(shared_number(secret_number(secret), binary.little(public, 0, 32) % bits.two(255) % P), 32)
     return out
 }
 
@@ -1300,6 +1014,6 @@ fn public_key(secret: bytes) -> bytes
     let out = bytes_out(res, m)
     assert modular.of(res) == shared_number(secret_number(secret), 9)
     proof same_small_end(modular.of(res), shared_number(secret_number(secret), 9), 32)
-    assert out == small_end(shared_number(secret_number(secret), 9), 32)
+    assert out == binary.as_little(shared_number(secret_number(secret), 9), 32)
     return out
 }

@@ -1,5 +1,6 @@
 # Asking name servers for the addresses of hosts, after RFC 1035 and RFC 3596.
 
+use std.encoding.binary
 use std.strings
 
 type Kind = V4 | V6
@@ -46,9 +47,6 @@ type Answer =
     | Cut                               # the answer is too long and must be asked for over TCP
     | Bad                               # not an answer to the question, or one that says nothing
 
-def pair(s: bytes, at: int) -> int:
-    return s[at] * 256 + s[at + 1]
-
 # Where the name that begins at at ends, or -1. A length above 191 is the first
 # of two bytes that say where in the message the rest of the name is.
 def name_end(s: bytes, at: int) -> end: int:
@@ -67,11 +65,11 @@ def records(s: bytes, at: int, count: int, kind: Kind) -> Answer:
     if count <= 0: return Found([])
     end = name_end(s, at)
     if end < 0 or end + 10 > len(s): return Bad
-    next = end + 10 + pair(s, end + 8)
+    next = end + 10 + binary.big16(s, end + 8)
     if next > len(s): return Bad
     match records(s, next, count - 1, kind):
         case Found(more):
-            if pair(s, end) == number_of(kind) and pair(s, end + 2) == 1 and next == end + 10 + size_of(kind):
+            if binary.big16(s, end) == number_of(kind) and binary.big16(s, end + 2) == 1 and next == end + 10 + size_of(kind):
                 return Found([s[end + 10:next]] + more)
             return Found(more)
         case _: return Bad
@@ -84,4 +82,4 @@ spec answer(asked: bytes, reply: bytes, kind: Kind) -> Answer:
     if reply[2] // 2 % 2 == 1: return Cut
     if reply[3] % 16 == 3: return Unknown
     if reply[3] % 16 != 0: return Bad
-    return records(reply, len(asked), pair(reply, 6), kind)
+    return records(reply, len(asked), binary.big16(reply, 6), kind)

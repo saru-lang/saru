@@ -1,56 +1,56 @@
 # Numbers as bytes, with the largest place first (big) or last (little), and
 # numbers of a length that depends on their size (varint).
 
-def big(s: bytes, n: int) -> int:
+use std.math.bits
+
+# The number that n bytes from at on give.
+def big(s: bytes, at: int, n: int) -> int:
     decreases n
     if n <= 0: return 0
-    return 256 * big(s, n - 1) + s[n - 1]
+    return 256 * big(s, at, n - 1) + s[at + n - 1]
 
-def little(s: bytes) -> int:
-    decreases len(s)
-    if len(s) == 0: return 0
-    return s[0] + 256 * little(s[1:])
-
-def as_big(x: int, n: int) -> bytes:
+def little(s: bytes, at: int, n: int) -> int:
     decreases n
+    if n <= 0: return 0
+    return little(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
+
+# The last n bytes of x.
+def as_big(x: int, n: int) -> b: bytes:
+    decreases n
+    check (n < 0 or len(b) == n) and all(0 <= c < 256 for c in b)
     if n <= 0: return ""
     return as_big(x // 256, n - 1) + [x % 256]
 
-def as_little(x: int, n: int) -> bytes:
+def as_little(x: int, n: int) -> b: bytes:
     decreases n
+    check (n < 0 or len(b) == n) and all(0 <= c < 256 for c in b)
     if n <= 0: return ""
     return [x % 256] + as_little(x // 256, n - 1)
-
-# The first number that n bytes cannot hold.
-def limit(n: int) -> int:
-    decreases n
-    if n <= 0: return 1
-    return 256 * limit(n - 1)
 
 # Reading what stands at a place in s.
 spec big16(s: bytes, at: int) -> int:
     require 0 <= at and at + 2 <= len(s)
-    return big(s[at:at + 2], 2)
+    return big(s, at, 2)
 
 spec big32(s: bytes, at: int) -> int:
     require 0 <= at and at + 4 <= len(s)
-    return big(s[at:at + 4], 4)
+    return big(s, at, 4)
 
 spec big64(s: bytes, at: int) -> int:
     require 0 <= at and at + 8 <= len(s)
-    return big(s[at:at + 8], 8)
+    return big(s, at, 8)
 
 spec little16(s: bytes, at: int) -> int:
     require 0 <= at and at + 2 <= len(s)
-    return little(s[at:at + 2])
+    return little(s, at, 2)
 
 spec little32(s: bytes, at: int) -> int:
     require 0 <= at and at + 4 <= len(s)
-    return little(s[at:at + 4])
+    return little(s, at, 4)
 
 spec little64(s: bytes, at: int) -> int:
     require 0 <= at and at + 8 <= len(s)
-    return little(s[at:at + 8])
+    return little(s, at, 8)
 
 # Writing at the end of out.
 spec put_big16(out: bytes, x: int) -> bytes:
@@ -105,8 +105,16 @@ spec varint(s: bytes) -> Varint:
     return varint_at(s, 0, 0, 1)
 
 law comes_back(x: int, n: int):
-    require n >= 0 and x >= 0 and x < limit(n)
-    check big(as_big(x, n), n) == x and little(as_little(x, n)) == x
+    require n >= 0 and 0 <= x < bits.two(8 * n)
+    check big(as_big(x, n), 0, n) == x and little(as_little(x, n), 0, n) == x
+
+law goes_back(s: bytes):
+    require all(0 <= b < 256 for b in s)
+    check as_big(big(s, 0, len(s)), len(s)) == s and as_little(little(s, 0, len(s)), len(s)) == s
+
+law fits(s: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s) and all(0 <= b < 256 for b in s)
+    check 0 <= big(s, at, n) < bits.two(8 * n) and 0 <= little(s, at, n) < bits.two(8 * n)
 
 law varint_comes_back(x: int, rest: bytes):
     require 0 <= x < 0x10000000000000000

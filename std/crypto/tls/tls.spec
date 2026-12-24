@@ -17,6 +17,7 @@ use std.crypto.rsa
 use std.crypto.sha256
 use std.crypto.sha512
 use std.crypto.x509
+use std.encoding.binary
 use std.internal.sealed
 
 # One direction: the secret that its keys come from, and how many records have
@@ -50,21 +51,12 @@ const GREETING = 22             # kinds of records
 const ALERT = 21
 const DATA = 23
 
-# n in two bytes, or in three.
-def two(n: int) -> bytes: return [n // 256 % 256, n % 256]
-def three(n: int) -> bytes: return [n // 65536 % 256, n // 256 % 256, n % 256]
-
-def number(s: bytes, at: int, count: int) -> int:
-    decreases count
-    if count <= 0: return 0
-    return 256 * number(s, at, count - 1) + s[at + count - 1]
-
 def zeros(n: int) -> bytes: return [0 for i in range(n)]
 
 # Keys
 
 def label(name: bytes, context: bytes, length: int) -> bytes:
-    return two(length) + [6 + len(name)] + "tls13 " + name + [len(context)] + context
+    return binary.as_big(length, 2) + [6 + len(name)] + "tls13 " + name + [len(context)] + context
 
 def derived(secret: bytes, name: bytes, context: bytes, length: int) -> bytes:
     return hkdf.expand(secret, label(name, context, length), length) if 0 <= length <= 8160 else ""
@@ -92,7 +84,7 @@ def is_side(s: Side) -> bool:
     return len(s.secret) == 32 and len(s.key) == 32 and len(s.nonce) == 12 and 0 <= s.count <= LIMIT
         and all(0 <= b < 256 for b in s.nonce)
 
-def head(length: int) -> bytes: return [DATA, 3, 3] + two(length)
+def head(length: int) -> bytes: return [DATA, 3, 3] + binary.as_big(length, 2)
 
 # A record that hides its kind and at most PIECE bytes.
 def wrapped(s: Side, kind: int, data: bytes) -> bytes:
@@ -120,10 +112,10 @@ law comes_back(s: Side, kind: int, data: bytes):
 
 # The first message
 
-def extension(kind: int, value: bytes) -> bytes: return two(kind) + two(len(value)) + value
+def extension(kind: int, value: bytes) -> bytes: return binary.as_big(kind, 2) + binary.as_big(len(value), 2) + value
 
 def offers(host: bytes, public: bytes) -> bytes:
-    return extension(0, two(len(host) + 3) + [0] + two(len(host)) + host)       # the name of the host
+    return extension(0, binary.as_big(len(host) + 3, 2) + [0] + binary.as_big(len(host), 2) + host)       # the name of the host
         + extension(10, [0, 2, 0, 0x1d])                                        # X25519
         + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")     # kinds of signatures
         + extension(43, [2, 3, 4])                                              # TLS 1.3
@@ -131,8 +123,8 @@ def offers(host: bytes, public: bytes) -> bytes:
 
 def hello(host: bytes, chance: bytes, public: bytes) -> bytes:
     offered = offers(host, public)
-    body = [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + two(len(offered)) + offered
-    return [1] + three(len(body)) + body
+    body = [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + binary.as_big(len(offered), 2) + offered
+    return [1] + binary.as_big(len(body), 3) + body
 
 def is_sound(t: Tls) -> bool:
     return 0 < len(t.host) <= 253 and len(t.secret) == 32 and is_side(t.ours) and is_side(t.theirs)
@@ -144,7 +136,7 @@ spec start(host: bytes, chance: bytes, secret: bytes) -> r: Result:
     require 0 < len(host) <= 253 and len(chance) == 32 and len(secret) == 32
     message = hello(host, chance, ecdh.public_key(secret))
     none = Side(zeros(32), zeros(32), zeros(12), 0)
-    return Result(Tls(Hello, host, message, secret, x509.Other, none, none, "", ""), [GREETING, 3, 1] + two(len(message)) + message, "")
+    return Result(Tls(Hello, host, message, secret, x509.Other, none, none, "", ""), [GREETING, 3, 1] + binary.as_big(len(message), 2) + message, "")
 
 # The answers. Each message has its kind, its length in three bytes and as many bytes.
 
@@ -154,13 +146,13 @@ def broken(r: Result, why: Why) -> Result: return r.with(state = r.state.with(st
 def value_of(s: bytes, kind: int, at: int) -> bytes:
     decreases len(s) - at
     if at < 0 or at + 4 > len(s): return ""
-    end = at + 4 + number(s, at + 2, 2)
+    end = at + 4 + binary.big(s, at + 2, 2)
     if end < at + 4 or end > len(s): return ""
-    return s[at + 4:end] if number(s, at, 2) == kind else value_of(s, kind, end)
+    return s[at + 4:end] if binary.big(s, at, 2) == kind else value_of(s, kind, end)
 
 # Whether the server chose what was offered. Its message is as long as it says.
 def is_answer(m: bytes) -> bool:
-    return len(m) >= 44 and m[0] == 2 and m[4:6] == [3, 3] and m[38:42] == [0, 0x13, 3, 0] and number(m, 42, 2) == len(m) - 44
+    return len(m) >= 44 and m[0] == 2 and m[4:6] == [3, 3] and m[38:42] == [0, 0x13, 3, 0] and binary.big(m, 42, 2) == len(m) - 44
         and value_of(m[44:], 43, 0) == [3, 4]
         and len(value_of(m[44:], 51, 0)) == 36 and value_of(m[44:], 51, 0)[:4] == [0, 0x1d, 0, 32]
 
@@ -181,14 +173,14 @@ def answered(r: Result, m: bytes) -> Result:
 def certificates(m: bytes, at: int) -> list[bytes]:
     decreases len(m) - at
     if at < 0 or at + 3 > len(m): return []
-    end = at + 3 + number(m, at, 3)
+    end = at + 3 + binary.big(m, at, 3)
     if end < at + 3 or end + 2 > len(m): return []
-    after = end + 2 + number(m, end, 2)
+    after = end + 2 + binary.big(m, end, 2)
     if after < end + 2 or after > len(m): return []
     return [m[at + 3:end]] + certificates(m, after)
 
 def judged(r: Result, m: bytes, trusted: list[x509.Cert], now: int) -> Result:
-    if len(m) < 8 or m[0] != 11 or m[4] != 0 or number(m, 5, 3) != len(m) - 8: return broken(r, Wrong)
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8: return broken(r, Wrong)
     verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
     match verdict:
         case Trusted(key): return r.with(state = r.state.with(stage = Proof, seen = r.state.seen + m, key = key))
@@ -209,8 +201,8 @@ def is_signed(key: x509.Key, seen: bytes, kind: int, signature: bytes) -> bool:
 
 def proved(r: Result, m: bytes) -> Result:
     t = r.state
-    if len(m) < 8 or m[0] != 15 or number(m, 6, 2) != len(m) - 8: return broken(r, Wrong)
-    if not is_signed(t.key, t.seen, number(m, 4, 2), m[8:]): return broken(r, Forged)
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8: return broken(r, Wrong)
+    if not is_signed(t.key, t.seen, binary.big(m, 4, 2), m[8:]): return broken(r, Forged)
     return r.with(state = t.with(stage = Finish, seen = t.seen + m))
 
 # The server has shown that it saw the same messages, and so does the client.
@@ -259,7 +251,7 @@ def answers(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int) ->
     decreases len(s) - at
     if is_over(r.state.stage) or at < 0: return r
     if at + 4 > len(s): return r.with(state = r.state.with(message = s[at:]))
-    end = at + 4 + number(s, at + 1, 3)
+    end = at + 4 + binary.big(s, at + 1, 3)
     if end >= at + LONGEST or end < at + 4: return broken(r, Wrong)
     if end > len(s): return r.with(state = r.state.with(message = s[at:]))
     return answers(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
@@ -287,7 +279,7 @@ def records(r: Result, s: bytes, at: int, trusted: list[x509.Cert], now: int) ->
     decreases len(s) - at
     if is_over(r.state.stage) or at < 0: return r
     if at + 5 > len(s): return r.with(state = r.state.with(input = s[at:]))
-    end = at + 5 + number(s, at + 3, 2)
+    end = at + 5 + binary.big(s, at + 3, 2)
     if end > len(s) or end < at + 5: return r.with(state = r.state.with(input = s[at:]))
     return records(record(r, s[at:end], trusted, now), s, end, trusted, now)
 
