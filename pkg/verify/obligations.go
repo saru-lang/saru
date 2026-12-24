@@ -301,11 +301,22 @@ func (g *gen) fit(d *core.Def) (out []*kernel.Term) {
 			params = f.Params
 		}
 	}
+	fits := func(v *kernel.Term, t *core.Type) []*kernel.Term {
+		if t.Kind == core.Int {
+			return []*kernel.Term{machineInt(v)}
+		}
+		return g.held(v, t)
+	}
 	for i, p := range params {
-		if v := kernel.Var(d.Params[i].Name, sortOf(p.Type)); p.Type.Kind == core.Int {
-			out = append(out, machineInt(v))
-		} else {
-			out = append(out, g.held(v, p.Type)...)
+		v := kernel.Var(d.Params[i].Name, sortOf(p.Type))
+		if !p.Type.IsSeq() {
+			out = append(out, fits(v, p.Type)...)
+			continue
+		}
+		each := kernel.Var("#each", kernel.Int)
+		out = append(out, kernel.Le(kernel.Len(v), kernel.Num(maxLen)))
+		for _, f := range fits(kernel.At(v, each), p.Type.Elem) {
+			out = append(out, kernel.Forall(each, kernel.Or(kernel.Not(inRange(v, each)), f)))
 		}
 	}
 	return out

@@ -106,7 +106,32 @@ impl odd(c: int) -> int:
 proof wrong():
     assert odd(0x8000000000000000) == odd(0x8000000000000000)
 `, "unproved"},
-		{"a list", "pure fn odd(c: List[int]) -> int:\n    ensure result >= 0\n", "impl odd(c: List[int]) -> int:\n    return 0\n", "type"},
+		{"a list", `
+pure fn first(s: Bytes) -> int:
+    ensure result < 256
+law byte(s: Bytes):
+    require all(0 <= c < 256 for c in s) and len(s) < 1000
+    ensure first(s) < 256
+`, `
+impl first(s: Bytes) -> int:
+    if len(s) > 0:
+        return s[0]
+    return 0
+proof byte(s: Bytes):
+    pass
+`, ""},
+		{"a list that code cannot have", `
+pure fn first(s: Bytes) -> int:
+    ensure s == [] or s[0] < 256
+law wrong():
+    ensure false
+`, `
+impl first(s: Bytes) -> int:
+    return 0
+proof wrong():
+    assert first([300]) == first([300])
+`, "unproved"},
+		{"lists of lists", "pure fn odd(c: List[Bytes]) -> int:\n    ensure result >= 0\n", "impl odd(c: List[Bytes]) -> int:\n    return 0\n", "type"},
 		{"chance", "use std.math.rand\npure fn odd(c: int) -> int:\n    ensure result >= 0\n", `use std.math.rand
 impl odd(c: int) -> int:
     mut r = rand.Rand.unknown()

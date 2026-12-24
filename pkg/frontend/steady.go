@@ -39,8 +39,12 @@ func (c *checker) steadies() {
 			continue
 		}
 		for _, p := range s.Params {
-			if p.Type.Kind != core.Int && p.Type.Kind != core.Bool {
-				core.Fail(s.Pos, "type", "a pure fn takes numbers and truths, and %s is none", p.Name)
+			t := p.Type
+			if t.Kind == core.List {
+				t = t.Elem
+			}
+			if t.Kind != core.Int && t.Kind != core.Bool {
+				core.Fail(s.Pos, "type", "a pure fn takes numbers, truths and lists of them, and %s is none", p.Name)
 			}
 		}
 		for _, f := range c.prog.Fns {
