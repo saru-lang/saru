@@ -284,6 +284,33 @@ var loops = []struct {
 		}
 		return fmt.Sprint(h >> 1)
 	}},
+	{"tiles", "map", `
+    mut ys: List[float] = []
+    for i in range(41):
+        ys.push(float((len(s) + i * i) % 17))
+    mut xs: List[float] = []
+    for i in range(8 * 32):
+        xs.push(1.0)
+    for i in range(8):
+        for k in range(9):
+            for j in range(32):
+                xs[i * 32 + j] = xs[i * 32 + j] / 3.0 + float(i + k) * ys[k + j]
+    mut h: u64 = 0
+    for i in range(len(xs)):
+        h = (h * 31 + float.bits(xs[i])) % 0x10000000000000000
+    strconv.appendInt(mut out, h >> 1)`, func(s []byte) string {
+		var h uint64
+		for i := range 8 {
+			for j := range 32 {
+				x := 1.0
+				for k := range 9 {
+					x = x/3 + float64(float64(i+k)*float64((len(s)+(k+j)*(k+j))%17))
+				}
+				h = h*31 + math.Float64bits(x)
+			}
+		}
+		return fmt.Sprint(h >> 1)
+	}},
 }
 
 func TestWideLoops(t *testing.T) {

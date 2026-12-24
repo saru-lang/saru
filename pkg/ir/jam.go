@@ -325,8 +325,5 @@ func (b *builder) flatten() {
 	}
 	if changed {
 		b.clean()
-		b.hoist()
-		b.renumber()
-		b.clean()
 	}
 }
