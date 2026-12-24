@@ -92,6 +92,7 @@ func (b *builder) clean() {
 				changed = true
 			}
 		}
+		rings(order)
 		for _, x := range order {
 			changed = b.skip(x) || changed
 		}
@@ -163,10 +164,11 @@ func (b *builder) skip(x *Block) bool {
 			return false
 		}
 	}
-	// The block before a loop stays, so that there is a place ahead of it.
+	// Inside a loop and right before one, a block between a choice and what
+	// other ways lead to as well stays, so that the choice has a place of its own.
 	if len(x.Preds) > 0 && len(y.Preds) > 1 {
 		for _, p := range x.Preds {
-			if len(p.Succs) > 1 && loopStart(y, x) {
+			if len(p.Succs) > 1 && inLoop(y, x) {
 				return false
 			}
 		}
@@ -192,9 +194,54 @@ func (b *builder) skip(x *Block) bool {
 	return true
 }
 
-// loopStart says whether a way that does not end in x leads back to y.
-func loopStart(y, x *Block) bool {
-	return slices.ContainsFunc(y.Preds, func(p *Block) bool { return p != x && p.order >= y.order })
+// inLoop says whether a way leads from y back to it without x, which goes
+// nowhere but to y. Such a way ends in another block that leads to y and that y
+// leads to.
+func inLoop(y, x *Block) bool {
+	return slices.ContainsFunc(y.Preds, func(p *Block) bool { return p != x && p.ring == y.ring })
+}
+
+// rings gives all blocks that lead to each other the same ring. To lead the
+// blocks before an empty one past it changes no ring.
+func rings(blocks []*Block) {
+	for _, x := range blocks {
+		x.ring = 0
+	}
+	n := 0
+	low := map[*Block]int{} // of the open blocks, the first one each leads to
+	var open []*Block
+	var down func(x *Block)
+	down = func(x *Block) {
+		n++
+		first := n
+		low[x] = first
+		open = append(open, x)
+		for _, y := range x.Succs {
+			if y.ring != 0 {
+				continue
+			}
+			if low[y] == 0 {
+				down(y)
+			}
+			low[x] = min(low[x], low[y])
+		}
+		if low[x] < first {
+			return
+		}
+		for {
+			y := open[len(open)-1]
+			open = open[:len(open)-1]
+			y.ring = first
+			if y == x {
+				return
+			}
+		}
+	}
+	for _, x := range blocks {
+		if x.ring == 0 && len(x.Preds)+len(x.Succs) > 0 {
+			down(x)
+		}
+	}
 }
 
 // walk lists the blocks so that each comes after those that lead to it, loops

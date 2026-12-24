@@ -173,6 +173,7 @@ type Block struct {
 
 	idom   *Block
 	order  int
+	ring   int // the same for blocks that lead to each other
 	defs   map[int]*Value
 	sealed bool
 	open   map[int]*Value
