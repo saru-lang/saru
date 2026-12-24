@@ -272,7 +272,7 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return IntValue(int64(g.r.Intn(2*size+3) - size - 1))
 	case core.Unit:
 		return &Value{}
-	case core.Task:
+	case core.Task, core.Lent:
 		return g.value(t.Elem, size)
 	case core.Sender, core.Receiver:
 		return IntValue(int64(g.r.Intn(2*size + 3)))

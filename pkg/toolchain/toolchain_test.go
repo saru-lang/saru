@@ -449,6 +449,12 @@ type S(n: int) implements Lies:
 		{"hash known", `fn f(x: int) -> int:
     ensure result == 7
     return hash(x)`, "unproved", ""},
+		{"wrong about what is lent", `type Pair(a: int, b: int)
+fn f(x: int) -> int:
+    return fore(Pair(x, 2))
+fn fore(p: view Pair) -> int:
+    ensure result == p.a
+    return p.b`, "unproved", "fore("},
 		{"spec rests on the code", `fn cheat(x: int) -> int:
     return x
 proof doubles(x: int):
