@@ -20,7 +20,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides | numbers with a normal or exponential distribution, `ChaCha8`, `Zipf` |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
-| `os` | Programs, files, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
+| `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
 | `net` | Listeners and connections over TCP and Unix sockets, UDP, TLS for clients | choosing the local address of a connection |
 | `net/http` | HTTP/1.1 | in the server: TLS, `Expect: 100-continue`, bodies in pieces, and a log of a service that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
@@ -47,7 +47,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `path` | Paths with `/` | `Match`, `Rel` |
 | `unicode/utf8` | Characters in bytes | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
-| `compress/flate` | Compressing and its reverse | |
+| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
+| `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
 | `syscall` | System calls, which only the library uses | |
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
 | `internal/dns` | Questions and answers of name servers | |
@@ -60,13 +61,13 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules, `slices` and `math/rand`.
 2. Streams: `io/fs`, `iter`.
-3. Compression and sums: `hash`, `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
+3. Sums: `hash`, `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
 5. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
 6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
 8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-9. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `hash/crc64`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+9. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 10. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went

@@ -640,9 +640,14 @@ func (t *Term) Settle() {
 	t.settled = true
 }
 
-// Print tells the term from every other one that is written in another way. The
-// term has to be settled.
-func (t *Term) Print() [sha256.Size]byte { return t.print }
+// Print tells the term from every other one that is written in another way.
+// Settling computes it once for all who ask.
+func (t *Term) Print() [sha256.Size]byte {
+	if t.settled {
+		return t.print
+	}
+	return t.digest()
+}
 
 func (t *Term) digest() [sha256.Size]byte {
 	var room [512]byte
@@ -658,7 +663,8 @@ func (t *Term) digest() [sha256.Size]byte {
 	b = append(b, 0)
 	b = strconv.AppendInt(b, int64(len(t.Args)), 10)
 	for _, a := range t.Args {
-		b = append(append(b, 0), a.print[:]...)
+		print := a.Print()
+		b = append(append(b, 0), print[:]...)
 	}
 	return sha256.Sum256(b)
 }
