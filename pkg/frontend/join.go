@@ -573,11 +573,16 @@ func (c *checker) standsFor(m made, d *core.TypeDecl, t *core.Type) *core.Expr {
 	if of.twin == nil {
 		return c.ghost(c.model(m, d.Pos), nil)
 	}
-	args := make([]*core.Type, len(m.args))
+	meant, kept := make([]*core.Type, len(m.args)), make([]*core.Type, len(m.args))
 	for i, a := range m.args {
-		args[i] = c.stands(a)
+		meant[i], kept[i] = c.stands(a), a.Logic()
 	}
-	out := c.piecewise(d, t, c.instance(d.Pos, of.twin, args, false))
+	out := c.piecewise(d, t, c.instance(d.Pos, of.twin, meant, false))
+	if out == nil {
+		// A part whose struct says what it stands for may keep an argument as
+		// it is stored.
+		out = c.piecewise(d, t, c.instance(d.Pos, of.twin, kept, false))
+	}
 	if out == nil {
 		core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored, so it needs a struct with fields of its own", d.Name)
 	}
