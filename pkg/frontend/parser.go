@@ -25,6 +25,9 @@ type parser struct {
 	names []map[string]bool
 	// loose says that the function has a start that stands alone.
 	loose bool
+	// brief lets a method of a type in spec.sa be its first line alone, for an
+	// interface that the type implements promises the rest.
+	brief bool
 	// tries counts the tries that were read in a function.
 	tries int
 	// col is where the lines of the block at hand start.
@@ -113,6 +116,9 @@ type fnDecl struct {
 	contract *fnDecl
 	// lazy says that the code is made only when other code needs it.
 	lazy bool
+	// brief says that a promise is only the first line of a method, which
+	// promises what an interface does.
+	brief bool
 	// spec says that the file with the promises has it.
 	spec bool
 	// stores says that a struct has it.
@@ -645,6 +651,7 @@ func (p *parser) declareType() {
 	var cases []core.Variant
 	if d.alias, cases = p.cases(d); d.alias != nil {
 		p.src.logic = append(p.src.logic, d)
+		p.implementing(d)
 		if p.is(":") {
 			p.inside(d.Name, d.params, func() {
 				p.block(at.col, func() { p.member(d, false) })
@@ -721,7 +728,9 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		if p.spec && t.text != "fn" {
 			core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
 		}
+		p.brief = p.spec && len(d.implements) > 0
 		f := p.function()
+		p.brief = false
 		if f.Name == dropping && stores {
 			p.drops(f)
 		}
@@ -1020,8 +1029,9 @@ func (p *parser) function() *fnDecl {
 		f.Params = meanings(f.Params)
 	}
 	p.ghost = proof
-	if bare && !p.is(":") {
-		p.names = outer
+	f.brief = p.brief && !p.is(":")
+	if (bare || f.brief) && !p.is(":") {
+		p.names, p.ghost = outer, false
 		p.reached(f)
 		return f
 	}

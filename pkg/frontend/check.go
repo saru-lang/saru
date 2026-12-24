@@ -324,7 +324,7 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 // agrees compares the types of a function with those of its promise.
 func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 	same := func(got *core.Type, want *core.Type, what string) {
-		if want = c.resolve(of.Pos, meant(want), false); !core.Same(c.stands(got), want) {
+		if want = c.resolve(of.Pos, meant(want), false); !core.Same(c.stands(got), c.stands(want)) {
 			core.Fail(f.Pos, "signature", "%s of %s is %s, and its promise says %s", what, f.Name, c.stands(got), want)
 		}
 	}
@@ -370,11 +370,13 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
 	self = c.resolve(t.Pos, self, true)
+	promised := t.contract == nil || !t.contract.brief
 	c.promises(c.entry(self), func(of *interfaceDecl) {
 		for _, p := range of.fns {
 			if t.Name != t.Self+"."+p.Name {
 				continue
 			}
+			promised = true
 			if len(t.Requires) > 0 {
 				core.Fail(t.Requires[0].Pos, "weakened-spec", "%s carries out a promise of %s, so it cannot add a require", t.Name, of.name)
 			}
@@ -400,6 +402,9 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 			})
 		}
 	})
+	if !promised {
+		core.Fail(t.contract.Pos, "syntax", "no interface of %s promises %s, so it needs require and ensure lines of its own", t.Self, strings.TrimPrefix(t.Name, t.Self+"."))
+	}
 }
 
 // contract checks the clauses of a function that an interface promises.

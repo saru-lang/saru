@@ -89,7 +89,14 @@ struct Version implements cmp.Ordered:
         pass
 ```
 
-An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance. Where an interface has `mut self`, a type that changes nothing of its own may have `self`.
+`spec.sa` may say it instead, and then need not repeat what the interface promises. A method stands there only to promise more, or to have `self` where the interface has `mut self`:
+
+```python
+type File(id: int) implements io.Reader, io.Writer:
+    fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+```
+
+An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
 
 ## Values of different types in one place
 

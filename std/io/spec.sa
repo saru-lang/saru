@@ -1,0 +1,65 @@
+# Data that comes and goes in pieces, so that a program need not hold all of it.
+
+use std.errors
+
+# What gives data, such as a file, a connection, or what unpacks another one.
+interface Reader:
+    # Adds what comes next to into, at most so many bytes. The result is how much
+    # came, and 0 at the end.
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+
+# What takes data.
+interface Writer:
+    # Writes all of data.
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+# Data in memory that was written and not yet read.
+type Buffer = Bytes implements Reader, Writer:
+    fn new() -> Buffer:
+        ensure result == ""
+
+    fn of(data: Bytes) -> Buffer:
+        ensure result == data
+
+    fn len(self) -> int:
+        ensure result == len(self)
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure result == Ok(most if most < len(old(self)) else len(old(self)))
+        ensure into == old(into) + old(self)[:result.value] and self == old(self)[result.value:]
+
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok and self == old(self) + data
+
+# The next so many bytes of another reader, and then the end.
+type Limited[R: Reader](from: R, left: int) implements Reader:
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure self.left == old(self).left - (result.value if result is Ok else 0)
+        ensure 0 <= self.left or self.left == old(self).left
+
+# All of one reader and then all of another one.
+type Joined[A: Reader, B: Reader](first: A, second: B, turned: bool) implements Reader
+
+# Gives what another reader does, and writes it as well.
+type Tee[R: Reader, W: Writer](from: R, to: W) implements Reader
+
+# Writes the same to two writers.
+type Both[A: Writer, B: Writer](first: A, second: B) implements Writer
+
+# Takes everything and keeps nothing.
+type Nowhere() implements Writer
+
+# Writes all that comes, up to the end. The result is how much that was.
+fn copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or 0 <= result.value
+
+# All that comes, up to the end. Fails with TooLong if that is more than most.
+fn readAll[R: Reader](mut from: R, most: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or len(result.value) <= most

@@ -39,7 +39,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
-| `bufio` | Lines from pieces of input | |
+| `io` | What can be read from and written to, as interfaces, and what joins, cuts and copies such streams | reading from a place (`ReadSeeker`, `SectionReader`), pipes |
+| `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
@@ -58,7 +59,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 ## What comes next, in this order
 
 1. What the table names for the basic modules, `slices` and `math/rand`.
-2. Streams: `io`, `io/fs`, `iter`, readers and writers in `bufio`.
+2. Streams: `io/fs`, `iter`.
 3. Compression and sums: `hash`, `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
 5. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.

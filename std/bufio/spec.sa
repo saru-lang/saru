@@ -1,18 +1,83 @@
-# Whole lines from input that comes in pieces. A program keeps what is left and
-# puts the next piece after it.
+# Reading and writing in small parts, with few calls of the system.
 
+use std.errors
+use std.io
 use std.strings
 
-type Lines(lines: List[Bytes], rest: Bytes)
+# Reads ahead, so that whole lines and exact numbers of bytes can be taken. What
+# it has read of from and not given yet is ahead.
+type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
+    fn new(from: R) -> Reader[R]:
+        ensure result == Reader(from, "")
 
-# A line without the carriage return that some systems write at its end.
-private fn bare(line: Bytes) -> Bytes:
-    return line[:len(line) - 1] if len(line) > 0 and line[len(line) - 1] == '\r' else line
+    # Puts the next line in line, without its line feed and a carriage return
+    # before that. The result is false at the end. The last line needs no line
+    # feed. Fails with TooLong if a line has more than most bytes.
+    fn readLine(mut self, mut line: Bytes, most: int) -> Result[bool, errors.Problem]:
+        require 0 <= most
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or len(line) <= most and all(c != '\n' for c in line)
+
+    # Adds all up to and with the next such byte to into. Fails with Cut at the
+    # end, and with TooLong if it is not among the next most bytes.
+    fn readTo(mut self, mut into: Bytes, end: int, most: int) -> Result[Nothing, errors.Problem]:
+        require 0 <= end < 256 and 0 <= most
+        ensure result is Ok or errors.possible(result.why)
+        ensure into[:len(old(into))] == old(into)
+        ensure result is Err
+            or len(old(into)) < len(into) <= len(old(into)) + most
+                and into[len(into) - 1] == end
+                and all(c != end for c in into[len(old(into)):len(into) - 1])
+
+    # Adds just so many bytes to into. Fails with Cut if there are not so many.
+    fn readExactly(mut self, mut into: Bytes, count: int) -> Result[Nothing, errors.Problem]:
+        require 0 <= count
+        ensure result is Ok or errors.possible(result.why)
+        ensure into[:len(old(into))] == old(into)
+        ensure result is Err or len(into) == len(old(into)) + count
+
+    # Reads ahead until there are so many bytes, or up to the end. The result
+    # says whether there are.
+    fn fill(mut self, count: int) -> Result[bool, errors.Problem]:
+        require 0 <= count
+        ensure result is Ok or errors.possible(result.why)
+        ensure self.ahead[:len(old(self).ahead)] == old(self).ahead
+        ensure result is Err or result.value == (count <= len(self.ahead))
+
+    # How many bytes are ahead, and the one at i.
+    fn len(self) -> int:
+        ensure result == len(self.ahead)
+
+    fn at(self, i: int) -> int:
+        require 0 <= i < len(self.ahead)
+        ensure result == self.ahead[i]
+
+    fn skip(mut self, count: int):
+        require 0 <= count <= len(self.ahead)
+        ensure self.ahead == old(self).ahead[count:]
+
+# Gathers what is written and passes it on in large parts. What is held when it
+# is given up is lost, so flush comes last.
+type Writer[W: io.Writer](to: W, held: Bytes) implements io.Writer:
+    fn new(to: W) -> Writer[W]:
+        ensure result == Writer(to, "")
+
+    fn flush(mut self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.held == ""
+
+# Whole lines for a program that is told its input in pieces. It keeps what is
+# left and puts the next piece after it.
+type Lines(lines: List[Bytes], rest: Bytes)
 
 # The lines that a line feed ends, and what comes after the last of them.
 fn scanLines(s: Bytes) -> Lines:
     parts = strings.split(s, '\n')
     return Lines([bare(p) for p in parts[:len(parts) - 1]], parts[len(parts) - 1])
+
+# A line without the carriage return that some systems write at its end.
+private fn bare(line: Bytes) -> Bytes:
+    return line[:len(line) - 1] if len(line) > 0 and line[len(line) - 1] == '\r' else line
 
 # The same at the end of the input, where the last line needs no line feed.
 fn lastLines(s: Bytes) -> List[Bytes]:
