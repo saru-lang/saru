@@ -2,7 +2,8 @@ use std.cmp
 use std.slices
 
 # items is a tree: those after the first stand below their parent, and none
-# comes before it.
+# comes before it. Four stand below each, next to each other in memory, so the
+# way down is half as long as with two and reads from half as many places.
 struct Heap[T: cmp.Ordered]:
     items: List[T]
 
@@ -122,7 +123,7 @@ fn gap[T: cmp.Ordered](xs: List[T], i: int) -> bool:
         )
 
 fn parent(i: int) -> int:
-    return (i - 1) // 2
+    return (i - 1) // 4
 
 # Moves what stands at i up to where it fits.
 fn rise[T: cmp.Ordered](mut xs: List[T], i: int):
@@ -130,12 +131,12 @@ fn rise[T: cmp.Ordered](mut xs: List[T], i: int):
     require all(not xs[k].before(xs[i]) for k in range(1, len(xs)) if parent(k) == i)
     ensure edgesOk(xs) and slices.sort(xs) == slices.sort(old(xs))
     mut at = i
-    while at > 0 and xs[at].before(xs[(at - 1) // 2]):
+    while at > 0 and xs[at].before(xs[(at - 1) // 4]):
         invariant 0 <= at < len(xs) and gap(xs, at)
         invariant slices.sort(xs) == slices.sort(old(xs))
         invariant all(not xs[k].before(xs[at]) for k in range(1, len(xs)) if parent(k) == at)
         decreases at
-        up = (at - 1) // 2
+        up = (at - 1) // 4
         proof:
             before = xs
             slices.sortSwap(xs, at, up)
@@ -213,32 +214,95 @@ proof partsLast[T](xs: List[T]):
     pass
 
 # Finds the place of what stands at the root. It sinks to the bottom first, past
-# the smaller of two each time, and rises from there. It came from the bottom, so
-# it rarely rises far, and how it compares on the way down need not be guessed.
+# the least of those below it each time, and rises from there. It came from the
+# bottom, so it rarely rises far, and how those compare need not be guessed.
 fn sink[T: cmp.Ordered](mut xs: List[T]):
     require len(xs) > 0 and gap(xs, 0)
     ensure edgesOk(xs) and slices.sort(xs) == slices.sort(old(xs))
     mut at = 0
-    while 2 * at + 2 < len(xs):
-        invariant 0 <= at < len(xs) and gap(xs, at)
+    # The last of the four places below it.
+    mut last = 4
+    while last < len(xs):
+        invariant 0 <= at < len(xs) and last == 4 * at + 4 and gap(xs, at)
         invariant slices.sort(xs) == slices.sort(old(xs))
         decreases len(xs) - at
-        mut down = 2 * at + 1
-        right = xs[down + 1].before(xs[down])
+        down = leastOfFour(xs, last)
         proof:
-            xs[down + 1].oneWay(xs[down])
-        if right:
-            down += 1
-        proof:
+            sinks(xs, at, down)
             slices.sortSwap(xs, at, down)
         xs.swap(at, down)
         at = down
-    if 2 * at + 1 < len(xs):
+        last = 4 * down + 4
+    if last - 3 < len(xs):
+        down = leastFrom(xs, last - 3)
         proof:
-            slices.sortSwap(xs, at, 2 * at + 1)
-        xs.swap(at, 2 * at + 1)
-        at = 2 * at + 1
+            sinks(xs, at, down)
+            slices.sortSwap(xs, at, down)
+        xs.swap(at, down)
+        at = down
     rise(mut xs, at)
+
+fn leastOfFour[T: cmp.Ordered](xs: List[T], last: int) -> int:
+    require 3 <= last < len(xs)
+    ensure last - 3 <= result <= last
+    ensure all(not xs[k].before(xs[result]) for k in range(last - 3, last + 1))
+    a = last - 2 if xs[last - 2].before(xs[last - 3]) else last - 3
+    b = last if xs[last].before(xs[last - 1]) else last - 1
+    least = b if xs[b].before(xs[a]) else a
+    proof:
+        xs[last - 2].oneWay(xs[last - 3])
+        xs[last].oneWay(xs[last - 1])
+        xs[b].oneWay(xs[a])
+        xs[a].oneWay(xs[a])
+        xs[b].oneWay(xs[b])
+    assert all(not xs[k].before(xs[least]) for k in range(last - 3, last + 1)):
+        xs[k].oneWay(xs[k])
+        if k < last - 1:
+            leTrans(xs[least], xs[a], xs[k])
+        else:
+            leTrans(xs[least], xs[b], xs[k])
+    return least
+
+# What stands at a gap may change places with the least of those below it.
+proof sinks[T: cmp.Ordered](xs: List[T], at: int, down: int):
+    require 0 <= at < down < len(xs) and gap(xs, at) and parent(down) == at
+    require all(not xs[k].before(xs[down]) for k in range(1, len(xs)) if parent(k) == at)
+    ensure gap(set(set(xs, at, xs[down]), down, xs[at]), down)
+    ys = set(set(xs, at, xs[down]), down, xs[at])
+    assert all(
+        not ys[k].before(ys[parent(k)])
+        for k in range(1, len(ys))
+        if k != down and parent(k) != down
+    ):
+        if k != down and parent(k) != down:
+            if k == at:
+                assert ys[k] == xs[down] and ys[parent(k)] == xs[parent(at)]
+            else:
+                assert ys[k] == xs[k]
+    assert all(not ys[k].before(ys[parent(down)]) for k in range(1, len(ys)) if parent(k) == down):
+        if parent(k) == down:
+            assert ys[k] == xs[k] and ys[at] == xs[down] and xs[parent(k)] == xs[down]
+
+fn leastFrom[T: cmp.Ordered](xs: List[T], first: int) -> int:
+    require 0 <= first < len(xs)
+    ensure first <= result < len(xs)
+    ensure all(not xs[k].before(xs[result]) for k in range(first, len(xs)))
+    mut least = first
+    proof:
+        xs[first].oneWay(xs[first])
+    for i in range(first + 1, len(xs)):
+        invariant first <= least < i
+        invariant all(not xs[k].before(xs[least]) for k in range(first, i))
+        less = xs[i].before(xs[least])
+        proof:
+            xs[i].oneWay(xs[least])
+            xs[i].oneWay(xs[i])
+            if less:
+                assert all(not xs[k].before(xs[i]) for k in range(first, i)):
+                    leTrans(xs[i], xs[least], xs[k])
+        if less:
+            least = i
+    return least
 
 proof withValueHasIt[T: cmp.Ordered](h: List[T], x: T, y: T):
     slices.sortHas(h + [x], y)

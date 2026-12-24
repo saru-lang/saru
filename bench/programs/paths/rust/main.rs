@@ -8,10 +8,10 @@ struct Road {
     length: u32,
 }
 
-/// How far a place is and which it is, as one number, because to compare two of
-/// these takes no branch that could be guessed wrong.
-fn stop(far: u64, place: u32) -> Reverse<u128> {
-    Reverse((far as u128) << 64 | place as u128)
+/// A place and how far it is, in one number, the nearest smallest. To compare two
+/// takes no branch that could be guessed wrong.
+fn stop(far: u64, place: u32) -> Reverse<u64> {
+    Reverse(far << 24 | place as u64)
 }
 
 fn main() {
@@ -28,7 +28,7 @@ fn main() {
     far[0] = 0;
     let mut queue = BinaryHeap::from([stop(0, 0)]);
     while let Some(Reverse(first)) = queue.pop() {
-        let (d, place) = ((first >> 64) as u64, first as u64 as usize);
+        let (d, place) = (first >> 24, (first & 0xffffff) as usize);
         if d != far[place] {
             continue;
         }
