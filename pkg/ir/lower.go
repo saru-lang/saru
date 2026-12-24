@@ -1820,7 +1820,7 @@ func (c *compiler) program(f *core.Fn) {
 }
 
 // main reads the arguments of the program, checks what the spec requires,
-// calls f and prints what it gives.
+// calls f and prints what it gives, if that is something.
 func (c *compiler) main(f *core.Fn) {
 	for _, s := range c.prog.Services {
 		if s.Run == f && s.Word == "program" {
@@ -1832,7 +1832,11 @@ func (c *compiler) main(f *core.Fn) {
 			return
 		}
 	}
-	if f.Implements == nil {
+	names, requires := f.Params, f.Requires
+	silent := f.Result.Kind == core.Unit && !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.MutRef })
+	if s := f.Implements; s != nil {
+		names, requires = s.Params, s.Requires
+	} else if !silent {
 		unsupported("%s implements no spec, so it cannot be a program", f.Name)
 	}
 	l, regs := c.start(inner+"main", 2)
@@ -1899,10 +1903,10 @@ func (c *compiler) main(f *core.Fn) {
 			keep(p.Type, args[i])
 		}
 		args[i] = args[i][:l.words(p.Type)]
-		l.bind(f.Implements.Params[i].Name, p.Type, args[i])
+		l.bind(names[i].Name, p.Type, args[i])
 	}
 	l.next()
-	for _, e := range f.Implements.Requires {
+	for _, e := range requires {
 		if !runnable(e) {
 			unsupported("%s: the precondition at %s is too rich to check when the program starts", f.Name, e.Pos)
 		}
@@ -1917,19 +1921,22 @@ func (c *compiler) main(f *core.Fn) {
 	l.graph.sites[f.Name] = 2
 	result, changed := l.invoke(f, args)
 	t := f.Result
-	if t.Kind == core.Unit {
+	if t.Kind == core.Unit && !silent {
 		last := len(f.Params) - 1
 		if t, result = f.Params[last].Type, changed[last]; result == nil {
 			result = args[last]
 		}
 	}
-	keep(t, result)
+	if !silent {
+		keep(t, result)
+	}
 	for i, p := range f.Params {
 		if p.Mode == core.Ref && !isView(p) {
 			keep(p.Type, args[i])
 		}
 	}
 	switch {
+	case silent:
 	case t.Kind == core.I64:
 		run("print", 0, result[0])
 		l.text(run, "\n")

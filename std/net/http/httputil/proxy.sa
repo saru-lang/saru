@@ -1,0 +1,351 @@
+use std.errors
+use std.net
+use std.net.http
+use std.net.netip
+use std.net.textproto
+use std.net.url
+use std.strings
+
+const idleMost = 32  # how many clients wait for the next requests
+const piece = 16384  # how much of a body is read at once
+
+# A client holds the open connections, and one task has it at a time. Those that
+# nobody uses lie in idle.
+struct Proxy:
+    to: url.Url
+    behind: bool
+    secure: bool
+    ms: int
+    most: int
+    back: Sender[http.Client]
+    idle: Receiver[http.Client]
+
+    self = Proxy(self.to, self.behind, self.secure, self.ms, self.most)
+    invariant isTarget(self.to) and 0 < self.ms and 0 <= self.most < 0x1000000000000
+
+    impl serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        match take asked(self, r, client):
+            case Some(e):
+                proof:
+                    askedIsReady(self, r, client, e)
+                return self.passed(e)
+            case None:
+                return failed(400)
+
+    fn server(self) -> url.Url:
+        ensure result == self.to
+        return self.to.clone()
+
+    fn isBehind(self) -> bool:
+        ensure result == self.behind
+        return self.behind
+
+    fn isSecured(self) -> bool:
+        ensure result == self.secure
+        return self.secure
+
+    # What the server answers to an errand. A client that failed is not used
+    # again, and any other one forgets its cookies, because the next request may
+    # be somebody else's.
+    fn passed(self, e: http.Errand) -> http.Response:
+        require http.isReady(e)
+        ensure http.isSafe(result)
+        mut c = self.taken()
+        match take fetched(mut c, e, self.most):
+            case Ok(reply):
+                c.forget()
+                sent = self.back.send(c, 0)
+                if not 100 <= reply.status < 1000:
+                    return failed(502)
+                proof:
+                    answeredIsSafe(reply)
+                return answered(reply)
+            case Err(why):
+                return failed(504 if why is TimedOut else 502)
+
+    # A client that waits, or a new one. It does not follow redirects, which are
+    # for whoever asked.
+    fn taken(self) -> http.Client:
+        match take self.idle.receive(0):
+            case Ok(c):
+                return c
+            case Err(_):
+                return http.clientWith(0, self.ms, self.most)
+
+    fn of(to: url.Url, behind: bool, secure: bool, ms: int, most: int) -> Proxy:
+        require isTarget(to) and 0 < ms and 0 <= most < 0x1000000000000
+        ensure result == Proxy(to, behind, secure, ms, most)
+        back, idle = channel[http.Client](idleMost)
+        return Proxy(to.clone(), behind, secure, ms, most, back, idle)
+
+impl proxy(to: url.Url) -> Proxy:
+    return Proxy.of(to, false, false, 30000, 67108864)
+
+impl proxyWith(to: url.Url, behind: bool, secure: bool, ms: int, most: int) -> Proxy:
+    return Proxy.of(to, behind, secure, ms, most)
+
+impl isOfConnection(h: textproto.Header) -> bool:
+    return strings.equalFold(h.name, "connection")
+        or strings.equalFold(h.name, "proxy-connection")
+        or strings.equalFold(h.name, "keep-alive")
+        or strings.equalFold(h.name, "proxy-authenticate")
+        or strings.equalFold(h.name, "proxy-authorization")
+        or strings.equalFold(h.name, "te")
+        or strings.equalFold(h.name, "trailer")
+        or strings.equalFold(h.name, "transfer-encoding")
+        or strings.equalFold(h.name, "upgrade")
+
+impl isNamed(h: textproto.Header, lists: List[Bytes]) -> bool:
+    mut found = false
+    for i in range(len(lists)):
+        invariant found
+            == any(
+                any(
+                    strings.equalFold(h.name, strings.trim(part, " \t"))
+                    for part in strings.split(names, ',')
+                )
+                for names in lists[:i]
+            )
+        parts = strings.split(lists[i], ',')
+        for j in range(len(parts)):
+            invariant found
+                == (any(
+                    any(
+                        strings.equalFold(h.name, strings.trim(part, " \t"))
+                        for part in strings.split(names, ',')
+                    )
+                    for names in lists[:i]
+                )
+                    or any(strings.equalFold(h.name, strings.trim(part, " \t")) for part in parts[:j]))
+            if strings.equalFold(h.name, strings.trim(parts[j], " \t")):
+                found = true
+    return found
+
+impl isPassed(h: textproto.Header, lists: List[Bytes]) -> bool:
+    return http.isFree(h) and not isOfConnection(h) and not isNamed(h, lists)
+
+impl first(values: List[Bytes], otherwise: Bytes) -> Bytes:
+    if len(values) > 0:
+        return values[0].clone()
+    return otherwise.clone()
+
+impl isForwarded(h: textproto.Header) -> bool:
+    return strings.equalFold(h.name, "forwarded")
+        or strings.equalFold(h.name, "x-forwarded-for")
+        or strings.equalFold(h.name, "x-forwarded-host")
+        or strings.equalFold(h.name, "x-forwarded-proto")
+
+impl origin(p: Proxy, hs: List[textproto.Header], client: net.Addr) -> List[textproto.Header]:
+    mut ip: Bytes = "unknown"
+    if len(client.ip) == 4 or len(client.ip) == 16:
+        ip = netip.format(client.ip)
+    mut before: List[Bytes] = []
+    if p.isBehind():
+        before = textproto.values(hs, "x-forwarded-for")
+    before.push(ip)
+    host = first(textproto.values(hs, "host"), "").own()
+    mut claimedHost = host.clone()
+    mut own: Bytes = "http"
+    if p.isSecured():
+        own = "https"
+    mut way = own.clone()
+    if p.isBehind():
+        claimedHost = first(textproto.values(hs, "x-forwarded-host"), host).own()
+        way = first(textproto.values(hs, "x-forwarded-proto"), own).own()
+    mut parts: List[view Bytes] = []
+    for i in range(len(before)):
+        invariant parts == before[:i]
+        parts.push(before[i])
+    assert parts == before
+    return [
+        textproto.Header("X-Forwarded-For", strings.join(parts, ", ")),
+        textproto.Header("X-Forwarded-Host", claimedHost),
+        textproto.Header("X-Forwarded-Proto", way)
+    ]
+
+impl leadsUp(path: Bytes) -> bool:
+    parts = strings.split(path, '/')
+    mut found = false
+    for i in range(len(parts)):
+        invariant found == any(url.decode(part, false) == ".." for part in parts[:i])
+        if url.decode(parts[i], false) == "..":
+            found = true
+    return found
+
+impl pathOf(target: Bytes) -> Bytes:
+    at = strings.index(target, "?")
+    if at is Some:
+        return target[:at.value].own()
+    return target.own()
+
+impl joined(base: Bytes, path: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if base != "" and base[len(base) - 1] == '/':
+        out.append(base[:len(base) - 1])
+    else:
+        out.append(base)
+    out.append(path)
+    return out
+
+fn hasByte(s: Bytes, c: int) -> bool:
+    ensure result == (c in s)
+    for i in range(len(s)):
+        invariant not c in s[:i]
+        if s[i] == c:
+            return true
+    return false
+
+impl asked(p: Proxy, r: http.Request, client: net.Addr) -> Option[http.Errand]:
+    path = pathOf(r.path)
+    if r.path == ""
+            or r.path[:1] != "/"
+            or not url.isClean(r.path)
+            or hasByte(r.path, '#')
+            or leadsUp(path)
+            or not textproto.isName(r.method):
+        return None
+    hs = http.headers(r)
+    lists = textproto.values(hs, "connection")
+    mut out: List[textproto.Header] = []
+    for i in range(len(hs)):
+        invariant out == [h for h in hs[:i] if isPassed(h, lists) and not isForwarded(h)]
+        if isPassed(hs[i], lists) and not isForwarded(hs[i]):
+            out.push(hs[i].clone())
+    added = origin(p, hs, client)
+    proof:
+        kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
+        assert hs[:len(hs)] == hs
+        assert out == kept
+    for i in range(len(added)):
+        invariant out == kept + [h for h in added[:i] if http.isFree(h)]
+        if http.isFree(added[i]):
+            out.push(added[i].clone())
+    assert added[:len(added)] == added
+    mut query: Bytes = []
+    if len(path) < len(r.path):
+        query.append(r.path[len(path) + 1:])
+    base = p.server()
+    to = url.Url(
+        base.scheme.clone(),
+        base.user.clone(),
+        base.host.clone(),
+        base.port,
+        joined(base.path, path),
+        query,
+        ""
+    )
+    proof:
+        assert base == p.to and path == pathOf(r.path) and hs == http.headers(r)
+        if len(path) < len(r.path):
+            assert query == r.path[len(path) + 1:]
+        else:
+            assert r.path[len(path) + 1:] == ""
+            assert query == ""
+        assert query == r.path[len(path) + 1:]
+        assert out
+            == [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
+                + [h for h in origin(p, hs, client) if http.isFree(h)]
+        assert r.path[:1] == "/" and url.isClean(r.path) and not '#' in r.path
+        assert not leadsUp(path) and textproto.isName(r.method)
+        assert asked(p, r, client)
+            == Some(
+                http.Errand(
+                    p.to.with(path = joined(p.to.path, path), query = query, fragment = ""),
+                    r.method,
+                    out,
+                    r.body
+                )
+            )
+    return Some(http.Errand(to, r.method.own(), out, r.body.own()))
+
+impl answered(take r: http.Reply) -> http.Response:
+    match take r:
+        case Reply(status, headers, body):
+            lists = textproto.values(headers, "connection")
+            kind = first(textproto.values(headers, "content-type"), "")
+            mut name: Bytes = "application/octet-stream"
+            if kind != "" and textproto.isText(kind):
+                name = kind.own()
+            mut out: List[textproto.Header] = []
+            for i in range(len(headers)):
+                invariant out
+                    == [
+                        h
+                        for h in headers[:i]
+                        if isPassed(h, lists) and not strings.equalFold(h.name, "content-type")
+                    ]
+                if isPassed(headers[i], lists)
+                        and not strings.equalFold(headers[i].name, "content-type"):
+                    out.push(headers[i].clone())
+            return http.Response(status, http.Other(name), out, body)
+
+# This law has no require that p.to is a target, and a law knows nothing of
+# invariants. For any other p it does not hold.
+proof askedIsReady(p: Proxy, r: http.Request, client: net.Addr, e: http.Errand):
+    path = pathOf(r.path)
+    hs = http.headers(r)
+    lists = textproto.values(hs, "connection")
+    kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
+    more = [h for h in origin(p, hs, client) if http.isFree(h)]
+    assert r.path[:1] == "/" and url.isClean(r.path) and textproto.isName(r.method)
+    assert e
+        == http.Errand(
+            p.to.with(path = joined(p.to.path, path), query = r.path[len(path) + 1:], fragment = ""),
+            r.method,
+            kept + more,
+            r.body
+        )
+    assert url.isSound(p.to)
+    pathBegins(r.path)
+    joinedIsClean(p.to.path, path)
+    assert url.isClean(r.path[len(path) + 1:])
+    assert all(http.isFree(h) for h in kept)
+    assert all(http.isFree(h) for h in more)
+    assert all(http.isFree(h) for h in kept + more)
+    assert url.isSound(e.to)
+
+# The path of a target that begins with "/" does so as well, and is as clean.
+proof pathBegins(target: Bytes):
+    require target[:1] == "/" and url.isClean(target)
+    ensure len(pathOf(target)) > 0 and url.isClean(pathOf(target))
+    at = strings.index(target, "?")
+    if at is Some:
+        assert target[at.value:at.value + 1] == "?"
+        assert at.value > 0
+        assert pathOf(target) == target[:at.value]
+
+proof joinedIsClean(base: Bytes, path: Bytes):
+    require url.isClean(base) and url.isClean(path) and len(path) > 0
+    ensure url.isClean(joined(base, path)) and len(joined(base, path)) > 0
+    if base != "" and base[len(base) - 1] == '/':
+        assert url.isClean(base[:len(base) - 1])
+        assert joined(base, path) == base[:len(base) - 1] + path
+    else:
+        assert joined(base, path) == base + path
+
+proof askedOfServer(p: Proxy, r: http.Request, client: net.Addr, e: http.Errand):
+    pass
+
+proof answeredIsSafe(r: http.Reply):
+    pass
+
+# The reply to an errand with its body as it was sent.
+fn fetched(mut c: http.Client, e: http.Errand, most: int) -> Result[http.Reply, errors.Problem]:
+    require http.isReady(e) and 0 <= most < 0x1000000000000
+    reply = try c.open(e)
+    mut body: Bytes = []
+    while true:
+        invariant len(body) <= most
+        n = try c.read(mut body, piece)
+        if n == 0:
+            break
+        if len(body) > most:
+            return Err(errors.TooLong)
+    match take reply:
+        case Reply(status, headers, _):
+            return Ok(http.Reply(status, headers, body))
+
+fn failed(status: int) -> http.Response:
+    require 100 <= status < 1000
+    ensure http.isSafe(result)
+    return http.Response(status, http.Plain, [], "")

@@ -1493,6 +1493,17 @@ func TestEndlessModelIsRejected(t *testing.T) {
 	}
 }
 
+// A function that gives nothing is a program that says nothing.
+func TestProgramWithoutAResult(t *testing.T) {
+	exe := program(t, "use std.time\n\nimpl f(n: int):\n    slept = time.sleep(n)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
+	if out, err := output(t, exe, "7"); out != "" || err != nil {
+		t.Errorf("%q, %v", out, err)
+	}
+	if out, err := output(t, exe, "5"); out != "" || err == nil || err.Error() != "exit status 3" {
+		t.Errorf("%q, %v", out, err)
+	}
+}
+
 func TestUnmetSpecIsRejected(t *testing.T) {
 	r := check(t, map[string]string{"spec.sa": `law sum(x: int):
     ensure x + x == 2 * x

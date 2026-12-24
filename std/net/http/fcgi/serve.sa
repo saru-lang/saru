@@ -1,0 +1,114 @@
+use std.errors
+use std.net
+use std.net.http
+use std.net.http.cgi
+use std.time
+
+const large = 65536  # how much is read at once
+
+# How long, in milliseconds, a connection may be open without a request, and take to
+# send or receive.
+const idle = 60000
+const slow = 30000
+
+impl serve[H: http.Handler](l: net.Listener, h: H):
+    for c in l:
+        start converse(c, l, h)
+
+# Answers what one connection sends.
+fn converse[C: net.Stream, H: http.Handler](take given: C, l: net.Listener, h: H):
+    mut c = given
+    mut input: Bytes = []
+    mut cs: List[Coming] = []  # the requests that are still coming
+    while true:
+        invariant numbered(cs)
+        mut n = 0
+        if len(input) == 0 and len(cs) == 0:
+            c.setTimeout(idle)
+            some = c.readOpen(mut input, large, l)
+            n = came(some)
+        else:
+            c.setTimeout(slow)
+            input.reserve(large)
+            some = c.read(mut input, large)
+            n = came(some)
+        if n == 0:
+            c.sayEnd()
+            return
+        c.setTimeout(slow)
+        mut used = 0
+        mut more = true
+        while more:
+            invariant 0 <= used <= len(input) and numbered(cs)
+            decreases len(input) - used + (1 if more else 0)
+            next = read(input, used)
+            match next:
+                case Partial:
+                    more = false
+                case Wrong:
+                    c.sayEnd()
+                    return
+                case Whole(record, end):
+                    proof:
+                        readIsRecord(input, used)
+                    mut a = stepIn(mut cs, record)
+                    used = end
+                    if len(a.said) > 0:
+                        match c.write(a.said):
+                            case Ok:
+                                pass
+                            case Err(why):
+                                return
+                    match take a.whole.replace(None):
+                        case Some(q):
+                            stays = q.stays
+                            out = respond(h, q)
+                            match c.write(out):
+                                case Ok:
+                                    pass
+                                case Err(why):
+                                    return
+                            if not stays:
+                                part(c)
+                                return
+                        case None:
+                            pass
+        if used == len(input):
+            input = []  # a connection that is only open has no memory for input
+        elif used > 0:
+            input = input[used:].own()
+
+fn came(r: Result[int, errors.Problem]) -> int:
+    ensure result == (r.value if r is Ok else 0)
+    match r:
+        case Ok(n):
+            return n
+        case Err(why):
+            return 0
+
+# The records that answer a request that is whole.
+fn respond[H: http.Handler](h: H, take q: Coming) -> Bytes:
+    require 0 <= q.id < 65536
+    variables = variablesOf(q)
+    id = q.id
+    mut whole = q
+    body = whole.body.replace("")
+    match cgi.asked(variables):
+        case Some(a):
+            told = h.serve(http.Request(a.method, a.target, a.head, body, time.now()), cgi.client(variables))
+            return answer(id, told)
+        case None:
+            return answer(id, http.Response(400, http.Plain, [], http.reason(400).own()))
+
+# Closing a connection while there is input to read would take back what was
+# written last. So this reads on for a moment.
+fn part[C: net.Stream](take given: C):
+    mut c = given
+    done = c.closeWrite()
+    c.setTimeout(500)
+    mut rest: Bytes = []
+    for round in range(256):
+        some = c.read(mut rest, large)
+        if came(some) == 0:
+            return
+        rest.clear()

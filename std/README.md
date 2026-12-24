@@ -28,6 +28,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
 | `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
+| `net/http/httputil` | A server that passes requests on to another one | |
+| `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server | the server for FastCGI |
 | `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
 | `net/textproto` | The headers and replies that HTTP, mail and other text protocols share | |
 | `net/mail` | Messages, addresses and dates of mail | |
@@ -112,8 +114,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. What fewer programs need: `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`.
-4. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+3. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
 

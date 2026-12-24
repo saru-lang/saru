@@ -1,0 +1,232 @@
+use std.encoding.binary
+use std.net
+use std.net.http
+use std.net.http.cgi
+
+# What a step says beside the requests that are still coming.
+type Reply(said: Bytes, whole: Option[Coming])
+
+impl write(r: Record) -> Bytes:
+    mut out: Bytes = []
+    put(mut out, r.kind, r.id, r.data)
+    return out
+
+# Adds a record.
+fn put(mut out: Bytes, kind: int, id: int, data: Bytes):
+    require 0 <= kind < 256 and 0 <= id < 65536 and len(data) < 65536
+    ensure out == old(out) + write(Record(kind, id, data))
+    n = len(data)
+    p = (8 - n % 8) % 8
+    assert p == padding(n)
+    out.push(1)
+    out.push(kind)
+    out.push(id // 256)
+    out.push(id % 256)
+    out.push(n // 256)
+    out.push(n % 256)
+    out.push(p)
+    out.push(0)
+    assert out == old(out) + [1, kind, id // 256, id % 256, n // 256, n % 256, p, 0]
+    out.append(data)
+    proof:
+        head = out
+    for i in range(p):
+        invariant out == head + [0 for j in range(i)]
+        out.push(0)
+    assert out
+        == old(out)
+            + (
+                [1, kind, id // 256, id % 256, n // 256, n % 256, p, 0]
+                    + data
+                    + [0 for i in range(p)]
+            )
+
+impl read(s: Bytes, at: int) -> Read:
+    if at >= len(s):
+        return Partial
+    if s[at] != 1:
+        return Wrong
+    if at + 8 > len(s):
+        return Partial
+    proof:
+        twoBytes(s, at + 2)
+        twoBytes(s, at + 4)
+    n = binary.big(s, at + 4, 2) % 65536
+    next = at + 8 + n + s[at + 6] % 256
+    if next > len(s):
+        return Partial
+    return Whole(Record(s[at + 1], binary.big(s, at + 2, 2), s[at + 8:at + 8 + n].own()), next)
+
+impl writePairs(ps: List[Pair], n: int) -> Bytes:
+    mut out: Bytes = []
+    for i in range(n):
+        invariant out == writePairs(ps, i)
+        p: view Pair = ps[i]
+        putLength(mut out, len(p.name))
+        putLength(mut out, len(p.value))
+        out.append(p.name)
+        out.append(p.value)
+        assert out == writePairs(ps, i) + pairWritten(p)
+    return out
+
+fn putLength(mut out: Bytes, n: int):
+    require 0 <= n < 0x80000000
+    ensure out == old(out) + lengthWritten(n)
+    if n < 128:
+        out.push(n)
+    else:
+        out.push(n // 16777216 + 128)
+        out.push(n // 65536 % 256)
+        out.push(n // 256 % 256)
+        out.push(n % 256)
+
+impl readPairs(s: Bytes, at: int) -> Option[List[Pair]]:
+    mut out: List[Pair] = []
+    mut i = at
+    proof:
+        match readPairs(s, at):
+            case Some(whole):
+                assert out + whole == whole
+            case None:
+                pass
+    while 0 <= i and i < len(s):
+        invariant readPairs(s, at) == after(out, readPairs(s, i))
+        decreases len(s) - i
+        name = try lengthAt(s, i)
+        value = try lengthAt(s, name.next)
+        middle = value.next + name.n
+        if middle + value.n > len(s):
+            return None
+        p = Pair(s[value.next:middle].own(), s[middle:middle + value.n].own())
+        proof:
+            match readPairs(s, middle + value.n):
+                case Some(rest):
+                    assert out + ([p] + rest) == out + [p] + rest
+                case None:
+                    pass
+        out.push(p)
+        i = middle + value.n
+    assert out + [] == out
+    return Some(out)
+
+fn after(ps: List[Pair], rest: Option[List[Pair]]) -> Option[List[Pair]]:
+    match rest:
+        case Some(more):
+            return Some(ps + more)
+        case None:
+            return None
+
+impl step(cs: List[Coming], r: Record) -> Step:
+    mut next: List[Coming] = cs.clone()
+    a = stepIn(mut next, r)
+    return Step(next, a.said.clone(), a.whole.clone())
+
+# Does what step does, on the requests themselves.
+fn stepIn(mut cs: List[Coming], r: Record) -> Reply:
+    require isRecord(r)
+    ensure Step(cs, result.said, result.whole) == step(old(cs), r)
+    ensure not numbered(old(cs))
+        or numbered(cs) and (result.whole is None or 0 <= result.whole.value.id < 65536)
+    if r.id == 0:
+        if r.kind == asks:
+            return Reply(write(Record(tells, 0, settings)), None)
+        return Reply(write(Record(unknown, 0, [r.kind, 0, 0, 0, 0, 0, 0, 0])), None)
+    if r.kind == begin:
+        if len(r.data) < 3 or place(cs, r.id, len(cs)) is Some:
+            return Reply("", None)
+        if r.data[0] * 256 + r.data[1] != 1:
+            return Reply(ending(r.id, 3), None)
+        if len(cs) >= 100:
+            return Reply(ending(r.id, 2), None)
+        cs.push(Coming(r.id, r.data[2] % 2 == 1, false, "", ""))
+        return Reply("", None)
+    match place(cs, r.id, len(cs)):
+        case Some(i):
+            if r.kind == abort:
+                gone = remove(mut cs, i)
+                return Reply(ending(r.id, 0), None)
+            if len(cs[i].variables) > most - len(r.data)
+                    or len(cs[i].body) > most - len(r.data) - len(cs[i].variables):
+                gone = remove(mut cs, i)
+                return Reply(ending(r.id, 2), None)
+            if r.kind == params and not cs[i].told:
+                proof:
+                    changed = cs[i].with(told = r.data == "", variables = cs[i].variables + r.data)
+                    keepsNumbers(cs, i, changed)
+                cs[i].told = len(r.data) == 0
+                cs[i].variables.append(r.data)
+                assert cs
+                    == set(
+                        old(cs),
+                        i,
+                        old(cs)[i].with(
+                            told = r.data == "", variables = old(cs)[i].variables + r.data
+                        )
+                    )
+                return Reply("", None)
+            if r.kind == input and cs[i].told:
+                if len(r.data) == 0:
+                    c = remove(mut cs, i)
+                    return Reply("", Some(c))
+                proof:
+                    keepsNumbers(cs, i, cs[i].with(body = cs[i].body + r.data))
+                cs[i].body.append(r.data)
+                assert cs == set(old(cs), i, old(cs)[i].with(body = old(cs)[i].body + r.data))
+                return Reply("", None)
+            return Reply("", None)
+        case None:
+            return Reply("", None)
+
+# Whether all requests have numbers that records can have.
+fn numbered(cs: List[Coming]) -> bool:
+    return all(0 <= c.id < 65536 for c in cs)
+
+# Takes out the request at a place.
+fn remove(mut cs: List[Coming], i: int) -> Coming:
+    require 0 <= i < len(cs)
+    ensure cs == without(old(cs), i) and result == old(cs)[i]
+    for j in range(i, len(cs) - 1):
+        invariant len(cs) == len(old(cs))
+        invariant cs == old(cs)[:i] + old(cs)[i + 1:j + 1] + [old(cs)[i]] + old(cs)[j + 1:]
+        cs.swap(j, j + 1)
+    last = cs.pop()
+    return last
+
+impl variablesOf(c: Coming) -> List[Bytes]:
+    mut out: List[Bytes] = []
+    match readPairs(c.variables, 0):
+        case Some(ps):
+            for i in range(len(ps)):
+                invariant out == [p.name + "=" + p.value for p in ps[:i]]
+                p: view Pair = ps[i]
+                mut v: Bytes = p.name.clone()
+                v.push('=')
+                v.append(p.value)
+                out.push(v)
+            assert ps[:len(ps)] == ps
+        case None:
+            pass
+    return out
+
+impl answer(id: int, r: http.Response) -> Bytes:
+    data = cgi.write(r)
+    mut out: Bytes = []
+    mut from = 0
+    assert data[0:] == data
+    while from < len(data):
+        invariant 0 <= from <= len(data)
+        invariant out + pieces(id, data[from:]) == pieces(id, data)
+        decreases len(data) - from
+        left = len(data) - from
+        n = left if left <= piece else piece
+        rest = data[from:]
+        assert rest[:n] == data[from:from + n]
+        assert rest[n:] == data[from + n:]
+        proof:
+            if left <= piece:
+                assert rest[:n] == rest
+        put(mut out, output, id, data[from:from + n])
+        from += n
+    put(mut out, output, id, "")
+    out.append(ending(id, 0))
+    return out

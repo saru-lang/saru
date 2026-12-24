@@ -1,0 +1,331 @@
+use std.errors
+use std.net
+use std.net.http
+use std.net.netip
+use std.net.textproto
+use std.net.url
+use std.os
+use std.os.exec
+use std.strconv
+use std.strings
+use std.time
+
+struct Script implements http.Handler:
+    path: Bytes
+    args: List[Bytes]
+    root: Bytes
+    directory: Bytes
+    variables: List[Bytes]
+    secure: bool
+
+    impl serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        told = variables(self, r, client)
+        c = exec.Command(self.path.clone(), self.args.clone(), self.directory.clone(), Some(told))
+        match exec.run(c, r.body):
+            case Ok(out):
+                match answer(out.data):
+                    case Some(a):
+                        proof:
+                            answerIsSafe(out.data, a)
+                        return a
+                    case None:
+                        pass
+            case Err(why):
+                pass
+        body = http.reason(502).own()
+        proof:
+            failureIsSafe(body)
+        return http.Response(502, http.Plain, [], body)
+
+proof failureIsSafe(body: Bytes):
+    ensure http.isSafe(http.Response(502, http.Plain, [], body))
+    r = http.Response(502, http.Plain, [], body)
+    assert http.kindText(r.kind) == "text/plain; charset=utf-8"
+    assert textproto.isText("text/plain; charset=utf-8")
+    assert all(http.isFree(h) for h in r.headers)
+
+fn pair(name: Bytes, value: Bytes) -> Bytes:
+    ensure result == name + value
+    mut out: Bytes = name.clone()
+    out.append(value)
+    return out
+
+impl script(path: Bytes, root: Bytes) -> Script:
+    return Script(path.clone(), [], root.clone(), [], [], false)
+
+impl valueOf(variables: List[Bytes], name: Bytes) -> Bytes:
+    start = pair(name, "=")
+    for i in range(len(variables)):
+        invariant [v[len(name) + 1:] for v in variables[:i] if strings.hasPrefix(v, name + "=")] == []
+        v: view Bytes = variables[i]
+        if strings.hasPrefix(v, start):
+            assert len(name) + 1 <= len(v)
+            proof:
+                firstFound(variables, name, i, len(variables))
+                assert variables[:len(variables)] == variables
+            return v[len(name) + 1:].own()
+        assert variables[:i + 1][:i] == variables[:i]
+        assert [w[len(name) + 1:] for w in variables[:i + 1] if strings.hasPrefix(w, name + "=")] == []
+    assert variables[:len(variables)] == variables
+    return ""
+
+proof firstFound(variables: List[Bytes], name: Bytes, i: int, n: int):
+    require 0 <= i < n <= len(variables) and strings.hasPrefix(variables[i], name + "=")
+    require [v[len(name) + 1:] for v in variables[:i] if strings.hasPrefix(v, name + "=")] == []
+    ensure len([v[len(name) + 1:] for v in variables[:n] if strings.hasPrefix(v, name + "=")]) > 0
+    ensure [v[len(name) + 1:] for v in variables[:n] if strings.hasPrefix(v, name + "=")][0] == variables[i][len(name) + 1:]
+    decreases n
+    assert variables[:n][:n - 1] == variables[:n - 1]
+    if n > i + 1:
+        firstFound(variables, name, i, n - 1)
+    else:
+        assert variables[:n - 1] == variables[:i]
+
+impl headerOf(variable: Bytes) -> Option[textproto.Header]:
+    at = try strings.index(variable, "=")
+    proof:
+        strings.indexAt(variable, "=")
+    head: view Bytes = "HTTP_"
+    if not strings.hasPrefix(variable, head) or at < 5:
+        return None
+    mut name: Bytes = []
+    for i in range(5, at):
+        invariant name == dashed(variable[5:i])
+        c = variable[i]
+        name.push('-' if c == '_' else c)
+        assert dashed(variable[5:i + 1]) == dashed(variable[5:i]) + ['-' if c == '_' else c]
+    value = variable[at + 1:].own()
+    if textproto.isName(name) and textproto.isValue(value):
+        return Some(textproto.Header(name, value))
+    return None
+
+impl headersOf(variables: List[Bytes], n: int) -> List[textproto.Header]:
+    mut out: List[textproto.Header] = []
+    mut i = 0
+    while i < n:
+        invariant 0 <= i and (i <= n or i == 0) and out == headersOf(variables, i) and textproto.isSound(out)
+        decreases n - i
+        match headerOf(variables[i]):
+            case Some(h):
+                assert textproto.isName(h.name) and textproto.isValue(h.value)
+                assert headersOf(variables, i + 1) == headersOf(variables, i) + [h]
+                out.push(h.clone())
+            case None:
+                assert headersOf(variables, i + 1) == headersOf(variables, i)
+        i += 1
+    assert n > 0 or i == 0
+    return out
+
+impl headOf(hs: List[textproto.Header]) -> Bytes:
+    if len(hs) == 0:
+        return ""
+    lines = textproto.write(hs)
+    assert len(textproto.write(hs)) >= 3
+    return lines[:len(lines) - 3].own()
+
+impl targetOf(variables: List[Bytes]) -> Bytes:
+    whole = valueOf(variables, "REQUEST_URI")
+    if len(whole) > 0:
+        return whole
+    query = valueOf(variables, "QUERY_STRING")
+    mut out = valueOf(variables, "SCRIPT_NAME")
+    out.append(valueOf(variables, "PATH_INFO"))
+    if len(query) > 0:
+        out.push('?')
+        out.append(query)
+    return out
+
+impl asked(variables: List[Bytes]) -> Option[Asked]:
+    method = valueOf(variables, "REQUEST_METHOD")
+    target = targetOf(variables)
+    if not textproto.isName(method) or len(target) == 0 or not url.isClean(target):
+        return None
+    mut hs = headersOf(variables, len(variables))
+    kind = valueOf(variables, "CONTENT_TYPE")
+    if len(kind) > 0 and textproto.isValue(kind):
+        hs.push(textproto.Header("Content-Type", kind.clone()))
+    assert hs == headersOf(variables, len(variables)) + ([textproto.Header("Content-Type", kind)] if kind != "" and textproto.isValue(kind) else [])
+    return Some(Asked(method, target, headOf(hs)))
+
+impl write(r: http.Response) -> Bytes:
+    mut status = strconv.intText(r.status)
+    status.push(' ')
+    status.append(http.reason(r.status))
+    mut lines = [textproto.Header("Status", status), textproto.Header("Content-Type", http.kindText(r.kind).own())]
+    lines.append(r.headers.clone())
+    mut out = textproto.write(lines)
+    out.append(r.body)
+    return out
+
+impl answer(output: Bytes) -> Option[http.Response]:
+    match textproto.read(output, 0):
+        case Ok(head):
+            status = try statusOf(head.headers)
+            kind = textproto.get(head.headers, "content-type")
+            state = textproto.get(head.headers, "status")
+            location = textproto.get(head.headers, "location")
+            if kind is None and state is None and location is None:
+                return None
+            match kind:
+                case Some(value):
+                    if not textproto.isText(value):
+                        return None
+                case None:
+                    pass
+            mut others: List[textproto.Header] = []
+            for i in range(len(head.headers)):
+                invariant others == [h for h in head.headers[:i] if http.isFree(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
+                h: view textproto.Header = head.headers[i]
+                assert head.headers[:i + 1][:i] == head.headers[:i]
+                free = http.isFree(h)
+                if free and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type"):
+                    others.push(h.clone())
+                assert [g for g in head.headers[:i + 1] if http.isFree(g) and not strings.equalFold(g.name, "status") and not strings.equalFold(g.name, "content-type")] == others
+            assert head.headers[:len(head.headers)] == head.headers
+            mut what: http.Kind = http.Plain
+            match kind:
+                case Some(value):
+                    what = http.Other(value.clone())
+                case None:
+                    pass
+            return Some(http.Response(status, what, others, output[head.next:].own()))
+        case Err(why):
+            return None
+
+impl serve[H: http.Handler](h: H) -> Result[Nothing, errors.Problem]:
+    told = os.variables()
+    length = valueOf(told, "CONTENT_LENGTH")
+    mut body: Bytes = []
+    if strconv.isNumber(length):
+        n = strconv.number(length)
+        mut source = os.input()
+        while len(body) < n:
+            invariant len(body) <= n or n < 0
+            decreases n - len(body)
+            left = n - len(body)
+            got = try source.read(mut body, left if left < 65536 else 65536)
+            if got == 0:
+                break
+    match asked(told):
+        case Some(q):
+            a = h.serve(http.Request(q.method, q.target, q.head, body, time.now()), client(told))
+            out = os.output()
+            try out.write(write(a))
+            return Ok
+        case None:
+            return Err(errors.Invalid)
+
+impl hostOf(host: Bytes) -> Bytes:
+    match strings.lastIndex(host, ":"):
+        case Some(at):
+            if at >= 0 and at < len(host):
+                if strconv.isNumber(host[at + 1:]):
+                    return host[:at].own()
+            return host.clone()
+        case None:
+            return host.clone()
+
+impl portOf(host: Bytes, secure: bool) -> Bytes:
+    match strings.lastIndex(host, ":"):
+        case Some(at):
+            if at >= 0 and at < len(host):
+                if strconv.isNumber(host[at + 1:]):
+                    return host[at + 1:].own()
+        case None:
+            pass
+    if secure:
+        return "443"
+    return "80"
+
+impl before(s: Bytes, sign: Bytes) -> Bytes:
+    proof:
+        strings.indexAt(s, sign)
+    match strings.index(s, sign):
+        case Some(at):
+            return s[:at].own()
+        case None:
+            return s.clone()
+
+impl variableOf(hs: List[textproto.Header], i: int) -> Option[Bytes]:
+    given: view Bytes = hs[i].name
+    mut name: Bytes = []
+    for k in range(len(given)):
+        invariant name == shouted(given[:k])
+        c = given[k]
+        name.push(c - 32 if 'a' <= c and c <= 'z' else '_' if c == '-' else c)
+        assert shouted(given[:k + 1]) == shouted(given[:k]) + [upper(c)]
+    assert given[:len(given)] == given
+    if name == "PROXY" or name == "CONTENT_LENGTH" or name == "CONTENT_TYPE":
+        return None
+    for k in range(i):
+        invariant all(not strings.equalFold(hs[j].name, hs[i].name) for j in range(k))
+        if strings.equalFold(hs[k].name, given):
+            return None
+    values = textproto.values(hs, given)
+    between: view Bytes = "; " if name == "COOKIE" else ", "
+    mut out: Bytes = "HTTP_"
+    out.append(name)
+    out.push('=')
+    out.append(joined(values, between))
+    return Some(out)
+
+impl joined(values: List[Bytes], between: Bytes) -> Bytes:
+    mut parts: List[view Bytes] = []
+    for i in range(len(values)):
+        invariant parts == values[:i]
+        part: view Bytes = values[i]
+        parts.push(part)
+    assert values[:len(values)] == values
+    return strings.join(parts, between)
+
+impl variables(s: Script, r: http.Request, client: net.Addr) -> List[Bytes]:
+    hs = http.headers(r)
+    hosts = textproto.values(hs, "host")
+    mut host: Bytes = []
+    if len(hosts) > 0:
+        host = hosts[0].clone()
+    kinds = textproto.values(hs, "content-type")
+    mut kind: Bytes = []
+    if len(kinds) > 0:
+        kind = kinds[0].clone()
+    path = before(r.path, "?")
+    mut from: Bytes = []
+    if len(client.ip) == 4 or len(client.ip) == 16:
+        from = netip.format(client.ip)
+    mut query: Bytes = []
+    if len(path) < len(r.path):
+        query = r.path[len(path) + 1:].own()
+    mut info: Bytes = path.clone()
+    if strings.hasPrefix(path, s.root):
+        info = path[len(s.root):].own()
+    mut out = s.variables.clone()
+    out.append([
+        "SERVER_SOFTWARE=saru",
+        "SERVER_PROTOCOL=HTTP/1.1",
+        "GATEWAY_INTERFACE=CGI/1.1",
+        pair("REQUEST_METHOD=", r.method),
+        pair("REQUEST_URI=", r.path),
+        pair("QUERY_STRING=", query),
+        pair("SCRIPT_NAME=", s.root),
+        pair("SCRIPT_FILENAME=", s.path),
+        pair("PATH_INFO=", info),
+        pair("SERVER_NAME=", hostOf(host)),
+        pair("SERVER_PORT=", portOf(host, s.secure)),
+        pair("REMOTE_ADDR=", from),
+        pair("REMOTE_HOST=", from),
+        pair("REMOTE_PORT=", strconv.intText(client.port)),
+        pair("CONTENT_LENGTH=", strconv.intText(len(r.body))),
+        pair("CONTENT_TYPE=", kind)])
+    if s.secure:
+        out.push("HTTPS=on")
+    mut more: List[Bytes] = []
+    for i in range(len(hs)):
+        invariant more == variablesOf(hs, i)
+        match variableOf(hs, i):
+            case Some(v):
+                assert variablesOf(hs, i + 1) == variablesOf(hs, i) + [v]
+                more.push(v.clone())
+            case None:
+                assert variablesOf(hs, i + 1) == variablesOf(hs, i)
+    out.append(more)
+    return out

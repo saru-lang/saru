@@ -1,0 +1,154 @@
+use std.encoding.binary
+
+proof comesBack(r: Record, rest: Bytes):
+    n = len(r.data)
+    p = padding(n)
+    head = [1, r.kind, r.id // 256, r.id % 256, n // 256, n % 256, p, 0]
+    zeros = [0 for i in range(p)]
+    w = write(r)
+    assert w == head + r.data + zeros
+    assert len(w) == 8 + n + p
+    s = w + rest
+    assert s[:8] == head
+    assert s[0] == 1 and s[1] == r.kind and s[2] == r.id // 256 and s[3] == r.id % 256
+    assert s[4] == n // 256 and s[5] == n % 256 and s[6] == p
+    twoBytes(s, 2)
+    twoBytes(s, 4)
+    assert binary.big(s, 2, 2) == r.id
+    assert binary.big(s, 4, 2) == n
+    assert s[8:8 + n] == r.data
+    assert 0 <= n < 65536 and 0 <= p < 8
+    size = binary.big(s, 4, 2)
+    assert size == n
+    below(size, 65536)
+    pad = s[6]
+    assert pad == p
+    below(pad, 256)
+    assert len(s) >= 8 + n + p
+    assert Record(s[1], binary.big(s, 2, 2), s[8:8 + n]) == r
+
+proof twoBytes(s: Bytes, at: int):
+    require 0 <= at and at + 2 <= len(s)
+    ensure binary.big(s, at, 2) == 256 * s[at] + s[at + 1]
+    assert binary.big(s, at, 1) == s[at]
+
+proof below(x: int, m: int):
+    require 0 <= x < m
+    ensure x % m == x
+    pass
+
+proof pairsComeBack(ps: List[Pair]):
+    readsBack("", ps)
+    assert "" + writePairs(ps, len(ps)) == writePairs(ps, len(ps))
+
+proof readsBack(before: Bytes, ps: List[Pair]):
+    decreases len(ps)
+    require all(len(p.name) < 0x80000000 and len(p.value) < 0x80000000 for p in ps)
+    ensure readPairs(before + writePairs(ps, len(ps)), len(before)) == Some(ps)
+    s = before + writePairs(ps, len(ps))
+    if len(ps) == 0:
+        assert writePairs(ps, 0) == ""
+        assert len(s) == len(before)
+    else:
+        p = ps[0]
+        a = lengthWritten(len(p.name))
+        b = lengthWritten(len(p.value))
+        one = pairWritten(p)
+        rest = writePairs(ps[1:], len(ps) - 1)
+        firstWritten(ps, len(ps))
+        assert one == a + b + p.name + p.value
+        assert s == before + one + rest
+        at = len(before)
+        next = at + len(a) + len(b)
+        middle = next + len(p.name)
+        between(s, before, a, b + p.name + p.value + rest, at, at + len(a))
+        lengthReads(s, at, len(p.name))
+        between(s, before + a, b, p.name + p.value + rest, at + len(a), next)
+        lengthReads(s, at + len(a), len(p.value))
+        between(s, before + a + b, p.name, p.value + rest, next, middle)
+        between(s, before + a + b + p.name, p.value, rest, middle, middle + len(p.value))
+        tail = ps[1:]
+        assert all(
+            len(tail[k].name) < 0x80000000 and len(tail[k].value) < 0x80000000
+            for k in range(len(tail))
+        ):
+            assert tail[k] == ps[k + 1]
+        readsBack(before + one, ps[1:])
+        assert len(before + one) == middle + len(p.value)
+        assert readPairs(s, middle + len(p.value)) == Some(ps[1:])
+        assert Pair(p.name, p.value) == p
+        assert at < len(s) and next + len(p.name) + len(p.value) <= len(s)
+        first = Pair(s[next:middle], s[middle:middle + len(p.value)])
+        assert first == p
+        readsOne(s, at, Length(len(p.name), at + len(a)), Length(len(p.value), next), ps[1:])
+        assert readPairs(s, at) == Some([first] + ps[1:])
+        whole = [p] + ps[1:]
+        assert len(whole) == len(ps)
+        assert all(whole[k] == ps[k] for k in range(len(ps)))
+        assert whole == ps
+
+proof firstWritten(ps: List[Pair], n: int):
+    decreases n
+    require 0 < n <= len(ps)
+    ensure writePairs(ps, n) == pairWritten(ps[0]) + writePairs(ps[1:], n - 1)
+    if n > 1:
+        firstWritten(ps, n - 1)
+        assert ps[1:][n - 2] == ps[n - 1]
+        assert writePairs(ps[1:], n - 1) == writePairs(ps[1:], n - 2) + pairWritten(ps[n - 1])
+    else:
+        assert writePairs(ps, 0) == ""
+        assert writePairs(ps[1:], 0) == ""
+
+proof between(s: Bytes, x: Bytes, y: Bytes, z: Bytes, from: int, to: int):
+    require s == x + y + z and from == len(x) and to == from + len(y)
+    ensure s[from:to] == y
+    assert (x + y + z)[len(x):len(x) + len(y)] == y
+
+proof lengthReads(s: Bytes, at: int, n: int):
+    require 0 <= n < 0x80000000 and 0 <= at and at + len(lengthWritten(n)) <= len(s)
+    require s[at:at + len(lengthWritten(n))] == lengthWritten(n)
+    ensure lengthAt(s, at) == Some(Length(n, at + len(lengthWritten(n))))
+    w = s[at:at + len(lengthWritten(n))]
+    assert s[at] == w[0]
+    if n >= 128:
+        assert s[at + 1] == w[1] and s[at + 2] == w[2] and s[at + 3] == w[3]
+        assert binary.big(s, at, 1) == s[at]
+        assert binary.big(s, at, 2) == 256 * s[at] + s[at + 1]
+        assert binary.big(s, at, 3) == 256 * binary.big(s, at, 2) + s[at + 2]
+        assert binary.big(s, at, 4) == 256 * binary.big(s, at, 3) + s[at + 3]
+        assert binary.big(s, at, 4) == n + 0x80000000
+
+# One step of readPairs.
+proof readsOne(s: Bytes, at: int, name: Length, value: Length, rest: List[Pair]):
+    require 0 <= at < len(s)
+    require lengthAt(s, at) == Some(name) and lengthAt(s, name.next) == Some(value)
+    require 0 <= name.n and 0 <= value.n and value.next + name.n + value.n <= len(s)
+    require readPairs(s, value.next + name.n + value.n) == Some(rest)
+    ensure readPairs(s, at)
+        == Some(
+            [
+                Pair(
+                    s[value.next:value.next + name.n],
+                    s[value.next + name.n:value.next + name.n + value.n]
+                )
+            ]
+                + rest
+        )
+    pass
+
+proof readIsRecord(s: Bytes, at: int):
+    require 0 <= at <= len(s) and read(s, at) is Whole and all(0 <= c < 256 for c in s)
+    ensure isRecord(read(s, at).record)
+    twoBytes(s, at + 2)
+    r = read(s, at).record
+    assert 0 <= s[at + 1] < 256 and 0 <= s[at + 2] < 256 and 0 <= s[at + 3] < 256
+    assert r.kind == s[at + 1] and r.id == binary.big(s, at + 2, 2)
+    assert 0 <= r.id < 65536 and len(r.data) < 65536
+
+proof keepsNumbers(cs: List[Coming], i: int, c: Coming):
+    require 0 <= i < len(cs) and c.id == cs[i].id
+    ensure not numbered(cs) or numbered(set(cs, i, c))
+    if numbered(cs):
+        next = set(cs, i, c)
+        assert all(0 <= next[k].id < 65536 for k in range(len(next))):
+            assert next[k].id == cs[k].id

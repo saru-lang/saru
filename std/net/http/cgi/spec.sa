@@ -1,0 +1,219 @@
+# Programs that a web server starts for each request, after RFC 3875. What a
+# request says is in the variables that the program has, its body is the standard
+# input, and the standard output is the answer.
+
+use std.errors
+use std.net
+use std.net.http
+use std.net.netip
+use std.net.textproto
+use std.net.url
+use std.strconv
+use std.strings
+
+# For the program
+
+# The value that variables such as "SERVER_PORT=80" have for a name, or "".
+fn valueOf(variables: List[Bytes], name: Bytes) -> Bytes:
+    found = [v[len(name) + 1:] for v in variables if strings.hasPrefix(v, name + "=")]
+    return found[0] if len(found) > 0 else ""
+
+private fn dashed(name: Bytes) -> Bytes:
+    return ['-' if c == '_' else c for c in name]
+
+# "HTTP_USER_AGENT=x" stands for the header "USER-AGENT: x".
+private fn headerOf(variable: Bytes) -> Option[textproto.Header]:
+    at = try strings.index(variable, "=")
+    if not strings.hasPrefix(variable, "HTTP_") or at < 5:
+        return None
+    h = textproto.Header(dashed(variable[5:at]), variable[at + 1:])
+    return Some(h) if textproto.isName(h.name) and textproto.isValue(h.value) else None
+
+private fn headersOf(variables: List[Bytes], n: int) -> hs: List[textproto.Header]:
+    decreases n
+    require n <= len(variables)
+    ensure textproto.isSound(hs)
+    if n <= 0:
+        return []
+    match headerOf(variables[n - 1]):
+        case Some(h):
+            return headersOf(variables, n - 1) + [h]
+        case None:
+            return headersOf(variables, n - 1)
+
+# Header lines as http.Request holds them, whose last one has no '\n'.
+private fn headOf(hs: List[textproto.Header]) -> Bytes:
+    lines = textproto.write(hs)
+    return lines[:len(lines) - 3] if len(hs) > 0 else ""
+
+private fn targetOf(variables: List[Bytes]) -> Bytes:
+    whole = valueOf(variables, "REQUEST_URI")
+    if whole != "":
+        return whole
+    query = valueOf(variables, "QUERY_STRING")
+    return valueOf(variables, "SCRIPT_NAME") + valueOf(variables, "PATH_INFO") + ("?" + query if query != "" else "")
+
+# What variables say of a request, for one whose body is known. Its fields are
+# those of http.Request.
+type Asked(method: Bytes, target: Bytes, head: Bytes)
+
+# None if they tell of no request.
+fn asked(variables: List[Bytes]) -> Option[Asked]:
+    method = valueOf(variables, "REQUEST_METHOD")
+    target = targetOf(variables)
+    kind = valueOf(variables, "CONTENT_TYPE")
+    if not textproto.isName(method) or target == "" or not url.isClean(target):
+        return None
+    hs = headersOf(variables, len(variables)) + ([textproto.Header("Content-Type", kind)] if kind != "" and textproto.isValue(kind) else [])
+    return Some(Asked(method, target, headOf(hs)))
+
+# Where it came from. ip is "" if nothing says so.
+fn client(variables: List[Bytes]) -> net.Addr:
+    port = valueOf(variables, "REMOTE_PORT")
+    match netip.parse(valueOf(variables, "REMOTE_ADDR")):
+        case Some(ip):
+            return net.Addr(ip, strconv.number(port) if len(port) < 6 and strconv.isNumber(port) and strconv.number(port) < 65536 else 0)
+        case None:
+            return net.Addr("", 0)
+
+# An answer as the program writes it.
+fn write(r: http.Response) -> Bytes:
+    first = [
+        textproto.Header("Status", strconv.intText(r.status) + " " + http.reason(r.status)),
+        textproto.Header("Content-Type", http.kindText(r.kind))]
+    return textproto.write(first + r.headers) + r.body
+
+# Answers the request that this program was started for. Fails with Invalid if it
+# was not started for one.
+fn serve[H: http.Handler](h: H) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# For the server
+
+# A program that answers requests whose path begins with root. It starts in
+# directory, or where the server is if that is "", and gets the variables that say
+# what the request is, after those here. secure says that clients come with TLS.
+#
+# The program can take as long as it wants. An answer that makes no sense becomes
+# one with the status 502.
+type Script(path: Bytes, args: List[Bytes], root: Bytes, directory: Bytes, variables: List[Bytes], secure: bool) implements http.Handler:
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return true
+
+    # Never fails: what goes wrong becomes an answer that says so.
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        ensure http.isSafe(result)
+
+fn script(path: Bytes, root: Bytes) -> Script:
+    return Script(path, [], root, "", [], false)
+
+private fn upper(c: int) -> int:
+    return c - 32 if 'a' <= c <= 'z' else '_' if c == '-' else c
+
+private fn shouted(name: Bytes) -> Bytes:
+    return [upper(c) for c in name]
+
+# The variable for a header. Several headers of a name become one. "HTTP_PROXY"
+# is left out, because many programs take it for something else.
+private fn variableOf(hs: List[textproto.Header], i: int) -> Option[Bytes]:
+    require 0 <= i < len(hs)
+    name = shouted(hs[i].name)
+    if name in ["PROXY", "CONTENT_LENGTH", "CONTENT_TYPE"] or any(strings.equalFold(hs[k].name, hs[i].name) for k in range(i)):
+        return None
+    return Some("HTTP_" + name + "=" + joined(textproto.values(hs, hs[i].name), "; " if name == "COOKIE" else ", "))
+
+private fn joined(values: List[Bytes], between: Bytes) -> Bytes:
+    return strings.join(values, between)
+
+private fn variablesOf(hs: List[textproto.Header], n: int) -> List[Bytes]:
+    decreases n
+    require n <= len(hs)
+    if n <= 0:
+        return []
+    match variableOf(hs, n - 1):
+        case Some(v):
+            return variablesOf(hs, n - 1) + [v]
+        case None:
+            return variablesOf(hs, n - 1)
+
+private fn hostOf(host: Bytes) -> Bytes:
+    match strings.lastIndex(host, ":"):
+        case Some(at):
+            return host[:at] if strconv.isNumber(host[at + 1:]) else host
+        case None:
+            return host
+
+private fn portOf(host: Bytes, secure: bool) -> Bytes:
+    match strings.lastIndex(host, ":"):
+        case Some(at):
+            return host[at + 1:] if strconv.isNumber(host[at + 1:]) else "443" if secure else "80"
+        case None:
+            return "443" if secure else "80"
+
+private fn before(s: Bytes, sign: Bytes) -> Bytes:
+    match strings.index(s, sign):
+        case Some(at):
+            return s[:at]
+        case None:
+            return s
+
+# What the program is told of a request.
+fn variables(s: Script, r: http.Request, client: net.Addr) -> List[Bytes]:
+    hs = http.headers(r)
+    host = textproto.values(hs, "host")[0] if len(textproto.values(hs, "host")) > 0 else ""
+    kind = textproto.values(hs, "content-type")[0] if len(textproto.values(hs, "content-type")) > 0 else ""
+    path = before(r.path, "?")
+    from = netip.format(client.ip) if len(client.ip) == 4 or len(client.ip) == 16 else ""
+    return s.variables + [
+        "SERVER_SOFTWARE=saru",
+        "SERVER_PROTOCOL=HTTP/1.1",
+        "GATEWAY_INTERFACE=CGI/1.1",
+        "REQUEST_METHOD=" + r.method,
+        "REQUEST_URI=" + r.path,
+        "QUERY_STRING=" + (r.path[len(path) + 1:] if len(path) < len(r.path) else ""),
+        "SCRIPT_NAME=" + s.root,
+        "SCRIPT_FILENAME=" + s.path,
+        "PATH_INFO=" + (path[len(s.root):] if strings.hasPrefix(path, s.root) else path),
+        "SERVER_NAME=" + hostOf(host),
+        "SERVER_PORT=" + portOf(host, s.secure),
+        "REMOTE_ADDR=" + from,
+        "REMOTE_HOST=" + from,
+        "REMOTE_PORT=" + strconv.intText(client.port),
+        "CONTENT_LENGTH=" + strconv.intText(len(r.body)),
+        "CONTENT_TYPE=" + kind]
+        + (["HTTPS=on"] if s.secure else [])
+        + variablesOf(hs, len(hs))
+
+private fn statusOf(hs: List[textproto.Header]) -> Option[int]:
+    match textproto.get(hs, "status"):
+        case Some(text):
+            if len(text) < 3 or not strconv.isNumber(text[:3]) or strconv.number(text[:3]) < 200:
+                return None
+            return Some(strconv.number(text[:3]))
+        case None:
+            return Some(302 if textproto.get(hs, "location") is Some else 200)
+
+# The answer that a program has written. None if it makes no sense.
+fn answer(output: Bytes) -> Option[http.Response]:
+    match textproto.read(output, 0):
+        case Ok(head):
+            status = try statusOf(head.headers)
+            kind = textproto.get(head.headers, "content-type")
+            if kind is None and textproto.get(head.headers, "status") is None and textproto.get(head.headers, "location") is None:
+                return None
+            if kind is Some and not textproto.isText(kind.value):
+                return None
+            others = [h for h in head.headers if http.isFree(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
+            return Some(http.Response(status, http.Other(kind.value) if kind is Some else http.Plain, others, output[head.next:]))
+        case Err(why):
+            return None
+
+law answerIsSafe(output: Bytes, r: http.Response):
+    require answer(output) == Some(r)
+    ensure http.isSafe(r)
+
+# What a program writes with write is what a server reads.
+law comesBack(r: http.Response):
+    require http.isSafe(r) and r.status >= 200 and textproto.isSound(r.headers) and textproto.isValue(http.kindText(r.kind))
+    require not any(strings.equalFold(h.name, "status") or strings.equalFold(h.name, "content-type") for h in r.headers)
+    ensure answer(write(r)) == Some(r.with(kind = http.Other(http.kindText(r.kind))))
