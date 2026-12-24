@@ -324,7 +324,7 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 // agrees compares the types of a function with those of its promise.
 func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 	same := func(got *core.Type, want *core.Type, what string) {
-		if want = c.resolve(of.Pos, meant(want), false); !core.Same(c.stands(got), want) {
+		if want = c.resolve(of.Pos, meant(want), false); !core.Same(c.stands(got), c.stands(want)) {
 			core.Fail(f.Pos, "signature", "%s of %s is %s, and its promise says %s", what, f.Name, c.stands(got), want)
 		}
 	}
