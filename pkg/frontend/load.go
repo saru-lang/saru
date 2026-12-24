@@ -101,7 +101,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	if root.Path == tasksPath {
 		c.prog.Tasks = ""
 	}
-	names := map[string]int{"bits": 1}
+	names := map[string]int{"bits": 1, "syscall": 1}
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
@@ -124,6 +124,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 			m := &module{pkg: pkg, path: path, prefix: short}
 			if path == bitsPath {
 				m.prefix = "bits"
+			} else if path == "std/syscall" {
+				m.prefix = "syscall"
 			} else if path == tasksPath || path == machinePath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
 			} else if names[short]++; names[short] > 1 {

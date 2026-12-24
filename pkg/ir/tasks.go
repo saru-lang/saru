@@ -20,7 +20,34 @@ const (
 )
 
 // scheduling lists the functions of the scheduler that the compiler calls.
-var scheduling = []string{"start", "wait", "spread", "begin", "thread"}
+var scheduling = []string{"start", "alone", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep"}
+
+// How a program with tasks calls the system. Some calls have another function in
+// their place, which lets other tasks run while it waits. Those that never take
+// long stay as they are, and the others are announced to the scheduler.
+var (
+	gentle = map[string]bool{"read": true, "write": true, "connect": true, "sleep": true}
+	brief  = map[string]bool{
+		"accept": true, "close": true, "entryKind": true, "exit": true, "length": true, "listen": true, "mode": true,
+		"now": true, "permit": true, "queue": true, "random": true, "watch": true,
+	}
+)
+
+// asks calls the system for a function other than those of the scheduler.
+func (l *lowering) asks(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
+	name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
+	inside := l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, l.prog.Tasks)
+	switch {
+	case !l.graph.tasks || f.Module != "std/syscall" || brief[name] || inside:
+		return l.invoke(f, in)
+	case gentle[name]:
+		return l.invoke(l.prog.Fn(l.prog.Tasks+name), in)
+	}
+	l.scheduler("aside", 0)
+	result, changed = l.invoke(f, in)
+	l.scheduler("back", 0)
+	return result, changed
+}
 
 // machine is ahead of the names of what only the processor can do.
 const machine = "~machine."

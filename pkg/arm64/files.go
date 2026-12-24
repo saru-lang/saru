@@ -363,6 +363,9 @@ func (c *compiler) connect() {
 	if !c.linux {
 		c.option(0x1022) // SO_NOSIGPIPE
 	}
+	if c.tasked {
+		c.unblock()
+	}
 	c.place(12, 13, 10)
 	c.mov(0, 6)
 	c.addi(1, sp, 0)
@@ -371,6 +374,14 @@ func (c *compiler) connect() {
 	c.mov(7, 0)
 	c.mov(0, 6)
 	c.cbz(7, end)
+	if c.tasked {
+		underWay := 36
+		if c.linux {
+			underWay = 115
+		}
+		c.cmni(7, underWay)
+		c.bcond(eq, end)
+	}
 	c.syscall(sysClose)
 	c.mov(0, 7)
 	c.label(end)

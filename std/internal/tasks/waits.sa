@@ -1,0 +1,228 @@
+use std.internal.machine
+use std.syscall
+
+# Tasks that wait for the system or for a time. Each has a record that begins
+# like that of a task, for the system is what carries it out: the state goes
+# from begun to done, and whoever finds the end goes on with the task that waits.
+#
+# Only one worker at a time asks the queue of the system and looks at the times.
+# So it alone ends a wait, and once. The lock of the times is held while a wait
+# begins, so that it does not end before both the queue and the times know it.
+#
+# The queue tells only one wait of a file. What it cannot watch, and all that a
+# task with a thread of its own waits for, holds the thread up instead.
+
+const fileAt = 6  # or -1 for a wait that is only for a time
+const whatAt = 7  # 0 for input and 1 for room to write
+const timeAt = 8  # when it ends in any case, or 0
+const cameAt = 9  # 1 if what it waits for has come
+const childOf = 10
+const besideOf = 11
+const beforeOf = 12
+const waitSize = 104
+
+# After the lock of the times, the wait that ends first. The others are below
+# it, in what is called a pairing heap: none ends before the one above it.
+const soonestAt = 1
+
+const atOnce = 64  # how much one call of the queue tells
+const files = 1048576  # how many of them the queue watches, each with a word for its wait
+const longest = 1000000000  # microseconds for one call of the system
+
+# Joins two heaps, either of which may be 0.
+fn meld(a: int, b: int) -> int:
+    if a == 0:
+        return b
+    if b == 0:
+        return a
+    first = machine.get(a, timeAt) <= machine.get(b, timeAt)
+    top = a if first else b
+    under = b if first else a
+    child = machine.get(top, childOf)
+    machine.put(under, besideOf, child)
+    if child != 0:
+        machine.put(child, beforeOf, under)
+    machine.put(under, beforeOf, top)
+    machine.put(top, childOf, under)
+    return top
+
+# Joins a heap and all that are beside it.
+fn meldAll(first: int) -> int:
+    mut rest = first
+    mut pairs = 0
+    for n in range(ever):
+        if rest == 0:
+            break
+        a = rest
+        b = machine.get(a, besideOf)
+        rest = machine.get(b, besideOf) if b != 0 else 0
+        machine.put(a, besideOf, 0)
+        if b != 0:
+            machine.put(b, besideOf, 0)
+        pair = meld(a, b)
+        machine.put(pair, besideOf, pairs)
+        pairs = pair
+    mut out = 0
+    for n in range(ever):
+        if pairs == 0:
+            break
+        pair = pairs
+        pairs = machine.get(pair, besideOf)
+        machine.put(pair, besideOf, 0)
+        out = meld(out, pair)
+    return out
+
+fn addTime(timers: int, wait: int):
+    machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), wait))
+
+fn dropTime(timers: int, wait: int):
+    below = meldAll(machine.get(wait, childOf))
+    machine.put(wait, childOf, 0)
+    if machine.get(timers, soonestAt) == wait:
+        machine.put(timers, soonestAt, below)
+        return
+    before = machine.get(wait, beforeOf)
+    beside = machine.get(wait, besideOf)
+    if machine.get(before, childOf) == wait:
+        machine.put(before, childOf, beside)
+    else:
+        machine.put(before, besideOf, beside)
+    if beside != 0:
+        machine.put(beside, beforeOf, before)
+    machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), below))
+
+# Lets other tasks run until a file is ready, or for so many microseconds if that
+# is not negative. The result is 1 if the file is ready, and 0 if the time is
+# over.
+fn pause(file: int, what: int, time: int) -> int:
+    worker = machine.self()
+    if machine.get(worker, aloneAt) != 0:
+        return stay(file, what, time)
+    shared = machine.get(worker, allAt)
+    timers = machine.get(shared, timesAt)
+    wait = machine.alloc(waitSize)
+    machine.put(wait, stateAt, begun)
+    machine.put(wait, fileAt, file)
+    machine.put(wait, whatAt, what)
+    machine.put(wait, cameAt, 0)
+    machine.put(wait, childOf, 0)
+    machine.put(wait, besideOf, 0)
+    until = machine.clock() + (time if 0 <= time < machine.limit else machine.limit)
+    machine.put(wait, timeAt, until if time >= 0 else 0)
+    hold(timers)
+    queue = queueOf(shared)
+    if file >= 0:
+        if not isFree(shared, file) or machine.expect(queue, file, what, wait) < 0:
+            release(timers)
+            machine.free(wait, waitSize)
+            aside()
+            came = stay(file, what, time)
+            back()
+            return came
+        machine.put(machine.get(shared, filesAt), file, wait)
+    if time >= 0:
+        addTime(timers, wait)
+    soonest = machine.get(timers, soonestAt) == wait
+    before = machine.add(shared, watchedAt, 1)
+    release(timers)
+    if soonest and machine.observe(shared, pollerAt) != 0:
+        machine.ring(machine.get(shared, bellAt))
+    elif unasked(shared):
+        call(shared)
+    leave(wait, 0)
+    came = machine.get(wait, cameAt)
+    machine.free(wait, waitSize)
+    return came
+
+# Whether the queue can watch a file and does not do so for another task.
+fn isFree(shared: int, file: int) -> bool:
+    return file < files and machine.get(machine.get(shared, filesAt), file) == 0
+
+# Does what pause does, but holds up the thread.
+fn stay(file: int, what: int, time: int) -> int:
+    until = machine.clock() + (time if 0 <= time < machine.limit else machine.limit)
+    for n in range(ever):
+        left = until - machine.clock() if time >= 0 else longest
+        if left <= 0:
+            break
+        if machine.ready(file, what, ((left if left < longest else longest) + 999) // 1000):
+            return 1
+    return 0
+
+# The queue of the system, which is made for the first task that waits.
+fn queueOf(shared: int) -> int:
+    made = machine.get(shared, queueAt)
+    if made != 0:
+        return made
+    queue = syscall.queue()
+    machine.put(shared, bellAt, machine.bell(queue))
+    machine.put(shared, eventsAt, machine.pages(pageSize))
+    machine.put(shared, filesAt, machine.pages(8 * files))
+    machine.put(shared, queueAt, queue)
+    return queue
+
+# How many microseconds there are until the first wait ends, or -1.
+fn remaining(shared: int) -> int:
+    timers = machine.get(shared, timesAt)
+    hold(timers)
+    soonest = machine.get(timers, soonestAt)
+    until = machine.get(soonest, timeAt) if soonest != 0 else 0
+    release(timers)
+    if soonest == 0:
+        return -1
+    left = until - machine.clock()
+    return left if left > 0 else 0
+
+# Asks the queue and the clock which waits are over, for up to so many
+# microseconds. The result is a task for this worker to go on with, or 0. The
+# others come to its queue.
+fn poll(shared: int, worker: int, time: int) -> int:
+    timers = machine.get(shared, timesAt)
+    queue = machine.get(shared, queueAt)
+    told = machine.get(shared, eventsAt)
+    count = machine.events(queue, told, atOnce, time)
+    mut ready = 0
+    hold(timers)
+    for i in range(count):
+        wait = machine.get(told, i)
+        if wait != 0:
+            if machine.get(wait, timeAt) != 0:
+                dropTime(timers, wait)
+            ready = over(shared, wait, 1, ready)
+    now = machine.clock()
+    for n in range(ever):
+        wait = machine.get(timers, soonestAt)
+        if wait == 0:
+            break
+        if machine.get(wait, timeAt) > now:
+            break
+        dropTime(timers, wait)
+        if machine.get(wait, fileAt) >= 0:
+            machine.forget(queue, machine.get(wait, fileAt), machine.get(wait, whatAt))
+        ready = over(shared, wait, 0, ready)
+    release(timers)
+    mut out = 0
+    for n in range(ever):
+        if ready == 0:
+            break
+        t = ready
+        ready = machine.get(t, nextAt)
+        mine = hand(shared, worker, t)
+        if mine != 0:
+            if out != 0:
+                push(worker, out)
+            out = mine
+    return out
+
+# Ends a wait. The task that has left for it comes ahead of those in ready.
+fn over(shared: int, wait: int, came: int, ready: int) -> int:
+    machine.put(wait, cameAt, came)
+    file = machine.get(wait, fileAt)
+    if file >= 0:
+        machine.put(machine.get(shared, filesAt), file, 0)
+    before = machine.add(shared, watchedAt, -1)
+    waiter = machine.swap(wait, stateAt, done)
+    if waiter == begun:
+        return ready  # it has not left yet, and will not
+    machine.put(waiter, nextAt, ready)
+    return waiter

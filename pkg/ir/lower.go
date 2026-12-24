@@ -851,7 +851,7 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 		return vs
 	}
 	if !l.inline(f) {
-		result, changed := l.invoke(f, in)
+		result, changed := l.asks(f, in)
 		for i := range f.Params {
 			back(i, changed[i])
 		}

@@ -41,6 +41,7 @@ const placeAt = 5  # where to go on
 const blockAt = 6
 const bytesAt = 7  # how large the block is, or 0 for one of the large stacks
 const taskAt = 8
+const pinAt = 9  # the only worker that may go on with it, or 0
 const recordSize = 80
 
 # The words of a worker, which has a page. First what thieves use as well.
@@ -55,10 +56,13 @@ const awaitedAt = 33
 const childAt = 34  # a task to begin while another one waits for it
 const stackAt = 35  # a large one to use again
 const allAt = 36
+const aloneAt = 37  # 1 for a thread that belongs to one task at a time
+const roundsAt = 38
 # What others change seldom.
 const asleepAt = 64
 const belowAt = 65  # the next one of those that sleep
 const peerAt = 66  # the next one of all
+const giftAt = 67  # the task for a thread that belongs to it
 
 # The words that all workers share.
 const seatsAt = 32  # how many more workers may be awake
@@ -69,7 +73,20 @@ const stacksAt = 36
 const unusedAt = 37  # stacks that nobody had yet
 const unusedEndAt = 38
 const crewAt = 39  # how many workers there may be
+const fullAt = 40  # 1 when the system gives no more threads
+const alonesAt = 41  # threads that wait for a task of their own
+const queueAt = 48  # of the system, or 0
+const bellAt = 49
+const watchedAt = 50  # how many tasks wait for the system or for a time
+const pollingAt = 51  # 1 while a worker asks the queue
+const pollerAt = 52  # the worker that sleeps there
+const eventsAt = 53
+const timesAt = 54  # what keeps the times, see waits.sa
+const sharedAt = 55  # the queue for tasks from elsewhere, which is like that of a worker
+const filesAt = 56  # the wait of each file that the queue watches, or 0
 const mainAt = 64  # the record of the program itself
+const timersAt = 96  # where what timesAt gives begins
+const commonsAt = 256  # where what sharedAt gives begins
 
 const stackSize = 8388608
 const stackSpare = 1048576  # for code that does not look whether there is room
@@ -136,14 +153,20 @@ fn oldest(worker: int) -> int:
 
 impl start(task: int):
     worker = machine.self()
+    shared = machine.get(worker, allAt)
     machine.put(task, stateAt, queued)
-    push(worker, task)
-    call(machine.get(worker, allAt))
+    push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, task)
+    call(shared)
 
 # Wakes a worker if there is one for whom there may be work.
 fn call(shared: int):
     if machine.observe(shared, seekingAt) == 0 and machine.observe(shared, seatsAt) > 0:
         rouse(shared)
+
+# The same, but only if there is something that no worker has taken.
+fn offer(shared: int):
+    if waiting(shared) or unasked(shared):
+        call(shared)
 
 fn rouse(shared: int):
     hold(shared)
@@ -159,9 +182,18 @@ fn rouse(shared: int):
         machine.release(sleeper, asleepAt, 0)
         machine.wake(sleeper, asleepAt)
         return
+    poller = machine.get(shared, pollerAt)
+    if poller != 0:
+        machine.put(shared, pollerAt, 0)
+        release(shared)
+        machine.ring(machine.get(shared, bellAt))
+        return
     release(shared)
-    if machine.hire(newWorker(shared)) != 0:
-        # The system gives no more threads, so the seat stays empty.
+    if machine.get(shared, fullAt) != 0 or machine.hire(newWorker(shared)) != 0:
+        hold(shared)
+        machine.put(shared, fullAt, 1)
+        machine.count(shared, seatsAt, 1)
+        release(shared)
         seekers(shared, -1)
 
 # Counts one more worker, or one less, that looks for work.
@@ -219,7 +251,11 @@ impl begin(main: int, count: int, words: int):
     shared = machine.pages(pageSize)
     worker = newWorker(shared)
     machine.become(worker)
-    machine.put(shared, firstAt, worker)
+    commons = shared + 8 * commonsAt
+    machine.put(shared, firstAt, commons)
+    machine.put(commons, peerAt, worker)
+    machine.put(shared, sharedAt, commons)
+    machine.put(shared, timesAt, shared + 8 * timersAt)
     crew = machine.processors()
     machine.put(shared, crewAt, crew)
     machine.put(shared, seatsAt, crew - 1)
@@ -233,20 +269,112 @@ impl begin(main: int, count: int, words: int):
 impl thread(worker: int):
     machine.become(worker)
     shared = machine.get(worker, allAt)
+    if machine.get(worker, aloneAt) != 0:
+        serve(shared, worker)
+        return
     hold(shared)
     machine.put(worker, peerAt, machine.get(shared, firstAt))
     machine.release(shared, firstAt, worker)
     release(shared)
-    loop(shared, worker, seek(shared, worker, true))
+    loop(shared, worker, seek(shared, worker, true, false))
 
 fn loop(shared: int, worker: int, begin: int):
     mut t = begin
     for n in range(ever):
         t = work(shared, worker, t)
+        if n % 64 == 63:
+            t = lookAround(shared, worker, t)
+        if t == 0 and machine.observe(shared, seatsAt) < 0:
+            # Threads came back from calls of the system, and now there are more
+            # than processors.
+            t = seek(shared, worker, false, true)
         if t == 0:
             t = oldest(worker)
         if t == 0:
-            t = seek(shared, worker, false)
+            t = seek(shared, worker, false, false)
+
+# Now and then a worker that has enough to do also takes what comes from the
+# system and from threads that belong to one task.
+fn lookAround(shared: int, worker: int, t: int) -> int:
+    mut out = t
+    if machine.observe(shared, watchedAt) > 0 and machine.swap(shared, pollingAt, 1) == 0:
+        ready = poll(shared, worker, 0)
+        machine.release(shared, pollingAt, 0)
+        if ready != 0:
+            if out == 0:
+                out = ready
+            else:
+                push(worker, ready)
+        offer(shared)
+    if out == 0:
+        out = steal(machine.get(shared, sharedAt))
+    return out
+
+# Says who goes on with a task that waited: the worker at hand if it is the
+# result, or another one if that is 0.
+fn hand(shared: int, worker: int, t: int) -> int:
+    pin = machine.get(t, pinAt)
+    if pin == worker or pin == 0 and machine.get(worker, aloneAt) == 0:
+        return t
+    if pin == 0:
+        push(machine.get(shared, sharedAt), t)
+        call(shared)
+    else:
+        push(pin, t)
+        knock(pin)
+    return 0
+
+# Wakes a thread that belongs to one task.
+fn knock(worker: int):
+    if machine.swap(worker, asleepAt, 0) == 1:
+        machine.wake(worker, asleepAt)
+
+# Starts a task that has a thread of its own.
+impl alone(task: int):
+    shared = machine.get(machine.self(), allAt)
+    machine.put(task, stateAt, begun)
+    hold(shared)
+    idle = machine.get(shared, alonesAt)
+    if idle != 0:
+        machine.put(shared, alonesAt, machine.get(idle, belowAt))
+        release(shared)
+        machine.release(idle, giftAt, task)
+        knock(idle)
+        return
+    release(shared)
+    worker = newWorker(shared)
+    machine.put(worker, aloneAt, 1)
+    machine.put(worker, giftAt, task)
+    if machine.hire(worker) != 0:
+        start(task)  # without a thread it runs like any other
+
+# What a thread does that belongs to one task at a time. Nobody else takes tasks
+# from its queue, where only its own one comes when it can go on.
+fn serve(shared: int, worker: int):
+    mut t = 0
+    for n in range(ever):
+        if t == 0:
+            t = machine.swap(worker, giftAt, 0)
+        if t == 0:
+            t = oldest(worker)
+        if t != 0:
+            t = work(shared, worker, t)
+            if t == 0 and machine.get(worker, runningAt) == 0:
+                hold(shared)
+                machine.put(worker, belowAt, machine.get(shared, alonesAt))
+                machine.put(shared, alonesAt, worker)
+                release(shared)
+        else:
+            before = machine.swap(worker, asleepAt, 1)
+            if machine.observe(worker, giftAt) == 0 and machine.observe(worker, lengthAt) == 0:
+                doze(worker)
+            machine.release(worker, asleepAt, 0)
+
+fn doze(worker: int):
+    for k in range(ever):
+        if machine.observe(worker, asleepAt) == 0:
+            return
+        machine.sleep(worker, asleepAt, 1)
 
 # Runs a task until it is done or leaves its stack. The result is the one to go
 # on with, or 0.
@@ -261,8 +389,9 @@ fn work(shared: int, worker: int, t: int) -> int:
     if place == 0:
         ended = machine.get(record, taskAt)
         dismiss(shared, worker, record)
+        machine.put(worker, runningAt, 0)
         waiter = machine.swap(ended, stateAt, done)
-        return waiter if waiter != begun else 0
+        return hand(shared, worker, waiter) if waiter != begun else 0
     machine.put(record, placeAt, place)
     awaited = machine.get(worker, awaitedAt)
     child = machine.get(worker, childAt)
@@ -289,6 +418,7 @@ fn enter(worker: int, t: int, main: int, block: int, bytes: int, record: int, bo
     machine.put(record, blockAt, block)
     machine.put(record, bytesAt, bytes)
     machine.put(record, taskAt, t)
+    machine.put(record, pinAt, worker if machine.get(worker, aloneAt) != 0 else 0)
     machine.put(worker, runningAt, record)
     return machine.enter(main, t, record, bottom)
 
@@ -328,34 +458,60 @@ fn large(shared: int, worker: int) -> int:
     return block
 
 # Finds a task for a worker that has none. It looks for a while and then sleeps
-# until there is one. counted says that it is one of those that seek.
-fn seek(shared: int, worker: int, counted: bool) -> int:
+# until there is one. counted says that it is one of those that seek, and tired
+# that it sleeps first.
+fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
     mut seeking = counted
     for n in range(ever):
-        if not seeking and machine.observe(shared, seekingAt) == 0:
-            seekers(shared, 1)
-            seeking = true
-        t = search(shared, worker, seeking)
-        if t != 0:
-            if seeking and machine.add(shared, seekingAt, -1) == 1 and waiting(shared):
-                call(shared)
-            return t
+        if not tired or n > 0:
+            if not seeking and machine.observe(shared, seekingAt) == 0:
+                seekers(shared, 1)
+                seeking = true
+            t = search(shared, worker, seeking and not unasked(shared))
+            if t != 0:
+                found(shared, seeking)
+                return t
         hold(shared)
-        machine.put(worker, asleepAt, 1)
-        machine.put(worker, belowAt, machine.get(shared, sleepersAt))
-        machine.put(shared, sleepersAt, worker)
+        polls = unasked(shared) and machine.swap(shared, pollingAt, 1) == 0
+        if polls:
+            machine.put(shared, pollerAt, worker)
+        else:
+            machine.put(worker, asleepAt, 1)
+            machine.put(worker, belowAt, machine.get(shared, sleepersAt))
+            machine.put(shared, sleepersAt, worker)
         machine.count(shared, seatsAt, 1)
         release(shared)
         if seeking:
             seekers(shared, -1)
-        if waiting(shared):
-            call(shared)
-        for k in range(ever):
-            if machine.observe(worker, asleepAt) == 0:
-                break
-            machine.sleep(worker, asleepAt, 1)
-        seeking = true
+        offer(shared)
+        if polls:
+            t = poll(shared, worker, remaining(shared))
+            hold(shared)
+            # Who woke this worker has counted it.
+            seeking = machine.get(shared, pollerAt) != worker
+            if not seeking:
+                machine.put(shared, pollerAt, 0)
+                machine.count(shared, seatsAt, -1)
+            release(shared)
+            machine.release(shared, pollingAt, 0)
+            if t != 0:
+                found(shared, seeking)
+                return t
+        else:
+            doze(worker)
+            seeking = true
     return 0
+
+# A worker has found a task, so it does not seek any more. If it was the last
+# one to do so, another one has to look for what else there is.
+fn found(shared: int, seeking: bool):
+    if seeking:
+        seekers(shared, -1)
+    offer(shared)
+
+# Whether tasks wait for the system and no worker asks for them.
+fn unasked(shared: int) -> bool:
+    return machine.observe(shared, watchedAt) > 0 and machine.observe(shared, pollingAt) == 0
 
 # Looks once for a task, or for a while if patient.
 fn search(shared: int, worker: int, patient: bool) -> int:
