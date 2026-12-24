@@ -221,7 +221,10 @@ func (g *gen) defs(ds []*core.Def) {
 		}
 		promise := func(to *core.Def, at env, out *kernel.Term) *kernel.Term {
 			claim := kernel.And(g.meanings(to.Checks, at.with(to.ResultName, out))...)
-			return kernel.Implies(kernel.And(g.sound(to, at, full)...), claim)
+			if sound := g.sound(to, at, full); len(sound) > 0 {
+				return kernel.Implies(kernel.And(sound...), claim)
+			}
+			return claim
 		}
 		// learned holds what the calls met so far promise. Each was shown to be
 		// a smaller case, so its promise may be used for this one.
