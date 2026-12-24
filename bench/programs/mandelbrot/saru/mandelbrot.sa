@@ -11,13 +11,12 @@ impl mandelbrot(n: int) -> int:
     mut xs = cs.clone()
     mut ys = cs.clone()
     mut ts = cs.clone()
-    mut stay = counts.clone()
     mut total = 0
     for row in range(n):
         invariant total
             == sum(sum(steps(at(n, r, column), 0) for column in range(n)) for r in range(row))
         invariant 0 <= total <= row * n * most
-        invariant len(cs) == wide and len(counts) == wide and len(stay) == wide
+        invariant len(cs) == wide and len(counts) == wide
         invariant len(xs) == wide and len(ys) == wide and len(ts) == wide
         cy = 2.0 * float(row) / float(n) - 1.0
         mut line = 0
@@ -25,14 +24,14 @@ impl mandelbrot(n: int) -> int:
         while from < n:
             invariant 0 <= from <= n and 0 <= line <= from * most
             invariant line == sum(steps(at(n, row, c), 0) for c in range(from))
-            invariant len(cs) == wide and len(counts) == wide and len(stay) == wide
+            invariant len(cs) == wide and len(counts) == wide
             invariant len(xs) == wide and len(ys) == wide and len(ts) == wide
             decreases n - from
             for k in range(wide):
                 invariant len(cs) == wide
                 invariant all(Point(cs[q], cy) == at(n, row, from + q) for q in range(k))
                 cs[k] = 2.0 * float(from + k) / float(n) - 1.5
-            count(cs, cy, mut xs, mut ys, mut ts, mut stay, mut counts)
+            count(cs, cy, mut xs, mut ys, mut ts, mut counts)
             here = wide if n - from >= wide else n - from
             for k in range(here):
                 invariant 0 <= line <= (from + k) * most
@@ -50,109 +49,124 @@ fn count(
     mut xs: List[float],
     mut ys: List[float],
     mut ts: List[float],
-    mut stay: List[int],
     mut counts: List[int]
 ):
-    require len(cs) == wide and len(counts) == wide and len(stay) == wide
+    require len(cs) == wide and len(counts) == wide
     require len(xs) == wide and len(ys) == wide and len(ts) == wide
-    ensure len(counts) == wide and len(stay) == wide
-    ensure len(xs) == wide and len(ys) == wide and len(ts) == wide
+    ensure len(counts) == wide and len(xs) == wide and len(ys) == wide and len(ts) == wide
     ensure all(
         counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
     )
     for k in range(wide):
-        invariant len(counts) == wide and len(stay) == wide and len(xs) == wide and len(ys) == wide
-        invariant all(
-            xs[q] == 0.0 and ys[q] == 0.0 and stay[q] == 1 and counts[q] == 0 for q in range(k)
-        )
+        invariant len(counts) == wide and len(xs) == wide and len(ys) == wide
+        invariant all(xs[q] == 0.0 and ys[q] == 0.0 and counts[q] == 0 for q in range(k))
         xs[k] = 0.0
         ys[k] = 0.0
-        stay[k] = 1
         counts[k] = 0
-    for i in range(most):
-        invariant len(counts) == wide and len(stay) == wide
-        invariant len(xs) == wide and len(ys) == wide and len(ts) == wide
-        invariant all(0 <= counts[k] <= i for k in range(wide))
-        invariant all(
-            fits(Point(cs[k], cy), i, xs[k], ys[k], stay[k], counts[k]) for k in range(wide)
-        )
-        proof:
-            before = stay
-            fewer = counts
-        leave(xs, ys, mut stay)
-        add(stay, mut counts)
-        assert all(0 <= counts[k] <= i + 1 for k in range(wide)):
-            assert before[k] == 0 or before[k] == 1
-        if not someStays(stay):
-            assert all(counts[k] == steps(Point(cs[k], cy), 0) for k in range(wide)):
-                assert fits(Point(cs[k], cy), i, xs[k], ys[k], before[k], fewer[k])
+    for i in range(most // 2):
+        invariant len(counts) == wide and len(xs) == wide and len(ys) == wide and len(ts) == wide
+        invariant all(fits(Point(cs[k], cy), 2 * i, xs[k], ys[k], counts[k]) for k in range(wide))
+        go = step(cs, cy, 2 * i, xs, mut ts, mut ys, mut counts)
+        if not go:
             return
-        proof:
-            x = xs
-            y = ys
-        goUp(xs, ys, cy, mut ts)
-        goAcross(ys, cs, mut xs)
-        for k in range(wide):
-            invariant len(ys) == wide and all(ys[q] == ts[q] for q in range(k))
-            ys[k] = ts[k]
-        assert all(
-            fits(Point(cs[k], cy), i + 1, xs[k], ys[k], stay[k], counts[k]) for k in range(wide)
-        ):
-            assert fits(Point(cs[k], cy), i, x[k], y[k], before[k], fewer[k])
-            if stay[k] != 0:
-                assert after(Point(cs[k], cy), i) == Point(x[k], y[k])
-                assert steps(Point(cs[k], cy), i) == steps(Point(cs[k], cy), i + 1)
-                assert after(Point(cs[k], cy), i + 1) == Point(xs[k], ys[k])
+        more = step(cs, cy, 2 * i + 1, ts, mut xs, mut ys, mut counts)
+        if not more:
+            return
+    assert all(
+        counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
+    ):
+        assert fits(Point(cs[k], cy), most, xs[k], ys[k], counts[k])
 
-# Whether a point is known as it should be after i rounds: where it is while it
-# stays, and how many steps it took in the end.
-fn fits(c: Point, i: int, x: float, y: float, stays: int, count: int) -> bool:
-    if stays == 0:
-        return count == steps(c, 0)
-    return stays == 1 and count == i and Point(x, y) == after(c, i) and steps(c, 0) == steps(c, i)
+# Whether a point is known as it should be after i rounds: where it is while its
+# steps are as many, and how many they are in the end.
+fn fits(c: Point, i: int, x: float, y: float, count: int) -> bool:
+    if count == i:
+        return i >= 0 and Point(x, y) == after(c, i) and steps(c, 0) == steps(c, i)
+    return 0 <= count < i and count == steps(c, 0)
 
-fn leave(xs: view List[float], ys: view List[float], mut stay: List[int]):
-    require len(xs) == wide and len(ys) == wide and len(stay) == wide
-    ensure len(stay) == wide
-    ensure all(stay[k] == (old(stay)[k] if inside(Point(xs[k], ys[k])) else 0) for k in range(wide))
-    for k in range(wide):
-        invariant len(stay) == wide and all(stay[q] == old(stay)[q] for q in range(k, wide))
-        invariant all(
-            stay[q] == (old(stay)[q] if inside(Point(xs[q], ys[q])) else 0) for q in range(k)
+# Counts step i of the points that are still inside, and leaves in to where each
+# goes across. It says whether there are any, for otherwise the counts stay.
+fn step(
+    cs: view List[float],
+    cy: float,
+    i: int,
+    xs: view List[float],
+    mut to: List[float],
+    mut ys: List[float],
+    mut counts: List[int]
+) -> bool:
+    require 0 <= i < most and len(cs) == wide and len(counts) == wide
+    require len(xs) == wide and len(ys) == wide and len(to) == wide
+    require all(fits(Point(cs[k], cy), i, xs[k], ys[k], counts[k]) for k in range(wide))
+    ensure len(to) == wide and len(ys) == wide and len(counts) == wide
+    ensure not result
+        or all(fits(Point(cs[k], cy), i + 1, to[k], ys[k], counts[k]) for k in range(wide))
+    ensure result
+        or all(
+            counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
         )
-        was = stay[k]
-        stay[k] = was if xs[k] * xs[k] + ys[k] * ys[k] <= 4.0 else 0
+    proof:
+        before = counts
+        y = ys
+    stay(xs, ys, i, mut counts)
+    if not has(counts, i + 1):
+        assert all(
+            counts[k] == steps(Point(cs[k], cy), 0) and 0 <= counts[k] <= most for k in range(wide)
+        ):
+            assert fits(Point(cs[k], cy), i, xs[k], y[k], before[k])
+        return false
+    goAcross(xs, ys, cs, mut to)
+    goUp(xs, cy, mut ys)
+    assert all(fits(Point(cs[k], cy), i + 1, to[k], ys[k], counts[k]) for k in range(wide)):
+        assert fits(Point(cs[k], cy), i, xs[k], y[k], before[k])
+        if counts[k] == i + 1:
+            assert after(Point(cs[k], cy), i) == Point(xs[k], y[k])
+            assert steps(Point(cs[k], cy), i) == steps(Point(cs[k], cy), i + 1)
+            assert after(Point(cs[k], cy), i + 1) == Point(to[k], ys[k])
+    return true
 
-fn add(more: view List[int], mut counts: List[int]):
-    require len(more) == wide and len(counts) == wide
-    require all(0 <= counts[k] <= most and 0 <= more[k] <= 1 for k in range(wide))
-    ensure len(counts) == wide and all(counts[k] == old(counts)[k] + more[k] for k in range(wide))
+fn stay(xs: view List[float], ys: view List[float], i: int, mut counts: List[int]):
+    require len(xs) == wide and len(ys) == wide and len(counts) == wide and 0 <= i < most
+    ensure len(counts) == wide
+    ensure all(
+        counts[k]
+            == (i + 1 if old(counts)[k] == i and inside(Point(xs[k], ys[k])) else old(counts)[k])
+        for k in range(wide)
+    )
     for k in range(wide):
-        invariant len(counts) == wide
-        invariant all(counts[q] == old(counts)[q] + more[q] for q in range(k))
-        invariant all(counts[q] == old(counts)[q] for q in range(k, wide))
-        counts[k] += more[k]
+        invariant len(counts) == wide and all(counts[q] == old(counts)[q] for q in range(k, wide))
+        invariant all(
+            counts[q]
+                == (
+                    i + 1 if old(counts)[q] == i and inside(Point(xs[q], ys[q])) else old(counts)[q]
+                )
+            for q in range(k)
+        )
+        was = counts[k]
+        far = xs[k] * xs[k] + ys[k] * ys[k]
+        counts[k] = i + 1 if was == i and far <= 4.0 else was
 
-fn someStays(stay: view List[int]) -> bool:
-    ensure result or all(s == 0 for s in stay)
-    for k in range(len(stay)):
-        invariant all(stay[q] == 0 for q in range(k))
-        if stay[k] != 0:
+fn has(counts: view List[int], n: int) -> bool:
+    ensure result or all(c != n for c in counts)
+    for k in range(len(counts)):
+        invariant all(counts[q] != n for q in range(k))
+        if counts[k] == n:
             return true
     return false
 
-fn goUp(xs: view List[float], ys: view List[float], cy: float, mut out: List[float]):
-    require len(xs) == wide and len(ys) == wide and len(out) == wide
-    ensure len(out) == wide and all(out[k] == 2.0 * xs[k] * ys[k] + cy for k in range(wide))
+fn goAcross(xs: view List[float], ys: view List[float], cs: view List[float], mut out: List[float]):
+    require len(xs) == wide and len(ys) == wide and len(cs) == wide and len(out) == wide
+    ensure len(out) == wide
+    ensure all(out[k] == xs[k] * xs[k] - ys[k] * ys[k] + cs[k] for k in range(wide))
     for k in range(wide):
-        invariant len(out) == wide and all(out[q] == 2.0 * xs[q] * ys[q] + cy for q in range(k))
-        out[k] = 2.0 * xs[k] * ys[k] + cy
+        invariant len(out) == wide
+        invariant all(out[q] == xs[q] * xs[q] - ys[q] * ys[q] + cs[q] for q in range(k))
+        out[k] = xs[k] * xs[k] - ys[k] * ys[k] + cs[k]
 
-fn goAcross(ys: view List[float], cs: view List[float], mut xs: List[float]):
-    require len(xs) == wide and len(ys) == wide and len(cs) == wide
-    ensure len(xs) == wide
-    ensure all(xs[k] == old(xs)[k] * old(xs)[k] - ys[k] * ys[k] + cs[k] for k in range(wide))
+fn goUp(xs: view List[float], cy: float, mut ys: List[float]):
+    require len(xs) == wide and len(ys) == wide
+    ensure len(ys) == wide and all(ys[k] == 2.0 * xs[k] * old(ys)[k] + cy for k in range(wide))
     for k in range(wide):
-        invariant len(xs) == wide and all(xs[q] == old(xs)[q] for q in range(k, wide))
-        invariant all(xs[q] == old(xs)[q] * old(xs)[q] - ys[q] * ys[q] + cs[q] for q in range(k))
-        xs[k] = xs[k] * xs[k] - ys[k] * ys[k] + cs[k]
+        invariant len(ys) == wide and all(ys[q] == old(ys)[q] for q in range(k, wide))
+        invariant all(ys[q] == 2.0 * xs[q] * old(ys)[q] + cy for q in range(k))
+        ys[k] = 2.0 * xs[k] * ys[k] + cy

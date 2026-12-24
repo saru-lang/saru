@@ -146,7 +146,7 @@ func (l *lane) word(x *ir.Lane, t reg) reg {
 		l.rrr(0x2EA08000, t+2, t, t+1) // umlal
 		l.rrr(orrV, t, t+2, t+2)
 	default:
-		l.rrr(map[ir.Op]uint32{ir.FAdd: 0x4E60D400, ir.FSub: 0x4EE0D400, ir.FMul: 0x6E60DC00, ir.FDiv: 0x6E60FC00, ir.And: andV, ir.Or: orrV, ir.Add: add2, ir.Sub: 0x6EE08400}[x.Op], t, p, q)
+		l.rrr(map[ir.Op]uint32{ir.FAdd: 0x4E60D400, ir.FSub: 0x4EE0D400, ir.FMul: 0x6E60DC00, ir.FDiv: 0x6E60FC00, ir.And: andV, ir.Or: orrV, ir.Add: add2, ir.Sub: 0x6EE08400, ir.Eq: 0x6EE08C00}[x.Op], t, p, q)
 	}
 	return t
 }

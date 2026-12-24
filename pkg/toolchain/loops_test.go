@@ -284,6 +284,27 @@ var loops = []struct {
 		}
 		return fmt.Sprint(h >> 1)
 	}},
+	{"equals", "map", `
+    mut xs: List[int] = []
+    for i in range(len(s)):
+        xs.push(s[i] % 5 + (i % 2 << 40))
+    for i in range(len(xs)):
+        x = xs[i]
+        xs[i] = 7 if x == 3 and i != 4 else x
+    mut h = 0
+    for i in range(len(xs)):
+        h = (h * 31 + xs[i]) % 1000003
+    strconv.appendInt(mut out, h)`, func(s []byte) string {
+		h := 0
+		for i, c := range s {
+			x := int(c)%5 + i%2<<40
+			if x == 3 && i != 4 {
+				x = 7
+			}
+			h = (h*31 + x) % 1000003
+		}
+		return fmt.Sprint(h)
+	}},
 	{"steps", "store", `
     mut xs: List[int] = []
     for i in range(6):

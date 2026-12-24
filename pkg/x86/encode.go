@@ -383,6 +383,7 @@ const (
 	orV    = v66 | t0F | 0xEB
 	xorV   = v66 | t0F | 0xEF
 	sameB  = v66 | t0F | 0x74
+	same8  = v66 | t0F38 | 0x29
 	minB   = v66 | t0F | 0xDA
 	lookup = v66 | t0F38 | 0x00
 	shift2 = v66 | t0F | 0x71 // by a constant, with 2 in place of a register for the right

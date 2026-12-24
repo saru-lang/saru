@@ -147,6 +147,13 @@ func (l *lanes) test(v *Value) *Lane {
 	switch v.Op {
 	case FLt, FLe:
 		return l.lane(v, l.word)
+	case Eq, Ne:
+		x := l.lane(v, l.word)
+		if x != nil && v.Op == Ne {
+			x.Op = Eq
+			return l.node(Xor, x, nil)
+		}
+		return x
 	case And, Or:
 		return l.lane(v, l.test)
 	case Xor:

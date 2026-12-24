@@ -235,7 +235,7 @@ func (l *lane) word(x *ir.Lane, t hw) hw {
 		op(mul4, t, p, q)
 		op(add8, t, t, in(14))
 	default:
-		op(map[ir.Op]vop{ir.FAdd: addSD ^ packed, ir.FSub: subSD ^ packed, ir.FMul: mulSD ^ packed, ir.FDiv: divSD ^ packed, ir.And: andPD, ir.Or: orPD, ir.Add: add8, ir.Sub: sub8}[x.Op], t, p, q)
+		op(map[ir.Op]vop{ir.FAdd: addSD ^ packed, ir.FSub: subSD ^ packed, ir.FMul: mulSD ^ packed, ir.FDiv: divSD ^ packed, ir.And: andPD, ir.Or: orPD, ir.Add: add8, ir.Sub: sub8, ir.Eq: same8}[x.Op], t, p, q)
 	}
 	return t
 }

@@ -164,6 +164,7 @@ var encodings = []struct {
 	{"vpor ymm1, ymm2, ymm3", func(a *asm) { a.vex(orV|v256, 1, 2, in(3)) }},
 	{"vpxor ymm1, ymm2, ymm3", func(a *asm) { a.vex(xorV|v256, 1, 2, in(3)) }},
 	{"vpcmpeqb ymm1, ymm2, ymm3", func(a *asm) { a.vex(sameB|v256, 1, 2, in(3)) }},
+	{"vpcmpeqq ymm1, ymm2, ymm3", func(a *asm) { a.vex(same8|v256, 1, 2, in(3)) }},
 	{"vpminub ymm11, ymm2, ymm3", func(a *asm) { a.vex(minB|v256, 11, 2, in(3)) }},
 	{"vpshufb ymm1, ymm2, ymm13", func(a *asm) { a.vex(lookup|v256, 1, 2, in(13)) }},
 	{"vpsrlw ymm11, ymm9, 4", func(a *asm) { a.vex(shift2|v256, 2, 11, in(9), 4) }},
