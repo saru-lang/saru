@@ -1,0 +1,1186 @@
+use std.math.bits
+
+# What stands before a block with codes of its own: the sizes of both codes as
+# items, each a size or a repetition, written with a third code.
+
+type Item(sym: int, extra: int)
+
+proof headerRead(
+    s: Bytes,
+    at: int,
+    k: int,
+    code: List[int],
+    items: List[Item],
+    lengths: List[int],
+    distances: List[int],
+    out: Bytes,
+    most: int
+):
+    require 257 <= len(lengths) <= 286 and 1 <= len(distances) <= 30 and 4 <= k <= 19
+    require isCode(lengths) and isCode(distances) and lengths[256] > 0
+    require len(code) == 19 and isCode(code) and all(0 <= size <= 7 for size in code)
+    require all(code[order()[i]] == 0 for i in range(k, 19))
+    require itemsOk(items) and all(known(code, item.sym) for item in items)
+    require itemsPlayed(items, len(items)) == lengths + distances
+    require holds(s, at, headerCoded(len(lengths), len(distances), k, code, items))
+    ensure ownCodes(s, at, out, most)
+        == symbols(
+            s,
+            at + len(headerCoded(len(lengths), len(distances), k, code, items)),
+            lengths,
+            distances,
+            out,
+            most
+        )
+    n = len(lengths)
+    m = len(distances)
+    total = n + m
+    A = lsbBits(n - 257, 5)
+    B = lsbBits(m - 1, 5)
+    C = lsbBits(k - 4, 4)
+    D = thirdCoded(code, k)
+    E = itemsCoded(items, len(items), code)
+    lsbBitsLen(n - 257, 5)
+    lsbBitsLen(m - 1, 5)
+    lsbBitsLen(k - 4, 4)
+    thirdCodedLen(code, k)
+    assert headerCoded(n, m, k, code, items) == (((A + B) + C) + D) + E
+    assert len(A) == 5 and len(B) == 5 and len(C) == 4 and len(D) == 3 * k
+    assert len(((A + B) + C) + D) == 14 + 3 * k
+    assert len(headerCoded(n, m, k, code, items)) == 14 + 3 * k + len(E)
+    holdsSplit(s, at, ((A + B) + C) + D, E)
+    holdsSplit(s, at, (A + B) + C, D)
+    holdsSplit(s, at, A + B, C)
+    holdsSplit(s, at, A, B)
+    assert holds(s, at, A)
+    assert holds(s, at + 5, B)
+    assert holds(s, at + 10, C)
+    assert holds(s, at + 14, D)
+    assert holds(s, at + 14 + 3 * k, E)
+    assert 0 <= at and at + len(headerCoded(n, m, k, code, items)) <= 8 * len(s)
+    assert at + 14 <= 8 * len(s)
+    assert at + 14 + 3 * k <= 8 * len(s)
+    assert 0 <= n - 257 and n - 257 < 32 and bits.two(5) == 32
+    bitsValue(s, at, n - 257, 5)
+    assert bits(s, at, 5) == n - 257
+    assert bits(s, at, 5) + 257 == n
+    assert 0 <= m - 1 and m - 1 < 32
+    bitsValue(s, at + 5, m - 1, 5)
+    assert bits(s, at + 5, 5) == m - 1
+    assert bits(s, at + 5, 5) + 1 == m
+    assert 0 <= k - 4 and k - 4 < 16 and bits.two(4) == 16
+    bitsValue(s, at + 10, k - 4, 4)
+    assert bits(s, at + 10, 4) == k - 4
+    assert bits(s, at + 10, 4) + 4 == k
+    assert n <= 286 and m <= 30
+    thirdValue(s, at + 14, k, code)
+    assert third(s, at + 14, k) == code
+    assert isCode(third(s, at + 14, k))
+    isCodePrefix(code)
+    assert itemsPlayed(items, len(items)) == lengths + distances
+    assert len(itemsPlayed(items, len(items))) == total
+    assert itemsCoded(items, 0, code) == []
+    assert itemsPlayed(items, 0) == []
+    sizesFromItems(s, at + 14 + 3 * k, code, items, 0, total)
+    assert at + 14 + 3 * k + len(E) == at + len(headerCoded(n, m, k, code, items))
+    assert sizesFrom(s, at + 14 + 3 * k, code, [], total)
+        == Ok(Sizes(lengths + distances, at + len(headerCoded(n, m, k, code, items))))
+    assert 256 < len(lengths)
+    concatLeftAt(lengths, distances, 256)
+    assert (lengths + distances)[256] == lengths[256]
+    assert lengths[256] > 0
+    assert (lengths + distances)[256] > 0
+    listSliceConcatLeft(lengths, distances)
+    listSliceConcatRight(lengths, distances)
+    assert (lengths + distances)[:n] == lengths
+    assert (lengths + distances)[n:] == distances
+    assert isCode((lengths + distances)[:n]) and isCode((lengths + distances)[n:])
+    assert ownCodes(s, at, out, most)
+        == symbols(s, at + len(headerCoded(n, m, k, code, items)), lengths, distances, out, most)
+
+# No repetition stands where there is nothing to repeat.
+fn itemsOk(items: List[Item]) -> bool:
+    return all(itemOk(item) for item in items) and (len(items) == 0 or items[0].sym != 16)
+
+fn itemOk(item: Item) -> bool:
+    return 0 <= item.sym <= 18 and 0 <= item.extra < bits.two(itemMore(item.sym))
+
+fn itemMore(sym: int) -> int:
+    return 2 if sym == 16 else 3 if sym == 17 else 7 if sym == 18 else 0
+
+# The sizes that the first k items stand for.
+fn itemsPlayed(items: List[Item], k: int) -> List[int]:
+    decreases k
+    return [] if k <= 0 else itemPlayed(itemsPlayed(items, k - 1), items[k - 1])
+
+# The sizes after one more item.
+fn itemPlayed(done: List[int], item: Item) -> List[int]:
+    if item.sym < 16:
+        return done + [item.sym]
+    return repeated(
+        done,
+        done[len(done) - 1] if item.sym == 16 else 0,
+        item.extra + (11 if item.sym == 18 else 3)
+    )
+
+fn headerCoded(n: int, m: int, k: int, code: List[int], items: List[Item]) -> List[int]:
+    return lsbBits(n - 257, 5)
+        + lsbBits(m - 1, 5)
+        + lsbBits(k - 4, 4)
+        + thirdCoded(code, k)
+        + itemsCoded(items, len(items), code)
+
+fn thirdCoded(code: List[int], k: int) -> List[int]:
+    decreases k
+    return [] if k <= 0 else thirdCoded(code, k - 1) + lsbBits(code[order()[k - 1]], 3)
+
+fn itemsCoded(items: List[Item], k: int, code: List[int]) -> List[int]:
+    decreases k
+    if k <= 0:
+        return []
+    item = items[k - 1]
+    return itemsCoded(items, k - 1, code)
+        + symbolCoded(code, item.sym)
+        + lsbBits(item.extra, itemMore(item.sym))
+
+proof thirdCodedLen(code: List[int], k: int):
+    require 0 <= k and k <= 19
+    ensure len(thirdCoded(code, k)) == 3 * k
+    decreases k
+    if k > 0:
+        thirdCodedLen(code, k - 1)
+        lsbBitsLen(code[order()[k - 1]], 3)
+        assert thirdCoded(code, k) == thirdCoded(code, k - 1) + lsbBits(code[order()[k - 1]], 3)
+
+# Splitting bits that a stream holds.
+proof holdsSplit(s: Bytes, at: int, a: List[int], b: List[int]):
+    require holds(s, at, a + b)
+    ensure holds(s, at, a) and holds(s, at + len(a), b)
+    assert 0 <= at and at + len(a) + len(b) <= 8 * len(s)
+    assert all(bit(s, at + j) == a[j] for j in range(len(a))):
+        concatLeftAt(a, b, j)
+        assert bit(s, at + j) == (a + b)[j]
+        assert (a + b)[j] == a[j]
+    assert all(bit(s, at + len(a) + j) == b[j] for j in range(len(b))):
+        concatAt(a, b, j)
+        assert bit(s, at + len(a) + j) == (a + b)[len(a) + j]
+        assert (a + b)[len(a) + j] == b[j]
+
+# Bits that a stream holds are the number they were made from.
+proof bitsValue(s: Bytes, at: int, v: int, n: int):
+    require 0 <= n and holds(s, at, lsbBits(v, n)) and 0 <= v and v < bits.two(n)
+    ensure bits(s, at, n) == v
+    lsbBitsLen(v, n)
+    bitsOfList(s, lsbBits(v, n), at, 0, n)
+    lsbBitsValue(v, n)
+    bits.divided(v, bits.two(n), 0, v)
+    assert v % bits.two(n) == v
+
+# The third code that the sizes of the stream give is the code it was given.
+proof thirdValue(s: Bytes, at: int, k: int, code: List[int]):
+    require 0 <= k and k <= 19
+    require len(code) == 19
+    require all(0 <= code[j] and code[j] <= 7 for j in range(19))
+    require all(code[order()[i]] == 0 for i in range(k, 19))
+    require holds(s, at, thirdCoded(code, k))
+    ensure third(s, at, k) == code
+    assert all(third(s, at, k)[j] == code[j] for j in range(19)):
+        if j == 0:
+            assert order()[3] == j
+            thirdAtOrder(s, at, k, code, 3)
+            assert 3 < k or k <= 3
+            if 3 < k:
+                assert code[order()[3]] == code[j]
+            else:
+                assert 3 >= k
+                assert code[order()[3]] == 0
+                assert code[j] == 0
+        elif j == 1:
+            assert order()[17] == j
+            thirdAtOrder(s, at, k, code, 17)
+            if 17 < k:
+                assert code[order()[17]] == code[j]
+            else:
+                assert 17 >= k
+                assert code[order()[17]] == 0
+                assert code[j] == 0
+        elif j == 2:
+            assert order()[15] == j
+            thirdAtOrder(s, at, k, code, 15)
+            if 15 < k:
+                assert code[order()[15]] == code[j]
+            else:
+                assert 15 >= k
+                assert code[order()[15]] == 0
+                assert code[j] == 0
+        elif j == 3:
+            assert order()[13] == j
+            thirdAtOrder(s, at, k, code, 13)
+            if 13 < k:
+                assert code[order()[13]] == code[j]
+            else:
+                assert 13 >= k
+                assert code[order()[13]] == 0
+                assert code[j] == 0
+        elif j == 4:
+            assert order()[11] == j
+            thirdAtOrder(s, at, k, code, 11)
+            if 11 < k:
+                assert code[order()[11]] == code[j]
+            else:
+                assert 11 >= k
+                assert code[order()[11]] == 0
+                assert code[j] == 0
+        elif j == 5:
+            assert order()[9] == j
+            thirdAtOrder(s, at, k, code, 9)
+            if 9 < k:
+                assert code[order()[9]] == code[j]
+            else:
+                assert 9 >= k
+                assert code[order()[9]] == 0
+                assert code[j] == 0
+        elif j == 6:
+            assert order()[7] == j
+            thirdAtOrder(s, at, k, code, 7)
+            if 7 < k:
+                assert code[order()[7]] == code[j]
+            else:
+                assert 7 >= k
+                assert code[order()[7]] == 0
+                assert code[j] == 0
+        elif j == 7:
+            assert order()[5] == j
+            thirdAtOrder(s, at, k, code, 5)
+            if 5 < k:
+                assert code[order()[5]] == code[j]
+            else:
+                assert 5 >= k
+                assert code[order()[5]] == 0
+                assert code[j] == 0
+        elif j == 8:
+            assert order()[4] == j
+            thirdAtOrder(s, at, k, code, 4)
+            if 4 < k:
+                assert code[order()[4]] == code[j]
+            else:
+                assert 4 >= k
+                assert code[order()[4]] == 0
+                assert code[j] == 0
+        elif j == 9:
+            assert order()[6] == j
+            thirdAtOrder(s, at, k, code, 6)
+            if 6 < k:
+                assert code[order()[6]] == code[j]
+            else:
+                assert 6 >= k
+                assert code[order()[6]] == 0
+                assert code[j] == 0
+        elif j == 10:
+            assert order()[8] == j
+            thirdAtOrder(s, at, k, code, 8)
+            if 8 < k:
+                assert code[order()[8]] == code[j]
+            else:
+                assert 8 >= k
+                assert code[order()[8]] == 0
+                assert code[j] == 0
+        elif j == 11:
+            assert order()[10] == j
+            thirdAtOrder(s, at, k, code, 10)
+            if 10 < k:
+                assert code[order()[10]] == code[j]
+            else:
+                assert 10 >= k
+                assert code[order()[10]] == 0
+                assert code[j] == 0
+        elif j == 12:
+            assert order()[12] == j
+            thirdAtOrder(s, at, k, code, 12)
+            if 12 < k:
+                assert code[order()[12]] == code[j]
+            else:
+                assert 12 >= k
+                assert code[order()[12]] == 0
+                assert code[j] == 0
+        elif j == 13:
+            assert order()[14] == j
+            thirdAtOrder(s, at, k, code, 14)
+            if 14 < k:
+                assert code[order()[14]] == code[j]
+            else:
+                assert 14 >= k
+                assert code[order()[14]] == 0
+                assert code[j] == 0
+        elif j == 14:
+            assert order()[16] == j
+            thirdAtOrder(s, at, k, code, 16)
+            if 16 < k:
+                assert code[order()[16]] == code[j]
+            else:
+                assert 16 >= k
+                assert code[order()[16]] == 0
+                assert code[j] == 0
+        elif j == 15:
+            assert order()[18] == j
+            thirdAtOrder(s, at, k, code, 18)
+            if 18 < k:
+                assert code[order()[18]] == code[j]
+            else:
+                assert 18 >= k
+                assert code[order()[18]] == 0
+                assert code[j] == 0
+        elif j == 16:
+            assert order()[0] == j
+            thirdAtOrder(s, at, k, code, 0)
+            if 0 < k:
+                assert code[order()[0]] == code[j]
+            else:
+                assert 0 >= k
+                assert code[order()[0]] == 0
+                assert code[j] == 0
+        elif j == 17:
+            assert order()[1] == j
+            thirdAtOrder(s, at, k, code, 1)
+            if 1 < k:
+                assert code[order()[1]] == code[j]
+            else:
+                assert 1 >= k
+                assert code[order()[1]] == 0
+                assert code[j] == 0
+        else:
+            assert j == 18
+            assert order()[2] == j
+            thirdAtOrder(s, at, k, code, 2)
+            if 2 < k:
+                assert code[order()[2]] == code[j]
+            else:
+                assert 2 >= k
+                assert code[order()[2]] == 0
+                assert code[j] == 0
+    thirdLen(s, at, k)
+    assert len(code) == 19
+    assert third(s, at, k) == code
+
+# The size at one position of the third code after k sizes.
+proof thirdAtOrder(s: Bytes, at: int, k: int, code: List[int], i: int):
+    require 0 <= k and k <= 19
+    require 0 <= i and i < 19
+    require len(code) == 19
+    require all(0 <= code[j] and code[j] <= 7 for j in range(19))
+    require holds(s, at, thirdCoded(code, k))
+    ensure third(s, at, k)[order()[i]] == (code[order()[i]] if i < k else 0)
+    decreases k
+    if k > 0:
+        assert k - 1 < 19
+        orderRange(k - 1)
+        thirdLen(s, at, k - 1)
+        thirdCodedLen(code, k - 1)
+        assert thirdCoded(code, k) == thirdCoded(code, k - 1) + lsbBits(code[order()[k - 1]], 3)
+        holdsSplit(s, at, thirdCoded(code, k - 1), lsbBits(code[order()[k - 1]], 3))
+        assert 0 <= code[order()[k - 1]] and code[order()[k - 1]] <= 7
+        assert bits.two(3) == 8
+        bitsValue(s, at + 3 * (k - 1), code[order()[k - 1]], 3)
+        assert bits(s, at + 3 * (k - 1), 3) == code[order()[k - 1]]
+        thirdAtOrder(s, at, k - 1, code, i)
+        assert third(s, at, k)
+            == set(third(s, at, k - 1), order()[k - 1], bits(s, at + 3 * (k - 1), 3))
+        if i == k - 1:
+            assert order()[i] == order()[k - 1]
+            setAt(third(s, at, k - 1), order()[k - 1], bits(s, at + 3 * (k - 1), 3))
+            assert third(s, at, k)[order()[i]] == bits(s, at + 3 * (k - 1), 3)
+            assert third(s, at, k)[order()[i]] == code[order()[i]]
+            assert i < k
+        else:
+            orderInj(i, k - 1)
+            assert order()[i] != order()[k - 1]
+            setOther(third(s, at, k - 1), order()[k - 1], bits(s, at + 3 * (k - 1), 3), order()[i])
+            assert third(s, at, k)[order()[i]] == third(s, at, k - 1)[order()[i]]
+            assert (i < k) == (i < k - 1)
+    else:
+        assert k == 0
+        orderRange(i)
+        assert third(s, at, k) == [0 for j in range(19)]
+        assert third(s, at, k)[order()[i]] == 0
+        assert not (i < k)
+
+# Every position of the third code's order is a symbol of it.
+proof orderRange(i: int):
+    require 0 <= i and i < 19
+    ensure 0 <= order()[i] and order()[i] < 19
+    assert order() == [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    assert all(0 <= order()[a] and order()[a] < 19 for a in range(19))
+    assert 0 <= order()[i] and order()[i] < 19
+
+# The bits of k sizes of the third code.
+
+proof setAt(xs: List[int], i: int, v: int):
+    require 0 <= i and i < len(xs)
+    ensure set(xs, i, v)[i] == v
+    pass
+
+# The positions of the order are all different.
+proof orderInj(i: int, j: int):
+    require 0 <= i and i < 19 and 0 <= j and j < 19 and i != j
+    ensure order()[i] != order()[j]
+    assert order() == [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    if i == 0:
+        assert order()[i] == 16
+        assert all(order()[a] != 16 for a in range(19) if a != 0)
+        assert order()[j] != 16
+    elif i == 1:
+        assert order()[i] == 17
+        assert all(order()[a] != 17 for a in range(19) if a != 1)
+        assert order()[j] != 17
+    elif i == 2:
+        assert order()[i] == 18
+        assert all(order()[a] != 18 for a in range(19) if a != 2)
+        assert order()[j] != 18
+    elif i == 3:
+        assert order()[i] == 0
+        assert all(order()[a] != 0 for a in range(19) if a != 3)
+        assert order()[j] != 0
+    elif i == 4:
+        assert order()[i] == 8
+        assert all(order()[a] != 8 for a in range(19) if a != 4)
+        assert order()[j] != 8
+    elif i == 5:
+        assert order()[i] == 7
+        assert all(order()[a] != 7 for a in range(19) if a != 5)
+        assert order()[j] != 7
+    elif i == 6:
+        assert order()[i] == 9
+        assert all(order()[a] != 9 for a in range(19) if a != 6)
+        assert order()[j] != 9
+    elif i == 7:
+        assert order()[i] == 6
+        assert all(order()[a] != 6 for a in range(19) if a != 7)
+        assert order()[j] != 6
+    elif i == 8:
+        assert order()[i] == 10
+        assert all(order()[a] != 10 for a in range(19) if a != 8)
+        assert order()[j] != 10
+    elif i == 9:
+        assert order()[i] == 5
+        assert all(order()[a] != 5 for a in range(19) if a != 9)
+        assert order()[j] != 5
+    elif i == 10:
+        assert order()[i] == 11
+        assert all(order()[a] != 11 for a in range(19) if a != 10)
+        assert order()[j] != 11
+    elif i == 11:
+        assert order()[i] == 4
+        assert all(order()[a] != 4 for a in range(19) if a != 11)
+        assert order()[j] != 4
+    elif i == 12:
+        assert order()[i] == 12
+        assert all(order()[a] != 12 for a in range(19) if a != 12)
+        assert order()[j] != 12
+    elif i == 13:
+        assert order()[i] == 3
+        assert all(order()[a] != 3 for a in range(19) if a != 13)
+        assert order()[j] != 3
+    elif i == 14:
+        assert order()[i] == 13
+        assert all(order()[a] != 13 for a in range(19) if a != 14)
+        assert order()[j] != 13
+    elif i == 15:
+        assert order()[i] == 2
+        assert all(order()[a] != 2 for a in range(19) if a != 15)
+        assert order()[j] != 2
+    elif i == 16:
+        assert order()[i] == 14
+        assert all(order()[a] != 14 for a in range(19) if a != 16)
+        assert order()[j] != 14
+    elif i == 17:
+        assert order()[i] == 1
+        assert all(order()[a] != 1 for a in range(19) if a != 17)
+        assert order()[j] != 1
+    else:
+        assert i == 18
+        assert order()[i] == 15
+        assert all(order()[a] != 15 for a in range(19) if a != 18)
+        assert order()[j] != 15
+
+proof setOther(xs: List[int], i: int, v: int, j: int):
+    require 0 <= i and i < len(xs) and 0 <= j and j < len(xs) and j != i
+    ensure set(xs, i, v)[j] == xs[j]
+    pass
+
+proof thirdLen(s: Bytes, at: int, k: int):
+    require 0 <= k and k <= 19
+    ensure len(third(s, at, k)) == 19
+    decreases k
+    if k > 0:
+        thirdLen(s, at, k - 1)
+        orderRange(k - 1)
+        setLen(third(s, at, k - 1), order()[k - 1], bits(s, at + 3 * (k - 1), 3))
+        assert third(s, at, k)
+            == set(third(s, at, k - 1), order()[k - 1], bits(s, at + 3 * (k - 1), 3))
+    else:
+        assert k == 0
+        assert third(s, at, k) == [0 for j in range(19)]
+
+proof setLen(xs: List[int], i: int, v: int):
+    require 0 <= i and i < len(xs)
+    ensure len(set(xs, i, v)) == len(xs)
+    pass
+
+proof isCodePrefix(sizes: List[int]):
+    require isCode(sizes)
+    require 0 < len(sizes) and len(sizes) <= 1000
+    ensure isPrefix(sizes)
+    assert all(0 <= sizes[j] and sizes[j] <= longest for j in range(len(sizes)))
+    if left(sizes, longest) == Some(0):
+        assert left(sizes, longest) is Some
+    elif count(sizes, 0, len(sizes)) == len(sizes):
+        allOfCount(sizes, 0, len(sizes))
+        leftAllZero(sizes, longest)
+        assert left(sizes, longest) is Some
+    else:
+        assert howMany(sizes, 1) == 1 and count(sizes, 0, len(sizes)) == len(sizes) - 1
+        allZeroOne(sizes, len(sizes))
+        leftOneGrows(sizes, longest)
+        assert left(sizes, longest) is Some
+
+proof allOfCount(sizes: List[int], v: int, n: int):
+    require 0 <= n and n <= len(sizes)
+    require count(sizes, v, n) == n
+    ensure all(sizes[j] == v for j in range(n))
+    decreases n
+    if n > 0:
+        assert count(sizes, v, n) == count(sizes, v, n - 1) + (1 if sizes[n - 1] == v else 0)
+        assert sizes[n - 1] == v
+        assert count(sizes, v, n - 1) == n - 1
+        allOfCount(sizes, v, n - 1)
+
+proof leftAllZero(sizes: List[int], size: int):
+    require all(x == 0 for x in sizes)
+    require 0 <= size and size <= longest
+    ensure left(sizes, size) == Some(bits.two(size))
+    decreases size
+    if size > 0:
+        leftAllZero(sizes, size - 1)
+        assert all(sizes[j] != size for j in range(len(sizes)))
+        countNone(sizes, size, len(sizes))
+        assert howMany(sizes, size) == 0
+        bits.twoAdds(1, size - 1)
+        assert left(sizes, size) == Some(2 * bits.two(size - 1))
+        assert 2 * bits.two(size - 1) == bits.two(size)
+    else:
+        assert size == 0
+        assert bits.two(0) == 1
+        assert left(sizes, size) == Some(1)
+
+proof countNone(sizes: List[int], v: int, n: int):
+    require 0 <= n and n <= len(sizes)
+    require all(sizes[j] != v for j in range(n))
+    ensure count(sizes, v, n) == 0
+    decreases n
+    if n > 0:
+        countNone(sizes, v, n - 1)
+        assert sizes[n - 1] != v
+        assert count(sizes, v, n) == count(sizes, v, n - 1) + (1 if sizes[n - 1] == v else 0)
+    else:
+        assert count(sizes, v, 0) == 0
+
+proof allZeroOne(sizes: List[int], n: int):
+    require 0 <= n and n <= len(sizes)
+    require count(sizes, 0, n) == n - 1 and count(sizes, 1, n) == 1
+    ensure all(sizes[j] == 0 or sizes[j] == 1 for j in range(n))
+    decreases n
+    if n > 0:
+        assert count(sizes, 0, n) == count(sizes, 0, n - 1) + (1 if sizes[n - 1] == 0 else 0)
+        assert count(sizes, 1, n) == count(sizes, 1, n - 1) + (1 if sizes[n - 1] == 1 else 0)
+        if sizes[n - 1] == 0:
+            assert n >= 2
+            assert count(sizes, 0, n - 1) == n - 2 and count(sizes, 1, n - 1) == 1
+            allZeroOne(sizes, n - 1)
+        elif sizes[n - 1] == 1:
+            assert count(sizes, 0, n - 1) == n - 1 and count(sizes, 1, n - 1) == 0
+            allOfCount(sizes, 0, n - 1)
+        else:
+            assert count(sizes, 0, n - 1) == n - 1 and count(sizes, 1, n - 1) == 1
+            allOfCount(sizes, 0, n - 1)
+            countNone(sizes, 1, n - 1)
+            assert false
+
+proof leftOneGrows(sizes: List[int], size: int):
+    require all(x == 0 or x == 1 for x in sizes)
+    require howMany(sizes, 1) == 1
+    require 1 <= size and size <= longest
+    ensure left(sizes, size) == Some(bits.two(size - 1))
+    decreases size
+    if size == 1:
+        assert left(sizes, 0) == Some(1)
+        assert howMany(sizes, 1) == 1
+        assert left(sizes, 1) == Some(1)
+        assert bits.two(0) == 1
+    else:
+        assert size >= 2
+        leftOneGrows(sizes, size - 1)
+        assert all(sizes[j] != size for j in range(len(sizes)))
+        countNone(sizes, size, len(sizes))
+        assert howMany(sizes, size) == 0
+        bits.twoAdds(1, size - 2)
+        assert left(sizes, size) == Some(2 * bits.two(size - 2))
+        assert 2 * bits.two(size - 2) == bits.two(size - 1)
+
+proof sizesFromItems(s: Bytes, at: int, code: List[int], items: List[Item], j: int, total: int):
+    require 0 <= j and j <= len(items)
+    require isPrefix(code) and itemsOk(items)
+    require all(known(code, item.sym) for item in items)
+    require total == len(itemsPlayed(items, len(items)))
+    require holds(s, at, itemsCoded(items, len(items), code))
+    ensure sizesFrom(s, at + len(itemsCoded(items, j, code)), code, itemsPlayed(items, j), total)
+        == Ok(Sizes(itemsPlayed(items, len(items)), at + len(itemsCoded(items, len(items), code))))
+    decreases len(items) - j
+    if j < len(items):
+        assert all(itemOk(item) for item in items)
+        assert all(known(code, item.sym) for item in items)
+        done = itemsPlayed(items, j)
+        pos = at + len(itemsCoded(items, j, code))
+        itemsPlayedBefore(items, j)
+        assert len(done) < total
+        itemsCodedFrom(items, j, len(items), code)
+        assert itemsCoded(items, len(items), code)
+            == itemsCoded(items, j, code) + itemsCoded(items[j:], len(items) - j, code)
+        holdsSplit(s, at, itemsCoded(items, j, code), itemsCoded(items[j:], len(items) - j, code))
+        assert holds(s, pos, itemsCoded(items[j:], len(items) - j, code))
+        itemsCodedFirst(items, j, len(items), code)
+        item = items[j]
+        S = symbolCoded(code, item.sym)
+        L = lsbBits(item.extra, itemMore(item.sym))
+        assert itemsCoded(items[j:], len(items) - j, code)
+            == (S + L) + itemsCoded(items[j + 1:], len(items) - j - 1, code)
+        assert holds(s, pos, (S + L) + itemsCoded(items[j + 1:], len(items) - j - 1, code))
+        holdsSplit(s, pos, S + L, itemsCoded(items[j + 1:], len(items) - j - 1, code))
+        holdsSplit(s, pos, S, L)
+        assert known(code, item.sym)
+        assert 0 <= item.sym and item.sym < len(code)
+        assert 1 <= code[item.sym] and code[item.sym] <= longest
+        symbolRead(code, s, pos, item.sym)
+        msbBitsLen(codeOf(code, item.sym), code[item.sym])
+        assert len(S) == code[item.sym]
+        next = pos + len(S)
+        assert symbol(code, s, pos) == Ok(Found(item.sym, next))
+        lsbBitsLen(item.extra, itemMore(item.sym))
+        assert len(L) == itemMore(item.sym)
+        assert 0 <= item.extra and item.extra < bits.two(itemMore(item.sym))
+        bitsValue(s, next, item.extra, itemMore(item.sym))
+        assert bits(s, next, itemMore(item.sym)) == item.extra
+        assert itemsCoded(items, j + 1, code) == itemsCoded(items, j, code) + S + L
+        assert len(itemsCoded(items, j + 1, code))
+            == len(itemsCoded(items, j, code)) + len(S) + len(L)
+        assert next + len(L) == at + len(itemsCoded(items, j + 1, code))
+        assert itemsPlayed(items, j + 1) == itemPlayed(done, item)
+        match symbol(code, s, pos):
+            case Err(why):
+                assert false
+            case Ok(found):
+                assert found.symbol == item.sym and found.next == next
+                if item.sym < 16:
+                    assert itemPlayed(done, item) == done + [item.sym]
+                    assert len(L) == 0
+                    assert next == at + len(itemsCoded(items, j + 1, code))
+                    assert sizesFrom(s, pos, code, done, total)
+                        == sizesFrom(s, next, code, done + [item.sym], total)
+                    sizesFromItems(s, at, code, items, j + 1, total)
+                    assert sizesFrom(s, next, code, done + [item.sym], total)
+                        == Ok(
+                            Sizes(
+                                itemsPlayed(items, len(items)),
+                                at + len(itemsCoded(items, len(items), code))
+                            )
+                        )
+                else:
+                    more = itemMore(item.sym)
+                    assert more == (2 if item.sym == 16 else 3 if item.sym == 17 else 7)
+                    assert next + more <= 8 * len(s)
+                    assert item.sym != 16 or len(done) > 0:
+                        if item.sym == 16:
+                            assert j > 0
+                            itemsPlayedGrows(items, j)
+                            assert len(done) >= j
+                    n = bits(s, next, more) + (11 if item.sym == 18 else 3)
+                    assert n == item.extra + (11 if item.sym == 18 else 3)
+                    assert repeated(done, done[len(done) - 1] if item.sym == 16 else 0, n)
+                        == itemPlayed(done, item)
+                    assert next + more == at + len(itemsCoded(items, j + 1, code))
+                    assert sizesFrom(s, pos, code, done, total)
+                        == sizesFrom(
+                            s,
+                            next + more,
+                            code,
+                            repeated(done, done[len(done) - 1] if item.sym == 16 else 0, n),
+                            total
+                        )
+                    sizesFromItems(s, at, code, items, j + 1, total)
+                    assert sizesFrom(
+                        s,
+                        next + more,
+                        code,
+                        repeated(done, done[len(done) - 1] if item.sym == 16 else 0, n),
+                        total
+                    )
+                        == Ok(
+                            Sizes(
+                                itemsPlayed(items, len(items)),
+                                at + len(itemsCoded(items, len(items), code))
+                            )
+                        )
+    else:
+        assert j == len(items)
+        done = itemsPlayed(items, j)
+        pos = at + len(itemsCoded(items, j, code))
+        assert total == len(done)
+        assert len(done) >= total and len(done) == total
+        assert sizesFrom(s, pos, code, done, total) == Ok(Sizes(done, pos))
+
+proof itemsPlayedBefore(items: List[Item], j: int):
+    require itemsOk(items)
+    require 0 <= j and j < len(items)
+    ensure len(itemsPlayed(items, j)) < len(itemsPlayed(items, len(items)))
+    decreases len(items) - j
+    itemsPlayedStepLen(items, j)
+    if j + 1 < len(items):
+        itemsPlayedBefore(items, j + 1)
+        assert len(itemsPlayed(items, j)) < len(itemsPlayed(items, j + 1))
+        assert len(itemsPlayed(items, j + 1)) < len(itemsPlayed(items, len(items)))
+    else:
+        assert j + 1 == len(items)
+
+proof itemsPlayedStepLen(items: List[Item], j: int):
+    require itemsOk(items)
+    require 0 <= j and j < len(items)
+    ensure len(itemsPlayed(items, j)) < len(itemsPlayed(items, j + 1))
+    assert all(itemOk(item) for item in items)
+    item = items[j]
+    assert itemOk(item)
+    prev = itemsPlayed(items, j)
+    assert itemsPlayed(items, j + 1) == itemPlayed(prev, item)
+    if item.sym == 16:
+        assert j > 0
+        itemsPlayedGrows(items, j)
+        assert len(prev) >= j
+        assert len(prev) > 0
+    itemPlayedGrows(prev, item)
+    assert len(itemsPlayed(items, j + 1)) >= len(prev) + 1
+    assert len(prev) < len(itemsPlayed(items, j + 1))
+
+proof itemPlayedGrows(done: List[int], item: Item):
+    require itemOk(item)
+    require item.sym != 16 or len(done) > 0
+    ensure len(itemPlayed(done, item)) >= len(done) + 1
+    assert 0 <= item.sym and item.sym <= 18
+    assert 0 <= item.extra and item.extra < bits.two(itemMore(item.sym))
+    if item.sym < 16:
+        assert itemPlayed(done, item) == done + [item.sym]
+        assert len(itemPlayed(done, item)) == len(done) + 1
+    else:
+        n = item.extra + (11 if item.sym == 18 else 3)
+        val = done[len(done) - 1] if item.sym == 16 else 0
+        assert itemPlayed(done, item) == repeated(done, val, n)
+        if item.sym == 16:
+            assert itemMore(item.sym) == 2 and bits.two(2) == 4
+            assert 0 <= item.extra and item.extra < 4
+            assert n >= 3
+        elif item.sym == 17:
+            assert itemMore(item.sym) == 3 and bits.two(3) == 8
+            assert 0 <= item.extra and item.extra < 8
+            assert n >= 3
+        else:
+            assert item.sym == 18
+            assert itemMore(item.sym) == 7 and bits.two(7) == 128
+            assert 0 <= item.extra and item.extra < 128
+            assert n >= 11
+        assert n > 0
+        assert len(repeated(done, val, n)) == len(done) + n
+        assert len(itemPlayed(done, item)) == len(done) + n
+
+proof itemsCodedFrom(items: List[Item], j: int, n: int, code: List[int]):
+    require 0 <= j and j <= n and n <= len(items)
+    ensure itemsCoded(items, n, code)
+        == itemsCoded(items, j, code) + itemsCoded(items[j:], n - j, code)
+    decreases n
+    if n > j:
+        itemsCodedFrom(items, j, n - 1, code)
+        assert j + (n - j - 1) == n - 1 and n - 1 < len(items)
+        itemSliceAt(items, j, n - j - 1)
+        assert items[j:][n - j - 1] == items[n - 1]
+        assert itemsCoded(items[j:], n - j, code)
+            == itemsCoded(items[j:], n - j - 1, code)
+                + symbolCoded(code, items[n - 1].sym)
+                + lsbBits(items[n - 1].extra, itemMore(items[n - 1].sym))
+        assert itemsCoded(items, n, code)
+            == itemsCoded(items, n - 1, code)
+                + symbolCoded(code, items[n - 1].sym)
+                + lsbBits(items[n - 1].extra, itemMore(items[n - 1].sym))
+        A = itemsCoded(items, j, code)
+        P = itemsCoded(items[j:], n - j - 1, code)
+        S = symbolCoded(code, items[n - 1].sym)
+        L = lsbBits(items[n - 1].extra, itemMore(items[n - 1].sym))
+        catAssoc3(A, P, S)
+        catAssoc3(A + P, S, L)
+        catAssoc3(A, P, S + L)
+        assert itemsCoded(items, n, code) == A + (P + S + L)
+        assert itemsCoded(items[j:], n - j, code) == P + S + L
+        assert itemsCoded(items, n, code)
+            == itemsCoded(items, j, code) + itemsCoded(items[j:], n - j, code)
+    else:
+        assert n == j
+        assert itemsCoded(items[j:], 0, code) == []
+        assert itemsCoded(items, n, code) + [] == itemsCoded(items, n, code)
+
+proof itemSliceAt(items: List[Item], a: int, i: int):
+    require 0 <= a and 0 <= i and a + i < len(items)
+    ensure items[a:][i] == items[a + i]
+    pass
+
+proof itemsCodedFirst(items: List[Item], j: int, n: int, code: List[int]):
+    require 0 <= j and j < n and n <= len(items)
+    ensure itemsCoded(items[j:], n - j, code)
+        == symbolCoded(code, items[j].sym)
+            + lsbBits(items[j].extra, itemMore(items[j].sym))
+            + itemsCoded(items[j + 1:], n - j - 1, code)
+    decreases n - j
+    if n == j + 1:
+        itemSliceAt(items, j, 0)
+        assert items[j:][0] == items[j]
+        assert itemsCoded(items[j:], 0, code) == []
+        assert itemsCoded(items[j:], 1, code)
+            == itemsCoded(items[j:], 0, code)
+                + symbolCoded(code, items[j:][0].sym)
+                + lsbBits(items[j:][0].extra, itemMore(items[j:][0].sym))
+        assert itemsCoded(items[j:], 1, code)
+            == symbolCoded(code, items[j].sym) + lsbBits(items[j].extra, itemMore(items[j].sym))
+        assert itemsCoded(items[j + 1:], 0, code) == []
+        B0 = symbolCoded(code, items[j].sym) + lsbBits(items[j].extra, itemMore(items[j].sym))
+        catEmptyList(B0)
+    else:
+        assert n > j + 1
+        itemsCodedFirst(items, j, n - 1, code)
+        itemSliceAt(items, j, n - j - 1)
+        assert items[j:][n - j - 1] == items[n - 1]
+        assert itemsCoded(items[j:], n - j, code)
+            == itemsCoded(items[j:], n - 1 - j, code)
+                + symbolCoded(code, items[n - 1].sym)
+                + lsbBits(items[n - 1].extra, itemMore(items[n - 1].sym))
+        assert itemsCoded(items[j + 1:], n - j - 1, code)
+            == itemsCoded(items[j + 1:], n - j - 2, code)
+                + symbolCoded(code, items[n - 1].sym)
+                + lsbBits(items[n - 1].extra, itemMore(items[n - 1].sym))
+        B0 = symbolCoded(code, items[j].sym) + lsbBits(items[j].extra, itemMore(items[j].sym))
+        P = itemsCoded(items[j + 1:], n - j - 2, code)
+        S = symbolCoded(code, items[n - 1].sym)
+        L = lsbBits(items[n - 1].extra, itemMore(items[n - 1].sym))
+        catAssoc3(B0, P, S)
+        catAssoc3(B0 + P, S, L)
+        catAssoc3(B0, P, S + L)
+        assert itemsCoded(items[j:], n - j, code) == B0 + (P + S + L)
+        assert itemsCoded(items[j + 1:], n - j - 1, code) == P + S + L
+        assert itemsCoded(items[j:], n - j, code) == B0 + itemsCoded(items[j + 1:], n - j - 1, code)
+
+proof itemsPlayedGrows(items: List[Item], j: int):
+    require itemsOk(items)
+    require 0 <= j and j <= len(items)
+    ensure len(itemsPlayed(items, j)) >= j
+    decreases j
+    if j > 0:
+        itemsPlayedGrows(items, j - 1)
+        assert all(itemOk(item) for item in items)
+        item = items[j - 1]
+        assert itemOk(item)
+        prev = itemsPlayed(items, j - 1)
+        assert itemsPlayed(items, j) == itemPlayed(prev, item)
+        assert item.sym != 16 or len(prev) > 0:
+            if item.sym == 16:
+                assert j > 1
+                assert len(prev) >= j - 1
+        itemPlayedGrows(prev, item)
+        assert len(itemsPlayed(items, j)) >= len(prev) + 1
+        assert len(prev) >= j - 1
+        assert len(itemsPlayed(items, j)) >= j
+    else:
+        assert j == 0
+        assert itemsPlayed(items, 0) == []
+
+proof listSliceConcatLeft(a: List[int], b: List[int]):
+    ensure (a + b)[:len(a)] == a
+    pass
+
+proof listSliceConcatRight(a: List[int], b: List[int]):
+    ensure (a + b)[len(a):] == b
+    pass
+
+# The items for some sizes, as few as repetitions allow.
+fn itemsOf(sizes: List[int]) -> List[Item]:
+    require len(sizes) <= 316 and all(0 <= size <= longest for size in sizes)
+    ensure itemsOk(result) and len(result) <= len(sizes)
+    ensure itemsPlayed(result, len(result)) == sizes
+    mut items: List[Item] = []
+    mut pos = 0
+    while pos < len(sizes):
+        invariant 0 <= pos and pos <= len(sizes)
+        invariant itemsOk(items)
+        invariant len(items) <= pos
+        invariant len(items) == 0 or pos > 0
+        invariant itemsPlayed(items, len(items)) == sizes[:pos]
+        decreases len(sizes) - pos
+        mut item = Item(0, 0)
+        mut consumed = 1
+        if sizes[pos] == 0:
+            mut run = 0
+            while pos + run < len(sizes) and sizes[pos + run] == 0 and run < 138:
+                invariant 0 <= run and run <= 138
+                invariant pos + run <= len(sizes)
+                invariant all(sizes[pos + j] == 0 for j in range(run))
+                decreases len(sizes) - pos - run
+                run += 1
+            if run >= 3:
+                if run <= 10:
+                    item = Item(17, run - 3)
+                    consumed = run
+                    proof:
+                        assert item.sym == 17 and item.extra == run - 3
+                        assert itemMore(17) == 3 and bits.two(3) == 8
+                        assert 0 <= item.extra and item.extra < 8
+                        assert itemOk(item)
+                        done = itemsPlayed(items, len(items))
+                        assert done == sizes[:pos]
+                        assert all(sizes[pos + j] == 0 for j in range(run))
+                        part = [0 for j in range(run)]
+                        repeatedSlice(done, 0, run, part)
+                        sliceAllEq(sizes, pos, 0, run)
+                        assert sizes[pos:pos + run] == part
+                        listSliceSplit(sizes, pos, pos + run)
+                        assert done + part == sizes[:pos + run]
+                        assert itemPlayed(done, item) == repeated(done, 0, run)
+                        assert itemPlayed(done, item) == sizes[:pos + run]
+                else:
+                    item = Item(18, run - 11)
+                    consumed = run
+                    proof:
+                        assert run >= 11 and run <= 138
+                        assert item.sym == 18 and item.extra == run - 11
+                        assert itemMore(18) == 7 and bits.two(7) == 128
+                        assert 0 <= item.extra and item.extra < 128
+                        assert itemOk(item)
+                        done = itemsPlayed(items, len(items))
+                        assert done == sizes[:pos]
+                        assert all(sizes[pos + j] == 0 for j in range(run))
+                        part = [0 for j in range(run)]
+                        repeatedSlice(done, 0, run, part)
+                        sliceAllEq(sizes, pos, 0, run)
+                        assert sizes[pos:pos + run] == part
+                        listSliceSplit(sizes, pos, pos + run)
+                        assert done + part == sizes[:pos + run]
+                        assert itemPlayed(done, item) == repeated(done, 0, run)
+                        assert itemPlayed(done, item) == sizes[:pos + run]
+            else:
+                item = Item(0, 0)
+                consumed = 1
+                proof:
+                    assert item.sym == 0 and item.extra == 0
+                    assert itemMore(0) == 0 and bits.two(0) == 1
+                    assert itemOk(item)
+                    done = itemsPlayed(items, len(items))
+                    assert done == sizes[:pos]
+                    assert sizes[pos] == 0
+                    listSliceGrowInt(sizes, pos)
+                    assert done + [0] == sizes[:pos + 1]
+                    assert itemPlayed(done, item) == done + [0]
+                    assert itemPlayed(done, item) == sizes[:pos + 1]
+        else:
+            if pos > 0 and sizes[pos] == sizes[pos - 1]:
+                mut run = 0
+                while pos + run < len(sizes) and sizes[pos + run] == sizes[pos] and run < 6:
+                    invariant 0 <= run and run <= 6
+                    invariant pos + run <= len(sizes)
+                    invariant all(sizes[pos + j] == sizes[pos] for j in range(run))
+                    decreases len(sizes) - pos - run
+                    run += 1
+                if run >= 3:
+                    item = Item(16, run - 3)
+                    consumed = run
+                    proof:
+                        assert run >= 3 and run <= 6
+                        assert item.sym == 16 and item.extra == run - 3
+                        assert itemMore(16) == 2 and bits.two(2) == 4
+                        assert 0 <= item.extra and item.extra < 4
+                        assert itemOk(item)
+                        done = itemsPlayed(items, len(items))
+                        assert done == sizes[:pos]
+                        assert pos > 0
+                        assert len(done) == pos
+                        listSliceSub(sizes, 0, pos, pos - 1)
+                        assert done[len(done) - 1] == sizes[pos - 1]
+                        assert sizes[pos] == sizes[pos - 1]
+                        v = done[len(done) - 1]
+                        assert v == sizes[pos]
+                        assert all(sizes[pos + j] == v for j in range(run)):
+                            assert sizes[pos + j] == sizes[pos]
+                        part = [v for j in range(run)]
+                        repeatedSlice(done, v, run, part)
+                        sliceAllEq(sizes, pos, v, run)
+                        assert sizes[pos:pos + run] == part
+                        listSliceSplit(sizes, pos, pos + run)
+                        assert done + part == sizes[:pos + run]
+                        assert itemPlayed(done, item) == repeated(done, v, run)
+                        assert itemPlayed(done, item) == sizes[:pos + run]
+                else:
+                    item = Item(sizes[pos], 0)
+                    consumed = 1
+                    proof:
+                        assert 0 <= sizes[pos] and sizes[pos] <= longest and longest == 15
+                        assert sizes[pos] != 0
+                        assert 1 <= item.sym and item.sym <= 15
+                        assert itemMore(item.sym) == 0 and bits.two(0) == 1
+                        assert itemOk(item)
+                        done = itemsPlayed(items, len(items))
+                        assert done == sizes[:pos]
+                        listSliceGrowInt(sizes, pos)
+                        assert itemPlayed(done, item) == done + [sizes[pos]]
+                        assert itemPlayed(done, item) == sizes[:pos + 1]
+            else:
+                item = Item(sizes[pos], 0)
+                consumed = 1
+                proof:
+                    assert 0 <= sizes[pos] and sizes[pos] <= longest and longest == 15
+                    assert sizes[pos] != 0
+                    assert 1 <= item.sym and item.sym <= 15
+                    assert itemMore(item.sym) == 0 and bits.two(0) == 1
+                    assert itemOk(item)
+                    done = itemsPlayed(items, len(items))
+                    assert done == sizes[:pos]
+                    listSliceGrowInt(sizes, pos)
+                    assert itemPlayed(done, item) == done + [sizes[pos]]
+                    assert itemPlayed(done, item) == sizes[:pos + 1]
+        proof:
+            prevItems = items
+            done = itemsPlayed(items, len(items))
+            assert done == sizes[:pos]
+            assert itemOk(item)
+            assert itemPlayed(done, item) == sizes[:pos + consumed]
+            assert consumed >= 1
+            assert 0 <= pos and pos + consumed <= len(sizes)
+            assert len(items) == 0 or pos > 0
+        items.push(item)
+        proof:
+            assert items == prevItems + [item]
+            itemsOkAppend(prevItems, item)
+            itemsPlayedAppend(prevItems, item)
+            assert itemsPlayed(items, len(items)) == itemPlayed(done, item)
+            assert itemsPlayed(items, len(items)) == sizes[:pos + consumed]
+            assert len(items) <= pos + consumed
+        pos += consumed
+    assert pos == len(sizes)
+    assert sizes[:pos] == sizes
+    return items
+
+proof repeatedSlice(xs: List[int], v: int, n: int, part: List[int]):
+    require 0 <= n and len(part) == n
+    require all(part[j] == v for j in range(n))
+    ensure repeated(xs, v, n) == xs + part
+    repeatedAppend(xs, v, n)
+    assert all([v for j in range(n)][j] == part[j] for j in range(n)):
+        assert [v for j in range(n)][j] == v
+    assert [v for j in range(n)] == part
+    assert xs + [v for j in range(n)] == xs + part
+
+proof repeatedAppend(xs: List[int], v: int, n: int):
+    require 0 <= n
+    ensure repeated(xs, v, n) == xs + [v for j in range(n)]
+    decreases n
+    if n > 0:
+        repeatedAppend(xs, v, n - 1)
+        assert repeated(xs, v, n) == repeated(xs, v, n - 1) + [v]
+        assert [v for j in range(n)] == [v for j in range(n - 1)] + [v]
+        catAssoc3(xs, [v for j in range(n - 1)], [v])
+
+proof sliceAllEq(xs: List[int], pos: int, v: int, n: int):
+    require 0 <= pos and 0 <= n and pos + n <= len(xs)
+    require all(xs[pos + j] == v for j in range(n))
+    ensure xs[pos:pos + n] == [v for j in range(n)]
+    assert all(xs[pos:pos + n][j] == [v for j in range(n)][j] for j in range(n)):
+        listSliceSub(xs, pos, pos + n, j)
+        assert xs[pos + j] == v
+        assert [v for j in range(n)][j] == v
+    assert len(xs[pos:pos + n]) == n
+    assert len([v for j in range(n)]) == n
+
+proof listSliceSplit(xs: List[int], a: int, b: int):
+    require 0 <= a and a <= b and b <= len(xs)
+    ensure xs[:a] + xs[a:b] == xs[:b]
+    pass
+
+proof listSliceGrowInt(xs: List[int], pos: int):
+    require 0 <= pos and pos < len(xs)
+    ensure xs[:pos] + [xs[pos]] == xs[:pos + 1]
+    listSliceSplit(xs, pos, pos + 1)
+    listSliceOne(xs, pos)
+    assert xs[:pos] + xs[pos:pos + 1] == xs[:pos + 1]
+    assert xs[:pos] + [xs[pos]] == xs[:pos + 1]
+
+proof listSliceOne(xs: List[int], i: int):
+    require 0 <= i and i < len(xs)
+    ensure xs[i:i + 1] == [xs[i]]
+    pass
+
+proof listSliceSub(xs: List[int], a: int, b: int, i: int):
+    require 0 <= a and a <= b and b <= len(xs) and 0 <= i and i < b - a
+    ensure xs[a:b][i] == xs[a + i]
+    pass
+
+proof itemsOkAppend(items: List[Item], item: Item):
+    require itemsOk(items) and itemOk(item)
+    require len(items) > 0 or item.sym != 16
+    ensure itemsOk(items + [item])
+    assert all(itemOk(u) for u in items)
+    assert all(itemOk(u) for u in items + [item]):
+        if u in items:
+            assert itemOk(u)
+        else:
+            assert u == item
+    if len(items) > 0:
+        itemConcatLeft(items, [item], 0)
+        assert (items + [item])[0] == items[0]
+        assert items[0].sym != 16
+    else:
+        assert len(items) == 0
+        assert items + [item] == [item]
+        assert (items + [item])[0].sym != 16
+
+proof itemConcatLeft(a: List[Item], b: List[Item], k: int):
+    require 0 <= k and k < len(a)
+    ensure (a + b)[k] == a[k]
+    pass
+
+proof itemsPlayedAppend(items: List[Item], x: Item):
+    ensure itemsPlayed(items + [x], len(items) + 1) == itemPlayed(itemsPlayed(items, len(items)), x)
+    ensure itemsPlayed(items + [x], len(items)) == itemsPlayed(items, len(items))
+    itemsPlayedPrefix(items, x, len(items))
+    itemConcatAt(items, [x], 0)
+    assert (items + [x])[len(items)] == x
+    assert itemsPlayed(items + [x], len(items) + 1)
+        == itemPlayed(itemsPlayed(items + [x], len(items)), (items + [x])[len(items)])
+
+proof itemsPlayedPrefix(items: List[Item], x: Item, k: int):
+    require 0 <= k and k <= len(items)
+    ensure itemsPlayed(items + [x], k) == itemsPlayed(items, k)
+    decreases k
+    if k > 0:
+        itemsPlayedPrefix(items, x, k - 1)
+        itemConcatLeft(items, [x], k - 1)
+        assert (items + [x])[k - 1] == items[k - 1]
+        assert itemsPlayed(items + [x], k)
+            == itemPlayed(itemsPlayed(items + [x], k - 1), (items + [x])[k - 1])
+        assert itemsPlayed(items, k) == itemPlayed(itemsPlayed(items, k - 1), items[k - 1])
+    else:
+        assert k == 0
+        assert itemsPlayed(items + [x], 0) == [] and itemsPlayed(items, 0) == []
+
+proof itemConcatAt(a: List[Item], b: List[Item], k: int):
+    require 0 <= k and k < len(b)
+    ensure (a + b)[len(a) + k] == b[k]
+    pass

@@ -1,0 +1,500 @@
+use std.math.bits
+
+proof tokensRead(
+    s: Bytes,
+    at: int,
+    tokens: List[Token],
+    lengths: List[int],
+    distances: List[int],
+    out: Bytes,
+    most: int
+):
+    require isPrefix(lengths) and isPrefix(distances) and known(lengths, 256)
+    require all(tokenOk(t) and tokenKnown(t, lengths, distances) for t in tokens)
+    require tokensFit(tokens, len(out)) and len(out) + tokensLen(tokens) <= most
+    require holds(s, at, tokensCoded(tokens, lengths, distances) + symbolCoded(lengths, 256))
+    ensure symbols(s, at, lengths, distances, out, most)
+        == Ok(
+            Step(
+                decodeTokens(tokens, out),
+                at + len(tokensCoded(tokens, lengths, distances)) + lengths[256]
+            )
+        )
+    decreases len(tokens)
+    msbBitsLen(codeOf(lengths, 256), lengths[256])
+    assert len(symbolCoded(lengths, 256)) == lengths[256]
+    if len(tokens) == 0:
+        assert tokensCoded(tokens, lengths, distances) == []
+        assert holds(s, at, symbolCoded(lengths, 256))
+        symbolRead(lengths, s, at, 256)
+        assert symbol(lengths, s, at) == Ok(Found(256, at + lengths[256]))
+        symbolsEobStep(s, at, lengths, distances, out, most, at + lengths[256])
+        assert decodeTokens(tokens, out) == out
+        assert at + len(tokensCoded(tokens, lengths, distances)) + lengths[256] == at + lengths[256]
+        return
+    t = tokens[0]
+    rest = tokens[1:]
+    assert tokensCoded(tokens, lengths, distances)
+        == tokenCoded(t, lengths, distances) + tokensCoded(rest, lengths, distances)
+    tailRest = tokensCoded(rest, lengths, distances) + symbolCoded(lengths, 256)
+    assert len(tailRest) == len(tokensCoded(rest, lengths, distances)) + lengths[256]
+    catAssoc3(
+        tokenCoded(t, lengths, distances),
+        tokensCoded(rest, lengths, distances),
+        symbolCoded(lengths, 256)
+    )
+    assert tokensCoded(tokens, lengths, distances) + symbolCoded(lengths, 256)
+        == tokenCoded(t, lengths, distances) + tailRest
+    assert holds(s, at, tokenCoded(t, lengths, distances) + tailRest)
+    assert all(tokenOk(u) and tokenKnown(u, lengths, distances) for u in rest):
+        assert tokenOk(u) and tokenKnown(u, lengths, distances)
+    assert all(tokenOk(u) for u in rest):
+        assert tokenOk(u)
+    tokensLenGe0(rest)
+    assert tokensLen(rest) >= 0
+    match t:
+        case Lit(byte):
+            assert tokenOk(t) and tokenKnown(t, lengths, distances)
+            assert 0 <= byte and byte < 256
+            assert known(lengths, byte)
+            L = lengths[byte]
+            assert 1 <= L and L <= longest
+            head = symbolCoded(lengths, byte)
+            msbBitsLen(codeOf(lengths, byte), L)
+            assert len(head) == L
+            assert tokenCoded(t, lengths, distances) == head
+            assert len(tokenCoded(t, lengths, distances)) == L
+            assert holds(s, at, head + tailRest)
+            holdsTake(s, at, head, tailRest)
+            assert holds(s, at, head)
+            symbolRead(lengths, s, at, byte)
+            assert symbol(lengths, s, at) == Ok(Found(byte, at + L))
+            assert at + L > at
+            assert tokensFit(tokens, len(out)) == (tokenOk(t) and tokensFit(rest, len(out) + 1))
+            assert tokensLen(tokens) == 1 + tokensLen(rest)
+            assert len(out) < most
+            symbolsLitStep(s, at, lengths, distances, out, most, byte, at + L)
+            out2 = out + [byte]
+            assert len(out2) == len(out) + 1
+            assert tokensFit(rest, len(out2))
+            assert len(out2) + tokensLen(rest) <= most
+            holdsDrop(s, at, head, tailRest)
+            assert holds(s, at + L, tailRest)
+            tokensRead(s, at + L, rest, lengths, distances, out2, most)
+            assert symbols(s, at + L, lengths, distances, out2, most)
+                == Ok(
+                    Step(
+                        decodeTokens(rest, out2),
+                        at + L + len(tokensCoded(rest, lengths, distances)) + lengths[256]
+                    )
+                )
+            assert decodeTokens(tokens, out) == decodeTokens(rest, out2)
+            assert len(tokensCoded(tokens, lengths, distances))
+                == L + len(tokensCoded(rest, lengths, distances))
+            assert at + L + len(tailRest)
+                == at + len(tokensCoded(tokens, lengths, distances)) + lengths[256]
+        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
+            assert tokenOk(t) and tokenKnown(t, lengths, distances)
+            assert 3 <= n and n <= 258 and 1 <= distance and distance <= 32768
+            assert 257 <= symbol and symbol <= 285
+            assert known(lengths, symbol) and known(distances, far)
+            assert lm == lengthMore(symbol)
+            assert lengthBase(symbol) <= n and n < lengthBase(symbol) + bits.two(lm)
+            assert extra == n - lengthBase(symbol) and 0 <= extra and extra < bits.two(lm)
+            assert 0 <= far and far <= 29
+            assert dm == distanceMore(far)
+            assert distanceBase(far) <= distance and distance < distanceBase(far) + bits.two(dm)
+            assert dextra == distance - distanceBase(far) and 0 <= dextra and dextra < bits.two(dm)
+            L1 = lengths[symbol]
+            LD = distances[far]
+            assert 1 <= L1 and L1 <= longest and 1 <= LD and LD <= longest
+            head1 = symbolCoded(lengths, symbol)
+            bits2 = lsbBits(extra, lm)
+            head3 = symbolCoded(distances, far)
+            bits4 = lsbBits(dextra, dm)
+            msbBitsLen(codeOf(lengths, symbol), L1)
+            lsbBitsLen(extra, lm)
+            msbBitsLen(codeOf(distances, far), LD)
+            lsbBitsLen(dextra, dm)
+            assert len(head1) == L1 and len(bits2) == lm and len(head3) == LD and len(bits4) == dm
+            assert tokenCoded(t, lengths, distances) == ((head1 + bits2) + head3) + bits4
+            assert len(head1 + bits2) == L1 + lm
+            assert len((head1 + bits2) + head3) == L1 + lm + LD
+            assert len(tokenCoded(t, lengths, distances)) == L1 + lm + LD + dm
+            rest2 = bits2 + (head3 + (bits4 + tailRest))
+            rest3 = head3 + (bits4 + tailRest)
+            rest4 = bits4 + tailRest
+            catAssoc3((head1 + bits2) + head3, bits4, tailRest)
+            catAssoc3(head1 + bits2, head3, rest4)
+            catAssoc3(head1, bits2, rest3)
+            assert tokenCoded(t, lengths, distances) + tailRest == head1 + rest2
+            assert holds(s, at, head1 + rest2)
+            holdsTake(s, at, head1, rest2)
+            assert holds(s, at, head1)
+            holdsDrop(s, at, head1, rest2)
+            assert holds(s, at + L1, rest2)
+            holdsTake(s, at + L1, bits2, rest3)
+            assert holds(s, at + L1, bits2)
+            holdsDrop(s, at + L1, bits2, rest3)
+            assert holds(s, at + L1 + lm, rest3)
+            holdsTake(s, at + L1 + lm, head3, rest4)
+            assert holds(s, at + L1 + lm, head3)
+            holdsDrop(s, at + L1 + lm, head3, rest4)
+            assert holds(s, at + L1 + lm + LD, rest4)
+            holdsTake(s, at + L1 + lm + LD, bits4, tailRest)
+            assert holds(s, at + L1 + lm + LD, bits4)
+            holdsDrop(s, at + L1 + lm + LD, bits4, tailRest)
+            assert holds(s, at + L1 + lm + LD + dm, tailRest)
+            symbolRead(lengths, s, at, symbol)
+            assert symbol(lengths, s, at) == Ok(Found(symbol, at + L1))
+            next = at + L1
+            assert next > at
+            assert next + lm == next + lengthMore(symbol)
+            assert next + lm <= 8 * len(s)
+            bitsOfList(s, bits2, next, 0, lm)
+            lsbBitsValue(extra, lm)
+            assert bits(s, next, lm) == listBits(bits2, 0, lm)
+            assert listBits(bits2, 0, lm) == extra % bits.two(lm)
+            bits.divided(extra, bits.two(lm), 0, extra)
+            assert extra % bits.two(lm) == extra
+            assert lengthBase(symbol) + bits(s, next, lm) == n
+            after = next + lm
+            assert after == at + L1 + lm
+            assert after + LD <= 8 * len(s)
+            symbolRead(distances, s, after, far)
+            assert symbol(distances, s, after) == Ok(Found(far, after + LD))
+            more = after + LD
+            assert more == at + L1 + lm + LD
+            assert more + dm == at + L1 + lm + LD + dm
+            assert more + dm <= 8 * len(s)
+            bitsOfList(s, bits4, more, 0, dm)
+            lsbBitsValue(dextra, dm)
+            assert bits(s, more, dm) == listBits(bits4, 0, dm)
+            assert listBits(bits4, 0, dm) == dextra % bits.two(dm)
+            bits.divided(dextra, bits.two(dm), 0, dextra)
+            assert dextra % bits.two(dm) == dextra
+            assert distanceBase(far) + bits(s, more, dm) == distance
+            end = more + dm
+            assert end == at + L1 + lm + LD + dm
+            assert end > at
+            assert tokensFit(tokens, len(out))
+                == (tokenOk(t) and distance <= len(out) and tokensFit(rest, len(out) + n))
+            assert distance <= len(out)
+            assert tokensLen(tokens) == n + tokensLen(rest)
+            assert len(out) + n <= most
+            symbolsCopyStep(
+                s, at, lengths, distances, out, most, symbol, next, far, more, n, distance, end
+            )
+            assert symbols(s, at, lengths, distances, out, most)
+                == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+            out2 = copied(out, distance, n)
+            copiedLen(out, distance, n)
+            assert len(out2) == len(out) + n
+            assert tokensFit(rest, len(out2))
+            assert len(out2) + tokensLen(rest) <= most
+            tokensRead(s, end, rest, lengths, distances, out2, most)
+            assert symbols(s, end, lengths, distances, out2, most)
+                == Ok(
+                    Step(
+                        decodeTokens(rest, out2),
+                        end + len(tokensCoded(rest, lengths, distances)) + lengths[256]
+                    )
+                )
+            assert decodeTokens(tokens, out) == decodeTokens(rest, out2)
+            assert len(tokensCoded(tokens, lengths, distances))
+                == L1 + lm + LD + dm + len(tokensCoded(rest, lengths, distances))
+            assert end + len(tailRest)
+                == at + len(tokensCoded(tokens, lengths, distances)) + lengths[256]
+
+# Codes that symbolFrom can tell apart.
+fn isPrefix(sizes: List[int]) -> bool:
+    return 0 < len(sizes) <= 1000
+        and all(0 <= size <= longest for size in sizes)
+        and left(sizes, longest) is Some
+
+fn known(sizes: List[int], sym: int) -> bool:
+    return 0 <= sym < len(sizes) and 1 <= sizes[sym] <= longest
+
+fn tokenKnown(t: Token, lengths: List[int], distances: List[int]) -> bool:
+    match t:
+        case Lit(byte):
+            return known(lengths, byte)
+        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
+            return known(lengths, symbol) and known(distances, far)
+
+# How data is written with any two codes. The bits of a whole block are a list
+# that only proofs know, and `holds` says that a stream has them somewhere.
+
+fn holds(s: Bytes, at: int, bits: List[int]) -> bool:
+    return 0 <= at
+        and at + len(bits) <= 8 * len(s)
+        and all(bit(s, at + j) == bits[j] for j in range(len(bits)))
+
+fn tokensCoded(tokens: List[Token], lengths: List[int], distances: List[int]) -> List[int]:
+    decreases len(tokens)
+    if len(tokens) == 0:
+        return []
+    return tokenCoded(tokens[0], lengths, distances) + tokensCoded(tokens[1:], lengths, distances)
+
+fn symbolCoded(sizes: List[int], sym: int) -> List[int]:
+    return msbBits(codeOf(sizes, sym), sizes[sym])
+
+# The number that the symbol has as its code.
+fn codeOf(sizes: List[int], sym: int) -> int:
+    return firstCode(sizes, sizes[sym]) + count(sizes, sizes[sym], sym)
+
+proof symbolRead(sizes: List[int], s: Bytes, at: int, sym: int):
+    require isPrefix(sizes) and known(sizes, sym)
+    require holds(s, at, symbolCoded(sizes, sym))
+    ensure symbol(sizes, s, at) == Ok(Found(sym, at + sizes[sym]))
+    size = sizes[sym]
+    assert 0 <= sym and sym < len(sizes)
+    assert 1 <= size and size <= longest
+    msbBitsLen(codeOf(sizes, sym), size)
+    assert len(symbolCoded(sizes, sym)) == size
+    assert 0 <= at and at + size <= 8 * len(s)
+    firsts = [firstCode(sizes, t) for t in range(longest + 2)]
+    assert len(firsts) == longest + 2
+    assert all(firsts[t] == firstCode(sizes, t) for t in range(1, longest + 2))
+    c = codeOf(sizes, sym)
+    assert c == firstCode(sizes, size) + count(sizes, size, sym)
+    countLtHowMany(sizes, size, sym)
+    firstCodeBound(sizes, size)
+    firstCodeWithin(sizes, size)
+    assert 0 <= count(sizes, size, sym) and count(sizes, size, sym) < howMany(sizes, size)
+    assert 0 <= firstCode(sizes, size)
+    assert c < bits.two(size)
+    assert firsts[size] <= c and c < firsts[size] + howMany(sizes, size)
+    nthFromCount(sizes, size, 0, sym)
+    nthAtSame(sizes, size, sym)
+    assert nth(sizes, size, c - firsts[size], 0) == sym
+    msbBitsLen(c, size)
+    assert len(symbolCoded(sizes, sym)) == size
+    assert all(bit(s, at + j) == msbBits(c, size)[j] for j in range(size)):
+        assert bit(s, at + j) == symbolCoded(sizes, sym)[j]
+    symbolFromCanon(sizes, firsts, s, at, c, sym, size, 1)
+    assert c // bits.two(size) == 0:
+        bits.divided(c, bits.two(size), 0, c)
+    assert 2 * (c // bits.two(size)) == 0
+    assert symbolFrom(sizes, s, at, 1, 0, 0) == Ok(Found(sym, at + size))
+    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
+
+proof countLtHowMany(sizes: List[int], size: int, i: int):
+    require 0 <= i and i < len(sizes) and sizes[i] == size
+    ensure count(sizes, size, i) < howMany(sizes, size)
+    assert count(sizes, size, i + 1) == count(sizes, size, i) + 1
+    countMonotone(sizes, size, i + 1, len(sizes))
+    assert howMany(sizes, size) == count(sizes, size, len(sizes))
+
+proof countMonotone(sizes: List[int], size: int, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(sizes)
+    ensure count(sizes, size, a) <= count(sizes, size, b)
+    decreases b - a
+    if a < b:
+        countMonotone(sizes, size, a, b - 1)
+        assert count(sizes, size, b)
+            == count(sizes, size, b - 1) + (1 if sizes[b - 1] == size else 0)
+        assert count(sizes, size, b - 1) <= count(sizes, size, b)
+
+proof firstCodeWithin(sizes: List[int], size: int):
+    require isPrefix(sizes)
+    require 1 <= size and size <= longest
+    ensure firstCode(sizes, size) + howMany(sizes, size) <= bits.two(size)
+    leftValue(sizes, size)
+    firstCodeBound(sizes, size)
+    assert left(sizes, size) is Some
+    assert left(sizes, size).value >= 0
+    assert left(sizes, size).value == bits.two(size) - firstCode(sizes, size) - howMany(sizes, size)
+    assert firstCode(sizes, size) >= 0
+    assert howMany(sizes, size) >= 0
+    assert bits.two(size) - firstCode(sizes, size) - howMany(sizes, size) >= 0
+
+proof leftValue(sizes: List[int], size: int):
+    require 1 <= size and size <= longest
+    require left(sizes, longest) is Some
+    ensure left(sizes, size) is Some
+    ensure left(sizes, size).value == bits.two(size) - firstCode(sizes, size) - howMany(sizes, size)
+    decreases size
+    leftSome(sizes, size, longest)
+    if size == 1:
+        assert bits.two(0) == 1
+        assert bits.two(1) == 2
+        assert firstCode(sizes, 1) == 0
+        assert left(sizes, 0) == Some(1)
+        now = 2 * 1 - howMany(sizes, 1)
+        if now < 0:
+            assert left(sizes, 1) is None
+            assert false
+        assert left(sizes, 1) == Some(now)
+    else:
+        assert 2 <= size
+        leftValue(sizes, size - 1)
+        assert left(sizes, size - 1) is Some
+        assert left(sizes, size - 1).value
+            == bits.two(size - 1) - firstCode(sizes, size - 1) - howMany(sizes, size - 1)
+        now = 2 * left(sizes, size - 1).value - howMany(sizes, size)
+        if now < 0:
+            assert left(sizes, size) is None
+            assert false
+        assert left(sizes, size) == Some(now)
+        bits.twoAdds(1, size - 1)
+        assert bits.two(size) == 2 * bits.two(size - 1)
+        assert firstCode(sizes, size) == 2 * (firstCode(sizes, size - 1) + howMany(sizes, size - 1))
+        assert now == bits.two(size) - firstCode(sizes, size) - howMany(sizes, size)
+
+proof leftSome(sizes: List[int], size: int, more: int):
+    require 1 <= size and size <= more
+    require left(sizes, more) is Some
+    ensure left(sizes, size) is Some
+    if left(sizes, size) is None:
+        leftNone(sizes, size, more)
+        assert false
+
+proof nthAtSame(sizes: List[int], size: int, i: int):
+    require 0 <= i and i < len(sizes) and sizes[i] == size
+    ensure nth(sizes, size, 0, i) == i
+    assert nth(sizes, size, 0, i) == i
+
+fn tokenCoded(t: Token, lengths: List[int], distances: List[int]) -> List[int]:
+    match t:
+        case Lit(byte):
+            return symbolCoded(lengths, byte)
+        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
+            return symbolCoded(lengths, symbol)
+                + lsbBits(extra, lm)
+                + symbolCoded(distances, far)
+                + lsbBits(dextra, dm)
+
+proof holdsTake(s: Bytes, at: int, a: List[int], b: List[int]):
+    require holds(s, at, a + b)
+    ensure holds(s, at, a)
+    assert 0 <= at
+    assert len(a + b) == len(a) + len(b)
+    assert at + len(a) + len(b) <= 8 * len(s)
+    assert at + len(a) <= 8 * len(s)
+    assert all(bit(s, at + j) == a[j] for j in range(len(a))):
+        assert 0 <= j and j < len(a + b)
+        assert bit(s, at + j) == (a + b)[j]
+        concatLeftAt(a, b, j)
+    assert holds(s, at, a)
+
+proof holdsDrop(s: Bytes, at: int, a: List[int], b: List[int]):
+    require holds(s, at, a + b)
+    ensure holds(s, at + len(a), b)
+    assert 0 <= at + len(a)
+    assert len(a + b) == len(a) + len(b)
+    assert at + len(a) + len(b) <= 8 * len(s)
+    assert all(bit(s, at + len(a) + j) == b[j] for j in range(len(b))):
+        assert 0 <= len(a) + j and len(a) + j < len(a + b)
+        assert bit(s, at + len(a) + j) == (a + b)[len(a) + j]
+        concatAt(a, b, j)
+    assert holds(s, at + len(a), b)
+
+# The codes of all symbols, each with its bits turned around, because a code
+# begins with its highest bit and a number with its lowest.
+fn turnedCodes(sizes: List[int]) -> List[int]:
+    require isPrefix(sizes)
+    ensure len(result) == len(sizes)
+    ensure all(
+        result[i] == revBits(codeOf(sizes, i), sizes[i]) for i in range(len(sizes)) if sizes[i] > 0
+    )
+    ensure all(0 <= result[i] and result[i] < 65536 for i in range(len(sizes)))
+    mut counts: List[int] = []
+    mut nexts: List[int] = []
+    counts.reserve(longest + 2)
+    nexts.reserve(longest + 2)
+    for j in range(longest + 2):
+        invariant len(counts) == j and len(nexts) == j
+        invariant all(counts[t] == 0 and nexts[t] == 0 for t in range(j))
+        counts.push(0)
+        nexts.push(0)
+    assert all(counts[s] == count(sizes, s, 0) for s in range(longest + 1)):
+        assert counts[s] == 0
+        assert count(sizes, s, 0) == 0
+    for i in range(len(sizes)):
+        invariant len(counts) == longest + 2 and len(nexts) == longest + 2
+        invariant all(counts[s] == count(sizes, s, i) for s in range(longest + 1))
+        invariant all(0 <= sizes[j] <= longest for j in range(len(sizes)))
+        size = sizes[i]
+        assert 0 <= size and size <= longest
+        assert counts[size] == count(sizes, size, i)
+        assert 0 <= count(sizes, size, i) and count(sizes, size, i) <= i
+        assert 0 <= counts[size] and counts[size] <= len(sizes) and len(sizes) <= 1000
+        counts[size] += 1
+        assert all(counts[s] == count(sizes, s, i + 1) for s in range(longest + 1)):
+            if s == size:
+                assert count(sizes, s, i + 1) == count(sizes, s, i) + 1
+            else:
+                assert count(sizes, s, i + 1) == count(sizes, s, i)
+    assert all(counts[s] == howMany(sizes, s) for s in range(1, longest + 1)):
+        assert counts[s] == count(sizes, s, len(sizes))
+    assert firstCode(sizes, 1) == 0
+    assert nexts[1] == firstCode(sizes, 1)
+    for s in range(1, longest + 1):
+        invariant len(counts) == longest + 2 and len(nexts) == longest + 2
+        invariant all(nexts[j] == firstCode(sizes, j) for j in range(1, s + 1))
+        invariant all(counts[j] == howMany(sizes, j) for j in range(1, longest + 1))
+        proof:
+            firstCodeBound(sizes, s)
+            bits.twoFits(s)
+        assert 0 <= counts[s] and counts[s] <= 1000
+        assert 0 <= nexts[s] and nexts[s] <= 1000 * 0x10000
+        nexts[s + 1] = 2 * (nexts[s] + counts[s])
+        assert firstCode(sizes, s + 1) == 2 * (firstCode(sizes, s) + howMany(sizes, s))
+        assert nexts[s + 1] == firstCode(sizes, s + 1)
+    assert all(nexts[s] == firstCode(sizes, s) for s in range(1, longest + 2))
+    assert len(nexts) == longest + 2
+    mut codes: List[int] = []
+    codes.reserve(len(sizes))
+    for i in range(len(sizes)):
+        invariant len(codes) == i
+        invariant len(nexts) == longest + 2 and len(counts) == longest + 2
+        invariant all(
+            codes[j] == revBits(codeOf(sizes, j), sizes[j]) for j in range(i) if sizes[j] > 0
+        )
+        invariant all(0 <= codes[j] and codes[j] < 65536 for j in range(i))
+        invariant all(
+            nexts[s] == firstCode(sizes, s) + count(sizes, s, i) for s in range(1, longest + 1)
+        )
+        invariant all(0 <= sizes[j] <= longest for j in range(len(sizes)))
+        size = sizes[i]
+        assert 0 <= size and size <= longest
+        proof:
+            oldNexts = nexts
+        if size > 0:
+            proof:
+                countLtHowMany(sizes, size, i)
+                firstCodeBound(sizes, size)
+                firstCodeWithin(sizes, size)
+                bits.twoFits(size)
+                assert 0 <= nexts[size] and nexts[size] < bits.two(size)
+                assert nexts[size] == codeOf(sizes, i)
+                assert nexts[size] <= 1000 * 0x10000
+            codes.push(reverseFast(nexts[size], size))
+            assert codes[i] == revBits(codeOf(sizes, i), sizes[i])
+            nexts[size] += 1
+            assert nexts == set(oldNexts, size, oldNexts[size] + 1)
+        else:
+            codes.push(0)
+            assert not (sizes[i] > 0)
+        assert all(
+            nexts[s] == firstCode(sizes, s) + count(sizes, s, i + 1) for s in range(1, longest + 1)
+        ):
+            if size > 0:
+                setGet(oldNexts, size, oldNexts[size] + 1, s)
+            else:
+                assert nexts == oldNexts
+            if s == size:
+                assert nexts[s] == oldNexts[size] + 1
+                assert oldNexts[s] == firstCode(sizes, s) + count(sizes, s, i)
+                assert count(sizes, s, i + 1) == count(sizes, s, i) + 1
+            else:
+                assert nexts[s] == oldNexts[s]
+                assert oldNexts[s] == firstCode(sizes, s) + count(sizes, s, i)
+                assert count(sizes, s, i + 1) == count(sizes, s, i)
+    return codes
+
+proof setGet(xs: List[int], i: int, v: int, j: int):
+    require 0 <= i and i < len(xs) and 0 <= j and j < len(xs)
+    ensure set(xs, i, v)[j] == (v if j == i else xs[j])
+    pass

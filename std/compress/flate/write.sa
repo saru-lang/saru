@@ -1,315 +1,237 @@
 use std.math.bits
 
-proof bitOfByte(s: Bytes, i: int, k: int):
-    require 0 <= i < len(s) and 0 <= k and k < 8
-    ensure bit(s, 8 * i + k) == s[i] // (1 << k) % 2
-    assert (8 * i + k) // 8 == i and (8 * i + k) % 8 == k
+# A block that was written: how, and which part of the data from which bit on.
+type Piece(plan: Plan, tokens: List[Token], start: int, end: int, at: int)
+
+# A symbol, and what its more bits say.
+type Encoded(symbol: int, extra: int, bits: int)
+
+impl write(data: Bytes) -> Bytes:
+    n = len(data)
+    if n == 0:
+        return "\x03\x00".own()
+    mut head = places()
+    mut before = places()
+    mut packed: List[u32] = []
+    mut out: Bytes = []
+    out.reserve(n // 2 + 64)
+    mut last: u64 = 0
+    mut count = 0
+    mut start = 0
+    proof:
+        mut pieces: List[Piece] = []
+        rowLen(out, last, count)
+    while start < n:
+        invariant 0 <= start <= n
+        invariant len(head) == 32768 and len(before) == 32768
+        invariant isRow(out, last, count) and len(out) <= 1100000 * start
+        invariant inRow(pieces, data)
+        invariant start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
+        invariant row(out, last, count) == piecesCoded(pieces, len(pieces), data)
+        decreases n - start
+        end = findTokens(data, start, mut head, mut before, mut packed)
+        plan = planFor(packed, end - start)
+        final = 1 if end == n else 0
+        proof:
+            at = 8 * len(out) + count
+            rowLen(out, last, count)
+            p = Piece(plan, tokensOf(packed), start, end, at)
+            assert planOk(p.plan, p.tokens, p.end - p.start)
+            assert all(tokenOk(t) for t in p.tokens):
+                tokensUnpackedOk(packed)
+            assert tokensFit(p.tokens, p.start) and tokensLen(p.tokens) == p.end - p.start
+            assert decodeTokens(p.tokens, data[:p.start]) == data[:p.end]
+            assert pieceOk(p, data)
+            inRowMore(pieces, p, data)
+            was = pieces
+        putBlock(mut out, mut last, mut count, plan, packed, data, start, end, final)
+        proof:
+            pieces = was + [p]
+            assert pieceCoded(p, data)
+                == blockCoded(plan, tokensOf(packed), data[start:end], final, at)
+        start = end
+    proof:
+        rowLen(out, last, count)
+    close(mut out, mut last, mut count)
+    proof:
+        piecesRead(out, pieces, 0, data)
+        assert data[:0] == ""
+    return out
+
+fn places() -> List[u32]:
+    ensure len(result) == 32768
+    mut out: List[u32] = []
+    out.reserve(32768)
+    for i in range(32768):
+        invariant len(out) == i
+        out.push(0)
+    return out
+
+# The pieces follow each other in the data and in the bits.
+fn inRow(pieces: List[Piece], data: Bytes) -> bool:
+    return all(pieceOk(p, data) for p in pieces)
+        and all(pieces[i].at == len(piecesCoded(pieces, i, data)) for i in range(len(pieces)))
+        and all(pieces[i].start == (0 if i == 0 else pieces[i - 1].end) for i in range(len(pieces)))
+
+fn piecesCoded(pieces: List[Piece], k: int, data: Bytes) -> List[int]:
+    decreases k
+    return [] if k <= 0 else piecesCoded(pieces, k - 1, data) + pieceCoded(pieces[k - 1], data)
+
+proof tokensUnpackedOk(packed: List[int]):
+    require all(isPacked(p) for p in packed)
+    ensure all(tokenOk(t) for t in tokensOf(packed))
+    assert all(tokenOk(tokensOf(packed)[i]) for i in range(len(packed))):
+        p = packed[i]
+        assert isPacked(p) and tokensOf(packed)[i] == unpacked(p)
+        if p >= 256:
+            copyOfOk((p - 0x800000) // 0x8000 + 3, p % 0x8000 + 1)
+
+# Each block can be read, whatever the others are.
+fn pieceOk(p: Piece, data: Bytes) -> bool:
+    return 0 <= p.start < p.end <= len(data)
+        and 0 <= p.at
+        and planOk(p.plan, p.tokens, p.end - p.start)
+        and all(tokenOk(t) for t in p.tokens)
+        and tokensFit(p.tokens, p.start)
+        and tokensLen(p.tokens) == p.end - p.start
+        and decodeTokens(p.tokens, data[:p.start]) == data[:p.end]
+
+proof inRowMore(pieces: List[Piece], p: Piece, data: Bytes):
+    require inRow(pieces, data) and pieceOk(p, data)
+    require p.at == len(piecesCoded(pieces, len(pieces), data))
+    require p.start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
+    ensure inRow(pieces + [p], data)
+    ensure piecesCoded(pieces + [p], len(pieces) + 1, data)
+        == piecesCoded(pieces, len(pieces), data) + pieceCoded(p, data)
+    more = pieces + [p]
+    piecesCodedMore(pieces, p, len(pieces), data)
+    assert more[len(pieces)] == p
+    assert all(pieceOk(q, data) for q in more)
+    assert all(more[i].at == len(piecesCoded(more, i, data)) for i in range(len(more))):
+        piecesCodedMore(pieces, p, i, data)
+        if i < len(pieces):
+            assert more[i] == pieces[i]
+    assert all(more[i].start == (0 if i == 0 else more[i - 1].end) for i in range(len(more))):
+        if i < len(pieces):
+            assert more[i] == pieces[i]
+        if i > 0:
+            assert more[i - 1] == pieces[i - 1]
+
+proof piecesCodedMore(pieces: List[Piece], p: Piece, k: int, data: Bytes):
+    require 0 <= k <= len(pieces)
+    ensure piecesCoded(pieces + [p], k, data) == piecesCoded(pieces, k, data)
+    decreases k
+    if k > 0:
+        piecesCodedMore(pieces, p, k - 1, data)
+        assert (pieces + [p])[k - 1] == pieces[k - 1]
+
+fn pieceCoded(p: Piece, data: Bytes) -> List[int]:
+    return blockCoded(p.plan, p.tokens, data[p.start:p.end], 1 if p.end == len(data) else 0, p.at)
+
+proof piecesRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
+    require inRow(pieces, data)
+        and 0 <= i < len(pieces)
+        and pieces[len(pieces) - 1].end == len(data)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in data)
+    require row(s, 0, 0)
+        == piecesCoded(pieces, len(pieces), data)
+            + lsbBits(0, missing(len(piecesCoded(pieces, len(pieces), data))))
+    ensure blocks(s, pieces[i].at, data[:pieces[i].start], len(data)) == Ok(Whole(data, len(s)))
+    decreases len(pieces) - i
+    p = pieces[i]
+    k = len(pieces)
+    assert pieceOk(p, data)
+    whole = piecesCoded(pieces, k, data)
+    pieceHolds(s, pieces, i, k, data, lsbBits(0, missing(len(whole))))
+    piece = data[p.start:p.end]
+    sliceAdd(data, p.start, p.end)
+    last = 1 if p.end == len(data) else 0
+    blockRead(p.plan, p.tokens, piece, last, s, p.at, data[:p.start], len(data))
+    blockCodedLen(p.plan, p.tokens, piece, last, p.at)
+    next = p.at + len(pieceCoded(p, data))
+    assert block(s, p.at, data[:p.start], len(data)) == Ok(Step(data[:p.end], next))
+    assert piecesCoded(pieces, i + 1, data) == piecesCoded(pieces, i, data) + pieceCoded(p, data)
+    assert next == len(piecesCoded(pieces, i + 1, data))
+    if i == k - 1:
+        assert last == 1 and bit(s, p.at) == 1
+        lsbBitsLen(0, missing(len(whole)))
+        rowLen(s, 0, 0)
+        assert 8 * len(s) == next + missing(next)
+        assert (next + 7) // 8 == len(s)
+        assert data[:p.end] == data
+        assert blocks(s, p.at, data[:p.start], len(data)) == Ok(Whole(data, len(s)))
+    else:
+        piecesGrow(pieces, i, k - 1, data)
+        assert p.end < len(data)
+        assert last == 0 and bit(s, p.at) == 0
+        piecesRead(s, pieces, i + 1, data)
+        assert pieces[i + 1].at == next and pieces[i + 1].start == p.end
+        assert blocks(s, p.at, data[:p.start], len(data))
+            == blocks(s, next, data[:p.end], len(data))
+
+# The stream has the bits of each piece where the piece says.
+proof pieceHolds(s: Bytes, pieces: List[Piece], i: int, k: int, data: Bytes, after: List[int]):
+    require 0 <= i < k <= len(pieces) and all(0 <= b < 256 for b in s)
+    require row(s, 0, 0) == piecesCoded(pieces, k, data) + after
+    ensure holds(s, len(piecesCoded(pieces, i, data)), pieceCoded(pieces[i], data))
+    decreases k
+    last = pieceCoded(pieces[k - 1], data)
+    assert piecesCoded(pieces, k, data) == piecesCoded(pieces, k - 1, data) + last
+    if i == k - 1:
+        rowHolds(s, piecesCoded(pieces, i, data), last, after)
+    else:
+        catAssoc3(piecesCoded(pieces, k - 1, data), last, after)
+        pieceHolds(s, pieces, i, k - 1, data, last + after)
+
+proof catAssoc3(a: List[int], b: List[int], c: List[int]):
+    ensure (a + b) + c == a + (b + c)
+    pass
 
 proof sliceAdd(data: Bytes, a: int, b: int):
     require 0 <= a and a <= b and b <= len(data)
     ensure data[:a] + data[a:b] == data[:b]
     pass
 
+proof blockCodedLen(plan: Plan, tokens: List[Token], piece: Bytes, last: int, at: int):
+    ensure len(blockCoded(plan, tokens, piece, last, at)) >= 3
+    lsbBitsLen(last, 1)
+    lsbBitsLen(0, 2)
+    lsbBitsLen(1, 2)
+    lsbBitsLen(2, 2)
+
+proof piecesGrow(pieces: List[Piece], i: int, k: int, data: Bytes):
+    require inRow(pieces, data) and 0 <= i < k < len(pieces)
+    ensure pieces[i].end < pieces[k].end
+    decreases k - i
+    assert pieceOk(pieces[k], data)
+    assert pieces[k].start == pieces[k - 1].end
+    if i < k - 1:
+        piecesGrow(pieces, i, k - 1, data)
+
 proof sliceOne(data: Bytes, pos: int):
     require 0 <= pos and pos < len(data)
     ensure data[pos:pos + 1] == [data[pos]]
     pass
 
-proof revBitsZero(width: int):
-    require 0 <= width
-    ensure revBits(0, width) == 0
-    decreases width
-    if width > 0:
-        revBitsZero(width - 1)
-        assert 0 % bits.two(width - 1) == 0
+proof twoBig():
+    ensure bits.two(8) == 256
+    ensure bits.two(16) == 65536
+    twoVals()
+    bits.twoAdds(8, 8)
+    assert bits.two(16) == bits.two(8) * bits.two(8)
 
-proof listAtEq(a: List[int], b: List[int], k: int):
-    require a == b and 0 <= k and k < len(a)
-    ensure a[k] == b[k]
-    pass
-
-impl write(data: Bytes) -> Bytes:
-    n = len(data)
-    mut head: List[int] = []
-    head.reserve(4096)
-    for i in range(4096):
-        invariant len(head) == i
-        head.push(0)
-    mut out: Bytes = []
-    out.reserve(n + 16)
-    mut acc = 0
-    mut nbits = 0
-    proof:
-        mut tokens: List[Token] = []
-        mut gbits: List[int] = []
-        twoSmall()
-        hOut = out
-        hAcc = acc
-        hNb = nbits
-        hBits = gbits
-    emitBits(mut out, mut acc, mut nbits, 3, 3)
-    proof:
-        gbits = gbits + lsbBits(3, 3)
-        emitBitsGhost(hOut, out, hAcc, acc, hNb, nbits, hBits, gbits, 3, 3)
-        assert gbits == lsbBits(3, 3)
-        assert headerBits() == lsbBits(3, 3)
-        assert tokensBits(tokens) == []
-        catEmptyList(headerBits())
-    assert headerBits() + [] == headerBits()
-    assert gbits == headerBits() + tokensBits(tokens)
-    assert len(gbits) == 8 * len(out) + nbits
-    assert all(streamBit(out, acc, nbits, k) == gbits[k] for k in range(len(gbits)))
-    mut pos = 0
-    while pos < n:
-        invariant 0 <= pos and pos <= n
-        invariant len(head) == 4096
-        invariant decodeTokens(tokens, "") == data[:pos]
-        invariant tokensLen(tokens) == pos
-        invariant tokensFit(tokens, 0)
-        invariant all(tokenOk(t) for t in tokens)
-        invariant gbits == headerBits() + tokensBits(tokens)
-        invariant len(gbits) == 8 * len(out) + nbits
-        invariant 0 <= nbits and nbits < 8
-        invariant 0 <= acc and acc < bits.two(nbits)
-        invariant all(streamBit(out, acc, nbits, k) == gbits[k] for k in range(len(gbits)))
-        invariant len(out) <= 6 * pos + 1
-        decreases n - pos
-        rem = n - pos
-        mut did = false
-        if rem >= 3:
-            h = ((data[pos] * 251 + data[pos + 1]) * 251 + data[pos + 2]) % 4096
-            assert 0 <= h and h < 4096
-            cand = head[h]
-            head[h] = pos
-            if cand >= 0:
-                dist = pos - cand
-                if 1 <= dist and dist <= 32768 and data[cand] == data[pos] and data[cand + 1] == data[pos + 1] and data[cand + 2] == data[pos + 2]:
-                    mut maxL = rem
-                    if rem > 258:
-                        maxL = 258
-                    mut L = 3
-                    assert L == 3
-                    assert all(data[cand + k] == data[pos + k] for k in range(L)):
-                        assert k < 3
-                        if k == 0:
-                            assert data[cand + k] == data[pos + k]
-                        elif k == 1:
-                            assert data[cand + k] == data[pos + k]
-                        else:
-                            assert k == 2
-                            assert data[cand + k] == data[pos + k]
-                    while L < maxL and data[cand + L] == data[pos + L]:
-                        invariant 3 <= L and L <= maxL
-                        invariant all(data[cand + k] == data[pos + k] for k in range(L))
-                        decreases maxL - L
-                        assert all(data[cand + k] == data[pos + k] for k in range(L + 1)):
-                            if k < L:
-                                assert data[cand + k] == data[pos + k]
-                            else:
-                                assert k == L
-                                assert data[cand + k] == data[pos + k]
-                        L += 1
-                        assert all(data[cand + k] == data[pos + k] for k in range(L))
-                    first = lengthEncoded(L)
-                    if first is Some:
-                        le = first.value
-                        second = distanceEncoded(dist)
-                        if second is Some:
-                            de = second.value
-                            proof:
-                                oldTokens = tokens
-                                oldBits = gbits
-                                tok = Copy(L, dist, le.symbol, le.extra, le.bits, de.symbol, de.extra, de.bits)
-                                copyTokenOk(L, dist, le.symbol, le.extra, le.bits, de.symbol, de.extra, de.bits)
-                                assert tokenOk(tok)
-                                assert 1 <= dist and dist <= pos
-                                assert cand == pos - dist
-                                assert all(data[pos - dist + k] == data[pos + k] for k in range(L)):
-                                    assert data[pos - dist + k] == data[cand + k]
-                                    assert data[cand + k] == data[pos + k]
-                                copiedFromData(data, pos, dist, L)
-                                decodeTokensAppend(oldTokens, tok, "")
-                                assert decodeTokens(oldTokens + [tok], "") == stepDecode(tok, decodeTokens(oldTokens, ""))
-                                assert stepDecode(tok, decodeTokens(oldTokens, "")) == copied(data[:pos], dist, L)
-                                assert copied(data[:pos], dist, L) == data[:pos + L]
-                                assert decodeTokens(oldTokens + [tok], "") == data[:pos + L]
-                                tokensFitAppend(oldTokens, tok, 0)
-                                assert tokenFits(tok, 0 + tokensLen(oldTokens))
-                                assert tokensFit(oldTokens + [tok], 0)
-                                tokensOkAppend(oldTokens, tok)
-                                assert all(tokenOk(t) for t in oldTokens + [tok])
-                                tokensLenAppend(oldTokens, tok)
-                                assert tokensLen(oldTokens + [tok]) == pos + L
-                                tokensBitsAppend(oldTokens, tok)
-                            assert tokensBits(oldTokens + [tok]) == tokensBits(oldTokens) + tokenBits(tok)
-                            L1 = fixedLenFast(le.symbol)
-                            code1 = fixedCodeFast(le.symbol)
-                            stream1 = reverseFast(code1, L1)
-                            proof:
-                                revBitsBound(code1, L1)
-                                assert 0 <= stream1 and stream1 < bits.two(L1)
-                                e1Out = out
-                                e1Acc = acc
-                                e1Nb = nbits
-                                e1Bits = gbits
-                            e1Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, stream1, L1)
-                            assert len(out) <= e1Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(stream1, L1)
-                                emitBitsGhost(e1Out, out, e1Acc, acc, e1Nb, nbits, e1Bits, gbits, stream1, L1)
-                                lsbBitsRev(code1, L1)
-                                assert lsbBits(stream1, L1) == msbBits(code1, L1)
-                                e2Out = out
-                                e2Acc = acc
-                                e2Nb = nbits
-                                e2Bits = gbits
-                            e2Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, le.extra, le.bits)
-                            assert len(out) <= e2Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(le.extra, le.bits)
-                                emitBitsGhost(e2Out, out, e2Acc, acc, e2Nb, nbits, e2Bits, gbits, le.extra, le.bits)
-                                twoVals()
-                            assert de.symbol < bits.two(5)
-                            stream3 = reverseFast(de.symbol, 5)
-                            proof:
-                                revBitsBound(de.symbol, 5)
-                                assert 0 <= stream3 and stream3 < bits.two(5)
-                                e3Out = out
-                                e3Acc = acc
-                                e3Nb = nbits
-                                e3Bits = gbits
-                            e3Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, stream3, 5)
-                            assert len(out) <= e3Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(stream3, 5)
-                                emitBitsGhost(e3Out, out, e3Acc, acc, e3Nb, nbits, e3Bits, gbits, stream3, 5)
-                                lsbBitsRev(de.symbol, 5)
-                                assert lsbBits(stream3, 5) == msbBits(de.symbol, 5)
-                                e4Out = out
-                                e4Acc = acc
-                                e4Nb = nbits
-                                e4Bits = gbits
-                            e4Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, de.extra, de.bits)
-                            assert len(out) <= e4Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(de.extra, de.bits)
-                                emitBitsGhost(e4Out, out, e4Acc, acc, e4Nb, nbits, e4Bits, gbits, de.extra, de.bits)
-                                tokens = oldTokens + [tok]
-                                assert tokenBits(tok) == ((msbBits(code1, L1) + lsbBits(le.extra, le.bits)) + msbBits(de.symbol, 5)) + lsbBits(de.extra, de.bits)
-                                assert gbits == oldBits + tokenBits(tok)
-                                catAssoc3(headerBits(), tokensBits(oldTokens), tokenBits(tok))
-                            assert gbits == headerBits() + tokensBits(tokens)
-                            assert len(out) <= 6 * (pos + L) + 1
-                            pos += L
-                            did = true
-        if not did:
-            proof:
-                oldTokens = tokens
-                oldBits = gbits
-            byte = data[pos]
-            proof:
-                tok = Lit(byte)
-                litTokenOk(byte)
-                assert tokenOk(tok)
-                tokensFitAppend(oldTokens, tok, 0)
-                assert tokenFits(tok, 0 + tokensLen(oldTokens))
-                assert tokensFit(oldTokens + [tok], 0)
-                tokensOkAppend(oldTokens, tok)
-                assert all(tokenOk(t) for t in oldTokens + [tok])
-                tokensLenAppend(oldTokens, tok)
-                assert tokensLen(oldTokens + [tok]) == pos + 1
-                tokensBitsAppend(oldTokens, tok)
-            assert tokensBits(oldTokens + [tok]) == tokensBits(oldTokens) + tokenBits(tok)
-            L = fixedLenFast(byte)
-            code = fixedCodeFast(byte)
-            stream = reverseFast(code, L)
-            proof:
-                revBitsBound(code, L)
-                assert 0 <= stream and stream < bits.two(L)
-                f1Out = out
-                f1Acc = acc
-                f1Nb = nbits
-                f1Bits = gbits
-            f1Len = len(out)
-            emitBits(mut out, mut acc, mut nbits, stream, L)
-            assert len(out) <= f1Len + 2
-            proof:
-                gbits = gbits + lsbBits(stream, L)
-                emitBitsGhost(f1Out, out, f1Acc, acc, f1Nb, nbits, f1Bits, gbits, stream, L)
-                lsbBitsRev(code, L)
-                assert lsbBits(stream, L) == msbBits(code, L)
-                tokens = oldTokens + [tok]
-                assert tokenBits(tok) == msbBits(code, L)
-                assert gbits == oldBits + tokenBits(tok)
-                catAssoc3(headerBits(), tokensBits(oldTokens), tokenBits(tok))
-                assert gbits == headerBits() + tokensBits(tokens)
-                sliceOne(data, pos)
-                assert data[pos:pos + 1] == [byte]
-                sliceAdd(data, pos, pos + 1)
-                assert data[:pos] + [byte] == data[:pos + 1]
-                decodeTokensAppend(oldTokens, tok, "")
-            assert decodeTokens(oldTokens + [tok], "") == stepDecode(tok, decodeTokens(oldTokens, ""))
-            assert stepDecode(tok, decodeTokens(oldTokens, "")) == data[:pos] + [byte]
-            assert decodeTokens(oldTokens + [tok], "") == data[:pos + 1]
-            assert len(out) <= 6 * (pos + 1) + 1
-            pos += 1
-    assert pos == n
-    assert decodeTokens(tokens, "") == data[:n]
-    assert data[:n] == data
-    assert tokensLen(tokens) == n
-    proof:
-        twoVals()
-        twoBig()
-        revBitsZero(7)
-    eobStream = reverseFast(0, 7)
-    assert eobStream == 0
-    proof:
-        zOut = out
-        zAcc = acc
-        zNb = nbits
-        zBits = gbits
-    zLen = len(out)
-    emitBits(mut out, mut acc, mut nbits, 0, 7)
-    assert len(out) <= zLen + 2
-    proof:
-        gbits = gbits + lsbBits(0, 7)
-        emitBitsGhost(zOut, out, zAcc, acc, zNb, nbits, zBits, gbits, 0, 7)
-        assert eobBits() == msbBits(0, 7)
-        lsbBitsRev(0, 7)
-        assert lsbBits(0, 7) == eobBits()
-        catAssoc3(headerBits(), tokensBits(tokens), eobBits())
-        assert gbits == headerBits() + (tokensBits(tokens) + eobBits())
-        assert len(gbits) == 3 + len(tokensBits(tokens)) + 7
-        wOut = out
-        wAcc = acc
-        wNb = nbits
-        wBits = gbits
-    flushEnd(mut out, mut acc, mut nbits)
-    assert len(out) == (len(wBits) + 7) // 8
-    assert len(out) == (3 + len(tokensBits(tokens)) + 7 + 7) // 8
-    assert all(streamBit(out, 0, 0, k) == wBits[k] for k in range(len(wBits)))
-    assert all(bit(out, k) == (headerBits() + (tokensBits(tokens) + eobBits()))[k] for k in range(3 + len(tokensBits(tokens)) + 7)):
-        assert k < len(wBits)
-        assert streamBit(out, 0, 0, k) == wBits[k]
-        assert k < 8 * len(out)
-        assert streamBit(out, 0, 0, k) == bit(out, k)
-        assert wBits == headerBits() + (tokensBits(tokens) + eobBits())
-        listAtEq(wBits, headerBits() + (tokensBits(tokens) + eobBits()), k)
-        assert bit(out, k) == (headerBits() + (tokensBits(tokens) + eobBits()))[k]
-    proof:
-        fixedTokensBlock(out, tokens)
-    assert blocks(out, 0, "", tokensLen(tokens)) == Ok(Whole(decodeTokens(tokens, ""), len(out)))
-    assert blocks(out, 0, "", len(data)) == Ok(Whole(data, len(out)))
-    return out
-
-fn streamBit(s: Bytes, acc: int, nbits: int, k: int) -> int:
-    if k < 8 * len(s):
-        return bit(s, k)
-    return (acc // bits.two(k - 8 * len(s))) % 2
+proof combinedBound(acc: int, value: int, oldNbits: int, width: int):
+    require 0 <= oldNbits and 0 <= width
+    require 0 <= acc and acc < bits.two(oldNbits)
+    require 0 <= value and value < bits.two(width)
+    ensure 0 <= acc + value * bits.two(oldNbits)
+        and acc + value * bits.two(oldNbits) < bits.two(oldNbits + width)
+    bits.twoAdds(oldNbits, width)
+    assert bits.two(oldNbits + width) == bits.two(oldNbits) * bits.two(width)
+    assert acc + value * bits.two(oldNbits) < bits.two(oldNbits) + value * bits.two(oldNbits)
+    assert bits.two(oldNbits) + value * bits.two(oldNbits) == (value + 1) * bits.two(oldNbits)
+    assert value + 1 <= bits.two(width)
+    assert (value + 1) * bits.two(oldNbits) <= bits.two(width) * bits.two(oldNbits)
 
 proof divPowerAdd(x: int, a: int, b: int):
     require x >= 0 and a >= 0 and b >= 0
@@ -330,99 +252,6 @@ proof divPowerAdd(x: int, a: int, b: int):
     assert x // da == db * q + r // da
     bits.divided(x // da, db, q, r // da)
 
-proof modTwoAny(a: int, b: int):
-    require 0 <= b
-    ensure (2 * a + b) % 2 == b % 2
-    q = b // 2
-    r = b % 2
-    assert b == 2 * q + r and 0 <= r and r < 2
-    bits.divided(b, 2, q, r)
-    assert b % 2 == r
-    assert 2 * a + b == 2 * (a + q) + r
-    modTwoSum(a + q, r)
-    assert (2 * a + b) % 2 == r
-
-proof lowByteBit(x: int, k: int):
-    require x >= 0 and 0 <= k and k < 8
-    ensure ((x % 256) // bits.two(k)) % 2 == (x // bits.two(k)) % 2
-    bits.twoAdds(8, 0)
-    assert bits.two(8) == 256
-    q = x // 256
-    r = x % 256
-    assert x == 256 * q + r and 0 <= r and r < 256
-    bits.twoAdds(k, 8 - k)
-    assert 256 == bits.two(k) * bits.two(8 - k)
-    d = bits.two(k)
-    assert x == d * (bits.two(8 - k) * q) + r
-    bits.divided(x, d, bits.two(8 - k) * q + r // d, r % d)
-    assert x // d == bits.two(8 - k) * q + r // d
-    assert 0 <= r // d and r // d < bits.two(8 - k)
-    bits.divided(r, d, r // d, r % d)
-    bits.twoAdds(1, 7 - k)
-    assert bits.two(8 - k) == 2 * bits.two(7 - k)
-    assert bits.two(8 - k) * q == 2 * (bits.two(7 - k) * q)
-    modTwoAny(bits.two(7 - k) * q, r // d)
-    assert (x // d) % 2 == (r // d) % 2
-
-proof combinedSplit(acc: int, value: int, oldNbits: int, width: int, k: int):
-    require 0 <= oldNbits and 0 <= width
-    require 0 <= acc and acc < bits.two(oldNbits)
-    require 0 <= value and value < bits.two(width)
-    require 0 <= k and k < oldNbits + width
-    ensure ((acc + value * bits.two(oldNbits)) // bits.two(k)) % 2 ==
-        ((acc // bits.two(k)) % 2 if k < oldNbits else (value // bits.two(k - oldNbits)) % 2)
-    if k < oldNbits:
-        bits.twoAdds(k, oldNbits - k)
-        assert bits.two(oldNbits) == bits.two(k) * bits.two(oldNbits - k)
-        d = bits.two(k)
-        q = value * bits.two(oldNbits - k)
-        assert acc + value * bits.two(oldNbits) == d * (acc // d + q) + acc % d
-        bits.divided(acc + value * bits.two(oldNbits), d, acc // d + q, acc % d)
-        assert (acc + value * bits.two(oldNbits)) // d == acc // d + q
-        assert 1 <= oldNbits - k
-        bits.twoAdds(1, oldNbits - k - 1)
-        assert bits.two(oldNbits - k) == 2 * bits.two(oldNbits - k - 1)
-        assert q == 2 * (value * bits.two(oldNbits - k - 1))
-        modTwoAny(value * bits.two(oldNbits - k - 1), acc // d)
-        assert (acc // d + q) % 2 == (acc // d) % 2
-    else:
-        d = bits.two(oldNbits)
-        assert acc + value * d == d * value + acc and 0 <= acc and acc < d
-        bits.divided(acc + value * d, d, value, acc)
-        assert (acc + value * d) // d == value
-        divPowerAdd(acc + value * d, oldNbits, k - oldNbits)
-        assert oldNbits + (k - oldNbits) == k
-        assert ((acc + value * d) // d) // bits.two(k - oldNbits) == (acc + value * d) // bits.two(k)
-
-proof flushOneBit(oldOut: Bytes, newOut: Bytes, combined: int, j: int):
-    require combined >= 0
-    require newOut == oldOut + [combined % 256]
-    require 0 <= j and j < 8
-    ensure bit(newOut, 8 * len(oldOut) + j) == (combined // bits.two(j)) % 2
-    bitOfByte(newOut, len(oldOut), j)
-    lowByteBit(combined, j)
-    assert newOut[len(oldOut)] == combined % 256
-    assert newOut[len(oldOut)] // bits.two(j) % 2 == (combined % 256) // bits.two(j) % 2
-
-proof flushOneOld(oldOut: Bytes, newOut: Bytes, combined: int, k: int):
-    require combined >= 0
-    require newOut == oldOut + [combined % 256]
-    require 0 <= k and k < 8 * len(oldOut)
-    ensure bit(newOut, k) == bit(oldOut, k)
-    assert k < 8 * len(oldOut)
-    assert (k // 8) < len(oldOut)
-    bitOfByte(newOut, k // 8, k % 8)
-    bitOfByte(oldOut, k // 8, k % 8)
-    concatLeftAt(oldOut, [combined % 256], k // 8)
-    assert newOut[k // 8] == oldOut[k // 8]
-
-proof twoBig():
-    ensure bits.two(8) == 256
-    ensure bits.two(16) == 65536
-    twoVals()
-    bits.twoAdds(8, 8)
-    assert bits.two(16) == bits.two(8) * bits.two(8)
-
 proof divPowerLt(x: int, n: int, k: int):
     require 0 <= x and x < bits.two(n)
     require 0 <= k and k <= n
@@ -436,142 +265,22 @@ proof divPowerLt(x: int, n: int, k: int):
         assert bits.two(n) == d * bits.two(n - k)
         assert x >= d * bits.two(n - k)
 
-proof combinedBound(acc: int, value: int, oldNbits: int, width: int):
-    require 0 <= oldNbits and 0 <= width
-    require 0 <= acc and acc < bits.two(oldNbits)
-    require 0 <= value and value < bits.two(width)
-    ensure 0 <= acc + value * bits.two(oldNbits) and acc + value * bits.two(oldNbits) < bits.two(oldNbits + width)
-    bits.twoAdds(oldNbits, width)
-    assert bits.two(oldNbits + width) == bits.two(oldNbits) * bits.two(width)
-    assert acc + value * bits.two(oldNbits) < bits.two(oldNbits) + value * bits.two(oldNbits)
-    assert bits.two(oldNbits) + value * bits.two(oldNbits) == (value + 1) * bits.two(oldNbits)
-    assert value + 1 <= bits.two(width)
-    assert (value + 1) * bits.two(oldNbits) <= bits.two(width) * bits.two(oldNbits)
+proof bitOfByte(s: Bytes, i: int, k: int):
+    require 0 <= i < len(s) and 0 <= k and k < 8
+    ensure bit(s, 8 * i + k) == s[i] // (1 << k) % 2
+    assert (8 * i + k) // 8 == i and (8 * i + k) % 8 == k
 
-fn emitBits(mut out: Bytes, mut acc: int, mut nbits: int, value: int, width: int):
-    require 0 <= width and width <= 16
-    require 0 <= value and value < bits.two(width)
-    require 0 <= nbits and nbits < 8
-    require 0 <= acc and acc < bits.two(nbits)
-    require len(out) < 0x4000000000000000 and len(out) + 2 <= 0x4000000000000000
-    ensure nbits == (old(nbits) + width) % 8
-    ensure len(out) == len(old(out)) + (old(nbits) + width) // 8
-    ensure 0 <= acc and acc < bits.two(nbits)
-    ensure all(streamBit(out, acc, nbits, k) == streamBit(old(out), old(acc), old(nbits), k) for k in range(8 * len(old(out)) + old(nbits)))
-    ensure all(streamBit(out, acc, nbits, 8 * len(old(out)) + old(nbits) + j) == (value // bits.two(j)) % 2 for j in range(width))
-    proof:
-        bits.twoFits(width)
-        bits.twoFits(nbits)
-        twoBig()
-    assert bits.two(width) <= 0x10000
-    assert bits.two(nbits) <= 0x100
-    total = nbits + width
-    combined = acc + (value << nbits)
-    assert combined == old(acc) + value * bits.two(old(nbits))
-    proof:
-        oldout = old(out)
-        mid = oldout + [combined % 256]
-    mut c = combined
-    mut nb = total
-    mut pushed = 0
-    if nb >= 8:
-        out.push(c % 256)
-        c = c // 256
-        nb -= 8
-        pushed += 1
-        proof:
-            cBefore = c
-        if nb >= 8:
-            out.push(c % 256)
-            c = c // 256
-            nb -= 8
-            pushed += 1
-    acc = c
-    nbits = nb
-    assert pushed == (old(nbits) + width) // 8
-    assert nbits == (old(nbits) + width) % 8
-    assert len(out) == len(old(out)) + pushed
-    assert 0 <= nb and nb < 8
-    assert nb == total - 8 * pushed
-    proof:
-        combinedBound(old(acc), value, old(nbits), width)
-    assert combined < bits.two(total)
-    assert 8 * pushed <= total
-    if pushed == 0:
-        assert out == oldout
-        assert c == combined
-        assert c == combined // bits.two(0)
-    elif pushed == 1:
-        assert out == oldout + [combined % 256]
-        assert c == combined // 256
-        assert bits.two(8) == 256
-        assert c == combined // bits.two(8 * pushed)
-    else:
-        assert pushed == 2
-        assert out == oldout + [combined % 256] + [(combined // 256) % 256]
-        assert c == (combined // 256) // 256
-        proof:
-            divPowerAdd(combined, 8, 8)
-        assert bits.two(8 * pushed) == 65536
-        assert c == combined // bits.two(8 * pushed)
-    proof:
-        divPowerLt(combined, total, 8 * pushed)
-    assert 0 <= acc and acc < bits.two(nbits)
-    assert all(streamBit(out, acc, nbits, 8 * len(old(out)) + m) == (combined // bits.two(m)) % 2 for m in range(total)):
-        if m < 8 * pushed:
-            assert 8 * len(old(out)) + m < 8 * len(out)
-            assert streamBit(out, acc, nbits, 8 * len(old(out)) + m) == bit(out, 8 * len(old(out)) + m)
-            if pushed == 1:
-                flushOneBit(oldout, out, combined, m)
-            else:
-                if m < 8:
-                    flushOneOld(mid, out, combined // 256, 8 * len(oldout) + m)
-                    flushOneBit(oldout, mid, combined, m)
-                    assert bit(out, 8 * len(oldout) + m) == bit(mid, 8 * len(oldout) + m)
-                else:
-                    flushOneBit(mid, out, combined // 256, m - 8)
-                    divPowerAdd(combined, 8, m - 8)
-                    assert 8 + (m - 8) == m
-                    assert 8 * len(mid) + (m - 8) == 8 * len(oldout) + m
-        else:
-            assert 8 * len(old(out)) + m >= 8 * len(out)
-            assert streamBit(out, acc, nbits, 8 * len(old(out)) + m) == (acc // bits.two(8 * len(old(out)) + m - 8 * len(out))) % 2
-            assert 8 * len(old(out)) + m - 8 * len(out) == m - 8 * pushed
-            assert acc == combined // bits.two(8 * pushed)
-            divPowerAdd(combined, 8 * pushed, m - 8 * pushed)
-            assert 8 * pushed + (m - 8 * pushed) == m
-            assert (combined // bits.two(8 * pushed)) // bits.two(m - 8 * pushed) == combined // bits.two(m)
-    assert all(streamBit(out, acc, nbits, k) == streamBit(old(out), old(acc), old(nbits), k) for k in range(8 * len(old(out)) + old(nbits))):
-        if k < 8 * len(old(out)):
-            assert streamBit(old(out), old(acc), old(nbits), k) == bit(old(out), k)
-            assert streamBit(out, acc, nbits, k) == bit(out, k)
-            if pushed == 1:
-                flushOneOld(oldout, out, combined, k)
-            elif pushed == 2:
-                flushOneOld(mid, out, combined // 256, k)
-                flushOneOld(oldout, mid, combined, k)
-        else:
-            m = k - 8 * len(old(out))
-            assert 0 <= m and m < old(nbits)
-            assert streamBit(old(out), old(acc), old(nbits), k) == (old(acc) // bits.two(m)) % 2
-            assert streamBit(out, acc, nbits, k) == streamBit(out, acc, nbits, 8 * len(old(out)) + m)
-            assert streamBit(out, acc, nbits, 8 * len(old(out)) + m) == (combined // bits.two(m)) % 2
-            combinedSplit(old(acc), value, old(nbits), width, m)
-            assert (combined // bits.two(m)) % 2 == (old(acc) // bits.two(m)) % 2
-    assert all(streamBit(out, acc, nbits, 8 * len(old(out)) + old(nbits) + j) == (value // bits.two(j)) % 2 for j in range(width)):
-        m = old(nbits) + j
-        assert 0 <= m and m < total
-        assert streamBit(out, acc, nbits, 8 * len(old(out)) + old(nbits) + j) == streamBit(out, acc, nbits, 8 * len(old(out)) + m)
-        assert streamBit(out, acc, nbits, 8 * len(old(out)) + m) == (combined // bits.two(m)) % 2
-        combinedSplit(old(acc), value, old(nbits), width, m)
-        assert (combined // bits.two(m)) % 2 == (value // bits.two(m - old(nbits))) % 2
-        assert m - old(nbits) == j
-
-fn revBits(value: int, width: int) -> int:
-    decreases width
-    if width <= 0:
-        return 0
-    return 2 * revBits(value % bits.two(width - 1), width - 1) + (value // bits.two(width - 1)) % 2
+proof modTwoAny(a: int, b: int):
+    require 0 <= b
+    ensure (2 * a + b) % 2 == b % 2
+    q = b // 2
+    r = b % 2
+    assert b == 2 * q + r and 0 <= r and r < 2
+    bits.divided(b, 2, q, r)
+    assert b % 2 == r
+    assert 2 * a + b == 2 * (a + q) + r
+    modTwoSum(a + q, r)
+    assert (2 * a + b) % 2 == r
 
 fn fixedLenFast(sym: int) -> int:
     require 0 <= sym and sym < 288
@@ -585,36 +294,54 @@ fn fixedLenFast(sym: int) -> int:
         return 7
     return 8
 
-fn fixedCodeFast(sym: int) -> int:
-    require 0 <= sym and sym < 288
-    ensure result == fixedSymbolCode(sym)
-    ensure 0 <= result and result < bits.two(fixedSymbolLen(sym))
-    if sym < 144:
-        assert 48 + sym < 192
-        assert 192 <= bits.two(8)
-        return 48 + sym
-    if sym < 256:
-        assert 400 + sym - 144 < 512
-        assert 512 <= bits.two(9)
-        return 400 + sym - 144
-    if sym < 280:
-        assert sym - 256 < 24
-        assert 24 <= bits.two(7)
-        return sym - 256
-    assert 192 + sym - 280 < 200
-    assert 200 <= bits.two(8)
-    return 192 + sym - 280
+fn reverseFast(value: int, width: int) -> int:
+    require 0 <= value and value < bits.two(width)
+    require 0 <= width and width <= 16
+    ensure result == revBits(value, width)
+    ensure 0 <= result and result < bits.two(width)
+    mut r = 0
+    mut i = 0
+    while i < width:
+        invariant 0 <= i and i <= width
+        invariant r == revBits(value % bits.two(i), i)
+        invariant 0 <= r and r < bits.two(i)
+        decreases width - i
+        bit = (value >> i) % 2
+        assert bit == (value // bits.two(i)) % 2
+        proof:
+            modPowerStep(value, i)
+            assert revBits(value % bits.two(i + 1), i + 1)
+                == 2 * revBits((value % bits.two(i + 1)) % bits.two(i), i)
+                    + ((value % bits.two(i + 1)) // bits.two(i)) % 2
+            assert (value % bits.two(i + 1)) % bits.two(i) == value % bits.two(i)
+            assert (value % bits.two(i + 1)) // bits.two(i) == bit
+            revBitsSame((value % bits.two(i + 1)) % bits.two(i), value % bits.two(i), i)
+            assert revBits((value % bits.two(i + 1)) % bits.two(i), i)
+                == revBits(value % bits.two(i), i)
+            assert 0 <= bit and bit < 2
+            bits.divided((value % bits.two(i + 1)) // bits.two(i), 2, 0, bit)
+            assert ((value % bits.two(i + 1)) // bits.two(i)) % 2 == bit
+            assert revBits(value % bits.two(i + 1), i + 1)
+                == 2 * revBits(value % bits.two(i), i) + bit
+            bits.twoAdds(1, i)
+        assert bits.two(i + 1) == 2 * bits.two(i)
+        r = 2 * r + bit
+        i += 1
+    proof:
+        bits.divided(value, bits.two(width), 0, value)
+    assert value % bits.two(width) == value
+    return r
 
-proof revBitsGe0(value: int, width: int):
-    require 0 <= value
-    ensure revBits(value, width) >= 0
+fn revBits(value: int, width: int) -> int:
     decreases width
-    if width > 0:
-        revBitsGe0(value % bits.two(width - 1), width - 1)
+    if width <= 0:
+        return 0
+    return 2 * revBits(value % bits.two(width - 1), width - 1) + (value // bits.two(width - 1)) % 2
 
 proof modPowerStep(value: int, i: int):
     require 0 <= value and 0 <= i
-    ensure value % bits.two(i + 1) == value % bits.two(i) + ((value // bits.two(i)) % 2) * bits.two(i)
+    ensure value % bits.two(i + 1)
+        == value % bits.two(i) + ((value // bits.two(i)) % 2) * bits.two(i)
     ensure (value % bits.two(i + 1)) // bits.two(i) == (value // bits.two(i)) % 2
     ensure (value % bits.two(i + 1)) % bits.two(i) == value % bits.two(i)
     bits.twoAdds(1, i)
@@ -639,43 +366,33 @@ proof revBitsSame(a: int, b: int, width: int):
     ensure revBits(a, width) == revBits(b, width)
     pass
 
-fn reverseFast(value: int, width: int) -> int:
-    require 0 <= value and value < bits.two(width)
-    require 0 <= width and width <= 16
-    ensure result == revBits(value, width)
-    ensure 0 <= result and result < bits.two(width)
-    mut r = 0
-    mut i = 0
-    while i < width:
-        invariant 0 <= i and i <= width
-        invariant r == revBits(value % bits.two(i), i)
-        invariant 0 <= r and r < bits.two(i)
-        decreases width - i
-        bit = (value >> i) % 2
-        assert bit == (value // bits.two(i)) % 2
-        proof:
-            modPowerStep(value, i)
-            assert revBits(value % bits.two(i + 1), i + 1) == 2 * revBits((value % bits.two(i + 1)) % bits.two(i), i) + ((value % bits.two(i + 1)) // bits.two(i)) % 2
-            assert (value % bits.two(i + 1)) % bits.two(i) == value % bits.two(i)
-            assert (value % bits.two(i + 1)) // bits.two(i) == bit
-            revBitsSame((value % bits.two(i + 1)) % bits.two(i), value % bits.two(i), i)
-            assert revBits((value % bits.two(i + 1)) % bits.two(i), i) == revBits(value % bits.two(i), i)
-            assert 0 <= bit and bit < 2
-            bits.divided((value % bits.two(i + 1)) // bits.two(i), 2, 0, bit)
-            assert ((value % bits.two(i + 1)) // bits.two(i)) % 2 == bit
-            assert revBits(value % bits.two(i + 1), i + 1) == 2 * revBits(value % bits.two(i), i) + bit
-            bits.twoAdds(1, i)
-        assert bits.two(i + 1) == 2 * bits.two(i)
-        r = 2 * r + bit
-        i += 1
-    proof:
-        bits.divided(value, bits.two(width), 0, value)
-    assert value % bits.two(width) == value
-    return r
+proof lsbBitsRev(value: int, width: int):
+    require 0 <= value
+    ensure lsbBits(revBits(value, width), width) == msbBits(value, width)
+    decreases width
+    if width <= 0:
+        assert revBits(value, width) == 0
+    else:
+        lsbBitsRev(value % bits.two(width - 1), width - 1)
+        msbBitsTop(value, width)
+        top = (value // bits.two(width - 1)) % 2
+        low = value % bits.two(width - 1)
+        q = revBits(low, width - 1)
+        assert revBits(value, width) == 2 * q + top
+        assert lsbBits(2 * q + top, width)
+            == [(2 * q + top) % 2] + lsbBits((2 * q + top) // 2, width - 1)
+        modTwoSum(q, top)
+        assert (2 * q + top) % 2 == top
+        bits.divided(2 * q + top, 2, q, top)
+        assert (2 * q + top) // 2 == q
+        assert lsbBits(2 * q + top, width) == [top] + lsbBits(q, width - 1)
+        assert lsbBits(q, width - 1) == msbBits(low, width - 1)
+        assert msbBits(value, width) == [top] + msbBits(low, width - 1)
 
 proof msbBitsTop(value: int, width: int):
     require 0 <= value and 1 <= width
-    ensure msbBits(value, width) == [(value // bits.two(width - 1)) % 2] + msbBits(value % bits.two(width - 1), width - 1)
+    ensure msbBits(value, width)
+        == [(value // bits.two(width - 1)) % 2] + msbBits(value % bits.two(width - 1), width - 1)
     decreases width
     if width == 1:
         assert bits.two(0) == 1
@@ -699,80 +416,8 @@ proof msbBitsTop(value: int, width: int):
         assert msbBits(half, width - 1) == [(half // d) % 2] + msbBits(half % d, width - 2)
         assert msbBits(low, width - 1) == msbBits(half % d, width - 2) + [r2]
         assert msbBits(value, width) == msbBits(half, width - 1) + [r2]
-        assert msbBits(value, width) == [(value // bits.two(width - 1)) % 2] + msbBits(low, width - 1)
-
-proof lsbBitsRev(value: int, width: int):
-    require 0 <= value
-    ensure lsbBits(revBits(value, width), width) == msbBits(value, width)
-    decreases width
-    if width <= 0:
-        assert revBits(value, width) == 0
-    else:
-        lsbBitsRev(value % bits.two(width - 1), width - 1)
-        msbBitsTop(value, width)
-        top = (value // bits.two(width - 1)) % 2
-        low = value % bits.two(width - 1)
-        q = revBits(low, width - 1)
-        assert revBits(value, width) == 2 * q + top
-        assert lsbBits(2 * q + top, width) == [(2 * q + top) % 2] + lsbBits((2 * q + top) // 2, width - 1)
-        modTwoSum(q, top)
-        assert (2 * q + top) % 2 == top
-        bits.divided(2 * q + top, 2, q, top)
-        assert (2 * q + top) // 2 == q
-        assert lsbBits(2 * q + top, width) == [top] + lsbBits(q, width - 1)
-        assert lsbBits(q, width - 1) == msbBits(low, width - 1)
-        assert msbBits(value, width) == [top] + msbBits(low, width - 1)
-
-# A symbol, and what its more bits say.
-type Encoded(symbol: int, extra: int, bits: int)
-
-fn lengthEncoded(n: int) -> Option[Encoded]:
-    require 3 <= n and n <= 258
-    ensure result is None or (
-        257 <= result.value.symbol and result.value.symbol <= 285
-        and result.value.bits == lengthMore(result.value.symbol)
-        and lengthBase(result.value.symbol) <= n and n < lengthBase(result.value.symbol) + bits.two(result.value.bits)
-        and result.value.extra == n - lengthBase(result.value.symbol)
-        and 0 <= result.value.extra and result.value.extra < bits.two(result.value.bits)
-        and result.value.bits <= 16)
-    mut sym = 257
-    while sym <= 285:
-        invariant 257 <= sym and sym <= 286
-        decreases 286 - sym
-        base = lengthBaseFast(sym)
-        more = lengthMoreFast(sym)
-        max = base + (1 << more) - 1
-        assert max == base + bits.two(more) - 1
-        if n >= base and n <= max:
-            assert base == lengthBase(sym) and more == lengthMore(sym)
-            assert 0 <= n - base and n - base < bits.two(more)
-            return Some(Encoded(sym, n - base, more))
-        sym += 1
-    return None
-
-fn distanceEncoded(distance: int) -> Option[Encoded]:
-    require 1 <= distance and distance <= 32768
-    ensure result is None or (
-        0 <= result.value.symbol and result.value.symbol <= 29
-        and result.value.bits == distanceMore(result.value.symbol)
-        and distanceBase(result.value.symbol) <= distance and distance < distanceBase(result.value.symbol) + bits.two(result.value.bits)
-        and result.value.extra == distance - distanceBase(result.value.symbol)
-        and 0 <= result.value.extra and result.value.extra < bits.two(result.value.bits)
-        and result.value.bits <= 16)
-    mut far = 0
-    while far <= 29:
-        invariant 0 <= far and far <= 30
-        decreases 30 - far
-        base = distanceBaseFast(far)
-        more = distanceMoreFast(far)
-        max = base + (1 << more) - 1
-        assert max == base + bits.two(more) - 1
-        if distance >= base and distance <= max:
-            assert base == distanceBase(far) and more == distanceMore(far)
-            assert 0 <= distance - base and distance - base < bits.two(more)
-            return Some(Encoded(far, distance - base, more))
-        far += 1
-    return None
+        assert msbBits(value, width)
+            == [(value // bits.two(width - 1)) % 2] + msbBits(low, width - 1)
 
 proof revBitsBound(value: int, width: int):
     require 0 <= value and value < bits.two(width) and 0 <= width
@@ -789,38 +434,12 @@ proof revBitsBound(value: int, width: int):
         assert top == 0 or top == 1
         assert revBits(value, width) == 2 * revBits(value % bits.two(width - 1), width - 1) + top
 
-proof catAssoc3(a: List[int], b: List[int], c: List[int]):
-    ensure (a + b) + c == a + (b + c)
-    pass
-
-proof emitBitsGhost(oldOut: Bytes, newOut: Bytes, oldAcc: int, newAcc: int, oldNbits: int, newNbits: int, oldBits: List[int], newBits: List[int], value: int, width: int):
-    require 0 <= value and 0 <= width
-    require len(oldBits) == 8 * len(oldOut) + oldNbits
-    require all(streamBit(oldOut, oldAcc, oldNbits, k) == oldBits[k] for k in range(len(oldBits)))
-    require newBits == oldBits + lsbBits(value, width)
-    require len(newOut) == len(oldOut) + (oldNbits + width) // 8
-    require newNbits == (oldNbits + width) % 8
-    require all(streamBit(newOut, newAcc, newNbits, k) == streamBit(oldOut, oldAcc, oldNbits, k) for k in range(8 * len(oldOut) + oldNbits))
-    require all(streamBit(newOut, newAcc, newNbits, 8 * len(oldOut) + oldNbits + j) == (value // bits.two(j)) % 2 for j in range(width))
-    ensure len(newBits) == 8 * len(newOut) + newNbits
-    ensure all(streamBit(newOut, newAcc, newNbits, k) == newBits[k] for k in range(len(newBits)))
-    lsbBitsLen(value, width)
-    oldTotal = 8 * len(oldOut) + oldNbits
-    assert len(newBits) == oldTotal + width
-    assert len(newBits) == 8 * len(newOut) + newNbits
-    assert all(streamBit(newOut, newAcc, newNbits, k) == newBits[k] for k in range(len(newBits))):
-        if k < oldTotal:
-            assert streamBit(newOut, newAcc, newNbits, k) == streamBit(oldOut, oldAcc, oldNbits, k)
-            assert streamBit(oldOut, oldAcc, oldNbits, k) == oldBits[k]
-            assert newBits[k] == oldBits[k]
-        else:
-            j = k - oldTotal
-            assert 0 <= j and j < width
-            assert streamBit(newOut, newAcc, newNbits, k) == (value // bits.two(j)) % 2
-            concatAt(oldBits, lsbBits(value, width), j)
-            assert newBits[k] == lsbBits(value, width)[j]
-            lsbBitsAt(value, width, j)
-            assert lsbBits(value, width)[j] == (value // bits.two(j)) % 2
+proof revBitsGe0(value: int, width: int):
+    require 0 <= value
+    ensure revBits(value, width) >= 0
+    decreases width
+    if width > 0:
+        revBitsGe0(value % bits.two(width - 1), width - 1)
 
 proof copiedFromData(data: Bytes, pos: int, d: int, n: int):
     require 0 <= pos and 1 <= n and 1 <= d and d <= pos and pos + n <= len(data)
@@ -853,13 +472,6 @@ proof sliceLast(data: Bytes, pos: int, n: int):
     ensure data[pos:pos + n] == data[pos:pos + n - 1] + [data[pos + n - 1]]
     pass
 
-fn tokenLen(t: Token) -> int:
-    match t:
-        case Lit(byte):
-            return 1
-        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
-            return n
-
 proof tokensLenAppend(tokens: List[Token], t: Token):
     ensure tokensLen(tokens + [t]) == tokensLen(tokens) + tokenLen(t)
     decreases len(tokens)
@@ -870,12 +482,12 @@ proof tokensLenAppend(tokens: List[Token], t: Token):
         assert tokensLen(tokens + [t]) == tokenLen(tokens[0]) + tokensLen(tokens[1:] + [t])
         assert tokensLen(tokens) == tokenLen(tokens[0]) + tokensLen(tokens[1:])
 
-fn tokenFits(t: Token, start: int) -> bool:
+fn tokenLen(t: Token) -> int:
     match t:
         case Lit(byte):
-            return true
+            return 1
         case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
-            return distance <= start
+            return n
 
 proof tokensFitAppend(tokens: List[Token], t: Token, start: int):
     require tokensFit(tokens, start)
@@ -908,6 +520,13 @@ proof tokensFitAppend(tokens: List[Token], t: Token, start: int):
                 assert (tokens + [t])[1:] == tokens[1:] + [t]
                 assert tokensFit(tokens + [t], start)
 
+fn tokenFits(t: Token, start: int) -> bool:
+    match t:
+        case Lit(byte):
+            return true
+        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
+            return distance <= start
+
 proof tokensOkAppend(tokens: List[Token], t: Token):
     require all(tokenOk(u) for u in tokens)
     require tokenOk(t)
@@ -929,58 +548,6 @@ proof litTokenOk(byte: int):
     require 0 <= byte and byte < 256
     ensure tokenOk(Lit(byte))
     pass
-
-proof copyTokenOk(n: int, distance: int, symbol: int, extra: int, lm: int, far: int, dextra: int, dm: int):
-    require 3 <= n and n <= 258 and 1 <= distance and distance <= 32768
-    require 257 <= symbol and symbol <= 285
-    require lm == lengthMore(symbol)
-    require lengthBase(symbol) <= n and n < lengthBase(symbol) + bits.two(lm)
-    require extra == n - lengthBase(symbol) and 0 <= extra and extra < bits.two(lm)
-    require 0 <= far and far <= 29
-    require dm == distanceMore(far)
-    require distanceBase(far) <= distance and distance < distanceBase(far) + bits.two(dm)
-    require dextra == distance - distanceBase(far) and 0 <= dextra and dextra < bits.two(dm)
-    ensure tokenOk(Copy(n, distance, symbol, extra, lm, far, dextra, dm))
-    pass
-
-fn flushEnd(mut out: Bytes, mut acc: int, mut nbits: int):
-    require 0 <= nbits and nbits < 8
-    require 0 <= acc and acc < bits.two(nbits)
-    require len(out) < 0x4000000000000000
-    ensure nbits == 0 and acc == 0
-    ensure len(out) == len(old(out)) + (1 if old(nbits) > 0 else 0)
-    ensure len(out) == (8 * len(old(out)) + old(nbits) + 7) // 8
-    ensure all(streamBit(out, 0, 0, k) == streamBit(old(out), old(acc), old(nbits), k) for k in range(8 * len(old(out)) + old(nbits)))
-    if nbits > 0:
-        proof:
-            oldout = old(out)
-        out.push(acc % 256)
-        proof:
-            flushOneBit(oldout, out, acc, 0)
-        assert out == oldout + [acc % 256]
-        assert len(out) == len(oldout) + 1
-        assert all(streamBit(out, 0, 0, k) == streamBit(oldout, old(acc), old(nbits), k) for k in range(8 * len(oldout) + old(nbits))):
-            if k < 8 * len(oldout):
-                flushOneOld(oldout, out, acc, k)
-                assert streamBit(oldout, old(acc), old(nbits), k) == bit(oldout, k)
-                assert streamBit(out, 0, 0, k) == bit(out, k)
-            else:
-                m = k - 8 * len(oldout)
-                assert 0 <= m and m < old(nbits)
-                flushOneBit(oldout, out, acc, m)
-                assert streamBit(out, 0, 0, k) == bit(out, 8 * len(oldout) + m)
-                assert streamBit(oldout, old(acc), old(nbits), k) == (old(acc) // bits.two(m)) % 2
-                assert bit(out, 8 * len(oldout) + m) == (acc // bits.two(m)) % 2
-                assert acc == old(acc)
-    else:
-        assert out == old(out)
-        assert old(nbits) == 0
-        assert old(acc) == 0
-        assert all(streamBit(out, 0, 0, k) == streamBit(old(out), old(acc), old(nbits), k) for k in range(8 * len(old(out)) + old(nbits))):
-            assert streamBit(old(out), old(acc), old(nbits), k) == bit(old(out), k)
-            assert streamBit(out, 0, 0, k) == bit(out, k)
-    acc = 0
-    nbits = 0
 
 proof catEmptyList(a: List[int]):
     ensure a + [] == a
