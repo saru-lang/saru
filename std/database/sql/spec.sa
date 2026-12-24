@@ -1,0 +1,71 @@
+# Databases that speak SQL. A driver knows how to talk to one of them.
+#
+# Values go to the database beside the command and never within its text, so
+# nothing in them can be taken for a command.
+
+use std.database.sql.driver
+
+# most is how many connections there may be at once, and wait how many
+# milliseconds a task waits for one, and for each answer. One that was unused
+# for longer than idle, or is older than age, is not used again.
+type Limits(most: int, wait: int, idle: int, age: int):
+    invariant 0 < self.most and 0 < self.wait < 0x1000000000000 and 0 <= self.idle and 0 <= self.age
+
+# 10 connections, 30 seconds, 5 minutes and an hour.
+fn usual() -> Limits:
+    return Limits(10, 30000, 300000, 3600000)
+
+# The connections to a database. Tasks share it by lending it.
+type Pool[C: driver.Conn](address: Bytes, limits: Limits):
+    # Nothing is connected before it is needed.
+    fn new(address: Bytes, limits: Limits) -> Pool[C]:
+        ensure result == Pool[C](address, limits)
+
+    # A connection for one task alone. It goes back when the session is given
+    # up. Fails with Busy when none is free in time.
+    fn session(self) -> Result[Session[C], driver.Problem]:
+        ensure result is Ok or driver.possible(result.why)
+        ensure result is Err or not result.value.open
+
+    # These do one thing in a session of its own.
+
+    fn exec(self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+        ensure result is Ok or driver.possible(result.why)
+
+    # The first row, or None if there is none.
+    fn first(self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
+        ensure result is Ok or driver.possible(result.why)
+
+    # The first rows, at most so many.
+    fn rows(self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
+        ensure result is Ok or driver.possible(result.why)
+        ensure result is Err or len(result.value) <= most or len(result.value) == 0
+
+# open says whether a transaction is going on. What was not committed when the
+# session is given up is undone.
+type Session[C: driver.Conn](open: bool):
+    # Asks for rows. The result is the names of their columns, and next gives
+    # the rows. What is left of an earlier answer is given up.
+    fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+        ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
+
+    # Puts the next row in row. The result is false when there is none.
+    fn next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
+        ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
+
+    fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+        ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
+
+    fn begin(mut self, level: driver.Level, readOnly: bool) -> Result[Nothing, driver.Problem]:
+        require not self.open
+        ensure self.open == (result is Ok) and (result is Ok or driver.possible(result.why))
+
+    # The transaction is over even if this fails, and then nobody knows whether
+    # the database has kept it.
+    fn commit(mut self) -> Result[Nothing, driver.Problem]:
+        require self.open
+        ensure not self.open and (result is Ok or driver.possible(result.why))
+
+    fn rollback(mut self) -> Result[Nothing, driver.Problem]:
+        require self.open
+        ensure not self.open and (result is Ok or driver.possible(result.why))

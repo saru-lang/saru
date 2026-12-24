@@ -52,6 +52,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
+| `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give | |
 | `encoding/xml` | XML, read into nodes and written from them | XML namespaces |
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams | |
 | `io/fs` | Trees of files, wherever they are, and walking through them | |
@@ -96,7 +97,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
 3. Text: `text/template`, `html/template`.
-4. Data: `database/sql` with `database/sql/driver`, `encoding/json/jsontext`.
+4. Data: `encoding/json/jsontext`.
 5. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
 6. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 7. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.

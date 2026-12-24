@@ -1,0 +1,57 @@
+# What a module gives that knows how to talk to a kind of database.
+
+use std.errors
+
+# What a database holds in a place of a table. A number that is neither, such as
+# one with a fixed number of decimals, comes as Text. at is a time as time.now
+# gives it.
+type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: float)
+    | Text(value: Bytes) | Blob(value: Bytes) | Time(at: int)
+
+# How many rows a command changed, and the key that the database made for the
+# last new one, if it tells.
+type Done(rows: int, key: Option[int])
+
+# What a transaction sees of others that go on beside it.
+type Level = Usual | ReadCommitted | RepeatableRead | Serializable
+
+type Problem = Busy  # all connections are in use for too long
+    | Rejected(code: Bytes, text: Bytes)  # what the database says is wrong, and the connection is still good
+    | Lost(why: errors.Problem)  # the connection is of no more use
+
+fn possible(p: Problem) -> bool:
+    return not (p is Lost) or errors.possible(p.why)
+
+# A connection to a database, which does one thing after the other. A driver may
+# keep what it learnt of a command, so that the same text is faster next time.
+interface Conn:
+    # ms is how long each answer may take, that of the connecting included.
+    fn connect(address: Bytes, ms: int) -> Result[Self, Problem]:
+        require 0 < ms
+        ensure result is Ok or possible(result.why)
+
+    # Asks for rows. The result is the names of their columns, and next gives
+    # the rows. What is left of an earlier answer is given up.
+    fn query(mut self, command: Bytes, args: List[Value]) -> Result[List[Bytes], Problem]:
+        ensure result is Ok or possible(result.why)
+
+    # Puts the next row in row. The result is false when there is none.
+    fn next(mut self, mut row: List[Value]) -> Result[bool, Problem]:
+        ensure result is Ok or possible(result.why)
+
+    fn exec(mut self, command: Bytes, args: List[Value]) -> Result[Done, Problem]:
+        ensure result is Ok or possible(result.why)
+
+    fn begin(mut self, level: Level, readOnly: bool) -> Result[Nothing, Problem]:
+        ensure result is Ok or possible(result.why)
+
+    fn commit(mut self) -> Result[Nothing, Problem]:
+        ensure result is Ok or possible(result.why)
+
+    fn rollback(mut self) -> Result[Nothing, Problem]:
+        ensure result is Ok or possible(result.why)
+
+    # Gives up what is left of an answer. The result says whether the connection
+    # can serve somebody else.
+    fn reset(mut self) -> bool:
+        ensure true

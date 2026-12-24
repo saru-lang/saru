@@ -1,0 +1,165 @@
+use std.database.sql.driver
+use std.time
+
+# A connection that nobody uses, or the place of one that is gone.
+type Place[C: driver.Conn] = Free(conn: C, made: int, since: int) | Gone
+
+# Each place for a connection is a number in unmade at first. Once a session had
+# it, it is a message in ready. So connections are used again before others are
+# made.
+struct Pool[C: driver.Conn]:
+    address: Bytes
+    limits: Limits
+    back: Sender[Place[C]]
+    ready: Receiver[Place[C]]
+    unmade: Receiver[int]
+
+    self = Pool[C](self.address, self.limits)
+
+    impl new(address: Bytes, limits: Limits) -> Pool[C]:
+        back, ready = channel[Place[C]](limits.most)
+        fill, unmade = channel[int](limits.most)
+        for i in range(limits.most):
+            sent = fill.send(i)
+        return Pool[C](address.own(), limits, back, ready, unmade)
+
+    impl session(self) -> Result[Session[C], driver.Problem]:
+        match take self.ready.receive(0):
+            case Ok(place):
+                return self.fitted(place)
+            case Err(_):
+                pass
+        match self.unmade.receive(0):
+            case Ok(_):
+                return self.connected()
+            case Err(_):
+                pass
+        match take self.ready.receive(self.limits.wait):
+            case Ok(place):
+                return self.fitted(place)
+            case Err(_):
+                return Err(driver.Busy)
+
+    # A session with the connection at a place, or with a new one if that is too
+    # old.
+    fn fitted(self, take place: Place[C]) -> Result[Session[C], driver.Problem]:
+        ensure result is Ok or driver.possible(result.why)
+        ensure result is Err or not result.value.open
+        match take place:
+            case Free(conn, made, since):
+                now = time.now()
+                if now - self.limits.age <= made and now - self.limits.idle <= since:
+                    return Ok(Session.of(conn, made, self.back.twin()))
+            case Gone:
+                pass
+        return self.connected()
+
+    fn connected(self) -> Result[Session[C], driver.Problem]:
+        ensure result is Ok or driver.possible(result.why)
+        ensure result is Err or not result.value.open
+        match take C.connect(self.address, self.limits.wait):
+            case Ok(conn):
+                return Ok(Session.of(conn, time.now(), self.back.twin()))
+            case Err(why):
+                sent = self.back.send(Gone)
+                return Err(why)
+
+    impl exec(self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+        mut s = try self.session()
+        return s.exec(command, args)
+
+    impl first(self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
+        mut s = try self.session()
+        names = try s.query(command, args)
+        mut row: List[driver.Value] = []
+        there = try s.next(mut row)
+        if not there:
+            return Ok(None)
+        return Ok(Some(row))
+
+    impl rows(self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
+        mut s = try self.session()
+        names = try s.query(command, args)
+        mut out: List[List[driver.Value]] = []
+        while len(out) < most:
+            invariant len(out) <= most or len(out) == 0
+            decreases most - len(out)
+            mut row: List[driver.Value] = []
+            there = try s.next(mut row)
+            if not there:
+                return Ok(out)
+            out.push(row)
+        return Ok(out)
+
+# The connection is in a list so that the end can take it out. good says that it
+# still works.
+struct Session[C: driver.Conn]:
+    conn: List[C]
+    made: int
+    open: bool
+    good: bool
+    back: Sender[Place[C]]
+
+    self = Session[C](self.open)
+    invariant len(self.conn) == 1
+
+    impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+        r = self.conn[0].query(command, args)
+        self.good = self.good and not lost(r)
+        return r
+
+    impl next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
+        r = self.conn[0].next(mut row)
+        self.good = self.good and not lost(r)
+        return r
+
+    impl exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+        r = self.conn[0].exec(command, args)
+        self.good = self.good and not lost(r)
+        return r
+
+    impl begin(mut self, level: driver.Level, readOnly: bool) -> Result[Nothing, driver.Problem]:
+        r = self.conn[0].begin(level, readOnly)
+        self.good = self.good and not lost(r)
+        self.open = r is Ok
+        return r
+
+    impl commit(mut self) -> Result[Nothing, driver.Problem]:
+        r = self.conn[0].commit()
+        # Nobody knows what goes on in a connection whose transaction did not end.
+        self.good = self.good and r is Ok
+        self.open = false
+        return r
+
+    impl rollback(mut self) -> Result[Nothing, driver.Problem]:
+        r = self.conn[0].rollback()
+        self.good = self.good and r is Ok
+        self.open = false
+        return r
+
+    fn of(take conn: C, made: int, take back: Sender[Place[C]]) -> Session[C]:
+        ensure not result.open
+        return Session([conn], made, false, true, back)
+
+    fn drop(mut self):
+        mut conn = self.conn.pop()
+        mut good = self.good
+        if good and self.open:
+            r = conn.rollback()
+            good = r is Ok
+        if good:
+            good = conn.reset()
+        if good:
+            now = time.now()
+            sent = self.back.send(Free(conn, self.made, now))
+        else:
+            sent = self.back.send(Gone)
+
+# Whether the connection is of no more use.
+fn lost[T](r: Result[T, driver.Problem]) -> bool:
+    ensure true
+    match r:
+        case Err(why):
+            return why is Lost
+        case Ok(_):
+            return false
