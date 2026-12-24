@@ -1,0 +1,193 @@
+# Bits of a scan and the Huffman codes in them.
+
+type Bits(pos: int, acc: int, n: int, pad: int, over: bool)
+
+# The next bytes of a scan, of which n bits wait in acc. pad of them were made up
+# where the data ended, and over says that some of those were used.
+struct Bits:
+    pos: int
+    acc: u64
+    n: int
+    pad: int
+    over: bool
+
+    invariant 0 <= self.pos <= 0x1000000000000 and 0 <= self.n <= 64 and 0 <= self.pad <= self.n
+
+    # At least 57 bits wait afterwards.
+    fn fill(mut self, s: Bytes):
+        require len(s) < 0x1000000000000
+        ensure self.n >= 57 and self.over == old(self).over
+        if self.n <= 32 and self.pos + 4 <= len(s):
+            x = s[self.pos]
+            y = s[self.pos + 1]
+            z = s[self.pos + 2]
+            w = s[self.pos + 3]
+            if x != 0xff and y != 0xff and z != 0xff and w != 0xff:
+                four = x * 0x1000000 + y * 0x10000 + z * 0x100 + w
+                self.acc = (self.acc * 0x100000000 + four) % 0x10000000000000000
+                self.n += 32
+                self.pos += 4
+        while self.n <= 56:
+            invariant self.over == old(self).over
+            invariant 0 <= self.pos <= 0x1000000000000 and 0 <= self.pad <= self.n <= 64
+            decreases 64 - self.n
+            mut c = 0
+            mut made = 8
+            if self.pos < len(s):
+                x = s[self.pos]
+                if x != 0xff:
+                    c = x
+                    made = 0
+                    self.pos += 1
+                elif self.pos + 1 < len(s) and s[self.pos + 1] == 0:
+                    c = 0xff
+                    made = 0
+                    self.pos += 2
+            self.acc = (self.acc * 256 + c) % 0x10000000000000000
+            more = self.pad + made
+            self.n += 8
+            self.pad = more
+
+    # The next k bits, which are taken.
+    fn grab(mut self, k: int) -> v: int:
+        require 0 <= k <= 16 and k <= self.n
+        ensure 0 <= v < 0x10000 and self.n == old(self).n - k
+        if k == 0:
+            return 0
+        v = (self.acc >> (self.n - k)) & ((1 << k) - 1)
+        rest = self.n - k
+        if self.pad > rest:
+            self.pad = rest
+            self.over = true
+        self.n = rest
+        return v & 0xffff
+
+    # The next k bits of a scan.
+    fn bits(mut self, s: Bytes, k: int) -> v: int:
+        require len(s) < 0x1000000000000 and 0 <= k <= 16
+        ensure 0 <= v < 0x10000
+        if self.n < k:
+            self.fill(s)
+        return self.grab(k)
+
+    # The value of the next code, or -1 if the bits are no code. At least 16 bits
+    # wait afterwards.
+    fn symbol(mut self, s: Bytes, h: Huff) -> v: int:
+        require len(s) < 0x1000000000000
+        ensure -1 <= v < 256 and (v < 0 or self.n >= 16)
+        if self.n < 32:
+            self.fill(s)
+        e = h.look[(self.acc >> (self.n - 9)) & 511]
+        if e > 0:
+            skipped = self.grab((e >> 8) & 15)
+            return e & 255
+        for l in range(10, 17):
+            invariant 0 <= self.pos <= 0x1000000000000
+            invariant 0 <= self.pad <= self.n and 32 <= self.n <= 64
+            code = (self.acc >> (self.n - l)) & 0xffff & ((1 << l) - 1)
+            top = h.top[l]
+            if top > 0 and code < top:
+                skipped = self.grab(l)
+                return h.vals[(code + h.add[l]) & 255]
+        return -1
+
+    # Goes past the restart marker that the bits stopped at.
+    fn restarted(mut self, s: Bytes):
+        require len(s) < 0x1000000000000
+        self.n = self.pad if self.pad < 0 else 0
+        self.pad = 0
+        self.acc = 0
+        mut at = self.pos
+        while at + 1 < len(s):
+            invariant 0 <= at <= 0x1000000000000
+            decreases len(s) - at
+            if s[at] == 0xff and s[at + 1] != 0 and s[at + 1] != 0xff:
+                if 0xd0 <= s[at + 1] <= 0xd7:
+                    at += 2
+                break
+            at += 1
+        self.pos = at
+
+type Huff(look: List[int], vals: Bytes, top: List[int], add: Bytes)
+
+# A table of codes. look gives for the next 9 bits 256 times the length of the
+# code plus its value, or 0 where the code is longer. Codes of length i are below
+# top[i], and add[i] leads from a code to its place in vals.
+struct Huff:
+    look: List[int]
+    vals: Bytes
+    top: List[int]
+    add: Bytes
+
+    invariant len(self.look) == 512 and len(self.vals) == 256
+    invariant len(self.top) == 17 and len(self.add) == 17
+
+fn noCodes() -> Huff:
+    return Huff(zeros(512), filled(256, 0), zeros(17), filled(17, 0))
+
+fn zeros(n: int) -> out: List[int]:
+    require 0 <= n
+    ensure len(out) == n and all(v == 0 for v in out)
+    mut out: List[int] = []
+    out.reserve(n)
+    for i in range(n):
+        invariant len(out) == i and all(v == 0 for v in out)
+        out.push(0)
+    return out
+
+fn filled(n: int, c: u8) -> out: Bytes:
+    require 0 <= n
+    ensure len(out) == n
+    mut out: Bytes = []
+    out.reserve(n)
+    for i in range(n):
+        invariant len(out) == i
+        out.push(c)
+    return out
+
+# The table that 16 counts and the values after them give.
+fn codes(counts: Bytes, values: Bytes) -> Option[Huff]:
+    require len(counts) == 16 and len(values) <= 256
+    mut look = zeros(512)
+    mut vals = filled(256, 0)
+    mut top = zeros(17)
+    mut add = filled(17, 0)
+    for i in range(len(values)):
+        invariant len(vals) == 256
+        vals[i] = values[i]
+    mut code = 0
+    mut k = 0
+    for l in range(1, 17):
+        invariant len(look) == 512 and len(vals) == 256 and len(top) == 17 and len(add) == 17
+        invariant 0 <= code <= 0x20000 and 0 <= k <= 256
+        add[l] = (k - code) & 255
+        many = counts[l - 1]
+        for j in range(many):
+            invariant len(look) == 512 and 0 <= code <= 0x20000 + j and 0 <= k <= 256
+            if k >= len(values):
+                return None
+            if l <= 9 and code < (1 << l):
+                wide = 1 << (9 - l)
+                first = code * wide
+                for i in range(wide):
+                    invariant len(look) == 512
+                    if 0 <= first + i < 512:
+                        look[first + i] = l * 256 + vals[k & 255]
+            code += 1
+            k += 1
+        if code > (1 << l):
+            return None
+        top[l] = code
+        code = code * 2
+    return Some(Huff(look, vals, top, add))
+
+# The number that k bits stand for.
+fn extend(v: int, k: int) -> x: int:
+    require 0 <= v < 0x10000 and 0 <= k <= 16
+    ensure -0x20000 <= x <= 0x20000
+    if k == 0:
+        return 0
+    full = 1 << k
+    proof:
+        assert 0 <= full <= 0x10000
+    return v - full + 1 if v < (full >> 1) else v

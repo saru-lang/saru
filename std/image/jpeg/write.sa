@@ -1,0 +1,329 @@
+use std.encoding.binary
+use std.image
+
+type Sink(out: Bytes, acc: int, n: int)
+
+# Bits of a scan that is written. n of them wait in acc.
+struct Sink:
+    out: Bytes
+    acc: u64
+    n: int
+
+    invariant 0 <= self.n < 8
+
+    fn put(mut self, code: int, size: int):
+        require 0 <= size <= 16 and 0 <= code < 0x10000
+        self.acc = (self.acc << size) % 0x10000000000000000 | code
+        mut n = self.n + size
+        while n >= 8:
+            invariant 0 <= n <= 23
+            decreases n
+            n -= 8
+            c = (self.acc >> n) & 255
+            self.out.push(c)
+            if c == 0xff:
+                self.out.push(0)
+        self.n = n
+
+impl write(p: image.Image, quality: int) -> Bytes:
+    width = p.width
+    height = p.height
+    lq = scaled(lumaQuant(), quality)
+    cq = scaled(chromaQuant(), quality)
+    ld = encoder(lumaDcCounts(), lumaDcValues())
+    la = encoder(lumaAcCounts(), lumaAcValues())
+    cd = encoder(chromaDcCounts(), chromaDcValues())
+    ca = encoder(chromaAcCounts(), chromaAcValues())
+    mut room: Bytes = []
+    proof:
+        assert 0 <= width * height <= 0x100000000
+    room.reserve(width * height // 2)
+    mut w = Sink(room, 0, 0)
+    mut ys = zeros(256)
+    mut cbs = zeros(256)
+    mut crs = zeros(256)
+    mut f = zeros(64)
+    mut lasty = 0
+    mut lastb = 0
+    mut lastr = 0
+    stride = width * 4
+    for my in range((height + 15) // 16):
+        invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256 and len(f) == 64
+        invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
+        invariant all(0 <= v <= 255 for v in crs)
+        invariant -1023 <= lasty <= 1023 and -1023 <= lastb <= 1023 and -1023 <= lastr <= 1023
+        for mx in range((width + 15) // 16):
+            invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256 and len(f) == 64
+            invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
+            invariant all(0 <= v <= 255 for v in crs)
+            invariant -1023 <= lasty <= 1023 and -1023 <= lastb <= 1023 and -1023 <= lastr <= 1023
+            for j in range(16):
+                invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
+                invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
+                invariant all(0 <= v <= 255 for v in crs)
+                yy = my * 16 + j if my * 16 + j < height else height - 1
+                proof:
+                    assert 0 <= yy < height
+                    assert (yy + 1) * stride == yy * stride + stride
+                    assert (height - (yy + 1)) * stride >= 0
+                    assert height * stride == len(p.pixels)
+                    assert 0 <= yy * stride
+                row = p.pixels[yy * stride:yy * stride + stride]
+                for i in range(16):
+                    invariant len(row) == stride
+                    invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
+                    invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
+                    invariant all(0 <= v <= 255 for v in crs)
+                    xx = mx * 16 + i if mx * 16 + i < width else width - 1
+                    k = xx * 4
+                    mut r = row[k]
+                    mut g = row[k + 1]
+                    mut b = row[k + 2]
+                    a = row[k + 3]
+                    if a != 255:
+                        r = (r * a + 127) // 255
+                        g = (g * a + 127) // 255
+                        b = (b * a + 127) // 255
+                    n = j * 16 + i
+                    ys[n] = level16((19595 * r + 38470 * g + 7471 * b + 32768) >> 16)
+                    cbs[n] = level16((-11056 * r - 21712 * g + 32768 * b + 8421376) >> 16)
+                        if -11056 * r - 21712 * g + 32768 * b + 8421376 >= 0
+                        else 0
+                    crs[n] = level16((32768 * r - 27440 * g - 5328 * b + 8421376) >> 16)
+                        if 32768 * r - 27440 * g - 5328 * b + 8421376 >= 0
+                        else 0
+            for n in range(4):
+                invariant len(ys) == 256 and len(f) == 64 and all(0 <= v <= 255 for v in ys)
+                invariant -1023 <= lasty <= 1023
+                corner = (n >> 1) * 128 + (n & 1) * 8
+                proof:
+                    assert 0 <= corner <= 136
+                fill1(ys, corner, mut f)
+                lasty = coded(mut w, mut f, lq, ld, la, lasty)
+            fill4(cbs, mut f)
+            lastb = coded(mut w, mut f, cq, cd, ca, lastb)
+            fill4(crs, mut f)
+            lastr = coded(mut w, mut f, cq, cd, ca, lastr)
+    w.put(0x7f, 7)
+    mut rest: Bytes = []
+    rest.reserve(len(w.out) + 700)
+    tables(mut rest, lq, cq)
+    rest.append(w.out)
+    rest.push(0xff)
+    rest.push(0xd9)
+    mut out = head(width, height)
+    out.append(rest)
+    proof:
+        headIs(width, height, rest)
+    return out
+
+# Factors for a quality, in the order of the scan.
+fn scaled(base: Bytes, quality: int) -> out: List[int]:
+    require len(base) == 64 and 1 <= quality <= 100
+    ensure len(out) == 64 and all(1 <= v <= 255 for v in out)
+    scale = 5000 // quality if quality < 50 else 200 - quality * 2
+    mut out: List[int] = []
+    for i in range(64):
+        invariant len(out) == i and all(1 <= v <= 255 for v in out)
+        proof:
+            assert 0 <= base[i] <= 255 and 0 <= scale <= 5000
+            assert base[i] * scale >= 0
+            assert (255 - base[i]) * scale >= 0
+            assert (255 - base[i]) * scale == 255 * scale - base[i] * scale
+        v = (base[i] * scale + 50) // 100
+        out.push(1 if v < 1 else 255 if v > 255 else v)
+    return out
+
+# The codes to write: 65536 times the length plus the code, for each value.
+fn encoder(counts: Bytes, values: Bytes) -> out: List[int]:
+    require len(counts) == 16 and len(values) <= 256
+    ensure len(out) == 256
+    mut out = zeros(256)
+    mut code = 0
+    mut k = 0
+    for l in range(1, 17):
+        invariant len(out) == 256 and 0 <= code <= 0x20000 and 0 <= k <= 256
+        many = counts[l - 1]
+        for j in range(many):
+            invariant len(out) == 256 and 0 <= code <= 0x20000 and 0 <= k <= 256
+            if k < len(values) and code < 0x10000:
+                out[values[k] & 255] = l * 65536 + code
+                k += 1
+                code += 1
+        if code < 0x10000:
+            code = code * 2
+    return out
+
+# One of the four blocks of brightness, from corner on.
+fn fill1(c: List[int], corner: int, mut f: List[int]):
+    require len(c) == 256 and len(f) == 64 and all(0 <= v <= 255 for v in c)
+    require 0 <= corner <= 136
+    ensure len(f) == 64 and all(0 <= v <= 255 for v in f)
+    for y in range(8):
+        invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8])
+        for x in range(8):
+            invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8 + x])
+            f[y * 8 + x] = c[corner + y * 16 + x]
+
+# Writes the block in f, which comes out changed. Gives its DC.
+fn coded(
+    mut w: Sink, mut f: List[int], q: List[int], dc: List[int], ac: List[int], last: int
+) -> d: int:
+    require len(f) == 64 and all(0 <= v <= 255 for v in f) and len(dc) == 256 and len(ac) == 256
+    require len(q) == 64 and all(1 <= v <= 255 for v in q) and -1023 <= last <= 1023
+    ensure -1023 <= d <= 1023 and len(f) == 64
+    forward(mut f)
+    z = zigzag()
+    mut run = 0
+    mut first = 0
+    for k in range(64):
+        invariant 0 <= run <= k and -1023 <= first <= 1023 and len(f) == 64
+        step = q[k] * 8
+        x = f[place(z, k)]
+        x2 = -0x1000000 if x < -0x1000000 else 0x1000000 if x > 0x1000000 else x
+        mut v = -((-x2 + (step >> 1)) // step) if x2 < 0 else (x2 + (step >> 1)) // step
+        if v < -1023:
+            v = -1023
+        elif v > 1023:
+            v = 1023
+        if k == 0:
+            first = v
+            number(mut w, dc, 0, v - last)
+        elif v == 0:
+            run += 1
+        else:
+            while run > 15:
+                invariant 0 <= run <= k
+                decreases run
+                send(mut w, ac, 0xf0)
+                run -= 16
+            number(mut w, ac, run, v)
+            run = 0
+    if run > 0:
+        send(mut w, ac, 0)
+    return first
+
+# A number as its length and then that many bits.
+fn number(mut w: Sink, codes: List[int], run: int, x: int):
+    require len(codes) == 256 and 0 <= run <= 15 and -2047 <= x <= 2047
+    mut a = -x if x < 0 else x
+    mut size = 0
+    while a > 0 and size < 11:
+        invariant 0 <= size <= 11 and 0 <= a <= 2047
+        decreases 11 - size
+        a = a >> 1
+        size += 1
+    send(mut w, codes, run * 16 + size)
+    v = x - 1 if x < 0 else x
+    w.put(v & ((1 << size) - 1) & 0xffff, size)
+
+fn send(mut w: Sink, codes: List[int], value: int):
+    require len(codes) == 256
+    e = codes[value & 255] & 0xffffff
+    long = e >> 16
+    w.put(e & 0xffff, long if long <= 16 else 16)
+
+# A block of color: each sample is the mean of 4.
+fn fill4(c: List[int], mut f: List[int]):
+    require len(c) == 256 and len(f) == 64 and all(0 <= v <= 255 for v in c)
+    ensure len(f) == 64 and all(0 <= v <= 255 for v in f)
+    for y in range(8):
+        invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8])
+        for x in range(8):
+            invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8 + x])
+            at = y * 32 + x * 2
+            f[y * 8 + x] = (c[at] + c[at + 1] + c[at + 16] + c[at + 17] + 2) >> 2
+
+# The tables and the start of the scan.
+fn tables(mut out: Bytes, lq: List[int], cq: List[int]):
+    require len(lq) == 64 and len(cq) == 64 and all(1 <= v <= 255 for v in lq)
+    require all(1 <= v <= 255 for v in cq)
+    mut t: Bytes = [0xff, 0xdb, 0, 132, 0]
+    for i in range(64):
+        t.push(lq[i])
+    t.push(1)
+    for i in range(64):
+        t.push(cq[i])
+    huffTable(mut t, 0x00, lumaDcCounts(), lumaDcValues())
+    huffTable(mut t, 0x10, lumaAcCounts(), lumaAcValues())
+    huffTable(mut t, 0x01, chromaDcCounts(), chromaDcValues())
+    huffTable(mut t, 0x11, chromaAcCounts(), chromaAcValues())
+    t.append([0xff, 0xda, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0])
+    out.append(t)
+
+fn huffTable(mut t: Bytes, id: u8, counts: Bytes, values: Bytes):
+    require len(values) <= 256
+    n = 19 + len(values)
+    t.push(0xff)
+    t.push(0xc4)
+    t.push(n // 256)
+    t.push(n % 256)
+    t.push(id)
+    t.append(counts)
+    t.append(values)
+
+# What stands ahead of the tables: the marks of the file and of its picture.
+fn head(width: int, height: int) -> Bytes:
+    require 0 < width < 65536 and 0 < height < 65536
+    return [
+        0xff,
+        0xd8,
+        0xff,
+        0xe0,
+        0,
+        16,
+        'J',
+        'F',
+        'I',
+        'F',
+        0,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0xff,
+        0xc0,
+        0,
+        17,
+        8,
+        height // 256,
+        height % 256,
+        width // 256,
+        width % 256,
+        3,
+        1,
+        0x22,
+        0,
+        2,
+        0x11,
+        1,
+        3,
+        0x11,
+        1
+    ]
+
+proof headIs(width: int, height: int, rest: Bytes):
+    require 0 < width < 65536 and 0 < height < 65536
+    ensure header(head(width, height) + rest) == Ok(Header(width, height, 3, false))
+    s = head(width, height) + rest
+    assert len(s) >= 39
+    assert s[0] == 0xff
+        and s[1] == 0xd8
+        and s[2] == 0xff
+        and s[3] == 0xe0
+        and s[4] == 0
+        and s[5] == 16
+    assert s[20] == 0xff and s[21] == 0xc0 and s[22] == 0 and s[23] == 17 and s[24] == 8
+    assert s[25] == height // 256 and s[26] == height % 256
+    assert s[27] == width // 256 and s[28] == width % 256 and s[29] == 3
+    assert binary.big(s, 4, 2) == 16
+    assert binary.big(s, 22, 2) == 17
+    assert binary.big(s, 25, 2) == height
+    assert binary.big(s, 27, 2) == width
+    assert headerFrom(s, 20) == Ok(Header(width, height, 3, false))
+    assert headerFrom(s, 2) == headerFrom(s, 20)

@@ -1,0 +1,67 @@
+# Pictures as JPEG files, which keep what eyes see of photographs and little
+# more. Reading takes files that come line by line and those that get finer.
+
+use std.encoding.binary
+use std.image
+
+# What a file says of its picture. parts is 1 for gray, 3 for colors and 4 for
+# the inks of printers. finer says that a rough picture comes first.
+type Header(width: int, height: int, parts: int, finer: bool)
+
+type Problem = Cut  # the file ends too early
+    | Bad  # it is no JPEG file, or breaks its rules
+    | Unsupported  # it is one of a kind that hardly any program reads
+    | TooLarge  # there are more pixels than most
+
+fn header(s: Bytes) -> Result[Header, Problem]:
+    if len(s) < 2:
+        return Err(Cut)
+    return headerFrom(s, 2) if s[0] == 0xff and s[1] == 0xd8 else Err(Bad)
+
+# The header, from a place on where a marker has to be.
+private fn headerFrom(s: Bytes, at: int) -> Result[Header, Problem]:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    if at + 2 > len(s):
+        return Err(Cut)
+    if s[at] != 0xff:
+        return Err(Bad)
+    kind = s[at + 1]
+    # Any number of 0xff may stand before a marker.
+    if kind == 0xff:
+        return headerFrom(s, at + 1)
+    if at + 4 > len(s):
+        return Err(Cut)
+    n = binary.big(s, at + 2, 2)
+    if n < 2 or kind < 0xc0 or 0xd0 <= kind <= 0xda:
+        return Err(Bad)
+    if at + 2 + n > len(s):
+        return Err(Cut)
+    if kind > 0xcf or kind == 0xc4 or kind == 0xc8 or kind == 0xcc:
+        return headerFrom(s, at + 2 + n)
+    if kind > 0xc2:
+        return Err(Unsupported)
+    if n < 8:
+        return Err(Bad)
+    if s[at + 4] != 8:
+        return Err(Unsupported)
+    h = Header(binary.big(s, at + 7, 2), binary.big(s, at + 5, 2), s[at + 9], kind == 0xc2)
+    if h.width <= 0 or h.height <= 0 or n != 8 + 3 * h.parts:
+        return Err(Bad)
+    return Ok(h) if h.parts == 1 or h.parts == 3 or h.parts == 4 else Err(Unsupported)
+
+# most is how many pixels there may be, so that a few bytes cannot fill the
+# memory. The end of a picture that is cut off is gray.
+fn read(s: Bytes, most: int) -> Result[image.Image, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
+    ensure header(s) is Ok or result == Err(header(s).why)
+    ensure result is Err
+        or header(s) is Ok
+            and result.value.width == header(s).value.width
+            and result.value.height == header(s).value.height
+            and result.value.width * result.value.height <= most
+
+# quality goes from 1 to 100. What a clear color has behind it is black.
+fn write(p: image.Image, quality: int) -> Bytes:
+    require 0 < p.width < 65536 and 0 < p.height < 65536 and 1 <= quality <= 100
+    ensure header(result) == Ok(Header(p.width, p.height, 3, false))

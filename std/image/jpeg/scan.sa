@@ -1,0 +1,206 @@
+# The blocks of a scan.
+
+# A block of a picture that comes line by line: f gets its frequencies times q.
+# Says whether the bits made sense.
+fn whole(
+    mut b: Bits, s: Bytes, dc: Huff, ac: Huff, q: List[int], mut pred: int, mut f: List[int]
+) -> bool:
+    require len(s) < 0x1000000000000 and len(f) == 64 and all(-most <= v <= most for v in f)
+    require len(q) == 64 and all(0 <= v < 0x10000 for v in q) and -most <= pred <= most
+    ensure len(f) == 64 and all(-most <= v <= most for v in f) and -most <= pred <= most
+    for i in range(64):
+        invariant len(f) == 64 and all(-most <= v <= most for v in f)
+        f[i] = 0
+    t = b.symbol(s, dc)
+    if t < 0 or t > 16:
+        return false
+    moved = b.grab(t)
+    pred = clip(pred + extend(moved, t))
+    f[0] = clip(pred * q[0])
+    z = zigzag()
+    mut k = 1
+    while k < 64:
+        invariant len(f) == 64 and all(-most <= v <= most for v in f) and 1 <= k <= 100
+        decreases 100 - k
+        rs = b.symbol(s, ac)
+        if rs < 0:
+            return false
+        run = rs >> 4
+        size = rs & 15
+        if size == 0:
+            if run != 15:
+                break
+            k += 16
+        else:
+            k += run
+            if k > 63:
+                return false
+            x = b.grab(size)
+            j = place(z, k)
+            f[j] = clip(extend(x, size) * q[j])
+            k += 1
+    return true
+
+# Where the k-th frequency of a scan stands in its block.
+fn zigzag() -> view List[u8]:
+    return [
+        0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+        12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+        58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+    ]
+
+fn place(z: List[u8], k: int) -> i: int:
+    require 0 <= k < len(z)
+    ensure 0 <= i < 64
+    return z[k] & 63
+
+# The first scan of the DC of a block of a picture that gets finer.
+fn dcFirst(
+    mut b: Bits, s: Bytes, dc: Huff, al: int, mut pred: int, mut coef: List[int], base: int
+) -> bool:
+    require len(s) < 0x1000000000000 and 0 <= al <= 13 and -most <= pred <= most
+    require 0 <= base and base + 64 <= len(coef)
+    ensure len(coef) == len(old(coef)) and -most <= pred <= most
+    t = b.symbol(s, dc)
+    if t < 0 or t > 16:
+        return false
+    moved = b.grab(t)
+    pred = clip(pred + extend(moved, t))
+    scale = (1 << al) & 0x3fff
+    proof:
+        assert 0 <= scale < 0x4000
+    coef[base] = clip(pred * scale)
+    return true
+
+# A first scan of some AC frequencies of a block.
+fn acFirst(
+    mut b: Bits,
+    s: Bytes,
+    ac: Huff,
+    ss: int,
+    se: int,
+    al: int,
+    mut eob: int,
+    mut coef: List[int],
+    base: int
+) -> bool:
+    require len(s) < 0x1000000000000 and 0 <= al <= 13 and 1 <= ss <= se <= 63
+    require 0 <= base and base + 64 <= len(coef) and 0 <= eob <= 0x20000
+    ensure len(coef) == len(old(coef)) and 0 <= eob <= 0x20000
+    if eob > 0:
+        eob -= 1
+        return true
+    z = zigzag()
+    scale = (1 << al) & 0x3fff
+    proof:
+        assert 0 <= scale < 0x4000
+    mut k = ss
+    while k <= se:
+        invariant len(coef) == len(old(coef)) and 1 <= k <= 100 and 0 <= eob <= 0x20000
+        decreases 100 - k
+        rs = b.symbol(s, ac)
+        if rs < 0:
+            return false
+        run = rs >> 4
+        size = rs & 15
+        if size == 0:
+            if run != 15:
+                more = b.bits(s, run)
+                span = (1 << run) & 0xffff
+                proof:
+                    assert 0 <= span <= 0xffff
+                eob = span + more - 1 if span + more > 0 else 0
+                break
+            k += 16
+        else:
+            k += run
+            if k > se:
+                break
+            x = b.bits(s, size)
+            coef[base + place(z, k)] = clip(extend(x, size) * scale)
+            k += 1
+    return true
+
+# A later scan of some AC frequencies of a block.
+fn acMore(
+    mut b: Bits,
+    s: Bytes,
+    ac: Huff,
+    ss: int,
+    se: int,
+    al: int,
+    mut eob: int,
+    mut coef: List[int],
+    base: int
+) -> bool:
+    require len(s) < 0x1000000000000 and 0 <= al <= 13 and 1 <= ss <= se <= 63
+    require 0 <= base and base + 64 <= len(coef) and 0 <= eob <= 0x20000
+    ensure len(coef) == len(old(coef)) and 0 <= eob <= 0x20000
+    delta = (1 << al) & 0x3fff
+    proof:
+        assert 0 <= delta < 0x4000
+    z = zigzag()
+    mut k = ss
+    if eob == 0:
+        while k <= se:
+            invariant len(coef) == len(old(coef)) and 1 <= k <= 102 and 0 <= eob <= 0x20000
+            decreases 103 - k
+            rs = b.symbol(s, ac)
+            if rs < 0:
+                return false
+            run = rs >> 4
+            size = rs & 15
+            mut value = 0
+            if size == 0:
+                if run != 15:
+                    more = b.bits(s, run)
+                    span = (1 << run) & 0xffff
+                    proof:
+                        assert 0 <= span <= 0xffff
+                    eob = span + more
+                    break
+            elif size == 1:
+                one = b.bits(s, 1)
+                value = delta if one == 1 else -delta
+            else:
+                return false
+            k = refine(mut b, s, k, se, run, delta, mut coef, base)
+            if value != 0:
+                if k > se:
+                    return false
+                coef[base + place(z, k)] = value
+            k += 1
+    if eob > 0:
+        eob -= 1
+        if k <= 100:
+            k = refine(mut b, s, k, se, -1, delta, mut coef, base)
+    return true
+
+# Gives one more bit to the frequencies that are known, from k on, until run
+# more unknown ones were passed. Gives where it stopped.
+fn refine(
+    mut b: Bits, s: Bytes, k: int, se: int, run: int, delta: int, mut coef: List[int], base: int
+) -> at: int:
+    require len(s) < 0x1000000000000 and 0 <= k <= 100 and 0 <= se <= 63
+    require 0 <= base and base + 64 <= len(coef) and 0 <= delta < 0x4000 and -1 <= run <= 15
+    ensure len(coef) == len(old(coef)) and k <= at <= 101
+    z = zigzag()
+    mut i = k
+    mut left = run
+    while i <= se:
+        invariant len(coef) == len(old(coef)) and k <= i <= 101 and -100 <= left <= 15
+        invariant left >= run - (i - k)
+        decreases 101 - i
+        u = base + place(z, i)
+        v = coef[u]
+        if v == 0:
+            if left == 0:
+                break
+            left -= 1
+        else:
+            one = b.bits(s, 1)
+            if one == 1:
+                coef[u] = clip(clip(v) + delta if v >= 0 else clip(v) - delta)
+        i += 1
+    return i

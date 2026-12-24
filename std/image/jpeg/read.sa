@@ -1,0 +1,685 @@
+use std.encoding.binary
+use std.image
+
+type Part(id: int, h: int, v: int, table: int, wide: int, high: int, ownWide: int, ownHigh: int)
+
+# A part of the picture: brightness, a color or an ink. It has wide times high
+# blocks, of which a scan of it alone goes through ownWide times ownHigh.
+struct Part:
+    id: int
+    h: int
+    v: int
+    table: int
+    wide: int
+    high: int
+    ownWide: int
+    ownHigh: int
+
+    invariant 1 <= self.h <= 4 and 1 <= self.v <= 4 and 0 <= self.table < 4
+    invariant 0 <= self.wide <= 0x10000 and 0 <= self.high <= 0x10000
+    invariant 0 <= self.ownWide <= 0x10000 and 0 <= self.ownHigh <= 0x10000
+
+type Quant(q: List[int])
+
+# Factors by which the frequencies were divided.
+struct Quant:
+    q: List[int]
+
+    invariant len(self.q) == 64 and all(0 <= v < 0x10000 for v in self.q)
+
+type Decoder(
+    parts: List[Part],
+    preds: List[int],
+    planes: List[Bytes],
+    coefs: List[List[int]],
+    quants: List[Quant],
+    dcs: List[Huff],
+    acs: List[Huff],
+    restart: int,
+    finer: bool,
+    acrossMcus: int,
+    downMcus: int,
+    transform: int
+)
+
+type Scan(which: List[int], dcs: List[int], acs: List[int], ss: int, se: int, ah: int, al: int)
+
+# What a scan says of itself.
+struct Scan:
+    which: List[int]
+    dcs: List[int]
+    acs: List[int]
+    ss: int
+    se: int
+    ah: int
+    al: int
+
+    invariant 1 <= len(self.which) <= 4 and all(0 <= i < 4 for i in self.which)
+    invariant len(self.dcs) == len(self.which) and len(self.acs) == len(self.which)
+    invariant all(0 <= i < 4 for i in self.dcs) and all(0 <= i < 4 for i in self.acs)
+    invariant 0 <= self.ss <= self.se <= 63 and 0 <= self.ah <= 13 and 0 <= self.al <= 13
+
+impl read(s: Bytes, most: int) -> Result[image.Image, Problem]:
+    match header(s):
+        case Err(why):
+            return Err(why)
+        case Ok(h):
+            proof:
+                shape(s)
+            proof:
+                assert 0 <= h.width * h.height <= 0x100000000
+            if h.width * h.height > most:
+                return Err(TooLarge)
+            mut d = newDecoder()
+            try segments(mut d, s, h.width, h.height, h.parts)
+            if d.finer:
+                finish(mut d)
+            pixels = render(d, h.width, h.height)
+            return Ok(image.Image.of(h.width, h.height, pixels))
+
+fn newDecoder() -> Decoder:
+    mut quants: List[Quant] = []
+    mut dcs: List[Huff] = []
+    mut acs: List[Huff] = []
+    for i in range(4):
+        quants.push(Quant(zeros(64)))
+        dcs.push(noCodes())
+        acs.push(noCodes())
+    return Decoder([], [], [], [], quants, dcs, acs, 0, false, 0, 0, -1)
+
+# Reads the segments from at on. The end of a file that is cut off is left.
+fn segments(
+    mut d: Decoder, s: Bytes, width: int, height: int, count: int
+) -> Result[Nothing, Problem]:
+    require len(s) < 0x1000000000000 and 0 < width < 0x10000 and 0 < height < 0x10000
+    require 1 <= count <= 4
+    mut at = 2
+    mut adobe = -1
+    while at + 2 <= len(s):
+        invariant 0 <= at <= 0x1000000000010
+        decreases len(s) - at
+        if s[at] != 0xff:
+            at += 1
+        else:
+            kind = s[at + 1]
+            if kind == 0xd9:
+                break
+            if kind == 0xff:
+                at += 1
+            elif kind == 0 or kind == 1 or 0xd0 <= kind <= 0xd8:
+                at += 2
+            else:
+                if at + 4 > len(s):
+                    break
+                n = s[at + 2] * 256 + s[at + 3]
+                if n < 2:
+                    return Err(Bad)
+                if at + 2 + n > len(s):
+                    break
+                seg = s[at + 4:at + 2 + n]
+                at += 2 + n
+                if kind == 0xdb:
+                    fine = quantTables(mut d, seg)
+                    if not fine:
+                        return Err(Bad)
+                elif kind == 0xc4:
+                    fine = huffTables(mut d, seg)
+                    if not fine:
+                        return Err(Bad)
+                elif kind == 0xdd:
+                    if len(seg) != 2:
+                        return Err(Bad)
+                    d.restart = seg[0] * 256 + seg[1]
+                elif kind == 0xc0 or kind == 0xc1 or kind == 0xc2:
+                    try frame(mut d, seg, width, height, count, kind == 0xc2)
+                elif kind == 0xee:
+                    if len(seg) >= 12 and seg[:5] == "Adobe":
+                        adobe = seg[11]
+                elif kind == 0xda:
+                    d.transform = adobe
+                    match scanHeader(mut d, seg):
+                        case Some(scan):
+                            stopped = try entropy(mut d, s, at, scan)
+                            if stopped > at:
+                                at = stopped
+                        case None:
+                            return Err(Bad)
+    d.transform = adobe
+    return Ok
+
+fn quantTables(mut d: Decoder, seg: Bytes) -> bool:
+    require len(seg) < 0x10000
+    z = zigzag()
+    mut at = 0
+    while at < len(seg):
+        invariant 0 <= at <= len(seg) + 200
+        decreases len(seg) - at
+        kind = seg[at]
+        wide = kind >> 4
+        n = kind & 15
+        if wide > 1 or n > 3 or at + 1 + 64 * (wide + 1) > len(seg):
+            return false
+        mut q = zeros(64)
+        for k in range(64):
+            invariant len(q) == 64 and all(0 <= v < 0x10000 for v in q)
+            if wide == 0:
+                q[place(z, k)] = seg[at + 1 + k]
+            else:
+                q[place(z, k)] = seg[at + 1 + 2 * k] * 256 + seg[at + 2 + 2 * k]
+        if n < len(d.quants):
+            d.quants[n] = Quant(q)
+        at += 1 + 64 * (wide + 1)
+    return true
+
+fn huffTables(mut d: Decoder, seg: Bytes) -> bool:
+    require len(seg) < 0x10000
+    mut at = 0
+    while at < len(seg):
+        invariant 0 <= at <= len(seg)
+        decreases len(seg) - at
+        if at + 17 > len(seg):
+            return false
+        kind = seg[at] >> 4
+        n = seg[at] & 15
+        if kind > 1 or n > 3:
+            return false
+        mut total = 0
+        for i in range(16):
+            invariant 0 <= total <= 255 * i
+            total += seg[at + 1 + i]
+        if total > 256 or at + 17 + total > len(seg):
+            return false
+        match codes(seg[at + 1:at + 17], seg[at + 17:at + 17 + total]):
+            case Some(table):
+                if kind == 0 and n < len(d.dcs):
+                    d.dcs[n] = table.clone()
+                if kind == 1 and n < len(d.acs):
+                    d.acs[n] = table.clone()
+            case None:
+                return false
+        at += 17 + total
+    return true
+
+# The start of the picture, whose segment is seg.
+fn frame(
+    mut d: Decoder, seg: Bytes, width: int, height: int, count: int, finer: bool
+) -> Result[Nothing, Problem]:
+    require 0 < width < 0x10000 and 0 < height < 0x10000 and 1 <= count <= 4
+    if len(d.parts) != 0 or len(seg) != 6 + 3 * count:
+        return Err(Bad)
+    if seg[1] * 256 + seg[2] != height or seg[3] * 256 + seg[4] != width or seg[5] != count:
+        return Err(Bad)
+    mut hmax = 1
+    mut vmax = 1
+    for i in range(count):
+        invariant 1 <= hmax <= 4 and 1 <= vmax <= 4
+        x = seg[7 + 3 * i]
+        h = x >> 4
+        v = x & 15
+        if h < 1 or h > 4 or v < 1 or v > 4 or seg[8 + 3 * i] > 3:
+            return Err(Bad)
+        if count > 1:
+            if h > hmax:
+                hmax = h
+            if v > vmax:
+                vmax = v
+    across = (width + 8 * hmax - 1) // (8 * hmax)
+    downward = (height + 8 * vmax - 1) // (8 * vmax)
+    if across < 0 or across > 0x2000 or downward < 0 or downward > 0x2000:
+        return Err(Bad)
+    mut parts: List[Part] = []
+    mut preds: List[int] = []
+    mut planes: List[Bytes] = []
+    mut coefs: List[List[int]] = []
+    for i in range(count):
+        invariant len(parts) == i
+        x = seg[7 + 3 * i]
+        mut h = x >> 4
+        mut v = x & 15
+        table = seg[8 + 3 * i]
+        if h < 1 or h > 4 or v < 1 or v > 4 or table > 3:
+            return Err(Bad)
+        if count == 1:
+            h = 1
+            v = 1
+        proof:
+            assert 0 <= across * h <= 0x8000 and 0 <= downward * v <= 0x8000
+            assert 0 <= width * h <= 0x40000 and 0 <= height * v <= 0x40000
+        wide = across * h
+        high = downward * v
+        ownWide = ((width * h + hmax - 1) // hmax + 7) // 8
+        ownHigh = ((height * v + vmax - 1) // vmax + 7) // 8
+        if wide < 0
+                or wide > 0x8000
+                or high < 0
+                or high > 0x8000
+                or ownWide < 0
+                or ownWide > wide
+                or ownHigh < 0
+                or ownHigh > high:
+            return Err(Bad)
+        blocks = area(wide, high)
+        plane = filled(blocks * 64, 255 if count == 4 and i == 3 else 128)
+        coef = zeros(blocks * 64 if finer else 0)
+        parts.push(Part(seg[6 + 3 * i], h, v, table, wide, high, ownWide, ownHigh))
+        preds.push(0)
+        planes.push(plane)
+        coefs.push(coef)
+    d.parts = parts
+    d.preds = preds
+    d.planes = planes
+    d.coefs = coefs
+    d.finer = finer
+    d.acrossMcus = across
+    d.downMcus = downward
+    return Ok
+
+fn area(a: int, b: int) -> r: int:
+    require 0 <= a <= 0x8000 and 0 <= b <= 0x8000
+    ensure 0 <= r <= 0x40000000
+    proof:
+        assert a * b >= 0
+        assert (0x8000 - a) * b >= 0
+        assert (0x8000 - a) * b == 0x8000 * b - a * b
+    return a * b
+
+fn scanHeader(mut d: Decoder, seg: Bytes) -> Option[Scan]:
+    require len(seg) < 0x10000
+    if len(seg) < 1:
+        return None
+    n = seg[0]
+    if n < 1 or n > 4 or len(seg) != 4 + 2 * n:
+        return None
+    mut which: List[int] = []
+    mut dcs: List[int] = []
+    mut acs: List[int] = []
+    for i in range(n):
+        invariant len(which) == i and all(0 <= j < 4 for j in which)
+        invariant len(dcs) == i and len(acs) == i
+        invariant all(0 <= j < 4 for j in dcs) and all(0 <= j < 4 for j in acs)
+        id = seg[1 + 2 * i]
+        tables = seg[2 + 2 * i]
+        mut found = -1
+        for j in range(len(d.parts)):
+            invariant -1 <= found < 4
+            if d.parts[j].id == id and j < 4:
+                found = j
+        if found < 0 or found >= len(d.parts) or (tables >> 4) > 3 or (tables & 15) > 3:
+            return None
+        which.push(found)
+        dcs.push(tables >> 4)
+        acs.push(tables & 15)
+    mut ss = seg[1 + 2 * n]
+    mut se = seg[2 + 2 * n]
+    mut ah = seg[3 + 2 * n] >> 4
+    mut al = seg[3 + 2 * n] & 15
+    if not d.finer:
+        ss = 0
+        se = 63
+        ah = 0
+        al = 0
+    elif ss > se or se > 63 or ah > 13 or al > 13 or ss == 0 and se != 0 or ss > 0 and n != 1:
+        return None
+    return Some(Scan(which, dcs, acs, ss, se, ah, al))
+
+# The data of a scan, from at on. Gives where it stopped.
+fn entropy(mut d: Decoder, s: Bytes, at: int, scan: Scan) -> Result[int, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= at <= len(s)
+    ensure result is Err or 0 <= result.value <= 0x1000000000000
+    count = len(scan.which)
+    first = scan.which[0]
+    if first >= len(d.parts):
+        return Err(Bad)
+    alone = count == 1
+    across = d.parts[first].ownWide if alone else d.acrossMcus
+    downward = d.parts[first].ownHigh if alone else d.downMcus
+    parts = len(d.preds)
+    for i in range(parts):
+        invariant len(d.preds) == parts
+        d.preds[i] = 0
+    if across < 0 or across > 0x8000 or downward < 0 or downward > 0x8000:
+        return Err(Bad)
+    mut b = Bits(at, 0, 0, 0, false)
+    mut eob = 0
+    mut f = zeros(64)
+    mut t = zeros(64)
+    mut done = 0
+    restart = d.restart
+    for my in range(downward):
+        invariant 0 <= eob <= 0x20000 and 0 <= done <= 0x10000
+        invariant len(f) == 64 and all(-most <= v <= most for v in f)
+        invariant len(t) == 64 and all(-half <= v <= half for v in t)
+        for mx in range(across):
+            invariant 0 <= eob <= 0x20000 and 0 <= done <= 0x10000
+            invariant len(f) == 64 and all(-most <= v <= most for v in f)
+            invariant len(t) == 64 and all(-half <= v <= half for v in t)
+            if restart > 0 and done >= restart:
+                b.restarted(s)
+                done = 0
+                eob = 0
+                held = len(d.preds)
+                for i in range(held):
+                    invariant len(d.preds) == held
+                    d.preds[i] = 0
+            if done < 0x10000:
+                done += 1
+            for n in range(count):
+                invariant 0 <= eob <= 0x20000
+                invariant len(f) == 64 and all(-most <= v <= most for v in f)
+                invariant len(t) == 64 and all(-half <= v <= half for v in t)
+                which = scan.which[n]
+                if which >= len(d.parts):
+                    return Err(Bad)
+                h = 1 if alone else d.parts[which].h
+                v = 1 if alone else d.parts[which].v
+                for vy in range(v):
+                    invariant 0 <= eob <= 0x20000
+                    invariant len(f) == 64 and all(-most <= v <= most for v in f)
+                    invariant len(t) == 64 and all(-half <= v <= half for v in t)
+                    for hx in range(h):
+                        invariant 0 <= eob <= 0x20000
+                        invariant len(f) == 64 and all(-most <= v <= most for v in f)
+                        invariant len(t) == 64 and all(-half <= v <= half for v in t)
+                        proof:
+                            assert 1 <= h <= 4 and 1 <= v <= 4
+                            assert (0x7fff - mx) * h >= 0 and (0x7fff - my) * v >= 0
+                            assert (0x7fff - mx) * h == 0x7fff * h - mx * h
+                            assert (0x7fff - my) * v == 0x7fff * v - my * v
+                            assert mx * h >= 0 and my * v >= 0
+                        ok = block(
+                            mut d,
+                            mut b,
+                            s,
+                            scan,
+                            n,
+                            mx * h + hx,
+                            my * v + vy,
+                            mut eob,
+                            mut f,
+                            mut t
+                        )
+                        if b.over:
+                            return Ok(b.pos)
+                        if not ok:
+                            return Err(Bad)
+    return Ok(b.pos)
+
+# One block of a scan, the n-th of those in it. eob is how many blocks have
+# nothing more in this scan.
+fn block(
+    mut d: Decoder,
+    mut b: Bits,
+    s: Bytes,
+    scan: Scan,
+    n: int,
+    bx: int,
+    by: int,
+    mut eob: int,
+    mut f: List[int],
+    mut t: List[int]
+) -> bool:
+    require len(s) < 0x1000000000000 and 0 <= n < len(scan.which)
+    require 0 <= bx < 0x20000 and 0 <= by < 0x20000 and 0 <= eob <= 0x20000
+    require len(f) == 64 and all(-most <= v <= most for v in f)
+    require len(t) == 64 and all(-half <= v <= half for v in t)
+    ensure 0 <= eob <= 0x20000
+    ensure len(f) == 64 and all(-most <= v <= most for v in f)
+    ensure len(t) == 64 and all(-half <= v <= half for v in t)
+    which = scan.which[n]
+    dc = scan.dcs[n]
+    ac = scan.acs[n]
+    if which >= len(d.parts)
+            or which >= len(d.preds)
+            or which >= len(d.planes)
+            or which >= len(d.coefs):
+        return true
+    if dc >= len(d.dcs) or ac >= len(d.acs):
+        return true
+    wide = d.parts[which].wide
+    if bx >= wide or by >= d.parts[which].high:
+        return true
+    proof:
+        assert 0 <= by * wide <= 0x200000000
+    mut pred = clip(d.preds[which])
+    if not d.finer:
+        table = d.parts[which].table
+        if table >= len(d.quants):
+            return true
+        ok = whole(mut b, s, d.dcs[dc], d.acs[ac], d.quants[table].q, mut pred, mut f)
+        d.preds[which] = pred
+        if not ok:
+            return false
+        if not b.over:
+            proof:
+                assert 0 <= by * wide * 64 <= 0x8000000000
+            start = by * wide * 64 + bx * 8
+            stride = wide * 8
+            rows(f, mut t)
+            columns(t, mut d.planes[which], start, stride)
+        return true
+    base = (by * wide + bx) * 64
+    if base + 64 > len(d.coefs[which]):
+        return true
+    if scan.ss == 0:
+        if scan.ah == 0:
+            ok = dcFirst(mut b, s, d.dcs[dc], scan.al, mut pred, mut d.coefs[which], base)
+            d.preds[which] = pred
+            return ok
+        one = b.bits(s, 1)
+        if one == 1:
+            delta = (1 << scan.al) & 0x3fff
+            proof:
+                assert 0 <= delta < 0x4000
+            d.coefs[which][base] = clip(clip(d.coefs[which][base]) | delta)
+        return true
+    if scan.ah == 0:
+        return acFirst(
+            mut b, s, d.acs[ac], scan.ss, scan.se, scan.al, mut eob, mut d.coefs[which], base
+        )
+    return acMore(mut b, s, d.acs[ac], scan.ss, scan.se, scan.al, mut eob, mut d.coefs[which], base)
+
+# Turns the frequencies of a picture that got finer into samples.
+fn finish(mut d: Decoder):
+    mut f = zeros(64)
+    mut t = zeros(64)
+    count = len(d.parts)
+    for i in range(count):
+        invariant len(d.parts) == count
+        invariant len(f) == 64 and all(-most <= v <= most for v in f)
+        invariant len(t) == 64 and all(-half <= v <= half for v in t)
+        wide = d.parts[i].wide
+        high = d.parts[i].high
+        table = d.parts[i].table
+        if i < len(d.planes) and i < len(d.coefs) and table < len(d.quants):
+            for by in range(high):
+                invariant len(f) == 64 and all(-most <= v <= most for v in f)
+                invariant len(t) == 64 and all(-half <= v <= half for v in t)
+                invariant i < len(d.planes)
+                    and i < len(d.coefs)
+                    and table < len(d.quants)
+                    and len(d.parts) == count
+                for bx in range(wide):
+                    invariant len(f) == 64 and all(-most <= v <= most for v in f)
+                    invariant len(t) == 64 and all(-half <= v <= half for v in t)
+                    invariant i < len(d.planes)
+                        and i < len(d.coefs)
+                        and table < len(d.quants)
+                        and len(d.parts) == count
+                    proof:
+                        assert 0 <= by * wide <= 0x100000000
+                        assert 0 <= by * wide * 64 <= 0x4000000000
+                    base = (by * wide + bx) * 64
+                    if base + 64 <= len(d.coefs[i]):
+                        for k in range(64):
+                            invariant len(f) == 64 and all(-most <= v <= most for v in f)
+                            invariant base + 64 <= len(d.coefs[i]) and i < len(d.coefs)
+                            invariant table < len(d.quants)
+                                and i < len(d.planes)
+                                and len(d.parts) == count
+                            c = clip(d.coefs[i][base + k])
+                            q = d.quants[table].q[k]
+                            proof:
+                                assert -0x1000000000 <= c * q <= 0x1000000000
+                            f[k] = clip(c * q)
+                        rows(f, mut t)
+                        columns(t, mut d.planes[i], by * wide * 64 + bx * 8, wide * 8)
+
+# The pixels that the parts give.
+fn render(d: Decoder, width: int, height: int) -> out: Bytes:
+    require 0 < width < 0x10000 and 0 < height < 0x10000
+    ensure len(out) == width * height * 4
+    mut count = len(d.parts)
+    if count > len(d.planes):
+        count = len(d.planes)
+    mut hmax = 1
+    mut vmax = 1
+    for i in range(count):
+        invariant 1 <= hmax <= 4 and 1 <= vmax <= 4
+        if d.parts[i].h > hmax:
+            hmax = d.parts[i].h
+        if d.parts[i].v > vmax:
+            vmax = d.parts[i].v
+    mut l0 = filled(width, 128)
+    mut l1 = filled(width, 128)
+    mut l2 = filled(width, 128)
+    mut l3 = filled(width, 255)
+    mut c0 = columnsOf(width, 1, 1)
+    mut c1 = columnsOf(width, 1, 1)
+    mut c2 = columnsOf(width, 1, 1)
+    mut c3 = columnsOf(width, 1, 1)
+    if count > 0:
+        c0 = columnsOf(width, d.parts[0].h, hmax)
+    if count > 1:
+        c1 = columnsOf(width, d.parts[1].h, hmax)
+    if count > 2:
+        c2 = columnsOf(width, d.parts[2].h, hmax)
+    if count > 3:
+        c3 = columnsOf(width, d.parts[3].h, hmax)
+    rgb = count == 3
+        and (
+            d.transform == 0
+                or d.parts[0].id == 'R' and d.parts[1].id == 'G' and d.parts[2].id == 'B'
+        )
+    stride = width * 4
+    mut line = filled(stride, 255)
+    mut out: Bytes = []
+    proof:
+        assert 0 <= width * height <= 0x100000000
+    out.reserve(width * height * 4)
+    for y in range(height):
+        invariant len(out) == y * stride and len(line) == stride
+        invariant len(l0) == width and len(l1) == width and len(l2) == width and len(l3) == width
+        invariant len(c0) == width and all(0 <= x <= 0x40000 for x in c0)
+        invariant len(c1) == width and all(0 <= x <= 0x40000 for x in c1)
+        invariant len(c2) == width and all(0 <= x <= 0x40000 for x in c2)
+        invariant len(c3) == width and all(0 <= x <= 0x40000 for x in c3)
+        if count > 0:
+            spread(d.parts[0], d.planes[0], y, hmax, vmax, c0, mut l0)
+        if count > 1:
+            spread(d.parts[1], d.planes[1], y, hmax, vmax, c1, mut l1)
+        if count > 2:
+            spread(d.parts[2], d.planes[2], y, hmax, vmax, c2, mut l2)
+        if count > 3:
+            spread(d.parts[3], d.planes[3], y, hmax, vmax, c3, mut l3)
+        if count == 1:
+            for x in range(width):
+                invariant len(line) == stride
+                gray = l0[x]
+                line[x * 4] = gray
+                line[x * 4 + 1] = gray
+                line[x * 4 + 2] = gray
+        elif count == 3 and not rgb or count == 4 and d.transform == 2:
+            for x in range(width):
+                invariant len(line) == stride
+                bright = l0[x] * 65793
+                cb = l1[x] - 128
+                cr = l2[x] - 128
+                line[x * 4] = high16(bright + 91881 * cr)
+                line[x * 4 + 1] = high16(bright - 22554 * cb - 46802 * cr)
+                line[x * 4 + 2] = high16(bright + 116130 * cb)
+        elif count == 3:
+            for x in range(width):
+                invariant len(line) == stride
+                line[x * 4] = l0[x]
+                line[x * 4 + 1] = l1[x]
+                line[x * 4 + 2] = l2[x]
+        elif count == 4:
+            for x in range(width):
+                invariant len(line) == stride
+                line[x * 4] = l0[x]
+                line[x * 4 + 1] = l1[x]
+                line[x * 4 + 2] = l2[x]
+        else:
+            for x in range(width):
+                invariant len(line) == stride
+                line[x * 4] = 128
+                line[x * 4 + 1] = 128
+                line[x * 4 + 2] = 128
+        if count == 4:
+            # Inks, which Adobe writes upside down, to light.
+            for x in range(width):
+                invariant len(line) == stride
+                k = l3[x]
+                # K is kept upside down by Adobe: k itself is the light there.
+                light = k if d.transform >= 0 else 255 - k
+                black = light * 0x101
+                for c in range(3):
+                    invariant len(line) == stride and 0 <= black <= 0xffff
+                    got = line[x * 4 + c]
+                    # YCCK: what the colors give is the ink. CMYK of Adobe: the
+                    # sample is already the light that gets through.
+                    seen = (
+                        255 - got if d.transform == 2 else got if d.transform >= 0 else 255 - got
+                    )
+                        * 0x101
+                    proof:
+                        assert 0 <= seen <= 0xffff
+                        assert 0 <= seen * black <= 0xffff * 0xffff
+                    line[x * 4 + c] = level16((seen * black // 0xffff) >> 8)
+        out.append(line)
+        proof:
+            assert (y + 1) * stride == y * stride + stride
+    proof:
+        assert height * stride == width * height * 4
+    return out
+
+# For each pixel of a row, the sample of a part that it shows.
+fn columnsOf(width: int, h: int, hmax: int) -> out: List[int]:
+    require 0 <= width < 0x10000 and 1 <= h <= 4 and 1 <= hmax <= 4
+    ensure len(out) == width and all(0 <= x <= 0x40000 for x in out)
+    mut out: List[int] = []
+    out.reserve(width)
+    for x in range(width):
+        invariant len(out) == x and all(0 <= j <= 0x40000 for j in out)
+        proof:
+            assert 0 <= x * h <= 0x40000
+        out.push(x * h // hmax)
+    return out
+
+# The samples of a part for the row y of the picture, one for each pixel.
+fn spread(p: Part, plane: Bytes, y: int, hmax: int, vmax: int, across: List[int], mut into: Bytes):
+    require 0 <= y < 0x10000 and 1 <= vmax <= 4 and len(across) == len(into)
+    require all(0 <= x <= 0x40000 for x in across)
+    ensure len(into) == len(old(into))
+    proof:
+        assert 0 <= y * p.v <= 0x40000
+    sy = y * p.v // vmax
+    stride = p.wide * 8
+    proof:
+        assert 0 <= sy * stride <= 0x10000000000
+    start = sy * stride
+    if start + stride > len(plane):
+        return
+    row = plane[start:start + stride]
+    for x in range(len(into)):
+        invariant len(into) == len(old(into))
+        j = across[x]
+        into[x] = row[j] if j < len(row) else 128
+
+# (x // 65536) kept within a byte, for x of either sign.
+fn high16(x: int) -> y: u8:
+    require -0x100000000 <= x <= 0x100000000
+    return level16(((x + 0x100000000) >> 16) - 0x10000)
+
+fn level16(x: int) -> y: u8:
+    return 0 if x < 0 else 255 if x >= 256 else x
