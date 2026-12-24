@@ -310,7 +310,12 @@ func (b *builder) readIn(n int, x *Block) *Value {
 		v = &Value{ID: b.id(), Op: Start, State: n < 0, Block: x}
 		x.Values = append([]*Value{v}, x.Values...)
 	case len(x.Preds) == 1:
-		v = b.readIn(n, x.Preds[0])
+		// Blocks on a straight way there keep no note, as there are many.
+		from := x.Preds[0]
+		for from.defs[n] == nil && from.sealed && len(from.Preds) == 1 {
+			from = from.Preds[0]
+		}
+		v = b.readIn(n, from)
 	default:
 		v = b.phi(x, n)
 		x.defs[n] = v
