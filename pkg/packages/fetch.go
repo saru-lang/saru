@@ -37,8 +37,8 @@ func git(dir string, args ...string) (string, error) {
 }
 
 // fetch gives a package from the store, where it puts it first if need be. If
-// the digest is known, the package has it.
-func fetch(n Need) (*source, error) {
+// a digest is given, the package has it.
+func fetch(n Need, digest string) (*source, error) {
 	if n.local() {
 		return nil, errors.New("a path is not fetched")
 	}
@@ -47,7 +47,7 @@ func fetch(n Need) (*source, error) {
 		return nil, err
 	}
 	dir := filepath.Join(at, filepath.FromSlash(n.Source)+"@"+n.Version)
-	if s, err := read(dir); err == nil && (n.Digest == "" || s.digest() == n.Digest) {
+	if s, err := read(dir); err == nil && (digest == "" || s.digest() == digest) {
 		return s, nil
 	}
 	// What is there may be damaged, so it is fetched again.
@@ -58,7 +58,7 @@ func fetch(n Need) (*source, error) {
 		return nil, err
 	}
 	s, err := read(dir)
-	if err == nil && n.Digest != "" && s.digest() != n.Digest {
+	if err == nil && digest != "" && s.digest() != digest {
 		return nil, changed(n, s)
 	}
 	return s, err

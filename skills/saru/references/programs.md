@@ -2,14 +2,24 @@
 
 ## Packages
 
-`saru.deps` lists the packages from elsewhere that a package uses:
+`saru.mod` lists the packages that a package uses:
 
 ```
-toml = github.com/owner/saru-toml 1.2.0 sha256:4f0c...   # from git tag v1.2.0
-shapes = ../shapes                                         # on this machine
+toml = github.com/owner/saru-toml 1.2.0   # from git tag v1.2.0
+shapes = ../shapes                        # on this machine
 ```
 
 `saru add DIR github.com/owner/saru-toml` writes the first line with the newest version, and `@1.2.0` after the source chooses one. `--as NAME` chooses the name. `use toml` then gives the names of the package's main directory as `toml.NAME`, and `use toml.dates` those of its directory `dates/`.
+
+`saru.sum` has a digest of each version of each package from elsewhere that is needed, directly or through another package, also through one in a `../` directory:
+
+```
+github.com/owner/saru-toml 1.2.0 sha256:4f0c...
+```
+
+Only `saru add` writes it, and it belongs in the repository next to `saru.mod`. A digest says what the version held when it was first added. `check`, `run`, `build` and `perf` refuse a package that has no line there or has another digest, and `add` never replaces the digest of a version that is still needed.
+
+After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date. Name a package that is listed already, by its `../` path or as `SOURCE@VERSION` with the version it has, so that no version changes.
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.

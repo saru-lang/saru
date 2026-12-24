@@ -1,13 +1,18 @@
 // Package packages finds the packages that a package needs. A package is
 // known by where its git repository is, as in github.com/owner/name, and its
-// versions are the tags of that repository. The file saru.deps gives, for
-// each package needed, a version and the digest of what that version holds:
+// versions are the tags of that repository. The file saru.mod gives, for each
+// package needed, a version:
 //
-//	toml = github.com/owner/toml 1.2.0 sha256:4f0c...
+//	toml = github.com/owner/toml 1.2.0
 //	mine = ../mine
 //
-// The digest covers the saru.deps of the package as well, so it fixes
-// everything below it, and no other file has to list the whole.
+// The file saru.sum of the package at hand gives the digest of every version of
+// every package from elsewhere in the whole graph:
+//
+//	github.com/owner/toml 1.2.0 sha256:4f0c...
+//
+// A digest covers the sources of a package and its saru.mod. The saru.sum of a
+// package that is needed says nothing.
 package packages
 
 import (
@@ -29,18 +34,20 @@ import (
 )
 
 // Manifest is the file that lists what a package needs.
-const Manifest = "saru.deps"
+const Manifest = "saru.mod"
 
 // Need is a line of the manifest. A package on this machine has only a path.
 type Need struct {
-	Name, Source, Version, Digest string
+	Name, Source, Version string
 }
 
 func (n Need) local() bool { return strings.HasPrefix(n.Source, "../") }
 
 func (n Need) String() string {
-	return strings.TrimSpace(fmt.Sprintf("%s = %s %s %s", n.Name, n.Source, n.Version, n.Digest))
+	return strings.TrimSpace(fmt.Sprintf("%s = %s %s", n.Name, n.Source, n.Version))
 }
+
+func (n Need) id() string { return n.Source + "@" + n.Version }
 
 // key tells versions apart that may be used side by side: those that promise
 // nothing to each other. Below 1.0.0 that is so for each second number.
@@ -97,18 +104,15 @@ func parse(text string) ([]Need, error) {
 			continue
 		}
 		fail := func(err error) error { return fmt.Errorf("%s:%d: %w", Manifest, i+1, err) }
-		if len(f) != 3 && len(f) != 5 || f[1] != "=" {
-			return nil, fail(errors.New("a line is NAME = SOURCE VERSION DIGEST or NAME = ../PATH"))
+		if len(f) != 3 && len(f) != 4 || f[1] != "=" {
+			return nil, fail(errors.New("a line is NAME = SOURCE VERSION or NAME = ../PATH"))
 		}
 		n := Need{Name: f[0], Source: f[2]}
-		if len(f) == 5 {
-			n.Version, n.Digest = f[3], f[4]
+		if len(f) == 4 {
+			n.Version = f[3]
 		}
 		if err := n.check(); err != nil {
 			return nil, fail(err)
-		}
-		if !n.local() && !digests.MatchString(n.Digest) {
-			return nil, fail(fmt.Errorf("%q is no digest", n.Digest))
 		}
 		if slices.ContainsFunc(out, func(o Need) bool { return o.Name == n.Name }) {
 			return nil, fail(fmt.Errorf("%s is given twice", n.Name))
@@ -132,6 +136,11 @@ func (s *source) digest() string {
 	}
 	fmt.Fprintf(h, "%q %q\n", Manifest, s.text)
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *source) parse() (err error) {
+	s.needs, err = parse(s.text)
+	return err
 }
 
 // read gives the sources in a directory and the directories below it. A link
@@ -173,39 +182,61 @@ func read(dir string) (*source, error) {
 	if len(s.files) == 0 {
 		return nil, fmt.Errorf("%s holds no .sa file", dir)
 	}
-	s.needs, err = parse(s.text)
-	return s, err
+	return s, nil
 }
 
 // Load gives the package in a directory and all that it needs, which it
-// fetches if this machine does not have it yet. When a package is needed in
-// several versions that promise to be compatible, all get the newest of them,
-// so nobody gets a version that nobody has asked for.
+// fetches if this machine does not have it yet. Whatever is fetched has the
+// digest in saru.sum. When a package is needed in several versions that promise
+// to be compatible, all get the newest of them, so nobody gets a version that
+// nobody has asked for.
 func Load(dir string) (*frontend.Package, error) {
-	root, err := read(dir)
+	root, sums, err := open(dir)
 	if err != nil {
 		return nil, err
 	}
-	g := &graph{dir: dir, seen: map[string]*source{}, best: map[string]Need{}, made: map[string]*frontend.Package{}}
+	return newGraph(dir, sums).load(root)
+}
+
+// open reads the package at hand.
+func open(dir string) (*source, map[string]string, error) {
+	root, err := read(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := root.parse(); err != nil {
+		return nil, nil, err
+	}
+	sums, err := readSums(dir)
+	return root, sums, err
+}
+
+type graph struct {
+	dir  string
+	sums map[string]string // the digests to be had, by source and version
+	add  bool              // whether a package may have no digest yet
+	used map[string]string // the digests of what is needed
+	seen map[string]*source
+	best map[string]Need // the newest version of those that go together
+	made map[string]*frontend.Package
+}
+
+func newGraph(dir string, sums map[string]string) *graph {
+	return &graph{dir: dir, sums: sums, used: map[string]string{}, seen: map[string]*source{}, best: map[string]Need{}, made: map[string]*frontend.Package{}}
+}
+
+func (g *graph) load(root *source) (*frontend.Package, error) {
 	if err := g.visit(root, true, ""); err != nil {
 		return nil, err
 	}
 	return g.link("", root, "")
 }
 
-type graph struct {
-	dir  string
-	seen map[string]*source // by source and version
-	best map[string]Need    // the newest version of those that go together
-	made map[string]*frontend.Package
-}
-
 // visit reads whatever a package needs. here is the path of the package from
 // the one at hand, if it is on this machine.
 func (g *graph) visit(s *source, local bool, here string) error {
 	for _, n := range s.needs {
-		id := n.Source + "@" + n.Version
-		var got *source
+		id := n.id()
 		var err error
 		if n.local() {
 			if !local {
@@ -215,22 +246,28 @@ func (g *graph) visit(s *source, local bool, here string) error {
 				return err
 			}
 		}
-		if got = g.seen[id]; got != nil {
-			if !n.local() && got.digest() != n.Digest {
-				return changed(n, got)
-			}
+		if g.seen[id] != nil {
 			continue
 		}
+		var got *source
 		if n.local() {
 			got, err = read(filepath.Join(g.dir, filepath.FromSlash(id)))
 		} else {
-			got, err = fetch(n)
+			digest, known := g.sums[id]
+			if !known && !g.add {
+				return fmt.Errorf("%s %s is not in %s, which saru add brings up to date", n.Source, n.Version, Sums)
+			}
+			got, err = fetch(n, digest)
+		}
+		if err == nil {
+			err = got.parse()
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", id, err)
 		}
 		g.seen[id] = got
 		if !n.local() {
+			g.used[id] = got.digest()
 			if old, ok := g.best[n.key()]; !ok || Compare(old.Version, n.Version) < 0 {
 				g.best[n.key()] = n
 			}
@@ -266,7 +303,7 @@ func (g *graph) link(name string, s *source, here string) (*frontend.Package, er
 			id, _ = g.place(here, n)
 			below = id
 		} else {
-			id = n.Source + "@" + g.best[n.key()].Version
+			id = g.best[n.key()].id()
 		}
 		q := g.made[id]
 		if q == nil {
@@ -281,7 +318,7 @@ func (g *graph) link(name string, s *source, here string) (*frontend.Package, er
 }
 
 func changed(n Need, got *source) error {
-	return fmt.Errorf("%s %s is not what %s promises: it has the digest %s", n.Source, n.Version, Manifest, got.digest())
+	return fmt.Errorf("%s %s is not what %s promises: it has the digest %s", n.Source, n.Version, Sums, got.digest())
 }
 
 // Added tells what Add has done.
@@ -294,9 +331,10 @@ type Added struct {
 
 // Add makes the package in dir need another one, given as SOURCE,
 // SOURCE@VERSION or ../PATH. A package that is there already gets the version
-// asked for, or else the newest.
+// asked for, or else the newest. saru.sum then has a line for all that is
+// needed and no other. Nothing is written unless all of that can be had.
 func Add(dir, what, name string) (*Added, error) {
-	root, err := read(dir)
+	root, sums, err := open(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -323,16 +361,7 @@ func Add(dir, what, name string) (*Added, error) {
 	if err := n.check(); err != nil {
 		return nil, err
 	}
-	out := &Added{}
-	var got *source
-	if n.local() {
-		got, err = read(filepath.Join(dir, filepath.FromSlash(n.Source)))
-	} else if got, err = fetch(n); err == nil {
-		n.Digest = got.digest()
-	}
-	if err != nil {
-		return nil, err
-	}
+	out := &Added{Need: n}
 	lines := strings.Split(strings.TrimRight(root.text, "\n"), "\n")
 	if root.text == "" {
 		lines = nil
@@ -343,11 +372,7 @@ func Add(dir, what, name string) (*Added, error) {
 		}
 		lines = append(lines, n.String())
 	} else {
-		old := root.needs[at]
-		out.Old = old.Version
-		if before, err := fetch(old); !old.local() && err == nil {
-			out.SameSpecs = maps.Equal(specs(before.files), specs(got.files))
-		}
+		out.Old = root.needs[at].Version
 		for i, l := range lines {
 			if f := strings.Fields(l); len(f) > 1 && f[0] == n.Name && f[1] == "=" {
 				_, note, noted := strings.Cut(l, "#")
@@ -358,19 +383,28 @@ func Add(dir, what, name string) (*Added, error) {
 			}
 		}
 	}
-	out.Need = n
-	file := filepath.Join(dir, Manifest)
-	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	// What the new package needs has to be there as well.
+	next := &source{files: root.files, text: strings.Join(lines, "\n") + "\n"}
+	if err := next.parse(); err != nil {
 		return nil, err
 	}
-	// What the new package needs has to be there as well.
-	if _, err := Load(dir); err != nil {
-		if root.text == "" {
-			return nil, errors.Join(err, os.Remove(file))
-		}
-		return nil, errors.Join(err, os.WriteFile(file, []byte(root.text), 0o644))
+	g := newGraph(dir, sums)
+	g.add = true
+	if _, err := g.load(next); err != nil {
+		return nil, err
 	}
-	return out, nil
+	if at >= 0 && !n.local() {
+		old := root.needs[at]
+		if digest, known := sums[old.id()]; known {
+			if before, err := fetch(old, digest); err == nil {
+				out.SameSpecs = maps.Equal(specs(before.files), specs(g.seen[n.id()].files))
+			}
+		}
+	}
+	if err := writeSums(dir, g.used); err != nil {
+		return nil, err
+	}
+	return out, os.WriteFile(filepath.Join(dir, Manifest), []byte(next.text), 0o644)
 }
 
 func specs(files map[string]string) map[string]string {

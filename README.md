@@ -52,7 +52,7 @@ Most of that scope is still to be written. There are, under `std`:
 
 [std/README.md](std/README.md) lists every module, and what is still missing.
 
-A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `saru add DIR github.com/owner/name` writes the version and a digest of its content to `saru.deps`. A package from elsewhere gets no more trust than the code at hand:
+A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `saru add DIR github.com/owner/name` writes the version to `saru.mod`, and to `saru.sum` a digest of the content of every package that is then needed. A package from elsewhere gets no more trust than the code at hand:
 
 - It is proved again on this machine, whatever its author says.
 - It cannot reach the system. It can only compute, and a program does nothing that its own promises do not ask for.
@@ -145,7 +145,7 @@ A proof is worth as much as the parts below, because nothing checks them except 
 - `pkg/kernel`, which checks proofs.
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
 - `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, including the code that reads arguments, prints results and runs threads.
-- `pkg/packages`, which checks that a package is the one whose digest `saru.deps` has.
+- `pkg/packages`, which checks that a package is the one whose digest `saru.sum` has.
 - `std/syscall`, whose contracts say what each system call does.
 - The build of the toolchain. Its tests prove the standard library, and a check of a package relies on that. `check std.net.url` proves a module of it on this machine.
 - The Go toolchain, the operating system and the processor.

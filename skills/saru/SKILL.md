@@ -1,13 +1,13 @@
 ---
 name: saru
-description: Write, change, prove, run or review programs in the Saru language, whose files end in .sa. Use it when a repository has .sa files or a saru.deps, when the saru command reports a claim that is not proved, or when somebody asks for a program whose behavior is proved.
+description: Write, change, prove, run or review programs in the Saru language, whose files end in .sa. Use it when a repository has .sa files or a saru.mod, when the saru command reports a claim that is not proved, or when somebody asks for a program whose behavior is proved.
 ---
 
 # Saru
 
 A program in Saru says what must be true and how to compute it. `saru check` proves that the second does the first for every input, so there are no tests to write. A person reads and approves the promises. The code and the proofs are the agent's.
 
-A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. `use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.deps`.
+A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. `use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.mod`.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, say so to the person it belongs to, because a weaker promise is proved more easily and says less.
 

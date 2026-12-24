@@ -144,7 +144,7 @@ func TestMovedVersionIsRefused(t *testing.T) {
 	if err := os.WriteFile(stored, []byte("damaged"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Check(dir); err == nil || !strings.Contains(err.Error(), "is not what saru.deps promises") {
+	if _, err := Check(dir); err == nil || !strings.Contains(err.Error(), "is not what saru.sum promises") {
 		t.Errorf("a version that moved passes: %v", err)
 	}
 	f.release("example.com/ann/num", "1.0.0", map[string]string{"num.sa": twiceImpl})
@@ -214,6 +214,15 @@ law values():
 		add(t, dir, "example.com/ann/"+n, "")
 	}
 	accept(t, dir)
+
+	// Every version that any of them asks for has its line.
+	var listed []string
+	for _, l := range strings.Split(strings.TrimSpace(text(t, filepath.Join(dir, packages.Sums))), "\n") {
+		listed = append(listed, strings.TrimPrefix(l[:strings.LastIndexByte(l, ' ')], "example.com/"))
+	}
+	if got, want := strings.Join(listed, ", "), "ann/far 1.0.0, ann/mid 1.0.0, ann/new 1.0.0, bob/base 1.0.0, bob/base 1.4.0, bob/base 2.0.0"; got != want {
+		t.Errorf("saru.sum lists %s, not %s", got, want)
+	}
 }
 
 func TestPackageOnThisMachine(t *testing.T) {
@@ -235,6 +244,97 @@ law same(n: int):
 	add(t, filepath.Join(home, "app"), "../num", "")
 	add(t, filepath.Join(home, "app"), "../more", "")
 	accept(t, filepath.Join(home, "app"))
+	if sum := text(t, filepath.Join(home, "app", packages.Sums)); sum != "" {
+		t.Errorf("a package on this machine has a digest:\n%s", sum)
+	}
+}
+
+// text gives what a file holds, and "" if there is none.
+func text(t *testing.T, file string) string {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// refused checks that no command uses the packages of dir, or writes a file.
+func refused(t *testing.T, dir, want string) {
+	t.Helper()
+	mod, sum := filepath.Join(dir, packages.Manifest), filepath.Join(dir, packages.Sums)
+	before := text(t, mod) + text(t, sum)
+	_, check := Check(dir)
+	_, build := Build(dir, "four", filepath.Join(t.TempDir(), "four"), false, Host())
+	_, run := Run(dir, "four", false, []string{"1"})
+	_, _, perf := Perf(dir, "four", []string{"1"}, nil)
+	for i, err := range []error{check, build, run, perf} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, not %q", []string{"check", "build", "run", "perf"}[i], err, want)
+		}
+	}
+	if text(t, mod)+text(t, sum) != before {
+		t.Error("a command that only reads has written")
+	}
+}
+
+var zero = "sha256:" + strings.Repeat("0", 64)
+
+// saru.sum of the package at hand has the digest of all that is needed.
+func TestSums(t *testing.T) {
+	f := newForge(t)
+	f.release("example.com/ann/base", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": twiceImpl})
+	// What a needed package says of digests counts for nothing.
+	f.release("example.com/ann/num", "1.0.0", map[string]string{
+		"spec.sa": twiceSpec, "num.sa": "use base\nimpl twice(n: int) -> int:\n    return base.twice(n)\n",
+		packages.Manifest: "base = example.com/ann/base 1.0.0\n",
+		packages.Sums:     "example.com/ann/base 1.0.0 " + zero + "\nnot a line\n",
+	})
+	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
+	mod, file := filepath.Join(dir, packages.Manifest), filepath.Join(dir, packages.Sums)
+	add(t, dir, "example.com/ann/num", "")
+	accept(t, dir)
+	if got := text(t, mod); got != "num = example.com/ann/num 1.0.0\n" {
+		t.Errorf("saru.mod is %q", got)
+	}
+	sum := text(t, file)
+	lines := strings.SplitAfter(sum, "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "example.com/ann/base 1.0.0 sha256:") || !strings.HasPrefix(lines[1], "example.com/ann/num 1.0.0 sha256:") {
+		t.Fatalf("saru.sum is %q", sum)
+	}
+	set := func(sum string) { put(t, dir, map[string]string{packages.Sums: sum}) }
+
+	for i, name := range []string{"base", "num"} {
+		set(lines[1-i])
+		refused(t, dir, "example.com/ann/"+name+" 1.0.0 is not in saru.sum")
+		set("example.com/ann/" + name + " 1.0.0 " + zero + "\n" + lines[1-i])
+		refused(t, dir, "example.com/ann/"+name+" 1.0.0 is not what saru.sum promises")
+
+		// add does not replace a digest.
+		before := text(t, mod) + text(t, file)
+		if _, err := packages.Add(dir, "example.com/ann/num", ""); err == nil || !strings.Contains(err.Error(), "is not what saru.sum promises") {
+			t.Errorf("add replaces the digest of %s: %v", name, err)
+		}
+		if text(t, mod)+text(t, file) != before {
+			t.Error("add wrote although it refused")
+		}
+	}
+
+	// A line that nothing needs does no harm, and add takes it away.
+	set("example.com/ann/gone 1.0.0 " + zero + "\n" + sum)
+	accept(t, dir)
+	add(t, dir, "example.com/ann/num", "")
+	if got := text(t, file); got != sum {
+		t.Errorf("saru.sum is %q, not %q", got, sum)
+	}
+
+	// What a package on this machine needs has its line too.
+	other := write(t, map[string]string{"spec.sa": twiceSpec})
+	put(t, filepath.Join(other, "../mine"), map[string]string{"spec.sa": twiceSpec, packages.Sums: "not a line\n", packages.Manifest: "base = example.com/ann/base 1.0.0\n"})
+	add(t, other, "../mine", "")
+	if got := text(t, filepath.Join(other, packages.Sums)); got != lines[0] {
+		t.Errorf("saru.sum is %q, not %q", got, lines[0])
+	}
 }
 
 func TestBadPackagesAreRefused(t *testing.T) {
@@ -243,23 +343,27 @@ func TestBadPackagesAreRefused(t *testing.T) {
 	f.release("example.com/ann/num", "1.0.0", good)
 	f.release("example.com/ann/local", "1.0.0", map[string]string{"spec.sa": twiceSpec, packages.Manifest: "num = ../num\n"})
 	f.release("example.com/ann/empty", "1.0.0", map[string]string{"README.md": "nothing"})
-	zero := "sha256:" + strings.Repeat("0", 64)
-	for name, c := range map[string]struct{ deps, want string }{
-		"no digest":        {"num = example.com/ann/num 1.0.0", "a line is"},
-		"another digest":   {"num = example.com/ann/num 1.0.0 " + zero, "is not what"},
-		"no such version":  {"num = example.com/ann/num 3.0.0 " + zero, "git fetch"},
-		"an option":        {"num = --upload-pack=x 1.0.0 " + zero, "no place"},
-		"leaves the store": {"num = example.com/../../x 1.0.0 " + zero, "no place"},
-		"a scheme":         {"num = ext::sh 1.0.0 " + zero, "no place"},
-		"std":              {"std = example.com/ann/num 1.0.0 " + zero, "cannot be the name"},
-		"a word":           {"match = example.com/ann/num 1.0.0 " + zero, "cannot be the name"},
-		"twice":            {"num = ../a\nnum = ../b", "given twice"},
-		"a directory":      {"mine = ../num", "names both"},
-		"not here":         {"num = ../nowhere", "no such file"},
+	line := "example.com/ann/num 1.0.0 " + zero + "\n"
+	for name, c := range map[string]struct{ mod, sum, want string }{
+		"a digest":         {"num = example.com/ann/num 1.0.0 " + zero, "", "a line is"},
+		"no version":       {"num = example.com/ann/num", "", "is no version"},
+		"no digest":        {"num = example.com/ann/num 1.0.0", "", "is not in saru.sum"},
+		"half a line":      {"num = example.com/ann/num 1.0.0", "example.com/ann/num 1.0.0\n", "a line is"},
+		"two digests":      {"num = example.com/ann/num 1.0.0", line + line, "given twice"},
+		"another digest":   {"num = example.com/ann/num 1.0.0", line, "is not what"},
+		"no such version":  {"num = example.com/ann/num 3.0.0", "example.com/ann/num 3.0.0 " + zero, "git fetch"},
+		"an option":        {"num = --upload-pack=x 1.0.0", "", "no place"},
+		"leaves the store": {"num = example.com/../../x 1.0.0", "", "no place"},
+		"a scheme":         {"num = ext::sh 1.0.0", "", "no place"},
+		"std":              {"std = example.com/ann/num 1.0.0", "", "cannot be the name"},
+		"a word":           {"match = example.com/ann/num 1.0.0", "", "cannot be the name"},
+		"twice":            {"num = ../a\nnum = ../b", "", "given twice"},
+		"a directory":      {"mine = ../num", "", "names both"},
+		"not here":         {"num = ../nowhere", "", "no such file"},
 	} {
 		dir := write(t, map[string]string{"spec.sa": twiceSpec, "mine/spec.sa": twiceSpec})
 		put(t, filepath.Join(dir, "../num"), good)
-		put(t, dir, map[string]string{packages.Manifest: c.deps + "\n"})
+		put(t, dir, map[string]string{packages.Manifest: c.mod + "\n", packages.Sums: c.sum})
 		if _, err := Check(dir); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -269,8 +373,10 @@ func TestBadPackagesAreRefused(t *testing.T) {
 		if _, err := packages.Add(dir, what, ""); err == nil {
 			t.Errorf("%s was added", what)
 		}
-		if _, err := os.Stat(filepath.Join(dir, packages.Manifest)); err == nil {
-			t.Errorf("%s left a manifest", what)
+		for _, file := range []string{packages.Manifest, packages.Sums} {
+			if _, err := os.Stat(filepath.Join(dir, file)); err == nil {
+				t.Errorf("%s left %s", what, file)
+			}
 		}
 	}
 }
