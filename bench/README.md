@@ -1,4 +1,6 @@
-# Speed against C++ and Rust
+# Benchmarks
+
+## Speed against C++ and Rust
 
 `go run ./bench` builds the same programs in C++ (`clang++ -O3 -mcpu=native`) and Rust (`rustc -C opt-level=3 -C target-cpu=native`), checks that all three give the same output, and prints this table. It needs both compilers. These are the fastest of 7 to 11 runs on an Apple M4 that was also doing other work. Inputs have 64 MB, but for `checksum` (256 MB) and the matrices (2 MB).
 
@@ -23,3 +25,17 @@
 | order, 32 at a time | 2.40 µs | 2.75 µs | 2.68 µs | 1.12x | 9 MB | 18 MB | 10 MB |
 
 The other programs use their standard libraries and no hand-written vector code. A specialised library can still win: on a JSON file of 600 MB, the `minify` function of simdjson, which does not check the structure of the file, takes 0.15 s where `json` takes 0.46 s.
+
+## Tasks against goroutines
+
+`go run ./bench/tasks` does the same work with [tasks](tasks/tasks.sa) and with [goroutines](tasks/goroutines/main.go) that answer over a channel. These are the best of 9 runs with Go 1.27 on an Apple M4.
+
+| Tasks | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |
+| --- | --- | --- | --- | --- | --- | --- |
+| `single 1000000`, each waited for at once | 15 ms | 222 ms | 26 ms | 326 ms | 1 MB | 10 MB |
+| `many 1000000`, all started first | 19 ms | 175 ms | 32 ms | 515 ms | 70 MB | 146 MB |
+| `tree 32`, tasks that start tasks | 8 ms | 577 ms | 55 ms | 4505 ms | 2 MB | 226 MB |
+| `chain 100000`, each waits for the next | 6 ms | 104 ms | 6 ms | 268 ms | 16 MB | 277 MB |
+| `naps 100000`, all sleep for 500 ms | 537 ms | 554 ms | 51 ms | 274 ms | 89 MB | 280 MB |
+
+`single` and `tree` gain most from one difference: a task that nobody has begun when it is waited for runs as a plain call. Go needs less memory for `many` when the goroutines write into one list and share a `sync.WaitGroup`: 24 MB. It also takes the processor away from a goroutine that computes for long, which Saru does not.

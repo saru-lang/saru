@@ -43,6 +43,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate` | Compressing and its reverse | |
 | `syscall` | System calls, which only the library uses | |
+| `internal/tasks`, `internal/machine` | The scheduler of [tasks](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
 | `internal/modular`, `internal/padding` | Arithmetic modulo a large number; the end of a message that is hashed | |
