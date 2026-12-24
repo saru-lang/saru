@@ -1,3 +1,44 @@
+const underWay = -36
+
+const disturbed = -4  # a signal came first
+
+const unknownHost = 68
+
+impl listen(address: view Bytes, port: int) -> int:
+    deafen()
+    socket = socketFor(address, 0)
+    if socket < 0:
+        return socket
+    turnOn(socket, 2 if linux else 4)  # the port may have been in use a moment ago
+    place = placeOf(address, port)
+    mut failed = common(sysBind(socket, place, len(place)))
+    if failed == 0:
+        failed = common(sysListen(socket, 1024))
+    if failed < 0:
+        gone = close(socket)
+        return failed
+    unblock(socket)
+    return socket
+
+# Lets a write to a closed connection fail instead of ending the program. macOS
+# is told so for each connection.
+fn deafen():
+    if linux:
+        done = sysSigaction(13, [1, 0, 0, 0], 0, 8)
+
+fn socketFor(address: view Bytes, datagrams: int) -> int:
+    require 0 <= datagrams <= 1
+    ensure -4096 < result < most
+    six = 10 if linux else 30
+    return common(sysSocket(six if len(address) == 16 else 2, 1 + datagrams, 0))
+
+fn turnOn(socket: int, option: int):
+    done = sysSetsockopt(socket, general(), option, [1], 4)
+
+# The options that all kinds of socket have.
+fn general() -> int:
+    return 1 if linux else 0xffff
+
 # An address and a port as the system takes them.
 fn placeOf(address: view Bytes, port: int) -> Bytes:
     require (len(address) == 4 or len(address) == 16) and 0 <= port < 65536
@@ -22,51 +63,12 @@ fn placeOf(address: view Bytes, port: int) -> Bytes:
         out.append([0, 0, 0, 0, 0, 0, 0, 0])
     return out
 
-fn socketFor(address: view Bytes, datagrams: int) -> int:
-    require 0 <= datagrams <= 1
-    ensure -4096 < result < most
-    six = 10 if linux else 30
-    return common(sysSocket(six if len(address) == 16 else 2, 1 + datagrams, 0))
-
-# Lets a write to a closed connection fail instead of ending the program. macOS
-# is told so for each connection.
-fn deafen():
-    if linux:
-        done = sysSigaction(13, [1, 0, 0, 0], 0, 8)
-
-fn deafenSocket(socket: int):
-    if not linux:
-        turnOn(socket, 0x1022)
-
-# The options that all kinds of socket have.
-fn general() -> int:
-    return 1 if linux else 0xffff
-
-fn turnOn(socket: int, option: int):
-    done = sysSetsockopt(socket, general(), option, [1], 4)
-
 # Makes calls for a file return at once.
 fn unblock(file: int):
     done = sysFcntl(file, 4, unwaiting())
 
 fn unwaiting() -> int:
     return 0x800 if linux else 4
-
-impl listen(address: view Bytes, port: int) -> int:
-    deafen()
-    socket = socketFor(address, 0)
-    if socket < 0:
-        return socket
-    turnOn(socket, 2 if linux else 4)  # the port may have been in use a moment ago
-    place = placeOf(address, port)
-    mut failed = common(sysBind(socket, place, len(place)))
-    if failed == 0:
-        failed = common(sysListen(socket, 1024))
-    if failed < 0:
-        gone = close(socket)
-        return failed
-    unblock(socket)
-    return socket
 
 impl accept(listener: int) -> int:
     if linux:
@@ -77,13 +79,12 @@ impl accept(listener: int) -> int:
         deafenSocket(socket)
     return socket
 
+fn deafenSocket(socket: int):
+    if not linux:
+        turnOn(socket, 0x1022)
+
 impl connect(address: view Bytes, port: int, datagrams: int, seconds: int) -> int:
     return reach(address, port, datagrams, seconds, true)
-
-impl beginConnect(address: view Bytes, port: int, datagrams: int, seconds: int) -> int:
-    return reach(address, port, datagrams, seconds, false)
-
-const underWay = -36
 
 fn reach(address: view Bytes, port: int, datagrams: int, seconds: int, waits: bool) -> int:
     require (len(address) == 4 or len(address) == 16) and 0 <= port < 65536 and 0 <= datagrams <= 1 and 0 < seconds < 65536
@@ -106,6 +107,9 @@ fn reach(address: view Bytes, port: int, datagrams: int, seconds: int, waits: bo
 # The option that says how long a read may wait.
 fn patienceOf() -> int:
     return 20 if linux else 0x1006
+
+impl beginConnect(address: view Bytes, port: int, datagrams: int, seconds: int) -> int:
+    return reach(address, port, datagrams, seconds, false)
 
 impl outcome(file: int) -> int:
     mut value: List[u32] = [0]
@@ -150,8 +154,6 @@ impl ready(file: int, what: int, ms: int) -> bool:
     n = sysPoll(mut asked, 1, time)
     return n != 0 and n != disturbed
 
-const disturbed = -4  # a signal came first
-
 # The library writes its answer to memory of its own, a chain of records of six
 # words. The fifth is where the address lies, and the sixth where the next record
 # does. What such words point to is copied before it is looked at.
@@ -186,8 +188,6 @@ impl resolve(name: Bytes, mut out: Bytes) -> int:
         at = joined(words[10], words[11])
     sysFreeaddrinfo(found[0])
     return 0
-
-const unknownHost = 68
 
 fn joined(low: int, high: int) -> int:
     require 0 <= low < 4294967296 and 0 <= high < 4294967296

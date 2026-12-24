@@ -7,8 +7,8 @@ The prover in `pkg/prover` need not be trusted, and neither do the proofs that a
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
 - `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, with the code that reads arguments, prints results and runs threads. A test runs the built examples against their promises.
 - `pkg/packages`, which checks that a package has the digest in `saru.sum`.
-- `std/syscall`, whose contracts say what each system call does. Proofs end there: that the system does as it is asked is taken for granted.
-- `std/internal/machine`, which gives the scheduler of tasks atomic words, memory, stacks and threads, and `std/internal/tasks`, the scheduler. Proofs show only that the arithmetic of the scheduler stays in range. That it runs each task once, and that its threads never get in each other's way, is not proved. Tests run programs with many tasks thousands of times and compare them with the interpreter.
+- `std/syscall/calls.sa`, which declares the calls of the system: for each its number on every target, and a contract that is taken for granted. The contracts say how much the system writes and nothing of what, so to a proof the bytes of a file or a connection are any bytes. A wrong number or layout breaks no proof; a test uses every call on macOS and Linux. The rest of `std/syscall` is ordinary code that is proved for both systems.
+- `std/internal/machine`, which gives the scheduler of tasks atomic words, memory, stacks and threads, and calls the system with addresses that only the scheduler has, and `std/internal/tasks`, the scheduler. Proofs show only that the arithmetic of the scheduler stays in range. That it runs each task once, and that its threads never get in each other's way, is not proved. Tests run programs with many tasks thousands of times and compare them with the interpreter.
 - The build of the toolchain. Its tests prove the standard library, and a check of a package relies on that. `saru check std.net.url` proves a module on the machine at hand.
 - The Go toolchain, the operating system and the processor.
 

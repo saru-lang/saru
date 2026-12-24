@@ -196,7 +196,7 @@ fn connections(port: int, closed: int) -> int:
     same(mut c, r16, -35)
     holds(mut c, 900 <= syscall.now() - start)
     same(mut c, syscall.write(near, "hello"), 5)
-    r17 = syscall.wait(queue, mut events, -1)
+    r17 = syscall.wait(queue, mut events, 10000)
     same(mut c, r17, 1)
     same(mut c, events[0], far)
     same(mut c, events[1], 0)
@@ -208,11 +208,18 @@ fn connections(port: int, closed: int) -> int:
         much.push(i % 251)
     mut sent = 0
     mut last = 0
+    mut refused = 0
+    # The system still moves what it took to the other side, which makes room.
     for i in range(1000):
         last = syscall.write(far, much)
-        if last < 0:
-            break
-        sent = sent + last if sent < 1000000000 else 0
+        if last >= 0:
+            sent = sent + last if sent < 1000000000 else 0
+            refused = 0
+        else:
+            refused = refused + 1 if refused < 20 else 20
+            if refused == 20:
+                break
+            nap = syscall.sleep(5)
     same(mut c, last, -35)
     holds(mut c, not syscall.ready(far, 1, 0))
     same(mut c, syscall.watch(queue, far, 1), 0)
@@ -229,14 +236,14 @@ fn connections(port: int, closed: int) -> int:
             break
         taken = taken + n if taken < 1000000000 else 0
     same(mut c, taken, sent)
-    r20 = syscall.wait(queue, mut events, -1)
+    r20 = syscall.wait(queue, mut events, 10000)
     same(mut c, r20, 1)
     same(mut c, events[0], far)
     same(mut c, events[1], 1)
     r21 = syscall.wait(queue, mut events, 0)
     same(mut c, r21, 0)
     same(mut c, syscall.close(near), 0)
-    r22 = syscall.wait(queue, mut events, -1)
+    r22 = syscall.wait(queue, mut events, 10000)
     same(mut c, r22, 1)
     r23 = syscall.read(far, mut got)
     same(mut c, r23, 0)
