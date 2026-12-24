@@ -1,0 +1,961 @@
+use std.math.bits
+
+const wordRange = 0x10000000000000000
+const tableBits = 9
+
+proof shiftBit(x: int, k: int):
+    require 0 <= x and x < 256 and 0 <= k and k < 8
+    ensure (x >> k) & 1 == x // (1 << k) % 2
+    bits.bothLow(x // bits.two(k), 1)
+    assert x >> k == x // bits.two(k)
+    assert 1 << k == bits.two(k)
+    assert (x >> k) & 1 == (x >> k) % 2
+
+fn bitAt(s: Bytes, at: int) -> int:
+    require len(s) < 0x1000000000000
+    require 0 <= at < 8 * len(s)
+    ensure result == bit(s, at)
+    ensure 0 <= result and result <= 1
+    byte = s[at // 8]
+    k = at % 8
+    assert 0 <= byte and byte < 256 and 0 <= k and k < 8
+    proof:
+        shiftBit(byte, k)
+    b = (byte >> k) & 1
+    assert b == bit(s, at)
+    return b
+
+fn bitsAt(s: Bytes, at: int, n: int) -> int:
+    require len(s) < 0x1000000000000
+    require 0 <= at and 0 <= n and n <= 16 and at + n <= 8 * len(s)
+    ensure result == bits(s, at, n)
+    ensure 0 <= result and result < (1 << n)
+    mut res = 0
+    mut i = 0
+    while i < n:
+        invariant 0 <= i and i <= n
+        invariant res == bits(s, at + n - i, i)
+        invariant 0 <= res and res < (1 << i)
+        decreases n - i
+        b = bitAt(s, at + n - i - 1)
+        assert bits(s, at + n - i - 1, i + 1) == bit(s, at + n - i - 1) + 2 * bits(s, at + n - i, i)
+        res = 2 * res + b
+        i += 1
+    return res
+
+# The symbols of one size, from i on, in increasing order.
+fn sameTail(sizes: List[int], size: int, i: int) -> List[int]:
+    decreases len(sizes) - i
+    if i >= len(sizes):
+        return []
+    if sizes[i] == size:
+        return [i] + sameTail(sizes, size, i + 1)
+    return sameTail(sizes, size, i + 1)
+
+# All symbols of sizes 1 up to upto, in the order of (size, symbol).
+fn listed(sizes: List[int], upto: int) -> List[int]:
+    decreases upto
+    if upto <= 0:
+        return []
+    return listed(sizes, upto - 1) + sameTail(sizes, upto, 0)
+
+type Code(counts: List[int], offsets: List[int], ordered: List[int])
+
+proof sameTailLen(sizes: List[int], size: int, i: int):
+    require 0 <= i <= len(sizes)
+    ensure len(sameTail(sizes, size, i)) == count(sizes, size, len(sizes)) - count(sizes, size, i)
+    decreases len(sizes) - i
+    if i < len(sizes):
+        sameTailLen(sizes, size, i + 1)
+        assert count(sizes, size, i + 1) == count(sizes, size, i) + (1 if sizes[i] == size else 0)
+        if sizes[i] == size:
+            assert sameTail(sizes, size, i) == [i] + sameTail(sizes, size, i + 1)
+        else:
+            assert sameTail(sizes, size, i) == sameTail(sizes, size, i + 1)
+    else:
+        assert count(sizes, size, i) == count(sizes, size, len(sizes))
+
+proof sameTailLen0(sizes: List[int], size: int):
+    ensure len(sameTail(sizes, size, 0)) == howMany(sizes, size)
+    sameTailLen(sizes, size, 0)
+    assert count(sizes, size, 0) == 0
+    assert howMany(sizes, size) == count(sizes, size, len(sizes))
+
+proof listedGrows(sizes: List[int], a: int, b: int):
+    require 0 <= a <= b
+    ensure len(listed(sizes, a)) <= len(listed(sizes, b))
+    decreases b - a
+    if a < b:
+        listedGrows(sizes, a, b - 1)
+        assert listed(sizes, b) == listed(sizes, b - 1) + sameTail(sizes, b, 0)
+
+proof concatAt(a: List[int], b: List[int], k: int):
+    require 0 <= k < len(b)
+    ensure (a + b)[len(a) + k] == b[k]
+    decreases k
+    if k > 0:
+        concatAt(a, b, k - 1)
+
+proof nthTail(sizes: List[int], size: int, k: int, i: int):
+    require 0 <= i <= len(sizes)
+    require 0 <= k < len(sameTail(sizes, size, i))
+    ensure nth(sizes, size, k, i) == sameTail(sizes, size, i)[k]
+    decreases len(sizes) - i
+    if i < len(sizes):
+        if sizes[i] == size:
+            assert sameTail(sizes, size, i) == [i] + sameTail(sizes, size, i + 1)
+            if k == 0:
+                assert nth(sizes, size, k, i) == i
+            else:
+                assert sameTail(sizes, size, i)[k] == sameTail(sizes, size, i + 1)[k - 1]
+                nthTail(sizes, size, k - 1, i + 1)
+        else:
+            assert sameTail(sizes, size, i) == sameTail(sizes, size, i + 1)
+            nthTail(sizes, size, k, i + 1)
+
+proof listedAt(sizes: List[int], size: int, k: int, upto: int):
+    require 1 <= size <= upto <= longest
+    require 0 <= k < len(sameTail(sizes, size, 0))
+    ensure listed(sizes, upto)[len(listed(sizes, size - 1)) + k] == sameTail(sizes, size, 0)[k]
+    decreases upto - size
+    if upto == size:
+        assert listed(sizes, upto) == listed(sizes, size - 1) + sameTail(sizes, size, 0)
+        concatAt(listed(sizes, size - 1), sameTail(sizes, size, 0), k)
+    else:
+        assert listed(sizes, upto) == listed(sizes, upto - 1) + sameTail(sizes, upto, 0)
+        listedGrows(sizes, size, upto - 1)
+        assert len(listed(sizes, size - 1)) + k < len(listed(sizes, size))
+        assert len(listed(sizes, size)) == len(listed(sizes, size - 1)) + len(sameTail(sizes, size, 0))
+        assert len(listed(sizes, size)) <= len(listed(sizes, upto - 1))
+        assert len(listed(sizes, size - 1)) + k < len(listed(sizes, upto - 1))
+        listedAt(sizes, size, k, upto - 1)
+
+proof sameTailBounds(sizes: List[int], size: int, i: int):
+    require 0 <= i <= len(sizes)
+    ensure all(0 <= x and x < len(sizes) for x in sameTail(sizes, size, i))
+    decreases len(sizes) - i
+    if i < len(sizes):
+        sameTailBounds(sizes, size, i + 1)
+        if sizes[i] == size:
+            assert sameTail(sizes, size, i) == [i] + sameTail(sizes, size, i + 1)
+        else:
+            assert sameTail(sizes, size, i) == sameTail(sizes, size, i + 1)
+
+proof listedBounds(sizes: List[int], upto: int):
+    require 0 <= upto
+    ensure all(0 <= x and x < len(sizes) for x in listed(sizes, upto))
+    decreases upto
+    if upto > 0:
+        listedBounds(sizes, upto - 1)
+        sameTailBounds(sizes, upto, 0)
+        assert listed(sizes, upto) == listed(sizes, upto - 1) + sameTail(sizes, upto, 0)
+
+fn countSize(sizes: List[int], size: int) -> int:
+    ensure result == howMany(sizes, size)
+    mut c = 0
+    for i in range(len(sizes)):
+        invariant c == count(sizes, size, i)
+        if sizes[i] == size:
+            c += 1
+        assert count(sizes, size, i + 1) == count(sizes, size, i) + (1 if sizes[i] == size else 0)
+    return c
+
+fn makeCode(sizes: List[int]) -> Code:
+    require len(sizes) <= 1000
+    ensure len(result.counts) == longest + 2
+    ensure len(result.offsets) == longest + 2
+    ensure result.counts[0] == howMany(sizes, 0)
+    ensure all(result.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    ensure result.ordered == listed(sizes, longest)
+    ensure all(result.offsets[s] == len(listed(sizes, s - 1)) for s in range(1, longest + 1))
+    mut counts: List[int] = []
+    mut offsets: List[int] = []
+    counts.reserve(longest + 2)
+    offsets.reserve(longest + 2)
+    for i in range(longest + 2):
+        invariant len(counts) == i and len(offsets) == i
+        counts.push(0)
+        offsets.push(0)
+    zeroes = countSize(sizes, 0)
+    counts[0] = zeroes
+    mut ordered: List[int] = []
+    ordered.reserve(len(sizes))
+    for size in range(1, longest + 1):
+        invariant ordered == listed(sizes, size - 1)
+        invariant counts[0] == howMany(sizes, 0)
+        invariant all(counts[j] == howMany(sizes, j) for j in range(1, size))
+        invariant all(offsets[j] == len(listed(sizes, j - 1)) for j in range(1, size))
+        invariant len(counts) == longest + 2 and len(offsets) == longest + 2
+        base = len(ordered)
+        offsets[size] = base
+        proof:
+            prefix = ordered
+        assert base == len(prefix)
+        mut i = 0
+        while i < len(sizes):
+            invariant 0 <= i <= len(sizes)
+            invariant ordered + sameTail(sizes, size, i) == prefix + sameTail(sizes, size, 0)
+            decreases len(sizes) - i
+            if sizes[i] == size:
+                assert sameTail(sizes, size, i) == [i] + sameTail(sizes, size, i + 1)
+                ordered.push(i)
+                assert ordered + sameTail(sizes, size, i + 1) == prefix + sameTail(sizes, size, 0)
+            else:
+                assert sameTail(sizes, size, i) == sameTail(sizes, size, i + 1)
+            i += 1
+        assert ordered == prefix + sameTail(sizes, size, 0)
+        assert listed(sizes, size) == listed(sizes, size - 1) + sameTail(sizes, size, 0)
+        assert ordered == listed(sizes, size)
+        proof:
+            sameTailLen0(sizes, size)
+        counts[size] = len(ordered) - base
+        assert counts[size] == howMany(sizes, size)
+        assert offsets[size] == len(listed(sizes, size - 1))
+    return Code(counts, offsets, ordered)
+
+# Once there were not enough numbers there never are.
+proof leftNone(sizes: List[int], size: int, more: int):
+    require 1 <= size and size <= more and left(sizes, size) is None
+    ensure left(sizes, more) is None
+    decreases more
+    if more > size:
+        leftNone(sizes, size, more - 1)
+
+fn leftFromCounts(sizes: List[int], counts: List[int]) -> Option[int]:
+    require len(sizes) <= 1000
+    require len(counts) == longest + 2
+    require all(counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    ensure result == left(sizes, longest)
+    mut n = 1
+    for s in range(1, longest + 1):
+        invariant left(sizes, s - 1) == Some(n)
+        invariant 0 <= n and n <= (1 << (s - 1))
+        now = 2 * n - counts[s]
+        if now < 0:
+            proof:
+                leftNone(sizes, s, longest)
+            return None
+        assert left(sizes, s) == Some(now)
+        n = now
+    return Some(n)
+
+fn isCodeFast(sizes: List[int], counts: List[int]) -> bool:
+    require len(sizes) <= 1000
+    require len(counts) == longest + 2
+    require counts[0] == howMany(sizes, 0)
+    require all(counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    ensure result == isCode(sizes)
+    for i in range(len(sizes)):
+        invariant all(0 <= sizes[j] <= longest for j in range(i))
+        if sizes[i] < 0 or sizes[i] > longest:
+            return false
+    assert all(0 <= size <= longest for size in sizes)
+    n = leftFromCounts(sizes, counts)
+    if n == Some(0):
+        assert left(sizes, longest) == Some(0)
+        return true
+    if counts[0] == len(sizes):
+        assert count(sizes, 0, len(sizes)) == len(sizes)
+        return true
+    if counts[1] == 1 and counts[0] == len(sizes) - 1:
+        assert howMany(sizes, 1) == 1
+        assert count(sizes, 0, len(sizes)) == len(sizes) - 1
+        return true
+    assert not (left(sizes, longest) == Some(0))
+    assert not (count(sizes, 0, len(sizes)) == len(sizes))
+    assert not (howMany(sizes, 1) == 1 and count(sizes, 0, len(sizes)) == len(sizes) - 1)
+    return false
+
+fn firstCode(sizes: List[int], size: int) -> int:
+    decreases size
+    if size <= 1:
+        return 0
+    return 2 * (firstCode(sizes, size - 1) + howMany(sizes, size - 1))
+
+proof firstCodeBound(sizes: List[int], size: int):
+    require len(sizes) <= 1000
+    require 1 <= size and size <= longest + 1
+    ensure 0 <= firstCode(sizes, size)
+    ensure firstCode(sizes, size) <= len(sizes) * (bits.two(size) - 2)
+    decreases size
+    if size == 1:
+        assert firstCode(sizes, size) == 0
+        assert bits.two(1) == 2
+    else:
+        firstCodeBound(sizes, size - 1)
+        assert firstCode(sizes, size) == 2 * (firstCode(sizes, size - 1) + howMany(sizes, size - 1))
+        assert 0 <= howMany(sizes, size - 1) and howMany(sizes, size - 1) <= len(sizes)
+        bits.twoAdds(1, size - 1)
+        assert bits.two(size) == 2 * bits.two(size - 1)
+        assert 2 * (firstCode(sizes, size - 1) + howMany(sizes, size - 1)) <= len(sizes) * (bits.two(size) - 2)
+
+fn buildFirsts(sizes: List[int], code: Code) -> List[int]:
+    require len(sizes) <= 1000
+    require len(code.counts) == longest + 2 and len(code.offsets) == longest + 2
+    require all(code.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    ensure len(result) == longest + 2
+    ensure all(result[s] == firstCode(sizes, s) for s in range(1, longest + 2))
+    mut fs: List[int] = []
+    fs.reserve(longest + 2)
+    fs.push(0)
+    fs.push(0)
+    for s in range(1, longest + 1):
+        invariant len(fs) == s + 1
+        invariant all(fs[j] == firstCode(sizes, j) for j in range(1, s + 1))
+        proof:
+            firstCodeBound(sizes, s)
+            bits.twoFits(s)
+        assert fs[s] <= 1000 * 0x10000
+        assert 0 <= code.counts[s] and code.counts[s] <= 1000
+        next = 2 * (fs[s] + code.counts[s])
+        assert firstCode(sizes, s + 1) == 2 * (firstCode(sizes, s) + howMany(sizes, s))
+        assert next == firstCode(sizes, s + 1)
+        fs.push(next)
+    return fs
+
+proof nthBound(sizes: List[int], size: int, k: int):
+    require 0 <= k and k < howMany(sizes, size)
+    ensure 0 <= nth(sizes, size, k, 0) and nth(sizes, size, k, 0) < len(sizes)
+    sameTailLen0(sizes, size)
+    nthTail(sizes, size, k, 0)
+    sameTailBounds(sizes, size, 0)
+    assert nth(sizes, size, k, 0) == sameTail(sizes, size, 0)[k]
+    assert 0 <= sameTail(sizes, size, 0)[k] and sameTail(sizes, size, 0)[k] < len(sizes)
+
+fn revSmall(value: int, width: int) -> int:
+    decreases width
+    if width <= 0:
+        return 0
+    if width > 16:
+        return 0
+    if value < 0:
+        return 0
+    if value >= (1 << width):
+        return 0
+    return 2 * revSmall(value % (1 << (width - 1)), width - 1) + (value // (1 << (width - 1))) % 2
+
+proof pow2Shift(n: int):
+    require 0 <= n and n <= 62
+    ensure (1 << n) == bits.two(n)
+
+proof revSmallEq(value: int, width: int):
+    require 0 <= width and width <= 16
+    require 0 <= value and value < bits.two(width)
+    ensure revSmall(value, width) == revBits(value, width)
+    decreases width
+    if width <= 0:
+        assert bits.two(0) == 1
+        assert value == 0
+        assert revBits(value, width) == 0
+        assert revSmall(value, width) == 0
+    else:
+        pow2Shift(width)
+        pow2Shift(width - 1)
+        assert (1 << width) == bits.two(width)
+        assert (1 << (width - 1)) == bits.two(width - 1)
+        assert not (width > 16 or value < 0 or value >= bits.two(width))
+        assert revSmall(value, width) == 2 * revSmall(value % bits.two(width - 1), width - 1) + (value // bits.two(width - 1)) % 2
+        assert revBits(value, width) == 2 * revBits(value % bits.two(width - 1), width - 1) + (value // bits.two(width - 1)) % 2
+        assert bits.two(width - 1) >= 1
+        assert 0 <= value % bits.two(width - 1) and value % bits.two(width - 1) < bits.two(width - 1)
+        revSmallEq(value % bits.two(width - 1), width - 1)
+
+fn entryFrom(sizes: List[int], firsts: List[int], size: int, L: int, v: int) -> int:
+    decreases L + 1 - size
+    if size < 0:
+        return 0
+    if size > 15:
+        return 0
+    if L < 0:
+        return 0
+    if L > 15:
+        return 0
+    if size > L:
+        return 0
+    if size >= len(firsts):
+        return 0
+    if v < 0:
+        return 0
+    if v >= (1 << L):
+        return 0
+    c = revSmall(v % (1 << size), size)
+    first = firsts[size]
+    cnt = howMany(sizes, size)
+    if first < 0:
+        return 0
+    if first > 100000000:
+        return 0
+    if cnt < 0:
+        return 0
+    if cnt > 1000:
+        return 0
+    if first <= c and c < first + cnt:
+        sym = nth(sizes, size, c - first, 0)
+        if 0 <= sym and sym < 1000:
+            return sym * 16 + size
+        return 0
+    return entryFrom(sizes, firsts, size + 1, L, v)
+
+proof codeSymbol(sizes: List[int], code: Code, size: int, k: int):
+    require len(sizes) <= 1000
+    require len(code.counts) == longest + 2 and len(code.offsets) == longest + 2
+    require code.ordered == listed(sizes, longest)
+    require all(code.counts[j] == howMany(sizes, j) for j in range(1, longest + 1))
+    require all(code.offsets[j] == len(listed(sizes, j - 1)) for j in range(1, longest + 1))
+    require 1 <= size and size <= longest
+    require 0 <= k and k < howMany(sizes, size)
+    ensure code.ordered[code.offsets[size] + k] == nth(sizes, size, k, 0)
+    ensure 0 <= code.offsets[size] + k and code.offsets[size] + k < len(code.ordered)
+    ensure 0 <= code.ordered[code.offsets[size] + k] and code.ordered[code.offsets[size] + k] < len(sizes)
+    sameTailLen0(sizes, size)
+    assert len(sameTail(sizes, size, 0)) == howMany(sizes, size)
+    nthTail(sizes, size, k, 0)
+    listedAt(sizes, size, k, longest)
+    listedGrows(sizes, size, longest)
+    assert len(listed(sizes, size)) == len(listed(sizes, size - 1)) + len(sameTail(sizes, size, 0))
+    assert code.offsets[size] + k < len(listed(sizes, size))
+    assert len(listed(sizes, size)) <= len(listed(sizes, longest))
+    assert code.offsets[size] + k < len(code.ordered)
+    assert code.ordered[code.offsets[size] + k] == listed(sizes, longest)[code.offsets[size] + k]
+    assert listed(sizes, longest)[code.offsets[size] + k] == sameTail(sizes, size, 0)[k]
+    sameTailBounds(sizes, size, 0)
+    listedBounds(sizes, longest)
+    assert 0 <= sameTail(sizes, size, 0)[k] and sameTail(sizes, size, 0)[k] < len(sizes)
+    assert 0 <= listed(sizes, longest)[code.offsets[size] + k] and listed(sizes, longest)[code.offsets[size] + k] < len(sizes)
+
+proof modNestedPow(a: int, m: int, n: int):
+    require 0 <= a and 0 <= n and n <= m
+    ensure (a % bits.two(m)) % bits.two(n) == a % bits.two(n)
+    bits.twoAdds(n, m - n)
+    assert bits.two(m) == bits.two(n) * bits.two(m - n)
+    M = bits.two(m)
+    N = bits.two(n)
+    K = bits.two(m - n)
+    q = a // M
+    r = a % M
+    bits.divided(a, M, q, r)
+    assert 0 <= r and r < M
+    q2 = r // N
+    r2 = r % N
+    bits.divided(r, N, q2, r2)
+    assert 0 <= r2 and r2 < N
+    assert r == N * q2 + r2
+    assert a == N * (K * q + q2) + r2
+    bits.divided(a, N, K * q + q2, r2)
+
+proof revShift(v: int, L: int, size: int):
+    require 0 <= v and 0 <= size and size <= L and v < bits.two(L)
+    ensure revBits(v % bits.two(size), size) == revBits(v, L) // bits.two(L - size)
+    decreases L
+    if size == L:
+        bits.divided(v, bits.two(L), 0, v)
+        assert v % bits.two(L) == v
+        assert bits.two(0) == 1
+        assert revBits(v, L) // 1 == revBits(v, L)
+    else:
+        assert size < L
+        bits.twoAdds(1, L - 1)
+        assert bits.two(L) == 2 * bits.two(L - 1)
+        assert v % bits.two(L - 1) < bits.two(L - 1)
+        revShift(v % bits.two(L - 1), L - 1, size)
+        modNestedPow(v, L - 1, size)
+        assert v % bits.two(size) == (v % bits.two(L - 1)) % bits.two(size)
+        u = v % bits.two(L - 1)
+        revBitsGe0(u, L - 1)
+        revBitsBound(u, L - 1)
+        top = (v // bits.two(L - 1)) % 2
+        assert revBits(v, L) == 2 * revBits(u, L - 1) + top
+        assert 0 <= top and top < 2
+        assert 0 <= revBits(u, L - 1)
+        assert revBits(u, L - 1) < bits.two(L - 1)
+        bits.twoAdds(1, L - 1 - size)
+        assert bits.two(L - size) == 2 * bits.two(L - 1 - size)
+        q = revBits(u, L - 1) // bits.two(L - 1 - size)
+        r = revBits(u, L - 1) % bits.two(L - 1 - size)
+        bits.divided(revBits(u, L - 1), bits.two(L - 1 - size), q, r)
+        assert 0 <= r and r < bits.two(L - 1 - size)
+        assert 2 * revBits(u, L - 1) + top == bits.two(L - size) * q + (2 * r + top)
+        assert 0 <= 2 * r + top and 2 * r + top < bits.two(L - size)
+        bits.divided(2 * revBits(u, L - 1) + top, bits.two(L - size), q, 2 * r + top)
+        assert revBits(v, L) // bits.two(L - size) == q
+
+proof bitsDrop(data: Bytes, at: int, n: int, k: int):
+    require 0 <= at and 0 <= n and 0 <= k and k <= n and at + n <= 8 * len(data)
+    ensure bits(data, at, n) // bits.two(k) == bits(data, at + k, n - k)
+    decreases k
+    if k == 0:
+        assert bits.two(0) == 1
+        assert bits(data, at, n) // 1 == bits(data, at, n)
+        assert at + 0 == at and n - 0 == n
+    else:
+        assert n >= 1
+        assert bits(data, at, n) == bit(data, at) + 2 * bits(data, at + 1, n - 1)
+        bitsDrop(data, at + 1, n - 1, k - 1)
+        a = bits(data, at + 1, n - 1)
+        b = bit(data, at)
+        assert 0 <= b and b <= 1
+        bits.twoAdds(1, k - 1)
+        assert bits.two(k) == 2 * bits.two(k - 1)
+        q = a // bits.two(k - 1)
+        r = a % bits.two(k - 1)
+        bits.divided(a, bits.two(k - 1), q, r)
+        assert a == bits.two(k - 1) * q + r and 0 <= r and r < bits.two(k - 1)
+        assert b + 2 * a == bits.two(k) * q + (2 * r + b)
+        assert 0 <= 2 * r + b and 2 * r + b < bits.two(k)
+        bits.divided(b + 2 * a, bits.two(k), q, 2 * r + b)
+        assert (b + 2 * a) // bits.two(k) == q
+        assert q == bits(data, at + k, n - k)
+        assert at + k == at + 1 + (k - 1) and n - k == n - 1 - (k - 1)
+
+proof bitsBit(data: Bytes, at: int, n: int, j: int):
+    require 0 <= at and 0 <= n and 0 <= j and j < n and at + n <= 8 * len(data)
+    ensure bit(data, at + j) == (bits(data, at, n) // bits.two(j)) % 2
+    bitsDrop(data, at, n, j)
+    assert bits(data, at + j, n - j) == bit(data, at + j) + 2 * bits(data, at + j + 1, n - j - 1)
+    b = bit(data, at + j)
+    assert 0 <= b and b <= 1
+    bits.divided(b, 2, 0, b)
+    assert b % 2 == b
+    assert bits.two(1) == 2
+    modTwoAny(bits(data, at + j + 1, n - j - 1), b)
+    assert (bit(data, at + j) + 2 * bits(data, at + j + 1, n - j - 1)) % 2 == b % 2
+
+proof bitsAppend(data: Bytes, at: int, n: int, m: int):
+    require 0 <= at and 0 <= n and 0 <= m and at + n + m <= 8 * len(data)
+    ensure bits(data, at, n + m) == bits(data, at, n) + bits.two(n) * bits(data, at + n, m)
+    decreases n
+    if n == 0:
+        assert bits.two(0) == 1
+        assert bits(data, at, 0) == 0
+        assert 0 + m == m
+        assert 0 + bits(data, at, m) == bits(data, at, m)
+    else:
+        assert bits(data, at, n + m) == bit(data, at) + 2 * bits(data, at + 1, n + m - 1)
+        bitsAppend(data, at + 1, n - 1, m)
+        assert bits(data, at + 1, n - 1 + m) == bits(data, at + 1, n - 1) + bits.two(n - 1) * bits(data, at + 1 + (n - 1), m)
+        assert at + 1 + (n - 1) == at + n
+        assert bits(data, at, n) == bit(data, at) + 2 * bits(data, at + 1, n - 1)
+        bits.twoAdds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert bit(data, at) + 2 * (bits(data, at + 1, n - 1) + bits.two(n - 1) * bits(data, at + n, m))
+            == (bit(data, at) + 2 * bits(data, at + 1, n - 1)) + 2 * bits.two(n - 1) * bits(data, at + n, m)
+
+proof bitsByte(data: Bytes, i: int):
+    require 0 <= i and i < len(data)
+    require 0 <= data[i] and data[i] < 256
+    ensure bits(data, 8 * i, 8) == data[i]
+    assert all(bit(data, 8 * i + j) == lsbBits(data[i], 8)[j] for j in range(8)):
+        bitOfByte(data, i, j)
+        lsbBitsAt(data[i], 8, j)
+    bitsOfList(data, lsbBits(data[i], 8), 8 * i, 0, 8)
+    lsbBitsValue(data[i], 8)
+    assert listBits(lsbBits(data[i], 8), 0, 8) == data[i] % 256
+    assert bits.two(8) == 256
+    bits.divided(data[i], 256, 0, data[i])
+    assert data[i] % 256 == data[i]
+
+proof bitsBound(data: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= 8 * len(data)
+    ensure 0 <= bits(data, at, n) and bits(data, at, n) < bits.two(n)
+    decreases n
+    if n <= 0:
+        assert bits(data, at, n) == 0
+        assert bits.two(0) == 1
+    else:
+        bitsBound(data, at + 1, n - 1)
+        assert bits(data, at, n) == bit(data, at) + 2 * bits(data, at + 1, n - 1)
+        b = bit(data, at)
+        assert 0 <= b and b <= 1
+        bits.twoAdds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert 0 <= bits(data, at + 1, n - 1) and bits(data, at + 1, n - 1) < bits.two(n - 1)
+        assert b + 2 * bits(data, at + 1, n - 1) < 2 * bits.two(n - 1)
+
+proof divGe(x: int, d: int, k: int):
+    require 0 < d and 0 <= k and d * k <= x
+    ensure k <= x // d
+    q = x // d
+    r = x % d
+    bits.divided(x, d, q, r)
+    assert x == d * q + r and 0 <= r and r < d
+    if q < k:
+        assert d * (q + 1) <= d * k
+        assert d * q + d <= d * k
+        assert x < d * q + d
+        assert d * k <= x
+
+proof firstCodeJump(sizes: List[int], t: int, s: int):
+    require 1 <= t and t < s and s <= longest + 1
+    ensure firstCode(sizes, s) >= bits.two(s - t) * (firstCode(sizes, t) + howMany(sizes, t))
+    decreases s - t
+    if s == t + 1:
+        assert firstCode(sizes, s) == 2 * (firstCode(sizes, t) + howMany(sizes, t))
+        assert bits.two(1) == 2
+        assert s - t == 1
+    else:
+        firstCodeJump(sizes, t, s - 1)
+        assert firstCode(sizes, s) == 2 * (firstCode(sizes, s - 1) + howMany(sizes, s - 1))
+        assert 0 <= howMany(sizes, s - 1)
+        assert firstCode(sizes, s) >= 2 * firstCode(sizes, s - 1)
+        assert 2 * firstCode(sizes, s - 1) >= 2 * bits.two(s - 1 - t) * (firstCode(sizes, t) + howMany(sizes, t))
+        bits.twoAdds(1, s - 1 - t)
+        assert bits.two(s - t) == 2 * bits.two(s - 1 - t)
+        assert 2 * bits.two(s - 1 - t) * (firstCode(sizes, t) + howMany(sizes, t))
+            == bits.two(s - t) * (firstCode(sizes, t) + howMany(sizes, t))
+
+proof symbolFromCanon(sizes: List[int], firsts: List[int], data: Bytes, at0: int, c: int, sym: int, s: int, u: int):
+    require len(sizes) <= 1000
+    require 1 <= u and u <= s and s <= longest
+    require 0 <= at0 and at0 + s <= 8 * len(data)
+    require len(firsts) >= longest + 2
+    require all(firsts[t] == firstCode(sizes, t) for t in range(1, longest + 2))
+    require 0 <= c and c < bits.two(s)
+    require firsts[s] <= c and c < firsts[s] + howMany(sizes, s)
+    require sym == nth(sizes, s, c - firsts[s], 0)
+    require all(bit(data, at0 + j) == msbBits(c, s)[j] for j in range(s))
+    ensure symbolFrom(sizes, data, at0 + u - 1, u, 2 * (c // bits.two(s - u + 1)), firsts[u]) == Ok(Found(sym, at0 + s))
+    decreases s - u
+    assert 0 <= at0 + u - 1 and at0 + u - 1 < 8 * len(data)
+    assert bit(data, at0 + u - 1) == msbBits(c, s)[u - 1]
+    msbBitsAt(c, s, u - 1)
+    assert msbBits(c, s)[u - 1] == (c // bits.two(s - u)) % 2
+    assert bits.two(s - u + 1) >= 1
+    divTwoStep(c, s - u + 1)
+    assert c // bits.two(s - u) == 2 * (c // bits.two(s - u + 1)) + (c // bits.two(s - u)) % 2
+    number = 2 * (c // bits.two(s - u + 1))
+    now = number + bit(data, at0 + u - 1)
+    assert now == c // bits.two(s - u)
+    assert firsts[u] == firstCode(sizes, u)
+    here = howMany(sizes, u)
+    if u == s:
+        assert bits.two(s - u) == 1
+        assert c // 1 == c
+        assert now == c
+        assert now - firsts[s] < here
+        assert nth(sizes, s, now - firsts[s], 0) == sym
+        assert symbolFrom(sizes, data, at0 + u - 1, u, number, firsts[u]) == Ok(Found(sym, at0 + u))
+        assert at0 + u == at0 + s
+    else:
+        firstCodeJump(sizes, u, s)
+        firstCodeBound(sizes, u)
+        assert 0 <= firsts[u]
+        assert 0 <= here and here <= len(sizes)
+        assert firsts[s] >= bits.two(s - u) * (firsts[u] + here)
+        divGe(c, bits.two(s - u), firsts[u] + here)
+        assert now >= firsts[u] + here
+        assert now - firsts[u] >= here
+        assert symbolFrom(sizes, data, at0 + u - 1, u, number, firsts[u])
+            == symbolFrom(sizes, data, at0 + u, u + 1, 2 * now, 2 * (firsts[u] + here))
+        assert firsts[u + 1] == firstCode(sizes, u + 1)
+        assert firstCode(sizes, u + 1) == 2 * (firstCode(sizes, u) + howMany(sizes, u))
+        assert firsts[u + 1] == 2 * (firsts[u] + here)
+        assert s - (u + 1) + 1 == s - u
+        assert 2 * now == 2 * (c // bits.two(s - (u + 1) + 1))
+        symbolFromCanon(sizes, firsts, data, at0, c, sym, s, u + 1)
+        assert symbolFrom(sizes, data, at0 + u, u + 1, 2 * now, 2 * (firsts[u] + here)) == Ok(Found(sym, at0 + s))
+
+proof symbolCanonical(sizes: List[int], firsts: List[int], data: Bytes, at: int, c: int, sym: int, s: int):
+    require len(sizes) <= 1000
+    require 1 <= s and s <= longest
+    require 0 <= at and at + s <= 8 * len(data)
+    require len(firsts) >= longest + 2
+    require all(firsts[t] == firstCode(sizes, t) for t in range(1, longest + 2))
+    require c == revBits(bits(data, at, s), s)
+    require firsts[s] <= c and c < firsts[s] + howMany(sizes, s)
+    require sym == nth(sizes, s, c - firsts[s], 0)
+    ensure symbol(sizes, data, at) == Ok(Found(sym, at + s))
+    bitsBound(data, at, s)
+    raw = bits(data, at, s)
+    revBitsBound(raw, s)
+    assert 0 <= c and c < bits.two(s)
+    lsbBitsRev(raw, s)
+    lsbBitsLen(c, s)
+    msbBitsLen(raw, s)
+    assert all(bit(data, at + j) == msbBits(c, s)[j] for j in range(s)):
+        bitsBit(data, at, s, j)
+        msbBitsAt(c, s, j)
+        assert 0 <= s - 1 - j and s - 1 - j < s
+        lsbBitsAt(c, s, s - 1 - j)
+        assert lsbBits(c, s)[s - 1 - j] == (c // bits.two(s - 1 - j)) % 2
+        assert s - 1 - (s - 1 - j) == j
+        msbBitsAt(raw, s, s - 1 - j)
+        assert msbBits(c, s)[j] == msbBits(raw, s)[s - 1 - j]
+    assert firsts[1] == firstCode(sizes, 1)
+    assert firstCode(sizes, 1) == 0
+    assert c // bits.two(s) == 0:
+        bits.divided(c, bits.two(s), 0, c)
+    assert 2 * (c // bits.two(s)) == 0
+    assert 2 * (c // bits.two(s - 1 + 1)) == 0
+    symbolFromCanon(sizes, firsts, data, at, c, sym, s, 1)
+    assert symbolFrom(sizes, data, at, 1, 0, 0) == Ok(Found(sym, at + s))
+    assert symbol(sizes, data, at) == symbolFrom(sizes, data, at, 1, 0, 0)
+
+proof entryFromForm(sizes: List[int], firsts: List[int], size: int, L: int, v: int, e: int):
+    require len(sizes) <= 1000
+    require 1 <= L and L <= longest
+    require len(firsts) >= L + 1
+    require all(firsts[t] == firstCode(sizes, t) for t in range(1, L + 1))
+    require 0 <= v and v < bits.two(L)
+    require 1 <= size and size <= L + 1
+    require e == entryFrom(sizes, firsts, size, L, v)
+    require e != 0
+    ensure 0 <= e and 0 <= e // 16
+    ensure 1 <= e % 16 and e % 16 <= L
+    ensure firsts[e % 16] <= revBits(v % bits.two(e % 16), e % 16)
+        and revBits(v % bits.two(e % 16), e % 16) < firsts[e % 16] + howMany(sizes, e % 16)
+    ensure e // 16 == nth(sizes, e % 16, revBits(v % bits.two(e % 16), e % 16) - firsts[e % 16], 0)
+    decreases L + 1 - size
+    if size > L:
+        assert entryFrom(sizes, firsts, size, L, v) == 0
+        assert false
+    else:
+        assert size <= longest and L <= longest
+        assert size < len(firsts)
+        assert 0 <= v and v < bits.two(L)
+        c = revBits(v % bits.two(size), size)
+        revSmallEq(v % bits.two(size), size)
+        assert revSmall(v % bits.two(size), size) == c
+        first = firsts[size]
+        cnt = howMany(sizes, size)
+        assert first == firstCode(sizes, size)
+        firstCodeBound(sizes, size)
+        bits.twoFits(size)
+        assert 0 <= first and first <= 1000 * 0x10000
+        assert 0 <= cnt and cnt <= len(sizes) and cnt <= 1000
+        assert not (first < 0 or first > 100000000 or cnt < 0 or cnt > 1000)
+        if first <= c and c < first + cnt:
+            assert e == nth(sizes, size, c - first, 0) * 16 + size
+            nthBound(sizes, size, c - first)
+            sym = nth(sizes, size, c - first, 0)
+            assert 0 <= sym and sym < len(sizes)
+            assert 0 <= size and size < 16
+            assert e == 16 * sym + size
+            bits.divided(e, 16, sym, size)
+            assert e // 16 == sym and e % 16 == size
+            assert 0 <= e and 0 <= e // 16
+        else:
+            assert e == entryFrom(sizes, firsts, size + 1, L, v)
+            entryFromForm(sizes, firsts, size + 1, L, v, e)
+
+proof tableHit(sizes: List[int], firsts: List[int], table: List[int], data: Bytes, at: int, L: int, v: int, entry: int):
+    require len(sizes) <= 1000
+    require 1 <= L and L <= longest
+    require len(firsts) >= longest + 2
+    require all(firsts[t] == firstCode(sizes, t) for t in range(1, longest + 2))
+    require len(table) == bits.two(L)
+    require all(table[j] == entryFrom(sizes, firsts, 1, L, j) for j in range(bits.two(L)))
+    require 0 <= at and at + L <= 8 * len(data)
+    require v == bits(data, at, L)
+    require entry == table[v]
+    require entry != 0
+    ensure 0 <= entry and 0 <= entry // 16
+    ensure 1 <= entry % 16 and entry % 16 <= L
+    ensure symbol(sizes, data, at) == Ok(Found(entry // 16, at + entry % 16))
+    bitsBound(data, at, L)
+    assert 0 <= v and v < bits.two(L)
+    assert entry == entryFrom(sizes, firsts, 1, L, v)
+    entryFromForm(sizes, firsts, 1, L, v, entry)
+    sz = entry % 16
+    sym = entry // 16
+    assert 1 <= sz and sz <= L and sz <= longest
+    assert 0 <= entry and 0 <= entry // 16
+    assert sz < len(firsts)
+    assert firsts[sz] == firstCode(sizes, sz)
+    c = revBits(v % bits.two(sz), sz)
+    assert firsts[sz] <= c and c < firsts[sz] + howMany(sizes, sz)
+    assert sym == nth(sizes, sz, c - firsts[sz], 0)
+    bitsAppend(data, at, sz, L - sz)
+    assert v == bits(data, at, sz) + bits.two(sz) * bits(data, at + sz, L - sz)
+    bitsBound(data, at, sz)
+    bits.divided(v, bits.two(sz), bits(data, at + sz, L - sz), bits(data, at, sz))
+    assert v % bits.two(sz) == bits(data, at, sz)
+    assert c == revBits(bits(data, at, sz), sz)
+    symbolCanonical(sizes, firsts, data, at, c, sym, sz)
+
+proof bitsLow(data: Bytes, at: int, n: int, k: int):
+    require 0 <= at and 0 <= k and k <= n and at + n <= 8 * len(data)
+    ensure bits(data, at, n) % bits.two(k) == bits(data, at, k)
+    bitsAppend(data, at, k, n - k)
+    bitsBound(data, at, k)
+    assert bits(data, at, n) == bits(data, at, k) + bits.two(k) * bits(data, at + k, n - k)
+    assert 0 <= bits(data, at, k) and bits(data, at, k) < bits.two(k)
+    bits.divided(bits(data, at, n), bits.two(k), bits(data, at + k, n - k), bits(data, at, k))
+
+proof buffered(data: Bytes, at: int, nbits: int, loaded: int, k: int):
+    require 0 <= at and at <= 8 * len(data)
+    require 0 <= loaded and loaded <= len(data)
+    require 0 <= nbits and at + nbits == 8 * loaded
+    require nbits >= 16 or loaded == len(data)
+    require 0 <= k and k <= 16 and at + k <= 8 * len(data)
+    ensure nbits >= k
+    if nbits < 16:
+        assert loaded == len(data)
+        assert at + nbits == 8 * len(data)
+    else:
+        assert k <= 16 and 16 <= nbits
+
+proof symbolFromNextBound(sizes: List[int], data: Bytes, at: int, size: int, number: int, first: int):
+    require 0 <= at and 1 <= size and size <= longest
+    require symbolFrom(sizes, data, at, size, number, first) is Ok
+    ensure symbolFrom(sizes, data, at, size, number, first).value.next <= at + longest - size + 1
+    decreases longest + 1 - size
+    assert at < 8 * len(data)
+    now = number + bit(data, at)
+    here = howMany(sizes, size)
+    if now - first < here:
+        assert symbolFrom(sizes, data, at, size, number, first) == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
+        assert at + 1 <= at + longest - size + 1
+    else:
+        if size == longest:
+            assert symbolFrom(sizes, data, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Bad)
+            assert false
+        assert symbolFrom(sizes, data, at, size, number, first) == symbolFrom(sizes, data, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert symbolFrom(sizes, data, at + 1, size + 1, 2 * now, 2 * (first + here)) is Ok
+        symbolFromNextBound(sizes, data, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert at + 1 + longest - (size + 1) + 1 == at + longest - size + 1
+
+proof symbolNextBound(sizes: List[int], data: Bytes, at: int):
+    require 0 <= at
+    require symbol(sizes, data, at) is Ok
+    ensure symbol(sizes, data, at).value.next <= at + longest
+    assert symbol(sizes, data, at) == symbolFrom(sizes, data, at, 1, 0, 0)
+    symbolFromNextBound(sizes, data, at, 1, 0, 0)
+    assert at + longest - 1 + 1 == at + longest
+
+fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[int]:
+    require len(sizes) <= 1000
+    require 1 <= L and L <= longest
+    require len(firsts) >= L + 1
+    require all(firsts[s] == firstCode(sizes, s) for s in range(1, L + 1))
+    require len(code.counts) == longest + 2 and len(code.offsets) == longest + 2
+    require code.ordered == listed(sizes, longest)
+    require all(code.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    require all(code.offsets[s] == len(listed(sizes, s - 1)) for s in range(1, longest + 1))
+    ensure len(result) == bits.two(L)
+    ensure all(result[v] == entryFrom(sizes, firsts, 1, L, v) for v in range(bits.two(L)))
+    tableSize = 1 << L
+    assert tableSize == bits.two(L)
+    mut table: List[int] = []
+    table.reserve(tableSize)
+    for i in range(tableSize):
+        invariant len(table) == i
+        table.push(0)
+    for v in range(tableSize):
+        invariant len(table) == tableSize
+        invariant all(table[j] == entryFrom(sizes, firsts, 1, L, j) for j in range(v))
+        assert 0 <= v and v < bits.two(L)
+        rev = reverseFast(v, L)
+        assert rev == revBits(v, L)
+        assert 0 <= rev and rev < bits.two(L)
+        mut size = 1
+        mut entry = 0
+        while size <= L:
+            invariant 1 <= size and size <= L + 1
+            invariant entry == 0 or entry == entryFrom(sizes, firsts, 1, L, v)
+            invariant entry != 0 or entryFrom(sizes, firsts, 1, L, v) == entryFrom(sizes, firsts, size, L, v)
+            decreases L + 1 - size
+            assert size <= L
+            assert size <= longest
+            assert size < len(firsts)
+            assert size < len(code.counts) and size < len(code.offsets)
+            if entry == 0:
+                proof:
+                    revShift(v, L, size)
+                    revSmallEq(v % bits.two(size), size)
+                c = rev >> (L - size)
+                assert c == revBits(v % bits.two(size), size)
+                assert c == revSmall(v % bits.two(size), size)
+                first = firsts[size]
+                cnt = code.counts[size]
+                assert first == firstCode(sizes, size)
+                assert cnt == howMany(sizes, size)
+                assert 0 <= v and v < bits.two(L)
+                assert size < len(firsts)
+                assert L <= longest and size <= L
+                proof:
+                    firstCodeBound(sizes, size)
+                    bits.twoFits(size)
+                assert 0 <= first and first <= 1000 * 0x10000
+                assert 0 <= cnt and cnt <= 1000
+                assert first + cnt <= 1000 * 0x10000 + 1000
+                assert first <= 100000000 and cnt <= 1000
+                if first <= c and c < first + cnt:
+                    k = c - first
+                    assert 0 <= k and k < howMany(sizes, size)
+                    proof:
+                        codeSymbol(sizes, code, size, k)
+                    sym = code.ordered[code.offsets[size] + k]
+                    assert sym == nth(sizes, size, k, 0)
+                    assert 0 <= sym and sym < len(sizes)
+                    entry = sym * 16 + size
+                    assert entry == entryFrom(sizes, firsts, size, L, v)
+                    assert entry == entryFrom(sizes, firsts, 1, L, v)
+                else:
+                    assert entryFrom(sizes, firsts, size, L, v) == entryFrom(sizes, firsts, size + 1, L, v)
+            size += 1
+        if entry == 0:
+            assert size == L + 1
+            assert entryFrom(sizes, firsts, size, L, v) == 0
+            assert entryFrom(sizes, firsts, 1, L, v) == 0
+        table[v] = entry
+        assert table[v] == entryFrom(sizes, firsts, 1, L, v)
+    return table
+
+fn symbolFast(sizes: List[int], code: Code, s: Bytes, at: int) -> Result[Found, Problem]:
+    require len(s) < 0x1000000000000
+    require len(sizes) <= 1000
+    require 0 <= at and at <= 8 * len(s)
+    require len(code.counts) == longest + 2 and len(code.offsets) == longest + 2
+    require all(code.counts[j] == howMany(sizes, j) for j in range(1, longest + 1))
+    require code.ordered == listed(sizes, longest)
+    require all(code.offsets[j] == len(listed(sizes, j - 1)) for j in range(1, longest + 1))
+    ensure result == symbol(sizes, s, at)
+    ensure result is Err or 0 <= result.value.next <= 8 * len(s) and 0 <= result.value.symbol < len(sizes)
+    mut pos = at
+    mut size = 1
+    mut number = 0
+    mut first = 0
+    while size <= longest and pos < 8 * len(s):
+        invariant 0 <= pos and pos <= 8 * len(s)
+        invariant 1 <= size and size <= longest + 1
+        invariant 0 <= first and first <= number and number <= (1 << size) - 2
+        invariant symbolFrom(sizes, s, pos, size, number, first) == symbol(sizes, s, at)
+        decreases longest + 1 - size
+        b = bitAt(s, pos)
+        now = number + b
+        here = code.counts[size]
+        assert here == howMany(sizes, size)
+        if now - first < here:
+            idx = now - first
+            assert 0 <= idx and idx < here
+            proof:
+                sameTailLen0(sizes, size)
+                assert len(sameTail(sizes, size, 0)) == here
+                nthTail(sizes, size, idx, 0)
+                listedAt(sizes, size, idx, longest)
+                listedGrows(sizes, size, longest)
+            assert len(listed(sizes, size)) == len(listed(sizes, size - 1)) + len(sameTail(sizes, size, 0))
+            assert code.offsets[size] + idx < len(listed(sizes, size))
+            assert len(listed(sizes, size)) <= len(listed(sizes, longest))
+            assert code.offsets[size] + idx < len(code.ordered)
+            sym = code.ordered[code.offsets[size] + idx]
+            assert sym == nth(sizes, size, idx, 0)
+            proof:
+                sameTailBounds(sizes, size, 0)
+                listedBounds(sizes, longest)
+            assert 0 <= sameTail(sizes, size, 0)[idx] and sameTail(sizes, size, 0)[idx] < len(sizes)
+            assert 0 <= sym and sym < len(sizes)
+            assert symbolFrom(sizes, s, pos, size, number, first) == Ok(Found(sym, pos + 1))
+            return Ok(Found(sym, pos + 1))
+        assert now >= first + here
+        assert symbolFrom(sizes, s, pos, size, number, first) == symbolFrom(sizes, s, pos + 1, size + 1, 2 * now, 2 * (first + here))
+        pos += 1
+        number = 2 * now
+        first = 2 * (first + here)
+        size += 1
+    if size > longest:
+        assert symbolFrom(sizes, s, pos, size, number, first) == Err(Bad)
+        return Err(Bad)
+    assert pos >= 8 * len(s)
+    assert symbolFrom(sizes, s, pos, size, number, first) == Err(Cut)
+    return Err(Cut)
