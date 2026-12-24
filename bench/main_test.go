@@ -23,7 +23,7 @@ import (
 // processors share work varies, so programs that use them have no limit.
 var limits = map[string]float64{
 	"nbody": 77, "spectral": 78, "fannkuch": 19.6, "mandelbrot": 43, "matrix": 2370,
-	"trees": 24.5, "table": 55.5, "sort": 60, "paths": 34.4,
+	"trees": 24.5, "table": 55.5, "sort": 35.5, "paths": 34.4,
 	"words": 236.6, "json": 182, "ledger": 195.5, "shop": 302,
 	"checksum": 45.3, "rle": 42,
 }
