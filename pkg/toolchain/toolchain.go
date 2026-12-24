@@ -2,16 +2,12 @@
 package toolchain
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,13 +23,10 @@ import (
 	"github.com/saltbo/attest/std"
 )
 
-const lockFile = "spec.lock"
-
 type Result struct {
-	OK       bool `json:"ok"`
-	Approved bool `json:"spec_approved"`
-	Proved   int  `json:"proved"`
-	Reused   int  `json:"reused"`
+	OK     bool `json:"ok"`
+	Proved int  `json:"proved"`
+	Reused int  `json:"reused"`
 	// Untried counts the claims that were given up early, because the code is
 	// known to be wrong or enough others of the function had failed.
 	Untried     int                `json:"untried"`
@@ -53,30 +46,6 @@ func shared() string {
 	}
 	return filepath.Join(dir, "attest", "proofs")
 }
-
-// specDigest covers what a person approves: the specs of the package, and those
-// of other packages that they build on.
-func specDigest(root *frontend.Package, prog *core.Program) string {
-	files := maps.Clone(root.Files)
-	for _, m := range prog.Meant {
-		maps.Copy(files, moduleOf(root, m))
-	}
-	var names []string
-	for n := range files {
-		if strings.HasSuffix(n, ".spec") {
-			names = append(names, n)
-		}
-	}
-	sort.Strings(names)
-	h := sha256.New()
-	for _, n := range names {
-		// A new version with the old specs needs no new approval.
-		fmt.Fprintf(h, "%q %q\n", versioned.ReplaceAllString(n, "$1"), files[n])
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-var versioned = regexp.MustCompile(`^([^@]+@(0\.\d+|[1-9]\d*))[.\d]*`)
 
 // moduleOf gives the files of a module by its path in the whole program.
 func moduleOf(root *frontend.Package, path string) map[string]string {
@@ -112,10 +81,6 @@ type Options struct {
 	Quick bool
 	// First stops at the first claim that stays unproved.
 	First bool
-	// Approved is a file with the approval that the specs must have, in place
-	// of the one in the package. Whoever writes the code need not be able to
-	// change it.
-	Approved string
 }
 
 // library gives a module of the standard library as a package of its own.
@@ -151,25 +116,6 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
-	}
-	file := filepath.Join(dir, lockFile)
-	if o.Approved != "" {
-		file = o.Approved
-	}
-	lock, err := os.ReadFile(file)
-	if err != nil && (o.Approved != "" || !os.IsNotExist(err)) {
-		return nil, err
-	}
-	r.Approved = strings.TrimSpace(string(lock)) == specDigest(root, prog)
-	if own && o.Approved == "" {
-		// What comes with the toolchain is approved with it.
-		r.Approved = true
-	}
-	if err == nil && !r.Approved {
-		r.Diagnostics = append(r.Diagnostics, &core.Diagnostic{
-			Pos: core.Pos{File: filepath.Base(file), Line: 1, Col: 1}, Code: "unapproved-spec",
-			Message: "a spec changed after it was approved",
-		})
 	}
 	shown, sure := map[string]string{}, false
 	report, err := verify.Verify(prog, verify.Options{Cache: proofs, Shared: shared(), Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded(), Wrong: func(open map[string]bool) bool {
@@ -256,18 +202,6 @@ func open(prog *core.Program) []*core.Diagnostic {
 		}
 	}
 	return out
-}
-
-func Approve(dir string) error {
-	root, err := packages.Load(dir)
-	if err != nil {
-		return err
-	}
-	prog, d := frontend.Load(root, std.Module)
-	if d != nil {
-		return d
-	}
-	return os.WriteFile(filepath.Join(dir, lockFile), []byte(specDigest(root, prog)+"\n"), 0o644)
 }
 
 // The systems that programs are built for.

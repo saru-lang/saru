@@ -96,7 +96,6 @@ type module struct {
 	hidden     map[string]bool    // the names that other modules cannot use
 	uses       map[string]token   // short name to module path
 	seen       map[string]*module // what uses names
-	meant      map[string]bool    // the short names that specs use
 	services   []*service
 }
 
@@ -360,7 +359,7 @@ func (p *parser) constant() {
 }
 
 // use parses "use std.map", after which map names the module.
-func (p *parser) use() string {
+func (p *parser) use() {
 	t := p.name()
 	short := t.text
 	for p.accept(".") {
@@ -371,7 +370,6 @@ func (p *parser) use() string {
 		core.Fail(t.pos, "duplicate", "two modules are called %s", short)
 	}
 	p.src.uses[short] = t
-	return short
 }
 
 // def parses a function of the specification language. In a spec file a
@@ -466,7 +464,7 @@ func (p *parser) specFile() {
 		p.hide()
 		switch t := p.next(); t.text {
 		case "use":
-			p.src.meant[p.use()] = true
+			p.use()
 		case "const":
 			p.constant()
 		case "type":

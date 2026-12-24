@@ -1,6 +1,6 @@
 # attest
 
-A programming language for code written by agents. A person approves a specification, an agent writes the implementation and the hints its proof needs, and the compiler builds an executable only when it has proved that the two agree on every input.
+A programming language for code written by agents. A specification says what a program has to do, an agent writes the implementation and the hints its proof needs, and the compiler builds an executable only when it has proved that the two agree on every input.
 
 `attest` is a working name. The project is an experiment and is not fit for production use.
 
@@ -37,7 +37,6 @@ A package is a git repository, a version of it is a tag such as `v1.2.0`, and th
 
 - It is proved again on this machine, whatever its author says.
 - It cannot reach the system. It can only compute, and a program does nothing that its own spec does not ask for.
-- Its specs count as part of those that build on them, so a version that changes them needs a new approval. A version that changes only code does not.
 
 ## Examples
 
@@ -72,7 +71,6 @@ bin/attest run examples/basics sort 3 1 2
 | `build DIR FUNCTION` | Proves the package and writes an executable, to the file that `-o` names |
 | `perf DIR FUNCTION [ARGUMENTS]` | Proves the package, measures the time and memory of a function, and shows the lines that take the most time |
 | `add DIR PACKAGE` | Lets the package use another one, or gives it the newest version of one that it uses already |
-| `approve DIR` | Records that a person has approved the specs as they are |
 
 There is no `test` command, because a proof covers every input. What a proof cannot tell is whether the spec asks for the right thing. For that, write a `law`, which is proved as well, or `run` the function on an example.
 
@@ -90,7 +88,7 @@ A service runs until it is stopped. It takes a port, on which it answers this ma
 bin/attest run examples/shop online 8080 shop.log
 ```
 
-`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function. `approve` writes to `spec.lock`, and from then on every command that proves a package refuses one whose specs differ from it. Anyone who can write the file can approve, so its changes need review, or an approval kept elsewhere and named with `check --approved FILE`.
+`check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function.
 
 A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. A program declared in a spec chooses its own codes besides these. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
 
@@ -124,7 +122,7 @@ The other programs use their standard libraries and no hand-written vector code.
 
 A proof is worth as much as the parts below, because nothing checks them except tests.
 
-- The approved spec. A spec that asks for too little, or whose `require` no input meets, is still provable.
+- The spec. A spec that asks for too little, or whose `require` no input meets, is still provable.
 - `pkg/kernel`, which checks proofs.
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
 - `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, including the code that reads arguments, prints results and runs threads.
@@ -149,7 +147,7 @@ The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel 
 - Everything in a package can be used by others: there is no way yet to keep a function of a module to itself.
 - There are no signed types smaller than `i64`.
 - ARM64 is the only processor.
-- Nothing stops an agent from running `approve`, so review `spec.lock` changes or check with `--approved`.
+- The compiler does not know who wrote a spec or whether anyone read it. Reviewing it is up to the people who use it.
 
 ## Development
 

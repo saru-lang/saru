@@ -95,30 +95,20 @@ func TestPackages(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 	accept(t, dir)
-	if err := Approve(dir); err != nil {
-		t.Fatal(err)
-	}
 
-	// New code under the old specs needs no new approval.
+	// New code under the old specs.
 	f.release("example.com/ann/num", "1.1.0", map[string]string{"num.impl": strings.Replace(twiceImpl, "n + n", "2 * n", 1)})
 	if a := add(t, dir, "example.com/ann/num", ""); a.Version != "1.1.0" || a.Old != "1.0.0" || !a.SameSpecs {
 		t.Fatalf("%+v", a)
 	}
-	if r := accept(t, dir); !r.Approved {
-		t.Error("a new version with the old specs needs approval")
-	}
+	accept(t, dir)
 
-	// What the specs of others say is a part of what was approved.
+	// Another spec.
 	f.release("example.com/ann/num", "1.2.0", map[string]string{"num.spec": strings.Replace(twiceSpec, "2 * n", "n + n", 1)})
 	if a := add(t, dir, "example.com/ann/num@1.2.0", ""); a.SameSpecs {
 		t.Fatalf("%+v", a)
 	}
-	if r, err := Check(dir); err != nil || r.OK || r.Diagnostics[0].Code != "unapproved-spec" {
-		t.Errorf("a changed spec of another package passes: %v %+v", err, r)
-	}
-	if err := os.Remove(filepath.Join(dir, lockFile)); err != nil {
-		t.Fatal(err)
-	}
+	accept(t, dir)
 
 	// A version whose code is wrong is refused, whoever says that it is proved.
 	f.release("example.com/ann/num", "1.3.0", map[string]string{"num.impl": strings.Replace(twiceImpl, "n + n", "n", 1)})
@@ -278,7 +268,7 @@ func TestStdIsProved(t *testing.T) {
 // library keeps to itself.
 func TestStdByName(t *testing.T) {
 	r, err := Check("std.time")
-	if err != nil || !r.OK || !r.Approved {
+	if err != nil || !r.OK {
 		t.Fatal(r, err)
 	}
 	if _, err := Check("std.nothing"); err == nil {

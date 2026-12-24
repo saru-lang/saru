@@ -112,7 +112,6 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 			order = append(order, m)
 		}
 	}
-	c.prog.Meant = meant(first)
 	for _, m := range order {
 		c.declareAll(m)
 	}
@@ -135,33 +134,9 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 	return c.prog, nil
 }
 
-// meant lists the modules of other packages that the specs of the package at
-// hand build on, which a person approves together with them.
-func meant(root *module) []string {
-	seen := map[*module]bool{}
-	var out []string
-	var visit func(m *module)
-	visit = func(m *module) {
-		for _, short := range slices.Sorted(maps.Keys(m.meant)) {
-			n := m.seen[short]
-			if seen[n] || n.pkg == nil {
-				continue
-			}
-			seen[n] = true
-			if n.pkg != root.pkg {
-				out = append(out, n.path)
-			}
-			visit(n)
-		}
-	}
-	visit(root)
-	slices.Sort(out)
-	return out
-}
-
 func (m *module) parse(files map[string]string) {
 	m.hidden = map[string]bool{}
-	m.consts, m.uses, m.seen, m.meant = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}, map[string]bool{}
+	m.consts, m.uses, m.seen = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}
 	var names []string
 	for n := range files {
 		names = append(names, n)

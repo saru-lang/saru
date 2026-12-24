@@ -16,9 +16,8 @@ import (
 
 const usage = `usage: attest COMMAND [FLAGS] DIR ...
 
-  check   [--json] [--only FUNCTION] [--quick] [--approved FILE] DIR
-          prove that the package in DIR does what its specs say, which --approved
-          compares with an approval kept outside of the package
+  check   [--json] [--only FUNCTION] [--quick] DIR
+          prove that the package in DIR does what its specs say
   run     [--check-memory] DIR FUNCTION [ARGUMENTS]
           prove the package, then run a function, a program or a service of it
   build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
@@ -28,8 +27,6 @@ const usage = `usage: attest COMMAND [FLAGS] DIR ...
   add     [--as NAME] DIR PACKAGE[@VERSION]
           let the package in DIR use another one, such as github.com/owner/name
           or ../name, or give it a newer version
-  approve DIR
-          record that a person has approved the specs as they are
 `
 
 var errRejected = errors.New("rejected")
@@ -72,19 +69,18 @@ func run(args []string) error {
 	const any = 1 << 30
 	const spoil = "make the program fail on a leak and spoil freed memory"
 	asJSON := new(bool)
-	if name != "run" && name != "approve" && name != "add" {
+	if name != "run" && name != "add" {
 		flags.BoolVar(asJSON, "json", false, "print the result as JSON")
 	}
 	switch name {
 	case "check":
 		only := flags.String("only", "", "prove the claims of one function and nothing else")
 		quick := flags.Bool("quick", false, "give up early on claims that are hard to prove")
-		approved := flags.String("approved", "", "the approval that the specs must have")
 		rest, err := parse(1, 1)
 		if err != nil {
 			return err
 		}
-		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Quick: *quick, Approved: *approved})
+		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Quick: *quick})
 		return show(os.Stdout, r, err, *asJSON)
 	case "run":
 		memory := flags.Bool("check-memory", false, spoil)
@@ -136,12 +132,6 @@ func run(args []string) error {
 			fmt.Printf("its specs differ from those of %s\n", a.Old)
 		}
 		return nil
-	case "approve":
-		rest, err := parse(1, 1)
-		if err != nil {
-			return err
-		}
-		return toolchain.Approve(rest[0])
 	}
 	return fmt.Errorf("there is no command %s\n%s", name, usage)
 }
@@ -179,9 +169,6 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 			if t.Took > time.Second {
 				fmt.Fprintf(w, "slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)
 			}
-		}
-		if !r.Approved {
-			fmt.Fprintln(w, "the specs are not approved")
 		}
 	}
 	if !r.OK {

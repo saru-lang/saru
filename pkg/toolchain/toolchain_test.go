@@ -772,29 +772,6 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 	}
 }
 
-func TestApprovalKeptElsewhere(t *testing.T) {
-	dir := write(t, map[string]string{"a.spec": "spec one() -> int:\n return 1\n", "a.impl": "fn one() -> i64 implements one { return 1 }\n"})
-	if err := Approve(dir); err != nil {
-		t.Fatal(err)
-	}
-	kept := filepath.Join(t.TempDir(), "kept")
-	if err := os.Rename(filepath.Join(dir, lockFile), kept); err != nil {
-		t.Fatal(err)
-	}
-	if r, err := CheckWith(dir, Options{Approved: kept}); err != nil || !r.OK || !r.Approved {
-		t.Errorf("the approved specs are refused: %v %+v", err, r)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "a.spec"), []byte("spec one() -> n: int:\n check True\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if r, err := CheckWith(dir, Options{Approved: kept}); err != nil || r.OK {
-		t.Errorf("other specs pass: %v", err)
-	}
-	if _, err := CheckWith(dir, Options{Approved: kept + "!"}); err == nil {
-		t.Error("an approval that is not there passes")
-	}
-}
-
 func TestPrivateNames(t *testing.T) {
 	inner := map[string]string{
 		"own/own.spec": "private const N = 3\nprivate def f(n: int) -> int: return n + N\nprivate type T(n: int)\ndef g(n: int) -> int: return f(n)\n",
@@ -822,24 +799,6 @@ func TestUnmetSpecIsRejected(t *testing.T) {
 	r := check(t, map[string]string{"a.spec": "law sum(x: int):\n check x + x == 2 * x\n"})
 	if r.OK || r.Diagnostics[0].Code != "unimplemented-spec" {
 		t.Fatal("accepted")
-	}
-}
-
-func TestChangedSpecNeedsApproval(t *testing.T) {
-	files := load(t, samples[1])
-	dir := write(t, files)
-	if err := Approve(dir); err != nil {
-		t.Fatal(err)
-	}
-	if r, _ := Check(dir); !r.OK || !r.Approved {
-		t.Fatal("an approved spec is refused")
-	}
-	weaker := strings.Replace(files["search.spec"], "check at == -1 or xs[at] == target", "", 1)
-	if err := os.WriteFile(filepath.Join(dir, "search.spec"), []byte(weaker), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if r, _ := Check(dir); r.OK || r.Diagnostics[0].Code != "unapproved-spec" {
-		t.Fatal("a weakened spec is accepted")
 	}
 }
 

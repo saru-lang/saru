@@ -243,8 +243,6 @@ A caller knows only what `requires` and `ensures` say, not the body. After a loo
 - A parameter marked `ghost`, as in `ghost disk: list[int]`, exists only in contracts and proofs.
 - `old(p)` is the value a parameter came in with, and `result` is the returned value.
 
-`check` prints `the specs are not approved` until a person has run `attest approve`. That is no error, and an agent should not approve its own specs. Whoever hands out the work can keep the approval where the agent cannot write and pass it with `check --approved FILE`.
-
 When a claim fails:
 
 1. If there is a counterexample, the code is wrong. Fix it. Claims that wait for it are only counted, and so are those of a function after four have failed.
