@@ -1,5 +1,6 @@
 use std.crypto.rand
 use std.errors
+use std.io.fs
 use std.net
 use std.syscall
 use std.time
@@ -7,7 +8,7 @@ use std.time
 # The rest is input and output. Proved of it are the bounds of all it touches.
 
 const partSize = 1048576  # how much of an input is read at once
-const anyone = 438  # everybody may read and write a new file: 0o666
+const anyone = 0o666  # everybody may read and write a new file
 
 struct Ask = Read(path: Bytes)
     | ReadPart(path: Bytes, start: int, most: int)
@@ -25,74 +26,6 @@ struct Ask = Read(path: Bytes)
     | Time(ask: time.Ask)
     | Rand(ask: rand.Ask)
     | Done(code: int)
-
-# Runs a program and gives the code that it ends with. Proved are that it asks
-# for what its spec says, in the state that its spec says.
-fn run[P: Program](take args: List[Bytes], env: List[Bytes]) -> int:
-    ensure 0 <= result < 256
-    mut program = P.start()
-    mut event = Begin(args)
-    mut lines: List[net.Line] = []
-    proof:
-        mut log: List[Event] = []
-    while true:
-        invariant program.after(log) and possible(event)
-        proof:
-            was = program
-            e = event
-        last = event.replace(Fine)
-        ask = program.step(last)
-        proof:
-            program.goesOn(was, log, e)
-            log = log + [e]
-        match take ask:
-            case Done(code):
-                if 0 <= code and code < 256:
-                    return code
-                return 255
-            case Read(path):
-                event = got(read(path))
-            case ReadPart(path, start, most):
-                event = got(readPart(path, start, most))
-            case Write(path, data):
-                event = fine(write(path, data))
-            case Append(path, data):
-                event = fine(append(path, data))
-            case Remove(path):
-                event = fine(remove(path))
-            case Rename(path, to):
-                event = fine(rename(path, to))
-            case MakeDirectory(path):
-                event = fine(makeDirectory(path))
-            case ListFiles(path):
-                match listFiles(path):
-                    case Ok(names):
-                        event = Names(names)
-                    case Err(why):
-                        event = Failed(why)
-            case Input:
-                event = got(nextPart(0))
-            case Print(data):
-                event = fine(errors.done(syscall.put(1, data)))
-            case Warn(data):
-                event = fine(errors.done(syscall.put(2, data)))
-            case Variable(name):
-                event = variableIn(env, name)
-            case Net(what):
-                event = onNetwork(mut lines, what)
-            case Time(what):
-                event = onClock(what)
-            case Rand(what):
-                event = onChance(what)
-
-fn got(take r: Result[Bytes, errors.Problem]) -> Event:
-    require r is Ok or errors.possible(r.why)
-    ensure possible(result)
-    match take r:
-        case Ok(data):
-            return Got(data)
-        case Err(why):
-            return Failed(why)
 
 impl read(path: Bytes) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
@@ -120,29 +53,6 @@ fn named(path: Bytes) -> Result[Bytes, errors.Problem]:
             return Ok(name)
         case None:
             return Err(errors.Invalid)
-
-fn readPart(path: Bytes, start: int, most: int) -> Result[Bytes, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    if start < 0 or most < 0 or most > syscall.most:
-        return Err(errors.Invalid)
-    file = try openId(path)
-    mut data: Bytes = []
-    data.reserve(most)
-    n = syscall.readAt(file, mut data, most, start)
-    closed = syscall.close(file)
-    try errors.done(n)
-    return Ok(data)
-
-# What a program is told of how things went.
-
-fn fine(r: Result[Nothing, errors.Problem]) -> Event:
-    require r is Ok or errors.possible(r.why)
-    ensure possible(result)
-    match r:
-        case Ok:
-            return Fine
-        case Err(why):
-            return Failed(why)
 
 # Writes a new file next to the old one and then gives it its name.
 impl write(path: Bytes, data: Bytes) -> Result[Nothing, errors.Problem]:
@@ -221,30 +131,46 @@ impl makeDirectory(path: Bytes) -> Result[Nothing, errors.Problem]:
 
 impl listFiles(path: Bytes) -> Result[List[Bytes], errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    entries = try entriesOf(path)
+    mut names: List[Bytes] = []
+    for i in range(len(entries)):
+        mut name = entries[i].name.clone()
+        if entries[i].kind is Directory:
+            name.push('/')
+        names.push(name)
+    return Ok(names)
+
+# What a directory has, in no certain order.
+fn entriesOf(path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+    ensure all(fs.isName(e.name) for e in result.value)
+        if result is Ok
+        else errors.possible(result.why)
     directory = try openId(path)
     mode = syscall.mode(directory)
     if mode < 0 or mode // 4096 != 4:
         closed = syscall.close(directory)
         return Err(errors.NotDirectory)
-    mut names: List[Bytes] = []
+    mut entries: List[fs.Entry] = []
     mut n = 1
     while true:
-        invariant -4096 < n
+        invariant -4096 < n and all(fs.isName(e.name) for e in entries)
         mut data: Bytes = []
         data.reserve(65536)
         n = syscall.entries(directory, mut data)
         if n <= 0:
             break
-        readEntries(mut names, data)
+        readEntries(mut entries, data, path)
     closed = syscall.close(directory)
     try errors.done(n)
-    return Ok(names)
+    return Ok(entries)
 
-fn readEntries(mut names: List[Bytes], data: Bytes):
+fn readEntries(mut entries: List[fs.Entry], data: Bytes, path: Bytes):
+    require all(fs.isName(e.name) for e in entries)
+    ensure all(fs.isName(e.name) for e in entries)
     kind = syscall.entryKind()
     mut at = 0
     while len(data) - at >= 24:
-        invariant 0 <= at <= len(data)
+        invariant 0 <= at <= len(data) and all(fs.isName(e.name) for e in entries)
         decreases len(data) - at
         length = data[at + 16] + 256 * data[at + 17]
         if length < 24 or length > len(data) - at:
@@ -256,29 +182,28 @@ fn readEntries(mut names: List[Bytes], data: Bytes):
             end += 1
         start = at + kind + 1
         if start < end and end <= len(data):
-            mut name = data[start:end].own()
-            if name != "." and name != "..":
-                if data[at + kind] == 4:
-                    name.push('/')
-                names.push(name)
+            name = data[start:end]
+            if fs.isName(name):
+                mut what = kindOf(data[at + kind])
+                # Some file systems do not say what an entry is.
+                if data[at + kind] == 0:
+                    match aboutAt(fs.below(path, name), false):
+                        case Ok(found):
+                            what = kindOf(found.mode // 4096)
+                        case Err(_):
+                            pass
+                entries.push(fs.Entry(name.own(), what))
         at += length
 
-fn nextPart(file: int) -> Result[Bytes, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    mut data: Bytes = []
-    data.reserve(partSize)
-    n = syscall.read(file, mut data, partSize)
-    try errors.done(n)
-    return Ok(data)
-
-fn variableIn(env: List[Bytes], name: Bytes) -> Event:
-    ensure possible(result)
-    for i in range(len(env)):
-        n = len(name)
-        if len(env[i]) > n:
-            if env[i][n] == '=' and env[i][:n] == name:
-                return Got(env[i][n + 1:].own())
-    return Failed(errors.NotFound)
+# The number that says what a thing is, in a mode or in an entry.
+fn kindOf(number: int) -> fs.Kind:
+    if number == 8:
+        return fs.File
+    if number == 4:
+        return fs.Directory
+    if number == 10:
+        return fs.Link
+    return fs.Special
 
 impl variables() -> List[Bytes]:
     mut whole: Bytes = []
@@ -299,6 +224,114 @@ impl variable(name: Bytes) -> Option[Bytes]:
             return Some(value)
         case _:
             return None
+
+fn variableIn(env: List[Bytes], name: Bytes) -> Event:
+    ensure possible(result)
+    for i in range(len(env)):
+        n = len(name)
+        if len(env[i]) > n:
+            if env[i][n] == '=' and env[i][:n] == name:
+                return Got(env[i][n + 1:].own())
+    return Failed(errors.NotFound)
+
+# Runs a program and gives the code that it ends with. Proved are that it asks
+# for what its spec says, in the state that its spec says.
+fn run[P: Program](take args: List[Bytes], env: List[Bytes]) -> int:
+    ensure 0 <= result < 256
+    mut program = P.start()
+    mut event = Begin(args)
+    mut lines: List[net.Line] = []
+    proof:
+        mut log: List[Event] = []
+    while true:
+        invariant program.after(log) and possible(event)
+        proof:
+            was = program
+            e = event
+        last = event.replace(Fine)
+        ask = program.step(last)
+        proof:
+            program.goesOn(was, log, e)
+            log = log + [e]
+        match take ask:
+            case Done(code):
+                if 0 <= code and code < 256:
+                    return code
+                return 255
+            case Read(path):
+                event = got(read(path))
+            case ReadPart(path, start, most):
+                event = got(readPart(path, start, most))
+            case Write(path, data):
+                event = fine(write(path, data))
+            case Append(path, data):
+                event = fine(append(path, data))
+            case Remove(path):
+                event = fine(remove(path))
+            case Rename(path, to):
+                event = fine(rename(path, to))
+            case MakeDirectory(path):
+                event = fine(makeDirectory(path))
+            case ListFiles(path):
+                match listFiles(path):
+                    case Ok(names):
+                        event = Names(names)
+                    case Err(why):
+                        event = Failed(why)
+            case Input:
+                event = got(nextPart(0))
+            case Print(data):
+                event = fine(errors.done(syscall.put(1, data)))
+            case Warn(data):
+                event = fine(errors.done(syscall.put(2, data)))
+            case Variable(name):
+                event = variableIn(env, name)
+            case Net(what):
+                event = onNetwork(mut lines, what)
+            case Time(what):
+                event = onClock(what)
+            case Rand(what):
+                event = onChance(what)
+
+fn got(take r: Result[Bytes, errors.Problem]) -> Event:
+    require r is Ok or errors.possible(r.why)
+    ensure possible(result)
+    match take r:
+        case Ok(data):
+            return Got(data)
+        case Err(why):
+            return Failed(why)
+
+fn readPart(path: Bytes, start: int, most: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    if start < 0 or most < 0 or most > syscall.most:
+        return Err(errors.Invalid)
+    file = try openId(path)
+    mut data: Bytes = []
+    data.reserve(most)
+    n = syscall.readAt(file, mut data, most, start)
+    closed = syscall.close(file)
+    try errors.done(n)
+    return Ok(data)
+
+# What a program is told of how things went.
+
+fn fine(r: Result[Nothing, errors.Problem]) -> Event:
+    require r is Ok or errors.possible(r.why)
+    ensure possible(result)
+    match r:
+        case Ok:
+            return Fine
+        case Err(why):
+            return Failed(why)
+
+fn nextPart(file: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    mut data: Bytes = []
+    data.reserve(partSize)
+    n = syscall.read(file, mut data, partSize)
+    try errors.done(n)
+    return Ok(data)
 
 # lines are the connections with TLS that are open.
 fn onNetwork(mut lines: List[net.Line], ask: net.Ask) -> Event:

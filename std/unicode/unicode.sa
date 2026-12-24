@@ -179,6 +179,93 @@ impl toTitle(c: int) -> int:
         return c
     return moved(c, titleDeltaTable()[caseId(c)])
 
+impl spansOf(name: Bytes) -> List[int]:
+    mut key: Bytes = []
+    for i in range(len(name)):
+        c = name[i]
+        if c != '_' and c != '-' and c != ' ':
+            key.push(strings.lower(c))
+    at = keyIndex(nameKeys(), key)
+    entries = nameEntries()
+    if at < 0 or at >= len(entries):
+        return []
+    entry = entries[at]
+    return unpacked(entry >> 32, entry & 0xffffffff)
+
+# How many names stand before key in "/a/b/c/", or -1 if it is none of them.
+fn keyIndex(keys: Bytes, key: Bytes) -> int:
+    require len(keys) <= 0x100000
+    mut from = 1
+    mut index = 0
+    while from < len(keys):
+        invariant 1 <= from and 0 <= index <= from
+        decreases len(keys) - from
+        mut to = from
+        while to < len(keys) and keys[to] != '/':
+            invariant from <= to <= len(keys)
+            decreases len(keys) - to
+            to += 1
+        if keys[from:to] == key:
+            return index
+        from = to + 1
+        index += 1
+    return -1
+
+# The spans that a run of words stands for. Each is as far after the one before
+# as its word says, so they come in their order.
+fn unpacked(start: int, count: int) -> out: List[int]:
+    require 0 <= start <= 0xffffffff and 0 <= count <= 0xffffffff
+    ensure len(out) % 2 == 0 and all(0 <= c < 0x110000 for c in out)
+    ensure all(out[i] <= out[i + 1] for i in range(len(out) - 1))
+    mut out: List[int] = []
+    mut before = 0
+    for k in range(start, start + count):
+        invariant len(out) % 2 == 0 and 0 <= before < 0x110000
+        invariant all(0 <= c <= before for c in out)
+        invariant all(out[i] <= out[i + 1] for i in range(len(out) - 1))
+        words = rangeWords(k // rangePage)
+        j = k % rangePage
+        if j >= len(words):
+            break
+        word = words[j]
+        gap = word >> 32
+        length = word & 0xffffffff
+        if gap >= 0x110000 or length >= 0x110000:
+            break
+        first = before + gap
+        last = first + length
+        if last >= 0x110000:
+            break
+        proof:
+            twoMore(out, before, first, last)
+        out.push(first)
+        out.push(last)
+        before = last
+    return out
+
+# Two more in their order keep a list of pairs as it is.
+proof twoMore(out: List[int], before: int, first: int, last: int):
+    require len(out) % 2 == 0 and 0 <= before <= first <= last < 0x110000
+    require all(0 <= c <= before for c in out)
+    require all(out[i] <= out[i + 1] for i in range(len(out) - 1))
+    ensure len(out + [first, last]) % 2 == 0
+    ensure all(0 <= c <= last for c in out + [first, last])
+    ensure all(
+        (out + [first, last])[i] <= (out + [first, last])[i + 1]
+        for i in range(len(out + [first, last]) - 1)
+    )
+    one = out + [first]
+    assert out + [first, last] == one + [last]
+    assert len(one) == len(out) + 1 and len(one + [last]) == len(out) + 2
+    half = len(out) // 2
+    assert len(out) == 2 * half
+    assert len(out) + 2 == 2 * (half + 1)
+    both = out + [first, last]
+    assert len(both) == 2 * (half + 1)
+    assert len(both) // 2 == half + 1
+    assert len(both) % 2 == 0
+    assert all(one[i] <= one[i + 1] for i in range(len(one) - 1))
+
 impl lowerText(s: Bytes) -> Bytes:
     mut out: Bytes = []
     out.reserve(len(s))

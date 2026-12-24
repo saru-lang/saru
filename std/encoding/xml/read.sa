@@ -1,0 +1,813 @@
+use std.encoding.hex
+use std.strconv
+use std.strings
+use std.unicode.utf8
+
+type Found(node: Node, end: int)
+
+impl isName(s: Bytes) -> bool:
+    match afterName(s, 0):
+        case Ok(end):
+            return end == len(s)
+        case Err(_):
+            return false
+
+# A character of several bytes that reads as one is written in just these bytes.
+impl charAt(s: Bytes, at: int) -> Option[utf8.Char]:
+    ensure result is None or 0 < result.value.size and 0 <= at and at + result.value.size <= len(s)
+    if at < 0 or at >= len(s):
+        return None
+    b = s[at]
+    if b < 0x80:
+        if not isChar(b):
+            return None
+        assert utf8.encode(b) == s[at:at + 1]
+        return Some(utf8.Char(b, 1))
+    c = utf8.charAt(s, at)
+    if c.size <= 1:
+        assert c.value == 0xfffd and s[at:at + c.size] != utf8.encode(c.value)
+        return None
+    if at + c.size > len(s) or not isChar(c.value):
+        return None
+    proof:
+        longChar(s, at)
+    return Some(c)
+
+proof longChar(s: Bytes, at: int):
+    require 0 <= at and at < len(s) and utf8.charAt(s, at).size > 1
+    require at + utf8.charAt(s, at).size <= len(s)
+    ensure s[at:at + utf8.charAt(s, at).size] == utf8.encode(utf8.charAt(s, at).value)
+    c = utf8.charAt(s, at)
+    v = c.value
+    if c.size == 2:
+        assert v // 64 == s[at] - 0xc0 and v % 64 == s[at + 1] - 0x80
+        assert s[at:at + 2] == [s[at], s[at + 1]]
+        assert utf8.encode(v) == [s[at], s[at + 1]]
+    elif c.size == 3:
+        assert v // 4096 == s[at] - 0xe0
+        assert v // 64 % 64 == s[at + 1] - 0x80 and v % 64 == s[at + 2] - 0x80
+        assert s[at:at + 3] == [s[at], s[at + 1], s[at + 2]]
+        assert utf8.encode(v) == [s[at], s[at + 1], s[at + 2]]
+    else:
+        assert c.size == 4
+        assert v // 262144 == s[at] - 0xf0 and v // 4096 % 64 == s[at + 1] - 0x80
+        assert v // 64 % 64 == s[at + 2] - 0x80 and v % 64 == s[at + 3] - 0x80
+        assert s[at:at + 4] == [s[at], s[at + 1], s[at + 2], s[at + 3]]
+        assert utf8.encode(v) == [s[at], s[at + 1], s[at + 2], s[at + 3]]
+
+impl nameEnd(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while true:
+        invariant at <= i and (i == at or i <= len(s))
+        invariant nameEnd(s, i) == nameEnd(s, at)
+        decreases len(s) - i
+        if i < 0 or i >= len(s):
+            return i
+        b = s[i]
+        if b < 0x80:
+            if not goesOnInName(b):
+                return i
+            proof:
+                asciiChar(s, i)
+            i += 1
+        else:
+            match charAt(s, i):
+                case Some(c):
+                    if not goesOnInName(c.value):
+                        return i
+                    i += c.size
+                case None:
+                    return i
+
+proof asciiChar(s: Bytes, at: int):
+    require 0 <= at and at < len(s)
+    require 0x20 <= s[at] < 0x80 or s[at] == '\t' or s[at] == '\n' or s[at] == '\r'
+    ensure charAt(s, at) == Some(utf8.Char(s[at], 1))
+    assert utf8.charAt(s, at) == utf8.Char(s[at], 1)
+    assert utf8.encode(s[at]) == s[at:at + 1]
+
+impl read(s: Bytes) -> Result[List[Node], SyntaxError]:
+    mut nodes: List[Node] = []
+    start = 3 if isAt(s, 0, "\xef\xbb\xbf") else 0
+    assert s[:3] == s[0:0 + 3]
+    match readNodes(s, start, deepest, mut nodes):
+        case Err(why):
+            return Err(why)
+        case Ok(end):
+            if end < len(s):
+                return Err(SyntaxError(end))
+    dropBlanks(mut nodes)
+    if not isDocument(nodes):
+        return Err(SyntaxError(len(s)))
+    return Ok(nodes)
+
+fn isAt(s: Bytes, at: int, part: Bytes) -> bool:
+    require 0 <= at and at <= len(s)
+    ensure result == (s[at:at + len(part)] == part)
+    ensure not result or at + len(part) <= len(s)
+    if len(part) > len(s) - at:
+        assert len(s[at:at + len(part)]) < len(part)
+        return false
+    return s[at:at + len(part)] == part
+
+fn readNodes(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at <= len(s) and len(s) < 0x1000000000000 and 0 <= depth
+    ensure result is Err or nodesFrom(s, at, depth, old(out)) == Ok(Nodes(out, result.value))
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at <= result.value and result.value <= len(s)
+    decreases len(s) - at, 2
+    mut i = at
+    while i < len(s) and not isAt(s, i, "</"):
+        invariant at <= i and i <= len(s)
+        invariant nodesFrom(s, at, depth, old(out)) == nodesFrom(s, i, depth, out)
+        decreases len(s) - i
+        match readNode(s, i, depth, mut out):
+            case Err(why):
+                return Err(why)
+            case Ok(end):
+                i = end
+    return Ok(i)
+
+# One step of nodesFrom: what stands at at is added to out.
+fn readNode(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at < len(s) and len(s) < 0x1000000000000 and 0 <= depth
+    require s[at:at + 2] != "</"
+    ensure result is Err
+        or nodesFrom(s, at, depth, old(out)) == nodesFrom(s, result.value, depth, out)
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    decreases len(s) - at, 1
+    if s[at] != '<':
+        r = readTextNode(s, at, depth, mut out)
+        return r
+    if isAt(s, at, "<![CDATA["):
+        r = readData(s, at, depth, mut out)
+        return r
+    if isAt(s, at, "<!--"):
+        r = readComment(s, at, depth, mut out)
+        return r
+    if isAt(s, at, "<!"):
+        r = readDirective(s, at, depth, mut out)
+        return r
+    if isAt(s, at, "<?"):
+        r = readInstruction(s, at, depth, mut out)
+        return r
+    match readElement(s, at, depth):
+        case Err(why):
+            return Err(why)
+        case Ok(found):
+            match take found:
+                case Found(node, end):
+                    proof:
+                        elementStep(s, at, depth, out, node, end)
+                    out.push(node)
+                    return Ok(end)
+
+fn readTextNode(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at < len(s) and s[at] != '<' and s[at:at + 2] != "</"
+    ensure result is Err
+        or nodesFrom(s, at, depth, old(out)) == nodesFrom(s, result.value, depth, out)
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    match readText(s, at):
+        case Err(why):
+            return Err(why)
+        case Ok(text):
+            if text.end <= at:
+                return Err(SyntaxError(at))
+            addText(mut out, text.value.own())
+            return Ok(text.end)
+
+# textFrom as a loop, which appends a run of plain characters at once.
+fn readText(s: Bytes, at: int) -> Result[Read, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure result == textFrom(s, at, "")
+    ensure result is Err or at <= result.value.end and result.value.end <= len(s)
+    mut out: Bytes = []
+    mut i = at
+    while i < len(s) and s[i] != '<':
+        invariant at <= i and i <= len(s)
+        invariant textFrom(s, at, "") == textFrom(s, i, out)
+        decreases len(s) - i
+        if isAt(s, i, "]]>"):
+            return Err(SyntaxError(i))
+        if s[i] == '\r':
+            out.push('\n')
+            i = breakEnd(s, i)
+        elif s[i] == '&':
+            match reference(s, i):
+                case Ok(r):
+                    out.append(r.value)
+                    i = r.end
+                case Err(why):
+                    return Err(why)
+        else:
+            proof:
+                before = out
+            mut j = i
+            assert before + s[i:i] == before
+            while j < len(s):
+                invariant i <= j and j <= len(s)
+                invariant textFrom(s, i, before) == textFrom(s, j, before + s[i:j])
+                invariant j > i or s[i:i + 3] != "]]>"
+                decreases len(s) - j
+                b = s[j]
+                if b == '<' or b == '&' or b == '\r':
+                    break
+                if b == ']' and isAt(s, j, "]]>"):
+                    break
+                mut n = 1
+                if 0x20 <= b < 0x80 or b == '\t' or b == '\n':
+                    proof:
+                        asciiChar(s, j)
+                else:
+                    match charAt(s, j):
+                        case Some(c):
+                            n = c.size
+                        case None:
+                            return Err(SyntaxError(j))
+                proof:
+                    if b != ']' and j + 3 <= len(s):
+                        assert s[j:j + 3][0] == b
+                    assert s[j:j + 3] != "]]>"
+                    textStep(s, j, n, before + s[i:j])
+                assert before + s[i:j] + s[j:j + n] == before + s[i:j + n]
+                j += n
+            assert j > i
+            out.append(s[i:j])
+            i = j
+    return Ok(Read(out, i))
+
+fn breakEnd(s: Bytes, at: int) -> int:
+    require 0 <= at and at < len(s)
+    ensure result == afterBreak(s, at) and at < result and result <= len(s)
+    return at + 2 if isAt(s, at, "\r\n") else at + 1
+
+proof textStep(s: Bytes, at: int, n: int, done: Bytes):
+    require 0 <= at and at < len(s)
+    require s[at] != '<' and s[at] != '&' and s[at] != '\r' and s[at:at + 3] != "]]>"
+    require charAt(s, at) is Some and charAt(s, at).value.size == n
+    ensure textFrom(s, at, done) == textFrom(s, at + n, done + s[at:at + n])
+
+fn addText(mut out: List[Node], take text: Bytes):
+    ensure out == withText(old(out), text)
+    if len(text) == 0:
+        return
+    if len(out) > 0 and out[len(out) - 1] is Text:
+        proof:
+            before = out
+        last = out.pop()
+        match take last:
+            case Text(value):
+                mut joined = value
+                joined.append(text)
+                out.push(Text(joined))
+            case _:
+                pass
+        assert out == before[:len(before) - 1] + [Text(before[len(before) - 1].value + text)]
+    else:
+        out.push(Text(text))
+
+fn readData(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at < len(s) and s[at:at + 9] == "<![CDATA["
+    ensure result is Err
+        or nodesFrom(s, at, depth, old(out)) == nodesFrom(s, result.value, depth, out)
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    assert at + 9 <= len(s)
+    proof:
+        sliceIndex(s, at, at + 9, 0)
+    assert s[at] == s[at:at + 9][0]
+    assert s[at:at + 2] == s[at:at + 9][:2]
+    match readPlain(s, at + 9, "]]>"):
+        case Err(why):
+            return Err(why)
+        case Ok(data):
+            addText(mut out, data.value.own())
+            return Ok(data.end)
+
+proof sliceIndex(s: Bytes, a: int, b: int, k: int):
+    require 0 <= a and b <= len(s) and 0 <= k and k < b - a
+    ensure s[a:b][k] == s[a + k]
+    pass
+
+fn readPlain(s: Bytes, at: int, end: Bytes) -> Result[Read, SyntaxError]:
+    require 0 <= at and at <= len(s) and 0 < len(end) and len(end) < 16
+    ensure result == plainFrom(s, at, end, "")
+    ensure result is Err or at + len(end) <= result.value.end and result.value.end <= len(s)
+    mut out: Bytes = []
+    mut i = at
+    while true:
+        invariant at <= i and i <= len(s)
+        invariant plainFrom(s, at, end, "") == plainFrom(s, i, end, out)
+        decreases len(s) - i
+        if i >= len(s):
+            assert len(s[i:i + len(end)]) < len(end)
+            return Err(SyntaxError(i))
+        if s[i] == end[0] and isAt(s, i, end):
+            return Ok(Read(out, i + len(end)))
+        if s[i] == '\r':
+            if charAt(s, i) is None:
+                return Err(SyntaxError(i))
+            out.push('\n')
+            i = breakEnd(s, i)
+        else:
+            proof:
+                before = out
+            mut j = i
+            assert before + s[i:i] == before
+            while j < len(s):
+                invariant i <= j and j <= len(s)
+                invariant plainFrom(s, i, end, before) == plainFrom(s, j, end, before + s[i:j])
+                invariant j > i or s[i:i + len(end)] != end and s[i] != '\r'
+                decreases len(s) - j
+                b = s[j]
+                if b == '\r':
+                    break
+                if b == end[0] and isAt(s, j, end):
+                    break
+                mut n = 1
+                if 0x20 <= b < 0x80 or b == '\t' or b == '\n':
+                    proof:
+                        asciiChar(s, j)
+                else:
+                    match charAt(s, j):
+                        case Some(c):
+                            n = c.size
+                        case None:
+                            return Err(SyntaxError(j))
+                proof:
+                    plainStep(s, j, n, end, before + s[i:j])
+                assert before + s[i:j] + s[j:j + n] == before + s[i:j + n]
+                j += n
+            assert j > i
+            out.append(s[i:j])
+            i = j
+
+proof plainStep(s: Bytes, at: int, n: int, end: Bytes, done: Bytes):
+    require 0 <= at and at < len(s) and 0 < len(end)
+    require s[at:at + len(end)] != end and s[at] != '\r'
+    require charAt(s, at) is Some and charAt(s, at).value.size == n
+    ensure plainFrom(s, at, end, done) == plainFrom(s, at + n, end, done + s[at:at + n])
+
+fn readComment(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at < len(s) and s[at:at + 4] == "<!--"
+    ensure result is Err
+        or nodesFrom(s, at, depth, old(out)) == nodesFrom(s, result.value, depth, out)
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    assert at + 4 <= len(s)
+    proof:
+        sliceIndex(s, at, at + 4, 0)
+        sliceIndex(s, at, at + 4, 2)
+    assert s[at] == s[at:at + 4][0] and s[at + 2] == s[at:at + 4][2]
+    assert s[at:at + 2] == s[at:at + 4][:2]
+    assert at + 9 > len(s) or s[at:at + 9][2] == s[at + 2]
+    assert s[at:at + 9] != "<![CDATA["
+    match readPlain(s, at + 4, "--"):
+        case Err(why):
+            return Err(why)
+        case Ok(text):
+            if not isAt(s, text.end, ">"):
+                return Err(SyntaxError(text.end))
+            out.push(Comment(text.value.own()))
+            return Ok(text.end + 1)
+
+fn readDirective(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at < len(s) and len(s) < 0x1000000000000
+    require s[at:at + 2] == "<!" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
+    ensure result is Err
+        or nodesFrom(s, at, depth, old(out)) == nodesFrom(s, result.value, depth, out)
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    assert s[at] == s[at:at + 2][0] and s[at + 1] == s[at:at + 2][1]
+    match findDirectiveEnd(s, at + 2):
+        case Err(why):
+            return Err(why)
+        case Ok(end):
+            out.push(Directive(s[at + 2:end].own()))
+            return Ok(end + 1)
+
+fn findDirectiveEnd(s: Bytes, at: int) -> Result[int, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure result == directiveEnd(s, at, 0, 0)
+    ensure result is Err or at <= result.value and result.value < len(s)
+    mut i = at
+    mut depth = 0
+    mut q = 0
+    while true:
+        invariant at <= i and i <= len(s)
+        invariant -i <= depth and depth <= i
+        invariant directiveEnd(s, at, 0, 0) == directiveEnd(s, i, depth, q)
+        decreases len(s) - i
+        if i >= len(s):
+            return Err(SyntaxError(i))
+        b = s[i]
+        mut n = 1
+        if 0x20 <= b < 0x80 or b == '\t' or b == '\n' or b == '\r':
+            proof:
+                asciiChar(s, i)
+        else:
+            match charAt(s, i):
+                case Some(c):
+                    n = c.size
+                case None:
+                    return Err(SyntaxError(i))
+        if q != 0:
+            if b == q:
+                q = 0
+        elif b == '>' and depth <= 0:
+            return Ok(i)
+        elif b == '"' or b == '\'':
+            q = b
+        elif b == '<':
+            depth += 1
+        elif b == '>':
+            depth -= 1
+        i += n
+
+fn readInstruction(s: Bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
+    require 0 <= at and at < len(s) and s[at:at + 2] == "<?"
+    ensure result is Err
+        or nodesFrom(s, at, depth, old(out)) == nodesFrom(s, result.value, depth, out)
+    ensure result is Ok or nodesFrom(s, at, depth, old(out)) == Err(result.why)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    assert s[at] == s[at:at + 2][0] and s[at + 1] == s[at:at + 2][1]
+    assert at + 9 > len(s) or s[at:at + 9][1] == s[at + 1]
+    assert at + 4 > len(s) or s[at:at + 4][1] == s[at + 1]
+    assert s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--" and s[at:at + 2] != "<!"
+    match readName(s, at + 2):
+        case Err(why):
+            return Err(why)
+        case Ok(end):
+            start = skip(s, end)
+            if start == end and not isAt(s, end, "?>"):
+                return Err(SyntaxError(end))
+            match readPlain(s, start, "?>"):
+                case Err(why):
+                    return Err(why)
+                case Ok(data):
+                    out.push(Instruction(s[at + 2:end].own(), data.value.own()))
+                    return Ok(data.end)
+
+fn readName(s: Bytes, at: int) -> Result[int, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure result == afterName(s, at)
+    ensure result is Err or at < result.value and result.value <= len(s)
+    match charAt(s, at):
+        case Some(c):
+            if not startsName(c.value):
+                return Err(SyntaxError(at))
+            proof:
+                nameStays(s, at + c.size)
+            return Ok(nameEnd(s, at + c.size))
+        case None:
+            return Err(SyntaxError(at))
+
+proof nameStays(s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure at <= nameEnd(s, at) and nameEnd(s, at) <= len(s)
+    decreases len(s) - at
+    c = charAt(s, at)
+    if c is Some and goesOnInName(c.value.value):
+        nameStays(s, at + c.value.size)
+
+fn skip(s: Bytes, at: int) -> int:
+    require 0 <= at and at <= len(s)
+    ensure result == afterSpaces(s, at) and at <= result and result <= len(s)
+    mut i = at
+    while i < len(s) and isSpace(s[i]):
+        invariant at <= i and i <= len(s)
+        invariant afterSpaces(s, i) == afterSpaces(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+fn readElement(s: Bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
+    require 0 <= at and at < len(s) and len(s) < 0x1000000000000 and 0 <= depth
+    ensure result is Err
+        or elementAt(s, at, depth) == Ok(Nodes([result.value.node], result.value.end))
+    ensure result is Ok or elementAt(s, at, depth) == Err(result.why)
+    ensure result is Err or at < result.value.end and result.value.end <= len(s)
+    decreases len(s) - at, 0
+    if depth <= 0:
+        return Err(SyntaxError(at))
+    match readName(s, at + 1):
+        case Err(why):
+            return Err(why)
+        case Ok(named):
+            match readTag(s, s[at + 1:named], named):
+                case Err(why):
+                    return Err(why)
+                case Ok(tag):
+                    match take tag:
+                        case Tag(name, attributes, isEmpty, after):
+                            if isEmpty:
+                                return Ok(Found(Element(name, attributes, []), after))
+                            mut inside: List[Node] = []
+                            match readNodes(s, after, depth - 1, mut inside):
+                                case Err(why):
+                                    return Err(why)
+                                case Ok(closing):
+                                    proof:
+                                        closingTag(s, closing, name)
+                                    if not isAt(s, closing, "</") or not isAt(s, closing + 2, name):
+                                        return Err(SyntaxError(closing))
+                                    close = skip(s, closing + 2 + len(name))
+                                    if not isAt(s, close, ">"):
+                                        return Err(SyntaxError(closing))
+                                    return Ok(Found(Element(name, attributes, inside), close + 1))
+
+fn readTag(s: Bytes, name: Bytes, at: int) -> Result[Tag, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure result == attributesFrom(s, name, at, [])
+    ensure result is Err or at < result.value.end and result.value.end <= len(s)
+    mut done: List[Attribute] = []
+    mut table: List[List[int]] = []  # where names are, once there are many
+    mut from = at
+    while true:
+        invariant isIndexed(done, table)
+        invariant at <= from and from <= len(s)
+        invariant attributesFrom(s, name, at, []) == attributesFrom(s, name, from, done)
+        decreases len(s) - from
+        next = skip(s, from)
+        if isAt(s, next, ">"):
+            return Ok(Tag(name.own(), done, false, next + 1))
+        if isAt(s, next, "/>"):
+            return Ok(Tag(name.own(), done, true, next + 2))
+        if next == from:
+            return Err(SyntaxError(from))
+        match readName(s, next):
+            case Err(why):
+                return Err(why)
+            case Ok(end):
+                equals = skip(s, end)
+                if not isAt(s, equals, "="):
+                    return Err(SyntaxError(equals))
+                open = skip(s, equals + 1)
+                if open >= len(s) or s[open] != '"' and s[open] != '\'':
+                    return Err(SyntaxError(open))
+                match readQuoted(s, open + 1, s[open]):
+                    case Err(why):
+                        return Err(why)
+                    case Ok(value):
+                        key = s[next:end]
+                        if hasName(done, table, key):
+                            return Err(SyntaxError(next))
+                        proof:
+                            attributeStep(s, name, from, done, next, end, open, value)
+                        addAttribute(mut done, mut table, Attribute(key.own(), value.value.own()))
+                        from = value.end
+
+fn readQuoted(s: Bytes, at: int, quote: int) -> Result[Read, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure result == quotedFrom(s, at, quote, "")
+    ensure result is Err or at < result.value.end and result.value.end <= len(s)
+    mut out: Bytes = []
+    mut i = at
+    while true:
+        invariant at <= i and i <= len(s)
+        invariant quotedFrom(s, at, quote, "") == quotedFrom(s, i, quote, out)
+        decreases len(s) - i
+        if i >= len(s) or s[i] == '<':
+            return Err(SyntaxError(i))
+        if s[i] == quote:
+            return Ok(Read(out, i + 1))
+        if s[i] == '\r':
+            out.push(' ')
+            i = breakEnd(s, i)
+        elif s[i] == '\n' or s[i] == '\t':
+            out.push(' ')
+            i += 1
+        elif s[i] == '&':
+            match reference(s, i):
+                case Ok(r):
+                    out.append(r.value)
+                    i = r.end
+                case Err(why):
+                    return Err(why)
+        else:
+            proof:
+                before = out
+            mut j = i
+            assert before + s[i:i] == before
+            while j < len(s):
+                invariant i <= j and j <= len(s)
+                invariant quotedFrom(s, i, quote, before)
+                    == quotedFrom(s, j, quote, before + s[i:j])
+                decreases len(s) - j
+                b = s[j]
+                if b == quote or b == '<' or b == '&' or b == '\r' or b == '\n' or b == '\t':
+                    break
+                mut n = 1
+                if 0x20 <= b < 0x80:
+                    proof:
+                        asciiChar(s, j)
+                else:
+                    match charAt(s, j):
+                        case Some(c):
+                            n = c.size
+                        case None:
+                            return Err(SyntaxError(j))
+                proof:
+                    quotedStep(s, j, n, quote, before + s[i:j])
+                assert before + s[i:j] + s[j:j + n] == before + s[i:j + n]
+                j += n
+            assert j > i
+            out.append(s[i:j])
+            i = j
+
+proof quotedStep(s: Bytes, at: int, n: int, quote: int, done: Bytes):
+    require 0 <= at and at < len(s)
+    require s[at] != '<' and s[at] != '&' and s[at] != '\r' and s[at] != '\n' and s[at] != '\t'
+    require s[at] != quote
+    require charAt(s, at) is Some and charAt(s, at).value.size == n
+    ensure quotedFrom(s, at, quote, done) == quotedFrom(s, at + n, quote, done + s[at:at + n])
+
+proof attributeStep(
+    s: Bytes,
+    name: Bytes,
+    at: int,
+    done: List[Attribute],
+    next: int,
+    end: int,
+    open: int,
+    value: Read
+):
+    require 0 <= at and next == afterSpaces(s, at) and next != at
+    require s[next:next + 1] != ">" and s[next:next + 2] != "/>"
+    require afterName(s, next) == Ok(end)
+    require s[afterSpaces(s, end):afterSpaces(s, end) + 1] == "="
+    require open == afterSpaces(s, afterSpaces(s, end) + 1) and 0 <= open and open < len(s)
+    require s[open] == '"' or s[open] == '\''
+    require quotedFrom(s, open + 1, s[open], "") == Ok(value)
+    require all(a.name != s[next:end] for a in done)
+    ensure attributesFrom(s, name, at, done)
+        == attributesFrom(s, name, value.end, done + [Attribute(s[next:end], value.value)])
+    assert not any(a.name == s[next:end] for a in done)
+
+proof closingTag(s: Bytes, at: int, name: Bytes):
+    require 0 <= at and at <= len(s)
+    ensure (s[at:at + 2 + len(name)] == "</" + name)
+        == (s[at:at + 2] == "</" and s[at + 2:at + 2 + len(name)] == name)
+    if at + 2 > len(s):
+        assert len(s[at:at + 2]) < 2
+        assert len(s[at:at + 2 + len(name)]) < len("</" + name)
+    elif at + 2 + len(name) <= len(s):
+        a = s[at:at + 2]
+        b = s[at + 2:at + 2 + len(name)]
+        assert s[at:at + 2 + len(name)] == a + b
+        splitAt(a, b, "</", name)
+    else:
+        assert len(s[at:at + 2 + len(name)]) < len("</" + name)
+        assert len(s[at + 2:at + 2 + len(name)]) < len(name)
+
+proof splitAt(a: Bytes, b: Bytes, c: Bytes, d: Bytes):
+    require len(a) == len(c)
+    ensure (a + b == c + d) == (a == c and b == d)
+    assert (a + b)[:len(a)] == a and (a + b)[len(a):] == b
+    assert (c + d)[:len(c)] == c and (c + d)[len(c):] == d
+
+proof elementStep(s: Bytes, at: int, depth: int, done: List[Node], node: Node, end: int):
+    require 0 <= at and at < len(s) and s[at] == '<' and s[at:at + 2] != "</"
+    require s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
+    require s[at:at + 2] != "<!" and s[at:at + 2] != "<?"
+    require elementAt(s, at, depth) == Ok(Nodes([node], end))
+    ensure nodesFrom(s, at, depth, done) == nodesFrom(s, end, depth, done + [node])
+    one = elementAt(s, at, depth).value
+    assert one.nodes == [node] and one.end == end
+    assert nodesFrom(s, at, depth, done) == nodesFrom(s, one.end, depth, done + one.nodes)
+    assert done + one.nodes == done + [node]
+    assert nodesFrom(s, one.end, depth, done + one.nodes) == nodesFrom(s, end, depth, done + [node])
+
+fn dropBlanks(mut nodes: List[Node]):
+    ensure nodes == [n for n in old(nodes) if not isBlank(n)]
+    mut kept = 0
+    for i in range(len(nodes)):
+        invariant 0 <= kept and kept <= i and len(nodes) == len(old(nodes))
+        invariant nodes[:kept] == [n for n in old(nodes)[:i] if not isBlank(n)]
+        invariant nodes[i:] == old(nodes)[i:]
+        assert nodes[i:][0] == old(nodes)[i:][0]
+        assert nodes[i] == old(nodes)[i]
+        assert old(nodes)[:i + 1] == old(nodes)[:i] + [old(nodes)[i]]
+        proof:
+            before = nodes
+            assert before[i:][1:] == old(nodes)[i:][1:]
+            assert before[i + 1:] == old(nodes)[i + 1:]
+        if not blank(nodes[i]):
+            nodes.swap(kept, i)
+            proof:
+                assert nodes[i + 1:] == before[i + 1:]
+                assert nodes[:kept] == before[:kept]
+                assert nodes[:kept + 1] == before[:kept] + [before[i]]
+            kept += 1
+    assert old(nodes)[:len(old(nodes))] == old(nodes)
+    while len(nodes) > kept:
+        invariant kept <= len(nodes)
+        invariant nodes[:kept] == [n for n in old(nodes) if not isBlank(n)]
+        decreases len(nodes)
+        dropped = nodes.pop()
+
+fn blank(n: Node) -> bool:
+    ensure result == isBlank(n)
+    match n:
+        case Text(value):
+            for i in range(len(value)):
+                invariant all(isSpace(c) for c in value[:i])
+                if not isSpace(value[i]):
+                    return false
+            return true
+        case _:
+            return false
+
+impl reference(s: Bytes, at: int) -> Result[Read, SyntaxError]:
+    last = at + 14 if at + 14 <= len(s) else len(s)
+    assert s[at + 1:last] == s[at + 1:at + 14]
+    cut = strings.indexAny(s[at + 1:last], ";")
+    if cut is None:
+        return Err(SyntaxError(at))
+    end = at + 1 + cut.value
+    found = meaningOf(s[at + 1:end])
+    match take found:
+        case Some(text):
+            return Ok(Read(text, end + 1))
+        case None:
+            return Err(SyntaxError(at))
+
+fn meaningOf(name: Bytes) -> Option[Bytes]:
+    ensure result == meaning(name)
+    if name == "lt":
+        return Some("<")
+    if name == "gt":
+        return Some(">")
+    if name == "amp":
+        return Some("&")
+    if name == "quot":
+        return Some("\"")
+    if name == "apos":
+        return Some("'")
+    if len(name) == 0 or name[0] != '#':
+        return None
+    assert name[:1] == "#"
+    match numbered(name[1:]):
+        case Some(c):
+            return Some(utf8.encode(c))
+        case None:
+            return None
+
+# The character that "#" and these digits name, if they name one.
+fn numbered(digits: Bytes) -> Option[int]:
+    ensure result is None or numberOf(digits) == result and isChar(result.value)
+    ensure result is Some or numberOf(digits) is None or not isChar(numberOf(digits).value)
+    if len(digits) == 0:
+        return None
+    if digits[0] != 'x':
+        assert digits[:1] != "x"
+        if len(digits) > 10 or not strconv.isNumber(digits):
+            return None
+        d = strconv.number(digits)
+        return Some(d) if isChar(d) else None
+    assert digits[:1] == "x"
+    if len(digits) == 1 or len(digits) > 11:
+        return None
+    rest = digits[1:]
+    mut n = 0
+    for i in range(len(rest)):
+        invariant 0 <= n and n <= 0x2000000
+        invariant hexadecimal(rest[:i]) is Some
+        invariant n <= 0x1fffff and hexadecimal(rest[:i]).value == n
+            or n == 0x2000000 and hexadecimal(rest[:i]).value > 0x1fffff
+        assert rest[:i + 1][:i] == rest[:i]
+        assert rest[:i + 1][i] == rest[i]
+        match hex.value(rest[i]):
+            case Some(v):
+                n = 16 * n + v if n <= 0x1ffff else 0x2000000
+            case None:
+                proof:
+                    notHexadecimal(rest, i + 1)
+                return None
+    assert rest[:len(rest)] == rest
+    return Some(n) if isChar(n) else None
+
+proof notHexadecimal(s: Bytes, n: int):
+    require 0 < n and n <= len(s) and hex.value(s[n - 1]) is None
+    ensure hexadecimal(s) is None
+    decreases len(s) - n
+    if n == len(s):
+        assert s[:n] == s
+    else:
+        assert s[:len(s) - 1][n - 1] == s[n - 1]
+        notHexadecimal(s[:len(s) - 1], n)
+
+impl afterSpaces(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    if at < 0 or at >= len(s):
+        return at
+    mut i = at
+    while i < len(s) and isSpace(s[i]):
+        invariant at <= i and i <= len(s)
+        invariant afterSpaces(s, i) == afterSpaces(s, at)
+        decreases len(s) - i
+        i += 1
+    return i

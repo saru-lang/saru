@@ -37,6 +37,7 @@ const (
 	// The two ends of a channel, whose messages are values of the type Elem.
 	Sender
 	Receiver
+	Lent // a value of the declared type Elem that someone else owns
 )
 
 // Type is a type of either language. A Named type with Args is an instance of
@@ -53,6 +54,8 @@ func (t *Type) String() string {
 	switch t.Kind {
 	case Slice:
 		return "view " + (&Type{Kind: Vec, Elem: t.Elem}).String()
+	case Lent:
+		return "view " + t.Elem.String()
 	case Vec:
 		if t.Elem.Kind == U8 {
 			return "bytes"
@@ -137,7 +140,10 @@ func (t *Type) Narrow() int {
 
 // IsEnd says that t is an end of a channel.
 func (t *Type) IsEnd() bool { return t.Kind == Sender || t.Kind == Receiver }
-func (t *Type) IsSeq() bool { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
+
+// IsView says that t lets one look at what someone else owns.
+func (t *Type) IsView() bool { return t.Kind == Slice || t.Kind == Lent }
+func (t *Type) IsSeq() bool  { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
 
 // Logic returns the type's mathematical counterpart, which proofs reason about.
 func (t *Type) Logic() *Type {
@@ -146,7 +152,7 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: Int}
 	case t.IsSeq():
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
-	case t.Kind == Task:
+	case t.Kind == Task || t.Kind == Lent:
 		return t.Elem.Logic()
 	case t.IsEnd():
 		return &Type{Kind: t.Kind, Elem: t.Elem.Logic()}
@@ -205,6 +211,7 @@ const (
 	ListOf // the elements in Args
 	Make   // a value of a declared type, variant Variant
 	Field  // field Index of variant Variant
+	Shown  // the value that the view Args[0] shows
 	Is     // tests for variant Variant
 	LetIn  // binds Name to Args[0] in Args[1]
 	Case   // Args[0] is matched, Arms choose the result
@@ -499,6 +506,9 @@ type Fn struct {
 	// take long, so that other tasks go on meanwhile.
 	On   map[string]Entry
 	Slow bool
+	// Embeds says that it gives a file of the package, which is as long as it
+	// promises.
+	Embeds bool
 	// Known says of a function that an interface promises that promises can
 	// speak of it, so that it has a value for all that it is given.
 	Known bool
@@ -708,7 +718,7 @@ func (p *Program) Views(t *Type) bool { return p.views(t, map[string]bool{}) }
 
 func (p *Program) views(t *Type, seen map[string]bool) bool {
 	switch {
-	case t.Kind == Slice || t.Kind == Task: // a task may read what others own
+	case t.Kind == Slice || t.Kind == Lent || t.Kind == Task: // a task may read what others own
 		return true
 	case t.Kind == Vec:
 		return p.views(t.Elem, seen)
@@ -739,6 +749,16 @@ func (t *Type) Tasks() bool {
 // Of a type of which nothing is known it says no.
 func (p *Program) Ends(t *Type) bool {
 	return p.within(t, (*Type).IsEnd, map[string]bool{})
+}
+
+// Generic says whether some of these types have a part that stands for any type.
+func (p *Program) Generic(types ...*Type) bool {
+	return slices.ContainsFunc(types, func(t *Type) bool {
+		if t.Elem != nil {
+			return p.Generic(t.Elem)
+		}
+		return t.Kind == Named && (p.types[t.Name].Opaque && !p.types[t.Name].Mixed || p.Generic(t.Args...))
+	})
 }
 
 // Closes says whether a value of type t is one that something is done with when
@@ -780,7 +800,7 @@ func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) boo
 	switch {
 	case is(t):
 		return true
-	case t.IsSeq() || t.Kind == Task:
+	case t.IsSeq() || t.Kind == Task || t.Kind == Lent:
 		return p.within(t.Elem, is, seen)
 	case t.Kind != Named || seen[t.Name]:
 		return false
@@ -798,7 +818,7 @@ func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) boo
 
 // Root returns the variable a place starts from, or nil when e is no place.
 func Root(e *Expr) *Expr {
-	for e.Kind == Field || e.Kind == Index {
+	for e.Kind == Field || e.Kind == Index || e.Kind == Shown {
 		e = e.Args[0]
 	}
 	if e.Kind == Var {

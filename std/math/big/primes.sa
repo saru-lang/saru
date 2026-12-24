@@ -1,0 +1,357 @@
+# Miller-Rabin with bases that nobody knows before. A no is certain: for a prime, Fermat's little
+# theorem and the two square roots of 1 rule out every way to say it.
+
+use std.math.bits
+use std.math.rand
+
+impl isProbablyPrime(a: Int, rounds: int) -> bool:
+    two = Int.of(2)
+    if a.before(two):
+        return false
+    for p in range(2, 1000):
+        invariant a >= p
+        small = Int.of(p)
+        if not small.before(a):
+            return true
+        d = divide(a, small)
+        if d.rest.sign() == 0:
+            proof:
+                restIs(a, p, d.quotient, 0)
+                composite(a, p)
+            return false
+    proof:
+        assert a > 4
+    mut s = 0
+    mut d = a.clone()
+    d.sub(Int.of(1))
+    bitsOfA = a.bits()
+    proof:
+        assert bits.two(0) == 1
+        assert (1 << bitsOfA) == bits.two(bitsOfA)
+    while d.sign() > 0 and not d.bit(0):
+        invariant d > 0 and 0 <= s <= bitsOfA and d * bits.two(s) == a - 1
+        decreases d
+        proof:
+            halved(d, s, a - 1, bitsOfA)
+        d.shiftRight(1)
+        s += 1
+    if s == 0:
+        return true
+    mut from = rand.Rand.unknown()
+    for i in range(rounds):
+        b = anyBase(a, mut from)
+        if shows(a, b, d, s):
+            return false
+    return true
+
+# A number with a divisor between is not a prime.
+proof composite(n: int, d: int):
+    require 2 <= d < n and n % d == 0
+    ensure not isPrime(n)
+    if not any(n % e == 0 for e in range(2, n)):
+        assert n % d != 0
+
+proof halved(d: int, s: int, n: int, width: int):
+    require d > 0
+        and s >= 0
+        and width >= 0
+        and d * bits.two(s) == n
+        and n < bits.two(width)
+        and d >> 0 & 1 != 1
+    ensure d >> 1 > 0 and (d >> 1) * bits.two(s + 1) == n and s + 1 <= width
+    bits.bothLow(d, 1)
+    assert bits.two(1) == 2 and bits.two(0) == 1
+    assert d >> 0 == d
+    assert d % 2 == 0
+    h = d // 2
+    assert d >> 1 == h
+    assert d == 2 * h
+    assert bits.two(s + 1) == 2 * bits.two(s)
+    assert h * (2 * bits.two(s)) == 2 * h * bits.two(s)
+    if s + 1 > width:
+        bits.twoGrows(width, s)
+        atLeast(d, 1, bits.two(s))
+
+# A number of as many bits as a, from 2 to a - 2.
+fn anyBase(a: Int, mut from: rand.Rand) -> r: Int:
+    require a > 4
+    ensure 1 < r < a - 1
+    mut x = Int.of(0)
+    mut left = a.bits()
+    while left > 0:
+        invariant x >= 0
+        decreases left
+        w = from.next()
+        x.scale(0x100000000, w % 0x100000000)
+        left = left - 32 if left > 32 else 0
+    mut room = a.clone()
+    room.sub(Int.of(3))
+    d = divide(x, room)
+    mut b = d.rest.clone()
+    b.add(Int.of(2))
+    return b
+
+# Whether b shows that a is not a prime. d * 2^s is a - 1.
+fn shows(a: Int, b: Int, d: Int, s: int) -> bool:
+    require a > 3 and 1 < b < a - 1 and d > 0 and 1 <= s and d * bits.two(s) == a - 1
+    ensure not result or not isPrime(a)
+    one = Int.of(1)
+    mut last = a.clone()
+    last.sub(one)
+    mut x = powerModulo(b, d, a)
+    if not one.before(x) and not x.before(one):
+        return false
+    if not last.before(x) and not x.before(last):
+        return false
+    mut j = s - 1
+    proof:
+        mut e: int = d
+        assert bits.two(s) == 2 * bits.two(j)
+        assert d * (2 * bits.two(j)) == 2 * d * bits.two(j)
+    while j > 0:
+        invariant 0 <= j < s and e >= 0 and 2 * e * bits.two(j) == a - 1
+        invariant x == raised(b, e) % a and 0 <= x < a
+        invariant x != a - 1 and (not isPrime(a) or x != 1)
+        decreases j
+        square = product(x, x)
+        q = divide(square, a)
+        next = q.rest.clone()
+        proof:
+            restIs(square, a, q.quotient, next)
+            squared(b, e, a, x)
+            notOne(a, x, next)
+            assert bits.two(j) == 2 * bits.two(j - 1)
+            assert 2 * e * (2 * bits.two(j - 1)) == 2 * (2 * e) * bits.two(j - 1)
+            e = 2 * e
+        x = next.clone()
+        j -= 1
+        if not last.before(x) and not x.before(last):
+            return false
+    proof:
+        if isPrime(a):
+            assert bits.two(0) == 1
+            assert 2 * e == a - 1
+            squared(b, e, a, x)
+            fermatUnit(a, b)
+            squareRoots(a, x)
+    return true
+
+proof squared(b: int, e: int, m: int, x: int):
+    require m > 0 and e >= 0 and x == raised(b, e) % m
+    ensure x * x % m == raised(b, 2 * e) % m
+    doubled(b, e)
+    modTimes(raised(b, e), raised(b, e), m)
+
+# The square of a power that was not 1 or p - 1 is not 1.
+proof notOne(p: int, x: int, next: int):
+    require 0 <= x < p and (not isPrime(p) or x != 1) and x != p - 1 and next == x * x % p and p > 1
+    ensure not isPrime(p) or next != 1
+    if isPrime(p) and next == 1:
+        squareRoots(p, x)
+
+proof fermatUnit(p: int, a: int):
+    require isPrime(p) and 0 < a < p
+    ensure raised(a, p - 1) % p == 1
+    fermat(p, a)
+    w = raised(a, p - 1)
+    raisedPositive(a, p - 1)
+    assert raised(a, p) == a * w
+    if w == 0:
+        assert a * w == 0
+        bits.divided(0, p, 0, 0)
+        bits.divided(a, p, 0, a)
+        assert false
+    j = (a * w) // p
+    bits.divided(a, p, 0, a)
+    assert a * w == p * j + a
+    assert a * (w - 1) == p * j
+    multiple(p, j)
+    euclid(p, a, w - 1)
+    k = (w - 1) // p
+    assert w == k * p + 1
+    bits.divided(w, p, k, 1)
+
+# Fermat's little theorem.
+proof fermat(p: int, a: int):
+    require isPrime(p) and a >= 0
+    ensure raised(a, p) % p == a % p
+    decreases a
+    if a == 0:
+        assert raised(0, p) == 0 * raised(0, p - 1)
+    else:
+        x = a - 1
+        fermat(p, x)
+        binomial(p, x)
+        middle(p, x, p - 1)
+        chooseEnds(p, p)
+        r = raised(x, p)
+        t = terms(p, x, p - 1)
+        assert raised(a, p) == t + r
+        assert t == p * (t // p) + 1
+        assert x == p * (x // p) + x % p
+        assert r == p * (r // p) + x % p
+        sameRest(raised(a, p), a, t // p + r // p - x // p, p)
+
+proof binomial(n: int, x: int):
+    require n >= 0
+    ensure terms(n, x, n) == raised(x + 1, n)
+    decreases n
+    if n == 0:
+        assert terms(0, x, -1) == 0
+        assert raised(x, 0) == 1
+    else:
+        binomial(n - 1, x)
+        termsStep(n, x, n)
+        chooseEnds(n - 1, n)
+        assert terms(n - 1, x, n) == terms(n - 1, x, n - 1)
+        assert raised(x + 1, n) == (x + 1) * raised(x + 1, n - 1)
+
+proof termsStep(n: int, x: int, m: int):
+    require n >= 1 and m >= 0
+    ensure terms(n, x, m) == terms(n - 1, x, m) + x * terms(n - 1, x, m - 1)
+    decreases m
+    if m == 0:
+        chooseEnds(n, 0)
+        chooseEnds(n - 1, 0)
+        assert terms(n, x, -1) == 0 and terms(n - 1, x, -1) == 0
+        assert raised(x, 0) == 1
+    else:
+        termsStep(n, x, m - 1)
+        a = choose(n - 1, m - 1)
+        b = choose(n - 1, m)
+        p = raised(x, m - 1)
+        assert choose(n, m) == a + b
+        assert raised(x, m) == x * p
+        assert (a + b) * (x * p) == b * (x * p) + x * (a * p)
+        assert terms(n - 1, x, m - 1) == terms(n - 1, x, m - 2) + a * p
+
+# The number of ways to choose k of n.
+fn choose(n: int, k: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1 if k == 0 else 0
+    if k <= 0:
+        return 1 if k == 0 else 0
+    return choose(n - 1, k - 1) + choose(n - 1, k)
+
+# For a prime p all terms between the first and the last are multiples of p.
+proof middle(p: int, x: int, m: int):
+    require isPrime(p) and x >= 0 and 0 <= m < p
+    ensure terms(p, x, m) % p == 1
+    decreases m
+    if m == 0:
+        chooseEnds(p, 0)
+        assert terms(p, x, -1) == 0 and raised(x, 0) == 1
+        assert terms(p, x, 0) == 1
+        bits.divided(1, p, 0, 1)
+    else:
+        middle(p, x, m - 1)
+        absorb(p, m)
+        c = choose(p, m)
+        chooseEnds(p, m)
+        chooseEnds(p - 1, m - 1)
+        multiple(p, choose(p - 1, m - 1))
+        assert (m * c) % p == 0
+        euclid(p, m, c)
+        r = raised(x, m)
+        raisedPositive(x, m)
+        t = terms(p, x, m - 1)
+        j = c // p
+        assert c == p * j
+        assert terms(p, x, m) == t + c * r
+        assert c * r == p * (j * r)
+        sameRest(t + c * r, t, j * r, p)
+
+# k of n times k is n times k - 1 of n - 1.
+proof absorb(n: int, k: int):
+    require n >= 1 and k >= 1
+    ensure k * choose(n, k) == n * choose(n - 1, k - 1)
+    decreases n
+    chooseEnds(n - 1, k - 1)
+    chooseEnds(n - 1, k)
+    if n == 1:
+        chooseEnds(0, k)
+        if k == 1:
+            assert choose(1, 1) == 1
+        else:
+            assert choose(1, k) == 0 and choose(0, k - 1) == 0
+    else:
+        absorb(n - 1, k)
+        u = choose(n - 2, k - 1)
+        v = choose(n - 1, k - 1)
+        assert k * choose(n - 1, k) == (n - 1) * u
+        if k == 1:
+            chooseEnds(n - 1, 0)
+            chooseEnds(n - 2, 0)
+            assert v == 1 and u == 1
+        else:
+            absorb(n - 1, k - 1)
+            w = choose(n - 2, k - 2)
+            assert (k - 1) * v == (n - 1) * w
+            assert v == w + u
+            assert k * v == v + (n - 1) * w
+            assert k * v + (n - 1) * u == v + (n - 1) * v
+        assert choose(n, k) == v + choose(n - 1, k)
+        assert k * choose(n, k) == k * v + k * choose(n - 1, k)
+
+proof chooseEnds(n: int, k: int):
+    require n >= 0
+    ensure choose(n, k) >= 0 and choose(n, 0) == 1 and choose(n, n) == 1
+    ensure not (k > n or k < 0) or choose(n, k) == 0
+    decreases n
+    if n > 0:
+        chooseEnds(n - 1, k)
+        chooseEnds(n - 1, k - 1)
+        chooseEnds(n - 1, n)
+
+# The first m + 1 terms of (x + 1) to the n.
+fn terms(n: int, x: int, m: int) -> int:
+    decreases m + 1
+    if m < 0:
+        return 0
+    return terms(n, x, m - 1) + choose(n, m) * raised(x, m)
+
+proof raisedPositive(x: int, n: int):
+    require x >= 0 and n >= 0
+    ensure raised(x, n) >= 0
+    decreases n
+    if n > 0:
+        raisedPositive(x, n - 1)
+        atLeast(x, 0, raised(x, n - 1))
+
+# Euclid's lemma, by descending from x to what p leaves when divided by it.
+proof euclid(p: int, x: int, y: int):
+    require isPrime(p) and 0 < x < p and y >= 0 and (x * y) % p == 0
+    ensure y % p == 0
+    decreases x
+    j = (x * y) // p
+    assert x * y == p * j
+    if x == 1:
+        assert x * y == y
+    else:
+        if p % x == 0:
+            composite(p, x)
+        k = p // x
+        r = p % x
+        assert p == x * k + r
+        assert r != 0
+        assert p * y == k * (x * y) + r * y
+        assert r * y == p * (y - k * j)
+        multiple(p, y - k * j)
+        euclid(p, r, y)
+
+# Only 1 and p - 1 square to 1.
+proof squareRoots(p: int, x: int):
+    require isPrime(p) and 0 <= x < p and x * x % p == 1
+    ensure x == 1 or x == p - 1
+    if x == 0:
+        assert x * x == 0
+        bits.divided(0, p, 0, 0)
+    elif x != 1:
+        j = (x * x) // p
+        assert x * x == p * j + 1
+        assert (x - 1) * (x + 1) == p * j
+        multiple(p, j)
+        euclid(p, x - 1, x + 1)
+        if x + 1 < p:
+            bits.divided(x + 1, p, 0, x + 1)

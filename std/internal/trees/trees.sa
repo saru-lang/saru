@@ -1,0 +1,805 @@
+use std.io.fs
+use std.path
+use std.slices
+use std.strings
+
+impl placeOf(name: Bytes) -> Option[Bytes]:
+    if containsByte(name, 0):
+        return None
+    parts = strings.split(name, '/')
+    for i in range(len(parts)):
+        invariant not ".." in parts[:i]
+        if parts[i] == "..":
+            return None
+    mut rooted: Bytes = "/"
+    rooted.append(name)
+    cleaned = path.clean(rooted)
+    proof:
+        cleanIsRooted(rooted)
+    inside = cleaned[1:]
+    if len(inside) == 0:
+        return Some(".")
+    return Some(inside.own())
+
+proof cleanIsRooted(s: Bytes):
+    require len(s) > 0 and s[0] == '/'
+    ensure len(path.clean(s)) > 0
+    assert path.isAbs(s)
+
+fn containsByte(s: Bytes, c: int) -> bool:
+    ensure result == (c in s)
+    for i in range(len(s)):
+        invariant not c in s[:i]
+        if s[i] == c:
+            return true
+    return false
+
+proof placesArePaths(name: Bytes):
+    if placeOf(name) is Some:
+        s = "/" + name
+        path.rootedCleanParts(name)
+        path.cleanKeepsBytes(s)
+        inside = path.clean(s)[1:]
+        assert not 0 in s
+        assert not 0 in path.clean(s)
+        if inside != "":
+            partsAreClean(inside, strings.split(inside, '/'))
+            assert placeOf(name) == Some(inside)
+
+proof partsAreClean(s: Bytes, parts: List[Bytes]):
+    require parts == strings.split(s, '/') and not 0 in s
+    require all(p != "" and p != "." and p != ".." for p in parts)
+    ensure fs.isPath(s)
+    partsKeep(s, len(s))
+
+# No part of a text has a byte that the text does not have.
+proof partsKeep(s: Bytes, n: int):
+    require 0 <= n <= len(s) and not 0 in s
+    ensure all(not 0 in p for p in strings.splitFirst(s, '/', n))
+    decreases n
+    if n > 0:
+        partsKeep(s, n - 1)
+        strings.somePart(s, '/', n - 1)
+        assert s[n - 1] != 0
+
+# The parts of two texts with "/" between them are those of the one and the other.
+proof partsJoin(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(b)
+    ensure strings.splitFirst(a + "/" + b, '/', len(a) + 1 + n)
+        == strings.splitFirst(a, '/', len(a)) + strings.splitFirst(b, '/', n)
+    decreases n
+    s = a + "/" + b
+    if n == 0:
+        samePrefix(s, a, len(a))
+        assert s[len(a)] == '/'
+    else:
+        partsJoin(a, b, n - 1)
+        strings.somePart(b, '/', n - 1)
+        assert s[len(a) + n] == b[n - 1]
+
+proof samePrefix(s: Bytes, a: Bytes, n: int):
+    require 0 <= n <= len(a) <= len(s) and s[:len(a)] == a
+    ensure strings.splitFirst(s, '/', n) == strings.splitFirst(a, '/', n)
+    decreases n
+    if n > 0:
+        samePrefix(s, a, n - 1)
+        assert s[n - 1] == a[n - 1]
+
+proof splitAround(a: Bytes, b: Bytes):
+    ensure strings.split(a + "/" + b, '/') == strings.split(a, '/') + strings.split(b, '/')
+    partsJoin(a, b, len(b))
+    assert len(a + "/" + b) == len(a) + 1 + len(b)
+
+proof splitOne(s: Bytes):
+    require not '/' in s
+    ensure strings.split(s, '/') == [s]
+    strings.splitAt(s, '/', len(s))
+    assert s[:len(s)] == s
+
+fn isPart(p: Bytes) -> bool:
+    return p != "" and p != "." and p != ".." and not 0 in p
+
+# The parts of both halves are parts of the whole.
+proof bothParts(a: Bytes, b: Bytes):
+    require all(isPart(p) for p in strings.split(a + "/" + b, '/'))
+    ensure all(isPart(p) for p in strings.split(a, '/')) and all(isPart(p) for p in strings.split(b, '/'))
+    x = strings.split(a, '/')
+    y = strings.split(b, '/')
+    z = strings.split(a + "/" + b, '/')
+    splitAround(a, b)
+    assert z == x + y
+    assert all(isPart(x[k]) for k in range(len(x))):
+        assert z[k] == x[k]
+    assert all(isPart(y[k]) for k in range(len(y))):
+        assert z[len(x) + k] == y[k]
+
+proof zeroFree(s: Bytes):
+    require all(p != "" and p != "." and p != ".." and not 0 in p for p in strings.split(s, '/'))
+    ensure not 0 in s
+    decreases len(s)
+    if '/' in s:
+        strings.indexIsFirst(s, "/")
+        slashAt(s, len(s))
+        k = slashIn(s, len(s))
+        assert s[k:k + 1] == "/"
+        assert strings.isAt(s, "/", k)
+        assert strings.contains(s, "/")
+        c = strings.index(s, "/").value
+        assert s[c:c + 1] == "/"
+        a = s[:c]
+        b = s[c + 1:]
+        assert s == a + "/" + b
+        splitAround(a, b)
+        z = strings.split(s, '/')
+        assert all(isPart(z[m]) for m in range(len(z)))
+        assert strings.split(a + "/" + b, '/') == z
+        bothParts(a, b)
+        assert all(isPart(q) for q in strings.split(a, '/'))
+        assert all(isPart(q) for q in strings.split(b, '/'))
+        zeroFree(a)
+        zeroFree(b)
+        assert all(s[i] != 0 for i in range(len(s))):
+            if i < c:
+                assert s[i] == a[i]
+            elif i > c:
+                assert s[i] == b[i - c - 1]
+    else:
+        splitOne(s)
+        assert s in strings.split(s, '/')
+
+proof found(s: Bytes, i: int):
+    require 0 <= i < len(s) and s[i] == '/'
+    ensure strings.lastIndex(s, "/") is Some
+    strings.lastIndexIsLast(s, '/')
+
+# What a path that is not "." is made of.
+proof pathParts(p: Bytes):
+    require fs.isPath(p) and p != "."
+    ensure fs.isPath(directoryOf(p)) and fs.isName(nameOf(p))
+    ensure not 0 in p and not 0 in directoryOf(p) and not 0 in nameOf(p)
+    ensure directoryOf(p) == "." and nameOf(p) == p
+        or directoryOf(p) != "." and p == directoryOf(p) + "/" + nameOf(p)
+    ensure len(directoryOf(p)) < len(p) or directoryOf(p) == "."
+    zeroFree(p)
+    strings.lastIndexIsLast(p, '/')
+    match strings.lastIndex(p, "/"):
+        case None:
+            assert not '/' in p
+            splitOne(p)
+            assert p in strings.split(p, '/')
+        case Some(c):
+            assert p[c:c + 1] == "/"
+            a = p[:c]
+            b = p[c + 1:]
+            assert p == a + "/" + b
+            assert not '/' in b
+            splitAround(a, b)
+            splitOne(b)
+            z = strings.split(p, '/')
+            assert all(isPart(z[m]) for m in range(len(z)))
+            assert strings.split(a + "/" + b, '/') == z
+            bothParts(a, b)
+            assert all(isPart(q) for q in strings.split(a, '/'))
+            assert b in strings.split(b, '/')
+            assert isPart(b)
+            assert fs.isName(b)
+            assert fs.isPath(a)
+            assert directoryOf(p) == a and nameOf(p) == b
+            zeroFree(a)
+            zeroFree(b)
+            if a == ".":
+                splitOne(a)
+                assert a in strings.split(a, '/')
+                assert false
+
+# No two paths have one key.
+proof keyOne(a: Bytes, b: Bytes):
+    require fs.isPath(a) and fs.isPath(b) and key(a) == key(b)
+    ensure a == b
+    if a != "." and b != ".":
+        pathParts(a)
+        pathParts(b)
+        cutAtZero(directoryOf(a), nameOf(a), directoryOf(b), nameOf(b))
+    elif a != ".":
+        assert len(key(a)) > 0
+    elif b != ".":
+        assert len(key(b)) > 0
+
+proof cutAtZero(a: Bytes, x: Bytes, b: Bytes, y: Bytes):
+    require not 0 in a and not 0 in b and a + "\0" + x == b + "\0" + y
+    ensure a == b and x == y
+    s = a + "\0" + x
+    assert s[len(a)] == 0
+    assert s[len(b)] == 0
+    if len(a) < len(b):
+        assert s[len(a)] == b[len(a)]
+    if len(b) < len(a):
+        assert s[len(b)] == a[len(b)]
+    assert a == s[:len(a)]
+    assert x == s[len(a) + 1:]
+
+# Text that does not come before a start, nor after one that has that start, has
+# it too.
+proof between(start: Bytes, b: Bytes, c: Bytes):
+    require not b.before(start) and not c.before(b)
+    require len(start) <= len(c) and c[:len(start)] == start
+    ensure len(start) <= len(b) and b[:len(start)] == start
+    decreases len(start)
+    if len(start) > 0:
+        assert c[0] == start[0]
+        assert len(b) > 0
+        assert b[0] == start[0]
+        assert c[1:][:len(start) - 1] == start[1:]
+        between(start[1:], b[1:], c[1:])
+        assert b[:len(start)] == [b[0]] + b[1:][:len(start) - 1]
+
+proof notBeforeStart(start: Bytes, c: Bytes):
+    require len(start) <= len(c) and c[:len(start)] == start
+    ensure not c.before(start)
+    decreases len(start)
+    if len(start) > 0:
+        assert c[0] == start[0]
+        assert c[1:][:len(start) - 1] == start[1:]
+        notBeforeStart(start[1:], c[1:])
+
+proof staysUp(places: List[Place], i: int, j: int):
+    require slices.isSortedBy(places, fn(p) = key(p.path)) and 0 <= i <= j < len(places)
+    ensure not key(places[j].path).before(key(places[i].path))
+    decreases j - i
+    if i == j:
+        key(places[i].path).oneWay(key(places[i].path))
+    else:
+        staysUp(places, i, j - 1)
+        assert not key(places[j].path).before(key(places[j - 1].path))
+        key(places[j].path).decides(key(places[j - 1].path))
+        key(places[j - 1].path).leadsOn(key(places[j].path), key(places[i].path))
+
+impl directoryOf(path: Bytes) -> Bytes:
+    cut = strings.cutLast(path, "/")
+    if cut is Some:
+        return cut.value.before.own()
+    mut dot: Bytes = []
+    dot.push('.')
+    return dot
+
+impl nameOf(path: Bytes) -> Bytes:
+    cut = strings.cutLast(path, "/")
+    if cut is Some:
+        return cut.value.after.own()
+    return path.clone()
+
+impl key(path: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if path == ".":
+        return out
+    out.append(directoryOf(path))
+    out.push(0)
+    out.append(nameOf(path))
+    return out
+
+impl unnamed(path: Bytes) -> Place:
+    info = fs.Info(fs.Directory, 0, 0, 0o755)
+    return Place(path.clone(), info, -1)
+
+struct Index:
+    places: List[Place]
+
+
+    impl find(self, path: Bytes) -> Option[int]:
+        k = key(path)
+        at = slices.searchBy(self.places, k, fn(p) = key(p.path))
+        if at < len(self.places) and self.places[at].path == path:
+            return Some(at)
+        proof:
+            assert all(self.places[j].path != path for j in range(len(self.places))):
+                if self.places[j].path == path:
+                    k.oneWay(k)
+                    assert j >= at
+                    staysUp(self.places, at, j)
+                    assert not key(self.places[at].path).before(k)
+                    k.decides(key(self.places[at].path))
+                    keyOne(self.places[at].path, path)
+                    assert false
+        return None
+
+    impl list(self, path: Bytes) -> List[fs.Entry]:
+        mut start: Bytes = []
+        start.append(path)
+        start.push(0)
+        first = slices.searchBy(self.places, start, fn(p) = key(p.path))
+        proof:
+            assert all(not isChild(self.places[j], path) for j in range(first)):
+                if isChild(self.places[j], path):
+                    childStart(self.places[j], path)
+                    notBeforeStart(start, key(self.places[j].path))
+                    assert key(self.places[j].path).before(start)
+                    assert false
+            noChildren(self.places[:first], path)
+        mut out: List[fs.Entry] = []
+        mut at = first
+        while at < len(self.places) and childOf(self.places[at].path, path):
+            invariant first <= at <= len(self.places)
+            invariant out == children(self.places[:at], path)
+            decreases len(self.places) - at
+            proof:
+                pathParts(self.places[at].path)
+                childrenStep(self.places, path, at)
+            name = nameOf(self.places[at].path)
+            kind = self.places[at].info.kind.clone()
+            out.push(fs.Entry(name, kind))
+            at += 1
+        proof:
+            assert all(not isChild(self.places[j], path) for j in range(at, len(self.places))):
+                if isChild(self.places[j], path):
+                    i = at
+                    assert not key(self.places[i].path).before(start)
+                    staysUp(self.places, i, j)
+                    childStart(self.places[j], path)
+                    between(start, key(self.places[i].path), key(self.places[j].path))
+                    startsChild(self.places[i].path, path)
+                    assert false
+            childrenRest(self.places, path, at, len(self.places))
+            assert self.places[:len(self.places)] == self.places
+        return out
+
+fn childOf(p: Bytes, directory: Bytes) -> bool:
+    ensure result == (p != "." and directoryOf(p) == directory)
+    d = directoryOf(p)
+    return p != "." and d == directory
+
+fn isChild(p: Place, directory: Bytes) -> bool:
+    return p.path != "." and directoryOf(p.path) == directory
+
+fn children(places: List[Place], directory: Bytes) -> List[fs.Entry]:
+    return [fs.Entry(nameOf(p.path), p.info.kind) for p in places if p.path != "." and directoryOf(p.path) == directory]
+
+proof noChildren(places: List[Place], directory: Bytes):
+    require all(not isChild(places[j], directory) for j in range(len(places)))
+    ensure children(places, directory) == []
+    decreases len(places)
+    if len(places) > 0:
+        noChildren(places[:len(places) - 1], directory)
+
+proof childrenStep(places: List[Place], directory: Bytes, at: int):
+    require 0 <= at < len(places) and isChild(places[at], directory)
+    ensure children(places[:at + 1], directory)
+        == children(places[:at], directory) + [fs.Entry(nameOf(places[at].path), places[at].info.kind)]
+    assert places[:at + 1] == places[:at] + [places[at]]
+
+proof childrenRest(places: List[Place], directory: Bytes, at: int, n: int):
+    require 0 <= at <= n <= len(places)
+    require all(not isChild(places[j], directory) for j in range(at, len(places)))
+    ensure children(places[:n], directory) == children(places[:at], directory)
+    decreases n - at
+    if n > at:
+        childrenRest(places, directory, at, n - 1)
+        assert places[:n] == places[:n - 1] + [places[n - 1]]
+
+proof childStart(p: Place, directory: Bytes):
+    require isChild(p, directory) and fs.isPath(p.path)
+    ensure len(directory) + 1 <= len(key(p.path)) and key(p.path)[:len(directory) + 1] == directory + "\0"
+    assert key(p.path) == directory + "\0" + nameOf(p.path)
+
+proof startsChild(p: Bytes, directory: Bytes):
+    require fs.isPath(p) and fs.isPath(directory)
+    require len(directory) + 1 <= len(key(p)) and key(p)[:len(directory) + 1] == directory + "\0"
+    ensure p != "." and directoryOf(p) == directory
+    assert p != "."
+    pathParts(p)
+    if directory != ".":
+        zeroFree(directory)
+    d = directoryOf(p)
+    s = key(p)
+    assert s == d + "\0" + nameOf(p)
+    assert s[:len(directory) + 1][len(directory)] == (directory + "\0")[len(directory)]
+    assert s[len(directory)] == 0
+    if len(directory) < len(d):
+        assert s[len(directory)] == d[len(directory)]
+        assert false
+    if len(d) < len(directory):
+        assert s[len(d)] == 0
+        assert (directory + "\0")[len(d)] == directory[len(d)]
+        assert false
+    assert d == s[:len(d)]
+
+# The place that a path ends up with.
+fn wanted(places: List[Place], p: Bytes) -> Place:
+    return last(places, p, len(places)).value if last(places, p, len(places)) is Some else unnamed(p)
+
+fn has(places: List[Place], p: Bytes) -> bool:
+    return any(q.path == p for q in places)
+
+proof lastIs(places: List[Place], p: Bytes, m: int, n: int):
+    require 0 <= m < n <= len(places) and places[m].path == p
+    require all(places[k].path != p for k in range(m + 1, n))
+    ensure last(places, p, n) == Some(places[m])
+    decreases n - m
+    if n - 1 > m:
+        lastIs(places, p, m, n - 1)
+
+proof lastNone(places: List[Place], p: Bytes, n: int):
+    require 0 <= n <= len(places) and all(places[k].path != p for k in range(n))
+    ensure last(places, p, n) is None
+    decreases n
+    if n > 0:
+        lastNone(places, p, n - 1)
+
+impl index(places: List[Place]) -> Index:
+    mut all_: List[Place] = []
+    all_.push(unnamed("."))
+    mut previous: Bytes = "."
+    for i in range(len(places)):
+        invariant all(fs.isPath(q.path) and 0 <= q.info.length for q in all_)
+        invariant all(q == unnamed(q.path) for q in all_)
+        invariant has(all_, ".") and has(all_, previous)
+        invariant all(has(all_, directoryOf(q.path)) for q in all_)
+        invariant all(has(all_, directoryOf(places[k].path)) for k in range(i))
+        invariant fs.isPath(previous)
+        mut d = directoryOf(places[i].path)
+        proof:
+            aboveIsPath(places[i].path)
+        if d != previous:
+            previous = d.clone()
+            proof:
+                seen = all_
+            while d != ".":
+                invariant fs.isPath(d) and fs.isPath(previous)
+                invariant all(fs.isPath(q.path) and 0 <= q.info.length for q in all_)
+                invariant all(q == unnamed(q.path) for q in all_)
+                invariant has(all_, ".")
+                invariant has(all_, previous) or previous == d
+                invariant all(has(all_, directoryOf(places[k].path)) for k in range(i))
+                invariant previous == directoryOf(places[i].path)
+                invariant all(has(all_, directoryOf(q.path)) or directoryOf(q.path) == d for q in all_)
+                decreases 0 if d == "." else len(d)
+                up = directoryOf(d)
+                proof:
+                    pathParts(d)
+                    aboveIsPath(d)
+                    before = all_
+                all_.push(unnamed(d))
+                proof:
+                    added = unnamed(d)
+                    hasMore(before, added)
+                    hasKeeps(before, added, ".")
+                    assert all(has(all_, directoryOf(places[k].path)) for k in range(i)):
+                        hasKeeps(before, added, directoryOf(places[k].path))
+                    assert all(has(all_, directoryOf(all_[m].path)) or directoryOf(all_[m].path) == up for m in range(len(all_))):
+                        if m < len(before):
+                            assert all_[m] == before[m] and before[m] in before
+                            if directoryOf(before[m].path) != d:
+                                hasKeeps(before, added, directoryOf(before[m].path))
+                    if previous != d:
+                        hasKeeps(before, added, previous)
+                d = up
+            proof:
+                assert has(all_, previous)
+                assert all(has(all_, directoryOf(q.path)) for q in all_)
+        proof:
+            assert has(all_, directoryOf(places[i].path))
+    proof:
+        front = all_
+    for i in range(len(places)):
+        invariant all_ == front + places[:i]
+        all_.push(places[i].clone())
+    assert all_ == front + places
+    proof:
+        before = all_
+        assert all(has(before, directoryOf(before[k].path)) for k in range(len(before))):
+            d = directoryOf(before[k].path)
+            if k < len(front):
+                assert before[k] == front[k] and front[k] in front
+            else:
+                assert before[k] == places[k - len(front)]
+                assert d == directoryOf(places[k - len(front)].path)
+            assert has(front, d)
+            hasAt(front, d)
+            w = whereHas(front, d)
+            assert before[w] == front[w]
+            assert before[w] in before
+    slices.sortBy(mut all_, fn(p) = key(p.path))
+    n = len(all_)
+    proof:
+        ys = all_
+        slices.sortByIsSorted(before, fn(p) = key(p.path))
+        assert all(has(ys, q.path) for q in before):
+            slices.sortByHas(before, fn(p) = key(p.path), q)
+        assert all(q in before for q in ys):
+            slices.sortByHas(before, fn(p) = key(p.path), q)
+        assert all(fs.isPath(ys[k].path) and 0 <= ys[k].info.length for k in range(n)):
+            assert ys[k] in ys
+        assert all(has(ys, directoryOf(ys[k].path)) for k in range(n)):
+            assert ys[k] in ys
+            assert ys[k] in before
+            inAt(before, ys[k])
+            w = whereIn(before, ys[k])
+            hasAt(before, directoryOf(before[w].path))
+            v = whereHas(before, directoryOf(before[w].path))
+            assert before[v] in before
+            assert has(ys, before[v].path)
+        assert has(ys, ".")
+        assert all(has(ys, places[k].path) for k in range(len(places))):
+            assert before[len(front) + k] == places[k]
+            assert places[k] in before
+    mut out: List[Place] = []
+    for i in range(n):
+        invariant len(all_) == n and all_ == slices.sortBy(before, fn(p) = key(p.path))
+        invariant slices.isSortedBy(out, fn(p) = key(p.path))
+        invariant all(fs.isPath(q.path) and 0 <= q.info.length for q in out)
+        invariant all(q in all_ and q == wanted(places, q.path) for q in out)
+        invariant len(out) == 0 or i > 0 and not key(all_[i - 1].path).before(key(out[len(out) - 1].path))
+        invariant all(has(out, all_[k].path) or i < n and all_[i].path == all_[k].path for k in range(i))
+        keep = i + 1 == n or all_[i + 1].path != all_[i].path
+        proof:
+            if i > 0:
+                staysUp(all_, i - 1, i)
+                if len(out) > 0:
+                    key(all_[i].path).decides(key(all_[i - 1].path))
+                    key(all_[i - 1].path).leadsOn(key(all_[i].path), key(out[len(out) - 1].path))
+                    assert not key(all_[i].path).before(key(out[len(out) - 1].path))
+            key(all_[i].path).oneWay(key(all_[i].path))
+        if keep:
+            proof:
+                endIsWanted(places, front, before, all_, i)
+                earlier = out
+            out.push(all_[i].clone())
+            proof:
+                hasMore(earlier, all_[i])
+                assert all(has(out, all_[k].path) for k in range(i + 1)):
+                    if k < i and all_[i].path != all_[k].path:
+                        hasKeeps(earlier, all_[i], all_[k].path)
+                assert out[len(out) - 1] == all_[i]
+                assert out[:len(earlier)] == earlier
+                assert all(not key(out[m].path).before(key(out[m - 1].path)) for m in range(1, len(out))):
+                    if m < len(earlier):
+                        assert out[m] == earlier[m]
+                        assert out[m - 1] == earlier[m - 1]
+                        assert not key(earlier[m].path).before(key(earlier[m - 1].path))
+                    else:
+                        assert out[m] == all_[i]
+                        assert out[m - 1] == earlier[len(earlier) - 1]
+                        assert i > 0
+    proof:
+        assert all(has(out, all_[k].path) for k in range(n))
+        assert all(has(out, q.path) for q in all_):
+            inAt(all_, q)
+            k = whereIn(all_, q)
+        assert all(has(out, directoryOf(q.path)) for q in out):
+            assert has(all_, directoryOf(q.path))
+            hasAt(all_, directoryOf(q.path))
+            at = whereHas(all_, directoryOf(q.path))
+        hasAt(all_, ".")
+        dot = whereHas(all_, ".")
+        assert all(has(out, p.path) for p in places):
+            inAt(places, p)
+            w = whereIn(places, p)
+            hasAt(all_, places[w].path)
+            v = whereHas(all_, places[w].path)
+        assert all(q == (last(places, q.path, len(places)).value if last(places, q.path, len(places)) is Some else unnamed(q.path)) for q in out):
+            assert q == wanted(places, q.path)
+    return Index(out)
+
+proof hasMore(xs: List[Place], x: Place):
+    ensure has(xs + [x], x.path)
+    ensure all(has(xs + [x], q.path) for q in xs)
+    ensure all(not has(xs, p) or has(xs + [x], p) for p in [q.path for q in xs])
+    assert x in xs + [x]
+    assert all(q in xs + [x] for q in xs)
+
+proof aboveIsPath(p: Bytes):
+    require fs.isPath(p)
+    ensure fs.isPath(directoryOf(p))
+    ensure p == "." or len(directoryOf(p)) < len(p) or directoryOf(p) == "."
+    if p != ".":
+        pathParts(p)
+    else:
+        assert not '/' in p
+        strings.lastIndexIsLast(p, '/')
+        assert directoryOf(p) == "."
+
+# A list that has each number below its length has no other.
+fn occurs(o: List[int], x: int) -> bool:
+    return x in o
+
+proof onlyThose(o: List[int], n: int):
+    require 0 <= n == len(o) and all(occurs(o, i) for i in range(n))
+    ensure all(0 <= x < n for x in o)
+    decreases n
+    if n > 0:
+        top = n - 1
+        assert occurs(o, top)
+        numberAt(o, top)
+        at = whereNumber(o, top)
+        rest = o[:at] + o[at + 1:]
+        assert len(rest) == n - 1
+        assert all(rest[j] == o[j if j < at else j + 1] for j in range(n - 1))
+        assert all(occurs(rest, i) for i in range(n - 1)):
+            assert occurs(o, i)
+            numberAt(o, i)
+            h = whereNumber(o, i)
+            g = h if h < at else h - 1
+            assert 0 <= g < n - 1
+            assert rest[g] == o[h]
+            assert rest[g] in rest
+        onlyThose(rest, n - 1)
+        assert all(0 <= o[k] < n for k in range(n)):
+            if k != at:
+                g = k if k < at else k - 1
+                assert rest[g] == o[k]
+                assert rest[g] in rest
+
+# What stands in one run of a sorted list keeps the order it had.
+proof runKeeps(before: List[Place], sorted_: List[Place], i: int, j: int):
+    require 0 <= i <= j < len(before) and sorted_ == slices.sortBy(before, fn(p) = key(p.path))
+    require key(sorted_[i].path) == key(sorted_[j].path)
+    ensure slices.order(slices.map(before, fn(p) = key(p.path)))[i] <= slices.order(slices.map(before, fn(p) = key(p.path)))[j]
+    decreases j - i
+    if i < j:
+        keys = slices.map(before, fn(p) = key(p.path))
+        slices.sortByIsSorted(before, fn(p) = key(p.path))
+        staysUp(sorted_, i, j - 1)
+        staysUp(sorted_, j - 1, j)
+        a = key(sorted_[j - 1].path)
+        a.decides(key(sorted_[i].path))
+        key(sorted_[i].path).oneWay(a)
+        a.oneWay(a)
+        assert a == key(sorted_[i].path)
+        runKeeps(before, sorted_, i, j - 1)
+        allInRange(before)
+        o = slices.order(keys)
+        slices.orderGoesUp(keys, j)
+        assert sorted_[j] == before[o[j]]
+        assert sorted_[j - 1] == before[o[j - 1]]
+        a.oneWay(a)
+
+proof allInRange(before: List[Place]):
+    ensure all(0 <= x < len(before) for x in slices.order(slices.map(before, fn(p) = key(p.path))))
+    keys = slices.map(before, fn(p) = key(p.path))
+    assert all(occurs(slices.order(keys), i) for i in range(len(before))):
+        slices.orderHasEach(keys, i)
+    onlyThose(slices.order(keys), len(before))
+
+proof endIsWanted(places: List[Place], front: List[Place], before: List[Place], sorted_: List[Place], i: int):
+    require before == front + places and all(q == unnamed(q.path) for q in front)
+    require sorted_ == slices.sortBy(before, fn(p) = key(p.path))
+    require all(fs.isPath(q.path) for q in before)
+    require 0 <= i < len(sorted_) and len(sorted_) == len(before)
+    require i + 1 == len(sorted_) or sorted_[i + 1].path != sorted_[i].path
+    ensure sorted_[i] == wanted(places, sorted_[i].path)
+    keys = slices.map(before, fn(p) = key(p.path))
+    o = slices.order(keys)
+    allInRange(before)
+    slices.sortByIsSorted(before, fn(p) = key(p.path))
+    assert sorted_[i] == before[o[i]]
+    j = o[i]
+    p = sorted_[i].path
+    assert before[j] in before
+    assert all(before[m].path != p for m in range(j + 1, len(before))):
+        if before[m].path == p:
+            slices.orderHasEach(keys, m)
+            numberAt(o, m)
+            h = whereNumber(o, m)
+            assert sorted_[h] == before[m]
+            if h > i:
+                staysUp(sorted_, i, i + 1)
+                staysUp(sorted_, i + 1, h)
+                key(sorted_[i + 1].path).decides(key(p))
+                assert sorted_[i + 1] in sorted_
+                slices.sortByHas(before, fn(q) = key(q.path), sorted_[i + 1])
+                keyOne(sorted_[i + 1].path, p)
+                assert false
+            runKeeps(before, sorted_, h, i)
+            assert false
+    if j >= len(front):
+        m = j - len(front)
+        assert places[m] == before[j]
+        assert all(places[k].path != p for k in range(m + 1, len(places))):
+            assert places[k] == before[len(front) + k]
+        lastIs(places, p, m, len(places))
+    else:
+        assert before[j] == front[j]
+        assert front[j] in front
+        assert all(places[k].path != p for k in range(len(places))):
+            assert places[k] == before[len(front) + k]
+        lastNone(places, p, len(places))
+
+fn slashIn(s: Bytes, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    if s[n - 1] == '/':
+        return n - 1
+    return slashIn(s, n - 1)
+
+fn whereHas(xs: List[Place], p: Bytes) -> int:
+    decreases len(xs)
+    if len(xs) == 0:
+        return 0
+    if xs[len(xs) - 1].path == p:
+        return len(xs) - 1
+    return whereHas(xs[:len(xs) - 1], p)
+
+fn whereIn(xs: List[Place], q: Place) -> int:
+    decreases len(xs)
+    if len(xs) == 0:
+        return 0
+    if xs[len(xs) - 1] == q:
+        return len(xs) - 1
+    return whereIn(xs[:len(xs) - 1], q)
+
+fn whereNumber(o: List[int], x: int) -> int:
+    decreases len(o)
+    if len(o) == 0:
+        return 0
+    if o[len(o) - 1] == x:
+        return len(o) - 1
+    return whereNumber(o[:len(o) - 1], x)
+
+proof slashAt(s: Bytes, n: int):
+    require 0 <= n <= len(s) and '/' in s[:n]
+    ensure 0 <= slashIn(s, n) < n and s[slashIn(s, n)] == '/'
+    decreases n
+    assert n > 0
+    assert s[:n] == s[:n - 1] + [s[n - 1]]
+    if s[n - 1] != '/':
+        slashAt(s, n - 1)
+
+proof hasAt(xs: List[Place], p: Bytes):
+    require has(xs, p)
+    ensure 0 <= whereHas(xs, p) < len(xs) and xs[whereHas(xs, p)].path == p
+    decreases len(xs)
+    assert len(xs) > 0
+    rest = xs[:len(xs) - 1]
+    assert xs == rest + [xs[len(xs) - 1]]
+    if xs[len(xs) - 1].path != p:
+        assert has(rest, p)
+        hasAt(rest, p)
+
+proof inAt(xs: List[Place], q: Place):
+    require q in xs
+    ensure 0 <= whereIn(xs, q) < len(xs) and xs[whereIn(xs, q)] == q
+    decreases len(xs)
+    assert len(xs) > 0
+    rest = xs[:len(xs) - 1]
+    assert xs == rest + [xs[len(xs) - 1]]
+    if xs[len(xs) - 1] != q:
+        assert q in rest
+        inAt(rest, q)
+
+proof numberAt(o: List[int], x: int):
+    require x in o
+    ensure 0 <= whereNumber(o, x) < len(o) and o[whereNumber(o, x)] == x
+    decreases len(o)
+    assert len(o) > 0
+    rest = o[:len(o) - 1]
+    assert o == rest + [o[len(o) - 1]]
+    if o[len(o) - 1] != x:
+        assert x in rest
+        numberAt(rest, x)
+
+proof childrenAreNames(places: List[Place], directory: Bytes):
+    require all(fs.isPath(p.path) for p in places)
+    ensure all(fs.isName(e.name) for e in children(places, directory))
+    decreases len(places)
+    if len(places) > 0:
+        n = len(places) - 1
+        childrenAreNames(places[:n], directory)
+        assert places == places[:n] + [places[n]]
+        if isChild(places[n], directory):
+            pathParts(places[n].path)
+            childrenStep(places, directory, n)
+        else:
+            childrenRest(places, directory, n, len(places))
+
+proof listsNames(tree: Index, path: Bytes):
+    assert tree.list(path) == children(tree.places, path)
+    childrenAreNames(tree.places, path)
+
+proof hasKeeps(xs: List[Place], x: Place, p: Bytes):
+    require has(xs, p)
+    ensure has(xs + [x], p)
+    hasAt(xs, p)
+    k = whereHas(xs, p)
+    assert (xs + [x])[k] == xs[k]
+    assert xs[k] in xs + [x]
+

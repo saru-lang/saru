@@ -137,7 +137,7 @@ func (l *lowering) giveUp(t *core.Type, end *Value) {
 }
 
 // ends does something to each end that a value of type t holds. With all it
-// also finds those that the value only looks at.
+// also finds those that the value only looks at, and those that its drop needs.
 func (l *lowering) ends(what string, all bool, t *core.Type, v []*Value, do func(l *lowering, t *core.Type, end *Value)) {
 	inside := func(l *lowering, variant int, v []*Value) {
 		for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
@@ -147,7 +147,9 @@ func (l *lowering) ends(what string, all bool, t *core.Type, v []*Value, do func
 		}
 	}
 	switch {
-	case t.Kind == core.Task || !l.prog.Ends(t) || t.Kind == core.Slice && !all:
+	case t.Kind == core.Task || !l.prog.Ends(t) || t.IsView() && !all, !all && l.hasDrop(t):
+	case t.Kind == core.Lent:
+		l.ends(what, all, t.Elem, v, do)
 	case t.IsEnd():
 		do(l, t, v[0])
 	case t.IsSeq():

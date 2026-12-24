@@ -15,13 +15,15 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `map` | Hash table, which in Go is part of the language, with what `maps` does | |
 | `strings` | Text; also Go's `bytes` | |
 | `strconv` | Numbers in text | |
-| `unicode` | What kind a character is, and letter case, for all of Unicode | the names of scripts and categories |
+| `unicode` | What kind a character is, its script and letter case, for all of Unicode | |
 | `math` | Functions on floats | |
+| `math/big` | Whole numbers of any size, and prime numbers | fractions, and floats with as many digits as wanted |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
-| `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files |
+| `os` | Programs, files as a whole or open, what is known of them, links, directories, arguments, the environment and the terminal | |
 | `os/exec` | Starting other programs, talking to them and waiting for their end | |
+| `os/user` | The users and groups of the computer | |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
 | `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
@@ -33,6 +35,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/url` | URLs and percent encoding | |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
 | `log` | Lines with a time for the standard error or a file | |
+| `log/slog` | The same with fields that other programs can read | |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
@@ -49,14 +52,17 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
-| `io` | What can be read from and written to, as interfaces, and what joins, cuts and copies such streams | reading from a place (`ReadSeeker`, `SectionReader`), pipes |
+| `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give | |
+| `encoding/xml` | XML, read into nodes and written from them | XML namespaces |
+| `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams | |
+| `io/fs` | Trees of files, wherever they are, and walking through them | |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |
 | `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers | |
 | `mime/quotedprintable` | Text for mail, with short lines and only ASCII | |
 | `mime/multipart` | Forms with files, and other bodies of several parts | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
-| `regexp` | Regular expressions, whose time grows only as fast as the text | classes such as `\p{Greek}`; faster searches |
+| `regexp` | Regular expressions, whose time grows only as fast as the text | |
 | `html` | Text within HTML | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
 | `path` | Paths with `/`, and patterns for them | |
@@ -65,6 +71,10 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `uuid` | Names that nobody else gives to anything | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
+| `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree | |
+| `archive/zip` | Archives of files, read whole or as a tree, and written | |
+| `compress/bzip2` | Reading what bzip2 has compressed | |
+| `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
 | `hash` | What all hashes have in common, so that code can take any of them | |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
 | `syscall` | System calls, which only the library uses | |
@@ -80,20 +90,17 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/entities` | The names that HTML has for characters | |
 | `internal/padding` | The end of a message that is hashed | |
 
-`sync`, `context` and the timers of `time` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, and a timer is a `receive` with a limit.
+`sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `Bytes`.
 
 ## What comes next, in this order
 
 1. What the table names for the basic modules and `slices`.
-2. Streams: `io/fs`.
-3. Sums: `hash/maphash`.
-4. What the table names for `net`, `net/http` and `crypto/tls`.
-5. The system: `os/user`, `path/filepath`, `log/slog`, `embed`.
-6. Text: `text/template`, `html/template`, `encoding/xml`.
-7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
-8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-9. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
-10. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+2. What the table names for `net`, `net/http` and `crypto/tls`.
+3. Text: `text/template`, `html/template`.
+4. Data: `encoding/json/jsontext`.
+5. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
+6. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+7. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
 
@@ -110,6 +117,9 @@ These have no module of their own, because something else does their work or the
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
 | `encoding`, `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
 | `time/tzdata` | `time` |
+| `path/filepath` | `path`, `io/fs` and `os.absolute`: all systems that Saru builds for write paths with `/` |
+| `hash/maphash` | the function `hash(x)` of the language, which takes a value of any type and changes with each start of a program |
+| `embed` | [`embed("file")`](../skills/saru/references/programs.md#files-in-a-program) in the language |
 | `unsafe` | direct access to memory, in the [roadmap](../ROADMAP.md) |
 | `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check` |
 | `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |

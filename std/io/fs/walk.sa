@@ -1,0 +1,144 @@
+use std.errors
+use std.path
+use std.strings
+
+struct Walk[T: Tree]:
+    tree: T
+    waiting: List[Step]  # the next one is at the end
+    entering: Option[Bytes]  # the directory that came last, to be listed
+
+    impl receive(mut self) -> Option[Step]:
+        entering = self.entering.replace(None)
+        if entering is Some:
+            why = enter(self.tree, entering.value, mut self.waiting)
+            if why is Some:
+                return Some(Failed(entering.value.clone(), why.value))
+        if len(self.waiting) == 0:
+            return None
+        step = self.waiting.pop()
+        match step:
+            case Found(found, kind):
+                if kind is Directory:
+                    self.entering = Some(found.clone())
+            case Failed(_, _):
+                pass
+        return Some(step)
+
+    impl skip(mut self):
+        self.entering = None
+
+# Puts what a directory has on the stack of what waits, or tells why it cannot.
+fn enter[T: Tree](tree: T, directory: Bytes, mut waiting: List[Step]) -> Option[errors.Problem]:
+    require isPath(directory) and all(isPath(pathOf(x)) for x in waiting)
+    ensure all(isPath(pathOf(x)) for x in waiting)
+        and (result is None or errors.possible(result.value))
+    match tree.list(directory):
+        case Ok(entries):
+            mut i = len(entries)
+            while i > 0:
+                invariant 0 <= i <= len(entries) and all(isPath(pathOf(x)) for x in waiting)
+                decreases i
+                i -= 1
+                proof:
+                    belowIsPath(directory, entries[i].name)
+                waiting.push(Found(below(directory, entries[i].name), entries[i].kind))
+            return None
+        case Err(why):
+            return Some(why)
+
+proof belowIsPath(directory: Bytes, name: Bytes):
+    require isPath(directory) and isName(name)
+    ensure isPath(below(directory, name))
+    nameIsPath(name)
+    if directory != ".":
+        joined = directory + "/" + name
+        partsJoin(directory, name, len(name))
+        assert name[:len(name)] == name
+        assert joined[:len(joined)] == joined
+        assert strings.split(joined, '/')
+            == strings.split(directory, '/') + strings.split(name, '/')
+
+proof nameIsPath(name: Bytes):
+    require isName(name)
+    ensure isPath(name)
+    strings.splitAt(name, '/', len(name))
+    assert name[:len(name)] == name
+    assert strings.split(name, '/') == [name]
+
+# The parts of two paths with "/" between them are those of the one and the other.
+proof partsJoin(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(b)
+    ensure strings.splitFirst(a + "/" + b, '/', len(a) + 1 + n)
+        == strings.splitFirst(a, '/', len(a)) + strings.splitFirst(b, '/', n)
+    decreases n
+    s = a + "/" + b
+    if n == 0:
+        samePrefix(s, a, len(a))
+        assert s[len(a)] == '/'
+    else:
+        partsJoin(a, b, n - 1)
+        strings.somePart(b, '/', n - 1)
+        assert s[len(a) + n] == b[n - 1]
+
+proof samePrefix(s: Bytes, a: Bytes, n: int):
+    require 0 <= n <= len(a) <= len(s) and s[:len(a)] == a
+    ensure strings.splitFirst(s, '/', n) == strings.splitFirst(a, '/', n)
+    decreases n
+    if n > 0:
+        samePrefix(s, a, n - 1)
+        assert s[n - 1] == a[n - 1]
+
+impl isPath(path: Bytes) -> bool:
+    if path == ".":
+        return true
+    parts = strings.split(path, '/')
+    for i in range(len(parts)):
+        invariant all(
+            name != "" and name != "." and name != ".." and not 0 in name for name in parts[:i]
+        )
+        name = parts[i]
+        if name == "" or name == "." or name == "..":
+            return false
+        for k in range(len(name)):
+            invariant not 0 in name[:k]
+            if name[k] == 0:
+                return false
+    return true
+
+impl isName(name: Bytes) -> bool:
+    if len(name) == 0 or name == "." or name == "..":
+        return false
+    for i in range(len(name)):
+        invariant not '/' in name[:i] and not 0 in name[:i]
+        if name[i] == '/' or name[i] == 0:
+            return false
+    return true
+
+impl below(directory: Bytes, name: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if directory != ".":
+        out.append(directory)
+        out.push('/')
+    out.append(name)
+    return out
+
+impl walk[T: Tree](take tree: T, path: Bytes) -> Walk[T]:
+    return Walk(tree, [], Some(path.clone()))
+
+impl glob[T: Tree](tree: T, pattern: Bytes) -> List[Bytes]:
+    mut out: List[Bytes] = []
+    mut waiting: List[Step] = []
+    mut failed = enter(tree, ".", mut waiting)
+    while true:
+        invariant all(isPath(pathOf(x)) for x in waiting)
+        invariant all(isPath(p) and path.matches(pattern, p) for p in out)
+        if len(waiting) == 0:
+            return out
+        match take waiting.pop():
+            case Found(found, kind):
+                if kind is Directory:
+                    failed = enter(tree, found, mut waiting)
+                if path.matches(pattern, found):
+                    out.push(found)
+            case Failed(_, _):
+                pass

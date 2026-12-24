@@ -1,0 +1,98 @@
+use std.strings
+use std.unicode.utf8
+
+impl isSound(n: Node, depth: int) -> bool:
+    decreases size(n)
+    match n:
+        case Element(name, attributes, inside):
+            if depth <= 0 or not isName(name):
+                return false
+            if not areSound(attributes):
+                return false
+            for i in range(len(inside)):
+                invariant all(isSound(c, depth - 1) for c in inside[:i])
+                invariant not any(inside[k] is Text and inside[k + 1] is Text for k in range(i - 1))
+                if not isSound(inside[i], depth - 1):
+                    return false
+                if i > 0 and inside[i] is Text and inside[i - 1] is Text:
+                    assert inside[i - 1 + 1] == inside[i]
+                    return false
+                assert inside[:i + 1] == inside[:i] + [inside[i]]
+            assert inside[:len(inside)] == inside
+            return true
+        case Text(value):
+            return len(value) > 0 and textual(value)
+        case Comment(value):
+            if not textual(value) or breaks(value):
+                return false
+            mut closed = value.clone()
+            closed.push('-')
+            return not strings.contains(closed, "--")
+        case Instruction(name, data):
+            if not isName(name)
+                    or not textual(data)
+                    or breaks(data)
+                    or strings.contains(data, "?>"):
+                return false
+            return len(data) == 0 or not isSpace(data[0])
+        case Directive(text):
+            mut closed = text.clone()
+            closed.push('>')
+            if isAt(text, 0, "--") or isAt(text, 0, "[CDATA["):
+                return false
+            match findDirectiveEnd(closed, 0):
+                case Ok(end):
+                    return end == len(text)
+                case Err(_):
+                    return false
+
+# Whether the names and values are what XML can hold, and no name is there twice.
+fn areSound(attributes: List[Attribute]) -> bool:
+    ensure result
+        == (
+            all(isName(a.name) and isText(a.value) for a in attributes)
+                and all(
+                    all(attributes[i].name != attributes[k].name for k in range(i))
+                    for i in range(len(attributes))
+                )
+        )
+    mut done: List[Attribute] = []
+    mut table: List[List[int]] = []
+    for i in range(len(attributes)):
+        invariant isIndexed(done, table) and len(done) == i
+        invariant all(done[k].name == attributes[k].name for k in range(i))
+        invariant all(isName(a.name) and isText(a.value) for a in attributes[:i])
+        invariant all(
+            all(attributes[j].name != attributes[k].name for k in range(j)) for j in range(i)
+        )
+        if not isName(attributes[i].name) or not textual(attributes[i].value):
+            return false
+        if hasName(done, table, attributes[i].name):
+            return false
+        assert attributes[:i + 1] == attributes[:i] + [attributes[i]]
+        addAttribute(mut done, mut table, Attribute(attributes[i].name.clone(), ""))
+    assert attributes[:len(attributes)] == attributes
+    return true
+
+fn textual(s: Bytes) -> bool:
+    ensure result == isText(s)
+    if not utf8.isValid(s):
+        return false
+    cs = utf8.chars(s)
+    for i in range(len(cs)):
+        invariant all(isChar(c) for c in cs[:i])
+        assert cs[:i + 1] == cs[:i] + [cs[i]]
+        if not isChar(cs[i]):
+            return false
+    assert cs[:len(cs)] == cs
+    return true
+
+fn breaks(s: Bytes) -> bool:
+    ensure result == ('\r' in s)
+    for i in range(len(s)):
+        invariant not ('\r' in s[:i])
+        assert s[:i + 1] == s[:i] + [s[i]]
+        if s[i] == '\r':
+            return true
+    assert s[:len(s)] == s
+    return false

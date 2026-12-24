@@ -11,7 +11,9 @@
 use std.crypto.rand
 use std.errors
 use std.io
+use std.io.fs
 use std.net
+use std.path
 use std.time
 
 type Event = Begin(args: List[Bytes])  # the arguments after the program's name
@@ -55,24 +57,32 @@ type Next[S](state: S, ask: Ask)
 # An open file, for code that is no program of this kind, such as a task. It is
 # closed when its owner gives it up. Reading and writing go on where the last
 # call ended. A file can be lent to several tasks.
-type File(id: int) implements io.Reader, io.Writer:
+type File(id: int) implements io.Reader, io.ReaderAt, io.Writer:
     # Adds what comes next to into, at most so many bytes. The result is how much
     # came, and 0 at the end.
     fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
 
     # The same from a place in the file, which changes nothing for read.
-    fn readAt(self, mut into: Bytes, most: int, start: int) -> Result[int, errors.Problem]:
-        require 0 < most and 0 <= start
-        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
-        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
-        ensure result is Err or 0 <= result.value <= most
+    fn readAt(self, mut into: Bytes, most: int, start: int) -> Result[int, errors.Problem]
 
     # Writes all of data.
     fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]
 
-    fn length(self) -> Result[int, errors.Problem]:
+    # Writes all of data at a place in the file, which changes nothing for write.
+    fn writeAt(self, data: Bytes, start: int) -> Result[Nothing, errors.Problem]:
+        require 0 <= start and start + len(data) <= 0x7fffffffffffffff
         ensure result is Ok or errors.possible(result.why)
-        ensure result is Err or 0 <= result.value
+
+    # Says where the next read or write begins.
+    fn seek(self, place: int) -> Result[Nothing, errors.Problem]:
+        require 0 <= place
+        ensure result is Ok or errors.possible(result.why)
+
+    fn length(self) -> Result[int, errors.Problem]
+
+    fn info(self) -> Result[fs.Info, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or 0 <= result.value.length
 
     # Cuts the file off after so many bytes.
     fn truncate(self, length: int) -> Result[Nothing, errors.Problem]:
@@ -103,6 +113,12 @@ interface Program:
         require possible(e)
         ensure result == old(self).answers(e) and self.follows(old(self), e)
 
+# What is below a directory. A link in it may lead out of it.
+type Folder(path: Bytes) implements fs.Tree
+
+# A file for a while. Whoever makes it removes it.
+type Named(path: Bytes, file: File)
+
 # Opens a file to read it.
 fn open(path: Bytes) -> Result[File, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
@@ -113,6 +129,14 @@ fn create(path: Bytes) -> Result[File, errors.Problem]:
 
 # Opens a file to add to its end, and makes it if there is none.
 fn openEnd(path: Bytes) -> Result[File, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Makes a file to read and write it, which must not exist yet.
+fn createNew(path: Bytes) -> Result[File, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Opens a file to read and write it, and makes it if there is none.
+fn edit(path: Bytes) -> Result[File, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 # The standard input, output and error. They stay open when a File is given up.
@@ -146,6 +170,90 @@ fn makeDirectory(path: Bytes) -> Result[Nothing, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 fn listFiles(path: Bytes) -> Result[List[Bytes], errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# What there is.
+
+# What a path leads to, or, with infoOfLink, a link itself.
+fn info(path: Bytes) -> Result[fs.Info, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or 0 <= result.value.length
+
+fn infoOfLink(path: Bytes) -> Result[fs.Info, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or 0 <= result.value.length
+
+# Whether two paths lead to the same file.
+fn isSame(a: Bytes, b: Bytes) -> Result[bool, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Says who may read, write and run a file, such as 0o644.
+fn setPermissions(path: Bytes, permissions: int) -> Result[Nothing, errors.Problem]:
+    require 0 <= permissions < 4096
+    ensure result is Ok or errors.possible(result.why)
+
+# Says when a file was changed, in milliseconds since 1970.
+fn setChanged(path: Bytes, ms: int) -> Result[Nothing, errors.Problem]:
+    require 0 <= ms < time.endOfTime
+    ensure result is Ok or errors.possible(result.why)
+
+# Gives a file one more name.
+fn link(path: Bytes, to: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Makes path a link that says to, which need not exist and counts from where the
+# link is. readLink gives that back.
+fn symlink(to: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn readLink(path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Makes a directory and all above it that are missing. It may be there already.
+fn makeDirectories(path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Removes a file, or a directory with all that is in it, or nothing if there is
+# none. Of a link it removes only the link.
+fn removeAll(path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# Makes a file, or a directory, that nobody else has. Its name begins with prefix
+# and is in temporaryDirectory(), and only this user may use it.
+fn createTemporary(prefix: Bytes) -> Result[Named, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn makeTemporary(prefix: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn temporaryDirectory() -> Bytes:
+    ensure result != ""
+
+# Where this program is.
+
+# The directory in which paths start that do not begin with "/". enter changes it
+# for the whole program.
+fn currentDirectory() -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn enter(path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# The path as one that begins with "/".
+fn absolute(place: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or path.isAbs(result.value)
+    ensure not path.isAbs(place) or result == Ok(path.clean(place))
+
+# The directory of the user.
+fn homeDirectory() -> Option[Bytes]:
+    ensure result is None or result.value != ""
+
+# The file with this program.
+fn programPath() -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn hostName() -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 # What the system can tell. A program need not get anything else right.

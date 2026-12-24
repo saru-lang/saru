@@ -9,6 +9,7 @@ import (
 // does, and puts its blocks in the order they are written out.
 func Optimize(f *Func, limits Limits) {
 	b := &builder{Func: f, limits: limits}
+	b.fresh()
 	b.clean()
 	b.renumber()
 	b.clean()

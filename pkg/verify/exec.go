@@ -27,6 +27,8 @@ func (g *gen) place(st *state, e *core.Expr) spot {
 		return spot{e.Name, nil, st.env[e.Name]}
 	case core.Call, core.Make:
 		return spot{term: g.run(st, e)}
+	case core.Shown:
+		return g.place(st, e.Args[0])
 	case core.Field:
 		p := g.place(st, e.Args[0])
 		d := g.prog.Type(e.Args[0].Type.Name)
@@ -87,7 +89,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 			g.finished(st, e.Pos, t, e.Type)
 		}
 		return t
-	case core.Borrow:
+	case core.Borrow, core.Shown:
 		return g.run(st, e.Args[0])
 	case core.SliceOf:
 		l, from, to := g.run(st, e.Args[0]), g.run(st, e.Args[1]), g.run(st, e.Args[2])

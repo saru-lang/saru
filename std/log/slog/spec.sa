@@ -1,0 +1,132 @@
+# Lines about what a program does that other programs can take apart: each has a
+# time, a level, a message and fields with names. std.log is for people alone.
+
+use std.encoding.json
+use std.errors
+use std.strconv
+use std.time
+
+type Level = Debug | Info | Warn | Error
+
+# Plain is time=… level=INFO msg="a new user" id=7, and Json has the same in an
+# object of JSON.
+type Form = Plain | Json
+
+# Writes lines of a level and those above it, each with some fields ahead of its
+# own. A line is written at once, so those of several tasks do not mix, and they
+# can share a logger by lending it. That a line cannot be written stops nobody
+# and is not told.
+type Logger(file: int, form: Form, least: Level, fields: List[json.Member]):
+    # For the standard error.
+    fn new(form: Form, least: Level) -> Logger:
+        ensure result.form == form and result.least == least and result.fields == []
+
+    # Adds to the end of a file, which is made if there is none and closed with
+    # the logger.
+    fn open(path: Bytes, form: Form, least: Level) -> Result[Logger, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err
+            or result.value.form == form
+                and result.value.least == least
+                and result.value.fields == []
+
+    # One for the same place with more fields, such as the number of a request.
+    fn more(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err
+            or result.value.form == self.form
+                and result.value.least == self.least
+                and result.value.fields == self.fields + fields
+
+    # Whether lines of a level are written, for whoever has work with one.
+    fn writes(self, level: Level) -> bool:
+        return rank(level) >= rank(self.least)
+
+    fn print(self, level: Level, message: Bytes, fields: List[json.Member]):
+        ensure true
+
+    # The same for a line without fields of its own.
+    fn debug(self, message: Bytes):
+        ensure true
+
+    fn info(self, message: Bytes):
+        ensure true
+
+    fn warn(self, message: Bytes):
+        ensure true
+
+    fn error(self, message: Bytes):
+        ensure true
+
+private fn rank(level: Level) -> int:
+    match level:
+        case Debug:
+            return 0
+        case Info:
+            return 1
+        case Warn:
+            return 2
+        case Error:
+            return 3
+
+fn nameOf(level: Level) -> Bytes:
+    match level:
+        case Debug:
+            return "DEBUG"
+        case Info:
+            return "INFO"
+        case Warn:
+            return "WARN"
+        case Error:
+            return "ERROR"
+
+# Fields with a text or a number.
+fn text(name: Bytes, value: Bytes) -> json.Member:
+    return json.Member(name, json.Text(value))
+
+fn number(name: Bytes, value: int) -> json.Member:
+    return json.Member(name, json.Number(strconv.intText(value)))
+
+# What is written, with the fields in their order.
+fn line(
+    form: Form, at: time.Moment, level: Level, message: Bytes, fields: List[json.Member]
+) -> Bytes:
+    require time.isMoment(at)
+    head = [
+        text("time", time.formatRfc3339(at)), text("level", nameOf(level)), text("msg", message)
+    ]
+    if form is Json:
+        return json.write(json.Object(head + fields)) + "\n"
+    return "time="
+        + time.formatRfc3339(at)
+        + " level="
+        + nameOf(level)
+        + " msg="
+        + quotedIfNeeded(message)
+        + plainFirst("", fields, len(fields))
+        + "\n"
+
+# A text that has nothing in it which could end it stands without quotes.
+private fn quotedIfNeeded(s: Bytes) -> Bytes:
+    return s
+        if s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s)
+        else json.text(s)
+
+private fn plainFirst(ahead: Bytes, members: List[json.Member], n: int) -> Bytes:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return ""
+    m = members[n - 1]
+    return plainFirst(ahead, members, n - 1) + plain(ahead + m.name, m.value)
+
+# The members of an object come one by one, with the names of both and "."
+# between them. Arrays are texts of JSON.
+private fn plain(name: Bytes, v: json.Value) -> Bytes:
+    decreases size(v), 0
+    match v:
+        case Text(value):
+            return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(value)
+        case Object(members):
+            return plainFirst(name + ".", members, len(members))
+        case _:
+            return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(json.write(v))

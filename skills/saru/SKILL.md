@@ -108,7 +108,7 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
 - In promises and proofs an `int` has no bounds.
 - A body is a series of `name = value`, `if` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
-- Numbers may be written as `0xff`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
+- Numbers may be written as `0xff` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
 - A function that says its answer can be used by its name in other promises and in proofs, for every input. One that judges, which has only `ensure`, cannot, because it may have more than one answer. With `pure` ahead, as in `pure fn toLower(c: int) -> int:`, it says that it gives one, which depends on nothing but its parameters. These are numbers, truths and lists of them. Of its results the others know what `ensure` says, for parameters that code can hold.
@@ -146,7 +146,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another task, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
-- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.
+- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
 - `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
 
 ## Failures
@@ -216,9 +216,9 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
     return b
 ```
 
-- `xs[a:b]` is a view and copies nothing. Views can be stored and returned. Using one after what it points into has changed or is gone is an error when compiling.
+- `xs[a:b]` is a view and copies nothing. `view Tree` is a view of one value of a declared type, whose fields, methods and `match` work as those of the value do, and in generic code `view T` serves any type. Views can be stored and returned, as in `Option[view Tree]` or `List[view Tree]`. The promise of such an `impl` says `Tree`. Using one after what it points into has changed or is gone is an error when compiling.
 - `from a, b` says which parameters a returned view may point into. It is needed only when there is more than one candidate.
-- A part cannot be moved out of its owner; use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
+- A part cannot be moved out of its owner. A function that finds one returns a view of it; to own it, use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
 - A call that changes an argument stands alone, as in `x = next(mut state)` or `x = try next(mut state)`.
 
 ## Commands

@@ -1,3 +1,9 @@
+use std.math.bits
+
+# Numbers of the sum that rolls over a text when comparing costs too much.
+const radix = 1000003
+const modulus = 2147483647
+
 struct Cut:
     before: view Bytes
     after: view Bytes
@@ -157,7 +163,6 @@ proof indexIsFirst(s: Bytes, part: Bytes):
         assert all(not isAt(s, part, k) for k in range(index(s, part).value))
 
 proof indexAt(s: Bytes, part: Bytes):
-    ensure index(s, part) is None or isAt(s, part, index(s, part).value)
     indexFromFirst(s, part, 0)
     assert index(s, part) == indexFrom(s, part, 0)
 
@@ -174,21 +179,334 @@ impl index(s: Bytes, part: Bytes) -> Option[int]:
     if len(part) == 0:
         assert isAt(s, part, 0)
         return Some(0)
-    mut i = 0
-    while i <= len(s) and len(part) <= len(s) - i:
-        invariant 0 <= i <= len(s)
-        invariant indexFrom(s, part, i) == indexFrom(s, part, 0)
-        decreases len(s) - i
-        if at(s, part, i):
-            assert isAt(s, part, i)
-            assert indexFrom(s, part, i) == Some(i)
-            return Some(i)
-        assert not isAt(s, part, i)
-        assert indexFrom(s, part, i) == indexFrom(s, part, i + 1)
-        i += 1
-    assert i + len(part) > len(s)
-    assert indexFrom(s, part, i) is None
-    return None
+    return seek(s, part, 0)
+
+# The first place from i on where part begins. A loop that the compiler runs on
+# many bytes at once passes over the places where the first or the last byte of
+# part is not. Once comparing the others has cost too much, a rolling sum takes
+# over, so that the time grows no faster than the texts.
+fn seek(s: Bytes, part: Bytes, i: int) -> r: Option[int]:
+    require 0 <= i <= len(s) and len(part) > 0
+    ensure r == indexFrom(s, part, i)
+    m = len(part)
+    if m > len(s) - i:
+        assert indexFrom(s, part, i) is None
+        return None
+    first = part[0]
+    mut j = i
+    if m == 1:
+        n = len(s)
+        while j < n and s[j] != first:
+            invariant i <= j <= n
+            invariant indexFrom(s, part, j) == indexFrom(s, part, i)
+            decreases n - j
+            proof:
+                misses(s, part, j)
+            j += 1
+        if j >= n:
+            assert indexFrom(s, part, j) is None
+            return None
+        proof:
+            assert s[j:j + 1] == part
+            assert isAt(s, part, j)
+        return Some(j)
+    last = part[m - 1]
+    ends = s[m - 1:]
+    count = len(ends)
+    mut spent = 0
+    while true:
+        invariant i <= j <= count
+        invariant indexFrom(s, part, j) == indexFrom(s, part, i)
+        invariant 0 <= spent <= 4 * (j - i) + 4096
+        decreases count - j
+        proof:
+            from = j
+        # One test for both bytes, which the compiler can make for many places at once.
+        while j < count and ((s[j] ^ first) | (ends[j] ^ last)) != 0:
+            invariant i <= from <= j <= count
+            invariant indexFrom(s, part, j) == indexFrom(s, part, i)
+            invariant 0 <= spent <= 4 * (j - i) + 4096
+            decreases count - j
+            proof:
+                assert ends[j] == s[j + m - 1]
+                if s[j] == first and ends[j] == last:
+                    bits.differTwice(0, first)
+                    bits.differTwice(0, last)
+                    assert s[j] ^ first == 0
+                    assert ends[j] ^ last == 0
+                    assert false
+                misses(s, part, j)
+            j += 1
+        if j >= count:
+            assert j + m > len(s)
+            assert indexFrom(s, part, j) is None
+            return None
+        k = common(s, part, j)
+        if k == m:
+            assert indexFrom(s, part, j) == Some(j)
+            return Some(j)
+        assert not isAt(s, part, j)
+        assert indexFrom(s, part, j) == indexFrom(s, part, j + 1)
+        spent += k + 1
+        j += 1
+        if spent > 4 * (j - i) + 4096:
+            return rolled(s, part, j)
+
+proof misses(s: Bytes, part: Bytes, j: int):
+    require 0 <= j and len(part) > 0 and j <= len(s) - len(part)
+    require s[j] != part[0] or s[j + len(part) - 1] != part[len(part) - 1]
+    ensure indexFrom(s, part, j) == indexFrom(s, part, j + 1)
+    window = s[j:j + len(part)]
+    assert window[0] == s[j]
+    assert window[len(part) - 1] == s[j + len(part) - 1]
+    assert not isAt(s, part, j)
+
+# How many bytes of part stand at j.
+fn common(s: Bytes, part: Bytes, j: int) -> k: int:
+    require 0 <= j <= len(s) - len(part)
+    ensure 0 <= k <= len(part)
+    ensure (k == len(part)) == isAt(s, part, j)
+    mut k = 0
+    while k < len(part) and s[j + k] == part[k]:
+        invariant 0 <= k <= len(part)
+        invariant all(s[j + x] == part[x] for x in range(k))
+        decreases len(part) - k
+        k += 1
+    proof:
+        window = s[j:j + len(part)]
+        if k < len(part):
+            assert window[k] == s[j + k]
+        else:
+            assert all(window[x] == part[x] for x in range(len(part))):
+                assert window[x] == s[j + x]
+            assert window == part
+    return k
+
+# A sum of the bytes of t, each with a weight of its place.
+fn sumOf(t: Bytes) -> int:
+    decreases len(t)
+    if len(t) == 0:
+        return 0
+    return (sumOf(t[:len(t) - 1]) * radix + t[len(t) - 1]) % modulus
+
+# The weight of the byte that k others follow.
+fn weight(k: int) -> int:
+    decreases k
+    if k <= 0:
+        return 1
+    return weight(k - 1) * radix % modulus
+
+proof sumRange(t: Bytes):
+    ensure 0 <= sumOf(t) < modulus
+    pass
+
+proof weightRange(k: int):
+    ensure 0 <= weight(k) < modulus
+    pass
+
+# What is left over of a number may stand for it in a sum.
+proof leftOfSum(x: int, y: int):
+    ensure (x % modulus + y) % modulus == (x + y) % modulus
+    z = x % modulus + y
+    bits.divided(x + y, modulus, x // modulus + z // modulus, z % modulus)
+
+# The same in a product.
+proof leftOver(c: int, a: int):
+    require 0 <= c and 0 <= a
+    ensure c * (a % modulus) % modulus == c * a % modulus
+    decreases c
+    if c > 0:
+        leftOver(c - 1, a)
+        r = a % modulus
+        before = (c - 1) * r
+        other = (c - 1) * a
+        assert c * r == before + r
+        assert c * a == other + a
+        leftOfSum(before, r)
+        leftOfSum(other, r)
+        leftOfSum(a, other)
+        assert (before + r) % modulus == (other + a) % modulus
+
+proof sumLast(t: Bytes, d: int):
+    ensure sumOf(t + [d]) == (sumOf(t) * radix + d) % modulus
+    u = t + [d]
+    assert u[:len(u) - 1] == t
+    assert u[len(u) - 1] == d
+
+proof sumFirst(c: int, u: Bytes):
+    require 0 <= c < 256
+    ensure sumOf([c] + u) == (c * weight(len(u)) + sumOf(u)) % modulus
+    decreases len(u)
+    if len(u) == 0:
+        none: Bytes = []
+        sumLast(none, c)
+        assert [c] + u == none + [c]
+    else:
+        k = len(u) - 1
+        before = u[:k]
+        d = u[k]
+        assert u == before + [d]
+        assert [c] + u == ([c] + before) + [d]
+        sumFirst(c, before)
+        sumLast([c] + before, d)
+        sumLast(before, d)
+        sumRange(before)
+        weightRange(k)
+        w = weight(k)
+        h = sumOf(before)
+        assert weight(len(u)) == w * radix % modulus
+        x = c * w + h
+        assert sumOf([c] + before) == x % modulus
+        leftOfSum(x, 0)
+        timesRadix(x, d)
+        assert sumOf([c] + u) == (x * radix + d) % modulus
+        leftOver(c, w * radix)
+        assert c * (w * radix) == c * w * radix
+        y = c * weight(len(u))
+        leftOfSum(y, sumOf(u))
+        assert y % modulus == c * w * radix % modulus
+        leftOfSum(c * w * radix, sumOf(u))
+        assert sumOf(u) == (h * radix + d) % modulus
+        leftOfSum(h * radix + d, c * w * radix)
+        assert x * radix + d == c * w * radix + h * radix + d
+
+
+proof timesRadix(x: int, d: int):
+    require 0 <= x
+    ensure (x % modulus * radix + d) % modulus == (x * radix + d) % modulus
+    z = x % modulus * radix + d
+    bits.divided(x * radix + d, modulus, x // modulus * radix + z // modulus, z % modulus)
+
+# The sum of the next place comes from that of the one before it.
+proof rolls(s: Bytes, j: int, m: int):
+    require 0 <= j and 0 < m and j < len(s) - m
+    require 0 <= s[j] < 256 and 0 <= s[j + m] < 256
+    ensure sumOf(s[j + 1:j + 1 + m])
+        == (sumOf(s[j:j + m]) * radix + s[j + m] + modulus - s[j] * weight(m) % modulus) % modulus
+    a = s[j]
+    d = s[j + m]
+    u = s[j + 1:j + m]
+    assert s[j:j + m] == [a] + u
+    assert s[j + 1:j + 1 + m] == u + [d]
+    sumFirst(a, u)
+    sumLast(u, d)
+    sumRange(u)
+    weightRange(m - 1)
+    w = weight(m - 1)
+    h = sumOf(u)
+    assert weight(m) == w * radix % modulus
+    x = a * w + h
+    before = sumOf(s[j:j + m])
+    assert before == x % modulus
+    timesRadix(x, d)
+    assert x * radix + d == a * w * radix + h * radix + d
+    leftOver(a, w * radix)
+    assert a * (w * radix) == a * w * radix
+    out = a * weight(m) % modulus
+    assert out == a * w * radix % modulus
+    assert (before * radix + d) % modulus == (a * w * radix + (h * radix + d)) % modulus
+    takeOut(before * radix + d, a * w * radix, h * radix + d)
+    assert before * radix + d + modulus - out == before * radix + d + modulus - a * w * radix % modulus
+
+# What one byte gave to a sum can be taken out again.
+proof takeOut(y: int, t: int, rest: int):
+    require 0 <= y and 0 <= t and 0 <= rest and y % modulus == (t + rest) % modulus
+    ensure (y + modulus - t % modulus) % modulus == rest % modulus
+    q = y // modulus + 1 + t // modulus - (t + rest) // modulus + rest // modulus
+    bits.divided(y + modulus - t % modulus, modulus, q, rest % modulus)
+
+fn summed(t: Bytes) -> h: int:
+    ensure h == sumOf(t) and 0 <= h < modulus
+    mut h = 0
+    for k in range(len(t)):
+        invariant h == sumOf(t[:k]) and 0 <= h < modulus
+        proof:
+            sumLast(t[:k], t[k])
+            assert t[:k + 1] == t[:k] + [t[k]]
+        h = (h * radix + t[k]) % modulus
+    assert t[:len(t)] == t
+    return h
+
+fn weighed(m: int) -> w: int:
+    require 0 <= m
+    ensure w == weight(m) and 0 <= w < modulus
+    mut w = 1
+    for k in range(m):
+        invariant w == weight(k) and 0 <= w < modulus
+        w = w * radix % modulus
+    return w
+
+# The sum of the next place.
+fn roll(s: Bytes, j: int, m: int, h: int, w: int) -> next: int:
+    require 0 <= j and 0 < m and j < len(s) - m
+    require h == sumOf(s[j:j + m]) and 0 <= h < modulus
+    require w == weight(m) and 0 <= w < modulus
+    ensure next == sumOf(s[j + 1:j + 1 + m]) and 0 <= next < modulus
+    a: int = s[j]
+    d: int = s[j + m]
+    proof:
+        rolls(s, j, m)
+    return (h * radix + d + modulus - a * w % modulus) % modulus
+
+# The same as seek, with a sum that rolls over the text. Places whose sum is not
+# that of part are not compared.
+fn rolled(s: Bytes, part: Bytes, i: int) -> r: Option[int]:
+    require 0 <= i <= len(s) and len(part) > 0
+    ensure r == indexFrom(s, part, i)
+    m = len(part)
+    if m > len(s) - i:
+        assert indexFrom(s, part, i) is None
+        return None
+    want = summed(part)
+    w = weighed(m)
+    mut h = summed(s[i:i + m])
+    mut j = i
+    while true:
+        invariant i <= j <= len(s) - m
+        invariant indexFrom(s, part, j) == indexFrom(s, part, i)
+        invariant h == sumOf(s[j:j + m]) and 0 <= h < modulus
+        decreases len(s) - j
+        if h == want:
+            if s[j:j + m] == part:
+                assert isAt(s, part, j)
+                assert indexFrom(s, part, j) == Some(j)
+                return Some(j)
+        assert not isAt(s, part, j)
+        assert indexFrom(s, part, j) == indexFrom(s, part, j + 1)
+        if j >= len(s) - m:
+            assert indexFrom(s, part, j + 1) is None
+            return None
+        h = roll(s, j, m, h, w)
+        j += 1
+
+# The same as lastIndexTo, with a sum that rolls over the text from its start.
+fn rolledLast(s: Bytes, part: Bytes, top: int) -> r: Option[int]:
+    require len(part) > 0 and top <= len(s) - len(part)
+    ensure r == lastIndexTo(s, part, top)
+    if top < 0:
+        return None
+    m = len(part)
+    want = summed(part)
+    w = weighed(m)
+    mut h = summed(s[0:m])
+    mut j = 0
+    mut best: Option[int] = None
+    while true:
+        invariant 0 <= j <= top
+        invariant best == lastIndexTo(s, part, j - 1)
+        invariant h == sumOf(s[j:j + m]) and 0 <= h < modulus
+        decreases top - j
+        mut here = false
+        if h == want:
+            here = s[j:j + m] == part
+        assert here == isAt(s, part, j)
+        if here:
+            best = Some(j)
+        assert best == lastIndexTo(s, part, j)
+        if j >= top:
+            return best
+        h = roll(s, j, m, h, w)
+        j += 1
 
 impl contains(s: Bytes, part: Bytes) -> bool:
     if index(s, part) is None:
@@ -208,18 +526,34 @@ impl lastIndex(s: Bytes, part: Bytes) -> Option[int]:
     if len(part) > len(s):
         assert len(s) - len(part) < 0
         return None
-    mut i = len(s) - len(part)
+    m = len(part)
+    top = len(s) - m
+    first = part[0]
+    last = part[m - 1]
+    mut i = top
+    mut spent = 0
     while i >= 0:
-        invariant -1 <= i <= len(s) - len(part)
-        invariant lastIndexTo(s, part, i) == lastIndexTo(s, part, len(s) - len(part))
+        invariant -1 <= i <= top
+        invariant lastIndexTo(s, part, i) == lastIndexTo(s, part, top)
+        invariant 0 <= spent <= 4 * (top - i) + 4096
         decreases i + 1
-        if at(s, part, i):
-            assert isAt(s, part, i)
-            assert lastIndexTo(s, part, i) == Some(i)
-            return Some(i)
-        assert not isAt(s, part, i)
+        if s[i] == first and s[i + m - 1] == last:
+            k = common(s, part, i)
+            if k == m:
+                assert lastIndexTo(s, part, i) == Some(i)
+                return Some(i)
+            assert not isAt(s, part, i)
+            spent += k + 1
+        else:
+            proof:
+                window = s[i:i + m]
+                assert window[0] == s[i]
+                assert window[m - 1] == s[i + m - 1]
+            assert not isAt(s, part, i)
         assert lastIndexTo(s, part, i) == lastIndexTo(s, part, i - 1)
         i -= 1
+        if spent > 4 * (top - i) + 4096:
+            return rolledLast(s, part, i)
     assert i == -1
     assert lastIndexTo(s, part, i) is None
     return None
@@ -245,21 +579,39 @@ impl count(s: Bytes, part: Bytes) -> int:
     mut n = 0
     mut i = 0
     while i < len(s):
-        invariant 0 <= i <= len(s) and n >= 0
+        invariant 0 <= i <= len(s) and 0 <= n <= i
         invariant n + countFrom(s, part, i) == countFrom(s, part, 0)
         decreases len(s) - i
-        if at(s, part, i):
-            assert isAt(s, part, i)
-            assert countFrom(s, part, i) == 1 + countFrom(s, part, i + len(part))
-            n += 1
-            i += len(part)
+        found = seek(s, part, i)
+        proof:
+            countSkips(s, part, i)
+            indexFromFirst(s, part, i)
+        if found is None:
+            i = len(s)
         else:
-            assert not isAt(s, part, i)
-            assert countFrom(s, part, i) == countFrom(s, part, i + 1)
-            i += 1
-    assert i == len(s)
+            n += 1
+            i = found.value + len(part)
     assert countFrom(s, part, i) == 0
     return n
+
+proof countSkips(s: Bytes, part: Bytes, i: int):
+    require 0 <= i <= len(s) and len(part) > 0
+    ensure indexFrom(s, part, i) is Some or countFrom(s, part, i) == 0
+    ensure indexFrom(s, part, i) is None
+        or countFrom(s, part, i)
+            == 1 + countFrom(s, part, indexFrom(s, part, i).value + len(part))
+    decreases len(s) - i
+    if i >= len(s):
+        assert indexFrom(s, part, i) is None
+    elif isAt(s, part, i):
+        assert indexFrom(s, part, i) == Some(i)
+    else:
+        countSkips(s, part, i + 1)
+        assert countFrom(s, part, i) == countFrom(s, part, i + 1)
+        if i + len(part) <= len(s):
+            assert indexFrom(s, part, i) == indexFrom(s, part, i + 1)
+        else:
+            assert indexFrom(s, part, i) is None
 
 proof joinFirstPrefix(a: List[Bytes], b: List[Bytes], by: Bytes, n: int):
     require 0 <= n <= len(a) and 0 <= n <= len(b)
@@ -579,18 +931,6 @@ proof replacedToEnd(s: Bytes, part: Bytes, new: Bytes, i: int):
     ensure replaced(s, part, new, i) == s[i:]
     replacedSkip(s, part, new, i, len(s))
 
-proof atSlice(s: Bytes, part: Bytes, i: int, j: int):
-    require 0 <= i <= len(s) and 0 <= j and j <= len(s) - i
-    ensure isAt(s[i:], part, j) == isAt(s, part, i + j)
-    pass
-
-proof noAtSlice(s: Bytes, part: Bytes, i: int):
-    require 0 <= i <= len(s)
-    require not any(isAt(s[i:], part, k) for k in range(len(s[i:]) + 1))
-    ensure not any(isAt(s, part, k) for k in range(i, len(s) + 1))
-    assert all(not isAt(s, part, k) for k in range(i, len(s) + 1)):
-        atSlice(s, part, i, k - i)
-
 impl replace(s: Bytes, part: Bytes, new: Bytes) -> Bytes:
     mut out: Bytes = []
     out.reserve(len(s))
@@ -605,24 +945,17 @@ impl replace(s: Bytes, part: Bytes, new: Bytes) -> Bytes:
         invariant 0 <= i <= len(s)
         invariant out + replaced(s, part, new, i) == replaced(s, part, new, 0)
         decreases len(s) - i
-        found = index(s[i:], part)
+        found = seek(s, part, i)
+        proof:
+            indexFromFirst(s, part, i)
         if found is None:
             proof:
-                indexIsFirst(s[i:], part)
-                assert not contains(s[i:], part)
-                noAtSlice(s, part, i)
                 replacedToEnd(s, part, new, i)
             out.append(s[i:])
             i = len(s)
         else:
-            rel = found.value
-            at = i + rel
+            at = found.value
             proof:
-                indexIsFirst(s[i:], part)
-                atSlice(s, part, i, rel)
-                assert all(not isAt(s, part, k) for k in range(i, at)):
-                    assert k - i < rel
-                    atSlice(s, part, i, k - i)
                 replacedSkip(s, part, new, i, at)
             out.append(s[i:at])
             out.append(new)
@@ -900,24 +1233,17 @@ impl replaceFirst(s: Bytes, part: Bytes, new: Bytes, n: int) -> Bytes:
         invariant 0 <= left <= n
         invariant out + replacedFirst(s, part, new, left, i) == replacedFirst(s, part, new, n, 0)
         decreases len(s) - i
-        found = index(s[i:], part)
+        found = seek(s, part, i)
+        proof:
+            indexFromFirst(s, part, i)
         if found is None:
             proof:
-                indexIsFirst(s[i:], part)
-                assert not contains(s[i:], part)
-                noAtSlice(s, part, i)
                 replacedFirstToEnd(s, part, new, left, i)
             out.append(s[i:])
             i = len(s)
         else:
-            rel = found.value
-            at = i + rel
+            at = found.value
             proof:
-                indexIsFirst(s[i:], part)
-                atSlice(s, part, i, rel)
-                assert all(not isAt(s, part, k) for k in range(i, at)):
-                    assert k - i < rel
-                    atSlice(s, part, i, k - i)
                 replacedFirstSkip(s, part, new, left, i, at)
             assert part != "" and isAt(s, part, at)
             assert replacedFirst(s, part, new, left, at) == new + replacedFirst(s, part, new, left - 1, at + len(part))
@@ -981,3 +1307,30 @@ proof lastAnyFinds(s: Bytes, these: Bytes, n: int):
 
 proof lastIndexAnyFinds(s: Bytes, these: Bytes):
     lastAnyFinds(s, these, len(s))
+
+proof lastIndexIsLast(s: Bytes, by: int):
+    lastOfByte(s, by, len(s) - 1)
+
+proof lastOfByte(s: Bytes, by: int, i: int):
+    require i < len(s)
+    ensure lastIndexTo(s, [by], i) is Some or all(s[k] != by for k in range(i + 1))
+    ensure lastIndexTo(s, [by], i) is None or all(s[k] != by for k in range(lastIndexTo(s, [by], i).value + 1, i + 1))
+    decreases i + 1
+    if i >= 0:
+        assert s[i:i + 1] == [s[i]]
+        if s[i] != by:
+            assert not isAt(s, [by], i)
+            lastOfByte(s, by, i - 1)
+        else:
+            assert isAt(s, [by], i)
+
+proof indexAnyIsFirst(s: Bytes, these: Bytes, k: int):
+    anyFromSkips(s, these, 0, k)
+
+proof anyFromSkips(s: Bytes, these: Bytes, i: int, k: int):
+    require 0 <= i <= k < len(s) and s[k] in these and all(not s[j] in these for j in range(i, k))
+    ensure anyFrom(s, these, i) == Some(k)
+    decreases k - i
+    if i < k:
+        assert not s[i] in these
+        anyFromSkips(s, these, i + 1, k)

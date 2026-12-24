@@ -1,0 +1,1319 @@
+# What the writer says, read back.
+
+use std.strconv
+use std.strings
+
+proof recordAdded(a: Bytes, ra: List[Record], n: int, key: Bytes, value: Bytes):
+    require records(a) == Ok(ra) and isKey(key)
+    require 0 <= n < 100000000 and n == len(line(n, key, value))
+    ensure records(a + line(n, key, value)) == Ok(ra + [Record(key, value)])
+    decreases len(a)
+    one = line(n, key, value)
+    s = a + one
+    if a == "":
+        assert s == one
+        assert ra == []
+        oneRecord(n, key, value)
+        assert ra + [Record(key, value)] == [Record(key, value)]
+    else:
+        space = strings.index(a, " ")
+        assert space is Some
+        m = space.value
+        assert m <= 15 and strconv.isNumber(a[:m])
+        size = strconv.number(a[:m])
+        assert m + 1 < size <= len(a) and a[size - 1] == '\n'
+        parts = strings.cut(a[m + 1:size - 1], "=")
+        rest = records(a[size:])
+        assert rest is Ok
+        first = Record(parts.value.before, parts.value.after)
+        assert ra == [first] + rest.value
+        assert a[m] == ' '
+        assert all(s[k] != ' ' for k in range(m)):
+            assert a[:m][k] == a[k]
+            assert strconv.isDigit(a[:m][k])
+        assert s[m] == ' '
+        spaceAt(s, m)
+        assert s[:m] == a[:m]
+        assert s[size - 1] == a[size - 1]
+        assert s[m + 1:size - 1] == a[m + 1:size - 1]
+        assert s[size:] == a[size:] + one
+        recordAdded(a[size:], rest.value, n, key, value)
+        assert records(s[size:]) == Ok(rest.value + [Record(key, value)])
+        assert parts is Some
+        assert parts.value == strings.Cut(first.key, first.value)
+        assert first.key != ""
+        recordStep(s, m, size, first, rest.value + [Record(key, value)])
+        assert [first] + (rest.value + [Record(key, value)]) == ra + [Record(key, value)]
+
+fn isKey(key: Bytes) -> bool:
+    return 0 < len(key) <= 8 and all(c != '=' for c in key)
+
+# The bytes of one record.
+fn line(n: int, key: Bytes, value: Bytes) -> Bytes:
+    return strconv.intText(n) + " " + key + "=" + value + "\n"
+
+proof oneRecord(n: int, key: Bytes, value: Bytes):
+    require isKey(key) and 0 <= n < 100000000 and n == len(line(n, key, value))
+    ensure records(line(n, key, value)) == Ok([Record(key, value)])
+    s = line(n, key, value)
+    d = strconv.intText(n)
+    m = len(d)
+    assert d == strconv.digits(n)
+    digitsRead(n)
+    assert ten(8) == 100000000
+    digitsShort(n, 8)
+    assert s[:m] == d
+    assert s[m] == ' '
+    assert all(s[k] != ' ' for k in range(m)):
+        assert s[k] == d[k]
+        assert strconv.isDigit(d[k])
+    spaceAt(s, m)
+    assert s[n - 1] == '\n'
+    pair = key + "=" + value
+    assert s[m + 1:n - 1] == pair
+    assert pair[len(key)] == '='
+    assert all(pair[k] != '=' for k in range(len(key))):
+        assert pair[k] == key[k]
+    firstAt(pair, '=', len(key))
+    assert pair[:len(key)] == key
+    assert pair[len(key) + 1:] == value
+    assert strings.cut(pair, "=") == Some(strings.Cut(key, value))
+    assert s[n:] == ""
+    assert records(s[n:]) == Ok([])
+    assert s[:m] == strconv.digits(n)
+    assert strconv.isNumber(s[:m]) and strconv.number(s[:m]) == n
+    recordStep(s, m, n, Record(key, value), [])
+    assert [Record(key, value)] + [] == [Record(key, value)]
+
+proof digitsRead(n: int):
+    require 0 <= n
+    ensure len(strconv.digits(n)) >= 1
+    ensure all(strconv.isDigit(c) for c in strconv.digits(n))
+    ensure strconv.numberFirst(strconv.digits(n), len(strconv.digits(n))) == n
+    decreases n
+    d = strconv.digits(n)
+    if n >= 10:
+        digitsRead(n // 10)
+        before = strconv.digits(n // 10)
+        assert d == before + ['0' + n % 10]
+        prefixNumber(d, before, len(before))
+        assert all(strconv.isDigit(d[k]) for k in range(len(d))):
+            if k < len(before):
+                assert d[k] == before[k]
+    else:
+        assert d == ['0' + n]
+        assert strconv.numberFirst(d, 0) == 0
+
+proof prefixNumber(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure strconv.numberFirst(a, n) == strconv.numberFirst(b, n)
+    decreases n
+    if n > 0:
+        prefixNumber(a, b, n - 1)
+
+proof firstAt(s: Bytes, c: int, m: int):
+    require 0 <= m < len(s) and s[m] == c and all(s[k] != c for k in range(m))
+    ensure strings.index(s, [c]) == Some(m)
+    assert s[m:m + 1] == [c]
+    assert strings.isAt(s, [c], m)
+    assert strings.contains(s, [c])
+    at = strings.index(s, [c])
+    assert at is Some
+    v = at.value
+    assert strings.isAt(s, [c], v)
+    assert s[v:v + 1][0] == c
+    if v > m:
+        assert not strings.isAt(s, [c], m)
+    if v < m:
+        assert s[v] != c
+
+# Where the space after the length of a record stands. strings has no law for
+# indexAny, and a proof unfolds it for two places only, so this holds for more
+# only if records says strings.index.
+proof spaceAt(s: Bytes, m: int):
+    require 0 <= m < len(s) and s[m] == ' ' and all(s[k] != ' ' for k in range(m))
+    ensure strings.index(s, " ") == Some(m)
+    firstAt(s, ' ', m)
+
+# records read one step.
+proof recordStep(s: Bytes, m: int, size: int, first: Record, later: List[Record]):
+    require 0 < m <= 15 and m < len(s) and strings.index(s, " ") == Some(m)
+    require strconv.isNumber(s[:m]) and strconv.number(s[:m]) == size
+    require m + 1 < size <= len(s) and s[size - 1] == '\n'
+    require strings.cut(s[m + 1:size - 1], "=") == Some(strings.Cut(first.key, first.value))
+    require first.key != "" and records(s[size:]) == Ok(later)
+    ensure records(s) == Ok([first] + later)
+    assert s != ""
+
+proof bigField(f: Bytes, x: int, n: int):
+    require 8 <= n <= 12 and len(f) == n and 0 <= x < limit
+    require f[0] == 128 and f[1:n] == bigDigits(x, n - 1)
+    ensure numberAt(f, 0, n) == Some(x)
+    assert pow256(7) == 0x100000000000000
+    pow256Grows(7, n - 1)
+    bigBits(f, x, n - 1)
+
+fn bigDigits(x: int, k: int) -> Bytes:
+    decreases k
+    if k <= 0:
+        return ""
+    return bigDigits(x // 256, k - 1) + [x % 256]
+
+fn pow256(k: int) -> int:
+    decreases k
+    if k <= 0:
+        return 1
+    return 256 * pow256(k - 1)
+
+proof pow256Grows(a: int, b: int):
+    require 0 <= a <= b
+    ensure pow256(a) <= pow256(b) and 0 < pow256(a)
+    decreases b
+    if a < b:
+        pow256Grows(a, b - 1)
+    elif a > 0:
+        pow256Grows(a - 1, a - 1)
+
+proof bigBits(f: Bytes, y: int, k: int):
+    require 0 <= k < len(f) and 0 <= y < pow256(k)
+    require f[0] == 128 and f[1:k + 1] == bigDigits(y, k)
+    ensure len(bigDigits(y, k)) == k
+    ensure bitsAt(f, 0, k + 1) == y
+    decreases k
+    if k > 0:
+        assert pow256(k) == 256 * pow256(k - 1)
+        d = bigDigits(y, k)
+        before = bigDigits(y // 256, k - 1)
+        assert d == before + [y % 256]
+        bigLen(y // 256, k - 1)
+        assert f[1:k + 1][:k - 1] == f[1:k]
+        assert d[:k - 1] == before
+        bigBits(f, y // 256, k - 1)
+        assert f[1:k + 1][k - 1] == f[k]
+        assert f[k] == y % 256
+    else:
+        assert bitsAt(f, 0, 1) == f[0] % 128
+
+proof bigLen(x: int, k: int):
+    require k >= 0
+    ensure len(bigDigits(x, k)) == k
+    decreases k
+    if k > 0:
+        bigLen(x // 256, k - 1)
+
+proof lengthSettles(base: int):
+    require 3 <= base < 2000000
+    ensure len(strconv.digits(base + len(strconv.digits(base + len(strconv.digits(base))))))
+        == len(strconv.digits(base + len(strconv.digits(base))))
+    w1 = len(strconv.digits(base))
+    digitsRead(base)
+    n0 = base + w1
+    w2 = len(strconv.digits(n0))
+    digitsRead(n0)
+    n = base + w2
+    w3 = len(strconv.digits(n))
+    digitsRead(n)
+    assert ten(8) == 100000000
+    digitsShort(base, 8)
+    digitsShort(n0, 8)
+    digitsShort(n, 8)
+    digitsMore(base, n0)
+    assert w1 <= w2
+    digitsMore(n0, n)
+    assert w2 <= w3
+    if w2 > w1:
+        digitsLong(base, w1)
+        tenAbove(w1)
+        assert ten(w1 + 1) == 10 * ten(w1)
+        assert n0 < ten(w1 + 1)
+        digitsShort(n0, w1 + 1)
+        assert w2 == w1 + 1
+        assert n < ten(w2)
+        digitsShort(n, w2)
+    else:
+        assert n == n0
+
+proof digitsMore(a: int, b: int):
+    require 0 <= a <= b < 100000000
+    ensure len(strconv.digits(a)) <= len(strconv.digits(b))
+    w = len(strconv.digits(b))
+    digitsRead(b)
+    digitsLong(b, w)
+    digitsShort(a, w)
+
+# Lengths of numbers, for the length of a record
+
+proof digitsLong(n: int, k: int):
+    require 0 <= n and k >= 1 and len(strconv.digits(n)) <= k
+    ensure n < ten(k)
+    decreases k
+    assert ten(1) == 10
+    if n >= 10:
+        digitsRead(n // 10)
+        assert len(strconv.digits(n)) == len(strconv.digits(n // 10)) + 1
+        digitsLong(n // 10, k - 1)
+        assert ten(k) == 10 * ten(k - 1)
+    else:
+        tenGrows(1, k)
+
+proof tenAbove(k: int):
+    require 1 <= k
+    ensure ten(k) >= 10 * k
+    decreases k
+    assert ten(k) == 10 * ten(k - 1)
+    if k > 1:
+        tenAbove(k - 1)
+    else:
+        assert ten(0) == 1
+
+# Blocks
+
+proof sumSame(a: Bytes, b: Bytes, n: int):
+    require len(a) == 512 and len(b) == 512 and 0 <= n <= 512
+    require a[:148] == b[:148] and a[156:] == b[156:]
+    ensure sumTo(a, 0, n) == sumTo(b, 0, n)
+    decreases n
+    if n > 0:
+        sumSame(a, b, n - 1)
+        if n <= 148:
+            assert a[:148][n - 1] == b[:148][n - 1]
+        elif n > 156:
+            assert a[156:][n - 1 - 156] == b[156:][n - 1 - 156]
+
+proof fieldText(f: Bytes, data: Bytes, n: int):
+    require len(f) == n and len(data) <= n and all(c != 0 for c in data)
+    require all(f[k] == (data[k] if k < len(data) else 0) for k in range(n))
+    ensure textAt(f, 0, n) == data
+    assert f[:len(data)] == data
+    if len(data) < n:
+        assert f[len(data)] == 0
+    textIs(f, data, 0, n)
+    assert data[0:] == data
+
+# A field that holds data, and a zero where it has room.
+proof textIs(f: Bytes, data: Bytes, i: int, n: int):
+    require len(f) == n and 0 <= i <= len(data) <= n
+    require all(c != 0 for c in data) and f[:len(data)] == data
+    require len(data) == n or f[len(data)] == 0
+    ensure textAt(f, i, n - i) == data[i:]
+    decreases len(data) - i
+    if i < len(data):
+        assert f[:len(data)][i] == data[i]
+        textIs(f, data, i + 1, n)
+        assert data[i:] == [data[i]] + data[i + 1:]
+    else:
+        assert data[i:] == ""
+
+proof textSlice(w: Bytes, f: Bytes, at: int, n: int):
+    require 0 <= at and at + n <= len(w) and len(f) == n and w[at:at + n] == f
+    ensure textAt(w, at, n) == textAt(f, 0, n)
+    assert all(w[at + k] == f[k] for k in range(len(f))):
+        assert w[at:at + n][k] == w[at + k]
+    textMoved(f, w, at, 0, n)
+
+# The sum of a block, in 6 digits with a zero and a space, is read as 8 bytes.
+proof sumField(w: Bytes, total: int):
+    require len(w) == 512
+        and 0 <= total < 262144
+        and w[148:154] == octalDigits(total, 6)
+        and w[154] == 0
+    ensure numberAt(w, 148, 8) == Some(total)
+    f = w[148:156]
+    assert f[:6] == w[148:154]
+    assert f[6] == w[154]
+    assert pow8(6) == 262144
+    octalField(f, total, 7)
+    numberSlice(w, f, 148, 8)
+
+fn octalDigits(x: int, k: int) -> Bytes:
+    decreases k
+    if k <= 0:
+        return ""
+    return octalDigits(x // 8, k - 1) + ['0' + x % 8]
+
+# Numbers in a field
+
+fn pow8(k: int) -> int:
+    decreases k
+    if k <= 0:
+        return 1
+    return 8 * pow8(k - 1)
+
+proof octalField(f: Bytes, x: int, n: int):
+    require 2 <= n <= 12 and n <= len(f) <= 12 and 0 <= x < pow8(n - 1) and x < limit
+    require f[:n - 1] == octalDigits(x, n - 1) and f[n - 1] == 0
+    ensure numberAt(f, 0, len(f)) == Some(x)
+    m = len(f)
+    d = octalDigits(x, n - 1)
+    octalReads(x, n - 1)
+    assert all('0' <= f[i] <= '7' for i in range(n - 1)):
+        assert f[:n - 1][i] == d[i]
+    assert f[0] < 128 and f[0] != ' ' and f[0] != 0
+    assert blanksEnd(f, 0, m) == 0
+    assert f[:len(d)] == f[:n - 1]
+    textIs(f, d, 0, m)
+    assert d[0:] == d
+    assert textAt(f, 0, m) == d
+    assert not d[0] in " " and not d[len(d) - 1] in " "
+    assert strings.isBare(d, " ")
+    strings.trimTakesOnlyThese("", d, "", " ")
+    assert "" + d + "" == d
+    assert strings.trim(d, " ") == d
+
+proof octalReads(x: int, k: int):
+    require 0 <= x < pow8(k) and x < limit and k >= 0
+    ensure len(octalDigits(x, k)) == k and octal(octalDigits(x, k)) == Some(x)
+    ensure all('0' <= c <= '7' for c in octalDigits(x, k))
+    decreases k
+    if k > 0:
+        assert pow8(k) == 8 * pow8(k - 1)
+        octalReads(x // 8, k - 1)
+        before = octalDigits(x // 8, k - 1)
+        d = octalDigits(x, k)
+        assert d == before + ['0' + x % 8]
+        assert d[:len(d) - 1] == before
+        assert d[len(d) - 1] == '0' + x % 8
+        assert all('0' <= d[i] <= '7' for i in range(len(d))):
+            if i < len(before):
+                assert d[i] == before[i]
+
+proof numberSlice(w: Bytes, f: Bytes, at: int, n: int):
+    require 0 <= at and 0 < n and at + n <= len(w) and len(f) == n and w[at:at + n] == f
+    ensure numberAt(w, at, n) == numberAt(f, 0, n)
+    assert all(w[at + k] == f[k] for k in range(len(f))):
+        assert w[at:at + n][k] == w[at + k]
+    numberMoved(f, w, at, 0, n)
+
+# Each field stays what it was when it was written, and so does the whole but
+# for the sum.
+proof keptFields(
+    s1: Bytes,
+    s2: Bytes,
+    s3: Bytes,
+    s4: Bytes,
+    s5: Bytes,
+    s6: Bytes,
+    s7: Bytes,
+    s8: Bytes,
+    s9: Bytes,
+    s10: Bytes,
+    s11: Bytes,
+    s12: Bytes,
+    s13: Bytes,
+    out: Bytes
+):
+    require len(s2) == 512 and len(s1) == 512 and s2[:100] == s1[:100]
+    require len(s3) == 512 and len(s2) == 512 and s3[:108] == s2[:108]
+    require len(s4) == 512 and len(s3) == 512 and s4[:116] == s3[:116]
+    require len(s5) == 512 and len(s4) == 512 and s5[:124] == s4[:124]
+    require len(s6) == 512 and len(s5) == 512 and s6[:136] == s5[:136]
+    require len(s7) == 512 and len(s6) == 512 and s7[:148] == s6[:148]
+    require len(s8) == 512 and len(s7) == 512 and s8[:156] == s7[:156]
+    require len(s9) == 512 and len(s8) == 512 and s9[:157] == s8[:157]
+    require len(s10) == 512 and len(s9) == 512 and s10[:257] == s9[:257]
+    require len(s11) == 512 and len(s10) == 512 and s11[:265] == s10[:265]
+    require len(s12) == 512 and len(s11) == 512 and s12[:297] == s11[:297]
+    require len(s13) == 512 and len(s12) == 512 and s13[:345] == s12[:345]
+    require len(out) == 512 and out[:148] == s13[:148] and out[156:] == s13[156:]
+    ensure out[0:100] == s1[0:100]
+    ensure out[100:108] == s2[100:108]
+    ensure out[108:116] == s3[108:116]
+    ensure out[116:124] == s4[116:124]
+    ensure out[124:136] == s5[124:136]
+    ensure out[136:148] == s6[136:148]
+    ensure out[157:257] == s9[157:257]
+    ensure out[257:265] == s10[257:265]
+    ensure out[265:297] == s11[265:297]
+    ensure out[297:329] == s12[297:329]
+    ensure out[345:500] == s13[345:500]
+    ensure out[156] == s8[156]
+    assert s2[0:100] == s1[0:100]:
+        assert s2[:100][0:100] == s1[:100][0:100]
+    assert s3[0:100] == s2[0:100]:
+        assert s3[:108][0:100] == s2[:108][0:100]
+    assert s4[0:100] == s3[0:100]:
+        assert s4[:116][0:100] == s3[:116][0:100]
+    assert s5[0:100] == s4[0:100]:
+        assert s5[:124][0:100] == s4[:124][0:100]
+    assert s6[0:100] == s5[0:100]:
+        assert s6[:136][0:100] == s5[:136][0:100]
+    assert s7[0:100] == s6[0:100]:
+        assert s7[:148][0:100] == s6[:148][0:100]
+    assert s8[0:100] == s7[0:100]:
+        assert s8[:156][0:100] == s7[:156][0:100]
+    assert s9[0:100] == s8[0:100]:
+        assert s9[:157][0:100] == s8[:157][0:100]
+    assert s10[0:100] == s9[0:100]:
+        assert s10[:257][0:100] == s9[:257][0:100]
+    assert s11[0:100] == s10[0:100]:
+        assert s11[:265][0:100] == s10[:265][0:100]
+    assert s12[0:100] == s11[0:100]:
+        assert s12[:297][0:100] == s11[:297][0:100]
+    assert s13[0:100] == s12[0:100]:
+        assert s13[:345][0:100] == s12[:345][0:100]
+    assert out[0:100] == s13[0:100]:
+        assert out[:148][0:100] == s13[:148][0:100]
+    assert s3[100:108] == s2[100:108]:
+        assert s3[:108][100:108] == s2[:108][100:108]
+    assert s4[100:108] == s3[100:108]:
+        assert s4[:116][100:108] == s3[:116][100:108]
+    assert s5[100:108] == s4[100:108]:
+        assert s5[:124][100:108] == s4[:124][100:108]
+    assert s6[100:108] == s5[100:108]:
+        assert s6[:136][100:108] == s5[:136][100:108]
+    assert s7[100:108] == s6[100:108]:
+        assert s7[:148][100:108] == s6[:148][100:108]
+    assert s8[100:108] == s7[100:108]:
+        assert s8[:156][100:108] == s7[:156][100:108]
+    assert s9[100:108] == s8[100:108]:
+        assert s9[:157][100:108] == s8[:157][100:108]
+    assert s10[100:108] == s9[100:108]:
+        assert s10[:257][100:108] == s9[:257][100:108]
+    assert s11[100:108] == s10[100:108]:
+        assert s11[:265][100:108] == s10[:265][100:108]
+    assert s12[100:108] == s11[100:108]:
+        assert s12[:297][100:108] == s11[:297][100:108]
+    assert s13[100:108] == s12[100:108]:
+        assert s13[:345][100:108] == s12[:345][100:108]
+    assert out[100:108] == s13[100:108]:
+        assert out[:148][100:108] == s13[:148][100:108]
+    assert s4[108:116] == s3[108:116]:
+        assert s4[:116][108:116] == s3[:116][108:116]
+    assert s5[108:116] == s4[108:116]:
+        assert s5[:124][108:116] == s4[:124][108:116]
+    assert s6[108:116] == s5[108:116]:
+        assert s6[:136][108:116] == s5[:136][108:116]
+    assert s7[108:116] == s6[108:116]:
+        assert s7[:148][108:116] == s6[:148][108:116]
+    assert s8[108:116] == s7[108:116]:
+        assert s8[:156][108:116] == s7[:156][108:116]
+    assert s9[108:116] == s8[108:116]:
+        assert s9[:157][108:116] == s8[:157][108:116]
+    assert s10[108:116] == s9[108:116]:
+        assert s10[:257][108:116] == s9[:257][108:116]
+    assert s11[108:116] == s10[108:116]:
+        assert s11[:265][108:116] == s10[:265][108:116]
+    assert s12[108:116] == s11[108:116]:
+        assert s12[:297][108:116] == s11[:297][108:116]
+    assert s13[108:116] == s12[108:116]:
+        assert s13[:345][108:116] == s12[:345][108:116]
+    assert out[108:116] == s13[108:116]:
+        assert out[:148][108:116] == s13[:148][108:116]
+    assert s5[116:124] == s4[116:124]:
+        assert s5[:124][116:124] == s4[:124][116:124]
+    assert s6[116:124] == s5[116:124]:
+        assert s6[:136][116:124] == s5[:136][116:124]
+    assert s7[116:124] == s6[116:124]:
+        assert s7[:148][116:124] == s6[:148][116:124]
+    assert s8[116:124] == s7[116:124]:
+        assert s8[:156][116:124] == s7[:156][116:124]
+    assert s9[116:124] == s8[116:124]:
+        assert s9[:157][116:124] == s8[:157][116:124]
+    assert s10[116:124] == s9[116:124]:
+        assert s10[:257][116:124] == s9[:257][116:124]
+    assert s11[116:124] == s10[116:124]:
+        assert s11[:265][116:124] == s10[:265][116:124]
+    assert s12[116:124] == s11[116:124]:
+        assert s12[:297][116:124] == s11[:297][116:124]
+    assert s13[116:124] == s12[116:124]:
+        assert s13[:345][116:124] == s12[:345][116:124]
+    assert out[116:124] == s13[116:124]:
+        assert out[:148][116:124] == s13[:148][116:124]
+    assert s6[124:136] == s5[124:136]:
+        assert s6[:136][124:136] == s5[:136][124:136]
+    assert s7[124:136] == s6[124:136]:
+        assert s7[:148][124:136] == s6[:148][124:136]
+    assert s8[124:136] == s7[124:136]:
+        assert s8[:156][124:136] == s7[:156][124:136]
+    assert s9[124:136] == s8[124:136]:
+        assert s9[:157][124:136] == s8[:157][124:136]
+    assert s10[124:136] == s9[124:136]:
+        assert s10[:257][124:136] == s9[:257][124:136]
+    assert s11[124:136] == s10[124:136]:
+        assert s11[:265][124:136] == s10[:265][124:136]
+    assert s12[124:136] == s11[124:136]:
+        assert s12[:297][124:136] == s11[:297][124:136]
+    assert s13[124:136] == s12[124:136]:
+        assert s13[:345][124:136] == s12[:345][124:136]
+    assert out[124:136] == s13[124:136]:
+        assert out[:148][124:136] == s13[:148][124:136]
+    assert s7[136:148] == s6[136:148]:
+        assert s7[:148][136:148] == s6[:148][136:148]
+    assert s8[136:148] == s7[136:148]:
+        assert s8[:156][136:148] == s7[:156][136:148]
+    assert s9[136:148] == s8[136:148]:
+        assert s9[:157][136:148] == s8[:157][136:148]
+    assert s10[136:148] == s9[136:148]:
+        assert s10[:257][136:148] == s9[:257][136:148]
+    assert s11[136:148] == s10[136:148]:
+        assert s11[:265][136:148] == s10[:265][136:148]
+    assert s12[136:148] == s11[136:148]:
+        assert s12[:297][136:148] == s11[:297][136:148]
+    assert s13[136:148] == s12[136:148]:
+        assert s13[:345][136:148] == s12[:345][136:148]
+    assert out[136:148] == s13[136:148]:
+        assert out[:148][136:148] == s13[:148][136:148]
+    assert s10[157:257] == s9[157:257]:
+        assert s10[:257][157:257] == s9[:257][157:257]
+    assert s11[157:257] == s10[157:257]:
+        assert s11[:265][157:257] == s10[:265][157:257]
+    assert s12[157:257] == s11[157:257]:
+        assert s12[:297][157:257] == s11[:297][157:257]
+    assert s13[157:257] == s12[157:257]:
+        assert s13[:345][157:257] == s12[:345][157:257]
+    assert out[157:257] == s13[157:257]:
+        assert out[156:][1:101] == s13[156:][1:101]
+    assert s11[257:265] == s10[257:265]:
+        assert s11[:265][257:265] == s10[:265][257:265]
+    assert s12[257:265] == s11[257:265]:
+        assert s12[:297][257:265] == s11[:297][257:265]
+    assert s13[257:265] == s12[257:265]:
+        assert s13[:345][257:265] == s12[:345][257:265]
+    assert out[257:265] == s13[257:265]:
+        assert out[156:][101:109] == s13[156:][101:109]
+    assert s12[265:297] == s11[265:297]:
+        assert s12[:297][265:297] == s11[:297][265:297]
+    assert s13[265:297] == s12[265:297]:
+        assert s13[:345][265:297] == s12[:345][265:297]
+    assert out[265:297] == s13[265:297]:
+        assert out[156:][109:141] == s13[156:][109:141]
+    assert s13[297:329] == s12[297:329]:
+        assert s13[:345][297:329] == s12[:345][297:329]
+    assert out[297:329] == s13[297:329]:
+        assert out[156:][141:173] == s13[156:][141:173]
+    assert out[345:500] == s13[345:500]:
+        assert out[156:][189:344] == s13[156:][189:344]
+    assert s9[156] == s8[156]:
+        assert s9[:157][156] == s8[:157][156]
+    assert s10[156] == s9[156]:
+        assert s10[:257][156] == s9[:257][156]
+    assert s11[156] == s10[156]:
+        assert s11[:265][156] == s10[:265][156]
+    assert s12[156] == s11[156]:
+        assert s12[:297][156] == s11[:297][156]
+    assert s13[156] == s12[156]:
+        assert s13[:345][156] == s12[:345][156]
+    assert out[156:][0] == s13[156:][0]
+
+# What a write leaves after it is zeros still.
+proof zeroTail(was: Bytes, now: Bytes, end: int):
+    require len(was) == 512 and len(now) == 512 and 0 <= end <= 512 and now[end:] == was[end:]
+    require all(was[k] == 0 for k in range(end, 512))
+    ensure all(now[k] == 0 for k in range(end, 512))
+    assert all(now[k] == 0 for k in range(end, 512)):
+        assert now[end:][k - end] == was[end:][k - end]
+
+# The spaces where the sum will stand are left by the writes after them.
+proof stays(was: Bytes, now: Bytes, at: int):
+    require len(was) == 512 and len(now) == 512 and 156 <= at <= 512 and now[:at] == was[:at]
+    ensure now[148:156] == was[148:156]
+    assert all(now[148:156][k] == was[148:156][k] for k in range(8)):
+        assert now[:at][148 + k] == was[:at][148 + k]
+
+proof partsOf(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b + c)[:len(a)] == a
+    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+
+proof saidValues(
+    p: bool,
+    path: Bytes,
+    l: bool,
+    link: Bytes,
+    u: bool,
+    uname: Bytes,
+    g: bool,
+    gname: Bytes,
+    i: bool,
+    uid: Bytes,
+    j: bool,
+    gid: Bytes,
+    z: bool,
+    size: Bytes,
+    t: bool,
+    mtime: Bytes
+):
+    require not p or path != ""
+    require not l or link != ""
+    require not u or uname != ""
+    require not g or gname != ""
+    require not i or uid != ""
+    require not j or gid != ""
+    require not z or size != ""
+    require not t or mtime != ""
+    ensure plain(eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime))
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "path"
+    )
+        == kept(p, path)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "linkpath"
+    )
+        == kept(l, link)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "uname"
+    )
+        == kept(u, uname)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "gname"
+    )
+        == kept(g, gname)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "uid"
+    )
+        == kept(i, uid)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "gid"
+    )
+        == kept(j, gid)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "size"
+    )
+        == kept(z, size)
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), "mtime"
+    )
+        == kept(t, mtime)
+    r0: List[Record] = []
+    r1 = maybe(r0, p, "path", path)
+    plainAfter(r0, p, "path", path)
+    r2 = maybe(r1, l, "linkpath", link)
+    plainAfter(r1, l, "linkpath", link)
+    r3 = maybe(r2, u, "uname", uname)
+    plainAfter(r2, u, "uname", uname)
+    r4 = maybe(r3, g, "gname", gname)
+    plainAfter(r3, g, "gname", gname)
+    r5 = maybe(r4, i, "uid", uid)
+    plainAfter(r4, i, "uid", uid)
+    r6 = maybe(r5, j, "gid", gid)
+    plainAfter(r5, j, "gid", gid)
+    r7 = maybe(r6, z, "size", size)
+    plainAfter(r6, z, "size", size)
+    r8 = maybe(r7, t, "mtime", mtime)
+    plainAfter(r7, t, "mtime", mtime)
+    assert r8 == eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "path")
+    path1 = found(None, p, "path", path, "path")
+    assert path1 == kept(p, path)
+    path2 = found(path1, l, "linkpath", link, "path")
+    assert path2 == kept(p, path)
+    path3 = found(path2, u, "uname", uname, "path")
+    assert path3 == kept(p, path)
+    path4 = found(path3, g, "gname", gname, "path")
+    assert path4 == kept(p, path)
+    path5 = found(path4, i, "uid", uid, "path")
+    assert path5 == kept(p, path)
+    path6 = found(path5, j, "gid", gid, "path")
+    assert path6 == kept(p, path)
+    path7 = found(path6, z, "size", size, "path")
+    assert path7 == kept(p, path)
+    path8 = found(path7, t, "mtime", mtime, "path")
+    assert path8 == kept(p, path)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "linkpath")
+    linkpath1 = found(None, p, "path", path, "linkpath")
+    assert linkpath1 == None
+    linkpath2 = found(linkpath1, l, "linkpath", link, "linkpath")
+    assert linkpath2 == kept(l, link)
+    linkpath3 = found(linkpath2, u, "uname", uname, "linkpath")
+    assert linkpath3 == kept(l, link)
+    linkpath4 = found(linkpath3, g, "gname", gname, "linkpath")
+    assert linkpath4 == kept(l, link)
+    linkpath5 = found(linkpath4, i, "uid", uid, "linkpath")
+    assert linkpath5 == kept(l, link)
+    linkpath6 = found(linkpath5, j, "gid", gid, "linkpath")
+    assert linkpath6 == kept(l, link)
+    linkpath7 = found(linkpath6, z, "size", size, "linkpath")
+    assert linkpath7 == kept(l, link)
+    linkpath8 = found(linkpath7, t, "mtime", mtime, "linkpath")
+    assert linkpath8 == kept(l, link)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "uname")
+    uname1 = found(None, p, "path", path, "uname")
+    assert uname1 == None
+    uname2 = found(uname1, l, "linkpath", link, "uname")
+    assert uname2 == None
+    uname3 = found(uname2, u, "uname", uname, "uname")
+    assert uname3 == kept(u, uname)
+    uname4 = found(uname3, g, "gname", gname, "uname")
+    assert uname4 == kept(u, uname)
+    uname5 = found(uname4, i, "uid", uid, "uname")
+    assert uname5 == kept(u, uname)
+    uname6 = found(uname5, j, "gid", gid, "uname")
+    assert uname6 == kept(u, uname)
+    uname7 = found(uname6, z, "size", size, "uname")
+    assert uname7 == kept(u, uname)
+    uname8 = found(uname7, t, "mtime", mtime, "uname")
+    assert uname8 == kept(u, uname)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "gname")
+    gname1 = found(None, p, "path", path, "gname")
+    assert gname1 == None
+    gname2 = found(gname1, l, "linkpath", link, "gname")
+    assert gname2 == None
+    gname3 = found(gname2, u, "uname", uname, "gname")
+    assert gname3 == None
+    gname4 = found(gname3, g, "gname", gname, "gname")
+    assert gname4 == kept(g, gname)
+    gname5 = found(gname4, i, "uid", uid, "gname")
+    assert gname5 == kept(g, gname)
+    gname6 = found(gname5, j, "gid", gid, "gname")
+    assert gname6 == kept(g, gname)
+    gname7 = found(gname6, z, "size", size, "gname")
+    assert gname7 == kept(g, gname)
+    gname8 = found(gname7, t, "mtime", mtime, "gname")
+    assert gname8 == kept(g, gname)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "uid")
+    uid1 = found(None, p, "path", path, "uid")
+    assert uid1 == None
+    uid2 = found(uid1, l, "linkpath", link, "uid")
+    assert uid2 == None
+    uid3 = found(uid2, u, "uname", uname, "uid")
+    assert uid3 == None
+    uid4 = found(uid3, g, "gname", gname, "uid")
+    assert uid4 == None
+    uid5 = found(uid4, i, "uid", uid, "uid")
+    assert uid5 == kept(i, uid)
+    uid6 = found(uid5, j, "gid", gid, "uid")
+    assert uid6 == kept(i, uid)
+    uid7 = found(uid6, z, "size", size, "uid")
+    assert uid7 == kept(i, uid)
+    uid8 = found(uid7, t, "mtime", mtime, "uid")
+    assert uid8 == kept(i, uid)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "gid")
+    gid1 = found(None, p, "path", path, "gid")
+    assert gid1 == None
+    gid2 = found(gid1, l, "linkpath", link, "gid")
+    assert gid2 == None
+    gid3 = found(gid2, u, "uname", uname, "gid")
+    assert gid3 == None
+    gid4 = found(gid3, g, "gname", gname, "gid")
+    assert gid4 == None
+    gid5 = found(gid4, i, "uid", uid, "gid")
+    assert gid5 == None
+    gid6 = found(gid5, j, "gid", gid, "gid")
+    assert gid6 == kept(j, gid)
+    gid7 = found(gid6, z, "size", size, "gid")
+    assert gid7 == kept(j, gid)
+    gid8 = found(gid7, t, "mtime", mtime, "gid")
+    assert gid8 == kept(j, gid)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "size")
+    size1 = found(None, p, "path", path, "size")
+    assert size1 == None
+    size2 = found(size1, l, "linkpath", link, "size")
+    assert size2 == None
+    size3 = found(size2, u, "uname", uname, "size")
+    assert size3 == None
+    size4 = found(size3, g, "gname", gname, "size")
+    assert size4 == None
+    size5 = found(size4, i, "uid", uid, "size")
+    assert size5 == None
+    size6 = found(size5, j, "gid", gid, "size")
+    assert size6 == None
+    size7 = found(size6, z, "size", size, "size")
+    assert size7 == kept(z, size)
+    size8 = found(size7, t, "mtime", mtime, "size")
+    assert size8 == kept(z, size)
+    saidValue(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime, "mtime")
+    mtime1 = found(None, p, "path", path, "mtime")
+    assert mtime1 == None
+    mtime2 = found(mtime1, l, "linkpath", link, "mtime")
+    assert mtime2 == None
+    mtime3 = found(mtime2, u, "uname", uname, "mtime")
+    assert mtime3 == None
+    mtime4 = found(mtime3, g, "gname", gname, "mtime")
+    assert mtime4 == None
+    mtime5 = found(mtime4, i, "uid", uid, "mtime")
+    assert mtime5 == None
+    mtime6 = found(mtime5, j, "gid", gid, "mtime")
+    assert mtime6 == None
+    mtime7 = found(mtime6, z, "size", size, "mtime")
+    assert mtime7 == None
+    mtime8 = found(mtime7, t, "mtime", mtime, "mtime")
+    assert mtime8 == kept(t, mtime)
+
+fn plain(rs: List[Record]) -> bool:
+    return all(not strings.hasPrefix(r.key, "GNU.sparse.") for r in rs)
+
+# The values that are found after the eight records that a head may have.
+fn eight(
+    p: bool,
+    path: Bytes,
+    l: bool,
+    link: Bytes,
+    u: bool,
+    uname: Bytes,
+    g: bool,
+    gname: Bytes,
+    i: bool,
+    uid: Bytes,
+    j: bool,
+    gid: Bytes,
+    z: bool,
+    size: Bytes,
+    t: bool,
+    mtime: Bytes
+) -> List[Record]:
+    a = maybe(maybe([], p, "path", path), l, "linkpath", link)
+    b = maybe(maybe(a, u, "uname", uname), g, "gname", gname)
+    c = maybe(maybe(b, i, "uid", uid), j, "gid", gid)
+    return maybe(maybe(c, z, "size", size), t, "mtime", mtime)
+
+fn kept(needed: bool, value: Bytes) -> Option[Bytes]:
+    return Some(value) if needed else None
+
+# rs with one more record, if it is needed.
+fn maybe(rs: List[Record], needed: bool, key: Bytes, value: Bytes) -> List[Record]:
+    return rs + [Record(key, value)] if needed else rs
+
+proof plainAfter(rs: List[Record], needed: bool, key: Bytes, value: Bytes):
+    require plain(rs) and len(key) < 11
+    ensure plain(maybe(rs, needed, key, value))
+    if needed:
+        assert not strings.hasPrefix(key, "GNU.sparse.")
+        out = rs + [Record(key, value)]
+        assert all(not strings.hasPrefix(out[k].key, "GNU.sparse.") for k in range(len(out))):
+            if k < len(rs):
+                assert out[k] == rs[k]
+
+proof saidValue(
+    p: bool,
+    path: Bytes,
+    l: bool,
+    link: Bytes,
+    u: bool,
+    uname: Bytes,
+    g: bool,
+    gname: Bytes,
+    i: bool,
+    uid: Bytes,
+    j: bool,
+    gid: Bytes,
+    z: bool,
+    size: Bytes,
+    t: bool,
+    mtime: Bytes,
+    wanted: Bytes
+):
+    ensure valueOf(
+        eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime), wanted
+    )
+        == found(
+            found(
+                found(
+                    found(
+                        found(
+                            found(
+                                found(
+                                    found(None, p, "path", path, wanted),
+                                    l,
+                                    "linkpath",
+                                    link,
+                                    wanted
+                                ),
+                                u,
+                                "uname",
+                                uname,
+                                wanted
+                            ),
+                            g,
+                            "gname",
+                            gname,
+                            wanted
+                        ),
+                        i,
+                        "uid",
+                        uid,
+                        wanted
+                    ),
+                    j,
+                    "gid",
+                    gid,
+                    wanted
+                ),
+                z,
+                "size",
+                size,
+                wanted
+            ),
+            t,
+            "mtime",
+            mtime,
+            wanted
+        )
+    r0: List[Record] = []
+    assert valueOf(r0, wanted) is None
+    r1 = maybe(r0, p, "path", path)
+    foundAfter(r0, p, "path", path, wanted)
+    r2 = maybe(r1, l, "linkpath", link)
+    foundAfter(r1, l, "linkpath", link, wanted)
+    r3 = maybe(r2, u, "uname", uname)
+    foundAfter(r2, u, "uname", uname, wanted)
+    r4 = maybe(r3, g, "gname", gname)
+    foundAfter(r3, g, "gname", gname, wanted)
+    r5 = maybe(r4, i, "uid", uid)
+    foundAfter(r4, i, "uid", uid, wanted)
+    r6 = maybe(r5, j, "gid", gid)
+    foundAfter(r5, j, "gid", gid, wanted)
+    r7 = maybe(r6, z, "size", size)
+    foundAfter(r6, z, "size", size, wanted)
+    r8 = maybe(r7, t, "mtime", mtime)
+    foundAfter(r7, t, "mtime", mtime, wanted)
+    assert r8 == eight(p, path, l, link, u, uname, g, gname, i, uid, j, gid, z, size, t, mtime)
+
+proof foundAfter(rs: List[Record], needed: bool, key: Bytes, value: Bytes, wanted: Bytes):
+    ensure valueOf(maybe(rs, needed, key, value), wanted)
+        == found(valueOf(rs, wanted), needed, key, value, wanted)
+    if needed:
+        all_ = rs + [Record(key, value)]
+        assert all_[len(all_) - 1] == Record(key, value)
+        assert all_[:len(all_) - 1] == rs
+
+# What valueOf finds after that record.
+fn found(
+    before: Option[Bytes], needed: bool, key: Bytes, value: Bytes, wanted: Bytes
+) -> Option[Bytes]:
+    if needed and key == wanted:
+        return None if value == "" else Some(value)
+    return before
+
+# What the block of a member says, and the records ahead of it, give the header.
+proof headerReads(one: Bytes, rs: List[Record], h: Header, length: int, cut: int):
+    require isSound(h) and 0 <= length < limit and len(one) == 512
+    require cut == 0
+        or 0 < cut <= 155
+            and len(h.name) > 100
+            and cut + 1 < len(h.name) <= cut + 101
+            and h.name[cut] == '/'
+    require one[156] == flagOf(h.kind) and one[257:265] == "ustar\x0000"
+    require len(shortOf(h.name, cut)) > 100 or textAt(one, 0, 100) == shortOf(h.name, cut)
+    require textAt(one, 345, 155) == beforeOf(h.name, cut)
+    require len(targetOf(h.kind)) > 100 or textAt(one, 157, 100) == targetOf(h.kind)
+    require len(h.owner) > 32 or textAt(one, 265, 32) == h.owner
+    require len(h.team) > 32 or textAt(one, 297, 32) == h.team
+    require numberAt(one, 100, 8) == Some(h.permissions)
+    require numberAt(one, 108, 8) == Some(h.user) and numberAt(one, 116, 8) == Some(h.group)
+    require numberAt(one, 124, 12) == Some(length)
+    require numberAt(one, 136, 12) == Some(h.changed // 1000 if h.changed >= 0 else 0)
+    require valueOf(rs, "path") == kept(len(h.name) > 100 and cut == 0, h.name)
+    require valueOf(rs, "linkpath") == kept(len(targetOf(h.kind)) > 100, targetOf(h.kind))
+    require valueOf(rs, "uname") == kept(len(h.owner) > 32, h.owner)
+    require valueOf(rs, "gname") == kept(len(h.team) > 32, h.team)
+    require valueOf(rs, "uid") == kept(h.user >= 2097152, strconv.intText(h.user))
+    require valueOf(rs, "gid") == kept(h.group >= 2097152, strconv.intText(h.group))
+    require valueOf(rs, "size")
+        == kept(length >= 8589934592 and length < 1000000000000000, strconv.intText(length))
+    require valueOf(rs, "mtime")
+        == kept(
+            h.changed < 0 or h.changed % 1000 != 0 or h.changed // 1000 >= 8589934592,
+            timeSpec(h.changed)
+        )
+    ensure headerAt(one, 0, rs) == Ok(h)
+    ensure numberOf(rs, "size", one, 124, 12) == Ok(length)
+    nameReads(one, rs, h.name, cut)
+    kindReads(one, rs, h.kind, h.name)
+    countReads(one, rs, "uid", h.user, 108, 8)
+    countReads(one, rs, "gid", h.group, 116, 8)
+    if length >= 8589934592 and length < 1000000000000000:
+        numberText(length)
+    changedReads(one, rs, h.changed)
+    assert one[257:262] == one[257:265][:5]
+    assert one[257:262] == "ustar"
+    assert textOf(rs, "uname", textAt(one, 265, 32)) == h.owner
+    assert textOf(rs, "gname", textAt(one, 297, 32)) == h.team
+    lowBits(h.permissions)
+    remainder(0, h.permissions)
+    assert h.permissions % 4096 == h.permissions
+
+fn flagOf(k: Kind) -> int:
+    match k:
+        case File:
+            return '0'
+        case Directory:
+            return '5'
+        case Symlink(_):
+            return '2'
+        case Link(_):
+            return '1'
+        case Special:
+            return '3'
+
+fn shortOf(name: Bytes, cut: int) -> Bytes:
+    return name[cut + 1:len(name)] if cut > 0 else name
+
+fn beforeOf(name: Bytes, cut: int) -> Bytes:
+    return name[0:cut] if cut > 0 else ""
+
+fn targetOf(k: Kind) -> Bytes:
+    match k:
+        case Symlink(to):
+            return to
+        case Link(to):
+            return to
+        case _:
+            return ""
+
+fn timeSpec(changed: int) -> Bytes:
+    a = changed if changed >= 0 else -changed
+    return ("-" if changed < 0 else "") + strconv.intText(a // 1000) + places(a % 1000)
+
+# Time
+
+fn places(part: int) -> Bytes:
+    return ['.', '0' + part // 100, '0' + part // 10 % 10, '0' + part % 10] if part != 0 else ""
+
+proof nameReads(one: Bytes, rs: List[Record], name: Bytes, cut: int):
+    require len(one) == 512 and one[257:265] == "ustar\x0000" and name != ""
+    require cut == 0
+        or 0 < cut <= 155
+            and len(name) > 100
+            and cut + 1 < len(name) <= cut + 101
+            and name[cut] == '/'
+    require len(shortOf(name, cut)) > 100 or textAt(one, 0, 100) == shortOf(name, cut)
+    require textAt(one, 345, 155) == beforeOf(name, cut)
+    require valueOf(rs, "path") == kept(len(name) > 100 and cut == 0, name)
+    ensure textOf(
+        rs,
+        "path",
+        textAt(one, 345, 155) + "/" + textAt(one, 0, 100)
+            if textAt(one, 345, 155) != ""
+            else textAt(one, 0, 100)
+    )
+        == name
+    x = textAt(one, 345, 155) + "/" + textAt(one, 0, 100)
+        if textAt(one, 345, 155) != ""
+        else textAt(one, 0, 100)
+    if cut > 0:
+        before = name[0:cut]
+        short = name[cut + 1:len(name)]
+        assert textAt(one, 0, 100) == short
+        assert textAt(one, 345, 155) == before
+        assert before != ""
+        assert before + "/" + short == name
+        assert textAt(one, 345, 155) != ""
+        assert x == textAt(one, 345, 155) + "/" + textAt(one, 0, 100)
+        assert textAt(one, 345, 155) + "/" == before + "/"
+        assert textAt(one, 345, 155) + "/" + textAt(one, 0, 100) == before + "/" + short
+        assert x == name
+        assert valueOf(rs, "path") is None
+        assert textOf(rs, "path", x) == name
+    else:
+        assert textAt(one, 345, 155) == ""
+        assert x == textAt(one, 0, 100)
+        if len(name) <= 100:
+            assert x == name
+            assert valueOf(rs, "path") is None
+            assert textOf(rs, "path", x) == name
+        else:
+            assert valueOf(rs, "path") == Some(name)
+            assert textOf(rs, "path", x) == name
+    assert textOf(rs, "path", x) == name
+
+proof kindReads(one: Bytes, rs: List[Record], k: Kind, name: Bytes):
+    require len(one) == 512
+    require len(targetOf(k)) > 100 or textAt(one, 157, 100) == targetOf(k)
+    require valueOf(rs, "linkpath") == kept(len(targetOf(k)) > 100, targetOf(k))
+    ensure kindOf(flagOf(k), name, textOf(rs, "linkpath", textAt(one, 157, 100))) == k
+    match k:
+        case Symlink(to):
+            assert textOf(rs, "linkpath", textAt(one, 157, 100)) == to
+        case Link(to):
+            assert textOf(rs, "linkpath", textAt(one, 157, 100)) == to
+        case _:
+            pass
+
+proof countReads(one: Bytes, rs: List[Record], key: Bytes, x: int, at: int, n: int):
+    require 0 <= at and 0 < n and at + n <= len(one) and 0 <= x < 1000000000000000
+    require numberAt(one, at, n) == Some(x)
+    require valueOf(rs, key) == kept(x >= 2097152, strconv.intText(x))
+    ensure numberOf(rs, key, one, at, n) == Ok(x)
+    if x >= 2097152:
+        numberText(x)
+
+proof numberText(n: int):
+    require 0 <= n < 1000000000000000
+    ensure strconv.isNumber(strconv.intText(n)) and strconv.number(strconv.intText(n)) == n
+    ensure len(strconv.intText(n)) <= 15
+    digitsRead(n)
+    assert ten(15) == 1000000000000000
+    digitsShort(n, 15)
+
+proof changedReads(one: Bytes, rs: List[Record], changed: int):
+    require len(one) == 512 and -1000000000000000 < changed < 1000000000000000
+    require numberAt(one, 136, 12) == Some(changed // 1000 if changed >= 0 else 0)
+    require valueOf(rs, "mtime")
+        == kept(
+            changed < 0 or changed % 1000 != 0 or changed // 1000 >= 8589934592, timeSpec(changed)
+        )
+    ensure changedOf(rs, one, 136) == Ok(changed)
+    if changed < 0 or changed % 1000 != 0 or changed // 1000 >= 8589934592:
+        timeReads(changed)
+    else:
+        assert 1000 * (changed // 1000) == changed
+
+proof timeReads(changed: int):
+    require -1000000000000000 < changed < 1000000000000000
+    ensure millisecondsOf(timeSpec(changed)) == Some(changed)
+    a = changed if changed >= 0 else -changed
+    body = strconv.intText(a // 1000) + places(a % 1000)
+    positiveReads(a)
+    digitsRead(a // 1000)
+    s = timeSpec(changed)
+    if changed < 0:
+        assert s == "-" + body
+        assert s[0:1] == "-"
+        assert strings.hasPrefix(s, "-")
+        assert s[1:] == body
+    else:
+        assert s == body
+        assert strconv.isDigit(strconv.digits(a // 1000)[0])
+        assert s[0] != '-'
+        if strings.hasPrefix(s, "-"):
+            assert s[0:1][0] == '-'
+            assert false
+
+proof positiveReads(a: int):
+    require 0 <= a < 1000000000000000
+    ensure positive(strconv.intText(a // 1000) + places(a % 1000)) == Some(a)
+    q = a // 1000
+    part = a % 1000
+    d = strconv.intText(q)
+    assert d == strconv.digits(q)
+    s = d + places(part)
+    digitsRead(q)
+    assert ten(12) == 1000000000000
+    digitsShort(q, 12)
+    assert strconv.isNumber(d)
+    assert strconv.number(d) == q
+    assert all(d[k] != '.' for k in range(len(d))):
+        assert strconv.isDigit(d[k])
+    if part == 0:
+        assert s == d
+        noByte(s, '.')
+        assert strings.cut(s, ".") is None
+        three = ("" + "000")[:3]
+        assert three == "000"
+        assert strconv.number(three) == 0
+    else:
+        m = len(d)
+        assert s[m] == '.'
+        assert all(s[k] != '.' for k in range(m)):
+            assert s[k] == d[k]
+        firstAt(s, '.', m)
+        assert s[:m] == d
+        three = ['0' + part // 100, '0' + part // 10 % 10, '0' + part % 10]
+        assert s[m + 1:] == three
+        assert strings.cut(s, ".") == Some(strings.Cut(d, three))
+        assert (three + "000")[:3] == three
+        assert strconv.numberFirst(three, 0) == 0
+        assert strconv.numberFirst(three, 1) == part // 100
+        assert strconv.numberFirst(three, 2) == part // 100 * 10 + part // 10 % 10
+        assert strconv.numberFirst(three, 3) == part
+        assert strconv.number(three) == part
+        assert all('0' <= c <= '9' for c in three)
+
+proof noByte(s: Bytes, c: int):
+    require all(s[k] != c for k in range(len(s)))
+    ensure strings.index(s, [c]) is None
+    if strings.index(s, [c]) is Some:
+        someIsAt(s, c)
+        v = strings.index(s, [c]).value
+        assert s[v:v + 1][0] == c
+
+proof someIsAt(s: Bytes, c: int):
+    require strings.index(s, [c]) is Some
+    ensure strings.isAt(s, [c], strings.index(s, [c]).value)
+
+# The head of a member is read back, with blocks of pax ahead of it or without.
+proof readsBack(
+    w: Bytes,
+    at: int,
+    said: Bytes,
+    told: Bytes,
+    rs: List[Record],
+    one: Bytes,
+    h: Header,
+    length: int
+):
+    require len(one) == 512
+        and len(w) == at + 512
+        and w[at:at + 512] == one
+        and len(said) < 0x1000000
+    require len(said) > 0 and at == 512 + padded(len(said)) or said == "" and at == 0
+    require len(said) == 0
+        or len(told) == 512 and w[:512] == told and w[512:512 + len(said)] == said
+    require len(said) == 0 or told[156] == 'x' and not all(c == 0 for c in told[0:512])
+    require len(said) == 0 or numberAt(told, 148, 8) == Some(sumTo(told, 0, 512))
+    require len(said) == 0 or numberAt(told, 124, 12) == Some(len(said))
+    require records(said) == Ok(rs) and plain(rs)
+    require one[156] == flagOf(h.kind) and not all(c == 0 for c in one[0:512])
+    require numberAt(one, 148, 8) == Some(sumTo(one, 0, 512))
+    require headerAt(one, 0, rs) == Ok(h) and numberOf(rs, "size", one, 124, 12) == Ok(length)
+    require 0 <= length < limit and (h.kind is File or length == 0)
+    ensure headAt(w, 0) == Ok(Some(Head(h, length, len(w), len(w) + padded(length))))
+    ensure len(w) % 512 == 0 and len(w) < 0x10000000
+    wholeBlocks(len(said))
+    memberStep(w, at, rs, one, h, length)
+    if len(said) > 0:
+        paxStep(w, told, said, rs)
+    else:
+        assert records(said) == Ok([])
+        assert rs == []
+    assert headAt(w, 0) == headAfter(w, 0, [])
+
+proof memberStep(w: Bytes, at: int, rs: List[Record], one: Bytes, h: Header, length: int):
+    require len(one) == 512 and 0 <= at and at + 512 == len(w) and len(w) < limit
+    require w[at:at + 512] == one and plain(rs)
+    require one[156] == flagOf(h.kind) and not all(c == 0 for c in one[0:512])
+    require numberAt(one, 148, 8) == Some(sumTo(one, 0, 512))
+    require headerAt(one, 0, rs) == Ok(h) and numberOf(rs, "size", one, 124, 12) == Ok(length)
+    require 0 <= length < limit and (h.kind is File or length == 0)
+    ensure headAfter(w, at, rs) == Ok(Some(Head(h, length, at + 512, at + 512 + padded(length))))
+    assert all(w[at + k] == one[k] for k in range(len(one))):
+        assert w[at:at + 512][k] == w[at + k]
+    headerMoved(one, w, at, 0, rs)
+    numberOfMoved(one, w, at, rs, "size", 124, 12)
+    numberMoved(one, w, at, 148, 8)
+    sumMoved(one, w, at, 0, 512)
+    part = w[at:at + 512]
+    assert part == one[0:512]
+    assert w[at + 156] == one[156]
+    assert headerAt(w, at, rs) == Ok(h)
+    assert numberOf(rs, "size", w, at + 124, 12) == Ok(length)
+    assert numberAt(w, at + 148, 8) == Some(sumTo(w, at, 512))
+    assert padded(0) == 0
+    if all(c == 0 for c in part):
+        assert all(c == 0 for c in one[0:512])
+    flag = w[at + 156]
+    match h.kind:
+        case File:
+            assert flag == '0'
+        case Directory:
+            assert flag == '5'
+        case Symlink(_):
+            assert flag == '2'
+        case Link(_):
+            assert flag == '1'
+        case Special:
+            assert flag == '3'
+    assert flag == '0' or flag == '5' or flag == '2' or flag == '1' or flag == '3'
+    assert not any(strings.hasPrefix(r.key, "GNU.sparse.") for r in rs)
+
+proof paxStep(w: Bytes, extra: Bytes, said: Bytes, rs: List[Record]):
+    require len(extra) == 512 and 0 < len(said) < 0x10000000 and len(w) < limit
+    require 512 + padded(len(said)) <= len(w)
+    require w[:512] == extra and w[512:512 + len(said)] == said
+    require extra[156] == 'x' and not all(c == 0 for c in extra[0:512])
+    require numberAt(extra, 148, 8) == Some(sumTo(extra, 0, 512))
+    require numberAt(extra, 124, 12) == Some(len(said))
+    require records(said) == Ok(rs)
+    ensure headAfter(w, 0, []) == headAfter(w, 512 + padded(len(said)), rs)
+    assert all(w[0 + k] == extra[k] for k in range(len(extra))):
+        assert w[:512][k] == w[k]
+    numberMoved(extra, w, 0, 148, 8)
+    numberMoved(extra, w, 0, 124, 12)
+    sumMoved(extra, w, 0, 0, 512)
+    part = w[0:512]
+    assert part == extra[0:512]
+    assert w[156] == extra[156]
+    none: List[Record] = []
+    assert numberAt(w, 124, 12) == Some(len(said))
+    assert numberAt(w, 148, 8) == Some(sumTo(w, 0, 512))
+    assert w[512:512 + len(said)] == said
+    assert none + rs == rs

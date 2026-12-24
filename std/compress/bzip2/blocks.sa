@@ -1,0 +1,365 @@
+# One block: what it holds, its codes and its symbols.
+
+use std.math.bits
+use std.slices
+
+fn bytesFast(s: Bytes, at: int) -> r: Result[Read[Bytes], Problem]:
+    require 0 <= at <= 8 * len(s) and len(s) < 0x1000000000000
+    ensure r == bytesOf(s, at)
+    ensure r is Err or at < r.value.next <= 8 * len(s) and len(r.value.value) <= 256
+    if at + 16 > 8 * len(s):
+        return Err(Cut)
+    mut rows = 0
+    for i in range(16):
+        invariant rows == ones(s, at, i) and 0 <= rows <= i
+        rows += one(s, at + i)
+    end = at + 16 + 16 * rows
+    if end > 8 * len(s):
+        return Err(Cut)
+    mut known: Bytes = []
+    mut before = 0
+    for row in range(16):
+        invariant before == ones(s, at, row) and 0 <= before <= row
+        invariant len(known) <= 16 * row
+        invariant known == [c for c in range(16 * row) if has(s, at, c)]
+        proof:
+            onesGrow(s, at, row + 1, 16)
+        here = one(s, at + row)
+        for j in range(16):
+            invariant len(known) <= 16 * row + j
+            invariant known == [c for c in range(16 * row + j) if has(s, at, c)]
+            c = 16 * row + j
+            proof:
+                assert c // 16 == row and c % 16 == j
+                assert [d for d in range(c + 1) if has(s, at, d)]
+                    == (
+                        [d for d in range(c) if has(s, at, d)] + [c]
+                            if has(s, at, c)
+                            else [d for d in range(c) if has(s, at, d)]
+                    )
+            if here == 1:
+                if one(s, at + 16 + 16 * before + j) == 1:
+                    assert has(s, at, c)
+                    known.push(c)
+                else:
+                    assert not has(s, at, c)
+            else:
+                assert not has(s, at, c)
+        before += here
+    assert known == [c for c in range(256) if has(s, at, c)]
+    return Ok(Read(known, end))
+
+proof onesGrow(s: Bytes, at: int, a: int, b: int):
+    require 0 <= a <= b
+    ensure ones(s, at, a) <= ones(s, at, b)
+    decreases b - a
+    if a < b:
+        onesGrow(s, at, a, b - 1)
+
+fn choicesFast(
+    s: Bytes, at0: int, codes0: List[int], n: int
+) -> r: Result[Read[List[int]], Problem]:
+    require 0 <= at0 <= 8 * len(s) and len(s) < 0x1000000000000
+    require 0 <= len(codes0) <= 6 and 0 <= n <= 40000
+    ensure r == choices(s, at0, codes0, n)
+    ensure r is Err or at0 <= r.value.next <= 8 * len(s) and len(r.value.value) == n
+    mut codes: List[int] = []
+    for i in range(len(codes0)):
+        invariant codes == codes0[:i]
+        codes.push(codes0[i])
+    assert codes == codes0
+    mut at = at0
+    mut out: List[int] = []
+    for i in range(n):
+        invariant at0 <= at <= 8 * len(s) and len(out) == i and len(codes) == len(codes0)
+        invariant choices(s, at0, codes0, n) == after(out, choices(s, at, codes, n - i))
+        match rowFast(s, at, len(codes)):
+            case Err(why):
+                return Err(why)
+            case Ok(k):
+                if k.value < 0 or k.value >= len(codes):
+                    return Err(Bad)
+                proof:
+                    before = codes
+                    outBefore = out
+                    afterStep(
+                        outBefore,
+                        toFront(before, k.value)[0],
+                        choices(s, k.next, toFront(before, k.value), n - i - 1)
+                    )
+                c = codes[k.value]
+                mut j = k.value
+                while j > 0:
+                    invariant 0 <= j <= k.value and len(codes) == len(before)
+                    invariant all(
+                        codes[m] == (before[m - 1] if j < m <= k.value else before[m])
+                        for m in range(len(before))
+                    )
+                    decreases j
+                    codes[j] = codes[j - 1]
+                    j -= 1
+                codes[0] = c
+                proof:
+                    frontIs(before, k.value, codes)
+                out.push(c)
+                at = k.next
+    assert choices(s, at, codes, 0) == Ok(Read([], at))
+    assert out + [] == out
+    return Ok(Read(out, at))
+
+# A list that was read in part: what was read comes ahead of what is still to be read.
+fn after[T](pre: List[T], r: Result[Read[List[T]], Problem]) -> Result[Read[List[T]], Problem]:
+    match r:
+        case Ok(v):
+            return Ok(Read(pre + v.value, v.next))
+        case Err(why):
+            return Err(why)
+
+fn rowFast(s: Bytes, at: int, most: int) -> r: Result[Read[int], Problem]:
+    require 0 <= at <= 8 * len(s) and len(s) < 0x1000000000000 and 0 <= most <= 6
+    ensure r == row(s, at, most)
+    ensure r is Err or at < r.value.next <= 8 * len(s)
+    mut k = 0
+    while true:
+        invariant 0 <= k <= most and at + k <= 8 * len(s)
+        invariant row(s, at, most) == more(row(s, at + k, most - k), k)
+        decreases most - k
+        if most - k <= 0:
+            return Err(Bad)
+        if at + k >= 8 * len(s):
+            return Err(Cut)
+        if one(s, at + k) == 0:
+            return Ok(Read(k, at + k + 1))
+        k += 1
+
+# What row gives when k bits of 1 stood before.
+fn more(r: Result[Read[int], Problem], k: int) -> Result[Read[int], Problem]:
+    match r:
+        case Ok(v):
+            return Ok(Read(v.value + k, v.next))
+        case Err(why):
+            return Err(why)
+
+proof afterStep[T](pre: List[T], x: T, r: Result[Read[List[T]], Problem]):
+    ensure after(pre, after([x], r)) == after(pre + [x], r)
+    match r:
+        case Ok(v):
+            assert pre + ([x] + v.value) == pre + [x] + v.value
+        case Err(why):
+            pass
+
+proof frontIs[T](before: List[T], k: int, now: List[T]):
+    require 0 <= k < len(before) and len(now) == len(before) and now[0] == before[k]
+    require all(
+        now[m] == (before[m - 1] if 0 < m <= k else before[m]) for m in range(1, len(before))
+    )
+    ensure now == toFront(before, k)
+    want = toFront(before, k)
+    assert len(want) == len(before)
+    assert all(now[m] == want[m] for m in range(len(before)))
+
+fn codesFast(s: Bytes, at0: int, symbols: int, n: int) -> r: Result[Read[List[List[int]]], Problem]:
+    require 0 <= at0 <= 8 * len(s) and len(s) < 0x1000000000000
+    require 0 <= symbols <= 1000 and 0 <= n <= 6
+    ensure r == codesFrom(s, at0, symbols, n)
+    ensure r is Err or at0 <= r.value.next <= 8 * len(s) and len(r.value.value) == n
+    ensure r is Err or all(len(r.value.value[k]) == symbols for k in range(n))
+    mut at = at0
+    mut out: List[List[int]] = []
+    for i in range(n):
+        invariant at0 <= at <= 8 * len(s) and len(out) == i
+        invariant all(len(out[k]) == symbols for k in range(i))
+        invariant codesFrom(s, at0, symbols, n) == after(out, codesFrom(s, at, symbols, n - i))
+        if at + 5 > 8 * len(s):
+            return Err(Cut)
+        match sizesFast(s, at + 5, number(s, at, 5), symbols):
+            case Err(why):
+                return Err(why)
+            case Ok(v):
+                if not isCodeFast(v.value):
+                    return Err(Bad)
+                sizes = v.value.clone()
+                proof:
+                    afterStep(out, sizes, codesFrom(s, v.next, symbols, n - i - 1))
+                out.push(sizes)
+                at = v.next
+    assert codesFrom(s, at, symbols, 0) == Ok(Read([], at))
+    assert out + [] == out
+    return Ok(Read(out, at))
+
+fn sizesFast(s: Bytes, at0: int, size0: int, n: int) -> r: Result[Read[List[int]], Problem]:
+    require 0 <= at0 <= 8 * len(s) and len(s) < 0x1000000000000 and 0 <= n <= 1000
+    ensure r == sizesFrom(s, at0, size0, n)
+    ensure r is Err or at0 <= r.value.next <= 8 * len(s) and len(r.value.value) == n
+    mut at = at0
+    mut size = size0
+    mut out: List[int] = []
+    for i in range(n):
+        invariant at0 <= at <= 8 * len(s) and len(out) == i
+        invariant sizesFrom(s, at0, size0, n) == after(out, sizesFrom(s, at, size, n - i))
+        match sizeFast(s, at, size):
+            case Err(why):
+                return Err(why)
+            case Ok(v):
+                proof:
+                    afterStep(out, v.value, sizesFrom(s, v.next, v.value, n - i - 1))
+                out.push(v.value)
+                size = v.value
+                at = v.next
+    assert sizesFrom(s, at, size, 0) == Ok(Read([], at))
+    assert out + [] == out
+    return Ok(Read(out, at))
+
+fn sizeFast(s: Bytes, at0: int, size0: int) -> r: Result[Read[int], Problem]:
+    require 0 <= at0 <= 8 * len(s) and len(s) < 0x1000000000000
+    ensure r == sizeFrom(s, at0, size0)
+    ensure r is Err or at0 < r.value.next <= 8 * len(s) and 1 <= r.value.value <= longest
+    mut at = at0
+    mut size = size0
+    while true:
+        invariant at0 <= at <= 8 * len(s)
+        invariant sizeFrom(s, at, size) == sizeFrom(s, at0, size0)
+        decreases 8 * len(s) - at
+        if size < 1 or size > longest:
+            return Err(Bad)
+        if at >= 8 * len(s):
+            return Err(Cut)
+        if one(s, at) == 0:
+            return Ok(Read(size, at + 1))
+        if at + 1 >= 8 * len(s):
+            return Err(Cut)
+        size = size - 1 if one(s, at + 1) == 1 else size + 1
+        at += 2
+
+fn isCodeFast(sizes: List[int]) -> b: bool:
+    require len(sizes) <= 1000
+    ensure b == isCode(sizes)
+    mut spare = 1
+    assert left(sizes, 0) == Some(1)
+    for size in range(1, longest + 1):
+        invariant left(sizes, size - 1) == Some(spare) and 0 <= spare <= bits.two(size - 1)
+        mut many = 0
+        for i in range(len(sizes)):
+            invariant many == slices.count(sizes[:i], size) and 0 <= many <= i
+            proof:
+                assert sizes[:i + 1] == sizes[:i] + [sizes[i]]
+                slices.countAppend(sizes[:i], [sizes[i]], size)
+                slices.countSingle(sizes[i], size)
+            if sizes[i] == size:
+                many += 1
+        proof:
+            assert sizes[:len(sizes)] == sizes
+            assert bits.two(size) == 2 * bits.two(size - 1)
+            bits.twoFits(size)
+        spare = 2 * spare - many
+        if spare < 0:
+            assert left(sizes, size) == None
+            proof:
+                noneStays(sizes, size, longest)
+            return false
+    return true
+
+proof noneStays(sizes: List[int], a: int, b: int):
+    require 0 <= a <= b and left(sizes, a) == None
+    ensure left(sizes, b) == None
+    decreases b - a
+    if a < b:
+        noneStays(sizes, a, b - 1)
+
+fn sortedFast(
+    s: Bytes,
+    at0: int,
+    sizes: List[List[int]],
+    codes: List[Code],
+    picks: List[int],
+    end: int,
+    take known0: Bytes,
+    most: int
+) -> r: Result[Read[Bytes], Problem]:
+    require 0 <= at0 <= 8 * len(s) and len(s) < 0x1000000000000
+    require len(sizes) <= 6 and len(codes) == len(sizes) and len(picks) <= 40000
+    require all(len(sizes[k]) <= 1000 and codeOf(codes[k], sizes[k]) for k in range(len(sizes)))
+    require len(known0) <= 256 and 0 <= most <= 900000
+    ensure r == sorted(s, at0, sizes, picks, end, 0, State("", old(known0), 1), most)
+    ensure r is Err or at0 <= r.value.next <= 8 * len(s) and len(r.value.value) <= most
+    mut known = known0
+    mut out: Bytes = []
+    out.reserve(most)
+    mut place = 1
+    mut at = at0
+    mut n = 0
+    while true:
+        invariant at0 <= at <= 8 * len(s) and len(known) == len(old(known0))
+        invariant len(out) <= most and 1 <= place <= 2000000 and 0 <= n <= 50 * len(picks)
+        invariant sorted(s, at0, sizes, picks, end, 0, State("", old(known0), 1), most)
+            == sorted(s, at, sizes, picks, end, n, State(out, known, place), most)
+        decreases 50 * len(picks) - n
+        group = n // 50
+        if group >= len(picks):
+            return Err(Bad)
+        k = picks[group]
+        if k < 0 or k >= len(sizes):
+            return Err(Bad)
+        match symbolAt(sizes[k], codes[k], s, at):
+            case Err(why):
+                return Err(why)
+            case Ok(found):
+                symbol = found.value
+                if symbol == end:
+                    return Ok(Read(out, found.next))
+                proof:
+                    before = State(out, known, place)
+                if symbol <= 1:
+                    count = place * (symbol + 1)
+                    if count > most - len(out) or len(known) == 0:
+                        assert applied(before, symbol, most) == None
+                        return Err(Bad)
+                    fill(mut out, known[0], count)
+                    place = 2 * place
+                    assert applied(before, symbol, most) == Some(State(out, known, place))
+                else:
+                    if symbol - 1 >= len(known) or len(out) >= most:
+                        assert applied(before, symbol, most) == None
+                        return Err(Bad)
+                    i = symbol - 1
+                    c = known[i]
+                    mut j = i
+                    while j >= 4:
+                        invariant 0 <= j <= i and len(known) == len(before.known)
+                        invariant all(
+                            known[m] == (before.known[m - 1] if j < m <= i else before.known[m])
+                            for m in range(len(known))
+                        )
+                        decreases j
+                        known[j] = known[j - 1]
+                        known[j - 1] = known[j - 2]
+                        known[j - 2] = known[j - 3]
+                        known[j - 3] = known[j - 4]
+                        j -= 4
+                    while j > 0:
+                        invariant 0 <= j <= i and len(known) == len(before.known)
+                        invariant all(
+                            known[m] == (before.known[m - 1] if j < m <= i else before.known[m])
+                            for m in range(len(known))
+                        )
+                        decreases j
+                        known[j] = known[j - 1]
+                        j -= 1
+                    known[0] = c
+                    proof:
+                        frontIs(before.known, i, known)
+                    out.push(c)
+                    place = 1
+                    assert applied(before, symbol, most) == Some(State(out, known, place))
+                at = found.next
+                n += 1
+
+# Adds c to out, n times.
+fn fill(mut out: Bytes, c: int, n: int):
+    require 0 <= c < 256 and 0 <= n <= 2000000 and len(out) < 0x1000000000000
+    ensure out == old(out) + repeated(c, n)
+    for i in range(n):
+        invariant out == old(out) + repeated(c, i) and len(out) == len(old(out)) + i
+        proof:
+            assert repeated(c, i + 1) == repeated(c, i) + [c]
+        out.push(c)

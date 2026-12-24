@@ -1,0 +1,228 @@
+# An archive as a tree, of which only the heads are read ahead of time.
+
+use std.errors
+use std.internal.trees
+use std.io
+use std.io.fs
+use std.map
+use std.path
+
+struct Archive[R: io.ReaderAt]:
+    from: R
+    inside: trees.Index
+
+    invariant all(isReadable(p) for p in self.inside.places)
+
+    impl info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        match self.inside.find(path):
+            case Some(i):
+                found = self.inside.places[i].info.clone()
+                proof:
+                    assert self.inside.places[i] in self.inside.places
+                return Ok(found)
+            case None:
+                return Err(errors.NotFound)
+
+    impl list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        match self.inside.find(path):
+            case Some(i):
+                if not self.inside.places[i].info.kind is Directory:
+                    return Err(errors.NotDirectory)
+                proof:
+                    assert self.inside.places[i] in self.inside.places
+                    assert fs.isPath(path)
+                    trees.listsNames(self.inside, path)
+                return Ok(self.inside.list(path))
+            case None:
+                return Err(errors.NotFound)
+
+    impl read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
+        match self.inside.find(path):
+            case Some(i):
+                proof:
+                    assert self.inside.places[i] in self.inside.places
+                    assert isReadable(self.inside.places[i])
+                    assert fs.isPath(self.inside.places[i].path)
+                match self.inside.places[i].info.kind:
+                    case File:
+                        length = self.inside.places[i].info.length
+                        mut out: Bytes = []
+                        n = try fillAt(self.from, mut out, length, self.inside.places[i].at)
+                        if n < length:
+                            return Err(errors.Cut)
+                        return Ok(out)
+                    case Directory:
+                        return Err(errors.IsDirectory)
+                    case Link:
+                        return Err(errors.Invalid)
+                    case Special:
+                        return Err(errors.Invalid)
+            case None:
+                return Err(errors.NotFound)
+
+# What can be read of a file lies where its numbers can be added.
+fn isReadable(p: trees.Place) -> bool:
+    return not p.info.kind is fs.File or 0 <= p.at < limit and 0 <= p.info.length < limit
+
+# Reads n bytes from start on, or fewer where the end comes first. The result is
+# how many.
+fn fillAt[R: io.ReaderAt](
+    from: R, mut into: Bytes, n: int, start: int
+) -> Result[int, errors.Problem]:
+    require 0 <= n < limit and 0 <= start < 2 * limit
+    ensure result is Err or 0 <= result.value <= n and len(into) == len(old(into)) + result.value
+    ensure result is Ok or errors.possible(result.why)
+    mut done = 0
+    while done < n:
+        invariant 0 <= done <= n and len(into) == len(old(into)) + done
+        decreases n - done
+        k = try from.readAt(mut into, n - done, start + done)
+        if k == 0:
+            break
+        done += k
+    return Ok(done)
+
+impl open[R: io.ReaderAt](take from: R) -> Result[Archive[R], errors.Problem]:
+    total = try from.length()
+    if total >= limit:
+        return Err(errors.Garbled)
+    mut places: List[trees.Place] = []
+    # Where in places the last member of a path is, for hard links.
+    mut seen: map.Map[Bytes, int] = map.Map[Bytes, int].new()
+    mut at = 0
+    while at < total:
+        invariant 0 <= at <= total
+        invariant all(isSoundPlace(p) for p in places)
+        invariant all(0 <= e.value < len(places) for e in seen.entries())
+        decreases total - at
+        found = try headFrom(from, at)
+        match found:
+            case Some(one):
+                used = one.start + rounded(one.length)
+                if used > total - at:
+                    return Err(errors.Cut)
+                keepMember(mut places, mut seen, one.header, one.length, at + one.start)
+                at += used
+            case None:
+                break
+    inside = trees.index(places)
+    proof:
+        assert all(isReadable(p) for p in inside.places):
+            indexed(places, p)
+    return Ok(Archive(from, inside))
+
+fn isSoundPlace(p: trees.Place) -> bool:
+    return fs.isPath(p.path) and 0 <= p.info.length and isReadable(p)
+
+# The head at a place of the archive, with the data ahead of it left where they
+# are. Its numbers count from that place.
+fn headFrom[R: io.ReaderAt](from: R, at: int) -> Result[Option[Head], errors.Problem]:
+    require 0 <= at < limit
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err
+        or result.value is None
+        or 0 < result.value.value.start <= mostHeads + 512
+            and 0 <= result.value.value.length < limit
+    mut got: Bytes = []
+    while true:
+        invariant len(got) <= mostHeads
+        decreases mostHeads - len(got)
+        n = try fillAt(from, mut got, 512, at + len(got))
+        if n == 0 and len(got) == 0:
+            return Ok(None)
+        if n < 512:
+            return Err(errors.Cut)
+        match aheadOf(got, len(got) - 512):
+            case Whole:
+                break
+            case Excess:
+                return Err(errors.Garbled)
+            case Ahead(size):
+                more = try fillAt(from, mut got, size, at + len(got))
+                if more < size:
+                    return Err(errors.Cut)
+    match headAt(got, 0):
+        case Ok(found):
+            return Ok(found)
+        case Err(why):
+            return Err(systemProblem(why))
+
+# Adds what a member puts into the tree, if it stays within the archive. The
+# data of the member are length bytes from start on.
+fn keepMember(
+    mut places: List[trees.Place],
+    mut seen: map.Map[Bytes, int],
+    header: Header,
+    length: int,
+    start: int
+):
+    require 0 <= length < limit and 0 <= start < limit
+    require all(isSoundPlace(p) for p in places)
+    require all(0 <= e.value < len(places) for e in seen)
+    ensure all(isSoundPlace(p) for p in places)
+    ensure all(0 <= e.value < len(places) for e in seen)
+    if path.isAbs(header.name):
+        return
+    match trees.placeOf(header.name):
+        case Some(here):
+            proof:
+                trees.placesArePaths(header.name)
+            mut info = fs.Info(fs.Directory, 0, header.changed, header.permissions)
+            mut where = -1
+            match header.kind:
+                case File:
+                    info = fs.Info(fs.File, length, header.changed, header.permissions)
+                    where = start
+                case Directory:
+                    pass
+                case Symlink(to):
+                    info = fs.Info(fs.Link, len(to), header.changed, header.permissions)
+                case Special:
+                    info = fs.Info(fs.Special, 0, header.changed, header.permissions)
+                case Link(to):
+                    if path.isAbs(to):
+                        return
+                    match trees.placeOf(to):
+                        case Some(there):
+                            i = seen.get(there, -1)
+                            if i < 0:
+                                return
+                            proof:
+                                assert places[i] in places
+                            if places[i].info.kind is Directory:
+                                return
+                            info = places[i].info.clone()
+                            where = places[i].at
+                        case None:
+                            return
+            # The whole tree cannot be anything but a directory.
+            if here == "." and not info.kind is Directory:
+                return
+            seen.put(here.clone(), len(places))
+            places.push(trees.Place(here, info, where))
+        case None:
+            pass
+
+# Every place of an index is one that it was made from, or a directory that
+# nobody named.
+proof indexed(places: List[trees.Place], p: trees.Place):
+    require all(isSoundPlace(q) for q in places)
+    require p
+        == (
+            trees.last(places, p.path, len(places)).value
+                if trees.last(places, p.path, len(places)) is Some
+                else trees.unnamed(p.path)
+        )
+    ensure isReadable(p)
+    if trees.last(places, p.path, len(places)) is Some:
+        lastAmong(places, p.path, len(places))
+
+proof lastAmong(places: List[trees.Place], p: Bytes, n: int):
+    require 0 <= n <= len(places) and trees.last(places, p, n) is Some
+    ensure trees.last(places, p, n).value in places
+    decreases n
+    assert n > 0
+    if places[n - 1].path == p:
+        assert places[n - 1] in places
+    else:
+        lastAmong(places, p, n - 1)

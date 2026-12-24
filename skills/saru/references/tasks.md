@@ -85,13 +85,14 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
 | `inbox.receive()` | `Some(x)`, or `None` when the channel is empty and nobody can send any more |
 | `for x in inbox:` | receives until that `None` |
 | `out.send(x, ms)`, `inbox.receive(ms)` | a `Result` that waits so many milliseconds at most, and is `Err(TimedOut)` after that. With 0 it does not wait |
+| `out.twin()`, `inbox.twin()` | the same end for another owner, such as a value that outlives the call. That side is closed when all of them are given up |
 | `out.close()`, `inbox.close()` | gives up an end that a variable owns |
 
 `Closed` and `TimedOut` are cases of `Problem` in `std.errors`.
 
 An end that is lent to a task belongs to that task as well until it is done. So the owner may close its end, or give it away with `take`, while tasks still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its tasks. This is why `pool` closes `out` and `done` as soon as the tasks have them: `count` would otherwise wait for messages that `pool` itself could still send.
 
-Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no task and no `Receiver`. It can hold a `Sender`, for the answer. A task cannot give an end as its result. An end cannot be copied or compared, and `spec.sa` says nothing of channels.
+Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no task and no `Receiver`. It can hold a `Sender`, for the answer. A task cannot give an end as its result. What holds an end cannot be cloned or compared, and `spec.sa` says nothing of channels.
 
 ### What is known of a message
 

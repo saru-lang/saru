@@ -68,7 +68,12 @@ const runtimeSize = 1 << 15
 // Program compiles the code that runs a fn as a command: it reads the
 // arguments, checks the precondition, calls the fn and prints the result.
 func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, processor func(*Compiler, []*ir.Func) Processor) (*Image, error) {
-	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target)
+	// What a function is made of takes far more memory before it is optimized.
+	var wg sync.WaitGroup
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, func(f *ir.Func) {
+		wg.Go(func() { ir.Optimize(f, traits.Limits) })
+	})
+	wg.Wait()
 	if err != nil {
 		return nil, err
 	}
@@ -77,12 +82,9 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		Linux:  o.Target != core.MacOS, Tidy: o.CheckMemory, profiled: o.Profile, funcs: map[string]*ir.Func{},
 		harms: map[string]Regs{}, busy: map[string]bool{}, room: map[string]int{}, texts: map[string]string{},
 	}
-	var wg sync.WaitGroup
 	for _, f := range funcs {
-		wg.Go(func() { ir.Optimize(f, traits.Limits) })
 		c.funcs[f.Name] = f
 	}
-	wg.Wait()
 	c.heeds = c.uses(setSignals)
 	c.Tasked = c.funcs["~tasks.begin"] != nil
 	// A channel brings the scheduler, and so its threads, even if nothing is started.
@@ -91,7 +93,6 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	c.start()
 	for _, f := range funcs {
 		c.function(f)
-		c.Settle(0)
 	}
 	size := runtimeSize
 	for _, s := range c.order {
@@ -240,14 +241,14 @@ func (c *Compiler) function(f *ir.Func) {
 		c.late[i]() // which may add more
 	}
 	c.late = nil
+	c.Settle(0)
 }
 
 // Listing shows the code of a program before it becomes instructions.
 func Listing(prog *core.Program, entry *core.Fn, limits ir.Limits) (string, error) {
-	funcs, err := ir.Compile(prog, entry, false, core.MacOS)
+	funcs, err := ir.Compile(prog, entry, false, core.MacOS, func(f *ir.Func) { ir.Optimize(f, limits) })
 	out := ""
 	for _, f := range funcs {
-		ir.Optimize(f, limits)
 		out += f.String() + "\n"
 	}
 	return out, err

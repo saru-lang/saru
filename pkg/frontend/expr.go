@@ -365,6 +365,8 @@ func (p *parser) primary() *core.Expr {
 		e := node(core.Num, t.pos)
 		if hex, ok := strings.CutPrefix(t.text, "0x"); ok {
 			e.Num, _ = new(big.Int).SetString(hex, 16)
+		} else if octal, ok := strings.CutPrefix(t.text, "0o"); ok {
+			e.Num, _ = new(big.Int).SetString(octal, 8)
 		} else {
 			e.Num, _ = new(big.Int).SetString(t.text, 10)
 		}
@@ -438,9 +440,12 @@ func (p *parser) primary() *core.Expr {
 		return named(core.Math, name, p.args()...)
 	case "all", "any":
 		return p.quantifier(t)
-	case "sum", "size", "set", "hash": // are names everywhere else
+	case "sum", "size", "set", "hash", "embed": // are names everywhere else
 		if !p.is("(") || p.peek().newline {
 			break
+		}
+		if t.text == "embed" {
+			return p.embed(t)
 		}
 		if t.text == "sum" {
 			return p.quantifier(t)

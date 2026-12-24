@@ -27,7 +27,9 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		return nil
 	}
 	end := e.Args[0].Args[0]
-	g.place(st, end)
+	if same := g.place(st, end).term; e.Name == "twin" {
+		return same
+	}
 	at := 1
 	if end.Type.Kind == core.Sender {
 		g.run(st, e.Args[1])

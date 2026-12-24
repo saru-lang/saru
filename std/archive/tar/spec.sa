@@ -1,0 +1,329 @@
+# Archives of files as tar makes them, after POSIX (ustar and pax) and with the
+# long names and large numbers of GNU tar. An archive is a series of members,
+# each with a head and then its data, in blocks of 512 bytes. Compression comes
+# on top, as with compress/gzip for a ".tar.gz".
+
+use std.errors
+use std.internal.trees
+use std.io
+use std.io.fs
+use std.strconv
+use std.strings
+
+type Kind = File
+    | Directory
+    | Symlink(to: Bytes)
+    | Link(to: Bytes)  # one more name of an earlier member
+    | Special  # a device or a pipe
+
+# changed is in milliseconds since 1970. owner and team are the names that go
+# with the numbers user and group, or "".
+type Header(name: Bytes, kind: Kind, permissions: int, changed: int, user: int, group: int, owner: Bytes, team: Bytes)
+
+# What stands before the data of a member. The data are length bytes from start
+# on, and next is where another head begins.
+type Head(header: Header, length: int, start: int, next: int)
+
+type Problem = Cut  # the archive ends too early
+    | Bad  # it is no archive, or a damaged one
+    | Sparse  # a file with holes, which GNU tar writes in ways of its own
+
+# What is larger does not count as an archive.
+const limit = 0x10000000000000
+
+# The first of n bytes from at on up to one that is zero.
+private fn textAt(s: Bytes, at: int, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or at < 0 or at >= len(s) or s[at] == 0:
+        return ""
+    return [s[at]] + textAt(s, at + 1, n - 1)
+
+# A number is written in digits to the base 8 with spaces or zeros around them,
+# or, if the first bit is set, as the bits that follow.
+private fn numberAt(s: Bytes, at: int, n: int) -> Option[int]:
+    require 0 <= at and 0 < n and at + n <= len(s)
+    if s[at] >= 128:
+        x = bitsAt(s, at, n) - (0 if s[at] < 192 else (1 << 8 * n - 1))
+        return Some(x) if -limit < x < limit else None
+    return octal(strings.trim(textAt(s, blanksEnd(s, at, at + n), at + n - blanksEnd(s, at, at + n)), " "))
+
+private fn blanksEnd(s: Bytes, at: int, end: int) -> r: int:
+    decreases end - at
+    ensure at <= r and (r <= end or r == at)
+    return blanksEnd(s, at + 1, end) if 0 <= at < end and at < len(s) and (s[at] == ' ' or s[at] == 0) else at
+
+# The number of n bytes without the first bit.
+private fn bitsAt(s: Bytes, at: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return s[at] % 128 if n == 1 else 256 * bitsAt(s, at, n - 1) + s[at + n - 1]
+
+private fn octal(s: Bytes) -> Option[int]:
+    decreases len(s)
+    if len(s) == 0:
+        return Some(0)
+    n = len(s) - 1
+    before = try octal(s[:n])
+    x = 8 * before + s[n] - '0'
+    return Some(x) if '0' <= s[n] <= '7' and x < limit else None
+
+# The sum of the bytes of a block, of which those that hold the sum count as
+# spaces.
+private fn sumTo(s: Bytes, at: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return sumTo(s, at, n - 1) + (' ' if 148 < n <= 156 else s[at + n - 1])
+
+private fn isEmpty(s: Bytes, at: int) -> bool:
+    return all(c == 0 for c in s[at:at + 512])
+
+private fn padded(length: int) -> int:
+    return (length + 511) // 512 * 512
+
+# What a head ahead of that of a member says about it. The keys are those of
+# pax, such as "path", and a later record replaces an earlier one.
+private type Record(key: Bytes, value: Bytes)
+
+# Each record is its own length, a space, the key, "=", the value and "\n".
+private fn records(s: Bytes) -> Result[List[Record], Problem]:
+    decreases len(s)
+    if s == "":
+        return Ok([])
+    space = strings.index(s, " ")
+    if space is None or space.value > 15 or not strconv.isNumber(s[:space.value]):
+        return Err(Bad)
+    n = strconv.number(s[:space.value])
+    if n <= space.value + 1 or n > len(s) or s[n - 1] != '\n':
+        return Err(Bad)
+    parts = strings.cut(s[space.value + 1:n - 1], "=")
+    if parts is None or parts.value.before == "":
+        return Err(Bad)
+    rest = try records(s[n:])
+    return Ok([Record(parts.value.before, parts.value.after)] + rest)
+
+# An empty value takes back what a record before it said.
+private fn valueOf(rs: List[Record], key: Bytes) -> Option[Bytes]:
+    decreases len(rs)
+    if len(rs) == 0:
+        return None
+    one = rs[len(rs) - 1]
+    if one.key == key:
+        return None if one.value == "" else Some(one.value)
+    return valueOf(rs[:len(rs) - 1], key)
+
+private fn textOf(rs: List[Record], key: Bytes, other: Bytes) -> Bytes:
+    x = valueOf(rs, key)
+    return x.value if x is Some else other
+
+private fn numberOf(rs: List[Record], key: Bytes, s: Bytes, at: int, n: int) -> Result[int, Problem]:
+    require 0 <= at and 0 < n and at + n <= len(s)
+    x = valueOf(rs, key)
+    if x is Some:
+        return Ok(strconv.number(x.value)) if len(x.value) <= 15 and strconv.isNumber(x.value) else Err(Bad)
+    y = numberAt(s, at, n)
+    return Ok(y.value) if y is Some else Err(Bad)
+
+# Seconds with places after a point, in milliseconds.
+private fn millisecondsOf(s: Bytes) -> Option[int]:
+    if strings.hasPrefix(s, "-"):
+        return Some(-(try positive(s[1:])))
+    return positive(s)
+
+private fn positive(s: Bytes) -> Option[int]:
+    cut = strings.cut(s, ".")
+    whole = cut.value.before if cut is Some else s
+    parts = cut.value.after if cut is Some else ""
+    if len(whole) > 12 or not strconv.isNumber(whole) or not all('0' <= c <= '9' for c in parts):
+        return None
+    return Some(1000 * strconv.number(whole) + strconv.number((parts + "000")[:3]))
+
+private fn changedOf(rs: List[Record], s: Bytes, at: int) -> Result[int, Problem]:
+    require 0 <= at and at + 12 <= len(s)
+    x = valueOf(rs, "mtime")
+    if x is Some:
+        ms = millisecondsOf(x.value)
+        return Ok(ms.value) if ms is Some else Err(Bad)
+    y = numberAt(s, at, 12)
+    return Ok(1000 * y.value) if y is Some and -limit < 1000 * y.value < limit else Err(Bad)
+
+private fn kindOf(flag: int, name: Bytes, to: Bytes) -> Kind:
+    if flag == '1':
+        return Link(to)
+    if flag == '2':
+        return Symlink(to)
+    if flag == '3' or flag == '4' or flag == '6':
+        return Special
+    # Before POSIX, a "/" at the end was all that told a directory from a file.
+    return Directory if flag == '5' or flag == 0 and strings.hasSuffix(name, "/") else File
+
+private fn headerAt(s: Bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
+    require 0 <= at and at + 512 <= len(s)
+    named = s[at + 257:at + 262] == "ustar"
+    before = textAt(s, at + 345, 155) if s[at + 257:at + 265] == "ustar\x0000" else ""
+    short = textAt(s, at, 100)
+    name = textOf(rs, "path", before + "/" + short if before != "" else short)
+    kind = kindOf(s[at + 156], name, textOf(rs, "linkpath", textAt(s, at + 157, 100)))
+    permissions = numberAt(s, at + 100, 8)
+    if permissions is None:
+        return Err(Bad)
+    user = try numberOf(rs, "uid", s, at + 108, 8)
+    group = try numberOf(rs, "gid", s, at + 116, 8)
+    changed = try changedOf(rs, s, at + 136)
+    owner = textOf(rs, "uname", textAt(s, at + 265, 32) if named else "")
+    team = textOf(rs, "gname", textAt(s, at + 297, 32) if named else "")
+    return Ok(Header(name, kind, permissions.value % 4096, changed, user, group, owner, team))
+
+# The head from at on, or None at the end of the archive, which is a block of
+# zeros or the end of s. The data need not be in s.
+fn headAt(s: Bytes, at: int) -> Result[Option[Head], Problem]:
+    require 0 <= at <= len(s) < limit
+    return headAfter(s, at, [])
+
+private fn headAfter(s: Bytes, at: int, rs: List[Record]) -> Result[Option[Head], Problem]:
+    require 0 <= at <= len(s) < limit
+    decreases len(s) - at
+    if at == len(s) and len(rs) == 0:
+        return Ok(None)
+    start = at + 512
+    if start > len(s):
+        return Err(Cut)
+    if all(c == 0 for c in s[at:start]):
+        return Ok(None)
+    if numberAt(s, at + 148, 8) != Some(sumTo(s, at, 512)):
+        return Err(Bad)
+    flag = s[at + 156]
+    if flag == 'S' or any(strings.hasPrefix(r.key, "GNU.sparse.") for r in rs):
+        return Err(Sparse)
+    if flag == 'x' or flag == 'g' or flag == 'L' or flag == 'K':
+        length = numberAt(s, at + 124, 12)
+        if length is None or length.value < 0:
+            return Err(Bad)
+        next = start + padded(length.value)
+        if next > len(s):
+            return Err(Cut)
+        # What "g" says of all that follows is a comment in practice.
+        if flag == 'g':
+            return headAfter(s, next, rs)
+        if flag == 'x':
+            more = try records(s[start:start + length.value])
+            return headAfter(s, next, rs + more)
+        text = textAt(s, start, length.value)
+        return headAfter(s, next, rs + [Record("path" if flag == 'L' else "linkpath", text)])
+    header = try headerAt(s, at, rs)
+    length = try numberOf(rs, "size", s, at + 124, 12)
+    if length < 0:
+        return Err(Bad)
+    if not header.kind is File:
+        return Ok(Some(Head(header, 0, start, start)))
+    return Ok(Some(Head(header, length, start, start + padded(length))))
+
+law headStaysWithin(s: Bytes, at: int) for headAt:
+    require 0 <= at <= len(s) < limit
+    ensure headAt(s, at) is Err or headAt(s, at).value is None or at < headAt(s, at).value.value.start <= len(s)
+        and 0 <= headAt(s, at).value.value.length < limit
+        and headAt(s, at).value.value.start <= headAt(s, at).value.value.next
+
+# Whether an archive can say this.
+fn isSound(h: Header) -> bool:
+    return isText(h.name) and h.name != "" and isText(h.owner) and isText(h.team) and leadsToText(h.kind)
+        and 0 <= h.permissions < 4096 and -1000000000000000 < h.changed < 1000000000000000
+        and 0 <= h.user < 1000000000000000 and 0 <= h.group < 1000000000000000
+
+private fn leadsToText(k: Kind) -> bool:
+    match k:
+        case Symlink(to):
+            return isText(to)
+        case Link(to):
+            return isText(to)
+        case _:
+            return true
+
+private fn isText(s: Bytes) -> bool:
+    return not 0 in s and len(s) < 1000000
+
+# The head of a member. It is one block, as every tar reads it, unless something
+# is too long or too large for that or the time is no whole second. Then blocks
+# for pax go ahead of it.
+fn head(h: Header, length: int) -> s: Bytes:
+    require isSound(h) and 0 <= length < limit and (h.kind is File or length == 0)
+    ensure headAt(s, 0) == Ok(Some(Head(h, length, len(s), len(s) + padded(length))))
+    ensure len(s) % 512 == 0 and len(s) < 0x10000000
+
+# A member with its data, which stand at the end but for the zeros that fill the
+# last block.
+fn member(h: Header, data: Bytes) -> s: Bytes:
+    require isSound(h) and len(data) < limit and (h.kind is File or data == "")
+    ensure 0 <= dataStart(s, len(data)) < 0x10000000
+    ensure headAt(s[:dataStart(s, len(data))], 0) == Ok(Some(Head(h, len(data), dataStart(s, len(data)), len(s))))
+    ensure s[dataStart(s, len(data)):dataStart(s, len(data)) + len(data)] == data
+
+private fn dataStart(s: Bytes, length: int) -> int:
+    return len(s) - padded(length)
+
+# What stands after the last member.
+fn ending() -> Bytes:
+    ensure len(result) == 1024 and all(c == 0 for c in result)
+
+# What is before the head of a member and after it makes no difference.
+law headsStandAnywhere(before: Bytes, s: Bytes, after: Bytes, h: Head):
+    require len(before) + len(s) + len(after) < limit
+    require headAt(s, 0) == Ok(Some(h)) and h.start == len(s)
+    ensure headAt(before + s + after, len(before))
+        == Ok(Some(Head(h.header, h.length, len(before) + h.start, len(before) + h.next)))
+
+# Reading and writing archives that need not fit into the memory. A damaged
+# archive gives errors.Garbled, and one with a Sparse file errors.Invalid.
+
+type Entry(header: Header, length: int)
+
+# Goes through an archive. After next, read gives the data of that member and
+# then its end.
+type Unpacking[R: io.Reader](from: R, left: int, padding: int) implements io.Reader:
+    invariant 0 <= self.left < limit and 0 <= self.padding < 512
+
+    fn new(from: R) -> Unpacking[R]:
+        ensure result == Unpacking(from, 0, 0)
+
+    # Passes over what is left of the last member. None is the end.
+    fn next(mut self) -> Result[Option[Entry], errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or result.value is None or self.left == result.value.value.length
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure self.left == old(self).left - (result.value if result is Ok else 0)
+
+# Makes an archive. After start, write takes the data of that member. More than
+# start was told gives errors.TooLong, and an end before that errors.Cut.
+type Packing[W: io.Writer](to: W, left: int, padding: int) implements io.Writer:
+    invariant 0 <= self.left < limit and 0 <= self.padding < 512
+
+    fn new(to: W) -> Packing[W]:
+        ensure result == Packing(to, 0, 0)
+
+    fn start(mut self, header: Header, length: int) -> Result[Nothing, errors.Problem]:
+        require isSound(header) and 0 <= length < limit and (header.kind is File or length == 0)
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.left == length
+
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Err or self.left == old(self).left - len(data)
+
+    # Writes the end of the archive.
+    fn finish(mut self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+# An archive as a tree. A hard link is the file that it stands for. read fails
+# with errors.Invalid for a symbolic link, which info does not follow either.
+type Archive[R: io.ReaderAt](from: R, inside: trees.Index) implements fs.Tree:
+    fn info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        ensure result is Err or any(p.path == path and p.info == result.value for p in self.inside.places)
+
+    fn list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        ensure result is Err or result.value == self.inside.list(path)
+
+# Reads the heads. Members whose names lead out of the archive are left out.
+fn open[R: io.ReaderAt](from: R) -> Result[Archive[R], errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.from == from

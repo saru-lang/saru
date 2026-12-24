@@ -58,10 +58,12 @@ type T =
     | A
     | B(x: int,)
 const a = 0xFF
+const d = 0o644
 const b = 007
 const c = 0
 `, `
 const a = 0xff
+const d = 0o644
 const b = 7
 const c = 0
 

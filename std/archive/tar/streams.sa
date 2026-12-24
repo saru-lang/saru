@@ -1,0 +1,173 @@
+# Going through an archive and making one, a piece at a time.
+
+use std.errors
+use std.io
+
+# The most that the head of a member may take, with all that stands ahead of it.
+const mostHeads = 0x100000
+
+# How much of what is passed over is read at once.
+const passed = 0x8000
+
+struct Unpacking[R: io.Reader]:
+    from: R
+    left: int
+    padding: int
+
+    impl new(take from: R) -> Unpacking[R]:
+        return Unpacking(from, 0, 0)
+
+    impl next(mut self) -> Result[Option[Entry], errors.Problem]:
+        mut unused: Bytes = []
+        while self.left > 0:
+            invariant 0 <= self.left < limit and 0 <= self.padding < 512
+            decreases self.left
+            most = self.left if self.left < passed else passed
+            n = try self.from.read(mut unused, most)
+            if n == 0:
+                return Err(errors.Cut)
+            self.left -= n
+            unused.clear()
+        if self.padding > 0:
+            n = try fillFrom(mut self.from, mut unused, self.padding)
+            if n < self.padding:
+                return Err(errors.Cut)
+            self.padding = 0
+        mut got: Bytes = []
+        while true:
+            invariant len(got) <= mostHeads and self.left == 0 and self.padding == 0
+            decreases mostHeads - len(got)
+            n = try fillFrom(mut self.from, mut got, 512)
+            # An archive may end where a member does, without the blocks of zeros.
+            if n == 0 and len(got) == 0:
+                return Ok(None)
+            if n < 512:
+                return Err(errors.Cut)
+            match aheadOf(got, len(got) - 512):
+                case Whole:
+                    break
+                case Excess:
+                    return Err(errors.Garbled)
+                case Ahead(size):
+                    more = try fillFrom(mut self.from, mut got, size)
+                    if more < size:
+                        return Err(errors.Cut)
+        match headAt(got, 0):
+            case Ok(found):
+                match found:
+                    case Some(one):
+                        self.left = one.length
+                        self.padding = rounded(one.length) - one.length
+                        return Ok(Some(Entry(one.header.clone(), one.length)))
+                    case None:
+                        return Ok(None)
+            case Err(why):
+                return Err(systemProblem(why))
+
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        if self.left == 0:
+            return Ok(0)
+        wanted_ = most if most < self.left else self.left
+        n = try self.from.read(mut into, wanted_)
+        if n == 0:
+            return Err(errors.Cut)
+        self.left -= n
+        return Ok(n)
+
+# Reads n bytes, or fewer where the end comes first. The result is how many.
+fn fillFrom[R: io.Reader](mut from: R, mut into: Bytes, n: int) -> Result[int, errors.Problem]:
+    require 0 <= n <= mostHeads
+    ensure result is Err or 0 <= result.value <= n and len(into) == len(old(into)) + result.value
+    ensure result is Ok or errors.possible(result.why)
+    mut done = 0
+    while done < n:
+        invariant 0 <= done <= n and len(into) == len(old(into)) + done
+        decreases n - done
+        k = try from.read(mut into, n - done)
+        if k == 0:
+            break
+        done += k
+    return Ok(done)
+
+# Says from the block at the end of got what is still to be read. A block that
+# is damaged asks for nothing, so that headAt can say what is wrong with it.
+fn aheadOf(got: Bytes, at: int) -> r: Following:
+    require 0 <= at and at + 512 == len(got)
+    ensure not r is Ahead or 0 <= r.size and len(got) + r.size <= mostHeads
+    if zeroBlock(got, at):
+        return Whole
+    flag = got[at + 156]
+    if flag != 'x' and flag != 'g' and flag != 'L' and flag != 'K':
+        return Whole
+    sum = checksum(got, at)
+    match numberAt(got, at + 148, 8):
+        case Some(said):
+            if said != sum:
+                return Whole
+        case None:
+            return Whole
+    match numberAt(got, at + 124, 12):
+        case Some(length):
+            if length < 0:
+                return Whole
+            if length > mostHeads:
+                return Excess
+            size = rounded(length)
+            if len(got) > mostHeads - size:
+                return Excess
+            return Ahead(size)
+        case None:
+            return Whole
+
+fn systemProblem(why: Problem) -> r: errors.Problem:
+    ensure errors.possible(r)
+    match why:
+        case Cut:
+            return errors.Cut
+        case Bad:
+            return errors.Garbled
+        case Sparse:
+            return errors.Invalid
+
+struct Packing[W: io.Writer]:
+    to: W
+    left: int
+    padding: int
+
+    impl new(take to: W) -> Packing[W]:
+        return Packing(to, 0, 0)
+
+    impl start(mut self, header: Header, length: int) -> Result[Nothing, errors.Problem]:
+        if self.left > 0:
+            return Err(errors.Cut)
+        mut out: Bytes = []
+        zeros(mut out, self.padding)
+        one = head(header, length)
+        out.append(one)
+        try self.to.write(out)
+        self.left = length
+        self.padding = rounded(length) - length
+        return Ok
+
+    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        if len(data) > self.left:
+            return Err(errors.TooLong)
+        try self.to.write(data)
+        self.left -= len(data)
+        return Ok
+
+    impl finish(mut self) -> Result[Nothing, errors.Problem]:
+        if self.left > 0:
+            return Err(errors.Cut)
+        mut out: Bytes = []
+        zeros(mut out, self.padding)
+        last = ending()
+        out.append(last)
+        try self.to.write(out)
+        self.padding = 0
+        return Ok
+
+# What follows a block of a head.
+type Following = Whole  # nothing, so the head can be read
+    | Ahead(size: int)  # this much, and then another block
+    | Excess  # more than a head may take

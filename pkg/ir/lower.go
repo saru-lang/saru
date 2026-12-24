@@ -64,8 +64,9 @@ type frame struct {
 
 // Compile lowers entry and all it needs. Its command line is that of
 // ~main, which reads the arguments and prints the result. With tidy, the
-// program frees all memory before it ends.
-func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (funcs []*Func, err error) {
+// program frees all memory before it ends. Each function goes to made as soon as
+// all of its code is there.
+func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made func(*Func)) (funcs []*Func, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			u, ok := r.(Unsupported)
@@ -82,7 +83,15 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (func
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
 		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
 	}
+	told := 0
+	tell := func() {
+		for _, f := range c.funcs[told:] {
+			made(f)
+		}
+		told = len(c.funcs)
+	}
 	c.main(entry)
+	tell()
 	if c.graph.tasks {
 		c.function(prog.Fn(prog.Tasks + "begin"))
 		c.function(prog.Fn(prog.Tasks + "thread"))
@@ -91,6 +100,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string) (func
 		next := c.queue[0]
 		c.queue = c.queue[1:]
 		next()
+		tell()
 	}
 	return c.funcs, nil
 }
@@ -315,6 +325,10 @@ func (l *lowering) place(e *core.Expr) place {
 	switch e.Kind {
 	case core.Var:
 		return place{t: e.Type, vars: l.frame.vars[e.Name], frozen: l.frozen[e.Name]}
+	case core.Shown:
+		p := l.place(e.Args[0])
+		p.t = e.Type
+		return p
 	case core.Field:
 		p := l.place(e.Args[0])
 		words := l.shape(e.Args[0].Type).fields[e.Variant][e.Index]
@@ -358,7 +372,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 			return l.clone(&core.Type{Kind: core.Slice, Elem: &core.Type{Kind: core.U8}}, out, true)
 		}
 		return out
-	case core.Var, core.Field, core.Index:
+	case core.Var, core.Field, core.Index, core.Shown:
 		return l.get(l.place(e))
 	case core.Borrow:
 		vs := l.value(e.Args[0])
@@ -412,12 +426,12 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		return one(l.choice(func(yes, no *Block) { l.cond(e, yes, no) }))
 	case core.Cond:
-		return one(l.either(func(yes, no *Block) { l.cond(e.Args[0], yes, no) }, func(yes bool) *Value {
+		return l.eitherOf(l.words(e.Type), func(yes, no *Block) { l.cond(e.Args[0], yes, no) }, func(yes bool) []*Value {
 			if yes {
-				return l.value(e.Args[1])[0]
+				return l.value(e.Args[1])
 			}
-			return l.value(e.Args[2])[0]
-		}))
+			return l.value(e.Args[2])
+		})
 	case core.Make:
 		s := l.shape(e.Type)
 		out := make([]*Value, len(s.sizes))
@@ -544,17 +558,30 @@ func (l *lowering) choice(decide func(yes, no *Block)) *Value {
 
 // either gives one of two values, depending on where decide goes.
 func (l *lowering) either(decide func(yes, no *Block), give func(yes bool) *Value) *Value {
+	return l.eitherOf(1, decide, func(yes bool) []*Value { return []*Value{give(yes)} })[0]
+}
+
+// eitherOf is either for a value of n words.
+func (l *lowering) eitherOf(n int, decide func(yes, no *Block), give func(yes bool) []*Value) []*Value {
 	yes, no, end := l.block(), l.block(), l.block()
-	out := l.fresh(1)[0]
+	out := l.fresh(n)
+	set := func(vs []*Value) {
+		for i, x := range out {
+			l.write(x, vs[i])
+		}
+		l.jump(end)
+	}
 	decide(yes, no)
 	l.begin(yes)
-	l.write(out, give(true))
-	l.jump(end)
+	set(give(true))
 	l.begin(no)
-	l.write(out, give(false))
-	l.jump(end)
+	set(give(false))
 	l.begin(end)
-	return l.read(out)
+	vs := make([]*Value, n)
+	for i, x := range out {
+		vs[i] = l.read(x)
+	}
+	return vs
 }
 
 // simple gives the truth of a condition that needs no jump, or nil. Both sides
@@ -870,6 +897,14 @@ func (l *lowering) match(s *core.Stmt) {
 }
 
 func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
+
+// seen gives the type of what a view shows, and any other type as it is.
+func seen(t *core.Type) *core.Type {
+	if t.Kind == core.Lent {
+		return t.Elem
+	}
+	return t
+}
 
 // inline says whether a call of f is best replaced by its code.
 func (l *lowering) inline(f *core.Fn) bool {
@@ -1243,6 +1278,10 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
 		l.giveUp(t, l.value(e.Args[0])[0])
 		return nil
+	} else if t.IsEnd() && e.Name == "twin" {
+		end := l.value(e.Args[0])[0]
+		l.lend(t, end)
+		return []*Value{end}
 	} else if t.IsEnd() && e.Name != "replace" {
 		return l.talk(e)
 	}
@@ -1465,7 +1504,7 @@ func (l *lowering) drop(t *core.Type, v []*Value) { l.dropped(t, v, false) }
 // dropped frees what a value owns. With given, the ends of channels in it were
 // given up before.
 func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
-	given = given && l.prog.Ends(t)
+	given = given && l.prog.Ends(t) && !l.hasDrop(t)
 	switch {
 	case !l.prog.Owns(t):
 	case t.Kind == core.Task:
@@ -1479,7 +1518,9 @@ func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
 	case l.prog.Type(t.Name).Struct:
 		if d := l.prog.Type(t.Name); d.Drop != "" {
-			l.invoke(l.prog.Fn(d.Drop), [][]*Value{v})
+			if _, left := l.invoke(l.prog.Fn(d.Drop), [][]*Value{v}); left[0] != nil {
+				v = left[0]
+			}
 		}
 		l.dropFields(t, 0, v, given)
 	default:
@@ -1488,6 +1529,12 @@ func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
 			return nil
 		}, v...)
 	}
+}
+
+// hasDrop says that t is a struct with a method for its end, which may still use
+// all that is in it.
+func (l *lowering) hasDrop(t *core.Type) bool {
+	return t.Kind == core.Named && l.prog.Type(t.Name).Drop != ""
 }
 
 func dropping(what string, given bool) string {
@@ -1567,7 +1614,7 @@ func (l *lowering) flat(t *core.Type) bool {
 // equal goes to yes or no, by whether two values are equal. Their types may
 // store them differently, as [i64] and bytes do.
 func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
-	switch {
+	switch t, u = seen(t), seen(u); {
 	case scalar(t):
 		l.branch(l.op(Eq, v[0], w[0]), yes, no)
 	case t.IsSeq():
@@ -1630,7 +1677,7 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 		h = l.op(Mul, l.op(Xor, h, x), l.num(-0x61C8864680B583EB))
 		return l.op(Xor, h, l.op(Shr, h, l.num(32)))
 	}
-	switch {
+	switch t = seen(t); {
 	case scalar(t):
 		return mix(h, v[0])
 	case t.IsSeq() && l.flat(t.Elem):
@@ -1779,7 +1826,7 @@ func (c *compiler) main(f *core.Fn) {
 	// owned lists the memory that the program itself has to free.
 	var owned [][2]*Value
 	keep := func(t *core.Type, v []*Value) {
-		if len(v) == 3 {
+		if t.Elem != nil && len(v) == 3 {
 			owned = append(owned, [2]*Value{v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride))})
 		}
 	}

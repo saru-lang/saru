@@ -1,0 +1,186 @@
+use std.math.bits
+
+proof valBound(all_: List[int], at: int, n: int, order: Order):
+    require 0 <= n
+    ensure val(all_, at, n, order) < bits.two(n)
+    decreases n
+    if n > 0:
+        valBound(all_, at, n - 1, order)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+
+# The number in n bits from at on.
+fn val(all_: List[int], at: int, n: int, order: Order) -> r: int:
+    decreases n
+    ensure r >= 0
+    if n <= 0:
+        return 0
+    b = bitAt(all_, at + n - 1)
+    before = val(all_, at, n - 1, order)
+    return before + b * bits.two(n - 1) if order is Low else 2 * before + b
+
+# A stream as a list of bits. Those beyond its end are zeros.
+fn bitAt(all_: List[int], i: int) -> r: int:
+    ensure 0 <= r <= 1
+    return 1 if 0 <= i < len(all_) and all_[i] == 1 else 0
+
+proof split(all_: List[int], at: int, a: int, b: int, order: Order):
+    require 0 <= a and 0 <= b
+    ensure order is High
+        or val(all_, at, a + b, order)
+            == val(all_, at, a, order) + bits.two(a) * val(all_, at + a, b, order)
+    ensure order is Low
+        or val(all_, at, a + b, order)
+            == val(all_, at, a, order) * bits.two(b) + val(all_, at + a, b, order)
+    decreases b
+    if b > 0:
+        split(all_, at, a, b - 1, order)
+        twoAdds(a, b - 1)
+        assert bits.two(b) == 2 * bits.two(b - 1)
+        assert bitAt(all_, at + a + b - 1) == bitAt(all_, at + (a + b) - 1)
+    else:
+        assert val(all_, at + a, b, order) == 0
+        assert bits.two(b) == 1
+
+proof twoAdds(a: int, b: int):
+    require 0 <= a and 0 <= b
+    ensure bits.two(a + b) == bits.two(a) * bits.two(b)
+    decreases b
+    if b > 0:
+        twoAdds(a, b - 1)
+        assert bits.two(a + b) == 2 * bits.two(a + b - 1)
+        assert bits.two(b) == 2 * bits.two(b - 1)
+    else:
+        assert bits.two(b) == 1
+
+proof sameBits(x: List[int], y: List[int], at: int, n: int, order: Order):
+    require all(bitAt(x, i) == bitAt(y, i) for i in range(at, at + n))
+    ensure val(x, at, n, order) == val(y, at, n, order)
+    decreases n
+    if n > 0:
+        assert bitAt(x, at + n - 1) == bitAt(y, at + n - 1)
+        sameBits(x, y, at, n - 1, order)
+
+proof codeIsVal(s: Bytes, at: int, n: int, order: Order):
+    require 0 <= at and at + n <= 8 * len(s)
+    ensure code(s, at, n, order) == val(stream(s, order), at, n, order)
+    decreases n
+    if n > 0:
+        codeIsVal(s, at, n - 1, order)
+        assert bitAt(stream(s, order), at + n - 1) == bit(s, at + n - 1, order)
+
+fn stream(s: Bytes, order: Order) -> r: List[int]:
+    return [bit(s, i, order) for i in range(8 * len(s))]
+
+# The eight bits of a number below 256, and back.
+proof digits8(x: int, c0: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int):
+    require 0 <= c0 <= 1 and 0 <= c1 <= 1 and 0 <= c2 <= 1 and 0 <= c3 <= 1
+    require 0 <= c4 <= 1 and 0 <= c5 <= 1 and 0 <= c6 <= 1 and 0 <= c7 <= 1
+    require x == c0 + 2 * c1 + 4 * c2 + 8 * c3 + 16 * c4 + 32 * c5 + 64 * c6 + 128 * c7
+    ensure x % 2 == c0 and x // 2 % 2 == c1 and x // 4 % 2 == c2 and x // 8 % 2 == c3
+    ensure x // 16 % 2 == c4 and x // 32 % 2 == c5 and x // 64 % 2 == c6 and x // 128 % 2 == c7
+    assert x // 2 == c1 + 2 * c2 + 4 * c3 + 8 * c4 + 16 * c5 + 32 * c6 + 64 * c7
+    assert x // 4 == c2 + 2 * c3 + 4 * c4 + 8 * c5 + 16 * c6 + 32 * c7
+    assert x // 8 == c3 + 2 * c4 + 4 * c5 + 8 * c6 + 16 * c7
+    assert x // 16 == c4 + 2 * c5 + 4 * c6 + 8 * c7
+    assert x // 32 == c5 + 2 * c6 + 4 * c7
+    assert x // 64 == c6 + 2 * c7
+    assert x // 128 == c7
+
+# A whole byte of the stream is the byte.
+proof wholeByte(s: Bytes, q: int, order: Order):
+    require 0 <= q < len(s) and 0 <= s[q] < 256
+    ensure val(stream(s, order), 8 * q, 8, order) == s[q]
+    b = stream(s, order)
+    x = s[q]
+    assert bits.two(0) == 1 and bits.two(1) == 2 and bits.two(2) == 4 and bits.two(3) == 8
+    assert bits.two(4) == 16 and bits.two(5) == 32 and bits.two(6) == 64 and bits.two(7) == 128
+    assert all(bitAt(b, 8 * q + i) == bit(s, 8 * q + i, order) for i in range(8))
+    assert all((8 * q + i) // 8 == q and (8 * q + i) % 8 == i for i in range(8))
+    b0 = x % 2
+    b1 = x // 2 % 2
+    b2 = x // 4 % 2
+    b3 = x // 8 % 2
+    b4 = x // 16 % 2
+    b5 = x // 32 % 2
+    b6 = x // 64 % 2
+    b7 = x // 128 % 2
+    assert x // 128 == b7
+    assert x // 64 == b6 + 2 * b7
+    assert x // 32 == b5 + 2 * b6 + 4 * b7
+    assert x // 16 == b4 + 2 * b5 + 4 * b6 + 8 * b7
+    assert x // 8 == b3 + 2 * b4 + 4 * b5 + 8 * b6 + 16 * b7
+    assert x // 4 == b2 + 2 * b3 + 4 * b4 + 8 * b5 + 16 * b6 + 32 * b7
+    assert x // 2 == b1 + 2 * b2 + 4 * b3 + 8 * b4 + 16 * b5 + 32 * b6 + 64 * b7
+    assert x == b0 + 2 * b1 + 4 * b2 + 8 * b3 + 16 * b4 + 32 * b5 + 64 * b6 + 128 * b7
+    if order is Low:
+        assert bitAt(b, 8 * q + 0) == bit(s, 8 * q + 0, order) and bit(s, 8 * q + 0, order) == b0
+        assert bitAt(b, 8 * q + 1) == bit(s, 8 * q + 1, order) and bit(s, 8 * q + 1, order) == b1
+        assert bitAt(b, 8 * q + 2) == bit(s, 8 * q + 2, order) and bit(s, 8 * q + 2, order) == b2
+        assert bitAt(b, 8 * q + 3) == bit(s, 8 * q + 3, order) and bit(s, 8 * q + 3, order) == b3
+        assert bitAt(b, 8 * q + 4) == bit(s, 8 * q + 4, order) and bit(s, 8 * q + 4, order) == b4
+        assert bitAt(b, 8 * q + 5) == bit(s, 8 * q + 5, order) and bit(s, 8 * q + 5, order) == b5
+        assert bitAt(b, 8 * q + 6) == bit(s, 8 * q + 6, order) and bit(s, 8 * q + 6, order) == b6
+        assert bitAt(b, 8 * q + 7) == bit(s, 8 * q + 7, order) and bit(s, 8 * q + 7, order) == b7
+    else:
+        assert bitAt(b, 8 * q + 0) == bit(s, 8 * q + 0, order) and bit(s, 8 * q + 0, order) == b7
+        assert bitAt(b, 8 * q + 1) == bit(s, 8 * q + 1, order) and bit(s, 8 * q + 1, order) == b6
+        assert bitAt(b, 8 * q + 2) == bit(s, 8 * q + 2, order) and bit(s, 8 * q + 2, order) == b5
+        assert bitAt(b, 8 * q + 3) == bit(s, 8 * q + 3, order) and bit(s, 8 * q + 3, order) == b4
+        assert bitAt(b, 8 * q + 4) == bit(s, 8 * q + 4, order) and bit(s, 8 * q + 4, order) == b3
+        assert bitAt(b, 8 * q + 5) == bit(s, 8 * q + 5, order) and bit(s, 8 * q + 5, order) == b2
+        assert bitAt(b, 8 * q + 6) == bit(s, 8 * q + 6, order) and bit(s, 8 * q + 6, order) == b1
+        assert bitAt(b, 8 * q + 7) == bit(s, 8 * q + 7, order) and bit(s, 8 * q + 7, order) == b0
+    sum8(b, 8 * q, order)
+
+proof sum8(all_: List[int], at: int, order: Order):
+    ensure order is High
+        or val(all_, at, 8, order)
+            == bitAt(all_, at)
+                + 2 * bitAt(all_, at + 1)
+                + 4 * bitAt(all_, at + 2)
+                + 8 * bitAt(all_, at + 3)
+                + 16 * bitAt(all_, at + 4)
+                + 32 * bitAt(all_, at + 5)
+                + 64 * bitAt(all_, at + 6)
+                + 128 * bitAt(all_, at + 7)
+    ensure order is Low
+        or val(all_, at, 8, order)
+            == 128 * bitAt(all_, at)
+                + 64 * bitAt(all_, at + 1)
+                + 32 * bitAt(all_, at + 2)
+                + 16 * bitAt(all_, at + 3)
+                + 8 * bitAt(all_, at + 4)
+                + 4 * bitAt(all_, at + 5)
+                + 2 * bitAt(all_, at + 6)
+                + bitAt(all_, at + 7)
+    b0 = bitAt(all_, at)
+    b1 = bitAt(all_, at + 1)
+    b2 = bitAt(all_, at + 2)
+    b3 = bitAt(all_, at + 3)
+    b4 = bitAt(all_, at + 4)
+    b5 = bitAt(all_, at + 5)
+    b6 = bitAt(all_, at + 6)
+    b7 = bitAt(all_, at + 7)
+    assert bits.two(0) == 1 and bits.two(1) == 2 and bits.two(2) == 4 and bits.two(3) == 8
+    assert bits.two(4) == 16 and bits.two(5) == 32 and bits.two(6) == 64 and bits.two(7) == 128
+    assert val(all_, at, 1, order) == b0
+    if order is Low:
+        assert val(all_, at, 2, order) == b0 + 2 * b1
+        assert val(all_, at, 3, order) == b0 + 2 * b1 + 4 * b2
+        assert val(all_, at, 4, order) == b0 + 2 * b1 + 4 * b2 + 8 * b3
+        assert val(all_, at, 5, order) == b0 + 2 * b1 + 4 * b2 + 8 * b3 + 16 * b4
+        assert val(all_, at, 6, order) == b0 + 2 * b1 + 4 * b2 + 8 * b3 + 16 * b4 + 32 * b5
+        assert val(all_, at, 7, order)
+            == b0 + 2 * b1 + 4 * b2 + 8 * b3 + 16 * b4 + 32 * b5 + 64 * b6
+        assert val(all_, at, 8, order)
+            == b0 + 2 * b1 + 4 * b2 + 8 * b3 + 16 * b4 + 32 * b5 + 64 * b6 + 128 * b7
+    else:
+        assert val(all_, at, 2, order) == 2 * b0 + b1
+        assert val(all_, at, 3, order) == 4 * b0 + 2 * b1 + b2
+        assert val(all_, at, 4, order) == 8 * b0 + 4 * b1 + 2 * b2 + b3
+        assert val(all_, at, 5, order) == 16 * b0 + 8 * b1 + 4 * b2 + 2 * b3 + b4
+        assert val(all_, at, 6, order) == 32 * b0 + 16 * b1 + 8 * b2 + 4 * b3 + 2 * b4 + b5
+        assert val(all_, at, 7, order)
+            == 64 * b0 + 32 * b1 + 16 * b2 + 8 * b3 + 4 * b4 + 2 * b5 + b6
+        assert val(all_, at, 8, order)
+            == 128 * b0 + 64 * b1 + 32 * b2 + 16 * b3 + 8 * b4 + 4 * b5 + 2 * b6 + b7

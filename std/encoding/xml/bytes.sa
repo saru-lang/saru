@@ -1,0 +1,424 @@
+# What the way back needs: what stands at a place of a text, and what the module
+# reads of a character, a name or a value that stands there.
+
+use std.strings
+use std.unicode.utf8
+
+fn here(s: Bytes, at: int, w: Bytes) -> bool:
+    return 0 <= at and at + len(w) <= len(s) and s[at:at + len(w)] == w
+
+proof byteAt(s: Bytes, at: int, w: Bytes, k: int):
+    require here(s, at, w) and 0 <= k < len(w)
+    ensure s[at + k] == w[k]
+    v = s[at:at + len(w)]
+    assert v[k] == s[at + k]
+
+proof part(s: Bytes, at: int, w: Bytes, i: int, j: int):
+    require here(s, at, w) and 0 <= i <= j <= len(w)
+    ensure here(s, at + i, w[i:j])
+    x = s[at + i:at + j]
+    y = w[i:j]
+    assert all(x[k] == y[k] for k in range(j - i)):
+        byteAt(s, at, w, i + k)
+    assert x == y
+
+proof both(s: Bytes, at: int, a: Bytes, b: Bytes):
+    require here(s, at, a + b)
+    ensure here(s, at, a) and here(s, at + len(a), b)
+    w = a + b
+    part(s, at, w, 0, len(a))
+    part(s, at, w, len(a), len(w))
+    assert w[0:len(a)] == a
+    assert w[len(a):len(w)] == b
+
+# Characters
+
+proof charEncoded(s: Bytes, at: int, v: int):
+    require isChar(v) and here(s, at, utf8.encode(v))
+    ensure charAt(s, at) == Some(utf8.Char(v, len(utf8.encode(v))))
+    w = utf8.encode(v)
+    byteAt(s, at, w, 0)
+    if v >= 0x80:
+        byteAt(s, at, w, 1)
+    if v >= 0x800:
+        byteAt(s, at, w, 2)
+    if v >= 0x10000:
+        byteAt(s, at, w, 3)
+    assert utf8.charAt(s, at) == utf8.Char(v, len(w))
+
+# The character that stands in w at i stands in s as well.
+proof charSame(s: Bytes, at: int, w: Bytes, i: int):
+    require here(s, at, w) and 0 <= i and charAt(w, i) is Some
+    ensure charAt(s, at + i) == charAt(w, i)
+    ensure here(s, at + i, w[i:i + charAt(w, i).value.size])
+    c = charAt(w, i).value
+    assert w[i:i + c.size] == utf8.encode(c.value)
+    part(s, at, w, i, i + c.size)
+    charEncoded(s, at + i, c.value)
+
+# The bytes of a character of several bytes are none of ASCII.
+proof highBytes(w: Bytes, i: int, k: int):
+    require charAt(w, i) is Some and charAt(w, i).value.size > 1
+    require 0 <= k < charAt(w, i).value.size
+    ensure w[i + k] >= 0x80
+    c = charAt(w, i).value
+    e = utf8.encode(c.value)
+    assert here(w, i, e)
+    byteAt(w, i, e, k)
+
+fn isTextFrom(v: Bytes, i: int) -> bool:
+    decreases len(v) - i
+    if i < 0 or i >= len(v):
+        return true
+    c = charAt(v, i)
+    return c is Some and isTextFrom(v, i + c.value.size)
+
+proof textWalks(v: Bytes, i: int):
+    require 0 <= i <= len(v) and isText(v[i:])
+    ensure isTextFrom(v, i)
+    decreases len(v) - i
+    if i < len(v):
+        w = v[i:]
+        c = utf8.charAt(w, 0)
+        z = c.size
+        assert c.size > 1 or 0 <= w[0] < 0x80
+        utf8.charsStart(w)
+        cs = utf8.chars(w)
+        assert cs[0] == c.value
+        assert isChar(c.value)
+        if z > 1:
+            longChar(w, 0)
+        else:
+            assert utf8.encode(c.value) == w[0:1]
+        assert w[0:z] == utf8.encode(c.value)
+        assert v[i:i + z] == w[0:z]
+        charEncoded(v, i, c.value)
+        head = w[:z]
+        rest = w[z:]
+        assert head == utf8.encode(c.value)
+        utf8.decodeReadsEncode(c.value, "")
+        assert head + "" == head
+        assert utf8.charAt(head, 0) == utf8.Char(c.value, z)
+        assert utf8.isValid(head)
+        utf8.validStays(head, rest)
+        assert head + rest == w
+        assert rest == v[i + z:]
+        tail = utf8.chars(rest)
+        charsRest(cs, c.value, tail)
+        assert len(utf8.encode(c.value)) == z
+        assert charAt(v, i) == Some(utf8.Char(c.value, z))
+        next = i + charAt(v, i).value.size
+        assert next == i + z
+        assert v[next:] == rest
+        textWalks(v, next)
+        walkStep(v, i, next)
+
+proof walkStep(v: Bytes, i: int, next: int):
+    require 0 <= i < len(v) and charAt(v, i) is Some
+    require next == i + charAt(v, i).value.size and isTextFrom(v, next)
+    ensure isTextFrom(v, i)
+
+proof charsRest(cs: List[int], first: int, rest: List[int]):
+    require cs == [first] + rest and all(isChar(c) for c in cs)
+    ensure all(isChar(c) for c in rest)
+    assert all(isChar(rest[k]) for k in range(len(rest))):
+        assert cs[k + 1] == rest[k]
+
+# Text and values
+
+fn outOf(quoted: bool, c: int) -> Bytes:
+    return inAttribute(c) if quoted else inText(c)
+
+fn escapedOf(quoted: bool, v: Bytes, n: int) -> Bytes:
+    return escapedInQuotes(v, n) if quoted else escaped(v, n)
+
+# The same as escaped, from the front.
+fn outFrom(quoted: bool, v: Bytes, i: int) -> Bytes:
+    decreases len(v) - i
+    if i < 0 or i >= len(v):
+        return ""
+    return outOf(quoted, v[i]) + outFrom(quoted, v, i + 1)
+
+proof outSplit(quoted: bool, v: Bytes, i: int):
+    require 0 <= i <= len(v)
+    ensure escapedOf(quoted, v, i) + outFrom(quoted, v, i) == escapedOf(quoted, v, len(v))
+    decreases len(v) - i
+    if i < len(v):
+        outSplit(quoted, v, i + 1)
+        a = escapedOf(quoted, v, i)
+        b = outOf(quoted, v[i])
+        c = outFrom(quoted, v, i + 1)
+        assert escapedOf(quoted, v, i + 1) == a + b
+        assert outFrom(quoted, v, i) == b + c
+        assert (a + b) + c == a + (b + c)
+
+proof outWhole(quoted: bool, v: Bytes):
+    ensure escapedOf(quoted, v, len(v)) == outFrom(quoted, v, 0)
+    outSplit(quoted, v, 0)
+    assert escapedOf(quoted, v, 0) == ""
+
+fn isSpecial(quoted: bool, c: int) -> bool:
+    return c == '<' or c == '>' or c == '&' or c == '\r' or quoted and (c == '"' or c == '\n' or c == '\t')
+
+# No byte of what is written is a bracket, or ends the quotes.
+proof outClean(quoted: bool, v: Bytes, i: int, k: int):
+    require 0 <= i <= len(v) and 0 <= k < len(outFrom(quoted, v, i))
+    ensure outFrom(quoted, v, i)[k] != '<' and outFrom(quoted, v, i)[k] != '>'
+    ensure not quoted or outFrom(quoted, v, i)[k] != '"'
+    decreases len(v) - i
+    a = outOf(quoted, v[i])
+    b = outFrom(quoted, v, i + 1)
+    assert outFrom(quoted, v, i) == a + b
+    if k < len(a):
+        assert (a + b)[k] == a[k]
+    else:
+        assert (a + b)[k] == b[k - len(a)]
+        outClean(quoted, v, i + 1, k - len(a))
+
+# Bytes that stand for themselves are written as they are.
+proof outRun(quoted: bool, v: Bytes, i: int, j: int):
+    require 0 <= i <= j <= len(v) and all(not isSpecial(quoted, v[k]) for k in range(i, j))
+    ensure outFrom(quoted, v, i) == v[i:j] + outFrom(quoted, v, j)
+    decreases j - i
+    if i < j:
+        assert not isSpecial(quoted, v[i])
+        outRun(quoted, v, i + 1, j)
+        b = v[i]
+        one = [b]
+        assert outOf(quoted, b) == one
+        assert v[i:j] == one + v[i + 1:j]
+        rest = outFrom(quoted, v, j)
+        assert (one + v[i + 1:j]) + rest == one + (v[i + 1:j] + rest)
+    else:
+        assert v[i:j] == ""
+
+proof referenceTo(s: Bytes, at: int, w: Bytes, name: Bytes, c: int):
+    require here(s, at, w) and len(w) == len(name) + 2 and 2 <= len(name) + 2 <= 13
+    require w[0] == '&' and w[len(w) - 1] == ';' and w[1:len(w) - 1] == name
+    require all(name[j] != ';' for j in range(len(name)))
+    require meaning(name) == Some([c])
+    ensure s[at] == '&' and reference(s, at) == Ok(Read([c], at + len(w)))
+    byteAt(s, at, w, 0)
+    n = len(name)
+    x = s[at + 1:at + 14]
+    byteAt(s, at, w, n + 1)
+    assert x[n] == ';'
+    assert all(not (x[j] in ";") for j in range(n)):
+        byteAt(s, at, w, j + 1)
+        assert w[1:len(w) - 1][j] == w[j + 1]
+        assert x[j] == name[j]
+    strings.indexAnyIsFirst(x, ";", n)
+    part(s, at, w, 1, len(w) - 1)
+    assert s[at + 1:at + 1 + n] == name
+
+proof referenceWritten(quoted: bool, s: Bytes, at: int, c: int):
+    require isSpecial(quoted, c) and here(s, at, outOf(quoted, c))
+    ensure s[at] == '&'
+    ensure reference(s, at) == Ok(Read([c], at + len(outOf(quoted, c))))
+    w = outOf(quoted, c)
+    if c == '<':
+        assert meaning("lt") == Some("<")
+        referenceTo(s, at, w, "lt", c)
+    elif c == '>':
+        assert meaning("gt") == Some(">")
+        referenceTo(s, at, w, "gt", c)
+    elif c == '&':
+        assert meaning("amp") == Some("&")
+        referenceTo(s, at, w, "amp", c)
+    elif c == '\r':
+        assert meaning("#13") == Some("\r")
+        referenceTo(s, at, w, "#13", c)
+    elif c == '"':
+        assert meaning("quot") == Some("\"")
+        referenceTo(s, at, w, "quot", c)
+    elif c == '\n':
+        assert meaning("#10") == Some("\n")
+        referenceTo(s, at, w, "#10", c)
+    else:
+        assert c == '\t'
+        assert meaning("#9") == Some("\t")
+        referenceTo(s, at, w, "#9", c)
+
+# The character of a value at i, when it stands for itself: where it is read.
+proof rawChar(quoted: bool, s: Bytes, at: int, v: Bytes, i: int):
+    require 0 <= i < len(v) and isTextFrom(v, i) and not isSpecial(quoted, v[i])
+    require here(s, at, outFrom(quoted, v, i))
+    ensure charAt(v, i) is Some
+    ensure charAt(s, at) == charAt(v, i)
+    ensure s[at] == v[i]
+    ensure s[at:at + charAt(v, i).value.size] == v[i:i + charAt(v, i).value.size]
+    ensure isTextFrom(v, i + charAt(v, i).value.size)
+    ensure here(s, at + charAt(v, i).value.size, outFrom(quoted, v, i + charAt(v, i).value.size))
+    ensure len(outFrom(quoted, v, i))
+        == charAt(v, i).value.size + len(outFrom(quoted, v, i + charAt(v, i).value.size))
+    c = charAt(v, i).value
+    z = c.size
+    assert all(not isSpecial(quoted, v[k]) for k in range(i, i + z)):
+        if z > 1:
+            highBytes(v, i, k - i)
+        else:
+            assert k == i
+    outRun(quoted, v, i, i + z)
+    head = v[i:i + z]
+    rest = outFrom(quoted, v, i + z)
+    both(s, at, head, rest)
+    assert head == utf8.encode(c.value)
+    charEncoded(s, at, c.value)
+    byteAt(s, at, head, 0)
+
+proof readsReference(s: Bytes, at: int, done: Bytes, b: int, e: int):
+    require 0 <= at < len(s) and s[at] == '&' and reference(s, at) == Ok(Read([b], e))
+    ensure textFrom(s, at, done) == textFrom(s, e, done + [b])
+    if s[at:at + 3] == "]]>":
+        assert len(s[at:at + 3]) == 3
+        assert here(s, at, "]]>")
+        byteAt(s, at, "]]>", 0)
+        assert false
+
+proof quotesReference(s: Bytes, at: int, done: Bytes, b: int, e: int):
+    require 0 <= at < len(s) and s[at] == '&' and reference(s, at) == Ok(Read([b], e))
+    ensure quotedFrom(s, at, '"', done) == quotedFrom(s, e, '"', done + [b])
+    r = reference(s, at)
+    assert r is Ok and r.value.end == e and r.value.value == [b]
+    assert s[at] != '\n' and s[at] != '\t' and s[at] != '\r' and s[at] != '<' and s[at] != '"'
+    next = r.value.end
+    more = done + r.value.value
+    assert more == done + [b]
+    assert quotedFrom(s, at, '"', done) == quotedFrom(s, next, '"', more)
+
+proof textRead(s: Bytes, at: int, v: Bytes, i: int, done: Bytes):
+    require 0 <= i <= len(v) and isTextFrom(v, i) and here(s, at, outFrom(false, v, i))
+    require at + len(outFrom(false, v, i)) == len(s) or s[at + len(outFrom(false, v, i))] == '<'
+    ensure textFrom(s, at, done) == Ok(Read(done + v[i:], at + len(outFrom(false, v, i))))
+    decreases len(v) - i
+    w = outFrom(false, v, i)
+    e = at + len(w)
+    if i == len(v):
+        assert v[i:] == ""
+        assert done + v[i:] == done
+    else:
+        b = v[i]
+        o = outOf(false, b)
+        rest = outFrom(false, v, i + 1)
+        assert w == o + rest
+        assert len(o) > 0
+        byteAt(s, at, w, 0)
+        outClean(false, v, i, 0)
+        if s[at:at + 3] == "]]>":
+            assert len(s[at:at + 3]) == 3
+            assert here(s, at, "]]>")
+            byteAt(s, at, "]]>", 0)
+            byteAt(s, at, "]]>", 1)
+            byteAt(s, at, "]]>", 2)
+            assert s[at] == ']' and s[at + 1] == ']' and s[at + 2] == '>'
+            assert at + 1 < e
+            if at + 2 < e:
+                byteAt(s, at, w, 2)
+                outClean(false, v, i, 2)
+            assert false
+        if isSpecial(false, b):
+            both(s, at, o, rest)
+            referenceWritten(false, s, at, b)
+            assert isTextFrom(v, i + 1):
+                assert charAt(v, i) is Some
+                if charAt(v, i).value.size > 1:
+                    highBytes(v, i, 0)
+            textRead(s, at + len(o), v, i + 1, done + [b])
+            assert s[at] == '&'
+            assert reference(s, at) == Ok(Read([b], at + len(o)))
+            readsReference(s, at, done, b, at + len(o))
+            assert v[i:] == [b] + v[i + 1:]
+            assert (done + [b]) + v[i + 1:] == done + ([b] + v[i + 1:])
+        else:
+            rawChar(false, s, at, v, i)
+            z = charAt(v, i).value.size
+            head = v[i:i + z]
+            textRead(s, at + z, v, i + z, done + head)
+            assert s[at] != '<' and s[at] != '&' and s[at] != '\r'
+            assert textFrom(s, at, done) == textFrom(s, at + z, done + head)
+            assert v[i:] == head + v[i + z:]
+            assert (done + head) + v[i + z:] == done + (head + v[i + z:])
+
+proof quotedRead(s: Bytes, at: int, v: Bytes, i: int, done: Bytes):
+    require 0 <= i <= len(v) and isTextFrom(v, i) and here(s, at, outFrom(true, v, i))
+    require at + len(outFrom(true, v, i)) < len(s) and s[at + len(outFrom(true, v, i))] == '"'
+    ensure quotedFrom(s, at, '"', done) == Ok(Read(done + v[i:], at + len(outFrom(true, v, i)) + 1))
+    decreases len(v) - i
+    w = outFrom(true, v, i)
+    if i == len(v):
+        assert v[i:] == ""
+        assert done + v[i:] == done
+    else:
+        b = v[i]
+        o = outOf(true, b)
+        rest = outFrom(true, v, i + 1)
+        assert w == o + rest
+        assert len(o) > 0
+        byteAt(s, at, w, 0)
+        outClean(true, v, i, 0)
+        if isSpecial(true, b):
+            both(s, at, o, rest)
+            referenceWritten(true, s, at, b)
+            assert isTextFrom(v, i + 1):
+                assert charAt(v, i) is Some
+                if charAt(v, i).value.size > 1:
+                    highBytes(v, i, 0)
+            quotedRead(s, at + len(o), v, i + 1, done + [b])
+            assert s[at] == '&'
+            assert reference(s, at) == Ok(Read([b], at + len(o)))
+            quotesReference(s, at, done, b, at + len(o))
+            assert v[i:] == [b] + v[i + 1:]
+            assert (done + [b]) + v[i + 1:] == done + ([b] + v[i + 1:])
+        else:
+            rawChar(true, s, at, v, i)
+            z = charAt(v, i).value.size
+            head = v[i:i + z]
+            quotedRead(s, at + z, v, i + z, done + head)
+            assert s[at] != '<' and s[at] != '&' and s[at] != '\r' and s[at] != '"'
+            assert s[at] != '\n' and s[at] != '\t'
+            assert quotedFrom(s, at, '"', done) == quotedFrom(s, at + z, '"', done + head)
+            assert v[i:] == head + v[i + z:]
+            assert (done + head) + v[i + z:] == done + (head + v[i + z:])
+
+# Names
+
+proof nameMoves(s: Bytes, at: int, n: Bytes, i: int):
+    require here(s, at, n) and 0 <= i <= len(n) and nameEnd(n, i) == len(n)
+    require charAt(s, at + len(n)) is None or not goesOnInName(charAt(s, at + len(n)).value.value)
+    ensure nameEnd(s, at + i) == at + len(n)
+    decreases len(n) - i
+    if i < len(n):
+        c = charAt(n, i)
+        assert c is Some and goesOnInName(c.value.value)
+        charSame(s, at, n, i)
+        nameMoves(s, at, n, i + c.value.size)
+
+# A name that is followed by none of its characters ends where it ends.
+proof nameRead(s: Bytes, at: int, n: Bytes):
+    require isName(n) and here(s, at, n)
+    require at + len(n) == len(s) or s[at + len(n)] == ' ' or s[at + len(n)] == '=' or s[at + len(n)] == '/'
+        or s[at + len(n)] == '>' or s[at + len(n)] == '?'
+    ensure afterName(s, at) == Ok(at + len(n))
+    e = at + len(n)
+    if e < len(s):
+        assert charAt(s, e) is None or charAt(s, e).value.value == s[e]
+    c = charAt(n, 0)
+    assert c is Some and startsName(c.value.value)
+    assert nameEnd(n, c.value.size) == len(n)
+    charSame(s, at, n, 0)
+    nameMoves(s, at, n, c.value.size)
+
+proof nameStarts(n: Bytes):
+    require isName(n)
+    ensure len(n) > 0 and not isSpace(n[0])
+    ensure n[0] != '/' and n[0] != '>' and n[0] != '!' and n[0] != '?'
+    c = charAt(n, 0)
+    assert c is Some and startsName(c.value.value)
+    if c.value.size > 1:
+        highBytes(n, 0, 0)
+    else:
+        assert utf8.encode(c.value.value) == n[0:1]
+        assert c.value.value < 0x80
+        e = n[0:1]
+        assert e[0] == n[0]
+        assert n[0] == c.value.value

@@ -147,6 +147,8 @@ func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 	var add func(v *kernel.Term, t *core.Type)
 	add = func(v *kernel.Term, t *core.Type) {
 		switch {
+		case t.Kind == core.Lent:
+			add(v, t.Elem)
 		case t.IsSeq() && t.Elem.Unsigned() > 0:
 			lists[v.Key()] = t.Elem.Most()
 		case t.Kind == core.Named:
@@ -264,6 +266,8 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return []*kernel.Term{ranged(v, t)}
 	case core.Slice, core.Vec:
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
+	case core.Lent:
+		return g.held(v, t.Elem)
 	case core.Task:
 		return g.plain(v, t.Elem)
 	case core.Sender, core.Receiver:
@@ -493,7 +497,7 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 		return g.meaning(g.prog.Type(e.Args[0].Type.Name).Model, env{"self": args[0]})
 	case core.Call:
 		return kernel.App(e.Name, sortOf(e.Type), args...)
-	case core.Fit:
+	case core.Fit, core.Shown:
 		return args[0]
 	}
 	panic("no meaning for expression at " + e.Pos.String())

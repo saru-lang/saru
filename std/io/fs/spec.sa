@@ -1,0 +1,79 @@
+# Trees of files, wherever they are: below a directory, in an archive or in the
+# program itself.
+
+use std.errors
+use std.path
+use std.strings
+
+type Kind = File | Directory | Link | Special  # Special is a device, a pipe or the like
+
+# changed is in milliseconds since 1970, and permissions are such as 0o644.
+type Info(kind: Kind, length: int, changed: int, permissions: int)
+
+# What a directory has: a name and what that is.
+type Entry(name: Bytes, kind: Kind)
+
+interface Tree:
+    fn info(self, path: Bytes) -> Result[Info, errors.Problem]:
+        ensure result is Err or isPath(path) and 0 <= result.value.length
+        ensure result is Ok or errors.possible(result.why)
+
+    # The whole file.
+    fn read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
+        ensure result is Err or isPath(path)
+        ensure result is Ok or errors.possible(result.why)
+
+    # What a directory has, in the order of the names.
+    fn list(self, path: Bytes) -> Result[List[Entry], errors.Problem]:
+        ensure result is Err or isPath(path) and all(isName(e.name) for e in result.value)
+        ensure result is Ok or errors.possible(result.why)
+
+# What a walk comes to, by its path in the tree.
+type Step = Found(path: Bytes, kind: Kind) | Failed(path: Bytes, why: errors.Problem)  # a directory that cannot be listed
+
+# Goes through all that is below a place in a tree, each directory ahead of what
+# it has, and the names of one in their order. It follows no links.
+type Walk[T: Tree](tree: T, waiting: List[Step], entering: Option[Bytes]):
+    invariant all(isPath(pathOf(x)) for x in self.waiting)
+        and (self.entering is None or isPath(self.entering.value))
+
+    fn receive(mut self) -> Option[Step]:
+        ensure result is None or isPath(pathOf(result.value))
+
+    # Leaves out what is in the directory that came last.
+    fn skip(mut self):
+        ensure self == old(self).with(entering = None)
+
+private fn pathOf(step: Step) -> Bytes:
+    match step:
+        case Found(path, _):
+            return path
+        case Failed(path, _):
+            return path
+
+# Whether a path leads to a place in a tree. "." is the whole tree, and any other
+# path is of names with "/" between them, of which none is "." or "..".
+fn isPath(path: Bytes) -> bool:
+    return path == "."
+        or all(
+            name != "" and name != "." and name != ".." and not 0 in name
+            for name in strings.split(path, '/')
+        )
+
+# Whether something in a directory can have this name.
+fn isName(name: Bytes) -> bool:
+    return name != "" and name != "." and name != ".." and not '/' in name and not 0 in name
+
+# The path of a name in a directory.
+fn below(directory: Bytes, name: Bytes) -> Bytes:
+    return name if directory == "." else directory + "/" + name
+
+fn walk[T: Tree](tree: T, path: Bytes) -> Walk[T]:
+    require isPath(path)
+    ensure result.tree == tree
+
+# The paths in a tree that a pattern of std.path fits, in their order. Directories
+# that cannot be listed have none.
+fn glob[T: Tree](tree: T, pattern: Bytes) -> List[Bytes]:
+    require path.isPattern(pattern)
+    ensure all(isPath(p) and path.matches(pattern, p) for p in result)

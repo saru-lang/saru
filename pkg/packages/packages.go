@@ -125,7 +125,8 @@ func parse(text string) ([]Need, error) {
 // source is a package as it is on disk.
 type source struct {
 	files map[string]string
-	text  string // its manifest
+	data  map[string]string // the files that go into programs as they are
+	text  string            // its manifest
 	needs []Need
 }
 
@@ -133,6 +134,9 @@ func (s *source) digest() string {
 	h := sha256.New()
 	for _, n := range slices.Sorted(maps.Keys(s.files)) {
 		fmt.Fprintf(h, "%q %q\n", n, s.files[n])
+	}
+	for _, n := range slices.Sorted(maps.Keys(s.data)) {
+		fmt.Fprintf(h, "%q %q\n", n, s.data[n])
 	}
 	fmt.Fprintf(h, "%q %q\n", Manifest, s.text)
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
@@ -182,7 +186,7 @@ func read(dir string) (*source, error) {
 	if len(s.files) == 0 {
 		return nil, fmt.Errorf("%s holds no .sa file", dir)
 	}
-	return s, nil
+	return s, s.gather(dir)
 }
 
 // Files gives the sources of the package in a directory, by their paths in it.
@@ -299,7 +303,7 @@ func (g *graph) place(here string, n Need) (string, error) {
 }
 
 func (g *graph) link(name string, s *source, here string) (*frontend.Package, error) {
-	p := &frontend.Package{Name: name, Files: s.files, Needs: map[string]*frontend.Package{}}
+	p := &frontend.Package{Name: name, Files: s.files, Data: s.data, Needs: map[string]*frontend.Package{}}
 	g.made[name] = p
 	for _, n := range s.needs {
 		for f := range s.files {
@@ -393,7 +397,7 @@ func Add(dir, what, name string) (*Added, error) {
 		}
 	}
 	// What the new package needs has to be there as well.
-	next := &source{files: root.files, text: strings.Join(lines, "\n") + "\n"}
+	next := &source{files: root.files, data: root.data, text: strings.Join(lines, "\n") + "\n"}
 	if err := next.parse(); err != nil {
 		return nil, err
 	}

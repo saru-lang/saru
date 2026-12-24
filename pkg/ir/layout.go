@@ -45,6 +45,8 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8}
 	case core.Vec:
 		s.sizes = []int{8, 8, 8}
+	case core.Lent:
+		*s = *l.shape(t.Elem)
 	case core.Task, core.Sender, core.Receiver:
 		s.sizes = []int{8}
 	case core.Named:
@@ -167,8 +169,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	}
 	visit(entry)
 	for _, t := range prog.Types {
-		if t.Drop != "" {
-			visit(prog.Fn(t.Drop))
+		if t.Drop == "" {
+			continue
+		}
+		if f := prog.Fn(t.Drop); !prog.Generic(f.Params[0].Type) {
+			visit(f)
 		}
 	}
 	if g.tasks {

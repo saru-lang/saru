@@ -7,7 +7,7 @@ use std.internal.ways
 use std.unicode.utf8
 
 # One step of a machine. The first five lead to the next one.
-type Step = One(spans: List[patterns.Span], others: bool, folds: bool, depth: int)  # takes a character
+type Step = One(classes: List[patterns.Class], others: bool, folds: bool, depth: int)  # takes a character
     | Check(place: patterns.Place)
     | Keep(mark: int)
     | Round(depth: int)  # a round begins of a loop that stands in so many others
@@ -18,8 +18,18 @@ type Step = One(spans: List[patterns.Span], others: bool, folds: bool, depth: in
     | Done
 
 # Steps that are ready to run. Those that choose have numbers, by which forks
-# has their places. No step stands in more loops than deepest.
-type Machine(steps: List[Step], numbers: List[int], forks: List[int], deepest: int):
+# has their places. No step stands in more loops than deepest. plain has two
+# words for each step, whose bits say which characters below 128 it takes, and
+# begins has four words, with a bit for each byte that something can begin with.
+type Machine(
+    steps: List[Step],
+    numbers: List[int],
+    forks: List[int],
+    deepest: int,
+    plain: List[int],
+    begins: List[int],
+    start: Bytes
+):
     invariant 0 < len(self.steps) <= 0x100000
         and len(self.numbers) == len(self.steps)
         and len(self.forks) <= len(self.steps)
@@ -30,6 +40,57 @@ type Machine(steps: List[Step], numbers: List[int], forks: List[int], deepest: i
             or 0 <= self.numbers[pc] < len(self.forks) and self.forks[self.numbers[pc]] == pc
         for pc in range(len(self.steps))
     )
+
+    invariant len(self.plain) == 2 * len(self.steps)
+        and all(
+            all(isSet(self.plain, 128 * pc + c) == takes(self.steps[pc], c) for c in range(128))
+            for pc in range(len(self.steps))
+        )
+    invariant all(isSet(self.begins, b) or not mayBegin(self.steps, 0, b) for b in range(256))
+    invariant self.start == lead(self.steps, 0)
+
+private fn takes(step: Step, c: int) -> bool:
+    return step is One and ways.isOneOf(c, step.classes, step.folds) != step.others
+
+# Whether what the steps from pc on take may begin with a byte b, or be nothing.
+private fn mayBegin(steps: List[Step], pc: int, b: int) -> bool:
+    decreases len(steps) - pc
+    if pc < 0 or pc >= len(steps):
+        return false
+    match steps[pc]:
+        case One(classes, others, folds, depth):
+            return b >= 128 or takes(steps[pc], b)
+        case Jump(to):
+            return to > pc and mayBegin(steps, to, b)
+        case Fork(first, second):
+            return first > pc and mayBegin(steps, first, b) or second > pc and mayBegin(steps, second, b)
+        case Fail:
+            return false
+        case Done:
+            return true
+        case _:
+            return mayBegin(steps, pc + 1, b)
+
+# The plain characters below 128 that every way from pc on has to take first.
+private fn lead(steps: List[Step], pc: int) -> Bytes:
+    decreases len(steps) - pc
+    if pc < 0 or pc >= len(steps):
+        return ""
+    match steps[pc]:
+        case Keep(mark):
+            return lead(steps, pc + 1)
+        case One(classes, others, folds, depth):
+            if others or folds or len(classes) != 1:
+                return ""
+            x = classes[0]
+            if x.others or len(x.spans) != 1:
+                return ""
+            span = x.spans[0]
+            if span.first != span.last or not 0 <= span.first < 128:
+                return ""
+            return [span.first] + lead(steps, pc + 1)
+        case _:
+            return ""
 
 private fn chooses(step: Step) -> bool:
     return step is Fork or step is Loop
@@ -47,12 +108,12 @@ fn runs(steps: List[Step], pc: int, s: Bytes, p: ways.Point, far: int) -> List[w
     if pc < 0 or pc >= len(steps) or p.at < 0 or p.at > len(s) or far < 0:
         return []
     match steps[pc]:
-        case One(spans, others, folds, depth):
+        case One(classes, others, folds, depth):
             if p.at >= len(s):
                 return []
             c = utf8.charAt(s, p.at)
             return runs(steps, pc + 1, s, ways.Point(p.at + c.size, p.marks), depth)
-                if ways.isOneOf(c.value, spans, folds) != others
+                if ways.isOneOf(c.value, classes, folds) != others
                 else []
         case Check(place):
             return runs(steps, pc + 1, s, p, far) if ways.isPlace(place, s, p.at) else []
@@ -82,7 +143,7 @@ private fn least(a: int, b: int) -> int:
 
 fn depthOf(step: Step) -> int:
     match step:
-        case One(spans, others, folds, depth):
+        case One(classes, others, folds, depth):
             return depth
         case Round(depth):
             return depth

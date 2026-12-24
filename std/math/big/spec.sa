@@ -1,0 +1,163 @@
+# Whole numbers of any size. In promises such a number is an int, which has no
+# bounds there. In code an int holds 64 bits, and an Int as many as it needs.
+
+type Int = int:
+    fn of(n: int) -> Int:
+        ensure result == n
+
+    # The number, if an int of code can hold it.
+    fn value(self) -> Option[int]:
+        ensure result == (Some(self) if -0x8000000000000000 <= self < 0x8000000000000000 else None)
+
+    fn before(self, b: Int) -> bool:
+        ensure result == (self < b)
+
+    fn sign(self) -> int:
+        ensure result == (-1 if self < 0 else 1 if self > 0 else 0)
+
+    # These change the number where it is.
+
+    fn add(mut self, b: Int):
+        ensure self == old(self) + b
+
+    fn sub(mut self, b: Int):
+        ensure self == old(self) - b
+
+    fn negate(mut self):
+        ensure self == -old(self)
+
+    # Multiplies with small and adds more, as when digits are read one by one.
+    fn scale(mut self, small: int, more: int):
+        require 0 <= small and 0 <= more
+        ensure self == old(self) * small + more
+
+    fn shiftLeft(mut self, n: int):
+        require 0 <= n < 0x1000000000
+        ensure self == old(self) << n
+
+    # Rounds down, so that -1 stays -1.
+    fn shiftRight(mut self, n: int):
+        require 0 <= n
+        ensure self == old(self) >> n
+
+    # How many bits the number takes without its sign, 0 for 0.
+    fn bits(self) -> int:
+        ensure 0 <= result and magnitude(self) < 1 << result and (self == 0 or 1 << result <= 2 * magnitude(self))
+
+    fn bit(self, i: int) -> bool:
+        require 0 <= i and 0 <= self
+        ensure result == (self >> i & 1 == 1)
+
+private fn magnitude(n: int) -> int:
+    return -n if n < 0 else n
+
+fn product(a: Int, b: Int) -> Int:
+    return a * b
+
+# The quotient is rounded down, and the rest has the sign of b, as with // and %.
+type Division(quotient: Int, rest: Int)
+
+fn divide(a: Int, b: Int) -> Division:
+    require b != 0
+    ensure a == result.quotient * b + result.rest
+    ensure 0 <= result.rest < b or b < result.rest <= 0
+
+fn power(a: Int, n: int) -> Int:
+    require 0 <= n < 0x100000000
+    return raised(a, n)
+
+private fn raised(a: int, n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else a * raised(a, n - 1)
+
+# a to the power of n, modulo m. The time that it takes tells of the numbers, so
+# it is not for secrets.
+fn powerModulo(a: Int, n: Int, m: Int) -> Int:
+    require 0 <= n and 0 < m
+    ensure result == raised(a, n) % m
+
+# The largest number that divides both, and 0 if both are 0.
+fn gcd(a: Int, b: Int) -> Int:
+    ensure 0 <= result and (result == 0) == (a == 0 and b == 0)
+    ensure result == 0 or a % result == 0 and b % result == 0
+    ensure result == gcdOf(magnitude(a), magnitude(b))
+
+private fn gcdOf(a: int, b: int) -> int:
+    decreases b
+    return a if b <= 0 else gcdOf(b, a % b)
+
+law gcdIsLargest(a: Int, b: Int, d: int):
+    require 0 < d and (a != 0 or b != 0) and a % d == 0 and b % d == 0
+    ensure d <= gcdOf(magnitude(a), magnitude(b))
+
+# What times a is 1 modulo m, if there is such a number.
+fn inverse(a: Int, m: Int) -> Option[Int]:
+    require 1 < m
+    ensure result is None or 0 < result.value < m and a * result.value % m == 1
+    ensure result is Some or gcdOf(magnitude(a), m) != 1
+
+# The square root, rounded down.
+fn root(a: Int) -> Int:
+    require 0 <= a
+    ensure 0 <= result and result * result <= a < (result + 1) * (result + 1)
+
+# Whether a is a prime number. If it says no, that is certain. It may take another
+# number for a prime once in 4 to the power of rounds, however that was chosen.
+fn isProbablyPrime(a: Int, rounds: int) -> bool:
+    require 0 < rounds <= 1000
+    ensure result or not isPrime(a)
+
+fn isPrime(n: int) -> bool:
+    return n > 1 and not any(n % d == 0 for d in range(2, n))
+
+# Text
+
+# The digits to a base, with "a" for ten.
+fn text(a: Int, base: int) -> Bytes:
+    require 2 <= base <= 36
+    return "-" + digits(-a, base) if a < 0 else digits(a, base)
+
+private fn digits(n: int, base: int) -> Bytes:
+    decreases n
+    require 2 <= base
+    if n < base or base < 2:
+        return [digit(n)]
+    return digits(n // base, base) + [digit(n % base)]
+
+private fn digit(n: int) -> int:
+    return '0' + n if n < 10 else 'a' + n - 10
+
+# Reads what text writes, and capital letters as well.
+fn parse(s: Bytes, base: int) -> Option[Int]:
+    require 2 <= base <= 36
+    if s[:1] == "-":
+        return Some(-(try numberFrom(s[1:], base, len(s) - 1)))
+    return numberFrom(s, base, len(s))
+
+private fn numberFrom(s: Bytes, base: int, n: int) -> Option[int]:
+    decreases n
+    if n <= 0 or n > len(s):
+        return None
+    one = worth(s[n - 1])
+    if one >= base:
+        return None
+    return Some(one) if n == 1 else Some(base * try numberFrom(s, base, n - 1) + one)
+
+private fn worth(c: int) -> int:
+    return c - '0' if '0' <= c <= '9' else c - 'a' + 10 if 'a' <= c <= 'z' else c - 'A' + 10 if 'A' <= c <= 'Z' else 99
+
+law comesBack(a: Int, base: int):
+    require 2 <= base <= 36
+    ensure parse(text(a, base), base) == Some(a)
+
+# The number that bytes give, the largest place first, and back in n bytes.
+fn fromBytes(s: Bytes) -> Int:
+    return bytesFirst(s, len(s))
+
+private fn bytesFirst(s: Bytes, n: int) -> int:
+    decreases n
+    return 0 if n <= 0 else 256 * bytesFirst(s, n - 1) + s[n - 1]
+
+fn toBytes(a: Int, n: int) -> Bytes:
+    require 0 <= a < 1 << 8 * n and 0 <= n < 0x100000000
+    ensure len(result) == n and all(0 <= b < 256 for b in result) and bytesFirst(result, n) == a

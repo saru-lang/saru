@@ -104,6 +104,8 @@ type checker struct {
 	declared []string
 	done     bool
 	top      bool
+	// looks says that a view does as well as the value that is wanted.
+	looks bool
 	// hoisted holds the values that the statement at hand needs a place for.
 	hoisted []*core.Stmt
 	loops   []*loop
@@ -158,7 +160,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
+	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Embeds: t.Embeds, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
 	if t.lazy && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
@@ -193,7 +195,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			if t.nameless {
 				owner = t.owner
 			}
-			c.body(f, owner)
+			c.derived(t, func() { c.body(f, owner) })
 			if f.Self != "" {
 				c.adopt(f, t)
 			}
@@ -201,6 +203,25 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		})
 	})
 	return f
+}
+
+// derived runs check for the body of t. If the body is what a promise says, and
+// no code can compute that, it is an impl that is missing.
+func (c *checker) derived(t *fnDecl, check func()) {
+	if !t.lazy || t.implements == nil || t.implements.pos != t.Pos {
+		check()
+		return
+	}
+	defer func() {
+		r := recover()
+		if d, ok := r.(*core.Diagnostic); ok {
+			d.Message = fmt.Sprintf("%s needs an impl, because code cannot run what this says of it: %s", strings.ReplaceAll(t.Name, stored, ""), d.Message)
+		}
+		if r != nil {
+			panic(r)
+		}
+	}()
+	check()
 }
 
 // fitted finds a function of the same module that carries out the same spec for
@@ -238,9 +259,10 @@ func (c *checker) signature(f *core.Fn, t *fnDecl) {
 	c.tasks(f)
 	c.prog.AddFn(f)
 	if !c.prog.Views(f.Result) {
-		if len(f.From) > 0 {
+		if len(f.From) > 0 && !f.Instance { // a view of a number is the number
 			core.Fail(f.Pos, "reference", "%s returns no view, so there is no from", f.Name)
 		}
+		f.From = nil
 		return
 	}
 	var from []string
@@ -258,7 +280,7 @@ func (c *checker) signature(f *core.Fn, t *fnDecl) {
 		return
 	}
 	// Generic code says nothing where the type may hold a view but need not.
-	if len(from) > 1 && !f.Instance && !anyOpaque(c.prog, []*core.Type{f.Result}) {
+	if len(from) > 1 && !f.Instance && !c.prog.Generic(f.Result) {
 		core.Fail(f.Pos, "reference", "%s returns a view of one of its parameters; say which, as in \"from %s\"", f.Name, from[0])
 	}
 	f.From = from
@@ -352,6 +374,9 @@ func (c *checker) stands(t *core.Type) *core.Type {
 			c.modelNow(m, d, t)
 		}
 		return d.Model.Type
+	}
+	if t.Kind == core.Lent {
+		return c.stands(t.Elem)
 	}
 	if c.carries(t) {
 		return c.prog.Meaning(t).Type
@@ -1022,7 +1047,10 @@ func (c *checker) match(s *core.Stmt) {
 			core.Fail(s.Pos, "moved", "match take needs a variable that holds the value")
 		}
 		s.Expr = c.value(s.Expr, nil)
-		t = s.Expr.Type
+		if t = s.Expr.Type; t.Kind == core.Lent {
+			s.Take, s.Expr = false, behind(s.Expr) // the parts stay where they are
+			t = t.Elem
+		}
 	} else if c.proof {
 		s.Expr = c.ghost(s.Expr, nil)
 		t = s.Expr.Type
@@ -1185,7 +1213,7 @@ func (c *checker) assign(s *core.Stmt) {
 		}
 		return
 	}
-	s.Place = c.place(s.Place)
+	s.Place = c.spot(s.Place)
 	c.changes(s.Place)
 	s.Expr = c.outermost(s.Expr, s.Place.Type)
 	s.DropOld = c.prog.Owns(s.Place.Type)
@@ -1260,6 +1288,9 @@ func (c *checker) changes(e *core.Expr) {
 	c.writable(root, c.byID(root.Name))
 	for at := e; at != root; at = at.Args[0] {
 		in := at.Args[0]
+		if at.Kind == core.Shown {
+			core.Fail(e.Pos, "immutable", "a view is only for reading")
+		}
 		if in.Type.Kind == core.Slice && !(in == root && c.byID(root.Name).mode == core.MutRef) {
 			core.Fail(e.Pos, "immutable", "a view is only for reading")
 		}

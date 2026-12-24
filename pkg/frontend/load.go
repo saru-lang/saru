@@ -20,6 +20,7 @@ type Library func(module string) map[string]string
 type Package struct {
 	Name  string // what tells it from the others, and "" for the package at hand
 	Files map[string]string
+	Data  map[string]string   // the files that embed may name
 	Needs map[string]*Package // by the name that a use line begins with
 	Std   bool                // whether this is a module of the standard library
 	Path  string              // of a module of the standard library: what use lines call it
@@ -448,7 +449,7 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view
-		case k == core.Slice && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || p.Type.IsEnd()):
+		case (k == core.Slice || k == core.Lent) && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || p.Type.IsEnd()):
 			p.Mode = core.Ref
 		case p.Mode == unsettled:
 			p.Mode = core.Own

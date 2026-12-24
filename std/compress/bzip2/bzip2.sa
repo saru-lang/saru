@@ -1,0 +1,215 @@
+use std.math.bits
+use std.slices
+
+impl read(s: Bytes, most: int) -> Result[Bytes, Problem]:
+    mut out: Bytes = []
+    mut start = 0
+    while true:
+        invariant 0 <= start < len(s) or start == 0
+        invariant len(out) <= most
+        invariant streams(s, start, out, most) == streams(s, 0, "", most)
+        decreases len(s) - start
+        if start + 4 > len(s):
+            return Err(Cut)
+        if s[start:start + 3] != "BZh" or s[start + 3] < '1' or s[start + 3] > '9':
+            return Err(Bad)
+        level: int = s[start + 3]
+        size = 100000 * (level - '0')
+        mut at = 8 * start + 32
+        mut sum = 0
+        proof:
+            from = start
+        while true:
+            invariant start == from and 0 <= start and start + 4 <= len(s)
+            invariant 8 * start + 32 <= at <= 8 * len(s)
+            invariant len(out) <= most and 0 <= sum < 0x100000000
+            invariant blocks(s, at, size, out, sum, most) == streams(s, 0, "", most)
+            decreases 8 * len(s) - at
+            if at + 80 > 8 * len(s):
+                return Err(Cut)
+            what = number(s, at, 48)
+            if what == 0x177245385090:
+                if number(s, at + 48, 32) != sum:
+                    return Err(Damaged)
+                next = (at + 87) // 8
+                if next >= len(s):
+                    return Ok(out)
+                start = next
+                break
+            if what != 0x314159265359:
+                return Err(Bad)
+            match blockFast(s, at + 48, size, most - len(out)):
+                case Err(why):
+                    return Err(why)
+                case Ok(one):
+                    crc = number(s, at + 48, 32)
+                    proof:
+                        assert bits.two(32) == 0x100000000
+                        high = sum // 0x80000000
+                        assert high == 0 or high == 1
+                        assert 2 * sum % 0x100000000 == 2 * (sum - high * 0x80000000)
+                        assert 0 <= 2 * sum % 0x100000000 + high < 0x100000000
+                        bits.differFits(2 * sum % 0x100000000 + sum // 0x80000000, crc)
+                    sum = (2 * sum % 0x100000000 + sum // 0x80000000) ^ crc
+                    out.append(one.value)
+                    if one.next <= at:
+                        return Err(Bad)
+                    at = one.next
+
+fn blockFast(s: Bytes, at: int, size: int, most: int) -> r: Result[Read[Bytes], Problem]:
+    require 0 <= at <= 8 * len(s) and len(s) < 0x1000000000000
+    require 0 <= size <= 900000 and 0 <= most < 0x1000000000000
+    ensure r == block(s, at, size, most)
+    ensure r is Err
+        or r.value.next <= 8 * len(s) and len(r.value.value) <= most and r.value.next >= 0
+    if at + 57 > 8 * len(s):
+        return Err(Cut)
+    if one(s, at + 32) == 1:
+        return Err(Bad)
+    first = number(s, at + 33, 24)
+    match bytesFast(s, at + 57):
+        case Err(why):
+            return Err(why)
+        case Ok(known):
+            used = len(known.value)
+            if used == 0:
+                return Err(Bad)
+            from = known.next
+            if from + 18 > 8 * len(s):
+                return Err(Cut)
+            n = number(s, from, 3)
+            if n < 2 or n > 6:
+                return Err(Bad)
+            many = number(s, from + 3, 15)
+            proof:
+                assert bits.two(15) == 32768
+            mut all6: List[int] = []
+            for i in range(n):
+                invariant all6 == [j for j in range(i)]
+                assert [j for j in range(i + 1)] == [j for j in range(i)] + [i]
+                all6.push(i)
+            match choicesFast(s, from + 18, all6, many):
+                case Err(why):
+                    return Err(why)
+                case Ok(choice):
+                    match codesFast(s, choice.next, used + 2, n):
+                        case Err(why):
+                            return Err(why)
+                        case Ok(sizes):
+                            mut codes: List[Code] = []
+                            for k in range(n):
+                                invariant len(codes) == k
+                                invariant all(codeOf(codes[j], sizes.value[j]) for j in range(k))
+                                codes.push(makeCode(sizes.value[k]))
+                            match sortedFast(
+                                s,
+                                sizes.next,
+                                sizes.value,
+                                codes,
+                                choice.value,
+                                used + 1,
+                                known.value.clone(),
+                                size
+                            ):
+                                case Err(why):
+                                    return Err(why)
+                                case Ok(t):
+                                    if first >= len(t.value):
+                                        return Err(Bad)
+                                    match restore(t.value, first, most):
+                                        case Err(why):
+                                            return Err(why)
+                                        case Ok(data):
+                                            if len(data) > most:
+                                                return Err(TooLong)
+                                            sum = sumFast(data)
+                                            proof:
+                                                bits.differFits(sum, 0xffffffff)
+                                            if sum ^ 0xffffffff != number(s, at, 32):
+                                                return Err(Damaged)
+                                            return Ok(Read(data.clone(), t.next))
+
+# The bytes of a block, from the sorted ones, with the repeats written out.
+fn restore(t: Bytes, first: int, most: int) -> r: Result[Bytes, Problem]:
+    require len(t) <= 900000 and 0 <= first < len(t) and 0 <= most < 0x1000000000000
+    ensure all(0 <= slices.order(t)[k] < len(t) for k in range(len(t)))
+    ensure len(spread(unsorted(t, slices.order(t), slices.order(t)[first], len(t)), 0, -1, 0))
+            > most
+        or r == Ok(spread(unsorted(t, slices.order(t), slices.order(t)[first], len(t)), 0, -1, 0))
+    ensure len(spread(unsorted(t, slices.order(t), slices.order(t)[first], len(t)), 0, -1, 0))
+            <= most
+        or r == Err(TooLong)
+    n = len(t)
+    tt = links(t)
+    mut data: Bytes = []
+    data.reserve(n if n < most else most)
+    mut p = first
+    mut last = -1
+    mut run = 0
+    proof:
+        way = slices.order(t)
+        whole = unsorted(t, way, way[first], n)
+        unsortedLen(t, way, way[first], n)
+        assert whole[0:] == whole
+    for m in range(n):
+        invariant 0 <= p < n and 0 <= run <= 4 and -1 <= last < 256 and (run == 0 or last >= 0)
+        invariant len(data) <= most
+        invariant unsorted(t, way, way[p], n - m) == whole[m:]
+        invariant spread(whole, 0, -1, 0) == data + spread(whole, m, last, run)
+        v: int = tt[p]
+        q = v >> 8
+        b = v % 256
+        proof:
+            u = whole
+            assert 0 <= t[way[p]] < 256
+            assert v == way[p] * 256 + t[way[p]]
+            assert bits.two(8) == 256
+            assert q == way[p] and b == t[way[p]]
+            here = unsorted(t, way, way[p], n - m)
+            assert here == [t[q]] + unsorted(t, way, way[q], n - m - 1)
+            assert u[m:] == here
+            assert u[m:][0] == u[m]
+            assert u[m] == b
+            assert u[m:][1:] == u[m + 1:]
+            assert u[m + 1:] == unsorted(t, way, way[q], n - m - 1)
+            before = data
+        p = q
+        if run == 4:
+            proof:
+                assert spread(u, m, last, run) == repeated(last, b) + spread(u, m + 1, -1, 0)
+            fill(mut data, last, b)
+            assert data + spread(u, m + 1, -1, 0) == before + spread(u, m, last, run)
+            last = -1
+            run = 0
+        else:
+            proof:
+                assert u[m] == b
+                spreadOne(u, m, b, last, run)
+            data.push(b)
+            proof:
+                now = run + 1 if b == last else 1
+                tail = spread(u, m + 1, b, now)
+                assert data == before + [b]
+                assert before + [b] + tail == before + ([b] + tail)
+                assert data + tail == before + spread(u, m, last, run)
+            run = run + 1 if b == last else 1
+            last = b
+        if len(data) > most:
+            return Err(TooLong)
+    proof:
+        assert spread(whole, n, last, run) == ""
+        assert data + "" == data
+    return Ok(data)
+
+proof unsortedLen(t: Bytes, way: List[int], at: int, n: int):
+    require len(way) == len(t) and 0 <= at < len(t) and n >= 0
+    require all(0 <= way[k] < len(t) for k in range(len(t)))
+    ensure len(unsorted(t, way, at, n)) == n
+    decreases n
+    if n > 0:
+        unsortedLen(t, way, way[at], n - 1)
+
+proof spreadOne(t: Bytes, i: int, x: int, last: int, run: int):
+    require 0 <= i < len(t) and run != 4 and x == t[i]
+    ensure spread(t, i, last, run) == [x] + spread(t, i + 1, x, run + 1 if x == last else 1)
+    assert [t[i]] == [x]

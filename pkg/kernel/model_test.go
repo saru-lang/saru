@@ -172,6 +172,7 @@ func TestRulesAreTrue(t *testing.T) {
 			{Rule: LenNonNegative, Terms: []*Term{Len(l)}}, {Rule: ListLen, Terms: []*Term{l}},
 			{Rule: Regroup, Terms: []*Term{l, m}},
 			{Rule: Sliced, Terms: []*Term{Slice(l, r.number(2), r.number(2))}},
+			{Rule: SliceEnds, Terms: []*Term{Slice(l, r.number(2), r.number(2))}},
 			{Rule: Sliced, Terms: []*Term{Slice(Slice(l, r.number(1), Num(4)), r.number(1), r.number(1))}},
 			{Rule: Sliced, Terms: []*Term{Slice(Concat(l, m), Len(l), Len(Concat(l, m)))}},
 			{Rule: Adjoin, Terms: []*Term{Slice(l, r.number(1), n), Slice(l, n, r.number(1))}},
@@ -212,7 +213,7 @@ func TestRulesAreTrue(t *testing.T) {
 			t.Fatal("a comparison has no bound")
 		}
 	}
-	for _, rule := range []Rule{IteCases, DivMod, ListRead, LenNonNegative, ListLen, Regroup, Sliced, Adjoin, Congruence, Compute, Decide} {
+	for _, rule := range []Rule{IteCases, DivMod, ListRead, LenNonNegative, ListLen, Regroup, Sliced, SliceEnds, Adjoin, Congruence, Compute, Decide} {
 		if facts[rule] < 300 {
 			t.Errorf("rule %d was tried only %d times", rule, facts[rule])
 		}

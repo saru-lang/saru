@@ -19,7 +19,18 @@ func (c *checker) outermost(e *core.Expr, want *core.Type) *core.Expr {
 }
 
 // place checks an expression that names a location without taking its value.
-func (c *checker) place(e *core.Expr) *core.Expr {
+func (c *checker) place(e *core.Expr) *core.Expr { return behind(c.spot(e)) }
+
+// behind gives the value that a view shows, and any other value as it is.
+func behind(e *core.Expr) *core.Expr {
+	if e.Type.Kind != core.Lent {
+		return e
+	}
+	return &core.Expr{Kind: core.Shown, Pos: e.Pos, Type: e.Type.Elem, Args: []*core.Expr{e}}
+}
+
+// spot is place for what may itself be a view.
+func (c *checker) spot(e *core.Expr) *core.Expr {
 	if e.Type != nil {
 		return e
 	}
@@ -119,8 +130,8 @@ func (c *checker) fieldOfCase(e *core.Expr, d *core.TypeDecl, stored bool) {
 // value checks an expression that runs and yields a value of type want. A nil
 // want accepts any type.
 func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
-	top := c.top
-	c.top = false
+	top, looks := c.top, c.looks
+	c.top, c.looks = false, false
 	if e.Type != nil { // it was checked already
 		return c.fit(peeked(e, want), want)
 	}
@@ -133,7 +144,11 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.execMethod(e)
 		c.top = false
 	}
-	c.constructor(e, want, true)
+	of := want
+	if want != nil && want.Kind == core.Lent {
+		of = want.Elem
+	}
+	c.constructor(e, of, true)
 	// numbers checks two operands and gives the type they share.
 	numbers := func() *core.Type {
 		e.Args[0] = c.value(e.Args[0], nil)
@@ -164,6 +179,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			return c.fit(v, want)
 		}
 		if c.prog.Owns(e.Type) {
+			if e.Kind == core.Shown {
+				core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; use own")
+			}
 			if e.Kind != core.Var {
 				core.Fail(e.Pos, "moved", "a part cannot be moved out of its owner; use replace, pop or clone")
 			}
@@ -275,7 +293,13 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = boolean
 	case core.Cond:
 		e.Args[0] = c.value(e.Args[0], boolean)
-		c.steady(e.Pos, func() { e.Args[1], e.Args[2] = c.value(e.Args[1], want), c.value(e.Args[2], want) })
+		c.steady(e.Pos, func() {
+			e.Args[1] = c.value(e.Args[1], want)
+			if t := e.Args[1].Type; c.prog.Owns(t) {
+				core.Fail(e.Pos, "type", "within a statement, if chooses between values that can be copied; for %s write an if statement", t)
+			}
+			e.Args[2] = c.value(e.Args[2], want)
+		})
 		a, b := e.Args[1].Type, e.Args[2].Type
 		switch e.Type = a; {
 		case core.Same(a, b):
@@ -285,9 +309,6 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Args[1], e.Args[2], e.Type = c.fit(e.Args[1], long), c.fit(e.Args[2], long), long
 		default:
 			core.Fail(e.Pos, "type", "one side is %s and the other %s", a, b)
-		}
-		if e.Type.Kind != core.Bool && e.Type.Kind != core.Float && !e.Type.IsInt() {
-			core.Fail(e.Pos, "type", "within a statement, if chooses between numbers or truths; for %s write an if statement", e.Type)
 		}
 	case core.Len:
 		arity(e, 1)
@@ -355,20 +376,37 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	default:
 		core.Fail(e.Pos, "ghost", "this expression belongs in promises and proofs, not in code that runs")
 	}
+	if looks && e.Type.Kind == core.Lent {
+		return e
+	}
 	return c.fit(e, want)
 }
 
-// peeked gives a view of a list that is in some place, if one is wanted.
+// peeked gives a view of what is in some place, if one is wanted, and a view
+// itself if nothing is said.
 func peeked(e *core.Expr, want *core.Type) *core.Expr {
+	if e.Kind == core.Shown && (want == nil || want.Kind == core.Lent) {
+		return e.Args[0]
+	}
+	if k := e.Kind; want != nil && want.Kind == core.Lent && (k == core.Var || k == core.Field || k == core.Index || memoryless(e)) && core.Same(e.Type, want.Elem) {
+		return &core.Expr{Kind: core.Borrow, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
+	}
 	if k := e.Kind; k != core.Var && k != core.Field && k != core.Index || want == nil || want.Kind != core.Slice || e.Type.Kind != core.Vec {
 		return e
 	}
 	return &core.Expr{Kind: core.Borrow, Pos: e.Pos, Type: &core.Type{Kind: core.Slice, Elem: e.Type.Elem}, Args: []*core.Expr{e}}
 }
 
+// memoryless says that e makes a value that holds no memory, such as None. A
+// view of it is as good as the value.
+func memoryless(e *core.Expr) bool {
+	return e.Kind == core.Make && !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return a.Type.Elem != nil || a.Type.Kind == core.Named && !memoryless(a) })
+}
+
 // fit requires a value to have the wanted type, or to be a number that can be
 // stored as one.
 func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
+	e = peeked(e, want)
 	if want == nil || core.Same(e.Type, want) || want.Kind == core.I64 && e.Type.Narrow() > 0 || e.Type.Narrow() > 0 && e.Type.Narrow() < want.Unsigned() {
 		return e
 	}
@@ -377,6 +415,9 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	if want.IsInt() && e.Type.IsInt() {
 		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
+	}
+	if e.Type.Kind == core.Lent && core.Same(e.Type.Elem, want) {
+		core.Fail(e.Pos, "type", "expected %s, found a view of one; use own to copy it", want)
 	}
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	return nil
@@ -478,9 +519,10 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Var, core.Field, core.Index:
 		return c.place(e)
 	}
+	c.looks = true
 	e = c.value(e, want)
-	if c.prog.Owns(e.Type) || e.Type.Kind == core.Named {
-		return c.hoist(e)
+	if c.prog.Owns(e.Type) || e.Type.Kind == core.Named || e.Type.Kind == core.Lent {
+		return behind(c.hoist(e))
 	}
 	return e
 }
@@ -511,7 +553,7 @@ func (c *checker) execMethod(e *core.Expr) {
 	} else if e.Name == "own" || e.Name == "clone" {
 		r = c.look(r)
 	} else if r = c.value(r, nil); r.Type.Kind != core.Slice {
-		r = c.hoist(r)
+		r = behind(c.hoist(r))
 	}
 	e.Args[0] = r
 	t := r.Type
@@ -668,6 +710,9 @@ func mentions(e *core.Expr, name string) bool {
 
 // lend checks an argument that a call only reads.
 func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
+	if want.Kind == core.Lent {
+		return c.value(a, want)
+	}
 	if want.Kind == core.Slice {
 		if a.Kind == core.ListOf {
 			a = c.value(a, &core.Type{Kind: core.Vec, Elem: want.Elem})
@@ -702,7 +747,7 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 
 // borrow checks mut place against a parameter type.
 func (c *checker) borrow(a *core.Expr, want *core.Type) {
-	a.Args[0] = c.place(a.Args[0])
+	a.Args[0] = c.spot(a.Args[0])
 	t := a.Args[0].Type
 	a.Type = t
 	if want != nil {
@@ -789,6 +834,11 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 			e.Type = b.declared()
 		}
 	case "own":
+		if !t.IsSeq() && (r.Kind == core.Shown || !c.prog.Owns(t)) {
+			c.single(e.Pos, t, "copied")
+			e.Name, e.Type = "clone", t
+			break
+		}
 		if !t.IsSeq() {
 			core.Fail(e.Pos, "type", "own copies a sequence, found %s; use clone", t)
 		}

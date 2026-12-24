@@ -25,6 +25,12 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
 - A package cannot use `std.syscall`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.os`.
 
+## Files in a program
+
+`embed("logo.png")` in code is what a file of the package holds, as a `view Bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.of(embed("assets/")))` from `std.archive.tar` makes a tree of such a directory, where `read` and `list` find its files.
+
+A proof knows how many bytes there are, but not which. `spec.sa` cannot name such a file.
+
 ## Functions as programs
 
 `saru build DIR FUNCTION` makes an executable of a function that `spec.sa` declares. An `int` parameter is read from an argument, a `Bytes` parameter from the file its argument names (`-` is standard input), and a last `List[int]` parameter from all remaining arguments. The result is printed.
@@ -118,7 +124,7 @@ impl hello() -> bool:
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
 
-To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
+To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests, and `http.clientWith(hops, ms, most)` one with limits of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.Config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. With several identities, a client is shown the one for the host that it asks for.
 

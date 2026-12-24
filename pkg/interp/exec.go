@@ -23,6 +23,8 @@ func (m *machine) place(e *core.Expr, at scope) *Value {
 		return at[e.Name]
 	case core.Call, core.Make:
 		return m.run(e, at)
+	case core.Shown:
+		return m.place(e.Args[0], at)
 	case core.Field:
 		return part(e, m.place(e.Args[0], at))
 	}
@@ -45,7 +47,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 			return &moved
 		}
 		return m.copied(v)
-	case core.Borrow:
+	case core.Borrow, core.Shown:
 		return m.run(e.Args[0], at)
 	case core.Eq, core.Ne, core.Len, core.Is, core.Hash:
 		args := make([]*Value, len(e.Args))
@@ -184,7 +186,7 @@ func (m *machine) look(e *core.Expr, at scope) *Value {
 	switch e.Kind {
 	case core.Var, core.Field, core.Index:
 		return m.place(e, at)
-	case core.Borrow:
+	case core.Borrow, core.Shown:
 		return m.look(e.Args[0], at)
 	}
 	return m.run(e, at)

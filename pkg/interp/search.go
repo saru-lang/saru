@@ -48,10 +48,19 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 			for i, a := range args {
 				shown[i] = a.String()
 			}
-			return f.Name + "(" + strings.Join(shown, ", ") + ") " + why, tried
+			return brief(f.Name + "(" + strings.Join(shown, ", ") + ") " + why), tried
 		}
 	}
 	return "", tried
+}
+
+// brief leaves out the middle of what is too long to read.
+func brief(s string) string {
+	const start, end = 800, 200
+	if len(s) <= start+end {
+		return s
+	}
+	return strings.ToValidUTF8(s[:start]+" ... "+s[len(s)-end:], "")
 }
 
 func large(v *Value) bool {

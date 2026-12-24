@@ -53,3 +53,24 @@ impl long_() -> int:
 		t.Errorf("a text of %d bytes took %v", len(text), took)
 	}
 }
+
+// What is told of a claim that failed has no more of a long list than one can
+// read.
+func TestLongListsAreShownInPart(t *testing.T) {
+	for code, part := range map[string]string{
+		"fn f() -> view List[int]:\n    ensure result[0] == 7\n    return [" + strings.Repeat("500, ", 1000) + "9]\n":                     "500, ..., 500, 500, 500, 9]",
+		"fn f(b: Bytes):\n    require b == \"" + strings.Repeat("a", 300) + "\"\n    assert b == \"" + strings.Repeat("a", 299) + "b\"\n": `aaa"..."aaab"`,
+	} {
+		r := check(t, map[string]string{"a.sa": code})
+		if len(r.Diagnostics) != 1 {
+			t.Fatalf("%d claims failed", len(r.Diagnostics))
+		}
+		d := r.Diagnostics[0]
+		if len(d.Goal) > 1000 || !strings.Contains(d.Goal, part) {
+			t.Errorf("%d characters: %.1000s", len(d.Goal), d.Goal)
+		}
+		if len(d.Counterexample) > 1100 {
+			t.Errorf("a counterexample of %d characters", len(d.Counterexample))
+		}
+	}
+}

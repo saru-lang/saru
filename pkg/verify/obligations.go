@@ -44,7 +44,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 	plain, blind := g.env, g.blind(rests)
 	told := map[bool]map[string]*kernel.Env{false: {}, true: {}}
 	for _, f := range prog.Fns {
-		if !f.Instance && !f.Extern && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
+		if !f.Instance && !f.Extern && !f.Embeds && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
 			low, base := humble[f.Pos], plain
 			if low {
 				base = blind
@@ -249,7 +249,7 @@ func (g *gen) defs(ds []*core.Def) {
 			}
 			names := map[string]*kernel.Term{}
 			for _, f := range append(guard[:len(guard):len(guard)], args...) {
-				for n := range f.Free() {
+				for _, n := range slices.Sorted(maps.Keys(f.Free())) {
 					if kernel.IsBound(n) && names[n] == nil {
 						names[n] = g.fresh("any", kernel.Int)
 					}
@@ -503,7 +503,8 @@ func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
 	for n := range g.entry {
 		final[n] = st.env[n]
 	}
-	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) {
+	// Nobody sees a value again after its drop.
+	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) && g.prog.Type(g.fn.Params[0].Type.Name).Drop != g.fn.Name {
 		g.finished(st, pos, st.env["self"], g.fn.Params[0].Type)
 	}
 	for _, c := range g.ensures(g.fn, g.entry, final, result, false) {

@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"math/rand"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 const patterns = `use std.encoding.hex
@@ -73,8 +76,8 @@ type expression struct {
 
 func someExpression(r *rand.Rand, deep int) expression {
 	if deep == 0 || r.Intn(10) < 4 {
-		s := []string{"a", "b", "c", ".", "é", "[a-c]", "[^b]", `\w`, `\W`, `\d`, "[[:upper:]x]", `\x41`, "(?i:aB)", "(?i:É)", "(?i:[k-s])", `\s`, "^", "$", `\b`, `\B`, "(?m:^)", "(?m:$)", `\A`, `\z`, "(?s:.)", `\Qa.b\E`}[r.Intn(26)]
-		return expression{s, strings.ContainsAny(s, "^$") && s != "[^b]" || s == `\b` || s == `\B` || s == `\A` || s == `\z`}
+		s := []string{"a", "b", "c", ".", "é", "[a-c]", "[^b]", `\w`, `\W`, `\d`, "[[:upper:]x]", `\x41`, "(?i:aB)", "(?i:É)", "(?i:[k-s])", `\s`, "^", "$", `\b`, `\B`, "(?m:^)", "(?m:$)", `\A`, `\z`, "(?s:.)", `\Qa.b\E`, "\\pL", `\P{Greek}`, `\p{^Lu}`, `(?i)\p{Lu}`, `(?i)\W`, `(?i)[[:^upper:]]`, `[^\pL\d]`, `[\p{Lt}-]`, `\p{Any}`, `\Q\E`}[r.Intn(36)]
+		return expression{s, s == `\Q\E` || strings.ContainsAny(s, "^$") && !strings.Contains(s, "[") || s == `\b` || s == `\B` || s == `\A` || s == `\z`}
 	}
 	switch r.Intn(3) {
 	case 0:
@@ -160,13 +163,60 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 	}
 	for range 20000 {
 		ask(someWay(r, 3).text,
-			pick(9, "a", "b", "c", "ab", "A", "B", "é", "É", "\n", " ", "1", "_", "a.b", "\xff", "ſ", "K"),
+			pick(9, "a", "b", "c", "ab", "A", "B", "é", "É", "\n", " ", "1", "_", "a.b", "\xff", "ſ", "K", "Σ", "ς", "ǅ", "字", "-"),
 			pick(4, "$1", "${n}", "$m", "$", "$$", "x", "${1}a", "$1a", "${", "$0"))
 	}
 	// Texts that may be no expression at all.
 	for range 20000 {
-		ask(pick(9, "a", "b", "-", "[", "]", "^", "$", "(", ")", "(?", "(?i)", "(?-s:", "(?:", "(?P<x>", "|", "*", "+", "?", "{", "}", "{2,1}", "{1,2}", "{,3}", "{01}", ",", "2", `\`, `\d`, `\pN`[:1], "[:alpha:]", "[[:digit:]]", `\Q`, `\E`, `\x{61}`, `\x6`, `\07`, `\8`, "é", "\xff", ".", `\z`, `\C`),
+		ask(pick(9, "a", "b", "-", "[", "]", "^", "$", "(", ")", "(?", "(?i)", "(?-s:", "(?:", "(?P<x>", "|", "*", "+", "?", "{", "}", "{2,1}", "{1,2}", "{,3}", "{01}", ",", "2", `\`, `\d`, `\pN`, `\p`, `\p{Lu}`, `\p{lu`, `\P{No Such}`, "[:alpha:]", "[[:digit:]]", `\Q`, `\E`, `\x{61}`, `\x6`, `\07`, `\8`, "é", "\xff", ".", `\z`, `\C`),
 			pick(5, "a", "b", "-", "2", "]", "^"), "<$0>")
 	}
 	alike(t, patterns, []byte(in.String()), []byte(strings.TrimSuffix(want.String(), "\n")))
+}
+
+const names = `use std.strconv
+use std.strings
+use std.unicode
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    names = strings.split(s, '\n')
+    for i in range(len(names)):
+        spans = unicode.spansOf(names[i])
+        for k in range(len(spans)):
+            out.append(strconv.intText(spans[k]))
+            out.push(' ')
+        out.push('\n')
+    return out
+`
+
+// Names of scripts and categories stand for the same characters as in Go.
+func TestNamesAreThoseOfGo(t *testing.T) {
+	all := []string{"Any", "ASCII", "Assigned", "assigned", "uppercase letter", "GREEK", "old-italic", "", "Greek_", "Nothing", "Gre", "Lu,"}
+	for _, m := range []map[string]*unicode.RangeTable{unicode.Categories, unicode.Scripts} {
+		for n := range m {
+			all = append(all, n)
+		}
+	}
+	for n := range unicode.CategoryAliases {
+		all = append(all, n)
+	}
+	slices.Sort(all)
+	var want strings.Builder
+	for _, n := range all {
+		if re, err := syntax.Parse(`[\p{`+n+`}]`, syntax.Perl); err == nil {
+			runes := re.Rune
+			switch re.Op {
+			case syntax.OpAnyChar:
+				runes = []rune{0, unicode.MaxRune}
+			case syntax.OpLiteral:
+				runes = []rune{re.Rune[0], re.Rune[0]}
+			}
+			for _, c := range runes {
+				fmt.Fprintf(&want, "%d ", c)
+			}
+		}
+		want.WriteString("\n")
+	}
+	alike(t, names, []byte(strings.Join(all, "\n")), []byte(strings.TrimSuffix(want.String(), "\n")))
 }

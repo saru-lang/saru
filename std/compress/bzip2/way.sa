@@ -1,0 +1,249 @@
+# Undoing the sort. A stable sort puts i at the place pos(t, i): behind all smaller
+# bytes and the equal ones before it. So a count of the bytes is enough.
+
+use std.slices
+
+# At each place: where the way leads from it, and the byte that stands there.
+fn links(t: Bytes) -> tt: List[u32]:
+    require len(t) <= 900000
+    ensure len(tt) == len(t)
+    ensure all(0 <= slices.order(t)[k] < len(t) for k in range(len(t)))
+    ensure all(tt[k] == slices.order(t)[k] * 256 + t[slices.order(t)[k]] for k in range(len(t)))
+    n = len(t)
+    assert all(0 <= t[k] < 256 for k in range(n))
+    mut counts: List[int] = []
+    for c in range(256):
+        invariant counts == [0 for d in range(c)]
+        assert [0 for d in range(c + 1)] == [0 for d in range(c)] + [0]
+        counts.push(0)
+    for i in range(n):
+        invariant len(counts) == 256
+        invariant all(counts[c] == cnt(t, c, i) for c in range(256))
+        c: int = t[i]
+        proof:
+            cntGrows(t, c, i, i)
+        counts[c] = counts[c] + 1
+    mut next: List[int] = []
+    mut total = 0
+    for c in range(256):
+        invariant len(next) == c and total == below(t, c, n) and 0 <= total <= n
+        invariant all(next[d] == below(t, d, n) for d in range(c))
+        proof:
+            belowGrows(t, c + 1, 256, n)
+            belowAll(t, n)
+            cntGrows(t, c, 0, n)
+        next.push(total)
+        total += counts[c]
+    mut tt: List[u32] = []
+    tt.reserve(n)
+    for i in range(n):
+        invariant len(tt) == i
+        tt.push(0)
+    for i in range(n):
+        invariant len(tt) == n and len(next) == 256
+        invariant all(next[c] == below(t, c, n) + cnt(t, c, i) for c in range(256))
+        invariant all(tt[pos(t, j)] == j * 256 + t[j] for j in range(i))
+        c: int = t[i]
+        p = next[c]
+        proof:
+            posFits(t, i)
+            assert p == pos(t, i)
+            assert all(0 <= pos(t, j) < n and pos(t, j) != p for j in range(i)):
+                posFits(t, j)
+                if t[j] <= t[i]:
+                    posOrder(t, j, i)
+                else:
+                    posOrder(t, i, j)
+        tt[p] = i * 256 + c
+        next[c] = p + 1
+    proof:
+        o = slices.order(t)
+        assert all(find(o, i, 0) < len(o) for i in range(n)):
+            slices.orderHasEach(t, i)
+            findIn(o, i)
+        onlyThose(o, n)
+        assert all(tt[k] == o[k] * 256 + t[o[k]] for k in range(n)):
+            orderPos(t, k)
+            assert tt[pos(t, o[k])] == o[k] * 256 + t[o[k]]
+    return tt
+
+fn cnt(t: Bytes, c: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return cnt(t, c, n - 1) + (1 if t[n - 1] == c else 0)
+
+proof cntGrows(t: Bytes, c: int, a: int, b: int):
+    require 0 <= a <= b
+    ensure 0 <= cnt(t, c, a) <= cnt(t, c, b) and cnt(t, c, a) <= a
+    decreases b
+    if b > 0:
+        if a < b:
+            cntGrows(t, c, a, b - 1)
+        else:
+            cntGrows(t, c, a - 1, b - 1)
+
+# How many of the first n bytes are smaller than c.
+fn below(t: Bytes, c: int, n: int) -> int:
+    decreases c
+    if c <= 0:
+        return 0
+    return below(t, c - 1, n) + cnt(t, c - 1, n)
+
+proof belowGrows(t: Bytes, a: int, b: int, n: int):
+    require 0 <= a <= b and 0 <= n
+    ensure 0 <= below(t, a, n) <= below(t, b, n)
+    decreases b
+    if b > 0:
+        cntGrows(t, b - 1, 0, n)
+        if a < b:
+            belowGrows(t, a, b - 1, n)
+        else:
+            belowGrows(t, a - 1, b - 1, n)
+
+proof belowAll(t: Bytes, n: int):
+    require 0 <= n <= len(t) and all(0 <= t[k] < 256 for k in range(len(t)))
+    ensure below(t, 256, n) == n
+    decreases n
+    if n <= 0:
+        belowNone(t, 256)
+    else:
+        belowAll(t, n - 1)
+        belowStep(t, 256, n)
+
+proof belowNone(t: Bytes, c: int):
+    require c >= 0
+    ensure below(t, c, 0) == 0
+    decreases c
+    if c > 0:
+        belowNone(t, c - 1)
+
+proof belowStep(t: Bytes, c: int, n: int):
+    require 0 < n <= len(t) and c >= 0 and t[n - 1] >= 0
+    ensure below(t, c, n) == below(t, c, n - 1) + (1 if t[n - 1] < c else 0)
+    decreases c
+    if c > 0:
+        belowStep(t, c - 1, n)
+
+fn pos(t: Bytes, i: int) -> int:
+    return below(t, t[i], len(t)) + cnt(t, t[i], i)
+
+proof posFits(t: Bytes, i: int):
+    require 0 <= i < len(t) and all(0 <= t[k] < 256 for k in range(len(t)))
+    ensure 0 <= pos(t, i) < len(t)
+    ensure pos(t, i) < below(t, t[i] + 1, len(t))
+    c = t[i]
+    n = len(t)
+    cntGrows(t, c, i, i)
+    cntGrows(t, c, i + 1, n)
+    assert cnt(t, c, i + 1) == cnt(t, c, i) + 1
+    belowGrows(t, 0, c, n)
+    belowGrows(t, c + 1, 256, n)
+    belowAll(t, n)
+    assert below(t, c + 1, n) == below(t, c, n) + cnt(t, c, n)
+
+proof posOrder(t: Bytes, a: int, b: int):
+    require 0 <= a < len(t) and 0 <= b < len(t) and all(0 <= t[k] < 256 for k in range(len(t)))
+    require t[a] < t[b] or t[a] == t[b] and a < b
+    ensure pos(t, a) < pos(t, b)
+    n = len(t)
+    if t[a] == t[b]:
+        cntGrows(t, t[a], a + 1, b)
+        assert cnt(t, t[a], a + 1) == cnt(t, t[a], a) + 1
+    else:
+        posFits(t, a)
+        belowGrows(t, t[a] + 1, t[b], n)
+        cntGrows(t, t[b], 0, b)
+
+fn find(xs: List[int], v: int, i: int) -> int:
+    decreases len(xs) - i
+    if i < 0 or i >= len(xs):
+        return i
+    return i if xs[i] == v else find(xs, v, i + 1)
+
+proof findIn(xs: List[int], v: int):
+    require v in xs
+    ensure find(xs, v, 0) < len(xs)
+    decreases len(xs)
+    if xs[0] != v:
+        assert xs == [xs[0]] + xs[1:]
+        assert v in xs[1:]
+        findIn(xs[1:], v)
+        findHits(xs[1:], v, 0)
+        k = find(xs[1:], v, 0)
+        assert xs[k + 1] == v
+        findBefore(xs, v, 0, k + 1)
+
+proof findHits(xs: List[int], v: int, i: int):
+    require 0 <= i <= len(xs) and find(xs, v, i) < len(xs)
+    ensure i <= find(xs, v, i) and xs[find(xs, v, i)] == v
+    decreases len(xs) - i
+    if i < len(xs) and xs[i] != v:
+        findHits(xs, v, i + 1)
+
+proof findBefore(xs: List[int], v: int, i: int, k: int):
+    require 0 <= i <= k < len(xs) and xs[k] == v
+    ensure i <= find(xs, v, i) <= k
+    decreases k - i
+    if xs[i] != v:
+        findBefore(xs, v, i + 1, k)
+
+# n numbers that include all below n are those.
+proof onlyThose(xs: List[int], n: int):
+    require len(xs) == n and all(find(xs, i, 0) < len(xs) for i in range(n))
+    ensure all(0 <= xs[k] < n for k in range(n))
+    decreases n
+    if n > 0:
+        assert find(xs, n - 1, 0) < len(xs)
+        findHits(xs, n - 1, 0)
+        j = find(xs, n - 1, 0)
+        rest = xs[:j] + xs[j + 1:]
+        assert len(rest) == n - 1
+        assert all(find(rest, i, 0) < len(rest) for i in range(n - 1)):
+            assert find(xs, i, 0) < len(xs)
+            findHits(xs, i, 0)
+            k = find(xs, i, 0)
+            if k < j:
+                assert rest[k] == i
+                findBefore(rest, i, 0, k)
+            else:
+                assert k != j
+                assert rest[k - 1] == i
+                findBefore(rest, i, 0, k - 1)
+        onlyThose(rest, n - 1)
+        assert all(0 <= xs[k] < n for k in range(n)):
+            if k < j:
+                assert rest[k] == xs[k]
+            elif k > j:
+                assert rest[k - 1] == xs[k]
+
+# The place of the k-th in the order is k.
+proof orderPos(t: Bytes, k: int):
+    require 0 <= k < len(t) and all(0 <= t[i] < 256 for i in range(len(t)))
+    require all(0 <= slices.order(t)[i] < len(t) for i in range(len(t)))
+    ensure pos(t, slices.order(t)[k]) == k
+    o = slices.order(t)
+    places = [pos(t, o[i]) for i in range(len(t))]
+    assert all(0 <= places[i] < len(t) for i in range(len(t))):
+        posFits(t, o[i])
+    assert all(places[i - 1] < places[i] for i in range(1, len(t))):
+        slices.orderGoesUp(t, i)
+        posOrder(t, o[i - 1], o[i])
+    atLeast(places, k)
+    atMost(places, k)
+
+proof atLeast(a: List[int], k: int):
+    require 0 <= k < len(a) and a[0] >= 0 and all(a[i - 1] < a[i] for i in range(1, len(a)))
+    ensure a[k] >= k
+    decreases k
+    if k > 0:
+        atLeast(a, k - 1)
+
+proof atMost(a: List[int], k: int):
+    require 0 <= k < len(a) and a[len(a) - 1] < len(a)
+    require all(a[i - 1] < a[i] for i in range(1, len(a)))
+    ensure a[k] <= k
+    decreases len(a) - k
+    if k < len(a) - 1:
+        atMost(a, k + 1)
+        assert a[k] < a[k + 1]

@@ -313,7 +313,7 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type 
 	if gives.Kind == core.Unit {
 		core.Fail(arm.Result.Pos, "type", "this function gives no value")
 	}
-	if machine && c.prog.Views(gives) && !anyOpaque(c.prog, []*core.Type{gives}) {
+	if machine && c.prog.Views(gives) && !c.prog.Generic(gives) {
 		core.Fail(arm.Result.Pos, "reference", "a nameless function cannot give a view")
 	}
 	args := append(slices.Clone(s.takes), gives)

@@ -278,6 +278,11 @@ func (s *search) define(k known, try maker) *result {
 		if r := give(kernel.ListLen, t, k.gen); r != nil {
 			return r
 		}
+		if s.thorough {
+			if r := give(kernel.SliceEnds, t, k.gen); r != nil {
+				return r
+			}
+		}
 		return s.slice(k, try)
 	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
 		return give(kernel.ListLen, t, k.gen)
@@ -487,7 +492,8 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 		if !p.Free()[bound] {
 			return
 		}
-		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice {
+		divides := (p.Op == kernel.OpDiv || p.Op == kernel.OpMod) && p.Args[1].Free()[bound]
+		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice || divides {
 			s.looks += len(terms)
 			for _, k := range terms {
 				offer(s.match(p, k.t, bound), k.gen)

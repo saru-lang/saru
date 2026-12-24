@@ -1,0 +1,1132 @@
+use std.compress.flate
+use std.encoding.binary
+use std.hash.crc32
+use std.math.bits
+use std.strings
+
+# One more entry at the end.
+proof dirGrows(hs: List[Header], ps: List[Packed], h: Header, p: Packed, i: int, n: int):
+    require 0 <= i <= n == len(hs) and len(hs) == len(ps)
+    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
+    require isSound(h) and isSmallPacked(p)
+    ensure dirFrom(hs + [h], ps + [p], i, n + 1) == dirFrom(hs, ps, i, n) + entryBytes(h, p)
+    decreases n - i
+    hs2 = hs + [h]
+    ps2 = ps + [p]
+    assert all(isSound(x) for x in hs2)
+    assert all(isSmallPacked(x) for x in ps2)
+    if i < n:
+        dirGrows(hs, ps, h, p, i + 1, n)
+        assert hs2[i] == hs[i] and ps2[i] == ps[i]
+        a = entryBytes(hs[i], ps[i])
+        b = dirFrom(hs, ps, i + 1, n)
+        c = entryBytes(h, p)
+        assert dirFrom(hs2, ps2, i, n + 1) == a + (b + c)
+        assert a + (b + c) == a + b + c
+    else:
+        assert hs2[n] == h and ps2[n] == p
+        assert dirFrom(hs2, ps2, n + 1, n + 1) == ""
+
+fn isSmallPacked(p: Packed) -> bool:
+    return (p.method == stored or p.method == deflated)
+        and 0 <= p.sum < 0x100000000
+        and 0 <= p.packed < limit
+        and 0 <= p.length < limit
+        and 0 <= p.at < limit
+        and 0 <= p.clock < 0x10000
+        and 0 <= p.day < 0x10000
+
+# The entries of the members from i up to n, one after the other.
+fn dirFrom(hs: List[Header], ps: List[Packed], i: int, n: int) -> Bytes:
+    decreases n - i
+    require 0 <= i and n <= len(hs) and len(hs) == len(ps)
+    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
+    if i >= n:
+        return ""
+    return entryBytes(hs[i], ps[i]) + dirFrom(hs, ps, i + 1, n)
+
+proof keptNew(before: Bytes, p: Packed, h: Header, body: Bytes, data: Bytes):
+    require isSound(h) and isSmallPacked(p) and p.at == len(before)
+    require p.packed == len(body) and p.length == len(data) and p.sum == crc32.sum(data)
+    require len(data) < 0x1000000000000
+    require p.method == stored and body == data
+        or p.method == deflated and flate.read(body, len(data)) == Ok(flate.Whole(data, len(body)))
+    ensure kept(before + localBytes(h, p) + body, p, h, body, data)
+    local = localBytes(h, p)
+    both = local + body
+    assert before + local + body == before + both + ""
+    middleIs(before, both, "")
+    assert len(both) == len(local) + len(body)
+
+# The head and the data of a member stand in out, where p tells.
+fn kept(out: Bytes, p: Packed, h: Header, body: Bytes, data: Bytes) -> bool:
+    require isSound(h) and isSmallPacked(p)
+    return p.at + len(localBytes(h, p)) + len(body) <= len(out)
+        and out[p.at:p.at + len(localBytes(h, p)) + len(body)] == localBytes(h, p) + body
+        and p.packed == len(body)
+        and p.length == len(data)
+        and p.sum == crc32.sum(data)
+        and len(data) < 0x1000000000000
+        and (
+            p.method == stored and body == data
+                or p.method == deflated
+                    and flate.read(body, len(data)) == Ok(flate.Whole(data, len(body)))
+        )
+
+# The middle of three parts is where it was put.
+proof middleIs(a: Bytes, t: Bytes, b: Bytes):
+    ensure (a + t + b)[len(a):len(a) + len(t)] == t
+    s = a + t + b
+    assert all(s[len(a):len(a) + len(t)][i] == t[i] for i in range(len(t))):
+        assert s[len(a) + i] == t[i]
+
+proof keptStays(before: Bytes, more: Bytes, p: Packed, h: Header, body: Bytes, data: Bytes):
+    require isSound(h) and isSmallPacked(p) and kept(before, p, h, body, data)
+    ensure kept(before + more, p, h, body, data)
+    j = p.at + len(localBytes(h, p)) + len(body)
+    assert (before + more)[p.at:j] == before[p.at:j]:
+        assert all((before + more)[p.at:j][k] == before[p.at:j][k] for k in range(j - p.at)):
+            assert (before + more)[p.at + k] == before[p.at + k]
+
+# The whole archive is read back. out has the files, and the directory follows.
+proof allRead(
+    s: Bytes,
+    files: List[Content],
+    hs: List[Header],
+    ps: List[Packed],
+    bodies: List[Bytes],
+    out: Bytes
+):
+    require len(files) < 0x100000000 and len(s) < 0x1000000000000
+    require len(hs) == len(files) and len(ps) == len(files) and len(bodies) == len(files)
+    require all(hs[k] == files[k].header for k in range(len(files)))
+    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
+    require all(kept(out, ps[k], hs[k], bodies[k], files[k].data) for k in range(len(files)))
+    require s
+        == out
+            + dirFrom(hs, ps, 0, len(files))
+            + endBytes(len(files), len(dirFrom(hs, ps, 0, len(files))), len(out))
+    ensure read(s) is Ok
+        and len(read(s).value) == len(files)
+        and all(read(s).value[i].header == files[i].header for i in range(len(files)))
+        and all(
+            dataOf(s, read(s).value[i], len(files[i].data)) == Ok(files[i].data)
+            for i in range(len(files))
+        )
+    n = len(files)
+    directory = dirFrom(hs, ps, 0, n)
+    end = endBytes(n, len(directory), len(out))
+    membersRead("", hs, ps, 0, n, "")
+    assert "" + directory + "" == directory
+    listedAt(hs, ps, 0, n)
+    front = out + directory
+    assert s == front + end
+    assert len(front) == len(out) + len(directory)
+    endIsRead(front, n, len(directory), len(out))
+    assert contents(s, len(s)) == Ok(Contents(n, len(directory), len(out), 0))
+    assert s == out + directory + end
+    middleIs(out, directory, end)
+    assert s[len(out):len(out) + len(directory)] == directory
+    assert members(directory, n, 0) == Ok(listed(hs, ps, 0, n))
+    assert read(s) == Ok(listed(hs, ps, 0, n))
+    found = listed(hs, ps, 0, n)
+    assert all(found[i].header == files[i].header for i in range(n)):
+        assert found[i] == memberOf(hs[i], ps[i])
+    assert all(dataOf(s, found[i], len(files[i].data)) == Ok(files[i].data) for i in range(n)):
+        h = hs[i]
+        p = ps[i]
+        body = bodies[i]
+        data = files[i].data
+        assert found[i] == memberOf(h, p)
+        assert kept(out, p, h, body, data)
+        assert isSmallPacked(p)
+        assert isFit(p) and len(data) < 0x1000000000000
+        local = localBytes(h, p)
+        j = p.at + len(local) + len(body)
+        before = out[:p.at]
+        after = out[j:] + directory + end
+        assert out == before + out[p.at:j] + out[j:]
+        assert s == before + local + body + after
+        dataIsRead(before, h, p, body, after, data, memberOf(h, p))
+
+proof membersRead(before: Bytes, hs: List[Header], ps: List[Packed], i: int, n: int, after: Bytes):
+    require 0 <= i <= n <= len(hs) and len(hs) == len(ps)
+    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
+    ensure membersFrom(before + dirFrom(hs, ps, i, n) + after, len(before), n - i, 0)
+        == Ok(listed(hs, ps, i, n))
+    ensure len(dirFrom(hs, ps, i, n)) >= 46 * (n - i)
+    decreases n - i
+    s = before + dirFrom(hs, ps, i, n) + after
+    if i < n:
+        e = entryBytes(hs[i], ps[i])
+        rest = dirFrom(hs, ps, i + 1, n)
+        tail2 = rest + after
+        assert s == before + e + tail2
+        entryIsRead(before, hs[i], ps[i], tail2)
+        front = before + e
+        membersRead(front, hs, ps, i + 1, n, after)
+        assert s == front + rest + after
+        assert len(front) == len(before) + len(e)
+        next = len(before)
+            + 46
+            + number(s, len(before) + 28, 2)
+            + number(s, len(before) + 30, 2)
+            + number(s, len(before) + 32, 2)
+        assert next == len(front)
+        assert memberAt(s, len(before), 0) == Ok(memberOf(hs[i], ps[i]))
+        assert membersFrom(s, next, n - i - 1, 0) == Ok(listed(hs, ps, i + 1, n))
+
+proof entryIsRead(before: Bytes, h: Header, p: Packed, after: Bytes):
+    require isSound(h) and isSmallPacked(p)
+    ensure len(entryBytes(h, p)) == 46 + len(h.name) + len(entryMore(h, p)) + len(h.comment)
+    ensure memberAt(before + entryBytes(h, p) + after, len(before), 0) == Ok(memberOf(h, p))
+    ensure number(before + entryBytes(h, p) + after, len(before) + 28, 2)
+            + number(before + entryBytes(h, p) + after, len(before) + 30, 2)
+            + number(before + entryBytes(h, p) + after, len(before) + 32, 2)
+        == len(entryBytes(h, p)) - 46
+    s = before + entryBytes(h, p) + after
+    at = len(before)
+    head = entryStart(h, p)
+    more = entryMore(h, p)
+    w = wideBytes(p)
+    moreIsRead(h, p)
+    assert bits.two(16) == 0x10000 and bits.two(32) == 0x100000000 and bits.two(0) == 1
+    assert bits.two(64) == 0x10000000000000000
+    version = 45 if w > 0 else 20
+    extra = 9 + (4 + w if w > 0 else 0)
+    mode = modeOf(h)
+    sig = binary.asLittle(0x02014b50, 4)
+    made = binary.asLittle(3 * 256 + 45, 2)
+    needs = binary.asLittle(version, 2)
+    common = commonBytes(p)
+    sizes = binary.asLittle(low(p.packed), 4) + binary.asLittle(low(p.length), 4)
+    names = binary.asLittle(len(h.name), 2)
+        + binary.asLittle(extra, 2)
+        + binary.asLittle(len(h.comment), 2)
+    attrs = binary.asLittle(0, 4) + binary.asLittle(dosBits(h), 2) + binary.asLittle(mode, 2)
+    place = binary.asLittle(low(p.at), 4)
+    assert head == sig + made + needs + common + sizes + names + attrs + place
+    assert len(common) == 12 and len(head) == 46
+    assert len(entryBytes(h, p)) == 46 + len(h.name) + len(more) + len(h.comment)
+    middleIs(before, head, h.name + more + h.comment + after)
+    assert s == before + head + (h.name + more + h.comment + after)
+    assert s[at:at + 46] == head
+    front = before + head
+    rest = h.comment + after
+    assert s == front + h.name + (more + rest)
+    sliceIs(s, front, h.name, more + rest, at + 46, at + 46 + len(h.name))
+    front2 = front + h.name
+    assert s == front2 + more + rest
+    sliceIs(s, front2, more, rest, at + 46 + len(h.name), at + 46 + len(h.name) + extra)
+    third = front2 + more
+    assert s == third + h.comment + after
+    sliceIs(
+        s,
+        third,
+        h.comment,
+        after,
+        at + 46 + len(h.name) + extra,
+        at + 46 + len(h.name) + extra + len(h.comment)
+    )
+    assert w <= 24
+    assert len(sig) == 4 and len(made) == 2 and len(needs) == 2 and len(sizes) == 8
+    assert len(names) == 6 and len(attrs) == 8 and len(place) == 4
+    partIs(s, at, head, "", 0x02014b50, 4, made + needs + common + sizes + names + attrs + place, 0)
+    partIs(s, at, head, sig, 3 * 256 + 45, 2, needs + common + sizes + names + attrs + place, 4)
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs,
+        utf8,
+        2,
+        binary.asLittle(p.method, 2)
+            + binary.asLittle(p.clock, 2)
+            + binary.asLittle(p.day, 2)
+            + binary.asLittle(p.sum, 4)
+            + sizes
+            + names
+            + attrs
+            + place,
+        8
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + binary.asLittle(utf8, 2),
+        p.method,
+        2,
+        binary.asLittle(p.clock, 2)
+            + binary.asLittle(p.day, 2)
+            + binary.asLittle(p.sum, 4)
+            + sizes
+            + names
+            + attrs
+            + place,
+        10
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + binary.asLittle(utf8, 2) + binary.asLittle(p.method, 2),
+        p.clock,
+        2,
+        binary.asLittle(p.day, 2) + binary.asLittle(p.sum, 4) + sizes + names + attrs + place,
+        12
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig
+            + made
+            + needs
+            + binary.asLittle(utf8, 2)
+            + binary.asLittle(p.method, 2)
+            + binary.asLittle(p.clock, 2),
+        p.day,
+        2,
+        binary.asLittle(p.sum, 4) + sizes + names + attrs + place,
+        14
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig
+            + made
+            + needs
+            + binary.asLittle(utf8, 2)
+            + binary.asLittle(p.method, 2)
+            + binary.asLittle(p.clock, 2)
+            + binary.asLittle(p.day, 2),
+        p.sum,
+        4,
+        sizes + names + attrs + place,
+        16
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + common,
+        low(p.packed),
+        4,
+        binary.asLittle(low(p.length), 4) + names + attrs + place,
+        20
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + common + binary.asLittle(low(p.packed), 4),
+        low(p.length),
+        4,
+        names + attrs + place,
+        24
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + common + sizes,
+        len(h.name),
+        2,
+        binary.asLittle(extra, 2) + binary.asLittle(len(h.comment), 2) + attrs + place,
+        28
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + common + sizes + binary.asLittle(len(h.name), 2),
+        extra,
+        2,
+        binary.asLittle(len(h.comment), 2) + attrs + place,
+        30
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig
+            + made
+            + needs
+            + common
+            + sizes
+            + binary.asLittle(len(h.name), 2)
+            + binary.asLittle(extra, 2),
+        len(h.comment),
+        2,
+        attrs + place,
+        32
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + common + sizes + names,
+        0,
+        4,
+        binary.asLittle(dosBits(h), 2) + binary.asLittle(mode, 2) + place,
+        34
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig + made + needs + common + sizes + names + binary.asLittle(0, 4),
+        dosBits(h),
+        2,
+        binary.asLittle(mode, 2) + place,
+        38
+    )
+    partIs(
+        s,
+        at,
+        head,
+        sig
+            + made
+            + needs
+            + common
+            + sizes
+            + names
+            + binary.asLittle(0, 4)
+            + binary.asLittle(dosBits(h), 2),
+        mode,
+        2,
+        place,
+        40
+    )
+    partIs(s, at, head, sig + made + needs + common + sizes + names + attrs, low(p.at), 4, "", 42)
+    assert head == sig + made + (needs + common + sizes + names + attrs + place)
+    sliceIs(head, sig, made, needs + common + sizes + names + attrs + place, 4, 6)
+    inside(s, at, head, 4, 6)
+    assert made == [45, 3]
+    assert s[at + 5] == 3
+    assert number(s, at, 4) == 0x02014b50
+    assert number(s, at + 8, 2) == utf8
+    assert number(s, at + 10, 2) == p.method
+    assert number(s, at + 16, 4) == p.sum
+    assert number(s, at + 20, 4) == low(p.packed)
+    assert number(s, at + 24, 4) == low(p.length)
+    assert number(s, at + 28, 2) == len(h.name)
+    assert number(s, at + 30, 2) == extra
+    assert number(s, at + 32, 2) == len(h.comment)
+    assert number(s, at + 38, 2) == dosBits(h)
+    assert number(s, at + 40, 2) == mode
+    assert number(s, at + 42, 4) == low(p.at)
+    match h.kind:
+        case File:
+            assert mode == 0o100000 + h.permissions
+        case Directory:
+            assert mode == 0o040000 + h.permissions
+        case Link:
+            assert mode == 0o120000 + h.permissions
+        case Special:
+            assert mode == 0o010000 + h.permissions
+    assert mode // 4096
+            == (8 if h.kind is File else 4 if h.kind is Directory else 10 if h.kind is Link else 1)
+        and mode % 4096 == h.permissions
+    name = h.name
+    assert (h.kind is Directory) == strings.hasSuffix(name, "/")
+    assert kindOf(s, at, name) == h.kind
+    assert isFromUnix(s, at)
+    assert mode % 4096 == h.permissions
+    assert permissionsOf(s, at, name) == number(s, at + 40, 2) % 4096
+    assert permissionsOf(s, at, name) == h.permissions
+    seconds = h.changed // 1000
+    known = [1] + binary.asLittle(seconds, 4)
+    assert len(known) == 5 and known[0] == 1
+    fieldIs(known, [1], seconds, 4, "")
+    assert field(more, 0x5455) == Some(known)
+    assert number(known, 1, 4) == seconds and seconds < 0x80000000 and 1000 * seconds == h.changed
+    assert 1000 * seconds == h.changed and seconds < 0x80000000
+    timeWins(s, at, more, seconds)
+    assert changedOf(s, at, more) == h.changed
+    large = wideEntry(p)[4:4 + w] if w > 0 else ""
+    first = 8 if p.length >= wide else 0
+    second = first + (8 if p.packed >= wide else 0)
+    one = binary.asLittle(p.length, 8) if p.length >= wide else ""
+    two = binary.asLittle(p.packed, 8) if p.packed >= wide else ""
+    three = binary.asLittle(p.at, 8) if p.at >= wide else ""
+    data = one + two + three
+    assert len(data) == w
+    if w > 0:
+        payloadIs(wideEntry(p), binary.asLittle(1, 2), binary.asLittle(w, 2), data, w)
+    else:
+        assert data == ""
+    assert large == data
+    if p.length >= wide:
+        rest1 = two + three
+        assert one == binary.asLittle(p.length, 8)
+        assert large == "" + one + rest1
+        fieldIs(large, "", p.length, 8, rest1)
+    if p.packed >= wide:
+        assert two == binary.asLittle(p.packed, 8)
+        assert large == one + two + three
+        fieldIs(large, one, p.packed, 8, three)
+    if p.at >= wide:
+        assert three == binary.asLittle(p.at, 8)
+        assert large == one + two + three + ""
+        fieldIs(large, one + two, p.at, 8, "")
+    assert len(one) == first and len(one) + len(two) == second
+    n0 = at + 46
+    end1 = n0 + len(h.name)
+    end2 = end1 + extra
+    end3 = end2 + len(h.comment)
+    assert end3 <= len(s)
+    assert s[n0:end1] == name and s[end1:end2] == more and s[end2:end3] == h.comment
+    assert field(more, 1) == (Some(large) if w > 0 else None)
+    length = number(s, at + 24, 4)
+    packed0 = number(s, at + 20, 4)
+    place0 = number(s, at + 42, 4)
+    assert (length == 0xffffffff) == (p.length >= wide)
+        and (packed0 == 0xffffffff) == (p.packed >= wide)
+    assert (place0 == 0xffffffff) == (p.at >= wide)
+    total = second + (8 if p.at >= wide else 0)
+    assert len(large) == total
+    assert (number(large, 0, 8) if length == 0xffffffff else length) == p.length
+    assert (number(large, first, 8) if packed0 == 0xffffffff else packed0) == p.packed
+    assert (number(large, second, 8) if place0 == 0xffffffff else place0) == p.at
+    assert len(more) == extra
+    assert end2 == end1 + len(more) and s[at + 46:end1] == name
+    assembled(s, at, h, more, large, p.method, p.sum, p.packed, p.length, p.at, end1, end2, end3)
+
+# The extra data of an entry gives the numbers and the time.
+proof moreIsRead(h: Header, p: Packed):
+    require isSound(h) and isSmallPacked(p)
+    ensure len(entryMore(h, p)) == 9 + (4 + wideBytes(p) if wideBytes(p) > 0 else 0)
+    ensure field(entryMore(h, p), 0x5455) == Some([1] + binary.asLittle(h.changed // 1000, 4))
+    ensure field(entryMore(h, p), 1)
+        == (Some(wideEntry(p)[4:4 + wideBytes(p)]) if wideBytes(p) > 0 else None)
+    ensure len(wideEntry(p)) == 4 + wideBytes(p)
+    w = wideBytes(p)
+    time = timeBytes(h.changed)
+    known = [1] + binary.asLittle(h.changed // 1000, 4)
+    assert bits.two(16) == 0x10000 and bits.two(0) == 1
+    assert len(time) == 9 and len(known) == 5
+    assert time == "" + binary.asLittle(0x5455, 2) + (binary.asLittle(5, 2) + known)
+    fieldIs(time, "", 0x5455, 2, binary.asLittle(5, 2) + known)
+    assert time == binary.asLittle(0x5455, 2) + binary.asLittle(5, 2) + known
+    fieldIs(time, binary.asLittle(0x5455, 2), 5, 2, known)
+    middleIs(binary.asLittle(0x5455, 2) + binary.asLittle(5, 2), known, "")
+    assert time[4:9] == known
+    assert field(time, 0x5455) == Some(known)
+    assert time[9:] == ""
+    assert field(time, 1) == None
+    one = binary.asLittle(p.length, 8) if p.length >= wide else ""
+    two = binary.asLittle(p.packed, 8) if p.packed >= wide else ""
+    three = binary.asLittle(p.at, 8) if p.at >= wide else ""
+    data = one + two + three
+    assert len(data) == w
+    assert wideEntry(p) == binary.asLittle(1, 2) + binary.asLittle(w, 2) + data
+    assert len(wideEntry(p)) == 4 + w
+    if w > 0:
+        more = wideEntry(p) + time
+        assert entryMore(h, p) == more
+        tag = binary.asLittle(1, 2)
+        told = binary.asLittle(w, 2)
+        assert wideEntry(p) == tag + told + data
+        joinedMore(wideEntry(p), tag, told, data, time)
+        fieldIs(more, "", 1, 2, told + data + time)
+        fieldIs(more, tag, w, 2, data + time)
+        assert more[4:4 + w] == wideEntry(p)[4:4 + w]
+        middleIs(wideEntry(p), time, "")
+        assert more[4 + w:] == time
+    else:
+        assert entryMore(h, p) == time
+
+# Parts joined to what is joined already. Here they have no inner form that a
+# proof would have to look into.
+proof joinedMore(e: Bytes, tag: Bytes, told: Bytes, data: Bytes, time: Bytes):
+    require e == tag + told + data
+    ensure e + time == "" + tag + (told + data + time)
+    ensure e + time == tag + told + (data + time)
+
+proof sliceIs(s: Bytes, a: Bytes, t: Bytes, b: Bytes, i: int, j: int):
+    require s == a + t + b and i == len(a) and j == i + len(t)
+    ensure s[i:j] == t
+    middleIs(a, t, b)
+
+# A number that stands in a part that stands in s.
+proof partIs(s: Bytes, at: int, t: Bytes, a: Bytes, x: int, n: int, b: Bytes, i: int):
+    require 0 <= at and at + len(t) <= len(s) and s[at:at + len(t)] == t
+    require 0 <= n
+        and 0 <= x < bits.two(8 * n)
+        and t == a + binary.asLittle(x, n) + b
+        and i == len(a)
+    ensure number(s, at + i, n) == x
+    y = binary.asLittle(x, n)
+    assert all(t[len(a) + i] == y[i] for i in range(n)):
+        assert (a + y + b)[len(a) + i] == y[i]
+    assert t[len(a):len(a) + n] == y
+    inside(s, at, t, len(a), len(a) + n)
+    readBack(s, at + len(a), x, n)
+
+# What was written as n bytes is read back where it stands.
+proof readBack(s: Bytes, at: int, x: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s) and 0 <= x < bits.two(8 * n)
+    require s[at:at + n] == binary.asLittle(x, n)
+    ensure number(s, at, n) == x
+    t = binary.asLittle(x, n)
+    assert all(s[at + i] == t[i] for i in range(n)):
+        assert s[at:at + n][i] == s[at + i]
+    littleAt(s, at, t, n)
+    binary.comesBack(x, n)
+    assert x % bits.two(8 * n) == x
+
+# Bytes that are the same give the same number.
+proof littleAt(s: Bytes, at: int, t: Bytes, n: int):
+    require all(s[at + i] == t[i] for i in range(n))
+    ensure binary.little(s, at, n) == binary.little(t, 0, n)
+    decreases n
+    if n > 0:
+        assert all(s[at + i] == t[i] for i in range(n - 1))
+        littleAt(s, at, t, n - 1)
+
+# A part of a part is a part of the whole.
+proof inside(s: Bytes, at: int, t: Bytes, i: int, j: int):
+    require 0 <= at and at + len(t) <= len(s) and 0 <= i <= j <= len(t) and s[at:at + len(t)] == t
+    ensure s[at + i:at + j] == t[i:j]
+    assert all(s[at + i:at + j][k] == t[i:j][k] for k in range(j - i)):
+        assert s[at:at + len(t)][i + k] == s[at + i + k]
+
+# What stands between other bytes is read back.
+proof fieldIs(s: Bytes, a: Bytes, x: int, n: int, b: Bytes):
+    require 0 <= n and 0 <= x < bits.two(8 * n) and s == a + binary.asLittle(x, n) + b
+    ensure number(s, len(a), n) == x
+    t = binary.asLittle(x, n)
+    assert all(s[len(a) + i] == t[i] for i in range(n)):
+        assert (a + t + b)[len(a) + i] == t[i]
+    assert s[len(a):len(a) + n] == t
+    readBack(s, len(a), x, n)
+
+# The time of Unix is taken where there is one.
+proof timeWins(s: Bytes, at: int, more: Bytes, seconds: int):
+    require 0 <= seconds < 0x80000000
+    require field(more, 0x5455) == Some([1] + binary.asLittle(seconds, 4))
+    ensure changedOf(s, at, more) == 1000 * seconds
+    known = [1] + binary.asLittle(seconds, 4)
+    assert bits.two(32) == 0x100000000
+    assert len(known) == 5 and known[0] == 1
+    fieldIs(known, [1], seconds, 4, "")
+    assert number(known, 1, 4) == seconds
+    got = field(more, 0x5455)
+    assert got is Some and got.value == known
+
+proof payloadIs(e: Bytes, tag: Bytes, told: Bytes, data: Bytes, w: int):
+    require e == tag + told + data and len(tag) == 2 and len(told) == 2 and len(data) == w
+    ensure e[4:4 + w] == data
+    assert e == tag + told + data + ""
+    sliceIs(e, tag + told, data, "", 4, 4 + w)
+
+# memberAt, when all that it reads is known.
+proof assembled(
+    s: Bytes,
+    at: int,
+    h: Header,
+    more: Bytes,
+    large: Bytes,
+    method: int,
+    sum: int,
+    packed: int,
+    length: int,
+    place: int,
+    n1: int,
+    n2: int,
+    n3: int
+):
+    require 0 <= at and at + 46 <= len(s)
+    require number(s, at, 4) == 0x02014b50
+        and number(s, at + 28, 2) == len(h.name)
+        and number(s, at + 30, 2) == len(more)
+        and number(s, at + 32, 2) == len(h.comment)
+    require n1 == at + 46 + len(h.name) and n2 == n1 + len(more) and n3 == n2 + len(h.comment)
+    require n3 <= len(s)
+    require s[at + 46:n1] == h.name and s[n1:n2] == more and s[n2:n3] == h.comment
+    require field(more, 1) == (Some(large) if len(large) > 0 else None)
+    require 0 <= packed < limit and 0 <= length < limit and 0 <= place < limit
+    require number(s, at + 24, 4) == (length if length < wide else wide)
+    require number(s, at + 20, 4) == (packed if packed < wide else wide)
+    require number(s, at + 42, 4) == (place if place < wide else wide)
+    require len(large)
+        == (8 if length >= wide else 0) + (8 if packed >= wide else 0) + (8 if place >= wide else 0)
+    require length < wide or number(large, 0, 8) == length
+    require packed < wide or number(large, 8 if length >= wide else 0, 8) == packed
+    require place < wide
+        or number(large, (8 if length >= wide else 0) + (8 if packed >= wide else 0), 8) == place
+    require number(s, at + 8, 2) == 0x800
+        and number(s, at + 10, 2) == method
+        and number(s, at + 16, 4) == sum
+    require kindOf(s, at, h.name) == h.kind
+        and permissionsOf(s, at, h.name) == h.permissions
+        and changedOf(s, at, more) == h.changed
+    ensure memberAt(s, at, 0) == Ok(Member(h, method, false, sum, packed, length, place))
+    assert 0x800 % 2 == 0
+    assert Header(h.name, h.kind, h.permissions, h.changed, h.comment) == h
+
+proof listedAt(hs: List[Header], ps: List[Packed], i: int, n: int):
+    require 0 <= i <= n <= len(hs) and len(hs) == len(ps)
+    ensure len(listed(hs, ps, i, n)) == n - i
+    ensure all(listed(hs, ps, i, n)[k] == memberOf(hs[i + k], ps[i + k]) for k in range(n - i))
+    decreases n - i
+    if i < n:
+        listedAt(hs, ps, i + 1, n)
+        assert all(listed(hs, ps, i, n)[k] == memberOf(hs[i + k], ps[i + k]) for k in range(n - i)):
+            if k > 0:
+                assert listed(hs, ps, i, n)[k] == listed(hs, ps, i + 1, n)[k - 1]
+
+# The end record stands behind before, which holds the files and the directory.
+proof endIsRead(before: Bytes, count: int, length: int, start: int):
+    require 0 <= count and 46 * count <= length and 0 <= start and len(before) == start + length
+    require len(before) + len(endBytes(count, length, start)) < limit
+    ensure contents(
+        before + endBytes(count, length, start), len(before + endBytes(count, length, start))
+    )
+        == Ok(Contents(count, length, start, 0))
+    large = largeBytes(count, length, start)
+    short = shortBytes(count, length, start)
+    s = before + endBytes(count, length, start)
+    assert s == before + large + short
+    assert len(short) == 22
+    at = len(before) + len(large)
+    assert len(s) == at + 22
+    shown = count if count < many else many
+    told = length if length < wide else wide
+    begins = start if start < wide else wide
+    assert bits.two(16) == 0x10000
+        and bits.two(32) == 0x100000000
+        and bits.two(64) == 0x10000000000000000
+    assert bits.two(0) == 1
+    assert short
+        == binary.asLittle(0x06054b50, 4)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4)
+            + binary.asLittle(begins, 4)
+            + binary.asLittle(0, 2)
+    front = before + large
+    fieldIs(
+        s,
+        front,
+        0x06054b50,
+        4,
+        binary.asLittle(0, 2)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4)
+            + binary.asLittle(begins, 4)
+            + binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front + binary.asLittle(0x06054b50, 4),
+        0,
+        2,
+        binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4)
+            + binary.asLittle(begins, 4)
+            + binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front + binary.asLittle(0x06054b50, 4) + binary.asLittle(0, 2),
+        0,
+        2,
+        binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4)
+            + binary.asLittle(begins, 4)
+            + binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front + binary.asLittle(0x06054b50, 4) + binary.asLittle(0, 2) + binary.asLittle(0, 2),
+        shown,
+        2,
+        binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4)
+            + binary.asLittle(begins, 4)
+            + binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front
+            + binary.asLittle(0x06054b50, 4)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2),
+        shown,
+        2,
+        binary.asLittle(told, 4) + binary.asLittle(begins, 4) + binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front
+            + binary.asLittle(0x06054b50, 4)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2),
+        told,
+        4,
+        binary.asLittle(begins, 4) + binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front
+            + binary.asLittle(0x06054b50, 4)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4),
+        begins,
+        4,
+        binary.asLittle(0, 2)
+    )
+    fieldIs(
+        s,
+        front
+            + binary.asLittle(0x06054b50, 4)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(0, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(shown, 2)
+            + binary.asLittle(told, 4)
+            + binary.asLittle(begins, 4),
+        0,
+        2,
+        ""
+    )
+    assert endFrom(s, at) == Some(at)
+    if count >= many or length >= wide or start >= wide:
+        found = len(before)
+        assert large
+            == binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+        assert len(large) == 76 and at == found + 76
+        fieldIs(
+            s,
+            before,
+            0x06064b50,
+            4,
+            binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before + binary.asLittle(0x06064b50, 4),
+            44,
+            8,
+            binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before + binary.asLittle(0x06064b50, 4) + binary.asLittle(44, 8),
+            3 * 256 + 45,
+            2,
+            binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2),
+            45,
+            2,
+            binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2),
+            0,
+            8,
+            binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8),
+            count,
+            8,
+            binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8),
+            count,
+            8,
+            binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8),
+            length,
+            8,
+            binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8),
+            start,
+            8,
+            binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8),
+            0x07064b50,
+            4,
+            binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8)
+                + binary.asLittle(1, 4)
+                + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4),
+            0,
+            4,
+            binary.asLittle(start + length, 8) + binary.asLittle(1, 4) + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4),
+            start + length,
+            8,
+            binary.asLittle(1, 4) + short
+        )
+        fieldIs(
+            s,
+            before
+                + binary.asLittle(0x06064b50, 4)
+                + binary.asLittle(44, 8)
+                + binary.asLittle(3 * 256 + 45, 2)
+                + binary.asLittle(45, 2)
+                + binary.asLittle(0, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(count, 8)
+                + binary.asLittle(length, 8)
+                + binary.asLittle(start, 8)
+                + binary.asLittle(0x07064b50, 4)
+                + binary.asLittle(0, 4)
+                + binary.asLittle(start + length, 8),
+            1,
+            4,
+            short
+        )
+        assert largeContents(s, len(s), at - 20) == placed(found, count, length, start)
+    else:
+        assert len(large) == 0 and at == len(before)
+    assert placed(len(before), count, length, start) == Ok(Contents(count, length, start, 0))
+
+fn listed(hs: List[Header], ps: List[Packed], i: int, n: int) -> List[Member]:
+    decreases n - i
+    require 0 <= i and n <= len(hs) and len(hs) == len(ps)
+    if i >= n:
+        return []
+    return [memberOf(hs[i], ps[i])] + listed(hs, ps, i + 1, n)
+
+# What a reader finds in the entry of a member.
+fn memberOf(h: Header, p: Packed) -> Member:
+    return Member(h, p.method, false, p.sum, p.packed, p.length, p.at)
+
+# Where the head of a member was written, its data is read back.
+proof dataIsRead(
+    before: Bytes, h: Header, p: Packed, body: Bytes, after: Bytes, data: Bytes, m: Member
+):
+    require isSound(h) and isFit(p) and len(data) < 0x1000000000000
+    require len(before) + len(localBytes(h, p)) + len(body) + len(after) < 0x1000000000000
+    require p.method == stored and body == data
+        or p.method == deflated and flate.read(body, len(data)) == Ok(flate.Whole(data, len(body)))
+    require not m.isSecret
+        and m.method == p.method
+        and m.sum == crc32.sum(data)
+        and m.at == len(before)
+        and m.packed == len(body)
+        and m.length == len(data)
+    ensure dataOf(before + localBytes(h, p) + body + after, m, len(data)) == Ok(data)
+    large = p.packed >= wide or p.length >= wide
+    extra = 29 if large else 9
+    head = localStart(h, p)
+    local = localBytes(h, p)
+    middle = wideLocal(p) if large else ""
+    assert local == head + h.name + middle + timeBytes(h.changed)
+    assert len(head) == 30
+    assert len(timeBytes(h.changed)) == 9 and len(middle) == extra - 9
+    assert len(local) == 30 + len(h.name) + extra
+    s = before + local + body + after
+    at = len(before)
+    assert s[at:at + 30] == head
+    assert bits.two(16) == 0x10000 and bits.two(32) == 0x100000000 and bits.two(0) == 1
+    version = 45 if large else 20
+    packed = wide if large else p.packed
+    length = wide if large else p.length
+    first = binary.asLittle(0x04034b50, 4)
+    second = binary.asLittle(version, 2)
+        + commonBytes(p)
+        + binary.asLittle(packed, 4)
+        + binary.asLittle(length, 4)
+    third = binary.asLittle(len(h.name), 2)
+    fourth = binary.asLittle(extra, 2)
+    assert head == first + second + third + fourth
+    fieldIs(head, "", 0x04034b50, 4, second + third + fourth)
+    fieldIs(head, first + second, len(h.name), 2, fourth)
+    fieldIs(head, first + second + third, extra, 2, "")
+    assert headLength(head) == Ok(len(local))
+    start = at + len(local)
+    assert s[start:start + len(body)] == body
+    if p.method == deflated:
+        assert inflated(body, len(data)) == Ok(data)
+    assert unpacked(m, body, len(data)) == Ok(data)

@@ -1,0 +1,113 @@
+use std.errors
+use std.internal.trees
+use std.io
+use std.io.fs
+
+struct Archive[R: io.ReaderAt] implements fs.Tree:
+    impl info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        at = self.inside.find(path)
+        if at is None:
+            return Err(errors.NotFound)
+        return Ok(self.inside.places[at.value].info.clone())
+
+    impl list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        at = self.inside.find(path)
+        if at is None:
+            return Err(errors.NotFound)
+        if not self.inside.places[at.value].info.kind is fs.Directory:
+            return Err(errors.NotDirectory)
+        assert self.inside.places[at.value].path == path
+        assert fs.isPath(path)
+        proof:
+            trees.listsNames(self.inside, path)
+        return Ok(self.inside.list(path))
+
+    impl read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
+        found = self.inside.find(path)
+        if found is None:
+            return Err(errors.NotFound)
+        if self.inside.places[found.value].info.kind is fs.Directory:
+            return Err(errors.IsDirectory)
+        n = self.inside.places[found.value].at
+        if n < 0 or n >= len(self.members):
+            return Err(errors.Garbled)
+        m = self.members[n].clone()
+        if m.at < 0 or m.at >= 2 * limit or m.packed < 0 or m.length < 0:
+            return Err(errors.Garbled)
+        total = try self.from.length()
+        if m.at > total - 30:
+            return Err(errors.Garbled)
+        head = try exactly(self.from, m.at, 30)
+        begins = headLength(head)
+        if begins is Err:
+            return Err(said(begins.why))
+        if m.packed >= 0x1000000000000 or m.length >= 0x1000000000000:
+            return Err(errors.TooLong)
+        if begins.value > total - m.at or m.packed > total - m.at - begins.value:
+            return Err(errors.Garbled)
+        data = try exactly(self.from, m.at + begins.value, m.packed)
+        whole = unpacked(m, data, m.length)
+        match take whole:
+            case Ok(out):
+                return Ok(out)
+            case Err(why):
+                return Err(said(why))
+
+# The n bytes from start on. A read may give fewer than were asked for.
+fn exactly[R: io.ReaderAt](from: R, start: int, n: int) -> Result[Bytes, errors.Problem]:
+    require 0 <= start and 0 <= n < limit and start < 4 * limit
+    ensure result is Err or len(result.value) == n
+    ensure result is Ok or errors.possible(result.why)
+    mut out: Bytes = []
+    while len(out) < n:
+        invariant len(out) <= n
+        decreases n - len(out)
+        got = try from.readAt(mut out, n - len(out), start + len(out))
+        if got == 0:
+            return Err(errors.Cut)
+    return Ok(out)
+
+fn said(why: Problem) -> p: errors.Problem:
+    ensure errors.possible(p)
+    match why:
+        case Unknown:
+            return errors.Invalid
+        case TooLong:
+            return errors.TooLong
+        case _:
+            return errors.Garbled
+
+impl open[R: io.ReaderAt](take from: R) -> Result[Archive[R], errors.Problem]:
+    total = try from.length()
+    if total >= limit:
+        return Err(errors.Garbled)
+    most = total if total < tail else tail
+    end = try exactly(from, total - most, most)
+    found = contents(end, total)
+    if found is Err:
+        return Err(said(found.why))
+    c = found.value
+    directory = try exactly(from, c.start, c.length)
+    read = members(directory, c.count, c.shift)
+    if read is Err:
+        return Err(said(read.why))
+    mut places: List[trees.Place] = []
+    for i in range(len(read.value)):
+        invariant all(fs.isPath(p.path) and 0 <= p.info.length for p in places)
+        h = read.value[i].header.clone()
+        path = trees.placeOf(h.name)
+        if path is Some:
+            info = fs.Info(treeKind(h.kind), read.value[i].length, h.changed, h.permissions)
+            places.push(trees.Place(path.value.clone(), info, i))
+    return Ok(Archive(from, read.value.clone(), trees.index(places)))
+
+fn treeKind(k: Kind) -> fs.Kind:
+    match k:
+        case File:
+            return fs.File
+        case Directory:
+            return fs.Directory
+        case Link:
+            return fs.Link
+        case Special:
+            return fs.Special
