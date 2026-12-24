@@ -22,17 +22,17 @@ const time = 9007199254740992  # every time is less than this
 # or with something else, which gets status and ends the connection.
 type Message = Got(request: Request, length: int, keep: bool) | More | Bad(status: int)
 
-# A blank line ends the head: how many of the first n bytes that takes, or 0.
-private fn headEnd(s: Bytes, n: int) -> e: int:
+# A blank line ends the head: how many of the first n bytes that takes.
+private fn headEnd(s: Bytes, n: int) -> e: Option[int]:
     decreases n
-    ensure e == 0 or 4 <= e <= n
+    ensure e is None or 4 <= e.value <= n
     require 0 <= n <= len(s)
     if n < 4:
-        return 0
+        return None
     before = headEnd(s, n - 1)
-    if before > 0:
+    if before is Some:
         return before
-    return n if s[n - 4:n] == "\r\n\r\n" else 0
+    return Some(n) if s[n - 4:n] == "\r\n\r\n" else None
 
 private fn isBlank(c: int) -> bool:
     return c == ' ' or c == '\t'
@@ -102,9 +102,10 @@ fn parseRequest(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: 
     return Got(Request(first[0], first[1], s[start:end - 3], s[end:end + length], at), end + length, keep)
 
 fn parse(s: Bytes, at: int) -> Message:
-    end = headEnd(s, len(s) if len(s) < headLimit else headLimit)
-    if end == 0:
+    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+    if head is None:
         return More if len(s) < headLimit else Bad(431)
+    end = head.value
     lines = strings.split(s[:end - 3], '\n')
     return parseRequest(s, end, lines[1:], strings.split(lines[0], ' '), at)
 
@@ -167,42 +168,36 @@ private fn checksum(s: Bytes, start: int, n: int) -> int:
 fn record(s: Bytes, at: int) -> Bytes:
     return lowBytes(len(s), 7) + lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
 
-# The size of the record that log begins with, or 0.
-private fn wholeRecord(log: Bytes) -> int:
+# The size of the record that log begins with.
+private fn wholeRecord(log: Bytes) -> size: Option[int]:
+    ensure size is None or 21 < size.value <= len(log)
     if len(log) < 21:
-        return 0
+        return None
     n = fromBytes(log, 7)
     if n <= 0 or len(log) < 21 + n:
-        return 0
+        return None
     sumOk = fromBytes(log[14:], 7) == checksum(log[21:21 + n], fromBytes(log[7:], 7), n)
-    return 21 + n if sumOk else 0
-
-private fn requestOf(m: Message) -> Request:
-    match m:
-        case Got(request, length, keep):
-            return request
-        case More:
-            return Request("", "", "", "", 0)
-        case Bad(status):
-            return Request("", "", "", "", 0)
+    return Some(21 + n) if sumOk else None
 
 private fn logged(log: Bytes) -> List[Request]:
     decreases len(log)
-    n = wholeRecord(log)
-    if n == 0:
+    record = wholeRecord(log)
+    if record is None:
         return []
+    n = record.value
     m = parse(log[21:n], fromBytes(log[7:], 7))
-    if not m is Got:
-        return []
-    return [requestOf(m)] + logged(log[n:])
+    return [m.request] + logged(log[n:]) if m is Got else []
 
 # Whether log consists of whole records only.
 fn intact(log: Bytes) -> bool:
     decreases len(log)
     if log == "":
         return true
-    n = wholeRecord(log)
-    return n > 0 and parse(log[21:n], fromBytes(log[7:], 7)) is Got and intact(log[n:])
+    record = wholeRecord(log)
+    if record is None:
+        return false
+    n = record.value
+    return parse(log[21:n], fromBytes(log[7:], 7)) is Got and intact(log[n:])
 
 # Losing power while a record is written loses that record and nothing else.
 law cutRecordIsDropped(log: Bytes, s: Bytes, at: int, cut: int):
@@ -214,7 +209,7 @@ law wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
     require intact(log) and 0 <= at < time and 0 < len(s) <= headLimit + bodyLimit
     require parse(s, at) is Got
     ensure intact(log + record(s, at))
-    ensure logged(log + record(s, at)) == logged(log) + [requestOf(parse(s, at))]
+    ensure logged(log + record(s, at)) == logged(log) + [parse(s, at).request]
 
 # HTTP/1.1 for programs that ask others, after RFC 9112.
 
@@ -277,18 +272,18 @@ private fn digits(s: Bytes, start: int) -> n: int:
     decreases len(s) - start
     ensure n >= 0 and (start > len(s) or start + n <= len(s))
     require 0 <= start <= len(s)
-    if start >= len(s) or start < 0 or hex.value(s[start]) < 0:
+    if start >= len(s) or start < 0 or hex.value(s[start]) is None:
         return 0
     return 1 + digits(s, start + 1)
 
-# Where the first line end from i on begins, or -1.
-private fn lineEnd(s: Bytes, start: int) -> at: int:
+# Where the first line end from i on begins.
+private fn lineEnd(s: Bytes, start: int) -> at: Option[int]:
     decreases len(s) - start
-    ensure at == -1 or start <= at and at + 2 <= len(s)
+    ensure at is None or start <= at.value and at.value + 2 <= len(s)
     require 0 <= start <= len(s)
     if start < 0 or start + 2 > len(s):
-        return -1
-    return start if s[start:start + 2] == "\r\n" else lineEnd(s, start + 1)
+        return None
+    return Some(start) if s[start:start + 2] == "\r\n" else lineEnd(s, start + 1)
 
 # end is how much of the text the body took.
 private type Chunks = All(body: Bytes, end: int) | Short | Wrong
@@ -297,18 +292,20 @@ private type Chunks = All(body: Bytes, end: int) | Short | Wrong
 private fn finished(s: Bytes, start: int) -> Chunks:
     decreases len(s) - start
     require 0 <= start <= len(s)
-    end = lineEnd(s, start)
-    if end < 0:
+    line = lineEnd(s, start)
+    if line is None:
         return Short
+    end = line.value
     return All("", end + 2) if end == start else finished(s, end + 2)
 
 private const lineLimit = 4096  # the most bytes that the line with a size may have
 
 private fn chunks(s: Bytes, at: int) -> Chunks:
     decreases len(s) - at
-    end = lineEnd(s, at)
-    if end < 0:
+    line = lineEnd(s, at)
+    if line is None:
         return Short if len(s) - at <= lineLimit else Wrong
+    end = line.value
     n = digits(s[at:end], 0)
     if n == 0 or n > 8:
         return Wrong
@@ -354,9 +351,10 @@ private fn isStatus(line: Bytes) -> bool:
 
 # method is that of the call. When ended, nothing more will come.
 fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
-    end = headEnd(s, len(s) if len(s) < headLimit else headLimit)
-    if end == 0:
+    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+    if head is None:
         return Partial if len(s) < headLimit and not ended else Broken
+    end = head.value
     lines = strings.split(s[:end - 3], '\n')
     if not isStatus(lines[0]) or not all(isHeader(line) for line in lines[1:]):
         return Broken

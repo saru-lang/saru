@@ -7,9 +7,12 @@ struct Flag:
     switch: bool
     about: view Bytes
 
-struct Parsed =
-      Good(values: List[view Bytes], rest: view List[Bytes])
-    | Unknown(name: view Bytes)
+struct Options:
+    values: List[view Bytes]
+    rest: view List[Bytes]
+
+struct Problem =
+      Unknown(name: view Bytes)
     | NoValue(name: view Bytes)
 
 impl bare(arg: Bytes) -> view Bytes:
@@ -19,11 +22,11 @@ impl bare(arg: Bytes) -> view Bytes:
         return arg[2:]
     return arg[1:]
 
-fn findFlag(flags: List[Flag], name: Bytes, i: int) -> int:
+fn findFlag(flags: List[Flag], name: Bytes, i: int) -> Option[int]:
     ensure result == place(flags, name, i)
     if i < 0 or i >= len(flags):
-        assert place(flags, name, i) == -1
-        return -1
+        assert place(flags, name, i) == None
+        return None
     mut j = i
     while j < len(flags) and flags[j].name != name:
         invariant i <= j and j <= len(flags)
@@ -32,12 +35,12 @@ fn findFlag(flags: List[Flag], name: Bytes, i: int) -> int:
         assert place(flags, name, j) == place(flags, name, j + 1)
         j += 1
     if j == len(flags):
-        assert place(flags, name, j) == -1
-        return -1
-    assert place(flags, name, j) == j
-    return j
+        assert place(flags, name, j) == None
+        return None
+    assert place(flags, name, j) == Some(j)
+    return Some(j)
 
-impl parse(flags: List[Flag], args: List[Bytes]) -> Parsed from flags, args:
+impl parse(flags: List[Flag], args: List[Bytes]) -> Result[Options, Problem] from flags, args:
     mut values: List[view Bytes] = []
     for k in range(len(flags)):
         invariant values == [flags[t].value for t in range(k)]
@@ -51,22 +54,26 @@ impl parse(flags: List[Flag], args: List[Bytes]) -> Parsed from flags, args:
         decreases len(args) - i
         arg: view Bytes = args[i]
         if len(arg) < 2 or arg[0] != '-':
-            assert parsed(flags, values, args, i) == Good(values, args[i:])
-            return Good(values, args[i:])
+            assert parsed(flags, values, args, i) == Ok(Options(values, args[i:]))
+            return Ok(Options(values, args[i:]))
         if arg == "--":
-            assert parsed(flags, values, args, i) == Good(values, args[i + 1:])
-            return Good(values, args[i + 1:])
+            assert parsed(flags, values, args, i) == Ok(Options(values, args[i + 1:]))
+            return Ok(Options(values, args[i + 1:]))
         part = strings.cut(bare(arg), "=")
-        at = findFlag(flags, part.before, 0)
-        if at == -1:
-            assert parsed(flags, values, args, i) == Unknown(part.before)
-            return Unknown(part.before)
-        assert 0 <= at < len(flags) and flags[at].name == part.before
-        if part.found:
+        mut name = bare(arg)
+        if part is Some:
+            name = part.value.before
+        found = findFlag(flags, name, 0)
+        if found is None:
+            assert parsed(flags, values, args, i) == Err(Unknown(name))
+            return Err(Unknown(name))
+        at = found.value
+        assert 0 <= at < len(flags) and flags[at].name == name
+        if part is Some:
             proof:
-                next = set(values, at, part.after)
+                next = set(values, at, part.value.after)
             assert parsed(flags, values, args, i) == parsed(flags, next, args, i + 1)
-            values[at] = part.after
+            values[at] = part.value.after
             assert values == next
             i += 1
         elif flags[at].switch:
@@ -77,8 +84,8 @@ impl parse(flags: List[Flag], args: List[Bytes]) -> Parsed from flags, args:
             assert values == next
             i += 1
         elif i + 1 >= len(args):
-            assert parsed(flags, values, args, i) == NoValue(part.before)
-            return NoValue(part.before)
+            assert parsed(flags, values, args, i) == Err(NoValue(name))
+            return Err(NoValue(name))
         else:
             val: view Bytes = args[i + 1]
             proof:
@@ -88,8 +95,8 @@ impl parse(flags: List[Flag], args: List[Bytes]) -> Parsed from flags, args:
             assert values == next
             i += 2
     assert i == len(args)
-    assert parsed(flags, values, args, i) == Good(values, args[i:])
-    return Good(values, args[i:])
+    assert parsed(flags, values, args, i) == Ok(Options(values, args[i:]))
+    return Ok(Options(values, args[i:]))
 
 impl line(f: Flag) -> List[Bytes]:
     mut name: Bytes = []

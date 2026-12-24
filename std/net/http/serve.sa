@@ -1,3 +1,4 @@
+use std.errors
 use std.net.netip
 use std.strconv
 use std.strings
@@ -15,7 +16,7 @@ fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int
     require 0 <= at < time and intact(disk + log) and app.after(logged(disk + log))
     ensure intact(disk + log) and app.after(logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
-    ensure not parse(s, at) is Got or out == old(out) + write(answer(old(app), requestOf(parse(s, at))), result.keep, requestOf(parse(s, at)).method == "HEAD")
+    ensure not parse(s, at) is Got or out == old(out) + write(answer(old(app), parse(s, at).request), result.keep, parse(s, at).request.method == "HEAD")
     ensure parse(s, at) is Got or app == old(app) and log == old(log)
     match parse(s, at):
         case More:
@@ -46,43 +47,34 @@ fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int
             appendResponse(mut out, told, keep, false)
             return Turn(length, keep)
 
-fn lengthOf(m: Message) -> int:
-    match m:
-        case Got(request, length, keep):
-            return length
-        case More:
-            return 0
-        case Bad(status):
-            return 0
-
 # What parse finds is what parseRequest makes of the lines of the head.
-fn headSize(s: Bytes) -> int:
+fn headSize(s: Bytes) -> Option[int]:
     return headEnd(s, len(s) if len(s) < headLimit else headLimit)
 
 fn headLines(s: Bytes) -> List[Bytes]:
-    return strings.split(s[:headSize(s) - 3], '\n')
+    return strings.split(s[:headSize(s).value - 3], '\n')
 
 proof parsed(s: Bytes, at: int):
-    ensure not parse(s, at) is Got or 4 <= headSize(s) <= len(s) and headSize(s) <= headLimit
-    ensure not parse(s, at) is Got or parse(s, at) == parseRequest(s, headSize(s), headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
+    ensure not parse(s, at) is Got or headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
+    ensure not parse(s, at) is Got or parse(s, at) == parseRequest(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
     pass
 
 proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int):
     require 4 <= end <= len(s) and parseRequest(s, end, lines, first, at) is Got
-    ensure end <= lengthOf(parseRequest(s, end, lines, first, at)) <= len(s) and lengthOf(parseRequest(s, end, lines, first, at)) <= end + bodyLimit
-    ensure parseRequest(s[:lengthOf(parseRequest(s, end, lines, first, at))], end, lines, first, at) == parseRequest(s, end, lines, first, at)
+    ensure end <= parseRequest(s, end, lines, first, at).length <= len(s) and parseRequest(s, end, lines, first, at).length <= end + bodyLimit
+    ensure parseRequest(s[:parseRequest(s, end, lines, first, at).length], end, lines, first, at) == parseRequest(s, end, lines, first, at)
     codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
     if len(codings) > 0:
         rest = s[end:]
         c = chunks(rest, 0)
         assert c is All
-        last = chunkEnd(c)
+        last = c.end
         assert last <= bodyLimit
         chunksFit(rest, 0)
         assert last <= len(rest)
         n = end + last
-        assert lengthOf(parseRequest(s, end, lines, first, at)) == n
+        assert parseRequest(s, end, lines, first, at).length == n
         assert n <= len(s)
         start = len(first[0]) + len(first[1]) + len(first[2]) + 3
         assert s[:n][start:end - 3] == s[start:end - 3]
@@ -97,7 +89,7 @@ proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], a
             strconv.numberPositive(lengths[0], len(lengths[0]))
         assert 0 <= length <= bodyLimit
         n = end + length
-        assert lengthOf(parseRequest(s, end, lines, first, at)) == n
+        assert parseRequest(s, end, lines, first, at).length == n
         assert n <= len(s)
         start = len(first[0]) + len(first[1]) + len(first[2]) + 3
         assert s[:n][start:end - 3] == s[start:end - 3]
@@ -105,15 +97,15 @@ proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], a
 
 proof messageBounds(s: Bytes, at: int):
     require parse(s, at) is Got
-    ensure 0 < lengthOf(parse(s, at)) <= len(s) and lengthOf(parse(s, at)) <= headLimit + bodyLimit
+    ensure 0 < parse(s, at).length <= len(s) and parse(s, at).length <= headLimit + bodyLimit
     parsed(s, at)
-    requestAlone(s, headSize(s), headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
+    requestAlone(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
 
 proof headLeast(s: Bytes, n: int):
-    require headEnd(s, n) > 0
-    ensure headEnd(s, headEnd(s, n)) == headEnd(s, n)
+    require headEnd(s, n) is Some
+    ensure headEnd(s, headEnd(s, n).value) == headEnd(s, n)
     decreases n
-    if headEnd(s, n - 1) > 0:
+    if headEnd(s, n - 1) is Some:
         headLeast(s, n - 1)
 
 proof headOfStart(s: Bytes, m: int, n: int):
@@ -127,17 +119,17 @@ proof headOfStart(s: Bytes, m: int, n: int):
 # A request reads the same without what follows it.
 proof messageAlone(s: Bytes, at: int):
     require parse(s, at) is Got
-    ensure parse(s[:lengthOf(parse(s, at))], at) == parse(s, at)
-    n = lengthOf(parse(s, at))
+    ensure parse(s[:parse(s, at).length], at) == parse(s, at)
+    n = parse(s, at).length
     most = len(s) if len(s) < headLimit else headLimit
-    end = headSize(s)
     least = n if n < headLimit else headLimit
     parsed(s, at)
+    end = headSize(s).value
     requestAlone(s, end, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
     headLeast(s, most)
     headStays(s, end, least)
     headOfStart(s, n, least)
-    assert headSize(s[:n]) == end
+    assert headSize(s[:n]) == Some(end)
     assert s[:n][:end - 3] == s[:end - 3]
     assert headLines(s[:n]) == headLines(s)
     strings.somePart(s[:end - 3], '\n', end - 3)
@@ -170,7 +162,7 @@ proof logsJoin(a: Bytes, b: Bytes):
         assert a + b == b
     else:
         recordStays(a, b)
-        logsJoin(a[wholeRecord(a):], b)
+        logsJoin(a[wholeRecord(a).value:], b)
 
 # Does again what the log says and returns how much of it is whole.
 fn replay[S: Server](mut app: S, log: Bytes) -> int:
@@ -184,10 +176,11 @@ fn replay[S: Server](mut app: S, log: Bytes) -> int:
         invariant logged(log) == logged(log[:used]) + (logged(log[used:]) if more else [])
         decreases len(log) - used + (1 if more else 0)
         rest = log[used:]
-        n = wholeRecord(rest)
-        if n == 0:
+        record = wholeRecord(rest)
+        if record is None:
             more = false
         else:
+            n = record.value
             at = firstSeven(rest[7:])
             match parse(rest[21:n], at):
                 case Got(r, length, keep):
@@ -209,22 +202,23 @@ fn replay[S: Server](mut app: S, log: Bytes) -> int:
     return used
 
 proof oneRecord(log: Bytes, n: int):
-    require n == wholeRecord(log) and n > 0 and parse(log[21:n], fromBytes(log[7:], 7)) is Got
-    ensure intact(log[:n]) and logged(log[:n]) == [requestOf(parse(log[21:n], fromBytes(log[7:], 7)))]
+    require wholeRecord(log) == Some(n) and parse(log[21:n], fromBytes(log[7:], 7)) is Got
+    ensure intact(log[:n]) and logged(log[:n]) == [parse(log[21:n], fromBytes(log[7:], 7)).request]
     ensure logged(log) == logged(log[:n]) + logged(log[n:])
     startOfRecord(log, n)
     head = log[:n]
     assert head[n:] == "" and head != ""
     assert logged(head[n:]) == [] and intact(head[n:])
     assert intact(head)
-    assert logged(head) == [requestOf(parse(head[21:n], fromBytes(head[7:], 7)))] + logged(head[n:])
+    assert logged(head) == [parse(head[21:n], fromBytes(head[7:], 7)).request] + logged(head[n:])
 
 proof startOfRecord(log: Bytes, n: int):
-    require n == wholeRecord(log) and n > 0
-    ensure wholeRecord(log[:n]) == n and log[:n][21:n] == log[21:n] and fromBytes(log[:n][7:], 7) == fromBytes(log[7:], 7)
+    require wholeRecord(log) == Some(n)
+    ensure wholeRecord(log[:n]) == Some(n) and log[:n][21:n] == log[21:n] and fromBytes(log[:n][7:], 7) == fromBytes(log[7:], 7)
     head = log[:n]
     rest = log[n:]
     assert head + rest == log
+    recordSays(log, n)
     joinedParts(log, 7, n)
     joinedParts(log, 14, n)
     readStart(head, rest, 7)
@@ -235,10 +229,17 @@ proof startOfRecord(log: Bytes, n: int):
     assert fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)
     recordHolds(head, n)
 
+proof recordSays(log: Bytes, n: int):
+    require wholeRecord(log) == Some(n)
+    ensure fromBytes(log, 7) == n - 21 and fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)
+    size = fromBytes(log, 7)
+    assert size == n - 21
+    assert fromBytes(log[14:], 7) == checksum(log[21:21 + size], fromBytes(log[7:], 7), size)
+
 proof recordHolds(log: Bytes, n: int):
     require len(log) == n and n > 21 and fromBytes(log, 7) == n - 21
     require fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)
-    ensure wholeRecord(log) == n
+    ensure wholeRecord(log) == Some(n)
     pass
 
 proof joinedParts(s: Bytes, k: int, n: int):
@@ -277,26 +278,9 @@ type Connection(input: Bytes, output: Bytes, sent: int, ends: bool, open: bool, 
 # What to send to a socket: out from here to where the next part starts.
 type Part(socket: int, from: int, ends: bool)
 
-fn readAll(file: int, mut data: Bytes) -> int:
-    for i in range(9223372036854775807):
-        data.reserve(1048576)
-        n = syscall.read(file, mut data)
-        if n <= 0:
-            return n
-    return 0
-
-fn save(file: int, log: Bytes) -> int:
-    mut done = 0
-    while done < len(log):
-        invariant 0 <= done <= len(log)
-        decreases len(log) - done
-        n = syscall.write(file, log[done:])
-        if n < 0:
-            return n
-        if n == 0:
-            return -28
-        done += n
-    return syscall.sync(file)
+fn save(file: int, log: Bytes) -> Result[errors.Fine, errors.Problem]:
+    try errors.done(syscall.put(file, log))
+    return errors.done(syscall.sync(file))
 
 fn fine(c: Connection) -> bool:
     return 0 <= c.sent <= len(c.output)
@@ -413,74 +397,71 @@ fn hangUpIdle(mut allOf: List[Connection], at: int):
             hangUp(i, mut allOf[i])
 
 # The address and the port that a text such as "0.0.0.0:80", "[::]:80" or "80"
-# names. The address has no bytes if the text names none.
+# names.
 type Place(address: Bytes, port: int)
 
-fn placeOf(s: Bytes) -> Place:
-    ensure len(result.address) == 0 or len(result.address) == 4 or len(result.address) == 16
-    ensure 0 <= result.port < 65536
-    mut colon = -1
-    for i in range(len(s)):
-        invariant -1 <= colon < i
-        if s[i] == ':':
-            colon = i
-    port = s[colon + 1:]
+fn placeOf(s: Bytes) -> Option[Place]:
+    ensure result is None or len(result.value.address) == 4 or len(result.value.address) == 16
+    ensure result is None or 0 <= result.value.port < 65536
+    colon = strings.lastIndex(s, ":")
+    mut port: view Bytes = s
+    if colon is Some:
+        port = s[colon.value + 1:]
     if len(port) > 5 or not strconv.isNumber(port):
-        return Place([], 0)
+        return None
     number = strconv.number(port)
     if number > 65535:
-        return Place([], 0)
-    if colon < 0:
-        return Place([127, 0, 0, 1], number)
-    six = colon >= 2 and s[0] == '[' and s[colon - 1] == ']'
-    mut host = s[:colon]
+        return None
+    if colon is None:
+        return Some(Place([127, 0, 0, 1], number))
+    end = colon.value
+    six = end >= 2 and s[0] == '[' and s[end - 1] == ']'
+    mut host = s[:end]
     if six:
-        host = s[1:colon - 1]
-    match netip.parse(host):
-        case Address(a):
-            if six and len(a) == 16 or not six and len(a) == 4:
-                return Place(a.clone(), number)
-        case Wrong:
-            pass
-    return Place([], 0)
+        host = s[1:end - 1]
+    address = try netip.parse(host)
+    if len(address) != (16 if six else 4):
+        return None
+    return Some(Place(address, number))
 
 # Runs a program that takes requests at a place, as placeOf reads it, and keeps
 # its log in the file at path. Both texts end with a zero. It returns only when
-# the system fails it, with the number of the error.
+# the system fails it, with the code that the program ends with.
 fn serve[S: Server](place: Bytes, path: Bytes) -> int:
+    mut said: Bytes = "the service ended: "
+    match work[S](place, path):
+        case Ok(fine):
+            pass
+        case Err(why):
+            said.append(errors.text(why))
+    said.push('\n')
+    told = syscall.put(2, said)
+    return 6
+
+fn work[S: Server](place: Bytes, path: Bytes) -> Result[errors.Fine, errors.Problem]:
     if len(place) == 0 or len(path) == 0:
-        return -22
-    to = placeOf(place[:len(place) - 1])
-    if len(to.address) == 0:
-        return -22
+        return Err(errors.Invalid)
     if path[len(path) - 1] != 0:
-        return -22
-    file = syscall.open(path)
-    if file < 0:
-        return file
+        return Err(errors.Invalid)
+    where = placeOf(place[:len(place) - 1])
+    if where is None:
+        return Err(errors.Invalid)
+    file = try errors.given(syscall.open(path))
     mut oldLog: Bytes = []
-    failed = readAll(file, mut oldLog)
-    if failed < 0:
-        return failed
+    oldLog.reserve(1048576)
+    failed = syscall.readAll(file, mut oldLog)
+    try errors.done(failed)
     mut app = S.start()
     whole = replay(mut app, oldLog)
     if whole < len(oldLog):
-        cut = syscall.truncate(file, whole)
-        if cut < 0:
-            return cut
+        try errors.done(syscall.truncate(file, whole))
     proof:
         mut disk: List[int] = oldLog[:whole]
     gone = oldLog.replace([])
 
-    listener = syscall.listen(to.address, to.port)
-    if listener < 0:
-        return listener
-    queue = syscall.queue()
-    if queue < 0:
-        return queue
-    watched = syscall.watch(queue, listener, 0)
-    if watched < 0:
-        return watched
+    listener = try errors.given(syscall.listen(where.value.address, where.value.port))
+    queue = try errors.given(syscall.queue())
+    try errors.done(syscall.watch(queue, listener, 0))
     mut allOf: List[Connection] = []
     mut events: List[int] = []
     events.reserve(1024)
@@ -495,8 +476,8 @@ fn serve[S: Server](place: Bytes, path: Bytes) -> int:
         invariant 0 <= swept < time
         invariant log == "" and intact(disk) and app.after(logged(disk)) and all(fine(c) for c in allOf)
         n = syscall.wait(queue, mut events, pause)
-        if n < 0 and n != disturbed:
-            return n
+        if n != disturbed:
+            try errors.done(n)
         at = syscall.now()
         out.clear()
         parts.clear()
@@ -511,9 +492,7 @@ fn serve[S: Server](place: Bytes, path: Bytes) -> int:
             elif 0 <= socket and socket < len(allOf):
                 receive(mut app, mut log, mut out, mut parts, mut inbox, mut allOf[socket], socket, at, disk)
         if len(log) > 0:
-            saved = save(file, log)
-            if saved < 0:
-                return saved
+            try save(file, log)
             proof:
                 disk = disk + log
             log.clear()
@@ -521,4 +500,4 @@ fn serve[S: Server](place: Bytes, path: Bytes) -> int:
         if at < swept or at - swept >= pause:
             hangUpIdle(mut allOf, at)
             swept = at
-    return 0
+    return Ok(errors.Fine)

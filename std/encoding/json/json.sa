@@ -9,11 +9,10 @@ struct Value =
     | Array(items: List[Value])
     | Object(members: List[Member])
 
-impl char(s: Bytes, i: int) -> int:
-    ensure -1 <= result and result <= 255
+impl char(s: Bytes, i: int) -> Option[int]:
     if 0 <= i and i < len(s):
-        return s[i]
-    return -1
+        return Some(s[i])
+    return None
 
 impl isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
@@ -41,74 +40,53 @@ impl afterDigits(s: Bytes, at: int) -> int:
         i += 1
     return i
 
-impl afterInteger(s: Bytes, at: int) -> int:
-    ensure result == -1 or at < result and result <= len(s)
-    if char(s, at) == '0':
-        return at + 1
+impl afterInteger(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at < result.value and result.value <= len(s)
+    if char(s, at) == Some('0'):
+        return Some(at + 1)
     end = afterDigits(s, at)
     if end == at:
-        return -1
-    return end
+        return None
+    return Some(end)
 
-impl afterFraction(s: Bytes, at: int) -> int:
-    ensure result == -1 or at <= result and result <= len(s)
-    if char(s, at) != '.':
-        return at
+impl afterFraction(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at <= result.value and result.value <= len(s)
+    if char(s, at) != Some('.'):
+        return Some(at)
     end = afterDigits(s, at + 1)
     if end == at + 1:
-        return -1
-    return end
+        return None
+    return Some(end)
 
-impl afterExponent(s: Bytes, at: int) -> int:
-    ensure result == -1 or at <= result and result <= len(s)
-    e = char(s, at)
-    if e != 'e' and e != 'E':
-        return at
+impl afterExponent(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at <= result.value and result.value <= len(s)
+    if char(s, at) != Some('e') and char(s, at) != Some('E'):
+        return Some(at)
     mut start = at + 1
-    if char(s, at + 1) == '+' or char(s, at + 1) == '-':
+    if char(s, at + 1) == Some('+') or char(s, at + 1) == Some('-'):
         start = at + 2
     end = afterDigits(s, start)
     if end == start:
-        return -1
-    return end
+        return None
+    return Some(end)
 
-impl afterNumber(s: Bytes, at: int) -> int:
-    ensure result == -1 or at < result and result <= len(s)
+impl afterNumber(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at < result.value and result.value <= len(s)
     mut start = at
-    if char(s, at) == '-':
+    if char(s, at) == Some('-'):
         start = at + 1
-    whole = afterInteger(s, start)
-    if whole == -1:
-        return -1
-    part = afterFraction(s, whole)
-    if part == -1:
-        return -1
-    end = afterExponent(s, part)
-    return end
+    whole = try afterInteger(s, start)
+    part = try afterFraction(s, whole)
+    return afterExponent(s, part)
 
-fn hexPrefix(s: Bytes, at: int, k: int) -> int:
-    decreases k
-    if k <= 0:
-        return 0
-    return hexPrefix(s, at, k - 1) * 16 + hex.value(char(s, at + k - 1))
-
-impl unit(s: Bytes, at: int) -> int:
-    ensure -1 <= result and result < 65536
-    ensure result == -1 or at + 4 <= len(s)
-    mut n = 0
-    mut k = 0
-    while k < 4:
-        invariant 0 <= k and k <= 4
-        invariant all(hex.value(char(s, at + j)) >= 0 for j in range(k))
-        invariant n == hexPrefix(s, at, k)
-        decreases 4 - k
-        d = hex.value(char(s, at + k))
-        if d < 0:
-            return -1
-        n = n * 16 + d
-        k += 1
-    assert hexPrefix(s, at, 4) == hex.value(char(s, at)) * 4096 + hex.value(char(s, at + 1)) * 256 + hex.value(char(s, at + 2)) * 16 + hex.value(char(s, at + 3))
-    return n
+impl unit(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or 0 <= result.value and result.value < 65536
+    ensure result is None or at + 4 <= len(s)
+    a = try hex.value(try char(s, at))
+    b = try hex.value(try char(s, at + 1))
+    c = try hex.value(try char(s, at + 2))
+    d = try hex.value(try char(s, at + 3))
+    return Some(((a * 16 + b) * 16 + c) * 16 + d)
 
 impl utf8(c: int) -> Bytes:
     mut out: Bytes = []
@@ -140,57 +118,56 @@ impl utf8(c: int) -> Bytes:
     out.push(b3)
     return out
 
-fn appendEscape(mut out: Bytes, s: Bytes, at: int) -> int:
+fn appendEscape(mut out: Bytes, s: Bytes, at: int) -> Option[int]:
     require 0 <= at and at < len(s) and s[at] == '\\'
-    ensure result == piece(s, at).length
-    ensure out == old(out) + piece(s, at).means
-    ensure result == 0 or at + result <= len(s)
-    c = char(s, at + 1)
+    ensure result is Some if piece(s, at) is Some else result is None and out == old(out)
+    ensure result is None or result.value == piece(s, at).value.length and out == old(out) + piece(s, at).value.means
+    ensure result is None or at + result.value <= len(s)
+    c = try char(s, at + 1)
     if c == '"' or c == '\\' or c == '/':
         out.push(c)
-        return 2
+        return Some(2)
     if c == 'b':
         out.push(8)
-        return 2
+        return Some(2)
     if c == 'f':
         out.push(12)
-        return 2
+        return Some(2)
     if c == 'n':
         out.push(10)
-        return 2
+        return Some(2)
     if c == 'r':
         out.push(13)
-        return 2
+        return Some(2)
     if c == 't':
         out.push(9)
-        return 2
+        return Some(2)
     if c != 'u':
-        return 0
-    high = unit(s, at + 2)
-    if high < 0:
-        return 0
-    mut low = -1
-    if char(s, at + 6) == '\\' and char(s, at + 7) == 'u':
-        low = unit(s, at + 8)
-    if 0xd800 <= high and high < 0xdc00 and 0xdc00 <= low and low < 0xe000:
-        cp = 0x10000 + (high - 0xd800) * 1024 + low - 0xdc00
-        u = utf8(cp)
-        out.append(u)
-        return 12
+        return None
+    high = try unit(s, at + 2)
+    if 0xd800 <= high and high < 0xdc00 and char(s, at + 6) == Some('\\') and char(s, at + 7) == Some('u'):
+        match unit(s, at + 8):
+            case Some(low):
+                if 0xdc00 <= low and low < 0xe000:
+                    u = utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00)
+                    out.append(u)
+                    return Some(12)
+            case None:
+                pass
     mut cp = high
     if 0xd800 <= high and high < 0xe000:
         cp = 0xfffd
     u = utf8(cp)
     out.append(u)
-    return 6
+    return Some(6)
 
 proof quotedPlain(s: Bytes, at: int, done: Bytes):
     require 0 <= at and at < len(s)
     require s[at] >= ' ' and s[at] != '"' and s[at] != '\\'
     ensure quoted(s, at, done) == quoted(s, at + 1, done + [s[at]])
-    assert char(s, at) == s[at]
+    assert char(s, at) == Some(s[at])
 
-fn readQuoted(s: Bytes, at: int) -> Quoted:
+fn readQuoted(s: Bytes, at: int) -> Result[Quoted, SyntaxError]:
     require 0 <= at and at <= len(s)
     ensure result == quoted(s, at, "")
     mut out: Bytes = []
@@ -200,17 +177,18 @@ fn readQuoted(s: Bytes, at: int) -> Quoted:
         invariant quoted(s, at, "") == quoted(s, i, out)
         decreases len(s) - i
         if i >= len(s):
-            return Wrong(i)
+            return Err(SyntaxError(i))
         if s[i] == '"':
-            return Is(out, i + 1)
+            return Ok(Quoted(out, i + 1))
         if s[i] == '\\':
-            n = appendEscape(mut out, s, i)
-            if n == 0:
-                return Wrong(i)
-            i += n
+            match appendEscape(mut out, s, i):
+                case Some(n):
+                    i += n
+                case None:
+                    return Err(SyntaxError(i))
         else:
             if s[i] < ' ':
-                return Wrong(i)
+                return Err(SyntaxError(i))
             proof:
                 before = out
             from = i
@@ -227,17 +205,19 @@ fn readQuoted(s: Bytes, at: int) -> Quoted:
             out.append(s[from:j])
             i = j
 
-impl word(s: Bytes, at: int, name: Bytes, take value: Value) -> Found from value:
+impl word(s: Bytes, at: int, name: Bytes, take value: Value) -> Result[Found, SyntaxError] from value:
     if len(s) - at < len(name):
-        return Nothing(at)
+        return Err(SyntaxError(at))
     if s[at:at + len(name)] != name:
-        return Nothing(at)
-    return Some(value, at + len(name))
+        return Err(SyntaxError(at))
+    return Ok(Found(value, at + len(name)))
 
-impl valueAt(s: Bytes, start: int, depth: int) -> Found:
+impl valueAt(s: Bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
     decreases len(s) - start, 1
     at = afterSpaces(s, start)
-    c = char(s, at)
+    if at >= len(s):
+        return Err(SyntaxError(at))
+    c = s[at]
     if c == 'n':
         r = word(s, at, "null", Null)
         return r
@@ -248,34 +228,32 @@ impl valueAt(s: Bytes, start: int, depth: int) -> Found:
         r = word(s, at, "false", Bool(false))
         return r
     if c == '"':
-        q = readQuoted(s, at + 1)
-        match take q:
-            case Is(value, end):
-                return Some(Text(value), end)
-            case Wrong(where):
-                return Nothing(where)
+        match try readQuoted(s, at + 1):
+            case Quoted(value, end):
+                return Ok(Found(Text(value), end))
     if c == '[':
         if depth <= 0:
-            return Nothing(at)
+            return Err(SyntaxError(at))
         first = afterSpaces(s, at + 1)
-        if char(s, first) == ']':
-            return Some(Array([]), first + 1)
+        if char(s, first) == Some(']'):
+            return Ok(Found(Array([]), first + 1))
         r = readItems(s, at + 1, depth - 1)
         return r
     if c == '{':
         if depth <= 0:
-            return Nothing(at)
+            return Err(SyntaxError(at))
         first = afterSpaces(s, at + 1)
-        if char(s, first) == '}':
-            return Some(Object([]), first + 1)
+        if char(s, first) == Some('}'):
+            return Ok(Found(Object([]), first + 1))
         r = readMembers(s, at + 1, depth - 1)
         return r
-    end = afterNumber(s, at)
-    if end == -1:
-        return Nothing(at)
-    return Some(Number(s[at:end]), end)
+    match afterNumber(s, at):
+        case Some(end):
+            return Ok(Found(Number(s[at:end]), end))
+        case None:
+            return Err(SyntaxError(at))
 
-fn readItems(s: Bytes, at: int, depth: int) -> Found:
+fn readItems(s: Bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
     require 0 <= at and at <= len(s) and 0 <= depth
     ensure result == itemsAt(s, at, depth, [])
     decreases len(s) - at, 2
@@ -285,23 +263,20 @@ fn readItems(s: Bytes, at: int, depth: int) -> Found:
         invariant at <= from and from <= len(s)
         invariant itemsAt(s, at, depth, []) == itemsAt(s, from, depth, out)
         decreases len(s) - from
-        got = valueAt(s, from, depth)
-        match take got:
-            case Nothing(where):
-                return Nothing(where)
-            case Some(value, end):
+        match try valueAt(s, from, depth):
+            case Found(value, end):
                 next = afterSpaces(s, end)
                 c = char(s, next)
-                if c == ',':
+                if c == Some(','):
                     out.push(value)
                     from = next + 1
-                elif c == ']':
+                elif c == Some(']'):
                     out.push(value)
-                    return Some(Array(out), next + 1)
+                    return Ok(Found(Array(out), next + 1))
                 else:
-                    return Nothing(next)
+                    return Err(SyntaxError(next))
 
-fn readMembers(s: Bytes, start: int, depth: int) -> Found:
+fn readMembers(s: Bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
     require 0 <= start and start <= len(s) and 0 <= depth
     ensure result == membersAt(s, start, depth, [])
     decreases len(s) - start, 2
@@ -312,46 +287,37 @@ fn readMembers(s: Bytes, start: int, depth: int) -> Found:
         invariant membersAt(s, start, depth, []) == membersAt(s, from, depth, out)
         decreases len(s) - from
         at = afterSpaces(s, from)
-        if char(s, at) != '"':
-            return Nothing(at)
-        q = readQuoted(s, at + 1)
-        match take q:
-            case Wrong(where):
-                return Nothing(where)
-            case Is(name, quote):
+        if char(s, at) != Some('"'):
+            return Err(SyntaxError(at))
+        match try readQuoted(s, at + 1):
+            case Quoted(name, quote):
                 colon = afterSpaces(s, quote)
-                if char(s, colon) != ':':
-                    return Nothing(colon)
-                got = valueAt(s, colon + 1, depth)
-                match take got:
-                    case Nothing(where):
-                        return Nothing(where)
-                    case Some(value, end):
+                if char(s, colon) != Some(':'):
+                    return Err(SyntaxError(colon))
+                match try valueAt(s, colon + 1, depth):
+                    case Found(value, end):
                         next = afterSpaces(s, end)
                         c = char(s, next)
                         proof:
                             before = out
                         m = Member(name, value)
-                        if c == ',':
+                        if c == Some(','):
                             out.push(m)
                             from = next + 1
-                        elif c == '}':
+                        elif c == Some('}'):
                             out.push(m)
-                            return Some(Object(out), next + 1)
+                            return Ok(Found(Object(out), next + 1))
                         else:
-                            assert membersAt(s, from, depth, before) == Nothing(next)
-                            return Nothing(next)
+                            assert membersAt(s, from, depth, before) == Err(SyntaxError(next))
+                            return Err(SyntaxError(next))
 
-impl read(s: Bytes) -> Read:
-    got = valueAt(s, 0, deepest)
-    match take got:
-        case Nothing(at):
-            return Bad(at)
-        case Some(value, end):
+impl read(s: Bytes) -> Result[Value, SyntaxError]:
+    match try valueAt(s, 0, deepest):
+        case Found(value, end):
             rest = afterSpaces(s, end)
             if rest >= len(s):
-                return Good(value)
-            return Bad(rest)
+                return Ok(value)
+            return Err(SyntaxError(rest))
 
 impl memberFrom(members: List[Member], name: Bytes, i: int) -> Value from members:
     if i < 0 or i >= len(members):
@@ -476,7 +442,7 @@ fn stopsNumber(y: Bytes) -> bool:
 
 proof afterSpacesStop(s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    require not isSpace(char(s, at))
+    require at == len(s) or not isSpace(s[at])
     ensure afterSpaces(s, at) == at
     pass
 
@@ -508,7 +474,7 @@ proof charOfConcatB(a: Bytes, b: Bytes, i: int):
 
 proof hexLetterDigit(n: int):
     require 0 <= n and n < 16
-    ensure hex.value(hex.digit(n)) == n
+    ensure hex.value(hex.digit(n)) == Some(n)
     pass
 
 proof sliceCharAt(s: Bytes, at: int, lit: Bytes, k: int, ch: int):
@@ -532,30 +498,30 @@ proof quotedChar(s: Bytes, at: int, c: int, done: Bytes):
         assert inString(c)[1] == '"'
         sliceCharAt(s, at, inString(c), 0, '\\')
         sliceCharAt(s, at, inString(c), 1, '"')
-        assert char(s, at) == '\\' and char(s, at + 1) == '"'
+        assert char(s, at) == Some('\\') and char(s, at + 1) == Some('"')
         return
     if c == '\\':
         sliceCharAt(s, at, inString(c), 0, '\\')
         sliceCharAt(s, at, inString(c), 1, '\\')
-        assert char(s, at) == '\\' and char(s, at + 1) == '\\'
+        assert char(s, at) == Some('\\') and char(s, at + 1) == Some('\\')
         return
     if c == 10:
         assert inString(c)[1] == 'n'
         sliceCharAt(s, at, inString(c), 0, '\\')
         sliceCharAt(s, at, inString(c), 1, 'n')
-        assert char(s, at) == '\\' and char(s, at + 1) == 'n'
+        assert char(s, at) == Some('\\') and char(s, at + 1) == Some('n')
         return
     if c == 13:
         assert inString(c)[0] == '\\'
         assert inString(c)[1] == 'r'
         sliceCharAt(s, at, inString(c), 0, '\\')
         sliceCharAt(s, at, inString(c), 1, 'r')
-        assert char(s, at) == '\\' and char(s, at + 1) == 'r'
+        assert char(s, at) == Some('\\') and char(s, at + 1) == Some('r')
         return
     if c == 9:
         sliceCharAt(s, at, inString(c), 0, '\\')
         sliceCharAt(s, at, inString(c), 1, 't')
-        assert char(s, at) == '\\' and char(s, at + 1) == 't'
+        assert char(s, at) == Some('\\') and char(s, at + 1) == Some('t')
         return
     if c < ' ':
         hexLetterDigit(c // 16)
@@ -578,12 +544,10 @@ proof quotedChar(s: Bytes, at: int, c: int, done: Bytes):
         sliceCharAt(s, at, inString(c), 3, '0')
         sliceCharAt(s, at, inString(c), 4, hi)
         sliceCharAt(s, at, inString(c), 5, lo)
-        assert char(s, at) == '\\' and char(s, at + 1) == 'u'
-        assert char(s, at + 2) == '0' and char(s, at + 3) == '0'
-        assert char(s, at + 4) == hi
-        assert piece(s, at) == Piece([c], 6)
-        assert piece(s, at).length == 6
-        assert piece(s, at).means == [c]
+        assert char(s, at) == Some('\\') and char(s, at + 1) == Some('u')
+        assert char(s, at + 2) == Some('0') and char(s, at + 3) == Some('0')
+        assert char(s, at + 4) == Some(hi)
+        assert piece(s, at) == Some(Piece([c], 6))
         return
     assert c >= ' '
     assert inString(c) == [c]
@@ -615,7 +579,7 @@ proof quotedEncoded(s: Bytes, n: int, prefix: Bytes, rest: Bytes, done: Bytes):
 proof quotedText(before: Bytes, value: Bytes, after: Bytes):
     require isText(value)
     ensure quoted(before + text(value) + after, len(before) + 1, "")
-            == Is(value, len(before) + len(text(value)))
+            == Ok(Quoted(value, len(before) + len(text(value))))
     n = len(value)
     iq = inQuotes(value, n)
     quotedEncoded(value, n, before + "\"", "\"" + after, "")
@@ -634,16 +598,16 @@ proof afterDigitsLe(s: Bytes, at: int):
 
 proof afterIntegerLe(s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    ensure afterInteger(s, at) == -1 or (at < afterInteger(s, at) and afterInteger(s, at) <= len(s))
-    if char(s, at) == '0':
+    ensure afterInteger(s, at) is None or (at < afterInteger(s, at).value and afterInteger(s, at).value <= len(s))
+    if char(s, at) == Some('0'):
         pass
     else:
         afterDigitsLe(s, at)
 
 proof afterFractionLe(s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    ensure afterFraction(s, at) == -1 or (at <= afterFraction(s, at) and afterFraction(s, at) <= len(s))
-    if char(s, at) != '.':
+    ensure afterFraction(s, at) is None or (at <= afterFraction(s, at).value and afterFraction(s, at).value <= len(s))
+    if char(s, at) != Some('.'):
         pass
     else:
         afterDigitsLe(s, at + 1)
@@ -669,9 +633,9 @@ proof afterDigitsStop(s: Bytes, y: Bytes, at: int):
 
 proof afterIntegerShift(prefix: Bytes, s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    ensure (afterInteger(s, at) == -1 and afterInteger(prefix + s, len(prefix) + at) == -1)
-        or (afterInteger(s, at) != -1 and afterInteger(prefix + s, len(prefix) + at) == len(prefix) + afterInteger(s, at))
-    if char(s, at) == '0':
+    ensure (afterInteger(s, at) is None and afterInteger(prefix + s, len(prefix) + at) is None)
+        or (afterInteger(s, at) is Some and afterInteger(prefix + s, len(prefix) + at) == Some(len(prefix) + afterInteger(s, at).value))
+    if char(s, at) == Some('0'):
         pass
     else:
         afterDigitsShift(prefix, s, at)
@@ -680,16 +644,16 @@ proof afterIntegerStop(s: Bytes, y: Bytes, at: int):
     require 0 <= at and at <= len(s)
     require stopsNumber(y)
     ensure afterInteger(s + y, at) == afterInteger(s, at)
-    if char(s, at) == '0':
+    if char(s, at) == Some('0'):
         pass
     else:
         afterDigitsStop(s, y, at)
 
 proof afterFractionShift(prefix: Bytes, s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    ensure (afterFraction(s, at) == -1 and afterFraction(prefix + s, len(prefix) + at) == -1)
-        or (afterFraction(s, at) != -1 and afterFraction(prefix + s, len(prefix) + at) == len(prefix) + afterFraction(s, at))
-    if char(s, at) != '.':
+    ensure (afterFraction(s, at) is None and afterFraction(prefix + s, len(prefix) + at) is None)
+        or (afterFraction(s, at) is Some and afterFraction(prefix + s, len(prefix) + at) == Some(len(prefix) + afterFraction(s, at).value))
+    if char(s, at) != Some('.'):
         pass
     else:
         afterDigitsShift(prefix, s, at + 1)
@@ -698,60 +662,60 @@ proof afterFractionStop(s: Bytes, y: Bytes, at: int):
     require 0 <= at and at <= len(s)
     require stopsNumber(y)
     ensure afterFraction(s + y, at) == afterFraction(s, at)
-    if char(s, at) != '.':
+    if char(s, at) != Some('.'):
         pass
     else:
         afterDigitsStop(s, y, at + 1)
 
 proof afterExponentShift(prefix: Bytes, s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    ensure (afterExponent(s, at) == -1 and afterExponent(prefix + s, len(prefix) + at) == -1)
-        or (afterExponent(s, at) != -1 and afterExponent(prefix + s, len(prefix) + at) == len(prefix) + afterExponent(s, at))
-    if char(s, at) != 'e' and char(s, at) != 'E':
+    ensure (afterExponent(s, at) is None and afterExponent(prefix + s, len(prefix) + at) is None)
+        or (afterExponent(s, at) is Some and afterExponent(prefix + s, len(prefix) + at) == Some(len(prefix) + afterExponent(s, at).value))
+    if char(s, at) != Some('e') and char(s, at) != Some('E'):
         pass
     else:
-        start = at + 2 if char(s, at + 1) == '+' or char(s, at + 1) == '-' else at + 1
-        assert len(prefix) + start == (len(prefix) + at + 2 if char(prefix + s, len(prefix) + at + 1) == '+' or char(prefix + s, len(prefix) + at + 1) == '-' else len(prefix) + at + 1)
+        start = at + 2 if char(s, at + 1) == Some('+') or char(s, at + 1) == Some('-') else at + 1
+        assert len(prefix) + start == (len(prefix) + at + 2 if char(prefix + s, len(prefix) + at + 1) == Some('+') or char(prefix + s, len(prefix) + at + 1) == Some('-') else len(prefix) + at + 1)
         afterDigitsShift(prefix, s, start)
 
 proof afterExponentStop(s: Bytes, y: Bytes, at: int):
     require 0 <= at and at <= len(s)
     require stopsNumber(y)
     ensure afterExponent(s + y, at) == afterExponent(s, at)
-    if char(s, at) != 'e' and char(s, at) != 'E':
+    if char(s, at) != Some('e') and char(s, at) != Some('E'):
         pass
     else:
         assert char(s + y, at) == char(s, at)
         if at + 1 < len(s):
-            assert char(s + y, at + 1) == s[at + 1]
-        start = at + 2 if char(s, at + 1) == '+' or char(s, at + 1) == '-' else at + 1
+            assert char(s + y, at + 1) == Some(s[at + 1])
+        start = at + 2 if char(s, at + 1) == Some('+') or char(s, at + 1) == Some('-') else at + 1
         afterDigitsStop(s, y, start)
 
 proof afterNumberShift(prefix: Bytes, s: Bytes, at: int):
     require 0 <= at and at <= len(s)
-    require afterNumber(s, at) != -1
-    ensure afterNumber(prefix + s, len(prefix) + at) == len(prefix) + afterNumber(s, at)
-    start = at + 1 if char(s, at) == '-' else at
-    assert len(prefix) + start == (len(prefix) + at + 1 if char(prefix + s, len(prefix) + at) == '-' else len(prefix) + at)
+    require afterNumber(s, at) is Some
+    ensure afterNumber(prefix + s, len(prefix) + at) == Some(len(prefix) + afterNumber(s, at).value)
+    start = at + 1 if char(s, at) == Some('-') else at
+    assert len(prefix) + start == (len(prefix) + at + 1 if char(prefix + s, len(prefix) + at) == Some('-') else len(prefix) + at)
     afterIntegerShift(prefix, s, start)
-    whole = afterInteger(s, start)
+    whole = afterInteger(s, start).value
     afterIntegerLe(s, start)
     afterFractionShift(prefix, s, whole)
-    part = afterFraction(s, whole)
+    part = afterFraction(s, whole).value
     afterFractionLe(s, whole)
     afterExponentShift(prefix, s, part)
 
 proof afterNumberStop(digits: Bytes, after: Bytes):
     require len(digits) > 0
     require stopsNumber(after)
-    require afterNumber(digits, 0) == len(digits)
-    ensure afterNumber(digits + after, 0) == len(digits)
-    start = 1 if char(digits, 0) == '-' else 0
+    require afterNumber(digits, 0) == Some(len(digits))
+    ensure afterNumber(digits + after, 0) == Some(len(digits))
+    start = 1 if char(digits, 0) == Some('-') else 0
     assert char(digits + after, 0) == char(digits, 0)
     afterIntegerStop(digits, after, start)
-    whole = afterInteger(digits, start)
+    whole = afterInteger(digits, start).value
     afterFractionStop(digits, after, whole)
-    part = afterFraction(digits, whole)
+    part = afterFraction(digits, whole).value
     afterExponentStop(digits, after, part)
 
 proof writtenHead(v: Value, depth: int):
@@ -767,8 +731,8 @@ proof writtenHead(v: Value, depth: int):
         case Bool(b):
             pass
         case Number(digits):
-            assert afterNumber(digits, 0) != -1
-            start = 1 if char(digits, 0) == '-' else 0
+            assert afterNumber(digits, 0) is Some
+            start = 1 if char(digits, 0) == Some('-') else 0
         case Text(value):
             pass
         case Array(items):
@@ -872,7 +836,7 @@ proof itemsAtWritten(prefix: Bytes, items: List[Value], done: List[Value], after
     require len(items) > 0
     require all(isSound(x, depth) for x in items)
     ensure itemsAt(prefix + itemsWritten(items, len(items)) + "]" + after, len(prefix), depth, done)
-            == Some(Array(done + items), len(prefix) + len(itemsWritten(items, len(items))) + 1)
+            == Ok(Found(Array(done + items), len(prefix) + len(itemsWritten(items, len(items))) + 1))
     decreases depth, 2, len(items)
     first = items[0]
     rest = items[1:]
@@ -883,7 +847,10 @@ proof itemsAtWritten(prefix: Bytes, items: List[Value], done: List[Value], after
         assert prefix + itemsWritten(items, len(items)) + "]" + after == s
         valueAtWritten(prefix, first, "]" + after, depth)
         end = len(prefix) + len(written(first))
+        assert s[end] == ']'
         afterSpacesStop(s, end)
+        assert char(s, end) == Some(']')
+        itemsAtEnd(s, len(prefix), depth, done, first, end)
         listCatValueCongr([first], items, done)
     else:
         tailAfter = "," + itemsWritten(rest, len(rest)) + "]" + after
@@ -891,7 +858,7 @@ proof itemsAtWritten(prefix: Bytes, items: List[Value], done: List[Value], after
         assert prefix + itemsWritten(items, len(items)) + "]" + after == s
         valueAtWritten(prefix, first, tailAfter, depth)
         end = len(prefix) + len(written(first))
-        assert char(s, end) == ','
+        assert char(s, end) == Some(',')
         prefix1 = prefix + written(first) + ","
         assert s == prefix1 + itemsWritten(rest, len(rest)) + "]" + after
         assert len(prefix1) == end + 1
@@ -904,7 +871,7 @@ proof membersAtWritten(prefix: Bytes, members: List[Member], done: List[Member],
     require len(members) > 0
     require all(isText(m.name) and isSound(m.value, depth) for m in members)
     ensure membersAt(prefix + membersWritten(members, len(members)) + "}" + after, len(prefix), depth, done)
-            == Some(Object(done + members), len(prefix) + len(membersWritten(members, len(members))) + 1)
+            == Ok(Found(Object(done + members), len(prefix) + len(membersWritten(members, len(members))) + 1))
     decreases depth, 3, len(members)
     soundHeadMember(members, depth)
     first = members[0]
@@ -933,9 +900,9 @@ proof membersAtWritten(prefix: Bytes, members: List[Member], done: List[Member],
         assert s == prefix + text(first.name) + afterName
         quotedText(prefix, first.name, afterName)
         quote = len(prefix) + len(text(first.name))
-        assert quoted(s, len(prefix) + 1, "") == Is(first.name, quote)
+        assert quoted(s, len(prefix) + 1, "") == Ok(Quoted(first.name, quote))
         assert s[quote] == ':'
-        assert char(s, quote) == ':'
+        assert char(s, quote) == Some(':')
         afterSpacesStop(s, quote)
         assert afterSpaces(s, quote) == quote
         beforeValue = prefix + text(first.name) + ":"
@@ -951,11 +918,11 @@ proof membersAtWritten(prefix: Bytes, members: List[Member], done: List[Member],
         assert stopsNumber("}" + after)
         valueAtWritten(beforeValue, first.value, "}" + after, depth)
         end = len(beforeValue) + len(written(first.value))
-        assert valueAt(s, quote + 1, depth) == Some(first.value, end)
+        assert valueAt(s, quote + 1, depth) == Ok(Found(first.value, end))
         assert s[end] == '}'
-        assert char(s, end) == '}'
+        assert char(s, end) == Some('}')
         afterSpacesStop(s, end)
-        assert char(s, afterSpaces(s, end)) == '}'
+        assert char(s, afterSpaces(s, end)) == Some('}')
         textHead(first.name)
         afterSpacesStop(s, len(prefix))
         at = afterSpaces(s, len(prefix))
@@ -973,9 +940,9 @@ proof membersAtWritten(prefix: Bytes, members: List[Member], done: List[Member],
         assert s == prefix + text(first.name) + afterName
         quotedText(prefix, first.name, afterName)
         quote = len(prefix) + len(text(first.name))
-        assert quoted(s, len(prefix) + 1, "") == Is(first.name, quote)
+        assert quoted(s, len(prefix) + 1, "") == Ok(Quoted(first.name, quote))
         assert s[quote] == ':'
-        assert char(s, quote) == ':'
+        assert char(s, quote) == Some(':')
         assert afterSpaces(s, quote) == quote
         beforeValue = prefix + text(first.name) + ":"
         assert len(beforeValue) == quote + 1
@@ -995,7 +962,7 @@ proof membersAtWritten(prefix: Bytes, members: List[Member], done: List[Member],
         charOfConcat(prefix + text(first.name), afterName, len(prefix))
         assert s[len(prefix)] == text(first.name)[0]
         assert s[len(prefix)] == '"'
-        assert char(s, len(prefix)) == '"'
+        assert char(s, len(prefix)) == Some('"')
         at = afterSpaces(s, len(prefix))
         quotedCongr(s, at + 1, len(prefix) + 1, "")
         membersAtStep(s, at, depth, done, first.name, quote, first.value, end)
@@ -1005,7 +972,7 @@ proof valueAtWritten(before: Bytes, v: Value, after: Bytes, depth: int):
     require isSound(v, depth)
     require stopsNumber(after)
     ensure valueAt(before + written(v) + after, len(before), depth)
-            == Some(v, len(before) + len(written(v)))
+            == Ok(Found(v, len(before) + len(written(v))))
     decreases depth, 1, size(v)
     writtenHead(v, depth)
     s = before + written(v) + after
@@ -1014,51 +981,59 @@ proof valueAtWritten(before: Bytes, v: Value, after: Bytes, depth: int):
     match v:
         case Null:
             sliceOfConcat(before, "null", after)
+            assert char(s, len(before)) == Some('n')
+            assert valueAt(s, len(before), depth) == word(s, len(before), "null", Null)
+            assert word(s, len(before), "null", Null) == Ok(Found(Null, len(before) + 4))
+            assert v == Null
         case Bool(b):
             if b:
                 sliceOfConcat(before, "true", after)
                 assert v == Bool(true)
             else:
+                sliceOfConcat(before, "false", after)
                 assert valueAt(s, len(before), depth) == word(s, len(before), "false", Bool(false))
                 assert v == Bool(false)
         case Number(digits):
             assert written(v) == digits
             assert len(digits) > 0
-            assert afterNumber(digits, 0) == len(digits)
-            assert afterNumber(digits, 0) != -1
+            assert afterNumber(digits, 0) == Some(len(digits))
+            assert afterNumber(digits, 0) is Some
             afterNumberStop(digits, after)
             catAssoc(before, digits, after)
             assert s == before + (digits + after)
             afterNumberShift(before, digits + after, 0)
-            assert afterNumber(s, len(before)) == len(before) + len(digits)
-            start = 1 if char(digits, 0) == '-' else 0
-            assert start == (0 + 1 if char(digits, 0) == '-' else 0)
-            assert afterInteger(digits, start) != -1
+            assert afterNumber(s, len(before)) == Some(len(before) + len(digits))
+            start = 1 if char(digits, 0) == Some('-') else 0
+            assert start == (0 + 1 if char(digits, 0) == Some('-') else 0)
+            assert afterInteger(digits, start) is Some
             if start == 1:
                 assert digits[0] == '-'
             else:
-                assert char(digits, 0) == digits[0]
-                if char(digits, 0) == '0':
+                assert char(digits, 0) == Some(digits[0])
+                if char(digits, 0) == Some('0'):
                     pass
                 else:
-                    assert char(digits, 0) == digits[0]
+                    assert char(digits, 0) == Some(digits[0])
                     assert strconv.isDigit(digits[0])
             assert digits[0] == '-' or strconv.isDigit(digits[0])
-            assert char(s, len(before)) == digits[0]
-            assert char(s, len(before)) != 'n' and char(s, len(before)) != 't' and char(s, len(before)) != 'f'
-            assert char(s, len(before)) != '"' and char(s, len(before)) != '[' and char(s, len(before)) != '{'
+            assert char(s, len(before)) == Some(digits[0])
+            assert char(s, len(before)) != Some('n') and char(s, len(before)) != Some('t') and char(s, len(before)) != Some('f')
+            assert char(s, len(before)) != Some('"') and char(s, len(before)) != Some('[') and char(s, len(before)) != Some('{')
             sliceOfConcat(before, digits, after)
             assert s[len(before):len(before) + len(digits)] == digits
+            assert valueAt(s, len(before), depth) == Ok(Found(Number(digits), len(before) + len(digits)))
         case Text(value):
             quotedText(before, value, after)
+            assert valueAt(s, len(before), depth) == Ok(Found(Text(value), len(before) + len(written(v))))
         case Array(items):
             assert written(v) == "[" + itemsWritten(items, len(items)) + "]"
             assert depth > 0
             iw = itemsWritten(items, len(items))
-            assert char(s, len(before)) == '['
+            assert char(s, len(before)) == Some('[')
             if len(items) == 0:
                 assert items == []
                 assert iw == ""
+                assert valueAt(s, len(before), depth) == Ok(Found(Array([]), len(before) + 2))
             else:
                 prefix = before + "["
                 assert s == prefix + iw + "]" + after
@@ -1079,13 +1054,15 @@ proof valueAtWritten(before: Bytes, v: Value, after: Bytes, depth: int):
                 at = afterSpaces(s, len(before))
                 first = afterSpaces(s, at + 1)
                 afterSpacesCongr(s, at + 1, len(before) + 1)
-                assert char(s, first) != ']'
+                assert char(s, first) != Some(']')
                 itemsAtCongr(s, at + 1, len(before) + 1, depth - 1, [])
+                assert valueAt(s, len(before), depth) == Ok(Found(Array(items), len(before) + len(written(v))))
         case Object(members):
             mw = membersWritten(members, len(members))
-            assert char(s, len(before)) == '{'
+            assert char(s, len(before)) == Some('{')
             if len(members) == 0:
                 assert members == []
+                assert valueAt(s, len(before), depth) == Ok(Found(Object([]), len(before) + 2))
             else:
                 assert len(members) > 0
                 prefix = before + "{"
@@ -1098,22 +1075,26 @@ proof valueAtWritten(before: Bytes, v: Value, after: Bytes, depth: int):
                 assert mw[0] == '"'
                 assert not isSpace(mw[0])
                 assert mw[0] != '}'
-                assert char(s, len(before) + 1) == mw[0]
-                assert not isSpace(char(s, len(before) + 1))
+                assert char(s, len(before) + 1) == Some(mw[0])
+                assert not isSpace(s[len(before) + 1])
                 afterSpacesStop(s, len(before) + 1)
                 assert afterSpaces(s, len(before) + 1) == len(before) + 1
-                assert char(s, len(before) + 1) != '}'
+                assert char(s, len(before) + 1) != Some('}')
                 none: List[Member] = []
                 assert none == []
                 membersAtWritten(prefix, members, none, after, depth - 1)
                 at = afterSpaces(s, len(before))
                 assert at == len(before)
                 charCongr(s, at, len(before))
-                assert char(s, at) == '{'
+                assert char(s, at) == Some('{')
                 first = afterSpaces(s, at + 1)
                 assert at + 1 == len(before) + 1
                 afterSpacesCongr(s, at + 1, len(before) + 1)
                 assert first == len(before) + 1
+                objectStep(s, len(before), depth)
+                assert valueAt(s, len(before), depth) == membersAt(s, len(before) + 1, depth - 1, none)
+                assert valueAt(s, len(before), depth) == Ok(Found(Object(members), len(before) + len(written(v))))
+                assert v == Object(members)
 
 proof comesBack(v: Value):
     s = written(v)
@@ -1123,9 +1104,23 @@ proof comesBack(v: Value):
 
 proof itemsAtStep(s: Bytes, at: int, depth: int, done: List[Value], v: Value, e: int):
     require 0 <= at and at <= len(s)
-    require valueAt(s, at, depth) == Some(v, e)
-    require char(s, afterSpaces(s, e)) == ','
+    require valueAt(s, at, depth) == Ok(Found(v, e))
+    require char(s, afterSpaces(s, e)) == Some(',')
     ensure itemsAt(s, at, depth, done) == itemsAt(s, afterSpaces(s, e) + 1, depth, done + [v])
+    pass
+
+proof itemsAtEnd(s: Bytes, at: int, depth: int, done: List[Value], v: Value, e: int):
+    require 0 <= at and at <= len(s)
+    require valueAt(s, at, depth) == Ok(Found(v, e))
+    require char(s, afterSpaces(s, e)) == Some(']')
+    ensure itemsAt(s, at, depth, done) == Ok(Found(Array(done + [v]), afterSpaces(s, e) + 1))
+    pass
+
+proof objectStep(s: Bytes, start: int, depth: int):
+    require 0 <= start and start <= len(s) and 0 < depth
+    require char(s, afterSpaces(s, start)) == Some('{')
+    require char(s, afterSpaces(s, afterSpaces(s, start) + 1)) != Some('}')
+    ensure valueAt(s, start, depth) == membersAt(s, afterSpaces(s, start) + 1, depth - 1, [])
     pass
 
 proof itemsAtCongr(s: Bytes, a: int, b: int, depth: int, done: List[Value]):
@@ -1160,24 +1155,24 @@ proof textHead(value: Bytes):
 
 proof membersAtEnd(s: Bytes, at: int, depth: int, done: List[Member], name: Bytes, quote: int, value: Value, end: int):
     require 0 <= at and at <= len(s)
-    require char(s, at) == '"'
-    require quoted(s, at + 1, "") == Is(name, quote)
+    require char(s, at) == Some('"')
+    require quoted(s, at + 1, "") == Ok(Quoted(name, quote))
     require afterSpaces(s, quote) == quote
-    require char(s, quote) == ':'
-    require valueAt(s, quote + 1, depth) == Some(value, end)
+    require char(s, quote) == Some(':')
+    require valueAt(s, quote + 1, depth) == Ok(Found(value, end))
     require afterSpaces(s, end) == end
-    require char(s, afterSpaces(s, end)) == '}'
-    ensure membersAt(s, at, depth, done) == Some(Object(done + [Member(name, value)]), end + 1)
+    require char(s, afterSpaces(s, end)) == Some('}')
+    ensure membersAt(s, at, depth, done) == Ok(Found(Object(done + [Member(name, value)]), end + 1))
     charCongr(s, afterSpaces(s, at), at)
 
 proof membersAtStep(s: Bytes, at: int, depth: int, done: List[Member], name: Bytes, quote: int, value: Value, end: int):
     require 0 <= at and at <= len(s)
-    require char(s, at) == '"'
-    require quoted(s, at + 1, "") == Is(name, quote)
+    require char(s, at) == Some('"')
+    require quoted(s, at + 1, "") == Ok(Quoted(name, quote))
     require afterSpaces(s, quote) == quote
-    require char(s, quote) == ':'
-    require valueAt(s, quote + 1, depth) == Some(value, end)
+    require char(s, quote) == Some(':')
+    require valueAt(s, quote + 1, depth) == Ok(Found(value, end))
     require afterSpaces(s, end) == end
-    require char(s, afterSpaces(s, end)) == ','
+    require char(s, afterSpaces(s, end)) == Some(',')
     ensure membersAt(s, at, depth, done) == membersAt(s, end + 1, depth, done + [Member(name, value)])
     charCongr(s, afterSpaces(s, at), at)

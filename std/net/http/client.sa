@@ -74,21 +74,20 @@ impl isStatus(line: Bytes) -> bool:
 
 impl digits(s: Bytes, start: int) -> int:
     ensure 0 <= result <= len(s) - start
-    ensure all(hex.value(s[k]) >= 0 for k in range(start, start + result))
+    ensure all(hex.value(s[k]) is Some for k in range(start, start + result))
     mut i = start
-    while i < len(s) and hex.value(s[i]) >= 0:
+    while i < len(s) and hex.value(s[i]) is Some:
         invariant start <= i <= len(s)
         invariant digits(s, start) == (i - start) + digits(s, i)
-        invariant all(hex.value(s[k]) >= 0 for k in range(start, i))
+        invariant all(hex.value(s[k]) is Some for k in range(start, i))
         decreases len(s) - i
-        assert hex.value(s[i]) >= 0
         assert digits(s, i) == 1 + digits(s, i + 1)
         i += 1
     assert digits(s, i) == 0
     return i - start
 
-impl lineEnd(s: Bytes, start: int) -> int:
-    ensure result == -1 or start <= result and result + 2 <= len(s)
+impl lineEnd(s: Bytes, start: int) -> Option[int]:
+    ensure result is None or start <= result.value and result.value + 2 <= len(s)
     mut i = start
     while i + 2 <= len(s) and not (s[i] == '\r' and s[i + 1] == '\n'):
         invariant start <= i <= len(s)
@@ -100,11 +99,11 @@ impl lineEnd(s: Bytes, start: int) -> int:
         assert lineEnd(s, i) == lineEnd(s, i + 1)
         i += 1
     if i + 2 > len(s):
-        assert lineEnd(s, i) == -1
-        return -1
+        assert lineEnd(s, i) is None
+        return None
     assert s[i:i + 2] == "\r\n"
-    assert lineEnd(s, i) == i
-    return i
+    assert lineEnd(s, i) == Some(i)
+    return Some(i)
 
 impl finished(s: Bytes, start: int) -> Chunks:
     mut at = start
@@ -112,10 +111,11 @@ impl finished(s: Bytes, start: int) -> Chunks:
         invariant start <= at <= len(s)
         invariant finished(s, at) == finished(s, start)
         decreases len(s) - at
-        end = lineEnd(s, at)
-        if end < 0:
+        line = lineEnd(s, at)
+        if line is None:
             assert finished(s, at) == Short
             return Short
+        end = line.value
         if end == at:
             assert finished(s, at) == All("", end + 2)
             return All("", end + 2)
@@ -157,8 +157,8 @@ fn readChunks(s: Bytes, start: int) -> Chunks:
         invariant start <= at <= len(s)
         invariant chunks(s, start) == joined(body, chunks(s, at))
         decreases len(s) - at
-        end = lineEnd(s, at)
-        if end < 0:
+        ends = lineEnd(s, at)
+        if ends is None:
             if len(s) - at <= lineLimit:
                 assert chunks(s, at) == Short
                 assert joined(body, Short) == Short
@@ -166,6 +166,7 @@ fn readChunks(s: Bytes, start: int) -> Chunks:
             assert chunks(s, at) == Wrong
             assert joined(body, Wrong) == Wrong
             return Wrong
+        end = ends.value
         assert end + 2 <= len(s)
         line = s[at:end]
         n = digits(line, 0)
@@ -173,7 +174,7 @@ fn readChunks(s: Bytes, start: int) -> Chunks:
             assert chunks(s, at) == Wrong
             assert joined(body, Wrong) == Wrong
             return Wrong
-        assert all(hex.value(line[k]) >= 0 for k in range(n))
+        assert all(hex.value(line[k]) is Some for k in range(n))
         length = hex.number(line, n)
         if length <= 0:
             assert chunks(s, at) == finished(s, end + 2)
@@ -362,13 +363,14 @@ impl readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
     mut most = len(s)
     if most > headLimit:
         most = headLimit
-    end = headEnd(s, most)
-    if end == 0:
+    head = headEnd(s, most)
+    if head is None:
         if len(s) < headLimit and not ended:
             assert readReply(method, s, ended) == Partial
             return Partial
         assert readReply(method, s, ended) == Broken
         return Broken
+    end = head.value
     assert 4 <= end and end <= len(s)
     lines = strings.split(s[:end - 3], '\n')
     first = lines[0]
@@ -406,27 +408,19 @@ impl readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
             assert readReply(method, s, ended) == Broken
             return Broken
 
-fn chunkEnd(c: Chunks) -> int:
-    match c:
-        case All(body, end):
-            return end
-        case Short:
-            return -1
-        case Wrong:
-            return -1
-
 proof finishedFit(s: Bytes, at: int):
     require 0 <= at <= len(s)
-    ensure finished(s, at) is Short or finished(s, at) is All and at + 2 <= chunkEnd(finished(s, at)) and chunkEnd(finished(s, at)) <= len(s)
+    ensure finished(s, at) is Short or finished(s, at) is All and at + 2 <= finished(s, at).end and finished(s, at).end <= len(s)
     decreases len(s) - at
-    end = lineEnd(s, at)
-    if end < 0:
+    line = lineEnd(s, at)
+    if line is None:
         assert finished(s, at) == Short
     else:
+        end = line.value
         assert end + 2 <= len(s)
         if end == at:
             assert finished(s, at) == All("", end + 2)
-            assert chunkEnd(finished(s, at)) == end + 2
+            assert finished(s, at).end == end + 2
         else:
             finishedFit(s, end + 2)
             assert finished(s, at) == finished(s, end + 2)
@@ -434,12 +428,13 @@ proof finishedFit(s: Bytes, at: int):
 
 proof chunksFit(s: Bytes, at: int):
     require 0 <= at <= len(s)
-    ensure chunks(s, at) is Short or chunks(s, at) is Wrong or chunks(s, at) is All and at + 2 <= chunkEnd(chunks(s, at)) and chunkEnd(chunks(s, at)) <= len(s)
+    ensure chunks(s, at) is Short or chunks(s, at) is Wrong or chunks(s, at) is All and at + 2 <= chunks(s, at).end and chunks(s, at).end <= len(s)
     decreases len(s) - at
-    end = lineEnd(s, at)
-    if end < 0:
+    line = lineEnd(s, at)
+    if line is None:
         pass
     else:
+        end = line.value
         assert end + 2 <= len(s)
         n = digits(s[at:end], 0)
         if n == 0 or n > 8:
@@ -449,7 +444,7 @@ proof chunksFit(s: Bytes, at: int):
             if length <= 0:
                 finishedFit(s, end + 2)
                 assert chunks(s, at) == finished(s, end + 2)
-                assert chunkEnd(chunks(s, at)) == chunkEnd(finished(s, end + 2))
+                assert chunks(s, at).end == finished(s, end + 2).end
                 assert at <= end
                 assert at + 2 <= end + 2
             else:
@@ -467,7 +462,7 @@ proof chunksFit(s: Bytes, at: int):
                         match chunks(s, next + 2):
                             case All(body, last):
                                 assert chunks(s, at) == All(s[end + 2:next] + body, last)
-                                assert chunkEnd(chunks(s, at)) == last
+                                assert chunks(s, at).end == last
                             case Short:
                                 assert chunks(s, at) == Short
                             case Wrong:
@@ -475,17 +470,17 @@ proof chunksFit(s: Bytes, at: int):
 
 proof lineEndPrefix(s: Bytes, at: int, m: int):
     require 0 <= at <= m <= len(s)
-    require lineEnd(s, at) >= 0 and lineEnd(s, at) + 2 <= m
+    require lineEnd(s, at) is Some and lineEnd(s, at).value + 2 <= m
     ensure lineEnd(s[:m], at) == lineEnd(s, at)
     decreases len(s) - at
     assert at + 2 <= m and at + 2 <= len(s)
     if s[at:at + 2] == "\r\n":
-        assert lineEnd(s, at) == at
+        assert lineEnd(s, at) == Some(at)
         assert s[:m][at:at + 2] == "\r\n"
-        assert lineEnd(s[:m], at) == at
+        assert lineEnd(s[:m], at) == Some(at)
     else:
         assert lineEnd(s, at) == lineEnd(s, at + 1)
-        assert lineEnd(s, at + 1) + 2 <= m
+        assert lineEnd(s, at + 1).value + 2 <= m
         assert s[:m][at:at + 2] != "\r\n"
         lineEndPrefix(s, at + 1, m)
         assert lineEnd(s[:m], at) == lineEnd(s[:m], at + 1)
@@ -493,26 +488,26 @@ proof lineEndPrefix(s: Bytes, at: int, m: int):
 proof finishedPrefix(s: Bytes, at: int, m: int):
     require 0 <= at <= m <= len(s)
     require finished(s, at) is All
-    require chunkEnd(finished(s, at)) <= m
+    require finished(s, at).end <= m
     ensure finished(s[:m], at) == finished(s, at)
     decreases len(s) - at
     finishedFit(s, at)
-    end = lineEnd(s, at)
-    assert end >= 0
+    assert lineEnd(s, at) is Some
+    end = lineEnd(s, at).value
     if end == at:
         assert finished(s, at) == All("", at + 2)
         assert end + 2 <= m
         assert s[:m][at:at + 2] == "\r\n"
-        assert lineEnd(s[:m], at) == at
+        assert lineEnd(s[:m], at) == Some(at)
         assert finished(s[:m], at) == All("", at + 2)
     else:
         assert finished(s, at) == finished(s, end + 2)
         assert finished(s, end + 2) is All
         finishedFit(s, end + 2)
-        assert end + 2 + 2 <= chunkEnd(finished(s, end + 2))
+        assert end + 2 + 2 <= finished(s, end + 2).end
         assert end + 2 + 2 <= m
         lineEndPrefix(s, at, m)
-        assert lineEnd(s[:m], at) == end
+        assert lineEnd(s[:m], at) == Some(end)
         assert s[:m][at:end] == s[at:end]
         assert finished(s[:m], at) == finished(s[:m], end + 2)
         finishedPrefix(s, end + 2, m)
@@ -521,12 +516,12 @@ proof finishedPrefix(s: Bytes, at: int, m: int):
 proof chunksPrefix(s: Bytes, at: int, m: int):
     require 0 <= at <= m <= len(s)
     require chunks(s, at) is All
-    require chunkEnd(chunks(s, at)) <= m
+    require chunks(s, at).end <= m
     ensure chunks(s[:m], at) == chunks(s, at)
     decreases len(s) - at
     chunksFit(s, at)
-    end = lineEnd(s, at)
-    assert end >= 0
+    assert lineEnd(s, at) is Some
+    end = lineEnd(s, at).value
     n = digits(s[at:end], 0)
     assert n != 0 and n <= 8
     length = hex.number(s[at:end], n)
@@ -534,11 +529,11 @@ proof chunksPrefix(s: Bytes, at: int, m: int):
         assert chunks(s, at) == finished(s, end + 2)
         assert finished(s, end + 2) is All
         finishedFit(s, end + 2)
-        assert end + 2 + 2 <= chunkEnd(finished(s, end + 2))
+        assert end + 2 + 2 <= finished(s, end + 2).end
         assert end + 2 + 2 <= m
         assert end + 2 <= m
         lineEndPrefix(s, at, m)
-        assert lineEnd(s[:m], at) == end
+        assert lineEnd(s[:m], at) == Some(end)
         assert s[:m][at:end] == s[at:end]
         assert chunks(s[:m], at) == finished(s[:m], end + 2)
         finishedPrefix(s, end + 2, m)
@@ -549,13 +544,13 @@ proof chunksPrefix(s: Bytes, at: int, m: int):
         match chunks(s, next + 2):
             case All(body, last):
                 assert chunks(s, at) == All(s[end + 2:next] + body, last)
-                assert chunkEnd(chunks(s, at)) == last
+                assert chunks(s, at).end == last
                 chunksFit(s, next + 2)
                 assert next + 2 + 2 <= last
                 assert next + 2 + 2 <= m
                 assert end + 2 <= m
                 lineEndPrefix(s, at, m)
-                assert lineEnd(s[:m], at) == end
+                assert lineEnd(s[:m], at) == Some(end)
                 assert s[:m][at:end] == s[at:end]
                 assert next <= m
                 assert s[:m][next:next + 2] == "\r\n"

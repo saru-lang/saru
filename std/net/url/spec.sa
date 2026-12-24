@@ -10,9 +10,7 @@ use std.encoding.hex
 use std.strconv
 use std.strings
 
-# The port is -1 if the text names none.
-type Url(scheme: Bytes, user: Bytes, host: Bytes, port: int, path: Bytes, query: Bytes, fragment: Bytes)
-type Parsed = Good(url: Url) | Bad
+type Url(scheme: Bytes, user: Bytes, host: Bytes, port: Option[int], path: Bytes, query: Bytes, fragment: Bytes)
 
 private fn isLetter(c: int) -> bool:
     return 'a' <= c <= 'z' or 'A' <= c <= 'Z'
@@ -43,38 +41,38 @@ private fn isAllowed(c: int) -> bool:
 
 private fn isWritten(s: Bytes) -> bool:
     return all(isAllowed(c) for c in s)
-        and all(s[i] != '%' or i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0 for i in range(len(s)))
+        and all(s[i] != '%' or i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some for i in range(len(s)))
 
 private fn isScheme(s: Bytes) -> bool:
     return len(s) > 0 and isLetter(s[0]) and all(isLetter(c) or strconv.isDigit(c) or c == '+' or c == '-' or c == '.' for c in s)
 
 # A host in brackets is an address of version 6, whose colons begin no port.
-private fn hostEnd(s: Bytes) -> int:
+private fn hostEnd(s: Bytes) -> Option[int]:
     if len(s) > 0 and s[0] == '[':
-        return find(s, ']', 0) + 1 if find(s, ']', 0) < len(s) else -1
-    return find(s, ':', 0)
+        return Some(find(s, ']', 0) + 1) if find(s, ']', 0) < len(s) else None
+    return Some(find(s, ':', 0))
 
 # server is what stands between "//" and the path: [user@]host[:port]
-private fn withServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes) -> Parsed:
+private fn withServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes) -> Option[Url]:
     user = before(server, '@') if '@' in server else ""
     place = after(server, '@') if '@' in server else server
-    end = hostEnd(place)
-    if end <= 0 or '@' in place:
-        return Bad
+    end = try hostEnd(place)
+    if end == 0 or '@' in place:
+        return None
     port = place[end:]
     if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and strconv.isNumber(port[1:]) and strconv.number(port[1:]) < 65536):
-        return Bad
-    return Good(Url(strings.toLower(scheme), user, strings.toLower(place[:end]), strconv.number(port[1:]) if len(port) > 1 else -1,
+        return None
+    return Some(Url(strings.toLower(scheme), user, strings.toLower(place[:end]), Some(strconv.number(port[1:])) if len(port) > 1 else None,
         "/" if path == "" else path, query, fragment))
 
 # Only addresses with a host, as those of the web have.
-fn parse(s: Bytes) -> Parsed:
+fn parse(s: Bytes) -> Option[Url]:
     if not isWritten(s):
-        return Bad
+        return None
     scheme = before(s, ':')
     rest = after(s, ':')
     if not isScheme(scheme) or rest[:2] != "//":
-        return Bad
+        return None
     fragment = after(rest, '#')
     main = before(rest, '#')
     query = after(main, '?')
@@ -83,9 +81,9 @@ fn parse(s: Bytes) -> Parsed:
     return withServer(scheme, server, place[len(server):], query, fragment)
 
 fn format(u: Url) -> Bytes:
-    require u.port < 65536
+    require u.port is None or 0 <= u.port.value < 65536
     return u.scheme + "://" + (u.user + "@" if u.user != "" else "") + u.host
-        + (":" + strconv.intText(u.port) if u.port >= 0 else "") + u.path
+        + (":" + strconv.intText(u.port.value) if u.port is Some else "") + u.path
         + ("?" + u.query if u.query != "" else "") + ("#" + u.fragment if u.fragment != "" else "")
 
 # Any bytes as a part of an address: all but plain characters become "%" and two
@@ -110,8 +108,8 @@ fn decodeFrom(s: Bytes, plus: bool, i: int) -> Bytes:
     decreases len(s) - i
     if i >= len(s):
         return ""
-    if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0:
-        return [hex.value(s[i + 1]) * 16 + hex.value(s[i + 2])] + decodeFrom(s, plus, i + 3)
+    if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some:
+        return [hex.value(s[i + 1]).value * 16 + hex.value(s[i + 2]).value] + decodeFrom(s, plus, i + 3)
     return [' ' if plus and s[i] == '+' else s[i]] + decodeFrom(s, plus, i + 1)
 
 fn decode(s: Bytes, plus: bool) -> Bytes:
@@ -135,8 +133,9 @@ fn isClean(s: Bytes) -> bool:
     return all('!' <= c <= '~' for c in s)
 
 law partsAreClean(s: Bytes, u: Url):
-    require parse(s) == Good(u)
+    require parse(s) == Some(u)
     ensure len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
+    ensure u.port is None or 0 <= u.port.value < 65536
 
 fn findByte(s: Bytes, c: int, i: int) -> int:
     require 0 <= i <= len(s)

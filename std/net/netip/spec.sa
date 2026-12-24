@@ -6,8 +6,6 @@ use std.math.bits
 use std.strconv
 use std.strings
 
-type Parsed = Address(address: Bytes) | Wrong
-
 # Version 4 is written as four numbers up to 255 without extra zeros in front,
 # as in "192.0.2.1".
 
@@ -27,22 +25,22 @@ private fn four(s: Bytes) -> Bytes:
 # for one or more groups of zeros, as in "2001:db8::1" and "::ffff:192.0.2.1".
 
 private fn isGroup(s: Bytes) -> bool:
-    return 1 <= len(s) <= 4 and all(hex.value(c) >= 0 for c in s)
+    return 1 <= len(s) <= 4 and all(hex.value(c) is Some for c in s)
 
 private fn group(s: Bytes) -> int:
     require isGroup(s)
     return hex.number(s, len(s))
 
-# Where the first "::" among the first n bytes begins, or -1.
-private fn gap(s: Bytes, n: int) -> at: int:
+# Where the first "::" among the first n bytes begins, if there is one.
+private fn gap(s: Bytes, n: int) -> at: Option[int]:
     decreases n
-    ensure at == -1 or 0 <= at <= n - 2
+    ensure at is None or 0 <= at.value <= n - 2
     if n < 2:
-        return -1
+        return None
     before = gap(s, n - 1)
-    if before >= 0:
+    if before is Some:
         return before
-    return n - 2 if s[n - 2:n] == "::" else -1
+    return Some(n - 2) if s[n - 2:n] == "::" else None
 
 # The groups on one side of "::", of which there may be none.
 private fn side(s: Bytes) -> List[Bytes]:
@@ -72,24 +70,24 @@ private fn zeros(n: int) -> Bytes:
         return ""
     return zeros(n - 1) + [0]
 
-private fn six(s: Bytes) -> Parsed:
+private fn six(s: Bytes) -> Option[Bytes]:
     at = gap(s, len(s))
-    if at < 0:
+    if at is None:
         parts = strings.split(s, ':')
         if isSide(parts, true) and len(sideBytes(parts)) == 16:
-            return Address(sideBytes(parts))
-        return Wrong
-    left = side(s[:at])
-    right = side(s[at + 2:])
+            return Some(sideBytes(parts))
+        return None
+    left = side(s[:at.value])
+    right = side(s[at.value + 2:])
     if not isSide(left, false) or not isSide(right, true):
-        return Wrong
+        return None
     known = len(sideBytes(left)) + len(sideBytes(right))
     if known > 14:
-        return Wrong
-    return Address(sideBytes(left) + zeros(16 - known) + sideBytes(right))
+        return None
+    return Some(sideBytes(left) + zeros(16 - known) + sideBytes(right))
 
-fn parse(s: Bytes) -> Parsed:
-    return Address(four(s)) if isFour(s) else six(s)
+fn parse(s: Bytes) -> Option[Bytes]:
+    return Some(four(s)) if isFour(s) else six(s)
 
 # Version 6 is written after RFC 5952: small letters, no zeros in front, and
 # "::" for the longest run of two or more groups of zeros, the first of equals.

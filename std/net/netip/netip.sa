@@ -37,8 +37,8 @@ impl isGroup(s: Bytes) -> bool:
     if len(s) < 1 or len(s) > 4:
         return false
     for i in range(len(s)):
-        invariant all(hex.value(s[k]) >= 0 for k in range(i))
-        if hex.value(s[i]) < 0:
+        invariant all(hex.value(s[k]) is Some for k in range(i))
+        if hex.value(s[i]) is None:
             return false
     return true
 
@@ -48,7 +48,7 @@ impl group(s: Bytes) -> int:
     for i in range(len(s)):
         invariant v == hex.number(s, i)
         invariant 0 <= v <= 0xffff
-        v = 16 * v + hex.value(s[i])
+        v = 16 * v + hex.value(s[i]).value
     return v
 
 impl zeros(n: int) -> Bytes:
@@ -59,17 +59,17 @@ impl zeros(n: int) -> Bytes:
         out.push(0)
     return out
 
-fn firstGap(s: Bytes, i: int) -> int:
+fn firstGap(s: Bytes, i: int) -> Option[int]:
     decreases len(s) - i
     if i + 1 >= len(s):
-        return -1
+        return None
     if s[i:i + 2] == "::":
-        return i
+        return Some(i)
     return firstGap(s, i + 1)
 
 proof firstGapRange(s: Bytes, i: int):
     require 0 <= i <= len(s)
-    ensure firstGap(s, i) == -1 or i <= firstGap(s, i) and firstGap(s, i) <= len(s) - 2
+    ensure firstGap(s, i) is None or i <= firstGap(s, i).value <= len(s) - 2
     decreases len(s) - i
     if i + 1 < len(s):
         if s[i:i + 2] == "::":
@@ -79,7 +79,7 @@ proof firstGapRange(s: Bytes, i: int):
 
 proof firstGapIsPair(s: Bytes, i: int):
     require 0 <= i <= len(s)
-    ensure firstGap(s, i) == -1 or firstGap(s, i) + 1 < len(s) and s[firstGap(s, i):firstGap(s, i) + 2] == "::"
+    ensure firstGap(s, i) is None or firstGap(s, i).value + 1 < len(s) and s[firstGap(s, i).value:firstGap(s, i).value + 2] == "::"
     decreases len(s) - i
     if i + 1 < len(s):
         if s[i:i + 2] == "::":
@@ -90,7 +90,7 @@ proof firstGapIsPair(s: Bytes, i: int):
 proof firstGapAt(s: Bytes, i: int, j: int):
     require 0 <= i <= j and j + 1 < len(s)
     require s[j:j + 2] == "::"
-    ensure 0 <= firstGap(s, i) and firstGap(s, i) <= j
+    ensure firstGap(s, i) is Some and firstGap(s, i).value <= j
     decreases j - i
     if i == j:
         pass
@@ -102,7 +102,7 @@ proof firstGapAt(s: Bytes, i: int, j: int):
 
 proof gapIsFirst(s: Bytes, n: int):
     require 0 <= n <= len(s)
-    ensure gap(s, n) == (firstGap(s, 0) if 0 <= firstGap(s, 0) and firstGap(s, 0) <= n - 2 else -1)
+    ensure gap(s, n) == (firstGap(s, 0) if firstGap(s, 0) is Some and firstGap(s, 0).value <= n - 2 else None)
     decreases n
     firstGapRange(s, 0)
     if n < 2:
@@ -110,16 +110,16 @@ proof gapIsFirst(s: Bytes, n: int):
     else:
         gapIsFirst(s, n - 1)
         f = firstGap(s, 0)
-        if f >= 0 and f <= n - 3:
+        if f is Some and f.value <= n - 3:
             pass
         else:
-            if f >= 0 and f == n - 2:
+            if f == Some(n - 2):
                 firstGapIsPair(s, 0)
             else:
                 if s[n - 2:n] == "::":
                     firstGapAt(s, 0, n - 2)
 
-fn gapIn(s: Bytes) -> int:
+fn gapIn(s: Bytes) -> Option[int]:
     ensure result == gap(s, len(s))
     proof:
         gapIsFirst(s, len(s))
@@ -130,9 +130,9 @@ fn gapIn(s: Bytes) -> int:
         invariant firstGap(s, 0) == firstGap(s, i)
         decreases len(s) - i
         if s[i:i + 2] == "::":
-            return i
+            return Some(i)
         i += 1
-    return -1
+    return None
 
 impl side(s: Bytes) -> List[view Bytes]:
     if len(s) == 0:
@@ -160,33 +160,33 @@ impl sideBytes(parts: List[view Bytes]) -> Bytes:
             out.append(four(p))
     return out
 
-impl six(s: Bytes) -> Parsed:
+impl six(s: Bytes) -> Option[Bytes]:
     at = gapIn(s)
-    if at < 0:
+    if at is None:
         parts = strings.split(s, ':')
         if isSide(parts, true):
             b = sideBytes(parts)
             if len(b) == 16:
-                return Address(b)
-        return Wrong
-    left = side(s[:at])
-    right = side(s[at + 2:])
+                return Some(b)
+        return None
+    left = side(s[:at.value])
+    right = side(s[at.value + 2:])
     if not isSide(left, false) or not isSide(right, true):
-        return Wrong
+        return None
     lb = sideBytes(left)
     rb = sideBytes(right)
     known = len(lb) + len(rb)
     if known > 14:
-        return Wrong
+        return None
     z = zeros(16 - known)
     mut out = lb
     out.append(z)
     out.append(rb)
-    return Address(out)
+    return Some(out)
 
-impl parse(s: Bytes) -> Parsed:
+impl parse(s: Bytes) -> Option[Bytes]:
     if isFour(s):
-        return Address(four(s))
+        return Some(four(s))
     return six(s)
 
 impl hexText(n: int) -> Bytes:

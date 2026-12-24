@@ -34,41 +34,41 @@ fn hasSuffix(s: Bytes, part: Bytes) -> bool:
 fn contains(s: Bytes, part: Bytes) -> bool:
     return any(isAt(s, part, i) for i in range(len(s) + 1))
 
-# The first place from i on where part begins, or -1.
-private fn indexFrom(s: Bytes, part: Bytes, i: int) -> at: int:
+# The first place from i on where part begins.
+private fn indexFrom(s: Bytes, part: Bytes, i: int) -> at: Option[int]:
     decreases len(s) - i
-    ensure at == -1 or i <= at <= len(s) and isAt(s, part, at)
+    ensure at is None or i <= at.value <= len(s) and isAt(s, part, at.value)
     if i < 0 or i + len(part) > len(s):
-        return -1
-    return i if isAt(s, part, i) else indexFrom(s, part, i + 1)
+        return None
+    return Some(i) if isAt(s, part, i) else indexFrom(s, part, i + 1)
 
-fn index(s: Bytes, part: Bytes) -> int:
+fn index(s: Bytes, part: Bytes) -> Option[int]:
     return indexFrom(s, part, 0)
 
 law indexIsFirst(s: Bytes, part: Bytes) for index:
-    ensure index(s, part) != -1 or not contains(s, part)
-    ensure not any(isAt(s, part, i) for i in range(index(s, part)))
+    ensure index(s, part) is Some or not contains(s, part)
+    ensure index(s, part) is None or not any(isAt(s, part, i) for i in range(index(s, part).value))
 
-# The last place up to i where part begins, or -1.
-private fn lastIndexTo(s: Bytes, part: Bytes, i: int) -> at: int:
+# The last place up to i where part begins.
+private fn lastIndexTo(s: Bytes, part: Bytes, i: int) -> at: Option[int]:
     decreases i
-    ensure at == -1 or 0 <= at <= i and isAt(s, part, at)
+    ensure at is None or 0 <= at.value <= i and isAt(s, part, at.value)
     if i < 0:
-        return -1
-    return i if isAt(s, part, i) else lastIndexTo(s, part, i - 1)
+        return None
+    return Some(i) if isAt(s, part, i) else lastIndexTo(s, part, i - 1)
 
-fn lastIndex(s: Bytes, part: Bytes) -> int:
+fn lastIndex(s: Bytes, part: Bytes) -> Option[int]:
     return lastIndexTo(s, part, len(s) - len(part))
 
-# The first place of any of the bytes in these, or -1.
-private fn anyFrom(s: Bytes, these: Bytes, i: int) -> at: int:
+# The first place of any of the bytes in these.
+private fn anyFrom(s: Bytes, these: Bytes, i: int) -> at: Option[int]:
     decreases len(s) - i
-    ensure at == -1 or i <= at < len(s) and s[at] in these
+    ensure at is None or i <= at.value < len(s) and s[at.value] in these
     if i < 0 or i >= len(s):
-        return -1
-    return i if s[i] in these else anyFrom(s, these, i + 1)
+        return None
+    return Some(i) if s[i] in these else anyFrom(s, these, i + 1)
 
-fn indexAny(s: Bytes, these: Bytes) -> int:
+fn indexAny(s: Bytes, these: Bytes) -> Option[int]:
     return anyFrom(s, these, 0)
 
 # How often part is in s, where one ends before the next begins.
@@ -146,16 +146,16 @@ fn lines(s: Bytes) -> List[Bytes]:
     return linesFirst(s, len(s))
 
 # What is ahead of the first by and what is after it.
-type Cut(before: Bytes, after: Bytes, found: bool)
+type Cut(before: Bytes, after: Bytes)
 
-fn cut(s: Bytes, by: Bytes) -> Cut:
-    at = index(s, by)
-    return Cut(s, "", false) if at == -1 else Cut(s[:at], s[at + len(by):], true)
+fn cut(s: Bytes, by: Bytes) -> Option[Cut]:
+    at = try index(s, by)
+    return Some(Cut(s[:at], s[at + len(by):]))
 
 # The same for the last by.
-fn cutLast(s: Bytes, by: Bytes) -> Cut:
-    at = lastIndex(s, by)
-    return Cut("", s, false) if at == -1 else Cut(s[:at], s[at + len(by):], true)
+fn cutLast(s: Bytes, by: Bytes) -> Option[Cut]:
+    at = try lastIndex(s, by)
+    return Some(Cut(s[:at], s[at + len(by):]))
 
 # At most n parts, the last of which may still have by in it.
 fn splitN(s: Bytes, by: Bytes, n: int) -> List[Bytes]:
@@ -164,8 +164,13 @@ fn splitN(s: Bytes, by: Bytes, n: int) -> List[Bytes]:
 
 fn partsOf(s: Bytes, by: Bytes, n: int) -> List[Bytes]:
     decreases n
-    at = index(s, by)
-    return [s] if n <= 1 or at == -1 else [s[:at]] + partsOf(s[at + len(by):], by, n - 1)
+    if n <= 1:
+        return [s]
+    match index(s, by):
+        case Some(at):
+            return [s[:at]] + partsOf(s[at + len(by):], by, n - 1)
+        case None:
+            return [s]
 
 # Taking off the ends
 
@@ -223,23 +228,24 @@ fn replace(s: Bytes, part: Bytes, new: Bytes) -> Bytes:
 # the list counts, and what is put in is not looked at again.
 type Change(part: Bytes, new: Bytes)
 
-private fn fitting(s: Bytes, i: int, changes: List[Change], k: int) -> at: int:
+private fn fitting(s: Bytes, i: int, changes: List[Change], k: int) -> at: Option[int]:
     decreases len(changes) - k
-    ensure at == -1 or k <= at < len(changes) and changes[at].part != "" and isAt(s, changes[at].part, i)
+    ensure at is None or k <= at.value < len(changes) and changes[at.value].part != "" and isAt(s, changes[at.value].part, i)
     if k < 0 or k >= len(changes):
-        return -1
+        return None
     if changes[k].part != "" and isAt(s, changes[k].part, i):
-        return k
+        return Some(k)
     return fitting(s, i, changes, k + 1)
 
 private fn changed(s: Bytes, changes: List[Change], i: int) -> Bytes:
     decreases len(s) - i
     if i < 0 or i >= len(s):
         return ""
-    at = fitting(s, i, changes, 0)
-    if at == -1:
-        return [s[i]] + changed(s, changes, i + 1)
-    return changes[at].new + changed(s, changes, i + len(changes[at].part))
+    match fitting(s, i, changes, 0):
+        case Some(at):
+            return changes[at].new + changed(s, changes, i + len(changes[at].part))
+        case None:
+            return [s[i]] + changed(s, changes, i + 1)
 
 fn replaceEach(s: Bytes, changes: List[Change]) -> Bytes:
     return changed(s, changes, 0)

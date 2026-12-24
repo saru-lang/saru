@@ -40,69 +40,66 @@ private fn nameBytes(name: Bytes) -> Bytes:
     parts = strings.split(bare(name), '.')
     return labels(parts, len(parts)) + [0]
 
-type Question = Ask(message: Bytes) | NoName
-
 # id is a number that nobody can foresee, so that others cannot send an answer
-# that passes for one of the server.
-fn question(id: int, name: Bytes, kind: Kind) -> Question:
+# that passes for one of the server. None if the name is none.
+fn question(id: int, name: Bytes, kind: Kind) -> Option[Bytes]:
     require 0 <= id < 65536
     if not isName(name):
-        return NoName
-    return Ask([id // 256, id % 256] + [1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + nameBytes(name) + [0, numberOf(kind), 0, 1])
+        return None
+    return Some([id // 256, id % 256] + [1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + nameBytes(name) + [0, numberOf(kind), 0, 1])
 
-type Answer =
-      Found(addresses: List[Bytes])  # none if the host has none of this kind
-    | Unknown  # there is no such host
+type Problem = Unknown  # there is no such host
     | Cut  # the answer is too long and must be asked for over TCP
     | Bad  # not an answer to the question, or one that says nothing
 
-# Where the name that begins at at ends, or -1. A length above 191 is the first
-# of two bytes that say where in the message the rest of the name is.
-private fn nameEnd(s: Bytes, at: int) -> end: int:
+# Where the name that begins at at ends. A length above 191 is the first of two
+# bytes that say where in the message the rest of the name is.
+private fn nameEnd(s: Bytes, at: int) -> end: Option[int]:
     decreases len(s) - at
-    ensure end == -1 or at < end <= len(s)
+    ensure end is None or at < end.value <= len(s)
     if at < 0 or at >= len(s):
-        return -1
+        return None
     if s[at] <= 0:
-        return at + 1
+        return Some(at + 1)
     if s[at] >= 192:
-        return at + 2 if at + 2 <= len(s) else -1
+        return Some(at + 2) if at + 2 <= len(s) else None
     if s[at] >= 64:
-        return -1
+        return None
     return nameEnd(s, at + s[at] + 1)
 
 # What count records from at on say: each is a name, a kind, a class, how long
 # it holds, a size and as many bytes.
-fn records(s: Bytes, at: int, count: int, kind: Kind) -> Answer:
+fn records(s: Bytes, at: int, count: int, kind: Kind) -> Result[List[Bytes], Problem]:
     decreases count
     require 0 <= at and at <= len(s) and 0 <= count
     if count <= 0:
-        return Found([])
-    end = nameEnd(s, at)
-    if end < 0 or end + 10 > len(s):
-        return Bad
-    next = end + 10 + binary.big16(s, end + 8)
-    if next > len(s):
-        return Bad
-    match records(s, next, count - 1, kind):
-        case Found(more):
+        return Ok([])
+    match nameEnd(s, at):
+        case None:
+            return Err(Bad)
+        case Some(end):
+            if end + 10 > len(s):
+                return Err(Bad)
+            next = end + 10 + binary.big16(s, end + 8)
+            if next > len(s):
+                return Err(Bad)
+            more = try records(s, next, count - 1, kind)
             if binary.big16(s, end) == numberOf(kind) and binary.big16(s, end + 2) == 1 and next == end + 10 + sizeOf(kind):
-                return Found([s[end + 10:next]] + more)
-            return Found(more)
-        case _:
-            return Bad
+                return Ok([s[end + 10:next]] + more)
+            return Ok(more)
 
-# What a reply says to the question asked. It repeats the question.
-fn answer(asked: Bytes, reply: Bytes, kind: Kind) -> Answer:
+# The addresses that a reply gives to the question asked, which it repeats. There
+# are none if the host has none of this kind.
+fn answer(asked: Bytes, reply: Bytes, kind: Kind) -> Result[List[Bytes], Problem]:
     require len(asked) >= 12
     if len(reply) < len(asked) or reply[:2] != asked[:2] or reply[2] < 128 or reply[4:6] != asked[4:6]:
-        return Bad
+        return Err(Bad)
     if reply[12:len(asked)] != asked[12:]:
-        return Bad
+        return Err(Bad)
     if reply[2] // 2 % 2 == 1:
-        return Cut
+        return Err(Cut)
     if reply[3] % 16 == 3:
-        return Unknown
+        return Err(Unknown)
     if reply[3] % 16 != 0:
-        return Bad
+        return Err(Bad)
     return records(reply, len(asked), binary.big16(reply, 6), kind)

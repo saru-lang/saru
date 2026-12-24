@@ -8,14 +8,15 @@ type Flag(name: Bytes, value: Bytes, switch: bool, about: Bytes)
 
 # The values are in the order of the flags, and those that were not given are as
 # they were declared. rest is what follows the options.
-type Parsed = Good(values: List[Bytes], rest: List[Bytes]) | Unknown(name: Bytes) | NoValue(name: Bytes)
+type Options(values: List[Bytes], rest: List[Bytes])
+type Problem = Unknown(name: Bytes) | NoValue(name: Bytes)
 
-private fn place(flags: List[Flag], name: Bytes, i: int) -> at: int:
+private fn place(flags: List[Flag], name: Bytes, i: int) -> at: Option[int]:
     decreases len(flags) - i
-    ensure at == -1 or i <= at < len(flags) and flags[at].name == name
+    ensure at is None or i <= at.value < len(flags) and flags[at.value].name == name
     if i < 0 or i >= len(flags):
-        return -1
-    return i if flags[i].name == name else place(flags, name, i + 1)
+        return None
+    return Some(i) if flags[i].name == name else place(flags, name, i + 1)
 
 # Without the one or two "-" ahead of it.
 private fn bare(arg: Bytes) -> Bytes:
@@ -23,25 +24,26 @@ private fn bare(arg: Bytes) -> Bytes:
 
 # Options end at "--", at "-" and at the first argument that has no "-" ahead.
 # Of an option that is there twice the last one counts.
-fn parsed(flags: List[Flag], values: List[Bytes], args: List[Bytes], i: int) -> Parsed:
+fn parsed(flags: List[Flag], values: List[Bytes], args: List[Bytes], i: int) -> Result[Options, Problem]:
     decreases len(args) - i
     if i < 0 or i >= len(args) or len(args[i]) < 2 or args[i][0] != '-':
-        return Good(values, args[i:])
+        return Ok(Options(values, args[i:]))
     if args[i] == "--":
-        return Good(values, args[i + 1:])
+        return Ok(Options(values, args[i + 1:]))
     part = strings.cut(bare(args[i]), "=")
-    at = place(flags, part.before, 0)
-    if at == -1:
-        return Unknown(part.before)
-    if part.found:
-        return parsed(flags, set(values, at, part.after), args, i + 1)
+    name = part.value.before if part is Some else bare(args[i])
+    if place(flags, name, 0) is None:
+        return Err(Unknown(name))
+    at = place(flags, name, 0).value
+    if part is Some:
+        return parsed(flags, set(values, at, part.value.after), args, i + 1)
     if flags[at].switch:
         return parsed(flags, set(values, at, "true"), args, i + 1)
     if i + 1 >= len(args):
-        return NoValue(part.before)
+        return Err(NoValue(name))
     return parsed(flags, set(values, at, args[i + 1]), args, i + 2)
 
-fn parse(flags: List[Flag], args: List[Bytes]) -> Parsed:
+fn parse(flags: List[Flag], args: List[Bytes]) -> Result[Options, Problem]:
     return parsed(flags, [f.value for f in flags], args, 0)
 
 fn line(f: Flag) -> List[Bytes]:

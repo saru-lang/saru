@@ -1,48 +1,53 @@
+use std.errors
 use std.internal.dns
 use std.net.netip
 use std.strings
 use std.syscall
 
-impl connect(host: Bytes, port: int) -> int:
+impl connect(host: Bytes, port: int) -> Result[int, errors.Problem]:
     name = syscall.ended(host)
-    if len(name) == 0:
-        return -unknownHost
+    if name is None:
+        return Err(errors.UnknownHost)
     mut address: view Bytes = host
     if len(host) > 2 and host[0] == '[' and host[len(host) - 1] == ']':
         address = host[1:len(host) - 1]
     match netip.parse(address):
-        case Address(a):
-            return reach([a.clone()], port, -unknownHost)
-        case Wrong:
+        case Some(a):
+            return reach([a.clone()], port, errors.UnknownHost)
+        case None:
             pass
     mut packed: Bytes = []
     packed.reserve(17 * 32)
-    known = syscall.resolve(name, mut packed)
+    known = syscall.resolve(name.value, mut packed)
     if known != syscall.noLibrary:
-        return reach(unpacked(packed), port, -unknownHost)
+        return reach(unpacked(packed), port, errors.UnknownHost)
     written = inHosts(host)
     if len(written) > 0:
-        return reach(written, port, -unknownHost)
-    server = nameServer()
-    first = reach(askServer(server, host, dns.V4), port, -unknownHost)
-    if first >= 0:
-        return first
-    return reach(askServer(server, host, dns.V6), port, first)
+        return reach(written, port, errors.UnknownHost)
+    settings = nameServer()
+    if settings is None:
+        return Err(errors.UnknownHost)
+    match reach(askServer(settings.value, host, dns.V4), port, errors.UnknownHost):
+        case Ok(id):
+            return Ok(id)
+        case Err(why):
+            return reach(askServer(settings.value, host, dns.V6), port, why)
 
 # Connects to the first of the addresses that takes the connection. If none
-# does, the result is the last error, and otherwise if there is none.
-fn reach(addresses: List[Bytes], port: int, otherwise: int) -> int:
-    require 0 <= port < 65536 and -4096 < otherwise < 0
-    ensure -4096 < result < syscall.most
+# does, the last one says why, and otherwise does if there is none.
+fn reach(addresses: List[Bytes], port: int, otherwise: errors.Problem) -> Result[int, errors.Problem]:
+    require 0 <= port < 65536 and errors.possible(otherwise)
+    ensure 0 <= result.value < syscall.most if result is Ok else errors.possible(result.why)
     mut last = otherwise
     for i in range(len(addresses)):
-        invariant -4096 < last < 0
+        invariant errors.possible(last)
         if len(addresses[i]) == 4 or len(addresses[i]) == 16:
-            id = syscall.connect(addresses[i], port, 0, 30)
-            if id >= 0:
-                return id
-            last = id
-    return last
+            match errors.given(syscall.connect(addresses[i], port, 0, 30)):
+                case Ok(id):
+                    return Ok(id)
+                case Err(why):
+                    last = why
+    return Err(last)
 
 # The addresses as syscall.resolve gives them.
 fn unpacked(s: Bytes) -> List[Bytes]:
@@ -60,20 +65,20 @@ fn askServer(server: Bytes, host: Bytes, kind: dns.Kind) -> List[Bytes]:
         return []
     id = syscall.random() % 65536
     match dns.question(id, host, kind):
-        case Ask(query):
+        case Some(query):
             if len(query) < 12 or len(query) > 65535:
                 return []
             for attempt in range(3):
                 reply = byDatagram(server, query)
                 if len(reply) > 0:
                     match dns.answer(query, reply, kind):
-                        case Found(addresses):
+                        case Ok(addresses):
                             return addresses.clone()
-                        case Cut:
-                            return wholeAnswer(server, query, kind)
-                        case _:
+                        case Err(why):
+                            if why is Cut:
+                                return wholeAnswer(server, query, kind)
                             return []
-        case NoName:
+        case None:
             pass
     return []
 
@@ -110,9 +115,9 @@ fn wholeAnswer(server: Bytes, query: Bytes, kind: dns.Kind) -> List[Bytes]:
     if len(reply) < 2:
         return []
     match dns.answer(query, reply[2:].own(), kind):
-        case Found(addresses):
+        case Ok(addresses):
             return addresses.clone()
-        case _:
+        case Err(why):
             return []
 
 # The lines of a file, each cut into its words, up to any "#".
@@ -156,21 +161,21 @@ fn inHosts(host: Bytes) -> List[Bytes]:
         for k in range(1, len(lines[i])):
             if strings.equalFold(lines[i][k], host):
                 match netip.parse(lines[i][0]):
-                    case Address(a):
+                    case Some(a):
                         out.push(a.clone())
-                    case Wrong:
+                    case None:
                         pass
     return out
 
-# The first name server in the settings of the system, or nothing.
-fn nameServer() -> Bytes:
+# The first name server in the settings of the system.
+fn nameServer() -> Option[Bytes]:
     lines = linesOf("/etc/resolv.conf\0")
     for i in range(len(lines)):
         if len(lines[i]) > 1:
             if lines[i][0] == "nameserver":
                 match netip.parse(lines[i][1]):
-                    case Address(a):
-                        return a.clone()
-                    case Wrong:
+                    case Some(a):
+                        return Some(a.clone())
+                    case None:
                         pass
-    return []
+    return None

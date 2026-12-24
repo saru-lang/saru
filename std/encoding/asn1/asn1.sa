@@ -6,64 +6,55 @@ struct Item:
     whole: view Bytes
     body: view Bytes
 
-fn prepend(it: Item, rest: Items) -> Items:
+fn prepend(it: Item, rest: Option[List[Item]]) -> Option[List[Item]]:
     match rest:
-        case All(more):
-            return All([it] + more)
-        case Broken:
-            return Broken
+        case Some(more):
+            return Some([it] + more)
+        case None:
+            return None
 
-fn join(done: List[Item], rest: Items) -> Items:
+fn join(done: List[Item], rest: Option[List[Item]]) -> Option[List[Item]]:
     match rest:
-        case All(more):
-            return All(done + more)
-        case Broken:
-            return Broken
+        case Some(more):
+            return Some(done + more)
+        case None:
+            return None
 
-proof joinPrepend(done: List[Item], it: Item, rest: Items):
+proof joinPrepend(done: List[Item], it: Item, rest: Option[List[Item]]):
     ensure join(done, prepend(it, rest)) == join(done + [it], rest)
     pass
 
-fn widthAt(s: Bytes, at: int) -> int:
-    ensure result == width(s, at)
+impl width(s: Bytes, at: int) -> Option[int]:
     if at < 0 or len(s) - at < 2:
-        return 0
+        return None
     if s[at + 1] < 128:
-        return 1
+        return Some(1)
     count = s[at + 1] - 128
     if count < 1 or count > 3 or at + 2 + count > len(s) or s[at + 2] == 0:
-        return 0
+        return None
     if count == 1 and s[at + 2] < 128:
-        return 0
-    return 1 + count
+        return None
+    return Some(1 + count)
 
-fn lengthAt(s: Bytes, at: int) -> int:
-    ensure result == length(s, at)
+fn lengthAt(s: Bytes, at: int, wide: int) -> int:
+    require width(s, at) == Some(wide)
+    ensure result == length(s, at, wide)
     ensure 0 <= result and result <= 0xffffff
-    w = widthAt(s, at)
-    if w == 1:
+    if wide == 1:
         return s[at + 1]
-    if w == 0:
-        return 0
     proof:
-        bits.twoGrows(8 * (w - 1), 24)
-    return binary.big(s, at + 2, w - 1)
+        bits.twoGrows(8 * (wide - 1), 24)
+    return binary.big(s, at + 2, wide - 1)
 
-fn itemEndAt(s: Bytes, at: int) -> int:
-    ensure result == itemEnd(s, at)
-    ensure result == -1 or at + 1 + width(s, at) <= result
-    w = widthAt(s, at)
-    if w == 0:
-        return -1
-    n = lengthAt(s, at)
-    if n < 0:
-        return -1
-    end = at + 1 + w + n
+impl itemEnd(s: Bytes, at: int) -> Option[int]:
+    ensure result is None or at + 1 + width(s, at).value <= result.value
+    w = try width(s, at)
+    end = at + 1 + w + lengthAt(s, at, w)
     if end > len(s):
-        return -1
-    return end
+        return None
+    return Some(end)
 
-fn collect(s: Bytes, at: int) -> Items:
+fn collect(s: Bytes, at: int) -> Option[List[Item]]:
     require 0 <= at and at <= len(s)
     ensure result == itemsFrom(s, at)
     mut out: List[Item] = []
@@ -71,29 +62,22 @@ fn collect(s: Bytes, at: int) -> Items:
     while pos < len(s):
         invariant itemsFrom(s, at) == join(out, itemsFrom(s, pos))
         decreases len(s) - pos
-        end = itemEndAt(s, pos)
-        if end < 0:
-            return Broken
-        w = widthAt(s, pos)
+        end = try itemEnd(s, pos)
+        w = try width(s, pos)
         item = Item(s[pos], s[pos:end], s[pos + 1 + w:end])
         proof:
             joinPrepend(out, item, itemsFrom(s, end))
         out.push(item)
         pos = end
-    return All(out)
+    return Some(out)
 
-impl items(s: Bytes) -> Items:
+impl items(s: Bytes) -> Option[List[Item]]:
     return collect(s, 0)
 
-impl within(s: Bytes, kind: int) -> Items:
+impl within(s: Bytes, kind: int) -> Option[List[Item]]:
     if len(s) == 0:
-        return Broken
-    end = itemEndAt(s, 0)
-    if end != len(s):
-        return Broken
-    if s[0] != kind:
-        return Broken
-    w = widthAt(s, 0)
-    body = s[1 + w:]
-    got = collect(body, 0)
-    return got
+        return None
+    if itemEnd(s, 0) != Some(len(s)) or s[0] != kind:
+        return None
+    w = try width(s, 0)
+    return collect(s[1 + w:], 0)

@@ -1,4 +1,5 @@
 use std.crypto.rand
+use std.errors
 use std.net
 use std.syscall
 use std.time
@@ -46,27 +47,31 @@ fn run[P: Program](take args: List[Bytes], env: List[Bytes]) -> int:
                     return code
                 return 255
             case Read(path):
-                event = read(path)
+                event = got(read(path))
             case ReadPart(path, start, most):
-                event = readPart(path, start, most)
+                event = got(readPart(path, start, most))
             case Write(path, data):
-                event = write(path, data)
+                event = fine(write(path, data))
             case Append(path, data):
-                event = append(path, data)
+                event = fine(append(path, data))
             case Remove(path):
-                event = remove(path)
+                event = fine(remove(path))
             case Rename(path, to):
-                event = rename(path, to)
+                event = fine(rename(path, to))
             case MakeDirectory(path):
-                event = makeDirectory(path)
+                event = fine(makeDirectory(path))
             case ListFiles(path):
-                event = listNames(path)
+                match listNames(path):
+                    case Ok(names):
+                        event = Names(names)
+                    case Err(why):
+                        event = Failed(why)
             case Input:
-                event = nextPart(0)
+                event = got(nextPart(0))
             case Print(data):
-                event = outcome(syscall.put(1, data))
+                event = fine(errors.done(syscall.put(1, data)))
             case Warn(data):
-                event = outcome(syscall.put(2, data))
+                event = fine(errors.done(syscall.put(2, data)))
             case Variable(name):
                 event = variable(env, name)
             case Net(what):
@@ -83,41 +88,60 @@ fn onNetwork(mut lines: List[net.Line], ask: net.Ask) -> Event:
     match ask:
         case Connect(host, port):
             if port < 0 or port > 65535:
-                return Failed(invalid)
-            return openedLine(net.connect(host, port))
+                return Failed(errors.Invalid)
+            return opened(net.connect(host, port))
         case Secure(host, port):
             if port < 0 or port > 65535:
-                return Failed(invalid)
+                return Failed(errors.Invalid)
             id = net.secure(mut lines, host, port)
-            return openedLine(id)
+            return opened(id)
         case Send(id, data):
             at = net.lineOf(lines, id)
-            if at < 0:
-                return outcome(syscall.put(id, data))
-            code = lines[at].send(data)
-            return outcome(code)
+            if at is None:
+                return fine(errors.done(syscall.put(id, data)))
+            sent = lines[at.value].send(data)
+            return fine(sent)
         case Receive(id):
             at = net.lineOf(lines, id)
-            if at < 0:
-                return nextPart(id)
-            mut data: Bytes = []
-            code = lines[at].receive(mut data)
-            if code < 0:
-                return failed(code)
-            return Got(data)
+            if at is None:
+                return got(nextPart(id))
+            came = lines[at.value].receive()
+            return got(came)
         case Close(id):
             at = net.lineOf(lines, id)
-            if at < 0:
-                return outcome(syscall.close(id))
-            code = net.close(mut lines, at)
-            return outcome(code)
+            if at is None:
+                return fine(errors.done(syscall.close(id)))
+            closed = net.close(mut lines, at.value)
+            return fine(closed)
 
-fn openedLine(id: int) -> Event:
-    require id < syscall.most
+# What a program is told of how things went.
+
+fn fine(r: Result[errors.Fine, errors.Problem]) -> Event:
+    require r is Ok or errors.possible(r.why)
     ensure possible(result)
-    if id < 0:
-        return failed(id)
-    return Opened(id)
+    match r:
+        case Ok(nothing):
+            return Fine
+        case Err(why):
+            return Failed(why)
+
+fn got(take r: Result[Bytes, errors.Problem]) -> Event:
+    require r is Ok or errors.possible(r.why)
+    ensure possible(result)
+    match take r:
+        case Ok(data):
+            return Got(data)
+        case Err(why):
+            return Failed(why)
+
+fn opened(r: Result[int, errors.Problem]) -> Event:
+    require 0 <= r.value < syscall.most if r is Ok else errors.possible(r.why)
+    ensure possible(result)
+    match r:
+        case Ok(id):
+            return Opened(id)
+        case Err(why):
+            return Failed(why)
 
 fn onClock(ask: time.Ask) -> Event:
     ensure possible(result)
@@ -126,15 +150,15 @@ fn onClock(ask: time.Ask) -> Event:
             return Clock(time.now())
         case Sleep(ms):
             if ms < 0:
-                return Failed(invalid)
-            return outcome(time.sleep(ms))
+                return Failed(errors.Invalid)
+            return fine(time.sleep(ms))
 
 fn onChance(ask: rand.Ask) -> Event:
     ensure possible(result)
     match ask:
         case Read(count):
             if count < 0 or count > syscall.most:
-                return Failed(invalid)
+                return Failed(errors.Invalid)
             return Got(rand.read(count))
 
 # The rest is input and output. Proved of it are the bounds of all it touches.
@@ -142,95 +166,84 @@ fn onChance(ask: rand.Ask) -> Event:
 const partSize = 1048576  # how much of an input is read at once
 const anyone = 438  # everybody may read and write a new file: 0o666
 
-fn outcome(code: int) -> Event:
-    ensure possible(result)
-    if code < 0:
-        return failed(code)
-    return Fine
-
-fn failed(code: int) -> Event:
-    ensure possible(result)
-    if -4096 < code and code < 0:
-        return Failed(0 - code)
-    return Failed(invalid)
-
-fn nextPart(file: int) -> Event:
-    ensure possible(result)
+fn nextPart(file: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
     mut data: Bytes = []
     data.reserve(partSize)
     n = syscall.read(file, mut data)
-    if n < 0:
-        return failed(n)
-    return Got(data)
+    try errors.done(n)
+    return Ok(data)
 
-fn opened(path: Bytes, how: int) -> int:
-    require 0 <= how <= 2
-    ensure -4096 < result < syscall.most
-    name = syscall.ended(path)
-    if len(name) == 0:
-        return -invalid
-    return syscall.openTo(name, how, anyone)
+# A path as the system takes it.
+fn named(path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure 0 < len(result.value) and result.value[len(result.value) - 1] == 0 if result is Ok else errors.possible(result.why)
+    match syscall.ended(path):
+        case Some(name):
+            return Ok(name)
+        case None:
+            return Err(errors.Invalid)
 
-fn read(path: Bytes) -> Event:
-    ensure possible(result)
-    file = opened(path, 0)
-    if file < 0:
-        return failed(file)
+fn open(path: Bytes) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.given(syscall.openTo(try named(path), 0, 0))
+
+fn read(path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    file = try open(path)
     mut data: Bytes = []
     length = syscall.length(file)
     if 0 < length and length < 1099511627776:
         data.reserve(length + 1)
     n = syscall.readAll(file, mut data)
-    done = syscall.close(file)
-    if n < 0:
-        return failed(n)
-    return Got(data)
+    closed = syscall.close(file)
+    try errors.done(n)
+    return Ok(data)
 
-fn readPart(path: Bytes, start: int, most: int) -> Event:
-    ensure possible(result)
+fn readPart(path: Bytes, start: int, most: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
     if start < 0 or most < 0 or most > syscall.most:
-        return Failed(invalid)
-    file = opened(path, 0)
-    if file < 0:
-        return failed(file)
+        return Err(errors.Invalid)
+    file = try open(path)
     mut data: Bytes = []
     data.reserve(most)
     n = syscall.readAt(file, mut data, start)
-    done = syscall.close(file)
-    if n < 0:
-        return failed(n)
+    closed = syscall.close(file)
+    try errors.done(n)
     if len(data) > most:
-        return Got(data[:most].own())
-    return Got(data)
+        return Ok(data[:most].own())
+    return Ok(data)
+
+# What a path leads to, as syscall.mode tells it.
+fn modeOf(name: Bytes) -> Result[int, errors.Problem]:
+    require 0 < len(name) and name[len(name) - 1] == 0
+    ensure 0 <= result.value < 65536 if result is Ok else errors.possible(result.why)
+    file = try errors.given(syscall.openTo(name, 0, 0))
+    mode = syscall.mode(file)
+    closed = syscall.close(file)
+    return errors.given(mode)
 
 # Writes a new file next to the old one and then gives it its name.
-fn write(path: Bytes, data: Bytes) -> Event:
-    ensure possible(result)
-    name = syscall.ended(path)
-    if len(name) == 0:
-        return Failed(invalid)
-    oldFile = syscall.openTo(name, 0, 0)
-    mut mode = -1
-    if oldFile >= 0:
-        mode = syscall.mode(oldFile)
-        done = syscall.close(oldFile)
-        if mode < 0:
-            return failed(mode)
-        if mode // 4096 != 8:
-            # Not a file but a terminal, a pipe or the like.
-            return writeTo(name, 1, data)
-    elif oldFile != -missing:
-        return failed(oldFile)
+fn write(path: Bytes, data: Bytes) -> Result[errors.Fine, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    name = try named(path)
+    mut permissions: Option[int] = None
+    match modeOf(name):
+        case Ok(mode):
+            if mode // 4096 != 8:
+                # Not a file but a terminal, a pipe or the like.
+                return writeTo(name, 1, data)
+            permissions = Some(mode % 4096)
+        case Err(why):
+            if not why is NotFound:
+                return Err(why)
     mut fresh: Bytes = []
     fresh.append(path)
     fresh.append(".new")
     fresh.push(0)
-    file = syscall.openTo(fresh, 1, anyone)
-    if file < 0:
-        return failed(file)
+    file = try errors.given(syscall.openTo(fresh, 1, anyone))
     mut code = syscall.put(file, data)
-    if code == 0 and mode >= 0:
-        code = syscall.permit(file, mode % 4096)
+    if code == 0 and permissions is Some:
+        code = syscall.permit(file, permissions.value)
     if code == 0:
         code = syscall.order(file)
     closed = syscall.close(file)
@@ -238,72 +251,63 @@ fn write(path: Bytes, data: Bytes) -> Event:
         code = syscall.rename(fresh, name)
     if code < 0:
         gone = syscall.remove(fresh)
-    return outcome(code)
+    return errors.done(code)
 
-fn writeTo(name: Bytes, how: int, data: Bytes) -> Event:
+fn writeTo(name: Bytes, how: int, data: Bytes) -> Result[errors.Fine, errors.Problem]:
     require 0 < len(name) and name[len(name) - 1] == 0 and 0 <= how <= 2
-    ensure possible(result)
-    file = syscall.openTo(name, how, anyone)
-    if file < 0:
-        return failed(file)
+    ensure result is Ok or errors.possible(result.why)
+    file = try errors.given(syscall.openTo(name, how, anyone))
     code = syscall.put(file, data)
-    done = syscall.close(file)
-    return outcome(code)
+    closed = syscall.close(file)
+    return errors.done(code)
 
-fn append(path: Bytes, data: Bytes) -> Event:
-    ensure possible(result)
-    name = syscall.ended(path)
-    if len(name) == 0:
-        return Failed(invalid)
-    return writeTo(name, 2, data)
+fn append(path: Bytes, data: Bytes) -> Result[errors.Fine, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return writeTo(try named(path), 2, data)
 
-fn remove(path: Bytes) -> Event:
-    ensure possible(result)
-    name = syscall.ended(path)
-    if len(name) == 0:
-        return Failed(invalid)
-    code = syscall.remove(name)
-    if code == -1 or code == -isDirectory:
-        return outcome(syscall.removeDirectory(name))
-    return outcome(code)
+fn remove(path: Bytes) -> Result[errors.Fine, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    name = try named(path)
+    first = errors.done(syscall.remove(name))
+    if first is Ok:
+        return first
+    if not (first.why is IsDirectory or first.why is Denied):
+        return first
+    # It may be a directory, for which macOS says Denied here.
+    second = errors.done(syscall.removeDirectory(name))
+    if second is Err:
+        if second.why is NotDirectory:
+            return first
+    return second
 
-fn rename(path: Bytes, to: Bytes) -> Event:
-    ensure possible(result)
-    fromName = syscall.ended(path)
-    toName = syscall.ended(to)
-    if len(fromName) == 0 or len(toName) == 0:
-        return Failed(invalid)
-    return outcome(syscall.rename(fromName, toName))
+fn rename(path: Bytes, to: Bytes) -> Result[errors.Fine, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.done(syscall.rename(try named(path), try named(to)))
 
-fn makeDirectory(path: Bytes) -> Event:
-    ensure possible(result)
-    name = syscall.ended(path)
-    if len(name) == 0:
-        return Failed(invalid)
-    return outcome(syscall.makeDirectory(name))
+fn makeDirectory(path: Bytes) -> Result[errors.Fine, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.done(syscall.makeDirectory(try named(path)))
 
-fn listNames(path: Bytes) -> Event:
-    ensure possible(result)
-    directory = opened(path, 0)
-    if directory < 0:
-        return failed(directory)
+fn listNames(path: Bytes) -> Result[List[Bytes], errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    directory = try open(path)
     mode = syscall.mode(directory)
     if mode < 0 or mode // 4096 != 4:
-        done = syscall.close(directory)
-        return Failed(noDirectory)
+        closed = syscall.close(directory)
+        return Err(errors.NotDirectory)
     mut names: List[Bytes] = []
     mut n = 1
     for round in range(9223372036854775807):
+        invariant -4096 < n
         mut data: Bytes = []
         data.reserve(65536)
         n = syscall.entries(directory, mut data)
         if n <= 0:
             break
         readEntries(mut names, data)
-    done = syscall.close(directory)
-    if n < 0:
-        return failed(n)
-    return Names(names)
+    closed = syscall.close(directory)
+    try errors.done(n)
+    return Ok(names)
 
 fn readEntries(mut names: List[Bytes], data: Bytes):
     kind = syscall.entryKind()
@@ -335,6 +339,6 @@ fn variable(env: List[Bytes], name: Bytes) -> Event:
         if len(env[i]) > n:
             if env[i][n] == '=' and env[i][:n] == name:
                 return Got(env[i][n + 1:].own())
-    return Failed(missing)
+    return Failed(errors.NotFound)
 
 # Finding hosts. An address is a number, whose first byte is the highest.

@@ -49,14 +49,14 @@ fn writtenOk(s: Bytes) -> bool:
     ensure result == isWritten(s)
     for i in range(len(s)):
         invariant all(isAllowed(c) for c in s[:i])
-        invariant all(s[k] != '%' or k + 2 < len(s) and hex.value(s[k + 1]) >= 0 and hex.value(s[k + 2]) >= 0 for k in range(i))
+        invariant all(s[k] != '%' or k + 2 < len(s) and hex.value(s[k + 1]) is Some and hex.value(s[k + 2]) is Some for k in range(i))
         c = s[i]
         if not allowedOk(c):
             return false
         if c == '%':
             if i + 2 >= len(s):
                 return false
-            if hex.value(s[i + 1]) < 0 or hex.value(s[i + 2]) < 0:
+            if hex.value(s[i + 1]) is None or hex.value(s[i + 2]) is None:
                 return false
     return true
 
@@ -73,14 +73,14 @@ fn schemeOk(s: Bytes) -> bool:
             return false
     return true
 
-fn hostStop(s: Bytes) -> int:
+fn hostStop(s: Bytes) -> Option[int]:
     ensure result == hostEnd(s)
     if len(s) > 0 and s[0] == '[':
         at = findByte(s, ']', 0)
         if at < len(s):
-            return at + 1
-        return -1
-    return findByte(s, ':', 0)
+            return Some(at + 1)
+        return None
+    return Some(findByte(s, ':', 0))
 
 # Whether a port may follow a host: nothing, a colon, or a colon and a number.
 fn portOk(port: Bytes) -> bool:
@@ -93,7 +93,7 @@ fn portOk(port: Bytes) -> bool:
         return true
     return strconv.isNumber(port[1:]) and strconv.number(port[1:]) < 65536
 
-fn buildServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes) -> Parsed:
+fn buildServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes) -> Option[Url]:
     ensure result == withServer(scheme, server, path, query, fragment)
     mut user: view Bytes = server[:0]
     mut place: view Bytes = server
@@ -102,22 +102,22 @@ fn buildServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment
         place = afterByte(server, '@')
     assert server[:0] == ""
     assert user == (before(server, '@') if '@' in server else "")
-    end = hostStop(place)
-    if end <= 0 or containsByte(place, '@'):
-        return Bad
+    end = try hostStop(place)
+    if end == 0 or containsByte(place, '@'):
+        return None
     port = place[end:]
     if not portOk(port):
-        return Bad
-    mut number = -1
+        return None
+    mut number: Option[int] = None
     if len(port) > 1:
-        number = strconv.number(port[1:])
+        number = Some(strconv.number(port[1:]))
     mut whole: Bytes = "/"
     if len(path) > 0:
         whole = path.own()
-    assert number == (strconv.number(port[1:]) if len(port) > 1 else -1)
+    assert number == (Some(strconv.number(port[1:])) if len(port) > 1 else None)
     assert whole == ("/" if path == "" else path)
     assert place == (after(server, '@') if '@' in server else server)
-    return Good(Url(strings.toLower(scheme), user.own(), strings.toLower(place[:end]), number, whole, query.own(), fragment.own()))
+    return Some(Url(strings.toLower(scheme), user.own(), strings.toLower(place[:end]), number, whole, query.own(), fragment.own()))
 
 fn prefix2(s: Bytes) -> view Bytes:
     ensure result == s[:2]
@@ -131,18 +131,18 @@ fn drop2(s: Bytes) -> view Bytes:
         return s[len(s):]
     return s[2:]
 
-impl parse(s: Bytes) -> Parsed:
+impl parse(s: Bytes) -> Option[Url]:
     if not writtenOk(s):
-        return Bad
+        return None
     scheme = beforeByte(s, ':')
     rest = afterByte(s, ':')
     if not schemeOk(scheme):
-        return Bad
+        return None
     if len(rest) < 2:
         assert rest[:2] != "//"
-        return Bad
+        return None
     if prefix2(rest) != "//":
-        return Bad
+        return None
     fragment = afterByte(rest, '#')
     main = beforeByte(rest, '#')
     query = afterByte(main, '?')
@@ -164,9 +164,9 @@ impl format(u: Url) -> Bytes:
         out.append(u.user)
         out.push('@')
     out.append(u.host)
-    if u.port >= 0:
+    if u.port is Some:
         out.push(':')
-        strconv.appendInt(mut out, u.port)
+        strconv.appendInt(mut out, u.port.value)
     out.append(u.path)
     if len(u.query) > 0:
         out.push('?')
@@ -205,9 +205,9 @@ impl decode(s: Bytes, plus: bool) -> Bytes:
         invariant 0 <= i <= len(s)
         invariant out + decodeFrom(s, plus, i) == decodeFrom(s, plus, 0)
         decreases len(s) - i
-        if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0:
-            hi = hex.value(s[i + 1])
-            lo = hex.value(s[i + 2])
+        if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some:
+            hi = hex.value(s[i + 1]).value
+            lo = hex.value(s[i + 2]).value
             assert decodeFrom(s, plus, i) == [hi * 16 + lo] + decodeFrom(s, plus, i + 3)
             out.push(hi * 16 + lo)
             i += 3
@@ -243,13 +243,13 @@ impl fields(query: Bytes) -> List[Field]:
 
 proof digitCapital(n: int):
     require 0 <= n < 16
-    ensure hex.value(capital(n)) == n
+    ensure hex.value(capital(n)) == Some(n)
     if n < 10:
         assert capital(n) == '0' + n
-        assert hex.value('0' + n) == n
+        assert hex.value('0' + n) == Some(n)
     else:
         assert capital(n) == 'A' + n - 10
-        assert hex.value('A' + n - 10) == n
+        assert hex.value('A' + n - 10) == Some(n)
 
 # What stands before a place does not matter for what is decoded from there on.
 proof decodeLater(u: Bytes, t: Bytes, plus: bool, i: int):
@@ -276,9 +276,7 @@ proof decodedChar(c: int, plus: bool, t: Bytes):
     else:
         digitCapital(c // 16)
         digitCapital(c % 16)
-        assert hex.value(capital(c // 16)) >= 0
-        assert hex.value(capital(c % 16)) >= 0
-        assert hex.value(capital(c // 16)) * 16 + hex.value(capital(c % 16)) == c
+        assert hex.value(capital(c // 16)).value * 16 + hex.value(capital(c % 16)).value == c
         assert (['%', capital(c // 16), capital(c % 16)] + t)[0] == '%'
         assert (['%', capital(c // 16), capital(c % 16)] + t)[1] == capital(c // 16)
         assert (['%', capital(c // 16), capital(c % 16)] + t)[2] == capital(c % 16)
@@ -349,15 +347,19 @@ proof loweredIsClean(s: Bytes):
 
 proof serverIsClean(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes, u: Url):
     require isClean(server) and isClean(path) and isClean(query)
-    require withServer(scheme, server, path, query, fragment) == Good(u)
+    require withServer(scheme, server, path, query, fragment) == Some(u)
     ensure len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
+    ensure u.port is None or 0 <= u.port.value < 65536
     place = after(server, '@') if '@' in server else server
     partIsClean(server, '@')
     assert isClean(place)
-    end = hostEnd(place)
+    end = hostEnd(place).value
     assert 0 < end and end <= len(place)
     assert isClean(place[:end])
     loweredIsClean(place[:end])
+    port = place[end:]
+    if len(port) > 1:
+        strconv.numberPositive(port[1:], len(port) - 1)
 
 proof partsAreClean(s: Bytes, u: Url):
     writtenIsClean(s, len(s))

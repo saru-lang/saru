@@ -30,7 +30,7 @@ type Stage = Hello | Extensions | Certificates | Proof | Finish | Open
 type Why = Refused  # the server gave up
     | Wrong  # a message that is not as it must be
     | Forged  # somebody changed or made up what came
-    | Untrusted(verdict: x509.Verdict)
+    | Untrusted(why: x509.Problem)
     | Worn  # the keys have served too often
 
 # seen is all messages of the greeting so far, and secret what the next keys
@@ -39,7 +39,7 @@ type Why = Refused  # the server gave up
 type Tls(stage: Stage, host: Bytes, seen: Bytes, secret: Bytes, key: x509.Key, ours: Side, theirs: Side, input: Bytes, message: Bytes)
 
 # The state after something came, what to send now, and the data that came.
-type Result(state: Tls, reply: Bytes, data: Bytes)
+type Received(state: Tls, reply: Bytes, data: Bytes)
 
 private const limit = 0x1000000000000  # records for one key
 private const longest = 0x20000  # bytes of a message
@@ -98,22 +98,19 @@ private fn wrapped(s: Side, kind: int, data: Bytes) -> Bytes:
     begin = head(len(data) + 17)
     return begin + sealed.seal(s.key, nonce(s), begin, data + [kind])
 
-private type Inner = Is(kind: int, data: Bytes) | None
+private type Inner(kind: int, data: Bytes)
 
 # The kind stands after the data, and zeros may follow it.
-private fn inner(s: Bytes, n: int) -> Inner:
+private fn inner(s: Bytes, n: int) -> Option[Inner]:
     decreases n
     if n <= 0 or n > len(s):
         return None
-    return inner(s, n - 1) if s[n - 1] == 0 else Is(s[n - 1], s[:n - 1])
+    return inner(s, n - 1) if s[n - 1] == 0 else Some(Inner(s[n - 1], s[:n - 1]))
 
-private fn unwrapped(s: Side, whole: Bytes) -> Inner:
+private fn unwrapped(s: Side, whole: Bytes) -> Option[Inner]:
     require len(s.key) == 32 and len(s.nonce) == 12 and 0 <= s.count and 5 <= len(whole) and len(whole) < 0x100000000
-    match sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]):
-        case Good(data):
-            return inner(data, len(data))
-        case Forged:
-            return None
+    data = try sealed.unseal(s.key, nonce(s), whole[:5], whole[5:])
+    return inner(data, len(data))
 
 private fn used(s: Side) -> Side:
     require s.count < limit
@@ -121,7 +118,7 @@ private fn used(s: Side) -> Side:
 
 law comesBack(s: Side, kind: int, data: Bytes):
     require isSide(s) and s.count < limit and 0 < kind < 256 and len(data) <= pieceLimit and all(0 <= b < 256 for b in data)
-    ensure unwrapped(s, wrapped(s, kind, data)) == Is(kind, data)
+    ensure unwrapped(s, wrapped(s, kind, data)) == Some(Inner(kind, data))
 
 # The first message
 
@@ -147,41 +144,46 @@ fn isSound(t: Tls) -> bool:
 
 # chance and secret are 32 bytes each that nobody can foresee and that never
 # serve again. The host is a name in small letters.
-fn start(host: Bytes, chance: Bytes, secret: Bytes) -> r: Result:
+fn start(host: Bytes, chance: Bytes, secret: Bytes) -> r: Received:
     require 0 < len(host) <= 253 and len(chance) == 32 and len(secret) == 32
     message = hello(host, chance, ecdh.publicKey(secret))
     none = Side(zeros(32), zeros(32), zeros(12), 0)
-    return Result(Tls(Hello, host, message, secret, x509.Other, none, none, "", ""), [greetingKind, 3, 1] + binary.asBig(len(message), 2) + message, "")
+    return Received(Tls(Hello, host, message, secret, x509.Other, none, none, "", ""), [greetingKind, 3, 1] + binary.asBig(len(message), 2) + message, "")
 
 # The answers. Each message has its kind, its length in three bytes and as many bytes.
 
-private fn broken(r: Result, why: Why) -> Result:
+private fn broken(r: Received, why: Why) -> Received:
     return r.with(state = r.state.with(stage = Broken(why)))
 
-# The value of an extension among those from at on, or "" if there is none.
-private fn valueOf(s: Bytes, kind: int, at: int) -> Bytes:
+# The value of an extension among those from at on.
+private fn valueOf(s: Bytes, kind: int, at: int) -> Option[Bytes]:
     decreases len(s) - at
     require 0 <= at and at <= len(s) and len(s) <= 0x100000000
     if at < 0 or at + 4 > len(s):
-        return ""
+        return None
     end = at + 4 + binary.big(s, at + 2, 2)
     if end < at + 4 or end > len(s):
-        return ""
-    return s[at + 4:end] if binary.big(s, at, 2) == kind else valueOf(s, kind, end)
+        return None
+    return Some(s[at + 4:end]) if binary.big(s, at, 2) == kind else valueOf(s, kind, end)
+
+# The public key in the answer of the server, if it is one for x25519.
+private fn serverKey(m: Bytes) -> Option[Bytes]:
+    require 44 <= len(m) < longest
+    share = try valueOf(m[44:], 51, 0)
+    return Some(share[4:]) if len(share) == 36 and share[:4] == [0, 0x1d, 0, 32] else None
 
 # Whether the server chose what was offered. Its message is as long as it says.
 private fn isAnswer(m: Bytes) -> bool:
     require len(m) < longest
     return len(m) >= 44 and m[0] == 2 and m[4:6] == [3, 3] and m[38:42] == [0, 0x13, 3, 0] and binary.big(m, 42, 2) == len(m) - 44
-        and valueOf(m[44:], 43, 0) == [3, 4]
-        and len(valueOf(m[44:], 51, 0)) == 36 and valueOf(m[44:], 51, 0)[:4] == [0, 0x1d, 0, 32]
+        and valueOf(m[44:], 43, 0) == Some([3, 4]) and serverKey(m) is Some
 
 # From here on all is encrypted.
-private fn answered(r: Result, m: Bytes) -> Result:
+private fn answered(r: Received, m: Bytes) -> Received:
     t = r.state
     if not isAnswer(m):
         return broken(r, Wrong)
-    shared = ecdh.shared(t.secret, valueOf(m[44:], 51, 0)[4:])
+    shared = ecdh.shared(t.secret, serverKey(m).value)
     if shared == zeros(32):
         return broken(r, Wrong)
     secret = nextSecret(firstSecret(), shared)
@@ -205,15 +207,14 @@ private fn certificates(m: Bytes, at: int) -> List[Bytes]:
         return []
     return [m[at + 3:end]] + certificates(m, after)
 
-private fn judged(r: Result, m: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+private fn judged(r: Received, m: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
         return broken(r, Wrong)
-    verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
-    match verdict:
-        case Trusted(key):
+    match x509.judge(r.state.host, certificates(m, 8), trusted, now):
+        case Ok(key):
             return r.with(state = r.state.with(stage = Proof, seen = r.state.seen + m, key = key))
-        case _:
-            return broken(r, Untrusted(verdict))
+        case Err(why):
+            return broken(r, Untrusted(why))
 
 # What the server signs, to show that the certificate is its own.
 private fn claim(seen: Bytes) -> Bytes:
@@ -232,7 +233,7 @@ private fn isSigned(key: x509.Key, seen: Bytes, kind: int, signature: Bytes) -> 
         case Other:
             return false
 
-private fn proved(r: Result, m: Bytes) -> Result:
+private fn proved(r: Received, m: Bytes) -> Received:
     t = r.state
     if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
         return broken(r, Wrong)
@@ -241,7 +242,7 @@ private fn proved(r: Result, m: Bytes) -> Result:
     return r.with(state = t.with(stage = Finish, seen = t.seen + m))
 
 # The server has shown that it saw the same messages, and so does the client.
-private fn finished(r: Result, m: Bytes) -> Result:
+private fn finished(r: Received, m: Bytes) -> Received:
     t = r.state
     if m[0] != 20 or m[4:] != finish(t.theirs.secret, t.seen):
         return broken(r, Forged)
@@ -249,7 +250,7 @@ private fn finished(r: Result, m: Bytes) -> Result:
         return broken(r, Worn)
     seen = t.seen + m
     secret = nextSecret(t.secret, zeros(32))
-    return Result(t.with(stage = Open, seen = "", secret = zeros(32),
+    return Received(t.with(stage = Open, seen = "", secret = zeros(32),
             ours = side(derived(secret, "c ap traffic", sha256.sha256(seen), 32)),
             theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32))),
         r.reply + wrapped(t.ours, greetingKind, [20, 0, 0, 32] + finish(t.ours.secret, seen)), r.data)
@@ -258,7 +259,7 @@ private fn renewed(s: Side) -> Side:
     return side(derived(s.secret, "traffic upd", "", 32))
 
 # A server that takes new keys may ask for the same.
-private fn updated(r: Result, m: Bytes) -> Result:
+private fn updated(r: Received, m: Bytes) -> Received:
     t = r.state
     if len(m) != 5 or m[4] > 1:
         return broken(r, Wrong)
@@ -271,7 +272,7 @@ private fn updated(r: Result, m: Bytes) -> Result:
 
 # isLast says that nothing follows the message in its record. That must be so
 # where new keys begin.
-private fn answer(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int) -> Result:
+private fn answer(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int) -> Received:
     match r.state.stage:
         case Hello:
             return answered(r, m) if isLast else broken(r, Wrong)
@@ -296,7 +297,7 @@ fn isOver(s: Stage) -> bool:
     return s is Closed or s is Broken
 
 # The messages that s has from at on. The start of one is kept.
-private fn answers(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int) -> Result:
+private fn answers(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int) -> Received:
     decreases len(s) - at
     if isOver(r.state.stage) or at < 0:
         return r
@@ -309,7 +310,7 @@ private fn answers(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
         return r.with(state = r.state.with(message = s[at:]))
     return answers(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
 
-private fn content(r: Result, kind: int, data: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+private fn content(r: Received, kind: int, data: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     t = r.state
     if kind == greetingKind and data != "":
         return answers(r.with(state = t.with(message = "")), t.message + data, 0, trusted, now)
@@ -320,7 +321,7 @@ private fn content(r: Result, kind: int, data: Bytes, trusted: List[x509.Cert], 
     return r.with(data = r.data + data) if kind == dataKind and t.stage is Open else broken(r, Wrong)
 
 # Old equipment on the way may want to see a record of kind 20, which says nothing.
-private fn record(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+private fn record(r: Received, whole: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     t = r.state
     if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open):
         return r
@@ -333,11 +334,11 @@ private fn record(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int) -
     match unwrapped(t.theirs, whole):
         case None:
             return broken(r, Forged)
-        case Is(kind, data):
-            return content(r.with(state = t.with(theirs = used(t.theirs))), kind, data, trusted, now)
+        case Some(found):
+            return content(r.with(state = t.with(theirs = used(t.theirs))), found.kind, found.data, trusted, now)
 
 # The records that s has from at on. The start of one is kept.
-private fn records(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int) -> Result:
+private fn records(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int) -> Received:
     decreases len(s) - at
     if isOver(r.state.stage) or at < 0:
         return r
@@ -349,9 +350,9 @@ private fn records(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
     return records(record(r, s[at:end], trusted, now), s, end, trusted, now)
 
 # trusted are the certificates to rely on and now is the time in seconds since 1970.
-fn receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> r: Result:
+fn receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> r: Received:
     require isSound(t)
-    return records(Result(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
+    return records(Received(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
 
 type Sent(state: Tls, reply: Bytes)
 

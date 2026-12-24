@@ -78,12 +78,12 @@ proof undoubledAdd(x: Bytes, y: Bytes):
         assert (x + y)[0] != '"'
         undoubledAdd(x[1:], y)
 
-fn quotedScan(s: Bytes, start: int, mut field: Bytes) -> int:
+fn quotedScan(s: Bytes, start: int, mut field: Bytes) -> Option[int]:
     require 0 <= start <= len(s)
     require field == ""
     ensure result == closing(s, start)
-    ensure result == -1 or start <= result < len(s)
-    ensure result == -1 or field == undoubled(s[start:result])
+    ensure result is None or start <= result.value < len(s)
+    ensure result is None or field == undoubled(s[start:result.value])
     mut j = start
     while j < len(s):
         invariant start <= j <= len(s)
@@ -100,7 +100,7 @@ fn quotedScan(s: Bytes, start: int, mut field: Bytes) -> int:
                 field.push('"')
                 j += 2
             else:
-                return j
+                return Some(j)
         else:
             assert s[start:j + 1] == s[start:j] + [s[j]]
             proof:
@@ -109,20 +109,20 @@ fn quotedScan(s: Bytes, start: int, mut field: Bytes) -> int:
             assert undoubled([s[j]]) == [s[j]]
             field.push(s[j])
             j += 1
-    return -1
+    return None
 
-fn afterField(s: Bytes, separator: int, rows: List[List[Bytes]], now: List[Bytes], next: int, i: int) -> Table:
+fn afterField(s: Bytes, separator: int, rows: List[List[Bytes]], now: List[Bytes], next: int, i: int) -> Result[List[List[Bytes]], SyntaxError]:
     if next >= len(s):
-        return Rows(rows + [now])
+        return Ok(rows + [now])
     if s[next] == separator:
         return table(s, separator, next + 1, rows, now)
     if breakAt(s, next) == 0:
-        return Bad(i)
+        return Err(SyntaxError(i))
     return table(s, separator, next + breakAt(s, next), rows + [now], [])
 
 proof tableAtEnd(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes]):
     require row == [] and i >= len(s)
-    ensure table(s, separator, i, rows, row) == Rows(rows)
+    ensure table(s, separator, i, rows, row) == Ok(rows)
     pass
 
 proof tableSkipBreak(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes]):
@@ -137,14 +137,14 @@ proof tablePlainBad(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], r
     require not (row == [] and breakAt(s, i) > 0)
     require e == plainEnd(s, i, separator)
     require '"' in s[i:e]
-    ensure table(s, separator, i, rows, row) == Bad(i)
+    ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
     pass
 
 proof tableQuotedOk(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes], e: int, field: Bytes, next: int):
     require 0 <= i < len(s) and s[i] == '"'
     require not (row == [] and i >= len(s))
     require not (row == [] and breakAt(s, i) > 0)
-    require e == closing(s, i + 1) and e >= 0
+    require closing(s, i + 1) == Some(e)
     require field == undoubled(s[i + 1:e])
     require next == e + 1
     ensure table(s, separator, i, rows, row) == afterField(s, separator, rows, row + [field], next, i)
@@ -167,7 +167,7 @@ proof afterFieldBreak(s: Bytes, separator: int, rows: List[List[Bytes]], now: Li
     ensure afterField(s, separator, rows, now, next, i) == table(s, separator, next + breakAt(s, next), rows + [now], [])
     pass
 
-impl read(s: Bytes, separator: int) -> Table:
+impl read(s: Bytes, separator: int) -> Result[List[List[Bytes]], SyntaxError]:
     mut rows: List[List[Bytes]] = []
     mut row: List[Bytes] = []
     mut i: int = 0
@@ -178,7 +178,7 @@ impl read(s: Bytes, separator: int) -> Table:
         if row == [] and i >= len(s):
             proof:
                 tableAtEnd(s, separator, i, rows, row)
-            return Rows(rows)
+            return Ok(rows)
         if row == [] and breakAtOf(s, i) > 0:
             b = breakAtOf(s, i)
             proof:
@@ -192,15 +192,17 @@ impl read(s: Bytes, separator: int) -> Table:
             mut e: int = 0
             mut field: Bytes = []
             if quoted:
-                e = quotedScan(s, i + 1, mut field)
-                if e == -1:
-                    return Bad(i)
+                match quotedScan(s, i + 1, mut field):
+                    case Some(end):
+                        e = end
+                    case None:
+                        return Err(SyntaxError(i))
             else:
                 p = plainScan(s, i, separator)
                 e = p.end
                 if p.quote:
                     assert '"' in s[i:e]
-                    return Bad(i)
+                    return Err(SyntaxError(i))
                 field = s[i:e].own()
             mut next = e
             if quoted:
@@ -214,13 +216,13 @@ impl read(s: Bytes, separator: int) -> Table:
             row.push(field)
             if next >= len(s):
                 rows.push(row)
-                return Rows(rows)
+                return Ok(rows)
             if s[next] == separator:
                 i = next + 1
             else:
                 b = breakAtOf(s, next)
                 if b == 0:
-                    return Bad(i)
+                    return Err(SyntaxError(i))
                 rows.push(row)
                 row = []
                 i = next + b
@@ -308,18 +310,18 @@ impl write(rows: List[List[Bytes]], separator: int) -> Bytes:
         i += 1
     return out
 
-fn shifted(t: Table, d: int) -> Table:
+fn shifted(t: Result[List[List[Bytes]], SyntaxError], d: int) -> Result[List[List[Bytes]], SyntaxError]:
     match t:
-        case Rows(rs):
-            return Rows(rs)
-        case Bad(at):
-            return Bad(at + d)
+        case Ok(rs):
+            return Ok(rs)
+        case Err(why):
+            return Err(SyntaxError(why.at + d))
 
-proof shiftedZero(t: Table):
+proof shiftedZero(t: Result[List[List[Bytes]], SyntaxError]):
     ensure shifted(t, 0) == t
     pass
 
-proof shiftedShifted(t: Table, d1: int, d2: int):
+proof shiftedShifted(t: Result[List[List[Bytes]], SyntaxError], d1: int, d2: int):
     ensure shifted(shifted(t, d2), d1) == shifted(t, d1 + d2)
     pass
 
@@ -352,7 +354,7 @@ proof plainEndLater(p: Bytes, t: Bytes, i: int, sep: int):
 
 proof closingLater(p: Bytes, t: Bytes, i: int):
     require 0 <= i <= len(t)
-    ensure closing(p + t, len(p) + i) == (len(p) + closing(t, i) if closing(t, i) != -1 else -1)
+    ensure closing(p + t, len(p) + i) == (Some(len(p) + closing(t, i).value) if closing(t, i) is Some else None)
     decreases len(t) - i
     if i >= len(t):
         pass
@@ -391,7 +393,7 @@ proof undoubledDoubled(f: Bytes):
 proof closingPaired(p: Bytes, x: Bytes, r: Bytes):
     require paired(x)
     require len(r) >= 2 and r[0] == '"' and r[1] != '"'
-    ensure closing(p + x + r, len(p)) == len(p) + len(x)
+    ensure closing(p + x + r, len(p)) == Some(len(p) + len(x))
     decreases len(x)
     if len(x) == 0:
         pass
@@ -529,11 +531,9 @@ proof tableLater(p: Bytes, t: Bytes, sep: int, i: int, rows: List[List[Bytes]], 
             assert breakAt(s, j) == 0
         if i < len(t) and t[i] == '"':
             closingLater(p, t, i + 1)
-            c2 = closing(t, i + 1)
-            c1 = closing(s, j + 1)
-            if c2 == -1:
-                pass
-            else:
+            if closing(t, i + 1) is Some:
+                c2 = closing(t, i + 1).value
+                c1 = closing(s, j + 1).value
                 f = undoubled(t[i + 1:c2])
                 sliceOffset(p, t, i + 1, c2)
                 next2 = c2 + 1
@@ -550,7 +550,7 @@ proof tableLater(p: Bytes, t: Bytes, sep: int, i: int, rows: List[List[Bytes]], 
                     breakAtLater(p, t, next2)
                     b = breakAt(t, next2)
                     if b == 0:
-                        assert afterField(t, sep, rows, now, next2, i) == Bad(i)
+                        assert afterField(t, sep, rows, now, next2, i) == Err(SyntaxError(i))
                     else:
                         assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + b, rows + [now], [])
                         tableLater(p, t, sep, next2 + b, rows + [now], [])
@@ -577,7 +577,7 @@ proof tableLater(p: Bytes, t: Bytes, sep: int, i: int, rows: List[List[Bytes]], 
                     breakAtLater(p, t, next2)
                     b = breakAt(t, next2)
                     if b == 0:
-                        assert afterField(t, sep, rows, now, next2, i) == Bad(i)
+                        assert afterField(t, sep, rows, now, next2, i) == Err(SyntaxError(i))
                     else:
                         assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + b, rows + [now], [])
                         tableLater(p, t, sep, next2 + b, rows + [now], [])
@@ -592,7 +592,7 @@ proof tableRowText(row: List[Bytes], sep: int, tail: Bytes, rowsPrefix: List[Lis
     if row == [""]:
         assert r == "\"\"" + "\n"
         assert breakAt(s, 0) == 0
-        assert closing(s, 1) == 1
+        assert closing(s, 1) == Some(1)
         assert undoubled(s[1:1]) == ""
         assert 2 < len(s) and s[2] != sep and breakAt(s, 2) == 1
         tableLater(r, tail, sep, 0, rowsPrefix + [row], [])

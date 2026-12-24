@@ -1,5 +1,6 @@
 # The clock, dates, and lengths of time.
 
+use std.errors
 use std.strconv
 
 # A program asks for these through os.Time.
@@ -106,8 +107,6 @@ fn formatRfc3339(m: Moment) -> Bytes:
     require isMoment(m)
     return padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T" + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + ("" if m.ms == 0 else "." + padded(m.ms, 3)) + offsetText(m.offset)
 
-type Parsed = Read(m: Moment) | Bad
-
 private fn isDigits(s: Bytes) -> bool:
     return all('0' <= c <= '9' for c in s)
 
@@ -119,36 +118,36 @@ private fn digitsEnd(s: Bytes, i: int) -> r: int:
         return i
     return digitsEnd(s, i + 1)
 
-# The minutes that text such as "Z" or "-03:30" stands for, or 1440.
-private fn offsetOf(zone: Bytes) -> int:
+# The minutes that text such as "Z" or "-03:30" stands for.
+private fn offsetOf(zone: Bytes) -> Option[int]:
     if zone == "Z":
-        return 0
+        return Some(0)
     if len(zone) != 6 or not zone[0] in "+-" or zone[3] != ':' or not isDigits(zone[1:3] + zone[4:]):
-        return 1440
+        return None
     hours = strconv.number(zone[1:3])
     minutes = strconv.number(zone[4:])
     if hours >= 24 or minutes >= 60:
-        return 1440
-    return (hours * 60 + minutes) * (-1 if zone[0] == '-' else 1)
+        return None
+    return Some((hours * 60 + minutes) * (-1 if zone[0] == '-' else 1))
 
 # A second may have any number of digits after the point. Those after the third
 # are left out.
-fn parseRfc3339(s: Bytes) -> Parsed:
+fn parseRfc3339(s: Bytes) -> Option[Moment]:
     if len(s) < 20 or not isDigits(s[:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]):
-        return Bad
+        return None
     if [s[4], s[7], s[10], s[13], s[16]] != "--T::":
-        return Bad
+        return None
     end = digitsEnd(s, 20) if s[19] == '.' else 19
     if end == 20:
-        return Bad
+        return None
     ms = strconv.number((s[20:end] + "000")[:3])
     date = Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10]))
-    m = Moment(date, strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), ms, offsetOf(s[end:]))
-    return Read(m) if isMoment(m) else Bad
+    m = Moment(date, strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), ms, try offsetOf(s[end:]))
+    return Some(m) if isMoment(m) else None
 
 law parseReadsFormat(m: Moment):
     require isMoment(m)
-    ensure parseRfc3339(formatRfc3339(m)) == Read(m)
+    ensure parseRfc3339(formatRfc3339(m)) == Some(m)
 
 fn nameOf(names: Bytes, k: int) -> Bytes:
     require 0 <= k and 3 * k + 3 <= len(names)
@@ -162,7 +161,6 @@ fn formatHttp(m: Moment) -> Bytes:
 fn now() -> int:
     ensure 0 <= result < endOfTime
 
-# Gives 0 or an error.
-fn sleep(ms: int) -> int:
+fn sleep(ms: int) -> Result[errors.Fine, errors.Problem]:
     require 0 <= ms
-    ensure -4096 < result <= 0
+    ensure result is Ok or errors.possible(result.why)

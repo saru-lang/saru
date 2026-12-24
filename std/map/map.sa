@@ -22,7 +22,7 @@ struct Map[K, V]:
     impl entries(self) -> view List[Entry[K, V]]:
         return self.items
 
-    impl find(self, key: K) -> int:
+    impl find(self, key: K) -> Option[int]:
         if not self.complete:
             return search(self.items, key)
         proof:
@@ -36,26 +36,26 @@ struct Map[K, V]:
             decreases left
             s = self.slots[at]
             if s == 0:
-                return -1
+                return None
             if s != 4294967295 and self.items[s - 1].key == key:
-                return s - 1
+                return Some(s - 1)
             assert walk(self.slots, self.items, key, after(at, width), left - 1) == find(self.items, key, len(self.items))
             at += 1
             if at == width:
                 at = 0
             left -= 1
-        return -1
+        return None
 
     impl get(self, key: K, missing: V) -> V:
         at = self.find(key)
-        if at == -1:
+        if at is None:
             return missing.clone()
-        return self.items[at].value.clone()
+        return self.items[at.value].value.clone()
 
     impl put(mut self, key: K, take value: V):
         at = self.find(key)
-        if at >= 0:
-            self.setValue(at, value)
+        if at is Some:
+            self.setValue(at.value, value)
         else:
             self.add(key, value)
 
@@ -97,13 +97,14 @@ struct Map[K, V]:
         proof:
             oldItems = self.items
             oldSlots = self.slots
-        at = self.find(key)
-        if at == -1:
+        spot = self.find(key)
+        if spot is None:
             return false
+        at = spot.value
         n = len(self.items)
         last = n - 1
-        mut pKey = -1
-        mut pLast = -1
+        mut pKey = 0
+        mut pLast = 0
         if self.complete:
             pKey = slotOf(self.slots, self.items, key, at)
             if at != last:
@@ -132,11 +133,11 @@ struct Map[K, V]:
         if len(self.items) != len(b.items):
             return false
         for i in range(len(self.items)):
-            invariant all(has(b.items, self.items[k].key) and b.items[find(b.items, self.items[k].key, len(b.items))].value == self.items[k].value for k in range(i))
+            invariant all(has(b.items, self.items[k].key) and b.items[find(b.items, self.items[k].key, len(b.items)).value].value == self.items[k].value for k in range(i))
             at = b.find(self.items[i].key)
-            if at == -1:
+            if at is None:
                 return false
-            if b.items[at].value != self.items[i].value:
+            if b.items[at.value].value != self.items[i].value:
                 return false
         return true
 
@@ -147,27 +148,14 @@ fn slotOf[K, V](slots: List[u32], items: List[Entry[K, V]], key: K, at: int) -> 
     width = len(slots)
     mut p = hash(key) % width
     mut left = width
-    while left > 0:
-        invariant walk(slots, items, key, p, left) == at
+    while slots[p] != at + 1:
+        invariant 0 <= p < width and walk(slots, items, key, p, left) == Some(at)
         decreases left
-        s = slots[p]
-        if s == 0:
-            return -1
-        if s == 4294967295:
-            p += 1
-            if p == width:
-                p = 0
-            left -= 1
-        else:
-            j = s - 1
-            if j == at:
-                return p
-            assert items[j].key != key
-            p += 1
-            if p == width:
-                p = 0
-            left -= 1
-    return -1
+        p += 1
+        if p == width:
+            p = 0
+        left -= 1
+    return p
 
 fn zeros(n: int) -> List[u32]:
     require n > 0
@@ -179,19 +167,19 @@ fn zeros(n: int) -> List[u32]:
         out.push(0)
     return out
 
-fn search[K, V](items: List[Entry[K, V]], key: K) -> int:
+fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
     ensure result == find(items, key, len(items))
-    mut at = -1
+    mut at: Option[int] = None
     for i in range(len(items)):
-        invariant at == find(items, key, i) and -1 <= at < i
+        invariant at == find(items, key, i)
         if items[i].key == key:
-            at = i
+            at = Some(i)
     return at
 
 # Puts entry i in the ring, or says that the ring is full.
 fn place[K, V](mut slots: view List[u32], items: List[Entry[K, V]], i: int) -> bool:
     require indexed(slots, items, i) and 0 <= i < len(items) and i < 4294967294
-    require find(items, items[i].key, i) == -1
+    require find(items, items[i].key, i) is None
     ensure not result or indexed(slots, items, i + 1)
     width = len(slots)
     start = hash(items[i].key) % width
@@ -223,21 +211,21 @@ fn after(at: int, width: int) -> int:
 fn tomb() -> int:
     return 4294967295
 
-fn walk[K, V](slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int) -> i: int:
+fn walk[K, V](slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int) -> i: Option[int]:
     decreases left
-    ensure i == -1 or 0 <= i < len(items) and items[i].key == key
+    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
     if left <= 0 or at < 0 or at >= len(slots):
-        return -1
+        return None
     s = slots[at]
     if s == 0:
-        return -1
+        return None
     if s == tomb() or s > len(items):
         return walk(slots, items, key, after(at, len(slots)), left - 1)
     i = s - 1
     if i < 0 or i >= len(items):
-        return -1
+        return None
     if items[i].key == key:
-        return i
+        return Some(i)
     return walk(slots, items, key, after(at, len(slots)), left - 1)
 
 # Whether a walk from at comes to the slot p and finds every slot before it
@@ -260,10 +248,10 @@ fn slotOk(slots: List[int], n: int) -> bool:
 
 fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> bool:
     return len(slots) > 0 and slotOk(slots, n)
-        and all(walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == i for i in range(n))
+        and all(walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == Some(i) for i in range(n))
 
 proof absent[K, V](items: List[Entry[K, V]], key: K, i: int, n: int):
-    require find(items, key, n) == -1 and 0 <= i < n
+    require find(items, key, n) is None and 0 <= i < n
     ensure items[i].key != key
     decreases n
     if i < n - 1:
@@ -274,7 +262,7 @@ proof found[K, V](items: List[Entry[K, V]], i: int):
 
 proof foundAmong[K, V](items: List[Entry[K, V]], i: int, n: int):
     require unique(items) and 0 <= i < n <= len(items)
-    ensure find(items, items[i].key, n) == i
+    ensure find(items, items[i].key, n) == Some(i)
     decreases n
     if i < n - 1:
         foundAmong(items, i, n - 1)
@@ -284,8 +272,8 @@ proof walkFinds[K, V](slots: List[int], items: List[Entry[K, V]], key: K):
     ensure walk(slots, items, key, hash(key) % len(slots), len(slots)) == find(items, key, len(items))
     i = walk(slots, items, key, hash(key) % len(slots), len(slots))
     at = find(items, key, len(items))
-    if at == -1 and i != -1:
-        absent(items, key, i, len(items))
+    if at is None and i is Some:
+        absent(items, key, i.value, len(items))
 
 proof findByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, n: int):
     decreases n
@@ -296,12 +284,12 @@ proof hasWithMore[K, V](a: List[Entry[K, V]], e: Entry[K, V], key: K):
     findByKeys(a, a + [e], key, len(a))
 
 proof uniqueByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]]):
-    assert all(find(b, b[i].key, i) == -1 for i in range(len(b))):
+    assert all(find(b, b[i].key, i) is None for i in range(len(b))):
         findByKeys(a, b, b[i].key, i)
 
 proof uniqueAfterPush[K, V](a: List[Entry[K, V]], e: Entry[K, V]):
     b = a + [e]
-    assert all(find(b, b[i].key, i) == -1 for i in range(len(b))):
+    assert all(find(b, b[i].key, i) is None for i in range(len(b))):
         findByKeys(a, b, b[i].key, i)
 
 # A walk that ends at an entry does the same with other entries that have the
@@ -309,7 +297,7 @@ proof uniqueAfterPush[K, V](a: List[Entry[K, V]], e: Entry[K, V]):
 proof walkByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, at: int, left: int):
     require len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
     require all(s == 0 or s == tomb() or 1 <= s <= len(a) for s in slots)
-    require walk(slots, a, key, at, left) != -1
+    require walk(slots, a, key, at, left) is Some
     ensure walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
     decreases left
     if left > 0 and 0 <= at < len(slots):
@@ -321,7 +309,7 @@ proof walkByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, 
 proof indexedByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]]):
     require indexed(slots, a, len(a)) and len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
     ensure indexed(slots, b, len(a))
-    assert all(walk(slots, b, b[i].key, hash(b[i].key) % len(slots), len(slots)) == i for i in range(len(a))):
+    assert all(walk(slots, b, b[i].key, hash(b[i].key) % len(slots), len(slots)) == Some(i) for i in range(len(a))):
         walkByKeys(slots, a, b, a[i].key, hash(a[i].key) % len(slots), len(slots))
 
 proof indexedAfterPush[K, V](slots: List[int], a: List[Entry[K, V]], e: Entry[K, V]):
@@ -333,7 +321,7 @@ proof indexedAfterPush[K, V](slots: List[int], a: List[Entry[K, V]], e: Entry[K,
 proof walkAfterSet[K, V](slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int, p: int, x: int):
     require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
     require 0 < x <= len(items) and x != tomb() and key != items[x - 1].key
-    require walk(slots, items, key, at, left) != -1
+    require walk(slots, items, key, at, left) is Some
     ensure walk(set(slots, p, x), items, key, at, left) == walk(slots, items, key, at, left)
     decreases left
     if left > 0 and 0 <= at < len(slots):
@@ -352,8 +340,8 @@ proof walkAfterSet[K, V](slots: List[int], items: List[Entry[K, V]], key: K, at:
 
 proof walkToNew[K, V](slots: List[int], items: List[Entry[K, V]], n: int, at: int, left: int, p: int):
     require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb()) and 0 <= n < len(items) and n < 4294967294
-    require reaches(slots, n, at, left, p) and find(items, items[n].key, n) == -1
-    ensure walk(set(slots, p, n + 1), items, items[n].key, at, left) == n
+    require reaches(slots, n, at, left, p) and find(items, items[n].key, n) is None
+    ensure walk(set(slots, p, n + 1), items, items[n].key, at, left) == Some(n)
     decreases left
     next = set(slots, p, n + 1)
     if at == p:
@@ -366,7 +354,7 @@ proof walkToNew[K, V](slots: List[int], items: List[Entry[K, V]], n: int, at: in
             walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
 
 proof placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
-    require indexed(slots, items, n) and 0 <= n < len(items) and n < 4294967294 and find(items, items[n].key, n) == -1
+    require indexed(slots, items, n) and 0 <= n < len(items) and n < 4294967294 and find(items, items[n].key, n) is None
     require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
     require reaches(slots, n, hash(items[n].key) % len(slots), len(slots), p)
     ensure indexed(set(slots, p, n + 1), items, n + 1)
@@ -383,7 +371,7 @@ proof placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
                 pass
             else:
                 assert slots[a] != slots[b] or slots[a] == 0 or slots[a] == tomb()
-    assert all(walk(next, items, items[i].key, hash(items[i].key) % len(next), len(next)) == i for i in range(n + 1)):
+    assert all(walk(next, items, items[i].key, hash(items[i].key) % len(next), len(next)) == Some(i) for i in range(n + 1)):
         if i < n:
             absent(items, items[n].key, i, n)
             walkAfterSet(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots), p, n + 1)
@@ -403,7 +391,7 @@ proof keysApart[K, V](items: List[Entry[K, V]], i: int, j: int):
 proof walkShrinkLast[K, V](slots: List[int], items: List[Entry[K, V]], key: K, p: int, at: int, left: int):
     require len(slots) > 0 and len(items) > 0 and len(items) < tomb() and slotOk(slots, len(items))
     require 0 <= p < len(slots) and slots[p] == len(items)
-    require 0 <= at < len(slots) and walk(slots, items, key, at, left) != -1
+    require 0 <= at < len(slots) and walk(slots, items, key, at, left) is Some
     require key != items[len(items) - 1].key
     ensure walk(set(slots, p, tomb()), items[:len(items) - 1], key, at, left) == walk(slots, items, key, at, left)
     decreases left
@@ -427,7 +415,7 @@ proof walkSwapOther[K, V](slots: List[int], items: List[Entry[K, V]], key: K, pK
     require 0 <= pKey < len(slots) and slots[pKey] == at + 1
     require 0 <= pLast < len(slots) and slots[pLast] == len(items)
     require key != items[at].key and key != items[len(items) - 1].key
-    require 0 <= pos < len(slots) and walk(slots, items, key, pos, left) != -1
+    require 0 <= pos < len(slots) and walk(slots, items, key, pos, left) is Some
     ensure walk(set(set(slots, pKey, tomb()), pLast, at + 1), set(items, at, items[len(items) - 1])[:len(items) - 1], key, pos, left) == walk(slots, items, key, pos, left)
     decreases left
     nextSlots = set(set(slots, pKey, tomb()), pLast, at + 1)
@@ -461,8 +449,8 @@ proof walkSwapLast[K, V](slots: List[int], items: List[Entry[K, V]], key: K, pKe
     require 0 <= pKey < len(slots) and slots[pKey] == at + 1
     require 0 <= pLast < len(slots) and slots[pLast] == len(items)
     require key == items[len(items) - 1].key
-    require 0 <= pos < len(slots) and walk(slots, items, key, pos, left) == len(items) - 1
-    ensure walk(set(set(slots, pKey, tomb()), pLast, at + 1), set(items, at, items[len(items) - 1])[:len(items) - 1], key, pos, left) == at
+    require 0 <= pos < len(slots) and walk(slots, items, key, pos, left) == Some(len(items) - 1)
+    ensure walk(set(set(slots, pKey, tomb()), pLast, at + 1), set(items, at, items[len(items) - 1])[:len(items) - 1], key, pos, left) == Some(at)
     decreases left
     nextSlots = set(set(slots, pKey, tomb()), pLast, at + 1)
     nextItems = set(items, at, items[len(items) - 1])[:len(items) - 1]
@@ -500,7 +488,7 @@ proof indexedAfterRemoveLast[K, V](slots: List[int], items: List[Entry[K, V]], p
     ensure indexed(set(slots, p, tomb()), items[:len(items) - 1], len(items) - 1)
     next = set(slots, p, tomb())
     less = items[:len(items) - 1]
-    assert all(walk(next, less, less[i].key, hash(less[i].key) % len(next), len(next)) == i for i in range(len(less))):
+    assert all(walk(next, less, less[i].key, hash(less[i].key) % len(next), len(next)) == Some(i) for i in range(len(less))):
         walkShrinkLast(slots, items, items[i].key, p, hash(items[i].key) % len(slots), len(slots))
 
 proof indexedAfterRemoveSwap[K, V](slots: List[int], items: List[Entry[K, V]], pKey: int, pLast: int, at: int):
@@ -526,7 +514,7 @@ proof indexedAfterRemoveSwap[K, V](slots: List[int], items: List[Entry[K, V]], p
                 pass
             elif b == pLast:
                 pass
-    assert all(walk(nextSlots, nextItems, nextItems[i].key, hash(nextItems[i].key) % len(nextSlots), len(nextSlots)) == i for i in range(len(nextItems))):
+    assert all(walk(nextSlots, nextItems, nextItems[i].key, hash(nextItems[i].key) % len(nextSlots), len(nextSlots)) == Some(i) for i in range(len(nextItems))):
         if i == at:
             walkSwapLast(slots, items, items[len(items) - 1].key, pKey, pLast, at, hash(items[len(items) - 1].key) % len(slots), len(slots))
         else:
@@ -541,19 +529,20 @@ proof uniqueAfterRemove[K, V](m: List[Entry[K, V]], key: K):
     require unique(m)
     ensure unique(remove(m, key))
     at = find(m, key, len(m))
-    if at == -1:
+    if at is None:
         pass
-    elif at == len(m) - 1:
+    elif at.value == len(m) - 1:
         r = m[:len(m) - 1]
-        assert all(find(r, r[i].key, i) == -1 for i in range(len(r))):
+        assert all(find(r, r[i].key, i) is None for i in range(len(r))):
             findByKeys(m, r, r[i].key, i)
     else:
-        r = set(m, at, m[len(m) - 1])[:len(m) - 1]
-        assert all(find(r, r[i].key, i) == -1 for i in range(len(r))):
-            j = find(r, r[i].key, i)
-            if j != -1:
-                oi = len(m) - 1 if i == at else i
-                oj = len(m) - 1 if j == at else j
+        r = set(m, at.value, m[len(m) - 1])[:len(m) - 1]
+        assert all(find(r, r[i].key, i) is None for i in range(len(r))):
+            same = find(r, r[i].key, i)
+            if same is Some:
+                j = same.value
+                oi = len(m) - 1 if i == at.value else i
+                oj = len(m) - 1 if j == at.value else j
                 if oj < oi:
                     uniqueApart(m, oj, oi)
                 else:
@@ -562,48 +551,48 @@ proof uniqueAfterRemove[K, V](m: List[Entry[K, V]], key: K):
 proof presentHas[K, V](items: List[Entry[K, V]], key: K, j: int):
     require 0 <= j < len(items) and items[j].key == key
     ensure has(items, key)
-    if find(items, key, len(items)) == -1:
+    if find(items, key, len(items)) is None:
         absent(items, key, j, len(items))
 
 proof removeRemoves[K, V](m: List[Entry[K, V]], key: K, other: K):
     uniqueAfterRemove(m, key)
     at = find(m, key, len(m))
-    if at == -1:
+    if at is None:
         pass
-    elif at == len(m) - 1:
+    elif at.value == len(m) - 1:
         last = len(m) - 1
         r = m[:last]
         assert all(r[i].key != key for i in range(len(r))):
             uniqueApart(m, i, last)
         if other != key:
             if has(m, other):
-                j = find(m, other, len(m))
+                j = find(m, other, len(m)).value
                 presentHas(r, other, j)
             if has(r, other):
-                j = find(r, other, len(r))
+                j = find(r, other, len(r)).value
                 presentHas(m, other, j)
     else:
         last = len(m) - 1
-        r = set(m, at, m[last])[:last]
+        r = set(m, at.value, m[last])[:last]
         assert all(r[i].key != key for i in range(len(r))):
-            if i == at:
+            if i == at.value:
                 pass
             else:
-                if i < at:
-                    uniqueApart(m, i, at)
+                if i < at.value:
+                    uniqueApart(m, i, at.value)
                 else:
-                    uniqueApart(m, at, i)
+                    uniqueApart(m, at.value, i)
         assert not has(r, key)
         if other != key:
             if has(m, other):
-                j = find(m, other, len(m))
+                j = find(m, other, len(m)).value
                 if j == last:
-                    presentHas(r, other, at)
+                    presentHas(r, other, at.value)
                 else:
                     presentHas(r, other, j)
             if has(r, other):
-                j = find(r, other, len(r))
-                if j == at:
+                j = find(r, other, len(r)).value
+                if j == at.value:
                     pass
                 else:
                     presentHas(m, other, j)
@@ -611,9 +600,9 @@ proof removeRemoves[K, V](m: List[Entry[K, V]], key: K, other: K):
 proof removeKeeps[K, V](m: List[Entry[K, V]], key: K, other: K, missing: V):
     uniqueAfterRemove(m, key)
     at = find(m, key, len(m))
-    if at == -1:
+    if at is None:
         pass
-    elif at == len(m) - 1:
+    elif at.value == len(m) - 1:
         last = len(m) - 1
         r = m[:last]
         jm = find(m, other, len(m))
@@ -621,17 +610,17 @@ proof removeKeeps[K, V](m: List[Entry[K, V]], key: K, other: K, missing: V):
         findByKeys(m, r, other, last)
     else:
         last = len(m) - 1
-        r = set(m, at, m[last])[:last]
+        r = set(m, at.value, m[last])[:last]
         jm = find(m, other, len(m))
         jr = find(r, other, len(r))
-        if jm == -1:
-            if jr != -1:
-                if jr == at:
+        if jm is None:
+            if jr is Some:
+                if jr.value == at.value:
                     pass
                 else:
-                    presentHas(m, other, jr)
+                    presentHas(m, other, jr.value)
         else:
-            if jm == last:
-                found(r, at)
+            if jm.value == last:
+                found(r, at.value)
             else:
-                found(r, jm)
+                found(r, jm.value)

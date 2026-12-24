@@ -10,30 +10,30 @@ struct Request:
 
 # Reading a request.
 
-impl headEnd(s: Bytes, n: int) -> int:
+impl headEnd(s: Bytes, n: int) -> Option[int]:
     mut from = 0
     while from < n:
-        invariant 0 <= from <= n and headEnd(s, from) == 0
+        invariant 0 <= from <= n and headEnd(s, from) is None
         decreases n - from
         mut i = from
         while i < n and s[i] != '\n':
-            invariant from <= i <= n and headEnd(s, i) == 0
+            invariant from <= i <= n and headEnd(s, i) is None
             decreases n - i
             proof:
                 notYet(s, i)
             i += 1
         if i == n:
-            return 0
+            return None
         if i >= 3 and s[i - 1] == '\r' and s[i - 2] == '\n' and s[i - 3] == '\r':
             assert s[i - 3:i + 1] == "\r\n\r\n"
-            assert headEnd(s, i + 1) == i + 1
+            assert headEnd(s, i + 1) == Some(i + 1)
             proof:
                 headStays(s, i + 1, n)
-            return i + 1
+            return Some(i + 1)
         proof:
             notYet(s, i)
         from = i + 1
-    return 0
+    return None
 
 proof notYet(s: Bytes, i: int):
     require 0 <= i < len(s)
@@ -44,7 +44,7 @@ proof notYet(s: Bytes, i: int):
         assert end[0] == s[i - 3] and end[1] == s[i - 2] and end[2] == s[i - 1] and end[3] == s[i]
 
 proof headStays(s: Bytes, a: int, b: int):
-    require a <= b and headEnd(s, a) > 0
+    require a <= b and headEnd(s, a) is Some
     ensure headEnd(s, b) == headEnd(s, a)
     decreases b - a
     if a < b:
@@ -228,32 +228,32 @@ proof moreCodings(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     else:
         assert values(lines + [line], "transfer-encoding") == oldOnes
 
-# The request line, if it has three parts.
-type First(good: bool, method: view Bytes, path: view Bytes, version: view Bytes)
+# The three parts of a request line.
+type First(method: view Bytes, path: view Bytes, version: view Bytes)
 
-fn readFirst(line: Bytes) -> First:
-    ensure result.good == (len(strings.split(line, ' ')) == 3)
-    ensure not result.good or strings.split(line, ' ') == [result.method, result.path, result.version]
-    ensure not result.good or len(line) == len(result.method) + len(result.path) + len(result.version) + 2
+fn readFirst(line: Bytes) -> Option[First]:
+    ensure (result is Some) == (len(strings.split(line, ' ')) == 3)
+    ensure result is None or strings.split(line, ' ') == [result.value.method, result.value.path, result.value.version]
+    ensure result is None or len(line) == len(result.value.method) + len(result.value.path) + len(result.value.version) + 2
     method = line[:strings.partEnd(line, ' ')]
     if len(method) == len(line):
-        return First(false, line, line, line)
+        return None
     rest = line[len(method) + 1:]
     path = rest[:strings.partEnd(rest, ' ')]
     if len(path) == len(rest):
-        return First(false, line, line, line)
+        return None
     version = rest[len(path) + 1:]
     end = strings.partEnd(version, ' ')
     if end < len(version):
         proof:
             strings.somePart(version[end + 1:], ' ', len(version) - end - 1)
-        return First(false, line, line, line)
-    return First(true, method, path, version)
+        return None
+    return Some(First(method, path, version))
 
 # The rest of the head goes from start to end - 3, if there is more than the
 # first line.
 fn readRequest(s: Bytes, end: int, start: int, more: bool, first: First, at: int) -> Message from s, first:
-    require 4 <= end <= len(s) and end <= headLimit and first.good and 0 <= start <= len(s)
+    require 4 <= end <= len(s) and end <= headLimit and 0 <= start <= len(s)
     require start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
     ensure result == parseRequest(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
     if len(first.method) == 0 or len(first.path) == 0:
@@ -308,11 +308,12 @@ impl parse(s: Bytes, at: int) -> Message:
     mut most = len(s)
     if most > headLimit:
         most = headLimit
-    end = headEnd(s, most)
-    if end == 0:
+    whole = headEnd(s, most)
+    if whole is None:
         if len(s) < headLimit:
             return More
         return Bad(431)
+    end = whole.value
     head = s[:end - 3]
     lineEnd = strings.partEnd(head, '\n')
     proof:
@@ -323,13 +324,13 @@ impl parse(s: Bytes, at: int) -> Message:
     first = readFirst(head[:lineEnd])
     proof:
         parseByLines(s, most, end, lines, head[:lineEnd], at)
-    if not first.good:
+    if first is None:
         assert parseRequest(s, end, lines, strings.split(head[:lineEnd], ' '), at) == Bad(400)
         return Bad(400)
-    return readRequest(s, end, lineEnd + 1, lineEnd < len(head), first, at)
+    return readRequest(s, end, lineEnd + 1, lineEnd < len(head), first.value, at)
 
 proof parseByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: int):
-    require most == (len(s) if len(s) < headLimit else headLimit) and end == headEnd(s, most) and end > 0
+    require most == (len(s) if len(s) < headLimit else headLimit) and headEnd(s, most) == Some(end)
     require strings.split(s[:end - 3], '\n') == [line] + lines
     ensure parse(s, at) == parseRequest(s, end, lines, strings.split(line, ' '), at)
     assert strings.split(s[:end - 3], '\n')[1:] == lines
@@ -466,17 +467,15 @@ fn appendRecord(mut log: Bytes, s: Bytes, at: int):
     appendLow(mut log, checksumFrom(s, at))
     log.append(s)
 
-# How long the record is that log begins with, or 0.
-impl wholeRecord(log: Bytes) -> int:
-    ensure 0 <= result <= len(log)
+impl wholeRecord(log: Bytes) -> Option[int]:
     if len(log) < 21:
-        return 0
+        return None
     n = firstSeven(log)
     if n <= 0 or len(log) - 21 < n:
-        return 0
+        return None
     if firstSeven(log[14:]) != checksumFrom(log[21:21 + n], firstSeven(log[7:])):
-        return 0
-    return 21 + n
+        return None
+    return Some(21 + n)
 
 proof lowLength(n: int, count: int):
     require 0 <= count
@@ -511,7 +510,7 @@ proof checksumRange(s: Bytes, start: int, n: int):
 # A log that begins with a record says so, whatever follows.
 proof recordReads(s: Bytes, at: int, more: Bytes):
     require 0 < len(s) <= headLimit + bodyLimit and 0 <= at < time
-    ensure wholeRecord(record(s, at) + more) == 21 + len(s)
+    ensure wholeRecord(record(s, at) + more) == Some(21 + len(s))
     ensure (record(s, at) + more)[21 + len(s):] == more
     ensure (record(s, at) + more)[21:21 + len(s)] == s and fromBytes((record(s, at) + more)[7:], 7) == at
     sum = checksum(s, at, len(s))
@@ -554,24 +553,24 @@ proof inOrder(a: Bytes, b: Bytes, c: Bytes, s: Bytes, more: Bytes):
 
 # What follows a whole record does not change it.
 proof recordStays(log: Bytes, more: Bytes):
-    require wholeRecord(log) > 0
-    ensure wholeRecord(log + more) == wholeRecord(log) and wholeRecord(log) <= len(log)
-    ensure (log + more)[21:wholeRecord(log)] == log[21:wholeRecord(log)]
+    require wholeRecord(log) is Some
+    ensure wholeRecord(log + more) == wholeRecord(log) and wholeRecord(log).value <= len(log)
+    ensure (log + more)[21:wholeRecord(log).value] == log[21:wholeRecord(log).value]
     ensure fromBytes((log + more)[7:], 7) == fromBytes(log[7:], 7)
-    ensure (log + more)[wholeRecord(log):] == log[wholeRecord(log):] + more
+    ensure (log + more)[wholeRecord(log).value:] == log[wholeRecord(log).value:] + more
     readStart(log, more, 7)
     readStart(log[7:], more, 7)
     readStart(log[14:], more, 7)
     assert (log + more)[7:] == log[7:] + more
     assert (log + more)[14:] == log[14:] + more
     n = fromBytes(log, 7)
-    assert len(log) >= 21 + n and n > 0 and wholeRecord(log) == 21 + n
+    assert len(log) >= 21 + n and n > 0 and wholeRecord(log) == Some(21 + n)
     assert (log + more)[21:21 + n] == log[21:21 + n]
     assert len(log + more) >= 21 + n and fromBytes(log + more, 7) == n
     summed = checksum(log[21:21 + n], fromBytes(log[7:], 7), n)
     assert fromBytes(log[14:], 7) == summed
     assert fromBytes((log + more)[14:], 7) == summed
-    assert wholeRecord(log + more) == 21 + n
+    assert wholeRecord(log + more) == Some(21 + n)
 
 # What is cut off a list that begins with a begins with a too.
 proof cutAfter(a: Bytes, b: Bytes, cut: int):
@@ -581,7 +580,7 @@ proof cutAfter(a: Bytes, b: Bytes, cut: int):
 
 proof cutRecordReads(s: Bytes, at: int, cut: int):
     require len(s) <= headLimit + bodyLimit and 0 <= at < time and 0 <= cut < len(record(s, at))
-    ensure wholeRecord(record(s, at)[:cut]) == 0
+    ensure wholeRecord(record(s, at)[:cut]) is None
     lowLength(len(s), 7)
     lowLength(at, 7)
     lowLength(checksum(s, at, len(s)), 7)
@@ -604,7 +603,7 @@ proof cutRecordIsDropped(log: Bytes, s: Bytes, at: int, cut: int):
         assert log + more == more
     else:
         recordStays(log, more)
-        cutRecordIsDropped(log[wholeRecord(log):], s, at, cut)
+        cutRecordIsDropped(log[wholeRecord(log).value:], s, at, cut)
 
 proof wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
     decreases len(log)
@@ -614,4 +613,4 @@ proof wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
         assert log + more == more and more + "" == more
     else:
         recordStays(log, more)
-        wholeRecordIsKept(log[wholeRecord(log):], s, at)
+        wholeRecordIsKept(log[wholeRecord(log).value:], s, at)

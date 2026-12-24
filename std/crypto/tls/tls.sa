@@ -134,7 +134,7 @@ impl wrapped(s: Side, kind: int, data: Bytes) -> Bytes:
     assert out == wrapped(s, kind, data)
     return out
 
-impl inner(s: Bytes, n: int) -> Inner:
+impl inner(s: Bytes, n: int) -> Option[Inner]:
     if n <= 0 or n > len(s):
         assert inner(s, n) == None
         return None
@@ -152,11 +152,11 @@ impl inner(s: Bytes, n: int) -> Inner:
         assert inner(s, n) == None
         return None
     assert s[k - 1] != 0
-    assert inner(s, k) == Is(s[k - 1], s[:k - 1])
+    assert inner(s, k) == Some(Inner(s[k - 1], s[:k - 1]))
     data = s[:k - 1].own()
     assert data == s[:k - 1]
-    assert inner(s, n) == Is(s[k - 1], data)
-    return Is(s[k - 1], data)
+    assert inner(s, n) == Some(Inner(s[k - 1], data))
+    return Some(Inner(s[k - 1], data))
 
 proof unsealSameArgs(key: Bytes, n1: Bytes, n2: Bytes, o1: Bytes, o2: Bytes, h1: Bytes, h2: Bytes):
     require n1 == n2 and o1 == o2 and h1 == h2
@@ -164,16 +164,16 @@ proof unsealSameArgs(key: Bytes, n1: Bytes, n2: Bytes, o1: Bytes, o2: Bytes, h1:
     pass
 
 proof unwrappedGood(s: Side, whole: Bytes, data: Bytes):
-    require sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Good(data)
+    require sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == Some(data)
     ensure unwrapped(s, whole) == inner(data, len(data))
     pass
 
 proof unwrappedBad(s: Side, whole: Bytes):
-    require sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Forged
+    require sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == None
     ensure unwrapped(s, whole) == None
     pass
 
-impl unwrapped(s: Side, whole: Bytes) -> Inner:
+impl unwrapped(s: Side, whole: Bytes) -> Option[Inner]:
     n = nonce(s)
     assert n == nonce(s)
     open = whole[:5]
@@ -183,7 +183,7 @@ impl unwrapped(s: Side, whole: Bytes) -> Inner:
         unsealSameArgs(s.key, n, nonce(s), open, whole[:5], hidden, whole[5:])
     assert opened == sealed.unseal(s.key, nonce(s), whole[:5], whole[5:])
     match take opened:
-        case sealed.Good(data):
+        case Some(data):
             proof:
                 orig = data
                 unwrappedGood(s, whole, orig)
@@ -210,10 +210,10 @@ impl unwrapped(s: Side, whole: Bytes) -> Inner:
             kind = buf.pop()
             assert kind == orig[k - 1]
             assert buf == orig[:k - 1]
-            assert inner(orig, k) == Is(kind, buf)
-            assert unwrapped(s, whole) == Is(kind, buf)
-            return Is(kind, buf)
-        case sealed.Forged:
+            assert inner(orig, k) == Some(Inner(kind, buf))
+            assert unwrapped(s, whole) == Some(Inner(kind, buf))
+            return Some(Inner(kind, buf))
+        case None:
             proof:
                 unwrappedBad(s, whole)
             return None
@@ -234,7 +234,7 @@ proof crossedTwice(key: Bytes, nonce: Bytes, data: Bytes):
 proof sealRoundTrip(key: Bytes, nonce: Bytes, open: Bytes, data: Bytes):
     require len(key) == 32 and len(nonce) == 12
     require len(data) < 0x100000000 and len(open) < 0x100000000
-    ensure sealed.unseal(key, nonce, open, sealed.seal(key, nonce, open, data)) == sealed.Good(data)
+    ensure sealed.unseal(key, nonce, open, sealed.seal(key, nonce, open, data)) == Some(data)
     hidden = sealed.crossed(key, nonce, data)
     tag = sealed.tagOf(key, nonce, open, hidden)
     whole = sealed.seal(key, nonce, open, data)
@@ -251,9 +251,9 @@ proof sealRoundTrip(key: Bytes, nonce: Bytes, open: Bytes, data: Bytes):
     assert hidden[len(hidden):] == ""
     assert whole[len(hidden):] == tag
     assert len(whole) >= 16
-    assert sealed.unseal(key, nonce, open, whole) == sealed.Good(sealed.crossed(key, nonce, hidden))
+    assert sealed.unseal(key, nonce, open, whole) == Some(sealed.crossed(key, nonce, hidden))
     crossedTwice(key, nonce, data)
-    assert sealed.unseal(key, nonce, open, whole) == sealed.Good(data)
+    assert sealed.unseal(key, nonce, open, whole) == Some(data)
 
 proof comesBack(s: Side, kind: int, data: Bytes):
     begin = head(len(data) + 17)
@@ -267,15 +267,15 @@ proof comesBack(s: Side, kind: int, data: Bytes):
     assert begin[5:] == ""
     assert whole[5:] == tail
     sealRoundTrip(s.key, nonce(s), begin, data + [kind])
-    assert sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Good(data + [kind])
+    assert sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == Some(data + [kind])
     assert unwrapped(s, whole) == inner(data + [kind], len(data) + 1)
     assert len(data + [kind]) == len(data) + 1
     assert (data + [kind])[len(data)] == kind
     hkdf.concatPrefixLeft(data, [kind], len(data))
     hkdf.sliceWhole(data, len(data))
     assert (data + [kind])[:len(data)] == data
-    assert inner(data + [kind], len(data) + 1) == Is(kind, data)
-    assert unwrapped(s, whole) == Is(kind, data)
+    assert inner(data + [kind], len(data) + 1) == Some(Inner(kind, data))
+    assert unwrapped(s, whole) == Some(Inner(kind, data))
 
 # The first message
 
@@ -367,7 +367,7 @@ impl hello(host: Bytes, chance: Bytes, public: Bytes) -> Bytes:
     assert out == hello(host, chance, public)
     return out
 
-impl start(host: Bytes, chance: Bytes, secret: Bytes) -> Result:
+impl start(host: Bytes, chance: Bytes, secret: Bytes) -> Received:
     public = ecdh.publicKey(secret)
     assert public == ecdh.publicKey(secret)
     message = hello(host, chance, public)
@@ -395,8 +395,8 @@ impl start(host: Bytes, chance: Bytes, secret: Bytes) -> Result:
     state = Tls(Hello, host.own(), message, secret.own(), x509.Other, ours, theirs, "", "")
     assert state == Tls(Hello, host, message, secret, x509.Other,
         Side(zeros(32), zeros(32), zeros(12), 0), Side(zeros(32), zeros(32), zeros(12), 0), "", "")
-    assert Result(state, reply, "") == start(host, chance, secret)
-    return Result(state, reply, "")
+    assert Received(state, reply, "") == start(host, chance, secret)
+    return Received(state, reply, "")
 
 # Proofs about lengths and bounds
 
@@ -458,9 +458,9 @@ fn joined(a: Bytes, b: Bytes) -> Bytes:
     return out
 
 fn breakOff(mut state: Tls, mut reply: Bytes, mut data: Bytes, take why: Why):
-    ensure Result(state, reply, data) == broken(Result(old(state), old(reply), old(data)), why)
+    ensure Received(state, reply, data) == broken(Received(old(state), old(reply), old(data)), why)
     state.stage = Broken(why)
-    assert Result(state, reply, data) == broken(Result(old(state), old(reply), old(data)), why)
+    assert Received(state, reply, data) == broken(Received(old(state), old(reply), old(data)), why)
 
 impl used(s: Side) -> Side:
     out = Side(s.secret.clone(), s.key.clone(), s.nonce.clone(), s.count + 1)
@@ -469,10 +469,10 @@ impl used(s: Side) -> Side:
 
 # The answers
 
-impl valueOf(s: Bytes, kind: int, at: int) -> view Bytes from s:
+impl valueOf(s: Bytes, kind: int, at: int) -> Option[view Bytes] from s:
     if at < 0 or at + 4 > len(s):
-        assert valueOf(s, kind, at) == ""
-        return ""
+        assert valueOf(s, kind, at) is None
+        return None
     assert all(0 <= b < 256 for b in s)
     mut i = at
     while i + 4 <= len(s):
@@ -486,17 +486,26 @@ impl valueOf(s: Bytes, kind: int, at: int) -> view Bytes from s:
         assert 0 <= len2 and len2 <= 65535
         end = i + 4 + len2
         if end < i + 4 or end > len(s):
-            assert valueOf(s, kind, i) == ""
-            return ""
+            assert valueOf(s, kind, i) is None
+            return None
         if binary.big(s, i, 2) == kind:
-            assert valueOf(s, kind, i) == s[i + 4:end]
-            return s[i + 4:end]
+            assert valueOf(s, kind, i) == Some(s[i + 4:end])
+            return Some(s[i + 4:end])
         assert valueOf(s, kind, i) == valueOf(s, kind, end)
         i = end
     assert i + 4 > len(s)
-    assert valueOf(s, kind, i) == ""
-    assert valueOf(s, kind, at) == ""
-    return ""
+    assert valueOf(s, kind, i) is None
+    assert valueOf(s, kind, at) is None
+    return None
+
+impl serverKey(m: Bytes) -> Option[view Bytes] from m:
+    ext = m[44:]
+    share = try valueOf(ext, 51, 0)
+    if len(share) != 36:
+        return None
+    if share[:4] != [0, 0x1d, 0, 32]:
+        return None
+    return Some(share[4:])
 
 impl isAnswer(m: Bytes) -> bool:
     if len(m) < 44:
@@ -515,17 +524,15 @@ impl isAnswer(m: Bytes) -> bool:
         assert not isAnswer(m)
         return false
     ext = m[44:]
-    v43 = valueOf(ext, 43, 0)
-    assert v43 == valueOf(m[44:], 43, 0)
-    if v43 != [3, 4]:
+    version = valueOf(ext, 43, 0)
+    assert version == valueOf(m[44:], 43, 0)
+    if version is None:
         assert not isAnswer(m)
         return false
-    v51 = valueOf(ext, 51, 0)
-    assert v51 == valueOf(m[44:], 51, 0)
-    if len(v51) != 36:
+    if version.value != [3, 4]:
         assert not isAnswer(m)
         return false
-    if v51[:4] != [0, 0x1d, 0, 32]:
+    if serverKey(m) is None:
         assert not isAnswer(m)
         return false
     assert isAnswer(m)
@@ -659,26 +666,23 @@ proof derivedBounded(secret: Bytes, name: Bytes, context: Bytes, length: int):
 
 fn takeHello(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     require isSound(state) and len(m) < longest
-    ensure Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+    ensure Received(state, reply, data) == answered(Received(old(state), old(reply), old(data)), m)
     if not isAnswer(m):
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == answered(Received(old(state), old(reply), old(data)), m)
         return
     assert isAnswer(m)
     assert len(m) >= 44
-    assert len(valueOf(m[44:], 51, 0)) == 36
-    assert valueOf(m[44:], 51, 0)[:4] == [0, 0x1d, 0, 32]
-    v51 = valueOf(m[44:], 51, 0)
-    assert v51 == valueOf(m[44:], 51, 0)
-    public = v51[4:]
-    assert public == valueOf(m[44:], 51, 0)[4:]
+    offered = serverKey(m)
+    assert offered == serverKey(m)
+    public = offered.value
     assert len(public) == 32
     assert len(state.secret) == 32
     shared = ecdh.shared(state.secret, public)
-    assert shared == ecdh.shared(state.secret, valueOf(m[44:], 51, 0)[4:])
+    assert shared == ecdh.shared(state.secret, serverKey(m).value)
     if shared == zeros(32):
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == answered(Received(old(state), old(reply), old(data)), m)
         return
     secret = nextSecret(firstSecret(), shared)
     assert secret == nextSecret(firstSecret(), shared)
@@ -695,25 +699,25 @@ fn takeHello(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     state.secret = secret
     state.ours = ours
     state.theirs = theirs
-    assert Result(state, reply, data) == answered(Result(old(state), old(reply), old(data)), m)
+    assert Received(state, reply, data) == answered(Received(old(state), old(reply), old(data)), m)
 
 fn takeCertificates(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(state) and len(m) < longest
-    ensure Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+    ensure Received(state, reply, data) == judged(Received(old(state), old(reply), old(data)), m, trusted, now)
     if len(m) < 8:
-        assert judged(Result(old(state), old(reply), old(data)), m, trusted, now)
-            == broken(Result(old(state), old(reply), old(data)), Wrong)
+        assert judged(Received(old(state), old(reply), old(data)), m, trusted, now)
+            == broken(Received(old(state), old(reply), old(data)), Wrong)
         breakOff(mut state, mut reply, mut data, Wrong)
         return
     if m[0] != 11 or m[4] != 0:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+        assert Received(state, reply, data) == judged(Received(old(state), old(reply), old(data)), m, trusted, now)
         return
     len3 = binary.big(m, 5, 3)
     assert len3 == binary.big(m, 5, 3)
     if len3 != len(m) - 8:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+        assert Received(state, reply, data) == judged(Received(old(state), old(reply), old(data)), m, trusted, now)
         return
     certs = certificates(m, 8)
     assert certs == certificates(m, 8)
@@ -722,7 +726,7 @@ fn takeCertificates(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes,
         judgeSame(state.host, certs, certificates(m, 8), trusted, now)
     assert verdict == x509.judge(state.host, certificates(m, 8), trusted, now)
     match verdict:
-        case x509.Trusted(key):
+        case Ok(key):
             k = key.clone()
             assert k == key
             seen = joined(state.seen, m)
@@ -730,44 +734,28 @@ fn takeCertificates(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes,
             state.stage = Proof
             state.seen = seen
             state.key = k
-            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+            assert Received(state, reply, data) == judged(Received(old(state), old(reply), old(data)), m, trusted, now)
             return
-        case x509.Unreadable:
-            breakOff(mut state, mut reply, mut data, Untrusted(x509.Unreadable))
-            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
-            return
-        case x509.WrongHost:
-            breakOff(mut state, mut reply, mut data, Untrusted(x509.WrongHost))
-            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
-            return
-        case x509.Expired:
-            breakOff(mut state, mut reply, mut data, Untrusted(x509.Expired))
-            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
-            return
-        case x509.Unfit:
-            breakOff(mut state, mut reply, mut data, Untrusted(x509.Unfit))
-            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
-            return
-        case x509.Unknown:
-            breakOff(mut state, mut reply, mut data, Untrusted(x509.Unknown))
-            assert Result(state, reply, data) == judged(Result(old(state), old(reply), old(data)), m, trusted, now)
+        case Err(why):
+            breakOff(mut state, mut reply, mut data, Untrusted(why))
+            assert Received(state, reply, data) == judged(Received(old(state), old(reply), old(data)), m, trusted, now)
             return
 fn takeProof(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     require isSound(state) and len(m) < longest
-    ensure Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+    ensure Received(state, reply, data) == proved(Received(old(state), old(reply), old(data)), m)
     if len(m) < 8:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == proved(Received(old(state), old(reply), old(data)), m)
         return
     if m[0] != 15:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == proved(Received(old(state), old(reply), old(data)), m)
         return
     len2 = binary.big(m, 6, 2)
     assert len2 == binary.big(m, 6, 2)
     if len2 != len(m) - 8:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == proved(Received(old(state), old(reply), old(data)), m)
         return
     kind = binary.big(m, 4, 2)
     assert kind == binary.big(m, 4, 2)
@@ -777,26 +765,26 @@ fn takeProof(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     assert ok == isSigned(state.key, state.seen, binary.big(m, 4, 2), m[8:])
     if not ok:
         breakOff(mut state, mut reply, mut data, Forged)
-        assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == proved(Received(old(state), old(reply), old(data)), m)
         return
     seen = joined(state.seen, m)
     assert seen == state.seen + m
     state.stage = Finish
     state.seen = seen
-    assert Result(state, reply, data) == proved(Result(old(state), old(reply), old(data)), m)
+    assert Received(state, reply, data) == proved(Received(old(state), old(reply), old(data)), m)
 
 fn takeFinished(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     require isSound(state) and 4 <= len(m) and len(m) < longest
-    ensure Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+    ensure Received(state, reply, data) == finished(Received(old(state), old(reply), old(data)), m)
     body = m[4:]
     expected = finish(state.theirs.secret, state.seen)
     if m[0] != 20 or body != expected:
         breakOff(mut state, mut reply, mut data, Forged)
-        assert Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == finished(Received(old(state), old(reply), old(data)), m)
         return
     if state.ours.count >= limit:
         breakOff(mut state, mut reply, mut data, Worn)
-        assert Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == finished(Received(old(state), old(reply), old(data)), m)
         return
     seen = joined(state.seen, m)
     assert seen == state.seen + m
@@ -827,29 +815,29 @@ fn takeFinished(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     state.secret = zeros(32)
     state.ours = newOurs
     state.theirs = newTheirs
-    assert Result(state, reply, data) == finished(Result(old(state), old(reply), old(data)), m)
+    assert Received(state, reply, data) == finished(Received(old(state), old(reply), old(data)), m)
 
 fn takeUpdate(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     require isSound(state) and len(m) < longest
-    ensure Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+    ensure Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
     if len(m) != 5:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
         return
     if m[4] > 1:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
         return
     if m[4] == 0:
         t = renewed(state.theirs)
         assert t == renewed(state.theirs)
         state.theirs = t
-        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
         return
     assert m[4] == 1
     if state.ours.count >= limit:
         breakOff(mut state, mut reply, mut data, Worn)
-        assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+        assert Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
         return
     newTheirs = renewed(state.theirs)
     assert newTheirs == renewed(state.theirs)
@@ -864,65 +852,65 @@ fn takeUpdate(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes):
     assert reply == old(reply) + wrapped(state.ours, greetingKind, [24, 0, 0, 1, 0])
     state.theirs = newTheirs
     state.ours = newOurs
-    assert Result(state, reply, data) == updated(Result(old(state), old(reply), old(data)), m)
+    assert Received(state, reply, data) == updated(Received(old(state), old(reply), old(data)), m)
 
 fn takeMessage(mut state: Tls, mut reply: Bytes, mut data: Bytes, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int):
     require isSound(state) and 4 <= len(m) and len(m) < longest
-    ensure Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+    ensure Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
     if state.stage is Hello:
         if isLast:
             takeHello(mut state, mut reply, mut data, m)
         else:
             breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
     if state.stage is Extensions:
         if m[0] != 8:
             breakOff(mut state, mut reply, mut data, Wrong)
-            assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+            assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
             return
         seen = joined(state.seen, m)
         assert seen == state.seen + m
         state.stage = Certificates
         state.seen = seen
-        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
     if state.stage is Certificates:
         takeCertificates(mut state, mut reply, mut data, m, trusted, now)
-        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
     if state.stage is Proof:
         takeProof(mut state, mut reply, mut data, m)
-        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
     if state.stage is Finish:
         if isLast:
             takeFinished(mut state, mut reply, mut data, m)
         else:
             breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
     if state.stage is Open:
         if m[0] == 4:
-            assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+            assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
             return
         if m[0] == 24 and isLast:
             takeUpdate(mut state, mut reply, mut data, m)
-            assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+            assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
             return
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+        assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
         return
     assert state.stage is Closed or state.stage is Broken
-    assert Result(state, reply, data) == answer(Result(old(state), old(reply), old(data)), m, isLast, trusted, now)
+    assert Received(state, reply, data) == answer(Received(old(state), old(reply), old(data)), m, isLast, trusted, now)
 
-proof brokenSound(r: Result, why: Why):
+proof brokenSound(r: Received, why: Why):
     require isSound(r.state)
     ensure isSound(broken(r, why).state)
     assert broken(r, why).state == r.state.with(stage = Broken(why))
     assert isSound(broken(r, why).state)
 
-proof answeredSound(r: Result, m: Bytes):
+proof answeredSound(r: Received, m: Bytes):
     require isSound(r.state) and len(m) < longest
     ensure isSound(answered(r, m).state)
     if not isAnswer(m):
@@ -930,7 +918,7 @@ proof answeredSound(r: Result, m: Bytes):
         brokenSound(r, Wrong)
     else:
         t = r.state
-        shared = ecdh.shared(t.secret, valueOf(m[44:], 51, 0)[4:])
+        shared = ecdh.shared(t.secret, serverKey(m).value)
         if shared == zeros(32):
             assert answered(r, m) == broken(r, Wrong)
             brokenSound(r, Wrong)
@@ -940,7 +928,7 @@ proof answeredSound(r: Result, m: Bytes):
             ours = side(derived(secret, "c hs traffic", sha256.sha256(seen), 32))
             theirs = side(derived(secret, "s hs traffic", sha256.sha256(seen), 32))
             next = t.with(stage = Extensions, seen = seen, secret = secret, ours = ours, theirs = theirs)
-            assert answered(r, m) == Result(next, r.reply, r.data)
+            assert answered(r, m) == Received(next, r.reply, r.data)
             nextSecretLen(firstSecret(), shared)
             assert len(secret) == 32
             assert len(sha256.sha256(seen)) == 32
@@ -957,7 +945,7 @@ proof answeredSound(r: Result, m: Bytes):
             assert len(next.input) < 65540 and len(next.message) < longest
             assert isSound(next)
 
-proof judgedSound(r: Result, m: Bytes, trusted: List[x509.Cert], now: int):
+proof judgedSound(r: Received, m: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(r.state)
     ensure isSound(judged(r, m, trusted, now).state)
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
@@ -966,15 +954,15 @@ proof judgedSound(r: Result, m: Bytes, trusted: List[x509.Cert], now: int):
     else:
         verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
         match verdict:
-            case x509.Trusted(key):
+            case Ok(key):
                 next = r.state.with(stage = Proof, seen = r.state.seen + m, key = key)
-                assert judged(r, m, trusted, now) == Result(next, r.reply, r.data)
+                assert judged(r, m, trusted, now) == Received(next, r.reply, r.data)
                 assert isSound(next)
-            case _:
-                assert judged(r, m, trusted, now) == broken(r, Untrusted(verdict))
-                brokenSound(r, Untrusted(verdict))
+            case Err(why):
+                assert judged(r, m, trusted, now) == broken(r, Untrusted(why))
+                brokenSound(r, Untrusted(why))
 
-proof provedSound(r: Result, m: Bytes):
+proof provedSound(r: Received, m: Bytes):
     require isSound(r.state)
     ensure isSound(proved(r, m).state)
     if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
@@ -985,10 +973,10 @@ proof provedSound(r: Result, m: Bytes):
         brokenSound(r, Forged)
     else:
         next = r.state.with(stage = Finish, seen = r.state.seen + m)
-        assert proved(r, m) == Result(next, r.reply, r.data)
+        assert proved(r, m) == Received(next, r.reply, r.data)
         assert isSound(next)
 
-proof finishedSound(r: Result, m: Bytes):
+proof finishedSound(r: Received, m: Bytes):
     require isSound(r.state) and 4 <= len(m)
     ensure isSound(finished(r, m).state)
     if m[0] != 20 or m[4:] != finish(r.state.theirs.secret, r.state.seen):
@@ -1004,7 +992,7 @@ proof finishedSound(r: Result, m: Bytes):
         next = t.with(stage = Open, seen = "", secret = zeros(32),
             ours = side(derived(secret, "c ap traffic", sha256.sha256(seen), 32)),
             theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32)))
-        assert finished(r, m) == Result(next,
+        assert finished(r, m) == Received(next,
             r.reply + wrapped(t.ours, greetingKind, [20, 0, 0, 32] + finish(t.ours.secret, seen)), r.data)
         nextSecretLen(t.secret, zeros(32))
         assert len(secret) == 32
@@ -1022,7 +1010,7 @@ proof finishedSound(r: Result, m: Bytes):
         assert len(next.input) < 65540 and len(next.message) < longest
         assert isSound(next)
 
-proof updatedSound(r: Result, m: Bytes):
+proof updatedSound(r: Received, m: Bytes):
     require isSound(r.state)
     ensure isSound(updated(r, m).state)
     if len(m) != 5 or m[4] > 1:
@@ -1030,7 +1018,7 @@ proof updatedSound(r: Result, m: Bytes):
         brokenSound(r, Wrong)
     elif m[4] == 0:
         next = r.state.with(theirs = renewed(r.state.theirs))
-        assert updated(r, m) == Result(next, r.reply, r.data)
+        assert updated(r, m) == Received(next, r.reply, r.data)
         renewedIsSide(r.state.theirs)
         assert isSide(next.theirs)
         assert isSound(next)
@@ -1039,14 +1027,14 @@ proof updatedSound(r: Result, m: Bytes):
         brokenSound(r, Worn)
     else:
         next = r.state.with(theirs = renewed(r.state.theirs), ours = renewed(r.state.ours))
-        assert updated(r, m) == Result(next,
+        assert updated(r, m) == Received(next,
             r.reply + wrapped(r.state.ours, greetingKind, [24, 0, 0, 1, 0]), r.data)
         renewedIsSide(r.state.theirs)
         renewedIsSide(r.state.ours)
         assert isSide(next.theirs) and isSide(next.ours)
         assert isSound(next)
 
-proof answerSound(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int):
+proof answerSound(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int):
     require isSound(r.state) and 4 <= len(m) and len(m) < longest
     ensure isSound(answer(r, m, isLast, trusted, now).state)
     match r.state.stage:
@@ -1063,7 +1051,7 @@ proof answerSound(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], n
                 brokenSound(r, Wrong)
             else:
                 next = r.state.with(stage = Certificates, seen = r.state.seen + m)
-                assert answer(r, m, isLast, trusted, now) == Result(next, r.reply, r.data)
+                assert answer(r, m, isLast, trusted, now) == Received(next, r.reply, r.data)
                 assert isSound(next)
         case Certificates:
             assert answer(r, m, isLast, trusted, now) == judged(r, m, trusted, now)
@@ -1092,31 +1080,31 @@ proof answerSound(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], n
             assert answer(r, m, isLast, trusted, now) == r
             assert isSound(r.state)
 
-proof answersSame(r1: Result, r2: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+proof answersSame(r1: Received, r2: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require r1 == r2
     ensure answers(r1, s, at, trusted, now) == answers(r2, s, at, trusted, now)
     pass
 
 fn takeMessages(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require isSound(state) and 0 <= at and at <= len(s) and len(s) <= 0x100000000
-    ensure Result(state, reply, data) == answers(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+    ensure Received(state, reply, data) == answers(Received(old(state), old(reply), old(data)), s, at, trusted, now)
     assert all(0 <= b < 256 for b in s)
     mut i = at
     while not isOver(state.stage):
         invariant 0 <= i and i <= len(s)
         invariant isSound(state)
-        invariant answers(Result(state, reply, data), s, i, trusted, now)
-            == answers(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+        invariant answers(Received(state, reply, data), s, i, trusted, now)
+            == answers(Received(old(state), old(reply), old(data)), s, at, trusted, now)
         decreases len(s) - i
         proof:
-            before = Result(state, reply, data)
+            before = Received(state, reply, data)
         assert not isOver(before.state.stage)
         if i + 4 > len(s):
             tail = s[i:]
             state.message = tail.own()
-            assert Result(state, reply, data) == Result(before.state.with(message = s[i:]), before.reply, before.data)
-            assert answers(before, s, i, trusted, now) == Result(before.state.with(message = s[i:]), before.reply, before.data)
-            assert Result(state, reply, data) == answers(before, s, i, trusted, now)
+            assert Received(state, reply, data) == Received(before.state.with(message = s[i:]), before.reply, before.data)
+            assert answers(before, s, i, trusted, now) == Received(before.state.with(message = s[i:]), before.reply, before.data)
+            assert Received(state, reply, data) == answers(before, s, i, trusted, now)
             return
         len3 = binary.big(s, i + 1, 3)
         assert len3 == binary.big(s, i + 1, 3)
@@ -1126,23 +1114,23 @@ fn takeMessages(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at:
         end = i + 4 + len3
         if end >= i + longest or end < i + 4:
             breakOff(mut state, mut reply, mut data, Wrong)
-            assert Result(state, reply, data) == broken(before, Wrong)
+            assert Received(state, reply, data) == broken(before, Wrong)
             assert answers(before, s, i, trusted, now) == broken(before, Wrong)
-            assert Result(state, reply, data) == answers(before, s, i, trusted, now)
+            assert Received(state, reply, data) == answers(before, s, i, trusted, now)
             return
         if end > len(s):
             tail = s[i:]
             state.message = tail.own()
-            assert Result(state, reply, data) == Result(before.state.with(message = s[i:]), before.reply, before.data)
-            assert answers(before, s, i, trusted, now) == Result(before.state.with(message = s[i:]), before.reply, before.data)
-            assert Result(state, reply, data) == answers(before, s, i, trusted, now)
+            assert Received(state, reply, data) == Received(before.state.with(message = s[i:]), before.reply, before.data)
+            assert answers(before, s, i, trusted, now) == Received(before.state.with(message = s[i:]), before.reply, before.data)
+            assert Received(state, reply, data) == answers(before, s, i, trusted, now)
             return
         piece = s[i:end]
         assert piece == s[i:end]
         last = end == len(s)
         assert 4 <= len(piece) and len(piece) < longest
         takeMessage(mut state, mut reply, mut data, piece, last, trusted, now)
-        assert Result(state, reply, data) == answer(before, s[i:end], end == len(s), trusted, now)
+        assert Received(state, reply, data) == answer(before, s[i:end], end == len(s), trusted, now)
         proof:
             answerSound(before, s[i:end], end == len(s), trusted, now)
             assert isSound(state)
@@ -1161,20 +1149,20 @@ fn takeMessages(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at:
             assert answer(before, piece, last, trusted, now)
                 == answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
                     i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now)
-            answersSame(Result(state, reply, data),
+            answersSame(Received(state, reply, data),
                 answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
                     i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now),
                 s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
-        assert answers(Result(state, reply, data), s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
+        assert answers(Received(state, reply, data), s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
             == answers(answer(before, s[i:i + 4 + binary.big(s, i + 1, 3)],
                 i + 4 + binary.big(s, i + 1, 3) == len(s), trusted, now),
                 s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
-        assert answers(Result(state, reply, data), s, end, trusted, now)
-            == answers(Result(state, reply, data), s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
+        assert answers(Received(state, reply, data), s, end, trusted, now)
+            == answers(Received(state, reply, data), s, i + 4 + binary.big(s, i + 1, 3), trusted, now)
         i = end
     assert isOver(state.stage)
-    assert answers(Result(state, reply, data), s, i, trusted, now) == Result(state, reply, data)
-    assert Result(state, reply, data) == answers(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+    assert answers(Received(state, reply, data), s, i, trusted, now) == Received(state, reply, data)
+    assert Received(state, reply, data) == answers(Received(old(state), old(reply), old(data)), s, at, trusted, now)
 
 impl isOver(s: Stage) -> bool:
     if s is Closed:
@@ -1183,7 +1171,7 @@ impl isOver(s: Stage) -> bool:
         return true
     return false
 
-proof answersStep(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+proof answersStep(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require not isOver(r.state.stage)
     require at >= 0 and at + 4 <= len(s)
     require at + 4 <= at + 4 + binary.big(s, at + 1, 3)
@@ -1195,13 +1183,13 @@ proof answersStep(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: i
             s, at + 4 + binary.big(s, at + 1, 3), trusted, now)
     pass
 
-proof answerSame(r1: Result, r2: Result, m1: Bytes, m2: Bytes, l1: bool, l2: bool, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
+proof answerSame(r1: Received, r2: Received, m1: Bytes, m2: Bytes, l1: bool, l2: bool, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
     require r1 == r2 and m1 == m2 and l1 == l2 and t1 == t2 and n1 == n2
     ensure answer(r1, m1, l1, t1, n1) == answer(r2, m2, l2, t2, n2)
     pass
 
 proof innerLen(s: Bytes, n: int, kind: int, data: Bytes):
-    require inner(s, n) == Is(kind, data)
+    require inner(s, n) == Some(Inner(kind, data))
     ensure len(data) <= len(s)
     decreases n
     if n <= 0 or n > len(s):
@@ -1210,36 +1198,36 @@ proof innerLen(s: Bytes, n: int, kind: int, data: Bytes):
         assert inner(s, n) == inner(s, n - 1)
         innerLen(s, n - 1, kind, data)
     else:
-        assert inner(s, n) == Is(s[n - 1], s[:n - 1])
+        assert inner(s, n) == Some(Inner(s[n - 1], s[:n - 1]))
         assert data == s[:n - 1]
         assert len(data) <= len(s)
 
 proof unwrappedDataLen(s: Side, whole: Bytes, kind: int, data: Bytes):
     require 5 <= len(whole)
-    require unwrapped(s, whole) == Is(kind, data)
+    require unwrapped(s, whole) == Some(Inner(kind, data))
     ensure len(data) <= len(whole) - 21
     if len(whole[5:]) < 16:
-        assert sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == sealed.Forged
+        assert sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]) == None
         assert unwrapped(s, whole) == None
     else:
         body = whole[5:]
         hidden = body[:len(body) - 16]
         opened = sealed.unseal(s.key, nonce(s), whole[:5], body)
         match opened:
-            case sealed.Forged:
+            case None:
                 assert unwrapped(s, whole) == None
-            case sealed.Good(plain):
+            case Some(plain):
                 assert plain == sealed.crossed(s.key, nonce(s), hidden)
                 assert len(plain) == len(hidden)
                 assert len(hidden) == len(whole) - 21
                 assert unwrapped(s, whole) == inner(plain, len(plain))
-                assert inner(plain, len(plain)) == Is(kind, data)
+                assert inner(plain, len(plain)) == Some(Inner(kind, data))
                 innerLen(plain, len(plain), kind, data)
                 assert len(data) <= len(plain)
                 assert len(plain) <= len(whole) - 21
                 assert len(data) <= len(whole) - 21
 
-proof answersSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+proof answersSound(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require isSound(r.state) and 0 <= at and at <= len(s)
     ensure isSound(answers(r, s, at, trusted, now).state)
     decreases len(s) - at
@@ -1247,7 +1235,7 @@ proof answersSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
         assert answers(r, s, at, trusted, now) == r
     elif at + 4 > len(s):
         next = r.state.with(message = s[at:])
-        assert answers(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+        assert answers(r, s, at, trusted, now) == Received(next, r.reply, r.data)
         assert len(s[at:]) == len(s) - at
         assert len(next.message) < longest
         assert isSound(next)
@@ -1258,7 +1246,7 @@ proof answersSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
             brokenSound(r, Wrong)
         elif end > len(s):
             next = r.state.with(message = s[at:])
-            assert answers(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+            assert answers(r, s, at, trusted, now) == Received(next, r.reply, r.data)
             assert len(s[at:]) == len(s) - at
             assert len(s) < end and end < at + longest
             assert len(next.message) < longest
@@ -1271,12 +1259,12 @@ proof answersSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
             assert end >= at + 4 and end <= len(s)
             answersSound(next, s, end, trusted, now)
 
-proof contentSound(r: Result, kind: int, body: Bytes, trusted: List[x509.Cert], now: int):
+proof contentSound(r: Received, kind: int, body: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(r.state) and len(body) <= 65535
     ensure isSound(content(r, kind, body, trusted, now).state)
     t = r.state
     if kind == greetingKind and body != "":
-        start = Result(t.with(message = ""), r.reply, r.data)
+        start = Received(t.with(message = ""), r.reply, r.data)
         assert content(r, kind, body, trusted, now) == answers(start, t.message + body, 0, trusted, now)
         assert len(start.state.message) == 0
         assert isSound(start.state)
@@ -1287,20 +1275,20 @@ proof contentSound(r: Result, kind: int, body: Bytes, trusted: List[x509.Cert], 
     elif kind == alertKind:
         if body == [1, 0] and t.stage is Open:
             next = t.with(stage = Closed)
-            assert content(r, kind, body, trusted, now) == Result(next, r.reply, r.data)
+            assert content(r, kind, body, trusted, now) == Received(next, r.reply, r.data)
             assert isSound(next)
         else:
             assert content(r, kind, body, trusted, now) == broken(r, Refused)
             brokenSound(r, Refused)
     elif kind == dataKind and t.stage is Open:
-        next = Result(t, r.reply, r.data + body)
+        next = Received(t, r.reply, r.data + body)
         assert content(r, kind, body, trusted, now) == next
         assert isSound(next.state)
     else:
         assert content(r, kind, body, trusted, now) == broken(r, Wrong)
         brokenSound(r, Wrong)
 
-proof recordSound(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int):
+proof recordSound(r: Received, whole: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(r.state) and 5 <= len(whole) and len(whole) <= 65540
     ensure isSound(record(r, whole, trusted, now).state)
     t = r.state
@@ -1323,7 +1311,9 @@ proof recordSound(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int):
             case None:
                 assert record(r, whole, trusted, now) == broken(r, Forged)
                 brokenSound(r, Forged)
-            case Is(kind, data):
+            case Some(found):
+                kind = found.kind
+                data = found.data
                 assert record(r, whole, trusted, now)
                     == content(r.with(state = t.with(theirs = used(t.theirs))), kind, data, trusted, now)
                 usedIsSide(t.theirs)
@@ -1334,87 +1324,87 @@ proof recordSound(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int):
                 assert len(data) <= 65535
                 contentSound(start, kind, data, trusted, now)
 
-proof answersSameAll(r1: Result, r2: Result, s1: Bytes, s2: Bytes, a1: int, a2: int, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
+proof answersSameAll(r1: Received, r2: Received, s1: Bytes, s2: Bytes, a1: int, a2: int, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
     require r1 == r2 and s1 == s2 and a1 == a2 and t1 == t2 and n1 == n2
     ensure answers(r1, s1, a1, t1, n1) == answers(r2, s2, a2, t2, n2)
     pass
 
-proof recordSame(r1: Result, r2: Result, w1: Bytes, w2: Bytes, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
+proof recordSame(r1: Received, r2: Received, w1: Bytes, w2: Bytes, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
     require r1 == r2 and w1 == w2 and t1 == t2 and n1 == n2
     ensure record(r1, w1, t1, n1) == record(r2, w2, t2, n2)
     pass
 
-proof recordsSameAll(r1: Result, r2: Result, s1: Bytes, s2: Bytes, a1: int, a2: int, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
+proof recordsSameAll(r1: Received, r2: Received, s1: Bytes, s2: Bytes, a1: int, a2: int, t1: List[x509.Cert], t2: List[x509.Cert], n1: int, n2: int):
     require r1 == r2 and s1 == s2 and a1 == a2 and t1 == t2 and n1 == n2
     ensure records(r1, s1, a1, t1, n1) == records(r2, s2, a2, t2, n2)
     pass
 
 fn takeContent(mut state: Tls, mut reply: Bytes, mut data: Bytes, kind: int, body: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(state) and len(body) <= 65535
-    ensure Result(state, reply, data) == content(Result(old(state), old(reply), old(data)), kind, body, trusted, now)
+    ensure Received(state, reply, data) == content(Received(old(state), old(reply), old(data)), kind, body, trusted, now)
     proof:
-        before = Result(state, reply, data)
+        before = Received(state, reply, data)
     if kind == greetingKind and body != "":
         s = joined(state.message, body)
         assert s == before.state.message + body
         assert len(s) == len(before.state.message) + len(body)
         assert len(s) <= 0x100000000
         proof:
-            start = Result(before.state.with(message = ""), before.reply, before.data)
+            start = Received(before.state.with(message = ""), before.reply, before.data)
         state.message = ""
-        assert Result(state, reply, data) == start
+        assert Received(state, reply, data) == start
         assert isSound(state)
         takeMessages(mut state, mut reply, mut data, s, 0, trusted, now)
-        assert Result(state, reply, data) == answers(start, s, 0, trusted, now)
+        assert Received(state, reply, data) == answers(start, s, 0, trusted, now)
         proof:
             answersSameAll(start, start, s, before.state.message + body, 0, 0, trusted, trusted, now, now)
         assert answers(start, s, 0, trusted, now) == answers(start, before.state.message + body, 0, trusted, now)
-        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        assert Received(state, reply, data) == content(before, kind, body, trusted, now)
         return
     if state.message != "":
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        assert Received(state, reply, data) == content(before, kind, body, trusted, now)
         return
     if kind == alertKind:
         if body == [1, 0] and state.stage is Open:
             state.stage = Closed
-            assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+            assert Received(state, reply, data) == content(before, kind, body, trusted, now)
             return
         breakOff(mut state, mut reply, mut data, Refused)
-        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        assert Received(state, reply, data) == content(before, kind, body, trusted, now)
         return
     if kind == dataKind and state.stage is Open:
         data.append(body)
         assert data == before.data + body
-        assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+        assert Received(state, reply, data) == content(before, kind, body, trusted, now)
         return
     breakOff(mut state, mut reply, mut data, Wrong)
-    assert Result(state, reply, data) == content(before, kind, body, trusted, now)
+    assert Received(state, reply, data) == content(before, kind, body, trusted, now)
 
 fn takeRecord(mut state: Tls, mut reply: Bytes, mut data: Bytes, whole: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(state) and 5 <= len(whole) and len(whole) <= 65540
-    ensure Result(state, reply, data) == record(Result(old(state), old(reply), old(data)), whole, trusted, now)
+    ensure Received(state, reply, data) == record(Received(old(state), old(reply), old(data)), whole, trusted, now)
     proof:
-        before = Result(state, reply, data)
+        before = Received(state, reply, data)
     rest = whole[5:]
     tag = whole[0]
     isOld = rest == [1]
     if tag == 20 and isOld and not (state.stage is Open):
-        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        assert Received(state, reply, data) == record(before, whole, trusted, now)
         return
     if state.stage is Hello:
         assert len(rest) == len(whole) - 5
         assert len(rest) <= 65535
         takeContent(mut state, mut reply, mut data, tag, rest, trusted, now)
-        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        assert Received(state, reply, data) == record(before, whole, trusted, now)
         return
     if tag != dataKind or len(whole) > pieceLimit + 261:
         breakOff(mut state, mut reply, mut data, Wrong)
-        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        assert Received(state, reply, data) == record(before, whole, trusted, now)
         return
     if state.theirs.count >= limit:
         breakOff(mut state, mut reply, mut data, Worn)
-        assert Result(state, reply, data) == record(before, whole, trusted, now)
+        assert Received(state, reply, data) == record(before, whole, trusted, now)
         return
     got = unwrapped(state.theirs, whole)
     assert got == unwrapped(before.state.theirs, whole)
@@ -1422,25 +1412,26 @@ fn takeRecord(mut state: Tls, mut reply: Bytes, mut data: Bytes, whole: Bytes, t
         case None:
             assert unwrapped(before.state.theirs, whole) == None
             breakOff(mut state, mut reply, mut data, Forged)
-            assert Result(state, reply, data) == record(before, whole, trusted, now)
+            assert Received(state, reply, data) == record(before, whole, trusted, now)
             return
-        case Is(kind, body):
-            assert unwrapped(before.state.theirs, whole) == Is(kind, body)
+        case Some(found):
+            kind = found.kind
+            assert unwrapped(before.state.theirs, whole) == Some(Inner(kind, found.data))
             proof:
-                unwrappedDataLen(before.state.theirs, whole, kind, body)
-                assert len(body) <= len(whole) - 21
-                assert len(body) <= 65535
+                unwrappedDataLen(before.state.theirs, whole, kind, found.data)
+                assert len(found.data) <= len(whole) - 21
+                assert len(found.data) <= 65535
                 usedIsSide(before.state.theirs)
             newTheirs = used(state.theirs)
             assert newTheirs == used(before.state.theirs)
             state.theirs = newTheirs
-            assert Result(state, reply, data) == Result(before.state.with(theirs = used(before.state.theirs)), before.reply, before.data)
+            assert Received(state, reply, data) == Received(before.state.with(theirs = used(before.state.theirs)), before.reply, before.data)
             assert isSound(state)
-            takeContent(mut state, mut reply, mut data, kind, body, trusted, now)
-            assert Result(state, reply, data) == record(before, whole, trusted, now)
+            takeContent(mut state, mut reply, mut data, kind, found.data, trusted, now)
+            assert Received(state, reply, data) == record(before, whole, trusted, now)
             return
 
-proof recordsStep(r: Result, s: Bytes, at: int, end: int, trusted: List[x509.Cert], now: int):
+proof recordsStep(r: Received, s: Bytes, at: int, end: int, trusted: List[x509.Cert], now: int):
     require not isOver(r.state.stage) and at >= 0
     require at + 5 <= len(s)
     require at + 5 <= at + 5 + binary.big(s, at + 3, 2)
@@ -1452,25 +1443,25 @@ proof recordsStep(r: Result, s: Bytes, at: int, end: int, trusted: List[x509.Cer
 
 fn takeRecords(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require isSound(state) and 0 <= at and at <= len(s)
-    ensure Result(state, reply, data) == records(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+    ensure Received(state, reply, data) == records(Received(old(state), old(reply), old(data)), s, at, trusted, now)
     assert all(0 <= b < 256 for b in s)
     mut i = at
     while not isOver(state.stage):
         invariant 0 <= i and i <= len(s)
         invariant isSound(state)
-        invariant records(Result(state, reply, data), s, i, trusted, now)
-            == records(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+        invariant records(Received(state, reply, data), s, i, trusted, now)
+            == records(Received(old(state), old(reply), old(data)), s, at, trusted, now)
         decreases len(s) - i
         proof:
-            before = Result(state, reply, data)
+            before = Received(state, reply, data)
         assert not isOver(before.state.stage)
         if len(s) - i < 5:
             tail = s[i:]
             state.input = tail.own()
             assert i + 5 > len(s)
-            assert Result(state, reply, data) == Result(before.state.with(input = s[i:]), before.reply, before.data)
-            assert records(before, s, i, trusted, now) == Result(before.state.with(input = s[i:]), before.reply, before.data)
-            assert Result(state, reply, data) == records(before, s, i, trusted, now)
+            assert Received(state, reply, data) == Received(before.state.with(input = s[i:]), before.reply, before.data)
+            assert records(before, s, i, trusted, now) == Received(before.state.with(input = s[i:]), before.reply, before.data)
+            assert Received(state, reply, data) == records(before, s, i, trusted, now)
             return
         len2 = binary.big(s, i + 3, 2)
         assert len2 == binary.big(s, i + 3, 2)
@@ -1482,9 +1473,9 @@ fn takeRecords(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at: 
             state.input = tail.own()
             assert i + 5 + len2 > len(s)
             assert i + 5 + len2 >= i + 5
-            assert Result(state, reply, data) == Result(before.state.with(input = s[i:]), before.reply, before.data)
-            assert records(before, s, i, trusted, now) == Result(before.state.with(input = s[i:]), before.reply, before.data)
-            assert Result(state, reply, data) == records(before, s, i, trusted, now)
+            assert Received(state, reply, data) == Received(before.state.with(input = s[i:]), before.reply, before.data)
+            assert records(before, s, i, trusted, now) == Received(before.state.with(input = s[i:]), before.reply, before.data)
+            assert Received(state, reply, data) == records(before, s, i, trusted, now)
             return
         end = i + 5 + len2
         assert end <= len(s)
@@ -1493,7 +1484,7 @@ fn takeRecords(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at: 
         assert piece == s[i:end]
         assert 5 <= len(piece) and len(piece) <= 65540
         takeRecord(mut state, mut reply, mut data, piece, trusted, now)
-        assert Result(state, reply, data) == record(before, piece, trusted, now)
+        assert Received(state, reply, data) == record(before, piece, trusted, now)
         proof:
             recordSound(before, piece, trusted, now)
             assert isSound(state)
@@ -1502,16 +1493,16 @@ fn takeRecords(mut state: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, at: 
                 == records(record(before, s[i:end], trusted, now), s, end, trusted, now)
             recordSame(before, before, piece, s[i:end], trusted, trusted, now, now)
             assert record(before, piece, trusted, now) == record(before, s[i:end], trusted, now)
-            recordsSameAll(Result(state, reply, data), record(before, s[i:end], trusted, now),
+            recordsSameAll(Received(state, reply, data), record(before, s[i:end], trusted, now),
                 s, s, end, end, trusted, trusted, now, now)
-        assert records(Result(state, reply, data), s, end, trusted, now)
+        assert records(Received(state, reply, data), s, end, trusted, now)
             == records(record(before, s[i:end], trusted, now), s, end, trusted, now)
         i = end
     assert isOver(state.stage)
-    assert records(Result(state, reply, data), s, i, trusted, now) == Result(state, reply, data)
-    assert Result(state, reply, data) == records(Result(old(state), old(reply), old(data)), s, at, trusted, now)
+    assert records(Received(state, reply, data), s, i, trusted, now) == Received(state, reply, data)
+    assert Received(state, reply, data) == records(Received(old(state), old(reply), old(data)), s, at, trusted, now)
 
-impl receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+impl receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     mut state = Tls(t.stage.clone(), t.host.clone(), t.seen.clone(), t.secret.clone(),
         t.key.clone(), t.ours.clone(), t.theirs.clone(), "", t.message.clone())
     s = joined(t.input, more)
@@ -1521,16 +1512,16 @@ impl receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> Result:
     mut reply: Bytes = []
     mut data: Bytes = []
     proof:
-        start = Result(state, reply, data)
-    assert start == Result(t.with(input = ""), "", "")
+        start = Received(state, reply, data)
+    assert start == Received(t.with(input = ""), "", "")
     takeRecords(mut state, mut reply, mut data, s, 0, trusted, now)
-    assert Result(state, reply, data) == records(start, s, 0, trusted, now)
+    assert Received(state, reply, data) == records(start, s, 0, trusted, now)
     proof:
-        recordsSameAll(start, Result(t.with(input = ""), "", ""), s, t.input + more,
+        recordsSameAll(start, Received(t.with(input = ""), "", ""), s, t.input + more,
             0, 0, trusted, trusted, now, now)
-    assert Result(state, reply, data) == records(Result(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
-    assert Result(state, reply, data) == receive(t, more, trusted, now)
-    return Result(state, reply, data)
+    assert Received(state, reply, data) == records(Received(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
+    assert Received(state, reply, data) == receive(t, more, trusted, now)
+    return Received(state, reply, data)
 
 proof sideCountOk(s: Side, c: int):
     require isSide(s) and 0 <= c and c <= limit
@@ -1649,7 +1640,7 @@ impl finishSending(t: Tls) -> Sent:
     assert Sent(state, record) == finishSending(t)
     return Sent(state, record)
 
-proof recordsSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+proof recordsSound(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require isSound(r.state) and 0 <= at and at <= len(s)
     require all(0 <= b < 256 for b in s)
     ensure isSound(records(r, s, at, trusted, now).state)
@@ -1658,7 +1649,7 @@ proof recordsSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
         assert records(r, s, at, trusted, now) == r
     elif at + 5 > len(s):
         next = r.state.with(input = s[at:])
-        assert records(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+        assert records(r, s, at, trusted, now) == Received(next, r.reply, r.data)
         assert len(s[at:]) == len(s) - at
         assert len(next.input) < 65540
         assert isSound(next)
@@ -1668,7 +1659,7 @@ proof recordsSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
         assert 0 <= binary.big(s, at + 3, 2) and binary.big(s, at + 3, 2) <= 65535
         if end > len(s) or end < at + 5:
             next = r.state.with(input = s[at:])
-            assert records(r, s, at, trusted, now) == Result(next, r.reply, r.data)
+            assert records(r, s, at, trusted, now) == Received(next, r.reply, r.data)
             assert end >= at + 5
             assert end > len(s)
             assert len(s[at:]) == len(s) - at
@@ -1685,7 +1676,7 @@ proof recordsSound(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: 
             assert isSound(next.state)
             recordsSound(next, s, end, trusted, now)
 
-fn safe(r: Result) -> bool:
+fn safe(r: Received) -> bool:
     return (r.data == "" or r.state.stage is Open or r.state.stage is Closed or r.state.stage is Broken)
         and (not (r.state.stage is Open or r.state.stage is Finish or r.data != "") or r.state.key != x509.Other)
 
@@ -1695,20 +1686,20 @@ proof signedNotOther(key: x509.Key, seen: Bytes, kind: int, signature: Bytes):
     if key is x509.Other:
         assert isSigned(key, seen, kind, signature) == false
 
-proof brokenSafe(r: Result, why: Why):
+proof brokenSafe(r: Received, why: Why):
     require safe(r)
     ensure safe(broken(r, why))
-    assert broken(r, why) == Result(r.state.with(stage = Broken(why)), r.reply, r.data)
+    assert broken(r, why) == Received(r.state.with(stage = Broken(why)), r.reply, r.data)
     assert safe(broken(r, why))
 
-proof answeredSafe(r: Result, m: Bytes):
+proof answeredSafe(r: Received, m: Bytes):
     require safe(r) and r.state.stage is Hello
     ensure safe(answered(r, m))
     if not isAnswer(m):
         assert answered(r, m) == broken(r, Wrong)
         brokenSafe(r, Wrong)
     else:
-        shared = ecdh.shared(r.state.secret, valueOf(m[44:], 51, 0)[4:])
+        shared = ecdh.shared(r.state.secret, serverKey(m).value)
         if shared == zeros(32):
             assert answered(r, m) == broken(r, Wrong)
             brokenSafe(r, Wrong)
@@ -1719,7 +1710,7 @@ proof answeredSafe(r: Result, m: Bytes):
             assert answered(r, m).state.key == r.state.key
             assert safe(answered(r, m))
 
-proof judgedSafe(r: Result, m: Bytes, trusted: List[x509.Cert], now: int):
+proof judgedSafe(r: Received, m: Bytes, trusted: List[x509.Cert], now: int):
     require safe(r) and r.state.stage is Certificates
     ensure safe(judged(r, m, trusted, now))
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
@@ -1728,16 +1719,16 @@ proof judgedSafe(r: Result, m: Bytes, trusted: List[x509.Cert], now: int):
     else:
         verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
         match verdict:
-            case x509.Trusted(key):
+            case Ok(key):
                 next = r.state.with(stage = Proof, seen = r.state.seen + m, key = key)
-                assert judged(r, m, trusted, now) == Result(next, r.reply, r.data)
+                assert judged(r, m, trusted, now) == Received(next, r.reply, r.data)
                 assert r.data == ""
                 assert safe(judged(r, m, trusted, now))
-            case _:
-                assert judged(r, m, trusted, now) == broken(r, Untrusted(verdict))
-                brokenSafe(r, Untrusted(verdict))
+            case Err(why):
+                assert judged(r, m, trusted, now) == broken(r, Untrusted(why))
+                brokenSafe(r, Untrusted(why))
 
-proof provedSafe(r: Result, m: Bytes):
+proof provedSafe(r: Received, m: Bytes):
     require safe(r) and r.state.stage is Proof
     ensure safe(proved(r, m))
     if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
@@ -1749,11 +1740,11 @@ proof provedSafe(r: Result, m: Bytes):
     else:
         signedNotOther(r.state.key, r.state.seen, binary.big(m, 4, 2), m[8:])
         next = r.state.with(stage = Finish, seen = r.state.seen + m)
-        assert proved(r, m) == Result(next, r.reply, r.data)
+        assert proved(r, m) == Received(next, r.reply, r.data)
         assert r.data == ""
         assert safe(proved(r, m))
 
-proof finishedSafe(r: Result, m: Bytes):
+proof finishedSafe(r: Received, m: Bytes):
     require safe(r) and r.state.stage is Finish and 4 <= len(m)
     ensure safe(finished(r, m))
     if m[0] != 20 or m[4:] != finish(r.state.theirs.secret, r.state.seen):
@@ -1768,13 +1759,13 @@ proof finishedSafe(r: Result, m: Bytes):
         next = r.state.with(stage = Open, seen = "", secret = zeros(32),
             ours = side(derived(secret, "c ap traffic", sha256.sha256(seen), 32)),
             theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32)))
-        assert finished(r, m) == Result(next,
+        assert finished(r, m) == Received(next,
             r.reply + wrapped(r.state.ours, greetingKind, [20, 0, 0, 32] + finish(r.state.ours.secret, seen)), r.data)
         assert r.data == ""
         assert r.state.key != x509.Other
         assert safe(finished(r, m))
 
-proof updatedSafe(r: Result, m: Bytes):
+proof updatedSafe(r: Received, m: Bytes):
     require safe(r) and r.state.stage is Open
     ensure safe(updated(r, m))
     if len(m) != 5 or m[4] > 1:
@@ -1782,18 +1773,18 @@ proof updatedSafe(r: Result, m: Bytes):
         brokenSafe(r, Wrong)
     elif m[4] == 0:
         next = r.state.with(theirs = renewed(r.state.theirs))
-        assert updated(r, m) == Result(next, r.reply, r.data)
+        assert updated(r, m) == Received(next, r.reply, r.data)
         assert safe(updated(r, m))
     elif r.state.ours.count >= limit:
         assert updated(r, m) == broken(r, Worn)
         brokenSafe(r, Worn)
     else:
         next = r.state.with(theirs = renewed(r.state.theirs), ours = renewed(r.state.ours))
-        assert updated(r, m) == Result(next,
+        assert updated(r, m) == Received(next,
             r.reply + wrapped(r.state.ours, greetingKind, [24, 0, 0, 1, 0]), r.data)
         assert safe(updated(r, m))
 
-proof answerSafe(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int):
+proof answerSafe(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int):
     require safe(r) and 4 <= len(m)
     ensure safe(answer(r, m, isLast, trusted, now))
     match r.state.stage:
@@ -1810,7 +1801,7 @@ proof answerSafe(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], no
                 brokenSafe(r, Wrong)
             else:
                 next = r.state.with(stage = Certificates, seen = r.state.seen + m)
-                assert answer(r, m, isLast, trusted, now) == Result(next, r.reply, r.data)
+                assert answer(r, m, isLast, trusted, now) == Received(next, r.reply, r.data)
                 assert r.data == ""
                 assert safe(answer(r, m, isLast, trusted, now))
         case Certificates:
@@ -1838,12 +1829,12 @@ proof answerSafe(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], no
         case _:
             assert answer(r, m, isLast, trusted, now) == r
 
-proof contentSafe(r: Result, kind: int, body: Bytes, trusted: List[x509.Cert], now: int):
+proof contentSafe(r: Received, kind: int, body: Bytes, trusted: List[x509.Cert], now: int):
     require safe(r)
     ensure safe(content(r, kind, body, trusted, now))
     t = r.state
     if kind == greetingKind and body != "":
-        start = Result(t.with(message = ""), r.reply, r.data)
+        start = Received(t.with(message = ""), r.reply, r.data)
         assert content(r, kind, body, trusted, now) == answers(start, t.message + body, 0, trusted, now)
         assert safe(start)
         answersSafe(start, t.message + body, 0, trusted, now)
@@ -1868,7 +1859,7 @@ proof contentSafe(r: Result, kind: int, body: Bytes, trusted: List[x509.Cert], n
         assert content(r, kind, body, trusted, now) == broken(r, Wrong)
         brokenSafe(r, Wrong)
 
-proof recordSafe(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int):
+proof recordSafe(r: Received, whole: Bytes, trusted: List[x509.Cert], now: int):
     require safe(r) and 5 <= len(whole)
     ensure safe(record(r, whole, trusted, now))
     t = r.state
@@ -1889,13 +1880,15 @@ proof recordSafe(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int):
             case None:
                 assert record(r, whole, trusted, now) == broken(r, Forged)
                 brokenSafe(r, Forged)
-            case Is(kind, data):
+            case Some(found):
+                kind = found.kind
+                data = found.data
                 start = r.with(state = t.with(theirs = used(t.theirs)))
                 assert record(r, whole, trusted, now) == content(start, kind, data, trusted, now)
                 assert safe(start)
                 contentSafe(start, kind, data, trusted, now)
 
-proof answersSafe(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+proof answersSafe(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require safe(r) and 0 <= at and at <= len(s)
     ensure safe(answers(r, s, at, trusted, now))
     decreases len(s) - at
@@ -1923,7 +1916,7 @@ proof answersSafe(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: i
             assert end >= at + 4 and end <= len(s)
             answersSafe(next, s, end, trusted, now)
 
-proof recordsSafe(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
+proof recordsSafe(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now: int):
     require safe(r) and 0 <= at and at <= len(s)
     ensure safe(records(r, s, at, trusted, now))
     decreases len(s) - at
@@ -1949,7 +1942,7 @@ proof recordsSafe(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: i
             recordsSafe(next, s, end, trusted, now)
 
 proof noDataTooEarly(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
-    start = Result(t.with(input = ""), "", "")
+    start = Received(t.with(input = ""), "", "")
     after = receive(t, more, trusted, now)
     assert after == records(start, t.input + more, 0, trusted, now)
     assert safe(start)
@@ -1958,7 +1951,7 @@ proof noDataTooEarly(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
     assert after.data == "" or after.state.key != x509.Other
 
 proof staysSound(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
-    start = Result(t.with(input = ""), "", "")
+    start = Received(t.with(input = ""), "", "")
     s = t.input + more
     assert isSound(start.state)
     assert all(0 <= b < 256 for b in s)

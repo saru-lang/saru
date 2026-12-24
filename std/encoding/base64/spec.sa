@@ -42,21 +42,19 @@ fn encode(data: Bytes, a: Alphabet, padded: bool) -> Bytes:
         return threes(data, a, whole)
     return threes(data, a, whole) + four(data[3 * whole:], a, padded)
 
-# What a character stands for, or -1.
-private fn value(c: int, a: Alphabet) -> int:
+# What a character stands for.
+private fn value(c: int, a: Alphabet) -> Option[int]:
     if 'A' <= c <= 'Z':
-        return c - 'A'
+        return Some(c - 'A')
     if 'a' <= c <= 'z':
-        return c - 'a' + 26
+        return Some(c - 'a' + 26)
     if '0' <= c <= '9':
-        return c - '0' + 52
+        return Some(c - '0' + 52)
     match a:
         case Standard:
-            return 62 if c == '+' else 63 if c == '/' else -1
+            return Some(62) if c == '+' else Some(63) if c == '/' else None
         case Web:
-            return 62 if c == '-' else 63 if c == '_' else -1
-
-type Decoded = Good(data: Bytes) | Bad
+            return Some(62) if c == '-' else Some(63) if c == '_' else None
 
 # How much of the text comes before one or two "=" that make its length a
 # multiple of four.
@@ -68,11 +66,11 @@ private fn bareLength(s: Bytes) -> n: int:
 
 private fn bytesOf(s: Bytes, a: Alphabet) -> Bytes:
     require 2 <= len(s) and len(s) <= 4
-    require all(value(c, a) >= 0 for c in s)
-    w = value(s[0], a)
-    x = value(s[1], a)
-    y = value(s[2], a) if len(s) > 2 else 0
-    z = value(s[3], a) if len(s) > 3 else 0
+    require all(value(c, a) is Some for c in s)
+    w = value(s[0], a).value
+    x = value(s[1], a).value
+    y = value(s[2], a).value if len(s) > 2 else 0
+    z = value(s[3], a).value if len(s) > 3 else 0
     return [w * 4 + x // 16, x % 16 * 16 + y // 4, y % 4 * 64 + z][:len(s) - 1]
 
 private fn fours(s: Bytes, a: Alphabet, n: int) -> Bytes:
@@ -83,21 +81,22 @@ private fn fours(s: Bytes, a: Alphabet, n: int) -> Bytes:
 
 # Whether the last characters, of which there are 2 or 3, leave no bit unused.
 private fn endsWell(s: Bytes, a: Alphabet) -> bool:
-    return value(s[1], a) % 16 == 0 if len(s) == 2 else value(s[2], a) % 4 == 0
+    return value(s[1], a).value % 16 == 0 if len(s) == 2 else value(s[2], a).value % 4 == 0
 
-# "=" at the end may be left out. Anything else must be as encode writes it.
-fn decode(s: Bytes, a: Alphabet) -> Decoded:
+# "=" at the end may be left out. Anything else must be as encode writes it, or
+# the answer is None.
+fn decode(s: Bytes, a: Alphabet) -> Option[Bytes]:
     bare = s[:bareLength(s)]
     whole = len(bare) // 4
     rest = bare[4 * whole:]
-    if len(rest) == 1 or not all(value(c, a) >= 0 for c in bare):
-        return Bad
+    if len(rest) == 1 or not all(value(c, a) is Some for c in bare):
+        return None
     if rest == "":
-        return Good(fours(bare, a, whole))
+        return Some(fours(bare, a, whole))
     if not endsWell(rest, a):
-        return Bad
-    return Good(fours(bare, a, whole) + bytesOf(rest, a))
+        return None
+    return Some(fours(bare, a, whole) + bytesOf(rest, a))
 
 law comesBack(data: Bytes, a: Alphabet, padded: bool):
     require all(0 <= b < 256 for b in data)
-    ensure decode(encode(data, a, padded), a) == Good(data)
+    ensure decode(encode(data, a, padded), a) == Some(data)

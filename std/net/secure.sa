@@ -1,6 +1,7 @@
 use std.crypto.rand
 use std.crypto.tls
 use std.crypto.x509
+use std.errors
 use std.syscall
 
 # Connections with TLS. What to send and what came is worked out in crypto/tls;
@@ -9,61 +10,56 @@ use std.syscall
 struct Line:
     invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
 
-    impl receive(mut self, mut out: Bytes) -> int:
+    impl receive(mut self) -> Result[Bytes, errors.Problem]:
         if len(self.early) > 0:
-            out.append(self.early)
-            self.early.clear()
-            return 0
+            early = self.early.replace([])
+            return Ok(early)
         trusted: List[x509.Cert] = []
         mut buffer: Bytes = []
         for round in range(9223372036854775807):
             invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
             if self.ended:
-                return 0
+                break
             buffer.clear()
             buffer.reserve(partSize)
-            n = syscall.read(self.id, mut buffer)
-            if n < 0:
-                return n
+            came = syscall.read(self.id, mut buffer)
+            n = try errors.given(came)
             if n == 0:
-                return -broken
+                return Err(errors.Garbled)
             assert all(0 <= b < 256 for b in self.state.input) and all(0 <= b < 256 for b in buffer)
             proof:
                 tls.allConcat(self.state.input, buffer)
                 tls.staysSound(self.state, buffer, trusted, 0)
             next = tls.receive(self.state, buffer, trusted, 0)
-            answered = syscall.put(self.id, next.reply)
-            if answered < 0:
-                return answered
+            try errors.done(syscall.put(self.id, next.reply))
             if next.state.stage is Broken:
-                return -broken
+                return Err(errors.Garbled)
             self.ended = not (next.state.stage is Open)
             self.state = next.state.clone()
-            out.append(next.data)
             if len(next.data) > 0:
-                return 0
-        return 0
+                return Ok(next.data.clone())
+        return Ok([])
 
-    impl send(mut self, data: Bytes) -> int:
+    impl send(mut self, data: Bytes) -> Result[errors.Fine, errors.Problem]:
         if self.ended:
-            return -broken
+            return Err(errors.Garbled)
         next = tls.send(self.state, data)
         if not (next.state.stage is Open):
-            return -broken
+            return Err(errors.Garbled)
         self.state = next.state.clone()
-        return syscall.put(self.id, next.reply)
+        return errors.done(syscall.put(self.id, next.reply))
 
-    impl close(self) -> int:
+    impl close(self) -> Result[errors.Fine, errors.Problem]:
         if not self.ended:
             last = tls.finishSending(self.state)
             told = syscall.put(self.id, last.reply)
-        return syscall.close(self.id)
+        return errors.done(syscall.close(self.id))
 
-impl lineOf(lines: List[Line], id: int) -> int:
+impl lineOf(lines: List[Line], id: int) -> Option[int]:
     for i in range(len(lines)):
         if lines[i].id == id:
-            return i
-    return -1
+            return Some(i)
+    return None
 
 # The certificates that the system trusts.
 fn roots() -> List[x509.Cert]:
@@ -86,17 +82,16 @@ fn small(host: Bytes) -> Bytes:
             out[i] = host[i] + 32
     return out
 
-impl secure(mut lines: List[Line], host: Bytes, port: int) -> int:
+impl secure(mut lines: List[Line], host: Bytes, port: int) -> Result[int, errors.Problem]:
     if len(host) < 1 or len(host) > 253:
-        return -unknownHost
-    id = connect(host, port)
-    if id < 0:
-        return id
-    code = greet(mut lines, id, small(host))
-    if code < 0:
-        done = syscall.close(id)
-        return code
-    return id
+        return Err(errors.UnknownHost)
+    id = try connect(host, port)
+    match greet(mut lines, id, small(host)):
+        case Ok(fine):
+            return Ok(id)
+        case Err(why):
+            done = syscall.close(id)
+            return Err(why)
 
 proof firstIsSound(host: Bytes, chance: Bytes, secret: Bytes):
     require 0 < len(host) <= 253 and len(chance) == 32 and len(secret) == 32
@@ -106,18 +101,16 @@ proof firstIsSound(host: Bytes, chance: Bytes, secret: Bytes):
     assert tls.isSide(none)
     assert tls.start(host, chance, secret).state.ours == none and tls.start(host, chance, secret).state.theirs == none
 
-fn greet(mut lines: List[Line], id: int, host: Bytes) -> int:
+fn greet(mut lines: List[Line], id: int, host: Bytes) -> Result[errors.Fine, errors.Problem]:
     require 0 < len(host) <= 253
-    ensure -4096 < result <= 0
+    ensure result is Ok or errors.possible(result.why)
     chance = rand.read(32)
     secret = rand.read(32)
     first = tls.start(host, chance, secret)
     proof:
         firstIsSound(host, chance, secret)
     mut state = first.state.clone()
-    sent = syscall.put(id, first.reply)
-    if sent < 0:
-        return sent
+    try errors.done(syscall.put(id, first.reply))
     trusted = roots()
     now = syscall.now() // 1000
     mut buffer: Bytes = []
@@ -125,39 +118,36 @@ fn greet(mut lines: List[Line], id: int, host: Bytes) -> int:
         invariant tls.isSound(state)
         buffer.clear()
         buffer.reserve(partSize)
-        n = syscall.read(id, mut buffer)
-        if n < 0:
-            return n
+        came = syscall.read(id, mut buffer)
+        n = try errors.given(came)
         if n == 0:
-            return -broken
+            return Err(errors.Garbled)
         assert all(0 <= b < 256 for b in state.input) and all(0 <= b < 256 for b in buffer)
         proof:
             tls.allConcat(state.input, buffer)
             tls.staysSound(state, buffer, trusted, now)
         next = tls.receive(state, buffer, trusted, now)
-        answered = syscall.put(id, next.reply)
-        if answered < 0:
-            return answered
+        try errors.done(syscall.put(id, next.reply))
         match next.state.stage:
             case Open:
                 lines.push(Line(id, next.state.clone(), next.data.clone(), false))
-                return 0
+                return Ok(errors.Fine)
             case Broken(why):
                 if why is Untrusted:
-                    return -untrusted
-                return -broken
+                    return Err(errors.Untrusted)
+                return Err(errors.Garbled)
             case Closed:
-                return -broken
+                return Err(errors.Garbled)
             case _:
                 pass
         state = next.state.clone()
-    return -broken
+    return Err(errors.Garbled)
 
 const partSize = 65536  # how much is read at once
 
-impl close(mut lines: List[Line], at: int) -> int:
-    code = lines[at].close()
+impl close(mut lines: List[Line], at: int) -> Result[errors.Fine, errors.Problem]:
+    told = lines[at].close()
     end = lines.pop()
     if at < len(lines):
         lines[at] = end
-    return code
+    return told

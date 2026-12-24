@@ -1,21 +1,14 @@
 use std.encoding.binary
 use std.strings
 
-fn withSlice(rest: Answer, part: Bytes, add: bool) -> Answer:
-    match rest:
-        case Found(more):
-            return Found(([part] + more) if add else more)
-        case _:
-            return Bad
+fn withSlice(rest: Result[List[Bytes], Problem], part: Bytes, add: bool) -> Result[List[Bytes], Problem]:
+    more = try rest
+    return Ok(([part] + more) if add else more)
 
-fn joined(found: List[Bytes], rest: Answer) -> Answer:
-    match rest:
-        case Found(more):
-            return Found(found + more)
-        case _:
-            return Bad
+fn joined(found: List[Bytes], rest: Result[List[Bytes], Problem]) -> Result[List[Bytes], Problem]:
+    return Ok(found + try rest)
 
-proof joinStep(found: List[Bytes], part: Bytes, rest: Answer, add: bool):
+proof joinStep(found: List[Bytes], part: Bytes, rest: Result[List[Bytes], Problem], add: bool):
     ensure joined(found, withSlice(rest, part, add)) == joined((found + [part]) if add else found, rest)
     pass
 
@@ -67,9 +60,9 @@ impl nameBytes(name: Bytes) -> Bytes:
     out.push(0)
     return out
 
-impl question(id: int, name: Bytes, kind: Kind) -> Question:
+impl question(id: int, name: Bytes, kind: Kind) -> Option[Bytes]:
     if not isName(name):
-        return NoName
+        return None
     nb = nameBytes(name)
     mut out: Bytes = []
     out.reserve(len(nb) + 14)
@@ -81,38 +74,39 @@ impl question(id: int, name: Bytes, kind: Kind) -> Question:
     out.push(numberOf(kind))
     out.push(0)
     out.push(1)
-    return Ask(out)
+    return Some(out)
 
-impl nameEnd(s: Bytes, at: int) -> int:
+impl nameEnd(s: Bytes, at: int) -> Option[int]:
     mut i = at
     while i >= 0 and i < len(s) and s[i] > 0 and s[i] < 64:
         invariant nameEnd(s, at) == nameEnd(s, i)
         decreases len(s) - i
         i = i + s[i] + 1
     if i < 0 or i >= len(s):
-        return -1
+        return None
     if s[i] <= 0:
-        return i + 1
+        return Some(i + 1)
     if s[i] >= 192:
         if i + 2 <= len(s):
-            return i + 2
-        return -1
-    return -1
+            return Some(i + 2)
+        return None
+    return None
 
-impl records(s: Bytes, at: int, count: int, kind: Kind) -> Answer:
+impl records(s: Bytes, at: int, count: int, kind: Kind) -> Result[List[Bytes], Problem]:
     mut pos = at
     mut left = count
     mut found: List[Bytes] = []
     while left > 0:
         invariant records(s, at, count, kind) == joined(found, records(s, pos, left, kind))
         decreases left
-        end = nameEnd(s, pos)
+        ends = nameEnd(s, pos)
         total = len(s)
-        if end < 0 or total - end < 10:
-            return Bad
+        if ends is None or total - ends.value < 10:
+            return Err(Bad)
+        end = ends.value
         more = binary.big16(s, end + 8)
         if more > total - (end + 10):
-            return Bad
+            return Err(Bad)
         next = end + 10 + more
         good = binary.big16(s, end) == numberOf(kind) and binary.big16(s, end + 2) == 1 and more == sizeOf(kind)
         assert good == (binary.big16(s, end) == numberOf(kind) and binary.big16(s, end + 2) == 1 and next == end + 10 + sizeOf(kind))
@@ -131,23 +125,23 @@ impl records(s: Bytes, at: int, count: int, kind: Kind) -> Answer:
                 joinStep(beforeFound, slice, rest, false)
         pos = next
         left -= 1
-    return Found(found)
+    return Ok(found)
 
-impl answer(asked: Bytes, reply: Bytes, kind: Kind) -> Answer:
+impl answer(asked: Bytes, reply: Bytes, kind: Kind) -> Result[List[Bytes], Problem]:
     if len(reply) < len(asked):
-        return Bad
+        return Err(Bad)
     if reply[:2] != asked[:2]:
-        return Bad
+        return Err(Bad)
     if reply[2] < 128:
-        return Bad
+        return Err(Bad)
     if reply[4:6] != asked[4:6]:
-        return Bad
+        return Err(Bad)
     if reply[12:len(asked)] != asked[12:]:
-        return Bad
+        return Err(Bad)
     if reply[2] // 2 % 2 == 1:
-        return Cut
+        return Err(Cut)
     if reply[3] % 16 == 3:
-        return Unknown
+        return Err(Unknown)
     if reply[3] % 16 != 0:
-        return Bad
+        return Err(Bad)
     return records(reply, len(asked), binary.big16(reply, 6), kind)

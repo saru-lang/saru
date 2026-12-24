@@ -92,7 +92,7 @@ fn files() -> int:
     mut long: Bytes = []
     for i in range(300):
         long.push(97)
-    same(mut c, sizeOf(syscall.ended(long)), -63)
+    same(mut c, sizeOf(syscall.ended(long).value), -63)
     directory = syscall.openTo("d\0", 0, 0)
     mut names: Bytes = []
     names.reserve(8192)

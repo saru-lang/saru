@@ -5,7 +5,6 @@
 use std.encoding.binary
 
 type Item(kind: int, whole: Bytes, body: Bytes)  # whole is the item with its kind and length
-type Items = All(items: List[Item]) | Broken
 
 const numberKind = 0x02
 const bitsKind = 0x03
@@ -14,51 +13,47 @@ const nameKind = 0x06  # an object identifier
 const rowKind = 0x30  # a sequence of items
 const setKind = 0x31
 
-# How many bytes say the length of the item that begins at at, or 0 if they are
-# wrong. A length below 128 is one byte. Otherwise the first byte says how many
-# follow, which must be as few as possible.
-private fn width(s: Bytes, at: int) -> n: int:
-    ensure n == 0 or 1 <= n <= 4 and at + 1 + n <= len(s)
+# How many bytes say the length of the item that begins at at. A length below
+# 128 is one byte. Otherwise the first byte says how many follow, which must be
+# as few as possible.
+private fn width(s: Bytes, at: int) -> n: Option[int]:
+    ensure n is None or 1 <= n.value <= 4 and at + 1 + n.value <= len(s)
     if at < 0 or at + 2 > len(s):
-        return 0
+        return None
     if s[at + 1] < 128:
-        return 1
+        return Some(1)
     count = s[at + 1] - 128
     if count < 1 or count > 3 or at + 2 + count > len(s) or s[at + 2] == 0:
-        return 0
-    return 0 if count == 1 and s[at + 2] < 128 else 1 + count
+        return None
+    return None if count == 1 and s[at + 2] < 128 else Some(1 + count)
 
-private fn length(s: Bytes, at: int) -> int:
-    return s[at + 1] if width(s, at) == 1 else binary.big(s, at + 2, width(s, at) - 1)
+# The length that these bytes say.
+private fn length(s: Bytes, at: int, width: int) -> int:
+    return s[at + 1] if width == 1 else binary.big(s, at + 2, width - 1)
 
-# Where the item that begins at at ends, or -1.
-private fn itemEnd(s: Bytes, at: int) -> end: int:
-    ensure end == -1 or at + 2 <= end <= len(s)
-    if width(s, at) == 0 or length(s, at) < 0:
-        return -1
-    end = at + 1 + width(s, at) + length(s, at)
-    return end if end <= len(s) else -1
+# Where the item that begins at at ends.
+private fn itemEnd(s: Bytes, at: int) -> end: Option[int]:
+    ensure end is None or at + 2 <= end.value <= len(s)
+    n = try width(s, at)
+    if length(s, at, n) < 0:
+        return None
+    end = at + 1 + n + length(s, at, n)
+    return Some(end) if end <= len(s) else None
 
-private fn itemsFrom(s: Bytes, at: int) -> Items:
+private fn itemsFrom(s: Bytes, at: int) -> Option[List[Item]]:
     decreases len(s) - at
     if at >= len(s):
-        return All([])
-    end = itemEnd(s, at)
-    if end < 0:
-        return Broken
-    match itemsFrom(s, end):
-        case All(more):
-            return All([Item(s[at], s[at:end], s[at + 1 + width(s, at):end])] + more)
-        case Broken:
-            return Broken
+        return Some([])
+    end = try itemEnd(s, at)
+    more = try itemsFrom(s, end)
+    return Some([Item(s[at], s[at:end], s[at + 1 + try width(s, at):end])] + more)
 
-# The items that s consists of.
-fn items(s: Bytes) -> Items:
+# The items that s consists of. None if it is not made of whole items.
+fn items(s: Bytes) -> Option[List[Item]]:
     return itemsFrom(s, 0)
 
 # The items within the only item of s, which must be of a certain kind.
-fn within(s: Bytes, kind: int) -> Items:
-    end = itemEnd(s, 0)
-    if end != len(s) or s[0] != kind:
-        return Broken
-    return items(s[1 + width(s, 0):])
+fn within(s: Bytes, kind: int) -> Option[List[Item]]:
+    if itemEnd(s, 0) != Some(len(s)) or s[0] != kind:
+        return None
+    return items(s[1 + try width(s, 0):])

@@ -1543,7 +1543,7 @@ func (l *lowering) runtime(sym string, results int, args ...*Value) []*Value {
 }
 
 // service runs a program that goes on. Its arguments are where to listen and
-// the path of a log, and f returns only with the number of an error.
+// the path of a log, and f gives the code to end with.
 func (c *compiler) service(f *core.Fn) {
 	l, regs := c.start("main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
@@ -1560,10 +1560,7 @@ func (c *compiler) service(f *core.Fn) {
 	place, path := l.load(8, regs[1], 8, state), l.load(8, regs[1], 16, state)
 	l.graph.sites[f.Name] = 2
 	result, _ := l.invoke(f, [][]*Value{{place, l.runtime("length", 2, place)[1]}, {path, l.runtime("length", 2, path)[1]}})
-	l.text(l.runtime, "the service ended with error ")
-	l.runtime("print", 0, l.op(Sub, l.num(0), result[0]))
-	l.text(l.runtime, "\n")
-	l.runtime("exit", 0, l.num(ExitService))
+	l.runtime("exit", 0, result[0])
 	l.cur.Out = nil
 }
 
@@ -1759,13 +1756,13 @@ func (c *compiler) main(f *core.Fn) {
 	l.cur.Out = nil
 }
 
-// Codes that a program ends with when it cannot do its work.
+// Codes that a program ends with when it cannot do its work. The library takes 6,
+// for a service that cannot listen or keep its log.
 const (
 	ExitBadArguments = 2
 	ExitPrecondition = 3
 	ExitNoMemory     = 4
 	ExitNoStack      = 5
-	ExitService      = 6
 	ExitLeak         = 9
 )
 

@@ -64,37 +64,35 @@ private fn valueFirst(s: Bytes, base: int, n: int) -> int:
         return 0
     return valueFirst(s, base, n - 1) * base + worth(s[n - 1])
 
-type Parsed = Int(n: int) | Bad | TooLarge
+type Problem = NotNumber | TooLarge
 
 # The number that s writes, with an optional sign ahead.
-fn parseInt(s: Bytes, base: int) -> Parsed:
+fn parseInt(s: Bytes, base: int) -> Result[int, Problem]:
     require 2 <= base <= 36
     signed = len(s) > 0 and (s[0] == '-' or s[0] == '+')
     plain = s[1:] if signed else s
     if len(plain) == 0 or not all(worth(c) < base for c in plain):
-        return Bad
+        return Err(NotNumber)
     n = valueFirst(plain, base, len(plain))
     if signed and s[0] == '-':
-        return Int(-n) if n <= 0x8000000000000000 else TooLarge
-    return Int(n) if n <= 0x7fffffffffffffff else TooLarge
+        return Ok(-n) if n <= 0x8000000000000000 else Err(TooLarge)
+    return Ok(n) if n <= 0x7fffffffffffffff else Err(TooLarge)
 
 law parseReadsFormat(n: int, base: int):
     require 2 <= base <= 36 and -0x8000000000000000 <= n <= 0x7fffffffffffffff
-    ensure parseInt(formatInt(n, base), base) == Int(n)
+    ensure parseInt(formatInt(n, base), base) == Ok(n)
 
 # Yes and no
 
 fn formatBool(b: bool) -> Bytes:
     return "true" if b else "false"
 
-type Truth = Known(b: bool) | Unknown
-
-fn parseBool(s: Bytes) -> Truth:
+fn parseBool(s: Bytes) -> Option[bool]:
     if s in ["1", "t", "T", "true", "True", "TRUE"]:
-        return Known(true)
+        return Some(true)
     if s in ["0", "f", "F", "false", "False", "FALSE"]:
-        return Known(false)
-    return Unknown
+        return Some(false)
+    return None
 
 # Text in quotes, as it stands in a program. Bytes from 0x80 on, which belong
 # to letters outside of ASCII, stay as they are.
@@ -124,19 +122,17 @@ fn quote(s: Bytes) -> Bytes:
     require all(0 <= c < 256 for c in s) and len(s) < 0x10000000000000
     return "\"" + quotedFirst(s, len(s)) + "\""
 
-type Unquoted = Text(s: Bytes) | NotQuoted
-
 # Reads s from i on up to the quote that ends it, which has to be the last byte.
-private fn unquotedFrom(s: Bytes, i: int, done: Bytes) -> Unquoted:
+private fn unquotedFrom(s: Bytes, i: int, done: Bytes) -> Option[Bytes]:
     decreases len(s) - i
     if i < 1 or i >= len(s) or s[i] == '\n':
-        return NotQuoted
+        return None
     if s[i] == '"':
-        return Text(done) if i == len(s) - 1 else NotQuoted
+        return Some(done) if i == len(s) - 1 else None
     if s[i] != '\\':
         return unquotedFrom(s, i + 1, done + [s[i]])
     if i + 1 >= len(s):
-        return NotQuoted
+        return None
     c = s[i + 1]
     if c == '"' or c == '\\':
         return unquotedFrom(s, i + 2, done + [c])
@@ -147,15 +143,15 @@ private fn unquotedFrom(s: Bytes, i: int, done: Bytes) -> Unquoted:
     if c == 't':
         return unquotedFrom(s, i + 2, done + ['\t'])
     if c != 'x' or i + 3 >= len(s) or worth(s[i + 2]) >= 16 or worth(s[i + 3]) >= 16:
-        return NotQuoted
+        return None
     return unquotedFrom(s, i + 4, done + [worth(s[i + 2]) * 16 + worth(s[i + 3])])
 
-fn unquote(s: Bytes) -> Unquoted:
-    return unquotedFrom(s, 1, "") if len(s) >= 2 and s[0] == '"' else NotQuoted
+fn unquote(s: Bytes) -> Option[Bytes]:
+    return unquotedFrom(s, 1, "") if len(s) >= 2 and s[0] == '"' else None
 
 law unquoteReadsQuote(s: Bytes):
     require all(0 <= c < 256 for c in s) and len(s) < 0x10000000000000
-    ensure unquote(quote(s)) == Text(s)
+    ensure unquote(quote(s)) == Some(s)
 
 fn appendInt(mut out: Bytes, n: int):
     ensure out == old(out) + intText(n)

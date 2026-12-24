@@ -25,15 +25,15 @@ private fn plainEnd(s: Bytes, i: int, separator: int) -> e: int:
         return i
     return plainEnd(s, i + 1, separator)
 
-# Where the quote is that ends a field which goes on at i, or -1.
-private fn closing(s: Bytes, i: int) -> e: int:
+# Where the quote is that ends a field which goes on at i.
+private fn closing(s: Bytes, i: int) -> e: Option[int]:
     decreases len(s) - i
-    ensure e == -1 or i <= e < len(s)
+    ensure e is None or i <= e.value < len(s)
     if i >= len(s):
-        return -1
+        return None
     if s[i] != '"':
         return closing(s, i + 1)
-    return closing(s, i + 2) if i + 1 < len(s) and s[i + 1] == '"' else i
+    return closing(s, i + 2) if i + 1 < len(s) and s[i + 1] == '"' else Some(i)
 
 # With one quote for every two.
 private fn undoubled(s: Bytes) -> Bytes:
@@ -44,31 +44,31 @@ private fn undoubled(s: Bytes) -> Bytes:
         return ['"'] + undoubled(s[2:])
     return [s[0]] + undoubled(s[1:])
 
-# Bad tells where the field starts that has a quote in the wrong place.
-type Table = Rows(rows: List[List[Bytes]]) | Bad(at: int)
+# at is where the field starts that has a quote in the wrong place.
+type SyntaxError(at: int)
 
 # Reads on from i, where a field or a row starts. row has the fields before it.
-fn table(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes]) -> Table:
+fn table(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes]) -> Result[List[List[Bytes]], SyntaxError]:
     decreases len(s) - i
     if row == [] and i >= len(s):
-        return Rows(rows)
+        return Ok(rows)
     if row == [] and breakAt(s, i) > 0:
         return table(s, separator, i + breakAt(s, i), rows, [])
     quoted = i < len(s) and s[i] == '"'
-    e = closing(s, i + 1) if quoted else plainEnd(s, i, separator)
-    if e == -1 or not quoted and '"' in s[i:e]:
-        return Bad(i)
+    if closing(s, i + 1) is None if quoted else '"' in s[i:plainEnd(s, i, separator)]:
+        return Err(SyntaxError(i))
+    e = closing(s, i + 1).value if quoted else plainEnd(s, i, separator)
     now = row + [undoubled(s[i + 1:e]) if quoted else s[i:e]]
     next = e + 1 if quoted else e
     if next >= len(s):
-        return Rows(rows + [now])
+        return Ok(rows + [now])
     if s[next] == separator:
         return table(s, separator, next + 1, rows, now)
     if breakAt(s, next) == 0:
-        return Bad(i)
+        return Err(SyntaxError(i))
     return table(s, separator, next + breakAt(s, next), rows + [now], [])
 
-fn read(s: Bytes, separator: int) -> Table:
+fn read(s: Bytes, separator: int) -> Result[List[List[Bytes]], SyntaxError]:
     require isSeparator(separator)
     return table(s, separator, 0, [], [])
 
@@ -109,4 +109,4 @@ fn write(rows: List[List[Bytes]], separator: int) -> Bytes:
 
 law comesBack(rows: List[List[Bytes]], separator: int):
     require isSeparator(separator) and all(len(row) > 0 for row in rows)
-    ensure read(write(rows, separator), separator) == Rows(rows)
+    ensure read(write(rows, separator), separator) == Ok(rows)

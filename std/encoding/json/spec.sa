@@ -13,11 +13,11 @@ type Value = Null | Bool(value: bool) | Number(digits: Bytes) | Text(value: Byte
     | Array(items: List[Value]) | Object(members: List[Member])
 type Member(name: Bytes, value: Value)
 
-type Read = Good(value: Value) | Bad(at: int)  # at is where it goes wrong
+type SyntaxError(at: int)  # at is where a text goes wrong
 
-# The character at i, or -1 outside the text.
-private fn char(s: Bytes, i: int) -> int:
-    return s[i] if 0 <= i < len(s) else -1
+# The character at i, if that is within the text.
+private fn char(s: Bytes, i: int) -> Option[int]:
+    return Some(s[i]) if 0 <= i < len(s) else None
 
 private fn isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
@@ -25,59 +25,55 @@ private fn isSpace(c: int) -> bool:
 private fn afterSpaces(s: Bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
-    return afterSpaces(s, at + 1) if isSpace(char(s, at)) else at
+    return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
 
-# Numbers. Each def gives the place after what it reads, or -1.
+# Numbers. Each fn gives the place after what it reads.
 
 private fn afterDigits(s: Bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
     require 0 <= at and at <= len(s)
-    return afterDigits(s, at + 1) if strconv.isDigit(char(s, at)) else at
+    return afterDigits(s, at + 1) if at < len(s) and strconv.isDigit(s[at]) else at
 
-private fn afterInteger(s: Bytes, at: int) -> end: int:
-    ensure end == -1 or end > at
+private fn afterInteger(s: Bytes, at: int) -> end: Option[int]:
+    ensure end is None or end.value > at
     require 0 <= at and at <= len(s)
-    if char(s, at) == '0':
-        return at + 1
+    if char(s, at) == Some('0'):
+        return Some(at + 1)
     end = afterDigits(s, at)
-    return end if end > at else -1
+    return Some(end) if end > at else None
 
-private fn afterFraction(s: Bytes, at: int) -> end: int:
-    ensure end == -1 or end >= at
+private fn afterFraction(s: Bytes, at: int) -> end: Option[int]:
+    ensure end is None or end.value >= at
     require 0 <= at and at <= len(s)
-    if char(s, at) != '.':
-        return at
+    if char(s, at) != Some('.'):
+        return Some(at)
     end = afterDigits(s, at + 1)
-    return end if end > at + 1 else -1
+    return Some(end) if end > at + 1 else None
 
-private fn afterExponent(s: Bytes, at: int) -> end: int:
-    ensure end == -1 or end >= at
+private fn afterExponent(s: Bytes, at: int) -> end: Option[int]:
+    ensure end is None or end.value >= at
     require 0 <= at and at <= len(s)
-    if char(s, at) != 'e' and char(s, at) != 'E':
-        return at
-    start = at + 2 if char(s, at + 1) == '+' or char(s, at + 1) == '-' else at + 1
+    if char(s, at) != Some('e') and char(s, at) != Some('E'):
+        return Some(at)
+    start = at + 2 if char(s, at + 1) == Some('+') or char(s, at + 1) == Some('-') else at + 1
     end = afterDigits(s, start)
-    return end if end > start else -1
+    return Some(end) if end > start else None
 
-private fn afterNumber(s: Bytes, at: int) -> end: int:
-    ensure end == -1 or end > at
+private fn afterNumber(s: Bytes, at: int) -> end: Option[int]:
+    ensure end is None or end.value > at
     require 0 <= at and at <= len(s)
-    whole = afterInteger(s, at + 1 if char(s, at) == '-' else at)
-    if whole == -1:
-        return -1
-    part = afterFraction(s, whole)
-    return -1 if part == -1 else afterExponent(s, part)
+    whole = try afterInteger(s, at + 1 if char(s, at) == Some('-') else at)
+    return afterExponent(s, try afterFraction(s, whole))
 
 # Strings
 
-# What four hexadecimal digits at a place say, or -1.
-private fn unit(s: Bytes, at: int) -> n: int:
-    ensure -1 <= n < 65536
+# What four hexadecimal digits at a place say.
+private fn unit(s: Bytes, at: int) -> n: Option[int]:
+    ensure n is None or 0 <= n.value < 65536
     require 0 <= at
-    if not all(hex.value(char(s, at + k)) >= 0 for k in range(4)):
-        return -1
-    return hex.value(char(s, at)) * 4096 + hex.value(char(s, at + 1)) * 256 + hex.value(char(s, at + 2)) * 16 + hex.value(char(s, at + 3))
+    return Some(try hex.value(try char(s, at)) * 4096 + try hex.value(try char(s, at + 1)) * 256
+        + try hex.value(try char(s, at + 2)) * 16 + try hex.value(try char(s, at + 3)))
 
 private fn utf8(c: int) -> Bytes:
     require 0 <= c and c <= 0x10ffff
@@ -89,86 +85,79 @@ private fn utf8(c: int) -> Bytes:
         return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
     return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
 
-# What one character of a string means and how long it is written, or a length
-# of 0 if it is wrong. s[at] is not the end of the string.
+# What one character of a string means and how long it is written. s[at] is not
+# the end of the string.
 private type Piece(means: Bytes, length: int)
 
-private fn escaped(s: Bytes, at: int) -> p: Piece:
-    ensure 0 <= p.length <= 12
-    c = char(s, at + 1)
+private fn escaped(s: Bytes, at: int) -> p: Option[Piece]:
+    ensure p is None or 0 < p.value.length <= 12
+    c = try char(s, at + 1)
     if c == '"' or c == '\\' or c == '/':
-        return Piece([c], 2)
+        return Some(Piece([c], 2))
     if c == 'b':
-        return Piece([8], 2)
+        return Some(Piece([8], 2))
     if c == 'f':
-        return Piece([12], 2)
+        return Some(Piece([12], 2))
     if c == 'n':
-        return Piece([10], 2)
+        return Some(Piece([10], 2))
     if c == 'r':
-        return Piece([13], 2)
+        return Some(Piece([13], 2))
     if c == 't':
-        return Piece([9], 2)
-    if c != 'u' or unit(s, at + 2) < 0:
-        return Piece("", 0)
-    high = unit(s, at + 2)
-    low = unit(s, at + 8) if char(s, at + 6) == '\\' and char(s, at + 7) == 'u' else -1
+        return Some(Piece([9], 2))
+    if c != 'u':
+        return None
+    high = try unit(s, at + 2)
     # Two halves make a character beyond 0xffff. A half alone has no meaning, and
     # U+FFFD stands for it.
-    if 0xd800 <= high < 0xdc00 and 0xdc00 <= low < 0xe000:
-        return Piece(utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00), 12)
-    return Piece(utf8(0xfffd if 0xd800 <= high < 0xe000 else high), 6)
+    if 0xd800 <= high < 0xdc00 and char(s, at + 6) == Some('\\') and char(s, at + 7) == Some('u'):
+        match unit(s, at + 8):
+            case Some(low):
+                if 0xdc00 <= low < 0xe000:
+                    return Some(Piece(utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00), 12))
+            case None:
+                pass
+    return Some(Piece(utf8(0xfffd if 0xd800 <= high < 0xe000 else high), 6))
 
-private fn piece(s: Bytes, at: int) -> p: Piece:
-    ensure 0 <= p.length <= 12
-    c = char(s, at)
+private fn piece(s: Bytes, at: int) -> p: Option[Piece]:
+    ensure p is None or 0 < p.value.length <= 12
+    c = try char(s, at)
     if c < ' ':
-        return Piece("", 0)
-    return escaped(s, at) if c == '\\' else Piece([c], 1)
+        return None
+    return escaped(s, at) if c == '\\' else Some(Piece([c], 1))
 
-private type Quoted = Is(value: Bytes, end: int) | Wrong(at: int)
-
-private fn goesOn(q: Quoted, at: int) -> bool:
-    match q:
-        case Is(value, end):
-            return end > at
-        case Wrong(where):
-            return true
+private type Quoted(value: Bytes, end: int)
 
 # The rest of a string from at on, with its closing quote.
-private fn quoted(s: Bytes, at: int, done: Bytes) -> q: Quoted:
+private fn quoted(s: Bytes, at: int, done: Bytes) -> q: Result[Quoted, SyntaxError]:
     decreases len(s) - at
-    ensure goesOn(q, at)
+    ensure q is Err or q.value.end > at
     if at < 0 or at >= len(s):
-        return Wrong(at)
+        return Err(SyntaxError(at))
     if s[at] == '"':
-        return Is(done, at + 1)
-    p = piece(s, at)
-    if p.length == 0:
-        return Wrong(at)
-    return quoted(s, at + p.length, done + p.means)
+        return Ok(Quoted(done, at + 1))
+    match piece(s, at):
+        case Some(p):
+            return quoted(s, at + p.length, done + p.means)
+        case None:
+            return Err(SyntaxError(at))
 
 # Values
 
-private type Found = Some(value: Value, end: int) | Nothing(at: int)
+private type Found(value: Value, end: int)
 
-private fn moves(f: Found, at: int) -> bool:
-    match f:
-        case Some(value, end):
-            return end > at
-        case Nothing(where):
-            return true
-
-private fn word(s: Bytes, at: int, name: Bytes, value: Value) -> f: Found:
-    ensure len(name) == 0 or moves(f, at)
+private fn word(s: Bytes, at: int, name: Bytes, value: Value) -> f: Result[Found, SyntaxError]:
+    ensure len(name) == 0 or f is Err or f.value.end > at
     require 0 <= at and at <= len(s)
-    return Some(value, at + len(name)) if s[at:at + len(name)] == name else Nothing(at)
+    return Ok(Found(value, at + len(name))) if s[at:at + len(name)] == name else Err(SyntaxError(at))
 
-private fn valueAt(s: Bytes, start: int, depth: int) -> r: Found:
+private fn valueAt(s: Bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
     decreases len(s) - start, 1
-    ensure moves(r, start)
+    ensure r is Err or r.value.end > start
     require 0 <= start and start <= len(s) and 0 <= depth
     at = afterSpaces(s, start)
-    c = char(s, at)
+    if at >= len(s):
+        return Err(SyntaxError(at))
+    c = s[at]
     if c == 'n':
         return word(s, at, "null", Null)
     if c == 't':
@@ -176,70 +165,58 @@ private fn valueAt(s: Bytes, start: int, depth: int) -> r: Found:
     if c == 'f':
         return word(s, at, "false", Bool(false))
     if c == '"':
-        match quoted(s, at + 1, ""):
-            case Is(value, end):
-                return Some(Text(value), end)
-            case Wrong(where):
-                return Nothing(where)
+        q = try quoted(s, at + 1, "")
+        return Ok(Found(Text(q.value), q.end))
     if c == '[':
         if depth <= 0:
-            return Nothing(at)
+            return Err(SyntaxError(at))
         first = afterSpaces(s, at + 1)
-        if char(s, first) == ']':
-            return Some(Array([]), first + 1)
+        if char(s, first) == Some(']'):
+            return Ok(Found(Array([]), first + 1))
         return itemsAt(s, at + 1, depth - 1, [])
     if c == '{':
         if depth <= 0:
-            return Nothing(at)
+            return Err(SyntaxError(at))
         first = afterSpaces(s, at + 1)
-        if char(s, first) == '}':
-            return Some(Object([]), first + 1)
+        if char(s, first) == Some('}'):
+            return Ok(Found(Object([]), first + 1))
         return membersAt(s, at + 1, depth - 1, [])
-    end = afterNumber(s, at)
-    return Nothing(at) if end == -1 else Some(Number(s[at:end]), end)
+    match afterNumber(s, at):
+        case Some(end):
+            return Ok(Found(Number(s[at:end]), end))
+        case None:
+            return Err(SyntaxError(at))
 
-private fn itemsAt(s: Bytes, at: int, depth: int, done: List[Value]) -> r: Found:
+private fn itemsAt(s: Bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found, SyntaxError]:
     decreases len(s) - at, 2
-    ensure moves(r, at)
-    match valueAt(s, at, depth):
-        case Nothing(where):
-            return Nothing(where)
-        case Some(value, end):
-            next = afterSpaces(s, end)
-            if char(s, next) == ',':
-                return itemsAt(s, next + 1, depth, done + [value])
-            return Some(Array(done + [value]), next + 1) if char(s, next) == ']' else Nothing(next)
+    ensure r is Err or r.value.end > at
+    item = try valueAt(s, at, depth)
+    next = afterSpaces(s, item.end)
+    if char(s, next) == Some(','):
+        return itemsAt(s, next + 1, depth, done + [item.value])
+    return Ok(Found(Array(done + [item.value]), next + 1)) if char(s, next) == Some(']') else Err(SyntaxError(next))
 
-private fn membersAt(s: Bytes, start: int, depth: int, done: List[Member]) -> r: Found:
+private fn membersAt(s: Bytes, start: int, depth: int, done: List[Member]) -> r: Result[Found, SyntaxError]:
     decreases len(s) - start, 2
-    ensure moves(r, start)
+    ensure r is Err or r.value.end > start
     at = afterSpaces(s, start)
-    if char(s, at) != '"':
-        return Nothing(at)
-    match quoted(s, at + 1, ""):
-        case Wrong(where):
-            return Nothing(where)
-        case Is(name, quote):
-            colon = afterSpaces(s, quote)
-            if char(s, colon) != ':':
-                return Nothing(colon)
-            match valueAt(s, colon + 1, depth):
-                case Nothing(where):
-                    return Nothing(where)
-                case Some(value, end):
-                    next = afterSpaces(s, end)
-                    if char(s, next) == ',':
-                        return membersAt(s, next + 1, depth, done + [Member(name, value)])
-                    return Some(Object(done + [Member(name, value)]), next + 1) if char(s, next) == '}' else Nothing(next)
+    if char(s, at) != Some('"'):
+        return Err(SyntaxError(at))
+    name = try quoted(s, at + 1, "")
+    colon = afterSpaces(s, name.end)
+    if char(s, colon) != Some(':'):
+        return Err(SyntaxError(colon))
+    item = try valueAt(s, colon + 1, depth)
+    next = afterSpaces(s, item.end)
+    if char(s, next) == Some(','):
+        return membersAt(s, next + 1, depth, done + [Member(name.value, item.value)])
+    return Ok(Found(Object(done + [Member(name.value, item.value)]), next + 1)) if char(s, next) == Some('}') else Err(SyntaxError(next))
 
 # A text is one value with nothing but spaces around it.
-fn read(s: Bytes) -> Read:
-    match valueAt(s, 0, deepest):
-        case Nothing(at):
-            return Bad(at)
-        case Some(value, end):
-            rest = afterSpaces(s, end)
-            return Good(value) if rest >= len(s) else Bad(rest)
+fn read(s: Bytes) -> Result[Value, SyntaxError]:
+    found = try valueAt(s, 0, deepest)
+    rest = afterSpaces(s, found.end)
+    return Ok(found.value) if rest >= len(s) else Err(SyntaxError(rest))
 
 # The first member of an object with a name, or Null.
 private fn memberFrom(members: List[Member], name: Bytes, i: int) -> Value:
@@ -321,7 +298,7 @@ fn isSound(v: Value, depth: int) -> bool:
     decreases size(v)
     match v:
         case Number(digits):
-            return len(digits) > 0 and afterNumber(digits, 0) == len(digits)
+            return len(digits) > 0 and afterNumber(digits, 0) == Some(len(digits))
         case Text(value):
             return isText(value)
         case Array(items):
@@ -333,4 +310,4 @@ fn isSound(v: Value, depth: int) -> bool:
 
 law comesBack(v: Value):
     require isSound(v, deepest)
-    ensure read(written(v)) == Good(v)
+    ensure read(written(v)) == Ok(v)

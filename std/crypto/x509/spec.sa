@@ -18,17 +18,16 @@ type Signing = ByRsa(digest: int) | ByEc(digest: int) | ByOther
 
 # signed is the part that the signature is for. The names of the issuer and the
 # subject are compared but not read. Times are in seconds since 1970. depth is
-# how many authorities may stand between this one and the last certificate, or
-# -1 if that is not limited.
-type Cert(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, subject: Bytes, since: int, until: int, key: Key, hosts: List[Bytes], isAuthority: bool, depth: int, mayCertify: bool, maySign: bool, mayServe: bool, hasUnknown: bool)
-type Read = Good(cert: Cert) | Bad
+# how many authorities may stand between this one and the last certificate, if
+# that is limited.
+type Cert(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, subject: Bytes, since: int, until: int, key: Key, hosts: List[Bytes], isAuthority: bool, depth: Option[int], mayCertify: bool, maySign: bool, mayServe: bool, hasUnknown: bool)
 
 # The items within an item of this kind, or none if it is no such item.
 private fn parts(s: Bytes, kind: int) -> List[asn1.Item]:
     match asn1.within(s, kind):
-        case All(items):
+        case Some(items):
             return items
-        case Broken:
+        case None:
             return []
 
 # Days since 1970 in the calendar of today. A year is counted from March on, so
@@ -46,20 +45,20 @@ private fn pair(s: Bytes, at: int) -> int:
     return 10 * (s[at] - '0') + s[at + 1] - '0'
 
 # The time that YYMMDDHHMMSSZ says, where the years are 1950 to 2049, or
-# YYYYMMDDHHMMSSZ. It is -1 if it is wrong or before 1970.
-private fn seconds(t: asn1.Item) -> int:
+# YYYYMMDDHHMMSSZ, unless it is wrong or before 1970.
+private fn seconds(t: asn1.Item) -> Option[int]:
     s = t.body
     at = 2 if t.kind == 0x17 else 4
     if t.kind != 0x17 and t.kind != 0x18 or len(s) != at + 11 or s[at + 10] != 'Z' or not strconv.isNumber(s[:at + 10]):
-        return -1
+        return None
     year = pair(s, 0) * 100 + pair(s, 2) if at == 4 else pair(s, 0) + (1900 if pair(s, 0) >= 50 else 2000)
     month = pair(s, at)
     day = pair(s, at + 2)
     if year < 1970 or not 1 <= month <= 12 or not 1 <= day <= 31:
-        return -1
+        return None
     if pair(s, at + 4) > 23 or pair(s, at + 6) > 59 or pair(s, at + 8) > 59:
-        return -1
-    return 86400 * days(year, month, day) + 3600 * pair(s, at + 4) + 60 * pair(s, at + 6) + pair(s, at + 8)
+        return None
+    return Some(86400 * days(year, month, day) + 3600 * pair(s, at + 4) + 60 * pair(s, at + 6) + pair(s, at + 8))
 
 # Names of algorithms and curves.
 private const rsaKey = "\x2a\x86\x48\x86\xf7\x0d\x01\x01"  # ends with 1 for a key
@@ -129,27 +128,41 @@ private const limitsName = "\x55\x1d\x1e"
 private const policiesName = "\x55\x1d\x20"
 private const purposesName = "\x55\x1d\x25"
 
-# The value of the first extension with this name from i on, or "".
-private fn valueOf(listOf: List[Extension], name: Bytes, i: int) -> Bytes:
+# The value of the first extension with this name from i on.
+private fn valueOf(listOf: List[Extension], name: Bytes, i: int) -> Option[Bytes]:
     decreases len(listOf) - i
     if i < 0 or i >= len(listOf):
-        return ""
-    return listOf[i].value if listOf[i].name == name else valueOf(listOf, name, i + 1)
+        return None
+    return Some(listOf[i].value) if listOf[i].name == name else valueOf(listOf, name, i + 1)
 
 # Without the extension a key may be used for all. Otherwise the first byte of
 # its bits says for what.
-private fn allows(usage: Bytes, useOf: int) -> bool:
-    if usage == "":
-        return true
-    match asn1.items(usage):
-        case Broken:
-            return false
-        case All(p):
-            return len(p) == 1 and p[0].kind == asn1.bitsKind and len(p[0].body) >= 2 and p[0].body[1] & useOf != 0
+private fn allows(es: List[Extension], useOf: int) -> bool:
+    match valueOf(es, usageName, 0):
+        case None:
+            return true
+        case Some(usage):
+            match asn1.items(usage):
+                case None:
+                    return false
+                case Some(p):
+                    return len(p) == 1 and p[0].kind == asn1.bitsKind and len(p[0].body) >= 2 and p[0].body[1] & useOf != 0
 
-private fn allowsServing(purposes: Bytes) -> bool:
-    return purposes == "" or any(p.kind == asn1.nameKind and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00")
-        for p in parts(purposes, asn1.rowKind))
+private fn allowsServing(es: List[Extension]) -> bool:
+    match valueOf(es, purposesName, 0):
+        case None:
+            return true
+        case Some(purposes):
+            return any(p.kind == asn1.nameKind and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00")
+                for p in parts(purposes, asn1.rowKind))
+
+# What the extension with this name lists, or [].
+private fn listed(es: List[Extension], name: Bytes) -> List[asn1.Item]:
+    match valueOf(es, name, 0):
+        case None:
+            return []
+        case Some(value):
+            return parts(value, asn1.rowKind)
 
 # What is not understood must not be overlooked if the issuer says so. Limits
 # on the names that an authority may certify are never overlooked.
@@ -173,31 +186,33 @@ fn certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: int, 
     require 0 <= at and len(fields) >= at + 6
     require all(isExtension(e.whole) for e in extensionItems(fields))
     es = [extension(e.whole) for e in extensionItems(fields)]
-    limits = parts(valueOf(es, authorityName, 0), asn1.rowKind)
-    depth = limits[1].body[0] if len(limits) == 2 and limits[1].kind == asn1.numberKind and len(limits[1].body) == 1 else -1
+    limits = listed(es, authorityName)
+    depth = Some(limits[1].body[0]) if len(limits) == 2 and limits[1].kind == asn1.numberKind and len(limits[1].body) == 1 else None
     return Cert(outer[0].whole, signingOf(outer[1].whole), outer[2].body[1:], fields[at + 2].whole, fields[at + 4].whole, since, until,
         keyOf(fields[at + 5].whole),
-        [strings.toLower(h.body) for h in parts(valueOf(es, hostsName, 0), asn1.rowKind) if h.kind == 0x82],
-        isFlag(limits), depth, allows(valueOf(es, usageName, 0), 0x04), allows(valueOf(es, usageName, 0), 0x80),
-        allowsServing(valueOf(es, purposesName, 0)), any(isUnknown(e) for e in es))
+        [strings.toLower(h.body) for h in listed(es, hostsName) if h.kind == 0x82],
+        isFlag(limits), depth, allows(es, 0x04), allows(es, 0x80),
+        allowsServing(es), any(isUnknown(e) for e in es))
 
 # A certificate is what is signed, how, and the signature. What is signed has
 # a version, which the oldest leave out, a number, how it is signed once more,
 # the issuer, two times, the subject, its key, and more that may be left out.
-fn read(s: Bytes) -> Read:
+fn read(s: Bytes) -> Option[Cert]:
     outer = parts(s, asn1.rowKind)
     if len(outer) != 3 or outer[2].kind != asn1.bitsKind or len(outer[2].body) == 0 or outer[2].body[0] != 0:
-        return Bad
+        return None
     fields = parts(outer[0].whole, asn1.rowKind)
     at = 1 if len(fields) > 0 and fields[0].kind == 0xa0 else 0
     if len(fields) < at + 6 or fields[at + 1].whole != outer[1].whole:
-        return Bad
+        return None
     times = parts(fields[at + 3].whole, asn1.rowKind)
-    if len(times) != 2 or seconds(times[0]) < 0 or seconds(times[1]) < 0:
-        return Bad
+    if len(times) != 2:
+        return None
+    since = try seconds(times[0])
+    until = try seconds(times[1])
     if not all(isExtension(e.whole) for e in extensionItems(fields)):
-        return Bad
-    return Good(certOf(outer, fields, at, seconds(times[0]), seconds(times[1])))
+        return None
+    return Some(certOf(outer, fields, at, since, until))
 
 # Those of the first n that can be read.
 fn good(certs: List[Bytes], n: int) -> List[Cert]:
@@ -206,9 +221,9 @@ fn good(certs: List[Bytes], n: int) -> List[Cert]:
     if n <= 0:
         return []
     match read(certs[n - 1]):
-        case Good(c):
+        case Some(c):
             return good(certs, n - 1) + [c]
-        case Bad:
+        case None:
             return good(certs, n - 1)
 
 # The certificates in a file such as /etc/ssl/cert.pem that can be read.
@@ -254,7 +269,7 @@ fn isValid(c: Cert, now: int) -> bool:
 
 # Whether c may be the issuer of a certificate below which there are more others.
 private fn mayIssue(c: Cert, more: int, now: int) -> bool:
-    return c.isAuthority and c.mayCertify and c.mayServe and not c.hasUnknown and isValid(c, now) and (c.depth < 0 or more <= c.depth)
+    return c.isAuthority and c.mayCertify and c.mayServe and not c.hasUnknown and isValid(c, now) and (c.depth is None or more <= c.depth.value)
 
 # Whether certificate i was issued by one that is trusted, or by the next one
 # in the list, for which the same is true.
@@ -275,8 +290,7 @@ fn isHost(name: Bytes, host: Bytes) -> bool:
     dot = url.find(host, '.', 0)
     return 0 < dot < len(host) and host[dot + 1:] == name[2:] and '.' in name[2:]
 
-type Verdict = Trusted(key: Key)
-    | Unreadable
+type Problem = Unreadable
     | WrongHost
     | Expired  # or not valid yet
     | Unfit  # not made for a server
@@ -285,15 +299,15 @@ type Verdict = Trusted(key: Key)
 # Whether the certificates that a server sent, its own first, show that it is
 # the host, whose name is in small letters. If so, its key is given. An
 # address in place of a name is never found.
-fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Verdict:
+fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
     certs = good(sent, len(sent))
     if not 1 <= len(sent) <= 10 or len(certs) < len(sent):
-        return Unreadable
+        return Err(Unreadable)
     own = certs[0]
     if not any(isHost(name, host) for name in own.hosts):
-        return WrongHost
+        return Err(WrongHost)
     if not isValid(own, now):
-        return Expired
+        return Err(Expired)
     if not own.maySign or not own.mayServe or own.hasUnknown:
-        return Unfit
-    return Trusted(own.key) if isBacked(certs, 0, trusted, now) else Unknown
+        return Err(Unfit)
+    return Ok(own.key) if isBacked(certs, 0, trusted, now) else Err(Unknown)
