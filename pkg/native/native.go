@@ -92,10 +92,13 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		c.Bytes(c.texts[s], s)
 	}
 	code, at, err := c.Finish()
+	if err != nil {
+		return nil, err
+	}
 	for i := range c.marks {
 		c.marks[i].At = at(c.marks[i].At)
 	}
-	return &Image{code, c.Needs, c.marks}, err
+	return &Image{code, c.Needs, c.marks}, nil
 }
 
 // Unique makes a name for a label.
