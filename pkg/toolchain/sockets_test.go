@@ -432,6 +432,27 @@ func back(t *testing.T, c net.Conn, data []byte) {
 // macOS, and then a connection over IPv6 may stand still for many seconds.
 func TestSockets(t *testing.T) {
 	exe := socketed(t)
+	// These come first: macOS lets connections stand still for seconds after
+	// the many below have used up its room.
+	path := filepath.Join(t.TempDir(), "path")
+	if err := os.WriteFile(path, []byte(filepath.Join(t.TempDir(), "s")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		kind, a, b string
+		want       string
+	}{
+		"kinds": {"2", "0", "0", "300022\n"},
+		"crowd": {"3", "100", "50", "5100\n"},
+		"shut":  {"4", "5000", "0", "1\n"},
+		"long":  {"4", "2000000000", "0", "1\n"}, // more milliseconds than the system waits
+	} {
+		t.Run(name, func(t *testing.T) {
+			if out, err := output(t, exe, c.kind, c.a, c.b, path); out != c.want || err != nil {
+				t.Errorf("got %q, %v", out, err)
+			}
+		})
+	}
 	t.Run("many", func(t *testing.T) {
 		r := serving(t, exe, 0, "0", "0", "0")
 		var all sync.WaitGroup
@@ -573,23 +594,4 @@ func TestSockets(t *testing.T) {
 		}
 		r.ends(3)
 	})
-	path := filepath.Join(t.TempDir(), "path")
-	if err := os.WriteFile(path, []byte(filepath.Join(t.TempDir(), "s")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for name, c := range map[string]struct {
-		kind, a, b string
-		want       string
-	}{
-		"kinds": {"2", "0", "0", "300022\n"},
-		"crowd": {"3", "100", "50", "5100\n"},
-		"shut":  {"4", "5000", "0", "1\n"},
-		"long":  {"4", "2000000000", "0", "1\n"}, // more milliseconds than the system waits
-	} {
-		t.Run(name, func(t *testing.T) {
-			if out, err := output(t, exe, c.kind, c.a, c.b, path); out != c.want || err != nil {
-				t.Errorf("got %q, %v", out, err)
-			}
-		})
-	}
 }
