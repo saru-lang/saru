@@ -34,7 +34,7 @@ struct Site implements http.Handler:
     seen: Sender[int]
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
-    fn serve(self, r: http.Request) -> http.Response:
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         sent = self.seen.send(2 if r.path == "/quit" else 1)
         if r.path == "/slow":
             slept = time.sleep(400)

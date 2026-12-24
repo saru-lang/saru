@@ -111,7 +111,7 @@ struct Hello implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
 
-    fn serve(self, r: http.Request) -> http.Response:
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         mut page = self.greeting.clone()
         page.append(r.path)
         return http.Response(200, http.Plain, [], page)
@@ -120,7 +120,7 @@ impl hello() -> bool:
     return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`right` says which answers are right for a request, and `serve` is proved to give one. Many tasks call `serve` at once and only read the handler. What changes belongs to one task that the handler asks through a `Sender` in a field, as [a server that answers](tasks.md#the-usual-programs) does; a type with such a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
+`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many tasks call `serve` at once and only read the handler. What changes belongs to one task that the handler asks through a `Sender` in a field, as [a server that answers](tasks.md#the-usual-programs) does; a type with such a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
 

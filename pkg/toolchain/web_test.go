@@ -24,7 +24,8 @@ import (
 )
 
 // pages serves at the port in s.
-const pages = `use std.net.http
+const pages = `use std.net
+use std.net.http
 use std.net.http.cookiejar
 use std.net.textproto
 
@@ -36,7 +37,7 @@ struct Pages implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request) -> http.Response:
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         mut hs: List[textproto.Header] = []
         if r.path == "/empty":
             return http.Response(204, http.Plain, [], [])
