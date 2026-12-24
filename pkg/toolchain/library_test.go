@@ -1,6 +1,11 @@
 package toolchain
 
 import (
+	"math"
+	"math/big"
+	"math/rand"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,6 +116,96 @@ func TestCharactersAreThoseOfGo(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("number %d of the characters from %d is %s, not %s", i%3, (i/3-1)*1000, got[i], want[i])
+		}
+	}
+}
+
+// Each line of the input gives the number of places and a text, and each line
+// of the output what Go writes for it with three functions.
+const floatTexts = `use std.strconv
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    mut start = 0
+    while start < len(s):
+        invariant 0 <= start <= len(s)
+        decreases len(s) - start
+        mut end = start
+        while end < len(s) and s[end] != '\n':
+            invariant start <= end <= len(s)
+            decreases len(s) - end
+            end += 1
+        if end - start > 2:
+            places = (s[start] % 16) * 16 + s[start + 1] % 16
+            match strconv.parseFloat(s[start + 2:end]):
+                case Ok(x):
+                    strconv.appendFloat(mut out, x)
+                    out.push(' ')
+                    fixed = strconv.formatFixed(x, places)
+                    out.append(fixed)
+                    out.push(' ')
+                    exponent = strconv.formatExponent(x, places)
+                    out.append(exponent)
+                case Err(why):
+                    out.push('!')
+        out.push('\n')
+        start = end + 1 if end < len(s) else end
+    return out
+`
+
+func TestFloatsAreThoseOfGo(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	texts := []string{"0", "-0", "5e-324", "2e-324", "3e-324", "1.7976931348623157e308", "1.7976931348623159e308", "1e400", "1e-400",
+		"2.2250738585072014e-308", "2.2250738585072011e-308", "9007199254740993", "9007199254740993.00000000000000000000000001",
+		"1e21", "999999999999999900000", "0.000001", "0.00000099999", ".5", "5.", "0.5", "1.5", "2.5", "1e23", "8.5e22", "x", "1e", "--1", "Inf", "-Inf", "NaN"}
+	for range 20000 {
+		x := math.Float64frombits(r.Uint64())
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			continue
+		}
+		texts = append(texts, strconv.FormatFloat(x, 'e', r.Intn(20), 64), strconv.FormatFloat(x, 'g', -1, 64),
+			strconv.FormatInt(r.Int63n(1e6), 10)+"."+strconv.Itoa(r.Intn(1000)))
+	}
+	for range 300 { // halfway between two floats, and a little more or less
+		x := math.Float64frombits(uint64(r.Int63n(0x7fe0000000000000)))
+		half, exact := new(big.Float).SetPrec(2000), new(big.Float).SetPrec(2000)
+		half.Add(exact.SetFloat64(x), new(big.Float).SetFloat64(math.Nextafter(x, math.Inf(1)))).Quo(half, big.NewFloat(2))
+		s := half.Text('e', 800)
+		texts = append(texts, s, s[:strings.Index(s, "e")]+"1"+s[strings.Index(s, "e"):])
+	}
+	var in strings.Builder
+	var want []string
+	for i, s := range texts {
+		places := i % 40
+		in.WriteString(string([]byte{byte('0' + places/16), byte('@' + places%16)}) + s + "\n")
+		x, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			want = append(want, "!")
+			continue
+		}
+		word := func(s string) string { return strings.TrimPrefix(s, "+") }
+		short := strconv.FormatFloat(x, 'f', -1, 64)
+		if size := math.Abs(x); size != 0 && !math.IsInf(x, 0) && (size < 1e-6 || size >= 1e21) {
+			short = strconv.FormatFloat(x, 'e', -1, 64)
+		}
+		want = append(want, word(short)+" "+word(strconv.FormatFloat(x, 'f', places, 64))+" "+word(strconv.FormatFloat(x, 'e', places, 64)))
+	}
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte(in.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := program(t, floatTexts, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	out, err := output(t, exe, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, bad := strings.Split(out, "\n"), 0
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			if bad++; bad > 5 {
+				break
+			}
+			t.Errorf("%.60q gives %.200q, not %.200q", texts[i], got[min(i, len(got)-1)], want[i])
 		}
 	}
 }
