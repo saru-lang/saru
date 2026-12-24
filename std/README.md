@@ -8,7 +8,7 @@ Three differences from Go run through all modules:
 
 - There are no functions as values. Go's `SortFunc`, `IndexFunc`, `MapFunc` and the like have no counterpart: make a list of keys and use `slices.order`, or write the loop.
 - There are no streams. A module gets the bytes that came and gives the bytes to send, so readers, writers and iterators have no counterpart either.
-- Text is `bytes`, which is both of Go's `string` and `[]byte`.
+- Text is `Bytes`, which is both of Go's `string` and `[]byte`.
 
 ## What there is
 
@@ -17,17 +17,17 @@ Three differences from Go run through all modules:
 | Module | Purpose | Lacks |
 | --- | --- | --- |
 | `cmp` | Which of two values comes first | |
-| `slices` | Finding, changing and sorting lists of any type | `Concat`, `Chunk`, `Replace`, `Compare`; sorting numbers takes about seven times as long as in Rust |
-| `map` | Hash table, which in Go is part of the language, with what `maps` does | removing, `Keys`, `Values`, `Equal`, `Copy` |
-| `strings` | Text; also Go's `bytes` | `Compare`, `ContainsAny`, `Count`, `Cut`, `CutLast`, `CutPrefix`, `CutSuffix`, `IndexAny`, `LastIndexAny`, `Lines`, `Map`, `Repeat`, `SplitAfter`, `SplitN`, `ToValidUTF8`, `TrimLeft`, `TrimRight`, `TrimPrefix`, `TrimSuffix`, a replacer of several texts at once; letter case beyond ASCII |
-| `strconv` | Numbers in text | floats, other bases, `ParseBool`, `Quote`, `Unquote` |
-| `math/bits` | What `& \| ^ << >>` mean, and laws about them | `LeadingZeros`, `TrailingZeros`, `OnesCount`, `Reverse`, `ReverseBytes`, `Len` |
+| `slices` | Finding, changing and sorting lists of any type | `Replace`, `Compare`; sorting numbers takes about seven times as long as in Rust |
+| `map` | Hash table, which in Go is part of the language, with what `maps` does | `Keys`, `Values` |
+| `strings` | Text; also Go's `bytes` | `Compare`, `ContainsAny`, `LastIndexAny`, `Map`, `SplitAfter`, `ToValidUTF8`; letter case beyond ASCII |
+| `strconv` | Numbers in text | floats |
+| `math/bits` | What `& \| ^ << >>` mean, and laws about them | the functions for fewer than 64 bits |
 | `os` | Programs, files, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
 | `net` | TCP connections, with TLS or without | listening, UDP, Unix sockets |
 | `net/http` | HTTP/1.1 | in the server: TLS, more than one thread, a log that does not grow for ever; in the client: redirects, cookies, compression; HTTP/2 |
 | `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
 | `net/url` | URLs and percent encoding | `JoinPath` |
-| `time` | The clock | dates, durations, their text, time zones, timers |
+| `time` | The clock, dates and their text in RFC 3339 and HTTP | durations, time zones, other formats, timers |
 | `crypto/tls` | TLS 1.3 | the side of a server; AES, P-256 and resuming |
 | `crypto/x509` | Certificates | making them, revocation |
 | `crypto/sha256`, `crypto/sha512` | SHA-2 | SHA-224; hashing piece by piece |
@@ -40,6 +40,14 @@ Three differences from Go run through all modules:
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
+| `bufio` | Lines from pieces of input | |
+| `flag` | Arguments of a command | |
+| `fmt` | A text with places that values fill, and columns | |
+| `text/tabwriter` | Columns as wide as their longest cell | |
+| `path` | Paths with `/` | `Match`, `Rel` |
+| `unicode/utf8` | Characters in bytes | |
+| `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
+| `compress/flate` | Compressing and its reverse | |
 | `syscall` | System calls, which only the library uses | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
@@ -48,8 +56,8 @@ Three differences from Go run through all modules:
 ## What comes next, in this order
 
 1. What the table says the basic modules lack: `strings`, `strconv`, `slices`, `map`, `time`, `math/bits`.
-2. More basic modules: `bufio` (lines from pieces of input), `fmt` (numbers and text in columns), `unicode`, `unicode/utf8`, `path`, `math`, `math/rand`, `container/heap`, `container/list`, `flag`, `log`, `text/tabwriter`.
-3. Compression and sums: `hash/crc32`, `compress/flate`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
+2. More basic modules: `unicode`, `math`, `math/rand`, `log`.
+3. Compression and sums: `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
 4. What `net`, `net/http` and `crypto/tls` lack, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
 5. The system: `os/exec`, `os/signal`, `os/user`, `log/slog`.
 6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.

@@ -1,21 +1,40 @@
 # attest
 
-A programming language for code written by agents. A specification says what a program has to do, an agent writes the implementation and the hints its proof needs, and the compiler builds an executable only when it has proved that the two agree on every input.
+A programming language for code written by agents. A person reads what a program promises, an agent writes the code and the hints its proof needs, and the compiler builds an executable only when it has proved that the code keeps the promises on every input.
 
 `attest` is a working name. The project is an experiment and is not fit for production use.
 
 ## How it works
 
-A package is a directory with two kinds of file.
+A module is a directory of `.pavo` files. Its `spec.pavo` holds the promises and the other files hold the code and the proofs, all in one language with indented blocks:
 
-- `.spec` files hold the specification, in a small language close to Python. It has unbounded integers, no side effects, and only functions that are proved to end. A `spec` computes the answer, or judges one when several answers are right. A `law` states what holds for all inputs, such as "an order and its refund leave the stock as it was".
-- `.impl` files hold the implementation, in a language with structs, methods, interfaces, generics and modules. Values have one owner and are freed without a garbage collector, and there are no lifetime annotations. Loop invariants and `proof fn` lemmas guide the prover and produce no machine code.
+```python
+# spec.pavo
+fn largest(xs: List[int]) -> int:
+    require len(xs) > 0
+    ensure all(x <= result for x in xs) and result in xs
+```
 
-The compiler turns both into one core language and derives what must hold: the result meets the spec, indexes are in range, arithmetic fits in `i64`, and loops and recursion end. An automatic prover searches for each proof, and a separate kernel checks every one. When a proof fails, the compiler also searches for an input that shows the code is wrong.
+```python
+# largest.pavo
+impl largest(xs: List[int]) -> int:
+    mut m = xs[0]
+    for i in range(1, len(xs)):
+        invariant all(x <= m for x in xs[:i]) and m in xs
+        if xs[i] > m:
+            m = xs[i]
+    return m
+```
+
+A promise computes the answer or, as here, judges one when several are right. A `law` states what holds for all inputs, such as "an order and its refund leave the stock as it was". Other modules can use only what `spec.pavo` declares.
+
+The code has structs, methods, interfaces, generics and modules. Values have one owner and are freed without a garbage collector, and there are no lifetime annotations. Invariants and lemmas guide the prover and produce no machine code.
+
+The compiler derives what must hold: the result is as promised, indexes are in range, arithmetic fits in 64 bits, and loops and recursion end. An automatic prover searches for each proof, and a separate kernel checks every one. When a proof fails, the compiler also searches for an input that shows the code is wrong.
 
 It uses no external solver, assembler, compiler backend or linker.
 
-[LANGUAGE.md](LANGUAGE.md) describes the language.
+[skills/attest](skills/attest/SKILL.md) describes the language, as a skill that agents load. To install it for an agent, copy or link that directory into its skills, such as `~/.claude/skills/attest`.
 
 ## Libraries
 
@@ -36,7 +55,7 @@ Most of that scope is still to be written. There are, under `std`:
 A package is a git repository, a version of it is a tag such as `v1.2.0`, and there is no registry. `attest add DIR github.com/owner/name` writes the version and a digest of its content to `attest.deps`. A package from elsewhere gets no more trust than the code at hand:
 
 - It is proved again on this machine, whatever its author says.
-- It cannot reach the system. It can only compute, and a program does nothing that its own spec does not ask for.
+- It cannot reach the system. It can only compute, and a program does nothing that its own promises do not ask for.
 
 ## Examples
 
@@ -51,7 +70,7 @@ A package is a git repository, a version of it is a tag such as `v1.2.0`, and th
 | `rle` | Run-length coding; decoding an encoding gives back the input |
 | `shop` | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
 | `tasks` | A to-do list in a file, as a command-line program; writing it never loses a task that it had, and a file that cannot be read stays as it is |
-| `matrix` | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the spec |
+| `matrix` | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | `fetch` | A command that prints what an address of the web gives, over HTTP or HTTPS; it shows a reply only when it is whole |
 | `compiler` | Compiling arithmetic for a stack machine keeps its value |
 
@@ -72,7 +91,7 @@ bin/attest run examples/basics sort 3 1 2
 | `perf DIR FUNCTION [ARGUMENTS]` | Proves the package, measures the time and memory of a function, and shows the lines that take the most time |
 | `add DIR PACKAGE` | Lets the package use another one, or gives it the newest version of one that it uses already |
 
-There is no `test` command, because a proof covers every input. What a proof cannot tell is whether the spec asks for the right thing. For that, write a `law`, which is proved as well, or `run` the function on an example.
+There is no `test` command, because a proof covers every input. What a proof cannot tell is whether the promises ask for the right thing. For that, write a `law`, which is proved as well, or `run` the function on an example.
 
 `build --target linux-arm64` or `--target macos-arm64` builds for the other system.
 
@@ -90,7 +109,7 @@ bin/attest run examples/shop online 8080 shop.log
 
 `check --json` prints the result for an agent, with the goal, the known facts and the counterexample of each failure. `build` and `perf` take `--json` too, and `check --only FUNCTION` proves one function.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break the precondition of its spec, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. A program declared in a spec chooses its own codes besides these. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
+A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, and 6 when a service cannot use its port or its log. A program declared with `program` chooses its own codes besides these. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end.
 
 ## Speed
 
@@ -122,7 +141,7 @@ The other programs use their standard libraries and no hand-written vector code.
 
 A proof is worth as much as the parts below, because nothing checks them except tests.
 
-- The spec. A spec that asks for too little, or whose `require` no input meets, is still provable.
+- `spec.pavo`. A promise that asks for too little, or whose `require` no input meets, is still provable.
 - `pkg/kernel`, which checks proofs.
 - `pkg/frontend` and `pkg/verify`, which turn source into the claims that are proved.
 - `pkg/arm64`, `pkg/macho` and `pkg/elf`, which write the executable, including the code that reads arguments, prints results and runs threads.
@@ -131,23 +150,23 @@ A proof is worth as much as the parts below, because nothing checks them except 
 - The build of the toolchain. Its tests prove the standard library, and a check of a package relies on that. `check std.net.url` proves a module of it on this machine.
 - The Go toolchain, the operating system and the processor.
 
-A test evaluates the kernel's rules about numbers and lists on random values, and another runs the built examples against their specs.
+A test evaluates the kernel's rules about numbers and lists on random values, and another runs the built examples against their promises.
 
 The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel checks each again. Those of a package are in its `.attest/`, and those of `check std.NAME` in the cache folder of the user.
 
 ## Limits
 
 - A program does one thing at a time and waits for it. It cannot listen for connections, start other programs or react to signals, and its connections are TCP over IPv4, with TLS 1.3 or without.
-- Nobody but its authors has examined the cryptography. That it computes what the standards say is proved, on the specs in `std/crypto`. That the time it takes tells nothing about a secret is not.
+- Nobody but its authors has examined the cryptography. That it computes what the standards say is proved, on the promises in `std/crypto`. That the time it takes tells nothing about a secret is not.
 - TLS reaches servers that have TLS 1.3 with X25519 and ChaCha20-Poly1305. It does not look up whether a certificate was revoked.
-- Proved of `std.os` is that a program asks for what its spec says. That the system then does so rests on tests, and so does the search for the address of a host.
+- Proved of `std.os` is that a program asks for what its `spec.pavo` says. That the system then does so rests on tests, and so does the search for the address of a host.
 - A service runs on one thread, has no TLS, and its log only grows.
 - `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
-- Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the spec, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
-- Everything in a package can be used by others: there is no way yet to keep a function of a module to itself.
-- There are no signed types smaller than `i64`.
+- Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the promise, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
+- Functions are not values, and a list holds values of one type.
+- There are no signed types smaller than 64 bits.
 - ARM64 is the only processor.
-- The compiler does not know who wrote a spec or whether anyone read it. Reviewing it is up to the people who use it.
+- The compiler does not know who wrote a promise or whether anyone read it. A rule on `spec.pavo` in the repository, such as a line in `CODEOWNERS`, can require a review of every change to one.
 
 ## Development
 

@@ -1,0 +1,158 @@
+---
+name: attest
+description: Write, change, prove, run or review programs in the attest language, whose files end in .pavo. Use it when a repository has .pavo files or an attest.deps, when the attest command reports a claim that is not proved, or when somebody asks for a program whose behavior is proved.
+---
+
+# Attest
+
+A program in attest says what must be true and how to compute it. `attest check` proves that the second does the first for every input, so there are no tests to write. A person reads and approves the promises. The code and the proofs are the agent's.
+
+A directory is a module. Its file `spec.pavo` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. `use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `attest.deps`.
+
+A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, say so to the person it belongs to, because a weaker promise is proved more easily and says less.
+
+| When | Read |
+| --- | --- |
+| A claim is not proved, or a proof needs a lemma | [proofs](references/proofs.md) |
+| A type needs methods, an invariant or another way of storing it, or code is for any type | [types](references/types.md) |
+| Code uses floats, unsigned numbers, bits, or several processors | [numbers](references/numbers.md) |
+| The result is a command, a program that uses files or the network, a service, or a package for others | [programs](references/programs.md) |
+
+What a module of the library offers is in its `spec.pavo`, in `std/` of the repository of attest, and `std/README.md` there lists the modules.
+
+## The words of a declaration
+
+| In `spec.pavo` | In the other files |
+| --- | --- |
+| `fn` says what a function gives | `impl` with the same name computes it, and `fn` is a function that only this module knows |
+| `type` says what a value is | `struct` with the same name says how it is stored, and has the methods |
+| `law` states what holds for all inputs | `proof` with the same name proves it, and any other `proof` is a lemma |
+
+`const`, `interface` and `type` may stand in every file. `impl`, `struct` and `proof` in `spec.pavo` are errors.
+
+Other modules can use what `spec.pavo` declares, and nothing else. `private` before a declaration there keeps the name within the module: a reader sees it, because promises rest on it, but nobody else can write it. What a caller has to know, which is the types of a function and its `require`, cannot be private. A module below a directory named `internal` is for its own package only.
+
+A promise can use only names that a `spec.pavo` declares, so nothing that it says depends on the other files.
+
+## Promises
+
+```python
+const limit = 1000                          # a number or a text
+
+type Account(id: int, balance: int)         # a record
+type Outcome = Refused | Done(total: int)   # a choice; each case may have fields
+type Entry[K, V](key: K, value: V)          # a type for any K and V
+type Table[K, V] = List[Entry[K, V]]        # another name for a type
+
+fn total(book: List[Account]) -> int:
+    return sum(a.balance for a in book)
+
+fn rich(book: List[Account], least: int) -> List[Account]:
+    return [a for a in book if a.balance >= least]
+
+fn power(n: int) -> int:
+    decreases n                             # needed when it calls itself
+    ensure result >= 1                      # optional: true of every result
+    if n <= 0:
+        return 1
+    return 2 * power(n - 1)
+
+fn sumAll(xs: List[int]) -> int:            # says the answer
+    require len(xs) < limit and all(0 <= x <= limit for x in xs)
+    return sum(x for x in xs)
+
+fn largest(xs: List[int]) -> int:           # judges an answer
+    require len(xs) > 0
+    ensure all(x <= result for x in xs) and result in xs
+
+fn addAll(mut xs: List[int], more: List[int]):   # changes what it is given
+    ensure xs == old(xs) + more
+
+law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
+    both = a + b
+    ensure total(both) == total(a) + total(b)
+```
+
+- Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself.
+- In promises and proofs an `int` has no bounds.
+- A body is a series of `name = value`, `if` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
+- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- Numbers may be written as `0xff`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
+- `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
+- A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
+- A function that says its answer can be used by its name in other promises and in proofs, for every input. One that judges cannot, because it has no single value.
+- `require` says for which inputs the code has to work. An `ensure` ahead of the first `require` holds for all inputs, and one after it only for those.
+
+A function that says its answer needs an `impl` if there is a faster way than the one it is written in, such as a loop in place of recursion. The compiler says when it cannot turn the promise itself into code.
+
+## Code
+
+```python
+impl sumAll(xs: List[int]) -> int:
+    mut n = 0
+    for i in range(len(xs)):
+        invariant n == sum(x for x in xs[:i]) and 0 <= n <= limit * i
+        n += xs[i]
+    return n
+
+impl largest(xs: List[int]) -> int:
+    mut m = xs[0]
+    for i in range(1, len(xs)):
+        invariant all(x <= m for x in xs[:i]) and m in xs
+        if xs[i] > m:
+            m = xs[i]
+    return m
+
+impl addAll(mut xs: List[int], more: List[int]):
+    xs.append(more)
+
+proof joiningAdds(a: List[Account], b: List[Account]):
+    pass
+```
+
+- An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and cannot add a `require`. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
+- `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=` and `-=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases`, `for i in range(a, b)`, both with `invariant` lines ahead of what they do, `break`, `match`, `return`, `pass` and calls.
+- An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
+- `==` compares values of any type, lists by their elements.
+- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.
+- `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
+
+## Ownership and views
+
+A value that holds a list has one owner and is freed when its owner goes out of scope. There is no garbage collector and nothing to free by hand.
+
+A parameter is lent for reading unless it says otherwise. The caller writes `mut` too, so that a reader sees what a call can change.
+
+| Parameter | Call | What it means |
+| --- | --- | --- |
+| `xs: List[int]` | `f(xs)` | reads, and also takes a view |
+| `mut xs: List[int]` | `f(mut xs)` | changes the caller's value |
+| `take xs: List[int]` | `f(xs)` | becomes the owner |
+
+`take` is about memory, so an `impl` says it and the promise does not.
+
+```python
+fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
+    ensure len(result) <= len(a) and len(result) <= len(b)
+    if len(a) < len(b):
+        return a
+    return b
+```
+
+- `xs[a:b]` is a view and copies nothing. Views can be stored and returned. Using one after what it points into has changed or is gone is an error when compiling.
+- `from a, b` says which parameters a returned view may point into. It is needed only when there is more than one candidate.
+- A part cannot be moved out of its owner; use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
+- A call that changes an argument stands alone, as in `x = next(mut state)`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `attest check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
+| `attest check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
+| `attest run DIR FUNCTION ARGUMENTS` | Proves, then runs |
+| `attest build -o FILE DIR FUNCTION` | Proves, then writes an executable |
+| `attest perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
+| `attest add DIR PACKAGE` | Lets the package use another one |
+
+The work is done when `check` ends with `0 failed`.
