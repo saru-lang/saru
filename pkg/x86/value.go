@@ -59,16 +59,23 @@ func (c *compiler) word(v *ir.Value, t hw) hw {
 
 // float gives the register with the float v, which may be the n-th for that
 // purpose, and number the place where it is.
+//
+// A constant is always read from the program: what computes with floats does not
+// count as a use of its register, which may hold something else by then.
 func (c *compiler) float(v *ir.Value, n int) hw {
+	if v.Op == ir.Const {
+		c.Make(v, floats+reg(n))
+		return home(floats + reg(n))
+	}
 	return home(c.In(v, floats+reg(n)))
 }
 
 func (c *compiler) number(v *ir.Value, n int) arg {
-	if s, ok := c.Slot(v); ok {
-		return at(rsp, 8*s)
-	}
-	if _, ok := c.Place(v); !ok && v.Op == ir.Const && v.Imm != 0 {
+	if v.Op == ir.Const && v.Imm != 0 {
 		return text(c.Data(word(uint64(v.Imm))), 0)
+	}
+	if s, ok := c.Slot(v); ok && v.Op != ir.Const {
+		return at(rsp, 8*s)
 	}
 	return in(c.float(v, n))
 }
