@@ -25,9 +25,16 @@ func (g *gen) place(st *state, e *core.Expr) spot {
 	switch e.Kind {
 	case core.Var:
 		return spot{e.Name, nil, st.env[e.Name]}
+	case core.Call, core.Make:
+		return spot{term: g.run(st, e)}
 	case core.Field:
 		p := g.place(st, e.Args[0])
-		t := field(p.term, 0, e.Index, sortOf(e.Type))
+		if d := g.prog.Type(e.Args[0].Type.Name); !d.Struct {
+			is := hasTag(p.term, e.Variant)
+			g.prove(st, e.Pos, "the value is "+core.Plain(d.Logic[e.Variant].Name), is)
+			st.assume(is)
+		}
+		t := field(p.term, e.Variant, e.Index, sortOf(e.Type))
 		st.assume(g.stored(t, e.Type)...)
 		return spot{p.root, append(p.path[:len(p.path):len(p.path)], hop{field: e.Index}), t}
 	}

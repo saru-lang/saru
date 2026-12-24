@@ -23,6 +23,8 @@ type parser struct {
 	ghost bool
 	// names holds the variables in reach, and whether each can change.
 	names []map[string]bool
+	// tries counts the tries that were read.
+	tries int
 }
 
 // typeParam is a type parameter and the interface it must implement, if any.
@@ -141,6 +143,7 @@ type module struct {
 	uses       map[string]token   // short name to module path
 	seen       map[string]*module // what uses names
 	services   []*service
+	language   bool // whether it declares what belongs to the language
 }
 
 var reserved = map[string]bool{}
@@ -152,7 +155,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		fn impl law type struct interface proof mut take view private if elif else while for in range
 		return break pass require ensure invariant decreases implements assert and or not
-		all any old len int bool float u8 u16 u32 u64 List Bytes true false result match case is const use service extern parallel`) {
+		all any old len int bool float u8 u16 u32 u64 List Bytes true false result match case is const use service extern parallel try`) {
 		reserved[w] = true
 	}
 }
@@ -208,7 +211,8 @@ var foreign = map[string]string{
 	"def": "; write fn", "spec": "; write fn", "let": "; write name = value, or mut name = value", "enum": "; write type",
 	"check": "; write ensure", "ensures": "; write ensure", "requires": "; write require", "always": "; write invariant",
 	"i64": "; write int", "list": "; write List[T]", "bytes": "; write Bytes", "{": "; blocks are indented after a colon",
-	"null": "; there is no null: declare a type with a case for nothing", "None": "; there is no None: declare a type with a case for nothing",
+	"null": "; there is no null: write None, which is an Option[T]",
+	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
 }
 
 func (p *parser) name() token {
@@ -362,7 +366,7 @@ func (p *parser) typeParams() []typeParam {
 		return out
 	}
 	p.list("[", "]", func() {
-		q := typeParam{name: p.name().text}
+		q := typeParam{name: p.fresh().text}
 		if p.accept(":") {
 			b := p.path()
 			q.bound = &b
@@ -387,7 +391,7 @@ func (p *parser) params(types *[]typeParam) []core.Param {
 		case p.accept("take"):
 			q.Mode = core.Own
 		}
-		n := p.name()
+		n := p.fresh()
 		q.Name = n.text
 		if q.Name == "self" {
 			if p.self == nil || len(out) > 0 {
@@ -425,7 +429,7 @@ func (p *parser) variant(name string) core.Variant {
 	if p.is("(") {
 		p.list("(", ")", func() {
 			private := p.accept("private")
-			q := core.Param{Name: p.name().text, Private: private}
+			q := core.Param{Name: p.fresh().text, Private: private}
 			p.expect(":")
 			q.Type = p.typ()
 			v.Fields = append(v.Fields, q)
@@ -435,7 +439,7 @@ func (p *parser) variant(name string) core.Variant {
 }
 
 func (p *parser) constant() {
-	n := p.name()
+	n := p.fresh()
 	p.expect("=")
 	e := p.unary()
 	neg := false
@@ -584,9 +588,9 @@ func (p *parser) cases(d *typeDecl) (alias *core.Type, out []core.Variant) {
 		return p.typ(), nil
 	}
 	p.accept("|")
-	out = append(out, p.variant(p.name().text))
+	out = append(out, p.variant(p.fresh().text))
 	for p.accept("|") {
-		out = append(out, p.variant(p.name().text))
+		out = append(out, p.variant(p.fresh().text))
 	}
 	return nil, out
 }
@@ -603,7 +607,7 @@ func (p *parser) implementing(d *typeDecl) {
 func (p *parser) declareType() {
 	at := p.next()
 	d := &typeDecl{decl: decl{mod: p.src, pos: at.pos}, TypeDecl: &core.TypeDecl{Pos: at.pos}, spec: p.spec}
-	d.Name = p.name().text
+	d.Name = p.fresh().text
 	d.params = p.typeParams()
 	var cases []core.Variant
 	if d.alias, cases = p.cases(d); d.alias != nil {
@@ -644,7 +648,7 @@ func (p *parser) structure() {
 		if t := p.peek(); builtinTypes[t.text] != nil {
 			names = append(names, p.next())
 		} else {
-			names = append(names, p.name())
+			names = append(names, p.fresh())
 		}
 	}
 	if builtinTypes[names[0].text] != nil {
@@ -705,7 +709,7 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		d.Model = p.expr()
 	case stores:
 		private := p.accept("private")
-		q := core.Param{Name: p.name().text, Private: private}
+		q := core.Param{Name: p.fresh().text, Private: private}
 		p.expect(":")
 		q.Type = p.typ()
 		d.Machine[0].Fields = append(d.Machine[0].Fields, q)
@@ -747,7 +751,7 @@ func (p *parser) extend(at token, names []token) {
 // proofs as well, functions for proofs only, and laws.
 func (p *parser) interfaces() {
 	at := p.next()
-	d := &interfaceDecl{decl: decl{mod: p.src, pos: at.pos}, name: p.name().text}
+	d := &interfaceDecl{decl: decl{mod: p.src, pos: at.pos}, name: p.fresh().text}
 	d.params = p.typeParams()
 	p.promises = true
 	p.inside(selfType, d.params, func() {
@@ -779,7 +783,7 @@ func (p *parser) interfaces() {
 func (p *parser) promisedLaw() *fnDecl {
 	at := p.next()
 	f := &fnDecl{decl: decl{mod: p.src, pos: at.pos}, Fn: &core.Fn{Pos: at.pos, Proof: true, Result: nothing}}
-	f.Name = p.name().text
+	f.Name = p.fresh().text
 	f.Params = meanings(p.params(nil))
 	p.block(at.col, func() {
 		if p.accept("require") {
@@ -867,7 +871,7 @@ func (p *parser) law() {
 	if !p.spec {
 		core.Fail(at.pos, "syntax", "a law is a promise, so it belongs in %s; what only a proof needs is a proof", specFile)
 	}
-	s.Name = p.name().text
+	s.Name = p.fresh().text
 	callable(s.Pos, s.Name)
 	s.params = p.typeParams()
 	s.Params = meanings(p.params(&s.params))
@@ -891,7 +895,7 @@ func (p *parser) law() {
 			}
 			s.Checks = append(s.Checks, e)
 		default:
-			n := p.name()
+			n := p.fresh()
 			p.expect("=")
 			named = append(named, node(core.LetIn, n.pos, p.expr()))
 			named[len(named)-1].Name = n.text
@@ -928,6 +932,9 @@ func (p *parser) function() *fnDecl {
 	if p.self != nil && p.accept("len") {
 		f.Name = "len" // x.len() cannot be mistaken for len(x)
 	} else {
+		if f.Name = p.peek().text; owned[f.Name] {
+			p.fresh()
+		}
 		f.Name = p.path().text
 		callable(f.Pos, f.Name)
 	}
@@ -1013,6 +1020,7 @@ func (p *parser) function() *fnDecl {
 			f.Body = append(f.Body, p.stmt()...)
 		}
 	})
+	f.Body = p.tried(f.Body)
 	p.names, p.ghost = outer, false
 	p.reached(f)
 	if p.spec && len(f.Ensures) > 0 && !slices.ContainsFunc(f.Body, func(s *core.Stmt) bool { return s.Kind != core.Let }) {
@@ -1084,7 +1092,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return node(core.Cond, s.Pos, s.Expr, a, b)
 		}
 	case core.Match:
-		if s.Take {
+		if s.Take && !strings.HasPrefix(s.Expr.Name, ".try") {
 			return nil
 		}
 		e := node(core.Case, s.Pos, s.Expr)
@@ -1125,7 +1133,7 @@ func (p *parser) pattern() *core.Arm {
 	n := p.path()
 	a := &core.Arm{Pos: n.pos, Name: n.text}
 	if p.is("(") {
-		p.list("(", ")", func() { a.Binds = append(a.Binds, p.name().text) })
+		p.list("(", ")", func() { a.Binds = append(a.Binds, p.fresh().text) })
 	}
 	return a
 }
@@ -1140,7 +1148,7 @@ func (p *parser) scope(of int, known ...string) []*core.Stmt {
 	var out []*core.Stmt
 	p.block(of, func() { out = append(out, p.stmt()...) })
 	p.names = p.names[:len(p.names)-1]
-	return out
+	return p.tried(out)
 }
 
 // bound says whether a name has a value already, and whether that can change.
@@ -1169,6 +1177,11 @@ func (p *parser) stmt() []*core.Stmt {
 		p.ghost = true
 		var out []*core.Stmt
 		p.block(t.col, func() { out = append(out, p.stmt()...) })
+		for _, s := range out {
+			if tries(s.Expr) {
+				misplacedTry(s.Pos)
+			}
+		}
 		p.ghost = false
 		return out
 	case p.accept("assert"):
@@ -1196,7 +1209,7 @@ func (p *parser) stmt() []*core.Stmt {
 		s.Kind, s.Expr = core.If, p.expr()
 		s.Then = p.scope(t.col)
 		if e := p.peek(); e.col == t.col && p.is("elif") {
-			s.Else = p.stmt()
+			s.Else = p.tried(p.stmt())
 		} else if e.col == t.col && p.accept("else") {
 			s.Else = p.scope(t.col)
 		}
@@ -1239,7 +1252,7 @@ func (p *parser) stmt() []*core.Stmt {
 // was declared with mut, and names the value otherwise.
 func (p *parser) binding(s *core.Stmt) {
 	mut := p.accept("mut")
-	n := p.name()
+	n := p.fresh()
 	known, changes := p.bound(n.text)
 	s.Ghost = p.ghost
 	var t *core.Type
@@ -1287,12 +1300,13 @@ func (p *parser) loop(s *core.Stmt, of int, known ...string) {
 			s.Then = append(s.Then, p.stmt()...)
 		}
 	})
+	s.Then = p.tried(s.Then)
 	p.names = p.names[:len(p.names)-1]
 }
 
 // counted rewrites a for loop as a while loop that knows its own bounds.
 func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
-	i := p.name()
+	i := p.fresh()
 	p.expect("in")
 	p.expect("range")
 	args := p.args()
@@ -1326,5 +1340,5 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 		return &core.Stmt{Kind: core.Let, Pos: i.pos, Name: name, Mut: mut, Type: kind(core.I64), Expr: e}
 	}
 	body := []*core.Stmt{let(from, false, args[0]), let(i.text, true, v(from)), let(end, false, args[1]), s}
-	return []*core.Stmt{{Kind: core.Block, Pos: s.Pos, Then: body}}
+	return []*core.Stmt{{Kind: core.Block, Pos: s.Pos, Then: p.tried(body)}}
 }

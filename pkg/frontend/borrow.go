@@ -164,7 +164,7 @@ func (t *tracker) storage(e *core.Expr) sources {
 		if e.Type.Kind == core.Slice {
 			return t.held(e)
 		}
-		return t.storage(e.Args[0]).into(fmt.Sprint(e.Index))
+		return t.storage(e.Args[0]).into(t.part(e))
 	case core.Index:
 		if e.Type.Kind == core.Slice {
 			return t.held(e)
@@ -172,6 +172,15 @@ func (t *tracker) storage(e *core.Expr) sources {
 		return t.storage(e.Args[0]).into("*")
 	}
 	return t.held(e)
+}
+
+// part names the part of a value that a field is, as match does it for that of
+// a case.
+func (t *tracker) part(e *core.Expr) string {
+	if d := t.prog.Type(e.Args[0].Type.Name); d != nil && !d.Struct {
+		return fmt.Sprintf("%d:%d", e.Variant, e.Index)
+	}
+	return fmt.Sprint(e.Index)
 }
 
 // cell gives the memory that a place itself takes, even when it holds a view.
@@ -184,7 +193,7 @@ func (t *tracker) cell(e *core.Expr) sources {
 			}
 			return sources{{e.Name, ""}: true}
 		case core.Field:
-			return t.storage(e.Args[0]).into(fmt.Sprint(e.Index))
+			return t.storage(e.Args[0]).into(t.part(e))
 		case core.Index:
 			return t.storage(e.Args[0]).into("*")
 		}

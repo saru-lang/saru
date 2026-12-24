@@ -99,7 +99,7 @@ func lex(file, src string) []token {
 				}
 			}
 			if j == i {
-				hint := map[byte]string{'!': "; write not", '~': "; write -1 - x for the bits that x does not have", ';': "; a line ends without a semicolon"}[c]
+				hint := map[byte]string{'!': "; write not", '~': "; write -1 - x for the bits that x does not have", ';': "; a line ends without a semicolon", '?': "; write try before the call"}[c]
 				core.Fail(pos, "syntax", "unexpected character %q%s", c, hint)
 			}
 		}

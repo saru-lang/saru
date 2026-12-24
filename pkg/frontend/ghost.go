@@ -143,7 +143,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(1, numeric(e, integer))
 		e.Type = boolean
 	case core.Eq, core.Ne:
-		if e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) == 0 {
+		if e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) == 0 || undecided(e.Args[0]) {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
 		sub(0, nil)
@@ -293,6 +293,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			sub(len(e.Args)-1, boolean)
 		})
 		e.Type = boolean
+	case core.Try:
+		misplacedTry(e.Pos)
 	default:
 		core.Fail(e.Pos, "ghost", "this expression cannot be used in a promise or a proof")
 	}

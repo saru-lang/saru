@@ -491,6 +491,11 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 		if x != a {
 			facts = append(facts, Eq(q, Div(x, BigNum(by))))
 		}
+		// Multiples of b leave nothing over.
+		sum := a.Poly()
+		if len(sum.Parts) > 0 && !slices.ContainsFunc(sum.Parts, func(p Part) bool { return new(big.Int).Rem(p.By, b.Num).Sign() != 0 }) {
+			facts = append(facts, Eq(r, BigNum(new(big.Int).Mod(sum.Const, b.Num))))
+		}
 		return one(facts...)
 
 	case rule == ConFacts && t.Op == OpCon:

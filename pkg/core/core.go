@@ -207,6 +207,7 @@ const (
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 	Start  // the call Args[0] as a task, which has a thread of its own if Name is Alone
+	Try    // the value in Args[0]; reading a function makes it a match
 )
 
 // Alone marks a task with a thread of its own.
@@ -393,8 +394,11 @@ type Stmt struct {
 	Name  string
 	Ghost bool
 	Mut   bool
-	// Take says that a match moves the fields out of its subject.
+	// Take says that a match moves the fields out of its subject. Try says that
+	// it stands for a try, and Within that this one is part of an expression.
 	Take       bool
+	Try        bool
+	Within     bool
 	Type       *Type
 	Place      *Expr
 	Expr       *Expr

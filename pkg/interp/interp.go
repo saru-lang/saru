@@ -146,9 +146,17 @@ func pure(e *core.Expr, a []*Value) *Value {
 	case core.ListOf:
 		return &Value{Kind: core.List, Parts: a}
 	case core.Field:
-		return a[0].Parts[e.Index]
+		return part(e, a[0])
 	}
 	panic(fault{"a proof-only expression cannot run at " + e.Pos.String()})
+}
+
+// part gives a field of a value, which has it only in one of its cases.
+func part(e *core.Expr, v *Value) *Value {
+	if v.Variant != e.Variant {
+		fail(e.Pos, "%s is read of a value that is another case", e.Name)
+	}
+	return v.Parts[e.Index]
 }
 
 // eval computes a specification expression. Values are shared, never changed.

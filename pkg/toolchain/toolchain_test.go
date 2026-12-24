@@ -1530,6 +1530,10 @@ impl kept(n: int, step: int) -> List[int]:
     ensure len(out) >= 0
 `
 	files["longs.sa"] = longs
+	files["spec.sa"] += `fn failures(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["failures.sa"] = outcomes
 	files["spec.sa"] += `fn above(n: int) -> int:
     require n >= 0
     return 0x8000000000000000 + n

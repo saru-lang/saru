@@ -32,7 +32,7 @@ type service struct {
 }
 
 func (p *parser) service(pos core.Pos, word string) {
-	s := &service{pos: pos, word: word, name: p.name().text}
+	s := &service{pos: pos, word: word, name: p.fresh().text}
 	p.expect("=")
 	s.of = p.path()
 	p.expect("(")

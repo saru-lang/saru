@@ -21,8 +21,10 @@ func (m *machine) place(e *core.Expr, at scope) *Value {
 	switch e.Kind {
 	case core.Var:
 		return at[e.Name]
+	case core.Call, core.Make:
+		return m.run(e, at)
 	case core.Field:
-		return m.place(e.Args[0], at).Parts[e.Index]
+		return part(e, m.place(e.Args[0], at))
 	}
 	l := m.place(e.Args[0], at).Parts
 	i := m.run(e.Args[1], at).I

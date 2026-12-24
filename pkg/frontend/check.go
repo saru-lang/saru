@@ -84,6 +84,8 @@ type checker struct {
 	proof  bool
 	fnc    *core.Fn
 	result *core.Type
+	// returns is what the function at hand gives.
+	returns *core.Type
 
 	// live holds the owned variables that currently have a value.
 	live     map[string]bool
@@ -103,7 +105,7 @@ type loop struct {
 
 func (c *checker) begin(ps []core.Param, pos core.Pos) {
 	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
-	c.judged, c.proof, c.fnc, c.result, c.owner = false, false, nil, nil, ""
+	c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = false, false, nil, nil, nil, ""
 	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
 	c.hoisted, c.loops = nil, nil
 	for _, p := range ps {
@@ -469,6 +471,7 @@ func (c *checker) body(f *core.Fn, owner string) {
 	c.fnc, c.proof, c.owner = f, f.Proof, owner
 	f.Locals = map[string]core.Param{}
 	c.clauses(f)
+	c.returns = f.Result
 	for _, p := range f.Params {
 		if f.Proof || p.Ghost {
 			continue
@@ -681,7 +684,11 @@ func (c *checker) stmt(s *core.Stmt) {
 			if s.Type != nil {
 				s.Type = c.resolve(s.Pos, s.Type, true)
 			}
-			s.Expr = c.outermost(s.Expr, s.Type)
+			if s.Within {
+				s.Expr = c.value(s.Expr, s.Type)
+			} else {
+				s.Expr = c.outermost(s.Expr, s.Type)
+			}
 			if s.Type = s.Expr.Type; s.Type.Kind == core.Unit {
 				core.Fail(s.Pos, "type", "this call gives no value")
 			}
@@ -707,7 +714,12 @@ func (c *checker) stmt(s *core.Stmt) {
 			c.proofCall(s)
 			return
 		}
+		tried := s.Expr.Kind == core.Var && strings.HasPrefix(s.Expr.Name, triedValue)
 		s.Expr = c.outermost(s.Expr, nil)
+		if tried && c.tellsNothing(s.Expr.Type) {
+			s.Kind, s.Expr = core.Block, nil
+			return
+		}
 		if s.Expr.Type.Kind != core.Unit {
 			core.Fail(s.Pos, "unused-result", "the result is not used")
 		}
@@ -832,7 +844,7 @@ func (c *checker) while(s *core.Stmt) {
 }
 
 func (c *checker) match(s *core.Stmt) {
-	if k := s.Expr.Kind; !c.proof && (k == core.Call || k == core.Method) {
+	if k := s.Expr.Kind; !c.proof && (s.Try && !s.Take || k == core.Call || k == core.Method) {
 		c.matchCall(s)
 		return
 	}
@@ -907,7 +919,7 @@ func (c *checker) matchCall(s *core.Stmt) {
 	inner.Take = true
 	c.taken[".match"]++
 	inner.Expr = &core.Expr{Kind: core.Var, Pos: s.Expr.Pos, Name: fmt.Sprintf(".match%d", c.taken[".match"])}
-	name := &core.Stmt{Kind: core.Let, Pos: s.Pos, Name: inner.Expr.Name, Expr: s.Expr}
+	name := &core.Stmt{Kind: core.Let, Pos: s.Pos, Name: inner.Expr.Name, Expr: s.Expr, Within: s.Within}
 	*s = core.Stmt{Kind: core.Block, Pos: s.Pos, Then: c.block([]*core.Stmt{name, &inner})}
 }
 
@@ -943,6 +955,9 @@ func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 // arms resolves the constructors of a match and requires all of them, once. A
 // last arm for _ becomes one for each constructor that is left.
 func (c *checker) arms(pos core.Pos, t *core.Type, list *[]*core.Arm) *core.TypeDecl {
+	if arms := *list; len(arms) > 0 && arms[0].Name == passes {
+		c.settleTry(pos, t, arms)
+	}
 	if t.Kind != core.Named {
 		core.Fail(pos, "type", "match takes a value of a declared type, found %s", t)
 	}
@@ -1051,6 +1066,9 @@ func (c *checker) changes(e *core.Expr) {
 		if in.Type.Kind == core.Slice && !(in == root && c.byID(root.Name).mode == core.MutRef) {
 			core.Fail(e.Pos, "immutable", "a view is only for reading")
 		}
+		if at.Kind == core.Field && in.Type.Kind == core.Named && !c.prog.Type(in.Type.Name).Struct {
+			core.Fail(e.Pos, "immutable", "%s belongs to one case of %s and is only read; assign a whole value", at.Name, in.Type)
+		}
 		if at.Kind == core.Field && in.Name != "self" {
 			if m := c.made[in.Type.Name].of; m != nil && m.machine != nil && len(m.machine.Always) > 0 {
 				core.Fail(e.Pos, "private", "a value of %s changes through its methods, which keep what always holds", in.Type)
@@ -1124,13 +1142,25 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 	for _, q := range v.of.params {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
-	args := c.solve(e, decl{mod: from.mod, params: v.of.params, pos: e.Pos}, c.targs(e, machine), fields, e.Args, self, want, machine)
+	args := c.wanted(e, v.of, want)
+	if args == nil {
+		args = c.solve(e, decl{mod: from.mod, params: v.of.params, pos: e.Pos}, c.targs(e, machine), fields, e.Args, self, want, machine)
+	}
 	for _, f := range fields {
 		c.visible(e, v.of, f)
 	}
 	e.Kind, e.Variant, e.Type = core.Make, v.at, c.instance(e.Pos, v.of, args, machine)
 	e.Name = full
 	return true
+}
+
+// wanted gives the type arguments of a constructor where a type that it makes
+// is wanted, or nil.
+func (c *checker) wanted(e *core.Expr, of *typeEntry, want *core.Type) []*core.Type {
+	if want == nil || want.Kind != core.Named || len(e.Targs) > 0 || c.made[want.Name].of != of {
+		return nil
+	}
+	return c.made[want.Name].args
 }
 
 func (c *checker) targs(e *core.Expr, machine bool) []*core.Type {

@@ -88,7 +88,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	c.prog.Index()
 	first := &module{pkg: root}
 	first.parse(root.Module(""))
-	order := []*module{first}
+	order := []*module{first, language()}
 	c.mods[""] = first
 	if root.Path != "" {
 		c.mods[root.Path] = first
@@ -429,6 +429,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 				c.owner = t.owner
 			}
 			d.Decreases = duplicates(t.Decreases)
+			c.returns = d.Result
 			c.measure(d.Decreases)
 			c.judged = !d.Ghost && !t.nameless
 			if t.Body != nil {
@@ -473,6 +474,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 				s.Requires = append(s.Requires, c.ghost(duplicate(e), boolean))
 			}
 			if t.Returns != nil {
+				c.returns = s.Result.Type
 				s.Returns = c.ghost(duplicate(t.Returns), s.Result.Type)
 				return
 			}

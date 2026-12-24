@@ -60,8 +60,12 @@ func (c *checker) field(e *core.Expr, stored bool) {
 	if c.mixes[t.Name] != nil {
 		core.Fail(e.Pos, "type", "%s is an interface, so its methods are all that its values have", t)
 	}
-	if d == nil || !d.Struct {
-		core.Fail(e.Pos, "type", "%s has no fields; use match on an enum", t)
+	if d == nil {
+		core.Fail(e.Pos, "type", "%s has no fields", t)
+	}
+	if !d.Struct {
+		c.fieldOfCase(e, d, stored)
+		return
 	}
 	fields := d.Logic[0].Fields
 	if stored {
@@ -81,6 +85,32 @@ func (c *checker) field(e *core.Expr, stored bool) {
 		}
 	}
 	core.Fail(e.Pos, "type", "%s has no field %s", t, e.Name)
+}
+
+// fieldOfCase checks a field that one case of a choice has. It has a value only
+// where the choice is known to be that case.
+func (c *checker) fieldOfCase(e *core.Expr, d *core.TypeDecl, stored bool) {
+	cases, t := d.Logic, e.Args[0].Type
+	if stored {
+		cases = d.Machine
+	}
+	found := false
+	for v, of := range cases {
+		for i, f := range of.Fields {
+			if f.Name != e.Name {
+				continue
+			}
+			if found {
+				core.Fail(e.Pos, "type", "several cases of %s have a field %s; use match", t, e.Name)
+			}
+			found = true
+			c.visible(e, c.made[t.Name].of, f)
+			e.Variant, e.Index, e.Type = v, i, f.Type
+		}
+	}
+	if !found {
+		core.Fail(e.Pos, "type", "no case of %s has a field %s", t, e.Name)
+	}
 }
 
 // value checks an expression that runs and yields a value of type want. A nil
@@ -125,6 +155,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Type = peekText
 		}
 	case core.Var, core.Field, core.Index:
+		c.passing(e)
 		e = c.place(e)
 		if v := peeked(e, want); v != e {
 			return c.fit(v, want)
@@ -195,7 +226,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		numbers()
 		e.Type = boolean
 	case core.Eq, core.Ne:
-		if k := e.Args[0].Kind; k == core.ListOf || k == core.Num || k == core.Real {
+		if k := e.Args[0].Kind; k == core.ListOf || k == core.Num || k == core.Real || undecided(e.Args[0]) {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
 		e.Args[0] = c.look(e.Args[0])
@@ -209,6 +240,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Args = []*core.Expr{{Kind: core.Len, Pos: e.Pos, Type: word64, Args: e.Args[:1]}, {Kind: core.Num, Pos: e.Pos, Type: word64, Num: new(big.Int)}}
 		default:
 			c.comparable(e)
+			if e.Args[1].Type == nil && undecided(e.Args[1]) {
+				e.Args[1] = c.value(e.Args[1], t)
+			}
 			e.Args[1] = c.look(e.Args[1])
 			if !core.Same(t.Logic(), e.Args[1].Type.Logic()) {
 				core.Fail(e.Pos, "type", "cannot compare %s with %s", t, e.Args[1].Type)
@@ -288,6 +322,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.spread(e)
 	case core.Start:
 		c.start(e)
+	case core.Try:
+		misplacedTry(e.Pos)
 	case core.Borrow:
 		core.Fail(e.Pos, "reference", "mut marks an argument that a call changes; it has no other use")
 	default:
@@ -377,7 +413,38 @@ func arity(e *core.Expr, n int) {
 }
 
 // look checks an expression that is only read, so nothing moves.
-func (c *checker) look(e *core.Expr) *core.Expr { return c.lookAs(e, nil) }
+func (c *checker) look(e *core.Expr) *core.Expr {
+	if c.passing(e); c.fleeting(e) {
+		return e
+	}
+	return c.lookAs(e, nil)
+}
+
+// passing checks the call that a chain of fields begins with, or that is all of
+// e, and leaves its result where it is if nothing has to free it or can look
+// into it. Such a call may stand where it runs again or not at all.
+func (c *checker) passing(e *core.Expr) {
+	root := e
+	for root.Type == nil && (root.Kind == core.Field || root.Kind == core.Index) {
+		root = root.Args[0]
+	}
+	if root.Type != nil || root.Kind != core.Call && root.Kind != core.Method {
+		return
+	}
+	v := c.value(root, nil)
+	if v != root {
+		*root = *v
+	}
+	if root != e && !c.fleeting(root) {
+		held := *root
+		*root = *c.hoist(&held)
+	}
+}
+
+// fleeting says that e is the result of a call that lives in registers alone.
+func (c *checker) fleeting(e *core.Expr) bool {
+	return (e.Kind == core.Call || e.Kind == core.Make) && e.Type != nil && e.Type.Kind == core.Named && !c.prog.Owns(e.Type) && !c.prog.Views(e.Type)
+}
 
 func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 	c.named(e)

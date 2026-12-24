@@ -167,7 +167,8 @@ func TestRulesAreTrue(t *testing.T) {
 	for round := range 60000 {
 		n, l, m := r.number(4), r.list(4), r.list(4)
 		steps := []*Step{
-			{Rule: IteCases, Terms: []*Term{n}}, {Rule: DivMod, Terms: []*Term{n}}, {Rule: ListRead, Terms: []*Term{n}},
+			{Rule: IteCases, Terms: []*Term{n}}, {Rule: DivMod, Terms: []*Term{n}}, {Rule: DivMod, Terms: []*Term{Mod(Add(Mul(Num(6), n), Num(int64(round%9-4))), Num(3))}},
+			{Rule: ListRead, Terms: []*Term{n}},
 			{Rule: LenNonNegative, Terms: []*Term{Len(l)}}, {Rule: ListLen, Terms: []*Term{l}},
 			{Rule: Regroup, Terms: []*Term{l, m}},
 			{Rule: Sliced, Terms: []*Term{Slice(l, r.number(2), r.number(2))}},

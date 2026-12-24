@@ -264,6 +264,9 @@ func (p *parser) unary() *core.Expr {
 		e.Mut = true
 		return e
 	}
+	if p.accept("try") {
+		return node(core.Try, t.pos, p.unary())
+	}
 	if n := p.toks[p.at+1]; t.text == "start" && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		return p.start()
 	}
@@ -460,7 +463,7 @@ func (p *parser) quantifier(t token) *core.Expr {
 func (p *parser) rounds(k core.Kind, pos core.Pos, body *core.Expr) *core.Expr {
 	p.expect("for")
 	e := node(k, pos)
-	e.Name = p.name().text
+	e.Name = p.fresh().text
 	p.expect("in")
 	switch {
 	case p.accept("int"):

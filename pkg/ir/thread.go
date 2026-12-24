@@ -5,12 +5,14 @@ import "slices"
 // thread leads the way from one choice straight to where it is known to end
 // up. Code asks the same thing again and again once small functions are part
 // of their callers: whether an index is in range, or a result means failure.
-func (b *builder) thread() {
+// With whole, only choices go that are known on every way to them, as those
+// between the cases of what a function in place has just made.
+func (b *builder) thread(whole bool) {
 	b.fresh()
 	b.settle()
 	b.dominators()
 	for budget := len(b.Blocks) + 50; budget > 0; budget-- {
-		if !b.threadOne() {
+		if !b.threadOne(whole) {
 			break
 		}
 		b.dominators()
@@ -68,7 +70,7 @@ func (x *Block) reads(visit func(at **Value)) {
 	}
 }
 
-func (b *builder) threadOne() bool {
+func (b *builder) threadOne(whole bool) bool {
 	for _, x := range b.Blocks {
 		if x.If == nil || len(x.Values) > 12 {
 			continue
@@ -85,24 +87,38 @@ func (b *builder) threadOne() bool {
 		if slices.ContainsFunc(x.Preds, x.dominates) || slices.ContainsFunc(x.Values, (*Value).ordered) {
 			continue
 		}
-		for i, p := range x.Preds {
-			if len(p.Succs) == 2 && p.Succs[0] == p.Succs[1] || p.order >= x.order {
-				continue
+		ways := make([]*Block, len(x.Preds))
+		for i := range x.Preds {
+			if r, ok := b.foreseen(x, i); ok {
+				ways[i] = x.Succs[1-r]
 			}
-			cond := arriving(find(x.If), x, i)
-			r, ok := int64(0), cond.Op == Const
-			if ok {
-				r = min(cond.Imm, 1)
-			} else if r, ok = b.known(cond, p); !ok {
-				r, ok = onEdge(cond, p, x)
-			}
-			if ok {
-				b.detour(x, i, x.Succs[1-r])
-				return true
-			}
+		}
+		if whole && slices.Contains(ways, nil) {
+			continue
+		}
+		if i := slices.IndexFunc(ways, func(y *Block) bool { return y != nil }); i >= 0 {
+			b.detour(x, i, ways[i])
+			return true
 		}
 	}
 	return false
+}
+
+// foreseen tells whether the choice of x is known when x is entered from its
+// i-th predecessor.
+func (b *builder) foreseen(x *Block, i int) (int64, bool) {
+	p := x.Preds[i]
+	if len(p.Succs) == 2 && p.Succs[0] == p.Succs[1] || p.order >= x.order {
+		return 0, false
+	}
+	cond := arriving(find(x.If), x, i)
+	if cond.Op == Const {
+		return min(cond.Imm, 1), true
+	}
+	if r, ok := b.known(cond, p); ok {
+		return r, true
+	}
+	return onEdge(cond, p, x)
 }
 
 // arriving gives what v is when x is entered from its i-th predecessor. The

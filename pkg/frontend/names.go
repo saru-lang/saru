@@ -77,7 +77,7 @@ func (m *module) std() bool { return m.pkg == nil || m.pkg.Std }
 
 func (m *module) full(name string) string {
 	of, _, _ := strings.Cut(name, ".")
-	if m.path == "" || builtinTypes[of] != nil || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
+	if m.path == "" || builtinTypes[of] != nil || owned[of] || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
 		return name
 	}
 	return m.prefix + "." + name
@@ -560,6 +560,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 	out := make([]*core.Type, len(d.params))
 	for i, p := range d.params {
 		if out[i] = solved[p.name]; out[i] == nil {
+			if owned[e.Name] {
+				core.Fail(e.Pos, "type", "the type %s of %s is not known here; give the value a name with its type, as in x: Option[int] = None", p.name, e.Name)
+			}
 			core.Fail(e.Pos, "type", "the type %s of %s is not known here; write it in brackets", p.name, e.Name)
 		}
 	}
