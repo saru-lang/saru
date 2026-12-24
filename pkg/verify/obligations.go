@@ -249,7 +249,7 @@ func (g *gen) defs(ds []*core.Def) {
 			}
 			names := map[string]*kernel.Term{}
 			for _, f := range append(guard[:len(guard):len(guard)], args...) {
-				for n := range f.Free() {
+				for _, n := range slices.Sorted(maps.Keys(f.Free())) {
 					if kernel.IsBound(n) && names[n] == nil {
 						names[n] = g.fresh("any", kernel.Int)
 					}
