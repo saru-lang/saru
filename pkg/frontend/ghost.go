@@ -32,6 +32,13 @@ func (c *checker) abstract(e *core.Expr) *core.Expr {
 	if core.Same(t, e.Type) {
 		return e
 	}
+	if e.Type.IsSeq() {
+		out := replaced(c.prog.Meaning(e.Type), map[string]*core.Expr{"self": e})
+		if c.fnc == nil {
+			c.called = append(c.called, out.Name)
+		}
+		return out
+	}
 	out := node(core.Model, e.Pos, e)
 	out.Type = t
 	return out
@@ -110,6 +117,12 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(0, want)
 		if t := e.Args[0].Type; t.IsSeq() {
 			e.Kind = core.Concat
+			if c.carries(t) {
+				if u, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && core.Same(u, c.stands(t)) {
+					e.Args[0] = c.abstract(e.Args[0])
+					t = e.Args[0].Type
+				}
+			}
 			sub(1, t)
 			e.Type = t
 			return e

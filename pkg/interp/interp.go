@@ -327,12 +327,13 @@ func holds(prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, er
 
 // modelled gives what a value stands for in specifications.
 func modelled(prog *core.Program, v *Value, t *core.Type) (out *Value, err error) {
-	if t.Kind != core.Named || prog.Type(t.Name).Model == nil {
+	means := prog.Meaning(t)
+	if means == nil {
 		return v, nil
 	}
 	defer guard(&err)
 	m := &machine{prog: prog, steps: Budget}
-	return m.eval(prog.Type(t.Name).Model, scope{"self": v}), nil
+	return m.eval(means, scope{"self": v}), nil
 }
 
 // sound says whether a value and its parts meet what always holds of them.

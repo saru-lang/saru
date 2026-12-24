@@ -67,6 +67,7 @@ type checker struct {
 	gathers    map[string]string
 	mixes      map[string]*mixed // the interfaces that are types of values
 	mixing     []*mixed
+	modelling  map[string]bool       // the structs whose meaning is being worked out
 	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
 	over    map[string]string
@@ -351,15 +352,52 @@ func (c *checker) stands(t *core.Type) *core.Type {
 		return d.Model.Type
 	}
 	if c.carries(t) {
-		return c.prog.Type(t.Name).Model.Type
+		return c.prog.Meaning(t).Type
 	}
 	return t.Logic()
+}
+
+// carriesEach says whether t is a list of values that stand for others. Then it
+// stands for the list of those.
+func (c *checker) carriesEach(t *core.Type) bool {
+	if c.prog.Meaning(t) != nil {
+		return true
+	}
+	elem := t.Elem.Logic()
+	if elem.Kind != core.Named && !elem.IsSeq() || c.modelling[elem.Name] {
+		return false
+	}
+	to := c.stands(elem)
+	if core.Same(to, elem) {
+		return false
+	}
+	like := &core.Expr{Pos: c.here}
+	list := &core.Type{Kind: core.List, Elem: elem}
+	self := variable(like, "self", list)
+	g := &gathered{c: c, item: self}
+	// The meaning of one is a def, so that it takes no room in what is said of
+	// the list.
+	one := &core.Def{Pos: like.Pos, Name: "meaning of " + elem.String(), Params: []core.Param{{Name: "x", Type: elem}}, Result: to, ResultName: "result"}
+	one.Body = c.abstract(variable(like, "x", elem))
+	c.calls[one.Name] = callees(one.Body)
+	c.prog.AddDef(one)
+	body := built(core.Call, like, to, built(core.Index, like, elem, g.param(self), variable(like, round, integer)))
+	body.Name, body.Index = one.Name, resolved
+	out := &core.Type{Kind: core.List, Elem: to}
+	d := c.gatherer(built(core.Each, like, out), g, body, nil, out, false)
+	means := built(core.Call, like, out, built(core.Len, like, integer, self), self)
+	means.Name, means.Index = d.Name, resolved
+	c.prog.ListsMean(t, means)
+	return true
 }
 
 // carries says whether t is a type such as Option that holds a value which stands
 // for one of another type. Then a value of t stands for one that holds what the
 // value in it stands for, and Model says so.
 func (c *checker) carries(t *core.Type) bool {
+	if t.IsSeq() {
+		return c.carriesEach(t)
+	}
 	m := c.made[t.Name]
 	if t.Kind != core.Named || m.of == nil || len(m.args) == 0 || m.of.nameless || m.of.machine == nil || m.of.machine.Model != nil {
 		return false
@@ -368,7 +406,7 @@ func (c *checker) carries(t *core.Type) bool {
 	if d.Model != nil {
 		return true
 	}
-	if d.Machine == nil || d.Opaque || d.Mixed {
+	if d.Logic == nil || d.Opaque || d.Mixed {
 		return false
 	}
 	args := make([]*core.Type, len(m.args))
@@ -402,7 +440,7 @@ func (c *checker) piecewise(d *core.TypeDecl, t, to *core.Type) *core.Expr {
 			part.Name, part.Type = f.Name, f.Type
 			if want := into.Logic[i].Fields[k].Type; !core.Same(f.Type, want) {
 				if !core.Same(c.stands(f.Type), want) {
-					return nil // a list of them, or the type itself again
+					return nil // the type itself again
 				}
 				part = c.abstract(part)
 			}
@@ -417,6 +455,8 @@ func (c *checker) piecewise(d *core.TypeDecl, t, to *core.Type) *core.Expr {
 // modelNow checks the model of a struct ahead of its turn, because a signature
 // depends on its type.
 func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
+	c.modelling[t.Name] = true
+	defer delete(c.modelling, t.Name)
 	save := *c
 	c.in(context{m.of.machine.mod, bindings(m.of.params, m.args)}, func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)

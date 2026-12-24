@@ -582,9 +582,13 @@ type Program struct {
 	types map[string]*TypeDecl
 	defs  map[string]*Def
 	fns   map[string]*Fn
+	lists map[string]*Expr
 }
 
 func (p *Program) Index() {
+	if p.lists == nil {
+		p.lists = map[string]*Expr{}
+	}
 	p.types, p.defs, p.fns = map[string]*TypeDecl{}, map[string]*Def{}, map[string]*Fn{}
 	for _, t := range p.Types {
 		p.types[t.Name] = t
@@ -620,6 +624,21 @@ func (p *Program) Replace(i int, f *Fn) { p.Fns[i], p.fns[f.Name] = f, f }
 
 // Lemma makes f known by name, though it is no part of the program.
 func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }
+
+// Meaning says what a value of type t, named self, stands for. It gives nil if
+// the value stands for itself.
+func (p *Program) Meaning(t *Type) *Expr {
+	switch {
+	case t.Kind == Named:
+		return p.types[t.Name].Model
+	case t.IsSeq():
+		return p.lists[t.Elem.Logic().String()]
+	}
+	return nil
+}
+
+// ListsMean says what the lists of type t stand for.
+func (p *Program) ListsMean(t *Type, means *Expr) { p.lists[t.Elem.Logic().String()] = means }
 
 func (p *Program) Type(name string) *TypeDecl { return p.types[name] }
 func (p *Program) Def(name string) *Def       { return p.defs[name] }

@@ -357,7 +357,7 @@ func (m *module) promised(f *fnDecl) bool {
 
 // How the values of a type can be stored if its declaration is all that says so.
 const (
-	unstored = iota // it contains itself, or a list of values that stand for others
+	unstored = iota // it contains itself, and not only in lists or beside parts that stand for others
 	byParts         // like it says, but a part of it stands for something else
 	asItIs          // just like it says
 )
@@ -365,8 +365,8 @@ const (
 // storable finds how the values of each type without a struct are stored. If a
 // part stands for something else, so does the whole: then the type gets a twin
 // for code that runs, which holds the parts as they are stored. There is no
-// storage at all if a value would contain itself, or if a list in it has
-// elements that stand for something else.
+// storage at all if a value would contain itself, or lists of itself beside a
+// part that stands for something else.
 func (c *checker) storable(mods []*module) {
 	kinds := map[*typeEntry]int{}
 	find := func(m *module, name string) (*module, *typeEntry) {
@@ -434,10 +434,7 @@ func (c *checker) storable(mods []*module) {
 	}
 	kind = func(m *module, t *core.Type, args map[string]int) int {
 		if t.Elem != nil {
-			if kind(m, t.Elem, args) == asItIs {
-				return asItIs
-			}
-			return unstored
+			return kind(m, t.Elem, args)
 		}
 		if k, ok := args[t.Name]; ok && t.Kind == core.Named {
 			return k
@@ -474,6 +471,39 @@ func (c *checker) storable(mods []*module) {
 		defer delete(inside, e)
 		return min(byParts, kinds[e], whole(e, given))
 	}
+	// within says whether values of e may be somewhere in one of e.
+	within := func(e *typeEntry) bool {
+		seen := map[*typeEntry]bool{}
+		var in func(m *module, t *core.Type) bool
+		in = func(m *module, t *core.Type) bool {
+			if t.Elem != nil {
+				return in(m, t.Elem)
+			}
+			if t.Kind != core.Named || builtinTypes[t.Name] != nil {
+				return false
+			}
+			if slices.ContainsFunc(t.Args, func(a *core.Type) bool { return in(m, a) }) {
+				return true
+			}
+			of, x := find(m, t.Name)
+			switch {
+			case x == e:
+				return true
+			case x == nil || seen[x]:
+				return false
+			}
+			seen[x] = true
+			if x.logic != nil && x.logic.alias != nil {
+				return in(of, x.logic.alias)
+			}
+			return x.machine != nil && slices.ContainsFunc(x.machine.Machine, func(v core.Variant) bool {
+				return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return in(x.machine.mod, f.Type) })
+			})
+		}
+		return slices.ContainsFunc(e.machine.Machine, func(v core.Variant) bool {
+			return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return in(e.machine.mod, f.Type) })
+		})
+	}
 	var all []*typeEntry
 	for _, m := range mods {
 		for _, d := range m.machine {
@@ -481,7 +511,7 @@ func (c *checker) storable(mods []*module) {
 			if kinds[e] = unstored; finite(e) {
 				kinds[e] = asItIs
 			}
-			if d.derived {
+			if d.derived || d.Model == nil && e.logic != nil && e.logic.alias == nil {
 				all = append(all, e)
 			}
 		}
@@ -489,7 +519,11 @@ func (c *checker) storable(mods []*module) {
 	for again := true; again; {
 		again = false
 		for _, e := range all {
-			if k := min(kinds[e], whole(e, nil)); k != kinds[e] {
+			k := min(kinds[e], whole(e, nil))
+			if k == byParts && within(e) {
+				k = unstored
+			}
+			if k != kinds[e] {
 				kinds[e], again = k, true
 			}
 		}
@@ -499,10 +533,13 @@ func (c *checker) storable(mods []*module) {
 		case byParts:
 			c.twin(e)
 		case unstored:
+			if !d.derived {
+				break // what it stands for has other fields, which is reported there
+			}
 			e.machine = nil
 			d.mod.machine = slices.DeleteFunc(d.mod.machine, func(x *typeDecl) bool { return x == d })
 			if len(d.implements)+len(d.Always) > 0 {
-				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a list of values that have a struct with other fields; so it needs a struct with fields of its own", d.Name)
+				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, directly or beside values that have a struct with other fields; so it needs a struct with fields of its own", d.Name)
 			}
 		}
 	}

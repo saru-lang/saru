@@ -296,10 +296,8 @@ func (g *gen) specInputs(f *core.Fn, in env) env {
 
 // modelled gives what a value stands for in specifications.
 func (g *gen) modelled(v *kernel.Term, t *core.Type) *kernel.Term {
-	if t.Kind == core.Named {
-		if m := g.prog.Type(t.Name).Model; m != nil {
-			return g.meaning(m, env{"self": v})
-		}
+	if m := g.prog.Meaning(t); m != nil {
+		return g.meaning(m, env{"self": v})
 	}
 	return v
 }

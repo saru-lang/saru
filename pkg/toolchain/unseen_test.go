@@ -364,6 +364,109 @@ impl run(n: int) -> int:
 	}
 }
 
+func TestListsOfValuesThatStandForOthers(t *testing.T) {
+	spec := `type Tally(seen: List[int]):
+    fn new() -> Tally:
+        ensure result.seen == []
+
+    fn push(mut self, x: int):
+        require 0 <= x < 1000 and len(self.seen) < 1000
+        ensure self.seen == old(self).seen + [x]
+
+    fn many(self) -> int:
+        ensure result == len(self.seen)
+
+type Row(id: int, tally: Tally)
+
+type Table(rows: List[Row], spare: Option[List[Tally]])
+
+fn find(rows: List[Row], id: int) -> Option[int]:
+    ensure (0 <= result.value < len(rows) and rows[result.value].id == id) if result is Some else all(r.id != id for r in rows)
+
+fn open(mut rows: List[Row], id: int):
+    ensure rows == old(rows) + [Row(id, Tally([]))]
+
+fn add(mut rows: List[Row], at: int, x: int):
+    require 0 <= at < len(rows) and 0 <= x < 1000 and len(rows[at].tally.seen) < 1000
+    ensure len(rows) == len(old(rows)) and rows[at].id == old(rows)[at].id
+    ensure rows[at].tally.seen == old(rows)[at].tally.seen + [x]
+    ensure all(i == at or rows[i] == old(rows)[i] for i in range(len(rows)))
+
+fn drop(mut rows: List[Row], at: int):
+    require 0 <= at < len(rows)
+    ensure len(rows) == len(old(rows)) - 1
+
+fn width(t: Table) -> int:
+    ensure result == len(t.rows)
+
+fn run(n: int) -> int:
+    require 0 <= n < 1000
+    ensure result == 21
+`
+	code := `struct Tally:
+    now: int
+    size: int
+    proof seen: List[int]
+    self = Tally(self.seen)
+    invariant 0 <= self.size == len(self.seen) and 0 <= self.now <= self.size * 1000
+
+    impl new() -> Tally:
+        return Tally(0, 0, [])
+
+    impl push(mut self, x: int):
+        self.now = (self.now + x) % 1000
+        self.size += 1
+        proof:
+            self.seen = self.seen + [x]
+
+    impl many(self) -> int:
+        return self.size
+
+impl find(rows: List[Row], id: int) -> Option[int]:
+    for i in range(len(rows)):
+        invariant all(r.id != id for r in rows[:i])
+        if rows[i].id == id:
+            return Some(i)
+    return None
+
+impl open(mut rows: List[Row], id: int):
+    rows.push(Row(id, Tally.new()))
+
+impl add(mut rows: List[Row], at: int, x: int):
+    rows[at].tally.push(x)
+
+impl drop(mut rows: List[Row], at: int):
+    end = rows.pop()
+    if at < len(rows):
+        rows[at] = end
+
+impl width(t: Table) -> int:
+    return len(t.rows)
+
+impl run(n: int) -> int:
+    mut rows: List[Row] = []
+    open(mut rows, 5)
+    open(mut rows, 7)
+    add(mut rows, 1, n)
+    add(mut rows, 1, n)
+    match find(rows, 7):
+        case Some(i):
+            many = rows[i].tally.many()
+            drop(mut rows, 0)
+            left = width(Table(rows, None))
+            return many * 10 + left
+        case None:
+            return 0
+`
+	exe := program(t, code, spec, "run")
+	if out, err := output(t, exe, "7"); out != "21\n" || err != nil {
+		t.Errorf("%q, %v", out, err)
+	}
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {
+		t.Error(d)
+	}
+}
+
 func TestOldIsForTheEnd(t *testing.T) {
 	ds := check(t, map[string]string{
 		"spec.sa": "fn cut(mut xs: List[int], n: int):\n    require n <= len(old(xs))\n    ensure len(xs) == 0\n",
