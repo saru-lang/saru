@@ -40,6 +40,9 @@ type state struct {
 	hyps []*kernel.Term
 	// due has, for a variable with a task, what is known once it was waited for.
 	due map[string][]*kernel.Term
+	// splits is how many other ways through the function lead here, each with a
+	// state of its own.
+	splits int
 }
 
 func (s *state) fork() *state {
@@ -47,7 +50,7 @@ func (s *state) fork() *state {
 	for k, v := range s.env {
 		at[k] = v
 	}
-	return &state{at, s.hyps[:len(s.hyps):len(s.hyps)], maps.Clone(s.due)}
+	return &state{at, s.hyps[:len(s.hyps):len(s.hyps)], maps.Clone(s.due), s.splits}
 }
 
 func (s *state) assume(f ...*kernel.Term) { s.hyps = append(s.hyps, f...) }

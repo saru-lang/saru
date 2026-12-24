@@ -156,7 +156,7 @@ func (p *printer) fact(t *kernel.Term) *said {
 	if old, ok := p.facts.Load(t); ok {
 		return old.(*said)
 	}
-	s := &said{sha256.Sum256([]byte(t.String())), names(t)}
+	s := &said{t.Print(), names(t)}
 	p.facts.Store(t, s)
 	return s
 }
@@ -167,9 +167,20 @@ func (p *printer) def(d *kernel.Def) *said {
 	}
 	h := sha256.New()
 	of := []*kernel.Term{d.Body, d.Promise}
-	fmt.Fprintf(h, "%s %s %s %s\n", d.Params, d.Body, d.Out, d.Promise)
+	write := func(params []*kernel.Term, of ...*kernel.Term) {
+		fmt.Fprintln(h, len(params))
+		for _, t := range slices.Concat(params, of) {
+			var at print
+			if t != nil {
+				at = t.Print()
+			}
+			h.Write(at[:])
+		}
+	}
+	write(d.Params, of...)
+	fmt.Fprintln(h, d.Out)
 	for _, l := range d.Lemmas {
-		fmt.Fprintf(h, "%s %s\n", l.Params, l.Claim)
+		write(l.Params, l.Claim)
 		of = append(of, l.Claim)
 	}
 	s := &said{print(h.Sum(nil)), names(of...)}

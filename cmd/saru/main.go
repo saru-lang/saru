@@ -40,7 +40,7 @@ func main() {
 	// Above the limit it is collected sooner, so that a machine that does other
 	// work as well does not run out of memory.
 	debug.SetGCPercent(400)
-	debug.SetMemoryLimit(400 << 20)
+	debug.SetMemoryLimit(1 << 30)
 	if err := run(os.Args[1:]); err != nil {
 		if err != errRejected {
 			fmt.Fprintln(os.Stderr, "saru:", err)

@@ -83,7 +83,7 @@ A proof shows that the code does what `spec.sa` says. Whether `spec.sa` says the
 go vet ./... && go test ./...
 ```
 
-The compiler contains the standard library. `SARU_STD=std bin/saru check std.net.url` checks a module as it is on disk, without a new build.
+The compiler contains the standard library. `SARU_STD=std bin/saru check std.net.url` checks a module as it is on disk, without a new build. It takes the other modules by their promises, and a build proves the code of all that it uses.
 
 `SARU_TEST_TARGET=linux-x86-64 go test ./pkg/toolchain` tests programs for another target, on a machine where an emulator runs them. An emulator hides races and says nothing about speed, so `sh bench/hardware.sh` checks both on a Linux machine with an x86-64 processor.
 

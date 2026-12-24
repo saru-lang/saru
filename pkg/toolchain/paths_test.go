@@ -1,0 +1,77 @@
+package toolchain
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// choices is a function with n choices one after the other, and then what rest
+// says of what they left.
+func choices(n int, promise, rest string) map[string]string {
+	var b strings.Builder
+	b.WriteString(`fn f(xs: List[int], most: int) -> int:
+    require 0 <= most <= 1000
+    ` + promise + `
+    mut sum = 0
+    mut big = false
+    mut out: List[int] = []
+`)
+	for i := range n {
+		fmt.Fprintf(&b, "    if len(xs) > %d and xs[%d] > %d:\n        sum += 1\n        big = true\n        out.push(sum)\n", i, i, i)
+	}
+	b.WriteString(rest)
+	return map[string]string{"a.sa": b.String()}
+}
+
+// What follows many choices is proved for all ways through them at once. It
+// must lose nothing that is true, and take nothing for true that is wrong in
+// a single way.
+func TestManyWays(t *testing.T) {
+	for _, c := range []struct {
+		name, promise, rest string
+		right               bool
+	}{
+		{"a number", "ensure 0 <= result <= 10", "    return sum\n", true},
+		{"a number that is one too large", "ensure 0 <= result <= 9", "    return sum\n", false},
+		{"a truth", "ensure result >= 0", "    if big:\n        assert sum > 0\n    else:\n        assert sum == 0\n    return sum\n", true},
+		{"a wrong truth", "ensure result >= 0", "    if big:\n        assert sum > 1\n    return sum\n", false},
+		{"a truth turned around", "ensure result >= 0", "    if not big:\n        assert sum > 0\n    return sum\n", false},
+		{"a list", "ensure 0 <= result", "    assert len(out) == sum\n    return len(out)\n", true},
+		{"a wrong list", "ensure 0 <= result", "    assert len(out) < 10\n    return len(out)\n", false},
+		{"a loop after them", "ensure result == most", `    for i in range(most):
+        invariant 0 <= sum <= 10 + i
+        sum += 1
+    assert sum <= 1010
+    return most
+`, true},
+		{"a loop that is left in two ways", "ensure 0 <= result", `    mut i = 0
+    while i < most:
+        invariant 0 <= i <= most
+        decreases most - i
+        if i == sum:
+            break
+        i += 1
+    assert i == sum
+    return i
+`, false},
+		{"a use beyond the end", "ensure true", "    return out[sum]\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, choices(10, c.promise, c.rest))
+			if r.OK != c.right {
+				t.Fatalf("proved is %v: %v", r.OK, r.Diagnostics)
+			}
+		})
+	}
+}
+
+// Each choice more adds claims, and does not double them.
+func TestClaimsGrowSlowly(t *testing.T) {
+	few := check(t, choices(10, "ensure result >= 0", "    return sum\n"))
+	many := check(t, choices(13, "ensure result >= 0", "    return sum\n"))
+	if !few.OK || !many.OK || many.Proved > 4*few.Proved {
+		t.Errorf("%d claims for 10 choices and %d for 13", few.Proved, many.Proved)
+	}
+}
