@@ -1303,25 +1303,64 @@ func (l *lowering) room(v []*Value, n *Value, t *core.Type) []*Value {
 	return []*Value{l.read(vars[0]), v[1], l.read(vars[1])}
 }
 
-// helper calls code that works on the words of a type. It returns n words.
+// helper calls code that works on the words of a type. It returns n words. What
+// is too much for the registers goes through the frame of the caller.
 func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowering, in []*Value) []*Value, words ...*Value) []*Value {
 	name := kind + " " + t.String()
-	if len(words) > Registers || n > Registers {
-		unsupported("%s has too many parts to %s", t, kind)
+	many := len(words)
+	in, out := many > Registers-1, n > Registers
+	var given []*Value
+	used := int64(0)
+	if in {
+		home := l.emit(Slot, used)
+		used += int64(8 * many)
+		for k, v := range words {
+			l.store(8, v, home, int64(8*k))
+		}
+		words = []*Value{home}
 	}
+	if out {
+		given = append(given, l.emit(Slot, used))
+		used += int64(8 * n)
+	}
+	given = append(given, words...)
 	l.later(name, func() {
-		m, in := l.start(name, len(words))
+		m, regs := l.start(name, len(given))
 		m.Deep, m.Helps = true, true
 		m.frame = &frame{vars: map[string][]int{}}
-		m.cur.Out = body(m, in)
+		var to *Value
+		if out {
+			to, regs = regs[0], regs[1:]
+		}
+		if in {
+			state := m.emit(Start, 0)
+			state.State = true
+			home := regs[0]
+			regs = nil
+			for k := range many {
+				regs = append(regs, m.load(8, home, int64(8*k), state))
+			}
+		}
+		result := body(m, regs)
+		if out {
+			for k, v := range result {
+				m.store(8, v, to, int64(8*k))
+			}
+			result = nil
+		}
+		m.cur.Out = result
 	})
-	call := l.emit(Call, 0, words...)
+	call := l.emit(Call, used, given...)
 	call.Sym = name
-	out := make([]*Value, n)
-	for i := range out {
-		out[i] = l.emit(Result, int64(i), call)
+	made := make([]*Value, n)
+	for i := range made {
+		if out {
+			made[i] = l.load(8, given[0], int64(8*i), call)
+		} else {
+			made[i] = l.emit(Result, int64(i), call)
+		}
 	}
-	return out
+	return made
 }
 
 // each runs body for the elements of a sequence, given their addresses.
