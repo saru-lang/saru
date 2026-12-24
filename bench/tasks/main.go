@@ -48,7 +48,7 @@ func main() {
 	must(err)
 	defer os.RemoveAll(dir)
 	golang := filepath.Join(dir, "go")
-	out, err := exec.Command("go", "build", "-o", golang, "./bench/tasks/goroutines").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", golang, "./bench/tasks/go").CombinedOutput()
 	if err != nil {
 		must(fmt.Errorf("%w\n%s", err, out))
 	}
@@ -64,7 +64,7 @@ func main() {
 		}
 		args := strings.Fields(t.n)
 		exe := filepath.Join(dir, t.name)
-		r, err := toolchain.Build("bench/tasks", t.name, exe, false, toolchain.Host())
+		r, err := toolchain.Build("bench/tasks/saru", t.name, exe, false, toolchain.Host())
 		must(err)
 		if !r.OK {
 			must(fmt.Errorf("%s: %v", t.name, r.Diagnostics[0]))

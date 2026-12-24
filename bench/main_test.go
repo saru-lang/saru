@@ -8,18 +8,24 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
-// most is how many instructions a program may take for each byte of its input,
-// about 5% above what it took when this was written. A change to the compiler,
-// the library or an example that costs more has made programs slower: find out
-// why before raising a number. Lower it when a program gets faster.
-var most = map[string]float64{
-	"checksum": 1.35, "rle": 5, "words": 28.2, "ledger": 23.3, "shop": 36, "json": 21.7, "matrix": 1130,
+// limits says how many million instructions each program may take here, about 5%
+// above what it took when this was written. A change to the compiler, the
+// library or an example that costs more has made programs slower: find out why
+// before raising a number. Lower it when a program gets faster. How several
+// processors share work varies, so programs that use them have no limit.
+var limits = map[string]float64{
+	"nbody": 77, "spectral": 78, "fannkuch": 19.6, "mandelbrot": 43, "matrix": 2370,
+	"trees": 24.5, "table": 55.5, "sort": 60, "paths": 34.4,
+	"words": 236.6, "json": 182, "ledger": 195.5, "shop": 302,
+	"checksum": 45.3, "rle": 42,
 }
 
 // Instructions are counted instead of time because they hardly vary from run to
@@ -29,40 +35,81 @@ func TestNoSlower(t *testing.T) {
 		t.Skip("only the time command of macOS counts instructions")
 	}
 	t.Chdir("..")
-	size = 8 << 20
-	for _, task := range tasks {
-		limit, ok := most[task.name]
-		if !ok {
-			continue // how several processors share the work varies
+	for _, g := range groups {
+		for _, p := range g.programs {
+			if limit, ok := limits[p.name]; ok {
+				t.Run(p.name, func(t *testing.T) { countInstructions(t, p, limit) })
+			} else if g.name != "concurrency" {
+				t.Errorf("%s has no limit", p.name)
+			}
 		}
-		t.Run(task.name, func(t *testing.T) {
-			exe, in := filepath.Join(t.TempDir(), "exe"), filepath.Join(t.TempDir(), "in")
-			r, err := toolchain.Build(task.dir, task.fn, exe, false, toolchain.Host())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !r.OK {
-				t.Fatal(r.Diagnostics[0])
-			}
-			var w bytes.Buffer
-			task.input(rand.New(rand.NewSource(1)), &w)
-			if err := os.WriteFile(in, w.Bytes(), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			var report bytes.Buffer
-			c := exec.Command("/usr/bin/time", "-l", exe, in)
-			c.Stderr = &report
-			if err := c.Run(); err != nil {
-				t.Fatal(err)
-			}
-			m := regexp.MustCompile(`(\d+)\s+instructions retired`).FindSubmatch(report.Bytes())
-			if m == nil {
-				t.Fatalf("no count of instructions in %s", report.Bytes())
-			}
-			n, _ := strconv.ParseFloat(string(m[1]), 64)
-			if n /= float64(w.Len()); n > limit {
-				t.Errorf("%.2f instructions for each byte, but at most %.2f are allowed", n, limit)
-			}
-		})
+	}
+}
+
+func countInstructions(t *testing.T, p program, limit float64) {
+	exe, in := filepath.Join(t.TempDir(), "exe"), filepath.Join(t.TempDir(), "in")
+	dir, fn := p.source()
+	r, err := toolchain.Build(dir, fn, exe, false, toolchain.Host())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.OK {
+		t.Fatal(r.Diagnostics[0])
+	}
+	if p.input != nil {
+		var w bytes.Buffer
+		p.input(rand.New(rand.NewSource(1)), &w, 8<<20)
+		if err := os.WriteFile(in, w.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.n = p.few
+	var report bytes.Buffer
+	cmd := exec.Command("/usr/bin/time", append([]string{"-l", exe}, p.arguments(saru, in)...)...)
+	cmd.Stderr = &report
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(\d+)\s+instructions retired`).FindSubmatch(report.Bytes())
+	if m == nil {
+		t.Fatalf("no count of instructions in %s", report.Bytes())
+	}
+	n, err := strconv.ParseFloat(string(m[1]), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n /= 1e6; n > limit {
+		t.Errorf("%.1f million instructions, but at most %.1f are allowed", n, limit)
+	}
+}
+
+func TestSumUp(t *testing.T) {
+	var runs []run
+	for _, ms := range []int{50, 10, 20, 40, 30} {
+		runs = append(runs, run{took: time.Duration(ms) * time.Millisecond, memory: int64(ms) << 20})
+	}
+	if f := sumUp(runs); f.Ms != 30 || f.MB != 30 || f.Spread != 20.0/30 {
+		t.Error(f)
+	}
+}
+
+func TestSlower(t *testing.T) {
+	of := func(own, other, spread float64) map[string]map[string]figure {
+		return map[string]map[string]figure{"p": {"Saru": {Ms: own, Spread: spread}, "C++": {Ms: other}}}
+	}
+	for _, c := range []struct {
+		name      string
+		now, then map[string]map[string]figure
+		slower    []string
+	}{
+		{"the same", of(100, 200, 0), of(100, 200, 0), nil},
+		{"a machine at half its speed", of(200, 400, 0), of(100, 200, 0), nil},
+		{"slower alone", of(125, 200, 0), of(100, 200, 0), []string{"p: 20% slower than at then"}},
+		{"within what runs differ", of(110, 200, 0.1), of(100, 200, 0), nil},
+		{"new", of(100, 200, 0), nil, nil},
+	} {
+		if got := (&record{Programs: c.now}).slower(&record{Commit: "then", Programs: c.then}); !slices.Equal(got, c.slower) {
+			t.Errorf("%s: %v", c.name, got)
+		}
 	}
 }
