@@ -18,31 +18,32 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode` | What kind a character is, and letter case, for all of Unicode | the names of scripts and categories |
 | `math` | Functions on floats | |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
-| `math/rand` | Random numbers that a seed decides | numbers with a normal or exponential distribution, `ChaCha8`, `Zipf` |
+| `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
-| `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
+| `os` | Programs, files as a whole or open, arguments, the environment and the terminal | file modes and times, links, temporary files, reacting to signals (`os/signal`) |
+| `os/exec` | Starting other programs, talking to them and waiting for their end | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
 | `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
 | `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
 | `net/textproto` | The headers and replies that HTTP, mail and other text protocols share | |
 | `net/mail` | Messages, addresses and dates of mail | |
 | `net/smtp` | Sending mail | |
-| `net/netip` | Addresses of version 4 and 6 | `Next`, `Prev`, `Compare`, `IsPrivate` and its kin |
-| `net/url` | URLs and percent encoding | `JoinPath` |
+| `net/netip` | Addresses of version 4 and 6, and what their ranges are for | |
+| `net/url` | URLs and percent encoding | |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
 | `log` | Lines with a time for the standard error or a file | |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
-| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | SHA-224; reading and writing SHAKE in pieces |
+| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
 | `crypto/rand` | Bytes that nobody can foresee | |
-| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | `Dump` |
-| `encoding/pem`, `encoding/asn1` | What certificates are written in | writing PEM |
+| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | |
+| `encoding/pem`, `encoding/asn1` | What certificates are written in | |
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
@@ -53,7 +54,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
-| `path` | Paths with `/` | `Match`, `Rel` |
+| `path` | Paths with `/` | `Match` |
 | `unicode/utf8` | Characters in bytes | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
@@ -74,11 +75,11 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 ## What comes next, in this order
 
-1. What the table names for the basic modules, `slices` and `math/rand`.
-2. Streams: `io/fs`, `iter`.
+1. What the table names for the basic modules and `slices`.
+2. Streams: `io/fs`.
 3. Sums: `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`.
-5. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
+5. The system: `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
 6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `unicode/utf16`, `uuid`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
 8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
@@ -94,6 +95,7 @@ These have no module of their own, because something else does their work or the
 | `bytes` | `strings` |
 | `maps` | `map` |
 | `sort` | `slices` |
+| `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
 | Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `indexAny(…) is Some`, `ContainsFunc` is `find(…) is Some` |
 | `container/ring` | a list and `%` |
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |

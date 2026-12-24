@@ -275,6 +275,10 @@ const (
 	SysTimer
 	SysAltStack
 	SysReturn
+	SysDup
+	SysDirectory
+	SysClosing
+	SysProgram
 )
 
 // Float says that a register holds floats.

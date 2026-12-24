@@ -1,0 +1,94 @@
+# Starting other programs. run is for one that is given something and answers,
+# and start for one that goes on beside this one.
+
+use std.errors
+use std.os
+use std.strings
+
+# What to start: a program by its path, or by its name if that has no "/", which
+# is looked for in the directories that the variable PATH names. args come after
+# the name of the program. It starts in directory, or where this program is if
+# that is "". variables are such as "HOME=/root", and None stands for those that
+# this program has.
+type Command(name: Bytes, args: List[Bytes], directory: Bytes, variables: Option[List[Bytes]])
+
+# How a program ended.
+type End = Code(code: int)  # 0 when all went well
+    | Signal(number: int)  # something ended it, such as 9 for being killed
+
+type Output(end: End, data: Bytes, problems: Bytes)
+
+# What a program has as its standard input, output or error.
+type Way = Nowhere  # it reads nothing, or what it writes is lost
+    | Same  # what this program has
+    | Pipe  # the other end is in the process
+    | To(file: int)  # the number of an open file
+
+# A program that was started. Whoever gives it up does not wait for it, but closes
+# the ends of its pipes.
+type Process(
+    id: int,
+    input: Option[os.File],
+    output: Option[os.File],
+    problems: Option[os.File],
+    end: Option[End]
+):
+    invariant 0 < self.id and (self.end is None or isEnd(self.end.value))
+
+    # These hand over this end of a pipe, such as to another task, which closes it
+    # by giving it up.
+    fn takeInput(mut self) -> Option[os.File]:
+        ensure result == old(self).input and self == old(self).with(input = None)
+
+    fn takeOutput(mut self) -> Option[os.File]:
+        ensure result == old(self).output and self == old(self).with(output = None)
+
+    fn takeProblems(mut self) -> Option[os.File]:
+        ensure result == old(self).problems and self == old(self).with(problems = None)
+
+    # Closes the input, so that the program sees the end of it.
+    fn closeInput(mut self):
+        ensure self.input is None and self.id == old(self).id and self.end == old(self).end
+
+    # Closes the input and waits until the program ends. It must not write more to a pipe than that holds, about
+    # 16000 bytes, unless another task reads that.
+    fn wait(mut self) -> Result[End, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.end == Some(result.value)
+        ensure self.id == old(self).id
+
+    # The same without waiting. None says that the program still runs.
+    fn look(mut self) -> Result[Option[End], errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.end == result.value
+        ensure self.id == old(self).id
+
+    # Sends a signal, such as 15 to ask the program to end and 9 to end it. After
+    # its end nothing happens.
+    fn signal(self, number: int) -> Result[Nothing, errors.Problem]:
+        require 0 < number < 65
+        ensure result is Ok or errors.possible(result.why)
+
+fn command(name: Bytes, args: List[Bytes]) -> Command:
+    return Command(name, args, "", None)
+
+fn isEnd(e: End) -> bool:
+    match e:
+        case Code(code):
+            return 0 <= code < 256
+        case Signal(number):
+            return 0 < number < 128
+
+# Starts the program, gives it input and waits for its end. data is what it wrote
+# to its standard output, and problems what it wrote to the standard error.
+fn run(c: Command, input: Bytes) -> Result[Output, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or isEnd(result.value.end)
+
+fn start(c: Command, input: Way, output: Way, problems: Way) -> Result[Process, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.end is None
+
+# Where the program with a name is, if this program may start it.
+fn find(name: Bytes) -> Option[Bytes]:
+    ensure true

@@ -148,6 +148,7 @@ var numbers = [][2]int{
 	native.SysExit: {1, 94}, native.SysRead: {3, 63}, native.SysWrite: {4, 64}, native.SysOpen: {5, 56}, native.SysMmap: {197, 222}, native.SysMunmap: {73, 215},
 	native.SysFstat: {339, 80}, native.SysEntropy: {500, 278}, native.SysSignal: {0, 134}, native.SysAffinity: {0, 123},
 	native.SysClone: {0, 220}, native.SysLeave: {0, 93}, native.SysFutex: {0, 98}, native.SysTimer: {83, 103}, native.SysAltStack: {53, 132},
+	native.SysDup: {0, 24}, native.SysDirectory: {0, 49}, native.SysClosing: {0, 436}, native.SysProgram: {0, 221},
 }
 
 // Load puts a constant in a register, in as few instructions as it can.
