@@ -1,4 +1,5 @@
 use std.encoding.binary
+use std.internal.field25519
 use std.internal.modular
 use std.math.bits
 
@@ -8,15 +9,10 @@ proof productRest(a: int, b: int, n: int):
     modular.sameRest(a * b, (a % n) * b, (a // n) * b, n)
     modular.sameRest((a % n) * b, (a % n) * (b % n), (a % n) * (b // n), n)
 
-proof sameProduct(a: int, b: int, c: int, d: int):
-    require a == b and c == d
-    ensure a * c == b * d
-    pass
-
-proof reducedProduct(u: int, v: int, a: int, b: int, n: int):
-    require n > 0 and u == a % n and v == b % n
-    ensure u * v % n == a * b % n
-    productRest(a, b, n)
+proof mulRestRight(a: int, b: int, n: int):
+    require n > 0
+    ensure a * (b % n) % n == a * b % n
+    modular.sameRest(a * b, a * (b % n), a * (b // n), n)
 
 # (x // 2**a) // 2**b == x // 2**(a+b)
 proof divTwice(x: int, a: int, b: int):
@@ -95,29 +91,6 @@ proof bitGuard(m: int, pos: int, h: int, bit: int):
         bitUnfold(m, pos)
         bits.twoGrows(pos, 254)
 
-fn pModulus() -> modular.Modulus:
-    ensure modular.ready(result) and modular.of(result.n) == prime
-    n: List[int] = [0x3fffffed, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x7fff]
-    sq: List[int] = [0, 0x169, 0, 0, 0, 0, 0, 0, 0]
-    m = modular.Modulus(n, 0x286bca1b, sq)
-    return m
-
-fn exponentBytes() -> Bytes:
-    ensure result == [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xeb]
-    return [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xeb]
-
-fn smallElement(m: modular.Modulus) -> List[int]:
-    require modular.ready(m) and modular.of(m.n) == prime
-    ensure modular.below(result, m) and modular.of(result) == 121665
-    s: Bytes = [1, 0xdb, 0x41]
-    return modular.read(s, m)
-
-fn nineElement(m: modular.Modulus) -> List[int]:
-    require modular.ready(m) and modular.of(m.n) == prime
-    ensure modular.below(result, m) and modular.of(result) == 9
-    s: Bytes = [9]
-    return modular.read(s, m)
-
 proof timesEven(h: int, x: int):
     require h > 0
     ensure times(2 * h, x) == Pair(twice(times(h, x).low), sumOf(times(h, x).low, times(h, x).high, x))
@@ -164,7 +137,9 @@ proof bitOfNumber(s: Bytes, n: int, pos: int):
             divTwice(binary.little(s, 0, n), 8 * (n - 1), r)
             bits.divided(pos, 8, n - 1, r)
 
-type Spot(x: List[int], z: List[int])
+type Spot(x: field25519.Element, z: field25519.Element)
+
+type Quad(lx: field25519.Element, lz: field25519.Element, hx: field25519.Element, hz: field25519.Element)
 
 proof twiceXAt(X: int, Z: int, A: int, B: int):
     require A == (X + Z) * (X + Z) % prime and B == (X - Z) * (X - Z) % prime
@@ -181,193 +156,164 @@ proof sumOfAt(X: int, Z: int, Y: int, W: int, C: int, A: int, B: int):
     ensure sumOf(Point(X, Z), Point(Y, W), C) == Point((A + B) * (A + B) % prime, C * ((A - B) * (A - B)) % prime)
     pass
 
-fn turnedAround(s: Bytes) -> Bytes:
-    require len(s) == 32
-    ensure len(result) == 32 and all(result[k] == s[31 - k] for k in range(32))
-    mut out: Bytes = []
-    out.reserve(32)
-    for i in range(32):
-        invariant len(out) == i and i <= 32 and all(out[k] == s[31 - k] for k in range(i))
-        out.push(s[31 - i])
-    return out
-
-fn bytesOut(x: List[int], m: modular.Modulus) -> Bytes:
-    require modular.ready(m) and modular.below(x, m) and modular.of(m.n) == prime
-    ensure len(result) == 32 and result == binary.asLittle(modular.of(x), 32)
-    s = modular.written(x, 32)
-    out = turnedAround(s)
+fn doublePoint(px: field25519.Element, pz: field25519.Element) -> Spot:
+    ensure result.x.n == twice(Point(px.n, pz.n)).x
+    ensure result.z.n == twice(Point(px.n, pz.n)).z
+    a = px.plus(pz)
+    aa = a.squared()
+    b = px.minus(pz)
+    bb = b.squared()
+    e = aa.minus(bb)
+    sc = e.timesSmall(121665)
+    az = aa.plus(sc)
+    outX = aa.times(bb)
+    outZ = e.times(az)
     proof:
-        binary.turnedAround(out, 0, s, 32)
-        binary.goesBack(out)
-    return out
-
-proof clearTop(s: Bytes):
-    require len(s) == 32 and all(0 <= x < 256 for x in s)
-    ensure binary.little(set(s, 31, s[31] % 128), 0, 32) == binary.little(s, 0, 32) % bits.two(255)
-    top = s[31] % 128
-    more = s[31] // 128
-    rest = binary.little(s, 0, 31)
-    binary.littleSet(s, 31, top, 32)
-    binary.fits(s, 0, 31)
-    bits.divided(binary.little(s, 0, 32), bits.two(255), more, rest + top * bits.two(248))
-
-fn pointX(public: Bytes, m: modular.Modulus) -> List[int]:
-    require len(public) == 32 and modular.ready(m) and modular.of(m.n) == prime
-    ensure modular.below(result, m)
-    ensure modular.of(result) == binary.little(public, 0, 32) % bits.two(255) % prime
-    mut s = turnedAround(public)
-    top = s[0] % 128
-    s[0] = top
-    proof:
-        binary.turnedAround(set(public, 31, public[31] % 128), 0, s, 32)
-        clearTop(public)
-    return modular.read(s, m)
-
-fn doublePoint(px: List[int], pz: List[int], small: List[int], m: modular.Modulus) -> Spot:
-    require modular.ready(m) and modular.of(m.n) == prime
-    require modular.below(px, m) and modular.below(pz, m)
-    require modular.below(small, m) and modular.of(small) == 121665
-    ensure modular.below(result.x, m) and modular.below(result.z, m)
-    ensure modular.of(result.x) == twice(Point(modular.of(px), modular.of(pz))).x
-    ensure modular.of(result.z) == twice(Point(modular.of(px), modular.of(pz))).z
-    proof:
-        X = modular.of(px)
-        Z = modular.of(pz)
-    s = modular.plus(px, pz, m)
-    d = modular.minus(px, pz, m)
-    a = modular.product(s, s, m)
-    b = modular.product(d, d, m)
-    c = modular.minus(a, b, m)
-    sc = modular.product(small, c, m)
-    ax = modular.plus(a, sc, m)
-    outX = modular.product(a, b, m)
-    outZ = modular.product(c, ax, m)
-    proof:
-        A = modular.of(a)
-        B = modular.of(b)
-        C = modular.of(c)
+        X = px.n
+        Z = pz.n
+        A = aa.n
+        B = bb.n
+        C = e.n
+        assert a.n == (X + Z) % prime
+        assert b.n == (X - Z) % prime
+        assert aa.n == a.n * a.n % prime
+        assert bb.n == b.n * b.n % prime
+        productRest(X + Z, X + Z, prime)
+        productRest(X - Z, X - Z, prime)
+        assert A == (X + Z) * (X + Z) % prime
+        assert B == (X - Z) * (X - Z) % prime
+        assert C == (A - B) % prime
+        assert e.n == (A - B) % prime
+        assert sc.n == C * 121665 % prime
+        assert 121665 * C % prime == C * 121665 % prime
+        assert sc.n == 121665 * C % prime
         modular.smallRest(A, prime)
         modular.smallRest(C, prime)
-        reducedProduct(modular.of(s), modular.of(s), X + Z, X + Z, prime)
-        reducedProduct(modular.of(d), modular.of(d), X - Z, X - Z, prime)
-        assert modular.of(sc) == 121665 * C % prime
+        assert A % prime == A and C % prime == C
+        assert az.n == (A + sc.n) % prime
         modular.sumRest(A, 121665 * C, prime)
-        reducedProduct(C, modular.of(ax), C, A + 121665 * C, prime)
+        assert az.n == (A + 121665 * C) % prime
+        assert outX.n == A * B % prime
+        assert outZ.n == C * az.n % prime
+        productRest(C, A + 121665 * C, prime)
+        assert outZ.n == C * (A + 121665 * C) % prime
         twiceXAt(X, Z, A, B)
         twiceZAt(X, Z, A, B, C)
     return Spot(outX, outZ)
 
-fn sumPoints(px: List[int], pz: List[int], qx: List[int], qz: List[int], x: List[int], m: modular.Modulus) -> Spot:
-    require modular.ready(m) and modular.of(m.n) == prime
-    require modular.below(px, m) and modular.below(pz, m)
-    require modular.below(qx, m) and modular.below(qz, m)
-    require modular.below(x, m)
-    ensure modular.below(result.x, m) and modular.below(result.z, m)
-    ensure modular.of(result.x) == sumOf(Point(modular.of(px), modular.of(pz)), Point(modular.of(qx), modular.of(qz)), modular.of(x)).x
-    ensure modular.of(result.z) == sumOf(Point(modular.of(px), modular.of(pz)), Point(modular.of(qx), modular.of(qz)), modular.of(x)).z
+fn sumPoints(px: field25519.Element, pz: field25519.Element,
+        qx: field25519.Element, qz: field25519.Element, x: field25519.Element) -> Spot:
+    ensure result.x.n == sumOf(Point(px.n, pz.n), Point(qx.n, qz.n), x.n).x
+    ensure result.z.n == sumOf(Point(px.n, pz.n), Point(qx.n, qz.n), x.n).z
+    pd = px.minus(pz)
+    qs = qx.plus(qz)
+    a = pd.times(qs)
+    ps = px.plus(pz)
+    qd = qx.minus(qz)
+    b = ps.times(qd)
+    ab = a.plus(b)
+    outX = ab.squared()
+    am = a.minus(b)
+    sq = am.squared()
+    outZ = x.times(sq)
     proof:
-        X = modular.of(px)
-        Z = modular.of(pz)
-        Y = modular.of(qx)
-        W = modular.of(qz)
-        C = modular.of(x)
-        modular.valueRange(x, len(x))
-    pd = modular.minus(px, pz, m)
-    qs = modular.plus(qx, qz, m)
-    a = modular.product(pd, qs, m)
-    ps = modular.plus(px, pz, m)
-    qd = modular.minus(qx, qz, m)
-    b = modular.product(ps, qd, m)
-    ab = modular.plus(a, b, m)
-    outX = modular.product(ab, ab, m)
-    am = modular.minus(a, b, m)
-    sq = modular.product(am, am, m)
-    outZ = modular.product(x, sq, m)
-    proof:
-        A = modular.of(a)
-        B = modular.of(b)
+        X = px.n
+        Z = pz.n
+        Y = qx.n
+        W = qz.n
+        C = x.n
+        A = a.n
+        B = b.n
+        assert pd.n == (X - Z) % prime
+        assert qs.n == (Y + W) % prime
+        assert ps.n == (X + Z) % prime
+        assert qd.n == (Y - W) % prime
+        productRest(X - Z, Y + W, prime)
+        productRest(X + Z, Y - W, prime)
+        assert A == (X - Z) * (Y + W) % prime
+        assert B == (X + Z) * (Y - W) % prime
+        assert ab.n == (A + B) % prime
+        assert am.n == (A - B) % prime
+        productRest(A + B, A + B, prime)
+        productRest(A - B, A - B, prime)
+        assert outX.n == (A + B) * (A + B) % prime
+        assert sq.n == (A - B) * (A - B) % prime
+        assert outZ.n == C * sq.n % prime
         modular.smallRest(C, prime)
-        reducedProduct(modular.of(pd), modular.of(qs), X - Z, Y + W, prime)
-        reducedProduct(modular.of(ps), modular.of(qd), X + Z, Y - W, prime)
-        reducedProduct(modular.of(ab), modular.of(ab), A + B, A + B, prime)
-        reducedProduct(modular.of(am), modular.of(am), A - B, A - B, prime)
-        reducedProduct(C, modular.of(sq), C, (A - B) * (A - B), prime)
+        assert C % prime == C
+        productRest(C, (A - B) * (A - B), prime)
+        assert outZ.n == C * ((A - B) * (A - B)) % prime
         sumOfAt(X, Z, Y, W, C, A, B)
     return Spot(outX, outZ)
-fn step(mut lowX: List[int], mut lowZ: List[int], mut highX: List[int], mut highZ: List[int], x: List[int], small: List[int], bit: int, m: modular.Modulus, proof h: int):
-    require modular.ready(m) and modular.of(m.n) == prime
-    require modular.below(lowX, m) and modular.below(lowZ, m)
-    require modular.below(highX, m) and modular.below(highZ, m)
-    require modular.below(x, m) and modular.below(small, m) and modular.of(small) == 121665
-    require h >= 0 and (bit == 0 or bit == 1) and (h > 0 or bit == 1)
-    require modular.of(lowX) == times(h, modular.of(x)).low.x
-    require modular.of(lowZ) == times(h, modular.of(x)).low.z
-    require modular.of(highX) == times(h, modular.of(x)).high.x
-    require modular.of(highZ) == times(h, modular.of(x)).high.z
-    ensure modular.below(lowX, m) and modular.below(lowZ, m)
-    ensure modular.below(highX, m) and modular.below(highZ, m)
-    ensure modular.of(lowX) == times(2 * h + bit, modular.of(x)).low.x
-    ensure modular.of(lowZ) == times(2 * h + bit, modular.of(x)).low.z
-    ensure modular.of(highX) == times(2 * h + bit, modular.of(x)).high.x
-    ensure modular.of(highZ) == times(2 * h + bit, modular.of(x)).high.z
-    proof:
-        cx = modular.of(x)
-        th = times(h, cx)
-    assert Point(modular.of(lowX), modular.of(lowZ)) == th.low
-    assert Point(modular.of(highX), modular.of(highZ)) == th.high
-    if bit == 0:
-        mid = sumPoints(lowX, lowZ, highX, highZ, x, m)
-        low = doublePoint(lowX, lowZ, small, m)
-        proof:
-            timesEven(h, cx)
-        match take low:
-            case Spot(lx, lz):
-                lowX = lx
-                lowZ = lz
-        match take mid:
-            case Spot(mx, mz):
-                highX = mx
-                highZ = mz
-    else:
-        mid = sumPoints(lowX, lowZ, highX, highZ, x, m)
-        high = doublePoint(highX, highZ, small, m)
-        proof:
-            timesOdd(h, cx)
-        match take high:
-            case Spot(hx, hz):
-                highX = hx
-                highZ = hz
-        match take mid:
-            case Spot(mx, mz):
-                lowX = mx
-                lowZ = mz
 
-fn sharedElement(c: Bytes, x: List[int], m: modular.Modulus) -> List[int]:
-    require modular.ready(m) and modular.of(m.n) == prime
-    require modular.below(x, m)
+fn step(lowX: field25519.Element, lowZ: field25519.Element,
+        highX: field25519.Element, highZ: field25519.Element,
+        x: field25519.Element, bit: int, proof h: int) -> Quad:
+    require 0 <= bit <= 1 and h >= 0 and (h > 0 or bit == 1)
+    require lowX.n == times(h, x.n).low.x and lowZ.n == times(h, x.n).low.z
+    require highX.n == times(h, x.n).high.x and highZ.n == times(h, x.n).high.z
+    ensure result.lx.n == times(2 * h + bit, x.n).low.x
+    ensure result.lz.n == times(2 * h + bit, x.n).low.z
+    ensure result.hx.n == times(2 * h + bit, x.n).high.x
+    ensure result.hz.n == times(2 * h + bit, x.n).high.z
+    ux = highX.chosen(lowX, bit)
+    uz = highZ.chosen(lowZ, bit)
+    d = doublePoint(ux, uz)
+    s = sumPoints(lowX, lowZ, highX, highZ, x)
+    newLowX = s.x.chosen(d.x, bit)
+    newLowZ = s.z.chosen(d.z, bit)
+    newHighX = d.x.chosen(s.x, bit)
+    newHighZ = d.z.chosen(s.z, bit)
+    proof:
+        th = times(h, x.n)
+        assert Point(lowX.n, lowZ.n) == th.low
+        assert Point(highX.n, highZ.n) == th.high
+        if bit == 0:
+            assert h > 0
+            assert ux == lowX and uz == lowZ
+            assert d.x.n == twice(Point(lowX.n, lowZ.n)).x
+            assert d.z.n == twice(Point(lowX.n, lowZ.n)).z
+            assert s.x.n == sumOf(Point(lowX.n, lowZ.n), Point(highX.n, highZ.n), x.n).x
+            assert s.z.n == sumOf(Point(lowX.n, lowZ.n), Point(highX.n, highZ.n), x.n).z
+            assert newLowX == d.x and newLowZ == d.z
+            assert newHighX == s.x and newHighZ == s.z
+            timesEven(h, x.n)
+            assert times(2 * h + 0, x.n) == Pair(twice(th.low), sumOf(th.low, th.high, x.n))
+        else:
+            assert bit == 1
+            assert ux == highX and uz == highZ
+            assert d.x.n == twice(Point(highX.n, highZ.n)).x
+            assert d.z.n == twice(Point(highX.n, highZ.n)).z
+            assert s.x.n == sumOf(Point(lowX.n, lowZ.n), Point(highX.n, highZ.n), x.n).x
+            assert s.z.n == sumOf(Point(lowX.n, lowZ.n), Point(highX.n, highZ.n), x.n).z
+            assert newLowX == s.x and newLowZ == s.z
+            assert newHighX == d.x and newHighZ == d.z
+            timesOdd(h, x.n)
+            assert times(2 * h + 1, x.n) == Pair(sumOf(th.low, th.high, x.n), twice(th.high))
+    return Quad(newLowX, newLowZ, newHighX, newHighZ)
+
+fn sharedElement(c: Bytes, x: field25519.Element) -> field25519.Element:
     require len(c) == 32 and all(0 <= b < 256 for b in c)
     require 64 <= c[31] and c[31] < 128
-    ensure modular.below(result, m)
-    ensure modular.of(result) == sharedNumber(binary.little(c, 0, 32), modular.of(x))
+    ensure result.n == sharedNumber(binary.little(c, 0, 32), x.n)
     proof:
         M = binary.little(c, 0, 32)
-        cx = modular.of(x)
-    small = smallElement(m)
-    mut lowX = modular.one(m)
-    mut lowZ = modular.read("", m)
-    mut highX = x.clone()
-    mut highZ = modular.one(m)
-    assert modular.of(highX) == cx and modular.of(highZ) == 1
-    assert times(0, cx) == Pair(Point(1, 0), Point(cx, 1))
+        assert bits.two(254) <= M and M < bits.two(255)
+        assert M // bits.two(255) == 0
+    mut lowX = field25519.small(1)
+    mut lowZ = field25519.small(0)
+    mut highX = x
+    mut highZ = field25519.small(1)
+    proof:
+        assert lowX.n == 1 and lowZ.n == 0 and highX.n == x.n and highZ.n == 1
+        assert times(0, x.n) == Pair(Point(1, 0), Point(x.n, 1))
     mut j = 0
     while j < 255:
         invariant 0 <= j <= 255
-        invariant modular.below(lowX, m) and modular.below(lowZ, m)
-        invariant modular.below(highX, m) and modular.below(highZ, m)
-        invariant modular.of(lowX) == times(M // bits.two(255 - j), cx).low.x
-        invariant modular.of(lowZ) == times(M // bits.two(255 - j), cx).low.z
-        invariant modular.of(highX) == times(M // bits.two(255 - j), cx).high.x
-        invariant modular.of(highZ) == times(M // bits.two(255 - j), cx).high.z
+        invariant lowX.n == times(M // bits.two(255 - j), x.n).low.x
+        invariant lowZ.n == times(M // bits.two(255 - j), x.n).low.z
+        invariant highX.n == times(M // bits.two(255 - j), x.n).high.x
+        invariant highZ.n == times(M // bits.two(255 - j), x.n).high.z
         decreases 255 - j
         pos = 254 - j
         bit = (c[pos // 8] >> (pos % 8)) % 2
@@ -375,31 +321,46 @@ fn sharedElement(c: Bytes, x: List[int], m: modular.Modulus) -> List[int]:
             bitOfNumber(c, 32, pos)
             h = M // bits.two(255 - j)
             bitGuard(M, pos, h, bit)
-        step(mut lowX, mut lowZ, mut highX, mut highZ, x, small, bit, m, h)
+        q = step(lowX, lowZ, highX, highZ, x, bit, h)
+        lowX = q.lx
+        lowZ = q.lz
+        highX = q.hx
+        highZ = q.hz
         proof:
             bitUnfold(M, pos)
         j = j + 1
     proof:
-        p = times(M, cx).low
-    e = exponentBytes()
-    inv = modular.raised(lowZ, e, m)
-    res = modular.product(lowX, inv, m)
+        assert lowX.n == times(M, x.n).low.x
+        assert lowZ.n == times(M, x.n).low.z
+        p = times(M, x.n).low
+    inv = lowZ.inverse()
+    res = lowX.times(inv)
     proof:
-        sameProduct(modular.of(lowX), p.x, modular.of(inv), modular.power(p.z, prime - 2, prime))
+        assert inv.n == modular.power(p.z, prime - 2, prime)
+        assert res.n == p.x * inv.n % prime
     return res
 
 impl shared(secret: Bytes, public: Bytes) -> Bytes:
-    m = pModulus()
     c = clamp(secret)
-    x = pointX(public, m)
-    res = sharedElement(c, x, m)
-    out = bytesOut(res, m)
+    x = field25519.read(public)
+    res = sharedElement(c, x)
+    out = res.bytes()
+    proof:
+        assert binary.little(c, 0, 32) == secretNumber(secret)
+        assert x.n == binary.little(public, 0, 32) % bits.two(255) % prime
+        assert res.n == sharedNumber(secretNumber(secret), binary.little(public, 0, 32) % bits.two(255) % prime)
+        assert out == binary.asLittle(res.n, 32)
+        assert res.n == sharedNumber(secretNumber(secret), binary.little(public, 0, 32) % bits.two(255) % prime)
     return out
 
 impl publicKey(secret: Bytes) -> Bytes:
-    m = pModulus()
     c = clamp(secret)
-    x = nineElement(m)
-    res = sharedElement(c, x, m)
-    out = bytesOut(res, m)
+    x = field25519.small(9)
+    res = sharedElement(c, x)
+    out = res.bytes()
+    proof:
+        assert binary.little(c, 0, 32) == secretNumber(secret)
+        assert x.n == 9
+        assert res.n == sharedNumber(secretNumber(secret), 9)
+        assert out == binary.asLittle(res.n, 32)
     return out

@@ -1,0 +1,647 @@
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+const lowMask = 0xffffffffffffffff
+
+# little(s, at, n + m) as two parts.
+proof littleSplit(s: Bytes, at: int, n: int, m: int):
+    require 0 <= at and n >= 0 and m >= 0 and at + n + m <= len(s)
+    ensure binary.little(s, at, n + m)
+        == binary.little(s, at, n) + binary.little(s, at + n, m) * bits.two(8 * n)
+    decreases m
+    if m > 0:
+        littleSplit(s, at, n, m - 1)
+        assert binary.little(s, at, n + m)
+            == binary.little(s, at, n + m - 1) + s[at + n + m - 1] * bits.two(8 * (n + m - 1))
+        assert binary.little(s, at + n, m)
+            == binary.little(s, at + n, m - 1) + s[at + n + m - 1] * bits.two(8 * (m - 1))
+        bits.twoAdds(8 * n, 8 * (m - 1))
+        assert bits.two(8 * n) * bits.two(8 * (m - 1)) == bits.two(8 * (n + m - 1))
+
+proof littleSamePrefix(a: Bytes, b: Bytes, n: int):
+    require 0 <= n and n <= len(a) and n <= len(b)
+    require all(a[i] == b[i] for i in range(n))
+    ensure binary.little(a, 0, n) == binary.little(b, 0, n)
+    decreases n
+    if n > 0:
+        littleSamePrefix(a, b, n - 1)
+        assert binary.little(a, 0, n) == binary.little(a, 0, n - 1) + a[n - 1] * bits.two(8 * (n - 1))
+        assert binary.little(b, 0, n) == binary.little(b, 0, n - 1) + b[n - 1] * bits.two(8 * (n - 1))
+
+proof littleSlice(s: Bytes, at: int, n: int):
+    require 0 <= at and n >= 0 and at + n <= len(s)
+    ensure binary.little(s, at, n) == binary.little(s[at:at + n], 0, n)
+    decreases n
+    if n == 0:
+        assert binary.little(s, at, 0) == 0
+        assert binary.little(s[at:at], 0, 0) == 0
+    else:
+        littleSlice(s, at, n - 1)
+        assert s[at:at + n][n - 1] == s[at + n - 1]
+        assert s[at:at + n][:n - 1] == s[at:at + n - 1]
+        littleSamePrefix(s[at:at + n], s[at:at + n - 1], n - 1)
+        assert binary.little(s, at, n) == binary.little(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
+        assert binary.little(s[at:at + n], 0, n)
+            == binary.little(s[at:at + n], 0, n - 1) + s[at:at + n][n - 1] * bits.two(8 * (n - 1))
+
+# little(a + [x]).
+proof littlePush(a: Bytes, x: int):
+    ensure binary.little(a + [x], 0, len(a) + 1)
+        == binary.little(a, 0, len(a)) + x * bits.two(8 * len(a))
+    assert binary.little(a + [x], 0, len(a) + 1)
+        == binary.little(a + [x], 0, len(a)) + x * bits.two(8 * len(a))
+    littleSamePrefix(a + [x], a, len(a))
+
+# little(a + b) as two parts.
+proof littleJoin(a: Bytes, b: Bytes):
+    ensure binary.little(a + b, 0, len(a) + len(b))
+        == binary.little(a, 0, len(a)) + binary.little(b, 0, len(b)) * bits.two(8 * len(a))
+    littleSplit(a + b, 0, len(a), len(b))
+    littleSamePrefix(a + b, a, len(a))
+    littleSlice(a + b, len(a), len(b))
+    assert (a + b)[len(a):len(a) + len(b)] == b
+
+proof productRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * (b % n) % n == a * b % n
+    modular.sameRest(a * b, (a % n) * b, (a // n) * b, n)
+    modular.sameRest((a % n) * b, (a % n) * (b % n), (a % n) * (b // n), n)
+
+proof mulOrder(a: int, b: int, m: int):
+    require m > 0 and a * m <= b * m
+    ensure a <= b
+    if a > b:
+        assert a * m > b * m
+
+proof mulLe(a: int, b: int, m: int):
+    require a <= b and m >= 0
+    ensure a * m <= b * m
+    d = b - a
+    assert d >= 0
+    if m == 0:
+        assert a * m == 0 and b * m == 0
+    else:
+        assert m > 0
+        assert d * m >= 0
+        assert b * m == a * m + d * m
+
+struct Element:
+    private a: u64
+    private b: u64
+    private c: u64
+    private d: u64
+    self = Element((self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide) % prime)
+    invariant 0 <= self.n < prime
+
+    fn pack(a: u64, b: u64, c: u64, d: u64) -> Element:
+        ensure result == Element((a + b * wide + c * wide * wide + d * wide * wide * wide) % prime)
+        return Element(a, b, c, d)
+
+    fn reduced(self) -> Four:
+        ensure 0 <= result.a < wide and 0 <= result.b < wide
+        ensure 0 <= result.c < wide and 0 <= result.d < wide
+        ensure result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide == self.n
+        return reduceCanonical(self.a, self.b, self.c, self.d)
+
+    impl times(self, b: Element) -> Element:
+        f = mulFold(self.a, self.b, self.c, self.d, b.a, b.b, b.c, b.d)
+        proof:
+            A = self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide
+            B = b.a + b.b * wide + b.c * wide * wide + b.d * wide * wide * wide
+            F = f.a + f.b * wide + f.c * wide * wide + f.d * wide * wide * wide
+            assert self.n == A % prime
+            assert b.n == B % prime
+            assert F % prime == A * B % prime
+            productRest(A, B, prime)
+            assert F % prime == self.n * b.n % prime
+            assert Element.times(self, b) == Element(self.n * b.n % prime)
+            assert Element(F % prime) == Element.times(self, b)
+        return Element.pack(f.a, f.b, f.c, f.d)
+
+    impl squared(self) -> Element:
+        f = mulFold(self.a, self.b, self.c, self.d, self.a, self.b, self.c, self.d)
+        proof:
+            A = self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide
+            F = f.a + f.b * wide + f.c * wide * wide + f.d * wide * wide * wide
+            assert self.n == A % prime
+            assert F % prime == A * A % prime
+            productRest(A, A, prime)
+            assert F % prime == self.n * self.n % prime
+            assert Element.squared(self) == Element(self.n * self.n % prime)
+            assert Element(F % prime) == Element.squared(self)
+        return Element.pack(f.a, f.b, f.c, f.d)
+
+    impl plus(self, b: Element) -> Element:
+        f = add4(self.a, self.b, self.c, self.d, b.a, b.b, b.c, b.d)
+        c = f.carry
+        s = (c * 38) % wide
+        proof:
+            assert c <= 1
+            assert 38 * c < wide
+            bits.divided(c * 38, wide, 0, c * 38)
+            assert s == c * 38
+            assert s < 0xffffffffffffffdb
+        folded = foldSmall(f.a, f.b, f.c, f.d, s)
+        proof:
+            A = self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide
+            B = b.a + b.b * wide + b.c * wide * wide + b.d * wide * wide * wide
+            FV = f.a + f.b * wide + f.c * wide * wide + f.d * wide * wide * wide
+            QV = folded.a + folded.b * wide + folded.c * wide * wide + folded.d * wide * wide * wide
+            assert self.n == A % prime
+            assert b.n == B % prime
+            assert FV + c * wide * wide * wide * wide == A + B
+            assert c <= 1
+            assert 38 * c < wide
+            bits.divided(c * 38, wide, 0, c * 38)
+            assert s == c * 38
+            assert QV + 2 * folded.carry * prime == FV + s
+            assert wide * wide * wide * wide == 38 + 2 * prime
+            assert A + B == QV + 2 * (folded.carry + c) * prime
+            modular.sameRest(A + B, QV, 2 * (folded.carry + c), prime)
+            assert QV % prime == (A + B) % prime
+            modular.sumRest(A, B, prime)
+            assert QV % prime == (self.n + b.n) % prime
+            assert Element.plus(self, b) == Element((self.n + b.n) % prime)
+            assert Element(QV % prime) == Element.plus(self, b)
+        return Element.pack(folded.a, folded.b, folded.c, folded.d)
+
+    impl minus(self, b: Element) -> Element:
+        d = sub4(self.a, self.b, self.c, self.d, b.a, b.b, b.c, b.d)
+        br = d.carry
+        y0 = (0xffffffffffffffc7 * br) % wide
+        y1 = (0xffffffffffffffff * br) % wide
+        y2 = (0xffffffffffffffff * br) % wide
+        y3 = (0x7fffffffffffffff * br) % wide
+        q = add4(d.a, d.b, d.c, d.d, y0, y1, y2, y3)
+        dq = q.carry
+        s = (dq * 38) % wide
+        proof:
+            assert dq <= 1
+            assert 38 * dq < wide
+            bits.divided(dq * 38, wide, 0, dq * 38)
+            assert s == dq * 38
+            assert s < 0xffffffffffffffdb
+        folded = foldSmall(q.a, q.b, q.c, q.d, s)
+        proof:
+            A = self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide
+            B = b.a + b.b * wide + b.c * wide * wide + b.d * wide * wide * wide
+            RV = d.a + d.b * wide + d.c * wide * wide + d.d * wide * wide * wide
+            YV = y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide
+            QL = q.a + q.b * wide + q.c * wide * wide + q.d * wide * wide * wide
+            FV = folded.a + folded.b * wide + folded.c * wide * wide + folded.d * wide * wide * wide
+            assert self.n == A % prime
+            assert b.n == B % prime
+            assert RV - br * wide * wide * wide * wide == A - B
+            if br == 0:
+                modWide(0)
+                assert y0 == 0 and y1 == 0 and y2 == 0 and y3 == 0
+            else:
+                assert br == 1
+                modWide(0xffffffffffffffc7)
+                modWide(0xffffffffffffffff)
+                modWide(0x7fffffffffffffff)
+                assert y0 == 0xffffffffffffffc7 and y1 == 0xffffffffffffffff
+                assert y2 == 0xffffffffffffffff and y3 == 0x7fffffffffffffff
+            assert YV == br * (prime - 38)
+            assert QL + dq * wide * wide * wide * wide == RV + YV
+            assert dq <= 1
+            assert 38 * dq < wide
+            bits.divided(dq * 38, wide, 0, dq * 38)
+            assert s == dq * 38
+            assert FV + 2 * folded.carry * prime == QL + s
+            assert wide * wide * wide * wide == 38 + 2 * prime
+            assert A - B == FV + (2 * folded.carry + 2 * dq - 3 * br) * prime
+            modular.sameRest(A - B, FV, 2 * folded.carry + 2 * dq - 3 * br, prime)
+            assert FV % prime == (A - B) % prime
+            modular.subRest(A, B, prime)
+            assert FV % prime == (self.n - b.n) % prime
+            assert Element.minus(self, b) == Element((self.n - b.n) % prime)
+            assert Element(FV % prime) == Element.minus(self, b)
+        return Element.pack(folded.a, folded.b, folded.c, folded.d)
+
+    impl timesSmall(self, k: int) -> Element:
+        kk: u64 = k
+        s0 = mulStep(self.a, kk, 0, 0)
+        s1 = mulStep(self.b, kk, 0, s0.high)
+        s2 = mulStep(self.c, kk, 0, s1.high)
+        s3 = mulStep(self.d, kk, 0, s2.high)
+        c = s3.high
+        s = (c * 38) % wide
+        proof:
+            pA = self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide
+            pRV = s0.low + s1.low * wide + s2.low * wide * wide + s3.low * wide * wide * wide
+            assert s0.high * wide + s0.low == self.a * kk
+            assert s1.high * wide + s1.low == self.b * kk + s0.high
+            assert s2.high * wide + s2.low == self.c * kk + s1.high
+            assert s3.high * wide + s3.low == self.d * kk + s2.high
+            assert pRV + c * wide * wide * wide * wide == pA * kk
+            assert pRV >= 0
+            assert pA <= wide * wide * wide * wide - 1
+            assert c * wide * wide * wide * wide <= pA * kk
+            mulLe(pA, wide * wide * wide * wide - 1, kk)
+            assert pA * kk <= (wide * wide * wide * wide - 1) * kk
+            mulLe(wide * wide * wide * wide - 1, wide * wide * wide * wide, kk)
+            assert (wide * wide * wide * wide - 1) * kk <= kk * wide * wide * wide * wide
+            mulOrder(c, kk, wide * wide * wide * wide)
+            assert c <= kk
+            assert kk < 0x100000000
+            assert 38 * 0x100000000 < wide
+            assert 0 <= c and c * 38 < wide
+            bits.divided(c * 38, wide, 0, c * 38)
+            assert s == c * 38
+            assert s < 0xffffffffffffffdb
+        folded = foldSmall(s0.low, s1.low, s2.low, s3.low, s)
+        proof:
+            A = self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide
+            RV = s0.low + s1.low * wide + s2.low * wide * wide + s3.low * wide * wide * wide
+            FV = folded.a + folded.b * wide + folded.c * wide * wide + folded.d * wide * wide * wide
+            assert self.n == A % prime
+            assert kk == k
+            assert s0.high * wide + s0.low == self.a * kk
+            assert s1.high * wide + s1.low == self.b * kk + s0.high
+            assert s2.high * wide + s2.low == self.c * kk + s1.high
+            assert s3.high * wide + s3.low == self.d * kk + s2.high
+            assert RV + c * wide * wide * wide * wide == A * kk
+            assert RV >= 0
+            assert A <= wide * wide * wide * wide - 1
+            assert c * wide * wide * wide * wide <= A * kk
+            mulLe(A, wide * wide * wide * wide - 1, kk)
+            assert A * kk <= (wide * wide * wide * wide - 1) * kk
+            mulLe(wide * wide * wide * wide - 1, wide * wide * wide * wide, kk)
+            assert (wide * wide * wide * wide - 1) * kk <= kk * wide * wide * wide * wide
+            mulOrder(c, kk, wide * wide * wide * wide)
+            assert c <= kk
+            assert kk < 0x100000000
+            assert 38 * 0x100000000 < wide
+            assert 0 <= c and c * 38 < wide
+            bits.divided(c * 38, wide, 0, c * 38)
+            assert s == c * 38
+            assert FV + 2 * folded.carry * prime == RV + s
+            assert wide * wide * wide * wide == 38 + 2 * prime
+            assert A * kk == FV + 2 * (folded.carry + c) * prime
+            modular.sameRest(A * kk, FV, 2 * (folded.carry + c), prime)
+            assert FV % prime == A * kk % prime
+            productRest(A, kk, prime)
+            assert 0 <= kk < prime
+            modular.smallRest(kk, prime)
+            assert kk % prime == kk
+            assert FV % prime == self.n * k % prime
+            assert Element.timesSmall(self, k) == Element(self.n * k % prime)
+            assert Element(FV % prime) == Element.timesSmall(self, k)
+        return Element.pack(folded.a, folded.b, folded.c, folded.d)
+
+    fn squaredN(self, n: int) -> Element:
+        require n >= 0
+        ensure result.n == modular.power(self.n, bits.two(n), prime)
+        mut r = self
+        mut i = 0
+        while i < n:
+            invariant 0 <= i <= n and r.n == modular.power(self.n, bits.two(i), prime)
+            decreases n - i
+            proof:
+                was = r.n
+                bits.twoAdds(1, i)
+                assert bits.two(1) == 2
+                assert bits.two(i + 1) == bits.two(i) * 2
+                assert bits.two(i) + bits.two(i) == bits.two(i + 1)
+                powerAdds(self.n, bits.two(i), bits.two(i), prime)
+                assert modular.power(self.n, bits.two(i + 1), prime)
+                    == modular.power(self.n, bits.two(i), prime) * modular.power(self.n, bits.two(i), prime) % prime
+            r = r.squared()
+            proof:
+                assert r.n == was * was % prime
+                assert r.n == modular.power(self.n, bits.two(i + 1), prime)
+            i = i + 1
+        return r
+
+    impl inverse(self) -> Element:
+        proof:
+            z = self.n
+            modular.smallRest(z, prime)
+            powerOne(z, prime)
+            assert modular.power(z, 1, prime) == z
+        mut t0 = self.squared()
+        proof:
+            powerTwo(z, prime)
+            assert t0.n == modular.power(z, 2, prime)
+        proof:
+            b1 = t0.n
+        mut t1 = t0.squared()
+        proof:
+            powerAdds(z, 2, 2, prime)
+            assert b1 == modular.power(z, 2, prime)
+            assert t1.n == b1 * b1 % prime
+            assert t1.n == modular.power(z, 4, prime)
+        proof:
+            b2 = t1.n
+        t1 = t1.squared()
+        proof:
+            powerAdds(z, 4, 4, prime)
+            assert b2 == modular.power(z, 4, prime)
+            assert t1.n == b2 * b2 % prime
+            assert t1.n == modular.power(z, 8, prime)
+        proof:
+            b3 = t1.n
+        t1 = self.times(t1)
+        proof:
+            powerAdds(z, 1, 8, prime)
+            assert b3 == modular.power(z, 8, prime)
+            assert self.n == modular.power(z, 1, prime)
+            assert t1.n == self.n * b3 % prime
+            assert t1.n == modular.power(z, 9, prime)
+        proof:
+            b4 = t0.n
+        t0 = t0.times(t1)
+        proof:
+            powerAdds(z, 2, 9, prime)
+            assert b4 == modular.power(z, 2, prime)
+            assert t1.n == modular.power(z, 9, prime)
+            assert t0.n == b4 * t1.n % prime
+            assert t0.n == modular.power(z, 11, prime)
+        proof:
+            b5 = t0.n
+        mut t2 = t0.squared()
+        proof:
+            powerAdds(z, 11, 11, prime)
+            assert b5 == modular.power(z, 11, prime)
+            assert t2.n == b5 * b5 % prime
+            assert t2.n == modular.power(z, 22, prime)
+        proof:
+            b6 = t1.n
+        t1 = t1.times(t2)
+        proof:
+            powerAdds(z, 9, 22, prime)
+            assert b6 == modular.power(z, 9, prime)
+            assert t2.n == modular.power(z, 22, prime)
+            assert t1.n == b6 * t2.n % prime
+            assert t1.n == modular.power(z, 31, prime)
+        proof:
+            b7 = t1.n
+            assert bits.two(5) == 32
+        t2 = t1.squaredN(5)
+        proof:
+            powerTimes(z, 31, bits.two(5), prime)
+            assert t2.n == modular.power(b7, bits.two(5), prime)
+            assert t2.n == modular.power(z, 992, prime)
+        proof:
+            b8 = t1.n
+        t1 = t2.times(t1)
+        proof:
+            powerAdds(z, 992, 31, prime)
+            assert b8 == modular.power(z, 31, prime)
+            assert t2.n == modular.power(z, 992, prime)
+            assert t1.n == t2.n * b8 % prime
+            assert t1.n == modular.power(z, 1023, prime)
+        proof:
+            b9 = t1.n
+            assert bits.two(10) == 1024
+        t2 = t1.squaredN(10)
+        proof:
+            powerTimes(z, 1023, bits.two(10), prime)
+            assert t2.n == modular.power(b9, bits.two(10), prime)
+            assert t2.n == modular.power(z, 1047552, prime)
+        proof:
+            b10 = t2.n
+        t2 = t2.times(t1)
+        proof:
+            powerAdds(z, 1047552, 1023, prime)
+            assert b10 == modular.power(z, 1047552, prime)
+            assert t1.n == modular.power(z, 1023, prime)
+            assert t2.n == b10 * t1.n % prime
+            assert t2.n == modular.power(z, 1048575, prime)
+        proof:
+            b11 = t2.n
+            assert bits.two(20) == 1048576
+        mut t3 = t2.squaredN(20)
+        proof:
+            powerTimes(z, 1048575, bits.two(20), prime)
+            assert t3.n == modular.power(b11, bits.two(20), prime)
+            assert t3.n == modular.power(z, 1099510579200, prime)
+        proof:
+            b12 = t2.n
+        t2 = t3.times(t2)
+        proof:
+            powerAdds(z, 1099510579200, 1048575, prime)
+            assert b12 == modular.power(z, 1048575, prime)
+            assert t3.n == modular.power(z, 1099510579200, prime)
+            assert t2.n == t3.n * b12 % prime
+            assert t2.n == modular.power(z, 1099511627775, prime)
+        proof:
+            b13 = t2.n
+            assert bits.two(10) == 1024
+        t2 = t2.squaredN(10)
+        proof:
+            powerTimes(z, 1099511627775, bits.two(10), prime)
+            assert t2.n == modular.power(b13, bits.two(10), prime)
+            assert t2.n == modular.power(z, 1125899906841600, prime)
+        proof:
+            b14 = t1.n
+        t1 = t2.times(t1)
+        proof:
+            powerAdds(z, 1125899906841600, 1023, prime)
+            assert b14 == modular.power(z, 1023, prime)
+            assert t2.n == modular.power(z, 1125899906841600, prime)
+            assert t1.n == t2.n * b14 % prime
+            assert t1.n == modular.power(z, 1125899906842623, prime)
+        proof:
+            b15 = t1.n
+            assert bits.two(50) == 1125899906842624
+        t2 = t1.squaredN(50)
+        proof:
+            powerTimes(z, 1125899906842623, bits.two(50), prime)
+            assert t2.n == modular.power(b15, bits.two(50), prime)
+            assert t2.n == modular.power(z, 1267650600228228275596796362752, prime)
+        proof:
+            b16 = t2.n
+        t2 = t2.times(t1)
+        proof:
+            powerAdds(z, 1267650600228228275596796362752, 1125899906842623, prime)
+            assert b16 == modular.power(z, 1267650600228228275596796362752, prime)
+            assert t1.n == modular.power(z, 1125899906842623, prime)
+            assert t2.n == b16 * t1.n % prime
+            assert t2.n == modular.power(z, 1267650600228229401496703205375, prime)
+        proof:
+            b17 = t2.n
+            assert bits.two(100) == 1267650600228229401496703205376
+        t3 = t2.squaredN(100)
+        proof:
+            powerTimes(z, 1267650600228229401496703205375, bits.two(100), prime)
+            assert t3.n == modular.power(b17, bits.two(100), prime)
+            assert t3.n == modular.power(z, 1606938044258990275541962092339894951921974764381296132096000, prime)
+        proof:
+            b18 = t2.n
+        t2 = t3.times(t2)
+        proof:
+            powerAdds(z, 1606938044258990275541962092339894951921974764381296132096000, 1267650600228229401496703205375, prime)
+            assert b18 == modular.power(z, 1267650600228229401496703205375, prime)
+            assert t3.n == modular.power(z, 1606938044258990275541962092339894951921974764381296132096000, prime)
+            assert t2.n == t3.n * b18 % prime
+            assert t2.n == modular.power(z, 1606938044258990275541962092341162602522202993782792835301375, prime)
+        proof:
+            b19 = t2.n
+            assert bits.two(50) == 1125899906842624
+        t2 = t2.squaredN(50)
+        proof:
+            powerTimes(z, 1606938044258990275541962092341162602522202993782792835301375, bits.two(50), prime)
+            assert t2.n == modular.power(b19, bits.two(50), prime)
+            assert t2.n == modular.power(z, 1809251394333065553493296640760748560207343510400633813116523624223735808000, prime)
+        proof:
+            b20 = t1.n
+        t1 = t2.times(t1)
+        proof:
+            powerAdds(z, 1809251394333065553493296640760748560207343510400633813116523624223735808000, 1125899906842623, prime)
+            assert b20 == modular.power(z, 1125899906842623, prime)
+            assert t2.n == modular.power(z, 1809251394333065553493296640760748560207343510400633813116523624223735808000, prime)
+            assert t1.n == t2.n * b20 % prime
+            assert t1.n == modular.power(z, 1809251394333065553493296640760748560207343510400633813116524750123642650623, prime)
+        proof:
+            b21 = t1.n
+            assert bits.two(5) == 32
+        t1 = t1.squaredN(5)
+        proof:
+            powerTimes(z, 1809251394333065553493296640760748560207343510400633813116524750123642650623, bits.two(5), prime)
+            assert t1.n == modular.power(b21, bits.two(5), prime)
+            assert t1.n == modular.power(z, 57896044618658097711785492504343953926634992332820282019728792003956564819936, prime)
+        proof:
+            b22 = t1.n
+        res = t1.times(t0)
+        proof:
+            powerAdds(z, 57896044618658097711785492504343953926634992332820282019728792003956564819936, 11, prime)
+            assert b22 == modular.power(z, 57896044618658097711785492504343953926634992332820282019728792003956564819936, prime)
+            assert t0.n == modular.power(z, 11, prime)
+            assert res.n == b22 * t0.n % prime
+            assert res.n == modular.power(z, 57896044618658097711785492504343953926634992332820282019728792003956564819947, prime)
+            assert 57896044618658097711785492504343953926634992332820282019728792003956564819947 == prime - 2
+            powerRest(z, prime - 2, prime)
+            assert res.n == modular.power(self.n, prime - 2, prime)
+            assert res == Element(modular.power(self.n, prime - 2, prime))
+        return res
+    impl isZero(self) -> bool:
+        r = self.reduced()
+        proof:
+            onlyZero(r.a, r.b, r.c, r.d)
+            assert r.a + r.b * wide + r.c * wide * wide + r.d * wide * wide * wide == self.n
+            bits.eitherFits(r.a, r.b)
+            bits.eitherFits(r.c, r.d)
+            bits.eitherFits(bits.either(r.a, r.b), bits.either(r.c, r.d))
+        return (r.a | r.b | (r.c | r.d)) == 0
+
+    impl bytes(self) -> Bytes:
+        r = self.reduced()
+        c0 = binary.asLittle(r.a, 8)
+        c1 = binary.asLittle(r.b, 8)
+        c2 = binary.asLittle(r.c, 8)
+        c3 = binary.asLittle(r.d, 8)
+        mut out: Bytes = []
+        out.append(c0)
+        out.append(c1)
+        out.append(c2)
+        out.append(c3)
+        proof:
+            assert out == c0 + c1 + c2 + c3
+            binary.comesBack(r.a, 8)
+            binary.comesBack(r.b, 8)
+            binary.comesBack(r.c, 8)
+            binary.comesBack(r.d, 8)
+            assert binary.little(c0, 0, 8) == r.a
+            assert binary.little(c1, 0, 8) == r.b
+            assert binary.little(c2, 0, 8) == r.c
+            assert binary.little(c3, 0, 8) == r.d
+            littleJoin(c0, c1)
+            littleJoin(c0 + c1, c2)
+            littleJoin(c0 + c1 + c2, c3)
+            assert bits.two(8 * 8) == wide
+            assert bits.two(8 * 16) == wide * wide
+            assert bits.two(8 * 24) == wide * wide * wide
+            assert binary.little(out, 0, len(out))
+                == r.a + r.b * wide + r.c * wide * wide + r.d * wide * wide * wide
+            assert len(out) == 32
+            assert binary.little(out, 0, 32) == self.n
+            binary.goesBack(out)
+            assert binary.asLittle(self.n, 32) == out
+        return out
+
+    impl chosen(self, b: Element, first: int) -> Element:
+        f: u64 = first
+        g = 1 - f
+        r0 = (self.a * f + b.a * g) % wide
+        r1 = (self.b * f + b.b * g) % wide
+        r2 = (self.c * f + b.c * g) % wide
+        r3 = (self.d * f + b.d * g) % wide
+        proof:
+            assert f == first
+            if first == 1:
+                assert f == 1 and g == 0
+                modWide(self.a)
+                modWide(self.b)
+                modWide(self.c)
+                modWide(self.d)
+                assert r0 == self.a and r1 == self.b and r2 == self.c and r3 == self.d
+            else:
+                assert first == 0
+                assert f == 0 and g == 1
+                modWide(b.a)
+                modWide(b.b)
+                modWide(b.c)
+                modWide(b.d)
+                assert r0 == b.a and r1 == b.b and r2 == b.c and r3 == b.d
+            if first == 1:
+                assert Element((self.a + self.b * wide + self.c * wide * wide + self.d * wide * wide * wide) % prime)
+                    == self
+            else:
+                assert Element((b.a + b.b * wide + b.c * wide * wide + b.d * wide * wide * wide) % prime) == b
+        return Element.pack(r0, r1, r2, r3)
+
+impl read(s: Bytes) -> Element:
+    a = binary.little64(s, 0)
+    b = binary.little64(s, 8)
+    c = binary.little64(s, 16)
+    d = binary.little64(s, 24)
+    d0 = d & 0x7fffffffffffffff
+    r = reduceCanonical(a, b, c, d0)
+    proof:
+        littleSplit(s, 0, 8, 24)
+        littleSplit(s, 8, 8, 16)
+        littleSplit(s, 16, 8, 8)
+        bits.twoAdds(8, 8)
+        assert bits.two(64) == wide
+        assert bits.two(128) == wide * wide
+        assert bits.two(192) == wide * wide * wide
+        assert a == binary.little(s, 0, 8)
+        assert b == binary.little(s, 8, 8)
+        assert c == binary.little(s, 16, 8)
+        assert d == binary.little(s, 24, 8)
+        assert binary.little(s, 0, 32)
+            == a + b * wide + c * wide * wide + d * wide * wide * wide
+        bits.bothLow(d, 63)
+        assert 0x8000000000000000 == bits.two(63)
+        assert d0 == d % bits.two(63)
+        assert d == d0 + (d // bits.two(63)) * bits.two(63)
+        assert bits.two(255) == bits.two(63) * wide * wide * wide
+        bits.divided(binary.little(s, 0, 32), bits.two(255), d // bits.two(63),
+            a + b * wide + c * wide * wide + d0 * wide * wide * wide)
+        assert a + b * wide + c * wide * wide + d0 * wide * wide * wide
+            == binary.little(s, 0, 32) % bits.two(255)
+        assert r.a + r.b * wide + r.c * wide * wide + r.d * wide * wide * wide
+            == (a + b * wide + c * wide * wide + d0 * wide * wide * wide) % prime
+        assert (a + b * wide + c * wide * wide + d0 * wide * wide * wide)
+            == binary.little(s, 0, 32) % bits.two(255)
+        assert r.a + r.b * wide + r.c * wide * wide + r.d * wide * wide * wide
+            == (binary.little(s, 0, 32) % bits.two(255)) % prime
+        RV = r.a + r.b * wide + r.c * wide * wide + r.d * wide * wide * wide
+        assert RV < prime
+        modular.smallRest(RV, prime)
+        assert RV % prime == RV
+        assert Element(RV % prime) == Element((binary.little(s, 0, 32) % bits.two(255)) % prime)
+    return Element.pack(r.a, r.b, r.c, r.d)
+
+impl small(k: int) -> Element:
+    kk: u64 = k
+    proof:
+        assert kk == k
+        assert 0 <= k < prime
+        modular.smallRest(k, prime)
+        assert kk % prime == k
+        assert Element(kk % prime) == Element(k)
+    return Element.pack(kk, 0, 0, 0)
