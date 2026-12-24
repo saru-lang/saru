@@ -70,11 +70,13 @@ type checker struct {
 	modelling  map[string]bool       // the structs whose meaning is being worked out
 	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
-	over    map[string]string
-	depth   int
-	source  map[string]any
-	generic map[any]string
-	queue   []func()
+	over map[string]string
+	// elements says to which list the def of an element belongs.
+	elements map[string]string
+	depth    int
+	source   map[string]any
+	generic  map[any]string
+	queue    []func()
 
 	at context
 	// here is the last place at which a name was looked up.

@@ -507,3 +507,31 @@ impl run(n: int) -> int:
 		t.Error(d)
 	}
 }
+
+// An element that takes long to describe has a def of its own, unless that would
+// be part of a circle.
+func TestLargeElementsOfLists(t *testing.T) {
+	spec := `type Tree = Leaf(n: int) | Node(kids: List[Tree])
+
+fn depths(t: Tree) -> List[int]:
+    decreases size(t)
+    match t:
+        case Leaf(n):
+            return [n]
+        case Node(kids):
+            return [len(depths(k)) * 2 if len(depths(k)) > 3 else 7 + len(depths(k)) * 5 % 11 for k in kids]
+
+fn mixed(xs: List[int], d: int) -> List[int]:
+    require 1 <= d
+    return [(x * x + d * x) % 3329 if x % (2 * d) < d else (x * d - x * x * x) % 3329 for x in xs]
+
+law shape(xs: List[int], d: int, x: int):
+    require 1 <= d
+    ensure len(mixed(xs, d)) == len(xs)
+    ensure mixed(xs + [x], d)[:len(xs)] == mixed(xs, d)
+    ensure len(depths(Node([Leaf(1), Leaf(x)]))) == 2
+`
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": "proof shape(xs: List[int], d: int, x: int):\n    pass\n"}).Diagnostics {
+		t.Error(d)
+	}
+}

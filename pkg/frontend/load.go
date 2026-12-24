@@ -82,7 +82,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -742,6 +742,9 @@ func (c *checker) layouts() {
 
 func (c *checker) sortDefs() {
 	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	if c.together(group) {
+		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	}
 	c.nested(group)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {
