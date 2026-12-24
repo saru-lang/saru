@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -28,7 +29,11 @@ func run(exe string, args ...string) result {
 	out, err := c.Output()
 	must(err)
 	s := c.ProcessState
-	return result{time.Since(start), s.UserTime() + s.SystemTime(), s.SysUsage().(*syscall.Rusage).Maxrss, string(out)}
+	r := result{time.Since(start), s.UserTime() + s.SystemTime(), s.SysUsage().(*syscall.Rusage).Maxrss, string(out)}
+	if runtime.GOOS == "linux" {
+		r.memory *= 1024
+	}
+	return r
 }
 
 func must(err error) {

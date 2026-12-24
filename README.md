@@ -47,7 +47,7 @@ law decodeUndoesEncode(xs: Bytes):
 
 ## Getting started
 
-Building the compiler takes Go. It produces programs for ARM64, on macOS and Linux.
+Building the compiler takes Go. It produces programs for macOS on ARM64 and for Linux on ARM64 and x86-64. Those for x86-64 need AVX2, FMA and BMI, the level x86-64-v3, which Intel's servers have had since 2013 and AMD's since 2017.
 
 ```sh
 git clone https://github.com/saru-lang/saru.git
@@ -84,6 +84,8 @@ go vet ./... && go test ./...
 ```
 
 The compiler contains the standard library. `SARU_STD=std bin/saru check std.net.url` checks a module as it is on disk, without a new build.
+
+`SARU_TEST_TARGET=linux-x86-64 go test ./pkg/toolchain` tests programs for another target, on a machine where an emulator runs them. An emulator hides races and says nothing about speed, so `sh bench/hardware.sh` checks both on a Linux machine with an x86-64 processor.
 
 The slowest test makes every small change to every package and expects each to be refused:
 

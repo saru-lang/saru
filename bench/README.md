@@ -2,7 +2,7 @@
 
 ## Speed against C++ and Rust
 
-`go run ./bench` builds the same programs in C++ (`clang++ -O3 -mcpu=native`) and Rust (`rustc -C opt-level=3 -C target-cpu=native`), checks that all three give the same output, and prints this table. It needs both compilers. These are the fastest of 7 to 11 runs on an Apple M4 that was also doing other work. Inputs have 64 MB, but for `checksum` (256 MB) and the matrices (2 MB).
+`go run ./bench` builds the same programs in C++ (`clang++ -O3 -mcpu=native`) and Rust (`rustc -C opt-level=3 -C target-cpu=native`), checks that all three give the same output, and prints this table. It needs both compilers. `-cpu x86-64-v3` compares for that processor, the oldest that programs of Saru for x86-64 run on, in place of the one at hand. These are the fastest of 7 to 11 runs on an Apple M4 that was also doing other work. Inputs have 64 MB, but for `checksum` (256 MB) and the matrices (2 MB).
 
 | Program | Saru | C++ | Rust | Speed against the faster | Saru | C++ | Rust |
 | --- | --- | --- | --- | --- | --- | --- | --- |

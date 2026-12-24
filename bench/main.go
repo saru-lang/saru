@@ -1,8 +1,9 @@
 // Command bench compares programs written in the language with C++ and Rust
 // programs that do the same work: go run ./bench [NAME...]
 //
-// The other programs are written with care and built for this processor at the
-// highest optimisation level. All must give the same output.
+// The other programs are written with care and built at the highest optimisation
+// level, for this processor or the one that -cpu names. All must give the same
+// output.
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -131,6 +133,9 @@ func run(exe, input string) result {
 		must(fmt.Errorf("%s: %w", exe, err))
 	}
 	r := result{took: time.Since(start), memory: c.ProcessState.SysUsage().(*syscall.Rusage).Maxrss}
+	if runtime.GOOS == "linux" {
+		r.memory *= 1024
+	}
 	_, err = out.Seek(0, 0)
 	must(err)
 	_, err = io.Copy(h, out)
@@ -154,9 +159,14 @@ func command(name string, args ...string) {
 
 func main() {
 	times := flag.Int("n", 7, "how often each program runs; the fastest run counts")
+	cpu := flag.String("cpu", "native", "the processor that the C++ and Rust programs are built for, such as x86-64-v3")
 	mega := flag.Int("mb", 64, "how large the inputs are")
 	flag.Parse()
 	size = *mega << 20
+	processor := "-mcpu=" + *cpu
+	if runtime.GOARCH == "amd64" {
+		processor = "-march=" + *cpu // where the other flag has another meaning
+	}
 	dir, err := os.MkdirTemp("", "saru-bench")
 	must(err)
 	defer os.RemoveAll(dir)
@@ -172,8 +182,8 @@ func main() {
 		if !r.OK {
 			must(fmt.Errorf("%s: %v", t.name, r.Diagnostics[0]))
 		}
-		command("clang++", "-std=c++20", "-O3", "-mcpu=native", "-o", exe("cpp"), "bench/cpp/"+t.name+".cpp")
-		command("rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=native", "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe("rust"), "bench/rust/"+t.name+".rs")
+		command("clang++", "-std=c++20", "-O3", processor, "-o", exe("cpp"), "bench/cpp/"+t.name+".cpp")
+		command("rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu="+*cpu, "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe("rust"), "bench/rust/"+t.name+".rs")
 		var w bytes.Buffer
 		t.input(rand.New(rand.NewSource(1)), &w)
 		must(os.WriteFile(exe("in"), w.Bytes(), 0o644))

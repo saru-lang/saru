@@ -26,7 +26,6 @@ To be placed in that order when their turn comes:
 The compiler is written in Go for as long as the language still changes, because each change to the language would otherwise have to be made in the compiler's own source too. The move starts when these hold:
 
 - The syntax has settled.
-- Programs run on x86-64 as well as on ARM64.
 - The standard library has what a compiler needs: files, text, tables, and tasks to prove on all processors.
 
 It then goes part by part, each compared with its Go counterpart on every package in this repository:
@@ -39,7 +38,7 @@ It is done when the compiler builds itself and the result, building it once more
 
 ## Platforms
 
-ARM64 on macOS and Linux comes first. x86-64 on Linux follows. It comes before the compiler moves to Saru, since most servers need it. Windows, phones and WebAssembly come after that.
+Programs run on macOS with ARM64, and on Linux with ARM64 and x86-64. Windows, phones and WebAssembly are to follow.
 
 ## The standard library
 
