@@ -280,7 +280,7 @@ func (c *checker) signature(f *core.Fn, t *fnDecl) {
 		return
 	}
 	// Generic code says nothing where the type may hold a view but need not.
-	if len(from) > 1 && !f.Instance && !anyOpaque(c.prog, []*core.Type{f.Result}) {
+	if len(from) > 1 && !f.Instance && !c.prog.Generic(f.Result) {
 		core.Fail(f.Pos, "reference", "%s returns a view of one of its parameters; say which, as in \"from %s\"", f.Name, from[0])
 	}
 	f.From = from

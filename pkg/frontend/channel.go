@@ -15,6 +15,7 @@ const (
 	sends        = "send"
 	receives     = "receive"
 	closes       = "close"
+	twins        = "twin"
 
 	// errorsUse stands for the module that says why a message did not go out.
 	errorsUse  = "&errors"
@@ -22,7 +23,7 @@ const (
 )
 
 // talks are the methods that the ends of a channel have.
-var talks = map[string]bool{sends: true, receives: true, closes: true}
+var talks = map[string]bool{sends: true, receives: true, closes: true, twins: true}
 
 // opens says that "out, inbox = channel[T](n)" comes next.
 func (p *parser) opens() bool {
@@ -119,7 +120,7 @@ func (c *checker) message(pos core.Pos, t *core.Type) {
 		core.Fail(pos, "channel", "a task cannot be sent, because it never outlives the function that started it")
 	}
 	c.later(func() {
-		if c.prog.Views(t) && !anyOpaque(c.prog, []*core.Type{t}) {
+		if c.prog.Views(t) && !c.prog.Generic(t) {
 			core.Fail(pos, "channel", "a %s looks into memory that somebody else owns, so it cannot be sent; send a value of its own", t)
 		}
 		if c.prog.Receives(t) {
@@ -157,13 +158,20 @@ func (c *checker) talk(e *core.Expr) {
 		e.Type = nothing
 		return
 	}
+	if e.Name == twins {
+		arity(e, 1)
+		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Type: t, Args: []*core.Expr{r}}
+		e.Type = t
+		c.alive(r)
+		return
+	}
 	args := 1
 	if t.Kind == core.Sender {
 		args = 2
 	}
 	switch {
 	case e.Name != map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind]:
-		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s and close", t, e.Name, map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind])
+		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, twin and close", t, e.Name, map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind])
 	case len(e.Args) != args && len(e.Args) != args+1:
 		core.Fail(e.Pos, "type", "%s takes %s", e.Name, map[core.TypeKind]string{core.Sender: "a message, and at most how many milliseconds to wait", core.Receiver: "at most how many milliseconds to wait"}[t.Kind])
 	}

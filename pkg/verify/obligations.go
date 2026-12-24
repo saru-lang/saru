@@ -503,7 +503,8 @@ func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
 	for n := range g.entry {
 		final[n] = st.env[n]
 	}
-	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) {
+	// Nobody sees a value again after its drop.
+	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) && g.prog.Type(g.fn.Params[0].Type.Name).Drop != g.fn.Name {
 		g.finished(st, pos, st.env["self"], g.fn.Params[0].Type)
 	}
 	for _, c := range g.ensures(g.fn, g.entry, final, result, false) {

@@ -464,6 +464,45 @@ func TestChannelsWithoutTasks(t *testing.T) {
 	}
 }
 
+// A channel is closed when all twins of an end are given up, and not before.
+func TestTwins(t *testing.T) {
+	const code = `
+fn told(r: Result[Nothing, errors.Problem]) -> int:
+    return 1 if r is Ok else 2
+
+fn next(inbox: Receiver[int]) -> int:
+    match inbox.receive():
+        case Some(x):
+            return x
+        case None:
+            return 3
+
+impl twins(n: int) -> int:
+    out, inbox = channel[int](4)
+    other = out.twin()
+    out.close()
+    a = told(other.send(n))
+    late = inbox.twin()
+    inbox.close()
+    b = next(late)
+    other.close()
+    c = next(late)
+    more, last = channel[int](4)
+    copy = last.twin()
+    last.close()
+    d = told(more.send(n))
+    copy.close()
+    e = told(more.send(n))
+    if 0 <= b < 10:
+        return a * 10000 + b * 1000 + c * 100 + d * 10 + e
+    return 0
+`
+	exe := program(t, "use std.errors\n"+code, "fn twins(n: int) -> int:\n    ensure true\n", "twins")
+	if got, err := output(t, exe, "7"); err != nil || got != "17312\n" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 // Only a program that makes a channel has any of their code.
 func TestNoChannelNoCode(t *testing.T) {
 	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = start half(n)\n    return t.wait()\n"

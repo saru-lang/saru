@@ -1278,6 +1278,10 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
 		l.giveUp(t, l.value(e.Args[0])[0])
 		return nil
+	} else if t.IsEnd() && e.Name == "twin" {
+		end := l.value(e.Args[0])[0]
+		l.lend(t, end)
+		return []*Value{end}
 	} else if t.IsEnd() && e.Name != "replace" {
 		return l.talk(e)
 	}
@@ -1500,7 +1504,7 @@ func (l *lowering) drop(t *core.Type, v []*Value) { l.dropped(t, v, false) }
 // dropped frees what a value owns. With given, the ends of channels in it were
 // given up before.
 func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
-	given = given && l.prog.Ends(t)
+	given = given && l.prog.Ends(t) && !l.hasDrop(t)
 	switch {
 	case !l.prog.Owns(t):
 	case t.Kind == core.Task:
@@ -1514,7 +1518,9 @@ func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
 	case l.prog.Type(t.Name).Struct:
 		if d := l.prog.Type(t.Name); d.Drop != "" {
-			l.invoke(l.prog.Fn(d.Drop), [][]*Value{v})
+			if _, left := l.invoke(l.prog.Fn(d.Drop), [][]*Value{v}); left[0] != nil {
+				v = left[0]
+			}
 		}
 		l.dropFields(t, 0, v, given)
 	default:
@@ -1523,6 +1529,12 @@ func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
 			return nil
 		}, v...)
 	}
+}
+
+// hasDrop says that t is a struct with a method for its end, which may still use
+// all that is in it.
+func (l *lowering) hasDrop(t *core.Type) bool {
+	return t.Kind == core.Named && l.prog.Type(t.Name).Drop != ""
 }
 
 func dropping(what string, given bool) string {

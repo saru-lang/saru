@@ -751,6 +751,16 @@ func (p *Program) Ends(t *Type) bool {
 	return p.within(t, (*Type).IsEnd, map[string]bool{})
 }
 
+// Generic says whether some of these types have a part that stands for any type.
+func (p *Program) Generic(types ...*Type) bool {
+	return slices.ContainsFunc(types, func(t *Type) bool {
+		if t.Elem != nil {
+			return p.Generic(t.Elem)
+		}
+		return t.Kind == Named && (p.types[t.Name].Opaque && !p.types[t.Name].Mixed || p.Generic(t.Args...))
+	})
+}
+
 // Closes says whether a value of type t is one that something is done with when
 // it is given up, or holds some.
 func (p *Program) Closes(t *Type) bool {

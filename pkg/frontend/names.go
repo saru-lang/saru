@@ -511,15 +511,6 @@ func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 	return out
 }
 
-func anyOpaque(prog *core.Program, args []*core.Type) bool {
-	return slices.ContainsFunc(args, func(t *core.Type) bool {
-		if t.Elem != nil {
-			return anyOpaque(prog, []*core.Type{t.Elem})
-		}
-		return t.Kind == core.Named && (prog.Type(t.Name).Opaque && !prog.Type(t.Name).Mixed || anyOpaque(prog, t.Args))
-	})
-}
-
 // unify finds what the type parameters in t must be for t to mean found.
 func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core.Type) {
 	if found == nil {

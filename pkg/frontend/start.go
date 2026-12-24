@@ -73,7 +73,7 @@ func (c *checker) start(e *core.Expr) {
 			core.Fail(e.Pos, "task", "%s changes %s, and a task shares nothing that changes; let it take the value and give the new one back", f.Name, p.Name)
 		}
 	}
-	if c.prog.Views(f.Result) && !anyOpaque(c.prog, []*core.Type{f.Result}) {
+	if c.prog.Views(f.Result) && !c.prog.Generic(f.Result) {
 		core.Fail(e.Pos, "task", "%s gives a view, and the result of a task has to be a value of its own", f.Name)
 	}
 	if c.prog.Ends(f.Result) {

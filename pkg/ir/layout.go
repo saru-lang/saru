@@ -169,8 +169,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	}
 	visit(entry)
 	for _, t := range prog.Types {
-		if t.Drop != "" {
-			visit(prog.Fn(t.Drop))
+		if t.Drop == "" {
+			continue
+		}
+		if f := prog.Fn(t.Drop); !prog.Generic(f.Params[0].Type) {
+			visit(f)
 		}
 	}
 	if g.tasks {
