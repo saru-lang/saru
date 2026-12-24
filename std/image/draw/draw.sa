@@ -1,0 +1,653 @@
+use std.image
+use std.image.color
+
+# The columns or rows from low to high, without high.
+type Span(low: int, high: int)
+
+impl fill(mut to: image.Image, a: image.Area, c: color.Color):
+    wide = span(a.x, a.width, to.width)
+    high = span(a.y, a.height, to.height)
+    for row in range(high.low, high.high):
+        invariant to.width == old(to).width and to.height == old(to).height
+        invariant all(
+            all(
+                to.at(i, j) == (c if done(wide, high, row, wide.low, i, j) else old(to).at(i, j))
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        )
+        for col in range(wide.low, wide.high):
+            invariant to.width == old(to).width and to.height == old(to).height
+            invariant all(
+                all(
+                    to.at(i, j) == (c if done(wide, high, row, col, i, j) else old(to).at(i, j))
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            )
+            proof:
+                before = to
+            to.put(col, row, c)
+            proof:
+                assert all(
+                    all(
+                        to.at(i, j)
+                            == (c if done(wide, high, row, col + 1, i, j) else old(to).at(i, j))
+                        for i in range(to.width)
+                    )
+                    for j in range(to.height)
+                ):
+                    assert all(
+                        to.at(i, j)
+                            == (c if done(wide, high, row, col + 1, i, j) else old(to).at(i, j))
+                        for i in range(to.width)
+                    ):
+                        if i == col and j == row:
+                            assert done(wide, high, row, col + 1, i, j)
+                            assert before.at(i, j) == old(to).at(i, j)
+                        else:
+                            assert to.at(i, j) == before.at(i, j)
+                            assert before.at(i, j)
+                                == (c if done(wide, high, row, col, i, j) else old(to).at(i, j))
+                            assert done(wide, high, row, col + 1, i, j)
+                                == done(wide, high, row, col, i, j)
+        proof:
+            assert all(
+                all(
+                    to.at(i, j)
+                        == (c if done(wide, high, row + 1, wide.low, i, j) else old(to).at(i, j))
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            ):
+                assert all(
+                    to.at(i, j)
+                        == (c if done(wide, high, row + 1, wide.low, i, j) else old(to).at(i, j))
+                    for i in range(to.width)
+                ):
+                    assert to.at(i, j)
+                        == (c if done(wide, high, row, wide.high, i, j) else old(to).at(i, j))
+                    assert done(wide, high, row + 1, wide.low, i, j)
+                        == done(wide, high, row, wide.high, i, j)
+    proof:
+        assert all(
+            all(
+                to.at(i, j) == (c if image.holds(a, i, j) else old(to).at(i, j))
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        ):
+            assert all(
+                to.at(i, j) == (c if image.holds(a, i, j) else old(to).at(i, j))
+                for i in range(to.width)
+            ):
+                assert to.at(i, j)
+                    == (c if done(wide, high, high.high, wide.low, i, j) else old(to).at(i, j))
+                walked(wide, high, a, to.width, to.height, i, j)
+
+# The part of a stretch of this start and length that is below limit.
+fn span(start: int, length: int, limit: int) -> Span:
+    require 0 <= limit < image.largest
+    ensure 0 <= result.low <= result.high <= limit
+    ensure meets(result, start, length, limit)
+    if length <= 0 or start >= limit:
+        return Span(0, 0)
+    if start >= 0:
+        return Span(start, limit if length >= limit - start else start + length)
+    end = start + length
+    return Span(0, 0 if end < 0 else limit if end > limit else end)
+
+# Whether a span is the part of a stretch that is below limit.
+fn meets(s: Span, start: int, length: int, limit: int) -> bool:
+    return s.low == s.high and (length <= 0 or start >= limit or start + length <= 0)
+        or s.low == (start if start > 0 else 0)
+            and s.high == (start + length if start + length < limit else limit)
+
+# Whether a pixel of the two spans comes before the column col of the row row.
+fn done(wide: Span, high: Span, row: int, col: int, x: int, y: int) -> bool:
+    return wide.low <= x < wide.high
+        and high.low <= y < high.high
+        and (y < row or y == row and x < col)
+
+# When all rows are done, those of the area are.
+proof walked(wide: Span, high: Span, a: image.Area, width: int, height: int, i: int, j: int):
+    require 0 <= i < width and 0 <= j < height
+    require 0 <= wide.low <= wide.high <= width and meets(wide, a.x, a.width, width)
+    require 0 <= high.low <= high.high <= height and meets(high, a.y, a.height, height)
+    ensure done(wide, high, high.high, wide.low, i, j) == image.holds(a, i, j)
+    covered(wide, a.x, a.width, width, i)
+    covered(high, a.y, a.height, height, j)
+
+# A place is in the span of a stretch if it is in the stretch.
+proof covered(s: Span, start: int, length: int, limit: int, i: int):
+    require 0 <= i < limit and 0 <= s.low <= s.high <= limit and meets(s, start, length, limit)
+    ensure (s.low <= i < s.high) == (start <= i < start + length)
+    pass
+
+impl copy(mut to: image.Image, p: image.Image, x: int, y: int):
+    wide = span(x, p.width, to.width)
+    high = span(y, p.height, to.height)
+    if wide.low == wide.high or high.low == high.high:
+        proof:
+            assert all(
+                all(not image.holds(placed(p, x, y), i, j) for i in range(to.width))
+                for j in range(to.height)
+            ):
+                covered(high, y, p.height, to.height, j)
+                assert all(not image.holds(placed(p, x, y), i, j) for i in range(to.width)):
+                    covered(wide, x, p.width, to.width, i)
+        return
+    for row in range(high.low, high.high):
+        invariant to.width == old(to).width and to.height == old(to).height
+        invariant all(
+            all(
+                to.at(i, j)
+                    == (
+                        p.at(i - x, j - y)
+                            if done(wide, high, row, wide.low, i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        )
+        proof:
+            inside(wide.low - x, row - y, p.width, p.height)
+        mut s = ((row - y) * p.width + (wide.low - x)) * 4
+        for col in range(wide.low, wide.high):
+            invariant to.width == old(to).width and to.height == old(to).height
+            invariant s == ((row - y) * p.width + (col - x)) * 4
+            invariant all(
+                all(
+                    to.at(i, j)
+                        == (
+                            p.at(i - x, j - y)
+                                if done(wide, high, row, col, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            )
+            proof:
+                before = to
+                inside(col - x, row - y, p.width, p.height)
+                assert p.spot(col - x, row - y) == s
+            to.put(
+                col,
+                row,
+                color.Color(p.pixels[s], p.pixels[s + 1], p.pixels[s + 2], p.pixels[s + 3])
+            )
+            s += 4
+            proof:
+                assert all(
+                    all(
+                        to.at(i, j)
+                            == (
+                                p.at(i - x, j - y)
+                                    if done(wide, high, row, col + 1, i, j)
+                                    else old(to).at(i, j)
+                            )
+                        for i in range(to.width)
+                    )
+                    for j in range(to.height)
+                ):
+                    assert all(
+                        to.at(i, j)
+                            == (
+                                p.at(i - x, j - y)
+                                    if done(wide, high, row, col + 1, i, j)
+                                    else old(to).at(i, j)
+                            )
+                        for i in range(to.width)
+                    ):
+                        if i == col and j == row:
+                            assert done(wide, high, row, col + 1, i, j)
+                            assert before.at(i, j) == old(to).at(i, j)
+                        else:
+                            assert to.at(i, j) == before.at(i, j)
+                            assert before.at(i, j)
+                                == (
+                                    p.at(i - x, j - y)
+                                        if done(wide, high, row, col, i, j)
+                                        else old(to).at(i, j)
+                                )
+                            assert done(wide, high, row, col + 1, i, j)
+                                == done(wide, high, row, col, i, j)
+        proof:
+            assert all(
+                all(
+                    to.at(i, j)
+                        == (
+                            p.at(i - x, j - y)
+                                if done(wide, high, row + 1, wide.low, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            ):
+                assert all(
+                    to.at(i, j)
+                        == (
+                            p.at(i - x, j - y)
+                                if done(wide, high, row + 1, wide.low, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                ):
+                    assert to.at(i, j)
+                        == (
+                            p.at(i - x, j - y)
+                                if done(wide, high, row, wide.high, i, j)
+                                else old(to).at(i, j)
+                        )
+                    assert done(wide, high, row + 1, wide.low, i, j)
+                        == done(wide, high, row, wide.high, i, j)
+    proof:
+        assert all(
+            all(
+                to.at(i, j)
+                    == (
+                        p.at(i - x, j - y)
+                            if image.holds(placed(p, x, y), i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        ):
+            assert all(
+                to.at(i, j)
+                    == (
+                        p.at(i - x, j - y)
+                            if image.holds(placed(p, x, y), i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            ):
+                assert to.at(i, j)
+                    == (
+                        p.at(i - x, j - y)
+                            if done(wide, high, high.high, wide.low, i, j)
+                            else old(to).at(i, j)
+                    )
+                walked(wide, high, placed(p, x, y), to.width, to.height, i, j)
+
+# The bytes of a pixel of the picture lie within it.
+proof inside(x: int, y: int, width: int, height: int):
+    require 0 <= x < width and 0 <= y < height
+    ensure 0 <= (y * width + x) * 4 and (y * width + x) * 4 + 4 <= width * height * 4
+    times(0, y, width)
+    times(y + 1, height, width)
+    assert (y + 1) * width == y * width + width
+    assert height * width == width * height
+
+# A product of numbers that are not negative grows with each.
+proof times(a: int, b: int, c: int):
+    require 0 <= a <= b and 0 <= c
+    ensure 0 <= a * c <= b * c
+    assert a * c >= 0
+    assert (b - a) * c >= 0
+    assert (b - a) * c == b * c - a * c
+
+impl over(mut to: image.Image, p: image.Image, x: int, y: int):
+    wide = span(x, p.width, to.width)
+    high = span(y, p.height, to.height)
+    if wide.low == wide.high or high.low == high.high:
+        proof:
+            assert all(
+                all(not image.holds(placed(p, x, y), i, j) for i in range(to.width))
+                for j in range(to.height)
+            ):
+                covered(high, y, p.height, to.height, j)
+                assert all(not image.holds(placed(p, x, y), i, j) for i in range(to.width)):
+                    covered(wide, x, p.width, to.width, i)
+        return
+    for row in range(high.low, high.high):
+        invariant to.width == old(to).width and to.height == old(to).height
+        invariant all(
+            all(
+                to.at(i, j)
+                    == (
+                        color.over(p.at(i - x, j - y), old(to).at(i, j))
+                            if done(wide, high, row, wide.low, i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        )
+        proof:
+            inside(wide.low - x, row - y, p.width, p.height)
+        mut s = ((row - y) * p.width + (wide.low - x)) * 4
+        for col in range(wide.low, wide.high):
+            invariant to.width == old(to).width and to.height == old(to).height
+            invariant s == ((row - y) * p.width + (col - x)) * 4
+            invariant all(
+                all(
+                    to.at(i, j)
+                        == (
+                            color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                if done(wide, high, row, col, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            )
+            proof:
+                before = to
+                inside(col - x, row - y, p.width, p.height)
+                assert p.spot(col - x, row - y) == s
+            blend(
+                mut to,
+                col,
+                row,
+                color.Color(p.pixels[s], p.pixels[s + 1], p.pixels[s + 2], p.pixels[s + 3])
+            )
+            s += 4
+            proof:
+                assert all(
+                    all(
+                        to.at(i, j)
+                            == (
+                                color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                    if done(wide, high, row, col + 1, i, j)
+                                    else old(to).at(i, j)
+                            )
+                        for i in range(to.width)
+                    )
+                    for j in range(to.height)
+                ):
+                    assert all(
+                        to.at(i, j)
+                            == (
+                                color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                    if done(wide, high, row, col + 1, i, j)
+                                    else old(to).at(i, j)
+                            )
+                        for i in range(to.width)
+                    ):
+                        if i == col and j == row:
+                            assert done(wide, high, row, col + 1, i, j)
+                            assert before.at(i, j) == old(to).at(i, j)
+                        else:
+                            assert to.at(i, j) == before.at(i, j)
+                            assert before.at(i, j)
+                                == (
+                                    color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                        if done(wide, high, row, col, i, j)
+                                        else old(to).at(i, j)
+                                )
+                            assert done(wide, high, row, col + 1, i, j)
+                                == done(wide, high, row, col, i, j)
+        proof:
+            assert all(
+                all(
+                    to.at(i, j)
+                        == (
+                            color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                if done(wide, high, row + 1, wide.low, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            ):
+                assert all(
+                    to.at(i, j)
+                        == (
+                            color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                if done(wide, high, row + 1, wide.low, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                ):
+                    assert to.at(i, j)
+                        == (
+                            color.over(p.at(i - x, j - y), old(to).at(i, j))
+                                if done(wide, high, row, wide.high, i, j)
+                                else old(to).at(i, j)
+                        )
+                    assert done(wide, high, row + 1, wide.low, i, j)
+                        == done(wide, high, row, wide.high, i, j)
+    proof:
+        assert all(
+            all(
+                to.at(i, j)
+                    == (
+                        color.over(p.at(i - x, j - y), old(to).at(i, j))
+                            if image.holds(placed(p, x, y), i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        ):
+            assert all(
+                to.at(i, j)
+                    == (
+                        color.over(p.at(i - x, j - y), old(to).at(i, j))
+                            if image.holds(placed(p, x, y), i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            ):
+                assert to.at(i, j)
+                    == (
+                        color.over(p.at(i - x, j - y), old(to).at(i, j))
+                            if done(wide, high, high.high, wide.low, i, j)
+                            else old(to).at(i, j)
+                    )
+                walked(wide, high, placed(p, x, y), to.width, to.height, i, j)
+
+# Lays a color on a pixel.
+fn blend(mut to: image.Image, x: int, y: int, top: color.Color):
+    require to.has(x, y) and color.isColor(top)
+    ensure to.width == old(to).width and to.height == old(to).height
+    ensure to.at(x, y) == color.over(top, old(to).at(x, y))
+    ensure all(
+        all(i == x and j == y or to.at(i, j) == old(to).at(i, j) for i in range(to.width))
+        for j in range(to.height)
+    )
+    proof:
+        inside(x, y, to.width, to.height)
+        k = (y * to.width + x) * 4
+        assert 0 <= to.pixels[k] < 256 and 0 <= to.pixels[k + 1] < 256
+        assert 0 <= to.pixels[k + 2] < 256 and 0 <= to.pixels[k + 3] < 256
+        assert to.spot(x, y) == k
+        assert to.at(x, y)
+            == color.Color(to.pixels[k], to.pixels[k + 1], to.pixels[k + 2], to.pixels[k + 3])
+        assert color.isColor(to.at(x, y))
+        below = to.at(x, y)
+        if top.a == 255:
+            color.fullCovers(top, below)
+        elif top.a == 0 and below.a > 0:
+            color.clearShows(top, below)
+    if top.a == 255:
+        to.put(x, y, top)
+    elif top.a != 0:
+        to.put(x, y, color.over(top, to.at(x, y)))
+    elif to.at(x, y).a == 0:
+        to.put(x, y, color.clear())
+
+impl through(mut to: image.Image, c: color.Color, mask: image.Image, x: int, y: int):
+    wide = span(x, mask.width, to.width)
+    high = span(y, mask.height, to.height)
+    if wide.low == wide.high or high.low == high.high:
+        proof:
+            assert all(
+                all(not image.holds(placed(mask, x, y), i, j) for i in range(to.width))
+                for j in range(to.height)
+            ):
+                covered(high, y, mask.height, to.height, j)
+                assert all(not image.holds(placed(mask, x, y), i, j) for i in range(to.width)):
+                    covered(wide, x, mask.width, to.width, i)
+        return
+    for row in range(high.low, high.high):
+        invariant to.width == old(to).width and to.height == old(to).height
+        invariant all(
+            all(
+                to.at(i, j)
+                    == (
+                        color.over(
+                            c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                            old(to).at(i, j)
+                        )
+                            if done(wide, high, row, wide.low, i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        )
+        proof:
+            inside(wide.low - x, row - y, mask.width, mask.height)
+        mut s = ((row - y) * mask.width + (wide.low - x)) * 4
+        for col in range(wide.low, wide.high):
+            invariant to.width == old(to).width and to.height == old(to).height
+            invariant s == ((row - y) * mask.width + (col - x)) * 4
+            invariant all(
+                all(
+                    to.at(i, j)
+                        == (
+                            color.over(
+                                c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                old(to).at(i, j)
+                            )
+                                if done(wide, high, row, col, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            )
+            proof:
+                before = to
+                inside(col - x, row - y, mask.width, mask.height)
+                assert mask.spot(col - x, row - y) == s
+            a = (c.a * mask.pixels[s + 3] + 127) // 255
+            blend(mut to, col, row, color.Color(c.red, c.green, c.blue, a))
+            s += 4
+            proof:
+                assert all(
+                    all(
+                        to.at(i, j)
+                            == (
+                                color.over(
+                                    c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                    old(to).at(i, j)
+                                )
+                                    if done(wide, high, row, col + 1, i, j)
+                                    else old(to).at(i, j)
+                            )
+                        for i in range(to.width)
+                    )
+                    for j in range(to.height)
+                ):
+                    assert all(
+                        to.at(i, j)
+                            == (
+                                color.over(
+                                    c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                    old(to).at(i, j)
+                                )
+                                    if done(wide, high, row, col + 1, i, j)
+                                    else old(to).at(i, j)
+                            )
+                        for i in range(to.width)
+                    ):
+                        if i == col and j == row:
+                            assert done(wide, high, row, col + 1, i, j)
+                            assert before.at(i, j) == old(to).at(i, j)
+                        else:
+                            assert to.at(i, j) == before.at(i, j)
+                            assert before.at(i, j)
+                                == (
+                                    color.over(
+                                        c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                        old(to).at(i, j)
+                                    )
+                                        if done(wide, high, row, col, i, j)
+                                        else old(to).at(i, j)
+                                )
+                            assert done(wide, high, row, col + 1, i, j)
+                                == done(wide, high, row, col, i, j)
+        proof:
+            assert all(
+                all(
+                    to.at(i, j)
+                        == (
+                            color.over(
+                                c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                old(to).at(i, j)
+                            )
+                                if done(wide, high, row + 1, wide.low, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                )
+                for j in range(to.height)
+            ):
+                assert all(
+                    to.at(i, j)
+                        == (
+                            color.over(
+                                c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                old(to).at(i, j)
+                            )
+                                if done(wide, high, row + 1, wide.low, i, j)
+                                else old(to).at(i, j)
+                        )
+                    for i in range(to.width)
+                ):
+                    assert to.at(i, j)
+                        == (
+                            color.over(
+                                c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                                old(to).at(i, j)
+                            )
+                                if done(wide, high, row, wide.high, i, j)
+                                else old(to).at(i, j)
+                        )
+                    assert done(wide, high, row + 1, wide.low, i, j)
+                        == done(wide, high, row, wide.high, i, j)
+    proof:
+        assert all(
+            all(
+                to.at(i, j)
+                    == (
+                        color.over(
+                            c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                            old(to).at(i, j)
+                        )
+                            if image.holds(placed(mask, x, y), i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            )
+            for j in range(to.height)
+        ):
+            assert all(
+                to.at(i, j)
+                    == (
+                        color.over(
+                            c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                            old(to).at(i, j)
+                        )
+                            if image.holds(placed(mask, x, y), i, j)
+                            else old(to).at(i, j)
+                    )
+                for i in range(to.width)
+            ):
+                assert to.at(i, j)
+                    == (
+                        color.over(
+                            c.with(a = (c.a * mask.at(i - x, j - y).a + 127) // 255),
+                            old(to).at(i, j)
+                        )
+                            if done(wide, high, high.high, wide.low, i, j)
+                            else old(to).at(i, j)
+                    )
+                walked(wide, high, placed(mask, x, y), to.width, to.height, i, j)

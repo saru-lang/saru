@@ -1,0 +1,296 @@
+# Prefix doubling. The rank of a place says how its first k characters compare
+# with those of the other places.
+type Step(order: List[u32], rank: List[u32], classes: int)
+
+fn first(text: Bytes) -> Step:
+    require len(text) < 0x80000000
+    ensure ready(text, result, 1)
+    n = len(text)
+    mut key: List[u32] = []
+    mut zero: List[u32] = []
+    for i in range(n):
+        invariant len(key) == i and len(zero) == i
+        invariant all(key[j] == text[j] and key[j] < 256 for j in range(i))
+            and all(v == 0 for v in zero)
+        key.push(text[i])
+        zero.push(0)
+    ident = places0(n)
+    proof:
+        ids = [i for i in range(n)]
+        assert perm(ident, ids, n)
+    order = countSort(ident, key, 256, ids)
+    proof:
+        inv = moved(keysOf(key, ident), ids)
+        assert all(
+            all(alike(text, i, j, 1) == (key[i] == key[j] and zero[i] == zero[j]) for i in range(n))
+            for j in range(n)
+        )
+        assert all(
+            all(
+                below(text, i, j, 1) == (key[i] < key[j] or key[i] == key[j] and zero[i] < zero[j])
+                for i in range(n)
+            )
+            for j in range(n)
+        )
+    return number(order, key, zero, 1, text, inv)
+
+# What the first ranking and each doubling give.
+fn ready(t: Bytes, s: Step, k: int) -> bool:
+    n = len(t)
+    return len(s.order) == n
+        and len(s.rank) == n
+        and perm(s.order, inverse(s.order), n)
+        and ranks(t, s.rank, k)
+        and all(s.rank[i] < n for i in range(n))
+        and all(all(s.rank[s.order[a]] <= s.rank[s.order[b]] for a in range(b)) for b in range(n))
+        and 0 <= s.classes <= n
+        and (s.classes == n or k < n)
+        and (s.classes < n or all(s.rank[s.order[a]] == a for a in range(n)))
+
+fn inverse(a: List[int]) -> List[int]:
+    return [index(a, x, len(a)) for x in range(len(a))]
+
+fn index(a: List[int], x: int, p: int) -> int:
+    decreases p
+    if p <= 0:
+        return 0
+    if a[p - 1] == x:
+        return p - 1
+    return index(a, x, p - 1)
+
+fn ranks(t: Bytes, rank: List[int], k: int) -> bool:
+    return len(rank) == len(t)
+        and all(all(agree(t, rank, i, j, k) for i in range(len(t))) for j in range(len(t)))
+
+fn agree(t: Bytes, rank: List[int], i: int, j: int, k: int) -> bool:
+    return alike(t, i, j, k) == (rank[i] == rank[j]) and below(t, i, j, k) == (rank[i] < rank[j])
+
+# The places 0 to n - 1.
+fn places0(n: int) -> List[u32]:
+    require 0 <= n < 0x80000000
+    ensure len(result) == n and all(result[i] == i for i in range(n))
+    mut out: List[u32] = []
+    for i in range(n):
+        invariant len(out) == i and all(out[j] == j for j in range(i))
+        out.push(i)
+    return out
+
+fn number(
+    order: List[u32], r1: List[u32], r2: List[u32], k: int, proof t: Bytes, proof inv: List[int]
+) -> Step:
+    require len(t) < 0x80000000 and len(order) == len(t) and 1 <= k
+    require perm(order, inv, len(t)) and len(r1) == len(t) and len(r2) == len(t)
+    require all(
+        all(
+            r1[order[a]] < r1[order[b]]
+                or r1[order[a]] == r1[order[b]] and r2[order[a]] <= r2[order[b]]
+            for a in range(b)
+        )
+        for b in range(len(t))
+    )
+    require all(
+        all(alike(t, i, j, k) == (r1[i] == r1[j] and r2[i] == r2[j]) for i in range(len(t)))
+        for j in range(len(t))
+    )
+    require all(
+        all(
+            below(t, i, j, k) == (r1[i] < r1[j] or r1[i] == r1[j] and r2[i] < r2[j])
+            for i in range(len(t))
+        )
+        for j in range(len(t))
+    )
+    ensure result.order == order and ready(t, result, k)
+    n = len(order)
+    if n == 0:
+        return Step([], [], 0)
+    mut rank: List[u32] = []
+    for i in range(n):
+        invariant len(rank) == i and all(v == 0 for v in rank)
+        rank.push(0)
+    mut cur = 0
+    proof:
+        assert all(0 <= order[a] < n for a in range(n))
+        assert rank[order[0]] == 0
+    for p in range(1, n):
+        invariant len(rank) == n and 0 <= cur < p and cur == rank[order[p - 1]]
+        invariant rank[order[0]] == 0 and all(rank[i] < n for i in range(n))
+        invariant all(all(rank[order[a]] <= rank[order[b]] for a in range(b)) for b in range(p))
+        invariant all(
+            all(agree(t, rank, order[a], order[b], k) for a in range(b)) for b in range(p)
+        )
+        invariant k < n or all(rank[order[q]] == q for q in range(p))
+        invariant cur < p - 1 or all(rank[order[q]] == q for q in range(p))
+        x = order[p]
+        y = order[p - 1]
+        proof:
+            before = rank
+            assert inv[x] == p and inv[y] == p - 1
+            assert all(order[a] != x for a in range(p)):
+                assert inv[order[a]] == a
+            assert alike(t, y, x, k) == (r1[y] == r1[x] and r2[y] == r2[x])
+            assert below(t, y, x, k) == (r1[y] < r1[x] or r1[y] == r1[x] and r2[y] < r2[x])
+            assert r1[y] < r1[x] or r1[y] == r1[x] and r2[y] <= r2[x]
+            turned(t, y, x, k)
+            if k >= n:
+                differ(t, y, x, k)
+        if r1[x] != r1[y] or r2[x] != r2[y]:
+            cur += 1
+        rank[x] = cur
+        proof:
+            assert all(rank[order[a]] == before[order[a]] for a in range(p))
+            assert all(
+                rank[order[a]] <= rank[x] and agree(t, rank, order[a], x, k) for a in range(p)
+            ):
+                z = order[a]
+                if a < p - 1:
+                    assert agree(t, before, z, y, k)
+                else:
+                    turned(t, z, y, k)
+                    turned(t, y, y, k)
+                assert before[z] <= before[y]
+                assert alike(t, z, y, k) == (before[z] == before[y])
+                assert below(t, z, y, k) == (before[z] < before[y])
+                chain(t, z, y, x, k)
+                chain(t, y, z, x, k)
+                turned(t, z, y, k)
+                turned(t, z, x, k)
+            assert all(
+                all(
+                    rank[order[a]] <= rank[order[b]] and agree(t, rank, order[a], order[b], k)
+                    for a in range(b)
+                )
+                for b in range(p + 1)
+            ):
+                assert all(
+                    rank[order[a]] <= rank[order[b]] and agree(t, rank, order[a], order[b], k)
+                    for a in range(b)
+                ):
+                    if b < p:
+                        assert before[order[a]] <= before[order[b]]
+                        assert agree(t, before, order[a], order[b], k)
+                        assert rank[order[a]] == before[order[a]]
+                        assert rank[order[b]] == before[order[b]]
+    proof:
+        inverted(order, inv, n)
+        assert all(all(agree(t, rank, i, j, k) for i in range(n)) for j in range(n)):
+            assert all(agree(t, rank, i, j, k) for i in range(n)):
+                a = inv[i]
+                b = inv[j]
+                assert order[a] == i and order[b] == j
+                turned(t, i, j, k)
+                if a < b:
+                    assert agree(t, rank, order[a], order[b], k)
+                elif b < a:
+                    assert agree(t, rank, order[b], order[a], k)
+                else:
+                    assert i == j
+    classes = cur + 1
+    proof:
+        assert perm(order, inverse(order), n)
+        assert ranks(t, rank, k)
+        assert all(rank[i] < n for i in range(n))
+        assert all(all(rank[order[a]] <= rank[order[b]] for a in range(b)) for b in range(n))
+        assert 0 <= classes <= n
+        assert classes == n or k < n
+        assert classes < n or all(rank[order[a]] == a for a in range(n))
+    return Step(order.clone(), rank, classes)
+
+proof inverted(a: List[int], b: List[int], n: int):
+    require perm(a, b, n)
+    ensure perm(a, inverse(a), n)
+    c = inverse(a)
+    assert all(0 <= c[x] < n and a[c[x]] == x for x in range(n)):
+        indexed(a, x, n, b[x])
+    assert all(c[a[i]] == i for i in range(n)):
+        x = a[i]
+        indexed(a, x, n, i)
+        j = index(a, x, n)
+        assert b[a[j]] == j and b[a[i]] == i
+
+proof indexed(a: List[int], x: int, p: int, q: int):
+    require 0 <= q < p <= len(a) and a[q] == x
+    ensure 0 <= index(a, x, p) < p and a[index(a, x, p)] == x
+    decreases p
+    if a[p - 1] != x:
+        indexed(a, x, p - 1, q)
+
+fn double(rank: List[u32], k: int, proof t: Bytes) -> Step:
+    require len(t) < 0x80000000 and 1 <= k < len(t)
+    require ranks(t, rank, k) and all(rank[i] < len(t) for i in range(len(t)))
+    ensure ready(t, result, 2 * k)
+    n = len(rank)
+    mut r2: List[u32] = []
+    for i in range(n):
+        invariant len(r2) == i
+        invariant all(r2[x] == (rank[x + k] + 1 if x + k < n else 0) for x in range(i))
+        if i + k < n:
+            r2.push(rank[i + k] + 1)
+        else:
+            r2.push(0)
+    ident = places0(n)
+    proof:
+        ids = [i for i in range(n)]
+        assert perm(ident, ids, n)
+    a = countSort(ident, r2, n + 1, ids)
+    proof:
+        ia = moved(keysOf(r2, ident), ids)
+    b = countSort(a, rank, n + 1, ia)
+    proof:
+        ib = moved(keysOf(rank, a), ia)
+        assert all(
+            all(
+                rank[b[x]] < rank[b[y]] or rank[b[x]] == rank[b[y]] and r2[b[x]] <= r2[b[y]]
+                for x in range(y)
+            )
+            for y in range(n)
+        ):
+            assert all(
+                rank[b[x]] < rank[b[y]] or rank[b[x]] == rank[b[y]] and r2[b[x]] <= r2[b[y]]
+                for x in range(y)
+            ):
+                i = b[x]
+                j = b[y]
+                assert earlier(rank, ia, i, j)
+                if rank[i] == rank[j]:
+                    u = ia[i]
+                    v = ia[j]
+                    assert a[u] == i and a[v] == j
+                    assert earlier(r2, ids, a[u], a[v])
+        assert all(
+            all(alike(t, i, j, 2 * k) == (rank[i] == rank[j] and r2[i] == r2[j]) for i in range(n))
+            for j in range(n)
+        ):
+            assert all(
+                alike(t, i, j, 2 * k) == (rank[i] == rank[j] and r2[i] == r2[j]) for i in range(n)
+            ):
+                halves(t, rank, r2, k, i, j)
+        assert all(
+            all(
+                below(t, i, j, 2 * k) == (rank[i] < rank[j] or rank[i] == rank[j] and r2[i] < r2[j])
+                for i in range(n)
+            )
+            for j in range(n)
+        ):
+            assert all(
+                below(t, i, j, 2 * k) == (rank[i] < rank[j] or rank[i] == rank[j] and r2[i] < r2[j])
+                for i in range(n)
+            ):
+                halves(t, rank, r2, k, i, j)
+    return number(b, rank, r2, 2 * k, t, ib)
+
+# The second half of the first 2k characters, as a number.
+proof halves(t: Bytes, rank: List[int], r2: List[int], k: int, i: int, j: int):
+    require 1 <= k and ranks(t, rank, k) and 0 <= i < len(t) and 0 <= j < len(t)
+    require len(r2) == len(t) and all(0 <= v for v in rank)
+    require all(r2[x] == (rank[x + k] + 1 if x + k < len(t) else 0) for x in range(len(t)))
+    ensure alike(t, i, j, 2 * k) == (rank[i] == rank[j] and r2[i] == r2[j])
+    ensure below(t, i, j, 2 * k) == (rank[i] < rank[j] or rank[i] == rank[j] and r2[i] < r2[j])
+    n = len(t)
+    split(t, i, j, k, k)
+    assert agree(t, rank, i, j, k)
+    if i + k < n and j + k < n:
+        assert agree(t, rank, i + k, j + k, k)
+    elif i + k >= n and j + k >= n:
+        ended(t, i + k, j + k, k)
+    else:
+        assert not matches(t, i + k, j + k)

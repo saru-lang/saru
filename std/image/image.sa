@@ -1,0 +1,230 @@
+use std.image.color
+
+struct Image:
+    width: int
+    height: int
+    pixels: Bytes
+
+    invariant 0 <= self.width < largest and 0 <= self.height < largest
+    invariant len(self.pixels) == self.width * self.height * 4
+
+    impl new(width: int, height: int, c: color.Color) -> Image:
+        proof:
+            times(0, width, height)
+        n = width * height
+        mut out: Bytes = []
+        out.reserve(n * 4)
+        for k in range(n):
+            invariant len(out) == k * 4
+            invariant all(
+                out[m * 4] == c.red
+                    and out[m * 4 + 1] == c.green
+                    and out[m * 4 + 2] == c.blue
+                    and out[m * 4 + 3] == c.a
+                for m in range(k)
+            )
+            proof:
+                before = out
+            out.push(c.red)
+            out.push(c.green)
+            out.push(c.blue)
+            out.push(c.a)
+            proof:
+                assert all(
+                    out[m * 4] == c.red
+                        and out[m * 4 + 1] == c.green
+                        and out[m * 4 + 2] == c.blue
+                        and out[m * 4 + 3] == c.a
+                    for m in range(k + 1)
+                ):
+                    if m < k:
+                        assert out[m * 4] == before[m * 4] and out[m * 4 + 1] == before[m * 4 + 1]
+                        assert out[m * 4 + 2] == before[m * 4 + 2]
+                        assert out[m * 4 + 3] == before[m * 4 + 3]
+                    else:
+                        assert m * 4 == len(before)
+        proof:
+            made = Image(width, height, out)
+            assert all(all(made.at(x, y) == c for x in range(width)) for y in range(height)):
+                assert all(made.at(x, y) == c for x in range(width)):
+                    inside(x, y, width, height)
+                    m = y * width + x
+                    assert 0 <= m < n
+                    assert out[m * 4] == c.red and out[m * 4 + 1] == c.green
+                    assert out[m * 4 + 2] == c.blue and out[m * 4 + 3] == c.a
+                    assert made.spot(x, y) == m * 4
+        return Image(width, height, out)
+
+    impl of(width: int, height: int, take pixels: Bytes) -> Image:
+        return Image(width, height, pixels)
+
+    impl spot(self, x: int, y: int) -> int:
+        proof:
+            inside(x, y, self.width, self.height)
+        return (y * self.width + x) * 4
+
+    impl at(self, x: int, y: int) -> color.Color:
+        proof:
+            inside(x, y, self.width, self.height)
+        i = self.spot(x, y)
+        return color.Color(self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], self.pixels[i + 3])
+
+    impl put(mut self, x: int, y: int, c: color.Color):
+        start = self.spot(x, y)
+        self.pixels[start] = c.red
+        self.pixels[start + 1] = c.green
+        self.pixels[start + 2] = c.blue
+        self.pixels[start + 3] = c.a
+        proof:
+            assert all(
+                all(
+                    i == x and j == y or self.at(i, j) == old(self).at(i, j)
+                    for i in range(self.width)
+                )
+                for j in range(self.height)
+            ):
+                assert all(
+                    i == x and j == y or self.at(i, j) == old(self).at(i, j)
+                    for i in range(self.width)
+                ):
+                    if not (i == x and j == y):
+                        inside(i, j, self.width, self.height)
+                        apart(x, y, i, j, self.width)
+                        there = (j * self.width + i) * 4
+                        was = old(self).pixels
+                        assert self.pixels[there] == was[there]
+                        assert self.pixels[there + 1] == was[there + 1]
+                        assert self.pixels[there + 2] == was[there + 2]
+                        assert self.pixels[there + 3] == was[there + 3]
+                        assert self.spot(i, j) == there and old(self).spot(i, j) == there
+
+# A product of numbers that are not negative grows with each.
+proof times(a: int, b: int, c: int):
+    require 0 <= a <= b and 0 <= c
+    ensure 0 <= a * c <= b * c
+    assert a * c >= 0
+    assert (b - a) * c >= 0
+    assert (b - a) * c == b * c - a * c
+
+# The bytes of a pixel of the picture lie within it.
+proof inside(x: int, y: int, width: int, height: int):
+    require 0 <= x < width and 0 <= y < height
+    ensure 0 <= y * width + x < width * height
+    ensure 0 <= (y * width + x) * 4 and (y * width + x) * 4 + 4 <= width * height * 4
+    times(0, y, width)
+    times(y + 1, height, width)
+    assert (y + 1) * width == y * width + width
+    assert height * width == width * height
+
+# Two pixels do not share a byte.
+proof apart(x: int, y: int, i: int, j: int, width: int):
+    require 0 <= x < width and 0 <= i < width and 0 <= y and 0 <= j and not (x == i and y == j)
+    ensure (y * width + x) * 4 + 4 <= (j * width + i) * 4
+        or (j * width + i) * 4 + 4 <= (y * width + x) * 4
+    if y < j:
+        times(y + 1, j, width)
+        assert (y + 1) * width == y * width + width
+        assert y * width + x < j * width + i
+    elif j < y:
+        times(j + 1, y, width)
+        assert (j + 1) * width == j * width + width
+        assert j * width + i < y * width + x
+    else:
+        assert y * width == j * width
+
+impl part(p: Image, a: Area) -> Image:
+    proof:
+        times(a.width, largest, a.height)
+        times(a.height, largest, largest)
+    row = a.width * 4
+    mut out: Bytes = []
+    out.reserve(a.width * a.height * 4)
+    for j in range(a.height):
+        invariant out == lines(p, a, j) and len(out) == j * row
+        proof:
+            times(a.y + j + 1, p.height, p.width)
+            times(0, a.y + j, p.width)
+            assert (a.y + j + 1) * p.width == (a.y + j) * p.width + p.width
+            assert p.height * p.width == p.width * p.height
+            assert (j + 1) * row == j * row + row
+        start = ((a.y + j) * p.width + a.x) * 4
+        out.append(p.pixels[start:start + row])
+    proof:
+        made = Image(a.width, a.height, out)
+        assert all(
+            all(made.at(x, y) == p.at(a.x + x, a.y + y) for x in range(a.width))
+            for y in range(a.height)
+        ):
+            assert all(made.at(x, y) == p.at(a.x + x, a.y + y) for x in range(a.width)):
+                inside(x, y, a.width, a.height)
+                inside(a.x + x, a.y + y, p.width, p.height)
+                there = (y * a.width + x) * 4
+                here = ((a.y + y) * p.width + a.x + x) * 4
+                assert there == y * row + x * 4
+                assert here == ((a.y + y) * p.width + a.x) * 4 + x * 4
+                taken(p, a, a.height, y, x * 4)
+                taken(p, a, a.height, y, x * 4 + 1)
+                taken(p, a, a.height, y, x * 4 + 2)
+                taken(p, a, a.height, y, x * 4 + 3)
+                assert out[there] == p.pixels[here] and out[there + 1] == p.pixels[here + 1]
+                assert out[there + 2] == p.pixels[here + 2] and out[there + 3] == p.pixels[here + 3]
+                assert made.spot(x, y) == there and p.spot(a.x + x, a.y + y) == here
+    return Image(a.width, a.height, out)
+
+# The first n rows of a part of a picture.
+fn lines(p: Image, a: Area, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return []
+    start = ((a.y + n - 1) * p.width + a.x) * 4
+    return lines(p, a, n - 1) + p.pixels[start:start + a.width * 4]
+
+# Each byte of those rows is the one of the picture.
+proof taken(p: Image, a: Area, n: int, y: int, t: int):
+    require isWithin(a, p) and 0 <= y < n <= a.height and 0 <= t < a.width * 4
+    require p.width >= 0 and len(p.pixels) == p.width * p.height * 4
+    ensure len(lines(p, a, n)) == n * (a.width * 4)
+    ensure lines(p, a, n)[y * (a.width * 4) + t] == p.pixels[((a.y + y) * p.width + a.x) * 4 + t]
+    decreases n
+    long(p, a, n - 1)
+    long(p, a, n)
+    start = ((a.y + n - 1) * p.width + a.x) * 4
+    assert lines(p, a, n) == lines(p, a, n - 1) + p.pixels[start:start + a.width * 4]
+    if y < n - 1:
+        times(y + 1, n - 1, a.width * 4)
+        times(0, y, a.width * 4)
+        assert (y + 1) * (a.width * 4) == y * (a.width * 4) + a.width * 4
+        taken(p, a, n - 1, y, t)
+        kept(lines(p, a, n - 1), p.pixels[start:start + a.width * 4], y * (a.width * 4) + t)
+    else:
+        assert y * (a.width * 4) == len(lines(p, a, n - 1))
+        times(a.y + n, p.height, p.width)
+        times(0, a.y + n - 1, p.width)
+        assert (a.y + n) * p.width == (a.y + n - 1) * p.width + p.width
+        assert p.height * p.width == p.width * p.height
+        added(lines(p, a, n - 1), p.pixels[start:start + a.width * 4], t)
+        assert p.pixels[start:start + a.width * 4][t] == p.pixels[start + t]
+
+proof long(p: Image, a: Area, n: int):
+    require isWithin(a, p) and 0 <= n <= a.height
+    require p.width >= 0 and len(p.pixels) == p.width * p.height * 4
+    ensure len(lines(p, a, n)) == n * (a.width * 4)
+    decreases n
+    if n > 0:
+        long(p, a, n - 1)
+        times(a.y + n, p.height, p.width)
+        times(0, a.y + n - 1, p.width)
+        assert (a.y + n) * p.width == (a.y + n - 1) * p.width + p.width
+        assert p.height * p.width == p.width * p.height
+        assert n * (a.width * 4) == (n - 1) * (a.width * 4) + a.width * 4
+
+# What is appended leaves what was there, and follows it.
+proof kept(before: Bytes, more: Bytes, i: int):
+    require 0 <= i < len(before)
+    ensure (before + more)[i] == before[i]
+    pass
+
+proof added(before: Bytes, more: Bytes, i: int):
+    require 0 <= i < len(more)
+    ensure (before + more)[len(before) + i] == more[i]
+    pass

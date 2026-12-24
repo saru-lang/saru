@@ -77,6 +77,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `archive/zip` | Archives of files, read whole or as a tree, and written | |
 | `compress/bzip2` | Reading what bzip2 has compressed | |
 | `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
+| `image`, `image/color` | Pictures in memory, their parts and colors | gray pictures, and those with 16 bits for each part |
+| `image/draw` | Putting pictures, colors and letters on a picture | |
+| `index/suffixarray` | Finding words in a long text that stays as it is | |
 | `hash` | What all hashes have in common, so that code can take any of them | |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
 | `syscall` | System calls, which only the library uses | |
@@ -99,8 +102,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
 3. Text: `text/template`, `html/template`.
-4. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-5. What fewer programs need: `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+4. Pictures: `image/png`, `image/jpeg`, `image/gif`.
+5. What fewer programs need: `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 6. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went

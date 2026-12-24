@@ -1,0 +1,181 @@
+type Span(lo: int, hi: int)
+
+# The places of the word stand together in the order.
+fn range0(t: Bytes, order: List[u32], w: Bytes, proof rank: List[int]) -> Span:
+    require len(t) < 0x80000000 and perm(order, rank, len(t)) and sorted(t, order) and 0 < len(w)
+    ensure 0 <= result.lo <= result.hi <= len(t)
+    ensure result.hi - result.lo == countBefore(t, w, len(t))
+    ensure all(isAt(t, w, order[q]) for q in range(result.lo, result.hi))
+    n = len(order)
+    lo = bound(t, order, w, 0)
+    hi = bound(t, order, w, 1)
+    proof:
+        if hi < lo:
+            assert side(t, w, order[hi], 0) < 0
+            assert side(t, w, order[hi], 0) >= 1
+        assert all(isAt(t, w, order[q]) == (lo <= q < hi) for q in range(n)):
+            starts(t, w, order[q])
+        assert all(isAt(t, w, j) == (lo <= rank[j] < hi) for j in range(n)):
+            q = rank[j]
+            assert order[q] == j
+        between(t, w, rank, lo, hi, n)
+        exactly(order, rank, n, lo)
+        exactly(order, rank, n, hi)
+    return Span(lo, hi)
+
+fn sorted(t: Bytes, order: List[int]) -> bool:
+    return all(
+        all(below(t, order[a], order[b], len(t)) for a in range(b)) for b in range(len(order))
+    )
+
+# The first position in the order whose side is at least the given one.
+fn bound(t: Bytes, order: List[u32], w: Bytes, least: int) -> int:
+    require len(t) < 0x80000000 and len(order) == len(t) and sorted(t, order)
+    require all(order[i] < len(t) for i in range(len(t)))
+    ensure 0 <= result <= len(t)
+    ensure all(side(t, w, order[q], 0) < least for q in range(result))
+    ensure all(side(t, w, order[q], 0) >= least for q in range(result, len(t)))
+    mut lo = 0
+    mut hi = len(order)
+    while lo < hi:
+        invariant 0 <= lo <= hi <= len(t)
+        invariant all(side(t, w, order[q], 0) < least for q in range(lo))
+        invariant all(side(t, w, order[q], 0) >= least for q in range(hi, len(t)))
+        decreases hi - lo
+        mid = lo + (hi - lo) // 2
+        c = compare(t, w, order[mid])
+        if c < least:
+            proof:
+                assert all(side(t, w, order[q], 0) < least for q in range(mid + 1)):
+                    if q < mid:
+                        assert below(t, order[q], order[mid], len(t))
+                        rises(t, w, order[q], order[mid], 0, len(t))
+            lo = mid + 1
+        else:
+            proof:
+                assert all(side(t, w, order[q], 0) >= least for q in range(mid, len(t))):
+                    if q > mid:
+                        assert below(t, order[mid], order[q], len(t))
+                        rises(t, w, order[mid], order[q], 0, len(t))
+            hi = mid
+    return lo
+
+fn compare(t: Bytes, w: Bytes, a: int) -> int:
+    require 0 <= a < len(t) and len(t) < 0x80000000
+    ensure result == side(t, w, a, 0)
+    for m in range(len(w)):
+        invariant side(t, w, a, 0) == side(t, w, a, m) and a + m <= len(t)
+        if a + m >= len(t):
+            proof:
+                assert side(t, w, a, m) == -1
+            return -1
+        if t[a + m] < w[m]:
+            return -1
+        if t[a + m] > w[m]:
+            return 1
+    return 0
+
+proof rises(t: Bytes, w: Bytes, a: int, b: int, m: int, k: int):
+    require 0 <= m and below(t, a + m, b + m, k)
+    ensure side(t, w, a, m) <= side(t, w, b, m)
+    decreases len(w) - m
+    assert k > 0
+    sided(t, w, a, m)
+    sided(t, w, b, m)
+    if m < len(w):
+        assert precedes(t, a + m, b + m)
+            or matches(t, a + m, b + m) and below(t, a + m + 1, b + m + 1, k - 1)
+        if matches(t, a + m, b + m):
+            rises(t, w, a, b, m + 1, k - 1)
+
+proof sided(t: Bytes, w: Bytes, a: int, m: int):
+    ensure -1 <= side(t, w, a, m) <= 1
+    decreases len(w) - m
+    if 0 <= m < len(w):
+        sided(t, w, a, m + 1)
+
+# Whether the suffix at a is before the word, starts with it or is after it,
+# from the m-th character on.
+fn side(t: Bytes, w: Bytes, a: int, m: int) -> int:
+    decreases len(w) - m
+    if m < 0 or m >= len(w):
+        return 0
+    if a + m >= len(t) or t[a + m] < w[m]:
+        return -1
+    if t[a + m] > w[m]:
+        return 1
+    return side(t, w, a, m + 1)
+
+proof starts(t: Bytes, w: Bytes, a: int):
+    require 0 <= a < len(t) and 0 < len(w)
+    ensure isAt(t, w, a) == (side(t, w, a, 0) == 0)
+    hit(t, w, a, 0)
+    if a + len(w) <= len(t):
+        part = t[a:a + len(w)]
+        assert all(part[i] == t[a + i] for i in range(len(w)))
+        if side(t, w, a, 0) == 0:
+            assert part == w
+        if part == w:
+            assert all(a + i < len(t) and t[a + i] == w[i] for i in range(len(w))):
+                assert part[i] == w[i]
+    elif side(t, w, a, 0) == 0:
+        fits(t, w, a, 0)
+
+proof hit(t: Bytes, w: Bytes, a: int, m: int):
+    require 0 <= a and 0 <= m <= len(w)
+    ensure (side(t, w, a, m) == 0)
+        == all(a + i < len(t) and t[a + i] == w[i] for i in range(m, len(w)))
+    decreases len(w) - m
+    if m < len(w):
+        hit(t, w, a, m + 1)
+
+# A suffix that starts with the word is at least as long as the word.
+proof fits(t: Bytes, w: Bytes, a: int, m: int):
+    require 0 <= a and 0 <= m <= len(w) and a + m <= len(t) and side(t, w, a, m) == 0
+    ensure a + len(w) <= len(t)
+    decreases len(w) - m
+    if m < len(w):
+        assert a + m < len(t) and side(t, w, a, m + 1) == 0
+        fits(t, w, a, m + 1)
+
+proof between(t: Bytes, w: Bytes, rank: List[int], lo: int, hi: int, p: int):
+    require 0 <= p <= len(t) and len(rank) == len(t) and lo <= hi
+    require all(isAt(t, w, j) == (lo <= rank[j] < hi) for j in range(len(t)))
+    ensure countBefore(t, w, p) == ahead0(rank, hi, p) - ahead0(rank, lo, p)
+    decreases p
+    if p > 0:
+        between(t, w, rank, lo, hi, p - 1)
+        assert isAt(t, w, p - 1) == (lo <= rank[p - 1] < hi)
+
+# How many of the first p places stand before h in the order.
+fn ahead0(rank: List[int], h: int, p: int) -> int:
+    decreases p
+    if p <= 0:
+        return 0
+    return ahead0(rank, h, p - 1) + (1 if rank[p - 1] < h else 0)
+
+proof exactly(order: List[int], rank: List[int], n: int, h: int):
+    require perm(order, rank, n) and 0 <= h <= n
+    ensure ahead0(rank, h, n) == h
+    decreases h
+    if h == 0:
+        none(rank, n)
+    else:
+        exactly(order, rank, n, h - 1)
+        oneMore(order, rank, n, h - 1, n)
+
+proof none(rank: List[int], p: int):
+    require 0 <= p <= len(rank) and all(0 <= v for v in rank)
+    ensure ahead0(rank, 0, p) == 0
+    decreases p
+    if p > 0:
+        none(rank, p - 1)
+
+proof oneMore(order: List[int], rank: List[int], n: int, h: int, p: int):
+    require perm(order, rank, n) and 0 <= h < n and 0 <= p <= n
+    ensure ahead0(rank, h + 1, p) == ahead0(rank, h, p) + (1 if order[h] < p else 0)
+    decreases p
+    if p > 0:
+        oneMore(order, rank, n, h, p - 1)
+        assert order[rank[p - 1]] == p - 1
+        assert rank[order[h]] == h
