@@ -1,3 +1,4 @@
+use std.crypto.tls
 use std.errors
 use std.net
 use std.syscall
@@ -18,7 +19,7 @@ impl serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
 # Answers what one connection sends. In the proof, es are its requests so far
 # with their answers, read is all that was read, sent all that was written, and
 # excuse what it says to a request that makes no sense.
-fn converse[H: Handler](take given: net.Conn, l: net.Listener, h: H, limits: Limits):
+fn converse[C: net.Stream, H: Handler](take given: C, l: net.Listener, h: H, limits: Limits):
     mut c = given
     mut input: Bytes = []
     mut full = false  # whether input may hold a whole request already
@@ -175,7 +176,7 @@ fn said(s: Bytes, at: int, now: Served) -> Bytes:
 
 # Closing a connection while there is input to read would take back what was
 # written last. So this reads on for a moment.
-fn part(take given: net.Conn):
+fn part[C: net.Stream](take given: C):
     mut c = given
     done = c.closeWrite()
     c.setTimeout(500)
@@ -189,4 +190,24 @@ fn part(take given: net.Conn):
 impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
     l = try net.listen(address)
     serve(l, h)
+    return Ok
+
+impl serveSecure[H: Handler](l: net.Listener, id: tls.Identity, h: H, limits: Limits):
+    for c in l:
+        start greet(c, l, id, h, limits)
+
+# Agrees on keys with a client and then answers it.
+fn greet[H: Handler](take given: net.Conn, l: net.Listener, id: tls.Identity, h: H, limits: Limits):
+    require tls.isFit(id)
+    mut c = given
+    c.setTimeout(limits.read)
+    match net.secured(c, id):
+        case Ok(safe):
+            converse(safe, l, h, limits)
+        case Err(why):
+            pass
+
+impl listenAndServeSecure[H: Handler](address: Bytes, id: tls.Identity, h: H) -> Result[Nothing, errors.Problem]:
+    l = try net.listen(address)
+    serveSecure(l, id, h, Limits(60000, 30000, 30000))
     return Ok

@@ -1,0 +1,194 @@
+use std.crypto.rand
+use std.crypto.tls
+use std.crypto.x509
+use std.errors
+use std.strings
+use std.syscall
+
+# Connections with TLS, for one task each.
+
+const piece = 65536  # how much is encrypted at once
+
+struct SecureConn:
+    private line: Conn
+    private state: tls.Tls
+    private early: Bytes
+    private at: int
+    private ended: bool
+
+    invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
+    invariant 0 <= self.at <= len(self.early)
+
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        while true:
+            invariant into == old(into)
+            invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
+            invariant 0 <= self.at <= len(self.early)
+            if self.at < len(self.early) or self.ended:
+                given = self.taken(mut into, most)
+                return Ok(given)
+            mut came: Bytes = []
+            n = try self.line.read(mut came, piece)
+            try self.decrypt(came)
+
+    impl readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+        while true:
+            invariant into == old(into)
+            invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
+            invariant 0 <= self.at <= len(self.early)
+            if self.at < len(self.early) or self.ended:
+                given = self.taken(mut into, most)
+                return Ok(given)
+            mut came: Bytes = []
+            n = try self.line.readOpen(mut came, piece, l)
+            try self.decrypt(came)
+
+    impl write(mut self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+        mut done = 0
+        while done < len(data):
+            invariant 0 <= done <= len(data)
+            invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
+            invariant 0 <= self.at <= len(self.early)
+            decreases len(data) - done
+            if self.ended:
+                return Err(errors.Closed)
+            end = done + piece if len(data) - done > piece else len(data)
+            next = tls.send(self.state, data[done:end])
+            if not next.state.stage is Open:
+                return Err(errors.Garbled)
+            self.state = next.state.clone()
+            try self.line.write(next.reply)
+            done = end
+        return Ok
+
+    impl setDeadline(mut self, at: int):
+        self.line.setDeadline(at)
+
+    impl setTimeout(mut self, ms: int):
+        self.line.setTimeout(ms)
+
+    impl localAddr(self) -> Addr:
+        return self.line.localAddr()
+
+    impl remoteAddr(self) -> Addr:
+        return self.line.remoteAddr()
+
+    impl closeWrite(mut self) -> Result[Nothing, errors.Problem]:
+        if not self.ended:
+            last = tls.finishSending(self.state)
+            self.ended = true
+            try self.line.write(last.reply)
+        return self.line.closeWrite()
+
+    # Gives what came before.
+    fn taken(mut self, mut into: Bytes, most: int) -> int:
+        require 0 < most
+        ensure 0 <= result <= most and into[:len(old(into))] == old(into) and len(into) == len(old(into)) + result
+        left = len(self.early) - self.at
+        n = left if left < most else most
+        into.append(self.early[self.at:self.at + n])
+        self.at += n
+        if self.at == len(self.early):
+            self.early = []
+            self.at = 0
+        return n
+
+    # Decrypts what the line gave, which is nothing at its end.
+    fn decrypt(mut self, came: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        if len(came) == 0:
+            self.ended = true
+            return Err(errors.Cut)
+        trusted: List[x509.Cert] = []
+        assert all(0 <= b < 256 for b in self.state.input) and all(0 <= b < 256 for b in came)
+        proof:
+            tls.allConcat(self.state.input, came)
+            tls.staysSound(self.state, came, trusted, 0)
+        next = tls.receive(self.state, came, trusted, 0)
+        self.ended = not next.state.stage is Open
+        self.state = next.state.clone()
+        if len(next.reply) > 0:
+            try self.line.write(next.reply)
+        if next.state.stage is Broken:
+            return Err(errors.Garbled)
+        self.early.append(next.data)
+        return Ok
+
+    fn of(take line: Conn, take state: tls.Tls, take early: Bytes) -> SecureConn:
+        require tls.isSound(state) and state.stage is Open
+        return SecureConn(line, state, early, 0, false)
+
+impl secured(take c: Conn, id: tls.Identity) -> Result[SecureConn, errors.Problem]:
+    chance = rand.read(32)
+    secret = rand.read(32)
+    salt = rand.read(32)
+    mut came: Bytes = []
+    while true:
+        n = try c.read(mut came, least)
+        if n == 0 or len(came) >= 65540:
+            return Err(errors.Garbled)
+        match tls.meet(id, came, chance, secret, salt):
+            case More:
+                pass
+            case TurnedAway(reply):
+                try c.write(reply)
+                return Err(errors.Garbled)
+            case Met(first):
+                try c.write(first.reply)
+                trusted: List[x509.Cert] = []
+                return agree(c, first.state.clone(), [], trusted, 0)
+
+impl dialSecure(address: Bytes) -> Result[SecureConn, errors.Problem]:
+    match strings.cutLast(address, ":"):
+        case Some(parts):
+            host = small(parts.before)
+            if len(host) < 1 or len(host) > 253:
+                return Err(errors.UnknownHost)
+            c = try dial(address)
+            chance = rand.read(32)
+            secret = rand.read(32)
+            first = tls.start(host, chance, secret)
+            proof:
+                firstIsSound(host, chance, secret)
+            try c.write(first.reply)
+            trusted = roots()
+            came = try some(c)
+            return agree(c, first.state.clone(), came, trusted, syscall.now() // 1000)
+        case None:
+            return Err(errors.Invalid)
+
+fn some(c: Conn) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    mut came: Bytes = []
+    n = try c.read(mut came, piece)
+    return Ok(came) if n > 0 else Err(errors.Cut)
+
+# Carries messages to and fro until both sides have the keys. came is what the
+# other side has sent that state has not seen.
+fn agree(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int) -> Result[SecureConn, errors.Problem]:
+    require tls.isSound(given)
+    ensure result is Ok or errors.possible(result.why)
+    mut state = given
+    mut came = first
+    while true:
+        invariant tls.isSound(state)
+        assert all(0 <= b < 256 for b in state.input) and all(0 <= b < 256 for b in came)
+        proof:
+            tls.allConcat(state.input, came)
+            tls.staysSound(state, came, trusted, now)
+        next = tls.receive(state, came, trusted, now)
+        if len(next.reply) > 0:
+            try c.write(next.reply)
+        match next.state.stage:
+            case Open:
+                return Ok(SecureConn.of(c, next.state.clone(), next.data.clone()))
+            case Broken(why):
+                if why is Untrusted:
+                    return Err(errors.Untrusted)
+                return Err(errors.Garbled)
+            case Closed:
+                return Err(errors.Closed)
+            case _:
+                pass
+        state = next.state.clone()
+        came = try some(c)

@@ -39,19 +39,39 @@ type Listener(id: int, path: Bytes):
     fn addr(self) -> Addr:
         ensure true
 
+# What a server does with a connection, whether that is encrypted or not.
+interface Stream:
+    # The methods are described at Conn.
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+
+    fn readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+    fn setTimeout(mut self, ms: int):
+        ensure true
+
+    fn closeWrite(mut self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
 # A connection. One task can read from it while another one writes.
-type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer:
+type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer, Stream:
     # Adds what comes next to into, at most so many bytes. The result is how much
     # came, and 0 at the end. It takes more at once if into has room for that.
     fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
 
     # The same, but also fails with Closed when the listener is shut down and
     # nothing has come. A server waits with this for the next request.
-    fn readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
-        require 0 < most
-        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
-        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
-        ensure result is Err or 0 <= result.value <= most
+    fn readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]
 
     # Gives what comes next, so that a loop `for data in c:` goes over all of it.
     # The result is None at the end, and also when the connection fails or its
@@ -74,8 +94,7 @@ type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer:
         ensure true
 
     # Does what setDeadline does, for a moment that is so many milliseconds away.
-    fn setTimeout(mut self, ms: int):
-        ensure true
+    fn setTimeout(mut self, ms: int)
 
     # The same connection once more, for example to give one to what reads and one
     # to what writes. It is closed when both are given up.
@@ -83,14 +102,40 @@ type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer:
         ensure result is Ok or errors.possible(result.why)
 
     # Says that no more is sent, and still reads.
-    fn closeWrite(self) -> Result[Nothing, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+    fn closeWrite(self) -> Result[Nothing, errors.Problem]
 
     fn localAddr(self) -> Addr:
         ensure true
 
     fn remoteAddr(self) -> Addr:
         ensure true
+
+# A connection where all is encrypted on the way. early is what came and was not
+# read yet, up to at, and ended says that no more comes.
+type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool) implements io.Reader, io.Writer, Stream:
+    # Fails with Garbled when somebody changed what came, and with Cut when the
+    # connection ends and the other side has not said so.
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+
+    fn readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]
+
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]
+
+    # These do what they do for the connection below.
+    fn setDeadline(mut self, at: int):
+        ensure true
+
+    fn setTimeout(mut self, ms: int)
+
+    fn localAddr(self) -> Addr:
+        ensure true
+
+    fn remoteAddr(self) -> Addr:
+        ensure true
+
+    # Tells the other side that no more is sent. This side cannot read any more
+    # either.
+    fn closeWrite(mut self) -> Result[Nothing, errors.Problem]
 
 # Sends and receives datagrams.
 type PacketConn(id: int, readBy: int):
@@ -115,6 +160,18 @@ fn listen(address: Bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 fn dial(address: Bytes) -> Result[Conn, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# The side of a server in TLS 1.3, over a connection that was accepted. It waits
+# for the first messages of the client, as long as the timeout of c allows. Fails
+# with Garbled if they make no sense or the client knows no way that fits.
+fn secured(c: Conn, id: tls.Identity) -> Result[SecureConn, errors.Problem]:
+    require tls.isFit(id)
+    ensure result is Ok or errors.possible(result.why)
+
+# Connects with TLS to an address as dial takes it. The host must show a
+# certificate for its name that one of the certificates of the system stands for.
+fn dialSecure(address: Bytes) -> Result[SecureConn, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 fn listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
