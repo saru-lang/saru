@@ -4,62 +4,12 @@ use std.net.url
 use std.os
 use std.strconv
 
-impl call(u: url.Url) -> http.Call:
-    mut host = u.host.clone()
-    match u.port:
-        case Some(number):
-            host.push(':')
-            strconv.appendInt(mut host, number)
-        case None:
-            pass
-    mut target = u.path.clone()
-    if len(u.query) > 0:
-        target.push('?')
-        target.append(u.query)
-    mut headers: List[http.Header] = []
-    headers.push(http.Header("User-Agent".own(), "saru".own()))
-    return http.Call("GET".own(), host, target, headers, "".own())
-
 impl port(u: url.Url, usual: int) -> int:
     match u.port:
         case Some(number):
             return number
         case None:
             return usual
-
-# What an address is written with can stand in a call.
-proof isCallable(address: Bytes, u: url.Url):
-    require url.parse(address) == Some(u)
-    ensure http.isSound(call(u))
-    url.partsAreClean(address, u)
-    callIsSound(u)
-
-proof callIsSound(u: url.Url):
-    require len(u.host) > 0 and url.isClean(u.host) and len(u.path) > 0 and url.isClean(u.path) and url.isClean(u.query)
-    require u.port is None or 0 <= u.port.value
-    ensure http.isSound(call(u))
-    port = ":" + strconv.intText(u.port.value) if u.port is Some else ""
-    query = "?" + u.query if u.query != "" else ""
-    if u.port is Some:
-        digitsAreClean(u.port.value)
-        joinedIsClean(":", strconv.digits(u.port.value))
-        assert port == ":" + strconv.digits(u.port.value)
-    assert url.isClean(port)
-    joinedIsClean("?", u.query)
-    joinedIsClean(u.host, port)
-    joinedIsClean(u.path, query)
-    assert call(u).host == u.host + port and call(u).target == u.path + query
-    assert http.isWord("GET") and http.isWord("User-Agent") and http.isLine("saru")
-
-proof joinedIsClean(a: Bytes, b: Bytes):
-    ensure not (url.isClean(a) and url.isClean(b)) or url.isClean(a + b)
-    pass
-
-proof digitsAreClean(n: int):
-    ensure n < 0 or url.isClean(strconv.digits(n))
-    decreases n
-    if n >= 10:
-        digitsAreClean(n // 10)
 
 type Fetch = State
 
@@ -117,21 +67,17 @@ struct Fetch implements fetch:
 
     fn begin(mut self, address: Bytes) -> os.Ask:
         ensure os.Next(self, result) == begin(address)
-        match take url.parse(address):
-            case Some(u):
+        match take http.errand("GET", address, "", ""):
+            case Some(e):
                 proof:
-                    isCallable(address, u)
-                host = u.host.clone()
-                words = http.writeCall(call(u))
-                if u.scheme == "https":
-                    at = port(u, 443)
-                    self.state = Opening(words)
-                    return os.Net(net.Secure(host, at))
-                if u.scheme == "http":
-                    at = port(u, 80)
-                    self.state = Opening(words)
-                    return os.Net(net.Connect(host, at))
-                return self.stop("the address does not begin with http\n")
+                    http.errandIsReady("GET", address, "", "", e)
+                    http.callsAreSound(e, "")
+                call = http.writeCall(http.callFor(e, ""), false)
+                host = e.to.host.clone()
+                self.state = Opening(call)
+                if e.to.scheme == "https":
+                    return os.Net(net.Secure(host, port(e.to, 443)))
+                return os.Net(net.Connect(host, port(e.to, 80)))
             case None:
                 return self.stop("this is no address of the web\n")
 

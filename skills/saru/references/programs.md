@@ -108,13 +108,17 @@ struct Hello implements http.Handler:
     fn serve(self, r: http.Request) -> http.Response:
         mut page = self.greeting.clone()
         page.append(r.path)
-        return http.Response(200, http.Plain, page)
+        return http.Response(200, http.Plain, [], page)
 
 impl hello() -> bool:
     return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
 `right` says which answers are right for a request, and `serve` is proved to give one. Many tasks call `serve` at once and only read the handler. What changes belongs to one task that the handler asks through a `Sender` in a field, as [a server that answers](tasks.md#the-usual-programs) does; a type with such a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
+
+An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
+
+To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.Config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. With several identities, a client is shown the one for the host that it asks for.
 

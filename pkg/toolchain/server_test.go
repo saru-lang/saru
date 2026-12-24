@@ -48,7 +48,7 @@ struct Site implements http.Handler:
         body.append(r.path)
         body.push(' ')
         body.append(r.body)
-        return http.Response(200, http.Plain, body)
+        return http.Response(200, http.Plain, [], body)
 fn total(seen: Receiver[int], l: net.Listener) -> int:
     mut n = 0
     for one in seen:

@@ -26,6 +26,36 @@ func isSmall(v *Value) bool {
 	return isByte(v)
 }
 
+// subject finds the x that members finds, and takes less time.
+func subject(v *Value) *Value {
+	switch v.Op {
+	case And, Or:
+		if x := subject(v.Args[0]); x != nil && x == subject(v.Args[1]) {
+			return x
+		}
+	case Xor:
+		if isConst(v.Args[1], 1) {
+			return subject(v.Args[0])
+		}
+	case Eq, Ne, Lt, Le, Ult, Ule, In:
+		at := 0
+		if v.Args[0].Op == Const {
+			at = 1
+		}
+		x := v.Args[at]
+		if v.Args[1-at].Op != Const {
+			return nil
+		}
+		if x.Op == Add && x.Args[1].Op == Const {
+			x = x.Args[0]
+		}
+		if isSmall(x) {
+			return x
+		}
+	}
+	return nil
+}
+
 // members finds the x for which v is true, if v is a test of nothing but one
 // small number. It also counts the comparisons.
 func members(v *Value) (x *Value, s byteSet, tests int) {
@@ -131,7 +161,7 @@ func (b *builder) sets() {
 		inner := map[*Value]bool{}
 		for _, v := range x.Values {
 			if v.Op == And || v.Op == Or || v.Op == Xor {
-				if y, _, _ := members(v); y != nil {
+				if y := subject(v); y != nil {
 					inner[v.Args[0]], inner[v.Args[1]] = v.Args[0].uses == 1, v.Args[1].uses == 1
 				}
 			}

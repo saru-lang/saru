@@ -1,566 +1,481 @@
-use std.encoding.hex
+use std.crypto.tls
+use std.errors
+use std.internal.bodies
+use std.net
+use std.net.http.cookiejar
+use std.net.textproto
+use std.net.url
 use std.strconv
 use std.strings
+use std.time
 
-proof catThree(a: Bytes, b: Bytes, c: Bytes):
-    ensure (a + b) + c == a + (b + c)
-    pass
+const piece = 16384  # how much is read from a connection at once
+const spareMost = 8  # how many connections stay open for another call
 
-proof crlfPair():
-    ensure "\r\n" + "\r\n" == "\r\n\r\n"
-    pass
+# got is what came of the reply at hand, up to at is what was used of it, and
+# body says what is left. link is its connection, which went to the place that
+# scheme, host and port name. over says that a body without an end has ended.
+struct Client:
+    jar: cookiejar.Jar
+    hops: int
+    ms: int
+    most: int
+    spare: List[Spare]
+    body: bodies.Body
+    over: bool
+    got: Bytes
+    at: int
+    link: Option[Link]
+    scheme: Bytes
+    host: Bytes
+    port: int
+    keep: bool
 
-proof tailJoin(a: Bytes, b: Bytes, c: Bytes):
-    ensure ((a + b) + c) + "\r\n\r\n" == (a + ((b + c) + "\r\n")) + "\r\n"
-    catThree(a, b, c)
-    d = b + c
-    x = (a + b) + c
-    assert x == a + d
-    crlfPair()
-    catThree(d, "\r\n", "\r\n")
-    assert d + "\r\n\r\n" == (d + "\r\n") + "\r\n"
-    catThree(a, d, "\r\n\r\n")
-    assert (a + d) + "\r\n\r\n" == a + (d + "\r\n\r\n")
-    assert a + (d + "\r\n\r\n") == a + ((d + "\r\n") + "\r\n")
-    catThree(a, d + "\r\n", "\r\n")
+    self = Client(self.jar, self.hops, self.ms, self.most)
+    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000
+    invariant 0 <= self.at <= len(self.got)
 
-impl writeCall(c: Call) -> Bytes:
-    mut out: Bytes = []
-    out.append(c.method)
-    out.push(' ')
-    out.append(c.target)
-    out.append(" HTTP/1.1\r\nHost: ")
-    out.append(c.host)
-    out.append("\r\nConnection: close\r\n")
-    assert headerLines(c.headers, 0) == ""
-    for i in range(len(c.headers)):
-        invariant out == c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, i)
-        out.append(c.headers[i].name)
-        out.append(": ")
-        out.append(c.headers[i].value)
-        out.append("\r\n")
-        assert headerLines(c.headers, i + 1) == headerLines(c.headers, i) + c.headers[i].name + ": " + c.headers[i].value + "\r\n"
-        assert out == c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, i + 1)
-    if c.body != "" or c.method == "POST" or c.method == "PUT":
-        out.append("Content-Length: ")
-        strconv.appendInt(mut out, len(c.body))
-        assert out == c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, len(c.headers)) + "Content-Length: " + strconv.intText(len(c.body))
-        out.append("\r\n\r\n")
-        assert out == c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, len(c.headers)) + "Content-Length: " + strconv.intText(len(c.body)) + "\r\n\r\n"
+    impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+        names: List[Bytes] = ["accept-encoding", "range"]
+        mut coded = false
+        for i in range(len(e.headers)):
+            if isOneOf(e.headers[i], names):
+                coded = true
+        mut headers: List[textproto.Header] = []
+        for i in range(len(e.headers)):
+            invariant headers == e.headers[:i]
+            headers.push(e.headers[i].clone())
+        assert headers == e.headers
+        if not coded:
+            added = textproto.Header("Accept-Encoding", "gzip")
+            proof:
+                gzipIsFree(added)
+                freeAppended(e.headers, added)
+            headers.push(added.clone())
+        asked = Errand(e.to.clone(), e.method.clone(), headers, e.body.clone())
         proof:
-            head = c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, len(c.headers))
-            num = strconv.intText(len(c.body))
-            tailJoin(head, "Content-Length: ", num)
-        assert out == (head + (("Content-Length: " + num) + "\r\n")) + "\r\n"
-        out.append(c.body)
-        assert out == head + ("Content-Length: " + num + "\r\n") + "\r\n" + c.body
-        return out
-    assert out == c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, len(c.headers))
-    out.append("\r\n")
-    assert out == c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n" + headerLines(c.headers, len(c.headers)) + "\r\n"
-    out.append(c.body)
-    return out
+            assert isReady(asked)
+        most = self.most
+        mut reply = try self.follow(asked)
+        mut body: Bytes = []
+        while true:
+            invariant len(body) <= most
+            invariant self.hops == old(self).hops
+                and self.ms == old(self).ms
+                and self.most == old(self).most
+            invariant 0 <= self.at <= len(self.got)
+            decreases most - len(body)
+            room = most - len(body)
+            mut ask = piece
+            if room < piece:
+                ask = room + 1
+            n = try self.more(mut body, ask)
+            if len(body) > most:
+                return Err(errors.TooLong)
+            if n == 0:
+                break
+        kept = reply.headers.replace([])
+        whole = Reply(reply.status, kept, body)
+        if coded:
+            return Ok(whole)
+        return unpacked(whole, most)
 
-impl isStatus(line: Bytes) -> bool:
-    if len(line) < 13:
-        return false
-    if line[:9] != "HTTP/1.1 " and line[:9] != "HTTP/1.0 ":
-        return false
-    if not strconv.isNumber(line[9:12]):
-        return false
-    if line[9] == '0':
-        return false
-    return line[12] == ' ' or line[12] == '\r'
+    impl open(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+        return self.follow(e)
 
-impl digits(s: Bytes, start: int) -> int:
-    ensure 0 <= result <= len(s) - start
-    ensure all(hex.value(s[k]) is Some for k in range(start, start + result))
-    mut i = start
-    while i < len(s) and hex.value(s[i]) is Some:
-        invariant start <= i <= len(s)
-        invariant digits(s, start) == (i - start) + digits(s, i)
-        invariant all(hex.value(s[k]) is Some for k in range(start, i))
-        decreases len(s) - i
-        assert digits(s, i) == 1 + digits(s, i + 1)
-        i += 1
-    assert digits(s, i) == 0
-    return i - start
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        return self.more(mut into, most)
 
-impl lineEnd(s: Bytes, start: int) -> Option[int]:
-    ensure result is None or start <= result.value and result.value + 2 <= len(s)
-    mut i = start
-    while i + 2 <= len(s) and not (s[i] == '\r' and s[i + 1] == '\n'):
-        invariant start <= i <= len(s)
-        invariant lineEnd(s, i) == lineEnd(s, start)
-        decreases len(s) - i
-        assert s[i:i + 2][0] == s[i] and s[i:i + 2][1] == s[i + 1]
-        assert "\r\n"[0] == '\r' and "\r\n"[1] == '\n'
-        assert s[i:i + 2] != "\r\n"
-        assert lineEnd(s, i) == lineEnd(s, i + 1)
-        i += 1
-    if i + 2 > len(s):
-        assert lineEnd(s, i) is None
-        return None
-    assert s[i:i + 2] == "\r\n"
-    assert lineEnd(s, i) == Some(i)
-    return Some(i)
+    fn start() -> Client:
+        ensure result == Client(cookiejar.new(), 10, 30000, 67108864)
+        return Client(
+            cookiejar.new(),
+            10,
+            30000,
+            67108864,
+            [],
+            bodies.body(bodies.Over),
+            false,
+            [],
+            0,
+            None,
+            "",
+            "",
+            0,
+            false
+        )
 
-impl finished(s: Bytes, start: int) -> Chunks:
-    mut at = start
-    while true:
-        invariant start <= at <= len(s)
-        invariant finished(s, at) == finished(s, start)
-        decreases len(s) - at
-        line = lineEnd(s, at)
-        if line is None:
-            assert finished(s, at) == Short
-            return Short
-        end = line.value
-        if end == at:
-            assert finished(s, at) == All("", end + 2)
-            return All("", end + 2)
-        assert finished(s, at) == finished(s, end + 2)
-        at = end + 2
-
-fn joined(front: Bytes, c: Chunks) -> Chunks:
-    match c:
-        case All(body, end):
-            return All(front + body, end)
-        case Short:
-            return Short
-        case Wrong:
-            return Wrong
-
-proof joinedChunk(front: Bytes, chunk: Bytes, c: Chunks):
-    ensure joined(front, joined(chunk, c)) == joined(front + chunk, c)
-    match c:
-        case All(body, end):
-            assert joined(chunk, c) == All(chunk + body, end)
-            assert joined(front, All(chunk + body, end)) == All(front + (chunk + body), end)
-            assert joined(front + chunk, c) == All((front + chunk) + body, end)
-            catThree(front, chunk, body)
-        case Short:
-            assert joined(chunk, c) == Short
-            assert joined(front, Short) == Short
-            assert joined(front + chunk, c) == Short
-        case Wrong:
-            assert joined(chunk, c) == Wrong
-            assert joined(front, Wrong) == Wrong
-            assert joined(front + chunk, c) == Wrong
-
-fn readChunks(s: Bytes, start: int) -> Chunks:
-    require 0 <= start <= len(s)
-    ensure result == chunks(s, start)
-    mut body: Bytes = []
-    mut at = start
-    while true:
-        invariant start <= at <= len(s)
-        invariant chunks(s, start) == joined(body, chunks(s, at))
-        decreases len(s) - at
-        ends = lineEnd(s, at)
-        if ends is None:
-            if len(s) - at <= lineLimit:
-                assert chunks(s, at) == Short
-                assert joined(body, Short) == Short
-                return Short
-            assert chunks(s, at) == Wrong
-            assert joined(body, Wrong) == Wrong
-            return Wrong
-        end = ends.value
-        assert end + 2 <= len(s)
-        line = s[at:end]
-        n = digits(line, 0)
-        if n == 0 or n > 8:
-            assert chunks(s, at) == Wrong
-            assert joined(body, Wrong) == Wrong
-            return Wrong
-        assert all(hex.value(line[k]) is Some for k in range(n))
-        length = hex.number(line, n)
-        if length <= 0:
-            assert chunks(s, at) == finished(s, end + 2)
-            f = finished(s, end + 2)
-            assert chunks(s, start) == joined(body, f)
-            match f:
-                case All(rest, last):
-                    assert joined(body, All(rest, last)) == All(body + rest, last)
+    fn follow(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+        require isReady(e)
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or result.value.body == ""
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most
+        ensure 0 <= self.at <= len(self.got)
+        self.finish()
+        mut cur = e.clone()
+        mut left = self.hops
+        while true:
+            invariant left >= 0 and isReady(cur)
+            invariant self.hops == old(self).hops
+                and self.ms == old(self).ms
+                and self.most == old(self).most
+            invariant 0 <= self.at <= len(self.got)
+            decreases left
+            reply = try self.callOnce(cur)
+            then = next(cur, reply)
+            match take then:
+                case Some(to):
+                    if left == 0:
+                        return Ok(reply)
                     proof:
-                        before = body
-                    body.append(rest)
-                    assert body == before + rest
-                    assert chunks(s, start) == All(body, last)
-                    return All(body, last)
-                case Short:
-                    return Short
-                case Wrong:
-                    return Wrong
-        after = end + 2
-        rem = len(s) - after
-        if rem < 2:
-            assert end + 2 + length + 2 > len(s)
-            assert chunks(s, at) == Short
-            assert joined(body, Short) == Short
-            return Short
-        if length > rem - 2:
-            assert end + 2 + length + 2 > len(s)
-            assert chunks(s, at) == Short
-            assert joined(body, Short) == Short
-            return Short
-        assert after + length <= len(s) - 2
-        next = after + length
-        if s[next:next + 2] != "\r\n":
-            assert chunks(s, at) == Wrong
-            assert joined(body, Wrong) == Wrong
-            return Wrong
-        chunk = s[after:next]
-        assert chunks(s, at) == joined(chunk, chunks(s, next + 2))
-        proof:
-            joinedChunk(body, chunk, chunks(s, next + 2))
-        body.append(chunk)
-        at = next + 2
+                        nextIsReady(cur, reply, to)
+                    left -= 1
+                    self.finish()
+                    cur = to
+                case None:
+                    return Ok(reply)
 
-impl colon(line: Bytes, start: int) -> int:
-    ensure start <= result <= len(line)
-    mut i = start
-    while i < len(line) and line[i] != ':':
-        invariant start <= i <= len(line)
-        invariant colon(line, i) == colon(line, start)
-        decreases len(line) - i
-        assert line[i] != ':'
-        assert colon(line, i) == colon(line, i + 1)
-        i += 1
-    if i >= len(line):
-        assert colon(line, i) == len(line)
-        return len(line)
-    assert line[i] == ':'
-    assert colon(line, i) == i
-    return i
-
-proof colonStops(line: Bytes, i: int):
-    require 0 <= i <= len(line)
-    ensure colon(line, i) == len(line) or line[colon(line, i)] == ':'
-    ensure all(line[k] != ':' for k in range(i, colon(line, i)))
-    decreases len(line) - i
-    if i >= len(line):
-        assert colon(line, i) == len(line)
-    elif line[i] == ':':
-        assert colon(line, i) == i
-    else:
-        assert colon(line, i) == colon(line, i + 1)
-        colonStops(line, i + 1)
-        assert all(line[k] != ':' for k in range(i, colon(line, i))):
-            if k == i:
-                assert line[i] != ':'
+    fn more(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most
+        ensure 0 <= self.at <= len(self.got)
+        was = len(into)
+        while true:
+            invariant into == old(into)
+            invariant self.hops == old(self).hops
+                and self.ms == old(self).ms
+                and self.most == old(self).most
+            invariant 0 <= self.at <= len(self.got)
+            if self.over or isAtOver(self.body):
+                return Ok(0)
+            if isAtWrong(self.body):
+                return Err(errors.Garbled)
+            if self.at < len(self.got):
+                left = len(self.got) - self.at
+                n = most if most < left else left
+                s = self.got[self.at:self.at + n]
+                proof:
+                    givenShort(self.body.stage, s)
+                used = self.body.feed(s, mut into)
+                self.at += used
+                added = len(into) - was
+                if added > 0:
+                    assert into[:len(old(into))] == old(into)
+                    return Ok(added)
+                assert into == old(into)
             else:
-                assert i + 1 <= k < colon(line, i + 1)
+                self.got.clear()
+                self.at = 0
+                match linkRead(mut self.link, self.ms, mut self.got, piece):
+                    case Ok(n):
+                        if n == 0:
+                            self.link = None
+                            if isAtEndless(self.body):
+                                self.over = true
+                                return Ok(0)
+                            return Err(errors.Cut)
+                    case Err(why):
+                        self.link = None
+                        return Err(why)
 
-proof headerColon(line: Bytes):
-    require isHeader(line)
-    ensure colon(line, 0) + 1 <= len(line) - 1
-    colonStops(line, 0)
-    assert len(line) > 0 and line[len(line) - 1] == '\r'
-    if colon(line, 0) == len(line):
-        assert all(line[k] != ':' for k in range(1, len(line)))
-        assert not any(line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]) for i in range(1, len(line)))
-    if colon(line, 0) == len(line) - 1:
-        assert line[colon(line, 0)] == ':'
-        assert ':' != '\r'
-
-impl header(line: Bytes) -> Header:
-    proof:
-        headerColon(line)
-    at = colon(line, 0)
-    name = line[:at].own()
-    value = trim(line[at + 1:len(line) - 1]).own()
-    assert name == line[:at]
-    assert value == trim(line[at + 1:len(line) - 1])
-    assert Header(name, value) == header(line)
-    return Header(name, value)
-
-impl isBare(method: Bytes, status: int) -> bool:
-    if method == "HEAD":
-        return true
-    if status == 204 or status == 304:
-        return true
-    return 100 <= status and status < 200
-
-impl bodyOf(method: Bytes, status: int, lines: List[view Bytes], rest: Bytes, ended: bool) -> Chunks:
-    if isBare(method, status):
-        assert bodyOf(method, status, lines, rest, ended) == All("", 0)
-        return All("", 0)
-    mut teCount = 0
-    mut teFirst: view Bytes = ""
-    mut teChunked = false
-    for i in range(len(lines)):
-        invariant 0 <= i <= len(lines)
-        invariant teCount == len(values(lines[:i], "transfer-encoding"))
-        invariant teCount == 0 or (teFirst == values(lines[:i], "transfer-encoding")[0] and teChunked == strings.equalFold(teFirst, "chunked"))
-        if isNamed(lines[i], "transfer-encoding"):
-            v = value(lines[i], "transfer-encoding")
-            if teCount == 0:
-                teFirst = v
-                teChunked = strings.equalFold(v, "chunked")
-            teCount += 1
-    if teCount > 0:
-        if teCount == 1 and teChunked:
-            assert bodyOf(method, status, lines, rest, ended) == chunks(rest, 0)
-            return readChunks(rest, 0)
-        assert bodyOf(method, status, lines, rest, ended) == Wrong
-        return Wrong
-    mut clCount = 0
-    mut clFirst: view Bytes = ""
-    mut clGood = true
-    mut clLen = 0
-    for i in range(len(lines)):
-        invariant 0 <= i <= len(lines)
-        invariant clCount == len(values(lines[:i], "content-length"))
-        invariant clCount > 0 or clGood
-        invariant clCount == 0 or (clFirst == values(lines[:i], "content-length")[0]
-            and clGood == all(strconv.isNumber(v) and v == values(lines[:i], "content-length")[0] for v in values(lines[:i], "content-length")))
-        invariant clCount == 0 or not clGood or (0 <= clLen and clLen == strconv.number(clFirst))
-        if isNamed(lines[i], "content-length"):
-            v = value(lines[i], "content-length")
-            assert values(lines[:i + 1], "content-length") == values(lines[:i], "content-length") + [v]
-            if clCount == 0:
-                clFirst = v
-                if strconv.isNumber(v):
-                    clLen = strconv.number(v)
-                else:
-                    clGood = false
-                assert values(lines[:i + 1], "content-length") == [v]
-                assert clGood == all(strconv.isNumber(x) and x == v for x in [v])
-            else:
-                if not strconv.isNumber(v) or v != clFirst:
-                    clGood = false
-                assert all(strconv.isNumber(x) and x == clFirst for x in values(lines[:i + 1], "content-length"))
-                    == (all(strconv.isNumber(x) and x == clFirst for x in values(lines[:i], "content-length"))
-                        and (strconv.isNumber(v) and v == clFirst))
-            clCount += 1
-        else:
-            assert values(lines[:i + 1], "content-length") == values(lines[:i], "content-length")
-    if clCount == 0:
-        if ended:
-            assert bodyOf(method, status, lines, rest, ended) == All(rest, len(rest))
-            body = rest.own()
-            assert body == rest
-            return All(body, len(rest))
-        assert bodyOf(method, status, lines, rest, ended) == Short
-        return Short
-    if not clGood:
-        assert bodyOf(method, status, lines, rest, ended) == Wrong
-        return Wrong
-    n = clLen
-    assert n == strconv.number(values(lines, "content-length")[0])
-    assert 0 <= n
-    if len(rest) >= n:
-        assert bodyOf(method, status, lines, rest, ended) == All(rest[:n], n)
-        body = rest[:n].own()
-        assert body == rest[:n]
-        return All(body, n)
-    assert bodyOf(method, status, lines, rest, ended) == Short
-    return Short
-
-impl readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
-    mut most = len(s)
-    if most > headLimit:
-        most = headLimit
-    head = headEnd(s, most)
-    if head is None:
-        if len(s) < headLimit and not ended:
-            assert readReply(method, s, ended) == Partial
-            return Partial
-        assert readReply(method, s, ended) == Broken
-        return Broken
-    end = head.value
-    assert 4 <= end and end <= len(s)
-    lines = strings.split(s[:end - 3], '\n')
-    first = lines[0]
-    if not isStatus(first):
-        assert readReply(method, s, ended) == Broken
-        return Broken
-    assert isStatus(first)
-    assert strconv.isNumber(first[9:12])
-    mut headers: List[Header] = []
-    for i in range(1, len(lines)):
-        invariant 1 <= i <= len(lines)
-        invariant all(isHeader(lines[k]) for k in range(1, i))
-        invariant headers == [header(lines[k]) for k in range(1, i)]
-        if not isHeader(lines[i]):
-            assert readReply(method, s, ended) == Broken
-            return Broken
-        h = header(lines[i])
-        headers.push(h)
-        assert headers == [header(lines[k]) for k in range(1, i + 1)]
-    status = strconv.number(first[9:12])
-    rest = s[end:]
-    chunks = bodyOf(method, status, lines[1:], rest, ended)
-    match take chunks:
-        case All(body, last):
-            assert headers == [header(line) for line in lines[1:]]
-            assert readReply(method, s, ended) == Whole(Reply(status, headers, body))
-            return Whole(Reply(status, headers, body))
-        case Short:
-            if ended:
-                assert readReply(method, s, ended) == Broken
-                return Broken
-            assert readReply(method, s, ended) == Partial
-            return Partial
-        case Wrong:
-            assert readReply(method, s, ended) == Broken
-            return Broken
-
-proof finishedFit(s: Bytes, at: int):
-    require 0 <= at <= len(s)
-    ensure finished(s, at) is Short or finished(s, at) is All and at + 2 <= finished(s, at).end and finished(s, at).end <= len(s)
-    decreases len(s) - at
-    line = lineEnd(s, at)
-    if line is None:
-        assert finished(s, at) == Short
-    else:
-        end = line.value
-        assert end + 2 <= len(s)
-        if end == at:
-            assert finished(s, at) == All("", end + 2)
-            assert finished(s, at).end == end + 2
-        else:
-            finishedFit(s, end + 2)
-            assert finished(s, at) == finished(s, end + 2)
-            assert at + 2 < end + 2
-
-proof chunksFit(s: Bytes, at: int):
-    require 0 <= at <= len(s)
-    ensure chunks(s, at) is Short or chunks(s, at) is Wrong or chunks(s, at) is All and at + 2 <= chunks(s, at).end and chunks(s, at).end <= len(s)
-    decreases len(s) - at
-    line = lineEnd(s, at)
-    if line is None:
-        pass
-    else:
-        end = line.value
-        assert end + 2 <= len(s)
-        n = digits(s[at:end], 0)
-        if n == 0 or n > 8:
-            pass
-        else:
-            length = hex.number(s[at:end], n)
-            if length <= 0:
-                finishedFit(s, end + 2)
-                assert chunks(s, at) == finished(s, end + 2)
-                assert chunks(s, at).end == finished(s, end + 2).end
-                assert at <= end
-                assert at + 2 <= end + 2
-            else:
-                next = end + 2 + length
-                if next + 2 > len(s):
-                    pass
-                else:
-                    if s[next:next + 2] != "\r\n":
+    # Gives up the reply at hand. Its connection waits for another call if all of
+    # the reply has come and nothing else.
+    fn finish(mut self):
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most
+        ensure 0 <= self.at <= len(self.got)
+        if self.keep and self.link is Some:
+            mut unread: Bytes = []
+            used = self.body.feed(self.got[self.at:], mut unread)
+            self.at += used
+            if isAtOver(self.body) and self.at == len(self.got):
+                # The one that has waited longest makes room.
+                if len(self.spare) >= spareMost:
+                    oldest = removeSpare(mut self.spare, 0)
+                held = self.link.replace(None)
+                match take held:
+                    case Some(link):
+                        self.spare.push(
+                            Spare(self.scheme.clone(), self.host.clone(), self.port, link)
+                        )
+                    case None:
                         pass
-                    else:
-                        chunksFit(s, next + 2)
-                        assert next + 2 <= len(s)
-                        assert next + 2 > at
-                        assert chunks(s, at) == chunks(s, next + 2) or chunks(s, next + 2) is All and chunks(s, at) is All
-                        match chunks(s, next + 2):
-                            case All(body, last):
-                                assert chunks(s, at) == All(s[end + 2:next] + body, last)
-                                assert chunks(s, at).end == last
-                            case Short:
-                                assert chunks(s, at) == Short
-                            case Wrong:
-                                assert chunks(s, at) == Wrong
+        self.link = None
+        self.body = bodies.body(bodies.Over)
+        self.over = false
+        self.got.clear()
+        self.at = 0
+        self.keep = false
 
-proof lineEndPrefix(s: Bytes, at: int, m: int):
-    require 0 <= at <= m <= len(s)
-    require lineEnd(s, at) is Some and lineEnd(s, at).value + 2 <= m
-    ensure lineEnd(s[:m], at) == lineEnd(s, at)
-    decreases len(s) - at
-    assert at + 2 <= m and at + 2 <= len(s)
-    if s[at:at + 2] == "\r\n":
-        assert lineEnd(s, at) == Some(at)
-        assert s[:m][at:at + 2] == "\r\n"
-        assert lineEnd(s[:m], at) == Some(at)
-    else:
-        assert lineEnd(s, at) == lineEnd(s, at + 1)
-        assert lineEnd(s, at + 1).value + 2 <= m
-        assert s[:m][at:at + 2] != "\r\n"
-        lineEndPrefix(s, at + 1, m)
-        assert lineEnd(s[:m], at) == lineEnd(s[:m], at + 1)
+    fn callOnce(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+        require isReady(e)
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or result.value.body == ""
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most
+        ensure 0 <= self.at <= len(self.got)
+        mut port = 80
+        if e.to.scheme == "https":
+            port = 443
+        if e.to.port is Some:
+            port = e.to.port.value
+        cookies = self.jar.header(e.to, time.now())
+        if not textproto.isText(cookies):
+            return Err(errors.Invalid)
+        proof:
+            callsAreSound(e, cookies)
+        data = writeCall(callFor(e, cookies), true)
+        first = self.attempt(e, port, data, true)
+        match take first:
+            case Answered(reply):
+                return Ok(reply)
+            case Failed(why):
+                return Err(why)
+            case Retry:
+                second = self.attempt(e, port, data, false)
+                match take second:
+                    case Answered(reply):
+                        return Ok(reply)
+                    case Failed(why):
+                        return Err(why)
+                    case Retry:
+                        return Err(errors.Closed)
 
-proof finishedPrefix(s: Bytes, at: int, m: int):
-    require 0 <= at <= m <= len(s)
-    require finished(s, at) is All
-    require finished(s, at).end <= m
-    ensure finished(s[:m], at) == finished(s, at)
-    decreases len(s) - at
-    finishedFit(s, at)
-    assert lineEnd(s, at) is Some
-    end = lineEnd(s, at).value
-    if end == at:
-        assert finished(s, at) == All("", at + 2)
-        assert end + 2 <= m
-        assert s[:m][at:at + 2] == "\r\n"
-        assert lineEnd(s[:m], at) == Some(at)
-        assert finished(s[:m], at) == All("", at + 2)
-    else:
-        assert finished(s, at) == finished(s, end + 2)
-        assert finished(s, end + 2) is All
-        finishedFit(s, end + 2)
-        assert end + 2 + 2 <= finished(s, end + 2).end
-        assert end + 2 + 2 <= m
-        lineEndPrefix(s, at, m)
-        assert lineEnd(s[:m], at) == Some(end)
-        assert s[:m][at:end] == s[at:end]
-        assert finished(s[:m], at) == finished(s[:m], end + 2)
-        finishedPrefix(s, end + 2, m)
-        assert finished(s[:m], end + 2) == finished(s, end + 2)
+    # Sends a call over one connection and reads the head of the reply. Retry says
+    # that the connection had waited, and that the server has closed it since.
+    fn attempt(mut self, e: Errand, port: int, data: Bytes, reuse: bool) -> Attempt:
+        require isReady(e)
+        ensure not result is Failed or errors.possible(result.why)
+        ensure not result is Answered or result.reply.body == ""
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most
+        ensure 0 <= self.at <= len(self.got)
+        self.got.clear()
+        self.at = 0
+        self.link = None
+        if reuse and changesNothing(e.method):
+            self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port)
+        waited = self.link is Some
+        if not waited:
+            made = connect(e.to.scheme, e.to.host, port, self.ms)
+            match take made:
+                case Ok(link):
+                    self.link = Some(link)
+                case Err(why):
+                    return Failed(why)
+        match linkWrite(mut self.link, self.ms, data):
+            case Ok:
+                pass
+            case Err(why):
+                self.link = None
+                if waited and not why is TimedOut:
+                    return Retry
+                return Failed(why)
+        while true:
+            invariant self.at == 0
+            invariant self.hops == old(self).hops
+                and self.ms == old(self).ms
+                and self.most == old(self).most
+            found = readStart(e.method, self.got)
+            match take found:
+                case Begun(status, headers, next, body, keep):
+                    self.at = next
+                    self.body = bodies.body(body)
+                    self.over = false
+                    self.keep = keep
+                    self.scheme = e.to.scheme.clone()
+                    self.host = e.to.host.clone()
+                    self.port = port
+                    mut lines: List[Bytes] = []
+                    for i in range(len(headers)):
+                        if strings.equalFold(headers[i].name, "set-cookie"):
+                            lines.push(headers[i].value.clone())
+                    if len(lines) > 0:
+                        self.jar.add(e.to, lines, time.now())
+                    return Answered(Reply(status, headers, ""))
+                case Unfinished:
+                    pass
+                case NoReply:
+                    self.link = None
+                    return Failed(errors.Garbled)
+            # Replies that only say that another one is to come count as well.
+            if len(self.got) >= replyLimit:
+                self.link = None
+                return Failed(errors.Garbled)
+            match linkRead(mut self.link, self.ms, mut self.got, piece):
+                case Ok(n):
+                    if n == 0:
+                        self.link = None
+                        if waited and len(self.got) == 0:
+                            return Retry
+                        return Failed(errors.Cut)
+                case Err(why):
+                    self.link = None
+                    if waited and len(self.got) == 0 and (why is Closed or why is Cut):
+                        return Retry
+                    return Failed(why)
 
-proof chunksPrefix(s: Bytes, at: int, m: int):
-    require 0 <= at <= m <= len(s)
-    require chunks(s, at) is All
-    require chunks(s, at).end <= m
-    ensure chunks(s[:m], at) == chunks(s, at)
-    decreases len(s) - at
-    chunksFit(s, at)
-    assert lineEnd(s, at) is Some
-    end = lineEnd(s, at).value
-    n = digits(s[at:end], 0)
-    assert n != 0 and n <= 8
-    length = hex.number(s[at:end], n)
-    if length <= 0:
-        assert chunks(s, at) == finished(s, end + 2)
-        assert finished(s, end + 2) is All
-        finishedFit(s, end + 2)
-        assert end + 2 + 2 <= finished(s, end + 2).end
-        assert end + 2 + 2 <= m
-        assert end + 2 <= m
-        lineEndPrefix(s, at, m)
-        assert lineEnd(s[:m], at) == Some(end)
-        assert s[:m][at:end] == s[at:end]
-        assert chunks(s[:m], at) == finished(s[:m], end + 2)
-        finishedPrefix(s, end + 2, m)
-    else:
-        next = end + 2 + length
-        assert next + 2 <= len(s)
-        assert s[next:next + 2] == "\r\n"
-        match chunks(s, next + 2):
-            case All(body, last):
-                assert chunks(s, at) == All(s[end + 2:next] + body, last)
-                assert chunks(s, at).end == last
-                chunksFit(s, next + 2)
-                assert next + 2 + 2 <= last
-                assert next + 2 + 2 <= m
-                assert end + 2 <= m
-                lineEndPrefix(s, at, m)
-                assert lineEnd(s[:m], at) == Some(end)
-                assert s[:m][at:end] == s[at:end]
-                assert next <= m
-                assert s[:m][next:next + 2] == "\r\n"
-                assert s[:m][end + 2:next] == s[end + 2:next]
-                chunksPrefix(s, next + 2, m)
-                assert chunks(s[:m], next + 2) == chunks(s, next + 2)
-                assert chunks(s[:m], at) == All(s[:m][end + 2:next] + body, last)
-            case Short:
-                assert chunks(s, at) == Short
-                assert false
+proof gzipIsFree(h: textproto.Header):
+    require h == textproto.Header("Accept-Encoding", "gzip")
+    ensure isFree(h)
+    assert textproto.isName("Accept-Encoding") and textproto.isText("gzip")
+    assert not strings.equalFold("Accept-Encoding", "host")
+    assert not strings.equalFold("Accept-Encoding", "connection")
+    assert not strings.equalFold("Accept-Encoding", "content-length")
+    assert not strings.equalFold("Accept-Encoding", "transfer-encoding")
+
+# No part of a body is longer than what it came in.
+proof givenShort(at: bodies.Stage, s: Bytes):
+    ensure len(bodies.given(at, s)) <= len(s)
+    decreases len(s)
+    if len(s) > 0:
+        first = s[:1]
+        rest = s[1:]
+        assert s == first + rest
+        bodies.pieces(at, first, rest)
+        assert len(first) == 1 and first[1:] == ""
+        match at:
+            case Size(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Chunk(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Gap(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Extra(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Rest(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Endless:
+                assert len(bodies.given(at, first)) <= 1
+            case Over:
+                assert bodies.given(at, first) == ""
             case Wrong:
-                assert chunks(s, at) == Wrong
-                assert false
+                assert bodies.given(at, first) == ""
+        assert len(bodies.given(at, first)) <= 1
+        givenShort(bodies.after(at, first), rest)
+
+# Adds what comes next to into, for which the connection has ms milliseconds.
+fn linkRead(
+    mut link: Option[Link], ms: int, mut into: Bytes, most: int
+) -> Result[int, errors.Problem]:
+    require 0 < most
+    ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+    ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+    ensure result is Err or 0 <= result.value <= most
+    held = link.replace(None)
+    match take held:
+        case Some(open):
+            match take open:
+                case Clear(conn):
+                    mut c = conn
+                    c.setTimeout(ms)
+                    came = c.read(mut into, most)
+                    link = Some(Clear(c))
+                    return came
+                case Sealed(safe):
+                    mut c = safe
+                    c.setTimeout(ms)
+                    came = c.read(mut into, most)
+                    link = Some(Sealed(c))
+                    return came
+        case None:
+            return Err(errors.Closed)
+
+# Takes one out and leaves the others in their order.
+fn removeSpare(mut spare: List[Spare], i: int) -> Spare:
+    require 0 <= i < len(spare)
+    for j in range(i, len(spare) - 1):
+        invariant len(spare) == len(old(spare))
+        spare.swap(j, j + 1)
+    return spare.pop()
+
+# Takes a connection that waits for a place out of the list, the newest first.
+fn takeSpare(mut spare: List[Spare], scheme: Bytes, host: Bytes, port: int) -> Option[Link]:
+    mut i = len(spare)
+    while i > 0:
+        invariant 0 <= i <= len(spare)
+        decreases i
+        i -= 1
+        if spare[i].port == port and spare[i].scheme == scheme and spare[i].host == host:
+            found = removeSpare(mut spare, i)
+            match take found:
+                case Spare(_, _, _, link):
+                    return Some(link)
+    return None
+
+fn connect(scheme: Bytes, host: Bytes, port: int, ms: int) -> Result[Link, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    mut address: Bytes = host.clone()
+    address.push(':')
+    strconv.appendInt(mut address, port)
+    mut c = try net.dial(address)
+    if scheme != "https":
+        return Ok(Clear(c))
+    c.setTimeout(ms)
+    protocols: List[Bytes] = ["http/1.1"]
+    proof:
+        assert tls.areNames(protocols)
+    safe = try net.securedTo(c, host, protocols)
+    return Ok(Sealed(safe))
+
+# Writes all of data, for which the connection has ms milliseconds.
+fn linkWrite(mut link: Option[Link], ms: int, data: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    held = link.replace(None)
+    match take held:
+        case Some(open):
+            match take open:
+                case Clear(conn):
+                    mut c = conn
+                    c.setTimeout(ms)
+                    done = c.write(data)
+                    link = Some(Clear(c))
+                    return done
+                case Sealed(safe):
+                    mut c = safe
+                    c.setTimeout(ms)
+                    done = c.write(data)
+                    link = Some(Sealed(c))
+                    return done
+        case None:
+            return Err(errors.Closed)
+
+# Whether a call can go out twice. One that changes something never uses a
+# connection that has waited: if the server closes that one, nobody can tell
+# whether it has done what the call asked for.
+fn changesNothing(method: Bytes) -> bool:
+    return method == "GET" or method == "HEAD" or method == "OPTIONS" or method == "TRACE"
+
+# A connection, with TLS or without.
+type Link = Clear(conn: net.Conn) | Sealed(safe: net.SecureConn)
+
+# A connection that waits for another call to the same place.
+type Spare(scheme: Bytes, host: Bytes, port: int, link: Link)
+
+type Attempt = Answered(reply: Reply) | Retry | Failed(why: errors.Problem)
+
+impl client() -> Client:
+    return Client.start()
+
+impl get(address: Bytes) -> Result[Reply, errors.Problem]:
+    proof:
+        assert textproto.isName("GET") and textproto.isText("")
+    wanted = errand("GET", address, "", "")
+    match take wanted:
+        case Some(e):
+            proof:
+                errandIsReady("GET", address, "", "", e)
+            mut c = client()
+            return c.send(e)
+        case None:
+            return Err(errors.Invalid)

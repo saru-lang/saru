@@ -132,10 +132,60 @@ fn fields(query: Bytes) -> List[Field]:
 fn isClean(s: Bytes) -> bool:
     return all('!' <= c <= '~' for c in s)
 
+# Whether u can be asked for: it has a host and a path.
+fn isSound(u: Url) -> bool:
+    return len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
+        and (u.port is None or 0 <= u.port.value < 65536)
+
 law partsAreClean(s: Bytes, u: Url):
     require parse(s) == Some(u)
-    ensure len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
-    ensure u.port is None or 0 <= u.port.value < 65536
+    ensure isSound(u)
+
+# The first n parts of a path, where "." means the same place and ".." the one
+# above it. A path that ends with one of them ends with '/'.
+private fn walked(parts: List[Bytes], n: int) -> List[Bytes]:
+    decreases n
+    if n <= 0:
+        return []
+    done = walked(parts, n - 1)
+    part = parts[n - 1]
+    if part != "." and part != "..":
+        return done + [part]
+    kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
+    return kept + [""] if n == len(parts) else kept
+
+# path begins with '/'.
+private fn withoutDots(path: Bytes) -> Bytes:
+    parts = strings.split(path[1:], '/')
+    return "/" + strings.join(walked(parts, len(parts)), "/")
+
+# path up to its last '/'.
+private fn folder(path: Bytes) -> Bytes:
+    decreases len(path)
+    if len(path) == 0 or path[len(path) - 1] == '/':
+        return path
+    return folder(path[:len(path) - 1])
+
+# What an address means in a page or an answer that came from base. It may
+# leave out the parts that are those of base, as "../b?x=1" does.
+fn resolve(base: Url, s: Bytes) -> Option[Url]:
+    if not isWritten(s):
+        return None
+    if ':' in s and isScheme(before(s, ':')):
+        return parse(s)
+    if s[:2] == "//":
+        return parse(base.scheme + ":" + s)
+    main = before(s, '#')
+    place = before(main, '?')
+    if place == "":
+        query = after(main, '?') if '?' in main else base.query
+        return Some(Url(base.scheme, base.user, base.host, base.port, base.path, query, after(s, '#')))
+    path = place if place[0] == '/' else folder("/" + base.path[1:]) + place
+    return Some(Url(base.scheme, base.user, base.host, base.port, withoutDots(path), after(main, '?'), after(s, '#')))
+
+law resolvedIsSound(base: Url, s: Bytes, u: Url):
+    require isSound(base) and resolve(base, s) == Some(u)
+    ensure isSound(u)
 
 fn findByte(s: Bytes, c: int, i: int) -> int:
     require 0 <= i <= len(s)

@@ -4,7 +4,10 @@
 #
 # the kind is "text/html", and the parameter "charset" has the value "utf-8".
 
+use std.encoding.base64
+use std.encoding.hex
 use std.strings
+use std.unicode.utf8
 
 type Parameter(name: Bytes, value: Bytes)
 type Media(kind: Bytes, parameters: List[Parameter])
@@ -180,3 +183,117 @@ fn isSound(m: Media) -> bool:
 law comesBack(m: Media):
     require isSound(m)
     ensure parse(write(m)) == Some(m)
+
+# Words with other characters than those of ASCII, as the headers of mail write
+# them after RFC 2047: "Zoë" is "=?utf-8?q?Zo=C3=AB?=".
+
+private fn needsNone(s: Bytes) -> bool:
+    return all(' ' <= c <= '~' for c in s) and not strings.contains(s, "=?")
+
+private fn coded(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return ""
+    c = s[len(s) - 1]
+    plain = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '-' or c == '.' or c == '/'
+    return coded(s[:len(s) - 1]) + ("_" if c == ' ' else [c] if plain else ['=', capital(c // 16), capital(c % 16)])
+
+private fn capital(n: int) -> int:
+    return '0' + n if 0 <= n < 10 else 'A' + n - 10 if 10 <= n < 16 else '?'
+
+private const wordLimit = 62  # the most bytes that the code in one word may have
+
+# What s has from i on, when the word at hand has n bytes of code already.
+private fn codedFrom(s: Bytes, i: int, n: int) -> Bytes:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return ""
+    size = utf8.charAt(s, i).size
+    next = coded(s[i:i + size])
+    if n > 0 and n + len(next) > wordLimit:
+        return "?= =?utf-8?q?" + next + codedFrom(s, i + size, len(next))
+    return next + codedFrom(s, i + size, n + len(next))
+
+fn encodeWords(s: Bytes) -> Bytes:
+    return s if needsNone(s) else "=?utf-8?q?" + codedFrom(s, 0, 0) + "?="
+
+# What the code in a word stands for, from i on.
+private fn uncoded(s: Bytes, i: int) -> Option[Bytes]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return Some("")
+    if s[i] != '=':
+        return Some([' ' if s[i] == '_' else s[i]] + try uncoded(s, i + 1))
+    if i + 2 >= len(s):
+        return None
+    rest = try uncoded(s, i + 3)
+    return Some([(try hex.value(s[i + 1])) * 16 + (try hex.value(s[i + 2]))] + rest)
+
+private fn latin(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return ""
+    return latin(s[:len(s) - 1]) + utf8.encoded(s[len(s) - 1])
+
+private fn inUtf8(charset: Bytes, s: Bytes) -> Option[Bytes]:
+    if len(s) > 0x1000000000000:
+        return None
+    if strings.equalFold(charset, "utf-8") or strings.equalFold(charset, "us-ascii"):
+        return Some(utf8.toValid(s))
+    return Some(latin(s)) if strings.equalFold(charset, "iso-8859-1") else None
+
+private type Word(text: Bytes, end: int)
+
+# Where c is first, looking from i on, or len(s).
+private fn find(s: Bytes, c: int, i: int) -> at: int:
+    decreases len(s) - i
+    ensure at <= len(s) and (i > len(s) or i <= at)
+    if i < 0 or i >= len(s):
+        return len(s)
+    return i if s[i] == c else find(s, c, i + 1)
+
+# The word that begins at i, if s has one there in a charset that is known.
+private fn wordAt(s: Bytes, i: int) -> w: Option[Word]:
+    ensure w is None or i < w.value.end <= len(s)
+    if i < 0 or i + 2 > len(s) or s[i:i + 2] != "=?":
+        return None
+    a = find(s, '?', i + 2)
+    b = find(s, '?', a + 1)
+    c = find(s, '?', b + 1)
+    if c + 1 >= len(s) or s[c + 1] != '=' or a < i + 2 or b < a or c < b:
+        return None
+    code = s[b + 1:c]
+    kind = s[a + 1:b]
+    if strings.equalFold(kind, "q"):
+        return Some(Word(try inUtf8(s[i + 2:a], try uncoded(code, 0)), c + 2))
+    if strings.equalFold(kind, "b"):
+        return Some(Word(try inUtf8(s[i + 2:a], try base64.decode(code, base64.Standard)), c + 2))
+    return None
+
+# Blanks between two such words mean nothing. after says that a word ended at i.
+private fn decodedFrom(s: Bytes, i: int, after: bool) -> Bytes:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return ""
+    w = wordAt(s, i)
+    if w is Some:
+        return w.value.text + decodedFrom(s, w.value.end, true)
+    gap = blankEnd(s, i)
+    if after and gap > i and wordAt(s, gap) is Some:
+        return decodedFrom(s, gap, true)
+    return [s[i]] + decodedFrom(s, i + 1, false)
+
+# A text with all such words as what they stand for, in UTF-8.
+fn decodeWords(s: Bytes) -> Bytes:
+    return decodedFrom(s, 0, false)
+
+law wordsComeBack(s: Bytes):
+    require all(0 <= c < 256 for c in s) and utf8.isValid(s)
+    ensure decodeWords(encodeWords(s)) == s
+
+# What write makes of values without control signs can stand as the value of a header.
+law writtenIsValue(m: Media):
+    require isSound(m)
+    require all(all(c >= ' ' and c != 127 or c == '\t' for c in p.value) for p in m.parameters)
+    ensure all(c >= ' ' and c != 127 or c == '\t' for c in write(m))
+    ensure strings.trim(write(m), " \t") == write(m)

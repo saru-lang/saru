@@ -169,16 +169,16 @@ func onEdge(c *Value, p, x *Block) (int64, bool) {
 }
 
 func follows(c, given *Value, holds bool) (int64, bool) {
-	if v, s, _ := members(given); v != nil {
-		if w, t, _ := members(c); w == v {
-			always, never := true, true
-			for i := range s {
-				if s[i] == holds {
-					always, never = always && t[i], never && !t[i]
-				}
+	if v := subject(given); v != nil && v == subject(c) {
+		_, s, _ := members(given)
+		_, t, _ := members(c)
+		always, never := true, true
+		for i := range s {
+			if s[i] == holds {
+				always, never = always && t[i], never && !t[i]
 			}
-			return truth(always), always != never
 		}
+		return truth(always), always != never
 	}
 	// Both sides of an and hold if it does.
 	if given.Op == And && holds || given.Op == Or && !holds {

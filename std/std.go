@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed */*.sa */*/*.sa
+//go:embed */*.sa */*/*.sa */*/*/*.sa
 var files embed.FS
 
 // Embedded says that the modules are those that come with the toolchain, which

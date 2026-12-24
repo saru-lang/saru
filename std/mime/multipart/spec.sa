@@ -1,0 +1,160 @@
+# Several texts or files in one body, after RFC 2046 and RFC 7578, as a browser
+# sends the fields and files of a form. A line that begins with "--" and a mark
+# stands before each part, and one with "--" after the mark too stands at the end.
+
+use std.encoding.hex
+use std.mime
+use std.net.textproto
+use std.strings
+
+type Part(headers: List[textproto.Header], data: Bytes)
+
+type Problem = Cut  # the body ends too early
+    | Bad  # it is something else
+
+# Whether s can be the mark of a body.
+fn isMark(s: Bytes) -> bool:
+    return 0 < len(s) <= 70 and mime.isWord(s)
+
+# A mark from at least 16 bytes that nobody can foresee, as rand.bytes gives
+# them, so that no part can hold it.
+fn mark(chance: Bytes) -> Bytes:
+    require 16 <= len(chance) <= 35
+    return hex.encode(chance)
+
+law madeMarksAreMarks(chance: Bytes):
+    require 16 <= len(chance) <= 35 and all(0 <= c < 256 for c in chance)
+    ensure isMark(mark(chance))
+
+# What the header Content-Type says of a body with a form.
+fn kindOf(mark: Bytes) -> Bytes:
+    return "multipart/form-data; boundary=" + mark
+
+# The mark that this header gives, of a form or of another body with parts.
+fn markOf(kind: Bytes) -> Option[Bytes]:
+    m = try mime.parse(kind)
+    if m.kind[:10] != "multipart/":
+        return None
+    return value(m.parameters, "boundary")
+
+private fn value(ps: List[mime.Parameter], name: Bytes) -> Option[Bytes]:
+    decreases len(ps)
+    if len(ps) == 0:
+        return None
+    return Some(ps[0].value) if ps[0].name == name else value(ps[1:], name)
+
+law markComesBack(mark: Bytes):
+    require isMark(mark)
+    ensure markOf(kindOf(mark)) == Some(mark)
+
+# What stands before a part, or at the end. next is where the part begins.
+private type Edge(last: bool, next: int)
+
+private fn blankEnd(s: Bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at <= len(s) or at == i)
+    return blankEnd(s, i + 1) if 0 <= i < len(s) and (s[i] == ' ' or s[i] == '\t') else i
+
+private fn edge(s: Bytes, mark: Bytes, i: int) -> e: Option[Edge]:
+    ensure e is None or i < e.value.next <= len(s)
+    start = i + 2 + len(mark)
+    if i < 0 or s[i:start] != "--" + mark:
+        return None
+    if start + 2 > len(s):
+        return None
+    if s[start:start + 2] == "--":
+        return Some(Edge(true, start + 2))
+    end = blankEnd(s, start)
+    return Some(Edge(false, end + 2)) if end + 2 <= len(s) and s[end:end + 2] == "\r\n" else None
+
+# The data of a part ends before the line break in front of the edge.
+private type Found(end: int, edge: Edge)
+
+private fn find(s: Bytes, mark: Bytes, i: int) -> f: Option[Found]:
+    decreases len(s) - i
+    ensure f is None or i <= f.value.end < f.value.edge.next <= len(s)
+    if i < 0 or i + 2 > len(s):
+        return None
+    if s[i:i + 2] == "\r\n" and edge(s, mark, i + 2) is Some:
+        return Some(Found(i, edge(s, mark, i + 2).value))
+    return find(s, mark, i + 1)
+
+private fn parts(s: Bytes, mark: Bytes, e: Edge) -> Result[List[Part], Problem]:
+    decreases len(s) - e.next
+    if e.last:
+        return Ok([])
+    if e.next < 0 or e.next > len(s):
+        return Err(Bad)
+    match textproto.read(s, e.next):
+        case Err(why):
+            return Err(Cut if why is textproto.Cut else Bad)
+        case Ok(head):
+            f = find(s, mark, head.next)
+            if f is None:
+                return Err(Cut)
+            rest = try parts(s, mark, f.value.edge)
+            return Ok([Part(head.headers, s[head.next:f.value.end])] + rest)
+
+# The parts of a body. What stands before the first and after the last is no
+# part of it.
+fn read(s: Bytes, mark: Bytes) -> Result[List[Part], Problem]:
+    require isMark(mark)
+    first = edge(s, mark, 0)
+    if first is Some:
+        return parts(s, mark, first.value)
+    f = find(s, mark, 0)
+    return parts(s, mark, f.value.edge) if f is Some else Err(Cut)
+
+# The first n parts.
+private fn written(ps: List[Part], mark: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return written(ps, mark, n - 1) + "--" + mark + "\r\n" + textproto.write(ps[n - 1].headers) + ps[n - 1].data + "\r\n"
+
+fn write(ps: List[Part], mark: Bytes) -> Bytes:
+    return written(ps, mark, len(ps)) + "--" + mark + "--\r\n"
+
+law comesBack(ps: List[Part], mark: Bytes):
+    require isMark(mark)
+    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + mark) for p in ps)
+    ensure read(write(ps, mark), mark) == Ok(ps)
+
+# The parts of a form.
+
+fn field(name: Bytes, value: Bytes) -> Part:
+    require textproto.isText(name)
+    form = mime.Media("form-data", [mime.Parameter("name", name)])
+    return Part([textproto.Header("Content-Disposition", mime.write(form))], value)
+
+# kind is what mime.typeOf gives, for example.
+fn file(name: Bytes, called: Bytes, kind: Bytes, data: Bytes) -> Part:
+    require textproto.isText(name) and textproto.isText(called) and textproto.isValue(kind)
+    form = mime.Media("form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)])
+    return Part([textproto.Header("Content-Disposition", mime.write(form)), textproto.Header("Content-Type", kind)], data)
+
+private fn formValue(p: Part, name: Bytes) -> Option[Bytes]:
+    m = try mime.parse(try textproto.get(p.headers, "Content-Disposition"))
+    return value(m.parameters, name) if m.kind == "form-data" else None
+
+# The name of the field that a part belongs to.
+fn nameOf(p: Part) -> Option[Bytes]:
+    return formValue(p, "name")
+
+# What the file in a part was called, without the folders before it, which only
+# the sender knows.
+fn fileOf(p: Part) -> Option[Bytes]:
+    called = try formValue(p, "filename")
+    cut = strings.lastIndexAny(called, "/\\")
+    return Some(called[cut.value + 1:]) if cut is Some else Some(called)
+
+law fieldComesBack(name: Bytes, value: Bytes):
+    require textproto.isText(name)
+    ensure textproto.isSound(field(name, value).headers)
+    ensure nameOf(field(name, value)) == Some(name) and fileOf(field(name, value)) is None
+
+law fileComesBack(name: Bytes, called: Bytes, kind: Bytes, data: Bytes):
+    require textproto.isText(name) and textproto.isText(called) and textproto.isValue(kind)
+    ensure textproto.isSound(file(name, called, kind, data).headers)
+    ensure nameOf(file(name, called, kind, data)) == Some(name)
+    ensure all(c != '/' and c != '\\' for c in called) == (fileOf(file(name, called, kind, data)) == Some(called))

@@ -205,6 +205,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		if r.Reminder != "" {
 			fmt.Fprintln(w, r.Reminder)
 		}
+		if len(r.Unmade) > 0 {
+			fmt.Fprintf(w, "no code: programs cannot call %s, which only spec.sa defines, until there is an impl\n", strings.Join(r.Unmade, ", "))
+		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {
 				fmt.Fprintf(w, "slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -533,5 +534,54 @@ law shape(xs: List[int], d: int, x: int):
 `
 	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": "proof shape(xs: List[int], d: int, x: int):\n    pass\n"}).Diagnostics {
 		t.Error(d)
+	}
+}
+
+// A slice that is known element by element tells of the list it is cut from.
+func TestSlicesThatAreSpelledOut(t *testing.T) {
+	spec := `law one(s: Bytes, at: int, c: int):
+    require 0 <= at < len(s) and s[at:at + 1] == [c]
+    ensure s[at] == c
+
+law two(s: Bytes, at: int):
+    require 0 <= at <= len(s) - 2 and s[at:at + 2] == "=?"
+    ensure s[at] == '=' and s[at + 1] == '?'
+`
+	code := `proof one(s: Bytes, at: int, c: int):
+    pass
+
+proof two(s: Bytes, at: int):
+    pass
+`
+	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {
+		t.Error(d)
+	}
+}
+
+func TestFunctionsWithoutCodeAreNamed(t *testing.T) {
+	spec := `fn twice(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn next(n: int) -> int:
+    require n < 100
+    return n + 1
+
+private fn inner(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn even(xs: List[int]) -> bool:
+    return len(twice(xs)) % 4 == 0
+
+fn made(xs: List[int]) -> List[int]:
+    return xs + xs
+`
+	code := `impl made(xs: List[int]) -> List[int]:
+    mut out = xs.own()
+    out.append(xs)
+    return out
+`
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	if want := []string{"twice", "even"}; !r.OK || !slices.Equal(r.Unmade, want) {
+		t.Errorf("got %v and %q", r.Diagnostics, r.Unmade)
 	}
 }

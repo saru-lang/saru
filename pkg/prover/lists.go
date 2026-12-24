@@ -130,6 +130,23 @@ func (s *search) whole(t *kernel.Term) bool {
 	return s.eq.find(t.Args[0]) == k || t.Op == kernel.OpConcat && s.eq.find(t.Args[1]) == k
 }
 
+// spelledMost is the most elements that spelled looks for.
+const spelledMost = 2
+
+// spelled says how many elements t has if they are known one by one, or 0.
+func (s *search) spelled(t *kernel.Term) int {
+	for _, m := range s.eq.group(s.eq.rootOf(t)) {
+		n := 0
+		for m.Op == kernel.OpPush && n <= spelledMost {
+			m, n = m.Args[0], n+1
+		}
+		if m.Op == kernel.OpEmpty && n <= spelledMost {
+			return n
+		}
+	}
+	return 0
+}
+
 // slice relates a slice to the list it is cut from and to the slices it meets.
 func (s *search) slice(k known, try maker) *result {
 	t := k.t
@@ -139,6 +156,16 @@ func (s *search) slice(k known, try maker) *result {
 	}
 	if r := give(t, k.gen); r != nil {
 		return r
+	}
+	// Only for slices that the claim itself names: elsewhere there are too many.
+	for i := range s.spelled(t) {
+		if k.gen > 0 {
+			break
+		}
+		at := kernel.At(t, kernel.Num(int64(i)))
+		if r := try(fmt.Sprintf("spelled:%d", at.Key()), k.gen, &kernel.Step{Rule: kernel.ListRead, Terms: []*kernel.Term{at}}); r != nil {
+			return r
+		}
 	}
 	if !s.deep(k.gen) {
 		for _, m := range s.eq.group(s.eq.rootOf(l)) {

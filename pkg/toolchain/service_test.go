@@ -181,10 +181,9 @@ func TestServiceSpeaksHTTP(t *testing.T) {
 	s := serveShop(t)
 	get := func(path string) string { return "GET " + path + " HTTP/1.1\r\nHost: x\r\n\r\n" }
 	closing := func(status string) string {
-		return strings.Replace(answer(status, "Other"), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)
+		return strings.Replace(answer(status, status[4:]), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)
 	}
-	bad := strings.Replace(closing("400 Bad Request"), "5\r\n", "11\r\n", 1)
-	bad = strings.TrimSuffix(bad, "Other") + "Bad Request"
+	bad := closing("400 Bad Request")
 	big := strings.Repeat("9", 1<<20)
 	for _, c := range []struct {
 		name string
@@ -199,14 +198,14 @@ func TestServiceSpeaksHTTP(t *testing.T) {
 		{"only the head", []string{"HEAD /customer/1 HTTP/1.1\r\n\r\n"}, strings.TrimSuffix(answer("200 OK", "38"), "38")},
 		{"no more requests", []string{"GET /customer/1 HTTP/1.1\r\nConnection: Close\r\n\r\n" + get("/customer/1")}, strings.Replace(answer("200 OK", "38"), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)},
 		{"a large body", []string{post(big[:500000]), get("/customer/1")}, answer("409 Conflict", "refused: unreadable") + answer("200 OK", "38")},
-		{"a body too large", []string{fmt.Sprintf("POST / HTTP/1.1\r\nContent-Length: %d\r\n\r\n", 1<<20+1)}, closing("413 Other")},
-		{"a head too large", []string{"GET / HTTP/1.1\r\nA: " + big[:17000]}, closing("431 Other")},
-		{"another version", []string{"GET / HTTP/2.0\r\n\r\n"}, closing("505 Other")},
+		{"a body too large", []string{fmt.Sprintf("POST / HTTP/1.1\r\nContent-Length: %d\r\n\r\n", 1<<20+1)}, closing("413 Request Entity Too Large")},
+		{"a head too large", []string{"GET / HTTP/1.1\r\nA: " + big[:17000]}, closing("431 Request Header Fields Too Large")},
+		{"another version", []string{"GET / HTTP/2.0\r\n\r\n"}, closing("505 HTTP Version Not Supported")},
 		{"chunks", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: Chunked\r\n\r\nC\r\nproduct,3,1,\r", "\n1;x=y\r\n5\r\n0\r\nA: b\r\n\r\n" + get("/product/3")}, answer("200 OK", "stocked") + answer("200 OK", "5")},
 		{"chunks that do not end", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n"}, bad},
 		{"chunks and a length", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n0\r\n\r\n"}, bad},
-		{"chunks too large", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n" + big}, closing("413 Other")},
-		{"another coding", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n"}, closing("501 Other")},
+		{"chunks too large", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n" + big}, closing("413 Request Entity Too Large")},
+		{"another coding", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n"}, closing("501 Not Implemented")},
 		{"two lengths", []string{"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"}, bad},
 		{"a name with a blank", []string{"POST / HTTP/1.1\r\nContent-Length : 1\r\n\r\nx"}, bad},
 		{"lines without a return", []string{"GET / HTTP/1.1\r\nA: b\nHost: x\r\n\r\n"}, bad},

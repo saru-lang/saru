@@ -1,7 +1,12 @@
 use std.crypto.tls
-use std.encoding.hex
+use std.compress.gzip
 use std.errors
+use std.internal.bodies
+use std.io
 use std.net
+use std.net.http.cookiejar
+use std.net.textproto
+use std.net.url
 use std.strconv
 use std.strings
 
@@ -11,8 +16,12 @@ use std.strings
 # since 1970.
 type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: int)
 
-type Kind = Plain | Json | Html
-type Response(status: int, kind: Kind, body: Bytes)
+# What the body of an answer is. Other is a type as mime.typeOf gives it.
+type Kind = Plain | Json | Html | Other(name: Bytes)
+
+# headers are those that the server does not write itself, such as Location. An
+# answer with a status from 100 to 199, 204 or 304 has no body.
+type Response(status: int, kind: Kind, headers: List[textproto.Header], body: Bytes)
 
 # What a request does to the state of a program, and what it is told.
 type Step[S](state: S, answer: Response)
@@ -69,6 +78,15 @@ fn value(line: Bytes, name: Bytes) -> Bytes:
 private fn values(lines: List[Bytes], name: Bytes) -> List[Bytes]:
     return [value(line, name) for line in lines if isNamed(line, name)]
 
+# The body that s begins with, and how much of s that is.
+private type Taken = All(body: Bytes, end: int) | Short | Wrong
+
+private fn taken(at: bodies.Stage, s: Bytes) -> Taken:
+    last = bodies.after(at, s)
+    if last is bodies.Wrong:
+        return Wrong
+    return All(bodies.given(at, s), bodies.used(at, s)) if last is bodies.Over else Short
+
 fn parseRequest(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int) -> Message:
     if len(first) != 3 or first[0] == "" or first[1] == "":
         return Bad(400)
@@ -86,7 +104,7 @@ fn parseRequest(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: 
             return Bad(400)
         if not strings.equalFold(codings[0], "chunked"):
             return Bad(501)
-        match chunks(s[end:], 0):
+        match taken(bodies.chunked(), s[end:]):
             case All(body, last):
                 if last > bodyLimit:
                     return Bad(413)
@@ -112,17 +130,97 @@ fn parse(s: Bytes, at: int) -> Message:
     lines = strings.split(s[:end - 3], '\n')
     return parseRequest(s, end, lines[1:], strings.split(lines[0], ' '), at)
 
+private fn asksToWait(line: Bytes) -> bool:
+    return isNamed(line, "expect") and strings.equalFold(value(line, "expect"), "100-continue")
+
+# Whether s is the head of a request that waits for a word before it
+# sends its body. The server then says goOn.
+fn isWaiting(s: Bytes, at: int) -> bool:
+    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+    return head is Some and len(s) == head.value and parse(s, at) is More
+        and any(asksToWait(line) for line in strings.split(s[:head.value - 3], '\n'))
+
+const goOn = "HTTP/1.1 100 Continue\r\n\r\n"
+
+# The value of the first header line with a name, whose letters may be large or
+# small.
+fn header(r: Request, name: Bytes) -> Option[Bytes]:
+    found = values(strings.split(r.head, '\n'), name)
+    return Some(found[0]) if len(found) > 0 else None
+
+# The value of a cookie that came with a request.
+fn cookie(r: Request, name: Bytes) -> Option[Bytes]:
+    return cookiejar.find(try header(r, "cookie"), name)
+
 private fn reason(status: int) -> Bytes:
     if status == 200:
         return "OK"
     if status == 201:
         return "Created"
+    if status == 202:
+        return "Accepted"
+    if status == 204:
+        return "No Content"
+    if status == 206:
+        return "Partial Content"
+    if status == 301:
+        return "Moved Permanently"
+    if status == 302:
+        return "Found"
+    if status == 303:
+        return "See Other"
+    if status == 304:
+        return "Not Modified"
+    if status == 307:
+        return "Temporary Redirect"
+    if status == 308:
+        return "Permanent Redirect"
     if status == 400:
         return "Bad Request"
+    if status == 401:
+        return "Unauthorized"
+    if status == 403:
+        return "Forbidden"
     if status == 404:
         return "Not Found"
+    if status == 405:
+        return "Method Not Allowed"
+    if status == 406:
+        return "Not Acceptable"
+    if status == 408:
+        return "Request Timeout"
     if status == 409:
         return "Conflict"
+    if status == 410:
+        return "Gone"
+    if status == 411:
+        return "Length Required"
+    if status == 412:
+        return "Precondition Failed"
+    if status == 413:
+        return "Request Entity Too Large"
+    if status == 415:
+        return "Unsupported Media Type"
+    if status == 416:
+        return "Requested Range Not Satisfiable"
+    if status == 422:
+        return "Unprocessable Entity"
+    if status == 429:
+        return "Too Many Requests"
+    if status == 431:
+        return "Request Header Fields Too Large"
+    if status == 500:
+        return "Internal Server Error"
+    if status == 501:
+        return "Not Implemented"
+    if status == 502:
+        return "Bad Gateway"
+    if status == 503:
+        return "Service Unavailable"
+    if status == 504:
+        return "Gateway Timeout"
+    if status == 505:
+        return "HTTP Version Not Supported"
     return "Other"
 
 private fn kindText(k: Kind) -> Bytes:
@@ -133,14 +231,36 @@ private fn kindText(k: Kind) -> Bytes:
             return "application/json"
         case Html:
             return "text/html; charset=utf-8"
+        case Other(name):
+            return name
+
+# Whether a header is one that a program may add. Those that say where a message
+# ends are written here and nowhere else, so that nobody can hide one message in
+# another.
+fn isFree(h: textproto.Header) -> bool:
+    return textproto.isName(h.name) and textproto.isText(h.value)
+        and not any(strings.equalFold(h.name, own) for own in ["host", "connection", "content-length", "transfer-encoding"])
+
+# Whether nothing in an answer can be taken for the end of its head.
+fn isSafe(r: Response) -> bool:
+    return 100 <= r.status < 1000 and textproto.isText(kindText(r.kind)) and all(isFree(h) for h in r.headers)
+
+private fn hasNoBody(status: int) -> bool:
+    return status < 200 or status == 204 or status == 304
+
+private fn headerLines(hs: List[textproto.Header], n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
 
 # An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
 fn write(r: Response, keep: bool, bare: bool) -> Bytes:
-    return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status)
-        + "\r\nContent-Type: " + kindText(r.kind)
-        + "\r\nContent-Length: " + strconv.intText(len(r.body))
-        + ("\r\n\r\n" if keep else "\r\nConnection: close\r\n\r\n")
-        + ("" if bare else r.body)
+    return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\nContent-Length: " + strconv.intText(len(r.body)) + "\r\n")
+        + headerLines(r.headers, len(r.headers))
+        + ("\r\n" if keep else "Connection: close\r\n\r\n")
+        + ("" if bare or hasNoBody(r.status) else r.body)
 
 # These only look and are never written to the log.
 fn onlyLooks(r: Request) -> bool:
@@ -222,7 +342,7 @@ interface Handler:
     proof right(self, r: Request, a: Response) -> bool
 
     fn serve(self, r: Request) -> Response:
-        ensure self.right(r, result)
+        ensure self.right(r, result) and isSafe(result)
 
 # How long, in milliseconds, a connection may be open without a request, take to
 # send one, and take to receive the answers.
@@ -235,7 +355,8 @@ type Limits(idle: int, read: int, write: int):
 #
 # What it sends over a connection is outputOf(es), and what it has read for that
 # is inputOf(es), where isServed(h, es). To input that is no request it also
-# sends refusalTo that, and ends the connection.
+# sends refusalTo that, and ends the connection. Between the answers it sends
+# goOn where isWaiting tells of a client that waits for it.
 fn serve[H: Handler](l: net.Listener, h: H):
     ensure true
 
@@ -289,163 +410,200 @@ fn refusalTo(s: Bytes, at: int) -> Bytes:
     return refusal(parse(s, at))
 
 private fn refusal(m: Message) -> Bytes:
-    return write(Response(m.status, Plain, reason(m.status)), false, false) if m is Bad else ""
+    return write(Response(m.status, Plain, [], reason(m.status)), false, false) if m is Bad else ""
 
 # HTTP/1.1 for programs that ask others, after RFC 9112.
 
-type Header(name: Bytes, value: Bytes)
-
 # target is a path with its query, such as "/a?b=1".
-type Call(method: Bytes, host: Bytes, target: Bytes, headers: List[Header], body: Bytes)
+type Call(method: Bytes, host: Bytes, target: Bytes, headers: List[textproto.Header], body: Bytes)
 
 # Whether nothing in a call could end a line or a word too early.
-fn isWord(s: Bytes) -> bool:
-    return len(s) > 0 and all('!' <= c <= '~' and c != ':' for c in s)
-
-fn isLine(s: Bytes) -> bool:
-    return all(c != '\r' and c != '\n' and c != 0 for c in s)
-
 fn isSound(c: Call) -> bool:
-    return isWord(c.method) and len(c.host) > 0 and all('!' <= x <= '~' for x in c.host)
-        and len(c.target) > 0 and all('!' <= x <= '~' for x in c.target)
-        and all(isWord(h.name) and isLine(h.value) for h in c.headers)
+    return textproto.isName(c.method) and len(c.host) > 0 and url.isClean(c.host) and len(c.target) > 0 and url.isClean(c.target)
+        and all(isFree(h) for h in c.headers)
 
-private fn headerLines(hs: List[Header], n: int) -> Bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
-
-# The connection serves for one call.
-fn writeCall(c: Call) -> Bytes:
+# keep says that the connection is to stay open.
+fn writeCall(c: Call, keep: bool) -> Bytes:
     require isSound(c)
-    return c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n"
-        + headerLines(c.headers, len(c.headers))
-        + ("Content-Length: " + strconv.intText(len(c.body)) + "\r\n" if c.body != "" or c.method == "POST" or c.method == "PUT" else "")
+    return c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\n"
+        + ("" if keep else "Connection: close\r\n") + headerLines(c.headers, len(c.headers))
+        + ("Content-Length: " + strconv.intText(len(c.body)) + "\r\n" if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH" else "")
         + "\r\n" + c.body
 
-type Reply(status: int, headers: List[Header], body: Bytes)
+type Reply(status: int, headers: List[textproto.Header], body: Bytes)
 
-# What came so far is a whole reply, a part of one, or something else.
-type Read = Whole(reply: Reply) | Partial | Broken
-
-private fn colon(line: Bytes, start: int) -> at: int:
-    decreases len(line) - start
-    ensure at <= len(line) and (start > len(line) or start <= at)
-    require 0 <= start <= len(line)
-    if start >= len(line):
-        return len(line)
-    return start if line[start] == ':' else colon(line, start + 1)
+private const replyLimit = 262144  # the most bytes that the head of a reply may have
 
 # line has its '\r' and is one that isHeader accepts.
-private fn header(line: Bytes) -> Header:
+private fn headerIn(line: Bytes) -> textproto.Header:
     require isHeader(line)
-    at = colon(line, 0)
-    return Header(line[:at], trim(line[at + 1:len(line) - 1]))
-
-# A body may come in chunks. Each is its size in hexadecimal digits, a line
-# end, as many bytes and a line end. One of size 0 is the last, and header
-# lines may follow it.
-
-# How many digits s has from i on.
-private fn digits(s: Bytes, start: int) -> n: int:
-    decreases len(s) - start
-    ensure n >= 0 and (start > len(s) or start + n <= len(s))
-    require 0 <= start <= len(s)
-    if start >= len(s) or start < 0 or hex.value(s[start]) is None:
-        return 0
-    return 1 + digits(s, start + 1)
-
-# Where the first line end from i on begins.
-private fn lineEnd(s: Bytes, start: int) -> at: Option[int]:
-    decreases len(s) - start
-    ensure at is None or start <= at.value and at.value + 2 <= len(s)
-    require 0 <= start <= len(s)
-    if start < 0 or start + 2 > len(s):
-        return None
-    return Some(start) if s[start:start + 2] == "\r\n" else lineEnd(s, start + 1)
-
-# end is how much of the text the body took.
-private type Chunks = All(body: Bytes, end: int) | Short | Wrong
-
-# The blank line that ends a chunked body, with the header lines before it.
-private fn finished(s: Bytes, start: int) -> Chunks:
-    decreases len(s) - start
-    require 0 <= start <= len(s)
-    line = lineEnd(s, start)
-    if line is None:
-        return Short
-    end = line.value
-    return All("", end + 2) if end == start else finished(s, end + 2)
-
-private const lineLimit = 4096  # the most bytes that the line with a size may have
-
-private fn chunks(s: Bytes, at: int) -> Chunks:
-    decreases len(s) - at
-    line = lineEnd(s, at)
-    if line is None:
-        return Short if len(s) - at <= lineLimit else Wrong
-    end = line.value
-    n = digits(s[at:end], 0)
-    if n == 0 or n > 8:
-        return Wrong
-    length = hex.number(s[at:end], n)
-    if length <= 0:
-        return finished(s, end + 2)
-    next = end + 2 + length
-    if next + 2 > len(s):
-        return Short
-    if s[next:next + 2] != "\r\n":
-        return Wrong
-    match chunks(s, next + 2):
-        case All(body, last):
-            return All(s[end + 2:next] + body, last)
-        case Short:
-            return Short
-        case Wrong:
-            return Wrong
-
-# Some replies never have a body.
-private fn isBare(method: Bytes, status: int) -> bool:
-    return method == "HEAD" or status == 204 or status == 304 or 100 <= status < 200
-
-# rest is what follows the head. Without a length, the body goes on until the
-# other side ends the connection, which ended tells.
-private fn bodyOf(method: Bytes, status: int, lines: List[Bytes], rest: Bytes, ended: bool) -> Chunks:
-    if isBare(method, status):
-        return All("", 0)
-    codings = values(lines, "transfer-encoding")
-    if len(codings) > 0:
-        return chunks(rest, 0) if len(codings) == 1 and strings.equalFold(codings[0], "chunked") else Wrong
-    lengths = values(lines, "content-length")
-    if len(lengths) == 0:
-        return All(rest, len(rest)) if ended else Short
-    if not all(strconv.isNumber(v) and v == lengths[0] for v in lengths):
-        return Wrong
-    n = strconv.number(lengths[0])
-    return All(rest[:n], n) if len(rest) >= n else Short
+    at = url.find(line, ':', 0)
+    return textproto.Header(line[:at], trim(line[at + 1:len(line) - 1]))
 
 private fn isStatus(line: Bytes) -> bool:
     return len(line) >= 13 and (line[:9] == "HTTP/1.1 " or line[:9] == "HTTP/1.0 ")
         and strconv.isNumber(line[9:12]) and line[9] != '0' and (line[12] == ' ' or line[12] == '\r')
 
-# method is that of the call. When ended, nothing more will come.
-fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
-    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+# The body that follows a head. Some replies never have one.
+private fn bodyAfter(method: Bytes, status: int, lines: List[Bytes]) -> bodies.Stage:
+    if method == "HEAD" or hasNoBody(status):
+        return bodies.Over
+    codings = values(lines, "transfer-encoding")
+    if len(codings) > 0:
+        return bodies.chunked() if len(codings) == 1 and strings.equalFold(codings[0], "chunked") else bodies.Wrong
+    lengths = values(lines, "content-length")
+    if len(lengths) == 0:
+        return bodies.Endless
+    return bodies.sized(strconv.number(lengths[0])) if all(strconv.isNumber(v) and v == lengths[0] for v in lengths) else bodies.Wrong
+
+# What s begins with: the head of a reply, which ends before next, with the body
+# to come, and whether the connection can serve for another call after that; a
+# part of one; or something else.
+type Start = Begun(status: int, headers: List[textproto.Header], next: int, body: bodies.Stage, keep: bool)
+    | Unfinished
+    | NoReply
+
+# method is that of the call. Replies with a status from 100 to 199 only say that
+# another one is to come, except 101.
+fn readStart(method: Bytes, s: Bytes) -> r: Start:
+    decreases len(s)
+    ensure not r is Begun or 0 < r.next <= len(s)
+    head = headEnd(s, len(s) if len(s) < replyLimit else replyLimit)
     if head is None:
-        return Partial if len(s) < headLimit and not ended else Broken
+        return Unfinished if len(s) < replyLimit else NoReply
     end = head.value
     lines = strings.split(s[:end - 3], '\n')
     if not isStatus(lines[0]) or not all(isHeader(line) for line in lines[1:]):
-        return Broken
+        return NoReply
     status = strconv.number(lines[0][9:12])
-    match bodyOf(method, status, lines[1:], s[end:], ended):
-        case All(body, last):
-            return Whole(Reply(status, [header(line) for line in lines[1:]], body))
-        case Short:
+    if status < 200 and status != 101:
+        return later(readStart(method, s[end:]), end)
+    body = bodyAfter(method, status, lines[1:])
+    if body is bodies.Wrong:
+        return NoReply
+    keep = lines[0][:9] == "HTTP/1.1 " and status != 101 and not body is bodies.Endless
+        and not any(strings.equalFold(v, "close") for v in values(lines[1:], "connection"))
+    return Begun(status, [headerIn(line) for line in lines[1:]], end, body, keep)
+
+private fn later(r: Start, by: int) -> Start:
+    return Begun(r.status, r.headers, r.next + by, r.body, r.keep) if r is Begun else r
+
+# What came so far is a whole reply, a part of one, or something else.
+type Read = Whole(reply: Reply) | Partial | Broken
+
+# When ended, nothing more will come.
+fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
+    match readStart(method, s):
+        case Begun(status, headers, next, body, keep):
+            last = bodies.after(body, s[next:])
+            if last is bodies.Over or last is bodies.Endless and ended:
+                return Whole(Reply(status, headers, bodies.given(body, s[next:])))
+            return Broken if ended or last is bodies.Wrong else Partial
+        case Unfinished:
             return Broken if ended else Partial
-        case Wrong:
+        case NoReply:
             return Broken
+
+# What to ask for, and where.
+type Errand(to: url.Url, method: Bytes, headers: List[textproto.Header], body: Bytes)
+
+fn isReady(e: Errand) -> bool:
+    return url.isSound(e.to) and (e.to.scheme == "http" or e.to.scheme == "https")
+        and textproto.isName(e.method) and all(isFree(h) for h in e.headers)
+
+# The call that asks for it. cookies is what goes into the header Cookie.
+fn callFor(e: Errand, cookies: Bytes) -> Call:
+    host = e.to.host + (":" + strconv.intText(e.to.port.value) if e.to.port is Some else "")
+    target = e.to.path + ("?" + e.to.query if e.to.query != "" else "")
+    return Call(e.method, host, target, e.headers + ([textproto.Header("Cookie", cookies)] if cookies != "" else []), e.body)
+
+law callsAreSound(e: Errand, cookies: Bytes):
+    require isReady(e) and textproto.isText(cookies)
+    ensure isSound(callFor(e, cookies))
+
+# Whether b may see the secrets that were meant for a: it is the same host, and
+# nobody can listen who could not before.
+fn isTrusted(a: url.Url, b: url.Url) -> bool:
+    return a.host == b.host and a.port == b.port and (a.scheme == b.scheme or b.scheme == "https")
+
+private fn isOneOf(h: textproto.Header, names: List[Bytes]) -> bool:
+    return any(strings.equalFold(h.name, name) for name in names)
+
+# Where a reply sends the client to, after RFC 9110. A call that was to change
+# something is asked again only if the reply says so, and otherwise becomes a
+# GET.
+fn next(e: Errand, r: Reply) -> Option[Errand]:
+    if not (301 <= r.status <= 303 or r.status == 307 or r.status == 308):
+        return None
+    to = try url.resolve(e.to, try textproto.get(r.headers, "location"))
+    if to.scheme != "http" and to.scheme != "https":
+        return None
+    headers = [h for h in e.headers if isTrusted(e.to, to) or not isOneOf(h, ["authorization", "cookie", "proxy-authorization"])]
+    if r.status >= 307 or e.method == "GET" or e.method == "HEAD":
+        return Some(Errand(to, e.method, headers, e.body))
+    return Some(Errand(to, "GET", [h for h in headers if not isOneOf(h, ["content-type", "content-encoding", "content-language", "content-location"])], ""))
+
+law nextIsReady(e: Errand, r: Reply, then: Errand):
+    require isReady(e) and next(e, r) == Some(then)
+    ensure isReady(then)
+
+# A reply without the compression that it came with. most is how long its body may
+# get.
+fn unpacked(r: Reply, most: int) -> Result[Reply, errors.Problem]:
+    require 0 <= most < 0x1000000000000 and len(r.body) < 0x1000000000000
+    coding = textproto.get(r.headers, "content-encoding")
+    if coding is None or not strings.equalFold(coding.value, "gzip") or r.body == "":
+        return Ok(r)
+    match gzip.read(r.body, most):
+        case Ok(body):
+            return Ok(Reply(r.status, [h for h in r.headers if not isOneOf(h, ["content-encoding", "content-length"])], body))
+        case Err(why):
+            return Err(errors.TooLong if why is gzip.TooLong else errors.Garbled)
+
+# Asks servers. It keeps their cookies, and keeps connections open, so that the
+# next GET to the same host takes less time. It goes where next says, up to hops
+# times. No part of a call may take longer than so many milliseconds, and no body
+# may have more than most bytes.
+#
+# What it sends for an errand is writeCall(callFor(e, …), …), and what comes is
+# read as readStart and bodies say.
+type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int) implements io.Reader:
+    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000
+
+    # The answer to an errand with its whole body, which may come compressed on the
+    # way.
+    fn send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+        require isReady(e)
+        ensure result is Ok or errors.possible(result.why)
+
+    # The same without the body, which read then gives piece by piece, just as it
+    # was sent. The next errand gives up what is left of it.
+    fn open(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+        require isReady(e)
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or result.value.body == ""
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+
+# With 10 hops, 30 seconds and 64 MiB.
+fn client() -> Client:
+    return Client(cookiejar.new(), 10, 30000, 67108864)
+
+# What an address gives. Fails with Invalid if it is none of the web.
+fn get(address: Bytes) -> Result[Reply, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# The errand to send a body to an address, and to get what it gives.
+fn errand(method: Bytes, address: Bytes, kind: Bytes, body: Bytes) -> Option[Errand]:
+    require textproto.isName(method) and textproto.isText(kind)
+    to = try url.parse(address)
+    if to.scheme != "http" and to.scheme != "https":
+        return None
+    return Some(Errand(to, method, [textproto.Header("Content-Type", kind)] if kind != "" else [], body))
+
+law errandIsReady(method: Bytes, address: Bytes, kind: Bytes, body: Bytes, e: Errand):
+    require textproto.isName(method) and textproto.isText(kind) and errand(method, address, kind, body) == Some(e)
+    ensure isReady(e)
 
 # A program that answers requests. A service in a spec says what these defs
 # mean, and the type that implements the service gets them from there.
@@ -464,6 +622,6 @@ interface Server:
     fn start() -> Self:
         ensure result.after([])
     fn look(self, r: Request) -> Response:
-        ensure result == self.shown(r)
+        ensure result == self.shown(r) and isSafe(result)
     fn act(mut self, r: Request) -> Response:
-        ensure result == old(self).answers(r) and self.follows(old(self), r)
+        ensure result == old(self).answers(r) and self.follows(old(self), r) and isSafe(result)

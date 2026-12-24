@@ -608,8 +608,8 @@ func (b *builder) unite() bool {
 			}
 			// Tests of one byte become one. Others stay choices where they end
 			// a loop, which is easy to foresee.
-			one, _, _ := members(x.If)
-			two, _, _ := members(y.If)
+			one := subject(x.If)
+			two := subject(y.If)
 			alike := one != nil && one == two
 			at := slices.Index(y.Succs, other)
 			if at < 0 || y.Succs[1-at] == other || y.Succs[1-at] == y || !alike && (other.Depth != x.Depth || y.Depth != x.Depth || y.Succs[1-at].Depth != x.Depth) || !isTruth(x.If) || !isTruth(y.If) {

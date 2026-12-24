@@ -274,8 +274,7 @@ fn readRequest(s: Bytes, end: int, start: int, more: bool, first: First, at: int
         if not seen.chunked:
             return Bad(501)
         rest = s[end:]
-        got = readChunks(rest, 0)
-        match take got:
+        match taken(bodies.chunked(), rest):
             case All(body, last):
                 if last > bodyLimit:
                     return Bad(413)
@@ -302,6 +301,39 @@ fn readRequest(s: Bytes, end: int, start: int, more: bool, first: First, at: int
     assert len(values(lines, "transfer-encoding")) == 0 and all(isHeader(line) for line in lines)
     assert seen.length == (strconv.number(lengths[0]) if len(lengths) > 0 else 0)
     return Got(Request(first.method, first.path, head, body, at), end + seen.length, newest and not seen.close)
+
+impl taken(at: bodies.Stage, s: Bytes) -> Taken:
+    mut b = bodies.body(at)
+    mut into: Bytes = []
+    n = b.feed(s, mut into)
+    proof:
+        assert b.stage == bodies.after(at, s)
+        assert into == bodies.given(at, s)
+        assert n == bodies.used(at, s)
+    if b == bodies.body(bodies.Wrong):
+        proof:
+            bodyStage(b, bodies.Wrong)
+        return Wrong
+    if b == bodies.body(bodies.Over):
+        proof:
+            bodyStage(b, bodies.Over)
+        return All(into, n)
+    proof:
+        bodyEq(b)
+        if bodies.after(at, s) is bodies.Wrong:
+            assert b == bodies.body(bodies.Wrong)
+        if bodies.after(at, s) is bodies.Over:
+            assert b == bodies.body(bodies.Over)
+    return Short
+
+proof bodyEq(b: bodies.Body):
+    ensure b == bodies.body(b.stage)
+    pass
+
+proof bodyStage(b: bodies.Body, at: bodies.Stage):
+    require b == bodies.body(at)
+    ensure b.stage == at
+    pass
 
 # Finds the request at the start of what a connection has sent.
 impl parse(s: Bytes, at: int) -> Message:
@@ -337,18 +369,203 @@ proof parseByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Byte
 
 # Writing an answer.
 
+impl asksToWait(line: Bytes) -> bool:
+    if not isNamed(line, "expect"):
+        return false
+    return strings.equalFold(value(line, "expect"), "100-continue")
+
+impl isWaiting(s: Bytes, at: int) -> bool:
+    mut most = len(s)
+    if most > headLimit:
+        most = headLimit
+    proof:
+        assert most == (len(s) if len(s) < headLimit else headLimit)
+    head = headEnd(s, most)
+    if head is None:
+        return false
+    if len(s) != head.value:
+        return false
+    m = parse(s, at)
+    if not m is More:
+        return false
+    lines = strings.split(s[:head.value - 3], '\n')
+    for i in range(len(lines)):
+        invariant not any(asksToWait(line) for line in lines[:i])
+        if asksToWait(lines[i]):
+            return true
+    return false
+
+impl header(r: Request, name: Bytes) -> Option[Bytes]:
+    lines = strings.split(r.head, '\n')
+    mut i = 0
+    while i < len(lines):
+        invariant 0 <= i <= len(lines)
+        invariant all(not isNamed(lines[k], name) for k in range(i))
+        decreases len(lines) - i
+        if isNamed(lines[i], name):
+            proof:
+                valuesFirst(lines, name, i)
+            return Some(value(lines[i], name).own())
+        i += 1
+    proof:
+        valuesNone(lines, name, len(lines))
+    return None
+
+proof valuesOne(line: Bytes, rest: List[Bytes], name: Bytes):
+    ensure not isNamed(line, name) or values([line] + rest, name) == [value(line, name)] + values(rest, name)
+    ensure isNamed(line, name) or values([line] + rest, name) == values(rest, name)
+    ensure not isNamed(line, name) or values([line], name) == [value(line, name)]
+    pass
+
+proof valuesJoin(a: List[Bytes], b: List[Bytes], name: Bytes):
+    ensure values(a + b, name) == values(a, name) + values(b, name)
+    decreases len(a)
+    if len(a) == 0:
+        assert a + b == b and values(a, name) == []
+    else:
+        assert a == [a[0]] + a[1:]
+        assert a + b == [a[0]] + (a[1:] + b)
+        valuesJoin(a[1:], b, name)
+        valuesOne(a[0], a[1:], name)
+        valuesOne(a[0], a[1:] + b, name)
+        if isNamed(a[0], name):
+            assert values(a, name) == [value(a[0], name)] + values(a[1:], name)
+            assert values(a + b, name) == [value(a[0], name)] + values(a[1:] + b, name)
+        else:
+            assert values(a, name) == values(a[1:], name)
+            assert values(a + b, name) == values(a[1:] + b, name)
+
+proof valuesNone(lines: List[Bytes], name: Bytes, n: int):
+    require 0 <= n <= len(lines)
+    require all(not isNamed(lines[k], name) for k in range(n))
+    ensure values(lines[:n], name) == []
+    decreases n
+    if n > 0:
+        valuesNone(lines, name, n - 1)
+        assert lines[:n] == lines[:n - 1] + [lines[n - 1]]
+        valuesJoin(lines[:n - 1], [lines[n - 1]], name)
+        assert not isNamed(lines[n - 1], name)
+        assert values([lines[n - 1]], name) == []
+
+proof valuesFirst(lines: List[Bytes], name: Bytes, i: int):
+    require 0 <= i < len(lines)
+    require all(not isNamed(lines[k], name) for k in range(i))
+    require isNamed(lines[i], name)
+    ensure values(lines, name) == [value(lines[i], name)] + values(lines[i + 1:], name)
+    valuesNone(lines, name, i)
+    assert lines == lines[:i] + ([lines[i]] + lines[i + 1:])
+    valuesJoin(lines[:i], [lines[i]] + lines[i + 1:], name)
+    valuesOne(lines[i], lines[i + 1:], name)
+    assert values(lines, name) == [value(lines[i], name)] + values(lines[i + 1:], name)
+
+impl cookie(r: Request, name: Bytes) -> Option[Bytes]:
+    match header(r, "cookie"):
+        case Some(cookies):
+            return cookiejar.find(cookies, name)
+        case None:
+            return None
+
 impl reason(status: int) -> view Bytes:
     if status == 200:
         return "OK"
     if status == 201:
         return "Created"
+    if status == 202:
+        return "Accepted"
+    if status == 204:
+        return "No Content"
+    if status == 206:
+        return "Partial Content"
+    if status == 301:
+        return "Moved Permanently"
+    if status == 302:
+        return "Found"
+    if status == 303:
+        return "See Other"
+    if status == 304:
+        return "Not Modified"
+    if status == 307:
+        return "Temporary Redirect"
+    if status == 308:
+        return "Permanent Redirect"
     if status == 400:
         return "Bad Request"
+    if status == 401:
+        return "Unauthorized"
+    if status == 403:
+        return "Forbidden"
     if status == 404:
         return "Not Found"
+    if status == 405:
+        return "Method Not Allowed"
+    if status == 406:
+        return "Not Acceptable"
+    if status == 408:
+        return "Request Timeout"
     if status == 409:
         return "Conflict"
+    if status == 410:
+        return "Gone"
+    if status == 411:
+        return "Length Required"
+    if status == 412:
+        return "Precondition Failed"
+    if status == 413:
+        return "Request Entity Too Large"
+    if status == 415:
+        return "Unsupported Media Type"
+    if status == 416:
+        return "Requested Range Not Satisfiable"
+    if status == 422:
+        return "Unprocessable Entity"
+    if status == 429:
+        return "Too Many Requests"
+    if status == 431:
+        return "Request Header Fields Too Large"
+    if status == 500:
+        return "Internal Server Error"
+    if status == 501:
+        return "Not Implemented"
+    if status == 502:
+        return "Bad Gateway"
+    if status == 503:
+        return "Service Unavailable"
+    if status == 504:
+        return "Gateway Timeout"
+    if status == 505:
+        return "HTTP Version Not Supported"
     return "Other"
+
+impl kindText(k: Kind) -> Bytes:
+    match k:
+        case Plain:
+            return "text/plain; charset=utf-8"
+        case Json:
+            return "application/json"
+        case Html:
+            return "text/html; charset=utf-8"
+        case Other(name):
+            return name.own()
+
+fn appendHeaderLines(mut out: Bytes, hs: List[textproto.Header], n: int):
+    require 0 <= n <= len(hs)
+    ensure out == old(out) + headerLines(hs, n)
+    mut i = 0
+    while i < n:
+        invariant 0 <= i <= n and out == old(out) + headerLines(hs, i)
+        decreases n - i
+        proof:
+            headerLineNext(hs, i + 1)
+        out.append(hs[i].name)
+        out.append(": ")
+        out.append(hs[i].value)
+        out.append("\r\n")
+        i += 1
+
+proof headerLineNext(hs: List[textproto.Header], n: int):
+    require 0 < n <= len(hs)
+    ensure headerLines(hs, n) == headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
+    pass
 
 fn appendResponse(mut out: Bytes, r: Response, keep: bool, bare: bool):
     ensure out == old(out) + write(r, keep, bare)
@@ -356,21 +573,19 @@ fn appendResponse(mut out: Bytes, r: Response, keep: bool, bare: bool):
     strconv.appendInt(mut out, r.status)
     out.push(' ')
     out.append(reason(r.status))
-    out.append("\r\nContent-Type: ")
-    match r.kind:
-        case Plain:
-            out.append("text/plain; charset=utf-8")
-        case Json:
-            out.append("application/json")
-        case Html:
-            out.append("text/html; charset=utf-8")
-    out.append("\r\nContent-Length: ")
-    strconv.appendInt(mut out, len(r.body))
+    out.append("\r\n")
+    if not hasNoBody(r.status):
+        out.append("Content-Type: ")
+        out.append(kindText(r.kind))
+        out.append("\r\nContent-Length: ")
+        strconv.appendInt(mut out, len(r.body))
+        out.append("\r\n")
+    appendHeaderLines(mut out, r.headers, len(r.headers))
     if keep:
-        out.append("\r\n\r\n")
+        out.append("\r\n")
     else:
-        out.append("\r\nConnection: close\r\n\r\n")
-    if not bare:
+        out.append("Connection: close\r\n\r\n")
+    if not bare and not hasNoBody(r.status):
         out.append(r.body)
 
 # The log.
@@ -494,13 +709,13 @@ proof readLow(n: int, count: int, more: Bytes):
         assert (lowBytes(n, count) + more)[1:] == lowBytes(n // 256, count - 1) + more
         assert (lowBytes(n, count) + more)[0] == n % 256
 
-proof readStart(s: Bytes, more: Bytes, count: int):
+proof readsPrefix(s: Bytes, more: Bytes, count: int):
     require count <= len(s)
     ensure fromBytes(s + more, count) == fromBytes(s, count)
     decreases count
     if count > 0:
         assert (s + more)[1:] == s[1:] + more
-        readStart(s[1:], more, count - 1)
+        readsPrefix(s[1:], more, count - 1)
 
 proof checksumRange(s: Bytes, start: int, n: int):
     ensure 0 <= checksum(s, start, n) < 2147483647
@@ -558,9 +773,9 @@ proof recordStays(log: Bytes, more: Bytes):
     ensure (log + more)[21:wholeRecord(log).value] == log[21:wholeRecord(log).value]
     ensure fromBytes((log + more)[7:], 7) == fromBytes(log[7:], 7)
     ensure (log + more)[wholeRecord(log).value:] == log[wholeRecord(log).value:] + more
-    readStart(log, more, 7)
-    readStart(log[7:], more, 7)
-    readStart(log[14:], more, 7)
+    readsPrefix(log, more, 7)
+    readsPrefix(log[7:], more, 7)
+    readsPrefix(log[14:], more, 7)
     assert (log + more)[7:] == log[7:] + more
     assert (log + more)[14:] == log[14:] + more
     n = fromBytes(log, 7)
