@@ -29,6 +29,7 @@ func Optimize(f *Func, limits Limits) {
 	b.scatter()
 	b.narrow()
 	b.combine()
+	b.carry()
 	if limits.Loose {
 		b.plain()
 	}
@@ -839,6 +840,70 @@ func (b *builder) combine() {
 				v.Shift = int(a.Imm)
 			}
 		}
+	}
+}
+
+// carry finds the additions of a carry or a borrow, as numbers of many words
+// need them, and puts what asks for one behind the sum that made it.
+func (b *builder) carry() {
+	b.sweep()
+	for _, x := range b.Blocks {
+		at := map[*Value]int{}
+		for i, v := range x.Values {
+			at[v] = i
+			if v.Op != Add || v.Size != 0 {
+				continue
+			}
+			// Of two carries the later one goes into the sum.
+			c, h := v.Args[0], v.Args[1]
+			if k, here := at[h]; h.Op == Ult && here && (c.Op != Ult || k > at[c]) {
+				c, h = h, c
+			}
+			if _, here := at[c]; here && c.Op == Ult && c.uses == 1 && h.Op != Const && c.Args[0].Op != Const && c.Args[1].Op != Const {
+				v.Op, v.Args = AddUlt, []*Value{h, c.Args[0], c.Args[1]}
+			}
+		}
+	}
+	b.sweep()
+	for _, x := range b.Blocks {
+		at, less := map[*Value]int{}, map[[2]*Value]*Value{}
+		var out []*Value
+		for _, v := range x.Values {
+			out = append(out, v)
+			at[v] = len(out) - 1
+			if v.Op == Sub && v.Size == 0 {
+				less[[2]*Value{v.Args[0], v.Args[1]}] = v
+			}
+			if v.Op != AddUlt && (v.Op != Ult || v == x.If) {
+				continue
+			}
+			p, q := v.Args[len(v.Args)-2], v.Args[len(v.Args)-1]
+			from := -1
+			if k, here := at[p]; here && p.Op == Add && p.Size == 0 && (p.Args[0] == q || p.Args[1] == q) {
+				from = k
+			}
+			if d := less[[2]*Value{p, q}]; d != nil {
+				from = at[d]
+			}
+			if from < 0 {
+				continue
+			}
+			ready := true
+			for _, a := range v.Args {
+				if k, here := at[a]; here && k > from {
+					ready = false
+				}
+			}
+			if !ready || out[from].Carries {
+				continue
+			}
+			out = slices.Insert(out[:len(out)-1], from+1, v)
+			for k := from + 1; k < len(out); k++ {
+				at[out[k]] = k
+			}
+			v.Carries, out[from].Carries = true, true
+		}
+		x.Values = out
 	}
 }
 

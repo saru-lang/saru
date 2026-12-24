@@ -86,6 +86,9 @@ func (c *compiler) Compare(v *ir.Value) cond {
 		return map[ir.Op]cond{ir.FLt: mi, ir.FLe: ls, ir.FNaN: vs}[v.Op]
 	}
 	x, y := v.Args[0], v.Args[1]
+	if k, ok := c.carried(v); ok {
+		return k
+	}
 	if v.Op == ir.In {
 		// The bit goes to the top, where it makes a number negative.
 		n := c.In(x, 16)
@@ -111,6 +114,18 @@ func (c *compiler) Compare(v *ir.Value) cond {
 	return map[ir.Op]cond{ir.Eq: eq, ir.Ne: ne, ir.Lt: lt, ir.Le: le, ir.Ult: lo, ir.Ule: ls}[v.Op]
 }
 
+// carried lets the sum just written set the flags, if v asks for its carry.
+func (c *compiler) carried(v *ir.Value) (cond, bool) {
+	if !v.Carries || c.last == nil || c.ends != len(c.code) {
+		return 0, false
+	}
+	c.code[c.ends-1] |= 1 << 29
+	if c.last.Op == ir.Sub {
+		return lo, true
+	}
+	return hs, true
+}
+
 func (c *compiler) cmpNum(r reg, n int) {
 	if n < 0 {
 		c.Cmni(r, -n)
@@ -132,6 +147,9 @@ func (c *compiler) Value(v *ir.Value) {
 		c.Out(v, func(d reg) {
 			run(d, c.In(v.Args[0], 16), c.In(v.Args[1], 17))
 			c.halve(v)
+			if v.Op == ir.Add || v.Op == ir.Sub {
+				c.last, c.ends = v, len(c.code)
+			}
 		})
 	}
 	switch v.Op {
@@ -224,6 +242,16 @@ func (c *compiler) Value(v *ir.Value) {
 				c.Msub(d, n, m, s)
 			}
 			c.halve(v)
+		})
+	case ir.AddUlt:
+		c.Out(v, func(d reg) {
+			k, ok := c.carried(v)
+			if !ok {
+				c.Cmp(c.In(v.Args[1], 16), c.In(v.Args[2], 17))
+				k = lo
+			}
+			n := c.In(v.Args[0], 16)
+			c.emit(0x9A800400 | field(n)<<16 | uint32(k^1)<<12 | field(n)<<5 | field(d)) // cinc
 		})
 	case ir.Ror:
 		c.Out(v, func(d reg) {

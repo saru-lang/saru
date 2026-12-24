@@ -12,6 +12,10 @@ import (
 type compiler struct {
 	*native.Compiler
 	*asm
+	// last is the most recent value whose instruction, which ends at ends, left its
+	// carry or its borrow.
+	last *ir.Value
+	ends int
 }
 
 // Traits describe the processor.
@@ -30,7 +34,7 @@ var Traits = native.Traits{
 // Program compiles a program for an x86-64 processor.
 func Program(prog *core.Program, entry *core.Fn, o native.Options) (*native.Image, error) {
 	return native.Program(prog, entry, o, &Traits, func(n *native.Compiler, _ []*ir.Func) native.Processor {
-		return &compiler{n, &asm{words: n.ExtraAt, labels: map[string]place{}}}
+		return &compiler{Compiler: n, asm: &asm{words: n.ExtraAt, labels: map[string]place{}}}
 	})
 }
 
@@ -117,7 +121,7 @@ func (c *compiler) Beside(v *ir.Value) []*ir.Value {
 	switch v.Op {
 	case ir.Add, ir.Mul, ir.And, ir.Or, ir.Xor, ir.MulAdd:
 		return v.Args[:2]
-	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Flip, ir.Plain:
+	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Flip, ir.Plain, ir.AddUlt:
 		return v.Args[:1]
 	case ir.Select:
 		return v.Args[1:]

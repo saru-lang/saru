@@ -99,6 +99,9 @@ func size(v *ir.Value) flags {
 // set. So they are compared the other way round, as larger ones.
 func (c *compiler) Compare(v *ir.Value) cond {
 	x, y := v.Args[0], v.Args[1%len(v.Args)]
+	if c.carried(v) {
+		return native.Lo
+	}
 	switch v.Op {
 	case ir.FNaN:
 		n := c.float(x, 0)
@@ -137,6 +140,11 @@ func (c *compiler) Compare(v *ir.Value) cond {
 		c.op(wide, cmp, p.reg, c.operand(y, rcx))
 	}
 	return conditions[v.Op]
+}
+
+// carried says that the flags still tell the carry that v asks for.
+func (c *compiler) carried(v *ir.Value) bool {
+	return v.Carries && c.last != nil && c.ends == len(c.code)
 }
 
 // truth leaves in d whether a condition holds.
@@ -225,6 +233,14 @@ func (c *compiler) Value(v *ir.Value) {
 			}
 			c.join(size(v), 0x0FAF, t, x, y)
 			c.join(size(v), add, d, in(t), c.operand(v.Args[2], r11))
+		})
+	case ir.AddUlt:
+		c.out(v, func(d hw) {
+			if !c.carried(v) {
+				c.op(wide, cmp, c.word(v.Args[1], r11), c.operand(v.Args[2], rcx))
+			}
+			c.move(d, c.operand(v.Args[0], d))
+			c.op(wide, 0x83, 2, in(d), 0) // adc
 		})
 	case ir.MulSub:
 		c.out(v, func(d hw) {
@@ -420,6 +436,17 @@ func (c *compiler) sum(v *ir.Value, d hw) {
 		return
 	}
 	x, y := c.operand(v.Args[0], r11), c.operand(v.Args[1], rcx)
+	if v.Carries && (v.Op == ir.Add || v.Op == ir.Sub) {
+		if v.Op == ir.Sub && y.is(d) && !x.is(d) {
+			c.move(r11, x)
+			c.op(w, sub, r11, y)
+			c.move(d, in(r11))
+		} else {
+			c.join(w, op, d, x, y)
+		}
+		c.last, c.ends = v, len(c.code)
+		return
+	}
 	switch {
 	case v.Op == ir.Sub && y.is(d) && !x.is(d):
 		c.op(w, 0xF7, 3, in(d)) // neg

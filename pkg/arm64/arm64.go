@@ -14,6 +14,9 @@ type compiler struct {
 	*asm
 	// pinned lists the constants that vector registers hold all the time.
 	pinned []string
+	// last is the most recent sum or difference, whose instruction ends at ends.
+	last *ir.Value
+	ends int
 }
 
 // v13 to v15 hold floats that have no register while they are used, and those

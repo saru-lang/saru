@@ -44,6 +44,7 @@ const (
 	AddShl  // Args[0] + Args[1] << Imm
 	MulAdd  // Args[0] * Args[1] + Args[2]
 	MulSub  // Args[2] - Args[0] * Args[1]
+	AddUlt  // Args[0], and 1 more if Args[1] is below Args[2], both taken as numbers without a sign
 	Eq
 	Ne
 	Lt
@@ -101,7 +102,7 @@ const (
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
-	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
+	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "addult", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "clear", "ones", "flip", "udiv", "umod", "start", "machine",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain", "round"}
 
@@ -128,6 +129,10 @@ type Value struct {
 	// State marks a value that is a state of memory and takes no register.
 	State bool
 	Block *Block
+	// Carries marks a sum or a difference and the value behind it, an Ult or an
+	// AddUlt, which asks whether the first went beyond 64 bits. Processors tell
+	// so at once.
+	Carries bool
 	// Lane is what a Scan, Map or Fold does with sixteen bytes at once.
 	Lane *Lane
 	// Place is the statement that the value was made for, if there is one.
