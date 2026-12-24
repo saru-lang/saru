@@ -1,0 +1,260 @@
+use std.strconv
+
+const mostMicro = 9007199254740992000  # endOfTime milliseconds in microseconds
+
+impl formatDuration(ms: int) -> Bytes:
+    if ms < 0:
+        if ms < -9223372036854775807:
+            proof:
+                assert lengthText(9223372036854775808) == "2562047788015h12m55.808s"
+            return "-2562047788015h12m55.808s"
+        mut out: Bytes = []
+        out.reserve(26)
+        out.push('-')
+        appendLength(mut out, -ms)
+        proof:
+            assert out == "-" + lengthText(-ms)
+        return out
+    return lengthText(ms)
+
+fn appendLength(mut out: Bytes, ms: int):
+    ensure out == old(out) + lengthText(ms)
+    if ms <= 0:
+        out.append("0s")
+        proof:
+            assert lengthText(ms) == "0s"
+            assert out == old(out) + lengthText(ms)
+        return
+    if ms < second:
+        strconv.appendInt(mut out, ms)
+        out.append("ms")
+        proof:
+            assert out == old(out) + strconv.intText(ms) + "ms"
+            assert lengthText(ms) == strconv.intText(ms) + "ms"
+        return
+    if ms >= hour:
+        strconv.appendInt(mut out, ms // hour)
+        out.push('h')
+        strconv.appendInt(mut out, ms % hour // minute)
+        out.push('m')
+        proof:
+            assert ms >= minute
+            assert out
+                == old(out)
+                    + (strconv.intText(ms // hour) + "h" if ms >= hour else "")
+                    + (strconv.intText(ms % hour // minute) + "m" if ms >= minute else "")
+    elif ms >= minute:
+        strconv.appendInt(mut out, ms % hour // minute)
+        out.push('m')
+        proof:
+            assert out
+                == old(out)
+                    + (strconv.intText(ms // hour) + "h" if ms >= hour else "")
+                    + (strconv.intText(ms % hour // minute) + "m" if ms >= minute else "")
+    else:
+        proof:
+            assert out
+                == old(out)
+                    + (strconv.intText(ms // hour) + "h" if ms >= hour else "")
+                    + (strconv.intText(ms % hour // minute) + "m" if ms >= minute else "")
+    strconv.appendInt(mut out, ms % minute // second)
+    putPart(mut out, ms % second)
+    out.push('s')
+    proof:
+        assert out
+            == old(out)
+                + (strconv.intText(ms // hour) + "h" if ms >= hour else "")
+                + (strconv.intText(ms % hour // minute) + "m" if ms >= minute else "")
+                + strconv.intText(ms % minute // second)
+                + partText(ms % second)
+                + "s"
+        assert lengthText(ms)
+            == (strconv.intText(ms // hour) + "h" if ms >= hour else "")
+                + (strconv.intText(ms % hour // minute) + "m" if ms >= minute else "")
+                + strconv.intText(ms % minute // second)
+                + partText(ms % second)
+                + "s"
+
+fn putPart(mut out: Bytes, ms: int):
+    require 0 <= ms and ms < 1000
+    ensure out == old(out) + partText(ms)
+    if ms % 1000 == 0:
+        proof:
+            assert partText(ms) == ""
+        return
+    out.push('.')
+    if ms % 100 == 0:
+        append1(mut out, ms // 100)
+        proof:
+            assert out == old(out) + "." + padded(ms // 100, 1)
+            assert partText(ms) == "." + padded(ms // 100, 1)
+        return
+    if ms % 10 == 0:
+        append2(mut out, ms // 10)
+        proof:
+            assert out == old(out) + "." + padded(ms // 10, 2)
+            assert partText(ms) == "." + padded(ms // 10, 2)
+        return
+    append3(mut out, ms)
+    proof:
+        assert out == old(out) + "." + padded(ms, 3)
+        assert partText(ms) == "." + padded(ms, 3)
+
+impl lengthText(ms: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(26)
+    appendLength(mut out, ms)
+    proof:
+        assert out == lengthText(ms)
+    return out
+
+impl parseDuration(s: Bytes) -> Option[int]:
+    mut start = 0
+    mut negative = false
+    if len(s) > 0 and (s[0] == '+' or s[0] == '-'):
+        negative = s[0] == '-'
+        start = 1
+    if start >= len(s):
+        return None
+    if start == len(s) - 1 and s[start] == '0':
+        return Some(0)
+    mut pos = start
+    mut total = 0
+    while pos < len(s):
+        invariant start <= pos and pos <= len(s)
+        invariant 0 <= total and total <= mostMicro
+        decreases len(s) - pos
+        j = digitsUntil(s, pos)
+        mut num = 0
+        mut k = pos
+        while k < j:
+            invariant pos <= k and k <= j
+            invariant 0 <= num and num <= mostMicro
+            decreases j - k
+            d = s[k] - '0'
+            proof:
+                assert 0 <= d and d <= 9
+            if num > (mostMicro - 9) // 10:
+                return None
+            proof:
+                assert num * 10 + d <= mostMicro
+            num = num * 10 + d
+            k += 1
+        mut frac = 0
+        mut next = j
+        if j < len(s) and s[j] == '.':
+            fe = digitsUntil(s, j + 1)
+            if j == pos and fe == j + 1:
+                return None
+            mut q = j + 1
+            mut taken = 0
+            while taken < 9:
+                invariant j + 1 <= q and q <= fe
+                invariant 0 <= taken and taken <= 9
+                invariant 0 <= frac and frac < pow10(taken)
+                decreases 9 - taken
+                proof:
+                    pow10UpTo(taken)
+                    pow10Step(taken)
+                if q < fe:
+                    frac = frac * 10 + (s[q] - '0')
+                    q += 1
+                else:
+                    frac = frac * 10
+                taken += 1
+            proof:
+                assert pow10(9) == 1000000000
+            next = fe
+        elif j == pos:
+            return None
+        proof:
+            assert frac < 1000000000
+        if next >= len(s):
+            return None
+        mut unit = 0
+        mut endUnit = next
+        if next + 1 < len(s) and s[next] == 'm' and s[next + 1] == 's':
+            unit = 1000
+            endUnit = next + 2
+        elif s[next] == 'h':
+            unit = 3600000000
+            endUnit = next + 1
+        elif s[next] == 'm':
+            unit = 60000000
+            endUnit = next + 1
+        elif s[next] == 's':
+            unit = 1000000
+            endUnit = next + 1
+        else:
+            return None
+        proof:
+            assert endUnit > pos
+            assert unit == 1000 or unit == 1000000 or unit == 60000000 or unit == 3600000000
+        if num > (mostMicro - total) // unit:
+            return None
+        add = num * unit
+        proof:
+            assert add <= mostMicro - total
+        total += add
+        fracAdd = frac * unit // 1000000000
+        if total > mostMicro - fracAdd:
+            return None
+        total += fracAdd
+        pos = endUnit
+    proof:
+        assert total <= mostMicro
+    ms = total // 1000
+    proof:
+        assert 0 <= ms and ms <= endOfTime
+    if negative:
+        return Some(-ms)
+    return Some(ms)
+
+fn digitsUntil(s: Bytes, i: int) -> end: int:
+    require 0 <= i and i <= len(s)
+    ensure i <= end and end <= len(s)
+    ensure all('0' <= s[k] and s[k] <= '9' for k in range(i, end))
+    ensure end == len(s) or not ('0' <= s[end] and s[end] <= '9')
+    mut j = i
+    while j < len(s) and '0' <= s[j] and s[j] <= '9':
+        invariant i <= j and j <= len(s)
+        invariant all('0' <= s[k] and s[k] <= '9' for k in range(i, j))
+        decreases len(s) - j
+        j += 1
+    return j
+
+proof pow10UpTo(n: int):
+    require 0 <= n and n <= 9
+    ensure pow10(n) <= 1000000000
+    if n <= 8:
+        pow10To8(n)
+    else:
+        assert n == 9
+        assert pow10(9) == 1000000000
+
+proof pow10To8(n: int):
+    require 0 <= n and n <= 8
+    ensure pow10(n) <= 100000000
+    if n == 0:
+        assert pow10(0) == 1
+    elif n == 1:
+        assert pow10(1) == 10
+    elif n == 2:
+        assert pow10(2) == 100
+    elif n == 3:
+        assert pow10(3) == 1000
+    elif n == 4:
+        assert pow10(4) == 10000
+    elif n == 5:
+        assert pow10(5) == 100000
+    elif n == 6:
+        assert pow10(6) == 1000000
+    elif n == 7:
+        assert pow10(7) == 10000000
+    else:
+        assert n == 8
+        assert pow10(8) == 100000000
+
+proof pow10Step(n: int):
+    require n >= 0
+    ensure pow10(n + 1) == 10 * pow10(n)

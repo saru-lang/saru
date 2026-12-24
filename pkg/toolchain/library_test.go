@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -522,6 +523,117 @@ func TestArchivesAreThoseOfGo(t *testing.T) {
 	for i := range whole {
 		if got := run('G', whole[:i]); string(got) != "failed" {
 			t.Errorf("%d bytes of %d give %q", i, len(whole), got)
+		}
+	}
+}
+
+var layouts = []string{"2006-01-02 15:04:05.000 -07:00", "Mon Jan _2 03:04:05PM 2006 -0700", "Monday, 2 January 2006, 3:4:5 pm", "02.01.06 15h04 Z07:00", "2006-002 15h04 Z07:00", "20060102150405.000", "Jan 1 it is"}
+var zones = []string{"Europe/Berlin", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe", "UTC", "Asia/Shanghai"}
+var lengths = []string{"1h15m30.918s", "90m", "-1.5h", "0", "0s", "", "1", "1.5", ".5s", "1.s", "1h-2m", "3ms4h", "+5s", "1d", "s", "-", "1.0009s", "007m"}
+
+// Each line of the output is about one time and one layout, then come the
+// clocks of a zone and lengths of time.
+func TestTimesAreThoseOfGo(t *testing.T) {
+	code := `use std.strconv
+use std.time
+
+fn put(mut out: Bytes, n: int):
+    strconv.appendInt(mut out, n)
+    out.push(' ')
+
+impl f(s: Bytes) -> Bytes:
+    layouts: List[Bytes] = [LAYOUTS]
+    zones: List[Bytes] = [ZONES]
+    lengths: List[Bytes] = [LENGTHS]
+    mut out: Bytes = []
+    for i in range(6000):
+        ms = i % 1000
+        t = (i * 7919 * 1000003) % 7000000000 * 1000 + ms - 3000000000000
+        m = time.moment(t, 0 if i % 5 == 0 else i * 13 % 2800 - 1400)
+        layout = layouts[i % len(layouts)].clone()
+        text = time.format(m, layout)
+        out.append(text)
+        out.append(" = ")
+        match time.parse(text, layout):
+            case Some(back):
+                put(mut out, time.unix(back))
+            case None:
+                out.append("none ")
+        length = time.formatDuration(ms * (i - 3000))
+        out.append(length)
+        out.push('\n')
+    for k in range(len(zones)):
+        match time.zone(zones[k]):
+            case Err(why):
+                out.append("no zone")
+            case Ok(z):
+                for i in range(400):
+                    c = time.changeAt(z, i * 5000000000 + 1)
+                    put(mut out, c.offset)
+        out.push('\n')
+    for k in range(len(lengths)):
+        match time.parseDuration(lengths[k]):
+            case Some(ms):
+                put(mut out, ms)
+            case None:
+                out.append("none")
+        out.push('\n')
+    return out
+`
+	list := func(of []string) string { return `"` + strings.Join(of, `", "`) + `"` }
+	code = strings.NewReplacer("LAYOUTS", list(layouts), "ZONES", list(zones), "LENGTHS", list(lengths)).Replace(code)
+	empty := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := output(t, program(t, code, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for i := range 6000 {
+		ms := int64(i)*7919*1000003%7000000000*1000 + int64(i%1000) - 3000000000000
+		offset := 0
+		if i%5 != 0 {
+			offset = i*13%2800 - 1400
+		}
+		layout := layouts[i%len(layouts)]
+		text := time.UnixMilli(ms).In(time.FixedZone("", offset*60)).Format(layout)
+		back, err := time.Parse(layout, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(layout, "06") { // Go starts at the year 0
+			back = back.AddDate(1970, 0, 0)
+		}
+		q := int64(i%1000) * int64(i-3000)
+		want = append(want, fmt.Sprintf("%s = %d %s", text, back.UnixMilli(), time.Duration(q)*time.Millisecond))
+	}
+	for _, name := range zones {
+		z, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := ""
+		for i := range 400 {
+			_, offset := time.UnixMilli(int64(i)*5000000000 + 1).In(z).Zone()
+			line += fmt.Sprint(offset/60, " ")
+		}
+		want = append(want, line)
+	}
+	for _, s := range lengths {
+		if d, err := time.ParseDuration(s); err != nil {
+			want = append(want, "none")
+		} else {
+			want = append(want, fmt.Sprint(d.Milliseconds(), " "))
+		}
+	}
+	bad := 0
+	for i, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if i >= len(want) || line != want[i] {
+			if bad++; bad < 12 {
+				t.Errorf("line %d is %.300q, not %.300q", i, line, want[min(i, len(want)-1)])
+			}
 		}
 	}
 }

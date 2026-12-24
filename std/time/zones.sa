@@ -1,0 +1,698 @@
+use std.errors
+use std.syscall
+
+const word = 0x10000000000000000
+const half = 0x8000000000000000
+const early = -9223372036854775807
+
+type Step(value: int, next: int)
+
+type RuleStep(value: Rule, next: int)
+
+type Named(next: int, name: Bytes)
+
+type Counts(
+    timecnt: int, typecnt: int, charcnt: int, leapcnt: int, ttisstdcnt: int, ttisgmtcnt: int
+)
+
+type Rule(month: int, week: int, weekday: int, timeMs: int)
+
+type RuleSet(
+    stdOffset: int,
+    dstOffset: int,
+    hasDst: bool,
+    start: Rule,
+    end: Rule,
+    stdName: Bytes,
+    dstName: Bytes
+)
+
+impl utc() -> Zone:
+    return Zone("UTC", [])
+
+impl zone(name: Bytes) -> Result[Zone, errors.Problem]:
+    ensure result is Err or result.value.name == name and isInOrder(result.value)
+    ensure result is Ok or errors.possible(result.why)
+    for k in range(len(name)):
+        if name[k] == 0:
+            return Err(errors.NotFound)
+    if len(name) > 0 and name[0] == '/':
+        return Err(errors.NotFound)
+    mut i = 0
+    while i + 1 < len(name):
+        invariant 0 <= i and i <= len(name)
+        decreases len(name) - i
+        if name[i] == '.' and name[i + 1] == '.':
+            return Err(errors.NotFound)
+        i += 1
+    mut path: Bytes = []
+    path.append("/usr/share/zoneinfo/")
+    path.append(name)
+    match syscall.ended(path):
+        case None:
+            return Err(errors.NotFound)
+        case Some(endedPath):
+            file = syscall.openTo(endedPath, 0, 0)
+            if file < 0:
+                return Err(errors.problem(-file))
+            mut data: Bytes = []
+            length = syscall.length(file)
+            if 0 < length and length < 1099511627776:
+                data.reserve(length + 1)
+            read = syscall.readAll(file, mut data)
+            closed = syscall.close(file)
+            if read < 0:
+                return Err(errors.problem(-read))
+            match zoneOf(data):
+                case None:
+                    return Err(errors.Invalid)
+                case Some(z):
+                    proof:
+                        assert isInOrder(z)
+                    made = Zone(name.clone(), z.changes.clone())
+                    proof:
+                        assert isInOrder(made)
+                    return Ok(made)
+
+fn zoneOf(data: Bytes) -> Option[Zone]:
+    ensure result is None or isInOrder(result.value)
+    first = try readCounts(data, 0)
+    v1size = first.timecnt * 4
+        + first.timecnt
+        + first.typecnt * 6
+        + first.charcnt
+        + first.leapcnt * 8
+        + first.ttisstdcnt
+        + first.ttisgmtcnt
+    proof:
+        assert 0 <= v1size and v1size <= 200000000000
+    second = 44 + v1size
+    proof:
+        assert 0 <= second and second <= 200000000000
+    h = try readCounts(data, second)
+    if h.typecnt <= 0:
+        return None
+    v2start = second + 44
+    v2size = h.timecnt * 8
+        + h.timecnt
+        + h.typecnt * 6
+        + h.charcnt
+        + h.leapcnt * 8
+        + h.ttisstdcnt
+        + h.ttisgmtcnt
+    proof:
+        assert 0 <= v2size and v2size <= 200000000000
+    if v2start > len(data) - v2size:
+        return None
+    dataEnd = v2start + v2size
+    timeStart = v2start
+    typeIdxStart = timeStart + h.timecnt * 8
+    ttStart = typeIdxStart + h.timecnt
+    abbrStart = ttStart + h.typecnt * 6
+    leapStart = abbrStart + h.charcnt
+    stdStart = leapStart + h.leapcnt * 8
+    gmtStart = stdStart + h.ttisstdcnt
+    proof:
+        assert v2start <= timeStart and timeStart <= typeIdxStart and typeIdxStart <= ttStart
+        assert ttStart <= abbrStart and abbrStart <= leapStart and leapStart <= stdStart
+        assert stdStart <= gmtStart and gmtStart <= dataEnd and dataEnd <= len(data)
+        assert timeStart + h.timecnt * 8 <= len(data)
+        assert typeIdxStart + h.timecnt <= len(data)
+        assert ttStart + h.typecnt * 6 <= len(data)
+        assert abbrStart + h.charcnt <= len(data)
+        assert dataEnd == v2start + v2size
+    initType = firstNonDst(data, ttStart, h.typecnt)
+    initInfo = try readType(data, ttStart, initType, h.typecnt, abbrStart, h.charcnt)
+    mut changes: List[Change] = []
+    changes.push(Change(early, initInfo.offset, initInfo.short.clone()))
+    proof:
+        assert isInOrder(Zone("", changes))
+    mut i = 0
+    while i < h.timecnt:
+        invariant 0 <= i and i <= h.timecnt
+        invariant isInOrder(Zone("", changes))
+        decreases h.timecnt - i
+        proof:
+            assert timeStart + i * 8 + 8 <= len(data)
+            assert typeIdxStart + i < len(data)
+        sec = try readS64(data, timeStart + i * 8)
+        if sec < -9223372036854775 or sec > 9223372036854775:
+            return None
+        proof:
+            assert -9223372036854775808 <= sec * 1000 and sec * 1000 <= 9223372036854775807
+        at = sec * 1000
+        idx = try readU8(data, typeIdxStart + i)
+        info = try readType(data, ttStart, idx, h.typecnt, abbrStart, h.charcnt)
+        c = Change(at, info.offset, info.short.clone())
+        added = addOrdered(mut changes, c)
+        if not added:
+            return None
+        i += 1
+    if dataEnd + 1 >= len(data) or data[dataEnd] != '\n' or data[len(data) - 1] != '\n':
+        return None
+    ruleText = data[dataEnd + 1:len(data) - 1]
+    if len(ruleText) > 0:
+        rules = try parseRules(ruleText)
+        if rules.hasDst:
+            mut year = 1970
+            while year <= 2100:
+                invariant 1970 <= year and year <= 2101
+                invariant isInOrder(Zone("", changes))
+                decreases 2101 - year
+                startAt = ruleTime(rules.start, year, rules.stdOffset)
+                endAt = ruleTime(rules.end, year, rules.dstOffset)
+                proof:
+                    assert -1440 < rules.dstOffset and rules.dstOffset < 1440
+                    assert -1440 < rules.stdOffset and rules.stdOffset < 1440
+                if startAt < endAt:
+                    c1 = Change(startAt, rules.dstOffset, rules.dstName.clone())
+                    c2 = Change(endAt, rules.stdOffset, rules.stdName.clone())
+                    added1 = addOrdered(mut changes, c1)
+                    added2 = addOrdered(mut changes, c2)
+                else:
+                    c1 = Change(endAt, rules.stdOffset, rules.stdName.clone())
+                    c2 = Change(startAt, rules.dstOffset, rules.dstName.clone())
+                    added1 = addOrdered(mut changes, c1)
+                    added2 = addOrdered(mut changes, c2)
+                year += 1
+    proof:
+        assert isInOrder(Zone("", changes))
+    return Some(Zone("", changes))
+
+fn readCounts(data: Bytes, at: int) -> Option[Counts]:
+    require 0 <= at
+    ensure result is None or 0 <= result.value.timecnt and result.value.timecnt < 0x100000000
+    ensure result is None or 0 <= result.value.typecnt and result.value.typecnt < 0x100000000
+    ensure result is None or 0 <= result.value.charcnt and result.value.charcnt < 0x100000000
+    ensure result is None or 0 <= result.value.leapcnt and result.value.leapcnt < 0x100000000
+    ensure result is None or 0 <= result.value.ttisstdcnt and result.value.ttisstdcnt < 0x100000000
+    ensure result is None or 0 <= result.value.ttisgmtcnt and result.value.ttisgmtcnt < 0x100000000
+    if at > len(data) - 44:
+        return None
+    if data[at:at + 4] != "TZif":
+        return None
+    version = data[at + 4]
+    if version < '2' or version > '4':
+        return None
+    g = try readU32(data, at + 20)
+    s = try readU32(data, at + 24)
+    l = try readU32(data, at + 28)
+    t = try readU32(data, at + 32)
+    k = try readU32(data, at + 36)
+    c = try readU32(data, at + 40)
+    return Some(Counts(t, k, c, l, s, g))
+
+fn readU32(data: Bytes, at: int) -> Option[int]:
+    ensure result is None or 0 <= result.value and result.value < 0x100000000
+    if at < 0 or at > len(data) - 4:
+        return None
+    a = data[at]
+    b = data[at + 1]
+    c = data[at + 2]
+    d = data[at + 3]
+    proof:
+        assert 0 <= a and a <= 255 and 0 <= b and b <= 255
+        assert 0 <= c and c <= 255 and 0 <= d and d <= 255
+        assert a * 0x1000000 + b * 0x10000 + c * 256 + d < 0x100000000
+    return Some(a * 0x1000000 + b * 0x10000 + c * 256 + d)
+
+fn firstNonDst(data: Bytes, ttStart: int, typecnt: int) -> int:
+    require 0 < typecnt and 0 <= ttStart and ttStart + typecnt * 6 <= len(data)
+    mut chosen = 0
+    for i in range(typecnt):
+        invariant 0 <= i and i <= typecnt
+        invariant 0 <= chosen and chosen < typecnt
+        pos = ttStart + i * 6 + 4
+        proof:
+            assert pos < len(data)
+        if data[pos] == 0:
+            chosen = i
+            break
+    proof:
+        assert 0 <= chosen and chosen < typecnt
+    return chosen
+
+fn readType(
+    data: Bytes, ttStart: int, typeIndex: int, typecnt: int, abbrStart: int, charcnt: int
+) -> Option[Change]:
+    require 0 <= ttStart and 0 <= abbrStart and 0 <= typecnt and 0 <= charcnt
+    require ttStart + typecnt * 6 <= len(data) and abbrStart + charcnt <= len(data)
+    if typeIndex < 0 or typeIndex >= typecnt:
+        return None
+    pos = ttStart + typeIndex * 6
+    proof:
+        assert pos >= 0 and pos + 6 <= ttStart + typecnt * 6
+    sec = try readS32(data, pos)
+    desig = try readU8(data, pos + 5)
+    if desig >= charcnt:
+        return None
+    short = try shortName(data, abbrStart + desig, abbrStart + charcnt)
+    minutes = try minutesOf(sec)
+    return Some(Change(0, minutes, short))
+
+fn readS32(data: Bytes, at: int) -> Option[int]:
+    ensure result is None or -0x80000000 <= result.value and result.value < 0x80000000
+    u = try readU32(data, at)
+    if u >= 0x80000000:
+        return Some(u - 0x100000000)
+    return Some(u)
+
+fn shortName(data: Bytes, start: int, end: int) -> Option[Bytes]:
+    require 0 <= start and start <= end and end <= len(data)
+    ensure result is None or len(result.value) <= end - start
+    mut out: Bytes = []
+    mut i = start
+    while i < end:
+        invariant start <= i and i <= end
+        invariant len(out) == i - start
+        decreases end - i
+        b = data[i]
+        if b == 0:
+            return Some(out)
+        out.push(b)
+        i += 1
+    return None
+
+fn minutesOf(sec: int) -> Option[int]:
+    require -0x80000000 <= sec and sec <= 0x7fffffff
+    ensure result is None or -1440 < result.value and result.value < 1440
+    mut size = sec
+    mut negative = false
+    if sec < 0:
+        size = -sec
+        negative = true
+    size = (size + 30) // 60
+    if size >= 1440:
+        return None
+    if negative:
+        return Some(-size)
+    return Some(size)
+
+fn readS64(data: Bytes, at: int) -> Option[int]:
+    if at < 0 or at > len(data) - 8:
+        return None
+    a: u64 = data[at]
+    b: u64 = data[at + 1]
+    c: u64 = data[at + 2]
+    d: u64 = data[at + 3]
+    e: u64 = data[at + 4]
+    f: u64 = data[at + 5]
+    g: u64 = data[at + 6]
+    h: u64 = data[at + 7]
+    v: u64 = (
+        a * 0x100000000000000
+            + b * 0x1000000000000
+            + c * 0x10000000000
+            + d * 0x100000000
+            + e * 0x1000000
+            + f * 0x10000
+            + g * 0x100
+            + h
+    )
+        % word
+    return Some(signed64(v))
+
+fn signed64(u: u64) -> int:
+    low = u % half
+    l: int = low
+    if u < half:
+        return l
+    return l - 9223372036854775807 - 1
+
+fn readU8(data: Bytes, at: int) -> Option[int]:
+    ensure result is None or 0 <= result.value and result.value < 256
+    if at < 0 or at >= len(data):
+        return None
+    return Some(data[at])
+
+fn addOrdered(mut changes: List[Change], c: Change) -> bool:
+    require isInOrder(Zone("", changes))
+    ensure isInOrder(Zone("", changes))
+    if len(changes) > 0 and changes[len(changes) - 1].at >= c.at:
+        return false
+    proof:
+        before = changes
+    changes.push(c.clone())
+    proof:
+        assert changes == before + [c]
+        orderedAppend(before, c)
+    return true
+
+proof orderedAppend(changes: List[Change], c: Change):
+    require isInOrder(Zone("", changes))
+    require len(changes) == 0 or changes[len(changes) - 1].at < c.at
+    ensure isInOrder(Zone("", changes + [c]))
+    assert all(
+        (changes + [c])[i - 1].at < (changes + [c])[i].at for i in range(1, len(changes) + 1)
+    ):
+        if i < len(changes):
+            assert changes[i - 1].at < changes[i].at
+        else:
+            assert i == len(changes)
+            assert (changes + [c])[i - 1] == changes[len(changes) - 1]
+            assert (changes + [c])[i] == c
+
+fn parseRules(text: Bytes) -> Option[RuleSet]:
+    require len(text) > 0
+    ensure result is None or -1440 < result.value.stdOffset and result.value.stdOffset < 1440
+    ensure result is None
+        or not result.value.hasDst
+        or -1440 < result.value.dstOffset and result.value.dstOffset < 1440
+    ensure result is None
+        or not result.value.hasDst
+        or 1 <= result.value.start.month and result.value.start.month <= 12
+    ensure result is None
+        or not result.value.hasDst
+        or 1 <= result.value.end.month and result.value.end.month <= 12
+    ensure result is None
+        or not result.value.hasDst
+        or 1 <= result.value.start.week and result.value.start.week <= 5
+    ensure result is None
+        or not result.value.hasDst
+        or 1 <= result.value.end.week and result.value.end.week <= 5
+    ensure result is None
+        or not result.value.hasDst
+        or 0 <= result.value.start.weekday and result.value.start.weekday <= 6
+    ensure result is None
+        or not result.value.hasDst
+        or 0 <= result.value.end.weekday and result.value.end.weekday <= 6
+    ensure result is None
+        or not result.value.hasDst
+        or 0 <= result.value.start.timeMs and result.value.start.timeMs <= 172800000
+    ensure result is None
+        or not result.value.hasDst
+        or 0 <= result.value.end.timeMs and result.value.end.timeMs <= 172800000
+    std = try parseName(text, 0)
+    stdOff = try parseOffset(text, std.next)
+    mut pos = stdOff.next
+    if pos >= len(text):
+        return Some(
+            RuleSet(
+                stdOff.value,
+                stdOff.value,
+                false,
+                Rule(1, 1, 0, 0),
+                Rule(1, 1, 0, 0),
+                std.name.clone(),
+                ""
+            )
+        )
+    dst = try parseName(text, pos)
+    pos = dst.next
+    mut dstOff = stdOff.value + 60
+    if pos < len(text) and text[pos] != ',':
+        doff = try parseOffset(text, pos)
+        dstOff = doff.value
+        pos = doff.next
+    if pos >= len(text) or text[pos] != ',':
+        return None
+    pos += 1
+    start = try parseRule(text, pos)
+    pos = start.next
+    if pos >= len(text) or text[pos] != ',':
+        return None
+    pos += 1
+    end = try parseRule(text, pos)
+    pos = end.next
+    if pos != len(text):
+        return None
+    if dstOff <= -1440 or dstOff >= 1440:
+        return None
+    return Some(
+        RuleSet(
+            stdOff.value, dstOff, true, start.value, end.value, std.name.clone(), dst.name.clone()
+        )
+    )
+
+fn parseName(text: Bytes, at: int) -> Option[Named]:
+    require 0 <= at and at <= len(text)
+    ensure result is None or 0 <= result.value.next and result.value.next <= len(text)
+    ensure result is None or len(result.value.name) > 0
+    if at >= len(text):
+        return None
+    if text[at] == '<':
+        mut i = at + 1
+        while i < len(text) and text[i] != '>':
+            invariant at + 1 <= i and i <= len(text)
+            decreases len(text) - i
+            i += 1
+        if i >= len(text) or i == at + 1:
+            return None
+        return Some(Named(i + 1, text[at + 1:i].own()))
+    mut i = at
+    while i < len(text)
+            and (('A' <= text[i] and text[i] <= 'Z') or ('a' <= text[i] and text[i] <= 'z')):
+        invariant at <= i and i <= len(text)
+        decreases len(text) - i
+        i += 1
+    if i == at:
+        return None
+    return Some(Named(i, text[at:i].own()))
+
+fn parseOffset(text: Bytes, at: int) -> Option[Step]:
+    require 0 <= at and at <= len(text)
+    ensure result is None or 0 <= result.value.next and result.value.next <= len(text)
+    ensure result is None or -1440 < result.value.value and result.value.value < 1440
+    mut i = at
+    mut sign = 1
+    if i < len(text) and (text[i] == '+' or text[i] == '-'):
+        if text[i] == '-':
+            sign = -1
+        i += 1
+    clock = try readClock(text, i, 167)
+    proof:
+        assert -604799 <= sign * clock.value and sign * clock.value <= 604799
+    total = sign * clock.value
+    off = try minutesOf(total)
+    proof:
+        assert -1440 < off and off < 1440
+        assert -1440 < -off and -off < 1440
+    return Some(Step(-off, clock.next))
+
+fn readClock(text: Bytes, at: int, maxHour: int) -> Option[Step]:
+    require 0 <= at and at <= len(text)
+    require 0 <= maxHour and maxHour <= 167
+    ensure result is None or at < result.value.next and result.value.next <= len(text)
+    ensure result is None or 0 <= result.value.value and result.value.value <= maxHour * 3600 + 3599
+    hs = try readNumber(text, at)
+    hours = hs.value
+    mut i = hs.next
+    mut mins = 0
+    mut secs = 0
+    if i < len(text) and text[i] == ':':
+        i += 1
+        ms = try readNumber(text, i)
+        mins = ms.value
+        i = ms.next
+        if i < len(text) and text[i] == ':':
+            i += 1
+            ss = try readNumber(text, i)
+            secs = ss.value
+            i = ss.next
+    if mins >= 60 or secs >= 60 or hours > maxHour:
+        return None
+    proof:
+        assert 0 <= hours and hours <= maxHour
+        assert 0 <= mins and mins < 60
+        assert 0 <= secs and secs < 60
+        assert hours * 3600 + mins * 60 + secs <= maxHour * 3600 + 59 * 60 + 59
+    return Some(Step(hours * 3600 + mins * 60 + secs, i))
+
+fn readNumber(text: Bytes, at: int) -> Option[Step]:
+    require 0 <= at and at <= len(text)
+    ensure result is None or at < result.value.next and result.value.next <= len(text)
+    ensure result is None or 0 <= result.value.value and result.value.value <= 1009
+    mut i = at
+    mut value = 0
+    while i < len(text) and '0' <= text[i] and text[i] <= '9':
+        invariant at <= i and i <= len(text)
+        invariant 0 <= value and value <= 1009
+        decreases len(text) - i
+        if value > 100:
+            return None
+        proof:
+            assert 0 <= text[i] - '0' and text[i] - '0' <= 9
+            assert value * 10 + (text[i] - '0') <= 1009
+        value = value * 10 + (text[i] - '0')
+        i += 1
+    if i == at:
+        return None
+    return Some(Step(value, i))
+
+fn parseRule(text: Bytes, at: int) -> Option[RuleStep]:
+    require 0 <= at and at <= len(text)
+    ensure result is None or 0 <= result.value.next and result.value.next <= len(text)
+    ensure result is None or 1 <= result.value.value.month and result.value.value.month <= 12
+    ensure result is None or 1 <= result.value.value.week and result.value.value.week <= 5
+    ensure result is None or 0 <= result.value.value.weekday and result.value.value.weekday <= 6
+    ensure result is None
+        or 0 <= result.value.value.timeMs and result.value.value.timeMs <= 172800000
+    if at >= len(text) or text[at] != 'M':
+        return None
+    mut i = at + 1
+    ms = try readNumber(text, i)
+    month = ms.value
+    i = ms.next
+    if i >= len(text) or text[i] != '.':
+        return None
+    i += 1
+    ws = try readNumber(text, i)
+    week = ws.value
+    i = ws.next
+    if i >= len(text) or text[i] != '.':
+        return None
+    i += 1
+    ds = try readNumber(text, i)
+    weekday = ds.value
+    i = ds.next
+    if month < 1 or month > 12 or week < 1 or week > 5 or weekday > 6:
+        return None
+    mut timeMs = 7200000
+    if i < len(text) and text[i] == '/':
+        i += 1
+        clock = try readClock(text, i, 47)
+        proof:
+            assert clock.value <= 47 * 3600 + 3599
+            assert clock.value * 1000 <= 172800000
+        timeMs = clock.value * 1000
+        i = clock.next
+    return Some(RuleStep(Rule(month, week, weekday, timeMs), i))
+
+fn ruleTime(rule: Rule, year: int, offset: int) -> int:
+    require 1970 <= year and year <= 2100
+    require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
+    require 0 <= rule.weekday
+        and rule.weekday <= 6
+        and 0 <= rule.timeMs
+        and rule.timeMs <= 172800000
+    require -1440 < offset and offset < 1440
+    d = ruleDate(rule, year)
+    return dayNumber(d) * dayLength + rule.timeMs - offset * 60000
+
+fn ruleDate(rule: Rule, year: int) -> Date:
+    require 1970 <= year and year <= 2100
+    require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
+    require 0 <= rule.weekday and rule.weekday <= 6
+    ensure isDate(result)
+    first = Date(year, rule.month, 1)
+    proof:
+        dayNumberFits(first)
+        assert isDate(first)
+    w = weekday(dayNumber(first))
+    mut day = 1 + (rule.weekday - w + 7) % 7 + (rule.week - 1) * 7
+    if day > monthLength(year, rule.month):
+        day -= 7
+    proof:
+        assert 1 <= day and day <= monthLength(year, rule.month)
+    return Date(year, rule.month, day)
+
+impl local() -> Zone:
+    ensure isInOrder(result)
+    mut target: Bytes = []
+    target.reserve(4096)
+    n = syscall.readLink("/etc/localtime\0", mut target)
+    if n >= 0:
+        match zoneNameOf(target):
+            case Some(name):
+                match zone(name):
+                    case Ok(z):
+                        return z
+                    case Err(why):
+                        pass
+            case None:
+                pass
+    proof:
+        utcInOrder()
+    return utc()
+
+fn zoneNameOf(path: Bytes) -> Option[Bytes]:
+    ensure result is None or len(result.value) > 0
+    marker = "zoneinfo/"
+    mut best = -1
+    mut i = 0
+    while i + len(marker) <= len(path):
+        invariant 0 <= i and i <= len(path)
+        invariant best == -1 or 0 <= best and best + len(marker) <= len(path)
+        decreases len(path) - i
+        if path[i:i + len(marker)] == marker:
+            best = i
+        i += 1
+    if best < 0:
+        return None
+    start = best + len(marker)
+    if start >= len(path):
+        return None
+    return Some(path[start:].own())
+
+proof utcInOrder():
+    ensure isInOrder(Zone("UTC", []))
+    z = Zone("UTC", [])
+    assert all(z.changes[i - 1].at < z.changes[i].at for i in range(1, len(z.changes)))
+
+impl changeAt(z: Zone, t: int) -> Change:
+    mut lo = 0
+    mut hi = len(z.changes)
+    while lo < hi:
+        invariant 0 <= lo and lo <= hi and hi <= len(z.changes)
+        invariant all(z.changes[i].at <= t for i in range(lo))
+        invariant all(z.changes[i].at > t for i in range(hi, len(z.changes)))
+        invariant lastChange(z.changes, t, len(z.changes)) == lastChange(z.changes, t, hi)
+        decreases hi - lo
+        mid = lo + (hi - lo) // 2
+        proof:
+            assert lo <= mid and mid < hi
+        if z.changes[mid].at <= t:
+            proof:
+                assert all(z.changes[i].at <= t for i in range(mid + 1)):
+                    if i < lo:
+                        pass
+                    else:
+                        sortedLe(z.changes, i, mid)
+                        assert z.changes[i].at <= z.changes[mid].at
+            lo = mid + 1
+        else:
+            proof:
+                assert all(z.changes[i].at > t for i in range(mid, len(z.changes))):
+                    if i < hi:
+                        sortedLe(z.changes, mid, i)
+                        assert z.changes[mid].at <= z.changes[i].at
+                lastChangeSkip(z.changes, t, mid, hi)
+                assert lastChange(z.changes, t, hi) == lastChange(z.changes, t, mid)
+            hi = mid
+    proof:
+        assert lo == hi
+        assert lastChange(z.changes, t, len(z.changes)) == lastChange(z.changes, t, lo)
+    if lo == 0:
+        proof:
+            assert lastChange(z.changes, t, 0) == Change(0, 0, "UTC")
+        return Change(0, 0, "UTC")
+    proof:
+        assert z.changes[lo - 1].at <= t
+        assert lastChange(z.changes, t, lo) == z.changes[lo - 1]
+    return z.changes[lo - 1].clone()
+
+proof sortedLe(changes: List[Change], i: int, j: int):
+    require isInOrder(Zone("", changes))
+    require 0 <= i and i <= j and j < len(changes)
+    ensure changes[i].at <= changes[j].at
+    decreases j - i
+    if i == j:
+        pass
+    else:
+        assert changes[j - 1].at < changes[j].at
+        sortedLe(changes, i, j - 1)
+
+proof lastChangeSkip(changes: List[Change], t: int, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(changes)
+    require all(changes[i].at > t for i in range(a, b))
+    decreases b - a
+    ensure lastChange(changes, t, b) == lastChange(changes, t, a)
+    if b <= a:
+        pass
+    else:
+        assert changes[b - 1].at > t
+        assert lastChange(changes, t, b) == lastChange(changes, t, b - 1)
+        lastChangeSkip(changes, t, a, b - 1)
+
+impl ticks() -> int:
+    return syscall.ticks()
