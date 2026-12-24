@@ -1310,6 +1310,10 @@ func (p *parser) stmt() []*core.Stmt {
 			break
 		}
 	}
+	switch s.Kind {
+	case core.If, core.Match, core.While, core.Return, core.Break:
+		s.Ghost = p.ghost
+	}
 	return one
 }
 

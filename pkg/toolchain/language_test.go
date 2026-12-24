@@ -57,3 +57,62 @@ fn count(inbox: Receiver[int]) -> int:
 		}
 	}
 }
+
+// TestCasesOfAProof has the cases that a proof within code tells apart: they
+// speak of whole numbers without bound and of functions that never run, so the
+// program could not even be built if they were part of it.
+func TestCasesOfAProof(t *testing.T) {
+	const spec = `
+const big = 0xffffffffffffffffffffffff
+
+fn far(k: int) -> bool:
+    return k > big
+
+fn twice(k: int) -> int:
+    require 0 <= k < 1000
+    ensure result == 2 * k
+
+fn answer() -> int:
+    ensure result == 42
+
+fn wrong(k: int) -> int:
+    ensure result == 1
+`
+	const code = `
+impl twice(k: int) -> int:
+    proof:
+        if far(k):
+            assert k > 1000
+        elif k < big * big:
+            assert 2 * k == k + k
+        match Some(k):
+            case Some(n):
+                assert n == k
+            case None:
+                pass
+    return k + k
+
+impl answer() -> int:
+    return twice(21)
+`
+	const one = `
+impl wrong(k: int) -> int:
+    return 1
+`
+	if d := check(t, map[string]string{"spec.sa": spec, "a.sa": code + one}).Diagnostics; len(d) != 0 {
+		t.Fatalf("%s: %s", d[0].Message, d[0].Goal)
+	}
+	program(t, code+one, spec, "answer")
+	for body, want := range map[string]string{
+		"    proof:\n        return 1\n    return 2\n":                                              "cannot return",
+		"    proof:\n        if k > 3:\n            return 1\n    return 2\n":                          "cannot return",
+		"    proof:\n        while k > 3:\n            decreases k\n            pass\n    return 1\n": "a proof holds only",
+		"    proof:\n        if k > 3:\n            assert k > 4\n    return 1\n":                      "assertion",
+		"    proof:\n        if k > 3:\n            assert k > 2\n    return 2\n":                      "",
+	} {
+		d := check(t, map[string]string{"spec.sa": spec, "a.sa": code + "\nimpl wrong(k: int) -> int:\n" + body}).Diagnostics
+		if len(d) == 0 || !strings.Contains(d[0].Message, want) {
+			t.Errorf("%s: %+v", body, d)
+		}
+	}
+}

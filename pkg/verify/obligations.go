@@ -397,6 +397,17 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	}
 	s := b[0]
 	rest := func(st *state) { g.block(b[1:], st, then) }
+	if s.Ghost && !g.ghost && (s.Kind == core.If || s.Kind == core.Match) {
+		// Only the statement belongs to the proof, not what comes after it.
+		g.ghost = true
+		defer func() { g.ghost = false }()
+		code := rest
+		rest = func(st *state) {
+			g.ghost = false
+			code(st)
+			g.ghost = true
+		}
+	}
 	switch s.Kind {
 	case core.Free:
 		rest(st)
