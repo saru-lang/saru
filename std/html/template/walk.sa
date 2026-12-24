@@ -1,0 +1,302 @@
+use std.encoding.json
+use std.text.template
+
+# One node as it is to be, and the place after it.
+type Done(node: template.Node, place: Place)
+
+impl guard(take ts: List[template.Template]) -> Result[Pages, Problem]:
+    proof:
+        given = ts
+    mut out = ts
+    for i in range(len(out)):
+        invariant len(out) == len(ts) and out[i:] == given[i:]
+        invariant guardedFirst(given, i) == Ok(out[:i])
+        proof:
+            done = out[:i]
+        assert out[i:][0] == given[i:][0]
+        assert all(out[k] == given[k] for k in range(i + 1, len(out))):
+            assert out[i:][k - i] == given[i:][k - i]
+        t = out[i].replace(template.Template([], []))
+        assert t == given[i]
+        match take t:
+            case template.Template(name, body):
+                match walk(name, body, Plain, Plain):
+                    case Ok(w):
+                        match take w:
+                            case Walked(nodes, place):
+                                if not (place is Plain):
+                                    proof:
+                                        templatesFail(given, i + 1, len(ts))
+                                    return Err(Unclear(name))
+                                out[i] = template.Template(name, nodes)
+                                assert out[:i + 1] == done + [out[i]]
+                                assert out[i + 1:] == given[i + 1:]
+                    case Err(why):
+                        proof:
+                            templatesFail(given, i + 1, len(ts))
+                        return Err(why)
+    assert out[:len(out)] == out
+    return Ok(Pages(out))
+
+impl read(name: Bytes, s: Bytes) -> Result[Pages, Problem]:
+    match take template.read(name, s):
+        case Ok(ts):
+            return guard(ts)
+        case Err(why):
+            return Err(Syntax(why.at))
+
+impl run(pages: Pages, name: Bytes, data: json.Value) -> Result[Bytes, template.Problem]:
+    return template.run(pages.templates, name, data)
+
+proof noTags(e: template.Expression):
+    pass
+
+proof templatesFail(ts: List[template.Template], i: int, n: int):
+    require 0 < i <= n <= len(ts) and guardedFirst(ts, i) is Err
+    ensure guardedFirst(ts, n) == guardedFirst(ts, i)
+    decreases n - i
+    if i < n:
+        templatesFail(ts, i, n - 1)
+
+proof nodesFail(name: Bytes, nodes: List[template.Node], i: int, n: int, p: Place, loop: Place):
+    require 0 < i <= n <= len(nodes) and walked(name, nodes, i, p, loop) is Err
+    ensure walked(name, nodes, n, p, loop) == walked(name, nodes, i, p, loop)
+    decreases n - i
+    if i < n:
+        nodesFail(name, nodes, i, n - 1, p, loop)
+
+fn walk(
+    name: Bytes, take nodes: List[template.Node], take p: Place, loop: Place
+) -> r: Result[Walked, Problem]:
+    ensure r == walked(name, nodes, len(nodes), p, loop)
+    decreases size(nodes), 1
+    proof:
+        given = nodes
+        start = p
+    mut out = nodes
+    mut place = p
+    for i in range(len(out)):
+        invariant len(out) == len(given) and out[i:] == given[i:]
+        invariant walked(name, given, i, start, loop) == Ok(Walked(out[:i], place))
+        proof:
+            done = out[:i]
+        assert out[i:][0] == given[i:][0]
+        assert all(out[k] == given[k] for k in range(i + 1, len(out))):
+            assert out[i:][k - i] == given[i:][k - i]
+        node = out[i].replace(template.Break)
+        assert node == given[i]
+        here = place.replace(Plain)
+        match walkOne(name, node, here, loop):
+            case Ok(d):
+                match take d:
+                    case Done(made, after):
+                        out[i] = made
+                        place = after
+                        assert out[:i + 1] == done + [out[i]]
+                        assert out[i + 1:] == given[i + 1:]
+            case Err(why):
+                proof:
+                    nodesFail(name, given, i + 1, len(given), start, loop)
+                return Err(why)
+    assert out[:len(out)] == out
+    return Ok(Walked(out, place))
+
+fn walkOne(
+    name: Bytes, take node: template.Node, take p: Place, loop: Place
+) -> r: Result[Done, Problem]:
+    ensure r is Err and one(name, node, p, loop) == Err(r.why)
+        or r is Ok and one(name, node, p, loop) == Ok(Walked([r.value.node], r.value.place))
+    decreases size(node), 0
+    proof:
+        whole = node
+        entry = p
+    match take node:
+        case template.Text(value):
+            mut place = p
+            for i in range(len(value)):
+                invariant place == afterText(p, value, i)
+                before = place.replace(Plain)
+                place = advance(before, value[i])
+            assert whole == template.Text(value)
+            assert one(name, whole, entry, loop) == Ok(Walked([whole], place))
+            return Ok(Done(template.Text(value), place))
+        case template.Show(value):
+            match shownIn(p, value):
+                case Some(e):
+                    after = try settled(name, p)
+                    return Ok(Done(template.Show(e), after))
+                case None:
+                    return Err(Unsafe(name.clone()))
+        case template.If(var, test, then, otherwise):
+            a = try walk(name, then, p.clone(), loop)
+            b = try walk(name, otherwise, p, loop)
+            match take a:
+                case Walked(yes, first):
+                    match take b:
+                        case Walked(no, second):
+                            place = try join(name, first, second)
+                            return Ok(Done(template.If(var, test, yes, no), place))
+        case template.With(var, value, then, otherwise):
+            a = try walk(name, then, p.clone(), loop)
+            b = try walk(name, otherwise, p, loop)
+            match take a:
+                case Walked(yes, first):
+                    match take b:
+                        case Walked(no, second):
+                            place = try join(name, first, second)
+                            return Ok(Done(template.With(var, value, yes, no), place))
+        case template.Range(index, item, over, body, otherwise):
+            from = try settled(name, p.clone())
+            a = try walk(name, body, from.clone(), from)
+            b = try walk(name, otherwise, p, loop)
+            match take a:
+                case Walked(yes, first):
+                    match take b:
+                        case Walked(no, second):
+                            once = try join(name, first, from)
+                            place = try join(name, once, second)
+                            return Ok(Done(template.Range(index, item, over, yes, no), place))
+        case template.Use(used, value):
+            if not (p is Plain):
+                return Err(Unsafe(name.clone()))
+            assert whole == template.Use(used, value)
+            assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
+            return Ok(Done(template.Use(used, value), p))
+        case template.Break:
+            _ = try join(name, p.clone(), loop.clone())
+            assert whole == template.Break
+            assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
+            return Ok(Done(template.Break, p))
+        case template.Continue:
+            _ = try join(name, p.clone(), loop.clone())
+            assert whole == template.Continue
+            assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
+            return Ok(Done(template.Continue, p))
+        case template.Declare(var, value):
+            assert whole == template.Declare(var, value)
+            assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
+            return Ok(Done(template.Declare(var, value), p))
+        case template.Assign(var, value):
+            assert whole == template.Assign(var, value)
+            assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
+            return Ok(Done(template.Assign(var, value), p))
+
+fn wrapped(with: Bytes, take e: template.Expression) -> r: template.Expression:
+    ensure r == call(with, e)
+    mut arguments: List[template.Expression] = []
+    proof:
+        inner = e
+    arguments.push(e)
+    assert arguments == [inner]
+    return template.Call(with.clone(), arguments)
+
+fn shownIn(p: Place, take e: template.Expression) -> r: Option[template.Expression]:
+    ensure r == guarded(p, e)
+    match p:
+        case Plain:
+            if calls(e, "html") or calls(e, "trusted"):
+                return Some(e)
+            return Some(wrapped("html", e))
+        case Value(_, name, _, start):
+            if coded(name):
+                return None
+            if linked(name):
+                if start is Harmful:
+                    return None
+                if start is Empty:
+                    return Some(wrapped("html", wrapped("link", e)))
+                return Some(wrapped("urlquery", e))
+            if calls(e, "html"):
+                return Some(e)
+            return Some(wrapped("html", e))
+        case Raw(tag, _, script):
+            if tag == "title" or tag == "textarea":
+                return Some(wrapped("html", e))
+            if tag == "script" and script is Code:
+                if calls(e, "json"):
+                    return Some(e)
+                return Some(wrapped("json", e))
+            return None
+        case _:
+            return None
+
+fn hasLess(s: Bytes) -> r: bool:
+    ensure r == ('<' in s)
+    for i in range(len(s)):
+        invariant not ('<' in s[:i])
+        assert s[:i + 1] == s[:i] + [s[i]]
+        if s[i] == '<':
+            return true
+    assert s[:len(s)] == s
+    return false
+
+fn loosened(take p: Place) -> r: Option[Place]:
+    ensure r == loose(p)
+    match take p:
+        case Value(tag, name, mark, start):
+            if start is Empty or start is Way:
+                return Some(Value(tag, name, mark, uncertain()))
+            return Some(Value(tag, name, mark, start))
+        case Raw(tag, last, script):
+            if hasLess(last):
+                return None
+            return Some(Raw(tag, [], script))
+        case Plain:
+            return Some(Plain)
+        case Tag(name):
+            return Some(Tag(name))
+        case Within(tag):
+            return Some(Within(tag))
+        case Naming(tag, name):
+            return Some(Naming(tag, name))
+        case Named(tag, name):
+            return Some(Named(tag, name))
+        case Before(tag, name):
+            return Some(Before(tag, name))
+        case Bare(tag):
+            return Some(Bare(tag))
+        case Comment(dashes):
+            return Some(Comment(dashes))
+
+fn uncertain() -> r: Start:
+    ensure r == unsure()
+    mut name: Bytes = []
+    name.push('%')
+    assert name == "%"
+    return Way(name)
+
+# What may stand there or not.
+fn settled(name: Bytes, take p: Place) -> r: Result[Place, Problem]:
+    ensure r == joined(name, p, p)
+    match loosened(p):
+        case Some(place):
+            return Ok(place)
+        case None:
+            return Err(Unclear(name.clone()))
+
+fn join(name: Bytes, take a: Place, take b: Place) -> r: Result[Place, Problem]:
+    ensure r == joined(name, a, b)
+    proof:
+        second = b
+    match loosened(a):
+        case Some(place):
+            other = loosened(b.clone())
+            if other is Some and other.value == place:
+                return Ok(place)
+            match take place:
+                case Value(tag, attribute, mark, start):
+                    if not (start is Harmful) and startsAs(tag, attribute, mark, b):
+                        return Ok(Value(tag, attribute, mark, uncertain()))
+                    return Err(Unclear(name.clone()))
+                case _:
+                    return Err(Unclear(name.clone()))
+        case None:
+            return Err(Unclear(name.clone()))
+
+fn startsAs(tag: Bytes, attribute: Bytes, mark: int, p: Place) -> r: bool:
+    ensure r == isStartOf(tag, attribute, mark, p)
+    match p:
+        case Value(t, n, m, start):
+            return t == tag and n == attribute and m == mark and not (start is Harmful)
+        case _:
+            return false

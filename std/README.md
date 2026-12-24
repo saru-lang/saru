@@ -67,6 +67,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `fmt` | A text with places that values fill, and columns | |
 | `regexp` | Regular expressions, whose time grows only as fast as the text | |
 | `html` | Text within HTML | |
+| `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script | values in styles, in texts of scripts and in attributes without quotes |
 | `text/template` | Texts with places that values of JSON fill | `printf` |
 | `text/scanner` | The words, numbers, texts and signs of small languages | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
@@ -108,9 +109,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. Text: `html/template`.
-4. What fewer programs need: `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
-5. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+3. What fewer programs need: `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
+4. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
 

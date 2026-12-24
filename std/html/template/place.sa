@@ -1,0 +1,292 @@
+# The states of the spec, moved along byte by byte in the memory that they have.
+
+use std.strings
+
+fn advance(take p: Place, c: int) -> r: Place:
+    require 0 <= c < 256
+    ensure r == step(p, c)
+    match take p:
+        case Plain:
+            return Tag([]) if c == '<' else Plain
+        case Tag(name):
+            return tagged(name, c)
+        case Within(tag):
+            if isSpace(c) or c == '/':
+                return Within(tag)
+            if c == '>':
+                return opening(tag)
+            mut name: Bytes = []
+            name.push(lower(c))
+            assert name == [lower(c)]
+            return Naming(tag, name)
+        case Naming(tag, name):
+            if c == '>':
+                return opening(tag)
+            if isSpace(c):
+                return Named(tag, name)
+            if c == '/':
+                return Within(tag)
+            if c == '=':
+                return Before(tag, name)
+            mut longer = name
+            proof:
+                short = longer
+            longer.push(lower(c))
+            assert longer == short + [lower(c)]
+            return Naming(tag, longer)
+        case Named(tag, name):
+            if c == '>':
+                return opening(tag)
+            if isSpace(c):
+                return Named(tag, name)
+            if c == '/':
+                return Within(tag)
+            if c == '=':
+                return Before(tag, name)
+            mut next: Bytes = []
+            next.push(lower(c))
+            assert next == [lower(c)]
+            return Naming(tag, next)
+        case Before(tag, name):
+            if c == '>':
+                return opening(tag)
+            if isSpace(c):
+                return Before(tag, name)
+            if c == '"' or c == '\'':
+                if linked(name):
+                    return Value(tag, name, c, Empty)
+                return Value(tag, name, c, Any)
+            return Bare(tag)
+        case Value(tag, name, mark, start):
+            if c == mark:
+                return Within(tag)
+            return Value(tag, name, mark, moved(start, c))
+        case Bare(tag):
+            if c == '>':
+                return opening(tag)
+            return Within(tag) if isSpace(c) else Bare(tag)
+        case Comment(dashes):
+            if c == '>' and dashes >= 2:
+                return Plain
+            if c == '-' and dashes < 3:
+                return Comment(dashes + 1 if dashes < 2 else 2)
+            if c == '!' and dashes == 2:
+                return Comment(3)
+            return Comment(1 if c == '-' else 0)
+        case Raw(tag, last, script):
+            return rawStep(tag, last, script, c)
+
+fn tagged(take name: Bytes, c: int) -> r: Place:
+    require 0 <= c < 256
+    ensure r == inTag(name, c)
+    if len(name) == 0:
+        assert name == ""
+        if c == '<':
+            return Tag([])
+        if 'a' <= lower(c) <= 'z' or c == '/' or c == '!' or c == '?':
+            mut first: Bytes = []
+            first.push(lower(c))
+            assert first == [lower(c)]
+            return Tag(first)
+        return Plain
+    if c == '>':
+        return opening(name)
+    if name[0] == '!' or name[0] == '?':
+        if len(name) >= 3:
+            proof:
+                notStart(name, c)
+            return Tag(name)
+        mut longer = name
+        proof:
+            short = longer
+        longer.push(c)
+        assert longer == short + [c]
+        if len(longer) == 3 and longer[0] == '!' and longer[1] == '-' and longer[2] == '-':
+            assert longer == "!--"
+            return Comment(2)
+        proof:
+            if longer == "!--":
+                assert len(longer) == 3
+                assert longer[0] == '!' and longer[1] == '-' and longer[2] == '-'
+        return Tag(longer)
+    if isSpace(c) or c == '/':
+        return Within(name)
+    mut grown = name
+    proof:
+        before = grown
+    grown.push(lower(c))
+    assert grown == before + [lower(c)]
+    return Tag(grown)
+
+proof notStart(name: Bytes, c: int):
+    require len(name) >= 3 and 0 <= c < 256
+    ensure name + [c] != "!--"
+    assert len(name + [c]) >= 4
+
+# Whether the text of an element of this name holds no tags.
+fn holdsText(tag: Bytes) -> r: bool:
+    ensure r == (tag in ["script", "style", "title", "textarea", "iframe", "noembed", "noframes", "xmp", "plaintext"])
+    proof:
+        xs: List[Bytes] = ["script", "style", "title", "textarea", "iframe", "noembed", "noframes", "xmp", "plaintext"]
+        assert xs[0] == "script" and xs[1] == "style" and xs[2] == "title" and xs[3] == "textarea"
+        assert xs[4] == "iframe" and xs[5] == "noembed" and xs[6] == "noframes"
+        assert xs[7] == "xmp" and xs[8] == "plaintext"
+    return tag == "script" or tag == "style" or tag == "title" or tag == "textarea" or tag == "iframe"
+        or tag == "noembed" or tag == "noframes" or tag == "xmp" or tag == "plaintext"
+
+fn opening(take tag: Bytes) -> r: Place:
+    ensure r == opened(tag)
+    if holdsText(tag):
+        return Raw(tag, [], Code)
+    return Plain
+
+fn linked(name: Bytes) -> r: bool:
+    ensure r == isLink(name)
+    proof:
+        xs: List[Bytes] = ["action", "background", "cite", "classid", "codebase", "data", "formaction", "href", "icon", "longdesc", "manifest", "ping", "poster", "profile", "src", "usemap", "xlink:href"]
+        assert xs[0] == "action" and xs[1] == "background" and xs[2] == "cite" and xs[3] == "classid"
+        assert xs[4] == "codebase" and xs[5] == "data" and xs[6] == "formaction" and xs[7] == "href"
+        assert xs[8] == "icon" and xs[9] == "longdesc" and xs[10] == "manifest" and xs[11] == "ping"
+        assert xs[12] == "poster" and xs[13] == "profile" and xs[14] == "src" and xs[15] == "usemap"
+        assert xs[16] == "xlink:href"
+    return name == "action" or name == "background" or name == "cite" or name == "classid"
+        or name == "codebase" or name == "data" or name == "formaction" or name == "href"
+        or name == "icon" or name == "longdesc" or name == "manifest" or name == "ping"
+        or name == "poster" or name == "profile" or name == "src" or name == "usemap"
+        or name == "xlink:href"
+
+fn coded(name: Bytes) -> r: bool:
+    ensure r == isCode(name)
+    proof:
+        xs: List[Bytes] = ["style", "srcdoc", "srcset", "imagesrcset"]
+        assert xs[0] == "style" and xs[1] == "srcdoc" and xs[2] == "srcset" and xs[3] == "imagesrcset"
+        if len(name) >= 2 and name[0] == 'o' and name[1] == 'n':
+            assert name[:2] == "on"
+        if name[:2] == "on":
+            assert len(name[:2]) == 2
+            assert name[0] == 'o' and name[1] == 'n'
+    return len(name) >= 2 and name[0] == 'o' and name[1] == 'n' or name == "style"
+        or name == "srcdoc" or name == "srcset" or name == "imagesrcset"
+
+fn safeWay(name: Bytes) -> r: bool:
+    ensure r == (name in ["http", "https", "mailto", "tel"])
+    proof:
+        xs: List[Bytes] = ["http", "https", "mailto", "tel"]
+        assert xs[0] == "http" and xs[1] == "https" and xs[2] == "mailto" and xs[3] == "tel"
+    return name == "http" or name == "https" or name == "mailto" or name == "tel"
+
+fn moved(take start: Start, c: int) -> r: Start:
+    require 0 <= c < 256
+    ensure r == further(start, c)
+    match take start:
+        case Empty:
+            if c == '/' or c == '?' or c == '#':
+                return Known
+            if c == ':':
+                return Harmful
+            mut name: Bytes = []
+            name.push(lower(c))
+            assert name == [lower(c)]
+            return Way(name)
+        case Way(name):
+            if c == ':':
+                return Known if safeWay(name) else Harmful
+            if c == '/' or c == '?' or c == '#':
+                return Known
+            mut longer = name
+            proof:
+                short = longer
+            longer.push(lower(c))
+            assert longer == short + [lower(c)]
+            return Way(longer)
+        case Known:
+            return Known
+        case Harmful:
+            return Harmful
+        case Any:
+            return Any
+
+# Whether s ends in "</" and the tag.
+fn closes(last: Bytes, tag: Bytes) -> r: bool:
+    ensure r == ends(last, tag)
+    proof:
+        part = "</" + tag
+        assert len(part) == len(tag) + 2
+    if len(last) < 2 or len(tag) > len(last) - 2:
+        return false
+    from = len(last) - len(tag)
+    proof:
+        endsIn(last[from - 2:], tag)
+        assert last[from - 2:][0] == last[from - 2] and last[from - 2:][1] == last[from - 1]
+        assert last[from - 2:][2:] == last[from:]
+    return last[from - 2] == '<' and last[from - 1] == '/' and last[from:] == tag
+
+proof endsIn(rest: Bytes, tag: Bytes):
+    require len(rest) == len(tag) + 2
+    ensure (rest == "</" + tag) == (rest[0] == '<' and rest[1] == '/' and rest[2:] == tag)
+    open: Bytes = "</"
+    assert len(open) == 2 and open[0] == '<' and open[1] == '/'
+    assert (open + tag)[0] == '<' and (open + tag)[1] == '/'
+    assert (open + tag)[2:] == tag
+    if rest[0] == '<' and rest[1] == '/' and rest[2:] == tag:
+        whole = open + tag
+        assert all(rest[k] == whole[k] for k in range(len(rest))):
+            if k >= 2:
+                assert rest[k] == rest[2:][k - 2]
+                assert rest[k] == tag[k - 2]
+                assert whole[k] == whole[2:][k - 2]
+                assert whole[k] == tag[k - 2]
+            elif k == 1:
+                assert rest[k] == '/' and whole[k] == '/'
+            else:
+                assert k == 0
+                assert rest[0] == '<' and whole[0] == '<'
+        assert rest == whole
+
+fn endsComment(s: Bytes) -> r: bool:
+    ensure r == (strings.trimSuffix(s, "<!--") != s)
+    if len(s) < 4:
+        return false
+    n = len(s)
+    proof:
+        rest = s[n - 4:]
+        mark: Bytes = "<!--"
+        assert len(rest) == 4 and len(mark) == 4
+        assert rest[0] == s[n - 4] and rest[1] == s[n - 3] and rest[2] == s[n - 2] and rest[3] == s[n - 1]
+        assert mark[0] == '<' and mark[1] == '!' and mark[2] == '-' and mark[3] == '-'
+        if s[n - 4] == '<' and s[n - 3] == '!' and s[n - 2] == '-' and s[n - 1] == '-':
+            assert rest == mark
+    return s[n - 4] == '<' and s[n - 3] == '!' and s[n - 2] == '-' and s[n - 1] == '-'
+
+fn dropFirst(mut s: Bytes):
+    require len(s) > 0
+    ensure s == old(s)[1:]
+    for i in range(len(s) - 1):
+        invariant len(s) == len(old(s))
+        invariant all(s[k] == old(s)[k + 1] for k in range(i))
+        invariant all(s[k] == old(s)[k] for k in range(i, len(s)))
+        s[i] = s[i + 1]
+    _ = s.pop()
+
+fn rawStep(take tag: Bytes, take last: Bytes, script: Script, c: int) -> r: Place:
+    require 0 <= c < 256
+    ensure r == inRaw(tag, last, script, c)
+    if closes(last, tag) and (isSpace(c) or c == '/' or c == '>'):
+        if c == '>':
+            return Plain
+        mut name: Bytes = []
+        name.push('/')
+        name.append(tag)
+        assert name == "/" + tag
+        return Within(name)
+    mut next = last
+    proof:
+        had = next
+    next.push(lower(c))
+    assert next == had + [lower(c)]
+    mut after = Lost
+    if not (script is Lost or endsComment(next)):
+        after = inScript(script, c)
+    if len(next) > 11:
+        dropFirst(mut next)
+    return Raw(tag, next, after)
