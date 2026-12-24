@@ -3,10 +3,16 @@
 # matter in which order it stands.
 
 # Segments up to this long are sorted by putting in one element after another.
-const short = 8
+const short = 6
 
 impl sort[T: cmp.Ordered](mut xs: List[T]):
     n = len(xs)
+    if isFalling(xs):
+        turnRound(mut xs)
+    if isRising(xs):
+        proof:
+            sortedStays(xs)
+        return
     # Twice as many splits as even ones would take.
     mut splits = 0
     mut left = n
@@ -26,6 +32,59 @@ impl sort[T: cmp.Ordered](mut xs: List[T]):
         return
     proof:
         sortedStays(xs)
+
+fn isFalling[T: cmp.Ordered](xs: List[T]) -> bool:
+    ensure result == falls(xs)
+    for i in range(1, len(xs)):
+        invariant all(xs[k].before(xs[k - 1]) for k in range(1, i))
+        if not xs[i].before(xs[i - 1]):
+            return false
+    return true
+
+# Whether each comes before the one in front of it.
+fn falls[T: cmp.Ordered](xs: List[T]) -> bool:
+    return all(xs[k].before(xs[k - 1]) for k in range(1, len(xs)))
+
+# Turns a falling list into a rising one.
+fn turnRound[T: cmp.Ordered](mut xs: List[T]):
+    require falls(xs)
+    ensure len(xs) == len(old(xs)) and sort(xs) == sort(old(xs)) and rises(xs, 0, len(xs))
+    n = len(xs)
+    proof:
+        was = xs
+    for i in range(n // 2):
+        invariant len(xs) == n and sort(xs) == sort(was)
+        invariant all(
+            xs[k] == (was[n - 1 - k] if k < i or k >= n - i else was[k]) for k in range(n)
+        )
+        proof:
+            sortSwap(xs, i, n - 1 - i)
+        xs.swap(i, n - 1 - i)
+    assert all(xs[k] == was[n - 1 - k] for k in range(n))
+    assert all(not xs[k].before(xs[k - 1]) for k in range(1, n)):
+        assert was[n - k].before(was[n - k - 1])
+        was[n - k].oneWay(was[n - k - 1])
+
+# Whether none from lo to hi comes before the one in front of it.
+fn rises[T: cmp.Ordered](xs: List[T], lo: int, hi: int) -> bool:
+    return all(not xs[k].before(xs[k - 1]) for k in range(lo + 1, hi))
+
+fn isRising[T: cmp.Ordered](xs: List[T]) -> bool:
+    ensure result == rises(xs, 0, len(xs))
+    for i in range(1, len(xs)):
+        invariant rises(xs, 0, i)
+        if xs[i].before(xs[i - 1]):
+            return false
+    return true
+
+proof sortedStays[T: cmp.Ordered](xs: List[T]):
+    require isSorted(xs)
+    ensure sort(xs) == xs
+    sortIsSorted(xs)
+    sortLen(xs)
+    assert all(count(xs, y) == count(sort(xs), y) for y in xs + sort(xs)):
+        sortCount(xs, y)
+    sortedSame(xs, sort(xs))
 
 # Sorts the segment, unless that takes more than so many splits one inside the
 # other, as it does where most of them are uneven. It then gives false.
@@ -108,24 +167,25 @@ fn mixed[T: cmp.Ordered](xs: List[T], ys: List[T], lo: int, hi: int) -> bool:
         and all(xs[k] == ys[k] for k in range(lo))
         and all(xs[k] == ys[k] for k in range(hi, len(xs)))
 
-# Whether none from lo to hi comes before the one in front of it.
-fn rises[T: cmp.Ordered](xs: List[T], lo: int, hi: int) -> bool:
-    return all(not xs[k].before(xs[k - 1]) for k in range(lo + 1, hi))
-
-# Puts x in its place among those before it.
+# Puts what stands at a place among those before it. It is compared with all of
+# them, also past its place, so no processor can guess the end wrong.
 fn settle[T: cmp.Ordered](mut xs: List[T], lo: int, at: int):
     require 0 <= lo <= at < len(xs) and rises(xs, lo, at)
     ensure mixed(xs, old(xs), lo, at + 1) and rises(xs, lo, at + 1)
     mut i = at
-    while i > lo and xs[i].before(xs[i - 1]):
+    while i > lo:
         invariant lo <= i <= at and mixed(xs, old(xs), lo, at + 1)
         invariant rises(xs, lo, i) and rises(xs, i, at + 1)
         invariant i == at or i == lo or not xs[i + 1].before(xs[i - 1])
         decreases i
+        less = xs[i].before(xs[i - 1])
+        to = i - 1 if less else i
         proof:
-            sortSwap(xs, i, i - 1)
+            sortSwap(xs, i, to)
             xs[i].oneWay(xs[i - 1])
-        xs.swap(i, i - 1)
+            if not less and i - 1 > lo:
+                follows(xs[i - 2], xs[i - 1], xs[i])
+        xs.swap(i, to)
         i -= 1
 
 proof mixedFits[T: cmp.Ordered](xs: List[T], ys: List[T], lo: int, hi: int):
@@ -237,12 +297,3 @@ fn split[T: cmp.Ordered](mut xs: List[T], p: T, lo: int, hi: int) -> int:
         if less:
             at += 1
     return at
-
-proof sortedStays[T: cmp.Ordered](xs: List[T]):
-    require isSorted(xs)
-    ensure sort(xs) == xs
-    sortIsSorted(xs)
-    sortLen(xs)
-    assert all(count(xs, y) == count(sort(xs), y) for y in xs + sort(xs)):
-        sortCount(xs, y)
-    sortedSame(xs, sort(xs))

@@ -4,12 +4,10 @@
 #include <queue>
 
 struct Road { uint32_t to, length; };
-struct Stop {
-  int64_t far, place;
-  // Compared as one number, which takes no branch that could be guessed wrong.
-  unsigned __int128 rank() const { return static_cast<unsigned __int128>(far) << 64 | place; }
-  bool operator>(const Stop &b) const { return rank() > b.rank(); }
-};
+// A place and how far it is, in one number, the nearest smallest. To compare two
+// takes no branch that could be guessed wrong.
+using Stop = uint64_t;
+constexpr Stop stop(int64_t far, uint32_t place) { return static_cast<Stop>(far) << 24 | place; }
 constexpr int64_t roads = 4, unknown = std::numeric_limits<int64_t>::max();
 
 int main(int, char **argv) {
@@ -24,16 +22,17 @@ int main(int, char **argv) {
   std::vector<int64_t> far(n, unknown);
   far[0] = 0;
   std::priority_queue<Stop, std::vector<Stop>, std::greater<>> queue;
-  queue.push({0, 0});
+  queue.push(stop(0, 0));
   while (!queue.empty()) {
-    Stop stop = queue.top();
+    const Stop first = queue.top();
     queue.pop();
-    if (stop.far != far[stop.place]) continue;
-    for (int64_t k = stop.place * roads; k < stop.place * roads + roads; k++) {
-      int64_t d = stop.far + net[k].length;
+    const int64_t known = first >> 24, place = first & 0xffffff;
+    if (known != far[place]) continue;
+    for (int64_t k = place * roads; k < place * roads + roads; k++) {
+      int64_t d = known + net[k].length;
       if (d < far[net[k].to]) {
         far[net[k].to] = d;
-        queue.push({d, net[k].to});
+        queue.push(stop(d, net[k].to));
       }
     }
   }
