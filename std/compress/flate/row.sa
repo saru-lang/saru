@@ -1,0 +1,561 @@
+use std.math.bits
+
+# Bits in the order in which they are written: those of whole bytes in out, and
+# the lowest count bits of last.
+
+fn bitsOf(s: Bytes, n: int) -> List[int]:
+    decreases n
+    return [] if n <= 0 else bitsOf(s, n - 1) + lsbBits(s[n - 1], 8)
+
+fn row(out: Bytes, last: int, count: int) -> List[int]:
+    return bitsOf(out, len(out)) + lsbBits(last, count)
+
+fn isRow(out: Bytes, last: int, count: int) -> bool:
+    return 0 <= count <= 47 and 0 <= last < bits.two(count) and len(out) <= 0x1000000000000000
+
+proof bitsOfLen(s: Bytes, n: int):
+    require 0 <= n and n <= len(s)
+    ensure len(bitsOf(s, n)) == 8 * n
+    decreases n
+    if n > 0:
+        bitsOfLen(s, n - 1)
+        lsbBitsLen(s[n - 1], 8)
+        assert bitsOf(s, n) == bitsOf(s, n - 1) + lsbBits(s[n - 1], 8)
+
+proof rowLen(out: Bytes, last: int, count: int):
+    require 0 <= count
+    ensure len(row(out, last, count)) == 8 * len(out) + count
+    bitsOfLen(out, len(out))
+    lsbBitsLen(last, count)
+    assert row(out, last, count) == bitsOf(out, len(out)) + lsbBits(last, count)
+    assert len(bitsOf(out, len(out)) + lsbBits(last, count))
+        == len(bitsOf(out, len(out))) + len(lsbBits(last, count))
+
+proof bitsOfPrefix(a: Bytes, b: Bytes, n: int):
+    require 0 <= n and n <= len(a)
+    ensure bitsOf(a + b, n) == bitsOf(a, n)
+    decreases n
+    if n > 0:
+        bitsOfPrefix(a, b, n - 1)
+        concatLeftAt(a, b, n - 1)
+        assert (a + b)[n - 1] == a[n - 1]
+        assert bitsOf(a + b, n) == bitsOf(a + b, n - 1) + lsbBits((a + b)[n - 1], 8)
+        assert bitsOf(a, n) == bitsOf(a, n - 1) + lsbBits(a[n - 1], 8)
+
+proof bitsOfAppend(a: Bytes, b: Bytes, n: int):
+    require 0 <= n and n <= len(b)
+    ensure bitsOf(a + b, len(a) + n) == bitsOf(a, len(a)) + bitsOf(b, n)
+    decreases n
+    if n == 0:
+        bitsOfPrefix(a, b, len(a))
+        catEmptyList(bitsOf(a, len(a)))
+        assert bitsOf(b, 0) == []
+        assert bitsOf(a, len(a)) + [] == bitsOf(a, len(a))
+    else:
+        bitsOfAppend(a, b, n - 1)
+        concatAt(a, b, n - 1)
+        assert (a + b)[len(a) + n - 1] == b[n - 1]
+        assert len(a) + n - 1 == len(a) + (n - 1)
+        assert bitsOf(a + b, len(a) + n)
+            == bitsOf(a + b, len(a) + n - 1) + lsbBits((a + b)[len(a) + n - 1], 8)
+        assert bitsOf(b, n) == bitsOf(b, n - 1) + lsbBits(b[n - 1], 8)
+        catAssoc3(bitsOf(a, len(a)), bitsOf(b, n - 1), lsbBits(b[n - 1], 8))
+
+proof bitsOfAll(a: Bytes, b: Bytes):
+    ensure bitsOf(a + b, len(a) + len(b)) == bitsOf(a, len(a)) + bitsOf(b, len(b))
+    bitsOfAppend(a, b, len(b))
+
+proof modHalf(x: int, k: int):
+    require k > 0 and x >= 0
+    ensure (x % bits.two(k)) // 2 == (x // 2) % bits.two(k - 1)
+    ensure (x % bits.two(k)) % 2 == x % 2
+    h = bits.two(k - 1)
+    q = x // bits.two(k)
+    r = x % bits.two(k)
+    assert bits.two(k) == 2 * h
+    a = x // 2
+    bits.divided(a, h, q, r // 2)
+
+proof divHalf(x: int, k: int):
+    require k > 0 and x >= 0
+    ensure (x // 2) // bits.two(k - 1) == x // bits.two(k)
+    divPowerAdd(x, 1, k - 1)
+
+proof lsbBitsMod(x: int, k: int):
+    require 0 <= x and 0 <= k
+    ensure lsbBits(x, k) == lsbBits(x % bits.two(k), k)
+    decreases k
+    if k > 0:
+        modHalf(x, k)
+        lsbBitsMod(x // 2, k - 1)
+        assert lsbBits(x, k) == [x % 2] + lsbBits(x // 2, k - 1)
+        assert lsbBits(x % bits.two(k), k)
+            == [(x % bits.two(k)) % 2] + lsbBits((x % bits.two(k)) // 2, k - 1)
+        assert (x % bits.two(k)) % 2 == x % 2
+        assert (x % bits.two(k)) // 2 == (x // 2) % bits.two(k - 1)
+
+proof lsbBitsSplit(x: int, n: int, m: int):
+    require 0 <= x and 0 <= n and 0 <= m
+    ensure lsbBits(x, n + m) == lsbBits(x % bits.two(n), n) + lsbBits(x // bits.two(n), m)
+    decreases n
+    if n == 0:
+        assert bits.two(0) == 1
+        assert x % bits.two(0) == 0
+        assert x // bits.two(0) == x
+        assert lsbBits(0, 0) == []
+        assert lsbBits(0, 0) + lsbBits(x, m) == lsbBits(x, m)
+        assert n + m == m
+    else:
+        assert n + m > 0
+        lsbBitsSplit(x // 2, n - 1, m)
+        modHalf(x, n)
+        divHalf(x, n)
+        lsbBitsMod(x, n)
+        lsbBitsMod(x // 2, n - 1)
+        assert (n - 1) + m == n + m - 1
+        assert lsbBits(x, n + m) == [x % 2] + lsbBits(x // 2, (n - 1) + m)
+        assert lsbBits(x // 2, (n - 1) + m)
+            == lsbBits((x // 2) % bits.two(n - 1), n - 1) + lsbBits((x // 2) // bits.two(n - 1), m)
+        assert lsbBits((x // 2) % bits.two(n - 1), n - 1)
+            == lsbBits(x // 2, n - 1)
+        assert [x % 2] + lsbBits(x // 2, n - 1) == lsbBits(x, n)
+        assert lsbBits(x, n) == lsbBits(x % bits.two(n), n)
+        catAssoc3([x % 2], lsbBits((x // 2) % bits.two(n - 1), n - 1), lsbBits((x // 2) // bits.two(n - 1), m))
+        assert lsbBits(x, n + m)
+            == lsbBits(x % bits.two(n), n) + lsbBits(x // bits.two(n), m)
+
+proof lsbBitsSplit8(x: int, m: int):
+    require 0 <= x and 0 <= m
+    ensure lsbBits(x, 8 + m) == lsbBits(x % 256, 8) + lsbBits(x // 256, m)
+    twoBig()
+    assert bits.two(8) == 256
+    lsbBitsSplit(x, 8, m)
+
+proof lsbBitsAdd(a: int, b: int, n: int, m: int):
+    require 0 <= n and 0 <= m and 0 <= a and a < bits.two(n) and 0 <= b and b < bits.two(m)
+    ensure lsbBits(a + b * bits.two(n), n + m) == lsbBits(a, n) + lsbBits(b, m)
+    lsbBitsSplit(a + b * bits.two(n), n, m)
+    bits.divided(a + b * bits.two(n), bits.two(n), b, a)
+    assert (a + b * bits.two(n)) % bits.two(n) == a
+    assert (a + b * bits.two(n)) // bits.two(n) == b
+
+proof lsbBitsPad(x: int, n: int, m: int):
+    require 0 <= x and 0 <= n and n <= m and x < bits.two(n)
+    ensure lsbBits(x, m) == lsbBits(x, n) + lsbBits(0, m - n)
+    assert n + (m - n) == m
+    lsbBitsSplit(x, n, m - n)
+    bits.divided(x, bits.two(n), 0, x)
+    assert x % bits.two(n) == x and x // bits.two(n) == 0
+
+proof bitsOfBit(s: Bytes, n: int, k: int):
+    require 0 <= n and n <= len(s) and 0 <= k and k < 8 * n
+    require all(0 <= b < 256 for b in s)
+    ensure bitsOf(s, n)[k] == bit(s, k)
+    decreases n
+    if n > 0:
+        if k < 8 * (n - 1):
+            bitsOfBit(s, n - 1, k)
+            bitsOfLen(s, n - 1)
+            concatLeftAt(bitsOf(s, n - 1), lsbBits(s[n - 1], 8), k)
+            assert bitsOf(s, n)[k] == bitsOf(s, n - 1)[k]
+        else:
+            j = k - 8 * (n - 1)
+            assert 0 <= j and j < 8
+            assert k == 8 * (n - 1) + j
+            bitsOfLen(s, n - 1)
+            concatAt(bitsOf(s, n - 1), lsbBits(s[n - 1], 8), j)
+            assert bitsOf(s, n)[k] == lsbBits(s[n - 1], 8)[j]
+            assert 0 <= s[n - 1] and s[n - 1] < 256:
+                assert s[n - 1] in s
+            lsbBitsAt(s[n - 1], 8, j)
+            bitOfByte(s, n - 1, j)
+            assert 1 << j == bits.two(j)
+            assert bit(s, k) == s[n - 1] // (1 << j) % 2
+
+# A stream has the bits that were written, wherever they stand in the row.
+proof rowHolds(s: Bytes, before: List[int], piece: List[int], after: List[int]):
+    require row(s, 0, 0) == before + piece + after and all(0 <= b < 256 for b in s)
+    ensure holds(s, len(before), piece)
+    assert row(s, 0, 0) == bitsOf(s, len(s)) + lsbBits(0, 0)
+    assert lsbBits(0, 0) == []
+    catEmptyList(bitsOf(s, len(s)))
+    assert bitsOf(s, len(s)) == before + piece + after
+    bitsOfLen(s, len(s))
+    assert len(before + piece + after) == 8 * len(s)
+    assert len(before) + len(piece) + len(after) == 8 * len(s)
+    catAssoc3(before, piece, after)
+    assert bitsOf(s, len(s)) == before + (piece + after)
+    assert all(bit(s, len(before) + j) == piece[j] for j in range(len(piece))):
+        bitsOfBit(s, len(s), len(before) + j)
+        concatAt(before, piece + after, j)
+        concatLeftAt(piece, after, j)
+        assert bitsOf(s, len(s))[len(before) + j] == (before + (piece + after))[len(before) + j]
+        assert (before + (piece + after))[len(before) + j] == (piece + after)[j]
+        assert (piece + after)[j] == piece[j]
+    assert 0 <= len(before)
+    assert len(before) + len(piece) <= 8 * len(s)
+    assert holds(s, len(before), piece)
+
+proof bitsOfOne(b: int):
+    ensure bitsOf([b], 1) == lsbBits(b, 8)
+    assert bitsOf([b], 1) == bitsOf([b], 0) + lsbBits(b, 8)
+    assert bitsOf([b], 0) == []
+    assert bitsOf([b], 0) + lsbBits(b, 8) == lsbBits(b, 8)
+
+proof bitsOfSix(b0: int, b1: int, b2: int, b3: int, b4: int, b5: int):
+    ensure bitsOf([b0, b1, b2, b3, b4, b5], 6)
+        == ((((lsbBits(b0, 8) + lsbBits(b1, 8)) + lsbBits(b2, 8)) + lsbBits(b3, 8)) + lsbBits(b4, 8)) + lsbBits(b5, 8)
+    bitsOfOne(b0)
+    bitsOfOne(b1)
+    bitsOfOne(b2)
+    bitsOfOne(b3)
+    bitsOfOne(b4)
+    bitsOfOne(b5)
+    assert bitsOf([b0, b1, b2, b3, b4, b5], 1) == lsbBits(b0, 8)
+    assert bitsOf([b0, b1, b2, b3, b4, b5], 2)
+        == bitsOf([b0, b1, b2, b3, b4, b5], 1) + lsbBits(b1, 8)
+    assert bitsOf([b0, b1, b2, b3, b4, b5], 3)
+        == bitsOf([b0, b1, b2, b3, b4, b5], 2) + lsbBits(b2, 8)
+    assert bitsOf([b0, b1, b2, b3, b4, b5], 4)
+        == bitsOf([b0, b1, b2, b3, b4, b5], 3) + lsbBits(b3, 8)
+    assert bitsOf([b0, b1, b2, b3, b4, b5], 5)
+        == bitsOf([b0, b1, b2, b3, b4, b5], 4) + lsbBits(b4, 8)
+    assert bitsOf([b0, b1, b2, b3, b4, b5], 6)
+        == bitsOf([b0, b1, b2, b3, b4, b5], 5) + lsbBits(b5, 8)
+
+fn put(mut out: Bytes, mut last: u64, mut count: int, value: u64, width: int):
+    require isRow(out, last, count) and 0 <= width <= 16 and value < bits.two(width)
+    require len(out) < 0x0fffffffffffff00
+    ensure isRow(out, last, count)
+    ensure row(out, last, count) == row(old(out), old(last), old(count)) + lsbBits(value, width)
+    proof:
+        oldOut = old(out)
+        oldLast = old(last)
+        oldCount = old(count)
+        assert 0 <= oldCount and oldCount <= 47
+        assert 0 <= oldLast and oldLast < bits.two(oldCount)
+        assert len(oldOut) <= 0x1000000000000000
+        assert 0 <= width and width <= 16
+        assert 0 <= value and value < bits.two(width)
+        bits.twoFits(16)
+        bits.twoFits(oldCount)
+        twoBig()
+        bits.twoAdds(1, 62)
+        bits.twoFits(62)
+        bits.twoGrows(oldCount + width, 63)
+        assert oldCount + width <= 63
+        assert bits.two(63) == 2 * bits.two(62)
+        assert bits.two(oldCount + width) <= bits.two(63)
+        assert bits.two(63) <= 0x8000000000000000
+        bits.eitherApart(value, oldLast, oldCount)
+        bits.eitherTurned(oldLast, value * bits.two(oldCount))
+        assert (value << oldCount) == value * bits.two(oldCount)
+        assert (oldLast | value << oldCount) == bits.either(oldLast, value * bits.two(oldCount))
+        assert bits.either(oldLast, value * bits.two(oldCount)) == bits.either(value * bits.two(oldCount), oldLast)
+        assert bits.either(value * bits.two(oldCount), oldLast) == value * bits.two(oldCount) + oldLast
+        assert (oldLast | value << oldCount) == oldLast + value * bits.two(oldCount)
+        combinedBound(oldLast, value, oldCount, width)
+        assert oldLast + value * bits.two(oldCount) < bits.two(oldCount + width)
+        assert (oldLast | value << oldCount) < 0x10000000000000000
+    last = last | value << count
+    count += width
+    proof:
+        assert last == oldLast + value * bits.two(oldCount)
+        assert count == oldCount + width
+        assert 0 <= count and count <= 63
+        assert last < bits.two(count)
+        lsbBitsAdd(oldLast, value, oldCount, width)
+        assert lsbBits(last, count) == lsbBits(oldLast, oldCount) + lsbBits(value, width)
+    if count >= 48:
+        proof:
+            x = last
+            c1 = count
+            assert 48 <= c1 and c1 <= 63
+            assert x < bits.two(c1)
+            assert lsbBits(x, c1) == lsbBits(oldLast, oldCount) + lsbBits(value, width)
+            t0 = x
+        mut t = last
+        b0 = t % 256
+        t = t >> 8
+        proof:
+            t1 = t
+            assert t1 == t0 // 256
+            lsbBitsSplit8(t0, 40)
+            assert b0 == t0 % 256
+            assert lsbBits(t0, 48) == lsbBits(b0, 8) + lsbBits(t1, 40)
+        b1 = t % 256
+        t = t >> 8
+        proof:
+            t2 = t
+            assert t2 == t1 // 256
+            lsbBitsSplit8(t1, 32)
+            assert b1 == t1 % 256
+            assert lsbBits(t1, 40) == lsbBits(b1, 8) + lsbBits(t2, 32)
+        b2 = t % 256
+        t = t >> 8
+        proof:
+            t3 = t
+            assert t3 == t2 // 256
+            lsbBitsSplit8(t2, 24)
+            assert b2 == t2 % 256
+            assert lsbBits(t2, 32) == lsbBits(b2, 8) + lsbBits(t3, 24)
+        b3 = t % 256
+        t = t >> 8
+        proof:
+            t4 = t
+            assert t4 == t3 // 256
+            lsbBitsSplit8(t3, 16)
+            assert b3 == t3 % 256
+            assert lsbBits(t3, 24) == lsbBits(b3, 8) + lsbBits(t4, 16)
+        b4 = t % 256
+        t = t >> 8
+        proof:
+            t5 = t
+            assert t5 == t4 // 256
+            lsbBitsSplit8(t4, 8)
+            assert b4 == t4 % 256
+            assert lsbBits(t4, 16) == lsbBits(b4, 8) + lsbBits(t5, 8)
+        b5 = t % 256
+        t = t >> 8
+        proof:
+            t6 = t
+            assert t6 == t5 // 256
+            lsbBitsSplit8(t5, 0)
+            assert b5 == t5 % 256
+            assert lsbBits(t5, 8) == lsbBits(b5, 8) + lsbBits(t6, 0)
+            assert lsbBits(t6, 0) == []
+            catEmptyList(lsbBits(b5, 8))
+            assert lsbBits(t5, 8) == lsbBits(b5, 8)
+            A0 = lsbBits(b0, 8)
+            A1 = lsbBits(b1, 8)
+            A2 = lsbBits(b2, 8)
+            A3 = lsbBits(b3, 8)
+            A4 = lsbBits(b4, 8)
+            A5 = lsbBits(b5, 8)
+            catAssoc3(A0, A1, lsbBits(t2, 32))
+            assert lsbBits(t0, 48) == (A0 + A1) + lsbBits(t2, 32)
+            catAssoc3(A0 + A1, A2, lsbBits(t3, 24))
+            assert lsbBits(t0, 48) == ((A0 + A1) + A2) + lsbBits(t3, 24)
+            catAssoc3((A0 + A1) + A2, A3, lsbBits(t4, 16))
+            assert lsbBits(t0, 48) == (((A0 + A1) + A2) + A3) + lsbBits(t4, 16)
+            catAssoc3(((A0 + A1) + A2) + A3, A4, lsbBits(t5, 8))
+            assert lsbBits(t0, 48) == ((((A0 + A1) + A2) + A3) + A4) + lsbBits(t5, 8)
+            assert lsbBits(t0, 48) == ((((A0 + A1) + A2) + A3) + A4) + A5
+            divPowerAdd(x, 8, 8)
+            divPowerAdd(x, 16, 8)
+            divPowerAdd(x, 24, 8)
+            divPowerAdd(x, 32, 8)
+            divPowerAdd(x, 40, 8)
+            assert t1 == x // bits.two(8)
+            assert t2 == x // bits.two(16)
+            assert t3 == x // bits.two(24)
+            assert t4 == x // bits.two(32)
+            assert t5 == x // bits.two(40)
+            assert t6 == x // bits.two(48)
+        out.append([b0, b1, b2, b3, b4, b5])
+        last = t
+        count -= 48
+        proof:
+            assert out == oldOut + [b0, b1, b2, b3, b4, b5]
+            assert last == t6 and t6 == x // bits.two(48)
+            assert count == c1 - 48
+            assert 0 <= count and count <= 15
+            divPowerLt(x, c1, 48)
+            assert 0 <= last and last < bits.two(count)
+            assert len(out) == len(oldOut) + 6
+            assert len(out) <= 0x1000000000000000
+            bitsOfAppend(oldOut, [b0, b1, b2, b3, b4, b5], 6)
+            bitsOfSix(b0, b1, b2, b3, b4, b5)
+            assert bitsOf([b0, b1, b2, b3, b4, b5], 6) == lsbBits(x, 48)
+            assert bitsOf(out, len(out)) == bitsOf(oldOut, len(oldOut)) + lsbBits(x, 48)
+            lsbBitsMod(x, 48)
+            lsbBitsSplit(x, 48, count)
+            assert 48 + count == c1
+            assert lsbBits(x, c1) == lsbBits(x, 48) + lsbBits(last, count)
+            catAssoc3(bitsOf(oldOut, len(oldOut)), lsbBits(x, 48), lsbBits(last, count))
+            assert bitsOf(oldOut, len(oldOut)) + lsbBits(x, 48) + lsbBits(last, count)
+                == bitsOf(oldOut, len(oldOut)) + lsbBits(x, c1)
+            catAssoc3(bitsOf(oldOut, len(oldOut)), lsbBits(oldLast, oldCount), lsbBits(value, width))
+            assert row(oldOut, oldLast, oldCount) == bitsOf(oldOut, len(oldOut)) + lsbBits(oldLast, oldCount)
+            assert row(out, last, count) == bitsOf(out, len(out)) + lsbBits(last, count)
+            assert row(out, last, count) == row(oldOut, oldLast, oldCount) + lsbBits(value, width)
+            assert isRow(out, last, count)
+    else:
+        proof:
+            assert 0 <= count and count <= 47
+            assert last < bits.two(count)
+            assert len(out) <= 0x1000000000000000
+            assert row(oldOut, oldLast, oldCount) == bitsOf(oldOut, len(oldOut)) + lsbBits(oldLast, oldCount)
+            assert row(out, last, count) == bitsOf(oldOut, len(oldOut)) + lsbBits(last, count)
+            catAssoc3(bitsOf(oldOut, len(oldOut)), lsbBits(oldLast, oldCount), lsbBits(value, width))
+            assert row(out, last, count) == row(oldOut, oldLast, oldCount) + lsbBits(value, width)
+            assert isRow(out, last, count)
+
+# How many bits are missing to a whole byte after at bits.
+fn missing(at: int) -> int:
+    return (8 - at % 8) % 8
+
+# Zeros up to the next whole byte, and all bits in out.
+proof mod8Step(n: int):
+    require 8 <= n
+    ensure (n - 8) % 8 == n % 8
+    q = n // 8
+    r = n % 8
+    bits.divided(n, 8, q, r)
+    assert n == 8 * q + r and 0 <= r and r < 8
+    assert q >= 1:
+        if q == 0:
+            assert n == r
+    assert n - 8 == 8 * (q - 1) + r
+    bits.divided(n - 8, 8, q - 1, r)
+
+proof div8Step(n: int):
+    require 8 <= n
+    ensure (n - 8) // 8 == n // 8 - 1
+    q = n // 8
+    r = n % 8
+    bits.divided(n, 8, q, r)
+    assert n == 8 * q + r and 0 <= r and r < 8
+    assert q >= 1:
+        if q == 0:
+            assert n == r
+    assert n - 8 == 8 * (q - 1) + r
+    bits.divided(n - 8, 8, q - 1, r)
+
+proof missingAt(n: int, c: int):
+    require 0 <= n and 0 <= c
+    ensure missing(8 * n + c) == (8 - c % 8) % 8
+    bits.divided(8 * n, 8, n, 0)
+    assert (8 * n) % 8 == 0
+    modAddMultiple(8 * n, 8, c)
+    assert (8 * n + c) % 8 == c % 8
+    assert missing(8 * n + c) == (8 - (8 * n + c) % 8) % 8
+
+fn close(mut out: Bytes, mut last: u64, mut count: int):
+    require isRow(out, last, count) and len(out) < 0x0fffffffffffff00
+    ensure last == 0 and count == 0 and len(out) <= 0x1000000000000000
+    ensure row(out, 0, 0) == row(old(out), old(last), old(count)) + lsbBits(0, missing(8 * len(old(out)) + old(count)))
+    proof:
+        oldOut = old(out)
+        oldLast = old(last)
+        oldCount = old(count)
+        assert 0 <= oldCount and oldCount <= 47
+        assert 0 <= oldLast and oldLast < bits.two(oldCount)
+        assert len(oldOut) <= 0x1000000000000000
+        assert len(oldOut) < 0x0fffffffffffff00
+        assert row(oldOut, oldLast, oldCount) == bitsOf(oldOut, len(oldOut)) + lsbBits(oldLast, oldCount)
+    while count >= 8:
+        invariant 0 <= count and count <= oldCount
+        invariant 0 <= last and last < bits.two(count)
+        invariant count % 8 == oldCount % 8
+        invariant len(out) + count // 8 == len(oldOut) + oldCount // 8
+        invariant len(out) < 0x0fffffffffffff00
+        invariant row(out, last, count) == row(oldOut, oldLast, oldCount)
+        decreases count
+        proof:
+            beforeLast = last
+            beforeCount = count
+            beforeOut = out
+            b = beforeLast % 256
+            assert 0 <= beforeLast and beforeLast < bits.two(beforeCount)
+            assert 0 <= b and b < 256
+            lsbBitsSplit8(beforeLast, beforeCount - 8)
+            assert beforeCount - 8 >= 0
+            assert beforeLast % 256 == b
+            assert (beforeLast >> 8) == beforeLast // 256
+            assert lsbBits(beforeLast, beforeCount) == lsbBits(b, 8) + lsbBits(beforeLast // 256, beforeCount - 8)
+            assert len(beforeOut) < 0x1000000000000000
+        out.push(last % 256)
+        proof:
+            assert out == beforeOut + [b]
+            bitsOfAppend(beforeOut, [b], 1)
+            bitsOfOne(b)
+            assert bitsOf(out, len(out)) == bitsOf(beforeOut, len(beforeOut)) + lsbBits(b, 8)
+            assert len(out) == len(beforeOut) + 1
+            assert len(out) <= len(oldOut) + 5
+        last = last >> 8
+        count -= 8
+        proof:
+            assert last == beforeLast // 256
+            assert count == beforeCount - 8
+            divPowerLt(beforeLast, beforeCount, 8)
+            assert 0 <= last and last < bits.two(count)
+            assert count >= 0
+            mod8Step(beforeCount)
+            assert count % 8 == beforeCount % 8
+            assert beforeCount % 8 == oldCount % 8
+            div8Step(beforeCount)
+            assert count // 8 == beforeCount // 8 - 1
+            assert len(beforeOut) + beforeCount // 8 == len(oldOut) + oldCount // 8
+            assert len(out) + count // 8 == len(oldOut) + oldCount // 8
+            catAssoc3(bitsOf(beforeOut, len(beforeOut)), lsbBits(b, 8), lsbBits(last, count))
+            assert row(beforeOut, beforeLast, beforeCount)
+                == bitsOf(beforeOut, len(beforeOut)) + lsbBits(beforeLast, beforeCount)
+            assert row(out, last, count) == bitsOf(out, len(out)) + lsbBits(last, count)
+            assert row(out, last, count) == row(beforeOut, beforeLast, beforeCount)
+            assert row(out, last, count) == row(oldOut, oldLast, oldCount)
+            assert len(out) <= len(oldOut) + 5
+    if count > 0:
+        proof:
+            beforeLast = last
+            beforeCount = count
+            beforeOut = out
+            b = beforeLast % 256
+            assert 1 <= beforeCount and beforeCount < 8
+            assert 0 <= beforeLast and beforeLast < bits.two(beforeCount)
+            assert beforeLast < 256
+            assert b == beforeLast
+            assert count // 8 == 0
+            assert len(beforeOut) == len(oldOut) + oldCount // 8
+            assert len(beforeOut) <= len(oldOut) + 5
+            lsbBitsPad(beforeLast, beforeCount, 8)
+            assert lsbBits(b, 8) == lsbBits(beforeLast, beforeCount) + lsbBits(0, 8 - beforeCount)
+        out.push(last % 256)
+        last = 0
+        count = 0
+        proof:
+            assert out == beforeOut + [b]
+            assert len(out) == len(beforeOut) + 1
+            assert len(out) <= len(oldOut) + 6
+            assert len(out) <= 0x1000000000000000:
+                assert len(oldOut) + 6 <= 0x1000000000000000
+            bitsOfAppend(beforeOut, [b], 1)
+            bitsOfOne(b)
+            assert bitsOf(out, len(out)) == bitsOf(beforeOut, len(beforeOut)) + lsbBits(b, 8)
+            assert lsbBits(0, 0) == []
+            catEmptyList(bitsOf(out, len(out)))
+            assert row(out, 0, 0) == bitsOf(out, len(out))
+            assert row(beforeOut, beforeLast, beforeCount)
+                == bitsOf(beforeOut, len(beforeOut)) + lsbBits(beforeLast, beforeCount)
+            assert row(out, 0, 0)
+                == row(beforeOut, beforeLast, beforeCount) + lsbBits(0, 8 - beforeCount)
+            assert row(beforeOut, beforeLast, beforeCount) == row(oldOut, oldLast, oldCount)
+            missingAt(len(oldOut), oldCount)
+            assert beforeCount % 8 == oldCount % 8
+            assert beforeCount == oldCount % 8
+            assert (8 - beforeCount) % 8 == 8 - beforeCount:
+                bits.divided(8 - beforeCount, 8, 0, 8 - beforeCount)
+            assert missing(8 * len(oldOut) + oldCount) == 8 - beforeCount
+            assert last == 0 and count == 0
+            assert row(out, 0, 0)
+                == row(oldOut, oldLast, oldCount) + lsbBits(0, missing(8 * len(oldOut) + oldCount))
+    else:
+        proof:
+            assert count == 0
+            assert 0 <= last and last < bits.two(0)
+            assert bits.two(0) == 1
+            assert last == 0
+            assert count // 8 == 0
+            assert len(out) == len(oldOut) + oldCount // 8
+            assert len(out) <= len(oldOut) + 5
+            assert len(out) <= 0x1000000000000000:
+                assert len(oldOut) + 5 <= 0x1000000000000000
+            missingAt(len(oldOut), oldCount)
+            assert count % 8 == oldCount % 8
+            assert oldCount % 8 == 0
+            assert missing(8 * len(oldOut) + oldCount) == 0
+            assert lsbBits(0, 0) == []
+            assert row(out, 0, 0) == row(oldOut, oldLast, oldCount)
+            catEmptyList(row(oldOut, oldLast, oldCount))
+            assert row(out, 0, 0)
+                == row(oldOut, oldLast, oldCount) + lsbBits(0, missing(8 * len(oldOut) + oldCount))

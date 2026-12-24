@@ -28,282 +28,189 @@ proof listAtEq(a: List[int], b: List[int], k: int):
     ensure a[k] == b[k]
     pass
 
+# A block that was written: how, and which part of the data from which bit on.
+type Piece(plan: Plan, tokens: List[Token], start: int, end: int, at: int)
+
+fn pieceCoded(p: Piece, data: Bytes) -> List[int]:
+    return blockCoded(p.plan, p.tokens, data[p.start:p.end], 1 if p.end == len(data) else 0, p.at)
+
+# Each block can be read, whatever the others are.
+fn pieceOk(p: Piece, data: Bytes) -> bool:
+    return 0 <= p.start < p.end <= len(data) and 0 <= p.at and planOk(p.plan, p.tokens, p.end - p.start)
+        and all(tokenOk(t) for t in p.tokens) and tokensFit(p.tokens, p.start)
+        and tokensLen(p.tokens) == p.end - p.start and decodeTokens(p.tokens, data[:p.start]) == data[:p.end]
+
+fn piecesCoded(pieces: List[Piece], k: int, data: Bytes) -> List[int]:
+    decreases k
+    return [] if k <= 0 else piecesCoded(pieces, k - 1, data) + pieceCoded(pieces[k - 1], data)
+
+# The pieces follow each other in the data and in the bits.
+fn inRow(pieces: List[Piece], data: Bytes) -> bool:
+    return all(pieceOk(p, data) for p in pieces)
+        and all(pieces[i].at == len(piecesCoded(pieces, i, data)) for i in range(len(pieces)))
+        and all(pieces[i].start == (0 if i == 0 else pieces[i - 1].end) for i in range(len(pieces)))
+
+proof tokensUnpackedOk(packed: List[int]):
+    require all(isPacked(p) for p in packed)
+    ensure all(tokenOk(t) for t in tokensOf(packed))
+    assert all(tokenOk(tokensOf(packed)[i]) for i in range(len(packed))):
+        p = packed[i]
+        assert isPacked(p) and tokensOf(packed)[i] == unpacked(p)
+        if p >= 256:
+            copyOfOk((p - 0x800000) // 0x8000 + 3, p % 0x8000 + 1)
+
+proof piecesCodedMore(pieces: List[Piece], p: Piece, k: int, data: Bytes):
+    require 0 <= k <= len(pieces)
+    ensure piecesCoded(pieces + [p], k, data) == piecesCoded(pieces, k, data)
+    decreases k
+    if k > 0:
+        piecesCodedMore(pieces, p, k - 1, data)
+        assert (pieces + [p])[k - 1] == pieces[k - 1]
+
+proof inRowMore(pieces: List[Piece], p: Piece, data: Bytes):
+    require inRow(pieces, data) and pieceOk(p, data)
+    require p.at == len(piecesCoded(pieces, len(pieces), data))
+    require p.start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
+    ensure inRow(pieces + [p], data)
+    ensure piecesCoded(pieces + [p], len(pieces) + 1, data) == piecesCoded(pieces, len(pieces), data) + pieceCoded(p, data)
+    more = pieces + [p]
+    piecesCodedMore(pieces, p, len(pieces), data)
+    assert more[len(pieces)] == p
+    assert all(pieceOk(q, data) for q in more)
+    assert all(more[i].at == len(piecesCoded(more, i, data)) for i in range(len(more))):
+        piecesCodedMore(pieces, p, i, data)
+        if i < len(pieces):
+            assert more[i] == pieces[i]
+    assert all(more[i].start == (0 if i == 0 else more[i - 1].end) for i in range(len(more))):
+        if i < len(pieces):
+            assert more[i] == pieces[i]
+        if i > 0:
+            assert more[i - 1] == pieces[i - 1]
+
+# The stream has the bits of each piece where the piece says.
+proof pieceHolds(s: Bytes, pieces: List[Piece], i: int, k: int, data: Bytes, after: List[int]):
+    require 0 <= i < k <= len(pieces) and all(0 <= b < 256 for b in s)
+    require row(s, 0, 0) == piecesCoded(pieces, k, data) + after
+    ensure holds(s, len(piecesCoded(pieces, i, data)), pieceCoded(pieces[i], data))
+    decreases k
+    last = pieceCoded(pieces[k - 1], data)
+    assert piecesCoded(pieces, k, data) == piecesCoded(pieces, k - 1, data) + last
+    if i == k - 1:
+        rowHolds(s, piecesCoded(pieces, i, data), last, after)
+    else:
+        catAssoc3(piecesCoded(pieces, k - 1, data), last, after)
+        pieceHolds(s, pieces, i, k - 1, data, last + after)
+
+proof blockCodedLen(plan: Plan, tokens: List[Token], piece: Bytes, last: int, at: int):
+    ensure len(blockCoded(plan, tokens, piece, last, at)) >= 3
+    lsbBitsLen(last, 1)
+    lsbBitsLen(0, 2)
+    lsbBitsLen(1, 2)
+    lsbBitsLen(2, 2)
+
+proof piecesRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
+    require inRow(pieces, data) and 0 <= i < len(pieces) and pieces[len(pieces) - 1].end == len(data)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in data)
+    require row(s, 0, 0) == piecesCoded(pieces, len(pieces), data) + lsbBits(0, missing(len(piecesCoded(pieces, len(pieces), data))))
+    ensure blocks(s, pieces[i].at, data[:pieces[i].start], len(data)) == Ok(Whole(data, len(s)))
+    decreases len(pieces) - i
+    p = pieces[i]
+    k = len(pieces)
+    assert pieceOk(p, data)
+    whole = piecesCoded(pieces, k, data)
+    pieceHolds(s, pieces, i, k, data, lsbBits(0, missing(len(whole))))
+    piece = data[p.start:p.end]
+    sliceAdd(data, p.start, p.end)
+    last = 1 if p.end == len(data) else 0
+    blockRead(p.plan, p.tokens, piece, last, s, p.at, data[:p.start], len(data))
+    blockCodedLen(p.plan, p.tokens, piece, last, p.at)
+    next = p.at + len(pieceCoded(p, data))
+    assert block(s, p.at, data[:p.start], len(data)) == Ok(Step(data[:p.end], next))
+    assert piecesCoded(pieces, i + 1, data) == piecesCoded(pieces, i, data) + pieceCoded(p, data)
+    assert next == len(piecesCoded(pieces, i + 1, data))
+    if i == k - 1:
+        assert last == 1 and bit(s, p.at) == 1
+        lsbBitsLen(0, missing(len(whole)))
+        rowLen(s, 0, 0)
+        assert 8 * len(s) == next + missing(next)
+        assert (next + 7) // 8 == len(s)
+        assert data[:p.end] == data
+        assert blocks(s, p.at, data[:p.start], len(data)) == Ok(Whole(data, len(s)))
+    else:
+        piecesGrow(pieces, i, k - 1, data)
+        assert p.end < len(data)
+        assert last == 0 and bit(s, p.at) == 0
+        piecesRead(s, pieces, i + 1, data)
+        assert pieces[i + 1].at == next and pieces[i + 1].start == p.end
+        assert blocks(s, p.at, data[:p.start], len(data)) == blocks(s, next, data[:p.end], len(data))
+
+proof piecesGrow(pieces: List[Piece], i: int, k: int, data: Bytes):
+    require inRow(pieces, data) and 0 <= i < k < len(pieces)
+    ensure pieces[i].end < pieces[k].end
+    decreases k - i
+    assert pieceOk(pieces[k], data)
+    assert pieces[k].start == pieces[k - 1].end
+    if i < k - 1:
+        piecesGrow(pieces, i, k - 1, data)
+
+fn places() -> List[u32]:
+    ensure len(result) == 32768
+    mut out: List[u32] = []
+    out.reserve(32768)
+    for i in range(32768):
+        invariant len(out) == i
+        out.push(0)
+    return out
+
 impl write(data: Bytes) -> Bytes:
     n = len(data)
-    mut head: List[int] = []
-    head.reserve(4096)
-    for i in range(4096):
-        invariant len(head) == i
-        head.push(0)
+    if n == 0:
+        return "\x03\x00".own()
+    mut head = places()
+    mut before = places()
+    mut packed: List[u32] = []
     mut out: Bytes = []
-    out.reserve(n + 16)
-    mut acc = 0
-    mut nbits = 0
+    out.reserve(n // 2 + 64)
+    mut last: u64 = 0
+    mut count = 0
+    mut start = 0
     proof:
-        mut tokens: List[Token] = []
-        mut gbits: List[int] = []
-        twoSmall()
-        hOut = out
-        hAcc = acc
-        hNb = nbits
-        hBits = gbits
-    emitBits(mut out, mut acc, mut nbits, 3, 3)
+        mut pieces: List[Piece] = []
+        rowLen(out, last, count)
+    while start < n:
+        invariant 0 <= start <= n
+        invariant len(head) == 32768 and len(before) == 32768
+        invariant isRow(out, last, count) and len(out) <= 1100000 * start
+        invariant inRow(pieces, data)
+        invariant start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
+        invariant row(out, last, count) == piecesCoded(pieces, len(pieces), data)
+        decreases n - start
+        end = findTokens(data, start, mut head, mut before, mut packed)
+        plan = planFor(packed, end - start)
+        final = 1 if end == n else 0
+        proof:
+            at = 8 * len(out) + count
+            rowLen(out, last, count)
+            p = Piece(plan, tokensOf(packed), start, end, at)
+            assert planOk(p.plan, p.tokens, p.end - p.start)
+            assert all(tokenOk(t) for t in p.tokens):
+                tokensUnpackedOk(packed)
+            assert tokensFit(p.tokens, p.start) and tokensLen(p.tokens) == p.end - p.start
+            assert decodeTokens(p.tokens, data[:p.start]) == data[:p.end]
+            assert pieceOk(p, data)
+            inRowMore(pieces, p, data)
+            was = pieces
+        putBlock(mut out, mut last, mut count, plan, packed, data, start, end, final)
+        proof:
+            pieces = was + [p]
+            assert pieceCoded(p, data) == blockCoded(plan, tokensOf(packed), data[start:end], final, at)
+        start = end
     proof:
-        gbits = gbits + lsbBits(3, 3)
-        emitBitsGhost(hOut, out, hAcc, acc, hNb, nbits, hBits, gbits, 3, 3)
-        assert gbits == lsbBits(3, 3)
-        assert headerBits() == lsbBits(3, 3)
-        assert tokensBits(tokens) == []
-        catEmptyList(headerBits())
-    assert headerBits() + [] == headerBits()
-    assert gbits == headerBits() + tokensBits(tokens)
-    assert len(gbits) == 8 * len(out) + nbits
-    assert all(streamBit(out, acc, nbits, k) == gbits[k] for k in range(len(gbits)))
-    mut pos = 0
-    while pos < n:
-        invariant 0 <= pos and pos <= n
-        invariant len(head) == 4096
-        invariant decodeTokens(tokens, "") == data[:pos]
-        invariant tokensLen(tokens) == pos
-        invariant tokensFit(tokens, 0)
-        invariant all(tokenOk(t) for t in tokens)
-        invariant gbits == headerBits() + tokensBits(tokens)
-        invariant len(gbits) == 8 * len(out) + nbits
-        invariant 0 <= nbits and nbits < 8
-        invariant 0 <= acc and acc < bits.two(nbits)
-        invariant all(streamBit(out, acc, nbits, k) == gbits[k] for k in range(len(gbits)))
-        invariant len(out) <= 6 * pos + 1
-        decreases n - pos
-        rem = n - pos
-        mut did = false
-        if rem >= 3:
-            h = ((data[pos] * 251 + data[pos + 1]) * 251 + data[pos + 2]) % 4096
-            assert 0 <= h and h < 4096
-            cand = head[h]
-            head[h] = pos
-            if cand >= 0:
-                dist = pos - cand
-                if 1 <= dist and dist <= 32768 and data[cand] == data[pos] and data[cand + 1] == data[pos + 1] and data[cand + 2] == data[pos + 2]:
-                    mut maxL = rem
-                    if rem > 258:
-                        maxL = 258
-                    mut L = 3
-                    assert L == 3
-                    assert all(data[cand + k] == data[pos + k] for k in range(L)):
-                        assert k < 3
-                        if k == 0:
-                            assert data[cand + k] == data[pos + k]
-                        elif k == 1:
-                            assert data[cand + k] == data[pos + k]
-                        else:
-                            assert k == 2
-                            assert data[cand + k] == data[pos + k]
-                    while L < maxL and data[cand + L] == data[pos + L]:
-                        invariant 3 <= L and L <= maxL
-                        invariant all(data[cand + k] == data[pos + k] for k in range(L))
-                        decreases maxL - L
-                        assert all(data[cand + k] == data[pos + k] for k in range(L + 1)):
-                            if k < L:
-                                assert data[cand + k] == data[pos + k]
-                            else:
-                                assert k == L
-                                assert data[cand + k] == data[pos + k]
-                        L += 1
-                        assert all(data[cand + k] == data[pos + k] for k in range(L))
-                    first = lengthEncoded(L)
-                    if first is Some:
-                        le = first.value
-                        second = distanceEncoded(dist)
-                        if second is Some:
-                            de = second.value
-                            proof:
-                                oldTokens = tokens
-                                oldBits = gbits
-                                tok = Copy(L, dist, le.symbol, le.extra, le.bits, de.symbol, de.extra, de.bits)
-                                copyTokenOk(L, dist, le.symbol, le.extra, le.bits, de.symbol, de.extra, de.bits)
-                                assert tokenOk(tok)
-                                assert 1 <= dist and dist <= pos
-                                assert cand == pos - dist
-                                assert all(data[pos - dist + k] == data[pos + k] for k in range(L)):
-                                    assert data[pos - dist + k] == data[cand + k]
-                                    assert data[cand + k] == data[pos + k]
-                                copiedFromData(data, pos, dist, L)
-                                decodeTokensAppend(oldTokens, tok, "")
-                                assert decodeTokens(oldTokens + [tok], "") == stepDecode(tok, decodeTokens(oldTokens, ""))
-                                assert stepDecode(tok, decodeTokens(oldTokens, "")) == copied(data[:pos], dist, L)
-                                assert copied(data[:pos], dist, L) == data[:pos + L]
-                                assert decodeTokens(oldTokens + [tok], "") == data[:pos + L]
-                                tokensFitAppend(oldTokens, tok, 0)
-                                assert tokenFits(tok, 0 + tokensLen(oldTokens))
-                                assert tokensFit(oldTokens + [tok], 0)
-                                tokensOkAppend(oldTokens, tok)
-                                assert all(tokenOk(t) for t in oldTokens + [tok])
-                                tokensLenAppend(oldTokens, tok)
-                                assert tokensLen(oldTokens + [tok]) == pos + L
-                                tokensBitsAppend(oldTokens, tok)
-                            assert tokensBits(oldTokens + [tok]) == tokensBits(oldTokens) + tokenBits(tok)
-                            L1 = fixedLenFast(le.symbol)
-                            code1 = fixedCodeFast(le.symbol)
-                            stream1 = reverseFast(code1, L1)
-                            proof:
-                                revBitsBound(code1, L1)
-                                assert 0 <= stream1 and stream1 < bits.two(L1)
-                                e1Out = out
-                                e1Acc = acc
-                                e1Nb = nbits
-                                e1Bits = gbits
-                            e1Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, stream1, L1)
-                            assert len(out) <= e1Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(stream1, L1)
-                                emitBitsGhost(e1Out, out, e1Acc, acc, e1Nb, nbits, e1Bits, gbits, stream1, L1)
-                                lsbBitsRev(code1, L1)
-                                assert lsbBits(stream1, L1) == msbBits(code1, L1)
-                                e2Out = out
-                                e2Acc = acc
-                                e2Nb = nbits
-                                e2Bits = gbits
-                            e2Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, le.extra, le.bits)
-                            assert len(out) <= e2Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(le.extra, le.bits)
-                                emitBitsGhost(e2Out, out, e2Acc, acc, e2Nb, nbits, e2Bits, gbits, le.extra, le.bits)
-                                twoVals()
-                            assert de.symbol < bits.two(5)
-                            stream3 = reverseFast(de.symbol, 5)
-                            proof:
-                                revBitsBound(de.symbol, 5)
-                                assert 0 <= stream3 and stream3 < bits.two(5)
-                                e3Out = out
-                                e3Acc = acc
-                                e3Nb = nbits
-                                e3Bits = gbits
-                            e3Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, stream3, 5)
-                            assert len(out) <= e3Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(stream3, 5)
-                                emitBitsGhost(e3Out, out, e3Acc, acc, e3Nb, nbits, e3Bits, gbits, stream3, 5)
-                                lsbBitsRev(de.symbol, 5)
-                                assert lsbBits(stream3, 5) == msbBits(de.symbol, 5)
-                                e4Out = out
-                                e4Acc = acc
-                                e4Nb = nbits
-                                e4Bits = gbits
-                            e4Len = len(out)
-                            emitBits(mut out, mut acc, mut nbits, de.extra, de.bits)
-                            assert len(out) <= e4Len + 2
-                            proof:
-                                gbits = gbits + lsbBits(de.extra, de.bits)
-                                emitBitsGhost(e4Out, out, e4Acc, acc, e4Nb, nbits, e4Bits, gbits, de.extra, de.bits)
-                                tokens = oldTokens + [tok]
-                                assert tokenBits(tok) == ((msbBits(code1, L1) + lsbBits(le.extra, le.bits)) + msbBits(de.symbol, 5)) + lsbBits(de.extra, de.bits)
-                                assert gbits == oldBits + tokenBits(tok)
-                                catAssoc3(headerBits(), tokensBits(oldTokens), tokenBits(tok))
-                            assert gbits == headerBits() + tokensBits(tokens)
-                            assert len(out) <= 6 * (pos + L) + 1
-                            pos += L
-                            did = true
-        if not did:
-            proof:
-                oldTokens = tokens
-                oldBits = gbits
-            byte = data[pos]
-            proof:
-                tok = Lit(byte)
-                litTokenOk(byte)
-                assert tokenOk(tok)
-                tokensFitAppend(oldTokens, tok, 0)
-                assert tokenFits(tok, 0 + tokensLen(oldTokens))
-                assert tokensFit(oldTokens + [tok], 0)
-                tokensOkAppend(oldTokens, tok)
-                assert all(tokenOk(t) for t in oldTokens + [tok])
-                tokensLenAppend(oldTokens, tok)
-                assert tokensLen(oldTokens + [tok]) == pos + 1
-                tokensBitsAppend(oldTokens, tok)
-            assert tokensBits(oldTokens + [tok]) == tokensBits(oldTokens) + tokenBits(tok)
-            L = fixedLenFast(byte)
-            code = fixedCodeFast(byte)
-            stream = reverseFast(code, L)
-            proof:
-                revBitsBound(code, L)
-                assert 0 <= stream and stream < bits.two(L)
-                f1Out = out
-                f1Acc = acc
-                f1Nb = nbits
-                f1Bits = gbits
-            f1Len = len(out)
-            emitBits(mut out, mut acc, mut nbits, stream, L)
-            assert len(out) <= f1Len + 2
-            proof:
-                gbits = gbits + lsbBits(stream, L)
-                emitBitsGhost(f1Out, out, f1Acc, acc, f1Nb, nbits, f1Bits, gbits, stream, L)
-                lsbBitsRev(code, L)
-                assert lsbBits(stream, L) == msbBits(code, L)
-                tokens = oldTokens + [tok]
-                assert tokenBits(tok) == msbBits(code, L)
-                assert gbits == oldBits + tokenBits(tok)
-                catAssoc3(headerBits(), tokensBits(oldTokens), tokenBits(tok))
-                assert gbits == headerBits() + tokensBits(tokens)
-                sliceOne(data, pos)
-                assert data[pos:pos + 1] == [byte]
-                sliceAdd(data, pos, pos + 1)
-                assert data[:pos] + [byte] == data[:pos + 1]
-                decodeTokensAppend(oldTokens, tok, "")
-            assert decodeTokens(oldTokens + [tok], "") == stepDecode(tok, decodeTokens(oldTokens, ""))
-            assert stepDecode(tok, decodeTokens(oldTokens, "")) == data[:pos] + [byte]
-            assert decodeTokens(oldTokens + [tok], "") == data[:pos + 1]
-            assert len(out) <= 6 * (pos + 1) + 1
-            pos += 1
-    assert pos == n
-    assert decodeTokens(tokens, "") == data[:n]
-    assert data[:n] == data
-    assert tokensLen(tokens) == n
+        rowLen(out, last, count)
+    close(mut out, mut last, mut count)
     proof:
-        twoVals()
-        twoBig()
-        revBitsZero(7)
-    eobStream = reverseFast(0, 7)
-    assert eobStream == 0
-    proof:
-        zOut = out
-        zAcc = acc
-        zNb = nbits
-        zBits = gbits
-    zLen = len(out)
-    emitBits(mut out, mut acc, mut nbits, 0, 7)
-    assert len(out) <= zLen + 2
-    proof:
-        gbits = gbits + lsbBits(0, 7)
-        emitBitsGhost(zOut, out, zAcc, acc, zNb, nbits, zBits, gbits, 0, 7)
-        assert eobBits() == msbBits(0, 7)
-        lsbBitsRev(0, 7)
-        assert lsbBits(0, 7) == eobBits()
-        catAssoc3(headerBits(), tokensBits(tokens), eobBits())
-        assert gbits == headerBits() + (tokensBits(tokens) + eobBits())
-        assert len(gbits) == 3 + len(tokensBits(tokens)) + 7
-        wOut = out
-        wAcc = acc
-        wNb = nbits
-        wBits = gbits
-    flushEnd(mut out, mut acc, mut nbits)
-    assert len(out) == (len(wBits) + 7) // 8
-    assert len(out) == (3 + len(tokensBits(tokens)) + 7 + 7) // 8
-    assert all(streamBit(out, 0, 0, k) == wBits[k] for k in range(len(wBits)))
-    assert all(bit(out, k) == (headerBits() + (tokensBits(tokens) + eobBits()))[k] for k in range(3 + len(tokensBits(tokens)) + 7)):
-        assert k < len(wBits)
-        assert streamBit(out, 0, 0, k) == wBits[k]
-        assert k < 8 * len(out)
-        assert streamBit(out, 0, 0, k) == bit(out, k)
-        assert wBits == headerBits() + (tokensBits(tokens) + eobBits())
-        listAtEq(wBits, headerBits() + (tokensBits(tokens) + eobBits()), k)
-        assert bit(out, k) == (headerBits() + (tokensBits(tokens) + eobBits()))[k]
-    proof:
-        fixedTokensBlock(out, tokens)
-    assert blocks(out, 0, "", tokensLen(tokens)) == Ok(Whole(decodeTokens(tokens, ""), len(out)))
-    assert blocks(out, 0, "", len(data)) == Ok(Whole(data, len(out)))
+        piecesRead(out, pieces, 0, data)
+        assert data[:0] == ""
     return out
 
 fn streamBit(s: Bytes, acc: int, nbits: int, k: int) -> int:

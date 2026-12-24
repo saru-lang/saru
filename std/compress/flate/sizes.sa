@@ -1,0 +1,925 @@
+use std.math.bits
+use std.slices
+
+proof pow2Shift2(n: int):
+    require 0 <= n and n <= 62
+    ensure (1 << n) == bits.two(n)
+    pass
+
+proof sumSame(xs: List[int], ys: List[int], a: int, b: int):
+    require 0 <= a and a <= b and b <= len(xs) and b <= len(ys)
+    require all(xs[t] == ys[t] for t in range(a, b))
+    ensure sum(xs[t] for t in range(a, b)) == sum(ys[t] for t in range(a, b))
+    decreases b - a
+    if a < b:
+        sumSame(xs, ys, a, b - 1)
+        sumStep(xs, a, b)
+        sumStep(ys, a, b)
+        assert xs[b - 1] == ys[b - 1]
+    else:
+        assert sum(xs[t] for t in range(a, a)) == 0
+
+proof sumStep(xs: List[int], a: int, b: int):
+    require 0 <= a and a < b and b <= len(xs)
+    ensure sum(xs[t] for t in range(a, b)) == sum(xs[t] for t in range(a, b - 1)) + xs[b - 1]
+    pass
+
+proof sumSplit(xs: List[int], a: int, b: int, c: int):
+    require 0 <= a and a <= b and b <= c and c <= len(xs)
+    ensure sum(xs[t] for t in range(a, c))
+        == sum(xs[t] for t in range(a, b)) + sum(xs[t] for t in range(b, c))
+    decreases c - b
+    if b < c:
+        sumSplit(xs, a, b, c - 1)
+        sumStep(xs, b, c)
+        sumStep(xs, a, c)
+    else:
+        assert sum(xs[t] for t in range(b, b)) == 0
+
+proof sumOne(xs: List[int], a: int):
+    require 0 <= a and a < len(xs)
+    ensure sum(xs[t] for t in range(a, a + 1)) == xs[a]
+    sumStep(xs, a, a + 1)
+    assert sum(xs[t] for t in range(a, a)) == 0
+
+proof sumSetOutside(xs: List[int], k: int, v: int, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(xs)
+    require 0 <= k and k < len(xs)
+    require k < a or k >= b
+    ensure sum(set(xs, k, v)[t] for t in range(a, b)) == sum(xs[t] for t in range(a, b))
+    decreases b - a
+    if a < b:
+        sumSetOutside(xs, k, v, a, b - 1)
+        sumStep(xs, a, b)
+        sumStep(set(xs, k, v), a, b)
+        assert k != b - 1
+        assert set(xs, k, v)[b - 1] == xs[b - 1]
+    else:
+        assert sum(xs[t] for t in range(a, a)) == 0
+
+fn sizesFor(frequent: List[int], limit: int) -> List[int]:
+    require 0 < len(frequent) <= 300 and 1 <= limit <= longest and len(frequent) <= pow2(limit)
+    require all(0 <= n < 0x1000000000000 for n in frequent)
+    ensure len(result) == len(frequent)
+    ensure all(0 <= size <= limit for size in result)
+    ensure all(result[i] > 0 for i in range(len(frequent)) if frequent[i] > 0)
+    ensure isCode(result)
+    n = len(frequent)
+    used = usedSymbols(frequent)
+    m = len(used)
+    if m == 0:
+        sizes = zeros(n)
+        proof:
+            assert used == []
+            assert all(frequent[i] == 0 for i in range(n)):
+                assert frequent[i] == 0 or i in used
+            assert all(0 <= size <= longest for size in sizes)
+            countAll(sizes, 0, n)
+            assert count(sizes, 0, n) == n
+            assert isCode(sizes)
+        return sizes
+    if m == 1:
+        mut sizes = zeros(n)
+        sym = used[0]
+        proof:
+            assert used == [sym]
+            before = sizes
+        sizes[sym] = 1
+        proof:
+            assert all(0 <= size <= limit for size in sizes)
+            assert all(frequent[i] == 0 or i == sym for i in range(n))
+            countSetEq(before, sym, 1, 1, n)
+            countSetEq(before, sym, 1, 0, n)
+            assert before[sym] == 0
+            countAbsent(before, 1, n)
+            assert count(before, 1, n) == 0
+            countAll(before, 0, n)
+            assert count(before, 0, n) == n
+            assert howMany(sizes, 1) == 1
+            assert count(sizes, 0, n) == n - 1
+            assert all(0 <= size <= longest for size in sizes)
+            assert isCode(sizes)
+        return sizes
+    order = orderByFreq(frequent)
+    proof:
+        assert len(order) == m
+        assert len(order) <= 300
+    wanted = huffmanWanted(frequent, order, m, limit)
+    proof:
+        pow2Step(limit)
+        assert 2 * pow2(limit - 1) == pow2(limit)
+        assert m <= len(frequent)
+        assert m <= pow2(limit)
+        assert 2 <= m and m <= len(frequent)
+    mut sizes = zeros(n)
+    mut a = 2
+    mut base = 1
+    mut r = m
+    proof:
+        assert left(sizes, 0) == Some(1)
+        countAbsent(sizes, 1, n)
+        assert howMany(sizes, 1) == 0
+        assert left(sizes, 1) == Some(2)
+        assert all(sizes[order[q]] == 0 for q in range(r))
+        assert all(sizes[order[q]] > 0 for q in range(r, m))
+    for i in range(1, limit + 1):
+        invariant len(sizes) == n
+        invariant len(order) == m
+        invariant 0 <= a and a <= r and r <= m
+        invariant a <= r and r <= a * pow2(limit - i)
+        invariant a == 2 * base
+        invariant left(sizes, i - 1) == Some(base)
+        invariant left(sizes, i) == Some(a)
+        invariant all(0 <= size and size <= i - 1 for size in sizes)
+        invariant all(sizes[order[q]] == 0 for q in range(r))
+        invariant all(sizes[order[q]] > 0 for q in range(r, m))
+        invariant all(0 <= size and size <= m for size in wanted)
+        invariant i <= limit or r == 0
+        P = pow2(limit - i)
+        proof:
+            pow2Fits(limit - i)
+        assert P >= 1 and P <= 0x10000
+        assert a * P <= m * 0x10000
+        mut low = 2 * a - r
+        if low < 0:
+            low = 0
+        mut high = a
+        mut cap = a
+        if P > 1:
+            cap = (a * P - r) // (P - 1)
+            if cap < high:
+                high = cap
+        mut c = wanted[i]
+        if c < low:
+            c = low
+        if c > high:
+            c = high
+        proof:
+            assert low >= 0 and low >= 2 * a - r
+            assert high <= a and high <= cap
+            assert c >= low and c <= high
+            assert c >= 0 and c <= a and c <= r
+            if P == 1:
+                assert r == a
+                assert low == a and high == a
+                assert c == a
+                assert c * (P - 1) <= a * P - r
+            else:
+                leDiv(a * P - r, P - 1, c)
+                assert c * (P - 1) <= a * P - r
+            assert 0 <= a * P - r
+            assert r - c <= (a - c) * P
+            if P == 1:
+                assert r == a and c == a
+                assert 2 * (a - c) == 0 and r - c == 0
+                assert 0 <= 2 * (a - c) and 2 * (a - c) <= r - c
+                assert r - c <= 2 * (a - c) * pow2(limit - (i + 1))
+            else:
+                pow2Step(limit - i)
+                assert P == 2 * pow2(limit - i - 1)
+                assert 2 * (a - c) <= r - c
+                assert 0 <= 2 * (a - c)
+                assert (a - c) * P == 2 * (a - c) * pow2(limit - i - 1)
+                assert r - c <= 2 * (a - c) * pow2(limit - (i + 1))
+        mut done = 0
+        while done < c:
+            invariant 0 <= done and done <= c
+            invariant len(sizes) == n and len(order) == m
+            invariant 0 <= r and r <= m
+            invariant all(0 <= size and size <= i for size in sizes)
+            invariant left(sizes, i - 1) == Some(base)
+            invariant left(sizes, i) == Some(a - done)
+            invariant all(sizes[order[q]] == 0 for q in range(r - done))
+            invariant all(sizes[order[q]] > 0 for q in range(r - done, m))
+            invariant all(slices.count(order, order[t]) == 1 for t in range(m))
+            decreases c - done
+            t = r - 1 - done
+            assert 0 <= t and t < m
+            sym = order[t]
+            assert sym < n
+            assert sizes[sym] == 0
+            proof:
+                before = sizes
+            sizes[sym] = i
+            proof:
+                countSetEq(before, sym, i, i, n)
+                assert before[sym] == 0
+                assert howMany(sizes, i) == howMany(before, i) + 1
+                leftSetHigh(before, sym, i, i - 1)
+                assert left(sizes, i - 1) == Some(base)
+                assert left(before, i - 1) == Some(base)
+                assert left(before, i) == Some(a - done)
+                assert left(before, i) == Some(2 * base - howMany(before, i))
+                assert howMany(before, i) == done
+                assert howMany(sizes, i) == done + 1
+                assert a - done - 1 >= 0
+                assert 2 * base - howMany(sizes, i) == a - done - 1
+                assert left(sizes, i) == Some(a - done - 1)
+                assert all(sizes[order[q]] == 0 for q in range(r - done - 1)):
+                    assert order[q] != sym:
+                        if order[q] == sym:
+                            assert order[t] == sym
+                            assert q != t
+                            if q < t:
+                                slicesCountTwo(order, sym, q, t)
+                            else:
+                                slicesCountTwo(order, sym, t, q)
+                assert all(sizes[order[q]] > 0 for q in range(r - done - 1, m)):
+                    if q == t:
+                        assert sizes[order[q]] == i
+                    else:
+                        assert order[q] != sym:
+                            if order[q] == sym:
+                                assert order[t] == sym
+                                assert q != t
+                                if q < t:
+                                    slicesCountTwo(order, sym, q, t)
+                                else:
+                                    slicesCountTwo(order, sym, t, q)
+                        assert sizes[order[q]] == before[order[q]]
+            done += 1
+        proof:
+            assert done == c
+            assert left(sizes, i) == Some(a - c)
+            assert all(0 <= size and size <= i for size in sizes)
+            assert all(sizes[t] != i + 1 for t in range(n))
+            countAbsent(sizes, i + 1, n)
+            assert howMany(sizes, i + 1) == 0
+            assert left(sizes, i + 1) == Some(2 * (a - c))
+            assert all(sizes[order[q]] == 0 for q in range(r - c))
+            assert all(sizes[order[q]] > 0 for q in range(r - c, m))
+        nextBase = a - c
+        a = 2 * nextBase
+        r = r - c
+        base = nextBase
+        proof:
+            assert base == nextBase
+            assert left(sizes, i) == Some(base)
+            assert a == 2 * base
+            if P == 1:
+                assert r == 0 and a == 0
+    proof:
+        assert r == 0 and a == 0
+        assert left(sizes, limit) == Some(0)
+        assert all(0 <= size and size <= limit for size in sizes)
+        assert all(sizes[order[q]] > 0 for q in range(m))
+        assert all(frequent[i] == 0 or i in order for i in range(n))
+        assert all(frequent[i] == 0 or sizes[i] > 0 for i in range(n)):
+            if frequent[i] > 0:
+                assert i in order
+                assert sizes[i] > 0
+        assert all(size <= limit for size in sizes)
+        leftZeroMore(sizes, limit, longest)
+        assert left(sizes, longest) == Some(0)
+        assert all(0 <= size <= longest for size in sizes)
+        assert isCode(sizes)
+    return sizes
+
+fn pow2(k: int) -> int:
+    require -1 <= k and k <= 15
+    ensure result == bits.two(k)
+    ensure result >= 1
+    if k <= 0:
+        return 1
+    return 1 << k
+
+fn usedSymbols(frequent: List[int]) -> List[int]:
+    require len(frequent) <= 300 and all(0 <= n for n in frequent)
+    ensure all(0 <= s < len(frequent) for s in result)
+    ensure all(frequent[s] > 0 for s in result)
+    ensure all(result[t] < result[t + 1] for t in range(len(result) - 1))
+    ensure all(slices.count(result, s) == 1 for s in result)
+    ensure all(frequent[i] == 0 or i in result for i in range(len(frequent)))
+    ensure len(result) == sum(1 if frequent[i] > 0 else 0 for i in range(len(frequent)))
+    ensure len(result) <= len(frequent)
+    mut used: List[int] = []
+    for i in range(len(frequent)):
+        invariant all(0 <= s < i for s in used)
+        invariant all(frequent[s] > 0 for s in used)
+        invariant all(used[t] < used[t + 1] for t in range(len(used) - 1))
+        invariant len(used) == 0 or used[len(used) - 1] < i
+        invariant all(slices.count(used, s) == 1 for s in used)
+        invariant all(frequent[j] == 0 or j in used for j in range(i))
+        invariant len(used) == sum(1 if frequent[j] > 0 else 0 for j in range(i))
+        invariant len(used) <= i
+        if frequent[i] > 0:
+            proof:
+                before = used
+            used.push(i)
+            proof:
+                after = used
+                slices.countAppend(before, [i], i)
+                slices.countSingle(i, i)
+                assert all(slices.count(after, after[j]) == 1 for j in range(len(after))):
+                    if j < len(before):
+                        assert after[j] == before[j]
+                        slices.countAppend(before, [i], before[j])
+                        slices.countSingle(before[j], before[j])
+                        assert before[j] != i
+                        assert slices.count(before, before[j]) == 1
+                        assert slices.count(after, before[j]) == 1
+                    else:
+                        assert j == len(before)
+                        assert after[j] == i
+                        assert not (i in before)
+                        slicesCountAbsent(before, i)
+    assert len(used) <= len(frequent)
+    return used
+
+proof slicesCountAbsent(xs: List[int], x: int):
+    require all(y != x for y in xs)
+    ensure slices.count(xs, x) == 0
+    decreases len(xs)
+    if len(xs) > 0:
+        slices.countParts(xs, x)
+        slices.countSingle(xs[0], x)
+        assert xs[0] != x
+        slicesCountAbsent(xs[1:], x)
+
+fn zeros(n: int) -> List[int]:
+    require 0 <= n
+    ensure len(result) == n
+    ensure all(x == 0 for x in result)
+    mut out: List[int] = []
+    out.reserve(n)
+    for i in range(n):
+        invariant len(out) == i
+        invariant all(x == 0 for x in out)
+        out.push(0)
+    return out
+
+proof countAll(xs: List[int], size: int, n: int):
+    require 0 <= n and n <= len(xs)
+    require all(xs[t] == size for t in range(n))
+    ensure count(xs, size, n) == n
+    decreases n
+    if n > 0:
+        countAll(xs, size, n - 1)
+        assert xs[n - 1] == size
+
+proof countSetEq(xs: List[int], k: int, v: int, size: int, n: int):
+    require 0 <= n and n <= len(xs) and 0 <= k and k < len(xs)
+    ensure count(set(xs, k, v), size, n)
+        == count(xs, size, n)
+            - (1 if k < n and xs[k] == size else 0)
+            + (1 if k < n and v == size else 0)
+    decreases n
+    if n <= 0:
+        assert count(xs, size, 0) == 0
+        assert count(set(xs, k, v), size, 0) == 0
+    else:
+        countSetEq(xs, k, v, size, n - 1)
+        assert count(set(xs, k, v), size, n)
+            == count(set(xs, k, v), size, n - 1) + (1 if set(xs, k, v)[n - 1] == size else 0)
+        assert count(xs, size, n) == count(xs, size, n - 1) + (1 if xs[n - 1] == size else 0)
+        if k == n - 1:
+            assert set(xs, k, v)[n - 1] == v
+            assert k < n and xs[k] == xs[n - 1]
+        elif k < n - 1:
+            assert set(xs, k, v)[n - 1] == xs[n - 1]
+        else:
+            assert not (k < n)
+            assert set(xs, k, v)[n - 1] == xs[n - 1]
+
+proof countAbsent(xs: List[int], size: int, n: int):
+    require 0 <= n and n <= len(xs)
+    require all(xs[t] != size for t in range(n))
+    ensure count(xs, size, n) == 0
+    decreases n
+    if n > 0:
+        countAbsent(xs, size, n - 1)
+        assert xs[n - 1] != size
+
+fn orderByFreq(frequent: List[int]) -> List[int]:
+    require len(frequent) <= 300 and all(0 <= n < 0x1000000000000 for n in frequent)
+    ensure all(0 <= s < len(frequent) for s in result)
+    ensure all(frequent[s] > 0 for s in result)
+    ensure all(slices.count(result, s) == 1 for s in result)
+    ensure all(frequent[i] == 0 or i in result for i in range(len(frequent)))
+    ensure len(result) == sum(1 if frequent[i] > 0 else 0 for i in range(len(frequent)))
+    ensure len(result) <= len(frequent)
+    used = usedSymbols(frequent)
+    mut keys: List[int] = []
+    keys.reserve(len(used))
+    for j in range(len(used)):
+        invariant len(keys) == j
+        invariant all(
+            y % 512 < len(frequent) and frequent[y % 512] > 0 and y // 512 == frequent[y % 512]
+            for y in keys
+        )
+        invariant all(slices.count(keys, keys[t]) == 1 for t in range(len(keys)))
+        invariant all(keys[t] % 512 == used[t] for t in range(j))
+        invariant all(frequent[used[q]] * 512 + used[q] in keys for q in range(j))
+        s = used[j]
+        proof:
+            modKey(frequent[s], s)
+            bits.divided(frequent[s] * 512 + s, 512, frequent[s], s)
+        key = frequent[s] * 512 + s
+        proof:
+            before = keys
+        keys.push(key)
+        proof:
+            after = keys
+            assert all(
+                y % 512 < len(frequent) and frequent[y % 512] > 0 and y // 512 == frequent[y % 512]
+                for y in after
+            ):
+                pass
+            assert all(slices.count(after, after[t]) == 1 for t in range(len(after))):
+                if t < len(before):
+                    assert after[t] == before[t]
+                    assert before[t] % 512 == used[t]
+                    increasingBefore(used, t, j)
+                    assert used[t] < s
+                    assert before[t] % 512 < s
+                    assert key % 512 == s
+                    assert before[t] != key
+                    slices.countAppend(before, [key], before[t])
+                    slices.countSingle(before[t], before[t])
+                    assert slices.count(before, before[t]) == 1
+                    assert slices.count(after, before[t]) == 1
+                else:
+                    assert t == len(before)
+                    assert after[t] == key
+                    assert all(before[q] != key for q in range(len(before))):
+                        assert before[q] % 512 == used[q]
+                        increasingBefore(used, q, j)
+                        assert used[q] < s
+                        assert before[q] % 512 < key % 512
+                        assert before[q] != key
+                    slicesCountAbsent(before, key)
+                    slices.countAppend(before, [key], key)
+                    slices.countSingle(key, key)
+    proof:
+        originalKeys = keys
+    slices.sort(mut keys)
+    sortedKeys = keys
+    proof:
+        assert sortedKeys == slices.sort(originalKeys)
+        slices.sortLen(originalKeys)
+        assert len(sortedKeys) == len(originalKeys)
+        assert all(
+            y % 512 < len(frequent) and frequent[y % 512] > 0 and y // 512 == frequent[y % 512]
+            for y in sortedKeys
+        ):
+            slices.sortHas(originalKeys, y)
+            assert y in originalKeys
+        assert all(slices.count(sortedKeys, sortedKeys[t]) == 1 for t in range(len(sortedKeys))):
+            y = sortedKeys[t]
+            slices.sortHas(originalKeys, y)
+            assert y in originalKeys
+            assert slices.count(originalKeys, y) == 1
+            slices.sortCount(originalKeys, y)
+    mut order: List[int] = []
+    order.reserve(len(sortedKeys))
+    for j in range(len(sortedKeys)):
+        invariant len(order) == j
+        invariant all(order[t] == sortedKeys[t] % 512 for t in range(j))
+        invariant all(slices.count(order, order[t]) == 1 for t in range(j))
+        y = sortedKeys[j]
+        proof:
+            assert y % 512 < len(frequent)
+            assert y == frequent[y % 512] * 512 + y % 512
+        sym = y % 512
+        proof:
+            assert sym < len(frequent) and frequent[sym] > 0
+            assert y == frequent[sym] * 512 + sym
+            before = order
+            assert all(before[q] != sym for q in range(len(before))):
+                z = before[q]
+                assert z == sortedKeys[q] % 512
+                zk = sortedKeys[q]
+                assert zk % 512 < len(frequent)
+                assert zk == frequent[zk % 512] * 512 + zk % 512
+                assert zk == frequent[z] * 512 + z
+                assert y == frequent[sym] * 512 + sym
+                if zk == y:
+                    assert z == sym
+                    assert q < j
+                    slicesCountTwo(sortedKeys, y, q, j)
+        order.push(sym)
+        proof:
+            after = order
+            slices.countAppend(before, [sym], sym)
+            slices.countSingle(sym, sym)
+            slicesCountAbsent(before, sym)
+            assert all(slices.count(after, after[t]) == 1 for t in range(len(after))):
+                if t < len(before):
+                    assert after[t] == before[t]
+                    slices.countAppend(before, [sym], before[t])
+                    slices.countSingle(before[t], before[t])
+                    assert before[t] != sym
+                    assert slices.count(before, before[t]) == 1
+                else:
+                    assert t == len(before)
+                    assert after[t] == sym
+    proof:
+        assert all(slices.count(order, order[t]) == 1 for t in range(len(order)))
+        assert all(frequent[i] == 0 or i in order for i in range(len(frequent))):
+            if frequent[i] > 0:
+                assert i in used
+                key = frequent[i] * 512 + i
+                assert key in originalKeys
+                slices.sortHas(originalKeys, key)
+                assert key in sortedKeys
+                modKey(frequent[i], i)
+                assert key % 512 == i
+                assert i in order
+    return order
+
+proof modKey(a: int, i: int):
+    require 0 <= a and 0 <= i and i < 512
+    ensure (a * 512 + i) % 512 == i
+    bits.divided(a * 512 + i, 512, a, i)
+
+proof increasingBefore(xs: List[int], i: int, j: int):
+    require 0 <= i < j < len(xs)
+    require all(xs[t] < xs[t + 1] for t in range(len(xs) - 1))
+    ensure xs[i] < xs[j]
+    decreases j - i
+    if i + 1 == j:
+        pass
+    else:
+        increasingBefore(xs, i, j - 1)
+        assert xs[j - 1] < xs[j]
+
+fn huffmanWanted(frequent: List[int], order: List[int], m: int, limit: int) -> List[int]:
+    require 2 <= m and m <= len(order) and len(order) <= 300
+    require len(frequent) <= 300 and all(0 <= n < 0x1000000000000 for n in frequent)
+    require all(0 <= s < len(frequent) for s in order)
+    require 1 <= limit and limit <= longest
+    ensure len(result) == limit + 1
+    ensure all(0 <= result[d] and result[d] <= m for d in range(limit + 1))
+    total = 2 * m - 1
+    mut nodeFreq = zeros(total)
+    mut parent = zeros(total)
+    mut totalSum = 0
+    for i in range(m):
+        invariant len(nodeFreq) == total and len(parent) == total
+        invariant totalSum == sum(nodeFreq[t] for t in range(i))
+        invariant totalSum <= i * 0x1000000000000
+        invariant all(nodeFreq[t] == frequent[order[t]] for t in range(i))
+        invariant all(nodeFreq[t] == 0 for t in range(i, total))
+        invariant all(0 <= parent[t] < total for t in range(total))
+        nodeFreq[i] = frequent[order[i]]
+        totalSum += frequent[order[i]]
+        proof:
+            sumStep(nodeFreq, 0, i + 1)
+            assert nodeFreq[i] == frequent[order[i]]
+            assert nodeFreq[i] < 0x1000000000000
+            assert sum(nodeFreq[t] for t in range(i + 1))
+                == sum(nodeFreq[t] for t in range(i)) + nodeFreq[i]
+            assert totalSum == sum(nodeFreq[t] for t in range(i + 1))
+            assert totalSum <= (i + 1) * 0x1000000000000
+    assert totalSum <= m * 0x1000000000000
+    assert m * 0x1000000000000 <= 300 * 0x1000000000000
+    assert totalSum < 0x200000000000000
+    assert sum(nodeFreq[t] for t in range(0, m)) == totalSum
+    proof:
+        sumEmpty(nodeFreq, m)
+    assert sum(nodeFreq[t] for t in range(m, m)) == 0
+    assert sum(nodeFreq[t] for t in range(0, m)) + sum(nodeFreq[t] for t in range(m, m)) == totalSum
+    mut nextLeaf = 0
+    mut intHead = m
+    mut intTail = m
+    assert nextLeaf == 0 and intHead == m and intTail == m
+    assert 0 <= nextLeaf and nextLeaf <= m and m <= len(nodeFreq)
+    assert 0 <= intHead and intHead <= intTail and intTail <= len(nodeFreq)
+    proof:
+        sumFromZero(nodeFreq, nextLeaf, m)
+        sumRangeSame(nodeFreq, intHead, intTail, m, m)
+    assert sum(nodeFreq[t] for t in range(nextLeaf, m)) == sum(nodeFreq[t] for t in range(0, m))
+    assert sum(nodeFreq[t] for t in range(intHead, intTail))
+        == sum(nodeFreq[t] for t in range(m, m))
+    assert sum(nodeFreq[t] for t in range(nextLeaf, m))
+            + sum(nodeFreq[t] for t in range(intHead, intTail))
+        == totalSum
+    for k in range(m - 1):
+        invariant len(nodeFreq) == total and len(parent) == total
+        invariant 0 <= nextLeaf and nextLeaf <= m
+        invariant m <= intHead and intHead <= intTail and intTail <= total
+        invariant intTail == m + k
+        invariant m - nextLeaf + intTail - intHead == m - k
+        invariant all(0 <= nodeFreq[t] and nodeFreq[t] < 0x200000000000000 for t in range(total))
+        invariant all(0 <= parent[t] and parent[t] < total for t in range(total))
+        invariant sum(nodeFreq[t] for t in range(nextLeaf, m))
+                + sum(nodeFreq[t] for t in range(intHead, intTail))
+            == totalSum
+        proof:
+            oldLeaf = nextLeaf
+            oldHead = intHead
+        mut first = 0
+        if nextLeaf < m:
+            if intHead >= intTail:
+                first = nextLeaf
+                nextLeaf += 1
+            else:
+                assert nextLeaf < m and intHead < intTail and intHead < total
+                if nodeFreq[nextLeaf] <= nodeFreq[intHead]:
+                    first = nextLeaf
+                    nextLeaf += 1
+                else:
+                    first = intHead
+                    intHead += 1
+        else:
+            assert intHead < intTail and intHead < total
+            first = intHead
+            intHead += 1
+        assert 0 <= first and first < total
+        proof:
+            popSum(nodeFreq, m, oldLeaf, oldHead, nextLeaf, intHead, intTail, first, totalSum)
+            assert sum(nodeFreq[t] for t in range(nextLeaf, m))
+                    + sum(nodeFreq[t] for t in range(intHead, intTail))
+                == totalSum - nodeFreq[first]
+        proof:
+            oldLeaf2 = nextLeaf
+            oldHead2 = intHead
+        mut second = 0
+        if nextLeaf < m:
+            if intHead >= intTail:
+                second = nextLeaf
+                nextLeaf += 1
+            else:
+                assert nextLeaf < m and intHead < intTail and intHead < total
+                if nodeFreq[nextLeaf] <= nodeFreq[intHead]:
+                    second = nextLeaf
+                    nextLeaf += 1
+                else:
+                    second = intHead
+                    intHead += 1
+        else:
+            assert intHead < intTail and intHead < total
+            second = intHead
+            intHead += 1
+        assert 0 <= second and second < total
+        proof:
+            popSum(
+                nodeFreq,
+                m,
+                oldLeaf2,
+                oldHead2,
+                nextLeaf,
+                intHead,
+                intTail,
+                second,
+                totalSum - nodeFreq[first]
+            )
+            assert sum(nodeFreq[t] for t in range(nextLeaf, m))
+                    + sum(nodeFreq[t] for t in range(intHead, intTail))
+                == totalSum - nodeFreq[first] - nodeFreq[second]
+            sumNonneg(nodeFreq, nextLeaf, m)
+            sumNonneg(nodeFreq, intHead, intTail)
+            assert nodeFreq[first] + nodeFreq[second] <= totalSum
+        newNode = m + k
+        assert 0 <= newNode and newNode < total
+        proof:
+            assert newNode == intTail
+            oldTail = intTail
+            oldFreq = nodeFreq
+            w = nodeFreq[first] + nodeFreq[second]
+            assert w <= totalSum and w < 0x200000000000000
+        nodeFreq[newNode] = nodeFreq[first] + nodeFreq[second]
+        parent[first] = newNode
+        parent[second] = newNode
+        intTail += 1
+        proof:
+            assert oldTail == newNode
+            assert nodeFreq == set(oldFreq, newNode, w)
+            assert oldTail >= m
+            sumSetSame(oldFreq, nodeFreq, newNode, w, nextLeaf, m)
+            assert sum(nodeFreq[t] for t in range(nextLeaf, m))
+                == sum(oldFreq[t] for t in range(nextLeaf, m))
+            assert intHead <= oldTail
+            sumSetSame(oldFreq, nodeFreq, newNode, w, intHead, oldTail)
+            assert sum(nodeFreq[t] for t in range(intHead, oldTail))
+                == sum(oldFreq[t] for t in range(intHead, oldTail))
+            assert intHead < intTail
+            sumStep(nodeFreq, intHead, intTail)
+            assert intTail - 1 == oldTail
+            assert nodeFreq[oldTail] == w
+            assert sum(nodeFreq[t] for t in range(intHead, intTail))
+                == sum(nodeFreq[t] for t in range(intHead, oldTail)) + w
+            assert sum(nodeFreq[t] for t in range(nextLeaf, m))
+                    + sum(nodeFreq[t] for t in range(intHead, intTail))
+                == totalSum
+    root = total - 1
+    mut wanted = zeros(limit + 1)
+    for i in range(m):
+        invariant len(wanted) == limit + 1
+        invariant all(0 <= wanted[d] and wanted[d] <= i for d in range(limit + 1))
+        invariant all(0 <= parent[t] < total for t in range(total))
+        mut cur = i
+        mut depth = 0
+        while cur != root and depth < limit:
+            invariant 0 <= cur and cur < total
+            invariant 0 <= depth and depth <= limit
+            decreases limit - depth
+            cur = parent[cur]
+            depth += 1
+        assert 0 <= depth and depth <= limit
+        assert wanted[depth] < m
+        wanted[depth] += 1
+    return wanted
+
+proof sumEmpty(xs: List[int], a: int):
+    require 0 <= a and a <= len(xs)
+    ensure sum(xs[t] for t in range(a, a)) == 0
+    pass
+
+proof sumFromZero(xs: List[int], a: int, m: int):
+    require a == 0 and 0 <= m and m <= len(xs)
+    ensure sum(xs[t] for t in range(a, m)) == sum(xs[t] for t in range(0, m))
+    decreases m
+    if m > 0:
+        sumFromZero(xs, a, m - 1)
+        sumCanonStep(xs, m)
+        sumStep(xs, a, m)
+        assert xs[m - 1] == xs[m - 1]
+    else:
+        assert sum(xs[t] for t in range(a, a)) == 0
+        assert sum(xs[t] for t in range(0, 0)) == 0
+
+proof sumCanonStep(xs: List[int], m: int):
+    require 0 < m and m <= len(xs)
+    ensure sum(xs[t] for t in range(m)) == sum(xs[t] for t in range(m - 1)) + xs[m - 1]
+    pass
+
+proof sumRangeSame(xs: List[int], a: int, b: int, c: int, d: int):
+    require 0 <= a and a <= b and b <= len(xs)
+    require a == c and b == d
+    ensure sum(xs[t] for t in range(a, b)) == sum(xs[t] for t in range(c, d))
+    decreases b - a
+    if a < b:
+        assert a - b < 0 and a - c == 0 and b - d == 0
+        assert c < d
+        assert (b - 1) - (d - 1) == 0
+        assert a <= b - 1 and b - 1 <= len(xs)
+        sumRangeSame(xs, a, b - 1, c, d - 1)
+        sumStep(xs, a, b)
+        sumStep(xs, c, d)
+        assert xs[b - 1] == xs[d - 1]
+    else:
+        assert a == b and c == d
+        sumEmpty(xs, a)
+        sumEmpty(xs, c)
+
+proof popSum(
+    xs: List[int],
+    m: int,
+    oldLeaf: int,
+    oldHead: int,
+    newLeaf: int,
+    newHead: int,
+    intTail: int,
+    first: int,
+    before: int
+):
+    require 0 <= oldLeaf and oldLeaf <= m and m <= len(xs)
+    require 0 <= oldHead and oldHead <= intTail and intTail <= len(xs)
+    require before
+        == sum(xs[t] for t in range(oldLeaf, m)) + sum(xs[t] for t in range(oldHead, intTail))
+    require newLeaf == oldLeaf + 1 and newHead == oldHead and oldLeaf < m and first == oldLeaf
+        or newLeaf == oldLeaf and newHead == oldHead + 1 and oldHead < intTail and first == oldHead
+    ensure before - xs[first]
+        == sum(xs[t] for t in range(newLeaf, m)) + sum(xs[t] for t in range(newHead, intTail))
+    if newLeaf == oldLeaf + 1:
+        assert oldLeaf < m and first == oldLeaf
+        sumHead(xs, oldLeaf, m)
+    else:
+        assert oldHead < intTail and first == oldHead
+        sumHead(xs, oldHead, intTail)
+
+proof sumHead(xs: List[int], a: int, b: int):
+    require 0 <= a and a < b and b <= len(xs)
+    ensure sum(xs[t] for t in range(a, b)) == xs[a] + sum(xs[t] for t in range(a + 1, b))
+    decreases b - a
+    if a + 1 < b:
+        sumHead(xs, a, b - 1)
+        sumStep(xs, a, b)
+        sumStep(xs, a + 1, b)
+    else:
+        assert a + 1 == b
+        sumStep(xs, a, b)
+        assert sum(xs[t] for t in range(a, a)) == 0
+        assert sum(xs[t] for t in range(a + 1, b)) == 0
+
+proof sumNonneg(xs: List[int], a: int, b: int):
+    require 0 <= a and a <= b and b <= len(xs)
+    require all(xs[t] >= 0 for t in range(a, b))
+    ensure sum(xs[t] for t in range(a, b)) >= 0
+    decreases b - a
+    if a < b:
+        sumNonneg(xs, a, b - 1)
+        sumStep(xs, a, b)
+        assert xs[b - 1] >= 0
+    else:
+        assert sum(xs[t] for t in range(a, a)) == 0
+
+proof sumSetSame(xs: List[int], ys: List[int], k: int, v: int, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(xs) and len(ys) == len(xs)
+    require ys == set(xs, k, v)
+    require 0 <= k and k < len(xs)
+    require k < a or k >= b
+    ensure sum(ys[t] for t in range(a, b)) == sum(xs[t] for t in range(a, b))
+    decreases b - a
+    if a < b:
+        sumSetSame(xs, ys, k, v, a, b - 1)
+        sumStep(xs, a, b)
+        sumStep(ys, a, b)
+        assert k != b - 1
+        assert ys[b - 1] == xs[b - 1]
+    else:
+        assert sum(xs[t] for t in range(a, a)) == 0
+        assert sum(ys[t] for t in range(a, a)) == 0
+
+proof pow2Step(k: int):
+    require 1 <= k and k <= 15
+    ensure 2 * pow2(k - 1) == pow2(k)
+    bits.twoAdds(1, k - 1)
+    assert bits.two(1) == 2
+
+proof pow2Fits(k: int):
+    require 0 <= k and k <= 15
+    ensure pow2(k) <= 0x10000
+    bits.twoFits(k)
+
+proof leDiv(x: int, d: int, k: int):
+    require 0 < d and 0 <= x and 0 <= k and k <= x // d
+    ensure k * d <= x
+    q = x // d
+    r = x % d
+    bits.divided(x, d, q, r)
+    assert x == d * q + r and 0 <= r and r < d
+    assert k * d <= q * d
+
+proof leftSetHigh(xs: List[int], k: int, v: int, size: int):
+    require 0 <= k and k < len(xs) and xs[k] == 0 and 1 <= v
+    require 0 <= size and size < v
+    ensure left(set(xs, k, v), size) == left(xs, size)
+    decreases size
+    if size <= 0:
+        assert left(set(xs, k, v), size) == Some(1)
+        assert left(xs, size) == Some(1)
+    else:
+        leftSetHigh(xs, k, v, size - 1)
+        countSetEq(xs, k, v, size, len(xs))
+        assert xs[k] != size
+        assert v != size
+        assert howMany(set(xs, k, v), size) == howMany(xs, size)
+        assert left(set(xs, k, v), size - 1) == left(xs, size - 1)
+        if left(xs, size) is None:
+            assert left(set(xs, k, v), size) is None
+        else:
+            assert left(xs, size) == Some(2 * left(xs, size - 1).value - howMany(xs, size))
+            assert left(set(xs, k, v), size)
+                == Some(2 * left(set(xs, k, v), size - 1).value - howMany(set(xs, k, v), size))
+
+proof slicesCountTwo(xs: List[int], x: int, i: int, j: int):
+    require 0 <= i < j < len(xs) and xs[i] == x and xs[j] == x
+    ensure slices.count(xs, x) >= 2
+    decreases i
+    if i == 0:
+        slices.countParts(xs, x)
+        slices.countSingle(xs[0], x)
+        assert xs[1:][j - 1] == x
+        slicesCountOne(xs[1:], x, j - 1)
+    else:
+        slices.countParts(xs, x)
+        slices.countSingle(xs[0], x)
+        slicesCountNonneg(xs[1:], x)
+        slicesCountTwo(xs[1:], x, i - 1, j - 1)
+
+proof slicesCountOne(xs: List[int], x: int, i: int):
+    require 0 <= i < len(xs) and xs[i] == x
+    ensure slices.count(xs, x) >= 1
+    decreases i
+    if i == 0:
+        slices.countParts(xs, x)
+        slices.countSingle(xs[0], x)
+        slicesCountNonneg(xs[1:], x)
+    else:
+        slices.countParts(xs, x)
+        slices.countSingle(xs[0], x)
+        slicesCountNonneg(xs[1:], x)
+        assert xs[1:][i - 1] == x
+        slicesCountOne(xs[1:], x, i - 1)
+
+proof slicesCountNonneg(xs: List[int], x: int):
+    ensure slices.count(xs, x) >= 0
+    decreases len(xs)
+    if len(xs) > 0:
+        slices.countParts(xs, x)
+        slices.countSingle(xs[0], x)
+        slicesCountNonneg(xs[1:], x)
+
+proof leftZeroMore(xs: List[int], s: int, more: int):
+    require 1 <= s and s <= more and left(xs, s) == Some(0)
+    require all(x <= s for x in xs)
+    ensure left(xs, more) == Some(0)
+    decreases more - s
+    if s < more:
+        leftZeroMore(xs, s, more - 1)
+        assert all(xs[t] != more for t in range(len(xs)))
+        countAbsent(xs, more, len(xs))
+        assert howMany(xs, more) == 0
+        assert left(xs, more) == Some(2 * 0 - 0)
