@@ -80,7 +80,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode/utf8` | Characters in bytes | |
 | `unicode/utf16` | Characters in units of 16 bits | |
 | `uuid` | Names that nobody else gives to anything | |
-| `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
+| `container/heap`, `container/list`, `container/set` | The smallest value first; a queue with two ends; values of which none is there twice | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree | |
 | `archive/zip` | Archives of files, read whole or as a tree, and written | |
@@ -114,7 +114,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+3. What Go does not have: ordered tables (`container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
 

@@ -103,9 +103,9 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	} else {
 		out = &core.Type{Kind: core.List, Elem: body.Type}
 	}
-	body = g.lift(body, nil)
+	body = g.lift(c.spelledOut(body), nil)
 	if cond != nil {
-		cond = g.lift(cond, nil)
+		cond = g.lift(c.spelledOut(cond), nil)
 	}
 	d := c.gatherer(e, g, body, cond, out, from != nil)
 	call := built(core.Call, e, out, count)
@@ -120,12 +120,90 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	return call
 }
 
+// spelledOut puts what a nameless function says in place of its calls, so that a
+// list that slices.filter(xs, fn(x) = x < n) gives is [x for x in xs if x < n].
+func (c *checker) spelledOut(e *core.Expr) *core.Expr {
+	out := *e
+	out.Args = make([]*core.Expr, len(e.Args))
+	for i, a := range e.Args {
+		out.Args[i] = c.spelledOut(a)
+	}
+	out.Arms = nil
+	for _, a := range e.Arms {
+		arm := *a
+		arm.Result = c.spelledOut(a.Result)
+		out.Arms = append(out.Arms, &arm)
+	}
+	if e.Kind != core.Call || !c.brief[e.Name] {
+		return &out
+	}
+	d := c.prog.Def(e.Name)
+	if d == nil || d.Body == nil || len(d.Params) != len(e.Args) {
+		return &out
+	}
+	by := map[string]*core.Expr{}
+	for i, p := range d.Params {
+		by[p.Name] = out.Args[i]
+	}
+	c.spelled++
+	return replaced(rebound(c.spelledOut(d.Body), fmt.Sprintf("~%d", c.spelled)), by)
+}
+
+// rebound gives new names to all that is bound within e, so that none of them
+// is that of something that is put into it.
+func rebound(e *core.Expr, mark string) *core.Expr {
+	var within func(e *core.Expr, local []string) *core.Expr
+	within = func(e *core.Expr, local []string) *core.Expr {
+		out := *e
+		out.Args = make([]*core.Expr, len(e.Args))
+		last := -1
+		switch e.Kind {
+		case core.All, core.Any, core.LetIn:
+			last = len(e.Args) - 1
+			out.Name += mark
+		case core.Var:
+			if slices.Contains(local, e.Name) {
+				out.Name += mark
+			}
+		}
+		for i, a := range e.Args {
+			in := local
+			if i == last {
+				in = append(local[:len(local):len(local)], e.Name)
+			}
+			out.Args[i] = within(a, in)
+		}
+		out.Arms = nil
+		for _, a := range e.Arms {
+			arm := *a
+			arm.Binds = slices.Clone(a.Binds)
+			for i, b := range a.Binds {
+				if b != "_" {
+					arm.Binds[i] += mark
+				}
+			}
+			arm.Result = within(a.Result, append(local[:len(local):len(local)], a.Binds...))
+			out.Arms = append(out.Arms, &arm)
+		}
+		return &out
+	}
+	return within(e, nil)
+}
+
 // filtered marks a sum or a list that skips what its condition refuses.
 const filtered = 1
 
 // lift gives e with parameters for all that it reads. local holds the names
-// that are bound inside of it.
+// that are bound inside of it. They become names that only say how deep they
+// are bound, so that a list that is written twice is one.
 func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
+	if e.Kind == core.Var {
+		for i := len(local) - 1; i >= 0; i-- {
+			if local[i] == e.Name {
+				return variable(e, deep(i), e.Type)
+			}
+		}
+	}
 	if e.Kind == core.Var && e.Name == g.bound {
 		at := variable(e, round, integer)
 		if g.item == nil {
@@ -144,6 +222,7 @@ func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
 		for i, a := range e.Args[:last] {
 			out.Args[i] = g.lift(a, local)
 		}
+		out.Name = deep(len(local))
 		out.Args[last] = g.lift(e.Args[last], append(local[:len(local):len(local)], e.Name))
 		return &out
 	}
@@ -153,11 +232,20 @@ func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
 	out.Arms = nil
 	for _, a := range e.Arms {
 		arm := *a
+		arm.Binds = slices.Clone(a.Binds)
+		for i, b := range a.Binds {
+			if b != "_" {
+				arm.Binds[i] = deep(len(local) + i)
+			}
+		}
 		arm.Result = g.lift(a.Result, append(local[:len(local):len(local)], a.Binds...))
 		out.Arms = append(out.Arms, &arm)
 	}
 	return &out
 }
+
+// deep names what is bound within so many others.
+func deep(n int) string { return fmt.Sprintf("each%d'0", n+1) }
 
 // whole says that e is a variable or a field of one, from outside.
 func (g *gathered) whole(e *core.Expr, local []string) bool {

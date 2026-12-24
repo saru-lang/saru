@@ -65,6 +65,8 @@ type checker struct {
 	promised   map[string][]string
 	waiting    []waiting
 	gathers    map[string]string
+	brief      map[string]bool   // the defs of nameless functions
+	spelled    int               // how many of their calls were spelled out
 	mixes      map[string]*mixed // the interfaces that are types of values
 	mixing     []*mixed
 	modelling  map[string]bool       // the structs whose meaning is being worked out
@@ -129,6 +131,16 @@ func (c *checker) begin(ps []core.Param, pos core.Pos) {
 		c.scope[p.Name] = &binding{id: p.Name, typ: p.Type, mode: p.Mode, mut: p.Mode == core.MutRef, param: true, owned: p.Private, ghost: p.Ghost}
 		c.taken[p.Name] = 1
 	}
+}
+
+// aside checks something else in the middle of a function.
+func (c *checker) aside(run func()) {
+	was := *c
+	run()
+	c.scope, c.taken, c.called = was.scope, was.taken, was.called
+	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = was.before, was.judged, was.proof, was.fnc, was.result, was.returns, was.owner
+	c.live, c.declared, c.done, c.top = was.live, was.declared, was.done, was.top
+	c.hoisted, c.loops, c.inner, c.here, c.looks = was.hoisted, was.loops, was.inner, was.here, was.looks
 }
 
 func (c *checker) measure(es []*core.Expr) {

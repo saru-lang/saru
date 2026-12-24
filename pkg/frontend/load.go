@@ -125,7 +125,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -484,7 +484,11 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 			}
 		}
 		c.prog.AddDef(d)
-		c.later(func() {
+		run := c.later
+		if t.nameless {
+			run, c.brief[name] = c.aside, true
+		}
+		run(func() {
 			c.begin(d.Params, d.Pos)
 			c.owner, _, _ = strings.Cut(t.Name, ".")
 			c.owner = t.mod.full(c.owner)
