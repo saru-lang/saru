@@ -57,7 +57,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/ascii85` | Bytes as text in PostScript and PDF | |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in | |
 | `encoding/binary` | Numbers as bytes | |
-| `encoding/json` | JSON | turning values into types of the program |
+| `encoding/json` | JSON | |
 | `encoding/csv` | Tables as text | |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory | |
 | `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give | |
