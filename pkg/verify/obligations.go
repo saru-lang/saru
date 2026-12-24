@@ -40,7 +40,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 	g.skip = false
 	plain, told, early := g.env, map[string]*kernel.Env{}, g.early()
 	for _, f := range prog.Fns {
-		if !f.Instance && !f.Extern && (f.Asked || !g.shown(f.Pos)) {
+		if !f.Instance && !f.Extern && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
 			if g.env = plain; !early[f.Name] {
 				if told[f.Module] == nil {
 					told[f.Module] = g.told(f.Module)
@@ -58,10 +58,11 @@ func (g *gen) shown(at core.Pos) bool {
 	return g.stdProved && strings.HasPrefix(at.File, "std/")
 }
 
-// about lists the laws that are for a def and the proofs of these.
+// about lists the laws that are for a def and the proofs of these. One of the
+// module at hand that has no proof yet says nothing.
 func (g *gen) about(visit func(s *core.Spec, by *core.Fn)) {
 	for _, f := range g.prog.Fns {
-		if s := f.Implements; s != nil && s.About != "" && !f.Instance {
+		if s := f.Implements; s != nil && s.About != "" && !f.Instance && (!f.Missing || g.shown(f.Pos)) {
 			visit(s, f)
 		}
 	}

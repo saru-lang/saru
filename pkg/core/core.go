@@ -486,6 +486,9 @@ type Fn struct {
 	// Asked says that this code was made because other code calls it, so the
 	// module it belongs to was proved without it.
 	Asked bool
+	// Missing says that nobody has proved this law yet. Others may use it, and
+	// nothing is built of a program that has one.
+	Missing bool
 }
 
 // The targets that programs are built for: a system and a processor.

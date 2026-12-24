@@ -158,7 +158,11 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	r.Diagnostics = append(r.Diagnostics, failed...)
 	r.Untried = untried + report.Untried
 	if fn == "" {
-		r.Diagnostics = append(r.Diagnostics, open(prog)...)
+		for _, d := range open(prog) {
+			if !own || o.Entry != "" || !core.Foreign(d.Pos.File) {
+				r.Diagnostics = append(r.Diagnostics, d)
+			}
+		}
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
@@ -197,7 +201,7 @@ func blame(failures []*core.Diagnostic, shown map[string]string, sure bool) (fai
 func open(prog *core.Program) []*core.Diagnostic {
 	met := map[*core.Spec]bool{}
 	for _, f := range prog.Fns {
-		met[f.Implements] = true
+		met[f.Implements] = met[f.Implements] || !f.Missing
 	}
 	var out []*core.Diagnostic
 	for _, s := range prog.Specs {

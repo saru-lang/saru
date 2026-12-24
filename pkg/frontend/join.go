@@ -226,11 +226,13 @@ func (m *module) joinFns() {
 	}
 	done := map[string]*fnDecl{}
 	gone := map[*fnDecl]bool{}
+	shown := map[string]bool{}
 	for _, f := range m.fns {
 		s := specs[f.Name]
 		if f.Proof {
 			if s != nil && s.Law {
 				f.implements = &token{text: f.Name, pos: f.Pos}
+				shown[f.Name] = true
 			}
 			continue
 		}
@@ -282,6 +284,10 @@ func (m *module) joinFns() {
 		}
 	}
 	for _, s := range m.specs {
+		if s.Law && !shown[s.Name] {
+			f := &core.Fn{Pos: s.Pos, Name: s.Name, Proof: true, Params: slices.Clone(s.Params), Result: nothing, Missing: true}
+			m.fns = append(m.fns, &fnDecl{decl: s.decl, Fn: f, implements: &token{text: s.Name, pos: s.Pos}})
+		}
 		s.plain = s.Returns != nil && done[s.Name] == nil
 	}
 	// The code of a fn that has an impl is never made; what it means stays.

@@ -1414,6 +1414,18 @@ func TestUnmetSpecIsRejected(t *testing.T) {
 	}
 }
 
+// A law without a proof is a mistake by itself, and none of those who use it.
+func TestLawsWithoutAProof(t *testing.T) {
+	spec := "fn twice(x: int) -> int:\n    return x + x\nlaw even(x: int)%s:\n    ensure twice(x) %% 2 == 0\nlaw both(x: int, y: int):\n    ensure twice(x) %% 2 == 0 and twice(y) %% 2 == 0\n"
+	code := "proof both(x: int, y: int):\n    even(x)\n    even(y)\n"
+	for _, about := range []string{"", " for twice"} {
+		r := check(t, map[string]string{"spec.sa": fmt.Sprintf(spec, about), "a.sa": code})
+		if len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "unimplemented-spec" || !strings.Contains(r.Diagnostics[0].Message, "even") {
+			t.Error("not only the law itself is refused", r.Diagnostics)
+		}
+	}
+}
+
 // Small changes to the code of the examples must be refused, or must leave a
 // program that still meets its spec on every input tried. MUTANTS sets
 // how many changes are tried for each package.
