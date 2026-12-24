@@ -765,7 +765,7 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		default:
 			p.src.fns = append(p.src.fns, f)
 		}
-	case d.alias == nil && p.accept("invariant"):
+	case p.accept("invariant"):
 		d.Always = append(d.Always, p.expr())
 	case stores && t.text == "self" && after == "=":
 		p.next()

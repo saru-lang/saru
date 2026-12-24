@@ -150,14 +150,12 @@ func (m *module) joinTypes() {
 		case s.Model != nil:
 			s.implements = append(slices.Clone(d.implements), s.implements...)
 			m.apart(s)
-			if d.alias == nil {
-				// What always holds of the values of the type holds of what the
-				// struct stands for.
-				for _, x := range d.Always {
-					s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
-				}
-				d.Always = nil
+			// What always holds of the values of the type holds of what the
+			// struct stands for.
+			for _, x := range d.Always {
+				s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
 			}
+			d.Always = nil
 			if d.derived {
 				gone[d] = true
 				for _, l := range m.logic {
@@ -184,6 +182,9 @@ func (m *module) joinTypes() {
 		}
 	}
 	for _, d := range m.logic {
+		if d.alias != nil && len(d.Always) > 0 {
+			core.Fail(d.Pos, "unknown-type", "%s needs a struct for which its invariant holds", d.Name)
+		}
 		if d.alias != nil && len(d.implements) > 0 && !seen[d.Name] {
 			core.Fail(d.Pos, "unknown-type", "%s needs a struct to implement %s", d.Name, d.implements[0].text)
 		}
