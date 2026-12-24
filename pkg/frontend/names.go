@@ -450,10 +450,15 @@ func (c *checker) speaksOf(t *core.Type, want *interfaceDecl) bool {
 	if e := c.made[t.Name].of; name == "" && e != nil {
 		name = e.name
 	}
-	lawful := !slices.ContainsFunc(want.fns, func(f *fnDecl) bool { return f.Proof })
-	c.promises(c.made[t.Name].of, func(of *interfaceDecl) { lawful = lawful || of == want })
+	lawful := !slices.ContainsFunc(want.fns, func(f *fnDecl) bool { return f.Proof }) || c.claims(t, want)
 	return name != "" && (mathematical(t) || t.Kind == core.Named && t.Spec == "" && lawful) &&
 		!slices.ContainsFunc(want.defs, func(d *defDecl) bool { return c.defs[name+"."+d.Name] == nil })
+}
+
+// claims says that a type itself says that it implements an interface.
+func (c *checker) claims(t *core.Type, want *interfaceDecl) (ok bool) {
+	c.promises(c.made[t.Name].of, func(of *interfaceDecl) { ok = ok || of == want })
+	return ok
 }
 
 func (c *checker) interfaceOf(n *token) *interfaceDecl {
@@ -586,7 +591,7 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		} else if t != nil && !machine && p.bound != nil {
 			// One type for all values that stand for the same.
 			c.in(at, func() {
-				if s := c.stands(t); c.speaksOf(s, c.interfaceOf(p.bound)) {
+				if s, want := c.stands(t), c.interfaceOf(p.bound); c.claims(s, want) && c.speaksOf(s, want) {
 					solved[p.name] = s
 				}
 			})
