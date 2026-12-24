@@ -124,7 +124,7 @@ impl hello() -> bool:
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
 
-To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
+To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests, and `http.clientWith(hops, ms, most)` one with limits of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.Config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. With several identities, a client is shown the one for the host that it asks for.
 

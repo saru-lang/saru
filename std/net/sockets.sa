@@ -311,16 +311,33 @@ fn placesOf(host: Bytes, none: Bytes) -> List[Bytes]:
             return lookup(host)
 
 impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
+    return firstOf(address, 0)
+
+impl dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
+    return firstOf(address, ms)
+
+# Connects to the first address of a host that takes the connection, for which
+# they share ms milliseconds. If ms is 0, each has the usual time.
+fn firstOf(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
+    require 0 <= ms < 0x100000000
+    ensure result is Ok or errors.possible(result.why)
     match parted(address):
         case Some(a):
             here: Bytes = [127, 0, 0, 1]
             places = placesOf(a.ip, here)
+            end = syscall.ticks() + ms
             mut last = errors.problem(68)
             for i in range(len(places)):
                 invariant errors.possible(last)
+                now = syscall.ticks()
+                mut until = now + dialTime
+                if ms > 0:
+                    if now >= end:
+                        return Err(errors.TimedOut)
+                    until = now + 1 + (end - now) // (len(places) - i)
                 if len(places[i]) == 4 or len(places[i]) == 16:
                     place = syscall.place(places[i], a.port)
-                    match reachPlace(place):
+                    match reachPlace(place, until):
                         case Ok(c):
                             return Ok(c)
                         case Err(why):
@@ -329,18 +346,18 @@ impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
         case None:
             return Err(errors.Invalid)
 
-# Connects to a place. Now and then the system finds no port for this side that
+# Connects to a place before the clock reaches until. Now and then the system finds no port for this side that
 # is free, or takes the one that it connects to, so that the socket has itself as
 # the other side. Another attempt helps.
-fn reachPlace(place: Bytes) -> Result[Conn, errors.Problem]:
-    require len(place) > 0
+fn reachPlace(place: Bytes, until: int) -> Result[Conn, errors.Problem]:
+    require len(place) > 0 and 0 < until
     ensure result is Ok or errors.possible(result.why)
     for attempt in range(3):
         id = syscall.dialAt(place, false)
         if id >= 0:
             c = Conn.of(id)
             syscall.attend(id, 1)
-            if syscall.await(id, 1, syscall.ticks() + dialTime, -1) == 0:
+            if syscall.await(id, 1, until, -1) == 0:
                 return Err(errors.TimedOut)
             failed = syscall.outcome(id)
             here = syscall.placeAt(id, false)
@@ -377,4 +394,4 @@ impl dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
     if not isPath(path):
         return Err(errors.Invalid)
     place = syscall.placeOfFile(path)
-    return reachPlace(place)
+    return reachPlace(place, syscall.ticks() + dialTime)
