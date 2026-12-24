@@ -40,6 +40,7 @@ func Program(prog *core.Program, entry *core.Fn, o native.Options) (*native.Imag
 }
 
 func (c *compiler) Finish() ([]byte, func(int) int, error) {
+	c.island(true)
 	if len(c.Needs) > 0 {
 		c.labels["imports"] = macho.Data(4*len(c.code)) / 4
 	}

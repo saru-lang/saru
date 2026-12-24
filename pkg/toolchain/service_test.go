@@ -162,7 +162,7 @@ func serveShop(t *testing.T) *server {
 	}
 	dir := t.TempDir()
 	s := &server{t: t, exe: filepath.Join(dir, "online"), log: filepath.Join(dir, "log")}
-	if err := os.WriteFile(s.exe, code, 0o755); err != nil {
+	if err := writeProgram(s.exe, code); err != nil {
 		t.Fatal(err)
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")

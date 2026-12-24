@@ -1,0 +1,134 @@
+# Finding where a regular expression fits, by steps like those of a machine. A
+# way through the steps that failed once from some place in the text is not
+# tried again from there, so the time grows no faster than the text.
+
+use std.internal.patterns
+use std.internal.ways
+use std.unicode.utf8
+
+# One step of a machine. The first five lead to the next one.
+type Step = One(spans: List[patterns.Span], others: bool, folds: bool, depth: int)  # takes a character
+    | Check(place: patterns.Place)
+    | Keep(mark: int)
+    | Round(depth: int)  # a round begins of a loop that stands in so many others
+    | Loop(body: int, depth: int, lazy: bool)  # a round ends; another begins at body if this one took something
+    | Jump(to: int)  # a later step
+    | Fork(first: int, second: int)  # two later steps, of which the first is tried first
+    | Fail
+    | Done
+
+# Steps that are ready to run. Those that choose have numbers, by which forks
+# has their places. No step stands in more loops than deepest.
+type Machine(steps: List[Step], numbers: List[int], forks: List[int], deepest: int):
+    invariant 0 < len(self.steps) <= 0x100000
+        and len(self.numbers) == len(self.steps)
+        and len(self.forks) <= len(self.steps)
+    invariant 0 <= self.deepest <= 1000 and all(0 <= depthOf(x) <= self.deepest for x in self.steps)
+    invariant all(0 <= pc < len(self.steps) for pc in self.forks)
+    invariant all(
+        not chooses(self.steps[pc])
+            or 0 <= self.numbers[pc] < len(self.forks) and self.forks[self.numbers[pc]] == pc
+        for pc in range(len(self.steps))
+    )
+
+private fn chooses(step: Step) -> bool:
+    return step is Fork or step is Loop
+
+# From where in a text a machine is known to fail: one bit for each number of a
+# step that chooses, each place in the text and each far.
+type Memo(bits: List[int])
+
+# Where the steps from pc on can end, with the way that they prefer first. Of
+# the loops around a step the outermost, as many as far says, have taken
+# something in the round that they are in. A loop needs that for another round,
+# so all of this ends.
+fn runs(steps: List[Step], pc: int, s: Bytes, p: ways.Point, far: int) -> List[ways.Point]:
+    decreases len(s) - p.at, far, len(steps) - pc
+    if pc < 0 or pc >= len(steps) or p.at < 0 or p.at > len(s) or far < 0:
+        return []
+    match steps[pc]:
+        case One(spans, others, folds, depth):
+            if p.at >= len(s):
+                return []
+            c = utf8.charAt(s, p.at)
+            return runs(steps, pc + 1, s, ways.Point(p.at + c.size, p.marks), depth)
+                if ways.isOneOf(c.value, spans, folds) != others
+                else []
+        case Check(place):
+            return runs(steps, pc + 1, s, p, far) if ways.isPlace(place, s, p.at) else []
+        case Keep(mark):
+            return runs(steps, pc + 1, s, ways.marked(p, mark), far)
+        case Jump(to):
+            return runs(steps, to, s, p, far) if to > pc else []
+        case Fork(first, second):
+            if first <= pc or second <= pc:
+                return []
+            return runs(steps, first, s, p, far) + runs(steps, second, s, p, far)
+        case Round(depth):
+            return runs(steps, pc + 1, s, p, least(far, depth))
+        case Loop(body, depth, lazy):
+            on = runs(steps, pc + 1, s, p, least(far, depth))
+            if far <= depth or depth < 0:
+                return on
+            more = runs(steps, body, s, p, depth)
+            return on + more if lazy else more + on
+        case Fail:
+            return []
+        case Done:
+            return [p]
+
+private fn least(a: int, b: int) -> int:
+    return a if a < b else b
+
+fn depthOf(step: Step) -> int:
+    match step:
+        case One(spans, others, folds, depth):
+            return depth
+        case Round(depth):
+            return depth
+        case Loop(body, depth, lazy):
+            return depth
+        case _:
+            return 0
+
+fn machine(steps: List[Step]) -> Machine:
+    require 0 < len(steps) <= 0x100000 and all(0 <= depthOf(x) <= 1000 for x in steps)
+    ensure result.steps == steps
+
+fn isTrue(memo: Memo, m: Machine, s: Bytes) -> bool:
+    return all(
+        all(
+            all(
+                not isSet(memo.bits, bitOf(m, number, at, far))
+                    or runs(m.steps, m.forks[number], s, ways.Point(at, []), far) == []
+                for far in range(m.deepest + 1)
+            )
+            for number in range(len(m.forks))
+        )
+        for at in range(len(s) + 1)
+    )
+
+private fn isSet(bits: List[int], n: int) -> bool:
+    return 0 <= n // 64 < len(bits) and bits[n // 64] >> (n % 64) & 1 == 1
+
+private fn bitOf(m: Machine, number: int, at: int, far: int) -> int:
+    return (at * len(m.forks) + number) * (m.deepest + 1) + far
+
+fn empty() -> Memo:
+    return Memo([])
+
+# The best way from i on, or from the next character after it, and so on.
+fn firstFrom(steps: List[Step], s: Bytes, i: int, groups: int) -> Option[ways.Point]:
+    decreases len(s) - i
+    if i < 0 or i > len(s):
+        return None
+    ends = runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * groups)]), 0)
+    if len(ends) > 0:
+        return Some(ends[0])
+    return None if i == len(s) else firstFrom(steps, s, i + utf8.charAt(s, i).size, groups)
+
+fn find(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> Option[ways.Point]:
+    require 0 <= i <= len(s) <= 0x100000000
+        and 0 <= groups <= 0x3fffffffffffffff
+        and isTrue(memo, m, s)
+    ensure result == firstFrom(m.steps, s, i, groups) and isTrue(memo, m, s)

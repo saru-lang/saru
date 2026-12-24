@@ -275,6 +275,9 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	if f.Op == kernel.OpFalse {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
 	}
+	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpEq && f.Args[0].Args[0].Key() == f.Args[0].Args[1].Key() {
+		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
+	}
 	if other, ok := s.byKey[s.not(f).Key()]; ok {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id, other}}, id, other)
 	}
@@ -357,6 +360,9 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 			return r
 		}
 	}
+	if inFull(t) {
+		return s.see(t, gen) // all that anyone asks of it can be computed
+	}
 	for _, a := range t.Args {
 		if r := s.collect(a, gen); r != nil {
 			return r
@@ -366,6 +372,15 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 		return nil
 	}
 	return s.see(t, gen)
+}
+
+// inFull says that a list of numbers is given in full and long, as a text is.
+func inFull(t *kernel.Term) bool {
+	n := 0
+	for ; t.Op == kernel.OpPush && t.Args[1].Op == kernel.OpNum; t = t.Args[0] {
+		n++
+	}
+	return t.Op == kernel.OpEmpty && n > longList
 }
 
 // see puts a term in play.

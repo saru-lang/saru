@@ -375,7 +375,9 @@ type Def struct {
 	Body       *Expr
 	// Sense computes it where a program is tried and not proved. Proofs do not
 	// know it.
-	Sense  *Expr
+	Sense *Expr
+	// Steady says that the def stands for what a function gives.
+	Steady bool
 	Group  int
 	Module string
 	Ghost  bool
@@ -413,6 +415,8 @@ type Spec struct {
 	// Decreases is for a spec that computes its answer by recursion.
 	Decreases []*Expr
 	Instance  bool
+	// Steady says that a def without a body stands for what it gives.
+	Steady bool
 	// About names the def of which a law is known wherever a proof meets it.
 	About string
 }

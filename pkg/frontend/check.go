@@ -675,13 +675,21 @@ func (c *checker) hoist(e *core.Expr) *core.Expr {
 }
 
 // steady requires that checking an expression needs no value ahead of it,
-// because it may run again or not at all.
+// because it may run again or not at all. A value that is always the same can be
+// there all the same.
 func (c *checker) steady(pos core.Pos, run func()) {
 	n := len(c.hoisted)
 	run()
-	if len(c.hoisted) > n {
-		core.Fail(pos, "nested-call", "a value that is lent here needs a name; give it one in a statement of its own")
+	for _, h := range c.hoisted[n:] {
+		if c.prog.Owns(h.Type) || !fixed(h.Expr) {
+			core.Fail(pos, "nested-call", "a value that is lent here needs a name; give it one in a statement of its own")
+		}
 	}
+}
+
+// fixed says that a value is written out in full.
+func fixed(e *core.Expr) bool {
+	return e.Kind == core.Num || e.Kind == core.Make && !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !fixed(a) })
 }
 
 func (c *checker) declare(pos core.Pos, name string, b *binding) {

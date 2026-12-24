@@ -1,0 +1,472 @@
+# What regular expressions are made of, and how their text says it. The syntax
+# is that of RE2 and Go.
+
+use std.encoding.hex
+use std.unicode.utf8
+
+# Classes. All spans of a class that has a name go up, with gaps between them.
+
+private const last = 0x10ffff
+private const mostTimes = 1000
+
+# Reading patterns.
+
+private const deepest = 1000  # groups may nest this far
+
+type Span(first: int, last: int)
+
+type Place = TextStart | TextEnd | LineStart | LineEnd | Boundary | NoBoundary
+
+type Node = OneOf(spans: List[Span], others: bool, folds: bool)  # a character
+    | At(place: Place)
+    | Group(number: int, inner: List[Node])
+    | Either(ways: List[Way])  # one of them, and the first one that leads on
+    | Repeat(inner: List[Node], least: int, most: Option[int], lazy: bool)
+
+# One after the other.
+type Way(nodes: List[Node])
+
+# nodes is what the whole text has to be. names has the name of each group, or
+# "" for one without, and first of all the whole itself.
+type Pattern(nodes: List[Node], names: List[Bytes])
+
+# What the letters in "(?i)" switch on.
+private type Flags(folds: bool, everything: bool, lines: bool, lazy: bool)
+
+# Something that was read, and where the text goes on.
+private type Read[T](value: T, at: int)
+
+# How often.
+
+private type Times(least: int, most: Option[int])
+
+# What stands between "(" and the pattern of a group: it goes on at at with its
+# flags. A group that has a number has a name too, which may be "".
+private type Opening(at: int, flags: Flags, name: Option[Bytes], isGroup: bool)
+
+# What was read of the ways in a group: those that are done, the one at hand and
+# the names of all groups so far.
+private type State(ways: List[Way], nodes: List[Node], names: List[Bytes])
+
+# None if the text is no regular expression.
+fn parse(s: Bytes) -> Option[Pattern]:
+    whole = readFrom(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+    return None
+        if whole is None
+        else Some(Pattern(joined(whole.value.value), whole.value.value.names))
+
+# Reads from i to the ")" of the group at hand, or to the end of the text if
+# depth is 0. ready says that the last node may be repeated.
+private fn readFrom(
+    s: Bytes, i: int, f: Flags, depth: int, ready: bool, st: State
+) -> Option[Read[State]]:
+    decreases len(s) - i
+    require 0 <= depth
+    if i < 0 or depth > deepest:
+        return None
+    if i >= len(s):
+        return Some(Read(st, i)) if depth == 0 else None
+    if s[i] == ')':
+        return Some(Read(st, i + 1)) if depth > 0 else None
+    if s[i] == '|':
+        return readFrom(s, i + 1, f, depth, false, State(st.ways + [Way(st.nodes)], [], st.names))
+    if s[i] == '(':
+        o = opening(s, i + 1, f)
+        if o is None or o.value.at <= i:
+            return None
+        if not o.value.isGroup:
+            return readFrom(s, o.value.at, o.value.flags, depth, true, st)
+        names = st.names + [o.value.name.value] if o.value.name is Some else st.names
+        inner = readFrom(s, o.value.at, o.value.flags, depth + 1, false, State([], [], names))
+        if inner is None or inner.value.at <= i:
+            return None
+        nodes = joined(inner.value.value)
+        node = Group(len(st.names), nodes)
+            if o.value.name is Some
+            else nodes[0]
+            if len(nodes) == 1
+            else Either([Way(nodes)])
+        return readFrom(
+            s,
+            inner.value.at,
+            f,
+            depth,
+            true,
+            State(st.ways, st.nodes + [node], inner.value.value.names)
+        )
+    if isAt(s, i, '\\') and isAt(s, i + 1, 'Q'):
+        end = quoteEnd(s, i + 2)
+        quoted = quotedFrom(s, i + 2, end, f, st.nodes)
+        if quoted is None:
+            return None
+        return readFrom(s, end + 2, f, depth, end > i + 2, st.with(nodes = quoted.value))
+    t = times(s, i)
+    if t is Some:
+        if not ready or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
+            return None
+        lazy = isAt(s, t.value.at, '?')
+        node = Repeat(
+            [st.nodes[len(st.nodes) - 1]], t.value.value.least, t.value.value.most, lazy != f.lazy
+        )
+        if copies(node) > mostTimes:
+            return None
+        at = t.value.at + 1 if lazy else t.value.at
+        return readFrom(
+            s, at, f, depth, false, st.with(nodes = st.nodes[:len(st.nodes) - 1] + [node])
+        )
+    one = simple(s, i, f)
+    if one is None or one.value.at <= i:
+        return None
+    return readFrom(s, one.value.at, f, depth, true, st.with(nodes = st.nodes + [one.value.value]))
+
+private fn opening(s: Bytes, i: int, f: Flags) -> Option[Opening]:
+    if not isAt(s, i, '?'):
+        return Some(Opening(i, f, Some(""), true))
+    from = i + 3 if isAt(s, i + 1, 'P') and isAt(s, i + 2, '<') else i + 2
+    if isAt(s, i + 1, '<') or from == i + 3:
+        end = nameEnd(s, from)
+        if end is None or end.value <= from:
+            return None
+        return Some(Opening(end.value + 1, f, Some(s[from:end.value]), true))
+    new = flagsFrom(s, i + 1, f, true, false)
+    if new is None:
+        return None
+    return Some(Opening(new.value.at + 1, new.value.value, None, s[new.value.at] == ':'))
+
+# Where ">" ends the name that begins at i.
+private fn nameEnd(s: Bytes, i: int) -> Option[int]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return None
+    if s[i] == '>':
+        return Some(i)
+    return nameEnd(s, i + 1) if isNameChar(s[i]) else None
+
+# Groups.
+
+private fn isNameChar(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_'
+
+# The letters from i up to ")" or ":", with some letter after a "-".
+private fn flagsFrom(s: Bytes, i: int, f: Flags, on: bool, any_: bool) -> Option[Read[Flags]]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return None
+    if s[i] == ')' or s[i] == ':':
+        return Some(Read(f, i)) if on or any_ else None
+    if s[i] == '-':
+        return flagsFrom(s, i + 1, f, false, false) if on else None
+    changed = withFlag(f, s[i], on)
+    return None if changed is None else flagsFrom(s, i + 1, changed.value, on, true)
+
+private fn withFlag(f: Flags, c: int, on: bool) -> Option[Flags]:
+    if c == 'i':
+        return Some(f.with(folds = on))
+    if c == 's':
+        return Some(f.with(everything = on))
+    if c == 'm':
+        return Some(f.with(lines = on))
+    if c == 'U':
+        return Some(f.with(lazy = on))
+    return None
+
+private fn isAt(s: Bytes, i: int, c: int) -> bool:
+    return 0 <= i < len(s) and s[i] == c
+
+# Where "\E" is from i on, or the end of the text.
+private fn quoteEnd(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure end >= i or end == len(s)
+    if i < 0 or i + 1 >= len(s):
+        return len(s)
+    return i if s[i] == '\\' and s[i + 1] == 'E' else quoteEnd(s, i + 1)
+
+private fn quotedFrom(s: Bytes, i: int, end: int, f: Flags, done: List[Node]) -> Option[List[Node]]:
+    decreases end - i
+    if i >= end:
+        return Some(done)
+    c = char(s, i)
+    return None
+        if c is None or c.value.at <= i
+        else quotedFrom(s, c.value.at, end, f, done + [oneChar(c.value.value, f)])
+
+# The character at i, if it is one.
+private fn char(s: Bytes, i: int) -> r: Option[Read[int]]:
+    ensure r is None or i < r.value.at <= i + 4
+    if i < 0 or i >= len(s):
+        return None
+    c = utf8.charAt(s, i)
+    return None if c.value == utf8.replacement and c.size == 1 else Some(Read(c.value, i + c.size))
+
+private fn oneChar(c: int, f: Flags) -> Node:
+    return OneOf([Span(c, c)], false, f.folds)
+
+private fn times(s: Bytes, i: int) -> Option[Read[Times]]:
+    if isAt(s, i, '*'):
+        return Some(Read(Times(0, None), i + 1))
+    if isAt(s, i, '+'):
+        return Some(Read(Times(1, None), i + 1))
+    if isAt(s, i, '?'):
+        return Some(Read(Times(0, Some(1)), i + 1))
+    return counted(s, i)
+
+# "{2}", "{2,}" or "{2,5}" at i. Anything else after "{" makes that a character.
+private fn counted(s: Bytes, i: int) -> Option[Read[Times]]:
+    if not isAt(s, i, '{') or not startsNumber(s, i + 1):
+        return None
+    least = numberAt(s, i + 1, 0)
+    if isAt(s, least.at, '}'):
+        return Some(Read(Times(least.value, Some(least.value)), least.at + 1))
+    if not isAt(s, least.at, ','):
+        return None
+    if isAt(s, least.at + 1, '}'):
+        return Some(Read(Times(least.value, None), least.at + 2))
+    if not startsNumber(s, least.at + 1):
+        return None
+    most = numberAt(s, least.at + 1, 0)
+    if not isAt(s, most.at, '}'):
+        return None
+    return Some(Read(Times(least.value, Some(most.value)), most.at + 1))
+
+private fn startsNumber(s: Bytes, i: int) -> bool:
+    return 0 <= i < len(s)
+        and '0' <= s[i] <= '9'
+        and (s[i] != '0' or i + 1 >= len(s) or s[i + 1] < '0' or s[i + 1] > '9')
+
+# A number up to 1000 without zeros in front.
+private fn numberAt(s: Bytes, i: int, done: int) -> Read[int]:
+    decreases len(s) - i
+    if 0 <= i < len(s) and '0' <= s[i] <= '9' and done <= mostTimes:
+        return numberAt(s, i + 1, 10 * done + s[i] - '0')
+    return Read(done, i)
+
+private fn isAllowed(t: Times) -> bool:
+    return t.least <= mostTimes and (t.most is None or t.least <= t.most.value <= mostTimes)
+
+# How many copies of its smallest parts a node stands for, of which there may be
+# 1000 at most.
+private fn copies(n: Node) -> int:
+    decreases size(n), 0
+    match n:
+        case Group(number, inner):
+            return copiesOf(inner, len(inner))
+        case Either(ways):
+            return copiesIn(ways, len(ways))
+        case Repeat(inner, least, most, lazy):
+            t = most.value if most is Some else least
+            return (t if t > 0 else 1) * copiesOf(inner, len(inner))
+        case _:
+            return 1
+
+private fn copiesOf(nodes: List[Node], n: int) -> int:
+    decreases size(nodes), n
+    if n <= 0 or n > len(nodes):
+        return 1
+    before = copiesOf(nodes, n - 1)
+    c = copies(nodes[n - 1])
+    return c if c > before else before
+
+private fn copiesIn(ways: List[Way], n: int) -> int:
+    decreases size(ways), n
+    if n <= 0 or n > len(ways):
+        return 1
+    before = copiesIn(ways, n - 1)
+    way = ways[n - 1]
+    c = copiesOf(way.nodes, len(way.nodes))
+    return c if c > before else before
+
+# A node that is no group: a character, a class or a place.
+private fn simple(s: Bytes, i: int, f: Flags) -> Option[Read[Node]]:
+    if i < 0 or i >= len(s):
+        return None
+    c = s[i]
+    if c == '.':
+        return Some(Read(OneOf([] if f.everything else [Span(10, 10)], true, false), i + 1))
+    if c == '^':
+        return Some(Read(At(LineStart if f.lines else TextStart), i + 1))
+    if c == '$':
+        return Some(Read(At(LineEnd if f.lines else TextEnd), i + 1))
+    if c == '[':
+        others = isAt(s, i + 1, '^')
+        spans = classFrom(s, i + 2 if others else i + 1, true, [])
+        return None
+            if spans is None
+            else Some(Read(OneOf(spans.value.value, others, f.folds), spans.value.at))
+    if c != '\\':
+        one = char(s, i)
+        return None if one is None else Some(Read(oneChar(one.value.value, f), one.value.at))
+    if i + 1 >= len(s):
+        return None
+    e = s[i + 1]
+    if e == 'A' or e == 'z' or e == 'b' or e == 'B':
+        place = TextStart
+            if e == 'A'
+            else TextEnd
+            if e == 'z'
+            else Boundary
+            if e == 'b'
+            else NoBoundary
+        return Some(Read(At(place), i + 2))
+    if letterClass(e) is Some:
+        return Some(Read(OneOf(letterClass(e).value, false, f.folds), i + 2))
+    one = escaped(s, i + 1)
+    return None if one is None else Some(Read(oneChar(one.value.value, f), one.value.at))
+
+# The spans from i up to "]", which may stand for itself if it comes first.
+private fn classFrom(s: Bytes, i: int, first: bool, done: List[Span]) -> Option[Read[List[Span]]]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return None
+    if s[i] == ']' and not first:
+        return Some(Read(done, i + 1))
+    inner = innerClass(s, i)
+    if inner is Some:
+        if inner.value.value is None or inner.value.at <= i:
+            return None
+        return classFrom(s, inner.value.at, false, done + inner.value.value.value)
+    low = classChar(s, i)
+    if low is None or low.value.at <= i:
+        return None
+    at = low.value.at
+    if not isAt(s, at, '-') or at + 1 >= len(s) or s[at + 1] == ']':
+        return classFrom(s, at, false, done + [Span(low.value.value, low.value.value)])
+    high = classChar(s, at + 1)
+    if high is None or high.value.at <= i or high.value.value < low.value.value:
+        return None
+    return classFrom(s, high.value.at, false, done + [Span(low.value.value, high.value.value)])
+
+# A class within brackets that begins at i with "[:" or "\". None if what is
+# there is no class, but may be a character.
+private fn innerClass(s: Bytes, i: int) -> Option[Read[Option[List[Span]]]]:
+    if isAt(s, i, '\\') and i + 1 < len(s) and letterClass(s[i + 1]) is Some:
+        return Some(Read(letterClass(s[i + 1]), i + 2))
+    if not isAt(s, i, '[') or not isAt(s, i + 1, ':') or classEnd(s, i + 2) is None:
+        return None
+    end = classEnd(s, i + 2).value
+    if isAt(s, i + 2, '^'):
+        found = namedClass(s[i + 3:end])
+        return Some(Read(None if found is None else Some(outside(found.value)), end + 2))
+    return Some(Read(namedClass(s[i + 2:end]), end + 2))
+
+# Where the first ":]" from i on is.
+private fn classEnd(s: Bytes, i: int) -> Option[int]:
+    decreases len(s) - i
+    if i < 0 or i + 1 >= len(s):
+        return None
+    return Some(i) if s[i] == ':' and s[i + 1] == ']' else classEnd(s, i + 1)
+
+# What "[:alpha:]" and its kin stand for within brackets.
+private fn namedClass(name: Bytes) -> Option[List[Span]]:
+    if name == "alnum":
+        return Some([Span('0', '9'), Span('A', 'Z'), Span('a', 'z')])
+    if name == "alpha":
+        return Some([Span('A', 'Z'), Span('a', 'z')])
+    if name == "ascii":
+        return Some([Span(0, 127)])
+    if name == "blank":
+        return Some([Span(9, 9), Span(' ', ' ')])
+    if name == "cntrl":
+        return Some([Span(0, 31), Span(127, 127)])
+    if name == "digit":
+        return Some([Span('0', '9')])
+    if name == "graph":
+        return Some([Span('!', '~')])
+    if name == "lower":
+        return Some([Span('a', 'z')])
+    if name == "print":
+        return Some([Span(' ', '~')])
+    if name == "punct":
+        return Some([Span('!', '/'), Span(':', '@'), Span('[', '`'), Span('{', '~')])
+    if name == "space":
+        return Some([Span(9, 13), Span(' ', ' ')])
+    if name == "upper":
+        return Some([Span('A', 'Z')])
+    if name == "word":
+        return Some(wordSpans())
+    if name == "xdigit":
+        return Some([Span('0', '9'), Span('A', 'F'), Span('a', 'f')])
+    return None
+
+private fn wordSpans() -> List[Span]:
+    return [Span('0', '9'), Span('A', 'Z'), Span('_', '_'), Span('a', 'z')]
+
+private fn outside(spans: List[Span]) -> List[Span]:
+    return outsideFrom(spans, 0, 0)
+
+private fn outsideFrom(spans: List[Span], i: int, first: int) -> List[Span]:
+    decreases len(spans) - i
+    if i < 0 or i >= len(spans):
+        return [Span(first, last)] if first <= last else []
+    before = [Span(first, spans[i].first - 1)] if first < spans[i].first else []
+    return before + outsideFrom(spans, i + 1, spans[i].last + 1)
+
+private fn classChar(s: Bytes, i: int) -> Option[Read[int]]:
+    return escaped(s, i + 1) if isAt(s, i, '\\') else char(s, i)
+
+# What "\d" and its kin stand for.
+private fn letterClass(c: int) -> Option[List[Span]]:
+    if c == 'd':
+        return Some([Span('0', '9')])
+    if c == 'D':
+        return Some(outside([Span('0', '9')]))
+    if c == 's':
+        return Some([Span(9, 10), Span(12, 13), Span(' ', ' ')])
+    if c == 'S':
+        return Some(outside([Span(9, 10), Span(12, 13), Span(' ', ' ')]))
+    if c == 'w':
+        return Some(wordSpans())
+    if c == 'W':
+        return Some(outside(wordSpans()))
+    return None
+
+# The character that "\" and what follows it at i stand for.
+private fn escaped(s: Bytes, i: int) -> Option[Read[int]]:
+    if i < 0 or i >= len(s):
+        return None
+    c = s[i]
+    if c == '0' or '1' <= c <= '7' and i + 1 < len(s) and '0' <= s[i + 1] <= '7':
+        return Some(octal(s, i, 3, 0))
+    if c == 'x' and isAt(s, i + 1, '{'):
+        return None if isAt(s, i + 2, '}') else braced(s, i + 2, 0)
+    if c == 'x':
+        if i + 2 >= len(s) or hex.value(s[i + 1]) is None or hex.value(s[i + 2]) is None:
+            return None
+        return Some(Read(16 * hex.value(s[i + 1]).value + hex.value(s[i + 2]).value, i + 3))
+    special = 7
+        if c == 'a'
+        else 12
+        if c == 'f'
+        else 10
+        if c == 'n'
+        else 13
+        if c == 'r'
+        else 9
+        if c == 't'
+        else 11
+        if c == 'v'
+        else 0
+    if special > 0:
+        return Some(Read(special, i + 1))
+    if c >= 128 or '0' <= c <= '9' or 'a' <= c <= 'z' or 'A' <= c <= 'Z':
+        return None
+    return Some(Read(c, i + 1))
+
+private fn octal(s: Bytes, i: int, n: int, done: int) -> Read[int]:
+    decreases n
+    if n > 0 and 0 <= i < len(s) and '0' <= s[i] <= '7':
+        return octal(s, i + 1, n - 1, 8 * done + s[i] - '0')
+    return Read(done, i)
+
+# The hexadecimal digits from i up to "}".
+private fn braced(s: Bytes, i: int, done: int) -> Option[Read[int]]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s) or done >= 0x110000:
+        return None
+    if s[i] == '}':
+        return Some(Read(done, i + 1))
+    d = hex.value(s[i])
+    return None if d is None else braced(s, i + 1, 16 * done + d.value)
+
+# The whole pattern as nodes. A single way needs no choice.
+private fn joined(st: State) -> List[Node]:
+    return st.nodes if st.ways == [] else [Either(st.ways + [Way(st.nodes)])]

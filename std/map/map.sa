@@ -1,3 +1,5 @@
+use std.math.bits
+
 # slots is a ring. An entry i is found by walking from the home of its key to
 # the first slot that holds i + 1. An empty slot holds 0 and ends every walk.
 struct Map[K, V]:
@@ -44,7 +46,7 @@ struct Map[K, V]:
         proof:
             walkFinds(self.slots, self.items, key)
         width = len(self.slots)
-        mut at = hash(key) % width
+        mut at = home(key, width)
         mut left = width
         while left > 0:
             invariant 0 <= at < width and left <= width
@@ -102,7 +104,7 @@ struct Map[K, V]:
                 indexedAfterPush(self.slots, before, Entry(key, value))
             self.complete = place(mut self.slots, self.items, n)
             return
-        self.slots = zeros(8 * n + 16)
+        self.slots = zeros(room(n))
         self.complete = true
         assert slotOk(self.slots, 0)
         for i in range(len(self.items)):
@@ -143,6 +145,7 @@ struct Map[K, V]:
                 self.slots[pLast] = at + 1
                 proof:
                     indexedAfterRemoveSwap(oldSlots, oldItems, pKey, pLast, at)
+            sweep(mut self.slots, self.items, pKey)
         proof:
             uniqueAfterRemove(oldItems, key)
         return true
@@ -242,7 +245,7 @@ fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> bool:
     return len(slots) > 0
         and slotOk(slots, n)
         and all(
-            walk(slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots)) == Some(i)
+            walk(slots, items, items[i].key, home(items[i].key, len(slots)), len(slots)) == Some(i)
             for i in range(n)
         )
 
@@ -267,9 +270,9 @@ fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
 
 proof walkFinds[K, V](slots: List[int], items: List[Entry[K, V]], key: K):
     require indexed(slots, items, len(items))
-    ensure walk(slots, items, key, hash(key) % len(slots), len(slots))
+    ensure walk(slots, items, key, home(key, len(slots)), len(slots))
         == find(items, key, len(items))
-    i = walk(slots, items, key, hash(key) % len(slots), len(slots))
+    i = walk(slots, items, key, home(key, len(slots)), len(slots))
     at = find(items, key, len(items))
     if at is None and i is Some:
         absent(items, key, i.value, len(items))
@@ -280,6 +283,12 @@ proof absent[K, V](items: List[Entry[K, V]], key: K, i: int, n: int):
     decreases n
     if i < n - 1:
         absent(items, key, i, n - 1)
+
+# Where the walk for key starts. The width is a power of two, so this is what is
+# left of the hash after a division by it.
+fn home[K](key: K, width: int) -> int:
+    require width > 0
+    return hash(key) & (width - 1)
 
 fn walk[K, V](
     slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
@@ -312,10 +321,10 @@ proof indexedByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[
         and all(a[i].key == b[i].key for i in range(len(a)))
     ensure indexed(slots, b, len(a))
     assert all(
-        walk(slots, b, b[i].key, hash(b[i].key) % len(slots), len(slots)) == Some(i)
+        walk(slots, b, b[i].key, home(b[i].key, len(slots)), len(slots)) == Some(i)
         for i in range(len(a))
     ):
-        walkByKeys(slots, a, b, a[i].key, hash(a[i].key) % len(slots), len(slots))
+        walkByKeys(slots, a, b, a[i].key, home(a[i].key, len(slots)), len(slots))
 
 # A walk that ends at an entry does the same with other entries that have the
 # same keys, even if more follow them.
@@ -344,7 +353,7 @@ fn place[K, V](mut slots: view List[u32], items: List[Entry[K, V]], i: int) -> b
     require find(items, items[i].key, i) is None
     ensure not result or indexed(slots, items, i + 1)
     width = len(slots)
-    start = hash(items[i].key) % width
+    start = home(items[i].key, width)
     mut at = start
     mut left = width
     while left > 0:
@@ -393,10 +402,10 @@ proof placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
         and n < 4294967294
         and find(items, items[n].key, n) is None
     require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
-    require reaches(slots, n, hash(items[n].key) % len(slots), len(slots), p)
+    require reaches(slots, n, home(items[n].key, len(slots)), len(slots), p)
     ensure indexed(set(slots, p, n + 1), items, n + 1)
     next = set(slots, p, n + 1)
-    walkToNew(slots, items, n, hash(items[n].key) % len(slots), len(slots), p)
+    walkToNew(slots, items, n, home(items[n].key, len(slots)), len(slots), p)
     assert all(
         next[j] == 0 or next[j] == tomb() or 1 <= next[j] <= n + 1 for j in range(len(next))
     ):
@@ -414,13 +423,13 @@ proof placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
             else:
                 assert slots[a] != slots[b] or slots[a] == 0 or slots[a] == tomb()
     assert all(
-        walk(next, items, items[i].key, hash(items[i].key) % len(next), len(next)) == Some(i)
+        walk(next, items, items[i].key, home(items[i].key, len(next)), len(next)) == Some(i)
         for i in range(n + 1)
     ):
         if i < n:
             absent(items, items[n].key, i, n)
             walkAfterSet(
-                slots, items, items[i].key, hash(items[i].key) % len(slots), len(slots), p, n + 1
+                slots, items, items[i].key, home(items[i].key, len(slots)), len(slots), p, n + 1
             )
 
 proof walkToNew[K, V](
@@ -466,6 +475,18 @@ proof walkAfterSet[K, V](
             elif items[slots[at] - 1].key != key:
                 walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
 
+# How many slots a ring gets when there are n entries: a power of two, of which
+# they take an eighth at most.
+fn room(n: int) -> int:
+    require 0 <= n <= 4294967295
+    ensure result > 0
+    mut width = 16
+    while width < 8 * n:
+        invariant 0 < width <= 16 * n + 16
+        decreases 8 * n - width
+        width *= 2
+    return width
+
 fn slotOk(slots: List[int], n: int) -> bool:
     return all(s == 0 or s == tomb() or 1 <= s <= n for s in slots)
         and all(
@@ -478,7 +499,7 @@ fn slotOf[K, V](slots: List[u32], items: List[Entry[K, V]], key: K, at: int) -> 
     require 0 <= at < len(items) and items[at].key == key
     ensure 0 <= result < len(slots) and slots[result] == at + 1
     width = len(slots)
-    mut p = hash(key) % width
+    mut p = home(key, width)
     mut left = width
     while slots[p] != at + 1:
         invariant 0 <= p < width and walk(slots, items, key, p, left) == Some(at)
@@ -498,10 +519,10 @@ proof indexedAfterRemoveLast[K, V](slots: List[int], items: List[Entry[K, V]], p
     next = set(slots, p, tomb())
     less = items[:len(items) - 1]
     assert all(
-        walk(next, less, less[i].key, hash(less[i].key) % len(next), len(next)) == Some(i)
+        walk(next, less, less[i].key, home(less[i].key, len(next)), len(next)) == Some(i)
         for i in range(len(less))
     ):
-        walkShrinkLast(slots, items, items[i].key, p, hash(items[i].key) % len(slots), len(slots))
+        walkShrinkLast(slots, items, items[i].key, p, home(items[i].key, len(slots)), len(slots))
 
 proof walkShrinkLast[K, V](
     slots: List[int], items: List[Entry[K, V]], key: K, p: int, at: int, left: int
@@ -573,7 +594,7 @@ proof indexedAfterRemoveSwap[K, V](
             nextSlots,
             nextItems,
             nextItems[i].key,
-            hash(nextItems[i].key) % len(nextSlots),
+            home(nextItems[i].key, len(nextSlots)),
             len(nextSlots)
         )
             == Some(i)
@@ -587,7 +608,7 @@ proof indexedAfterRemoveSwap[K, V](
                 pKey,
                 pLast,
                 at,
-                hash(items[len(items) - 1].key) % len(slots),
+                home(items[len(items) - 1].key, len(slots)),
                 len(slots)
             )
         else:
@@ -598,7 +619,7 @@ proof indexedAfterRemoveSwap[K, V](
                 pKey,
                 pLast,
                 at,
-                hash(items[i].key) % len(slots),
+                home(items[i].key, len(slots)),
                 len(slots)
             )
 
@@ -719,6 +740,55 @@ proof slotUnique(slots: List[int], n: int, i: int, j: int):
     require slots[i] > 0 and slots[i] != tomb() and slots[j] > 0 and slots[j] != tomb()
     ensure slots[i] != slots[j]
     pass
+
+# Empties a marked slot, and those before it, if an empty one follows: a walk
+# that comes to it ends anyway. Otherwise marks would fill a ring in which
+# entries come and go, and every walk would get longer.
+fn sweep[K, V](mut slots: view List[u32], items: List[Entry[K, V]], p: int):
+    require indexed(slots, items, len(items)) and 0 <= p < len(slots)
+    ensure indexed(slots, items, len(items))
+    width = len(slots)
+    mut at = p
+    mut next = p + 1
+    if next == width:
+        next = 0
+    mut left = width
+    while left > 0 and slots[at] == 4294967295 and slots[next] == 0:
+        invariant 0 <= at < width and next == after(at, width) and len(slots) == width
+        invariant indexed(slots, items, len(items))
+        decreases left
+        proof:
+            swept(slots, items, at)
+        slots[at] = 0
+        next = at
+        at = width - 1 if at == 0 else at - 1
+        left -= 1
+
+proof swept[K, V](slots: List[int], items: List[Entry[K, V]], p: int):
+    require indexed(slots, items, len(items)) and 0 <= p < len(slots)
+    require slots[p] == tomb() and slots[after(p, len(slots))] == 0
+    ensure indexed(set(slots, p, 0), items, len(items))
+    next = set(slots, p, 0)
+    assert all(
+        walk(next, items, items[i].key, home(items[i].key, len(next)), len(next)) == Some(i)
+        for i in range(len(items))
+    ):
+        walkSwept(slots, items, items[i].key, home(items[i].key, len(slots)), len(slots), p)
+
+proof walkSwept[K, V](
+    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int, p: int
+):
+    require 0 <= p < len(slots) and slots[p] == tomb() and slots[after(p, len(slots))] == 0
+    require walk(slots, items, key, at, left) is Some
+    ensure walk(set(slots, p, 0), items, key, at, left) == walk(slots, items, key, at, left)
+    decreases left
+    if left > 0 and 0 <= at < len(slots):
+        if at == p:
+            assert walk(slots, items, key, after(p, len(slots)), left - 1) is None
+        elif slots[at] == tomb() or slots[at] > len(items):
+            walkSwept(slots, items, key, after(at, len(slots)), left - 1, p)
+        elif slots[at] != 0 and items[slots[at] - 1].key != key:
+            walkSwept(slots, items, key, after(at, len(slots)), left - 1, p)
 
 proof uniqueAfterRemove[K, V](m: List[Entry[K, V]], key: K):
     require unique(m)
@@ -997,3 +1067,8 @@ proof getAfterPutOther[K, V](m: Map[K, V], key: K, other: K, missing: V, value: 
         assert find(r, other, len(r)) == find(m, other, len(m)):
             findByKeys(m, r, other, len(m))
         assert get(r, other, missing) == get(m, other, missing)
+
+proof homeFits[K](key: K, width: int):
+    require width > 0
+    ensure 0 <= home(key, width) < width
+    bits.bothFits(hash(key), width - 1)

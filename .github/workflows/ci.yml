@@ -1,0 +1,100 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go vet ./...
+      # The limits on instructions in bench need macOS on a real machine: go test ./bench
+      - run: go test $(go list ./... | grep -v /pkg/toolchain)
+
+  # Proving the standard library and the mutants take as long as all the rest of
+  # pkg/toolchain, and do not depend on the system.
+  proofs:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [std 0, std 1, std 2, std 3, mutants]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - run: go test -c -o toolchain.test ./pkg/toolchain
+      - name: Test
+        working-directory: pkg/toolchain
+        run: |
+          read -r kind part <<< "${{ matrix.part }}"
+          run='^TestMutants$'
+          if [ "$kind" = std ]; then
+            modules=$(cd ../../std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | awk -v part="$part" 'NR % 4 == part' | paste -sd'|' -)
+            test -n "$modules"
+            run="^TestStdIsProved\$/^($modules)\$"
+          fi
+          ../../toolchain.test -test.v -test.timeout 12m -test.run "$run" | tee ../../log
+      - name: Slowest tests
+        if: always()
+        run: |
+          sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log | sort -rn > slowest
+          head -20 slowest
+
+  # GitHub has few machines with macOS, and a job can wait for one for more than
+  # ten minutes. So pull requests do without them.
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
+        part: [0, 1]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - run: go test -c -o toolchain.test ./pkg/toolchain
+      - name: Test
+        working-directory: pkg/toolchain
+        run: |
+          skip='^(TestStdIsProved|TestMutants)$'
+          if [ "${{ matrix.system }}" = ubuntu-24.04-arm ]; then
+            skip='^(TestStdIsProved|TestMutants|TestHTTPSServer)$' # waits for #6
+          fi
+          tests=$(../../toolchain.test -test.list . | awk 'NR % 2 == ${{ matrix.part }}' | paste -sd'|' -)
+          test -n "$tests"
+          ../../toolchain.test -test.v -test.timeout 12m -test.run "^($tests)\$" -test.skip "$skip" | tee ../../log
+      - name: Slowest tests
+        if: always()
+        run: |
+          sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log | sort -rn > slowest
+          head -20 slowest

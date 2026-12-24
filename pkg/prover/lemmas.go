@@ -286,8 +286,11 @@ func (s *search) define(k known, try maker) *result {
 			return r
 		}
 		for i, a := range t.Args {
-			if a.Sort == kernel.Bool {
-				if r := give(kernel.Compute, kernel.Field(t, t.Variant, i, kernel.Bool), k.gen); r != nil {
+			if a.Sort != kernel.Bool {
+				continue
+			}
+			if f := kernel.Field(t, t.Variant, i, kernel.Bool); s.fact(f) != nil {
+				if r := give(kernel.Compute, f, k.gen); r != nil {
 					return r
 				}
 			}
@@ -364,7 +367,7 @@ func (s *search) define(k known, try maker) *result {
 	return nil
 }
 
-// congruences offers, for terms that differ only in integer arguments, that
+// congruences offers, for terms that differ only in numbers and truths, that
 // they are equal when those arguments are, if agree says so of the two.
 func (s *search) congruences(terms []known, agree func(a, b *kernel.Term) bool, try maker) *result {
 	groups := map[string][]known{}
@@ -375,7 +378,7 @@ func (s *search) congruences(terms []known, agree func(a, b *kernel.Term) bool, 
 		}
 		name, ints := fmt.Sprintf("%d:%s:%s:%d:%d", k.t.Op, k.t.Name, k.t.Sort, k.t.Variant, k.t.Index), false
 		for _, a := range k.t.Args {
-			if a.Sort == kernel.Int {
+			if a.Sort == kernel.Int || a.Sort == kernel.Bool {
 				ints = true
 				continue
 			}
@@ -400,7 +403,7 @@ func (s *search) congruences(terms []known, agree func(a, b *kernel.Term) bool, 
 				for j := range hyps {
 					hyps[j] = -1
 					x, y := a.t.Args[j], b.t.Args[j]
-					if x.Sort == kernel.Int || x.Key() == y.Key() {
+					if x.Sort == kernel.Int || x.Sort == kernel.Bool || x.Key() == y.Key() {
 						continue
 					}
 					id, r := s.equate(x, y, max(a.gen, b.gen))
@@ -419,30 +422,47 @@ func (s *search) congruences(terms []known, agree func(a, b *kernel.Term) bool, 
 	return nil
 }
 
+// mayAgree says that nothing known tells the arguments of a and b apart. Where
+// truths are given in other words, all numbers have to be known to be equal.
 func (s *search) mayAgree(a, b *kernel.Term) bool {
+	words := false
 	for i := range a.Args {
 		x, y := a.Args[i], b.Args[i]
-		if x.Sort == kernel.Int && x.Key() != y.Key() && s.refuted(kernel.Eq(x, y)) {
+		if x.Key() == y.Key() {
+			continue
+		}
+		if x.Sort == kernel.Int && s.refuted(kernel.Eq(x, y)) {
 			return false
 		}
-		if x.Sort == kernel.Bool && x.Key() != y.Key() {
-			return false
+		if x.Sort == kernel.Bool {
+			if s.refuted(x) && s.refuted(s.not(y)) || s.refuted(s.not(x)) && s.refuted(y) {
+				return false
+			}
+			words = true
 		}
 	}
-	return true
+	return !words || s.sameNumbers(a, b)
 }
 
 // mustAgree says that the arguments of a and b are known to be equal.
 func (s *search) mustAgree(a, b *kernel.Term) bool {
 	for i := range a.Args {
 		x, y := a.Args[i], b.Args[i]
-		if x.Key() == y.Key() || x.Sort != kernel.Int && x.Sort != kernel.Bool {
-			continue // the groups have seen to other sorts
+		if x.Sort != kernel.Bool || x.Key() == y.Key() {
+			continue
 		}
-		if x.Sort == kernel.Bool {
+		if !(s.refuted(x) && s.refuted(y)) && !(s.refuted(s.not(x)) && s.refuted(s.not(y))) {
 			return false
 		}
-		if s.eq.find(x) == s.eq.find(y) {
+	}
+	return s.sameNumbers(a, b)
+}
+
+// sameNumbers says that all arguments that are numbers are known to be equal.
+func (s *search) sameNumbers(a, b *kernel.Term) bool {
+	for i := range a.Args {
+		x, y := a.Args[i], b.Args[i]
+		if x.Sort != kernel.Int || s.eq.find(x) == s.eq.find(y) {
 			continue
 		}
 		if e := s.bound(kernel.Eq(x, y)); e == nil || !s.arith.holds(e) || !s.refuted(kernel.Lt(x, y)) || !s.refuted(kernel.Lt(y, x)) {

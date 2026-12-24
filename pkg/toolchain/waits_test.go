@@ -3,7 +3,6 @@ package toolchain
 import (
 	"io"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -125,7 +124,7 @@ func TestWaits(t *testing.T) {
 		if each != target {
 			continue
 		}
-		if err := os.WriteFile(exe, code, 0o755); err != nil {
+		if err := writeProgram(exe, code); err != nil {
 			t.Fatal(err)
 		}
 	}

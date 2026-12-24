@@ -3,6 +3,7 @@ package verify
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -38,14 +39,22 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 		i = j
 	}
 	g.skip = false
-	plain, told, early := g.env, map[string]*kernel.Env{}, g.early()
+	rests := g.rests()
+	early, humble := g.early(), g.humble(rests)
+	plain, blind := g.env, g.blind(rests)
+	told := map[bool]map[string]*kernel.Env{false: {}, true: {}}
 	for _, f := range prog.Fns {
 		if !f.Instance && !f.Extern && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
-			if g.env = plain; !early[f.Name] {
-				if told[f.Module] == nil {
-					told[f.Module] = g.told(f.Module)
+			low, base := humble[f.Pos], plain
+			if low {
+				base = blind
+			}
+			if g.env = base; !early[f.Pos] {
+				known := told[low]
+				if known[f.Module] == nil {
+					known[f.Module] = g.told(f.Module, func(s *core.Spec) bool { return !low || !rests[s.About] })
 				}
-				g.env = told[f.Module]
+				g.env = known[f.Module]
 			}
 			g.function(f)
 		}
@@ -68,11 +77,11 @@ func (g *gen) about(visit func(s *core.Spec, by *core.Fn)) {
 	}
 }
 
-// told adds to what is known of each def the laws that are for it. Only the
-// module that has the def looks further than these.
-func (g *gen) told(module string) *kernel.Env {
+// told adds to what is known of each def those laws for it that may be used.
+// Only the module that has the def looks further than these.
+func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 	out, kept := g.env, map[core.Pos]bool{}
-	g.about(func(s *core.Spec, _ *core.Fn) { kept[s.Pos] = true })
+	g.about(func(s *core.Spec, _ *core.Fn) { kept[s.Pos] = may(s) })
 	for _, s := range g.prog.Specs {
 		if s.About == "" || !kept[s.Pos] {
 			continue // nothing proves it
@@ -92,22 +101,96 @@ func (g *gen) told(module string) *kernel.Env {
 	return out
 }
 
-// early names the proofs of such laws and all that they use. These cannot
+// early finds the proofs of such laws and all that they use. These cannot
 // rest on the laws.
-func (g *gen) early() map[string]bool {
-	out := map[string]bool{}
-	var visit func(f *core.Fn)
-	visit = func(f *core.Fn) {
-		if f == nil || out[f.Name] {
-			return
-		}
-		out[f.Name] = true
-		for _, n := range f.Calls {
-			visit(g.prog.Fn(n))
+func (g *gen) early() map[core.Pos]bool {
+	var by []*core.Fn
+	g.about(func(_ *core.Spec, f *core.Fn) { by = append(by, f) })
+	return g.used(by)
+}
+
+// humble finds what carries out the pure functions and all that this uses.
+// These cannot rest on what is promised of pure functions, because that such
+// functions exist follows from them. Nor can the proofs of the laws that these
+// may use, which are those for a def that does not rest on pure functions.
+func (g *gen) humble(rests map[string]bool) map[core.Pos]bool {
+	if len(rests) == 0 {
+		return nil
+	}
+	var by []*core.Fn
+	for _, f := range g.prog.Fns {
+		if f.Implements != nil && f.Implements.Steady {
+			by = append(by, f)
 		}
 	}
-	g.about(func(_ *core.Spec, by *core.Fn) { visit(by) })
+	g.about(func(s *core.Spec, f *core.Fn) {
+		if !rests[s.About] {
+			by = append(by, f)
+		}
+	})
+	return g.used(by)
+}
+
+// used gives the places of some functions and of all that they call. Code for
+// particular types is where the code for any types is that was proved.
+func (g *gen) used(by []*core.Fn) map[core.Pos]bool {
+	out, seen := map[core.Pos]bool{}, map[string]bool{}
+	for len(by) > 0 {
+		f := by[len(by)-1]
+		by = by[:len(by)-1]
+		if f == nil || seen[f.Name] {
+			continue
+		}
+		seen[f.Name], out[f.Pos] = true, true
+		for _, n := range f.Calls {
+			by = append(by, g.prog.Fn(n))
+		}
+	}
 	return out
+}
+
+// rests names the pure functions and all defs that speak of them.
+func (g *gen) rests() map[string]bool {
+	out := map[string]bool{}
+	for _, s := range g.prog.Specs {
+		if s.Steady {
+			out[s.Name] = true
+		}
+	}
+	for again := len(out) > 0; again; {
+		again = false
+		for n, d := range g.env.Defs {
+			if !out[n] && speaks(d, out) {
+				out[n], again = true, true
+			}
+		}
+	}
+	return out
+}
+
+// blind gives an environment in which nothing is known of some defs.
+func (g *gen) blind(of map[string]bool) *kernel.Env {
+	out := &kernel.Env{Defs: maps.Clone(g.env.Defs), Data: g.env.Data, Opaque: g.env.Opaque, Computed: &sync.Map{}}
+	for n := range of {
+		if d := out.Defs[n]; d != nil {
+			out.Defs[n] = &kernel.Def{Name: d.Name, Params: d.Params, Sort: d.Sort}
+		}
+	}
+	return out
+}
+
+// speaks says whether what is known of a def names one of some others.
+func speaks(d *kernel.Def, of map[string]bool) bool {
+	seen := map[*kernel.Term]bool{}
+	var in func(t *kernel.Term) bool
+	in = func(t *kernel.Term) bool {
+		if t == nil || seen[t] {
+			return false
+		}
+		seen[t] = true
+		return t.Op == kernel.OpApp && of[t.Name] || slices.ContainsFunc(t.Args, in)
+	}
+	return in(d.Body) || in(d.Promise) || slices.ContainsFunc(d.Lemmas, func(l *kernel.Lemma) bool { return in(l.Claim) })
 }
 
 // admit gives an environment in which k is known of a def. What terms are
@@ -147,6 +230,9 @@ func (g *gen) defs(ds []*core.Def) {
 			if len(d.Checks) > 0 {
 				def.Out = kernel.Var(d.ResultName, def.Sort)
 				def.Promise = promise(d, params, def.Out)
+				if d.Steady {
+					def.Promise = kernel.Implies(kernel.And(g.fit(d)...), def.Promise)
+				}
 			}
 			full.Defs[d.Name] = def
 			continue
@@ -204,6 +290,36 @@ func (g *gen) defs(ds []*core.Def) {
 			g.lemma(d, l)
 		}
 	}
+}
+
+// fit says that the parameters of a pure function are such as code can give it.
+// Of others its impl shows nothing.
+func (g *gen) fit(d *core.Def) (out []*kernel.Term) {
+	params := d.Params
+	for _, f := range g.prog.Fns {
+		if f.Implements != nil && f.Implements.Name == d.Name {
+			params = f.Params
+		}
+	}
+	fits := func(v *kernel.Term, t *core.Type) []*kernel.Term {
+		if t.Kind == core.Int {
+			return []*kernel.Term{machineInt(v)}
+		}
+		return g.held(v, t)
+	}
+	for i, p := range params {
+		v := kernel.Var(d.Params[i].Name, sortOf(p.Type))
+		if !p.Type.IsSeq() {
+			out = append(out, fits(v, p.Type)...)
+			continue
+		}
+		each := kernel.Var("#each", kernel.Int)
+		out = append(out, kernel.Le(kernel.Len(v), kernel.Num(maxLen)))
+		for _, f := range fits(kernel.At(v, each), p.Type.Elem) {
+			out = append(out, kernel.Forall(each, kernel.Or(kernel.Not(inRange(v, each)), f)))
+		}
+	}
+	return out
 }
 
 // lemma proves a fact about a def and then admits it.
@@ -343,6 +459,14 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 	}
 	if !s.Law {
 		at[s.Result.Name] = result
+	}
+	if s.Steady && caller {
+		args := make([]*kernel.Term, len(s.Params))
+		for i, p := range s.Params {
+			args[i] = at[p.Name]
+		}
+		answer := kernel.App(s.Name, sortOf(s.Result.Type), args...)
+		out = append(out, contract{s.Pos, s.Name + " is pure", same(result, answer)})
 	}
 	for _, e := range s.Checks {
 		out = append(out, contract{e.Pos, "a check of spec " + s.Name, g.meaning(e, at)})

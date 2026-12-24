@@ -285,7 +285,32 @@ func (m *machine) call(t *Term, at *frame) (any, error) {
 	return m.value(def.Body, &frame{vars: in})
 }
 
+// pushed gives a list to which elements were added one by one, as those of a
+// text are, with one copy for all of them.
+func (m *machine) pushed(t *Term, at *frame) (any, error) {
+	var last []*Term
+	for ; t.Op == OpPush; t = t.Args[0] {
+		last = append(last, t.Args[1])
+	}
+	l, err := m.list(t, at)
+	if err != nil {
+		return nil, err
+	}
+	out := append(make([]any, 0, len(l)+len(last)), l...)
+	for i := len(last) - 1; i >= 0; i-- {
+		x, err := m.value(last[i], at)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, m.spend(len(last))
+}
+
 func (m *machine) lists(t *Term, at *frame) (any, error) {
+	if t.Op == OpPush {
+		return m.pushed(t, at)
+	}
 	l, err := m.list(t.Args[0], at)
 	if err != nil {
 		return nil, err
@@ -294,9 +319,6 @@ func (m *machine) lists(t *Term, at *frame) (any, error) {
 	switch t.Op {
 	case OpLen:
 		return big.NewInt(int64(n)), nil
-	case OpPush:
-		x, err := m.value(t.Args[1], at)
-		return append(l[:n:n], x), err
 	case OpConcat:
 		r, err := m.list(t.Args[1], at)
 		return append(l[:n:n], r...), err

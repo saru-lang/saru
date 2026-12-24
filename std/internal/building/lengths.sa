@@ -1,0 +1,224 @@
+use std.internal.matching
+use std.internal.patterns
+
+# What is only optional takes as much each time.
+proof optionalLength(ns: List[patterns.Node], most: int, lazy: bool, pc: int, depth: int):
+    require most >= 0
+    decreases most
+    ensure len(counted(ns, 0, most, lazy, pc, depth))
+        == most * (len(nodes(ns, len(ns), 0, depth)) + 1)
+    if most > 0:
+        size_ = len(nodes(ns, len(ns), 0, depth))
+        nodesLength(ns, len(ns), pc + 1, 0, depth)
+        optionalLength(ns, most - 1, lazy, pc + 1 + size_, depth)
+        assert (most - 1) * (size_ + 1) + size_ + 1 == most * (size_ + 1)
+
+proof nodesLength(ns: List[patterns.Node], n: int, pc: int, qc: int, depth: int):
+    decreases size(ns), 0, n, 0
+    ensure len(nodes(ns, n, pc, depth)) == len(nodes(ns, n, qc, depth))
+    if 0 < n <= len(ns):
+        nodesLength(ns, n - 1, pc, qc, depth)
+        nodeLength(
+            ns[n - 1],
+            pc + len(nodes(ns, n - 1, pc, depth)),
+            qc + len(nodes(ns, n - 1, qc, depth)),
+            depth
+        )
+
+# Where the steps stand changes where they lead, but not how many there are.
+proof nodeLength(n: patterns.Node, pc: int, qc: int, depth: int):
+    decreases size(n), 0, 0, 0
+    ensure len(node(n, pc, depth)) == len(node(n, qc, depth))
+    match n:
+        case Group(number, inner):
+            nodesLength(inner, len(inner), pc + 1, qc + 1, depth)
+        case Either(choices):
+            waysLength(
+                choices,
+                len(choices),
+                pc,
+                qc,
+                depth,
+                pc + lengthWays(choices, len(choices), depth) + 1,
+                qc + lengthWays(choices, len(choices), depth) + 1
+            )
+        case Repeat(inner, least, most, lazy):
+            if most is Some:
+                countedLength(inner, least, most.value, lazy, pc, qc, depth)
+            else:
+                endlessLength(inner, least, lazy, pc, qc, depth)
+        case _:
+            pass
+
+proof waysLength(
+    choices: List[patterns.Way], n: int, pc: int, qc: int, depth: int, end: int, other: int
+):
+    decreases size(choices), 1, n, 0
+    ensure len(eachWay(choices, n, pc, depth, end)) == len(eachWay(choices, n, qc, depth, other))
+    ensure len(eachWay(choices, n, pc, depth, end)) == lengthWays(choices, n, depth)
+    if 0 < n <= len(choices):
+        waysLength(choices, n - 1, pc, qc, depth, end, other)
+        way = choices[n - 1]
+        a = pc + len(eachWay(choices, n - 1, pc, depth, end)) + 1
+        b = qc + len(eachWay(choices, n - 1, qc, depth, other)) + 1
+        nodesLength(way.nodes, len(way.nodes), a, b, depth)
+        nodesLength(way.nodes, len(way.nodes), a, 0, depth)
+
+proof countedLength(
+    ns: List[patterns.Node], least: int, most: int, lazy: bool, pc: int, qc: int, depth: int
+):
+    decreases size(ns), 1, most if most > 0 else 0, 0
+    ensure len(counted(ns, least, most, lazy, pc, depth))
+        == len(counted(ns, least, most, lazy, qc, depth))
+    if most > 0:
+        if least > 0:
+            nodesLength(ns, len(ns), pc, qc, depth)
+            countedLength(
+                ns,
+                least - 1,
+                most - 1,
+                lazy,
+                pc + len(nodes(ns, len(ns), pc, depth)),
+                qc + len(nodes(ns, len(ns), qc, depth)),
+                depth
+            )
+        else:
+            nodesLength(ns, len(ns), pc + 1, qc + 1, depth)
+            countedLength(
+                ns,
+                0,
+                most - 1,
+                lazy,
+                pc + 1 + len(nodes(ns, len(ns), pc + 1, depth)),
+                qc + 1 + len(nodes(ns, len(ns), qc + 1, depth)),
+                depth
+            )
+
+proof endlessLength(ns: List[patterns.Node], least: int, lazy: bool, pc: int, qc: int, depth: int):
+    decreases size(ns), 1, least if least > 0 else 0, 0
+    ensure len(endless(ns, least, lazy, pc, depth)) == len(endless(ns, least, lazy, qc, depth))
+    if least > 1:
+        nodesLength(ns, len(ns), pc, qc, depth)
+        endlessLength(
+            ns,
+            least - 1,
+            lazy,
+            pc + len(nodes(ns, len(ns), pc, depth)),
+            qc + len(nodes(ns, len(ns), qc, depth)),
+            depth
+        )
+    elif least == 1:
+        nodesLength(ns, len(ns), pc + 1, qc + 1, depth + 1)
+    else:
+        nodesLength(ns, len(ns), pc + 2, qc + 2, depth + 1)
+
+# The ways written from the front are those that the promise counts from the back.
+proof restIsEach(choices: List[patterns.Way], i: int, pc: int, depth: int, end: int):
+    require 0 <= i <= len(choices)
+    decreases len(choices) - i
+    ensure eachWay(choices, i, pc, depth, end)
+            + rest(choices, i, pc + len(eachWay(choices, i, pc, depth, end)), depth, end)
+        == eachWay(choices, len(choices), pc, depth, end) + [matching.Fail]
+    if i < len(choices):
+        restIsEach(choices, i + 1, pc, depth, end)
+        before = eachWay(choices, i, pc, depth, end)
+        at = pc + len(before)
+        way = choices[i]
+        body = nodes(way.nodes, len(way.nodes), at + 1, depth)
+        block = [matching.Fork(at + 1, at + len(body) + 2)] + body + [matching.Jump(end)]
+        assert eachWay(choices, i + 1, pc, depth, end) == before + block
+        assert rest(choices, i, at, depth, end)
+            == block + rest(choices, i + 1, at + len(body) + 2, depth, end)
+
+# How deep the loops stand does not change how many steps there are.
+proof nodeLengthDeeper(n: patterns.Node, depth: int, other: int):
+    decreases size(n), 0, 0, 0
+    ensure len(node(n, 0, depth)) == len(node(n, 0, other))
+    match n:
+        case Group(number, inner):
+            nodesLengthDeeper(inner, len(inner), depth, other)
+            nodesLength(inner, len(inner), 1, 0, depth)
+            nodesLength(inner, len(inner), 1, 0, other)
+        case Either(choices):
+            waysLengthDeeper(choices, len(choices), depth, other)
+            waysLength(
+                choices,
+                len(choices),
+                0,
+                0,
+                depth,
+                lengthWays(choices, len(choices), depth) + 1,
+                lengthWays(choices, len(choices), depth) + 1
+            )
+            waysLength(
+                choices,
+                len(choices),
+                0,
+                0,
+                other,
+                lengthWays(choices, len(choices), other) + 1,
+                lengthWays(choices, len(choices), other) + 1
+            )
+        case Repeat(inner, least, most, lazy):
+            if most is Some:
+                countedLengthDeeper(inner, least, most.value, lazy, 0, depth, other)
+            else:
+                endlessLengthDeeper(inner, least, lazy, 0, depth, other)
+        case _:
+            pass
+
+proof nodesLengthDeeper(ns: List[patterns.Node], n: int, depth: int, other: int):
+    decreases size(ns), 0, n, 0
+    ensure len(nodes(ns, n, 0, depth)) == len(nodes(ns, n, 0, other))
+    if 0 < n <= len(ns):
+        nodesLengthDeeper(ns, n - 1, depth, other)
+        nodeLengthDeeper(ns[n - 1], depth, other)
+        nodeLength(ns[n - 1], len(nodes(ns, n - 1, 0, depth)), 0, depth)
+        nodeLength(ns[n - 1], len(nodes(ns, n - 1, 0, other)), 0, other)
+
+proof waysLengthDeeper(choices: List[patterns.Way], n: int, depth: int, other: int):
+    decreases size(choices), 1, n, 0
+    ensure lengthWays(choices, n, depth) == lengthWays(choices, n, other)
+    if 0 < n <= len(choices):
+        way = choices[n - 1]
+        waysLengthDeeper(choices, n - 1, depth, other)
+        nodesLengthDeeper(way.nodes, len(way.nodes), depth, other)
+
+proof countedLengthDeeper(
+    ns: List[patterns.Node], least: int, most: int, lazy: bool, pc: int, depth: int, other: int
+):
+    decreases size(ns), 1, most if most > 0 else 0, 0
+    ensure len(counted(ns, least, most, lazy, pc, depth))
+        == len(counted(ns, least, most, lazy, pc, other))
+    if most > 0:
+        at = pc if least > 0 else pc + 1
+        nodesLengthDeeper(ns, len(ns), depth, other)
+        nodesLength(ns, len(ns), at, 0, depth)
+        nodesLength(ns, len(ns), at, 0, other)
+        countedLengthDeeper(
+            ns,
+            least - 1 if least > 0 else 0,
+            most - 1,
+            lazy,
+            at + len(nodes(ns, len(ns), at, depth)),
+            depth,
+            other
+        )
+
+proof endlessLengthDeeper(
+    ns: List[patterns.Node], least: int, lazy: bool, pc: int, depth: int, other: int
+):
+    decreases size(ns), 1, least if least > 0 else 0, 0
+    ensure len(endless(ns, least, lazy, pc, depth)) == len(endless(ns, least, lazy, pc, other))
+    if least > 1:
+        nodesLengthDeeper(ns, len(ns), depth, other)
+        nodesLength(ns, len(ns), pc, 0, depth)
+        nodesLength(ns, len(ns), pc, 0, other)
+        endlessLengthDeeper(
+            ns, least - 1, lazy, pc + len(nodes(ns, len(ns), pc, depth)), depth, other
+        )
+    else:
+        at = pc + 1 if least == 1 else pc + 2
+        nodesLengthDeeper(ns, len(ns), depth + 1, other + 1)
+        nodesLength(ns, len(ns), at, 0, depth + 1)
+        nodesLength(ns, len(ns), at, 0, other + 1)

@@ -275,7 +275,7 @@ func TestWideLoops(t *testing.T) {
 			}
 			dir := t.TempDir()
 			exe := filepath.Join(dir, l.name)
-			if err := os.WriteFile(exe, code, 0o755); err != nil {
+			if err := writeProgram(exe, code); err != nil {
 				t.Fatal(err)
 			}
 			r := rand.New(rand.NewSource(3))
