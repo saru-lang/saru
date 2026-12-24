@@ -60,6 +60,7 @@ type lane struct {
 	tables map[string]reg
 	params []reg
 	loads  []reg
+	round  reg   // the numbers of the rounds, if they matter
 	base   []reg // the registers with the addresses
 	next   reg   // the first that is free for what is computed on the way
 	at     reg   // how many rounds are done

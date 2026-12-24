@@ -1,36 +1,97 @@
-fn scaled(data: Bytes) -> List[float]:
-    ensure len(result) == len(data) and all(result[i] == cell(data, i) for i in range(len(data)))
+# The right matrix is taken in strips of so many columns, and a strip in tiles
+# of so many rows. A tile fits the nearest cache, where every row of the left
+# matrix meets it.
+const wide = 64
+const deep = 64
+
+fn leftOf(data: Bytes) -> List[float]:
+    require len(data) == 2 * size * size
+    ensure len(result) == size * size and all(result[q] == cell(data, q) for q in range(size * size))
     mut out: List[float] = []
-    for i in range(len(data)):
-        invariant len(out) == i and all(out[k] == cell(data, k) for k in range(i))
-        out.push(float(data[i]) * scale)
+    out.reserve(size * size)
+    for q in range(size * size):
+        invariant len(out) == q and all(out[p] == cell(data, p) for p in range(q))
+        out.push(float(data[q]) * scale)
     return out
 
-# What is added to one element of the product by the first n columns.
-fn part(line: List[float], right: List[float], j: int, n: int) -> float:
-    return sum(line[k] * right[k * size + j] for k in range(n))
-
-# Computes one row of the product from a row of the left matrix.
-fn multiply(line: view List[float], right: view List[float], mut out: List[float]):
-    require len(line) == size and len(right) == size * size
-    ensure len(out) == size and all(out[j] == part(line, right, j, size) for j in range(size))
-    out.clear()
-    for j in range(size):
-        invariant len(out) == j and all(out[q] == 0.0 for q in range(j))
-        out.push(0.0)
+# The columns of the right matrix from s * wide on, row by row.
+fn strip(data: Bytes, s: int) -> List[float]:
+    require len(data) == 2 * size * size and 0 <= s and s * wide + wide <= size
+    ensure len(result) == size * wide and all(lies(data, result, k, k, s) for k in range(size))
+    mut out: List[float] = []
+    out.reserve(size * wide)
     for k in range(size):
-        invariant len(out) == size and all(out[j] == part(line, right, j, k) for j in range(size))
-        add(mut out, line[k], right[k * size : k * size + size])
-        assert all(out[j] == part(line, right, j, k + 1) for j in range(size))
+        invariant len(out) == k * wide and all(lies(data, out, r, r, s) for r in range(k))
+        from = size * size + k * size + s * wide
+        for j in range(wide):
+            invariant len(out) == k * wide + j and all(lies(data, out, r, r, s) for r in range(k))
+            invariant all(out[k * wide + q] == cell(data, from + q) for q in range(j))
+            proof:
+                was = out
+            out.push(float(data[from + j]) * scale)
+            assert all(lies(data, out, r, r, s) for r in range(k)):
+                assert lies(data, was, r, r, s)
+        assert lies(data, out, k, k, s)
+    return out
 
-fn add(mut out: List[float], factor: float, more: view List[float]):
-    require len(out) == size and len(more) == size
-    ensure len(out) == size and all(out[j] == old(out)[j] + factor * more[j] for j in range(size))
-    for j in range(size):
-        invariant len(out) == size
-        invariant all(out[q] == old(out)[q] + factor * more[q] for q in range(j))
-        invariant all(out[q] == old(out)[q] for q in range(j, size))
-        out[j] = out[j] + factor * more[j]
+# Row at of some rows of a strip is row k of the matrix.
+fn lies(data: Bytes, some: List[float], at: int, k: int, s: int) -> bool:
+    require len(data) == 2 * size * size and 0 <= k < size and 0 <= s and s * wide + wide <= size
+    require 0 <= at and at * wide + wide <= len(some)
+    return all(some[at * wide + j] == cell(data, size * size + k * size + s * wide + j) for j in range(wide))
+
+# What the first n steps add up to for one element of the product.
+fn part(data: Bytes, i: int, j: int, n: int) -> float:
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= j < size and n <= size
+    return sum(cell(data, i * size + k) * cell(data, size * size + k * size + j) for k in range(n))
+
+# Row i of the sums for a strip has gone through n steps.
+fn done(data: Bytes, sums: List[float], i: int, s: int, n: int) -> bool:
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= s and s * wide + wide <= size and n <= size
+    require len(sums) == size * wide
+    return all(sums[i * wide + j] == part(data, i, s * wide + j, n) for j in range(wide))
+
+# Takes every row through the steps of one tile.
+fn addTile(data: Bytes, left: view List[float], tile: view List[float], s: int, from: int, mut sums: List[float]):
+    require len(data) == 2 * size * size and 0 <= s and s * wide + wide <= size
+    require 0 <= from and from + deep <= size
+    require len(left) == size * size and all(left[q] == cell(data, q) for q in range(size * size))
+    require len(tile) == deep * wide and all(lies(data, tile, k, from + k, s) for k in range(deep))
+    require len(sums) == size * wide and all(done(data, sums, i, s, from) for i in range(size))
+    ensure len(sums) == size * wide and all(done(data, sums, i, s, from + deep) for i in range(size))
+    for i in range(size):
+        invariant len(sums) == size * wide
+        invariant all(done(data, sums, r, s, from + deep) for r in range(i))
+        invariant all(done(data, sums, r, s, from) for r in range(i, size))
+        line = left[i * size + from : i * size + from + deep]
+        for k in range(deep):
+            invariant len(sums) == size * wide
+            invariant all(done(data, sums, r, s, from + deep) for r in range(i))
+            invariant done(data, sums, i, s, from + k)
+            invariant all(done(data, sums, r, s, from) for r in range(i + 1, size))
+            proof:
+                was = sums
+            add(mut sums, i * wide, line[k], tile[k * wide : k * wide + wide])
+            assert all(done(data, sums, r, s, from + deep) for r in range(i)):
+                assert done(data, was, r, s, from + deep)
+            assert all(done(data, sums, r, s, from) for r in range(i + 1, size)):
+                assert done(data, was, r, s, from)
+            assert all(sums[i * wide + j] == part(data, i, s * wide + j, from + k + 1) for j in range(wide)):
+                assert done(data, was, i, s, from + k) and lies(data, tile, k, from + k, s)
+                assert tile[k * wide + j] == cell(data, size * size + (from + k) * size + (s * wide + j))
+
+fn add(mut out: List[float], at: int, factor: float, more: view List[float]):
+    require 0 <= at and at + wide <= len(out) and len(more) == wide
+    ensure len(out) == len(old(out))
+    ensure all(out[at + j] == old(out)[at + j] + factor * more[j] for j in range(wide))
+    ensure all(out[q] == old(out)[q] for q in range(at))
+    ensure all(out[q] == old(out)[q] for q in range(at + wide, len(out)))
+    for j in range(wide):
+        invariant len(out) == len(old(out))
+        invariant all(out[at + q] == old(out)[at + q] + factor * more[q] for q in range(j))
+        invariant all(out[q] == old(out)[q] for q in range(at))
+        invariant all(out[q] == old(out)[q] for q in range(at + j, len(out)))
+        out[at + j] = out[at + j] + factor * more[j]
 
 fn smallOf(x: float) -> int:
     ensure result == small(x)
@@ -40,64 +101,128 @@ fn smallOf(x: float) -> int:
     return 0
 
 fn addUp(line: view List[float]) -> int:
-    require len(line) == size
-    ensure result == sum(small(line[j]) for j in range(size)) and 0 <= result <= size * 65536
+    require len(line) == wide
+    ensure result == sum(small(line[j]) for j in range(wide)) and 0 <= result <= wide * 65536
     mut n = 0
-    for j in range(size):
+    for j in range(wide):
         invariant n == sum(small(line[q]) for q in range(j)) and 0 <= n <= j * 65536
         n += smallOf(line[j])
     return n
 
-# The row of the scaled numbers is the row of the spec.
-proof samePart(data: Bytes, line: List[float], right: List[float], i: int, j: int, n: int):
-    require len(data) == 2 * size * size and 0 <= i < size and 0 <= j < size and 0 <= n <= size
-    require len(line) == size and all(line[k] == cell(data, i * size + k) for k in range(size))
-    require len(right) == size * size and all(right[k] == cell(data, size * size + k) for k in range(size * size))
-    ensure part(line, right, j, n) == sum(cell(data, i * size + k) * cell(data, size * size + k * size + j) for k in range(n))
-    decreases n
-    if n > 0:
-        samePart(data, line, right, i, j, n - 1)
-        assert line[n - 1] == cell(data, i * size + (n - 1))
-        assert right[(n - 1) * size + j] == cell(data, size * size + ((n - 1) * size + j))
+# What the first n elements of a row of the product add up to, from column j on.
+fn some(data: Bytes, i: int, j: int, n: int) -> int:
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= j and j + n <= size
+    return sum(small(element(data, i, j + q)) for q in range(n))
 
-proof sameRow(data: Bytes, out: List[float], i: int, n: int):
-    require 0 <= n <= size and len(out) == size and all(out[j] == element(data, i, j) for j in range(size))
-    ensure sum(small(out[j]) for j in range(n)) == sum(small(element(data, i, j)) for j in range(n))
-    decreases n
-    if n > 0:
-        sameRow(data, out, i, n - 1)
+# The same of n columns of the first rows.
+fn someOf(data: Bytes, rows: int, j: int, n: int) -> int:
+    require len(data) == 2 * size * size and rows <= size and 0 <= j and j + n <= size
+    return sum(some(data, i, j, n) for i in range(rows))
 
-# Works out one row of the product and adds it up.
-fn rowOf(data: Bytes, cells: view List[float], i: int) -> int:
-    require len(data) == 2 * size * size and 0 <= i < size
-    require len(cells) == 2 * size * size and all(cells[k] == cell(data, k) for k in range(2 * size * size))
-    ensure result == row(data, i) and 0 <= result <= size * 65536
-    mut line: List[float] = []
-    left = cells[i * size : i * size + size]
-    right = cells[size * size : size * size + size * size]
-    multiply(left, right, mut line)
-    assert all(line[j] == element(data, i, j) for j in range(size)):
-        samePart(data, left, right, i, j, size)
-    proof:
-        sameRow(data, line, i, size)
-    return addUp(line)
-
-impl product(data: Bytes) -> int:
-    cells = scaled(data)
+fn columns(data: Bytes, left: view List[float], s: int) -> int:
+    require len(data) == 2 * size * size and 0 <= s and s * wide + wide <= size
+    require len(left) == size * size and all(left[q] == cell(data, q) for q in range(size * size))
+    ensure result == someOf(data, size, s * wide, wide)
+    ensure 0 <= result <= size * wide * 65536
+    right = strip(data, s)
+    mut sums: List[float] = []
+    sums.reserve(size * wide)
+    for q in range(size * wide):
+        invariant len(sums) == q and all(sums[p] == 0.0 for p in range(q))
+        sums.push(0.0)
+    for b in range(size // deep):
+        invariant len(sums) == size * wide and all(done(data, sums, i, s, b * deep) for i in range(size))
+        tile = right[b * deep * wide : b * deep * wide + deep * wide]
+        assert all(lies(data, tile, k, b * deep + k, s) for k in range(deep)):
+            assert lies(data, right, b * deep + k, b * deep + k, s)
+        addTile(data, left, tile, s, b * deep, mut sums)
     mut total = 0
     for i in range(size):
-        invariant total == sum(row(data, r) for r in range(i))
-        invariant 0 <= total <= i * size * 65536
-        total += rowOf(data, cells, i)
+        invariant total == someOf(data, i, s * wide, wide)
+        invariant 0 <= total <= i * wide * 65536
+        line = sums[i * wide : i * wide + wide]
+        proof:
+            assert done(data, sums, i, s, size)
+            sameLine(data, line, i, s, wide)
+        total += addUp(line)
+    return total
+
+proof sameLine(data: Bytes, line: List[float], i: int, s: int, n: int):
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= s and s * wide + wide <= size
+    require len(line) == wide and all(line[j] == part(data, i, s * wide + j, size) for j in range(wide))
+    require 0 <= n <= wide
+    ensure sum(small(line[j]) for j in range(n)) == some(data, i, s * wide, n)
+    decreases n
+    if n > 0:
+        sameLine(data, line, i, s, n - 1)
+        assert line[n - 1] == element(data, i, s * wide + (n - 1))
+
+# A row up to the end of a strip is the row up to its start and the strip.
+proof joined(data: Bytes, i: int, j: int, n: int):
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= j and 0 <= n and j + n <= size
+    ensure some(data, i, 0, j + n) == some(data, i, 0, j) + some(data, i, j, n)
+    decreases n
+    if n > 0:
+        joined(data, i, j, n - 1)
+
+proof allJoined(data: Bytes, j: int, n: int, rows: int):
+    require len(data) == 2 * size * size and 0 <= j and 0 <= n and j + n <= size and 0 <= rows <= size
+    ensure someOf(data, rows, 0, j + n) == someOf(data, rows, 0, j) + someOf(data, rows, j, n)
+    decreases rows
+    if rows > 0:
+        allJoined(data, j, n, rows - 1)
+        joined(data, rows - 1, j, n)
+
+proof noColumns(data: Bytes, rows: int):
+    require len(data) == 2 * size * size and 0 <= rows <= size
+    ensure someOf(data, rows, 0, 0) == 0
+    decreases rows
+    if rows > 0:
+        noColumns(data, rows - 1)
+
+proof wholeRow(data: Bytes, i: int, n: int):
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= n <= size
+    ensure some(data, i, 0, n) == sum(small(element(data, i, j)) for j in range(n))
+    decreases n
+    if n > 0:
+        wholeRow(data, i, n - 1)
+
+proof allColumns(data: Bytes, rows: int):
+    require len(data) == 2 * size * size and 0 <= rows <= size
+    ensure someOf(data, rows, 0, size) == sum(row(data, i) for i in range(rows))
+    decreases rows
+    if rows > 0:
+        allColumns(data, rows - 1)
+        wholeRow(data, rows - 1, size)
+
+impl product(data: Bytes) -> int:
+    left = leftOf(data)
+    mut total = 0
+    proof:
+        noColumns(data, size)
+    for s in range(size // wide):
+        invariant total == someOf(data, size, 0, s * wide)
+        invariant 0 <= total <= s * size * wide * 65536
+        proof:
+            allJoined(data, s * wide, wide, size)
+        total += columns(data, left, s)
+    proof:
+        allColumns(data, size)
     return total
 
 # The same on every processor.
 impl productByAll(data: Bytes) -> int:
-    cells = scaled(data)
-    rows = [parallel rowOf(data, cells, i) for i in range(size)]
+    left = leftOf(data)
+    strips = [parallel columns(data, left, s) for s in range(size // wide)]
     mut total = 0
-    for i in range(size):
-        invariant total == sum(row(data, r) for r in range(i))
-        invariant 0 <= total <= i * size * 65536
-        total += rows[i]
+    proof:
+        noColumns(data, size)
+    for s in range(size // wide):
+        invariant total == someOf(data, size, 0, s * wide)
+        invariant 0 <= total <= s * size * wide * 65536
+        proof:
+            allJoined(data, s * wide, wide, size)
+        total += strips[s]
+    proof:
+        allColumns(data, size)
     return total

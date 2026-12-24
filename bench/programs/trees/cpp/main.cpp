@@ -1,30 +1,37 @@
 #include "../../shared/cpp/io.h"
-#include <memory_resource>
 
 // A leaf is no node, as a tree without kids takes no memory in Saru either. The
-// nodes of a tree lie in one piece of memory and go together.
-struct Node { Node *left, *right; };
-using Memory = std::pmr::monotonic_buffer_resource;
+// nodes of a tree lie in one piece of memory and go together. A node tells the
+// places of its kids there, counted from 1, and 0 is a leaf.
+struct Node { uint32_t left, right; };
 
-static Node *build(Memory &memory, int depth) {
-  if (depth == 0) return nullptr;
-  Node *left = build(memory, depth - 1), *right = build(memory, depth - 1);
-  return new (memory.allocate(sizeof(Node), alignof(Node))) Node{left, right};
-}
+struct Nodes {
+  std::vector<Node> all;
+  uint32_t used = 0;
+  explicit Nodes(int depth) : all(size_t{1} << depth) {}
 
-static int64_t count(const Node *t) { return t ? 1 + count(t->left) + count(t->right) : 1; }
+  uint32_t build(int depth) {
+    if (depth == 0) return 0;
+    uint32_t left = build(depth - 1), right = build(depth - 1);
+    all[used] = {left, right};
+    return ++used;
+  }
+  int64_t count(uint32_t at) const {
+    return at ? 1 + count(all[at - 1].left) + count(all[at - 1].right) : 1;
+  }
+};
 
 int main(int, char **argv) {
   const int most = number(argv);
-  Memory lasting(sizeof(Node) << most);
-  const Node *stays = build(lasting, most);
+  Nodes lasting(most);
+  const uint32_t stays = lasting.build(most);
   int64_t total = 0;
   for (int depth = 4; depth <= most; depth += 4) {
-    std::vector<std::byte> room(sizeof(Node) << depth);
+    Nodes nodes(depth);
     for (int64_t i = 0; i < int64_t{1} << (most - depth); i++) {
-      Memory memory(room.data(), room.size());
-      total += count(build(memory, depth));
+      nodes.used = 0;
+      total += nodes.count(nodes.build(depth));
     }
   }
-  answer(total + count(stays));
+  answer(total + lasting.count(stays));
 }
