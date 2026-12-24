@@ -155,6 +155,10 @@ func sum(e *kernel.Env, t *kernel.Term) string {
 	return b.String()
 }
 
+// shown is how many elements of a long list are written out, of which the last
+// few are those at its end.
+const shown, ending = 40, 4
+
 // list writes elements that follow each other as one list or one text.
 func list(e *kernel.Env, t *kernel.Term) string {
 	var out []string
@@ -171,7 +175,12 @@ func list(e *kernel.Env, t *kernel.Term) string {
 				text = append(text, byte(x.Num.Int64()))
 			}
 		}
-		if len(run) > 1 && len(text) == len(run) {
+		if n := len(run); n > shown && len(text) == n {
+			out = append(out, fmt.Sprintf("%q...%q", text[:shown-ending], text[n-ending:]))
+		} else if n > shown {
+			parts = append(append(parts[:shown-ending:shown-ending], "..."), parts[n-ending:]...)
+			out = append(out, "["+strings.Join(parts, ", ")+"]")
+		} else if n > 1 && len(text) == n {
 			out = append(out, fmt.Sprintf("%q", text))
 		} else {
 			out = append(out, "["+strings.Join(parts, ", ")+"]")
