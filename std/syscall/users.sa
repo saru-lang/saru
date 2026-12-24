@@ -1,0 +1,133 @@
+# How much room the library gets at first for texts, in words of 4 bytes, and at
+# most.
+const roomFirst = 1024
+const roomMost = 262144
+
+const small = -34  # there is not enough room
+
+
+impl userLine(name: Bytes, id: int, mut out: Bytes) -> int:
+    if linux:
+        return noLibrary
+    mut record: List[u32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    mut size = roomFirst
+    while size <= roomMost:
+        invariant roomFirst <= size <= 2 * roomMost and len(record) == 18
+        decreases roomMost - size
+        mut room = words(size)
+        mut found = [0]
+        mut failed = 0
+        if len(name) == 0:
+            failed = sysGetpwuid(id, mut record, mut room, 4 * size, mut found)
+        else:
+            failed = sysGetpwnam(name, mut record, mut room, 4 * size, mut found)
+        if failed == 0:
+            if found[0] == 0:
+                return notThere
+            copyText(mut out, joined(record[0], record[1]))
+            out.append(":*:")
+            addNumber(mut out, record[4])
+            out.push(':')
+            addNumber(mut out, record[5])
+            for i in range(5, 8):
+                out.push(':')
+                copyText(mut out, joined(record[2 * i], record[2 * i + 1]))
+            return 0
+        if failed != -small:
+            return notThere
+        size = 2 * size
+    return small
+
+impl groupLine(name: Bytes, id: int, mut out: Bytes) -> int:
+    if linux:
+        return noLibrary
+    mut record: List[u32] = [0, 0, 0, 0, 0, 0, 0, 0]
+    mut size = roomFirst
+    while size <= roomMost:
+        invariant roomFirst <= size <= 2 * roomMost and len(record) == 8
+        decreases roomMost - size
+        mut room = words(size)
+        mut found = [0]
+        mut failed = 0
+        if len(name) == 0:
+            failed = sysGetgrgid(id, mut record, mut room, 4 * size, mut found)
+        else:
+            failed = sysGetgrnam(name, mut record, mut room, 4 * size, mut found)
+        if failed == 0:
+            if found[0] == 0:
+                return notThere
+            copyText(mut out, joined(record[0], record[1]))
+            out.append(":*:")
+            addNumber(mut out, record[4])
+            out.push(':')
+            addMembers(mut out, joined(record[6], record[7]))
+            return 0
+        if failed != -small:
+            return notThere
+        size = 2 * size
+    return small
+
+# The texts whose addresses stand from an address on, up to one that is 0.
+fn addMembers(mut out: Bytes, from: int):
+    require 0 <= from
+    if from == 0 or from >= 0x1000000000000:
+        return
+    for k in range(65536):
+        mut one: List[u32] = [0, 0]
+        sysMemcpy(mut one, from + 8 * k, 8)
+        at = joined(one[0], one[1])
+        if at == 0:
+            return
+        if k > 0:
+            out.push(',')
+        copyText(mut out, at)
+
+impl groupsOf(name: Bytes, group: int, mut out: List[int]) -> int:
+    if linux:
+        return noLibrary
+    mut room = roomFirst
+    while room <= roomMost:
+        invariant roomFirst <= room <= 2 * roomMost
+        decreases roomMost - room
+        mut groups = words(room)
+        mut count: List[u32] = [room]
+        done = sysGetgrouplist(name, group, mut groups, mut count)
+        if done >= 0 and done < 0x80000000:
+            for i in range(room):
+                if i >= count[0]:
+                    break
+                out.push(groups[i])
+            return 0
+        room = 2 * room
+    return small
+
+fn words(n: int) -> xs: List[u32]:
+    require 0 <= n
+    ensure len(xs) == n
+    mut xs: List[u32] = []
+    xs.reserve(n)
+    for i in range(n):
+        invariant len(xs) == i
+        xs.push(0)
+    return xs
+
+# A text of the library, which ends with a zero.
+fn copyText(mut out: Bytes, at: int):
+    require 0 <= at
+    if at == 0:
+        return
+    size = sysStrlen(at)
+    if size > 1048576:
+        return
+    mut copy = words((size + 3) // 4)
+    sysMemcpy(mut copy, at, size)
+    for i in range(size):
+        invariant len(copy) == (size + 3) // 4
+        out.push(copy[i // 4] >> 8 * (i % 4) & 0xff)
+
+fn addNumber(mut out: Bytes, n: int):
+    require 0 <= n
+    decreases n
+    if n >= 10:
+        addNumber(mut out, n // 10)
+    out.push('0' + n % 10)

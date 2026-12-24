@@ -22,6 +22,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
 | `os` | Programs, files as a whole or open, what is known of them, links, directories, arguments, the environment and the terminal | |
 | `os/exec` | Starting other programs, talking to them and waiting for their end | |
+| `os/user` | The users and groups of the computer | |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | choosing the local address of a connection |
 | `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
@@ -92,12 +93,11 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. The system: `os/user`.
-4. Text: `text/template`, `html/template`, `encoding/xml`.
-5. Data: `database/sql` with `database/sql/driver`, `math/big`, `encoding/json/jsontext`.
-6. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-7. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
-8. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+3. Text: `text/template`, `html/template`, `encoding/xml`.
+4. Data: `database/sql` with `database/sql/driver`, `math/big`, `encoding/json/jsontext`.
+5. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
+6. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+7. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
 
