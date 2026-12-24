@@ -15,6 +15,7 @@ Run one with `saru run`, as in `bin/saru run examples/basics sort 3 1 2`.
 | [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; writing it never loses a task that it had, and a file that cannot be read stays as it is |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
+| [poll](../examples/poll) | A poll on the web, where every connection is a task and one task owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |
 | [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS; it shows a reply only when it is whole |
 | [compiler](../examples/compiler) | Compiling arithmetic for a stack machine keeps its value |
 
@@ -22,6 +23,14 @@ Run one with `saru run`, as in `bin/saru run examples/basics sort 3 1 2`.
 
 ```sh
 bin/saru run examples/fetch fetch https://api.github.com/zen
+```
+
+`poll` serves until somebody closes it:
+
+```sh
+bin/saru run examples/poll poll 8080
+curl -X POST localhost:8080/tea
+curl -X POST localhost:8080/close
 ```
 
 `shop` is also a service, which runs until it is stopped:

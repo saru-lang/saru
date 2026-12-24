@@ -455,9 +455,9 @@ func TestSockets(t *testing.T) {
 		var all sync.WaitGroup
 		for range 100 {
 			all.Go(func() {
+				start := time.Now() // the server may take the connection before dial returns
 				c := r.dial()
 				defer c.Close()
-				start := time.Now()
 				back(t, c, []byte("a"))
 				if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 					t.Error("not closed:", n, err)

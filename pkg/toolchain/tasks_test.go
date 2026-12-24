@@ -71,6 +71,12 @@ fn f(n: int, xs: List[int]) -> int:
     return n
 fn rest(xs: List[int], i: int):
     start nap()`,
+		"the last thing in a loop": `
+fn f(xs: List[int]):
+    for i in range(3):
+        start look(xs)
+fn look(xs: List[int]):
+    pass`,
 		"what is lent comes back": `
 fn f() -> int:
     ensure result == 3

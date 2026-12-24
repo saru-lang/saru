@@ -1,4 +1,6 @@
 use std.encoding.hex
+use std.errors
+use std.net
 use std.strconv
 use std.strings
 
@@ -210,6 +212,73 @@ law wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
     require parse(s, at) is Got
     ensure intact(log + record(s, at))
     ensure logged(log + record(s, at)) == logged(log) + [parse(s, at).request]
+
+# A server where every connection is a task. A handler answers its requests, and
+# is called from many tasks at once. It holds what they all read. What changes
+# belongs to one task that the handler asks through a channel.
+interface Handler:
+    # Whether this may be the answer to a request.
+    proof right(self, r: Request, a: Response) -> bool
+
+    fn serve(self, r: Request) -> Response:
+        ensure self.right(r, result)
+
+# How long, in milliseconds, a connection may be open without a request, take to
+# send one, and take to receive the answers.
+type Limits(idle: int, read: int, write: int):
+    invariant self.idle > 0 and self.read > 0 and self.write > 0
+
+# Answers the requests of all connections until the listener is shut down. Then
+# those that have begun are answered, and it returns when all connections are
+# closed. The limits are 60, 30 and 30 seconds.
+#
+# What it sends over a connection is outputOf(es), and what it has read for that
+# is inputOf(es), where isServed(h, es). To input that is no request it also
+# sends refusalTo that, and ends the connection.
+fn serve[H: Handler](l: net.Listener, h: H):
+    ensure true
+
+fn serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
+    ensure true
+
+# The same for a new listener at an address, as net.listen takes it.
+fn listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+# A request as it was sent, when it came, and its answer.
+type Exchange(asked: Bytes, at: int, answer: Response)
+
+# Whether each of them is one whole request with an answer of the handler to it.
+fn isServed[H: Handler](h: H, es: List[Exchange]) -> bool:
+    return all(isAnswered(h, e) for e in es)
+
+private fn isAnswered[H: Handler](h: H, e: Exchange) -> bool:
+    m = parse(e.asked, e.at)
+    return m is Got and m.length == len(e.asked) and h.right(m.request, e.answer)
+
+fn inputOf(es: List[Exchange]) -> Bytes:
+    decreases len(es)
+    if len(es) == 0:
+        return ""
+    return inputOf(es[:len(es) - 1]) + es[len(es) - 1].asked
+
+fn outputOf(es: List[Exchange]) -> Bytes:
+    decreases len(es)
+    if len(es) == 0:
+        return ""
+    return outputOf(es[:len(es) - 1]) + sentFor(es[len(es) - 1])
+
+private fn sentFor(e: Exchange) -> Bytes:
+    return reply(parse(e.asked, e.at), e.answer)
+
+private fn reply(m: Message, answer: Response) -> Bytes:
+    return write(answer, m.keep, m.request.method == "HEAD") if m is Got else ""
+
+fn refusalTo(s: Bytes, at: int) -> Bytes:
+    return refusal(parse(s, at))
+
+private fn refusal(m: Message) -> Bytes:
+    return write(Response(m.status, Plain, reason(m.status)), false, false) if m is Bad else ""
 
 # HTTP/1.1 for programs that ask others, after RFC 9112.
 

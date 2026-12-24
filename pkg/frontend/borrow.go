@@ -554,7 +554,9 @@ func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
 		delete(t.tasks, starting)
 		t.walk(s.Expr)
 		body := t.fork()
-		if !body.block(s.Then, inner) || !t.join(body) {
+		ends := body.block(s.Then, inner)
+		delete(body.tasks, starting)
+		if !ends || !t.join(body) {
 			break
 		}
 	}
