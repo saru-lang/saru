@@ -59,6 +59,7 @@ bin/saru run examples/basics sort 3 1 2
 | Command | What it does |
 | --- | --- |
 | `saru check DIR` | Proves a package |
+| `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
 | `saru run DIR FUNCTION [ARGUMENTS]` | Proves it, then runs a function, a program or a service of it |
 | `saru build -o FILE DIR FUNCTION` | Proves it, then writes an executable |
 | `saru perf DIR FUNCTION [ARGUMENTS]` | Proves it, then shows which lines take the time |

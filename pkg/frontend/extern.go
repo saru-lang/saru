@@ -57,6 +57,9 @@ func (p *parser) entry(f *fnDecl) {
 	at := p.peek()
 	var target strings.Builder
 	for !p.is("=") && (p.peek() == at || !p.peek().newline) && p.peek().kind != 'e' {
+		if target.Len() > 0 {
+			p.out.tight(p.at)
+		}
 		target.WriteString(p.next().text)
 	}
 	p.expect("=")
@@ -93,7 +96,7 @@ const symbolic = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
 // reached requires an extern function to say how it is reached. The compiler
 // makes the code of those that do not, and only the scheduler has them.
 func (p *parser) reached(f *fnDecl) {
-	if f.Extern && f.On == nil && p.src.home() != machinePath {
+	if f.Extern && f.On == nil && p.out == nil && p.src.home() != machinePath {
 		core.Fail(f.Pos, "extern", "%s does not say how it is reached, as %s = 46 does", f.Name, core.Linux)
 	}
 	if f.Extern && len(f.params) > 0 {

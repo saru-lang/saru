@@ -65,6 +65,8 @@ func (p *parser) signature() *signature {
 func (p *parser) nameless(at token) *core.Expr {
 	arm := &core.Arm{Pos: at.pos}
 	from := p.at - 1
+	p.out.verbatim()
+	defer func() { p.out.thaw(from, p.at) }()
 	p.list("(", ")", func() {
 		n := p.fresh()
 		if slices.Contains(arm.Binds, n.text) {

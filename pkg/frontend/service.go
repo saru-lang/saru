@@ -36,14 +36,18 @@ func (p *parser) service(pos core.Pos, word string) {
 	p.expect("=")
 	s.of = p.path()
 	p.expect("(")
+	p.out.open(p.at - 1)
 	s.start = p.name().text
 	p.expect(",")
+	p.out.mayBreak(p.at)
 	if word == "service" {
 		s.look = p.name().text
 		p.expect(",")
+		p.out.mayBreak(p.at)
 	}
 	s.act = p.name().text
 	p.expect(")")
+	p.out.close(p.at - 1)
 	for _, t := range p.src.services {
 		if t.name == s.name {
 			core.Fail(pos, "duplicate", "%s is declared twice", s.name)

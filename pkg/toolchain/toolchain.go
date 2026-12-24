@@ -34,6 +34,10 @@ type Result struct {
 
 	Slowest []verify.Timing `json:"slowest"`
 
+	// Reminder says that the files have not the layout or the order that Format
+	// gives them, which is no mistake.
+	Reminder string `json:"reminder,omitempty"`
+
 	program *core.Program
 }
 
@@ -152,7 +156,9 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	if fn == "" {
 		r.Diagnostics = append(r.Diagnostics, open(prog)...)
 	}
-	r.OK = len(r.Diagnostics) == 0
+	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
+		r.Reminder = remind(root.Files)
+	}
 	return r, nil
 }
 

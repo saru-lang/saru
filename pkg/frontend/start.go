@@ -32,7 +32,7 @@ const (
 func (p *parser) start() *core.Expr {
 	e := node(core.Start, p.next().pos)
 	p.src.uses[tasksUse] = token{text: tasksPath, pos: e.Pos}
-	if n := p.toks[p.at+1]; p.is(core.Alone) && n.kind == 'n' && !n.newline && !reserved[n.text] {
+	if n := p.ahead(1); p.is(core.Alone) && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		e.Name = p.next().text
 	}
 	e.Args = []*core.Expr{p.unary()}

@@ -33,6 +33,7 @@ func language() *module {
 // fresh reads a name that the program text declares.
 func (p *parser) fresh() token {
 	t := p.name()
+	p.out.declares(p.at - 1)
 	if owned[t.text] && !p.src.language {
 		core.Fail(t.pos, "reserved", "%s belongs to the language and means the same everywhere, so nothing else can have this name", t.text)
 	}

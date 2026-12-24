@@ -18,6 +18,9 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
 
   check   [--json] [--only FUNCTION] [--quick] DIR
           prove that the package in DIR does what its spec.sa says
+  fmt     [--check] DIR
+          give the files of the package one layout and one order; with --check,
+          list what is out of place and change nothing
   run     [--check-memory] DIR FUNCTION [ARGUMENTS]
           prove the package, then run a function, a program or a service of it
   build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
@@ -69,7 +72,7 @@ func run(args []string) error {
 	const any = 1 << 30
 	const spoil = "make the program fail on a leak and spoil freed memory"
 	asJSON := new(bool)
-	if name != "run" && name != "add" {
+	if name != "run" && name != "add" && name != "fmt" {
 		flags.BoolVar(asJSON, "json", false, "print the result as JSON")
 	}
 	switch name {
@@ -82,6 +85,13 @@ func run(args []string) error {
 		}
 		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Quick: *quick})
 		return show(os.Stdout, r, err, *asJSON)
+	case "fmt":
+		only := flags.Bool("check", false, "change nothing, and fail if a file is out of place")
+		rest, err := parse(1, 1)
+		if err != nil {
+			return err
+		}
+		return format(rest[0], *only)
 	case "run":
 		memory := flags.Bool("check-memory", false, spoil)
 		rest, err := parse(2, any)
@@ -136,6 +146,32 @@ func run(args []string) error {
 	return fmt.Errorf("there is no command %s\n%s", name, usage)
 }
 
+// format says what stands in another line than before, so that nobody has to
+// search for it.
+func format(dir string, only bool) error {
+	r, err := toolchain.Format(dir, only)
+	if err != nil {
+		return err
+	}
+	for _, f := range r.Files {
+		for _, m := range f.Moved {
+			fmt.Printf("%s: %s  %d -> %d\n", f.Name, m.What, m.From, m.To)
+		}
+		if only && f.Lines > 0 {
+			fmt.Printf("%s: %d lines have another layout, the first is line %d\n", f.Name, f.Lines, f.First)
+		} else if only && len(f.Moved) == 0 {
+			fmt.Printf("%s: empty lines are missing or too many, first at line %d\n", f.Name, f.First)
+		}
+	}
+	for _, d := range r.Diagnostics {
+		fmt.Fprintln(os.Stderr, d)
+	}
+	if len(r.Diagnostics) > 0 || only && len(r.Files) > 0 {
+		return errRejected
+	}
+	return nil
+}
+
 func encode(v any) error {
 	e := json.NewEncoder(os.Stdout)
 	e.SetEscapeHTML(false)
@@ -164,6 +200,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
 		if r.Untried > 0 {
 			fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
+		}
+		if r.Reminder != "" {
+			fmt.Fprintln(w, r.Reminder)
 		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {

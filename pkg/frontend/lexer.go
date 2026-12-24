@@ -14,11 +14,24 @@ type token struct {
 	pos     core.Pos
 	newline bool
 	col     int // where its line starts, if it is the first in it
+	raw     string
+}
+
+// Comment is a comment of a file. Before is the word that comes after it, and
+// Alone says that nothing stands ahead of it on its line.
+type Comment struct {
+	Text   string
+	Pos    core.Pos
+	Before int
+	Alone  bool
 }
 
 var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "<<", ">>", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|", "^"}
 
-func lex(file, src string) []token {
+func lex(file, src string) []token { return scan(file, src, func(Comment) {}) }
+
+// scan reads the words of a file and gives its comments to comment.
+func scan(file, src string, comment func(Comment)) []token {
 	var out []token
 	line, start, newline := 1, 0, true
 	for i := 0; i < len(src); {
@@ -35,9 +48,11 @@ func lex(file, src string) []token {
 			i++
 			continue
 		case c == '#':
+			from := i
 			for i < len(src) && src[i] != '\n' {
 				i++
 			}
+			comment(Comment{strings.TrimRight(src[from:i], " \t\r"), pos, len(out), newline})
 			continue
 		}
 		j := i
@@ -87,7 +102,7 @@ func lex(file, src string) []token {
 					core.Fail(pos, "syntax", "a character literal holds one byte")
 				}
 			}
-			out = append(out, token{text, kind, pos, newline, pos.Col})
+			out = append(out, token{text, kind, pos, newline, pos.Col, src[i:end]})
 			newline = false
 			i = end
 			continue
@@ -103,11 +118,11 @@ func lex(file, src string) []token {
 				core.Fail(pos, "syntax", "unexpected character %q%s", c, hint)
 			}
 		}
-		out = append(out, token{src[i:j], kind, pos, newline, pos.Col})
+		out = append(out, token{src[i:j], kind, pos, newline, pos.Col, src[i:j]})
 		newline = false
 		i = j
 	}
-	return append(out, token{"end of file", 'e', core.Pos{File: file, Line: line, Col: len(src) - start + 1}, true, 0})
+	return append(out, token{"end of file", 'e', core.Pos{File: file, Line: line, Col: len(src) - start + 1}, true, 0, ""})
 }
 
 func quoted(pos core.Pos, src string, i int) (string, int) {

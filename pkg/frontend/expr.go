@@ -78,29 +78,42 @@ func duplicate(e *core.Expr) *core.Expr {
 }
 
 func (p *parser) expr() *core.Expr {
+	from := p.at
 	e := p.or()
-	if t := p.peek(); p.is("if") && !t.newline {
+	// An if at the start of a line goes on with the line before it if it stands
+	// further to the right, and is a statement otherwise.
+	if t := p.peek(); p.is("if") && (!t.newline || t.col > p.col) {
+		cond := p.at
 		p.next()
 		c := p.or()
+		other := p.at
 		p.expect("else")
-		return node(core.Cond, t.pos, c, e, p.expr())
+		e = node(core.Cond, t.pos, c, e, p.expr())
+		p.out.chosen(from, p.at, cond, other)
 	}
+	p.out.whole(from, p.at)
 	return e
 }
 
 func (p *parser) or() *core.Expr {
+	from, ors := p.at, []int(nil)
 	e := p.and()
 	for t := p.peek(); p.accept("or"); t = p.peek() {
+		ors = append(ors, p.at-1)
 		e = node(core.Or, t.pos, e, p.and())
 	}
+	p.out.joined(from, p.at, ors)
 	return e
 }
 
 func (p *parser) and() *core.Expr {
+	from, ands := p.at, []int(nil)
 	e := p.not()
 	for t := p.peek(); p.accept("and"); t = p.peek() {
+		ands = append(ands, p.at-1)
 		e = node(core.And, t.pos, e, p.not())
 	}
+	p.out.joined(from, p.at, ands)
 	return e
 }
 
@@ -108,11 +121,13 @@ func (p *parser) not() *core.Expr {
 	if t := p.peek(); p.accept("not") {
 		return node(core.Not, t.pos, p.not())
 	}
+	from, signs := p.at, []int(nil)
+	defer func() { p.out.joined(from, p.at, signs) }()
 	left := p.bits()
 	var out *core.Expr
 	for {
 		t := p.peek()
-		if t.kind != 's' && t.text != "is" && t.text != "in" && !(t.text == "not" && p.toks[p.at+1].text == "in") {
+		if t.kind != 's' && t.text != "is" && t.text != "in" && !(t.text == "not" && p.ahead(1).text == "in") {
 			break
 		}
 		var kind core.Kind
@@ -127,6 +142,7 @@ func (p *parser) not() *core.Expr {
 			return e
 		case "in", "not":
 			// x in xs says that some element of xs is x.
+			signs = append(signs, p.at)
 			p.next()
 			some := node(core.Any, t.pos)
 			some.Name = "each'0"
@@ -158,6 +174,7 @@ func (p *parser) not() *core.Expr {
 			}
 			return out
 		}
+		signs = append(signs, p.at)
 		p.next()
 		right := p.bits()
 		a, b := left, right
@@ -181,10 +198,13 @@ func (p *parser) not() *core.Expr {
 func (p *parser) bits() *core.Expr {
 	level := func(text string, k core.Kind, next func() *core.Expr) func() *core.Expr {
 		return func() *core.Expr {
+			from, signs := p.at, []int(nil)
 			e := next()
 			for t := p.peek(); p.accept(text); t = p.peek() {
+				signs = append(signs, p.at-1)
 				e = p.operation(k, t.pos, e, next())
 			}
+			p.out.joined(from, p.at, signs)
 			return e
 		}
 	}
@@ -192,17 +212,20 @@ func (p *parser) bits() *core.Expr {
 }
 
 func (p *parser) shift() *core.Expr {
+	from, signs := p.at, []int(nil)
 	e := p.sum()
 	for {
-		t := p.peek()
+		t, at := p.peek(), p.at
 		switch {
 		case p.accept("<<"):
 			e = p.operation(core.Shl, t.pos, e, p.sum())
 		case p.accept(">>"):
 			e = p.operation(core.Shr, t.pos, e, p.sum())
 		default:
+			p.out.joined(from, p.at, signs)
 			return e
 		}
+		signs = append(signs, at)
 	}
 }
 
@@ -219,24 +242,28 @@ const (
 )
 
 func (p *parser) sum() *core.Expr {
+	from, signs := p.at, []int(nil)
 	e := p.product()
 	for {
-		t := p.peek()
+		t, at := p.peek(), p.at
 		switch {
 		case p.accept("+"):
 			e = node(core.Add, t.pos, e, p.product())
 		case p.accept("-"):
 			e = node(core.Sub, t.pos, e, p.product())
 		default:
+			p.out.joined(from, p.at, signs)
 			return e
 		}
+		signs = append(signs, at)
 	}
 }
 
 func (p *parser) product() *core.Expr {
+	from, signs := p.at, []int(nil)
 	e := p.unary()
 	for {
-		t := p.peek()
+		t, at := p.peek(), p.at
 		switch {
 		case p.accept("*"):
 			e = node(core.Mul, t.pos, e, p.unary())
@@ -248,14 +275,17 @@ func (p *parser) product() *core.Expr {
 		case p.accept("%"):
 			e = node(core.Mod, t.pos, e, p.unary())
 		default:
+			p.out.joined(from, p.at, signs)
 			return e
 		}
+		signs = append(signs, at)
 	}
 }
 
 func (p *parser) unary() *core.Expr {
 	t := p.peek()
 	if p.accept("-") {
+		p.out.tight(p.at)
 		return node(core.Neg, t.pos, p.unary())
 	}
 	if p.is("&") {
@@ -269,7 +299,7 @@ func (p *parser) unary() *core.Expr {
 	if p.accept("try") {
 		return node(core.Try, t.pos, p.unary())
 	}
-	if n := p.toks[p.at+1]; t.text == "start" && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
+	if n := p.ahead(1); t.text == "start" && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		return p.start()
 	}
 	e := p.primary()
@@ -278,9 +308,12 @@ func (p *parser) unary() *core.Expr {
 		switch {
 		case p.is("[") && !t.newline:
 			p.next()
+			p.out.open(p.at - 1)
 			if p.accept(":") {
+				p.out.colon(p.at - 1)
 				e = node(core.SliceOf, t.pos, e, number(t.pos, 0), p.expr())
 			} else if i := p.expr(); p.accept(":") {
+				p.out.colon(p.at - 1)
 				if p.is("]") {
 					e = node(core.SliceOf, t.pos, e, i, node(core.Len, t.pos, duplicate(e)))
 				} else {
@@ -290,6 +323,7 @@ func (p *parser) unary() *core.Expr {
 				e = node(core.Index, t.pos, e, i)
 			}
 			p.expect("]")
+			p.out.close(p.at - 1)
 		case p.is(".") && !t.newline:
 			p.next()
 			n := p.next()
@@ -352,13 +386,19 @@ func (p *parser) primary() *core.Expr {
 	}
 	switch t.text {
 	case "(":
+		p.out.apart(p.at - 1)
+		p.out.open(p.at - 1)
 		e := p.expr()
 		p.expect(")")
+		p.out.close(p.at - 1)
 		return e
 	case "[":
+		p.out.apart(p.at - 1)
 		if p.accept("parallel") {
+			p.out.open(p.at - 2)
 			e := p.rounds(core.Spread, t.pos, p.expr())
 			p.expect("]")
+			p.out.close(p.at - 1)
 			if len(e.Args) != 3 || e.Index == filtered || e.Args[0].Kind != core.Num || e.Args[0].Num.Sign() != 0 {
 				core.Fail(t.pos, "syntax", "write [parallel f(x, i) for i in range(n)]")
 			}
@@ -457,14 +497,17 @@ func capital(name string) bool { return name[0] >= 'A' && name[0] <= 'Z' }
 
 func (p *parser) quantifier(t token) *core.Expr {
 	p.expect("(")
+	p.out.open(p.at - 1)
 	e := p.rounds(map[string]core.Kind{"all": core.All, "any": core.Any, "sum": core.Total}[t.text], t.pos, p.expr())
 	p.expect(")")
+	p.out.close(p.at - 1)
 	return e
 }
 
 // rounds parses what follows the body of a quantifier, a sum or a list.
 func (p *parser) rounds(k core.Kind, pos core.Pos, body *core.Expr) *core.Expr {
 	p.expect("for")
+	p.out.mayBreak(p.at - 1)
 	e := node(k, pos)
 	e.Name = p.fresh().text
 	p.expect("in")
@@ -482,6 +525,7 @@ func (p *parser) rounds(k core.Kind, pos core.Pos, body *core.Expr) *core.Expr {
 		e.Args = []*core.Expr{p.or()}
 	}
 	if p.accept("if") {
+		p.out.mayBreak(p.at - 1)
 		switch c := p.or(); k {
 		case core.All:
 			body = node(core.Or, pos, node(core.Not, pos, c), body)

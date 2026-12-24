@@ -1,0 +1,117 @@
+package toolchain
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/format"
+	"github.com/saru-lang/saru/pkg/packages"
+)
+
+// Formatted has the files of a package that were not in the layout and the
+// order that all files have, and what is wrong with those that cannot be read.
+type Formatted struct {
+	Files       []*format.File
+	Diagnostics []*core.Diagnostic
+}
+
+// Format gives the files of the package in dir their layout and their order.
+// With only, it says what it would do and writes nothing.
+func Format(dir string, only bool) (*Formatted, error) {
+	files, err := packages.Files(dir)
+	if err != nil {
+		return nil, err
+	}
+	named := map[string]string{}
+	for n, text := range files {
+		named[filepath.Join(dir, n)] = text
+	}
+	r := formatted(named)
+	for _, f := range r.Files {
+		if !only {
+			if err := replace(f.Name, f.Text); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return r, nil
+}
+
+// formatted goes through the modules one by one, because the spec.sa of each
+// gives the order of its other files.
+func formatted(files map[string]string) *Formatted {
+	modules := map[string]map[string]string{}
+	for n, text := range files {
+		d := path.Dir(filepath.ToSlash(n))
+		if modules[d] == nil {
+			modules[d] = map[string]string{}
+		}
+		modules[d][n] = text
+	}
+	r := &Formatted{}
+	for _, d := range slices.Sorted(maps.Keys(modules)) {
+		out, bad := format.Module(modules[d])
+		for _, f := range out {
+			if f.Changed() {
+				r.Files = append(r.Files, f)
+			}
+		}
+		r.Diagnostics = append(r.Diagnostics, bad...)
+	}
+	return r
+}
+
+// replace puts a new text in the place of a file at once, so that a failure on
+// the way leaves the old one.
+func replace(name, text string) error {
+	old, err := os.Stat(name)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(name), ".saru-fmt-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(text)
+	for _, next := range []func() error{func() error { return tmp.Chmod(old.Mode().Perm()) }, tmp.Sync, tmp.Close} {
+		if e := next(); err == nil {
+			err = e
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), name)
+}
+
+// remind says in one line that files are not as Format would write them, with
+// one declaration that belongs elsewhere.
+func remind(files map[string]string) string {
+	r := formatted(files)
+	moved, such := 0, ""
+	for _, f := range r.Files {
+		moved += len(f.Moved)
+		if such == "" && len(f.Moved) > 0 {
+			m := f.Moved[0]
+			such = fmt.Sprintf("%s:%d: %s belongs at the start of the file", f.Name, m.From, m.What)
+			if m.Below != "" {
+				such = fmt.Sprintf("%s:%d: %s belongs below %s", f.Name, m.From, m.What, m.Below)
+			}
+		}
+	}
+	switch {
+	case len(r.Files) == 0:
+		return ""
+	case moved > 1:
+		return fmt.Sprintf("order: %s (and %d more); saru fmt puts them there", such, moved-1)
+	case moved == 1:
+		return fmt.Sprintf("order: %s; saru fmt puts it there", such)
+	}
+	return fmt.Sprintf("layout: saru fmt would write %s in another way", r.Files[0].Name)
+}

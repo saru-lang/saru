@@ -23,8 +23,12 @@ type parser struct {
 	ghost bool
 	// names holds the variables in reach, and whether each can change.
 	names []map[string]bool
-	// tries counts the tries that were read.
+	// tries counts the tries that were read in a function.
 	tries int
+	// col is where the lines of the block at hand start.
+	col int
+	// out takes note of how the text is built, for whoever writes it anew.
+	out *Outline
 }
 
 // typeParam is a type parameter and the interface it must implement, if any.
@@ -174,6 +178,9 @@ func callable(pos core.Pos, name string) {
 
 func (p *parser) peek() token { return p.toks[p.at] }
 
+// ahead gives the word that comes n words later, or the end of the file.
+func (p *parser) ahead(n int) token { return p.toks[min(p.at+n, len(p.toks)-1)] }
+
 func (p *parser) next() token {
 	t := p.toks[p.at]
 	if t.kind != 'e' {
@@ -226,7 +233,7 @@ func (p *parser) name() token {
 // path parses a name that may start with the name of a module or a type.
 func (p *parser) path() token {
 	t := p.peek()
-	if builtinTypes[t.text] != nil && p.toks[p.at+1].text == "." {
+	if builtinTypes[t.text] != nil && p.ahead(1).text == "." {
 		p.next()
 	} else {
 		t = p.name()
@@ -262,7 +269,11 @@ func (p *parser) block(of int, item func()) {
 	if first.col != of+indent {
 		core.Fail(first.pos, "syntax", "expected a block that is indented by %d spaces", indent)
 	}
+	outer := p.col
+	p.col = first.col
+	defer func() { p.col = outer }()
 	for p.peek().col == of+indent && p.peek().kind != 'e' {
+		p.out.line(p.at, of/indent+1)
 		item()
 		p.ends()
 	}
@@ -350,13 +361,20 @@ func meanings(ps []core.Param) []core.Param {
 
 func (p *parser) list(open, close string, item func()) {
 	p.expect(open)
+	p.out.open(p.at - 1)
 	for !p.is(close) {
 		item()
 		if !p.accept(",") {
 			break
 		}
+		if p.is(close) {
+			p.out.needless(p.at - 1)
+		} else {
+			p.out.mayBreak(p.at)
+		}
 	}
 	p.expect(close)
+	p.out.close(p.at - 1)
 }
 
 // typeParams parses [T, U: Interface] after a name.
@@ -474,10 +492,13 @@ func (p *parser) use() {
 }
 
 func (p *parser) exprs() []*core.Expr {
+	from, parts := p.at, []int(nil)
 	out := []*core.Expr{p.expr()}
 	for p.accept(",") {
+		parts = append(parts, p.at)
 		out = append(out, p.expr())
 	}
+	p.out.joined(from, p.at, parts)
 	return out
 }
 
@@ -510,6 +531,8 @@ func (p *parser) file() {
 		if t := p.peek(); t.col != 1 {
 			core.Fail(t.pos, "syntax", "a declaration starts at the start of a line")
 		}
+		p.col = 1
+		p.out.line(p.at, 0)
 		private := p.private()
 		t, at := p.peek(), p.at+1
 		if t.text == "extern" {
@@ -552,7 +575,7 @@ func (p *parser) file() {
 				p.structure()
 				break
 			}
-			if t.text == "extern" && p.toks[p.at+1].text == "const" {
+			if t.text == "extern" && p.ahead(1).text == "const" {
 				p.condition()
 				break
 			}
@@ -583,15 +606,20 @@ func (p *parser) cases(d *typeDecl) (alias *core.Type, out []core.Variant) {
 		return nil, []core.Variant{p.variant(d.Name)}
 	}
 	p.expect("=")
-	t, after := p.peek(), p.toks[p.at+1]
+	t, after := p.peek(), p.ahead(1)
 	if t.text == "int" || t.text == "bool" || t.text == "float" || t.text == "Bytes" || t.text == "List" || after.text == "." || after.text == "[" && !after.newline {
 		return p.typ(), nil
 	}
-	p.accept("|")
+	if p.accept("|") {
+		p.out.needless(p.at - 1)
+	}
+	from, bars := p.at, []int(nil)
 	out = append(out, p.variant(p.fresh().text))
 	for p.accept("|") {
+		bars = append(bars, p.at-1)
 		out = append(out, p.variant(p.fresh().text))
 	}
+	p.out.joined(from, p.at, bars)
 	return nil, out
 }
 
@@ -681,8 +709,8 @@ func (p *parser) structure() {
 // member reads a line in the body of a type: a method, what always holds, or
 // how a struct stores its values.
 func (p *parser) member(d *typeDecl, stores bool) {
-	private := p.is("private") && p.toks[p.at+1].text == "fn" && p.private()
-	t, after := p.peek(), p.toks[p.at+1].text
+	private := p.is("private") && p.ahead(1).text == "fn" && p.private()
+	t, after := p.peek(), p.ahead(1).text
 	switch {
 	case p.is("fn") || p.is("impl") || p.is("proof"):
 		if p.spec && t.text != "fn" {
@@ -910,6 +938,7 @@ func (p *parser) law() {
 // function reads a fn, an impl or a proof.
 func (p *parser) function() *fnDecl {
 	at := p.peek()
+	p.tries = 0
 	f := &fnDecl{decl: decl{mod: p.src, pos: at.pos}, Fn: &core.Fn{Pos: at.pos, Result: nothing}, spec: p.spec}
 	proof := false
 	switch {
@@ -962,7 +991,7 @@ func (p *parser) function() *fnDecl {
 	}
 	answer := "result"
 	if p.accept("->") {
-		if p.toks[p.at+1].text == ":" && !p.toks[p.at+2].newline {
+		if p.ahead(1).text == ":" && !p.ahead(2).newline {
 			answer = p.name().text
 			p.expect(":")
 		}
@@ -1166,7 +1195,7 @@ func (p *parser) stmt() []*core.Stmt {
 	t := p.peek()
 	s := &core.Stmt{Pos: t.pos}
 	one := []*core.Stmt{s}
-	after := p.toks[p.at+1].text
+	after := p.ahead(1).text
 	switch {
 	case p.is("mut") || t.kind == 'n' && !reserved[t.text] && (after == "=" || after == ":"):
 		p.binding(s)
@@ -1209,6 +1238,9 @@ func (p *parser) stmt() []*core.Stmt {
 	case p.accept("if") || p.accept("elif"):
 		s.Kind, s.Expr = core.If, p.expr()
 		s.Then = p.scope(t.col)
+		if e := p.peek(); e.col == t.col && (p.is("elif") || p.is("else")) {
+			p.out.line(p.at, (t.col-1)/indent)
+		}
 		if e := p.peek(); e.col == t.col && p.is("elif") {
 			s.Else = p.tried(p.stmt())
 		} else if e.col == t.col && p.accept("else") {
@@ -1228,7 +1260,9 @@ func (p *parser) stmt() []*core.Stmt {
 	case p.accept("for"):
 		return p.counted(s, t.col)
 	default:
+		from := p.at
 		e := p.expr()
+		p.out.needed(from)
 		s.Kind, s.Expr = core.Do, e
 		if p.ghost {
 			s.Ghost = true

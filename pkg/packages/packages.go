@@ -185,6 +185,15 @@ func read(dir string) (*source, error) {
 	return s, nil
 }
 
+// Files gives the sources of the package in a directory, by their paths in it.
+func Files(dir string) (map[string]string, error) {
+	s, err := read(dir)
+	if err != nil {
+		return nil, err
+	}
+	return s.files, nil
+}
+
 // Load gives the package in a directory and all that it needs, which it
 // fetches if this machine does not have it yet. Whatever is fetched has the
 // digest in saru.sum. When a package is needed in several versions that promise

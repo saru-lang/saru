@@ -35,13 +35,13 @@ Other modules can use what `spec.sa` declares, and nothing else. `private` befor
 
 A promise can use only names that a `spec.sa` declares, so nothing that it says depends on the other files.
 
-## The order in a file
+## Order and layout
 
-The order changes nothing for the compiler. It is the same in every file so that a reader finds a declaration without a search, and the code in the order of the promises.
+Every file has one order and one layout, so that a reader finds a declaration without a search, and the code in the order of the promises. They change nothing for the compiler. Write in this order from the start. `saru fmt` puts right what is out of place, and says which declaration went from which line to which. Because lines move, run it once when a piece of work is done, and not between edits.
 
 | `spec.sa` | The other files |
 | --- | --- |
-| 1. `use` | 1. `use` |
+| 1. `use`, by the alphabet | 1. `use`, by the alphabet |
 | 2. `const` | 2. `const` |
 | 3. `type` and `interface` | 3. `struct` and `type`: fields, invariants, public methods, then the methods only the module knows |
 | 4. each public `fn`, the most important first | 4. each `impl`, in the order of `spec.sa` |
@@ -49,9 +49,21 @@ The order changes nothing for the compiler. It is the same in every file so that
 
 The rest stands with what it belongs to:
 
-- A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. Its `proof` stands below the code of that same declaration.
-- A helper, which is a `private fn` in `spec.sa` and a `fn` or a lemma elsewhere, stands below the first declaration that uses it, after the laws or proofs of that one.
-- A comment stands directly above what it explains.
+- A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. This may be a type, which a law also mentions by a constructor, or a service, which it mentions by `NAMEAfter`. A `const` does not count, and a law that mentions nothing else of its file stands below the last function. Its `proof` stands below the code of that same declaration.
+- A helper, which is a `private fn` in `spec.sa` and a `fn` or a lemma elsewhere, stands below the first declaration that uses it, after the laws or proofs of that one. Several of them stand in the order in which they are mentioned, each with its own helpers below it. The first that uses a helper may be a law or a proof. What nothing in the file uses stands at the end, but above programs and services.
+- A comment stands directly above what it explains, and moves with it. A comment with an empty line below it, as a heading has, moves with the next declaration. Those at the head of the file stay there.
+
+A line has up to 100 columns, not counting a comment at its end, and what fits on one line is on one line. A longer one is broken at its outermost operators, each of which begins a line, or inside its largest brackets:
+
+```python
+    return first + second + third == limit and all(0 <= x <= limit for x in book)
+        or first == second and second == third
+    return Outcome(
+        shop.with(shelves = map.put(shop.shelves, id, stock.Product(price, count, 0))), Ok(Stocked)
+    )
+```
+
+Elements that do not fit on the one line inside the brackets get a line each, and numbers alone form a table. One empty line stands between declarations. Lines of `use`, `const` and fields, and those within a body, are grouped by empty lines as the author likes.
 
 ## Promises
 
@@ -214,9 +226,10 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | --- | --- |
 | `saru check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
 | `saru check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
+| `saru fmt DIR` | Gives the files their order and layout. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
 | `saru run DIR FUNCTION ARGUMENTS` | Proves, then runs |
 | `saru build -o FILE DIR FUNCTION` | Proves, then writes an executable |
 | `saru perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets the package use another one |
 
-The work is done when `check` ends with `0 failed`.
+The work is done when `fmt` has run and `check` ends with `0 failed`.
