@@ -664,3 +664,241 @@ impl replaceEach(s: Bytes, changes: List[Change]) -> Bytes:
     assert i == len(s)
     assert changed(s, changes, i) == ""
     return out
+
+impl lastIndexAny(s: Bytes, these: Bytes) -> Option[int]:
+    mut n = len(s)
+    while n > 0:
+        invariant 0 <= n <= len(s)
+        invariant lastAny(s, these, n) == lastAny(s, these, len(s))
+        decreases n
+        if inBytes(s[n - 1], these):
+            assert s[n - 1] in these
+            assert lastAny(s, these, n) == Some(n - 1)
+            return Some(n - 1)
+        assert not (s[n - 1] in these)
+        assert lastAny(s, these, n) == lastAny(s, these, n - 1)
+        n -= 1
+    assert n == 0
+    assert lastAny(s, these, n) is None
+    return None
+
+impl splitAfter(s: Bytes, by: u8) -> List[view Bytes]:
+    mut out: List[view Bytes] = []
+    mut from = 0
+    for i in range(len(s)):
+        invariant 0 <= from <= i
+        invariant len(out) + 1 == len(splitFirst(s, by, i))
+        invariant all(out[j] == splitFirst(s, by, i)[j] + [by] for j in range(len(out)))
+        invariant s[from:i] == splitFirst(s, by, i)[len(out)]
+        if s[i] == by:
+            out.push(s[from:i + 1])
+            from = i + 1
+    out.push(s[from:])
+    assert out == splitAfter(s, by)
+    return out
+
+proof afterList(parts: List[Bytes], by: int):
+    require len(parts) >= 1
+    ensure [parts[i] + ([by] if i < len(parts) - 1 else []) for i in range(len(parts))]
+        == [parts[i] + [by] for i in range(len(parts) - 1)] + [parts[len(parts) - 1]]
+    pass
+
+proof joinWithBy(parts: List[Bytes], sep: Bytes, k: int):
+    require 1 <= k <= len(parts)
+    ensure joinFirst([parts[i] + sep for i in range(k)], "", k) == joinFirst(parts, sep, k) + sep
+    decreases k
+    if k == 1:
+        pass
+    else:
+        joinWithBy(parts, sep, k - 1)
+        prefix = [parts[i] + sep for i in range(k - 1)]
+        full = [parts[i] + sep for i in range(k)]
+        assert full == prefix + [parts[k - 1] + sep]
+        assert all(full[i] == prefix[i] for i in range(k - 1))
+        joinFirstPrefix(full, prefix, "", k - 1)
+        assert joinFirst(full, "", k) == joinFirst(full, "", k - 1) + parts[k - 1] + sep
+        assert joinFirst(parts, sep, k) == joinFirst(parts, sep, k - 1) + sep + parts[k - 1]
+
+proof splitAfterComesBack(s: Bytes, by: int):
+    parts = split(s, by)
+    after = splitAfter(s, by)
+    somePart(s, by, len(s))
+    assert len(parts) >= 1
+    assert parts == splitFirst(s, by, len(s))
+    afterList(parts, by)
+    m = len(parts)
+    assert after == [parts[i] + [by] for i in range(m - 1)] + [parts[m - 1]]
+    assert len(after) == m
+    if m == 1:
+        assert joinFirst(after, "", 1) == parts[0]
+        assert joinFirst(parts, [by], 1) == parts[0]
+        assert joinFirst(after, "", m) == joinFirst(parts, [by], m)
+    else:
+        sep = [by]
+        joinWithBy(parts, sep, m - 1)
+        assert joinFirst(after, "", m) == joinFirst(after, "", m - 1) + after[m - 1]
+        assert after[m - 1] == parts[m - 1]
+        prefix = [parts[i] + sep for i in range(m - 1)]
+        assert after == prefix + [parts[m - 1]]
+        assert all(after[i] == prefix[i] for i in range(m - 1))
+        joinFirstPrefix(after, prefix, "", m - 1)
+        assert joinFirst(after, "", m - 1) == joinFirst(prefix, "", m - 1)
+        assert joinFirst(prefix, "", m - 1) == joinFirst(parts, sep, m - 1) + sep
+        assert joinFirst(parts, sep, m) == joinFirst(parts, sep, m - 1) + sep + parts[m - 1]
+        assert joinFirst(after, "", m) == joinFirst(parts, sep, m - 1) + sep + parts[m - 1]
+        assert joinFirst(after, "", m) == joinFirst(parts, sep, m)
+    assert join(after, "") == joinFirst(after, "", m)
+    assert join(parts, [by]) == joinFirst(parts, [by], m)
+    joinSplit(s, by, len(s))
+    assert joinFirst(parts, [by], m) == s
+    assert join(after, "") == s
+
+impl fieldsBy(s: Bytes, isGap: fn(int) -> bool) -> List[view Bytes] from s:
+    mut out: List[view Bytes] = []
+    mut start = 0
+    for i in range(len(s)):
+        invariant 0 <= start <= i
+        invariant start == 0 or isGap(s[start - 1])
+        invariant start == i or all(not isGap(s[k]) for k in range(start, i))
+        invariant out + ([s[start:i]] if start < i else []) == fieldsFirst(s, isGap, i)
+        if isGap(s[i]):
+            if start < i:
+                out.push(s[start:i])
+            start = i + 1
+        else:
+            if start == i:
+                pass
+    if start < len(s):
+        out.push(s[start:len(s)])
+    return out
+
+impl cutPrefix(s: Bytes, part: Bytes) -> Option[view Bytes] from s:
+    if hasPrefix(s, part):
+        return Some(s[len(part):])
+    return None
+
+impl cutSuffix(s: Bytes, part: Bytes) -> Option[view Bytes] from s:
+    if hasSuffix(s, part):
+        return Some(s[:len(s) - len(part)])
+    return None
+
+impl trimLeftBy(s: Bytes, unwanted: fn(int) -> bool) -> view Bytes from s:
+    mut i = 0
+    while i < len(s) and unwanted(s[i]):
+        invariant 0 <= i <= len(s)
+        invariant leftBy(s, unwanted, 0) == leftBy(s, unwanted, i)
+        decreases len(s) - i
+        assert leftBy(s, unwanted, i) == leftBy(s, unwanted, i + 1)
+        i += 1
+    assert leftBy(s, unwanted, i) == i
+    assert leftBy(s, unwanted, 0) == i
+    return s[i:]
+
+impl trimRightBy(s: Bytes, unwanted: fn(int) -> bool) -> view Bytes from s:
+    mut j = len(s)
+    while j > 0 and unwanted(s[j - 1]):
+        invariant 0 <= j <= len(s)
+        invariant rightBy(s, unwanted, len(s)) == rightBy(s, unwanted, j)
+        decreases j
+        assert rightBy(s, unwanted, j) == rightBy(s, unwanted, j - 1)
+        j -= 1
+    assert rightBy(s, unwanted, j) == j
+    assert rightBy(s, unwanted, len(s)) == j
+    return s[:j]
+
+impl trimBy(s: Bytes, unwanted: fn(int) -> bool) -> view Bytes from s:
+    inner = trimRightBy(s, unwanted)
+    out = trimLeftBy(inner, unwanted)
+    assert out == trimLeftBy(trimRightBy(s, unwanted), unwanted)
+    return out
+
+impl replaceFirst(s: Bytes, part: Bytes, new: Bytes, n: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(len(s))
+    if n <= 0:
+        proof:
+            replacedFirstStops(s, part, new, n, 0)
+        out.append(s)
+        return out
+    if len(part) == 0:
+        proof:
+            replacedFirstEmpty(s, part, new, n, 0)
+        out.append(s)
+        return out
+    mut i = 0
+    mut left = n
+    while i < len(s) and left > 0:
+        invariant 0 <= i <= len(s)
+        invariant 0 <= left <= n
+        invariant out + replacedFirst(s, part, new, left, i) == replacedFirst(s, part, new, n, 0)
+        decreases len(s) - i
+        found = index(s[i:], part)
+        if found is None:
+            proof:
+                indexIsFirst(s[i:], part)
+                assert not contains(s[i:], part)
+                noAtSlice(s, part, i)
+                replacedFirstToEnd(s, part, new, left, i)
+            out.append(s[i:])
+            i = len(s)
+        else:
+            rel = found.value
+            at = i + rel
+            proof:
+                indexIsFirst(s[i:], part)
+                atSlice(s, part, i, rel)
+                assert all(not isAt(s, part, k) for k in range(i, at)):
+                    assert k - i < rel
+                    atSlice(s, part, i, k - i)
+                replacedFirstSkip(s, part, new, left, i, at)
+            assert part != "" and isAt(s, part, at)
+            assert replacedFirst(s, part, new, left, at) == new + replacedFirst(s, part, new, left - 1, at + len(part))
+            out.append(s[i:at])
+            out.append(new)
+            i = at + len(part)
+            left -= 1
+    if i < len(s):
+        assert left == 0
+        proof:
+            replacedFirstStops(s, part, new, left, i)
+        out.append(s[i:])
+    else:
+        assert i == len(s)
+        assert replacedFirst(s, part, new, left, i) == ""
+    assert out == replacedFirst(s, part, new, n, 0)
+    return out
+
+proof replacedFirstStops(s: Bytes, part: Bytes, new: Bytes, n: int, i: int):
+    require n <= 0 and 0 <= i <= len(s)
+    ensure replacedFirst(s, part, new, n, i) == s[i:]
+    pass
+
+proof replacedFirstEmpty(s: Bytes, part: Bytes, new: Bytes, n: int, i: int):
+    require len(part) == 0 and 0 <= i <= len(s)
+    ensure replacedFirst(s, part, new, n, i) == s[i:]
+    decreases len(s) - i
+    if i < len(s) and n > 0:
+        replacedFirstEmpty(s, part, new, n, i + 1)
+
+proof replacedFirstSkip(s: Bytes, part: Bytes, new: Bytes, n: int, i: int, at: int):
+    require 0 <= i <= at <= len(s)
+    require all(not (part != "" and isAt(s, part, k)) for k in range(i, at))
+    ensure replacedFirst(s, part, new, n, i) == s[i:at] + replacedFirst(s, part, new, n, at)
+    decreases at - i
+    if i >= at:
+        pass
+    elif n <= 0:
+        replacedFirstStops(s, part, new, n, i)
+        replacedFirstStops(s, part, new, n, at)
+        assert s[i:at] + s[at:] == s[i:]
+    else:
+        assert not (part != "" and isAt(s, part, i))
+        replacedFirstSkip(s, part, new, n, i + 1, at)
+        assert s[i:at] == [s[i]] + s[i + 1:at]
+
+proof replacedFirstToEnd(s: Bytes, part: Bytes, new: Bytes, n: int, i: int):
+    require 0 <= i <= len(s)
+    require all(not (part != "" and isAt(s, part, k)) for k in range(i, len(s)))
+    ensure replacedFirst(s, part, new, n, i) == s[i:]
+    replacedFirstSkip(s, part, new, n, i, len(s))
+    assert replacedFirst(s, part, new, n, len(s)) == ""
