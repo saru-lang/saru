@@ -39,13 +39,18 @@ func (e *Env) sort(s Sort) bool {
 	return s == Int || s == Bool || e.Data[s] != nil || e.Opaque[s]
 }
 
-func (e *Env) wellFormed(t *Term) error {
+// wellFormed looks once at a part that many terms share. Those in formed have
+// passed before.
+func (e *Env) wellFormed(t *Term, formed map[*Term]bool) error {
+	if formed[t] {
+		return nil
+	}
 	bad := func() error { return fmt.Errorf("malformed term with operator %d", t.Op) }
 	for _, a := range t.Args {
 		if a == nil {
 			return bad()
 		}
-		if err := e.wellFormed(a); err != nil {
+		if err := e.wellFormed(a, formed); err != nil {
 			return err
 		}
 	}
@@ -140,5 +145,6 @@ func (e *Env) wellFormed(t *Term) error {
 	if !ok {
 		return bad()
 	}
+	formed[t] = true
 	return nil
 }

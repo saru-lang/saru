@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 
@@ -9,21 +10,68 @@ import (
 	"github.com/saru-lang/saru/pkg/kernel"
 )
 
-// show writes a formula the way the languages write it, for people and agents
-// who look at a claim that failed.
-func show(e *kernel.Env, t *kernel.Term) string {
-	s := func(i int) string { return show(e, t.Args[i]) }
+const (
+	// longText is how many terms a formula may have to be written in full.
+	longText = 2000
+	// deepest is how far the values in a longer one are written out.
+	deepest = 4
+	// shortText is how many terms a value may have to be written at any depth.
+	shortText = 8
+)
+
+// writer writes formulas the way the languages write them, for people and
+// agents who look at a claim that failed.
+type writer struct {
+	*kernel.Env
+	sizes map[*kernel.Term]int
+	// left is how many more values may be written inside each other.
+	left int
+}
+
+// show leaves out the inner parts of long values. A list after a few updates
+// speaks of the list before each of them many times over, so that its text
+// would fill gigabytes.
+func show(env *kernel.Env, t *kernel.Term) string {
+	e := &writer{env, map[*kernel.Term]int{}, math.MaxInt}
+	if e.size(t) > longText {
+		e.left = deepest
+	}
+	return e.show(t)
+}
+
+// size counts the terms in the text of t, up to one more than longText.
+func (e *writer) size(t *kernel.Term) int {
+	n, ok := e.sizes[t]
+	if !ok {
+		n = 1
+		for _, a := range t.Args {
+			n = min(n+e.size(a), longText+1)
+		}
+		e.sizes[t] = n
+	}
+	return n
+}
+
+func (e *writer) show(t *kernel.Term) string {
+	if t.Sort != kernel.Bool && e.size(t) > shortText {
+		if e.left == 0 {
+			return "…"
+		}
+		e.left--
+		defer func() { e.left++ }()
+	}
+	s := func(i int) string { return e.show(t.Args[i]) }
 	join := func(ts []*kernel.Term, sep string) string {
 		parts := make([]string, len(ts))
 		for i, a := range ts {
-			parts[i] = show(e, a)
+			parts[i] = e.show(a)
 		}
 		return strings.Join(parts, sep)
 	}
 	infix := func(op string) string { return s(0) + " " + op + " " + s(1) }
 	switch t.Op {
 	case kernel.OpAdd:
-		return "(" + sum(e, t) + ")"
+		return "(" + e.sum(t) + ")"
 	case kernel.OpMul:
 		if n := t.Args[0]; n.Op == kernel.OpNum && n.Num.Cmp(big.NewInt(-1)) == 0 {
 			return "-" + s(1)
@@ -45,25 +93,25 @@ func show(e *kernel.Env, t *kernel.Term) string {
 		return core.Plain(untyped(t.Name))
 	case kernel.OpLe:
 		if a, ok := less(t.Args[0]); ok {
-			return show(e, a) + " < " + s(1)
+			return e.show(a) + " < " + s(1)
 		}
 		return infix("<=")
 	case kernel.OpEq:
 		if tag, n := t.Args[0], t.Args[1]; tag.Op == kernel.OpTag && n.Op == kernel.OpNum {
-			return show(e, tag.Args[0]) + " is " + e.Data[tag.Args[0].Sort].Variants[n.Num.Int64()].Name
+			return e.show(tag.Args[0]) + " is " + e.Data[tag.Args[0].Sort].Variants[n.Num.Int64()].Name
 		}
 		return infix("==")
 	case kernel.OpNot:
 		switch in := t.Args[0]; in.Op {
 		case kernel.OpEq:
 			if in.Args[0].Op != kernel.OpTag {
-				return show(e, in.Args[0]) + " != " + show(e, in.Args[1])
+				return e.show(in.Args[0]) + " != " + e.show(in.Args[1])
 			}
 		case kernel.OpLe:
 			if a, ok := less(in.Args[0]); ok {
-				return show(e, in.Args[1]) + " <= " + show(e, a)
+				return e.show(in.Args[1]) + " <= " + e.show(a)
 			}
-			return show(e, in.Args[1]) + " < " + show(e, in.Args[0])
+			return e.show(in.Args[1]) + " < " + e.show(in.Args[0])
 		}
 		return "not " + s(0)
 	case kernel.OpAnd, kernel.OpOr:
@@ -94,7 +142,7 @@ func show(e *kernel.Env, t *kernel.Term) string {
 	case kernel.OpField:
 		return s(0) + "." + e.Data[t.Args[0].Sort].Variants[t.Variant].Names[t.Index]
 	case kernel.OpEmpty, kernel.OpPush, kernel.OpConcat:
-		return list(e, t)
+		return e.list(t)
 	}
 	return t.String()
 }
@@ -130,15 +178,15 @@ func less(t *kernel.Term) (*kernel.Term, bool) {
 	return nil, false
 }
 
-func sum(e *kernel.Env, t *kernel.Term) string {
+func (e *writer) sum(t *kernel.Term) string {
 	var b strings.Builder
 	for i, a := range t.Args {
-		text, minus := show(e, a), false
+		text, minus := e.show(a), false
 		if a.Op == kernel.OpAdd {
-			text = sum(e, a)
+			text = e.sum(a)
 		}
 		if a.Op == kernel.OpMul && a.Args[0].Op == kernel.OpNum && a.Args[0].Num.Cmp(big.NewInt(-1)) == 0 {
-			text, minus = show(e, a.Args[1]), true
+			text, minus = e.show(a.Args[1]), true
 		} else if a.Op == kernel.OpNum && a.Num.Sign() < 0 {
 			text, minus = text[1:], true
 		}
@@ -156,7 +204,7 @@ func sum(e *kernel.Env, t *kernel.Term) string {
 }
 
 // list writes elements that follow each other as one list or one text.
-func list(e *kernel.Env, t *kernel.Term) string {
+func (e *writer) list(t *kernel.Term) string {
 	var out []string
 	var run []*kernel.Term
 	flush := func() {
@@ -166,7 +214,7 @@ func list(e *kernel.Env, t *kernel.Term) string {
 		var text []byte
 		parts := make([]string, len(run))
 		for i, x := range run {
-			parts[i] = show(e, x)
+			parts[i] = e.show(x)
 			if x.Op == kernel.OpNum && x.Num.IsInt64() && x.Num.Int64() >= 0 && x.Num.Int64() < 128 {
 				text = append(text, byte(x.Num.Int64()))
 			}
@@ -184,7 +232,7 @@ func list(e *kernel.Env, t *kernel.Term) string {
 			continue
 		}
 		flush()
-		out = append(out, show(e, p))
+		out = append(out, e.show(p))
 	}
 	flush()
 	switch len(out) {

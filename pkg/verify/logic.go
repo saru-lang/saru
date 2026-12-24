@@ -114,19 +114,29 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 // open says whether a goal is about places in lists that are not given: whole
 // lists, or places with a variable in them.
 func open(goal *kernel.Term) bool {
-	var unknown func(t *kernel.Term) bool
+	// Terms share parts, and each part is looked at once.
+	given, closed := map[*kernel.Term]bool{}, map[*kernel.Term]bool{}
+	var unknown, about func(t *kernel.Term) bool
 	unknown = func(t *kernel.Term) bool {
-		return t.Op == kernel.OpVar || t.Op != kernel.OpLen && slices.ContainsFunc(t.Args, unknown)
+		if given[t] {
+			return false
+		}
+		is := t.Op == kernel.OpVar || t.Op != kernel.OpLen && slices.ContainsFunc(t.Args, unknown)
+		given[t] = !is
+		return is
 	}
-	switch {
-	case goal.Op == kernel.OpForall:
-		return true
-	case goal.Op == kernel.OpEq && goal.Args[0].Sort != kernel.Int && goal.Args[0].Sort != kernel.Bool:
-		return true
-	case goal.Op == kernel.OpAt && unknown(goal.Args[1]):
-		return true
+	about = func(t *kernel.Term) bool {
+		if closed[t] {
+			return false
+		}
+		is := t.Op == kernel.OpForall ||
+			t.Op == kernel.OpEq && t.Args[0].Sort != kernel.Int && t.Args[0].Sort != kernel.Bool ||
+			t.Op == kernel.OpAt && unknown(t.Args[1]) ||
+			slices.ContainsFunc(t.Args, about)
+		closed[t] = !is
+		return is
 	}
-	return slices.ContainsFunc(goal.Args, open)
+	return about(goal)
 }
 
 // narrow says that the elements of sequences such as bytes stay within their

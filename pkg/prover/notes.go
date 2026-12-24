@@ -14,6 +14,7 @@ type notes struct {
 	bounds  map[*kernel.Term]*kernel.Bound
 	parts   map[*kernel.Term][]*kernel.Term
 	nots    map[*kernel.Term]*kernel.Term
+	plains  map[*kernel.Term]bool // which speak of arithmetic alone
 	follows map[premise][]*kernel.Term
 	loops   map[string]bool // which defs call themselves
 	counts  map[int]bool
@@ -28,7 +29,7 @@ type premise struct {
 
 func newNotes() *notes {
 	return &notes{
-		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{},
+		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
 		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, counts: map[int]bool{},
 	}
 }
