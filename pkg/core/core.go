@@ -333,6 +333,9 @@ type Param struct {
 	Private bool
 	// Ghost says that the parameter or field exists only in proofs.
 	Ghost bool
+	// Boxed says that a field may hold a value of the type that it is part of.
+	// So it lies in memory of its own.
+	Boxed bool
 }
 
 // Variant is a case of a type. A field with the mode Ref lends the value of a
@@ -691,20 +694,26 @@ func (p *Program) Spec(name string) *Spec {
 // moves instead of being copied.
 func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
 
-func (p *Program) owns(t *Type, seen map[string]bool) bool {
+// owns keeps in within the types that it has met, and whether it is still
+// inside them. A type inside itself has parts in memory of their own.
+func (p *Program) owns(t *Type, within map[string]bool) bool {
 	if t.Kind == Vec || t.Kind == Task || t.IsEnd() {
 		return true
 	}
-	if t.Kind != Named || seen[t.Name] {
+	if t.Kind != Named {
 		return false
 	}
-	seen[t.Name] = true
+	if in, seen := within[t.Name]; seen {
+		return in
+	}
+	within[t.Name] = true
+	defer func() { within[t.Name] = false }()
 	if d := p.types[t.Name]; d.Opaque || d.Drop != "" {
 		return true
 	}
 	for _, v := range p.types[t.Name].Machine {
 		for _, f := range v.Fields {
-			if f.Mode != Ref && !f.Ghost && p.owns(f.Type, seen) {
+			if f.Mode != Ref && !f.Ghost && p.owns(f.Type, within) {
 				return true
 			}
 		}

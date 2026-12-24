@@ -330,18 +330,43 @@ func (l *lowering) place(e *core.Expr) place {
 		p.t = e.Type
 		return p
 	case core.Field:
-		p := l.place(e.Args[0])
-		words := l.shape(e.Args[0].Type).fields[e.Variant][e.Index]
-		return l.inside(p, words, e.Type)
+		return l.field(l.place(e.Args[0]), e.Args[0].Type, e.Variant, e.Index)
 	case core.Index:
 		p := l.place(e.Args[0])
 		i := l.value(e.Args[1])[0]
 		t := e.Args[0].Type.Elem
-		return place{t: t, base: l.element(l.getWord(p, 0), i, t), elem: t, at: upTo(l.words(t)), frozen: p.frozen}
+		return l.behind(p, l.element(l.getWord(p, 0), i, t), t)
 	}
 	vars := l.fresh(l.words(e.Type))
 	l.writes(vars, l.value(e))
 	return place{t: e.Type, vars: vars}
+}
+
+// behind gives the place of an element, or of a part in memory of its own, that
+// is reached through p.
+func (l *lowering) behind(p place, base *Value, t *core.Type) place {
+	return place{t: t, base: base, elem: t, at: upTo(l.words(t)), frozen: p.frozen}
+}
+
+// field gives the place of a field of the value of type t at p.
+func (l *lowering) field(p place, t *core.Type, variant, i int) place {
+	f := l.prog.Type(t.Name).Machine[variant].Fields[i]
+	p = l.inside(p, l.shape(t).fields[variant][i], f.Type)
+	if f.Boxed {
+		return l.behind(p, l.getWord(p, 0), f.Type)
+	}
+	return p
+}
+
+// piece gives the words of a field, and its type. What lies in memory of its own
+// is seen as a list of one.
+func (l *lowering) piece(t *core.Type, variant, i int, v []*Value) (*core.Type, []*Value) {
+	f := l.prog.Type(t.Name).Machine[variant].Fields[i]
+	words := pick(v, l.shape(t).fields[variant][i])
+	if f.Boxed {
+		return &core.Type{Kind: core.Vec, Elem: f.Type}, append(words, l.num(1), l.num(1))
+	}
+	return f.Type, words
 }
 
 func (l *lowering) inside(p place, words []int, t *core.Type) place {
@@ -440,6 +465,11 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		for i, a := range e.Args {
 			vs := l.value(a)
+			if f := l.prog.Type(e.Type.Name).Machine[e.Variant].Fields[i]; f.Boxed {
+				box := l.emit(Alloc, 0, l.num(l.spread(f.Type).stride))
+				l.fill(box, f.Type, vs)
+				vs = []*Value{box}
+			}
 			for k, w := range s.fields[e.Variant][i] {
 				out[w] = vs[k]
 			}
@@ -884,9 +914,14 @@ func (l *lowering) match(s *core.Stmt) {
 			l.begin(arm)
 		}
 		for k, n := range a.Binds {
-			if n != "_" {
-				t := d.Machine[a.Variant].Fields[k].Type
-				l.bind(n, t, l.get(l.inside(p, l.shape(s.Expr.Type).fields[a.Variant][k], t)))
+			if n == "_" {
+				continue
+			}
+			f := d.Machine[a.Variant].Fields[k]
+			at := l.field(p, s.Expr.Type, a.Variant, k)
+			l.bind(n, f.Type, l.get(at))
+			if f.Boxed && s.Take {
+				l.emit(Free, 0, at.base, l.num(l.spread(f.Type).stride))
 			}
 		}
 		l.lower(a.Body)
@@ -1545,8 +1580,9 @@ func dropping(what string, given bool) string {
 }
 
 func (l *lowering) dropFields(t *core.Type, variant int, v []*Value, given bool) {
-	for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
-		l.dropped(f.Type, pick(v, l.shape(t).fields[variant][i]), given)
+	for i := range l.prog.Type(t.Name).Machine[variant].Fields {
+		of, words := l.piece(t, variant, i, v)
+		l.dropped(of, words, given)
 	}
 }
 
@@ -1594,10 +1630,11 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 
 func (l *lowering) cloneFields(t *core.Type, variant int, v []*Value) []*Value {
 	out := slices.Clone(v)
-	for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
-		words := l.shape(t).fields[variant][i]
-		for k, w := range l.clone(f.Type, pick(v, words), false) {
-			out[words[k]] = w
+	for i, words := range l.shape(t).fields[variant] {
+		of, part := l.piece(t, variant, i, v)
+		part = l.clone(of, part, false)
+		for k, w := range words {
+			out[w] = part[k]
 		}
 	}
 	return out
@@ -1647,12 +1684,20 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 		}
 		l.branch(r, yes, no)
 	default:
-		d, e := l.prog.Type(t.Name), l.prog.Type(u.Name)
+		d := l.prog.Type(t.Name)
 		fields := func(k int) {
 			for i := range d.Machine[k].Fields {
 				next := l.block()
-				l.equal(d.Machine[k].Fields[i].Type, e.Machine[k].Fields[i].Type,
-					pick(v, l.shape(t).fields[k][i]), pick(w, l.shape(u).fields[k][i]), next, no)
+				a, x := l.piece(t, k, i, v)
+				b, y := l.piece(u, k, i, w)
+				if a.IsSeq() != b.IsSeq() { // only one of them has it in memory of its own
+					if a.IsSeq() {
+						a, x = a.Elem, l.at(x[0], a.Elem)
+					} else {
+						b, y = b.Elem, l.at(y[0], b.Elem)
+					}
+				}
+				l.equal(a, b, x, y, next, no)
 				l.begin(next)
 			}
 			l.jump(yes)
@@ -1673,19 +1718,19 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 // digest mixes a value into the hash h. Values that are equal and of one type
 // give one result.
 func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
-	mix := func(h, x *Value) *Value {
+	mix := func(l *lowering, h, x *Value) *Value {
 		h = l.op(Mul, l.op(Xor, h, x), l.num(-0x61C8864680B583EB))
 		return l.op(Xor, h, l.op(Shr, h, l.num(32)))
 	}
 	switch t = seen(t); {
 	case scalar(t):
-		return mix(h, v[0])
+		return mix(l, h, v[0])
 	case t.IsSeq() && l.flat(t.Elem):
 		return l.emit(Digest, 0, v[0], l.op(Mul, v[1], l.num(l.spread(t.Elem).stride)), h)
 	case t.IsSeq():
 		return l.helper("hash all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
 			h := l.fresh(1)[0]
-			l.write(h, mix(in[2], in[1]))
+			l.write(h, mix(l, in[2], in[1]))
 			l.each(in[0], in[1], t.Elem, func(at, _ *Value) {
 				l.write(h, l.digest(t.Elem, l.at(at, t.Elem), l.read(h)))
 			})
@@ -1694,8 +1739,9 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 	}
 	d := l.prog.Type(t.Name)
 	fields := func(l *lowering, k int, v []*Value, h *Value) *Value {
-		for i, f := range d.Machine[k].Fields {
-			h = l.digest(f.Type, pick(v, l.shape(t).fields[k][i]), h)
+		for i := range d.Machine[k].Fields {
+			of, words := l.piece(t, k, i, v)
+			h = l.digest(of, words, h)
 		}
 		return h
 	}
@@ -1704,7 +1750,7 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 	}
 	return l.helper("hash", t, 1, func(l *lowering, in []*Value) []*Value {
 		h := l.fresh(1)[0]
-		l.write(h, mix(in[len(in)-1], in[0]))
+		l.write(h, mix(l, in[len(in)-1], in[0]))
 		l.variants(t, in[0], func(k int) { l.write(h, fields(l, k, in, l.read(h))) })
 		return []*Value{l.read(h)}
 	}, append(slices.Clone(v), h)...)[0]

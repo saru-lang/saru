@@ -59,7 +59,11 @@ func (l *layouts) shape(t *core.Type) *shape {
 			var fields [][]int
 			for _, f := range v.Fields {
 				var words []int
-				for _, size := range l.shape(f.Type).sizes {
+				sizes := []int{8}
+				if !f.Boxed {
+					sizes = l.shape(f.Type).sizes
+				}
+				for _, size := range sizes {
 					at := -1
 					for i := range used {
 						if !used[i] && s.sizes[i] == size && (d.Struct || i > 0) {
@@ -253,9 +257,12 @@ const (
 // changes records whose elements an assignment to a place writes.
 func (g *callGraph) changes(f *core.Fn, e *core.Expr) {
 	for e.Kind == core.Field {
+		if in := g.prog.Type(e.Args[0].Type.Name); in.Machine[e.Variant].Fields[e.Index].Boxed {
+			break
+		}
 		e = e.Args[0]
 	}
-	if e.Kind == core.Index {
+	if e.Kind == core.Index || e.Kind == core.Field {
 		g.writes[f.Name][e.Type.String()] = e.Type
 	}
 }

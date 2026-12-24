@@ -375,19 +375,18 @@ func (c *checker) storable(mods []*module) {
 		}
 		return m, c.types[m.full(name)]
 	}
-	state := map[*typeEntry]int{} // 1 while it is looked at, 2 if it is finite, 3 if not
-	var finite func(e *typeEntry) bool
-	var holds func(m *module, t *core.Type, behind bool) bool
-	// behind says that t is not part of the value itself, but in a list.
-	holds = func(m *module, t *core.Type, behind bool) bool {
+	state := map[*typeEntry]int{} // 1 while it is looked at, 2 if its parts say how they are stored, 3 if not
+	var told func(e *typeEntry) bool
+	var holds func(m *module, t *core.Type) bool
+	holds = func(m *module, t *core.Type) bool {
 		if t.Elem != nil {
-			return holds(m, t.Elem, true)
+			return holds(m, t.Elem)
 		}
 		if t.Kind != core.Named || builtinTypes[t.Name] != nil {
 			return true
 		}
 		for _, a := range t.Args {
-			if !holds(m, a, true) {
+			if !holds(m, a) {
 				return false
 			}
 		}
@@ -396,11 +395,11 @@ func (c *checker) storable(mods []*module) {
 		case e == nil || c.types[e.name+stored] != nil:
 			return true // a type parameter, or a mistake that is reported later
 		case e.logic != nil && e.logic.alias != nil:
-			return holds(of, e.logic.alias, behind)
+			return holds(of, e.logic.alias)
 		}
-		return behind && state[e] == 1 || finite(e)
+		return state[e] == 1 || told(e)
 	}
-	finite = func(e *typeEntry) bool {
+	told = func(e *typeEntry) bool {
 		if state[e] != 0 {
 			return state[e] == 2
 		}
@@ -409,7 +408,7 @@ func (c *checker) storable(mods []*module) {
 		if ok && e.machine.derived {
 			for _, v := range e.machine.Machine {
 				for _, f := range v.Fields {
-					ok = ok && holds(e.machine.mod, f.Type, false)
+					ok = ok && holds(e.machine.mod, f.Type)
 				}
 			}
 		}
@@ -508,7 +507,7 @@ func (c *checker) storable(mods []*module) {
 	for _, m := range mods {
 		for _, d := range m.machine {
 			e := c.types[m.full(d.Name)]
-			if kinds[e] = unstored; finite(e) {
+			if kinds[e] = unstored; told(e) {
 				kinds[e] = asItIs
 			}
 			if d.derived || d.Model == nil && e.logic != nil && e.logic.alias == nil {

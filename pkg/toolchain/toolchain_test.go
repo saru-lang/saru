@@ -17,6 +17,7 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/kernel"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
@@ -29,6 +30,7 @@ import (
 // run cannot hide that the prover no longer finds it. Those of the standard
 // library take too long for that.
 func TestMain(m *testing.M) {
+	ir.Careful = true
 	os.Exit(func() int {
 		usual, err := cache.Dir()
 		if err != nil {
@@ -48,7 +50,7 @@ func TestMain(m *testing.M) {
 	}())
 }
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/tasks"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/tasks", "testdata/trees"}
 
 func examples(t *testing.T) []string {
 	t.Helper()

@@ -771,29 +771,67 @@ func (c *checker) owned() {
 	}
 }
 
-// layouts refuses types that would hold themselves.
+// layouts gives the fields that may hold a value of the type that they are part
+// of memory of their own, and refuses types that have no values, because each
+// would need another one first.
 func (c *checker) layouts() {
-	state := map[string]int{}
-	var visit func(d *core.TypeDecl)
-	visit = func(d *core.TypeDecl) {
-		if state[d.Name] == 1 {
-			core.Fail(d.Pos, "type", "%s contains itself, so it has no size; hold it in a sequence", d.Name)
-		}
-		if state[d.Name] == 2 {
-			return
-		}
-		state[d.Name] = 1
-		for _, v := range d.Machine {
-			for _, f := range v.Fields {
-				if f.Type.Kind == core.Named && !f.Ghost {
-					visit(c.prog.Type(f.Type.Name))
+	// parts visits the types that lie within a value of type t.
+	parts := func(d *core.TypeDecl, visit func(f *core.Param, of *core.TypeDecl)) {
+		for v := range d.Machine {
+			for i := range d.Machine[v].Fields {
+				if f := &d.Machine[v].Fields[i]; f.Type.Kind == core.Named && !f.Ghost {
+					visit(f, c.prog.Type(f.Type.Name))
 				}
 			}
 		}
-		state[d.Name] = 2
+	}
+	// Types without arguments come first, so that Option[T] stays as it is.
+	for _, plain := range []bool{true, false} {
+		for _, d := range c.prog.Types {
+			if (len(c.made[d.Name].args) == 0) != plain {
+				continue
+			}
+			parts(d, func(f *core.Param, of *core.TypeDecl) {
+				seen := map[*core.TypeDecl]bool{}
+				var leads func(from *core.TypeDecl) bool
+				leads = func(from *core.TypeDecl) bool {
+					if from == d {
+						return true
+					}
+					if seen[from] {
+						return false
+					}
+					seen[from] = true
+					found := false
+					parts(from, func(f *core.Param, of *core.TypeDecl) { found = found || !f.Boxed && leads(of) })
+					return found
+				}
+				f.Boxed = leads(of)
+			})
+		}
+	}
+	made := map[*core.TypeDecl]bool{}
+	for again := true; again; {
+		again = false
+		for _, d := range c.prog.Types {
+			if made[d] {
+				continue
+			}
+			ok := len(d.Machine) == 0
+			for _, v := range d.Machine {
+				ok = ok || !slices.ContainsFunc(v.Fields, func(f core.Param) bool {
+					return f.Type.Kind == core.Named && !f.Ghost && !made[c.prog.Type(f.Type.Name)]
+				})
+			}
+			if ok {
+				made[d], again = true, true
+			}
+		}
 	}
 	for _, d := range c.prog.Types {
-		visit(d)
+		if !made[d] {
+			core.Fail(d.Pos, "type", "%s always contains another one, so there is no first; hold it in an Option or a list", d.Name)
+		}
 	}
 }
 

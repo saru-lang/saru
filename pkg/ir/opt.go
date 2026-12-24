@@ -35,6 +35,11 @@ func Optimize(f *Func, limits Limits) {
 	}
 	b.sweep()
 	b.arrange()
+	if Careful {
+		if err := f.sound(); err != nil {
+			panic(err)
+		}
+	}
 }
 
 // clean drops code that cannot be reached, phis with one value, and jumps that

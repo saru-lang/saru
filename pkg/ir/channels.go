@@ -142,7 +142,8 @@ func (l *lowering) ends(what string, all bool, t *core.Type, v []*Value, do func
 	inside := func(l *lowering, variant int, v []*Value) {
 		for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
 			if all || f.Mode != core.Ref {
-				l.ends(what, all, f.Type, pick(v, l.shape(t).fields[variant][i]), do)
+				of, words := l.piece(t, variant, i, v)
+				l.ends(what, all, of, words, do)
 			}
 		}
 	}
