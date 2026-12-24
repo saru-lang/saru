@@ -44,6 +44,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
 | `crypto/rand` | Bytes that nobody can foresee | |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | |
+| `encoding/ascii85` | Bytes as text in PostScript and PDF | |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in | |
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
@@ -51,12 +52,15 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `io` | What can be read from and written to, as interfaces, and what joins, cuts and copies such streams | reading from a place (`ReadSeeker`, `SectionReader`), pipes |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |
 | `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers | |
+| `mime/quotedprintable` | Text for mail, with short lines and only ASCII | |
 | `mime/multipart` | Forms with files, and other bodies of several parts | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
-| `path` | Paths with `/` | `Match` |
+| `path` | Paths with `/`, and patterns for them | |
 | `unicode/utf8` | Characters in bytes | |
+| `unicode/utf16` | Characters in units of 16 bits | |
+| `uuid` | Names that nobody else gives to anything | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
 | `hash` | What all hashes have in common, so that code can take any of them | |
@@ -81,10 +85,10 @@ A module has the path of the package in Go that does the same. Code calls it by 
 3. Sums: `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`.
 5. The system: `os/user`, `path/filepath`, `log/slog`, `embed`.
-6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `unicode/utf16`, `uuid`.
+6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
 8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-9. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+9. What fewer programs need: `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
 10. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went

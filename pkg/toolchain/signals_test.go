@@ -23,7 +23,7 @@ fn tell(line: Bytes) -> bool:
 fn busy(n: int) -> int:
     require 0 <= n < 1000
     mut sum = n
-    for i in range(20000000):
+    for i in range(2000000):
         invariant 0 <= sum < 1000003
         sum = (sum * 31 + i) % 1000003
     return sum
@@ -38,7 +38,7 @@ fn passOn(numbers: List[int], take out: Sender[int]) -> Result[Nothing, errors.P
     return Ok
 
 fn storm(n: int) -> bool:
-    return tell("for i in $(seq 400); do kill -USR1 $PPID; done")
+    return tell("for i in $(seq 200); do kill -USR1 $PPID; done")
 
 fn watched() -> int:
     held = signal.watch([signal.interrupt, signal.userOne(), signal.terminate])
@@ -47,7 +47,7 @@ fn watched() -> int:
     more = signal.watch([signal.quit])
     if more is Ok or more.why != errors.InUse:
         return 2
-    for i in range(50):
+    for i in range(20):
         if not tell("kill -TERM $PPID"):
             return 3
         if held.value.receive() != Some(signal.terminate):

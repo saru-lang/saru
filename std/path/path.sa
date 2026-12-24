@@ -3,34 +3,239 @@ use std.strings
 impl isAbs(path: Bytes) -> bool:
     return len(path) > 0 and path[0] == '/'
 
-impl bare(path: Bytes, n: int) -> int:
-    ensure 0 <= result <= n
-    mut i = n
-    while i > 0 and path[i - 1] == '/':
-        invariant 0 <= i <= n
-        invariant bare(path, i) == bare(path, n)
-        decreases i
-        i -= 1
-    return i
-
-impl lastPart(path: Bytes, n: int) -> int:
-    ensure 0 <= result <= n
-    mut i = n
-    while i > 0 and path[i - 1] != '/':
-        invariant 0 <= i <= n
-        invariant lastPart(path, i) == lastPart(path, n)
-        decreases i
-        i -= 1
-    return i
-
-impl base(path: Bytes) -> view Bytes:
-    if len(path) == 0:
+impl clean(path: Bytes) -> Bytes:
+    rooted = isAbs(path)
+    stack = place(path)
+    way = strings.join(stack, "/")
+    proof:
+        parts = strings.split(path, '/')
+        assert stack == placeOf(path)
+    if rooted:
+        mut out: Bytes = []
+        out.reserve(len(way) + 1)
+        out.push('/')
+        out.append(way)
+        return out
+    if way == "":
         return "."
-    n = bare(path, len(path))
-    if n == 0:
-        return "/"
-    at = lastPart(path, n)
-    return path[at:n]
+    return way
+
+proof cleanKeepsBytes(path: Bytes):
+    rooted = isAbs(path)
+    parts = strings.split(path, '/')
+    splitFrom(path, len(path))
+    walkedFrom(parts, rooted, len(parts), path)
+    to = walked(parts, rooted, len(parts))
+    slashedFrom(to, path)
+    way = strings.join(to, "/")
+    if len(to) > 0:
+        splitClean(path, len(path))
+        assert parts == strings.splitFirst(path, '/', len(path))
+        assert all(not ('/' in p) for p in parts)
+        walkedNormal(parts, rooted, len(parts))
+        assert all(not ('/' in p) for p in to)
+        joinedSplits(to)
+        slashedSplits(to)
+        strings.splitComesBack(slashed(to), '/')
+        assert way == slashed(to)
+    else:
+        assert way == ""
+    assert all(c in path or c == '/' or c == '.' for c in way)
+    cleanIs(path, rooted, to)
+
+# Each part has only bytes of s, but for the dots of "..".
+proof splitFrom(s: Bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure all(all(c in s for c in p) for p in strings.splitFirst(s, '/', n))
+    ensure len(strings.splitFirst(s, '/', n)) >= 1
+    decreases n
+    if n > 0:
+        splitFrom(s, n - 1)
+        before = strings.splitFirst(s, '/', n - 1)
+        if s[n - 1] != '/':
+            last = len(before) - 1
+            line = before[last] + [s[n - 1]]
+            assert all(c in s for c in before[last])
+            assert s[n - 1] in s
+            assert all(c in s for c in line)
+            assert strings.splitFirst(s, '/', n) == set(before, last, line)
+        else:
+            assert strings.splitFirst(s, '/', n) == before + [""]
+
+proof walkedFrom(parts: List[Bytes], rooted: bool, n: int, s: Bytes):
+    require 0 <= n <= len(parts) and all(all(c in s for c in p) for p in parts)
+    ensure all(all(c in s or c == '.' for c in p) for p in walked(parts, rooted, n))
+    decreases n
+    if n > 0:
+        walkedFrom(parts, rooted, n - 1, s)
+        done = walked(parts, rooted, n - 1)
+        part = parts[n - 1]
+        next = walked(parts, rooted, n)
+        assert all(c in s for c in part)
+        if part == "" or part == ".":
+            assert next == done
+        elif part != "..":
+            assert next == done + [part]
+        elif len(done) > 0 and done[len(done) - 1] != "..":
+            assert next == done[:len(done) - 1]
+        elif not rooted:
+            assert next == done + [".."]
+            assert all(c == '.' for c in "..")
+        else:
+            assert next == done
+
+proof slashedFrom(parts: List[Bytes], s: Bytes):
+    require all(all(c in s or c == '.' for c in p) for p in parts)
+    ensure all(c in s or c == '/' or c == '.' for c in slashed(parts))
+    decreases len(parts)
+    if len(parts) > 1:
+        slashedFrom(parts[1:], s)
+        head = parts[0] + "/"
+        assert all(c in s or c == '/' or c == '.' for c in head)
+        assert slashed(parts) == head + slashed(parts[1:])
+
+proof splitClean(s: Bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure all(not ('/' in p) for p in strings.splitFirst(s, '/', n))
+    ensure len(strings.splitFirst(s, '/', n)) >= 1
+    decreases n
+    if n > 0:
+        splitClean(s, n - 1)
+        before = strings.splitFirst(s, '/', n - 1)
+        if s[n - 1] != '/':
+            last = len(before) - 1
+            line = before[last] + [s[n - 1]]
+            assert not ('/' in before[last])
+            assert not ('/' in line)
+            assert strings.splitFirst(s, '/', n) == set(before, last, line)
+        else:
+            assert strings.splitFirst(s, '/', n) == before + [""]
+
+# The parts that a walk can leave: no part is "", "." or has "/", and ".." stands
+# only ahead of all names, and not where the path begins at "/".
+proof walkedNormal(parts: List[Bytes], rooted: bool, n: int):
+    require 0 <= n <= len(parts) and all(not ('/' in p) for p in parts)
+    ensure all(
+        walked(parts, rooted, n)[k] != ""
+            and walked(parts, rooted, n)[k] != "."
+            and not ('/' in walked(parts, rooted, n)[k])
+        for k in range(len(walked(parts, rooted, n)))
+    )
+    ensure not rooted
+        or all(walked(parts, rooted, n)[k] != ".." for k in range(len(walked(parts, rooted, n))))
+    ensure all(
+        walked(parts, rooted, n)[k] != ".."
+            or all(walked(parts, rooted, n)[j] == ".." for j in range(k))
+        for k in range(len(walked(parts, rooted, n)))
+    )
+    decreases n
+    if n > 0:
+        walkedNormal(parts, rooted, n - 1)
+        done = walked(parts, rooted, n - 1)
+        part = parts[n - 1]
+        assert not ('/' in part)
+        next = walked(parts, rooted, n)
+        if part == "" or part == ".":
+            assert next == done
+        elif part != "..":
+            assert next == done + [part]
+            assert all(next[k] == done[k] for k in range(len(done)))
+            assert next[len(done)] == part
+        elif len(done) > 0 and done[len(done) - 1] != "..":
+            assert next == done[:len(done) - 1]
+            assert all(next[k] == done[k] for k in range(len(next)))
+        elif not rooted:
+            assert next == done + [".."]
+            assert all(next[k] == done[k] for k in range(len(done)))
+            assert next[len(done)] == ".."
+            assert all(done[k] == ".." for k in range(len(done))):
+                if len(done) > 0:
+                    assert done[len(done) - 1] == ".."
+                    if k < len(done) - 1:
+                        assert done[len(done) - 1] == ".." and done[k] == ".."
+        else:
+            assert next == done
+
+proof joinedSplits(parts: List[Bytes]):
+    require len(parts) > 0 and all(not ('/' in p) for p in parts)
+    ensure strings.split(strings.join(parts, "/"), '/') == parts
+    slashedSplits(parts)
+    strings.splitComesBack(slashed(parts), '/')
+    assert strings.join(parts, "/") == slashed(parts)
+
+proof slashedSplits(parts: List[Bytes]):
+    require len(parts) > 0 and all(not ('/' in p) for p in parts)
+    ensure strings.split(slashed(parts), '/') == parts
+    decreases len(parts)
+    splitOne(parts[0])
+    if len(parts) > 1:
+        slashedSplits(parts[1:])
+        splitBoth(parts[0], slashed(parts[1:]))
+        assert [parts[0]] + parts[1:] == parts
+    else:
+        assert [parts[0]] == parts
+
+proof splitOne(s: Bytes):
+    require not ('/' in s)
+    ensure strings.split(s, '/') == [s]
+    assert all(s[k] != '/' for k in range(len(s)))
+    strings.splitAt(s, '/', len(s))
+    assert s[:len(s)] == s
+
+proof splitBoth(a: Bytes, b: Bytes):
+    ensure strings.split(a + "/" + b, '/') == strings.split(a, '/') + strings.split(b, '/')
+    decreases len(a)
+    s = a + "/" + b
+    e = firstSlash(a, 0)
+    assert all(s[k] != '/' for k in range(e)):
+        assert s[k] == a[k]
+    if e == len(a):
+        assert s[e] == '/'
+        strings.splitAt(s, '/', e)
+        strings.splitAt(a, '/', e)
+        assert s[:e] == a
+        assert a[:e] == a
+        assert s[e + 1:] == b
+    else:
+        assert s[e] == '/'
+        strings.splitAt(s, '/', e)
+        strings.splitAt(a, '/', e)
+        rest = a[e + 1:]
+        assert s[:e] == a[:e]
+        assert s[e + 1:] == rest + "/" + b
+        splitBoth(rest, b)
+
+fn firstSlash(s: Bytes, i: int) -> at: int:
+    require 0 <= i <= len(s)
+    ensure i <= at <= len(s)
+        and (at == len(s) or s[at] == '/')
+        and all(s[k] != '/' for k in range(i, at))
+    decreases len(s) - i
+    if i >= len(s) or s[i] == '/':
+        return i
+    return firstSlash(s, i + 1)
+
+fn slashed(parts: List[Bytes]) -> Bytes:
+    decreases len(parts)
+    if len(parts) == 0:
+        return ""
+    if len(parts) == 1:
+        return parts[0]
+    return parts[0] + "/" + slashed(parts[1:])
+
+proof cleanIs(path: Bytes, rooted: bool, to: List[Bytes]):
+    require rooted and isAbs(path) or not rooted and not isAbs(path)
+    require walked(strings.split(path, '/'), rooted, len(strings.split(path, '/'))) == to
+    ensure clean(path)
+        == (
+            "/" + strings.join(to, "/")
+                if rooted
+                else "."
+                if strings.join(to, "/") == ""
+                else strings.join(to, "/")
+        )
+    parts = strings.split(path, '/')
+    walkedSame(parts, parts, rooted, isAbs(path), len(parts))
 
 proof walkedSame(a: List[Bytes], b: List[Bytes], rooted: bool, flag: bool, n: int):
     require a == b and rooted == flag
@@ -64,23 +269,6 @@ fn place(path: Bytes) -> List[view Bytes]:
         walkedSame(parts, strings.split(path, '/'), rooted, isAbs(path), len(parts))
     return stack
 
-impl clean(path: Bytes) -> Bytes:
-    rooted = isAbs(path)
-    stack = place(path)
-    way = strings.join(stack, "/")
-    proof:
-        parts = strings.split(path, '/')
-        assert stack == placeOf(path)
-    if rooted:
-        mut out: Bytes = []
-        out.reserve(len(way) + 1)
-        out.push('/')
-        out.append(way)
-        return out
-    if way == "":
-        return "."
-    return way
-
 impl join(a: Bytes, b: Bytes) -> Bytes:
     if a == "" and b == "":
         return ""
@@ -96,9 +284,45 @@ impl join(a: Bytes, b: Bytes) -> Bytes:
     assert both == a + "/" + b
     return clean(both)
 
+impl lastPart(path: Bytes, n: int) -> int:
+    ensure 0 <= result <= n
+    mut i = n
+    while i > 0 and path[i - 1] != '/':
+        invariant 0 <= i <= n
+        invariant lastPart(path, i) == lastPart(path, n)
+        decreases i
+        i -= 1
+    return i
+
+impl base(path: Bytes) -> view Bytes:
+    if len(path) == 0:
+        return "."
+    n = bare(path, len(path))
+    if n == 0:
+        return "/"
+    at = lastPart(path, n)
+    return path[at:n]
+
+impl bare(path: Bytes, n: int) -> int:
+    ensure 0 <= result <= n
+    mut i = n
+    while i > 0 and path[i - 1] == '/':
+        invariant 0 <= i <= n
+        invariant bare(path, i) == bare(path, n)
+        decreases i
+        i -= 1
+    return i
+
 impl dir(path: Bytes) -> Bytes:
     at = lastPart(path, len(path))
     return clean(path[:at])
+
+impl ext(path: Bytes) -> view Bytes:
+    match dot(path, len(path)):
+        case Some(at):
+            return path[at:]
+        case None:
+            return ""
 
 impl dot(path: Bytes, n: int) -> Option[int]:
     ensure result is None or 0 <= result.value < n
@@ -111,21 +335,6 @@ impl dot(path: Bytes, n: int) -> Option[int]:
             return Some(i - 1)
         i -= 1
     return None
-
-impl ext(path: Bytes) -> view Bytes:
-    match dot(path, len(path)):
-        case Some(at):
-            return path[at:]
-        case None:
-            return ""
-
-impl alike(a: List[view Bytes], b: List[view Bytes], n: int) -> int:
-    mut i = n
-    while i < len(a) and i < len(b) and a[i] == b[i]:
-        invariant n <= i and alike(a, b, i) == alike(a, b, n)
-        decreases len(a) - i
-        i += 1
-    return i
 
 impl rel(base: Bytes, path: Bytes) -> Option[Bytes]:
     here = place(base)
@@ -158,223 +367,6 @@ impl rel(base: Bytes, path: Bytes) -> Option[Bytes]:
     if len(way) == 0:
         return Some(".")
     return Some(strings.join(way, "/"))
-
-impl matches(pattern: Bytes, name: Bytes) -> bool:
-    n = len(name)
-    m = len(pattern)
-    mut nextRow: List[bool] = []
-    for j in range(n + 1):
-        invariant nextRow == [fits(pattern, name, m, n - t) for t in range(j)]
-        nextRow.push(j == 0)
-    mut i = m - 1
-    while i >= 0:
-        invariant -1 <= i < m
-        invariant nextRow == [fits(pattern, name, i + 1, n - t) for t in range(n + 1)]
-        decreases i + 1
-        mut row: List[bool] = []
-        for j in range(n + 1):
-            invariant row == [fits(pattern, name, i, n - t) for t in range(j)]
-            k = n - j
-            mut v = false
-            if pattern[i] == '*':
-                assert fits(pattern, name, i, k) == (fits(pattern, name, i + 1, k) or k < n and name[k] != '/' and fits(pattern, name, i, k + 1))
-                if nextRow[j]:
-                    v = true
-                else:
-                    if j > 0:
-                        if name[k] != '/' and row[j - 1]:
-                            v = true
-            else:
-                assert fits(pattern, name, i, k) == ((pattern[i] == name[k] or pattern[i] == '?' and name[k] != '/') and fits(pattern, name, i + 1, k + 1) if k < n else false)
-                if j > 0:
-                    if (pattern[i] == name[k] or pattern[i] == '?' and name[k] != '/') and nextRow[j - 1]:
-                        v = true
-            row.push(v)
-        nextRow = row
-        i -= 1
-    return nextRow[n]
-
-# The parts that a walk can leave: no part is "", "." or has "/", and ".." stands
-# only ahead of all names, and not where the path begins at "/".
-proof walkedNormal(parts: List[Bytes], rooted: bool, n: int):
-    require 0 <= n <= len(parts) and all(not ('/' in p) for p in parts)
-    ensure all(walked(parts, rooted, n)[k] != "" and walked(parts, rooted, n)[k] != "." and not ('/' in walked(parts, rooted, n)[k]) for k in range(len(walked(parts, rooted, n))))
-    ensure not rooted or all(walked(parts, rooted, n)[k] != ".." for k in range(len(walked(parts, rooted, n))))
-    ensure all(walked(parts, rooted, n)[k] != ".." or all(walked(parts, rooted, n)[j] == ".." for j in range(k)) for k in range(len(walked(parts, rooted, n))))
-    decreases n
-    if n > 0:
-        walkedNormal(parts, rooted, n - 1)
-        done = walked(parts, rooted, n - 1)
-        part = parts[n - 1]
-        assert not ('/' in part)
-        next = walked(parts, rooted, n)
-        if part == "" or part == ".":
-            assert next == done
-        elif part != "..":
-            assert next == done + [part]
-            assert all(next[k] == done[k] for k in range(len(done)))
-            assert next[len(done)] == part
-        elif len(done) > 0 and done[len(done) - 1] != "..":
-            assert next == done[:len(done) - 1]
-            assert all(next[k] == done[k] for k in range(len(next)))
-        elif not rooted:
-            assert next == done + [".."]
-            assert all(next[k] == done[k] for k in range(len(done)))
-            assert next[len(done)] == ".."
-            assert all(done[k] == ".." for k in range(len(done))):
-                if len(done) > 0:
-                    assert done[len(done) - 1] == ".."
-                    if k < len(done) - 1:
-                        assert done[len(done) - 1] == ".." and done[k] == ".."
-        else:
-            assert next == done
-
-proof splitClean(s: Bytes, n: int):
-    require 0 <= n <= len(s)
-    ensure all(not ('/' in p) for p in strings.splitFirst(s, '/', n))
-    ensure len(strings.splitFirst(s, '/', n)) >= 1
-    decreases n
-    if n > 0:
-        splitClean(s, n - 1)
-        before = strings.splitFirst(s, '/', n - 1)
-        if s[n - 1] != '/':
-            last = len(before) - 1
-            line = before[last] + [s[n - 1]]
-            assert not ('/' in before[last])
-            assert not ('/' in line)
-            assert strings.splitFirst(s, '/', n) == set(before, last, line)
-        else:
-            assert strings.splitFirst(s, '/', n) == before + [""]
-
-fn firstSlash(s: Bytes, i: int) -> at: int:
-    require 0 <= i <= len(s)
-    ensure i <= at <= len(s) and (at == len(s) or s[at] == '/') and all(s[k] != '/' for k in range(i, at))
-    decreases len(s) - i
-    if i >= len(s) or s[i] == '/':
-        return i
-    return firstSlash(s, i + 1)
-
-proof splitBoth(a: Bytes, b: Bytes):
-    ensure strings.split(a + "/" + b, '/') == strings.split(a, '/') + strings.split(b, '/')
-    decreases len(a)
-    s = a + "/" + b
-    e = firstSlash(a, 0)
-    assert all(s[k] != '/' for k in range(e)):
-        assert s[k] == a[k]
-    if e == len(a):
-        assert s[e] == '/'
-        strings.splitAt(s, '/', e)
-        strings.splitAt(a, '/', e)
-        assert s[:e] == a
-        assert a[:e] == a
-        assert s[e + 1:] == b
-    else:
-        assert s[e] == '/'
-        strings.splitAt(s, '/', e)
-        strings.splitAt(a, '/', e)
-        rest = a[e + 1:]
-        assert s[:e] == a[:e]
-        assert s[e + 1:] == rest + "/" + b
-        splitBoth(rest, b)
-
-fn slashed(parts: List[Bytes]) -> Bytes:
-    decreases len(parts)
-    if len(parts) == 0:
-        return ""
-    if len(parts) == 1:
-        return parts[0]
-    return parts[0] + "/" + slashed(parts[1:])
-
-proof splitOne(s: Bytes):
-    require not ('/' in s)
-    ensure strings.split(s, '/') == [s]
-    assert all(s[k] != '/' for k in range(len(s)))
-    strings.splitAt(s, '/', len(s))
-    assert s[:len(s)] == s
-
-proof slashedSplits(parts: List[Bytes]):
-    require len(parts) > 0 and all(not ('/' in p) for p in parts)
-    ensure strings.split(slashed(parts), '/') == parts
-    decreases len(parts)
-    splitOne(parts[0])
-    if len(parts) > 1:
-        slashedSplits(parts[1:])
-        splitBoth(parts[0], slashed(parts[1:]))
-        assert [parts[0]] + parts[1:] == parts
-    else:
-        assert [parts[0]] == parts
-
-proof joinedSplits(parts: List[Bytes]):
-    require len(parts) > 0 and all(not ('/' in p) for p in parts)
-    ensure strings.split(strings.join(parts, "/"), '/') == parts
-    slashedSplits(parts)
-    strings.splitComesBack(slashed(parts), '/')
-    assert strings.join(parts, "/") == slashed(parts)
-
-proof alikeSame(a: List[Bytes], b: List[Bytes], n: int):
-    require 0 <= n <= len(a) and n <= len(b)
-    ensure all(a[k] == b[k] for k in range(n, alike(a, b, n)))
-    decreases len(a) - n
-    if n < len(a) and n < len(b) and a[n] == b[n]:
-        alikeSame(a, b, n + 1)
-
-proof walkedAhead(a: List[Bytes], b: List[Bytes], rooted: bool, n: int):
-    require 0 <= n <= len(a)
-    ensure walked(a + b, rooted, n) == walked(a, rooted, n)
-    decreases n
-    if n > 0:
-        walkedAhead(a, b, rooted, n - 1)
-        assert (a + b)[n - 1] == a[n - 1]
-
-# Each ".." goes one part back, as long as there is a name to leave.
-proof walkedBack(every: List[Bytes], rooted: bool, start: int, place: List[Bytes], keep: int, j: int):
-    require 0 <= start and 0 <= keep <= len(place) and 0 <= j <= len(place) - keep and start + j <= len(every)
-    require walked(every, rooted, start) == place
-    require all(every[start + i] == ".." for i in range(j))
-    require all(place[k] != ".." for k in range(keep, len(place)))
-    ensure walked(every, rooted, start + j) == place[:len(place) - j]
-    decreases j
-    if j > 0:
-        walkedBack(every, rooted, start, place, keep, j - 1)
-        done = place[:len(place) - (j - 1)]
-        assert every[start + j - 1] == ".."
-        assert done[len(done) - 1] == place[len(place) - j]
-        assert done[:len(done) - 1] == place[:len(place) - j]
-    else:
-        assert place[:len(place)] == place
-
-# The parts of a place lead there from any part of the way to it.
-proof walkedOn(every: List[Bytes], rooted: bool, start: int, to: List[Bytes], n: int, j: int):
-    require 0 <= start and 0 <= n <= len(to) and 0 <= j <= len(to) - n and start + j <= len(every)
-    require walked(every, rooted, start) == to[:n]
-    require all(every[start + i] == to[n + i] for i in range(j))
-    require all(to[k] != "" and to[k] != "." for k in range(len(to)))
-    require not rooted or all(to[k] != ".." for k in range(len(to)))
-    require all(to[k] != ".." or all(to[i] == ".." for i in range(k)) for k in range(len(to)))
-    ensure walked(every, rooted, start + j) == to[:n + j]
-    decreases j
-    if j > 0:
-        walkedOn(every, rooted, start, to, n, j - 1)
-        done = to[:n + j - 1]
-        part = to[n + j - 1]
-        assert every[start + j - 1] == part
-        assert done + [part] == to[:n + j]
-        if part == ".." and len(done) > 0:
-            assert done[len(done) - 1] == to[n + j - 2]
-            assert to[n + j - 2] == ".."
-
-proof cleanIs(path: Bytes, rooted: bool, to: List[Bytes]):
-    require rooted and isAbs(path) or not rooted and not isAbs(path)
-    require walked(strings.split(path, '/'), rooted, len(strings.split(path, '/'))) == to
-    ensure clean(path) == ("/" + strings.join(to, "/") if rooted else ("." if strings.join(to, "/") == "" else strings.join(to, "/")))
-    parts = strings.split(path, '/')
-    walkedSame(parts, parts, rooted, isAbs(path), len(parts))
-
-proof rootedSame(base: Bytes, way: Bytes):
-    require len(base) > 0
-    ensure isAbs(base) and isAbs(base + "/" + way) or not isAbs(base) and not isAbs(base + "/" + way)
-    whole = base + "/" + way
-    assert whole[0] == base[0]
 
 proof relLeadsThere(base: Bytes, path: Bytes, way: Bytes):
     if base != "":
@@ -450,76 +442,222 @@ proof relLeadsThere(base: Bytes, path: Bytes, way: Bytes):
         cleanIs(whole, rooted, to)
         cleanIs(path, rooted, to)
 
-# Each part has only bytes of s, but for the dots of "..".
-proof splitFrom(s: Bytes, n: int):
-    require 0 <= n <= len(s)
-    ensure all(all(c in s for c in p) for p in strings.splitFirst(s, '/', n))
-    ensure len(strings.splitFirst(s, '/', n)) >= 1
+proof alikeSame(a: List[Bytes], b: List[Bytes], n: int):
+    require 0 <= n <= len(a) and n <= len(b)
+    ensure all(a[k] == b[k] for k in range(n, alike(a, b, n)))
+    decreases len(a) - n
+    if n < len(a) and n < len(b) and a[n] == b[n]:
+        alikeSame(a, b, n + 1)
+
+proof walkedAhead(a: List[Bytes], b: List[Bytes], rooted: bool, n: int):
+    require 0 <= n <= len(a)
+    ensure walked(a + b, rooted, n) == walked(a, rooted, n)
     decreases n
     if n > 0:
-        splitFrom(s, n - 1)
-        before = strings.splitFirst(s, '/', n - 1)
-        if s[n - 1] != '/':
-            last = len(before) - 1
-            line = before[last] + [s[n - 1]]
-            assert all(c in s for c in before[last])
-            assert s[n - 1] in s
-            assert all(c in s for c in line)
-            assert strings.splitFirst(s, '/', n) == set(before, last, line)
-        else:
-            assert strings.splitFirst(s, '/', n) == before + [""]
+        walkedAhead(a, b, rooted, n - 1)
+        assert (a + b)[n - 1] == a[n - 1]
 
-proof walkedFrom(parts: List[Bytes], rooted: bool, n: int, s: Bytes):
-    require 0 <= n <= len(parts) and all(all(c in s for c in p) for p in parts)
-    ensure all(all(c in s or c == '.' for c in p) for p in walked(parts, rooted, n))
-    decreases n
-    if n > 0:
-        walkedFrom(parts, rooted, n - 1, s)
-        done = walked(parts, rooted, n - 1)
-        part = parts[n - 1]
-        next = walked(parts, rooted, n)
-        assert all(c in s for c in part)
-        if part == "" or part == ".":
-            assert next == done
-        elif part != "..":
-            assert next == done + [part]
-        elif len(done) > 0 and done[len(done) - 1] != "..":
-            assert next == done[:len(done) - 1]
-        elif not rooted:
-            assert next == done + [".."]
-            assert all(c == '.' for c in "..")
-        else:
-            assert next == done
-
-proof slashedFrom(parts: List[Bytes], s: Bytes):
-    require all(all(c in s or c == '.' for c in p) for p in parts)
-    ensure all(c in s or c == '/' or c == '.' for c in slashed(parts))
-    decreases len(parts)
-    if len(parts) > 1:
-        slashedFrom(parts[1:], s)
-        head = parts[0] + "/"
-        assert all(c in s or c == '/' or c == '.' for c in head)
-        assert slashed(parts) == head + slashed(parts[1:])
-
-proof cleanKeepsBytes(path: Bytes):
-    rooted = isAbs(path)
-    parts = strings.split(path, '/')
-    splitFrom(path, len(path))
-    walkedFrom(parts, rooted, len(parts), path)
-    to = walked(parts, rooted, len(parts))
-    slashedFrom(to, path)
-    way = strings.join(to, "/")
-    if len(to) > 0:
-        splitClean(path, len(path))
-        assert parts == strings.splitFirst(path, '/', len(path))
-        assert all(not ('/' in p) for p in parts)
-        walkedNormal(parts, rooted, len(parts))
-        assert all(not ('/' in p) for p in to)
-        joinedSplits(to)
-        slashedSplits(to)
-        strings.splitComesBack(slashed(to), '/')
-        assert way == slashed(to)
+# Each ".." goes one part back, as long as there is a name to leave.
+proof walkedBack(
+    every: List[Bytes], rooted: bool, start: int, place: List[Bytes], keep: int, j: int
+):
+    require 0 <= start
+        and 0 <= keep <= len(place)
+        and 0 <= j <= len(place) - keep
+        and start + j <= len(every)
+    require walked(every, rooted, start) == place
+    require all(every[start + i] == ".." for i in range(j))
+    require all(place[k] != ".." for k in range(keep, len(place)))
+    ensure walked(every, rooted, start + j) == place[:len(place) - j]
+    decreases j
+    if j > 0:
+        walkedBack(every, rooted, start, place, keep, j - 1)
+        done = place[:len(place) - (j - 1)]
+        assert every[start + j - 1] == ".."
+        assert done[len(done) - 1] == place[len(place) - j]
+        assert done[:len(done) - 1] == place[:len(place) - j]
     else:
-        assert way == ""
-    assert all(c in path or c == '/' or c == '.' for c in way)
-    cleanIs(path, rooted, to)
+        assert place[:len(place)] == place
+
+# The parts of a place lead there from any part of the way to it.
+proof walkedOn(every: List[Bytes], rooted: bool, start: int, to: List[Bytes], n: int, j: int):
+    require 0 <= start and 0 <= n <= len(to) and 0 <= j <= len(to) - n and start + j <= len(every)
+    require walked(every, rooted, start) == to[:n]
+    require all(every[start + i] == to[n + i] for i in range(j))
+    require all(to[k] != "" and to[k] != "." for k in range(len(to)))
+    require not rooted or all(to[k] != ".." for k in range(len(to)))
+    require all(to[k] != ".." or all(to[i] == ".." for i in range(k)) for k in range(len(to)))
+    ensure walked(every, rooted, start + j) == to[:n + j]
+    decreases j
+    if j > 0:
+        walkedOn(every, rooted, start, to, n, j - 1)
+        done = to[:n + j - 1]
+        part = to[n + j - 1]
+        assert every[start + j - 1] == part
+        assert done + [part] == to[:n + j]
+        if part == ".." and len(done) > 0:
+            assert done[len(done) - 1] == to[n + j - 2]
+            assert to[n + j - 2] == ".."
+
+proof rootedSame(base: Bytes, way: Bytes):
+    require len(base) > 0
+    ensure isAbs(base) and isAbs(base + "/" + way)
+        or not isAbs(base) and not isAbs(base + "/" + way)
+    whole = base + "/" + way
+    assert whole[0] == base[0]
+
+impl alike(a: List[view Bytes], b: List[view Bytes], n: int) -> int:
+    mut i = n
+    while i < len(a) and i < len(b) and a[i] == b[i]:
+        invariant n <= i and alike(a, b, i) == alike(a, b, n)
+        decreases len(a) - i
+        i += 1
+    return i
+
+impl isPattern(s: Bytes) -> bool:
+    return partsFrom(s, 0) is Some
+
+impl partsFrom(s: Bytes, i: int) -> Option[List[Part]]:
+    mut at = i
+    mut out: List[Part] = []
+    proof:
+        all_ = partsFrom(s, i)
+        if all_ is Some:
+            assert out + all_.value == all_.value
+        assert joinedParts(out, all_) == all_
+    while at < len(s):
+        invariant i <= at and joinedParts(out, partsFrom(s, at)) == all_
+        decreases len(s) - at
+        proof:
+            before = out
+            here = at
+        if s[at] == '[':
+            others = at + 1 < len(s) and s[at + 1] == '^'
+            spans = spansFrom(s, at + 2 if others else at + 1, [])
+            if spans is None:
+                return None
+            at = spans.value.end
+            out.push(OneOf(spans.value.spans.clone(), others))
+        elif s[at] == '\\':
+            if at + 1 >= len(s):
+                return None
+            out.push(Exactly(s[at + 1]))
+            at += 2
+        else:
+            if s[at] == '*':
+                out.push(Any)
+            elif s[at] == '?':
+                out.push(One)
+            else:
+                out.push(Exactly(s[at]))
+            at += 1
+        proof:
+            added = out[len(out) - 1]
+            assert out == before + [added]
+            assert partsFrom(s, here) == joinedParts([added], partsFrom(s, at))
+            rest = partsFrom(s, at)
+            if rest is Some:
+                assert before + ([added] + rest.value) == out + rest.value
+    assert partsFrom(s, at) == Some([])
+    assert out + [] == out
+    return Some(out)
+
+# The spans that were read, and then those that are left.
+fn joinedParts(done: List[Part], rest: Option[List[Part]]) -> Option[List[Part]]:
+    return None if rest is None else Some(done + rest.value)
+
+impl spansFrom(s: Bytes, i: int, take done: List[Span]) -> Option[Spans]:
+    ensure result is None or i < result.value.end <= len(s)
+    proof:
+        all_ = spansFrom(s, i, done)
+    mut at = i
+    mut found = done
+    while true:
+        invariant i <= at and spansFrom(s, at, found) == all_
+        decreases len(s) - at
+        if at < len(s) and s[at] == ']' and len(found) > 0:
+            return Some(Spans(found, at + 1))
+        first = member(s, at)
+        if first is None:
+            return None
+        next = at + first.value.size
+        if next >= len(s) or s[next] != '-':
+            found.push(Span(first.value.value, first.value.value))
+            at = next
+        else:
+            last = member(s, next + 1)
+            if last is None:
+                return None
+            found.push(Span(first.value.value, last.value.value))
+            at = next + 1 + last.value.size
+
+impl matches(pattern: Bytes, name: Bytes) -> bool:
+    parsed = partsFrom(pattern, 0)
+    assert parsed is Some
+    match parsed:
+        case Some(parts):
+            n = len(name)
+            m = len(parts)
+            mut nextRow: List[bool] = []
+            for j in range(n + 1):
+                invariant nextRow == [fits(parts, m, name, n - t) for t in range(j)]
+                assert fits(parts, m, name, n - j) == (j == 0)
+                nextRow.push(j == 0)
+            mut k = m - 1
+            while k >= 0:
+                invariant -1 <= k < m
+                invariant nextRow == [fits(parts, k + 1, name, n - t) for t in range(n + 1)]
+                decreases k + 1
+                mut row: List[bool] = []
+                for j in range(n + 1):
+                    invariant row == [fits(parts, k, name, n - t) for t in range(j)]
+                    i = n - j
+                    mut v = false
+                    if parts[k] is Any:
+                        assert fits(parts, k, name, i)
+                            == (
+                                fits(parts, k + 1, name, i)
+                                    or i < n and name[i] != '/' and fits(parts, k, name, i + 1)
+                            )
+                        if nextRow[j]:
+                            v = true
+                        elif j > 0:
+                            if name[i] != '/' and row[j - 1]:
+                                v = true
+                    else:
+                        size = taken(parts[k], name, i)
+                        assert fits(parts, k, name, i)
+                            == (size > 0 and fits(parts, k + 1, name, i + size))
+                        if size > 0:
+                            v = nextRow[j - size]
+                    row.push(v)
+                nextRow = row
+                k -= 1
+            return nextRow[n]
+        case None:
+            return false
+
+impl taken(p: Part, name: Bytes, i: int) -> int:
+    ensure result == 0 or i + result <= len(name)
+    if i >= len(name):
+        return 0
+    c = utf8.charAt(name, i)
+    assert i + c.size <= len(name)
+    match p:
+        case Any:
+            return 0
+        case One:
+            return 0 if name[i] == '/' else c.size
+        case Exactly(byte):
+            return 1 if name[i] == byte else 0
+        case OneOf(spans, others):
+            mut within = false
+            for k in range(len(spans)):
+                invariant within == any(s.first <= c.value <= s.last for s in spans[:k])
+                if spans[k].first <= c.value and c.value <= spans[k].last:
+                    within = true
+                proof:
+                    assert spans[:k + 1] == spans[:k] + [spans[k]]
+            proof:
+                assert spans[:len(spans)] == spans
+            return c.size if within != others else 0

@@ -1,9 +1,34 @@
 # Paths with "/" between their parts.
 
 use std.strings
+use std.unicode.utf8
+
+# Patterns for names, such as "*.txt". "*" stands for any text and "?" for any
+# character, but never for "/". "[a-z_]" stands for one of these characters, and
+# "[^a-z]" for any other. After "\" a character stands for itself.
+
+private type Span(first: int, last: int)
+
+private type Part = Any | One | Exactly(byte: int) | OneOf(spans: List[Span], others: bool)
+
+# The spans from i up to "]", of which there must be one, and what comes after.
+private type Spans(spans: List[Span], end: int)
 
 fn isAbs(path: Bytes) -> bool:
     return len(path) > 0 and path[0] == '/'
+
+# The shortest path that leads to the same place, as far as the text can tell.
+fn clean(path: Bytes) -> Bytes:
+    rooted = isAbs(path)
+    parts = strings.split(path, '/')
+    way = strings.join(walked(parts, rooted, len(parts)), "/")
+    if rooted:
+        return "/" + way
+    return "." if way == "" else way
+
+# A clean path has no bytes but those it came from, "/" and ".".
+law cleanKeepsBytes(path: Bytes):
+    ensure all(c in path or c == '/' or c == '.' for c in clean(path))
 
 # Goes along the parts: "." and nothing lead nowhere, and ".." leads back, if
 # there is something to go back from.
@@ -21,15 +46,6 @@ private fn walked(parts: List[Bytes], rooted: bool, n: int) -> List[Bytes]:
         return done[:len(done) - 1]
     return done if rooted else done + [".."]
 
-# The shortest path that leads to the same place, as far as the text can tell.
-fn clean(path: Bytes) -> Bytes:
-    rooted = isAbs(path)
-    parts = strings.split(path, '/')
-    way = strings.join(walked(parts, rooted, len(parts)), "/")
-    if rooted:
-        return "/" + way
-    return "." if way == "" else way
-
 # One path after the other. If b is empty, it is a, and the other way round.
 fn join(a: Bytes, b: Bytes) -> Bytes:
     if a == "" and b == "":
@@ -39,15 +55,6 @@ fn join(a: Bytes, b: Bytes) -> Bytes:
     if b == "":
         return clean(a)
     return clean(a + "/" + b)
-
-# Without the "/" at its end.
-private fn bare(path: Bytes, n: int) -> r: int:
-    decreases n
-    ensure n < 0 or 0 <= r <= n
-    require 0 <= n <= len(path)
-    if n <= 0 or path[n - 1] != '/':
-        return n
-    return bare(path, n - 1)
 
 # Where the last part of the first n bytes begins.
 fn lastPart(path: Bytes, n: int) -> r: int:
@@ -65,18 +72,18 @@ fn base(path: Bytes) -> Bytes:
     n = bare(path, len(path))
     return "/" if n == 0 else path[lastPart(path, n):n]
 
+# Without the "/" at its end.
+private fn bare(path: Bytes, n: int) -> r: int:
+    decreases n
+    ensure n < 0 or 0 <= r <= n
+    require 0 <= n <= len(path)
+    if n <= 0 or path[n - 1] != '/':
+        return n
+    return bare(path, n - 1)
+
 # All but the last part, as "/a" of "/a/b.txt".
 fn dir(path: Bytes) -> Bytes:
     return clean(path[:lastPart(path, len(path))])
-
-# Where the last "." of the last part is.
-private fn dot(path: Bytes, n: int) -> r: Option[int]:
-    decreases n
-    ensure r is None or 0 <= r.value < n
-    require 0 <= n <= len(path)
-    if n <= 0 or path[n - 1] == '/':
-        return None
-    return Some(n - 1) if path[n - 1] == '.' else dot(path, n - 1)
 
 # What the name ends with, as ".txt" of "/a/b.txt".
 fn ext(path: Bytes) -> Bytes:
@@ -86,34 +93,14 @@ fn ext(path: Bytes) -> Bytes:
         case None:
             return ""
 
-# Whether a name fits a pattern, in which "*" stands for any bytes but "/" and
-# "?" for one such byte.
-private fn fits(pattern: Bytes, name: Bytes, i: int, k: int) -> bool:
-    decreases len(pattern) - i, len(name) - k
-    if i < 0 or k < 0:
-        return false
-    if i >= len(pattern):
-        return k >= len(name)
-    if pattern[i] == '*':
-        return fits(pattern, name, i + 1, k) or k < len(name) and name[k] != '/' and fits(pattern, name, i, k + 1)
-    if k >= len(name):
-        return false
-    return (pattern[i] == name[k] or pattern[i] == '?' and name[k] != '/') and fits(pattern, name, i + 1, k + 1)
-
-fn matches(pattern: Bytes, name: Bytes) -> bool:
-    return fits(pattern, name, 0, 0)
-
-# The parts of the shortest way to a place.
-private fn placeOf(path: Bytes) -> List[Bytes]:
-    parts = strings.split(path, '/')
-    return walked(parts, isAbs(path), len(parts))
-
-# How many parts two ways begin with that are the same, from the nth on.
-private fn alike(a: List[Bytes], b: List[Bytes], n: int) -> r: int:
-    decreases len(a) - n
-    require 0 <= n
-    ensure n <= r and (n > len(a) or r <= len(a)) and (n > len(b) or r <= len(b))
-    return alike(a, b, n + 1) if n < len(a) and n < len(b) and a[n] == b[n] else n
+# Where the last "." of the last part is.
+private fn dot(path: Bytes, n: int) -> r: Option[int]:
+    decreases n
+    ensure r is None or 0 <= r.value < n
+    require 0 <= n <= len(path)
+    if n <= 0 or path[n - 1] == '/':
+        return None
+    return Some(n - 1) if path[n - 1] == '.' else dot(path, n - 1)
 
 # The way from one place to another, as "../c" from "/a/b" to "/a/c". None if
 # the paths alone do not tell it, because only one of them begins at "/" or
@@ -131,6 +118,104 @@ law relLeadsThere(base: Bytes, path: Bytes, way: Bytes):
     require rel(base, path) == Some(way)
     ensure clean(base + "/" + way) == clean(path) or base == ""
 
-# A clean path has no bytes but those it came from, "/" and ".".
-law cleanKeepsBytes(path: Bytes):
-    ensure all(c in path or c == '/' or c == '.' for c in clean(path))
+# The parts of the shortest way to a place.
+private fn placeOf(path: Bytes) -> List[Bytes]:
+    parts = strings.split(path, '/')
+    return walked(parts, isAbs(path), len(parts))
+
+# How many parts two ways begin with that are the same, from the nth on.
+private fn alike(a: List[Bytes], b: List[Bytes], n: int) -> r: int:
+    decreases len(a) - n
+    require 0 <= n
+    ensure n <= r and (n > len(a) or r <= len(a)) and (n > len(b) or r <= len(b))
+    return alike(a, b, n + 1) if n < len(a) and n < len(b) and a[n] == b[n] else n
+
+fn isPattern(s: Bytes) -> bool:
+    return partsFrom(s, 0) is Some
+
+private fn partsFrom(s: Bytes, i: int) -> Option[List[Part]]:
+    decreases len(s) - i
+    require 0 <= i
+    if i >= len(s):
+        return Some([])
+    if s[i] == '[':
+        others = i + 1 < len(s) and s[i + 1] == '^'
+        spans = spansFrom(s, i + 2 if others else i + 1, [])
+        if spans is None:
+            return None
+        rest = partsFrom(s, spans.value.end)
+        return None if rest is None else Some([OneOf(spans.value.spans, others)] + rest.value)
+    if s[i] == '\\' and i + 1 >= len(s):
+        return None
+    if s[i] == '\\':
+        rest = partsFrom(s, i + 2)
+        return None if rest is None else Some([Exactly(s[i + 1])] + rest.value)
+    rest = partsFrom(s, i + 1)
+    part = Any if s[i] == '*' else One if s[i] == '?' else Exactly(s[i])
+    return None if rest is None else Some([part] + rest.value)
+
+private fn spansFrom(s: Bytes, i: int, done: List[Span]) -> r: Option[Spans]:
+    decreases len(s) - i
+    require 0 <= i
+    ensure r is None or i < r.value.end <= len(s)
+    if i < len(s) and s[i] == ']' and len(done) > 0:
+        return Some(Spans(done, i + 1))
+    first = member(s, i)
+    if first is None:
+        return None
+    at = i + first.value.size
+    if at >= len(s) or s[at] != '-':
+        return spansFrom(s, at, done + [Span(first.value.value, first.value.value)])
+    last = member(s, at + 1)
+    if last is None:
+        return None
+    return spansFrom(
+        s, at + 1 + last.value.size, done + [Span(first.value.value, last.value.value)]
+    )
+
+# The character at i within brackets, and how many bytes it takes.
+private fn member(s: Bytes, i: int) -> Option[utf8.Char]:
+    require 0 <= i
+    if i >= len(s) or s[i] == '-' or s[i] == ']':
+        return None
+    at = i + 1 if s[i] == '\\' else i
+    if at >= len(s):
+        return None
+    c = utf8.charAt(s, at)
+    return None
+        if c == utf8.Char(utf8.replacement, 1)
+        else Some(utf8.Char(c.value, at + c.size - i))
+
+# Whether the pattern stands for the whole name.
+fn matches(pattern: Bytes, name: Bytes) -> bool:
+    require isPattern(pattern)
+    return fits(partsFrom(pattern, 0).value, 0, name, 0)
+
+# Whether the parts from k on are the name from i on.
+private fn fits(parts: List[Part], k: int, name: Bytes, i: int) -> bool:
+    decreases len(parts) - k, len(name) - i
+    require 0 <= k and 0 <= i
+    if k >= len(parts):
+        return i >= len(name)
+    if parts[k] is Any:
+        return fits(parts, k + 1, name, i)
+            or i < len(name) and name[i] != '/' and fits(parts, k, name, i + 1)
+    n = taken(parts[k], name, i)
+    return n > 0 and fits(parts, k + 1, name, i + n)
+
+# How much of the name at i a part that is not Any takes, or 0 if it does not fit.
+private fn taken(p: Part, name: Bytes, i: int) -> n: int:
+    require 0 <= i
+    ensure 0 <= n
+    if i >= len(name):
+        return 0
+    c = utf8.charAt(name, i)
+    match p:
+        case Any:
+            return 0
+        case One:
+            return 0 if name[i] == '/' else c.size
+        case Exactly(byte):
+            return 1 if name[i] == byte else 0
+        case OneOf(spans, others):
+            return c.size if any(s.first <= c.value <= s.last for s in spans) != others else 0

@@ -232,6 +232,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.owned()
 	c.sortDefs()
 	c.sortFns()
+	c.steadies()
 	borrows(c.prog, c.calls)
 	return c.prog, "", nil
 }
@@ -339,6 +340,13 @@ func (c *checker) declareAll(m *module) {
 			}})
 		}
 	}
+	for _, s := range m.specs {
+		if s.steady {
+			d := &core.Def{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name, Steady: true}
+			d.Checks = where(s.Requires, s.Checks, 0)
+			define(&defDecl{decl: s.decl, Def: d})
+		}
+	}
 	for _, f := range m.fns {
 		n := m.full(f.Name)
 		if c.fns[n] != nil {
@@ -388,7 +396,7 @@ func (c *checker) checkAll(m *module) {
 		}
 	}
 	for _, s := range m.specs {
-		if s.Returns != nil {
+		if s.Returns != nil || s.steady {
 			c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
 		}
 		if !s.plain {
@@ -460,7 +468,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	if d := c.prog.Def(name); d != nil {
 		return d
 	}
-	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
+	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, Steady: t.Steady, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
 	if t.lazy && d.Instance {
 		c.def(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
@@ -509,7 +517,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	if s := c.prog.Spec(name); s != nil {
 		return s
 	}
-	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
+	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law, Steady: t.steady}
 	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{t.mod, nil}))
 	c.prog.Specs = append(c.prog.Specs, s)
 	c.in(t.decl.context(args), func() {

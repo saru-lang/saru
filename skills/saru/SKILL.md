@@ -111,7 +111,7 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
 - Numbers may be written as `0xff`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
-- A function that says its answer can be used by its name in other promises and in proofs, for every input. One that judges cannot, because it has no single value.
+- A function that says its answer can be used by its name in other promises and in proofs, for every input. One that judges, which has only `ensure`, cannot, because it may have more than one answer. With `pure` ahead, as in `pure fn toLower(c: int) -> int:`, it says that it gives one, which depends on nothing but its parameters. These are numbers and truths. Of its results the others know what `ensure` says, for parameters that fit in 64 bits.
 - `require` says for which inputs the code has to work. An `ensure` ahead of the first `require` holds for all inputs, and one after it only for those.
 
 A function that says its answer needs an `impl` if there is a faster way than the one it is written in, such as a loop in place of recursion. The compiler says when it cannot turn the promise itself into code.

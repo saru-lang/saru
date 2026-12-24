@@ -1,0 +1,107 @@
+# Text for mail, where lines are short and have only ASCII, after RFC 2045. Most
+# characters stand for themselves, and others are written as "=" and two digits,
+# as in "caf=C3=A9". "=" at the end of a line says that the line goes on.
+
+use std.encoding.hex
+use std.strings
+
+private const width = 75  # of a line without the "=" at its end
+
+# What is written for the first bytes of a line, and how much of that stands
+# in the line of the text that is not full yet.
+private type Row(out: Bytes, used: int)
+
+# Text keeps its lines, which all end with "\r\n" then. In binary data the ends
+# of lines are bytes like others.
+fn write(data: Bytes, binary: bool) -> Bytes:
+    require all(0 <= b < 256 for b in data)
+    return written(data) if binary else writtenFrom(data, 0, "")
+
+private fn written(line: Bytes) -> Bytes:
+    return row(line, len(line)).out
+
+private fn row(line: Bytes, n: int) -> Row:
+    decreases n
+    if n <= 0:
+        return Row("", 0)
+    before = row(line, n - 1)
+    c = cell(line, n - 1)
+    if before.used + len(c) > width:
+        return Row(before.out + "=\r\n" + c, len(c))
+    return Row(before.out + c, before.used + len(c))
+
+# How the byte at i is written. Nobody would see a space at the end of a line.
+private fn cell(line: Bytes, i: int) -> Bytes:
+    require 0 <= i < len(line)
+    c = line[i]
+    if '!' <= c <= '~' and c != '=' or (c == ' ' or c == '\t') and i < len(line) - 1:
+        return [c]
+    return ['=', capital(c // 16 % 16), capital(c % 16)]
+
+private fn capital(n: int) -> int:
+    return '0' + n if n < 10 else 'A' + n - 10
+
+# What is written from i on, where line has what came before on the same line.
+private fn writtenFrom(s: Bytes, i: int, line: Bytes) -> Bytes:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return written(line)
+    n = lineEnd(s, i)
+    if n > 0:
+        return written(line) + "\r\n" + writtenFrom(s, i + n, "")
+    return writtenFrom(s, i + 1, line + [s[i]])
+
+# How many bytes at i are the end of a line, which may be "\r\n", "\n" or "\r".
+private fn lineEnd(s: Bytes, i: int) -> int:
+    require 0 <= i < len(s)
+    return 2 if s[i:i + 2] == "\r\n" else 1 if s[i] == '\n' or s[i] == '\r' else 0
+
+# None if a "=" is not where it may be, or a character that cannot be printed.
+fn read(s: Bytes) -> Option[Bytes]:
+    lines = strings.splitAfter(s, '\n')
+    return linesRead(lines, len(lines))
+
+law comesBack(data: Bytes):
+    require all(0 <= b < 256 for b in data)
+    ensure read(write(data, true)) == Some(data)
+
+private fn linesRead(lines: List[Bytes], n: int) -> Option[Bytes]:
+    decreases n
+    if n <= 0:
+        return Some("")
+    before = linesRead(lines, n - 1)
+    last = lineRead(lines[n - 1])
+    return None if before is None or last is None else Some(before.value + last.value)
+
+# A line with its end. Spaces ahead of the end are no part of it.
+private fn lineRead(line: Bytes) -> Option[Bytes]:
+    bare = strings.trimRight(line, " \t\r\n")
+    end = strings.trimLeft(line[len(bare):], " \t")
+    if len(bare) == 0 or bare[len(bare) - 1] != '=':
+        ends = "\r\n"
+            if strings.hasSuffix(line, "\r\n")
+            else "\n"
+            if strings.hasSuffix(line, "\n")
+            else ""
+        return bytesFrom(bare + ends, 0)
+    if end != "\n" and end != "\r\n" and (end != "" or len(bare) == 1):
+        return None
+    return bytesFrom(bare[:len(bare) - 1], 0)
+
+# The bytes from i on. A "=" that no two digits follow stands for itself.
+private fn bytesFrom(s: Bytes, i: int) -> Option[Bytes]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return Some("")
+    c = s[i]
+    if c < ' ' and c != '\t' and c != '\r' and c != '\n' or c == 127:
+        return None
+    if c == '=' and (i + 1 >= len(s) or s[i + 1] == '\r' or s[i + 1] == '\n'):
+        return None
+    if c == '=' and i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some:
+        rest = bytesFrom(s, i + 3)
+        return None
+            if rest is None
+            else Some([hex.value(s[i + 1]).value * 16 + hex.value(s[i + 2]).value] + rest.value)
+    rest = bytesFrom(s, i + 1)
+    return None if rest is None else Some([c] + rest.value)

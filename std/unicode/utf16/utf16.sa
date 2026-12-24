@@ -1,0 +1,89 @@
+use std.unicode.utf8
+
+impl isSurrogate(unit: int) -> bool:
+    return 0xd800 <= unit and unit < 0xe000
+
+impl encode(cs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    out.reserve(len(cs))
+    for i in range(len(cs)):
+        invariant out == unitsFirst(cs, i)
+        c = cs[i]
+        proof:
+            assert unitsFirst(cs, i + 1) == unitsFirst(cs, i) + units(c)
+        if not utf8.isChar(c):
+            out.push(utf8.replacement)
+        elif c < 0x10000:
+            out.push(c)
+        else:
+            out.push(0xd800 + (c - 0x10000) // 1024)
+            out.push(0xdc00 + (c - 0x10000) % 1024)
+    return out
+
+impl decode(us: List[int]) -> List[int]:
+    mut out: List[int] = []
+    proof:
+        mut done: List[int] = []
+    mut i = 0
+    while i < len(us):
+        invariant 0 <= i <= len(us)
+        invariant done + charsFrom(us, i) == charsFrom(us, 0)
+        invariant out == done
+        decreases len(us) - i
+        u = us[i]
+        mut c = u
+        mut size = 1
+        mut low = 0
+        if i + 1 < len(us):
+            low = us[i + 1]
+        if i + 1 < len(us) and 0xd800 <= u and u < 0xdc00 and 0xdc00 <= low and low < 0xe000:
+            c = 0x10000 + (u - 0xd800) * 1024 + low - 0xdc00
+            size = 2
+        elif not utf8.isChar(u):
+            c = utf8.replacement
+        proof:
+            assert charsFrom(us, i) == [c] + charsFrom(us, i + size)
+            done = done + [c]
+        out.push(c)
+        i += size
+    return out
+
+proof comesBack(cs: List[int]):
+    comesBackFrom(cs, len(cs))
+
+proof comesBackFrom(cs: List[int], n: int):
+    require 0 <= n <= len(cs) and all(utf8.isChar(c) for c in cs[:n])
+    ensure charsFrom(unitsFirst(cs, n), 0) == cs[:n]
+    decreases n
+    if n > 0:
+        unitsPrepend(cs, n)
+        charsFromUnits(cs[0], unitsFirst(cs[1:], n - 1))
+        comesBackFrom(cs[1:], n - 1)
+
+proof unitsPrepend(cs: List[int], n: int):
+    require 1 <= n <= len(cs)
+    ensure unitsFirst(cs, n) == units(cs[0]) + unitsFirst(cs[1:], n - 1)
+    decreases n
+    if n > 1:
+        unitsPrepend(cs, n - 1)
+
+proof charsFromUnits(c: int, rest: List[int]):
+    require utf8.isChar(c)
+    ensure charsFrom(units(c) + rest, 0) == [c] + charsFrom(rest, 0)
+    s = units(c) + rest
+    charsFromShift(units(c), rest, 0)
+    if c < 0x10000:
+        assert s[0] == c
+    else:
+        assert s[0] == 0xd800 + (c - 0x10000) // 1024 and s[1] == 0xdc00 + (c - 0x10000) % 1024
+
+proof charsFromShift(a: List[int], b: List[int], j: int):
+    require 0 <= j <= len(b)
+    ensure charsFrom(a + b, len(a) + j) == charsFrom(b, j)
+    decreases len(b) - j
+    if j < len(b):
+        assert (a + b)[len(a) + j] == b[j]
+        if j + 1 < len(b):
+            assert (a + b)[len(a) + j + 1] == b[j + 1]
+            charsFromShift(a, b, j + 2)
+        charsFromShift(a, b, j + 1)
