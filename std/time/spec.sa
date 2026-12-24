@@ -158,8 +158,222 @@ fn formatHttp(m: Moment) -> Bytes:
     require isMoment(m) and m.offset == 0
     return nameOf("SunMonTueWedThuFriSat", (dayNumber(m.date) + 4) % 7) + ", " + padded(m.date.day, 2) + " " + nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1) + " " + padded(m.date.year, 4) + " " + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + " GMT"
 
+# Dates further on
+
+# The date so many years, months and days later. The 31st of a month that has
+# none becomes the 1st of the next one, and so on.
+fn addDate(d: Date, years: int, months: int, days: int) -> Date:
+    require isDate(d) and isDate(monthAt(d, years, months))
+    require firstDay <= dayNumber(monthAt(d, years, months)) + d.day - 1 + days <= lastDay
+    first = monthAt(d, years, months)
+    ensure isDate(result) and dayNumber(result) == dayNumber(first) + d.day - 1 + days
+
+# The first day of the month that is so many years and months later.
+fn monthAt(d: Date, years: int, months: int) -> Date:
+    n = (d.year + years) * 12 + d.month - 1 + months
+    return Date(n // 12, n % 12 + 1, 1)
+
+# A week of ISO 8601. It begins with a Monday and belongs to the year that has
+# its Thursday, whose weeks are counted from 1.
+type Week(year: int, number: int)
+
+fn isoWeek(d: Date) -> Week:
+    require isDate(d) and 1 < d.year < 9999
+    thursday = dayNumber(d) - (dayNumber(d) + 3) % 7 + 3
+    ensure d.year - 1 <= result.year <= d.year + 1 and 1 <= result.number <= 53
+    ensure thursday < dayNumber(Date(result.year + 1, 1, 1))
+    ensure 0 <= thursday - dayNumber(Date(result.year, 1, 1)) - 7 * (result.number - 1) < 7
+
+fn monthName(month: int) -> Bytes:
+    require 1 <= month <= 12
+    names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    return names[month - 1]
+
+# 0 is Sunday, as weekday gives it.
+fn weekdayName(day: int) -> Bytes:
+    require 0 <= day < 7
+    names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    return names[day]
+
+# Any form of text for a moment. A layout shows how Monday, January 2, 2006 at
+# 15:04:05 and an offset of -07:00 would look, as in "Mon Jan 2 15:04 2006". What
+# is none of these pieces stands for itself.
+
+# The piece of the layout that begins at i, or one byte that is none.
+private fn pieceAt(layout: Bytes, i: int) -> piece: Bytes:
+    require 0 <= i < len(layout)
+    ensure isAt(layout, i, piece)
+    return longest(layout, i, [layout[i]], len(pieces()))
+
+private fn isAt(layout: Bytes, i: int, piece: Bytes) -> bool:
+    return 0 <= i and len(piece) > 0 and layout[i:i + len(piece)] == piece
+
+# The longest of the first n pieces that stands at i, or best.
+private fn longest(layout: Bytes, i: int, best: Bytes, n: int) -> piece: Bytes:
+    decreases n
+    ensure not isAt(layout, i, best) or isAt(layout, i, piece)
+    if n <= 0:
+        return best
+    p = pieces()[n - 1]
+    return longest(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
+
+private fn pieces() -> List[Bytes]:
+    return ["2006", "06", "January", "Jan", "01", "1", "02", "_2", "2", "002", "Monday", "Mon", "15", "03", "3", "04", "4", "05", "5", ".000", "PM", "pm", "Z07:00", "-07:00", "-0700"]
+
+private fn shown(m: Moment, piece: Bytes) -> Bytes:
+    require isMoment(m)
+    hour = (m.hour + 11) % 12 + 1
+    size = -m.offset if m.offset < 0 else m.offset
+    sign = "-" if m.offset < 0 else "+"
+    if piece == "2006":
+        return padded(m.date.year, 4)
+    if piece == "06":
+        return padded(m.date.year % 100, 2)
+    if piece == "January":
+        return monthName(m.date.month)
+    if piece == "Jan":
+        return monthName(m.date.month)[:3]
+    if piece == "01":
+        return padded(m.date.month, 2)
+    if piece == "1":
+        return strconv.intText(m.date.month)
+    if piece == "02":
+        return padded(m.date.day, 2)
+    if piece == "_2":
+        return (" " if m.date.day < 10 else "") + strconv.intText(m.date.day)
+    if piece == "2":
+        return strconv.intText(m.date.day)
+    if piece == "002":
+        return padded(yearDay(m.date), 3)
+    if piece == "Monday":
+        return weekdayName((dayNumber(m.date) + 4) % 7)
+    if piece == "Mon":
+        return weekdayName((dayNumber(m.date) + 4) % 7)[:3]
+    if piece == "15":
+        return padded(m.hour, 2)
+    if piece == "03":
+        return padded(hour, 2)
+    if piece == "3":
+        return strconv.intText(hour)
+    if piece == "04":
+        return padded(m.minute, 2)
+    if piece == "4":
+        return strconv.intText(m.minute)
+    if piece == "05":
+        return padded(m.second, 2)
+    if piece == "5":
+        return strconv.intText(m.second)
+    if piece == ".000":
+        return "." + padded(m.ms, 3)
+    if piece == "PM":
+        return "PM" if m.hour >= 12 else "AM"
+    if piece == "pm":
+        return "pm" if m.hour >= 12 else "am"
+    if piece == "Z07:00":
+        return offsetText(m.offset)
+    if piece == "-07:00":
+        return sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
+    if piece == "-0700":
+        return sign + padded(size // 60, 2) + padded(size % 60, 2)
+    return piece
+
+private fn formatFrom(m: Moment, layout: Bytes, i: int) -> Bytes:
+    decreases len(layout) - i
+    require isMoment(m)
+    if i < 0 or i >= len(layout):
+        return ""
+    piece = pieceAt(layout, i)
+    return shown(m, piece) + formatFrom(m, layout, i + len(piece))
+
+fn format(m: Moment, layout: Bytes) -> Bytes:
+    require isMoment(m)
+    return formatFrom(m, layout, 0)
+
+# The moment that s shows in this layout. What the layout leaves out is that of
+# the start of the year 1970 in UTC. The result is None if no moment looks so.
+fn parse(s: Bytes, layout: Bytes) -> Option[Moment]:
+    ensure result is None or isMoment(result.value) and format(result.value, layout) == s
+
+# Lengths of time, in milliseconds
+
+const second = 1000
+const minute = 60000
+const hour = 3600000
+
+# As in "1h15m30.918s", "2m0s", "1.5s", "250ms" and "0s".
+fn formatDuration(ms: int) -> Bytes:
+    if ms < 0:
+        return "-" + lengthText(-ms)
+    return lengthText(ms)
+
+private fn lengthText(ms: int) -> Bytes:
+    if ms <= 0:
+        return "0s"
+    if ms < second:
+        return strconv.intText(ms) + "ms"
+    hours = strconv.intText(ms // hour) + "h" if ms >= hour else ""
+    minutes = strconv.intText(ms % hour // minute) + "m" if ms >= minute else ""
+    return hours + minutes + strconv.intText(ms % minute // second) + partText(ms % second) + "s"
+
+# What follows the seconds, without zeros at its end.
+private fn partText(ms: int) -> Bytes:
+    if ms % 1000 == 0:
+        return ""
+    if ms % 100 == 0:
+        return "." + padded(ms // 100, 1)
+    return "." + (padded(ms // 10, 2) if ms % 10 == 0 else padded(ms, 3))
+
+# Reads what formatDuration writes, and any other row of numbers with the units
+# h, m, s and ms, such as "90m" and "-1.5h". What is less than a millisecond is
+# left out.
+fn parseDuration(s: Bytes) -> Option[int]:
+    ensure result is None or -endOfTime <= result.value <= endOfTime
+
+# Places and their clocks
+
+# A place where clocks change at certain moments, and what they show from each on.
+type Zone(name: Bytes, changes: List[Change])
+
+# offset is in minutes ahead of UTC, and short is what people there call that,
+# such as "CEST".
+type Change(at: int, offset: int, short: Bytes):
+    invariant -1440 < self.offset < 1440
+
+fn utc() -> Zone:
+    ensure result == Zone("UTC", [])
+
+# The zone of a name such as "Europe/Berlin", from the data of the system.
+fn zone(name: Bytes) -> Result[Zone, errors.Problem]:
+    ensure result is Err or result.value.name == name and isInOrder(result.value)
+    ensure result is Ok or errors.possible(result.why)
+
+# That of this computer.
+fn local() -> Zone:
+    ensure isInOrder(result)
+
+fn isInOrder(z: Zone) -> bool:
+    return all(z.changes[i - 1].at < z.changes[i].at for i in range(1, len(z.changes)))
+
+# What the clocks of the zone show at a time: the last change that is not after
+# it. Before the first one, and without any, that is UTC.
+fn changeAt(z: Zone, t: int) -> Change:
+    require isInOrder(z)
+    return lastChange(z.changes, t, len(z.changes))
+
+private fn lastChange(changes: List[Change], t: int, n: int) -> Change:
+    decreases n
+    if n <= 0:
+        return Change(0, 0, "UTC")
+    return changes[n - 1] if changes[n - 1].at <= t else lastChange(changes, t, n - 1)
+
+# Milliseconds since 1970.
 fn now() -> int:
     ensure 0 <= result < endOfTime
+
+# Milliseconds on a clock that only measures how long something takes. It never
+# goes back, also when somebody sets the time.
+fn ticks() -> int:
+    ensure 0 <= result
 
 fn sleep(ms: int) -> Result[Nothing, errors.Problem]:
     require 0 <= ms
