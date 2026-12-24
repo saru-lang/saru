@@ -345,7 +345,62 @@ func (c *checker) stands(t *core.Type) *core.Type {
 		}
 		return d.Model.Type
 	}
+	if c.carries(t) {
+		return c.prog.Type(t.Name).Model.Type
+	}
 	return t.Logic()
+}
+
+// carries says whether t is a type such as Option that holds a value which stands
+// for one of another type. Then a value of t stands for one that holds what the
+// value in it stands for, and Model says so.
+func (c *checker) carries(t *core.Type) bool {
+	m := c.made[t.Name]
+	if t.Kind != core.Named || m.of == nil || len(m.args) == 0 || m.of.nameless || m.of.machine == nil || m.of.machine.Model != nil {
+		return false
+	}
+	d := c.prog.Type(t.Name)
+	if d.Model != nil {
+		return true
+	}
+	if d.Machine == nil || d.Opaque || d.Mixed {
+		return false
+	}
+	args := make([]*core.Type, len(m.args))
+	changed := false
+	for i, a := range m.args {
+		args[i] = c.stands(a)
+		changed = changed || !core.Same(args[i], a.Logic())
+	}
+	if !changed {
+		return false
+	}
+	to := c.instance(d.Pos, m.of, args, false)
+	into := c.prog.Type(to.Name)
+	self := node(core.Var, d.Pos)
+	self.Name, self.Type = "self", t.Logic()
+	out := node(core.Case, d.Pos, self)
+	out.Type = to
+	for i, v := range d.Logic {
+		arm := &core.Arm{Pos: d.Pos, Name: v.Name, Variant: i}
+		whole := node(core.Make, d.Pos)
+		whole.Name, whole.Variant, whole.Type = into.Logic[i].Name, i, to
+		for k, f := range v.Fields {
+			part := node(core.Var, d.Pos)
+			part.Name, part.Type = f.Name, f.Type
+			if want := into.Logic[i].Fields[k].Type; !core.Same(f.Type, want) {
+				if !core.Same(c.stands(f.Type), want) {
+					return false // a list of them, or the type itself again
+				}
+				part = c.abstract(part)
+			}
+			arm.Binds, whole.Args = append(arm.Binds, f.Name), append(whole.Args, part)
+		}
+		arm.Result = whole
+		out.Arms = append(out.Arms, arm)
+	}
+	d.Model = out
+	return true
 }
 
 // modelNow checks the model of a struct ahead of its turn, because a signature

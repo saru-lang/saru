@@ -14,7 +14,7 @@ func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
 	if x := c.given(e, want, false); x != nil {
 		return x
 	}
-	if want == nil || !core.Same(e.Type, want) {
+	if want == nil && !c.carries(e.Type) || want != nil && !core.Same(e.Type, want) {
 		e = c.abstract(e)
 	}
 	if want != nil && !core.Same(e.Type, want) {
@@ -149,6 +149,11 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		sub(0, nil)
 		c.comparable(e)
+		if c.carries(e.Args[0].Type) {
+			if t, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && !core.Same(t, e.Args[0].Type) {
+				e.Args[0] = c.abstract(e.Args[0])
+			}
+		}
 		sub(1, e.Args[0].Type)
 		e.Type = boolean
 	case core.And, core.Or:
@@ -225,6 +230,10 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		arity(e, 1)
 		e.Args[0] = c.raw(e.Args[0])
 		m := c.made[e.Args[0].Type.Name].of
+		if e.Kind == core.Model && c.carries(e.Args[0].Type) {
+			e.Type = c.stands(e.Args[0].Type)
+			break
+		}
 		if m == nil || m.machine == nil {
 			core.Fail(e.Pos, "type", "%s is no struct", e.Args[0].Type)
 		}
