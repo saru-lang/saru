@@ -139,9 +139,13 @@ var direct = map[string]bool{
 	"self": true, "room": true, "end": true, "pause": true,
 }
 
-// instruct gives the code of a function of the machine, unless that is a part
-// of the runtime.
+// instruct gives the code of a function that the processor has instructions for,
+// unless that is a part of the runtime.
 func (l *lowering) instruct(f *core.Fn, in [][]*Value) ([]*Value, bool) {
+	if f.Module == "std/math/bits" {
+		v := l.bits(f.Name[strings.LastIndexByte(f.Name, '.')+1:], in)
+		return []*Value{v}, v != nil
+	}
 	name, ok := strings.CutPrefix(f.Name, machine)
 	if !ok {
 		return nil, false
@@ -172,6 +176,39 @@ func (l *lowering) instruct(f *core.Fn, in [][]*Value) ([]*Value, bool) {
 		return nil, true
 	}
 	return []*Value{v}, true
+}
+
+// bits gives what a function of std.math.bits does, if the processor has an
+// instruction for it. The module says the same in the language.
+func (l *lowering) bits(name string, in [][]*Value) *Value {
+	x := in[0][0]
+	rev := func(size int) *Value {
+		v := l.emit(Rev, 0, x)
+		v.Size = size
+		return v
+	}
+	switch name {
+	case "len64":
+		return l.op(Sub, l.num(64), l.emit(Clear, 0, x))
+	case "leadingZeros64":
+		return l.emit(Clear, 0, x)
+	case "trailingZeros64":
+		return l.emit(Low, 0, x)
+	case "onesCount64":
+		return l.emit(Ones, 0, x)
+	case "reverse64":
+		return l.emit(Flip, 0, x)
+	case "reverseBytes16":
+		return rev(2)
+	case "reverseBytes32":
+		return rev(4)
+	case "reverseBytes64":
+		return rev(8)
+	case "rotateLeft64":
+		k := l.op(And, in[1][0], l.num(63))
+		return l.op(Or, l.op(Shl, x, k), l.op(Shr, x, l.op(And, l.op(Sub, l.num(64), k), l.num(63))))
+	}
+	return nil
 }
 
 // scheduler calls a function of the scheduler.

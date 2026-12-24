@@ -117,7 +117,7 @@ func (c *compiler) Beside(v *ir.Value) []*ir.Value {
 	switch v.Op {
 	case ir.Add, ir.Mul, ir.And, ir.Or, ir.Xor, ir.MulAdd:
 		return v.Args[:2]
-	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Plain:
+	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Flip, ir.Plain:
 		return v.Args[:1]
 	case ir.Select:
 		return v.Args[1:]

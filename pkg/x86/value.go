@@ -178,6 +178,27 @@ func (c *compiler) Value(v *ir.Value) {
 		})
 	case ir.Low:
 		c.out(v, func(d hw) { c.op(wide|pF3, 0x0FBC, d, c.operand(v.Args[0], d)) }) // tzcnt
+	case ir.Clear:
+		c.out(v, func(d hw) { c.op(wide|pF3, 0x0FBD, d, c.operand(v.Args[0], d)) }) // lzcnt
+	case ir.Ones:
+		c.out(v, func(d hw) { c.op(wide|pF3, 0x0FB8, d, c.operand(v.Args[0], d)) }) // popcnt
+	case ir.Flip:
+		c.out(v, func(d hw) {
+			c.move(d, c.operand(v.Args[0], d))
+			c.swap(wide, d)
+			for _, half := range []struct {
+				by   byte
+				mask uint64
+			}{{4, 0x0F0F0F0F0F0F0F0F}, {2, 0x3333333333333333}, {1, 0x5555555555555555}} {
+				c.load(r11, half.mask)
+				c.op(wide, 0x8B, rcx, in(d))
+				c.op(wide, 0xC1, 5, in(rcx), half.by)
+				c.op(wide, and, rcx, in(r11))
+				c.op(wide, and, d, in(r11))
+				c.op(wide, 0xC1, 4, in(d), half.by)
+				c.op(wide, or, d, in(rcx))
+			}
+		})
 	case ir.AddShl:
 		c.out(v, func(d hw) {
 			if v.Imm <= 3 {

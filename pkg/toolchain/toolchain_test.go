@@ -1552,6 +1552,47 @@ impl rows(xs: List[int]) -> List[int]:
     return numbers
 `
 
+// counted calls what the processor has instructions for, on words of every
+// length. The interpreter runs the code of the library in their place.
+const counted = `use std.math.bits
+
+fn put(mut out: List[int], x: u64):
+    ensure true
+    out.push(x >> 32)
+    out.push(x % 4294967296)
+
+fn note(mut out: List[int], x: u64, k: int):
+    ensure true
+    put(mut out, bits.len64(x))
+    put(mut out, bits.leadingZeros64(x))
+    put(mut out, bits.leadingZeros8(x % 256))
+    put(mut out, bits.trailingZeros64(x))
+    put(mut out, bits.trailingZeros16(x % 65536))
+    put(mut out, bits.onesCount64(x))
+    put(mut out, bits.reverse64(x))
+    put(mut out, bits.reverse8(x % 256))
+    put(mut out, bits.reverseBytes16(x % 65536))
+    put(mut out, bits.reverseBytes32(x % 4294967296))
+    put(mut out, bits.reverseBytes64(x))
+    put(mut out, bits.rotateLeft64(x, k))
+    put(mut out, bits.rotateLeft64(x, 13))
+    put(mut out, bits.rotateLeft64(x, 64))
+    put(mut out, bits.rotateLeft32(x % 4294967296, k))
+
+impl counted(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    note(mut out, 0, 0)
+    note(mut out, 0xffffffffffffffff, -1)
+    for i in range(len(xs)):
+        x = xs[i]
+        word: u64 = x if x >= 0 else -(x + 1)
+        note(mut out, word, x)
+        for places in range(1, 5):
+            note(mut out, (word << 13 * places) % 0x10000000000000000 ^ word, -places)
+            note(mut out, word >> 15 * places, places * 17)
+    return out
+`
+
 func TestMachineCodeAgreesWithInterpreter(t *testing.T) {
 	target := tested(t)
 	files := map[string]string{
@@ -1639,6 +1680,10 @@ impl kept(n: int, step: int) -> List[int]:
     ensure len(out) >= 0
 `
 	files["rows.sa"] = rows
+	files["spec.sa"] += `fn counted(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["counted.sa"] = counted
 	sources := []map[string]string{files}
 	for _, p := range samples {
 		sources = append(sources, load(t, p))

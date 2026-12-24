@@ -73,7 +73,10 @@ const (
 	Decimal // the number that Args[0] bytes at Args[1] give if each counts ten times the next; at most 16
 	Repunit // the number written as Args[0] ones, of which there are at most 16
 	Mask    // which of the next 64 rounds of Lane, or Args[0] if there are fewer, are true
-	Low     // the place of the lowest bit that is set
+	Low     // the place of the lowest bit that is set, 64 if there is none
+	Clear   // how many bits are not set above the highest that is
+	Ones    // how many bits are set
+	Flip    // the bits in the opposite order
 	Udiv    // of any words, taken as numbers without a sign
 	Umod
 	Start   // the state of memory when the function starts
@@ -98,7 +101,7 @@ const (
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
 	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
-	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "udiv", "umod", "start", "machine",
+	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "clear", "ones", "flip", "udiv", "umod", "start", "machine",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain"}
 
 // Place is a statement of a function in the program text.

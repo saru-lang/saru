@@ -89,6 +89,7 @@ var encodings = []struct {
 	{"tzcnt edi, ecx", func(a *asm) { a.op(pF3, 0x0FBC, rdi, in(rcx)) }},
 	{"tzcnt r8, r9", func(a *asm) { a.op(wide|pF3, 0x0FBC, r8, in(r9)) }},
 	{"lzcnt rdx, rdx", func(a *asm) { a.op(wide|pF3, 0x0FBD, rdx, in(rdx)) }},
+	{"popcnt r8, rdi", func(a *asm) { a.op(wide|pF3, 0x0FB8, r8, in(rdi)) }},
 	{"andn rax, r9, qword ptr [rsp]", func(a *asm) { a.vex(andNot, rax, r9, at(rsp, 0)) }},
 	{"bzhi rdi, rcx, rdi", func(a *asm) { a.vex(cutX, rdi, rdi, in(rcx)) }},
 	{"shlx r8, rdi, r11", func(a *asm) { a.vex(shlX, r8, r11, in(rdi)) }},

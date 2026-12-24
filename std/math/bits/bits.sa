@@ -238,6 +238,18 @@ proof lengthReaches(x: int):
     if x // 2 > 0:
         lengthReaches(x // 2)
 
+proof lengthPos(x: int):
+    require x > 0
+    ensure length(x) >= 1
+    pass
+
+proof lengthAtMost(x: int, n: int):
+    require n >= 0 and 0 <= x and x < two(n)
+    ensure length(x) <= n
+    decreases n
+    if n > 0 and x > 0:
+        lengthAtMost(x // 2, n - 1)
+
 proof len64Bounds(x: int):
     lengthAbove(x)
     if x > 0:
@@ -248,6 +260,42 @@ proof len64Bounds(x: int):
 
 impl leadingZeros64(x: u64) -> int:
     return 64 - len64(x)
+
+proof lengthFits(n: int):
+    if n > 0:
+        if n < 0x100:
+            lengthAtMost(n, 8)
+        if n < 0x10000:
+            lengthAtMost(n, 16)
+        if n < 0x100000000:
+            lengthAtMost(n, 32)
+        if n < 0x10000000000000000:
+            lengthAtMost(n, 64)
+
+proof leadingZeros64Bounds(x: int):
+    require 0 < x and x < word
+    ensure 0 <= leadingZeros64(x) and leadingZeros64(x) < 64
+    ensure two(63 - leadingZeros64(x)) <= x and x < two(64 - leadingZeros64(x))
+    len64Bounds(x)
+    lengthPos(x)
+    assert leadingZeros64(x) == 64 - length(x)
+    assert 63 - leadingZeros64(x) == length(x) - 1
+    assert 64 - leadingZeros64(x) == length(x)
+
+impl leadingZeros8(x: u64) -> int:
+    proof:
+        lengthAtMost(x, 8)
+    return leadingZeros64(x) - 56
+
+impl leadingZeros16(x: u64) -> int:
+    proof:
+        lengthAtMost(x, 16)
+    return leadingZeros64(x) - 48
+
+impl leadingZeros32(x: u64) -> int:
+    proof:
+        lengthAtMost(x, 32)
+    return leadingZeros64(x) - 32
 
 proof modHalf(x: int, k: int):
     require k > 0 and x >= 0
@@ -343,6 +391,34 @@ impl trailingZeros64(x: u64) -> int:
     trailStep(x, mut n, mut v, 1, 0x2)
     return n
 
+proof zerosAfterSame(x: int, m: int, n: int):
+    require 0 < x and x < two(m) and m <= n
+    ensure zerosAfter(x, n) == zerosAfter(x, m)
+    decreases m
+    if m > 0 and x % 2 != 1:
+        zerosAfterSame(x // 2, m - 1, n - 1)
+
+impl trailingZeros8(x: u64) -> int:
+    if x == 0:
+        return 8
+    proof:
+        zerosAfterSame(x, 8, 64)
+    return trailingZeros64(x)
+
+impl trailingZeros16(x: u64) -> int:
+    if x == 0:
+        return 16
+    proof:
+        zerosAfterSame(x, 16, 64)
+    return trailingZeros64(x)
+
+impl trailingZeros32(x: u64) -> int:
+    if x == 0:
+        return 32
+    proof:
+        zerosAfterSame(x, 32, 64)
+    return trailingZeros64(x)
+
 proof onesSplit(x: int, k: int, n: int):
     require 0 <= k and k <= n and x >= 0
     ensure ones(x, n) == ones(x % two(k), k) + ones(x // two(k), n - k)
@@ -406,6 +482,21 @@ proof reversedSplit(x: int, k: int, n: int):
     else:
         assert x % 1 == 0 and x // 1 == x
 
+proof reversedZero(n: int):
+    require n >= 0
+    ensure reversed(0, n) == 0
+    decreases n
+    if n > 0:
+        reversedZero(n - 1)
+
+proof reverse64Low(x: int, n: int):
+    require 0 <= n and n <= 64 and 0 <= x < two(n)
+    ensure reversed(x, 64) == reversed(x, n) * two(64 - n)
+    reversedZero(64 - n)
+    reversedSplit(x, n, 64)
+    divided(x, two(n), 0, x)
+    assert x % two(n) == x and x // two(n) == 0
+
 fn reverseTable() -> view List[u64]:
     ensure len(result) == 256
     ensure all(result[i] == reversed(i, 8) for i in range(256))
@@ -449,3 +540,579 @@ impl reverse64(x: u64) -> u64:
         out = out * 256 + t
         v = v // 256
     return out
+
+impl reverse8(x: u64) -> u64:
+    proof:
+        reverse64Low(x, 8)
+        divided(reversed(x, 8) * two(56), two(56), reversed(x, 8), 0)
+    return reverse64(x) // 72057594037927936
+
+impl reverse16(x: u64) -> u64:
+    proof:
+        reverse64Low(x, 16)
+        divided(reversed(x, 16) * two(48), two(48), reversed(x, 16), 0)
+    return reverse64(x) // 281474976710656
+
+impl reverse32(x: u64) -> u64:
+    proof:
+        reverse64Low(x, 32)
+        divided(reversed(x, 32) * two(32), two(32), reversed(x, 32), 0)
+    return reverse64(x) // 4294967296
+
+proof bytesReversedFits(x: int, n: int):
+    decreases n
+    if n > 0:
+        bytesReversedFits(x // 256, n - 1)
+        twoAdds(8, 8 * (n - 1))
+        assert bytesReversed(x, n) == x % 256 * two(8 * (n - 1)) + bytesReversed(x // 256, n - 1)
+
+proof bytesReversedStep(x: int, n: int):
+    require n > 0
+    ensure bytesReversed(x, n) == x % 256 * two(8 * (n - 1)) + bytesReversed(x // 256, n - 1)
+    pass
+
+proof bytesReversedZero(n: int):
+    require n >= 0
+    ensure bytesReversed(0, n) == 0
+    decreases n
+    if n > 0:
+        bytesReversedZero(n - 1)
+
+proof bytesReversedSplit(x: int, k: int, n: int):
+    require 0 <= k and k <= n and x >= 0
+    ensure bytesReversed(x, n) == bytesReversed(x % two(8 * k), k) * two(8 * (n - k))
+        + bytesReversed(x // two(8 * k), n - k)
+    decreases k
+    if k > 0:
+        h = two(8 * (k - 1))
+        b = x % 256
+        a = x // 256
+        twoAdds(8, 8 * (k - 1))
+        assert two(8 * k) == 256 * h
+        q = a // h
+        r = a % h
+        assert x == 256 * a + b
+        assert x == two(8 * k) * q + (256 * r + b)
+        assert 0 <= 256 * r + b < two(8 * k)
+        divided(x, two(8 * k), q, 256 * r + b)
+        bytesReversedSplit(a, k - 1, n - 1)
+        bytesReversedStep(x, n)
+        bytesReversedStep(256 * r + b, k)
+        assert (256 * r + b) % 256 == b
+        assert (256 * r + b) // 256 == r
+        assert bytesReversed(256 * r + b, k) == b * two(8 * (k - 1)) + bytesReversed(r, k - 1)
+        twoAdds(8 * (k - 1), 8 * (n - k))
+        assert 8 * (k - 1) + 8 * (n - k) == 8 * (n - 1)
+        assert bytesReversed(x, n) == b * two(8 * (n - 1)) + bytesReversed(a, n - 1)
+        assert bytesReversed(a, n - 1) == bytesReversed(r, k - 1) * two(8 * (n - k))
+            + bytesReversed(q, n - k)
+        assert bytesReversed(q, n - k) == bytesReversed(a // h, n - 1 - (k - 1))
+        assert n - 1 - (k - 1) == n - k
+
+proof bytesReversedLow(x: int, n: int):
+    require 0 <= n and n <= 8 and 0 <= x and x < two(8 * n)
+    ensure bytesReversed(x, 8) == bytesReversed(x, n) * two(8 * (8 - n))
+    bytesReversedZero(8 - n)
+    bytesReversedSplit(x, n, 8)
+    divided(x, two(8 * n), 0, x)
+    assert x % two(8 * n) == x and x // two(8 * n) == 0
+
+impl reverseBytes16(x: u64) -> u64:
+    proof:
+        bytesReversedFits(x, 2)
+        bytesReversedLow(x, 2)
+        divided(bytesReversed(x, 2) * two(48), two(48), bytesReversed(x, 2), 0)
+    return reverseBytes64(x) >> 48
+
+impl reverseBytes32(x: u64) -> u64:
+    proof:
+        bytesReversedFits(x, 4)
+        bytesReversedLow(x, 4)
+        divided(bytesReversed(x, 4) * two(32), two(32), bytesReversed(x, 4), 0)
+    return reverseBytes64(x) >> 32
+
+impl reverseBytes64(x: u64) -> u64:
+    mut out: u64 = 0
+    mut v = x
+    for i in range(8):
+        invariant out < two(8 * i)
+        invariant bytesReversed(x, 8) == out * two(8 * (8 - i)) + bytesReversed(v, 8 - i)
+        proof:
+            k = 8 - i
+            twoAdds(8, 8 * (k - 1))
+            bytesReversedStep(v, k)
+        b: u64 = v % 256
+        proof:
+            twoAdds(8 * i, 8)
+            assert b < 256
+            assert out * 256 + b < two(8 * (i + 1))
+        out = out * 256 + b
+        v = v // 256
+    proof:
+        assert bytesReversed(v, 0) == 0
+    return out
+
+proof turnedSame(x: int, a: int, b: int, n: int):
+    require a == b
+    ensure turned(x, a, n) == turned(x, b, n)
+    pass
+
+proof mulLess(a: int, b: int, m: int):
+    require m > 0 and a * m < b * m
+    ensure a < b
+    if a >= b:
+        assert a * m >= b * m
+
+proof mulNonneg(a: int, m: int):
+    require m > 0 and a * m >= 0
+    ensure a >= 0
+    if a < 0:
+        assert a * m < 0
+
+proof divLess(a: int, m: int, n: int):
+    require m > 0 and 0 <= a and a < m * n
+    ensure a // m < n
+    q = a // m
+    r = a % m
+    assert a == m * q + r and 0 <= r and r < m
+    if q >= n:
+        assert m * q >= m * n
+
+proof modBelow(a: int, m: int):
+    require 0 <= a and a < m
+    ensure a % m == a
+    pass
+
+proof modSame(a: int, m: int, n: int):
+    require m == n
+    ensure a % m == a % n
+    pass
+
+proof mulTwoMod(x: int, k: int, n: int):
+    require 0 <= x and 0 <= k and k < n
+    ensure x * two(k) % two(n) == x % two(n - k) * two(k)
+    h = two(n - k)
+    q = x // h
+    r = x % h
+    twoAdds(k, n - k)
+    assert r * two(k) < two(n)
+    divided(x * two(k), two(n), q, r * two(k))
+
+proof turnedForm(x: int, k: int, n: int):
+    require 0 <= x < two(n) and 0 <= k and k < n
+    ensure turned(x, k, n) == x % two(n - k) * two(k) + x // two(n - k)
+    mulTwoMod(x, k, n)
+
+proof turnedBound(x: int, k: int, n: int):
+    require 0 <= x < two(n) and 0 <= k and k < n
+    ensure 0 <= turned(x, k, n) and turned(x, k, n) < two(n)
+    h = two(n - k)
+    q = x // h
+    r = x % h
+    twoAdds(k, n - k)
+    assert q < two(k) and r < h
+    turnedForm(x, k, n)
+    assert turned(x, k, n) == r * two(k) + q
+    assert r * two(k) + q < two(n)
+
+proof turnedFits(x: int, k: int, n: int):
+    turnedBound(x, k, n)
+
+proof twoShift(n: int):
+    require n >= 0
+    ensure (1 << n) == two(n)
+    decreases n
+    if n > 0:
+        twoShift(n - 1)
+
+proof rotateShift(x: int, k: int, n: int):
+    require 0 <= x < two(n) and 0 <= k and k < n and n <= 64
+    ensure x * two(k) % two(n) + x // two(n - k) == turned(x, k, n)
+    mulTwoMod(x, k, n)
+    turnedForm(x, k, n)
+
+proof turnedBack(x: int, k: int, n: int):
+    require 0 <= x < two(n) and 0 < k and k < n
+    ensure turned(turned(x, k, n), n - k, n) == x
+    h = two(n - k)
+    H = x // h
+    L = x % h
+    twoAdds(k, n - k)
+    assert H < two(k)
+    turnedForm(x, k, n)
+    turnedBound(x, k, n)
+    y = turned(x, k, n)
+    assert y == L * two(k) + H
+    divided(y, two(k), L, H)
+    turnedForm(y, n - k, n)
+    divided(x, h, H, L)
+    assert y % two(k) == H and y // two(k) == L
+    assert turned(y, n - k, n) == H * two(n - k) + L
+    assert H * h + L == x
+
+proof rotatedBack(x: int, k: int):
+    a = k % 64
+    b = (-k) % 64
+    q = k // 64
+    assert 0 <= a and a < 64 and 0 <= b and b < 64
+    assert k == 64 * q + a
+    if a == 0:
+        divided(-k, 64, -q, 0)
+        assert b == 0
+        assert two(64) == word
+        assert x % two(64) == x and x // two(64) == 0
+        turnedForm(x, 0, 64)
+        turnedBound(x, 0, 64)
+        turnedForm(turned(x, 0, 64), 0, 64)
+        turnedSame(turned(x, 0, 64), 0, b, 64)
+    else:
+        divided(-k, 64, -q - 1, 64 - a)
+        assert b == 64 - a
+        turnedBound(x, a, 64)
+        turnedBack(x, a, 64)
+        turnedSame(turned(x, a, 64), 64 - a, b, 64)
+
+fn modSmall(k: int, n: int) -> int:
+    require n > 0 and n <= 64
+    ensure 0 <= result and result < n and result == k % n
+    if k >= 0:
+        return k % n
+    w = -(k + 1)
+    m = w % n
+    proof:
+        qw = w // n
+        assert w == n * qw + m
+        assert 0 <= m and m < n
+        assert k == n * (-qw - 1) + (n - 1 - m)
+        assert 0 <= n - 1 - m and n - 1 - m < n
+        divided(k, n, -qw - 1, n - 1 - m)
+    return n - 1 - m
+
+impl rotateLeft8(x: u64, k: int) -> u64:
+    r = modSmall(k, 8)
+    out = (x << r) % 256 + (x >> (8 - r))
+    proof:
+        twoShift(r)
+        twoShift(8 - r)
+        assert two(8) == 256
+        assert (x << r) == x * two(r)
+        assert (x >> (8 - r)) == x // two(8 - r)
+        modSame(x * two(r), 256, two(8))
+        rotateShift(x, r, 8)
+        turnedSame(x, r, k % 8, 8)
+        assert out == turned(x, k % 8, 8)
+    return out
+
+impl rotateLeft16(x: u64, k: int) -> u64:
+    r = modSmall(k, 16)
+    out = (x << r) % 65536 + (x >> (16 - r))
+    proof:
+        twoShift(r)
+        twoShift(16 - r)
+        assert two(16) == 65536
+        assert (x << r) == x * two(r)
+        assert (x >> (16 - r)) == x // two(16 - r)
+        modSame(x * two(r), 65536, two(16))
+        rotateShift(x, r, 16)
+        turnedSame(x, r, k % 16, 16)
+        assert out == turned(x, k % 16, 16)
+    return out
+
+impl rotateLeft32(x: u64, k: int) -> u64:
+    r = modSmall(k, 32)
+    out = (x << r) % 4294967296 + (x >> (32 - r))
+    proof:
+        twoShift(r)
+        twoShift(32 - r)
+        assert two(32) == 4294967296
+        assert (x << r) == x * two(r)
+        assert (x >> (32 - r)) == x // two(32 - r)
+        modSame(x * two(r), 4294967296, two(32))
+        rotateShift(x, r, 32)
+        turnedSame(x, r, k % 32, 32)
+        assert out == turned(x, k % 32, 32)
+    return out
+
+impl rotateLeft64(x: u64, k: int) -> u64:
+    r = modSmall(k, 64)
+    if r == 0:
+        proof:
+            assert k % 64 == 0
+            assert two(64) == word
+            assert x % word == x and x // word == 0
+            assert x % two(64) == x and x // two(64) == 0
+            turnedForm(x, 0, 64)
+        return x
+    out = ((x << r) % word + (x >> (64 - r))) % word
+    proof:
+        twoShift(r)
+        twoShift(64 - r)
+        assert two(64) == word
+        assert (x << r) == x * two(r)
+        assert (x >> (64 - r)) == x // two(64 - r)
+        modSame(x * two(r), word, two(64))
+        rotateShift(x, r, 64)
+        turnedBound(x, r, 64)
+        assert (x << r) % word + (x >> (64 - r)) == turned(x, r, 64)
+        modBelow(turned(x, r, 64), word)
+        turnedSame(x, r, k % 64, 64)
+        assert out == turned(x, k % 64, 64)
+    return out
+
+struct Sum:
+    low: u64
+    carry: u64
+
+impl add64(x: u64, y: u64, carry: u64) -> Sum:
+    sum = (x + y) % word
+    low = (sum + carry) % word
+    over: u64 = 1 if sum < x else 0
+    more: u64 = 1 if low < sum else 0
+    return Sum(low, over + more)
+
+struct Difference:
+    low: u64
+    borrow: u64
+
+impl sub64(x: u64, y: u64, borrow: u64) -> Difference:
+    rest = (x - y) % word
+    under: u64 = 1 if x < y else 0
+    more: u64 = 1 if rest < borrow else 0
+    return Difference((rest - borrow) % word, under + more)
+
+struct Product:
+    high: u64
+    low: u64
+
+impl mul64(x: u64, y: u64) -> Product:
+    low = (x * y) % word
+    high = x * y >> 64
+    return Product(high, low)
+
+struct Quotient:
+    quotient: u64
+    rest: u64
+
+impl div64(high: u64, low: u64, by: u64) -> Quotient:
+    if high == 0:
+        q = low // by
+        r = low % by
+        proof:
+            assert by > 0
+            assert low == by * q + r and 0 <= r and r < by
+            divided(low, by, q, r)
+        return Quotient(q, r)
+    proof:
+        assert 0 < by and by < word and 0 <= high and high < by
+        assert 0 <= low and low < word
+    s = leadingZeros64(by)
+    proof:
+        leadingZeros64Bounds(by)
+        twoShift(s)
+        assert 0 <= s and s < 64
+        assert two(64) == word
+        twoAdds(64 - s, s)
+        assert two(64 - s) * two(s) == two(64)
+        assert by < two(64 - s)
+        assert by * two(s) < two(64)
+        assert by * two(s) < word
+        twoAdds(63 - s, s)
+        assert two(63 - s) * two(s) == two(63)
+        assert two(63 - s) <= by
+        assert two(63) <= by * two(s)
+    y = (by << s) % word
+    proof:
+        assert (by << s) == by * two(s)
+        modBelow(by * two(s), word)
+        assert y == by * two(s)
+        assert two(63) <= y and y < word
+    yn1 = y // 4294967296
+    yn0 = y % 4294967296
+    proof:
+        assert y == yn1 * 4294967296 + yn0
+        assert 0 <= yn0 and yn0 < 4294967296
+        assert 4294967296 * 4294967296 == word
+        divLess(y, 4294967296, 4294967296)
+        assert yn1 < 4294967296
+        assert 4294967296 * 2147483648 == two(63)
+        assert yn1 >= 2147483648
+        assert yn1 > 0
+    parts = splitNorm(high, low, s, by, y)
+    proof:
+        assert parts.quotient < y and parts.rest < word
+        assert parts.quotient * word + parts.rest == (high * word + low) * two(s)
+        divLess(parts.rest, 4294967296, 4294967296)
+        assert parts.rest // 4294967296 < 4294967296
+        assert parts.rest % 4294967296 < 4294967296
+    first = divDigit(parts.quotient, parts.rest // 4294967296, yn1, yn0, y)
+    second = divDigit(first.rest, parts.rest % 4294967296, yn1, yn0, y)
+    q = (first.quotient * 4294967296 + second.quotient) % word
+    rest = second.rest >> s
+    proof:
+        assert first.quotient < 4294967296 and second.quotient < 4294967296
+        assert first.rest < y and second.rest < y
+        assert parts.quotient * 4294967296 + parts.rest // 4294967296
+            == first.quotient * y + first.rest
+        assert first.rest * 4294967296 + parts.rest % 4294967296
+            == second.quotient * y + second.rest
+        assert parts.rest == (parts.rest // 4294967296) * 4294967296
+            + parts.rest % 4294967296
+        assert word == 4294967296 * 4294967296
+        assert first.quotient * 4294967296 + second.quotient < word
+        modBelow(first.quotient * 4294967296 + second.quotient, word)
+        assert q == first.quotient * 4294967296 + second.quotient
+        assert (high * word + low) * two(s)
+            == (first.quotient * 4294967296 + second.quotient) * y + second.rest
+        twoShift(s)
+        assert (second.rest >> s) == second.rest // two(s)
+        assert y == by * two(s)
+        assert second.rest
+            == (high * word + low
+                - (first.quotient * 4294967296 + second.quotient) * by) * two(s)
+        d = high * word + low
+        Q = first.quotient * 4294967296 + second.quotient
+        R = d - Q * by
+        assert second.rest == R * two(s)
+        assert two(s) > 0
+        divided(second.rest, two(s), R, 0)
+        assert second.rest // two(s) == R
+        assert second.rest < by * two(s)
+        assert R * two(s) < by * two(s)
+        mulLess(R, by, two(s))
+        assert R * two(s) >= 0
+        mulNonneg(R, two(s))
+        assert R < by
+        assert 0 <= R
+        assert rest == R
+        assert Q * by + rest == d
+    return Quotient(q, rest)
+
+fn splitNorm(high: u64, low: u64, s: int, by: u64, y: u64) -> Quotient:
+    require 0 <= high and high < by and 0 <= low and low < word
+    require 0 <= s and s < 64 and 0 < y and y < word and y == by * two(s)
+    ensure 0 <= result.quotient and result.quotient < y
+    ensure 0 <= result.rest and result.rest < word
+    ensure result.quotient * word + result.rest == (high * word + low) * two(s)
+    if s == 0:
+        proof:
+            assert two(0) == 1
+        return Quotient(high, low)
+    proof:
+        twoShift(s)
+        twoShift(64 - s)
+        assert two(64) == word
+    a = (high << s) % word
+    b = low >> (64 - s)
+    un32 = (a + b) % word
+    un10 = (low << s) % word
+    proof:
+        assert (high << s) == high * two(s)
+        assert (low >> (64 - s)) == low // two(64 - s)
+        assert high * two(s) < y
+        assert high * two(s) < word
+        modBelow(high * two(s), word)
+        assert a == high * two(s)
+        twoAdds(64 - s, s)
+        assert word == two(64 - s) * two(s)
+        divLess(low, two(64 - s), two(s))
+        assert low // two(64 - s) < two(s)
+        assert b == low // two(64 - s)
+        assert high * two(s) + low // two(64 - s) < y
+        assert a + b < word
+        modBelow(a + b, word)
+        assert un32 == high * two(s) + low // two(64 - s)
+        mulTwoMod(low, s, 64)
+        assert (low << s) == low * two(s)
+        assert un10 == low * two(s) % word
+        assert low * two(s) % word == (low % two(64 - s)) * two(s)
+        q = low // two(64 - s)
+        r = low % two(64 - s)
+        twoAdds(64 - s, s)
+        assert low == two(64 - s) * q + r
+        assert low * two(s) == word * q + r * two(s)
+        assert un10 == r * two(s)
+        assert (high * word + low) * two(s) == high * two(s) * word + low * two(s)
+        assert (high * word + low) * two(s) == un32 * word + un10
+        assert un32 < y
+        assert un10 < word
+    return Quotient(un32, un10)
+
+proof digitBound(un: int, yn1: int, yn0: int, low: int):
+    require yn1 > 0 and yn0 >= 0 and 0 <= un and 0 <= low and low < 4294967296
+    ensure (un % yn1) * 4294967296 + low - (un // yn1) * yn0 < yn1 * 4294967296 + yn0
+    q = un // yn1
+    r = un % yn1
+    assert un == q * yn1 + r and 0 <= r and r < yn1
+    assert r <= yn1 - 1
+    assert un <= (q + 1) * yn1 - 1
+    assert un * 4294967296 + low <= (q + 1) * yn1 * 4294967296 - 1
+    assert (q + 1) * (yn1 * 4294967296 + yn0) >= (q + 1) * yn1 * 4294967296
+    assert r * 4294967296 + low - q * yn0
+        == un * 4294967296 + low - q * (yn1 * 4294967296 + yn0)
+    assert r * 4294967296 + low - q * yn0 < yn1 * 4294967296 + yn0
+
+fn divDigit(un: u64, low: u64, yn1: u64, yn0: u64, y: u64) -> Quotient:
+    require 0 < yn1 and yn1 < 4294967296 and 0 <= yn0 and yn0 < 4294967296
+    require y == yn1 * 4294967296 + yn0 and y < word
+    require 0 <= un and un < y and 0 <= low and low < 4294967296
+    ensure 0 <= result.quotient and result.quotient < 4294967296
+    ensure 0 <= result.rest and result.rest < y
+    ensure un * 4294967296 + low == result.quotient * y + result.rest
+    mut q = un // yn1
+    mut r = un % yn1
+    if q >= 4294967296:
+        proof:
+            assert un >= 4294967296 * yn1
+            assert 4294967295 * yn1 < word
+            assert 4294967295 * yn1 <= un
+        q = 4294967295
+        r = un - q * yn1
+        proof:
+            assert q < 4294967296
+            assert un == q * yn1 + r
+            assert un * 4294967296 + low <= y * 4294967296 - 1
+            assert r * 4294967296 + low - q * yn0
+                == un * 4294967296 + low - q * y
+            assert r * 4294967296 + low - q * yn0 < y
+    else:
+        proof:
+            digitBound(un, yn1, yn0, low)
+            assert q < 4294967296
+            assert un == q * yn1 + r
+            assert r * 4294967296 + low - q * yn0 < y
+    while r < 4294967296 and (q * yn0) % word > (4294967296 * r + low) % word:
+        invariant q < 4294967296
+        invariant un == q * yn1 + r
+        invariant r * 4294967296 + low - q * yn0 < y
+        decreases q
+        proof:
+            assert q * yn0 < word
+            assert 4294967296 * r + low < word
+            modBelow(q * yn0, word)
+            modBelow(4294967296 * r + low, word)
+            assert q * yn0 > 4294967296 * r + low
+            assert r * 4294967296 + low - q * yn0 < 0
+            assert q > 0
+            oldE = r * 4294967296 + low - q * yn0
+        q -= 1
+        r = r + yn1
+        proof:
+            assert un == q * yn1 + r
+            assert r * 4294967296 + low - q * yn0 == oldE + y
+            assert r * 4294967296 + low - q * yn0 < y
+    proof:
+        if r >= 4294967296:
+            assert q <= 4294967295 and yn0 <= 4294967295
+            assert r * 4294967296 + low - q * yn0 >= 0
+        else:
+            assert q * yn0 < word
+            assert 4294967296 * r + low < word
+            modBelow(q * yn0, word)
+            modBelow(4294967296 * r + low, word)
+            assert q * yn0 <= 4294967296 * r + low
+        e = r * 4294967296 + low - q * yn0
+        assert 0 <= e and e < y
+        assert un * 4294967296 + low == q * y + e
+        modBelow(e, word)
+        assert (r * 4294967296 + low - q * yn0) % word == e
+    return Quotient(q, (r * 4294967296 + low - q * yn0) % word)

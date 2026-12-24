@@ -202,6 +202,17 @@ func (c *compiler) Value(v *ir.Value) {
 			c.one(0xDAC00000, d, c.In(v.Args[0], 16)) // rbit
 			c.Clz(d, d)
 		})
+	case ir.Clear:
+		c.Out(v, func(d reg) { c.Clz(d, c.In(v.Args[0], 16)) })
+	case ir.Flip:
+		c.Out(v, func(d reg) { c.one(0xDAC00000, d, c.In(v.Args[0], 16)) })
+	case ir.Ones:
+		c.Out(v, func(d reg) {
+			c.one(0x9E670000, 0, c.In(v.Args[0], 16)) // fmov d0, x
+			c.one(0x0E205800, 0, 0)                   // cnt
+			c.one(0x0E31B800, 0, 0)                   // addv
+			c.fmovX(d, 0)
+		})
 	case ir.AddShl:
 		three(func(d, n, m reg) { c.AddShift(d, n, m, int(v.Imm)) })
 	case ir.MulAdd, ir.MulSub:
