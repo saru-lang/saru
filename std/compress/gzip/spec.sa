@@ -1,0 +1,100 @@
+# Compressed files, after RFC 1952. A file is one or more members, each with some
+# words about it, compressed data and the sum of what that holds.
+
+use std.compress.flate
+use std.encoding.binary
+use std.hash.crc32
+
+# What a member says of itself. modified is in seconds since 1970, and 0 if it
+# is not known.
+type Header(name: Bytes, comment: Bytes, modified: int)
+
+type Member(header: Header, data: Bytes, next: int)
+
+type Problem = Cut  # the input ends too early
+    | Bad  # it is not compressed data
+    | TooLong  # there is more than most
+    | Damaged  # the sum or the length is another one
+
+private type Text(text: Bytes, next: int)
+
+private type Opened(header: Header, next: int)
+
+# The member that begins at a place. most is how long its data may get.
+fn member(s: Bytes, at: int, most: int) -> Result[Member, Problem]:
+    require 0 <= at <= len(s) and len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
+    head = try opened(s, at)
+    match flate.read(s[head.next:], most):
+        case Err(why):
+            return Err(problem(why))
+        case Ok(whole):
+            end = head.next + whole.used
+            if end + 8 > len(s):
+                return Err(Cut)
+            if binary.little(s, end, 4) != crc32.sum(whole.data)
+                    or binary.little(s, end + 4, 4) != len(whole.data) % 0x100000000:
+                return Err(Damaged)
+            return Ok(Member(head.header, whole.data, end + 8))
+
+private fn opened(s: Bytes, at: int) -> Result[Opened, Problem]:
+    require 0 <= at <= len(s)
+    if at + 10 > len(s):
+        return Err(Cut)
+    has = s[at + 3]
+    if s[at] != 0x1f or s[at + 1] != 0x8b or s[at + 2] != 8 or has >= 32:
+        return Err(Bad)
+    if has & 4 != 0 and at + 12 > len(s):
+        return Err(Cut)
+    more = at + 10 + (2 + binary.little(s, at + 10, 2) if has & 4 != 0 else 0)
+    if more > len(s):
+        return Err(Cut)
+    name = try textIf(has & 8 != 0, s, more)
+    comment = try textIf(has & 16 != 0, s, name.next)
+    header = Header(name.text, comment.text, binary.little(s, at + 4, 4))
+    if has & 2 == 0:
+        return Ok(Opened(header, comment.next))
+    if comment.next + 2 > len(s):
+        return Err(Cut)
+    if crc32.sum(s[at:comment.next]) % 65536 != binary.little(s, comment.next, 2):
+        return Err(Damaged)
+    return Ok(Opened(header, comment.next + 2))
+
+private fn textIf(there: bool, s: Bytes, at: int) -> Result[Text, Problem]:
+    return textAt(s, at) if there else Ok(Text("", at))
+
+# The bytes from at on, up to one that is 0.
+private fn textAt(s: Bytes, at: int) -> Result[Text, Problem]:
+    decreases len(s) - at
+    if at < 0 or at >= len(s):
+        return Err(Cut)
+    if s[at] == 0:
+        return Ok(Text("", at + 1))
+    rest = try textAt(s, at + 1)
+    return Ok(Text([s[at]] + rest.text, rest.next))
+
+private fn problem(why: flate.Problem) -> Problem:
+    return Cut if why is flate.Cut else TooLong if why is flate.TooLong else Bad
+
+# The data of all members. most is how long it may get, so that a few bytes
+# cannot fill the memory.
+fn read(s: Bytes, most: int) -> Result[Bytes, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
+    return members(s, 0, "", most)
+
+private fn members(s: Bytes, at: int, out: Bytes, most: int) -> Result[Bytes, Problem]:
+    decreases len(s) - at
+    one = try member(s, at, most - len(out))
+    if one.next >= len(s):
+        return Ok(out + one.data)
+    return members(s, one.next, out + one.data, most) if one.next > at else Err(Bad)
+
+fn write(data: Bytes) -> s: Bytes:
+    require len(data) < 0x1000000000000
+    ensure len(s) >= 0x1000000000000 or read(s, len(data)) == Ok(data)
+
+# A file whose only member has this header.
+fn writeNamed(header: Header, data: Bytes) -> s: Bytes:
+    require len(data) < 0x1000000000000 and 0 <= header.modified < 0x100000000
+    require len(header.name) < 65536 and len(header.comment) < 65536
+    require not 0 in header.name and not 0 in header.comment
+    ensure len(s) >= 0x1000000000000 or member(s, 0, len(data)) == Ok(Member(header, data, len(s)))
