@@ -45,10 +45,11 @@ type lane struct {
 	v      *ir.Value
 	params []hw
 	loads  []hw
-	base   []hw // the registers with the addresses
-	next   hw   // the first that is free for what is computed on the way
-	at     hw   // how many rounds are done
-	size   vop  // v256, or 0 to compute on one element
+	base   []hw        // the registers with the addresses
+	next   hw          // the first that is free for what is computed on the way
+	at     hw          // how many rounds are done
+	size   vop         // v256, or 0 to compute on one element
+	near   map[int]arg // what one instruction reads from memory by itself
 }
 
 func (c *compiler) data(s string) arg { return text(c.Data(s), 0) }
