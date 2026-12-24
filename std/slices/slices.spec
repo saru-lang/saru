@@ -56,6 +56,35 @@ spec repeat[T](xs: list[T], n: int) -> list[T]:
     require 0 <= n and n * len(xs) <= 0x1000000000000
     return repeat_first(xs, n)
 
+def concat_first[T](parts: list[list[T]], n: int) -> list[T]:
+    decreases n
+    if n <= 0: return []
+    return concat_first(parts, n - 1) + parts[n - 1]
+
+spec concat[T](parts: list[list[T]]) -> list[T]:
+    return concat_first(parts, len(parts))
+
+# Pieces of n elements each. The last may be shorter.
+def chunks_from[T](xs: list[T], n: int, i: int) -> list[list[T]]:
+    decreases len(xs) - i
+    if n <= 0 or i < 0 or i >= len(xs): return []
+    return [xs[i:i + n]] + chunks_from(xs, n, i + n)
+
+spec chunk[T](xs: list[T], n: int) -> list[list[T]]:
+    require 0 < n <= 0x1000000000000
+    return chunks_from(xs, n, 0)
+
+# Whether a comes before b, by the first element in which they differ. A list
+# comes before any longer one that starts with it.
+def before_from[T: cmp.Ordered](a: list[T], b: list[T], i: int) -> bool:
+    decreases len(a) - i
+    if i < 0 or i >= len(b): return False
+    if i >= len(a) or a[i].before(b[i]): return True
+    return a[i] == b[i] and before_from(a, b, i + 1)
+
+spec is_before[T: cmp.Ordered](a: list[T], b: list[T]) -> bool:
+    return before_from(a, b, 0)
+
 def min_first[T: cmp.Ordered](xs: list[T], n: int) -> T:
     decreases n
     if n <= 1: return xs[0]
