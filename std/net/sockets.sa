@@ -90,17 +90,17 @@ struct Conn:
 
     invariant 0 <= self.readBy and 0 <= self.writeBy
 
-    impl read(self, mut into: Bytes) -> Result[int, errors.Problem]:
-        n = pull(self.id, mut into, self.readBy, -1)
+    impl read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        n = pull(self.id, mut into, most, self.readBy, -1)
         return errors.given(n)
 
-    impl readOpen(self, mut into: Bytes, l: Listener) -> Result[int, errors.Problem]:
-        n = pull(self.id, mut into, self.readBy, l.number())
+    impl readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+        n = pull(self.id, mut into, most, self.readBy, l.number())
         return errors.given(n)
 
     impl receive(self) -> Option[Bytes]:
         mut data: Bytes = []
-        n = pull(self.id, mut data, self.readBy, -1)
+        n = pull(self.id, mut data, syscall.most, self.readBy, -1)
         return Some(data) if n > 0 else None
 
     impl write(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
@@ -156,9 +156,9 @@ struct Conn:
 
 # Waits for input and adds it to into. Only then it makes room, so that a
 # connection where nothing happens takes no memory for that.
-fn pull(socket: int, mut into: Bytes, until: int, listener: int) -> int:
-    require 0 <= until
-    ensure -4096 < result and into[:len(old(into))] == old(into)
+fn pull(socket: int, mut into: Bytes, count: int, until: int, listener: int) -> int:
+    require 0 <= until and 0 < count
+    ensure -4096 < result <= count and into[:len(old(into))] == old(into)
     ensure len(into) == len(old(into)) + (result if result >= 0 else 0)
     while true:
         invariant into == old(into)
@@ -168,9 +168,9 @@ fn pull(socket: int, mut into: Bytes, until: int, listener: int) -> int:
         syscall.attend(socket, 0)
         if len(into) == 0:
             into.clear()
-        into.reserve(least)
-        n = syscall.receive(socket, mut into)
-        if n >= least or n == disturbed:
+        into.reserve(least if least < count else count)
+        n = syscall.receive(socket, mut into, count)
+        if n >= least or n == count or n == disturbed:
             syscall.leftOver(socket, 0)
         if n != again and n != disturbed:
             return n

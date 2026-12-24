@@ -4,8 +4,12 @@ use std.net
 use std.syscall
 use std.time
 
-struct Ask =
-      Read(path: Bytes)
+# The rest is input and output. Proved of it are the bounds of all it touches.
+
+const partSize = 1048576  # how much of an input is read at once
+const anyone = 438  # everybody may read and write a new file: 0o666
+
+struct Ask = Read(path: Bytes)
     | ReadPart(path: Bytes, start: int, most: int)
     | Write(path: Bytes, data: Bytes)
     | Append(path: Bytes, data: Bytes)
@@ -81,49 +85,6 @@ fn run[P: Program](take args: List[Bytes], env: List[Bytes]) -> int:
             case Rand(what):
                 event = onChance(what)
 
-# lines are the connections with TLS that are open.
-fn onNetwork(mut lines: List[net.Line], ask: net.Ask) -> Event:
-    ensure possible(result)
-    match ask:
-        case Connect(host, port):
-            if port < 0 or port > 65535:
-                return Failed(errors.Invalid)
-            return opened(net.connect(host, port))
-        case Secure(host, port):
-            if port < 0 or port > 65535:
-                return Failed(errors.Invalid)
-            id = net.secure(mut lines, host, port)
-            return opened(id)
-        case Send(id, data):
-            at = net.lineOf(lines, id)
-            if at is None:
-                return fine(errors.done(syscall.put(id, data)))
-            sent = lines[at.value].send(data)
-            return fine(sent)
-        case Receive(id):
-            at = net.lineOf(lines, id)
-            if at is None:
-                return got(nextPart(id))
-            came = lines[at.value].receive()
-            return got(came)
-        case Close(id):
-            at = net.lineOf(lines, id)
-            if at is None:
-                return fine(errors.done(syscall.close(id)))
-            closed = net.close(mut lines, at.value)
-            return fine(closed)
-
-# What a program is told of how things went.
-
-fn fine(r: Result[Nothing, errors.Problem]) -> Event:
-    require r is Ok or errors.possible(r.why)
-    ensure possible(result)
-    match r:
-        case Ok:
-            return Fine
-        case Err(why):
-            return Failed(why)
-
 fn got(take r: Result[Bytes, errors.Problem]) -> Event:
     require r is Ok or errors.possible(r.why)
     ensure possible(result)
@@ -132,59 +93,6 @@ fn got(take r: Result[Bytes, errors.Problem]) -> Event:
             return Got(data)
         case Err(why):
             return Failed(why)
-
-fn opened(r: Result[int, errors.Problem]) -> Event:
-    require 0 <= r.value < syscall.most if r is Ok else errors.possible(r.why)
-    ensure possible(result)
-    match r:
-        case Ok(id):
-            return Opened(id)
-        case Err(why):
-            return Failed(why)
-
-fn onClock(ask: time.Ask) -> Event:
-    ensure possible(result)
-    match ask:
-        case Now:
-            return Clock(time.now())
-        case Sleep(ms):
-            if ms < 0:
-                return Failed(errors.Invalid)
-            return fine(time.sleep(ms))
-
-fn onChance(ask: rand.Ask) -> Event:
-    ensure possible(result)
-    match ask:
-        case Read(count):
-            if count < 0 or count > syscall.most:
-                return Failed(errors.Invalid)
-            return Got(rand.read(count))
-
-# The rest is input and output. Proved of it are the bounds of all it touches.
-
-const partSize = 1048576  # how much of an input is read at once
-const anyone = 438  # everybody may read and write a new file: 0o666
-
-fn nextPart(file: int) -> Result[Bytes, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    mut data: Bytes = []
-    data.reserve(partSize)
-    n = syscall.read(file, mut data)
-    try errors.done(n)
-    return Ok(data)
-
-# A path as the system takes it.
-fn named(path: Bytes) -> Result[Bytes, errors.Problem]:
-    ensure 0 < len(result.value) and result.value[len(result.value) - 1] == 0 if result is Ok else errors.possible(result.why)
-    match syscall.ended(path):
-        case Some(name):
-            return Ok(name)
-        case None:
-            return Err(errors.Invalid)
-
-fn open(path: Bytes) -> Result[int, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    return errors.given(syscall.openTo(try named(path), 0, 0))
 
 fn read(path: Bytes) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
@@ -198,6 +106,21 @@ fn read(path: Bytes) -> Result[Bytes, errors.Problem]:
     try errors.done(n)
     return Ok(data)
 
+fn open(path: Bytes) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.given(syscall.openTo(try named(path), 0, 0))
+
+# A path as the system takes it.
+fn named(path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure 0 < len(result.value) and result.value[len(result.value) - 1] == 0
+        if result is Ok
+        else errors.possible(result.why)
+    match syscall.ended(path):
+        case Some(name):
+            return Ok(name)
+        case None:
+            return Err(errors.Invalid)
+
 fn readPart(path: Bytes, start: int, most: int) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     if start < 0 or most < 0 or most > syscall.most:
@@ -205,21 +128,21 @@ fn readPart(path: Bytes, start: int, most: int) -> Result[Bytes, errors.Problem]
     file = try open(path)
     mut data: Bytes = []
     data.reserve(most)
-    n = syscall.readAt(file, mut data, start)
+    n = syscall.readAt(file, mut data, most, start)
     closed = syscall.close(file)
     try errors.done(n)
-    if len(data) > most:
-        return Ok(data[:most].own())
     return Ok(data)
 
-# What a path leads to, as syscall.mode tells it.
-fn modeOf(name: Bytes) -> Result[int, errors.Problem]:
-    require 0 < len(name) and name[len(name) - 1] == 0
-    ensure 0 <= result.value < 65536 if result is Ok else errors.possible(result.why)
-    file = try errors.given(syscall.openTo(name, 0, 0))
-    mode = syscall.mode(file)
-    closed = syscall.close(file)
-    return errors.given(mode)
+# What a program is told of how things went.
+
+fn fine(r: Result[Nothing, errors.Problem]) -> Event:
+    require r is Ok or errors.possible(r.why)
+    ensure possible(result)
+    match r:
+        case Ok:
+            return Fine
+        case Err(why):
+            return Failed(why)
 
 # Writes a new file next to the old one and then gives it its name.
 fn write(path: Bytes, data: Bytes) -> Result[Nothing, errors.Problem]:
@@ -251,6 +174,15 @@ fn write(path: Bytes, data: Bytes) -> Result[Nothing, errors.Problem]:
     if code < 0:
         gone = syscall.remove(fresh)
     return errors.done(code)
+
+# What a path leads to, as syscall.mode tells it.
+fn modeOf(name: Bytes) -> Result[int, errors.Problem]:
+    require 0 < len(name) and name[len(name) - 1] == 0
+    ensure 0 <= result.value < 65536 if result is Ok else errors.possible(result.why)
+    file = try errors.given(syscall.openTo(name, 0, 0))
+    mode = syscall.mode(file)
+    closed = syscall.close(file)
+    return errors.given(mode)
 
 fn writeTo(name: Bytes, how: int, data: Bytes) -> Result[Nothing, errors.Problem]:
     require 0 < len(name) and name[len(name) - 1] == 0 and 0 <= how <= 2
@@ -331,6 +263,14 @@ fn readEntries(mut names: List[Bytes], data: Bytes):
                 names.push(name)
         at += length
 
+fn nextPart(file: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    mut data: Bytes = []
+    data.reserve(partSize)
+    n = syscall.read(file, mut data, partSize)
+    try errors.done(n)
+    return Ok(data)
+
 fn variable(env: List[Bytes], name: Bytes) -> Event:
     ensure possible(result)
     for i in range(len(env)):
@@ -339,5 +279,64 @@ fn variable(env: List[Bytes], name: Bytes) -> Event:
             if env[i][n] == '=' and env[i][:n] == name:
                 return Got(env[i][n + 1:].own())
     return Failed(errors.NotFound)
+
+# lines are the connections with TLS that are open.
+fn onNetwork(mut lines: List[net.Line], ask: net.Ask) -> Event:
+    ensure possible(result)
+    match ask:
+        case Connect(host, port):
+            if port < 0 or port > 65535:
+                return Failed(errors.Invalid)
+            return opened(net.connect(host, port))
+        case Secure(host, port):
+            if port < 0 or port > 65535:
+                return Failed(errors.Invalid)
+            id = net.secure(mut lines, host, port)
+            return opened(id)
+        case Send(id, data):
+            at = net.lineOf(lines, id)
+            if at is None:
+                return fine(errors.done(syscall.put(id, data)))
+            sent = lines[at.value].send(data)
+            return fine(sent)
+        case Receive(id):
+            at = net.lineOf(lines, id)
+            if at is None:
+                return got(nextPart(id))
+            came = lines[at.value].receive()
+            return got(came)
+        case Close(id):
+            at = net.lineOf(lines, id)
+            if at is None:
+                return fine(errors.done(syscall.close(id)))
+            closed = net.close(mut lines, at.value)
+            return fine(closed)
+
+fn opened(r: Result[int, errors.Problem]) -> Event:
+    require 0 <= r.value < syscall.most if r is Ok else errors.possible(r.why)
+    ensure possible(result)
+    match r:
+        case Ok(id):
+            return Opened(id)
+        case Err(why):
+            return Failed(why)
+
+fn onClock(ask: time.Ask) -> Event:
+    ensure possible(result)
+    match ask:
+        case Now:
+            return Clock(time.now())
+        case Sleep(ms):
+            if ms < 0:
+                return Failed(errors.Invalid)
+            return fine(time.sleep(ms))
+
+fn onChance(ask: rand.Ask) -> Event:
+    ensure possible(result)
+    match ask:
+        case Read(count):
+            if count < 0 or count > syscall.most:
+                return Failed(errors.Invalid)
+            return Got(rand.read(count))
 
 # Finding hosts. An address is a number, whose first byte is the highest.

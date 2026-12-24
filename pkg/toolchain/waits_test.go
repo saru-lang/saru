@@ -46,7 +46,7 @@ fn echo(port: int, i: int, rounds: int) -> int:
         for k in range(1000000):
             if len(got) >= len(data):
                 break
-            n = syscall.read(file, mut got)
+            n = syscall.read(file, mut got, syscall.most)
             if n <= 0:
                 return -10000 + n
         if sent.wait() != 0 or got != data:
@@ -88,7 +88,7 @@ fn alones(n: int, k: int) -> int:
 fn listen() -> int:
     mut data: Bytes = []
     data.reserve(1)
-    return syscall.read(0, mut data)
+    return syscall.read(0, mut data, syscall.most)
 fn listens(n: int) -> int:
     mut ts: List[Task[int]] = []
     for i in range(n):

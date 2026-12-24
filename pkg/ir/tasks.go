@@ -83,10 +83,14 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 			words = append(words, at)
 		case core.Vec:
 			grows = i
-			room := l.op(Sub, v[2], v[1])
-			words = append(words, l.op(Add, v[0], v[1]), l.least(room, l.num(atMost)))
+			words = append(words, l.op(Add, v[0], v[1]))
 		default:
-			words = append(words, v[0])
+			most := v[0]
+			if grows >= 0 && i == grows+1 {
+				to := in[grows]
+				most = l.least(l.least(l.op(Sub, to[2], to[1]), l.num(atMost)), most)
+			}
+			words = append(words, most)
 		}
 	}
 	call := l.emit(Call, 0, words...)
@@ -116,9 +120,9 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 	return []*Value{n}, changed
 }
 
-// least gives the smaller of two numbers.
+// least gives the smaller of two numbers, where one below 0 counts as large.
 func (l *lowering) least(x, y *Value) *Value {
-	return l.either(func(yes, no *Block) { l.branch(l.op(Lt, x, y), yes, no) }, func(first bool) *Value {
+	return l.either(func(yes, no *Block) { l.branch(l.op(Ult, x, y), yes, no) }, func(first bool) *Value {
 		if first {
 			return x
 		}
