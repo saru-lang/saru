@@ -1,0 +1,630 @@
+type Plain(end: int, quote: bool)
+
+fn breakAtOf(s: Bytes, i: int) -> int:
+    ensure result == breakAt(s, i)
+    ensure 0 <= result <= 2
+    if not (0 <= i and i < len(s)):
+        return 0
+    if s[i] == '\n':
+        return 1
+    if s[i] == '\r' and i + 1 < len(s) and s[i + 1] == '\n':
+        return 2
+    return 0
+
+fn plainScan(s: Bytes, i: int, separator: int) -> Plain:
+    require 0 <= i <= len(s)
+    ensure result.end == plainEnd(s, i, separator)
+    ensure i <= result.end <= len(s)
+    ensure result.quote == any(s[k] == '"' for k in range(i, result.end))
+    mut j = i
+    mut quote = false
+    while j < len(s) and s[j] != separator and breakAtOf(s, j) == 0:
+        invariant i <= j <= len(s)
+        invariant plainEnd(s, j, separator) == plainEnd(s, i, separator)
+        invariant quote == any(s[k] == '"' for k in range(i, j))
+        decreases len(s) - j
+        if s[j] == '"':
+            quote = true
+        j += 1
+    return Plain(j, quote)
+
+fn paired(s: Bytes) -> bool:
+    decreases len(s)
+    if len(s) == 0:
+        return true
+    if s[0] == '"':
+        if len(s) < 2 or s[1] != '"':
+            return false
+        return paired(s[2:])
+    return paired(s[1:])
+
+proof pairedAddPlain(x: Bytes, c: int):
+    require paired(x) and c != '"'
+    ensure paired(x + [c])
+    decreases len(x)
+    if len(x) == 0:
+        pass
+    elif x[0] == '"':
+        assert x + [c] == ['"', '"'] + (x[2:] + [c])
+        pairedAddPlain(x[2:], c)
+    else:
+        assert x + [c] == [x[0]] + (x[1:] + [c])
+        pairedAddPlain(x[1:], c)
+
+proof pairedAddPair(x: Bytes):
+    require paired(x)
+    ensure paired(x + ['"', '"'])
+    decreases len(x)
+    if len(x) == 0:
+        pass
+    elif x[0] == '"':
+        assert x + ['"', '"'] == ['"', '"'] + (x[2:] + ['"', '"'])
+        pairedAddPair(x[2:])
+    else:
+        assert x + ['"', '"'] == [x[0]] + (x[1:] + ['"', '"'])
+        pairedAddPair(x[1:])
+
+proof undoubledAdd(x: Bytes, y: Bytes):
+    require paired(x)
+    ensure undoubled(x + y) == undoubled(x) + undoubled(y)
+    decreases len(x)
+    if len(x) == 0:
+        assert x + y == y
+    elif x[0] == '"':
+        assert x + y == ['"', '"'] + (x[2:] + y)
+        undoubledAdd(x[2:], y)
+    else:
+        assert x + y == [x[0]] + (x[1:] + y)
+        assert (x + y)[0] != '"'
+        undoubledAdd(x[1:], y)
+
+fn quotedScan(s: Bytes, start: int, mut field: Bytes) -> int:
+    require 0 <= start <= len(s)
+    require field == ""
+    ensure result == closing(s, start)
+    ensure result == -1 or start <= result < len(s)
+    ensure result == -1 or field == undoubled(s[start:result])
+    mut j = start
+    while j < len(s):
+        invariant start <= j <= len(s)
+        invariant closing(s, j) == closing(s, start)
+        invariant paired(s[start:j])
+        invariant field == undoubled(s[start:j])
+        decreases len(s) - j
+        if s[j] == '"':
+            if j + 1 < len(s) and s[j + 1] == '"':
+                assert s[start:j + 2] == s[start:j] + ['"', '"']
+                proof:
+                    pairedAddPair(s[start:j])
+                    undoubledAdd(s[start:j], ['"', '"'])
+                field.push('"')
+                j += 2
+            else:
+                return j
+        else:
+            assert s[start:j + 1] == s[start:j] + [s[j]]
+            proof:
+                pairedAddPlain(s[start:j], s[j])
+                undoubledAdd(s[start:j], [s[j]])
+            assert undoubled([s[j]]) == [s[j]]
+            field.push(s[j])
+            j += 1
+    return -1
+
+fn afterField(s: Bytes, separator: int, rows: List[List[Bytes]], now: List[Bytes], next: int, i: int) -> Table:
+    if next >= len(s):
+        return Rows(rows + [now])
+    if s[next] == separator:
+        return table(s, separator, next + 1, rows, now)
+    if breakAt(s, next) == 0:
+        return Bad(i)
+    return table(s, separator, next + breakAt(s, next), rows + [now], [])
+
+proof tableAtEnd(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes]):
+    require row == [] and i >= len(s)
+    ensure table(s, separator, i, rows, row) == Rows(rows)
+    pass
+
+proof tableSkipBreak(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes]):
+    require row == [] and breakAt(s, i) > 0
+    ensure table(s, separator, i, rows, row) == table(s, separator, i + breakAt(s, i), rows, [])
+    pass
+
+proof tablePlainBad(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes], e: int):
+    require 0 <= i <= len(s)
+    require not (i < len(s) and s[i] == '"')
+    require not (row == [] and i >= len(s))
+    require not (row == [] and breakAt(s, i) > 0)
+    require e == plainEnd(s, i, separator)
+    require '"' in s[i:e]
+    ensure table(s, separator, i, rows, row) == Bad(i)
+    pass
+
+proof tableQuotedOk(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes], e: int, field: Bytes, next: int):
+    require 0 <= i < len(s) and s[i] == '"'
+    require not (row == [] and i >= len(s))
+    require not (row == [] and breakAt(s, i) > 0)
+    require e == closing(s, i + 1) and e >= 0
+    require field == undoubled(s[i + 1:e])
+    require next == e + 1
+    ensure table(s, separator, i, rows, row) == afterField(s, separator, rows, row + [field], next, i)
+    pass
+
+proof tablePlainOk(s: Bytes, separator: int, i: int, rows: List[List[Bytes]], row: List[Bytes], e: int, field: Bytes, next: int):
+    require 0 <= i <= len(s)
+    require not (i < len(s) and s[i] == '"')
+    require not (row == [] and i >= len(s))
+    require not (row == [] and breakAt(s, i) > 0)
+    require e == plainEnd(s, i, separator)
+    require not ('"' in s[i:e])
+    require field == s[i:e]
+    require next == e
+    ensure table(s, separator, i, rows, row) == afterField(s, separator, rows, row + [field], next, i)
+    pass
+
+proof afterFieldBreak(s: Bytes, separator: int, rows: List[List[Bytes]], now: List[Bytes], next: int, i: int):
+    require next < len(s) and s[next] != separator and breakAt(s, next) > 0
+    ensure afterField(s, separator, rows, now, next, i) == table(s, separator, next + breakAt(s, next), rows + [now], [])
+    pass
+
+impl read(s: Bytes, separator: int) -> Table:
+    mut rows: List[List[Bytes]] = []
+    mut row: List[Bytes] = []
+    mut i: int = 0
+    while true:
+        invariant 0 <= i <= len(s)
+        invariant table(s, separator, i, rows, row) == table(s, separator, 0, [], [])
+        decreases len(s) - i
+        if row == [] and i >= len(s):
+            proof:
+                tableAtEnd(s, separator, i, rows, row)
+            return Rows(rows)
+        if row == [] and breakAtOf(s, i) > 0:
+            b = breakAtOf(s, i)
+            proof:
+                tableSkipBreak(s, separator, i, rows, row)
+            i += b
+        else:
+            proof:
+                oldRows = rows
+                oldRow = row
+            quoted = i < len(s) and s[i] == '"'
+            mut e: int = 0
+            mut field: Bytes = []
+            if quoted:
+                e = quotedScan(s, i + 1, mut field)
+                if e == -1:
+                    return Bad(i)
+            else:
+                p = plainScan(s, i, separator)
+                e = p.end
+                if p.quote:
+                    assert '"' in s[i:e]
+                    return Bad(i)
+                field = s[i:e].own()
+            mut next = e
+            if quoted:
+                next = e + 1
+            if quoted:
+                proof:
+                    tableQuotedOk(s, separator, i, oldRows, oldRow, e, field, next)
+            else:
+                proof:
+                    tablePlainOk(s, separator, i, oldRows, oldRow, e, field, next)
+            row.push(field)
+            if next >= len(s):
+                rows.push(row)
+                return Rows(rows)
+            if s[next] == separator:
+                i = next + 1
+            else:
+                b = breakAtOf(s, next)
+                if b == 0:
+                    return Bad(i)
+                rows.push(row)
+                row = []
+                i = next + b
+
+proof doubledAdd(x: Bytes, y: Bytes):
+    ensure doubled(x + y) == doubled(x) + doubled(y)
+    decreases len(x)
+    if len(x) == 0:
+        assert x + y == y
+    elif x[0] == '"':
+        assert x + y == ['"'] + (x[1:] + y)
+        doubledAdd(x[1:], y)
+    else:
+        assert x + y == [x[0]] + (x[1:] + y)
+        assert (x + y)[0] != '"'
+        doubledAdd(x[1:], y)
+
+fn isPlainCheck(field: Bytes, separator: int) -> bool:
+    ensure result == isPlain(field, separator)
+    mut i = 0
+    while i < len(field):
+        invariant 0 <= i <= len(field)
+        invariant all(field[k] != separator and field[k] != '"' and field[k] != '\n' and field[k] != '\r' for k in range(i))
+        decreases len(field) - i
+        c = field[i]
+        if c == separator or c == '"' or c == '\n' or c == '\r':
+            return false
+        i += 1
+    return true
+
+fn appendDoubled(mut out: Bytes, field: Bytes):
+    ensure out == old(out) + doubled(field)
+    mut i = 0
+    while i < len(field):
+        invariant 0 <= i <= len(field)
+        invariant out == old(out) + doubled(field[:i])
+        decreases len(field) - i
+        c = field[i]
+        assert field[:i + 1] == field[:i] + [c]
+        proof:
+            doubledAdd(field[:i], [c])
+        if c == '"':
+            out.push('"')
+            out.push('"')
+        else:
+            out.push(c)
+        i += 1
+
+fn appendField(mut out: Bytes, field: Bytes, separator: int):
+    require isSeparator(separator)
+    ensure out == old(out) + fieldText(field, separator)
+    if isPlainCheck(field, separator):
+        out.append(field)
+        return
+    out.push('"')
+    appendDoubled(mut out, field)
+    out.push('"')
+
+fn appendRow(mut out: Bytes, row: List[Bytes], separator: int):
+    require isSeparator(separator)
+    ensure out == old(out) + rowText(row, separator)
+    if row == [""]:
+        out.append("\"\"")
+        out.push('\n')
+        return
+    mut i = 0
+    while i < len(row):
+        invariant 0 <= i <= len(row)
+        invariant out == old(out) + fieldsText(row, separator, i)
+        decreases len(row) - i
+        if i > 0:
+            out.push(separator)
+        appendField(mut out, row[i], separator)
+        i += 1
+    out.push('\n')
+
+impl write(rows: List[List[Bytes]], separator: int) -> Bytes:
+    mut out: Bytes = []
+    mut i = 0
+    while i < len(rows):
+        invariant 0 <= i <= len(rows)
+        invariant out == rowsText(rows, separator, i)
+        decreases len(rows) - i
+        appendRow(mut out, rows[i], separator)
+        i += 1
+    return out
+
+fn shifted(t: Table, d: int) -> Table:
+    match t:
+        case Rows(rs):
+            return Rows(rs)
+        case Bad(at):
+            return Bad(at + d)
+
+proof shiftedZero(t: Table):
+    ensure shifted(t, 0) == t
+    pass
+
+proof shiftedShifted(t: Table, d1: int, d2: int):
+    ensure shifted(shifted(t, d2), d1) == shifted(t, d1 + d2)
+    pass
+
+proof sliceOffset(p: Bytes, t: Bytes, a: int, b: int):
+    require 0 <= a <= b <= len(t)
+    ensure (p + t)[len(p) + a:len(p) + b] == t[a:b]
+    pass
+
+proof sliceMid(p: Bytes, x: Bytes, r: Bytes):
+    ensure (p + x + r)[len(p):len(p) + len(x)] == x
+    pass
+
+proof breakAtLater(p: Bytes, t: Bytes, i: int):
+    require 0 <= i <= len(t)
+    ensure breakAt(p + t, len(p) + i) == breakAt(t, i)
+    pass
+
+proof plainEndLater(p: Bytes, t: Bytes, i: int, sep: int):
+    require 0 <= i <= len(t)
+    ensure plainEnd(p + t, len(p) + i, sep) == len(p) + plainEnd(t, i, sep)
+    decreases len(t) - i
+    if i >= len(t):
+        pass
+    elif t[i] == sep:
+        pass
+    elif breakAt(t, i) > 0:
+        pass
+    else:
+        plainEndLater(p, t, i + 1, sep)
+
+proof closingLater(p: Bytes, t: Bytes, i: int):
+    require 0 <= i <= len(t)
+    ensure closing(p + t, len(p) + i) == (len(p) + closing(t, i) if closing(t, i) != -1 else -1)
+    decreases len(t) - i
+    if i >= len(t):
+        pass
+    else:
+        if t[i] != '"':
+            closingLater(p, t, i + 1)
+        else:
+            if i + 1 < len(t) and t[i + 1] == '"':
+                closingLater(p, t, i + 2)
+
+proof doubledPaired(f: Bytes):
+    ensure paired(doubled(f))
+    decreases len(f)
+    if len(f) == 0:
+        pass
+    elif f[0] == '"':
+        doubledPaired(f[1:])
+    else:
+        doubledPaired(f[1:])
+
+proof undoubledDoubled(f: Bytes):
+    ensure undoubled(doubled(f)) == f
+    decreases len(f)
+    if len(f) == 0:
+        pass
+    elif f[0] == '"':
+        undoubledDoubled(f[1:])
+        assert f == ['"'] + f[1:]
+    else:
+        x: Bytes = [f[0]]
+        y: Bytes = doubled(f[1:])
+        undoubledAdd(x, y)
+        undoubledDoubled(f[1:])
+        assert f == [f[0]] + f[1:]
+
+proof closingPaired(p: Bytes, x: Bytes, r: Bytes):
+    require paired(x)
+    require len(r) >= 2 and r[0] == '"' and r[1] != '"'
+    ensure closing(p + x + r, len(p)) == len(p) + len(x)
+    decreases len(x)
+    if len(x) == 0:
+        pass
+    elif x[0] == '"':
+        p2 = p + ['"', '"']
+        q = p2 + x[2:] + r
+        assert p + x + r == q
+        closingPaired(p2, x[2:], r)
+        assert len(p2) == len(p) + 2
+    else:
+        p2 = p + [x[0]]
+        q = p2 + x[1:] + r
+        assert p + x + r == q
+        assert (p + x + r)[len(p)] != '"'
+        closingPaired(p2, x[1:], r)
+
+proof plainEndClean(s: Bytes, i: int, n: int, sep: int):
+    require 0 <= i and 0 <= n and i + n <= len(s)
+    require all(s[i + k] != sep and s[i + k] != '"' and s[i + k] != '\n' and s[i + k] != '\r' for k in range(n))
+    require i + n == len(s) or s[i + n] == sep or breakAt(s, i + n) > 0
+    ensure plainEnd(s, i, sep) == i + n
+    ensure not ('"' in s[i:i + n])
+    decreases n
+    if n == 0:
+        pass
+    else:
+        assert all(s[i + 1 + k] != sep and s[i + 1 + k] != '"' and s[i + 1 + k] != '\n' and s[i + 1 + k] != '\r' for k in range(n - 1)):
+            pass
+        plainEndClean(s, i + 1, n - 1, sep)
+        assert all(s[k] != '"' for k in range(i, i + n)):
+            pass
+
+proof fieldsTextStart(row: List[Bytes], sep: int, n: int):
+    require isSeparator(sep)
+    require 1 <= n <= len(row)
+    ensure fieldsText(row, sep, n) == "" or (fieldsText(row, sep, n)[0] != '\n' and fieldsText(row, sep, n)[0] != '\r')
+    ensure fieldsText(row, sep, n) != "" or n == 1 and fieldText(row[0], sep) == ""
+    decreases n
+    if n == 1:
+        pass
+    else:
+        fieldsTextStart(row, sep, n - 1)
+
+proof tableFieldStep(p: Bytes, f: Bytes, sep: int, d: int, t: Bytes, rows: List[List[Bytes]], row: List[Bytes]):
+    require isSeparator(sep)
+    require d == sep or d == '\n'
+    require row != [] or breakAt(p + fieldText(f, sep) + [d] + t, len(p)) == 0
+    ensure table(p + fieldText(f, sep) + [d] + t, sep, len(p), rows, row)
+        == afterField(p + fieldText(f, sep) + [d] + t, sep, rows, row + [f], len(p) + len(fieldText(f, sep)), len(p))
+    s = p + fieldText(f, sep) + [d] + t
+    i = len(p)
+    ft = fieldText(f, sep)
+    e = i + len(ft)
+    if isPlain(f, sep):
+        assert all(s[i + k] != sep and s[i + k] != '"' and s[i + k] != '\n' and s[i + k] != '\r' for k in range(len(f))):
+            pass
+        plainEndClean(s, i, len(f), sep)
+        tablePlainOk(s, sep, i, rows, row, e, f, e)
+    else:
+        doubledPaired(f)
+        p2 = p + ['"']
+        rest: Bytes = ['"'] + [d] + t
+        assert s == p2 + doubled(f) + rest
+        closingPaired(p2, doubled(f), rest)
+        sliceMid(p2, doubled(f), ['"'] + [d] + t)
+        undoubledDoubled(f)
+        tableQuotedOk(s, sep, i, rows, row, e - 1, f, e)
+
+proof tableFieldsDelim(row: List[Bytes], sep: int, n: int, d: int, tail: Bytes, rowsPrefix: List[List[Bytes]]):
+    require 1 <= n <= len(row)
+    require isSeparator(sep)
+    require d == sep or d == '\n'
+    require breakAt(fieldsText(row, sep, n) + [d] + tail, 0) == 0
+    ensure table(fieldsText(row, sep, n) + [d] + tail, sep, 0, rowsPrefix, [])
+        == (table(fieldsText(row, sep, n) + [d] + tail, sep, len(fieldsText(row, sep, n)) + 1, rowsPrefix, row[:n]) if d == sep
+            else table(fieldsText(row, sep, n) + [d] + tail, sep, len(fieldsText(row, sep, n)) + 1, rowsPrefix + [row[:n]], []))
+    decreases n
+    ft = fieldsText(row, sep, n)
+    s = ft + [d] + tail
+    if n == 1:
+        tableFieldStep([], row[0], sep, d, tail, rowsPrefix, [])
+        ft1 = fieldText(row[0], sep)
+        assert s == [] + ft1 + [d] + tail
+        assert table(s, sep, 0, rowsPrefix, []) == afterField(s, sep, rowsPrefix, [row[0]], len(ft1), 0)
+        if d == sep:
+            assert row[:1] == [row[0]]
+            assert afterField(s, sep, rowsPrefix, [row[0]], len(ft1), 0) == table(s, sep, len(ft1) + 1, rowsPrefix, [row[0]])
+        else:
+            afterFieldBreak(s, sep, rowsPrefix, [row[0]], len(ft1), 0)
+            assert breakAt(s, len(ft1)) == 1
+            assert row[:1] == [row[0]]
+    else:
+        n0 = n - 1
+        ft0 = fieldsText(row, sep, n0)
+        f = row[n - 1]
+        ft1 = fieldText(f, sep)
+        assert ft0 + [sep] + (ft1 + [d] + tail) == s
+        tableFieldsDelim(row, sep, n0, sep, ft1 + [d] + tail, rowsPrefix)
+        p = ft0 + [sep]
+        assert s == p + ft1 + [d] + tail
+        assert len(p) == len(ft0) + 1
+        assert row[:n0] != []
+        tableFieldStep(p, f, sep, d, tail, rowsPrefix, row[:n0])
+        assert table(s, sep, len(ft0) + 1, rowsPrefix, row[:n0])
+            == afterField(s, sep, rowsPrefix, row[:n0] + [f], len(p) + len(ft1), len(p))
+        assert row[:n0] + [f] == row[:n]
+        assert len(p) + len(ft1) == len(ft)
+        if d == sep:
+            assert s[len(ft)] == sep
+            assert afterField(s, sep, rowsPrefix, row[:n], len(ft), len(p)) == table(s, sep, len(ft) + 1, rowsPrefix, row[:n])
+        else:
+            assert breakAt(s, len(ft)) == 1
+            afterFieldBreak(s, sep, rowsPrefix, row[:n], len(ft), len(p))
+
+proof inOffset(p: Bytes, t: Bytes, a: int, b: int, c: int):
+    require 0 <= a <= b <= len(t)
+    ensure (c in t[a:b]) == (c in (p + t)[len(p) + a:len(p) + b])
+    assert all(t[a + k] == (p + t)[len(p) + a + k] for k in range(b - a)):
+        pass
+
+proof tableLater(p: Bytes, t: Bytes, sep: int, i: int, rows: List[List[Bytes]], row: List[Bytes]):
+    require 0 <= i <= len(t)
+    ensure table(p + t, sep, len(p) + i, rows, row) == shifted(table(t, sep, i, rows, row), len(p))
+    decreases len(t) - i
+    s = p + t
+    j = len(p) + i
+    if row == [] and i >= len(t):
+        pass
+    elif row == [] and breakAt(t, i) > 0:
+        b = breakAt(t, i)
+        assert breakAt(s, j) == b
+        tableLater(p, t, sep, i + b, rows, [])
+    else:
+        if row == []:
+            assert breakAt(s, j) == 0
+        if i < len(t) and t[i] == '"':
+            closingLater(p, t, i + 1)
+            c2 = closing(t, i + 1)
+            c1 = closing(s, j + 1)
+            if c2 == -1:
+                pass
+            else:
+                f = undoubled(t[i + 1:c2])
+                sliceOffset(p, t, i + 1, c2)
+                next2 = c2 + 1
+                next1 = c1 + 1
+                tableQuotedOk(t, sep, i, rows, row, c2, f, next2)
+                tableQuotedOk(s, sep, j, rows, row, c1, f, next1)
+                now = row + [f]
+                if next2 >= len(t):
+                    pass
+                elif t[next2] == sep:
+                    assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + 1, rows, now)
+                    tableLater(p, t, sep, next2 + 1, rows, now)
+                else:
+                    breakAtLater(p, t, next2)
+                    b = breakAt(t, next2)
+                    if b == 0:
+                        assert afterField(t, sep, rows, now, next2, i) == Bad(i)
+                    else:
+                        assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + b, rows + [now], [])
+                        tableLater(p, t, sep, next2 + b, rows + [now], [])
+        else:
+            plainEndLater(p, t, i, sep)
+            e2 = plainEnd(t, i, sep)
+            e1 = plainEnd(s, j, sep)
+            inOffset(p, t, i, e2, '"')
+            if '"' in t[i:e2]:
+                tablePlainBad(t, sep, i, rows, row, e2)
+            else:
+                f = t[i:e2]
+                next2 = e2
+                next1 = e1
+                tablePlainOk(t, sep, i, rows, row, e2, f, next2)
+                tablePlainOk(s, sep, j, rows, row, e1, f, next1)
+                now = row + [f]
+                if next2 >= len(t):
+                    pass
+                elif t[next2] == sep:
+                    assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + 1, rows, now)
+                    tableLater(p, t, sep, next2 + 1, rows, now)
+                else:
+                    breakAtLater(p, t, next2)
+                    b = breakAt(t, next2)
+                    if b == 0:
+                        assert afterField(t, sep, rows, now, next2, i) == Bad(i)
+                    else:
+                        assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + b, rows + [now], [])
+                        tableLater(p, t, sep, next2 + b, rows + [now], [])
+
+proof tableRowText(row: List[Bytes], sep: int, tail: Bytes, rowsPrefix: List[List[Bytes]]):
+    require isSeparator(sep)
+    require len(row) > 0
+    ensure table(rowText(row, sep) + tail, sep, 0, rowsPrefix, [])
+        == shifted(table(tail, sep, 0, rowsPrefix + [row], []), len(rowText(row, sep)))
+    r = rowText(row, sep)
+    s = r + tail
+    if row == [""]:
+        assert r == "\"\"" + "\n"
+        assert breakAt(s, 0) == 0
+        assert closing(s, 1) == 1
+        assert undoubled(s[1:1]) == ""
+        assert 2 < len(s) and s[2] != sep and breakAt(s, 2) == 1
+        tableLater(r, tail, sep, 0, rowsPrefix + [row], [])
+    else:
+        n = len(row)
+        ft = fieldsText(row, sep, n)
+        fieldsTextStart(row, sep, n)
+        tableFieldsDelim(row, sep, n, '\n', tail, rowsPrefix)
+        tableLater(r, tail, sep, 0, rowsPrefix + [row], [])
+
+proof tableRowsTail(rows: List[List[Bytes]], sep: int, n: int, tail: Bytes):
+    require 0 <= n <= len(rows)
+    require isSeparator(sep)
+    require all(len(rows[k]) > 0 for k in range(n))
+    ensure table(rowsText(rows, sep, n) + tail, sep, 0, [], [])
+        == shifted(table(tail, sep, 0, rows[:n], []), len(rowsText(rows, sep, n)))
+    decreases n
+    if n == 0:
+        assert rows[:n] == []
+        assert rowsText(rows, sep, n) + tail == tail
+        shiftedZero(table(tail, sep, 0, rows[:n], []))
+    else:
+        last = rows[n - 1]
+        r = rowText(last, sep)
+        p = rowsText(rows, sep, n - 1)
+        t = table(tail, sep, 0, rows[:n], [])
+        tableRowsTail(rows, sep, n - 1, r + tail)
+        assert rowsText(rows, sep, n) + tail == p + (r + tail)
+        tableRowText(last, sep, tail, rows[:n - 1])
+        assert rows[:n - 1] + [last] == rows[:n]
+        shiftedShifted(t, len(p), len(r))
+
+proof comesBack(rows: List[List[Bytes]], separator: int):
+    tableRowsTail(rows, separator, len(rows), "")
+    assert rowsText(rows, separator, len(rows)) + "" == rowsText(rows, separator, len(rows))

@@ -1,0 +1,233 @@
+# Arithmetic with whole numbers of any size modulo an odd number, on which RSA
+# and the elliptic curves rest.
+
+use std.encoding.binary
+use std.math.bits
+
+# The number that bytes give, the largest place first.
+fn number(s: Bytes) -> int:
+    return binary.big(s, 0, len(s))
+
+# x multiplied n times, modulo m.
+fn power(x: int, n: int, m: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1 % m
+    return power(x, n - 1, m) * x % m
+
+# Euclid's way to the greatest number that divides both a and b. At each step
+# a is s times a number x, and b is t times x, up to multiples of m. If the
+# greatest is 1, the last s is what x has to be multiplied by to give 1.
+fn chase(a: int, b: int, s: int, t: int) -> int:
+    decreases b
+    if b <= 0:
+        return s if a == 1 else 0
+    return chase(b, a % b, t, s - a // b * t)
+
+# The number i with x * i % m == 1, or 0 if there is none.
+fn inverse(x: int, m: int) -> int:
+    return chase(m, x % m, 0, 1) % m
+
+law inverseUndoes(x: int, m: int):
+    require m > 1
+    ensure 0 <= inverse(x, m) < m
+    ensure inverse(x, m) == 0 or x * inverse(x, m) % m == 1
+
+# What limb n counts.
+fn place(n: int) -> int:
+    return bits.two(30 * n)
+
+# The number that the first n limbs give.
+fn value(xs: List[int], n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return value(xs, n - 1) + xs[n - 1] * place(n - 1)
+
+fn areLimbs(xs: List[int]) -> bool:
+    return all(0 <= x < base for x in xs)
+
+law nextPlace(n: int):
+    require n >= 0
+    ensure place(n + 1) == base * place(n) and place(0) == 1 and place(n) >= 1
+
+law oneMore(xs: List[int], n: int, x: int):
+    require n >= 0 and xs[n] == x
+    ensure value(xs, n + 1) == value(xs, n) + x * place(n)
+
+law times(a: int, x: int, y: int):
+    require x == y
+    ensure a * x == a * y
+
+law sameValue(xs: List[int], ys: List[int], n: int):
+    require 0 <= n <= len(xs) and n <= len(ys) and all(xs[i] == ys[i] for i in range(n))
+    ensure value(xs, n) == value(ys, n)
+
+law valueRange(xs: List[int], n: int):
+    require 0 <= n <= len(xs) and areLimbs(xs)
+    ensure 0 <= value(xs, n) < place(n)
+
+# Remainders.
+law sameRest(x: int, y: int, q: int, n: int):
+    require n > 0 and x == y + q * n
+    ensure x % n == y % n
+
+law timesRest(a: int, b: int, n: int):
+    require n > 0
+    ensure a % n * b % n == a * b % n
+
+law smallRest(x: int, n: int):
+    require 0 <= x < n
+    ensure x % n == x
+
+fn opens(n: List[int], inverse: int) -> bool:
+    return len(n) >= 1 and areLimbs(n) and 0 <= inverse < base and (n[0] * inverse + 1) % base == 0
+
+# From here on is what other modules use: numbers below a modulus.
+
+# What a list of limbs stands for.
+fn of(x: List[int]) -> int:
+    return value(x, len(x))
+
+type Modulus(n: List[int], inverse: int, square: List[int])
+
+fn ready(m: Modulus) -> bool:
+    return opens(m.n, m.inverse) and are(m.square, m.n) and of(m.n) > 1 and of(m.square) == place(len(m.n)) * place(len(m.n)) % of(m.n)
+
+fn below(x: List[int], m: Modulus) -> bool:
+    return are(x, m.n)
+
+fn product(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and of(result) == of(x) * of(y) % of(m.n)
+
+fn plus(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and of(result) == (of(x) + of(y)) % of(m.n)
+
+fn minus(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and of(result) == (of(x) - of(y)) % of(m.n)
+
+law oneLimbMore(xs: List[int], x: int):
+    require areLimbs(xs) and 0 <= x < base
+    ensure areLimbs(xs + [x])
+
+fn limbs(s: Bytes) -> List[int]:
+    require len(s) < 0x10000
+    ensure areLimbs(result) and of(result) == number(s) and len(result) <= len(s)
+
+# The modulus that s gives.
+fn modulus(s: Bytes) -> Modulus:
+    require len(s) < 0x10000 and number(s) > 1 and number(s) % 2 == 1
+    ensure ready(result) and of(result.n) == number(s)
+
+# The number x in that many bytes.
+fn written(x: List[int], room: int) -> Bytes:
+    require areLimbs(x) and 0 <= room < 0x10000 and of(x) < bits.two(8 * room)
+    ensure len(result) == room and number(result) == of(x)
+
+# x multiplied e times.
+fn raised(x: List[int], e: Bytes, m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and len(e) < 0x10000
+    ensure below(result, m) and of(result) == power(of(x), number(e), of(m.n))
+
+law raisedBit(before: int, digit: int, bit: int):
+    require 0 <= bit < 8 and 0 <= digit < 256 and before >= 0
+    ensure before * bits.two(8 - bit) + digit // bits.two(bit) == 2 * (before * bits.two(7 - bit) + digit // bits.two(bit + 1)) + digit // bits.two(bit) % 2
+    ensure before * bits.two(7 - bit) + digit // bits.two(bit + 1) >= 0
+
+law raisedEnd(before: int, digit: int, bit: int):
+    require bit == 0 and 0 <= digit < 256
+    ensure before * bits.two(8 - bit) + digit // bits.two(bit) == 256 * before + digit
+
+fn one(m: Modulus) -> List[int]:
+    require ready(m)
+    ensure below(result, m) and of(result) == 1
+
+# What s gives, below the modulus.
+fn read(s: Bytes, m: Modulus) -> List[int]:
+    require ready(m) and len(s) < 0x10000
+    ensure below(result, m) and of(result) == number(s) % of(m.n)
+
+law sumRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n + b % n) % n == (a + b) % n
+
+# Arithmetic on numbers of equally many limbs, without a modulus.
+fn smaller(x: List[int], y: List[int]) -> bool:
+    require len(x) == len(y) and areLimbs(x) and areLimbs(y)
+    ensure result == (of(x) < of(y))
+
+fn isValue(x: List[int], v: int) -> bool:
+    require len(x) >= 1 and areLimbs(x) and 0 <= v < base
+    ensure result == (of(x) == v)
+
+# The inverse of x.
+fn inverted(x: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m)
+    ensure below(result, m) and of(result) == inverse(of(x), of(m.n))
+
+# Montgomery form values.
+
+fn inside(x: List[int], m: Modulus) -> int:
+    return of(x) * undo(undoes(m.n, m.inverse), len(m.n)) % of(m.n)
+
+law bothRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * (b % n) % n == a * b % n
+
+law subRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n - b % n) % n == (a - b) % n
+
+fn enter(x: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m)
+    ensure below(result, m) and inside(result, m) == of(x) % of(m.n)
+
+fn leave(x: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m)
+    ensure below(result, m) and of(result) == inside(x, m)
+
+fn productIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and inside(result, m) == inside(x, m) * inside(y, m) % of(m.n)
+
+fn plusIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and inside(result, m) == (inside(x, m) + inside(y, m)) % of(m.n)
+
+fn minusIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and inside(result, m) == (inside(x, m) - inside(y, m)) % of(m.n)
+
+law inverseNonzero(x: int, j: int, m: int):
+    require m > 1 and x * j % m == 1
+    ensure inverse(x, m) != 0
+
+# Numbers are kept as limbs of 30 bits, the smallest place first.
+
+private const base = 0x40000000
+
+# x is a number below n in as many limbs.
+private fn are(x: List[int], n: List[int]) -> bool:
+    return len(x) == len(n) and areLimbs(x) and value(x, len(n)) < value(n, len(n))
+
+# The multiplication of Montgomery: a * b divided by place(k) among the
+# remainders of n. undo(c, i) undoes place(i) there, because c undoes BASE.
+
+private fn undo(c: int, i: int) -> int:
+    decreases i
+    if i <= 0:
+        return 1
+    return c * undo(c, i - 1)
+
+private fn undoes(n: List[int], inverse: int) -> int:
+    return (n[0] * inverse + 1) // base + upper(n, len(n)) * inverse
+
+# value(xs, n) without its first limb, divided by BASE.
+private fn upper(xs: List[int], n: int) -> int:
+    decreases n
+    if n <= 1:
+        return 0
+    return upper(xs, n - 1) + xs[n - 1] * place(n - 2)

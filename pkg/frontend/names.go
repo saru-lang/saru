@@ -37,7 +37,7 @@ type context struct {
 // builtinTypes are the types that the language has by itself. Their methods
 // have the same name in every module.
 var builtinTypes = map[string]*core.Type{
-	"int": integer, "bool": boolean, "float": float, "bytes": ownBytes,
+	"int": integer, "bool": boolean, "float": float, "bytes": ownBytes, "Bytes": ownBytes,
 	"i64": word64, "u64": long, "u8": octet, "u16": {Kind: core.U16}, "u32": {Kind: core.U32},
 }
 
@@ -85,14 +85,60 @@ func (c *checker) absolute(name string) string {
 			return m.full(rest)
 		}
 	}
+	c.promise(name)
 	return c.at.mod.full(name)
 }
 
-// shown refuses a name that another module keeps to itself.
+// shown refuses a name of another module that is not among its promises.
 func (c *checker) shown(m *module, name string) {
-	if first, _, _ := strings.Cut(name, "."); m != c.at.mod && m.hidden[first] {
-		core.Fail(c.here, "private", "%s is private to its module %s", name, m.prefix)
+	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.open[name] {
+
+		if _, private := m.open[name]; private {
+			core.Fail(c.here, "private", "%s is private to the module %s", name, m.prefix)
+		}
+		core.Fail(c.here, "private", "%s of the module %s does not declare %s, so other modules cannot use it", specFile, m.prefix, name)
 	}
+}
+
+// offered refuses a method that neither the module of its type promises nor
+// an interface of that type.
+func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
+	e := c.entry(t)
+	if e == nil || t.Kind != core.Named || c.prog.Type(t.Name).Opaque {
+		return
+	}
+	asked := false
+	c.promises(e, func(of *interfaceDecl) {
+		asked = asked || slices.ContainsFunc(of.fns, func(f *fnDecl) bool { return f.Name == method }) ||
+			slices.ContainsFunc(of.defs, func(d *defDecl) bool { return d.Name == method })
+	})
+	d := e.machine
+	if d == nil {
+		d = e.logic
+	}
+	if c.here = pos; !asked {
+		c.shown(d.mod, d.Name+"."+method)
+	}
+}
+
+// promise refuses, in the file with the promises, a name of another file.
+func (c *checker) promise(name string) {
+	m := c.at.mod
+	if first, _, _ := strings.Cut(name, "."); isSpec(c.here.File) && m.declares(first) {
+		if _, ok := m.open[first]; ok {
+			return
+		}
+
+		core.Fail(c.here, "weakened-spec", "a promise cannot use %s, which another file than %s declares", name, specFile)
+	}
+}
+
+func (m *module) declares(name string) bool {
+	is := func(n string) bool { return strings.Replace(n, stored, "", 1) == name }
+	return m.consts[name] != nil || slices.ContainsFunc(m.fns, func(f *fnDecl) bool { return is(f.Name) }) ||
+		slices.ContainsFunc(m.logic, func(d *typeDecl) bool { return is(d.Name) }) ||
+		slices.ContainsFunc(m.machine, func(d *typeDecl) bool { return is(d.Name) }) ||
+		slices.ContainsFunc(m.interfaces, func(d *interfaceDecl) bool { return d.name == name })
 }
 
 func (c *checker) in(at context, run func()) {
@@ -123,7 +169,11 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		return a
 	}
 	c.here = pos
-	e := c.types[c.absolute(t.Name)]
+	name := c.absolute(t.Name)
+	e := c.types[name]
+	if s := c.types[name+stored]; s != nil && machine {
+		e = s
+	}
 	if e == nil {
 		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
 	}
@@ -135,15 +185,18 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		if len(args) != len(d.params) {
 			core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(d.params), len(args))
 		}
-		if machine {
-			core.Fail(pos, "unknown-type", "%s names a type of specifications", e.name)
-		}
 		if c.depth++; c.depth > 100 {
 			core.Fail(d.pos, "type", "%s stands for itself", e.name)
 		}
 		defer func() { c.depth-- }()
 		var out *core.Type
-		c.in(context{d.mod, bindings(d.params, args)}, func() { out = c.resolve(pos, d.alias, false) })
+		c.in(context{d.mod, bindings(d.params, args)}, func() {
+			of := d.alias
+			if !machine {
+				of = meant(of)
+			}
+			out = c.resolve(pos, of, machine)
+		})
 		return out
 	}
 	return c.instance(pos, e, args, machine)
@@ -153,6 +206,7 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 // arguments in place.
 func (c *checker) unnamed(at context, t *core.Type) *core.Type {
 	var e *typeEntry
+	c.here = core.Pos{} // nothing written here is looked up
 	c.in(at, func() { e = c.types[c.absolute(t.Name)] })
 	if e == nil || e.logic == nil || e.logic.alias == nil || len(e.logic.params) != len(t.Args) {
 		return t
@@ -196,7 +250,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(args))
 	}
 	if machine && e.machine == nil {
-		core.Fail(pos, "unknown-type", "%s is in the spec only; code that uses it needs a struct or enum with the same name and cases in an .impl file", e.name)
+		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has a struct with other fields; so it needs a struct of its own", e.name)
 	}
 	t := &core.Type{Kind: core.Named, Name: instanceName(e.name, args), Args: args}
 	logic := make([]*core.Type, len(args))
@@ -222,11 +276,11 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	}
 	d.Pos, d.Struct = from.Pos, from.Struct
 	c.bounds(pos, e.params, args, context{from.mod, nil})
-	stored := e.machine != nil
+	kept := e.machine != nil
 	for _, a := range args {
-		stored = stored && !mathematical(a)
+		kept = kept && !mathematical(a)
 	}
-	if stored {
+	if kept {
 		c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
 			d.Machine = c.fields(e.machine, e.machine.Machine, true)
 		})
@@ -248,7 +302,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 			if e.logic == nil {
 				d.Logic = shape
 			} else if e.logic.Struct != e.machine.Struct || !sameShape(d.Logic, shape) {
-				core.Fail(e.machine.Pos, "type", "%s must have the constructors and fields its spec gives it", e.name)
+				core.Fail(e.machine.Pos, "type", "%s must have the cases and fields that its type gives it", e.name)
 			}
 		})
 		if len(e.machine.Always) > 0 || e.machine.Model != nil {
@@ -303,6 +357,12 @@ func bindings(params []typeParam, args []*core.Type) map[string]*core.Type {
 		out[p.name] = args[i]
 	}
 	return out
+}
+
+// provides says whether a struct implements any interface.
+func (c *checker) provides(t *core.Type) bool {
+	e := c.entry(t)
+	return e != nil && e.machine != nil && len(e.machine.implements) > 0
 }
 
 // bounds requires each argument to implement the interface its parameter asks for.
@@ -362,7 +422,7 @@ func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 			name += ": " + bound.mod.full(bound.name)
 		}
 		if c.prog.Type(name) == nil {
-			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Owned: bound != nil && bound.owned})
+			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Owned: bound != nil})
 			c.opaque[name] = bound
 		}
 		out[i] = &core.Type{Kind: core.Named, Name: name}
@@ -426,13 +486,23 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		solved[d.params[i].name] = t
 	}
 	open := func() bool { return slices.Contains(slices.Collect(maps.Values(solved)), nil) }
+	guess := func(i int) *core.Type {
+		t := c.guess(args[i], machine)
+		if t != nil && !machine && ps[i].Name != "self" {
+			// What implements an interface is the struct, not what it stands for.
+			if p := ps[i].Type; !slices.ContainsFunc(d.params, func(q typeParam) bool { return q.name == p.Name && q.bound != nil && c.provides(t) }) {
+				t = c.stands(t)
+			}
+		}
+		return t
+	}
 	for _, literals := range []bool{false, true} {
 		for i, p := range ps {
 			if !open() || i >= len(args) {
 				break
 			}
 			if (args[i].Kind == core.Num || args[i].Kind == core.Text) == literals {
-				c.unify(at, p.Type, c.guess(args[i], machine), solved)
+				c.unify(at, p.Type, guess(i), solved)
 			}
 		}
 		if open() && want != nil && result != nil {
@@ -474,7 +544,7 @@ func (c *checker) guess(e *core.Expr, machine bool) (t *core.Type) {
 	defer core.Catch(&bad)
 	x := duplicate(e)
 	if !machine {
-		return c.ghost(x, nil).Type
+		return c.raw(x).Type
 	}
 	if x.Kind == core.Borrow {
 		return c.place(x.Args[0]).Type

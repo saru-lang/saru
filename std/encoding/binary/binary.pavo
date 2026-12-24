@@ -1,0 +1,295 @@
+use std.math.bits
+
+struct Varint = Got(x: u64, read: int) | More | Bad
+
+impl big(s: view Bytes, at: int, n: int) -> int:
+    ensure 0 <= result < bits.two(8 * n)
+    mut x = 0
+    for i in range(n):
+        invariant i <= n and x == big(s, at, i) and 0 <= x < bits.two(8 * i)
+        proof:
+            bits.twoAdds(8 * i, 8)
+        x = 256 * x + s[at + i]
+    return x
+
+impl asBig(x: u64, n: int) -> Bytes:
+    decreases n
+    if n == 0:
+        return ""
+    mut out = asBig(x >> 8, n - 1)
+    out.push(x % 256)
+    return out
+
+impl asLittle(x: u64, n: int) -> Bytes:
+    mut out: Bytes = []
+    mut rest = x
+    for i in range(n):
+        invariant out + asLittle(rest, n - i) == asLittle(x, n)
+        out.push(rest % 256)
+        rest = rest >> 8
+    return out
+
+impl big16(s: view Bytes, at: int) -> int:
+    ensure 0 <= result < 0x10000
+    a = s[at]
+    b = s[at + 1]
+    return a * 256 + b
+
+impl big32(s: view Bytes, at: int) -> int:
+    ensure 0 <= result < 0x100000000
+    a = s[at]
+    b = s[at + 1]
+    c = s[at + 2]
+    d = s[at + 3]
+    v = a * 0x1000000 + b * 0x10000 + c * 256 + d
+    return v
+
+impl big64(s: view Bytes, at: int) -> u64:
+    v = (s[at] * 0x100000000000000 + s[at + 1] * 0x1000000000000
+        + s[at + 2] * 0x10000000000 + s[at + 3] * 0x100000000
+        + s[at + 4] * 0x1000000 + s[at + 5] * 0x10000
+        + s[at + 6] * 0x100 + s[at + 7]) % 0x10000000000000000
+    return v
+
+impl little16(s: view Bytes, at: int) -> int:
+    ensure 0 <= result < 0x10000
+    a = s[at]
+    b = s[at + 1]
+    return a + 256 * b
+
+impl little32(s: view Bytes, at: int) -> int:
+    ensure 0 <= result < 0x100000000
+    a = s[at]
+    b = s[at + 1]
+    c = s[at + 2]
+    d = s[at + 3]
+    v = a + 256 * b + 0x10000 * c + 0x1000000 * d
+    return v
+
+impl little64(s: view Bytes, at: int) -> u64:
+    v = (s[at] + 256 * s[at + 1] + 0x10000 * s[at + 2]
+        + 0x1000000 * s[at + 3] + 0x100000000 * s[at + 4]
+        + 0x10000000000 * s[at + 5] + 0x1000000000000 * s[at + 6]
+        + 0x100000000000000 * s[at + 7]) % 0x10000000000000000
+    return v
+
+impl putBig16(mut out: Bytes, x: int):
+    out.push((x >> 8) % 256)
+    out.push(x % 256)
+
+impl putBig32(mut out: Bytes, x: int):
+    out.push((x >> 24) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 8) % 256)
+    out.push(x % 256)
+
+impl putBig64(mut out: Bytes, x: u64):
+    out.push((x >> 56) % 256)
+    out.push((x >> 48) % 256)
+    out.push((x >> 40) % 256)
+    out.push((x >> 32) % 256)
+    out.push((x >> 24) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 8) % 256)
+    out.push(x % 256)
+
+impl putLittle16(mut out: Bytes, x: int):
+    out.push(x % 256)
+    out.push((x >> 8) % 256)
+
+impl putLittle32(mut out: Bytes, x: int):
+    out.push(x % 256)
+    out.push((x >> 8) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 24) % 256)
+
+impl putLittle64(mut out: Bytes, x: u64):
+    out.push(x % 256)
+    out.push((x >> 8) % 256)
+    out.push((x >> 16) % 256)
+    out.push((x >> 24) % 256)
+    out.push((x >> 32) % 256)
+    out.push((x >> 40) % 256)
+    out.push((x >> 48) % 256)
+    out.push((x >> 56) % 256)
+
+fn pow128(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1
+    return 128 * pow128(n - 1)
+
+proof pow128Pos(n: int):
+    require n >= 0
+    ensure pow128(n) >= 1
+    decreases n
+    if n > 0:
+        pow128Pos(n - 1)
+
+proof pow128Grows(m: int, n: int):
+    require 0 <= m and m <= n and n <= 9
+    ensure pow128(m) <= pow128(n)
+    decreases n - m
+    if m < n:
+        pow128Pos(n - 1)
+
+impl putVarint(mut out: Bytes, x: u64):
+    mut v = x
+    while v >= 128:
+        invariant out + asVarint(v) == old(out) + asVarint(x)
+        decreases v
+        b = v % 128 + 128
+        out.push(b)
+        assert asVarint(v) == [v % 128 + 128] + asVarint(v // 128)
+        v = v // 128
+    out.push(v)
+
+impl varint(s: view Bytes) -> Varint:
+    mut n: int = 0
+    mut low: u64 = 0
+    mut place: u64 = 1
+    while n < 10:
+        invariant 0 <= n and n <= 10
+        invariant place == pow128(n)
+        invariant 0 <= low and low < place
+        invariant varint(s) == varintAt(s, n, low, place)
+        decreases 10 - n
+        if n >= len(s):
+            return More
+        b = s[n]
+        if n == 9:
+            if b >= 128:
+                return Bad
+            if b >= 2:
+                return Bad
+            if b == 0:
+                return Bad
+            x = low + b * place
+            return Got(x, n + 1)
+        proof:
+            pow128Grows(n, 8)
+        x = low + (b % 128) * place
+        if b >= 128:
+            nextPlace = place * 128
+            low = x
+            place = nextPlace
+            n = n + 1
+        else:
+            if n > 0 and b == 0:
+                return Bad
+            return Got(x, n + 1)
+    return Bad
+
+proof asVarintLenBelow(x: int, n: int):
+    require x >= 0 and n >= 1 and x < pow128(n)
+    ensure len(asVarint(x)) <= n
+    decreases n
+    if x < 128:
+        pass
+    else:
+        asVarintLenBelow(x // 128, n - 1)
+
+proof varintAfter(pre: List[int], y: int, rest: List[int], low: int, place: int):
+    require y >= 0 and low >= 0 and place > 0
+    require low + y * place < 0x10000000000000000
+    require len(pre) + len(asVarint(y)) <= 10
+    ensure varintAt(pre + asVarint(y) + rest, len(pre), low, place)
+        == (Bad if len(pre) > 0 and y == 0 else Got(low + y * place, len(pre) + len(asVarint(y))))
+    decreases y
+    n = len(pre)
+    s = pre + asVarint(y) + rest
+    if y < 128:
+        assert asVarint(y) == [y]
+        assert s[n] == y and len(s) > n
+        assert low + y % 128 * place == low + y * place
+    else:
+        b = y % 128 + 128
+        assert s[n] == b and len(s) > n
+        tail = asVarint(y // 128)
+        pre2 = pre + [b]
+        assert s == pre2 + tail + rest
+        x = low + (y % 128) * place
+        assert b % 128 == y % 128
+        assert x + y // 128 * (128 * place) == low + y * place
+        varintAfter(pre2, y // 128, rest, x, 128 * place)
+
+proof varintComesBack(x: int, rest: Bytes):
+    asVarintLenBelow(x, 10)
+    empty = rest[:0]
+    varintAfter(empty, x, rest, 0, 1)
+    assert empty + asVarint(x) + rest == asVarint(x) + rest
+
+proof bigSame(s: Bytes, at: int, t: Bytes, from: int, n: int):
+    decreases n
+    if n > 0:
+        bigSame(s, at, t, from, n - 1)
+
+proof littleSame(s: Bytes, at: int, t: Bytes, from: int, n: int):
+    require all(s[at + i] == t[from + i] for i in range(n))
+    ensure little(s, at, n) == little(t, from, n)
+    decreases n
+    if n > 0:
+        littleSame(s, at, t, from, n - 1)
+
+proof littleFront(s: Bytes, at: int, n: int):
+    decreases n
+    if n > 1:
+        littleFront(s, at, n - 1)
+        bits.twoAdds(8, 8 * (n - 2))
+
+proof comesBack(x: int, n: int):
+    decreases n
+    if n > 0:
+        bits.twoAdds(8, 8 * (n - 1))
+        comesBack(x // 256, n - 1)
+        front = asBig(x // 256, n - 1)
+        bigSame(asBig(x, n), 0, front, 0, n - 1)
+        rest = asLittle(x // 256, n - 1)
+        littleFront(asLittle(x, n), 0, n)
+        littleSame(asLittle(x, n), 1, rest, 0, n - 1)
+
+proof fits(s: Bytes, at: int, n: int):
+    decreases n
+    if n > 0:
+        fits(s, at, n - 1)
+        bits.twoAdds(8, 8 * (n - 1))
+
+proof bigSet(s: Bytes, i: int, x: int, n: int):
+    decreases n
+    if n > 0:
+        bigSet(s, i, x, n - 1)
+        if n - 1 > i:
+            bits.twoAdds(8, 8 * (n - 2 - i))
+
+proof littleSet(s: Bytes, i: int, x: int, n: int):
+    decreases n
+    if n > 0:
+        littleSet(s, i, x, n - 1)
+        if n - 1 == i:
+            pass
+
+proof turnedAround(s: Bytes, at: int, t: Bytes, n: int):
+    decreases n
+    if n > 0:
+        turnedAround(s, at + 1, t, n - 1)
+        littleFront(s, at, n)
+
+proof goesBack(s: Bytes):
+    bigBack(s, len(s))
+    littleBack(s, 0, len(s))
+
+proof bigBack(s: Bytes, n: int):
+    require 0 <= n <= len(s) and all(0 <= b < 256 for b in s)
+    ensure asBig(big(s, 0, n), n) == s[:n]
+    decreases n
+    if n > 0:
+        bigBack(s, n - 1)
+
+proof littleBack(s: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s) and all(0 <= b < 256 for b in s)
+    ensure asLittle(little(s, at, n), n) == s[at:at + n]
+    decreases n
+    if n > 0:
+        littleBack(s, at + 1, n - 1)
+        littleFront(s, at, n)
+        bits.divided(little(s, at, n), 256, little(s, at + 1, n - 1), s[at])

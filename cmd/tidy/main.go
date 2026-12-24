@@ -22,9 +22,9 @@ import (
 )
 
 var (
-	starts = regexp.MustCompile(`^(\s*)(?:private )?(proof fn|fn) (\w+)`)
-	owner  = regexp.MustCompile(`^(?:private )?struct (\w+)`)
-	lemma  = regexp.MustCompile(`^(?:private )?(?:proof fn|def) (\w+)`)
+	starts = regexp.MustCompile(`^(\s*)(proof|fn|impl) (\w+)`)
+	owner  = regexp.MustCompile(`^struct (\w+)`)
+	lemma  = regexp.MustCompile(`^(?:proof|fn) (\w+)`)
 	quoted = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`)
 	slow   = regexp.MustCompile(`(?m)^slow: ([\d.]+)s`)
 )
@@ -47,7 +47,10 @@ func main() {
 	attest, lib, module := must(filepath.Abs(os.Args[1])), must(filepath.Abs(os.Args[2])), os.Args[3]
 	var jobs []*job
 	files := map[string][]string{}
-	for _, f := range must(filepath.Glob(filepath.Join(lib, module, "*.impl"))) {
+	for _, f := range must(filepath.Glob(filepath.Join(lib, module, "*.pavo"))) {
+		if filepath.Base(f) == "spec.pavo" {
+			continue
+		}
 		files[f] = strings.Split(string(must(os.ReadFile(f))), "\n")
 		for _, j := range functions(f, files[f]) {
 			if len(os.Args) == 4 || os.Args[4] == j.name {
@@ -112,24 +115,19 @@ func functions(file string, lines []string) (jobs []*job) {
 	for i := 0; i < len(lines); i++ {
 		if m := owner.FindStringSubmatch(lines[i]); m != nil {
 			in = m[1] + "."
-		} else if lines[i] == "}" {
+		} else if lines[i] != "" && lines[i][0] != ' ' && lines[i][0] != '#' {
 			in = ""
 		}
 		m := starts.FindStringSubmatch(lines[i])
 		if m == nil {
 			continue
 		}
-		open := slices.Index(lines[i:], m[1]+"{")
-		shut := slices.Index(lines[i:], m[1]+"}")
-		if open < 0 || shut < open {
-			continue
+		end := statement(lines, i, len(lines))
+		for lines[end-1] == "" {
+			end--
 		}
-		name := m[3]
-		if m[1] != "" {
-			name = in + name
-		}
-		jobs = append(jobs, &job{file: file, name: name, from: i, to: i + shut + 1, proof: m[2] == "proof fn", lines: slices.Clone(lines[i : i+shut+1])})
-		i += shut
+		jobs = append(jobs, &job{file: file, name: in + m[3], from: i, to: end, proof: m[2] == "proof", lines: slices.Clone(lines[i:end])})
+		i = end - 1
 	}
 	return jobs
 }
@@ -206,6 +204,7 @@ func (w *worker) reduce(j *job, list []span) {
 	for _, s := range slices.Backward(list) {
 		lines = slices.Delete(lines, s.from, s.to)
 	}
+	lines = filled(lines)
 	if w.proved(j, lines) {
 		j.lines = lines
 		return
@@ -223,43 +222,78 @@ func (w *worker) reduce(j *job, list []span) {
 func steps(lines []string, depth int, proof bool) []span {
 	var out []span
 	deep := false
-	var block func(from, to, at int)
-	block = func(from, to, at int) {
+	var block func(from, to, at int, proof bool)
+	block = func(from, to, at int, proof bool) {
 		for i := from; i < to; {
-			end := statement(lines, i, to)
 			text := strings.TrimSpace(lines[i])
 			if text == "" || text[0] == '#' {
 				i++
 				continue
 			}
-			first, _, _ := strings.Cut(text, " ")
-			mine := first == "assert" || first == "proof" || first == "ghost" || first == "invariant" || proof && first != "return" && first != "}"
+			end := statement(lines, i, to)
+			first, _, _ := strings.Cut(strings.TrimSuffix(text, ":"), " ")
+			always := first == "return" || first == "pass" || first == "require" || first == "ensure" || first == "decreases" || first == "else" || first == "elif" || first == "case"
 			if at == depth {
 				deep = true
-				if mine {
+				if first == "assert" || first == "proof" || first == "invariant" || proof && !always {
 					out = append(out, span{i, end})
 				}
-			} else if end-i > 1 {
-				// The lines between braces, and the invariants ahead of them.
-				start := i + 1
-				for k := i; k < end; k++ {
-					if strings.HasSuffix(bare(lines[k]), "{") {
-						block(start, k, at+1)
-						start = k + 1
-					}
-				}
-				block(start, end-1, at+1)
+			} else if h := head(lines, i, end); h < end {
+				block(h, end, at+1, proof || first == "proof")
 			}
 			i = end
 		}
 	}
-	body := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "{" })
-	block(body+1, len(lines)-1, 0)
+	block(head(lines, 0, len(lines)), len(lines), 0, proof)
 	if !deep {
 		return nil
 	}
 	if out == nil {
 		out = []span{}
+	}
+	return out
+}
+
+// head gives the line after the one that ends what is ahead of a block.
+func head(lines []string, i, to int) int {
+	for k := i; k < to; k++ {
+		if strings.HasSuffix(bare(lines[k]), ":") {
+			return k + 1
+		}
+	}
+	return to
+}
+
+// filled writes pass into blocks that have nothing left to do.
+func filled(lines []string) []string {
+	var out []string
+	for i, l := range lines {
+		out = append(out, l)
+		if !strings.HasSuffix(bare(l), ":") {
+			continue
+		}
+		in, does := indent(l), false
+		for _, m := range lines[i+1:] {
+			t := strings.TrimSpace(m)
+			if t == "" || t[0] == '#' {
+				continue
+			}
+			if indent(m) <= in {
+				break
+			}
+			first, _, _ := strings.Cut(t, " ")
+			if does = !slices.Contains([]string{"require", "ensure", "decreases", "invariant"}, first); does {
+				break
+			}
+		}
+		if !does {
+			k := i + 1
+			for ; k < len(lines) && (indent(lines[k]) > in && lines[k] != ""); k++ {
+				out = append(out, lines[k])
+			}
+			out = append(out, strings.Repeat(" ", in+4)+"pass")
+			return append(out, filled(lines[k:])...)
+		}
 	}
 	return out
 }
@@ -274,21 +308,17 @@ func indent(line string) int { return len(line) - len(strings.TrimLeft(line, " "
 
 // statement gives the line after the statement that begins on line i.
 func statement(lines []string, i, to int) int {
-	open := 0
-	for k := i; k < to; k++ {
-		for _, c := range bare(lines[k]) {
-			switch c {
-			case '(', '[', '{':
-				open++
-			case ')', ']', '}':
-				open--
-			}
+	end := i + 1
+	for k := i + 1; k < to; k++ {
+		if strings.TrimSpace(lines[k]) == "" {
+			continue
 		}
-		if open <= 0 && (k+1 >= to || indent(lines[k+1]) <= indent(lines[i]) && strings.TrimSpace(lines[k+1]) != "{") {
-			return k + 1
+		if t := strings.TrimSpace(lines[k]); indent(lines[k]) < indent(lines[i]) || indent(lines[k]) == indent(lines[i]) && t[0] != ')' && t[0] != ']' {
+			break
 		}
+		end = k + 1
 	}
-	return to
+	return end
 }
 
 // empty takes out branches that nothing is left of.
@@ -296,16 +326,11 @@ func (w *worker) empty(j *job) {
 	for again := true; again; {
 		again = false
 		for i := 1; i+1 < len(j.lines); i++ {
-			a, b := strings.TrimSpace(j.lines[i]), strings.TrimSpace(j.lines[i+1])
-			lines := slices.Clone(j.lines)
-			switch {
-			case a == "} else {" && b == "}":
-				lines = slices.Delete(lines, i, i+1)
-			case strings.HasPrefix(a, "if ") && strings.HasSuffix(a, "{") && b == "}":
-				lines = slices.Delete(lines, i, i+2)
-			default:
+			a := strings.TrimSpace(j.lines[i])
+			if strings.TrimSpace(j.lines[i+1]) != "pass" || !strings.HasSuffix(a, ":") || a != "else:" && a != "proof:" && !strings.HasPrefix(a, "if ") {
 				continue
 			}
+			lines := filled(slices.Delete(slices.Clone(j.lines), i, i+2))
 			if w.proved(j, lines) {
 				j.lines, again = lines, true
 				break
@@ -314,7 +339,7 @@ func (w *worker) empty(j *job) {
 	}
 }
 
-// unused takes out lemmas and defs for proofs that no other text names. It says
+// unused takes out lemmas and functions that no other text names. It says
 // whether there were any.
 func unused(lib, dir string) bool {
 	texts := map[string][]string{}
@@ -323,14 +348,14 @@ func unused(lib, dir string) bool {
 		root = filepath.Dir(lib) // the examples use lemmas too
 	}
 	check(filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil && (strings.HasSuffix(p, ".impl") || strings.HasSuffix(p, ".spec")) {
+		if err == nil && strings.HasSuffix(p, ".pavo") {
 			texts[p] = strings.Split(string(must(os.ReadFile(p))), "\n")
 		}
 		return err
 	}))
 	found := false
 	for p, lines := range texts {
-		if filepath.Dir(p) != dir || !strings.HasSuffix(p, ".impl") {
+		if filepath.Dir(p) != dir || filepath.Base(p) == "spec.pavo" {
 			continue
 		}
 		for i := 0; i < len(lines); i++ {
@@ -338,13 +363,7 @@ func unused(lib, dir string) bool {
 			if m == nil {
 				continue
 			}
-			end := i + 1
-			for end < len(lines) && lines[end] != "" && strings.ContainsAny(lines[end][:1], " {}") {
-				end++
-			}
-			if strings.Contains(strings.Join(lines[i:end], "\n"), "\n    implements ") {
-				continue
-			}
+			end := statement(lines, i, len(lines))
 			name := regexp.MustCompile(`\b` + m[1] + `\b`)
 			used := false
 			for q, other := range texts {

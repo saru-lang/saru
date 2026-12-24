@@ -1,0 +1,1183 @@
+use std.encoding.hex
+use std.strconv
+
+struct Value =
+      Null
+    | Bool(value: bool)
+    | Number(digits: view Bytes)
+    | Text(value: Bytes)
+    | Array(items: List[Value])
+    | Object(members: List[Member])
+
+impl char(s: Bytes, i: int) -> int:
+    ensure -1 <= result and result <= 255
+    if 0 <= i and i < len(s):
+        return s[i]
+    return -1
+
+impl isSpace(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+impl afterSpaces(s: Bytes, at: int) -> int:
+    ensure result >= at
+    ensure result <= len(s) or result == at
+    if at < 0 or at >= len(s):
+        return at
+    mut i = at
+    while i < len(s) and isSpace(s[i]):
+        invariant at <= i and i <= len(s)
+        invariant afterSpaces(s, i) == afterSpaces(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl afterDigits(s: Bytes, at: int) -> int:
+    ensure at <= result and result <= len(s)
+    mut i = at
+    while i < len(s) and '0' <= s[i] and s[i] <= '9':
+        invariant at <= i and i <= len(s)
+        invariant afterDigits(s, i) == afterDigits(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl afterInteger(s: Bytes, at: int) -> int:
+    ensure result == -1 or at < result and result <= len(s)
+    if char(s, at) == '0':
+        return at + 1
+    end = afterDigits(s, at)
+    if end == at:
+        return -1
+    return end
+
+impl afterFraction(s: Bytes, at: int) -> int:
+    ensure result == -1 or at <= result and result <= len(s)
+    if char(s, at) != '.':
+        return at
+    end = afterDigits(s, at + 1)
+    if end == at + 1:
+        return -1
+    return end
+
+impl afterExponent(s: Bytes, at: int) -> int:
+    ensure result == -1 or at <= result and result <= len(s)
+    e = char(s, at)
+    if e != 'e' and e != 'E':
+        return at
+    mut start = at + 1
+    if char(s, at + 1) == '+' or char(s, at + 1) == '-':
+        start = at + 2
+    end = afterDigits(s, start)
+    if end == start:
+        return -1
+    return end
+
+impl afterNumber(s: Bytes, at: int) -> int:
+    ensure result == -1 or at < result and result <= len(s)
+    mut start = at
+    if char(s, at) == '-':
+        start = at + 1
+    whole = afterInteger(s, start)
+    if whole == -1:
+        return -1
+    part = afterFraction(s, whole)
+    if part == -1:
+        return -1
+    end = afterExponent(s, part)
+    return end
+
+fn hexPrefix(s: Bytes, at: int, k: int) -> int:
+    decreases k
+    if k <= 0:
+        return 0
+    return hexPrefix(s, at, k - 1) * 16 + hex.value(char(s, at + k - 1))
+
+impl unit(s: Bytes, at: int) -> int:
+    ensure -1 <= result and result < 65536
+    ensure result == -1 or at + 4 <= len(s)
+    mut n = 0
+    mut k = 0
+    while k < 4:
+        invariant 0 <= k and k <= 4
+        invariant all(hex.value(char(s, at + j)) >= 0 for j in range(k))
+        invariant n == hexPrefix(s, at, k)
+        decreases 4 - k
+        d = hex.value(char(s, at + k))
+        if d < 0:
+            return -1
+        n = n * 16 + d
+        k += 1
+    assert hexPrefix(s, at, 4) == hex.value(char(s, at)) * 4096 + hex.value(char(s, at + 1)) * 256 + hex.value(char(s, at + 2)) * 16 + hex.value(char(s, at + 3))
+    return n
+
+impl utf8(c: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(4)
+    if c < 0x80:
+        out.push(c)
+        return out
+    if c < 0x800:
+        b0 = 0xc0 + c // 64
+        b1 = 0x80 + c % 64
+        out.push(b0)
+        out.push(b1)
+        return out
+    if c < 0x10000:
+        b0 = 0xe0 + c // 4096
+        b1 = 0x80 + c // 64 % 64
+        b2 = 0x80 + c % 64
+        out.push(b0)
+        out.push(b1)
+        out.push(b2)
+        return out
+    b0 = 0xf0 + c // 262144
+    b1 = 0x80 + c // 4096 % 64
+    b2 = 0x80 + c // 64 % 64
+    b3 = 0x80 + c % 64
+    out.push(b0)
+    out.push(b1)
+    out.push(b2)
+    out.push(b3)
+    return out
+
+fn appendEscape(mut out: Bytes, s: Bytes, at: int) -> int:
+    require 0 <= at and at < len(s) and s[at] == '\\'
+    ensure result == piece(s, at).length
+    ensure out == old(out) + piece(s, at).means
+    ensure result == 0 or at + result <= len(s)
+    c = char(s, at + 1)
+    if c == '"' or c == '\\' or c == '/':
+        out.push(c)
+        return 2
+    if c == 'b':
+        out.push(8)
+        return 2
+    if c == 'f':
+        out.push(12)
+        return 2
+    if c == 'n':
+        out.push(10)
+        return 2
+    if c == 'r':
+        out.push(13)
+        return 2
+    if c == 't':
+        out.push(9)
+        return 2
+    if c != 'u':
+        return 0
+    high = unit(s, at + 2)
+    if high < 0:
+        return 0
+    mut low = -1
+    if char(s, at + 6) == '\\' and char(s, at + 7) == 'u':
+        low = unit(s, at + 8)
+    if 0xd800 <= high and high < 0xdc00 and 0xdc00 <= low and low < 0xe000:
+        cp = 0x10000 + (high - 0xd800) * 1024 + low - 0xdc00
+        u = utf8(cp)
+        out.append(u)
+        return 12
+    mut cp = high
+    if 0xd800 <= high and high < 0xe000:
+        cp = 0xfffd
+    u = utf8(cp)
+    out.append(u)
+    return 6
+
+proof quotedPlain(s: Bytes, at: int, done: Bytes):
+    require 0 <= at and at < len(s)
+    require s[at] >= ' ' and s[at] != '"' and s[at] != '\\'
+    ensure quoted(s, at, done) == quoted(s, at + 1, done + [s[at]])
+    assert char(s, at) == s[at]
+
+fn readQuoted(s: Bytes, at: int) -> Quoted:
+    require 0 <= at and at <= len(s)
+    ensure result == quoted(s, at, "")
+    mut out: Bytes = []
+    mut i = at
+    while true:
+        invariant at <= i and i <= len(s)
+        invariant quoted(s, at, "") == quoted(s, i, out)
+        decreases len(s) - i
+        if i >= len(s):
+            return Wrong(i)
+        if s[i] == '"':
+            return Is(out, i + 1)
+        if s[i] == '\\':
+            n = appendEscape(mut out, s, i)
+            if n == 0:
+                return Wrong(i)
+            i += n
+        else:
+            if s[i] < ' ':
+                return Wrong(i)
+            proof:
+                before = out
+            from = i
+            assert before + s[from:from] == before
+            mut j = i
+            while j < len(s) and s[j] >= ' ' and s[j] != '"' and s[j] != '\\':
+                invariant from <= j and j <= len(s)
+                invariant quoted(s, from, before) == quoted(s, j, before + s[from:j])
+                decreases len(s) - j
+                proof:
+                    quotedPlain(s, j, before + s[from:j])
+                assert before + s[from:j] + [s[j]] == before + s[from:j + 1]
+                j += 1
+            out.append(s[from:j])
+            i = j
+
+impl word(s: Bytes, at: int, name: Bytes, take value: Value) -> Found from value:
+    if len(s) - at < len(name):
+        return Nothing(at)
+    if s[at:at + len(name)] != name:
+        return Nothing(at)
+    return Some(value, at + len(name))
+
+impl valueAt(s: Bytes, start: int, depth: int) -> Found:
+    decreases len(s) - start, 1
+    at = afterSpaces(s, start)
+    c = char(s, at)
+    if c == 'n':
+        r = word(s, at, "null", Null)
+        return r
+    if c == 't':
+        r = word(s, at, "true", Bool(true))
+        return r
+    if c == 'f':
+        r = word(s, at, "false", Bool(false))
+        return r
+    if c == '"':
+        q = readQuoted(s, at + 1)
+        match take q:
+            case Is(value, end):
+                return Some(Text(value), end)
+            case Wrong(where):
+                return Nothing(where)
+    if c == '[':
+        if depth <= 0:
+            return Nothing(at)
+        first = afterSpaces(s, at + 1)
+        if char(s, first) == ']':
+            return Some(Array([]), first + 1)
+        r = readItems(s, at + 1, depth - 1)
+        return r
+    if c == '{':
+        if depth <= 0:
+            return Nothing(at)
+        first = afterSpaces(s, at + 1)
+        if char(s, first) == '}':
+            return Some(Object([]), first + 1)
+        r = readMembers(s, at + 1, depth - 1)
+        return r
+    end = afterNumber(s, at)
+    if end == -1:
+        return Nothing(at)
+    return Some(Number(s[at:end]), end)
+
+fn readItems(s: Bytes, at: int, depth: int) -> Found:
+    require 0 <= at and at <= len(s) and 0 <= depth
+    ensure result == itemsAt(s, at, depth, [])
+    decreases len(s) - at, 2
+    mut out: List[Value] = []
+    mut from = at
+    while true:
+        invariant at <= from and from <= len(s)
+        invariant itemsAt(s, at, depth, []) == itemsAt(s, from, depth, out)
+        decreases len(s) - from
+        got = valueAt(s, from, depth)
+        match take got:
+            case Nothing(where):
+                return Nothing(where)
+            case Some(value, end):
+                next = afterSpaces(s, end)
+                c = char(s, next)
+                if c == ',':
+                    out.push(value)
+                    from = next + 1
+                elif c == ']':
+                    out.push(value)
+                    return Some(Array(out), next + 1)
+                else:
+                    return Nothing(next)
+
+fn readMembers(s: Bytes, start: int, depth: int) -> Found:
+    require 0 <= start and start <= len(s) and 0 <= depth
+    ensure result == membersAt(s, start, depth, [])
+    decreases len(s) - start, 2
+    mut out: List[Member] = []
+    mut from = start
+    while true:
+        invariant start <= from and from <= len(s)
+        invariant membersAt(s, start, depth, []) == membersAt(s, from, depth, out)
+        decreases len(s) - from
+        at = afterSpaces(s, from)
+        if char(s, at) != '"':
+            return Nothing(at)
+        q = readQuoted(s, at + 1)
+        match take q:
+            case Wrong(where):
+                return Nothing(where)
+            case Is(name, quote):
+                colon = afterSpaces(s, quote)
+                if char(s, colon) != ':':
+                    return Nothing(colon)
+                got = valueAt(s, colon + 1, depth)
+                match take got:
+                    case Nothing(where):
+                        return Nothing(where)
+                    case Some(value, end):
+                        next = afterSpaces(s, end)
+                        c = char(s, next)
+                        proof:
+                            before = out
+                        m = Member(name, value)
+                        if c == ',':
+                            out.push(m)
+                            from = next + 1
+                        elif c == '}':
+                            out.push(m)
+                            return Some(Object(out), next + 1)
+                        else:
+                            assert membersAt(s, from, depth, before) == Nothing(next)
+                            return Nothing(next)
+
+impl read(s: Bytes) -> Read:
+    got = valueAt(s, 0, deepest)
+    match take got:
+        case Nothing(at):
+            return Bad(at)
+        case Some(value, end):
+            rest = afterSpaces(s, end)
+            if rest >= len(s):
+                return Good(value)
+            return Bad(rest)
+
+impl memberFrom(members: List[Member], name: Bytes, i: int) -> Value from members:
+    if i < 0 or i >= len(members):
+        return Null
+    mut j = i
+    while j < len(members) and members[j].name != name:
+        invariant i <= j and j <= len(members)
+        invariant memberFrom(members, name, i) == memberFrom(members, name, j)
+        decreases len(members) - j
+        j += 1
+    if j < len(members):
+        res = members[j].value.clone()
+        return res
+    return Null
+
+impl member(v: Value, name: Bytes) -> Value from v:
+    match v:
+        case Object(members):
+            res = memberFrom(members, name, 0)
+            return res
+        case _:
+            return Null
+
+fn appendInString(mut out: Bytes, c: int):
+    require 0 <= c and c < 256
+    ensure out == old(out) + inString(c)
+    if c == '"':
+        out.append("\\\"")
+        return
+    if c == '\\':
+        out.append("\\\\")
+        return
+    if c == 10:
+        out.append("\\n")
+        return
+    if c == 13:
+        out.append("\\r")
+        return
+    if c == 9:
+        out.append("\\t")
+        return
+    if 0 <= c and c < ' ':
+        hi = hex.digit(c // 16)
+        lo = hex.digit(c % 16)
+        out.append("\\u00")
+        out.push(hi)
+        out.push(lo)
+        return
+    out.push(c)
+
+fn appendText(mut out: Bytes, s: Bytes):
+    ensure out == old(out) + text(s)
+    out.push('"')
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i and i <= len(s)
+        invariant out == old(out) + "\"" + inQuotes(s, i)
+        decreases len(s) - i
+        appendInString(mut out, s[i])
+        i += 1
+    out.push('"')
+
+fn appendValue(mut out: Bytes, v: Value):
+    ensure out == old(out) + written(v)
+    decreases size(v), 0
+    match v:
+        case Null:
+            out.append("null")
+        case Bool(b):
+            if b:
+                out.append("true")
+            else:
+                out.append("false")
+        case Number(digits):
+            out.append(digits)
+        case Text(value):
+            appendText(mut out, value)
+        case Array(items):
+            out.push('[')
+            appendItems(mut out, items)
+            out.push(']')
+        case Object(members):
+            out.push('{')
+            appendMembers(mut out, members)
+            out.push('}')
+
+fn appendItems(mut out: Bytes, items: List[Value]):
+    ensure out == old(out) + itemsWritten(items, len(items))
+    decreases size(items), 0
+    mut i = 0
+    while i < len(items):
+        invariant 0 <= i and i <= len(items)
+        invariant out == old(out) + itemsWritten(items, i)
+        decreases len(items) - i
+        if i > 0:
+            out.push(',')
+        appendValue(mut out, items[i])
+        i += 1
+
+fn appendMembers(mut out: Bytes, members: List[Member]):
+    ensure out == old(out) + membersWritten(members, len(members))
+    decreases size(members), 0
+    mut i = 0
+    while i < len(members):
+        invariant 0 <= i and i <= len(members)
+        invariant out == old(out) + membersWritten(members, i)
+        decreases len(members) - i
+        if i > 0:
+            out.push(',')
+        appendText(mut out, members[i].name)
+        out.push(':')
+        appendValue(mut out, members[i].value)
+        i += 1
+
+impl write(v: Value) -> Bytes:
+    mut out: Bytes = []
+    appendValue(mut out, v)
+    return out
+
+fn stopsNumber(y: Bytes) -> bool:
+    return len(y) == 0 or y[0] == ',' or y[0] == ']' or y[0] == '}'
+
+proof afterSpacesStop(s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require not isSpace(char(s, at))
+    ensure afterSpaces(s, at) == at
+    pass
+
+proof catAssoc(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b) + c == a + (b + c)
+    pass
+
+proof catEmptyLeft(a: Bytes):
+    ensure "" + a == a
+    pass
+
+proof catEmptyRight(a: Bytes):
+    ensure a + "" == a
+    pass
+
+proof sliceOfConcat(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+    pass
+
+proof charOfConcat(a: Bytes, b: Bytes, i: int):
+    require 0 <= i and i < len(a)
+    ensure (a + b)[i] == a[i]
+    pass
+
+proof charOfConcatB(a: Bytes, b: Bytes, i: int):
+    require 0 <= i and i < len(b)
+    ensure (a + b)[len(a) + i] == b[i]
+    pass
+
+proof hexLetterDigit(n: int):
+    require 0 <= n and n < 16
+    ensure hex.value(hex.digit(n)) == n
+    pass
+
+proof sliceCharAt(s: Bytes, at: int, lit: Bytes, k: int, ch: int):
+    require 0 <= at and at + len(lit) <= len(s)
+    require s[at:at + len(lit)] == lit
+    require 0 <= k and k < len(lit)
+    require lit[k] == ch
+    ensure s[at + k] == ch
+    pass
+
+proof quotedChar(s: Bytes, at: int, c: int, done: Bytes):
+    require 0 <= at and at + len(inString(c)) <= len(s)
+    require 0 <= c and c < 256
+    require s[at:at + len(inString(c))] == inString(c)
+    ensure quoted(s, at, done) == quoted(s, at + len(inString(c)), done + [c])
+    assert 0 <= at and at < len(s)
+    if c == '"':
+        assert inString(c) == "\\\""
+        assert len(inString(c)) == 2
+        assert inString(c)[0] == '\\'
+        assert inString(c)[1] == '"'
+        sliceCharAt(s, at, inString(c), 0, '\\')
+        sliceCharAt(s, at, inString(c), 1, '"')
+        assert char(s, at) == '\\' and char(s, at + 1) == '"'
+        return
+    if c == '\\':
+        sliceCharAt(s, at, inString(c), 0, '\\')
+        sliceCharAt(s, at, inString(c), 1, '\\')
+        assert char(s, at) == '\\' and char(s, at + 1) == '\\'
+        return
+    if c == 10:
+        assert inString(c)[1] == 'n'
+        sliceCharAt(s, at, inString(c), 0, '\\')
+        sliceCharAt(s, at, inString(c), 1, 'n')
+        assert char(s, at) == '\\' and char(s, at + 1) == 'n'
+        return
+    if c == 13:
+        assert inString(c)[0] == '\\'
+        assert inString(c)[1] == 'r'
+        sliceCharAt(s, at, inString(c), 0, '\\')
+        sliceCharAt(s, at, inString(c), 1, 'r')
+        assert char(s, at) == '\\' and char(s, at + 1) == 'r'
+        return
+    if c == 9:
+        sliceCharAt(s, at, inString(c), 0, '\\')
+        sliceCharAt(s, at, inString(c), 1, 't')
+        assert char(s, at) == '\\' and char(s, at + 1) == 't'
+        return
+    if c < ' ':
+        hexLetterDigit(c // 16)
+        hexLetterDigit(c % 16)
+        assert 0 <= c // 16 and c // 16 < 16
+        assert 0 <= c % 16 and c % 16 < 16
+        hi = hex.digit(c // 16)
+        lo = hex.digit(c % 16)
+        assert inString(c) == "\\u00" + [hi, lo]
+        assert len(inString(c)) == 6
+        assert inString(c)[0] == '\\'
+        assert inString(c)[1] == 'u'
+        assert inString(c)[2] == '0'
+        assert inString(c)[3] == '0'
+        assert inString(c)[4] == hi
+        assert inString(c)[5] == lo
+        sliceCharAt(s, at, inString(c), 0, '\\')
+        sliceCharAt(s, at, inString(c), 1, 'u')
+        sliceCharAt(s, at, inString(c), 2, '0')
+        sliceCharAt(s, at, inString(c), 3, '0')
+        sliceCharAt(s, at, inString(c), 4, hi)
+        sliceCharAt(s, at, inString(c), 5, lo)
+        assert char(s, at) == '\\' and char(s, at + 1) == 'u'
+        assert char(s, at + 2) == '0' and char(s, at + 3) == '0'
+        assert char(s, at + 4) == hi
+        assert piece(s, at) == Piece([c], 6)
+        assert piece(s, at).length == 6
+        assert piece(s, at).means == [c]
+        return
+    assert c >= ' '
+    assert inString(c) == [c]
+    assert len(inString(c)) == 1
+    assert inString(c)[0] == c
+    sliceCharAt(s, at, inString(c), 0, c)
+
+proof quotedEncoded(s: Bytes, n: int, prefix: Bytes, rest: Bytes, done: Bytes):
+    require 0 <= n and n <= len(s)
+    require all(0 <= c and c < 256 for c in s[:n])
+    ensure quoted(prefix + inQuotes(s, n) + rest, len(prefix), done)
+            == quoted(prefix + inQuotes(s, n) + rest, len(prefix) + len(inQuotes(s, n)), done + s[:n])
+    decreases n
+    if n <= 0:
+        assert inQuotes(s, 0) == ""
+        assert s[:0] == ""
+        return
+    c = s[n - 1]
+    quotedEncoded(s, n - 1, prefix, inString(c) + rest, done)
+    iq1 = inQuotes(s, n - 1)
+    whole = prefix + inQuotes(s, n - 1) + inString(c) + rest
+    at = len(prefix) + len(inQuotes(s, n - 1))
+    catAssoc(prefix, iq1, inString(c))
+    catAssoc(prefix + iq1, inString(c), rest)
+    quotedChar(whole, at, c, done + s[:n - 1])
+    assert done + s[:n - 1] + [c] == done + s[:n]
+    assert at + len(inString(c)) == len(prefix) + len(inQuotes(s, n))
+
+proof quotedText(before: Bytes, value: Bytes, after: Bytes):
+    require isText(value)
+    ensure quoted(before + text(value) + after, len(before) + 1, "")
+            == Is(value, len(before) + len(text(value)))
+    n = len(value)
+    iq = inQuotes(value, n)
+    quotedEncoded(value, n, before + "\"", "\"" + after, "")
+    catAssoc(before, "\"", iq)
+    catAssoc((before + "\"") + iq, "\"", after)
+    catAssoc(before, "\"" + iq, "\"")
+
+proof afterDigitsLe(s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure at <= afterDigits(s, at) and afterDigits(s, at) <= len(s)
+    decreases len(s) - at
+    if at == len(s):
+        pass
+    elif strconv.isDigit(s[at]):
+        afterDigitsLe(s, at + 1)
+
+proof afterIntegerLe(s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterInteger(s, at) == -1 or (at < afterInteger(s, at) and afterInteger(s, at) <= len(s))
+    if char(s, at) == '0':
+        pass
+    else:
+        afterDigitsLe(s, at)
+
+proof afterFractionLe(s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterFraction(s, at) == -1 or (at <= afterFraction(s, at) and afterFraction(s, at) <= len(s))
+    if char(s, at) != '.':
+        pass
+    else:
+        afterDigitsLe(s, at + 1)
+
+proof afterDigitsShift(prefix: Bytes, s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterDigits(prefix + s, len(prefix) + at) == len(prefix) + afterDigits(s, at)
+    decreases len(s) - at
+    if at == len(s):
+        pass
+    elif strconv.isDigit(s[at]):
+        afterDigitsShift(prefix, s, at + 1)
+
+proof afterDigitsStop(s: Bytes, y: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require afterDigits(s, at) < len(s) or len(y) == 0 or not strconv.isDigit(y[0])
+    ensure afterDigits(s + y, at) == afterDigits(s, at)
+    decreases len(s) - at
+    if at == len(s):
+        pass
+    elif strconv.isDigit(s[at]):
+        afterDigitsStop(s, y, at + 1)
+
+proof afterIntegerShift(prefix: Bytes, s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure (afterInteger(s, at) == -1 and afterInteger(prefix + s, len(prefix) + at) == -1)
+        or (afterInteger(s, at) != -1 and afterInteger(prefix + s, len(prefix) + at) == len(prefix) + afterInteger(s, at))
+    if char(s, at) == '0':
+        pass
+    else:
+        afterDigitsShift(prefix, s, at)
+
+proof afterIntegerStop(s: Bytes, y: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require stopsNumber(y)
+    ensure afterInteger(s + y, at) == afterInteger(s, at)
+    if char(s, at) == '0':
+        pass
+    else:
+        afterDigitsStop(s, y, at)
+
+proof afterFractionShift(prefix: Bytes, s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure (afterFraction(s, at) == -1 and afterFraction(prefix + s, len(prefix) + at) == -1)
+        or (afterFraction(s, at) != -1 and afterFraction(prefix + s, len(prefix) + at) == len(prefix) + afterFraction(s, at))
+    if char(s, at) != '.':
+        pass
+    else:
+        afterDigitsShift(prefix, s, at + 1)
+
+proof afterFractionStop(s: Bytes, y: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require stopsNumber(y)
+    ensure afterFraction(s + y, at) == afterFraction(s, at)
+    if char(s, at) != '.':
+        pass
+    else:
+        afterDigitsStop(s, y, at + 1)
+
+proof afterExponentShift(prefix: Bytes, s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure (afterExponent(s, at) == -1 and afterExponent(prefix + s, len(prefix) + at) == -1)
+        or (afterExponent(s, at) != -1 and afterExponent(prefix + s, len(prefix) + at) == len(prefix) + afterExponent(s, at))
+    if char(s, at) != 'e' and char(s, at) != 'E':
+        pass
+    else:
+        start = at + 2 if char(s, at + 1) == '+' or char(s, at + 1) == '-' else at + 1
+        assert len(prefix) + start == (len(prefix) + at + 2 if char(prefix + s, len(prefix) + at + 1) == '+' or char(prefix + s, len(prefix) + at + 1) == '-' else len(prefix) + at + 1)
+        afterDigitsShift(prefix, s, start)
+
+proof afterExponentStop(s: Bytes, y: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require stopsNumber(y)
+    ensure afterExponent(s + y, at) == afterExponent(s, at)
+    if char(s, at) != 'e' and char(s, at) != 'E':
+        pass
+    else:
+        assert char(s + y, at) == char(s, at)
+        if at + 1 < len(s):
+            assert char(s + y, at + 1) == s[at + 1]
+        start = at + 2 if char(s, at + 1) == '+' or char(s, at + 1) == '-' else at + 1
+        afterDigitsStop(s, y, start)
+
+proof afterNumberShift(prefix: Bytes, s: Bytes, at: int):
+    require 0 <= at and at <= len(s)
+    require afterNumber(s, at) != -1
+    ensure afterNumber(prefix + s, len(prefix) + at) == len(prefix) + afterNumber(s, at)
+    start = at + 1 if char(s, at) == '-' else at
+    assert len(prefix) + start == (len(prefix) + at + 1 if char(prefix + s, len(prefix) + at) == '-' else len(prefix) + at)
+    afterIntegerShift(prefix, s, start)
+    whole = afterInteger(s, start)
+    afterIntegerLe(s, start)
+    afterFractionShift(prefix, s, whole)
+    part = afterFraction(s, whole)
+    afterFractionLe(s, whole)
+    afterExponentShift(prefix, s, part)
+
+proof afterNumberStop(digits: Bytes, after: Bytes):
+    require len(digits) > 0
+    require stopsNumber(after)
+    require afterNumber(digits, 0) == len(digits)
+    ensure afterNumber(digits + after, 0) == len(digits)
+    start = 1 if char(digits, 0) == '-' else 0
+    assert char(digits + after, 0) == char(digits, 0)
+    afterIntegerStop(digits, after, start)
+    whole = afterInteger(digits, start)
+    afterFractionStop(digits, after, whole)
+    part = afterFraction(digits, whole)
+    afterExponentStop(digits, after, part)
+
+proof writtenHead(v: Value, depth: int):
+    require isSound(v, depth)
+    ensure len(written(v)) > 0
+    ensure not isSpace(written(v)[0])
+    ensure written(v)[0] != ']'
+    ensure written(v)[0] != '}'
+    ensure written(v)[0] != ','
+    match v:
+        case Null:
+            pass
+        case Bool(b):
+            pass
+        case Number(digits):
+            assert afterNumber(digits, 0) != -1
+            start = 1 if char(digits, 0) == '-' else 0
+        case Text(value):
+            pass
+        case Array(items):
+            pass
+        case Object(members):
+            pass
+
+proof itemsWrittenPrefix(items: List[Value], x: Value, n: int):
+    require 0 <= n and n <= len(items)
+    ensure itemsWritten(items + [x], n) == itemsWritten(items, n)
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        itemsWrittenPrefix(items, x, n - 1)
+
+proof itemsWrittenAppend(items: List[Value], x: Value):
+    ensure itemsWritten(items + [x], len(items) + 1)
+            == itemsWritten(items, len(items)) + ("," if len(items) > 0 else "") + written(x)
+    itemsWrittenPrefix(items, x, len(items))
+
+proof itemsWrittenCons(x: Value, rest: List[Value]):
+    ensure itemsWritten([x] + rest, len([x] + rest))
+            == written(x) + ("," if len(rest) > 0 else "") + itemsWritten(rest, len(rest))
+    decreases len(rest)
+    if len(rest) == 0:
+        pass
+    else:
+        last = rest[len(rest) - 1]
+        front = rest[:len(rest) - 1]
+        assert rest == front + [last]
+        assert [x] + rest == ([x] + front) + [last]
+        itemsWrittenCons(x, front)
+        itemsWrittenAppend([x] + front, last)
+        itemsWrittenAppend(front, last)
+        if len(front) == 0:
+            pass
+
+proof membersWrittenPrefix(members: List[Member], x: Member, n: int):
+    require 0 <= n and n <= len(members)
+    ensure membersWritten(members + [x], n) == membersWritten(members, n)
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        membersWrittenPrefix(members, x, n - 1)
+
+proof membersWrittenAppend(members: List[Member], x: Member):
+    ensure membersWritten(members + [x], len(members) + 1)
+            == membersWritten(members, len(members)) + ("," if len(members) > 0 else "") + text(x.name) + ":" + written(x.value)
+    membersWrittenPrefix(members, x, len(members))
+
+proof membersWrittenCons(m: Member, rest: List[Member]):
+    ensure membersWritten([m] + rest, len([m] + rest))
+            == text(m.name) + ":" + written(m.value) + ("," if len(rest) > 0 else "") + membersWritten(rest, len(rest))
+    decreases len(rest)
+    if len(rest) == 0:
+        pass
+    else:
+        last = rest[len(rest) - 1]
+        front = rest[:len(rest) - 1]
+        assert rest == front + [last]
+        assert [m] + rest == ([m] + front) + [last]
+        membersWrittenCons(m, front)
+        membersWrittenAppend([m] + front, last)
+        membersWrittenAppend(front, last)
+        if len(front) == 0:
+            pass
+
+proof soundHeadValue(xs: List[Value], depth: int):
+    require len(xs) > 0 and all(isSound(x, depth) for x in xs)
+    ensure isSound(xs[0], depth)
+    pass
+
+proof listConsValue(xs: List[Value]):
+    require len(xs) > 0
+    ensure [xs[0]] + xs[1:] == xs
+    pass
+
+proof soundHeadMember(ms: List[Member], depth: int):
+    require len(ms) > 0 and all(isText(m.name) and isSound(m.value, depth) for m in ms)
+    ensure isText(ms[0].name) and isSound(ms[0].value, depth)
+    pass
+
+proof listConsMember(ms: List[Member]):
+    require len(ms) > 0
+    ensure [ms[0]] + ms[1:] == ms
+    pass
+
+proof listCatValueCongr(a: List[Value], b: List[Value], c: List[Value]):
+    require a == b
+    ensure c + a == c + b
+    pass
+
+proof listCatMemberCongr(a: List[Member], b: List[Member], c: List[Member]):
+    require a == b
+    ensure c + a == c + b
+    pass
+
+proof itemsAtWritten(prefix: Bytes, items: List[Value], done: List[Value], after: Bytes, depth: int):
+    require len(items) > 0
+    require all(isSound(x, depth) for x in items)
+    ensure itemsAt(prefix + itemsWritten(items, len(items)) + "]" + after, len(prefix), depth, done)
+            == Some(Array(done + items), len(prefix) + len(itemsWritten(items, len(items))) + 1)
+    decreases depth, 2, len(items)
+    first = items[0]
+    rest = items[1:]
+    listConsValue(items)
+    itemsWrittenCons(first, rest)
+    if len(rest) == 0:
+        s = prefix + written(first) + ("]" + after)
+        assert prefix + itemsWritten(items, len(items)) + "]" + after == s
+        valueAtWritten(prefix, first, "]" + after, depth)
+        end = len(prefix) + len(written(first))
+        afterSpacesStop(s, end)
+        listCatValueCongr([first], items, done)
+    else:
+        tailAfter = "," + itemsWritten(rest, len(rest)) + "]" + after
+        s = prefix + written(first) + tailAfter
+        assert prefix + itemsWritten(items, len(items)) + "]" + after == s
+        valueAtWritten(prefix, first, tailAfter, depth)
+        end = len(prefix) + len(written(first))
+        assert char(s, end) == ','
+        prefix1 = prefix + written(first) + ","
+        assert s == prefix1 + itemsWritten(rest, len(rest)) + "]" + after
+        assert len(prefix1) == end + 1
+        itemsAtWritten(prefix1, rest, done + [first], after, depth)
+        next = afterSpaces(s, end)
+        itemsAtStep(s, len(prefix), depth, done, items[0], end)
+        itemsAtCongr(s, next + 1, end + 1, depth, done + [items[0]])
+
+proof membersAtWritten(prefix: Bytes, members: List[Member], done: List[Member], after: Bytes, depth: int):
+    require len(members) > 0
+    require all(isText(m.name) and isSound(m.value, depth) for m in members)
+    ensure membersAt(prefix + membersWritten(members, len(members)) + "}" + after, len(prefix), depth, done)
+            == Some(Object(done + members), len(prefix) + len(membersWritten(members, len(members))) + 1)
+    decreases depth, 3, len(members)
+    soundHeadMember(members, depth)
+    first = members[0]
+    rest = members[1:]
+    listConsMember(members)
+    assert members == [first] + rest
+    assert len(rest) == len(members) - 1
+    membersWrittenCons(first, rest)
+    mw = membersWritten(members, len(members))
+    assert mw == text(first.name) + ":" + written(first.value) + ("," if len(rest) > 0 else "") + membersWritten(rest, len(rest))
+    head = text(first.name) + ":" + written(first.value)
+    if len(rest) == 0:
+        assert rest == []
+        assert members == [first]
+        assert members[0] == first
+        assert [first] == members
+        s = prefix + head + ("}" + after)
+        catAssoc(prefix + head, "}", after)
+        assert prefix + membersWritten(members, len(members)) + "}" + after == s
+        catAssoc(prefix, text(first.name) + ":", written(first.value))
+        catAssoc(prefix + text(first.name), ":", written(first.value))
+        assert prefix + head == (prefix + text(first.name)) + (":" + written(first.value))
+        afterName = ":" + written(first.value) + ("}" + after)
+        catAssoc(prefix + text(first.name), ":" + written(first.value), "}" + after)
+        assert s == (prefix + text(first.name)) + ((":" + written(first.value)) + ("}" + after))
+        assert s == prefix + text(first.name) + afterName
+        quotedText(prefix, first.name, afterName)
+        quote = len(prefix) + len(text(first.name))
+        assert quoted(s, len(prefix) + 1, "") == Is(first.name, quote)
+        assert s[quote] == ':'
+        assert char(s, quote) == ':'
+        afterSpacesStop(s, quote)
+        assert afterSpaces(s, quote) == quote
+        beforeValue = prefix + text(first.name) + ":"
+        assert len(beforeValue) == quote + 1
+        assert beforeValue + written(first.value) == (prefix + text(first.name)) + (":" + written(first.value))
+        assert s == beforeValue + written(first.value) + ("}" + after)
+        sliceOfConcat(beforeValue, written(first.value), "}" + after)
+        assert s[len(beforeValue):len(beforeValue) + len(written(first.value))] == written(first.value)
+        assert quote + 1 == len(beforeValue)
+        assert quote + 1 + len(written(first.value)) == len(beforeValue) + len(written(first.value))
+        sliceCongr(s, quote + 1, quote + 1 + len(written(first.value)), len(beforeValue), len(beforeValue) + len(written(first.value)))
+        assert s[quote + 1:quote + 1 + len(written(first.value))] == written(first.value)
+        assert stopsNumber("}" + after)
+        valueAtWritten(beforeValue, first.value, "}" + after, depth)
+        end = len(beforeValue) + len(written(first.value))
+        assert valueAt(s, quote + 1, depth) == Some(first.value, end)
+        assert s[end] == '}'
+        assert char(s, end) == '}'
+        afterSpacesStop(s, end)
+        assert char(s, afterSpaces(s, end)) == '}'
+        textHead(first.name)
+        afterSpacesStop(s, len(prefix))
+        at = afterSpaces(s, len(prefix))
+        quotedCongr(s, at + 1, len(prefix) + 1, "")
+        membersAtEnd(s, at, depth, done, first.name, quote, first.value, end)
+        assert Member(first.name, first.value) == first
+        listCatMemberCongr([first], members, done)
+    else:
+        tailAfter = "," + membersWritten(rest, len(rest)) + "}" + after
+        s = prefix + head + tailAfter
+        assert prefix + membersWritten(members, len(members)) + "}" + after == s
+        catAssoc(prefix + text(first.name), ":", written(first.value))
+        assert prefix + head == (prefix + text(first.name)) + (":" + written(first.value))
+        afterName = ":" + written(first.value) + tailAfter
+        assert s == prefix + text(first.name) + afterName
+        quotedText(prefix, first.name, afterName)
+        quote = len(prefix) + len(text(first.name))
+        assert quoted(s, len(prefix) + 1, "") == Is(first.name, quote)
+        assert s[quote] == ':'
+        assert char(s, quote) == ':'
+        assert afterSpaces(s, quote) == quote
+        beforeValue = prefix + text(first.name) + ":"
+        assert len(beforeValue) == quote + 1
+        valueAtWritten(beforeValue, first.value, tailAfter, depth)
+        end = len(beforeValue) + len(written(first.value))
+        afterSpacesStop(s, end)
+        prefix1 = prefix + head + ","
+        assert s == prefix1 + membersWritten(rest, len(rest)) + "}" + after
+        assert len(prefix1) == end + 1
+        membersAtWritten(prefix1, rest, done + [first], after, depth)
+        assert (done + [first]) + rest == done + ([first] + rest)
+        assert (done + [first]) + rest == done + members
+        assert len(prefix1) + len(membersWritten(rest, len(rest))) + 1
+            == len(prefix) + len(membersWritten(members, len(members))) + 1
+        textHead(first.name)
+        assert (prefix + text(first.name))[len(prefix)] == text(first.name)[0]
+        charOfConcat(prefix + text(first.name), afterName, len(prefix))
+        assert s[len(prefix)] == text(first.name)[0]
+        assert s[len(prefix)] == '"'
+        assert char(s, len(prefix)) == '"'
+        at = afterSpaces(s, len(prefix))
+        quotedCongr(s, at + 1, len(prefix) + 1, "")
+        membersAtStep(s, at, depth, done, first.name, quote, first.value, end)
+        assert Member(first.name, first.value) == first
+
+proof valueAtWritten(before: Bytes, v: Value, after: Bytes, depth: int):
+    require isSound(v, depth)
+    require stopsNumber(after)
+    ensure valueAt(before + written(v) + after, len(before), depth)
+            == Some(v, len(before) + len(written(v)))
+    decreases depth, 1, size(v)
+    writtenHead(v, depth)
+    s = before + written(v) + after
+    afterSpacesStop(s, len(before))
+    assert afterSpaces(s, len(before)) == len(before)
+    match v:
+        case Null:
+            sliceOfConcat(before, "null", after)
+        case Bool(b):
+            if b:
+                sliceOfConcat(before, "true", after)
+                assert v == Bool(true)
+            else:
+                assert valueAt(s, len(before), depth) == word(s, len(before), "false", Bool(false))
+                assert v == Bool(false)
+        case Number(digits):
+            assert written(v) == digits
+            assert len(digits) > 0
+            assert afterNumber(digits, 0) == len(digits)
+            assert afterNumber(digits, 0) != -1
+            afterNumberStop(digits, after)
+            catAssoc(before, digits, after)
+            assert s == before + (digits + after)
+            afterNumberShift(before, digits + after, 0)
+            assert afterNumber(s, len(before)) == len(before) + len(digits)
+            start = 1 if char(digits, 0) == '-' else 0
+            assert start == (0 + 1 if char(digits, 0) == '-' else 0)
+            assert afterInteger(digits, start) != -1
+            if start == 1:
+                assert digits[0] == '-'
+            else:
+                assert char(digits, 0) == digits[0]
+                if char(digits, 0) == '0':
+                    pass
+                else:
+                    assert char(digits, 0) == digits[0]
+                    assert strconv.isDigit(digits[0])
+            assert digits[0] == '-' or strconv.isDigit(digits[0])
+            assert char(s, len(before)) == digits[0]
+            assert char(s, len(before)) != 'n' and char(s, len(before)) != 't' and char(s, len(before)) != 'f'
+            assert char(s, len(before)) != '"' and char(s, len(before)) != '[' and char(s, len(before)) != '{'
+            sliceOfConcat(before, digits, after)
+            assert s[len(before):len(before) + len(digits)] == digits
+        case Text(value):
+            quotedText(before, value, after)
+        case Array(items):
+            assert written(v) == "[" + itemsWritten(items, len(items)) + "]"
+            assert depth > 0
+            iw = itemsWritten(items, len(items))
+            assert char(s, len(before)) == '['
+            if len(items) == 0:
+                assert items == []
+                assert iw == ""
+            else:
+                prefix = before + "["
+                assert s == prefix + iw + "]" + after
+                writtenHead(items[0], depth - 1)
+                soundHeadValue(items, depth - 1)
+                listConsValue(items)
+                itemsWrittenCons(items[0], items[1:])
+                assert iw[0] == written(items[0])[0]
+                assert not isSpace(iw[0])
+                assert iw[0] != ']'
+                assert len(prefix) == len(before) + 1
+                charOfConcatB(prefix, iw, 0)
+                assert (prefix + iw)[len(prefix)] == iw[0]
+                charOfConcat(prefix + iw, "]", len(prefix))
+                charOfConcat(prefix + iw + "]", after, len(prefix))
+                none: List[Value] = []
+                itemsAtWritten(prefix, items, none, after, depth - 1)
+                at = afterSpaces(s, len(before))
+                first = afterSpaces(s, at + 1)
+                afterSpacesCongr(s, at + 1, len(before) + 1)
+                assert char(s, first) != ']'
+                itemsAtCongr(s, at + 1, len(before) + 1, depth - 1, [])
+        case Object(members):
+            mw = membersWritten(members, len(members))
+            assert char(s, len(before)) == '{'
+            if len(members) == 0:
+                assert members == []
+            else:
+                assert len(members) > 0
+                prefix = before + "{"
+                assert s == prefix + mw + "}" + after
+                soundHeadMember(members, depth - 1)
+                membersWrittenCons(members[0], members[1:])
+                listConsMember(members)
+                head = text(members[0].name) + ":" + written(members[0].value)
+                assert mw == head + ("," if len(members[1:]) > 0 else "") + membersWritten(members[1:], len(members[1:]))
+                assert mw[0] == '"'
+                assert not isSpace(mw[0])
+                assert mw[0] != '}'
+                assert char(s, len(before) + 1) == mw[0]
+                assert not isSpace(char(s, len(before) + 1))
+                afterSpacesStop(s, len(before) + 1)
+                assert afterSpaces(s, len(before) + 1) == len(before) + 1
+                assert char(s, len(before) + 1) != '}'
+                none: List[Member] = []
+                assert none == []
+                membersAtWritten(prefix, members, none, after, depth - 1)
+                at = afterSpaces(s, len(before))
+                assert at == len(before)
+                charCongr(s, at, len(before))
+                assert char(s, at) == '{'
+                first = afterSpaces(s, at + 1)
+                assert at + 1 == len(before) + 1
+                afterSpacesCongr(s, at + 1, len(before) + 1)
+                assert first == len(before) + 1
+
+proof comesBack(v: Value):
+    s = written(v)
+    catEmptyLeft(s)
+    catEmptyRight(s)
+    valueAtWritten("", v, "", deepest)
+
+proof itemsAtStep(s: Bytes, at: int, depth: int, done: List[Value], v: Value, e: int):
+    require 0 <= at and at <= len(s)
+    require valueAt(s, at, depth) == Some(v, e)
+    require char(s, afterSpaces(s, e)) == ','
+    ensure itemsAt(s, at, depth, done) == itemsAt(s, afterSpaces(s, e) + 1, depth, done + [v])
+    pass
+
+proof itemsAtCongr(s: Bytes, a: int, b: int, depth: int, done: List[Value]):
+    require a == b
+    ensure itemsAt(s, a, depth, done) == itemsAt(s, b, depth, done)
+    pass
+
+proof charCongr(s: Bytes, a: int, b: int):
+    require a == b
+    ensure char(s, a) == char(s, b)
+    pass
+
+proof afterSpacesCongr(s: Bytes, a: int, b: int):
+    require a == b
+    ensure afterSpaces(s, a) == afterSpaces(s, b)
+    pass
+
+proof quotedCongr(s: Bytes, a: int, b: int, done: Bytes):
+    require a == b
+    ensure quoted(s, a, done) == quoted(s, b, done)
+    pass
+
+proof sliceCongr(s: Bytes, a: int, b: int, c: int, d: int):
+    require a == c and b == d
+    ensure s[a:b] == s[c:d]
+    pass
+
+proof textHead(value: Bytes):
+    ensure len(text(value)) > 0
+    ensure text(value)[0] == '"'
+    pass
+
+proof membersAtEnd(s: Bytes, at: int, depth: int, done: List[Member], name: Bytes, quote: int, value: Value, end: int):
+    require 0 <= at and at <= len(s)
+    require char(s, at) == '"'
+    require quoted(s, at + 1, "") == Is(name, quote)
+    require afterSpaces(s, quote) == quote
+    require char(s, quote) == ':'
+    require valueAt(s, quote + 1, depth) == Some(value, end)
+    require afterSpaces(s, end) == end
+    require char(s, afterSpaces(s, end)) == '}'
+    ensure membersAt(s, at, depth, done) == Some(Object(done + [Member(name, value)]), end + 1)
+    charCongr(s, afterSpaces(s, at), at)
+
+proof membersAtStep(s: Bytes, at: int, depth: int, done: List[Member], name: Bytes, quote: int, value: Value, end: int):
+    require 0 <= at and at <= len(s)
+    require char(s, at) == '"'
+    require quoted(s, at + 1, "") == Is(name, quote)
+    require afterSpaces(s, quote) == quote
+    require char(s, quote) == ':'
+    require valueAt(s, quote + 1, depth) == Some(value, end)
+    require afterSpaces(s, end) == end
+    require char(s, afterSpaces(s, end)) == ','
+    ensure membersAt(s, at, depth, done) == membersAt(s, end + 1, depth, done + [Member(name, value)])
+    charCongr(s, afterSpaces(s, at), at)

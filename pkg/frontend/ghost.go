@@ -10,10 +10,27 @@ import (
 // ghost checks an expression of a spec or a proof. Its types are mathematical.
 func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
 	e = c.meaning(e, want)
+	if want == nil || !core.Same(e.Type, want) {
+		e = c.abstract(e)
+	}
 	if want != nil && !core.Same(e.Type, want) {
 		core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	}
 	return e
+}
+
+// raw checks an expression without going from a struct to what it stands for.
+func (c *checker) raw(e *core.Expr) *core.Expr { return c.meaning(e, nil) }
+
+// abstract gives what a value stands for in specifications.
+func (c *checker) abstract(e *core.Expr) *core.Expr {
+	t := c.stands(e.Type)
+	if core.Same(t, e.Type) {
+		return e
+	}
+	out := node(core.Model, e.Pos, e)
+	out.Type = t
+	return out
 }
 
 func (c *checker) within(name string, t *core.Type, run func(id string)) {
@@ -148,7 +165,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = integer
 	case core.Size:
 		if c.judged {
-			core.Fail(e.Pos, "not-executable", "size belongs in a decreases clause or a proof")
+			core.Fail(e.Pos, "not-executable", "size belongs in a decreases line or a proof")
 		}
 		arity(e, 1)
 		sub(0, nil)
@@ -179,7 +196,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			d = c.defined(e, want)
 		}
 		if c.judged && d.Ghost {
-			core.Fail(e.Pos, "weakened-spec", "a spec cannot use %s, which the implementation defines", d.Name)
+			core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file defines", d.Name)
 		}
 		e.Name = d.Name
 		if c.fnc == nil {
@@ -192,14 +209,14 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = d.Result
 	case core.Hash:
 		if c.judged {
-			core.Fail(e.Pos, "not-executable", "hash gives a number that differs between programs, so a spec cannot use it")
+			core.Fail(e.Pos, "not-executable", "hash gives a number that differs between programs, so a promise cannot use it")
 		}
 		arity(e, 1)
 		sub(0, nil)
 		e.Type = integer
 	case core.Holds, core.Model:
 		arity(e, 1)
-		sub(0, nil)
+		e.Args[0] = c.raw(e.Args[0])
 		m := c.made[e.Args[0].Type.Name].of
 		if m == nil || m.machine == nil {
 			core.Fail(e.Pos, "type", "%s is no struct", e.Args[0].Type)
@@ -221,13 +238,18 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			sub(i, f.Type)
 		}
 	case core.Field:
-		sub(0, nil)
+		e.Args[0] = c.raw(e.Args[0])
+		if t := e.Args[0].Type; t.Kind == core.Named && c.made[t.Name].of != nil {
+			if of := c.made[t.Name].of; c.owner != of.name || !slices.ContainsFunc(c.prog.Type(t.Name).Logic[0].Fields, func(f core.Param) bool { return f.Name == e.Name }) {
+				e.Args[0] = c.abstract(e.Args[0])
+			}
+		}
 		c.field(e, false)
 	case core.Is:
 		sub(0, nil)
 		c.test(e)
 	case core.LetIn:
-		sub(0, nil)
+		e.Args[0] = c.raw(e.Args[0])
 		c.within(e.Name, e.Args[0].Type, func(id string) {
 			e.Name = id
 			sub(1, want)
@@ -250,7 +272,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		switch len(e.Args) {
 		case 1:
 			if c.judged {
-				core.Fail(e.Pos, "not-executable", "a spec quantifies over a range or a list, so it can run")
+				core.Fail(e.Pos, "not-executable", "a promise quantifies over a range or a list, so it can run")
 			}
 		case 2:
 			elem = seq(0).Elem
@@ -264,7 +286,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		})
 		e.Type = boolean
 	default:
-		core.Fail(e.Pos, "ghost", "this expression cannot be used in a spec or a proof")
+		core.Fail(e.Pos, "ghost", "this expression cannot be used in a promise or a proof")
 	}
 	return e
 }
@@ -291,7 +313,10 @@ func (c *checker) proofCall(s *core.Stmt) {
 		if name, given, ok = c.method(e); ok {
 			e.Args = e.Args[1:]
 		} else {
-			r := c.ghost(duplicate(e.Args[0]), nil).Type
+			r := c.raw(duplicate(e.Args[0])).Type
+			if m := c.made[r.Name].of; r.Kind == core.Named && m != nil && c.fns[m.name+"."+e.Name] == nil {
+				r = c.stands(r)
+			}
 			m := c.made[r.Name]
 			if of := methodsOf(r, false); of != "" {
 				if of == "int" {
@@ -316,14 +341,15 @@ func (c *checker) proofCall(s *core.Stmt) {
 			return
 		}
 	} else if e.Kind != core.Call {
-		core.Fail(s.Pos, "unknown-name", "proof takes a call of a proof fn")
+		core.Fail(s.Pos, "unknown-name", "this takes a call of a proof")
 	}
+	c.here = e.Pos
 	c.proofOf(s, e, c.fns[c.absolute(name)], given)
 }
 
 func (c *checker) proofOf(s *core.Stmt, e *core.Expr, t *fnDecl, given []*core.Type) {
 	if t == nil || !t.Proof {
-		core.Fail(s.Pos, "unknown-name", "there is no proof fn named %s", e.Name)
+		core.Fail(s.Pos, "unknown-name", "there is no proof named %s", e.Name)
 	}
 	for i := range given {
 		given[i] = c.resolve(e.Pos, given[i], false)
@@ -343,16 +369,17 @@ func (c *checker) proves(e *core.Expr, f *core.Fn) {
 
 // defined finds the def that a call names and settles its type arguments.
 func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
+	c.here = e.Pos
 	full := c.absolute(e.Name)
 	t := c.defs[full]
 	if t == nil {
 		switch {
 		case c.specs[full] != nil:
-			core.Fail(e.Pos, "unknown-name", "%s judges answers with check, so it has no value to use here", e.Name)
+			core.Fail(e.Pos, "unknown-name", "%s says what is true of its results and not what they are, so it has no value to use here", e.Name)
 		case c.fns[full] != nil:
-			core.Fail(e.Pos, "unknown-name", "%s is code that runs; specs and proofs can use only defs", e.Name)
+			core.Fail(e.Pos, "unknown-name", "%s does more than compute a value from names, if, match and return, so promises and proofs cannot use it", e.Name)
 		}
-		core.Fail(e.Pos, "unknown-name", "there is no def named %s", e.Name)
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
 }
@@ -363,15 +390,18 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
 		return
 	}
-	t := c.ghost(duplicate(e.Args[0]), nil).Type
+	t := c.raw(duplicate(e.Args[0])).Type
+	if m := c.made[t.Name].of; t.Kind == core.Named && m != nil && c.defs[m.name+"."+e.Name] == nil {
+		t = c.stands(t)
+	}
 	name := methodsOf(t, false)
 	if t.Kind != core.Named && name == "" {
-		core.Fail(e.Pos, "unknown-name", "%s has no methods in specs and proofs", t)
+		core.Fail(e.Pos, "unknown-name", "%s has no methods in promises and proofs", t)
 	}
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		p := c.promisedDef(t, e.Name)
 		if p == nil {
-			core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a def named %s", t, e.Name)
+			core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a fn named %s that proofs can use", t, e.Name)
 		}
 		e.Kind, e.Name, e.Index = core.Call, p.Name, resolved
 		return
@@ -379,9 +409,10 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if t.Kind == core.Named {
 		name = c.made[t.Name].of.name
 	}
+	c.offered(e.Pos, t, e.Name)
 	name += "." + e.Name
 	if c.defs[name] == nil {
-		core.Fail(e.Pos, "unknown-name", "there is no def named %s", name)
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use", name)
 	}
 	e.Kind, e.Name = core.Call, name
 	// The name is full already, so it is looked up outside every module.

@@ -1,0 +1,393 @@
+# The side of a client in TLS 1.3, after RFC 8446. It touches no network: it
+# says what to send, and is told what came.
+#
+#   start      gives the first bytes to send
+#   receive    is given whatever came, and gives data once the connection is open
+#   send       gives the bytes that carry data
+#
+# It offers one set of methods: X25519 to agree on a key, ChaCha20 with Poly1305
+# to encrypt and SHA-256. The server must show a certificate for the host. No
+# time that anything here takes is proved not to tell a secret.
+
+use std.crypto.ecdh
+use std.crypto.hkdf
+use std.crypto.hmac
+use std.crypto.rsa
+use std.crypto.sha256
+use std.crypto.sha512
+use std.crypto.x509
+use std.encoding.binary
+use std.internal.sealed
+
+# One direction: the secret that its keys come from, and how many records have
+# used them.
+type Side(secret: Bytes, key: Bytes, nonce: Bytes, count: int)
+
+# What is waited for. Data flows only when it is open.
+type Stage = Hello | Extensions | Certificates | Proof | Finish | Open
+    | Closed  # the server has said that no more comes
+    | Broken(why: Why)
+type Why = Refused  # the server gave up
+    | Wrong  # a message that is not as it must be
+    | Forged  # somebody changed or made up what came
+    | Untrusted(verdict: x509.Verdict)
+    | Worn  # the keys have served too often
+
+# seen is all messages of the greeting so far, and secret what the next keys
+# come from. input is the start of a record of which the rest has not come, and
+# message the start of a message.
+type Tls(stage: Stage, host: Bytes, seen: Bytes, secret: Bytes, key: x509.Key, ours: Side, theirs: Side, input: Bytes, message: Bytes)
+
+# The state after something came, what to send now, and the data that came.
+type Result(state: Tls, reply: Bytes, data: Bytes)
+
+private const limit = 0x1000000000000  # records for one key
+private const longest = 0x20000  # bytes of a message
+private const pieceLimit = 16384  # bytes of data in a record
+
+private const greetingKind = 22  # kinds of records
+private const alertKind = 21
+private const dataKind = 23
+
+fn zeros(n: int) -> Bytes:
+    require n >= 0
+    return [0 for i in range(n)]
+
+# Keys
+
+private fn label(name: Bytes, context: Bytes, length: int) -> Bytes:
+    require 0 <= length and len(name) <= 249 and len(context) <= 255
+    return binary.asBig(length, 2) + [6 + len(name)] + "tls13 " + name + [len(context)] + context
+
+private fn derived(secret: Bytes, name: Bytes, context: Bytes, length: int) -> Bytes:
+    require len(name) <= 249 and len(context) <= 255
+    return hkdf.expand(secret, label(name, context, length), length) if 0 <= length <= 8160 else ""
+
+private fn side(secret: Bytes) -> Side:
+    return Side(secret, derived(secret, "key", "", 32), derived(secret, "iv", "", 12), 0)
+
+# The secret that comes after another one, when something new is mixed in.
+private fn nextSecret(secret: Bytes, mixedIn: Bytes) -> Bytes:
+    return hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
+
+private fn firstSecret() -> Bytes:
+    return hkdf.extract("", zeros(32))
+
+# Shows that who has the secret has seen the same messages.
+private fn finish(secret: Bytes, seen: Bytes) -> Bytes:
+    return hmac.hmac(derived(secret, "finished", "", 32), sha256.sha256(seen))
+
+# Records
+
+# The nonce of a record is that of its side, changed by the number of the record.
+private fn nonce(s: Side) -> Bytes:
+    require len(s.nonce) == 12 and 0 <= s.count
+    return s.nonce[:4] + [s.nonce[4 + i] ^ (s.count >> 8 * (7 - i)) % 256 for i in range(8)]
+
+fn isSide(s: Side) -> bool:
+    return len(s.secret) == 32 and len(s.key) == 32 and len(s.nonce) == 12 and 0 <= s.count <= limit
+        and all(0 <= b < 256 for b in s.nonce)
+
+private fn head(length: int) -> Bytes:
+    require 0 <= length
+    return [dataKind, 3, 3] + binary.asBig(length, 2)
+
+# A record that hides its kind and at most PIECE bytes.
+private fn wrapped(s: Side, kind: int, data: Bytes) -> Bytes:
+    require isSide(s) and 0 < kind and kind < 256 and len(data) <= pieceLimit
+    begin = head(len(data) + 17)
+    return begin + sealed.seal(s.key, nonce(s), begin, data + [kind])
+
+private type Inner = Is(kind: int, data: Bytes) | None
+
+# The kind stands after the data, and zeros may follow it.
+private fn inner(s: Bytes, n: int) -> Inner:
+    decreases n
+    if n <= 0 or n > len(s):
+        return None
+    return inner(s, n - 1) if s[n - 1] == 0 else Is(s[n - 1], s[:n - 1])
+
+private fn unwrapped(s: Side, whole: Bytes) -> Inner:
+    require len(s.key) == 32 and len(s.nonce) == 12 and 0 <= s.count and 5 <= len(whole) and len(whole) < 0x100000000
+    match sealed.unseal(s.key, nonce(s), whole[:5], whole[5:]):
+        case Good(data):
+            return inner(data, len(data))
+        case Forged:
+            return None
+
+private fn used(s: Side) -> Side:
+    require s.count < limit
+    return s.with(count = s.count + 1)
+
+law comesBack(s: Side, kind: int, data: Bytes):
+    require isSide(s) and s.count < limit and 0 < kind < 256 and len(data) <= pieceLimit and all(0 <= b < 256 for b in data)
+    ensure unwrapped(s, wrapped(s, kind, data)) == Is(kind, data)
+
+# The first message
+
+private fn extension(kind: int, value: Bytes) -> Bytes:
+    require 0 <= kind
+    return binary.asBig(kind, 2) + binary.asBig(len(value), 2) + value
+
+private fn offers(host: Bytes, public: Bytes) -> Bytes:
+    return extension(0, binary.asBig(len(host) + 3, 2) + [0] + binary.asBig(len(host), 2) + host)  # the name of the host
+        + extension(10, [0, 2, 0, 0x1d])  # X25519
+        + extension(13, "\x00\x0e\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")  # kinds of signatures
+        + extension(43, [2, 3, 4])  # TLS 1.3
+        + extension(51, [0, 36, 0, 0x1d, 0, 32] + public)
+
+private fn hello(host: Bytes, chance: Bytes, public: Bytes) -> Bytes:
+    offered = offers(host, public)
+    body = [3, 3] + chance + [0, 0, 2, 0x13, 3, 1, 0] + binary.asBig(len(offered), 2) + offered
+    return [1] + binary.asBig(len(body), 3) + body
+
+fn isSound(t: Tls) -> bool:
+    return 0 < len(t.host) <= 253 and len(t.secret) == 32 and isSide(t.ours) and isSide(t.theirs)
+        and len(t.input) < 65540 and len(t.message) < longest
+
+# chance and secret are 32 bytes each that nobody can foresee and that never
+# serve again. The host is a name in small letters.
+fn start(host: Bytes, chance: Bytes, secret: Bytes) -> r: Result:
+    require 0 < len(host) <= 253 and len(chance) == 32 and len(secret) == 32
+    message = hello(host, chance, ecdh.publicKey(secret))
+    none = Side(zeros(32), zeros(32), zeros(12), 0)
+    return Result(Tls(Hello, host, message, secret, x509.Other, none, none, "", ""), [greetingKind, 3, 1] + binary.asBig(len(message), 2) + message, "")
+
+# The answers. Each message has its kind, its length in three bytes and as many bytes.
+
+private fn broken(r: Result, why: Why) -> Result:
+    return r.with(state = r.state.with(stage = Broken(why)))
+
+# The value of an extension among those from at on, or "" if there is none.
+private fn valueOf(s: Bytes, kind: int, at: int) -> Bytes:
+    decreases len(s) - at
+    require 0 <= at and at <= len(s) and len(s) <= 0x100000000
+    if at < 0 or at + 4 > len(s):
+        return ""
+    end = at + 4 + binary.big(s, at + 2, 2)
+    if end < at + 4 or end > len(s):
+        return ""
+    return s[at + 4:end] if binary.big(s, at, 2) == kind else valueOf(s, kind, end)
+
+# Whether the server chose what was offered. Its message is as long as it says.
+private fn isAnswer(m: Bytes) -> bool:
+    require len(m) < longest
+    return len(m) >= 44 and m[0] == 2 and m[4:6] == [3, 3] and m[38:42] == [0, 0x13, 3, 0] and binary.big(m, 42, 2) == len(m) - 44
+        and valueOf(m[44:], 43, 0) == [3, 4]
+        and len(valueOf(m[44:], 51, 0)) == 36 and valueOf(m[44:], 51, 0)[:4] == [0, 0x1d, 0, 32]
+
+# From here on all is encrypted.
+private fn answered(r: Result, m: Bytes) -> Result:
+    t = r.state
+    if not isAnswer(m):
+        return broken(r, Wrong)
+    shared = ecdh.shared(t.secret, valueOf(m[44:], 51, 0)[4:])
+    if shared == zeros(32):
+        return broken(r, Wrong)
+    secret = nextSecret(firstSecret(), shared)
+    seen = t.seen + m
+    return r.with(state = t.with(stage = Extensions, seen = seen, secret = secret,
+        ours = side(derived(secret, "c hs traffic", sha256.sha256(seen), 32)),
+        theirs = side(derived(secret, "s hs traffic", sha256.sha256(seen), 32))))
+
+# The certificates from at on, each with its length and extensions, which are
+# not looked at. A list that is not as it must be ends early.
+private fn certificates(m: Bytes, at: int) -> List[Bytes]:
+    decreases len(m) - at
+    require 0 <= at and at <= len(m) and len(m) <= 0x100000000
+    if at < 0 or at + 3 > len(m):
+        return []
+    end = at + 3 + binary.big(m, at, 3)
+    if end < at + 3 or end + 2 > len(m):
+        return []
+    after = end + 2 + binary.big(m, end, 2)
+    if after < end + 2 or after > len(m):
+        return []
+    return [m[at + 3:end]] + certificates(m, after)
+
+private fn judged(r: Result, m: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
+        return broken(r, Wrong)
+    verdict = x509.judge(r.state.host, certificates(m, 8), trusted, now)
+    match verdict:
+        case Trusted(key):
+            return r.with(state = r.state.with(stage = Proof, seen = r.state.seen + m, key = key))
+        case _:
+            return broken(r, Untrusted(verdict))
+
+# What the server signs, to show that the certificate is its own.
+private fn claim(seen: Bytes) -> Bytes:
+    return [' ' for i in range(64)] + "TLS 1.3, server CertificateVerify" + [0] + sha256.sha256(seen)
+
+private fn isSigned(key: x509.Key, seen: Bytes, kind: int, signature: Bytes) -> bool:
+    match key:
+        case Rsa(k):
+            return kind == 0x0804 and rsa.verifyPss(k, sha256.sha256(claim(seen)), signature)
+        case Ec(curve, point):
+            match curve:
+                case P256:
+                    return kind == 0x0403 and x509.isEcSigned(curve, point, sha256.sha256(claim(seen)), signature)
+                case P384:
+                    return kind == 0x0503 and x509.isEcSigned(curve, point, sha512.sha384(claim(seen)), signature)
+        case Other:
+            return false
+
+private fn proved(r: Result, m: Bytes) -> Result:
+    t = r.state
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
+        return broken(r, Wrong)
+    if not isSigned(t.key, t.seen, binary.big(m, 4, 2), m[8:]):
+        return broken(r, Forged)
+    return r.with(state = t.with(stage = Finish, seen = t.seen + m))
+
+# The server has shown that it saw the same messages, and so does the client.
+private fn finished(r: Result, m: Bytes) -> Result:
+    t = r.state
+    if m[0] != 20 or m[4:] != finish(t.theirs.secret, t.seen):
+        return broken(r, Forged)
+    if t.ours.count >= limit:
+        return broken(r, Worn)
+    seen = t.seen + m
+    secret = nextSecret(t.secret, zeros(32))
+    return Result(t.with(stage = Open, seen = "", secret = zeros(32),
+            ours = side(derived(secret, "c ap traffic", sha256.sha256(seen), 32)),
+            theirs = side(derived(secret, "s ap traffic", sha256.sha256(seen), 32))),
+        r.reply + wrapped(t.ours, greetingKind, [20, 0, 0, 32] + finish(t.ours.secret, seen)), r.data)
+
+private fn renewed(s: Side) -> Side:
+    return side(derived(s.secret, "traffic upd", "", 32))
+
+# A server that takes new keys may ask for the same.
+private fn updated(r: Result, m: Bytes) -> Result:
+    t = r.state
+    if len(m) != 5 or m[4] > 1:
+        return broken(r, Wrong)
+    if m[4] == 0:
+        return r.with(state = t.with(theirs = renewed(t.theirs)))
+    if t.ours.count >= limit:
+        return broken(r, Worn)
+    return r.with(state = t.with(theirs = renewed(t.theirs), ours = renewed(t.ours)),
+        reply = r.reply + wrapped(t.ours, greetingKind, [24, 0, 0, 1, 0]))
+
+# isLast says that nothing follows the message in its record. That must be so
+# where new keys begin.
+private fn answer(r: Result, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int) -> Result:
+    match r.state.stage:
+        case Hello:
+            return answered(r, m) if isLast else broken(r, Wrong)
+        case Extensions:
+            if m[0] != 8:
+                return broken(r, Wrong)
+            return r.with(state = r.state.with(stage = Certificates, seen = r.state.seen + m))
+        case Certificates:
+            return judged(r, m, trusted, now)
+        case Proof:
+            return proved(r, m)
+        case Finish:
+            return finished(r, m) if isLast else broken(r, Wrong)
+        case Open:
+            if m[0] == 4:
+                return r  # a ticket for a later visit, which is not used
+            return updated(r, m) if m[0] == 24 and isLast else broken(r, Wrong)
+        case _:
+            return r
+
+fn isOver(s: Stage) -> bool:
+    return s is Closed or s is Broken
+
+# The messages that s has from at on. The start of one is kept.
+private fn answers(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int) -> Result:
+    decreases len(s) - at
+    if isOver(r.state.stage) or at < 0:
+        return r
+    if at + 4 > len(s):
+        return r.with(state = r.state.with(message = s[at:]))
+    end = at + 4 + binary.big(s, at + 1, 3)
+    if end >= at + longest or end < at + 4:
+        return broken(r, Wrong)
+    if end > len(s):
+        return r.with(state = r.state.with(message = s[at:]))
+    return answers(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
+
+private fn content(r: Result, kind: int, data: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+    t = r.state
+    if kind == greetingKind and data != "":
+        return answers(r.with(state = t.with(message = "")), t.message + data, 0, trusted, now)
+    if t.message != "":
+        return broken(r, Wrong)
+    if kind == alertKind:
+        return r.with(state = t.with(stage = Closed)) if data == [1, 0] and t.stage is Open else broken(r, Refused)
+    return r.with(data = r.data + data) if kind == dataKind and t.stage is Open else broken(r, Wrong)
+
+# Old equipment on the way may want to see a record of kind 20, which says nothing.
+private fn record(r: Result, whole: Bytes, trusted: List[x509.Cert], now: int) -> Result:
+    t = r.state
+    if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open):
+        return r
+    if t.stage is Hello:
+        return content(r, whole[0], whole[5:], trusted, now)
+    if whole[0] != dataKind or len(whole) > pieceLimit + 261:
+        return broken(r, Wrong)
+    if t.theirs.count >= limit:
+        return broken(r, Worn)
+    match unwrapped(t.theirs, whole):
+        case None:
+            return broken(r, Forged)
+        case Is(kind, data):
+            return content(r.with(state = t.with(theirs = used(t.theirs))), kind, data, trusted, now)
+
+# The records that s has from at on. The start of one is kept.
+private fn records(r: Result, s: Bytes, at: int, trusted: List[x509.Cert], now: int) -> Result:
+    decreases len(s) - at
+    if isOver(r.state.stage) or at < 0:
+        return r
+    if at + 5 > len(s):
+        return r.with(state = r.state.with(input = s[at:]))
+    end = at + 5 + binary.big(s, at + 3, 2)
+    if end > len(s) or end < at + 5:
+        return r.with(state = r.state.with(input = s[at:]))
+    return records(record(r, s[at:end], trusted, now), s, end, trusted, now)
+
+# trusted are the certificates to rely on and now is the time in seconds since 1970.
+fn receive(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int) -> r: Result:
+    require isSound(t)
+    return records(Result(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
+
+type Sent(state: Tls, reply: Bytes)
+
+# The records that carry the first n pieces of data.
+private fn pieces(s: Side, data: Bytes, n: int) -> Bytes:
+    decreases n
+    require isSide(s) and 0 <= n and s.count + n <= limit
+    require n == (len(data) + pieceLimit - 1) // pieceLimit
+    if n <= 0:
+        return ""
+    return pieces(s, data, n - 1) + wrapped(s.with(count = s.count + n - 1), dataKind, data[pieceLimit * (n - 1):pieceLimit * n])
+
+fn send(t: Tls, data: Bytes) -> r: Sent:
+    require isSound(t) and t.stage is Open
+    n = (len(data) + pieceLimit - 1) // pieceLimit
+    if t.ours.count + n > limit:
+        return Sent(t.with(stage = Broken(Worn)), "")
+    return Sent(t.with(ours = t.ours.with(count = t.ours.count + n)), pieces(t.ours, data, n))
+
+# Tells the server that no more comes.
+fn finishSending(t: Tls) -> r: Sent:
+    require isSound(t) and t.stage is Open
+    if t.ours.count >= limit:
+        return Sent(t.with(stage = Broken(Worn)), "")
+    return Sent(t.with(stage = Closed, ours = used(t.ours)), wrapped(t.ours, alertKind, [1, 0]))
+
+law staysSound(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
+    require isSound(t) and all(0 <= b < 256 for b in t.input + more)
+    ensure isSound(receive(t, more, trusted, now).state)
+
+# No data is given out before the server has shown who it is.
+law noDataTooEarly(t: Tls, more: Bytes, trusted: List[x509.Cert], now: int):
+    require isSound(t) and not isOver(t.stage) and t.stage is Hello
+    after = receive(t, more, trusted, now)
+    ensure after.data == "" or after.state.key != x509.Other
+
+law allConcat(a: Bytes, b: Bytes):
+    require all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
+    ensure all(0 <= x < 256 for x in a + b)

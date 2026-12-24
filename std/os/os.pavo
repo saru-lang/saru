@@ -1,0 +1,340 @@
+use std.crypto.rand
+use std.net
+use std.syscall
+use std.time
+
+struct Ask =
+      Read(path: Bytes)
+    | ReadPart(path: Bytes, start: int, most: int)
+    | Write(path: Bytes, data: Bytes)
+    | Append(path: Bytes, data: Bytes)
+    | Remove(path: Bytes)
+    | Rename(path: Bytes, to: Bytes)
+    | MakeDirectory(path: Bytes)
+    | ListFiles(path: Bytes)
+    | Input
+    | Print(data: Bytes)
+    | Warn(data: Bytes)
+    | Variable(name: Bytes)
+    | Net(ask: net.Ask)
+    | Time(ask: time.Ask)
+    | Rand(ask: rand.Ask)
+    | Done(code: int)
+
+# Runs a program and gives the code that it ends with. Proved are that it asks
+# for what its spec says, in the state that its spec says.
+fn run[P: Program](take args: List[Bytes], env: List[Bytes]) -> int:
+    ensure 0 <= result < 256
+    mut program = P.start()
+    mut event = Begin(args)
+    mut lines: List[net.Line] = []
+    proof:
+        mut log: List[Event] = []
+    for round in range(9223372036854775807):
+        invariant program.after(log) and possible(event)
+        proof:
+            was = program
+            e = event
+        last = event.replace(Fine)
+        ask = program.step(last)
+        proof:
+            program.goesOn(was, log, e)
+            log = log + [e]
+        match take ask:
+            case Done(code):
+                if 0 <= code and code < 256:
+                    return code
+                return 255
+            case Read(path):
+                event = read(path)
+            case ReadPart(path, start, most):
+                event = readPart(path, start, most)
+            case Write(path, data):
+                event = write(path, data)
+            case Append(path, data):
+                event = append(path, data)
+            case Remove(path):
+                event = remove(path)
+            case Rename(path, to):
+                event = rename(path, to)
+            case MakeDirectory(path):
+                event = makeDirectory(path)
+            case ListFiles(path):
+                event = listNames(path)
+            case Input:
+                event = nextPart(0)
+            case Print(data):
+                event = outcome(syscall.put(1, data))
+            case Warn(data):
+                event = outcome(syscall.put(2, data))
+            case Variable(name):
+                event = variable(env, name)
+            case Net(what):
+                event = onNetwork(mut lines, what)
+            case Time(what):
+                event = onClock(what)
+            case Rand(what):
+                event = onChance(what)
+    return 255
+
+# lines are the connections with TLS that are open.
+fn onNetwork(mut lines: List[net.Line], ask: net.Ask) -> Event:
+    ensure possible(result)
+    match ask:
+        case Connect(host, port):
+            if port < 0 or port > 65535:
+                return Failed(invalid)
+            return openedLine(net.connect(host, port))
+        case Secure(host, port):
+            if port < 0 or port > 65535:
+                return Failed(invalid)
+            id = net.secure(mut lines, host, port)
+            return openedLine(id)
+        case Send(id, data):
+            at = net.lineOf(lines, id)
+            if at < 0:
+                return outcome(syscall.put(id, data))
+            code = lines[at].send(data)
+            return outcome(code)
+        case Receive(id):
+            at = net.lineOf(lines, id)
+            if at < 0:
+                return nextPart(id)
+            mut data: Bytes = []
+            code = lines[at].receive(mut data)
+            if code < 0:
+                return failed(code)
+            return Got(data)
+        case Close(id):
+            at = net.lineOf(lines, id)
+            if at < 0:
+                return outcome(syscall.close(id))
+            code = net.close(mut lines, at)
+            return outcome(code)
+
+fn openedLine(id: int) -> Event:
+    require id < syscall.most
+    ensure possible(result)
+    if id < 0:
+        return failed(id)
+    return Opened(id)
+
+fn onClock(ask: time.Ask) -> Event:
+    ensure possible(result)
+    match ask:
+        case Now:
+            return Clock(time.now())
+        case Sleep(ms):
+            if ms < 0:
+                return Failed(invalid)
+            return outcome(time.sleep(ms))
+
+fn onChance(ask: rand.Ask) -> Event:
+    ensure possible(result)
+    match ask:
+        case Read(count):
+            if count < 0 or count > syscall.most:
+                return Failed(invalid)
+            return Got(rand.read(count))
+
+# The rest is input and output. Proved of it are the bounds of all it touches.
+
+const partSize = 1048576  # how much of an input is read at once
+const anyone = 438  # everybody may read and write a new file: 0o666
+
+fn outcome(code: int) -> Event:
+    ensure possible(result)
+    if code < 0:
+        return failed(code)
+    return Fine
+
+fn failed(code: int) -> Event:
+    ensure possible(result)
+    if -4096 < code and code < 0:
+        return Failed(0 - code)
+    return Failed(invalid)
+
+fn nextPart(file: int) -> Event:
+    ensure possible(result)
+    mut data: Bytes = []
+    data.reserve(partSize)
+    n = syscall.read(file, mut data)
+    if n < 0:
+        return failed(n)
+    return Got(data)
+
+fn opened(path: Bytes, how: int) -> int:
+    require 0 <= how <= 2
+    ensure -4096 < result < syscall.most
+    name = syscall.ended(path)
+    if len(name) == 0:
+        return -invalid
+    return syscall.openTo(name, how, anyone)
+
+fn read(path: Bytes) -> Event:
+    ensure possible(result)
+    file = opened(path, 0)
+    if file < 0:
+        return failed(file)
+    mut data: Bytes = []
+    length = syscall.length(file)
+    if 0 < length and length < 1099511627776:
+        data.reserve(length + 1)
+    n = syscall.readAll(file, mut data)
+    done = syscall.close(file)
+    if n < 0:
+        return failed(n)
+    return Got(data)
+
+fn readPart(path: Bytes, start: int, most: int) -> Event:
+    ensure possible(result)
+    if start < 0 or most < 0 or most > syscall.most:
+        return Failed(invalid)
+    file = opened(path, 0)
+    if file < 0:
+        return failed(file)
+    mut data: Bytes = []
+    data.reserve(most)
+    n = syscall.readAt(file, mut data, start)
+    done = syscall.close(file)
+    if n < 0:
+        return failed(n)
+    if len(data) > most:
+        return Got(data[:most].own())
+    return Got(data)
+
+# Writes a new file next to the old one and then gives it its name.
+fn write(path: Bytes, data: Bytes) -> Event:
+    ensure possible(result)
+    name = syscall.ended(path)
+    if len(name) == 0:
+        return Failed(invalid)
+    oldFile = syscall.openTo(name, 0, 0)
+    mut mode = -1
+    if oldFile >= 0:
+        mode = syscall.mode(oldFile)
+        done = syscall.close(oldFile)
+        if mode < 0:
+            return failed(mode)
+        if mode // 4096 != 8:
+            # Not a file but a terminal, a pipe or the like.
+            return writeTo(name, 1, data)
+    elif oldFile != -missing:
+        return failed(oldFile)
+    mut fresh: Bytes = []
+    fresh.append(path)
+    fresh.append(".new")
+    fresh.push(0)
+    file = syscall.openTo(fresh, 1, anyone)
+    if file < 0:
+        return failed(file)
+    mut code = syscall.put(file, data)
+    if code == 0 and mode >= 0:
+        code = syscall.permit(file, mode % 4096)
+    if code == 0:
+        code = syscall.order(file)
+    closed = syscall.close(file)
+    if code >= 0:
+        code = syscall.rename(fresh, name)
+    if code < 0:
+        gone = syscall.remove(fresh)
+    return outcome(code)
+
+fn writeTo(name: Bytes, how: int, data: Bytes) -> Event:
+    require 0 < len(name) and name[len(name) - 1] == 0 and 0 <= how <= 2
+    ensure possible(result)
+    file = syscall.openTo(name, how, anyone)
+    if file < 0:
+        return failed(file)
+    code = syscall.put(file, data)
+    done = syscall.close(file)
+    return outcome(code)
+
+fn append(path: Bytes, data: Bytes) -> Event:
+    ensure possible(result)
+    name = syscall.ended(path)
+    if len(name) == 0:
+        return Failed(invalid)
+    return writeTo(name, 2, data)
+
+fn remove(path: Bytes) -> Event:
+    ensure possible(result)
+    name = syscall.ended(path)
+    if len(name) == 0:
+        return Failed(invalid)
+    code = syscall.remove(name)
+    if code == -1 or code == -isDirectory:
+        return outcome(syscall.removeDirectory(name))
+    return outcome(code)
+
+fn rename(path: Bytes, to: Bytes) -> Event:
+    ensure possible(result)
+    fromName = syscall.ended(path)
+    toName = syscall.ended(to)
+    if len(fromName) == 0 or len(toName) == 0:
+        return Failed(invalid)
+    return outcome(syscall.rename(fromName, toName))
+
+fn makeDirectory(path: Bytes) -> Event:
+    ensure possible(result)
+    name = syscall.ended(path)
+    if len(name) == 0:
+        return Failed(invalid)
+    return outcome(syscall.makeDirectory(name))
+
+fn listNames(path: Bytes) -> Event:
+    ensure possible(result)
+    directory = opened(path, 0)
+    if directory < 0:
+        return failed(directory)
+    mode = syscall.mode(directory)
+    if mode < 0 or mode // 4096 != 4:
+        done = syscall.close(directory)
+        return Failed(noDirectory)
+    mut names: List[Bytes] = []
+    mut n = 1
+    for round in range(9223372036854775807):
+        mut data: Bytes = []
+        data.reserve(65536)
+        n = syscall.entries(directory, mut data)
+        if n <= 0:
+            break
+        readEntries(mut names, data)
+    done = syscall.close(directory)
+    if n < 0:
+        return failed(n)
+    return Names(names)
+
+fn readEntries(mut names: List[Bytes], data: Bytes):
+    kind = syscall.entryKind()
+    mut at = 0
+    while len(data) - at >= 24:
+        invariant 0 <= at <= len(data)
+        decreases len(data) - at
+        length = data[at + 16] + 256 * data[at + 17]
+        if length < 24 or length > len(data) - at:
+            return
+        mut end = at + kind + 1
+        while end < at + length and data[end] != 0:
+            invariant at + kind < end and at + length <= len(data)
+            decreases at + length - end
+            end += 1
+        start = at + kind + 1
+        if start < end and end <= len(data):
+            mut name = data[start:end].own()
+            if name != "." and name != "..":
+                if data[at + kind] == 4:
+                    name.push('/')
+                names.push(name)
+        at += length
+
+fn variable(env: List[Bytes], name: Bytes) -> Event:
+    ensure possible(result)
+    for i in range(len(env)):
+        n = len(name)
+        if len(env[i]) > n:
+            if env[i][n] == '=' and env[i][:n] == name:
+                return Got(env[i][n + 1:].own())
+    return Failed(missing)
+
+# Finding hosts. An address is a number, whose first byte is the highest.

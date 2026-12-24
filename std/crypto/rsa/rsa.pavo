@@ -1,0 +1,258 @@
+use std.crypto.sha256
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+impl isKey(k: Key) -> bool:
+    if len(k.n) < 128 or len(k.n) > 1024:
+        return false
+    if len(k.e) < 1 or len(k.e) > 8:
+        return false
+    if k.n[0] < 128:
+        return false
+    if k.n[len(k.n) - 1] % 2 != 1:
+        return false
+    return true
+
+proof lowBit(s: Bytes, n: int):
+    require 1 <= n <= len(s)
+    ensure binary.big(s, 0, n) % 2 == s[n - 1] % 2
+    modular.sameRest(binary.big(s, 0, n), s[n - 1], 128 * binary.big(s, 0, n - 1), 2)
+
+proof moreThanOne(s: Bytes, n: int):
+    require 2 <= n <= len(s) and s[0] >= 128 and all(0 <= x < 256 for x in s)
+    ensure binary.big(s, 0, n) > 1
+    decreases n
+    if n == 2:
+        pass
+    else:
+        moreThanOne(s, n - 1)
+
+proof numberLess(a: Bytes, b: Bytes, i: int, n: int):
+    require 0 <= i < n <= len(a) and n <= len(b)
+    require all(a[j] == b[j] for j in range(i))
+    require a[i] < b[i]
+    require all(0 <= a[j] < 256 and 0 <= b[j] < 256 for j in range(n))
+    ensure binary.big(a, 0, n) < binary.big(b, 0, n)
+    decreases n
+    if n == i + 1:
+        binary.bigSame(a, 0, b, 0, n - 1)
+    else:
+        numberLess(a, b, i, n - 1)
+
+fn belowBytes(a: Bytes, b: Bytes) -> bool:
+    require len(a) == len(b)
+    ensure result == (modular.number(a) < modular.number(b))
+    n = len(a)
+    mut i = 0
+    while i < n:
+        invariant 0 <= i <= n
+        invariant all(a[j] == b[j] for j in range(i))
+        decreases n - i
+        if a[i] != b[i]:
+            if a[i] < b[i]:
+                proof:
+                    numberLess(a, b, i, n)
+                return true
+            else:
+                proof:
+                    numberLess(b, a, i, n)
+                return false
+        i = i + 1
+    proof:
+        binary.bigSame(a, 0, b, 0, n)
+    return false
+
+fn maskBytes(seed: Bytes, count: int) -> Bytes:
+    require len(seed) == 32 and 0 <= count and count < 256
+    ensure result == mask(seed, count)
+    mut out: Bytes = []
+    out.reserve(32 * count)
+    for j in range(count):
+        invariant out == mask(seed, j)
+        mut part = seed.clone()
+        part.append(binary.asBig(j, 4))
+        out.append(sha256.sha256(part))
+    return out
+
+fn openedBytes(k: Key, signature: Bytes) -> Bytes:
+    require isSound(k, signature)
+    ensure result == opened(k, signature)
+    proof:
+        lowBit(k.n, len(k.n))
+        moreThanOne(k.n, len(k.n))
+    m = modular.modulus(k.n)
+    x = modular.read(signature, m)
+    proof:
+        binary.fits(signature, 0, len(signature))
+        modular.smallRest(modular.number(signature), modular.number(k.n))
+    y = modular.raised(x, k.e, m)
+    proof:
+        binary.fits(k.n, 0, len(k.n))
+    out = modular.written(y, len(k.n))
+    proof:
+        binary.goesBack(out)
+    return out
+
+fn kindBytes(sizeOf: int) -> Bytes:
+    ensure result == kind(sizeOf)
+    if sizeOf == 32:
+        out: Bytes = [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+        return out
+    if sizeOf == 48:
+        out: Bytes = [0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30]
+        return out
+    out: Bytes = [0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
+    return out
+
+proof kindLen(sizeOf: int):
+    require sizeOf == 32 or sizeOf == 48 or sizeOf == 64
+    ensure len(kind(sizeOf)) == 19
+    pass
+
+impl verify(k: Key, digest: Bytes, signature: Bytes) -> bool:
+    if not isKey(k):
+        return false
+    if len(signature) != len(k.n):
+        return false
+    if not belowBytes(signature, k.n):
+        return false
+    op = openedBytes(k, signature)
+    L = len(k.n)
+    kb = kindBytes(len(digest))
+    proof:
+        kindLen(len(digest))
+    E = len(kb) + len(digest)
+    F = L - 3 - E
+    assert len(digest) <= 64
+    proof:
+        end: Bytes = kb + digest
+        assert F == L - 3 - len(kind(len(digest)) + digest)
+        expected: Bytes = [0, 1] + [255 for i in range(F)] + [0] + kb + digest
+    assert expected == [0, 1] + [255 for i in range(F)] + [0] + end
+    if op[0] != 0:
+        return false
+    if op[1] != 1:
+        return false
+    mut i = 0
+    while i < F:
+        invariant 0 <= i <= F
+        invariant all(op[2 + j] == 255 for j in range(i))
+        decreases F - i
+        if op[2 + i] != 255:
+            return false
+        i = i + 1
+    if op[2 + F] != 0:
+        return false
+    mut j = 0
+    while j < len(kb):
+        invariant 0 <= j <= len(kb)
+        invariant all(op[3 + F + t] == kb[t] for t in range(j))
+        decreases len(kb) - j
+        if op[3 + F + j] != kb[j]:
+            assert expected[3 + F + j] == end[j]
+            return false
+        j = j + 1
+    mut d = 0
+    while d < len(digest):
+        invariant 0 <= d <= len(digest)
+        invariant all(op[3 + F + len(kb) + t] == digest[t] for t in range(d))
+        decreases len(digest) - d
+        at = 3 + F + len(kb) + d
+        if op[at] != digest[d]:
+            assert expected[at] == end[len(kb) + d]
+            return false
+        d = d + 1
+    assert all(op[t] == expected[t] for t in range(L)):
+        if t == 0:
+            pass
+        elif t == 1:
+            pass
+        elif t < 2 + F:
+            pass
+        elif t == 2 + F:
+            pass
+    return true
+
+proof sliceElemAt(a: Bytes, b: Bytes, start: int, i: int):
+    require 0 <= start <= i < len(a) and i < len(b)
+    require a[start:] == b[start:]
+    ensure a[i] == b[i]
+    assert a[start:][i - start] == a[i]
+
+proof dropEq(a: Bytes, b: Bytes, start: int):
+    require 0 <= start and start < len(a) and start < len(b)
+    require a[start:] == b[start:]
+    ensure a[start + 1:] == b[start + 1:]
+    assert a[start + 1:] == a[start:][1:]
+
+proof setPrefix(xs: Bytes, i: int, x: int):
+    require 0 <= i < len(xs)
+    ensure set(xs, i, x)[:i + 1] == xs[:i] + [x]
+    pass
+
+fn unmask(mut m: Bytes, mk: Bytes, sizeOf: int):
+    require 0 <= sizeOf and sizeOf <= len(m) and sizeOf <= len(mk)
+    ensure len(m) == len(old(m))
+    ensure m[:sizeOf] == mixed(old(m)[:sizeOf], mk)
+    ensure m[sizeOf:] == old(m)[sizeOf:]
+    proof:
+        orig = m
+    mut i = 0
+    while i < sizeOf:
+        invariant 0 <= i <= sizeOf
+        invariant m[:i] == mixed(orig[:sizeOf], mk)[:i]
+        invariant m[i:] == orig[i:]
+        decreases sizeOf - i
+        proof:
+            sliceElemAt(m, orig, i, i)
+        b = m[i] ^ mk[i]
+        proof:
+            before = m
+        m[i] = b
+        proof:
+            setPrefix(before, i, b)
+            dropEq(before, orig, i)
+        i = i + 1
+
+impl verifyPss(k: Key, digest: Bytes, signature: Bytes) -> bool:
+    if not isKey(k):
+        return false
+    if len(signature) != len(k.n):
+        return false
+    if not belowBytes(signature, k.n):
+        return false
+    mut m = openedBytes(k, signature)
+    L = len(k.n)
+    assert len(m) == L
+    sizeOf = L - 33
+    blocks = (sizeOf + 31) // 32
+    first = m[0]
+    last = m[L - 1]
+    code = m[sizeOf:L - 1].own()
+    mk = maskBytes(code, blocks)
+    unmask(mut m, mk, sizeOf)
+    if last != 0xbc:
+        return false
+    if first >= 128:
+        return false
+    if m[0] % 128 != 0:
+        return false
+    mut i = 1
+    while i < sizeOf - 33:
+        invariant 1 <= i <= sizeOf - 33
+        invariant all(m[t] == 0 for t in range(1, i))
+        decreases sizeOf - 33 - i
+        if m[i] != 0:
+            assert m[:sizeOf][i] == m[i]
+            return false
+        i = i + 1
+    if m[sizeOf - 33] != 1:
+        return false
+    salt = m[sizeOf - 32:sizeOf]
+    mut msg: Bytes = [0, 0, 0, 0, 0, 0, 0, 0]
+    msg.reserve(72)
+    msg.append(digest)
+    msg.append(salt)
+    h = sha256.sha256(msg)
+    return code == h

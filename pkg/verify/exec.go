@@ -102,6 +102,20 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 			return kernel.And(a, b)
 		}
 		return kernel.Or(a, b)
+	case core.Cond:
+		c := g.run(st, e.Args[0])
+		side := func(when *kernel.Term, a *core.Expr) *kernel.Term {
+			to := st.fork()
+			to.assume(when)
+			from := len(to.hyps)
+			out := g.run(to, a)
+			for _, h := range to.hyps[from:] {
+				st.assume(kernel.Implies(when, h))
+			}
+			return out
+		}
+		yes := side(c, e.Args[1])
+		return choose(c, yes, side(kernel.Not(c), e.Args[2]))
 	case core.Call:
 		return g.call(st, e)
 	case core.Builtin:
@@ -120,7 +134,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 	}
 	within := func() {
 		if !e.Wraps && e.Type.Kind != core.Float {
-			claim("arithmetic stays within "+e.Type.String(), ranged(out, e.Type))
+			claim("the result fits in "+e.Type.Shown(), ranged(out, e.Type))
 		}
 	}
 	shift := func() {

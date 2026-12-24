@@ -1,0 +1,53 @@
+# Messages that nobody without the key can read, or change without being
+# noticed: ChaCha20 with Poly1305, after RFC 8439.
+
+use std.encoding.binary
+use std.internal.chacha20
+use std.internal.poly1305
+
+# Zeros that make a length a multiple of 16.
+private fn filling(n: int) -> Bytes:
+    return [0 for i in range((16 - n % 16) % 16)]
+
+fn keyOfTag(key: Bytes, nonce: Bytes) -> Bytes:
+    require len(key) == 32 and len(nonce) == 12
+    return chacha20.block(key, 0, nonce)[:32]
+
+# What the tag is made for: open is sent as it is, and hidden is encrypted.
+fn covered(open: Bytes, hidden: Bytes) -> Bytes:
+    require len(open) < 0x100000000 and len(hidden) < 0x100000000
+    return open + filling(len(open)) + hidden + filling(len(hidden))
+        + binary.asLittle(len(open), 8) + binary.asLittle(len(hidden), 8)
+
+fn tagOf(key: Bytes, nonce: Bytes, open: Bytes, hidden: Bytes) -> Bytes:
+    require len(key) == 32 and len(nonce) == 12
+    require len(open) < 0x100000000 and len(hidden) < 0x100000000
+    return poly1305.tag(keyOfTag(key, nonce), covered(open, hidden))
+
+fn crossed(key: Bytes, nonce: Bytes, data: Bytes) -> Bytes:
+    return [data[i] ^ chacha20.block(key, 1 + i // 64, nonce)[i % 64] for i in range(len(data))]
+
+# One key must never take the same nonce for two messages.
+fn seal(key: Bytes, nonce: Bytes, open: Bytes, data: Bytes) -> Bytes:
+    require len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000 and len(open) < 0x100000000
+    hidden = crossed(key, nonce, data)
+    return hidden + tagOf(key, nonce, open, hidden)
+
+type Opened = Good(data: Bytes) | Forged
+
+fn unseal(key: Bytes, nonce: Bytes, open: Bytes, s: Bytes) -> Opened:
+    require len(key) == 32 and len(nonce) == 12 and len(s) < 0x100000000 and len(open) < 0x100000000
+    if len(s) < 16:
+        return Forged
+    hidden = s[:len(s) - 16]
+    if tagOf(key, nonce, open, hidden) != s[len(hidden):]:
+        return Forged
+    return Good(crossed(key, nonce, hidden))
+
+law blockLen(key: Bytes, nonce: Bytes):
+    require len(key) == 32 and len(nonce) == 12
+    ensure len(chacha20.block(key, 0, nonce)) == 64
+
+law tagLen(key: Bytes, s: Bytes):
+    require len(key) == 32
+    ensure len(poly1305.tag(key, s)) == 16

@@ -53,7 +53,7 @@ func float(e *core.Expr, args []*kernel.Term) *kernel.Term {
 	case core.Le:
 		return kernel.And(numeral(args[0]), numeral(args[1]), kernel.Le(place(args[0]), place(args[1])))
 	case core.Math:
-		if e.Name == "is_nan" {
+		if e.Name == "isNan" {
 			return kernel.Not(numeral(args[0]))
 		}
 		return kernel.App("float."+e.Name, sortOf(e.Type), args...)

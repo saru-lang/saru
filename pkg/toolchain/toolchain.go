@@ -81,6 +81,8 @@ type Options struct {
 	Quick bool
 	// First stops at the first claim that stays unproved.
 	First bool
+	// Entry names a function that is to run, though no other code may call it.
+	Entry string
 }
 
 // library gives a module of the standard library as a package of its own.
@@ -106,6 +108,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	root.Entry = o.Entry
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
 	prog, d := frontend.Load(root, std.Module)
 	if d != nil {
@@ -240,7 +243,7 @@ func image(prog *core.Program, f *core.Fn, o arm64.Options) ([]byte, []arm64.Mar
 // proved gives a function of a package, or the one that runs a service, and nil
 // unless every obligation of the package is proved.
 func proved(dir, fn string) (*Result, *core.Fn, error) {
-	r, err := Check(dir)
+	r, err := CheckWith(dir, Options{Entry: fn})
 	if err != nil || !r.OK {
 		return r, nil, err
 	}

@@ -1,0 +1,828 @@
+use std.syscall
+
+impl now() -> int:
+    return syscall.now()
+
+impl sleep(ms: int) -> int:
+    return syscall.sleep(ms)
+
+use std.strconv
+use std.math.bits
+
+impl isLeap(year: int) -> bool:
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+impl monthLength(year: int, month: int) -> int:
+    ensure 0 <= result <= 31
+    if month == 2:
+        if isLeap(year):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+impl isDate(d: Date) -> bool:
+    if d.year < 1 or d.year > 9999:
+        return false
+    if d.month < 1 or d.month > 12:
+        return false
+    if d.day < 1:
+        return false
+    return d.day <= monthLength(d.year, d.month)
+
+impl daysBefore(year: int, month: int) -> int:
+    ensure 0 <= result <= 31 * (month - 1)
+    decreases month
+    if month <= 1:
+        return 0
+    return daysBefore(year, month - 1) + monthLength(year, month - 1)
+
+impl yearDay(d: Date) -> int:
+    ensure 1 <= result <= 31 * d.month
+    return daysBefore(d.year, d.month) + d.day
+
+impl dayNumber(d: Date) -> int:
+    ensure -1000000 <= result <= 4000000
+    y = d.year - 1
+    a = 365 * y
+    b = a + y // 4
+    c = b - y // 100
+    e = c + y // 400
+    f = e + yearDay(d)
+    return f - 719163
+
+impl weekday(n: int) -> int:
+    ensure 0 <= result and result < 7
+    proof:
+        modShift7(n + 4, 102738)
+    x = n + 4 + 719166
+    return x % 7
+
+impl isMoment(m: Moment) -> bool:
+    return isDate(m.date) and 0 <= m.hour and m.hour < 24 and 0 <= m.minute and m.minute < 60 and 0 <= m.second and m.second < 60 and 0 <= m.ms and m.ms < 1000 and -1440 < m.offset and m.offset < 1440
+
+impl unix(m: Moment) -> int:
+    return dayNumber(m.date) * dayLength + ((m.hour * 60 + m.minute - m.offset) * 60 + m.second) * 1000 + m.ms
+
+proof modShift7(x: int, k: int):
+    ensure (x + 7 * k) % 7 == x % 7
+    assert (x + 7 * k) // 7 == x // 7 + k
+
+fn f(y: int) -> int:
+    return 365 * y + y // 4 - y // 100 + y // 400
+
+proof fDecomp(c: int, b: int, k: int, s: int):
+    require c >= 0 and 0 <= b and b <= 3 and 0 <= k and k <= 24 and 0 <= s and s <= 3
+    ensure f(400 * c + 100 * b + 4 * k + s) == 146097 * c + 36524 * b + 1461 * k + 365 * s
+    y = 400 * c + 100 * b + 4 * k + s
+    bits.divided(y, 4, 100 * c + 25 * b + k, s)
+    bits.divided(y, 100, 4 * c + b, 4 * k + s)
+
+proof floorStep(n: int, d: int):
+    require n >= 1 and d > 0
+    ensure n // d == (n - 1) // d + (1 if n % d == 0 else 0)
+    if n % d == 0:
+        bits.divided(n - 1, d, n // d - 1, d - 1)
+    else:
+        bits.divided(n - 1, d, n // d, n % d - 1)
+
+proof leapDivisibility(n: int):
+    require n >= 0
+    ensure n % 100 != 0 or n % 4 == 0
+    ensure n % 400 != 0 or n % 100 == 0
+    if n % 100 == 0:
+        bits.divided(n, 4, 25 * (n // 100), 0)
+    if n % 400 == 0:
+        bits.divided(n, 100, 4 * (n // 400), 0)
+
+proof leapIndicator(n: int):
+    require n >= 0
+    ensure (1 if isLeap(n) else 0) == (1 if n % 4 == 0 else 0) - (1 if n % 100 == 0 else 0) + (1 if n % 400 == 0 else 0)
+    leapDivisibility(n)
+    if n % 4 == 0:
+        if n % 100 == 0:
+            pass
+        else:
+            if n % 400 == 0:
+                pass
+    else:
+        if n % 100 == 0:
+            pass
+        if n % 400 == 0:
+            pass
+
+proof fStep(y: int):
+    require y >= 0
+    ensure f(y + 1) == f(y) + 365 + (1 if isLeap(y + 1) else 0)
+    n = y + 1
+    floorStep(n, 4)
+    floorStep(n, 100)
+    leapIndicator(n)
+
+proof daysBeforeYearEnd(year: int):
+    require year >= 0
+    ensure daysBefore(year, 13) == 365 + (1 if isLeap(year) else 0)
+    assert daysBefore(year, 8) == 212 + (1 if isLeap(year) else 0)
+    assert daysBefore(year, 11) == 304 + (1 if isLeap(year) else 0)
+
+proof daysBeforeGrows(year: int, a: int, b: int):
+    require 0 <= year and 1 <= a and a <= b and b <= 13
+    ensure daysBefore(year, a) <= daysBefore(year, b)
+    decreases b
+    if b > a:
+        daysBeforeGrows(year, a, b - 1)
+
+proof yearDayBounds(d: Date):
+    require isDate(d)
+    ensure 1 <= yearDay(d) <= 365 + (1 if isLeap(d.year) else 0)
+    daysBeforeYearEnd(d.year)
+    daysBeforeGrows(d.year, 1, d.month)
+    daysBeforeGrows(d.year, d.month + 1, 13)
+
+proof dayNumberFits(d: Date):
+    yearDayBounds(d)
+
+proof earlierMonth(a: Date, b: Date):
+    require isDate(a) and isDate(b) and a.year == b.year and a.month < b.month
+    ensure yearDay(a) < yearDay(b)
+    daysBeforeGrows(a.year, a.month + 1, b.month)
+
+proof earlierYear(a: Date, b: Date):
+    require isDate(a) and isDate(b) and a.year < b.year
+    ensure dayNumber(a) < dayNumber(b)
+    yearDayBounds(a)
+    yearDayBounds(b)
+    fStep(a.year - 1)
+
+proof sameYearEarlier(a: Date, b: Date):
+    require isDate(a) and isDate(b) and a.year == b.year
+    require a.month < b.month or a.month == b.month and a.day < b.day
+    ensure dayNumber(a) < dayNumber(b)
+    if a.month < b.month:
+        earlierMonth(a, b)
+
+proof oneDate(a: Date, b: Date):
+    if a.year < b.year:
+        earlierYear(a, b)
+    if b.year < a.year:
+        earlierYear(b, a)
+    if a.month < b.month:
+        sameYearEarlier(a, b)
+    if b.month < a.month:
+        sameYearEarlier(b, a)
+
+fn monthBefore(m: int) -> int:
+    return [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][m - 1]
+
+proof monthBeforeAdvance(year: int, m: int):
+    require 4 <= m and m <= 12
+    ensure monthBefore(m) == monthBefore(m - 1) + monthLength(year, m - 1)
+    if m == 4:
+        pass
+    elif m == 5:
+        pass
+    elif m == 6:
+        pass
+    elif m == 7:
+        pass
+    elif m == 8:
+        pass
+    elif m == 9:
+        pass
+    elif m == 10:
+        pass
+    elif m == 11:
+        pass
+
+proof monthBeforeMatches(year: int, m: int):
+    require 1 <= m and m <= 12
+    ensure daysBefore(year, m) == monthBefore(m) + (1 if isLeap(year) and m > 2 else 0)
+    decreases m
+    if m == 1:
+        pass
+    elif m == 2:
+        pass
+    elif m == 3:
+        pass
+    else:
+        monthBeforeMatches(year, m - 1)
+        monthBeforeAdvance(year, m)
+
+impl dateOf(n: int) -> Date:
+    m = n + 719162
+    assert 0 <= m and m <= 3652058
+    c = m // 146097
+    r = m % 146097
+    assert m == 146097 * c + r
+    assert 0 <= c and c <= 24
+    assert 0 <= r and r < 146097
+    mut b = r // 36524
+    if b > 3:
+        b = 3
+    assert 0 <= b and b <= 3
+    r2 = r - 36524 * b
+    assert r == 36524 * b + r2
+    assert 0 <= r2 and r2 <= 36524
+    if b < 3:
+        assert r2 < 36524
+    k = r2 // 1461
+    r3 = r2 % 1461
+    assert r2 == 1461 * k + r3
+    assert 0 <= k and k <= 24
+    assert 0 <= r3 and r3 <= 1460
+    if b < 3 and k == 24:
+        assert r3 <= 1459
+    mut s = r3 // 365
+    if s > 3:
+        s = 3
+    assert 0 <= s and s <= 3
+    doy = r3 - 365 * s
+    assert 0 <= doy and doy <= 365
+    if doy == 365:
+        assert r3 == 1460 and s == 3
+        assert k < 24 or b == 3
+    y = 400 * c + 100 * b + 4 * k + s
+    year = y + 1
+    assert 0 <= y and y <= 9998
+    assert 1 <= year and year <= 9999
+    proof:
+        fDecomp(c, b, k, s)
+    assert f(y) == 146097 * c + 36524 * b + 1461 * k + 365 * s
+    assert m == f(y) + doy
+    mut leap = 0
+    if isLeap(year):
+        leap = 1
+    assert leap == (1 if isLeap(year) else 0)
+    if doy == 365:
+        proof:
+            leapOfDecomp(c, b, k, s)
+    assert doy < 365 + leap
+    before: view List[int] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    mut month = 1
+    mut start = 0
+    for mm in range(2, 13):
+        invariant 1 <= month and month < mm
+        invariant start == daysBefore(year, month)
+        invariant start <= doy
+        invariant all(doy < daysBefore(year, j) for j in range(month + 1, mm))
+        invariant leap == (1 if isLeap(year) else 0)
+        invariant doy < 365 + leap
+        mut bm = before[mm - 1]
+        if mm > 2:
+            bm += leap
+        proof:
+            monthBeforeMatches(year, mm)
+        assert before[mm - 1] == monthBefore(mm)
+        assert bm == daysBefore(year, mm)
+        if doy >= bm:
+            month = mm
+            start = bm
+    assert 1 <= month and month <= 12
+    if month < 12:
+        assert doy < daysBefore(year, month + 1)
+    else:
+        proof:
+            daysBeforeYearEnd(year)
+        assert doy < daysBefore(year, 13)
+    assert daysBefore(year, month + 1) == daysBefore(year, month) + monthLength(year, month)
+    day = doy - start + 1
+    assert 1 <= day and day <= monthLength(year, month)
+    assert yearDay(Date(year, month, day)) == daysBefore(year, month) + day
+    assert dayNumber(Date(year, month, day)) == f(y) + yearDay(Date(year, month, day)) - 719163
+    assert dayNumber(Date(year, month, day)) == m - 719162
+    return Date(year, month, day)
+
+proof leapOfDecomp(c: int, b: int, k: int, s: int):
+    require c >= 0 and 0 <= b and b <= 3 and 0 <= k and k <= 24 and s == 3
+    require k < 24 or b == 3
+    ensure isLeap(400 * c + 100 * b + 4 * k + s + 1)
+    year = 400 * c + 100 * b + 4 * k + s + 1
+    bits.divided(year, 4, 100 * c + 25 * b + k + 1, 0)
+    if k < 24:
+        bits.divided(year, 100, 4 * c + b, 4 * (k + 1))
+    else:
+        bits.divided(year, 400, c + 1, 0)
+
+impl moment(t: int, offset: int) -> Moment:
+    base = firstDay * dayLength
+    shifted = t + offset * 60000 - base
+    n = firstDay + shifted // dayLength
+    inDay = shifted % dayLength
+    date = dateOf(n)
+    hour = inDay // 3600000
+    rem1 = inDay % 3600000
+    minute = rem1 // 60000
+    rem2 = rem1 % 60000
+    second = rem2 // 1000
+    ms = rem2 % 1000
+    m = Moment(date, hour, minute, second, ms, offset)
+    return m
+
+fn appendPadded(mut out: Bytes, n: int, width: int):
+    require 0 <= n and 0 <= width
+    ensure out == old(out) + padded(n, width)
+    decreases width
+    if width <= 0:
+        return
+    appendPadded(mut out, n // 10, width - 1)
+    out.push('0' + n % 10)
+
+impl padded(n: int, width: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(width)
+    appendPadded(mut out, n, width)
+    return out
+
+impl offsetText(offset: int) -> Bytes:
+    if offset == 0:
+        return "Z"
+    mut out: Bytes = []
+    out.reserve(6)
+    mut size = offset
+    if offset < 0:
+        out.push('-')
+        size = -offset
+    else:
+        out.push('+')
+    appendPadded(mut out, size // 60, 2)
+    out.push(':')
+    appendPadded(mut out, size % 60, 2)
+    return out
+
+impl formatRfc3339(m: Moment) -> Bytes:
+    mut total = 19
+    if m.ms != 0:
+        total += 4
+    if m.offset == 0:
+        total += 1
+    else:
+        total += 6
+    mut out: Bytes = []
+    out.reserve(total)
+    appendPadded(mut out, m.date.year, 4)
+    out.push('-')
+    appendPadded(mut out, m.date.month, 2)
+    out.push('-')
+    appendPadded(mut out, m.date.day, 2)
+    out.push('T')
+    appendPadded(mut out, m.hour, 2)
+    out.push(':')
+    appendPadded(mut out, m.minute, 2)
+    out.push(':')
+    appendPadded(mut out, m.second, 2)
+    if m.ms != 0:
+        out.push('.')
+        appendPadded(mut out, m.ms, 3)
+    zone = offsetText(m.offset)
+    out.append(zone)
+    return out
+
+impl nameOf(names: Bytes, k: int) -> view Bytes:
+    return names[3 * k:3 * k + 3]
+
+impl formatHttp(m: Moment) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(29)
+    w = weekday(dayNumber(m.date))
+    assert w == (dayNumber(m.date) + 4) % 7
+    dayName = nameOf("SunMonTueWedThuFriSat", w)
+    out.append(dayName)
+    out.append(", ")
+    appendPadded(mut out, m.date.day, 2)
+    out.push(' ')
+    monthName = nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1)
+    out.append(monthName)
+    out.push(' ')
+    appendPadded(mut out, m.date.year, 4)
+    out.push(' ')
+    appendPadded(mut out, m.hour, 2)
+    out.push(':')
+    appendPadded(mut out, m.minute, 2)
+    out.push(':')
+    appendPadded(mut out, m.second, 2)
+    out.append(" GMT")
+    return out
+
+impl isDigits(s: Bytes) -> bool:
+    for i in range(len(s)):
+        invariant all('0' <= s[k] and s[k] <= '9' for k in range(i))
+        if s[i] < '0' or s[i] > '9':
+            return false
+    return true
+
+impl digitsEnd(s: Bytes, i: int) -> int:
+    mut j = i
+    while j < len(s) and '0' <= s[j] and s[j] <= '9':
+        invariant digitsEnd(s, j) == digitsEnd(s, i)
+        decreases len(s) - j
+        j += 1
+    return j
+
+impl offsetOf(zone: Bytes) -> int:
+    if zone == "Z":
+        return 0
+    if len(zone) != 6:
+        return 1440
+    if not (zone[0] == '+' or zone[0] == '-'):
+        return 1440
+    if zone[3] != ':':
+        return 1440
+    a = zone[1:3]
+    b = zone[4:]
+    proof:
+        isDigitsJoin(a, b)
+    if not isDigits(a) or not isDigits(b):
+        return 1440
+    hours = strconv.number(a)
+    minutes = strconv.number(b)
+    if hours >= 24 or minutes >= 60:
+        return 1440
+    if zone[0] == '-':
+        return -(hours * 60 + minutes)
+    return hours * 60 + minutes
+
+proof digitsAppendLast(x: Bytes, c: int):
+    ensure isDigits(x + [c]) == (isDigits(x) and '0' <= c and c <= '9')
+    assert all('0' <= (x + [c])[i] and (x + [c])[i] <= '9' for i in range(len(x) + 1))
+        == (all('0' <= (x + [c])[i] and (x + [c])[i] <= '9' for i in range(len(x))) and '0' <= (x + [c])[len(x)] and (x + [c])[len(x)] <= '9')
+    if all('0' <= (x + [c])[i] and (x + [c])[i] <= '9' for i in range(len(x))):
+        assert all('0' <= x[i] and x[i] <= '9' for i in range(len(x))):
+            assert (x + [c])[i] == x[i]
+
+proof isDigitsJoin(a: Bytes, b: Bytes):
+    ensure isDigits(a + b) == (isDigits(a) and isDigits(b))
+    decreases len(b)
+    if len(b) == 0:
+        assert a + b == a
+    else:
+        pre = b[:len(b) - 1]
+        last = b[len(b) - 1]
+        assert b == pre + [last]
+        isDigitsJoin(a, pre)
+        digitsAppendLast(a + pre, last)
+        assert a + b == (a + pre) + [last]
+
+proof isDigitsSix(a: Bytes, b: Bytes, c: Bytes, d: Bytes, e: Bytes, f: Bytes):
+    ensure isDigits(a + b + c + d + e + f)
+        == (isDigits(a) and isDigits(b) and isDigits(c) and isDigits(d) and isDigits(e) and isDigits(f))
+    isDigitsJoin(a, b)
+    isDigitsJoin(a + b, c)
+    isDigitsJoin(a + b + c, d)
+    isDigitsJoin(a + b + c + d, e)
+    isDigitsJoin(a + b + c + d + e, f)
+
+impl parseRfc3339(s: Bytes) -> Parsed:
+    if len(s) < 20:
+        return Bad
+    y4 = s[:4]
+    mo2 = s[5:7]
+    d2 = s[8:10]
+    h2 = s[11:13]
+    mi2 = s[14:16]
+    se2 = s[17:19]
+    proof:
+        isDigitsSix(y4, mo2, d2, h2, mi2, se2)
+    if not isDigits(y4) or not isDigits(mo2) or not isDigits(d2) or not isDigits(h2) or not isDigits(mi2) or not isDigits(se2):
+        return Bad
+    delim: Bytes = [s[4], s[7], s[10], s[13], s[16]]
+    if delim != "--T::":
+        return Bad
+    mut end = 19
+    if s[19] == '.':
+        end = digitsEnd(s, 20)
+        if end == 20:
+            return Bad
+    if end == 20:
+        return Bad
+    mut ms = 0
+    if s[19] == '.':
+        frac = s[20:end]
+        if len(frac) >= 3:
+            three = frac[:3]
+            ms = strconv.number(three)
+            assert three == (frac + "000")[:3]
+        else:
+            mut tail: Bytes = []
+            tail.append(frac)
+            tail.append("000")
+            assert tail == frac + "000"
+            three = tail[:3]
+            ms = strconv.number(three)
+    year = strconv.number(y4)
+    month = strconv.number(mo2)
+    day = strconv.number(d2)
+    hour = strconv.number(h2)
+    minute = strconv.number(mi2)
+    second = strconv.number(se2)
+    offset = offsetOf(s[end:])
+    date = Date(year, month, day)
+    m = Moment(date, hour, minute, second, ms, offset)
+    if not isMoment(m):
+        return Bad
+    return Read(m)
+
+fn pow10(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1
+    return 10 * pow10(n - 1)
+
+proof paddedLen(n: int, w: int):
+    require w >= 0
+    ensure len(padded(n, w)) == w
+    decreases w
+    if w > 0:
+        paddedLen(n // 10, w - 1)
+
+proof paddedDigits(n: int, w: int):
+    require n >= 0 and w >= 0
+    ensure isDigits(padded(n, w))
+    decreases w
+    if w > 0:
+        paddedDigits(n // 10, w - 1)
+
+proof numberFirstAppend(x: Bytes, c: int, n: int):
+    require 0 <= n and n <= len(x)
+    ensure strconv.numberFirst(x + [c], n) == strconv.numberFirst(x, n)
+    decreases n
+    if n > 0:
+        numberFirstAppend(x, c, n - 1)
+
+proof numberAppend(x: Bytes, c: int):
+    ensure strconv.number(x + [c]) == strconv.number(x) * 10 + c - '0'
+    numberFirstAppend(x, c, len(x))
+
+proof paddedNumber(n: int, w: int):
+    require 0 <= n and 0 <= w and n < pow10(w)
+    ensure strconv.number(padded(n, w)) == n
+    decreases w
+    if w == 0:
+        pass
+    else:
+        q = n // 10
+        d = n % 10
+        paddedNumber(q, w - 1)
+        numberAppend(padded(q, w - 1), '0' + d)
+
+proof offsetTextNonzero(offset: int):
+    require offset != 0 and -1440 < offset and offset < 1440
+    ensure offsetOf(offsetText(offset)) == offset
+    if offset < 0:
+        size = -offset
+        hours = size // 60
+        minutes = size % 60
+        paddedDigits(hours, 2)
+        paddedNumber(hours, 2)
+        paddedDigits(minutes, 2)
+        paddedNumber(minutes, 2)
+        zone = offsetText(offset)
+        assert zone[1:3] == padded(hours, 2)
+        isDigitsJoin(padded(hours, 2), padded(minutes, 2))
+        assert zone != "Z"
+        sameProduct(strconv.number(offsetText(offset)[1:3]) * 60 + strconv.number(offsetText(offset)[4:]), (-1 if offsetText(offset)[0] == '-' else 1), hours * 60 + minutes, -1)
+    else:
+        size = offset
+        hours = size // 60
+        minutes = size % 60
+        paddedDigits(hours, 2)
+        paddedNumber(hours, 2)
+        paddedDigits(minutes, 2)
+        paddedNumber(minutes, 2)
+        zone = offsetText(offset)
+        assert zone[1:3] == padded(hours, 2)
+        isDigitsJoin(padded(hours, 2), padded(minutes, 2))
+        assert zone != "Z"
+        sameProduct(strconv.number(offsetText(offset)[1:3]) * 60 + strconv.number(offsetText(offset)[4:]), (-1 if offsetText(offset)[0] == '-' else 1), hours * 60 + minutes, 1)
+
+proof offsetTextRoundtrip(offset: int):
+    require -1440 < offset and offset < 1440
+    ensure offsetOf(offsetText(offset)) == offset
+    if offset == 0:
+        pass
+    else:
+        offsetTextNonzero(offset)
+
+proof sameProduct(a: int, b: int, c: int, d: int):
+    require a == c and b == d
+    ensure a * b == c * d
+    pass
+
+proof offsetTextLen(offset: int):
+    require -1440 < offset and offset < 1440
+    ensure len(offsetText(offset)) == (1 if offset == 0 else 6)
+    pass
+
+proof offsetTextNotDigit(offset: int):
+    require -1440 < offset and offset < 1440
+    ensure not ('0' <= offsetText(offset)[0] and offsetText(offset)[0] <= '9')
+    pass
+
+proof parseReadsFormat(m: Moment):
+    s = formatRfc3339(m)
+    formatDigitsOk(m)
+    formatMsOk(m)
+    formatFields(m)
+    assert (digitsEnd(s, 20) if s[19] == '.' else 19) == rfcEnd(s)
+    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:rfcEnd(s)] + "000")[:3]), offsetOf(s[rfcEnd(s):])) == m
+proof formatLength(m: Moment):
+    require isMoment(m)
+    ensure len(formatRfc3339(m)) == 19 + (0 if m.ms == 0 else 4) + len(offsetText(m.offset))
+    ensure len(formatRfc3339(m)) >= 20
+    paddedLen(m.date.year, 4)
+    paddedLen(m.date.month, 2)
+    paddedLen(m.date.day, 2)
+    paddedLen(m.hour, 2)
+    paddedLen(m.minute, 2)
+    paddedLen(m.second, 2)
+    offsetTextLen(m.offset)
+    msPart = "" if m.ms == 0 else "." + padded(m.ms, 3)
+    if m.ms == 0:
+        pass
+    else:
+        paddedLen(m.ms, 3)
+
+fn rfcEnd(s: Bytes) -> int:
+    return digitsEnd(s, 20) if s[19] == '.' else 19
+
+proof sliceMid(s: Bytes, pre: Bytes, part: Bytes, post: Bytes):
+    require s == pre + part + post
+    ensure s[len(pre):len(pre) + len(part)] == part
+    ensure len(part) == 0 or s[len(pre)] == part[0]
+    pass
+
+proof formatHead(m: Moment):
+    require isMoment(m)
+    ensure formatRfc3339(m)[:4] == padded(m.date.year, 4)
+    ensure formatRfc3339(m)[4] == '-'
+    pass
+
+proof formatMiddle(m: Moment):
+    require isMoment(m)
+    ensure formatRfc3339(m)[5:7] == padded(m.date.month, 2)
+    ensure formatRfc3339(m)[7] == '-'
+    ensure formatRfc3339(m)[8:10] == padded(m.date.day, 2)
+    ensure formatRfc3339(m)[10] == 'T'
+    ensure formatRfc3339(m)[11:13] == padded(m.hour, 2)
+    ensure formatRfc3339(m)[13] == ':'
+    ensure formatRfc3339(m)[14:16] == padded(m.minute, 2)
+    ensure formatRfc3339(m)[16] == ':'
+    assert isDate(m.date)
+    assert 0 <= m.date.year and 0 <= m.date.month and 0 <= m.date.day
+    assert 0 <= m.hour and 0 <= m.minute and 0 <= m.second
+    paddedLen(m.date.year, 4)
+    paddedLen(m.date.month, 2)
+    paddedLen(m.date.day, 2)
+    paddedLen(m.hour, 2)
+    paddedLen(m.minute, 2)
+    paddedLen(m.second, 2)
+    Y = padded(m.date.year, 4)
+    M = padded(m.date.month, 2)
+    D = padded(m.date.day, 2)
+    H = padded(m.hour, 2)
+    MI = padded(m.minute, 2)
+    S = padded(m.second, 2)
+    msPart = "" if m.ms == 0 else "." + padded(m.ms, 3)
+    Z = offsetText(m.offset)
+    s = formatRfc3339(m)
+    rM = D + "T" + H + ":" + MI + ":" + S + msPart + Z
+    preM = Y + "-"
+    assert s == preM + M + "-" + rM
+    sliceMid(s, preM, M, "-" + rM)
+    assert len(preM) == 5
+    sliceMid(s, preM + M, "-", rM)
+    assert len(preM + M) == 7
+    rD = H + ":" + MI + ":" + S + msPart + Z
+    preD = Y + "-" + M + "-"
+    assert s == preD + D + "T" + rD
+    sliceMid(s, preD, D, "T" + rD)
+    assert len(preD) == 8
+    sliceMid(s, preD + D, "T", rD)
+    assert len(preD + D) == 10
+    rH = MI + ":" + S + msPart + Z
+    preH = Y + "-" + M + "-" + D + "T"
+    assert s == preH + H + ":" + rH
+    sliceMid(s, preH, H, ":" + rH)
+    assert len(preH) == 11
+    sliceMid(s, preH + H, ":", rH)
+    assert len(preH + H) == 13
+    rI = S + msPart + Z
+    preI = Y + "-" + M + "-" + D + "T" + H + ":"
+    assert s == preI + MI + ":" + rI
+    sliceMid(s, preI, MI, ":" + rI)
+    assert len(preI) == 14
+    sliceMid(s, preI + MI, ":", rI)
+    assert len(preI + MI) == 16
+
+proof formatSecond(m: Moment):
+    require isMoment(m)
+    ensure formatRfc3339(m)[17:19] == padded(m.second, 2)
+    ensure formatRfc3339(m)[19:] == ("" if m.ms == 0 else "." + padded(m.ms, 3)) + offsetText(m.offset)
+    Y = padded(m.date.year, 4)
+    M = padded(m.date.month, 2)
+    D = padded(m.date.day, 2)
+    H = padded(m.hour, 2)
+    MI = padded(m.minute, 2)
+    S = padded(m.second, 2)
+    msPart = "" if m.ms == 0 else "." + padded(m.ms, 3)
+    Z = offsetText(m.offset)
+    rest = msPart + Z
+    pre = Y + "-" + M + "-" + D + "T" + H + ":" + MI + ":"
+    s = formatRfc3339(m)
+    assert s == pre + S + rest
+
+proof headSuffix(s: Bytes, i: int):
+    require 0 <= i and i < len(s)
+    ensure s[i:][0] == s[i]
+    pass
+
+proof formatDigitsOk(m: Moment):
+    require isMoment(m)
+    ensure len(formatRfc3339(m)) >= 20
+    ensure isDigits(formatRfc3339(m)[:4] + formatRfc3339(m)[5:7] + formatRfc3339(m)[8:10] + formatRfc3339(m)[11:13] + formatRfc3339(m)[14:16] + formatRfc3339(m)[17:19])
+    ensure [formatRfc3339(m)[4], formatRfc3339(m)[7], formatRfc3339(m)[10], formatRfc3339(m)[13], formatRfc3339(m)[16]] == "--T::"
+    formatLength(m)
+    formatHead(m)
+    formatMiddle(m)
+    formatSecond(m)
+    paddedDigits(m.date.year, 4)
+    paddedDigits(m.date.month, 2)
+    paddedDigits(m.date.day, 2)
+    paddedDigits(m.hour, 2)
+    paddedDigits(m.minute, 2)
+    paddedDigits(m.second, 2)
+    Y = padded(m.date.year, 4)
+    M = padded(m.date.month, 2)
+    D = padded(m.date.day, 2)
+    H = padded(m.hour, 2)
+    MI = padded(m.minute, 2)
+    S = padded(m.second, 2)
+    isDigitsSix(Y, M, D, H, MI, S)
+
+proof formatMsOk(m: Moment):
+    require isMoment(m)
+    ensure rfcEnd(formatRfc3339(m)) == (23 if m.ms != 0 else 19)
+    ensure rfcEnd(formatRfc3339(m)) != 20
+    ensure strconv.number((formatRfc3339(m)[20:rfcEnd(formatRfc3339(m))] + "000")[:3]) == m.ms
+    formatLength(m)
+    offsetTextLen(m.offset)
+    s = formatRfc3339(m)
+    Z = offsetText(m.offset)
+    if m.ms == 0:
+        pass
+    else:
+        msText = padded(m.ms, 3)
+        paddedNumber(m.ms, 3)
+        assert s[19:] == "." + msText + Z
+        headSuffix(s, 19)
+        sliceMid(s[19:], ".", msText, Z)
+        headSuffix(s, 23)
+        offsetTextNotDigit(m.offset)
+        paddedIndexDigits(m.ms, 3)
+        assert s[20] == msText[0] and s[21] == msText[1] and s[22] == msText[2]
+        digitsEndStep(s, 20)
+        digitsEndStep(s, 21)
+        digitsEndStep(s, 22)
+
+proof formatFields(m: Moment):
+    require isMoment(m)
+    ensure Date(strconv.number(formatRfc3339(m)[:4]), strconv.number(formatRfc3339(m)[5:7]), strconv.number(formatRfc3339(m)[8:10])) == m.date
+    ensure strconv.number(formatRfc3339(m)[11:13]) == m.hour
+    ensure strconv.number(formatRfc3339(m)[14:16]) == m.minute
+    ensure strconv.number(formatRfc3339(m)[17:19]) == m.second
+    ensure offsetOf(formatRfc3339(m)[rfcEnd(formatRfc3339(m)):]) == m.offset
+    assert 1 <= m.date.day and m.date.day <= 31
+    formatHead(m)
+    formatMiddle(m)
+    formatSecond(m)
+    formatMsOk(m)
+    paddedNumber(m.date.year, 4)
+    paddedNumber(m.date.month, 2)
+    paddedNumber(m.date.day, 2)
+    paddedNumber(m.hour, 2)
+    paddedNumber(m.minute, 2)
+    paddedNumber(m.second, 2)
+    s = formatRfc3339(m)
+    Z = offsetText(m.offset)
+    offsetTextRoundtrip(m.offset)
+    if m.ms == 0:
+        pass
+
+proof paddedIndexDigits(n: int, w: int):
+    require n >= 0 and w >= 0
+    ensure all('0' <= padded(n, w)[k] and padded(n, w)[k] <= '9' for k in range(w))
+    decreases w
+    if w == 0:
+        pass
+    else:
+        paddedIndexDigits(n // 10, w - 1)
+        paddedLen(n // 10, w - 1)
+        p = padded(n // 10, w - 1)
+        d = '0' + n % 10
+        assert all('0' <= (p + [d])[k] and (p + [d])[k] <= '9' for k in range(w)):
+            pass
+
+proof digitsEndStep(s: Bytes, i: int):
+    require 0 <= i and i < len(s) and '0' <= s[i] and s[i] <= '9'
+    ensure digitsEnd(s, i) == digitsEnd(s, i + 1)
+    pass

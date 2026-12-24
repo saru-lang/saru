@@ -1,0 +1,1585 @@
+use std.encoding.binary
+use std.math.bits
+
+proof nextPlace(n: int):
+    bits.twoAdds(30, 30 * n)
+    assert bits.two(30) == base
+    assert 30 * (n + 1) == 30 + 30 * n
+
+proof oneMore(xs: List[int], n: int, x: int):
+    pass
+
+proof times(a: int, x: int, y: int):
+    pass
+
+proof stillLimbs(xs: List[int], i: int, x: int):
+    require areLimbs(xs) and 0 <= i < len(xs) and 0 <= x < base
+    ensure areLimbs(set(xs, i, x))
+    pass
+
+proof sameValue(xs: List[int], ys: List[int], n: int):
+    decreases n
+    if n > 0:
+        sameValue(xs, ys, n - 1)
+        assert xs[n - 1] == ys[n - 1]
+
+proof valueRange(xs: List[int], n: int):
+    decreases n
+    if n > 0:
+        valueRange(xs, n - 1)
+        nextPlace(n - 1)
+        assert 0 <= xs[n - 1] < base
+        assert (base - 1 - xs[n - 1]) * place(n - 1) >= 0
+        assert xs[n - 1] * place(n - 1) >= 0
+    else:
+        nextPlace(0)
+
+# One round of the multiplication of Montgomery. t becomes
+# (t + a * b + q * n) / BASE, where q makes that a whole number.
+fn round(mut t: List[int], a: int, b: List[int], n: List[int], inverse: int, proof c: int) -> int:
+    require len(n) >= 1 and len(b) == len(n) and len(t) == len(n) + 1
+    require areLimbs(t) and areLimbs(b) and areLimbs(n) and 0 <= a < base and 0 <= inverse < base
+    require n[0] * inverse == c * base - 1
+    require value(b, len(n)) < value(n, len(n)) and value(t, len(t)) < 2 * value(n, len(n))
+    ensure len(t) == len(old(t)) and areLimbs(t) and 0 <= result < base
+    ensure base * value(t, len(t)) == value(old(t), len(t)) + a * value(b, len(n)) + result * value(n, len(n))
+    ensure value(t, len(t)) < 2 * value(n, len(n))
+    k = len(n)
+    first = a * b[0] + t[0]
+    q = first % base * inverse % base
+    proof:
+        was = t
+        whole(first, n[0], inverse, c, q)
+    mut carry = (first + q * n[0]) // base
+    proof:
+        firstLimb(was, b, n, a, q, carry)
+    mut j = 1
+    while j < k:
+        invariant len(t) == k + 1 and 1 <= j <= k and areLimbs(t) and 0 <= carry < 0x80000000
+        invariant all(t[i] == was[i] for i in range(j, k + 1))
+        invariant base * value(t, j - 1) + carry * place(j) == value(was, j) + a * value(b, j) + q * value(n, j)
+        decreases k - j
+        u = a * b[j] + t[j] + (q * n[j] + carry)
+        proof:
+            before = t
+            stillLimbs(t, j - 1, u % base)
+        t[j - 1] = u % base
+        proof:
+            nextLimb(before, t, was, b, n, a, q, j, carry, u)
+        carry = u // base
+        j = j + 1
+    assert j == k
+    proof:
+        more = a * value(b, k) + q * value(n, k)
+        assert base * value(t, k - 1) + carry * place(k) == value(was, k) + more
+        before = t
+    u = t[k] + carry
+    assert 0 <= u < 3 * base
+    assert 0 <= u % base < base and 0 <= u // base < 3
+    proof:
+        stillLimbs(t, k - 1, u % base)
+    t[k - 1] = u % base
+    proof:
+        stillLimbs(t, k, u // base)
+    t[k] = u // base
+    proof:
+        valueRange(b, k)
+        lastLimb(before, t, was, k, carry, u, more)
+        smallEnough(value(t, k + 1), value(was, k + 1), a, value(b, k), q, value(n, k))
+    return q
+
+proof firstLimb(t: List[int], b: List[int], n: List[int], a: int, q: int, carry: int):
+    require len(t) >= 1 and len(b) >= 1 and len(n) >= 1
+    require base * carry == a * b[0] + t[0] + q * n[0]
+    ensure base * value(t, 0) + carry * place(1) == value(t, 1) + a * value(b, 1) + q * value(n, 1)
+    nextPlace(0)
+    assert value(t, 1) == t[0]
+    assert value(b, 1) == b[0]
+    assert value(n, 1) == n[0]
+    assert place(1) == base and value(t, 0) == 0
+    assert carry * place(1) == carry * base
+    times(a, value(b, 1), b[0])
+    times(q, value(n, 1), n[0])
+
+proof nextLimb(before: List[int], after: List[int], was: List[int], b: List[int], n: List[int], a: int, q: int, j: int, carry: int, u: int):
+    require 1 <= j < len(b) and len(b) == len(n) and j < len(before) and len(after) == len(before) and len(was) == len(before)
+    require after == set(before, j - 1, u % base) and u == a * b[j] + was[j] + (q * n[j] + carry)
+    require base * value(before, j - 1) + carry * place(j) == value(was, j) + a * value(b, j) + q * value(n, j)
+    ensure base * value(after, j) + u // base * place(j + 1) == value(was, j + 1) + a * value(b, j + 1) + q * value(n, j + 1)
+    low = u % base
+    high = u // base
+    p = place(j - 1)
+    sameValue(before, after, j - 1)
+    nextPlace(j - 1)
+    nextPlace(j)
+    assert place(j) == base * p
+    assert place(j + 1) == base * (base * p)
+    assert after[j - 1] == low
+    oneMore(after, j - 1, low)
+    assert value(after, j) == value(before, j - 1) + low * p
+    assert value(was, j + 1) == value(was, j) + was[j] * place(j)
+    assert value(b, j + 1) == value(b, j) + b[j] * place(j)
+    assert value(n, j + 1) == value(n, j) + n[j] * place(j)
+    assert a * value(b, j + 1) == a * value(b, j) + a * b[j] * place(j)
+    assert q * value(n, j + 1) == q * value(n, j) + q * n[j] * place(j)
+    assert u == low + high * base
+    assert u * place(j) == low * place(j) + high * base * place(j)
+    assert u * place(j) == a * b[j] * place(j) + was[j] * place(j) + q * n[j] * place(j) + carry * place(j)
+    assert low * place(j) == base * (low * p)
+    assert high * place(j + 1) == high * base * place(j)
+
+proof lastLimb(before: List[int], after: List[int], was: List[int], k: int, carry: int, u: int, more: int):
+    require k >= 1 and len(before) == k + 1 and len(was) == k + 1 and u == was[k] + carry
+    require after == set(set(before, k - 1, u % base), k, u // base)
+    require base * value(before, k - 1) + carry * place(k) == value(was, k) + more
+    ensure base * value(after, k + 1) == value(was, k + 1) + more
+    low = u % base
+    high = u // base
+    p = place(k - 1)
+    sameValue(before, after, k - 1)
+    nextPlace(k - 1)
+    assert place(k) == base * p
+    assert after[k - 1] == low
+    assert after[k] == high
+    oneMore(after, k - 1, low)
+    oneMore(after, k, high)
+    assert value(after, k) == value(before, k - 1) + low * p
+    assert value(after, k + 1) == value(after, k) + high * place(k)
+    assert value(was, k + 1) == value(was, k) + was[k] * place(k)
+    assert u == low + high * base
+    assert u * place(k) == low * place(k) + high * base * place(k)
+    assert u * place(k) == was[k] * place(k) + carry * place(k)
+    assert low * place(k) == base * (low * p)
+
+proof smallEnough(t: int, was: int, a: int, b: int, q: int, n: int):
+    require base * t == was + a * b + q * n and was < 2 * n and 0 <= b < n and 0 <= a < base and 0 <= q < base
+    ensure t < 2 * n
+    assert (base - 1 - a) * n >= 0
+    assert a * (n - b) >= 0
+    assert (base - 1 - q) * n >= 0
+
+# first + q * n is a multiple of BASE when q is made as in round.
+proof whole(first: int, n: int, inverse: int, c: int, q: int):
+    require n * inverse == c * base - 1 and q == first % base * inverse % base
+    ensure (first + q * n) % base == 0
+    low = first % base
+    d = low * inverse // base
+    assert q == low * inverse - d * base
+    assert q * n == low * (n * inverse) - d * base * n
+    assert low * (n * inverse) == low * (c * base - 1)
+    e = first // base + low * c - d * n
+    assert first + q * n == base * e
+    bits.divided(first + q * n, base, e, 0)
+
+proof sameRest(x: int, y: int, q: int, n: int):
+    d = y // n + q
+    assert y == n * (y // n) + y % n
+    assert n * d == n * (y // n) + n * q
+    bits.divided(x, n, d, y % n)
+
+proof timesRest(a: int, b: int, n: int):
+    d = a // n
+    r = a % n
+    assert a == n * d + r
+    assert a * b == r * b + d * b * n
+    sameRest(a * b, r * b, d * b, n)
+
+proof smallRest(x: int, n: int):
+    bits.divided(x, n, 0, x)
+
+# Comparing and subtracting.
+
+fn less(t: List[int], n: List[int]) -> bool:
+    require len(t) == len(n) + 1 and areLimbs(t) and areLimbs(n)
+    ensure result == (value(t, len(t)) < value(n, len(n)))
+    k = len(n)
+    proof:
+        valueRange(t, k)
+        valueRange(n, k)
+        oneMore(t, k, t[k])
+    if t[k] > 0:
+        proof:
+            atLeast(t[k], 1, place(k))
+        return false
+    mut i = k
+    while i > 0:
+        invariant 0 <= i <= k
+        invariant value(t, k) - value(t, i) == value(n, k) - value(n, i)
+        decreases i
+        i = i - 1
+        proof:
+            oneMore(t, i, t[i])
+            oneMore(n, i, n[i])
+            valueRange(t, i)
+            valueRange(n, i)
+        if t[i] < n[i]:
+            proof:
+                atLeast(n[i], t[i] + 1, place(i))
+            return true
+        if t[i] > n[i]:
+            proof:
+                atLeast(t[i], n[i] + 1, place(i))
+            return false
+    return false
+
+proof atLeast(a: int, b: int, p: int):
+    require a >= b and p >= 0
+    ensure a * p >= b * p
+    assert (a - b) * p >= 0
+
+# Takes n away from t.
+fn takeAway(mut t: List[int], n: List[int]):
+    require len(t) == len(n) + 1 and areLimbs(t) and areLimbs(n) and value(t, len(t)) >= value(n, len(n))
+    ensure len(t) == len(old(t)) and areLimbs(t)
+    ensure value(t, len(t)) == value(old(t), len(t)) - value(n, len(n))
+    k = len(n)
+    proof:
+        was = t
+    mut borrow = 0
+    mut j = 0
+    while j < k:
+        invariant len(t) == k + 1 and 0 <= j <= k and areLimbs(t) and 0 <= borrow <= 1
+        invariant all(t[i] == was[i] for i in range(j, k + 1))
+        invariant value(t, j) == value(was, j) - value(n, j) + borrow * place(j)
+        decreases k - j
+        d = t[j] - n[j] - borrow
+        proof:
+            before = t
+            owed = borrow
+        mut x = d
+        borrow = 0
+        if d < 0:
+            x = d + base
+            borrow = 1
+        proof:
+            stillLimbs(t, j, x)
+        t[j] = x
+        proof:
+            takeStep(before, t, was, n, j, owed, borrow, x)
+        j = j + 1
+    proof:
+        before = t
+        valueRange(t, k)
+        valueRange(was, k)
+        valueRange(n, k)
+        oneMore(was, k, was[k])
+        enough(value(t, k), was[k], borrow, place(k))
+    x = t[k] - borrow
+    proof:
+        stillLimbs(t, k, x)
+    t[k] = x
+    proof:
+        sameValue(before, t, k)
+        oneMore(t, k, x)
+    assert x * place(k) == was[k] * place(k) - borrow * place(k)
+
+proof enough(low: int, top: int, borrow: int, p: int):
+    require 0 <= low < p and low + top * p - borrow * p >= 0
+    ensure top - borrow >= 0
+    if top - borrow < 0:
+        atLeast(-1, top - borrow, p)
+
+proof takeStep(before: List[int], after: List[int], was: List[int], n: List[int], j: int, owed: int, borrow: int, x: int):
+    require 0 <= j < len(n) and len(before) == len(n) + 1 and after == set(before, j, x)
+    require x == was[j] - n[j] - owed + borrow * base
+    require value(before, j) == value(was, j) - value(n, j) + owed * place(j)
+    ensure value(after, j + 1) == value(was, j + 1) - value(n, j + 1) + borrow * place(j + 1)
+    p = place(j)
+    sameValue(before, after, j)
+    nextPlace(j)
+    oneMore(after, j, x)
+    oneMore(was, j, was[j])
+    oneMore(n, j, n[j])
+    assert place(j + 1) == base * p
+    assert x * p == was[j] * p - n[j] * p - owed * p + borrow * base * p
+    assert borrow * place(j + 1) == borrow * base * p
+
+# Makes t, which is below 2 * n, its remainder by n, and drops the last limb.
+fn settle(mut t: List[int], n: List[int]):
+    require len(t) == len(n) + 1 and areLimbs(t) and areLimbs(n) and value(t, len(t)) < 2 * value(n, len(n))
+    ensure are(t, n) and value(t, len(n)) == value(old(t), len(n) + 1) % value(n, len(n))
+    k = len(n)
+    proof:
+        was = t
+        valueRange(t, k + 1)
+        valueRange(n, k)
+    if not less(t, n):
+        takeAway(mut t, n)
+        proof:
+            sameRest(value(was, k + 1), value(t, k + 1), 1, value(n, k))
+    proof:
+        x = value(t, k + 1)
+        smallRest(x, value(n, k))
+        valueRange(t, k)
+        oneMore(t, k, t[k])
+    if t[k] > 0:
+        proof:
+            atLeast(t[k], 1, place(k))
+    assert t[k] == 0
+    proof:
+        whole = t
+    last = t.pop()
+    proof:
+        sameValue(whole, t, k)
+
+# How many times n goes into place(i) * undo(c, i) - 1.
+fn spare(n: int, inverse: int, i: int) -> int:
+    decreases i
+    if i <= 0:
+        return 0
+    return inverse + spare(n, inverse, i - 1) + inverse * n * spare(n, inverse, i - 1)
+
+proof above(xs: List[int], n: int):
+    require 1 <= n <= len(xs)
+    ensure value(xs, n) == xs[0] + base * upper(xs, n)
+    decreases n
+    if n == 1:
+        nextPlace(0)
+        oneMore(xs, 0, xs[0])
+        times(xs[0], place(0), 1)
+        assert value(xs, 0) == 0 and upper(xs, 1) == 0
+    else:
+        above(xs, n - 1)
+        nextPlace(n - 2)
+        assert upper(xs, n) == upper(xs, n - 1) + xs[n - 1] * place(n - 2)
+        times(xs[n - 1], place(n - 1), base * place(n - 2))
+        oneMore(xs, n - 1, xs[n - 1])
+        times(base, upper(xs, n), upper(xs, n - 1) + xs[n - 1] * place(n - 2))
+
+proof undoesBase(n: List[int], inverse: int):
+    require opens(n, inverse)
+    ensure value(n, len(n)) * inverse == undoes(n, inverse) * base - 1
+    up = upper(n, len(n))
+    above(n, len(n))
+    assert n[0] * inverse + 1 == (n[0] * inverse + 1) // base * base
+    times(inverse, value(n, len(n)), n[0] + base * up)
+
+proof undone(n: int, inverse: int, c: int, i: int):
+    require n * inverse == c * base - 1 and i >= 0
+    ensure place(i) * undo(c, i) == 1 + spare(n, inverse, i) * n
+    decreases i
+    nextPlace(0)
+    if i > 0:
+        undone(n, inverse, c, i - 1)
+        nextPlace(i - 1)
+        undoneStep(n, inverse, c, place(i - 1), undo(c, i - 1), spare(n, inverse, i - 1))
+        assert undo(c, i) == c * undo(c, i - 1)
+        times(place(i), undo(c, i), c * undo(c, i - 1))
+        times(c * undo(c, i - 1), place(i), base * place(i - 1))
+        assert spare(n, inverse, i) == inverse + spare(n, inverse, i - 1) + inverse * n * spare(n, inverse, i - 1)
+        times(n, spare(n, inverse, i), inverse + spare(n, inverse, i - 1) + inverse * n * spare(n, inverse, i - 1))
+
+proof undoneStep(n: int, inverse: int, c: int, p: int, u: int, s: int):
+    require n * inverse == c * base - 1 and p * u == 1 + s * n
+    ensure c * u * (base * p) == 1 + (inverse + s + inverse * n * s) * n
+    assert c * base == 1 + n * inverse
+    assert c * base * (p * u) == (1 + n * inverse) * (1 + s * n)
+
+proof dividedOut(r: int, t: int, x: int, more: int, n: int, u: int, s: int):
+    require n > 0 and r * t == x + more * n and r * u == 1 + s * n
+    ensure t % n == x * u % n
+    assert r * t * u == (x + more * n) * u
+    assert t * (r * u) == t * (1 + s * n)
+    assert x * u == t + (t * s - more * u) * n
+    sameRest(x * u, t, t * s - more * u, n)
+
+proof zeros(xs: List[int], n: int):
+    require 0 <= n <= len(xs) and all(x == 0 for x in xs)
+    ensure value(xs, n) == 0
+    decreases n
+    if n > 0:
+        zeros(xs, n - 1)
+        assert xs[n - 1] == 0
+        oneMore(xs, n - 1, 0)
+
+fn none(n: int) -> List[int]:
+    require 0 <= n
+    ensure len(result) == n and areLimbs(result) and value(result, n) == 0 and all(x == 0 for x in result)
+    mut t: List[int] = []
+    t.reserve(n)
+    while len(t) < n:
+        invariant 0 <= len(t) <= n and all(x == 0 for x in t)
+        decreases n - len(t)
+        t.push(0)
+    proof:
+        zeros(t, n)
+    return t
+
+fn joined(a: List[int], b: List[int], n: List[int], inverse: int) -> List[int]:
+    require opens(n, inverse) and are(b, n) and len(a) == len(n) and areLimbs(a)
+    ensure are(result, n)
+    ensure value(result, len(n)) == value(a, len(n)) * value(b, len(n)) * undo(undoes(n, inverse), len(n)) % value(n, len(n))
+    k = len(n)
+    proof:
+        valueRange(b, k)
+        nextPlace(0)
+    mut t = none(k + 1)
+    proof:
+        mut more = 0
+        assert value(a, 0) == 0
+        times(value(b, k), value(a, 0), 0)
+        times(place(0), value(t, k + 1), 0)
+    mut i = 0
+    while i < k:
+        invariant len(t) == k + 1 and areLimbs(t) and 0 <= i <= k and value(t, k + 1) < 2 * value(n, k)
+        invariant place(i) * value(t, k + 1) == value(a, i) * value(b, k) + more * value(n, k)
+        decreases k - i
+        proof:
+            was = t
+        q = round(mut t, a[i], b, n, inverse, (n[0] * inverse + 1) // base)
+        proof:
+            nextPlace(i)
+            oneMore(a, i, a[i])
+            joinedStep(place(i), place(i + 1), value(was, k + 1), value(t, k + 1), value(a, i), value(a, i + 1), a[i], value(b, k), more, q, value(n, k))
+            more = more + place(i) * q
+        i = i + 1
+    assert i == k
+    proof:
+        whole = value(t, k + 1)
+    settle(mut t, n)
+    proof:
+        undoesBase(n, inverse)
+        undone(value(n, k), inverse, undoes(n, inverse), k)
+        dividedOut(place(k), whole, value(a, k) * value(b, k), more, value(n, k), undo(undoes(n, inverse), k), spare(value(n, k), inverse, k))
+    return t
+
+proof joinedStep(p: int, next: int, was: int, t: int, a: int, longer: int, limb: int, b: int, more: int, q: int, n: int):
+    require next == base * p and longer == a + limb * p and p * was == a * b + more * n
+    require base * t == was + limb * b + q * n
+    ensure next * t == longer * b + (more + p * q) * n
+    times(p, base * t, was + limb * b + q * n)
+
+proof thereAndBack(xy: int, square: int, r: int, u: int, s: int, n: int):
+    require n > 0 and r * u == 1 + s * n and square == r * r % n
+    ensure xy * u % n * square * u % n == xy % n
+    x = xy * u
+    timesRest(x, square * u, n)
+    timesRest(r * r, x * u, n)
+    assert x % n * (square * u) == x % n * square * u
+    assert x * (square * u) == square * (x * u)
+    assert r * r * (x * u) == xy * (r * u * (r * u))
+    assert r * u * (r * u) == (1 + s * n) * (1 + s * n)
+    times(xy, r * u * (r * u), (1 + s * n) * (1 + s * n))
+    sameRest(r * r * (x * u), xy, xy * (2 * s + s * s * n), n)
+
+fn added(x: List[int], y: List[int], n: List[int]) -> List[int]:
+    require are(x, n) and are(y, n) and areLimbs(n)
+    ensure are(result, n) and value(result, len(n)) == (value(x, len(n)) + value(y, len(n))) % value(n, len(n))
+    k = len(n)
+    mut t: List[int] = []
+    t.reserve(k + 1)
+    mut carry = 0
+    while len(t) < k:
+        invariant 0 <= len(t) <= k and areLimbs(t) and 0 <= carry <= 1
+        invariant value(t, len(t)) + carry * place(len(t)) == value(x, len(t)) + value(y, len(t))
+        decreases k - len(t)
+        j = len(t)
+        u = x[j] + y[j] + carry
+        proof:
+            before = t
+            oldCarry = carry
+        t.push(u % base)
+        carry = u // base
+        proof:
+            sameValue(before, t, j)
+            oneMore(t, j, u % base)
+            oneMore(x, j, x[j])
+            oneMore(y, j, y[j])
+            nextPlace(j)
+            sumStep(place(j), place(j + 1), x[j], y[j], oldCarry, u % base, carry)
+    proof:
+        before = t
+    t.push(carry)
+    proof:
+        sameValue(before, t, k)
+        oneMore(t, k, carry)
+    settle(mut t, n)
+    return t
+
+proof sumStep(p: int, next: int, x: int, y: int, carry: int, low: int, high: int):
+    require next == base * p and x + y + carry == low + base * high
+    ensure low * p + high * next == x * p + y * p + carry * p
+    times(p, x + y + carry, low + base * high)
+    times(high, next, base * p)
+
+# How the difference is made: x + n - y.
+fn taken(x: List[int], y: List[int], n: List[int]) -> List[int]:
+    require are(x, n) and are(y, n) and areLimbs(n)
+    ensure are(result, n) and value(result, len(n)) == (value(x, len(n)) - value(y, len(n))) % value(n, len(n))
+    k = len(n)
+    mut t: List[int] = []
+    t.reserve(k + 1)
+    mut carry = 0
+    while len(t) < k:
+        invariant 0 <= len(t) <= k and areLimbs(t) and 0 <= carry <= 1
+        invariant value(t, len(t)) + carry * place(len(t)) == value(x, len(t)) + value(n, len(t))
+        decreases k - len(t)
+        j = len(t)
+        u = x[j] + n[j] + carry
+        proof:
+            before = t
+            oldCarry = carry
+        t.push(u % base)
+        carry = u // base
+        proof:
+            sameValue(before, t, j)
+            oneMore(t, j, u % base)
+            oneMore(x, j, x[j])
+            oneMore(n, j, n[j])
+            nextPlace(j)
+            sumStep(place(j), place(j + 1), x[j], n[j], oldCarry, u % base, carry)
+    proof:
+        before = t
+    t.push(carry)
+    proof:
+        sameValue(before, t, k)
+        oneMore(t, k, carry)
+        valueRange(x, k)
+        valueRange(y, k)
+    takeAway(mut t, y)
+    proof:
+        d = value(x, k) - value(y, k)
+    settle(mut t, n)
+    proof:
+        sameRest(d + value(n, k), d, 1, value(n, k))
+    return t
+
+impl product(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    half = joined(x, y, m.n, m.inverse)
+    allOfIt = joined(half, m.square, m.n, m.inverse)
+    proof:
+        k = len(m.n)
+        u = undo(undoes(m.n, m.inverse), k)
+        undoesBase(m.n, m.inverse)
+        undone(of(m.n), m.inverse, undoes(m.n, m.inverse), k)
+        thereAndBack(of(x) * of(y), of(m.square), place(k), u, spare(of(m.n), m.inverse, k), of(m.n))
+    return allOfIt
+
+impl plus(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    return added(x, y, m.n)
+
+impl minus(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    return taken(x, y, m.n)
+
+# Limbs from bytes.
+
+# xs becomes 256 * xs + more.
+fn grow(mut xs: List[int], more: int):
+    require areLimbs(xs) and 0 <= more < 256
+    ensure areLimbs(xs) and of(xs) == 256 * of(old(xs)) + more and len(xs) <= len(old(xs)) + 1
+    proof:
+        was = xs
+    k = len(xs)
+    mut carry = more
+    mut j = 0
+    proof:
+        nextPlace(0)
+    while j < k:
+        invariant len(xs) == k and 0 <= j <= k and areLimbs(xs) and 0 <= carry < 256
+        invariant all(xs[i] == was[i] for i in range(j, k))
+        invariant value(xs, j) + carry * place(j) == 256 * value(was, j) + more
+        decreases k - j
+        u = xs[j] * 256 + carry
+        proof:
+            before = xs
+            oldCarry = carry
+            stillLimbs(xs, j, u % base)
+        xs[j] = u % base
+        carry = u // base
+        proof:
+            sameValue(before, xs, j)
+            oneMore(xs, j, u % base)
+            oneMore(was, j, was[j])
+            nextPlace(j)
+            growStep(place(j), place(j + 1), was[j], oldCarry, u % base, carry)
+        j = j + 1
+    assert j == k
+    if carry > 0:
+        proof:
+            before = xs
+            oneLimbMore(xs, carry)
+        xs.push(carry)
+        proof:
+            sameValue(before, xs, k)
+            oneMore(xs, k, carry)
+    else:
+        proof:
+            times(place(k), carry, 0)
+
+proof oneLimbMore(xs: List[int], x: int):
+    pass
+
+proof growStep(p: int, next: int, x: int, carry: int, low: int, high: int):
+    require next == base * p and x * 256 + carry == low + base * high
+    ensure low * p + high * next == 256 * (x * p) + carry * p
+    times(p, x * 256 + carry, low + base * high)
+    times(high, next, base * p)
+
+impl limbs(s: Bytes) -> List[int]:
+    mut xs: List[int] = []
+    for i in range(len(s)):
+        invariant areLimbs(xs) and of(xs) == binary.big(s, 0, i) and len(xs) <= i
+        grow(mut xs, s[i])
+        assert binary.big(s, 0, i + 1) == 256 * binary.big(s, 0, i) + s[i]
+    return xs
+
+# The number whose product with n ends in BASE - 1.
+fn opening(n: int) -> int:
+    require 0 < n < base and n % 2 == 1
+    ensure 0 <= result < base and (n * result + 1) % base == 0
+    mut x = 1
+    mut p = 2
+    proof:
+        bits.divided(n * x + 1, 2, n // 2 + 1, 0)
+    mut i = 1
+    while i < 30:
+        invariant 1 <= i <= 30 and p == bits.two(i) and 0 <= x < p and (n * x + 1) % p == 0
+        decreases 30 - i
+        proof:
+            bits.twoAdds(1, i)
+            bits.twoGrows(i + 1, 30)
+        assert bits.two(30) == base and bits.two(1) == 2
+        e = (n * x + 1) // p
+        if e % 2 == 1:
+            proof:
+                openingStep(n, x, p, e, e // 2 + n // 2 + 1)
+            x = x + p
+        else:
+            assert n * x + 1 == 2 * p * (e // 2)
+            proof:
+                bits.divided(n * x + 1, 2 * p, e // 2, 0)
+        p = p * 2
+        i = i + 1
+    assert bits.two(30) == base
+    return x
+
+proof openingStep(n: int, x: int, p: int, e: int, half: int):
+    require p > 0 and n * x + 1 == p * e and 2 * half == e + n
+    ensure (n * (x + p) + 1) % (2 * p) == 0
+    times(p, 2 * half, e + n)
+    assert n * (x + p) + 1 == 2 * p * half
+    bits.divided(n * (x + p) + 1, 2 * p, half, 0)
+
+proof oddFirst(xs: List[int], n: int):
+    require 1 <= n <= len(xs)
+    ensure value(xs, n) % 2 == xs[0] % 2
+    above(xs, n)
+    sameRest(value(xs, n), xs[0], 0x20000000 * upper(xs, n), 2)
+
+impl modulus(s: Bytes) -> Modulus:
+    n = limbs(s)
+    k = len(n)
+    assert k >= 1
+    proof:
+        oddFirst(n, k)
+    assert 0 <= n[0] < base
+    inverse = opening(n[0])
+    # square is 1 doubled 60 * k times.
+    mut square = single(k)
+    proof:
+        smallRest(1, value(n, k))
+    assert bits.two(0) == 1
+    mut i = 0
+    while i < 60 * k:
+        invariant 0 <= i <= 60 * k and are(square, n) and value(square, k) == bits.two(i) % value(n, k)
+        decreases 60 * k - i
+        proof:
+            was = value(square, k)
+        square = added(square, square, n)
+        proof:
+            bits.twoAdds(1, i)
+            assert bits.two(1) == 2 and bits.two(i + 1) == bits.two(i) + bits.two(i)
+            sumRest(bits.two(i), bits.two(i), value(n, k))
+        i = i + 1
+    proof:
+        bits.twoAdds(30 * k, 30 * k)
+        assert 30 * k + 30 * k == 60 * k and i == 60 * k
+        assert bits.two(60 * k) == place(k) * place(k)
+        samePower(0, bits.two(60 * k), place(k) * place(k), value(n, k))
+        assert opens(n, inverse) and of(n) > 1
+        assert are(square, n)
+        assert of(square) == place(k) * place(k) % of(n)
+        madeReady(n, inverse, square)
+    return Modulus(n, inverse, square)
+
+proof madeReady(n: List[int], inverse: int, square: List[int]):
+    require opens(n, inverse) and are(square, n) and of(n) > 1 and of(square) == place(len(n)) * place(len(n)) % of(n)
+    ensure ready(Modulus(n, inverse, square))
+    pass
+
+proof changedValue(xs: List[int], i: int, x: int, n: int):
+    require 0 <= i < n and n <= len(xs)
+    ensure value(set(xs, i, x), n) == value(xs, n) + (x - xs[i]) * place(i)
+    decreases n
+    ys = set(xs, i, x)
+    oneMore(xs, n - 1, xs[n - 1])
+    oneMore(ys, n - 1, ys[n - 1])
+    if n - 1 == i:
+        sameValue(xs, ys, n - 1)
+        assert ys[n - 1] == x
+    else:
+        changedValue(xs, i, x, n - 1)
+        assert ys[n - 1] == xs[n - 1]
+
+# Bytes from limbs.
+
+# Divides xs by 256 and gives the remainder.
+fn shrink(mut xs: List[int]) -> int:
+    require areLimbs(xs)
+    ensure areLimbs(xs) and len(xs) == len(old(xs)) and 0 <= result < 256 and of(old(xs)) == 256 * of(xs) + result
+    proof:
+        was = xs
+    k = len(xs)
+    mut rest = 0
+    mut j = k
+    while j > 0:
+        invariant len(xs) == k and 0 <= j <= k and areLimbs(xs) and 0 <= rest < 256
+        invariant all(xs[i] == was[i] for i in range(j))
+        invariant value(was, k) - value(was, j) == 256 * (value(xs, k) - value(xs, j)) + rest * place(j)
+        decreases j
+        j = j - 1
+        u = rest * base + xs[j]
+        proof:
+            before = xs
+            oldRest = rest
+            changedValue(xs, j, u // 256, k)
+            stillLimbs(xs, j, u // 256)
+        xs[j] = u // 256
+        rest = u % 256
+        proof:
+            sameValue(before, xs, j)
+            sameValue(before, was, j)
+            oneMore(before, j, was[j])
+            oneMore(was, j, was[j])
+            nextPlace(j)
+            shrinkStep(place(j), place(j + 1), was[j], oldRest, u // 256, rest)
+    proof:
+        nextPlace(0)
+    return rest
+
+proof shrinkStep(p: int, next: int, x: int, rest: int, high: int, low: int):
+    require next == base * p and rest * base + x == 256 * high + low
+    ensure rest * next + x * p == 256 * (high * p) + low * p
+    times(p, rest * base + x, 256 * high + low)
+    times(rest, next, base * p)
+
+proof numberPut(s: Bytes, i: int, x: int):
+    require 0 <= i < len(s) and 0 <= x < 256 and s[len(s) - 1 - i] == 0
+    ensure number(set(s, len(s) - 1 - i, x)) == number(s) + x * bits.two(8 * i)
+    binary.bigSet(s, len(s) - 1 - i, x, len(s))
+    assert len(s) - 1 - (len(s) - 1 - i) == i
+
+proof numberZero(s: Bytes, n: int):
+    require 0 <= n <= len(s) and all(x == 0 for x in s)
+    ensure binary.big(s, 0, n) == 0
+    decreases n
+    if n > 0:
+        numberZero(s, n - 1)
+
+impl written(x: List[int], room: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(room)
+    while len(out) < room:
+        invariant 0 <= len(out) <= room and all(b == 0 for b in out)
+        decreases room - len(out)
+        out.push(0)
+    proof:
+        numberZero(out, room)
+    mut rest = x.clone()
+    mut i = 0
+    while i < room:
+        invariant 0 <= i <= room and len(out) == room and areLimbs(rest)
+        invariant all(out[j] == 0 for j in range(room - i))
+        invariant of(x) == of(rest) * bits.two(8 * i) + number(out)
+        decreases room - i
+        proof:
+            was = of(rest)
+        low = shrink(mut rest)
+        proof:
+            before = number(out)
+            numberPut(out, i, low)
+        out[room - 1 - i] = low
+        assert number(out) == before + low * bits.two(8 * i)
+        proof:
+            bits.twoAdds(8, 8 * i)
+            assert bits.two(8) == 256 and 8 + 8 * i == 8 * (i + 1)
+            writtenStep(was, of(rest), low, bits.two(8 * i), bits.two(8 * (i + 1)))
+        i = i + 1
+    assert i == room
+    proof:
+        binary.fits(out, 0, room)
+        valueRange(rest, len(rest))
+        noneOrMore(of(rest), bits.two(8 * room))
+        times(bits.two(8 * room), of(rest), 0)
+    return out
+
+proof noneOrMore(a: int, p: int):
+    require a >= 0 and p >= 0
+    ensure a == 0 or a * p >= p
+    if a > 0:
+        atLeast(a, 1, p)
+
+proof writtenStep(was: int, rest: int, low: int, p: int, next: int):
+    require was == 256 * rest + low and next == 256 * p
+    ensure was * p == rest * next + low * p
+    times(p, was, 256 * rest + low)
+    times(rest, next, 256 * p)
+# Powers.
+
+proof powerAdds(x: int, a: int, b: int, n: int):
+    require a >= 0 and b >= 0 and n > 0
+    ensure power(x, a + b, n) == power(x, a, n) * power(x, b, n) % n
+    decreases b
+    left = power(x, a, n)
+    if b == 0:
+        powerRest(x, a, n)
+        timesRest(1, left, n)
+        assert power(x, 0, n) == 1 % n
+        assert 1 % n * left == left * (1 % n)
+    else:
+        powerAdds(x, a, b - 1, n)
+        right = power(x, b - 1, n)
+        assert power(x, a + b, n) == power(x, a + b - 1, n) * x % n
+        assert power(x, b, n) == right * x % n
+        timesRest(left * right, x, n)
+        timesRest(right * x, left, n)
+        assert right * x % n * left == left * (right * x % n)
+        assert left * right * x == right * x * left
+
+proof powerRest(x: int, a: int, n: int):
+    require n > 0 and a >= 0
+    ensure 0 <= power(x, a, n) < n and power(x, a, n) % n == power(x, a, n)
+    assert 0 <= power(x, a, n) < n
+    smallRest(power(x, a, n), n)
+
+impl raised(x: List[int], e: Bytes, m: Modulus) -> List[int]:
+    mut out = one(m)
+    proof:
+        n = of(m.n)
+        smallRest(1, n)
+    for i in range(len(e)):
+        invariant below(out, m) and of(out) == power(of(x), binary.big(e, 0, i), n)
+        proof:
+            before = binary.big(e, 0, i)
+        mut bit = 8
+        proof:
+            binary.fits(e, 0, i)
+            assert bits.two(8) == 256 and bits.two(0) == 1
+            bits.divided(e[i], 256, 0, e[i])
+            times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + e[i] // bits.two(8) == before
+        while bit > 0:
+            invariant 0 <= bit <= 8 and below(out, m)
+            invariant of(out) == power(of(x), before * bits.two(8 - bit) + e[i] // bits.two(bit), n)
+            decreases bit
+            bit = bit - 1
+            proof:
+                done = before * bits.two(7 - bit) + e[i] // bits.two(bit + 1)
+                next = before * bits.two(8 - bit) + e[i] // bits.two(bit)
+                raisedBit(before, e[i], bit)
+                assert 8 - (bit + 1) == 7 - bit
+                assert of(out) == power(of(x), done, n)
+                raisedTwice(of(x), done, of(out), n)
+            out = product(out, out, m)
+            assert next == 2 * done + (e[i] >> bit) % 2
+            assert of(out) == power(of(x), 2 * done, n)
+            if (e[i] >> bit) % 2 == 1:
+                proof:
+                    raisedOnce(of(x), 2 * done, of(out), n)
+                out = product(out, x, m)
+                proof:
+                    samePower(of(x), next, 2 * done + 1, n)
+                assert of(out) == power(of(x), next, n)
+            else:
+                proof:
+                    samePower(of(x), next, 2 * done, n)
+        proof:
+            raisedEnd(before, e[i], bit)
+        assert binary.big(e, 0, i + 1) == 256 * before + e[i]
+    return out
+
+proof raisedBit(before: int, digit: int, bit: int):
+    bits.twoAdds(1, 7 - bit)
+    bits.twoAdds(1, bit)
+    assert bits.two(1) == 2
+    p = bits.two(bit)
+    high = digit // p
+    assert digit == high * p + digit % p
+    assert high * p == 2 * p * (high // 2) + high % 2 * p
+    atLeast(1, high % 2, p)
+    bits.divided(digit, 2 * p, high // 2, high % 2 * p + digit % p)
+    assert before * bits.two(7 - bit) >= 0
+    times(before, bits.two(8 - bit), 2 * bits.two(7 - bit))
+
+proof raisedEnd(before: int, digit: int, bit: int):
+    assert bits.two(0) == 1 and bits.two(8) == 256
+    assert bits.two(bit) == 1
+    assert bits.two(8 - bit) == 256
+    times(before, bits.two(8 - bit), 256)
+    bits.divided(digit, 1, digit, 0)
+
+proof samePower(x: int, a: int, b: int, n: int):
+    require a == b
+    ensure power(x, a, n) == power(x, b, n) and a % n == b % n
+    pass
+
+proof raisedTwice(x: int, a: int, half: int, n: int):
+    require a >= 0 and n > 0 and half == power(x, a, n)
+    ensure half * half % n == power(x, 2 * a, n)
+    powerAdds(x, a, a, n)
+    assert a + a == 2 * a
+
+proof raisedOnce(x: int, a: int, was: int, n: int):
+    require a >= 0 and n > 0 and was == power(x, a, n)
+    ensure was * x % n == power(x, a + 1, n)
+    times(x, was, power(x, a, n))
+
+impl one(m: Modulus) -> List[int]:
+    return single(len(m.n))
+
+fn single(k: int) -> List[int]:
+    require k >= 1
+    ensure len(result) == k and areLimbs(result) and value(result, k) == 1
+    mut x = none(k)
+    proof:
+        nextPlace(0)
+        changedValue(x, 0, 1, len(x))
+        stillLimbs(x, 0, 1)
+    assert x[0] == 0 and place(0) == 1
+    x[0] = 1
+    return x
+
+impl read(s: Bytes, m: Modulus) -> List[int]:
+    unit = one(m)
+    mut x = none(len(m.n))
+    proof:
+        n = of(m.n)
+        smallRest(0, n)
+    for i in range(len(s)):
+        invariant below(x, m) and of(x) == binary.big(s, 0, i) % n
+        proof:
+            before = binary.big(s, 0, i)
+            assert bits.two(0) == 1
+            bits.divided(s[i], 256, 0, s[i])
+            assert bits.two(8) == 256
+            times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + s[i] // bits.two(8) == before
+        mut bit = 8
+        while bit > 0:
+            invariant 0 <= bit <= 8 and below(x, m)
+            invariant of(x) == (before * bits.two(8 - bit) + s[i] // bits.two(bit)) % n
+            decreases bit
+            bit = bit - 1
+            proof:
+                done = before * bits.two(7 - bit) + s[i] // bits.two(bit + 1)
+                binary.fits(s, 0, i)
+                raisedBit(before, s[i], bit)
+                assert 8 - (bit + 1) == 7 - bit
+                assert of(x) == done % n
+                twiceRest(of(x), done, n)
+            x = plus(x, x, m)
+            proof:
+                next = before * bits.two(8 - bit) + s[i] // bits.two(bit)
+            assert next == 2 * done + (s[i] >> bit) % 2
+            assert of(x) == 2 * done % n
+            if (s[i] >> bit) % 2 == 1:
+                proof:
+                    onceRest(of(x), 2 * done, of(unit), n)
+                x = plus(x, unit, m)
+                proof:
+                    samePower(0, next, 2 * done + 1, n)
+                assert of(x) == (2 * done + 1) % n
+                assert of(x) == next % n
+            else:
+                proof:
+                    samePower(0, next, 2 * done, n)
+        proof:
+            raisedEnd(before, s[i], bit)
+        assert binary.big(s, 0, i + 1) == 256 * before + s[i]
+    return x
+
+proof sumRest(a: int, b: int, n: int):
+    sameRest(a + b, a % n + b % n, a // n + b // n, n)
+
+proof twiceRest(x: int, a: int, n: int):
+    require n > 0 and x == a % n
+    ensure (x + x) % n == 2 * a % n
+    sumRest(a, a, n)
+    assert a + a == 2 * a
+
+proof onceRest(x: int, a: int, unit: int, n: int):
+    require n > 0 and x == a % n and unit == 1
+    ensure (x + unit) % n == (a + 1) % n
+    sameRest(a + 1, x + unit, a // n, n)
+
+# Inverses.
+
+proof inverseUndoes(x: int, m: int):
+    r = chase(m, x % m, 0, 1)
+    assert x % m == x - x // m * m
+    chaseUndoes(m, x % m, 0, 1, x, 1, -(x // m), m)
+    if r != 0:
+        k = undoneTimes(m, x % m, 0, 1, 1, -(x // m))
+        assert r * x + k * m == 1
+        timesRest(r, x, m)
+        sameRest(r * x, 1, -k, m)
+        smallRest(1, m)
+        assert r % m * x == x * (r % m)
+        if r % m == 0:
+            times(x, r % m, 0)
+            smallRest(0, m)
+
+# How many times m is missing where a == s * x + p * m and b == t * x + q * m.
+fn undoneTimes(a: int, b: int, s: int, t: int, p: int, q: int) -> int:
+    decreases b
+    if b <= 0:
+        return p
+    return undoneTimes(b, a % b, t, s - a // b * t, q, p - a // b * q)
+
+proof chaseUndoes(a: int, b: int, s: int, t: int, x: int, p: int, q: int, m: int):
+    require a == s * x + p * m and b == t * x + q * m
+    ensure chase(a, b, s, t) == 0 or chase(a, b, s, t) * x + undoneTimes(a, b, s, t, p, q) * m == 1
+    decreases b
+    if b > 0:
+        d = a // b
+        chaseStep(a, b, s, t, x, p, q, m, d)
+        assert a % b == a - d * b
+        chaseUndoes(b, a % b, t, s - d * t, x, q, p - d * q, m)
+
+proof chaseStep(a: int, b: int, s: int, t: int, x: int, p: int, q: int, m: int, d: int):
+    require a == s * x + p * m and b == t * x + q * m
+    ensure a - d * b == (s - d * t) * x + (p - d * q) * m
+    times(d, b, t * x + q * m)
+
+# Taking b away from a k times is a part of a step.
+proof chasePart(a: int, b: int, s: int, t: int, k: int, left: int, rest: int, m: int):
+    require b > 0 and left == a - k * b and m > 0 and rest % m == (s - k * t) % m
+    ensure chase(left, b, rest, t) % m == chase(a, b, s, t) % m
+    chaseRest(left, b, rest, t, s - k * t, t, m)
+    d = a // b
+    assert a == b * d + a % b
+    bits.divided(left, b, d - k, a % b)
+    times(t, left // b, d - k)
+    assert s - k * t - left // b * t == s - d * t
+    assert chase(left, b, s - k * t, t) == chase(b, a % b, t, s - d * t)
+    assert chase(a, b, s, t) == chase(b, a % b, t, s - d * t)
+
+# Only the remainders of s and t matter.
+proof chaseRest(a: int, b: int, s: int, t: int, u: int, v: int, m: int):
+    require m > 0 and s % m == u % m and t % m == v % m
+    ensure chase(a, b, s, t) % m == chase(a, b, u, v) % m
+    decreases b
+    if b > 0:
+        d = a // b
+        stepRest(s, t, u, v, d, m)
+        chaseRest(b, a % b, t, s - d * t, v, u - d * v, m)
+
+proof stepRest(s: int, t: int, u: int, v: int, d: int, m: int):
+    require m > 0 and s % m == u % m and t % m == v % m
+    ensure (s - d * t) % m == (u - d * v) % m
+    e = s // m - u // m
+    f = t // m - v // m
+    assert s == u + e * m
+    assert t == v + f * m
+    times(d, t, v + f * m)
+    sameRest(s - d * t, u - d * v, e - d * f, m)
+
+impl smaller(x: List[int], y: List[int]) -> bool:
+    k = len(x)
+    mut i = k
+    while i > 0:
+        invariant 0 <= i <= k
+        invariant value(x, k) - value(x, i) == value(y, k) - value(y, i)
+        decreases i
+        i = i - 1
+        proof:
+            oneMore(x, i, x[i])
+            oneMore(y, i, y[i])
+            valueRange(x, i)
+            valueRange(y, i)
+        if x[i] < y[i]:
+            proof:
+                atLeast(y[i], x[i] + 1, place(i))
+            return true
+        if x[i] > y[i]:
+            proof:
+                atLeast(x[i], y[i] + 1, place(i))
+            return false
+    return false
+
+fn lessen(mut x: List[int], y: List[int]):
+    require len(x) == len(y) and areLimbs(x) and areLimbs(y) and of(x) >= of(y)
+    ensure len(x) == len(old(x)) and areLimbs(x) and of(x) == of(old(x)) - of(y)
+    k = len(x)
+    proof:
+        was = x
+    mut borrow = 0
+    mut j = 0
+    while j < k:
+        invariant len(x) == k and 0 <= j <= k and areLimbs(x) and 0 <= borrow <= 1
+        invariant all(x[i] == was[i] for i in range(j, k))
+        invariant value(x, j) == value(was, j) - value(y, j) + borrow * place(j)
+        decreases k - j
+        d = x[j] - y[j] - borrow
+        proof:
+            before = x
+            owed = borrow
+        mut e = d
+        borrow = 0
+        if d < 0:
+            e = d + base
+            borrow = 1
+        proof:
+            stillLimbs(x, j, e)
+        x[j] = e
+        proof:
+            lessenStep(before, x, was, y, j, owed, borrow, e)
+        j = j + 1
+    assert j == k
+    proof:
+        valueRange(x, k)
+        valueRange(was, k)
+        valueRange(y, k)
+    if borrow == 1:
+        proof:
+            times(place(k), borrow, 1)
+
+proof lessenStep(before: List[int], after: List[int], was: List[int], n: List[int], j: int, owed: int, borrow: int, x: int):
+    require 0 <= j < len(n) and len(before) == len(n) and after == set(before, j, x)
+    require x == was[j] - n[j] - owed + borrow * base
+    require value(before, j) == value(was, j) - value(n, j) + owed * place(j)
+    ensure value(after, j + 1) == value(was, j + 1) - value(n, j + 1) + borrow * place(j + 1)
+    p = place(j)
+    sameValue(before, after, j)
+    nextPlace(j)
+    oneMore(after, j, x)
+    oneMore(was, j, was[j])
+    oneMore(n, j, n[j])
+    assert place(j + 1) == base * p
+    times(p, x, was[j] - n[j] - owed + borrow * base)
+    times(borrow, place(j + 1), base * p)
+
+fn doubled(x: List[int]) -> List[int]:
+    require areLimbs(x) and 2 * of(x) < place(len(x))
+    ensure len(result) == len(x) and areLimbs(result) and of(result) == 2 * of(x)
+    k = len(x)
+    mut t: List[int] = []
+    t.reserve(k)
+    mut carry = 0
+    while len(t) < k:
+        invariant 0 <= len(t) <= k and areLimbs(t) and 0 <= carry <= 1
+        invariant value(t, len(t)) + carry * place(len(t)) == 2 * value(x, len(t))
+        decreases k - len(t)
+        j = len(t)
+        u = x[j] + x[j] + carry
+        proof:
+            before = t
+            oldCarry = carry
+            oneLimbMore(t, u % base)
+        t.push(u % base)
+        carry = u // base
+        proof:
+            sameValue(before, t, j)
+            oneMore(t, j, u % base)
+            oneMore(x, j, x[j])
+            nextPlace(j)
+            sumStep(place(j), place(j + 1), x[j], x[j], oldCarry, u % base, carry)
+    assert len(t) == k
+    proof:
+        valueRange(t, k)
+    if carry == 1:
+        proof:
+            times(place(k), carry, 1)
+    return t
+
+impl isValue(x: List[int], v: int) -> bool:
+    mut i = len(x)
+    proof:
+        nextPlace(0)
+    while i > 1:
+        invariant 1 <= i <= len(x) and value(x, len(x)) == value(x, i)
+        decreases i
+        i = i - 1
+        proof:
+            oneMore(x, i, x[i])
+        if x[i] > 0:
+            proof:
+                atLeast(x[i], 1, place(i))
+                nextPlace(i - 1)
+                valueRange(x, i)
+            assert place(i) >= base
+            return false
+        proof:
+            oneMore(x, i, 0)
+    assert i == 1
+    proof:
+        oneMore(x, 0, x[0])
+        times(x[0], place(0), 1)
+    assert value(x, 0) == 0
+    assert of(x) == x[0]
+    return x[0] == v
+
+# Takes b away from a, as often as is a power of two, and t from s as often.
+fn chased(mut a: List[int], b: List[int], mut s: List[int], t: List[int], m: Modulus):
+    require ready(m) and below(s, m) and below(t, m) and len(a) == len(m.n) + 1 and len(b) == len(a)
+    require areLimbs(a) and areLimbs(b) and 0 < of(b) <= of(a) <= of(m.n)
+    ensure below(s, m) and len(a) == len(old(a)) and areLimbs(a) and 0 <= of(a) < of(old(a))
+    ensure chase(of(a), of(b), of(s), of(t)) % of(m.n) == chase(of(old(a)), of(b), of(old(s)), of(t)) % of(m.n)
+    proof:
+        n = of(m.n)
+        fromA = of(a)
+        fromS = of(s)
+    mut c = b.clone()
+    mut d = t.clone()
+    proof:
+        mut timesB = 1
+        valueRange(t, len(t))
+        smallRest(of(t), n)
+        valueRange(m.n, len(m.n))
+        nextPlace(len(m.n))
+    mut going = true
+    while going:
+        invariant len(c) == len(a) and areLimbs(c) and below(d, m) and of(c) <= of(a) and timesB >= 1
+        invariant of(c) == timesB * of(b) and of(d) == timesB * of(t) % n
+        decreases of(a) - of(c) + (1 if going else 0)
+        proof:
+            was = of(c)
+            moreThanNone(timesB, of(b))
+        e = doubled(c)
+        if smaller(a, e):
+            going = false
+        else:
+            c = e
+            proof:
+                twiceRest(of(d), timesB * of(t), n)
+            d = plus(d, d, m)
+            proof:
+                timesB = 2 * timesB
+    lessen(mut a, c)
+    s = minus(s, d, m)
+    proof:
+        moreThanNone(timesB, of(b))
+        partRest(fromS, timesB * of(t), of(d), n)
+        chasePart(fromA, of(b), fromS, of(t), timesB, of(a), of(s), n)
+
+proof moreThanNone(k: int, b: int):
+    require k >= 1 and b > 0
+    ensure k * b >= b
+    atLeast(k, 1, b)
+
+proof partRest(s: int, x: int, d: int, n: int):
+    require n > 0 and d == x % n
+    ensure (s - d) % n % n == (s - x) % n
+    sameRest(s - d, s - x, x // n, n)
+    smallRest((s - x) % n, n)
+
+impl inverted(x: List[int], m: Modulus) -> List[int]:
+    k = len(m.n)
+    proof:
+        n = of(m.n)
+    mut a = m.n.clone()
+    proof:
+        longer(a)
+    a.push(0)
+    mut b = x.clone()
+    proof:
+        longer(b)
+    b.push(0)
+    mut s = none(k)
+    mut t = single(k)
+    proof:
+        valueRange(x, k)
+        smallRest(of(x), n)
+    while not isValue(b, 0):
+        invariant len(a) == k + 1 and len(b) == k + 1 and areLimbs(a) and areLimbs(b) and below(s, m) and below(t, m)
+        invariant 0 <= of(a) <= n and 0 <= of(b) <= n
+        invariant chase(of(a), of(b), of(s), of(t)) % n == inverse(of(x), n)
+        decreases of(a) + of(b), (1 if of(a) < of(b) else 0)
+        if smaller(a, b):
+            proof:
+                turnedChase(of(a), of(b), of(s), of(t))
+            c = a.replace([])
+            a = b.replace(c)
+            d = s.replace([])
+            s = t.replace(d)
+        else:
+            chased(mut a, b, mut s, t, m)
+    if isValue(a, 1):
+        proof:
+            valueRange(s, k)
+            smallRest(of(s), n)
+        return s
+    proof:
+        smallRest(0, n)
+    return none(k)
+
+proof longer(x: List[int]):
+    require areLimbs(x)
+    ensure areLimbs(x + [0]) and of(x + [0]) == of(x)
+    sameValue(x, x + [0], len(x))
+    oneMore(x + [0], len(x), 0)
+
+proof turnedChase(a: int, b: int, s: int, t: int):
+    require 0 <= a < b
+    ensure chase(b, a, t, s) == chase(a, b, s, t)
+    bits.divided(a, b, 0, a)
+    times(t, a // b, 0)
+
+proof insideUndoes(m: Modulus):
+    require ready(m)
+    ensure place(len(m.n)) * undo(undoes(m.n, m.inverse), len(m.n)) == 1 + spare(of(m.n), m.inverse, len(m.n)) * of(m.n)
+    undoesBase(m.n, m.inverse)
+    undone(of(m.n), m.inverse, undoes(m.n, m.inverse), len(m.n))
+
+proof mulRightRest(a: int, b: int, n: int):
+    require n > 0
+    ensure a * (b % n) % n == a * b % n
+    assert b == n * (b // n) + b % n
+    sameRest(a * b, a * (b % n), a * (b // n), n)
+
+proof bothRest(a: int, b: int, n: int):
+    timesRest(a, b % n, n)
+    mulRightRest(a, b, n)
+
+proof subRest(a: int, b: int, n: int):
+    assert a == n * (a // n) + a % n
+    assert b == n * (b // n) + b % n
+    sameRest(a - b, a % n - b % n, a // n - b // n, n)
+
+proof enterStep(xy: int, sq: int, u: int, n: int):
+    require n > 0
+    ensure (xy * sq * u % n) * u % n == (xy * u % n) * sq * u % n
+    timesRest(xy * sq * u, u, n)
+    timesRest(xy * u, sq * u, n)
+    assert (xy * sq * u % n) * u % n == xy * sq * u * u % n
+    assert (xy * u % n) * sq * u % n == (xy * u % n) * (sq * u) % n
+    assert xy * sq * u * u == (xy * u) * (sq * u)
+
+impl enter(x: List[int], m: Modulus) -> List[int]:
+    r = joined(x, m.square, m.n, m.inverse)
+    proof:
+        k = len(m.n)
+        n = of(m.n)
+        u = undo(undoes(m.n, m.inverse), k)
+        insideUndoes(m)
+        thereAndBack(of(x), of(m.square), place(k), u, spare(n, m.inverse, k), n)
+        assert of(r) == of(x) * of(m.square) * u % n
+        assert inside(r, m) == of(r) * u % n
+        enterStep(of(x), of(m.square), u, n)
+    assert inside(r, m) == (of(x) * u % n) * of(m.square) * u % n
+    assert inside(r, m) == of(x) % n
+    return r
+
+impl leave(x: List[int], m: Modulus) -> List[int]:
+    unit = one(m)
+    r = joined(x, unit, m.n, m.inverse)
+    proof:
+        k = len(m.n)
+        n = of(m.n)
+        u = undo(undoes(m.n, m.inverse), k)
+    assert of(unit) == 1
+    assert of(r) == of(x) * 1 * u % n
+    assert of(x) * 1 == of(x)
+    assert of(r) == inside(x, m)
+    return r
+
+impl productIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    r = joined(x, y, m.n, m.inverse)
+    proof:
+        k = len(m.n)
+        n = of(m.n)
+        u = undo(undoes(m.n, m.inverse), k)
+        assert of(r) == of(x) * of(y) * u % n
+        assert inside(r, m) == of(r) * u % n
+        timesRest(of(x) * of(y) * u, u, n)
+        assert inside(r, m) == of(x) * of(y) * u * u % n
+        bothRest(of(x) * u, of(y) * u, n)
+    assert (of(x) * u % n) * (of(y) * u % n) % n == (of(x) * u) * (of(y) * u) % n
+    assert (of(x) * u) * (of(y) * u) == of(x) * of(y) * u * u
+    assert inside(x, m) == of(x) * u % n
+    assert inside(y, m) == of(y) * u % n
+    assert inside(r, m) == inside(x, m) * inside(y, m) % n
+    return r
+
+impl plusIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    r = added(x, y, m.n)
+    proof:
+        k = len(m.n)
+        n = of(m.n)
+        u = undo(undoes(m.n, m.inverse), k)
+        assert of(r) == (of(x) + of(y)) % n
+        timesRest(of(x) + of(y), u, n)
+        assert inside(r, m) == (of(x) + of(y)) * u % n
+        sumRest(of(x) * u, of(y) * u, n)
+    assert (of(x) * u % n + of(y) * u % n) % n == (of(x) * u + of(y) * u) % n
+    assert of(x) * u + of(y) * u == (of(x) + of(y)) * u
+    assert inside(x, m) == of(x) * u % n
+    assert inside(y, m) == of(y) * u % n
+    assert inside(r, m) == (inside(x, m) + inside(y, m)) % n
+    return r
+
+impl minusIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    r = taken(x, y, m.n)
+    proof:
+        k = len(m.n)
+        n = of(m.n)
+        u = undo(undoes(m.n, m.inverse), k)
+        assert of(r) == (of(x) - of(y)) % n
+        timesRest(of(x) - of(y), u, n)
+        assert inside(r, m) == (of(x) - of(y)) * u % n
+        subRest(of(x) * u, of(y) * u, n)
+    assert (of(x) * u % n - of(y) * u % n) % n == (of(x) * u - of(y) * u) % n
+    assert of(x) * u - of(y) * u == (of(x) - of(y)) * u
+    assert inside(x, m) == of(x) * u % n
+    assert inside(y, m) == of(y) * u % n
+    assert inside(r, m) == (inside(x, m) - inside(y, m)) % n
+    return r
+
+# A number that has an inverse has inverse != 0.
+
+fn ended(a: int, b: int) -> int:
+    decreases b
+    if b <= 0:
+        return a
+    return ended(b, a % b)
+
+fn endedS(a: int, b: int, s: int, t: int) -> int:
+    decreases b
+    if b <= 0:
+        return s
+    return endedS(b, a % b, t, s - a // b * t)
+
+proof chaseEnded(a: int, b: int, s: int, t: int):
+    require a > 0 and b >= 0
+    ensure chase(a, b, s, t) == (endedS(a, b, s, t) if ended(a, b) == 1 else 0)
+    decreases b
+    if b <= 0:
+        assert ended(a, b) == a and endedS(a, b, s, t) == s
+    else:
+        chaseEnded(b, a % b, t, s - a // b * t)
+        assert chase(a, b, s, t) == chase(b, a % b, t, s - a // b * t)
+        assert ended(a, b) == ended(b, a % b)
+        assert endedS(a, b, s, t) == endedS(b, a % b, t, s - a // b * t)
+
+proof endedPositive(a: int, b: int):
+    require a > 0 and b >= 0
+    ensure ended(a, b) > 0
+    decreases b
+    if b <= 0:
+        assert ended(a, b) == a
+    else:
+        endedPositive(b, a % b)
+        assert ended(a, b) == ended(b, a % b)
+
+proof endedCommon(a: int, b: int):
+    require a > 0 and b >= 0
+    ensure ended(a, b) > 0 and a % ended(a, b) == 0 and b % ended(a, b) == 0
+    decreases b
+    if b <= 0:
+        assert b == 0
+        assert ended(a, b) == a
+        bits.divided(a, a, 1, 0)
+        bits.divided(0, a, 0, 0)
+    else:
+        endedCommon(b, a % b)
+        e = ended(b, a % b)
+        assert ended(a, b) == e
+        assert e > 0
+        assert b % e == 0 and (a % b) % e == 0
+        B = b // e
+        R = (a % b) // e
+        assert b == B * e and a % b == R * e
+        assert a == (a // b) * b + a % b
+        assert a == ((a // b) * B + R) * e
+        sameRest(a, 0, (a // b) * B + R, e)
+        smallRest(0, e)
+
+proof endedLinear(a: int, b: int, s: int, t: int, x: int, p: int, q: int, m: int):
+    require a == s * x + p * m and b == t * x + q * m
+    ensure ended(a, b) == endedS(a, b, s, t) * x + undoneTimes(a, b, s, t, p, q) * m
+    decreases b
+    if b <= 0:
+        assert ended(a, b) == a
+        assert endedS(a, b, s, t) == s
+        assert undoneTimes(a, b, s, t, p, q) == p
+    else:
+        d = a // b
+        chaseStep(a, b, s, t, x, p, q, m, d)
+        assert a % b == a - d * b
+        endedLinear(b, a % b, t, s - d * t, x, q, p - d * q, m)
+        assert ended(a, b) == ended(b, a % b)
+        assert endedS(a, b, s, t) == endedS(b, a % b, t, s - d * t)
+        assert undoneTimes(a, b, s, t, p, q) == undoneTimes(b, a % b, t, s - d * t, q, p - d * q)
+
+proof productOne(a: int, q: int):
+    require a > 0 and q * a == 1
+    ensure a <= 1
+    if q <= 0:
+        atLeast(0, q, a)
+        assert q * a <= 0
+    else:
+        atLeast(q, 1, a)
+        assert q * a >= a
+
+proof chaseNotZero(x: int, j: int, m: int):
+    require m > 1 and x * j % m == 1
+    ensure chase(m, x % m, 0, 1) != 0
+    r = chase(m, x % m, 0, 1)
+    if r == 0:
+        e = ended(m, x % m)
+        chaseEnded(m, x % m, 0, 1)
+        endedPositive(m, x % m)
+        endedCommon(m, x % m)
+        assert e > 0
+        if e == 1:
+            assert r == endedS(m, x % m, 0, 1)
+            assert endedS(m, x % m, 0, 1) == 0
+            endedLinear(m, x % m, 0, 1, x, 1, -(x // m), m)
+            assert m == 0 * x + 1 * m
+            assert x % m == 1 * x + -(x // m) * m
+            assert e == endedS(m, x % m, 0, 1) * x + undoneTimes(m, x % m, 0, 1, 1, -(x // m)) * m
+            q = undoneTimes(m, x % m, 0, 1, 1, -(x // m))
+            assert q * m == 1
+            productOne(m, q)
+            assert false
+        assert e >= 2
+        assert m % e == 0 and (x % m) % e == 0
+        M = m // e
+        R = (x % m) // e
+        assert m == M * e and x % m == R * e
+        assert x == (x // m) * m + x % m
+        X = (x // m) * M + R
+        assert x == X * e
+        sameRest(x, 0, X, e)
+        smallRest(0, e)
+        assert x % e == 0
+        q = x * j // m
+        assert x * j == m * q + x * j % m
+        assert x * j == m * q + 1
+        Xe = x // e
+        Me = m // e
+        assert x == Xe * e and m == Me * e
+        assert x * j == Xe * j * e
+        assert m * q == Me * q * e
+        t = Xe * j - Me * q
+        assert 1 == t * e
+        productOne(e, t)
+        assert false
+
+proof inverseNonzero(x: int, j: int, m: int):
+    chaseNotZero(x, j, m)
+    r = chase(m, x % m, 0, 1)
+    assert r != 0
+    if inverse(x, m) == 0:
+        assert inverse(x, m) == r % m
+        q = r // m
+        assert r == m * q + r % m
+        assert r == m * q
+        chaseUndoes(m, x % m, 0, 1, x, 1, -(x // m), m)
+        k = undoneTimes(m, x % m, 0, 1, 1, -(x // m))
+        assert r * x + k * m == 1
+        assert m * q * x + k * m == 1
+        t = q * x + k
+        assert t * m == 1
+        productOne(m, t)
+        assert false

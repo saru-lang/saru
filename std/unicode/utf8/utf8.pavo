@@ -1,0 +1,199 @@
+impl isChar(c: int) -> bool:
+    return 0 <= c and c < 0xd800 or 0xe000 <= c and c < 0x110000
+
+impl encoded(c: int) -> Bytes:
+    if not isChar(c):
+        return [0xef, 0xbf, 0xbd]
+    if c < 0x80:
+        return [c]
+    if c < 0x800:
+        return [0xc0 + c // 64, 0x80 + c % 64]
+    if c < 0x10000:
+        return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
+    return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
+
+impl encode(c: int) -> Bytes:
+    return encoded(c)
+
+impl tail(s: Bytes, i: int) -> bool:
+    ensure not result or i < len(s) and 0x80 <= s[i] and s[i] < 0xc0
+    if i >= len(s):
+        return false
+    return 0x80 <= s[i] and s[i] < 0xc0
+
+impl charAt(s: Bytes, i: int) -> Char:
+    ensure 1 <= result.size <= 4 and isChar(result.value)
+    ensure i + result.size <= len(s)
+    bad = Char(replacement, 1)
+    b = s[i]
+    if b < 0:
+        return bad
+    if b < 0x80:
+        return Char(b, 1)
+    if b < 0xc2 or not tail(s, i + 1):
+        return bad
+    if b < 0xe0:
+        return Char((b - 0xc0) * 64 + s[i + 1] - 0x80, 2)
+    if not tail(s, i + 2):
+        return bad
+    if b < 0xf0:
+        c = (b - 0xe0) * 4096 + (s[i + 1] - 0x80) * 64 + s[i + 2] - 0x80
+        if c >= 0x800 and isChar(c):
+            return Char(c, 3)
+        return bad
+    if b >= 0xf5 or not tail(s, i + 3):
+        return bad
+    c = (b - 0xf0) * 262144 + (s[i + 1] - 0x80) * 4096 + (s[i + 2] - 0x80) * 64 + s[i + 3] - 0x80
+    if 0x10000 <= c and c < 0x110000:
+        return Char(c, 4)
+    return bad
+
+impl decode(s: Bytes, i: int) -> Char:
+    return charAt(s, i)
+
+impl chars(s: Bytes) -> List[int]:
+    mut out: List[int] = []
+    proof:
+        mut done: List[int] = []
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant done + charsFrom(s, i) == charsFrom(s, 0)
+        invariant out == done
+        decreases len(s) - i
+        c = charAt(s, i)
+        out.push(c.value)
+        proof:
+            done = done + [c.value]
+        i += c.size
+    return out
+
+impl text(cs: List[int]) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(len(cs))
+    for i in range(len(cs)):
+        invariant out == textFirst(cs, i)
+        out.append(encoded(cs[i]))
+    return out
+
+proof decodeReadsEncode(c: int, rest: Bytes):
+    pass
+
+impl count(s: Bytes) -> int:
+    mut n = 0
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant n + countFrom(s, i) == countFrom(s, 0)
+        decreases len(s) - i
+        if s[i] < 0x80:
+            n += 1
+            i += 1
+        else:
+            c = charAt(s, i)
+            n += 1
+            i += c.size
+    return n
+
+impl isValid(s: Bytes) -> bool:
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant isValidFrom(s, i) == isValidFrom(s, 0)
+        decreases len(s) - i
+        if s[i] < 0x80:
+            i += 1
+        else:
+            c = charAt(s, i)
+            if c.size == 1:
+                return false
+            i += c.size
+    return true
+
+proof textFirstPrefix(a: List[int], b: List[int], n: int):
+    require 0 <= n <= len(a)
+    ensure textFirst(a + b, n) == textFirst(a, n)
+    decreases n
+    if n > 0:
+        textFirstPrefix(a, b, n - 1)
+
+impl toValid(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    proof:
+        mut done: List[int] = []
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant done + charsFrom(s, i) == charsFrom(s, 0)
+        invariant out == textFirst(done, len(done))
+        decreases len(s) - i
+        c = charAt(s, i)
+        out.append(encoded(c.value))
+        proof:
+            before = done
+            done = done + [c.value]
+        i += c.size
+        proof:
+            textFirstPrefix(before, [c.value], len(before))
+    assert done == charsFrom(s, 0)
+    return out
+
+proof countIsLength(s: Bytes):
+    countIsLengthFrom(s, 0)
+
+proof countIsLengthFrom(s: Bytes, i: int):
+    ensure countFrom(s, i) == len(charsFrom(s, i))
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        pass
+    else:
+        countIsLengthFrom(s, i + charAt(s, i).size)
+
+proof charsOfText(cs: List[int]):
+    charsOfTextFrom(cs, len(cs))
+
+proof charsOfTextFrom(cs: List[int], n: int):
+    require 0 <= n <= len(cs) and all(isChar(c) for c in cs[:n])
+    ensure charsFrom(textFirst(cs, n), 0) == cs[:n]
+    decreases n
+    if n > 0:
+        textFirstPrepend(cs, n)
+        charsFromEncoded(cs[0], textFirst(cs[1:], n - 1))
+        charsOfTextFrom(cs[1:], n - 1)
+
+proof textFirstPrepend(cs: List[int], n: int):
+    require 1 <= n <= len(cs)
+    ensure textFirst(cs, n) == encoded(cs[0]) + textFirst(cs[1:], n - 1)
+    decreases n
+    if n > 1:
+        textFirstPrepend(cs, n - 1)
+
+proof charsFromEncoded(c: int, rest: Bytes):
+    require isChar(c)
+    ensure charsFrom(encoded(c) + rest, 0) == [c] + charsFrom(rest, 0)
+    decodeReadsEncode(c, rest)
+    charsFromDrop(encoded(c), rest)
+
+proof charAtFits(s: Bytes, i: int):
+    require 0 <= i < len(s)
+    ensure i + charAt(s, i).size <= len(s)
+    pass
+
+proof charAtShift(a: Bytes, b: Bytes, j: int):
+    require 0 <= j < len(b)
+    ensure charAt(a + b, len(a) + j) == charAt(b, j)
+    pass
+
+proof charsFromShift(a: Bytes, b: Bytes, j: int):
+    require 0 <= j <= len(b)
+    ensure charsFrom(a + b, len(a) + j) == charsFrom(b, j)
+    decreases len(b) - j
+    if j < len(b):
+        sz = charAt(b, j).size
+        charAtFits(b, j)
+        charAtShift(a, b, j)
+        charsFromShift(a, b, j + sz)
+
+proof charsFromDrop(a: Bytes, b: Bytes):
+    ensure charsFrom(a + b, len(a)) == charsFrom(b, 0)
+    charsFromShift(a, b, 0)

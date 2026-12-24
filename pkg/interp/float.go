@@ -56,11 +56,11 @@ func float(e *core.Expr, a []*Value) *Value {
 		return FloatValue(math.Ceil(a[0].F))
 	case "fma":
 		return FloatValue(math.FMA(a[0].F, a[1].F, a[2].F))
-	case "is_nan":
+	case "isNan":
 		return BoolValue(math.IsNaN(a[0].F))
 	case "bits":
 		return IntValue(int64(math.Float64bits(a[0].F)))
-	case "of_bits":
+	case "ofBits":
 		// Only the lowest 64 bits of a number count.
 		return bits(new(big.Int).And(a[0].I, new(big.Int).SetUint64(math.MaxUint64)).Uint64())
 	}

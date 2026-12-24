@@ -1,0 +1,283 @@
+use std.os
+use std.strconv
+use std.strings
+
+fn appendLine(mut out: Bytes, t: Task):
+    ensure out == old(out) + line(t)
+    if t.done:
+        out.append("x ")
+    else:
+        out.append("- ")
+    out.append(t.text)
+
+fn textOf(tasks: List[Task]) -> Bytes:
+    ensure result == write(tasks, len(tasks))
+    mut out: Bytes = []
+    for i in range(len(tasks)):
+        invariant out == write(tasks, i)
+        appendLine(mut out, tasks[i])
+        out.push('\n')
+    return out
+
+fn listing(tasks: List[Task]) -> Bytes:
+    ensure result == show(tasks, len(tasks))
+    mut out: Bytes = []
+    for i in range(len(tasks)):
+        invariant out == show(tasks, i)
+        strconv.appendInt(mut out, i + 1)
+        out.push(' ')
+        appendLine(mut out, tasks[i])
+        out.push('\n')
+    return out
+
+impl task(line: Bytes) -> Task:
+    if len(line) >= 2:
+        if line[:2] == "x ":
+            return Task(line[2:].own(), true)
+        if line[:2] == "- ":
+            return Task(line[2:].own(), false)
+    assert len(line) >= 2 or line[:2] == line
+    return Task(line.own(), false)
+
+impl read(data: Bytes) -> List[Task]:
+    lines = strings.split(data, '\n')
+    mut out: List[Task] = []
+    for i in range(len(lines)):
+        invariant out == [task(line) for line in lines[:i] if line != ""]
+        if len(lines[i]) > 0:
+            out.push(task(lines[i]))
+    return out
+
+fn joinedWords(words: view List[Bytes]) -> Bytes:
+    ensure result == joined(words, len(words))
+    mut out: Bytes = []
+    for i in range(len(words)):
+        invariant out == joined(words, i)
+        if i > 0:
+            out.push(' ')
+        out.append(words[i])
+    return out
+
+fn hasNewline(s: Bytes) -> bool:
+    ensure result == ('\n' in s)
+    for i in range(len(s)):
+        invariant not '\n' in s[:i]
+        if s[i] == '\n':
+            return true
+    return false
+
+impl command(args: List[Bytes]) -> Command:
+    if len(args) == 0:
+        return Show
+    words = joinedWords(args[1:])
+    if args[0] == "add":
+        if len(words) > 0 and not hasNewline(words):
+            return Add(words)
+        return Unclear
+    if args[0] == "done":
+        if strconv.isNumber(words):
+            return Finish(strconv.number(words))
+    return Unclear
+
+type Tasks = State
+
+struct Tasks implements tasks:
+    state: State
+    self = self.state
+
+    fn start() -> Tasks:
+        return Tasks(Fresh)
+
+    fn step(mut self, take e: os.Event) -> os.Ask:
+        was = self.state.replace(Saving)
+        match take was:
+            case Fresh:
+                match e:
+                    case Begin(args):
+                        self.state = Reading(command(args))
+                        return os.Read(file.own())
+                    case _:
+                        return self.stop("the program did not begin\n")
+            case Reading(command):
+                mut oldTasks: List[Task] = []
+                match e:
+                    case Got(data):
+                        oldTasks = read(data)
+                    case Failed(error):
+                        if error != os.missing:
+                            return self.stop("cannot read tasks.txt\n")
+                    case _:
+                        return self.stop("cannot read tasks.txt\n")
+                return self.perform(command, oldTasks)
+            case Saving:
+                if e is Fine:
+                    self.state = Ending(0)
+                    return os.Done(0)
+                return self.stop("cannot write tasks.txt\n")
+            case Ending(code):
+                self.state = Ending(code)
+                return os.Done(code)
+
+    fn perform(mut self, take c: Command, take allOf: List[Task]) -> os.Ask:
+        require self == Saving
+        ensure os.Next(self, result) == perform(c, allOf)
+        match take c:
+            case Show:
+                self.state = Ending(0)
+                return os.Print(listing(allOf))
+            case Add(text):
+                mut now = allOf
+                now.push(Task(text, false))
+                return os.Write(file.own(), textOf(now))
+            case Finish(number):
+                if number < 1 or number > len(allOf):
+                    return self.stop("there is no task with this number\n")
+                mut now = allOf
+                now[number - 1].done = true
+                return os.Write(file.own(), textOf(now))
+            case Unclear:
+                return self.stop("usage: tasks [add WORDS | done NUMBER]\n")
+
+    fn stop(mut self, why: view Bytes) -> os.Ask:
+        ensure os.Next(self, result) == stop(why)
+        self.state = Ending(1)
+        return os.Warn(why.own())
+
+proof unreadIsUntouched(args: List[Bytes], error: int):
+    pass
+
+# No part of a text that is split has what it was split by.
+proof partsAreClean(s: Bytes, by: int, n: int):
+    require 0 <= n <= len(s)
+    ensure len(strings.splitFirst(s, by, n)) >= 1 and all(not by in part for part in strings.splitFirst(s, by, n))
+    decreases n
+    if n > 0:
+        partsAreClean(s, by, n - 1)
+
+fn clean(tasks: List[Task]) -> bool:
+    return all(not '\n' in t.text for t in tasks)
+
+proof readsClean(data: Bytes):
+    ensure clean(read(data))
+    lines = strings.split(data, '\n')
+    partsAreClean(data, '\n', len(data))
+    firstClean(lines, len(lines))
+    assert lines[:len(lines)] == lines
+
+proof firstClean(lines: List[Bytes], n: int):
+    require 0 <= n <= len(lines) and all(not '\n' in line for line in lines)
+    ensure clean([task(line) for line in lines[:n] if line != ""])
+    decreases n
+    if n > 0:
+        firstClean(lines, n - 1)
+        assert not '\n' in lines[n - 1]
+        assert not '\n' in lines[n - 1][2:]
+        assert not '\n' in task(lines[n - 1]).text
+
+# The first lines of a text are read as if the others were not there.
+proof readJoined(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(b)
+    ensure strings.splitFirst(a + "\n" + b, '\n', len(a) + 1 + n) == strings.split(a, '\n') + strings.splitFirst(b, '\n', n)
+    decreases n
+    s = a + "\n" + b
+    if n > 0:
+        readJoined(a, b, n - 1)
+        partsAreClean(b, '\n', n - 1)
+        assert s[len(a) + n] == b[n - 1]
+        oldLines = strings.split(a, '\n')
+        lines = strings.splitFirst(b, '\n', n - 1)
+        last = len(lines) - 1
+        assert (oldLines + lines)[len(oldLines) + last] == lines[last]
+        assert set(oldLines + lines, len(oldLines) + last, lines[last] + [b[n - 1]]) == oldLines + set(lines, last, lines[last] + [b[n - 1]])
+    else:
+        splitStart(a, "\n" + b, len(a))
+        assert a + ("\n" + b) == s
+        assert s[len(a)] == '\n'
+
+proof splitStart(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(a)
+    ensure strings.splitFirst(a + b, '\n', n) == strings.splitFirst(a, '\n', n)
+    decreases n
+    if n > 0:
+        splitStart(a, b, n - 1)
+
+# What is added without a newline belongs to the last line.
+proof lastGrows(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(b) and not '\n' in b
+    ensure len(strings.split(a, '\n')) >= 1
+    ensure strings.splitFirst(a + b, '\n', len(a) + n) == strings.split(a, '\n')[:len(strings.split(a, '\n')) - 1] + [strings.split(a, '\n')[len(strings.split(a, '\n')) - 1] + b[:n]]
+    decreases n
+    partsAreClean(a, '\n', len(a))
+    if n > 0:
+        lastGrows(a, b, n - 1)
+        assert (a + b)[len(a) + n - 1] == b[n - 1]
+        assert b[:n] == b[:n - 1] + [b[n - 1]]
+    else:
+        splitStart(a, b, len(a))
+
+fn lines(tasks: List[Task], n: int) -> List[Bytes]:
+    decreases n
+    if n <= 0:
+        return []
+    return lines(tasks, n - 1) + [line(tasks[n - 1])]
+
+proof splitsLines(tasks: List[Task], n: int):
+    require clean(tasks) and 0 <= n <= len(tasks)
+    ensure strings.split(write(tasks, n), '\n') == lines(tasks, n) + [""]
+    decreases n
+    if n > 0:
+        splitsLines(tasks, n - 1)
+        start = write(tasks, n - 1)
+        last = line(tasks[n - 1])
+        assert not '\n' in tasks[n - 1].text
+        assert not '\n' in last
+        lastGrows(start, last, len(last))
+        assert last[:len(last)] == last
+        assert strings.split(start + last, '\n') == lines(tasks, n - 1) + [last]
+        readJoined(start + last, "", 0)
+        assert write(tasks, n) == start + last + "\n" + ""
+
+proof readLine(t: Task):
+    ensure line(t) != "" and task(line(t)) == t
+    assert line(t)[2:] == t.text
+    if t.done:
+        assert line(t)[:2] == "x "
+    else:
+        assert line(t)[:2] == "- " and line(t)[0] == '-'
+        assert line(t)[:2] != "x "
+
+proof readsLines(tasks: List[Task], n: int):
+    require 0 <= n <= len(tasks)
+    ensure [task(line) for line in lines(tasks, n) if line != ""] == tasks[:n]
+    decreases n
+    if n > 0:
+        readsLines(tasks, n - 1)
+        t = tasks[n - 1]
+        readLine(t)
+        assert tasks[:n] == tasks[:n - 1] + [t]
+
+proof comesBack(tasks: List[Task]):
+    splitsLines(tasks, len(tasks))
+    readsLines(tasks, len(tasks))
+    assert tasks[:len(tasks)] == tasks
+    allOf = lines(tasks, len(tasks))
+    assert read(write(tasks, len(tasks))) == [task(line) for line in allOf + [""] if line != ""]
+    assert [task(line) for line in allOf + [""] if line != ""] == [task(line) for line in allOf if line != ""]
+
+proof noTaskIsLost(args: List[Bytes], data: Bytes):
+    before = read(data)
+    asked = step(Reading(command(args)), os.Got(data)).ask
+    assert asked == perform(command(args), before).ask
+    readsClean(data)
+    match command(args):
+        case Add(words):
+            assert not '\n' in words
+            comesBack(before + [Task(words, false)])
+            assert read(written(asked)) == before + [Task(words, false)]
+        case Finish(number):
+            if 1 <= number <= len(before):
+                assert not '\n' in before[number - 1].text
+                comesBack(set(before, number - 1, before[number - 1].with(done = true)))
+                assert read(written(asked)) == set(before, number - 1, before[number - 1].with(done = true))
+        case _:
+            pass

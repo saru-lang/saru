@@ -17,7 +17,7 @@ import (
 const usage = `usage: attest COMMAND [FLAGS] DIR ...
 
   check   [--json] [--only FUNCTION] [--quick] DIR
-          prove that the package in DIR does what its specs say
+          prove that the package in DIR does what its spec.pavo says
   run     [--check-memory] DIR FUNCTION [ARGUMENTS]
           prove the package, then run a function, a program or a service of it
   build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION

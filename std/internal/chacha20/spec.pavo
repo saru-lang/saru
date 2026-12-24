@@ -1,0 +1,78 @@
+# The stream cipher ChaCha20, after RFC 8439. The key has 32 bytes and the
+# nonce 12. One key never takes the same nonce for two messages.
+
+private const wordRange = 0x100000000
+
+# x turned n places to the left within 32 bits.
+private fn turned(x: int, n: int) -> int:
+    return (x << n | x >> 32 - n) % wordRange
+
+type State(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int)
+
+private type Four(a: int, b: int, c: int, d: int)
+
+private fn quarter(s: Four) -> Four:
+    require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
+    a1 = (s.a + s.b) % wordRange
+    d1 = turned(s.d ^ a1, 16)
+    c1 = (s.c + d1) % wordRange
+    b1 = turned(s.b ^ c1, 12)
+    a2 = (a1 + b1) % wordRange
+    d2 = turned(d1 ^ a2, 8)
+    c2 = (c1 + d2) % wordRange
+    return Four(a2, turned(b1 ^ c2, 7), c2, d2)
+
+# Four quarters on the columns of the state and then four on its diagonals.
+private fn doubleRound(s: State) -> State:
+    require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
+    require 0 <= s.e < wordRange and 0 <= s.f < wordRange and 0 <= s.g < wordRange and 0 <= s.h < wordRange
+    require 0 <= s.i < wordRange and 0 <= s.j < wordRange and 0 <= s.k < wordRange and 0 <= s.l < wordRange
+    require 0 <= s.m < wordRange and 0 <= s.n < wordRange and 0 <= s.o < wordRange and 0 <= s.p < wordRange
+    v = quarter(Four(s.a, s.e, s.i, s.m))
+    w = quarter(Four(s.b, s.f, s.j, s.n))
+    x = quarter(Four(s.c, s.g, s.k, s.o))
+    y = quarter(Four(s.d, s.h, s.l, s.p))
+    p = quarter(Four(v.a, w.b, x.c, y.d))
+    q = quarter(Four(w.a, x.b, y.c, v.d))
+    r = quarter(Four(x.a, y.b, v.c, w.d))
+    t = quarter(Four(y.a, v.b, w.c, x.d))
+    return State(p.a, q.a, r.a, t.a, t.b, p.b, q.b, r.b, r.c, t.c, p.c, q.c, q.d, r.d, t.d, p.d)
+
+private fn rounds(s: State, n: int) -> State:
+    decreases n
+    if n <= 0:
+        return s
+    return doubleRound(rounds(s, n - 1))
+
+# The number that four bytes from at on give, the smallest place first.
+private fn wordAt(s: Bytes, at: int) -> int:
+    require 0 <= at and at + 4 <= len(s)
+    return s[at] + s[at + 1] * 0x100 + s[at + 2] * 0x10000 + s[at + 3] * 0x1000000
+
+fn start(key: Bytes, count: int, nonce: Bytes) -> State:
+    return State(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        wordAt(key, 0), wordAt(key, 4), wordAt(key, 8), wordAt(key, 12),
+        wordAt(key, 16), wordAt(key, 20), wordAt(key, 24), wordAt(key, 28),
+        count % wordRange, wordAt(nonce, 0), wordAt(nonce, 4), wordAt(nonce, 8))
+
+# The four bytes of x + y, the smallest place first.
+private fn wordBytes(x: int, y: int) -> Bytes:
+    n = (x + y) % wordRange
+    return [n % 0x100, n // 0x100 % 0x100, n // 0x10000 % 0x100, n // 0x1000000]
+
+# The 64 bytes of the stream that belong to one count.
+fn block(key: Bytes, count: int, nonce: Bytes) -> Bytes:
+    s = start(key, count, nonce)
+    t = rounds(s, 10)
+    return wordBytes(s.a, t.a) + wordBytes(s.b, t.b) + wordBytes(s.c, t.c) + wordBytes(s.d, t.d)
+        + wordBytes(s.e, t.e) + wordBytes(s.f, t.f) + wordBytes(s.g, t.g) + wordBytes(s.h, t.h)
+        + wordBytes(s.i, t.i) + wordBytes(s.j, t.j) + wordBytes(s.k, t.k) + wordBytes(s.l, t.l)
+        + wordBytes(s.m, t.m) + wordBytes(s.n, t.n) + wordBytes(s.o, t.o) + wordBytes(s.p, t.p)
+
+# Encrypts data, and decrypts what was encrypted. The first block of the stream
+# has the number count.
+fn cipher(key: Bytes, count: int, nonce: Bytes, data: Bytes) -> out: Bytes:
+    require len(key) == 32 and len(nonce) == 12 and count >= 0
+    require len(data) // 64 + count < wordRange
+    ensure len(out) == len(data)
+    ensure all(out[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(len(data)))

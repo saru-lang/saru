@@ -77,12 +77,12 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	if err := os.CopyFS(lib, os.DirFS("../../std")); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(lib, "net", "http", "serve.impl")
+	file := filepath.Join(lib, "net", "http", "serve.pavo")
 	source, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	quick := strings.NewReplacer("const IDLE = 60000 ", "const IDLE = 600 ", "const PAUSE = 5000 ", "const PAUSE = 100 ").Replace(string(source))
+	quick := strings.NewReplacer("const idle = 60000", "const idle = 600", "const pause = 5000", "const pause = 100").Replace(string(source))
 	if quick == string(source) {
 		t.Fatal("the limits are written in another way")
 	}

@@ -1,0 +1,77 @@
+use std.encoding.base64
+use std.strings
+
+impl begins(label: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(16 + len(label))
+    out.append("-----BEGIN ")
+    out.append(label)
+    out.append("-----")
+    return out
+
+impl ends(label: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(14 + len(label))
+    out.append("-----END ")
+    out.append(label)
+    out.append("-----")
+    return out
+
+impl bare(line: Bytes) -> view Bytes:
+    mut n = len(line)
+    while n > 0 and (line[n - 1] == ' ' or line[n - 1] == '\r' or line[n - 1] == '\t'):
+        invariant 0 <= n <= len(line) and bare(line[:n]) == bare(line)
+        decreases n
+        n -= 1
+    return line[:n]
+
+impl nextLine(lines: List[view Bytes], line: Bytes, i: int) -> int:
+    if i >= len(lines):
+        return len(lines)
+    mut j = i
+    while j < len(lines) and bare(lines[j]) != line:
+        invariant 0 <= i <= j <= len(lines)
+        invariant nextLine(lines, line, i) == nextLine(lines, line, j)
+        decreases len(lines) - j
+        j += 1
+    return j
+
+impl joined(lines: List[view Bytes], fromLine: int, to: int) -> Bytes:
+    mut out: Bytes = []
+    mut i = fromLine
+    while i < to:
+        invariant fromLine <= i <= to
+        invariant out == joined(lines, fromLine, i)
+        decreases to - i
+        out.append(bare(lines[i]))
+        i += 1
+    return out
+
+fn allBlocks(lines: List[view Bytes], label: Bytes) -> List[Bytes]:
+    ensure result == blocks(lines, label, 0)
+    begin = begins(label)
+    end = ends(label)
+    mut out: List[Bytes] = []
+    mut i = 0
+    while i < len(lines):
+        invariant 0 <= i <= len(lines)
+        invariant blocks(lines, label, 0) == out + blocks(lines, label, i)
+        decreases len(lines) - i
+        first = nextLine(lines, begin, i)
+        last = nextLine(lines, end, first + 1)
+        if last >= len(lines):
+            return out
+        data = joined(lines, first + 1, last)
+        d = base64.decode(data, base64.Standard)
+        match take d:
+            case Good(block):
+                out.push(block)
+                i = last + 1
+            case _:
+                i = last + 1
+    return out
+
+impl read(s: Bytes, label: Bytes) -> List[Bytes]:
+    lines = strings.split(s, '\n')
+    res = allBlocks(lines, label)
+    return res

@@ -1,0 +1,116 @@
+# Unicode as bytes. A character is a number below 0x110000 that is no surrogate,
+# and takes 1 to 4 bytes.
+
+fn isChar(c: int) -> bool:
+    return 0 <= c < 0xd800 or 0xe000 <= c < 0x110000
+
+# What stands for bytes that are no character.
+const replacement = 0xfffd
+
+fn encoded(c: int) -> Bytes:
+    if not isChar(c):
+        return [0xef, 0xbf, 0xbd]
+    if c < 0x80:
+        return [c]
+    if c < 0x800:
+        return [0xc0 + c // 64, 0x80 + c % 64]
+    if c < 0x10000:
+        return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
+    return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
+
+fn encode(c: int) -> Bytes:
+    return encoded(c)
+
+# A character, and how many bytes it takes. Bytes that are no character give
+# REPLACEMENT and a size of 1, so that a reader can go on after them.
+type Char(value: int, size: int)
+
+private fn tail(s: Bytes, i: int) -> bool:
+    require 0 <= i
+    return i < len(s) and 0x80 <= s[i] < 0xc0
+
+fn charAt(s: Bytes, i: int) -> r: Char:
+    ensure 1 <= r.size <= 4 and isChar(r.value)
+    require 0 <= i < len(s)
+    bad = Char(replacement, 1)
+    if i < 0 or i >= len(s) or s[i] < 0:
+        return bad
+    if s[i] < 0x80:
+        return Char(s[i], 1)
+    if s[i] < 0xc2 or not tail(s, i + 1):
+        return bad
+    if s[i] < 0xe0:
+        return Char((s[i] - 0xc0) * 64 + s[i + 1] - 0x80, 2)
+    if not tail(s, i + 2):
+        return bad
+    if s[i] < 0xf0:
+        c = (s[i] - 0xe0) * 4096 + (s[i + 1] - 0x80) * 64 + s[i + 2] - 0x80
+        return Char(c, 3) if c >= 0x800 and isChar(c) else bad
+    if s[i] >= 0xf5 or not tail(s, i + 3):
+        return bad
+    c = (s[i] - 0xf0) * 262144 + (s[i + 1] - 0x80) * 4096 + (s[i + 2] - 0x80) * 64 + s[i + 3] - 0x80
+    return Char(c, 4) if 0x10000 <= c < 0x110000 else bad
+
+# The character that begins at i.
+fn decode(s: Bytes, i: int) -> Char:
+    require 0 <= i < len(s)
+    return charAt(s, i)
+
+law decodeReadsEncode(c: int, rest: Bytes):
+    require isChar(c)
+    ensure charAt(encoded(c) + rest, 0) == Char(c, len(encoded(c)))
+
+private fn charsFrom(s: Bytes, i: int) -> List[int]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return []
+    c = charAt(s, i)
+    return [c.value] + charsFrom(s, i + c.size)
+
+# All characters of a text.
+fn chars(s: Bytes) -> List[int]:
+    return charsFrom(s, 0)
+
+private fn textFirst(cs: List[int], n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return textFirst(cs, n - 1) + encoded(cs[n - 1])
+
+# The text that has these characters.
+fn text(cs: List[int]) -> Bytes:
+    require len(cs) <= 0x1000000000000
+    return textFirst(cs, len(cs))
+
+law charsOfText(cs: List[int]):
+    require all(isChar(c) for c in cs) and len(cs) <= 0x1000000000000
+    ensure chars(text(cs)) == cs
+
+private fn countFrom(s: Bytes, i: int) -> n: int:
+    decreases len(s) - i
+    ensure n >= 0 and (n == 0 or n <= len(s) - i)
+    if i < 0 or i >= len(s):
+        return 0
+    return 1 + countFrom(s, i + charAt(s, i).size)
+
+fn count(s: Bytes) -> n: int:
+    ensure 0 <= n <= len(s)
+    return countFrom(s, 0)
+
+law countIsLength(s: Bytes):
+    ensure count(s) == len(chars(s))
+
+private fn isValidFrom(s: Bytes, i: int) -> bool:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return true
+    c = charAt(s, i)
+    return (c.size > 1 or 0 <= s[i] < 0x80) and isValidFrom(s, i + c.size)
+
+fn isValid(s: Bytes) -> bool:
+    return isValidFrom(s, 0)
+
+# With REPLACEMENT for each byte that belongs to no character.
+fn toValid(s: Bytes) -> Bytes:
+    require len(s) <= 0x1000000000000
+    return text(chars(s))

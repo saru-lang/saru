@@ -1,0 +1,64 @@
+# The binary form of ASN.1 that certificates and signatures have, after X.690.
+# Everything is an item: a byte that says its kind, a length and as many bytes,
+# which for some kinds are items themselves.
+
+use std.encoding.binary
+
+type Item(kind: int, whole: Bytes, body: Bytes)  # whole is the item with its kind and length
+type Items = All(items: List[Item]) | Broken
+
+const numberKind = 0x02
+const bitsKind = 0x03
+const bytesKind = 0x04
+const nameKind = 0x06  # an object identifier
+const rowKind = 0x30  # a sequence of items
+const setKind = 0x31
+
+# How many bytes say the length of the item that begins at at, or 0 if they are
+# wrong. A length below 128 is one byte. Otherwise the first byte says how many
+# follow, which must be as few as possible.
+private fn width(s: Bytes, at: int) -> n: int:
+    ensure n == 0 or 1 <= n <= 4 and at + 1 + n <= len(s)
+    if at < 0 or at + 2 > len(s):
+        return 0
+    if s[at + 1] < 128:
+        return 1
+    count = s[at + 1] - 128
+    if count < 1 or count > 3 or at + 2 + count > len(s) or s[at + 2] == 0:
+        return 0
+    return 0 if count == 1 and s[at + 2] < 128 else 1 + count
+
+private fn length(s: Bytes, at: int) -> int:
+    return s[at + 1] if width(s, at) == 1 else binary.big(s, at + 2, width(s, at) - 1)
+
+# Where the item that begins at at ends, or -1.
+private fn itemEnd(s: Bytes, at: int) -> end: int:
+    ensure end == -1 or at + 2 <= end <= len(s)
+    if width(s, at) == 0 or length(s, at) < 0:
+        return -1
+    end = at + 1 + width(s, at) + length(s, at)
+    return end if end <= len(s) else -1
+
+private fn itemsFrom(s: Bytes, at: int) -> Items:
+    decreases len(s) - at
+    if at >= len(s):
+        return All([])
+    end = itemEnd(s, at)
+    if end < 0:
+        return Broken
+    match itemsFrom(s, end):
+        case All(more):
+            return All([Item(s[at], s[at:end], s[at + 1 + width(s, at):end])] + more)
+        case Broken:
+            return Broken
+
+# The items that s consists of.
+fn items(s: Bytes) -> Items:
+    return itemsFrom(s, 0)
+
+# The items within the only item of s, which must be of a certain kind.
+fn within(s: Bytes, kind: int) -> Items:
+    end = itemEnd(s, 0)
+    if end != len(s) or s[0] != kind:
+        return Broken
+    return items(s[1 + width(s, 0):])

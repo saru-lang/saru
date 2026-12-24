@@ -1,0 +1,391 @@
+use std.encoding.hex
+use std.strconv
+use std.strings
+
+# HTTP/1.1 for programs that answer requests, after RFC 9112.
+
+# head holds the header lines, and at is when the request came, in milliseconds
+# since 1970.
+type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: int)
+
+type Kind = Plain | Json | Html
+type Response(status: int, kind: Kind, body: Bytes)
+
+# What a request does to the state of a program, and what it is told.
+type Step[S](state: S, answer: Response)
+
+private const headLimit = 16384  # the most bytes that a head may have
+private const bodyLimit = 1048576  # the most bytes that a body may have, with the sizes of its chunks
+const time = 9007199254740992  # every time is less than this
+
+# What a connection has sent begins with a whole request, with a part of one,
+# or with something else, which gets status and ends the connection.
+type Message = Got(request: Request, length: int, keep: bool) | More | Bad(status: int)
+
+# A blank line ends the head: how many of the first n bytes that takes, or 0.
+private fn headEnd(s: Bytes, n: int) -> e: int:
+    decreases n
+    ensure e == 0 or 4 <= e <= n
+    require 0 <= n <= len(s)
+    if n < 4:
+        return 0
+    before = headEnd(s, n - 1)
+    if before > 0:
+        return before
+    return n if s[n - 4:n] == "\r\n\r\n" else 0
+
+private fn isBlank(c: int) -> bool:
+    return c == ' ' or c == '\t'
+
+private fn trimFront(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return s
+    return trimFront(s[1:]) if isBlank(s[0]) else s
+
+private fn trim(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return s
+    return trim(s[:len(s) - 1]) if isBlank(s[len(s) - 1]) else trimFront(s)
+
+# A header line is a name without blanks, a colon and a value. Its '\r' is
+# still there.
+private fn isHeader(line: Bytes) -> bool:
+    return len(line) > 0 and line[len(line) - 1] == '\r'
+        and any(line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]) for i in range(1, len(line)))
+
+fn isNamed(line: Bytes, name: Bytes) -> bool:
+    return len(name) < len(line) - 1 and line[len(name)] == ':' and strings.equalFold(line[:len(name)], name)
+
+fn value(line: Bytes, name: Bytes) -> Bytes:
+    require isNamed(line, name)
+    return trim(line[len(name) + 1:len(line) - 1])
+
+# The values that header lines give for a name.
+private fn values(lines: List[Bytes], name: Bytes) -> List[Bytes]:
+    return [value(line, name) for line in lines if isNamed(line, name)]
+
+fn parseRequest(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int) -> Message:
+    if len(first) != 3 or first[0] == "" or first[1] == "":
+        return Bad(400)
+    if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r":
+        return Bad(505)
+    if not all(isHeader(line) for line in lines):
+        return Bad(400)
+    codings = values(lines, "transfer-encoding")
+    lengths = values(lines, "content-length")
+    keep = first[2] == "HTTP/1.1\r" and not any(strings.equalFold(v, "close") for v in values(lines, "connection"))
+    start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+    if len(codings) > 0:
+        # Two answers to how long a body is would let one request hide another.
+        if len(codings) > 1 or len(lengths) > 0 or first[2] != "HTTP/1.1\r":
+            return Bad(400)
+        if not strings.equalFold(codings[0], "chunked"):
+            return Bad(501)
+        match chunks(s[end:], 0):
+            case All(body, last):
+                if last > bodyLimit:
+                    return Bad(413)
+                return Got(Request(first[0], first[1], s[start:end - 3], body, at), end + last, keep)
+            case Short:
+                return Bad(413) if len(s) - end >= bodyLimit else More
+            case Wrong:
+                return Bad(400)
+    if len(lengths) > 1 or not all(strconv.isNumber(v) for v in lengths):
+        return Bad(400)
+    length = strconv.number(lengths[0]) if len(lengths) > 0 else 0
+    if length > bodyLimit:
+        return Bad(413)
+    if len(s) < end + length:
+        return More
+    return Got(Request(first[0], first[1], s[start:end - 3], s[end:end + length], at), end + length, keep)
+
+fn parse(s: Bytes, at: int) -> Message:
+    end = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+    if end == 0:
+        return More if len(s) < headLimit else Bad(431)
+    lines = strings.split(s[:end - 3], '\n')
+    return parseRequest(s, end, lines[1:], strings.split(lines[0], ' '), at)
+
+private fn reason(status: int) -> Bytes:
+    if status == 200:
+        return "OK"
+    if status == 201:
+        return "Created"
+    if status == 400:
+        return "Bad Request"
+    if status == 404:
+        return "Not Found"
+    if status == 409:
+        return "Conflict"
+    return "Other"
+
+private fn kindText(k: Kind) -> Bytes:
+    match k:
+        case Plain:
+            return "text/plain; charset=utf-8"
+        case Json:
+            return "application/json"
+        case Html:
+            return "text/html; charset=utf-8"
+
+# An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
+fn write(r: Response, keep: bool, bare: bool) -> Bytes:
+    return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status)
+        + "\r\nContent-Type: " + kindText(r.kind)
+        + "\r\nContent-Length: " + strconv.intText(len(r.body))
+        + ("\r\n\r\n" if keep else "\r\nConnection: close\r\n\r\n")
+        + ("" if bare else r.body)
+
+# These only look and are never written to the log.
+fn onlyLooks(r: Request) -> bool:
+    return r.method == "GET" or r.method == "HEAD"
+
+# The log on disk holds each request that may change something: its size, its
+# time and a checksum as 7 bytes each, then the request as it was sent. A
+# record that is cut off or damaged ends the log.
+
+private fn lowBytes(n: int, count: int) -> Bytes:
+    decreases count
+    if count <= 0:
+        return []
+    return [n % 256] + lowBytes(n // 256, count - 1)
+
+private fn fromBytes(s: Bytes, count: int) -> int:
+    decreases count
+    if count <= 0:
+        return 0
+    return s[0] + 256 * fromBytes(s[1:], count - 1)
+
+private fn checksum(s: Bytes, start: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return start % 2147483647
+    return (checksum(s, start, n - 1) * 16807 + s[n - 1]) % 2147483647
+
+fn record(s: Bytes, at: int) -> Bytes:
+    return lowBytes(len(s), 7) + lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
+
+# The size of the record that log begins with, or 0.
+private fn wholeRecord(log: Bytes) -> int:
+    if len(log) < 21:
+        return 0
+    n = fromBytes(log, 7)
+    if n <= 0 or len(log) < 21 + n:
+        return 0
+    sumOk = fromBytes(log[14:], 7) == checksum(log[21:21 + n], fromBytes(log[7:], 7), n)
+    return 21 + n if sumOk else 0
+
+private fn requestOf(m: Message) -> Request:
+    match m:
+        case Got(request, length, keep):
+            return request
+        case More:
+            return Request("", "", "", "", 0)
+        case Bad(status):
+            return Request("", "", "", "", 0)
+
+private fn logged(log: Bytes) -> List[Request]:
+    decreases len(log)
+    n = wholeRecord(log)
+    if n == 0:
+        return []
+    m = parse(log[21:n], fromBytes(log[7:], 7))
+    if not m is Got:
+        return []
+    return [requestOf(m)] + logged(log[n:])
+
+# Whether log consists of whole records only.
+fn intact(log: Bytes) -> bool:
+    decreases len(log)
+    if log == "":
+        return true
+    n = wholeRecord(log)
+    return n > 0 and parse(log[21:n], fromBytes(log[7:], 7)) is Got and intact(log[n:])
+
+# Losing power while a record is written loses that record and nothing else.
+law cutRecordIsDropped(log: Bytes, s: Bytes, at: int, cut: int):
+    require intact(log) and 0 <= at < time and len(s) <= headLimit + bodyLimit
+    require 0 <= cut < len(record(s, at))
+    ensure logged(log + record(s, at)[:cut]) == logged(log)
+
+law wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
+    require intact(log) and 0 <= at < time and 0 < len(s) <= headLimit + bodyLimit
+    require parse(s, at) is Got
+    ensure intact(log + record(s, at))
+    ensure logged(log + record(s, at)) == logged(log) + [requestOf(parse(s, at))]
+
+# HTTP/1.1 for programs that ask others, after RFC 9112.
+
+type Header(name: Bytes, value: Bytes)
+
+# target is a path with its query, such as "/a?b=1".
+type Call(method: Bytes, host: Bytes, target: Bytes, headers: List[Header], body: Bytes)
+
+# Whether nothing in a call could end a line or a word too early.
+fn isWord(s: Bytes) -> bool:
+    return len(s) > 0 and all('!' <= c <= '~' and c != ':' for c in s)
+
+fn isLine(s: Bytes) -> bool:
+    return all(c != '\r' and c != '\n' and c != 0 for c in s)
+
+fn isSound(c: Call) -> bool:
+    return isWord(c.method) and len(c.host) > 0 and all('!' <= x <= '~' for x in c.host)
+        and len(c.target) > 0 and all('!' <= x <= '~' for x in c.target)
+        and all(isWord(h.name) and isLine(h.value) for h in c.headers)
+
+private fn headerLines(hs: List[Header], n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
+
+# The connection serves for one call.
+fn writeCall(c: Call) -> Bytes:
+    require isSound(c)
+    return c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\nConnection: close\r\n"
+        + headerLines(c.headers, len(c.headers))
+        + ("Content-Length: " + strconv.intText(len(c.body)) + "\r\n" if c.body != "" or c.method == "POST" or c.method == "PUT" else "")
+        + "\r\n" + c.body
+
+type Reply(status: int, headers: List[Header], body: Bytes)
+
+# What came so far is a whole reply, a part of one, or something else.
+type Read = Whole(reply: Reply) | Partial | Broken
+
+private fn colon(line: Bytes, start: int) -> at: int:
+    decreases len(line) - start
+    ensure at <= len(line) and (start > len(line) or start <= at)
+    require 0 <= start <= len(line)
+    if start >= len(line):
+        return len(line)
+    return start if line[start] == ':' else colon(line, start + 1)
+
+# line has its '\r' and is one that isHeader accepts.
+private fn header(line: Bytes) -> Header:
+    require isHeader(line)
+    at = colon(line, 0)
+    return Header(line[:at], trim(line[at + 1:len(line) - 1]))
+
+# A body may come in chunks. Each is its size in hexadecimal digits, a line
+# end, as many bytes and a line end. One of size 0 is the last, and header
+# lines may follow it.
+
+# How many digits s has from i on.
+private fn digits(s: Bytes, start: int) -> n: int:
+    decreases len(s) - start
+    ensure n >= 0 and (start > len(s) or start + n <= len(s))
+    require 0 <= start <= len(s)
+    if start >= len(s) or start < 0 or hex.value(s[start]) < 0:
+        return 0
+    return 1 + digits(s, start + 1)
+
+# Where the first line end from i on begins, or -1.
+private fn lineEnd(s: Bytes, start: int) -> at: int:
+    decreases len(s) - start
+    ensure at == -1 or start <= at and at + 2 <= len(s)
+    require 0 <= start <= len(s)
+    if start < 0 or start + 2 > len(s):
+        return -1
+    return start if s[start:start + 2] == "\r\n" else lineEnd(s, start + 1)
+
+# end is how much of the text the body took.
+private type Chunks = All(body: Bytes, end: int) | Short | Wrong
+
+# The blank line that ends a chunked body, with the header lines before it.
+private fn finished(s: Bytes, start: int) -> Chunks:
+    decreases len(s) - start
+    require 0 <= start <= len(s)
+    end = lineEnd(s, start)
+    if end < 0:
+        return Short
+    return All("", end + 2) if end == start else finished(s, end + 2)
+
+private const lineLimit = 4096  # the most bytes that the line with a size may have
+
+private fn chunks(s: Bytes, at: int) -> Chunks:
+    decreases len(s) - at
+    end = lineEnd(s, at)
+    if end < 0:
+        return Short if len(s) - at <= lineLimit else Wrong
+    n = digits(s[at:end], 0)
+    if n == 0 or n > 8:
+        return Wrong
+    length = hex.number(s[at:end], n)
+    if length <= 0:
+        return finished(s, end + 2)
+    next = end + 2 + length
+    if next + 2 > len(s):
+        return Short
+    if s[next:next + 2] != "\r\n":
+        return Wrong
+    match chunks(s, next + 2):
+        case All(body, last):
+            return All(s[end + 2:next] + body, last)
+        case Short:
+            return Short
+        case Wrong:
+            return Wrong
+
+# Some replies never have a body.
+private fn isBare(method: Bytes, status: int) -> bool:
+    return method == "HEAD" or status == 204 or status == 304 or 100 <= status < 200
+
+# rest is what follows the head. Without a length, the body goes on until the
+# other side ends the connection, which ended tells.
+private fn bodyOf(method: Bytes, status: int, lines: List[Bytes], rest: Bytes, ended: bool) -> Chunks:
+    if isBare(method, status):
+        return All("", 0)
+    codings = values(lines, "transfer-encoding")
+    if len(codings) > 0:
+        return chunks(rest, 0) if len(codings) == 1 and strings.equalFold(codings[0], "chunked") else Wrong
+    lengths = values(lines, "content-length")
+    if len(lengths) == 0:
+        return All(rest, len(rest)) if ended else Short
+    if not all(strconv.isNumber(v) and v == lengths[0] for v in lengths):
+        return Wrong
+    n = strconv.number(lengths[0])
+    return All(rest[:n], n) if len(rest) >= n else Short
+
+private fn isStatus(line: Bytes) -> bool:
+    return len(line) >= 13 and (line[:9] == "HTTP/1.1 " or line[:9] == "HTTP/1.0 ")
+        and strconv.isNumber(line[9:12]) and line[9] != '0' and (line[12] == ' ' or line[12] == '\r')
+
+# method is that of the call. When ended, nothing more will come.
+fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
+    end = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+    if end == 0:
+        return Partial if len(s) < headLimit and not ended else Broken
+    lines = strings.split(s[:end - 3], '\n')
+    if not isStatus(lines[0]) or not all(isHeader(line) for line in lines[1:]):
+        return Broken
+    status = strconv.number(lines[0][9:12])
+    match bodyOf(method, status, lines[1:], s[end:], ended):
+        case All(body, last):
+            return Whole(Reply(status, [header(line) for line in lines[1:]], body))
+        case Short:
+            return Broken if ended else Partial
+        case Wrong:
+            return Broken
+
+# A program that answers requests. A service in a spec says what these defs
+# mean, and the type that implements the service gets them from there.
+interface Server:
+    # Whether this is the state after the requests in log, which are all that
+    # have changed anything.
+    proof after(self, log: List[Request]) -> bool
+    proof shown(self, r: Request) -> Response
+    proof answers(self, r: Request) -> Response
+    proof follows(self, was: Self, r: Request) -> bool
+
+    law goesOn(self, was: Self, log: List[Request], r: Request):
+        require was.after(log) and self.follows(was, r)
+        ensure self.after(log + [r])
+
+    fn start() -> Self:
+        ensure result.after([])
+    fn look(self, r: Request) -> Response:
+        ensure result == self.shown(r)
+    fn act(mut self, r: Request) -> Response:
+        ensure result == old(self).answers(r) and self.follows(old(self), r)

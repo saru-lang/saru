@@ -62,6 +62,11 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		return BoolValue(m.run(e.Args[0], at).B && m.run(e.Args[1], at).B)
 	case core.Or:
 		return BoolValue(m.run(e.Args[0], at).B || m.run(e.Args[1], at).B)
+	case core.Cond:
+		if m.run(e.Args[0], at).B {
+			return m.run(e.Args[1], at)
+		}
+		return m.run(e.Args[2], at)
 	case core.Builtin:
 		return m.builtin(e, at)
 	case core.Call:
@@ -106,7 +111,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	}
 	v := pure(e, args)
 	if v.Kind == core.Int && !e.Wraps && !e.Type.Has(v.I) {
-		fail(e.Pos, "%s overflow", e.Type)
+		fail(e.Pos, "%s overflow", e.Type.Shown())
 	}
 	return v
 }

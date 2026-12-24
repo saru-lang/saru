@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed */*.spec */*.impl */*/*.spec */*/*.impl
+//go:embed */*.pavo */*/*.pavo
 var files embed.FS
 
 // Embedded says that the modules are those that come with the toolchain, which
@@ -29,7 +29,7 @@ func source() fs.FS {
 func Modules() []string {
 	var out []string
 	fs.WalkDir(source(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && strings.HasSuffix(p, ".impl") {
+		if err == nil && strings.HasSuffix(p, ".pavo") {
 			if m := "std." + strings.ReplaceAll(path.Dir(p), "/", "."); !slices.Contains(out, m) {
 				out = append(out, m)
 			}
@@ -52,7 +52,7 @@ func Module(name string) map[string]string {
 	}
 	var out map[string]string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".spec") && !strings.HasSuffix(e.Name(), ".impl") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".pavo") {
 			continue
 		}
 		b, err := fs.ReadFile(from, path.Join(dir, e.Name()))

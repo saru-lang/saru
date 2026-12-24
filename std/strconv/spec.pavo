@@ -1,0 +1,173 @@
+# Values in text.
+
+# Whole numbers in decimal.
+
+fn digits(n: int) -> Bytes:
+    decreases n
+    if n < 10:
+        return ['0' + n]
+    return digits(n // 10) + ['0' + n % 10]
+
+fn intText(n: int) -> Bytes:
+    if n < 0:
+        return "-" + digits(-n)
+    return digits(n)
+
+fn isDigit(c: int) -> bool:
+    return '0' <= c <= '9'
+
+# A number is 1 to 18 decimal digits, so it always fits in an i64.
+fn isNumber(s: Bytes) -> bool:
+    return 1 <= len(s) <= 18 and all(isDigit(c) for c in s)
+
+fn numberFirst(s: Bytes, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return numberFirst(s, n - 1) * 10 + s[n - 1] - '0'
+
+fn number(s: Bytes) -> int:
+    require isNumber(s)
+    return numberFirst(s, len(s))
+
+# Whole numbers to any base from 2 to 36
+
+# 'a' stands for ten.
+private fn digitChar(d: int) -> int:
+    require 0 <= d and d < 36
+    return '0' + d if d < 10 else 'a' + d - 10
+
+private fn baseDigits(n: int, base: int) -> Bytes:
+    decreases n
+    if n < base or base < 2:
+        return [digitChar(n)]
+    return baseDigits(n // base, base) + [digitChar(n % base)]
+
+fn formatInt(n: int, base: int) -> Bytes:
+    require 2 <= base <= 36
+    return "-" + baseDigits(-n, base) if n < 0 else baseDigits(n, base)
+
+# What a digit is worth. Small and capital letters are the same, and what is no
+# digit is worth more than any.
+private fn worth(c: int) -> int:
+    if '0' <= c <= '9':
+        return c - '0'
+    if 'a' <= c <= 'z':
+        return c - 'a' + 10
+    if 'A' <= c <= 'Z':
+        return c - 'A' + 10
+    return 99
+
+private fn valueFirst(s: Bytes, base: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return valueFirst(s, base, n - 1) * base + worth(s[n - 1])
+
+type Parsed = Int(n: int) | Bad | TooLarge
+
+# The number that s writes, with an optional sign ahead.
+fn parseInt(s: Bytes, base: int) -> Parsed:
+    require 2 <= base <= 36
+    signed = len(s) > 0 and (s[0] == '-' or s[0] == '+')
+    plain = s[1:] if signed else s
+    if len(plain) == 0 or not all(worth(c) < base for c in plain):
+        return Bad
+    n = valueFirst(plain, base, len(plain))
+    if signed and s[0] == '-':
+        return Int(-n) if n <= 0x8000000000000000 else TooLarge
+    return Int(n) if n <= 0x7fffffffffffffff else TooLarge
+
+law parseReadsFormat(n: int, base: int):
+    require 2 <= base <= 36 and -0x8000000000000000 <= n <= 0x7fffffffffffffff
+    ensure parseInt(formatInt(n, base), base) == Int(n)
+
+# Yes and no
+
+fn formatBool(b: bool) -> Bytes:
+    return "true" if b else "false"
+
+type Truth = Known(b: bool) | Unknown
+
+fn parseBool(s: Bytes) -> Truth:
+    if s in ["1", "t", "T", "true", "True", "TRUE"]:
+        return Known(true)
+    if s in ["0", "f", "F", "false", "False", "FALSE"]:
+        return Known(false)
+    return Unknown
+
+# Text in quotes, as it stands in a program. Bytes from 0x80 on, which belong
+# to letters outside of ASCII, stay as they are.
+
+private fn quotedByte(c: int) -> Bytes:
+    if c == '"':
+        return "\\\""
+    if c == '\\':
+        return "\\\\"
+    if c == '\n':
+        return "\\n"
+    if c == '\r':
+        return "\\r"
+    if c == '\t':
+        return "\\t"
+    if c < 0x20 or c == 0x7f:
+        return "\\x" + [digitChar(c // 16), digitChar(c % 16)]
+    return [c]
+
+private fn quotedFirst(s: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return quotedFirst(s, n - 1) + quotedByte(s[n - 1])
+
+fn quote(s: Bytes) -> Bytes:
+    require all(0 <= c < 256 for c in s) and len(s) < 0x10000000000000
+    return "\"" + quotedFirst(s, len(s)) + "\""
+
+type Unquoted = Text(s: Bytes) | NotQuoted
+
+# Reads s from i on up to the quote that ends it, which has to be the last byte.
+private fn unquotedFrom(s: Bytes, i: int, done: Bytes) -> Unquoted:
+    decreases len(s) - i
+    if i < 1 or i >= len(s) or s[i] == '\n':
+        return NotQuoted
+    if s[i] == '"':
+        return Text(done) if i == len(s) - 1 else NotQuoted
+    if s[i] != '\\':
+        return unquotedFrom(s, i + 1, done + [s[i]])
+    if i + 1 >= len(s):
+        return NotQuoted
+    c = s[i + 1]
+    if c == '"' or c == '\\':
+        return unquotedFrom(s, i + 2, done + [c])
+    if c == 'n':
+        return unquotedFrom(s, i + 2, done + ['\n'])
+    if c == 'r':
+        return unquotedFrom(s, i + 2, done + ['\r'])
+    if c == 't':
+        return unquotedFrom(s, i + 2, done + ['\t'])
+    if c != 'x' or i + 3 >= len(s) or worth(s[i + 2]) >= 16 or worth(s[i + 3]) >= 16:
+        return NotQuoted
+    return unquotedFrom(s, i + 4, done + [worth(s[i + 2]) * 16 + worth(s[i + 3])])
+
+fn unquote(s: Bytes) -> Unquoted:
+    return unquotedFrom(s, 1, "") if len(s) >= 2 and s[0] == '"' else NotQuoted
+
+law unquoteReadsQuote(s: Bytes):
+    require all(0 <= c < 256 for c in s) and len(s) < 0x10000000000000
+    ensure unquote(quote(s)) == Text(s)
+
+fn appendInt(mut out: Bytes, n: int):
+    ensure out == old(out) + intText(n)
+
+fn leadingNumber(s: Bytes) -> Leading:
+    ensure 0 <= result.digits <= len(s) and all(isDigit(s[k]) for k in range(result.digits))
+    ensure result.digits == len(s) or not isDigit(s[result.digits])
+    ensure result.digits > 18 or result.value == number(s[:result.digits]) and result.value >= 0
+
+law numberPositive(s: Bytes, n: int):
+    require isNumber(s) and 0 <= n <= len(s)
+    ensure 0 <= numberFirst(s, n)
+
+# The number that s starts with.
+type Leading(value: int, digits: int)

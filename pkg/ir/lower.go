@@ -354,6 +354,13 @@ func (l *lowering) value(e *core.Expr) []*Value {
 			return one(v)
 		}
 		return one(l.choice(func(yes, no *Block) { l.cond(e, yes, no) }))
+	case core.Cond:
+		return one(l.either(func(yes, no *Block) { l.cond(e.Args[0], yes, no) }, func(yes bool) *Value {
+			if yes {
+				return l.value(e.Args[1])[0]
+			}
+			return l.value(e.Args[2])[0]
+		}))
 	case core.Make:
 		s := l.shape(e.Type)
 		out := make([]*Value, len(s.sizes))
@@ -458,22 +465,32 @@ func (l *lowering) math(e *core.Expr) *Value {
 	for _, a := range e.Args {
 		args = append(args, l.value(a)[0])
 	}
-	if e.Name == "bits" || e.Name == "of_bits" {
+	if e.Name == "bits" || e.Name == "ofBits" {
 		return args[0]
 	}
-	return l.emit(map[string]Op{"": FOf, "abs": FAbs, "sqrt": FSqrt, "floor": FFloor, "ceil": FCeil, "fma": FMA, "trunc": Trunc, "is_nan": FNaN}[e.Name], 0, args...)
+	return l.emit(map[string]Op{"": FOf, "abs": FAbs, "sqrt": FSqrt, "floor": FFloor, "ceil": FCeil, "fma": FMA, "trunc": Trunc, "isNan": FNaN}[e.Name], 0, args...)
 }
 
 // choice gives 1 or 0, depending on where decide goes.
 func (l *lowering) choice(decide func(yes, no *Block)) *Value {
+	return l.either(decide, func(yes bool) *Value {
+		if yes {
+			return l.num(1)
+		}
+		return l.num(0)
+	})
+}
+
+// either gives one of two values, depending on where decide goes.
+func (l *lowering) either(decide func(yes, no *Block), give func(yes bool) *Value) *Value {
 	yes, no, end := l.block(), l.block(), l.block()
 	out := l.fresh(1)[0]
 	decide(yes, no)
 	l.begin(yes)
-	l.write(out, l.num(1))
+	l.write(out, give(true))
 	l.jump(end)
 	l.begin(no)
-	l.write(out, l.num(0))
+	l.write(out, give(false))
 	l.jump(end)
 	l.begin(end)
 	return l.read(out)

@@ -1,0 +1,215 @@
+use std.map
+use std.net.http
+use std.strconv
+use std.strings
+use stock
+
+# A shop: customers with money, products in stock, orders and refunds.
+#
+# The program reads one request a line and answers each with one line:
+#   customer,ID,MONEY                        a new customer who pays in MONEY
+#   product,ID,PRICE,COUNT                   a new product with COUNT units
+#   order,CUSTOMER,PRODUCT,COUNT[,PRODUCT,COUNT...]
+#   refund,ORDER                             orders are numbered from 0
+
+const limit = 1000000
+
+type Order(customer: int, items: List[stock.Item], total: int, refunded: bool)
+
+# till is the money that the shop has earned.
+type Shop(money: map.Map[int, int], shelves: stock.Shelves, orders: List[Order], till: int)
+
+type Answer = Welcome | Stocked | Sold(order: int, total: int) | Refunded(total: int) | Refused(why: Bytes)
+
+type Outcome(shop: Shop, answer: Answer)
+
+fn refuse(shop: Shop, why: Bytes) -> Outcome:
+    return Outcome(shop, Refused(why))
+
+fn pay(money: map.Map[int, int], customer: int, amount: int) -> map.Map[int, int]:
+    return map.put(money, customer, map.get(money, customer, 0) + amount)
+
+fn addCustomer(shop: Shop, id: int, money: int) -> Outcome:
+    if map.has(shop.money, id):
+        return refuse(shop, "customer exists")
+    if len(shop.money) >= limit:
+        return refuse(shop, "too many customers")
+    return Outcome(shop.with(money = map.put(shop.money, id, money)), Welcome)
+
+fn addProduct(shop: Shop, id: int, price: int, count: int) -> Outcome:
+    if map.has(shop.shelves, id):
+        return refuse(shop, "product exists")
+    return Outcome(shop.with(shelves = map.put(shop.shelves, id, stock.Product(price, count, 0))), Stocked)
+
+fn order(shop: Shop, customer: int, items: List[stock.Item]) -> Outcome:
+    total = stock.cost(shop.shelves, items)
+    if not map.has(shop.money, customer):
+        return refuse(shop, "unknown customer")
+    if not all(map.has(shop.shelves, i.product) for i in items):
+        return refuse(shop, "unknown product")
+    if not stock.available(shop.shelves, items):
+        return refuse(shop, "not enough in stock")
+    if total > map.get(shop.money, customer, 0):
+        return refuse(shop, "not enough money")
+    after = shop.with(
+        money = pay(shop.money, customer, -total),
+        shelves = stock.sell(shop.shelves, items),
+        orders = shop.orders + [Order(customer, items, total, false)],
+        till = shop.till + total)
+    return Outcome(after, Sold(len(shop.orders), total))
+
+fn refund(shop: Shop, id: int) -> Outcome:
+    if not 0 <= id < len(shop.orders):
+        return refuse(shop, "unknown order")
+    o = shop.orders[id]
+    if o.refunded:
+        return refuse(shop, "refunded already")
+    after = shop.with(
+        money = pay(shop.money, o.customer, o.total),
+        shelves = stock.takeBack(shop.shelves, o.items),
+        orders = set(shop.orders, id, o.with(refunded = true)),
+        till = shop.till - o.total)
+    return Outcome(after, Refunded(o.total))
+
+# The requests as text.
+
+type Request = NewCustomer(id: int, money: int) | NewProduct(id: int, price: int, count: int)
+    | NewOrder(customer: int, items: List[stock.Item]) | NewRefund(order: int) | Unreadable
+
+fn amount(s: Bytes) -> bool:
+    return strconv.isNumber(s) and strconv.number(s) <= limit
+
+# The numbers of an order after the customer's come in pairs.
+fn itemsOf(ns: List[int]) -> List[stock.Item]:
+    return [stock.Item(ns[2 * i + 1], ns[2 * i + 2]) for i in range(len(ns) // 2)]
+
+fn request(line: Bytes) -> Request:
+    parts = strings.split(line, ',')
+    if not all(amount(p) for p in parts[1:]):
+        return Unreadable
+    word = parts[0]
+    ns = [strconv.number(p) for p in parts[1:]]
+    if word == "customer" and len(ns) == 2:
+        return NewCustomer(ns[0], ns[1])
+    if word == "product" and len(ns) == 3:
+        return NewProduct(ns[0], ns[1], ns[2])
+    if word == "order" and 3 <= len(ns) < 1000 and len(ns) % 2 == 1:
+        return NewOrder(ns[0], itemsOf(ns))
+    if word == "refund" and len(ns) == 1:
+        return NewRefund(ns[0])
+    return Unreadable
+
+fn perform(shop: Shop, r: Request) -> Outcome:
+    match r:
+        case NewCustomer(id, money):
+            return addCustomer(shop, id, money)
+        case NewProduct(id, price, count):
+            return addProduct(shop, id, price, count)
+        case NewOrder(customer, items):
+            return order(shop, customer, items)
+        case NewRefund(id):
+            return refund(shop, id)
+        case Unreadable:
+            return refuse(shop, "unreadable")
+
+fn answerText(a: Answer) -> Bytes:
+    match a:
+        case Welcome:
+            return "welcome"
+        case Stocked:
+            return "stocked"
+        case Sold(id, total):
+            return "order " + strconv.intText(id) + " costs " + strconv.intText(total)
+        case Refunded(total):
+            return "refunded " + strconv.intText(total)
+        case Refused(why):
+            return "refused: " + why
+
+# The shop and all that it said after the first n lines.
+type Day(shop: Shop, said: Bytes)
+
+fn day(lines: List[Bytes], n: int) -> Day:
+    decreases n
+    if n <= 0:
+        return Day(Shop([], [], [], 0), "")
+    before = day(lines, n - 1)
+    if lines[n - 1] == "":
+        return before
+    now = perform(before.shop, request(lines[n - 1]))
+    return Day(now.shop, before.said + answerText(now.answer) + "\n")
+
+fn shop(input: Bytes) -> Bytes:
+    lines = strings.split(input, '\n')
+    return day(lines, len(lines)).said
+
+# What is always true.
+
+fn worth(shop: Shop) -> int:
+    return shop.till + sum(e.value for e in shop.money)
+
+# What the orders that were not refunded cost, and their units of a product.
+fn earned(orders: List[Order]) -> int:
+    return sum(o.total for o in orders if not o.refunded)
+
+fn ordered(orders: List[Order], product: int) -> int:
+    return sum(stock.wanted(o.items, product) for o in orders if not o.refunded)
+
+# Nobody owes money, nothing is sold that was not supplied, and the till and
+# the shelves agree with the orders.
+fn sound(shop: Shop) -> bool:
+    return all(0 <= e.value for e in shop.money)
+        and all(0 <= e.value.sold <= e.value.supplied for e in shop.shelves)
+        and shop.till == earned(shop.orders)
+        and all(e.value.sold == ordered(shop.orders, e.key) for e in shop.shelves)
+
+law booksAlwaysAgree(input: Bytes):
+    lines = strings.split(input, '\n')
+    ensure sound(day(lines, len(lines)).shop)
+
+# Orders and refunds move money and never make or lose any.
+law moneyIsKept(shop: Shop, r: Request):
+    require r is NewOrder or r is NewRefund
+    ensure worth(perform(shop, r).shop) == worth(shop)
+
+law refundUndoesOrder(shop: Shop, customer: int, items: List[stock.Item]):
+    require order(shop, customer, items).answer is Sold
+    after = refund(order(shop, customer, items).shop, len(shop.orders)).shop
+    ensure after.shelves == shop.shelves and after.till == shop.till
+    ensure map.get(after.money, customer, 0) == map.get(shop.money, customer, 0)
+
+# The shop as a server. Requests that change the shop are posted to / with one
+# line as their body, as in "order,1,7,2". These only look:
+#   GET /customer/ID     what money a customer has
+#   GET /product/ID      how many units of a product are left
+
+fn openShop() -> Shop:
+    return Shop([], [], [], 0)
+
+fn plain(status: int, body: Bytes) -> http.Response:
+    return http.Response(status, http.Plain, body)
+
+# The number that follows a prefix in a path, or -1.
+fn idIn(path: Bytes, prefix: Bytes) -> int:
+    rest = path[len(prefix):]
+    return strconv.number(rest) if path[:len(prefix)] == prefix and strconv.isNumber(rest) else -1
+
+fn look(shop: Shop, r: http.Request) -> http.Response:
+    customer = idIn(r.path, "/customer/")
+    if customer >= 0 and map.has(shop.money, customer):
+        return plain(200, strconv.intText(map.get(shop.money, customer, 0)))
+    product = idIn(r.path, "/product/")
+    if product >= 0 and map.has(shop.shelves, product):
+        return plain(200, strconv.intText(stock.left(stock.product(shop.shelves, product))))
+    return plain(404, "not found")
+
+fn act(shop: Shop, r: http.Request) -> http.Step[Shop]:
+    if r.method != "POST" or r.path != "/":
+        return http.Step(shop, plain(404, "not found"))
+    now = perform(shop, request(r.body))
+    return http.Step(now.shop, plain(409 if now.answer is Refused else 200, answerText(now.answer)))
+
+service online = http.Server(openShop, look, act)
+
+# Whatever is sent, and however often the server starts again.
+law onlineBooksAgree(log: List[http.Request]):
+    ensure sound(onlineAfter(log))

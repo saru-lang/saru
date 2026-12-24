@@ -153,7 +153,7 @@ func read(dir string) (*source, error) {
 			return err
 		}
 		ext := filepath.Ext(p)
-		if n != Manifest && ext != ".spec" && ext != ".impl" || !d.Type().IsRegular() {
+		if n != Manifest && ext != ".pavo" || !d.Type().IsRegular() {
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -171,7 +171,7 @@ func read(dir string) (*source, error) {
 		return nil, err
 	}
 	if len(s.files) == 0 {
-		return nil, fmt.Errorf("%s holds no .spec or .impl file", dir)
+		return nil, fmt.Errorf("%s holds no .pavo file", dir)
 	}
 	s.needs, err = parse(s.text)
 	return s, err
@@ -376,7 +376,7 @@ func Add(dir, what, name string) (*Added, error) {
 func specs(files map[string]string) map[string]string {
 	out := map[string]string{}
 	for n, s := range files {
-		if strings.HasSuffix(n, ".spec") {
+		if path.Base(n) == "spec.pavo" {
 			out[n] = s
 		}
 	}

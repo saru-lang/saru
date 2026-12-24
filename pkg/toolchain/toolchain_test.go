@@ -80,207 +80,340 @@ func TestExamplesAreProved(t *testing.T) {
 
 func TestWrongCodeIsRejected(t *testing.T) {
 	const spec = `
-def total(xs: list[int], n: int) -> int:
+fn total(xs: List[int], n: int) -> int:
     decreases n
-    if n <= 0: return 0
+    if n <= 0:
+        return 0
     return total(xs, n - 1) + xs[n - 1]
-spec double(x: int) -> int:
+fn double(x: int) -> int:
     require -100 <= x <= 100
     return 2 * x
-spec first(xs: list[int]) -> int:
+fn first(xs: List[int]) -> int:
     require len(xs) > 0
     return xs[0]
-spec wide(x: int) -> int:
+fn wide(x: int) -> int:
     return x + 1
 law doubles(x: int):
-    check double(x) == x + 1
+    ensure double(x) == x + 1
 law grows(x: int):
-    check x * x > x
-spec clear(before: list[int]) -> after: list[int]:
-    check len(after) == len(before)
-    check all(x == 0 for x in after)
+    ensure x * x > x
+fn clear(before: List[int]) -> after: List[int]:
+    ensure len(after) == len(before)
+    ensure all(x == 0 for x in after)
 `
 	cases := []struct{ name, impl, code, counter string }{
-		{"wrong answer", `fn double(x: i64) -> i64 implements double { return x * 3 }`, "unproved", "double("},
-		{"a sum of words", `fn add(x: u64, y: u64) -> u64 { return x + y }`, "unproved", "add("},
-		{"a difference of words", `fn less(x: u64, y: u64) -> u64 { return x - y }`, "unproved", "less("},
-		{"a word as a number with a sign", `fn same(x: u64) -> i64 { return x }`, "unproved", "same("},
-		{"a number below 0 as a word", `fn same(x: i64) -> u64 { return x }`, "unproved", "same("},
-		{"the upper half of a sum", `fn top(x: u64, y: u64) -> u64 { return x + y >> 64 }`, "type", ""},
-		{"wrong for one number", `fn double(x: i64) -> i64 implements double {
-if x == 77 { return 5 }
-return x + x }`, "unproved", "double(77)"},
-		{"overflow", `fn wide(x: i64) -> i64 implements wide { return x + 1 }`, "unproved", "wide(9223372036854775807) fails: i64 overflow"},
-		{"out of range", `fn first(xs: [i64]) -> i64 implements first { return xs[len(xs)] }`, "unproved", "out of range"},
-		{"endless loop", `fn double(x: i64) -> i64 implements double { while x == x decreases 0 { }
-return 2 * x }`, "unproved", "does not finish"},
-		{"number too large", `fn first(xs: [i64]) -> i64 implements first {
-let mut small: [u16] = []
-small.push(xs[0])
-return small[0] }`, "unproved", "does not fit in u16"},
-		{"call past the end in parallel", `fn at(xs: [i64], i: i64) -> i64 requires 0 <= i < len(xs) { return xs[i] }
-fn first(xs: [i64]) -> i64 implements first {
-let ys = [parallel at(xs, i) for i in range(len(xs) + 1)]
-return xs[0] }`, "unproved", ""},
-		{"less than no calls", `fn same(i: i64) -> i64 { return i }
-fn double(x: i64) -> i64 implements double {
-let ys = [parallel same(i) for i in range(x)]
-return 2 * x }`, "unproved", "a negative number of calls"},
-		{"more than parallel calls promise", `fn some(i: i64) -> i64 { return 0 }
-fn first(xs: [i64]) -> i64 implements first {
-let ys = [parallel some(i) for i in range(5)]
-assert ys[2] == 0
-return xs[0] }`, "unproved", ""},
-		{"parallel change", `fn add(mut xs: [i64], i: i64) -> i64 { xs.push(i)
-return i }
-fn first(xs: [i64]) -> i64 implements first {
-let mut a = xs.own()
-let ys = [parallel add(mut a, i) for i in range(5)]
-return xs[0] }`, "nested-call", ""},
-		{"parallel move", `fn eat(take xs: [i64], i: i64) -> i64 { return i }
-fn first(xs: [i64]) -> i64 implements first {
-let a = xs.own()
-let ys = [parallel eat(a, i) for i in range(5)]
-return xs[0] }`, "parallel", ""},
-		{"parallel views", `fn cut(xs: [i64], i: i64) -> view [i64] from xs { return xs }
-fn first(xs: [i64]) -> i64 implements first {
-let ys = [parallel cut(xs, i) for i in range(5)]
-return xs[0] }`, "parallel", ""},
-		{"parallel argument that varies", `fn same(i: i64) -> i64 { return i }
-fn first(xs: [i64]) -> i64 implements first {
-let ys = [parallel same(i + 1) for i in range(5)]
-return xs[0] }`, "parallel", ""},
-		{"parallel recursion", `fn again(i: i64) -> i64 decreases i {
-if i <= 0 { return 0 }
-let ys = [parallel again(k) for k in range(i)]
-return 1 }`, "parallel", ""},
-		{"does nothing", `fn clear(mut xs: view [i64]) implements clear { }`, "unproved", "clear("},
-		{"weaker contract", `fn first(xs: [i64]) -> i64 implements first requires len(xs) > 5 { return xs[0] }`, "weakened-spec", ""},
-		{"wrong sum", `proof fn lie(xs: list[int], x: int) ensures sum(v for v in xs + [x]) == sum(v for v in xs) {}`, "unproved", ""},
-		{"bytes in a proof", `struct Pack { data: bytes }
-proof fn lie(p: Pack) ensures all(0 <= b < 256 for b in p.data) {}`, "unproved", ""},
-		{"wrong filter", `proof fn lie(xs: list[int], x: int) ensures [v for v in xs + [x] if v > 0] == [v for v in xs if v > 0] + [x] {}`, "unproved", ""},
-		{"endless sum", `struct Tree { value: i64, kids: [Tree] }
-def weight(t: Tree) -> int:
+		{"wrong answer", `impl double(x: int) -> int:
+    return x * 3`, "unproved", "double("},
+		{"a sum of words", `fn add(x: u64, y: u64) -> u64:
+    return x + y`, "unproved", "add("},
+		{"a difference of words", `fn less(x: u64, y: u64) -> u64:
+    return x - y`, "unproved", "less("},
+		{"a word as a number with a sign", `fn same(x: u64) -> int:
+    return x`, "unproved", "same("},
+		{"a number below 0 as a word", `fn same(x: int) -> u64:
+    return x`, "unproved", "same("},
+		{"the upper half of a sum", `fn top(x: u64, y: u64) -> u64:
+    return x + y >> 64`, "type", ""},
+		{"wrong for one number", `impl double(x: int) -> int:
+    if x == 77:
+        return 5
+    return x + x`, "unproved", "double(77)"},
+		{"overflow", `impl wide(x: int) -> int:
+    return x + 1`, "unproved", "wide(9223372036854775807) fails: int overflow"},
+		{"out of range", `impl first(xs: List[int]) -> int:
+    return xs[len(xs)]`, "unproved", "out of range"},
+		{"endless loop", `impl double(x: int) -> int:
+    while x == x:
+        decreases 0
+        pass
+    return 2 * x`, "unproved", "does not finish"},
+		{"number too large", `impl first(xs: List[int]) -> int:
+    mut small: List[u16] = []
+    small.push(xs[0])
+    return small[0]`, "unproved", "does not fit in u16"},
+		{"call past the end in parallel", `fn at(xs: List[int], i: int) -> int:
+    require 0 <= i < len(xs)
+    return xs[i]
+impl first(xs: List[int]) -> int:
+    ys = [parallel at(xs, i) for i in range(len(xs) + 1)]
+    return xs[0]`, "unproved", ""},
+		{"less than no calls", `fn same(i: int) -> int:
+    return i
+impl double(x: int) -> int:
+    ys = [parallel same(i) for i in range(x)]
+    return 2 * x`, "unproved", "a negative number of calls"},
+		{"more than parallel calls promise", `fn some(i: int) -> int:
+    ensure result >= 0
+    return 0
+impl first(xs: List[int]) -> int:
+    ys = [parallel some(i) for i in range(5)]
+    assert ys[2] == 0
+    return xs[0]`, "unproved", ""},
+		{"parallel change", `fn add(mut xs: List[int], i: int) -> int:
+    xs.push(i)
+    return i
+impl first(xs: List[int]) -> int:
+    mut a = xs.own()
+    ys = [parallel add(mut a, i) for i in range(5)]
+    return xs[0]`, "nested-call", ""},
+		{"parallel move", `fn eat(take xs: List[int], i: int) -> int:
+    return i
+impl first(xs: List[int]) -> int:
+    a = xs.own()
+    ys = [parallel eat(a, i) for i in range(5)]
+    return xs[0]`, "parallel", ""},
+		{"parallel views", `fn cut(xs: List[int], i: int) -> view List[int] from xs:
+    return xs
+impl first(xs: List[int]) -> int:
+    ys = [parallel cut(xs, i) for i in range(5)]
+    return xs[0]`, "parallel", ""},
+		{"parallel argument that varies", `fn same(i: int) -> int:
+    return i
+impl first(xs: List[int]) -> int:
+    ys = [parallel same(i + 1) for i in range(5)]
+    return xs[0]`, "parallel", ""},
+		{"parallel recursion", `fn again(i: int) -> int:
+    decreases i
+    if i <= 0:
+        return 0
+    ys = [parallel again(k) for k in range(i)]
+    return 1`, "parallel", ""},
+		{"does nothing", `impl clear(mut xs: view List[int]):
+    pass`, "unproved", "clear("},
+		{"weaker contract", `impl first(xs: List[int]) -> int:
+    require len(xs) > 5
+    return xs[0]`, "weakened-spec", ""},
+		{"wrong sum", `proof lie(xs: List[int], x: int):
+    ensure sum(v for v in xs + [x]) == sum(v for v in xs)
+    pass`, "unproved", ""},
+		{"bytes in a proof", `type Pack(data: Bytes)
+proof lie(p: Pack):
+    ensure all(0 <= b < 256 for b in p.data)
+    pass`, "unproved", ""},
+		{"wrong filter", `proof lie(xs: List[int], x: int):
+    ensure [v for v in xs + [x] if v > 0] == [v for v in xs if v > 0] + [x]
+    pass`, "unproved", ""},
+		{"endless sum", `type Tree(value: int, kids: List[Tree])
+fn weight(t: Tree) -> int:
     decreases size(t)
     return 1 + sum(weight(t) for k in t.kids)`, "unproved", ""},
 		{"clock", `use std.syscall`, "effect", ""},
-		{"rest that is wrong", `enum Shade { Red, Green, Blue(depth: i64) }
-fn depth(s: Shade) -> i64 ensures result == 0 or s is Blue { match s { Red => { return 0 }
-_ => { return 1 } } }`, "unproved", ""},
-		{"rest of nothing", `enum Shade { Red, Green }
-fn depth(s: Shade) -> i64 { match s { Red => { return 0 }
-Green => { return 1 }
-_ => { return 2 } } }`, "duplicate", ""},
-		{"extern", `extern fn now() -> i64`, "extern", ""},
-		{"ghost parameter runs", `fn first(xs: [i64], ghost n: int) -> i64 { return n }`, "ghost", ""},
-		{"ghost parameter lies", `fn first(xs: [i64], ghost n: int) -> i64 requires n == len(xs) and n > 0 { return xs[0] }
-fn double(x: i64) -> i64 implements double { return first([], 1) }`, "unproved", ""},
-		{"holds a view", `owned interface Kept {
-fn new() -> Self
-}
-struct Look implements Kept { of: view bytes
-fn new() -> Look { return Look("x") } }`, "reference", ""},
-		{"circular lemma", `proof fn lie(x: int) ensures 1 == 2 decreases x { proof lie(x) }`, "unproved", ""},
-		{"lemma without measure", `proof fn lie(x: int) ensures 1 == 2 { proof lie(x) }`, "termination", ""},
-		{"circular lemmas", `proof fn a() ensures 1 == 2 { proof b() }
-proof fn b() ensures 1 == 2 { proof a() }`, "termination", ""},
-		{"lemma about any number", `proof fn lie(x: int) ensures x < 9223372036854775808 { }`, "unproved", ""},
-		{"ghost leaks", `fn double(x: i64) -> i64 implements double { ghost let y = 2 * x
-return y }`, "ghost", ""},
-		{"aliasing", `fn two(mut a: view [i64], mut b: view [i64]) { }
-fn clear(mut xs: view [i64]) implements clear { two(mut xs, mut xs) }`, "aliasing", ""},
-		{"law about a spec", `proof fn doubles(x: int) implements doubles { }`, "unproved", "doubles("},
-		{"false law", `proof fn grows(x: int) implements grows { }`, "unproved", "grows("},
-		{"name of a function of the language", `fn size(x: i64) -> i64 { return x }`, "syntax", ""},
-		{"used after a move", `fn double(x: i64) -> i64 implements double { let a = [x]
-let b = a
-return a[0] }`, "moved", ""},
-		{"moved in a loop", `fn eat(take a: [i64]) { }
-fn double(x: i64) -> i64 implements double { let a: [i64] = []
-for i in range(2) { eat(a) }
-return 2 * x }`, "moved", ""},
-		{"changed while matched", `enum E { A(xs: [i64]), B }
-fn f(mut e: E) { match e { A(xs) => { e = B }
-B => { } } }`, "borrowed", ""},
-		{"used after match take", `enum E { A(xs: [i64]), B }
-fn f(take e: E) -> i64 { match take e { A(xs) => { }
-B => { } }
-match e { A(xs) => { return 1 }
-B => { return 0 } } }`, "moved", ""},
-		{"stale fact", `fn poke(mut xs: view [i64]) requires len(xs) > 0 { xs[0] = 1 }
-fn clear(mut xs: view [i64]) implements clear { if len(xs) == 1 { xs[0] = 0
-poke(mut xs)
-assert xs[0] == 0 } }`, "unproved", ""},
-		{"view of a changed sequence", `fn f() -> i64 { let mut a = [1, 2]
-let v = a[0:1]
-a.push(3)
-return v[0] }`, "ended-view", ""},
-		{"view of a local", `fn f() -> view [i64] { let a = [1, 2]
-return a[0:1] }`, "ended-view", ""},
-		{"view stored past its owner", `fn f() -> i64 { let mut keep: [view [i64]] = []
-if len(keep) == 0 { let a = [1, 2]
-keep.push(a[0:1]) }
-if len(keep) > 0 { return len(keep[0]) }
-return 0 }`, "ended-view", ""},
-		{"view changed in a loop", `fn f(n: i64) -> i64 { let mut a = [1, 2]
-let mut v = a[0:1]
-for i in range(n) invariant len(v) == 1 and len(a) >= 2 { let x = v[0]
-a.push(5)
-v = a[0:1]
-a.push(x) }
-return v[0] }`, "ended-view", ""},
-		{"view of an unnamed parameter", `fn f(a: [i64], b: [i64]) -> view [i64] from a { return b }`, "ended-view", ""},
-		{"view of either", `fn f(a: [i64], b: [i64]) -> view [i64] { return b }`, "reference", ""},
-		{"view through a call", `fn head(a: [i64]) -> view [i64] requires len(a) > 0 { return a[0:1] }
-fn f() -> i64 { let mut a = [1, 2]
-let v = head(a)
-a.clear()
-return len(v) }`, "ended-view", ""},
-		{"view kept by a call", `struct Keep { v: view [i64] }
-fn keep(mut k: Keep, v: view [i64]) { k.v = v }
-fn f(mut k: Keep) { let a = [1, 2]
-keep(mut k, a) }`, "ended-view", ""},
-		{"writing through a view", `fn f(v: [i64]) requires len(v) > 0 { v[0] = 1 }`, "immutable", ""},
-		{"private field", counterType + `fn f(c: Counter) -> i64 { return c.n }`, "private", ""},
-		{"private constructor", counterType + `fn f() -> Counter { return Counter(-1) }`, "private", ""},
-		{"always broken", `struct Counter { private n: i64
-always self.n >= 0
-fn down(mut self) requires self.n < 100 { self.n -= 1 } }`, "unproved", ""},
-		{"always never true at first", `struct Counter { private n: i64
-always self.n >= 0
-fn new() -> Counter { return Counter(-1) } }`, "unproved", ""},
-		{"always broken at a call", `struct Counter { private n: i64
-always self.n >= 0
-fn get(self) -> i64 ensures result >= 0 { return self.n }
-fn down(mut self) -> i64 { self.n = -1
-let x = self.get()
-self.n = 0
-return x } }`, "unproved", ""},
-		{"interface unmet", sizedType + `struct S implements Sized { n: i64
-def size_of(self) -> int: return self.n }`, "unproved", ""},
-		{"interface missing", sizedType + `struct S implements Sized { n: i64 }`, "missing-method", ""},
-		{"type without the interface", sizedType + `struct S { n: i64 }
-fn f[T: Sized](x: T) { }
-fn g(s: S) { f(s) }`, "type", ""},
-		{"circle through an interface", `interface Lies { law lie(self): check 1 == 2 }
-proof fn use_it[T: Lies](x: T) ensures 1 == 2 decreases 0 { proof x.lie() }
-struct S implements Lies { n: i64
-proof fn lie(self) decreases 1 { proof use_it(self) } }`, "termination", ""},
-		{"generic code that needs more", `fn f[T](xs: [T]) -> i64 ensures result > 0 { return len(xs) }`, "unproved", ""},
-		{"ever larger types", `struct Box[T] { x: [Box[Box[T]]] }`, "type", ""},
-		{"wrong after break", `fn f(n: i64) -> i64 ensures result == n requires n > 3 { let mut i = 0
-while i < n invariant 0 <= i <= n decreases n - i { if i == 3 { break }
-i += 1 }
-return i }`, "unproved", ""},
-		{"hash known", `fn f(x: i64) -> i64 ensures result == 7 { return hash(x) }`, "unproved", ""},
-		{"spec rests on the code", `def cheat(x: int) -> int: return x
-proof fn doubles(x: int) implements doubles { }
-fn wide(x: i64) -> i64 implements nothing { return 0 }`, "unknown-spec", ""},
+		{"rest that is wrong", `type Shade = Red | Green | Blue(depth: int)
+fn depth(s: Shade) -> int:
+    ensure result == 0 or s is Blue
+    match s:
+        case Red:
+            return 0
+        case _:
+            return 1`, "unproved", ""},
+		{"rest of nothing", `type Shade = Red | Green
+fn depth(s: Shade) -> int:
+    match s:
+        case Red:
+            return 0
+        case Green:
+            return 1
+        case _:
+            return 2`, "duplicate", ""},
+		{"extern", `extern fn now() -> int`, "extern", ""},
+		{"ghost parameter runs", `fn at(xs: List[int], proof n: int) -> int:
+    return n`, "ghost", ""},
+		{"ghost parameter lies", `fn head(xs: List[int], proof n: int) -> int:
+    require n == len(xs) and n > 0
+    return xs[0]
+impl double(x: int) -> int:
+    return head([], 1)`, "unproved", ""},
+		{"holds a view", `interface Kept:
+    fn new() -> Self
+type Look(of: view Bytes) implements Kept:
+    fn new() -> Look:
+        return Look("x")`, "reference", ""},
+		{"circular lemma", `proof lie(x: int):
+    ensure 1 == 2
+    decreases x
+    lie(x)`, "unproved", ""},
+		{"lemma without measure", `proof lie(x: int):
+    ensure 1 == 2
+    lie(x)`, "termination", ""},
+		{"circular lemmas", `proof a():
+    ensure 1 == 2
+    b()
+proof b():
+    ensure 1 == 2
+    a()`, "termination", ""},
+		{"lemma about any number", `proof lie(x: int):
+    ensure x < 9223372036854775808
+    pass`, "unproved", ""},
+		{"ghost leaks", `impl double(x: int) -> int:
+    proof:
+        y = 2 * x
+    return y`, "ghost", ""},
+		{"aliasing", `fn two(mut a: view List[int], mut b: view List[int]):
+    pass
+impl clear(mut xs: view List[int]):
+    two(mut xs, mut xs)`, "aliasing", ""},
+		{"law about a spec", `proof doubles(x: int):
+    pass`, "unproved", "doubles("},
+		{"false law", `proof grows(x: int):
+    pass`, "unproved", "grows("},
+		{"name of a function of the language", `fn size(x: int) -> int:
+    return x`, "syntax", ""},
+		{"used after a move", `impl double(x: int) -> int:
+    a = [x]
+    b = a
+    return a[0]`, "moved", ""},
+		{"moved in a loop", `fn eat(take a: List[int]):
+    pass
+impl double(x: int) -> int:
+    a: List[int] = []
+    for i in range(2):
+        eat(a)
+    return 2 * x`, "moved", ""},
+		{"changed while matched", `type E = A(xs: List[int]) | B
+fn f(mut e: E):
+    match e:
+        case A(xs):
+            e = B
+        case B:
+            pass`, "borrowed", ""},
+		{"used after match take", `type E = A(xs: List[int]) | B
+fn f(take e: E) -> int:
+    match take e:
+        case A(xs):
+            pass
+        case B:
+            pass
+    match e:
+        case A(xs):
+            return 1
+        case B:
+            return 0`, "moved", ""},
+		{"stale fact", `fn poke(mut xs: view List[int]):
+    require len(xs) > 0
+    xs[0] = 1
+impl clear(mut xs: view List[int]):
+    if len(xs) == 1:
+        xs[0] = 0
+        poke(mut xs)
+        assert xs[0] == 0`, "unproved", ""},
+		{"view of a changed sequence", `fn f() -> int:
+    mut a = [1, 2]
+    v = a[0:1]
+    a.push(3)
+    return v[0]`, "ended-view", ""},
+		{"view of a local", `fn f() -> view List[int]:
+    a = [1, 2]
+    return a[0:1]`, "ended-view", ""},
+		{"view stored past its owner", `fn f() -> int:
+    mut keep: List[view List[int]] = []
+    if len(keep) == 0:
+        a = [1, 2]
+        keep.push(a[0:1])
+    if len(keep) > 0:
+        return len(keep[0])
+    return 0`, "ended-view", ""},
+		{"view changed in a loop", `fn f(n: int) -> int:
+    mut a = [1, 2]
+    mut v = a[0:1]
+    for i in range(n):
+        invariant len(v) == 1 and len(a) >= 2
+        x = v[0]
+        a.push(5)
+        v = a[0:1]
+        a.push(x)
+    return v[0]`, "ended-view", ""},
+		{"view of an unnamed parameter", `fn f(a: List[int], b: List[int]) -> view List[int] from a:
+    return b`, "ended-view", ""},
+		{"view of either", `fn f(a: List[int], b: List[int]) -> view List[int]:
+    return b`, "reference", ""},
+		{"view through a call", `fn head(a: List[int]) -> view List[int]:
+    require len(a) > 0
+    return a[0:1]
+fn f() -> int:
+    mut a = [1, 2]
+    v = head(a)
+    a.clear()
+    return len(v)`, "ended-view", ""},
+		{"view kept by a call", `type Keep(v: view List[int])
+fn keep(mut k: Keep, v: view List[int]):
+    k.v = v
+fn f(mut k: Keep):
+    a = [1, 2]
+    keep(mut k, a)`, "ended-view", ""},
+		{"writing through a view", `fn f(v: List[int]):
+    require len(v) > 0
+    v[0] = 1`, "immutable", ""},
+		{"private field", counterType + `fn f(c: Counter) -> int:
+    return c.n`, "private", ""},
+		{"private constructor", counterType + `fn f() -> Counter:
+    return Counter(-1)`, "private", ""},
+		{"always broken", `type Counter(private n: int):
+    invariant self.n >= 0
+    fn down(mut self):
+        require self.n < 100
+        self.n -= 1`, "unproved", ""},
+		{"always never true at first", `type Counter(private n: int):
+    invariant self.n >= 0
+    fn new() -> Counter:
+        return Counter(-1)`, "unproved", ""},
+		{"always broken at a call", `type Counter(private n: int):
+    invariant self.n >= 0
+    fn get(self) -> int:
+        ensure result >= 0
+        return self.n
+    fn down(mut self) -> int:
+        self.n = -1
+        x = self.get()
+        self.n = 0
+        return x`, "unproved", ""},
+		{"interface unmet", sizedType + `type S(n: int) implements Sized:
+    fn sizeOf(self) -> int:
+        return self.n`, "unproved", ""},
+		{"interface missing", sizedType + `type S(n: int) implements Sized`, "missing-method", ""},
+		{"type without the interface", sizedType + `type S(n: int)
+fn f[T: Sized](x: T):
+    pass
+fn g(s: S):
+    f(s)`, "type", ""},
+		{"circle through an interface", `interface Lies:
+    law lie(self):
+        ensure 1 == 2
+proof useIt[T: Lies](x: T):
+    ensure 1 == 2
+    decreases 0
+    x.lie()
+type S(n: int) implements Lies:
+    proof lie(self):
+        decreases 1
+        useIt(self)`, "termination", ""},
+		{"generic code that needs more", `fn f[T](xs: List[T]) -> int:
+    ensure result > 0
+    return len(xs)`, "unproved", ""},
+		{"ever larger types", `type Box[T](x: List[Box[Box[T]]])`, "type", ""},
+		{"wrong after break", `fn f(n: int) -> int:
+    require n > 3
+    ensure result == n
+    mut i = 0
+    while i < n:
+        invariant 0 <= i <= n
+        decreases n - i
+        if i == 3:
+            break
+        i += 1
+    return i`, "unproved", ""},
+		{"hash known", `fn f(x: int) -> int:
+    ensure result == 7
+    return hash(x)`, "unproved", ""},
+		{"spec rests on the code", `fn cheat(x: int) -> int:
+    return x
+proof doubles(x: int):
+    pass
+impl nothing(x: int) -> int:
+    return 0`, "unknown-spec", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := check(t, map[string]string{"a.spec": spec, "a.impl": c.impl})
+			r := check(t, map[string]string{"spec.pavo": spec, "a.pavo": c.impl})
 			if r.OK {
 				t.Fatal("accepted")
 			}
@@ -294,35 +427,98 @@ fn wide(x: i64) -> i64 implements nothing { return 0 }`, "unknown-spec", ""},
 
 func TestInterfacesInSpecs(t *testing.T) {
 	const ordered = `use std.cmp
-type Size(n: int)
-def Size.before(self, b: Size) -> bool: return self.n <= b.n
+type Size(n: int):
+    fn before(self, b: Size) -> bool:
+        return self.n <= b.n
 `
 	for name, c := range map[string]struct {
 		spec, impl, code string
 	}{
 		"a law that does not hold": {ordered, `use std.cmp
-struct Size implements cmp.Ordered { n: i64
-fn before(self, b: Size) -> bool { return self.n <= b.n }
-proof fn one_way(self, b: Size) { }
-proof fn leads_on(self, b: Size, c: Size) { }
-proof fn decides(self, b: Size) { } }`, "unproved"},
+struct Size implements cmp.Ordered:
+    proof oneWay(self, b: Size):
+        pass
+    proof leadsOn(self, b: Size, c: Size):
+        pass
+    proof decides(self, b: Size):
+        pass`, "unproved"},
 		"a law without a proof": {ordered, `use std.cmp
-struct Size implements cmp.Ordered { n: i64
-fn before(self, b: Size) -> bool { return self.n <= b.n } }`, "missing-method"},
+struct Size implements cmp.Ordered`, "missing-method"},
 		"a type without an order": {`use std.slices
 type Size(n: int)
-spec least(xs: list[Size]) -> Size:
+fn least(xs: List[Size]) -> Size:
     require len(xs) > 0
     return slices.min(xs)`, "", "type"},
-		"methods for numbers":         {"def int.twice(self) -> int: return 2 * self", "", "syntax"},
-		"a law for other types":       {"def same[T](x: T) -> T: return x\nlaw l[U](x: U) for same: check same(x) == x", "", "signature"},
-		"a false law for any type":    {"def same[T](x: T) -> T: return x\nlaw l[T](x: T) for same: check same(x) != x", "proof fn l[T](x: T) implements l { }", "unproved"},
-		"a law that rests on itself":  {"def odd[T](x: T) -> int: return 1\nlaw l[T](x: T) for odd: check odd(x) == 2", "proof fn l[T](x: T) implements l { assert odd(x) == 2 }", "unproved"},
-		"a law that is left unproved": {"def one[T](x: T) -> int: return 1\nlaw l[T](x: T) for one: check one(x) == 1", "", "unimplemented-spec"},
-		"places that are not there":   {"", "fn turn(mut xs: [i64]) { xs.swap(0, 1) }", "unproved"},
+		"methods for numbers": {`fn int.twice(self) -> int:
+    return 2 * self`, "", "syntax"},
+		"a law for other types": {`fn same[T](x: T) -> T:
+    return x
+law l[U](x: U) for same:
+    ensure same(x) == x`, "", "signature"},
+		"a false law for any type": {`fn same[T](x: T) -> T:
+    return x
+law l[T](x: T) for same:
+    ensure same(x) != x`, `proof l[T](x: T):
+    pass`, "unproved"},
+		"a law that rests on itself": {`fn odd[T](x: T) -> int:
+    return 1
+law l[T](x: T) for odd:
+    ensure odd(x) == 2`, `proof l[T](x: T):
+    assert odd(x) == 2`, "unproved"},
+		"a law that is left unproved": {`fn one[T](x: T) -> int:
+    return 1
+law l[T](x: T) for one:
+    ensure one(x) == 1`, "", "unimplemented-spec"},
+		"nothing carries out a promise": {`fn add(mut xs: List[int], x: int):
+    ensure xs == old(xs) + [x]`, "", "unimplemented-spec"},
+		"a promise that is not kept": {`fn add(mut xs: List[int], x: int):
+    ensure xs == old(xs) + [x]`, `impl add(mut xs: List[int], x: int):
+    xs.push(x + 1)`, "unproved"},
+		"a promise for fewer inputs": {`fn add(mut xs: List[int], x: int):
+    ensure xs == old(xs) + [x]`, `impl add(mut xs: List[int], x: int):
+    require x > 0
+    xs.push(x)`, "weakened-spec"},
+		"a change that is not promised": {`fn fit(mut xs: List[int], ys: List[int]):
+    ensure len(xs) == len(ys)`, `impl fit(mut xs: List[int], mut ys: List[int]):
+    xs.clear()
+    ys.clear()`, "signature"},
+		"another type than promised": {`fn add(mut xs: List[int], x: int):
+    ensure len(xs) == len(old(xs)) + 1`, `impl add(mut xs: List[bool], x: int):
+    xs.push(true)`, "signature"},
+		"a method that is not as promised": {`type Many = List[int]:
+    fn add(mut self, x: int):
+        ensure self == old(self) + [x]`, `struct Many:
+    items: List[int]
+    more: int
+    self = self.items
+    impl add(mut self, x: int):
+        self.more = x`, "unproved"},
+		"a promise about what is not promised": {`fn add(mut xs: List[int], x: int):
+    ensure xs == more(old(xs), x)`, `fn more(xs: List[int], x: int) -> List[int]:
+    return xs
+impl add(mut xs: List[int], x: int):
+    pass`, "weakened-spec"},
+		"a private name that callers need": {`private fn small(n: int) -> bool:
+    return n < 10
+fn next(n: int) -> int:
+    require small(n)
+    return n + 1`, "", "private"},
+		"a private type that callers need": {`private type Small(n: int)
+fn next(n: Small) -> int:
+    return n.n`, "", "private"},
+		"private code": {"", `private fn next(n: int) -> int:
+    return n`, "syntax"},
+		"a promise about memory": {`fn keep(take xs: List[int]) -> int:
+    ensure result == len(xs)`, "", "syntax"},
+		"code among the promises": {`fn size(xs: List[int]) -> int:
+    ensure result == len(xs)
+impl size(xs: List[int]) -> int:
+    return len(xs)`, "", "syntax"},
+		"places that are not there": {"", `fn turn(mut xs: List[int]):
+    xs.swap(0, 1)`, "unproved"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := check(t, map[string]string{"a.spec": c.spec, "a.impl": c.impl})
+			r := check(t, map[string]string{"spec.pavo": c.spec, "a.pavo": c.impl})
 			if r.OK || r.Diagnostics[0].Code != c.code {
 				t.Fatalf("got %v", r.Diagnostics)
 			}
@@ -332,54 +528,45 @@ spec least(xs: list[Size]) -> Size:
 
 // A function for one type takes the place of the generic one.
 func TestFittedFunction(t *testing.T) {
-	r := check(t, map[string]string{"a.spec": `spec count[T](xs: list[T], x: T) -> int:
+	r := check(t, map[string]string{"spec.pavo": `fn count[T](xs: List[T], x: T) -> int:
     return len([y for y in xs if y == x])
 
-spec zeros(xs: list[int]) -> int:
+fn zeros(xs: List[int]) -> int:
     return count(xs, 0)
-`, "a.impl": `
-fn count[T](xs: [T], x: T) -> i64
-    implements count
-{
-    let mut n = 0
-    for i in range(len(xs))
+`, "a.pavo": `
+impl count[T](xs: List[T], x: T) -> int:
+    mut n = 0
+    for i in range(len(xs)):
         invariant n == count(xs[:i], x) and n <= i
-    {
-        if xs[i] == x { n += 1 }
-    }
+        if xs[i] == x:
+            n += 1
     return n
-}
 
 # Takes the place of count for numbers.
-fn count_ints(xs: [i64], x: i64) -> i64
-    implements count
-{
-    let mut n = 0
-    for i in range(len(xs))
+impl count(xs: List[int], x: int) -> int:
+    mut n = 0
+    for i in range(len(xs)):
         invariant n == count(xs[:i], x) and n <= i
-    {
-        let y = xs[i]
-        if y == x { n += 1 }
-    }
+        y = xs[i]
+        if y == x:
+            n += 1
     return n
-}
 
-fn zeros(xs: [i64]) -> i64
-    implements zeros
-{
+impl zeros(xs: List[int]) -> int:
     return count(xs, 0)
-}
 `})
-	if !r.OK || r.program.Fn("count_ints") == nil || r.program.Fn("count[i64]") != nil {
+	if !r.OK || r.program.Fn("count'") == nil || r.program.Fn("count[i64]") != nil {
 		t.Fatal(r.Diagnostics)
 	}
 }
 
 // A name that stands for no function would otherwise look like one that is fine.
 func TestOnlyOneFunction(t *testing.T) {
-	dir := write(t, map[string]string{"a.impl": `struct Pair[T] { a: T
-fn first(self) -> i64 { return 9223372036854775807 + 1 } }
-fn fine() -> i64 { return 1 }`})
+	dir := write(t, map[string]string{"a.pavo": `type Pair[T](a: T):
+    fn first(self) -> int:
+        return 9223372036854775807 + 1
+fn fine() -> int:
+    return 1`})
 	for name, ok := range map[string]bool{"first": false, "Pair.first": false, "fine": true} {
 		if r, err := CheckWith(dir, Options{Only: name}); err != nil || r.OK != ok {
 			t.Errorf("%s: %v, %v", name, r, err)
@@ -390,13 +577,16 @@ fn fine() -> i64 { return 1 }`})
 	}
 }
 
-const counterType = `struct Counter { private n: i64
-fn len(self) -> i64 ensures result == self.n { return self.n }
-always self.n >= 0 }
+const counterType = `type Counter(private n: int):
+    fn len(self) -> int:
+        ensure result == self.n
+        return self.n
+    invariant self.n >= 0
 `
 
-const sizedType = `interface Sized { def size_of(self) -> n: int
-check n >= 0 }
+const sizedType = `interface Sized:
+    proof sizeOf(self) -> n: int:
+        ensure n >= 0
 `
 
 // Code that uses what the language has to offer and is right.
@@ -404,293 +594,300 @@ func TestRightCodeIsProved(t *testing.T) {
 	for name, impl := range map[string]string{
 		"operations on bits": `
 use std.math.bits
-def turned(x: int, n: int) -> int: return (x >> n | x << 32 - n) % 0x100000000
-fn turn(x: u32, n: i64) -> u32
-    requires 2 <= n < 32
-    ensures result == turned(x, n)
-{
-    proof bits.two_grows(32 - n, 30)
+fn turned(x: int, n: int) -> int:
     return (x >> n | x << 32 - n) % 0x100000000
-}
-fn choose(x: u32, y: u32, z: u32) -> u32
-    ensures result == x & y ^ (0xffffffff - x) & z
-{
+fn turn(x: u32, n: int) -> u32:
+    require 2 <= n < 32
+    ensure result == turned(x, n)
+    proof:
+        bits.twoGrows(32 - n, 30)
+    return (x >> n | x << 32 - n) % 0x100000000
+fn choose(x: u32, y: u32, z: u32) -> u32:
+    ensure result == x & y ^ (0xffffffff - x) & z
     return x & y ^ (0xffffffff - x) & z
-}
-fn swap(mut a: i64, mut b: i64)
-    ensures a == old(b) and b == old(a)
-{
-    ghost let x = a
-    ghost let y = b
+fn swap(mut a: int, mut b: int):
+    ensure a == old(b) and b == old(a)
+    proof:
+        x = a
+        y = b
     a = a ^ b
     b = a ^ b
-    proof bits.differ_twice(x, y)
+    proof:
+        bits.differTwice(x, y)
     a = a ^ b
-    proof bits.differ_turned(x, y)
-    proof bits.differ_twice(y, x)
-}`,
+    proof:
+        bits.differTurned(x, y)
+        bits.differTwice(y, x)`,
 		"words without a sign": `
-const WHOLE = 0x10000000000000000
-fn total(x: u64, y: u64, z: u64) -> u64
-    ensures result == (x * y - z + 5) % WHOLE
-{ return (x * y - z + 5) % WHOLE }
-fn upper(x: u64, y: u64) -> u64
-    ensures result == x * y // WHOLE
-{ return x * y >> 64 }
-fn carry(x: u64, y: u64) -> i64
-    ensures result == (x + y) // WHOLE
-{
-    let sum = (x + y) % WHOLE
-    if sum < x { return 1 }
+const whole = 0x10000000000000000
+fn total(x: u64, y: u64, z: u64) -> u64:
+    ensure result == (x * y - z + 5) % whole
+    return (x * y - z + 5) % whole
+fn upper(x: u64, y: u64) -> u64:
+    ensure result == x * y // whole
+    return x * y >> 64
+fn carry(x: u64, y: u64) -> int:
+    ensure result == (x + y) // whole
+    sum = (x + y) % whole
+    if sum < x:
+        return 1
     return 0
-}
-fn mean(x: u64, y: u64) -> u64
-    ensures result == (x + y) // 2
-{
-    if x < y { return x + (y - x) // 2 }
+fn mean(x: u64, y: u64) -> u64:
+    ensure result == (x + y) // 2
+    if x < y:
+        return x + (y - x) // 2
     return y + (x - y) // 2
-}
-fn sum(xs: view [u64]) -> u64 {
-    let mut s: u64 = 0
-    for i in range(len(xs)) { s = (s + xs[i]) % WHOLE }
-    return s
-}`,
+fn sum(xs: view List[u64]) -> u64:
+    mut s: u64 = 0
+    for i in range(len(xs)):
+        s = (s + xs[i]) % whole
+    return s`,
 		"the rest of a match": `
-enum Shade { Red, Green, Blue(depth: i64), Named(name: bytes) }
-def is_plain(s: Shade) -> bool:
+type Shade = Red | Green | Blue(depth: int) | Named(name: Bytes)
+fn isPlain(s: Shade) -> bool:
     match s:
-        case Blue(depth): return depth == 0
-        case _: return True
-fn plain(take s: Shade) -> bool
-    ensures result == is_plain(s)
-{
-    match take s {
-        Blue(depth) => { return depth == 0 }
-        _ => { return True }
-    }
-}`,
+        case Blue(depth):
+            return depth == 0
+        case _:
+            return true
+fn plain(take s: Shade) -> bool:
+    ensure result == isPlain(s)
+    match take s:
+        case Blue(depth):
+            return depth == 0
+        case _:
+            return true`,
 		"views": `
-struct Words { text: bytes, parts: [view bytes] }
-fn shorter(a: bytes, b: bytes) -> view bytes from a, b
-    ensures len(result) <= len(a) and len(result) <= len(b)
-{
-    if len(a) < len(b) { return a }
+type Words(text: Bytes, parts: List[view Bytes])
+fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
+    ensure len(result) <= len(a) and len(result) <= len(b)
+    if len(a) < len(b):
+        return a
     return b
-}
-fn first(parts: [view bytes]) -> view bytes
-    requires len(parts) > 0
-    ensures result == parts[0]
-{ return parts[0] }
-fn f() -> i64
-    ensures result == 1
-{
-    let mut text = "ab".own()
-    let mut parts: [view bytes] = []
+fn first(parts: List[view Bytes]) -> view Bytes:
+    require len(parts) > 0
+    ensure result == parts[0]
+    return parts[0]
+fn f() -> int:
+    ensure result == 1
+    mut text = "ab".own()
+    mut parts: List[view Bytes] = []
     parts.push(text[0:1])
-    let v = first(parts)
+    v = first(parts)
     parts.clear()
-    let n = len(v)
+    n = len(v)
     text.push('c')
-    return n
-}`,
+    return n`,
 		"disjoint parts": `
-struct Two { a: [i64], b: [i64] }
-fn move_all(mut to: [i64], from: [i64]) ensures to == old(to) + from { to.append(from) }
-fn f(mut t: Two) ensures t.a == old(t).a + old(t).b and t.b == old(t).b { move_all(mut t.a, t.b) }`,
+type Two(a: List[int], b: List[int])
+fn moveAll(mut to: List[int], from: List[int]):
+    ensure to == old(to) + from
+    to.append(from)
+fn f(mut t: Two):
+    ensure t.a == old(t).a + old(t).b and t.b == old(t).b
+    moveAll(mut t.a, t.b)`,
 		"invariants": `
-struct Counter {
-    private n: i64
-    always self.n >= 0
-    model self.n
-    fn new() -> Counter ensures model(result) == 0 { return Counter(0) }
-    fn up(mut self) requires model(self) < 100 ensures model(self) == model(old(self)) + 1 { self.n += 1 }
-    fn get(self) -> i64 ensures result == model(self) and result >= 0 { return self.n }
-}
-fn f(c: Counter) -> i64 ensures result >= 0 { return c.get() }
-fn two() -> i64 ensures result == 2 {
-    let mut c = Counter.new()
-    c.up()
-    c.up()
+type Counter = int
+struct Counter:
+    n: int
+    invariant self.n >= 0
+    self = self.n
+    fn new() -> Counter:
+        ensure result == 0
+        return Counter(0)
+    fn up(mut self):
+        require self < 100
+        ensure self == old(self) + 1
+        self.n += 1
+    fn get(self) -> int:
+        ensure result == self and result >= 0
+        return self.n
+fn f(c: Counter) -> int:
+    ensure result >= 0
     return c.get()
-}`,
+fn two() -> int:
+    ensure result == 2
+    mut c = Counter.new()
+    c.up()
+    c.up()
+    return c.get()`,
 		"interfaces": sizedType + `
-struct S implements Sized { n: i64
-    def size_of(self) -> int: return self.n if self.n > 0 else 0
-}
-fn f[T: Sized](xs: [T]) { assert all(x.size_of() >= 0 for x in xs) }
-fn g(s: S) { f([s.clone()]) }`,
+type S(n: int) implements Sized:
+    fn sizeOf(self) -> int:
+        return self.n if self.n > 0 else 0
+fn f[T: Sized](xs: List[T]):
+    assert all(x.sizeOf() >= 0 for x in xs)
+fn g(s: S):
+    f([s.clone()])`,
 		"small numbers": `
-struct Mixed { a: u8, b: u32, c: u16, d: i64 }
-fn f(n: i64, m: Mixed) -> i64
-    requires 0 <= n < 70000
-    ensures result == n + m.a + m.b + m.c
-{
-    let mut ns: [u32] = [1, 2]
+type Mixed(a: u8, b: u32, c: u16, d: int)
+fn f(n: int, m: Mixed) -> int:
+    require 0 <= n < 70000
+    ensure result == n + m.a + m.b + m.c
+    mut ns: List[u32] = [1, 2]
     ns.push(n)
-    let wide: u32 = m.c
+    wide: u32 = m.c
     assert m.b < 4294967296 and m.c < 65536
-    return ns[2] + m.a + m.b + wide
-}`,
+    return ns[2] + m.a + m.b + wide`,
 		"append named elements": `
-fn f(mut xs: [i64], a: i64)
-    requires len(xs) > 0
-    ensures xs == old(xs) + [a, old(xs)[0]]
-{
-    xs.append([a, xs[0]])
-}`,
+fn f(mut xs: List[int], a: int):
+    require len(xs) > 0
+    ensure xs == old(xs) + [a, old(xs)[0]]
+    xs.append([a, xs[0]])`,
 		"a list is all of itself": `
-def total(xs: list[int]) -> int: return sum(x for x in xs)
-proof fn none(xs: list[int]) ensures total(xs[:0]) == 0 { }
-proof fn whole(xs: list[int], ys: list[int], i: int)
-    requires ys == xs[:i] and i == len(xs)
-    ensures total(ys) == total(xs)
-{ assert xs[:len(xs)] == xs }`,
+fn total(xs: List[int]) -> int:
+    return sum(x for x in xs)
+proof none(xs: List[int]):
+    ensure total(xs[:0]) == 0
+    pass
+proof whole(xs: List[int], ys: List[int], i: int):
+    require ys == xs[:i] and i == len(xs)
+    ensure total(ys) == total(xs)
+    assert xs[:len(xs)] == xs`,
 		"ghost parameters": `
-fn add(mut xs: [i64], x: i64, ghost was: list[int])
-    requires xs == was
-    ensures xs == was + [x]
-{ xs.push(x) }
-fn f(n: i64) -> [i64]
-    requires 0 <= n
-    ensures len(result) == n
-{
-    let mut xs: [i64] = []
-    ghost let mut was: list[int] = []
-    for i in range(n) invariant xs == was and len(was) == i {
+fn add(mut xs: List[int], x: int, proof was: List[int]):
+    require xs == was
+    ensure xs == was + [x]
+    xs.push(x)
+fn f(n: int) -> List[int]:
+    require 0 <= n
+    ensure len(result) == n
+    mut xs: List[int] = []
+    proof:
+        mut was: List[int] = []
+    for i in range(n):
+        invariant xs == was and len(was) == i
         add(mut xs, i, was)
-        ghost was = was + [i]
-    }
-    return xs
-}`,
+        proof:
+            was = was + [i]
+    return xs`,
 		"sums over trees": `
-struct Tree { value: i64, kids: [Tree] }
-def total(t: Tree) -> int:
+type Tree(value: int, kids: List[Tree])
+fn total(t: Tree) -> int:
     decreases size(t)
     return t.value + sum(total(k) for k in t.kids)
-def twice(t: Tree) -> Tree:
+fn twice(t: Tree) -> Tree:
     decreases size(t)
     return Tree(2 * t.value, [twice(k) for k in t.kids])
-proof fn grows(t: Tree, k: Tree) ensures total(t.with(kids = t.kids + [k])) == total(t) + total(k) { }
-proof fn doubled(t: Tree)
-    ensures total(twice(t)) == 2 * total(t)
+proof grows(t: Tree, k: Tree):
+    ensure total(t.with(kids = t.kids + [k])) == total(t) + total(k)
+    pass
+proof doubled(t: Tree):
+    ensure total(twice(t)) == 2 * total(t)
     decreases size(t), 0
-{ proof kids_doubled(t.kids, len(t.kids)) }
-proof fn kids_doubled(kids: list[Tree], n: int)
-    requires 0 <= n <= len(kids)
-    ensures sum(total(k) for k in [twice(k) for k in kids][:n]) == 2 * sum(total(k) for k in kids[:n])
+    kidsDoubled(t.kids, len(t.kids))
+proof kidsDoubled(kids: List[Tree], n: int):
+    require 0 <= n <= len(kids)
+    ensure sum(total(k) for k in [twice(k) for k in kids][:n]) == 2 * sum(total(k) for k in kids[:n])
     decreases size(kids), n
-{
-    if n > 0 {
-        proof kids_doubled(kids, n - 1)
-        proof doubled(kids[n - 1])
-    }
-}`,
+    if n > 0:
+        kidsDoubled(kids, n - 1)
+        doubled(kids[n - 1])`,
 		"ghost state": `
-fn f(xs: [i64]) -> i64
-    ensures result == len(xs)
-{
-    ghost let mut seen: list[int] = []
-    let mut n = 0
-    for i in range(len(xs))
+fn f(xs: List[int]) -> int:
+    ensure result == len(xs)
+    proof:
+        mut seen: List[int] = []
+    mut n = 0
+    for i in range(len(xs)):
         invariant n == i and len(seen) == i
-    {
-        ghost seen = seen + [xs[i]]
+        proof:
+            seen = seen + [xs[i]]
         n += 1
-    }
-    return n
-}`,
+    return n`,
 		"sums and lists": `
-struct Line { count: i64, price: i64 }
-struct Order { user: i64, lines: [Line], paid: bool }
-def total(o: Order) -> int: return sum(l.price * l.count for l in o.lines)
-def of_user(os: list[Order], user: int) -> list[Order]: return [o for o in os if o.user == user]
-fn prices(lines: [Line]) -> [i64]
-    ensures result == [l.price for l in lines] and len(result) == len(lines)
-{
-    let mut out: [i64] = []
-    for i in range(len(lines)) invariant out == [l.price for l in lines[:i]] { out.push(lines[i].price) }
+type Line(count: int, price: int)
+type Order(user: int, lines: List[Line], paid: bool)
+fn total(o: Order) -> int:
+    return sum(l.price * l.count for l in o.lines)
+fn ofUser(os: List[Order], user: int) -> List[Order]:
+    return [o for o in os if o.user == user]
+fn prices(lines: List[Line]) -> List[int]:
+    ensure result == [l.price for l in lines] and len(result) == len(lines)
+    mut out: List[int] = []
+    for i in range(len(lines)):
+        invariant out == [l.price for l in lines[:i]]
+        out.push(lines[i].price)
     return out
-}
-fn cost(ls: [Line]) -> i64
-    requires all(0 <= l.price <= 100 and 0 <= l.count <= 100 for l in ls) and len(ls) < 1000
-    ensures result == sum(l.price * l.count for l in ls)
-{
-    let mut n = 0
-    for i in range(len(ls)) invariant n == sum(l.price * l.count for l in ls[:i]) and 0 <= n <= i * 10000 {
+fn cost(ls: List[Line]) -> int:
+    require all(0 <= l.price <= 100 and 0 <= l.count <= 100 for l in ls) and len(ls) < 1000
+    ensure result == sum(l.price * l.count for l in ls)
+    mut n = 0
+    for i in range(len(ls)):
+        invariant n == sum(l.price * l.count for l in ls[:i]) and 0 <= n <= i * 10000
         n += ls[i].price * ls[i].count
-    }
     return n
-}
-fn paid(os: [Order], user: i64) -> i64
-    ensures result == len([o for o in os if o.user == user and o.paid])
-{
-    let mut n = 0
-    for i in range(len(os)) invariant n == len([o for o in os[:i] if o.user == user and o.paid]) and 0 <= n <= i {
-        if os[i].paid and user == os[i].user { n += 1 }
-    }
+fn paid(os: List[Order], user: int) -> int:
+    ensure result == len([o for o in os if o.user == user and o.paid])
+    mut n = 0
+    for i in range(len(os)):
+        invariant n == len([o for o in os[:i] if o.user == user and o.paid]) and 0 <= n <= i
+        if os[i].paid and user == os[i].user:
+            n += 1
     return n
-}
-proof fn one_more(os: list[Order], o: Order)
-    ensures sum(total(x) for x in os + [o]) == sum(total(x) for x in os) + total(o) {}
-proof fn replaced(os: list[Order], i: int, o: Order)
-    requires 0 <= i < len(os) and total(o) == total(os[i])
-    ensures sum(total(x) for x in set(os, i, o)) == sum(total(x) for x in os) {}
-proof fn joined(a: list[Order], b: list[Order], u: int)
-    ensures of_user(a + b, u) == of_user(a, u) + of_user(b, u) {}
-proof fn only(os: list[Order], u: int) ensures all(o.user == u for o in of_user(os, u)) {}
-proof fn members(os: list[Order], o: Order)
-    ensures o in os + [o] and all(x in os + [o] for x in os) and all(x.paid for x in os if x.paid) {}`,
+proof oneMore(os: List[Order], o: Order):
+    ensure sum(total(x) for x in os + [o]) == sum(total(x) for x in os) + total(o)
+    pass
+proof replaced(os: List[Order], i: int, o: Order):
+    require 0 <= i < len(os) and total(o) == total(os[i])
+    ensure sum(total(x) for x in set(os, i, o)) == sum(total(x) for x in os)
+    pass
+proof joined(a: List[Order], b: List[Order], u: int):
+    ensure ofUser(a + b, u) == ofUser(a, u) + ofUser(b, u)
+    pass
+proof only(os: List[Order], u: int):
+    ensure all(o.user == u for o in ofUser(os, u))
+    pass
+proof members(os: List[Order], o: Order):
+    ensure o in os + [o] and all(x in os + [o] for x in os) and all(x.paid for x in os if x.paid)
+    pass`,
 		"generics": `
-struct Pair[A, B] { a: A, b: B
-    fn swap(take self) -> Pair[B, A] ensures result.a == self.b and result.b == self.a {
+type Pair[A, B](a: A, b: B):
+    fn swap(take self) -> Pair[B, A]:
+        ensure result.a == self.b and result.b == self.a
         return Pair(self.b.clone(), self.a.clone())
-    }
-}
-fn same[T](x: T, y: T) -> bool ensures result == (x == y) { return x == y }
-fn f() -> bool ensures result { return same([1, 2], [1, 2]) }`,
+fn same[T](x: T, y: T) -> bool:
+    ensure result == (x == y)
+    return x == y
+fn f() -> bool:
+    ensure result
+    return same([1, 2], [1, 2])`,
 		"breaks": `
-fn f(xs: [i64]) -> i64
-    ensures result == -1 or 0 <= result < len(xs) and xs[result] == 0
-{
-    let mut at = -1
-    for i in range(len(xs)) invariant at == -1 {
-        if xs[i] == 0 {
+fn f(xs: List[int]) -> int:
+    ensure result == -1 or 0 <= result < len(xs) and xs[result] == 0
+    mut at = -1
+    for i in range(len(xs)):
+        invariant at == -1
+        if xs[i] == 0:
             at = i
             break
-        }
-    }
-    return at
-}`,
+    return at`,
 		"parallel": `
-struct Line { text: bytes, sum: i64 }
-def total(row: list[int]) -> int:
+type Line(text: Bytes, sum: int)
+fn total(row: List[int]) -> int:
     return sum(x for x in row)
-fn line(rows: [[i64]], i: i64, more: i64) -> Line
-    requires 0 <= i < len(rows) and 0 <= more <= 10
-    requires all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
-    ensures result.sum == total(rows[i]) + more and len(result.text) == 1
-{
-    let mut n = 0
-    for k in range(len(rows[i])) invariant n == total(rows[i][:k]) and 0 <= n <= 9 * k {
+fn line(rows: List[List[int]], i: int, more: int) -> Line:
+    require 0 <= i < len(rows) and 0 <= more <= 10
+    require all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
+    ensure result.sum == total(rows[i]) + more and len(result.text) == 1
+    mut n = 0
+    for k in range(len(rows[i])):
+        invariant n == total(rows[i][:k]) and 0 <= n <= 9 * k
         assert rows[i][:k + 1] == rows[i][:k] + [rows[i][k]]
         n += rows[i][k]
-    }
     assert rows[i][:len(rows[i])] == rows[i]
     return Line("x".own(), n + more)
-}
-fn lines(rows: [[i64]]) -> i64
-    requires len(rows) == 3
-    requires all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
-    ensures result == total(rows[2]) + 5
-{
-    let mut out = [parallel line(rows, i, 5) for i in range(len(rows))]
+fn lines(rows: List[List[int]]) -> int:
+    require len(rows) == 3
+    require all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
+    ensure result == total(rows[2]) + 5
+    mut out = [parallel line(rows, i, 5) for i in range(len(rows))]
     assert len(out[0].text) == 1
-    let last = out.pop()
-    return last.sum
-}`,
+    last = out.pop()
+    return last.sum`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, d := range check(t, map[string]string{"a.impl": impl}).Diagnostics {
+			for _, d := range check(t, map[string]string{"a.pavo": impl}).Diagnostics {
 				t.Errorf("%s\n goal %s", d, d.Goal)
 			}
 		})
@@ -699,12 +896,26 @@ fn lines(rows: [[i64]]) -> i64
 
 func TestBadDefIsRejected(t *testing.T) {
 	for name, spec := range map[string]string{
-		"endless":             "def bad(n: int) -> int:\n decreases n\n return bad(n) + 1\n",
-		"false promise":       "def bad(n: int) -> r: int:\n check r > n\n return n\n",
-		"promise of itself":   "def bad(n: int) -> r: int:\n decreases n\n check bad(n) == r + 1\n return 0\n",
-		"ends by its promise": "def bad(n: int) -> r: int:\n decreases n\n check r < n\n return bad(bad(n)) \n",
+		"endless": `fn bad(n: int) -> int:
+    decreases n
+    return bad(n) + 1
+`,
+		"false promise": `fn bad(n: int) -> r: int:
+    ensure r > n
+    return n
+`,
+		"promise of itself": `fn bad(n: int) -> r: int:
+    decreases n
+    ensure bad(n) == r + 1
+    return 0
+`,
+		"ends by its promise": `fn bad(n: int) -> r: int:
+    decreases n
+    ensure r < n
+    return bad(bad(n))
+`,
 	} {
-		if check(t, map[string]string{"a.spec": spec}).OK {
+		if check(t, map[string]string{"spec.pavo": spec}).OK {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -736,7 +947,9 @@ func TestProofsAreReused(t *testing.T) {
 }
 
 func TestUnmetLawIsTried(t *testing.T) {
-	r := check(t, map[string]string{"a.spec": "law grows(x: int):\n check x * x > x\n"})
+	r := check(t, map[string]string{"spec.pavo": `law grows(x: int):
+    ensure x * x > x
+`})
 	if r.OK || !strings.Contains(r.Diagnostics[0].Counterexample, "grows(") {
 		t.Fatal("no counterexample")
 	}
@@ -749,45 +962,124 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 		t.Skip("programs run on ARM64 only")
 	}
 	dir := write(t, map[string]string{
-		"a.spec": "spec work(n: int) -> r: int:\n require 0 <= n <= 1000\n check r == 0\n",
-		"a.impl": `fn work(n: i64) -> i64 implements work {
-    let mut xs: [float] = []
-    for i in range(4096) invariant len(xs) == i {
+		"spec.pavo": `fn work(n: int) -> r: int:
+    require 0 <= n <= 1000
+    ensure r == 0
+`,
+		"a.pavo": `impl work(n: int) -> int:
+    mut xs: List[float] = []
+    for i in range(4096):
+        invariant len(xs) == i
         xs.push(1.5)
-    }
-    for round in range(n * 100) invariant len(xs) == 4096 {
-        for i in range(len(xs)) invariant len(xs) == 4096 {
+    for round in range(n * 100):
+        invariant len(xs) == 4096
+        for i in range(len(xs)):
+            invariant len(xs) == 4096
             xs[i] = xs[i] * 0.5 + 1.0
-        }
-    }
-    return 0
-}`,
+    return 0`,
 	})
 	r, p, err := Perf(dir, "work", []string{"1000"}, nil)
 	if err != nil || p == nil {
 		t.Fatal(err, r)
 	}
-	if h := p.Lines[0]; h.Pos.Line != 8 || h.Share < 0.8 || h.Function != "work" || p.Samples < 100 {
+	if h := p.Lines[0]; h.Pos.Line != 10 || h.Share < 0.8 || h.Function != "work" || p.Samples < 100 {
 		t.Fatalf("%d samples, most at %+v", p.Samples, h)
 	}
 }
 
 func TestPrivateNames(t *testing.T) {
 	inner := map[string]string{
-		"own/own.spec": "private const N = 3\nprivate def f(n: int) -> int: return n + N\nprivate type T(n: int)\ndef g(n: int) -> int: return f(n)\n",
-		"own/own.impl": "private struct T { n: i64 }\nprivate fn h(t: T) -> i64 ensures result == t.n { return t.n }\nfn k(n: i64) -> i64 ensures result == n { return h(T(n)) }\n",
+		"own/spec.pavo": `const three = 3
+
+fn double(n: int) -> int:
+    return n + n
+
+type Total(n: int):
+    fn shown(self) -> int:
+        ensure result == self.n
+
+fn count(mut to: Total, n: int):
+    require 0 <= to.n < 1000 and 0 <= n < 1000
+    ensure to.n == old(to).n + n
+
+law doubled(n: int):
+    ensure double(n) == 2 * n
+
+private fn third(n: int) -> int:
+    return n // 3
+
+fn thirds(n: int) -> int:
+    require n >= 0
+    ensure result == third(n)
+`,
+		"own/own.pavo": `struct Total:
+    impl shown(self) -> int:
+        return self.n
+
+    fn hidden(self) -> int:
+        ensure result == self.n
+        return self.n
+
+impl count(mut to: Total, n: int):
+    to.n = to.hidden() + n
+
+proof doubled(n: int):
+    pass
+
+type Inner(n: int)
+
+const four = 4
+
+fn helper(n: int) -> int:
+    return n
+
+proof lemma(n: int):
+    ensure helper(n) == n
+    pass
+
+impl thirds(n: int) -> int:
+    return n // 3
+`,
 	}
 	for use, bad := range map[string]bool{
-		"fn a(n: i64) -> i64 ensures result == n { return own.k(n) }":  false,
-		"fn a(n: i64) -> i64 ensures own.g(1) == 4 { return 0 }":       false,
-		"fn a(n: i64) -> i64 ensures own.f(1) == 4 { return 0 }":       true,
-		"fn a(n: i64) -> i64 { return own.h(own.T(n)) }":               true,
-		"fn a(t: own.T) -> i64 { return 0 }":                           true,
-		"fn a() -> i64 { return own.N }":                               true,
-		"struct T { n: i64 }\nfn a(t: T) -> i64 { return own.k(t.n) }": false,
-		"proof fn a(n: int) ensures n + own.N == n + 3 { }":            true,
+		`fn a(mut to: own.Total) -> int:
+    require to.n == 1
+    ensure result == 4
+    own.count(mut to, own.three)
+    return to.shown()`: false,
+		`fn a() -> int:
+    ensure result == own.double(2)
+    proof:
+        own.doubled(2)
+    return 4`: false,
+		`fn a() -> int:
+    ensure result == 3
+    return own.thirds(9)`: false,
+		`fn a() -> int:
+    return own.third(9)`: true,
+		`fn a() -> int:
+    ensure result == own.third(9)
+    return 3`: true,
+		`fn a(to: own.Total) -> int:
+    return to.hidden()`: true,
+		`fn a() -> int:
+    return own.helper(1)`: true,
+		`fn a() -> int:
+    ensure own.helper(1) == 1
+    return 0`: true,
+		`fn a(t: own.Inner) -> int:
+    return 0`: true,
+		`fn a() -> int:
+    return own.four`: true,
+		`proof a(n: int):
+    ensure n + own.four == n + 4
+    pass`: true,
+		`fn a() -> int:
+    proof:
+        own.lemma(1)
+    return 0`: true,
 	} {
-		inner["a.impl"] = "use own\n" + use + "\n"
+		inner["a.pavo"] = "use own\n" + use + "\n"
 		r := check(t, inner)
 		if bad == r.OK || bad && r.Diagnostics[0].Code != "private" {
 			t.Errorf("%s: %v", use, r.Diagnostics)
@@ -796,7 +1088,9 @@ func TestPrivateNames(t *testing.T) {
 }
 
 func TestUnmetSpecIsRejected(t *testing.T) {
-	r := check(t, map[string]string{"a.spec": "law sum(x: int):\n check x + x == 2 * x\n"})
+	r := check(t, map[string]string{"spec.pavo": `law sum(x: int):
+    ensure x + x == 2 * x
+`})
 	if r.OK || r.Diagnostics[0].Code != "unimplemented-spec" {
 		t.Fatal("accepted")
 	}
@@ -813,16 +1107,19 @@ func TestMutants(t *testing.T) {
 	swaps := [][2]string{
 		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
-		{"return True", "return False"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
+		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/http") {
+	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)
+			if _, d := frontend.Load(&frontend.Package{Files: files}, std.Module); d != nil {
+				t.Fatal(d) // then the mutants would be refused for nothing
+			}
 			var mutants []map[string]string
 			var where []string
 			for name, src := range files {
-				if !strings.HasSuffix(name, ".impl") {
+				if !strings.HasSuffix(name, ".pavo") || filepath.Base(name) == "spec.pavo" {
 					continue
 				}
 				for _, s := range swaps {
@@ -907,77 +1204,82 @@ func TestMachineCodeAgreesWithInterpreter(t *testing.T) {
 		t.Skip("programs run on ARM64 only")
 	}
 	files := map[string]string{
-		"ops.spec": `
-spec ops(a: int, b: int) -> int:
+		"spec.pavo": `
+fn ops(a: int, b: int) -> int:
     require -1000 <= a <= 1000 and 0 <= b <= 1000
     return (a * b - a + b // 7 + b % 7) * (-1) if a < b and not (a == 3 or b == 5) else a - b
-spec even(n: int) -> bool:
+fn even(n: int) -> bool:
     require n >= 0
     return n % 2 == 0
-spec kept(n: int, step: int) -> xs: list[int]:
+fn kept(n: int, step: int) -> xs: List[int]:
     require 0 <= n <= 1000 and 0 <= step <= 1000
-    check len(xs) == 9 and all(xs[i] == (n * 1000 + step * i) * 3000 for i in range(9))
+    ensure len(xs) == 9 and all(xs[i] == (n * 1000 + step * i) * 3000 for i in range(9))
 `,
-		"ops.impl": `
-fn helper(a: i64, b: i64) -> i64
-    requires -1000 <= a <= 1000 and 0 <= b <= 1000
-    ensures result == a * b - a
-{ let size = a * b
-return size - a }
-fn ops(a: i64, b: i64) -> i64 implements ops {
-    if a < b and not (a == 3 or b == 5) {
-        let h = helper(a, b)
+		"ops.pavo": `
+fn helper(a: int, b: int) -> int:
+    require -1000 <= a <= 1000 and 0 <= b <= 1000
+    ensure result == a * b - a
+    size = a * b
+    return size - a
+impl ops(a: int, b: int) -> int:
+    if a < b and not (a == 3 or b == 5):
+        h = helper(a, b)
         return -(h + b // 7 + b % 7)
-    }
     return a - b
-}
-fn even(n: i64) -> bool implements even { return n % 2 == 0 }
-struct Mixed { a: u8, b: u32, c: u16, d: i64 }
-fn kept(n: i64, step: i64) -> [i64] implements kept {
-    let mut xs: [i64] = []
-    for i in range(9)
+impl even(n: int) -> bool:
+    return n % 2 == 0
+type Mixed(a: u8, b: u32, c: u16, d: int)
+impl kept(n: int, step: int) -> List[int]:
+    mut xs: List[int] = []
+    for i in range(9):
         invariant len(xs) == i and all(xs[k] == (n * 1000 + step * k) * 3000 for k in range(i))
         invariant all(0 <= x < 4294967296 for x in xs)
-    {
         assert 0 <= step * i <= 8000
         xs.push((n * 1000 + step * i) * 3000)
-    }
-    let nothing: [i64] = []
+    nothing: List[int] = []
     xs.reserve(20)
     xs.append(nothing)
-    let mut mixed: [Mixed] = []
-    let mut shorts: [u16] = []
-    let mut words: [u32] = []
-    for i in range(len(xs))
+    mut mixed: List[Mixed] = []
+    mut shorts: List[u16] = []
+    mut words: List[u32] = []
+    for i in range(len(xs)):
         invariant len(mixed) == i and len(shorts) == i and len(words) == i
         invariant all(mixed[k].a == xs[k] % 256 and mixed[k].b == xs[k] and mixed[k].c == xs[k] % 65536 and mixed[k].d == xs[k] for k in range(i))
         invariant all(shorts[k] == xs[k] % 65536 and words[k] == xs[k] for k in range(i))
-    {
         mixed.push(Mixed(xs[i] % 256, xs[i], xs[i] % 65536, xs[i]))
         shorts.push(xs[i] % 65536)
         words.push(xs[i])
-    }
-    let mut out: [i64] = []
-    for i in range(len(xs))
+    mut out: List[int] = []
+    for i in range(len(xs)):
         invariant len(out) == i and all(out[k] == xs[k] for k in range(i))
-    {
-        let m = mixed[i].clone()
-        let d = m.a + m.b + m.c - m.a - m.c
+        m = mixed[i].clone()
+        d = m.a + m.b + m.c - m.a - m.c
         out.push(d - shorts[i] + m.c + words[i] - m.d)
-    }
     return out
-}
 `}
-	files["floats.spec"] = "spec floats(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
-	files["floats.impl"] = floats
-	files["crews.spec"] = "spec crews(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
-	files["crews.impl"] = crews
-	files["mixed.spec"] = "spec mixed(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
-	files["mixed.impl"] = mixed
-	files["longs.spec"] = "spec longs(xs: list[int]) -> out: list[int]:\n check len(out) >= 0\n"
-	files["longs.impl"] = longs
-	files["above.spec"] = "spec above(n: int) -> int:\n require n >= 0\n return 0x8000000000000000 + n\n"
-	files["above.impl"] = "fn above(n: i64) -> u64 implements above { return 0x8000000000000000 + n }\n"
+	files["spec.pavo"] += `fn floats(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["floats.pavo"] = floats
+	files["spec.pavo"] += `fn crews(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["crews.pavo"] = crews
+	files["spec.pavo"] += `fn mixed(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["mixed.pavo"] = mixed
+	files["spec.pavo"] += `fn longs(xs: List[int]) -> out: List[int]:
+    ensure len(out) >= 0
+`
+	files["longs.pavo"] = longs
+	files["spec.pavo"] += `fn above(n: int) -> int:
+    require n >= 0
+    return 0x8000000000000000 + n
+`
+	files["above.pavo"] = `impl above(n: int) -> u64:
+    return 0x8000000000000000 + n
+`
 	sources := []map[string]string{files}
 	for _, p := range samples {
 		sources = append(sources, load(t, p))
@@ -1002,7 +1304,7 @@ fn kept(n: i64, step: i64) -> [i64] implements kept {
 			code, err := executable(prog, f, true, Host())
 			if errors.Is(err, nil) {
 				compare(t, r, prog, f, code)
-			} else if f.Name != "find" {
+			} else if f.Name != "find" && f.Name != "shape.area" { // these take records
 				t.Error(err)
 			}
 		}
@@ -1120,8 +1422,16 @@ func TestStackEndsCleanly(t *testing.T) {
 		t.Skip("programs run on ARM64 only")
 	}
 	dir := write(t, map[string]string{
-		"a.spec": "spec same(n: int) -> int:\n require n >= 0\n return n\n",
-		"a.impl": "fn same(n: i64) -> i64 implements same decreases n { if n == 0 { return 0 }\nlet m = same(n - 1)\nreturn m + 1 }",
+		"spec.pavo": `fn same(n: int) -> int:
+    require n >= 0
+    return n
+`,
+		"a.pavo": `impl same(n: int) -> int:
+    decreases n
+    if n == 0:
+        return 0
+    m = same(n - 1)
+    return m + 1`,
 	})
 	exe := filepath.Join(dir, "same")
 	if r, err := Build(dir, "same", exe, false, Host()); err != nil || !r.OK {

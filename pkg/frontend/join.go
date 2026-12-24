@@ -1,0 +1,476 @@
+package frontend
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+// stored ends the internal name of a struct that has other fields than the
+// type it stores. No program text can spell it, and no message shows it.
+const stored = core.Stored
+
+func isSpec(file string) bool { return path.Base(file) == specFile }
+
+func cutLast(name string) (before, after string, ok bool) {
+	i := strings.LastIndexByte(name, '.')
+	if i < 0 {
+		return name, "", false
+	}
+	return name[:i], name[i+1:], true
+}
+
+// join brings together what the files of a module say of one name: a type and
+// its struct, a fn and its impl, a law and its proof.
+func (m *module) join() {
+	m.joinTypes()
+	m.joinFns()
+	m.clear()
+}
+
+// clear requires that those who call a function of the module can name all that
+// they have to know: its types and what it requires.
+func (m *module) clear() {
+	need := func(of string, pos core.Pos, name string) {
+		if public, ok := m.open[name]; ok && !public {
+			core.Fail(pos, "private", "whoever uses %s has to know %s, so that cannot be private", of, name)
+		}
+	}
+	var types func(of string, pos core.Pos, t *core.Type)
+	types = func(of string, pos core.Pos, t *core.Type) {
+		if t == nil {
+			return
+		}
+		if t.Kind == core.Named {
+			need(of, pos, t.Name)
+		}
+		types(of, pos, t.Elem)
+		for _, a := range t.Args {
+			types(of, pos, a)
+		}
+	}
+	var names func(of string, e *core.Expr)
+	names = func(of string, e *core.Expr) {
+		if e == nil {
+			return
+		}
+		if e.Kind == core.Call {
+			need(of, e.Pos, e.Name)
+		}
+		for _, a := range e.Args {
+			names(of, a)
+		}
+		for _, a := range e.Arms {
+			names(of, a.Result)
+		}
+	}
+	check := func(of string, pos core.Pos, params []core.Param, result *core.Type, requires []*core.Expr) {
+		if !m.open[of] {
+			return
+		}
+		for _, q := range params {
+			types(of, pos, q.Type)
+		}
+		types(of, pos, result)
+		for _, e := range requires {
+			names(of, e)
+		}
+	}
+	for _, s := range m.specs {
+		check(s.Name, s.Pos, s.Params, s.Result.Type, s.Requires)
+	}
+	for _, f := range m.contracts {
+		check(f.Name, f.Pos, f.Params, f.Result, f.Requires)
+	}
+	for _, d := range m.logic {
+		for _, v := range d.Logic {
+			check(d.Name, d.Pos, v.Fields, nil, nil)
+		}
+		if d.alias != nil {
+			check(d.Name, d.Pos, nil, d.alias, nil)
+		}
+	}
+}
+
+// aliases tells "type A = B" that names another type from a type with one case.
+func (m *module) aliases() {
+	names := map[string]bool{}
+	for _, d := range slices.Concat(m.logic, m.machine) {
+		names[d.Name] = true
+	}
+	other := func(d *typeDecl, vs []core.Variant) bool {
+		if d.stores || d.Struct || len(vs) != 1 || len(vs[0].Fields) > 0 || !names[vs[0].Name] || vs[0].Name == d.Name {
+			return false
+		}
+		d.alias, d.Logic, d.Machine = &core.Type{Kind: core.Named, Name: vs[0].Name}, nil, nil
+		return true
+	}
+	for _, d := range m.logic {
+		other(d, d.Logic)
+	}
+	m.machine = slices.DeleteFunc(m.machine, func(d *typeDecl) bool {
+		if !other(d, d.Machine) {
+			return false
+		}
+		if !d.derived {
+			m.logic = append(m.logic, d)
+		}
+		return true
+	})
+}
+
+func (m *module) joinTypes() {
+	m.aliases()
+	types := map[string]*typeDecl{}
+	for _, d := range slices.Concat(m.logic, m.machine) {
+		if !d.stores {
+			types[d.Name] = d // the storage that follows from a type comes last
+		}
+	}
+	seen := map[string]bool{}
+	gone := map[*typeDecl]bool{}
+	for _, s := range m.machine {
+		if !s.stores {
+			continue
+		}
+		d := types[s.Name]
+		if d == nil {
+			core.Fail(s.Pos, "unknown-type", "struct %s says how a type is stored, but there is no type %s", s.Name, s.Name)
+		}
+		if seen[s.Name] {
+			core.Fail(s.Pos, "duplicate", "struct %s is declared twice", s.Name)
+		}
+		seen[s.Name] = true
+		switch {
+		case s.bare && d.alias == nil:
+			gone[s] = true
+			d.implements, d.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
+		case s.Model != nil:
+			m.apart(s)
+			if d.alias == nil && len(d.Always) > 0 {
+				core.Fail(d.Pos, "syntax", "%s has a struct with other fields, so the invariant belongs there", d.Name)
+			}
+			if d.derived {
+				gone[d] = true
+			}
+		case d.alias != nil:
+			core.Fail(s.Pos, "syntax", "struct %s needs a line self = ... that says which value it stands for", s.Name)
+		default:
+			gone[d] = true
+			s.implements, s.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
+			if !d.derived {
+				logic := *d
+				t := *d.TypeDecl
+				t.Machine, t.Always = nil, nil
+				for _, v := range d.Machine {
+					t.Logic = append(t.Logic, core.Variant{Name: v.Name, Fields: meanings(v.Fields)})
+				}
+				logic.TypeDecl = &t
+				m.logic = append(m.logic, &logic)
+			}
+		}
+	}
+	m.machine = slices.DeleteFunc(m.machine, func(d *typeDecl) bool { return gone[d] })
+}
+
+// apart gives a struct with fields of its own a name of its own, because
+// specifications take its type for something else.
+func (m *module) apart(s *typeDecl) {
+	old := s.Name
+	s.Name += stored
+	s.Machine[0].Name = s.Name
+	for i := range s.Machine[0].Fields {
+		s.Machine[0].Fields[i].Private = true
+	}
+	for _, f := range m.fns {
+		if f.Self != old || !f.stores {
+			continue
+		}
+		f.Self, f.Name = s.Name, s.Name+strings.TrimPrefix(f.Name, old)
+		if len(f.Params) > 0 && f.Params[0].Name == "self" {
+			t := *f.Params[0].Type
+			t.Name = s.Name
+			f.Params[0].Type = &t
+		}
+	}
+}
+
+func (m *module) joinFns() {
+	specs := map[string]*specDecl{}
+	for _, s := range m.specs {
+		if specs[s.Name] != nil {
+			core.Fail(s.Pos, "duplicate", "%s is declared twice", s.Name)
+		}
+		specs[s.Name] = s
+	}
+	fns := map[string]*fnDecl{}
+	for _, f := range m.fns {
+		if !f.carries && !f.Proof {
+			fns[f.Name] = f
+		}
+	}
+	contracts := map[string]*fnDecl{}
+	for _, f := range m.contracts {
+		if contracts[f.Name] != nil || specs[f.Name] != nil {
+			core.Fail(f.Pos, "duplicate", "%s is declared twice", f.Name)
+		}
+		contracts[f.Name] = f
+	}
+	done := map[string]*fnDecl{}
+	gone := map[*fnDecl]bool{}
+	for _, f := range m.fns {
+		s := specs[f.Name]
+		if f.Proof {
+			if s != nil && s.Law {
+				f.implements = &token{text: f.Name, pos: f.Pos}
+			}
+			continue
+		}
+		if !f.carries {
+			continue
+		}
+		of := fns[f.Name]
+		if of == nil && f.Self != "" {
+			of = fns[strings.Replace(f.Name, stored, "", 1)]
+		}
+		promise := contracts[strings.Replace(f.Name, stored, "", 1)]
+		switch {
+		case promise != nil:
+			f.carry(promise)
+		case s != nil && !s.Law:
+			f.implements = &token{text: f.Name, pos: f.Pos}
+		case of != nil && of.pure != nil:
+			f.Ensures = append([]*core.Expr{f.equals()}, f.Ensures...)
+		case f.Self != "" && m.promised(f):
+			// What an interface asks for says what it does.
+		default:
+			core.Fail(f.Pos, "unknown-spec", "impl %s carries out a fn of that name, and there is none", strings.ReplaceAll(f.Name, stored, ""))
+		}
+		if of != nil {
+			of.lazy = true
+			gone[of] = true
+			if !slices.EqualFunc(of.Params, f.Params, func(p, q core.Param) bool { return p.Name == q.Name }) {
+				core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out", f.Name)
+			}
+		}
+		// Several impls of one fn are for several types, and one may be for any.
+		if old := done[f.Name]; old != nil {
+			if len(old.params) == 0 && len(f.params) > 0 {
+				old.Name += "'"
+				done[f.Name] = f
+			} else if len(f.params) > 0 {
+				core.Fail(f.Pos, "duplicate", "there are two impls of %s", f.Name)
+			} else {
+				f.Name += "'"
+			}
+			continue
+		}
+		done[f.Name] = f
+	}
+	for _, f := range m.contracts {
+		if done[f.Name] == nil && done[strings.Replace(f.Name, ".", stored+".", 1)] == nil {
+			core.Fail(f.Pos, "unimplemented-spec", "nothing implements %s", f.Name)
+		}
+	}
+	for _, s := range m.specs {
+		s.plain = s.Returns != nil && done[s.Name] == nil
+	}
+	// The code of a fn that has an impl is never made; what it means stays.
+	for f := range gone {
+		if f.implements != nil {
+			continue
+		}
+		d := f.def()
+		d.Ghost = !f.spec
+		m.defs = append(m.defs, d)
+	}
+	m.fns = slices.DeleteFunc(m.fns, func(f *fnDecl) bool { return gone[f] })
+}
+
+// carry gives an impl the clauses of its promise.
+func (f *fnDecl) carry(of *fnDecl) {
+	if len(f.Requires) > 0 {
+		core.Fail(f.Requires[0].Pos, "weakened-spec", "%s implements a promise, so it cannot add a require", f.Name)
+	}
+	if len(f.params) != len(of.params) || !slices.EqualFunc(f.params, of.params, func(a, b typeParam) bool { return a.name == b.name }) ||
+		!slices.EqualFunc(f.Params, of.Params, func(a, b core.Param) bool {
+			return a.Name == b.Name && a.Ghost == b.Ghost && (a.Mode == core.MutRef) == (b.Mode == core.MutRef)
+		}) {
+		core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out, with the same names", strings.ReplaceAll(f.Name, stored, ""))
+	}
+	f.contract, f.Requires, f.Ensures = of, of.Requires, append(slices.Clone(of.Ensures), f.Ensures...)
+}
+
+// promised says whether an interface may ask for a method.
+func (m *module) promised(f *fnDecl) bool {
+	for _, d := range slices.Concat(m.machine, m.extended) {
+		if d.Name == f.Self && len(d.implements) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// storable leaves out the storage that follows from a type if there is none: a
+// value cannot contain itself, and one whose parts stand for something else
+// needs a struct that says for what.
+func (c *checker) storable(mods []*module) {
+	state := map[*typeEntry]int{} // 1 while it is looked at, 2 if it can be stored, 3 if not
+	var visit func(e *typeEntry) bool
+	var holds func(m *module, t *core.Type, apart bool) bool
+	// apart says that t is not part of the value itself, but behind a list.
+	holds = func(m *module, t *core.Type, apart bool) bool {
+		if t.Elem != nil {
+			return holds(m, t.Elem, true)
+		}
+		if t.Kind != core.Named || builtinTypes[t.Name] != nil {
+			return true
+		}
+		for _, a := range t.Args {
+			if !holds(m, a, true) {
+				return false
+			}
+		}
+		of, name := m, t.Name
+		if short, rest, ok := strings.Cut(t.Name, "."); ok && m.seen[short] != nil {
+			of, name = m.seen[short], rest
+		}
+		e := c.types[of.full(name)]
+		switch {
+		case e == nil:
+			return true // a type parameter, or a mistake that is reported later
+		case c.types[e.name+stored] != nil:
+			return false
+		case e.logic != nil && e.logic.alias != nil:
+			return holds(of, e.logic.alias, apart)
+		}
+		return apart && state[e] == 1 || visit(e)
+	}
+	visit = func(e *typeEntry) bool {
+		if state[e] != 0 {
+			return state[e] == 2
+		}
+		state[e] = 1
+		ok := e.machine != nil
+		if ok && e.machine.derived {
+			for _, v := range e.machine.Machine {
+				for _, f := range v.Fields {
+					ok = ok && holds(e.machine.mod, f.Type, false)
+				}
+			}
+		}
+		state[e] = 3
+		if ok {
+			state[e] = 2
+		}
+		return ok
+	}
+	for _, m := range mods {
+		for _, d := range m.machine {
+			if d.derived && !visit(c.types[m.full(d.Name)]) {
+				c.types[m.full(d.Name)].machine = nil
+				if len(d.implements)+len(d.Always) > 0 {
+					core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has a struct with other fields; so it needs a struct with fields of its own", d.Name)
+				}
+			}
+		}
+		m.machine = slices.DeleteFunc(m.machine, func(d *typeDecl) bool { return d.derived && c.types[m.full(d.Name)].machine == nil })
+	}
+}
+
+// stored says whether a function speaks of how values are stored, so that it is
+// for code that runs.
+func (f *fnDecl) stored() bool {
+	var is func(t *core.Type) bool
+	is = func(t *core.Type) bool {
+		return t != nil && (t.Kind == core.U64 || t.Narrow() > 0 || t.Elem != nil && t.Elem.Kind != core.U8 && is(t.Elem) || slices.ContainsFunc(t.Args, is))
+	}
+	return is(f.Result) || f.Result.Kind == core.Slice || slices.ContainsFunc(f.Params, func(q core.Param) bool { return is(q.Type) })
+}
+
+// definable finds the functions that promises and proofs can use because they
+// do no more than compute a value from others that they can use.
+func (c *checker) definable(mods []*module) {
+	is := map[*fnDecl]bool{}
+	for _, m := range mods {
+		for _, f := range m.fns {
+			is[f] = f.pure != nil && !f.carries && f.implements == nil && !f.Extern
+		}
+	}
+	means := func(m *module, name string) bool {
+		if of, rest, ok := strings.Cut(name, "."); ok && m.seen[of] != nil {
+			m, name = m.seen[of], rest
+		}
+		n := m.full(name)
+		f := c.fns[n]
+		return f == nil || c.defs[n] != nil || is[f]
+	}
+	var opaque map[string]bool // methods of some type that only code can call
+	var plain func(m *module, e *core.Expr) bool
+	plain = func(m *module, e *core.Expr) bool {
+		switch e.Kind {
+		case core.Spread:
+			return false
+		case core.Call:
+			// A struct with fields of its own is made by code only.
+			if _, made := c.variants[m.full(e.Name)+stored]; made || !means(m, e.Name) {
+				return false
+			}
+		case core.Method:
+			if of := e.Args[0]; builtins[e.Name] || opaque[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+				return false
+			}
+		}
+		return !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !plain(m, a) }) &&
+			!slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return a.Result != nil && !plain(m, a.Result) })
+	}
+	for again := true; again; {
+		again = false
+		opaque = map[string]bool{}
+		for _, m := range mods {
+			for _, f := range m.fns {
+				if f.Self != "" && !is[f] && !f.Proof && c.defs[m.full(f.Name)] == nil {
+					opaque[f.Name[strings.LastIndexByte(f.Name, '.')+1:]] = true
+				}
+			}
+		}
+		for _, m := range mods {
+			for _, d := range m.interfaces {
+				for _, f := range d.defs {
+					delete(opaque, f.Name)
+				}
+			}
+		}
+		for _, m := range mods {
+			for _, f := range m.fns {
+				if is[f] && !f.spec && !plain(m, f.pure) {
+					is[f], again = false, true
+				}
+			}
+		}
+	}
+	for _, m := range mods {
+		for _, f := range m.fns {
+			if !is[f] {
+				continue
+			}
+			d := f.def()
+			d.Ghost, d.Checks = !f.spec, where(d.requires, d.Checks, d.free)
+			d.lazy = !f.spec
+			// Its code is made when other code calls it, and then known by what
+			// it ensures, if it says so, or else by its whole value.
+			f.lazy = f.lazy || !f.stored() && (f.Self == "" || len(f.Ensures) == 0)
+			if len(f.Ensures) == 0 || f.spec {
+				f.Ensures = []*core.Expr{f.equals()}
+			}
+			n := m.full(f.Name)
+			if c.defs[n] != nil {
+				core.Fail(f.Pos, "duplicate", "%s is declared twice", f.Name)
+			}
+			c.defs[n] = d
+			m.defs = append(m.defs, d)
+		}
+	}
+}

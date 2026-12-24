@@ -1,0 +1,145 @@
+use std.strings
+
+impl isAbs(path: Bytes) -> bool:
+    return len(path) > 0 and path[0] == '/'
+
+impl bare(path: Bytes, n: int) -> int:
+    ensure 0 <= result <= n
+    mut i = n
+    while i > 0 and path[i - 1] == '/':
+        invariant 0 <= i <= n
+        invariant bare(path, i) == bare(path, n)
+        decreases i
+        i -= 1
+    return i
+
+impl lastPart(path: Bytes, n: int) -> int:
+    ensure 0 <= result <= n
+    mut i = n
+    while i > 0 and path[i - 1] != '/':
+        invariant 0 <= i <= n
+        invariant lastPart(path, i) == lastPart(path, n)
+        decreases i
+        i -= 1
+    return i
+
+impl base(path: Bytes) -> view Bytes:
+    if len(path) == 0:
+        return "."
+    n = bare(path, len(path))
+    if n == 0:
+        return "/"
+    at = lastPart(path, n)
+    return path[at:n]
+
+proof walkedSame(a: List[Bytes], b: List[Bytes], rooted: bool, flag: bool, n: int):
+    require a == b and rooted == flag
+    ensure walked(a, rooted, n) == walked(b, flag, n)
+    decreases n
+    if n > 0:
+        walkedSame(a, b, rooted, flag, n - 1)
+
+impl clean(path: Bytes) -> Bytes:
+    rooted = isAbs(path)
+    parts = strings.split(path, '/')
+    mut stack: List[view Bytes] = []
+    for i in range(len(parts)):
+        invariant stack == walked(parts, rooted, i)
+        part = parts[i]
+        if part == "" or part == ".":
+            pass
+        else:
+            if part != "..":
+                stack.push(part)
+            else:
+                if len(stack) > 0 and stack[len(stack) - 1] != "..":
+                    dropped = stack.pop()
+                else:
+                    if rooted:
+                        pass
+                    else:
+                        stack.push("..")
+    way = strings.join(stack, "/")
+    assert walked(parts, rooted, len(parts)) == walked(strings.split(path, '/'), isAbs(path), len(strings.split(path, '/'))):
+        walkedSame(parts, strings.split(path, '/'), rooted, isAbs(path), len(parts))
+    if rooted:
+        mut out: Bytes = []
+        out.reserve(len(way) + 1)
+        out.push('/')
+        out.append(way)
+        return out
+    if way == "":
+        return "."
+    return way
+
+impl join(a: Bytes, b: Bytes) -> Bytes:
+    if a == "" and b == "":
+        return ""
+    if a == "":
+        return clean(b)
+    if b == "":
+        return clean(a)
+    mut both: Bytes = []
+    both.reserve(len(a) + len(b) + 1)
+    both.append(a)
+    both.push('/')
+    both.append(b)
+    assert both == a + "/" + b
+    return clean(both)
+
+impl dir(path: Bytes) -> Bytes:
+    at = lastPart(path, len(path))
+    return clean(path[:at])
+
+impl dot(path: Bytes, n: int) -> int:
+    ensure result == -1 or 0 <= result < n
+    mut i = n
+    while i > 0 and path[i - 1] != '/':
+        invariant 0 <= i <= n
+        invariant dot(path, i) == dot(path, n)
+        decreases i
+        if path[i - 1] == '.':
+            return i - 1
+        i -= 1
+    return -1
+
+impl ext(path: Bytes) -> view Bytes:
+    at = dot(path, len(path))
+    if at == -1:
+        return ""
+    return path[at:]
+
+impl matches(pattern: Bytes, name: Bytes) -> bool:
+    n = len(name)
+    m = len(pattern)
+    mut nextRow: List[bool] = []
+    for j in range(n + 1):
+        invariant nextRow == [fits(pattern, name, m, n - t) for t in range(j)]
+        nextRow.push(j == 0)
+    mut i = m - 1
+    while i >= 0:
+        invariant -1 <= i < m
+        invariant nextRow == [fits(pattern, name, i + 1, n - t) for t in range(n + 1)]
+        decreases i + 1
+        mut row: List[bool] = []
+        for j in range(n + 1):
+            invariant row == [fits(pattern, name, i, n - t) for t in range(j)]
+            k = n - j
+            mut v = false
+            if pattern[i] == '*':
+                assert fits(pattern, name, i, k) == (fits(pattern, name, i + 1, k) or k < n and name[k] != '/' and fits(pattern, name, i, k + 1))
+                if nextRow[j]:
+                    v = true
+                else:
+                    if j > 0:
+                        if name[k] != '/' and row[j - 1]:
+                            v = true
+            else:
+                assert fits(pattern, name, i, k) == ((pattern[i] == name[k] or pattern[i] == '?' and name[k] != '/') and fits(pattern, name, i + 1, k + 1) if k < n else false)
+                if j > 0:
+                    if (pattern[i] == name[k] or pattern[i] == '?' and name[k] != '/') and nextRow[j - 1]:
+                        v = true
+            row.push(v)
+        nextRow = row
+        i -= 1
+    return nextRow[n]

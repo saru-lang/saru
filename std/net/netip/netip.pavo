@@ -1,0 +1,400 @@
+use std.encoding.hex
+use std.math.bits
+use std.strconv
+use std.strings
+
+impl isPart(s: Bytes) -> bool:
+    if len(s) < 1 or len(s) > 3:
+        return false
+    if not strconv.isNumber(s):
+        return false
+    if strconv.number(s) > 255:
+        return false
+    if s[0] == '0' and len(s) != 1:
+        return false
+    return true
+
+impl isFour(s: Bytes) -> bool:
+    parts = strings.split(s, '.')
+    if len(parts) != 4:
+        return false
+    for i in range(4):
+        invariant all(isPart(parts[k]) for k in range(i))
+        if not isPart(parts[i]):
+            return false
+    return true
+
+impl four(s: Bytes) -> Bytes:
+    parts = strings.split(s, '.')
+    mut out: Bytes = []
+    out.reserve(4)
+    for i in range(len(parts)):
+        invariant out == [strconv.number(parts[k]) for k in range(i)]
+        out.push(strconv.number(parts[i]))
+    return out
+
+impl isGroup(s: Bytes) -> bool:
+    if len(s) < 1 or len(s) > 4:
+        return false
+    for i in range(len(s)):
+        invariant all(hex.value(s[k]) >= 0 for k in range(i))
+        if hex.value(s[i]) < 0:
+            return false
+    return true
+
+impl group(s: Bytes) -> int:
+    ensure 0 <= result <= 0xffff
+    mut v = 0
+    for i in range(len(s)):
+        invariant v == hex.number(s, i)
+        invariant 0 <= v <= 0xffff
+        v = 16 * v + hex.value(s[i])
+    return v
+
+impl zeros(n: int) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(n)
+    for i in range(n):
+        invariant out == zeros(i)
+        out.push(0)
+    return out
+
+fn firstGap(s: Bytes, i: int) -> int:
+    decreases len(s) - i
+    if i + 1 >= len(s):
+        return -1
+    if s[i:i + 2] == "::":
+        return i
+    return firstGap(s, i + 1)
+
+proof firstGapRange(s: Bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure firstGap(s, i) == -1 or i <= firstGap(s, i) and firstGap(s, i) <= len(s) - 2
+    decreases len(s) - i
+    if i + 1 < len(s):
+        if s[i:i + 2] == "::":
+            pass
+        else:
+            firstGapRange(s, i + 1)
+
+proof firstGapIsPair(s: Bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure firstGap(s, i) == -1 or firstGap(s, i) + 1 < len(s) and s[firstGap(s, i):firstGap(s, i) + 2] == "::"
+    decreases len(s) - i
+    if i + 1 < len(s):
+        if s[i:i + 2] == "::":
+            pass
+        else:
+            firstGapIsPair(s, i + 1)
+
+proof firstGapAt(s: Bytes, i: int, j: int):
+    require 0 <= i <= j and j + 1 < len(s)
+    require s[j:j + 2] == "::"
+    ensure 0 <= firstGap(s, i) and firstGap(s, i) <= j
+    decreases j - i
+    if i == j:
+        pass
+    else:
+        if s[i:i + 2] == "::":
+            pass
+        else:
+            firstGapAt(s, i + 1, j)
+
+proof gapIsFirst(s: Bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure gap(s, n) == (firstGap(s, 0) if 0 <= firstGap(s, 0) and firstGap(s, 0) <= n - 2 else -1)
+    decreases n
+    firstGapRange(s, 0)
+    if n < 2:
+        pass
+    else:
+        gapIsFirst(s, n - 1)
+        f = firstGap(s, 0)
+        if f >= 0 and f <= n - 3:
+            pass
+        else:
+            if f >= 0 and f == n - 2:
+                firstGapIsPair(s, 0)
+            else:
+                if s[n - 2:n] == "::":
+                    firstGapAt(s, 0, n - 2)
+
+fn gapIn(s: Bytes) -> int:
+    ensure result == gap(s, len(s))
+    proof:
+        gapIsFirst(s, len(s))
+        firstGapRange(s, 0)
+    mut i = 0
+    while i + 1 < len(s):
+        invariant 0 <= i <= len(s)
+        invariant firstGap(s, 0) == firstGap(s, i)
+        decreases len(s) - i
+        if s[i:i + 2] == "::":
+            return i
+        i += 1
+    return -1
+
+impl side(s: Bytes) -> List[view Bytes]:
+    if len(s) == 0:
+        return []
+    return strings.split(s, ':')
+
+impl isSide(parts: List[view Bytes], ends: bool) -> bool:
+    for i in range(len(parts)):
+        invariant all(isGroup(parts[k]) or ends and k == len(parts) - 1 and isFour(parts[k]) for k in range(i))
+        if not isGroup(parts[i]) and not (ends and i == len(parts) - 1 and isFour(parts[i])):
+            return false
+    return true
+
+impl sideBytes(parts: List[view Bytes]) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(4 * len(parts))
+    for i in range(len(parts)):
+        invariant out == sideFirst(parts, i)
+        p = parts[i]
+        if isGroup(p):
+            g = group(p)
+            out.push(g // 256)
+            out.push(g % 256)
+        else:
+            out.append(four(p))
+    return out
+
+impl six(s: Bytes) -> Parsed:
+    at = gapIn(s)
+    if at < 0:
+        parts = strings.split(s, ':')
+        if isSide(parts, true):
+            b = sideBytes(parts)
+            if len(b) == 16:
+                return Address(b)
+        return Wrong
+    left = side(s[:at])
+    right = side(s[at + 2:])
+    if not isSide(left, false) or not isSide(right, true):
+        return Wrong
+    lb = sideBytes(left)
+    rb = sideBytes(right)
+    known = len(lb) + len(rb)
+    if known > 14:
+        return Wrong
+    z = zeros(16 - known)
+    mut out = lb
+    out.append(z)
+    out.append(rb)
+    return Address(out)
+
+impl parse(s: Bytes) -> Parsed:
+    if isFour(s):
+        return Address(four(s))
+    return six(s)
+
+impl hexText(n: int) -> Bytes:
+    decreases n
+    last = hex.digit(n % 16)
+    if n < 16:
+        return [last]
+    mut out = hexText(n // 16)
+    out.push(last)
+    return out
+
+impl groupAt(a: Bytes, i: int) -> int:
+    ensure 0 <= result <= 0xffff
+    return a[2 * i] * 256 + a[2 * i + 1]
+
+impl run(a: Bytes, i: int) -> int:
+    decreases 8 - i
+    if i >= 8 or groupAt(a, i) != 0:
+        return 0
+    return 1 + run(a, i + 1)
+
+impl longest(a: Bytes, n: int) -> int:
+    decreases n
+    if n <= 1:
+        return 0
+    before = longest(a, n - 1)
+    if run(a, n - 1) > run(a, before):
+        return n - 1
+    return before
+
+impl groupsText(a: Bytes, i: int, to: int) -> Bytes:
+    decreases to - i
+    if i >= to:
+        return ""
+    if i == to - 1:
+        return hexText(groupAt(a, i))
+    mut out = hexText(groupAt(a, i))
+    out.push(':')
+    out.append(groupsText(a, i + 1, to))
+    return out
+
+fn digits(n: int) -> Bytes:
+    require 0 <= n
+    ensure result == strconv.digits(n)
+    decreases n
+    if n < 10:
+        return ['0' + n]
+    mut out = digits(n // 10)
+    out.push('0' + n % 10)
+    return out
+
+impl fourText(a: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(16)
+    out.append(digits(a[0]))
+    out.push('.')
+    out.append(digits(a[1]))
+    out.push('.')
+    out.append(digits(a[2]))
+    out.push('.')
+    out.append(digits(a[3]))
+    return out
+
+impl sixText(a: Bytes) -> Bytes:
+    at = longest(a, 8)
+    n = run(a, at)
+    if n < 2:
+        return groupsText(a, 0, 8)
+    mut out = groupsText(a, 0, at)
+    out.append("::")
+    out.append(groupsText(a, at + n, 8))
+    return out
+
+impl format(a: Bytes) -> Bytes:
+    if len(a) == 4:
+        return fourText(a)
+    return sixText(a)
+
+impl bit(a: Bytes, i: int) -> int:
+    k = 7 - i % 8
+    return (a[i // 8] >> k) % 2
+
+impl within(a: Bytes, net: Bytes, length: int) -> bool:
+    if len(a) != len(net):
+        return false
+    for i in range(length):
+        invariant all(bit(a, k) == bit(net, k) for k in range(i))
+        if bit(a, i) != bit(net, i):
+            return false
+    return true
+
+proof splitFirstGe1(s: Bytes, by: int, n: int):
+    require n >= 0
+    ensure len(strings.splitFirst(s, by, n)) >= 1
+    decreases n
+    if n > 0:
+        splitFirstGe1(s, by, n - 1)
+
+proof splitLenGe1(s: Bytes, by: int):
+    ensure len(strings.split(s, by)) >= 1
+    splitFirstGe1(s, by, len(s))
+
+proof splitPrefix(s: Bytes, c: int, by: int, n: int):
+    require 0 <= n <= len(s)
+    ensure strings.splitFirst(s + [c], by, n) == strings.splitFirst(s, by, n)
+    decreases n
+    if n > 0:
+        splitPrefix(s, c, by, n - 1)
+
+proof appendChar(s: Bytes, c: int, by: int):
+    ensure len(strings.split(s, by)) >= 1
+    ensure c == by or strings.split(s + [c], by) == set(strings.split(s, by), len(strings.split(s, by)) - 1, strings.split(s, by)[len(strings.split(s, by)) - 1] + [c])
+    ensure c != by or strings.split(s + [c], by) == strings.split(s, by) + [""]
+    splitLenGe1(s, by)
+    splitPrefix(s, c, by, len(s))
+
+proof appendNoSep(s: Bytes, more: Bytes, by: int):
+    require all(c != by for c in more)
+    ensure len(strings.split(s, by)) >= 1
+    ensure strings.split(s + more, by) == set(strings.split(s, by), len(strings.split(s, by)) - 1, strings.split(s, by)[len(strings.split(s, by)) - 1] + more)
+    decreases len(more)
+    if len(more) > 0:
+        pre = more[:len(more) - 1]
+        c = more[len(more) - 1]
+        appendNoSep(s, pre, by)
+        appendChar(s + pre, c, by)
+        assert s + more == (s + pre) + [c]
+    else:
+        splitLenGe1(s, by)
+        assert s + more == s
+
+proof noSepSplit(more: Bytes, by: int):
+    require all(c != by for c in more)
+    ensure strings.split(more, by) == [more]
+    appendNoSep("", more, by)
+    assert "" + more == more
+
+proof splitFour(d0: Bytes, d1: Bytes, d2: Bytes, d3: Bytes):
+    require all(c != '.' for c in d0) and all(c != '.' for c in d1)
+    require all(c != '.' for c in d2) and all(c != '.' for c in d3)
+    ensure strings.split(d0 + "." + d1 + "." + d2 + "." + d3, '.') == [d0, d1, d2, d3]
+    s0 = d0
+    s1 = s0 + "."
+    s2 = s1 + d1
+    s3 = s2 + "."
+    s4 = s3 + d2
+    s5 = s4 + "."
+    noSepSplit(d0, '.')
+    assert strings.split(s0, '.') == [d0]
+    appendChar(s0, '.', '.')
+    assert strings.split(s1, '.') == [d0, ""]
+    appendNoSep(s1, d1, '.')
+    appendChar(s2, '.', '.')
+    assert strings.split(s3, '.') == [d0, d1, ""]
+    appendNoSep(s3, d2, '.')
+    b3 = strings.split(s3, '.')
+    assert b3 == [d0, d1, ""]
+    assert b3[2] == ""
+    assert len(b3) - 1 == 2
+    assert b3[2] + d2 == d2
+    assert set(b3, 2, d2) == [d0, d1, d2]
+    assert strings.split(s4, '.') == [d0, d1, d2]
+    appendChar(s4, '.', '.')
+    assert strings.split(s5, '.') == [d0, d1, d2, ""]
+    appendNoSep(s5, d3, '.')
+    b5 = strings.split(s5, '.')
+    assert len(b5) - 1 == 3
+
+proof digitsChars(n: int):
+    require 0 <= n
+    ensure all('0' <= c and c <= '9' for c in strconv.digits(n))
+    decreases n
+    if n < 10:
+        pass
+    else:
+        digitsChars(n // 10)
+
+proof digitsNumber(n: int):
+    require 0 <= n <= 255
+    ensure strconv.number(strconv.digits(n)) == n
+    decreases n
+    if n < 10:
+        pass
+    else:
+        q = n // 10
+        dq = strconv.digits(q)
+        last = '0' + n % 10
+        digitsNumber(q)
+        assert strconv.number(strconv.digits(n)) == strconv.numberFirst(dq + [last], len(dq) + 1)
+
+proof isPartDigit(n: int):
+    require 0 <= n <= 255
+    ensure isPart(strconv.digits(n))
+    digitsChars(n)
+    digitsNumber(n)
+
+proof fourComesBack(a: Bytes):
+    d0 = strconv.digits(a[0])
+    d1 = strconv.digits(a[1])
+    d2 = strconv.digits(a[2])
+    d3 = strconv.digits(a[3])
+    isPartDigit(a[0])
+    isPartDigit(a[1])
+    isPartDigit(a[2])
+    isPartDigit(a[3])
+    splitFour(d0, d1, d2, d3)
+    assert fourText(a) == d0 + "." + d1 + "." + d2 + "." + d3
+    digitsNumber(a[0])
+    digitsNumber(a[1])
+    digitsNumber(a[2])
+    digitsNumber(a[3])

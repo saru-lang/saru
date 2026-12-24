@@ -22,9 +22,11 @@ var loops = []struct {
 	want           func(s []byte) string
 }{
 	{"quote", "scan", `
-    let mut i = 0
-    while i < len(s) and s[i] != '"' and s[i] != '\\' and s[i] >= 32 decreases len(s) - i { i += 1 }
-    strconv.append_int(mut out, i)`, func(s []byte) string {
+    mut i = 0
+    while i < len(s) and s[i] != '"' and s[i] != '\\' and s[i] >= 32:
+        decreases len(s) - i
+        i += 1
+    strconv.appendInt(mut out, i)`, func(s []byte) string {
 		i := 0
 		for i < len(s) && s[i] != '"' && s[i] != '\\' && s[i] >= 32 {
 			i++
@@ -32,13 +34,13 @@ var loops = []struct {
 		return fmt.Sprint(i)
 	}},
 	{"letters", "scan", `
-    let mut i = 0
-    let mut n = 7
-    while i < len(s) and (s[i] >= 'a' and s[i] <= 'z' or s[i] >= 'A' and s[i] <= 'Z') decreases len(s) - i {
+    mut i = 0
+    mut n = 7
+    while i < len(s) and (s[i] >= 'a' and s[i] <= 'z' or s[i] >= 'A' and s[i] <= 'Z'):
+        decreases len(s) - i
         i += 1
         n += 3
-    }
-    strconv.append_int(mut out, i + n)`, func(s []byte) string {
+    strconv.appendInt(mut out, i + n)`, func(s []byte) string {
 		i := 0
 		for i < len(s) && (s[i] >= 'a' && s[i] <= 'z' || s[i] >= 'A' && s[i] <= 'Z') {
 			i++
@@ -46,20 +48,19 @@ var loops = []struct {
 		return fmt.Sprint(4*i + 7)
 	}},
 	{"find", "scan", `
-    let mut at = -1
-    for i in range(len(s)) {
-        if s[i] == ',' {
+    mut at = -1
+    for i in range(len(s)):
+        if s[i] == ',':
             at = i
             break
-        }
-    }
-    strconv.append_int(mut out, at + 1)`, func(s []byte) string { return fmt.Sprint(bytes.IndexByte(s, ',') + 1) }},
+    strconv.appendInt(mut out, at + 1)`, func(s []byte) string { return fmt.Sprint(bytes.IndexByte(s, ',') + 1) }},
 	{"run", "scan", `
-    if len(s) > 0 {
-        let mut k = 1
-        while k < len(s) and k < 255 and s[k] == s[0] decreases len(s) - k { k += 1 }
-        strconv.append_int(mut out, k)
-    }`, func(s []byte) string {
+    if len(s) > 0:
+        mut k = 1
+        while k < len(s) and k < 255 and s[k] == s[0]:
+            decreases len(s) - k
+            k += 1
+        strconv.appendInt(mut out, k)`, func(s []byte) string {
 		k := 1
 		for k < len(s) && k < 255 && s[k] == s[0] {
 			k++
@@ -70,10 +71,12 @@ var loops = []struct {
 		return fmt.Sprint(k)
 	}},
 	{"halves", "scan", `
-    let n = len(s) // 2
-    let mut i = 0
-    while i < n and s[i] != ',' and s[n + i] == s[i] decreases len(s) - i { i += 1 }
-    strconv.append_int(mut out, i)`, func(s []byte) string {
+    n = len(s) // 2
+    mut i = 0
+    while i < n and s[i] != ',' and s[n + i] == s[i]:
+        decreases len(s) - i
+        i += 1
+    strconv.appendInt(mut out, i)`, func(s []byte) string {
 		i, n := 0, len(s)/2
 		for i < n && s[i] != ',' && s[n+i] == s[i] {
 			i++
@@ -82,10 +85,12 @@ var loops = []struct {
 	}},
 	{"lower", "map", `
     out.push('>')
-    for i in range(len(s)) {
-        let c = s[i]
-        if c >= 'A' and c <= 'Z' { out.push(c + 32) } else { out.push(c) }
-    }`, func(s []byte) string {
+    for i in range(len(s)):
+        c = s[i]
+        if c >= 'A' and c <= 'Z':
+            out.push(c + 32)
+        else:
+            out.push(c)`, func(s []byte) string {
 		out := []byte(">")
 		for _, c := range s {
 			if c >= 'A' && c <= 'Z' {
@@ -96,8 +101,9 @@ var loops = []struct {
 		return string(out)
 	}},
 	{"mix", "map", `
-    let n = len(s) // 2
-    for i in range(n) { out.push((s[i] + s[n + i]) % 256) }
+    n = len(s) // 2
+    for i in range(n):
+        out.push((s[i] + s[n + i]) % 256)
     out.push('.')`, func(s []byte) string {
 		var out []byte
 		for i := range len(s) / 2 {
@@ -106,12 +112,13 @@ var loops = []struct {
 		return string(out) + "."
 	}},
 	{"fill", "fill", `
-    let mut i = 0
-    while i + 1 < len(s) decreases len(s) - i {
-        let v = s[i + 1]
-        for j in range(s[i]) { out.push(v) }
-        i += 2
-    }`, func(s []byte) string {
+    mut i = 0
+    while i + 1 < len(s):
+        decreases len(s) - i
+        v = s[i + 1]
+        for j in range(s[i]):
+            out.push(v)
+        i += 2`, func(s []byte) string {
 		var out []byte
 		for i := 0; i+1 < len(s); i += 2 {
 			out = append(out, bytes.Repeat(s[i+1:i+2], int(s[i]))...)
@@ -119,22 +126,23 @@ var loops = []struct {
 		return string(out)
 	}},
 	{"numbers", "fill", `
-    let mut ns: [i64] = []
-    for i in range(len(s)) { ns.push(1234567) }
-    let mut sum = 0
-    for i in range(len(ns)) { sum += ns[i] * (i + 1) }
-    strconv.append_int(mut out, sum)`, func(s []byte) string { return fmt.Sprint(1234567 * len(s) * (len(s) + 1) / 2) }},
+    mut ns: List[int] = []
+    for i in range(len(s)):
+        ns.push(1234567)
+    mut sum = 0
+    for i in range(len(ns)):
+        sum += ns[i] * (i + 1)
+    strconv.appendInt(mut out, sum)`, func(s []byte) string { return fmt.Sprint(1234567 * len(s) * (len(s) + 1) / 2) }},
 	{"sums", "fold", `
-    let mut a = 5
-    let mut b = 9
-    for i in range(len(s)) {
-        let x = s[i]
+    mut a = 5
+    mut b = 9
+    for i in range(len(s)):
+        x = s[i]
         a += x
         b += a
-    }
-    strconv.append_int(mut out, a)
+    strconv.appendInt(mut out, a)
     out.push(' ')
-    strconv.append_int(mut out, b)`, func(s []byte) string {
+    strconv.appendInt(mut out, b)`, func(s []byte) string {
 		a, b := 5, 9
 		for _, x := range s {
 			a += int(x)
@@ -143,19 +151,18 @@ var loops = []struct {
 		return fmt.Sprint(a, b)
 	}},
 	{"commas", "mask", `
-    let mut from = 0
-    let mut n = 0
-    for i in range(len(s)) {
-        if s[i] == ',' {
-            strconv.append_int(mut out, i - from)
+    mut from = 0
+    mut n = 0
+    for i in range(len(s)):
+        if s[i] == ',':
+            strconv.appendInt(mut out, i - from)
             out.push(' ')
             from = i + 1
             n += 1
-        } else {
-            if s[i] == 'c' { n += i }
-        }
-    }
-    strconv.append_int(mut out, n + from)`, func(s []byte) string {
+        else:
+            if s[i] == 'c':
+                n += i
+    strconv.appendInt(mut out, n + from)`, func(s []byte) string {
 		var out strings.Builder
 		from, n := 0, 0
 		for i, c := range s {
@@ -171,17 +178,16 @@ var loops = []struct {
 		return out.String()
 	}},
 	{"changes", "mask", `
-    let mut last = 0
-    let mut sum = 0
-    for i in range(1, len(s)) {
-        if s[i] != s[i - 1] {
-            if i == 40000 { break }
+    mut last = 0
+    mut sum = 0
+    for i in range(1, len(s)):
+        if s[i] != s[i - 1]:
+            if i == 40000:
+                break
             out.push(s[i - 1])
             sum += (i - last) * i
             last = i
-        }
-    }
-    strconv.append_int(mut out, sum + last)`, func(s []byte) string {
+    strconv.appendInt(mut out, sum + last)`, func(s []byte) string {
 		var out []byte
 		last, sum := 0, 0
 		for i := 1; i < len(s); i++ {
@@ -197,20 +203,20 @@ var loops = []struct {
 		return string(out) + fmt.Sprint(sum+last)
 	}},
 	{"number", "decimal", `
-    let mut i = 0
-    let mut left = len(s)
-    while i < len(s) and i < 100 decreases len(s) - i {
-        let end = i + 1 + s[i] % 18
-        if end <= len(s) {
-            let mut n = 0
-            for k in range(i, end) { n = n * 10 + (s[k] - '0') }
-            strconv.append_int(mut out, n)
+    mut i = 0
+    mut left = len(s)
+    while i < len(s) and i < 100:
+        decreases len(s) - i
+        end = i + 1 + s[i] % 18
+        if end <= len(s):
+            mut n = 0
+            for k in range(i, end):
+                n = n * 10 + (s[k] - '0')
+            strconv.appendInt(mut out, n)
             out.push(' ')
-        }
         i = end
         left = end
-    }
-    strconv.append_int(mut out, left)`, func(s []byte) string {
+    strconv.appendInt(mut out, left)`, func(s []byte) string {
 		var out strings.Builder
 		i, left := 0, len(s)
 		for i < len(s) && i < 100 {
@@ -228,11 +234,11 @@ var loops = []struct {
 		return out.String()
 	}},
 	{"count", "fold", `
-    let mut n = 0
-    for i in range(len(s)) {
-        if s[i] == ',' or s[i] > 200 { n += 1 }
-    }
-    strconv.append_int(mut out, n)`, func(s []byte) string {
+    mut n = 0
+    for i in range(len(s)):
+        if s[i] == ',' or s[i] > 200:
+            n += 1
+    strconv.appendInt(mut out, n)`, func(s []byte) string {
 		n := 0
 		for _, x := range s {
 			if x == ',' || x > 200 {
@@ -249,10 +255,10 @@ func TestWideLoops(t *testing.T) {
 	}
 	impl, spec := "use std.strconv\n", ""
 	for _, l := range loops {
-		impl += "fn " + l.name + "(s: bytes) -> bytes\n    implements " + l.name + "\n{\n    let mut out: bytes = []" + l.code + "\n    return out\n}\n"
-		spec += "spec " + l.name + "(s: bytes) -> bytes:\n    return s\n"
+		impl += "impl " + l.name + "(s: Bytes) -> Bytes:\n    mut out: Bytes = []" + l.code + "\n    return out\n"
+		spec += "fn " + l.name + "(s: Bytes) -> Bytes:\n    return s\n"
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.impl": impl, "loops.spec": spec}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.pavo": impl, "spec.pavo": spec}}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

@@ -30,21 +30,21 @@ type item struct {
 }
 
 var (
-	starts = regexp.MustCompile(`^(?:private )?(?:proof fn|fn|def|spec|law) ([\w.]+)`)
+	starts = regexp.MustCompile(`^(?:private )?(?:proof|fn|impl|law) ([\w.]+)`)
 	word   = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*(?:\.\w+)*|0x[0-9a-fA-F_]+|\d+|[^\s\w]`)
 	kept   = map[string]bool{}
 )
 
 func init() {
-	for _, w := range strings.Fields(`proof fn def spec law if else for in while return match and or not all any assert ghost let mut
-		requires ensures invariant decreases check require len range result old take view int bool bytes list i64 u8 u16 u32 u64 float`) {
+	for _, w := range strings.Fields(`proof fn impl law if elif else for in while return pass match case and or not all any sum assert mut take
+		require ensure invariant decreases len range result old view int bool Bytes List u8 u16 u32 u64 float`) {
 		kept[w] = true
 	}
 }
 
 func read(root string) (items []*item) {
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Ext(path) != ".spec" && filepath.Ext(path) != ".impl" {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".pavo" {
 			return err
 		}
 		text, err := os.ReadFile(path)
@@ -57,7 +57,7 @@ func read(root string) (items []*item) {
 				at = &item{name: fmt.Sprintf("%s:%d %s", path, i+1, m[1]), dir: filepath.Dir(path)}
 				items = append(items, at)
 				line = strings.Replace(line, m[1], "", 1)
-			} else if line != "" && !strings.ContainsAny(line[:1], " \t{}#") {
+			} else if line != "" && !strings.ContainsAny(line[:1], " #") {
 				at = nil
 			}
 			if at == nil || strings.HasPrefix(strings.TrimSpace(line), "#") || strings.TrimSpace(line) == "" {

@@ -40,7 +40,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 	g.skip = false
 	plain, told, early := g.env, map[string]*kernel.Env{}, g.early()
 	for _, f := range prog.Fns {
-		if !f.Instance && !f.Extern && !g.shown(f.Pos) {
+		if !f.Instance && !f.Extern && (f.Asked || !g.shown(f.Pos)) {
 			if g.env = plain; !early[f.Name] {
 				if told[f.Module] == nil {
 					told[f.Module] = g.told(f.Module)
@@ -127,7 +127,7 @@ func (g *gen) defs(ds []*core.Def) {
 		full.Defs[n] = x
 	}
 	for _, d := range ds {
-		g.name, g.count, g.skip = d.Name, 0, d.Instance || g.shown(d.Pos)
+		g.name, g.count, g.skip = d.Name, 0, d.Instance || !d.Asked && g.shown(d.Pos)
 		params := env{}
 		def := &kernel.Def{Name: d.Name, Sort: sortOf(d.Result)}
 		for _, p := range d.Params {
@@ -207,7 +207,7 @@ func (g *gen) defs(ds []*core.Def) {
 
 // lemma proves a fact about a def and then admits it.
 func (g *gen) lemma(d *core.Def, l *core.Lemma) {
-	if g.skip = false; !g.shown(d.Pos) {
+	if g.skip = false; d.Asked || !g.shown(d.Pos) {
 		g.function(l.Fn)
 	}
 	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice}

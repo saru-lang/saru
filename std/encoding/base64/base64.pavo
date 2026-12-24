@@ -1,0 +1,413 @@
+fn letterOf(n: int, a: Alphabet) -> int:
+    require 0 <= n and n < 64
+    ensure result == letter(n, a)
+    if n < 26:
+        return 'A' + n
+    if n < 52:
+        return 'a' + n - 26
+    if n < 62:
+        return '0' + n - 52
+    match a:
+        case Standard:
+            if n == 62:
+                return '+'
+            return '/'
+        case Web:
+            if n == 62:
+                return '-'
+            return '_'
+
+fn appendFour(mut out: Bytes, s: Bytes, a: Alphabet, padded: bool):
+    require 1 <= len(s) and len(s) <= 3
+    ensure out == old(out) + four(s, a, padded)
+    x = s[0]
+    mut y = 0
+    if len(s) > 1:
+        y = s[1]
+    mut z = 0
+    if len(s) > 2:
+        z = s[2]
+    c0 = letterOf(x // 4, a)
+    c1 = letterOf(x % 4 * 16 + y // 16, a)
+    c2 = letterOf(y % 16 * 4 + z // 64, a)
+    c3 = letterOf(z % 64, a)
+    if len(s) == 1:
+        assert four(s, a, padded) == [letter(x // 4, a), letter(x % 4 * 16 + y // 16, a)] + ("==" if padded else "")
+        out.push(c0)
+        out.push(c1)
+        if padded:
+            out.push('=')
+            out.push('=')
+        return
+    if len(s) == 2:
+        out.push(c0)
+        out.push(c1)
+        out.push(c2)
+        if padded:
+            out.push('=')
+        return
+    out.push(c0)
+    out.push(c1)
+    out.push(c2)
+    out.push(c3)
+
+impl encode(data: Bytes, a: Alphabet, padded: bool) -> Bytes:
+    whole = len(data) // 3
+    mut out: Bytes = []
+    out.reserve(whole * 4 + 4)
+    mut i = 0
+    while i < whole:
+        invariant 0 <= i <= whole
+        invariant out == threes(data, a, i)
+        decreases whole - i
+        appendFour(mut out, data[3 * i:3 * i + 3], a, true)
+        i += 1
+    if len(data) % 3 == 0:
+        return out
+    appendFour(mut out, data[3 * whole:], a, padded)
+    return out
+
+impl value(c: int, a: Alphabet) -> int:
+    ensure -1 <= result and result < 64
+    if 'A' <= c and c <= 'Z':
+        return c - 'A'
+    if 'a' <= c and c <= 'z':
+        return c - 'a' + 26
+    if '0' <= c and c <= '9':
+        return c - '0' + 52
+    match a:
+        case Standard:
+            if c == '+':
+                return 62
+            if c == '/':
+                return 63
+            return -1
+        case Web:
+            if c == '-':
+                return 62
+            if c == '_':
+                return 63
+            return -1
+
+impl bareLength(s: Bytes) -> int:
+    ensure 0 <= result and result <= len(s)
+    if len(s) % 4 != 0 or len(s) == 0 or s[len(s) - 1] != '=':
+        return len(s)
+    if s[len(s) - 2] == '=':
+        return len(s) - 2
+    return len(s) - 1
+
+impl bytesOf(s: Bytes, a: Alphabet) -> Bytes:
+    w = value(s[0], a)
+    x = value(s[1], a)
+    mut y = 0
+    if len(s) > 2:
+        y = value(s[2], a)
+    mut z = 0
+    if len(s) > 3:
+        z = value(s[3], a)
+    mut out: Bytes = []
+    out.reserve(3)
+    b0 = w * 4 + x // 16
+    out.push(b0)
+    if len(s) == 2:
+        return out
+    b1 = x % 16 * 16 + y // 4
+    out.push(b1)
+    if len(s) == 3:
+        return out
+    b2 = y % 4 * 64 + z
+    out.push(b2)
+    return out
+
+fn appendBytesOf(mut out: Bytes, s: Bytes, a: Alphabet):
+    require 2 <= len(s) and len(s) <= 4
+    require all(value(c, a) >= 0 for c in s)
+    ensure out == old(out) + bytesOf(s, a)
+    part = bytesOf(s, a)
+    out.append(part)
+
+fn endsWellOf(s: Bytes, a: Alphabet) -> bool:
+    require len(s) == 2 or len(s) == 3
+    require all(value(c, a) >= 0 for c in s)
+    ensure result == endsWell(s, a)
+    if len(s) == 2:
+        return value(s[1], a) % 16 == 0
+    return value(s[2], a) % 4 == 0
+
+impl decode(s: Bytes, a: Alphabet) -> Decoded:
+    bareLen = bareLength(s)
+    bare = s[:bareLen]
+    whole = len(bare) // 4
+    rest = bare[4 * whole:]
+    if len(rest) == 1:
+        return Bad
+    mut out: Bytes = []
+    out.reserve(whole * 3 + 3)
+    mut i = 0
+    while i < whole:
+        invariant 0 <= i <= whole
+        invariant out == fours(bare, a, i)
+        invariant all(value(c, a) >= 0 for c in bare[:4 * i])
+        decreases whole - i
+        chunk = bare[4 * i:4 * i + 4]
+        if value(chunk[0], a) < 0 or value(chunk[1], a) < 0 or value(chunk[2], a) < 0 or value(chunk[3], a) < 0:
+            return Bad
+        appendBytesOf(mut out, chunk, a)
+        i += 1
+    if len(rest) == 0:
+        return Good(out)
+    if not (value(rest[0], a) >= 0 and value(rest[1], a) >= 0 and value(rest[len(rest) - 1], a) >= 0):
+        return Bad
+    assert all(value(c, a) >= 0 for c in rest)
+    if not endsWellOf(rest, a):
+        return Bad
+    appendBytesOf(mut out, rest, a)
+    return Good(out)
+
+proof comesBack(data: Bytes, a: Alphabet, padded: bool):
+    e = encode(data, a, padded)
+    bare = bareForm(data, a)
+    whole = len(data) // 3
+    r = len(data) % 3
+    tail = data[3 * whole:]
+    bareLengthEncode(data, a, padded)
+    bareFormOk(data, a)
+    if r == 0:
+        pass
+    else:
+        if r == 1:
+            fourEndsWell1(tail, a)
+            bytesOfFour1(tail, a)
+        else:
+            fourEndsWell2(tail, a)
+            bytesOfFour2(tail, a)
+        specBare = e[:bareLength(e)]
+        assert len(specBare) // 4 == whole
+        assert 4 * (len(specBare) // 4) == 4 * whole
+        assert all(0 <= value(e[k], a) for k in range(bareLength(e))):
+            assert e[k] == e[:bareLength(e)][k]
+        decodeGoodRest(e, a)
+
+proof letterValue(n: int, a: Alphabet):
+    require 0 <= n and n < 64
+    ensure value(letter(n, a), a) == n
+    pass
+
+proof bytesOfFour3(s: Bytes, a: Alphabet):
+    require len(s) == 3
+    require 0 <= s[0] and s[0] < 256 and 0 <= s[1] and s[1] < 256 and 0 <= s[2] and s[2] < 256
+    ensure bytesOf(four(s, a, false), a) == s
+    x = s[0]
+    y = s[1]
+    z = s[2]
+    l0 = letter(x // 4, a)
+    l1 = letter(x % 4 * 16 + y // 16, a)
+    l2 = letter(y % 16 * 4 + z // 64, a)
+    l3 = letter(z % 64, a)
+    letterValue(x // 4, a)
+    letterValue(x % 4 * 16 + y // 16, a)
+    letterValue(y % 16 * 4 + z // 64, a)
+    letterValue(z % 64, a)
+    assert four(s, a, false) == [l0, l1, l2, l3]
+    assert value(l0, a) == x // 4
+    assert value(l1, a) == x % 4 * 16 + y // 16
+    assert value(l2, a) == y % 16 * 4 + z // 64
+    assert value(l3, a) == z % 64
+    assert 0 <= x and x < 256 and 0 <= y and y < 256 and 0 <= z and z < 256
+    assert (x % 4 * 16 + y // 16) // 16 == x % 4
+    assert (y % 16 * 4 + z // 64) // 4 == y % 16
+
+proof bytesOfFour2(s: Bytes, a: Alphabet):
+    require len(s) == 2
+    require 0 <= s[0] and s[0] < 256 and 0 <= s[1] and s[1] < 256
+    ensure bytesOf(four(s, a, false), a) == s
+    x = s[0]
+    y = s[1]
+    l0 = letter(x // 4, a)
+    l1 = letter(x % 4 * 16 + y // 16, a)
+    l2 = letter(y % 16 * 4, a)
+    letterValue(x // 4, a)
+    letterValue(x % 4 * 16 + y // 16, a)
+    letterValue(y % 16 * 4, a)
+    assert four(s, a, false) == [l0, l1, l2]
+    assert (x % 4 * 16 + y // 16) // 16 == x % 4
+    assert s == [x, y]
+
+proof bytesOfFour1(s: Bytes, a: Alphabet):
+    require len(s) == 1
+    require 0 <= s[0] and s[0] < 256
+    ensure bytesOf(four(s, a, false), a) == s
+    x = s[0]
+    l0 = letter(x // 4, a)
+    l1 = letter(x % 4 * 16, a)
+    letterValue(x // 4, a)
+    letterValue(x % 4 * 16, a)
+    assert four(s, a, false) == [l0, l1]
+
+proof fourGood3(s: Bytes, a: Alphabet):
+    require len(s) == 3
+    require 0 <= s[0] and s[0] < 256 and 0 <= s[1] and s[1] < 256 and 0 <= s[2] and s[2] < 256
+    ensure all(value(c, a) >= 0 for c in four(s, a, true))
+    x = s[0]
+    y = s[1]
+    z = s[2]
+    l0 = letter(x // 4, a)
+    l1 = letter(x % 4 * 16 + y // 16, a)
+    l2 = letter(y % 16 * 4 + z // 64, a)
+    l3 = letter(z % 64, a)
+    letterValue(x // 4, a)
+    letterValue(x % 4 * 16 + y // 16, a)
+    letterValue(y % 16 * 4 + z // 64, a)
+    letterValue(z % 64, a)
+    assert four(s, a, true) == [l0, l1, l2, l3]
+
+proof foursPrefix(prefix: Bytes, tail: Bytes, a: Alphabet, n: int):
+    require 0 <= n and 4 * n <= len(prefix)
+    ensure fours(prefix + tail, a, n) == fours(prefix, a, n)
+    decreases n
+    if n > 0:
+        foursPrefix(prefix, tail, a, n - 1)
+
+proof threesChunks(data: Bytes, a: Alphabet, n: int):
+    require 0 <= n and 3 * n <= len(data)
+    require all(0 <= b and b < 256 for b in data)
+    ensure len(threes(data, a, n)) == 4 * n
+    ensure fours(threes(data, a, n), a, n) == data[:3 * n]
+    ensure all(value(c, a) >= 0 for c in threes(data, a, n))
+    decreases n
+    if n == 0:
+        pass
+    else:
+        threesChunks(data, a, n - 1)
+        prev = threes(data, a, n - 1)
+        chunk = data[3 * n - 3:3 * n]
+        assert threes(data, a, n) == prev + four(chunk, a, true)
+        bytesOfFour3(chunk, a)
+        fourGood3(chunk, a)
+        assert fours(prev + four(chunk, a, true), a, n - 1) == fours(prev, a, n - 1):
+            foursPrefix(prev, four(chunk, a, true), a, n - 1)
+
+proof letterNotEq(n: int, a: Alphabet):
+    require 0 <= n and n < 64
+    ensure letter(n, a) != '='
+    pass
+
+proof fourGoodBare1(s: Bytes, a: Alphabet):
+    require len(s) == 1
+    require 0 <= s[0] and s[0] < 256
+    ensure all(value(c, a) >= 0 for c in four(s, a, false))
+    x = s[0]
+    l0 = letter(x // 4, a)
+    l1 = letter(x % 4 * 16, a)
+    letterValue(x // 4, a)
+    assert four(s, a, false) == [l0, l1]
+
+proof fourGoodBare2(s: Bytes, a: Alphabet):
+    require len(s) == 2
+    require 0 <= s[0] and s[0] < 256 and 0 <= s[1] and s[1] < 256
+    ensure all(value(c, a) >= 0 for c in four(s, a, false))
+    x = s[0]
+    y = s[1]
+    l0 = letter(x // 4, a)
+    l1 = letter(x % 4 * 16 + y // 16, a)
+    l2 = letter(y % 16 * 4, a)
+    letterValue(x // 4, a)
+    letterValue(x % 4 * 16 + y // 16, a)
+    letterValue(y % 16 * 4, a)
+    assert four(s, a, false) == [l0, l1, l2]
+
+proof fourEndsWell1(s: Bytes, a: Alphabet):
+    require len(s) == 1
+    require 0 <= s[0] and s[0] < 256
+    ensure endsWell(four(s, a, false), a)
+    x = s[0]
+    letterValue(x % 4 * 16, a)
+
+proof fourEndsWell2(s: Bytes, a: Alphabet):
+    require len(s) == 2
+    require 0 <= s[0] and s[0] < 256 and 0 <= s[1] and s[1] < 256
+    ensure endsWell(four(s, a, false), a)
+    y = s[1]
+    letterValue(y % 16 * 4, a)
+    assert (y % 16 * 4) % 4 == 0
+
+fn bareForm(data: Bytes, a: Alphabet) -> Bytes:
+    whole = len(data) // 3
+    if len(data) % 3 == 0:
+        return threes(data, a, whole)
+    return threes(data, a, whole) + four(data[3 * whole:], a, false)
+
+proof threesLastNotPad(data: Bytes, a: Alphabet, n: int):
+    require 1 <= n and 3 * n <= len(data)
+    require all(0 <= b and b < 256 for b in data)
+    ensure len(threes(data, a, n)) > 0 and threes(data, a, n)[len(threes(data, a, n)) - 1] != '='
+    threesChunks(data, a, n)
+
+proof divided(a: int, by: int, q: int, r: int):
+    require by > 0 and a == by * q + r and 0 <= r < by
+    ensure a // by == q and a % by == r
+    pass
+
+proof bareLengthEncode(data: Bytes, a: Alphabet, padded: bool):
+    require all(0 <= b and b < 256 for b in data)
+    ensure bareLength(encode(data, a, padded)) == len(bareForm(data, a))
+    ensure encode(data, a, padded)[:bareLength(encode(data, a, padded))] == bareForm(data, a)
+    whole = len(data) // 3
+    r = len(data) % 3
+    u = threes(data, a, whole)
+    threesChunks(data, a, whole)
+    if r == 0:
+        if whole == 0:
+            pass
+        else:
+            threesLastNotPad(data, a, whole)
+    else:
+        tail = data[3 * whole:]
+        t = four(tail, a, false)
+        if r == 2:
+            pass
+        assert encode(data, a, padded) == u + four(tail, a, padded)
+        assert bareForm(data, a) == u + t
+        if not padded:
+            pass
+        else:
+            if r == 1:
+                divided(4 * whole + 4, 4, whole + 1, 0)
+            else:
+                x = tail[0]
+                y = tail[1]
+                l2 = letter(y % 16 * 4, a)
+                letterNotEq(y % 16 * 4, a)
+                assert t == [letter(x // 4, a), letter(x % 4 * 16 + y // 16, a), l2]
+                assert four(tail, a, padded) == [letter(x // 4, a), letter(x % 4 * 16 + y // 16, a), l2, '=']
+                divided(4 * whole + 4, 4, whole + 1, 0)
+
+proof bareFormOk(data: Bytes, a: Alphabet):
+    require all(0 <= b and b < 256 for b in data)
+    ensure len(bareForm(data, a)) == 4 * (len(data) // 3) + (0 if len(data) % 3 == 0 else len(data) % 3 + 1)
+    ensure all(value(c, a) >= 0 for c in bareForm(data, a))
+    ensure fours(bareForm(data, a), a, len(data) // 3) == data[:3 * (len(data) // 3)]
+    ensure len(data) % 3 == 0 or bareForm(data, a)[4 * (len(data) // 3):] == four(data[3 * (len(data) // 3):], a, false)
+    whole = len(data) // 3
+    r = len(data) % 3
+    u = threes(data, a, whole)
+    threesChunks(data, a, whole)
+    if r == 0:
+        pass
+    else:
+        tail = data[3 * whole:]
+        t = four(tail, a, false)
+        if r == 1:
+            fourGoodBare1(tail, a)
+        else:
+            fourGoodBare2(tail, a)
+        foursPrefix(u, t, a, whole)
+
+proof decodeGoodRest(s: Bytes, a: Alphabet):
+    require all(value(c, a) >= 0 for c in s[:bareLength(s)])
+    require len(s[:bareLength(s)][4 * (len(s[:bareLength(s)]) // 4):]) != 1
+    require s[:bareLength(s)][4 * (len(s[:bareLength(s)]) // 4):] != ""
+    require endsWell(s[:bareLength(s)][4 * (len(s[:bareLength(s)]) // 4):], a)
+    ensure decode(s, a) == Good(fours(s[:bareLength(s)], a, len(s[:bareLength(s)]) // 4) + bytesOf(s[:bareLength(s)][4 * (len(s[:bareLength(s)]) // 4):], a))
+    pass

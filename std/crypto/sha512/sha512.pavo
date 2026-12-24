@@ -1,0 +1,254 @@
+use std.encoding.binary
+use std.internal.padding
+use std.math.bits
+
+# (a + b) % WORD is the same as adding the reduced parts and reducing again.
+proof sumMod(a: int, b: int):
+    require a >= 0 and b >= 0
+    ensure (a % wordRange + b % wordRange) % wordRange == (a + b) % wordRange
+    qa = a // wordRange
+    ra = a % wordRange
+    qb = b // wordRange
+    rb = b % wordRange
+    carry = (ra + rb) // wordRange
+    rr = (ra + rb) % wordRange
+    bits.divided(a + b, wordRange, qa + qb + carry, rr)
+
+proof addMod(a: int, b: int):
+    require a >= 0 and 0 <= b < wordRange
+    ensure (a % wordRange + b) % wordRange == (a + b) % wordRange
+    assert b % wordRange == b
+    sumMod(a, b)
+
+proof eitherEnds(a: int, b: int, ah: int, bh: int, al: int, bl: int):
+    require a // 2 == ah and a % 2 == al and b // 2 == bh and b % 2 == bl
+    ensure (a | b) == 2 * (ah | bh) + (1 if al == 1 or bl == 1 else 0)
+    bits.eitherStep(a, b)
+
+# (a | b) % 2^n only depends on the low n bits of a and b.
+proof eitherLow(a: int, b: int, n: int):
+    require 0 <= a and 0 <= b and n >= 0
+    ensure (a | b) % bits.two(n) == (a % bits.two(n)) | (b % bits.two(n))
+    decreases n
+    m = bits.two(n)
+    if n == 0:
+        pass
+    else:
+        h = bits.two(n - 1)
+        assert m == 2 * h and h >= 1
+        ah = a // 2
+        bh = b // 2
+        al = a % 2
+        bl = b % 2
+        eitherLow(ah, bh, n - 1)
+        bits.eitherStep(a, b)
+        e = ah | bh
+        l = 1 if al == 1 or bl == 1 else 0
+        q = e // h
+        r = e % h
+        bits.divided(a | b, m, q, 2 * r + l)
+        bits.divided(a, m, ah // h, 2 * (ah % h) + al)
+        bits.divided(b, m, bh // h, 2 * (bh % h) + bl)
+        eitherEnds(a % m, b % m, ah % h, bh % h, al, bl)
+
+proof eitherModWord(a: int, b: int):
+    require 0 <= a < wordRange and 0 <= b
+    ensure (a | b) % wordRange == a | (b % wordRange)
+    eitherLow(a, b, 64)
+    assert a % wordRange == a
+
+proof turnedEq(x: int, n: int):
+    require 0 <= x < wordRange and 1 <= n and n < 64
+    ensure (x >> n | (x << 64 - n) % wordRange) == turned(x, n)
+    eitherModWord(x >> n, x << 64 - n)
+
+fn keysTable() -> view List[u64]:
+    ensure result == keys()
+    return [
+        0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+        0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+        0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+        0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+        0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+        0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+        0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+        0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+        0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+        0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+        0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+        0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+        0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+        0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+        0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+        0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+        0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+        0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+        0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+        0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]
+
+impl turned(x: u64, n: int) -> u64:
+    ensure 0 <= result < wordRange
+    proof:
+        turnedEq(x, n)
+    return (x >> n) | ((x << (64 - n)) % wordRange)
+
+fn big0Fn(x: u64) -> u64:
+    require 0 <= x < wordRange
+    ensure result == big0(x)
+    ensure 0 <= result < wordRange
+    v = turned(x, 28) ^ turned(x, 34) ^ turned(x, 39)
+    return v
+
+fn big1Fn(x: u64) -> u64:
+    require 0 <= x < wordRange
+    ensure result == big1(x)
+    ensure 0 <= result < wordRange
+    v = turned(x, 14) ^ turned(x, 18) ^ turned(x, 41)
+    return v
+
+fn small0Fn(x: u64) -> u64:
+    require 0 <= x < wordRange
+    ensure result == small0(x)
+    ensure 0 <= result < wordRange
+    v = turned(x, 1) ^ turned(x, 8) ^ (x >> 7)
+    return v
+
+fn small1Fn(x: u64) -> u64:
+    require 0 <= x < wordRange
+    ensure result == small1(x)
+    ensure 0 <= result < wordRange
+    v = turned(x, 19) ^ turned(x, 61) ^ (x >> 6)
+    return v
+
+fn chooseFn(x: u64, y: u64, z: u64) -> u64:
+    require 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
+    ensure result == choose(x, y, z)
+    ensure 0 <= result < wordRange
+    v = (x & y) ^ ((0xffffffffffffffff - x) & z)
+    return v
+
+fn majorFn(x: u64, y: u64, z: u64) -> u64:
+    require 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
+    ensure result == major(x, y, z)
+    ensure 0 <= result < wordRange
+    v = (x & y) ^ (x & z) ^ (y & z)
+    return v
+
+struct State:
+    a: u64
+    b: u64
+    c: u64
+    d: u64
+    e: u64
+    f: u64
+    g: u64
+    h: u64
+
+fn oneBlock(mut w: view List[u64], keys: view List[u64], s: State, data: view Bytes, at: int) -> State:
+    require len(w) == 80 and len(keys) == 80 and keys == keys()
+    require all(0 <= keys[i] < wordRange for i in range(80))
+    require 0 <= at and at + 128 <= len(data)
+    require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
+    require 0 <= s.e < wordRange and 0 <= s.f < wordRange and 0 <= s.g < wordRange and 0 <= s.h < wordRange
+    ensure result == add(s, steps(s, schedule(data[at:at + 128], 80), 80))
+    ensure len(w) == 80
+    ensure 0 <= result.a < wordRange and 0 <= result.b < wordRange and 0 <= result.c < wordRange and 0 <= result.d < wordRange
+    ensure 0 <= result.e < wordRange and 0 <= result.f < wordRange and 0 <= result.g < wordRange and 0 <= result.h < wordRange
+    for k in range(16):
+        invariant w[:k] == schedule(data[at:at + 128], k)
+        v = binary.big64(data, at + 8 * k)
+        proof:
+            binary.bigSame(data[at:at + 128], 8 * k, data, at + 8 * k, 8)
+        w[k] = v
+    for k in range(16, 80):
+        invariant w[:k] == schedule(data[at:at + 128], k)
+        x = w[k - 2]
+        y = w[k - 7]
+        z = w[k - 15]
+        t = w[k - 16]
+        s1 = small1Fn(x)
+        s0 = small0Fn(z)
+        v = (s1 + y + s0 + t) % wordRange
+        w[k] = v
+    mut a = s.a
+    mut b = s.b
+    mut c = s.c
+    mut d = s.d
+    mut e = s.e
+    mut f = s.f
+    mut g = s.g
+    mut h = s.h
+    for k in range(80):
+        invariant State(a, b, c, d, e, f, g, h) == steps(s, schedule(data[at:at + 128], 80), k)
+        key = keys[k]
+        wk = w[k]
+        b1 = big1Fn(e)
+        ch = chooseFn(e, f, g)
+        b0 = big0Fn(a)
+        mj = majorFn(a, b, c)
+        x = (h + b1 + ch + key + wk) % wordRange
+        y = (b0 + mj) % wordRange
+        na = (x + y) % wordRange
+        ne = (d + x) % wordRange
+        proof:
+            sumMod(h + big1(e) + choose(e, f, g) + key + wk, big0(a) + major(a, b, c))
+            addMod(h + big1(e) + choose(e, f, g) + key + wk, d)
+        assert State(na, a, b, c, ne, e, f, g) == step(State(a, b, c, d, e, f, g, h), keys()[k], schedule(data[at:at + 128], 80)[k])
+        h = g
+        g = f
+        f = e
+        e = ne
+        d = c
+        c = b
+        b = a
+        a = na
+    return State((s.a + a) % wordRange, (s.b + b) % wordRange, (s.c + c) % wordRange, (s.d + d) % wordRange, (s.e + e) % wordRange, (s.f + f) % wordRange, (s.g + g) % wordRange, (s.h + h) % wordRange)
+
+fn digestState(init: State, data: Bytes) -> Bytes:
+    require 0 <= init.a < wordRange and 0 <= init.b < wordRange and 0 <= init.c < wordRange and 0 <= init.d < wordRange
+    require 0 <= init.e < wordRange and 0 <= init.f < wordRange and 0 <= init.g < wordRange and 0 <= init.h < wordRange
+    ensure result == digest(init, data)
+    keys = keysTable()
+    mut w: List[u64] = []
+    w.reserve(80)
+    for i in range(80):
+        invariant len(w) == i
+        w.push(0)
+    proof:
+        p = padding.padded(data, 128)
+    whole = len(data) // 128
+    mut st = init
+    for i in range(whole):
+        invariant len(w) == 80 and st == blocks(init, p, i)
+        assert p[128 * i:128 * (i + 1)] == data[128 * i:128 * i + 128]
+        st = oneBlock(mut w, keys, st, data, 128 * i)
+    rest = padding.rest(data, 128)
+    for i in range(len(rest) // 128):
+        invariant len(w) == 80 and st == blocks(init, p, whole + i)
+        st = oneBlock(mut w, keys, st, rest, 128 * i)
+    mut out: Bytes = []
+    out.reserve(64)
+    binary.putBig64(mut out, st.a)
+    binary.putBig64(mut out, st.b)
+    binary.putBig64(mut out, st.c)
+    binary.putBig64(mut out, st.d)
+    binary.putBig64(mut out, st.e)
+    binary.putBig64(mut out, st.f)
+    binary.putBig64(mut out, st.g)
+    binary.putBig64(mut out, st.h)
+    assert out == stateBytes(st)
+    return out
+
+impl sha512(data: Bytes) -> Bytes:
+    st = State(0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179)
+    return digestState(st, data)
+
+impl sha384(data: Bytes) -> Bytes:
+    st = State(0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+        0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4)
+    full = digestState(st, data)
+    mut out: Bytes = []
+    out.reserve(48)
+    out.append(full[:48])
+    return out

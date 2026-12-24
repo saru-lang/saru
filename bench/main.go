@@ -37,7 +37,7 @@ var tasks = []task{
 	{"shop", "examples/shop", "shop", requests},
 	{"json", "examples/json", "compact", records},
 	{"matrix", "examples/matrix", "product", matrices},
-	{"matrix-all", "examples/matrix", "product_by_all", matrices}, // on all processors
+	{"matrix-all", "examples/matrix", "productByAll", matrices}, // on all processors
 }
 
 var size int

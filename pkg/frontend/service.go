@@ -53,7 +53,7 @@ func (p *parser) service(pos core.Pos, word string) {
 }
 
 // serve writes what a service means: the state after a list of requests, which
-// laws may speak of as NAME_after, and what the interface asks of the struct.
+// laws may speak of as NAMEAfter, and what the interface asks of the struct.
 func (m *module) serve(s *service) {
 	from, _, ok := strings.Cut(s.of.text, ".")
 	if !ok {
@@ -65,13 +65,8 @@ func (m *module) serve(s *service) {
 			state = d.Result.Type
 		}
 	}
-	for _, d := range m.defs {
-		if d.Name == s.start && !d.Ghost {
-			state = d.Result
-		}
-	}
 	if state == nil {
-		core.Fail(s.pos, "unknown-name", "there is no def or spec named %s", s.start)
+		core.Fail(s.pos, "unknown-name", "there is no fn named %s", s.start)
 	}
 	in, out, answer, what := from+".Request", from+".Response", "answer", "r"
 	if s.word == "program" {
@@ -85,14 +80,15 @@ func (m *module) serve(s *service) {
 		}
 		return p
 	}
-	p := write(`NAME_after(log: list[IN]) -> bool:
-		decreases len(log)
-		if len(log) == 0: return START()
-		return ACT(NAME_after(log[:len(log) - 1]), log[len(log) - 1]).state`)
-	after := p.def(s.pos, false)
-	p.defBody(after)
+	p := write(`fn NAMEAfter(log: List[IN]) -> bool:
+    decreases len(log)
+    if len(log) == 0:
+        return START()
+    return ACT(NAMEAfter(log[:len(log) - 1]), log[len(log) - 1]).state`)
+	after := p.function().def()
 	after.Result = state
 	m.defs = append(m.defs, after)
+	m.open[after.Name] = true
 
 	for _, d := range m.machine {
 		for i, n := range d.implements {
@@ -115,24 +111,31 @@ func (m *module) serve(s *service) {
 	names = strings.NewReplacer("NAME", s.name, "LOOK", s.look, "ACT", s.act, "SELF", name, "IN", in, "OUT", out, "ANSWER", answer, "WHAT", what)
 	shown := ""
 	if s.look != "" {
-		shown = "shown(self, WHAT: IN) -> OUT: return LOOK(model(self), WHAT)"
+		shown = `
+fn shown(self, WHAT: IN) -> OUT:
+    return LOOK(self, WHAT)`
 	}
 	p = write(`
-		after(self, log: list[IN]) -> bool: return model(self) == NAME_after(log)
-		` + shown + `
-		answers(self, WHAT: IN) -> OUT: return ACT(model(self), WHAT).ANSWER
-		follows(self, was: SELF, WHAT: IN) -> bool: return model(self) == ACT(model(was), WHAT).state
-		proof fn goes_on(self, was: SELF, log: list[IN], WHAT: IN) { }`)
+fn after(self, log: List[IN]) -> bool:
+    return self == NAMEAfter(log)
+fn answers(self, WHAT: IN) -> OUT:
+    return ACT(self, WHAT).ANSWER
+fn follows(self, was: Self, WHAT: IN) -> bool:
+    return self == ACT(was, WHAT).state` + shown + `
+proof goesOn(self, was: Self, log: List[IN], WHAT: IN):
+    pass`)
 	p.inside(name, nil, func() {
-		for !p.is("proof") {
-			d := p.def(s.pos, true)
-			p.defBody(d)
-			d.Name = name + "." + d.Name
+		for p.peek().kind != 'e' {
+			f := p.function()
+			f.Self, f.Name = name, name+"."+f.Name
+			if f.Proof {
+				m.fns = append(m.fns, f)
+				continue
+			}
+			d := f.def()
+			d.Ghost = true
 			m.defs = append(m.defs, d)
 		}
-		f := p.fn()
-		f.Self, f.Name = name, name+"."+f.Name
-		m.fns = append(m.fns, f)
 	})
 }
 

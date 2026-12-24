@@ -4,8 +4,8 @@ package arm64
 // they open and for time. How they get their arguments is told in system.go.
 
 func init() {
-	// open_to(path, how, mode): 0 reads, 1 writes anew and 2 adds to the end.
-	system["syscall.open_to"] = func(c *compiler) {
+	// openTo(path, how, mode): 0 reads, 1 writes anew and 2 adds to the end.
+	system["syscall.openTo"] = func(c *compiler) {
 		read, write, add := uint64(0x01000000), uint64(0x01000601), uint64(0x01000209)
 		if c.linux {
 			read, write, add = 0x80000, 0x80241, 0x80441
@@ -29,7 +29,7 @@ func init() {
 		}
 		c.asks(sysOpen)
 	}
-	system["syscall.read_at"] = func(c *compiler) {
+	system["syscall.readAt"] = func(c *compiler) {
 		c.mov(9, 4)
 		c.fill(func() {
 			c.mov(3, 9)
@@ -45,7 +45,7 @@ func init() {
 			c.addi(sp, sp, 16)
 		})
 	}
-	system["syscall.entry_kind"] = func(c *compiler) {
+	system["syscall.entryKind"] = func(c *compiler) {
 		if c.linux {
 			c.load(0, 18)
 		} else {
@@ -100,7 +100,7 @@ func init() {
 		}
 		c.asks(sysRemove)
 	}
-	system["syscall.remove_directory"] = func(c *compiler) {
+	system["syscall.removeDirectory"] = func(c *compiler) {
 		if c.linux {
 			c.mov(1, 0)
 			c.load(0, here)
@@ -108,7 +108,7 @@ func init() {
 		}
 		c.asks(sysRemoveDirectory)
 	}
-	system["syscall.make_directory"] = func(c *compiler) {
+	system["syscall.makeDirectory"] = func(c *compiler) {
 		if c.linux {
 			c.mov(1, 0)
 			c.load(0, here)

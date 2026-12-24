@@ -1,0 +1,226 @@
+use std.map
+
+proof takingBackUndoesSelling(shelves: Shelves, items: List[Item]):
+    pass
+
+proof notWanted(items: List[Item], id: int, n: int):
+    decreases n
+    if n > 0:
+        notWanted(items, id, n - 1)
+
+proof neverOversold(shelves: Shelves, items: List[Item]):
+    assert all(0 <= left(sell(shelves, items)[k].value) for k in range(len(shelves))):
+        map.found(shelves, k)
+        assert product(shelves, shelves[k].key) == shelves[k].value
+        if all(i.product != shelves[k].key for i in items):
+            notWanted(items, shelves[k].key, len(items))
+struct Item:
+    product: u32
+    count: u32
+
+proof wantedSmall(items: List[Item], id: int, n: int):
+    decreases n
+    if n > 0:
+        wantedSmall(items, id, n - 1)
+
+fn allKnown(shelves: map.Map[int, Product], items: List[Item]) -> bool:
+    ensure result == known(shelves, items)
+    for i in range(len(items)):
+        invariant all(map.has(shelves, items[k].product) for k in range(i))
+        if shelves.find(items[i].product) < 0:
+            return false
+    return true
+
+proof productSmall(a: int, b: int):
+    require 0 <= a <= limit and 0 <= b <= limit
+    ensure 0 <= a * b <= 1000000000000
+    pass
+
+proof oneMoreCost(shelves: Shelves, items: List[Item], n: int):
+    require 0 <= n < len(items)
+    ensure cost(shelves, items[:n + 1]) == cost(shelves, items[:n]) + product(shelves, items[n].product).price * items[n].count
+    pass
+
+proof oneMoreWanted(items: List[Item], id: int, n: int):
+    require 0 <= n < len(items)
+    ensure wanted(items[:n + 1], id) == wanted(items[:n], id) + (items[n].count if items[n].product == id else 0)
+    pass
+
+proof nothingSold(shelves: Shelves, items: List[Item]):
+    ensure sell(shelves, items[:0]) == shelves
+    assert all(sell(shelves, items[:0])[k] == shelves[k] for k in range(len(shelves))):
+        noneWanted(items, shelves[k].key)
+
+proof nothingBack(shelves: Shelves, items: List[Item]):
+    ensure takeBack(shelves, items[:0]) == shelves
+    assert all(takeBack(shelves, items[:0])[k] == shelves[k] for k in range(len(shelves))):
+        noneWanted(items, shelves[k].key)
+
+proof noneWanted(items: List[Item], id: int):
+    ensure wanted(items[:0], id) == 0
+    pass
+
+proof oneMoreSold(shelves: Shelves, items: List[Item], n: int, at: int):
+    require map.unique(shelves) and 0 <= n < len(items) and 0 <= at < len(shelves)
+    require shelves[at].key == items[n].product
+    ensure sell(shelves, items[:n + 1]) == set(sell(shelves, items[:n]), at, moreSold(sell(shelves, items[:n])[at], items[n].count))
+    assert all(sell(shelves, items[:n + 1])[k] == (moreSold(sell(shelves, items[:n])[k], items[n].count) if k == at else sell(shelves, items[:n])[k]) for k in range(len(shelves))):
+        oneMoreWanted(items, shelves[k].key, n)
+        map.found(shelves, k)
+        map.found(shelves, at)
+
+proof oneMoreBack(shelves: Shelves, items: List[Item], n: int, at: int):
+    require map.unique(shelves) and 0 <= n < len(items) and 0 <= at < len(shelves)
+    require shelves[at].key == items[n].product
+    ensure takeBack(shelves, items[:n + 1]) == set(takeBack(shelves, items[:n]), at, moreSold(takeBack(shelves, items[:n])[at], -items[n].count))
+    assert all(takeBack(shelves, items[:n + 1])[k] == (moreSold(takeBack(shelves, items[:n])[k], -items[n].count) if k == at else takeBack(shelves, items[:n])[k]) for k in range(len(shelves))):
+        oneMoreWanted(items, shelves[k].key, n)
+        map.found(shelves, k)
+        map.found(shelves, at)
+
+fn moreSold(e: map.Entry[int, Product], count: int) -> map.Entry[int, Product]:
+    return e.with(value = e.value.with(sold = e.value.sold + count))
+
+impl takeBackItems(mut shelves: map.Map[int, Product], items: List[Item]):
+    proof:
+        before = shelves
+        nothingBack(before, items)
+    for i in range(len(items)):
+        invariant shelves == takeBack(before, items[:i])
+        proof:
+            map.findByKeys(before, shelves, items[i].product, len(before))
+        at = shelves.find(items[i].product)
+        p = shelves.entries()[at].value.clone()
+        proof:
+            wantedSmall(items, items[i].product, i)
+            oneMoreBack(before, items, i, at)
+        shelves.setValue(at, Product(p.price, p.supplied, p.sold - items[i].count))
+        assert shelves[at] == moreSold(takeBack(before, items[:i])[at], -items[i].count)
+    assert items[:len(items)] == items
+
+proof costPositive(shelves: Shelves, items: List[Item], n: int):
+    decreases n
+    if n > 0:
+        costPositive(shelves, items, n - 1)
+        oneMoreCost(shelves, items, n - 1)
+        productSmall(product(shelves, items[n - 1].product).price, items[n - 1].count)
+
+proof stillKnown(a: Shelves, b: Shelves, items: List[Item]):
+    assert all(map.has(b, items[i].product) for i in range(len(items))):
+        assert map.has(a, items[i].product)
+        map.findByKeys(a, b, items[i].product, len(a))
+
+proof inOrderAfterSelling(shelves: Shelves, items: List[Item]):
+    after = sell(shelves, items)
+    assert sameProducts(shelves, after)
+    map.uniqueByKeys(shelves, after)
+    neverOversold(shelves, items)
+    assert all(0 <= after[k].value.sold <= after[k].value.supplied <= limit for k in range(len(after))):
+        wantedSmall(items, shelves[k].key, len(items))
+        assert 0 <= left(after[k].value)
+
+proof inOrderAfterReturn(shelves: Shelves, items: List[Item]):
+    after = takeBack(shelves, items)
+    assert sameProducts(shelves, after)
+    map.uniqueByKeys(shelves, after)
+    assert all(0 <= after[k].value.sold <= after[k].value.supplied <= limit for k in range(len(after))):
+        wantedSmall(items, shelves[k].key, len(items))
+
+proof knownWithMore(shelves: Shelves, e: map.Entry[int, Product], items: List[Item]):
+    assert all(map.has(shelves + [e], items[i].product) for i in range(len(items))):
+        assert map.has(shelves, items[i].product)
+        map.hasWithMore(shelves, e, items[i].product)
+
+# Whether each product so far asked for is there often enough.
+fn enough(shelves: Shelves, items: List[Item], n: int) -> bool:
+    return all(wanted(items[:n], items[k].product) <= left(product(shelves, items[k].product)) for k in range(n))
+
+proof wantedGrows(items: List[Item], id: int, n: int, m: int):
+    require small(items) and 0 <= n <= m <= len(items)
+    ensure wanted(items[:n], id) <= wanted(items[:m], id)
+    decreases m
+    if n < m:
+        wantedGrows(items, id, n, m - 1)
+        oneMoreWanted(items, id, m - 1)
+
+proof notEnough(shelves: Shelves, items: List[Item], n: int):
+    require small(items) and 0 <= n < len(items)
+    require wanted(items[:n], items[n].product) + items[n].count > left(product(shelves, items[n].product))
+    ensure not available(shelves, items)
+    oneMoreWanted(items, items[n].product, n)
+    wantedGrows(items, items[n].product, n + 1, len(items))
+    assert items[:len(items)] == items
+    assert wanted(items, items[n].product) > left(product(shelves, items[n].product))
+
+proof enoughWith(shelves: Shelves, items: List[Item], n: int):
+    require small(items) and 0 <= n < len(items) and enough(shelves, items, n)
+    require wanted(items[:n], items[n].product) + items[n].count <= left(product(shelves, items[n].product))
+    ensure enough(shelves, items, n + 1)
+    assert all(wanted(items[:n + 1], items[k].product) <= left(product(shelves, items[k].product)) for k in range(n + 1)):
+        oneMoreWanted(items, items[k].product, n)
+
+proof knownWith(shelves: Shelves, items: List[Item], n: int):
+    require 0 <= n < len(items) and known(shelves, items[:n]) and map.has(shelves, items[n].product)
+    ensure known(shelves, items[:n + 1])
+    assert all(map.has(shelves, items[:n + 1][k].product) for k in range(n + 1)):
+        assert k == n or items[:n][k] == items[k]
+
+proof unknownAt(shelves: Shelves, items: List[Item], n: int):
+    require 0 <= n < len(items) and not map.has(shelves, items[n].product)
+    ensure not known(shelves, items)
+    pass
+
+# The fields of the entry for a product after some items are sold.
+proof soldSoFar(shelves: Shelves, items: List[Item], id: int, at: int):
+    require map.unique(shelves) and at == map.find(shelves, id, len(shelves)) and at >= 0
+    ensure map.find(sell(shelves, items), id, len(shelves)) == at and at < len(shelves)
+    ensure sell(shelves, items)[at].value == product(shelves, id).with(sold = product(shelves, id).sold + wanted(items, id))
+    map.findByKeys(shelves, sell(shelves, items), id, len(shelves))
+
+impl sellItems(mut shelves: map.Map[int, Product], items: List[Item]) -> int:
+    proof:
+        before = shelves
+        nothingSold(before, items)
+    mut n = 0
+    for i in range(len(items)):
+        invariant shelves == sell(before, items[:i]) and known(before, items[:i]) and enough(before, items, i)
+        invariant n == cost(before, items[:i]) and 0 <= n <= i * 1000000000000
+        assert available(before, items[:i])
+        proof:
+            canGiveBack(before, items[:i])
+            map.findByKeys(before, shelves, items[i].product, len(before))
+        at = shelves.find(items[i].product)
+        count = items[i].count
+        if at < 0:
+            proof:
+                unknownAt(before, items, i)
+            takeBackItems(mut shelves, items[:i])
+            return -1
+        proof:
+            soldSoFar(before, items[:i], items[i].product, at)
+        p = shelves.entries()[at].value.clone()
+        assert 0 <= p.price <= limit and 0 <= p.sold <= p.supplied <= limit
+        if count > p.supplied - p.sold:
+            proof:
+                notEnough(before, items, i)
+            takeBackItems(mut shelves, items[:i])
+            if not allKnown(shelves, items):
+                return -1
+            return -2
+        proof:
+            wantedSmall(items, items[i].product, i)
+            enoughWith(before, items, i)
+            knownWith(before, items, i)
+            oneMoreSold(before, items, i, at)
+            productSmall(p.price, count)
+            oneMoreCost(before, items, i)
+        shelves.setValue(at, Product(p.price, p.supplied, p.sold + count))
+        assert shelves[at] == moreSold(sell(before, items[:i])[at], count)
+        n += p.price * count
+    assert items[:len(items)] == items
+    return n
+
+proof canGiveBack(before: Shelves, items: List[Item]):
+    inOrderAfterSelling(before, items)
+    stillKnown(before, sell(before, items), items)
+    takingBackUndoesSelling(before, items)

@@ -1,0 +1,149 @@
+use std.net
+use std.net.http
+use std.net.url
+use std.os
+use std.strconv
+
+impl call(u: url.Url) -> http.Call:
+    mut host = u.host.clone()
+    if u.port >= 0:
+        host.push(':')
+        strconv.appendInt(mut host, u.port)
+    mut target = u.path.clone()
+    if len(u.query) > 0:
+        target.push('?')
+        target.append(u.query)
+    mut headers: List[http.Header] = []
+    headers.push(http.Header("User-Agent".own(), "attest".own()))
+    return http.Call("GET".own(), host, target, headers, "".own())
+
+impl port(u: url.Url, usual: int) -> int:
+    if u.port >= 0:
+        return u.port
+    return usual
+
+# What an address is written with can stand in a call.
+proof isCallable(address: Bytes, u: url.Url):
+    require url.parse(address) == url.Good(u)
+    ensure http.isSound(call(u))
+    url.partsAreClean(address, u)
+    callIsSound(u)
+
+proof callIsSound(u: url.Url):
+    require len(u.host) > 0 and url.isClean(u.host) and len(u.path) > 0 and url.isClean(u.path) and url.isClean(u.query)
+    ensure http.isSound(call(u))
+    port = ":" + strconv.intText(u.port) if u.port >= 0 else ""
+    query = "?" + u.query if u.query != "" else ""
+    digitsAreClean(u.port)
+    joinedIsClean(":", strconv.digits(u.port))
+    joinedIsClean("?", u.query)
+    joinedIsClean(u.host, port)
+    joinedIsClean(u.path, query)
+    assert call(u).host == u.host + port and call(u).target == u.path + query
+    assert http.isWord("GET") and http.isWord("User-Agent") and http.isLine("attest")
+
+proof joinedIsClean(a: Bytes, b: Bytes):
+    ensure not (url.isClean(a) and url.isClean(b)) or url.isClean(a + b)
+    pass
+
+proof digitsAreClean(n: int):
+    ensure n < 0 or url.isClean(strconv.digits(n))
+    decreases n
+    if n >= 10:
+        digitsAreClean(n // 10)
+
+type Fetch = State
+
+struct Fetch implements fetch:
+    state: State
+    self = self.state
+
+    fn start() -> Fetch:
+        return Fetch(Fresh)
+
+    fn step(mut self, take e: os.Event) -> os.Ask:
+        was = self.state.replace(Fresh)
+        match take was:
+            case Fresh:
+                match e:
+                    case Begin(args):
+                        if len(args) == 1:
+                            return self.begin(args[0])
+                        return self.stop("usage: fetch ADDRESS\n")
+                    case _:
+                        return self.stop("the program did not begin\n")
+            case Opening(call):
+                match e:
+                    case Opened(id):
+                        self.state = Sending(id)
+                        return os.Net(net.Send(id, call))
+                    case Failed(error):
+                        if error == net.unknownHost:
+                            return self.stop("nobody knows this host\n")
+                        if error == net.untrusted:
+                            return self.stop("this host cannot show that it is the right one\n")
+                        return self.stop("cannot connect\n")
+                    case _:
+                        return self.stop("cannot connect\n")
+            case Sending(id):
+                if e is Fine:
+                    self.state = Waiting(id, "".own())
+                    return os.Net(net.Receive(id))
+                return self.stop("cannot send\n")
+            case Waiting(id, got):
+                match e:
+                    case Got(data):
+                        if len(data) == 0:
+                            assert data == ""
+                            return self.finish(got, true)
+                        mut more = got
+                        more.append(data)
+                        self.state = Waiting(id, more)
+                        return os.Net(net.Receive(id))
+                    case _:
+                        return self.finish(got, false)
+            case Ending(code):
+                self.state = Ending(code)
+                return os.Done(code)
+
+    fn begin(mut self, address: Bytes) -> os.Ask:
+        ensure os.Next(self, result) == begin(address)
+        match take url.parse(address):
+            case Good(u):
+                proof:
+                    isCallable(address, u)
+                host = u.host.clone()
+                words = http.writeCall(call(u))
+                if u.scheme == "https":
+                    at = port(u, 443)
+                    self.state = Opening(words)
+                    return os.Net(net.Secure(host, at))
+                if u.scheme == "http":
+                    at = port(u, 80)
+                    self.state = Opening(words)
+                    return os.Net(net.Connect(host, at))
+                return self.stop("the address does not begin with http\n")
+            case Bad:
+                return self.stop("this is no address of the web\n")
+
+    fn finish(mut self, got: Bytes, ended: bool) -> os.Ask:
+        ensure os.Next(self, result) == finish(got, ended)
+        match take http.readReply("GET", got, ended):
+            case Whole(r):
+                if 200 <= r.status and r.status < 300:
+                    self.state = Ending(0)
+                    mut reply = r
+                    page = reply.body.replace([])
+                    return os.Print(page)
+                mut why: Bytes = []
+                why.append("the answer is ")
+                strconv.appendInt(mut why, r.status)
+                why.push('\n')
+                return self.stop(why)
+            case _:
+                return self.stop("the answer is not whole\n")
+
+    fn stop(mut self, why: view Bytes) -> os.Ask:
+        ensure os.Next(self, result) == stop(why)
+        self.state = Ending(1)
+        return os.Warn(why.own())

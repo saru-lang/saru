@@ -1,0 +1,103 @@
+fn scaled(data: Bytes) -> List[float]:
+    ensure len(result) == len(data) and all(result[i] == cell(data, i) for i in range(len(data)))
+    mut out: List[float] = []
+    for i in range(len(data)):
+        invariant len(out) == i and all(out[k] == cell(data, k) for k in range(i))
+        out.push(float(data[i]) * scale)
+    return out
+
+# What is added to one element of the product by the first n columns.
+fn part(line: List[float], right: List[float], j: int, n: int) -> float:
+    return sum(line[k] * right[k * size + j] for k in range(n))
+
+# Computes one row of the product from a row of the left matrix.
+fn multiply(line: view List[float], right: view List[float], mut out: List[float]):
+    require len(line) == size and len(right) == size * size
+    ensure len(out) == size and all(out[j] == part(line, right, j, size) for j in range(size))
+    out.clear()
+    for j in range(size):
+        invariant len(out) == j and all(out[q] == 0.0 for q in range(j))
+        out.push(0.0)
+    for k in range(size):
+        invariant len(out) == size and all(out[j] == part(line, right, j, k) for j in range(size))
+        add(mut out, line[k], right[k * size : k * size + size])
+        assert all(out[j] == part(line, right, j, k + 1) for j in range(size))
+
+fn add(mut out: List[float], factor: float, more: view List[float]):
+    require len(out) == size and len(more) == size
+    ensure len(out) == size and all(out[j] == old(out)[j] + factor * more[j] for j in range(size))
+    for j in range(size):
+        invariant len(out) == size
+        invariant all(out[q] == old(out)[q] + factor * more[q] for q in range(j))
+        invariant all(out[q] == old(out)[q] for q in range(j, size))
+        out[j] = out[j] + factor * more[j]
+
+fn smallOf(x: float) -> int:
+    ensure result == small(x)
+    n = float.trunc(x)
+    if n > 0:
+        return n % 65536
+    return 0
+
+fn addUp(line: view List[float]) -> int:
+    require len(line) == size
+    ensure result == sum(small(line[j]) for j in range(size)) and 0 <= result <= size * 65536
+    mut n = 0
+    for j in range(size):
+        invariant n == sum(small(line[q]) for q in range(j)) and 0 <= n <= j * 65536
+        n += smallOf(line[j])
+    return n
+
+# The row of the scaled numbers is the row of the spec.
+proof samePart(data: Bytes, line: List[float], right: List[float], i: int, j: int, n: int):
+    require len(data) == 2 * size * size and 0 <= i < size and 0 <= j < size and 0 <= n <= size
+    require len(line) == size and all(line[k] == cell(data, i * size + k) for k in range(size))
+    require len(right) == size * size and all(right[k] == cell(data, size * size + k) for k in range(size * size))
+    ensure part(line, right, j, n) == sum(cell(data, i * size + k) * cell(data, size * size + k * size + j) for k in range(n))
+    decreases n
+    if n > 0:
+        samePart(data, line, right, i, j, n - 1)
+        assert line[n - 1] == cell(data, i * size + (n - 1))
+        assert right[(n - 1) * size + j] == cell(data, size * size + ((n - 1) * size + j))
+
+proof sameRow(data: Bytes, out: List[float], i: int, n: int):
+    require 0 <= n <= size and len(out) == size and all(out[j] == element(data, i, j) for j in range(size))
+    ensure sum(small(out[j]) for j in range(n)) == sum(small(element(data, i, j)) for j in range(n))
+    decreases n
+    if n > 0:
+        sameRow(data, out, i, n - 1)
+
+# Works out one row of the product and adds it up.
+fn rowOf(data: Bytes, cells: view List[float], i: int) -> int:
+    require len(data) == 2 * size * size and 0 <= i < size
+    require len(cells) == 2 * size * size and all(cells[k] == cell(data, k) for k in range(2 * size * size))
+    ensure result == row(data, i) and 0 <= result <= size * 65536
+    mut line: List[float] = []
+    left = cells[i * size : i * size + size]
+    right = cells[size * size : size * size + size * size]
+    multiply(left, right, mut line)
+    assert all(line[j] == element(data, i, j) for j in range(size)):
+        samePart(data, left, right, i, j, size)
+    proof:
+        sameRow(data, line, i, size)
+    return addUp(line)
+
+impl product(data: Bytes) -> int:
+    cells = scaled(data)
+    mut total = 0
+    for i in range(size):
+        invariant total == sum(row(data, r) for r in range(i))
+        invariant 0 <= total <= i * size * 65536
+        total += rowOf(data, cells, i)
+    return total
+
+# The same on every processor.
+impl productByAll(data: Bytes) -> int:
+    cells = scaled(data)
+    rows = [parallel rowOf(data, cells, i) for i in range(size)]
+    mut total = 0
+    for i in range(size):
+        invariant total == sum(row(data, r) for r in range(i))
+        invariant 0 <= total <= i * size * 65536
+        total += rows[i]
+    return total

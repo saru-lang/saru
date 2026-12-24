@@ -53,7 +53,7 @@ func (t *Type) String() string {
 		if t.Elem.Kind == U8 {
 			return "bytes"
 		}
-		return "[" + t.Elem.String() + "]"
+		return "vec[" + t.Elem.String() + "]"
 	case List:
 		return "list[" + t.Elem.String() + "]"
 	case Named:
@@ -96,16 +96,16 @@ type Function struct {
 }
 
 var Functions = map[string]Function{
-	"":        {1, Int, Float},
-	"abs":     {1, Float, Float},
-	"sqrt":    {1, Float, Float},
-	"floor":   {1, Float, Float},
-	"ceil":    {1, Float, Float},
-	"fma":     {3, Float, Float},
-	"trunc":   {1, Float, Int},
-	"is_nan":  {1, Float, Bool},
-	"bits":    {1, Float, Int},
-	"of_bits": {1, Int, Float},
+	"":       {1, Int, Float},
+	"abs":    {1, Float, Float},
+	"sqrt":   {1, Float, Float},
+	"floor":  {1, Float, Float},
+	"ceil":   {1, Float, Float},
+	"fma":    {3, Float, Float},
+	"trunc":  {1, Float, Int},
+	"isNan":  {1, Float, Bool},
+	"bits":   {1, Float, Int},
+	"ofBits": {1, Int, Float},
 }
 
 // Narrow gives the bits of a type for numbers that are kept in less memory
@@ -313,7 +313,10 @@ type Def struct {
 	// Instance says that this is generic code for particular types, which was
 	// checked for all types at once.
 	Instance bool
-	Lemmas   []*Lemma
+	// Asked says that it was made because a proof speaks of it, so the module it
+	// belongs to was proved without it.
+	Asked  bool
+	Lemmas []*Lemma
 }
 
 // Lemma is a fact about a def that proofs use on their own. It speaks of
@@ -412,6 +415,9 @@ type Fn struct {
 	Private  bool
 	Extern   bool
 	Instance bool
+	// Asked says that this code was made because other code calls it, so the
+	// module it belongs to was proved without it.
+	Asked bool
 }
 
 // Output is the parameter whose final value is the function's result, when it
@@ -579,8 +585,29 @@ type Diagnostic struct {
 func (d *Diagnostic) Error() string { return fmt.Sprintf("%s: %s: %s", d.Pos, d.Code, d.Message) }
 
 func Fail(pos Pos, code, format string, args ...any) {
-	panic(&Diagnostic{Pos: pos, Code: code, Message: fmt.Sprintf(format, args...)})
+	for i, a := range args {
+		if t, ok := a.(*Type); ok && t != nil {
+			args[i] = t.Shown()
+		} else if s, ok := a.(string); ok && strings.HasSuffix(s, "]") {
+			args[i] = shown.Replace(s)
+		}
+	}
+	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...))})
 }
+
+// Stored ends the internal name of a struct that has other fields than the
+// type it stores.
+const Stored = "~"
+
+// Plain gives a text with names as programs write them.
+func Plain(text string) string { return plain.Replace(text) }
+
+var plain = strings.NewReplacer(Stored, "", "vec[", "List[", "list[", "List[")
+
+// Shown writes a type as programs write it, whether it is stored or meant.
+func (t *Type) Shown() string { return shown.Replace(Plain(t.String())) }
+
+var shown = strings.NewReplacer("i64", "int", "bytes", "Bytes")
 
 func Catch(d **Diagnostic) {
 	if r := recover(); r != nil {

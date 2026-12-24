@@ -1,0 +1,153 @@
+use std.encoding.binary
+use std.strings
+
+fn withSlice(rest: Answer, part: Bytes, add: bool) -> Answer:
+    match rest:
+        case Found(more):
+            return Found(([part] + more) if add else more)
+        case _:
+            return Bad
+
+fn joined(found: List[Bytes], rest: Answer) -> Answer:
+    match rest:
+        case Found(more):
+            return Found(found + more)
+        case _:
+            return Bad
+
+proof joinStep(found: List[Bytes], part: Bytes, rest: Answer, add: bool):
+    ensure joined(found, withSlice(rest, part, add)) == joined((found + [part]) if add else found, rest)
+    pass
+
+impl numberOf(kind: Kind) -> int:
+    ensure result == 1 or result == 28
+    match kind:
+        case V4:
+            return 1
+        case V6:
+            return 28
+
+impl sizeOf(kind: Kind) -> int:
+    ensure result == 4 or result == 16
+    match kind:
+        case V4:
+            return 4
+        case V6:
+            return 16
+
+impl bare(name: Bytes) -> view Bytes:
+    if len(name) > 1 and name[len(name) - 1] == '.':
+        return name[:len(name) - 1]
+    return name
+
+impl isName(name: Bytes) -> bool:
+    b = bare(name)
+    if len(b) > 253:
+        return false
+    parts = strings.split(b, '.')
+    for i in range(len(parts)):
+        invariant all(1 <= len(parts[k]) <= 63 for k in range(i))
+        if len(parts[i]) < 1 or len(parts[i]) > 63:
+            return false
+    return true
+
+impl labels(parts: List[view Bytes], n: int) -> Bytes:
+    mut out: Bytes = []
+    for i in range(n):
+        invariant out == labels(parts, i)
+        p = parts[i]
+        out.push(len(p))
+        out.append(p)
+    return out
+
+impl nameBytes(name: Bytes) -> Bytes:
+    b = bare(name)
+    parts = strings.split(b, '.')
+    mut out = labels(parts, len(parts))
+    out.push(0)
+    return out
+
+impl question(id: int, name: Bytes, kind: Kind) -> Question:
+    if not isName(name):
+        return NoName
+    nb = nameBytes(name)
+    mut out: Bytes = []
+    out.reserve(len(nb) + 14)
+    out.push(id // 256)
+    out.push(id % 256)
+    out.append([1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+    out.append(nb)
+    out.push(0)
+    out.push(numberOf(kind))
+    out.push(0)
+    out.push(1)
+    return Ask(out)
+
+impl nameEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while i >= 0 and i < len(s) and s[i] > 0 and s[i] < 64:
+        invariant nameEnd(s, at) == nameEnd(s, i)
+        decreases len(s) - i
+        i = i + s[i] + 1
+    if i < 0 or i >= len(s):
+        return -1
+    if s[i] <= 0:
+        return i + 1
+    if s[i] >= 192:
+        if i + 2 <= len(s):
+            return i + 2
+        return -1
+    return -1
+
+impl records(s: Bytes, at: int, count: int, kind: Kind) -> Answer:
+    mut pos = at
+    mut left = count
+    mut found: List[Bytes] = []
+    while left > 0:
+        invariant records(s, at, count, kind) == joined(found, records(s, pos, left, kind))
+        decreases left
+        end = nameEnd(s, pos)
+        total = len(s)
+        if end < 0 or total - end < 10:
+            return Bad
+        more = binary.big16(s, end + 8)
+        if more > total - (end + 10):
+            return Bad
+        next = end + 10 + more
+        good = binary.big16(s, end) == numberOf(kind) and binary.big16(s, end + 2) == 1 and more == sizeOf(kind)
+        assert good == (binary.big16(s, end) == numberOf(kind) and binary.big16(s, end + 2) == 1 and next == end + 10 + sizeOf(kind))
+        proof:
+            beforeFound = found
+            rest = records(s, next, left - 1, kind)
+        slice = s[end + 10:next]
+        assert records(s, pos, left, kind) == withSlice(rest, slice, good)
+        if good:
+            part = slice.own()
+            found.push(part)
+            proof:
+                joinStep(beforeFound, slice, rest, true)
+        else:
+            proof:
+                joinStep(beforeFound, slice, rest, false)
+        pos = next
+        left -= 1
+    return Found(found)
+
+impl answer(asked: Bytes, reply: Bytes, kind: Kind) -> Answer:
+    if len(reply) < len(asked):
+        return Bad
+    if reply[:2] != asked[:2]:
+        return Bad
+    if reply[2] < 128:
+        return Bad
+    if reply[4:6] != asked[4:6]:
+        return Bad
+    if reply[12:len(asked)] != asked[12:]:
+        return Bad
+    if reply[2] // 2 % 2 == 1:
+        return Cut
+    if reply[3] % 16 == 3:
+        return Unknown
+    if reply[3] % 16 != 0:
+        return Bad
+    return records(reply, len(asked), binary.big16(reply, 6), kind)

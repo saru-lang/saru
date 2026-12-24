@@ -1,0 +1,377 @@
+use std.encoding.hex
+use std.strconv
+use std.strings
+
+fn letterOk(c: int) -> bool:
+    ensure result == isLetter(c)
+    return 'a' <= c and c <= 'z' or 'A' <= c and c <= 'Z'
+
+fn plainOk(c: int) -> bool:
+    ensure result == isPlain(c)
+    return letterOk(c) or strconv.isDigit(c) or c == '-' or c == '.' or c == '_' or c == '~'
+
+impl findByte(s: Bytes, c: int, i: int) -> int:
+    mut j = i
+    while j < len(s) and s[j] != c:
+        invariant i <= j <= len(s)
+        invariant find(s, c, j) == find(s, c, i)
+        decreases len(s) - j
+        assert find(s, c, j) == find(s, c, j + 1)
+        j += 1
+    assert find(s, c, j) == j
+    return j
+
+fn beforeByte(s: Bytes, c: int) -> view Bytes:
+    ensure result == before(s, c)
+    at = findByte(s, c, 0)
+    return s[:at]
+
+fn afterByte(s: Bytes, c: int) -> view Bytes:
+    ensure result == after(s, c)
+    at = findByte(s, c, 0)
+    if at < len(s):
+        return s[at + 1:]
+    return s[len(s):]
+
+fn containsByte(s: Bytes, c: int) -> bool:
+    ensure result == (c in s)
+    for i in range(len(s)):
+        invariant not (c in s[:i])
+        if s[i] == c:
+            return true
+    return false
+
+fn allowedOk(c: int) -> bool:
+    ensure result == isAllowed(c)
+    return plainOk(c) or containsByte(":/?#[]@!$&'()*+,;=%", c)
+
+fn writtenOk(s: Bytes) -> bool:
+    ensure result == isWritten(s)
+    for i in range(len(s)):
+        invariant all(isAllowed(c) for c in s[:i])
+        invariant all(s[k] != '%' or k + 2 < len(s) and hex.value(s[k + 1]) >= 0 and hex.value(s[k + 2]) >= 0 for k in range(i))
+        c = s[i]
+        if not allowedOk(c):
+            return false
+        if c == '%':
+            if i + 2 >= len(s):
+                return false
+            if hex.value(s[i + 1]) < 0 or hex.value(s[i + 2]) < 0:
+                return false
+    return true
+
+fn schemeOk(s: Bytes) -> bool:
+    ensure result == isScheme(s)
+    if len(s) == 0:
+        return false
+    if not letterOk(s[0]):
+        return false
+    for i in range(len(s)):
+        invariant all(isLetter(s[k]) or strconv.isDigit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.' for k in range(i))
+        c = s[i]
+        if not (letterOk(c) or strconv.isDigit(c) or c == '+' or c == '-' or c == '.'):
+            return false
+    return true
+
+fn hostStop(s: Bytes) -> int:
+    ensure result == hostEnd(s)
+    if len(s) > 0 and s[0] == '[':
+        at = findByte(s, ']', 0)
+        if at < len(s):
+            return at + 1
+        return -1
+    return findByte(s, ':', 0)
+
+# Whether a port may follow a host: nothing, a colon, or a colon and a number.
+fn portOk(port: Bytes) -> bool:
+    ensure result == (port == "" or port == ":" or port[0] == ':' and len(port) <= 6 and strconv.isNumber(port[1:]) and strconv.number(port[1:]) < 65536)
+    if len(port) == 0:
+        return true
+    if port[0] != ':' or len(port) > 6:
+        return false
+    if len(port) == 1:
+        return true
+    return strconv.isNumber(port[1:]) and strconv.number(port[1:]) < 65536
+
+fn buildServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes) -> Parsed:
+    ensure result == withServer(scheme, server, path, query, fragment)
+    mut user: view Bytes = server[:0]
+    mut place: view Bytes = server
+    if containsByte(server, '@'):
+        user = beforeByte(server, '@')
+        place = afterByte(server, '@')
+    assert server[:0] == ""
+    assert user == (before(server, '@') if '@' in server else "")
+    end = hostStop(place)
+    if end <= 0 or containsByte(place, '@'):
+        return Bad
+    port = place[end:]
+    if not portOk(port):
+        return Bad
+    mut number = -1
+    if len(port) > 1:
+        number = strconv.number(port[1:])
+    mut whole: Bytes = "/"
+    if len(path) > 0:
+        whole = path.own()
+    assert number == (strconv.number(port[1:]) if len(port) > 1 else -1)
+    assert whole == ("/" if path == "" else path)
+    assert place == (after(server, '@') if '@' in server else server)
+    return Good(Url(strings.toLower(scheme), user.own(), strings.toLower(place[:end]), number, whole, query.own(), fragment.own()))
+
+fn prefix2(s: Bytes) -> view Bytes:
+    ensure result == s[:2]
+    if len(s) < 2:
+        return s[:len(s)]
+    return s[:2]
+
+fn drop2(s: Bytes) -> view Bytes:
+    ensure result == s[2:]
+    if len(s) < 2:
+        return s[len(s):]
+    return s[2:]
+
+impl parse(s: Bytes) -> Parsed:
+    if not writtenOk(s):
+        return Bad
+    scheme = beforeByte(s, ':')
+    rest = afterByte(s, ':')
+    if not schemeOk(scheme):
+        return Bad
+    if len(rest) < 2:
+        assert rest[:2] != "//"
+        return Bad
+    if prefix2(rest) != "//":
+        return Bad
+    fragment = afterByte(rest, '#')
+    main = beforeByte(rest, '#')
+    query = afterByte(main, '?')
+    bq = beforeByte(main, '?')
+    place = drop2(bq)
+    server = beforeByte(place, '/')
+    assert scheme == before(s, ':') and rest == after(s, ':')
+    assert fragment == after(rest, '#') and main == before(rest, '#')
+    assert query == after(main, '?')
+    assert place == before(main, '?')[2:]
+    assert server == before(place, '/')
+    return buildServer(scheme, server, place[len(server):], query, fragment)
+
+impl format(u: Url) -> Bytes:
+    mut out: Bytes = []
+    out.append(u.scheme)
+    out.append("://")
+    if len(u.user) > 0:
+        out.append(u.user)
+        out.push('@')
+    out.append(u.host)
+    if u.port >= 0:
+        out.push(':')
+        strconv.appendInt(mut out, u.port)
+    out.append(u.path)
+    if len(u.query) > 0:
+        out.push('?')
+        out.append(u.query)
+    if len(u.fragment) > 0:
+        out.push('#')
+        out.append(u.fragment)
+    return out
+
+fn capitalVal(n: int) -> int:
+    require 0 <= n < 16
+    ensure result == capital(n)
+    if n < 10:
+        return '0' + n
+    return 'A' + n - 10
+
+impl encode(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(len(s))
+    for i in range(len(s)):
+        invariant out == encodeFirst(s, i)
+        c = s[i]
+        if plainOk(c):
+            out.push(c)
+        else:
+            out.push('%')
+            out.push(capitalVal(c // 16))
+            out.push(capitalVal(c % 16))
+    return out
+
+impl decode(s: Bytes, plus: bool) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(len(s))
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant out + decodeFrom(s, plus, i) == decodeFrom(s, plus, 0)
+        decreases len(s) - i
+        if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0:
+            hi = hex.value(s[i + 1])
+            lo = hex.value(s[i + 2])
+            assert decodeFrom(s, plus, i) == [hi * 16 + lo] + decodeFrom(s, plus, i + 3)
+            out.push(hi * 16 + lo)
+            i += 3
+        else:
+            c = s[i]
+            mut d = c
+            if plus and c == '+':
+                d = ' '
+            assert decodeFrom(s, plus, i) == [d] + decodeFrom(s, plus, i + 1)
+            out.push(d)
+            i += 1
+    assert decodeFrom(s, plus, len(s)) == ""
+    return out
+
+fn oneField(s: Bytes) -> Field:
+    ensure result == field(s)
+    at = findByte(s, '=', 0)
+    mut name: view Bytes = s[:at]
+    mut value: view Bytes = s[len(s):]
+    if at < len(s):
+        value = s[at + 1:]
+    return Field(decode(name, true), decode(value, true))
+
+impl fields(query: Bytes) -> List[Field]:
+    parts = strings.split(query, '&')
+    mut out: List[Field] = []
+    out.reserve(len(parts))
+    for i in range(len(parts)):
+        invariant out == [field(part) for part in parts[:i] if part != ""]
+        if parts[i] != "":
+            out.push(oneField(parts[i]))
+    return out
+
+proof digitCapital(n: int):
+    require 0 <= n < 16
+    ensure hex.value(capital(n)) == n
+    if n < 10:
+        assert capital(n) == '0' + n
+        assert hex.value('0' + n) == n
+    else:
+        assert capital(n) == 'A' + n - 10
+        assert hex.value('A' + n - 10) == n
+
+# What stands before a place does not matter for what is decoded from there on.
+proof decodeLater(u: Bytes, t: Bytes, plus: bool, i: int):
+    require 0 <= i
+    ensure decodeFrom(u + t, plus, len(u) + i) == decodeFrom(t, plus, i)
+    decreases len(t) - i
+    if i < len(t):
+        assert (u + t)[len(u) + i] == t[i]
+        if i + 2 < len(t):
+            assert (u + t)[len(u) + i + 1] == t[i + 1]
+            assert (u + t)[len(u) + i + 2] == t[i + 2]
+        decodeLater(u, t, plus, i + 1)
+        decodeLater(u, t, plus, i + 3)
+
+proof decodedChar(c: int, plus: bool, t: Bytes):
+    require 0 <= c < 256
+    ensure decodeFrom(([c] if isPlain(c) else ['%', capital(c // 16), capital(c % 16)]) + t, plus, 0)
+        == [c] + decodeFrom(t, plus, 0)
+    if isPlain(c):
+        assert c != '%' and c != '+'
+        assert ([c] + t)[0] == c
+        decodeLater([c], t, plus, 0)
+        assert decodeFrom([c] + t, plus, 0) == [c] + decodeFrom(t, plus, 0)
+    else:
+        digitCapital(c // 16)
+        digitCapital(c % 16)
+        assert hex.value(capital(c // 16)) >= 0
+        assert hex.value(capital(c % 16)) >= 0
+        assert hex.value(capital(c // 16)) * 16 + hex.value(capital(c % 16)) == c
+        assert (['%', capital(c // 16), capital(c % 16)] + t)[0] == '%'
+        assert (['%', capital(c // 16), capital(c % 16)] + t)[1] == capital(c // 16)
+        assert (['%', capital(c // 16), capital(c % 16)] + t)[2] == capital(c % 16)
+        decodeLater(['%', capital(c // 16), capital(c % 16)], t, plus, 0)
+        assert decodeFrom(['%', capital(c // 16), capital(c % 16)] + t, plus, 0)
+            == [c] + decodeFrom(t, plus, 0)
+
+proof decodesPrefix(s: Bytes, n: int, t: Bytes, plus: bool):
+    require 0 <= n <= len(s)
+    require all(0 <= c < 256 for c in s[:n])
+    ensure decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
+    decreases n
+    if n == 0:
+        assert encodeFirst(s, n) + t == t
+        assert s[:n] == ""
+        assert s[:n] + decodeFrom(t, plus, 0) == decodeFrom(t, plus, 0)
+        assert decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
+    else:
+        decodesPrefix(s, n - 1, ([s[n - 1]] if isPlain(s[n - 1]) else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]) + t, plus)
+        assert 0 <= s[n - 1] < 256
+        decodedChar(s[n - 1], plus, t)
+        enc = [s[n - 1]] if isPlain(s[n - 1]) else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]
+        assert encodeFirst(s, n) == encodeFirst(s, n - 1) + enc
+        assert encodeFirst(s, n) + t == encodeFirst(s, n - 1) + (enc + t)
+        assert decodeFrom(encodeFirst(s, n - 1) + (enc + t), plus, 0)
+            == s[:n - 1] + decodeFrom(enc + t, plus, 0)
+        assert decodeFrom(enc + t, plus, 0) == [s[n - 1]] + decodeFrom(t, plus, 0)
+        assert s[:n - 1] + ([s[n - 1]] + decodeFrom(t, plus, 0)) == s[:n] + decodeFrom(t, plus, 0)
+        assert decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
+
+proof comesBack(s: Bytes, plus: bool):
+    decodesPrefix(s, len(s), s[len(s):], plus)
+    assert encodeFirst(s, len(s)) + s[len(s):] == encodeFirst(s, len(s))
+    assert s[:len(s)] == s
+    assert s[len(s):] == ""
+    assert decodeFrom(encodeFirst(s, len(s)), plus, 0) == s + decodeFrom("", plus, 0)
+    assert decodeFrom("", plus, 0) == ""
+    assert s + decodeFrom("", plus, 0) == s
+
+proof allowedIsClean(c: int):
+    require isAllowed(c)
+    ensure '!' <= c <= '~'
+    pass
+
+proof writtenIsClean(s: Bytes, n: int):
+    require 0 <= n <= len(s) and all(isAllowed(c) for c in s)
+    ensure isClean(s[:n])
+    decreases n
+    if n > 0:
+        writtenIsClean(s, n - 1)
+        allowedIsClean(s[n - 1])
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+
+proof partIsClean(s: Bytes, c: int):
+    require isClean(s)
+    ensure isClean(before(s, c)) and isClean(after(s, c))
+    pass
+
+proof cutIsClean(s: Bytes, n: int):
+    require isClean(s) and 0 <= n
+    ensure isClean(s[n:])
+    pass
+
+proof loweredIsClean(s: Bytes):
+    require isClean(s)
+    ensure isClean(strings.toLower(s))
+    pass
+
+proof serverIsClean(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes, u: Url):
+    require isClean(server) and isClean(path) and isClean(query)
+    require withServer(scheme, server, path, query, fragment) == Good(u)
+    ensure len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
+    place = after(server, '@') if '@' in server else server
+    partIsClean(server, '@')
+    assert isClean(place)
+    end = hostEnd(place)
+    assert 0 < end and end <= len(place)
+    assert isClean(place[:end])
+    loweredIsClean(place[:end])
+
+proof partsAreClean(s: Bytes, u: Url):
+    writtenIsClean(s, len(s))
+    assert s[:len(s)] == s
+    rest = after(s, ':')
+    main = before(rest, '#')
+    place = before(main, '?')[2:]
+    server = before(place, '/')
+    partIsClean(s, ':')
+    partIsClean(rest, '#')
+    partIsClean(main, '?')
+    cutIsClean(before(main, '?'), 2)
+    partIsClean(place, '/')
+    cutIsClean(place, len(server))
+    assert isWritten(s) and isScheme(before(s, ':')) and rest[:2] == "//"
+    assert withServer(before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#')) == parse(s)
+    serverIsClean(before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#'), u)

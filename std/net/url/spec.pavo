@@ -1,0 +1,143 @@
+# Addresses of the web, after RFC 3986.
+#
+#   https://ann@example.com:8080/a/b?x=1#top
+#
+# has the scheme "https", the user "ann", the host "example.com", the port 8080,
+# the path "/a/b", the query "x=1" and the fragment "top". No part has its
+# percent signs decoded.
+
+use std.encoding.hex
+use std.strconv
+use std.strings
+
+# The port is -1 if the text names none.
+type Url(scheme: Bytes, user: Bytes, host: Bytes, port: int, path: Bytes, query: Bytes, fragment: Bytes)
+type Parsed = Good(url: Url) | Bad
+
+private fn isLetter(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z'
+
+# Whether c needs no percent sign anywhere.
+private fn isPlain(c: int) -> bool:
+    return isLetter(c) or strconv.isDigit(c) or c == '-' or c == '.' or c == '_' or c == '~'
+
+# Where c is first, looking from i on, or len(s).
+fn find(s: Bytes, c: int, i: int) -> at: int:
+    decreases len(s) - i
+    ensure at <= len(s) and (i > len(s) or i <= at) and (at == len(s) or i < 0 or s[at] == c)
+    if i >= len(s):
+        return len(s)
+    return i if s[i] == c else find(s, c, i + 1)
+
+private fn before(s: Bytes, c: int) -> Bytes:
+    return s[:find(s, c, 0)]
+
+# What follows the first c, or "" if there is none.
+private fn after(s: Bytes, c: int) -> Bytes:
+    return s[find(s, c, 0) + 1:] if find(s, c, 0) < len(s) else ""
+
+# Only the characters that RFC 3986 lets stand in an address, with two
+# hexadecimal digits after each percent sign.
+private fn isAllowed(c: int) -> bool:
+    return isPlain(c) or c in ":/?#[]@!$&'()*+,;=%"
+
+private fn isWritten(s: Bytes) -> bool:
+    return all(isAllowed(c) for c in s)
+        and all(s[i] != '%' or i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0 for i in range(len(s)))
+
+private fn isScheme(s: Bytes) -> bool:
+    return len(s) > 0 and isLetter(s[0]) and all(isLetter(c) or strconv.isDigit(c) or c == '+' or c == '-' or c == '.' for c in s)
+
+# A host in brackets is an address of version 6, whose colons begin no port.
+private fn hostEnd(s: Bytes) -> int:
+    if len(s) > 0 and s[0] == '[':
+        return find(s, ']', 0) + 1 if find(s, ']', 0) < len(s) else -1
+    return find(s, ':', 0)
+
+# server is what stands between "//" and the path: [user@]host[:port]
+private fn withServer(scheme: Bytes, server: Bytes, path: Bytes, query: Bytes, fragment: Bytes) -> Parsed:
+    user = before(server, '@') if '@' in server else ""
+    place = after(server, '@') if '@' in server else server
+    end = hostEnd(place)
+    if end <= 0 or '@' in place:
+        return Bad
+    port = place[end:]
+    if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and strconv.isNumber(port[1:]) and strconv.number(port[1:]) < 65536):
+        return Bad
+    return Good(Url(strings.toLower(scheme), user, strings.toLower(place[:end]), strconv.number(port[1:]) if len(port) > 1 else -1,
+        "/" if path == "" else path, query, fragment))
+
+# Only addresses with a host, as those of the web have.
+fn parse(s: Bytes) -> Parsed:
+    if not isWritten(s):
+        return Bad
+    scheme = before(s, ':')
+    rest = after(s, ':')
+    if not isScheme(scheme) or rest[:2] != "//":
+        return Bad
+    fragment = after(rest, '#')
+    main = before(rest, '#')
+    query = after(main, '?')
+    place = before(main, '?')[2:]
+    server = before(place, '/')
+    return withServer(scheme, server, place[len(server):], query, fragment)
+
+fn format(u: Url) -> Bytes:
+    require u.port < 65536
+    return u.scheme + "://" + (u.user + "@" if u.user != "" else "") + u.host
+        + (":" + strconv.intText(u.port) if u.port >= 0 else "") + u.path
+        + ("?" + u.query if u.query != "" else "") + ("#" + u.fragment if u.fragment != "" else "")
+
+# Any bytes as a part of an address: all but plain characters become "%" and two
+# capital hexadecimal digits.
+
+fn capital(n: int) -> int:
+    return '0' + n if n < 10 else 'A' + n - 10
+
+fn encodeFirst(s: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    c = s[n - 1]
+    return encodeFirst(s, n - 1) + ([c] if isPlain(c) else ['%', capital(c // 16), capital(c % 16)])
+
+fn encode(s: Bytes) -> Bytes:
+    return encodeFirst(s, len(s))
+
+# What s stands for from i on. A percent sign without two digits stands for
+# itself, and '+' for a blank if the text is a part of a query.
+fn decodeFrom(s: Bytes, plus: bool, i: int) -> Bytes:
+    decreases len(s) - i
+    if i >= len(s):
+        return ""
+    if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) >= 0 and hex.value(s[i + 2]) >= 0:
+        return [hex.value(s[i + 1]) * 16 + hex.value(s[i + 2])] + decodeFrom(s, plus, i + 3)
+    return [' ' if plus and s[i] == '+' else s[i]] + decodeFrom(s, plus, i + 1)
+
+fn decode(s: Bytes, plus: bool) -> Bytes:
+    return decodeFrom(s, plus, 0)
+
+law comesBack(s: Bytes, plus: bool):
+    require all(0 <= c < 256 for c in s)
+    ensure decodeFrom(encodeFirst(s, len(s)), plus, 0) == s
+
+# The fields of a query such as "name=Ann+Lee&age=30", in order.
+type Field(name: Bytes, value: Bytes)
+
+fn field(s: Bytes) -> Field:
+    return Field(decodeFrom(before(s, '='), true, 0), decodeFrom(after(s, '='), true, 0))
+
+fn fields(query: Bytes) -> List[Field]:
+    return [field(part) for part in strings.split(query, '&') if part != ""]
+
+# Nothing in an address can end a word or a line where it is written down.
+fn isClean(s: Bytes) -> bool:
+    return all('!' <= c <= '~' for c in s)
+
+law partsAreClean(s: Bytes, u: Url):
+    require parse(s) == Good(u)
+    ensure len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
+
+fn findByte(s: Bytes, c: int, i: int) -> int:
+    require 0 <= i <= len(s)
+    ensure result == find(s, c, i)

@@ -1,0 +1,163 @@
+use std.crypto.rand
+use std.crypto.tls
+use std.crypto.x509
+use std.syscall
+
+# Connections with TLS. What to send and what came is worked out in crypto/tls;
+# this carries it to and fro.
+
+struct Line:
+    invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
+
+    impl receive(mut self, mut out: Bytes) -> int:
+        if len(self.early) > 0:
+            out.append(self.early)
+            self.early.clear()
+            return 0
+        trusted: List[x509.Cert] = []
+        mut buffer: Bytes = []
+        for round in range(9223372036854775807):
+            invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
+            if self.ended:
+                return 0
+            buffer.clear()
+            buffer.reserve(partSize)
+            n = syscall.read(self.id, mut buffer)
+            if n < 0:
+                return n
+            if n == 0:
+                return -broken
+            assert all(0 <= b < 256 for b in self.state.input) and all(0 <= b < 256 for b in buffer)
+            proof:
+                tls.allConcat(self.state.input, buffer)
+                tls.staysSound(self.state, buffer, trusted, 0)
+            next = tls.receive(self.state, buffer, trusted, 0)
+            answered = syscall.put(self.id, next.reply)
+            if answered < 0:
+                return answered
+            if next.state.stage is Broken:
+                return -broken
+            self.ended = not (next.state.stage is Open)
+            self.state = next.state.clone()
+            out.append(next.data)
+            if len(next.data) > 0:
+                return 0
+        return 0
+
+    impl send(mut self, data: Bytes) -> int:
+        if self.ended:
+            return -broken
+        next = tls.send(self.state, data)
+        if not (next.state.stage is Open):
+            return -broken
+        self.state = next.state.clone()
+        return syscall.put(self.id, next.reply)
+
+    impl close(self) -> int:
+        if not self.ended:
+            last = tls.finishSending(self.state)
+            told = syscall.put(self.id, last.reply)
+        return syscall.close(self.id)
+
+impl lineOf(lines: List[Line], id: int) -> int:
+    for i in range(len(lines)):
+        if lines[i].id == id:
+            return i
+    return -1
+
+# The certificates that the system trusts.
+fn roots() -> List[x509.Cert]:
+    mut file = syscall.openTo("/etc/ssl/cert.pem\0", 0, 0)
+    if file < 0:
+        file = syscall.openTo("/etc/ssl/certs/ca-certificates.crt\0", 0, 0)
+    mut data: Bytes = []
+    data.reserve(partSize)
+    if file >= 0:
+        code = syscall.readAll(file, mut data)
+        done = syscall.close(file)
+    return x509.readAll(data)
+
+fn small(host: Bytes) -> Bytes:
+    ensure len(result) == len(host)
+    mut out = host.own()
+    for i in range(len(host)):
+        invariant len(out) == len(host)
+        if 'A' <= host[i] and host[i] <= 'Z':
+            out[i] = host[i] + 32
+    return out
+
+impl secure(mut lines: List[Line], host: Bytes, port: int) -> int:
+    if len(host) < 1 or len(host) > 253:
+        return -unknownHost
+    id = connect(host, port)
+    if id < 0:
+        return id
+    code = greet(mut lines, id, small(host))
+    if code < 0:
+        done = syscall.close(id)
+        return code
+    return id
+
+proof firstIsSound(host: Bytes, chance: Bytes, secret: Bytes):
+    require 0 < len(host) <= 253 and len(chance) == 32 and len(secret) == 32
+    ensure tls.isSound(tls.start(host, chance, secret).state)
+    none = tls.Side(tls.zeros(32), tls.zeros(32), tls.zeros(12), 0)
+    assert len(tls.zeros(32)) == 32 and len(tls.zeros(12)) == 12 and all(0 <= b < 256 for b in tls.zeros(12))
+    assert tls.isSide(none)
+    assert tls.start(host, chance, secret).state.ours == none and tls.start(host, chance, secret).state.theirs == none
+
+fn greet(mut lines: List[Line], id: int, host: Bytes) -> int:
+    require 0 < len(host) <= 253
+    ensure -4096 < result <= 0
+    chance = rand.read(32)
+    secret = rand.read(32)
+    first = tls.start(host, chance, secret)
+    proof:
+        firstIsSound(host, chance, secret)
+    mut state = first.state.clone()
+    sent = syscall.put(id, first.reply)
+    if sent < 0:
+        return sent
+    trusted = roots()
+    now = syscall.now() // 1000
+    mut buffer: Bytes = []
+    for round in range(9223372036854775807):
+        invariant tls.isSound(state)
+        buffer.clear()
+        buffer.reserve(partSize)
+        n = syscall.read(id, mut buffer)
+        if n < 0:
+            return n
+        if n == 0:
+            return -broken
+        assert all(0 <= b < 256 for b in state.input) and all(0 <= b < 256 for b in buffer)
+        proof:
+            tls.allConcat(state.input, buffer)
+            tls.staysSound(state, buffer, trusted, now)
+        next = tls.receive(state, buffer, trusted, now)
+        answered = syscall.put(id, next.reply)
+        if answered < 0:
+            return answered
+        match next.state.stage:
+            case Open:
+                lines.push(Line(id, next.state.clone(), next.data.clone(), false))
+                return 0
+            case Broken(why):
+                if why is Untrusted:
+                    return -untrusted
+                return -broken
+            case Closed:
+                return -broken
+            case _:
+                pass
+        state = next.state.clone()
+    return -broken
+
+const partSize = 65536  # how much is read at once
+
+impl close(mut lines: List[Line], at: int) -> int:
+    code = lines[at].close()
+    end = lines.pop()
+    if at < len(lines):
+        lines[at] = end
+    return code

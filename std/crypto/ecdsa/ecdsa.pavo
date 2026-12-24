@@ -1,0 +1,2935 @@
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+# A curve at run time: its moduli and its numbers as limbs.
+type Shape(
+    pm: modular.Modulus,
+    nm: modular.Modulus,
+    p: List[int],
+    n: List[int],
+    b: List[int],
+    gx: List[int],
+    gy: List[int],
+    width: int,
+)
+
+fn fits(e: Shape, c: Curve) -> bool:
+    return modular.ready(e.pm) and modular.ready(e.nm)
+        and modular.of(e.pm.n) == c.p and modular.of(e.nm.n) == c.n
+        and len(e.p) == len(e.pm.n) and modular.areLimbs(e.p) and modular.of(e.p) == c.p
+        and modular.below(e.n, e.pm) and modular.of(e.n) == c.n
+        and modular.below(e.b, e.pm) and modular.of(e.b) == c.b
+        and modular.below(e.gx, e.pm) and modular.of(e.gx) == c.x
+        and modular.below(e.gy, e.pm) and modular.of(e.gy) == c.y
+        and e.width == c.width
+        and c.p > 3 and c.n > 3
+        and c.p < bits.two(8 * c.width) and c.n < bits.two(8 * c.width)
+        and c.width < 0x10000 and c.width > 0
+
+proof fitsReady(pm: modular.Modulus, nm: modular.Modulus, pv: List[int], nv: List[int], b: List[int], gx: List[int], gy: List[int], width: int, c: Curve):
+    require modular.ready(pm) and modular.ready(nm)
+    require modular.of(pm.n) == c.p and modular.of(nm.n) == c.n
+    require len(pv) == len(pm.n) and modular.areLimbs(pv) and modular.of(pv) == c.p
+    require modular.below(nv, pm) and modular.of(nv) == c.n
+    require modular.below(b, pm) and modular.of(b) == c.b
+    require modular.below(gx, pm) and modular.of(gx) == c.x
+    require modular.below(gy, pm) and modular.of(gy) == c.y
+    require width == c.width and c.p > 3 and c.n > 3
+    require c.p < bits.two(8 * c.width) and c.n < bits.two(8 * c.width)
+    require c.width < 0x10000 and c.width > 0
+    ensure fits(Shape(pm, nm, pv, nv, b, gx, gy, width), c)
+    pass
+
+type Spot = Away | Here(x: List[int], y: List[int])
+
+fn belowSpot(e: Shape, s: Spot) -> bool:
+    match s:
+        case Away:
+            return true
+        case Here(x, y):
+            return modular.below(x, e.pm) and modular.below(y, e.pm)
+
+fn stands(e: Shape, s: Spot) -> Point:
+    match s:
+        case Away:
+            return Nowhere
+        case Here(x, y):
+            return At(modular.of(x), modular.of(y))
+
+# Remainders of sums, differences and products.
+proof inverseRest(x: int, m: int):
+    require m > 0
+    ensure modular.inverse(x, m) == modular.inverse(x % m, m)
+    modular.smallRest(x % m, m)
+    assert modular.inverse(x, m) == modular.chase(m, x % m, 0, 1) % m
+    assert modular.inverse(x % m, m) == modular.chase(m, (x % m) % m, 0, 1) % m
+
+proof addLeftRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n + b) % n == (a + b) % n
+    assert a == n * (a // n) + a % n
+    modular.sameRest(a + b, a % n + b, a // n, n)
+
+proof addRightRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a + b % n) % n == (a + b) % n
+    assert b == n * (b // n) + b % n
+    modular.sameRest(a + b, a + b % n, b // n, n)
+
+proof subLeftRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n - b) % n == (a - b) % n
+    assert a == n * (a // n) + a % n
+    modular.sameRest(a - b, a % n - b, a // n, n)
+
+proof subRightRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a - b % n) % n == (a - b) % n
+    assert b == n * (b // n) + b % n
+    modular.sameRest(a - b, a - b % n, -(b // n), n)
+
+proof subRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n - b % n) % n == (a - b) % n
+    subLeftRest(a, b % n, n)
+    subRightRest(a, b, n)
+
+proof mulLeftRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * b % n == a * b % n
+    assert a == n * (a // n) + a % n
+    modular.sameRest(a * b, (a % n) * b, (a // n) * b, n)
+
+proof mulRightRest(a: int, b: int, n: int):
+    require n > 0
+    ensure a * (b % n) % n == a * b % n
+    assert b == n * (b // n) + b % n
+    modular.sameRest(a * b, a * (b % n), a * (b // n), n)
+
+proof mulBothRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * (b % n) % n == a * b % n
+    mulLeftRest(a, b % n, n)
+    mulRightRest(a, b, n)
+
+proof two16():
+    ensure bits.two(16) == 0x10000
+    assert bits.two(8) == 0x100
+    bits.twoAdds(8, 8)
+    assert bits.two(16) == bits.two(8) * bits.two(8)
+
+proof two32():
+    ensure bits.two(32) == 0x100000000
+    two16()
+    bits.twoAdds(16, 16)
+    assert bits.two(32) == bits.two(16) * bits.two(16)
+
+proof two64():
+    ensure bits.two(64) == 0x10000000000000000
+    two32()
+    bits.twoAdds(32, 32)
+    assert bits.two(64) == bits.two(32) * bits.two(32)
+
+proof two128():
+    ensure bits.two(128) == 0x100000000000000000000000000000000
+    two64()
+    bits.twoAdds(64, 64)
+    assert bits.two(128) == bits.two(64) * bits.two(64)
+
+proof two256():
+    ensure bits.two(256) == 0x10000000000000000000000000000000000000000000000000000000000000000
+    two128()
+    bits.twoAdds(128, 128)
+    assert bits.two(256) == bits.two(128) * bits.two(128)
+
+proof two384():
+    ensure bits.two(384) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    two256()
+    two128()
+    bits.twoAdds(256, 128)
+    assert bits.two(384) == bits.two(256) * bits.two(128)
+
+proof places9():
+    ensure modular.place(0) == 0x1
+    ensure modular.place(1) == 0x40000000
+    ensure modular.place(2) == 0x1000000000000000
+    ensure modular.place(3) == 0x40000000000000000000000
+    ensure modular.place(4) == 0x1000000000000000000000000000000
+    ensure modular.place(5) == 0x40000000000000000000000000000000000000
+    ensure modular.place(6) == 0x1000000000000000000000000000000000000000000000
+    ensure modular.place(7) == 0x40000000000000000000000000000000000000000000000000000
+    ensure modular.place(8) == 0x1000000000000000000000000000000000000000000000000000000000000
+    ensure modular.place(9) == 0x40000000000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(0)
+    assert modular.place(0) == 1
+    modular.nextPlace(0)
+    assert modular.place(1) == 0x40000000
+    modular.nextPlace(1)
+    assert modular.place(2) == 0x1000000000000000
+    modular.nextPlace(2)
+    assert modular.place(3) == 0x40000000000000000000000
+    modular.nextPlace(3)
+    assert modular.place(4) == 0x1000000000000000000000000000000
+    modular.nextPlace(4)
+    assert modular.place(5) == 0x40000000000000000000000000000000000000
+    modular.nextPlace(5)
+    assert modular.place(6) == 0x1000000000000000000000000000000000000000000000
+    modular.nextPlace(6)
+    assert modular.place(7) == 0x40000000000000000000000000000000000000000000000000000
+    modular.nextPlace(7)
+    assert modular.place(8) == 0x1000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(8)
+    assert modular.place(9) == 0x40000000000000000000000000000000000000000000000000000000000000000000
+
+proof p256PValue(pn: List[int]):
+    require pn == [0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3f, 0x0, 0x0, 0x1000, 0x3fffc000, 0xffff]
+    ensure len(pn) == 9 and modular.areLimbs(pn)
+    ensure modular.value(pn, 9) == 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+    places9()
+    assert len(pn) == 9
+    assert modular.areLimbs(pn)
+    assert modular.value(pn, 0) == 0
+    assert pn[0] == 0x3fffffff
+    assert modular.value(pn, 1) == modular.value(pn, 0) + pn[0] * modular.place(0)
+    assert pn[1] == 0x3fffffff
+    assert modular.value(pn, 2) == modular.value(pn, 1) + pn[1] * modular.place(1)
+    assert pn[2] == 0x3fffffff
+    assert modular.value(pn, 3) == modular.value(pn, 2) + pn[2] * modular.place(2)
+    assert pn[3] == 0x3f
+    assert modular.value(pn, 4) == modular.value(pn, 3) + pn[3] * modular.place(3)
+    assert pn[4] == 0x0
+    assert modular.value(pn, 5) == modular.value(pn, 4) + pn[4] * modular.place(4)
+    assert pn[5] == 0x0
+    assert modular.value(pn, 6) == modular.value(pn, 5) + pn[5] * modular.place(5)
+    assert pn[6] == 0x1000
+    assert modular.value(pn, 7) == modular.value(pn, 6) + pn[6] * modular.place(6)
+    assert pn[7] == 0x3fffc000
+    assert modular.value(pn, 8) == modular.value(pn, 7) + pn[7] * modular.place(7)
+    assert pn[8] == 0xffff
+    assert modular.value(pn, 9) == modular.value(pn, 8) + pn[8] * modular.place(8)
+    assert modular.value(pn, 9) == 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+
+proof p256NValue(nn: List[int]):
+    require nn == [0x3c632551, 0xee72b0b, 0x3179e84f, 0x39beab69, 0x3fffffbc, 0x3fffffff, 0xfff, 0x3fffc000, 0xffff]
+    ensure len(nn) == 9 and modular.areLimbs(nn)
+    ensure modular.value(nn, 9) == 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+    places9()
+    assert len(nn) == 9
+    assert modular.areLimbs(nn)
+    assert modular.value(nn, 0) == 0
+    assert nn[0] == 0x3c632551
+    assert modular.value(nn, 1) == modular.value(nn, 0) + nn[0] * modular.place(0)
+    assert nn[1] == 0xee72b0b
+    assert modular.value(nn, 2) == modular.value(nn, 1) + nn[1] * modular.place(1)
+    assert nn[2] == 0x3179e84f
+    assert modular.value(nn, 3) == modular.value(nn, 2) + nn[2] * modular.place(2)
+    assert nn[3] == 0x39beab69
+    assert modular.value(nn, 4) == modular.value(nn, 3) + nn[3] * modular.place(3)
+    assert nn[4] == 0x3fffffbc
+    assert modular.value(nn, 5) == modular.value(nn, 4) + nn[4] * modular.place(4)
+    assert nn[5] == 0x3fffffff
+    assert modular.value(nn, 6) == modular.value(nn, 5) + nn[5] * modular.place(5)
+    assert nn[6] == 0xfff
+    assert modular.value(nn, 7) == modular.value(nn, 6) + nn[6] * modular.place(6)
+    assert nn[7] == 0x3fffc000
+    assert modular.value(nn, 8) == modular.value(nn, 7) + nn[7] * modular.place(7)
+    assert nn[8] == 0xffff
+    assert modular.value(nn, 9) == modular.value(nn, 8) + nn[8] * modular.place(8)
+    assert modular.value(nn, 9) == 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+
+proof p256BValue(bn: List[int]):
+    require bn == [0x27d2604b, 0x2f38f0f8, 0x53b0f63, 0x741ac33, 0x1886bc65, 0x2ef555da, 0x293e7b3e, 0xd762a8e, 0x5ac6]
+    ensure len(bn) == 9 and modular.areLimbs(bn)
+    ensure modular.value(bn, 9) == 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+    places9()
+    assert len(bn) == 9
+    assert modular.areLimbs(bn)
+    assert modular.value(bn, 0) == 0
+    assert bn[0] == 0x27d2604b
+    assert modular.value(bn, 1) == modular.value(bn, 0) + bn[0] * modular.place(0)
+    assert bn[1] == 0x2f38f0f8
+    assert modular.value(bn, 2) == modular.value(bn, 1) + bn[1] * modular.place(1)
+    assert bn[2] == 0x53b0f63
+    assert modular.value(bn, 3) == modular.value(bn, 2) + bn[2] * modular.place(2)
+    assert bn[3] == 0x741ac33
+    assert modular.value(bn, 4) == modular.value(bn, 3) + bn[3] * modular.place(3)
+    assert bn[4] == 0x1886bc65
+    assert modular.value(bn, 5) == modular.value(bn, 4) + bn[4] * modular.place(4)
+    assert bn[5] == 0x2ef555da
+    assert modular.value(bn, 6) == modular.value(bn, 5) + bn[5] * modular.place(5)
+    assert bn[6] == 0x293e7b3e
+    assert modular.value(bn, 7) == modular.value(bn, 6) + bn[6] * modular.place(6)
+    assert bn[7] == 0xd762a8e
+    assert modular.value(bn, 8) == modular.value(bn, 7) + bn[7] * modular.place(7)
+    assert bn[8] == 0x5ac6
+    assert modular.value(bn, 9) == modular.value(bn, 8) + bn[8] * modular.place(8)
+    assert modular.value(bn, 9) == 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+
+proof p256XValue(gxn: List[int]):
+    require gxn == [0x1898c296, 0x1284e517, 0x1eb33a0f, 0xdf604b, 0x2440f277, 0x339b958e, 0x4247f8b, 0x347cb84b, 0x6b17]
+    ensure len(gxn) == 9 and modular.areLimbs(gxn)
+    ensure modular.value(gxn, 9) == 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+    places9()
+    assert len(gxn) == 9
+    assert modular.areLimbs(gxn)
+    assert modular.value(gxn, 0) == 0
+    assert gxn[0] == 0x1898c296
+    assert modular.value(gxn, 1) == modular.value(gxn, 0) + gxn[0] * modular.place(0)
+    assert gxn[1] == 0x1284e517
+    assert modular.value(gxn, 2) == modular.value(gxn, 1) + gxn[1] * modular.place(1)
+    assert gxn[2] == 0x1eb33a0f
+    assert modular.value(gxn, 3) == modular.value(gxn, 2) + gxn[2] * modular.place(2)
+    assert gxn[3] == 0xdf604b
+    assert modular.value(gxn, 4) == modular.value(gxn, 3) + gxn[3] * modular.place(3)
+    assert gxn[4] == 0x2440f277
+    assert modular.value(gxn, 5) == modular.value(gxn, 4) + gxn[4] * modular.place(4)
+    assert gxn[5] == 0x339b958e
+    assert modular.value(gxn, 6) == modular.value(gxn, 5) + gxn[5] * modular.place(5)
+    assert gxn[6] == 0x4247f8b
+    assert modular.value(gxn, 7) == modular.value(gxn, 6) + gxn[6] * modular.place(6)
+    assert gxn[7] == 0x347cb84b
+    assert modular.value(gxn, 8) == modular.value(gxn, 7) + gxn[7] * modular.place(7)
+    assert gxn[8] == 0x6b17
+    assert modular.value(gxn, 9) == modular.value(gxn, 8) + gxn[8] * modular.place(8)
+    assert modular.value(gxn, 9) == 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+
+proof p256YValue(gyn: List[int]):
+    require gyn == [0x37bf51f5, 0x2ed901a0, 0x3315ecec, 0x338cd5da, 0xf9e162b, 0x1fad29f0, 0x27f9b8ee, 0x10b8bf86, 0x4fe3]
+    ensure len(gyn) == 9 and modular.areLimbs(gyn)
+    ensure modular.value(gyn, 9) == 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+    places9()
+    assert len(gyn) == 9
+    assert modular.areLimbs(gyn)
+    assert modular.value(gyn, 0) == 0
+    assert gyn[0] == 0x37bf51f5
+    assert modular.value(gyn, 1) == modular.value(gyn, 0) + gyn[0] * modular.place(0)
+    assert gyn[1] == 0x2ed901a0
+    assert modular.value(gyn, 2) == modular.value(gyn, 1) + gyn[1] * modular.place(1)
+    assert gyn[2] == 0x3315ecec
+    assert modular.value(gyn, 3) == modular.value(gyn, 2) + gyn[2] * modular.place(2)
+    assert gyn[3] == 0x338cd5da
+    assert modular.value(gyn, 4) == modular.value(gyn, 3) + gyn[3] * modular.place(3)
+    assert gyn[4] == 0xf9e162b
+    assert modular.value(gyn, 5) == modular.value(gyn, 4) + gyn[4] * modular.place(4)
+    assert gyn[5] == 0x1fad29f0
+    assert modular.value(gyn, 6) == modular.value(gyn, 5) + gyn[5] * modular.place(5)
+    assert gyn[6] == 0x27f9b8ee
+    assert modular.value(gyn, 7) == modular.value(gyn, 6) + gyn[6] * modular.place(6)
+    assert gyn[7] == 0x10b8bf86
+    assert modular.value(gyn, 8) == modular.value(gyn, 7) + gyn[7] * modular.place(7)
+    assert gyn[8] == 0x4fe3
+    assert modular.value(gyn, 9) == modular.value(gyn, 8) + gyn[8] * modular.place(8)
+    assert modular.value(gyn, 9) == 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+
+proof p256SqpValue(sqp: List[int]):
+    require sqp == [0x30000000, 0x0, 0x0, 0x3ffffffc, 0x3fffffbf, 0x3fffffbf, 0x3fffffff, 0x3ffff7ff, 0x4fff]
+    ensure len(sqp) == 9 and modular.areLimbs(sqp)
+    ensure modular.value(sqp, 9) == 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000
+    places9()
+    assert len(sqp) == 9
+    assert modular.areLimbs(sqp)
+    assert modular.value(sqp, 0) == 0
+    assert sqp[0] == 0x30000000
+    assert modular.value(sqp, 1) == modular.value(sqp, 0) + sqp[0] * modular.place(0)
+    assert sqp[1] == 0x0
+    assert modular.value(sqp, 2) == modular.value(sqp, 1) + sqp[1] * modular.place(1)
+    assert sqp[2] == 0x0
+    assert modular.value(sqp, 3) == modular.value(sqp, 2) + sqp[2] * modular.place(2)
+    assert sqp[3] == 0x3ffffffc
+    assert modular.value(sqp, 4) == modular.value(sqp, 3) + sqp[3] * modular.place(3)
+    assert sqp[4] == 0x3fffffbf
+    assert modular.value(sqp, 5) == modular.value(sqp, 4) + sqp[4] * modular.place(4)
+    assert sqp[5] == 0x3fffffbf
+    assert modular.value(sqp, 6) == modular.value(sqp, 5) + sqp[5] * modular.place(5)
+    assert sqp[6] == 0x3fffffff
+    assert modular.value(sqp, 7) == modular.value(sqp, 6) + sqp[6] * modular.place(6)
+    assert sqp[7] == 0x3ffff7ff
+    assert modular.value(sqp, 8) == modular.value(sqp, 7) + sqp[7] * modular.place(7)
+    assert sqp[8] == 0x4fff
+    assert modular.value(sqp, 9) == modular.value(sqp, 8) + sqp[8] * modular.place(8)
+    assert modular.value(sqp, 9) == 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000
+
+proof p256SqnValue(sqn: List[int]):
+    require sqn == [0x887ac57, 0x5d911a5, 0x130785e0, 0x2a328ab8, 0x19076a9e, 0x1afb1658, 0x2484a92b, 0x2a0ebf05, 0x55ab]
+    ensure len(sqn) == 9 and modular.areLimbs(sqn)
+    ensure modular.value(sqn, 9) == 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57
+    places9()
+    assert len(sqn) == 9
+    assert modular.areLimbs(sqn)
+    assert modular.value(sqn, 0) == 0
+    assert sqn[0] == 0x887ac57
+    assert modular.value(sqn, 1) == modular.value(sqn, 0) + sqn[0] * modular.place(0)
+    assert sqn[1] == 0x5d911a5
+    assert modular.value(sqn, 2) == modular.value(sqn, 1) + sqn[1] * modular.place(1)
+    assert sqn[2] == 0x130785e0
+    assert modular.value(sqn, 3) == modular.value(sqn, 2) + sqn[2] * modular.place(2)
+    assert sqn[3] == 0x2a328ab8
+    assert modular.value(sqn, 4) == modular.value(sqn, 3) + sqn[3] * modular.place(3)
+    assert sqn[4] == 0x19076a9e
+    assert modular.value(sqn, 5) == modular.value(sqn, 4) + sqn[4] * modular.place(4)
+    assert sqn[5] == 0x1afb1658
+    assert modular.value(sqn, 6) == modular.value(sqn, 5) + sqn[5] * modular.place(5)
+    assert sqn[6] == 0x2484a92b
+    assert modular.value(sqn, 7) == modular.value(sqn, 6) + sqn[6] * modular.place(6)
+    assert sqn[7] == 0x2a0ebf05
+    assert modular.value(sqn, 8) == modular.value(sqn, 7) + sqn[7] * modular.place(7)
+    assert sqn[8] == 0x55ab
+    assert modular.value(sqn, 9) == modular.value(sqn, 8) + sqn[8] * modular.place(8)
+    assert modular.value(sqn, 9) == 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57
+
+proof p256PReady(pn: List[int], invp: int, sqp: List[int]):
+    require pn == [0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3f, 0x0, 0x0, 0x1000, 0x3fffc000, 0xffff]
+    require invp == 0x1
+    require sqp == [0x30000000, 0x0, 0x0, 0x3ffffffc, 0x3fffffbf, 0x3fffffbf, 0x3fffffff, 0x3ffff7ff, 0x4fff]
+    ensure modular.ready(modular.Modulus(pn, invp, sqp))
+    ensure modular.of(pn) == curve(P256).p
+    p256PValue(pn)
+    p256SqpValue(sqp)
+    assert curve(P256).p == 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+    assert modular.value(pn, 9) == curve(P256).p
+    assert modular.value(sqp, 9) == 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000
+    assert modular.of(pn) == curve(P256).p
+    assert modular.of(sqp) == 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000
+    assert modular.of(sqp) < modular.of(pn)
+    assert 0 <= invp and invp < 0x40000000
+    assert (pn[0] * invp + 1) % 0x40000000 == 0
+    assert modular.opens(pn, invp)
+    places9()
+    bits.twoAdds(30 * 9, 30 * 9)
+    assert modular.place(9) == bits.two(30 * 9)
+    assert bits.two(60 * 9) == modular.place(9) * modular.place(9)
+    assert modular.place(9) == 0x40000000000000000000000000000000000000000000000000000000000000000000
+    assert bits.two(60 * 9) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 == 0x100000000fffffffffffffffefffffffefffffffeffffffff00000000000000030000000 * curve(P256).p + 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000
+    bits.divided(bits.two(60 * 9), curve(P256).p, 0x100000000fffffffffffffffefffffffefffffffeffffffff00000000000000030000000, 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000)
+    assert bits.two(60 * 9) % curve(P256).p == 0x4fffffffdfffffffffffffffefffffffbffffffff00000000000000030000000
+    assert modular.place(9) * modular.place(9) % modular.of(pn) == modular.of(sqp)
+
+proof p256NReady(nn: List[int], invn: int, sqn: List[int]):
+    require nn == [0x3c632551, 0xee72b0b, 0x3179e84f, 0x39beab69, 0x3fffffbc, 0x3fffffff, 0xfff, 0x3fffc000, 0xffff]
+    require invn == 0x2e00bc4f
+    require sqn == [0x887ac57, 0x5d911a5, 0x130785e0, 0x2a328ab8, 0x19076a9e, 0x1afb1658, 0x2484a92b, 0x2a0ebf05, 0x55ab]
+    ensure modular.ready(modular.Modulus(nn, invn, sqn))
+    ensure modular.of(nn) == curve(P256).n
+    p256NValue(nn)
+    p256SqnValue(sqn)
+    assert curve(P256).n == 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+    assert modular.value(nn, 9) == curve(P256).n
+    assert modular.value(sqn, 9) == 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57
+    assert modular.of(nn) == curve(P256).n
+    assert modular.of(sqn) == 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57
+    assert modular.of(sqn) < modular.of(nn)
+    assert 0 <= invn and invn < 0x40000000
+    assert (nn[0] * invn + 1) % 0x40000000 == 0
+    assert modular.opens(nn, invn)
+    places9()
+    bits.twoAdds(30 * 9, 30 * 9)
+    assert modular.place(9) == bits.two(30 * 9)
+    assert bits.two(60 * 9) == modular.place(9) * modular.place(9)
+    assert modular.place(9) == 0x40000000000000000000000000000000000000000000000000000000000000000000
+    assert bits.two(60 * 9) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 == 0x100000000fffffffffffffffeffffffff43190552df1a6c21012ffd85eedf9bfe66e12d9 * curve(P256).n + 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57
+    bits.divided(bits.two(60 * 9), curve(P256).n, 0x100000000fffffffffffffffeffffffff43190552df1a6c21012ffd85eedf9bfe66e12d9, 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57)
+    assert bits.two(60 * 9) % curve(P256).n == 0x55aba83afc16484a92b6bec59619076a9ea8ca2ae130785e017644694887ac57
+    assert modular.place(9) * modular.place(9) % modular.of(nn) == modular.of(sqn)
+
+proof p256Values(pn: List[int], nn: List[int], bn: List[int], gxn: List[int], gyn: List[int]):
+    require pn == [0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3f, 0x0, 0x0, 0x1000, 0x3fffc000, 0xffff]
+    require nn == [0x3c632551, 0xee72b0b, 0x3179e84f, 0x39beab69, 0x3fffffbc, 0x3fffffff, 0xfff, 0x3fffc000, 0xffff]
+    require bn == [0x27d2604b, 0x2f38f0f8, 0x53b0f63, 0x741ac33, 0x1886bc65, 0x2ef555da, 0x293e7b3e, 0xd762a8e, 0x5ac6]
+    require gxn == [0x1898c296, 0x1284e517, 0x1eb33a0f, 0xdf604b, 0x2440f277, 0x339b958e, 0x4247f8b, 0x347cb84b, 0x6b17]
+    require gyn == [0x37bf51f5, 0x2ed901a0, 0x3315ecec, 0x338cd5da, 0xf9e162b, 0x1fad29f0, 0x27f9b8ee, 0x10b8bf86, 0x4fe3]
+    ensure len(pn) == 9 and modular.areLimbs(pn) and modular.of(pn) == curve(P256).p
+    ensure len(nn) == 9 and modular.areLimbs(nn) and modular.of(nn) == curve(P256).n
+    ensure len(bn) == 9 and modular.areLimbs(bn) and modular.of(bn) == curve(P256).b
+    ensure len(gxn) == 9 and modular.areLimbs(gxn) and modular.of(gxn) == curve(P256).x
+    ensure len(gyn) == 9 and modular.areLimbs(gyn) and modular.of(gyn) == curve(P256).y
+    ensure curve(P256).width == 32 and curve(P256).width > 0 and curve(P256).width < 0x10000
+    ensure curve(P256).p > 3 and curve(P256).n > 3
+    ensure curve(P256).p < bits.two(8 * curve(P256).width)
+    ensure curve(P256).n < bits.two(8 * curve(P256).width)
+    ensure curve(P256).n < curve(P256).p
+    ensure curve(P256).b < curve(P256).p
+    ensure curve(P256).x < curve(P256).p
+    ensure curve(P256).y < curve(P256).p
+    p256PValue(pn)
+    assert curve(P256).p == 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+    assert modular.of(pn) == curve(P256).p
+    p256NValue(nn)
+    assert curve(P256).n == 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+    assert modular.of(nn) == curve(P256).n
+    p256BValue(bn)
+    assert curve(P256).b == 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+    assert modular.of(bn) == curve(P256).b
+    p256XValue(gxn)
+    assert curve(P256).x == 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+    assert modular.of(gxn) == curve(P256).x
+    p256YValue(gyn)
+    assert curve(P256).y == 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+    assert modular.of(gyn) == curve(P256).y
+    two256()
+    assert curve(P256).p == 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+    assert curve(P256).n == 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+    assert curve(P256).b == 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+    assert curve(P256).x == 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+    assert curve(P256).y == 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+    assert curve(P256).width == 32
+    assert bits.two(8 * curve(P256).width) == 0x10000000000000000000000000000000000000000000000000000000000000000
+    assert curve(P256).p < bits.two(8 * curve(P256).width)
+    assert curve(P256).n < bits.two(8 * curve(P256).width)
+    assert curve(P256).p > 3 and curve(P256).n > 3
+    assert curve(P256).n < curve(P256).p
+    assert curve(P256).b < curve(P256).p
+    assert curve(P256).x < curve(P256).p
+    assert curve(P256).y < curve(P256).p
+
+fn shapeP256() -> Shape:
+    ensure fits(result, curve(P256))
+    pn: List[int] = [0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3f, 0x0, 0x0, 0x1000, 0x3fffc000, 0xffff]
+    nn: List[int] = [0x3c632551, 0xee72b0b, 0x3179e84f, 0x39beab69, 0x3fffffbc, 0x3fffffff, 0xfff, 0x3fffc000, 0xffff]
+    bn: List[int] = [0x27d2604b, 0x2f38f0f8, 0x53b0f63, 0x741ac33, 0x1886bc65, 0x2ef555da, 0x293e7b3e, 0xd762a8e, 0x5ac6]
+    gxn: List[int] = [0x1898c296, 0x1284e517, 0x1eb33a0f, 0xdf604b, 0x2440f277, 0x339b958e, 0x4247f8b, 0x347cb84b, 0x6b17]
+    gyn: List[int] = [0x37bf51f5, 0x2ed901a0, 0x3315ecec, 0x338cd5da, 0xf9e162b, 0x1fad29f0, 0x27f9b8ee, 0x10b8bf86, 0x4fe3]
+    sqp: List[int] = [0x30000000, 0x0, 0x0, 0x3ffffffc, 0x3fffffbf, 0x3fffffbf, 0x3fffffff, 0x3ffff7ff, 0x4fff]
+    sqn: List[int] = [0x887ac57, 0x5d911a5, 0x130785e0, 0x2a328ab8, 0x19076a9e, 0x1afb1658, 0x2484a92b, 0x2a0ebf05, 0x55ab]
+    proof:
+        p256Values(pn, nn, bn, gxn, gyn)
+        p256PReady(pn, 0x1, sqp)
+        p256NReady(nn, 0x2e00bc4f, sqn)
+        cc = curve(P256)
+    pm = modular.Modulus(pn, 0x1, sqp)
+    nm = modular.Modulus(nn, 0x2e00bc4f, sqn)
+    assert modular.ready(pm) and modular.ready(nm)
+    assert modular.of(pm.n) == cc.p and modular.of(nm.n) == cc.n
+    pv = pm.n.clone()
+    nv = nm.n.clone()
+    assert len(pv) == len(pm.n) and modular.areLimbs(pv) and modular.of(pv) == cc.p
+    assert modular.below(nv, pm) and modular.of(nv) == cc.n
+    assert modular.below(bn, pm) and modular.of(bn) == cc.b
+    assert modular.below(gxn, pm) and modular.of(gxn) == cc.x
+    assert modular.below(gyn, pm) and modular.of(gyn) == cc.y
+    proof:
+        fitsReady(pm, nm, pv, nv, bn, gxn, gyn, 32, cc)
+    return Shape(pm, nm, pv, nv, bn, gxn, gyn, 32)
+
+proof places13():
+    ensure modular.place(0) == 0x1
+    ensure modular.place(1) == 0x40000000
+    ensure modular.place(2) == 0x1000000000000000
+    ensure modular.place(3) == 0x40000000000000000000000
+    ensure modular.place(4) == 0x1000000000000000000000000000000
+    ensure modular.place(5) == 0x40000000000000000000000000000000000000
+    ensure modular.place(6) == 0x1000000000000000000000000000000000000000000000
+    ensure modular.place(7) == 0x40000000000000000000000000000000000000000000000000000
+    ensure modular.place(8) == 0x1000000000000000000000000000000000000000000000000000000000000
+    ensure modular.place(9) == 0x40000000000000000000000000000000000000000000000000000000000000000000
+    ensure modular.place(10) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000
+    ensure modular.place(11) == 0x40000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    ensure modular.place(12) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    ensure modular.place(13) == 0x40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(0)
+    assert modular.place(0) == 1
+    modular.nextPlace(0)
+    assert modular.place(1) == 0x40000000
+    modular.nextPlace(1)
+    assert modular.place(2) == 0x1000000000000000
+    modular.nextPlace(2)
+    assert modular.place(3) == 0x40000000000000000000000
+    modular.nextPlace(3)
+    assert modular.place(4) == 0x1000000000000000000000000000000
+    modular.nextPlace(4)
+    assert modular.place(5) == 0x40000000000000000000000000000000000000
+    modular.nextPlace(5)
+    assert modular.place(6) == 0x1000000000000000000000000000000000000000000000
+    modular.nextPlace(6)
+    assert modular.place(7) == 0x40000000000000000000000000000000000000000000000000000
+    modular.nextPlace(7)
+    assert modular.place(8) == 0x1000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(8)
+    assert modular.place(9) == 0x40000000000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(9)
+    assert modular.place(10) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(10)
+    assert modular.place(11) == 0x40000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(11)
+    assert modular.place(12) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    modular.nextPlace(12)
+    assert modular.place(13) == 0x40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+proof p384PValue(pn: List[int]):
+    require pn == [0x3fffffff, 0x3, 0x0, 0x3fffffc0, 0x3ffffeff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    ensure len(pn) == 13 and modular.areLimbs(pn)
+    ensure modular.value(pn, 13) == 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+    places13()
+    assert len(pn) == 13
+    assert modular.areLimbs(pn)
+    assert modular.value(pn, 0) == 0
+    assert pn[0] == 0x3fffffff
+    assert modular.value(pn, 1) == modular.value(pn, 0) + pn[0] * modular.place(0)
+    assert pn[1] == 0x3
+    assert modular.value(pn, 2) == modular.value(pn, 1) + pn[1] * modular.place(1)
+    assert pn[2] == 0x0
+    assert modular.value(pn, 3) == modular.value(pn, 2) + pn[2] * modular.place(2)
+    assert pn[3] == 0x3fffffc0
+    assert modular.value(pn, 4) == modular.value(pn, 3) + pn[3] * modular.place(3)
+    assert pn[4] == 0x3ffffeff
+    assert modular.value(pn, 5) == modular.value(pn, 4) + pn[4] * modular.place(4)
+    assert pn[5] == 0x3fffffff
+    assert modular.value(pn, 6) == modular.value(pn, 5) + pn[5] * modular.place(5)
+    assert pn[6] == 0x3fffffff
+    assert modular.value(pn, 7) == modular.value(pn, 6) + pn[6] * modular.place(6)
+    assert pn[7] == 0x3fffffff
+    assert modular.value(pn, 8) == modular.value(pn, 7) + pn[7] * modular.place(7)
+    assert pn[8] == 0x3fffffff
+    assert modular.value(pn, 9) == modular.value(pn, 8) + pn[8] * modular.place(8)
+    assert pn[9] == 0x3fffffff
+    assert modular.value(pn, 10) == modular.value(pn, 9) + pn[9] * modular.place(9)
+    assert pn[10] == 0x3fffffff
+    assert modular.value(pn, 11) == modular.value(pn, 10) + pn[10] * modular.place(10)
+    assert pn[11] == 0x3fffffff
+    assert modular.value(pn, 12) == modular.value(pn, 11) + pn[11] * modular.place(11)
+    assert pn[12] == 0xffffff
+    assert modular.value(pn, 13) == modular.value(pn, 12) + pn[12] * modular.place(12)
+    assert modular.value(pn, 13) == 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+
+proof p384NValue(nn: List[int]):
+    require nn == [0xcc52973, 0x33b065ab, 0xb0a77ae, 0x6836c92, 0x372ddf58, 0xd3607d0, 0x3ffffc76, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    ensure len(nn) == 13 and modular.areLimbs(nn)
+    ensure modular.value(nn, 13) == 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+    places13()
+    assert len(nn) == 13
+    assert modular.areLimbs(nn)
+    assert modular.value(nn, 0) == 0
+    assert nn[0] == 0xcc52973
+    assert modular.value(nn, 1) == modular.value(nn, 0) + nn[0] * modular.place(0)
+    assert nn[1] == 0x33b065ab
+    assert modular.value(nn, 2) == modular.value(nn, 1) + nn[1] * modular.place(1)
+    assert nn[2] == 0xb0a77ae
+    assert modular.value(nn, 3) == modular.value(nn, 2) + nn[2] * modular.place(2)
+    assert nn[3] == 0x6836c92
+    assert modular.value(nn, 4) == modular.value(nn, 3) + nn[3] * modular.place(3)
+    assert nn[4] == 0x372ddf58
+    assert modular.value(nn, 5) == modular.value(nn, 4) + nn[4] * modular.place(4)
+    assert nn[5] == 0xd3607d0
+    assert modular.value(nn, 6) == modular.value(nn, 5) + nn[5] * modular.place(5)
+    assert nn[6] == 0x3ffffc76
+    assert modular.value(nn, 7) == modular.value(nn, 6) + nn[6] * modular.place(6)
+    assert nn[7] == 0x3fffffff
+    assert modular.value(nn, 8) == modular.value(nn, 7) + nn[7] * modular.place(7)
+    assert nn[8] == 0x3fffffff
+    assert modular.value(nn, 9) == modular.value(nn, 8) + nn[8] * modular.place(8)
+    assert nn[9] == 0x3fffffff
+    assert modular.value(nn, 10) == modular.value(nn, 9) + nn[9] * modular.place(9)
+    assert nn[10] == 0x3fffffff
+    assert modular.value(nn, 11) == modular.value(nn, 10) + nn[10] * modular.place(10)
+    assert nn[11] == 0x3fffffff
+    assert modular.value(nn, 12) == modular.value(nn, 11) + nn[11] * modular.place(11)
+    assert nn[12] == 0xffffff
+    assert modular.value(nn, 13) == modular.value(nn, 12) + nn[12] * modular.place(12)
+    assert modular.value(nn, 13) == 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+
+proof p384BValue(bn: List[int]):
+    require bn == [0x13ec2aef, 0x2a1723b7, 0x22ed19d2, 0x158e6362, 0x13875ac6, 0x10223d40, 0x14112031, 0x271bbfa0, 0x2d19181d, 0x15af8fe0, 0x3e4988e0, 0x29f88fb9, 0xb3312f]
+    ensure len(bn) == 13 and modular.areLimbs(bn)
+    ensure modular.value(bn, 13) == 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
+    places13()
+    assert len(bn) == 13
+    assert modular.areLimbs(bn)
+    assert modular.value(bn, 0) == 0
+    assert bn[0] == 0x13ec2aef
+    assert modular.value(bn, 1) == modular.value(bn, 0) + bn[0] * modular.place(0)
+    assert bn[1] == 0x2a1723b7
+    assert modular.value(bn, 2) == modular.value(bn, 1) + bn[1] * modular.place(1)
+    assert bn[2] == 0x22ed19d2
+    assert modular.value(bn, 3) == modular.value(bn, 2) + bn[2] * modular.place(2)
+    assert bn[3] == 0x158e6362
+    assert modular.value(bn, 4) == modular.value(bn, 3) + bn[3] * modular.place(3)
+    assert bn[4] == 0x13875ac6
+    assert modular.value(bn, 5) == modular.value(bn, 4) + bn[4] * modular.place(4)
+    assert bn[5] == 0x10223d40
+    assert modular.value(bn, 6) == modular.value(bn, 5) + bn[5] * modular.place(5)
+    assert bn[6] == 0x14112031
+    assert modular.value(bn, 7) == modular.value(bn, 6) + bn[6] * modular.place(6)
+    assert bn[7] == 0x271bbfa0
+    assert modular.value(bn, 8) == modular.value(bn, 7) + bn[7] * modular.place(7)
+    assert bn[8] == 0x2d19181d
+    assert modular.value(bn, 9) == modular.value(bn, 8) + bn[8] * modular.place(8)
+    assert bn[9] == 0x15af8fe0
+    assert modular.value(bn, 10) == modular.value(bn, 9) + bn[9] * modular.place(9)
+    assert bn[10] == 0x3e4988e0
+    assert modular.value(bn, 11) == modular.value(bn, 10) + bn[10] * modular.place(10)
+    assert bn[11] == 0x29f88fb9
+    assert modular.value(bn, 12) == modular.value(bn, 11) + bn[11] * modular.place(11)
+    assert bn[12] == 0xb3312f
+    assert modular.value(bn, 13) == modular.value(bn, 12) + bn[12] * modular.place(12)
+    assert modular.value(bn, 13) == 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
+
+proof p384XValue(gxn: List[int]):
+    require gxn == [0x32760ab7, 0x295178e1, 0x355296c3, 0xbc976f, 0x142a3855, 0x1d078209, 0x39b9859f, 0xed8a2e9, 0x2d746e1d, 0x1c7bcc82, 0x1378eb1c, 0x8afa2c1, 0xaa87ca]
+    ensure len(gxn) == 13 and modular.areLimbs(gxn)
+    ensure modular.value(gxn, 13) == 0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7
+    places13()
+    assert len(gxn) == 13
+    assert modular.areLimbs(gxn)
+    assert modular.value(gxn, 0) == 0
+    assert gxn[0] == 0x32760ab7
+    assert modular.value(gxn, 1) == modular.value(gxn, 0) + gxn[0] * modular.place(0)
+    assert gxn[1] == 0x295178e1
+    assert modular.value(gxn, 2) == modular.value(gxn, 1) + gxn[1] * modular.place(1)
+    assert gxn[2] == 0x355296c3
+    assert modular.value(gxn, 3) == modular.value(gxn, 2) + gxn[2] * modular.place(2)
+    assert gxn[3] == 0xbc976f
+    assert modular.value(gxn, 4) == modular.value(gxn, 3) + gxn[3] * modular.place(3)
+    assert gxn[4] == 0x142a3855
+    assert modular.value(gxn, 5) == modular.value(gxn, 4) + gxn[4] * modular.place(4)
+    assert gxn[5] == 0x1d078209
+    assert modular.value(gxn, 6) == modular.value(gxn, 5) + gxn[5] * modular.place(5)
+    assert gxn[6] == 0x39b9859f
+    assert modular.value(gxn, 7) == modular.value(gxn, 6) + gxn[6] * modular.place(6)
+    assert gxn[7] == 0xed8a2e9
+    assert modular.value(gxn, 8) == modular.value(gxn, 7) + gxn[7] * modular.place(7)
+    assert gxn[8] == 0x2d746e1d
+    assert modular.value(gxn, 9) == modular.value(gxn, 8) + gxn[8] * modular.place(8)
+    assert gxn[9] == 0x1c7bcc82
+    assert modular.value(gxn, 10) == modular.value(gxn, 9) + gxn[9] * modular.place(9)
+    assert gxn[10] == 0x1378eb1c
+    assert modular.value(gxn, 11) == modular.value(gxn, 10) + gxn[10] * modular.place(10)
+    assert gxn[11] == 0x8afa2c1
+    assert modular.value(gxn, 12) == modular.value(gxn, 11) + gxn[11] * modular.place(11)
+    assert gxn[12] == 0xaa87ca
+    assert modular.value(gxn, 13) == modular.value(gxn, 12) + gxn[12] * modular.place(12)
+    assert modular.value(gxn, 13) == 0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7
+
+proof p384YValue(gyn: List[int]):
+    require gyn == [0x10ea0e5f, 0x290c75f2, 0x17e819d7, 0x182c7387, 0x30b8c00a, 0x28c44ed7, 0x2147ce9d, 0x76f4a26, 0x1c29f8f4, 0x22fe4a4b, 0x6f5d9e9, 0x12a5898b, 0x3617de]
+    ensure len(gyn) == 13 and modular.areLimbs(gyn)
+    ensure modular.value(gyn, 13) == 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f
+    places13()
+    assert len(gyn) == 13
+    assert modular.areLimbs(gyn)
+    assert modular.value(gyn, 0) == 0
+    assert gyn[0] == 0x10ea0e5f
+    assert modular.value(gyn, 1) == modular.value(gyn, 0) + gyn[0] * modular.place(0)
+    assert gyn[1] == 0x290c75f2
+    assert modular.value(gyn, 2) == modular.value(gyn, 1) + gyn[1] * modular.place(1)
+    assert gyn[2] == 0x17e819d7
+    assert modular.value(gyn, 3) == modular.value(gyn, 2) + gyn[2] * modular.place(2)
+    assert gyn[3] == 0x182c7387
+    assert modular.value(gyn, 4) == modular.value(gyn, 3) + gyn[3] * modular.place(3)
+    assert gyn[4] == 0x30b8c00a
+    assert modular.value(gyn, 5) == modular.value(gyn, 4) + gyn[4] * modular.place(4)
+    assert gyn[5] == 0x28c44ed7
+    assert modular.value(gyn, 6) == modular.value(gyn, 5) + gyn[5] * modular.place(5)
+    assert gyn[6] == 0x2147ce9d
+    assert modular.value(gyn, 7) == modular.value(gyn, 6) + gyn[6] * modular.place(6)
+    assert gyn[7] == 0x76f4a26
+    assert modular.value(gyn, 8) == modular.value(gyn, 7) + gyn[7] * modular.place(7)
+    assert gyn[8] == 0x1c29f8f4
+    assert modular.value(gyn, 9) == modular.value(gyn, 8) + gyn[8] * modular.place(8)
+    assert gyn[9] == 0x22fe4a4b
+    assert modular.value(gyn, 10) == modular.value(gyn, 9) + gyn[9] * modular.place(9)
+    assert gyn[10] == 0x6f5d9e9
+    assert modular.value(gyn, 11) == modular.value(gyn, 10) + gyn[10] * modular.place(10)
+    assert gyn[11] == 0x12a5898b
+    assert modular.value(gyn, 12) == modular.value(gyn, 11) + gyn[11] * modular.place(11)
+    assert gyn[12] == 0x3617de
+    assert modular.value(gyn, 13) == modular.value(gyn, 12) + gyn[12] * modular.place(12)
+    assert modular.value(gyn, 13) == 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f
+
+proof p384SqpValue(sqp: List[int]):
+    require sqp == [0x1000, 0x3fff8000, 0xffff, 0x80000, 0x0, 0x3f800000, 0xffffff, 0x8000000, 0x10000000, 0x0, 0x0, 0x0, 0x0]
+    ensure len(sqp) == 13 and modular.areLimbs(sqp)
+    ensure modular.value(sqp, 13) == 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000
+    places13()
+    assert len(sqp) == 13
+    assert modular.areLimbs(sqp)
+    assert modular.value(sqp, 0) == 0
+    assert sqp[0] == 0x1000
+    assert modular.value(sqp, 1) == modular.value(sqp, 0) + sqp[0] * modular.place(0)
+    assert sqp[1] == 0x3fff8000
+    assert modular.value(sqp, 2) == modular.value(sqp, 1) + sqp[1] * modular.place(1)
+    assert sqp[2] == 0xffff
+    assert modular.value(sqp, 3) == modular.value(sqp, 2) + sqp[2] * modular.place(2)
+    assert sqp[3] == 0x80000
+    assert modular.value(sqp, 4) == modular.value(sqp, 3) + sqp[3] * modular.place(3)
+    assert sqp[4] == 0x0
+    assert modular.value(sqp, 5) == modular.value(sqp, 4) + sqp[4] * modular.place(4)
+    assert sqp[5] == 0x3f800000
+    assert modular.value(sqp, 6) == modular.value(sqp, 5) + sqp[5] * modular.place(5)
+    assert sqp[6] == 0xffffff
+    assert modular.value(sqp, 7) == modular.value(sqp, 6) + sqp[6] * modular.place(6)
+    assert sqp[7] == 0x8000000
+    assert modular.value(sqp, 8) == modular.value(sqp, 7) + sqp[7] * modular.place(7)
+    assert sqp[8] == 0x10000000
+    assert modular.value(sqp, 9) == modular.value(sqp, 8) + sqp[8] * modular.place(8)
+    assert sqp[9] == 0x0
+    assert modular.value(sqp, 10) == modular.value(sqp, 9) + sqp[9] * modular.place(9)
+    assert sqp[10] == 0x0
+    assert modular.value(sqp, 11) == modular.value(sqp, 10) + sqp[10] * modular.place(10)
+    assert sqp[11] == 0x0
+    assert modular.value(sqp, 12) == modular.value(sqp, 11) + sqp[11] * modular.place(11)
+    assert sqp[12] == 0x0
+    assert modular.value(sqp, 13) == modular.value(sqp, 12) + sqp[12] * modular.place(12)
+    assert modular.value(sqp, 13) == 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000
+
+proof p384SqnValue(sqn: List[int]):
+    require sqn == [0x6922e28, 0x4f998ad, 0x3ebaca0, 0x30eaaa38, 0x38a97703, 0x3c8912dd, 0x5bf01ee, 0x1d2aac73, 0x1d40d491, 0xa099a25, 0x3fb05b7a, 0x2ce6fc84, 0x4ee012]
+    ensure len(sqn) == 13 and modular.areLimbs(sqn)
+    ensure modular.value(sqn, 13) == 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28
+    places13()
+    assert len(sqn) == 13
+    assert modular.areLimbs(sqn)
+    assert modular.value(sqn, 0) == 0
+    assert sqn[0] == 0x6922e28
+    assert modular.value(sqn, 1) == modular.value(sqn, 0) + sqn[0] * modular.place(0)
+    assert sqn[1] == 0x4f998ad
+    assert modular.value(sqn, 2) == modular.value(sqn, 1) + sqn[1] * modular.place(1)
+    assert sqn[2] == 0x3ebaca0
+    assert modular.value(sqn, 3) == modular.value(sqn, 2) + sqn[2] * modular.place(2)
+    assert sqn[3] == 0x30eaaa38
+    assert modular.value(sqn, 4) == modular.value(sqn, 3) + sqn[3] * modular.place(3)
+    assert sqn[4] == 0x38a97703
+    assert modular.value(sqn, 5) == modular.value(sqn, 4) + sqn[4] * modular.place(4)
+    assert sqn[5] == 0x3c8912dd
+    assert modular.value(sqn, 6) == modular.value(sqn, 5) + sqn[5] * modular.place(5)
+    assert sqn[6] == 0x5bf01ee
+    assert modular.value(sqn, 7) == modular.value(sqn, 6) + sqn[6] * modular.place(6)
+    assert sqn[7] == 0x1d2aac73
+    assert modular.value(sqn, 8) == modular.value(sqn, 7) + sqn[7] * modular.place(7)
+    assert sqn[8] == 0x1d40d491
+    assert modular.value(sqn, 9) == modular.value(sqn, 8) + sqn[8] * modular.place(8)
+    assert sqn[9] == 0xa099a25
+    assert modular.value(sqn, 10) == modular.value(sqn, 9) + sqn[9] * modular.place(9)
+    assert sqn[10] == 0x3fb05b7a
+    assert modular.value(sqn, 11) == modular.value(sqn, 10) + sqn[10] * modular.place(10)
+    assert sqn[11] == 0x2ce6fc84
+    assert modular.value(sqn, 12) == modular.value(sqn, 11) + sqn[11] * modular.place(11)
+    assert sqn[12] == 0x4ee012
+    assert modular.value(sqn, 13) == modular.value(sqn, 12) + sqn[12] * modular.place(12)
+    assert modular.value(sqn, 13) == 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28
+
+proof p384PReady(pn: List[int], invp: int, sqp: List[int]):
+    require pn == [0x3fffffff, 0x3, 0x0, 0x3fffffc0, 0x3ffffeff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    require invp == 0x1
+    require sqp == [0x1000, 0x3fff8000, 0xffff, 0x80000, 0x0, 0x3f800000, 0xffffff, 0x8000000, 0x10000000, 0x0, 0x0, 0x0, 0x0]
+    ensure modular.ready(modular.Modulus(pn, invp, sqp))
+    ensure modular.of(pn) == curve(P384).p
+    p384PValue(pn)
+    p384SqpValue(sqp)
+    assert curve(P384).p == 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+    assert modular.value(pn, 13) == curve(P384).p
+    assert modular.value(sqp, 13) == 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000
+    assert modular.of(pn) == curve(P384).p
+    assert modular.of(sqp) == 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000
+    assert modular.of(sqp) < modular.of(pn)
+    assert 0 <= invp and invp < 0x40000000
+    assert (pn[0] * invp + 1) % 0x40000000 == 0
+    assert modular.opens(pn, invp)
+    places13()
+    bits.twoAdds(30 * 13, 30 * 13)
+    assert modular.place(13) == bits.two(30 * 13)
+    assert bits.two(60 * 13) == modular.place(13) * modular.place(13)
+    assert modular.place(13) == 0x40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert bits.two(60 * 13) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 == 0x1000000000000000000000000000000000000000000000000000000000000000100000000ffffffffffffffff00000001000 * curve(P384).p + 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000
+    bits.divided(bits.two(60 * 13), curve(P384).p, 0x1000000000000000000000000000000000000000000000000000000000000000100000000ffffffffffffffff00000001000, 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000)
+    assert bits.two(60 * 13) % curve(P384).p == 0x10000000200000000fffffffe000000000000000200000000fffffffe00000001000
+    assert modular.place(13) * modular.place(13) % modular.of(pn) == modular.of(sqp)
+
+proof p384NReady(nn: List[int], invn: int, sqn: List[int]):
+    require nn == [0xcc52973, 0x33b065ab, 0xb0a77ae, 0x6836c92, 0x372ddf58, 0xd3607d0, 0x3ffffc76, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    require invn == 0x288fdc45
+    require sqn == [0x6922e28, 0x4f998ad, 0x3ebaca0, 0x30eaaa38, 0x38a97703, 0x3c8912dd, 0x5bf01ee, 0x1d2aac73, 0x1d40d491, 0xa099a25, 0x3fb05b7a, 0x2ce6fc84, 0x4ee012]
+    ensure modular.ready(modular.Modulus(nn, invn, sqn))
+    ensure modular.of(nn) == curve(P384).n
+    p384NValue(nn)
+    p384SqnValue(sqn)
+    assert curve(P384).n == 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+    assert modular.value(nn, 13) == curve(P384).n
+    assert modular.value(sqn, 13) == 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28
+    assert modular.of(nn) == curve(P384).n
+    assert modular.of(sqn) == 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28
+    assert modular.of(sqn) < modular.of(nn)
+    assert 0 <= invn and invn < 0x40000000
+    assert (nn[0] * invn + 1) % 0x40000000 == 0
+    assert modular.opens(nn, invn)
+    places13()
+    bits.twoAdds(30 * 13, 30 * 13)
+    assert modular.place(13) == bits.two(30 * 13)
+    assert bits.two(60 * 13) == modular.place(13) * modular.place(13)
+    assert modular.place(13) == 0x40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert bits.two(60 * 13) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 == 0x1000000000000000000000000000000000000000000000000389cb27e0bc8d220a7e5f24db74f58851313e695333ad68d0c8 * curve(P384).n + 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28
+    bits.divided(bits.two(60 * 13), curve(P384).n, 0x1000000000000000000000000000000000000000000000000389cb27e0bc8d220a7e5f24db74f58851313e695333ad68d0c8, 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28)
+    assert bits.two(60 * 13) % curve(P384).n == 0x4ee012b39bf213fb05b7a28266895d40d49174aab1cc5bf01eef2244b778a97703c3aaa8e03ebaca013e662b46922e28
+    assert modular.place(13) * modular.place(13) % modular.of(nn) == modular.of(sqn)
+
+proof p384Values(pn: List[int], nn: List[int], bn: List[int], gxn: List[int], gyn: List[int]):
+    require pn == [0x3fffffff, 0x3, 0x0, 0x3fffffc0, 0x3ffffeff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    require nn == [0xcc52973, 0x33b065ab, 0xb0a77ae, 0x6836c92, 0x372ddf58, 0xd3607d0, 0x3ffffc76, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    require bn == [0x13ec2aef, 0x2a1723b7, 0x22ed19d2, 0x158e6362, 0x13875ac6, 0x10223d40, 0x14112031, 0x271bbfa0, 0x2d19181d, 0x15af8fe0, 0x3e4988e0, 0x29f88fb9, 0xb3312f]
+    require gxn == [0x32760ab7, 0x295178e1, 0x355296c3, 0xbc976f, 0x142a3855, 0x1d078209, 0x39b9859f, 0xed8a2e9, 0x2d746e1d, 0x1c7bcc82, 0x1378eb1c, 0x8afa2c1, 0xaa87ca]
+    require gyn == [0x10ea0e5f, 0x290c75f2, 0x17e819d7, 0x182c7387, 0x30b8c00a, 0x28c44ed7, 0x2147ce9d, 0x76f4a26, 0x1c29f8f4, 0x22fe4a4b, 0x6f5d9e9, 0x12a5898b, 0x3617de]
+    ensure len(pn) == 13 and modular.areLimbs(pn) and modular.of(pn) == curve(P384).p
+    ensure len(nn) == 13 and modular.areLimbs(nn) and modular.of(nn) == curve(P384).n
+    ensure len(bn) == 13 and modular.areLimbs(bn) and modular.of(bn) == curve(P384).b
+    ensure len(gxn) == 13 and modular.areLimbs(gxn) and modular.of(gxn) == curve(P384).x
+    ensure len(gyn) == 13 and modular.areLimbs(gyn) and modular.of(gyn) == curve(P384).y
+    ensure curve(P384).width == 48 and curve(P384).width > 0 and curve(P384).width < 0x10000
+    ensure curve(P384).p > 3 and curve(P384).n > 3
+    ensure curve(P384).p < bits.two(8 * curve(P384).width)
+    ensure curve(P384).n < bits.two(8 * curve(P384).width)
+    ensure curve(P384).n < curve(P384).p
+    ensure curve(P384).b < curve(P384).p
+    ensure curve(P384).x < curve(P384).p
+    ensure curve(P384).y < curve(P384).p
+    p384PValue(pn)
+    assert curve(P384).p == 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+    assert modular.of(pn) == curve(P384).p
+    p384NValue(nn)
+    assert curve(P384).n == 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+    assert modular.of(nn) == curve(P384).n
+    p384BValue(bn)
+    assert curve(P384).b == 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
+    assert modular.of(bn) == curve(P384).b
+    p384XValue(gxn)
+    assert curve(P384).x == 0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7
+    assert modular.of(gxn) == curve(P384).x
+    p384YValue(gyn)
+    assert curve(P384).y == 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f
+    assert modular.of(gyn) == curve(P384).y
+    two384()
+    assert curve(P384).p == 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+    assert curve(P384).n == 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+    assert curve(P384).b == 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
+    assert curve(P384).x == 0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7
+    assert curve(P384).y == 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f
+    assert curve(P384).width == 48
+    assert bits.two(8 * curve(P384).width) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    assert curve(P384).p < bits.two(8 * curve(P384).width)
+    assert curve(P384).n < bits.two(8 * curve(P384).width)
+    assert curve(P384).p > 3 and curve(P384).n > 3
+    assert curve(P384).n < curve(P384).p
+    assert curve(P384).b < curve(P384).p
+    assert curve(P384).x < curve(P384).p
+    assert curve(P384).y < curve(P384).p
+
+fn shapeP384() -> Shape:
+    ensure fits(result, curve(P384))
+    pn: List[int] = [0x3fffffff, 0x3, 0x0, 0x3fffffc0, 0x3ffffeff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    nn: List[int] = [0xcc52973, 0x33b065ab, 0xb0a77ae, 0x6836c92, 0x372ddf58, 0xd3607d0, 0x3ffffc76, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0x3fffffff, 0xffffff]
+    bn: List[int] = [0x13ec2aef, 0x2a1723b7, 0x22ed19d2, 0x158e6362, 0x13875ac6, 0x10223d40, 0x14112031, 0x271bbfa0, 0x2d19181d, 0x15af8fe0, 0x3e4988e0, 0x29f88fb9, 0xb3312f]
+    gxn: List[int] = [0x32760ab7, 0x295178e1, 0x355296c3, 0xbc976f, 0x142a3855, 0x1d078209, 0x39b9859f, 0xed8a2e9, 0x2d746e1d, 0x1c7bcc82, 0x1378eb1c, 0x8afa2c1, 0xaa87ca]
+    gyn: List[int] = [0x10ea0e5f, 0x290c75f2, 0x17e819d7, 0x182c7387, 0x30b8c00a, 0x28c44ed7, 0x2147ce9d, 0x76f4a26, 0x1c29f8f4, 0x22fe4a4b, 0x6f5d9e9, 0x12a5898b, 0x3617de]
+    sqp: List[int] = [0x1000, 0x3fff8000, 0xffff, 0x80000, 0x0, 0x3f800000, 0xffffff, 0x8000000, 0x10000000, 0x0, 0x0, 0x0, 0x0]
+    sqn: List[int] = [0x6922e28, 0x4f998ad, 0x3ebaca0, 0x30eaaa38, 0x38a97703, 0x3c8912dd, 0x5bf01ee, 0x1d2aac73, 0x1d40d491, 0xa099a25, 0x3fb05b7a, 0x2ce6fc84, 0x4ee012]
+    proof:
+        p384Values(pn, nn, bn, gxn, gyn)
+        p384PReady(pn, 0x1, sqp)
+        p384NReady(nn, 0x288fdc45, sqn)
+        cc = curve(P384)
+    pm = modular.Modulus(pn, 0x1, sqp)
+    nm = modular.Modulus(nn, 0x288fdc45, sqn)
+    assert modular.ready(pm) and modular.ready(nm)
+    assert modular.of(pm.n) == cc.p and modular.of(nm.n) == cc.n
+    pv = pm.n.clone()
+    nv = nm.n.clone()
+    assert len(pv) == len(pm.n) and modular.areLimbs(pv) and modular.of(pv) == cc.p
+    assert modular.below(nv, pm) and modular.of(nv) == cc.n
+    assert modular.below(bn, pm) and modular.of(bn) == cc.b
+    assert modular.below(gxn, pm) and modular.of(gxn) == cc.x
+    assert modular.below(gyn, pm) and modular.of(gyn) == cc.y
+    proof:
+        fitsReady(pm, nm, pv, nv, bn, gxn, gyn, 48, cc)
+    return Shape(pm, nm, pv, nv, bn, gxn, gyn, 48)
+
+fn widthOf(k: Kind) -> int:
+    ensure result == curve(k).width
+    ensure result == 32 or result == 48
+    match k:
+        case P256:
+            return 32
+        case P384:
+            return 48
+
+fn shape(k: Kind) -> Shape:
+    ensure fits(result, curve(k))
+    match k:
+        case P256:
+            return shapeP256()
+        case P384:
+            return shapeP384()
+
+proof topZero(xs: List[int], k: int, n: int):
+    require k >= 0 and k <= n and n <= len(xs) and modular.areLimbs(xs)
+    require modular.value(xs, n) < modular.place(k)
+    ensure modular.value(xs, n) == modular.value(xs, k)
+    decreases n - k
+    if n > k:
+        modular.oneMore(xs, n - 1, xs[n - 1])
+        modular.valueRange(xs, n - 1)
+        bits.twoGrows(30 * k, 30 * (n - 1))
+        if xs[n - 1] > 0:
+            assert xs[n - 1] * modular.place(n - 1) >= modular.place(k)
+        assert xs[n - 1] == 0
+        assert modular.value(xs, n) == modular.value(xs, n - 1)
+        topZero(xs, k, n - 1)
+
+fn padded(x: List[int], k: int) -> List[int]:
+    require modular.areLimbs(x) and k >= len(x)
+    ensure len(result) == k and modular.areLimbs(result) and modular.of(result) == modular.of(x)
+    n = len(x)
+    mut out: List[int] = []
+    out.reserve(k)
+    for i in range(n):
+        invariant 0 <= i <= n and len(out) == i and modular.areLimbs(out)
+        invariant modular.value(out, i) == modular.value(x, i)
+        proof:
+            before = out
+            modular.oneLimbMore(out, x[i])
+        out.push(x[i])
+        proof:
+            modular.sameValue(before, out, i)
+            modular.oneMore(out, i, x[i])
+            modular.oneMore(x, i, x[i])
+    assert len(out) == n
+    assert modular.of(out) == modular.of(x)
+    while len(out) < k:
+        invariant n <= len(out) <= k and modular.areLimbs(out)
+        invariant modular.value(out, len(out)) == modular.of(x)
+        decreases k - len(out)
+        l = len(out)
+        proof:
+            before = out
+            modular.oneLimbMore(out, 0)
+        out.push(0)
+        proof:
+            modular.sameValue(before, out, l)
+            modular.oneMore(out, l, 0)
+    assert len(out) == k
+    return out
+
+fn fit(x: List[int], k: int) -> List[int]:
+    require modular.areLimbs(x) and k >= 1 and modular.of(x) < modular.place(k)
+    ensure len(result) == k and modular.areLimbs(result) and modular.of(result) == modular.of(x)
+    n = len(x)
+    mut keep = n
+    if keep > k:
+        keep = k
+    mut out: List[int] = []
+    out.reserve(k)
+    for i in range(keep):
+        invariant 0 <= i <= keep and keep <= n and len(out) == i and modular.areLimbs(out)
+        invariant modular.value(out, i) == modular.value(x, i)
+        proof:
+            before = out
+            modular.oneLimbMore(out, x[i])
+        out.push(x[i])
+        proof:
+            modular.sameValue(before, out, i)
+            modular.oneMore(out, i, x[i])
+            modular.oneMore(x, i, x[i])
+    assert len(out) == keep
+    if n > k:
+        assert keep == k
+        proof:
+            topZero(x, k, n)
+        assert modular.of(x) == modular.value(x, k)
+        assert modular.value(out, k) == modular.value(x, k)
+    else:
+        assert keep == n
+        assert modular.of(out) == modular.of(x)
+        while len(out) < k:
+            invariant n <= len(out) <= k and modular.areLimbs(out)
+            invariant modular.value(out, len(out)) == modular.of(x)
+            decreases k - len(out)
+            l = len(out)
+            proof:
+                before = out
+                modular.oneLimbMore(out, 0)
+            out.push(0)
+            proof:
+                modular.sameValue(before, out, l)
+                modular.oneMore(out, l, 0)
+    assert len(out) == k
+    assert modular.of(out) == modular.of(x)
+    return out
+
+fn positiveLimbs(x: List[int]) -> bool:
+    require modular.areLimbs(x)
+    ensure result == (modular.of(x) > 0)
+    proof:
+        modular.valueRange(x, len(x))
+    if len(x) == 0:
+        assert modular.of(x) == 0
+        return false
+    return not modular.isValue(x, 0)
+
+fn equalLimbs(x: List[int], y: List[int]) -> bool:
+    require len(x) == len(y) and modular.areLimbs(x) and modular.areLimbs(y)
+    ensure result == (modular.of(x) == modular.of(y))
+    if modular.smaller(x, y):
+        return false
+    if modular.smaller(y, x):
+        return false
+    return true
+
+fn lessNumbers(x: List[int], y: List[int]) -> bool:
+    require modular.areLimbs(x) and modular.areLimbs(y)
+    ensure result == (modular.of(x) < modular.of(y))
+    if len(x) == len(y):
+        return modular.smaller(x, y)
+    mut k = len(x)
+    if len(y) > k:
+        k = len(y)
+    xp = padded(x, k)
+    yp = padded(y, k)
+    return modular.smaller(xp, yp)
+
+proof fitsParts(e: Shape, c: Curve):
+    require fits(e, c)
+    ensure modular.ready(e.pm) and modular.ready(e.nm)
+    ensure modular.of(e.pm.n) == c.p and modular.of(e.nm.n) == c.n
+    ensure len(e.p) == len(e.pm.n) and modular.areLimbs(e.p) and modular.of(e.p) == c.p
+    ensure modular.below(e.n, e.pm) and modular.of(e.n) == c.n
+    ensure modular.below(e.b, e.pm) and modular.of(e.b) == c.b
+    ensure modular.below(e.gx, e.pm) and modular.of(e.gx) == c.x
+    ensure modular.below(e.gy, e.pm) and modular.of(e.gy) == c.y
+    ensure e.width == c.width
+    ensure c.p > 3 and c.n > 3
+    ensure c.p < bits.two(8 * c.width) and c.n < bits.two(8 * c.width)
+    ensure c.width < 0x10000 and c.width > 0
+    pass
+
+fn thirdSpot(e: Shape, slope: List[int], x: List[int], y: List[int], u: List[int], proof c: Curve) -> Spot:
+    require fits(e, c)
+    require modular.below(slope, e.pm) and modular.below(x, e.pm)
+    require modular.below(y, e.pm) and modular.below(u, e.pm)
+    ensure belowSpot(e, result)
+    ensure stands(e, result) == third(c, modular.of(slope), modular.of(x), modular.of(y), modular.of(u))
+    proof:
+        fitsParts(e, c)
+        P = modular.of(e.pm.n)
+        S = modular.of(slope)
+        X = modular.of(x)
+        Y = modular.of(y)
+        U = modular.of(u)
+        modular.valueRange(slope, len(slope))
+        modular.valueRange(x, len(x))
+        modular.valueRange(y, len(y))
+        modular.valueRange(u, len(u))
+    assert P > 1
+    assert 0 <= S and S < P
+    assert 0 <= X and X < P
+    assert 0 <= Y and Y < P
+    assert 0 <= U and U < P
+    sq = modular.product(slope, slope, e.pm)
+    inner = modular.minus(sq, x, e.pm)
+    w = modular.minus(inner, u, e.pm)
+    xw = modular.minus(x, w, e.pm)
+    sy = modular.product(slope, xw, e.pm)
+    z = modular.minus(sy, y, e.pm)
+    proof:
+        W = modular.of(w)
+        subLeftRest(S * S, X, P)
+        subLeftRest(S * S - X, U, P)
+        mulRightRest(S, X - W, P)
+        subLeftRest(S * (X - W), Y, P)
+    assert modular.of(sq) == S * S % P
+    assert modular.of(inner) == (S * S - X) % P
+    assert modular.of(w) == (S * S - X - U) % P
+    assert W == (S * S - X - U) % P
+    assert modular.of(xw) == (X - W) % P
+    assert modular.of(sy) == S * (X - W) % P
+    assert modular.of(z) == (S * (X - W) - Y) % P
+    assert third(c, S, X, Y, U) == At(W, (S * (X - W) - Y) % P)
+    assert modular.below(w, e.pm) and modular.below(z, e.pm)
+    assert belowSpot(e, Here(w, z))
+    return Here(w, z)
+
+fn sumAt(e: Shape, x: List[int], y: List[int], u: List[int], v: List[int], proof c: Curve) -> Spot:
+    require fits(e, c)
+    require modular.below(x, e.pm) and modular.below(y, e.pm)
+    require modular.below(u, e.pm) and modular.below(v, e.pm)
+    ensure belowSpot(e, result)
+    ensure stands(e, result) == sumOf(c, At(modular.of(x), modular.of(y)), At(modular.of(u), modular.of(v)))
+    proof:
+        fitsParts(e, c)
+        P = modular.of(e.pm.n)
+        X = modular.of(x)
+        Y = modular.of(y)
+        U = modular.of(u)
+        V = modular.of(v)
+        modular.valueRange(x, len(x))
+        modular.valueRange(y, len(y))
+        modular.valueRange(u, len(u))
+        modular.valueRange(v, len(v))
+    assert P > 1
+    assert 0 <= X and X < P
+    assert 0 <= Y and Y < P
+    assert 0 <= U and U < P
+    assert 0 <= V and V < P
+    if not equalLimbs(x, u):
+        assert X != U
+        dx = modular.minus(u, x, e.pm)
+        dy = modular.minus(v, y, e.pm)
+        inv = modular.inverted(dx, e.pm)
+        slope = modular.product(dy, inv, e.pm)
+        proof:
+            inverseRest(U - X, P)
+            mulLeftRest(V - Y, modular.inverse(U - X, P), P)
+        assert modular.of(dx) == (U - X) % P
+        assert modular.of(dy) == (V - Y) % P
+        assert modular.of(inv) == modular.inverse((U - X) % P, P)
+        assert modular.of(inv) == modular.inverse(U - X, P)
+        assert modular.of(slope) == (V - Y) * modular.inverse(U - X, P) % P
+        res = thirdSpot(e, slope, x, y, u, c)
+        assert stands(e, res) == third(c, (V - Y) * modular.inverse(U - X, P) % P, X, Y, U)
+        assert sumOf(c, At(X, Y), At(U, V)) == third(c, (V - Y) * modular.inverse(U - X, P) % P, X, Y, U)
+        assert stands(e, res) == sumOf(c, At(X, Y), At(U, V))
+        return res
+    assert X == U
+    sum = modular.plus(y, v, e.pm)
+    assert modular.of(sum) == (Y + V) % P
+    if modular.isValue(sum, 0):
+        assert (Y + V) % P == 0
+        assert sumOf(c, At(X, Y), At(U, V)) == Nowhere
+        assert belowSpot(e, Away)
+        return Away
+    assert modular.of(sum) != 0
+    assert (Y + V) % P != 0
+    xx = modular.plus(x, x, e.pm)
+    threeX = modular.plus(xx, x, e.pm)
+    x3 = modular.product(threeX, x, e.pm)
+    threeBytes: Bytes = [3]
+    assert modular.number(threeBytes) == 3
+    proof:
+        modular.smallRest(3, P)
+    three = modular.read(threeBytes, e.pm)
+    num = modular.minus(x3, three, e.pm)
+    yy = modular.plus(y, y, e.pm)
+    inv = modular.inverted(yy, e.pm)
+    slope = modular.product(num, inv, e.pm)
+    proof:
+        addLeftRest(X + X, X, P)
+        mulLeftRest(3 * X, X, P)
+        subLeftRest(3 * X * X, 3, P)
+        inverseRest(2 * Y, P)
+        mulLeftRest(3 * X * X - 3, modular.inverse(2 * Y, P), P)
+    assert modular.of(xx) == (X + X) % P
+    assert modular.of(threeX) == (3 * X) % P
+    assert modular.of(x3) == 3 * X * X % P
+    assert modular.of(three) == 3
+    assert modular.of(num) == (3 * X * X - 3) % P
+    assert modular.of(yy) == 2 * Y % P
+    assert modular.of(inv) == modular.inverse(2 * Y, P)
+    assert modular.of(slope) == (3 * X * X - 3) * modular.inverse(2 * Y, P) % P
+    res = thirdSpot(e, slope, x, y, u, c)
+    assert stands(e, res) == third(c, (3 * X * X - 3) * modular.inverse(2 * Y, P) % P, X, Y, U)
+    assert sumOf(c, At(X, Y), At(U, V)) == third(c, (3 * X * X - 3) * modular.inverse(2 * Y, P) % P, X, Y, U)
+    assert stands(e, res) == sumOf(c, At(X, Y), At(U, V))
+    return res
+
+fn add(e: Shape, s: Spot, t: Spot, proof c: Curve) -> Spot:
+    require fits(e, c) and belowSpot(e, s) and belowSpot(e, t)
+    ensure belowSpot(e, result)
+    ensure stands(e, result) == sumOf(c, stands(e, s), stands(e, t))
+    match s:
+        case Away:
+            assert stands(e, s) == Nowhere
+            assert sumOf(c, Nowhere, stands(e, t)) == stands(e, t)
+            return t.clone()
+        case Here(x, y):
+            match t:
+                case Away:
+                    assert stands(e, t) == Nowhere
+                    assert stands(e, s) == At(modular.of(x), modular.of(y))
+                    assert sumOf(c, At(modular.of(x), modular.of(y)), Nowhere) == At(modular.of(x), modular.of(y))
+                    assert belowSpot(e, s)
+                    return s.clone()
+                case Here(u, v):
+                    assert belowSpot(e, s)
+                    assert belowSpot(e, t)
+                    assert modular.below(x, e.pm) and modular.below(y, e.pm)
+                    assert modular.below(u, e.pm) and modular.below(v, e.pm)
+                    assert stands(e, s) == At(modular.of(x), modular.of(y))
+                    assert stands(e, t) == At(modular.of(u), modular.of(v))
+                    return sumAt(e, x, y, u, v, c)
+
+proof timesEven(c: Curve, h: int, s: Point):
+    ensure times(c, 2 * h, s) == sumOf(c, times(c, h, s), times(c, h, s))
+    if h <= 0:
+        assert times(c, h, s) == Nowhere
+        assert 2 * h <= 0
+        assert times(c, 2 * h, s) == Nowhere
+        assert sumOf(c, Nowhere, Nowhere) == Nowhere
+    else:
+        bits.divided(2 * h, 2, h, 0)
+        assert times(c, 2 * h, s) == sumOf(c, times(c, h, s), times(c, h, s))
+
+proof timesOdd(c: Curve, h: int, s: Point):
+    require h >= 0
+    ensure times(c, 2 * h + 1, s) == sumOf(c, sumOf(c, times(c, h, s), times(c, h, s)), s)
+    bits.divided(2 * h + 1, 2, h, 1)
+    assert times(c, 2 * h + 1, s) == sumOf(c, sumOf(c, times(c, h, s), times(c, h, s)), s)
+
+fn slowTimes(e: Shape, k: List[int], s: Spot, proof c: Curve) -> Spot:
+    require fits(e, c) and modular.below(k, e.nm) and belowSpot(e, s)
+    ensure belowSpot(e, result)
+    ensure stands(e, result) == times(c, modular.of(k), stands(e, s))
+    proof:
+        fitsParts(e, c)
+        ck = stands(e, s)
+    bs = modular.written(k, e.width)
+    assert len(bs) == e.width
+    assert modular.number(bs) == modular.of(k)
+    mut out = Away
+    assert stands(e, out) == Nowhere
+    assert times(c, 0, ck) == Nowhere
+    for i in range(len(bs)):
+        invariant 0 <= i <= len(bs) and belowSpot(e, out)
+        invariant stands(e, out) == times(c, binary.big(bs, 0, i), ck)
+        proof:
+            before = binary.big(bs, 0, i)
+        mut bit = 8
+        proof:
+            binary.fits(bs, 0, i)
+            assert bits.two(8) == 256 and bits.two(0) == 1
+            bits.divided(bs[i], 256, 0, bs[i])
+            modular.times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + bs[i] // bits.two(8) == before
+        while bit > 0:
+            invariant 0 <= bit <= 8 and belowSpot(e, out)
+            invariant stands(e, out) == times(c, before * bits.two(8 - bit) + bs[i] // bits.two(bit), ck)
+            decreases bit
+            bit = bit - 1
+            proof:
+                done = before * bits.two(7 - bit) + bs[i] // bits.two(bit + 1)
+                next = before * bits.two(8 - bit) + bs[i] // bits.two(bit)
+                modular.raisedBit(before, bs[i], bit)
+            assert 8 - (bit + 1) == 7 - bit
+            assert next == 2 * done + (bs[i] >> bit) % 2
+            assert stands(e, out) == times(c, done, ck)
+            assert done >= 0
+            twice = add(e, out, out, c)
+            proof:
+                timesEven(c, done, ck)
+            assert stands(e, twice) == sumOf(c, times(c, done, ck), times(c, done, ck))
+            assert stands(e, twice) == times(c, 2 * done, ck)
+            if (bs[i] >> bit) % 2 == 1:
+                nextout = add(e, twice, s, c)
+                proof:
+                    timesOdd(c, done, ck)
+                assert next == 2 * done + 1
+                assert stands(e, nextout) == sumOf(c, times(c, 2 * done, ck), ck)
+                assert sumOf(c, times(c, 2 * done, ck), ck) == sumOf(c, sumOf(c, times(c, done, ck), times(c, done, ck)), ck)
+                assert stands(e, nextout) == times(c, next, ck)
+                out = nextout
+            else:
+                assert next == 2 * done
+                assert stands(e, twice) == times(c, next, ck)
+                out = twice
+        proof:
+            modular.raisedEnd(before, bs[i], bit)
+        assert before * bits.two(8 - bit) + bs[i] // bits.two(bit) == 256 * before + bs[i]
+        assert binary.big(bs, 0, i + 1) == 256 * before + bs[i]
+    assert stands(e, out) == times(c, binary.big(bs, 0, len(bs)), ck)
+    assert binary.big(bs, 0, len(bs)) == modular.number(bs)
+    assert stands(e, out) == times(c, modular.of(k), ck)
+    return out
+
+fn onCurve(e: Shape, x: List[int], y: List[int], proof c: Curve) -> bool:
+    require fits(e, c)
+    require modular.below(x, e.pm) and modular.below(y, e.pm)
+    ensure result == isOn(c, modular.of(x), modular.of(y))
+    proof:
+        fitsParts(e, c)
+        P = modular.of(e.pm.n)
+        X = modular.of(x)
+        Y = modular.of(y)
+        B = modular.of(e.b)
+        modular.valueRange(x, len(x))
+        modular.valueRange(y, len(y))
+        modular.valueRange(e.b, len(e.b))
+    assert P > 1
+    assert 0 <= X and X < P
+    assert 0 <= Y and Y < P
+    assert 0 <= B and B < P
+    assert c.p == P and c.b == B
+    yy = modular.product(y, y, e.pm)
+    xx = modular.product(x, x, e.pm)
+    x3 = modular.product(xx, x, e.pm)
+    x2 = modular.plus(x, x, e.pm)
+    x3lin = modular.plus(x2, x, e.pm)
+    diff = modular.minus(x3, x3lin, e.pm)
+    rhs = modular.plus(diff, e.b, e.pm)
+    proof:
+        mulLeftRest(X * X, X, P)
+        addLeftRest(X + X, X, P)
+        subRest(X * X * X, X + X + X, P)
+        addLeftRest(X * X * X - (X + X + X), B, P)
+    assert modular.of(yy) == Y * Y % P
+    assert modular.of(xx) == X * X % P
+    assert modular.of(x3) == X * X * X % P
+    assert modular.of(x2) == (X + X) % P
+    assert modular.of(x3lin) == (X + X + X) % P
+    assert X + X + X == 3 * X
+    assert modular.of(diff) == (X * X * X - 3 * X) % P
+    assert modular.of(rhs) == (X * X * X - 3 * X + B) % P
+    eq = equalLimbs(yy, rhs)
+    assert eq == (Y * Y % P == (X * X * X - 3 * X + B) % P)
+    assert X < c.p and Y < c.p
+    assert isOn(c, X, Y) == (Y * Y % P == (X * X * X - 3 * X + B) % P)
+    return eq
+
+impl verify(k: Kind, key: Bytes, digest: Bytes, r: Bytes, s: Bytes) -> bool:
+    width = widthOf(k)
+    proof:
+        c = curve(k)
+    assert width == c.width
+    assert width == 32 or width == 48
+    if len(key) != 1 + 2 * width:
+        assert not isKey(c, key)
+        assert verify(k, key, digest, r, s) == false
+        return false
+    assert len(key) == 1 + 2 * width
+    assert len(key) >= 1
+    if key[0] != 4:
+        assert not isKey(c, key)
+        assert verify(k, key, digest, r, s) == false
+        return false
+    assert key[0] == 4
+    e = shape(k)
+    assert fits(e, c)
+    proof:
+        fitsParts(e, c)
+    xs = key[1:1 + width]
+    ys = key[1 + width:]
+    assert len(xs) == width
+    assert len(ys) == width
+    assert len(xs) < 0x10000 and len(ys) < 0x10000
+    xl = modular.limbs(xs)
+    yl = modular.limbs(ys)
+    assert modular.of(xl) == modular.number(xs)
+    assert modular.of(yl) == modular.number(ys)
+    assert modular.of(e.p) == c.p
+    if not lessNumbers(xl, e.p) or not lessNumbers(yl, e.p):
+        assert not isOn(c, modular.number(xs), modular.number(ys))
+        assert not isKey(c, key)
+        assert verify(k, key, digest, r, s) == false
+        return false
+    assert modular.of(xl) < c.p and modular.of(yl) < c.p
+    assert modular.ready(e.pm) and modular.ready(e.nm)
+    assert modular.areLimbs(e.pm.n)
+    assert len(e.pm.n) >= 1
+    proof:
+        modular.valueRange(e.pm.n, len(e.pm.n))
+    assert modular.of(xl) < modular.place(len(e.pm.n))
+    assert modular.of(yl) < modular.place(len(e.pm.n))
+    kx = fit(xl, len(e.pm.n))
+    ky = fit(yl, len(e.pm.n))
+    assert modular.below(kx, e.pm) and modular.below(ky, e.pm)
+    assert modular.of(kx) == modular.number(xs)
+    assert modular.of(ky) == modular.number(ys)
+    if not onCurve(e, kx, ky, c):
+        assert not isOn(c, modular.number(xs), modular.number(ys))
+        assert not isKey(c, key)
+        assert verify(k, key, digest, r, s) == false
+        return false
+    assert isKey(c, key)
+    rl = modular.limbs(r)
+    sl = modular.limbs(s)
+    assert modular.of(rl) == modular.number(r)
+    assert modular.of(sl) == modular.number(s)
+    assert modular.of(e.n) == c.n
+    if not positiveLimbs(rl) or not lessNumbers(rl, e.n) or not positiveLimbs(sl) or not lessNumbers(sl, e.n):
+        assert not (0 < modular.number(r) < c.n and 0 < modular.number(s) < c.n)
+        assert isSigned(c, key, digest, modular.number(r), modular.number(s)) == false
+        assert verify(k, key, digest, r, s) == false
+        return false
+    assert 0 < modular.number(r) < c.n and 0 < modular.number(s) < c.n
+    assert modular.areLimbs(e.nm.n)
+    assert len(e.nm.n) >= 1
+    proof:
+        modular.valueRange(e.nm.n, len(e.nm.n))
+    assert modular.of(rl) < modular.place(len(e.nm.n))
+    assert modular.of(sl) < modular.place(len(e.nm.n))
+    re = fit(rl, len(e.nm.n))
+    se = fit(sl, len(e.nm.n))
+    assert modular.below(re, e.nm) and modular.below(se, e.nm)
+    assert modular.of(re) == modular.number(r)
+    assert modular.of(se) == modular.number(s)
+    proof:
+        rn = modular.number(r)
+        sn = modular.number(s)
+    w = modular.inverted(se, e.nm)
+    assert modular.of(w) == modular.inverse(sn, c.n)
+    mut end = width
+    if len(digest) < end:
+        end = len(digest)
+    assert 0 <= end and end <= len(digest)
+    dpart = digest[:end]
+    assert dpart == digest[:width]
+    assert len(dpart) < 0x10000
+    de = modular.read(dpart, e.nm)
+    assert modular.of(de) == modular.number(dpart) % c.n
+    proof:
+        dn = modular.number(digest[:c.width])
+        assert dpart == digest[:c.width]
+        assert dn == modular.number(dpart)
+        mulLeftRest(dn, modular.inverse(sn, c.n), c.n)
+    k1 = modular.product(de, w, e.nm)
+    assert modular.of(k1) == dn * modular.inverse(sn, c.n) % c.n
+    base = Here(e.gx.clone(), e.gy.clone())
+    assert belowSpot(e, base)
+    assert stands(e, base) == At(c.x, c.y)
+    pa = timesSpot(e, k1, base, c)
+    assert stands(e, pa) == times(c, dn * modular.inverse(sn, c.n) % c.n, At(c.x, c.y))
+    proof:
+        mulLeftRest(rn, modular.inverse(sn, c.n), c.n)
+    k2 = modular.product(re, w, e.nm)
+    assert modular.of(k2) == rn * modular.inverse(sn, c.n) % c.n
+    keySpot = Here(kx, ky)
+    assert belowSpot(e, keySpot)
+    assert stands(e, keySpot) == At(modular.number(xs), modular.number(ys))
+    pb = timesSpot(e, k2, keySpot, c)
+    assert stands(e, pb) == times(c, rn * modular.inverse(sn, c.n) % c.n, At(modular.number(xs), modular.number(ys)))
+    sum = add(e, pa, pb, c)
+    proof:
+        sa = times(c, dn * modular.inverse(sn, c.n) % c.n, At(c.x, c.y))
+        sb = times(c, rn * modular.inverse(sn, c.n) % c.n, At(modular.number(xs), modular.number(ys)))
+    assert stands(e, sum) == sumOf(c, sa, sb)
+    match sum:
+        case Away:
+            assert stands(e, sum) == Nowhere
+            assert sumOf(c, sa, sb) == Nowhere
+            assert isSigned(c, key, digest, rn, sn) == false
+            assert verify(k, key, digest, r, s) == false
+            return false
+        case Here(x, y):
+            assert stands(e, sum) == At(modular.of(x), modular.of(y))
+            assert sumOf(c, sa, sb) == At(modular.of(x), modular.of(y))
+            assert belowSpot(e, sum)
+            assert modular.below(x, e.pm)
+            proof:
+                modular.valueRange(x, len(x))
+            assert 0 <= width and width < 0x10000
+            assert modular.of(x) < modular.of(e.pm.n)
+            assert modular.of(e.pm.n) == c.p
+            assert c.p < bits.two(8 * c.width)
+            assert 8 * width == 8 * c.width
+            assert modular.of(x) < bits.two(8 * width)
+            xb = modular.written(x, width)
+            assert modular.number(xb) == modular.of(x)
+            xr = modular.read(xb, e.nm)
+            assert modular.of(xr) == modular.of(x) % c.n
+            eq = equalLimbs(xr, re)
+            assert eq == (modular.of(x) % c.n == rn)
+            assert xs == key[1:1 + c.width]
+            assert ys == key[1 + c.width:]
+            assert isKey(c, key)
+            assert isSigned(c, key, digest, rn, sn) == (modular.of(x) % c.n == rn)
+            assert isSigned(c, key, digest, rn, sn) == eq
+            assert verify(k, key, digest, r, s) == isSigned(c, key, digest, rn, sn)
+            assert verify(k, key, digest, r, s) == eq
+            return eq
+
+# Helpers for the projective formulas.
+
+proof restOfDiff(a: int, x: int, p: int):
+    require p > 0 and 0 <= x < p and (a - x) % p == 0
+    ensure a % p == x
+    q = (a - x) // p
+    assert a - x == p * q + (a - x) % p
+    assert (a - x) % p == 0
+    assert a - x == p * q
+    assert a == x + q * p
+    modular.sameRest(a, x, q, p)
+    modular.smallRest(x, p)
+
+proof zeroOfRest(a: int, b: int, p: int):
+    require p > 0 and a % p == b % p
+    ensure (a - b) % p == 0
+    q = a // p - b // p
+    assert a == p * (a // p) + a % p
+    assert b == p * (b // p) + b % p
+    assert a - b == q * p
+    modular.sameRest(a - b, 0, q, p)
+    modular.smallRest(0, p)
+
+proof mulEq(a: int, b: int, c: int, d: int, p: int):
+    require p > 0 and a % p == b % p and c % p == d % p
+    ensure a * c % p == b * d % p
+    modular.bothRest(a, c, p)
+    modular.bothRest(b, d, p)
+
+proof addEq(a: int, b: int, c: int, d: int, p: int):
+    require p > 0 and a % p == b % p and c % p == d % p
+    ensure (a + c) % p == (b + d) % p
+    modular.sumRest(a, c, p)
+    modular.sumRest(b, d, p)
+
+proof subEq(a: int, b: int, c: int, d: int, p: int):
+    require p > 0 and a % p == b % p and c % p == d % p
+    ensure (a - c) % p == (b - d) % p
+    modular.subRest(a, c, p)
+    modular.subRest(b, d, p)
+
+proof dblLZ3(p: int, x: int, y: int, X: int, Y: int, Z: int, L: int, M: int, Z3: int):
+    require p > 1
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= L < p and 0 <= M < p and 0 <= Z3 < p
+    require X == x * (Z * Z) % p
+    require Y == y * (Z * Z * Z) % p
+    require L * (y + y) % p == (3 * x * x - 3) % p
+    require M == 3 * ((X - Z * Z) * (X + Z * Z)) % p
+    require Z3 == 2 * Y * Z % p
+    ensure M % p == L * Z3 % p
+    modular.smallRest(X, p)
+    modular.smallRest(Y, p)
+    modular.smallRest(Z, p)
+    modular.smallRest(L, p)
+    modular.smallRest(M, p)
+    modular.smallRest(Z3, p)
+    T = (3 * x * x - 3) * (Z * Z * Z * Z) % p
+
+    # M side
+    assert X % p == x * (Z * Z) % p
+    subEq(X, x * (Z * Z), Z * Z, Z * Z, p)
+    assert (X - Z * Z) % p == (x * (Z * Z) - Z * Z) % p
+    addEq(X, x * (Z * Z), Z * Z, Z * Z, p)
+    assert (X + Z * Z) % p == (x * (Z * Z) + Z * Z) % p
+    mulEq(X - Z * Z, x * (Z * Z) - Z * Z, X + Z * Z, x * (Z * Z) + Z * Z, p)
+    assert ((X - Z * Z) * (X + Z * Z)) % p == ((x * (Z * Z) - Z * Z) * (x * (Z * Z) + Z * Z)) % p
+    assert (x * (Z * Z) - Z * Z) * (x * (Z * Z) + Z * Z) == (x * x - 1) * (Z * Z * Z * Z)
+    mulEq(3, 3, (X - Z * Z) * (X + Z * Z), (x * x - 1) * (Z * Z * Z * Z), p)
+    assert (3 * ((X - Z * Z) * (X + Z * Z))) % p == (3 * ((x * x - 1) * (Z * Z * Z * Z))) % p
+    assert 3 * ((x * x - 1) * (Z * Z * Z * Z)) == (3 * x * x - 3) * (Z * Z * Z * Z)
+    assert M % p == T
+
+    # L * Z3 side
+    assert Y % p == y * (Z * Z * Z) % p
+    mulEq(Y, y * (Z * Z * Z), Z, Z, p)
+    assert (Y * Z) % p == (y * (Z * Z * Z) * Z) % p
+    mulEq(2, 2, Y * Z, y * (Z * Z * Z) * Z, p)
+    assert (2 * (Y * Z)) % p == (2 * (y * (Z * Z * Z) * Z)) % p
+    assert 2 * (y * (Z * Z * Z) * Z) == 2 * y * (Z * Z * Z * Z)
+    assert Z3 % p == (2 * Y * Z) % p
+    mulEq(L, L, Z3, 2 * Y * Z, p)
+    assert (L * Z3) % p == (L * (2 * Y * Z)) % p
+    mulEq(L, L, 2 * Y * Z, 2 * y * (Z * Z * Z * Z), p)
+    assert (L * (2 * Y * Z)) % p == (L * (2 * y * (Z * Z * Z * Z))) % p
+    assert L * (2 * y * (Z * Z * Z * Z)) == (L * (y + y)) * (Z * Z * Z * Z)
+    mulEq(L * (y + y), 3 * x * x - 3, Z * Z * Z * Z, Z * Z * Z * Z, p)
+    assert ((L * (y + y)) * (Z * Z * Z * Z)) % p == T
+    assert (L * Z3) % p == T
+
+proof dblS(p: int, x: int, y: int, X: int, Y: int, Z: int, Z3: int, S: int):
+    require p > 1
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p and 0 <= Z3 < p and 0 <= S < p
+    require X == x * (Z * Z) % p
+    require Y == y * (Z * Z * Z) % p
+    require Z3 == 2 * Y * Z % p
+    require S == 4 * X * Y * Y % p
+    ensure S % p == x * (Z3 * Z3) % p
+    modular.smallRest(X, p)
+    modular.smallRest(Y, p)
+    modular.smallRest(Z, p)
+    modular.smallRest(Z3, p)
+    modular.smallRest(S, p)
+    z2 = Z * Z
+    z3 = Z * Z * Z
+    z4 = Z * Z * Z * Z
+    z8 = Z * Z * Z * Z * Z * Z * Z * Z
+    T = (4 * x * y * y) * z8 % p
+
+    # S side
+    assert X % p == x * z2 % p
+    assert Y % p == y * z3 % p
+    mulEq(Y, y * z3, Y, y * z3, p)
+    assert Y * Y % p == y * z3 * (y * z3) % p
+    mulEq(X, x * z2, Y * Y, y * z3 * (y * z3), p)
+    assert X * (Y * Y) % p == x * z2 * (y * z3 * (y * z3)) % p
+    assert 4 * X * Y * Y == 4 * (X * (Y * Y))
+    assert x * z2 * (y * z3 * (y * z3)) == x * y * y * z8
+    mulEq(4, 4, X * (Y * Y), x * y * y * z8, p)
+    assert 4 * (X * (Y * Y)) % p == (4 * (x * y * y * z8)) % p
+    assert 4 * (x * y * y * z8) == (4 * x * y * y) * z8
+    assert S % p == T
+
+    # Z3 side
+    assert Z3 % p == 2 * Y * Z % p
+    mulEq(Y, y * z3, Z, Z, p)
+    assert Y * Z % p == y * z3 * Z % p
+    mulEq(2, 2, Y * Z, y * z3 * Z, p)
+    assert 2 * (Y * Z) % p == 2 * (y * z3 * Z) % p
+    assert 2 * (y * z3 * Z) == 2 * y * z4
+    assert 2 * Y * Z == 2 * (Y * Z)
+    assert (2 * Y * Z) % p == (2 * y * z4) % p
+    mulEq(Z3, 2 * Y * Z, Z3, 2 * Y * Z, p)
+    assert Z3 * Z3 % p == 2 * Y * Z * (2 * Y * Z) % p
+    mulEq(2 * Y * Z, 2 * y * z4, 2 * Y * Z, 2 * y * z4, p)
+    assert 2 * Y * Z * (2 * Y * Z) % p == 2 * y * z4 * (2 * y * z4) % p
+    assert 2 * y * z4 * (2 * y * z4) == 4 * y * y * z8
+    assert Z3 * Z3 % p == 4 * y * y * z8 % p
+    mulEq(x, x, Z3 * Z3, 4 * y * y * z8, p)
+    assert x * (Z3 * Z3) % p == x * (4 * y * y * z8) % p
+    assert x * (4 * y * y * z8) == (4 * x * y * y) * z8
+    assert x * (Z3 * Z3) % p == T
+    assert S % p == x * (Z3 * Z3) % p
+
+proof dblX3(p: int, x: int, L: int, M: int, S: int, Z3: int, X3: int, w: int):
+    require p > 1
+    require 0 <= x < p and 0 <= L < p and 0 <= M < p and 0 <= S < p and 0 <= Z3 < p and 0 <= X3 < p and 0 <= w < p
+    require M % p == L * Z3 % p
+    require S % p == x * (Z3 * Z3) % p
+    require X3 == (M * M - 2 * S) % p
+    require w == (L * L - x - x) % p
+    ensure X3 == w * (Z3 * Z3) % p
+    modular.smallRest(x, p)
+    modular.smallRest(L, p)
+    modular.smallRest(M, p)
+    modular.smallRest(S, p)
+    modular.smallRest(Z3, p)
+    modular.smallRest(X3, p)
+    modular.smallRest(w, p)
+    zz = Z3 * Z3
+    T = (L * L - x - x) * zz % p
+
+    mulEq(M, L * Z3, M, L * Z3, p)
+    assert M * M % p == (L * Z3) * (L * Z3) % p
+    assert (L * Z3) * (L * Z3) == L * L * zz
+    mulEq(2, 2, S, x * zz, p)
+    assert (2 * S) % p == (2 * (x * zz)) % p
+    assert 2 * (x * zz) == (x + x) * zz
+    subEq(M * M, L * L * zz, 2 * S, (x + x) * zz, p)
+    assert (M * M - 2 * S) % p == (L * L * zz - (x + x) * zz) % p
+    assert L * L * zz - (x + x) * zz == (L * L - x - x) * zz
+    assert X3 % p == (M * M - 2 * S) % p
+    assert X3 == T
+    mulEq(w, L * L - x - x, zz, zz, p)
+    assert w * zz % p == (L * L - x - x) * zz % p
+    assert w * zz % p == T
+    assert X3 == w * zz % p
+
+proof dblY3(p: int, x: int, y: int, Y: int, Z: int, L: int, M: int, S: int, Z3: int, X3: int, Y3: int, w: int, yn: int):
+    require p > 1
+    require 0 <= x < p and 0 <= y < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= L < p and 0 <= M < p and 0 <= S < p and 0 <= Z3 < p and 0 <= X3 < p and 0 <= Y3 < p
+    require 0 <= w < p and 0 <= yn < p
+    require Y == y * (Z * Z * Z) % p
+    require Z3 == 2 * Y * Z % p
+    require M % p == L * Z3 % p
+    require S % p == x * (Z3 * Z3) % p
+    require X3 % p == w * (Z3 * Z3) % p
+    require Y3 == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    require yn == (L * (x - w) - y) % p
+    ensure Y3 == yn * (Z3 * Z3 * Z3) % p
+    modular.smallRest(x, p)
+    modular.smallRest(y, p)
+    modular.smallRest(Y, p)
+    modular.smallRest(Z, p)
+    modular.smallRest(L, p)
+    modular.smallRest(M, p)
+    modular.smallRest(S, p)
+    modular.smallRest(Z3, p)
+    modular.smallRest(X3, p)
+    modular.smallRest(Y3, p)
+    modular.smallRest(w, p)
+    modular.smallRest(yn, p)
+    zz = Z3 * Z3
+    zzz = Z3 * Z3 * Z3
+    T = (L * (x - w) - y) * zzz % p
+
+    # S - X3 == (x - w) * Z3^2
+    subEq(S, x * zz, X3, w * zz, p)
+    assert (S - X3) % p == (x * zz - w * zz) % p
+    assert x * zz - w * zz == (x - w) * zz
+    assert (S - X3) % p == (x - w) * zz % p
+
+    # M * (S - X3) == L * (x - w) * Z3^3
+    assert M % p == L * Z3 % p
+    mulEq(M, L * Z3, S - X3, (x - w) * zz, p)
+    assert (M * (S - X3)) % p == (L * Z3 * ((x - w) * zz)) % p
+    assert L * Z3 * ((x - w) * zz) == L * (x - w) * zzz
+
+    # y * Z3^3 == 8 * Y^4
+    assert Z3 % p == 2 * Y * Z % p
+    mulEq(Z3, 2 * Y * Z, Z3, 2 * Y * Z, p)
+    assert Z3 * Z3 % p == 2 * Y * Z * (2 * Y * Z) % p
+    mulEq(Z3 * Z3, 2 * Y * Z * (2 * Y * Z), Z3, 2 * Y * Z, p)
+    assert Z3 * Z3 * Z3 % p == 2 * Y * Z * (2 * Y * Z) * (2 * Y * Z) % p
+    assert 2 * Y * Z * (2 * Y * Z) * (2 * Y * Z) == 8 * Y * Y * Y * Z * Z * Z
+    assert Z3 * Z3 * Z3 % p == 8 * Y * Y * Y * Z * Z * Z % p
+    mulEq(y, y, Z3 * Z3 * Z3, 8 * Y * Y * Y * Z * Z * Z, p)
+    assert y * (Z3 * Z3 * Z3) % p == y * (8 * Y * Y * Y * Z * Z * Z) % p
+    assert y * (8 * Y * Y * Y * Z * Z * Z) == 8 * y * Y * Y * Y * Z * Z * Z
+    assert Y % p == y * (Z * Z * Z) % p
+    mulEq(Y * Y * Y, Y * Y * Y, Y, y * (Z * Z * Z), p)
+    assert Y * Y * Y * Y % p == Y * Y * Y * (y * (Z * Z * Z)) % p
+    assert Y * Y * Y * (y * (Z * Z * Z)) == y * Y * Y * Y * Z * Z * Z
+    mulEq(8, 8, Y * Y * Y * Y, y * Y * Y * Y * Z * Z * Z, p)
+    assert 8 * (Y * Y * Y * Y) % p == 8 * (y * Y * Y * Y * Z * Z * Z) % p
+    assert 8 * (y * Y * Y * Y * Z * Z * Z) == 8 * y * Y * Y * Y * Z * Z * Z
+    assert 8 * Y * Y * Y * Y == 8 * (Y * Y * Y * Y)
+    assert y * (Z3 * Z3 * Z3) % p == 8 * Y * Y * Y * Y % p
+
+    # Y3 == yn * Z3^3
+    subEq(M * (S - X3), L * (x - w) * zzz, 8 * Y * Y * Y * Y, y * (Z3 * Z3 * Z3), p)
+    assert (M * (S - X3) - 8 * Y * Y * Y * Y) % p == (L * (x - w) * zzz - y * zzz) % p
+    assert L * (x - w) * zzz - y * zzz == (L * (x - w) - y) * zzz
+    assert Y3 % p == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    assert Y3 == T
+    mulEq(yn, L * (x - w) - y, zzz, zzz, p)
+    assert yn * zzz % p == (L * (x - w) - y) * zzz % p
+    assert yn * zzz % p == T
+    assert Y3 == yn * (Z3 * Z3 * Z3) % p
+
+proof addH(p: int, u: int, x: int, Z: int, U2: int, X: int, H: int):
+    require p > 1
+    require 0 <= U2 < p and 0 <= X < p and 0 <= H < p
+    require U2 == u * (Z * Z) % p
+    require X == x * (Z * Z) % p
+    require H == (U2 - X) % p
+    ensure H == (u - x) * (Z * Z) % p
+    modular.smallRest(U2, p)
+    modular.smallRest(X, p)
+    modular.smallRest(H, p)
+    subEq(U2, u * (Z * Z), X, x * (Z * Z), p)
+    assert (U2 - X) % p == (u * (Z * Z) - x * (Z * Z)) % p
+    assert u * (Z * Z) - x * (Z * Z) == (u - x) * (Z * Z)
+    assert H % p == (U2 - X) % p
+    assert H == (u - x) * (Z * Z) % p
+
+proof addR(p: int, v: int, y: int, Z: int, S2: int, Y: int, R: int):
+    require p > 1
+    require 0 <= S2 < p and 0 <= Y < p and 0 <= R < p
+    require S2 == v * (Z * Z * Z) % p
+    require Y == y * (Z * Z * Z) % p
+    require R == (S2 - Y) % p
+    ensure R == (v - y) * (Z * Z * Z) % p
+    modular.smallRest(S2, p)
+    modular.smallRest(Y, p)
+    modular.smallRest(R, p)
+    subEq(S2, v * (Z * Z * Z), Y, y * (Z * Z * Z), p)
+    assert (S2 - Y) % p == (v * (Z * Z * Z) - y * (Z * Z * Z)) % p
+    assert v * (Z * Z * Z) - y * (Z * Z * Z) == (v - y) * (Z * Z * Z)
+    assert R % p == (S2 - Y) % p
+    assert R == (v - y) * (Z * Z * Z) % p
+
+proof addLZ3(p: int, u: int, x: int, v: int, y: int, Z: int, H: int, R: int, Z3: int, L: int):
+    require p > 1
+    require 0 <= H < p and 0 <= R < p and 0 <= Z3 < p and 0 <= L < p
+    require H == (u - x) * (Z * Z) % p
+    require R == (v - y) * (Z * Z * Z) % p
+    require Z3 == Z * H % p
+    require L * (u - x) % p == (v - y) % p
+    ensure L * Z3 % p == R % p
+    ensure Z3 == (u - x) * (Z * Z * Z) % p
+    modular.smallRest(H, p)
+    modular.smallRest(R, p)
+    modular.smallRest(Z3, p)
+    modular.smallRest(L, p)
+    Z6 = Z * Z * Z * Z * Z * Z
+    T = (v - y) * (Z * Z * Z) % p
+    # Z3 == (u - x) * Z^3
+    mulEq(Z, Z, H, (u - x) * (Z * Z), p)
+    assert (Z * H) % p == (Z * ((u - x) * (Z * Z))) % p
+    assert Z * ((u - x) * (Z * Z)) == (u - x) * (Z * Z * Z)
+    assert Z3 % p == Z * H % p
+    assert Z3 % p == (u - x) * (Z * Z * Z) % p
+    assert Z3 == (u - x) * (Z * Z * Z) % p
+    # L * Z3 == L * (u - x) * Z^3 == (v - y) * Z^3 == R
+    mulEq(L, L, Z3, (u - x) * (Z * Z * Z), p)
+    assert (L * Z3) % p == (L * ((u - x) * (Z * Z * Z))) % p
+    assert L * ((u - x) * (Z * Z * Z)) == (L * (u - x)) * (Z * Z * Z)
+    mulEq(L * (u - x), v - y, Z * Z * Z, Z * Z * Z, p)
+    assert ((L * (u - x)) * (Z * Z * Z)) % p == T
+    assert (L * Z3) % p == T
+    assert R == T
+    assert L * Z3 % p == R % p
+
+proof addXH2(p: int, u: int, x: int, Z: int, X: int, H: int, Z3: int):
+    require p > 1
+    require 0 <= X < p and 0 <= H < p and 0 <= Z3 < p
+    require X == x * (Z * Z) % p
+    require H == (u - x) * (Z * Z) % p
+    require Z3 == (u - x) * (Z * Z * Z) % p
+    ensure X * (H * H) % p == x * (Z3 * Z3) % p
+    modular.smallRest(X, p)
+    modular.smallRest(H, p)
+    modular.smallRest(Z3, p)
+    D = u - x
+    Z6 = Z * Z * Z * Z * Z * Z
+    T = (x * (D * D)) * Z6 % p
+    # H^2 == D^2 * Z^4
+    mulEq(H, D * (Z * Z), H, D * (Z * Z), p)
+    assert H * H % p == (D * (Z * Z)) * (D * (Z * Z)) % p
+    assert (D * (Z * Z)) * (D * (Z * Z)) == (D * D) * (Z * Z * Z * Z)
+    # X * H^2 == x * D^2 * Z^6
+    mulEq(X, x * (Z * Z), H * H, (D * D) * (Z * Z * Z * Z), p)
+    assert X * (H * H) % p == (x * (Z * Z) * ((D * D) * (Z * Z * Z * Z))) % p
+    assert x * (Z * Z) * ((D * D) * (Z * Z * Z * Z)) == (x * (D * D)) * Z6
+    assert X * (H * H) % p == T
+    # Z3^2 == D^2 * Z^6
+    mulEq(Z3, D * (Z * Z * Z), Z3, D * (Z * Z * Z), p)
+    assert Z3 * Z3 % p == (D * (Z * Z * Z)) * (D * (Z * Z * Z)) % p
+    assert (D * (Z * Z * Z)) * (D * (Z * Z * Z)) == (D * D) * Z6
+    mulEq(x, x, Z3 * Z3, (D * D) * Z6, p)
+    assert x * (Z3 * Z3) % p == (x * ((D * D) * Z6)) % p
+    assert x * ((D * D) * Z6) == (x * (D * D)) * Z6
+    assert x * (Z3 * Z3) % p == T
+    assert X * (H * H) % p == x * (Z3 * Z3) % p
+
+proof addH3(p: int, u: int, x: int, Z: int, H: int, Z3: int):
+    require p > 1
+    require 0 <= H < p and 0 <= Z3 < p
+    require H == (u - x) * (Z * Z) % p
+    require Z3 == (u - x) * (Z * Z * Z) % p
+    ensure H * H * H % p == (u - x) * (Z3 * Z3) % p
+    modular.smallRest(H, p)
+    modular.smallRest(Z3, p)
+    D = u - x
+    Z6 = Z * Z * Z * Z * Z * Z
+    T = (D * (D * D)) * Z6 % p
+    # H^3 == D^3 * Z^6
+    mulEq(H, D * (Z * Z), H, D * (Z * Z), p)
+    assert H * H % p == (D * (Z * Z)) * (D * (Z * Z)) % p
+    assert (D * (Z * Z)) * (D * (Z * Z)) == (D * D) * (Z * Z * Z * Z)
+    mulEq(H * H, (D * D) * (Z * Z * Z * Z), H, D * (Z * Z), p)
+    assert H * H * H % p == ((D * D) * (Z * Z * Z * Z)) * (D * (Z * Z)) % p
+    assert ((D * D) * (Z * Z * Z * Z)) * (D * (Z * Z)) == (D * (D * D)) * Z6
+    assert H * H * H % p == T
+    # D * Z3^2 == D^3 * Z^6
+    mulEq(Z3, D * (Z * Z * Z), Z3, D * (Z * Z * Z), p)
+    assert Z3 * Z3 % p == (D * (Z * Z * Z)) * (D * (Z * Z * Z)) % p
+    assert (D * (Z * Z * Z)) * (D * (Z * Z * Z)) == (D * D) * Z6
+    mulEq(D, D, Z3 * Z3, (D * D) * Z6, p)
+    assert D * (Z3 * Z3) % p == D * ((D * D) * Z6) % p
+    assert D * ((D * D) * Z6) == (D * (D * D)) * Z6
+    assert D * (Z3 * Z3) % p == T
+    assert H * H * H % p == (u - x) * (Z3 * Z3) % p
+
+proof addX3(p: int, x: int, u: int, L: int, w: int, H: int, R: int, Z3: int, X: int, X3: int):
+    require p > 1
+    require 0 <= x < p and 0 <= u < p and 0 <= L < p and 0 <= w < p
+    require 0 <= H < p and 0 <= R < p and 0 <= Z3 < p and 0 <= X < p and 0 <= X3 < p
+    require R % p == L * Z3 % p
+    require H * H * H % p == (u - x) * (Z3 * Z3) % p
+    require X * (H * H) % p == x * (Z3 * Z3) % p
+    require X3 == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    require w == (L * L - x - u) % p
+    ensure X3 == w * (Z3 * Z3) % p
+    modular.smallRest(x, p)
+    modular.smallRest(u, p)
+    modular.smallRest(L, p)
+    modular.smallRest(w, p)
+    modular.smallRest(H, p)
+    modular.smallRest(R, p)
+    modular.smallRest(Z3, p)
+    modular.smallRest(X, p)
+    modular.smallRest(X3, p)
+    zz = Z3 * Z3
+    T = (L * L - x - u) * zz % p
+    # R^2 == L^2 * Z3^2
+    mulEq(R, L * Z3, R, L * Z3, p)
+    assert R * R % p == (L * Z3) * (L * Z3) % p
+    assert (L * Z3) * (L * Z3) == L * L * zz
+    # 2 * XH2 == 2 * x * Z3^2
+    mulEq(2, 2, X * (H * H), x * zz, p)
+    assert (2 * (X * (H * H))) % p == (2 * (x * zz)) % p
+    assert 2 * (x * zz) == (x + x) * zz
+    # H^3 == (u - x) * Z3^2
+    subEq(R * R, L * L * zz, H * H * H, (u - x) * zz, p)
+    assert (R * R - H * H * H) % p == (L * L * zz - (u - x) * zz) % p
+    subEq(R * R - H * H * H, L * L * zz - (u - x) * zz, 2 * (X * (H * H)), (x + x) * zz, p)
+    assert (R * R - H * H * H - 2 * (X * (H * H))) % p == (L * L * zz - (u - x) * zz - (x + x) * zz) % p
+    assert L * L * zz - (u - x) * zz - (x + x) * zz == (L * L - x - u) * zz
+    assert X3 % p == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    assert X3 == T
+    mulEq(w, L * L - x - u, zz, zz, p)
+    assert w * zz % p == (L * L - x - u) * zz % p
+    assert w * zz % p == T
+    assert X3 == w * (Z3 * Z3) % p
+
+proof addY3(p: int, x: int, y: int, u: int, v: int, L: int, w: int, yn: int, Y: int, Z: int, H: int, R: int, Z3: int, X: int, X3: int, Y3: int):
+    require p > 1
+    require 0 <= x < p and 0 <= y < p and 0 <= u < p and 0 <= v < p
+    require 0 <= L < p and 0 <= w < p and 0 <= yn < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= H < p and 0 <= R < p and 0 <= Z3 < p and 0 <= X < p and 0 <= X3 < p and 0 <= Y3 < p
+    require Y == y * (Z * Z * Z) % p
+    require Z3 == (u - x) * (Z * Z * Z) % p
+    require H * H * H % p == (u - x) * (Z3 * Z3) % p
+    require R % p == L * Z3 % p
+    require X * (H * H) % p == x * (Z3 * Z3) % p
+    require X3 % p == w * (Z3 * Z3) % p
+    require Y3 == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    require yn == (L * (x - w) - y) % p
+    ensure Y3 == yn * (Z3 * Z3 * Z3) % p
+    modular.smallRest(x, p)
+    modular.smallRest(y, p)
+    modular.smallRest(u, p)
+    modular.smallRest(v, p)
+    modular.smallRest(L, p)
+    modular.smallRest(w, p)
+    modular.smallRest(yn, p)
+    modular.smallRest(Y, p)
+    modular.smallRest(Z, p)
+    modular.smallRest(H, p)
+    modular.smallRest(R, p)
+    modular.smallRest(Z3, p)
+    modular.smallRest(X, p)
+    modular.smallRest(X3, p)
+    modular.smallRest(Y3, p)
+    zz = Z3 * Z3
+    zzz = Z3 * Z3 * Z3
+    T = (L * (x - w) - y) * zzz % p
+    # XH2 - X3 == (x - w) * Z3^2
+    subEq(X * (H * H), x * zz, X3, w * zz, p)
+    assert (X * (H * H) - X3) % p == (x * zz - w * zz) % p
+    assert x * zz - w * zz == (x - w) * zz
+    assert (X * (H * H) - X3) % p == (x - w) * zz % p
+    # R * (XH2 - X3) == L * (x - w) * Z3^3
+    mulEq(R, L * Z3, X * (H * H) - X3, (x - w) * zz, p)
+    assert (R * (X * (H * H) - X3)) % p == (L * Z3 * ((x - w) * zz)) % p
+    assert L * Z3 * ((x - w) * zz) == L * (x - w) * zzz
+    # Y * H^3 == y * Z3^3
+    assert Y % p == y * (Z * Z * Z) % p
+    mulEq(Y, y * (Z * Z * Z), H * H * H, (u - x) * zz, p)
+    assert (Y * (H * H * H)) % p == (y * (Z * Z * Z) * ((u - x) * zz)) % p
+    assert y * (Z * Z * Z) * ((u - x) * zz) == ((u - x) * (Z * Z * Z)) * (y * zz)
+    assert ((u - x) * (Z * Z * Z)) % p == Z3 % p
+    mulEq((u - x) * (Z * Z * Z), Z3, y * zz, y * zz, p)
+    assert (((u - x) * (Z * Z * Z)) * (y * zz)) % p == (Z3 * (y * zz)) % p
+    assert Z3 * (y * zz) == y * zzz
+    assert (Y * (H * H * H)) % p == y * zzz % p
+    # Y3
+    subEq(R * (X * (H * H) - X3), L * (x - w) * zzz, Y * (H * H * H), y * zzz, p)
+    assert (R * (X * (H * H) - X3) - Y * (H * H * H)) % p == (L * (x - w) * zzz - y * zzz) % p
+    assert L * (x - w) * zzz - y * zzz == (L * (x - w) - y) * zzz
+    assert Y3 % p == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    assert Y3 == T
+    mulEq(yn, L * (x - w) - y, zzz, zzz, p)
+    assert yn * zzz % p == (L * (x - w) - y) * zzz % p
+    assert yn * zzz % p == T
+    assert Y3 == yn * (Z3 * Z3 * Z3) % p
+
+# Units modulo p.
+
+fn unit(z: int, p: int) -> bool:
+    return modular.inverse(z, p) != 0
+
+fn samePoint(p: int, s: Point, X: int, Y: int, Z: int) -> bool:
+    match s:
+        case Nowhere:
+            return false
+        case At(x, y):
+            return 0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0
+
+proof unitUndoes(z: int, p: int):
+    require p > 1 and unit(z, p)
+    ensure z * modular.inverse(z, p) % p == 1 and 0 <= modular.inverse(z, p) < p
+    modular.inverseUndoes(z, p)
+    assert modular.inverse(z, p) != 0
+
+proof unitProduct(a: int, b: int, p: int):
+    require p > 1 and unit(a * b % p, p)
+    ensure unit(a, p) and unit(b, p)
+    u = a * b % p
+    inv = modular.inverse(u, p)
+    unitUndoes(u, p)
+    assert inv != 0
+    assert u * inv % p == 1
+    modular.timesRest(a * b, inv, p)
+    assert a * b * inv % p == 1
+    assert a * b * inv == a * (b * inv)
+    modular.inverseNonzero(a, b * inv, p)
+    assert a * (b * inv) % p == 1
+    assert unit(a, p)
+    assert a * b * inv == b * (a * inv)
+    modular.inverseNonzero(b, a * inv, p)
+    assert b * (a * inv) % p == 1
+    assert unit(b, p)
+
+proof unitNotZero(z: int, p: int):
+    require p > 1 and unit(z, p)
+    ensure z % p != 0
+    inv = modular.inverse(z, p)
+    unitUndoes(z, p)
+    assert inv != 0 and z * inv % p == 1
+    if z % p == 0:
+        modular.timesRest(z, inv, p)
+        assert (z % p) * inv % p == z * inv % p
+        assert 0 * inv % p == 0
+        modular.smallRest(0, p)
+        assert false
+
+proof mulUndoes(A: int, B: int, inv: int, p: int):
+    require p > 0 and B * inv % p == 1
+    ensure A * (B * inv) % p == A % p
+    q = B * inv // p
+    assert B * inv == p * q + B * inv % p
+    assert B * inv == p * q + 1
+    assert A * (B * inv) == A + A * q * p
+    modular.sameRest(A * (B * inv), A, A * q, p)
+
+proof slopeRelation(A: int, B: int, L: int, p: int):
+    require p > 1 and 0 <= L < p
+    require L == A * modular.inverse(B, p) % p
+    require unit(B, p)
+    ensure L * B % p == A % p
+    inv = modular.inverse(B, p)
+    unitUndoes(B, p)
+    assert B * inv % p == 1
+    assert L == A * inv % p
+    modular.timesRest(A * inv, B, p)
+    assert (A * inv % p) * B % p == A * inv * B % p
+    assert A * inv * B == A * (B * inv)
+    mulUndoes(A, B, inv, p)
+    assert L * B % p == A % p
+
+proof unitSame(a: int, b: int, p: int):
+    require p > 1 and a % p == b % p and unit(a, p)
+    ensure unit(b, p)
+    inv = modular.inverse(a, p)
+    unitUndoes(a, p)
+    assert inv != 0 and a * inv % p == 1
+    modular.timesRest(a, inv, p)
+    assert (a % p) * inv % p == 1
+    modular.timesRest(b, inv, p)
+    assert (b % p) * inv % p == b * inv % p
+    assert b * inv % p == 1
+    modular.inverseNonzero(b, inv, p)
+    assert unit(b, p)
+
+proof dblSamePoint(p: int, c: Curve, s: Point, X: int, Y: int, Z: int, X3: int, Y3: int, Z3: int, M: int, S: int):
+    require p > 1 and c.p == p
+    require samePoint(p, s, X, Y, Z)
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= X3 < p and 0 <= Y3 < p and 0 <= Z3 < p
+    require 0 <= M < p and 0 <= S < p
+    require M == 3 * ((X - Z * Z) * (X + Z * Z)) % p
+    require S == 4 * X * Y * Y % p
+    require Z3 == 2 * Y * Z % p
+    require X3 == (M * M - 2 * S) % p
+    require Y3 == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    require unit(Z3, p)
+    ensure samePoint(p, sumOf(c, s, s), X3, Y3, Z3)
+    match s:
+        case Nowhere:
+            assert samePoint(p, s, X, Y, Z) == false
+            assert false
+        case At(x, y):
+            assert s == At(x, y)
+            assert samePoint(p, At(x, y), X, Y, Z) == (0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0)
+            L = (3 * x * x - 3) * modular.inverse(2 * y, p) % p
+            assert 0 <= L < p
+            assert 0 <= x < p and 0 <= y < p
+            assert (x * (Z * Z) - X) % p == 0
+            assert (y * (Z * Z * Z) - Y) % p == 0
+            restOfDiff(x * (Z * Z), X, p)
+            restOfDiff(y * (Z * Z * Z), Y, p)
+            assert X == x * (Z * Z) % p
+            assert Y == y * (Z * Z * Z) % p
+            modular.smallRest(X, p)
+            modular.smallRest(Y, p)
+
+            # Z3 is a unit, so 2 * Y and Z are units
+            unitProduct(2 * Y, Z, p)
+            assert unit(2 * Y, p) and unit(Z, p)
+            # 2 * y is a unit
+            mulEq(2, 2, Y, y * (Z * Z * Z), p)
+            assert (2 * Y) % p == (2 * (y * (Z * Z * Z))) % p
+            assert 2 * (y * (Z * Z * Z)) == (2 * y) * (Z * Z * Z)
+            unitSame(2 * Y, (2 * y) * (Z * Z * Z), p)
+            assert unit((2 * y) * (Z * Z * Z), p)
+            restIdempotent((2 * y) * (Z * Z * Z), p)
+            assert ((2 * y) * (Z * Z * Z)) % p == (((2 * y) * (Z * Z * Z)) % p) % p
+            unitSame((2 * y) * (Z * Z * Z), ((2 * y) * (Z * Z * Z)) % p, p)
+            unitProduct(2 * y, Z * Z * Z, p)
+            assert unit(2 * y, p)
+            assert y + y == 2 * y
+            unitNotZero(2 * y, p)
+            assert (y + y) % p != 0
+
+            # L * (y + y) == 3 * x * x - 3
+            slopeRelation(3 * x * x - 3, y + y, L, p)
+            assert L * (y + y) % p == (3 * x * x - 3) % p
+
+            # The two projective coordinates
+            dblLZ3(p, x, y, X, Y, Z, L, M, Z3)
+            assert M % p == L * Z3 % p
+            dblS(p, x, y, X, Y, Z, Z3, S)
+            assert S % p == x * (Z3 * Z3) % p
+            w = (L * L - x - x) % p
+            yn = (L * (x - w) - y) % p
+            assert 0 <= w < p and 0 <= yn < p
+            assert w == (L * L - x - x) % p
+            assert yn == (L * (x - w) - y) % p
+            dblX3(p, x, L, M, S, Z3, X3, w)
+            assert X3 == w * (Z3 * Z3) % p
+            modular.smallRest(X3, p)
+            dblY3(p, x, y, Y, Z, L, M, S, Z3, X3, Y3, w, yn)
+            assert Y3 == yn * (Z3 * Z3 * Z3) % p
+            modular.smallRest(Y3, p)
+
+            # The spec point is At(w, yn)
+            sumOfSameAt(c, L, x, y, w, yn)
+            assert sumOf(c, At(x, y), At(x, y)) == At(w, yn)
+            assert sumOf(c, s, s) == At(w, yn)
+            assert (w * (Z3 * Z3)) % p == X3 % p
+            assert (yn * (Z3 * Z3 * Z3)) % p == Y3 % p
+            zeroOfRest(w * (Z3 * Z3), X3, p)
+            zeroOfRest(yn * (Z3 * Z3 * Z3), Y3, p)
+            assert (w * (Z3 * Z3) - X3) % p == 0
+            assert (yn * (Z3 * Z3 * Z3) - Y3) % p == 0
+            samePointAt(p, w, yn, X3, Y3, Z3)
+            assert samePoint(p, At(w, yn), X3, Y3, Z3)
+            assert samePoint(p, sumOf(c, s, s), X3, Y3, Z3)
+
+proof restIdempotent(a: int, p: int):
+    require p > 0
+    ensure (a % p) % p == a % p
+    modular.smallRest(a % p, p)
+
+proof samePointAt(p: int, w: int, yn: int, X: int, Y: int, Z: int):
+    require p > 0 and 0 <= w < p and 0 <= yn < p
+    require (w * (Z * Z) - X) % p == 0 and (yn * (Z * Z * Z) - Y) % p == 0
+    ensure samePoint(p, At(w, yn), X, Y, Z)
+    pass
+
+proof sumOfSameAt(c: Curve, L: int, x: int, y: int, w: int, yn: int):
+    require c.p > 0 and (y + y) % c.p != 0
+    require L == (3 * x * x - 3) * modular.inverse(2 * y, c.p) % c.p
+    require w == (L * L - x - x) % c.p
+    require yn == (L * (x - w) - y) % c.p
+    ensure sumOf(c, At(x, y), At(x, y)) == At(w, yn)
+    pass
+
+proof sumOfAdd(c: Curve, L: int, x: int, y: int, u: int, v: int):
+    require c.p > 0 and x != u
+    require L == (v - y) * modular.inverse(u - x, c.p) % c.p
+    ensure sumOf(c, At(x, y), At(u, v)) == third(c, L, x, y, u)
+    pass
+
+proof thirdIs(c: Curve, L: int, x: int, y: int, u: int, w: int, yn: int):
+    require c.p > 0
+    require w == (L * L - x - u) % c.p
+    require yn == (L * (x - w) - y) % c.p
+    ensure third(c, L, x, y, u) == At(w, yn)
+    pass
+
+proof addSamePoint(p: int, c: Curve, s: Point, u: int, v: int, X: int, Y: int, Z: int, U2: int, S2: int, H: int, R: int, Z3: int, X3: int, Y3: int):
+    require p > 1 and c.p == p
+    require samePoint(p, s, X, Y, Z)
+    require 0 <= u < p and 0 <= v < p
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= U2 < p and 0 <= S2 < p and 0 <= H < p and 0 <= R < p
+    require 0 <= Z3 < p and 0 <= X3 < p and 0 <= Y3 < p
+    require U2 == u * (Z * Z) % p
+    require S2 == v * (Z * Z * Z) % p
+    require H == (U2 - X) % p
+    require R == (S2 - Y) % p
+    require Z3 == Z * H % p
+    require X3 == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    require Y3 == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    require unit(Z3, p)
+    ensure samePoint(p, sumOf(c, s, At(u, v)), X3, Y3, Z3)
+    match s:
+        case Nowhere:
+            assert samePoint(p, s, X, Y, Z) == false
+            assert false
+        case At(x, y):
+            assert s == At(x, y)
+            assert samePoint(p, At(x, y), X, Y, Z) == (0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0)
+            assert 0 <= x < p and 0 <= y < p
+            assert (x * (Z * Z) - X) % p == 0
+            assert (y * (Z * Z * Z) - Y) % p == 0
+            restOfDiff(x * (Z * Z), X, p)
+            restOfDiff(y * (Z * Z * Z), Y, p)
+            assert X == x * (Z * Z) % p
+            assert Y == y * (Z * Z * Z) % p
+            modular.smallRest(X, p)
+            modular.smallRest(Y, p)
+
+            addH(p, u, x, Z, U2, X, H)
+            assert H == (u - x) * (Z * Z) % p
+            addR(p, v, y, Z, S2, Y, R)
+            assert R == (v - y) * (Z * Z * Z) % p
+
+            # Z3 is a unit, so Z and H are units, and then u - x is a unit
+            unitProduct(Z, H, p)
+            assert unit(Z, p) and unit(H, p)
+            unitProduct(u - x, Z * Z, p)
+            assert unit(u - x, p)
+            unitNotZero(u - x, p)
+            assert (u - x) % p != 0
+            if u == x:
+                modular.smallRest(0, p)
+                assert false
+            assert u != x
+
+            L = (v - y) * modular.inverse(u - x, p) % p
+            assert 0 <= L < p
+            slopeRelation(v - y, u - x, L, p)
+            assert L * (u - x) % p == (v - y) % p
+            addLZ3(p, u, x, v, y, Z, H, R, Z3, L)
+            assert L * Z3 % p == R % p
+            assert Z3 == (u - x) * (Z * Z * Z) % p
+            addXH2(p, u, x, Z, X, H, Z3)
+            assert X * (H * H) % p == x * (Z3 * Z3) % p
+            addH3(p, u, x, Z, H, Z3)
+            assert H * H * H % p == (u - x) * (Z3 * Z3) % p
+            w = (L * L - x - u) % p
+            yn = (L * (x - w) - y) % p
+            assert 0 <= w < p and 0 <= yn < p
+            assert w == (L * L - x - u) % p
+            assert yn == (L * (x - w) - y) % p
+            addX3(p, x, u, L, w, H, R, Z3, X, X3)
+            assert X3 == w * (Z3 * Z3) % p
+            modular.smallRest(X3, p)
+            addY3(p, x, y, u, v, L, w, yn, Y, Z, H, R, Z3, X, X3, Y3)
+            assert Y3 == yn * (Z3 * Z3 * Z3) % p
+            modular.smallRest(Y3, p)
+
+            sumOfAdd(c, L, x, y, u, v)
+            assert sumOf(c, At(x, y), At(u, v)) == third(c, L, x, y, u)
+            thirdIs(c, L, x, y, u, w, yn)
+            assert third(c, L, x, y, u) == At(w, yn)
+            assert sumOf(c, s, At(u, v)) == At(w, yn)
+            assert (w * (Z3 * Z3)) % p == X3 % p
+            assert (yn * (Z3 * Z3 * Z3)) % p == Y3 % p
+            zeroOfRest(w * (Z3 * Z3), X3, p)
+            zeroOfRest(yn * (Z3 * Z3 * Z3), Y3, p)
+            assert (w * (Z3 * Z3) - X3) % p == 0
+            assert (yn * (Z3 * Z3 * Z3) - Y3) % p == 0
+            samePointAt(p, w, yn, X3, Y3, Z3)
+            assert samePoint(p, At(w, yn), X3, Y3, Z3)
+            assert samePoint(p, sumOf(c, s, At(u, v)), X3, Y3, Z3)
+
+type Step = Halt | More(x: List[int], y: List[int], z: List[int])
+
+fn keeps(e: Shape, r: Step, target: Point, c: Curve) -> bool:
+    match r:
+        case Halt:
+            return true
+        case More(x, y, z):
+            return modular.below(x, e.pm) and modular.below(y, e.pm) and modular.below(z, e.pm)
+                and (not unit(modular.inside(z, e.pm), c.p) or samePoint(c.p, target, modular.inside(x, e.pm), modular.inside(y, e.pm), modular.inside(z, e.pm)))
+
+fn projDouble(e: Shape, X: List[int], Y: List[int], Z: List[int], proof s: Point, proof c: Curve) -> Step:
+    require fits(e, c)
+    require modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+    require not unit(modular.inside(Z, e.pm), c.p) or samePoint(c.p, s, modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+    ensure keeps(e, result, sumOf(c, s, s), c)
+    proof:
+        fitsParts(e, c)
+        p = c.p
+        Xp = modular.inside(X, e.pm)
+        Yp = modular.inside(Y, e.pm)
+        Zp = modular.inside(Z, e.pm)
+    assert p > 1
+    assert 0 <= Xp < p and 0 <= Yp < p and 0 <= Zp < p
+    Z2 = modular.productIn(Z, Z, e.pm)
+    Xm = modular.minusIn(X, Z2, e.pm)
+    Xa = modular.plusIn(X, Z2, e.pm)
+    prod = modular.productIn(Xm, Xa, e.pm)
+    twoProd = modular.plusIn(prod, prod, e.pm)
+    M = modular.plusIn(twoProd, prod, e.pm)
+    Y2 = modular.productIn(Y, Y, e.pm)
+    XY2 = modular.productIn(X, Y2, e.pm)
+    twoXy2 = modular.plusIn(XY2, XY2, e.pm)
+    S = modular.plusIn(twoXy2, twoXy2, e.pm)
+    twoY = modular.plusIn(Y, Y, e.pm)
+    if modular.isValue(twoY, 0):
+        return Halt
+    Z3 = modular.productIn(twoY, Z, e.pm)
+    M2 = modular.productIn(M, M, e.pm)
+    twoS = modular.plusIn(S, S, e.pm)
+    X3 = modular.minusIn(M2, twoS, e.pm)
+    Y4 = modular.productIn(Y2, Y2, e.pm)
+    e2 = modular.plusIn(Y4, Y4, e.pm)
+    e4 = modular.plusIn(e2, e2, e.pm)
+    e8 = modular.plusIn(e4, e4, e.pm)
+    Sx = modular.minusIn(S, X3, e.pm)
+    Mp = modular.productIn(M, Sx, e.pm)
+    Y3 = modular.minusIn(Mp, e8, e.pm)
+    proof:
+        Mi = modular.inside(M, e.pm)
+        Si = modular.inside(S, e.pm)
+        Z3i = modular.inside(Z3, e.pm)
+        X3i = modular.inside(X3, e.pm)
+        Y3i = modular.inside(Y3, e.pm)
+        assert 0 <= Mi < p and 0 <= Si < p and 0 <= Z3i < p and 0 <= X3i < p and 0 <= Y3i < p
+        # equations for the algebra
+        P1 = (Xp - Zp * Zp) * (Xp + Zp * Zp)
+        P2 = Xp * Yp * Yp
+        P4 = Yp * Yp * Yp * Yp
+        assert modular.inside(Z2, e.pm) == Zp * Zp % p
+        subRightRest(Xp, Zp * Zp, p)
+        assert modular.inside(Xm, e.pm) == (Xp - Zp * Zp) % p
+        addRightRest(Xp, Zp * Zp, p)
+        assert modular.inside(Xa, e.pm) == (Xp + Zp * Zp) % p
+        mulBothRest(Xp - Zp * Zp, Xp + Zp * Zp, p)
+        assert modular.inside(prod, e.pm) == P1 % p
+        assert modular.inside(twoProd, e.pm) == 2 * modular.inside(prod, e.pm) % p
+        modular.smallRest(modular.inside(prod, e.pm), p)
+        mulEq(2, 2, modular.inside(prod, e.pm), P1, p)
+        assert modular.inside(twoProd, e.pm) == 2 * P1 % p
+        modular.smallRest(modular.inside(twoProd, e.pm), p)
+        addEq(modular.inside(twoProd, e.pm), 2 * P1, modular.inside(prod, e.pm), P1, p)
+        assert modular.inside(M, e.pm) == (2 * P1 + P1) % p
+        assert 2 * P1 + P1 == 3 * P1
+        assert modular.inside(M, e.pm) == 3 * ((Xp - Zp * Zp) * (Xp + Zp * Zp)) % p
+
+        assert modular.inside(Y2, e.pm) == Yp * Yp % p
+        mulRightRest(Xp, Yp * Yp, p)
+        assert Xp * (Yp * Yp) == Xp * Yp * Yp
+        assert modular.inside(XY2, e.pm) == P2 % p
+        assert modular.inside(twoXy2, e.pm) == 2 * modular.inside(XY2, e.pm) % p
+        modular.smallRest(modular.inside(XY2, e.pm), p)
+        mulEq(2, 2, modular.inside(XY2, e.pm), P2, p)
+        assert modular.inside(twoXy2, e.pm) == 2 * P2 % p
+        modular.smallRest(modular.inside(twoXy2, e.pm), p)
+        addEq(modular.inside(twoXy2, e.pm), 2 * P2, modular.inside(twoXy2, e.pm), 2 * P2, p)
+        assert modular.inside(S, e.pm) == (2 * P2 + 2 * P2) % p
+        assert 2 * P2 + 2 * P2 == 4 * P2
+        assert modular.inside(S, e.pm) == 4 * Xp * Yp * Yp % p
+
+        assert modular.inside(twoY, e.pm) == (Yp + Yp) % p
+        assert Yp + Yp == 2 * Yp
+        modular.smallRest(modular.inside(twoY, e.pm), p)
+        mulEq(modular.inside(twoY, e.pm), 2 * Yp, Zp, Zp, p)
+        assert modular.inside(Z3, e.pm) == 2 * Yp * Zp % p
+
+        assert modular.inside(M2, e.pm) == Mi * Mi % p
+        assert modular.inside(twoS, e.pm) == 2 * Si % p
+        modular.smallRest(modular.inside(M2, e.pm), p)
+        modular.smallRest(modular.inside(twoS, e.pm), p)
+        subEq(modular.inside(M2, e.pm), Mi * Mi, modular.inside(twoS, e.pm), 2 * Si, p)
+        assert X3i == (Mi * Mi - 2 * Si) % p
+
+        mulBothRest(Yp * Yp, Yp * Yp, p)
+        assert (Yp * Yp) * (Yp * Yp) == P4
+        assert modular.inside(Y4, e.pm) == P4 % p
+        assert modular.inside(e2, e.pm) == 2 * modular.inside(Y4, e.pm) % p
+        modular.smallRest(modular.inside(Y4, e.pm), p)
+        mulEq(2, 2, modular.inside(Y4, e.pm), P4, p)
+        assert modular.inside(e2, e.pm) == 2 * P4 % p
+        modular.smallRest(modular.inside(e2, e.pm), p)
+        addEq(modular.inside(e2, e.pm), 2 * P4, modular.inside(e2, e.pm), 2 * P4, p)
+        assert modular.inside(e4, e.pm) == (2 * P4 + 2 * P4) % p
+        assert 2 * P4 + 2 * P4 == 4 * P4
+        assert modular.inside(e4, e.pm) == 4 * P4 % p
+        modular.smallRest(modular.inside(e4, e.pm), p)
+        addEq(modular.inside(e4, e.pm), 4 * P4, modular.inside(e4, e.pm), 4 * P4, p)
+        assert modular.inside(e8, e.pm) == (4 * P4 + 4 * P4) % p
+        assert 4 * P4 + 4 * P4 == 8 * P4
+        assert modular.inside(e8, e.pm) == 8 * Yp * Yp * Yp * Yp % p
+
+        subRightRest(Si, X3i, p)
+        assert modular.inside(Sx, e.pm) == (Si - X3i) % p
+        modular.smallRest(modular.inside(Sx, e.pm), p)
+        mulEq(Mi, Mi, modular.inside(Sx, e.pm), Si - X3i, p)
+        assert modular.inside(Mp, e.pm) == Mi * (Si - X3i) % p
+        modular.smallRest(modular.inside(Mp, e.pm), p)
+        modular.smallRest(modular.inside(e8, e.pm), p)
+        subEq(modular.inside(Mp, e.pm), Mi * (Si - X3i), modular.inside(e8, e.pm), 8 * Yp * Yp * Yp * Yp, p)
+        assert Y3i == (Mi * (Si - X3i) - 8 * Yp * Yp * Yp * Yp) % p
+
+        # keep the invariant
+        dblKeeps(p, c, s, Xp, Yp, Zp, X3i, Y3i, Z3i, Mi, Si)
+    assert keeps(e, More(X3, Y3, Z3), sumOf(c, s, s), c)
+    return More(X3, Y3, Z3)
+
+type Quick = Lost | Found(spot: Spot)
+
+fn quickOk(e: Shape, r: Quick, k: List[int], s: Spot, c: Curve) -> bool:
+    match r:
+        case Lost:
+            return true
+        case Found(spot):
+            return belowSpot(e, spot) and stands(e, spot) == times(c, modular.of(k), stands(e, s))
+
+fn timesSpot(e: Shape, k: List[int], s: Spot, proof c: Curve) -> Spot:
+    require fits(e, c) and modular.below(k, e.nm) and belowSpot(e, s)
+    ensure belowSpot(e, result)
+    ensure stands(e, result) == times(c, modular.of(k), stands(e, s))
+    match s:
+        case Away:
+            return slowTimes(e, k, s, c)
+        case Here(ux, uy):
+            q = quickTimes(e, k, s, c)
+            match take q:
+                case Lost:
+                    return slowTimes(e, k, s, c)
+                case Found(spot):
+                    assert quickOk(e, Found(spot), k, s, c)
+                    assert belowSpot(e, spot) and stands(e, spot) == times(c, modular.of(k), stands(e, s))
+                    return spot
+
+proof dblKeeps(p: int, c: Curve, s: Point, X: int, Y: int, Z: int, X3: int, Y3: int, Z3: int, M: int, S: int):
+    require p > 1 and c.p == p
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= X3 < p and 0 <= Y3 < p and 0 <= Z3 < p
+    require 0 <= M < p and 0 <= S < p
+    require M == 3 * ((X - Z * Z) * (X + Z * Z)) % p
+    require S == 4 * X * Y * Y % p
+    require Z3 == 2 * Y * Z % p
+    require X3 == (M * M - 2 * S) % p
+    require Y3 == (M * (S - X3) - 8 * Y * Y * Y * Y) % p
+    require not unit(Z, p) or samePoint(p, s, X, Y, Z)
+    ensure not unit(Z3, p) or samePoint(p, sumOf(c, s, s), X3, Y3, Z3)
+    if unit(Z3, p):
+        unitProduct(2 * Y, Z, p)
+        assert unit(Z, p)
+        assert samePoint(p, s, X, Y, Z)
+        dblSamePoint(p, c, s, X, Y, Z, X3, Y3, Z3, M, S)
+
+proof addKeeps(p: int, c: Curve, s: Point, u: int, v: int, X: int, Y: int, Z: int, U2: int, S2: int, H: int, R: int, Z3: int, X3: int, Y3: int):
+    require p > 1 and c.p == p
+    require 0 <= u < p and 0 <= v < p
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= U2 < p and 0 <= S2 < p and 0 <= H < p and 0 <= R < p
+    require 0 <= Z3 < p and 0 <= X3 < p and 0 <= Y3 < p
+    require U2 == u * (Z * Z) % p
+    require S2 == v * (Z * Z * Z) % p
+    require H == (U2 - X) % p
+    require R == (S2 - Y) % p
+    require Z3 == Z * H % p
+    require X3 == (R * R - H * H * H - 2 * (X * (H * H))) % p
+    require Y3 == (R * (X * (H * H) - X3) - Y * (H * H * H)) % p
+    require not unit(Z, p) or samePoint(p, s, X, Y, Z)
+    ensure not unit(Z3, p) or samePoint(p, sumOf(c, s, At(u, v)), X3, Y3, Z3)
+    if unit(Z3, p):
+        unitProduct(Z, H, p)
+        assert unit(Z, p) and unit(H, p)
+        assert samePoint(p, s, X, Y, Z)
+        addSamePoint(p, c, s, u, v, X, Y, Z, U2, S2, H, R, Z3, X3, Y3)
+
+fn projAdd(e: Shape, X: List[int], Y: List[int], Z: List[int], U: List[int], V: List[int], proof s: Point, proof c: Curve) -> Step:
+    require fits(e, c)
+    require modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+    require modular.below(U, e.pm) and modular.below(V, e.pm)
+    require not unit(modular.inside(Z, e.pm), c.p) or samePoint(c.p, s, modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+    ensure keeps(e, result, sumOf(c, s, At(modular.inside(U, e.pm), modular.inside(V, e.pm))), c)
+    proof:
+        fitsParts(e, c)
+        p = c.p
+        Xp = modular.inside(X, e.pm)
+        Yp = modular.inside(Y, e.pm)
+        Zp = modular.inside(Z, e.pm)
+        Up = modular.inside(U, e.pm)
+        Vp = modular.inside(V, e.pm)
+    assert p > 1
+    assert 0 <= Xp < p and 0 <= Yp < p and 0 <= Zp < p
+    assert 0 <= Up < p and 0 <= Vp < p
+    Z2 = modular.productIn(Z, Z, e.pm)
+    Z3pow = modular.productIn(Z2, Z, e.pm)
+    U2 = modular.productIn(U, Z2, e.pm)
+    S2 = modular.productIn(V, Z3pow, e.pm)
+    H = modular.minusIn(U2, X, e.pm)
+    R = modular.minusIn(S2, Y, e.pm)
+    if modular.isValue(H, 0):
+        return Halt
+    Z3 = modular.productIn(Z, H, e.pm)
+    H2 = modular.productIn(H, H, e.pm)
+    H3 = modular.productIn(H2, H, e.pm)
+    R2 = modular.productIn(R, R, e.pm)
+    XH2 = modular.productIn(X, H2, e.pm)
+    twoXH2 = modular.plusIn(XH2, XH2, e.pm)
+    t = modular.minusIn(R2, H3, e.pm)
+    X3 = modular.minusIn(t, twoXH2, e.pm)
+    Sx = modular.minusIn(XH2, X3, e.pm)
+    Rp = modular.productIn(R, Sx, e.pm)
+    YH3 = modular.productIn(Y, H3, e.pm)
+    Y3 = modular.minusIn(Rp, YH3, e.pm)
+    proof:
+        U2i = modular.inside(U2, e.pm)
+        S2i = modular.inside(S2, e.pm)
+        Hi = modular.inside(H, e.pm)
+        Ri = modular.inside(R, e.pm)
+        Z3i = modular.inside(Z3, e.pm)
+        X3i = modular.inside(X3, e.pm)
+        Y3i = modular.inside(Y3, e.pm)
+        assert 0 <= U2i < p and 0 <= S2i < p and 0 <= Hi < p and 0 <= Ri < p
+        assert 0 <= Z3i < p and 0 <= X3i < p and 0 <= Y3i < p
+        # equations for the algebra
+        Q2 = Zp * Zp
+        Q3 = Zp * Zp * Zp
+        HH = Hi * Hi
+        HHH = Hi * Hi * Hi
+        assert modular.inside(Z2, e.pm) == Q2 % p
+        modular.smallRest(modular.inside(Z2, e.pm), p)
+        mulEq(modular.inside(Z2, e.pm), Q2, Zp, Zp, p)
+        assert Q2 * Zp == Q3
+        assert modular.inside(Z3pow, e.pm) == Q3 % p
+        mulRightRest(Up, Q2, p)
+        assert Up * (Zp * Zp) == Up * Zp * Zp
+        assert U2i == Up * (Zp * Zp) % p
+        modular.smallRest(modular.inside(Z3pow, e.pm), p)
+        mulEq(Vp, Vp, modular.inside(Z3pow, e.pm), Q3, p)
+        assert Vp * Q3 == Vp * (Zp * Zp * Zp)
+        assert S2i == Vp * (Zp * Zp * Zp) % p
+        assert Hi == (U2i - Xp) % p
+        assert Ri == (S2i - Yp) % p
+        assert Z3i == Zp * Hi % p
+        assert modular.inside(H2, e.pm) == HH % p
+        modular.smallRest(modular.inside(H2, e.pm), p)
+        mulEq(modular.inside(H2, e.pm), HH, Hi, Hi, p)
+        assert HH * Hi == HHH
+        assert modular.inside(H3, e.pm) == HHH % p
+        assert modular.inside(R2, e.pm) == Ri * Ri % p
+        mulRightRest(Xp, HH, p)
+        assert modular.inside(XH2, e.pm) == Xp * HH % p
+        assert modular.inside(twoXH2, e.pm) == 2 * modular.inside(XH2, e.pm) % p
+        modular.smallRest(modular.inside(XH2, e.pm), p)
+        mulEq(2, 2, modular.inside(XH2, e.pm), Xp * HH, p)
+        assert modular.inside(twoXH2, e.pm) == 2 * (Xp * HH) % p
+        modular.smallRest(modular.inside(R2, e.pm), p)
+        modular.smallRest(modular.inside(H3, e.pm), p)
+        subEq(modular.inside(R2, e.pm), Ri * Ri, modular.inside(H3, e.pm), HHH, p)
+        assert modular.inside(t, e.pm) == (Ri * Ri - HHH) % p
+        modular.smallRest(modular.inside(t, e.pm), p)
+        modular.smallRest(modular.inside(twoXH2, e.pm), p)
+        subEq(modular.inside(t, e.pm), Ri * Ri - HHH, modular.inside(twoXH2, e.pm), 2 * (Xp * HH), p)
+        assert X3i == (Ri * Ri - HHH - 2 * (Xp * HH)) % p
+        modular.smallRest(modular.inside(Sx, e.pm), p)
+        modular.smallRest(X3i, p)
+        subEq(modular.inside(XH2, e.pm), Xp * HH, X3i, X3i, p)
+        assert modular.inside(Sx, e.pm) == (Xp * HH - X3i) % p
+        modular.smallRest(modular.inside(Sx, e.pm), p)
+        mulEq(Ri, Ri, modular.inside(Sx, e.pm), Xp * HH - X3i, p)
+        assert modular.inside(Rp, e.pm) == Ri * (Xp * HH - X3i) % p
+        mulRightRest(Yp, HHH, p)
+        assert Yp * HHH == Yp * Hi * Hi * Hi
+        assert modular.inside(YH3, e.pm) == Yp * HHH % p
+        modular.smallRest(modular.inside(Rp, e.pm), p)
+        modular.smallRest(modular.inside(YH3, e.pm), p)
+        subEq(modular.inside(Rp, e.pm), Ri * (Xp * HH - X3i), modular.inside(YH3, e.pm), Yp * HHH, p)
+        assert Y3i == (Ri * (Xp * HH - X3i) - Yp * HHH) % p
+
+        # keep the invariant
+        addKeeps(p, c, s, Up, Vp, Xp, Yp, Zp, U2i, S2i, Hi, Ri, Z3i, X3i, Y3i)
+    assert keeps(e, More(X3, Y3, Z3), sumOf(c, s, At(Up, Vp)), c)
+    return More(X3, Y3, Z3)
+
+proof timesZero(c: Curve, s: Point):
+    ensure times(c, 0, s) == Nowhere
+    pass
+
+proof timesOne(c: Curve, s: Point):
+    ensure times(c, 1, s) == s
+    timesZero(c, s)
+    assert sumOf(c, Nowhere, Nowhere) == Nowhere
+    assert sumOf(c, Nowhere, s) == s
+
+proof keepsSame(e: Shape, r: Step, t1: Point, t2: Point, c: Curve):
+    require keeps(e, r, t1, c) and t1 == t2
+    ensure keeps(e, r, t2, c)
+    pass
+
+proof finishPoint(p: int, c: Curve, target: Point, X: int, Y: int, Z: int, i: int, Xo: int, Yo: int):
+    require p > 1 and c.p == p
+    require samePoint(p, target, X, Y, Z)
+    require 0 <= X < p and 0 <= Y < p and 0 <= Z < p
+    require 0 <= i < p and Z * i % p == 1
+    require 0 <= Xo < p and 0 <= Yo < p
+    require Xo == X * (i * i) % p
+    require Yo == Y * (i * i * i) % p
+    ensure target == At(Xo, Yo)
+    match target:
+        case Nowhere:
+            assert samePoint(p, target, X, Y, Z) == false
+            assert false
+        case At(x, y):
+            assert samePoint(p, At(x, y), X, Y, Z) == (0 <= x < p and 0 <= y < p and (x * (Z * Z) - X) % p == 0 and (y * (Z * Z * Z) - Y) % p == 0)
+            assert 0 <= x < p and 0 <= y < p
+            assert (x * (Z * Z) - X) % p == 0
+            assert (y * (Z * Z * Z) - Y) % p == 0
+            restOfDiff(x * (Z * Z), X, p)
+            restOfDiff(y * (Z * Z * Z), Y, p)
+            assert X == x * (Z * Z) % p
+            assert Y == y * (Z * Z * Z) % p
+            modular.smallRest(X, p)
+            modular.smallRest(Y, p)
+            modular.smallRest(x, p)
+            modular.smallRest(y, p)
+            modular.smallRest(1, p)
+            # (Z * i)^2 == 1
+            mulEq(Z * i, 1, Z * i, 1, p)
+            assert (Z * i) * (Z * i) % p == 1 * 1 % p
+            assert 1 * 1 == 1
+            # (Z * i)^3 == 1
+            mulEq((Z * i) * (Z * i), 1, Z * i, 1, p)
+            assert (Z * i) * (Z * i) * (Z * i) % p == 1 * 1 % p
+            # Xo == x
+            mulEq(X, x * (Z * Z), i * i, i * i, p)
+            assert X * (i * i) % p == x * (Z * Z) * (i * i) % p
+            assert x * (Z * Z) * (i * i) == x * ((Z * i) * (Z * i))
+            mulEq(x, x, (Z * i) * (Z * i), 1, p)
+            assert x * ((Z * i) * (Z * i)) % p == x * 1 % p
+            assert x * 1 == x
+            assert Xo == x
+            # Yo == y
+            mulEq(Y, y * (Z * Z * Z), i * i * i, i * i * i, p)
+            assert Y * (i * i * i) % p == y * (Z * Z * Z) * (i * i * i) % p
+            assert y * (Z * Z * Z) * (i * i * i) == y * ((Z * i) * (Z * i) * (Z * i))
+            mulEq(y, y, (Z * i) * (Z * i) * (Z * i), 1, p)
+            assert y * ((Z * i) * (Z * i) * (Z * i)) % p == y * 1 % p
+            assert y * 1 == y
+            assert Yo == y
+            assert At(x, y) == At(Xo, Yo)
+
+fn quickTimes(e: Shape, k: List[int], s: Spot, proof c: Curve) -> Quick:
+    require fits(e, c) and modular.below(k, e.nm) and belowSpot(e, s)
+    ensure quickOk(e, result, k, s, c)
+    proof:
+        fitsParts(e, c)
+        ck = stands(e, s)
+    if modular.isValue(k, 0):
+        assert modular.of(k) == 0
+        proof:
+            timesZero(c, ck)
+        assert belowSpot(e, Away)
+        assert stands(e, Away) == Nowhere
+        assert stands(e, Away) == times(c, modular.of(k), ck)
+        assert quickOk(e, Found(Away), k, s, c)
+        return Found(Away)
+    assert modular.of(k) != 0
+    match s:
+        case Away:
+            return Lost
+        case Here(ux, uy):
+            proof:
+                p = c.p
+                assert p > 1
+                assert modular.below(ux, e.pm) and modular.below(uy, e.pm)
+                assert modular.areLimbs(ux) and len(ux) == len(e.pm.n)
+                assert modular.areLimbs(uy) and len(uy) == len(e.pm.n)
+                modular.valueRange(ux, len(e.pm.n))
+                modular.valueRange(uy, len(e.pm.n))
+                X0 = modular.of(ux)
+                Y0 = modular.of(uy)
+                assert 0 <= X0 < p and 0 <= Y0 < p
+                modular.smallRest(X0, p)
+                modular.smallRest(Y0, p)
+            U = modular.enter(ux, e.pm)
+            V = modular.enter(uy, e.pm)
+            OneP = modular.one(e.pm)
+            One = modular.enter(OneP, e.pm)
+            proof:
+                u = modular.inside(U, e.pm)
+                v = modular.inside(V, e.pm)
+                one = modular.inside(One, e.pm)
+                assert u == X0 and v == Y0
+                assert modular.of(OneP) == 1
+                modular.smallRest(1, p)
+                assert one == 1
+                assert ck == At(X0, Y0)
+                assert ck == At(u, v)
+                unitSquare(one)
+                unitCube(one)
+                unitTimes2(u, one)
+                unitTimes3(v, one)
+                assert u * (one * one) - u == 0
+                assert v * (one * one * one) - v == 0
+                modular.smallRest(0, p)
+                samePointAt(p, u, v, u, v, one)
+                assert samePoint(p, ck, u, v, one)
+                timesOne(c, ck)
+            assert samePoint(p, times(c, 1, ck), u, v, one)
+            assert modular.below(U, e.pm) and modular.below(V, e.pm) and modular.below(One, e.pm)
+            mut X = U.clone()
+            mut Y = V.clone()
+            mut Z = One
+            assert modular.areLimbs(k) and len(k) == len(e.nm.n)
+            assert modular.of(k) < modular.of(e.nm.n)
+            assert modular.of(e.nm.n) == c.n
+            assert e.width == c.width
+            assert c.n < bits.two(8 * c.width)
+            assert modular.of(k) < bits.two(8 * e.width)
+            bs = modular.written(k, e.width)
+            assert len(bs) == e.width
+            assert modular.number(bs) == modular.of(k)
+            mut started = false
+            proof:
+                mut done = 1
+            for i in range(len(bs)):
+                invariant 0 <= i <= len(bs)
+                invariant not started or done == binary.big(bs, 0, i)
+                invariant started or (binary.big(bs, 0, i) == 0 and done == 1)
+                invariant modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                invariant not unit(modular.inside(Z, e.pm), p) or samePoint(p, times(c, done, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                proof:
+                    before = binary.big(bs, 0, i)
+                mut bit = 8
+                proof:
+                    binary.fits(bs, 0, i)
+                    assert bits.two(8) == 256 and bits.two(0) == 1
+                    bits.divided(bs[i], 256, 0, bs[i])
+                    modular.times(before, bits.two(0), 1)
+                assert before * bits.two(8 - 8) + bs[i] // bits.two(8) == before
+                while bit > 0:
+                    invariant 0 <= bit <= 8
+                    invariant not started or done == before * bits.two(8 - bit) + bs[i] // bits.two(bit)
+                    invariant started or (before * bits.two(8 - bit) + bs[i] // bits.two(bit) == 0 and done == 1)
+                    invariant modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                    invariant not unit(modular.inside(Z, e.pm), p) or samePoint(p, times(c, done, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                    decreases bit
+                    bit = bit - 1
+                    proof:
+                        cur = before * bits.two(7 - bit) + bs[i] // bits.two(bit + 1)
+                        next = before * bits.two(8 - bit) + bs[i] // bits.two(bit)
+                        modular.raisedBit(before, bs[i], bit)
+                    assert 8 - (bit + 1) == 7 - bit
+                    assert next == 2 * cur + (bs[i] >> bit) % 2
+                    assert cur >= 0
+                    assert not started or done == cur
+                    assert started or (cur == 0 and done == 1)
+                    if not started:
+                        if (bs[i] >> bit) % 2 == 1:
+                            started = true
+                            assert cur == 0 and next == 1
+                            assert done == next
+                        else:
+                            assert cur == 0 and next == 0
+                            assert done == 1
+                    else:
+                        d = projDouble(e, X, Y, Z, times(c, done, ck), c)
+                        match take d:
+                            case Halt:
+                                return Lost
+                            case More(nx, ny, nz):
+                                proof:
+                                    NX = modular.inside(nx, e.pm)
+                                    NY = modular.inside(ny, e.pm)
+                                    NZ = modular.inside(nz, e.pm)
+                                    assert keeps(e, More(nx, ny, nz), sumOf(c, times(c, cur, ck), times(c, cur, ck)), c)
+                                    timesEven(c, cur, ck)
+                                    assert sumOf(c, times(c, cur, ck), times(c, cur, ck)) == times(c, 2 * cur, ck)
+                                    keepsSame(e, More(nx, ny, nz), sumOf(c, times(c, cur, ck), times(c, cur, ck)), times(c, 2 * cur, ck), c)
+                                assert keeps(e, More(nx, ny, nz), times(c, 2 * cur, ck), c)
+                                X = nx
+                                Y = ny
+                                Z = nz
+                                assert modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                                assert modular.inside(X, e.pm) == NX
+                                assert modular.inside(Y, e.pm) == NY
+                                assert modular.inside(Z, e.pm) == NZ
+                                assert not unit(NZ, p) or samePoint(p, times(c, 2 * cur, ck), NX, NY, NZ)
+                                assert not unit(modular.inside(Z, e.pm), p) or samePoint(p, times(c, 2 * cur, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                        proof:
+                            done = 2 * cur
+                        if (bs[i] >> bit) % 2 == 1:
+                            da = projAdd(e, X, Y, Z, U, V, times(c, done, ck), c)
+                            match take da:
+                                case Halt:
+                                    return Lost
+                                case More(nx, ny, nz):
+                                    proof:
+                                        NX = modular.inside(nx, e.pm)
+                                        NY = modular.inside(ny, e.pm)
+                                        NZ = modular.inside(nz, e.pm)
+                                        assert keeps(e, More(nx, ny, nz), sumOf(c, times(c, done, ck), At(u, v)), c)
+                                        timesOdd(c, cur, ck)
+                                        assert sumOf(c, sumOf(c, times(c, cur, ck), times(c, cur, ck)), ck) == times(c, 2 * cur + 1, ck)
+                                        assert sumOf(c, times(c, done, ck), At(u, v)) == times(c, 2 * cur + 1, ck)
+                                        keepsSame(e, More(nx, ny, nz), sumOf(c, times(c, done, ck), At(u, v)), times(c, 2 * cur + 1, ck), c)
+                                    assert keeps(e, More(nx, ny, nz), times(c, 2 * cur + 1, ck), c)
+                                    X = nx
+                                    Y = ny
+                                    Z = nz
+                                    assert modular.below(X, e.pm) and modular.below(Y, e.pm) and modular.below(Z, e.pm)
+                                    assert modular.inside(X, e.pm) == NX
+                                    assert modular.inside(Y, e.pm) == NY
+                                    assert modular.inside(Z, e.pm) == NZ
+                                    assert not unit(NZ, p) or samePoint(p, times(c, 2 * cur + 1, ck), NX, NY, NZ)
+                                    assert not unit(modular.inside(Z, e.pm), p) or samePoint(p, times(c, 2 * cur + 1, ck), modular.inside(X, e.pm), modular.inside(Y, e.pm), modular.inside(Z, e.pm))
+                            proof:
+                                done = 2 * cur + 1
+                        assert done == next
+                    assert not started or done == next
+                    assert started or (next == 0 and done == 1)
+                assert bit == 0
+                proof:
+                    modular.raisedEnd(before, bs[i], bit)
+                assert before * bits.two(8 - bit) + bs[i] // bits.two(bit) == 256 * before + bs[i]
+                assert binary.big(bs, 0, i + 1) == 256 * before + bs[i]
+            assert not started or done == binary.big(bs, 0, len(bs))
+            assert started or (binary.big(bs, 0, len(bs)) == 0 and done == 1)
+            assert binary.big(bs, 0, len(bs)) == modular.number(bs)
+            assert modular.number(bs) == modular.of(k)
+            if not started:
+                assert false
+            assert started
+            assert done == modular.of(k)
+            Zl = modular.leave(Z, e.pm)
+            inv = modular.inverted(Zl, e.pm)
+            if modular.isValue(inv, 0):
+                return Lost
+            proof:
+                Xp = modular.inside(X, e.pm)
+                Yp = modular.inside(Y, e.pm)
+                Zp = modular.inside(Z, e.pm)
+                invv = modular.of(inv)
+                assert modular.of(Zl) == Zp
+                assert invv == modular.inverse(Zp, p)
+                assert invv != 0
+                assert unit(Zp, p)
+                assert not unit(Zp, p) or samePoint(p, times(c, done, ck), Xp, Yp, Zp)
+                assert samePoint(p, times(c, done, ck), Xp, Yp, Zp)
+                unitUndoes(Zp, p)
+            assert Zp * invv % p == 1
+            Xl = modular.leave(X, e.pm)
+            Yl = modular.leave(Y, e.pm)
+            i2 = modular.product(inv, inv, e.pm)
+            Xo = modular.product(Xl, i2, e.pm)
+            i3 = modular.product(i2, inv, e.pm)
+            Yo = modular.product(Yl, i3, e.pm)
+            proof:
+                Xov = modular.of(Xo)
+                Yov = modular.of(Yo)
+                assert modular.of(Xl) == Xp and modular.of(Yl) == Yp
+                assert modular.of(i2) == invv * invv % p
+                mulRightRest(Xp, invv * invv, p)
+                assert Xov == Xp * (invv * invv) % p
+                modular.timesRest(invv * invv, invv, p)
+                assert modular.of(i3) == invv * invv * invv % p
+                mulRightRest(Yp, invv * invv * invv, p)
+                assert Yp * (invv * invv * invv) == Yp * invv * invv * invv
+                assert Yov == Yp * (invv * invv * invv) % p
+                assert modular.below(Xo, e.pm) and modular.below(Yo, e.pm)
+                assert modular.areLimbs(Xo) and len(Xo) == len(e.pm.n)
+                assert modular.areLimbs(Yo) and len(Yo) == len(e.pm.n)
+                modular.valueRange(Xo, len(e.pm.n))
+                modular.valueRange(Yo, len(e.pm.n))
+                assert 0 <= Xov < p and 0 <= Yov < p
+                finishPoint(p, c, times(c, done, ck), Xp, Yp, Zp, invv, Xov, Yov)
+            assert times(c, done, ck) == At(Xov, Yov)
+            assert belowSpot(e, Here(Xo, Yo))
+            assert stands(e, Here(Xo, Yo)) == At(Xov, Yov)
+            assert stands(e, Here(Xo, Yo)) == times(c, modular.of(k), ck)
+            assert quickOk(e, Found(Here(Xo, Yo)), k, s, c)
+            return Found(Here(Xo, Yo))
+
+proof unitSquare(x: int):
+    require x == 1
+    ensure x * x == 1
+    pass
+
+proof unitCube(x: int):
+    require x == 1
+    ensure x * x * x == 1
+    pass
+
+proof unitTimes2(u: int, x: int):
+    require x == 1
+    ensure u * (x * x) == u
+    unitSquare(x)
+
+proof unitTimes3(u: int, x: int):
+    require x == 1
+    ensure u * (x * x * x) == u
+    unitCube(x)

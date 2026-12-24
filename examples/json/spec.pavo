@@ -1,0 +1,235 @@
+# Reads JSON (RFC 8259) and writes it back without the spaces.
+# Numbers and strings keep the characters they were written with.
+
+const deepest = 1000  # arrays and objects may nest this far
+
+type Json = Null | Bool(value: bool) | Number(digits: Bytes) | Text(raw: Bytes) | Array(items: List[Json]) | Object(members: List[Member])
+type Member(key: Bytes, value: Json)
+
+# The character at i, or -1 outside the text.
+fn char(s: Bytes, i: int) -> int:
+    if 0 <= i < len(s):
+        return s[i]
+    return -1
+
+# Lexical rules. Each gives the position after what it reads, or -1.
+
+fn isSpace(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+fn isDigit(c: int) -> bool:
+    return '0' <= c <= '9'
+
+fn isHex(c: int) -> bool:
+    return isDigit(c) or 'a' <= c <= 'f' or 'A' <= c <= 'F'
+
+fn afterSpaces(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at
+    require 0 <= at <= len(s)
+    if not isSpace(char(s, at)):
+        return at
+    return afterSpaces(s, at + 1)
+
+fn afterDigits(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at
+    require 0 <= at <= len(s)
+    if not isDigit(char(s, at)):
+        return at
+    return afterDigits(s, at + 1)
+
+fn afterInteger(s: Bytes, at: int) -> end: int:
+    ensure end == -1 or end > at
+    require 0 <= at <= len(s)
+    if char(s, at) == '0':
+        return at + 1
+    end = afterDigits(s, at)
+    return end if end > at else -1
+
+fn afterFraction(s: Bytes, at: int) -> end: int:
+    ensure end == -1 or end >= at
+    require 0 <= at <= len(s)
+    if char(s, at) != '.':
+        return at
+    end = afterDigits(s, at + 1)
+    return end if end > at + 1 else -1
+
+fn afterExponent(s: Bytes, at: int) -> end: int:
+    ensure end == -1 or end >= at
+    require 0 <= at <= len(s)
+    if char(s, at) != 'e' and char(s, at) != 'E':
+        return at
+    start = at + 2 if char(s, at + 1) == '+' or char(s, at + 1) == '-' else at + 1
+    end = afterDigits(s, start)
+    return end if end > start else -1
+
+fn afterNumber(s: Bytes, at: int) -> end: int:
+    ensure end == -1 or end > at
+    require 0 <= at < len(s)
+    whole = afterInteger(s, at + 1 if char(s, at) == '-' else at)
+    if whole == -1:
+        return -1
+    part = afterFraction(s, whole)
+    if part == -1:
+        return -1
+    return afterExponent(s, part)
+
+fn isEscaped(c: int) -> bool:
+    return any(c == e for e in "\"\\/bfnrt")
+
+fn isUnicode(s: Bytes, at: int) -> bool:
+    require 0 <= at <= len(s)
+    return all(isHex(char(s, at + k)) for k in range(4))
+
+# Reads the rest of a string and its closing quote.
+fn afterString(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end == -1 or end > at
+    require 0 <= at <= len(s)
+    c = char(s, at)
+    if c < ' ':
+        return -1
+    if c == '"':
+        return at + 1
+    if c != '\\':
+        return afterString(s, at + 1)
+    if isEscaped(char(s, at + 1)):
+        return afterString(s, at + 2)
+    if char(s, at + 1) == 'u' and isUnicode(s, at + 2):
+        return afterString(s, at + 6)
+    return -1
+
+# Grammar.
+
+type Read = Bad | Good(value: Json, end: int)
+
+fn moves(r: Read, at: int) -> bool:
+    match r:
+        case Bad:
+            return true
+        case Good(v, end):
+            return end > at
+
+fn readWord(s: Bytes, at: int, word: Bytes, value: Json) -> r: Read:
+    ensure len(word) > 0 and moves(r, at) or len(word) == 0
+    if s[at:at + len(word)] == word:
+        return Good(value, at + len(word))
+    return Bad
+
+fn readValue(s: Bytes, start: int, depth: int) -> r: Read:
+    decreases len(s) - start, 1
+    ensure moves(r, start)
+    at = afterSpaces(s, start)
+    c = char(s, at)
+    if c == -1:
+        return Bad
+    if c == 'n':
+        return readWord(s, at, "null", Null)
+    if c == 't':
+        return readWord(s, at, "true", Bool(true))
+    if c == 'f':
+        return readWord(s, at, "false", Bool(false))
+    if c == '"':
+        end = afterString(s, at + 1)
+        if end == -1:
+            return Bad
+        return Good(Text(s[at + 1:end - 1]), end)
+    if c == '[':
+        if depth <= 0:
+            return Bad
+        first = afterSpaces(s, at + 1)
+        if char(s, first) == ']':
+            return Good(Array([]), first + 1)
+        return readItems(s, at + 1, depth - 1, [])
+    if c == '{':
+        if depth <= 0:
+            return Bad
+        first = afterSpaces(s, at + 1)
+        if char(s, first) == '}':
+            return Good(Object([]), first + 1)
+        return readMembers(s, at + 1, depth - 1, [])
+    end = afterNumber(s, at)
+    if end == -1:
+        return Bad
+    return Good(Number(s[at:end]), end)
+
+fn readItems(s: Bytes, at: int, depth: int, done: List[Json]) -> r: Read:
+    decreases len(s) - at, 2
+    ensure moves(r, at)
+    match readValue(s, at, depth):
+        case Bad:
+            return Bad
+        case Good(value, end):
+            next = afterSpaces(s, end)
+            if char(s, next) == ',':
+                return readItems(s, next + 1, depth, done + [value])
+            if char(s, next) == ']':
+                return Good(Array(done + [value]), next + 1)
+            return Bad
+
+fn readMembers(s: Bytes, start: int, depth: int, done: List[Member]) -> r: Read:
+    decreases len(s) - start, 2
+    ensure moves(r, start)
+    at = afterSpaces(s, start)
+    if char(s, at) != '"':
+        return Bad
+    quote = afterString(s, at + 1)
+    if quote == -1:
+        return Bad
+    colon = afterSpaces(s, quote)
+    if char(s, colon) != ':':
+        return Bad
+    match readValue(s, colon + 1, depth):
+        case Bad:
+            return Bad
+        case Good(value, end):
+            allDone = done + [Member(s[at + 1:quote - 1], value)]
+            next = afterSpaces(s, end)
+            if char(s, next) == ',':
+                return readMembers(s, next + 1, depth, allDone)
+            if char(s, next) == '}':
+                return Good(Object(allDone), next + 1)
+            return Bad
+
+# Writing.
+
+fn show(v: Json) -> Bytes:
+    decreases size(v), 0
+    match v:
+        case Null:
+            return "null"
+        case Bool(b):
+            return "true" if b else "false"
+        case Number(digits):
+            return digits
+        case Text(raw):
+            return "\"" + raw + "\""
+        case Array(items):
+            return "[" + showItems(items, len(items)) + "]"
+        case Object(members):
+            return "{" + showMembers(members, len(members)) + "}"
+
+fn showItems(items: List[Json], n: int) -> Bytes:
+    decreases size(items), n
+    if n <= 0 or n > len(items):
+        return ""
+    comma = "," if n > 1 else ""
+    return showItems(items, n - 1) + comma + show(items[n - 1])
+
+fn showMembers(members: List[Member], n: int) -> Bytes:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return ""
+    comma = "," if n > 1 else ""
+    m = members[n - 1]
+    return showMembers(members, n - 1) + comma + "\"" + m.key + "\":" + show(m.value)
+
+fn compact(input: Bytes) -> Bytes:
+    match readValue(input, 0, deepest):
+        case Bad:
+            return "not JSON\n"
+        case Good(value, end):
+            if afterSpaces(input, end) < len(input):
+                return "not JSON\n"
+            return show(value) + "\n"

@@ -1,0 +1,77 @@
+# A ledger read from text, one entry a line:
+#   ID,BALANCE        opens an account
+#   FROM,TO,AMOUNT    moves money
+# An entry that breaks a rule changes nothing.
+
+use std.map
+use std.strconv
+use std.strings
+
+const limit = 1000000000000000000  # the most one account may hold
+
+# From the ids of the accounts to what they hold.
+type Book = map.Map[int, int]
+
+fn balance(book: Book, id: int) -> int:
+    return map.get(book, id, 0)
+
+fn open(book: Book, id: int, amount: int) -> Book:
+    require sound(book) and 0 <= amount <= limit
+    if map.has(book, id):
+        return book
+    return map.put(book, id, amount)
+
+fn allowed(book: Book, source: int, target: int, amount: int) -> bool:
+    return map.has(book, source) and map.has(book, target) and source != target
+        and 0 < amount <= balance(book, source)
+        and balance(book, target) + amount <= limit
+
+fn transfer(book: Book, source: int, target: int, amount: int) -> Book:
+    require sound(book) and 0 <= amount < limit
+    if not allowed(book, source, target, amount):
+        return book
+    paid = map.put(book, source, balance(book, source) - amount)
+    return map.put(paid, target, balance(book, target) + amount)
+
+fn total(book: Book) -> int:
+    return sum(e.value for e in book)
+
+fn sound(book: Book) -> bool:
+    return all(0 <= e.value <= limit for e in book)
+
+# A transfer neither creates nor destroys money.
+law transferKeepsTotal(book: Book, source: int, target: int, amount: int):
+    ensure total(transfer(book, source, target, amount)) == total(book)
+
+# No transfer overdraws an account.
+law transferNeverOverdraws(book: Book, source: int, target: int, amount: int):
+    require sound(book)
+    ensure sound(transfer(book, source, target, amount))
+
+fn entry(book: Book, line: Bytes) -> Book:
+    parts = strings.split(line, ',')
+    if not all(strconv.isNumber(p) for p in parts):
+        return book
+    if len(parts) == 2:
+        return open(book, strconv.number(parts[0]), strconv.number(parts[1]))
+    if len(parts) == 3:
+        return transfer(book, strconv.number(parts[0]), strconv.number(parts[1]), strconv.number(parts[2]))
+    return book
+
+fn replay(lines: List[Bytes], n: int) -> Book:
+    decreases n
+    if n <= 0:
+        return []
+    return entry(replay(lines, n - 1), lines[n - 1])
+
+fn report(book: Book, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    e = book[n - 1]
+    return report(book, n - 1) + strconv.intText(e.key) + "," + strconv.intText(e.value) + "\n"
+
+fn ledger(input: Bytes) -> Bytes:
+    lines = strings.split(input, '\n')
+    book = replay(lines, len(lines))
+    return report(book, len(book))

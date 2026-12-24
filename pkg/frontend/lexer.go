@@ -13,6 +13,7 @@ type token struct {
 	kind    byte // 'n' name, 'd' number, 'f' float, 's' symbol, 't' text, 'c' character, 'e' end
 	pos     core.Pos
 	newline bool
+	col     int // where its line starts, if it is the first in it
 }
 
 var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "<<", ">>", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|", "^"}
@@ -28,6 +29,8 @@ func lex(file, src string) []token {
 			line, start, newline = line+1, i+1, true
 			i++
 			continue
+		case c == '\t' && newline:
+			core.Fail(pos, "syntax", "lines are indented with spaces")
 		case c == ' ' || c == '\t' || c == '\r':
 			i++
 			continue
@@ -84,7 +87,7 @@ func lex(file, src string) []token {
 					core.Fail(pos, "syntax", "a character literal holds one byte")
 				}
 			}
-			out = append(out, token{text, kind, pos, newline})
+			out = append(out, token{text, kind, pos, newline, pos.Col})
 			newline = false
 			i = end
 			continue
@@ -100,11 +103,11 @@ func lex(file, src string) []token {
 				core.Fail(pos, "syntax", "unexpected character %q%s", c, hint)
 			}
 		}
-		out = append(out, token{src[i:j], kind, pos, newline})
+		out = append(out, token{src[i:j], kind, pos, newline, pos.Col})
 		newline = false
 		i = j
 	}
-	return append(out, token{"end of file", 'e', core.Pos{File: file, Line: line, Col: len(src) - start + 1}, true})
+	return append(out, token{"end of file", 'e', core.Pos{File: file, Line: line, Col: len(src) - start + 1}, true, 0})
 }
 
 func quoted(pos core.Pos, src string, i int) (string, int) {

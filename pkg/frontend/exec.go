@@ -46,7 +46,7 @@ func (c *checker) place(e *core.Expr) *core.Expr {
 	case core.Call, core.Method, core.SliceOf:
 		return c.hoist(c.value(e, nil))
 	default:
-		core.Fail(e.Pos, "type", "expected a variable, a field or an element; bind the value with let first")
+		core.Fail(e.Pos, "type", "expected a variable, a field or an element; give the value a name first")
 	}
 	return e
 }
@@ -212,6 +212,20 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			core.Fail(e.Pos, "moved", "the right side of and/or may not run, so it cannot move a value")
 		}
 		e.Type = boolean
+	case core.Cond:
+		e.Args[0] = c.value(e.Args[0], boolean)
+		c.steady(e.Pos, func() { e.Args[1], e.Args[2] = c.value(e.Args[1], want), c.value(e.Args[2], want) })
+		a, b := e.Args[1].Type, e.Args[2].Type
+		switch e.Type = a; {
+		case core.Same(a, b):
+		case a.IsInt() && b.IsInt() && (a.Kind == core.U64) == (b.Kind == core.U64):
+			e.Type = word64
+		default:
+			core.Fail(e.Pos, "type", "one side is %s and the other %s", a, b)
+		}
+		if e.Type.Kind != core.Bool && e.Type.Kind != core.Float && !e.Type.IsInt() {
+			core.Fail(e.Pos, "type", "within a statement, if chooses between numbers or truths; for %s write an if statement", e.Type)
+		}
 	case core.Len:
 		arity(e, 1)
 		e.Args[0] = c.look(e.Args[0])
@@ -238,7 +252,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			want = &core.Type{Kind: core.Vec, Elem: e.Args[0].Type}
 		}
 		if want == nil {
-			core.Fail(e.Pos, "type", "the element type of [] is not known here; write let x: [T] = []")
+			core.Fail(e.Pos, "type", "the element type of [] is not known here; write x: List[T] = []")
 		}
 		if !want.IsSeq() {
 			core.Fail(e.Pos, "type", "expected %s, found a list", want)
@@ -259,7 +273,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Borrow:
 		core.Fail(e.Pos, "reference", "mut marks an argument that a call changes; it has no other use")
 	default:
-		core.Fail(e.Pos, "ghost", "this expression belongs in specs and proofs, not in code that runs")
+		core.Fail(e.Pos, "ghost", "this expression belongs in promises and proofs, not in code that runs")
 	}
 	return c.fit(e, want)
 }
@@ -393,6 +407,7 @@ func (c *checker) execMethod(e *core.Expr) {
 			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
 		}
 		if f != nil {
+			c.offered(e.Pos, t, e.Name)
 			if len(f.Params) == 0 || f.Params[0].Name != "self" {
 				core.Fail(e.Pos, "type", "%s has no self; call it as %s.%s(...)", f.Name, f.Self, e.Name)
 			}
@@ -431,10 +446,14 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 	if e.Index == resolved {
 		return c.prog.Fn(e.Name)
 	}
+	c.here = e.Pos
 	t := c.fns[c.absolute(e.Name)]
+	if of, short, ok := cutLast(c.absolute(e.Name)); ok && c.fns[of+stored+"."+short] != nil {
+		t = c.fns[of+stored+"."+short]
+	}
 	if t == nil || t.Proof {
 		if c.defs[c.absolute(e.Name)] != nil {
-			core.Fail(e.Pos, "unknown-name", "%s is a def, so only specs and proofs can use it; code that runs needs a fn that ensures result == %s(...)", e.Name, e.Name)
+			core.Fail(e.Pos, "unknown-name", "%s says what a value is, but nothing makes it when the program runs; it needs an impl", e.Name)
 		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
@@ -467,7 +486,7 @@ func (c *checker) call(e *core.Expr, want *core.Type, top bool) {
 			}
 			c.borrow(a, p.Type)
 			if !top {
-				core.Fail(e.Pos, "nested-call", "a call that changes an argument stands alone, as in let x = %s(...)", f.Name)
+				core.Fail(e.Pos, "nested-call", "a call that changes an argument stands alone, as in x = %s(...)", f.Name)
 			}
 		}
 	}
@@ -569,7 +588,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	t := r.Type
 	mut := e.Name != "clone" && e.Name != "own"
 	if mut && !top {
-		core.Fail(e.Pos, "nested-call", "%s stands alone, as in let x = v.%s(...)", e.Name, e.Name)
+		core.Fail(e.Pos, "nested-call", "%s stands alone, as in x = v.%s(...)", e.Name, e.Name)
 	}
 	if mut {
 		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}

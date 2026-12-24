@@ -1,0 +1,581 @@
+use std.cmp
+use std.slices
+
+fn parent(i: int) -> int:
+    return (i - 1) // 2
+
+fn isAnc(a: int, k: int) -> bool:
+    decreases k
+    if k <= 0:
+        return false
+    p = parent(k)
+    return p == a or isAnc(a, p)
+
+fn inSub(a: int, k: int) -> bool:
+    return a == k or isAnc(a, k)
+
+fn edgesOk[T: cmp.Ordered](xs: List[T]) -> bool:
+    return all(not xs[k].before(xs[parent(k)]) for k in range(1, len(xs)))
+
+fn ancLe[T: cmp.Ordered](xs: List[T], i: int, v: T) -> bool:
+    decreases i
+    if i <= 0:
+        return true
+    p = parent(i)
+    return not v.before(xs[p]) and ancLe(xs, p, v)
+
+proof leTrans[T: cmp.Ordered](x: T, y: T, z: T):
+    require not y.before(x) and not z.before(y)
+    ensure not z.before(x)
+    if z.before(x):
+        x.decides(y)
+        y.decides(z)
+        if x.before(y):
+            if y.before(z):
+                x.leadsOn(y, z)
+                assert x.before(z)
+                x.oneWay(z)
+                assert false
+            else:
+                assert y == z
+                assert false
+        else:
+            assert x == y
+            assert false
+
+proof ancLeWeaken[T: cmp.Ordered](xs: List[T], i: int, v: T, w: T):
+    require ancLe(xs, i, v) and not w.before(v)
+    ensure ancLe(xs, i, w)
+    decreases i
+    if i > 0:
+        p = parent(i)
+        assert not v.before(xs[p]) and ancLe(xs, p, v)
+        leTrans(xs[p], v, w)
+        assert not w.before(xs[p])
+        ancLeWeaken(xs, p, v, w)
+
+proof edgesAncLe[T: cmp.Ordered](xs: List[T], k: int):
+    require edgesOk(xs) and 0 <= k < len(xs)
+    ensure ancLe(xs, k, xs[k])
+    decreases k
+    if k > 0:
+        p = parent(k)
+        edgesAncLe(xs, p)
+        assert not xs[k].before(xs[p])
+        ancLeWeaken(xs, p, xs[p], xs[k])
+        assert ancLe(xs, p, xs[k])
+
+proof ancLeRoot[T: cmp.Ordered](xs: List[T], k: int, v: T):
+    require ancLe(xs, k, v) and k > 0 and 0 < len(xs)
+    ensure not v.before(xs[0])
+    decreases k
+    p = parent(k)
+    if p == 0:
+        assert not v.before(xs[0])
+    else:
+        ancLeRoot(xs, p, v)
+
+proof rootLeast[T: cmp.Ordered](xs: List[T], k: int):
+    require edgesOk(xs) and 0 < len(xs) and 0 < k < len(xs)
+    ensure not xs[k].before(xs[0])
+    edgesAncLe(xs, k)
+    ancLeRoot(xs, k, xs[k])
+
+proof isAncBelow(a: int, k: int):
+    require isAnc(a, k)
+    ensure 0 <= a < k
+    decreases k
+    if k > 0:
+        p = parent(k)
+        if p == a:
+            assert a < k
+        else:
+            isAncBelow(a, p)
+
+proof isAncTrans(a: int, b: int, c: int):
+    require isAnc(a, b) and isAnc(b, c)
+    ensure isAnc(a, c)
+    decreases c
+    if c > 0:
+        q = parent(c)
+        if q == b:
+            assert isAnc(a, q)
+        else:
+            isAncTrans(a, b, q)
+
+proof ancLeSame[T: cmp.Ordered](xs: List[T], ys: List[T], i: int, v: T):
+    require len(xs) == len(ys) and 0 <= i < len(xs)
+    require all(ys[k] == xs[k] for k in range(len(xs)) if isAnc(k, i))
+    ensure ancLe(ys, i, v) == ancLe(xs, i, v)
+    decreases i
+    if i > 0:
+        p = parent(i)
+        assert isAnc(p, i)
+        assert ys[p] == xs[p]
+        assert all(ys[k] == xs[k] for k in range(len(xs)) if isAnc(k, p)):
+            if isAnc(k, p):
+                isAncTrans(k, p, i)
+                assert ys[k] == xs[k]
+        ancLeSame(xs, ys, p, v)
+
+proof ancLeSwapIAny[T: cmp.Ordered](xs: List[T], i: int, v: T):
+    require 0 < i < len(xs)
+    require xs[i].before(xs[parent(i)])
+    require ancLe(xs, i, v) and not v.before(xs[i])
+    ensure ancLe(set(set(xs, i, xs[parent(i)]), parent(i), xs[i]), i, v)
+    p = parent(i)
+    next = set(set(xs, i, xs[p]), p, xs[i])
+    assert not v.before(xs[p]) and ancLe(xs, p, v)
+    assert next[p] == xs[i]
+    assert all(next[k] == xs[k] for k in range(len(xs)) if isAnc(k, p)):
+        if isAnc(k, p):
+            isAncBelow(k, p)
+            assert k != i and k != p
+            assert next[k] == xs[k]
+    ancLeSame(xs, next, p, v)
+    assert ancLe(next, p, v)
+    assert not v.before(next[p])
+
+proof ancLeSwapNewI[T: cmp.Ordered](xs: List[T], i: int):
+    require 0 < i < len(xs)
+    require xs[i].before(xs[parent(i)])
+    require ancLe(xs, parent(i), xs[parent(i)])
+    ensure ancLe(set(set(xs, i, xs[parent(i)]), parent(i), xs[i]), i, xs[parent(i)])
+    p = parent(i)
+    w = xs[p]
+    x = xs[i]
+    assert x.before(w)
+    x.oneWay(w)
+    w.oneWay(w)
+    assert not w.before(x) and not w.before(w)
+    assert ancLe(xs, i, w)
+    ancLeSwapIAny(xs, i, w)
+
+proof ancLeSwapOther[T: cmp.Ordered](xs: List[T], i: int, k: int, v: T):
+    require 0 < i < len(xs) and 0 <= k < len(xs) and k != i
+    require xs[i].before(xs[parent(i)])
+    require ancLe(xs, k, v)
+    ensure ancLe(set(set(xs, i, xs[parent(i)]), parent(i), xs[i]), k, v)
+    decreases k
+    p = parent(i)
+    next = set(set(xs, i, xs[p]), p, xs[i])
+    x = xs[i]
+    w = xs[p]
+    if k > 0:
+        q = parent(k)
+        assert not v.before(xs[q]) and ancLe(xs, q, v)
+        if q == i:
+            assert not v.before(x)
+            assert next[q] == w
+            assert not v.before(w)
+            ancLeSwapIAny(xs, i, v)
+        elif q == p:
+            assert next[q] == x
+            x.oneWay(w)
+            assert not w.before(x)
+            assert not v.before(w)
+            leTrans(x, w, v)
+            assert not v.before(x)
+            assert all(next[a] == xs[a] for a in range(len(xs)) if isAnc(a, p)):
+                if isAnc(a, p):
+                    isAncBelow(a, p)
+                    assert a != i and a != p
+                    assert next[a] == xs[a]
+            ancLeSame(xs, next, p, v)
+            assert ancLe(next, p, v)
+        else:
+            assert next[q] == xs[q]
+            assert not v.before(next[q])
+            ancLeSwapOther(xs, i, q, v)
+
+struct Heap[T: cmp.Ordered]:
+    items: List[T]
+
+    invariant edgesOk(self.items)
+    self = slices.sort(self.items)
+
+    impl new() -> Heap[T]:
+        return Heap([])
+
+    impl len(self) -> int:
+        proof:
+            slices.sortLen(self.items)
+        return len(self.items)
+
+    impl first(self) -> T:
+        proof:
+            slices.sortLen(self.items)
+            assert len(self.items) > 0
+            rootFirst(self.items)
+        return self.items[0].clone()
+
+    impl push(mut self, take x: T):
+        proof:
+            oldItems = self.items
+            oldModel = self
+        self.items.push(x)
+        assert self.items == oldItems + [x]
+        assert self == slices.sort(oldItems + [x])
+        mut i = len(self.items) - 1
+        assert all(ancLe(self.items, k, self.items[k]) for k in range(len(self.items)) if k != i):
+            if k != i:
+                assert k < len(oldItems)
+                edgesAncLe(oldItems, k)
+                ancLeExtend(oldItems, self.items, k, self.items[k])
+                assert ancLe(self.items, k, self.items[k])
+        while i > 0 and self.items[i].before(self.items[(i - 1) // 2]):
+            invariant 0 <= i < len(self.items)
+            invariant len(self.items) == len(oldItems) + 1
+            invariant all(ancLe(self.items, k, self.items[k]) for k in range(len(self.items)) if k != i)
+            invariant self == slices.sort(oldItems + [x])
+            decreases i
+            p = (i - 1) // 2
+            proof:
+                before = self.items
+            assert before[i].before(before[p])
+            self.items.swap(i, p)
+            assert self.items == set(set(before, i, before[p]), p, before[i])
+            proof:
+                slices.sortSwap(before, i, p)
+            assert self == slices.sort(oldItems + [x])
+            assert all(ancLe(self.items, k, self.items[k]) for k in range(len(self.items)) if k != p):
+                if k != p:
+                    if k == i:
+                        assert ancLe(before, p, before[p])
+                        ancLeSwapNewI(before, i)
+                        assert self.items[k] == before[p]
+                        assert ancLe(self.items, k, self.items[k])
+                    else:
+                        assert ancLe(before, k, before[k])
+                        ancLeSwapOther(before, i, k, before[k])
+                        assert self.items[k] == before[k]
+                        assert ancLe(self.items, k, self.items[k])
+            i = p
+        assert all(not self.items[k].before(self.items[(k - 1) // 2]) for k in range(1, len(self.items))):
+            if k != i:
+                assert ancLe(self.items, k, self.items[k])
+                assert not self.items[k].before(self.items[(k - 1) // 2])
+            else:
+                assert k == i and k > 0
+                assert not self.items[i].before(self.items[(i - 1) // 2])
+        assert old(self) == oldModel
+        proof:
+            withValueSort(oldItems, x)
+        assert self == withValue(oldModel, x)
+
+    impl pop(mut self) -> T:
+        proof:
+            slices.sortLen(self.items)
+            assert len(self.items) > 0
+            oldItems = self.items
+            oldModel = self
+            assert edgesOk(oldItems)
+            rootFirst(oldItems)
+        assert oldModel[0] == oldItems[0]
+        least = self.items[0].clone()
+        last = len(self.items) - 1
+        if last == 0:
+            gone = self.items.pop()
+            assert self.items == []
+            assert self == []
+            assert oldModel[1:] == []
+            assert old(self) == oldModel
+            assert least == oldModel[0]
+            return least
+        self.items.swap(0, last)
+        gone = self.items.pop()
+        proof:
+            after = set(oldItems, 0, oldItems[last])[:last]
+            assert self.items == after
+            slices.sortSwap(oldItems, 0, last)
+            assert self == slices.sort(after)
+            sortAfterPop(oldItems)
+        assert self == oldModel[1:]
+        assert edgesExcept(self.items, 0):
+            assert all(not self.items[k].before(self.items[parent(k)]) for k in range(1, len(self.items)) if parent(k) != 0):
+                if parent(k) != 0:
+                    assert k < last and parent(k) < last
+                    assert self.items[k] == oldItems[k] and self.items[parent(k)] == oldItems[parent(k)]
+                    assert not oldItems[k].before(oldItems[parent(k)])
+        assert subAbove(self.items, 0)
+        mut i = 0
+        while 2 * i + 1 < len(self.items) and (self.items[2 * i + 1].before(self.items[i]) or (2 * i + 2 < len(self.items) and self.items[2 * i + 2].before(self.items[i]))):
+            invariant 0 <= i < len(self.items)
+            invariant edgesExcept(self.items, i)
+            invariant subAbove(self.items, i)
+            invariant self == slices.sort(after)
+            decreases len(self.items) - i
+            c = smaller(self.items, i)
+            assert parent(c) == i and 0 < c < len(self.items)
+            proof:
+                smallerBefore(self.items, i, c)
+                assert self.items[c].before(self.items[i])
+                before = self.items
+            self.items.swap(i, c)
+            assert self.items == set(set(before, i, before[c]), c, before[i])
+            proof:
+                slices.sortSwap(before, i, c)
+                assert self == slices.sort(after)
+                edgesExceptSwap(before, i, c)
+                subAboveSwap(before, i, c)
+            i = c
+        assert all(not self.items[k].before(self.items[parent(k)]) for k in range(1, len(self.items))):
+            if parent(k) != i:
+                assert not self.items[k].before(self.items[parent(k)])
+            else:
+                assert k == 2 * i + 1 or k == 2 * i + 2
+                if 2 * i + 1 >= len(self.items):
+                    assert false
+                else:
+                    assert not self.items[2 * i + 1].before(self.items[i])
+                    if k == 2 * i + 1:
+                        assert not self.items[k].before(self.items[i])
+                    else:
+                        assert k == 2 * i + 2 and k < len(self.items)
+                        assert not self.items[2 * i + 2].before(self.items[i])
+                        assert not self.items[k].before(self.items[i])
+        assert old(self) == oldModel
+        assert least == oldModel[0]
+        return least
+
+proof rootFirst[T: cmp.Ordered](xs: List[T]):
+    require edgesOk(xs) and len(xs) > 0
+    ensure xs[0] == slices.sort(xs)[0]
+    s = slices.sort(xs)
+    slices.sortIsSorted(xs)
+    slices.sortLen(xs)
+    assert len(s) == len(xs) and len(s) > 0
+    slices.inHead(s, s[0])
+    slices.sortHas(xs, s[0])
+    assert s[0] in xs
+    slices.indexFinds(xs, s[0])
+    k = slices.index(xs, s[0])
+    assert 0 <= k < len(xs) and xs[k] == s[0]
+    if k == 0:
+        assert xs[0] == s[0]
+    else:
+        rootLeast(xs, k)
+        assert not s[0].before(xs[0])
+    slices.inHead(xs, xs[0])
+    slices.sortHas(xs, xs[0])
+    assert xs[0] in s
+    slices.indexFinds(s, xs[0])
+    j = slices.index(s, xs[0])
+    assert 0 <= j < len(s) and s[j] == xs[0]
+    slices.sortedFirst(s, j)
+    assert not xs[0].before(s[0])
+    xs[0].decides(s[0])
+    assert xs[0] == s[0]
+
+proof withValueSort[T: cmp.Ordered](h: List[T], x: T):
+    ensure withValue(slices.sort(h), x) == slices.sort(h + [x])
+    a = slices.sort(h) + [x]
+    b = h + [x]
+    slices.sortLen(h)
+    assert len(a) == len(b)
+    assert all(slices.count(a, y) == slices.count(b, y) for y in a + b):
+        slices.countAppend(slices.sort(h), [x], y)
+        slices.countAppend(h, [x], y)
+        slices.countSingle(x, y)
+        slices.sortCount(h, y)
+    slices.sortSame(a, b)
+
+proof inSnoc[T](h: List[T], x: T, y: T):
+    ensure (y in h + [x]) == (y in h or y == x)
+    if y in h:
+        slices.inAppend(h, [x], y, false)
+    if y == x:
+        slices.inHead([x], x)
+        slices.inAppend(h, [x], x, true)
+    if y in h + [x] and not y in h and y != x:
+        slices.indexFinds(h + [x], y)
+        j = slices.index(h + [x], y)
+        assert 0 <= j < len(h) + 1 and (h + [x])[j] == y
+        if j < len(h):
+            assert (h + [x])[j] == h[j]
+            assert y in h
+        else:
+            assert j == len(h)
+            assert (h + [x])[j] == x
+            assert y == x
+        assert false
+
+proof withValueHasIt[T: cmp.Ordered](h: List[T], x: T, y: T):
+    slices.sortHas(h + [x], y)
+    inSnoc(h, x, y)
+    slices.sortLen(h + [x])
+    slices.sortIsSorted(h + [x])
+    assert len(h + [x]) == len(h) + 1
+
+proof ancLeExtend[T: cmp.Ordered](a: List[T], b: List[T], i: int, v: T):
+    require len(a) <= len(b) and 0 <= i < len(a)
+    require all(a[k] == b[k] for k in range(len(a)))
+    ensure ancLe(a, i, v) == ancLe(b, i, v)
+    decreases i
+    if i > 0:
+        p = parent(i)
+        assert a[p] == b[p]
+        ancLeExtend(a, b, p, v)
+
+fn edgesExcept[T: cmp.Ordered](xs: List[T], i: int) -> bool:
+    return all(not xs[k].before(xs[parent(k)]) for k in range(1, len(xs)) if parent(k) != i)
+
+fn subAbove[T: cmp.Ordered](xs: List[T], i: int) -> bool:
+    if i <= 0:
+        return true
+    return all(not xs[k].before(xs[parent(i)]) for k in range(len(xs)) if inSub(i, k))
+
+proof subEdgesLe[T: cmp.Ordered](xs: List[T], i: int, c: int, k: int):
+    require 0 <= c < k < len(xs) and isAnc(c, k)
+    require edgesExcept(xs, i) and parent(c) == i
+    ensure not xs[k].before(xs[c])
+    decreases k
+    p = parent(k)
+    assert isAnc(c, k)
+    if p == c:
+        assert parent(k) != i
+        assert not xs[k].before(xs[p])
+    else:
+        assert isAnc(c, p)
+        isAncBelow(c, p)
+        assert c < p
+        subEdgesLe(xs, i, c, p)
+        assert parent(k) != i
+        assert not xs[k].before(xs[p])
+        leTrans(xs[c], xs[p], xs[k])
+
+proof edgesExceptSwap[T: cmp.Ordered](xs: List[T], i: int, c: int):
+    require 0 <= i < len(xs) and c < len(xs) and parent(c) == i
+    require xs[c].before(xs[i])
+    require edgesExcept(xs, i) and subAbove(xs, i)
+    require all(not xs[k].before(xs[c]) for k in range(len(xs)) if parent(k) == i and k != c)
+    ensure edgesExcept(set(set(xs, i, xs[c]), c, xs[i]), c)
+    next = set(set(xs, i, xs[c]), c, xs[i])
+    assert all(not next[k].before(next[parent(k)]) for k in range(1, len(next)) if parent(k) != c):
+        if parent(k) != c:
+            if parent(k) == i:
+                if k == c:
+                    xs[c].oneWay(xs[i])
+                    assert not xs[i].before(xs[c])
+                else:
+                    assert not xs[k].before(xs[c])
+            elif k == i:
+                assert i > 0
+                assert inSub(i, c)
+                assert not xs[c].before(xs[parent(i)])
+                assert parent(i) != c
+            else:
+                assert not xs[k].before(xs[parent(k)])
+
+proof subAboveSwap[T: cmp.Ordered](xs: List[T], i: int, c: int):
+    require 0 <= i < len(xs) and c < len(xs) and parent(c) == i and c > 0
+    require xs[c].before(xs[i])
+    require edgesExcept(xs, i)
+    ensure subAbove(set(set(xs, i, xs[c]), c, xs[i]), c)
+    next = set(set(xs, i, xs[c]), c, xs[i])
+    assert c > 0
+    assert all(not next[k].before(next[parent(c)]) for k in range(len(next)) if inSub(c, k)):
+        if inSub(c, k):
+            if k == c:
+                assert next[c] == xs[i] and next[parent(c)] == xs[c]
+                xs[c].oneWay(xs[i])
+                assert not xs[i].before(xs[c])
+            else:
+                assert isAnc(c, k)
+                isAncBelow(c, k)
+                assert c < k
+                assert next[k] == xs[k] and next[parent(c)] == xs[c]
+                subEdgesLe(xs, i, c, k)
+                assert not xs[k].before(xs[c])
+
+proof partsLast[T](xs: List[T]):
+    require len(xs) > 0
+    ensure xs == xs[:len(xs) - 1] + [xs[len(xs) - 1]]
+    pass
+
+proof countAfterPop[T](xs: List[T], z: T):
+    require len(xs) > 0
+    ensure slices.count(set(xs, 0, xs[len(xs) - 1])[:len(xs) - 1], z) == slices.count(xs, z) - (1 if xs[0] == z else 0)
+    n = len(xs)
+    ys = set(xs, 0, xs[n - 1])
+    slices.countSet(xs, 0, xs[n - 1], z)
+    partsLast(ys)
+    slices.countAppend(ys[:n - 1], [ys[n - 1]], z)
+    slices.countSingle(ys[n - 1], z)
+    assert ys[n - 1] == xs[n - 1]
+    assert ys[:n - 1] + [ys[n - 1]] == ys
+
+proof sortAfterPop[T: cmp.Ordered](xs: List[T]):
+    require edgesOk(xs) and len(xs) > 0
+    ensure slices.sort(set(xs, 0, xs[len(xs) - 1])[:len(xs) - 1]) == slices.sort(xs)[1:]
+    n = len(xs)
+    after = set(xs, 0, xs[n - 1])[:n - 1]
+    m = slices.sort(xs)
+    slices.sortLen(xs)
+    slices.sortLen(after)
+    assert len(after) == n - 1 and len(m) == n
+    slices.sortIsSorted(after)
+    slices.sortIsSorted(xs)
+    slices.sortedDrop(m)
+    rootFirst(xs)
+    assert m[0] == xs[0]
+    assert len(slices.sort(after)) == len(m[1:])
+    assert all(slices.count(slices.sort(after), z) == slices.count(m[1:], z) for z in slices.sort(after) + m[1:]):
+        slices.sortCount(after, z)
+        countAfterPop(xs, z)
+        slices.countParts(m, z)
+        slices.countSingle(m[0], z)
+        slices.sortCount(xs, z)
+        assert slices.count(slices.sort(after), z) == slices.count(xs, z) - (1 if xs[0] == z else 0)
+        assert slices.count(m[1:], z) == slices.count(xs, z) - (1 if xs[0] == z else 0)
+    slices.sortedSame(slices.sort(after), m[1:])
+
+fn smaller[T: cmp.Ordered](xs: List[T], i: int) -> int:
+    require 0 <= i < len(xs) and 2 * i + 1 < len(xs)
+    ensure result == 2 * i + 1 or result == 2 * i + 2 and result < len(xs)
+    ensure parent(result) == i
+    ensure all(not xs[k].before(xs[result]) for k in range(len(xs)) if parent(k) == i and k != result)
+    left = 2 * i + 1
+    right = left + 1
+    if right < len(xs) and xs[right].before(xs[left]):
+        proof:
+            xs[right].oneWay(xs[left])
+        return right
+    return left
+
+proof smallerBefore[T: cmp.Ordered](xs: List[T], i: int, c: int):
+    require 0 <= i < len(xs) and 2 * i + 1 < len(xs)
+    require c == 2 * i + 1 or c == 2 * i + 2 and c < len(xs)
+    require parent(c) == i
+    require all(not xs[k].before(xs[c]) for k in range(len(xs)) if parent(k) == i and k != c)
+    require xs[2 * i + 1].before(xs[i]) or (2 * i + 2 < len(xs) and xs[2 * i + 2].before(xs[i]))
+    ensure xs[c].before(xs[i])
+    if c == 2 * i + 1:
+        if xs[2 * i + 1].before(xs[i]):
+            assert xs[c].before(xs[i])
+        else:
+            assert 2 * i + 2 < len(xs) and xs[2 * i + 2].before(xs[i])
+            assert parent(2 * i + 2) == i and 2 * i + 2 != c
+            assert not xs[2 * i + 2].before(xs[c])
+            xs[c].decides(xs[2 * i + 2])
+            if xs[c].before(xs[2 * i + 2]):
+                xs[c].leadsOn(xs[2 * i + 2], xs[i])
+                assert xs[c].before(xs[i])
+            else:
+                assert xs[c] == xs[2 * i + 2]
+                assert xs[c].before(xs[i])
+    else:
+        assert c == 2 * i + 2 and c < len(xs)
+        if xs[2 * i + 2].before(xs[i]):
+            assert xs[c].before(xs[i])
+        else:
+            assert xs[2 * i + 1].before(xs[i])
+            assert parent(2 * i + 1) == i and 2 * i + 1 != c
+            assert not xs[2 * i + 1].before(xs[c])
+            xs[c].decides(xs[2 * i + 1])
+            if xs[c].before(xs[2 * i + 1]):
+                xs[c].leadsOn(xs[2 * i + 1], xs[i])
+                assert xs[c].before(xs[i])
+            else:
+                assert xs[c] == xs[2 * i + 1]
+                assert xs[c].before(xs[i])

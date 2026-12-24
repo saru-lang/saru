@@ -1,0 +1,54 @@
+# Two sides that see only each other's public key agree on a secret, after
+# RFC 7748. The curve is y**2 == x**3 + 486662 * x**2 + x modulo P, and only
+# the x of a point is used, as the quotient x // z.
+
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+private const prime = 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed  # 2**255 - 19
+
+private type Point(x: int, z: int)
+
+private fn twice(p: Point) -> Point:
+    a = (p.x + p.z) * (p.x + p.z) % prime
+    b = (p.x - p.z) * (p.x - p.z) % prime
+    c = (a - b) % prime
+    return Point(a * b % prime, c * (a + 121665 * c) % prime)
+
+# The sum of two points whose difference has the x given.
+private fn sumOf(p: Point, q: Point, x: int) -> Point:
+    a = (p.x - p.z) * (q.x + q.z) % prime
+    b = (p.x + p.z) * (q.x - q.z) % prime
+    return Point((a + b) * (a + b) % prime, x * ((a - b) * (a - b)) % prime)
+
+# Two points that are always x apart: m times the point and m + 1 times it.
+private type Pair(low: Point, high: Point)
+
+private fn times(m: int, x: int) -> Pair:
+    decreases m
+    if m <= 0:
+        return Pair(Point(1, 0), Point(x, 1))
+    half = times(m // 2, x)
+    middle = sumOf(half.low, half.high, x)
+    if m % 2 == 1:
+        return Pair(middle, twice(half.high))
+    return Pair(twice(half.low), middle)
+
+# A private key is any 32 bytes. Some of their bits are always taken to be the same.
+private fn secretNumber(key: Bytes) -> int:
+    return binary.little(key, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+
+private fn sharedNumber(m: int, x: int) -> int:
+    p = times(m, x).low
+    return p.x * modular.power(p.z, prime - 2, prime) % prime
+
+# All zeros if the other side sent a point that gives no secret, which TLS refuses.
+fn shared(secret: Bytes, public: Bytes) -> Bytes:
+    require len(secret) == 32 and len(public) == 32
+    return binary.asLittle(sharedNumber(secretNumber(secret), binary.little(public, 0, 32) % bits.two(255) % prime), 32)
+
+# The public key that belongs to a private one.
+fn publicKey(secret: Bytes) -> Bytes:
+    require len(secret) == 32
+    return binary.asLittle(sharedNumber(secretNumber(secret), 9), 32)

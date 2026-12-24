@@ -13,15 +13,15 @@ import (
 // Library returns the files of a module of the standard library, or nil.
 type Library func(module string) map[string]string
 
-// Package is a tree of source files and the packages that they may use. Names
-// ending in .spec hold the specification language, names ending in .impl the
-// implementation language.
+// Package is a tree of source files and the packages that they may use. The
+// file spec.pavo of a directory holds its promises.
 type Package struct {
 	Name  string // what tells it from the others, and "" for the package at hand
 	Files map[string]string
 	Needs map[string]*Package // by the name that a use line begins with
 	Std   bool                // whether this is a module of the standard library
 	Path  string              // of a module of the standard library: what use lines call it
+	Entry string              // a function that is to run, though no other code may call it
 }
 
 // Module gives the files of a directory of the package under their full names.
@@ -62,7 +62,21 @@ func (p *Package) find(use string, lib Library) (of *Package, path string, files
 }
 
 // Load parses and checks a package with all that it uses.
-func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic) {
+//
+// A function that nothing uses may be meant for code or for proofs. It is taken
+// for code, unless no code can compute it.
+func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
+	proofs := map[string]bool{}
+	for {
+		prog, trying, diag := load(root, lib, proofs)
+		if diag == nil || trying == "" {
+			return prog, diag
+		}
+		proofs[trying] = true
+	}
+}
+
+func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
@@ -88,11 +102,13 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
 			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program of a spec")
-			} else if outside && strings.HasPrefix(u.text, "std/internal/") {
-				core.Fail(u.pos, "internal", "%s is for the standard library itself", strings.ReplaceAll(u.text, "/", "."))
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program, which spec.pavo declares")
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
+			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
+			if !mine && slices.Contains(strings.Split(u.text, "/"), "internal") {
+				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", strings.ReplaceAll(u.text, "/", "."))
+			}
 			if m := c.mods[path]; m != nil {
 				order[i].seen[short] = m
 				continue
@@ -115,27 +131,60 @@ func Load(root *Package, lib Library) (prog *core.Program, diag *core.Diagnostic
 	for _, m := range order {
 		c.declareAll(m)
 	}
+	c.storable(order)
+	c.definable(order)
+	for _, f := range first.fns {
+		if f.Name == root.Entry && len(f.params) == 0 {
+			f.lazy = false
+		}
+	}
 	for _, m := range order {
 		c.checkAll(m)
 	}
 	for _, m := range order {
 		c.services(m)
 	}
-	for len(c.queue) > 0 {
-		next := c.queue[0]
-		c.queue = c.queue[1:]
-		next()
+	c.work()
+	// What nothing uses is still worth a look.
+	for _, d := range first.defs {
+		if !d.lazy {
+			continue
+		}
+		c.at = context{mod: first}
+		any, f := c.anyTypes(d.params, c.at), c.fns[first.full(d.Name)]
+		n := instanceName(first.full(d.Name), any)
+		if c.prog.Def(n) != nil || f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
+			continue
+		}
+		if f != nil && !proofs[n] {
+			trying = n
+			c.fn(f, any)
+			c.work()
+			trying = ""
+			continue
+		}
+		c.def(d, any)
 	}
+	c.work()
 	c.layouts()
 	c.owned()
 	c.sortDefs()
 	c.sortFns()
 	borrows(c.prog, c.calls)
-	return c.prog, nil
+	return c.prog, "", nil
+}
+
+// work does all that is still to do.
+func (c *checker) work() {
+	for len(c.queue) > 0 {
+		next := c.queue[0]
+		c.queue = c.queue[1:]
+		next()
+	}
 }
 
 func (m *module) parse(files map[string]string) {
-	m.hidden = map[string]bool{}
+	m.open = map[string]bool{}
 	m.consts, m.uses, m.seen = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}
 	var names []string
 	for n := range files {
@@ -143,13 +192,10 @@ func (m *module) parse(files map[string]string) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		p := &parser{toks: lex(n, files[n]), src: m}
-		if strings.HasSuffix(n, ".spec") {
-			p.specFile()
-		} else {
-			p.implFile()
-		}
+		p := &parser{toks: lex(n, files[n]), src: m, spec: isSpec(n)}
+		p.file()
 	}
+	m.join()
 	for _, s := range m.services {
 		m.serve(s)
 	}
@@ -178,7 +224,7 @@ func (c *checker) declareAll(m *module) {
 			c.types[n] = e
 		}
 		if len(e.params) != len(d.params) {
-			core.Fail(d.Pos, "type", "%s has another number of type parameters in its spec", d.Name)
+			core.Fail(d.Pos, "type", "%s has another number of type parameters in its type", d.Name)
 		}
 		side, vs := &e.logic, d.Logic
 		if i >= len(m.logic) {
@@ -188,9 +234,6 @@ func (c *checker) declareAll(m *module) {
 			core.Fail(d.Pos, "duplicate", "type %s is declared twice", d.Name)
 		}
 		*side = d
-		if e.logic != nil && e.logic.alias != nil && e.machine != nil {
-			core.Fail(d.Pos, "duplicate", "type %s is another name for a type, so it has no struct or enum of its own", d.Name)
-		}
 		variant(e, vs, d.Pos)
 	}
 	for _, d := range m.extended {
@@ -209,30 +252,25 @@ func (c *checker) declareAll(m *module) {
 	define := func(d *defDecl) {
 		n := m.full(d.Name)
 		if c.defs[n] != nil {
-			core.Fail(d.Pos, "duplicate", "def %s is declared twice", d.Name)
+			core.Fail(d.Pos, "duplicate", "%s is declared twice", d.Name)
 		}
 		c.defs[n] = d
 	}
 	for _, d := range m.defs {
+		d.Checks = where(d.requires, d.Checks, d.free)
 		define(d)
 	}
 	for _, s := range m.specs {
 		n := m.full(s.Name)
 		if c.specs[n] != nil {
-			core.Fail(s.Pos, "duplicate", "spec %s is declared twice", s.Name)
+			core.Fail(s.Pos, "duplicate", "%s is declared twice", s.Name)
 		}
 		c.specs[n] = s
 		// A spec that computes its answer is also a def, so that laws and other
 		// specs can speak of it.
 		if s.Returns != nil && (c.defs[n] == nil || len(s.promised) > 0) {
 			// What is checked of the answer needs to hold only where the spec does.
-			var checks []*core.Expr
-			for _, e := range s.promised {
-				for _, r := range s.Requires {
-					e = node(core.Or, e.Pos, node(core.Not, e.Pos, duplicate(r)), e)
-				}
-				checks = append(checks, e)
-			}
+			checks := where(s.Requires, s.promised, s.free)
 			define(&defDecl{decl: s.decl, Def: &core.Def{
 				Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
 				Decreases: s.Decreases, Checks: checks, Body: s.Returns,
@@ -246,6 +284,19 @@ func (c *checker) declareAll(m *module) {
 		}
 		c.fns[n] = f
 	}
+}
+
+// where makes facts, but for the first ones that are free, say that they hold
+// where some others do.
+func where(requires, facts []*core.Expr, free int) []*core.Expr {
+	out := slices.Clone(facts[:min(free, len(facts))])
+	for _, e := range facts[len(out):] {
+		for _, r := range requires {
+			e = node(core.Or, e.Pos, node(core.Not, e.Pos, duplicate(r)), e)
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // checkAll asks for everything a module declares, generic code for any types.
@@ -270,16 +321,22 @@ func (c *checker) checkAll(m *module) {
 		}
 	}
 	for _, d := range m.defs {
-		c.def(d, c.anyTypes(d.params, c.at))
+		if !d.lazy {
+			c.def(d, c.anyTypes(d.params, c.at))
+		}
 	}
 	for _, s := range m.specs {
 		if s.Returns != nil {
 			c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
 		}
-		c.spec(s, c.anyTypes(s.params, c.at))
+		if !s.plain {
+			c.spec(s, c.anyTypes(s.params, c.at))
+		}
 	}
 	for _, f := range m.fns {
-		c.fn(f, c.anyTypes(f.params, c.at))
+		if !f.lazy {
+			c.fn(f, c.anyTypes(f.params, c.at))
+		}
 	}
 }
 
@@ -330,7 +387,10 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	if d := c.prog.Def(name); d != nil {
 		return d
 	}
-	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !c.general(args)}
+	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !c.general(args), Asked: t.lazy}
+	if t.lazy && d.Instance {
+		c.def(t, c.anyTypes(t.params, context{mod: t.mod}))
+	}
 	c.origin(name, t, d.Instance)
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
@@ -412,7 +472,7 @@ func (c *checker) about(s *core.Spec, t *specDecl, args []*core.Type) {
 	}
 	d := c.defs[c.absolute(t.about.text)]
 	if d == nil {
-		core.Fail(t.about.pos, "unknown-name", "a law can be for a def or for a spec that computes, and %s is neither", t.about.text)
+		core.Fail(t.about.pos, "unknown-name", "a law can be for a fn that says what it gives, and %s is none", t.about.text)
 	}
 	if !slices.EqualFunc(d.params, t.params, func(p, q typeParam) bool {
 		return p.name == q.name && (p.bound == nil) == (q.bound == nil) && (p.bound == nil || c.interfaceOf(q.bound) == c.boundOf(d, p))
@@ -453,7 +513,7 @@ func (c *checker) specOnly(pos core.Pos, t *core.Type) {
 		return
 	}
 	if c.made[t.Name].of.logic == nil {
-		core.Fail(pos, "weakened-spec", "a spec cannot use %s, which the implementation declares", t.Name)
+		core.Fail(pos, "weakened-spec", "a promise cannot use %s, which another file declares", t.Name)
 	}
 	for _, a := range t.Args {
 		c.specOnly(pos, a)
@@ -471,13 +531,13 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 			of = methodsOf(b.Logic(), false)
 		}
 		if c.defs[d.mod.full(of+"."+f.Name)] == nil {
-			missing("def", f.Name)
+			missing("fn", f.Name)
 		}
 	}
 	for _, f := range of.fns {
 		what := "fn"
 		if f.Proof {
-			what = "proof fn"
+			what = "proof"
 		}
 		if g := c.fns[d.mod.full(d.Name+"."+f.Name)]; g == nil || g.Proof != f.Proof {
 			missing(what, f.Name)
@@ -571,7 +631,7 @@ func (c *checker) around(pos core.Pos, name string, instance bool, group map[str
 func (c *checker) owned() {
 	for _, d := range c.prog.Types {
 		c.promises(c.made[d.Name].of, func(of *interfaceDecl) {
-			if of.owned && c.prog.Views(&core.Type{Kind: core.Named, Name: d.Name}) {
+			if c.prog.Views(&core.Type{Kind: core.Named, Name: d.Name}) {
 				core.Fail(d.Pos, "reference", "%s holds a view, so it cannot implement %s", d.Name, of.name)
 			}
 		})
@@ -644,7 +704,7 @@ func recursion(pos core.Pos, name string, own []*core.Expr, group map[string]int
 			continue
 		}
 		if own == nil {
-			core.Fail(pos, "termination", "%s can call itself, so it needs a decreases clause", name)
+			core.Fail(pos, "termination", "%s can call itself, so it needs a decreases line", name)
 		}
 		if len(of(n)) != len(own) {
 			core.Fail(pos, "termination", "%s and %s call each other, so their decreases clauses need one length", name, n)
