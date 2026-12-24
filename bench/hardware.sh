@@ -19,10 +19,10 @@ go test -count="${1:-20}" -timeout 0 -run 'Chatter|Channels|Crowds|Depths|HTTPS|
 echo "== tasks against Go"
 go run ./bench/tasks
 if command -v clang++ >/dev/null && command -v rustc >/dev/null; then
-	echo "== speed against C++ and Rust for the same processors"
+	echo "== speed against C, C++, Rust and Go for the same processors"
 	go run ./bench -cpu x86-64-v3
 	echo "== and for this one"
 	go run ./bench
 else
-	echo "clang++ and rustc are needed to compare the speed with C++ and Rust"
+	echo "clang++ and rustc are needed to compare the speed with C, C++, Rust and Go"
 fi

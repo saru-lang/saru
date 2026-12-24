@@ -151,8 +151,8 @@ func main() {
 	if !r.OK {
 		must(fmt.Errorf("%v", r.Diagnostics[0]))
 	}
-	command("clang++", "-std=c++20", "-O3", "-mcpu=native", "-o", exe("cpp"), "bench/cpp/online.cpp")
-	command("rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=native", "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe("rust"), "bench/rust/online.rs")
+	command("clang++", "-std=c++20", "-O3", "-mcpu=native", "-o", exe("cpp"), "bench/serve/cpp/main.cpp")
+	command("rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=native", "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe("rust"), "bench/serve/rust/main.rs")
 	kinds := []string{"saru", "cpp", "rust"}
 	fmt.Println("| requests | Saru | C++ | Rust | speed against the faster | Saru | C++ | Rust |")
 	fmt.Println("|---|---|---|---|---|---|---|---|")
