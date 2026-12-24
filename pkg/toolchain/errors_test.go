@@ -98,15 +98,31 @@ fn third(xs: List[int]) -> r: Option[int]:
     zs = try rest(ys)
     return head(zs)`,
 		"a success that says nothing": `
-type Done = Done
-fn check(x: int) -> r: Result[Done, Problem]:
-    ensure (r is Ok) == (x > 0)
-    return Ok(Done) if x > 0 else Err(Missing)
+fn check(x: int) -> r: Result[Nothing, Problem]:
+    ensure (r is Ok) == (x > 0) and (r == Ok) == (x > 0)
+    return Ok if x > 0 else Err(Missing)
 fn twice(x: int, y: int) -> r: Result[int, Problem]:
     ensure (r is Ok) == (x > 0 and y > 0)
     try check(x)
     try check(y)
-    return Ok(x - y)`,
+    return Ok(x - y)
+fn told(x: int) -> r: int:
+    ensure r == (1 if x > 0 else 0)
+    all1: List[Result[Nothing, Problem]] = [check(x), Ok]
+    match all1[0]:
+        case Ok:
+            return 1
+        case Err(_):
+            return 0
+fn first[T, E](r: Result[T, E], other: T) -> T:
+    match r:
+        case Ok(value):
+            return value.clone()
+        case Err(_):
+            return other.clone()
+fn passed(x: int) -> r: Result[Nothing, Problem]:
+    done = try check(x)
+    return Ok(first(check(x), done))`,
 		"in lists and records": `
 type Row(name: Option[Bytes], ages: List[Option[int]])
 fn row(n: int) -> r: Row:
@@ -309,6 +325,33 @@ proof wrong(n: int):
 		{"a try whose value is dropped", "", `fn f(x: int) -> Result[int, Problem]:
     try small(x)
     return Ok(x)`, "unused-result", ""},
+		{"a try whose value says nothing but is none of the language", "", `type Done = Done
+fn check(x: int) -> Result[Done, Problem]:
+    return Ok(Done)
+fn f(x: int) -> Result[int, Problem]:
+    try check(x)
+    return Ok(x)`, "unused-result", "Result[Nothing, E]"},
+		{"Nothing as a value", "", `fn f(x: int) -> Result[Nothing, Problem]:
+    return Ok(Nothing)`, "syntax", "Ok alone"},
+		{"Nothing as a case", "", `fn f(r: Result[Nothing, Problem]) -> bool:
+    return r is Ok and r.value is Nothing`, "syntax", "Ok alone"},
+		{"a name for nothing", "", `fn f(r: Result[Nothing, Problem]) -> bool:
+    match r:
+        case Ok(_):
+            return true
+        case Err(_):
+            return false`, "type", "write case Ok"},
+		{"an Ok without its value", "", `fn f(x: int) -> Result[int, Problem]:
+    return Ok`, "type", "write Ok(...)"},
+		{"an Ok of any type without its value", "", `fn f[T](x: T) -> Result[T, Problem]:
+    return Ok`, "type", "write Ok(...)"},
+		{"a case of Ok without its value", "", `fn f(r: Result[int, Problem]) -> bool:
+    match r:
+        case Ok:
+            return true
+        case Err(_):
+            return false`, "type", "1 fields"},
+		{"a type named Nothing", "", `type Nothing(x: int)`, "reserved", "belongs to the language"},
 		{"a missing case", "", `fn f(x: int) -> int:
     match small(x):
         case Ok(y):

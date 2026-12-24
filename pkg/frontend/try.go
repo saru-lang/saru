@@ -3,22 +3,25 @@ package frontend
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// Two types belong to the language, and with them the word try, which gives
-// the value of one of them or hands its failure to the caller.
+// Three types belong to the language: Option, Result, and Nothing for a Result
+// that tells no more than that all went well. With them comes the word try,
+// which gives the value of one of them or hands its failure to the caller.
 const (
 	outcomes = `type Option[T] = Some(value: T) | None
 type Result[T, E] = Ok(value: T) | Err(why: E)
+type Nothing = Nothing
 `
 	optionType = "Option"
 	resultType = "Result"
 )
 
 // owned are the names that mean the same in every module.
-var owned = map[string]bool{optionType: true, resultType: true, "Some": true, "None": true, "Ok": true, "Err": true}
+var owned = map[string]bool{optionType: true, resultType: true, core.Nothing: true, "Some": true, "None": true, "Ok": true, "Err": true}
 
 // language is the module that declares them.
 func language() *module {
@@ -34,6 +37,53 @@ func (p *parser) fresh() token {
 		core.Fail(t.pos, "reserved", "%s belongs to the language and means the same everywhere, so nothing else can have this name", t.text)
 	}
 	return t
+}
+
+// valued refuses the only value of Nothing, which nobody needs to write.
+func (p *parser) valued(t token) {
+	if t.text == core.Nothing && !p.src.language {
+		core.Fail(t.pos, "syntax", "Nothing is a type and no value: a Result[Nothing, E] that went well is Ok alone")
+	}
+}
+
+// isNothing says that t is the type Nothing.
+func isNothing(t *core.Type) bool { return t != nil && t.Kind == core.Named && t.Name == core.Nothing }
+
+// bare gives an Ok without a value the one that is not written, where there is
+// nothing to tell.
+func (c *checker) bare(e *core.Expr, want *core.Type) {
+	if e.Name != "Ok" || len(e.Args) > 0 {
+		return
+	}
+	if kind, _ := c.outcome(want); kind == resultType && !isNothing(c.made[want.Name].args[0]) {
+		core.Fail(e.Pos, "type", "this is a %s, so write Ok(...) with the %s", want, c.made[want.Name].args[0])
+	}
+	e.Args = []*core.Expr{node(core.Call, e.Pos)}
+	e.Args[0].Name = core.Nothing
+}
+
+// bareCase does the same for case Ok, whose field has no name to give.
+func (c *checker) bareCase(t *core.Type, a *core.Arm) {
+	if kind, _ := c.outcome(t); a.Name != "Ok" || kind != resultType || !isNothing(c.made[t.Name].args[0]) {
+		return
+	}
+	switch {
+	case len(a.Binds) == 0:
+		a.Binds = []string{"_"}
+	case !strings.HasPrefix(a.Binds[0], triedValue) && !c.generalized():
+		core.Fail(a.Pos, "type", "this Ok has nothing to tell, so write case Ok")
+	}
+}
+
+// generalized says that the code at hand was written for any type, and is now
+// checked for Nothing.
+func (c *checker) generalized() bool {
+	for _, t := range c.at.args {
+		if strings.Contains(t.String(), core.Nothing) {
+			return true
+		}
+	}
+	return false
 }
 
 // The cases of a match that stands for a try, until the type is known.
@@ -194,16 +244,6 @@ func (c *checker) settleTry(pos core.Pos, t *core.Type, arms []*core.Arm) {
 	if yes.Name, no.Name = "Ok", "Err"; kind == optionType {
 		yes.Name, no.Name, no.Binds = "Some", "None", nil
 	}
-}
-
-// tellsNothing says that a type has a single value, so that a try of it may
-// stand alone.
-func (c *checker) tellsNothing(t *core.Type) bool {
-	if t.Kind != core.Named {
-		return false
-	}
-	d := c.prog.Type(t.Name)
-	return !d.Struct && !d.Mixed && len(d.Machine) == 1 && len(d.Machine[0].Fields) == 0
 }
 
 // undecided says that the type of an expression may have to come from around it.

@@ -121,7 +121,9 @@ func (p *parser) not() *core.Expr {
 		case "is":
 			p.next()
 			e := node(core.Is, t.pos, left)
-			e.Name = p.path().text
+			of := p.path()
+			p.valued(of)
+			e.Name = of.text
 			return e
 		case "in", "not":
 			// x in xs says that some element of xs is x.
@@ -408,6 +410,7 @@ func (p *parser) primary() *core.Expr {
 	if t.kind != 'n' || reserved[t.text] {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q", t.text)
 	}
+	p.valued(t)
 	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {
 		e := named(core.Call, t.text, p.args()...)

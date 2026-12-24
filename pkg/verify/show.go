@@ -86,10 +86,11 @@ func show(e *kernel.Env, t *kernel.Term) string {
 		return "size(" + s(0) + ")"
 	case kernel.OpCon:
 		name := core.Plain(e.Data[t.Sort].Variants[t.Variant].Name)
-		if len(t.Args) == 0 {
+		in := join(t.Args, ", ")
+		if len(t.Args) == 0 || in == core.Nothing { // Ok alone is how programs write it
 			return name
 		}
-		return name + "(" + join(t.Args, ", ") + ")"
+		return name + "(" + in + ")"
 	case kernel.OpField:
 		return s(0) + "." + e.Data[t.Args[0].Sort].Variants[t.Variant].Names[t.Index]
 	case kernel.OpEmpty, kernel.OpPush, kernel.OpConcat:

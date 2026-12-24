@@ -657,6 +657,10 @@ func Fail(pos Pos, code, format string, args ...any) {
 	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...))})
 }
 
+// Nothing names the type of the value in an Ok that has nothing to tell, and
+// that value, which no program writes.
+const Nothing = "Nothing"
+
 // Stored ends the internal name of a struct that has other fields than the
 // type it stores.
 const Stored = "~"

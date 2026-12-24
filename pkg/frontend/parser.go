@@ -1131,6 +1131,7 @@ func ends(b []*core.Stmt) bool {
 
 func (p *parser) pattern() *core.Arm {
 	n := p.path()
+	p.valued(n)
 	a := &core.Arm{Pos: n.pos, Name: n.text}
 	if p.is("(") {
 		p.list("(", ")", func() { a.Binds = append(a.Binds, p.fresh().text) })

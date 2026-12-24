@@ -138,11 +138,12 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 
 ## Failures
 
-What may fail gives a `Result`, and what may not be there an `Option`. The language has both:
+What may fail gives a `Result`, and what may not be there an `Option`. The language has both, and `Nothing` for a `Result` that has no value to give:
 
 ```python
 type Option[T] = Some(value: T) | None
 type Result[T, E] = Ok(value: T) | Err(why: E)
+type Nothing
 ```
 
 A module declares a type with a case for each way in which it can fail, and gives it for `E`. `try` gives the value of an `Ok` or a `Some`. Otherwise it returns the `Err` or the `None` from the function at hand:
@@ -174,7 +175,8 @@ fn shown(prices: List[int], id: int) -> int:
 - `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, a `match` says what the failure means there.
 - Everything that a statement tries runs before the rest of it, from left to right. `try` stands in the body of a `fn` or an `impl`, where it runs exactly once, so not on the right of `and` or `or`, in one side of an `if` within a statement, or in the condition of a loop.
 - `return` with `if` and `else` runs only the side that it gives, and `try` may stand in it.
-- A call whose result is dropped is an error. `try f(x)` stands alone when success says nothing more, as with `Result[errors.Fine, errors.Problem]`.
+- The success of a `Result[Nothing, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`.
+- A call whose result is dropped is an error. `try f(x)` stands alone when it gives a `Result[Nothing, E]`.
 - What the system answers is an `errors.Problem` of `std.errors`, such as `NotFound` or `Refused`, for files and connections alike.
 
 A number such as -1 never stands for a failure or for nothing, because it can be mistaken for a value. A type of one's own is right where the cases are answers, such as that a parser needs more input. A `Result` and `try` cost what a `match` written by hand does.

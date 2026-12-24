@@ -716,9 +716,12 @@ func (c *checker) stmt(s *core.Stmt) {
 		}
 		tried := s.Expr.Kind == core.Var && strings.HasPrefix(s.Expr.Name, triedValue)
 		s.Expr = c.outermost(s.Expr, nil)
-		if tried && c.tellsNothing(s.Expr.Type) {
+		if tried && isNothing(s.Expr.Type) {
 			s.Kind, s.Expr = core.Block, nil
 			return
+		}
+		if tried {
+			core.Fail(s.Pos, "unused-result", "the value that this try gives is not used; try stands alone for a Result[Nothing, E] only")
 		}
 		if s.Expr.Type.Kind != core.Unit {
 			core.Fail(s.Pos, "unused-result", "the result is not used")
@@ -970,6 +973,7 @@ func (c *checker) arms(pos core.Pos, t *core.Type, list *[]*core.Arm) *core.Type
 	}
 	for _, a := range arms {
 		a.Variant = c.variant(a.Pos, t, a.Name)
+		c.bareCase(t, a)
 		if seen[a.Variant] {
 			core.Fail(a.Pos, "duplicate", "%s is matched twice", a.Name)
 		}
@@ -1142,6 +1146,7 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 	for _, q := range v.of.params {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
+	c.bare(e, want)
 	args := c.wanted(e, v.of, want)
 	if args == nil {
 		args = c.solve(e, decl{mod: from.mod, params: v.of.params, pos: e.Pos}, c.targs(e, machine), fields, e.Args, self, want, machine)
