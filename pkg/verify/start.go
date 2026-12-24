@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"slices"
+
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -69,9 +71,10 @@ func (g *gen) wait(st *state, e *core.Expr) *kernel.Term {
 
 // ends says that a call of f is sure to end. Every loop and every circle of
 // calls was shown to; what the system does was not, nor what some type does
-// that is not known here.
+// that is not known here, nor the tasks that a function is given, which it may
+// wait for.
 func (g *gen) ends(f *core.Fn, seen map[string]bool) bool {
-	if f.Extern {
+	if f.Extern || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Type.Tasks() }) {
 		return false
 	}
 	seen[f.Name] = true

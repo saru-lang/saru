@@ -441,6 +441,7 @@ fn waits() -> int:
     t = start stops()
     return t.wait()
 fn takes(take t: Task[Never]) -> int:
+    ensure 1 == 2
     n = t.wait()
     return 0
 interface Odd:
@@ -472,6 +473,7 @@ type Real(n: int) implements Odd:
 		"t = start deeper(3)\nassert 1 == 2",
 		"t = start waits()\nassert 1 == 2",
 		"t = start alone stops()\nassert 1 == 2",
+		"u = start takes(start never())\nassert 1 == 2",
 		"t = start Real(1).go()\nassert 1 == 2",
 		"r: Odd = Real(1)\nt = start r.go()\nassert 1 == 2",
 		"t = start stops()\nu = t\nassert 1 == 2",
