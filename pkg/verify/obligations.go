@@ -220,8 +220,8 @@ func (g *gen) defs(ds []*core.Def) {
 			def.Params = append(def.Params, v)
 		}
 		promise := func(to *core.Def, at env, out *kernel.Term) *kernel.Term {
-			at = at.with(to.ResultName, out)
-			return kernel.And(g.meanings(to.Checks, at)...)
+			claim := kernel.And(g.meanings(to.Checks, at.with(to.ResultName, out))...)
+			return kernel.Implies(kernel.And(g.sound(to, at, full)...), claim)
 		}
 		// learned holds what the calls met so far promise. Each was shown to be
 		// a smaller case, so its promise may be used for this one.
@@ -273,6 +273,7 @@ func (g *gen) defs(ds []*core.Def) {
 		if len(d.Checks) > 0 {
 			g.results(d.Body, params, nil, func(guard []*kernel.Term, out *kernel.Term) {
 				st := &state{}
+				st.assume(g.sound(d, params, full)...)
 				st.assume(usable(learned, guard)...)
 				st.assume(guard...)
 				for _, e := range d.Checks {
@@ -290,6 +291,24 @@ func (g *gen) defs(ds []*core.Def) {
 			g.lemma(d, l)
 		}
 	}
+}
+
+// sound says that what always holds of the types of the parameters does. A check
+// may count on that, except on what is said with defs that come later.
+func (g *gen) sound(d *core.Def, at env, known *kernel.Env) (out []*kernel.Term) {
+	for _, p := range d.Params {
+		if p.Type.Kind != core.Named || len(g.prog.Type(p.Type.Name).Always) == 0 {
+			continue
+		}
+		for _, f := range g.always(at[p.Name], p.Type) {
+			later := map[string]bool{}
+			f.Calls(func(name string) { later[name] = known.Defs[name] == nil })
+			if !slices.Contains(slices.Collect(maps.Values(later)), true) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }
 
 // fit says that the parameters of a pure function are such as code can give it.

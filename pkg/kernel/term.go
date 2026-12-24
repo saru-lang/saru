@@ -186,6 +186,25 @@ func IsBound(name string) bool { return strings.HasPrefix(name, "#") }
 
 var none = map[string]bool{}
 
+// Calls gives the name of each def that t applies, some more than once.
+func (t *Term) Calls(visit func(name string)) {
+	seen := map[*Term]bool{}
+	var in func(t *Term)
+	in = func(t *Term) {
+		if t == nil || seen[t] {
+			return
+		}
+		seen[t] = true
+		if t.Op == OpApp {
+			visit(t.Name)
+		}
+		for _, a := range t.Args {
+			in(a)
+		}
+	}
+	in(t)
+}
+
 // Free gives the variables of a term. Terms share these sets.
 func (t *Term) Free() map[string]bool {
 	if t.free != nil {
