@@ -424,7 +424,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 	for _, q := range of.params {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
-	self = c.resolve(t.Pos, self, true)
+	self = c.resolve(t.Pos, self, !f.Proof || of.machine != nil)
 	promised := t.contract == nil || !t.contract.brief
 	c.promises(c.entry(self), func(of *interfaceDecl) {
 		for _, p := range of.fns {

@@ -141,6 +141,9 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	for _, m := range order {
 		c.declareAll(m)
 	}
+	for _, m := range order {
+		c.lawsOfTypes(m)
+	}
 	c.storable(order)
 	c.definable(order)
 	c.selves(order)
@@ -549,6 +552,36 @@ func (c *checker) specOnly(pos core.Pos, t *core.Type) {
 	}
 }
 
+// lawsOfTypes makes the laws that a type of spec.sa promises, because it says
+// there which interface it implements, laws of all its values, and not only of
+// those that its struct can stand for: promises speak of the former.
+func (c *checker) lawsOfTypes(m *module) {
+	c.at = context{mod: m}
+	for _, d := range m.machine {
+		short, apart := strings.CutSuffix(d.Name, stored)
+		if !apart {
+			continue
+		}
+		e := c.types[m.full(short)]
+		if e == nil || e.logic == nil || e.logic.alias != nil {
+			continue
+		}
+		for _, n := range e.logic.implements {
+			for _, p := range c.interfaceOf(&n).fns {
+				f := c.fns[m.full(d.Name+"."+p.Name)]
+				if f == nil || !f.Proof || !p.Proof {
+					continue
+				}
+				delete(c.fns, m.full(f.Name))
+				self := *f.Params[0].Type
+				f.Self, f.Name, self.Name = short, short+"."+p.Name, short
+				f.Params[0].Type = &self
+				c.fns[m.full(f.Name)] = f
+			}
+		}
+	}
+}
+
 // delivers requires a type to have what an interface promises.
 func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 	missing := func(what, name string) {
@@ -568,7 +601,11 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		if f.Proof {
 			what = "proof"
 		}
-		if g := c.fns[d.mod.full(d.Name+"."+f.Name)]; g == nil || g.Proof != f.Proof {
+		g := c.fns[d.mod.full(d.Name+"."+f.Name)]
+		if g == nil && f.Proof {
+			g = c.fns[d.mod.full(strings.TrimSuffix(d.Name, stored)+"."+f.Name)]
+		}
+		if g == nil || g.Proof != f.Proof {
 			missing(what, f.Name)
 		}
 	}
@@ -576,11 +613,15 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 
 // promises lists the interfaces that a type implements.
 func (c *checker) promises(e *typeEntry, visit func(of *interfaceDecl)) {
-	if e == nil || e.machine == nil {
+	if e == nil {
 		return
 	}
-	for _, n := range e.machine.implements {
-		c.in(context{e.machine.mod, nil}, func() { visit(c.interfaceOf(&n)) })
+	d := e.machine
+	if d == nil {
+		d = e.logic
+	}
+	for _, n := range d.implements {
+		c.in(context{d.mod, nil}, func() { visit(c.interfaceOf(&n)) })
 	}
 }
 

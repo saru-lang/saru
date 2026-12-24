@@ -45,8 +45,8 @@ impl derived(secret: Bytes, name: Bytes, context: Bytes, length: int) -> Bytes:
     if 0 <= length and length <= 8160:
         info = label(name, context, length)
         assert info == label(name, context, length)
-        out = hkdf.expand(secret, info, length)
-        assert out == hkdf.expand(secret, label(name, context, length), length)
+        out = hkdf.expand(sha256.new(), secret, info, length)
+        assert out == hkdf.expand(sha256.new(), secret, label(name, context, length), length)
         assert out == derived(secret, name, context, length)
         return out
     assert derived(secret, name, context, length) == ""
@@ -62,16 +62,16 @@ impl nextSecret(secret: Bytes, mixedIn: Bytes) -> Bytes:
     assert empty == sha256.sha256("")
     d = derived(secret, "derived", empty, 32)
     assert d == derived(secret, "derived", sha256.sha256(""), 32)
-    out = hkdf.extract(d, mixedIn)
-    assert out == hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
+    out = hkdf.extract(sha256.new(), d, mixedIn)
+    assert out == hkdf.extract(sha256.new(), derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
     assert out == nextSecret(secret, mixedIn)
     return out
 
 impl firstSecret() -> Bytes:
     z = zeros(32)
     assert z == zeros(32)
-    out = hkdf.extract("", z)
-    assert out == hkdf.extract("", zeros(32))
+    out = hkdf.extract(sha256.new(), "", z)
+    assert out == hkdf.extract(sha256.new(), "", zeros(32))
     return out
 
 impl finish(secret: Bytes, seen: Bytes) -> Bytes:
@@ -79,8 +79,8 @@ impl finish(secret: Bytes, seen: Bytes) -> Bytes:
     assert d == derived(secret, "finished", "", 32)
     h = sha256.sha256(seen)
     assert h == sha256.sha256(seen)
-    out = hmac.hmac(d, h)
-    assert out == hmac.hmac(derived(secret, "finished", "", 32), sha256.sha256(seen))
+    out = hmac.hmac(sha256.new(), d, h)
+    assert out == hmac.hmac(sha256.new(), derived(secret, "finished", "", 32), sha256.sha256(seen))
     return out
 
 # Records
@@ -245,8 +245,8 @@ proof sealRoundTrip(key: Bytes, nonce: Bytes, open: Bytes, data: Bytes):
     sealed.tagLen(sealed.keyOfTag(key, nonce), sealed.covered(open, hidden))
     assert len(tag) == 16
     assert len(whole) == len(hidden) + 16
-    hkdf.concatPrefixLeft(hidden, tag, len(hidden))
-    hkdf.sliceWhole(hidden, len(hidden))
+    concatPrefixLeft(hidden, tag, len(hidden))
+    sliceWhole(hidden, len(hidden))
     assert whole[:len(whole) - 16] == hidden
     assert hidden[len(hidden):] == ""
     assert whole[len(hidden):] == tag
@@ -261,8 +261,8 @@ proof comesBack(s: Side, kind: int, data: Bytes):
     whole = wrapped(s, kind, data)
     assert whole == begin + tail
     assert len(begin) == 5
-    hkdf.concatPrefixLeft(begin, tail, 5)
-    hkdf.sliceWhole(begin, 5)
+    concatPrefixLeft(begin, tail, 5)
+    sliceWhole(begin, 5)
     assert whole[:5] == begin
     assert begin[5:] == ""
     assert whole[5:] == tail
@@ -271,8 +271,8 @@ proof comesBack(s: Side, kind: int, data: Bytes):
     assert unwrapped(s, whole) == inner(data + [kind], len(data) + 1)
     assert len(data + [kind]) == len(data) + 1
     assert (data + [kind])[len(data)] == kind
-    hkdf.concatPrefixLeft(data, [kind], len(data))
-    hkdf.sliceWhole(data, len(data))
+    concatPrefixLeft(data, [kind], len(data))
+    sliceWhole(data, len(data))
     assert (data + [kind])[:len(data)] == data
     assert inner(data + [kind], len(data) + 1) == Some(Inner(kind, data))
     assert unwrapped(s, whole) == Some(Inner(kind, data))
@@ -400,24 +400,28 @@ impl start(host: Bytes, chance: Bytes, secret: Bytes) -> Received:
 
 # Proofs about lengths and bounds
 
+proof concatPrefixLeft(a: Bytes, b: Bytes, n: int):
+    require 0 <= n <= len(a)
+    ensure (a + b)[:n] == a[:n]
+    pass
+
+proof sliceWhole(a: Bytes, n: int):
+    require n == len(a)
+    ensure a[:n] == a
+    pass
+
 proof derivedLen(secret: Bytes, name: Bytes, context: Bytes, length: int):
     require 0 <= length and length <= 8160 and len(name) <= 249 and len(context) <= 255
     ensure len(derived(secret, name, context, length)) == length
-    assert derived(secret, name, context, length) == hkdf.expand(secret, label(name, context, length), length)
-    assert hkdf.expand(secret, label(name, context, length), length)
-        == hkdf.parts(secret, label(name, context, length), (length + 31) // 32)[:length]
-    assert len(hkdf.parts(secret, label(name, context, length), (length + 31) // 32)) >= length
-    assert len(hkdf.parts(secret, label(name, context, length), (length + 31) // 32)[:length]) == length
+    hkdf.shape(sha256.new(), secret, label(name, context, length), length)
 
 proof finishLen(secret: Bytes, seen: Bytes):
     ensure len(finish(secret, seen)) == 32
-    assert finish(secret, seen) == hmac.hmac(derived(secret, "finished", "", 32), sha256.sha256(seen))
+    hmac.shape(sha256.new(), derived(secret, "finished", "", 32), sha256.sha256(seen))
 
 proof nextSecretLen(secret: Bytes, mixedIn: Bytes):
     ensure len(nextSecret(secret, mixedIn)) == 32
-    assert nextSecret(secret, mixedIn) == hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
-    assert hkdf.extract(derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
-        == hmac.hmac(derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
+    hmac.shape(sha256.new(), derived(secret, "derived", sha256.sha256(""), 32), mixedIn)
 
 proof sideIsSide(secret: Bytes):
     require len(secret) == 32
@@ -660,7 +664,7 @@ proof derivedBounded(secret: Bytes, name: Bytes, context: Bytes, length: int):
     require len(name) <= 249 and len(context) <= 255
     ensure all(0 <= b < 256 for b in derived(secret, name, context, length))
     if 0 <= length and length <= 8160:
-        assert derived(secret, name, context, length) == hkdf.expand(secret, label(name, context, length), length)
+        hkdf.shape(sha256.new(), secret, label(name, context, length), length)
     else:
         assert derived(secret, name, context, length) == ""
 

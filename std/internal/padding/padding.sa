@@ -1,4 +1,5 @@
 use std.encoding.binary
+use std.math.bits
 
 impl rest(data: view Bytes, block: int) -> Bytes:
     whole = len(data) // block * block
@@ -19,3 +20,95 @@ fn filled(data: view Bytes, start: int, zeros: int, size: int) -> Bytes:
         out.push(0)
     out.append(binary.asBig(8 * len(data), size))
     return out
+
+impl last(left: view Bytes, high: u64, low: u64, block: int) -> Bytes:
+    size = block // 8
+    zeros = (2 * block - 1 - size - len(left)) % block
+    mut out: Bytes = []
+    out.reserve(len(left) + 1 + zeros + size)
+    out.append(left)
+    out.push(0x80)
+    for i in range(zeros):
+        invariant out == left + [0x80] + [0 for j in range(i)]
+        out.push(0)
+    proof:
+        head = left + [0x80] + [0 for i in range(zeros)]
+        length = 8 * (high * word + low)
+        assert out == head
+        bigLow(8 * low % word, 8 * low // word, 8)
+    if size == 16:
+        proof:
+            bigSplit(length, 8, 8)
+            top = 8 * high + (low >> 61)
+            bits.divided(8 * low, word, low // 0x2000000000000000, 8 * (low % 0x2000000000000000))
+            assert length == 8 * low % word + word * top
+            assert length // word == top
+            bigLow(top % word, top // word, 8)
+            bigLow(8 * low % word, top, 8)
+            assert binary.asBig(length, 16) == binary.asBig(top % word, 8) + binary.asBig(8 * low % word, 8)
+        binary.putBig64(mut out, (high * 8 + (low >> 61)) % word)
+        proof:
+            a = binary.asBig(top % word, 8)
+            b = binary.asBig(8 * low % word, 8)
+            assert out == head + a
+            assert (head + a) + b == head + (a + b)
+            assert out + b == head + binary.asBig(length, size)
+    else:
+        proof:
+            bigLow(8 * low % word, 8 * low // word + 8 * high, 8)
+            assert length == 8 * low % word + (8 * low // word + 8 * high) * word
+            assert binary.asBig(length, size) == binary.asBig(8 * low % word, 8)
+    proof:
+        assert out + binary.asBig(8 * low % word, 8) == head + binary.asBig(length, size)
+    binary.putBig64(mut out, low * 8 % word)
+    return out
+
+# The bytes above the last n change nothing in them.
+proof bigLow(x: int, q: int, n: int):
+    require n >= 0
+    ensure binary.asBig(x + q * bits.two(8 * n), n) == binary.asBig(x, n)
+    decreases n
+    if n > 0:
+        low = bits.two(8 * (n - 1))
+        bits.twoAdds(8, 8 * (n - 1))
+        assert bits.two(8 * n) == 256 * low
+        bits.divided(x + q * (256 * low), 256, x // 256 + q * low, x % 256)
+        bigLow(x // 256, q, n - 1)
+
+proof bigSplit(x: int, n: int, m: int):
+    require n >= 0 and m >= 0
+    ensure binary.asBig(x, n + m) == binary.asBig(x // bits.two(8 * m), n) + binary.asBig(x, m)
+    decreases m
+    if m > 0:
+        low = bits.two(8 * (m - 1))
+        bits.twoAdds(8, 8 * (m - 1))
+        assert bits.two(8 * m) == 256 * low
+        y = x // 256
+        bits.divided(x, 256 * low, y // low, 256 * (y % low) + x % 256)
+        bigSplit(y, n, m - 1)
+
+proof lastIsRest(data: Bytes, high: int, low: int, block: int):
+    whole = len(data) // block * block
+    size = block // 8
+    assert len(data[whole:]) == len(data) % block
+    end = [0x80] + [0 for i in range((2 * block - 1 - size - len(data) % block) % block)]
+    assert (data + end + binary.asBig(8 * len(data), size))[whole:]
+        == data[whole:] + end + binary.asBig(8 * len(data), size)
+    left = data[whole:]
+    assert last(left, high, low, block)
+        == left + end + binary.asBig(8 * (high * word + low), size)
+    assert padded(data, block) == data + end + binary.asBig(8 * len(data), size)
+    assert rest(data, block) == (data + end + binary.asBig(8 * len(data), size))[whole:]
+    if block == 64:
+        q = len(data) // word
+        bigLow(8 * low, 8 * q, 8)
+        bigLow(8 * low, 8 * high, 8)
+        assert 8 * len(data) == 8 * low + 8 * q * word
+        assert 8 * (high * word + low) == 8 * low + 8 * high * word
+        assert binary.asBig(8 * len(data), size) == binary.asBig(8 * (high * word + low), size)
+    else:
+        q = len(data) // (word * word)
+        bits.twoAdds(64, 64)
+        bigLow(8 * (high * word + low), 8 * q, 16)
+        assert 8 * len(data) == 8 * (high * word + low) + 8 * q * (word * word)
+        assert binary.asBig(8 * len(data), size) == binary.asBig(8 * (high * word + low), size)

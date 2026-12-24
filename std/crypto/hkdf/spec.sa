@@ -1,37 +1,31 @@
-# Keys made from a secret, after RFC 5869, with SHA-256.
+# Keys made from a secret, after RFC 5869, with any hash.
 
 use std.crypto.hmac
+use std.hash
 
 # A secret whose bits need not be evenly spread becomes a key.
-fn extract(salt: Bytes, secret: Bytes) -> key: Bytes:
-    ensure len(key) == 32 and all(0 <= b < 256 for b in key)
-    return hmac.hmac(salt, secret)
+fn extract[H: hash.Hash](kind: H, salt: Bytes, secret: Bytes) -> Bytes:
+    return hmac.hmac(kind, salt, secret)
 
 # Part n of the bytes made from a key. The first is part 1.
-private fn part(key: Bytes, info: Bytes, n: int) -> p: Bytes:
+private fn part[H: hash.Hash](kind: H, key: Bytes, info: Bytes, n: int) -> Bytes:
     decreases n
-    ensure (n <= 0 or len(p) == 32) and all(0 <= b < 256 for b in p)
     if n <= 0:
         return ""
-    return hmac.hmac(key, part(key, info, n - 1) + info + [n])
+    return hmac.hmac(kind, key, part(kind, key, info, n - 1) + info + [n])
 
-fn parts(key: Bytes, info: Bytes, n: int) -> p: Bytes:
+private fn parts[H: hash.Hash](kind: H, key: Bytes, info: Bytes, n: int) -> Bytes:
     decreases n
-    ensure (n < 0 or len(p) == 32 * n) and all(0 <= b < 256 for b in p)
     if n <= 0:
         return ""
-    return parts(key, info, n - 1) + part(key, info, n)
+    return parts(kind, key, info, n - 1) + part(kind, key, info, n)
 
 # As many bytes as are asked for. info says what they are for.
-fn expand(key: Bytes, info: Bytes, length: int) -> out: Bytes:
-    require 0 <= length <= 255 * 32
-    ensure len(out) == length and all(0 <= b < 256 for b in out)
-    return parts(key, info, (length + 31) // 32)[:length]
+fn expand[H: hash.Hash](kind: H, key: Bytes, info: Bytes, length: int) -> Bytes:
+    require 0 <= length <= 255 * kind.width()
+    return parts(kind, key, info, (length + kind.width() - 1) // kind.width())[:length]
 
-law concatPrefixLeft(a: Bytes, b: Bytes, n: int):
-    require 0 <= n and n <= len(a)
-    ensure (a + b)[:n] == a[:n]
-
-law sliceWhole(a: Bytes, n: int):
-    require n >= len(a)
-    ensure a[:n] == a
+law shape[H: hash.Hash](kind: H, key: Bytes, info: Bytes, length: int):
+    require 0 <= length <= 255 * kind.width()
+    ensure len(expand(kind, key, info, length)) == length
+    ensure all(0 <= b < 256 for b in expand(kind, key, info, length))

@@ -2,51 +2,6 @@ use std.encoding.binary
 use std.internal.padding
 use std.math.bits
 
-fn keysTable() -> view List[u32]:
-    ensure result == keys()
-    return [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
-
-impl turned(x: int, n: int) -> int:
-    proof:
-        bits.twoGrows(32 - n, 30)
-    return (x >> n | x << 32 - n) % wordRange
-
-fn big0Fn(x: int) -> int:
-    require 0 <= x < wordRange
-    ensure result == big0(x)
-    ensure 0 <= result < wordRange
-    v = turned(x, 2) ^ turned(x, 13) ^ turned(x, 22)
-    return v
-
-fn big1Fn(x: int) -> int:
-    require 0 <= x < wordRange
-    ensure result == big1(x)
-    ensure 0 <= result < wordRange
-    v = turned(x, 6) ^ turned(x, 11) ^ turned(x, 25)
-    return v
-
-fn chooseFn(x: int, y: int, z: int) -> int:
-    require 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
-    ensure result == choose(x, y, z)
-    ensure 0 <= result < wordRange
-    v = (x & y) ^ ((wordRange - 1 - x) & z)
-    return v
-
-fn majorFn(x: int, y: int, z: int) -> int:
-    require 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
-    ensure result == major(x, y, z)
-    ensure 0 <= result < wordRange
-    v = (x & y) ^ (x & z) ^ (y & z)
-    return v
-
 struct State:
     a: u32
     b: u32
@@ -57,63 +12,335 @@ struct State:
     g: u32
     h: u32
 
-fn oneBlock(mut w: view List[u32], keys: view List[u32], s: State, data: view Bytes, at: int) -> State:
-    require len(w) == 64 and len(keys) == 64 and keys == keys()
-    require all(0 <= keys[i] < wordRange for i in range(64))
-    require 0 <= at and at + 64 <= len(data)
-    require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
-    require 0 <= s.e < wordRange and 0 <= s.f < wordRange and 0 <= s.g < wordRange and 0 <= s.h < wordRange
-    ensure result == add(s, steps(s, schedule(data[at:at + 64], 64), 64))
-    ensure len(w) == 64
-    ensure 0 <= result.a < wordRange and 0 <= result.b < wordRange and 0 <= result.c < wordRange and 0 <= result.d < wordRange
-    ensure 0 <= result.e < wordRange and 0 <= result.f < wordRange and 0 <= result.g < wordRange and 0 <= result.h < wordRange
-    for k in range(16):
-        invariant w[:k] == schedule(data[at:at + 64], k)
-        v = binary.big32(data, at + 4 * k)
+# The hash of data that comes in pieces.
+struct Hash:
+    a: u32
+    b: u32
+    c: u32
+    d: u32
+    e: u32
+    f: u32
+    g: u32
+    h: u32
+    rest: Bytes
+    count: u64
+    proof added: Bytes
+
+    self = Hash(self.added)
+    invariant len(self.rest) < 64
+    invariant self.count == len(self.added) % 0x10000000000000000
+    invariant stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
+        == blocks(self.added, len(self.added) // 64)
+    invariant self.rest == self.added[len(self.added) // 64 * 64:]
+
+    impl of(self, data: Bytes) -> Bytes:
+        return sha256(data)
+
+    impl width(self) -> int:
+        return 32
+
+    impl block(self) -> int:
+        return 64
+
+    impl add(mut self, data: Bytes):
+        self.count = (self.count + len(data)) % 0x10000000000000000
         proof:
-            binary.bigSame(data[at:at + 64], 4 * k, data, at + 4 * k, 4)
-        w[k] = v
-    for k in range(16, 64):
-        invariant w[:k] == schedule(data[at:at + 64], k)
-        x = w[k - 2]
-        y = w[k - 7]
-        z = w[k - 15]
-        t = w[k - 16]
-        s1 = (turned(x, 17) ^ turned(x, 19) ^ x >> 10)
-        s0 = (turned(z, 7) ^ turned(z, 18) ^ z >> 3)
-        assert s1 == small1(x) and s0 == small0(z)
-        v = (s1 + y + s0 + t) % wordRange
-        w[k] = v
-    mut a = s.a
-    mut b = s.b
-    mut c = s.c
-    mut d = s.d
-    mut e = s.e
-    mut f = s.f
-    mut g = s.g
-    mut h = s.h
-    for k in range(64):
-        invariant State(a, b, c, d, e, f, g, h) == steps(s, schedule(data[at:at + 64], 64), k)
-        key = keys[k]
-        wk = w[k]
-        x = h + big1Fn(e) + chooseFn(e, f, g) + key + wk
-        y = big0Fn(a) + majorFn(a, b, c)
-        na = (x + y) % wordRange
-        ne = (d + x) % wordRange
-        assert State(na, a, b, c, ne, e, f, g) == step(State(a, b, c, d, e, f, g, h), keys()[k], schedule(data[at:at + 64], 64)[k])
-        h = g
-        g = f
-        f = e
-        e = ne
-        d = c
-        c = b
-        b = a
-        a = na
-    return State((s.a + a) % wordRange, (s.b + b) % wordRange, (s.c + c) % wordRange, (s.d + d) % wordRange, (s.e + e) % wordRange, (s.f + f) % wordRange, (s.g + g) % wordRange, (s.h + h) % wordRange)
+            self.added = self.added + data
+            assert self.added == old(self).added + data
+            assert len(self.added) == len(old(self).added) + len(data)
+            modAdd(old(self).count, len(old(self).added), len(data), 0x10000000000000000)
+            assert self.count == len(self.added) % 0x10000000000000000
+        if len(self.rest) == 0:
+            whole = len(data) // 64
+            if whole > 0:
+                mut st = [self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h]
+                proof:
+                    assert len(old(self).added) % 64 == 0
+                    assert self.added[:len(old(self).added)] == old(self).added
+                    wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
+                    wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+                    assert self.added[64 * (len(old(self).added) // 64):] == data
+                    restBlocks(self.added, len(old(self).added) // 64, data, whole)
+                    assert len(self.added) // 64 == len(old(self).added) // 64 + whole
+                    assert stateOf(st) == blocks(self.added, len(old(self).added) // 64)
+                    assert blocks(self.added, len(self.added) // 64)
+                        == blocksFrom(stateOf(st), data, 0, whole)
+                compress(mut st, data, 0, whole)
+                self.a = st[0]
+                self.b = st[1]
+                self.c = st[2]
+                self.d = st[3]
+                self.e = st[4]
+                self.f = st[5]
+                self.g = st[6]
+                self.h = st[7]
+                proof:
+                    assert stateOf(st) == blocks(self.added, len(self.added) // 64)
+            else:
+                proof:
+                    assert len(old(self).added) % 64 == 0
+                    assert len(data) < 64
+                    assert len(self.added) // 64 == len(old(self).added) // 64
+                    assert self.added[:len(old(self).added)] == old(self).added
+                    wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
+                    wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+                    assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
+                        == blocks(self.added, len(self.added) // 64)
+            if len(data) % 64 > 0:
+                self.rest = data[whole * 64:].own()
+                proof:
+                    assert len(old(self).added) % 64 == 0
+                    assert len(old(self).added) == len(old(self).added) // 64 * 64
+                    assert self.added == old(self).added + data
+                    assert len(self.added) == len(old(self).added) + len(data)
+                    assert len(self.added) // 64 == len(old(self).added) // 64 + whole
+                    assert self.rest == data[whole * 64:]
+                    concatAfter(old(self).added, data, whole * 64)
+                    assert len(self.added) // 64 * 64 == len(old(self).added) + whole * 64
+                    assert (old(self).added + data)[len(old(self).added) + whole * 64:]
+                        == data[whole * 64:]
+                    assert self.added[len(self.added) // 64 * 64:]
+                        == (old(self).added + data)[len(old(self).added) + whole * 64:]
+                    assert self.rest == self.added[len(self.added) // 64 * 64:]
+            else:
+                proof:
+                    assert len(self.added) // 64 == len(old(self).added) // 64 + whole
+                    assert self.added[len(self.added) // 64 * 64:] == ""
+            return
+        need = 64 - len(self.rest)
+        if len(data) < need:
+            self.rest.append(data)
+            proof:
+                assert self.rest == old(self).rest + data
+                assert len(old(self).added) % 64 == len(old(self).rest)
+                assert len(old(self).added) == len(old(self).added) // 64 * 64 + len(old(self).rest)
+                assert old(self).added
+                    == old(self).added[:len(old(self).added) // 64 * 64] + old(self).rest
+                assert old(self).added[len(old(self).added) // 64 * 64:] == old(self).rest
+                assert len(self.added) // 64 == len(old(self).added) // 64
+                assert len(self.added) // 64 * 64 == len(old(self).added) // 64 * 64
+                assert self.added == old(self).added + data
+                assert self.added == old(self).added[:len(old(self).added) // 64 * 64] + self.rest
+                assert len(self.added) == len(old(self).added) + len(data)
+                assert self.added[:len(old(self).added)] == old(self).added
+                wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
+                wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+                assert self.rest == self.added[len(self.added) // 64 * 64:]
+                assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
+                    == blocks(self.added, len(self.added) // 64)
+            return
+        mut block = self.rest.clone()
+        block.append(data[:need])
+        mut st = [self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h]
+        proof:
+            assert need == 64 - len(old(self).rest)
+            assert len(old(self).added) % 64 == len(old(self).rest)
+            assert len(old(self).rest) + need == 64
+            assert old(self).added[len(old(self).added) // 64 * 64:] == old(self).rest
+            assert self.added[:len(old(self).added)] == old(self).added
+            assert self.added[64 * (len(old(self).added) // 64):] == old(self).rest + data
+            wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
+            wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+            assert block == old(self).rest + data[:need]
+            concatTake(old(self).rest, data, need)
+            assert block == (old(self).rest + data)[:64]
+            assert stateOf(st) == blocks(self.added, len(old(self).added) // 64)
+            assert blocksFrom(stateOf(st), block, 0, 1)
+                == blocksFrom(stateOf(st), old(self).rest + data, 0, 1)
+        compress(mut st, block, 0, 1)
+        self.a = st[0]
+        self.b = st[1]
+        self.c = st[2]
+        self.d = st[3]
+        self.e = st[4]
+        self.f = st[5]
+        self.g = st[6]
+        self.h = st[7]
+        self.rest.clear()
+        mut at = need
+        whole = (len(data) - at) // 64
+        proof:
+            assert len(old(self).added) % 64 == len(old(self).rest)
+            assert old(self).added[len(old(self).added) // 64 * 64:] == old(self).rest
+            assert self.added[:len(old(self).added)] == old(self).added
+            assert self.added[64 * (len(old(self).added) // 64):] == old(self).rest + data
+            wholeBlocks(old(self).added, self.added, len(old(self).added) // 64)
+            wholeBlocks(self.added, self.added, len(old(self).added) // 64)
+            assert stateOf(
+                [
+                    old(self).a,
+                    old(self).b,
+                    old(self).c,
+                    old(self).d,
+                    old(self).e,
+                    old(self).f,
+                    old(self).g,
+                    old(self).h
+                ]
+            )
+                == blocks(self.added, len(old(self).added) // 64)
+            assert stateOf(st)
+                == blocksFrom(
+                    blocks(self.added, len(old(self).added) // 64), old(self).rest + data, 0, 1
+                )
+            assert len(self.added) // 64 == len(old(self).added) // 64 + 1 + whole
+            assert (old(self).rest + data)[64:64 + 64 * whole] == data[need:need + 64 * whole]
+            restBlocks(self.added, len(old(self).added) // 64, old(self).rest + data, 1 + whole)
+            blocksFromSplit(
+                blocks(self.added, len(old(self).added) // 64),
+                old(self).rest + data,
+                0,
+                1 + whole,
+                1
+            )
+            blocksFromSame(stateOf(st), data, need, old(self).rest + data, 64, whole)
+            assert blocksFrom(stateOf(st), data, at, whole)
+                == blocksFrom(stateOf(st), old(self).rest + data, 64, whole)
+            assert blocksFrom(stateOf(st), data, at, whole)
+                == blocks(self.added, len(self.added) // 64)
+        if whole > 0:
+            mut st2 = [self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h]
+            compress(mut st2, data, at, whole)
+            self.a = st2[0]
+            self.b = st2[1]
+            self.c = st2[2]
+            self.d = st2[3]
+            self.e = st2[4]
+            self.f = st2[5]
+            self.g = st2[6]
+            self.h = st2[7]
+            proof:
+                assert stateOf(st2) == blocks(self.added, len(self.added) // 64)
+        else:
+            proof:
+                assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
+                    == blocks(self.added, len(self.added) // 64)
+        at += 64 * whole
+        if at < len(data):
+            self.rest = data[at:].own()
+            proof:
+                assert at == need + 64 * whole
+                assert need == 64 - len(old(self).rest)
+                assert whole == (len(data) - need) // 64
+                assert len(old(self).added) % 64 == len(old(self).rest)
+                prefix = old(self).added[:len(old(self).added) // 64 * 64]
+                joined = prefix + (old(self).rest + data)
+                assert len(old(self).added) == len(prefix) + len(old(self).rest)
+                assert old(self).added == prefix + old(self).rest
+                assert old(self).added[len(old(self).added) // 64 * 64:] == old(self).rest
+                assert self.added == old(self).added + data
+                assert self.added == joined
+                assert len(self.added) == len(old(self).added) + len(data)
+                assert len(self.added) // 64 == len(old(self).added) // 64 + 1 + whole
+                assert len(self.added) // 64 * 64 == len(prefix) + 64 + 64 * whole
+                assert len(old(self).rest) + at == 64 + 64 * whole
+                concatAfter(prefix, old(self).rest + data, 64 + 64 * whole)
+                assert joined[len(prefix) + 64 + 64 * whole:]
+                    == (old(self).rest + data)[64 + 64 * whole:]
+                assert self.added[len(self.added) // 64 * 64:]
+                    == (old(self).rest + data)[64 + 64 * whole:]
+                concatAfter(old(self).rest, data, at)
+                assert self.rest == data[at:]
+                assert self.rest == self.added[len(self.added) // 64 * 64:]
+        else:
+            proof:
+                assert len(self.added) // 64 == len(old(self).added) // 64 + 1 + whole
+                assert self.added[len(self.added) // 64 * 64:] == ""
+        return
+
+    impl sum(self) -> Bytes:
+        mut st = [self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h]
+        p = padding.last(self.rest, 0, self.count, 64)
+        proof:
+            whole = len(self.added) // 64
+            padding.lastIsRest(self.added, 0, self.count, 64)
+            full = padding.padded(self.added, 64)
+            assert stateOf(st) == blocks(self.added, whole)
+            wholeBlocks(self.added, full, whole)
+            wholeBlocks(full, full, whole)
+            assert blocks(full, whole) == blocks(self.added, whole)
+            assert full[whole * 64:] == p
+            restBlocks(full, whole, p, len(p) // 64)
+            assert len(full) // 64 == whole + len(p) // 64
+        compress(mut st, p, 0, len(p) // 64)
+        proof:
+            assert stateOf(st) == blocks(full, len(full) // 64)
+            assert sha256(self.added) == stateBytes(blocks(full, len(full) // 64))
+            assert stateBytes(stateOf(st)) == sha256(self.added)
+        return bytesOf(st)
+
+    impl fresh(self) -> Hash:
+        return Hash.blank()
+
+    fn blank() -> Hash:
+        ensure result == Hash("")
+        proof:
+            assert first()
+                == State(
+                    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+                )
+            assert blocks("", 0) == first()
+        return Hash(
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+            "",
+            0,
+            ""
+        )
+
+    proof shape(self, data: Bytes):
+        pass
+
+    proof alike(self, b: Hash, data: Bytes):
+        pass
 
 fn stateOf(s: List[int]) -> State:
     require len(s) == 8
     return State(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+
+proof modAdd(a: int, b: int, d: int, m: int):
+    require 0 < m and a % m == b % m
+    ensure (a + d) % m == (b + d) % m
+    r = a % m
+    qa = a // m
+    qb = b // m
+    assert a == m * qa + r and 0 <= r and r < m
+    assert b == m * qb + r and 0 <= r and r < m
+    ra = (r + d) % m
+    assert 0 <= ra and ra < m
+    q = qa + (r + d) // m
+    assert a + d == m * q + ra
+    bits.divided(a + d, m, q, ra)
+    q2 = qb + (r + d) // m
+    assert b + d == m * q2 + ra
+    bits.divided(b + d, m, q2, ra)
+    assert (a + d) % m == ra and (b + d) % m == ra
+
+proof wholeBlocks(p: Bytes, data: Bytes, n: int):
+    require 0 <= n and 64 * n <= len(data) and 64 * n <= len(p) and p[:64 * n] == data[:64 * n]
+    ensure blocks(p, n) == blocksFrom(first(), data, 0, n)
+    decreases n
+    if n > 0:
+        assert p[:64 * (n - 1)] == p[:64 * n][:64 * (n - 1)]
+        assert data[:64 * (n - 1)] == data[:64 * n][:64 * (n - 1)]
+        wholeBlocks(p, data, n - 1)
+        assert p[64 * (n - 1):64 * n] == p[:64 * n][64 * (n - 1):]
+        assert data[64 * (n - 1):64 * n] == data[:64 * n][64 * (n - 1):]
+
+proof restBlocks(p: Bytes, whole: int, rest: Bytes, n: int):
+    require 0 <= whole and 0 <= n and 64 * n <= len(rest) and p[64 * whole:] == rest
+    ensure blocks(p, whole + n) == blocksFrom(blocks(p, whole), rest, 0, n)
+    decreases n
+    if n > 0:
+        restBlocks(p, whole, rest, n - 1)
+        assert p[64 * (whole + n - 1):64 * (whole + n)] == rest[64 * (n - 1):64 * n]
 
 fn blocksFrom(s: State, data: Bytes, at: int, n: int) -> State:
     decreases n
@@ -146,29 +373,206 @@ fn compress(mut s: view List[u32], data: view Bytes, at: int, count: int):
     s[6] = st.g
     s[7] = st.h
 
-proof wholeBlocks(p: Bytes, data: Bytes, n: int):
-    require 0 <= n and 64 * n <= len(data) and 64 * n <= len(p) and p[:64 * n] == data[:64 * n]
-    ensure blocks(p, n) == blocksFrom(first(), data, 0, n)
-    decreases n
-    if n > 0:
-        assert p[:64 * (n - 1)] == p[:64 * n][:64 * (n - 1)]
-        assert data[:64 * (n - 1)] == data[:64 * n][:64 * (n - 1)]
-        wholeBlocks(p, data, n - 1)
-        assert p[64 * (n - 1):64 * n] == p[:64 * n][64 * (n - 1):]
-        assert data[64 * (n - 1):64 * n] == data[:64 * n][64 * (n - 1):]
+fn keysTable() -> view List[u32]:
+    ensure result == keys()
+    return [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]
 
-proof restBlocks(p: Bytes, whole: int, rest: Bytes, n: int):
-    require 0 <= whole and 0 <= n and 64 * n <= len(rest) and p[64 * whole:] == rest
-    ensure blocks(p, whole + n) == blocksFrom(blocks(p, whole), rest, 0, n)
+fn oneBlock(
+    mut w: view List[u32], keys: view List[u32], s: State, data: view Bytes, at: int
+) -> State:
+    require len(w) == 64 and len(keys) == 64 and keys == keys()
+    require all(0 <= keys[i] < wordRange for i in range(64))
+    require 0 <= at and at + 64 <= len(data)
+    require 0 <= s.a < wordRange
+        and 0 <= s.b < wordRange
+        and 0 <= s.c < wordRange
+        and 0 <= s.d < wordRange
+    require 0 <= s.e < wordRange
+        and 0 <= s.f < wordRange
+        and 0 <= s.g < wordRange
+        and 0 <= s.h < wordRange
+    ensure result == add(s, steps(s, schedule(data[at:at + 64], 64), 64))
+    ensure len(w) == 64
+    ensure 0 <= result.a < wordRange
+        and 0 <= result.b < wordRange
+        and 0 <= result.c < wordRange
+        and 0 <= result.d < wordRange
+    ensure 0 <= result.e < wordRange
+        and 0 <= result.f < wordRange
+        and 0 <= result.g < wordRange
+        and 0 <= result.h < wordRange
+    for k in range(16):
+        invariant w[:k] == schedule(data[at:at + 64], k)
+        v = binary.big32(data, at + 4 * k)
+        proof:
+            binary.bigSame(data[at:at + 64], 4 * k, data, at + 4 * k, 4)
+        w[k] = v
+    for k in range(16, 64):
+        invariant w[:k] == schedule(data[at:at + 64], k)
+        x = w[k - 2]
+        y = w[k - 7]
+        z = w[k - 15]
+        t = w[k - 16]
+        s1 = turned(x, 17) ^ turned(x, 19) ^ x >> 10
+        s0 = turned(z, 7) ^ turned(z, 18) ^ z >> 3
+        assert s1 == small1(x) and s0 == small0(z)
+        v = (s1 + y + s0 + t) % wordRange
+        w[k] = v
+    mut a = s.a
+    mut b = s.b
+    mut c = s.c
+    mut d = s.d
+    mut e = s.e
+    mut f = s.f
+    mut g = s.g
+    mut h = s.h
+    for k in range(64):
+        invariant State(a, b, c, d, e, f, g, h) == steps(s, schedule(data[at:at + 64], 64), k)
+        key = keys[k]
+        wk = w[k]
+        x = h + big1Fn(e) + chooseFn(e, f, g) + key + wk
+        y = big0Fn(a) + majorFn(a, b, c)
+        na = (x + y) % wordRange
+        ne = (d + x) % wordRange
+        assert State(na, a, b, c, ne, e, f, g)
+            == step(State(a, b, c, d, e, f, g, h), keys()[k], schedule(data[at:at + 64], 64)[k])
+        h = g
+        g = f
+        f = e
+        e = ne
+        d = c
+        c = b
+        b = a
+        a = na
+    return State(
+        (s.a + a) % wordRange,
+        (s.b + b) % wordRange,
+        (s.c + c) % wordRange,
+        (s.d + d) % wordRange,
+        (s.e + e) % wordRange,
+        (s.f + f) % wordRange,
+        (s.g + g) % wordRange,
+        (s.h + h) % wordRange
+    )
+
+fn big1Fn(x: int) -> int:
+    require 0 <= x < wordRange
+    ensure result == big1(x)
+    ensure 0 <= result < wordRange
+    v = turned(x, 6) ^ turned(x, 11) ^ turned(x, 25)
+    return v
+
+fn chooseFn(x: int, y: int, z: int) -> int:
+    require 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
+    ensure result == choose(x, y, z)
+    ensure 0 <= result < wordRange
+    v = (x & y) ^ ((wordRange - 1 - x) & z)
+    return v
+
+fn big0Fn(x: int) -> int:
+    require 0 <= x < wordRange
+    ensure result == big0(x)
+    ensure 0 <= result < wordRange
+    v = turned(x, 2) ^ turned(x, 13) ^ turned(x, 22)
+    return v
+
+fn majorFn(x: int, y: int, z: int) -> int:
+    require 0 <= x < wordRange and 0 <= y < wordRange and 0 <= z < wordRange
+    ensure result == major(x, y, z)
+    ensure 0 <= result < wordRange
+    v = (x & y) ^ (x & z) ^ (y & z)
+    return v
+
+proof concatAfter(a: Bytes, b: Bytes, at: int):
+    require 0 <= at and at <= len(b)
+    ensure (a + b)[len(a) + at:] == b[at:]
+    pass
+
+proof concatTake(a: Bytes, b: Bytes, n: int):
+    require 0 <= n and n <= len(b)
+    ensure (a + b)[:len(a) + n] == a + b[:n]
+    pass
+
+proof blocksFromSplit(s: State, data: Bytes, at: int, n: int, k: int):
+    require 0 <= at and 0 <= k and k <= n and at + 64 * n <= len(data)
+    ensure blocksFrom(blocksFrom(s, data, at, k), data, at + 64 * k, n - k)
+        == blocksFrom(s, data, at, n)
+    decreases n - k
+    if k < n:
+        blocksFromSplit(s, data, at, n - 1, k)
+        assert blocksFrom(s, data, at, n)
+            == add(
+                blocksFrom(s, data, at, n - 1),
+                steps(
+                    blocksFrom(s, data, at, n - 1),
+                    schedule(data[at + 64 * (n - 1):at + 64 * n], 64),
+                    64
+                )
+            )
+        assert blocksFrom(blocksFrom(s, data, at, k), data, at + 64 * k, n - k)
+            == add(
+                blocksFrom(blocksFrom(s, data, at, k), data, at + 64 * k, n - 1 - k),
+                steps(
+                    blocksFrom(blocksFrom(s, data, at, k), data, at + 64 * k, n - 1 - k),
+                    schedule(data[at + 64 * k + 64 * (n - 1 - k):at + 64 * k + 64 * (n - k)], 64),
+                    64
+                )
+            )
+        assert at + 64 * k + 64 * (n - 1 - k) == at + 64 * (n - 1)
+        assert at + 64 * k + 64 * (n - k) == at + 64 * n
+
+proof blocksFromSame(s: State, a: Bytes, at: int, b: Bytes, from: int, n: int):
+    require 0 <= n and 0 <= at and at + 64 * n <= len(a)
+    require 0 <= from and from + 64 * n <= len(b)
+    require a[at:at + 64 * n] == b[from:from + 64 * n]
+    ensure blocksFrom(s, a, at, n) == blocksFrom(s, b, from, n)
     decreases n
     if n > 0:
-        restBlocks(p, whole, rest, n - 1)
-        assert p[64 * (whole + n - 1):64 * (whole + n)] == rest[64 * (n - 1):64 * n]
+        assert a[at:at + 64 * n][:64 * (n - 1)] == a[at:at + 64 * (n - 1)]
+        assert b[from:from + 64 * n][:64 * (n - 1)] == b[from:from + 64 * (n - 1)]
+        assert a[at:at + 64 * (n - 1)] == b[from:from + 64 * (n - 1)]
+        blocksFromSame(s, a, at, b, from, n - 1)
+        assert a[at:at + 64 * n][64 * (n - 1):] == a[at + 64 * (n - 1):at + 64 * n]
+        assert b[from:from + 64 * n][64 * (n - 1):] == b[from + 64 * (n - 1):from + 64 * n]
+        assert a[at + 64 * (n - 1):at + 64 * n] == b[from + 64 * (n - 1):from + 64 * n]
+
+fn bytesOf(s: List[u32]) -> out: Bytes:
+    require len(s) == 8
+    ensure len(out) == 32 and all(0 <= c < 256 for c in out)
+    ensure out == stateBytes(stateOf(s))
+    mut out: Bytes = []
+    out.append(binary.asBig(s[0], 4))
+    out.append(binary.asBig(s[1], 4))
+    out.append(binary.asBig(s[2], 4))
+    out.append(binary.asBig(s[3], 4))
+    out.append(binary.asBig(s[4], 4))
+    out.append(binary.asBig(s[5], 4))
+    out.append(binary.asBig(s[6], 4))
+    out.append(binary.asBig(s[7], 4))
+    return out
 
 impl sha256(data: Bytes) -> Bytes:
     whole = len(data) // 64
     mut st: List[u32] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     ]
     compress(mut st, data, 0, whole)
     rest = padding.rest(data, 64)
@@ -188,3 +592,11 @@ impl sha256(data: Bytes) -> Bytes:
     binary.putBig32(mut out, st[6])
     binary.putBig32(mut out, st[7])
     return out
+
+impl turned(x: int, n: int) -> int:
+    proof:
+        bits.twoGrows(32 - n, 30)
+    return (x >> n | x << 32 - n) % wordRange
+
+impl new() -> Hash:
+    return Hash.blank()

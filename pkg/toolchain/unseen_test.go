@@ -140,3 +140,79 @@ func TestFieldsOfProofs(t *testing.T) {
 		}
 	})
 }
+
+// Promises speak of any value of a type, and its struct may stand for only a
+// few of them.
+func TestLawsHoldForAllThatIsPromised(t *testing.T) {
+	spec := `interface Sized:
+    proof count(self) -> int
+
+    law some(self):
+        ensure self.count() > 0
+
+fn sizeOf[T: Sized](x: T) -> n: int:
+    ensure n == x.count()
+    return x.count()
+
+law anySome[T: Sized](x: T):
+    ensure sizeOf(x) > 0
+
+type Crowd(n: int) implements Sized:
+    fn count(self) -> int:
+        return self.n
+
+fn run(x: int) -> int:
+    ensure result == sizeOf(Crowd(1))
+`
+	code := `struct Crowd:
+    n: int
+    self = Crowd(self.n)
+    invariant self.n > 0
+
+    fn one() -> Crowd:
+        ensure result == Crowd(1)
+        return Crowd(1)
+
+    proof some(self):
+        pass
+
+proof anySome[T: Sized](x: T):
+    x.some()
+
+fn known[T: Sized](x: T) -> int:
+    ensure result == 1
+    proof:
+        anySome(x)
+        assert sizeOf(x) > 0
+    return 1
+
+impl run(x: int) -> int:
+    return known(Crowd.one())
+`
+	check := func(spec string) string {
+		dir := t.TempDir()
+		for name, text := range map[string]string{"spec.sa": spec, "a.sa": code} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, err := Check(dir)
+		if err != nil {
+			return err.Error()
+		}
+		var out []string
+		for _, d := range r.Diagnostics {
+			out = append(out, d.Message+" "+d.Goal)
+		}
+		return strings.Join(out, "\n")
+	}
+	if out := check(spec); !strings.Contains(out, "cannot prove") || !strings.Contains(out, "count(self)") {
+		t.Errorf("a law that only the values of the struct keep: %q", out)
+	}
+	if out := check(strings.Replace(spec, "return self.n\n", "return self.n if self.n > 0 else 1\n", 1)); out != "" {
+		t.Errorf("a law that all values keep: %q", out)
+	}
+	if out := check(strings.Replace(spec, " implements Sized:", ":", 1)); !strings.Contains(out, "does not implement Sized") {
+		t.Errorf("a type that does not say that it keeps the law: %q", out)
+	}
+}

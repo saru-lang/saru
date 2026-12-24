@@ -436,19 +436,24 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 					}
 				}
 			}
-			// A spec needs only the meaning of it.
-			name := methodsOf(args[i], false)
-			if e := c.made[args[i].Name].of; name == "" && e != nil {
-				name = e.name
+			if !c.speaksOf(args[i], want) {
+				core.Fail(pos, "type", "%s does not implement %s", args[i], want.name)
 			}
-			if mathematical(args[i]) || args[i].Kind == core.Named && args[i].Spec == "" {
-				if name != "" && !slices.ContainsFunc(want.defs, func(d *defDecl) bool { return c.defs[name+"."+d.Name] == nil }) {
-					return
-				}
-			}
-			core.Fail(pos, "type", "%s does not implement %s", args[i], want.name)
 		})
 	}
+}
+
+// speaksOf says that promises can use a type as one that implements an
+// interface. They need only the meaning of its methods.
+func (c *checker) speaksOf(t *core.Type, want *interfaceDecl) bool {
+	name := methodsOf(t, false)
+	if e := c.made[t.Name].of; name == "" && e != nil {
+		name = e.name
+	}
+	lawful := !slices.ContainsFunc(want.fns, func(f *fnDecl) bool { return f.Proof })
+	c.promises(c.made[t.Name].of, func(of *interfaceDecl) { lawful = lawful || of == want })
+	return name != "" && (mathematical(t) || t.Kind == core.Named && t.Spec == "" && lawful) &&
+		!slices.ContainsFunc(want.defs, func(d *defDecl) bool { return c.defs[name+"."+d.Name] == nil })
 }
 
 func (c *checker) interfaceOf(n *token) *interfaceDecl {
@@ -578,6 +583,13 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 	for i, p := range d.params {
 		if t := solved[p.name]; t != nil && !machine && !bound(p) && i >= len(given) {
 			solved[p.name] = c.stands(t)
+		} else if t != nil && !machine && p.bound != nil {
+			// One type for all values that stand for the same.
+			c.in(at, func() {
+				if s := c.stands(t); c.speaksOf(s, c.interfaceOf(p.bound)) {
+					solved[p.name] = s
+				}
+			})
 		}
 		if out[i] = solved[p.name]; out[i] == nil {
 			if owned[e.Name] {

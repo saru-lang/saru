@@ -1,53 +1,163 @@
 use std.crypto.hmac
 use std.encoding.binary
 
-impl key(password: Bytes, salt: Bytes, rounds: int, length: int) -> Bytes:
-    count = (length + 31) // 32
+impl key[H: hash.Hash](kind: H, password: Bytes, salt: Bytes, rounds: int, length: int) -> Bytes:
+    proof:
+        kind.shape("")
+    width = kind.width()
+    count = (length + width - 1) // width
+    g = kind.clone()
+    p = password.clone()
+    proof:
+        assert g == kind
+        assert p == password
+    mut m = hmac.new(g, p)
+    proof:
+        assert m == hmac.Hmac(g, p, "")
+        assert m.kind == kind and m.key == password
     mut out: Bytes = []
-    out.reserve(count * 32)
+    out.reserve(count * width)
+    mut start: Bytes = []
+    start.reserve(len(salt) + 4)
     for i in range(count):
-        invariant out == parts(password, salt, rounds, i)
-        mut start: Bytes = []
-        start.reserve(len(salt) + 4)
+        invariant m.kind == kind and m.key == password
+        invariant out == parts(kind, password, salt, rounds, i)
+        start.clear()
         start.append(salt)
         start.append(binary.asBig(i + 1, 4))
         proof:
             assert start == salt + binary.asBig(i + 1, 4)
-        b = blockXor(password, start, rounds)
+        b = blockXor(mut m, kind, password, start, rounds)
+        proof:
+            assert b == mixed(kind, password, salt + binary.asBig(i + 1, 4), rounds)
         out.append(b)
         proof:
-            assert b == mixed(password, salt + binary.asBig(i + 1, 4), rounds)
-            assert out == parts(password, salt, rounds, i) + b
-            assert parts(password, salt, rounds, i + 1)
-                == parts(password, salt, rounds, i)
-                    + mixed(password, salt + binary.asBig(i + 1, 4), rounds)
-    assert out == parts(password, salt, rounds, count)
+            assert out
+                == parts(kind, password, salt, rounds, i)
+                    + mixed(kind, password, salt + binary.asBig(i + 1, 4), rounds)
+            assert parts(kind, password, salt, rounds, i + 1)
+                == parts(kind, password, salt, rounds, i)
+                    + mixed(kind, password, salt + binary.asBig(i + 1, 4), rounds)
+    proof:
+        partsShape(kind, password, salt, rounds, count)
+        assert out == parts(kind, password, salt, rounds, count)
+        assert length <= count * width
+        assert out[:length] == parts(kind, password, salt, rounds, count)[:length]
     return out[:length].own()
 
-fn blockXor(password: Bytes, start: Bytes, rounds: int) -> Bytes:
+proof shape[H: hash.Hash](kind: H, password: Bytes, salt: Bytes, rounds: int, length: int):
+    kind.shape("")
+    width = kind.width()
+    count = (length + width - 1) // width
+    partsShape(kind, password, salt, rounds, count)
+    assert key(kind, password, salt, rounds, length)
+        == parts(kind, password, salt, rounds, count)[:length]
+    assert len(parts(kind, password, salt, rounds, count)) == count * width
+    assert length <= count * width
+    assert len(key(kind, password, salt, rounds, length)) == length
+
+fn blockXor[H: hash.Hash](
+    mut m: hmac.Hmac[H], kind: H, password: Bytes, start: Bytes, rounds: int
+) -> Bytes:
     require rounds >= 1
-    ensure result == mixed(password, start, rounds)
-    ensure len(result) == 32
-    mut u = hmac.hmac(password, start)
+    require m.kind == kind and m.key == password
+    ensure result == mixed(kind, password, start, rounds)
+    ensure len(result) == kind.width()
+    ensure m.kind == kind and m.key == password
+    proof:
+        kind.shape("")
+    width = kind.width()
+    m.restart()
+    m.add(start)
+    proof:
+        assert m.added == start
+        assert m.sum() == hmac.hmac(kind, password, start)
+        assert round(kind, password, start, 1) == hmac.hmac(kind, password, start)
+    mut u = m.sum()
     mut acc = u.clone()
     proof:
-        assert u == round(password, start, 1)
-        assert acc == mixed(password, start, 1)
+        assert u == round(kind, password, start, 1)
+        assert acc == mixed(kind, password, start, 1)
     mut r = 1
     while r < rounds:
         invariant 1 <= r and r <= rounds
-        invariant u == round(password, start, r)
-        invariant acc == mixed(password, start, r)
+        invariant m.kind == kind and m.key == password
+        invariant u == round(kind, password, start, r)
+        invariant acc == mixed(kind, password, start, r)
         decreases rounds - r
-        u = hmac.hmac(password, u)
+        m.restart()
+        m.add(u)
         proof:
-            assert u == round(password, start, r + 1)
-            before = mixed(password, start, r)
-            now = round(password, start, r + 1)
-        for j in range(32):
+            prev = u
+            assert m.added == prev
+            assert m.sum() == hmac.hmac(kind, password, prev)
+            assert round(kind, password, start, r + 1)
+                == hmac.hmac(kind, password, round(kind, password, start, r))
+        u = m.sum()
+        proof:
+            assert u == round(kind, password, start, r + 1)
+            before = mixed(kind, password, start, r)
+            now = round(kind, password, start, r + 1)
+            mixedShape(kind, password, start, r)
+            roundShape(kind, password, start, r + 1)
+            assert len(before) == width and len(now) == width
+        for j in range(width):
             invariant acc == [before[i] ^ now[i] for i in range(j)] + before[j:]
+            proof:
+                done = [before[i] ^ now[i] for i in range(j)]
+                assert len(done) == j and acc[j] == before[j]
+                assert set(done + before[j:], j, before[j] ^ now[j]) == done + [before[j] ^ now[j]] + before[j + 1:]
             acc[j] = acc[j] ^ u[j]
         proof:
-            assert acc == mixed(password, start, r + 1)
+            assert acc == mixed(kind, password, start, r + 1)
         r += 1
+    proof:
+        mixedShape(kind, password, start, rounds)
+        assert acc == mixed(kind, password, start, rounds)
+        assert len(acc) == width
     return acc
+
+proof mixedShape[H: hash.Hash](kind: H, password: Bytes, start: Bytes, n: int):
+    require n >= 1
+    ensure len(mixed(kind, password, start, n)) == kind.width()
+    decreases n
+    if n <= 1:
+        hmac.shape(kind, password, start)
+    else:
+        before = mixed(kind, password, start, n - 1)
+        now = round(kind, password, start, n)
+        mixedShape(kind, password, start, n - 1)
+        roundShape(kind, password, start, n)
+        assert len(now) == kind.width()
+        assert len(
+            [
+                (before[i] if i < len(before) else 0) ^ (now[i] if i < len(now) else 0)
+                for i in range(kind.width())
+            ]
+        )
+            == kind.width()
+
+proof roundShape[H: hash.Hash](kind: H, password: Bytes, start: Bytes, n: int):
+    require n >= 1
+    ensure len(round(kind, password, start, n)) == kind.width()
+    decreases n
+    if n <= 1:
+        hmac.shape(kind, password, start)
+    else:
+        roundShape(kind, password, start, n - 1)
+        hmac.shape(kind, password, round(kind, password, start, n - 1))
+
+proof partsShape[H: hash.Hash](kind: H, password: Bytes, salt: Bytes, rounds: int, n: int):
+    require n >= 0 and rounds >= 1
+    ensure len(parts(kind, password, salt, rounds, n)) == n * kind.width()
+    decreases n
+    if n <= 0:
+        assert n == 0
+        assert parts(kind, password, salt, rounds, n) == ""
+    else:
+        before = parts(kind, password, salt, rounds, n - 1)
+        now = mixed(kind, password, salt + binary.asBig(n, 4), rounds)
+        partsShape(kind, password, salt, rounds, n - 1)
+        mixedShape(kind, password, salt + binary.asBig(n, 4), rounds)
+        assert parts(kind, password, salt, rounds, n) == before + now
+        assert len(before + now) == len(before) + len(now)

@@ -1,35 +1,36 @@
-# Keys made from a password, after RFC 8018, with SHA-256. The more rounds, the
+# Keys made from a password, after RFC 8018, with any hash. The more rounds, the
 # longer it takes to try passwords.
 
 use std.crypto.hmac
 use std.encoding.binary
+use std.hash
 
 # What round n gives, if the first one hashes start.
-private fn round(password: Bytes, start: Bytes, n: int) -> r: Bytes:
+private fn round[H: hash.Hash](kind: H, password: Bytes, start: Bytes, n: int) -> Bytes:
     decreases n
-    ensure len(r) == 32
     if n <= 1:
-        return hmac.hmac(password, start)
-    return hmac.hmac(password, round(password, start, n - 1))
+        return hmac.hmac(kind, password, start)
+    return hmac.hmac(kind, password, round(kind, password, start, n - 1))
 
 # The first n rounds, with a bit set where an odd number of them have it.
-private fn mixed(password: Bytes, start: Bytes, n: int) -> r: Bytes:
+private fn mixed[H: hash.Hash](kind: H, password: Bytes, start: Bytes, n: int) -> Bytes:
     decreases n
-    ensure len(r) == 32
     if n <= 1:
-        return round(password, start, 1)
-    before = mixed(password, start, n - 1)
-    now = round(password, start, n)
-    return [before[i] ^ now[i] for i in range(32)]
+        return round(kind, password, start, 1)
+    before = mixed(kind, password, start, n - 1)
+    now = round(kind, password, start, n)
+    return [(before[i] if i < len(before) else 0) ^ (now[i] if i < len(now) else 0) for i in range(kind.width())]
 
-private fn parts(password: Bytes, salt: Bytes, rounds: int, n: int) -> p: Bytes:
+private fn parts[H: hash.Hash](kind: H, password: Bytes, salt: Bytes, rounds: int, n: int) -> Bytes:
     decreases n
-    ensure (n < 0 or len(p) == 32 * n)
     if n <= 0:
         return ""
-    return parts(password, salt, rounds, n - 1) + mixed(password, salt + binary.asBig(n, 4), rounds)
+    return parts(kind, password, salt, rounds, n - 1) + mixed(kind, password, salt + binary.asBig(n, 4), rounds)
 
-fn key(password: Bytes, salt: Bytes, rounds: int, length: int) -> k: Bytes:
+fn key[H: hash.Hash](kind: H, password: Bytes, salt: Bytes, rounds: int, length: int) -> Bytes:
     require rounds >= 1 and 0 <= length < 0x100000000
-    ensure len(k) == length
-    return parts(password, salt, rounds, (length + 31) // 32)[:length]
+    return parts(kind, password, salt, rounds, (length + kind.width() - 1) // kind.width())[:length]
+
+law shape[H: hash.Hash](kind: H, password: Bytes, salt: Bytes, rounds: int, length: int):
+    require rounds >= 1 and 0 <= length < 0x100000000
+    ensure len(key(kind, password, salt, rounds, length)) == length

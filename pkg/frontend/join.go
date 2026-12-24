@@ -160,6 +160,11 @@ func (m *module) joinTypes() {
 			}
 			if d.derived {
 				gone[d] = true
+				for _, l := range m.logic {
+					if l.Name == d.Name {
+						l.implements = d.implements
+					}
+				}
 			}
 		case d.alias != nil:
 			core.Fail(s.Pos, "syntax", "struct %s needs a line self = ... that says which value it stands for", s.Name)

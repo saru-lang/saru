@@ -5,12 +5,14 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
+	"hash"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -18,13 +20,31 @@ import (
 )
 
 // The hashes of every beginning of the input.
-const hashes = `use std.crypto.hmac
+const hashes = `use std.crypto.hkdf
+use std.crypto.hmac
 use std.crypto.pbkdf2
 use std.crypto.sha1
 use std.crypto.sha256
 use std.crypto.sha3
 use std.crypto.sha512
+use std.hash
 use std.strings
+
+# What the kind of hash gives for data in pieces that grow by one, and after it
+# for the same once more.
+fn pieces[H: hash.Hash](kind: H, s: Bytes) -> Bytes:
+    mut whole = kind.fresh()
+    mut at = 0
+    mut out: Bytes = []
+    for i in range(len(s)):
+        invariant 0 <= at <= len(s)
+        to = at + i if at + i <= len(s) else len(s)
+        whole.add(s[at:to])
+        out.append(whole.sum())
+        at = to
+    whole.add(s)
+    out.append(whole.sum())
+    return out
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
@@ -35,8 +55,19 @@ impl f(s: Bytes) -> Bytes:
         out.append(sha1.sha1(part))
         out.append(sha512.sha512(part))
         out.append(sha3.sum256(part))
-        out.append(hmac.hmac(part, s))
-    out.append(pbkdf2.key(s[:20], s[20:30], 3, 70))
+        out.append(hmac.hmac(sha256.new(), part, s))
+    out.append(pieces(sha1.new(), s))
+    out.append(pieces(sha256.new(), s))
+    out.append(pieces(sha512.new384(), s))
+    out.append(pieces(sha512.new(), s))
+    mut code = hmac.new(sha512.new(), s)
+    code.add(s[:100])
+    code.restart()
+    code.add(s[:7])
+    code.add(s[7:])
+    out.append(code.sum())
+    out.append(hkdf.expand(sha1.new(), hkdf.extract(sha1.new(), s[:9], s), s[:50], 99))
+    out.append(pbkdf2.key(sha512.new384(), s[:20], s[20:30], 3, 70))
     return out
 `
 
@@ -51,7 +82,30 @@ func TestHashesAreThoseOfGo(t *testing.T) {
 		code.Write(data)
 		want = code.Sum(bytes.Join([][]byte{want, lower(part), a[:], b[:], c[:], d[:]}, nil))
 	}
-	key, err := pbkdf2.Key(sha256.New, string(data[:20]), data[20:30], 3, 70)
+	for _, kind := range []func() hash.Hash{sha1.New, sha256.New, sha512.New384, sha512.New} {
+		whole, at := kind(), 0
+		for i := range len(data) {
+			to := min(at+i, len(data))
+			whole.Write(data[at:to])
+			want = whole.Sum(want)
+			at = to
+		}
+		whole.Write(data)
+		want = whole.Sum(want)
+	}
+	code := hmac.New(sha512.New, data)
+	code.Write(data)
+	want = code.Sum(want)
+	from, err := hkdf.Extract(sha1.New, data, data[:9])
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := hkdf.Expand(sha1.New, from, string(data[:50]), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, made...)
+	key, err := pbkdf2.Key(sha512.New384, string(data[:20]), data[20:30], 3, 70)
 	if err != nil {
 		t.Fatal(err)
 	}

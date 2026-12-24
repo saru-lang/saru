@@ -30,9 +30,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/tls` | TLS 1.3 | AES, P-256, ML-KEM, choosing a protocol (ALPN) or a certificate by the name of the host, certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
-| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3 | SHA-224; hashing piece by piece |
+| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | SHA-224; SHA-3 in pieces |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
-| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with a hash; keys made from passwords | hashes other than SHA-256 |
+| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
 | `crypto/ecdh` | Agreement on a key | P-256, P-384 |
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
 | `crypto/rand` | Bytes that nobody can foresee | |
@@ -51,6 +51,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode/utf8` | Characters in bytes | |
 | `container/heap`, `container/list` | The smallest value first; a queue with two ends | |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, compressing piece by piece |
+| `hash` | What all hashes have in common, so that code can take any of them | |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
 | `syscall` | System calls, which only the library uses | |
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
@@ -67,7 +68,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules, `slices` and `math/rand`.
 2. Streams: `io/fs`, `iter`.
-3. Sums: `hash`, `hash/maphash`.
+3. Sums: `hash/maphash`.
 4. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/mlkem`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
 5. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
 6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `unicode/utf16`, `uuid`.
