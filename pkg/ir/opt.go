@@ -23,6 +23,7 @@ func Optimize(f *Func, limits Limits) {
 	b.thread(false)
 	b.renumber()
 	b.clean()
+	b.unroll()
 	b.gather()
 	b.scatter()
 	b.narrow()

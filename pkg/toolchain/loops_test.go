@@ -284,6 +284,37 @@ var loops = []struct {
 		}
 		return fmt.Sprint(h >> 1)
 	}},
+	{"steps", "store", `
+    mut xs: List[int] = []
+    for i in range(6):
+        xs.push(i + 1)
+    for k in range(len(s)):
+        for i in range(5):
+            for j in range(i + 1, 6):
+                d = xs[i] + xs[j] * s[k]
+                xs[i] = (xs[i] * 3 + d) % 1000003
+                if d % 2 == 0:
+                    xs[j] = (xs[j] + d * i) % 1000003
+    for i in range(6):
+        strconv.appendInt(mut out, xs[i])`, func(s []byte) string {
+		xs := []int{1, 2, 3, 4, 5, 6}
+		for _, c := range s {
+			for i := range 5 {
+				for j := i + 1; j < 6; j++ {
+					d := xs[i] + xs[j]*int(c)
+					xs[i] = (xs[i]*3 + d) % 1000003
+					if d%2 == 0 {
+						xs[j] = (xs[j] + d*i) % 1000003
+					}
+				}
+			}
+		}
+		out := ""
+		for _, x := range xs {
+			out += fmt.Sprint(x)
+		}
+		return out
+	}},
 	{"tiles", "map", `
     mut ys: List[float] = []
     for i in range(41):
