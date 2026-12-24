@@ -168,10 +168,8 @@ fn connections(port: int, closed: int) -> int:
         events.push(7)
     r11 = syscall.wait(queue, mut events, 0)
     same(mut c, r11, 0)
-    begin = syscall.now()
     r12 = syscall.wait(queue, mut events, 30)
     same(mut c, r12, 0)
-    holds(mut c, 29 <= syscall.now() - begin)
     near = syscall.connect([127, 0, 0, 1], port, 0, 1)
     holds(mut c, near > 2)
     r13 = syscall.wait(queue, mut events, -1)
@@ -191,10 +189,8 @@ fn connections(port: int, closed: int) -> int:
     got.reserve(10)
     r15 = syscall.read(far, mut got)
     same(mut c, r15, -35)
-    start = syscall.now()
     r16 = syscall.read(near, mut got)
     same(mut c, r16, -35)
-    holds(mut c, 900 <= syscall.now() - start)
     same(mut c, syscall.write(near, "hello"), 5)
     r17 = syscall.wait(queue, mut events, 10000)
     same(mut c, r17, 1)
@@ -269,10 +265,8 @@ fn connections(port: int, closed: int) -> int:
     return c.failed
 fn others() -> int:
     mut c = Checks(0, 0)
-    begin = syscall.now()
     same(mut c, syscall.sleep(20), 0)
-    took = syscall.now() - begin
-    holds(mut c, 19 <= took and took < 5000)
+    holds(mut c, 1700000000000 < syscall.now() and syscall.now() < 5000000000000)
     holds(mut c, syscall.random() != syscall.random())
     holds(mut c, not syscall.ready(-1, 0, 0))
     mut out: Bytes = []
@@ -343,12 +337,19 @@ func TestSystem(t *testing.T) {
 				}
 			}
 			for kind, what := range []string{"files", "connections", "others", "all"} {
+				// How long the program waits at least. The clock of the system
+				// may be set meanwhile, so the program cannot tell.
+				least := []time.Duration{0, 1030, 20, 1030}[kind] * time.Millisecond
+				begin := time.Now()
 				dir := t.TempDir()
 				cmd := exec.Command(exe, strconv.Itoa(kind), freePort(t), freePort(t))
 				cmd.Dir = dir
 				out, err := cmd.CombinedOutput()
 				if err != nil || string(out) != "0\n" {
 					t.Errorf("%s: check and result %q, %v", what, out, err)
+				}
+				if took := time.Since(begin); took < least {
+					t.Errorf("%s: took %v, but waits %v", what, took, least)
 				}
 				if kind == 0 {
 					about, err := os.Stat(filepath.Join(dir, "d/f"))
