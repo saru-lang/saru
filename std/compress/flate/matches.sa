@@ -1,54 +1,18 @@
+use std.encoding.binary
 use std.math.bits
-
-type Match(length: int, dist: int)
 
 # Data as tokens: single bytes, and copies of what came before.
 
 const mostTokens = 32768  # in a block
 
-fn lengthSymbol(n: int) -> int:
-    k = n - 3
-    if n == 258:
-        return 285
-    if k < 8:
-        return 257 + k
-    e = bits.length(k) - 3
-    return 257 + 4 * e + k // bits.two(e)
-
-fn distanceSymbol(distance: int) -> int:
-    k = distance - 1
-    if k < 4:
-        return k
-    e = bits.length(k) - 2
-    return 2 * e + k // bits.two(e)
-
-fn copyOf(n: int, distance: int) -> Token:
-    symbol = lengthSymbol(n)
-    far = distanceSymbol(distance)
-    return Copy(n, distance, symbol, n - lengthBase(symbol), lengthMore(symbol), far, distance - distanceBase(far), distanceMore(far))
-
-proof copyOfOk(n: int, distance: int):
-    require 3 <= n <= 258 and 1 <= distance <= 32768
-    ensure tokenOk(copyOf(n, distance))
-    lengthSymbolOk(n)
-    distanceSymbolOk(distance)
-    assert tokenOk(copyOf(n, distance))
-
-# A token in one number: a byte as it is, a copy with its distance less 1 in
-# the lowest 15 bits, its length less 3 above, and bit 23.
-fn isPacked(p: int) -> bool:
-    return 0 <= p < 256 or 0x800000 <= p < 0x1000000
-
-fn unpacked(p: int) -> Token:
-    return Lit(p) if p < 256 else copyOf((p - 0x800000) // 0x8000 + 3, p % 0x8000 + 1)
-
-fn tokensOf(packed: List[int]) -> List[Token]:
-    return [unpacked(p) for p in packed]
+type Match(length: int, dist: int)
 
 # The tokens of the next block, which begins at start and ends at the result.
 # head and before lead from a place to earlier ones that may begin alike. They
 # are only hints, so nothing has to be known of them.
-fn findTokens(data: Bytes, start: int, mut head: List[u32], mut before: List[u32], mut packed: List[u32]) -> int:
+fn findTokens(
+    data: Bytes, start: int, mut head: List[u32], mut before: List[u32], mut packed: List[u32]
+) -> int:
     require len(data) < 0x1000000000000 and 0 <= start < len(data)
     require len(head) == 32768 and len(before) == 32768
     ensure len(head) == 32768 and len(before) == 32768
@@ -192,156 +156,58 @@ fn findTokens(data: Bytes, start: int, mut head: List[u32], mut before: List[u32
     assert tokens == tokensOf(packed)
     return pos
 
+# A token in one number: a byte as it is, a copy with its distance less 1 in
+# the lowest 15 bits, its length less 3 above, and bit 23.
+fn isPacked(p: int) -> bool:
+    return 0 <= p < 256 or 0x800000 <= p < 0x1000000
 
-proof tailSymbolOk(k: int, e: int, q: int, r: int, symbol: int):
-    require 8 <= k
-    require 1 <= e and e <= 5
-    require e == bits.length(k) - 3
-    require k == bits.two(e) * q + r and 0 <= r and r < bits.two(e)
-    require 4 <= q and q <= 7
-    require symbol == 257 + 4 * e + q
-    ensure 257 <= symbol and symbol <= 285
-    ensure lengthMore(symbol) == e
-    ensure lengthBase(symbol) == 3 + q * bits.two(e)
-    ensure lengthBase(symbol) <= k + 3
-    ensure k + 3 < lengthBase(symbol) + bits.two(e)
-    j = symbol - 257
-    assert j == 4 * e + q
-    assert j >= 8 and j <= 27
-    bits.divided(j, 4, e + 1, q - 4)
-    assert j // 4 == e + 1 and j % 4 == q - 4
-    assert lengthMore(symbol) == e
-    assert lengthBase(symbol) == 3 + (4 + (q - 4)) * bits.two(e)
-    assert 4 + (q - 4) == q
-    assert lengthBase(symbol) == 3 + q * bits.two(e)
-    assert 0 <= r and r < bits.two(e)
-    assert k == bits.two(e) * q + r
-    assert lengthBase(symbol) <= k + 3
-    assert k + 3 < lengthBase(symbol) + bits.two(e)
-
-proof farSymbolOk(distance: int, e: int, q: int, r: int, far: int):
-    require 4 <= distance - 1
-    require 1 <= e and e <= 13
-    require distance - 1 == bits.two(e) * q + r and 0 <= r and r < bits.two(e)
-    require 2 <= q and q <= 3
-    require far == 2 * e + q
-    ensure 0 <= far and far <= 29
-    ensure distanceMore(far) == e
-    ensure distanceBase(far) == 1 + q * bits.two(e)
-    ensure distanceBase(far) <= distance
-    ensure distance < distanceBase(far) + bits.two(e)
-    assert far == 2 * (e + 1) + (q - 2)
-    bits.divided(far, 2, e + 1, q - 2)
-    assert far // 2 == e + 1 and far % 2 == q - 2
-    assert 0 <= q - 2 and q - 2 < 2
-    bits.divided(q, 2, 1, q - 2)
-    assert q % 2 == q - 2
-    assert far >= 4
-    assert distanceMore(far) == e
-    assert far // 2 - 1 == e
-    assert distanceBase(far) == 1 + (2 + (q - 2)) * bits.two(e)
-    assert 2 + (q - 2) == q
-    assert distanceBase(far) == 1 + q * bits.two(e)
-    assert distance - 1 == bits.two(e) * q + r
-    assert distance == 1 + q * bits.two(e) + r
-    assert distanceBase(far) <= distance
-    assert distance < distanceBase(far) + bits.two(e)
-
-
-proof lengthBound(x: int):
-    require x > 0
-    ensure bits.two(bits.length(x) - 1) <= x and x < bits.two(bits.length(x))
-    decreases x
-    if x > 1:
-        lengthBound(x // 2)
-        bits.twoAdds(1, bits.length(x // 2) - 1)
-    else:
-        assert x == 1
-
-proof lengthSymbolOk(n: int):
-    require 3 <= n <= 258
-    ensure 257 <= lengthSymbol(n) and lengthSymbol(n) <= 285
-    ensure lengthBase(lengthSymbol(n)) <= n
-    ensure n < lengthBase(lengthSymbol(n)) + bits.two(lengthMore(lengthSymbol(n)))
-    ensure 0 <= n - lengthBase(lengthSymbol(n))
-    ensure n - lengthBase(lengthSymbol(n)) < bits.two(lengthMore(lengthSymbol(n)))
-    k = n - 3
-    if n == 258:
-        assert lengthSymbol(n) == 285
-        assert lengthBase(285) == 258 and lengthMore(285) == 0
-        assert bits.two(0) == 1
-    elif k < 8:
-        assert lengthSymbol(n) == 257 + k
-        assert lengthBase(257 + k) == k + 3 and lengthMore(257 + k) == 0
-        assert bits.two(0) == 1
-    else:
-        lengthBound(k)
-        assert bits.length(k) <= 8:
-            if bits.length(k) > 8:
-                bits.twoGrows(9, bits.length(k))
-                assert bits.two(9) == 512
-                assert k < 512
-        assert bits.length(k) >= 4:
-            if bits.length(k) < 4:
-                bits.twoGrows(bits.length(k), 3)
-                assert bits.two(3) == 8
-                assert k < 8
-        e = bits.length(k) - 3
-        assert 1 <= e and e <= 5
-        d = bits.two(e)
-        q = k // d
-        r = k % d
-        bits.divided(k, d, q, r)
-        assert k == d * q + r and 0 <= r and r < d
-        bits.twoAdds(e, 2)
-        bits.twoAdds(e, 3)
-        assert bits.two(e + 2) == d * 4
-        assert bits.two(e + 3) == d * 8
-        assert 4 <= q and q <= 7
-        assert lengthSymbol(n) == 257 + 4 * e + q
-        tailSymbolOk(k, e, q, r, lengthSymbol(n))
-
-proof distanceSymbolOk(distance: int):
-    require 1 <= distance <= 32768
-    ensure 0 <= distanceSymbol(distance) and distanceSymbol(distance) <= 29
-    ensure distanceBase(distanceSymbol(distance)) <= distance
-    ensure distance < distanceBase(distanceSymbol(distance)) + bits.two(distanceMore(distanceSymbol(distance)))
-    ensure 0 <= distance - distanceBase(distanceSymbol(distance))
-    ensure distance - distanceBase(distanceSymbol(distance)) < bits.two(distanceMore(distanceSymbol(distance)))
-    k = distance - 1
-    if k < 4:
-        assert distanceSymbol(distance) == k
-        assert distanceBase(k) == k + 1 and distanceMore(k) == 0
-        assert bits.two(0) == 1
-    else:
-        lengthBound(k)
-        assert bits.length(k) <= 15:
-            if bits.length(k) > 15:
-                bits.twoGrows(16, bits.length(k))
-                assert bits.two(16) == 65536
-                assert k < 65536
-        e = bits.length(k) - 2
-        assert 1 <= e and e <= 13
-        d = bits.two(e)
-        q = k // d
-        r = k % d
-        bits.divided(k, d, q, r)
-        assert k == d * q + r and 0 <= r and r < d
-        bits.twoAdds(e, 1)
-        bits.twoAdds(e, 2)
-        assert bits.two(e + 1) == d * 2
-        assert bits.two(e + 2) == d * 4
-        assert 2 <= q and q <= 3
-        assert distanceSymbol(distance) == 2 * e + q
-        farSymbolOk(distance, e, q, r, distanceSymbol(distance))
-
+fn tokensOf(packed: List[int]) -> List[Token]:
+    return [unpacked(p) for p in packed]
 
 fn hash4(data: Bytes, pos: int) -> int:
     require 0 <= pos and pos + 4 <= len(data)
     ensure 0 <= result and result < 32768
-    h = ((data[pos] * 251 + data[pos + 1]) * 251 + data[pos + 2]) * 251 + data[pos + 3]
-    assert 0 <= h
-    return h % 32768
+    v = binary.little32(data, pos)
+    p = (v * 0x9e3779b1) % 0x10000000000000000
+    assert 0 <= p and p < 0x10000000000000000
+    return (p >> 17) % 32768
+
+fn chooseMatch(
+    data: Bytes, pos: int, lastDist: int, stored: u32, maxL: int, prev: List[u32]
+) -> Match:
+    require 0 <= pos and pos + maxL <= len(data)
+    require 4 <= maxL and maxL <= 258
+    require len(prev) == 32768
+    require 0 <= lastDist and lastDist <= 32768
+    ensure 0 <= result.length and result.length <= maxL
+    ensure result.length == 0 or (1 <= result.dist and result.dist <= 32768 and result.dist <= pos)
+    ensure result.length == 0
+        or all(data[pos - result.dist + k] == data[pos + k] for k in range(result.length))
+    if lastDist > 0 and pos >= lastDist and pos - lastDist + 4 <= len(data):
+        rc = pos - lastDist
+        if data[rc] == data[pos]
+                and data[rc + 1] == data[pos + 1]
+                and data[rc + 2] == data[pos + 2]
+                and data[rc + 3] == data[pos + 3]:
+            assert all(data[rc + k] == data[pos + k] for k in range(4)):
+                if k == 0:
+                    assert data[rc + k] == data[pos + k]
+                elif k == 1:
+                    assert data[rc + k] == data[pos + k]
+                elif k == 2:
+                    assert data[rc + k] == data[pos + k]
+                else:
+                    assert k == 3
+                    assert data[rc + k] == data[pos + k]
+            rl = matchLen4(data, rc, pos, maxL)
+            if rl >= 12 or rl == maxL:
+                assert 1 <= lastDist and lastDist <= pos and lastDist <= 32768
+                assert all(data[pos - lastDist + k] == data[pos + k] for k in range(rl)):
+                    assert pos - lastDist == rc
+                    assert rc + k == pos - lastDist + k
+                    assert all(data[rc + k] == data[pos + k] for k in range(rl))
+                return Match(rl, lastDist)
+    return findMatch(data, pos, stored, maxL, prev)
 
 fn matchLen4(data: Bytes, a: int, b: int, maxL: int) -> int:
     require 0 <= a and a <= b and b + maxL <= len(data)
@@ -354,145 +220,41 @@ fn matchLen4(data: Bytes, a: int, b: int, maxL: int) -> int:
         invariant 4 <= L and L <= maxL
         invariant all(data[a + k] == data[b + k] for k in range(L))
         decreases maxL - L
-        if data[a + L] == data[b + L] and data[a + L + 1] == data[b + L + 1]
-                and data[a + L + 2] == data[b + L + 2] and data[a + L + 3] == data[b + L + 3]
-                and data[a + L + 4] == data[b + L + 4] and data[a + L + 5] == data[b + L + 5]
-                and data[a + L + 6] == data[b + L + 6] and data[a + L + 7] == data[b + L + 7]:
-            assert all(data[a + k] == data[b + k] for k in range(L + 8)):
-                if k < L:
-                    assert data[a + k] == data[b + k]
-                elif k == L:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 1:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 2:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 3:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 4:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 5:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 6:
-                    assert data[a + k] == data[b + k]
-                else:
-                    assert k == L + 7
-                    assert data[a + k] == data[b + k]
+        x = binary.little64(data, a + L) ^ binary.little64(data, b + L)
+        if x == 0:
+            proof:
+                la = binary.little64(data, a + L)
+                lb = binary.little64(data, b + L)
+                binary.fits(data, a + L, 8)
+                binary.fits(data, b + L, 8)
+                assert la ^ lb == 0
+                differZero(la, lb)
+                matchEight(data, a, b, L)
             L += 8
             assert all(data[a + k] == data[b + k] for k in range(L))
         else:
-            if data[a + L] != data[b + L]:
-                return L
-            assert data[a + L] == data[b + L]
-            if data[a + L + 1] != data[b + L + 1]:
-                assert all(data[a + k] == data[b + k] for k in range(L + 1)):
-                    if k < L:
-                        assert data[a + k] == data[b + k]
-                    else:
-                        assert k == L
-                        assert data[a + k] == data[b + k]
-                return L + 1
-            assert data[a + L + 1] == data[b + L + 1]
-            if data[a + L + 2] != data[b + L + 2]:
-                assert all(data[a + k] == data[b + k] for k in range(L + 2)):
-                    if k < L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L:
-                        assert data[a + k] == data[b + k]
-                    else:
-                        assert k == L + 1
-                        assert data[a + k] == data[b + k]
-                return L + 2
-            assert data[a + L + 2] == data[b + L + 2]
-            if data[a + L + 3] != data[b + L + 3]:
-                assert all(data[a + k] == data[b + k] for k in range(L + 3)):
-                    if k < L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 1:
-                        assert data[a + k] == data[b + k]
-                    else:
-                        assert k == L + 2
-                        assert data[a + k] == data[b + k]
-                return L + 3
-            assert data[a + L + 3] == data[b + L + 3]
-            if data[a + L + 4] != data[b + L + 4]:
-                assert all(data[a + k] == data[b + k] for k in range(L + 4)):
-                    if k < L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 1:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 2:
-                        assert data[a + k] == data[b + k]
-                    else:
-                        assert k == L + 3
-                        assert data[a + k] == data[b + k]
-                return L + 4
-            assert data[a + L + 4] == data[b + L + 4]
-            if data[a + L + 5] != data[b + L + 5]:
-                assert all(data[a + k] == data[b + k] for k in range(L + 5)):
-                    if k < L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 1:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 2:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 3:
-                        assert data[a + k] == data[b + k]
-                    else:
-                        assert k == L + 4
-                        assert data[a + k] == data[b + k]
-                return L + 5
-            assert data[a + L + 5] == data[b + L + 5]
-            if data[a + L + 6] != data[b + L + 6]:
-                assert all(data[a + k] == data[b + k] for k in range(L + 6)):
-                    if k < L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 1:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 2:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 3:
-                        assert data[a + k] == data[b + k]
-                    elif k == L + 4:
-                        assert data[a + k] == data[b + k]
-                    else:
-                        assert k == L + 5
-                        assert data[a + k] == data[b + k]
-                return L + 6
-            assert data[a + L + 6] == data[b + L + 6]
-            assert all(data[a + k] == data[b + k] for k in range(L + 7)):
+            d = bits.trailingZeros64(x) // 8
+            proof:
+                matchPrefix(data, a, b, L, d)
+            assert 0 <= d and d <= 7
+            assert L + d <= maxL
+            assert all(data[a + k] == data[b + k] for k in range(L + d)):
                 if k < L:
                     assert data[a + k] == data[b + k]
-                elif k == L:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 1:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 2:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 3:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 4:
-                    assert data[a + k] == data[b + k]
-                elif k == L + 5:
-                    assert data[a + k] == data[b + k]
                 else:
-                    assert k == L + 6
-                    assert data[a + k] == data[b + k]
-            return L + 7
+                    assert k >= L and k < L + d
+                    assert data[a + L + (k - L)] == data[b + L + (k - L)]
+                    assert a + L + (k - L) == a + k
+                    assert b + L + (k - L) == b + k
+            return L + d
     while L + 4 <= maxL:
         invariant 4 <= L and L <= maxL
         invariant all(data[a + k] == data[b + k] for k in range(L))
         decreases maxL - L
-        if data[a + L] == data[b + L] and data[a + L + 1] == data[b + L + 1]
-                and data[a + L + 2] == data[b + L + 2] and data[a + L + 3] == data[b + L + 3]:
+        if data[a + L] == data[b + L]
+                and data[a + L + 1] == data[b + L + 1]
+                and data[a + L + 2] == data[b + L + 2]
+                and data[a + L + 3] == data[b + L + 3]:
             assert all(data[a + k] == data[b + k] for k in range(L + 4)):
                 if k < L:
                     assert data[a + k] == data[b + k]
@@ -556,6 +318,209 @@ fn matchLen4(data: Bytes, a: int, b: int, maxL: int) -> int:
         assert all(data[a + k] == data[b + k] for k in range(L))
     return L
 
+proof differZero(a: int, b: int):
+    require 0 <= a and 0 <= b and (a ^ b) == 0
+    ensure a == b
+    decreases a + b
+    if a == 0 and b == 0:
+        pass
+    else:
+        x = a ^ b
+        assert x == 2 * (a // 2 ^ b // 2) + (1 if a % 2 != b % 2 else 0)
+        if a % 2 != b % 2:
+            assert x >= 1
+            assert false
+        differZero(a // 2, b // 2)
+        assert a == 2 * (a // 2) + a % 2 and b == 2 * (b // 2) + b % 2
+
+proof matchEight(data: Bytes, a: int, b: int, L: int):
+    require 0 <= a and a <= b and L >= 0 and b + L + 8 <= len(data)
+    require all(0 <= x < 256 for x in data)
+    require all(data[a + k] == data[b + k] for k in range(L))
+    require binary.little64(data, a + L) == binary.little64(data, b + L)
+    ensure all(data[a + k] == data[b + k] for k in range(L + 8))
+    bytesEqualFromLittle(data, data, a + L, b + L, 8)
+    assert all(data[a + L + k] == data[b + L + k] for k in range(8))
+    assert all(data[a + k] == data[b + k] for k in range(L + 8)):
+        if k < L:
+            assert data[a + k] == data[b + k]
+        else:
+            assert k >= L and k < L + 8
+            assert data[a + L + (k - L)] == data[b + L + (k - L)]
+            assert a + L + (k - L) == a + k
+            assert b + L + (k - L) == b + k
+
+proof bytesEqualFromLittle(s: Bytes, t: Bytes, at: int, bt: int, n: int):
+    require 0 <= at and 0 <= bt and 0 <= n and at + n <= len(s) and bt + n <= len(t)
+    require binary.little(s, at, n) == binary.little(t, bt, n)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in t)
+    ensure all(s[at + k] == t[bt + k] for k in range(n))
+    a1 = s[at:at + n]
+    b1 = t[bt:bt + n]
+    littleSlice(s, at, n)
+    littleSlice(t, bt, n)
+    binary.goesBack(a1)
+    binary.goesBack(b1)
+    assert binary.asLittle(binary.little(s, at, n), n) == a1
+    assert binary.asLittle(binary.little(t, bt, n), n) == b1
+    assert a1 == b1
+    assert all(s[at + k] == t[bt + k] for k in range(n)):
+        sliceAt(s, at, n, k)
+        sliceAt(t, bt, n, k)
+        assert a1[k] == b1[k]
+
+proof littleSlice(s: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s)
+    ensure binary.little(s, at, n) == binary.little(s[at:at + n], 0, n)
+    decreases n
+    if n <= 0:
+        assert binary.little(s, at, 0) == 0
+        assert binary.little(s[at:at + n], 0, 0) == 0
+    else:
+        binary.littleFront(s, at, n)
+        binary.littleFront(s[at:at + n], 0, n)
+        littleSlice(s, at + 1, n - 1)
+        littleSlice(s[at:at + n], 1, n - 1)
+        assert s[at:at + n][0] == s[at]
+        assert s[at:at + n][1:] == s[at + 1:at + n]
+        assert binary.little(s[at:at + n], 1, n - 1) == binary.little(s[at + 1:at + n], 0, n - 1)
+        assert binary.little(s, at + 1, n - 1) == binary.little(s[at + 1:at + n], 0, n - 1)
+
+proof sliceAt(s: Bytes, at: int, n: int, i: int):
+    require 0 <= at and 0 <= i and i < n and at + n <= len(s)
+    ensure s[at:at + n][i] == s[at + i]
+    pass
+
+proof matchPrefix(data: Bytes, a: int, b: int, L: int, d: int):
+    require 0 <= a and a <= b and L >= 0 and d >= 0 and d <= 8 and b + L + 8 <= len(data)
+    require all(0 <= x < 256 for x in data)
+    require binary.little64(data, a + L) ^ binary.little64(data, b + L) != 0
+    require d
+        == bits.trailingZeros64(binary.little64(data, a + L) ^ binary.little64(data, b + L)) // 8
+    ensure 0 <= d and d <= 7
+    ensure all(data[a + L + k] == data[b + L + k] for k in range(d))
+    la = binary.little64(data, a + L)
+    lb = binary.little64(data, b + L)
+    binary.fits(data, a + L, 8)
+    binary.fits(data, b + L, 8)
+    x = la ^ lb
+    assert 0 <= la and la < 0x10000000000000000
+    assert 0 <= lb and lb < 0x10000000000000000
+    bits.differFits(la, lb)
+    assert 0 <= x and x < 0x10000000000000000
+    assert x > 0
+    assert bits.trailingZeros64(x) == bits.zerosAfter(x, 64)
+    zerosLt(x, 64)
+    assert bits.zerosAfter(x, 64) < 64
+    assert 8 * d <= bits.zerosAfter(x, 64)
+    zerosAt(x, 8 * d, 64)
+    assert x % bits.two(8 * d) == 0
+    differLow(la, lb, 8 * d)
+    littleSplit(data, a + L, d, 8 - d)
+    littleSplit(data, b + L, d, 8 - d)
+    binary.fits(data, a + L, d)
+    binary.fits(data, b + L, d)
+    binary.fits(data, a + L, 8)
+    binary.fits(data, b + L, 8)
+    assert la % bits.two(8 * d) == binary.little(data, a + L, d):
+        assert binary.little(data, a + L, 8)
+            == binary.little(data, a + L, d)
+                + bits.two(8 * d) * binary.little(data, a + L + d, 8 - d)
+        assert binary.little(data, a + L, d) < bits.two(8 * d)
+        bits.divided(
+            la,
+            bits.two(8 * d),
+            binary.little(data, a + L + d, 8 - d),
+            binary.little(data, a + L, d)
+        )
+        assert binary.little(data, a + L, 8) == la
+    assert lb % bits.two(8 * d) == binary.little(data, b + L, d):
+        assert binary.little(data, b + L, 8)
+            == binary.little(data, b + L, d)
+                + bits.two(8 * d) * binary.little(data, b + L + d, 8 - d)
+        assert binary.little(data, b + L, d) < bits.two(8 * d)
+        bits.divided(
+            lb,
+            bits.two(8 * d),
+            binary.little(data, b + L + d, 8 - d),
+            binary.little(data, b + L, d)
+        )
+        assert binary.little(data, b + L, 8) == lb
+    assert binary.little(data, a + L, d) == binary.little(data, b + L, d)
+    bytesEqualFromLittle(data, data, a + L, b + L, d)
+
+proof zerosLt(x: int, m: int):
+    require 0 < x and x < bits.two(m)
+    ensure bits.zerosAfter(x, m) < m
+    if bits.zerosAfter(x, m) >= m:
+        zerosAt(x, m, m)
+        assert x % bits.two(m) == 0
+        bits.divided(x, bits.two(m), 0, x)
+        assert x == 0
+        assert false
+
+proof zerosAt(x: int, k: int, m: int):
+    require 0 <= k and k <= m and x >= 0 and bits.zerosAfter(x, m) >= k
+    ensure x % bits.two(k) == 0
+    decreases k
+    if k > 0:
+        if x % 2 == 1:
+            assert bits.zerosAfter(x, m) == 0
+            assert false
+        assert x % 2 == 0
+        assert bits.zerosAfter(x // 2, m - 1) >= k - 1:
+            assert bits.zerosAfter(x, m) == bits.zerosAfter(x // 2, m - 1) + 1
+        zerosAt(x // 2, k - 1, m - 1)
+        h = bits.two(k - 1)
+        q = (x // 2) // h
+        assert x == bits.two(k) * q + 0:
+            bits.twoAdds(1, k - 1)
+            assert x == 2 * (x // 2)
+            assert x // 2 == h * q + (x // 2) % h
+            assert (x // 2) % h == 0
+        bits.divided(x, bits.two(k), q, 0)
+
+proof differLow(a: int, b: int, n: int):
+    require 0 <= a and 0 <= b and 0 <= n
+    require (a ^ b) % bits.two(n) == 0
+    ensure a % bits.two(n) == b % bits.two(n)
+    decreases n
+    if n == 0:
+        assert bits.two(0) == 1
+    else:
+        x = a ^ b
+        assert x == 2 * (a // 2 ^ b // 2) + (1 if a % 2 != b % 2 else 0)
+        modHalf(x, n)
+        assert x % 2 == 0
+        if a % 2 != b % 2:
+            assert x == 2 * (a // 2 ^ b // 2) + 1
+            bits.divided(x, 2, a // 2 ^ b // 2, 1)
+            assert x % 2 == 1
+            assert false
+        assert (x // 2) % bits.two(n - 1) == 0
+        differLow(a // 2, b // 2, n - 1)
+        modHalf(a, n)
+        modHalf(b, n)
+        assert a % bits.two(n) == 2 * ((a // 2) % bits.two(n - 1)) + a % 2
+        assert b % bits.two(n) == 2 * ((b // 2) % bits.two(n - 1)) + b % 2
+
+proof littleSplit(s: Bytes, at: int, n: int, m: int):
+    require 0 <= at and 0 <= n and 0 <= m and at + n + m <= len(s)
+    ensure binary.little(s, at, n + m)
+        == binary.little(s, at, n) + bits.two(8 * n) * binary.little(s, at + n, m)
+    decreases n
+    if n == 0:
+        assert binary.little(s, at, 0) == 0
+        assert bits.two(0) == 1
+        assert binary.little(s, at, m) == 0 + 1 * binary.little(s, at, m)
+    else:
+        binary.littleFront(s, at, n + m)
+        binary.littleFront(s, at, n)
+        littleSplit(s, at + 1, n - 1, m)
+        bits.twoAdds(8, 8 * (n - 1))
+        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
+        assert binary.little(s, at, n + m) == s[at] + 256 * binary.little(s, at + 1, n + m - 1)
+        assert binary.little(s, at, n) == s[at] + 256 * binary.little(s, at + 1, n - 1)
 
 fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Match:
     require 0 <= pos and pos + maxL <= len(data)
@@ -563,7 +528,8 @@ fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Ma
     require len(prev) == 32768
     ensure 0 <= result.length and result.length <= maxL
     ensure result.length == 0 or (1 <= result.dist and result.dist <= 32768 and result.dist <= pos)
-    ensure result.length == 0 or all(data[pos - result.dist + k] == data[pos + k] for k in range(result.length))
+    ensure result.length == 0
+        or all(data[pos - result.dist + k] == data[pos + k] for k in range(result.length))
     mut best = 0
     mut dist = 0
     mut stored = cand
@@ -581,9 +547,18 @@ fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Ma
         c = pos - d
         assert 0 <= c and c < pos
         assert c + maxL <= len(data)
-        if data[c] == data[pos] and data[c + 1] == data[pos + 1]
-                and data[c + 2] == data[pos + 2] and data[c + 3] == data[pos + 3]:
-            if best < maxL - 1 and (best < 4 or (data[c + best] == data[pos + best] and data[c + best + 1] == data[pos + best + 1])):
+        if data[c] == data[pos]
+                and data[c + 1] == data[pos + 1]
+                and data[c + 2] == data[pos + 2]
+                and data[c + 3] == data[pos + 3]:
+            if best < maxL - 1
+                    and (
+                        best < 4
+                            or (
+                                data[c + best] == data[pos + best]
+                                    and data[c + best + 1] == data[pos + best + 1]
+                            )
+                    ):
                 assert all(data[c + k] == data[pos + k] for k in range(4)):
                     if k == 0:
                         assert data[c + k] == data[pos + k]
@@ -609,38 +584,212 @@ fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Ma
         tries += 1
     return Match(best, dist)
 
-fn chooseMatch(data: Bytes, pos: int, lastDist: int, stored: u32, maxL: int, prev: List[u32]) -> Match:
-    require 0 <= pos and pos + maxL <= len(data)
-    require 4 <= maxL and maxL <= 258
-    require len(prev) == 32768
-    require 0 <= lastDist and lastDist <= 32768
-    ensure 0 <= result.length and result.length <= maxL
-    ensure result.length == 0 or (1 <= result.dist and result.dist <= 32768 and result.dist <= pos)
-    ensure result.length == 0 or all(data[pos - result.dist + k] == data[pos + k] for k in range(result.length))
-    if lastDist > 0 and pos >= lastDist and pos - lastDist + 4 <= len(data):
-        rc = pos - lastDist
-        if data[rc] == data[pos] and data[rc + 1] == data[pos + 1]
-                and data[rc + 2] == data[pos + 2] and data[rc + 3] == data[pos + 3]:
-            assert all(data[rc + k] == data[pos + k] for k in range(4)):
-                if k == 0:
-                    assert data[rc + k] == data[pos + k]
-                elif k == 1:
-                    assert data[rc + k] == data[pos + k]
-                elif k == 2:
-                    assert data[rc + k] == data[pos + k]
-                else:
-                    assert k == 3
-                    assert data[rc + k] == data[pos + k]
-            rl = matchLen4(data, rc, pos, maxL)
-            if rl >= 12 or rl == maxL:
-                assert 1 <= lastDist and lastDist <= pos and lastDist <= 32768
-                assert all(data[pos - lastDist + k] == data[pos + k] for k in range(rl)):
-                    assert pos - lastDist == rc
-                    assert rc + k == pos - lastDist + k
-                    assert all(data[rc + k] == data[pos + k] for k in range(rl))
-                return Match(rl, lastDist)
-    return findMatch(data, pos, stored, maxL, prev)
+fn copyOf(n: int, distance: int) -> Token:
+    symbol = lengthSymbol(n)
+    far = distanceSymbol(distance)
+    return Copy(
+        n,
+        distance,
+        symbol,
+        n - lengthBase(symbol),
+        lengthMore(symbol),
+        far,
+        distance - distanceBase(far),
+        distanceMore(far)
+    )
 
+fn lengthSymbol(n: int) -> int:
+    k = n - 3
+    if n == 258:
+        return 285
+    if k < 8:
+        return 257 + k
+    e = bits.length(k) - 3
+    return 257 + 4 * e + k // bits.two(e)
+
+fn distanceSymbol(distance: int) -> int:
+    k = distance - 1
+    if k < 4:
+        return k
+    e = bits.length(k) - 2
+    return 2 * e + k // bits.two(e)
+
+proof copyOfOk(n: int, distance: int):
+    require 3 <= n <= 258 and 1 <= distance <= 32768
+    ensure tokenOk(copyOf(n, distance))
+    lengthSymbolOk(n)
+    distanceSymbolOk(distance)
+    assert tokenOk(copyOf(n, distance))
+
+proof lengthSymbolOk(n: int):
+    require 3 <= n <= 258
+    ensure 257 <= lengthSymbol(n) and lengthSymbol(n) <= 285
+    ensure lengthBase(lengthSymbol(n)) <= n
+    ensure n < lengthBase(lengthSymbol(n)) + bits.two(lengthMore(lengthSymbol(n)))
+    ensure 0 <= n - lengthBase(lengthSymbol(n))
+    ensure n - lengthBase(lengthSymbol(n)) < bits.two(lengthMore(lengthSymbol(n)))
+    k = n - 3
+    if n == 258:
+        assert lengthSymbol(n) == 285
+        assert lengthBase(285) == 258 and lengthMore(285) == 0
+        assert bits.two(0) == 1
+    elif k < 8:
+        assert lengthSymbol(n) == 257 + k
+        assert lengthBase(257 + k) == k + 3 and lengthMore(257 + k) == 0
+        assert bits.two(0) == 1
+    else:
+        lengthBound(k)
+        assert bits.length(k) <= 8:
+            if bits.length(k) > 8:
+                bits.twoGrows(9, bits.length(k))
+                assert bits.two(9) == 512
+                assert k < 512
+        assert bits.length(k) >= 4:
+            if bits.length(k) < 4:
+                bits.twoGrows(bits.length(k), 3)
+                assert bits.two(3) == 8
+                assert k < 8
+        e = bits.length(k) - 3
+        assert 1 <= e and e <= 5
+        d = bits.two(e)
+        q = k // d
+        r = k % d
+        bits.divided(k, d, q, r)
+        assert k == d * q + r and 0 <= r and r < d
+        bits.twoAdds(e, 2)
+        bits.twoAdds(e, 3)
+        assert bits.two(e + 2) == d * 4
+        assert bits.two(e + 3) == d * 8
+        assert 4 <= q and q <= 7
+        assert lengthSymbol(n) == 257 + 4 * e + q
+        tailSymbolOk(k, e, q, r, lengthSymbol(n))
+
+proof lengthBound(x: int):
+    require x > 0
+    ensure bits.two(bits.length(x) - 1) <= x and x < bits.two(bits.length(x))
+    decreases x
+    if x > 1:
+        lengthBound(x // 2)
+        bits.twoAdds(1, bits.length(x // 2) - 1)
+    else:
+        assert x == 1
+
+proof tailSymbolOk(k: int, e: int, q: int, r: int, symbol: int):
+    require 8 <= k
+    require 1 <= e and e <= 5
+    require e == bits.length(k) - 3
+    require k == bits.two(e) * q + r and 0 <= r and r < bits.two(e)
+    require 4 <= q and q <= 7
+    require symbol == 257 + 4 * e + q
+    ensure 257 <= symbol and symbol <= 285
+    ensure lengthMore(symbol) == e
+    ensure lengthBase(symbol) == 3 + q * bits.two(e)
+    ensure lengthBase(symbol) <= k + 3
+    ensure k + 3 < lengthBase(symbol) + bits.two(e)
+    j = symbol - 257
+    assert j == 4 * e + q
+    assert j >= 8 and j <= 27
+    bits.divided(j, 4, e + 1, q - 4)
+    assert j // 4 == e + 1 and j % 4 == q - 4
+    assert lengthMore(symbol) == e
+    assert lengthBase(symbol) == 3 + (4 + (q - 4)) * bits.two(e)
+    assert 4 + (q - 4) == q
+    assert lengthBase(symbol) == 3 + q * bits.two(e)
+    assert 0 <= r and r < bits.two(e)
+    assert k == bits.two(e) * q + r
+    assert lengthBase(symbol) <= k + 3
+    assert k + 3 < lengthBase(symbol) + bits.two(e)
+
+proof distanceSymbolOk(distance: int):
+    require 1 <= distance <= 32768
+    ensure 0 <= distanceSymbol(distance) and distanceSymbol(distance) <= 29
+    ensure distanceBase(distanceSymbol(distance)) <= distance
+    ensure distance
+        < distanceBase(distanceSymbol(distance)) + bits.two(distanceMore(distanceSymbol(distance)))
+    ensure 0 <= distance - distanceBase(distanceSymbol(distance))
+    ensure distance - distanceBase(distanceSymbol(distance))
+        < bits.two(distanceMore(distanceSymbol(distance)))
+    k = distance - 1
+    if k < 4:
+        assert distanceSymbol(distance) == k
+        assert distanceBase(k) == k + 1 and distanceMore(k) == 0
+        assert bits.two(0) == 1
+    else:
+        lengthBound(k)
+        assert bits.length(k) <= 15:
+            if bits.length(k) > 15:
+                bits.twoGrows(16, bits.length(k))
+                assert bits.two(16) == 65536
+                assert k < 65536
+        e = bits.length(k) - 2
+        assert 1 <= e and e <= 13
+        d = bits.two(e)
+        q = k // d
+        r = k % d
+        bits.divided(k, d, q, r)
+        assert k == d * q + r and 0 <= r and r < d
+        bits.twoAdds(e, 1)
+        bits.twoAdds(e, 2)
+        assert bits.two(e + 1) == d * 2
+        assert bits.two(e + 2) == d * 4
+        assert 2 <= q and q <= 3
+        assert distanceSymbol(distance) == 2 * e + q
+        farSymbolOk(distance, e, q, r, distanceSymbol(distance))
+
+proof farSymbolOk(distance: int, e: int, q: int, r: int, far: int):
+    require 4 <= distance - 1
+    require 1 <= e and e <= 13
+    require distance - 1 == bits.two(e) * q + r and 0 <= r and r < bits.two(e)
+    require 2 <= q and q <= 3
+    require far == 2 * e + q
+    ensure 0 <= far and far <= 29
+    ensure distanceMore(far) == e
+    ensure distanceBase(far) == 1 + q * bits.two(e)
+    ensure distanceBase(far) <= distance
+    ensure distance < distanceBase(far) + bits.two(e)
+    assert far == 2 * (e + 1) + (q - 2)
+    bits.divided(far, 2, e + 1, q - 2)
+    assert far // 2 == e + 1 and far % 2 == q - 2
+    assert 0 <= q - 2 and q - 2 < 2
+    bits.divided(q, 2, 1, q - 2)
+    assert q % 2 == q - 2
+    assert far >= 4
+    assert distanceMore(far) == e
+    assert far // 2 - 1 == e
+    assert distanceBase(far) == 1 + (2 + (q - 2)) * bits.two(e)
+    assert 2 + (q - 2) == q
+    assert distanceBase(far) == 1 + q * bits.two(e)
+    assert distance - 1 == bits.two(e) * q + r
+    assert distance == 1 + q * bits.two(e) + r
+    assert distanceBase(far) <= distance
+    assert distance < distanceBase(far) + bits.two(e)
+
+proof packedCopyOk(n: int, dist: int):
+    require 4 <= n and n <= 258 and 1 <= dist and dist <= 32768
+    ensure isPacked(0x800000 + (n - 3) * 0x8000 + (dist - 1))
+    assert 1 <= n - 3 and n - 3 <= 255
+    assert 0 <= dist - 1 and dist - 1 <= 32767
+    assert 0x800000 <= 0x800000 + (n - 3) * 0x8000 + (dist - 1)
+    assert 0x800000 + (n - 3) * 0x8000 + (dist - 1) < 0x1000000
+
+proof unpackedCopy(n: int, dist: int):
+    require 4 <= n and n <= 258 and 1 <= dist and dist <= 32768
+    ensure unpacked(0x800000 + (n - 3) * 0x8000 + (dist - 1)) == copyOf(n, dist)
+    val = 0x800000 + (n - 3) * 0x8000 + (dist - 1)
+    assert 256 <= val
+    assert val - 0x800000 == (n - 3) * 0x8000 + (dist - 1)
+    assert 0 <= dist - 1 and dist - 1 < 0x8000
+    bits.divided(val - 0x800000, 0x8000, n - 3, dist - 1)
+    assert (val - 0x800000) // 0x8000 == n - 3
+    assert val == 0x8000 * (0x100 + (n - 3)) + (dist - 1)
+    bits.divided(val, 0x8000, 0x100 + (n - 3), dist - 1)
+    assert val % 0x8000 == dist - 1
+    assert (val - 0x800000) // 0x8000 + 3 == n
+    assert val % 0x8000 + 1 == dist
+    assert unpacked(val) == copyOf(n, dist)
+
+fn unpacked(p: int) -> Token:
+    return Lit(p) if p < 256 else copyOf((p - 0x800000) // 0x8000 + 3, p % 0x8000 + 1)
 
 proof tokensOfAppend(packed: List[u32], p: u32):
     ensure tokensOf(packed + [p]) == tokensOf(packed) + [unpacked(p)]
@@ -684,27 +833,3 @@ proof unpackedLit(b: int):
     require 0 <= b and b < 256
     ensure unpacked(b) == Lit(b)
     pass
-
-proof packedCopyOk(n: int, dist: int):
-    require 4 <= n and n <= 258 and 1 <= dist and dist <= 32768
-    ensure isPacked(0x800000 + (n - 3) * 0x8000 + (dist - 1))
-    assert 1 <= n - 3 and n - 3 <= 255
-    assert 0 <= dist - 1 and dist - 1 <= 32767
-    assert 0x800000 <= 0x800000 + (n - 3) * 0x8000 + (dist - 1)
-    assert 0x800000 + (n - 3) * 0x8000 + (dist - 1) < 0x1000000
-
-proof unpackedCopy(n: int, dist: int):
-    require 4 <= n and n <= 258 and 1 <= dist and dist <= 32768
-    ensure unpacked(0x800000 + (n - 3) * 0x8000 + (dist - 1)) == copyOf(n, dist)
-    val = 0x800000 + (n - 3) * 0x8000 + (dist - 1)
-    assert 256 <= val
-    assert val - 0x800000 == (n - 3) * 0x8000 + (dist - 1)
-    assert 0 <= dist - 1 and dist - 1 < 0x8000
-    bits.divided(val - 0x800000, 0x8000, n - 3, dist - 1)
-    assert (val - 0x800000) // 0x8000 == n - 3
-    assert val == 0x8000 * (0x100 + (n - 3)) + (dist - 1)
-    bits.divided(val, 0x8000, 0x100 + (n - 3), dist - 1)
-    assert val % 0x8000 == dist - 1
-    assert (val - 0x800000) // 0x8000 + 3 == n
-    assert val % 0x8000 + 1 == dist
-    assert unpacked(val) == copyOf(n, dist)

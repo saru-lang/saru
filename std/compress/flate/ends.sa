@@ -1,18 +1,185 @@
 # Reading the same prefix gives the same answer when more bytes follow it.
 
-proof bitMore(s: Bytes, more: Bytes, at: int):
-    require 0 <= at and at < 8 * len(s)
-    ensure bit(s + more, at) == bit(s, at)
-    assert at // 8 < len(s)
-    assert (s + more)[at // 8] == s[at // 8]
+proof staysWithin(s: Bytes, most: int):
+    if read(s, most) is Ok:
+        assert blocks(s, 0, "", most) is Ok
+        blocksBound(s, 0, "", most)
+        blocksLen(s, 0, "", most)
+        assert 0 < read(s, most).value.used
+        assert read(s, most).value.used <= len(s)
+        assert len(read(s, most).value.data) <= most
+    else:
+        assert read(s, most) is Err
 
-proof bitsMore(s: Bytes, more: Bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and at + n <= 8 * len(s)
-    ensure bits(s + more, at, n) == bits(s, at, n)
-    decreases n
-    if n > 0:
-        bitsMore(s, more, at + 1, n - 1)
-        bitMore(s, more, at)
+proof blocksBound(s: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and at <= 8 * len(s)
+    require blocks(s, at, out, most) is Ok
+    ensure 0 < blocks(s, at, out, most).value.used
+    ensure blocks(s, at, out, most).value.used <= len(s)
+    decreases 8 * len(s) - at
+    if at + 3 > 8 * len(s):
+        assert blocks(s, at, out, most) == Err(Cut)
+        assert false
+    assert at + 3 <= 8 * len(s)
+    match block(s, at, out, most):
+        case Err(why):
+            assert blocks(s, at, out, most) == Err(why)
+            assert false
+        case Ok(step):
+            blockBound(s, at, out, most)
+            assert step.next > at and step.next <= 8 * len(s)
+            if bit(s, at) == 1:
+                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                assert 0 < (step.next + 7) // 8
+                assert (step.next + 7) // 8 <= len(s)
+            else:
+                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
+                assert blocks(s, step.next, step.out, most) is Ok
+                blocksBound(s, step.next, step.out, most)
+                assert blocks(s, at, out, most).value.used
+                    == blocks(s, step.next, step.out, most).value.used
+
+proof blockBound(s: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and at + 3 <= 8 * len(s)
+    require block(s, at, out, most) is Ok
+    ensure block(s, at, out, most).value.next > at
+    ensure block(s, at, out, most).value.next <= 8 * len(s)
+    kind = bits(s, at + 1, 2)
+    if kind == 0:
+        assert block(s, at, out, most) == plain(s, at + 3, out, most)
+        assert plain(s, at + 3, out, most) is Ok
+        plainBound(s, at + 3, out, most)
+        assert block(s, at, out, most).value.next == plain(s, at + 3, out, most).value.next
+        assert at < block(s, at, out, most).value.next
+    elif kind == 1:
+        assert block(s, at, out, most)
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most) is Ok
+        symbolsBound(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert block(s, at, out, most).value.next
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.next
+        assert at < block(s, at, out, most).value.next
+    elif kind == 2:
+        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
+        assert ownCodes(s, at + 3, out, most) is Ok
+        ownCodesBound(s, at + 3, out, most)
+        assert block(s, at, out, most).value.next == ownCodes(s, at + 3, out, most).value.next
+        assert at < block(s, at, out, most).value.next
+    else:
+        assert block(s, at, out, most) == Err(Bad)
+        assert false
+
+proof plainBound(s: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at
+    require plain(s, at, out, most) is Ok
+    ensure plain(s, at, out, most).value.next > at
+    ensure plain(s, at, out, most).value.next <= 8 * len(s)
+    start = (at + 7) // 8
+    if start + 4 > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    assert 0 <= start and start + 4 <= len(s)
+    n = s[start] + 256 * s[start + 1]
+    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
+        assert plain(s, at, out, most) == Err(Bad)
+        assert false
+    assert 0 <= n
+    if start + 4 + n > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    if len(out) + n > most:
+        assert plain(s, at, out, most) == Err(TooLong)
+        assert false
+    assert plain(s, at, out, most)
+        == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
+    assert plain(s, at, out, most).value.next == 8 * (start + 4 + n)
+    assert 8 * start >= at
+    assert 8 * (start + 4 + n) <= 8 * len(s)
+    assert at < 8 * (start + 4 + n)
+
+proof symbolsBound(
+    s: Bytes, at: int, lengths: List[int], distances: List[int], out: Bytes, most: int
+):
+    require 0 <= at and at <= 8 * len(s)
+    require symbols(s, at, lengths, distances, out, most) is Ok
+    ensure symbols(s, at, lengths, distances, out, most).value.next > at
+    ensure symbols(s, at, lengths, distances, out, most).value.next <= 8 * len(s)
+    decreases 8 * len(s) - at
+    match symbol(lengths, s, at):
+        case Err(why):
+            assert symbols(s, at, lengths, distances, out, most) == Err(why)
+            assert false
+        case Ok(found):
+            symbolNext(lengths, s, at)
+            if found.next <= at or found.symbol == 256:
+                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
+            elif found.symbol < 256:
+                if len(out) >= most:
+                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                    assert false
+                assert symbols(s, at, lengths, distances, out, most)
+                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most) is Ok
+                symbolsBound(s, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s, at, lengths, distances, out, most).value.next
+                    == symbols(
+                        s, found.next, lengths, distances, out + [found.symbol], most
+                    ).value.next
+            elif found.symbol > 285:
+                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert false
+            else:
+                assert 257 <= found.symbol and found.symbol <= 285
+                assert lengthMore(found.symbol) >= 0
+                after = found.next + lengthMore(found.symbol)
+                if after > 8 * len(s):
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert false
+                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
+                match symbol(distances, s, after):
+                    case Err(why):
+                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
+                        assert false
+                    case Ok(far):
+                        symbolNext(distances, s, after)
+                        if far.symbol > 29:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert distanceMore(far.symbol) >= 0
+                        end = far.next + distanceMore(far.symbol)
+                        if end > 8 * len(s):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert false
+                        distance = distanceBase(far.symbol)
+                            + bits(s, far.next, distanceMore(far.symbol))
+                        if distance > len(out):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        if len(out) + n > most:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                            assert false
+                        if end <= at:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert symbols(s, at, lengths, distances, out, most)
+                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+                        assert symbols(
+                            s, end, lengths, distances, copied(out, distance, n), most
+                        ) is Ok
+                        symbolsBound(s, end, lengths, distances, copied(out, distance, n), most)
+                        assert symbols(s, at, lengths, distances, out, most).value.next
+                            == symbols(
+                                s, end, lengths, distances, copied(out, distance, n), most
+                            ).value.next
+
+proof symbolNext(sizes: List[int], s: Bytes, at: int):
+    require 0 <= at
+    require symbol(sizes, s, at) is Ok
+    ensure at < 8 * len(s)
+    ensure symbol(sizes, s, at).value.next > at
+    ensure symbol(sizes, s, at).value.next <= 8 * len(s)
+    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
+    symbolFromNext(sizes, s, at, 1, 0, 0)
 
 proof symbolFromNext(sizes: List[int], s: Bytes, at: int, size: int, number: int, first: int):
     require 0 <= at and 1 <= size and size <= longest
@@ -39,465 +206,6 @@ proof symbolFromNext(sizes: List[int], s: Bytes, at: int, size: int, number: int
         symbolFromNext(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
         assert symbolFrom(sizes, s, at, size, number, first).value.next
             == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)).value.next
-
-proof symbolNext(sizes: List[int], s: Bytes, at: int):
-    require 0 <= at
-    require symbol(sizes, s, at) is Ok
-    ensure at < 8 * len(s)
-    ensure symbol(sizes, s, at).value.next > at
-    ensure symbol(sizes, s, at).value.next <= 8 * len(s)
-    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
-    symbolFromNext(sizes, s, at, 1, 0, 0)
-
-proof symbolFromMore(sizes: List[int], s: Bytes, more: Bytes, at: int, size: int, number: int, first: int):
-    require 0 <= at and 1 <= size and size <= longest
-    require symbolFrom(sizes, s, at, size, number, first) is Ok
-    require symbolFrom(sizes, s, at, size, number, first).value.next <= 8 * len(s)
-    ensure symbolFrom(sizes, s + more, at, size, number, first)
-        == symbolFrom(sizes, s, at, size, number, first)
-    decreases longest + 1 - size
-    symbolFromNext(sizes, s, at, size, number, first)
-    now = number + bit(s, at)
-    here = howMany(sizes, size)
-    bitMore(s, more, at)
-    if now - first < here:
-        assert symbolFrom(sizes, s, at, size, number, first)
-            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
-        assert symbolFrom(sizes, s + more, at, size, number, first)
-            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
-    else:
-        assert symbolFrom(sizes, s, at, size, number, first)
-            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
-        assert symbolFrom(sizes, s + more, at, size, number, first)
-            == symbolFrom(sizes, s + more, at + 1, size + 1, 2 * now, 2 * (first + here))
-        if size == longest:
-            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Bad)
-            assert false
-        assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) is Ok
-        assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)).value.next <= 8 * len(s)
-        symbolFromMore(sizes, s, more, at + 1, size + 1, 2 * now, 2 * (first + here))
-        assert symbolFrom(sizes, s + more, at + 1, size + 1, 2 * now, 2 * (first + here))
-            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
-        assert symbolFrom(sizes, s, at, size, number, first).value.next
-            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)).value.next
-
-proof symbolMore(sizes: List[int], s: Bytes, more: Bytes, at: int):
-    require 0 <= at
-    require symbol(sizes, s, at) is Ok
-    require symbol(sizes, s, at).value.next <= 8 * len(s)
-    ensure symbol(sizes, s + more, at) == symbol(sizes, s, at)
-    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
-    assert symbol(sizes, s + more, at) == symbolFrom(sizes, s + more, at, 1, 0, 0)
-    symbolFromMore(sizes, s, more, at, 1, 0, 0)
-
-proof thirdMore(s: Bytes, more: Bytes, at: int, k: int):
-    require 0 <= at and 0 <= k and at + 3 * k <= 8 * len(s)
-    ensure third(s + more, at, k) == third(s, at, k)
-    decreases k
-    if k > 0:
-        thirdMore(s, more, at, k - 1)
-        bitsMore(s, more, at + 3 * (k - 1), 3)
-
-proof symbolsBound(s: Bytes, at: int, lengths: List[int], distances: List[int], out: Bytes, most: int):
-    require 0 <= at and at <= 8 * len(s)
-    require symbols(s, at, lengths, distances, out, most) is Ok
-    ensure symbols(s, at, lengths, distances, out, most).value.next > at
-    ensure symbols(s, at, lengths, distances, out, most).value.next <= 8 * len(s)
-    decreases 8 * len(s) - at
-    match symbol(lengths, s, at):
-        case Err(why):
-            assert symbols(s, at, lengths, distances, out, most) == Err(why)
-            assert false
-        case Ok(found):
-            symbolNext(lengths, s, at)
-            if found.next <= at or found.symbol == 256:
-                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
-            elif found.symbol < 256:
-                if len(out) >= most:
-                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
-                    assert false
-                assert symbols(s, at, lengths, distances, out, most)
-                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most) is Ok
-                symbolsBound(s, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s, at, lengths, distances, out, most).value.next
-                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most).value.next
-            elif found.symbol > 285:
-                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                assert false
-            else:
-                assert 257 <= found.symbol and found.symbol <= 285
-                assert lengthMore(found.symbol) >= 0
-                after = found.next + lengthMore(found.symbol)
-                if after > 8 * len(s):
-                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
-                    assert false
-                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
-                match symbol(distances, s, after):
-                    case Err(why):
-                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
-                        assert false
-                    case Ok(far):
-                        symbolNext(distances, s, after)
-                        if far.symbol > 29:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        assert distanceMore(far.symbol) >= 0
-                        end = far.next + distanceMore(far.symbol)
-                        if end > 8 * len(s):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
-                            assert false
-                        distance = distanceBase(far.symbol) + bits(s, far.next, distanceMore(far.symbol))
-                        if distance > len(out):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        if len(out) + n > most:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
-                            assert false
-                        if end <= at:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        assert symbols(s, at, lengths, distances, out, most)
-                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
-                        assert symbols(s, end, lengths, distances, copied(out, distance, n), most) is Ok
-                        symbolsBound(s, end, lengths, distances, copied(out, distance, n), most)
-                        assert symbols(s, at, lengths, distances, out, most).value.next
-                            == symbols(s, end, lengths, distances, copied(out, distance, n), most).value.next
-
-proof symbolsMore(s: Bytes, more: Bytes, at: int, lengths: List[int], distances: List[int], out: Bytes, most: int):
-    require 0 <= at and at <= 8 * len(s)
-    require symbols(s, at, lengths, distances, out, most) is Ok
-    require symbols(s, at, lengths, distances, out, most).value.next <= 8 * len(s)
-    ensure symbols(s + more, at, lengths, distances, out, most)
-        == symbols(s, at, lengths, distances, out, most)
-    decreases 8 * len(s) - at
-    match symbol(lengths, s, at):
-        case Err(why):
-            assert symbols(s, at, lengths, distances, out, most) == Err(why)
-            assert false
-        case Ok(found):
-            symbolNext(lengths, s, at)
-            symbolMore(lengths, s, more, at)
-            assert symbol(lengths, s + more, at) == Ok(found)
-            if found.next <= at or found.symbol == 256:
-                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
-                assert symbols(s + more, at, lengths, distances, out, most) == Ok(Step(out, found.next))
-            elif found.symbol < 256:
-                if len(out) >= most:
-                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
-                    assert false
-                assert symbols(s, at, lengths, distances, out, most)
-                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s + more, at, lengths, distances, out, most)
-                    == symbols(s + more, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most) is Ok
-                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most).value.next
-                    <= 8 * len(s)
-                symbolsMore(s, more, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s + more, found.next, lengths, distances, out + [found.symbol], most)
-                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
-            elif found.symbol > 285:
-                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                assert false
-            else:
-                assert 257 <= found.symbol and found.symbol <= 285
-                assert lengthMore(found.symbol) >= 0
-                after = found.next + lengthMore(found.symbol)
-                if after > 8 * len(s):
-                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
-                    assert false
-                bitsMore(s, more, found.next, lengthMore(found.symbol))
-                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
-                assert n == lengthBase(found.symbol) + bits(s + more, found.next, lengthMore(found.symbol))
-                match symbol(distances, s, after):
-                    case Err(why):
-                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
-                        assert false
-                    case Ok(far):
-                        symbolNext(distances, s, after)
-                        symbolMore(distances, s, more, after)
-                        assert symbol(distances, s + more, after) == Ok(far)
-                        if far.symbol > 29:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        assert distanceMore(far.symbol) >= 0
-                        end = far.next + distanceMore(far.symbol)
-                        if end > 8 * len(s):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
-                            assert false
-                        bitsMore(s, more, far.next, distanceMore(far.symbol))
-                        distance = distanceBase(far.symbol) + bits(s, far.next, distanceMore(far.symbol))
-                        assert distance == distanceBase(far.symbol) + bits(s + more, far.next, distanceMore(far.symbol))
-                        if distance > len(out):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        if len(out) + n > most:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
-                            assert false
-                        if end <= at:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        assert symbols(s, at, lengths, distances, out, most)
-                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
-                        assert symbols(s + more, at, lengths, distances, out, most)
-                            == symbols(s + more, end, lengths, distances, copied(out, distance, n), most)
-                        assert symbols(s, end, lengths, distances, copied(out, distance, n), most) is Ok
-                        assert symbols(s, end, lengths, distances, copied(out, distance, n), most).value.next
-                            <= 8 * len(s)
-                        symbolsMore(s, more, end, lengths, distances, copied(out, distance, n), most)
-                        assert symbols(s + more, end, lengths, distances, copied(out, distance, n), most)
-                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
-
-proof symbolsLen(s: Bytes, at: int, lengths: List[int], distances: List[int], out: Bytes, most: int):
-    require 0 <= at and at <= 8 * len(s) and len(out) <= most
-    require symbols(s, at, lengths, distances, out, most) is Ok
-    ensure len(symbols(s, at, lengths, distances, out, most).value.out) <= most
-    decreases 8 * len(s) - at
-    match symbol(lengths, s, at):
-        case Err(why):
-            assert symbols(s, at, lengths, distances, out, most) == Err(why)
-            assert false
-        case Ok(found):
-            symbolNext(lengths, s, at)
-            if found.next <= at or found.symbol == 256:
-                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
-            elif found.symbol < 256:
-                if len(out) >= most:
-                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
-                    assert false
-                assert symbols(s, at, lengths, distances, out, most)
-                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most) is Ok
-                assert len(out + [found.symbol]) <= most
-                symbolsLen(s, found.next, lengths, distances, out + [found.symbol], most)
-                assert symbols(s, at, lengths, distances, out, most).value.out
-                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most).value.out
-            elif found.symbol > 285:
-                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                assert false
-            else:
-                assert 257 <= found.symbol and found.symbol <= 285
-                assert lengthMore(found.symbol) >= 0
-                after = found.next + lengthMore(found.symbol)
-                if after > 8 * len(s):
-                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
-                    assert false
-                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
-                assert n >= 0
-                match symbol(distances, s, after):
-                    case Err(why):
-                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
-                        assert false
-                    case Ok(far):
-                        symbolNext(distances, s, after)
-                        if far.symbol > 29:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        assert distanceMore(far.symbol) >= 0
-                        end = far.next + distanceMore(far.symbol)
-                        if end > 8 * len(s):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
-                            assert false
-                        distance = distanceBase(far.symbol) + bits(s, far.next, distanceMore(far.symbol))
-                        if distance > len(out):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        if len(out) + n > most:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
-                            assert false
-                        if end <= at:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
-                            assert false
-                        assert symbols(s, at, lengths, distances, out, most)
-                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
-                        copiedLen(out, distance, n)
-                        assert len(copied(out, distance, n)) == len(out) + n
-                        assert symbols(s, end, lengths, distances, copied(out, distance, n), most) is Ok
-                        symbolsLen(s, end, lengths, distances, copied(out, distance, n), most)
-                        assert symbols(s, at, lengths, distances, out, most).value.out
-                            == symbols(s, end, lengths, distances, copied(out, distance, n), most).value.out
-
-proof sizesFromBound(s: Bytes, at: int, code: List[int], done: List[int], total: int):
-    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
-    require sizesFrom(s, at, code, done, total) is Ok
-    ensure sizesFrom(s, at, code, done, total).value.next >= at
-    ensure sizesFrom(s, at, code, done, total).value.next <= 8 * len(s)
-    decreases total - len(done)
-    if len(done) >= total:
-        assert len(done) == total
-        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
-    else:
-        match symbol(code, s, at):
-            case Err(why):
-                assert sizesFrom(s, at, code, done, total) == Err(why)
-                assert false
-            case Ok(found):
-                symbolNext(code, s, at)
-                if found.symbol < 16:
-                    assert sizesFrom(s, at, code, done, total)
-                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
-                    assert len(done + [found.symbol]) <= total
-                    assert sizesFrom(s, found.next, code, done + [found.symbol], total) is Ok
-                    sizesFromBound(s, found.next, code, done + [found.symbol], total)
-                    assert sizesFrom(s, at, code, done, total).value.next
-                        == sizesFrom(s, found.next, code, done + [found.symbol], total).value.next
-                else:
-                    morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
-                    if found.next + morebits > 8 * len(s):
-                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
-                        assert false
-                    if found.symbol == 16 and len(done) == 0:
-                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
-                        assert false
-                    n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
-                    val = done[len(done) - 1] if found.symbol == 16 else 0
-                    assert sizesFrom(s, at, code, done, total)
-                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
-                    if len(repeated(done, val, n)) > total:
-                        assert sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total) == Err(Bad)
-                        assert false
-                    assert sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total) is Ok
-                    sizesFromBound(s, found.next + morebits, code, repeated(done, val, n), total)
-                    assert sizesFrom(s, at, code, done, total).value.next
-                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total).value.next
-
-proof sizesFromMore(s: Bytes, more: Bytes, at: int, code: List[int], done: List[int], total: int):
-    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
-    require sizesFrom(s, at, code, done, total) is Ok
-    require sizesFrom(s, at, code, done, total).value.next <= 8 * len(s)
-    ensure sizesFrom(s + more, at, code, done, total) == sizesFrom(s, at, code, done, total)
-    decreases total - len(done)
-    if len(done) >= total:
-        assert len(done) == total
-        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
-        assert sizesFrom(s + more, at, code, done, total) == Ok(Sizes(done, at))
-    else:
-        match symbol(code, s, at):
-            case Err(why):
-                assert sizesFrom(s, at, code, done, total) == Err(why)
-                assert false
-            case Ok(found):
-                symbolNext(code, s, at)
-                symbolMore(code, s, more, at)
-                assert symbol(code, s + more, at) == Ok(found)
-                if found.symbol < 16:
-                    assert sizesFrom(s, at, code, done, total)
-                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
-                    assert sizesFrom(s + more, at, code, done, total)
-                        == sizesFrom(s + more, found.next, code, done + [found.symbol], total)
-                    assert len(done + [found.symbol]) <= total
-                    assert sizesFrom(s, found.next, code, done + [found.symbol], total) is Ok
-                    assert sizesFrom(s, found.next, code, done + [found.symbol], total).value.next <= 8 * len(s)
-                    sizesFromMore(s, more, found.next, code, done + [found.symbol], total)
-                    assert sizesFrom(s + more, found.next, code, done + [found.symbol], total)
-                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
-                else:
-                    morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
-                    if found.next + morebits > 8 * len(s):
-                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
-                        assert false
-                    if found.symbol == 16 and len(done) == 0:
-                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
-                        assert false
-                    bitsMore(s, more, found.next, morebits)
-                    n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
-                    assert n == bits(s + more, found.next, morebits) + (11 if found.symbol == 18 else 3)
-                    val = done[len(done) - 1] if found.symbol == 16 else 0
-                    assert sizesFrom(s, at, code, done, total)
-                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
-                    assert sizesFrom(s + more, at, code, done, total)
-                        == sizesFrom(s + more, found.next + morebits, code, repeated(done, val, n), total)
-                    if len(repeated(done, val, n)) > total:
-                        assert sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total) == Err(Bad)
-                        assert false
-                    assert sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total) is Ok
-                    assert sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total).value.next <= 8 * len(s)
-                    sizesFromMore(s, more, found.next + morebits, code, repeated(done, val, n), total)
-                    assert sizesFrom(s + more, found.next + morebits, code, repeated(done, val, n), total)
-                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
-
-proof prefixSlice(s: Bytes, more: Bytes, a: int, b: int):
-    require 0 <= a and a <= b and b <= len(s)
-    ensure (s + more)[a:b] == s[a:b]
-    pass
-
-proof plainBound(s: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at
-    require plain(s, at, out, most) is Ok
-    ensure plain(s, at, out, most).value.next > at
-    ensure plain(s, at, out, most).value.next <= 8 * len(s)
-    start = (at + 7) // 8
-    if start + 4 > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
-        assert false
-    assert 0 <= start and start + 4 <= len(s)
-    n = s[start] + 256 * s[start + 1]
-    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, out, most) == Err(Bad)
-        assert false
-    assert 0 <= n
-    if start + 4 + n > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
-        assert false
-    if len(out) + n > most:
-        assert plain(s, at, out, most) == Err(TooLong)
-        assert false
-    assert plain(s, at, out, most) == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
-    assert plain(s, at, out, most).value.next == 8 * (start + 4 + n)
-    assert 8 * start >= at
-    assert 8 * (start + 4 + n) <= 8 * len(s)
-    assert at < 8 * (start + 4 + n)
-
-proof plainLen(s: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and len(out) <= most
-    require plain(s, at, out, most) is Ok
-    ensure len(plain(s, at, out, most).value.out) <= most
-    start = (at + 7) // 8
-    if start + 4 > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
-        assert false
-    assert 0 <= start and start + 4 <= len(s)
-    n = s[start] + 256 * s[start + 1]
-    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, out, most) == Err(Bad)
-        assert false
-    assert 0 <= n
-    if start + 4 + n > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
-        assert false
-    if len(out) + n > most:
-        assert plain(s, at, out, most) == Err(TooLong)
-        assert false
-    assert plain(s, at, out, most) == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
-    assert len(out + s[start + 4:start + 4 + n]) == len(out) + n
-
-proof plainMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at
-    require plain(s, at, out, most) is Ok
-    require plain(s, at, out, most).value.next <= 8 * len(s)
-    ensure plain(s + more, at, out, most) == plain(s, at, out, most)
-    start = (at + 7) // 8
-    if start + 4 > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
-        assert false
-    assert (s + more)[start] == s[start] and (s + more)[start + 1] == s[start + 1]
-    assert (s + more)[start + 2] == s[start + 2] and (s + more)[start + 3] == s[start + 3]
-    assert 0 <= start and start + 4 <= len(s)
-    n = s[start] + 256 * s[start + 1]
-    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, out, most) == Err(Bad)
-        assert false
-    assert 0 <= n
-    if start + 4 + n > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
-        assert false
-    if len(out) + n > most:
-        assert plain(s, at, out, most) == Err(TooLong)
-        assert false
-    prefixSlice(s, more, start + 4, start + 4 + n)
-    assert plain(s, at, out, most) == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
-    assert plain(s + more, at, out, most)
-        == Ok(Step(out + (s + more)[start + 4:start + 4 + n], 8 * (start + 4 + n)))
 
 proof ownCodesBound(s: Bytes, at: int, out: Bytes, most: int):
     require 0 <= at
@@ -537,6 +245,216 @@ proof ownCodesBound(s: Bytes, at: int, out: Bytes, most: int):
             assert ownCodes(s, at, out, most).value.next
                 == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most).value.next
 
+proof sizesFromBound(s: Bytes, at: int, code: List[int], done: List[int], total: int):
+    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
+    require sizesFrom(s, at, code, done, total) is Ok
+    ensure sizesFrom(s, at, code, done, total).value.next >= at
+    ensure sizesFrom(s, at, code, done, total).value.next <= 8 * len(s)
+    decreases total - len(done)
+    if len(done) >= total:
+        assert len(done) == total
+        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
+    else:
+        match symbol(code, s, at):
+            case Err(why):
+                assert sizesFrom(s, at, code, done, total) == Err(why)
+                assert false
+            case Ok(found):
+                symbolNext(code, s, at)
+                if found.symbol < 16:
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
+                    assert len(done + [found.symbol]) <= total
+                    assert sizesFrom(s, found.next, code, done + [found.symbol], total) is Ok
+                    sizesFromBound(s, found.next, code, done + [found.symbol], total)
+                    assert sizesFrom(s, at, code, done, total).value.next
+                        == sizesFrom(s, found.next, code, done + [found.symbol], total).value.next
+                else:
+                    morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
+                    if found.next + morebits > 8 * len(s):
+                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
+                        assert false
+                    if found.symbol == 16 and len(done) == 0:
+                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
+                        assert false
+                    n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
+                    val = done[len(done) - 1] if found.symbol == 16 else 0
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
+                    if len(repeated(done, val, n)) > total:
+                        assert sizesFrom(
+                            s, found.next + morebits, code, repeated(done, val, n), total
+                        )
+                            == Err(Bad)
+                        assert false
+                    assert sizesFrom(
+                        s, found.next + morebits, code, repeated(done, val, n), total
+                    ) is Ok
+                    sizesFromBound(s, found.next + morebits, code, repeated(done, val, n), total)
+                    assert sizesFrom(s, at, code, done, total).value.next
+                        == sizesFrom(
+                            s, found.next + morebits, code, repeated(done, val, n), total
+                        ).value.next
+
+proof blocksLen(s: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and at <= 8 * len(s) and len(out) <= most
+    require blocks(s, at, out, most) is Ok
+    ensure len(blocks(s, at, out, most).value.data) <= most
+    decreases 8 * len(s) - at
+    if at + 3 > 8 * len(s):
+        assert blocks(s, at, out, most) == Err(Cut)
+        assert false
+    assert at + 3 <= 8 * len(s)
+    match block(s, at, out, most):
+        case Err(why):
+            assert blocks(s, at, out, most) == Err(why)
+            assert false
+        case Ok(step):
+            blockBound(s, at, out, most)
+            blockLen(s, at, out, most)
+            assert len(step.out) <= most
+            if bit(s, at) == 1:
+                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                assert len(blocks(s, at, out, most).value.data) == len(step.out)
+            else:
+                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
+                assert blocks(s, step.next, step.out, most) is Ok
+                blocksLen(s, step.next, step.out, most)
+                assert len(blocks(s, at, out, most).value.data)
+                    == len(blocks(s, step.next, step.out, most).value.data)
+
+proof blockLen(s: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and at + 3 <= 8 * len(s) and len(out) <= most
+    require block(s, at, out, most) is Ok
+    ensure len(block(s, at, out, most).value.out) <= most
+    kind = bits(s, at + 1, 2)
+    if kind == 0:
+        assert block(s, at, out, most) == plain(s, at + 3, out, most)
+        assert plain(s, at + 3, out, most) is Ok
+        plainLen(s, at + 3, out, most)
+        assert len(plain(s, at + 3, out, most).value.out) <= most
+        assert block(s, at, out, most).value.out == plain(s, at + 3, out, most).value.out
+    elif kind == 1:
+        assert block(s, at, out, most)
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most) is Ok
+        symbolsLen(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert len(symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.out)
+            <= most
+        assert block(s, at, out, most).value.out
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.out
+    elif kind == 2:
+        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
+        assert ownCodes(s, at + 3, out, most) is Ok
+        ownCodesLen(s, at + 3, out, most)
+        assert len(ownCodes(s, at + 3, out, most).value.out) <= most
+        assert block(s, at, out, most).value.out == ownCodes(s, at + 3, out, most).value.out
+    else:
+        assert block(s, at, out, most) == Err(Bad)
+        assert false
+
+proof plainLen(s: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and len(out) <= most
+    require plain(s, at, out, most) is Ok
+    ensure len(plain(s, at, out, most).value.out) <= most
+    start = (at + 7) // 8
+    if start + 4 > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    assert 0 <= start and start + 4 <= len(s)
+    n = s[start] + 256 * s[start + 1]
+    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
+        assert plain(s, at, out, most) == Err(Bad)
+        assert false
+    assert 0 <= n
+    if start + 4 + n > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    if len(out) + n > most:
+        assert plain(s, at, out, most) == Err(TooLong)
+        assert false
+    assert plain(s, at, out, most)
+        == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
+    assert len(out + s[start + 4:start + 4 + n]) == len(out) + n
+
+proof symbolsLen(
+    s: Bytes, at: int, lengths: List[int], distances: List[int], out: Bytes, most: int
+):
+    require 0 <= at and at <= 8 * len(s) and len(out) <= most
+    require symbols(s, at, lengths, distances, out, most) is Ok
+    ensure len(symbols(s, at, lengths, distances, out, most).value.out) <= most
+    decreases 8 * len(s) - at
+    match symbol(lengths, s, at):
+        case Err(why):
+            assert symbols(s, at, lengths, distances, out, most) == Err(why)
+            assert false
+        case Ok(found):
+            symbolNext(lengths, s, at)
+            if found.next <= at or found.symbol == 256:
+                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
+            elif found.symbol < 256:
+                if len(out) >= most:
+                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                    assert false
+                assert symbols(s, at, lengths, distances, out, most)
+                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most) is Ok
+                assert len(out + [found.symbol]) <= most
+                symbolsLen(s, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s, at, lengths, distances, out, most).value.out
+                    == symbols(
+                        s, found.next, lengths, distances, out + [found.symbol], most
+                    ).value.out
+            elif found.symbol > 285:
+                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert false
+            else:
+                assert 257 <= found.symbol and found.symbol <= 285
+                assert lengthMore(found.symbol) >= 0
+                after = found.next + lengthMore(found.symbol)
+                if after > 8 * len(s):
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert false
+                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
+                assert n >= 0
+                match symbol(distances, s, after):
+                    case Err(why):
+                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
+                        assert false
+                    case Ok(far):
+                        symbolNext(distances, s, after)
+                        if far.symbol > 29:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert distanceMore(far.symbol) >= 0
+                        end = far.next + distanceMore(far.symbol)
+                        if end > 8 * len(s):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert false
+                        distance = distanceBase(far.symbol)
+                            + bits(s, far.next, distanceMore(far.symbol))
+                        if distance > len(out):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        if len(out) + n > most:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                            assert false
+                        if end <= at:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert symbols(s, at, lengths, distances, out, most)
+                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+                        copiedLen(out, distance, n)
+                        assert len(copied(out, distance, n)) == len(out) + n
+                        assert symbols(
+                            s, end, lengths, distances, copied(out, distance, n), most
+                        ) is Ok
+                        symbolsLen(s, end, lengths, distances, copied(out, distance, n), most)
+                        assert symbols(s, at, lengths, distances, out, most).value.out
+                            == symbols(
+                                s, end, lengths, distances, copied(out, distance, n), most
+                            ).value.out
+
 proof ownCodesLen(s: Bytes, at: int, out: Bytes, most: int):
     require 0 <= at and len(out) <= most
     require ownCodes(s, at, out, most) is Ok
@@ -573,6 +491,281 @@ proof ownCodesLen(s: Bytes, at: int, out: Bytes, most: int):
             symbolsLen(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
             assert ownCodes(s, at, out, most).value.out
                 == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most).value.out
+
+proof readsNoMore(s: Bytes, more: Bytes, most: int):
+    assert blocks(s, 0, "", most) is Ok
+    blocksMore(s, more, 0, "", most)
+    assert read(s + more, most) == read(s, most)
+
+proof blocksMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and at <= 8 * len(s)
+    require blocks(s, at, out, most) is Ok
+    ensure blocks(s + more, at, out, most) == blocks(s, at, out, most)
+    decreases 8 * len(s) - at
+    if at + 3 > 8 * len(s):
+        assert blocks(s, at, out, most) == Err(Cut)
+        assert false
+    assert at + 3 <= 8 * len(s)
+    match block(s, at, out, most):
+        case Err(why):
+            assert blocks(s, at, out, most) == Err(why)
+            assert false
+        case Ok(step):
+            blockBound(s, at, out, most)
+            assert step.next > at and step.next <= 8 * len(s)
+            blockMore(s, more, at, out, most)
+            assert block(s + more, at, out, most) == Ok(step)
+            bitMore(s, more, at)
+            if bit(s, at) == 1:
+                assert bit(s + more, at) == 1
+                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                assert blocks(s + more, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+            else:
+                assert bit(s + more, at) != 1
+                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
+                assert blocks(s + more, at, out, most)
+                    == blocks(s + more, step.next, step.out, most)
+                assert blocks(s, step.next, step.out, most) is Ok
+                blocksMore(s, more, step.next, step.out, most)
+                assert blocks(s + more, step.next, step.out, most)
+                    == blocks(s, step.next, step.out, most)
+
+proof blockMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at and at + 3 <= 8 * len(s)
+    require block(s, at, out, most) is Ok
+    require block(s, at, out, most).value.next <= 8 * len(s)
+    ensure block(s + more, at, out, most) == block(s, at, out, most)
+    bitsMore(s, more, at + 1, 2)
+    kind = bits(s, at + 1, 2)
+    assert kind == bits(s + more, at + 1, 2)
+    if kind == 0:
+        assert block(s, at, out, most) == plain(s, at + 3, out, most)
+        assert plain(s, at + 3, out, most) is Ok
+        assert block(s, at, out, most).value.next == plain(s, at + 3, out, most).value.next
+        assert plain(s, at + 3, out, most).value.next <= 8 * len(s)
+        plainMore(s, more, at + 3, out, most)
+        assert plain(s + more, at + 3, out, most) == plain(s, at + 3, out, most)
+        assert bits(s + more, at + 1, 2) == 0
+        assert block(s + more, at, out, most) == plain(s + more, at + 3, out, most)
+        assert block(s + more, at, out, most) == block(s, at, out, most)
+    elif kind == 1:
+        assert block(s, at, out, most)
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most) is Ok
+        assert block(s, at, out, most).value.next
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.next
+        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.next
+            <= 8 * len(s)
+        symbolsMore(s, more, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert symbols(s + more, at + 3, fixedLengths(), fixedDistances(), out, most)
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert bits(s + more, at + 1, 2) == 1
+        assert block(s + more, at, out, most)
+            == symbols(s + more, at + 3, fixedLengths(), fixedDistances(), out, most)
+        assert block(s + more, at, out, most) == block(s, at, out, most)
+    elif kind == 2:
+        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
+        assert ownCodes(s, at + 3, out, most) is Ok
+        assert block(s, at, out, most).value.next == ownCodes(s, at + 3, out, most).value.next
+        assert ownCodes(s, at + 3, out, most).value.next <= 8 * len(s)
+        ownCodesMore(s, more, at + 3, out, most)
+        assert ownCodes(s + more, at + 3, out, most) == ownCodes(s, at + 3, out, most)
+        assert bits(s + more, at + 1, 2) == 2
+        assert block(s + more, at, out, most) == ownCodes(s + more, at + 3, out, most)
+        assert block(s + more, at, out, most) == block(s, at, out, most)
+    else:
+        assert block(s, at, out, most) == Err(Bad)
+        assert false
+
+proof bitsMore(s: Bytes, more: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= 8 * len(s)
+    ensure bits(s + more, at, n) == bits(s, at, n)
+    decreases n
+    if n > 0:
+        bitsMore(s, more, at + 1, n - 1)
+        bitMore(s, more, at)
+
+proof plainMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
+    require 0 <= at
+    require plain(s, at, out, most) is Ok
+    require plain(s, at, out, most).value.next <= 8 * len(s)
+    ensure plain(s + more, at, out, most) == plain(s, at, out, most)
+    start = (at + 7) // 8
+    if start + 4 > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    assert (s + more)[start] == s[start] and (s + more)[start + 1] == s[start + 1]
+    assert (s + more)[start + 2] == s[start + 2] and (s + more)[start + 3] == s[start + 3]
+    assert 0 <= start and start + 4 <= len(s)
+    n = s[start] + 256 * s[start + 1]
+    if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
+        assert plain(s, at, out, most) == Err(Bad)
+        assert false
+    assert 0 <= n
+    if start + 4 + n > len(s):
+        assert plain(s, at, out, most) == Err(Cut)
+        assert false
+    if len(out) + n > most:
+        assert plain(s, at, out, most) == Err(TooLong)
+        assert false
+    prefixSlice(s, more, start + 4, start + 4 + n)
+    assert plain(s, at, out, most)
+        == Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
+    assert plain(s + more, at, out, most)
+        == Ok(Step(out + (s + more)[start + 4:start + 4 + n], 8 * (start + 4 + n)))
+
+proof prefixSlice(s: Bytes, more: Bytes, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(s)
+    ensure (s + more)[a:b] == s[a:b]
+    pass
+
+proof symbolsMore(
+    s: Bytes, more: Bytes, at: int, lengths: List[int], distances: List[int], out: Bytes, most: int
+):
+    require 0 <= at and at <= 8 * len(s)
+    require symbols(s, at, lengths, distances, out, most) is Ok
+    require symbols(s, at, lengths, distances, out, most).value.next <= 8 * len(s)
+    ensure symbols(s + more, at, lengths, distances, out, most)
+        == symbols(s, at, lengths, distances, out, most)
+    decreases 8 * len(s) - at
+    match symbol(lengths, s, at):
+        case Err(why):
+            assert symbols(s, at, lengths, distances, out, most) == Err(why)
+            assert false
+        case Ok(found):
+            symbolNext(lengths, s, at)
+            symbolMore(lengths, s, more, at)
+            assert symbol(lengths, s + more, at) == Ok(found)
+            if found.next <= at or found.symbol == 256:
+                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
+                assert symbols(s + more, at, lengths, distances, out, most)
+                    == Ok(Step(out, found.next))
+            elif found.symbol < 256:
+                if len(out) >= most:
+                    assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                    assert false
+                assert symbols(s, at, lengths, distances, out, most)
+                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s + more, at, lengths, distances, out, most)
+                    == symbols(s + more, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s, found.next, lengths, distances, out + [found.symbol], most) is Ok
+                assert symbols(
+                    s, found.next, lengths, distances, out + [found.symbol], most
+                ).value.next
+                    <= 8 * len(s)
+                symbolsMore(s, more, found.next, lengths, distances, out + [found.symbol], most)
+                assert symbols(s + more, found.next, lengths, distances, out + [found.symbol], most)
+                    == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
+            elif found.symbol > 285:
+                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert false
+            else:
+                assert 257 <= found.symbol and found.symbol <= 285
+                assert lengthMore(found.symbol) >= 0
+                after = found.next + lengthMore(found.symbol)
+                if after > 8 * len(s):
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert false
+                bitsMore(s, more, found.next, lengthMore(found.symbol))
+                n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
+                assert n
+                    == lengthBase(found.symbol)
+                        + bits(s + more, found.next, lengthMore(found.symbol))
+                match symbol(distances, s, after):
+                    case Err(why):
+                        assert symbols(s, at, lengths, distances, out, most) == Err(why)
+                        assert false
+                    case Ok(far):
+                        symbolNext(distances, s, after)
+                        symbolMore(distances, s, more, after)
+                        assert symbol(distances, s + more, after) == Ok(far)
+                        if far.symbol > 29:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert distanceMore(far.symbol) >= 0
+                        end = far.next + distanceMore(far.symbol)
+                        if end > 8 * len(s):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert false
+                        bitsMore(s, more, far.next, distanceMore(far.symbol))
+                        distance = distanceBase(far.symbol)
+                            + bits(s, far.next, distanceMore(far.symbol))
+                        assert distance
+                            == distanceBase(far.symbol)
+                                + bits(s + more, far.next, distanceMore(far.symbol))
+                        if distance > len(out):
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        if len(out) + n > most:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
+                            assert false
+                        if end <= at:
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert false
+                        assert symbols(s, at, lengths, distances, out, most)
+                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+                        assert symbols(s + more, at, lengths, distances, out, most)
+                            == symbols(
+                                s + more, end, lengths, distances, copied(out, distance, n), most
+                            )
+                        assert symbols(
+                            s, end, lengths, distances, copied(out, distance, n), most
+                        ) is Ok
+                        assert symbols(
+                            s, end, lengths, distances, copied(out, distance, n), most
+                        ).value.next
+                            <= 8 * len(s)
+                        symbolsMore(
+                            s, more, end, lengths, distances, copied(out, distance, n), most
+                        )
+                        assert symbols(
+                            s + more, end, lengths, distances, copied(out, distance, n), most
+                        )
+                            == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+
+proof symbolMore(sizes: List[int], s: Bytes, more: Bytes, at: int):
+    require 0 <= at
+    require symbol(sizes, s, at) is Ok
+    require symbol(sizes, s, at).value.next <= 8 * len(s)
+    ensure symbol(sizes, s + more, at) == symbol(sizes, s, at)
+    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
+    assert symbol(sizes, s + more, at) == symbolFrom(sizes, s + more, at, 1, 0, 0)
+    symbolFromMore(sizes, s, more, at, 1, 0, 0)
+
+proof symbolFromMore(
+    sizes: List[int], s: Bytes, more: Bytes, at: int, size: int, number: int, first: int
+):
+    require 0 <= at and 1 <= size and size <= longest
+    require symbolFrom(sizes, s, at, size, number, first) is Ok
+    require symbolFrom(sizes, s, at, size, number, first).value.next <= 8 * len(s)
+    ensure symbolFrom(sizes, s + more, at, size, number, first)
+        == symbolFrom(sizes, s, at, size, number, first)
+    decreases longest + 1 - size
+    symbolFromNext(sizes, s, at, size, number, first)
+    now = number + bit(s, at)
+    here = howMany(sizes, size)
+    bitMore(s, more, at)
+    if now - first < here:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
+        assert symbolFrom(sizes, s + more, at, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
+    else:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert symbolFrom(sizes, s + more, at, size, number, first)
+            == symbolFrom(sizes, s + more, at + 1, size + 1, 2 * now, 2 * (first + here))
+        if size == longest:
+            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Bad)
+            assert false
+        assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) is Ok
+        assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)).value.next
+            <= 8 * len(s)
+        symbolFromMore(sizes, s, more, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert symbolFrom(sizes, s + more, at + 1, size + 1, 2 * now, 2 * (first + here))
+            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert symbolFrom(sizes, s, at, size, number, first).value.next
+            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)).value.next
 
 proof ownCodesMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
     require 0 <= at
@@ -622,218 +815,93 @@ proof ownCodesMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
             assert ownCodes(s + more, at, out, most)
                 == symbols(s + more, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
             assert symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most) is Ok
-            assert symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most).value.next <= 8 * len(s)
+            assert symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most).value.next
+                <= 8 * len(s)
             symbolsMore(s, more, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
             assert symbols(s + more, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
                 == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
 
-proof blockBound(s: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and at + 3 <= 8 * len(s)
-    require block(s, at, out, most) is Ok
-    ensure block(s, at, out, most).value.next > at
-    ensure block(s, at, out, most).value.next <= 8 * len(s)
-    kind = bits(s, at + 1, 2)
-    if kind == 0:
-        assert block(s, at, out, most) == plain(s, at + 3, out, most)
-        assert plain(s, at + 3, out, most) is Ok
-        plainBound(s, at + 3, out, most)
-        assert block(s, at, out, most).value.next == plain(s, at + 3, out, most).value.next
-        assert at < block(s, at, out, most).value.next
-    elif kind == 1:
-        assert block(s, at, out, most)
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most) is Ok
-        symbolsBound(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert block(s, at, out, most).value.next
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.next
-        assert at < block(s, at, out, most).value.next
-    elif kind == 2:
-        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
-        assert ownCodes(s, at + 3, out, most) is Ok
-        ownCodesBound(s, at + 3, out, most)
-        assert block(s, at, out, most).value.next == ownCodes(s, at + 3, out, most).value.next
-        assert at < block(s, at, out, most).value.next
+proof thirdMore(s: Bytes, more: Bytes, at: int, k: int):
+    require 0 <= at and 0 <= k and at + 3 * k <= 8 * len(s)
+    ensure third(s + more, at, k) == third(s, at, k)
+    decreases k
+    if k > 0:
+        thirdMore(s, more, at, k - 1)
+        bitsMore(s, more, at + 3 * (k - 1), 3)
+
+proof sizesFromMore(s: Bytes, more: Bytes, at: int, code: List[int], done: List[int], total: int):
+    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
+    require sizesFrom(s, at, code, done, total) is Ok
+    require sizesFrom(s, at, code, done, total).value.next <= 8 * len(s)
+    ensure sizesFrom(s + more, at, code, done, total) == sizesFrom(s, at, code, done, total)
+    decreases total - len(done)
+    if len(done) >= total:
+        assert len(done) == total
+        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
+        assert sizesFrom(s + more, at, code, done, total) == Ok(Sizes(done, at))
     else:
-        assert block(s, at, out, most) == Err(Bad)
-        assert false
+        match symbol(code, s, at):
+            case Err(why):
+                assert sizesFrom(s, at, code, done, total) == Err(why)
+                assert false
+            case Ok(found):
+                symbolNext(code, s, at)
+                symbolMore(code, s, more, at)
+                assert symbol(code, s + more, at) == Ok(found)
+                if found.symbol < 16:
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
+                    assert sizesFrom(s + more, at, code, done, total)
+                        == sizesFrom(s + more, found.next, code, done + [found.symbol], total)
+                    assert len(done + [found.symbol]) <= total
+                    assert sizesFrom(s, found.next, code, done + [found.symbol], total) is Ok
+                    assert sizesFrom(s, found.next, code, done + [found.symbol], total).value.next
+                        <= 8 * len(s)
+                    sizesFromMore(s, more, found.next, code, done + [found.symbol], total)
+                    assert sizesFrom(s + more, found.next, code, done + [found.symbol], total)
+                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
+                else:
+                    morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
+                    if found.next + morebits > 8 * len(s):
+                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
+                        assert false
+                    if found.symbol == 16 and len(done) == 0:
+                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
+                        assert false
+                    bitsMore(s, more, found.next, morebits)
+                    n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
+                    assert n
+                        == bits(s + more, found.next, morebits) + (11 if found.symbol == 18 else 3)
+                    val = done[len(done) - 1] if found.symbol == 16 else 0
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
+                    assert sizesFrom(s + more, at, code, done, total)
+                        == sizesFrom(
+                            s + more, found.next + morebits, code, repeated(done, val, n), total
+                        )
+                    if len(repeated(done, val, n)) > total:
+                        assert sizesFrom(
+                            s, found.next + morebits, code, repeated(done, val, n), total
+                        )
+                            == Err(Bad)
+                        assert false
+                    assert sizesFrom(
+                        s, found.next + morebits, code, repeated(done, val, n), total
+                    ) is Ok
+                    assert sizesFrom(
+                        s, found.next + morebits, code, repeated(done, val, n), total
+                    ).value.next
+                        <= 8 * len(s)
+                    sizesFromMore(
+                        s, more, found.next + morebits, code, repeated(done, val, n), total
+                    )
+                    assert sizesFrom(
+                        s + more, found.next + morebits, code, repeated(done, val, n), total
+                    )
+                        == sizesFrom(s, found.next + morebits, code, repeated(done, val, n), total)
 
-proof blockLen(s: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and at + 3 <= 8 * len(s) and len(out) <= most
-    require block(s, at, out, most) is Ok
-    ensure len(block(s, at, out, most).value.out) <= most
-    kind = bits(s, at + 1, 2)
-    if kind == 0:
-        assert block(s, at, out, most) == plain(s, at + 3, out, most)
-        assert plain(s, at + 3, out, most) is Ok
-        plainLen(s, at + 3, out, most)
-        assert len(plain(s, at + 3, out, most).value.out) <= most
-        assert block(s, at, out, most).value.out == plain(s, at + 3, out, most).value.out
-    elif kind == 1:
-        assert block(s, at, out, most)
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most) is Ok
-        symbolsLen(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert len(symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.out) <= most
-        assert block(s, at, out, most).value.out
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.out
-    elif kind == 2:
-        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
-        assert ownCodes(s, at + 3, out, most) is Ok
-        ownCodesLen(s, at + 3, out, most)
-        assert len(ownCodes(s, at + 3, out, most).value.out) <= most
-        assert block(s, at, out, most).value.out == ownCodes(s, at + 3, out, most).value.out
-    else:
-        assert block(s, at, out, most) == Err(Bad)
-        assert false
-
-proof blockMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and at + 3 <= 8 * len(s)
-    require block(s, at, out, most) is Ok
-    require block(s, at, out, most).value.next <= 8 * len(s)
-    ensure block(s + more, at, out, most) == block(s, at, out, most)
-    bitsMore(s, more, at + 1, 2)
-    kind = bits(s, at + 1, 2)
-    assert kind == bits(s + more, at + 1, 2)
-    if kind == 0:
-        assert block(s, at, out, most) == plain(s, at + 3, out, most)
-        assert plain(s, at + 3, out, most) is Ok
-        assert block(s, at, out, most).value.next == plain(s, at + 3, out, most).value.next
-        assert plain(s, at + 3, out, most).value.next <= 8 * len(s)
-        plainMore(s, more, at + 3, out, most)
-        assert plain(s + more, at + 3, out, most) == plain(s, at + 3, out, most)
-        assert bits(s + more, at + 1, 2) == 0
-        assert block(s + more, at, out, most) == plain(s + more, at + 3, out, most)
-        assert block(s + more, at, out, most) == block(s, at, out, most)
-    elif kind == 1:
-        assert block(s, at, out, most)
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most) is Ok
-        assert block(s, at, out, most).value.next
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.next
-        assert symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most).value.next
-            <= 8 * len(s)
-        symbolsMore(s, more, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert symbols(s + more, at + 3, fixedLengths(), fixedDistances(), out, most)
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert bits(s + more, at + 1, 2) == 1
-        assert block(s + more, at, out, most)
-            == symbols(s + more, at + 3, fixedLengths(), fixedDistances(), out, most)
-        assert block(s + more, at, out, most) == block(s, at, out, most)
-    elif kind == 2:
-        assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
-        assert ownCodes(s, at + 3, out, most) is Ok
-        assert block(s, at, out, most).value.next == ownCodes(s, at + 3, out, most).value.next
-        assert ownCodes(s, at + 3, out, most).value.next <= 8 * len(s)
-        ownCodesMore(s, more, at + 3, out, most)
-        assert ownCodes(s + more, at + 3, out, most) == ownCodes(s, at + 3, out, most)
-        assert bits(s + more, at + 1, 2) == 2
-        assert block(s + more, at, out, most) == ownCodes(s + more, at + 3, out, most)
-        assert block(s + more, at, out, most) == block(s, at, out, most)
-    else:
-        assert block(s, at, out, most) == Err(Bad)
-        assert false
-
-proof blocksBound(s: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and at <= 8 * len(s)
-    require blocks(s, at, out, most) is Ok
-    ensure 0 < blocks(s, at, out, most).value.used
-    ensure blocks(s, at, out, most).value.used <= len(s)
-    decreases 8 * len(s) - at
-    if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Cut)
-        assert false
-    assert at + 3 <= 8 * len(s)
-    match block(s, at, out, most):
-        case Err(why):
-            assert blocks(s, at, out, most) == Err(why)
-            assert false
-        case Ok(step):
-            blockBound(s, at, out, most)
-            assert step.next > at and step.next <= 8 * len(s)
-            if bit(s, at) == 1:
-                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
-                assert 0 < (step.next + 7) // 8
-                assert (step.next + 7) // 8 <= len(s)
-            else:
-                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
-                assert blocks(s, step.next, step.out, most) is Ok
-                blocksBound(s, step.next, step.out, most)
-                assert blocks(s, at, out, most).value.used
-                    == blocks(s, step.next, step.out, most).value.used
-
-proof blocksLen(s: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and at <= 8 * len(s) and len(out) <= most
-    require blocks(s, at, out, most) is Ok
-    ensure len(blocks(s, at, out, most).value.data) <= most
-    decreases 8 * len(s) - at
-    if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Cut)
-        assert false
-    assert at + 3 <= 8 * len(s)
-    match block(s, at, out, most):
-        case Err(why):
-            assert blocks(s, at, out, most) == Err(why)
-            assert false
-        case Ok(step):
-            blockBound(s, at, out, most)
-            blockLen(s, at, out, most)
-            assert len(step.out) <= most
-            if bit(s, at) == 1:
-                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
-                assert len(blocks(s, at, out, most).value.data) == len(step.out)
-            else:
-                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
-                assert blocks(s, step.next, step.out, most) is Ok
-                blocksLen(s, step.next, step.out, most)
-                assert len(blocks(s, at, out, most).value.data)
-                    == len(blocks(s, step.next, step.out, most).value.data)
-
-proof blocksMore(s: Bytes, more: Bytes, at: int, out: Bytes, most: int):
-    require 0 <= at and at <= 8 * len(s)
-    require blocks(s, at, out, most) is Ok
-    ensure blocks(s + more, at, out, most) == blocks(s, at, out, most)
-    decreases 8 * len(s) - at
-    if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Cut)
-        assert false
-    assert at + 3 <= 8 * len(s)
-    match block(s, at, out, most):
-        case Err(why):
-            assert blocks(s, at, out, most) == Err(why)
-            assert false
-        case Ok(step):
-            blockBound(s, at, out, most)
-            assert step.next > at and step.next <= 8 * len(s)
-            blockMore(s, more, at, out, most)
-            assert block(s + more, at, out, most) == Ok(step)
-            bitMore(s, more, at)
-            if bit(s, at) == 1:
-                assert bit(s + more, at) == 1
-                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
-                assert blocks(s + more, at, out, most)
-                    == Ok(Whole(step.out, (step.next + 7) // 8))
-            else:
-                assert bit(s + more, at) != 1
-                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
-                assert blocks(s + more, at, out, most)
-                    == blocks(s + more, step.next, step.out, most)
-                assert blocks(s, step.next, step.out, most) is Ok
-                blocksMore(s, more, step.next, step.out, most)
-                assert blocks(s + more, step.next, step.out, most)
-                    == blocks(s, step.next, step.out, most)
-
-proof staysWithin(s: Bytes, most: int):
-    if read(s, most) is Ok:
-        assert blocks(s, 0, "", most) is Ok
-        blocksBound(s, 0, "", most)
-        blocksLen(s, 0, "", most)
-        assert 0 < read(s, most).value.used
-        assert read(s, most).value.used <= len(s)
-        assert len(read(s, most).value.data) <= most
-    else:
-        assert read(s, most) is Err
-
-proof readsNoMore(s: Bytes, more: Bytes, most: int):
-    assert blocks(s, 0, "", most) is Ok
-    blocksMore(s, more, 0, "", most)
-    assert read(s + more, most) == read(s, most)
+proof bitMore(s: Bytes, more: Bytes, at: int):
+    require 0 <= at and at < 8 * len(s)
+    ensure bit(s + more, at) == bit(s, at)
+    assert at // 8 < len(s)
+    assert (s + more)[at // 8] == s[at // 8]
