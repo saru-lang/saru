@@ -1,0 +1,320 @@
+# One pass over the text, with no copy of it. Every loop keeps that what the
+# promise says from the place it has reached is what it says from where it began.
+
+use std.unicode
+use std.unicode.utf8
+
+impl next(s: Bytes, at: int, comments: bool) -> Token:
+    mut i = at
+    while true:
+        invariant at <= i <= len(s) and next(s, i, comments) == next(s, at, comments)
+        decreases len(s) - i
+        start = afterSpaces(s, i)
+        if start >= len(s):
+            return Token(End, len(s), len(s), true)
+        t = tokenAt(s, start)
+        if comments or not (t.kind is Comment):
+            return t
+        i = t.end
+
+impl afterSpaces(s: Bytes, at: int) -> int:
+    mut i = at
+    while i < len(s) and isSpace(s[i]):
+        invariant at <= i <= len(s) and afterSpaces(s, i) == afterSpaces(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl numberAt(s: Bytes, at: int) -> Token:
+    base = baseAt(s, at)
+    # Digits that are too large for the base belong to the number, which is wrong.
+    limit = 16 if base == 16 else 10
+    start = at if base == 10 else at + 2
+    whole = digitsEnd(s, start, limit)
+    hasPoint = byteAt(s, whole) == '.'
+    part = digitsEnd(s, whole + 1, limit) if hasPoint else whole
+    hasPower = isPower(byteAt(s, part))
+    signed = hasPower and (byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-')
+    first = part + 2 if signed else part + 1
+    end = digitsEnd(s, first, 10) if hasPower else part
+    left = areDigits(s, start, whole, base, base != 10)
+    after = part > whole + 1 and areDigits(s, whole + 1, part, base, false)
+    power = isPowerOf(byteAt(s, part), base) and areDigits(s, first, end, 10, false) if hasPower else base != 16
+    if not hasPoint and not hasPower:
+        octal = base != 10 or whole == start + 1 or s[start] != '0' or areOctal(s, start, whole)
+        assert octal
+            == (
+                base != 10
+                    or whole == start + 1
+                    or s[start] != '0'
+                    or all(worth(s[i]) < 8 for i in range(start, whole) if s[i] != '_')
+            )
+        assert numberAt(s, at) == Token(Whole, at, end, left and octal)
+        return Token(Whole, at, end, left and octal)
+    good = (left or whole == start)
+        and (after or hasPoint and part == whole + 1 or not hasPoint)
+        and (left or after)
+    right = good and power and (base == 10 or base == 16)
+    proof:
+        realNumber(s, at, base, whole, part, end, left, after, power, right)
+    return Token(Real, at, end, right)
+
+# Whether no digit is 8 or more.
+fn areOctal(s: Bytes, start: int, end: int) -> bool:
+    require 0 <= start <= end <= len(s)
+    ensure result == all(worth(s[i]) < 8 for i in range(start, end) if s[i] != '_')
+    for i in range(start, end):
+        invariant all(worth(s[k]) < 8 for k in range(start, i) if s[k] != '_')
+        if s[i] != '_' and worth(s[i]) >= 8:
+            return false
+    return true
+
+# What numberAt says of a number that has a point or an exponent, seen apart from
+# the code that finds its parts.
+proof realNumber(
+    s: Bytes,
+    at: int,
+    base: int,
+    whole: int,
+    part: int,
+    end: int,
+    left: bool,
+    after: bool,
+    power: bool,
+    right: bool
+):
+    require 0 <= at < len(s) and ('0' <= s[at] <= '9' or s[at] == '.')
+    require base == baseAt(s, at)
+    require whole == digitsEnd(s, at if base == 10 else at + 2, 16 if base == 16 else 10)
+    require part
+        == (digitsEnd(s, whole + 1, 16 if base == 16 else 10) if byteAt(s, whole) == '.' else whole)
+    require byteAt(s, whole) == '.' or isPower(byteAt(s, part))
+    require end
+        == (
+            digitsEnd(
+                s,
+                part + 2 if byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-' else part + 1,
+                10
+            )
+                if isPower(byteAt(s, part))
+                else part
+        )
+    require left == areDigits(s, at if base == 10 else at + 2, whole, base, base != 10)
+    require after == (part > whole + 1 and areDigits(s, whole + 1, part, base, false))
+    require power
+        == (
+            isPowerOf(byteAt(s, part), base) and areDigits(
+                s,
+                part + 2 if byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-' else part + 1,
+                end,
+                10,
+                false
+            )
+                if isPower(byteAt(s, part))
+                else base != 16
+        )
+    require right
+        == (
+            (left or whole == (at if base == 10 else at + 2))
+                and (
+                    after
+                        or byteAt(s, whole) == '.' and part == whole + 1
+                        or byteAt(s, whole) != '.'
+                )
+                and (left or after)
+                and power
+                and (base == 10 or base == 16)
+        )
+    ensure numberAt(s, at) == Token(Real, at, end, right)
+    realEnd(s, at, base, whole, part, end)
+    hasPoint = byteAt(s, whole) == '.'
+    hasPower = isPower(byteAt(s, part))
+    signed = byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-'
+    start = at if base == 10 else at + 2
+    first = part + 2 if hasPower and signed else part + 1
+    # One part of the answer at a time.
+    assert left == areDigits(s, start, whole, base, base != 10)
+    assert after == (part > whole + 1 and areDigits(s, whole + 1, part, base, false))
+    if not (base == 10 or base == 16):
+        assert not numberAt(s, at).right
+    elif not power:
+        assert not numberAt(s, at).right
+    elif not (left or after):
+        assert not numberAt(s, at).right
+    elif not (left or whole == start):
+        assert not numberAt(s, at).right
+    elif not (after or hasPoint and part == whole + 1 or not hasPoint):
+        assert not numberAt(s, at).right
+    else:
+        assert numberAt(s, at).right
+
+# Where a number that has a point or an exponent ends.
+proof realEnd(s: Bytes, at: int, base: int, whole: int, part: int, end: int):
+    require 0 <= at < len(s) and ('0' <= s[at] <= '9' or s[at] == '.')
+    require base == baseAt(s, at)
+    require whole == digitsEnd(s, at if base == 10 else at + 2, 16 if base == 16 else 10)
+    require part
+        == (digitsEnd(s, whole + 1, 16 if base == 16 else 10) if byteAt(s, whole) == '.' else whole)
+    require byteAt(s, whole) == '.' or isPower(byteAt(s, part))
+    require end
+        == (
+            digitsEnd(
+                s,
+                part + 2 if byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-' else part + 1,
+                10
+            )
+                if isPower(byteAt(s, part))
+                else part
+        )
+    ensure numberAt(s, at).kind == Real and numberAt(s, at).start == at
+    ensure numberAt(s, at).end == end
+    hasPower = isPower(byteAt(s, part))
+    signed = byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-'
+    if not hasPower:
+        assert numberAt(s, at).end == part
+    elif signed:
+        assert numberAt(s, at).end == digitsEnd(s, part + 2, 10)
+    else:
+        assert numberAt(s, at).end == digitsEnd(s, part + 1, 10)
+
+impl digitsEnd(s: Bytes, at: int, limit: int) -> int:
+    mut i = at
+    while i < len(s) and (worth(s[i]) < limit or s[i] == '_'):
+        invariant at <= i <= len(s) and digitsEnd(s, i, limit) == digitsEnd(s, at, limit)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl areDigits(s: Bytes, start: int, end: int, base: int, before: bool) -> bool:
+    if end <= start or s[end - 1] == '_' or not before and s[start] == '_':
+        return false
+    for i in range(start + 1, end):
+        invariant all(
+            s[k] == '_' and s[k - 1] != '_' or s[k] != '_' and worth(s[k]) < base
+            for k in range(start + 1, i)
+        )
+        if s[i] == '_':
+            if s[i - 1] == '_':
+                return false
+        elif worth(s[i]) >= base:
+            return false
+    return s[start] == '_' or worth(s[start]) < base
+
+impl textAt(s: Bytes, at: int) -> Token:
+    quote = s[at]
+    mut i = at + 1
+    if quote == '`':
+        while i < len(s):
+            invariant at + 1 <= i <= len(s)
+            invariant rawEnd(s, i) == rawEnd(s, at + 1)
+            invariant isOpen(s, i, rawEnd(s, at + 1), '`')
+                == isOpen(s, at + 1, rawEnd(s, at + 1), '`')
+            decreases len(s) - i
+            if s[i] == '`':
+                assert rawEnd(s, at + 1) == i + 1
+                assert not isOpen(s, i, i + 1, '`')
+                return Token(Raw, at, i + 1, true)
+            i += 1
+        assert rawEnd(s, at + 1) == i
+        assert isOpen(s, i, i, '`')
+        return Token(Raw, at, i, false)
+    kind = Quoted if quote == '"' else Letter
+    while i < len(s) and s[i] != '\n':
+        invariant at + 1 <= i <= len(s)
+        invariant quoteEnd(s, i, quote) == quoteEnd(s, at + 1, quote)
+        invariant isOpen(s, i, quoteEnd(s, at + 1, quote), quote)
+            == isOpen(s, at + 1, quoteEnd(s, at + 1, quote), quote)
+        decreases len(s) - i
+        if s[i] == quote:
+            assert quoteEnd(s, at + 1, quote) == i + 1
+            assert not isOpen(s, i, i + 1, quote)
+            return Token(kind, at, i + 1, true)
+        if s[i] == '\\' and i + 1 < len(s) and s[i + 1] != '\n':
+            i += 2
+        else:
+            proof:
+                if s[i] == '\\':
+                    assert quoteEnd(s, i + 1, quote) == i + 1
+                    assert isOpen(s, i + 2, i + 1, quote) and isOpen(s, i + 1, i + 1, quote)
+            i += 1
+    assert quoteEnd(s, at + 1, quote) == i
+    assert isOpen(s, i, i, quote)
+    return Token(kind, at, i, false)
+
+impl rawEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while i < len(s) and s[i] != '`':
+        invariant at <= i <= len(s) and rawEnd(s, i) == rawEnd(s, at)
+        decreases len(s) - i
+        i += 1
+    return i + 1 if i < len(s) else i
+
+impl lineEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while i < len(s) and s[i] != '\n':
+        invariant at <= i <= len(s) and lineEnd(s, i) == lineEnd(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl blockEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while i < len(s):
+        invariant at <= i <= len(s) and blockEnd(s, i) == blockEnd(s, at)
+        decreases len(s) - i
+        if s[i] == '*' and byteAt(s, i + 1) == '/':
+            return i + 2
+        i += 1
+    return i
+
+impl nameEnd(s: Bytes, start: int, at: int) -> int:
+    mut i = at
+    while i < len(s):
+        invariant at <= i <= len(s) and nameEnd(s, start, i) == nameEnd(s, start, at)
+        decreases len(s) - i
+        b = s[i]
+        if b < 0x80:
+            # ASCII needs no character to be read.
+            assert utf8.charAt(s, i) == utf8.Char(b, 1)
+            if not (
+                'a' <= b <= 'z' or 'A' <= b <= 'Z' or b == '_' or i > start and '0' <= b <= '9'
+            ):
+                return i
+            i += 1
+        else:
+            c = utf8.charAt(s, i)
+            fits = c.value == '_'
+                or unicode.isLetter(c.value)
+                or i > start and unicode.isDigit(c.value)
+            if not fits or i + c.size > len(s):
+                return i
+            i += c.size
+    return i
+
+impl tokens(s: Bytes, comments: bool) -> List[Token]:
+    mut out: List[Token] = []
+    mut i = 0
+    while true:
+        invariant 0 <= i <= len(s)
+        invariant out + tokensFrom(s, i, comments) == tokensFrom(s, 0, comments)
+        decreases len(s) - i
+        t = next(s, i, comments)
+        if t.kind is End:
+            return out
+        assert tokensFrom(s, i, comments) == [t] + tokensFrom(s, t.end, comments)
+        out.push(t)
+        i = t.end
+
+impl position(s: Bytes, at: int) -> Position:
+    mut line = 1
+    mut column = 1
+    for i in range(at):
+        invariant 1 <= line <= i + 1 and 1 <= column <= i + 1
+        invariant Position(line, column) == position(s, i)
+        if s[i] == '\n':
+            line += 1
+            column = 1
+        elif not (0x80 <= s[i] < 0xc0):
+            column += 1
+        assert Position(line, column) == position(s, i + 1)
+    return Position(line, column)

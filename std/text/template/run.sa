@@ -1,0 +1,919 @@
+use std.encoding.json
+
+impl run(ts: List[Template], name: Bytes, data: json.Value) -> Result[Bytes, Problem]:
+    mut out: Bytes = []
+    mut vars: List[Binding] = []
+    mut top: Option[json.Value] = None
+    assert every(data, top, vars) == [Binding("$", data)]
+    n = place(ts, name)
+    if n == 0:
+        return Err(NoTemplate(name.own()))
+    match doNodes(ts, ts[n - 1].body, data, data, mut top, mut vars, mut out, deepest - 1):
+        case Ok(_):
+            return Ok(out)
+        case Err(why):
+            return Err(why)
+
+# The variables of the spec are "$" and then those in vars. "$" is what the
+# template was given, root, until something is assigned to it, which top holds.
+# So nothing copies the data for "$".
+
+fn every(root: json.Value, top: Option[json.Value], vars: List[Binding]) -> List[Binding]:
+    return [Binding("$", top.value if top is Some else root)] + vars
+
+# One more than the place of the last template of a name, or 0.
+fn place(ts: List[Template], name: Bytes) -> n: int:
+    ensure 0 <= n <= len(ts)
+    ensure n == 0 and bodyOf(ts, name, len(ts)) is None
+        or n > 0 and bodyOf(ts, name, len(ts)) == Some(ts[n - 1].body)
+    mut n = len(ts)
+    while n > 0 and ts[n - 1].name != name:
+        invariant 0 <= n <= len(ts)
+        invariant bodyOf(ts, name, len(ts)) == bodyOf(ts, name, n)
+        decreases n
+        n -= 1
+    return n
+
+fn doNodes(
+    ts: List[Template],
+    nodes: List[Node],
+    dot: view json.Value,
+    root: view json.Value,
+    mut top: Option[json.Value],
+    mut vars: List[Binding],
+    mut out: Bytes,
+    left: int
+) -> r: Result[Way, Problem]:
+    require 0 <= left <= deepest
+    ensure comes(
+        filled(ts, nodes, 0, dot, State(old(out), every(root, old(top), old(vars)), Onward), left),
+        r,
+        out,
+        every(root, top, vars)
+    )
+    decreases left, size(nodes), 0
+    proof:
+        goal = filled(ts, nodes, 0, dot, State(out, every(root, top, vars), Onward), left)
+    for i in range(len(nodes)):
+        invariant goal
+            == filled(ts, nodes, i, dot, State(out, every(root, top, vars), Onward), left)
+        proof:
+            s = State(out, every(root, top, vars), Onward)
+        match doNode(ts, nodes[i], dot, root, mut top, mut vars, mut out, left):
+            case Ok(way):
+                proof:
+                    t = State(out, every(root, top, vars), way)
+                    nodeDone(ts, nodes, i, dot, s, left, t)
+                if not (way is Onward):
+                    proof:
+                        stops(ts, nodes, i + 1, dot, t, left)
+                    return Ok(way)
+                assert way == Onward
+            case Err(why):
+                proof:
+                    nodeFails(ts, nodes, i, dot, s, left, why)
+                return Err(why)
+    return Ok(Onward)
+
+fn comes(
+    spec: Result[State, Problem], r: Result[Way, Problem], out: Bytes, vars: List[Binding]
+) -> bool:
+    match r:
+        case Ok(way):
+            return spec == Ok(State(out, vars, way))
+        case Err(why):
+            return spec == Err(why)
+
+fn doNode(
+    ts: List[Template],
+    node: Node,
+    dot: view json.Value,
+    root: view json.Value,
+    mut top: Option[json.Value],
+    mut vars: List[Binding],
+    mut out: Bytes,
+    left: int
+) -> r: Result[Way, Problem]:
+    require 0 <= left <= deepest
+    ensure comes(
+        one(ts, node, dot, State(old(out), every(root, old(top), old(vars)), Onward), left),
+        r,
+        out,
+        every(root, top, vars)
+    )
+    decreases left, size(node), 0
+    proof:
+        vs = every(root, top, vars)
+    match node:
+        case Text(value):
+            out.append(value)
+            return Ok(Onward)
+        case Show(value):
+            match show(value, dot, root, top, vars, mut out):
+                case Ok:
+                    return Ok(Onward)
+                case Err(why):
+                    return Err(why)
+        case Declare(name, value):
+            match evaluate(value, dot, root, top, vars):
+                case Ok(g):
+                    v = at(g)
+                    if len(name) > 0:
+                        proof:
+                            pushed(root, top, vars, name, v)
+                        vars.push(Binding(name.own(), v.clone()))
+                        assert every(root, top, vars) == declared(vs, name, v)
+                    else:
+                        assert name == ""
+                        assert every(root, top, vars) == declared(vs, name, v)
+                    return Ok(Onward)
+                case Err(why):
+                    return Err(why)
+        case Assign(name, value):
+            match evaluate(value, dot, root, top, vars):
+                case Ok(g):
+                    v = at(g)
+                    match assign(name, v.clone(), root, mut top, mut vars):
+                        case Ok:
+                            return Ok(Onward)
+                        case Err(why):
+                            return Err(why)
+                case Err(why):
+                    return Err(why)
+        case If(name, test, then, otherwise):
+            match evaluate(test, dot, root, top, vars):
+                case Ok(g):
+                    v = at(g)
+                    if isTrue(v):
+                        return doPart(
+                            ts, then, name, v, dot, root, mut top, mut vars, mut out, left
+                        )
+                    return doPart(
+                        ts, otherwise, name, v, dot, root, mut top, mut vars, mut out, left
+                    )
+                case Err(why):
+                    return Err(why)
+        case With(name, value, then, otherwise):
+            match evaluate(value, dot, root, top, vars):
+                case Ok(g):
+                    v = at(g)
+                    if isTrue(v):
+                        return doPart(ts, then, name, v, v, root, mut top, mut vars, mut out, left)
+                    return doPart(
+                        ts, otherwise, name, v, dot, root, mut top, mut vars, mut out, left
+                    )
+                case Err(why):
+                    return Err(why)
+        case Range(index, item, source, body, otherwise):
+            match evaluate(source, dot, root, top, vars):
+                case Ok(g):
+                    v = at(g)
+                    if hasNone(v):
+                        return doPart(
+                            ts,
+                            otherwise,
+                            "",
+                            json.Null,
+                            dot,
+                            root,
+                            mut top,
+                            mut vars,
+                            mut out,
+                            left
+                        )
+                    proof:
+                        s = State(out, vs, Onward)
+                        sameRange(ts, body, otherwise, index, item, v, dot, s, left)
+                    return ranged(
+                        ts, body, index, item, v, dot, root, mut top, mut vars, mut out, left
+                    )
+                case Err(why):
+                    return Err(why)
+        case Use(name, value):
+            match evaluate(value, dot, root, top, vars):
+                case Ok(g):
+                    if left <= 0:
+                        return Err(TooDeep)
+                    n = place(ts, name)
+                    if n == 0:
+                        return Err(NoTemplate(name.own()))
+                    mut own: List[Binding] = []
+                    mut set0: Option[json.Value] = None
+                    v = at(g)
+                    assert every(v, set0, own) == [Binding("$", v)]
+                    match doNodes(ts, ts[n - 1].body, v, v, mut set0, mut own, mut out, left - 1):
+                        case Ok(_):
+                            return Ok(Onward)
+                        case Err(why):
+                            return Err(why)
+                case Err(why):
+                    return Err(why)
+        case Break:
+            return Ok(Broken)
+        case Continue:
+            return Ok(Continued)
+
+# Filling in
+
+fn show(
+    e: Expression,
+    dot: json.Value,
+    root: json.Value,
+    top: Option[json.Value],
+    vars: List[Binding],
+    mut out: Bytes
+) -> r: Result[Nothing, Problem]:
+    ensure r is Ok
+            and valueOf(e, dot, every(root, top, vars)) is Ok
+            and out == old(out) + shown(valueOf(e, dot, every(root, top, vars)).value)
+        or r is Err and valueOf(e, dot, every(root, top, vars)) == Err(r.why)
+    proof:
+        vs = every(root, top, vars)
+    # A variable and a field of one are written from where they are, without a copy.
+    match e:
+        case Variable(name):
+            n = find(vars, name)
+            if n > 0:
+                proof:
+                    atVariable(name, dot, root, top, vars, n)
+                appendShown(mut out, vars[n - 1].value)
+                return Ok
+        case Field(of, field):
+            match of:
+                case Variable(name):
+                    n = find(vars, name)
+                    if n > 0:
+                        proof:
+                            atVariable(name, dot, root, top, vars, n)
+                        assert valueOf(e, dot, vs) == fieldOf(vars[n - 1].value, field)
+                        if vars[n - 1].value is json.Object or vars[n - 1].value is json.Null:
+                            v = json.member(vars[n - 1].value, field)
+                            appendShown(mut out, v)
+                            return Ok
+                        return Err(NoField(field.own()))
+                case _:
+                    pass
+        case _:
+            pass
+    match evaluate(e, dot, root, top, vars):
+        case Ok(g):
+            v = at(g)
+            appendShown(mut out, v)
+            return Ok
+        case Err(why):
+            return Err(why)
+
+# Variables
+
+# One more than the place of the last variable of a name, or 0.
+fn find(vars: List[Binding], name: Bytes) -> n: int:
+    ensure 0 <= n <= len(vars)
+    ensure n == 0 or vars[n - 1].name == name
+    ensure all(vars[k].name != name for k in range(n, len(vars)))
+    mut n = len(vars)
+    while n > 0 and vars[n - 1].name != name:
+        invariant 0 <= n <= len(vars)
+        invariant all(vars[k].name != name for k in range(n, len(vars)))
+        decreases n
+        n -= 1
+    return n
+
+proof atVariable(
+    name: Bytes,
+    dot: json.Value,
+    root: json.Value,
+    top: Option[json.Value],
+    vars: List[Binding],
+    n: int
+):
+    require 0 < n <= len(vars) and vars[n - 1].name == name
+    require all(vars[k].name != name for k in range(n, len(vars)))
+    ensure valueOf(Variable(name), dot, every(root, top, vars)) == Ok(vars[n - 1].value)
+    vs = every(root, top, vars)
+    assert all(vs[k].name != name for k in range(n + 1, len(vs))):
+        assert vs[k] == vars[k - 1]
+    lookupDown(vs, name, n + 1, len(vs))
+    assert vs[n] == vars[n - 1]
+
+proof lookupDown(vs: List[Binding], name: Bytes, n: int, m: int):
+    require 0 <= n <= m <= len(vs)
+    require all(vs[k].name != name for k in range(n, m))
+    ensure lookup(vs, name, m) == lookup(vs, name, n)
+    decreases m - n
+    if n < m:
+        assert vs[m - 1].name != name
+        assert lookup(vs, name, m) == lookup(vs, name, m - 1)
+        lookupDown(vs, name, n, m - 1)
+
+# Expressions
+
+fn evaluate(
+    e: Expression,
+    dot: view json.Value,
+    root: view json.Value,
+    top: Option[json.Value],
+    vars: List[Binding]
+) -> r: Result[Got, Problem] from e, dot, root:
+    ensure gives(valueOf(e, dot, every(root, top, vars)), r)
+    decreases size(e), 0
+    match e:
+        case Dot:
+            return Ok(Lent(dot))
+        case Constant(value):
+            return Ok(Lent(value))
+        case Variable(name):
+            return variable(name, root, top, vars)
+        case Field(of, name):
+            # Of a declared variable only the field is copied.
+            match of:
+                case Variable(variableName):
+                    n = find(vars, variableName)
+                    if n > 0:
+                        proof:
+                            atVariable(variableName, dot, root, top, vars, n)
+                        assert valueOf(e, dot, every(root, top, vars))
+                            == fieldOf(vars[n - 1].value, name)
+                        if vars[n - 1].value is json.Object or vars[n - 1].value is json.Null:
+                            return Ok(Made(json.member(vars[n - 1].value, name).clone()))
+                        return Err(NoField(name.own()))
+                case _:
+                    pass
+            match evaluate(of, dot, root, top, vars):
+                case Ok(g):
+                    match g:
+                        case Lent(v):
+                            assert valueOf(e, dot, every(root, top, vars)) == fieldOf(v, name)
+                            if v is json.Object or v is json.Null:
+                                return Ok(Lent(json.member(v, name)))
+                            return Err(NoField(name.own()))
+                        case Made(v):
+                            assert valueOf(e, dot, every(root, top, vars)) == fieldOf(v, name)
+                            if v is json.Object or v is json.Null:
+                                return Ok(Made(json.member(v, name).clone()))
+                            return Err(NoField(name.own()))
+                case Err(why):
+                    return Err(why)
+        case Call(name, arguments):
+            if name == "and" or name == "or":
+                return decide(name, arguments, dot, root, top, vars)
+            match evaluateAll(arguments, dot, root, top, vars):
+                case Ok(args):
+                    match callIt(name, args):
+                        case Some(v):
+                            return Ok(Made(v))
+                        case None:
+                            return Err(BadCall(name.own()))
+                case Err(why):
+                    return Err(why)
+
+fn gives(spec: Result[json.Value, Problem], r: Result[Got, Problem]) -> bool:
+    match r:
+        case Ok(g):
+            return spec == Ok(at(g))
+        case Err(why):
+            return spec == Err(why)
+
+fn variable(
+    name: Bytes, root: view json.Value, top: Option[json.Value], vars: List[Binding]
+) -> r: Result[Got, Problem] from root:
+    ensure gives(lookup(every(root, top, vars), name, len(every(root, top, vars))), r)
+    proof:
+        vs = every(root, top, vars)
+    n = find(vars, name)
+    proof:
+        assert all(vs[k].name != name for k in range(n + 1, len(vs))):
+            assert vs[k] == vars[k - 1]
+        lookupDown(vs, name, n + 1, len(vs))
+    if n > 0:
+        assert vs[n] == vars[n - 1]
+        return Ok(Made(vars[n - 1].value.clone()))
+    assert vs[0].name == "$"
+    if name == "$":
+        match top:
+            case Some(v):
+                return Ok(Made(v.clone()))
+            case None:
+                return Ok(Lent(root))
+    assert lookup(vs, name, 1) == lookup(vs, name, 0)
+    return Err(NoVariable(name.own()))
+
+fn decide(
+    name: Bytes,
+    es: List[Expression],
+    dot: view json.Value,
+    root: view json.Value,
+    top: Option[json.Value],
+    vars: List[Binding]
+) -> r: Result[Got, Problem] from es, dot, root:
+    ensure gives(decided(name, es, 0, dot, every(root, top, vars)), r)
+    decreases size(es), 1
+    proof:
+        vs = every(root, top, vars)
+    for i in range(len(es)):
+        invariant decided(name, es, 0, dot, vs) == decided(name, es, i, dot, vs)
+        match evaluate(es[i], dot, root, top, vars):
+            case Ok(g):
+                v = at(g)
+                if i == len(es) - 1 or isTrue(v) == (name == "or"):
+                    return Ok(g)
+                assert decided(name, es, i, dot, vs) == decided(name, es, i + 1, dot, vs)
+            case Err(why):
+                return Err(why)
+    return Err(BadCall(name.own()))
+
+fn evaluateAll(
+    es: List[Expression],
+    dot: view json.Value,
+    root: view json.Value,
+    top: Option[json.Value],
+    vars: List[Binding]
+) -> r: Result[List[Got], Problem] from es, dot, root:
+    ensure r is Ok
+            and valuesOf(es, len(es), dot, every(root, top, vars)) == Ok([at(a) for a in r.value])
+        or r is Err and valuesOf(es, len(es), dot, every(root, top, vars)) == Err(r.why)
+    decreases size(es), 1
+    proof:
+        vs = every(root, top, vars)
+    mut args: List[Got] = []
+    for i in range(len(es)):
+        invariant len(args) == i
+        invariant valuesOf(es, i, dot, vs) == Ok([at(a) for a in args])
+        match evaluate(es[i], dot, root, top, vars):
+            case Ok(g):
+                proof:
+                    before = [at(a) for a in args]
+                    v = at(g)
+                args.push(g)
+                assert [at(a) for a in args] == before + [v]
+                assert valuesOf(es, i + 1, dot, vs) == Ok(before + [v])
+            case Err(why):
+                proof:
+                    assert valuesOf(es, i + 1, dot, vs) == Err(why)
+                    valuesFail(es, i + 1, len(es), dot, vs)
+                return Err(why)
+    return Ok(args)
+
+proof valuesFail(es: List[Expression], n: int, m: int, dot: json.Value, vs: List[Binding]):
+    require 0 < n <= m <= len(es)
+    require valuesOf(es, n, dot, vs) is Err
+    ensure valuesOf(es, m, dot, vs) == valuesOf(es, n, dot, vs)
+    decreases m - n
+    if n < m:
+        valuesFail(es, n, m - 1, dot, vs)
+
+proof pushed(
+    root: json.Value, top: Option[json.Value], vars: List[Binding], name: Bytes, value: json.Value
+):
+    ensure every(root, top, vars + [Binding(name, value)])
+        == every(root, top, vars) + [Binding(name, value)]
+    pass
+
+fn assign(
+    name: Bytes,
+    take value: json.Value,
+    root: json.Value,
+    mut top: Option[json.Value],
+    mut vars: List[Binding]
+) -> r: Result[Nothing, Problem]:
+    ensure r is Ok
+            and assigned(
+                every(root, old(top), old(vars)), name, value, len(every(root, old(top), old(vars)))
+            )
+                == Ok(every(root, top, vars))
+        or r is Err
+            and assigned(
+                every(root, old(top), old(vars)), name, value, len(every(root, old(top), old(vars)))
+            )
+                == Err(r.why)
+    proof:
+        vs = every(root, top, vars)
+        v = value
+    n = find(vars, name)
+    proof:
+        assert all(vs[k].name != name for k in range(n + 1, len(vs))):
+            assert vs[k] == old(vars)[k - 1]
+        assignedDown(vs, name, v, n + 1, len(vs))
+    if n > 0:
+        assert vs[n] == old(vars)[n - 1]
+        vars[n - 1] = Binding(name.own(), value)
+        assert every(root, top, vars) == set(vs, n, Binding(name, v))
+        return Ok
+    assert vs[0].name == "$"
+    if name == "$":
+        top = Some(value)
+        assert every(root, top, vars) == set(vs, 0, Binding(name, v))
+        return Ok
+    assert assigned(vs, name, v, 1) == assigned(vs, name, v, 0)
+    return Err(NoVariable(name.own()))
+
+proof assignedDown(vs: List[Binding], name: Bytes, value: json.Value, n: int, m: int):
+    require 0 <= n <= m <= len(vs)
+    require all(vs[k].name != name for k in range(n, m))
+    ensure assigned(vs, name, value, m) == assigned(vs, name, value, n)
+    decreases m - n
+    if n < m:
+        assert vs[m - 1].name != name
+        assert assigned(vs, name, value, m) == assigned(vs, name, value, m - 1)
+        assignedDown(vs, name, value, n, m - 1)
+
+fn doPart(
+    ts: List[Template],
+    nodes: List[Node],
+    name: Bytes,
+    value: json.Value,
+    dot: view json.Value,
+    root: view json.Value,
+    mut top: Option[json.Value],
+    mut vars: List[Binding],
+    mut out: Bytes,
+    left: int
+) -> r: Result[Way, Problem]:
+    require 0 <= left <= deepest
+    ensure comes(
+        part(
+            ts,
+            nodes,
+            name,
+            value,
+            dot,
+            State(old(out), every(root, old(top), old(vars)), Onward),
+            left
+        ),
+        r,
+        out,
+        every(root, top, vars)
+    )
+    decreases left, size(nodes), 1
+    n = len(vars)
+    proof:
+        s = State(out, every(root, top, vars), Onward)
+        from = State(out, declared(s.vars, name, value), Onward)
+    if len(name) > 0:
+        proof:
+            pushed(root, top, vars, name, value)
+        vars.push(Binding(name.own(), value.clone()))
+    assert every(root, top, vars) == from.vars
+    match doNodes(ts, nodes, dot, root, mut top, mut vars, mut out, left):
+        case Ok(way):
+            proof:
+                after = every(root, top, vars)
+            while len(vars) > n:
+                invariant every(root, top, vars)[:n + 1] == after[:n + 1] and len(vars) >= 0
+                invariant len(every(root, top, vars)) == len(vars) + 1
+                invariant len(vars) >= n or len(after) < n + 1
+                invariant len(vars) > n or len(every(root, top, vars)) == len(after[:n + 1])
+                decreases len(vars)
+                _ = vars.pop()
+            assert every(root, top, vars) == after[:len(s.vars)]
+            return Ok(way)
+        case Err(why):
+            return Err(why)
+
+# Whether a range over v takes its else.
+fn hasNone(v: json.Value) -> r: bool:
+    ensure r == (rounds(v) is Some and len(rounds(v).value) == 0)
+    match v:
+        case json.Null:
+            return true
+        case json.Array(items):
+            assert len(rounds(v).value) == len(items)
+            return len(items) == 0
+        case json.Object(members):
+            assert len(rounds(v).value) == len(members)
+            return len(members) == 0
+        case _:
+            return false
+
+proof sameRange(
+    ts: List[Template],
+    body: List[Node],
+    otherwise: List[Node],
+    index: Bytes,
+    item: Bytes,
+    source: json.Value,
+    dot: json.Value,
+    s: State,
+    left: int
+):
+    require rounds(source) is None or len(rounds(source).value) > 0
+    ensure rangeSpec(ts, body, otherwise, index, item, source, dot, s, left)
+        == rangeSpec(ts, body, [], index, item, source, dot, s, left)
+    pass
+
+fn rangeSpec(
+    ts: List[Template],
+    body: List[Node],
+    otherwise: List[Node],
+    index: Bytes,
+    item: Bytes,
+    source: json.Value,
+    dot: json.Value,
+    s: State,
+    left: int
+) -> Result[State, Problem]:
+    match rounds(source):
+        case Some(rs):
+            if len(rs) == 0:
+                return part(ts, otherwise, "", json.Null, dot, s, left)
+            return each(ts, body, index, item, rs, 0, s, left)
+        case None:
+            return Err(NotMany)
+
+fn ranged(
+    ts: List[Template],
+    body: List[Node],
+    index: Bytes,
+    item: Bytes,
+    source: view json.Value,
+    dot: view json.Value,
+    root: view json.Value,
+    mut top: Option[json.Value],
+    mut vars: List[Binding],
+    mut out: Bytes,
+    left: int
+) -> r: Result[Way, Problem]:
+    require 0 <= left <= deepest
+    require rounds(source) is None or len(rounds(source).value) > 0
+    ensure comes(
+        rangeSpec(
+            ts,
+            body,
+            [],
+            index,
+            item,
+            source,
+            dot,
+            State(old(out), every(root, old(top), old(vars)), Onward),
+            left
+        ),
+        r,
+        out,
+        every(root, top, vars)
+    )
+    decreases left, size(body), 3
+    proof:
+        s = State(out, every(root, top, vars), Onward)
+    match source:
+        case json.Null:
+            assert false
+            return Ok(Onward)
+        case json.Array(items):
+            assert len(rounds(source).value) == len(items)
+            proof:
+                rs = rounds(source).value
+                goal = each(ts, body, index, item, rs, 0, s, left)
+            for i in range(len(items)):
+                invariant goal
+                    == each(
+                        ts,
+                        body,
+                        index,
+                        item,
+                        rs,
+                        i,
+                        State(out, every(root, top, vars), Onward),
+                        left
+                    )
+                idx = place0(i, len(index) > 0)
+                proof:
+                    now = State(out, every(root, top, vars), Onward)
+                    assert rs[i] == Round(number(i), items[i])
+                    declaredSame(now.vars, index, idx, rs[i].index)
+                match turn(
+                    ts, body, index, item, idx, items[i], root, mut top, mut vars, mut out, left
+                ):
+                    case Ok(way):
+                        proof:
+                            next = State(out, every(root, top, vars), Onward)
+                            stepped(ts, body, index, item, rs, i, now, left, way, next)
+                        if way is Broken:
+                            return Ok(Onward)
+                    case Err(why):
+                        proof:
+                            stepFails(ts, body, index, item, rs, i, now, left, why)
+                        return Err(why)
+            return Ok(Onward)
+        case json.Object(members):
+            assert len(rounds(source).value) == len(members)
+            proof:
+                rs = rounds(source).value
+                goal = each(ts, body, index, item, rs, 0, s, left)
+            for i in range(len(members)):
+                invariant goal
+                    == each(
+                        ts,
+                        body,
+                        index,
+                        item,
+                        rs,
+                        i,
+                        State(out, every(root, top, vars), Onward),
+                        left
+                    )
+                idx = nameOf(members[i].name, len(index) > 0)
+                proof:
+                    now = State(out, every(root, top, vars), Onward)
+                    assert rs[i] == Round(json.Text(members[i].name), members[i].value)
+                    declaredSame(now.vars, index, idx, rs[i].index)
+                match turn(
+                    ts,
+                    body,
+                    index,
+                    item,
+                    idx,
+                    members[i].value,
+                    root,
+                    mut top,
+                    mut vars,
+                    mut out,
+                    left
+                ):
+                    case Ok(way):
+                        proof:
+                            next = State(out, every(root, top, vars), Onward)
+                            stepped(ts, body, index, item, rs, i, now, left, way, next)
+                        if way is Broken:
+                            return Ok(Onward)
+                    case Err(why):
+                        proof:
+                            stepFails(ts, body, index, item, rs, i, now, left, why)
+                        return Err(why)
+            return Ok(Onward)
+        case _:
+            return Err(NotMany)
+
+fn place0(i: int, wanted: bool) -> r: json.Value:
+    require 0 <= i
+    ensure wanted and r == number(i) or not wanted and r == json.Null
+    if wanted:
+        return number(i)
+    return json.Null
+
+proof declaredSame(vars: List[Binding], name: Bytes, a: json.Value, b: json.Value):
+    require len(name) == 0 or a == b
+    ensure declared(vars, name, a) == declared(vars, name, b)
+    pass
+
+# One turn of a range.
+fn turn(
+    ts: List[Template],
+    body: List[Node],
+    index: Bytes,
+    item: Bytes,
+    number: json.Value,
+    value: view json.Value,
+    root: view json.Value,
+    mut top: Option[json.Value],
+    mut vars: List[Binding],
+    mut out: Bytes,
+    left: int
+) -> r: Result[Way, Problem]:
+    require 0 <= left <= deepest
+    ensure comes(
+        kept(
+            part(
+                ts,
+                body,
+                item,
+                value,
+                value,
+                State(old(out), declared(every(root, old(top), old(vars)), index, number), Onward),
+                left
+            ),
+            len(every(root, old(top), old(vars)))
+        ),
+        r,
+        out,
+        every(root, top, vars)
+    )
+    decreases left, size(body), 2
+    n = len(vars)
+    proof:
+        s = State(out, every(root, top, vars), Onward)
+        from = State(out, declared(s.vars, index, number), Onward)
+    if len(index) > 0:
+        proof:
+            pushed(root, top, vars, index, number)
+        vars.push(Binding(index.own(), number.clone()))
+    assert every(root, top, vars) == from.vars
+    match doPart(ts, body, item, value, value, root, mut top, mut vars, mut out, left):
+        case Ok(way):
+            proof:
+                after = every(root, top, vars)
+            while len(vars) > n:
+                invariant every(root, top, vars)[:n + 1] == after[:n + 1]
+                invariant len(every(root, top, vars)) == len(vars) + 1
+                invariant len(vars) >= n or len(after) < n + 1
+                invariant len(vars) > n or len(every(root, top, vars)) == len(after[:n + 1])
+                decreases len(vars)
+                _ = vars.pop()
+            assert every(root, top, vars) == after[:len(s.vars)]
+            return Ok(way)
+        case Err(why):
+            return Err(why)
+
+# What a State is after a part: what was declared in it is gone.
+fn kept(spec: Result[State, Problem], n: int) -> Result[State, Problem]:
+    match spec:
+        case Ok(s):
+            return Ok(State(s.out, s.vars[:n], s.way))
+        case Err(why):
+            return Err(why)
+
+proof stepped(
+    ts: List[Template],
+    body: List[Node],
+    index: Bytes,
+    item: Bytes,
+    rs: List[Round],
+    i: int,
+    s: State,
+    left: int,
+    way: Way,
+    next: State
+):
+    require 0 <= i < len(rs) and next.way is Onward
+    require kept(
+        part(
+            ts,
+            body,
+            item,
+            rs[i].item,
+            rs[i].item,
+            State(s.out, declared(s.vars, index, rs[i].index), Onward),
+            left
+        ),
+        len(s.vars)
+    )
+        == Ok(State(next.out, next.vars, way))
+    ensure each(ts, body, index, item, rs, i, s, left)
+        == (Ok(next) if way is Broken else each(ts, body, index, item, rs, i + 1, next, left))
+    from = State(s.out, declared(s.vars, index, rs[i].index), Onward)
+    match part(ts, body, item, rs[i].item, rs[i].item, from, left):
+        case Ok(r):
+            assert r.out == next.out and r.way == way
+            assert r.vars[:len(s.vars)] == next.vars
+            assert State(r.out, r.vars[:len(s.vars)], Onward) == next
+        case Err(_):
+            pass
+
+proof stepFails(
+    ts: List[Template],
+    body: List[Node],
+    index: Bytes,
+    item: Bytes,
+    rs: List[Round],
+    i: int,
+    s: State,
+    left: int,
+    why: Problem
+):
+    require 0 <= i < len(rs)
+    require kept(
+        part(
+            ts,
+            body,
+            item,
+            rs[i].item,
+            rs[i].item,
+            State(s.out, declared(s.vars, index, rs[i].index), Onward),
+            left
+        ),
+        len(s.vars)
+    )
+        == Err(why)
+    ensure each(ts, body, index, item, rs, i, s, left) == Err(why)
+    pass
+
+fn nameOf(name: Bytes, wanted: bool) -> r: json.Value:
+    ensure wanted and r == json.Text(name) or not wanted and r == json.Null
+    if wanted:
+        return json.Text(name.own())
+    return json.Null
+
+proof nodeDone(
+    ts: List[Template], nodes: List[Node], i: int, dot: json.Value, s: State, left: int, t: State
+):
+    require 0 <= i < len(nodes) and s.way is Onward
+    require one(ts, nodes[i], dot, s, left) == Ok(t)
+    ensure filled(ts, nodes, i, dot, s, left) == filled(ts, nodes, i + 1, dot, t, left)
+    pass
+
+proof stops(ts: List[Template], nodes: List[Node], i: int, dot: json.Value, s: State, left: int):
+    require not (s.way is Onward)
+    ensure filled(ts, nodes, i, dot, s, left) == Ok(s)
+    pass
+
+proof nodeFails(
+    ts: List[Template],
+    nodes: List[Node],
+    i: int,
+    dot: json.Value,
+    s: State,
+    left: int,
+    why: Problem
+):
+    require 0 <= i < len(nodes) and s.way is Onward
+    require one(ts, nodes[i], dot, s, left) == Err(why)
+    ensure filled(ts, nodes, i, dot, s, left) == Err(why)
+    pass

@@ -1,0 +1,332 @@
+use std.encoding.json
+use std.html
+use std.net.url
+use std.strconv
+use std.strings
+
+impl link(s: Bytes, n: int) -> Bytes:
+    mut out: Bytes = []
+    if n <= 0 or n > len(s):
+        return out
+    for i in range(n):
+        invariant out == link(s, i)
+        c = s[i]
+        if isInLink(c):
+            out.push(c)
+        else:
+            out.push('%')
+            out.push(hexDigit(c // 16))
+            out.push(hexDigit(c % 16))
+    return out
+
+fn hexDigit(n: int) -> r: int:
+    require 0 <= n < 16
+    ensure r == digit(n) and 0 <= r < 256
+    return n + '0' if n < 10 else n - 10 + 'A'
+
+impl isInLink(c: int) -> bool:
+    if 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9':
+        return true
+    others: Bytes = "-._~:/?#[]@!$&*+,;=%"
+    for i in range(len(others)):
+        invariant not c in others[:i]
+        if others[i] == c:
+            return true
+    assert others[:len(others)] == others
+    return false
+
+impl isHarmless(address: Bytes) -> bool:
+    match strings.index(address, ":"):
+        case Some(at):
+            proof:
+                strings.indexAt(address, ":")
+            way = address[:at]
+            for i in range(len(way)):
+                invariant not ('/' in way[:i] or '?' in way[:i] or '#' in way[:i])
+                c = way[i]
+                if c == '/' or c == '?' or c == '#':
+                    return true
+            assert way[:len(way)] == way
+            low = strings.toLower(way)
+            known: List[Bytes] = ["http", "https", "mailto", "tel"]
+            proof:
+                assert known[0] == "http" and known[1] == "https"
+                assert known[2] == "mailto" and known[3] == "tel"
+            return low == "http" or low == "https" or low == "mailto" or low == "tel"
+        case None:
+            return true
+
+impl inScript(s: Bytes, n: int) -> Bytes:
+    mut out: Bytes = []
+    if n <= 0 or n > len(s):
+        return out
+    for i in range(n):
+        invariant out == inScript(s, i)
+        c = s[i]
+        if c == '<':
+            out.append("\\u003c")
+        elif c == '>':
+            out.append("\\u003e")
+        elif c == '&':
+            out.append("\\u0026")
+        else:
+            out.push(c)
+    return out
+
+# What a function gives for its arguments.
+fn callIt(name: Bytes, args: List[Got]) -> r: Option[json.Value]:
+    ensure r == called(name, [at(a) for a in args])
+    proof:
+        vs = [at(a) for a in args]
+    if name == "print" or name == "trusted":
+        return Some(json.Text(printedText(args)))
+    if name == "println":
+        mut text = lineText(args)
+        text.push('\n')
+        return Some(json.Text(text))
+    if name == "html":
+        text = printedText(args)
+        return Some(json.Text(html.escape(text)))
+    if name == "urlquery":
+        text = printedText(args)
+        return Some(json.Text(url.encode(text)))
+    if name == "link":
+        address = printedText(args)
+        if isHarmless(address):
+            return Some(json.Text(link(address, len(address))))
+        return Some(json.Text("#"))
+    if len(args) == 0:
+        return None
+    if name == "index":
+        return indexed(args)
+    if name == "eq":
+        if len(args) > 1:
+            return Some(json.Bool(anySame(args)))
+        return None
+    if len(args) == 1:
+        only = at(args[0])
+        assert vs == [only]
+        return ofOne(name, only)
+    if name == "slice":
+        return slicing(args)
+    if len(args) > 2:
+        return None
+    a = at(args[0])
+    b = at(args[1])
+    assert vs == [a, b]
+    return ofTwo(name, a, b)
+
+fn printedText(args: List[Got]) -> r: Bytes:
+    ensure r == printed([at(a) for a in args], len(args))
+    proof:
+        vs = [at(a) for a in args]
+    mut out: Bytes = []
+    for i in range(len(args)):
+        invariant out == printed(vs, i)
+        v = at(args[i])
+        if i > 0 and not (v is json.Text):
+            before = at(args[i - 1])
+            if not (before is json.Text):
+                out.push(' ')
+        appendShown(mut out, v)
+        assert vs[i] == at(args[i])
+        assert i == 0 or vs[i - 1] == at(args[i - 1])
+    return out
+
+fn lineText(args: List[Got]) -> r: Bytes:
+    ensure r == line([at(a) for a in args], len(args))
+    proof:
+        vs = [at(a) for a in args]
+    mut out: Bytes = []
+    for i in range(len(args)):
+        invariant out == line(vs, i)
+        if i > 0:
+            out.push(' ')
+        shownArg = at(args[i])
+        appendShown(mut out, shownArg)
+        assert vs[i] == at(args[i])
+    return out
+
+fn indexed(args: List[Got]) -> r: Option[json.Value]:
+    require len(args) > 0
+    ensure r == insideAll([at(a) for a in args][0], [at(a) for a in args], 1)
+    proof:
+        vs = [at(a) for a in args]
+    mut v = at(args[0])
+    assert vs[0] == v
+    for i in range(1, len(args)):
+        invariant insideAll(vs[0], vs, 1) == insideAll(v, vs, i)
+        assert vs[i] == at(args[i])
+        key = at(args[i])
+        match insideView(v, key):
+            case Some(found):
+                v = found
+            case None:
+                return None
+    return Some(v.clone())
+
+fn insideView(v: view json.Value, key: json.Value) -> r: Option[view json.Value] from v:
+    ensure r is None and inside(v, key) is None
+        or r is Some and inside(v, key) is Some and r.value == inside(v, key).value
+    match v:
+        case json.Array(items):
+            match position(key):
+                case Some(place):
+                    if place < len(items):
+                        assert inside(v, key) == Some(items[place])
+                        return Some(items[place])
+                    assert inside(v, key) is None
+                    return None
+                case None:
+                    assert inside(v, key) is None
+                    return None
+        case json.Object(_):
+            match key:
+                case json.Text(name):
+                    member = json.member(v, name)
+                    assert inside(v, key) == Some(member)
+                    return Some(member)
+                case _:
+                    assert inside(v, key) is None
+                    return None
+        case _:
+            assert inside(v, key) is None
+            return None
+
+fn position(v: json.Value) -> r: Option[int]:
+    ensure r == placeOf(v)
+    ensure r is None or 0 <= r.value
+    match v:
+        case json.Number(digits):
+            if len(digits) < 16 and strconv.isNumber(digits):
+                proof:
+                    strconv.numberPositive(digits, len(digits))
+                return Some(strconv.number(digits))
+            return None
+        case _:
+            return None
+
+fn anySame(args: List[Got]) -> r: bool:
+    require len(args) > 1
+    ensure r == isAny([at(a) for a in args][0], [at(a) for a in args][1:], len(args) - 1)
+    proof:
+        vs = [at(a) for a in args]
+        rest = vs[1:]
+    mut n = len(args) - 1
+    while n > 0:
+        invariant 0 <= n <= len(args) - 1
+        invariant isAny(vs[0], rest, len(args) - 1) == isAny(vs[0], rest, n)
+        decreases n
+        assert rest[n - 1] == at(args[n])
+        assert vs[0] == at(args[0])
+        first = at(args[0])
+        other = at(args[n])
+        if isSame(first, other):
+            return true
+        n -= 1
+    return false
+
+fn ofOne(name: Bytes, v: json.Value) -> r: Option[json.Value]:
+    require name != "print" and name != "trusted" and name != "println" and name != "html"
+    require name != "urlquery" and name != "link" and name != "index" and name != "eq"
+    ensure r == called(name, [v])
+    if name == "not":
+        return Some(json.Bool(not isTrue(v)))
+    if name == "len":
+        match lengthOf(v):
+            case Some(n):
+                return Some(number(n))
+            case None:
+                return None
+    if name == "json":
+        written = json.write(v)
+        return Some(json.Text(inScript(written, len(written))))
+    return None
+
+fn slicing(args: List[Got]) -> r: Option[json.Value]:
+    require len(args) > 1
+    ensure r == called("slice", [at(a) for a in args])
+    proof:
+        vs = [at(a) for a in args]
+    if len(args) > 3:
+        return None
+    first = at(args[0])
+    second = at(args[1])
+    match position(second):
+        case Some(from):
+            if len(args) == 2:
+                return cut(first, from, None)
+            third = at(args[2])
+            match position(third):
+                case Some(to):
+                    return cut(first, from, Some(to))
+                case None:
+                    return None
+        case None:
+            return None
+
+# As sliced, for places that are not below 0.
+fn cut(v: json.Value, from: int, to: Option[int]) -> r: Option[json.Value]:
+    require 0 <= from
+    require to is None or 0 <= to.value
+    ensure r == sliced(v, from, to)
+    match v:
+        case json.Text(s):
+            mut end = len(s)
+            match to:
+                case Some(e):
+                    end = e
+                case None:
+                    pass
+            if not (from <= end and end <= len(s)):
+                return None
+            return Some(json.Text(s[from:end].own()))
+        case json.Array(items):
+            mut end = len(items)
+            match to:
+                case Some(e):
+                    end = e
+                case None:
+                    pass
+            if not (from <= end and end <= len(items)):
+                return None
+            mut out: List[json.Value] = []
+            for i in range(from, end):
+                invariant out == items[from:i]
+                out.push(items[i].clone())
+            return Some(json.Array(out))
+        case _:
+            return None
+
+fn ofTwo(name: Bytes, a: json.Value, b: json.Value) -> r: Option[json.Value]:
+    require name != "print" and name != "trusted" and name != "println" and name != "html"
+    require name != "urlquery" and name != "link" and name != "index" and name != "eq"
+    require name != "slice"
+    ensure r == called(name, [a, b])
+    if name == "ne":
+        return Some(json.Bool(not isSame(a, b)))
+    if name == "lt":
+        match comesBefore(a, b):
+            case Some(yes):
+                return Some(json.Bool(yes))
+            case None:
+                return None
+    if name == "gt":
+        match comesBefore(b, a):
+            case Some(yes):
+                return Some(json.Bool(yes))
+            case None:
+                return None
+    if name == "le":
+        match comesBefore(b, a):
+            case Some(yes):
+                return Some(json.Bool(not yes))
+            case None:
+                return None
+    if name == "ge":
+        match comesBefore(a, b):
+            case Some(yes):
+                return Some(json.Bool(not yes))
+            case None:
+                return None
+    return None

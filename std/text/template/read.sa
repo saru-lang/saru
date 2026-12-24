@@ -1,0 +1,743 @@
+use std.encoding.json
+use std.strconv
+use std.strings
+
+impl isFunction(name: Bytes) -> bool:
+    proof:
+        functionNames(name)
+    return name == "and"
+        or name == "or"
+        or name == "not"
+        or name == "eq"
+        or name == "ne"
+        or name == "lt"
+        or name == "le"
+        or name == "gt"
+        or name == "ge"
+        or name == "len"
+        or name == "index"
+        or name == "slice"
+        or name == "print"
+        or name == "println"
+        or name == "json"
+        or name == "html"
+        or name == "urlquery"
+        or name == "link"
+        or name == "trusted"
+
+proof functionNames(name: Bytes):
+    ensure isFunction(name)
+        == (
+            name == "and"
+                or name == "or"
+                or name == "not"
+                or name == "eq"
+                or name == "ne"
+                or name == "lt"
+                or name == "le"
+                or name == "gt"
+                or name == "ge"
+                or name == "len"
+                or name == "index"
+                or name == "slice"
+                or name == "print"
+                or name == "println"
+                or name == "json"
+                or name == "html"
+                or name == "urlquery"
+                or name == "link"
+                or name == "trusted"
+        )
+    xs: List[Bytes] = [
+        "and",
+        "or",
+        "not",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "len",
+        "index",
+        "slice",
+        "print",
+        "println",
+        "json",
+        "html",
+        "urlquery",
+        "link",
+        "trusted"
+    ]
+    assert xs[0] == "and" and xs[1] == "or" and xs[2] == "not" and xs[3] == "eq" and xs[4] == "ne"
+    assert xs[5] == "lt" and xs[6] == "le" and xs[7] == "gt" and xs[8] == "ge" and xs[9] == "len"
+    assert xs[10] == "index" and xs[11] == "slice" and xs[12] == "print" and xs[13] == "println"
+    assert xs[14] == "json" and xs[15] == "html" and xs[16] == "urlquery"
+    assert xs[17] == "link" and xs[18] == "trusted"
+
+impl read(name: Bytes, s: Bytes) -> Result[List[Template], SyntaxError]:
+    match try body(s, 0, false, deepest, [], []):
+        case Body(nodes, more, ending, end, trims):
+            if ending is AtEnd:
+                mut every = more
+                t = Template(name.own(), nodes)
+                every.push(t)
+                proof:
+                    assert every == more + [t]
+                return Ok(every)
+            return Err(SyntaxError(end))
+
+impl body(
+    s: Bytes, at: int, trims: bool, depth: int, take done: List[Node], take more: List[Template]
+) -> Result[Body, SyntaxError]:
+    decreases len(s) - at, 0
+    mut nodes = done
+    mut found = more
+    mut from = at
+    mut cut = trims
+    proof:
+        goal = body(s, at, trims, depth, nodes, found)
+    while true:
+        invariant at <= from
+        invariant goal == body(s, from, cut, depth, nodes, found)
+        decreases len(s) - from
+        proof:
+            before = nodes
+            others = found
+        match lead(s, from, cut):
+            case Lead(text, open, here):
+                if len(text) > 0:
+                    nodes.push(Text(text))
+                if open >= len(s):
+                    return Ok(Body(nodes, found, AtEnd, open, false))
+                match try tag(s, here, depth, nodes, found):
+                    case Go(then, extra, end, trimmed):
+                        proof:
+                            goesOn(s, from, cut, depth, before, others, then, extra, end, trimmed)
+                        nodes = then
+                        found = extra
+                        from = end
+                        cut = trimmed
+                    case Stop(b):
+                        return Ok(b)
+
+proof goesOn(
+    s: Bytes,
+    at: int,
+    trims: bool,
+    depth: int,
+    done: List[Node],
+    more: List[Template],
+    then: List[Node],
+    found: List[Template],
+    end: int,
+    cut: bool
+):
+    require lead(s, at, trims).open < len(s)
+    require tag(s, lead(s, at, trims).here, depth, plain(done, lead(s, at, trims).text), more)
+        == Ok(Go(then, found, end, cut))
+    ensure body(s, at, trims, depth, done, more) == body(s, end, cut, depth, then, found)
+    pass
+
+impl lead(s: Bytes, at: int, trims: bool) -> Lead:
+    mut start = at
+    if trims:
+        start = afterSpaces(s, at)
+    open = opening(s, start)
+    mut text = s[0:0]
+    if 0 <= start and start < open and open <= len(s):
+        text = s[start:open]
+    proof:
+        assert text == s[start:open]
+    if open >= len(s):
+        return Lead(text.own(), open, open)
+    if has(s, open, "{{-") and isSpace(byteAt(s, open + 3)):
+        return Lead(strings.trimRight(text, " \t\r\n").own(), open, afterSpaces(s, open + 3))
+    return Lead(text.own(), open, afterSpaces(s, open + 2))
+
+impl afterSpaces(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while 0 <= i and i < len(s) and isSpace(s[i]):
+        invariant at <= i and (i == at or i <= len(s))
+        invariant afterSpaces(s, i) == afterSpaces(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl opening(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while 0 <= i and i < len(s) and not has(s, i, "{{"):
+        invariant at <= i and (i == at or i <= len(s))
+        invariant opening(s, i) == opening(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+proof plainStays(name: Bytes, s: Bytes):
+    strings.indexAt(s, "{{")
+    noOpening(s, 0)
+    assert s[0:len(s)] == s
+    assert opening(s, 0) == len(s)
+    assert len(plain([], s)) <= 1
+
+proof noOpening(s: Bytes, at: int):
+    require 0 <= at <= len(s)
+    require strings.index(s, "{{") is None
+    ensure opening(s, at) == len(s)
+    decreases len(s) - at
+    if at < len(s):
+        strings.indexIsFirst(s, "{{")
+        assert not strings.isAt(s, "{{", at)
+        assert not has(s, at, "{{")
+        noOpening(s, at + 1)
+
+impl tag(
+    s: Bytes, here: int, depth: int, take nodes: List[Node], take more: List[Template]
+) -> Result[Step, SyntaxError]:
+    decreases len(s) - here, 4
+    if has(s, here, "/*"):
+        c = try closed(s, commentEnd(s, here + 2))
+        return Ok(Go(nodes, more, c.end, c.trims))
+    end = nameEnd(s, here)
+    word = cutOut(s, here, end)
+    if word == "end":
+        c = try closed(s, end)
+        return Ok(Stop(Body(nodes, more, AtClose, c.end, c.trims)))
+    if word == "else":
+        return Ok(Stop(Body(nodes, more, AtElse, end, false)))
+    mut every = nodes
+    mut found = more
+    if word == "define":
+        match try defined(s, end, depth):
+            case Body(none, extra, ending, stop, trims):
+                found.append(extra)
+                return Ok(Go(every, found, stop, trims))
+    if isControl(word):
+        match try control(s, word, end, depth):
+            case Part(node, extra, stop, trims):
+                every.push(node)
+                found.append(extra)
+                return Ok(Go(every, found, stop, trims))
+    match try simple(s, word, here, end, depth):
+        case Part(node, extra, stop, trims):
+            every.push(node)
+            found.append(extra)
+            return Ok(Go(every, found, stop, trims))
+
+fn cutOut(s: Bytes, a: int, b: int) -> view Bytes from s:
+    ensure result == s[a:b]
+    mut low = a
+    if low < 0:
+        low = 0
+    mut high = b
+    if high > len(s):
+        high = len(s)
+    if low < high:
+        assert s[a:b] == s[low:high]
+        return s[low:high]
+    assert s[a:b] == ""
+    return s[0:0]
+
+impl commentEnd(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while 0 <= i and i < len(s) and not has(s, i, "*/"):
+        invariant at <= i and (i == at or i <= len(s))
+        invariant commentEnd(s, i) == commentEnd(s, at)
+        decreases len(s) - i
+        i += 1
+    if 0 <= i and i < len(s):
+        return i + 2
+    return i
+
+impl nameEnd(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while 0 <= i and i < len(s) and isInName(s[i]):
+        invariant at <= i and (i == at or i <= len(s))
+        invariant nameEnd(s, i) == nameEnd(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl defined(s: Bytes, at: int, depth: int) -> Result[Body, SyntaxError]:
+    decreases len(s) - at, 3
+    name = try textAt(s, afterSpaces(s, at))
+    c = try closed(s, name.end)
+    match try whole(s, c.end, c.trims, depth):
+        case Body(nodes, more, ending, end, trims):
+            mut every = more
+            t = Template(name.value.own(), nodes)
+            every.push(t)
+            proof:
+                assert every == more + [t]
+            return Ok(Body([], every, AtClose, end, trims))
+
+impl textAt(s: Bytes, at: int) -> Result[Read, SyntaxError]:
+    ensure result is Err or at < len(s)
+    if at < 0 or at >= len(s):
+        proof:
+            textOutside(s, at)
+        return Err(SyntaxError(at))
+    if has(s, at, "`"):
+        end = rawEnd(s, at + 1)
+        if end < len(s):
+            value = s[at + 1:end].own()
+            return Ok(Read(value, end + 1))
+        return Err(SyntaxError(at))
+    end = quoteEnd(s, at + 1) + 1
+    mut stop = end
+    if stop > len(s):
+        stop = len(s)
+    proof:
+        assert s[at:end] == s[at:stop]
+    match strconv.unquote(s[at:stop]):
+        case Some(value):
+            return Ok(Read(value.clone(), end))
+        case None:
+            return Err(SyntaxError(at))
+
+# Nothing in quotes begins outside of a text.
+proof textOutside(s: Bytes, at: int):
+    require at < 0 or at >= len(s)
+    ensure textAt(s, at) == Err(SyntaxError(at))
+    assert s[at:at + 1] == ""
+    assert not has(s, at, "`")
+    end = quoteEnd(s, at + 1) + 1
+    part = s[at:end]
+    if at == -1 and len(s) > 0 and s[0] != '"':
+        assert len(part) == 0 or part[0] == s[0]
+    elif at == -1:
+        assert end <= 1
+    else:
+        assert at >= len(s) or end <= 0
+    assert len(part) < 2 or part[0] != '"'
+    assert strconv.unquote(part) is None
+
+impl rawEnd(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while 0 <= i and i < len(s) and s[i] != '`':
+        invariant at <= i and (i == at or i <= len(s))
+        invariant rawEnd(s, i) == rawEnd(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl quoteEnd(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s) + 1)
+    mut i = at
+    while 0 <= i and i < len(s) and s[i] != '"':
+        invariant at <= i and (i == at or i <= len(s) + 1)
+        invariant quoteEnd(s, i) == quoteEnd(s, at)
+        decreases len(s) - i + 1
+        if s[i] == '\\':
+            i += 2
+        else:
+            i += 1
+    return i
+
+impl control(s: Bytes, word: Bytes, at: int, depth: int) -> Result[Part, SyntaxError]:
+    decreases len(s) - at, 3
+    if word == "block":
+        return blockPart(s, word, at, depth)
+    return choicePart(s, word, at, depth)
+
+fn blockPart(s: Bytes, word: Bytes, at: int, depth: int) -> Result[Part, SyntaxError]:
+    require word == "block"
+    ensure result == control(s, word, at, depth)
+    decreases len(s) - at, 2
+    match try textAt(s, afterSpaces(s, at)):
+        case Read(name, stop):
+            match try pipeline(s, stop, depth):
+                case Found(e, after):
+                    c = try closed(s, after)
+                    match try whole(s, c.end, c.trims, depth):
+                        case Body(nodes, more, ending, end, trims):
+                            mut every = more
+                            t = Template(name.clone(), nodes)
+                            every.push(t)
+                            node = Use(name, e)
+                            proof:
+                                assert every == more + [Template(name, nodes)]
+                            return Ok(Part(node, every, end, trims))
+
+fn choicePart(s: Bytes, word: Bytes, at: int, depth: int) -> Result[Part, SyntaxError]:
+    require word != "block"
+    ensure result == control(s, word, at, depth)
+    decreases len(s) - at, 2
+    if depth <= 0:
+        return Err(SyntaxError(at))
+    mut first = Named("", at)
+    if word == "range":
+        first = named(s, at, ",")
+    name = named(s, first.end, ":=")
+    if first.name != "" and name.name == "":
+        return Err(SyntaxError(first.end))
+    match try pipeline(s, name.end, depth):
+        case Found(e, after):
+            c = try closed(s, after)
+            then = try body(s, c.end, c.trims, depth - 1, [], [])
+            proof:
+                value = e
+                assert first == (named(s, at, ",") if word == "range" else Named("", at))
+                assert name == named(s, first.end, ":=")
+                assert pipeline(s, name.end, depth) is Ok
+                assert pipeline(s, name.end, depth).value.end == after
+                assert pipeline(s, name.end, depth).value.value == value
+                assert closed(s, after) == Ok(c)
+                assert body(s, c.end, c.trims, depth - 1, [], []) == Ok(then)
+            if then.ending is AtEnd:
+                return Err(SyntaxError(then.end))
+            match take then:
+                case Body(nodes, more, ending, end, trims):
+                    if ending is AtClose:
+                        proof:
+                            assert control(s, word, at, depth)
+                                == Ok(
+                                    Part(
+                                        choice(word, first.name, name.name, value, nodes, []),
+                                        more,
+                                        end,
+                                        trims
+                                    )
+                                )
+                        node = choice(word, first.name, name.name, e, nodes, [])
+                        return Ok(Part(node, more, end, trims))
+                    other = otherwise(s, word, end, depth)
+                    match take other:
+                        case Err(why):
+                            proof:
+                                assert control(s, word, at, depth) == Err(why)
+                            return Err(why)
+                        case Ok(found):
+                            proof:
+                                assert otherwise(s, word, end, depth) == Ok(found)
+                                assert otherwise(s, word, end, depth).value.more == found.more
+                                assert otherwise(s, word, end, depth).value.nodes == found.nodes
+                                assert then.more + otherwise(s, word, end, depth).value.more
+                                    == more + found.more
+                            match take found:
+                                case Body(rest, extra, ending2, end2, trims2):
+                                    proof:
+                                        elseControl(
+                                            s,
+                                            word,
+                                            at,
+                                            depth,
+                                            first,
+                                            name,
+                                            value,
+                                            after,
+                                            c,
+                                            then,
+                                            found
+                                        )
+                                    mut every = more
+                                    every.append(extra)
+                                    node = choice(word, first.name, name.name, e, nodes, rest)
+                                    proof:
+                                        assert every == more + extra
+                                    return Ok(Part(node, every, end2, trims2))
+
+proof elseControl(
+    s: Bytes,
+    word: Bytes,
+    at: int,
+    depth: int,
+    first: Named,
+    name: Named,
+    value: Expression,
+    after: int,
+    c: Closed,
+    then: Body,
+    e: Body
+):
+    require word != "block" and depth > 0
+    require first == (named(s, at, ",") if word == "range" else Named("", at))
+    require name == named(s, first.end, ":=") and (first.name == "" or name.name != "")
+    require pipeline(s, name.end, depth) == Ok(Found(value, after))
+    require closed(s, after) == Ok(c)
+    require body(s, c.end, c.trims, depth - 1, [], []) == Ok(then) and then.ending is AtElse
+    require otherwise(s, word, then.end, depth) == Ok(e)
+    ensure control(s, word, at, depth)
+        == Ok(
+            Part(
+                choice(word, first.name, name.name, value, then.nodes, e.nodes),
+                then.more + e.more,
+                e.end,
+                e.trims
+            )
+        )
+    pass
+
+impl pipeline(s: Bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
+    decreases len(s) - start, 2
+    match try command(s, start, depth):
+        case Found(value, end):
+            return piped(s, end, depth, value)
+
+impl command(s: Bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
+    decreases len(s) - start, 1
+    at = afterSpaces(s, start)
+    end = nameEnd(s, at)
+    if end <= at:
+        return operand(s, at, depth)
+    name = s[at:end]
+    if not isFunction(name):
+        return operand(s, at, depth)
+    match try operands(s, end, depth, []):
+        case Operands(values, stop):
+            e = Call(name.own(), values)
+            return Ok(Found(e, stop))
+
+impl operand(s: Bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
+    decreases len(s) - at, 0
+    if not isOperand(s, at):
+        return Err(SyntaxError(at))
+    c = s[at]
+    if c == '.':
+        read = fields(s, at, Dot)
+        match take read:
+            case Found(value, end):
+                mut next = at + 1
+                if end > at:
+                    next = end
+                return Ok(Found(value, next))
+    if c == '$':
+        end = nameEnd(s, at + 1)
+        v = Variable(s[at:end].own())
+        return Ok(fields(s, end, v))
+    if c == '"' or c == '`':
+        match try textAt(s, at):
+            case Read(value, stop):
+                t = json.Text(value)
+                e = Constant(t)
+                return Ok(Found(e, stop))
+    if c == '(':
+        if depth <= 0:
+            return Err(SyntaxError(at))
+        inside = try pipeline(s, at + 1, depth - 1)
+        match take inside:
+            case Found(value, stop):
+                end = afterSpaces(s, stop)
+                if has(s, end, ")"):
+                    return Ok(fields(s, end + 1, value))
+                return Err(SyntaxError(end))
+    if c == '-' or '0' <= c and c <= '9':
+        end = numberEnd(s, at)
+        match json.read(s[at:end]):
+            case Ok(value):
+                if end > at:
+                    e = Constant(value.clone())
+                    return Ok(Found(e, end))
+                return Err(SyntaxError(at))
+            case Err(why):
+                return Err(SyntaxError(at))
+    last = nameEnd(s, at)
+    if last > at:
+        return wordAt(s, at, last)
+    return Err(SyntaxError(at))
+
+fn wordAt(s: Bytes, at: int, end: int) -> Result[Found, SyntaxError]:
+    require 0 <= at <= end <= len(s)
+    ensure result == word(s, at, end)
+    name = s[at:end]
+    if name == "true" or name == "false":
+        b = json.Bool(name == "true")
+        e = Constant(b)
+        return Ok(Found(e, end))
+    if name == "nil":
+        e = Constant(json.Null)
+        return Ok(Found(e, end))
+    if isFunction(name):
+        e = Call(name.own(), [])
+        return Ok(Found(e, end))
+    return Err(SyntaxError(at))
+
+impl isOperand(s: Bytes, at: int) -> bool:
+    if at < 0 or at >= len(s):
+        return false
+    c = s[at]
+    if c == '.' or c == '$' or c == '"' or c == '`' or c == '(' or isInName(c):
+        proof:
+            assert c in ".$\"`(" or isInName(c)
+        return true
+    proof:
+        assert not (c in ".$\"`(")
+    return c == '-' and at + 1 < len(s) and '0' <= s[at + 1] and s[at + 1] <= '9'
+
+impl fields(s: Bytes, at: int, take e: Expression) -> Found:
+    ensure result.end >= at
+    mut value = e
+    mut from = at
+    proof:
+        goal = fields(s, at, value)
+    while true:
+        invariant at <= from and (from == at or from <= len(s))
+        invariant goal == fields(s, from, value)
+        decreases len(s) - from
+        if from < 0 or from >= len(s):
+            return Found(value, from)
+        end = nameEnd(s, from + 1)
+        if from < 0 or not has(s, from, ".") or end == from + 1:
+            return Found(value, from)
+        name = s[from + 1:end].own()
+        value = Field(value, name)
+        from = end
+
+impl numberEnd(s: Bytes, at: int) -> int:
+    ensure result >= at and (result == at or result <= len(s))
+    mut i = at
+    while 0 <= i and i < len(s) and isInNumber(s[i]):
+        invariant at <= i and (i == at or i <= len(s))
+        invariant numberEnd(s, i) == numberEnd(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
+
+fn isInNumber(c: int) -> bool:
+    ensure result == (c in "0123456789.eE+-")
+    if '0' <= c and c <= '9':
+        assert "0123456789.eE+-"[c - '0'] == c
+        return true
+    if c == '.':
+        assert "0123456789.eE+-"[10] == c
+        return true
+    if c == 'e':
+        assert "0123456789.eE+-"[11] == c
+        return true
+    if c == 'E':
+        assert "0123456789.eE+-"[12] == c
+        return true
+    if c == '+':
+        assert "0123456789.eE+-"[13] == c
+        return true
+    if c == '-':
+        assert "0123456789.eE+-"[14] == c
+        return true
+    return false
+
+impl operands(
+    s: Bytes, start: int, depth: int, take done: List[Expression]
+) -> Result[Operands, SyntaxError]:
+    decreases len(s) - start, 1
+    mut values = done
+    mut from = start
+    proof:
+        goal = operands(s, start, depth, values)
+    while true:
+        invariant start <= from
+        invariant goal == operands(s, from, depth, values)
+        decreases len(s) - from
+        at = afterSpaces(s, from)
+        if at == from or not isOperand(s, at):
+            return Ok(Operands(values, from))
+        match try operand(s, at, depth):
+            case Found(value, end):
+                values.push(value)
+                from = end
+
+impl piped(s: Bytes, start: int, depth: int, take e: Expression) -> Result[Found, SyntaxError]:
+    decreases len(s) - start, 1
+    mut value = e
+    mut from = start
+    proof:
+        goal = piped(s, start, depth, value)
+    while true:
+        invariant start <= from
+        invariant goal == piped(s, from, depth, value)
+        decreases len(s) - from
+        at = afterSpaces(s, from)
+        if not has(s, at, "|"):
+            return Ok(Found(value, from))
+        match try command(s, at + 1, depth):
+            case Found(next, end):
+                match take next:
+                    case Call(name, arguments):
+                        mut given = arguments
+                        given.push(value)
+                        value = Call(name, given)
+                        from = end
+                    case _:
+                        return Err(SyntaxError(at))
+
+impl named(s: Bytes, start: int, sign: Bytes) -> Named:
+    if start < 0 or start >= len(s):
+        return Named("", start)
+    at = afterSpaces(s, start)
+    end = nameEnd(s, at + 1)
+    if not has(s, at, "$") or not has(s, afterSpaces(s, end), sign):
+        return Named("", start)
+    return Named(s[at:end].own(), afterSpaces(s, end) + len(sign))
+
+impl choice(
+    word: Bytes,
+    index: Bytes,
+    name: Bytes,
+    take value: Expression,
+    take then: List[Node],
+    take rest: List[Node]
+) -> Node:
+    if word == "if":
+        return If(name.own(), value, then, rest)
+    if word == "with":
+        return With(name.own(), value, then, rest)
+    return Range(index.own(), name.own(), value, then, rest)
+
+impl otherwise(s: Bytes, word: Bytes, at: int, depth: int) -> Result[Body, SyntaxError]:
+    decreases len(s) - at, 2
+    here = afterSpaces(s, at)
+    end = nameEnd(s, here)
+    if end > here:
+        if word == "range" or s[here:end] != word or depth <= 0:
+            return Err(SyntaxError(here))
+        match try control(s, word, end, depth - 1):
+            case Part(node, more, stop, trims):
+                proof:
+                    assert control(s, word, end, depth - 1) == Ok(Part(node, more, stop, trims))
+                    assert otherwise(s, word, at, depth)
+                        == Ok(Body([node], more, AtClose, stop, trims))
+                nodes = [node]
+                return Ok(Body(nodes, more, AtClose, stop, trims))
+    c = try closed(s, at)
+    return whole(s, c.end, c.trims, depth)
+
+impl simple(s: Bytes, word: Bytes, at: int, end: int, depth: int) -> Result[Part, SyntaxError]:
+    if word == "break" or word == "continue":
+        c = try closed(s, end)
+        mut node = Continue
+        if word == "break":
+            node = Break
+        return Ok(Part(node, [], c.end, c.trims))
+    if word == "template":
+        match try textAt(s, afterSpaces(s, end)):
+            case Read(name, stop):
+                match try given(s, stop, depth):
+                    case Found(value, next):
+                        c = try closed(s, next)
+                        node = Use(name, value)
+                        return Ok(Part(node, [], c.end, c.trims))
+    fresh = named(s, at, ":=")
+    known = named(s, at, "=")
+    match try pipeline(s, fresh.end if fresh.name != "" else known.end, depth):
+        case Found(value, stop):
+            c = try closed(s, stop)
+            mut node = Break
+            if fresh.name != "":
+                node = Declare(fresh.name.own(), value)
+            elif known.name != "":
+                node = Assign(known.name.own(), value)
+            else:
+                node = Show(value)
+            return Ok(Part(node, [], c.end, c.trims))
+
+impl given(s: Bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
+    match closed(s, at):
+        case Ok(c):
+            e = Constant(json.Null)
+            return Ok(Found(e, at))
+        case Err(why):
+            return pipeline(s, at, depth)
