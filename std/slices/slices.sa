@@ -100,6 +100,20 @@ fn shorten[T](mut xs: List[T], n: int):
         decreases len(xs)
         last = xs.pop()
 
+impl replace[T](xs: List[T], from: int, to: int, new: List[T]) -> List[T]:
+    mut out: List[T] = []
+    out.reserve(len(xs) - (to - from) + len(new))
+    for i in range(from):
+        invariant out == xs[:i]
+        out.push(xs[i].clone())
+    for i in range(len(new)):
+        invariant out == xs[:from] + new[:i]
+        out.push(new[i].clone())
+    for i in range(to, len(xs)):
+        invariant out == xs[:from] + new + xs[to:i]
+        out.push(xs[i].clone())
+    return out
+
 impl compact[T](mut xs: List[T]):
     n = len(xs)
     mut kept = 0
@@ -113,6 +127,20 @@ impl compact[T](mut xs: List[T]):
             xs.swap(kept, i)
             kept += 1
     shorten(mut xs, kept)
+
+impl compactBy[T, K](xs: List[T], key: fn(T) -> K) -> List[T]:
+    mut out: List[T] = []
+    if len(xs) > 0:
+        mut prev = key(xs[0])
+        out.push(xs[0].clone())
+        for i in range(1, len(xs)):
+            invariant out == [xs[j] for j in range(i) if j == 0 or key(xs[j]) != key(xs[j - 1])]
+            invariant prev == key(xs[i - 1])
+            k = key(xs[i])
+            if k != prev:
+                out.push(xs[i].clone())
+                prev = k
+    return out
 
 impl repeat[T](xs: List[T], n: int) -> List[T]:
     mut out: List[T] = []
@@ -221,6 +249,116 @@ proof largestOfFirst[T: cmp.Ordered](xs: List[T], n: int):
                 before.leadsOn(last, x)
     else:
         m.oneWay(m)
+
+impl minBy[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K) -> T:
+    mut at = 0
+    mut best = key(xs[0])
+    for i in range(1, len(xs)):
+        invariant 0 <= at < i and at == leastBy(xs, key, i) and best == key(xs[at])
+        k = key(xs[i])
+        if k.before(best):
+            at = i
+            best = k
+    return xs[at].clone()
+
+proof minByIsLeast[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K):
+    n = len(xs)
+    leastByFirst(xs, key, n)
+    m = leastBy(xs, key, n)
+    atIn(xs, m)
+    assert minBy(xs, key) == xs[m]
+    assert all(not key(x).before(key(minBy(xs, key))) for x in xs):
+        indexFinds(xs, x)
+        assert index(xs, x) == indexFrom(xs, x, 0) and index(xs, x) is Some
+        j = index(xs, x).value
+        assert 0 <= j < n and xs[j] == x
+
+proof leastByFirst[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K, n: int):
+    require 1 <= n <= len(xs)
+    ensure 0 <= leastBy(xs, key, n) < n
+    ensure all(not key(xs[j]).before(key(xs[leastBy(xs, key, n)])) for j in range(n))
+    decreases n
+    m = leastBy(xs, key, n)
+    if n == 1:
+        assert m == 0
+        key(xs[0]).oneWay(key(xs[0]))
+    else:
+        before = leastBy(xs, key, n - 1)
+        leastByFirst(xs, key, n - 1)
+        last = key(xs[n - 1])
+        first = key(xs[before])
+        if last.before(first):
+            assert m == n - 1 and key(xs[m]) == last
+            assert all(not key(xs[j]).before(key(xs[m])) for j in range(n)):
+                if j == n - 1:
+                    last.oneWay(last)
+                else:
+                    key(xs[j]).leadsOn(last, first)
+        else:
+            assert m == before and key(xs[m]) == first
+            assert all(not key(xs[j]).before(key(xs[m])) for j in range(n)):
+                if j < n - 1:
+                    pass
+                else:
+                    assert not last.before(first)
+
+proof atIn[T](xs: List[T], i: int):
+    require 0 <= i < len(xs)
+    ensure xs[i] in xs
+    found(xs, xs[i], i, 0)
+    indexFinds(xs, xs[i])
+
+impl maxBy[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K) -> T:
+    mut at = 0
+    mut best = key(xs[0])
+    for i in range(1, len(xs)):
+        invariant 0 <= at < i and at == mostBy(xs, key, i) and best == key(xs[at])
+        k = key(xs[i])
+        if best.before(k):
+            at = i
+            best = k
+    return xs[at].clone()
+
+proof maxByIsLargest[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K):
+    n = len(xs)
+    mostByFirst(xs, key, n)
+    m = mostBy(xs, key, n)
+    atIn(xs, m)
+    assert maxBy(xs, key) == xs[m]
+    assert all(not key(maxBy(xs, key)).before(key(x)) for x in xs):
+        indexFinds(xs, x)
+        assert index(xs, x) == indexFrom(xs, x, 0) and index(xs, x) is Some
+        j = index(xs, x).value
+        assert 0 <= j < n and xs[j] == x
+
+proof mostByFirst[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K, n: int):
+    require 1 <= n <= len(xs)
+    ensure 0 <= mostBy(xs, key, n) < n
+    ensure all(not key(xs[mostBy(xs, key, n)]).before(key(xs[j])) for j in range(n))
+    decreases n
+    m = mostBy(xs, key, n)
+    if n == 1:
+        assert m == 0
+        key(xs[0]).oneWay(key(xs[0]))
+    else:
+        before = mostBy(xs, key, n - 1)
+        mostByFirst(xs, key, n - 1)
+        last = key(xs[n - 1])
+        first = key(xs[before])
+        if first.before(last):
+            assert m == n - 1 and key(xs[m]) == last
+            assert all(not key(xs[m]).before(key(xs[j])) for j in range(n)):
+                if j == n - 1:
+                    last.oneWay(last)
+                else:
+                    first.leadsOn(last, key(xs[j]))
+        else:
+            assert m == before and key(xs[m]) == first
+            assert all(not key(xs[m]).before(key(xs[j])) for j in range(n)):
+                if j < n - 1:
+                    pass
+                else:
+                    assert not first.before(last)
 
 impl order[T: cmp.Ordered](keys: List[T]) -> List[int]:
     n = len(keys)
@@ -673,6 +811,67 @@ impl search[T: cmp.Ordered](xs: List[T], x: T) -> int:
                 xs[mid].leadsOn(xs[k], x)
             hi = mid
     return lo
+
+impl isSortedBy[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K) -> bool:
+    if len(xs) > 0:
+        mut prev = key(xs[0])
+        for i in range(1, len(xs)):
+            invariant prev == key(xs[i - 1])
+            invariant all(not key(xs[j]).before(key(xs[j - 1])) for j in range(1, i))
+            k = key(xs[i])
+            if k.before(prev):
+                assert not all(not key(xs[j]).before(key(xs[j - 1])) for j in range(1, len(xs)))
+                return false
+            prev = k
+    return true
+
+proof sortByIsSorted[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K):
+    keys = map(xs, key)
+    ys = sortBy(xs, key)
+    orderIsApart(keys)
+    assert all(
+        ys[k] == xs[order(keys)[k]] and 0 <= order(keys)[k] < len(xs) for k in range(len(ys))
+    )
+    assert all(not key(ys[i]).before(key(ys[i - 1])) for i in range(1, len(ys))):
+        orderGoesUp(keys, i)
+        assert key(ys[i]) == keys[order(keys)[i]]
+        assert key(ys[i - 1]) == keys[order(keys)[i - 1]]
+        keys[order(keys)[i - 1]].oneWay(keys[order(keys)[i]])
+
+impl searchBy[T, K: cmp.Ordered](xs: List[T], k: K, key: fn(T) -> K) -> int:
+    mut lo = 0
+    mut hi = len(xs)
+    while lo < hi:
+        invariant 0 <= lo <= hi <= len(xs)
+        invariant all(key(xs[j]).before(k) for j in range(lo))
+            and all(not key(xs[j]).before(k) for j in range(hi, len(xs)))
+        decreases hi - lo
+        mid = lo + (hi - lo) // 2
+        km = key(xs[mid])
+        if km.before(k):
+            assert all(key(xs[j]).before(k) for j in range(mid + 1)):
+                staysUpBy(xs, key, j, mid)
+                key(xs[j]).decides(km)
+                key(xs[j]).leadsOn(km, k)
+            lo = mid + 1
+        else:
+            assert all(not key(xs[j]).before(k) for j in range(mid, len(xs))):
+                staysUpBy(xs, key, mid, j)
+                km.decides(key(xs[j]))
+                km.leadsOn(key(xs[j]), k)
+            hi = mid
+    return lo
+
+proof staysUpBy[T, K: cmp.Ordered](xs: List[T], key: fn(T) -> K, i: int, j: int):
+    require isSortedBy(xs, key) and 0 <= i <= j < len(xs)
+    ensure not key(xs[j]).before(key(xs[i]))
+    decreases j - i
+    if i == j:
+        key(xs[i]).oneWay(key(xs[i]))
+    else:
+        staysUpBy(xs, key, i, j - 1)
+        key(xs[j]).decides(key(xs[j - 1]))
+        key(xs[j - 1]).leadsOn(key(xs[j]), key(xs[i]))
 
 proof countAppend[T](a: List[T], b: List[T], y: T):
     pass
