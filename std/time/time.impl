@@ -18,3 +18,1060 @@ fn sleep(ms: i64) -> i64
 {
     return syscall.sleep(ms)
 }
+
+use std.strconv
+use std.math.bits
+
+struct Date {
+    year: i64,
+    month: i64,
+    day: i64,
+}
+
+struct Moment {
+    date: Date,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    ms: i64,
+    offset: i64,
+}
+
+enum Parsed { Read(m: Moment), Bad }
+
+fn is_leap(year: i64) -> bool
+    requires 0 <= year
+    ensures result == is_leap(year)
+{
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+fn month_length(year: i64, month: i64) -> i64
+    requires 0 <= year
+    ensures result == month_length(year, month)
+    ensures 0 <= result <= 31
+{
+    if month == 2 {
+        if is_leap(year) {
+            return 29
+        }
+        return 28
+    }
+    if month == 4 or month == 6 or month == 9 or month == 11 {
+        return 30
+    }
+    return 31
+}
+
+fn is_date(d: Date) -> bool
+    ensures result == is_date(d)
+{
+    if d.year < 1 or d.year > 9999 {
+        return False
+    }
+    if d.month < 1 or d.month > 12 {
+        return False
+    }
+    if d.day < 1 {
+        return False
+    }
+    return d.day <= month_length(d.year, d.month)
+}
+
+fn days_before(year: i64, month: i64) -> i64
+    requires 0 <= year and 1 <= month and month <= 13
+    ensures result == days_before(year, month)
+    ensures 0 <= result <= 31 * (month - 1)
+    decreases month
+{
+    if month <= 1 {
+        return 0
+    }
+    return days_before(year, month - 1) + month_length(year, month - 1)
+}
+
+fn year_day(d: Date) -> i64
+    requires is_date(d)
+    ensures result == year_day(d)
+    ensures 1 <= result <= 31 * d.month
+{
+    return days_before(d.year, d.month) + d.day
+}
+
+fn day_number(d: Date) -> i64
+    implements day_number
+    ensures -1000000 <= result <= 4000000
+{
+    let y = d.year - 1
+    let a = 365 * y
+    let b = a + y // 4
+    let c = b - y // 100
+    let e = c + y // 400
+    let f = e + year_day(d)
+    return f - 719163
+}
+
+fn weekday(n: i64) -> i64
+    implements weekday
+    ensures 0 <= result and result < 7
+{
+    proof mod_shift7(n + 4, 102738)
+    let x = n + 4 + 719166
+    return x % 7
+}
+
+fn is_moment(m: Moment) -> bool
+    ensures result == is_moment(m)
+{
+    return is_date(m.date) and 0 <= m.hour and m.hour < 24 and 0 <= m.minute and m.minute < 60 and 0 <= m.second and m.second < 60 and 0 <= m.ms and m.ms < 1000 and -1440 < m.offset and m.offset < 1440
+}
+
+fn unix(m: Moment) -> i64
+    implements unix
+{
+    return day_number(m.date) * DAY + ((m.hour * 60 + m.minute - m.offset) * 60 + m.second) * 1000 + m.ms
+}
+
+proof fn mod_shift7(x: int, k: int)
+    ensures (x + 7 * k) % 7 == x % 7
+{
+    assert (x + 7 * k) // 7 == x // 7 + k
+}
+
+
+def f(y: int) -> int:
+    return 365 * y + y // 4 - y // 100 + y // 400
+
+proof fn f_decomp(c: int, b: int, k: int, s: int)
+    requires c >= 0 and 0 <= b and b <= 3 and 0 <= k and k <= 24 and 0 <= s and s <= 3
+    ensures f(400 * c + 100 * b + 4 * k + s) == 146097 * c + 36524 * b + 1461 * k + 365 * s
+{
+    ghost let y = 400 * c + 100 * b + 4 * k + s
+    proof bits.divided(y, 4, 100 * c + 25 * b + k, s)
+    proof bits.divided(y, 100, 4 * c + b, 4 * k + s)
+}
+
+proof fn floor_step(n: int, d: int)
+    requires n >= 1 and d > 0
+    ensures n // d == (n - 1) // d + (1 if n % d == 0 else 0)
+{
+    if n % d == 0 {
+        proof bits.divided(n - 1, d, n // d - 1, d - 1)
+    } else {
+        proof bits.divided(n - 1, d, n // d, n % d - 1)
+    }
+}
+
+proof fn leap_divisibility(n: int)
+    requires n >= 0
+    ensures n % 100 != 0 or n % 4 == 0
+    ensures n % 400 != 0 or n % 100 == 0
+{
+    if n % 100 == 0 {
+        proof bits.divided(n, 4, 25 * (n // 100), 0)
+    }
+    if n % 400 == 0 {
+        proof bits.divided(n, 100, 4 * (n // 400), 0)
+    }
+}
+
+proof fn leap_indicator(n: int)
+    requires n >= 0
+    ensures (1 if is_leap(n) else 0) == (1 if n % 4 == 0 else 0) - (1 if n % 100 == 0 else 0) + (1 if n % 400 == 0 else 0)
+{
+    proof leap_divisibility(n)
+    if n % 4 == 0 {
+        if n % 100 == 0 {
+        } else {
+            if n % 400 == 0 {
+            }
+        }
+    } else {
+        if n % 100 == 0 {
+        }
+        if n % 400 == 0 {
+        }
+    }
+}
+
+proof fn f_step(y: int)
+    requires y >= 0
+    ensures f(y + 1) == f(y) + 365 + (1 if is_leap(y + 1) else 0)
+{
+    ghost let n = y + 1
+    proof floor_step(n, 4)
+    proof floor_step(n, 100)
+    proof leap_indicator(n)
+}
+
+
+proof fn days_before_year_end(year: int)
+    requires year >= 0
+    ensures days_before(year, 13) == 365 + (1 if is_leap(year) else 0)
+{
+    assert days_before(year, 8) == 212 + (1 if is_leap(year) else 0)
+    assert days_before(year, 11) == 304 + (1 if is_leap(year) else 0)
+}
+
+proof fn days_before_grows(year: int, a: int, b: int)
+    requires 0 <= year and 1 <= a and a <= b and b <= 13
+    ensures days_before(year, a) <= days_before(year, b)
+    decreases b
+{
+    if b > a {
+        proof days_before_grows(year, a, b - 1)
+    }
+}
+
+proof fn year_day_bounds(d: Date)
+    requires is_date(d)
+    ensures 1 <= year_day(d) <= 365 + (1 if is_leap(d.year) else 0)
+{
+    proof days_before_year_end(d.year)
+    proof days_before_grows(d.year, 1, d.month)
+    proof days_before_grows(d.year, d.month + 1, 13)
+}
+
+proof fn day_number_fits(d: Date)
+    implements day_number_fits
+{
+    proof year_day_bounds(d)
+}
+
+
+proof fn earlier_month(a: Date, b: Date)
+    requires is_date(a) and is_date(b) and a.year == b.year and a.month < b.month
+    ensures year_day(a) < year_day(b)
+{
+    proof days_before_grows(a.year, a.month + 1, b.month)
+}
+
+proof fn earlier_year(a: Date, b: Date)
+    requires is_date(a) and is_date(b) and a.year < b.year
+    ensures day_number(a) < day_number(b)
+{
+    proof year_day_bounds(a)
+    proof year_day_bounds(b)
+    proof f_step(a.year - 1)
+}
+
+proof fn same_year_earlier(a: Date, b: Date)
+    requires is_date(a) and is_date(b) and a.year == b.year
+    requires a.month < b.month or a.month == b.month and a.day < b.day
+    ensures day_number(a) < day_number(b)
+{
+    if a.month < b.month {
+        proof earlier_month(a, b)
+    }
+}
+
+proof fn one_date(a: Date, b: Date)
+    implements one_date
+{
+    if a.year < b.year {
+        proof earlier_year(a, b)
+    }
+    if b.year < a.year {
+        proof earlier_year(b, a)
+    }
+    if a.month < b.month {
+        proof same_year_earlier(a, b)
+    }
+    if b.month < a.month {
+        proof same_year_earlier(b, a)
+    }
+}
+
+
+def month_before(m: int) -> int:
+    return [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][m - 1]
+
+proof fn month_before_advance(year: int, m: int)
+    requires 4 <= m and m <= 12
+    ensures month_before(m) == month_before(m - 1) + month_length(year, m - 1)
+{
+    if m == 4 {
+    } else if m == 5 {
+    } else if m == 6 {
+    } else if m == 7 {
+    } else if m == 8 {
+    } else if m == 9 {
+    } else if m == 10 {
+    } else if m == 11 {
+    }
+}
+
+proof fn month_before_matches(year: int, m: int)
+    requires 1 <= m and m <= 12
+    ensures days_before(year, m) == month_before(m) + (1 if is_leap(year) and m > 2 else 0)
+    decreases m
+{
+    if m == 1 {
+    } else if m == 2 {
+    } else if m == 3 {
+    } else {
+        proof month_before_matches(year, m - 1)
+        proof month_before_advance(year, m)
+    }
+}
+
+fn date_of(n: i64) -> Date
+    implements date_of
+{
+    let m = n + 719162
+    assert 0 <= m and m <= 3652058
+    let c = m // 146097
+    let r = m % 146097
+    assert m == 146097 * c + r
+    assert 0 <= c and c <= 24
+    assert 0 <= r and r < 146097
+    let mut b = r // 36524
+    if b > 3 {
+        b = 3
+    }
+    assert 0 <= b and b <= 3
+    let r2 = r - 36524 * b
+    assert r == 36524 * b + r2
+    assert 0 <= r2 and r2 <= 36524
+    if b < 3 {
+        assert r2 < 36524
+    }
+    let k = r2 // 1461
+    let r3 = r2 % 1461
+    assert r2 == 1461 * k + r3
+    assert 0 <= k and k <= 24
+    assert 0 <= r3 and r3 <= 1460
+    if b < 3 and k == 24 {
+        assert r3 <= 1459
+    }
+    let mut s = r3 // 365
+    if s > 3 {
+        s = 3
+    }
+    assert 0 <= s and s <= 3
+    let doy = r3 - 365 * s
+    assert 0 <= doy and doy <= 365
+    if doy == 365 {
+        assert r3 == 1460 and s == 3
+        assert k < 24 or b == 3
+    }
+    let y = 400 * c + 100 * b + 4 * k + s
+    let year = y + 1
+    assert 0 <= y and y <= 9998
+    assert 1 <= year and year <= 9999
+    proof f_decomp(c, b, k, s)
+    assert f(y) == 146097 * c + 36524 * b + 1461 * k + 365 * s
+    assert m == f(y) + doy
+    let mut leap = 0
+    if is_leap(year) {
+        leap = 1
+    }
+    assert leap == (1 if is_leap(year) else 0)
+    if doy == 365 {
+        proof leap_of_decomp(c, b, k, s)
+    }
+    assert doy < 365 + leap
+    let before: view [i64] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    let mut month = 1
+    let mut start = 0
+    for mm in range(2, 13)
+        invariant 1 <= month and month < mm
+        invariant start == days_before(year, month)
+        invariant start <= doy
+        invariant all(doy < days_before(year, j) for j in range(month + 1, mm))
+        invariant leap == (1 if is_leap(year) else 0)
+        invariant doy < 365 + leap
+    {
+        let mut bm = before[mm - 1]
+        if mm > 2 {
+            bm += leap
+        }
+        proof month_before_matches(year, mm)
+        assert before[mm - 1] == month_before(mm)
+        assert bm == days_before(year, mm)
+        if doy >= bm {
+            month = mm
+            start = bm
+        }
+    }
+    assert 1 <= month and month <= 12
+    if month < 12 {
+        assert doy < days_before(year, month + 1)
+    } else {
+        proof days_before_year_end(year)
+        assert doy < days_before(year, 13)
+    }
+    assert days_before(year, month + 1) == days_before(year, month) + month_length(year, month)
+    let day = doy - start + 1
+    assert 1 <= day and day <= month_length(year, month)
+    assert year_day(Date(year, month, day)) == days_before(year, month) + day
+    assert day_number(Date(year, month, day)) == f(y) + year_day(Date(year, month, day)) - 719163
+    assert day_number(Date(year, month, day)) == m - 719162
+    return Date(year, month, day)
+}
+
+
+proof fn leap_of_decomp(c: int, b: int, k: int, s: int)
+    requires c >= 0 and 0 <= b and b <= 3 and 0 <= k and k <= 24 and s == 3
+    requires k < 24 or b == 3
+    ensures is_leap(400 * c + 100 * b + 4 * k + s + 1)
+{
+    ghost let year = 400 * c + 100 * b + 4 * k + s + 1
+    proof bits.divided(year, 4, 100 * c + 25 * b + k + 1, 0)
+    if k < 24 {
+        proof bits.divided(year, 100, 4 * c + b, 4 * (k + 1))
+    } else {
+        proof bits.divided(year, 400, c + 1, 0)
+    }
+}
+
+
+fn moment(t: i64, offset: i64) -> Moment
+    implements moment
+{
+    let base = FIRST_DAY * DAY
+    let shifted = t + offset * 60000 - base
+    let n = FIRST_DAY + shifted // DAY
+    let in_day = shifted % DAY
+    let date = date_of(n)
+    let hour = in_day // 3600000
+    let rem1 = in_day % 3600000
+    let minute = rem1 // 60000
+    let rem2 = rem1 % 60000
+    let second = rem2 // 1000
+    let ms = rem2 % 1000
+    let m = Moment(date, hour, minute, second, ms, offset)
+    return m
+}
+
+
+fn append_padded(mut out: bytes, n: i64, width: i64)
+    requires 0 <= n and 0 <= width
+    ensures out == old(out) + padded(n, width)
+    decreases width
+{
+    if width <= 0 {
+        return
+    }
+    append_padded(mut out, n // 10, width - 1)
+    out.push('0' + n % 10)
+}
+
+fn padded(n: i64, width: i64) -> bytes
+    requires 0 <= n and 0 <= width
+    ensures result == padded(n, width)
+{
+    let mut out: bytes = []
+    out.reserve(width)
+    append_padded(mut out, n, width)
+    return out
+}
+
+fn offset_text(offset: i64) -> bytes
+    requires -1440 < offset and offset < 1440
+    ensures result == offset_text(offset)
+{
+    if offset == 0 {
+        return "Z"
+    }
+    let mut out: bytes = []
+    out.reserve(6)
+    let mut size = offset
+    if offset < 0 {
+        out.push('-')
+        size = -offset
+    } else {
+        out.push('+')
+    }
+    append_padded(mut out, size // 60, 2)
+    out.push(':')
+    append_padded(mut out, size % 60, 2)
+    return out
+}
+
+fn format_rfc3339(m: Moment) -> bytes
+    implements format_rfc3339
+{
+    let mut total = 19
+    if m.ms != 0 {
+        total += 4
+    }
+    if m.offset == 0 {
+        total += 1
+    } else {
+        total += 6
+    }
+    let mut out: bytes = []
+    out.reserve(total)
+    append_padded(mut out, m.date.year, 4)
+    out.push('-')
+    append_padded(mut out, m.date.month, 2)
+    out.push('-')
+    append_padded(mut out, m.date.day, 2)
+    out.push('T')
+    append_padded(mut out, m.hour, 2)
+    out.push(':')
+    append_padded(mut out, m.minute, 2)
+    out.push(':')
+    append_padded(mut out, m.second, 2)
+    if m.ms != 0 {
+        out.push('.')
+        append_padded(mut out, m.ms, 3)
+    }
+    let zone = offset_text(m.offset)
+    out.append(zone)
+    return out
+}
+
+fn name_of(names: bytes, k: i64) -> view bytes
+    requires 0 <= k and 3 * k + 3 <= len(names)
+    ensures result == name_of(names, k)
+{
+    return names[3 * k:3 * k + 3]
+}
+
+fn format_http(m: Moment) -> bytes
+    implements format_http
+{
+    let mut out: bytes = []
+    out.reserve(29)
+    let w = weekday(day_number(m.date))
+    assert w == (day_number(m.date) + 4) % 7
+    let day_name = name_of("SunMonTueWedThuFriSat", w)
+    out.append(day_name)
+    out.append(", ")
+    append_padded(mut out, m.date.day, 2)
+    out.push(' ')
+    let month_name = name_of("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1)
+    out.append(month_name)
+    out.push(' ')
+    append_padded(mut out, m.date.year, 4)
+    out.push(' ')
+    append_padded(mut out, m.hour, 2)
+    out.push(':')
+    append_padded(mut out, m.minute, 2)
+    out.push(':')
+    append_padded(mut out, m.second, 2)
+    out.append(" GMT")
+    return out
+}
+
+fn is_digits(s: bytes) -> bool
+    ensures result == is_digits(s)
+{
+    for i in range(len(s))
+        invariant all('0' <= s[k] and s[k] <= '9' for k in range(i))
+    {
+        if s[i] < '0' or s[i] > '9' {
+            return False
+        }
+    }
+    return True
+}
+
+fn digits_end(s: bytes, i: i64) -> i64
+    requires 0 <= i and i <= len(s)
+    ensures result == digits_end(s, i)
+{
+    let mut j = i
+    while j < len(s) and '0' <= s[j] and s[j] <= '9'
+        invariant digits_end(s, j) == digits_end(s, i)
+        decreases len(s) - j
+    {
+        j += 1
+    }
+    return j
+}
+
+fn offset_of(zone: bytes) -> i64
+    ensures result == offset_of(zone)
+{
+    if zone == "Z" {
+        return 0
+    }
+    if len(zone) != 6 {
+        return 1440
+    }
+    if not (zone[0] == '+' or zone[0] == '-') {
+        return 1440
+    }
+    if zone[3] != ':' {
+        return 1440
+    }
+    let a = zone[1:3]
+    let b = zone[4:]
+    proof is_digits_join(a, b)
+    if not is_digits(a) or not is_digits(b) {
+        return 1440
+    }
+    let hours = strconv.number(a)
+    let minutes = strconv.number(b)
+    if hours >= 24 or minutes >= 60 {
+        return 1440
+    }
+    if zone[0] == '-' {
+        return -(hours * 60 + minutes)
+    }
+    return hours * 60 + minutes
+}
+
+
+proof fn digits_append_last(x: bytes, c: int)
+    ensures is_digits(x + [c]) == (is_digits(x) and '0' <= c and c <= '9')
+{
+    assert all('0' <= (x + [c])[i] and (x + [c])[i] <= '9' for i in range(len(x) + 1))
+        == (all('0' <= (x + [c])[i] and (x + [c])[i] <= '9' for i in range(len(x))) and '0' <= (x + [c])[len(x)] and (x + [c])[len(x)] <= '9')
+    if all('0' <= (x + [c])[i] and (x + [c])[i] <= '9' for i in range(len(x))) {
+        assert all('0' <= x[i] and x[i] <= '9' for i in range(len(x))) {
+            assert (x + [c])[i] == x[i]
+        }
+    }
+}
+
+proof fn is_digits_join(a: bytes, b: bytes)
+    ensures is_digits(a + b) == (is_digits(a) and is_digits(b))
+    decreases len(b)
+{
+    if len(b) == 0 {
+        assert a + b == a
+    } else {
+        ghost let pre = b[:len(b) - 1]
+        ghost let last = b[len(b) - 1]
+        assert b == pre + [last]
+        proof is_digits_join(a, pre)
+        proof digits_append_last(a + pre, last)
+        assert a + b == (a + pre) + [last]
+    }
+}
+
+
+proof fn is_digits_six(a: bytes, b: bytes, c: bytes, d: bytes, e: bytes, f: bytes)
+    ensures is_digits(a + b + c + d + e + f)
+        == (is_digits(a) and is_digits(b) and is_digits(c) and is_digits(d) and is_digits(e) and is_digits(f))
+{
+    proof is_digits_join(a, b)
+    proof is_digits_join(a + b, c)
+    proof is_digits_join(a + b + c, d)
+    proof is_digits_join(a + b + c + d, e)
+    proof is_digits_join(a + b + c + d + e, f)
+}
+
+
+fn parse_rfc3339(s: bytes) -> Parsed
+    implements parse_rfc3339
+{
+    if len(s) < 20 {
+        return Bad
+    }
+    let y4 = s[:4]
+    let mo2 = s[5:7]
+    let d2 = s[8:10]
+    let h2 = s[11:13]
+    let mi2 = s[14:16]
+    let se2 = s[17:19]
+    proof is_digits_six(y4, mo2, d2, h2, mi2, se2)
+    if not is_digits(y4) or not is_digits(mo2) or not is_digits(d2) or not is_digits(h2) or not is_digits(mi2) or not is_digits(se2) {
+        return Bad
+    }
+    let delim: bytes = [s[4], s[7], s[10], s[13], s[16]]
+    if delim != "--T::" {
+        return Bad
+    }
+    let mut end = 19
+    if s[19] == '.' {
+        end = digits_end(s, 20)
+        if end == 20 {
+            return Bad
+        }
+    }
+    if end == 20 {
+        return Bad
+    }
+    let mut ms = 0
+    if s[19] == '.' {
+        let frac = s[20:end]
+        if len(frac) >= 3 {
+            let three = frac[:3]
+            ms = strconv.number(three)
+            assert three == (frac + "000")[:3]
+        } else {
+            let mut tail: bytes = []
+            tail.append(frac)
+            tail.append("000")
+            assert tail == frac + "000"
+            let three = tail[:3]
+            ms = strconv.number(three)
+        }
+    }
+    let year = strconv.number(y4)
+    let month = strconv.number(mo2)
+    let day = strconv.number(d2)
+    let hour = strconv.number(h2)
+    let minute = strconv.number(mi2)
+    let second = strconv.number(se2)
+    let offset = offset_of(s[end:])
+    let date = Date(year, month, day)
+    let m = Moment(date, hour, minute, second, ms, offset)
+    if not is_moment(m) {
+        return Bad
+    }
+    return Read(m)
+}
+
+
+def pow10(n: int) -> int:
+    decreases n
+    if n <= 0: return 1
+    return 10 * pow10(n - 1)
+
+proof fn padded_len(n: int, w: int)
+    requires w >= 0
+    ensures len(padded(n, w)) == w
+    decreases w
+{
+    if w > 0 {
+        proof padded_len(n // 10, w - 1)
+    }
+}
+
+proof fn padded_digits(n: int, w: int)
+    requires n >= 0 and w >= 0
+    ensures is_digits(padded(n, w))
+    decreases w
+{
+    if w > 0 {
+        proof padded_digits(n // 10, w - 1)
+    }
+}
+
+proof fn number_first_append(x: bytes, c: int, n: int)
+    requires 0 <= n and n <= len(x)
+    ensures strconv.number_first(x + [c], n) == strconv.number_first(x, n)
+    decreases n
+{
+    if n > 0 {
+        proof number_first_append(x, c, n - 1)
+    }
+}
+
+proof fn number_append(x: bytes, c: int)
+    ensures strconv.number(x + [c]) == strconv.number(x) * 10 + c - '0'
+{
+    proof number_first_append(x, c, len(x))
+}
+
+proof fn padded_number(n: int, w: int)
+    requires 0 <= n and 0 <= w and n < pow10(w)
+    ensures strconv.number(padded(n, w)) == n
+    decreases w
+{
+    if w == 0 {
+    } else {
+        ghost let q = n // 10
+        ghost let d = n % 10
+        proof padded_number(q, w - 1)
+        proof number_append(padded(q, w - 1), '0' + d)
+    }
+}
+
+
+
+proof fn offset_text_nonzero(offset: int)
+    requires offset != 0 and -1440 < offset and offset < 1440
+    ensures offset_of(offset_text(offset)) == offset
+{
+    if offset < 0 {
+        ghost let size = -offset
+        ghost let hours = size // 60
+        ghost let minutes = size % 60
+        proof padded_digits(hours, 2)
+        proof padded_number(hours, 2)
+        proof padded_digits(minutes, 2)
+        proof padded_number(minutes, 2)
+        ghost let zone = offset_text(offset)
+        assert zone[1:3] == padded(hours, 2)
+        proof is_digits_join(padded(hours, 2), padded(minutes, 2))
+        assert zone != "Z"
+        proof same_product(strconv.number(offset_text(offset)[1:3]) * 60 + strconv.number(offset_text(offset)[4:]), (-1 if offset_text(offset)[0] == '-' else 1), hours * 60 + minutes, -1)
+    } else {
+        ghost let size = offset
+        ghost let hours = size // 60
+        ghost let minutes = size % 60
+        proof padded_digits(hours, 2)
+        proof padded_number(hours, 2)
+        proof padded_digits(minutes, 2)
+        proof padded_number(minutes, 2)
+        ghost let zone = offset_text(offset)
+        assert zone[1:3] == padded(hours, 2)
+        proof is_digits_join(padded(hours, 2), padded(minutes, 2))
+        assert zone != "Z"
+        proof same_product(strconv.number(offset_text(offset)[1:3]) * 60 + strconv.number(offset_text(offset)[4:]), (-1 if offset_text(offset)[0] == '-' else 1), hours * 60 + minutes, 1)
+    }
+}
+
+proof fn offset_text_roundtrip(offset: int)
+    requires -1440 < offset and offset < 1440
+    ensures offset_of(offset_text(offset)) == offset
+{
+    if offset == 0 {
+    } else {
+        proof offset_text_nonzero(offset)
+    }
+}
+
+
+proof fn same_product(a: int, b: int, c: int, d: int)
+    requires a == c and b == d
+    ensures a * b == c * d
+{
+}
+
+
+proof fn offset_text_len(offset: int)
+    requires -1440 < offset and offset < 1440
+    ensures len(offset_text(offset)) == (1 if offset == 0 else 6)
+{
+}
+
+
+proof fn offset_text_not_digit(offset: int)
+    requires -1440 < offset and offset < 1440
+    ensures not ('0' <= offset_text(offset)[0] and offset_text(offset)[0] <= '9')
+{
+}
+
+proof fn parse_reads_format(m: Moment)
+    implements parse_reads_format
+{
+    ghost let s = format_rfc3339(m)
+    proof format_digits_ok(m)
+    proof format_ms_ok(m)
+    proof format_fields(m)
+    assert (digits_end(s, 20) if s[19] == '.' else 19) == rfc_end(s)
+    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:rfc_end(s)] + "000")[:3]), offset_of(s[rfc_end(s):])) == m
+}
+proof fn format_length(m: Moment)
+    requires is_moment(m)
+    ensures len(format_rfc3339(m)) == 19 + (0 if m.ms == 0 else 4) + len(offset_text(m.offset))
+    ensures len(format_rfc3339(m)) >= 20
+{
+    proof padded_len(m.date.year, 4)
+    proof padded_len(m.date.month, 2)
+    proof padded_len(m.date.day, 2)
+    proof padded_len(m.hour, 2)
+    proof padded_len(m.minute, 2)
+    proof padded_len(m.second, 2)
+    proof offset_text_len(m.offset)
+    ghost let ms_part = "" if m.ms == 0 else "." + padded(m.ms, 3)
+    if m.ms == 0 {
+    } else {
+        proof padded_len(m.ms, 3)
+    }
+}
+
+
+
+def rfc_end(s: bytes) -> int:
+    return digits_end(s, 20) if s[19] == '.' else 19
+
+proof fn slice_mid(s: bytes, pre: bytes, part: bytes, post: bytes)
+    requires s == pre + part + post
+    ensures s[len(pre):len(pre) + len(part)] == part
+    ensures len(part) == 0 or s[len(pre)] == part[0]
+{
+}
+
+proof fn format_head(m: Moment)
+    requires is_moment(m)
+    ensures format_rfc3339(m)[:4] == padded(m.date.year, 4)
+    ensures format_rfc3339(m)[4] == '-'
+{
+}
+
+proof fn format_middle(m: Moment)
+    requires is_moment(m)
+    ensures format_rfc3339(m)[5:7] == padded(m.date.month, 2)
+    ensures format_rfc3339(m)[7] == '-'
+    ensures format_rfc3339(m)[8:10] == padded(m.date.day, 2)
+    ensures format_rfc3339(m)[10] == 'T'
+    ensures format_rfc3339(m)[11:13] == padded(m.hour, 2)
+    ensures format_rfc3339(m)[13] == ':'
+    ensures format_rfc3339(m)[14:16] == padded(m.minute, 2)
+    ensures format_rfc3339(m)[16] == ':'
+{
+    assert is_date(m.date)
+    assert 0 <= m.date.year and 0 <= m.date.month and 0 <= m.date.day
+    assert 0 <= m.hour and 0 <= m.minute and 0 <= m.second
+    proof padded_len(m.date.year, 4)
+    proof padded_len(m.date.month, 2)
+    proof padded_len(m.date.day, 2)
+    proof padded_len(m.hour, 2)
+    proof padded_len(m.minute, 2)
+    proof padded_len(m.second, 2)
+    ghost let Y = padded(m.date.year, 4)
+    ghost let M = padded(m.date.month, 2)
+    ghost let D = padded(m.date.day, 2)
+    ghost let H = padded(m.hour, 2)
+    ghost let MI = padded(m.minute, 2)
+    ghost let S = padded(m.second, 2)
+    ghost let ms_part = "" if m.ms == 0 else "." + padded(m.ms, 3)
+    ghost let Z = offset_text(m.offset)
+    ghost let s = format_rfc3339(m)
+    ghost let rM = D + "T" + H + ":" + MI + ":" + S + ms_part + Z
+    ghost let preM = Y + "-"
+    assert s == preM + M + "-" + rM
+    proof slice_mid(s, preM, M, "-" + rM)
+    assert len(preM) == 5
+    proof slice_mid(s, preM + M, "-", rM)
+    assert len(preM + M) == 7
+    ghost let rD = H + ":" + MI + ":" + S + ms_part + Z
+    ghost let preD = Y + "-" + M + "-"
+    assert s == preD + D + "T" + rD
+    proof slice_mid(s, preD, D, "T" + rD)
+    assert len(preD) == 8
+    proof slice_mid(s, preD + D, "T", rD)
+    assert len(preD + D) == 10
+    ghost let rH = MI + ":" + S + ms_part + Z
+    ghost let preH = Y + "-" + M + "-" + D + "T"
+    assert s == preH + H + ":" + rH
+    proof slice_mid(s, preH, H, ":" + rH)
+    assert len(preH) == 11
+    proof slice_mid(s, preH + H, ":", rH)
+    assert len(preH + H) == 13
+    ghost let rI = S + ms_part + Z
+    ghost let preI = Y + "-" + M + "-" + D + "T" + H + ":"
+    assert s == preI + MI + ":" + rI
+    proof slice_mid(s, preI, MI, ":" + rI)
+    assert len(preI) == 14
+    proof slice_mid(s, preI + MI, ":", rI)
+    assert len(preI + MI) == 16
+}
+
+proof fn format_second(m: Moment)
+    requires is_moment(m)
+    ensures format_rfc3339(m)[17:19] == padded(m.second, 2)
+    ensures format_rfc3339(m)[19:] == ("" if m.ms == 0 else "." + padded(m.ms, 3)) + offset_text(m.offset)
+{
+    ghost let Y = padded(m.date.year, 4)
+    ghost let M = padded(m.date.month, 2)
+    ghost let D = padded(m.date.day, 2)
+    ghost let H = padded(m.hour, 2)
+    ghost let MI = padded(m.minute, 2)
+    ghost let S = padded(m.second, 2)
+    ghost let ms_part = "" if m.ms == 0 else "." + padded(m.ms, 3)
+    ghost let Z = offset_text(m.offset)
+    ghost let rest = ms_part + Z
+    ghost let pre = Y + "-" + M + "-" + D + "T" + H + ":" + MI + ":"
+    ghost let s = format_rfc3339(m)
+    assert s == pre + S + rest
+}
+
+
+proof fn head_suffix(s: bytes, i: int)
+    requires 0 <= i and i < len(s)
+    ensures s[i:][0] == s[i]
+{
+}
+
+
+proof fn format_digits_ok(m: Moment)
+    requires is_moment(m)
+    ensures len(format_rfc3339(m)) >= 20
+    ensures is_digits(format_rfc3339(m)[:4] + format_rfc3339(m)[5:7] + format_rfc3339(m)[8:10] + format_rfc3339(m)[11:13] + format_rfc3339(m)[14:16] + format_rfc3339(m)[17:19])
+    ensures [format_rfc3339(m)[4], format_rfc3339(m)[7], format_rfc3339(m)[10], format_rfc3339(m)[13], format_rfc3339(m)[16]] == "--T::"
+{
+    proof format_length(m)
+    proof format_head(m)
+    proof format_middle(m)
+    proof format_second(m)
+    proof padded_digits(m.date.year, 4)
+    proof padded_digits(m.date.month, 2)
+    proof padded_digits(m.date.day, 2)
+    proof padded_digits(m.hour, 2)
+    proof padded_digits(m.minute, 2)
+    proof padded_digits(m.second, 2)
+    ghost let Y = padded(m.date.year, 4)
+    ghost let M = padded(m.date.month, 2)
+    ghost let D = padded(m.date.day, 2)
+    ghost let H = padded(m.hour, 2)
+    ghost let MI = padded(m.minute, 2)
+    ghost let S = padded(m.second, 2)
+    proof is_digits_six(Y, M, D, H, MI, S)
+}
+
+proof fn format_ms_ok(m: Moment)
+    requires is_moment(m)
+    ensures rfc_end(format_rfc3339(m)) == (23 if m.ms != 0 else 19)
+    ensures rfc_end(format_rfc3339(m)) != 20
+    ensures strconv.number((format_rfc3339(m)[20:rfc_end(format_rfc3339(m))] + "000")[:3]) == m.ms
+{
+    proof format_length(m)
+    proof offset_text_len(m.offset)
+    ghost let s = format_rfc3339(m)
+    ghost let Z = offset_text(m.offset)
+    if m.ms == 0 {
+    } else {
+        ghost let ms_text = padded(m.ms, 3)
+        proof padded_number(m.ms, 3)
+        assert s[19:] == "." + ms_text + Z
+        proof head_suffix(s, 19)
+        proof slice_mid(s[19:], ".", ms_text, Z)
+        proof head_suffix(s, 23)
+        proof offset_text_not_digit(m.offset)
+        proof padded_index_digits(m.ms, 3)
+        assert s[20] == ms_text[0] and s[21] == ms_text[1] and s[22] == ms_text[2]
+        proof digits_end_step(s, 20)
+        proof digits_end_step(s, 21)
+        proof digits_end_step(s, 22)
+    }
+}
+
+proof fn format_fields(m: Moment)
+    requires is_moment(m)
+    ensures Date(strconv.number(format_rfc3339(m)[:4]), strconv.number(format_rfc3339(m)[5:7]), strconv.number(format_rfc3339(m)[8:10])) == m.date
+    ensures strconv.number(format_rfc3339(m)[11:13]) == m.hour
+    ensures strconv.number(format_rfc3339(m)[14:16]) == m.minute
+    ensures strconv.number(format_rfc3339(m)[17:19]) == m.second
+    ensures offset_of(format_rfc3339(m)[rfc_end(format_rfc3339(m)):]) == m.offset
+{
+    assert 1 <= m.date.day and m.date.day <= 31
+    proof format_head(m)
+    proof format_middle(m)
+    proof format_second(m)
+    proof format_ms_ok(m)
+    proof padded_number(m.date.year, 4)
+    proof padded_number(m.date.month, 2)
+    proof padded_number(m.date.day, 2)
+    proof padded_number(m.hour, 2)
+    proof padded_number(m.minute, 2)
+    proof padded_number(m.second, 2)
+    ghost let s = format_rfc3339(m)
+    ghost let Z = offset_text(m.offset)
+    proof offset_text_roundtrip(m.offset)
+    if m.ms == 0 {
+    }
+}
+
+
+proof fn padded_index_digits(n: int, w: int)
+    requires n >= 0 and w >= 0
+    ensures all('0' <= padded(n, w)[k] and padded(n, w)[k] <= '9' for k in range(w))
+    decreases w
+{
+    if w == 0 {
+    } else {
+        proof padded_index_digits(n // 10, w - 1)
+        proof padded_len(n // 10, w - 1)
+        ghost let p = padded(n // 10, w - 1)
+        ghost let d = '0' + n % 10
+        assert all('0' <= (p + [d])[k] and (p + [d])[k] <= '9' for k in range(w)) {
+        }
+    }
+}
+
+
+proof fn digits_end_step(s: bytes, i: int)
+    requires 0 <= i and i < len(s) and '0' <= s[i] and s[i] <= '9'
+    ensures digits_end(s, i) == digits_end(s, i + 1)
+{
+}

@@ -1,0 +1,694 @@
+use std.cmp
+use std.slices
+
+def parent(i: int) -> int:
+    return (i - 1) // 2
+
+def is_anc(a: int, k: int) -> bool:
+    decreases k
+    if k <= 0: return False
+    p = parent(k)
+    return p == a or is_anc(a, p)
+
+def in_sub(a: int, k: int) -> bool:
+    return a == k or is_anc(a, k)
+
+def edges_ok[T: cmp.Ordered](xs: list[T]) -> bool:
+    return all(not xs[k].before(xs[parent(k)]) for k in range(1, len(xs)))
+
+def anc_le[T: cmp.Ordered](xs: list[T], i: int, v: T) -> bool:
+    decreases i
+    if i <= 0: return True
+    p = parent(i)
+    return not v.before(xs[p]) and anc_le(xs, p, v)
+
+proof fn le_trans[T: cmp.Ordered](x: T, y: T, z: T)
+    requires not y.before(x) and not z.before(y)
+    ensures not z.before(x)
+{
+    if z.before(x) {
+        proof x.decides(y)
+        proof y.decides(z)
+        if x.before(y) {
+            if y.before(z) {
+                proof x.leads_on(y, z)
+                assert x.before(z)
+                proof x.one_way(z)
+                assert False
+            } else {
+                assert y == z
+                assert False
+            }
+        } else {
+            assert x == y
+            assert False
+        }
+    }
+}
+
+proof fn anc_le_weaken[T: cmp.Ordered](xs: list[T], i: int, v: T, w: T)
+    requires anc_le(xs, i, v) and not w.before(v)
+    ensures anc_le(xs, i, w)
+    decreases i
+{
+    if i > 0 {
+        let p = parent(i)
+        assert not v.before(xs[p]) and anc_le(xs, p, v)
+        proof le_trans(xs[p], v, w)
+        assert not w.before(xs[p])
+        proof anc_le_weaken(xs, p, v, w)
+    }
+}
+
+proof fn edges_anc_le[T: cmp.Ordered](xs: list[T], k: int)
+    requires edges_ok(xs) and 0 <= k < len(xs)
+    ensures anc_le(xs, k, xs[k])
+    decreases k
+{
+    if k > 0 {
+        let p = parent(k)
+        proof edges_anc_le(xs, p)
+        assert not xs[k].before(xs[p])
+        proof anc_le_weaken(xs, p, xs[p], xs[k])
+        assert anc_le(xs, p, xs[k])
+    }
+}
+
+proof fn anc_le_root[T: cmp.Ordered](xs: list[T], k: int, v: T)
+    requires anc_le(xs, k, v) and k > 0 and 0 < len(xs)
+    ensures not v.before(xs[0])
+    decreases k
+{
+    let p = parent(k)
+    if p == 0 {
+        assert not v.before(xs[0])
+    } else {
+        proof anc_le_root(xs, p, v)
+    }
+}
+
+proof fn root_least[T: cmp.Ordered](xs: list[T], k: int)
+    requires edges_ok(xs) and 0 < len(xs) and 0 < k < len(xs)
+    ensures not xs[k].before(xs[0])
+{
+    proof edges_anc_le(xs, k)
+    proof anc_le_root(xs, k, xs[k])
+}
+
+proof fn is_anc_below(a: int, k: int)
+    requires is_anc(a, k)
+    ensures 0 <= a < k
+    decreases k
+{
+    if k > 0 {
+        let p = parent(k)
+        if p == a {
+            assert a < k
+        } else {
+            proof is_anc_below(a, p)
+        }
+    }
+}
+
+proof fn is_anc_trans(a: int, b: int, c: int)
+    requires is_anc(a, b) and is_anc(b, c)
+    ensures is_anc(a, c)
+    decreases c
+{
+    if c > 0 {
+        let q = parent(c)
+        if q == b {
+            assert is_anc(a, q)
+        } else {
+            proof is_anc_trans(a, b, q)
+        }
+    }
+}
+
+proof fn anc_le_same[T: cmp.Ordered](xs: list[T], ys: list[T], i: int, v: T)
+    requires len(xs) == len(ys) and 0 <= i < len(xs)
+    requires all(ys[k] == xs[k] for k in range(len(xs)) if is_anc(k, i))
+    ensures anc_le(ys, i, v) == anc_le(xs, i, v)
+    decreases i
+{
+    if i > 0 {
+        let p = parent(i)
+        assert is_anc(p, i)
+        assert ys[p] == xs[p]
+        assert all(ys[k] == xs[k] for k in range(len(xs)) if is_anc(k, p)) {
+            if is_anc(k, p) {
+                proof is_anc_trans(k, p, i)
+                assert ys[k] == xs[k]
+            }
+        }
+        proof anc_le_same(xs, ys, p, v)
+    }
+}
+
+proof fn anc_le_swap_i_any[T: cmp.Ordered](xs: list[T], i: int, v: T)
+    requires 0 < i < len(xs)
+    requires xs[i].before(xs[parent(i)])
+    requires anc_le(xs, i, v) and not v.before(xs[i])
+    ensures anc_le(set(set(xs, i, xs[parent(i)]), parent(i), xs[i]), i, v)
+{
+    let p = parent(i)
+    ghost let next = set(set(xs, i, xs[p]), p, xs[i])
+    assert not v.before(xs[p]) and anc_le(xs, p, v)
+    assert next[p] == xs[i]
+    assert all(next[k] == xs[k] for k in range(len(xs)) if is_anc(k, p)) {
+        if is_anc(k, p) {
+            proof is_anc_below(k, p)
+            assert k != i and k != p
+            assert next[k] == xs[k]
+        }
+    }
+    proof anc_le_same(xs, next, p, v)
+    assert anc_le(next, p, v)
+    assert not v.before(next[p])
+}
+
+proof fn anc_le_swap_new_i[T: cmp.Ordered](xs: list[T], i: int)
+    requires 0 < i < len(xs)
+    requires xs[i].before(xs[parent(i)])
+    requires anc_le(xs, parent(i), xs[parent(i)])
+    ensures anc_le(set(set(xs, i, xs[parent(i)]), parent(i), xs[i]), i, xs[parent(i)])
+{
+    let p = parent(i)
+    ghost let w = xs[p]
+    ghost let x = xs[i]
+    assert x.before(w)
+    proof x.one_way(w)
+    proof w.one_way(w)
+    assert not w.before(x) and not w.before(w)
+    assert anc_le(xs, i, w)
+    proof anc_le_swap_i_any(xs, i, w)
+}
+
+proof fn anc_le_swap_other[T: cmp.Ordered](xs: list[T], i: int, k: int, v: T)
+    requires 0 < i < len(xs) and 0 <= k < len(xs) and k != i
+    requires xs[i].before(xs[parent(i)])
+    requires anc_le(xs, k, v)
+    ensures anc_le(set(set(xs, i, xs[parent(i)]), parent(i), xs[i]), k, v)
+    decreases k
+{
+    let p = parent(i)
+    ghost let next = set(set(xs, i, xs[p]), p, xs[i])
+    ghost let x = xs[i]
+    ghost let w = xs[p]
+    if k > 0 {
+        let q = parent(k)
+        assert not v.before(xs[q]) and anc_le(xs, q, v)
+        if q == i {
+            assert not v.before(x)
+            assert next[q] == w
+            assert not v.before(w)
+            proof anc_le_swap_i_any(xs, i, v)
+        } else if q == p {
+            assert next[q] == x
+            proof x.one_way(w)
+            assert not w.before(x)
+            assert not v.before(w)
+            proof le_trans(x, w, v)
+            assert not v.before(x)
+            assert all(next[a] == xs[a] for a in range(len(xs)) if is_anc(a, p)) {
+                if is_anc(a, p) {
+                    proof is_anc_below(a, p)
+                    assert a != i and a != p
+                    assert next[a] == xs[a]
+                }
+            }
+            proof anc_le_same(xs, next, p, v)
+            assert anc_le(next, p, v)
+        } else {
+            assert next[q] == xs[q]
+            assert not v.before(next[q])
+            proof anc_le_swap_other(xs, i, q, v)
+        }
+    }
+}
+
+struct Heap[T: cmp.Ordered] {
+    private items: [T]
+
+    always edges_ok(self.items)
+    model slices.sort(self.items)
+
+    fn new() -> Heap[T]
+        ensures model(result) == []
+    {
+        return Heap([])
+    }
+
+    fn len(self) -> i64
+        ensures result == len(model(self))
+    {
+        proof slices.sort_len(self.items)
+        return len(self.items)
+    }
+
+    fn first(self) -> T
+        requires len(model(self)) > 0
+        ensures result == model(self)[0]
+    {
+        proof slices.sort_len(self.items)
+        assert len(self.items) > 0
+        proof root_first(self.items)
+        return self.items[0].clone()
+    }
+
+    fn push(mut self, take x: T)
+        ensures model(self) == with_value(model(old(self)), x)
+    {
+        ghost let old_items = self.items
+        ghost let old_model = model(self)
+        self.items.push(x)
+        assert self.items == old_items + [x]
+        assert model(self) == slices.sort(old_items + [x])
+        let mut i = len(self.items) - 1
+        assert all(anc_le(self.items, k, self.items[k]) for k in range(len(self.items)) if k != i) {
+            if k != i {
+                assert k < len(old_items)
+                proof edges_anc_le(old_items, k)
+                proof anc_le_extend(old_items, self.items, k, self.items[k])
+                assert anc_le(self.items, k, self.items[k])
+            }
+        }
+        while i > 0 and self.items[i].before(self.items[(i - 1) // 2])
+            invariant 0 <= i < len(self.items)
+            invariant len(self.items) == len(old_items) + 1
+            invariant all(anc_le(self.items, k, self.items[k]) for k in range(len(self.items)) if k != i)
+            invariant model(self) == slices.sort(old_items + [x])
+            decreases i
+        {
+            let p = (i - 1) // 2
+            ghost let before = self.items
+            assert before[i].before(before[p])
+            self.items.swap(i, p)
+            assert self.items == set(set(before, i, before[p]), p, before[i])
+            proof slices.sort_swap(before, i, p)
+            assert model(self) == slices.sort(old_items + [x])
+            assert all(anc_le(self.items, k, self.items[k]) for k in range(len(self.items)) if k != p) {
+                if k != p {
+                    if k == i {
+                        assert anc_le(before, p, before[p])
+                        proof anc_le_swap_new_i(before, i)
+                        assert self.items[k] == before[p]
+                        assert anc_le(self.items, k, self.items[k])
+                    } else {
+                        assert anc_le(before, k, before[k])
+                        proof anc_le_swap_other(before, i, k, before[k])
+                        assert self.items[k] == before[k]
+                        assert anc_le(self.items, k, self.items[k])
+                    }
+                }
+            }
+            i = p
+        }
+        assert all(not self.items[k].before(self.items[(k - 1) // 2]) for k in range(1, len(self.items))) {
+            if k != i {
+                assert anc_le(self.items, k, self.items[k])
+                assert not self.items[k].before(self.items[(k - 1) // 2])
+            } else {
+                assert k == i and k > 0
+                assert not self.items[i].before(self.items[(i - 1) // 2])
+            }
+        }
+        assert model(old(self)) == old_model
+        proof with_value_sort(old_items, x)
+        assert model(self) == with_value(old_model, x)
+    }
+
+    fn pop(mut self) -> T
+        requires len(model(self)) > 0
+        ensures result == model(old(self))[0]
+        ensures model(self) == model(old(self))[1:]
+    {
+        proof slices.sort_len(self.items)
+        assert len(self.items) > 0
+        ghost let old_items = self.items
+        ghost let old_model = model(self)
+        assert edges_ok(old_items)
+        proof root_first(old_items)
+        assert old_model[0] == old_items[0]
+        let least = self.items[0].clone()
+        let last = len(self.items) - 1
+        if last == 0 {
+            let gone = self.items.pop()
+            assert self.items == []
+            assert model(self) == []
+            assert old_model[1:] == []
+            assert model(old(self)) == old_model
+            assert least == old_model[0]
+            return least
+        }
+        self.items.swap(0, last)
+        let gone = self.items.pop()
+        ghost let after = set(old_items, 0, old_items[last])[:last]
+        assert self.items == after
+        proof slices.sort_swap(old_items, 0, last)
+        assert model(self) == slices.sort(after)
+        proof sort_after_pop(old_items)
+        assert model(self) == old_model[1:]
+        assert edges_except(self.items, 0) {
+            assert all(not self.items[k].before(self.items[parent(k)]) for k in range(1, len(self.items)) if parent(k) != 0) {
+                if parent(k) != 0 {
+                    assert k < last and parent(k) < last
+                    assert self.items[k] == old_items[k] and self.items[parent(k)] == old_items[parent(k)]
+                    assert not old_items[k].before(old_items[parent(k)])
+                }
+            }
+        }
+        assert sub_above(self.items, 0)
+        let mut i = 0
+        while 2 * i + 1 < len(self.items) and (self.items[2 * i + 1].before(self.items[i]) or (2 * i + 2 < len(self.items) and self.items[2 * i + 2].before(self.items[i])))
+            invariant 0 <= i < len(self.items)
+            invariant edges_except(self.items, i)
+            invariant sub_above(self.items, i)
+            invariant model(self) == slices.sort(after)
+            decreases len(self.items) - i
+        {
+            let c = smaller(self.items, i)
+            assert parent(c) == i and 0 < c < len(self.items)
+            proof smaller_before(self.items, i, c)
+            assert self.items[c].before(self.items[i])
+            ghost let before = self.items
+            self.items.swap(i, c)
+            assert self.items == set(set(before, i, before[c]), c, before[i])
+            proof slices.sort_swap(before, i, c)
+            assert model(self) == slices.sort(after)
+            proof edges_except_swap(before, i, c)
+            proof sub_above_swap(before, i, c)
+            i = c
+        }
+        assert all(not self.items[k].before(self.items[parent(k)]) for k in range(1, len(self.items))) {
+            if parent(k) != i {
+                assert not self.items[k].before(self.items[parent(k)])
+            } else {
+                assert k == 2 * i + 1 or k == 2 * i + 2
+                if 2 * i + 1 >= len(self.items) {
+                    assert False
+                } else {
+                    assert not self.items[2 * i + 1].before(self.items[i])
+                    if k == 2 * i + 1 {
+                        assert not self.items[k].before(self.items[i])
+                    } else {
+                        assert k == 2 * i + 2 and k < len(self.items)
+                        assert not self.items[2 * i + 2].before(self.items[i])
+                        assert not self.items[k].before(self.items[i])
+                    }
+                }
+            }
+        }
+        assert model(old(self)) == old_model
+        assert least == old_model[0]
+        return least
+    }
+}
+
+proof fn root_first[T: cmp.Ordered](xs: list[T])
+    requires edges_ok(xs) and len(xs) > 0
+    ensures xs[0] == slices.sort(xs)[0]
+{
+    ghost let s = slices.sort(xs)
+    proof slices.sort_is_sorted(xs)
+    proof slices.sort_len(xs)
+    assert len(s) == len(xs) and len(s) > 0
+    proof slices.in_head(s, s[0])
+    proof slices.sort_has(xs, s[0])
+    assert s[0] in xs
+    proof slices.index_finds(xs, s[0])
+    let k = slices.index(xs, s[0])
+    assert 0 <= k < len(xs) and xs[k] == s[0]
+    if k == 0 {
+        assert xs[0] == s[0]
+    } else {
+        proof root_least(xs, k)
+        assert not s[0].before(xs[0])
+    }
+    proof slices.in_head(xs, xs[0])
+    proof slices.sort_has(xs, xs[0])
+    assert xs[0] in s
+    proof slices.index_finds(s, xs[0])
+    let j = slices.index(s, xs[0])
+    assert 0 <= j < len(s) and s[j] == xs[0]
+    proof slices.sorted_first(s, j)
+    assert not xs[0].before(s[0])
+    proof xs[0].decides(s[0])
+    assert xs[0] == s[0]
+}
+
+proof fn with_value_sort[T: cmp.Ordered](h: list[T], x: T)
+    ensures with_value(slices.sort(h), x) == slices.sort(h + [x])
+{
+    ghost let a = slices.sort(h) + [x]
+    ghost let b = h + [x]
+    proof slices.sort_len(h)
+    assert len(a) == len(b)
+    assert all(slices.count(a, y) == slices.count(b, y) for y in a + b) {
+        proof slices.count_append(slices.sort(h), [x], y)
+        proof slices.count_append(h, [x], y)
+        proof slices.count_single(x, y)
+        proof slices.sort_count(h, y)
+    }
+    proof slices.sort_same(a, b)
+}
+
+proof fn in_snoc[T](h: list[T], x: T, y: T)
+    ensures (y in h + [x]) == (y in h or y == x)
+{
+    if y in h {
+        proof slices.in_append(h, [x], y, False)
+    }
+    if y == x {
+        proof slices.in_head([x], x)
+        proof slices.in_append(h, [x], x, True)
+    }
+    if y in h + [x] and not y in h and y != x {
+        proof slices.index_finds(h + [x], y)
+        let j = slices.index(h + [x], y)
+        assert 0 <= j < len(h) + 1 and (h + [x])[j] == y
+        if j < len(h) {
+            assert (h + [x])[j] == h[j]
+            assert y in h
+        } else {
+            assert j == len(h)
+            assert (h + [x])[j] == x
+            assert y == x
+        }
+        assert False
+    }
+}
+
+proof fn with_value_has_it[T: cmp.Ordered](h: list[T], x: T, y: T)
+    implements with_value_has_it
+{
+    proof slices.sort_has(h + [x], y)
+    proof in_snoc(h, x, y)
+    proof slices.sort_len(h + [x])
+    proof slices.sort_is_sorted(h + [x])
+    assert len(h + [x]) == len(h) + 1
+}
+
+proof fn anc_le_extend[T: cmp.Ordered](a: list[T], b: list[T], i: int, v: T)
+    requires len(a) <= len(b) and 0 <= i < len(a)
+    requires all(a[k] == b[k] for k in range(len(a)))
+    ensures anc_le(a, i, v) == anc_le(b, i, v)
+    decreases i
+{
+    if i > 0 {
+        let p = parent(i)
+        assert a[p] == b[p]
+        proof anc_le_extend(a, b, p, v)
+    }
+}
+
+def edges_except[T: cmp.Ordered](xs: list[T], i: int) -> bool:
+    return all(not xs[k].before(xs[parent(k)]) for k in range(1, len(xs)) if parent(k) != i)
+
+def sub_above[T: cmp.Ordered](xs: list[T], i: int) -> bool:
+    if i <= 0: return True
+    return all(not xs[k].before(xs[parent(i)]) for k in range(len(xs)) if in_sub(i, k))
+
+proof fn sub_edges_le[T: cmp.Ordered](xs: list[T], i: int, c: int, k: int)
+    requires 0 <= c < k < len(xs) and is_anc(c, k)
+    requires edges_except(xs, i) and parent(c) == i
+    ensures not xs[k].before(xs[c])
+    decreases k
+{
+    let p = parent(k)
+    assert is_anc(c, k)
+    if p == c {
+        assert parent(k) != i
+        assert not xs[k].before(xs[p])
+    } else {
+        assert is_anc(c, p)
+        proof is_anc_below(c, p)
+        assert c < p
+        proof sub_edges_le(xs, i, c, p)
+        assert parent(k) != i
+        assert not xs[k].before(xs[p])
+        proof le_trans(xs[c], xs[p], xs[k])
+    }
+}
+
+proof fn edges_except_swap[T: cmp.Ordered](xs: list[T], i: int, c: int)
+    requires 0 <= i < len(xs) and c < len(xs) and parent(c) == i
+    requires xs[c].before(xs[i])
+    requires edges_except(xs, i) and sub_above(xs, i)
+    requires all(not xs[k].before(xs[c]) for k in range(len(xs)) if parent(k) == i and k != c)
+    ensures edges_except(set(set(xs, i, xs[c]), c, xs[i]), c)
+{
+    ghost let next = set(set(xs, i, xs[c]), c, xs[i])
+    assert all(not next[k].before(next[parent(k)]) for k in range(1, len(next)) if parent(k) != c) {
+        if parent(k) != c {
+            if parent(k) == i {
+                if k == c {
+                    proof xs[c].one_way(xs[i])
+                    assert not xs[i].before(xs[c])
+                } else {
+                    assert not xs[k].before(xs[c])
+                }
+            } else if k == i {
+                assert i > 0
+                assert in_sub(i, c)
+                assert not xs[c].before(xs[parent(i)])
+                assert parent(i) != c
+            } else {
+                assert not xs[k].before(xs[parent(k)])
+            }
+        }
+    }
+}
+
+proof fn sub_above_swap[T: cmp.Ordered](xs: list[T], i: int, c: int)
+    requires 0 <= i < len(xs) and c < len(xs) and parent(c) == i and c > 0
+    requires xs[c].before(xs[i])
+    requires edges_except(xs, i)
+    ensures sub_above(set(set(xs, i, xs[c]), c, xs[i]), c)
+{
+    ghost let next = set(set(xs, i, xs[c]), c, xs[i])
+    assert c > 0
+    assert all(not next[k].before(next[parent(c)]) for k in range(len(next)) if in_sub(c, k)) {
+        if in_sub(c, k) {
+            if k == c {
+                assert next[c] == xs[i] and next[parent(c)] == xs[c]
+                proof xs[c].one_way(xs[i])
+                assert not xs[i].before(xs[c])
+            } else {
+                assert is_anc(c, k)
+                proof is_anc_below(c, k)
+                assert c < k
+                assert next[k] == xs[k] and next[parent(c)] == xs[c]
+                proof sub_edges_le(xs, i, c, k)
+                assert not xs[k].before(xs[c])
+            }
+        }
+    }
+}
+
+proof fn parts_last[T](xs: list[T])
+    requires len(xs) > 0
+    ensures xs == xs[:len(xs) - 1] + [xs[len(xs) - 1]]
+{
+}
+
+proof fn count_after_pop[T](xs: list[T], z: T)
+    requires len(xs) > 0
+    ensures slices.count(set(xs, 0, xs[len(xs) - 1])[:len(xs) - 1], z) == slices.count(xs, z) - (1 if xs[0] == z else 0)
+{
+    ghost let n = len(xs)
+    ghost let ys = set(xs, 0, xs[n - 1])
+    proof slices.count_set(xs, 0, xs[n - 1], z)
+    proof parts_last(ys)
+    proof slices.count_append(ys[:n - 1], [ys[n - 1]], z)
+    proof slices.count_single(ys[n - 1], z)
+    assert ys[n - 1] == xs[n - 1]
+    assert ys[:n - 1] + [ys[n - 1]] == ys
+}
+
+proof fn sort_after_pop[T: cmp.Ordered](xs: list[T])
+    requires edges_ok(xs) and len(xs) > 0
+    ensures slices.sort(set(xs, 0, xs[len(xs) - 1])[:len(xs) - 1]) == slices.sort(xs)[1:]
+{
+    ghost let n = len(xs)
+    ghost let after = set(xs, 0, xs[n - 1])[:n - 1]
+    ghost let m = slices.sort(xs)
+    proof slices.sort_len(xs)
+    proof slices.sort_len(after)
+    assert len(after) == n - 1 and len(m) == n
+    proof slices.sort_is_sorted(after)
+    proof slices.sort_is_sorted(xs)
+    proof slices.sorted_drop(m)
+    proof root_first(xs)
+    assert m[0] == xs[0]
+    assert len(slices.sort(after)) == len(m[1:])
+    assert all(slices.count(slices.sort(after), z) == slices.count(m[1:], z) for z in slices.sort(after) + m[1:]) {
+        proof slices.sort_count(after, z)
+        proof count_after_pop(xs, z)
+        proof slices.count_parts(m, z)
+        proof slices.count_single(m[0], z)
+        proof slices.sort_count(xs, z)
+        assert slices.count(slices.sort(after), z) == slices.count(xs, z) - (1 if xs[0] == z else 0)
+        assert slices.count(m[1:], z) == slices.count(xs, z) - (1 if xs[0] == z else 0)
+    }
+    proof slices.sorted_same(slices.sort(after), m[1:])
+}
+
+fn smaller[T: cmp.Ordered](xs: [T], i: i64) -> i64
+    requires 0 <= i < len(xs) and 2 * i + 1 < len(xs)
+    ensures result == 2 * i + 1 or result == 2 * i + 2 and result < len(xs)
+    ensures parent(result) == i
+    ensures all(not xs[k].before(xs[result]) for k in range(len(xs)) if parent(k) == i and k != result)
+{
+    let left = 2 * i + 1
+    let right = left + 1
+    if right < len(xs) and xs[right].before(xs[left]) {
+        proof xs[right].one_way(xs[left])
+        return right
+    }
+    return left
+}
+
+proof fn smaller_before[T: cmp.Ordered](xs: list[T], i: int, c: int)
+    requires 0 <= i < len(xs) and 2 * i + 1 < len(xs)
+    requires c == 2 * i + 1 or c == 2 * i + 2 and c < len(xs)
+    requires parent(c) == i
+    requires all(not xs[k].before(xs[c]) for k in range(len(xs)) if parent(k) == i and k != c)
+    requires xs[2 * i + 1].before(xs[i]) or (2 * i + 2 < len(xs) and xs[2 * i + 2].before(xs[i]))
+    ensures xs[c].before(xs[i])
+{
+    if c == 2 * i + 1 {
+        if xs[2 * i + 1].before(xs[i]) {
+            assert xs[c].before(xs[i])
+        } else {
+            assert 2 * i + 2 < len(xs) and xs[2 * i + 2].before(xs[i])
+            assert parent(2 * i + 2) == i and 2 * i + 2 != c
+            assert not xs[2 * i + 2].before(xs[c])
+            proof xs[c].decides(xs[2 * i + 2])
+            if xs[c].before(xs[2 * i + 2]) {
+                proof xs[c].leads_on(xs[2 * i + 2], xs[i])
+                assert xs[c].before(xs[i])
+            } else {
+                assert xs[c] == xs[2 * i + 2]
+                assert xs[c].before(xs[i])
+            }
+        }
+    } else {
+        assert c == 2 * i + 2 and c < len(xs)
+        if xs[2 * i + 2].before(xs[i]) {
+            assert xs[c].before(xs[i])
+        } else {
+            assert xs[2 * i + 1].before(xs[i])
+            assert parent(2 * i + 1) == i and 2 * i + 1 != c
+            assert not xs[2 * i + 1].before(xs[c])
+            proof xs[c].decides(xs[2 * i + 1])
+            if xs[c].before(xs[2 * i + 1]) {
+                proof xs[c].leads_on(xs[2 * i + 1], xs[i])
+                assert xs[c].before(xs[i])
+            } else {
+                assert xs[c] == xs[2 * i + 1]
+                assert xs[c].before(xs[i])
+            }
+        }
+    }
+}
