@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -23,13 +24,13 @@ import (
 // processors share work varies, so programs that use them have no limit.
 var limits = map[string]float64{
 	"nbody": 77, "spectral": 78, "fannkuch": 19.6, "mandelbrot": 43, "matrix": 2370,
-	"trees": 24.5, "table": 55.5, "sort": 60, "paths": 34.4,
+	"trees": 24.5, "table": 55.5, "sort": 35.5, "paths": 34.4,
 	"words": 236.6, "json": 182, "ledger": 195.5, "shop": 302,
 	"checksum": 45.3, "rle": 42,
 }
 
-// Instructions are counted instead of time because they hardly vary from run to
-// run, whatever else the machine does.
+// Instructions are counted instead of time because they vary little. A busy
+// machine adds some for its interrupts, so the least of a few runs counts.
 func TestNoSlower(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("only the time command of macOS counts instructions")
@@ -64,22 +65,27 @@ func countInstructions(t *testing.T, p program, limit float64) {
 		}
 	}
 	p.n = p.few
-	var report bytes.Buffer
-	cmd := exec.Command("/usr/bin/time", append([]string{"-l", exe}, p.arguments(saru, in)...)...)
-	cmd.Stderr = &report
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
+	least := math.Inf(1)
+	for range 5 {
+		var report bytes.Buffer
+		cmd := exec.Command("/usr/bin/time", append([]string{"-l", exe}, p.arguments(saru, in)...)...)
+		cmd.Stderr = &report
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(\d+)\s+instructions retired`).FindSubmatch(report.Bytes())
+		if m == nil {
+			t.Fatalf("no count of instructions in %s", report.Bytes())
+		}
+		n, err := strconv.ParseFloat(string(m[1]), 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		least = min(least, n/1e6)
 	}
-	m := regexp.MustCompile(`(\d+)\s+instructions retired`).FindSubmatch(report.Bytes())
-	if m == nil {
-		t.Fatalf("no count of instructions in %s", report.Bytes())
-	}
-	n, err := strconv.ParseFloat(string(m[1]), 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n /= 1e6; n > limit {
-		t.Errorf("%.1f million instructions, but at most %.1f are allowed", n, limit)
+	t.Logf("%.1f million instructions", least)
+	if least > limit {
+		t.Errorf("%.1f million instructions, but at most %.1f are allowed", least, limit)
 	}
 }
 

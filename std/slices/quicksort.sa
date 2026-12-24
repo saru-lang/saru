@@ -1,0 +1,248 @@
+# Sorting in place. Of two values in one order that are not the same, one comes
+# before the other, so what is equal cannot be told apart and it does not
+# matter in which order it stands.
+
+# Segments up to this long are sorted by putting in one element after another.
+const short = 8
+
+impl sort[T: cmp.Ordered](mut xs: List[T]):
+    n = len(xs)
+    # Twice as many splits as even ones would take.
+    mut splits = 0
+    mut left = n
+    while left > 0:
+        invariant left >= 0 and 0 <= splits <= 2 * (n - left)
+        decreases left
+        left = left // 2
+        splits += 2
+    done = quicksort(mut xs, 0, n, splits)
+    if not done:
+        o = order(xs)
+        proof:
+            orderIsApart(xs)
+            before = xs
+        rearrange(mut xs, o)
+        assert xs == sort(before)
+        return
+    proof:
+        sortedStays(xs)
+
+# Sorts the segment, unless that takes more than so many splits one inside the
+# other, as it does where most of them are uneven. It then gives false.
+fn quicksort[T: cmp.Ordered](mut xs: List[T], lo: int, hi: int, splits: int) -> bool:
+    require 0 <= lo <= hi <= len(xs) and fenced(xs, lo, hi)
+    ensure mixed(xs, old(xs), lo, hi) and fenced(xs, lo, hi)
+    ensure not result or rises(xs, lo, hi)
+    decreases hi - lo
+    if hi - lo <= short:
+        for i in range(lo, hi):
+            invariant mixed(xs, old(xs), lo, hi) and rises(xs, lo, i)
+            settle(mut xs, lo, i)
+        proof:
+            mixedFits(xs, old(xs), lo, hi)
+        return true
+    if splits <= 0:
+        return false
+    at = pivot(xs, lo, hi)
+    proof:
+        sortSwap(xs, lo, at)
+    xs.swap(lo, at)
+    p = xs[lo].clone()
+    if lo > 0 and not xs[lo - 1].before(p):
+        # None is smaller than p, so all that are the same are in place at once.
+        start = splitAfter(mut xs, p, lo + 1, hi)
+        proof:
+            mixedFits(xs, old(xs), lo, hi)
+            split = xs
+        assert all(xs[k] == p for k in range(lo, start)):
+            follows(p, xs[lo - 1], xs[k])
+            xs[k].decides(p)
+        assert all(not xs[k].before(p) for k in range(start, hi)):
+            p.oneWay(xs[k])
+        done = quicksort(mut xs, start, hi, splits - 1)
+        assert mixed(xs, old(xs), lo, hi)
+        proof:
+            mixedFits(xs, old(xs), lo, hi)
+            p.oneWay(p)
+        assert all(xs[k] == p for k in range(lo, start)):
+            assert xs[k] == split[k]
+        return done
+    more = split(mut xs, p, lo + 1, hi)
+    proof:
+        sortSwap(xs, lo, more - 1)
+    xs.swap(lo, more - 1)
+    proof:
+        mixedFits(xs, old(xs), lo, hi)
+    assert all(not p.before(xs[k]) for k in range(lo, more - 1)):
+        p.oneWay(xs[k])
+    proof:
+        parted = xs
+    first = quicksort(mut xs, lo, more - 1, splits - 1)
+    assert mixed(xs, old(xs), lo, hi)
+    proof:
+        mixedFits(xs, old(xs), lo, hi)
+    if not first:
+        return false
+    assert xs[more - 1] == p
+    assert all(not xs[k].before(p) for k in range(more, hi)):
+        assert xs[k] == parted[k]
+    proof:
+        left = xs
+    second = quicksort(mut xs, more, hi, splits - 1)
+    assert mixed(xs, old(xs), lo, hi)
+    proof:
+        mixedFits(xs, old(xs), lo, hi)
+    assert rises(xs, lo, more):
+        assert all(xs[k] == left[k] for k in range(lo, more))
+    return second
+
+# Whether those from lo to hi fit between their neighbours.
+fn fenced[T: cmp.Ordered](xs: List[T], lo: int, hi: int) -> bool:
+    return (lo == 0 or all(not xs[k].before(xs[lo - 1]) for k in range(lo, hi)))
+        and (hi == len(xs) or all(not xs[hi].before(xs[k]) for k in range(lo, hi)))
+
+# Whether xs is ys but for the order of those from lo to hi.
+fn mixed[T: cmp.Ordered](xs: List[T], ys: List[T], lo: int, hi: int) -> bool:
+    return len(xs) == len(ys)
+        and sort(xs) == sort(ys)
+        and all(xs[k] == ys[k] for k in range(lo))
+        and all(xs[k] == ys[k] for k in range(hi, len(xs)))
+
+# Whether none from lo to hi comes before the one in front of it.
+fn rises[T: cmp.Ordered](xs: List[T], lo: int, hi: int) -> bool:
+    return all(not xs[k].before(xs[k - 1]) for k in range(lo + 1, hi))
+
+# Puts x in its place among those before it.
+fn settle[T: cmp.Ordered](mut xs: List[T], lo: int, at: int):
+    require 0 <= lo <= at < len(xs) and rises(xs, lo, at)
+    ensure mixed(xs, old(xs), lo, at + 1) and rises(xs, lo, at + 1)
+    mut i = at
+    while i > lo and xs[i].before(xs[i - 1]):
+        invariant lo <= i <= at and mixed(xs, old(xs), lo, at + 1)
+        invariant rises(xs, lo, i) and rises(xs, i, at + 1)
+        invariant i == at or i == lo or not xs[i + 1].before(xs[i - 1])
+        decreases i
+        proof:
+            sortSwap(xs, i, i - 1)
+            xs[i].oneWay(xs[i - 1])
+        xs.swap(i, i - 1)
+        i -= 1
+
+proof mixedFits[T: cmp.Ordered](xs: List[T], ys: List[T], lo: int, hi: int):
+    require mixed(xs, ys, lo, hi) and fenced(ys, lo, hi) and 0 <= lo <= hi <= len(xs)
+    ensure fenced(xs, lo, hi)
+    assert all(
+        (lo == 0 or not xs[k].before(xs[lo - 1])) and (hi == len(xs) or not xs[hi].before(xs[k]))
+        for k in range(lo, hi)
+    ):
+        mixedKeeps(xs, ys, lo, hi, k)
+        j = index(ys[lo:hi], xs[k]).value
+        indexFinds(ys[lo:hi], xs[k])
+        assert ys[lo + j] == xs[k]
+
+# What stands from lo to hi stood there before.
+proof mixedKeeps[T: cmp.Ordered](xs: List[T], ys: List[T], lo: int, hi: int, k: int):
+    require mixed(xs, ys, lo, hi) and 0 <= lo <= k < hi <= len(xs)
+    ensure index(ys[lo:hi], xs[k]) is Some
+    y = xs[k]
+    sortCount(xs, y)
+    sortCount(ys, y)
+    inParts(xs, lo, hi, y)
+    inParts(ys, lo, hi, y)
+    assert xs[:lo] == ys[:lo] and xs[hi:] == ys[hi:]
+    assert xs[lo:hi][k - lo] == y
+    countInPos(xs[lo:hi], y)
+    countPos(ys[lo:hi], y)
+    indexFinds(ys[lo:hi], y)
+
+proof inParts[T](xs: List[T], lo: int, hi: int, y: T):
+    require 0 <= lo <= hi <= len(xs)
+    ensure count(xs, y) == count(xs[:lo], y) + count(xs[lo:hi], y) + count(xs[hi:], y)
+    countAppend(xs[:lo], xs[lo:hi], y)
+    countAppend(xs[:lo] + xs[lo:hi], xs[hi:], y)
+    assert xs == xs[:lo] + xs[lo:hi] + xs[hi:]
+
+# A place in the segment whose element is about in the middle of all. It does not
+# look at the ends: split leaves the last of a sorted segment at the front.
+fn pivot[T: cmp.Ordered](xs: List[T], lo: int, hi: int) -> int:
+    require 0 <= lo and lo + short < hi <= len(xs)
+    ensure lo <= result < hi
+    n = (hi - lo) // 4
+    a = lo + n
+    b = a + n
+    c = b + n
+    if n < 32:
+        return middle(xs, a, b, c)
+    d = n // 4
+    return middle(
+        xs, middle(xs, a - d, a, a + d), middle(xs, b - d, b, b + d), middle(xs, c - d, c, c + d)
+    )
+
+# Of three places the one whose element is in the middle.
+fn middle[T: cmp.Ordered](xs: List[T], a: int, b: int, c: int) -> int:
+    require 0 <= a < len(xs) and 0 <= b < len(xs) and 0 <= c < len(xs)
+    ensure result == a or result == b or result == c
+    if xs[b].before(xs[a]):
+        if xs[c].before(xs[b]):
+            return b
+        return c if xs[c].before(xs[a]) else a
+    if xs[c].before(xs[a]):
+        return a
+    return c if xs[c].before(xs[b]) else b
+
+# The same for those that p does not come before.
+fn splitAfter[T: cmp.Ordered](mut xs: List[T], p: T, lo: int, hi: int) -> int:
+    require 0 <= lo <= hi <= len(xs)
+    ensure mixed(xs, old(xs), lo, hi) and lo <= result <= hi
+    ensure all(not p.before(xs[k]) for k in range(lo, result))
+    ensure all(p.before(xs[k]) for k in range(result, hi))
+    mut at = lo
+    for i in range(lo, hi):
+        invariant lo <= at <= i and mixed(xs, old(xs), lo, hi)
+        invariant all(not p.before(xs[k]) for k in range(lo, at))
+        invariant all(p.before(xs[k]) for k in range(at, i))
+        more = p.before(xs[i])
+        proof:
+            sortSwap(xs, i, at)
+        xs.swap(i, at)
+        if not more:
+            at += 1
+    return at
+
+proof follows[T: cmp.Ordered](a: T, b: T, c: T):
+    require not b.before(a) and not c.before(b)
+    ensure not c.before(a)
+    a.decides(b)
+    b.decides(c)
+    a.leadsOn(b, c)
+    a.oneWay(c)
+
+# Moves those that come before p to the front of the segment and tells where the
+# others start. The step for each is the same whether it comes before p or not,
+# so no processor can guess it wrong.
+fn split[T: cmp.Ordered](mut xs: List[T], p: T, lo: int, hi: int) -> int:
+    require 0 <= lo <= hi <= len(xs)
+    ensure mixed(xs, old(xs), lo, hi) and lo <= result <= hi
+    ensure all(xs[k].before(p) for k in range(lo, result))
+    ensure all(not xs[k].before(p) for k in range(result, hi))
+    mut at = lo
+    for i in range(lo, hi):
+        invariant lo <= at <= i and mixed(xs, old(xs), lo, hi)
+        invariant all(xs[k].before(p) for k in range(lo, at))
+        invariant all(not xs[k].before(p) for k in range(at, i))
+        less = xs[i].before(p)
+        proof:
+            sortSwap(xs, i, at)
+        xs.swap(i, at)
+        if less:
+            at += 1
+    return at
+
+proof sortedStays[T: cmp.Ordered](xs: List[T]):
+    require isSorted(xs)
+    ensure sort(xs) == xs
+    sortIsSorted(xs)
+    sortLen(xs)
+    assert all(count(xs, y) == count(sort(xs), y) for y in xs + sort(xs)):
+        sortCount(xs, y)
+    sortedSame(xs, sort(xs))
