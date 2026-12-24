@@ -402,7 +402,8 @@ func Cases(h *Term) []*Term {
 }
 
 // congruence yields t == u from equal arguments. Hyps[i], when not negative,
-// is the fact that argument i is equal; otherwise it becomes an alternative.
+// is the fact that argument i is equal; otherwise it becomes an alternative that
+// it is not. Two truths are not equal in two ways.
 func congruence(scope map[int]*Term, s *Step) ([][]*Term, error) {
 	if len(s.Terms) != 2 {
 		return refuse("two terms")
@@ -418,8 +419,12 @@ func congruence(scope map[int]*Term, s *Step) ([][]*Term, error) {
 		if x.Key() == y.Key() {
 			continue
 		}
-		if x.Sort != y.Sort || x.Sort == Bool {
+		if x.Sort != y.Sort {
 			return nil, errors.New("arguments that differ must be comparable")
+		}
+		if x.Sort == Bool {
+			cases = append(cases, And(x, Not(y)), And(Not(x), y))
+			continue
 		}
 		if s.Hyps[i] >= 0 {
 			if f := scope[s.Hyps[i]]; f == nil || f.Key() != Eq(x, y).Key() {
