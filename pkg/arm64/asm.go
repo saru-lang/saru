@@ -48,6 +48,9 @@ type asm struct {
 	labels map[string]int
 	fixups []fixup
 	linux  bool
+
+	settled int // how many of the fixups need no island
+	islands int
 }
 
 func (a *asm) emit(w uint32)     { a.code = append(a.code, w) }
@@ -279,7 +282,7 @@ func (a *asm) Bytes(label, s string) {
 	}
 }
 
-// Adr loads the address of a label, which must be within a megabyte.
+// Adr loads the address of a label.
 func (a *asm) Adr(d reg, l string) { a.jump('a', 0x10000000|field(d), l) }
 
 func (a *asm) LdrbIndex(t, n, m reg) { a.rrr(0x38606800, t, n, m) }
@@ -292,19 +295,18 @@ func (a *asm) finish() ([]byte, func(int) int, error) {
 			return nil, nil, fmt.Errorf("undefined label %s", f.label)
 		}
 		off := to - f.at
-		limit, shift := 1<<25, 0
-		if f.form == 'c' {
-			limit, shift = 1<<18, 5
-		}
-		if f.form == 'a' {
-			if off < -1<<18 || off >= 1<<18 {
-				return nil, nil, fmt.Errorf("data %s is too far", f.label)
+		if f.form == 'd' {
+			if err := a.distant(f.at, to); err != nil {
+				return nil, nil, err
 			}
-			a.code[f.at] |= uint32(off) & (1<<19 - 1) << 5
 			continue
 		}
+		limit, shift := 1<<25, 0
+		if f.form != 'b' {
+			limit, shift = 1<<18, 5
+		}
 		if off < -limit || off >= limit {
-			return nil, nil, fmt.Errorf("jump to %s is too far", f.label)
+			return nil, nil, fmt.Errorf("%s is too far", f.label)
 		}
 		a.code[f.at] |= uint32(off) & uint32(2*limit-1) << shift
 	}

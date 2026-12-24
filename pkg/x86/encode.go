@@ -99,6 +99,9 @@ func (a *asm) Here() int {
 
 func (a *asm) Align() { a.align(16) }
 
+// Settle has nothing to do: every jump can go anywhere.
+func (a *asm) Settle(int) {}
+
 func (a *asm) align(to int) {
 	a.gaps = append(a.gaps, gap{at: len(a.code), form: 'a', to: to})
 }
