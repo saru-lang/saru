@@ -1,0 +1,187 @@
+use std.errors
+use std.io
+
+const size = 65536
+
+struct Reader[R: io.Reader]:
+    from: R
+    buffer: Bytes
+    start: int
+
+    self = Reader(self.from, self.buffer[self.start:])
+    invariant 0 <= self.start <= len(self.buffer)
+
+    impl new(take from: R) -> Reader[R]:
+        return Reader(from, [], 0)
+
+    impl readLine(mut self, mut line: Bytes, most: int) -> Result[bool, errors.Problem]:
+        line.clear()
+        while true:
+            invariant 0 <= self.start <= len(self.buffer)
+            invariant len(line) <= most
+            invariant all(c != '\n' for c in line)
+            ahead = self.buffer[self.start:]
+            at = scan(ahead, '\n')
+            if at < len(ahead):
+                keep = at - 1 if at > 0 and ahead[at - 1] == '\r' else at
+                if at == 0 and len(line) > 0 and line[len(line) - 1] == '\r':
+                    gone = line.pop()
+                seg = ahead[:keep]
+                if len(seg) > most - len(line):
+                    return Err(errors.TooLong)
+                line.append(seg)
+                self.start += at + 1
+                return Ok(true)
+            else:
+                room = most - len(line)
+                if len(ahead) > room:
+                    if len(ahead) == room + 1 and ahead[room] == '\r':
+                        if room > 0:
+                            line.append(ahead[:room])
+                            self.start += room
+                        held = try self.fill(2)
+                        if not held:
+                            return Err(errors.TooLong)
+                    else:
+                        return Err(errors.TooLong)
+                else:
+                    line.append(ahead)
+                    self.start += len(ahead)
+                    more = try self.fill(1)
+                    if not more:
+                        return Ok(len(line) > 0)
+
+    impl readTo(mut self, mut into: Bytes, end: int, most: int) -> Result[Nothing, errors.Problem]:
+        mut added = 0
+        while true:
+            invariant 0 <= self.start <= len(self.buffer)
+            invariant 0 <= added <= most
+            invariant len(into) == len(old(into)) + added
+            invariant into[:len(old(into))] == old(into)
+            invariant all(c != end for c in into[len(old(into)):])
+            ahead = self.buffer[self.start:]
+            at = scan(ahead, end)
+            if at < len(ahead):
+                allowed = most - added
+                if at + 1 > allowed:
+                    if allowed > 0:
+                        into.append(ahead[:allowed])
+                        self.start += allowed
+                        added += allowed
+                    return Err(errors.TooLong)
+                into.append(ahead[:at + 1])
+                self.start += at + 1
+                return Ok
+            else:
+                room = most - added
+                if len(ahead) > room:
+                    if room > 0:
+                        into.append(ahead[:room])
+                        self.start += room
+                        added += room
+                    return Err(errors.TooLong)
+                if len(ahead) > 0:
+                    into.append(ahead)
+                    self.start += len(ahead)
+                    added += len(ahead)
+                if added == most:
+                    return Err(errors.TooLong)
+                more = try self.fill(1)
+                if not more:
+                    return Err(errors.Cut)
+
+    impl readExactly(mut self, mut into: Bytes, count: int) -> Result[Nothing, errors.Problem]:
+        have = len(self.buffer) - self.start
+        first = count if count < have else have
+        if first > 0:
+            into.append(self.buffer[self.start:self.start + first])
+            self.start += first
+        need = count - first
+        if need == 0:
+            return Ok
+        if need >= size:
+            self.buffer.clear()
+            self.start = 0
+            mut left = need
+            while left > 0:
+                invariant 0 <= self.start <= len(self.buffer)
+                invariant 0 <= left <= need
+                invariant into[:len(old(into))] == old(into)
+                invariant len(into) == len(old(into)) + count - left
+                decreases left
+                n = try self.from.read(mut into, left)
+                if n == 0:
+                    return Err(errors.Cut)
+                left -= n
+            return Ok
+        enough = try self.fill(need)
+        got = len(self.buffer) - self.start
+        second = need if need < got else got
+        if second > 0:
+            into.append(self.buffer[self.start:self.start + second])
+            self.start += second
+        if not enough:
+            return Err(errors.Cut)
+        return Ok
+
+    impl fill(mut self, count: int) -> Result[bool, errors.Problem]:
+        while len(self.buffer) - self.start < count:
+            decreases count - (len(self.buffer) - self.start)
+            invariant 0 <= self.start <= len(self.buffer)
+            invariant self.ahead[:len(old(self).ahead)] == old(self).ahead
+            invariant len(self.ahead) >= len(old(self).ahead)
+            if self.start > 0:
+                if self.start == len(self.buffer):
+                    self.buffer.clear()
+                    self.start = 0
+                else:
+                    self.buffer = self.buffer[self.start:].own()
+                    self.start = 0
+            room = count - len(self.buffer)
+            mut ask = size - len(self.buffer)
+            if count > size:
+                ask = room if room < size else size
+            n = try self.from.read(mut self.buffer, ask)
+            if n == 0:
+                return Ok(false)
+        return Ok(true)
+
+    impl len(self) -> int:
+        return len(self.buffer) - self.start
+
+    impl at(self, i: int) -> int:
+        return self.buffer[self.start + i]
+
+    impl skip(mut self, count: int):
+        self.start += count
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        have = len(self.buffer) - self.start
+        if have > 0:
+            first = most if most < have else have
+            into.append(self.buffer[self.start:self.start + first])
+            self.start += first
+            return Ok(first)
+        if most >= size:
+            return self.from.read(mut into, most)
+        more = try self.fill(1)
+        if not more:
+            return Ok(0)
+        got = len(self.buffer) - self.start
+        second = most if most < got else got
+        into.append(self.buffer[self.start:self.start + second])
+        self.start += second
+        return Ok(second)
+
+# Where c first is, or the end.
+fn scan(s: Bytes, c: int) -> int:
+    ensure 0 <= result <= len(s)
+    ensure all(s[k] != c for k in range(result))
+    ensure result == len(s) or s[result] == c
+    mut i = 0
+    while i < len(s) and s[i] != c:
+        invariant 0 <= i <= len(s)
+        invariant all(s[k] != c for k in range(i))
+        decreases len(s) - i
+        i += 1
+    return i

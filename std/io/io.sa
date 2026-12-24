@@ -1,0 +1,117 @@
+use std.errors
+
+const chunk = 65536
+const largest = 9223372036854775807
+
+struct Buffer:
+    data: Bytes
+    start: int
+
+    self = self.data[self.start:]
+    invariant 0 <= self.start <= len(self.data)
+
+    impl new() -> Buffer:
+        return Buffer([], 0)
+
+    impl of(data: Bytes) -> Buffer:
+        return Buffer(data.own(), 0)
+
+    impl len(self) -> int:
+        return len(self.data) - self.start
+
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        avail = len(self.data) - self.start
+        n = most if most < avail else avail
+        into.append(self.data[self.start:self.start + n])
+        self.start += n
+        return Ok(n)
+
+    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        self.data.append(data)
+        return Ok
+
+struct Limited[R: Reader]:
+    from: R
+    left: int
+
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        if self.left <= 0:
+            return Ok(0)
+        n = most if most < self.left else self.left
+        got = try self.from.read(mut into, n)
+        self.left -= got
+        return Ok(got)
+
+struct Joined[A: Reader, B: Reader]:
+    first: A
+    second: B
+    turned: bool
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        if not self.turned:
+            n = try self.first.read(mut into, most)
+            if n > 0:
+                return Ok(n)
+            self.turned = true
+        return self.second.read(mut into, most)
+
+struct Tee[R: Reader, W: Writer]:
+    from: R
+    to: W
+
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        was = len(into)
+        n = try self.from.read(mut into, most)
+        if n == 0:
+            return Ok(0)
+        match self.to.write(into[was:]):
+            case Ok:
+                return Ok(n)
+            case Err(why):
+                into = into[:was].own()
+                return Err(why)
+
+struct Both[A: Writer, B: Writer]:
+    first: A
+    second: B
+
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        try self.first.write(data)
+        return self.second.write(data)
+
+struct Nowhere:
+    fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        return Ok
+
+impl copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[int, errors.Problem]:
+    mut buf: Bytes = []
+    buf.reserve(chunk)
+    mut total = 0
+    while true:
+        invariant 0 <= total
+        buf.clear()
+        n = try from.read(mut buf, chunk)
+        if n == 0:
+            return Ok(total)
+        if total > largest - n:
+            return Err(errors.Full)
+        try to.write(buf)
+        total += n
+
+impl readAll[R: Reader](mut from: R, most: int) -> Result[Bytes, errors.Problem]:
+    if most < 0:
+        return Err(errors.TooLong)
+    mut out: Bytes = []
+    mut buf: Bytes = []
+    buf.reserve(chunk)
+    while true:
+        invariant len(out) <= most
+        left = most - len(out)
+        ask = chunk if left >= chunk - 1 else left + 1
+        buf.clear()
+        n = try from.read(mut buf, ask)
+        if n == 0:
+            return Ok(out)
+        if n > left:
+            return Err(errors.TooLong)
+        out.append(buf)
