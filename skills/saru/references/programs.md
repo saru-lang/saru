@@ -63,7 +63,7 @@ fn step(s: State, e: os.Event) -> os.Next[State]:
 program notes = os.Program(start, step)
 ```
 
-`step` gives the next state and one thing to ask of the system. The first event is `Begin` with the arguments, and each later event tells how the last request turned out. `std/os/spec.sa` lists all requests and events. Those for the network, the clock and random bytes are in `std.net`, `std.time` and `std.crypto.rand`, as in `os.Net(net.Connect("example.com", 80))`. The implementation is a struct that `implements notes` and has `start` and `step`, and stands for the state. `examples/tasks` shows one.
+`step` gives the next state and one thing to ask of the system. The first event is `Begin` with the arguments, and each later event tells how the last request turned out. `std/os/spec.sa` lists all requests and events. That of a request that failed is `Failed(why)`, where `why` is a `Problem` of `std.errors`. Those for the network, the clock and random bytes are in `std.net`, `std.time` and `std.crypto.rand`, as in `os.Net(net.Connect("example.com", 80))`. The implementation is a struct that `implements notes` and has `start` and `step`, and stands for the state. `examples/tasks` shows one.
 
 Laws can speak of `step`, and of `notesAfter(events)`, the state after any events. That is how `examples/tasks` states that no answer of the system makes it lose a task.
 

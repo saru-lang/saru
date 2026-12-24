@@ -59,7 +59,7 @@ The rest stands with what it belongs to:
 const limit = 1000                          # a number or a text
 
 type Account(id: int, balance: int)         # a record
-type Outcome = Refused | Done(total: int)   # a choice; each case may have fields
+type Payment = Cash | Card(number: int)     # a choice; each case may have fields
 type Entry[K, V](key: K, value: V)          # a type for any K and V
 type Table[K, V] = List[Entry[K, V]]        # another name for a type
 
@@ -95,7 +95,7 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
 - Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself.
 - In promises and proofs an `int` has no bounds.
 - A body is a series of `name = value`, `if` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
-- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Done`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
 - Numbers may be written as `0xff`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
@@ -136,6 +136,49 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` copies a view into a list.
 - `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
 
+## Failures
+
+What may fail gives a `Result`, and what may not be there an `Option`. The language has both:
+
+```python
+type Option[T] = Some(value: T) | None
+type Result[T, E] = Ok(value: T) | Err(why: E)
+```
+
+A module declares a type with a case for each way in which it can fail, and gives it for `E`. `try` gives the value of an `Ok` or a `Some`. Otherwise it returns the `Err` or the `None` from the function at hand:
+
+```python
+type Problem = Unknown | TooDear(by: int)
+
+fn price(prices: List[int], id: int) -> Result[int, Problem]:
+    ensure result is Err or result.value <= 1000
+    if not 0 <= id < len(prices):
+        return Err(Unknown)
+    return Ok(prices[id]) if prices[id] <= 1000 else Err(TooDear(prices[id] - 1000))
+
+fn dearer(prices: List[int], a: int, b: int) -> Result[int, Problem]:
+    ensure result is Err or result.value <= 1000
+    first = try price(prices, a)
+    second = try price(prices, b)
+    return Ok(first if first > second else second)
+
+fn shown(prices: List[int], id: int) -> int:
+    match price(prices, id):
+        case Ok(value):
+            return value
+        case Err(why):
+            return 0 if why is Unknown else 1000
+```
+
+- `x.value` and `x.why` can be read where it is known which case `x` is, as after `if x is None: return`. This holds for the fields of every choice.
+- `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, a `match` says what the failure means there.
+- Everything that a statement tries runs before the rest of it, from left to right. `try` stands in the body of a `fn` or an `impl`, where it runs exactly once, so not on the right of `and` or `or`, in one side of an `if` within a statement, or in the condition of a loop.
+- `return` with `if` and `else` runs only the side that it gives, and `try` may stand in it.
+- A call whose result is dropped is an error. `try f(x)` stands alone when success says nothing more, as with `Result[errors.Fine, errors.Problem]`.
+- What the system answers is an `errors.Problem` of `std.errors`, such as `NotFound` or `Refused`, for files and connections alike.
+
+A number such as -1 never stands for a failure or for nothing, because it can be mistaken for a value. A type of one's own is right where the cases are answers, such as that a parser needs more input. A `Result` and `try` cost what a `match` written by hand does.
+
 ## Ownership and views
 
 A value that holds a list has one owner and is freed when its owner goes out of scope. There is no garbage collector and nothing to free by hand.
@@ -161,7 +204,7 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 - `xs[a:b]` is a view and copies nothing. Views can be stored and returned. Using one after what it points into has changed or is gone is an error when compiling.
 - `from a, b` says which parameters a returned view may point into. It is needed only when there is more than one candidate.
 - A part cannot be moved out of its owner; use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
-- A call that changes an argument stands alone, as in `x = next(mut state)`.
+- A call that changes an argument stands alone, as in `x = next(mut state)` or `x = try next(mut state)`.
 
 ## Commands
 

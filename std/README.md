@@ -16,6 +16,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `strings` | Text; also Go's `bytes` | `Compare`, `ContainsAny`, `LastIndexAny`, `Map`, `SplitAfter`, `ToValidUTF8`; letter case beyond ASCII |
 | `strconv` | Numbers in text | floats |
 | `math/bits` | What `& \| ^ << >>` mean, and laws about them | the functions for fewer than 64 bits |
+| `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
 | `os` | Programs, files, arguments, the environment and the terminal | file modes and times, links, temporary files, starting programs (`os/exec`), reacting to signals (`os/signal`) |
 | `net` | TCP connections, with TLS or without | listening, UDP, Unix sockets |
 | `net/http` | HTTP/1.1 | in the server: TLS, a task for each connection, a log that is cut back; in the client: redirects, cookies, compression; HTTP/2 |
@@ -50,18 +51,17 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 ## What comes next, in this order
 
-1. `Result` and `Option` in every module, in place of the types that each made for its own failures.
-2. What the table names for the basic modules: `strings`, `strconv`, `slices`, `map`, `time`, `math/bits`.
-3. More basic modules: `unicode`, `math`, `math/rand`, `log`.
-4. Streams and tasks: `io`, `io/fs`, `iter`, readers and writers in `bufio`, and what `sync` and `context` do, on tasks and channels.
-5. Compression and sums: `hash`, `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
-6. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
-7. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
-8. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.
-9. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
-10. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
-11. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `hash/crc64`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
-12. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
+1. What the table names for the basic modules: `strings`, `strconv`, `slices`, `map`, `time`, `math/bits`.
+2. More basic modules: `unicode`, `math`, `math/rand`, `log`.
+3. Streams and tasks: `io`, `io/fs`, `iter`, readers and writers in `bufio`, and what `sync` and `context` do, on tasks and channels.
+4. Compression and sums: `hash`, `hash/crc32`, `compress/gzip`, `compress/zlib`, `hash/adler32`, `hash/fnv`, `hash/maphash`.
+5. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
+6. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
+7. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.
+8. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
+9. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
+10. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `hash/crc64`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
+11. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
 
@@ -72,7 +72,6 @@ These have no module of their own, because something else does their work or the
 | `bytes` | `strings` |
 | `maps` | `map` |
 | `sort` | `slices` |
-| `errors` | `Result`, with a type that has a case for each failure |
 | `container/ring` | a list and `%` |
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
 | `encoding`, `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |

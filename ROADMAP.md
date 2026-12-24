@@ -6,11 +6,10 @@ Saru is meant for every kind of software, so what it cannot do is work to be don
 
 In this order:
 
-1. **Errors.** `Result[T, E]` and `Option[T]` belong to the language, and `try` hands a failure to the caller. The standard library uses them throughout.
-2. **`saru fmt`.** One layout and one order of declarations for every file.
-3. **Channels** between tasks, with promises about the messages.
-4. **Calling C libraries**, declared in the same way as system calls, which opens the way to the interfaces of each system, databases and graphics.
-5. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
+1. **`saru fmt`.** One layout and one order of declarations for every file.
+2. **Channels** between tasks, with promises about the messages.
+3. **Calling C libraries**, declared in the same way as system calls, which opens the way to the interfaces of each system, databases and graphics.
+4. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
 
 To be placed in that order when their turn comes:
 
@@ -27,7 +26,7 @@ To be placed in that order when their turn comes:
 
 The compiler is written in Go for as long as the language still changes, because each change to the language would otherwise have to be made in the compiler's own source too. The move starts when these hold:
 
-- Steps 1 to 3 above are done, and the syntax has settled.
+- Steps 1 and 2 above are done, and the syntax has settled.
 - Programs run on x86-64 as well as on ARM64.
 - The standard library has what a compiler needs: files, text, tables, and tasks to prove on all processors.
 
