@@ -34,6 +34,24 @@ Other modules can use what `spec.sa` declares, and nothing else. `private` befor
 
 A promise can use only names that a `spec.sa` declares, so nothing that it says depends on the other files.
 
+## The order in a file
+
+The order changes nothing for the compiler. It is the same in every file so that a reader finds a declaration without a search, and the code in the order of the promises.
+
+| `spec.sa` | The other files |
+| --- | --- |
+| 1. `use` | 1. `use` |
+| 2. `const` | 2. `const` |
+| 3. `type` and `interface` | 3. `struct` and `type`: fields, invariants, public methods, then the methods only the module knows |
+| 4. each public `fn`, the most important first | 4. each `impl`, in the order of `spec.sa` |
+| 5. programs and services | |
+
+The rest stands with what it belongs to:
+
+- A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. Its `proof` stands below the code of that same declaration.
+- A helper, which is a `private fn` in `spec.sa` and a `fn` or a lemma elsewhere, stands below the first declaration that uses it, after the laws or proofs of that one.
+- A comment stands directly above what it explains.
+
 ## Promises
 
 ```python
