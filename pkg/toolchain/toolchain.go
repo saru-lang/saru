@@ -88,6 +88,8 @@ type Options struct {
 	// First stops at the first claim that stays unproved.
 	First bool
 	// Entry names a function that is to run, though no other code may call it.
+	// Then all that the program uses is proved. A check takes the word of the
+	// other modules of the standard library, which have checks of their own.
 	Entry string
 }
 
@@ -127,7 +129,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
 	}
 	shown, sure := map[string]string{}, false
-	report, err := verify.Verify(prog, verify.Options{Cache: proofs, Shared: shared(), Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded(), Wrong: func(open map[string]bool) bool {
+	report, err := verify.Verify(prog, verify.Options{Cache: proofs, Shared: shared(), Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded() || o.Entry == "", Wrong: func(open map[string]bool) bool {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		room := make(chan bool, max(1, runtime.NumCPU()/2))
