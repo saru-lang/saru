@@ -1,0 +1,567 @@
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+type Triple[E: Number](x: E, y: E, z: E)
+
+impl multiple[E: Number](k: Bytes, x: E, y: E, proof c: Curve) -> Option[Spot[E]]:
+    fast = quick(k, x, y, c)
+    match take fast:
+        case Some(spot):
+            proof:
+                assert within[E](Some(spot), c)
+                assert place[E](Some(spot)) == times(c, modular.number(k), At(x.value(), y.value()))
+            return Some(spot)
+        case None:
+            return slow(k, x, y, c)
+
+fn quick[E: Number](k: Bytes, x: E, y: E, proof c: Curve) -> Option[Spot[E]]:
+    require fits(x, c) and fits(y, c) and len(k) <= 64
+    ensure result is None or within[E](result, c) and place[E](result) == times(c, modular.number(k), At(x.value(), y.value()))
+    one = x.unit()
+    proof:
+        X0 = x.value()
+        Y0 = y.value()
+        P = c.p
+        ck = At(X0, Y0)
+        assert 0 <= X0 < P and 0 <= Y0 < P
+        assert x.modulus() == P and y.modulus() == P
+        sameMod(x, one, c)
+        assert one.value() == 1
+        assert one.modulus() == P
+        oneUnit(P)
+        unitTimes2(X0, 1)
+        unitTimes3(Y0, 1)
+        modular.smallRest(0, P)
+        assert (X0 * (1 * 1) - X0) % P == 0
+        assert (Y0 * (1 * 1 * 1) - Y0) % P == 0
+        samePointAt(P, X0, Y0, X0, Y0, 1)
+        assert samePoint(P, ck, X0, Y0, 1)
+        timesOne(c, ck)
+        assert samePoint(P, times(c, 1, ck), X0, Y0, 1)
+    mut t = Triple(x.clone(), y.clone(), one)
+    proof:
+        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        assert not unit(t.z.value(), P) or samePoint(P, times(c, 1, ck), t.x.value(), t.y.value(), t.z.value())
+    mut started = false
+    proof:
+        mut done = 1
+    for i in range(len(k)):
+        invariant 0 <= i <= len(k)
+        invariant not started or done == binary.big(k, 0, i)
+        invariant started or (binary.big(k, 0, i) == 0 and done == 1)
+        invariant fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        invariant not unit(t.z.value(), P) or samePoint(P, times(c, done, ck), t.x.value(), t.y.value(), t.z.value())
+        proof:
+            before = binary.big(k, 0, i)
+        mut bit = 8
+        proof:
+            binary.fits(k, 0, i)
+            assert bits.two(8) == 256 and bits.two(0) == 1
+            bits.divided(k[i], 256, 0, k[i])
+            modular.times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + k[i] // bits.two(8) == before
+        while bit > 0:
+            invariant 0 <= bit <= 8
+            invariant not started or done == before * bits.two(8 - bit) + k[i] // bits.two(bit)
+            invariant started or (before * bits.two(8 - bit) + k[i] // bits.two(bit) == 0 and done == 1)
+            invariant fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+            invariant not unit(t.z.value(), P) or samePoint(P, times(c, done, ck), t.x.value(), t.y.value(), t.z.value())
+            decreases bit
+            bit = bit - 1
+            proof:
+                cur = before * bits.two(7 - bit) + k[i] // bits.two(bit + 1)
+                next = before * bits.two(8 - bit) + k[i] // bits.two(bit)
+                modular.raisedBit(before, k[i], bit)
+            assert 8 - (bit + 1) == 7 - bit
+            assert next == 2 * cur + (k[i] >> bit) % 2
+            assert cur >= 0
+            assert not started or done == cur
+            assert started or (cur == 0 and done == 1)
+            if not started:
+                if (k[i] >> bit) % 2 == 1:
+                    started = true
+                    assert cur == 0 and next == 1
+                    assert done == next
+                else:
+                    assert cur == 0 and next == 0
+                    assert done == 1
+            else:
+                t = twicePoint(t, times(c, cur, ck), c)
+                proof:
+                    timesEven(c, cur, ck)
+                    assert sumOf(c, times(c, cur, ck), times(c, cur, ck)) == times(c, 2 * cur, ck)
+                    assert not unit(t.z.value(), P) or samePoint(P, times(c, 2 * cur, ck), t.x.value(), t.y.value(), t.z.value())
+                if (k[i] >> bit) % 2 == 1:
+                    t = plusPoint(t, x, y, times(c, 2 * cur, ck), c)
+                    proof:
+                        timesOdd(c, cur, ck)
+                        assert sumOf(c, sumOf(c, times(c, cur, ck), times(c, cur, ck)), ck) == times(c, 2 * cur + 1, ck)
+                        assert sumOf(c, times(c, 2 * cur, ck), ck) == times(c, 2 * cur + 1, ck)
+                        assert not unit(t.z.value(), P) or samePoint(P, times(c, 2 * cur + 1, ck), t.x.value(), t.y.value(), t.z.value())
+                    proof:
+                        done = 2 * cur + 1
+                else:
+                    proof:
+                        done = 2 * cur
+                assert done == next
+            assert not started or done == next
+            assert started or (next == 0 and done == 1)
+        proof:
+            modular.raisedEnd(before, k[i], bit)
+        assert before * bits.two(8 - bit) + k[i] // bits.two(bit) == 256 * before + k[i]
+        assert binary.big(k, 0, i + 1) == 256 * before + k[i]
+    proof:
+        assert not started or done == binary.big(k, 0, len(k))
+        assert started or (binary.big(k, 0, len(k)) == 0 and done == 1)
+        assert binary.big(k, 0, len(k)) == modular.number(k)
+    if not started:
+        proof:
+            assert modular.number(k) == 0
+            timesZero(c, ck)
+            assert within[E](None, c)
+            assert place[E](None) == Nowhere
+        return None
+    proof:
+        assert done == modular.number(k)
+        assert not unit(t.z.value(), P) or samePoint(P, times(c, done, ck), t.x.value(), t.y.value(), t.z.value())
+    z = t.z.clone()
+    inv = z.inverse()
+    prod = z.times(inv)
+    one2 = x.unit()
+    diff = prod.minus(one2)
+    check = diff.isZero()
+    if check:
+        proof:
+            sameMod(x, inv, c)
+            sameMod(x, prod, c)
+            sameMod(x, one2, c)
+            sameMod(x, diff, c)
+            assert one2.value() == 1
+            assert one2.modulus() == P
+            assert inv.modulus() == P
+            assert inv.value() == modular.inverse(z.value(), P)
+            assert prod.modulus() == P
+            assert prod.value() == z.value() * inv.value() % P
+            assert diff.modulus() == P
+            assert diff.value() == (prod.value() - 1) % P
+            assert check == (diff.value() == 0)
+            assert diff.value() == 0
+            modular.smallRest(0, P)
+            restOfDiff(prod.value(), 1, P)
+            modular.smallRest(prod.value(), P)
+            assert prod.value() == 1
+            assert z.value() * inv.value() % P == 1
+            modular.inverseNonzero(z.value(), inv.value(), P)
+            assert unit(z.value(), P)
+            assert samePoint(P, times(c, done, ck), t.x.value(), t.y.value(), z.value())
+        i2 = inv.squared()
+        xo = t.x.times(i2)
+        i3 = i2.times(inv)
+        yo = t.y.times(i3)
+        proof:
+            sameMod(x, i2, c)
+            sameMod(x, xo, c)
+            sameMod(x, i3, c)
+            sameMod(x, yo, c)
+            assert i2.modulus() == P
+            assert i2.value() == inv.value() * inv.value() % P
+            assert xo.modulus() == P
+            assert xo.value() == t.x.value() * i2.value() % P
+            mulRightRest(t.x.value(), inv.value() * inv.value(), P)
+            assert xo.value() == t.x.value() * (inv.value() * inv.value()) % P
+            assert i3.modulus() == P
+            assert i3.value() == i2.value() * inv.value() % P
+            mulLeftRest(inv.value() * inv.value(), inv.value(), P)
+            assert i3.value() == inv.value() * inv.value() * inv.value() % P
+            assert yo.modulus() == P
+            assert yo.value() == t.y.value() * i3.value() % P
+            mulRightRest(t.y.value(), inv.value() * inv.value() * inv.value(), P)
+            assert yo.value() == t.y.value() * (inv.value() * inv.value() * inv.value()) % P
+            assert 0 <= xo.value() < P and 0 <= yo.value() < P
+            assert fits(xo, c) and fits(yo, c)
+            finishPoint(P, c, times(c, done, ck), t.x.value(), t.y.value(), z.value(), inv.value(), xo.value(), yo.value())
+            assert times(c, done, ck) == At(xo.value(), yo.value())
+            assert within[E](Some(Spot(xo, yo)), c)
+            assert place[E](Some(Spot(xo, yo))) == At(xo.value(), yo.value())
+        return Some(Spot(xo, yo))
+    return None
+
+fn slow[E: Number](k: Bytes, x: E, y: E, proof c: Curve) -> Option[Spot[E]]:
+    require fits(x, c) and fits(y, c) and len(k) <= 64
+    ensure within[E](result, c)
+    ensure place[E](result) == times(c, modular.number(k), At(x.value(), y.value()))
+    proof:
+        ck = At(x.value(), y.value())
+    base = Some(Spot(x.clone(), y.clone()))
+    proof:
+        assert within[E](base, c)
+        assert place[E](base) == ck
+    mut out: Option[Spot[E]] = None
+    proof:
+        assert within[E](out, c)
+        assert place[E](out) == Nowhere
+        timesZero(c, ck)
+        assert place[E](out) == times(c, 0, ck)
+    for i in range(len(k)):
+        invariant 0 <= i <= len(k) and within[E](out, c)
+        invariant place[E](out) == times(c, binary.big(k, 0, i), ck)
+        proof:
+            before = binary.big(k, 0, i)
+        mut bit = 8
+        proof:
+            binary.fits(k, 0, i)
+            assert bits.two(8) == 256 and bits.two(0) == 1
+            bits.divided(k[i], 256, 0, k[i])
+            modular.times(before, bits.two(0), 1)
+        assert before * bits.two(8 - 8) + k[i] // bits.two(8) == before
+        while bit > 0:
+            invariant 0 <= bit <= 8 and within[E](out, c)
+            invariant place[E](out) == times(c, before * bits.two(8 - bit) + k[i] // bits.two(bit), ck)
+            decreases bit
+            bit = bit - 1
+            proof:
+                done = before * bits.two(7 - bit) + k[i] // bits.two(bit + 1)
+                next = before * bits.two(8 - bit) + k[i] // bits.two(bit)
+                modular.raisedBit(before, k[i], bit)
+            assert 8 - (bit + 1) == 7 - bit
+            assert next == 2 * done + (k[i] >> bit) % 2
+            assert done >= 0
+            twice = added(out, out, c)
+            proof:
+                timesEven(c, done, ck)
+                assert place[E](twice) == sumOf(c, times(c, done, ck), times(c, done, ck))
+                assert place[E](twice) == times(c, 2 * done, ck)
+            if (k[i] >> bit) % 2 == 1:
+                out = added(twice, base, c)
+                proof:
+                    timesOdd(c, done, ck)
+                    assert next == 2 * done + 1
+                    assert place[E](out) == sumOf(c, times(c, 2 * done, ck), ck)
+                    assert sumOf(c, times(c, 2 * done, ck), ck) == sumOf(c, sumOf(c, times(c, done, ck), times(c, done, ck)), ck)
+                    assert place[E](out) == times(c, next, ck)
+            else:
+                assert next == 2 * done
+                out = twice
+                proof:
+                    assert place[E](out) == times(c, next, ck)
+        proof:
+            modular.raisedEnd(before, k[i], bit)
+        assert before * bits.two(8 - bit) + k[i] // bits.two(bit) == 256 * before + k[i]
+        assert binary.big(k, 0, i + 1) == 256 * before + k[i]
+    proof:
+        assert binary.big(k, 0, len(k)) == modular.number(k)
+        assert place[E](out) == times(c, modular.number(k), ck)
+    return out
+
+fn twicePoint[E: Number](t: Triple[E], proof s: Point, proof c: Curve) -> Triple[E]:
+    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    require not unit(t.z.value(), c.p) or samePoint(c.p, s, t.x.value(), t.y.value(), t.z.value())
+    ensure fits(result.x, c) and fits(result.y, c) and fits(result.z, c)
+    ensure not unit(result.z.value(), c.p) or samePoint(c.p, sumOf(c, s, s), result.x.value(), result.y.value(), result.z.value())
+    X = t.x.clone()
+    Y = t.y.clone()
+    Z = t.z.clone()
+    z2 = Z.squared()
+    xm = X.minus(z2)
+    xa = X.plus(z2)
+    prod = xm.times(xa)
+    twoProd = prod.plus(prod)
+    m = twoProd.plus(prod)
+    y2 = Y.squared()
+    xy2 = X.times(y2)
+    twoXy2 = xy2.plus(xy2)
+    ss = twoXy2.plus(twoXy2)
+    twoY = Y.plus(Y)
+    z3 = twoY.times(Z)
+    m2 = m.squared()
+    twoS = ss.plus(ss)
+    x3 = m2.minus(twoS)
+    y4 = y2.squared()
+    e2 = y4.plus(y4)
+    e4 = e2.plus(e2)
+    e8 = e4.plus(e4)
+    sx = ss.minus(x3)
+    mp = m.times(sx)
+    y3 = mp.minus(e8)
+    proof:
+        Xp = t.x.value()
+        Yp = t.y.value()
+        Zp = t.z.value()
+        P = c.p
+        assert 0 <= Xp < P and 0 <= Yp < P and 0 <= Zp < P
+        assert t.x.modulus() == P and t.y.modulus() == P and t.z.modulus() == P
+        sameMod(t.x, z2, c)
+        sameMod(t.x, xm, c)
+        sameMod(t.x, xa, c)
+        sameMod(t.x, prod, c)
+        sameMod(t.x, twoProd, c)
+        sameMod(t.x, m, c)
+        sameMod(t.x, y2, c)
+        sameMod(t.x, xy2, c)
+        sameMod(t.x, twoXy2, c)
+        sameMod(t.x, ss, c)
+        sameMod(t.x, twoY, c)
+        sameMod(t.x, z3, c)
+        sameMod(t.x, m2, c)
+        sameMod(t.x, twoS, c)
+        sameMod(t.x, x3, c)
+        sameMod(t.x, y4, c)
+        sameMod(t.x, e2, c)
+        sameMod(t.x, e4, c)
+        sameMod(t.x, e8, c)
+        sameMod(t.x, sx, c)
+        sameMod(t.x, mp, c)
+        sameMod(t.x, y3, c)
+        assert z2.value() == Zp * Zp % P
+        assert xm.value() == (Xp - Zp * Zp % P) % P
+        subRightRest(Xp, Zp * Zp, P)
+        assert xm.value() == (Xp - Zp * Zp) % P
+        assert xa.value() == (Xp + Zp * Zp % P) % P
+        addRightRest(Xp, Zp * Zp, P)
+        assert xa.value() == (Xp + Zp * Zp) % P
+        A = (Xp - Zp * Zp) % P
+        B = (Xp + Zp * Zp) % P
+        C = (Xp - Zp * Zp) * (Xp + Zp * Zp)
+        assert xm.value() == A
+        assert xa.value() == B
+        sameProduct(prod.value(), xm.value(), xa.value(), A, B, P)
+        modular.bothRest(Xp - Zp * Zp, Xp + Zp * Zp, P)
+        assert A * B % P == C % P
+        assert prod.value() == C % P
+        assert twoProd.value() == (prod.value() + prod.value()) % P
+        assert twoProd.value() == (C % P + C % P) % P
+        modular.sumRest(C, C, P)
+        assert twoProd.value() == (C + C) % P
+        assert C + C == 2 * C
+        assert twoProd.value() == 2 * C % P
+        assert m.value() == (twoProd.value() + prod.value()) % P
+        assert m.value() == (2 * C % P + C % P) % P
+        modular.sumRest(2 * C, C, P)
+        assert m.value() == (2 * C + C) % P
+        assert 2 * C + C == 3 * C
+        assert m.value() == 3 * C % P
+        Mp = m.value()
+        assert 0 <= Mp < P
+        assert y2.value() == Yp * Yp % P
+        assert xy2.value() == Xp * y2.value() % P
+        assert xy2.value() == Xp * (Yp * Yp % P) % P
+        mulRightRest(Xp, Yp * Yp, P)
+        assert xy2.value() == Xp * Yp * Yp % P
+        assert twoXy2.value() == (xy2.value() + xy2.value()) % P
+        assert twoXy2.value() == (Xp * Yp * Yp % P + Xp * Yp * Yp % P) % P
+        modular.sumRest(Xp * Yp * Yp, Xp * Yp * Yp, P)
+        assert twoXy2.value() == (2 * Xp * Yp * Yp) % P
+        assert ss.value() == (twoXy2.value() + twoXy2.value()) % P
+        assert ss.value() == (2 * Xp * Yp * Yp % P + 2 * Xp * Yp * Yp % P) % P
+        modular.sumRest(2 * Xp * Yp * Yp, 2 * Xp * Yp * Yp, P)
+        assert ss.value() == (4 * Xp * Yp * Yp) % P
+        Sp = ss.value()
+        assert 0 <= Sp < P
+        assert twoY.value() == (Yp + Yp) % P
+        assert Yp + Yp == 2 * Yp
+        assert twoY.value() == 2 * Yp % P
+        assert z3.value() == twoY.value() * Zp % P
+        assert z3.value() == (2 * Yp % P * Zp) % P
+        mulLeftRest(2 * Yp, Zp, P)
+        assert z3.value() == 2 * Yp * Zp % P
+        Z3p = z3.value()
+        assert m2.value() == Mp * Mp % P
+        assert twoS.value() == (Sp + Sp) % P
+        assert Sp + Sp == 2 * Sp
+        assert twoS.value() == 2 * Sp % P
+        assert x3.value() == (m2.value() - twoS.value()) % P
+        assert x3.value() == (Mp * Mp % P - 2 * Sp % P) % P
+        modular.subRest(Mp * Mp, 2 * Sp, P)
+        assert x3.value() == (Mp * Mp - 2 * Sp) % P
+        X3p = x3.value()
+        Y4 = Yp * Yp * Yp * Yp
+        assert y4.value() == y2.value() * y2.value() % P
+        assert y4.value() == ((Yp * Yp % P) * (Yp * Yp % P)) % P
+        modular.bothRest(Yp * Yp, Yp * Yp, P)
+        assert y4.value() == Y4 % P
+        assert e2.value() == (y4.value() + y4.value()) % P
+        assert e2.value() == (Y4 % P + Y4 % P) % P
+        modular.sumRest(Y4, Y4, P)
+        assert e2.value() == (Y4 + Y4) % P
+        assert Y4 + Y4 == 2 * Y4
+        assert e2.value() == 2 * Y4 % P
+        assert e4.value() == (e2.value() + e2.value()) % P
+        assert e4.value() == (2 * Y4 % P + 2 * Y4 % P) % P
+        modular.sumRest(2 * Y4, 2 * Y4, P)
+        assert e4.value() == (2 * Y4 + 2 * Y4) % P
+        assert 2 * Y4 + 2 * Y4 == 4 * Y4
+        assert e4.value() == 4 * Y4 % P
+        assert e8.value() == (e4.value() + e4.value()) % P
+        assert e8.value() == (4 * Y4 % P + 4 * Y4 % P) % P
+        modular.sumRest(4 * Y4, 4 * Y4, P)
+        assert e8.value() == (4 * Y4 + 4 * Y4) % P
+        assert 4 * Y4 + 4 * Y4 == 8 * Y4
+        assert e8.value() == 8 * Y4 % P
+        assert sx.value() == (Sp - X3p) % P
+        assert mp.value() == Mp * sx.value() % P
+        assert mp.value() == Mp * ((Sp - X3p) % P) % P
+        mulRightRest(Mp, Sp - X3p, P)
+        assert mp.value() == (Mp * (Sp - X3p)) % P
+        assert y3.value() == (mp.value() - e8.value()) % P
+        assert y3.value() == (Mp * (Sp - X3p) % P - 8 * Y4 % P) % P
+        modular.subRest(Mp * (Sp - X3p), 8 * Y4, P)
+        assert y3.value() == (Mp * (Sp - X3p) - 8 * Y4) % P
+        Y3p = y3.value()
+        assert 0 <= X3p < P and 0 <= Y3p < P and 0 <= Z3p < P
+        assert fits(x3, c) and fits(y3, c) and fits(z3, c)
+        dblKeeps(P, c, s, Xp, Yp, Zp, X3p, Y3p, Z3p, Mp, Sp)
+        assert not unit(Z3p, P) or samePoint(P, sumOf(c, s, s), X3p, Y3p, Z3p)
+    return Triple(x3, y3, z3)
+
+fn plusPoint[E: Number](t: Triple[E], ax: E, ay: E, proof s: Point, proof c: Curve) -> Triple[E]:
+    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    require fits(ax, c) and fits(ay, c)
+    require not unit(t.z.value(), c.p) or samePoint(c.p, s, t.x.value(), t.y.value(), t.z.value())
+    ensure fits(result.x, c) and fits(result.y, c) and fits(result.z, c)
+    ensure not unit(result.z.value(), c.p) or samePoint(c.p, sumOf(c, s, At(ax.value(), ay.value())), result.x.value(), result.y.value(), result.z.value())
+    X = t.x.clone()
+    Y = t.y.clone()
+    Z = t.z.clone()
+    U = ax.clone()
+    V = ay.clone()
+    z2 = Z.squared()
+    z3pow = z2.times(Z)
+    u2 = U.times(z2)
+    s2 = V.times(z3pow)
+    h = u2.minus(X)
+    r = s2.minus(Y)
+    z3 = Z.times(h)
+    h2 = h.squared()
+    h3 = h2.times(h)
+    r2 = r.squared()
+    xh2 = X.times(h2)
+    twoXh2 = xh2.plus(xh2)
+    tmp = r2.minus(h3)
+    x3 = tmp.minus(twoXh2)
+    sx = xh2.minus(x3)
+    rp = r.times(sx)
+    yh3 = Y.times(h3)
+    y3 = rp.minus(yh3)
+    proof:
+        Xp = t.x.value()
+        Yp = t.y.value()
+        Zp = t.z.value()
+        Up = ax.value()
+        Vp = ay.value()
+        P = c.p
+        assert 0 <= Xp < P and 0 <= Yp < P and 0 <= Zp < P
+        assert 0 <= Up < P and 0 <= Vp < P
+        assert t.x.modulus() == P and t.y.modulus() == P and t.z.modulus() == P
+        assert ax.modulus() == P and ay.modulus() == P
+        sameMod(t.x, z2, c)
+        sameMod(t.x, z3pow, c)
+        sameMod(t.x, u2, c)
+        sameMod(t.x, s2, c)
+        sameMod(t.x, h, c)
+        sameMod(t.x, r, c)
+        sameMod(t.x, z3, c)
+        sameMod(t.x, h2, c)
+        sameMod(t.x, h3, c)
+        sameMod(t.x, r2, c)
+        sameMod(t.x, xh2, c)
+        sameMod(t.x, twoXh2, c)
+        sameMod(t.x, tmp, c)
+        sameMod(t.x, x3, c)
+        sameMod(t.x, sx, c)
+        sameMod(t.x, rp, c)
+        sameMod(t.x, yh3, c)
+        sameMod(t.x, y3, c)
+        assert z2.value() == Zp * Zp % P
+        assert z3pow.value() == z2.value() * Zp % P
+        assert z3pow.value() == (Zp * Zp % P * Zp) % P
+        mulLeftRest(Zp * Zp, Zp, P)
+        ZP = Zp * Zp * Zp % P
+        assert z3pow.value() == ZP
+        assert u2.value() == Up * z2.value() % P
+        assert u2.value() == Up * (Zp * Zp % P) % P
+        mulRightRest(Up, Zp * Zp, P)
+        assert u2.value() == Up * (Zp * Zp) % P
+        U2p = u2.value()
+        assert 0 <= U2p < P
+        assert s2.value() == Vp * z3pow.value() % P
+        sameProduct(s2.value(), Vp, z3pow.value(), Vp, ZP, P)
+        mulRightRest(Vp, Zp * Zp * Zp, P)
+        assert Vp * ZP % P == Vp * (Zp * Zp * Zp) % P
+        assert s2.value() == Vp * (Zp * Zp * Zp) % P
+        S2p = s2.value()
+        assert 0 <= S2p < P
+        assert h.value() == (U2p - Xp) % P
+        Hp = h.value()
+        assert 0 <= Hp < P
+        assert r.value() == (S2p - Yp) % P
+        Rp = r.value()
+        assert 0 <= Rp < P
+        assert z3.value() == Zp * Hp % P
+        Z3p = z3.value()
+        assert 0 <= Z3p < P
+        assert h2.value() == Hp * Hp % P
+        assert h3.value() == h2.value() * Hp % P
+        assert h3.value() == (Hp * Hp % P * Hp) % P
+        mulLeftRest(Hp * Hp, Hp, P)
+        assert h3.value() == Hp * Hp * Hp % P
+        assert r2.value() == Rp * Rp % P
+        assert xh2.value() == Xp * h2.value() % P
+        assert xh2.value() == Xp * (Hp * Hp % P) % P
+        mulRightRest(Xp, Hp * Hp, P)
+        assert xh2.value() == Xp * (Hp * Hp) % P
+        XH2p = xh2.value()
+        assert 0 <= XH2p < P
+        assert twoXh2.value() == (XH2p + XH2p) % P
+        assert twoXh2.value() == (Xp * (Hp * Hp) % P + Xp * (Hp * Hp) % P) % P
+        modular.sumRest(Xp * (Hp * Hp), Xp * (Hp * Hp), P)
+        assert twoXh2.value() == (2 * (Xp * (Hp * Hp))) % P
+        assert tmp.value() == (r2.value() - h3.value()) % P
+        assert tmp.value() == (Rp * Rp % P - Hp * Hp * Hp % P) % P
+        modular.subRest(Rp * Rp, Hp * Hp * Hp, P)
+        assert tmp.value() == (Rp * Rp - Hp * Hp * Hp) % P
+        assert x3.value() == (tmp.value() - twoXh2.value()) % P
+        assert x3.value() == ((Rp * Rp - Hp * Hp * Hp) % P - (2 * (Xp * (Hp * Hp))) % P) % P
+        modular.subRest(Rp * Rp - Hp * Hp * Hp, 2 * (Xp * (Hp * Hp)), P)
+        assert x3.value() == (Rp * Rp - Hp * Hp * Hp - 2 * (Xp * (Hp * Hp))) % P
+        X3p = x3.value()
+        assert 0 <= X3p < P
+        assert sx.value() == (XH2p - X3p) % P
+        Sx = (Xp * (Hp * Hp) % P - X3p) % P
+        assert sx.value() == Sx
+        assert rp.value() == Rp * sx.value() % P
+        sameProduct(rp.value(), Rp, sx.value(), Rp, Sx, P)
+        subLeftRest(Xp * (Hp * Hp), X3p, P)
+        assert Sx == (Xp * (Hp * Hp) - X3p) % P
+        assert sx.value() == (Xp * (Hp * Hp) - X3p) % P
+        sameProduct(rp.value(), Rp, sx.value(), Rp, (Xp * (Hp * Hp) - X3p) % P, P)
+        mulRightRest(Rp, Xp * (Hp * Hp) - X3p, P)
+        assert rp.value() == (Rp * (Xp * (Hp * Hp) - X3p)) % P
+        assert yh3.value() == Yp * h3.value() % P
+        sameProduct(yh3.value(), Yp, h3.value(), Yp, Hp * Hp * Hp % P, P)
+        mulRightRest(Yp, Hp * Hp * Hp, P)
+        assert yh3.value() == Yp * (Hp * Hp * Hp) % P
+        assert y3.value() == (rp.value() - yh3.value()) % P
+        assert y3.value() == (Rp * (Xp * (Hp * Hp) - X3p) % P - Yp * (Hp * Hp * Hp) % P) % P
+        modular.subRest(Rp * (Xp * (Hp * Hp) - X3p), Yp * (Hp * Hp * Hp), P)
+        assert y3.value() == (Rp * (Xp * (Hp * Hp) - X3p) - Yp * (Hp * Hp * Hp)) % P
+        Y3p = y3.value()
+        assert 0 <= Y3p < P
+        assert fits(x3, c) and fits(y3, c) and fits(z3, c)
+        addKeeps(P, c, s, Up, Vp, Xp, Yp, Zp, U2p, S2p, Hp, Rp, Z3p, X3p, Y3p)
+        assert not unit(Z3p, P) or samePoint(P, sumOf(c, s, At(Up, Vp)), X3p, Y3p, Z3p)
+    return Triple(x3, y3, z3)
+
+proof oneUnit(p: int):
+    require p > 1
+    ensure unit(1, p)
+    modular.smallRest(1, p)
+    assert 1 * 1 % p == 1
+    modular.onlyInverse(1, 1, p)
+    assert modular.inverse(1, p) == 1
+    assert modular.inverse(1, p) != 0
+
+proof sameProduct(r: int, a: int, b: int, x: int, y: int, p: int):
+    require r == a * b % p and a == x and b == y
+    ensure r == x * y % p
+    pass

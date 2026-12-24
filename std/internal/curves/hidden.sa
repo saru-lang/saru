@@ -1,0 +1,103 @@
+# A point at x / z and y / z, or nowhere if z is 0.
+type Ratio[E: Number](x: E, y: E, z: E)
+
+impl hidden[E: Number](k: Bytes, x: E, y: E, b: E) -> Option[Spot[E]]:
+    one = x.unit()
+    zero = one.minus(one)
+    point = Ratio(x.clone(), y.clone(), one.clone())
+    mut all16 = [Ratio(zero.clone(), one.clone(), zero.clone())]
+    for i in range(15):
+        invariant len(all16) == i + 1
+        all16.push(joined(all16[i], point, b))
+    mut sum = Ratio(zero.clone(), one.clone(), zero.clone())
+    for i in range(len(k)):
+        byte = k[i]
+        for half in range(2):
+            for j in range(4):
+                sum = doubled(sum, b)
+            sum = joined(sum, picked(all16, byte >> 4 if half == 0 else byte & 15), b)
+    # What is counted is nowhere only for a k that no caller uses.
+    if sum.z.isZero():
+        return None
+    i = sum.z.inverse()
+    return Some(Spot(sum.x.times(i), sum.y.times(i)))
+
+# The point with number d, for which it reads all of them.
+fn picked[E: Number](points: List[Ratio[E]], d: int) -> Ratio[E]:
+    require len(points) == 16 and 0 <= d < 16
+    mut out = points[0].clone()
+    for j in range(16):
+        invariant len(points) == 16
+        same = isSame(j, d)
+        out = Ratio(
+            points[j].x.chosen(out.x, same),
+            points[j].y.chosen(out.y, same),
+            points[j].z.chosen(out.z, same)
+        )
+    return out
+
+# 1 if a and b are the same and 0 if not, without a branch.
+fn isSame(a: int, b: int) -> int:
+    require 0 <= a < 16 and 0 <= b < 16
+    ensure 0 <= result <= 1
+    d = a - b
+    square = d * d
+    proof:
+        if a >= b:
+            upTo225(a - b)
+        else:
+            upTo225(b - a)
+            assert d * d == (b - a) * (b - a)
+    return 1 - (square + 255 >> 8)
+
+proof upTo225(d: int):
+    require 0 <= d < 16
+    ensure 0 <= d * d <= 225
+    assert (15 - d) * d >= 0
+
+# The sum of any two points, after Renes, Costello and Batina, "Complete
+# addition formulas for prime order elliptic curves", algorithm 4.
+fn joined[E: Number](p: Ratio[E], q: Ratio[E], b: E) -> Ratio[E]:
+    xx = p.x.times(q.x)
+    yy = p.y.times(q.y)
+    zz = p.z.times(q.z)
+    xy = p.x.plus(p.y).times(q.x.plus(q.y)).minus(xx.plus(yy))
+    yz = p.y.plus(p.z).times(q.y.plus(q.z)).minus(yy.plus(zz))
+    xz = p.x.plus(p.z).times(q.x.plus(q.z)).minus(xx.plus(zz))
+    s = threefold(xz.minus(b.times(zz)))
+    low = yy.minus(s)
+    high = yy.plus(s)
+    zz3 = threefold(zz)
+    t = threefold(b.times(xz).minus(zz3).minus(xx))
+    u = threefold(xx).minus(zz3)
+    return Ratio(
+        xy.times(high).minus(yz.times(t)),
+        high.times(low).plus(u.times(t)),
+        yz.times(low).plus(xy.times(u))
+    )
+
+# A point and itself, after algorithm 6 of the same.
+fn doubled[E: Number](p: Ratio[E], b: E) -> Ratio[E]:
+    xx = p.x.squared()
+    yy = p.y.squared()
+    zz = p.z.squared()
+    xy = twofold(p.x.times(p.y))
+    xz = twofold(p.x.times(p.z))
+    yz = twofold(p.y.times(p.z))
+    s = threefold(b.times(zz).minus(xz))
+    low = yy.minus(s)
+    high = yy.plus(s)
+    zz3 = threefold(zz)
+    t = threefold(b.times(xz).minus(zz3).minus(xx))
+    u = threefold(xx).minus(zz3)
+    return Ratio(
+        low.times(xy).minus(yz.times(t)),
+        low.times(high).plus(u.times(t)),
+        twofold(twofold(yz.times(yy)))
+    )
+
+fn twofold[E: Number](x: E) -> E:
+    return x.plus(x)
+
+fn threefold[E: Number](x: E) -> E:
+    return x.plus(x).plus(x)
