@@ -14,6 +14,12 @@ type typeEntry struct {
 	params  []typeParam
 	logic   *typeDecl
 	machine *typeDecl
+	// nameless says that this is the record of a nameless function. Its first
+	// type parameters are those that it takes, and then the one that it gives.
+	// means is, for code that runs, the one that specifications have.
+	nameless bool
+	takes    int
+	means    *typeEntry
 }
 
 // made says which declaration and arguments an instance of a type came from.
@@ -70,7 +76,8 @@ func (c *checker) entry(t *core.Type) *typeEntry {
 func (m *module) std() bool { return m.pkg == nil || m.pkg.Std }
 
 func (m *module) full(name string) string {
-	if of, _, _ := strings.Cut(name, "."); m.path == "" || builtinTypes[of] != nil {
+	of, _, _ := strings.Cut(name, ".")
+	if m.path == "" || builtinTypes[of] != nil || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
 		return name
 	}
 	return m.prefix + "." + name
@@ -104,7 +111,7 @@ func (c *checker) shown(m *module, name string) {
 // an interface of that type.
 func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
 	e := c.entry(t)
-	if e == nil || t.Kind != core.Named || c.prog.Type(t.Name).Opaque {
+	if e == nil || e.nameless || t.Kind != core.Named || c.prog.Type(t.Name).Opaque {
 		return
 	}
 	asked := false
@@ -119,6 +126,15 @@ func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
 	if c.here = pos; !asked {
 		c.shown(d.mod, d.Name+"."+method)
 	}
+}
+
+// full gives the full name that a call has.
+func (c *checker) full(e *core.Expr) string {
+	if e.Index == spelled {
+		return e.Name
+	}
+	c.here = e.Pos
+	return c.absolute(e.Name)
 }
 
 // promise refuses, in the file with the promises, a name of another file.
@@ -321,7 +337,7 @@ func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args [
 			d.Always = append(d.Always, c.ghost(duplicate(x), boolean))
 		}
 		if e.machine.Model != nil {
-			d.Model = c.ghost(duplicate(e.machine.Model), nil)
+			d.Model = c.ghost(c.model(made{e, args}, d.Pos), nil)
 		}
 	})
 }
@@ -337,6 +353,14 @@ func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Va
 		out[i] = core.Variant{Name: d.mod.full(v.Name)}
 		for _, f := range v.Fields {
 			f.Type = c.resolve(d.Pos, f.Type, machine)
+			if e := c.types[d.Name]; machine && e != nil && e.nameless {
+				// It holds no values of its own, but looks at those of others.
+				if f.Type.Kind == core.Named {
+					f.Mode = core.Ref
+				} else if f.Type.Kind == core.Vec {
+					f.Type = &core.Type{Kind: core.Slice, Elem: f.Type.Elem}
+				}
+			}
 			out[i].Fields = append(out[i].Fields, f)
 		}
 	}
@@ -368,6 +392,14 @@ func (c *checker) provides(t *core.Type) bool {
 // bounds requires each argument to implement the interface its parameter asks for.
 func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at context) {
 	for i, p := range params {
+		if p.sig != nil {
+			in := context{at.mod, bindings(params[:i], args[:i])}
+			s, want := c.function(args[i]), c.means(p.sig, in, true)
+			if s == nil || !s.serves(want) {
+				core.Fail(pos, "type", "expected %s, found %s", want, args[i])
+			}
+			continue
+		}
 		if p.bound == nil {
 			continue
 		}
@@ -415,6 +447,10 @@ func (c *checker) interfaceOf(n *token) *interfaceDecl {
 func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 	out := make([]*core.Type, len(params))
 	for i, p := range params {
+		if p.sig != nil {
+			out[i] = c.anyFunction(p, context{at.mod, bindings(params[:i], out[:i])})
+			continue
+		}
 		name := p.name
 		var bound *interfaceDecl
 		if p.bound != nil {
@@ -501,6 +537,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			if !open() || i >= len(args) {
 				break
 			}
+			if args[i].Kind == core.Lambda {
+				continue
+			}
 			if (args[i].Kind == core.Num || args[i].Kind == core.Text) == literals {
 				c.unify(at, p.Type, guess(i), solved)
 			}
@@ -509,6 +548,7 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			c.unify(at, result, want, solved)
 		}
 	}
+	c.functions(e, d, ps, args, solved, machine)
 	out := make([]*core.Type, len(d.params))
 	for i, p := range d.params {
 		if out[i] = solved[p.name]; out[i] == nil {
@@ -520,7 +560,13 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 
 // guess gives the type an argument would have, or nil when it depends on what
 // is wanted. It leaves no trace.
-func (c *checker) guess(e *core.Expr, machine bool) (t *core.Type) {
+func (c *checker) guess(e *core.Expr, machine bool) *core.Type {
+	t, _ := c.attempt(duplicate(e), machine)
+	return t
+}
+
+// shadow runs something that leaves no trace but the work it finds.
+func (c *checker) shadow(run func()) {
 	save := *c
 	c.live = maps.Clone(c.live)
 	c.scope = maps.Clone(c.scope)
@@ -529,7 +575,6 @@ func (c *checker) guess(e *core.Expr, machine bool) (t *core.Type) {
 	if c.fnc != nil {
 		locals = maps.Clone(c.fnc.Locals)
 	}
-	var bad *core.Diagnostic
 	defer func() {
 		work := c.queue
 		*c = save
@@ -537,12 +582,17 @@ func (c *checker) guess(e *core.Expr, machine bool) (t *core.Type) {
 		if c.fnc != nil {
 			c.fnc.Locals = locals
 		}
-		if bad != nil {
-			t = nil
-		}
 	}()
+	run()
+}
+
+func (c *checker) attempt(x *core.Expr, machine bool) (t *core.Type, bad *core.Diagnostic) {
 	defer core.Catch(&bad)
-	x := duplicate(e)
+	c.shadow(func() { t = c.typeOf(x, machine) })
+	return t, nil
+}
+
+func (c *checker) typeOf(x *core.Expr, machine bool) *core.Type {
 	if !machine {
 		return c.raw(x).Type
 	}

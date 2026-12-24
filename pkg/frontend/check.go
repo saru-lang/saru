@@ -58,6 +58,7 @@ type checker struct {
 	calls      map[string][]string
 	promised   map[string][]string
 	gathers    map[string]string
+	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
 	over    map[string]string
 	depth   int
@@ -69,7 +70,9 @@ type checker struct {
 	// here is the last place at which a name was looked up.
 	here core.Pos
 	// owner is the type whose methods may see its private fields.
-	owner  string
+	owner string
+	// inner takes note that the code at hand sees private fields.
+	inner  *bool
 	scope  map[string]*binding
 	taken  map[string]int
 	called []string
@@ -138,7 +141,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !c.general(args), Asked: t.lazy}
+	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
 	if t.lazy && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
@@ -162,7 +165,14 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		c.later(func() {
 			f.Requires, f.Ensures = duplicates(t.Requires), duplicates(t.Ensures)
 			f.Decreases, f.Body = duplicates(t.Decreases), repeated(t.Body)
-			c.body(f)
+			if t.nameless && c.prog.Owns(f.Result) {
+				f.Body[0].Expr = own(f.Body[0].Expr, f.Result)
+			}
+			owner := f.Self
+			if t.nameless {
+				owner = t.owner
+			}
+			c.body(f, owner)
 			if f.Self != "" {
 				c.adopt(f, t)
 			}
@@ -267,6 +277,11 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 		}
 	}
 	c.unify(sp, of.Result.Type, c.stands(out), solved)
+	for _, q := range of.params {
+		if s := c.function(solved[q.name]); q.sig != nil && s != nil {
+			c.alike(sp, q.sig, s, solved)
+		}
+	}
 	var args []*core.Type
 	for _, q := range of.params {
 		if solved[q.name] == nil {
@@ -326,7 +341,7 @@ func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 	c.in(context{m.of.machine.mod, bindings(m.of.params, m.args)}, func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
 		c.owner = m.of.name
-		d.Model = c.ghost(duplicate(m.of.machine.Model), nil)
+		d.Model = c.ghost(c.model(m, d.Pos), nil)
 	})
 	work := c.queue
 	*c = save
@@ -395,7 +410,9 @@ func (c *checker) promisedFn(self *core.Type, name string) *core.Fn {
 			continue
 		}
 		f := &core.Fn{Pos: p.Pos, Name: full, Proof: p.Proof, Extern: true, From: p.From}
-		c.in(context{of.mod, map[string]*core.Type{selfType: self}}, func() {
+		q := p.decl
+		q.self = self
+		c.in(q.context(nil), func() {
 			c.signature(f, p)
 			c.later(func() { c.contract(f, p) })
 		})
@@ -439,9 +456,9 @@ func (c *checker) clauses(f *core.Fn) {
 	c.result = nil
 }
 
-func (c *checker) body(f *core.Fn) {
+func (c *checker) body(f *core.Fn, owner string) {
 	c.begin(f.Params, f.Pos)
-	c.fnc, c.proof, c.owner = f, f.Proof, f.Self
+	c.fnc, c.proof, c.owner = f, f.Proof, owner
 	f.Locals = map[string]core.Param{}
 	c.clauses(f)
 	for _, p := range f.Params {
@@ -1069,8 +1086,7 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 	if e.Kind != core.Call || e.Index == resolved {
 		return false
 	}
-	c.here = e.Pos
-	full := c.absolute(e.Name)
+	full := c.full(e)
 	v, ok := c.variants[full]
 	if s, has := c.variants[full+stored]; has && machine {
 		v, ok, full = s, true, full+stored
@@ -1116,6 +1132,9 @@ func (c *checker) targs(e *core.Expr, machine bool) []*core.Type {
 
 // visible keeps private fields to the methods of their type.
 func (c *checker) visible(e *core.Expr, of *typeEntry, f core.Param) {
+	if f.Private && c.owner == of.name && c.inner != nil {
+		*c.inner = true
+	}
 	if f.Private && c.owner != of.name {
 		core.Fail(e.Pos, "private", "%s of %s is private", f.Name, of.name)
 	}

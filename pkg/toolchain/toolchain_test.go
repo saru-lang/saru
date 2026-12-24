@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ import (
 	"github.com/saltbo/attest/std"
 )
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -894,6 +895,89 @@ fn lines(rows: List[List[int]]) -> int:
 	}
 }
 
+// What is given for a parameter that is a function.
+func TestFunctionsAsParameters(t *testing.T) {
+	const head = "use std.slices\ntype Person(name: Bytes, age: int)\n"
+	for _, c := range []struct{ name, spec, impl, code, says string }{
+		{"a function", `fn ages(ps: List[Person]) -> List[int]:
+    return slices.map(ps, fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
+    return slices.map(ps, fn(q) = q.age)`, "", ""},
+		{"another function", `fn ages(ps: List[Person]) -> List[int]:
+    return slices.map(ps, fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
+    return slices.map(ps, fn(p) = len(p.name))`, "unproved", "the result equals spec ages"},
+		{"another value", `fn above(xs: List[int], least: int, other: int) -> List[int]:
+    return slices.filter(xs, fn(x) = x > least)`, `impl above(xs: List[int], least: int, other: int) -> List[int]:
+    return slices.filter(xs, fn(x) = x > other)`, "unproved", "the result equals spec above"},
+		{"a result that does not fit", `fn next(xs: List[int]) -> r: List[int]:
+    ensure len(r) == len(xs)`, `impl next(xs: List[int]) -> List[int]:
+    return slices.map(xs, fn(x) = x + 1)`, "unproved", "int"},
+		{"a place out of range", `fn picked(xs: List[int], ks: List[int]) -> r: List[int]:
+    ensure len(r) == len(ks)`, `impl picked(xs: List[int], ks: List[int]) -> List[int]:
+    return slices.map(ks, fn(k) = xs[k])`, "unproved", "range"},
+		{"a function of the other files", `fn ages(ps: List[Person]) -> List[int]:
+    return slices.map(ps, age)`, `fn age(p: Person) -> int:
+    return p.age`, "weakened-spec", "a promise cannot use age"},
+		{"a function that uses one of the other files", `fn ages(ps: List[Person]) -> List[int]:
+    return slices.map(ps, fn(p) = age(p))`, `fn age(p: Person) -> int:
+    return p.age
+fn before(ps: List[Person]) -> List[int]:
+    return slices.map(ps, fn(p) = age(p))`, "weakened-spec", "a promise cannot use age"},
+		{"what is changed by the same call", `fn sorted(xs: List[int]) -> r: List[int]:
+    ensure len(r) >= 0`, `impl sorted(xs: List[int]) -> List[int]:
+    mut ys = xs.own()
+    slices.sortBy(mut ys, fn(x) = 0 if len(ys) == 0 else ys[0])
+    return ys`, "aliasing", "ys is read and changed by one call"},
+		{"a record that is changed by the same call", `fn sorted(xs: List[int]) -> r: List[int]:
+    ensure len(r) >= 0`, `type Box(ks: List[int], one: Person)
+fn same(b: Box, x: int) -> bool:
+    return len(b.ks) == x
+impl sorted(xs: List[int]) -> List[int]:
+    mut b = Box(xs.own(), Person([], 1))
+    slices.sortBy(mut b.ks, fn(x) = same(b, x))
+    return b.ks.own()`, "aliasing", "b is read and changed by one call"},
+		{"a part of what a function holds", `fn names(ps: List[Person], one: Person) -> r: List[Bytes]:
+    ensure len(r) == len(ps) and all(x == one.name for x in r)`, `impl names(ps: List[Person], one: Person) -> List[Bytes]:
+    return slices.map(ps, fn(p) = one.name)`, "", ""},
+		{"a function to keep", `fn f(x: int) -> int:
+    g = fn(y) = y
+    return x`, "", "type", "no value to keep"},
+		{"a function in a type", `type F(f: fn(int) -> int)`, "", "syntax", "a function can be a parameter"},
+		{"two functions compared", `fn f(g: fn(int) -> int, h: fn(int) -> int) -> bool:
+    return g == h`, "", "type", "functions cannot be compared"},
+		{"a function compared with itself", `fn f(g: fn(int) -> int) -> bool:
+    return g == g`, "", "type", "functions cannot be compared"},
+		{"too many parameters", `fn f(xs: List[int]) -> List[int]:
+    return slices.map(xs, fn(x, y) = x)`, "", "type", "takes 2 parameters, and 1 are wanted"},
+		{"too many arguments", `fn f(x: int, g: fn(int) -> int) -> int:
+    return g(x, x)`, "", "type", "g takes 1 arguments, found 2"},
+		{"a circle", `type Tree(kids: List[Tree])
+fn deep(t: Tree) -> List[int]:
+    return slices.map(t.kids, fn(k) = len(deep(k)))`, "", "termination", ""},
+		{"a private field", `type Safe(private code: int):
+    fn new(x: int) -> Safe:
+        return Safe(x)
+fn codes(xs: List[Safe]) -> List[int]:
+    return slices.map(xs, fn(x) = x.code)`, "", "private", "code of Safe is private"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{"spec.pavo": head + c.spec + "\n"}
+			if c.impl != "" {
+				files["a.pavo"] = "use std.slices\n" + c.impl + "\n"
+			}
+			ds := check(t, files).Diagnostics
+			if c.code == "" {
+				for _, d := range ds {
+					t.Error(d)
+				}
+				return
+			}
+			if len(ds) == 0 || ds[0].Code != c.code || !strings.Contains(ds[0].Message, c.says) {
+				t.Errorf("got %v, not %s: %s", ds, c.code, c.says)
+			}
+		})
+	}
+}
+
 func TestBadDefIsRejected(t *testing.T) {
 	for name, spec := range map[string]string{
 		"endless": `fn bad(n: int) -> int:
@@ -1109,7 +1193,7 @@ func TestMutants(t *testing.T) {
 		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return -1", "return 0"},
 		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
 	}
-	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url") {
+	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			files := load(t, dir)
@@ -1293,7 +1377,7 @@ impl kept(n: int, step: int) -> List[int]:
 			t.Fatal(d)
 		}
 		for _, f := range prog.Fns {
-			if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
+			if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) || !numbers(f) {
 				continue
 			}
 			if f.Name == "floats" {
@@ -1304,11 +1388,20 @@ impl kept(n: int, step: int) -> List[int]:
 			code, err := executable(prog, f, true, Host())
 			if errors.Is(err, nil) {
 				compare(t, r, prog, f, code)
-			} else if f.Name != "find" && f.Name != "shape.area" { // these take records
+			} else if f.Name != "find" { // what it requires is no check at run time
 				t.Error(err)
 			}
 		}
 	}
+}
+
+// numbers says that f takes and gives numbers and lists of them only, so that
+// it can run as a program.
+func numbers(f *core.Fn) bool {
+	plain := func(t *core.Type) bool {
+		return t.IsInt() || t.Kind == core.Bool || t.IsSeq() && t.Elem.Logic().Kind == core.Int && t.Elem.Kind != core.U8
+	}
+	return plain(f.Result) && !slices.ContainsFunc(f.Params, func(p core.Param) bool { return !plain(p.Type) })
 }
 
 func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []byte) {

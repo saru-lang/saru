@@ -48,6 +48,8 @@ func (c *checker) within(name string, t *core.Type, run func(id string)) {
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	c.named(e)
+	c.applied(e)
+	c.holds(e, want)
 	if e.Kind == core.Method {
 		c.ghostMethod(e)
 	}
@@ -142,6 +144,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
 		sub(0, nil)
+		c.comparable(e)
 		sub(1, e.Args[0].Type)
 		e.Type = boolean
 	case core.And, core.Or:
@@ -242,6 +245,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		if t := e.Args[0].Type; t.Kind == core.Named && c.made[t.Name].of != nil {
 			if of := c.made[t.Name].of; c.owner != of.name || !slices.ContainsFunc(c.prog.Type(t.Name).Logic[0].Fields, func(f core.Param) bool { return f.Name == e.Name }) {
 				e.Args[0] = c.abstract(e.Args[0])
+			} else if c.inner != nil {
+				*c.inner = true
 			}
 		}
 		c.field(e, false)
@@ -369,8 +374,7 @@ func (c *checker) proves(e *core.Expr, f *core.Fn) {
 
 // defined finds the def that a call names and settles its type arguments.
 func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
-	c.here = e.Pos
-	full := c.absolute(e.Name)
+	full := c.full(e)
 	t := c.defs[full]
 	if t == nil {
 		switch {
@@ -391,6 +395,10 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		return
 	}
 	t := c.raw(duplicate(e.Args[0])).Type
+	if x := c.said(e, t); x != nil {
+		*e = *x
+		return
+	}
 	if m := c.made[t.Name].of; t.Kind == core.Named && m != nil && c.defs[m.name+"."+e.Name] == nil {
 		t = c.stands(t)
 	}
@@ -417,12 +425,19 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	e.Kind, e.Name = core.Call, name
 	// The name is full already, so it is looked up outside every module.
 	d := c.defs[name]
+	if m := c.made[t.Name]; t.Kind == core.Named && m.of.nameless {
+		e.Name, e.Index = c.def(d, m.args).Name, resolved
+		return
+	}
 	e.Name = c.def(d, c.solve(e, d.decl, c.targs(e, false), d.Params, e.Args, d.Result, nil, false)).Name
 	e.Index = resolved
 }
 
 // resolved marks a call whose name already is that of an instance.
 const resolved = -1
+
+// spelled marks a call whose name is full already.
+const spelled = -2
 
 // with makes a record like another one, except for the fields given.
 func (c *checker) with(e *core.Expr, want *core.Type) *core.Expr {

@@ -82,7 +82,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, over: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, lambdas: map[string]*typeEntry{}, over: map[string]string{},
 		source: map[string]any{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -362,6 +362,15 @@ func (c *checker) params(d decl, ps []core.Param, machine bool) []core.Param {
 	out := make([]core.Param, len(ps))
 	for i, p := range ps {
 		p.Type = c.resolve(d.pos, p.Type, machine && !p.Ghost)
+		out[i] = p
+	}
+	return c.settle(d.pos, out)
+}
+
+// settle says how parameters are given whose types are known.
+func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
+	out := make([]core.Param, len(ps))
+	for i, p := range ps {
 		switch k := p.Type.Kind; {
 		case p.Ghost:
 		case p.Mode == unsettled && k == core.Vec:
@@ -374,7 +383,7 @@ func (c *checker) params(d decl, ps []core.Param, machine bool) []core.Param {
 		}
 		for _, q := range ps[:i] {
 			if q.Name == p.Name {
-				core.Fail(d.pos, "duplicate", "parameter %s is declared twice", p.Name)
+				core.Fail(pos, "duplicate", "parameter %s is declared twice", p.Name)
 			}
 		}
 		out[i] = p
@@ -387,7 +396,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	if d := c.prog.Def(name); d != nil {
 		return d
 	}
-	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !c.general(args), Asked: t.lazy}
+	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
 	if t.lazy && d.Instance {
 		c.def(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
@@ -396,7 +405,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 		c.bounds(t.Pos, t.params, args, c.at)
 		d.Params = c.params(t.decl, t.Params, false)
 		d.Result = c.resolve(t.Pos, t.Result, false)
-		if !d.Ghost {
+		if !d.Ghost && !d.Instance && !t.nameless {
 			for _, p := range append(d.Params[:len(d.Params):len(d.Params)], core.Param{Type: d.Result}) {
 				c.specOnly(t.Pos, p.Type)
 			}
@@ -406,15 +415,18 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 			c.begin(d.Params, d.Pos)
 			c.owner, _, _ = strings.Cut(t.Name, ".")
 			c.owner = t.mod.full(c.owner)
+			if t.nameless {
+				c.owner = t.owner
+			}
 			d.Decreases = duplicates(t.Decreases)
 			c.measure(d.Decreases)
-			c.judged = !d.Ghost
+			c.judged = !d.Ghost && !t.nameless
 			if t.Body != nil {
 				d.Body = c.ghost(duplicate(t.Body), d.Result)
 			}
 			c.calls[d.Name] = c.called
 			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
-			c.judged = !d.Ghost
+			c.judged = !d.Ghost && !t.nameless
 			for _, e := range t.Checks {
 				d.Checks = append(d.Checks, c.ghost(duplicate(e), boolean))
 			}
@@ -439,8 +451,10 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 		c.bounds(t.Pos, t.params, args, c.at)
 		s.Params = c.params(t.decl, t.Params, false)
 		s.Result = core.Param{Name: t.Result.Name, Type: c.resolve(t.Pos, t.Result.Type, false)}
-		for _, p := range append(s.Params[:len(s.Params):len(s.Params)], s.Result) {
-			c.specOnly(t.Pos, p.Type)
+		if !s.Instance { // the types that others give it are not its own
+			for _, p := range append(s.Params[:len(s.Params):len(s.Params)], s.Result) {
+				c.specOnly(t.Pos, p.Type)
+			}
 		}
 		c.later(func() {
 			c.begin(s.Params, s.Pos)
@@ -475,7 +489,7 @@ func (c *checker) about(s *core.Spec, t *specDecl, args []*core.Type) {
 		core.Fail(t.about.pos, "unknown-name", "a law can be for a fn that says what it gives, and %s is none", t.about.text)
 	}
 	if !slices.EqualFunc(d.params, t.params, func(p, q typeParam) bool {
-		return p.name == q.name && (p.bound == nil) == (q.bound == nil) && (p.bound == nil || c.interfaceOf(q.bound) == c.boundOf(d, p))
+		return p.name == q.name && (p.sig == nil) == (q.sig == nil) && (p.sig == nil || p.sig.String() == q.sig.String()) && (p.bound == nil) == (q.bound == nil) && (p.bound == nil || c.interfaceOf(q.bound) == c.boundOf(d, p))
 	}) {
 		core.Fail(t.about.pos, "signature", "a law for %s has the type parameters of %s", t.about.text, t.about.text)
 	}

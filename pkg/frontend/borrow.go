@@ -223,6 +223,9 @@ func (t *tracker) held(e *core.Expr) sources {
 	case core.Make, core.ListOf:
 		var out sources
 		for _, a := range e.Args {
+			if a.Kind == core.Borrow { // a nameless function holds it
+				out = out.add(t.storage(a.Args[0])).add(t.held(a.Args[0]))
+			}
 			out = out.add(t.held(a))
 		}
 		return out
@@ -352,10 +355,55 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 		}
 	}
 	for i, p := range f.Params {
-		if p.Mode == core.MutRef {
-			t.gain(e.Args[i].Args[0], all)
+		if p.Mode != core.MutRef {
+			continue
+		}
+		place, got := e.Args[i].Args[0], all
+		if into, sure := t.unknown(place.Type); !sure {
+			got = nil
+			for k, a := range e.Args {
+				from, _ := t.unknown(a.Type)
+				if slices.ContainsFunc(from, func(n string) bool { return slices.Contains(into, n) }) {
+					got = got.add(reads[k])
+				}
+			}
+		}
+		t.gain(place, got)
+	}
+}
+
+// unknown lists the types in a type of which nothing is known, and says whether
+// a view is certain to be in it. If none is, all that it may come to hold are
+// values of those types, which can only come from what speaks of them as well.
+func (t *tracker) unknown(of *core.Type) (names []string, sure bool) {
+	seen := map[string]bool{}
+	var visit func(ty *core.Type)
+	visit = func(ty *core.Type) {
+		if ty == nil || seen[ty.String()] {
+			return
+		}
+		seen[ty.String()] = true
+		sure = sure || ty.Kind == core.Slice && ty != of
+		visit(ty.Elem)
+		if ty.Kind != core.Named {
+			return
+		}
+		d := t.prog.Type(ty.Name)
+		if d.Opaque {
+			names = append(names, d.Name)
+		}
+		for _, x := range d.Speaks {
+			visit(x)
+		}
+		for _, v := range d.Machine {
+			for _, f := range v.Fields {
+				sure = sure || f.Mode == core.Ref
+				visit(f.Type)
+			}
 		}
 	}
+	visit(of)
+	return names, sure
 }
 
 // block says whether the end of b can be reached. It clears inner for the

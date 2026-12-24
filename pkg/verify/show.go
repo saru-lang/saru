@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/saltbo/attest/pkg/core"
 	"github.com/saltbo/attest/pkg/kernel"
 )
 
@@ -35,7 +36,13 @@ func show(e *kernel.Env, t *kernel.Term) string {
 	case kernel.OpIte:
 		return "(" + s(1) + " if " + s(0) + " else " + s(2) + ")"
 	case kernel.OpApp:
-		return t.Name + "(" + join(t.Args, ", ") + ")"
+		name, args := untyped(t.Name), t.Args
+		if f, ok := strings.CutSuffix(name, ".call"); ok && strings.HasPrefix(name, "fn") {
+			name, args = "("+f+")", args[1:]
+		}
+		return name + "(" + join(args, ", ") + ")"
+	case kernel.OpVar:
+		return core.Plain(untyped(t.Name))
 	case kernel.OpLe:
 		if a, ok := less(t.Args[0]); ok {
 			return show(e, a) + " < " + s(1)
@@ -78,7 +85,7 @@ func show(e *kernel.Env, t *kernel.Term) string {
 	case kernel.OpRank:
 		return "size(" + s(0) + ")"
 	case kernel.OpCon:
-		name := e.Data[t.Sort].Variants[t.Variant].Name
+		name := core.Plain(e.Data[t.Sort].Variants[t.Variant].Name)
 		if len(t.Args) == 0 {
 			return name
 		}
@@ -89,6 +96,29 @@ func show(e *kernel.Env, t *kernel.Term) string {
 		return list(e, t)
 	}
 	return t.String()
+}
+
+// untyped leaves out the type arguments at the end of a name.
+func untyped(name string) string {
+	at := strings.LastIndexByte(name, '@')
+	if at < 0 {
+		at = len(name)
+	}
+	if strings.HasPrefix(name, "[") || !strings.HasSuffix(name[:at], "]") {
+		return core.Plain(name)
+	}
+	depth := 0
+	for i := at - 1; i > 0; i-- {
+		switch name[i] {
+		case ']':
+			depth++
+		case '[':
+			if depth--; depth == 0 {
+				return core.Plain(name[:i] + name[at:])
+			}
+		}
+	}
+	return core.Plain(name)
 }
 
 // less finds the a in a + 1.

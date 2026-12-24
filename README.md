@@ -163,7 +163,7 @@ The prover in `pkg/prover` and the proofs it stores are not trusted: the kernel 
 - A service runs on one thread, has no TLS, and its log only grows.
 - `parallel` runs independent calls and waits for them. There are no threads that talk to each other.
 - Nothing is proved about the rounding of floats: a proof can say that code takes the same steps as the promise, not how close the answer is. Programs cannot read or print them, and there is no `f32`, sine or logarithm.
-- Functions are not values, and a list holds values of one type.
+- A function can be given as an argument and kept nowhere, and a list holds values of one type.
 - There are no signed types smaller than 64 bits.
 - ARM64 is the only processor.
 - The compiler does not know who wrote a promise or whether anyone read it. A rule on `spec.pavo` in the repository, such as a line in `CODEOWNERS`, can require a review of every change to one.

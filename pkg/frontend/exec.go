@@ -85,10 +85,12 @@ func (c *checker) field(e *core.Expr, stored bool) {
 func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	top := c.top
 	c.top = false
-	if e.Type != nil {
-		return c.fit(e, want) // it was checked already
+	if e.Type != nil { // it was checked already
+		return c.fit(peeked(e, want), want)
 	}
 	c.named(e)
+	c.applied(e)
+	c.holds(e, want)
 	if e.Kind == core.Method {
 		c.execMethod(e)
 	}
@@ -118,8 +120,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 	case core.Var, core.Field, core.Index:
 		e = c.place(e)
-		if want != nil && want.Kind == core.Slice && e.Type.Kind == core.Vec {
-			return c.fit(&core.Expr{Kind: core.Borrow, Pos: e.Pos, Type: &core.Type{Kind: core.Slice, Elem: e.Type.Elem}, Args: []*core.Expr{e}}, want)
+		if v := peeked(e, want); v != e {
+			return c.fit(v, want)
 		}
 		if c.prog.Owns(e.Type) {
 			if e.Kind != core.Var {
@@ -198,6 +200,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			// Comparing with [] is a question about the length.
 			e.Args = []*core.Expr{{Kind: core.Len, Pos: e.Pos, Type: word64, Args: e.Args[:1]}, {Kind: core.Num, Pos: e.Pos, Type: word64, Num: new(big.Int)}}
 		default:
+			c.comparable(e)
 			e.Args[1] = c.look(e.Args[1])
 			if !core.Same(t.Logic(), e.Args[1].Type.Logic()) {
 				core.Fail(e.Pos, "type", "cannot compare %s with %s", t, e.Args[1].Type)
@@ -244,6 +247,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		fields := c.prog.Type(e.Type.Name).Machine[e.Variant].Fields
 		arity(e, len(fields))
 		for i, f := range fields {
+			if f.Mode == core.Ref {
+				e.Args[i] = c.lend(e.Args[i], f.Type)
+				continue
+			}
 			e.Args[i] = c.value(e.Args[i], f.Type)
 		}
 	case core.ListOf:
@@ -276,6 +283,14 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		core.Fail(e.Pos, "ghost", "this expression belongs in promises and proofs, not in code that runs")
 	}
 	return c.fit(e, want)
+}
+
+// peeked gives a view of a list that is in some place, if one is wanted.
+func peeked(e *core.Expr, want *core.Type) *core.Expr {
+	if k := e.Kind; k != core.Var && k != core.Field && k != core.Index || want == nil || want.Kind != core.Slice || e.Type.Kind != core.Vec {
+		return e
+	}
+	return &core.Expr{Kind: core.Borrow, Pos: e.Pos, Type: &core.Type{Kind: core.Slice, Elem: e.Type.Elem}, Args: []*core.Expr{e}}
 }
 
 // fit requires a value to have the wanted type, or to be a number that can be

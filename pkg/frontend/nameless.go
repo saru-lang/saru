@@ -1,0 +1,737 @@
+package frontend
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/saltbo/attest/pkg/core"
+)
+
+// A parameter that is a function gives its declaration one more type parameter,
+// which no program text can name. A function given for it is a record of the
+// values that it reads from around it, with one method that computes it. So
+// each use has code of its own, and a call of it is a call like any other.
+
+// signature is what a parameter that is a function takes and gives.
+type signature struct {
+	takes []*core.Type
+	gives *core.Type
+}
+
+func (s *signature) String() string {
+	names := make([]string, len(s.takes))
+	for i, t := range s.takes {
+		names[i] = t.String()
+	}
+	return "fn(" + strings.Join(names, ", ") + ") -> " + s.gives.String()
+}
+
+// serves says that a function with this signature does where another one is
+// wanted. One of them may have the types of specifications.
+func (s *signature) serves(want *signature) bool {
+	same := func(a, b *core.Type) bool {
+		return core.Same(a, b) || core.Same(a.Logic(), b) || core.Same(a, b.Logic())
+	}
+	return slices.EqualFunc(s.takes, want.takes, same) && same(s.gives, want.gives)
+}
+
+// apply is the name of that one method.
+const apply = "call"
+
+// taking and giving name the types of such a function, and holding those of
+// the values that it holds.
+func taking(i int) string  { return fmt.Sprintf("%d'", i) }
+func holding(i int) string { return fmt.Sprintf("c%d'", i) }
+
+const giving = "r'"
+
+// hidden is the type parameter for a parameter that is a function.
+func hidden(param string) string { return "fn " + param }
+
+func named(name string) *core.Type { return &core.Type{Kind: core.Named, Name: name} }
+
+// signature parses what follows the name of such a parameter.
+func (p *parser) signature() *signature {
+	p.expect("fn")
+	s := &signature{}
+	p.list("(", ")", func() { s.takes = append(s.takes, p.typ()) })
+	p.expect("->")
+	s.gives = p.typ()
+	return s
+}
+
+// nameless parses fn(x, y) = EXPR.
+func (p *parser) nameless(at token) *core.Expr {
+	arm := &core.Arm{Pos: at.pos}
+	from := p.at - 1
+	p.list("(", ")", func() {
+		n := p.name()
+		if slices.Contains(arm.Binds, n.text) {
+			core.Fail(n.pos, "duplicate", "parameter %s is declared twice", n.text)
+		}
+		arm.Binds = append(arm.Binds, n.text)
+	})
+	p.expect("=")
+	arm.Result = p.expr()
+	e := node(core.Lambda, at.pos)
+	e.Arms = []*core.Arm{arm}
+	e.Name = written(p.toks[from:p.at])
+	return e
+}
+
+// written gives the text of an expression back, for messages.
+func written(toks []token) string {
+	var b strings.Builder
+	last := ""
+	for _, t := range toks {
+		text := t.text
+		if t.kind == 't' {
+			text = fmt.Sprintf("%q", text)
+		}
+		tight := last == "" || last == "(" || last == "[" || last == "." || strings.Contains(")],.:[", text) ||
+			text == "(" && !strings.Contains(" and or not if else in is = , ", " "+last+" ") && !strings.ContainsAny(last, "+-*/%<>=&|^")
+		if !tight {
+			b.WriteByte(' ')
+		}
+		b.WriteString(text)
+		last = text
+	}
+	return b.String()
+}
+
+// means gives the types of a signature their meaning.
+func (c *checker) means(s *signature, at context, machine bool) *signature {
+	out := &signature{}
+	of := func(t *core.Type) (r *core.Type) {
+		if !machine {
+			t = meant(t)
+		}
+		c.in(at, func() { r = c.resolve(core.Pos{}, t, machine) })
+		return r
+	}
+	for _, t := range s.takes {
+		out.takes = append(out.takes, of(t))
+	}
+	out.gives = of(s.gives)
+	return out
+}
+
+// function gives the signature of a type whose values are functions, or nil.
+func (c *checker) function(t *core.Type) *signature {
+	if t == nil || t.Kind != core.Named {
+		return nil
+	}
+	if of := c.opaque[t.Name]; of != nil {
+		return of.sig
+	}
+	m := c.made[t.Name]
+	if m.of == nil || !m.of.nameless {
+		return nil
+	}
+	return &signature{m.args[:m.of.takes], m.args[m.of.takes]}
+}
+
+// anyFunction stands in for a function that is a parameter, where the code of
+// the declaration is checked for all of them at once.
+func (c *checker) anyFunction(p typeParam, at context) *core.Type {
+	s := c.means(p.sig, at, true)
+	name := strings.TrimPrefix(p.name, hidden("")) + ": " + s.String()
+	if c.prog.Type(name) == nil {
+		of := &interfaceDecl{decl: decl{mod: at.mod, with: map[string]*core.Type{giving: s.gives}}, name: name, sig: s}
+		f := &fnDecl{decl: of.decl, Fn: &core.Fn{Name: apply, Result: named(giving), Params: []core.Param{{Name: "self", Type: named(selfType), Mode: unsettled}}}}
+		for i, t := range s.takes {
+			of.with[taking(i)] = t
+			f.Params = append(f.Params, core.Param{Name: taking(i), Type: named(taking(i)), Mode: unsettled})
+		}
+		of.defs = []*defDecl{f.def()}
+		f.Ensures = []*core.Expr{f.equals()}
+		of.fns = []*fnDecl{f}
+		c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Speaks: append(slices.Clone(s.takes), s.gives)})
+		c.opaque[name] = of
+	}
+	return named(name)
+}
+
+// applied turns key(x), where key is a variable that holds a function, into a
+// call of its method.
+func (c *checker) applied(e *core.Expr) {
+	if e.Kind != core.Call || e.Index == resolved {
+		return
+	}
+	if b := c.scope[e.Name]; b != nil && c.function(b.typ) != nil {
+		if s := c.function(b.typ); len(s.takes) != len(e.Args) {
+			core.Fail(e.Pos, "type", "%s takes %d arguments, found %d", e.Name, len(s.takes), len(e.Args))
+		}
+		v := node(core.Var, e.Pos)
+		v.Name = e.Name
+		e.Kind, e.Name, e.Args = core.Method, apply, append([]*core.Expr{v}, e.Args...)
+	}
+}
+
+// functions finds the type arguments of a call that are functions, and what
+// their results make of the others.
+func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.Expr, solved map[string]*core.Type, machine bool) {
+	at := context{d.mod, nil}
+	missing := func(t *core.Type) (name string) {
+		for _, q := range d.params {
+			if solved[q.name] == nil && speaks(t, q.name) {
+				name = q.name
+			}
+		}
+		return name
+	}
+	for _, q := range d.params {
+		if q.sig == nil {
+			continue
+		}
+		i := slices.IndexFunc(ps, func(p core.Param) bool { return p.Type.Name == q.name })
+		if i >= len(args) {
+			return // the number of arguments is wrong
+		}
+		x := args[i]
+		if s := c.function(solved[q.name]); s != nil {
+			c.alike(at, q.sig, s, solved)
+			continue
+		}
+		c.eta(x, len(q.sig.takes))
+		if x.Kind != core.Lambda {
+			core.Fail(x.Pos, "type", "%s is a function: give a parameter that is one, the name of a fn, or a nameless one, as in fn(x) = x + 1", ps[i].Name)
+		}
+		for _, t := range q.sig.takes {
+			if n := missing(t); n != "" {
+				core.Fail(e.Pos, "type", "the type %s of %s is not known here; write it in brackets", n, e.Name)
+			}
+		}
+		in := context{d.mod, map[string]*core.Type{}}
+		for n, t := range solved {
+			if t != nil {
+				in.args[n] = t
+			}
+		}
+		gives := q.sig.gives
+		if missing(gives) != "" {
+			gives = nothing
+		}
+		s := c.means(&signature{q.sig.takes, gives}, in, machine)
+		t := c.nameless(x, s, machine)
+		solved[q.name] = t
+		c.unify(at, q.sig.gives, c.function(t).gives, solved)
+	}
+}
+
+// alike finds what the type parameters in one signature must be for it to mean
+// another one.
+func (c *checker) alike(at context, s, found *signature, solved map[string]*core.Type) {
+	for i, t := range s.takes {
+		if i < len(found.takes) {
+			c.unify(at, t, found.takes[i], solved)
+		}
+	}
+	c.unify(at, s.gives, found.gives, solved)
+}
+
+func speaks(t *core.Type, name string) bool {
+	return t != nil && (t.Kind == core.Named && t.Name == name || speaks(t.Elem, name) || slices.ContainsFunc(t.Args, func(a *core.Type) bool { return speaks(a, name) }))
+}
+
+// comparable refuses to compare functions.
+func (c *checker) comparable(e *core.Expr) {
+	if c.function(e.Args[0].Type) != nil {
+		core.Fail(e.Pos, "type", "functions cannot be compared")
+	}
+}
+
+// eta makes the name of a fn, where a function is wanted, a function that
+// calls it.
+func (c *checker) eta(e *core.Expr, takes int) {
+	name := e.Name
+	switch {
+	case e.Kind == core.Field && e.Args[0].Kind == core.Var && c.scope[e.Args[0].Name] == nil:
+		if _, ok := c.at.mod.uses[e.Args[0].Name]; !ok {
+			return
+		}
+		name = e.Args[0].Name + "." + name
+	case e.Kind != core.Var || c.scope[name] != nil:
+		return
+	}
+	c.here = e.Pos
+	if full := c.absolute(name); c.fns[full] == nil && c.defs[full] == nil && c.specs[full] == nil {
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", name)
+	}
+	call := node(core.Call, e.Pos)
+	call.Name = name
+	arm := &core.Arm{Pos: e.Pos, Result: call}
+	for i := range takes {
+		arm.Binds = append(arm.Binds, taking(i))
+		x := node(core.Var, e.Pos)
+		x.Name = taking(i)
+		call.Args = append(call.Args, x)
+	}
+	*e = core.Expr{Kind: core.Lambda, Pos: e.Pos, Name: hidden(name), Arms: []*core.Arm{arm}}
+}
+
+// reading is what a nameless function reads from around it.
+type reading struct {
+	c      *checker
+	binds  []string
+	values []*core.Expr
+	keys   []string
+	// module says that names of the module are used, and types which type
+	// parameters.
+	module bool
+	types  []string
+	key    strings.Builder
+}
+
+// nameless gives the type of the function that e writes, which takes what s
+// says and gives it, or anything if s gives nothing.
+func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type {
+	arm := e.Arms[0]
+	if len(arm.Binds) != len(s.takes) {
+		core.Fail(e.Pos, "type", "this function takes %d parameters, and %d are wanted", len(arm.Binds), len(s.takes))
+	}
+	r := &reading{c: c, binds: arm.Binds}
+	var gives *core.Type
+	var meaning, code *core.Expr
+	inner := false
+	c.shadow(func() {
+		// It is checked where it stands, with what can be seen from there.
+		c.inner = &inner
+		c.bindAll(e, s.takes, machine)
+		gives = c.kind(arm.Result, machine)
+		meaning = r.meaning(arm.Result, nil)
+		code = r.code(arm.Result, nil)
+	})
+	if s.gives.Kind != core.Unit {
+		gives = s.gives
+	} else if gives.Kind == core.Slice {
+		gives = &core.Type{Kind: core.Vec, Elem: gives.Elem}
+	}
+	if gives.Kind == core.Unit {
+		core.Fail(arm.Result.Pos, "type", "this function gives no value")
+	}
+	if machine && c.prog.Views(gives) && !anyOpaque(c.prog, []*core.Type{gives}) {
+		core.Fail(arm.Result.Pos, "reference", "a nameless function cannot give a view")
+	}
+	args := append(slices.Clone(s.takes), gives)
+	for _, n := range r.types {
+		t := c.at.args[n]
+		if !machine {
+			t = t.Logic()
+		}
+		args = append(args, t)
+	}
+	for _, v := range r.values {
+		t := c.kind(v, machine)
+		if t.Kind == core.Slice {
+			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
+		}
+		args = append(args, t)
+	}
+	d := &nameless{decl: decl{mod: c.at.mod, pos: e.Pos}, name: strings.ReplaceAll(e.Name, ".", core.Dot), takes: len(s.takes)}
+	if inner {
+		d.owner = c.owner
+	}
+	key := fmt.Sprint(r.key.String(), " of ", d.owner)
+	if r.module {
+		key += " in " + c.at.mod.path
+	}
+	for i, n := range r.binds {
+		d.binds = append(d.binds, core.Param{Name: n, Type: d.add(taking(i)), Mode: unsettled})
+	}
+	d.add(giving)
+	for _, n := range r.types {
+		d.add(n)
+	}
+	for i := range r.values {
+		d.fields = append(d.fields, core.Param{Name: holding(i), Type: d.add(holding(i))})
+	}
+	of := c.lambdas[key]
+	if of == nil {
+		of = c.meansOf(d, meaning)
+		c.lambdas[key] = of
+	}
+	if machine {
+		// The same can be written in several ways.
+		r.key.Reset()
+		r.text(code)
+		key += " as " + r.key.String() + " in " + c.at.mod.path
+		means := of
+		if of = c.lambdas[key]; of == nil {
+			of = c.runsOf(d, means, code)
+			c.lambdas[key] = of
+		}
+	}
+	return c.instance(e.Pos, of, args, machine)
+}
+
+// bindAll declares the parameters of a nameless function.
+func (c *checker) bindAll(e *core.Expr, takes []*core.Type, machine bool) {
+	ps := make([]core.Param, len(takes))
+	for i, t := range takes {
+		ps[i] = core.Param{Name: e.Arms[0].Binds[i], Type: t, Mode: unsettled}
+	}
+	for _, p := range c.settle(e.Pos, ps) {
+		if p.Mode == core.Own && c.prog.Owns(p.Type) {
+			p.Mode = core.Ref
+		}
+		c.scope[p.Name] = &binding{id: c.unique(p.Name), typ: p.Type, mode: p.Mode, owned: p.Private, ghost: !machine}
+	}
+}
+
+// nameless is what the two declarations of a nameless function share: the one
+// that specifications have, and the one of code that runs.
+type nameless struct {
+	decl
+	name          string
+	binds, fields []core.Param
+	takes         int
+	owner         string
+}
+
+func (d *nameless) add(n string) *core.Type {
+	d.params = append(d.params, typeParam{name: n})
+	return named(n)
+}
+
+func (c *checker) declareNameless(d *nameless, name string, body *core.Expr) (*typeEntry, *typeDecl, *fnDecl) {
+	self := named(name)
+	for _, q := range d.params {
+		self.Args = append(self.Args, named(q.name))
+	}
+	of := &typeEntry{name: name, params: d.params, nameless: true, takes: d.takes}
+	c.types[name] = of
+	f := &fnDecl{decl: d.decl, pure: body, spec: true, nameless: true, owner: d.owner,
+		Fn: &core.Fn{Pos: d.pos, Name: name + "." + apply, Self: name, Result: named(giving)}}
+	f.Params = append([]core.Param{{Name: "self", Type: self, Mode: unsettled}}, d.binds...)
+	return of, &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.pos, Name: name, Struct: true}}, f
+}
+
+// meansOf declares a nameless function as specifications have it.
+func (c *checker) meansOf(d *nameless, body *core.Expr) *typeEntry {
+	name := d.name
+	for c.types[name] != nil {
+		name += "'"
+	}
+	of, t, f := c.declareNameless(d, name, body)
+	of.logic, t.Logic = t, []core.Variant{{Name: name, Fields: d.fields}}
+	def := f.def()
+	def.nameless, def.owner = true, d.owner
+	c.defs[f.Name] = def
+	return of
+}
+
+// runsOf declares a nameless function for code that runs.
+func (c *checker) runsOf(d *nameless, means *typeEntry, body *core.Expr) *typeEntry {
+	name := means.name + stored
+	for c.types[name] != nil {
+		name += "'"
+	}
+	of, t, f := c.declareNameless(d, name, body)
+	of.machine, of.means = t, means
+	t.Machine = []core.Variant{{Name: name, Fields: d.fields}}
+	t.Model = body // model makes it for each instance
+	f.Body = []*core.Stmt{{Kind: core.Return, Pos: body.Pos, Expr: body}}
+	f.Ensures = []*core.Expr{f.equals()}
+	c.fns[f.Name] = f
+	return of
+}
+
+// kind gives the type of e, in promises and proofs of what it stands for, and
+// leaves no trace.
+func (c *checker) kind(e *core.Expr, machine bool) *core.Type {
+	t, bad := c.attempt(duplicate(e), machine)
+	if bad != nil {
+		core.Fail(bad.Pos, bad.Code, "%s", bad.Message)
+	}
+	if !machine {
+		t = c.stands(t)
+	}
+	return t
+}
+
+// model gives what a struct stands for in specifications.
+func (c *checker) model(m made, pos core.Pos) *core.Expr {
+	if !m.of.nameless {
+		return duplicate(m.of.machine.Model)
+	}
+	args := make([]*core.Type, len(m.args))
+	for i, a := range m.args {
+		args[i] = c.stands(a)
+	}
+	of := m.of.means
+	out := node(core.Make, pos)
+	out.Name, out.Type = of.name, c.instance(pos, of, args, false)
+	for _, f := range of.logic.Logic[0].Fields {
+		out.Args = append(out.Args, held(f.Name, pos))
+	}
+	return out
+}
+
+// held is a value that a nameless function holds, as its body sees it.
+func held(name string, pos core.Pos) *core.Expr {
+	self, out := node(core.Var, pos), node(core.Field, pos)
+	self.Name, out.Name, out.Args = "self", name, []*core.Expr{self}
+	return out
+}
+
+// around says that a name is a variable that a nameless function reads.
+func (r *reading) around(n string, local []string) bool {
+	c := r.c
+	b := c.scope[n]
+	return !slices.Contains(local, n) && !slices.Contains(r.binds, n) && (b != nil || n == "result" && c.result != nil)
+}
+
+// held gives the place of a value from around the function, if e is one: a
+// variable or a field of one.
+func (r *reading) held(e *core.Expr, local []string) *core.Expr {
+	root := e
+	for root.Kind == core.Field {
+		root = root.Args[0]
+	}
+	if root.Kind != core.Var && root.Kind != core.Old || !r.around(root.Name, local) {
+		return nil
+	}
+	key := way(e)
+	i := slices.Index(r.keys, key)
+	if i < 0 {
+		i = len(r.keys)
+		r.keys, r.values = append(r.keys, key), append(r.values, e)
+	}
+	return held(holding(i), e.Pos)
+}
+
+// parts reads what is in e, where more names may be bound.
+func parts(e *core.Expr, local []string, read func(e *core.Expr, local []string) *core.Expr) *core.Expr {
+	out := *e
+	out.Args, out.Arms = make([]*core.Expr, len(e.Args)), nil
+	bound := 0
+	switch e.Kind {
+	case core.All, core.Any, core.LetIn, core.Total, core.Each, core.Spread:
+		if bound = 1; e.Index == filtered && (e.Kind == core.Total || e.Kind == core.Each) {
+			bound = 2
+		}
+	}
+	for i, a := range e.Args {
+		in := local
+		if i >= len(e.Args)-bound {
+			in = append(local[:len(local):len(local)], e.Name)
+		}
+		out.Args[i] = read(a, in)
+	}
+	for _, a := range e.Arms {
+		arm := *a
+		arm.Result = read(a.Result, append(local[:len(local):len(local)], a.Binds...))
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+// code gives the body of a nameless function in terms of the values that it
+// holds.
+func (r *reading) code(e *core.Expr, local []string) *core.Expr {
+	if e.Kind == core.Call && r.around(e.Name, local) && r.c.function(r.c.scope[e.Name].typ) != nil {
+		e = duplicate(e)
+		r.c.applied(e)
+	}
+	if h := r.held(e, local); h != nil {
+		return h
+	}
+	return parts(e, local, r.code)
+}
+
+// meaning does the same for specifications, with full names, and writes down
+// in the key all that tells one function from others.
+func (r *reading) meaning(e *core.Expr, local []string) *core.Expr {
+	c := r.c
+	switch {
+	case e.Kind == core.Call && r.around(e.Name, local) && c.function(c.scope[e.Name].typ) != nil:
+		e = duplicate(e)
+		c.applied(e)
+	case e.Kind == core.Call && e.Index != spelled:
+		x := *e
+		c.here = e.Pos
+		x.Name, x.Index = c.absolute(e.Name), spelled
+		e = &x
+	case e.Kind == core.Method:
+		if name, given, ok := c.method(e); ok {
+			x := *e
+			c.here = e.Pos
+			x.Kind, x.Name, x.Targs, x.Args, x.Index = core.Call, c.absolute(name), given, e.Args[1:], spelled
+			e = &x
+		} else if slices.ContainsFunc(local, func(n string) bool { return names(e.Args[0], n) }) {
+			// The type of a name that is bound in here is not known yet.
+		} else if t, bad := c.attempt(duplicate(e.Args[0]), false); bad == nil {
+			if x := c.said(e, t); x != nil {
+				e = x
+			}
+		}
+	}
+	if h := r.held(e, local); h != nil {
+		fmt.Fprintf(&r.key, "(held %s)", h.Name)
+		return h
+	}
+	name := e.Name
+	switch {
+	case e.Kind == core.Var && slices.Contains(r.binds, name) && !slices.Contains(local, name):
+		name = taking(slices.Index(r.binds, name))
+	case e.Kind == core.Var && !slices.Contains(local, name) || e.Kind == core.Is || e.Kind == core.Case:
+		r.module = true
+		if c.at.args[name] != nil && !slices.Contains(r.types, name) {
+			r.types = append(r.types, name)
+		}
+	case e.Kind == core.Lambda:
+		name = ""
+	}
+	x := *e
+	x.Name = name
+	r.head(&x)
+	for _, t := range e.Targs {
+		r.module = true
+		r.typed(t)
+	}
+	out := parts(e, local, func(e *core.Expr, local []string) *core.Expr {
+		r.key.WriteByte('|')
+		return r.meaning(e, local)
+	})
+	r.key.WriteByte(')')
+	return out
+}
+
+// head writes what an expression is, but for its parts.
+func (r *reading) head(e *core.Expr) {
+	fmt.Fprintf(&r.key, "(%d %q %d %d %v", e.Kind, e.Name, e.Index, e.Variant, e.Num)
+	for _, a := range e.Arms {
+		fmt.Fprintf(&r.key, " %q %q", a.Name, a.Binds)
+	}
+}
+
+// text writes an expression down.
+func (r *reading) text(e *core.Expr) {
+	r.head(e)
+	for _, t := range e.Targs {
+		r.typed(t)
+	}
+	for _, a := range e.Args {
+		r.text(a)
+	}
+	for _, a := range e.Arms {
+		r.text(a.Result)
+	}
+	r.key.WriteByte(')')
+}
+
+// said gives what a call of a method stands for, if the method ensures that
+// its result equals something.
+func (c *checker) said(e *core.Expr, t *core.Type) *core.Expr {
+	m := c.made[t.Name].of
+	if t.Kind != core.Named || m == nil || c.defs[m.name+"."+e.Name] != nil {
+		return nil
+	}
+	f := c.fns[m.name+"."+e.Name]
+	if f == nil || f.Proof || len(f.Params) != len(e.Args) || f.Params[0].Name != "self" || len(e.Targs) > 0 {
+		return nil
+	}
+	by := map[string]*core.Expr{}
+	for i, p := range f.Params {
+		if p.Mode == core.MutRef || p.Ghost {
+			return nil
+		}
+		by[p.Name] = e.Args[i]
+	}
+	var put func(x *core.Expr) *core.Expr
+	put = func(x *core.Expr) *core.Expr {
+		out := *x
+		out.Pos, out.Args = e.Pos, nil
+		switch x.Kind {
+		case core.Var:
+			if by[x.Name] == nil {
+				return nil
+			}
+			return duplicate(by[x.Name])
+		case core.Call:
+			if len(x.Targs) > 0 {
+				return nil
+			}
+			c.here = core.Pos{}
+			c.in(context{mod: f.mod}, func() { out.Name, out.Index = c.absolute(x.Name), spelled })
+			if c.defs[out.Name] == nil {
+				return nil
+			}
+		case core.Num, core.Truth, core.Text, core.Real, core.Neg, core.Not, core.Add, core.Sub, core.Mul, core.Div, core.Mod,
+			core.Eq, core.Ne, core.Lt, core.Le, core.And, core.Or, core.Cond, core.Index, core.SliceOf, core.Len, core.Field:
+		default:
+			return nil
+		}
+		for _, a := range x.Args {
+			b := put(a)
+			if b == nil {
+				return nil
+			}
+			out.Args = append(out.Args, b)
+		}
+		return &out
+	}
+	for _, x := range f.Ensures {
+		if x.Kind == core.Eq && x.Args[0].Kind == core.Var && x.Args[0].Name == "result" {
+			if out := put(x.Args[1]); out != nil {
+				return out
+			}
+		}
+	}
+	return nil
+}
+
+func (r *reading) typed(t *core.Type) {
+	if t == nil {
+		return
+	}
+	fmt.Fprintf(&r.key, "<%s>", t)
+	if t.Kind == core.Named && r.c.at.args[t.Name] != nil && !slices.Contains(r.types, t.Name) {
+		r.types = append(r.types, t.Name)
+	}
+	r.typed(t.Elem)
+	for _, a := range t.Args {
+		r.typed(a)
+	}
+}
+
+func way(e *core.Expr) string {
+	if e.Kind == core.Field {
+		return way(e.Args[0]) + "." + e.Name
+	}
+	return fmt.Sprintf("%d %s", e.Kind, e.Name)
+}
+
+// holds turns a nameless function into the record of what it holds.
+func (c *checker) holds(e *core.Expr, want *core.Type) {
+	if e.Kind != core.Lambda {
+		return
+	}
+	if want == nil || c.made[want.Name].of == nil || !c.made[want.Name].of.nameless {
+		core.Fail(e.Pos, "type", "a nameless function is an argument for a parameter that is a function; it is no value to keep")
+	}
+	r := &reading{c: c, binds: e.Arms[0].Binds}
+	c.shadow(func() {
+		c.bindAll(e, c.function(want).takes, c.made[want.Name].of.machine != nil)
+		r.meaning(e.Arms[0].Result, nil)
+		r.code(e.Arms[0].Result, nil)
+	})
+	*e = core.Expr{Kind: core.Make, Pos: e.Pos, Type: want, Name: c.made[want.Name].of.name, Args: duplicates(r.values)}
+}
+
+// own makes a function that gives a part of what it looks at give a copy.
+func own(e *core.Expr, t *core.Type) *core.Expr {
+	switch e.Kind {
+	case core.Var, core.Field, core.Index, core.SliceOf:
+		copied := node(core.Method, e.Pos, e)
+		if copied.Name = "clone"; t.IsSeq() {
+			copied.Name = "own"
+		}
+		return copied
+	case core.Cond:
+		e.Args[1], e.Args[2] = own(e.Args[1], t), own(e.Args[2], t)
+	}
+	return e
+}

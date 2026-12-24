@@ -6,7 +6,7 @@ A module has the path of the package in Go's standard library that does the same
 
 Three differences from Go run through all modules:
 
-- There are no functions as values. Go's `SortFunc`, `IndexFunc`, `MapFunc` and the like have no counterpart: make a list of keys and use `slices.order`, or write the loop.
+- `sortBy`, `find`, `filter` and `map` of `slices` take a function. Go's other functions of that kind, such as `MinFunc` and `CompactFunc`, have no counterpart.
 - There are no streams. A module gets the bytes that came and gives the bytes to send, so readers, writers and iterators have no counterpart either.
 - Text is `Bytes`, which is both of Go's `string` and `[]byte`.
 

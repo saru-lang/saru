@@ -1,4 +1,4 @@
-# Types, methods and interfaces
+# Types, methods, interfaces and functions as parameters
 
 ## Structs and methods
 
@@ -90,6 +90,34 @@ struct Version implements cmp.Ordered:
 ```
 
 An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+
+## A function as a parameter
+
+```python
+use std.slices
+
+type Person(name: Bytes, age: int)
+
+fn adults(people: List[Person], least: int) -> List[Bytes]:
+    grown = slices.filter(people, fn(p) = p.age >= least)
+    return slices.map(slices.sortBy(grown, fn(p) = p.age), fn(p) = p.name)
+
+fn countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:
+    return sum(1 if wanted(x) else 0 for x in xs)
+```
+
+`wanted: fn(T) -> bool` declares such a parameter, and `wanted(x)` calls it. What is given for it is one of three:
+
+- a nameless function, `fn(p) = EXPRESSION`, which can read every variable in reach, such as `least` above
+- the name of a `fn`, as in `slices.map(xs, double)`
+- a parameter that is a function itself, which is passed on
+
+Each function that is given gets code of its own, so a call costs what it would in a loop written by hand.
+
+- Its expression is proved for every argument, with nothing known of the values that it reads from around it. `fn(x) = x + 1` may not fit in an `int`, so it is refused in code that runs.
+- To a proof two nameless functions are the same if they differ only in the names of their parameters. An `impl` therefore passes on the function that its promise names.
+- It copies a list or a record that it gives, and it cannot read what the same call changes.
+- A function is a parameter and nothing else: no variable, field or list keeps one, and an interface cannot ask for a method that takes one.
 
 ## Code for one type among many
 

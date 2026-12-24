@@ -368,6 +368,8 @@ func (p *parser) primary() *core.Expr {
 		return e
 	case "true", "false":
 		return named(core.Truth, map[string]string{"true": "True", "false": "False"}[t.text])
+	case "fn":
+		return p.nameless(t)
 	case "result":
 		return named(core.Var, "result")
 	case "old":

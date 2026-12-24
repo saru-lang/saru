@@ -196,6 +196,7 @@ const (
 	Any
 	Total  // a sum over a range or a list; checking makes it a Call
 	Each   // a list made with for; checking makes it a Call
+	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 )
 
@@ -272,6 +273,8 @@ type Param struct {
 	Ghost bool
 }
 
+// Variant is a case of a type. A field with the mode Ref lends the value of a
+// variable, which goes on to own its memory.
 type Variant struct {
 	Name   string
 	Fields []Param
@@ -288,6 +291,8 @@ type TypeDecl struct {
 	Machine []Variant
 	// Opaque stands for any type at all, where generic code is checked.
 	Opaque bool
+	// Speaks has, for an opaque function, the types that it takes and gives.
+	Speaks []*Type
 	// Owned says that a value looks into no memory but its own.
 	Owned bool
 	// Always holds of every value that code outside the type's methods can
@@ -525,7 +530,7 @@ func (p *Program) owns(t *Type, seen map[string]bool) bool {
 	}
 	for _, v := range p.types[t.Name].Machine {
 		for _, f := range v.Fields {
-			if p.owns(f.Type, seen) {
+			if f.Mode != Ref && p.owns(f.Type, seen) {
 				return true
 			}
 		}
@@ -553,7 +558,7 @@ func (p *Program) views(t *Type, seen map[string]bool) bool {
 	}
 	for _, v := range d.Machine {
 		for _, f := range v.Fields {
-			if p.views(f.Type, seen) {
+			if f.Mode == Ref || p.views(f.Type, seen) {
 				return true
 			}
 		}
@@ -602,7 +607,10 @@ const Stored = "~"
 // Plain gives a text with names as programs write them.
 func Plain(text string) string { return plain.Replace(text) }
 
-var plain = strings.NewReplacer(Stored, "", "vec[", "List[", "list[", "List[")
+// Dot stands for a dot in the name of a nameless function, which is its text.
+const Dot = "·"
+
+var plain = strings.NewReplacer(Stored, "", Dot, ".", "vec[", "List[", "list[", "List[")
 
 // Shown writes a type as programs write it, whether it is stored or meant.
 func (t *Type) Shown() string { return shown.Replace(Plain(t.String())) }

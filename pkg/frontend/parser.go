@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -28,6 +29,8 @@ type parser struct {
 type typeParam struct {
 	name  string
 	bound *token
+	// sig is for a parameter of the declaration that is a function.
+	sig *signature
 }
 
 // decl is what every declaration carries before names are resolved.
@@ -37,10 +40,13 @@ type decl struct {
 	pos    core.Pos
 	// self is what Self means in a method that an interface promises.
 	self *core.Type
+	// with holds what other names of types mean in it.
+	with map[string]*core.Type
 }
 
 func (d decl) context(args []*core.Type) context {
 	at := context{d.mod, bindings(d.params, args)}
+	maps.Copy(at.args, d.with)
 	if d.self != nil {
 		at.args[selfType] = d.self
 	}
@@ -69,6 +75,8 @@ type defDecl struct {
 	requires []*core.Expr // where the checks hold
 	free     int          // how many of the first checks hold everywhere
 	lazy     bool         // whether it is made only when a proof speaks of it
+	nameless bool
+	owner    string // of a nameless one: the type whose private fields it reads
 }
 
 type specDecl struct {
@@ -101,6 +109,10 @@ type fnDecl struct {
 	spec bool
 	// stores says that a struct has it.
 	stores bool
+	// nameless says that an expression makes it, and owner is the type whose
+	// private fields it reads.
+	nameless bool
+	owner    string
 }
 
 type interfaceDecl struct {
@@ -108,6 +120,7 @@ type interfaceDecl struct {
 	name string
 	defs []*defDecl
 	fns  []*fnDecl
+	sig  *signature // of an interface that only a function has
 }
 
 // module is one namespace: what a directory of source files declares.
@@ -261,6 +274,8 @@ func (p *parser) typ() *core.Type {
 	t := p.next()
 	switch {
 	case t.kind != 'n':
+	case t.text == "fn":
+		core.Fail(t.pos, "syntax", "a function can be a parameter, and no part of another type")
 	case t.text == "bool":
 		return kind(core.Bool)
 	case t.text == "float":
@@ -360,7 +375,7 @@ func (p *parser) typeParams() []typeParam {
 // unsettled marks a parameter that is only read, until its type is known.
 const unsettled core.Mode = 255
 
-func (p *parser) params() []core.Param {
+func (p *parser) params(types *[]typeParam) []core.Param {
 	var out []core.Param
 	p.list("(", ")", func() {
 		q := core.Param{Mode: unsettled}
@@ -384,7 +399,15 @@ func (p *parser) params() []core.Param {
 			if t := p.peek(); p.is("mut") || p.is("&") {
 				core.Fail(t.pos, "syntax", "write mut or take before the name of the parameter")
 			}
-			q.Type = p.typ()
+			if at := p.peek(); at.text == "fn" && at.kind == 'n' {
+				if types == nil || q.Mode != unsettled {
+					core.Fail(at.pos, "syntax", "a function is only read, by a fn or a law of its own name")
+				}
+				q.Type = named(hidden(q.Name))
+				*types = append((*types)[:len(*types):len(*types)], typeParam{name: q.Type.Name, sig: p.signature()})
+			} else {
+				q.Type = p.typ()
+			}
 		}
 		if q.Ghost {
 			q.Type = meant(q.Type)
@@ -749,7 +772,7 @@ func (p *parser) promisedLaw() *fnDecl {
 	at := p.next()
 	f := &fnDecl{decl: decl{mod: p.src, pos: at.pos}, Fn: &core.Fn{Pos: at.pos, Proof: true, Result: nothing}}
 	f.Name = p.name().text
-	f.Params = meanings(p.params())
+	f.Params = meanings(p.params(nil))
 	p.block(at.col, func() {
 		if p.accept("require") {
 			f.Requires = append(f.Requires, p.expr())
@@ -790,7 +813,9 @@ func (f *fnDecl) equals() *core.Expr {
 		call.Name = f.Name[strings.IndexByte(f.Name, '.')+1:]
 	} else {
 		for _, q := range f.params {
-			call.Targs = append(call.Targs, &core.Type{Kind: core.Named, Name: q.name})
+			if q.sig == nil { // a function is known from the argument
+				call.Targs = append(call.Targs, &core.Type{Kind: core.Named, Name: q.name})
+			}
 		}
 	}
 	return node(core.Eq, f.Pos, answer, call)
@@ -837,7 +862,7 @@ func (p *parser) law() {
 	s.Name = p.name().text
 	callable(s.Pos, s.Name)
 	s.params = p.typeParams()
-	s.Params = meanings(p.params())
+	s.Params = meanings(p.params(&s.params))
 	s.Result = core.Param{Name: "result", Type: nothing}
 	if p.accept("for") {
 		of := p.path()
@@ -910,7 +935,11 @@ func (p *parser) function() *fnDecl {
 		}
 	}
 	f.params = p.typeParams()
-	f.Params = p.params()
+	if of := &f.params; p.promises {
+		f.Params = p.params(nil)
+	} else {
+		f.Params = p.params(of)
+	}
 	p.self = self
 	outer := p.names
 	p.names = []map[string]bool{{}}
