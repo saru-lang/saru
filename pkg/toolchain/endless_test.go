@@ -1,7 +1,6 @@
 package toolchain
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -153,7 +152,7 @@ func numbered(t *testing.T, code string) []string {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(t.TempDir(), "all")
-	if err := os.WriteFile(exe, program, 0o755); err != nil {
+	if err := writeProgram(exe, program); err != nil {
 		t.Fatal(err)
 	}
 	out, err := output(t, exe)
