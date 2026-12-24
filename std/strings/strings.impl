@@ -1,3 +1,6 @@
+struct Cut { before: view bytes, after: view bytes, found: bool }
+struct Change { part: view bytes, new: view bytes }
+
 # The parts of s are views, so nothing is copied.
 fn split(s: bytes, by: u8) -> [view bytes]
     ensures result == split(s, by)
@@ -178,37 +181,108 @@ fn at(s: bytes, part: bytes, i: i64) -> bool
     return True
 }
 
-fn starts_with(s: bytes, part: bytes) -> bool
-    implements starts_with
+fn has_prefix(s: bytes, part: bytes) -> bool
+    implements has_prefix
 {
     return at(s, part, 0)
 }
 
-fn ends_with(s: bytes, part: bytes) -> bool
-    implements ends_with
+fn has_suffix(s: bytes, part: bytes) -> bool
+    implements has_suffix
 {
     return at(s, part, len(s) - len(part))
+}
+
+proof fn index_from_first(s: bytes, part: bytes, i: int)
+    requires 0 <= i <= len(s)
+    ensures index_from(s, part, i) == -1 or i <= index_from(s, part, i) and index_from(s, part, i) <= len(s) and is_at(s, part, index_from(s, part, i))
+    ensures index_from(s, part, i) == -1 or all(not is_at(s, part, k) for k in range(i, index_from(s, part, i)))
+    ensures index_from(s, part, i) != -1 or all(not is_at(s, part, k) for k in range(i, len(s) + 1))
+    decreases len(s) - i
+{
+    if i + len(part) > len(s) {
+        assert index_from(s, part, i) == -1
+        assert all(not is_at(s, part, k) for k in range(i, len(s) + 1)) {
+            assert k + len(part) > len(s)
+        }
+    } else if is_at(s, part, i) {
+        assert index_from(s, part, i) == i
+    } else {
+        assert i < len(s)
+        proof index_from_first(s, part, i + 1)
+        assert index_from(s, part, i) == index_from(s, part, i + 1)
+        if index_from(s, part, i) != -1 {
+            assert all(not is_at(s, part, k) for k in range(i, index_from(s, part, i))) {
+                if k > i {
+                    assert not is_at(s, part, k)
+                }
+            }
+        } else {
+            assert all(not is_at(s, part, k) for k in range(i, len(s) + 1)) {
+                if k > i {
+                    assert not is_at(s, part, k)
+                }
+            }
+        }
+    }
+}
+
+proof fn index_is_first(s: bytes, part: bytes)
+    implements index_is_first
+{
+    proof index_from_first(s, part, 0)
+    assert index(s, part) == index_from(s, part, 0)
+    if index(s, part) == -1 {
+        assert all(not is_at(s, part, k) for k in range(len(s) + 1))
+        assert not contains(s, part)
+    } else {
+        assert all(not is_at(s, part, k) for k in range(index(s, part)))
+    }
+}
+
+proof fn index_at(s: bytes, part: bytes)
+    ensures index(s, part) == -1 or is_at(s, part, index(s, part))
+{
+    proof index_from_first(s, part, 0)
+    assert index(s, part) == index_from(s, part, 0)
+}
+
+proof fn index_match(s: bytes, part: bytes)
+    ensures index(s, part) == -1 or contains(s, part)
+{
+    proof index_from_first(s, part, 0)
+    assert index(s, part) == index_from(s, part, 0)
+    if index(s, part) != -1 {
+        assert is_at(s, part, index(s, part))
+        assert 0 <= index(s, part) <= len(s)
+        assert contains(s, part)
+    }
 }
 
 fn index(s: bytes, part: bytes) -> i64
     implements index
 {
     if len(part) == 0 {
+        assert is_at(s, part, 0)
         return 0
     }
     let mut i = 0
     while i <= len(s) and len(part) <= len(s) - i
         invariant 0 <= i <= len(s)
-        invariant not any(is_at(s, part, k) for k in range(i))
+        invariant index_from(s, part, i) == index_from(s, part, 0)
         decreases len(s) - i
     {
-        if s[i] == part[0] {
-            if at(s, part, i) {
-                return i
-            }
+        if at(s, part, i) {
+            assert is_at(s, part, i)
+            assert index_from(s, part, i) == i
+            return i
         }
+        assert not is_at(s, part, i)
+        assert index_from(s, part, i) == index_from(s, part, i + 1)
         i += 1
     }
+    assert i + len(part) > len(s)
+    assert index_from(s, part, i) == -1
     return -1
 }
 
@@ -217,8 +291,12 @@ fn contains(s: bytes, part: bytes) -> bool
 {
     let at0 = index(s, part)
     if at0 == -1 {
+        proof index_is_first(s, part)
+        assert not contains(s, part)
         return False
     }
+    proof index_match(s, part)
+    assert contains(s, part)
     return True
 }
 
@@ -226,25 +304,80 @@ fn last_index(s: bytes, part: bytes) -> i64
     implements last_index
 {
     if len(part) == 0 {
+        assert is_at(s, part, len(s))
         return len(s)
     }
     if len(part) > len(s) {
+        assert len(s) - len(part) < 0
         return -1
     }
     let mut i = len(s) - len(part)
     while i >= 0
-        invariant i <= len(s) - len(part)
-        invariant not any(is_at(s, part, k) for k in range(i + 1, len(s) + 1))
+        invariant -1 <= i <= len(s) - len(part)
+        invariant last_index_to(s, part, i) == last_index_to(s, part, len(s) - len(part))
         decreases i + 1
     {
-        if s[i] == part[0] {
-            if at(s, part, i) {
-                return i
-            }
+        if at(s, part, i) {
+            assert is_at(s, part, i)
+            assert last_index_to(s, part, i) == i
+            return i
         }
+        assert not is_at(s, part, i)
+        assert last_index_to(s, part, i) == last_index_to(s, part, i - 1)
         i -= 1
     }
+    assert i == -1
+    assert last_index_to(s, part, i) == -1
     return -1
+}
+
+fn index_any(s: bytes, these: bytes) -> i64
+    implements index_any
+{
+    let mut i = 0
+    while i < len(s)
+        invariant 0 <= i <= len(s)
+        invariant any_from(s, these, 0) == any_from(s, these, i)
+        decreases len(s) - i
+    {
+        if in_bytes(s[i], these) {
+            assert s[i] in these
+            assert any_from(s, these, i) == i
+            return i
+        }
+        assert not (s[i] in these)
+        assert any_from(s, these, i) == any_from(s, these, i + 1)
+        i += 1
+    }
+    assert i == len(s)
+    assert any_from(s, these, i) == -1
+    return -1
+}
+
+fn count(s: bytes, part: bytes) -> i64
+    implements count
+{
+    let mut n = 0
+    let mut i = 0
+    while i < len(s)
+        invariant 0 <= i <= len(s) and n >= 0
+        invariant n + count_from(s, part, i) == count_from(s, part, 0)
+        decreases len(s) - i
+    {
+        if at(s, part, i) {
+            assert is_at(s, part, i)
+            assert count_from(s, part, i) == 1 + count_from(s, part, i + len(part))
+            n += 1
+            i += len(part)
+        } else {
+            assert not is_at(s, part, i)
+            assert count_from(s, part, i) == count_from(s, part, i + 1)
+            i += 1
+        }
+    }
+    assert i == len(s)
+    assert count_from(s, part, i) == 0
+    return n
 }
 
 proof fn join_first_prefix(a: list[bytes], b: list[bytes], by: bytes, n: int)
@@ -370,27 +503,197 @@ fn fields(s: bytes) -> [view bytes]
     return out
 }
 
-fn trim(s: bytes) -> view bytes
-    implements trim
+proof fn lines_new(s: bytes, i: int)
+    requires 0 <= i < len(s)
+    requires i == 0 or s[i - 1] == '\n'
+    ensures lines_first(s, i + 1) == lines_first(s, i) + [[s[i]]]
+{
+}
+
+proof fn lines_extend(s: bytes, i: int, before: list[bytes], line: bytes)
+    requires 0 < i < len(s) and s[i - 1] != '\n'
+    requires before + [line] == lines_first(s, i)
+    ensures lines_first(s, i + 1) == before + [line + [s[i]]]
+{
+    ghost let parts = before + [line]
+    assert len(parts) - 1 == len(before)
+    assert parts[len(parts) - 1] == line
+}
+
+fn lines(s: bytes) -> [view bytes]
+    implements lines
+{
+    let mut out: [view bytes] = []
+    if len(s) == 0 {
+        return out
+    }
+    let mut start = 0
+    for i in range(len(s))
+        invariant 0 <= start <= i
+        invariant start == 0 or s[start - 1] == '\n'
+        invariant all(s[k] != '\n' for k in range(start, i))
+        invariant out + ([s[start:i]] if start < i else []) == lines_first(s, i)
+    {
+        if start == i {
+            proof lines_new(s, i)
+            if s[i] == '\n' {
+                out.push(s[start:i + 1])
+                start = i + 1
+            }
+        } else {
+            assert s[i - 1] != '\n'
+            proof lines_extend(s, i, out, s[start:i])
+            assert s[start:i] + [s[i]] == s[start:i + 1]
+            if s[i] == '\n' {
+                out.push(s[start:i + 1])
+                start = i + 1
+            }
+        }
+    }
+    assert out + ([s[start:len(s)]] if start < len(s) else []) == lines_first(s, len(s))
+    if start < len(s) {
+        out.push(s[start:])
+    }
+    assert out == lines_first(s, len(s))
+    return out
+}
+
+fn split_n(s: bytes, by: bytes, n: i64) -> [view bytes] from s
+    implements split_n
+{
+    let mut out: [view bytes] = []
+    let mut start = 0
+    let mut left = n
+    while left > 1
+        invariant 1 <= left <= n
+        invariant 0 <= start <= len(s)
+        invariant out + parts_of(s[start:], by, left) == parts_of(s, by, n)
+        decreases left
+    {
+        let rel = index(s[start:], by)
+        if rel < 0 {
+            assert index(s[start:], by) == -1
+            assert parts_of(s[start:], by, left) == [s[start:]]
+            assert parts_of(s[start:], by, 1) == [s[start:]]
+            left = 1
+        } else {
+            let at = start + rel
+            proof index_at(s[start:], by)
+            assert is_at(s[start:], by, rel)
+            assert s[start:][:rel] == s[start:at]
+            assert s[start:][rel + len(by):] == s[at + len(by):]
+            assert parts_of(s[start:], by, left) == [s[start:at]] + parts_of(s[at + len(by):], by, left - 1)
+            out.push(s[start:at])
+            start = at + len(by)
+            left -= 1
+        }
+    }
+    assert left == 1
+    assert parts_of(s[start:], by, left) == [s[start:]]
+    assert out + [s[start:]] == parts_of(s, by, n)
+    out.push(s[start:])
+    assert out == parts_of(s, by, n)
+    return out
+}
+
+fn cut(s: bytes, by: bytes) -> Cut from s
+    implements cut
+{
+    let at = index(s, by)
+    if at == -1 {
+        return Cut(s, "", False)
+    }
+    return Cut(s[:at], s[at + len(by):], True)
+}
+
+fn cut_last(s: bytes, by: bytes) -> Cut from s
+    implements cut_last
+{
+    let at = last_index(s, by)
+    if at == -1 {
+        return Cut("", s, False)
+    }
+    return Cut(s[:at], s[at + len(by):], True)
+}
+
+fn in_bytes(c: i64, these: bytes) -> bool
+    ensures result == (c in these)
+{
+    for i in range(len(these))
+        invariant not (c in these[:i])
+    {
+        if these[i] == c {
+            return True
+        }
+    }
+    return False
+}
+
+fn trim_left(s: bytes, these: bytes) -> view bytes from s
+    implements trim_left
 {
     let mut i = 0
-    while i < len(s) and space(s[i])
+    while i < len(s) and in_bytes(s[i], these)
         invariant 0 <= i <= len(s)
-        invariant all(is_space(s[k]) for k in range(i))
+        invariant left(s, these, 0) == left(s, these, i)
         decreases len(s) - i
     {
+        assert left(s, these, i) == left(s, these, i + 1)
         i += 1
     }
+    assert left(s, these, i) == i
+    assert left(s, these, 0) == i
+    return s[i:]
+}
+
+fn trim_right(s: bytes, these: bytes) -> view bytes from s
+    implements trim_right
+{
     let mut j = len(s)
-    while j > i and space(s[j - 1])
-        invariant i <= j <= len(s)
-        invariant all(is_space(s[k]) for k in range(j, len(s)))
-        decreases j - i
+    while j > 0 and in_bytes(s[j - 1], these)
+        invariant 0 <= j <= len(s)
+        invariant right(s, these, len(s)) == right(s, these, j)
+        decreases j
     {
+        assert right(s, these, j) == right(s, these, j - 1)
         j -= 1
     }
-    assert s[i:i + len(s[i:j])] == s[i:j]
-    return s[i:j]
+    assert right(s, these, j) == j
+    assert right(s, these, len(s)) == j
+    return s[:j]
+}
+
+fn trim(s: bytes, these: bytes) -> view bytes from s
+    implements trim
+{
+    let inner = trim_right(s, these)
+    let out = trim_left(inner, these)
+    assert out == trim_left(trim_right(s, these), these)
+    return out
+}
+
+fn trim_space(s: bytes) -> view bytes
+    implements trim_space
+{
+    return trim(s, " \t\n\x0b\x0c\r")
+}
+
+fn trim_prefix(s: bytes, part: bytes) -> view bytes from s
+    implements trim_prefix
+{
+    if has_prefix(s, part) {
+        return s[len(part):]
+    }
+    return s
+}
+
+fn trim_suffix(s: bytes, part: bytes) -> view bytes from s
+    implements trim_suffix
+{
+    if has_suffix(s, part) {
+        return s[:len(s) - len(part)]
+    }
+    return s
 }
 
 proof fn replaced_empty(s: bytes, new: bytes, i: int)
@@ -458,14 +761,20 @@ fn replace(s: bytes, part: bytes, new: bytes) -> bytes
     {
         let rel = index(s[i:], part)
         if rel < 0 {
+            proof index_is_first(s[i:], part)
+            assert rel == index(s[i:], part)
+            assert not contains(s[i:], part)
             proof no_at_slice(s, part, i)
             proof replaced_to_end(s, part, new, i)
             out.append(s[i:])
             i = len(s)
         } else {
             let at = i + rel
+            proof index_is_first(s[i:], part)
+            assert rel == index(s[i:], part)
             proof at_slice(s, part, i, rel)
             assert all(not is_at(s, part, k) for k in range(i, at)) {
+                assert k - i < rel
                 proof at_slice(s, part, i, k - i)
             }
             proof replaced_skip(s, part, new, i, at)
@@ -474,5 +783,133 @@ fn replace(s: bytes, part: bytes, new: bytes) -> bytes
             i = at + len(part)
         }
     }
+    return out
+}
+def marked(changes: list[Change], can: bytes, k: int) -> bool:
+    return all(changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1) for j in range(k))
+
+fn fit(s: bytes, changes: [Change], i: i64) -> i64
+    ensures result == fitting(s, i, changes, 0)
+{
+    let mut k = 0
+    while k < len(changes)
+        invariant 0 <= k <= len(changes)
+        invariant fitting(s, i, changes, 0) == fitting(s, i, changes, k)
+        decreases len(changes) - k
+    {
+        let part = changes[k].part
+        if len(part) > 0 {
+            if at(s, part, i) {
+                assert part != ""
+                assert is_at(s, part, i)
+                assert fitting(s, i, changes, k) == k
+                return k
+            }
+        }
+        assert not (changes[k].part != "" and is_at(s, changes[k].part, i))
+        assert fitting(s, i, changes, k) == fitting(s, i, changes, k + 1)
+        k += 1
+    }
+    assert k == len(changes)
+    assert fitting(s, i, changes, k) == -1
+    return -1
+}
+
+proof fn at_first(s: bytes, part: bytes, i: int)
+    requires 0 <= i < len(s) and len(part) > 0 and is_at(s, part, i)
+    ensures part[0] == s[i]
+{
+    assert s[i:i + len(part)][0] == s[i]
+}
+
+proof fn fitting_unmarked_from(s: bytes, changes: list[Change], i: int, k: int, can: bytes)
+    requires 0 <= i < len(s)
+    requires len(can) == 256
+    requires 0 <= k <= len(changes)
+    requires all(changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1) for j in range(k, len(changes)))
+    requires can[s[i]] == 0
+    ensures fitting(s, i, changes, k) == -1
+    decreases len(changes) - k
+{
+    if k < len(changes) {
+        ghost let part = changes[k].part
+        if part != "" and is_at(s, part, i) {
+            proof at_first(s, part, i)
+            assert can[part[0]] == 1
+            assert part[0] == s[i]
+            assert can[s[i]] == 1
+            assert False
+        }
+        assert not (part != "" and is_at(s, part, i))
+        proof fitting_unmarked_from(s, changes, i, k + 1, can)
+        assert fitting(s, i, changes, k) == fitting(s, i, changes, k + 1)
+    }
+}
+
+proof fn fitting_unmarked(s: bytes, changes: list[Change], i: int, can: bytes)
+    requires 0 <= i < len(s)
+    requires len(can) == 256
+    requires all(changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1) for j in range(len(changes)))
+    requires can[s[i]] == 0
+    ensures fitting(s, i, changes, 0) == -1
+{
+    proof fitting_unmarked_from(s, changes, i, 0, can)
+}
+
+fn replace_each(s: bytes, changes: [Change]) -> bytes
+    implements replace_each
+{
+    let mut can: bytes = []
+    can.reserve(256)
+    for k in range(256)
+        invariant len(can) == k
+    {
+        can.push(0)
+    }
+    assert len(can) == 256
+    for k in range(len(changes))
+        invariant len(can) == 256
+        invariant marked(changes, can, k)
+    {
+        let part = changes[k].part
+        if len(part) > 0 {
+            can[part[0]] = 1
+            assert can[part[0]] == 1
+        }
+        assert marked(changes, can, k + 1)
+    }
+    assert marked(changes, can, len(changes))
+    let mut out: bytes = []
+    out.reserve(len(s))
+    let mut i = 0
+    while i < len(s)
+        invariant 0 <= i <= len(s)
+        invariant out + changed(s, changes, i) == changed(s, changes, 0)
+        decreases len(s) - i
+    {
+        if can[s[i]] == 0 {
+            proof fitting_unmarked(s, changes, i, can)
+            assert fitting(s, i, changes, 0) == -1
+            assert changed(s, changes, i) == [s[i]] + changed(s, changes, i + 1)
+            out.push(s[i])
+            i += 1
+        } else {
+            let at = fit(s, changes, i)
+            if at == -1 {
+                assert changed(s, changes, i) == [s[i]] + changed(s, changes, i + 1)
+                out.push(s[i])
+                i += 1
+            } else {
+                assert 0 <= at and at < len(changes)
+                let part = changes[at].part
+                assert part != "" and is_at(s, part, i)
+                assert changed(s, changes, i) == changes[at].new + changed(s, changes, i + len(part))
+                out.append(changes[at].new)
+                i += len(part)
+            }
+        }
+    }
+    assert i == len(s)
+    assert changed(s, changes, i) == ""
     return out
 }

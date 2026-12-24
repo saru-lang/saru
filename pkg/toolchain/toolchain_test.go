@@ -330,6 +330,51 @@ spec least(xs: list[Size]) -> Size:
 	}
 }
 
+// A function for one type takes the place of the generic one.
+func TestFittedFunction(t *testing.T) {
+	r := check(t, map[string]string{"a.spec": `spec count[T](xs: list[T], x: T) -> int:
+    return len([y for y in xs if y == x])
+
+spec zeros(xs: list[int]) -> int:
+    return count(xs, 0)
+`, "a.impl": `
+fn count[T](xs: [T], x: T) -> i64
+    implements count
+{
+    let mut n = 0
+    for i in range(len(xs))
+        invariant n == count(xs[:i], x) and n <= i
+    {
+        if xs[i] == x { n += 1 }
+    }
+    return n
+}
+
+# Takes the place of count for numbers.
+fn count_ints(xs: [i64], x: i64) -> i64
+    implements count
+{
+    let mut n = 0
+    for i in range(len(xs))
+        invariant n == count(xs[:i], x) and n <= i
+    {
+        let y = xs[i]
+        if y == x { n += 1 }
+    }
+    return n
+}
+
+fn zeros(xs: [i64]) -> i64
+    implements zeros
+{
+    return count(xs, 0)
+}
+`})
+	if !r.OK || r.program.Fn("count_ints") == nil || r.program.Fn("count[i64]") != nil {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
 // A name that stands for no function would otherwise look like one that is fine.
 func TestOnlyOneFunction(t *testing.T) {
 	dir := write(t, map[string]string{"a.impl": `struct Pair[T] { a: T

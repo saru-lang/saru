@@ -57,7 +57,7 @@ func main() {
 	}
 	work := make(chan *job)
 	var wait sync.WaitGroup
-	for range min(len(jobs), max(1, 4)) {
+	for range min(len(jobs), 2) {
 		wait.Go(func() {
 			dir := must(os.MkdirTemp("", "tidy"))
 			defer os.RemoveAll(dir)

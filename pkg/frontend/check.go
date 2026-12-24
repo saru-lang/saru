@@ -131,6 +131,9 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if len(name) > 1000 {
 		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
 	}
+	if u := c.fitted(t, args); u != nil {
+		return c.fn(u, nil)
+	}
 	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, Instance: !c.general(args)}
 	c.origin(name, t, f.Instance)
 	if t.Self != "" {
@@ -157,6 +160,35 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		})
 	})
 	return f
+}
+
+// fitted finds a function of the same module that carries out the same spec for
+// just these types. It takes the place of the generic one, and as both do what
+// the spec says, nobody can tell them apart but by their speed.
+func (c *checker) fitted(t *fnDecl, args []*core.Type) *fnDecl {
+	if len(args) == 0 || c.general(args) || t.Proof || t.Self != "" || t.implements == nil || len(t.Ensures) > 0 {
+		return nil
+	}
+	of := func(u *fnDecl, args []*core.Type) (spec string, ps []core.Param, result *core.Type) {
+		c.in(u.decl.context(args), func() {
+			spec = c.absolute(u.implements.text)
+			ps, result = c.params(u.decl, u.Params, true), c.resolve(u.Pos, u.Result, true)
+		})
+		return spec, ps, result
+	}
+	for _, u := range t.mod.fns {
+		if len(u.params) > 0 || u.Proof || u.Self != "" || u.implements == nil || len(u.Params) != len(t.Params) {
+			continue
+		}
+		spec, ps, result := of(t, args)
+		spec2, qs, result2 := of(u, nil)
+		if spec == spec2 && core.Same(result, result2) && slices.Equal(t.From, u.From) && slices.EqualFunc(ps, qs, func(p, q core.Param) bool {
+			return p.Mode == q.Mode && core.Same(p.Type, q.Type)
+		}) {
+			return u
+		}
+	}
+	return nil
 }
 
 func (c *checker) signature(f *core.Fn, t *fnDecl) {

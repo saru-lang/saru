@@ -113,6 +113,9 @@ func deepen(env *kernel.Env, sq kernel.Sequent, m mode, effort int) *kernel.Step
 		}
 	}
 	if m == usual {
+		if p, _ := attempt(env, sq, 2, sealed, effort/3); p != nil {
+			return p
+		}
 		for limit := 1; limit <= 2; limit++ {
 			p, more := attempt(env, sq, limit, folded, effort/3)
 			if p != nil {
@@ -144,6 +147,8 @@ const (
 	// folded takes apart no def but the one the goal is about. It is quick to
 	// see what follows from facts that speak of the same defs.
 	folded
+	// sealed takes apart no def at all: what defs promise is often enough.
+	sealed
 	// thorough also finds that products of equal factors are equal and looks
 	// for elements of joined lists, and computes calls that could be unfolded
 	// just as well. This matters seldom and takes effort away from other steps.
@@ -167,7 +172,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, limit int, m mode, effort int) 
 	s := &search{
 		env: env, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, loops: map[string]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, counts: map[int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded,
+		arith: newSimplex(), eq: newClasses(), bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, loops: map[string]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, counts: map[int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
