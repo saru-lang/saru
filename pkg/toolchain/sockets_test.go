@@ -190,7 +190,12 @@ fn serveOne(l: net.Listener) -> int:
             if len(c.remoteAddr().ip) != len(c.localAddr().ip):
                 return -100000
             for data in c:
-                sent = c.write(data)
+                match c.write(data):
+                    case Ok:
+                        pass
+                    case Err(why):
+                        say(errors.text(why))
+                        return -500000
             return 1
         case Err(why):
             return -200000
@@ -234,6 +239,29 @@ fn back(b: net.PacketConn) -> int:
             return 1
         case Err(why):
             return -400000
+# Shuts a listener down that just gave a connection and was not asked again.
+fn shutBetween(ms: int) -> int:
+    match net.listen("127.0.0.1:0"):
+        case Ok(l):
+            address = textOf(l.addr())
+            t = start asks(address, 1, 1)
+            mut n = 0
+            for given in l:
+                l.shutdown()
+                mut c = given
+                c.setTimeout(ms)
+                for data in c:
+                    sent = c.write(data)
+                    if n < 100:
+                        n += 1
+            asked = t.wait()
+            match l.accept():
+                case Ok(c):
+                    return -1
+                case Err(why):
+                    return n if why is Closed else -2
+        case Err(why):
+            return -3
 # Many clients that this program has itself.
 fn crowd(n: int, rounds: int) -> int:
     first = nextFile()
@@ -280,6 +308,8 @@ impl sockets(kind: int, a: int, b: int, path: Bytes) -> int:
         return plain(a)
     if kind == 2:
         return kinds(path)
+    if kind == 4:
+        return shutBetween(a)
     return crowd(a, b)
 `
 
@@ -398,9 +428,10 @@ func back(t *testing.T, c net.Conn, data []byte) {
 	}
 }
 
+// This runs alone. Tests that send much at once can use up the network buffers of
+// macOS, and then a connection over IPv6 may stand still for many seconds.
 func TestSockets(t *testing.T) {
 	exe := socketed(t)
-	t.Parallel()
 	t.Run("many", func(t *testing.T) {
 		r := serving(t, exe, 0, "0", "0", "0")
 		var all sync.WaitGroup
@@ -552,6 +583,8 @@ func TestSockets(t *testing.T) {
 	}{
 		"kinds": {"2", "0", "0", "300022\n"},
 		"crowd": {"3", "100", "50", "5100\n"},
+		"shut":  {"4", "5000", "0", "1\n"},
+		"long":  {"4", "2000000000", "0", "1\n"}, // more milliseconds than the system waits
 	} {
 		t.Run(name, func(t *testing.T) {
 			if out, err := output(t, exe, c.kind, c.a, c.b, path); out != c.want || err != nil {
