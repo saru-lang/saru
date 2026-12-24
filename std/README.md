@@ -38,6 +38,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `log` | Lines with a time for the standard error or a file | |
 | `log/slog` | The same with fields that other programs can read | |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines | |
+| `expvar` | Numbers by which a program shows how it does | |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
@@ -110,7 +111,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 1. What the table names for the basic modules and `slices`.
 2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. What fewer programs need: `expvar`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
+3. What fewer programs need: `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/mldsa`.
 4. What Go does not have: sets and ordered tables (`container/set`, `container/tree`), then windows, drawing and input.
 
 ## Where the rest of Go's library went
