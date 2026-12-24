@@ -169,19 +169,19 @@ func compiler(p program, language int, cpu, exe string) []string {
 	if runtime.GOARCH == "amd64" {
 		processor = "-march=" + cpu // where the other flag has another meaning
 	}
-	source := "bench/" + p.name + "/" + p.name
+	source := "bench/programs/" + p.name + "/"
 	switch language {
 	case c:
-		return []string{"clang", "-std=c17", "-O3", processor, "-o", exe, source + ".c", "-lm"}
+		return []string{"clang", "-std=c17", "-O3", processor, "-o", exe, source + "c/main.c", "-lm"}
 	case cpp:
-		return []string{"clang++", "-std=c++20", "-O3", processor, "-pthread", "-o", exe, source + ".cpp"}
+		return []string{"clang++", "-std=c++20", "-O3", processor, "-pthread", "-o", exe, source + "cpp/main.cpp"}
 	case rust:
-		return []string{"rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=" + cpu, "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe, source + ".rs"}
+		return []string{"rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=" + cpu, "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe, source + "rust/main.rs"}
 	case golang:
 		if p.tasks {
-			return []string{"go", "build", "-o", exe, "./bench/tasks/goroutines"}
+			return []string{"go", "build", "-o", exe, "./bench/tasks/go"}
 		}
-		return []string{"go", "build", "-o", exe, "./bench/" + p.name + "/go"}
+		return []string{"go", "build", "-o", exe, "./" + source + "go"}
 	}
 	panic("no such language")
 }

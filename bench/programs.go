@@ -22,7 +22,7 @@ const (
 var names = [languages]string{"Saru", "C", "C++", "Rust", "Go"}
 
 // A program is given an input file or a number, and does the same work in each
-// language. Those of the other languages are in bench/NAME.
+// language. Each language has its directory in bench/programs/NAME.
 type program struct {
 	name    string
 	dir, fn string // of the one in Saru
@@ -34,7 +34,7 @@ type program struct {
 	// is given where only its instructions are counted.
 	n, few int
 
-	// tasks says that the program in Go is one of bench/tasks/goroutines, which
+	// tasks says that the program in Go is one of bench/tasks/go, which
 	// is told its name first.
 	tasks bool
 }
@@ -78,8 +78,8 @@ var groups = []group{
 	}},
 	{name: "concurrency", programs: []program{
 		{name: "matrix-all", dir: "examples/matrix", fn: "productByAll", rivals: most, input: matrices},
-		{name: "tree", dir: "bench/tasks", rivals: onlyGo, n: 32, tasks: true},
-		{name: "pool", dir: "bench/tasks", rivals: onlyGo, n: 100000, tasks: true},
+		{name: "tree", dir: "bench/tasks/saru", rivals: onlyGo, n: 32, tasks: true},
+		{name: "pool", dir: "bench/tasks/saru", rivals: onlyGo, n: 100000, tasks: true},
 	}},
 	{name: "watched", watched: true, programs: []program{
 		{name: "checksum", rivals: most, input: noise},
@@ -93,7 +93,7 @@ const workers = "10"
 func (p program) source() (dir, fn string) {
 	dir, fn = p.dir, p.fn
 	if dir == "" {
-		dir = "bench/" + p.name
+		dir = "bench/programs/" + p.name + "/saru"
 	}
 	if fn == "" {
 		fn = p.name

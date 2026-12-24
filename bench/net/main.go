@@ -163,7 +163,7 @@ func main() {
 	must(err)
 	defer os.RemoveAll(dir)
 	golang := filepath.Join(dir, "go")
-	if out, err := exec.Command("go", "build", "-o", golang, "./bench/net/goservers").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", golang, "./bench/net/go").CombinedOutput(); err != nil {
 		must(fmt.Errorf("%w\n%s", err, out))
 	}
 	fmt.Println("| server | connections | Saru | Go | Saru, processor | Go, processor | Saru, idle and most memory | Go, idle and most memory |")
@@ -173,7 +173,7 @@ func main() {
 			continue
 		}
 		exe := filepath.Join(dir, k.name)
-		r, err := toolchain.Build("bench/net", k.name, exe, false, toolchain.Host())
+		r, err := toolchain.Build("bench/net/saru", k.name, exe, false, toolchain.Host())
 		must(err)
 		if !r.OK {
 			must(fmt.Errorf("%v", r.Diagnostics[0]))
