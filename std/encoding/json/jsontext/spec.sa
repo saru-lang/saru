@@ -1,0 +1,332 @@
+# JSON piece by piece, for texts that a program does not hold as a whole.
+#
+# A text is any number of values, one after the other. Of an object it gives
+# each name as a Text and then the value. All members with one name are kept.
+
+use std.bufio
+use std.encoding.json
+use std.errors
+use std.io
+
+type Token = Null | Bool(value: bool) | Number(digits: Bytes) | Text(value: Bytes)
+    | ArrayStart | ArrayEnd | ObjectStart | ObjectEnd
+
+# What comes next in an array or an object that is open: an item, a name, or the
+# value of a member. begun says whether it has an item or a member already.
+type Level = Item(begun: bool) | Name(begun: bool) | Member
+
+# All that is open, with the innermost last.
+type Place = List[Level]
+
+const deepest = 1000  # arrays and objects may nest this far
+
+fn isEnd(t: Token) -> bool:
+    return t is ArrayEnd or t is ObjectEnd
+
+fn isNumber(digits: Bytes) -> bool:
+    return json.read(digits) == Ok(json.Number(digits))
+
+# Whether t may come at a place.
+fn fits(place: Place, t: Token) -> bool:
+    if t is Number and not isNumber(t.digits):
+        return false
+    if (t is ArrayStart or t is ObjectStart) and len(place) >= deepest:
+        return false
+    if len(place) == 0:
+        return not isEnd(t)
+    match place[len(place) - 1]:
+        case Item(_):
+            return not (t is ObjectEnd)
+        case Name(_):
+            return t is Text or t is ObjectEnd
+        case Member:
+            return not isEnd(t)
+
+# The place after a whole value.
+fn past(place: Place) -> Place:
+    if len(place) == 0:
+        return []
+    match place[len(place) - 1]:
+        case Item(_):
+            return place[:len(place) - 1] + [Item(true)]
+        case Name(_):
+            return place[:len(place) - 1] + [Member]
+        case Member:
+            return place[:len(place) - 1] + [Name(true)]
+
+# The place after t.
+fn after(place: Place, t: Token) -> Place:
+    match t:
+        case ArrayStart:
+            return place + [Item(false)]
+        case ObjectStart:
+            return place + [Name(false)]
+        case ArrayEnd:
+            return past(place[:len(place) - 1]) if len(place) > 0 else []
+        case ObjectEnd:
+            return past(place[:len(place) - 1]) if len(place) > 0 else []
+        case _:
+            return past(place)
+
+# What stands before the next item, member or value, unless the end comes.
+fn separator(place: Place) -> Bytes:
+    if len(place) == 0:
+        return ""
+    match place[len(place) - 1]:
+        case Item(begun):
+            return "," if begun else ""
+        case Name(begun):
+            return "," if begun else ""
+        case Member:
+            return ":"
+
+# Writing
+
+fn spelled(t: Token) -> Bytes:
+    match t:
+        case Null:
+            return "null"
+        case Bool(value):
+            return "true" if value else "false"
+        case Number(digits):
+            return digits
+        case Text(value):
+            return json.text(value)
+        case ArrayStart:
+            return "["
+        case ArrayEnd:
+            return "]"
+        case ObjectStart:
+            return "{"
+        case ObjectEnd:
+            return "}"
+
+fn before(place: Place, t: Token) -> Bytes:
+    return "" if isEnd(t) else separator(place)
+
+# What t adds to a text at a place. A line feed ends each of the values that
+# stand in nothing else.
+fn written(place: Place, t: Token) -> Bytes:
+    return before(place, t) + spelled(t) + ("\n" if after(place, t) == [] else "")
+
+type Problem = Syntax(at: int) | Misplaced | Failed(why: errors.Problem)
+
+fn possible(p: Problem) -> bool:
+    match p:
+        case Syntax(at):
+            return at >= 0
+        case Misplaced:
+            return true
+        case Failed(why):
+            return errors.possible(why)
+
+# Gathers what is written and passes it on in large parts. What is held when it
+# is given up is lost, so flush comes last.
+type Encoder[W: io.Writer](to: W, held: Bytes, place: Place):
+    fn new(to: W) -> Encoder[W]:
+        ensure result == Encoder(to, "", [])
+
+    # Fails with Misplaced, and writes nothing, if t does not fit.
+    fn write(mut self, t: Token) -> Result[Nothing, Problem]:
+        ensure result is Ok or possible(result.why)
+        ensure (result == Err(Misplaced)) == (not fits(old(self).place, t))
+        ensure result is Ok or not (result.why is Misplaced) or self == old(self)
+        ensure result is Err or self.place == after(old(self).place, t)
+        ensure result is Err or self.held == "" or self.held == old(self).held + written(old(self).place, t)
+
+    # Writes a whole value. Fails with Misplaced, and writes nothing, where only
+    # a name fits, or if the value holds something that JSON cannot.
+    fn writeValue(mut self, v: json.Value) -> Result[Nothing, Problem]:
+        ensure result is Ok or possible(result.why)
+        ensure result is Err or self.place == past(old(self).place)
+
+    fn flush(mut self) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure self.place == old(self).place and (result is Err or self.held == "")
+
+# Reading
+
+private fn isSpace(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+private fn afterSpaces(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (i < 0 or i > len(s) or end <= len(s))
+    return afterSpaces(s, i + 1) if 0 <= i < len(s) and isSpace(s[i]) else i
+
+# Whether c ends a number or a word.
+fn isBetween(c: int) -> bool:
+    return isSpace(c) or c == ',' or c == ':' or c == '"' or c == '[' or c == ']' or c == '{' or c == '}'
+
+private fn wordEnd(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (i < 0 or i > len(s) or end <= len(s))
+    return wordEnd(s, i + 1) if 0 <= i < len(s) and not isBetween(s[i]) else i
+
+# Where the quote is that ends a string which goes on at i.
+private fn closing(s: Bytes, i: int) -> end: Option[int]:
+    decreases len(s) - i
+    ensure end is None or i <= end.value < len(s)
+    if i < 0 or i >= len(s):
+        return None
+    if s[i] == '"':
+        return Some(i)
+    return closing(s, i + 2 if s[i] == '\\' else i + 1)
+
+# What the start of a text says: a token and where it ends, that there is
+# nothing more, that it goes on after what is there, or where it goes wrong.
+type Scan = Found(token: Token, end: int) | Over | Short | Wrong(at: int)
+
+# The token that is s[i:end], a word, a number or a string.
+private fn plain(s: Bytes, i: int, end: int) -> r: Scan:
+    ensure r is Wrong or r is Found
+    match json.read(s[i:end]):
+        case Ok(v):
+            match v:
+                case json.Null:
+                    return Found(Null, end)
+                case json.Bool(value):
+                    return Found(Bool(value), end)
+                case json.Number(digits):
+                    return Found(Number(digits), end)
+                case json.Text(value):
+                    return Found(Text(value), end)
+                case _:
+                    return Wrong(i)
+        case Err(why):
+            return Wrong(i + why.at)
+
+# The token at i, which is no space. ended says that nothing comes after s.
+private fn tokenAt(s: Bytes, i: int, ended: bool) -> Scan:
+    require 0 <= i < len(s)
+    if s[i] == '[':
+        return Found(ArrayStart, i + 1)
+    if s[i] == ']':
+        return Found(ArrayEnd, i + 1)
+    if s[i] == '{':
+        return Found(ObjectStart, i + 1)
+    if s[i] == '}':
+        return Found(ObjectEnd, i + 1)
+    if s[i] == '"':
+        match closing(s, i + 1):
+            case Some(e):
+                return plain(s, i, e + 1)
+            case None:
+                return Wrong(len(s)) if ended else Short
+    e = wordEnd(s, i)
+    if e == i:
+        return Wrong(i)
+    return Short if e == len(s) and not ended else plain(s, i, e)
+
+# The next token of a text that goes on with s at a place.
+fn scan(s: Bytes, place: Place, ended: bool) -> Scan:
+    i = afterSpaces(s, 0)
+    if i >= len(s):
+        return Short if not ended else Over if place == [] else Wrong(i)
+    # Without the separator, only the end of what is open may come.
+    apart = separator(place)
+    here = apart == [s[i]]
+    j = afterSpaces(s, i + 1) if here else i
+    if j >= len(s):
+        return Wrong(j) if ended else Short
+    r = tokenAt(s, j, ended)
+    match r:
+        case Found(token, _):
+            fine = fits(place, token) and (apart == "" or here != isEnd(token))
+            return r if fine else Wrong(j)
+        case _:
+            return r
+
+# Reads ahead as bufio.Reader does. No string, number or space between tokens
+# may have more than most bytes. passed is how much of the text is behind.
+type Decoder[R: io.Reader](from: bufio.Reader[R], most: int, passed: int, place: Place):
+    invariant 0 <= self.most and 0 <= self.passed
+
+    fn new(from: R, most: int) -> Decoder[R]:
+        require 0 <= most
+        ensure result == Decoder(bufio.Reader(from, ""), most, 0, [])
+
+    # The next token, or None at the end of the text.
+    fn read(mut self) -> Result[Option[Token], Problem]:
+        ensure result is Ok or possible(result.why) and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or result.value is Some or old(self).place == [] and self.place == []
+        ensure result is Err or result.value is None
+            or fits(old(self).place, result.value.value)
+                and self.place == after(old(self).place, result.value.value)
+        # Where enough is ahead, all depends on that alone.
+        ensure not (scan(old(self).from.ahead, old(self).place, false) is Found)
+            or result == Ok(Some(scan(old(self).from.ahead, old(self).place, false).token))
+
+    # Whether another item, member or value comes before the end of what is open.
+    fn more(mut self) -> Result[bool, Problem]:
+        ensure result is Ok or possible(result.why) and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
+
+    # The next whole value, or None at the end of the text. Where a name comes,
+    # that is the value. Fails with Syntax at the end of an array or an object.
+    fn readValue(mut self) -> Result[Option[json.Value], Problem]:
+        ensure result is Ok or possible(result.why) and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or self.place == (past(old(self).place) if result.value is Some else [])
+
+    # Goes past the next whole value, without keeping it. The result is false at
+    # the end of the text.
+    fn skip(mut self) -> Result[bool, Problem]:
+        ensure result is Ok or possible(result.why) and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or self.place == (past(old(self).place) if result.value else [])
+
+# All that a value is written as, one token after the other.
+fn tokens(v: json.Value) -> List[Token]:
+    decreases size(v), 0
+    match v:
+        case json.Null:
+            return [Null]
+        case json.Bool(value):
+            return [Bool(value)]
+        case json.Number(digits):
+            return [Number(digits)]
+        case json.Text(value):
+            return [Text(value)]
+        case json.Array(items):
+            return [ArrayStart] + ofItems(items, len(items)) + [ArrayEnd]
+        case json.Object(members):
+            return [ObjectStart] + ofMembers(members, len(members)) + [ObjectEnd]
+
+private fn ofItems(items: List[json.Value], n: int) -> List[Token]:
+    decreases size(items), n
+    if n <= 0 or n > len(items):
+        return []
+    return ofItems(items, n - 1) + tokens(items[n - 1])
+
+private fn ofMembers(members: List[json.Member], n: int) -> List[Token]:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return []
+    m = members[n - 1]
+    return ofMembers(members, n - 1) + [Text(m.name)] + tokens(m.value)
+
+# What tokens add to a text, one after the other.
+fn allWritten(place: Place, ts: List[Token]) -> Bytes:
+    decreases len(ts)
+    if len(ts) == 0:
+        return ""
+    return written(place, ts[0]) + allWritten(after(place, ts[0]), ts[1:])
+
+# The pieces make the same text as the whole.
+law likeTheWhole(v: json.Value):
+    ensure allWritten([], tokens(v)) == json.write(v) + "\n"
+
+fn holdsBytes(t: Token) -> bool:
+    match t:
+        case Text(value):
+            return json.isText(value)
+        case _:
+            return true
+
+# What is written is read again.
+law comesBack(place: Place, t: Token, rest: Bytes):
+    require fits(place, t) and holdsBytes(t)
+    require len(place) > 0 and (len(rest) == 0 or isBetween(rest[0]))
+    ensure scan(written(place, t) + rest, place, true) == Found(t, len(before(place, t)) + len(spelled(t)))

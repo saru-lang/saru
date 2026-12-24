@@ -1,0 +1,162 @@
+use std.bufio
+use std.encoding.json
+use std.errors
+use std.io
+
+const heldSize = 65536
+
+struct Encoder[W: io.Writer]:
+    to: W
+    held: Bytes
+    place: Place
+
+    impl new(take to: W) -> Encoder[W]:
+        return Encoder(to, [], [])
+
+    impl write(mut self, t: Token) -> Result[Nothing, Problem]:
+        if not fits(self.place, t):
+            return Err(Misplaced)
+        if not isEnd(t):
+            apart = separator(self.place)
+            self.held.append(apart)
+        spell(mut self.held, t)
+        advance(mut self.place, t)
+        if len(self.place) == 0:
+            self.held.push('\n')
+        return self.drain()
+
+    impl writeValue(mut self, v: json.Value) -> Result[Nothing, Problem]:
+        n = len(self.place)
+        if n > 0 and self.place[n - 1] is Name:
+            return Err(Misplaced)
+        if not holds(v, deepest - n):
+            return Err(Misplaced)
+        apart = separator(self.place)
+        self.held.append(apart)
+        whole = json.write(v)
+        self.held.append(whole)
+        step(mut self.place)
+        if len(self.place) == 0:
+            self.held.push('\n')
+        return self.drain()
+
+    impl flush(mut self) -> Result[Nothing, errors.Problem]:
+        if len(self.held) > 0:
+            try self.to.write(self.held)
+            self.held.clear()
+        return Ok
+
+    # Passes on what is held once that is much.
+    fn drain(mut self) -> Result[Nothing, Problem]:
+        ensure self.place == old(self).place
+        ensure result is Ok or possible(result.why) and not (result.why is Misplaced)
+        ensure result is Err or self.held == "" or self.held == old(self).held
+        if len(self.held) > heldSize:
+            match self.to.write(self.held):
+                case Ok:
+                    self.held.clear()
+                case Err(why):
+                    return Err(Failed(why))
+        return Ok
+
+fn spell(mut out: Bytes, t: Token):
+    ensure out == old(out) + spelled(t)
+    match t:
+        case Null:
+            out.append("null")
+        case Bool(value):
+            if value:
+                out.append("true")
+            else:
+                out.append("false")
+        case Number(digits):
+            out.append(digits)
+        case Text(value):
+            json.appendText(mut out, value)
+        case ArrayStart:
+            out.push('[')
+        case ArrayEnd:
+            out.push(']')
+        case ObjectStart:
+            out.push('{')
+        case ObjectEnd:
+            out.push('}')
+
+# past, in place.
+fn step(mut place: Place):
+    ensure place == past(old(place))
+    n = len(place)
+    if n == 0:
+        return
+    next = nextLevel(place[n - 1])
+    place[n - 1] = next
+
+fn nextLevel(level: Level) -> Level:
+    match level:
+        case Item(_):
+            return Item(true)
+        case Name(_):
+            return Member
+        case Member:
+            return Name(true)
+
+# after, in place.
+fn advance(mut place: Place, t: Token):
+    require not isEnd(t) or len(place) > 0
+    ensure place == after(old(place), t)
+    match t:
+        case ArrayStart:
+            place.push(Item(false))
+        case ObjectStart:
+            place.push(Name(false))
+        case ArrayEnd:
+            gone = place.pop()
+            step(mut place)
+        case ObjectEnd:
+            gone = place.pop()
+            step(mut place)
+        case _:
+            step(mut place)
+
+# json.isSound as code can ask it: what is Bytes in a program holds bytes, so
+# only the numbers and the depth are looked at.
+fn holds(v: json.Value, depth: int) -> bool:
+    decreases size(v)
+    match v:
+        case json.Number(digits):
+            return isNumber(digits)
+        case json.Array(items):
+            if depth <= 0:
+                return false
+            mut i = 0
+            while i < len(items):
+                invariant 0 <= i <= len(items)
+                decreases len(items) - i
+                if not holds(items[i], depth - 1):
+                    return false
+                i += 1
+            return true
+        case json.Object(members):
+            if depth <= 0:
+                return false
+            mut i = 0
+            while i < len(members):
+                invariant 0 <= i <= len(members)
+                decreases len(members) - i
+                if not holds(members[i].value, depth - 1):
+                    return false
+                i += 1
+            return true
+        case _:
+            return true
+
+impl isNumber(digits: Bytes) -> bool:
+    match json.read(digits):
+        case Ok(v):
+            match v:
+                case json.Number(found):
+                    return found == digits
+                case _:
+                    return false
+        case Err(why):
+            return false

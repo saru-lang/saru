@@ -1,0 +1,407 @@
+use std.encoding.json
+
+# What the module json does not say yet. Both need a law there.
+
+proof arrayGrows(items: List[json.Value], x: json.Value):
+    ensure json.write(json.Array(items + [x]))
+        == json.write(json.Array(items))[:len(json.write(json.Array(items))) - 1]
+            + ("," if len(items) > 0 else "") + json.write(x) + "]"
+    json.arrayGrows(items, x)
+
+proof numberChars(digits: Bytes):
+    require isNumber(digits)
+    ensure len(digits) > 0
+    ensure all(not isBetween(c) for c in digits)
+    json.numberChars(digits)
+    assert all(not isBetween(digits[k]) for k in range(len(digits))):
+        assert json.isNumberChar(digits[k])
+
+# The pieces make the same text as the whole.
+
+fn inArray(items: List[json.Value]) -> Bytes:
+    w = json.write(json.Array(items))
+    return w[1:len(w) - 1]
+
+proof arrayShape(items: List[json.Value]):
+    ensure json.write(json.Array(items)) == "[" + inArray(items) + "]"
+    pass
+
+proof pastEmpty(place: Place):
+    ensure (past(place) == []) == (len(place) == 0)
+    if len(place) > 0:
+        match place[len(place) - 1]:
+            case Item(_):
+                assert len(past(place)) == len(place)
+            case Name(_):
+                assert len(past(place)) == len(place)
+            case Member:
+                assert len(past(place)) == len(place)
+
+proof valueWritten(place: Place, v: json.Value, rest: List[Token]):
+    ensure allWritten(place, tokens(v) + rest)
+        == separator(place) + json.write(v) + ("\n" if len(place) == 0 else "")
+            + allWritten(past(place), rest)
+    decreases size(v), 0
+    pastEmpty(place)
+    match v:
+        case json.Null:
+            assert tokens(v) == [Null]
+            scalarWritten(place, Null, rest)
+            assert json.write(v) == spelled(Null)
+        case json.Bool(value):
+            assert tokens(v) == [Bool(value)]
+            scalarWritten(place, Bool(value), rest)
+            if value:
+                assert v == json.Bool(true)
+                assert spelled(Bool(value)) == "true"
+            else:
+                assert v == json.Bool(false)
+                assert spelled(Bool(value)) == "false"
+        case json.Number(digits):
+            assert tokens(v) == [Number(digits)]
+            scalarWritten(place, Number(digits), rest)
+            assert json.write(v) == spelled(Number(digits))
+            assert json.write(v) == digits
+        case json.Text(value):
+            assert tokens(v) == [Text(value)]
+            scalarWritten(place, Text(value), rest)
+            assert json.write(v) == spelled(Text(value))
+        case json.Array(items):
+            n = len(items)
+            tail = [ArrayEnd] + rest
+            open = place + [Item(false)]
+            oneWritten(place, ArrayStart, ofItems(items, n) + tail)
+            assert tokens(v) + rest == [ArrayStart] + (ofItems(items, n) + tail)
+            itemsWritten(place, items, n, tail)
+            assert items[:n] == items
+            last = place + [Item(n > 0)]
+            oneWritten(last, ArrayEnd, rest)
+            assert last[:len(last) - 1] == place
+            arrayShape(items)
+            assert v == json.Array(items)
+            sep = separator(place)
+            feed: Bytes = "\n" if len(place) == 0 else ""
+            assert after(place, ArrayStart) == open
+            assert open != []
+            startWritten(place, ArrayStart)
+            assert spelled(ArrayStart) == "["
+            assert after(last, ArrayEnd) == past(place)
+            endWritten(last, ArrayEnd)
+            assert spelled(ArrayEnd) == "]"
+            inner = allWritten(open, ofItems(items, n) + tail)
+            assert inner == inArray(items) + ("]" + feed + allWritten(past(place), rest))
+            assert allWritten(place, tokens(v) + rest) == sep + "[" + inner
+        case json.Object(members):
+            n = len(members)
+            tail = [ObjectEnd] + rest
+            open = place + [Name(false)]
+            oneWritten(place, ObjectStart, ofMembers(members, n) + tail)
+            assert tokens(v) + rest == [ObjectStart] + (ofMembers(members, n) + tail)
+            membersWritten(place, members, n, tail)
+            assert members[:n] == members
+            last = place + [Name(n > 0)]
+            oneWritten(last, ObjectEnd, rest)
+            assert last[:len(last) - 1] == place
+            json.objectWritten(members)
+            assert v == json.Object(members)
+            sep = separator(place)
+            feed: Bytes = "\n" if len(place) == 0 else ""
+            assert after(place, ObjectStart) == open
+            assert open != []
+            startWritten(place, ObjectStart)
+            assert spelled(ObjectStart) == "{"
+            assert after(last, ObjectEnd) == past(place)
+            endWritten(last, ObjectEnd)
+            assert spelled(ObjectEnd) == "}"
+            inner = allWritten(open, ofMembers(members, n) + tail)
+            assert inner == json.inside(members) + ("}" + feed + allWritten(past(place), rest))
+            assert allWritten(place, tokens(v) + rest) == sep + "{" + inner
+
+# A token that is a value of its own.
+proof scalarWritten(place: Place, t: Token, rest: List[Token]):
+    require not (t is ArrayStart or t is ObjectStart or isEnd(t))
+    ensure allWritten(place, [t] + rest)
+        == separator(place) + spelled(t) + ("\n" if len(place) == 0 else "")
+            + allWritten(past(place), rest)
+    oneWritten(place, t, rest)
+    pastEmpty(place)
+    match t:
+        case Null:
+            assert after(place, t) == past(place)
+        case Bool(b):
+            assert after(place, t) == past(place)
+        case Number(d):
+            assert after(place, t) == past(place)
+        case Text(x):
+            assert after(place, t) == past(place)
+        case _:
+            assert false
+    assert before(place, t) == separator(place)
+    feed: Bytes = "\n" if len(place) == 0 else ""
+    assert written(place, t) == separator(place) + spelled(t) + feed
+
+proof startWritten(place: Place, t: Token):
+    require t is ArrayStart or t is ObjectStart
+    ensure written(place, t) == separator(place) + spelled(t)
+    match t:
+        case ArrayStart:
+            assert after(place, t) == place + [Item(false)]
+        case ObjectStart:
+            assert after(place, t) == place + [Name(false)]
+        case _:
+            assert false
+    assert after(place, t) != []
+    assert before(place, t) == separator(place)
+
+proof endWritten(place: Place, t: Token):
+    require isEnd(t) and len(place) > 0
+    ensure after(place, t) == past(place[:len(place) - 1])
+    ensure written(place, t) == spelled(t) + ("\n" if len(place) == 1 else "")
+    below = place[:len(place) - 1]
+    pastEmpty(below)
+    match t:
+        case ArrayEnd:
+            assert after(place, t) == past(below)
+        case ObjectEnd:
+            assert after(place, t) == past(below)
+        case _:
+            assert false
+    assert before(place, t) == ""
+    feed: Bytes = "\n" if len(place) == 1 else ""
+    assert written(place, t) == spelled(t) + feed
+
+proof oneWritten(place: Place, t: Token, rest: List[Token]):
+    ensure allWritten(place, [t] + rest) == written(place, t) + allWritten(after(place, t), rest)
+    assert ([t] + rest)[0] == t
+    assert ([t] + rest)[1:] == rest
+
+proof itemsWritten(place: Place, items: List[json.Value], n: int, rest: List[Token]):
+    require 0 <= n <= len(items)
+    ensure allWritten(place + [Item(false)], ofItems(items, n) + rest)
+        == inArray(items[:n]) + allWritten(place + [Item(n > 0)], rest)
+    decreases size(items), n
+    if n == 0:
+        assert ofItems(items, n) + rest == rest
+        assert items[:0] == []
+        assert inArray(items[:0]) == ""
+    else:
+        x = items[n - 1]
+        next = tokens(x) + rest
+        assert ofItems(items, n) + rest == ofItems(items, n - 1) + next
+        itemsWritten(place, items, n - 1, next)
+        here = place + [Item(n > 1)]
+        valueWritten(here, x, rest)
+        assert here[:len(here) - 1] == place
+        assert past(here) == place + [Item(true)]
+        arrayGrows(items[:n - 1], x)
+        arrayShape(items[:n - 1])
+        arrayShape(items[:n])
+        assert items[:n - 1] + [x] == items[:n]
+        shorter = json.write(json.Array(items[:n - 1]))
+        assert shorter[:len(shorter) - 1] == "[" + inArray(items[:n - 1])
+        assert shorter == "[" + inArray(items[:n - 1]) + "]"
+        assert len(items[:n - 1]) == n - 1
+        longer = "[" + inArray(items[:n - 1]) + ("," if n > 1 else "") + json.write(x) + "]"
+        assert json.write(json.Array(items[:n])) == longer
+        assert longer[1:len(longer) - 1] == inArray(items[:n - 1]) + ("," if n > 1 else "") + json.write(x)
+        assert inArray(items[:n]) == inArray(items[:n - 1]) + ("," if n > 1 else "") + json.write(x)
+
+proof membersWritten(place: Place, members: List[json.Member], n: int, rest: List[Token]):
+    require 0 <= n <= len(members)
+    ensure allWritten(place + [Name(false)], ofMembers(members, n) + rest)
+        == json.inside(members[:n]) + allWritten(place + [Name(n > 0)], rest)
+    decreases size(members), n
+    if n == 0:
+        assert ofMembers(members, n) + rest == rest
+        assert members[:0] == []
+        json.objectWritten(members[:0])
+        assert json.inside(members[:0]) == ""
+    else:
+        m = members[n - 1]
+        value = tokens(m.value) + rest
+        next = [Text(m.name)] + value
+        assert ofMembers(members, n) + rest == ofMembers(members, n - 1) + next
+        membersWritten(place, members, n - 1, next)
+        here = place + [Name(n > 1)]
+        mid = place + [Member]
+        oneWritten(here, Text(m.name), value)
+        assert here[:len(here) - 1] == place
+        assert after(here, Text(m.name)) == mid
+        valueWritten(mid, m.value, rest)
+        assert mid[:len(mid) - 1] == place
+        assert past(mid) == place + [Name(true)]
+        json.insideOfOne(m)
+        json.insideOfBoth(members[:n - 1], [m])
+        assert members[:n - 1] + [m] == members[:n]
+        sep: Bytes = "," if n > 1 else ""
+        assert separator(here) == sep
+        assert before(here, Text(m.name)) == sep
+        assert spelled(Text(m.name)) == json.text(m.name)
+        assert after(here, Text(m.name)) != []
+        assert written(here, Text(m.name)) == sep + json.text(m.name)
+        assert separator(mid) == ":"
+        last = place + [Name(true)]
+        assert last == place + [Name(n > 0)]
+        tailed = allWritten(last, rest)
+        assert allWritten(mid, value) == ":" + json.write(m.value) + tailed
+        assert allWritten(here, next) == sep + json.text(m.name) + ":" + json.write(m.value) + tailed
+        assert len(members[:n - 1]) == n - 1
+        assert json.inside([m]) == json.text(m.name) + ":" + json.write(m.value)
+        assert json.inside(members[:n]) == json.inside(members[:n - 1]) + sep + json.inside([m])
+        assert allWritten(place + [Name(false)], ofMembers(members, n) + rest) == json.inside(members[:n - 1]) + allWritten(here, next)
+
+proof likeTheWhole(v: json.Value):
+    none: List[Token] = []
+    valueWritten([], v, none)
+    assert tokens(v) + none == tokens(v)
+
+# What is written is read again.
+
+proof wordRuns(s: Bytes, i: int, end: int):
+    require 0 <= i <= end <= len(s)
+    require all(not isBetween(s[k]) for k in range(i, end))
+    require end == len(s) or isBetween(s[end])
+    ensure wordEnd(s, i) == end
+    decreases end - i
+    if i < end:
+        wordRuns(s, i + 1, end)
+
+# A character of a string is gone past as a whole.
+proof pastCharacter(s: Bytes, at: int, c: int):
+    require 0 <= at and at + len(json.inString(c)) <= len(s)
+    require s[at:at + len(json.inString(c))] == json.inString(c)
+    ensure closing(s, at) == closing(s, at + len(json.inString(c)))
+    w = json.inString(c)
+    assert all(s[at + k] == w[k] for k in range(len(w))):
+        assert s[at:at + len(w)][k] == s[at + k]
+    if c == '"' or c == '\\' or c == 10 or c == 13 or c == 9:
+        assert len(w) == 2 and w[0] == '\\'
+        assert s[at] == w[0]
+    elif 0 <= c < ' ':
+        assert len(w) == 6 and w[0] == '\\' and w[1] == 'u' and w[2] == '0' and w[3] == '0'
+        assert w[4] != '"' and w[4] != '\\' and w[5] != '"' and w[5] != '\\'
+        assert s[at] == w[0]
+        assert s[at + 2] == w[2]
+        assert s[at + 3] == w[3]
+        assert s[at + 4] == w[4]
+        assert s[at + 5] == w[5]
+        assert closing(s, at) == closing(s, at + 2)
+        assert closing(s, at + 2) == closing(s, at + 3)
+        assert closing(s, at + 3) == closing(s, at + 4)
+        assert closing(s, at + 4) == closing(s, at + 5)
+        assert closing(s, at + 5) == closing(s, at + 6)
+    else:
+        assert w == [c]
+        assert s[at] == w[0]
+
+proof pastText(p: Bytes, value: Bytes, tail: Bytes):
+    ensure len(json.text(value)) >= 2
+    ensure closing(p + json.text(value)[:len(json.text(value)) - 1] + tail, len(p) + 1)
+        == closing(p + json.text(value)[:len(json.text(value)) - 1] + tail, len(p) + len(json.text(value)) - 1)
+    decreases len(value)
+    if len(value) == 0:
+        assert value == ""
+        assert json.text(value) == "\"\""
+    else:
+        f = value[:len(value) - 1]
+        c = value[len(value) - 1]
+        assert f + [c] == value
+        json.textGrows(f, c)
+        w = json.inString(c)
+        pastText(p, f, w + tail)
+        head = json.text(f)[:len(json.text(f)) - 1]
+        body = json.text(value)[:len(json.text(value)) - 1]
+        assert body == head + w
+        s = p + body + tail
+        assert s == p + head + (w + tail)
+        at = len(p) + len(head)
+        assert s[at:at + len(w)] == w
+        pastCharacter(s, at, c)
+
+proof textCloses(p: Bytes, value: Bytes, tail: Bytes):
+    ensure len(json.text(value)) >= 2
+    ensure closing(p + json.text(value) + tail, len(p) + 1) == Some(len(p) + len(json.text(value)) - 1)
+    pastText(p, value, "\"" + tail)
+    w = json.text(value)
+    body = w[:len(w) - 1]
+    assert w == body + "\""
+    s = p + w + tail
+    assert s == p + body + ("\"" + tail)
+    assert s[len(p) + len(w) - 1] == '"'
+
+proof tokenWritten(p: Bytes, t: Token, tail: Bytes):
+    require holdsBytes(t)
+    require not (t is Number) or isNumber(t.digits)
+    require len(tail) == 0 or isBetween(tail[0])
+    ensure len(spelled(t)) > 0 and not isSpace(spelled(t)[0])
+    ensure isEnd(t) == (spelled(t)[0] == ']' or spelled(t)[0] == '}')
+    ensure spelled(t)[0] != ',' and spelled(t)[0] != ':'
+    ensure tokenAt(p + spelled(t) + tail, len(p), true) == Found(t, len(p) + len(spelled(t)))
+    w = spelled(t)
+    s = p + w + tail
+    i = len(p)
+    e = len(p) + len(w)
+    assert s[i:e] == w
+    assert e == len(s) or s[e] == tail[0]
+    match t:
+        case Null:
+            assert s[i] == 'n'
+            assert all(not isBetween(s[k]) for k in range(i, e)):
+                assert s[k] == w[k - i]
+            wordRuns(s, i, e)
+            assert json.read("null") == Ok(json.Null)
+        case Bool(value):
+            assert all(not isBetween(s[k]) for k in range(i, e)):
+                assert s[k] == w[k - i]
+            wordRuns(s, i, e)
+            if value:
+                assert s[i] == 't'
+                assert json.read("true") == Ok(json.Bool(true))
+            else:
+                assert s[i] == 'f'
+                assert json.read("false") == Ok(json.Bool(false))
+        case Number(digits):
+            numberChars(digits)
+            assert not isBetween(digits[0])
+            assert s[i] == digits[0]
+            assert all(not isBetween(s[k]) for k in range(i, e)):
+                assert s[k] == digits[k - i]
+            wordRuns(s, i, e)
+        case Text(value):
+            textCloses(p, value, tail)
+            assert s[i] == '"'
+            json.comesBack(json.Text(value))
+            assert json.write(json.Text(value)) == w
+            assert json.read(w) == Ok(json.Text(value))
+        case ArrayStart:
+            assert s[i] == '['
+        case ArrayEnd:
+            assert s[i] == ']'
+        case ObjectStart:
+            assert s[i] == '{'
+        case ObjectEnd:
+            assert s[i] == '}'
+
+proof comesBack(place: Place, t: Token, rest: Bytes):
+    apart = before(place, t)
+    w = spelled(t)
+    feed = "\n" if after(place, t) == [] else ""
+    tail = feed + rest
+    s = written(place, t) + rest
+    assert s == apart + w + tail
+    assert len(tail) == 0 or isBetween(tail[0])
+    tokenWritten(apart, t, tail)
+    assert len(apart) <= 1
+    j = len(apart)
+    assert s[j] == w[0]
+    if len(apart) == 0:
+        assert s[0] == w[0]
+        assert afterSpaces(s, 0) == 0
+        assert separator(place) != [s[0]]
+    else:
+        assert apart == separator(place)
+        assert s[0] == apart[0]
+        assert apart[0] == ',' or apart[0] == ':'
+        assert afterSpaces(s, 0) == 0
+        assert separator(place) == [s[0]]
+        assert afterSpaces(s, 1) == 1
