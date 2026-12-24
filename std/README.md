@@ -29,18 +29,21 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `log` | Lines with a time for the standard error or a file | |
 | `crypto/tls` | TLS 1.3 | AES, P-256, ML-KEM, choosing a protocol (ALPN) or a certificate by the name of the host, certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys | making them, revocation |
-| `crypto/sha256`, `crypto/sha512` | SHA-2 | SHA-224; hashing piece by piece |
-| `crypto/hmac`, `crypto/hkdf` | Codes and keys made with a hash | hashes other than SHA-256 |
+| `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
+| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3 | SHA-224; hashing piece by piece |
+| `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
+| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with a hash; keys made from passwords | hashes other than SHA-256 |
 | `crypto/ecdh` | Agreement on a key | P-256, P-384 |
-| `crypto/rsa`, `crypto/ecdsa` | Signatures | making keys |
+| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys |
 | `crypto/rand` | Bytes that nobody can foresee | |
-| `encoding/hex`, `encoding/base64` | Bytes as text | `Dump` |
+| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | `Dump` |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in | writing PEM |
 | `encoding/binary` | Numbers as bytes | |
 | `encoding/json` | JSON | turning values into types of the program |
 | `encoding/csv` | Tables as text | |
 | `io` | What can be read from and written to, as interfaces, and what joins, cuts and copies such streams | reading from a place (`ReadSeeker`, `SectionReader`), pipes |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |
+| `mime` | Which type a file has by its name, and types with parameters as headers hold them | |
 | `flag` | Arguments of a command | |
 | `fmt` | A text with places that values fill, and columns | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
@@ -53,7 +56,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
-| `internal/modular`, `internal/field25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
+| `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
+| `internal/curves` | Points of the curves P-256 and P-384 | |
+| `internal/ghash` | The sum that GCM makes its tags from | |
 | `internal/padding` | The end of a message that is hashed | |
 
 `sync`, `context` and the timers of `time` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, and a timer is a `receive` with a limit.
@@ -63,9 +68,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 1. What the table names for the basic modules, `slices` and `math/rand`.
 2. Streams: `io/fs`, `iter`.
 3. Sums: `hash`, `hash/maphash`.
-4. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/aes`, `crypto/cipher`, `crypto/ed25519`, `crypto/sha1` (for WebSocket), `crypto/sha3`, `crypto/subtle`, `crypto/mlkem`, `crypto/pbkdf2`, `mime`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
+4. What the table names for `net`, `net/http` and `crypto/tls`, with `crypto/mlkem`, `mime/multipart`, `net/http/cookiejar`, `net/textproto`, `net/mail`, `net/smtp`.
 5. The system: `os/exec`, `os/signal`, `os/user`, `path/filepath`, `log/slog`, `embed`.
-6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `encoding/base32`, `unicode/utf16`, `uuid`.
+6. Text: `regexp`, `text/template`, `html`, `html/template`, `encoding/xml`, `unicode/utf16`, `uuid`.
 7. Data: `database/sql` with `database/sql/driver`, `archive/tar`, `archive/zip`, `math/big`, `encoding/json/jsontext`, `compress/bzip2`, `compress/lzw`.
 8. Pictures: `image`, `image/color`, `image/draw`, `image/png`, `image/jpeg`, `image/gif`.
 9. What fewer programs need: `encoding/ascii85`, `mime/quotedprintable`, `math/cmplx`, `index/suffixarray`, `text/scanner`, `image/color/palette`, `expvar`, `log/syslog`, `net/http/cgi`, `net/http/fcgi`, `net/http/httputil`, `crypto/hpke`, `crypto/mldsa`.
@@ -89,6 +94,7 @@ These have no module of their own, because something else does their work or the
 | `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check` |
 | `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |
 | `encoding/gob`, `net/rpc`, `net/rpc/jsonrpc` | `encoding/json`; `gob` and `net/rpc` speak formats of Go alone |
+| `crypto/subtle` | `hmac.same` |
 | `crypto/des`, `crypto/dsa`, `crypto/rc4`, `crypto/md5` | left out, because they are broken |
 | `runtime` and what is below it, `reflect`, `unique`, `weak`, `structs`, `plugin` | left out: there is no garbage collector and no type at run time |
 | `go/...`, `debug/...`, `regexp/syntax`, `text/template/parse`, `crypto/fips140` | left out: they are parts of Go's tools and builds |
