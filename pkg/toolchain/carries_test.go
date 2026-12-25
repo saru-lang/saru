@@ -111,6 +111,12 @@ impl run(s: Bytes) -> int:
         z1 = less(b, b, k3.hi)
         z2 = plus(z1.lo, z1.lo, z1.hi)
         put(mut out, z0.lo, z0.hi, z1.lo, z1.hi, z2.lo)
+        # The carry of one chain added to that of another, and to a word.
+        u0 = plus(a, b, 0)
+        u1 = plus(c, d, u0.hi)
+        v0 = plus(e, f, 0)
+        v1 = plus(g, h, v0.hi)
+        put(mut out, u0.lo, u1.lo, v0.lo, v1.lo, u1.hi + v1.hi + (a >> 1))
         sum = mixed(sum, out)
         at += 8
     return sum >> 1
@@ -191,6 +197,11 @@ func TestCarriesOfWords(t *testing.T) {
 		z1, x := less(b, b, k)
 		z2, _ := plus(z1, z1, x)
 		put(0, 0, z1, x, z2)
+		u0, x := plus(a, b, 0)
+		u1, x := plus(c, d, x)
+		v0, y := plus(e, f, 0)
+		v1, y := plus(g, h, y)
+		put(u0, u1, v0, v1, x+y+a>>1)
 	}
 	for _, without := range [][]string{nil, {"carry"}, {"combine"}} {
 		exe := filepath.Join(t.TempDir(), "run")

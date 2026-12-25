@@ -121,7 +121,7 @@ func (b *builder) steps(x *Block) bool {
 				continue
 			}
 			op := map[Op]Op{Add: AddWith, Sub: SubWith}[v.Op]
-			if a.Op == v.Op && sums(a) && a.uses == 1 && steps[a].in == nil {
+			if a.Op == v.Op && sums(a) && a.uses == 1 && steps[a].in == nil && of[a] == nil {
 				steps[v] = step{op, a.Args[0], a.Args[1], in}
 			} else if steps[of[in]].in != nil {
 				steps[v] = step{op, a, b.zero(), in}
