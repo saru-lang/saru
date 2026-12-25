@@ -63,29 +63,8 @@ struct Client:
     invariant self.flow > 0 or isHeld(self.keep, self.link, self.kind, self.came)
 
     impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
-        names: List[Bytes] = ["accept-encoding", "range"]
-        mut coded = false
-        for i in range(len(e.headers)):
-            invariant coded == any(isOneOf(e.headers[j], ["accept-encoding", "range"]) for j in range(i))
-            if isOneOf(e.headers[i], names):
-                coded = true
-        assert coded == isCoded(e)
-        mut headers: List[textproto.Header] = []
-        for i in range(len(e.headers)):
-            invariant headers == e.headers[:i]
-            headers.push(e.headers[i].clone())
-        assert headers == e.headers
-        if not coded:
-            added = textproto.Header("Accept-Encoding", "gzip")
-            proof:
-                gzipIsFree(added)
-                freeAppended(e.headers, added)
-            headers.push(added.clone())
-        asked = Errand(e.to.clone(), e.method.clone(), headers, e.body.clone())
-        proof:
-            assert isReady(asked)
-        proof:
-            assert asked == askedFor(e)
+        coded = isCoded(e)
+        asked = asking(e, coded)
         most = self.most
         mut reply = try self.follow(asked)
         proof:
@@ -816,16 +795,7 @@ struct Client:
                         self.link = Some(Sealed(safe))
             case None:
                 return Failed(errors.Closed)
-        mut data = writeCall(c, true)
-        if e.to.scheme == "http":
-            match proxy:
-                case Some(p):
-                    if p.scheme != "socks5":
-                        proof:
-                            throughIsSound(c, p)
-                        data = writeCall(callThrough(c, p), true)
-                case None:
-                    pass
+        data = toSend(c, e.to.scheme, proxy)
         wrote = linkWrite(mut self.link, self.ms, data)
         proof:
             outside.joined(ready, acts[len(ready):])
@@ -1460,3 +1430,38 @@ proof endsNow(a: List[outside.Act], b: List[outside.Act]):
     if len(b) == 0:
         assert a + b == a
     endsAs(a, b)
+
+impl isCoded(e: Errand) -> bool:
+    names: List[Bytes] = ["accept-encoding", "range"]
+    for i in range(len(e.headers)):
+        invariant not any(isOneOf(e.headers[j], ["accept-encoding", "range"]) for j in range(i))
+        if isOneOf(e.headers[i], names):
+            return true
+    return false
+
+fn asking(e: Errand, coded: bool) -> Errand:
+    require isReady(e) and coded == isCoded(e)
+    ensure result == askedFor(e) and isReady(result)
+    mut asked = e.clone()
+    if not coded:
+        added = textproto.Header("Accept-Encoding", "gzip")
+        proof:
+            gzipIsFree(added)
+            freeAppended(e.headers, added)
+        asked.headers.push(added.clone())
+    return asked
+
+# What goes to the server, or to a proxy that passes calls on.
+fn toSend(c: Call, scheme: Bytes, proxy: Option[url.Url]) -> Bytes:
+    require isSound(c)
+    ensure proxy is Some or result == writeCall(c, true)
+    if scheme == "http":
+        match proxy:
+            case Some(p):
+                if p.scheme != "socks5":
+                    proof:
+                        throughIsSound(c, p)
+                    return writeCall(callThrough(c, p), true)
+            case None:
+                pass
+    return writeCall(c, true)
