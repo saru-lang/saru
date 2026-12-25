@@ -66,8 +66,20 @@ func (s *server) talk(pieces ...string) string {
 			break
 		}
 	}
-	c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	out, _ := io.ReadAll(c)
+	// The answer may take a while to start on a busy machine; once it has
+	// started, a pause of 300 ms ends it.
+	var out []byte
+	buf := make([]byte, 64<<10)
+	wait := 10 * time.Second
+	for {
+		c.SetReadDeadline(time.Now().Add(wait))
+		n, err := c.Read(buf)
+		out = append(out, buf[:n]...)
+		if err != nil {
+			break
+		}
+		wait = 300 * time.Millisecond
+	}
 	return string(out)
 }
 
