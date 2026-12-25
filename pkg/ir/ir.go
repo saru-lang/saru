@@ -184,7 +184,12 @@ type Block struct {
 
 	idom   *Block
 	order  int
-	ring   int // the same for blocks that lead to each other
+	first  int  // its number in the tree of dominators
+	last   int  // the last number below it
+	seen   int  // the walk that was here last
+	split  bool // a copy leads around it, since the dominators were found
+	dead   bool // nothing leads to it any more
+	ring   int  // the same for blocks that lead to each other
 	defs   map[int]*Value
 	sealed bool
 	open   map[int]*Value
@@ -206,6 +211,7 @@ type Func struct {
 
 	ids    int
 	blocks int
+	walks  int
 }
 
 func (f *Func) String() string {

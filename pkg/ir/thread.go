@@ -11,10 +11,12 @@ func (b *builder) thread(whole bool) {
 	b.fresh()
 	b.settle()
 	b.dominators()
-	for budget := len(b.Blocks) + 50; budget > 0; budget-- {
-		if !b.threadOne(whole) {
+	for budget := len(b.Blocks) + 50; budget > 0; {
+		done := b.threadAll(whole, budget)
+		if done == 0 {
 			break
 		}
+		budget -= done
 		b.dominators()
 	}
 	b.clean()
@@ -70,38 +72,85 @@ func (x *Block) reads(visit func(at **Value)) {
 	}
 }
 
-func (b *builder) threadOne(whole bool) bool {
+// threadAll goes over the blocks once and tells how many ways it has led, at
+// most so many. Who dominates whom stays as it was before the first of them.
+// That still says enough: a way that goes gives no block a new way in, and one
+// around x takes from the blocks behind it nothing but x, which is split then.
+func (b *builder) threadAll(whole bool, most int) int {
+	done := 0
 	for _, x := range b.Blocks {
-		if x.If == nil || len(x.Values) > 12 {
-			continue
-		}
-		if len(x.Preds) == 1 {
-			if r, ok := b.known(find(x.If), x); ok {
-				drop := x.Succs[r]
-				x.If, x.Succs = nil, []*Block{x.Succs[1-r]}
-				drop.cut(x, 0)
-				return true
+		for done < most && !x.dead {
+			led, sure := b.threadOne(x, whole)
+			if led {
+				done++
 			}
-			continue
-		}
-		if slices.ContainsFunc(x.Preds, x.dominates) || slices.ContainsFunc(x.Values, (*Value).ordered) {
-			continue
-		}
-		ways := make([]*Block, len(x.Preds))
-		for i := range x.Preds {
-			if r, ok := b.foreseen(x, i); ok {
-				ways[i] = x.Succs[1-r]
+			if !sure {
+				return done
 			}
-		}
-		if whole && slices.Contains(ways, nil) {
-			continue
-		}
-		if i := slices.IndexFunc(ways, func(y *Block) bool { return y != nil }); i >= 0 {
-			b.detour(x, i, ways[i])
-			return true
+			if !led {
+				break
+			}
 		}
 	}
-	return false
+	return done
+}
+
+// threadOne leads one way through x, if it can. It is no longer sure about the
+// order of the blocks when only a loop may be left that nothing leads to.
+func (b *builder) threadOne(x *Block, whole bool) (led, sure bool) {
+	if x.If == nil || len(x.Values) > 12 {
+		return false, true
+	}
+	if len(x.Preds) == 1 {
+		if r, ok := b.known(find(x.If), x); ok {
+			drop := x.Succs[r]
+			x.If, x.Succs = nil, []*Block{x.Succs[1-r]}
+			drop.cut(x, 0)
+			return true, drop.reached()
+		}
+		return false, true
+	}
+	if slices.ContainsFunc(x.Preds, x.dominates) || slices.ContainsFunc(x.Values, (*Value).ordered) {
+		return false, true
+	}
+	ways := make([]*Block, len(x.Preds))
+	for i := range x.Preds {
+		if r, ok := b.foreseen(x, i); ok {
+			ways[i] = x.Succs[1-r]
+		}
+	}
+	if whole && slices.Contains(ways, nil) {
+		return false, true
+	}
+	if i := slices.IndexFunc(ways, func(y *Block) bool { return y != nil }); i >= 0 {
+		b.detour(x, i, ways[i])
+		return true, x.reached()
+	}
+	return false, true
+}
+
+// reached tells whether a way from the beginning still leads to x, one of whose
+// ways is gone. Every block has a way in from one before it, except the first. If
+// none leads to x, it goes, and whatever only x led to. False means that x may be
+// a loop that nothing leads to.
+func (x *Block) reached() bool {
+	if slices.ContainsFunc(x.Preds, func(p *Block) bool { return p.order < x.order }) {
+		return true
+	}
+	if len(x.Preds) > 0 {
+		return false
+	}
+	after := x.Succs
+	x.dead, x.Phis, x.Values, x.Succs, x.If, x.Out = true, nil, nil, nil, nil, nil
+	for _, y := range after {
+		y.cut(x, 0)
+	}
+	for _, y := range after {
+		if !y.dead && !y.reached() {
+			return false
+		}
+	}
+	return true
 }
 
 // foreseen tells whether the choice of x is known when x is entered from its
@@ -146,8 +195,10 @@ func arriving(v *Value, x *Block, i int) *Value {
 // known tells whether a condition is true in x, from the choices that led
 // there.
 func (b *builder) known(c *Value, x *Block) (int64, bool) {
+	first := x
 	for range 40 {
-		if len(x.Preds) == 1 && x.Preds[0] != x {
+		// Not every way to first leads through a block that is split.
+		if len(x.Preds) == 1 && x.Preds[0] != x && (x == first || !x.split) {
 			if r, ok := onEdge(c, x.Preds[0], x); ok {
 				return r, true
 			}
@@ -220,6 +271,7 @@ func (b *builder) detour(x *Block, i int, y *Block) {
 	p := x.Preds[i]
 	z := b.block()
 	z.sealed, z.Cold = true, x.Cold
+	z.idom, z.order, x.split = p, x.order, true
 	copies := map[*Value]*Value{}
 	swap := func(v *Value) *Value {
 		v = find(v)

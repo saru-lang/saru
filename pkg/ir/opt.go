@@ -64,11 +64,10 @@ func (b *builder) clean() {
 				}
 			}
 		}
-		seen := map[*Block]bool{}
-		order := b.walk(func(x *Block) { seen[x] = true })
+		order := b.walk()
 		for _, x := range order {
 			for i := len(x.Preds) - 1; i >= 0; i-- {
-				if !seen[x.Preds[i]] {
+				if x.Preds[i].seen != b.walks {
 					x.removePred(i)
 				}
 			}
@@ -260,15 +259,14 @@ func rings(blocks []*Block) {
 
 // walk lists the blocks so that each comes after those that lead to it, loops
 // aside.
-func (b *builder) walk(visit func(*Block)) []*Block {
+func (b *builder) walk() []*Block {
 	var order []*Block
-	seen := map[*Block]bool{}
+	b.walks++
 	var down func(x *Block)
 	down = func(x *Block) {
-		seen[x] = true
-		visit(x)
+		x.seen = b.walks
 		for i := len(x.Succs) - 1; i >= 0; i-- {
-			if !seen[x.Succs[i]] {
+			if x.Succs[i].seen != b.walks {
 				down(x.Succs[i])
 			}
 		}
@@ -374,12 +372,12 @@ func (b *builder) sweep() {
 
 // dominators finds for each block the last one that every way to it passes.
 func (b *builder) dominators() {
-	seen := map[*Block]bool{}
-	b.Blocks = b.walk(func(x *Block) { x.idom, seen[x] = nil, true })
+	b.Blocks = b.walk()
 	for _, x := range b.Blocks {
+		x.idom, x.split = nil, false
 		// What cannot be reached is not on any way.
 		for i := len(x.Preds) - 1; i >= 0; i-- {
-			if !seen[x.Preds[i]] {
+			if x.Preds[i].seen != b.walks {
 				x.removePred(i)
 			}
 		}
@@ -420,6 +418,28 @@ func (x *Block) dominates(y *Block) bool {
 	return x == y
 }
 
+// nested numbers the blocks so that over can tell at once what dominates tells
+// step by step, until ways change.
+func (b *builder) nested() {
+	below := make([][]*Block, len(b.Blocks))
+	for _, x := range b.Blocks[1:] {
+		below[x.idom.order] = append(below[x.idom.order], x)
+	}
+	n := 0
+	var down func(x *Block)
+	down = func(x *Block) {
+		n++
+		x.first = n
+		for _, y := range below[x.order] {
+			down(y)
+		}
+		x.last = n
+	}
+	down(b.Blocks[0])
+}
+
+func (x *Block) over(y *Block) bool { return x.first <= y.first && y.first <= x.last }
+
 type key struct {
 	op      Op
 	x, y, z int
@@ -433,6 +453,7 @@ type key struct {
 // to it gives way to that result. What became simpler is simplified again.
 func (b *builder) renumber() {
 	b.dominators()
+	b.nested()
 	known := map[key][]*Value{}
 	for _, x := range b.Blocks {
 		phis := map[string]*Value{}
@@ -483,7 +504,7 @@ func (b *builder) renumber() {
 					k.mem = w.Mem.ID
 				}
 				for _, e := range known[k] {
-					if e.Block.dominates(x) {
+					if e.Block.over(x) {
 						w.same = e
 						break
 					}
@@ -492,7 +513,8 @@ func (b *builder) renumber() {
 					known[k] = append(known[k], w)
 				}
 			}
-			x.Values = slices.DeleteFunc(x.Values, func(w *Value) bool { return w.same != nil })
+			kept := slices.DeleteFunc(x.Values[from:], func(w *Value) bool { return w.same != nil })
+			x.Values = x.Values[:from+len(kept)]
 		}
 	}
 	b.rewrite()
