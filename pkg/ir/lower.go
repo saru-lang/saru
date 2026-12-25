@@ -944,7 +944,7 @@ func seen(t *core.Type) *core.Type {
 // inline says whether a call of f is best replaced by its code.
 func (l *lowering) inline(f *core.Fn) bool {
 	// Small functions full of calls of others multiply, so there is an end for them too.
-	return l.graph.inside[f.Name] && (l.graph.sizes[f.Name] <= smallFn && len(l.Blocks) < 5000 || l.graph.sites[f.Name] == 1 && len(l.Blocks) < 2000)
+	return l.graph.inside[f.Name] && (l.graph.small(f.Name) && len(l.Blocks) < 5000 || l.graph.sites[f.Name] == 1 && len(l.Blocks) < 2000)
 }
 
 // call gives the result of a call. With yes and no it may instead go to one of

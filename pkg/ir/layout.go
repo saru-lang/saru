@@ -120,13 +120,15 @@ type callGraph struct {
 	writes  map[string]map[string]*core.Type
 	circles map[string]bool
 	inside  map[string]bool
-	tasks   bool // whether any call runs as a task, or a channel is made
+	passes  map[string]int // words that a call gives and takes back
+	tasks   bool           // whether any call runs as a task, or a channel is made
 }
 
 // graph looks at everything that entry can call.
 func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
-	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, false}
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false}
 	talks := false
+	shapes := &layouts{prog, map[string]*shape{}, map[string]*spread{}}
 	var visit func(f *core.Fn)
 	visit = func(f *core.Fn) {
 		if g.writes[f.Name] != nil {
@@ -167,6 +169,14 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			}
 		})
 		g.sizes[f.Name] = size
+		if f.Result != nil && !prog.Generic(f.Result) {
+			g.passes[f.Name] = shapes.words(f.Result)
+		}
+		for _, p := range f.Params {
+			if !p.Ghost && !prog.Generic(p.Type) {
+				g.passes[f.Name] += shapes.words(p.Type)
+			}
+		}
 		for _, n := range g.calls[f.Name] {
 			visit(prog.Fn(n))
 		}
@@ -232,7 +242,7 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			if g.circles[m] || prog.Fn(m).Extern {
 				continue
 			}
-			if inner := weigh(m); g.sizes[m] <= smallFn || g.sites[m] == 1 && inner <= largeFn {
+			if inner := weigh(m); g.small(m) || g.sites[m] == 1 && inner <= largeFn {
 				g.inside[m] = true
 				w += inner
 			}
@@ -249,6 +259,13 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 // Every call of a small function is replaced by its code, and so is the only
 // call of another one, unless with all that this brings along it is so large
 // that a call is nothing beside it.
+// small says whether f does so little that calling it costs about as much. Each
+// word that a call gives or takes beyond the registers goes through memory on
+// both sides, which costs about as much as some work.
+func (g *callGraph) small(f string) bool {
+	return g.sizes[f] <= smallFn+16*max(0, g.passes[f]-Registers)
+}
+
 const (
 	smallFn = 80
 	largeFn = 4000
