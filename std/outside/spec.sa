@@ -49,6 +49,17 @@ law dialsOne(a: Act):
 fn sends(acts: List[Act], data: Bytes) -> int:
     return sum(1 for a in acts if a is Sent and a.data == data)
 
+# All that was sent, in order.
+fn sent(acts: List[Act]) -> List[Bytes]:
+    return [a.data for a in acts if a is Sent]
+
+# Whether nothing was sent that others on the way can read.
+fn isSecret(acts: List[Act]) -> bool:
+    return all(not a is Sent or a.to.safe for a in acts)
+
+law joinedSent(a: List[Act], b: List[Act]):
+    ensure sent(a + b) == sent(a) + sent(b) and isSecret(a + b) == (isSecret(a) and isSecret(b))
+
 # Whether a connection failed or ended.
 fn hasLost(acts: List[Act]) -> bool:
     return any(a is Failed or a is Ended for a in acts)
@@ -71,6 +82,9 @@ law joined(a: List[Act], b: List[Act]):
 fn isOn(line: Line, acts: List[Act]) -> bool:
     return all(isWith(line, a) for a in acts)
 
+law joinedOn(line: Line, a: List[Act], b: List[Act]):
+    ensure isOn(line, a + b) == (isOn(line, a) and isOn(line, b))
+
 private fn isWith(line: Line, a: Act) -> bool:
     match a:
         case Sent(to, data):
@@ -86,19 +100,22 @@ private fn isWith(line: Line, a: Act) -> bool:
         case _:
             return false
 
+# Whether a server left each connection to a task, so that none waits for another.
+fn areLeft(acts: List[Act]) -> bool:
+    return all(a is Other or a is Began for a in acts)
+
 # What reading from a connection does.
 fn heard(by: Line, came: Bytes, failed: bool) -> List[Act]:
     return ([Came(by, came)] if came != "" else [])
         + ([Failed(by)] if failed else [Ended(by)] if came == "" else [])
-
-law joinedOn(line: Line, a: List[Act], b: List[Act]):
-    ensure isOn(line, a + b) == (isOn(line, a) and isOn(line, b))
 
 law aboutHeard(by: Line, came: Bytes, failed: bool):
     ensure dials(heard(by, came, failed)) == 0 and not hasSent(heard(by, came, failed))
     ensure hasHeard(heard(by, came, failed)) == (came != "")
     ensure hasLost(heard(by, came, failed)) == (failed or came == "")
     ensure isOn(by, heard(by, came, failed))
+        and sent(heard(by, came, failed)) == []
+        and isSecret(heard(by, came, failed))
 
 # What writing to a connection does.
 fn said(to: Line, data: Bytes, failed: bool) -> List[Act]:
@@ -107,7 +124,8 @@ fn said(to: Line, data: Bytes, failed: bool) -> List[Act]:
 law aboutSaid(to: Line, data: Bytes, failed: bool):
     ensure dials(said(to, data, failed)) == 0 and hasSent(said(to, data, failed))
     ensure not hasHeard(said(to, data, failed)) and hasLost(said(to, data, failed)) == failed
-    ensure isOn(to, said(to, data, failed))
+    ensure isOn(to, said(to, data, failed)) and sent(said(to, data, failed)) == [data]
+    ensure isSecret(said(to, data, failed)) == to.safe
 
 # What it takes to agree on keys over a connection.
 fn greeted(address: Bytes, host: Bytes, failed: bool) -> List[Act]:

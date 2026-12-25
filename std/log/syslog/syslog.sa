@@ -1,6 +1,7 @@
 use std.errors
 use std.net
 use std.os
+use std.outside
 use std.strconv
 use std.time
 
@@ -33,14 +34,23 @@ struct Writer:
                     return Err(errors.Invalid)
         if self.goal is Connection:
             out.push('\n')
-        if self.line is Lost:
-            self.line = try reach(self.goal)
-        else:
+        if not self.line is Lost:
             if put(self.line, out) is Ok:
                 return Ok
             self.line = Lost
-            self.line = try reach(self.goal)
+        proof:
+            first = acts
+        made = reach(self.goal)
+        proof:
+            reachesOnce(self.goal, acts[len(first):], made is Err)
+            outside.joined(first, acts[len(first):])
+            outside.joinedSent(first, acts[len(first):])
+            reached = acts
+        self.line = try made
         done = put(self.line, out)
+        proof:
+            outside.joined(reached, acts[len(reached):])
+            outside.joinedSent(reached, acts[len(reached):])
         if done is Err:
             self.line = Lost
         return done
@@ -49,6 +59,7 @@ struct Writer:
         require isTag(tag)
         ensure result is Err or result.value == Writer(f, tag)
         ensure result is Ok or errors.possible(result.why)
+        ensure isReach(goal, acts, result is Err)
         line = try reach(goal)
         mut host: Bytes = "-"
         match os.hostName():
@@ -59,24 +70,79 @@ struct Writer:
                 pass
         return Ok(Writer(f.clone(), tag.clone(), goal, line, host, os.processId()))
 
+# What it does to get to a goal.
+fn isReach(goal: Goal, acts: List[outside.Act], failed: bool) -> bool:
+    match goal:
+        case Connection(address):
+            return acts == outside.dialed(outside.plain(address), failed)
+        case _:
+            return all(a is outside.Other for a in acts)
+
+proof reachesOnce(goal: Goal, acts: List[outside.Act], failed: bool):
+    require isReach(goal, acts, failed)
+    ensure outside.dials(acts) <= 1 and outside.sent(acts) == []
+    sendsNone(acts)
+    match goal:
+        case Connection(address):
+            place = outside.plain(address)
+            outside.dialsOne(outside.Dialed(place))
+            outside.dialsOne(outside.Failed(place))
+            outside.joined([outside.Dialed(place)], [outside.Failed(place)])
+            assert acts == [outside.Dialed(place)] + ([outside.Failed(place)] if failed else [])
+        case _:
+            othersDial(acts)
+
+proof othersDial(acts: List[outside.Act]):
+    require all(a is outside.Other for a in acts)
+    ensure outside.dials(acts) == 0
+    decreases len(acts)
+    if len(acts) > 0:
+        before = acts[:len(acts) - 1]
+        last = acts[len(acts) - 1]
+        assert acts == before + [last]
+        othersDial(before)
+        outside.dialsOne(last)
+        outside.joined(before, [last])
+
+proof sendsNone(acts: List[outside.Act]):
+    require all(not a is outside.Sent for a in acts)
+    ensure outside.sent(acts) == []
+    decreases len(acts)
+    if len(acts) > 0:
+        before = acts[:len(acts) - 1]
+        last = acts[len(acts) - 1]
+        assert acts == before + [last]
+        sendsNone(before)
+        assert outside.sent(before + [last]) == outside.sent(before) + ([last.data] if last is outside.Sent else [])
+
 fn put(l: Line, data: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and (l is Lost or acts != [])
+    ensure result is Err or not l is Lost
     ensure result is Ok or errors.possible(result.why)
     match l:
         case Lost:
             return Err(errors.Closed)
         case Datagrams(to):
-            return to.write(data)
+            done = to.write(data)
+            proof:
+                othersDial(acts)
+                sendsNone(acts)
+            return done
         case Stream(to):
-            return to.write(data)
+            done = to.write(data)
+            proof:
+                outside.aboutSaid(to.to, data, done is Err)
+            return done
 
 fn reach(goal: Goal) -> Result[Line, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure isReach(goal, acts, result is Err) and (result is Err or not result.value is Lost)
     match goal:
         case Here:
             paths: List[Bytes] = ["/dev/log", "/var/run/syslog", "/var/run/log"]
             mut last = errors.problem(2)
             for i in range(len(paths)):
-                invariant errors.possible(last)
+                invariant errors.possible(last) and all(a is outside.Other for a in acts)
                 match net.dialUnixPacket(paths[i]):
                     case Ok(c):
                         return Ok(Datagrams(c))

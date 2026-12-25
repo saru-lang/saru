@@ -6,6 +6,7 @@ use std.internal.h2
 use std.internal.h2serve
 use std.net
 use std.net.http
+use std.outside
 use std.syscall
 
 const large = 65536  # how much is read from a connection at once
@@ -106,7 +107,12 @@ struct Talk:
                         if http.hasNoBody(r.status):
                             self.bare = true
                         c.setTimeout(self.limits.write)
+                        proof:
+                            before = acts
                         got = c.write(http.writeStart(r, self.keep, self.chunks))
+                        proof:
+                            outside.joined(before, acts[len(before):])
+                            outside.joinedSent(before, acts[len(before):])
                         self.origin = Some(Wire(c))
                         return got
     impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
@@ -451,10 +457,15 @@ struct Talk:
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
+        ensure outside.dials(acts) == 0 and (outside.sent(acts) == [] or outside.sent(acts) == [http.goOn])
         before = len(into)
         while true:
             invariant 0 <= self.used <= len(self.input) and self.state == old(self).state
             invariant into == old(into)
+            invariant outside.dials(acts) == 0 and outside.sent(acts) == ([http.goOn] if old(self).waits and not self.waits else [])
+            invariant old(self).waits or not self.waits
+            proof:
+                did = acts
             if isOver(self.body):
                 return Ok(0)
             if isWrong(self.body):
@@ -474,7 +485,11 @@ struct Talk:
                 if self.waits and self.state is Asked:
                     self.waits = false
                     c.setTimeout(self.limits.write)
-                    match c.write(http.goOn):
+                    told = c.write(http.goOn)
+                    proof:
+                        outside.joined(did, acts[len(did):])
+                        outside.joinedSent(did, acts[len(did):])
+                    match told:
                         case Ok:
                             pass
                         case Err(why):
@@ -483,7 +498,13 @@ struct Talk:
                 self.used = 0
                 self.input.reserve(large)
                 c.setTimeout(self.limits.read)
-                got = try c.read(mut self.input, large)
+                proof:
+                    asked = acts
+                some = c.read(mut self.input, large)
+                proof:
+                    outside.joined(asked, acts[len(asked):])
+                    outside.joinedSent(asked, acts[len(asked):])
+                got = try some
                 if got == 0:
                     return Err(errors.Cut)
 
@@ -546,6 +567,7 @@ impl serve[H: Handler](l: net.Listener, h: H):
 
 impl serveWithin[H: Handler](l: net.Listener, h: H, limits: http.Limits):
     for c in l:
+        invariant outside.areLeft(acts)
         start meet(c, l, h, limits)
 
 fn meet[H: Handler](take c: net.Conn, l: net.Listener, h: H, limits: http.Limits):
@@ -593,6 +615,7 @@ impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.
 impl serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: http.Limits):
     config = http.serverConfig(by)
     for c in l:
+        invariant outside.areLeft(acts)
         start greet(c, l, config, h, limits)
 
 # Agrees on keys with a client and then answers it.

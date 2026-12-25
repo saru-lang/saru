@@ -6,6 +6,7 @@ use std.net.mail
 use std.net.textproto
 use std.strconv
 use std.strings
+use std.outside
 
 # What went wrong: the connection, or the server said no.
 type Problem = Lost(why: errors.Problem)
@@ -51,9 +52,26 @@ private fn says(line: Bytes, word: Bytes, kind: Bytes) -> bool:
     words = strings.fields(line)
     return len(words) > 0 and strings.equalFold(words[0], word) and (kind == "" or any(strings.equalFold(w, kind) for w in words[1:]))
 
+# Whether a mail to and from these needs a server that offers SMTPUTF8.
+fn needsWide(from: Bytes, to: List[Bytes]) -> bool:
+    return isWide(from) or any(isWide(at) for at in to)
+
+# All that is sent for one mail, in order.
+fn mailOf(from: Bytes, to: List[Bytes], message: Bytes) -> List[Bytes]:
+    return [sender(from, needsWide(from, to))] + [receiver(at) for at in to] + ["DATA\r\n", wire(message)]
+
+const giveUp = "RSET\r\n"  # forgets the mail that was begun
+
+# Whether a mail that failed was sent up to some place and no further, after which the
+# server may have been told to forget it.
+fn isCutMail(sent: List[Bytes], whole: List[Bytes]) -> bool:
+    n = len(sent)
+    return sent == whole[:n] or n > 0 and sent == whole[:n - 1] + [giveUp]
+
 # A server at work. host is its name, can is what it offers, and secret says that
-# nobody else can read along. No step may take longer than so many milliseconds.
-type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int):
+# nobody else can read along. No step may take longer than so many milliseconds. open says
+# that the connection has not been given up.
+type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int, proof open: bool):
     invariant 0 < self.ms
 
     # Whether the server offers something, such as "STARTTLS", or something of a
@@ -66,32 +84,46 @@ type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int):
 
     # Goes on with TLS. The server must show a certificate for its name.
     fn startTls(mut self) -> Result[Nothing, Problem]:
-        ensure self.ms == old(self).ms and (result is Err or self.secret)
+        ensure self.ms == old(self).ms and self.host == old(self).host and (result is Err or self.secret and self.open)
+        ensure outside.dials(acts) == 0
+        ensure result is Err or any(a is outside.Greeted and a.host == self.host for a in acts)
 
     # A password only goes where nobody can read along.
     fn login(mut self, name: Bytes, password: Bytes) -> Result[Nothing, Problem]:
         require self.secret
-        ensure self.ms == old(self).ms and self.secret
+        ensure self == old(self) and outside.isSecret(acts) and outside.dials(acts) == 0
+        ensure outside.sent(acts) == ([login(name, password)] if self.open else [])
 
     # Sends one message to all of these. The addresses in its headers mean nothing
     # here.
     fn send(mut self, from: Bytes, to: List[Bytes], message: Bytes) -> Result[Nothing, Problem]:
         require (from == "" or mail.isAddress(from)) and len(to) > 0 and all(mail.isAddress(at) for at in to)
-        ensure self.ms == old(self).ms and self.secret == old(self).secret
+        ensure self == old(self) and outside.dials(acts) == 0
+        ensure outside.sent(acts) == mailOf(from, to, message) if result is Ok
+            else isCutMail(outside.sent(acts), mailOf(from, to, message))
+        # It tries unless it cannot.
+        ensure outside.sent(acts) != [] or not self.open or needsWide(from, to) and not offered(self.can, "SMTPUTF8", "")
+        ensure not self.secret or outside.isSecret(acts)
 
     fn quit(mut self) -> Result[Nothing, Problem]:
-        ensure self.ms == old(self).ms
+        ensure self == old(self).with(open = false) and outside.dials(acts) == 0
+        ensure outside.sent(acts) == (["QUIT\r\n"] if old(self).open else [])
 
 # Connects to an address such as "mail.example.com:587" and says hello as name,
 # which is that of this computer, or "localhost". dialSecure has TLS from the
 # start, as servers have it at port 465.
 fn dial(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
     require 0 < ms and textproto.isText(name)
-    ensure result is Err or result.value.ms == ms
+    ensure result is Err or result.value.ms == ms and result.value.open
+    ensure outside.dials(acts) == (0 if strings.cutLast(address, ":") is None else 1)
+    ensure result is Err or result.value.host == strings.cutLast(address, ":").value.before
 
 fn dialSecure(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
     require 0 < ms and textproto.isText(name)
-    ensure result is Err or result.value.ms == ms and result.value.secret
+    ensure result is Err or result.value.ms == ms and result.value.open and result.value.secret
+    ensure outside.dials(acts) == (0 if strings.cutLast(address, ":") is None else 1) and outside.isSecret(acts)
+    ensure result is Err or result.value.host == strings.cutLast(address, ":").value.before
+    ensure result is Err or any(a is outside.Greeted and a.host == result.value.host for a in acts)
 
 fn text(p: Problem) -> Bytes:
     match p:

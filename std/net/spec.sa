@@ -23,23 +23,29 @@ type Addr(ip: Bytes, port: int):
             return "[" + netip.format(self.ip) + "]:" + strconv.intText(self.port)
         return ""
 
+fn isPlace(a: Addr) -> bool:
+    return len(a.ip) in [0, 4, 16] and 0 <= a.port < 65536
+
 # Takes connections. A loop `for c in l:` goes over them until the listener is
 # shut down, and only waits when the system cannot open another one for lack of
 # files.
 type Listener(id: int, path: Bytes):
     # Fails with Closed when the listener is shut down.
     fn accept(self) -> Result[Conn, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result.value.to == outside.plain("") if result is Ok else errors.possible(result.why)
+        ensure acts == [outside.Other]
 
+    # It may take several tries.
     fn receive(self) -> Option[Conn]:
-        ensure true
+        ensure result is None or result.value.to == outside.plain("")
+        ensure all(a is outside.Other for a in acts)
 
     # Takes no more connections. Those that are open go on.
     fn shutdown(self):
-        ensure true
+        ensure acts == [outside.Other]
 
     fn addr(self) -> Addr:
-        ensure true
+        ensure isPlace(result)
 
 # What a server does with a connection, whether that is encrypted or not.
 interface Stream:
@@ -49,24 +55,28 @@ interface Stream:
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
+        ensure outside.dials(acts) == 0 and outside.sent(acts) == []
 
     fn readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
+        ensure outside.dials(acts) == 0 and outside.sent(acts) == []
 
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure outside.dials(acts) == 0 and outside.sent(acts) == [data]
 
     fn setTimeout(mut self, ms: int):
         ensure true
 
     fn closeWrite(mut self) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure outside.dials(acts) == 0 and outside.sent(acts) == []
 
     fn sayEnd(mut self):
-        ensure true
+        ensure outside.dials(acts) == 0 and outside.sent(acts) == []
 
 # A connection. One task can read from it while another one writes. to is what the
 # acts of its methods call it.
@@ -131,10 +141,10 @@ type Conn(id: int, readBy: int, writeBy: int, proof to: outside.Line) implements
     fn sayEnd(self)
 
     fn localAddr(self) -> Addr:
-        ensure true
+        ensure isPlace(result)
 
     fn remoteAddr(self) -> Addr:
-        ensure true
+        ensure isPlace(result)
 
 # A connection where all is encrypted on the way. early is what came and was not
 # read yet, up to at, and ended says that no more comes. Its acts tell what is
@@ -170,10 +180,10 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, 
         ensure self.to == old(self).to
 
     fn localAddr(self) -> Addr:
-        ensure true
+        ensure isPlace(result)
 
     fn remoteAddr(self) -> Addr:
-        ensure true
+        ensure isPlace(result)
 
     # The connection below, for a program that waits for other things besides what comes.
     # One task reads from it and gives what it reads to the one that has this value and
@@ -219,26 +229,31 @@ type PacketConn(id: int, readBy: int):
     # Adds the next datagram to into, as far as that has room, and gives where it
     # came from.
     fn readFrom(self, mut into: Bytes) -> Result[Addr, errors.Problem]:
-        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure into[:len(old(into))] == old(into) and (isPlace(result.value) if result is Ok else errors.possible(result.why))
+        ensure acts == [outside.Other]
 
+    # Sends nothing to a place that is none.
     fn writeTo(self, data: Bytes, to: Addr) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure acts == ([outside.Other] if len(to.ip) in [4, 16] and 0 <= to.port < 65536 else [])
 
     # Sends a datagram to the one that dialPacket or dialUnixPacket was given.
     fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure acts == [outside.Other]
 
     fn setReadDeadline(mut self, at: int):
-        ensure true
+        ensure self.id == old(self).id
 
     fn localAddr(self) -> Addr:
-        ensure true
+        ensure isPlace(result)
 
 # An address is a host and a port, as in "127.0.0.1:8080", "[::1]:8080" or
 # "localhost:8080". ":8080" stands for all addresses of this computer, and with
 # port 0 the system picks one.
 fn listen(address: Bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure acts == [outside.Other]
 
 fn dial(address: Bytes) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
@@ -313,18 +328,22 @@ fn securedTo(c: Conn, host: Bytes, protocols: List[Bytes]) -> Result[SecureConn,
 
 fn listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure acts == [outside.Other]
 
 # For datagrams to an address and from there only.
 fn dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure acts == [outside.Other]
 
 # The same for a socket that is a file.
 fn dialUnixPacket(path: Bytes) -> Result[PacketConn, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure acts == [outside.Other]
 
 # Connections to a socket that is a file, which goes away with the listener.
 fn listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure acts == [outside.Other]
 
 fn dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(path) if result is Ok else errors.possible(result.why)
