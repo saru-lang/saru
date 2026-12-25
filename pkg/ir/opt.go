@@ -334,18 +334,21 @@ func (v *Value) ordered() bool {
 
 // sweep drops values that nothing uses, and counts the uses of the others.
 func (b *builder) sweep() {
-	live := map[*Value]bool{}
+	b.sweeps++
+	live := func(v *Value) bool { return v.swept == b.sweeps }
 	var todo []*Value
 	need := func(v *Value) {
 		v.uses++
-		if !live[v] {
-			live[v] = true
+		if !live(v) {
+			v.swept = b.sweeps
 			todo = append(todo, v)
 		}
 	}
 	for _, x := range b.Blocks {
-		for _, v := range append(x.Phis[:len(x.Phis):len(x.Phis)], x.Values...) {
-			v.uses = 0
+		for _, vs := range [2][]*Value{x.Phis, x.Values} {
+			for _, v := range vs {
+				v.uses = 0
+			}
 		}
 	}
 	for _, x := range b.Blocks {
@@ -373,7 +376,7 @@ func (b *builder) sweep() {
 		}
 	}
 	for _, x := range b.Blocks {
-		dead := func(v *Value) bool { return !live[v] }
+		dead := func(v *Value) bool { return !live(v) }
 		x.Phis = slices.DeleteFunc(x.Phis, dead)
 		x.Values = slices.DeleteFunc(x.Values, dead)
 	}
@@ -458,6 +461,13 @@ type key struct {
 	mem     int
 }
 
+// A sighting is a value that renumber met, and the next one met that computes
+// the same; last is the last of those, for the first.
+type sighting struct {
+	v          *Value
+	next, last int32
+}
+
 // renumber computes everything once: code whose result is known on every way
 // to it gives way to that result. What became simpler is simplified again.
 func (b *builder) renumber() {
@@ -466,7 +476,14 @@ func (b *builder) renumber() {
 	}
 	b.dominators()
 	b.nested()
-	known := map[key][]*Value{}
+	// known holds, by what they compute, the values met so far: the first of
+	// each kind, from 1, in seen, which leads to the next of the same.
+	n := 0
+	for _, x := range b.Blocks {
+		n += len(x.Values)
+	}
+	known := make(map[key]int32, n)
+	seen := make([]sighting, 0, n)
 	for _, x := range b.Blocks {
 		phis := map[string]*Value{}
 		for _, p := range x.Phis {
@@ -515,14 +532,22 @@ func (b *builder) renumber() {
 				if w.Mem != nil {
 					k.mem = w.Mem.ID
 				}
-				for _, e := range known[k] {
-					if e.Block.over(x) {
+				first := known[k]
+				for at := first; at != 0; at = seen[at-1].next {
+					if e := seen[at-1].v; e.Block.over(x) {
 						w.same = e
 						break
 					}
 				}
 				if w.same == nil {
-					known[k] = append(known[k], w)
+					seen = append(seen, sighting{v: w})
+					at := int32(len(seen))
+					if first == 0 {
+						known[k], first = at, at
+					} else {
+						seen[seen[first-1].last-1].next = at
+					}
+					seen[first-1].last = at
 				}
 			}
 			kept := slices.DeleteFunc(x.Values[from:], func(w *Value) bool { return w.same != nil })

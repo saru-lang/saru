@@ -145,6 +145,11 @@ type Value struct {
 	uses int
 	// near says that only the block of the value uses it, as far as thread knows.
 	near bool
+	// hit says that a read found the phi while it was being filled, so
+	// something may point at it.
+	hit bool
+	// swept is the last sweep that found the value in use.
+	swept int
 }
 
 func (v *Value) String() string {
@@ -219,7 +224,11 @@ type Func struct {
 	ids    int
 	blocks int
 	walks  int
+	sweeps int
 }
+
+// IDs is the last number that a value of the function has.
+func (f *Func) IDs() int { return f.ids }
 
 func (f *Func) String() string {
 	var b strings.Builder
@@ -259,6 +268,9 @@ type builder struct {
 	here   Place
 	vars   int // how many variables there are for what thread takes apart
 	limits Limits
+	// spare is a phi that turned out to have one value before anything pointed
+	// at it, to be made again as the next one.
+	spare *Value
 }
 
 func (b *builder) block() *Block {
@@ -316,6 +328,7 @@ func (b *builder) read(n int) *Value { return b.readIn(n, b.cur) }
 
 func (b *builder) readIn(n int, x *Block) *Value {
 	if v := x.defs[n]; v != nil {
+		v.hit = true
 		return find(v)
 	}
 	var v *Value
@@ -338,10 +351,15 @@ func (b *builder) readIn(n int, x *Block) *Value {
 		}
 		v = b.readIn(n, from)
 	default:
-		v = b.phi(x, n)
-		x.defs[n] = v
-		b.fill(v, n)
-		v = find(v)
+		phi := b.phi(x, n)
+		x.defs[n] = phi
+		b.fill(phi, n)
+		v = find(phi)
+		if v != phi && !phi.hit && x.Phis[len(x.Phis)-1] == phi {
+			// Most phis are of this kind, so the memory goes to the next.
+			x.Phis = x.Phis[:len(x.Phis)-1]
+			b.spare = phi
+		}
 	}
 	x.defs[n] = v
 	return v
@@ -361,7 +379,12 @@ func (f *Func) lead() {
 }
 
 func (b *builder) phi(x *Block, n int) *Value {
-	v := &Value{ID: b.id(), Op: Phi, State: n < 0, Block: x}
+	v := b.spare
+	if v == nil {
+		v = &Value{}
+	}
+	b.spare = nil
+	*v = Value{ID: b.id(), Op: Phi, Args: v.Args[:0], State: n < 0, Block: x}
 	x.Phis = append(x.Phis, v)
 	return v
 }

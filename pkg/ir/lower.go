@@ -202,6 +202,29 @@ func (c *compiler) start(name string, words int) (*lowering, []*Value) {
 	return l, in
 }
 
+// jump and branch leave out a block that nothing leads to, as after a return.
+// Otherwise each variable would join the ones after it with a value that it
+// never has, and a loop there would go round without a way in.
+func (l *lowering) jump(x *Block) {
+	if l.dead() {
+		l.cur = nil
+		return
+	}
+	l.builder.jump(x)
+}
+
+func (l *lowering) branch(c *Value, yes, no *Block) {
+	if l.dead() {
+		l.cur = nil
+		return
+	}
+	l.builder.branch(c, yes, no)
+}
+
+// dead says that nothing leads to the current block. A block is only lowered
+// after the way into it is there.
+func (l *lowering) dead() bool { return len(l.cur.Preds) == 0 && l.cur != l.Blocks[0] }
+
 // next continues in a block of its own, and returns the one before it, whose
 // variables keep their values.
 func (l *lowering) next() *Block {
@@ -969,8 +992,9 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 			in[i] = l.get(*p)[:l.words(f.Params[i].Type)]
 		}
 	}
+	gives := func(i int) bool { return out[i] != nil && !isView(f.Params[i]) }
 	back := func(i int, vs []*Value) {
-		if out[i] != nil && !isView(f.Params[i]) {
+		if gives(i) {
 			l.set(*out[i], vs)
 		}
 	}
@@ -1016,7 +1040,10 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	l.jump(inner.done)
 	l.begin(inner.done)
 	for i, p := range f.Params {
-		back(i, l.reads(inner.vars[p.Name]))
+		// Only what goes back is read, as each read here may join the ways out.
+		if gives(i) {
+			back(i, l.reads(inner.vars[p.Name]))
+		}
 	}
 	return l.reads(inner.out)
 }
