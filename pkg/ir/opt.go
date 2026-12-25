@@ -11,6 +11,7 @@ func Optimize(f *Func, limits Limits) {
 	b := &builder{Func: f, limits: limits}
 	b.fresh()
 	b.clean()
+	b.homes()
 	b.renumber()
 	b.clean()
 	b.thread(true)

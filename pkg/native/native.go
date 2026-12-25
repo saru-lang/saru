@@ -175,7 +175,7 @@ func (c *Compiler) function(f *ir.Func) {
 		return anything
 	}
 	c.allocation = allocate(f, known, c.Processor, c.Traits)
-	area := int64(0)
+	area := f.Area
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			harms |= c.harm(v, known)

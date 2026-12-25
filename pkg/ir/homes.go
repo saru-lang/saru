@@ -1,0 +1,83 @@
+package ir
+
+import "slices"
+
+const (
+	smallHome = 256  // bytes of the largest piece of memory that goes to the frame
+	allHomes  = 1024 // and of all in one function
+)
+
+// homes gives room in the frame to small pieces of memory that a function gives
+// back itself on every way that it can take. Nobody else can own such a piece,
+// as it would be given back twice.
+func (b *builder) homes() {
+	for _, x := range b.Blocks {
+		for _, v := range x.Values {
+			if v.Op == Call {
+				b.Area = max(b.Area, v.Imm)
+			}
+		}
+	}
+	area := (b.Area + 15) &^ 15
+	first := area
+	gone := map[*Value]bool{}
+	for _, x := range b.Blocks {
+		for i, v := range x.Values {
+			if v.Op != Alloc {
+				continue
+			}
+			size := find(v.Args[0])
+			if size.Op != Const || size.Imm <= 0 || size.Imm > smallHome {
+				continue
+			}
+			room := (size.Imm + 15) &^ 15
+			if area-first+room > allHomes || !givenBack(x, i) {
+				continue
+			}
+			for _, y := range b.Blocks {
+				for _, w := range y.Values {
+					if w.Op == Free && find(w.Args[0]) == v {
+						gone[w] = true
+					}
+				}
+			}
+			v.Op, v.Imm, v.Args = Slot, area, nil
+			area += room
+		}
+	}
+	if area == first {
+		return
+	}
+	b.Area = area
+	for _, x := range b.Blocks {
+		x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool { return gone[v] })
+	}
+}
+
+// givenBack says whether every way from value i of x on frees what that value
+// allocates.
+func givenBack(x *Block, i int) bool {
+	v := x.Values[i]
+	seen := map[*Block]bool{}
+	var from func(y *Block, i int) bool
+	from = func(y *Block, i int) bool {
+		for _, w := range y.Values[i:] {
+			if w == v {
+				return false
+			}
+			if w.Op == Free && find(w.Args[0]) == v {
+				return true
+			}
+		}
+		for _, s := range y.Succs {
+			if !seen[s] {
+				seen[s] = true
+				if !from(s, 0) {
+					return false
+				}
+			}
+		}
+		return len(y.Succs) > 0
+	}
+	return from(x, i+1)
+}

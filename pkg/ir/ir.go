@@ -200,6 +200,9 @@ type Func struct {
 	Helps bool
 	// Task says that a task begins here, whose stack may be just large enough.
 	Task bool
+	// Area is how many bytes at the bottom of the frame Slots and what calls
+	// are given take.
+	Area int64
 
 	ids    int
 	blocks int
