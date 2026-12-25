@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -344,7 +345,7 @@ func socketed(t *testing.T) string {
 		if d != nil {
 			t.Fatal(d)
 		}
-		code, err := executable(prog, prog.Fn("sockets"), true, each)
+		code, err := executable(prog, prog.Fn("sockets"), native.Options{CheckMemory: true, Target: each})
 		if err != nil {
 			t.Fatal(err)
 		}

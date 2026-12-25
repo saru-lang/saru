@@ -1,0 +1,59 @@
+name: Random programs
+# Compares the machine code of new random programs with the interpreter every
+# night. A pull request does so with a few, and with more if it changes the test.
+on:
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/random.yml, pkg/toolchain/random_test.go]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+jobs:
+  random:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    env:
+      PROGRAMS: ${{ github.event_name == 'pull_request' && 2000 || 20000 }}
+      # Every night tries other programs.
+      SEED: ${{ github.run_number }}00000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - run: go test -c -o toolchain.test ./pkg/toolchain
+      - name: Test
+        working-directory: pkg/toolchain
+        run: ../../toolchain.test -test.v -test.timeout 40m -test.run '^TestRandomPrograms$' > ../../log 2>&1
+      - name: What went wrong
+        if: failure()
+        run: |
+          # Behind a panic of the compiler, the programs at hand are the last that began.
+          grep -vE '^=== (RUN|PAUSE|CONT|NAME)|^ *--- PASS' log | head -300 | tee wrong
+          grep '^=== CONT' log | tail -8
+      - name: Open an issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Random programs give a wrong result on ${{ matrix.system }}"
+          if [ -z "$(gh issue list --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
+            { echo "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; echo '```'; head -c 20000 wrong; echo '```'; } > body
+            gh issue create --title "$title" --body-file body
+          fi

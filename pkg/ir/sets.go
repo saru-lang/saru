@@ -156,6 +156,9 @@ func (b *builder) test(x *Value, s byteSet) *Value {
 
 // sets replaces tests that compare one byte several times.
 func (b *builder) sets() {
+	if b.skips("sets") {
+		return
+	}
 	b.sweep()
 	for _, x := range b.Blocks {
 		inner := map[*Value]bool{}

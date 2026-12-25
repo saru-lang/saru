@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -25,7 +26,7 @@ func tool(t *testing.T, dir string) string {
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Services[0].Run, true, target)
+	code, err := executable(prog, prog.Services[0].Run, native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

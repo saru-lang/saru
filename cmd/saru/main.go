@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
@@ -22,15 +24,19 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
   fmt     [--check] DIR
           give the files of the package one layout and one order; with --check,
           list what is out of place and change nothing
-  run     [--check-memory] DIR FUNCTION [ARGUMENTS]
+  run     [--check-memory] [--without PASSES] DIR FUNCTION [ARGUMENTS]
           prove the package, then run a function, a program or a service of it
-  build   [--json] [--check-memory] [--target SYSTEM] [-o FILE] DIR FUNCTION
+  build   [--json] [--check-memory] [--target SYSTEM] [--without PASSES]
+          [-o FILE] DIR FUNCTION
           prove the package, then write an executable
   perf    [--json] DIR FUNCTION [ARGUMENTS]
           prove the package, then measure a function and show its slowest lines
   add     [--as NAME] DIR PACKAGE[@VERSION]
           let the package in DIR use another one, such as github.com/owner/name
           or ../name, or give it a newer version
+
+--without leaves out optimizations, which are named with commas between them, or
+all of them. A program that is right only then shows a mistake of the compiler.
 `
 
 var errRejected = errors.New("rejected")
@@ -72,6 +78,9 @@ func run(args []string) error {
 	}
 	const any = 1 << 30
 	const spoil = "make the program fail on a leak and spoil freed memory"
+	leave := func() *string {
+		return flags.String("without", "", "the optimizations to leave out: all, or some of "+strings.Join(ir.Passes, ","))
+	}
 	asJSON := new(bool)
 	if name != "run" && name != "add" && name != "fmt" {
 		flags.BoolVar(asJSON, "json", false, "print the result as JSON")
@@ -94,16 +103,16 @@ func run(args []string) error {
 		}
 		return format(rest[0], *only)
 	case "run":
-		memory := flags.Bool("check-memory", false, spoil)
+		memory, without := flags.Bool("check-memory", false, spoil), leave()
 		rest, err := parse(2, any)
 		if err != nil {
 			return err
 		}
-		r, err := toolchain.Run(rest[0], rest[1], *memory, rest[2:])
+		r, err := toolchain.Run(rest[0], rest[1], native.Options{CheckMemory: *memory, Without: passes(*without)}, rest[2:])
 		return show(os.Stderr, r, err, false)
 	case "build":
 		out := flags.String("o", "", "the executable to write")
-		memory := flags.Bool("check-memory", false, spoil)
+		memory, without := flags.Bool("check-memory", false, spoil), leave()
 		target := flags.String("target", toolchain.Host(), "the system to build for: "+strings.Join(toolchain.Targets, ", "))
 		rest, err := parse(2, 2)
 		if err != nil {
@@ -112,7 +121,7 @@ func run(args []string) error {
 		if *out == "" {
 			*out = rest[1]
 		}
-		r, err := toolchain.Build(rest[0], rest[1], *out, *memory, *target)
+		r, err := toolchain.Build(rest[0], rest[1], *out, native.Options{CheckMemory: *memory, Target: *target, Without: passes(*without)})
 		return show(os.Stdout, r, err, *asJSON)
 	case "perf":
 		rest, err := parse(2, any)
@@ -145,6 +154,17 @@ func run(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("there is no command %s\n%s", name, usage)
+}
+
+// passes reads a list of optimizations.
+func passes(list string) []string {
+	switch list {
+	case "":
+		return nil
+	case "all":
+		return ir.Passes
+	}
+	return strings.Split(list, ",")
 }
 
 // format says what stands in another line than before, so that nobody has to

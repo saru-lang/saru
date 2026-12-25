@@ -386,7 +386,7 @@ func TestWideLoops(t *testing.T) {
 			if !strings.Contains(list, "= "+l.op+" ") {
 				t.Errorf("the loop does not become a %s:\n%s", l.op, list)
 			}
-			code, err := executable(prog, prog.Fn(l.name), true, target)
+			code, err := executable(prog, prog.Fn(l.name), native.Options{CheckMemory: true, Target: target})
 			if err != nil {
 				t.Fatal(err)
 			}

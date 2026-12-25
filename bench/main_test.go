@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
@@ -50,7 +51,7 @@ func TestNoSlower(t *testing.T) {
 func countInstructions(t *testing.T, p program, limit float64) {
 	exe, in := filepath.Join(t.TempDir(), "exe"), filepath.Join(t.TempDir(), "in")
 	dir, fn := p.source()
-	r, err := toolchain.Build(dir, fn, exe, false, toolchain.Host())
+	r, err := toolchain.Build(dir, fn, exe, native.Options{Target: toolchain.Host()})
 	if err != nil {
 		t.Fatal(err)
 	}

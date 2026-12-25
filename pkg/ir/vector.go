@@ -38,6 +38,9 @@ type induction struct {
 }
 
 func (b *builder) vectorize() {
+	if b.skips("vectorize") {
+		return
+	}
 	for _, l := range b.nests() {
 		b.rejoin(l)
 	}
@@ -281,6 +284,8 @@ type Limits struct {
 	Words   int  // the same for elements of eight bytes
 	General int  // how many words a loop may keep apart from that, such as addresses
 	Loose   bool // operations on floats give a NaN other bits than was promised
+	// Without names the Passes to leave out.
+	Without []string
 }
 
 // fits says that there are enough registers for all that body needs at once:

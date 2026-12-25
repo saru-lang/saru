@@ -11,6 +11,9 @@ const (
 // back itself on every way that it can take. Nobody else can own such a piece,
 // as it would be given back twice.
 func (b *builder) homes() {
+	if b.skips("homes") {
+		return
+	}
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
 			if v.Op == Call {

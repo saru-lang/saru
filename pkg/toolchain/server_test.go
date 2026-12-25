@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -112,7 +113,7 @@ func TestServer(t *testing.T) {
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Fn("site"), true, target)
+	code, err := executable(prog, prog.Fn("site"), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestPoll(t *testing.T) {
 		t.Fatal(d)
 	}
 	target := tested(t)
-	code, err := executable(prog, prog.Fn("poll"), true, target)
+	code, err := executable(prog, prog.Fn("poll"), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

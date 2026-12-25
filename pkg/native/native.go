@@ -43,9 +43,10 @@ type Compiler struct {
 
 // Options say what a program is made for.
 type Options struct {
-	CheckMemory bool   // overwrite freed memory and fail on a leak
-	Profile     bool   // write down where the program is, a thousand times a second
-	Target      string // the system and the processor
+	CheckMemory bool     // overwrite freed memory and fail on a leak
+	Profile     bool     // write down where the program is, a thousand times a second
+	Target      string   // the system and the processor
+	Without     []string // the ir.Passes to leave out
 }
 
 // Image is a program before it becomes a file.
@@ -70,8 +71,10 @@ const runtimeSize = 1 << 15
 func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, processor func(*Compiler, []*ir.Func) Processor) (*Image, error) {
 	// What a function is made of takes far more memory before it is optimized.
 	var wg sync.WaitGroup
+	limits := traits.Limits
+	limits.Without = o.Without
 	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, func(f *ir.Func) {
-		wg.Go(func() { ir.Optimize(f, traits.Limits) })
+		wg.Go(func() { ir.Optimize(f, limits) })
 	})
 	wg.Wait()
 	if err != nil {

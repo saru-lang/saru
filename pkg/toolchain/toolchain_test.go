@@ -1826,7 +1826,7 @@ impl kept(n: int, step: int) -> List[int]:
 					t.Errorf("%d loops of floats run two rounds at a time, not 8: %v", strings.Count(list, "= map"), err)
 				}
 			}
-			code, err := executable(prog, f, true, target)
+			code, err := executable(prog, f, native.Options{CheckMemory: true, Target: target})
 			if errors.Is(err, nil) {
 				compare(t, r, prog, f, code)
 			} else if f.Name != "find" { // what it requires is no check at run time
@@ -1913,7 +1913,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 				t.Fatal(d)
 			}
 			f := prog.Fn(name)
-			code, err := executable(prog, f, true, target)
+			code, err := executable(prog, f, native.Options{CheckMemory: true, Target: target})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1964,7 +1964,7 @@ func TestStackEndsCleanly(t *testing.T) {
     return m + 1`,
 	})
 	exe := filepath.Join(dir, "same")
-	if r, err := Build(dir, "same", exe, false, target); err != nil || !r.OK {
+	if r, err := Build(dir, "same", exe, native.Options{Target: target}); err != nil || !r.OK {
 		t.Fatal(err, r)
 	}
 	if out, err := exec.Command(exe, "10000").Output(); err != nil || string(out) != "10000\n" {

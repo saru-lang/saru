@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -117,7 +118,7 @@ func TestWaits(t *testing.T) {
 		if d != nil {
 			t.Fatal(d)
 		}
-		code, err := executable(prog, prog.Fn("waits"), true, each)
+		code, err := executable(prog, prog.Fn("waits"), native.Options{CheckMemory: true, Target: each})
 		if err != nil {
 			t.Fatal(err)
 		}
