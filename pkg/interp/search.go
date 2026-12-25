@@ -145,11 +145,12 @@ type Sampler struct {
 	prog    *core.Program
 	words   []string
 	numbers []int64
+	heights map[string]int
 	wild    bool
 }
 
 func NewSampler(prog *core.Program, seed int64) *Sampler {
-	g := &Sampler{r: rand.New(rand.NewSource(seed)), prog: prog, words: []string{"0", "1", "7", "42", "a", "b", " ", "\n"}}
+	g := &Sampler{r: rand.New(rand.NewSource(seed)), prog: prog, heights: map[string]int{}, words: []string{"0", "1", "7", "42", "a", "b", " ", "\n"}}
 	seen, met := map[string]bool{}, map[int64]bool{}
 	add := func(w string) {
 		if w != "" && !seen[w] {
@@ -225,6 +226,7 @@ func NewSampler(prog *core.Program, seed int64) *Sampler {
 			walk(f.Body)
 		}
 	}
+	g.measure()
 	return g
 }
 
@@ -298,14 +300,78 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 	if d.Opaque && len(d.Machine) == 0 {
 		return IntValue(int64(g.r.Intn(2*size + 3)))
 	}
-	variants := d.Machine
-	if variants == nil {
-		variants = d.Logic
+	all := variants(d)
+	k := g.r.Intn(len(all))
+	if size <= 0 {
+		// Most cases of a type like that of an expression hold more of it, so
+		// that a value made of any of them may never end.
+		k = g.lowest(all)
 	}
-	k := g.r.Intn(len(variants))
-	v := &Value{Kind: core.Named, Name: variants[k].Name, Variant: k}
-	for _, f := range variants[k].Fields {
+	v := &Value{Kind: core.Named, Name: all[k].Name, Variant: k}
+	for _, f := range all[k].Fields {
 		v.Parts = append(v.Parts, g.value(f.Type, size/2))
 	}
 	return v
+}
+
+// endless is the height of a value that never ends, or of one that is not known
+// yet.
+const endless = math.MaxInt
+
+// measure finds for each type how many values stand within each other in its
+// lowest one.
+func (g *Sampler) measure() {
+	for changed := true; changed; {
+		changed = false
+		for _, d := range g.prog.Types {
+			for _, v := range variants(d) {
+				h := g.height(v)
+				if was, known := g.heights[d.Name]; h != endless && (!known || h+1 < was) {
+					g.heights[d.Name], changed = h+1, true
+				}
+			}
+		}
+	}
+}
+
+func variants(d *core.TypeDecl) []core.Variant {
+	if d.Machine != nil {
+		return d.Machine
+	}
+	return d.Logic
+}
+
+func (g *Sampler) height(v core.Variant) int {
+	h := 0
+	for _, f := range v.Fields {
+		t := f.Type
+		for t.Kind == core.Task || t.Kind == core.Lent {
+			t = t.Elem
+		}
+		if t.Kind != core.Named {
+			continue // a list can be empty
+		}
+		inner, known := g.heights[t.Name]
+		if !known {
+			return endless
+		}
+		h = max(h, inner)
+	}
+	return h
+}
+
+// lowest picks one of the variants with the lowest values.
+func (g *Sampler) lowest(all []core.Variant) int {
+	var best []int
+	least := endless
+	for k, v := range all {
+		h := g.height(v)
+		if h < least {
+			best, least = nil, h
+		}
+		if h == least {
+			best = append(best, k)
+		}
+	}
+	return best[g.r.Intn(len(best))]
 }
