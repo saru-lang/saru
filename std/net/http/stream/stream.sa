@@ -29,11 +29,20 @@ struct Talk:
     waits: bool  # whether the client still waits for goOn
     frame: Bytes  # where a chunk is put together
     limits: http.Limits
+    proof overH2: bool
+    proof kind: bodies.Stage
+    proof came: Bytes
+    proof taken: Bytes  # what of came was used
+    proof given: Bytes
 
-    self = Talk(self.state)
+    self = Talk(self.state, self.overH2, self.chunks, self.bare, self.kind, self.came, self.given)
     invariant 0 <= self.used <= len(self.input)
+    invariant self.origin is None or (self.origin.value is Remote) == self.overH2
+    invariant self.overH2 or isAlong(self.kind, self.taken, self.body.stage, self.given) and self.came == self.taken + self.input[self.used:]
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        proof:
+            given = self.given
         held = self.origin.replace(None)
         match take held:
             case None:
@@ -43,6 +52,8 @@ struct Talk:
                     case Remote(line):
                         mut l = line
                         got = l.read(mut into, most)
+                        proof:
+                            self.given = given + into[len(old(into)):]
                         self.origin = Some(Remote(l))
                         return got
                     case Wire(conn):
@@ -50,6 +61,8 @@ struct Talk:
                         proof:
                             assert 0 < most
                         got = self.pullOn(mut c, mut into, most)
+                        proof:
+                            endsWell(self.kind, self.taken, self.body.stage, self.given, self.input[self.used:])
                         self.origin = Some(Wire(c))
                         return got
     impl answer(mut self, take r: http.Response) -> Result[Nothing, errors.Problem]:
@@ -79,6 +92,8 @@ struct Talk:
         match take held:
             case None:
                 self.state = Answering
+                if http.hasNoBody(r.status):
+                    self.bare = true
                 return Err(errors.Closed)
             case Some(origin):
                 match take origin:
@@ -89,6 +104,8 @@ struct Talk:
                         return got
                     case Wire(conn):
                         self.state = Answering
+                        if http.hasNoBody(r.status):
+                            self.bare = true
                         mut c = conn
                         # A handler that answers with success before it has read is going to read, as
                         # one that answers while the body comes. So the client is told to go on.
@@ -104,8 +121,6 @@ struct Talk:
                                     pass
                         if self.waits or not self.chunks:
                             self.keep = false
-                        if http.hasNoBody(r.status):
-                            self.bare = true
                         c.setTimeout(self.limits.write)
                         proof:
                             before = acts
@@ -113,6 +128,7 @@ struct Talk:
                         proof:
                             outside.joined(before, acts[len(before):])
                             outside.joinedSent(before, acts[len(before):])
+                            outside.joinedBytes(before, acts[len(before):])
                         self.origin = Some(Wire(c))
                         return got
     impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
@@ -134,24 +150,29 @@ struct Talk:
                             got = Err(errors.Invalid)
                         elif self.bare or len(data) == 0:
                             got = Ok
+                        elif len(data) >= 0x100000000:
+                            got = Err(errors.TooLong)
                         else:
                             c.setTimeout(self.limits.write)
                             if not self.chunks:
                                 got = c.write(data)
                             else:
                                 self.frame.clear()
-                                appendHex(mut self.frame, len(data))
-                                self.frame.append("\r\n")
-                                self.frame.append(data)
-                                self.frame.append("\r\n")
+                                bodies.putChunk(mut self.frame, data)
+                                proof:
+                                    assert self.frame == bodies.chunk(data)
+                                    bodies.comesBack(data)
                                 got = c.write(self.frame)
                         self.origin = Some(Wire(c))
                         return got
     proof gaveNone(self):
-        pass
+        assert self.came + "" == self.came and self.given + "" == self.given
 
     proof gaveMore(self, was: Talk, now: Talk, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
         outside.joined(a, b)
+        outside.joinedBytes(a, b)
+        assert was.given + x + y == was.given + (x + y)
+        assert was.came + outside.received(a) + outside.received(b) == was.came + (outside.received(a) + outside.received(b))
 
     proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
         pass
@@ -161,10 +182,13 @@ struct Talk:
 
     proof tookMore(self, was: Talk, now: Talk, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
         outside.joined(a, b)
+        outside.joinedBytes(a, b)
+        bodies.pieces(bodies.chunked(), outside.delivered(a), outside.delivered(b))
 
     fn answerH2(mut self, mut l: h2serve.Line, take r: http.Response) -> Result[Nothing, errors.Problem]:
         require http.isSafe(r)
-        ensure self.state is Answered and (result is Ok or errors.possible(result.why))
+        ensure self.state is Answered and self.chunks == old(self).chunks and self.bare == old(self).bare and self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.came == old(self).came and self.taken == old(self).taken and self.given == old(self).given
+        ensure self.used == old(self).used and self.input == old(self).input and self.body == old(self).body and (result is Ok or errors.possible(result.why))
         self.state = Answered
         proof:
             assert 100 <= r.status and r.status < 1000
@@ -183,7 +207,8 @@ struct Talk:
 
     fn beginH2(mut self, mut l: h2serve.Line, r: http.Response) -> Result[Nothing, errors.Problem]:
         require http.isSafe(r)
-        ensure self.state is Answering and (result is Ok or errors.possible(result.why))
+        ensure self.state is Answering and self.chunks == old(self).chunks and self.bare == (old(self).bare or http.hasNoBody(r.status)) and self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.came == old(self).came and self.taken == old(self).taken and self.given == old(self).given
+        ensure self.used == old(self).used and self.input == old(self).input and self.body == old(self).body and (result is Ok or errors.possible(result.why))
         self.state = Answering
         proof:
             assert 100 <= r.status and r.status < 1000
@@ -197,7 +222,8 @@ struct Talk:
         return l.answer(500, [], [], false)
 
     fn writeH2(mut self, mut l: h2serve.Line, data: Bytes) -> Result[Nothing, errors.Problem]:
-        ensure self.state == old(self).state and (result is Ok or errors.possible(result.why))
+        ensure self.state == old(self).state and self.chunks == old(self).chunks and self.bare == old(self).bare and self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.came == old(self).came and self.taken == old(self).taken and self.given == old(self).given
+        ensure self.used == old(self).used and self.input == old(self).input and self.body == old(self).body and (result is Ok or errors.possible(result.why))
         if not self.state is Answering:
             return Err(errors.Invalid)
         if self.bare or len(data) == 0:
@@ -232,17 +258,17 @@ struct Talk:
                     case Wire(conn):
                         self.origin = Some(Wire(conn))
     fn open(take conn: net.Stream, limits: http.Limits) -> Talk:
-        ensure result.state is Asked
+        ensure result.state is Asked and result.given == ""
         return Talk(
             Some(Wire(conn)), [], 0, bodies.body(bodies.Over), Asked, false, false, false, false, [],
-            limits
+            limits, false, bodies.Over, "", "", ""
         )
 
     fn openH2(take line: h2serve.Line, limits: http.Limits, bare: bool) -> Talk:
-        ensure result.state is Asked
+        ensure result.state is Asked and result.given == ""
         return Talk(
             Some(Remote(line)), [], 0, bodies.body(bodies.Over), Asked, false, false, bare, false, [],
-            limits
+            limits, true, bodies.Over, "", "", ""
         )
 
     # Whether nothing that came is left to look at.
@@ -267,24 +293,34 @@ struct Talk:
                         self.origin = Some(Wire(c))
                         return got
     fn moreOn(mut self, mut c: net.Stream, l: net.Listener) -> bool:
+        ensure self.overH2 == old(self).overH2
         if len(self.input) == 0:
             c.setTimeout(self.limits.idle)
             some = c.readOpen(mut self.input, large, l)
+            proof:
+                self.came = self.taken + self.input[self.used:]
             return came(some) > 0
         self.input.reserve(large)
         c.setTimeout(self.limits.read)
         some = c.read(mut self.input, large)
+        proof:
+            self.came = self.taken + self.input[self.used:]
         return came(some) > 0
 
     # Gives away the input, which begins with the next request.
     fn takeInput(mut self) -> Bytes:
         self.used = 0
+        proof:
+            self.came = self.taken
+            assert self.taken + "" == self.taken
         return self.input.replace([])
 
     fn putBack(mut self, head: Bytes):
         self.used = 0
         self.input.clear()
         self.input.append(head)
+        proof:
+            self.came = self.taken + self.input[self.used:]
 
     fn end(mut self):
         held = self.origin.replace(None)
@@ -313,6 +349,7 @@ struct Talk:
                         self.refuseOn(mut c, status)
                         self.origin = Some(Wire(c))
     fn refuseOn(mut self, mut c: net.Stream, status: int):
+        ensure self.overH2 == old(self).overH2
         why = http.Response(status, http.Plain, [], http.reason(status).own())
         c.setTimeout(self.limits.write)
         done = c.write(http.write(why, false, false))
@@ -328,7 +365,7 @@ struct Talk:
         waits: bool,
         bare: bool
     ):
-        ensure self.state is Asked
+        ensure self.state is Asked and self.given == ""
         self.input.clear()
         self.input.append(rest)
         self.used = 0
@@ -338,6 +375,12 @@ struct Talk:
         self.chunks = chunks
         self.bare = bare
         self.waits = waits and not isOver(self.body)
+        proof:
+            self.kind = stage
+            self.came = rest
+            self.taken = ""
+            self.given = ""
+            assert "" + rest == rest
 
     # Ends the answer to a request and takes what is left of its body. The result
     # is whether the connection can serve for another one.
@@ -357,6 +400,7 @@ struct Talk:
                         self.origin = Some(Wire(c))
                         return got
     fn finishOn(mut self, mut c: net.Stream, served: Result[Nothing, errors.Problem]) -> bool:
+        ensure self.overH2 == old(self).overH2
         if served is Err:
             self.keep = false
         if self.state is Asked:
@@ -385,7 +429,9 @@ struct Talk:
         mut thrown: Bytes = []
         mut total = 0
         while total <= skipped and not isOver(self.body):
+            invariant self.overH2 == old(self).overH2 and (self.origin is None or (self.origin.value is Remote) == self.overH2)
             invariant 0 <= total <= skipped + large and 0 <= self.used <= len(self.input)
+            invariant self.overH2 or isAlong(self.kind, self.taken, self.body.stage, self.given) and self.came == self.taken + self.input[self.used:]
             decreases skipped + large - total
             thrown.clear()
             match self.pullOn(mut c, mut thrown, large):
@@ -418,6 +464,7 @@ struct Talk:
                         self.closeOn(mut c)
                         self.origin = Some(Wire(c))
     fn closeOn(mut self, mut c: net.Stream):
+        ensure self.overH2 == old(self).overH2
         if self.used < len(self.input) or not isOver(self.body):
             self.partOn(mut c)
         else:
@@ -439,6 +486,7 @@ struct Talk:
                         self.partOn(mut c)
                         self.origin = Some(Wire(c))
     fn partOn(mut self, mut c: net.Stream):
+        ensure self.overH2 == old(self).overH2
         done = c.closeWrite()
         c.setTimeout(500)
         mut rest: Bytes = []
@@ -468,19 +516,29 @@ struct Talk:
                         return got
     fn pullOn(mut self, mut c: net.Stream, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
-        ensure 0 <= self.used <= len(self.input) and self.state == old(self).state
+        ensure 0 <= self.used <= len(self.input) and self.state == old(self).state and self.chunks == old(self).chunks and self.bare == old(self).bare
+        ensure self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.given == old(self).given + into[len(old(into)):]
+        ensure self.overH2 or isAlong(self.kind, self.taken, self.body.stage, self.given) and self.came == self.taken + self.input[self.used:]
+        ensure self.overH2 or self.came == old(self).came + outside.received(acts)
+        ensure result is Err or 0 < result.value or self.body.stage is bodies.Over
+        ensure result is Ok or not self.body.stage is bodies.Over and (self.used == len(self.input) or self.body.stage is bodies.Wrong)
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
         ensure outside.dials(acts) == 0 and (outside.sent(acts) == [] or outside.sent(acts) == [http.goOn])
         before = len(into)
         while true:
-            invariant 0 <= self.used <= len(self.input) and self.state == old(self).state
+            invariant 0 <= self.used <= len(self.input) and self.state == old(self).state and self.chunks == old(self).chunks and self.bare == old(self).bare
+            invariant self.origin is None or (self.origin.value is Remote) == self.overH2
+            invariant self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.given == old(self).given
+            invariant self.overH2 or isAlong(self.kind, self.taken, self.body.stage, self.given) and self.came == self.taken + self.input[self.used:]
+            invariant self.overH2 or self.came == old(self).came + outside.received(acts)
             invariant into == old(into)
             invariant outside.dials(acts) == 0 and outside.sent(acts) == ([http.goOn] if old(self).waits and not self.waits else [])
             invariant old(self).waits or not self.waits
             proof:
                 did = acts
+                assert self.given + "" == self.given
             if isOver(self.body):
                 return Ok(0)
             if isWrong(self.body):
@@ -491,7 +549,20 @@ struct Talk:
                     end = self.used + most
                 proof:
                     givenShort(self.body.stage, self.input[self.used:end])
+                proof:
+                    stage = self.body.stage
+                    s = self.input[self.used:end]
+                    ahead = self.input[self.used:]
                 n = self.body.feed(self.input[self.used:end], mut into)
+                proof:
+                    more = into[len(old(into)):]
+                    assert more == bodies.given(stage, s)
+                    if not self.overH2:
+                        goesAlong(self.kind, self.taken, stage, self.given, s)
+                    assert ahead == s[:n] + self.input[self.used + n:]
+                    assert self.taken + s[:n] + self.input[self.used + n:] == self.taken + ahead
+                    self.taken = self.taken + s[:n]
+                    self.given = self.given + more
                 self.used += n
                 if len(into) > before:
                     return Ok(len(into) - before)
@@ -504,11 +575,15 @@ struct Talk:
                     proof:
                         outside.joined(did, acts[len(did):])
                         outside.joinedSent(did, acts[len(did):])
+                        outside.joinedBytes(did, acts[len(did):])
                     match told:
                         case Ok:
                             pass
                         case Err(why):
                             return Err(why)
+                proof:
+                    assert self.input[self.used:] == ""
+                    assert self.overH2 or self.came == self.taken
                 self.input.clear()
                 self.used = 0
                 self.input.reserve(large)
@@ -519,16 +594,28 @@ struct Talk:
                 proof:
                     outside.joined(asked, acts[len(asked):])
                     outside.joinedSent(asked, acts[len(asked):])
+                    outside.joinedBytes(asked, acts[len(asked):])
+                    late = acts[len(asked):]
+                    assert acts == asked + late
+                    assert outside.received(late) == self.input
+                    assert outside.received(acts) == outside.received(asked) + self.input
+                    said = outside.sent(asked)
+                    assert said == [] or said == [http.goOn]
+                    assert said + [] == said
+                    assert outside.sent(acts) == said
+                    assert outside.sent(acts) == [] or outside.sent(acts) == [http.goOn]
+                    earlier = self.came
+                    assert self.overH2 or earlier == old(self).came + outside.received(asked)
+                    self.came = earlier + self.input
+                    if not self.overH2:
+                        base = old(self).came
+                        part = outside.received(asked)
+                        assert earlier == base + part
+                        assert base + part + self.input == base + (part + self.input)
+                    assert self.input[0:] == self.input and self.taken + "" == self.taken
                 got = try some
                 if got == 0:
                     return Err(errors.Cut)
-
-fn appendHex(mut out: Bytes, n: int):
-    require 0 <= n
-    decreases n
-    if n >= 16:
-        appendHex(mut out, n // 16)
-    out.push(hex.digit(n % 16))
 
 fn came(r: Result[int, errors.Problem]) -> int:
     ensure result == (r.value if r is Ok else 0)
@@ -546,6 +633,29 @@ fn isOver(b: bodies.Body) -> bool:
 fn isWrong(b: bodies.Body) -> bool:
     other = bodies.body(bodies.Wrong)
     return b == other
+
+# Whether a body that began as kind is at stage now, after taken, which held given.
+fn isAlong(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Bytes) -> bool:
+    return stage == bodies.after(kind, taken) and given == bodies.given(kind, taken)
+
+proof goesAlong(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Bytes, s: Bytes):
+    require isAlong(kind, taken, stage, given)
+    ensure isAlong(kind, taken + s[:bodies.used(stage, s)], bodies.after(stage, s), given + bodies.given(stage, s))
+    bodies.endsThere(stage, s)
+    bodies.pieces(kind, taken, s[:bodies.used(stage, s)])
+
+# What follows the end of a body, or what is none, has no part in it.
+proof endsWell(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Bytes, rest: Bytes):
+    ensure not isAlong(kind, taken, stage, given) or not bodies.isDone(stage)
+        or bodies.after(kind, taken + rest) == stage and bodies.given(kind, taken + rest) == given
+    ensure not isAlong(kind, taken, stage, given) or rest != "" or bodies.after(kind, taken + rest) == stage
+    if isAlong(kind, taken, stage, given):
+        bodies.pieces(kind, taken, rest)
+        if bodies.isDone(stage):
+            assert bodies.after(stage, rest) == stage and bodies.given(stage, rest) == ""
+            assert given + "" == given
+        if rest == "":
+            assert taken + rest == taken
 
 # No part of a body is longer than what it came in.
 proof givenShort(at: bodies.Stage, s: Bytes):
