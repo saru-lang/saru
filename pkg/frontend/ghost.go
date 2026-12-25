@@ -136,7 +136,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	case core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
 		sub(0, integer)
 		sub(1, integer)
-		c.shifted(e)
+		c.shifted(e, false)
 		of := map[core.Kind]string{core.BitAnd: "both", core.BitOr: "either", core.BitXor: "differ", core.Shl: "two", core.Shr: "two"}[e.Kind]
 		if of == "" {
 			e.Type = integer
@@ -524,8 +524,9 @@ func (c *checker) with(e *core.Expr, want *core.Type) *core.Expr {
 }
 
 // shifted turns a shift by a known number into the product or the quotient
-// that it is.
-func (c *checker) shifted(e *core.Expr) {
+// that it is. A word moves by fewer places than it has bits, while a number of
+// a proof, which has no bound, moves by any.
+func (c *checker) shifted(e *core.Expr, word bool) {
 	n := e.Args[1]
 	if e.Kind != core.Shl && e.Kind != core.Shr || n.Kind != core.Num {
 		return
@@ -534,7 +535,10 @@ func (c *checker) shifted(e *core.Expr) {
 	if e.Type != nil && e.Type.Kind == core.U64 {
 		most = 63
 	}
-	if n.Num.Sign() < 0 || n.Num.Cmp(big.NewInt(most)) > 0 {
+	if n.Num.Sign() < 0 {
+		core.Fail(n.Pos, "type", "a shift is by 0 bits or more")
+	}
+	if word && n.Num.Cmp(big.NewInt(most)) > 0 {
 		core.Fail(n.Pos, "type", "a shift is by 0 to %d bits", most)
 	}
 	by := *n

@@ -59,3 +59,26 @@ func TestProductsOfConstants(t *testing.T) {
 		t.Errorf("%v %s, not %d", err, got, sum>>1)
 	}
 }
+
+// The upper half of a product is also what a function without a promise of its
+// own gives, whose code then stands for its promise.
+func TestUpperHalfWithoutAPromise(t *testing.T) {
+	const code = `fn word(n: int) -> u64:
+    require 0 <= n < 1000
+    return n + 1
+fn small(x: u64) -> int:
+    return x % 1001
+fn upper(n: int) -> int:
+    require 0 <= n < 999
+    return small(word(n) * word(n + 1) >> 64)
+impl h(n: int) -> int:
+    return upper(n)
+`
+	r := check(t, map[string]string{
+		"spec.sa": "fn h(n: int) -> int:\n    require 0 <= n < 999\n    ensure result >= 0\n",
+		"a.sa":    code,
+	})
+	if len(r.Diagnostics) > 0 {
+		t.Errorf("%+v", r.Diagnostics)
+	}
+}

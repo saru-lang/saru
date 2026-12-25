@@ -252,7 +252,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Type = long
 		}
 		e.Args[0] = c.fit(e.Args[0], e.Type)
-		c.shifted(e)
+		c.shifted(e, true)
 	case core.Lt, core.Le:
 		numbers()
 		e.Type = boolean
@@ -468,7 +468,7 @@ func (c *checker) wrapped(e *core.Expr) *core.Expr {
 	case core.Shl:
 		e.Type = long
 		e.Args[0], e.Args[1] = c.wrapped(e.Args[0]), c.value(e.Args[1], word64)
-		c.shifted(e)
+		c.shifted(e, true)
 	default:
 		return c.value(e, long)
 	}
