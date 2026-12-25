@@ -259,6 +259,40 @@ proof bitsByte(data: Bytes, i: int):
     bits.divided(data[i], 256, 0, data[i])
     assert data[i] % 256 == data[i]
 
+proof revBitsTwice(value: int, width: int):
+    require 0 <= value and value < bits.two(width) and 0 <= width and width <= 16
+    ensure revBits(revBits(value, width), width) == value
+    revBitsReversed(value, width)
+    assert 0 <= revBits(value, width) and revBits(value, width) < bits.two(width)
+    revBitsReversed(revBits(value, width), width)
+    reversedTwice(value, width)
+
+fn entryOk(sizes: List[int], firsts: List[int], L: int, v: int, e: int) -> bool:
+    if e == 0:
+        return true
+    if e < 0:
+        return false
+    s = e % 16
+    if s < 1:
+        return false
+    if s > L:
+        return false
+    if s > longest:
+        return false
+    if s >= len(firsts):
+        return false
+    c = revSmall(v % (1 << s), s)
+    return firsts[s] <= c and c < firsts[s] + howMany(sizes, s)
+        and e // 16 == nth(sizes, s, c - firsts[s], 0)
+
+fn tableOk(sizes: List[int], firsts: List[int], L: int, table: List[int]) -> bool:
+    if L < 0:
+        return false
+    if L > longest:
+        return false
+    return len(table) == (1 << L)
+        and all(entryOk(sizes, firsts, L, v, table[v]) for v in range(1 << L))
+
 proof tableHit(
     sizes: List[int],
     firsts: List[int],
@@ -273,8 +307,7 @@ proof tableHit(
     require 1 <= L and L <= longest
     require len(firsts) >= longest + 2
     require all(firsts[t] == firstCode(sizes, t) for t in range(1, longest + 2))
-    require len(table) == bits.two(L)
-    require all(table[j] == entryFrom(sizes, firsts, 1, L, j) for j in range(bits.two(L)))
+    require tableOk(sizes, firsts, L, table)
     require 0 <= at and at + L <= 8 * len(data)
     require v == bits(data, at, L)
     require entry == table[v]
@@ -284,24 +317,30 @@ proof tableHit(
     ensure symbol(sizes, data, at) == Ok(Found(entry // 16, at + entry % 16))
     bitsBound(data, at, L)
     assert 0 <= v and v < bits.two(L)
-    assert entry == entryFrom(sizes, firsts, 1, L, v)
-    entryFromForm(sizes, firsts, 1, L, v, entry)
-    sz = entry % 16
-    sym = entry // 16
-    assert 1 <= sz and sz <= L and sz <= longest
-    assert 0 <= entry and 0 <= entry // 16
-    assert sz < len(firsts)
-    assert firsts[sz] == firstCode(sizes, sz)
-    c = revBits(v % bits.two(sz), sz)
-    assert firsts[sz] <= c and c < firsts[sz] + howMany(sizes, sz)
-    assert sym == nth(sizes, sz, c - firsts[sz], 0)
-    bitsAppend(data, at, sz, L - sz)
-    assert v == bits(data, at, sz) + bits.two(sz) * bits(data, at + sz, L - sz)
-    bitsBound(data, at, sz)
-    bits.divided(v, bits.two(sz), bits(data, at + sz, L - sz), bits(data, at, sz))
-    assert v % bits.two(sz) == bits(data, at, sz)
-    assert c == revBits(bits(data, at, sz), sz)
-    symbolCanonical(sizes, firsts, data, at, c, sym, sz)
+    pow2Shift(L)
+    assert tableOk(sizes, firsts, L, table)
+    assert all(entryOk(sizes, firsts, L, j, table[j]) for j in range(bits.two(L)))
+    assert entryOk(sizes, firsts, L, v, entry)
+    s = entry % 16
+    assert 0 <= entry and entry != 0
+    assert 1 <= s and s <= L and s < len(firsts)
+    assert 0 <= entry // 16
+    pow2Shift(s)
+    revSmallEq(v % bits.two(s), s)
+    c = revBits(v % bits.two(s), s)
+    assert v % (1 << s) == v % bits.two(s)
+    assert revSmall(v % (1 << s), s) == c
+    assert firsts[s] <= c and c < firsts[s] + howMany(sizes, s)
+    assert entry // 16 == nth(sizes, s, c - firsts[s], 0)
+    bitsLow(data, at, L, s)
+    assert bits(data, at, L) % bits.two(s) == bits(data, at, s)
+    assert v % bits.two(s) == bits(data, at, s)
+    assert c == revBits(bits(data, at, s), s)
+    assert at + s <= 8 * len(data)
+    symbolCanonical(sizes, firsts, data, at, c, entry // 16, s)
+    assert entry // 16 == nth(sizes, s, c - firsts[s], 0)
+    assert symbol(sizes, data, at) == Ok(Found(entry // 16, at + s))
+    assert entry % 16 == s
 
 fn entryFrom(sizes: List[int], firsts: List[int], size: int, L: int, v: int) -> int:
     decreases L + 1 - size
@@ -738,75 +777,126 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
     require all(code.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
     require all(code.offsets[s] == len(listed(sizes, s - 1)) for s in range(1, longest + 1))
     ensure len(result) == bits.two(L)
-    ensure all(result[v] == entryFrom(sizes, firsts, 1, L, v) for v in range(bits.two(L)))
+    ensure tableOk(sizes, firsts, L, result)
     tableSize = 1 << L
     assert tableSize == bits.two(L)
     mut table: List[int] = []
     table.reserve(tableSize)
     for i in range(tableSize):
         invariant len(table) == i
+        invariant all(table[j] == 0 for j in range(i))
         table.push(0)
-    for v in range(tableSize):
+    proof:
+        pow2Shift(L)
+        assert tableOk(sizes, firsts, L, table):
+            assert len(table) == 1 << L
+            assert all(entryOk(sizes, firsts, L, v, table[v]) for v in range(1 << L)):
+                assert table[v] == 0
+                assert entryOk(sizes, firsts, L, v, 0)
+    mut s = 1
+    while s <= L:
+        invariant 1 <= s and s <= L + 1
         invariant len(table) == tableSize
-        invariant all(table[j] == entryFrom(sizes, firsts, 1, L, j) for j in range(v))
-        assert 0 <= v and v < bits.two(L)
-        rev = reverseFast(v, L)
-        assert rev == revBits(v, L)
-        assert 0 <= rev and rev < bits.two(L)
-        mut size = 1
-        mut entry = 0
-        while size <= L:
-            invariant 1 <= size and size <= L + 1
-            invariant entry == 0 or entry == entryFrom(sizes, firsts, 1, L, v)
-            invariant entry != 0
-                or entryFrom(sizes, firsts, 1, L, v) == entryFrom(sizes, firsts, size, L, v)
-            decreases L + 1 - size
-            assert size <= L
-            assert size <= longest
-            assert size < len(firsts)
-            assert size < len(code.counts) and size < len(code.offsets)
-            if entry == 0:
+        invariant tableOk(sizes, firsts, L, table)
+        decreases L + 1 - s
+        cnt = code.counts[s]
+        first = firsts[s]
+        span = 1 << (L - s)
+        proof:
+            assert s <= longest and s < len(code.counts) and s < len(code.offsets)
+            assert cnt == howMany(sizes, s)
+            assert first == firstCode(sizes, s)
+            firstCodeBound(sizes, s)
+            bits.twoFits(s)
+            assert 0 <= first and first <= 1000 * 0x10000
+            assert 0 <= cnt and cnt <= 1000
+            assert span == bits.two(L - s)
+            assert span >= 1
+            assert len(firsts) >= L + 1
+            assert s < len(firsts)
+        mut k = 0
+        while k < cnt:
+            invariant 0 <= k and k <= cnt
+            invariant len(table) == tableSize
+            invariant tableOk(sizes, firsts, L, table)
+            decreases cnt - k
+            proof:
+                codeSymbol(sizes, code, s, k)
+                assert 0 <= code.offsets[s] + k and code.offsets[s] + k < len(code.ordered)
+            sym = code.ordered[code.offsets[s] + k]
+            c = first + k
+            proof:
+                codeSymbol(sizes, code, s, k)
+                assert sym == nth(sizes, s, k, 0)
+                assert 0 <= sym and sym < len(sizes) and sym < 1000
+                assert c == first + k
+                assert first <= c and c < first + cnt
+                pow2Shift(s)
+                assert (1 << s) == bits.two(s)
+            if c < 1 << s:
+                vlow = reverseFast(c, s)
                 proof:
-                    revShift(v, L, size)
-                    revSmallEq(v % bits.two(size), size)
-                c = rev >> (L - size)
-                assert c == revBits(v % bits.two(size), size)
-                assert c == revSmall(v % bits.two(size), size)
-                first = firsts[size]
-                cnt = code.counts[size]
-                assert first == firstCode(sizes, size)
-                assert cnt == howMany(sizes, size)
-                assert 0 <= v and v < bits.two(L)
-                assert size < len(firsts)
-                assert L <= longest and size <= L
-                proof:
-                    firstCodeBound(sizes, size)
-                    bits.twoFits(size)
-                assert 0 <= first and first <= 1000 * 0x10000
-                assert 0 <= cnt and cnt <= 1000
-                assert first + cnt <= 1000 * 0x10000 + 1000
-                assert first <= 100000000 and cnt <= 1000
-                if first <= c and c < first + cnt:
-                    k = c - first
-                    assert 0 <= k and k < howMany(sizes, size)
+                    revBitsTwice(c, s)
+                    assert vlow == revBits(c, s)
+                    assert 0 <= vlow and vlow < bits.two(s)
+                    assert revBits(vlow, s) == c
+                    assert 0 <= c and c < bits.two(s)
+                mut j = 0
+                while j < span:
+                    invariant 0 <= j and j <= span
+                    invariant len(table) == tableSize
+                    invariant tableOk(sizes, firsts, L, table)
+                    decreases span - j
                     proof:
-                        codeSymbol(sizes, code, size, k)
-                    sym = code.ordered[code.offsets[size] + k]
-                    assert sym == nth(sizes, size, k, 0)
-                    assert 0 <= sym and sym < len(sizes)
-                    entry = sym * 16 + size
-                    assert entry == entryFrom(sizes, firsts, size, L, v)
-                    assert entry == entryFrom(sizes, firsts, 1, L, v)
-                else:
-                    assert entryFrom(sizes, firsts, size, L, v)
-                        == entryFrom(sizes, firsts, size + 1, L, v)
-            size += 1
-        if entry == 0:
-            assert size == L + 1
-            assert entryFrom(sizes, firsts, size, L, v) == 0
-            assert entryFrom(sizes, firsts, 1, L, v) == 0
-        table[v] = entry
-        assert table[v] == entryFrom(sizes, firsts, 1, L, v)
+                        bits.twoAdds(s, L - s)
+                        assert bits.two(L) == bits.two(s) * bits.two(L - s)
+                        assert bits.two(L) == bits.two(s) * span
+                        assert 0 <= j and j < span
+                        mulLt(j, span, bits.two(s))
+                        assert 0 <= j * bits.two(s) and j * bits.two(s) < bits.two(L)
+                        assert 0 <= vlow and vlow < bits.two(s)
+                        assert 0 <= vlow + j * bits.two(s) and vlow + j * bits.two(s) < bits.two(L)
+                    v = vlow + j * (1 << s)
+                    proof:
+                        bits.divided(v, bits.two(s), j, vlow)
+                        assert 0 <= v and v < tableSize
+                        assert v % bits.two(s) == vlow and v // bits.two(s) == j
+                    table[v] = sym * 16 + s
+                    proof:
+                        assert tableOk(sizes, firsts, L, table):
+                            assert len(table) == 1 << L
+                            assert all(entryOk(sizes, firsts, L, u, table[u]) for u in range(1 << L)):
+                                if u == v:
+                                    assert table[u] == sym * 16 + s
+                                    assert 0 <= sym * 16 + s
+                                    assert (sym * 16 + s) % 16 == s:
+                                        bits.divided(sym * 16 + s, 16, sym, s)
+                                    assert (sym * 16 + s) // 16 == sym:
+                                        bits.divided(sym * 16 + s, 16, sym, s)
+                                    assert 1 <= s and s <= L and s <= longest and s < len(firsts)
+                                    pow2Shift(s)
+                                    revSmallEq(vlow, s)
+                                    assert u % bits.two(s) == vlow
+                                    assert u % (1 << s) == vlow
+                                    assert revSmall(u % (1 << s), s) == revSmall(vlow, s)
+                                    assert revSmall(vlow, s) == revBits(vlow, s)
+                                    assert revBits(u % bits.two(s), s) == revBits(vlow, s)
+                                    assert revBits(vlow, s) == c
+                                    assert revSmall(u % (1 << s), s) == c
+                                    assert firsts[s] <= c and c < firsts[s] + howMany(sizes, s)
+                                    assert c - firsts[s] == k
+                                    assert nth(sizes, s, c - firsts[s], 0) == sym
+                                    assert entryOk(sizes, firsts, L, u, table[u])
+                                else:
+                                    assert entryOk(sizes, firsts, L, u, table[u])
+                    j += 1
+            else:
+                proof:
+                    assert tableOk(sizes, firsts, L, table)
+            k += 1
+        s += 1
+    proof:
+        assert tableOk(sizes, firsts, L, table)
     return table
 
 proof revShift(v: int, L: int, size: int):

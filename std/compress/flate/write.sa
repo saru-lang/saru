@@ -42,7 +42,7 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
     while start < n:
         invariant 0 <= start <= n
         invariant 0 < len(near) and 0 < len(head) and 0 < len(before)
-        invariant isRow(out, last, count) and len(out) <= 1100000 * start
+        invariant isRow(out, last, count) and count <= 47 and len(out) <= 1100000 * start
         invariant inRow(pieces, data, mark)
         invariant start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
         invariant row(out, last, count) == piecesCoded(pieces, len(pieces), data, mark)
@@ -467,38 +467,103 @@ fn reverseFast(value: int, width: int) -> int:
     require 0 <= width and width <= 16
     ensure result == revBits(value, width)
     ensure 0 <= result and result < bits.two(width)
-    mut r = 0
-    mut i = 0
-    while i < width:
-        invariant 0 <= i and i <= width
-        invariant r == revBits(value % bits.two(i), i)
-        invariant 0 <= r and r < bits.two(i)
-        decreases width - i
-        bit = (value >> i) % 2
-        assert bit == (value // bits.two(i)) % 2
-        proof:
-            modPowerStep(value, i)
-            assert revBits(value % bits.two(i + 1), i + 1)
-                == 2 * revBits((value % bits.two(i + 1)) % bits.two(i), i)
-                    + ((value % bits.two(i + 1)) // bits.two(i)) % 2
-            assert (value % bits.two(i + 1)) % bits.two(i) == value % bits.two(i)
-            assert (value % bits.two(i + 1)) // bits.two(i) == bit
-            revBitsSame((value % bits.two(i + 1)) % bits.two(i), value % bits.two(i), i)
-            assert revBits((value % bits.two(i + 1)) % bits.two(i), i)
-                == revBits(value % bits.two(i), i)
-            assert 0 <= bit and bit < 2
-            bits.divided((value % bits.two(i + 1)) // bits.two(i), 2, 0, bit)
-            assert ((value % bits.two(i + 1)) // bits.two(i)) % 2 == bit
-            assert revBits(value % bits.two(i + 1), i + 1)
-                == 2 * revBits(value % bits.two(i), i) + bit
-            bits.twoAdds(1, i)
-        assert bits.two(i + 1) == 2 * bits.two(i)
-        r = 2 * r + bit
-        i += 1
     proof:
-        bits.divided(value, bits.two(width), 0, value)
-    assert value % bits.two(width) == value
-    return r
+        revBitsReversed(value, width)
+        bits.twoGrows(width, 16)
+        assert bits.two(16) == 0x10000
+        assert value < 0x10000
+        assert bits.reverse16(value) == bits.reversed(value, 16)
+        bits.reversedSplit(value, width, 16)
+        bits.reversedZero(16 - width)
+        assert value % bits.two(width) == value:
+            bits.divided(value, bits.two(width), 0, value)
+        assert value // bits.two(width) == 0
+        assert bits.reversed(value, 16) == bits.reversed(value, width) * bits.two(16 - width)
+        assert bits.reversed(value, 16) == revBits(value, width) * bits.two(16 - width)
+        assert 0 <= revBits(value, width) and revBits(value, width) < bits.two(width)
+        bits.twoAdds(width, 16 - width)
+        assert bits.two(16) == bits.two(width) * bits.two(16 - width)
+        assert 0 <= revBits(value, width) * bits.two(16 - width)
+        assert revBits(value, width) * bits.two(16 - width) < bits.two(16)
+        bits.divided(bits.reversed(value, 16), bits.two(16 - width), revBits(value, width), 0)
+        assert bits.reverse16(value) >> (16 - width) == revBits(value, width)
+    return bits.reverse16(value) >> (16 - width)
+
+proof reversedTwice(x: int, n: int):
+    require 0 <= x and x < bits.two(n) and 0 <= n and n <= 16
+    ensure bits.reversed(bits.reversed(x, n), n) == x
+    decreases n
+    if n <= 0:
+        assert bits.two(0) == 1
+        assert x == 0
+        assert bits.reversed(x, n) == 0
+        assert bits.reversed(0, n) == 0
+    else:
+        bits.twoAdds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        top = x // bits.two(n - 1)
+        low = x % bits.two(n - 1)
+        bits.divided(x, bits.two(n - 1), top, low)
+        assert x == top * bits.two(n - 1) + low
+        assert 0 <= low and low < bits.two(n - 1)
+        assert 0 <= top and top < 2
+        bits.reversedSplit(x, n - 1, n)
+        bits.reversedZero(1)
+        assert bits.reversed(x, n)
+            == bits.reversed(low, n - 1) * 2 + bits.reversed(top, 1)
+        assert bits.reversed(top, 1) == top % 2
+        assert top % 2 == top
+        y = bits.reversed(x, n)
+        assert y == 2 * bits.reversed(low, n - 1) + top
+        bits.divided(y, 2, bits.reversed(low, n - 1), top)
+        bits.reversedSplit(y, 1, n)
+        bits.reversedZero(n - 1)
+        assert bits.reversed(y, n)
+            == bits.reversed(y % 2, 1) * bits.two(n - 1)
+                + bits.reversed(y // 2, n - 1)
+        assert y % 2 == top and y // 2 == bits.reversed(low, n - 1)
+        assert bits.reversed(top, 1) == top
+        assert 0 <= bits.reversed(low, n - 1)
+            and bits.reversed(low, n - 1) < bits.two(n - 1)
+        reversedTwice(low, n - 1)
+        assert bits.reversed(bits.reversed(low, n - 1), n - 1) == low
+        assert bits.reversed(y, n) == top * bits.two(n - 1) + low
+        assert top * bits.two(n - 1) + low == x
+
+proof revBitsReversed(value: int, width: int):
+    require 0 <= value and value < bits.two(width) and 0 <= width and width <= 16
+    ensure revBits(value, width) == bits.reversed(value, width)
+    decreases width
+    if width <= 0:
+        assert bits.two(0) == 1
+        assert value == 0
+        assert revBits(value, width) == 0
+        assert bits.reversed(value, width) == 0
+    else:
+        bits.reversedSplit(value, width - 1, width)
+        bits.reversedZero(1)
+        bits.twoAdds(1, width - 1)
+        assert bits.two(width) == 2 * bits.two(width - 1)
+        assert value % bits.two(width) == value:
+            bits.divided(value, bits.two(width), 0, value)
+        assert 0 <= value % bits.two(width - 1) and value % bits.two(width - 1) < bits.two(width - 1)
+        revBitsReversed(value % bits.two(width - 1), width - 1)
+        top = value // bits.two(width - 1)
+        assert top == 0 or top == 1:
+            bits.divided(value, bits.two(width - 1), top, value % bits.two(width - 1))
+            assert value == bits.two(width - 1) * top + value % bits.two(width - 1)
+            if top >= 2:
+                assert value >= 2 * bits.two(width - 1)
+                assert 2 * bits.two(width - 1) == bits.two(width)
+                assert false
+        assert bits.reversed(top, 1) == top % 2
+        assert top % 2 == top
+        assert revBits(value, width)
+            == 2 * revBits(value % bits.two(width - 1), width - 1) + top
+        assert bits.reversed(value, width)
+            == bits.reversed(value % bits.two(width - 1), width - 1) * 2 + top
+        assert 2 * revBits(value % bits.two(width - 1), width - 1) + top
+            == 2 * bits.reversed(value % bits.two(width - 1), width - 1) + top
 
 fn revBits(value: int, width: int) -> int:
     decreases width

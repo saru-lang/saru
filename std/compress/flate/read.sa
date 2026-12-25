@@ -1,15 +1,11 @@
 use std.math.bits
 
 impl read(s: Bytes, most: int) -> Result[Whole, Problem]:
-    flens = fixedLengthsFast()
-    flcode = makeCode(flens)
-    flfirsts = buildFirsts(flens, flcode)
-    fltable = buildTable(flens, flcode, flfirsts, tableBits)
-    fdists = fixedDistancesFast()
-    fdcode = makeCode(fdists)
-    fdfirsts = buildFirsts(fdists, fdcode)
-    fdtable = buildTable(fdists, fdcode, fdfirsts, tableBits)
     mut out: Bytes = []
+    if most < len(s) * 4 + 64:
+        out.reserve(most)
+    else:
+        out.reserve(len(s) * 4 + 64)
     mut at = 0
     while true:
         invariant 0 <= at and at <= 8 * len(s)
@@ -22,9 +18,37 @@ impl read(s: Bytes, most: int) -> Result[Whole, Problem]:
         proof:
             curAt = at
             curOut = out
-        match try blockFast(
-            out, s, at, most, flens, flcode, flfirsts, fltable, fdists, fdcode, fdfirsts, fdtable
-        ):
+        kind = bitsAt(s, at + 1, 2)
+        assert kind == bits(s, at + 1, 2)
+        mut res: Result[Step, Problem] = Err(Bad)
+        if kind == 1:
+            flens = fixedLengthsFast()
+            flcode = makeCode(flens)
+            flfirsts = buildFirsts(flens, flcode)
+            fltable = buildTable(flens, flcode, flfirsts, tableBits)
+            fdists = fixedDistancesFast()
+            fdcode = makeCode(fdists)
+            fdfirsts = buildFirsts(fdists, fdcode)
+            fdtable = buildTable(fdists, fdcode, fdfirsts, tableBits)
+            res = blockFast(
+                out,
+                s,
+                at,
+                most,
+                flens,
+                flcode,
+                flfirsts,
+                fltable,
+                fdists,
+                fdcode,
+                fdfirsts,
+                fdtable
+            )
+        else:
+            res = blockOther(out, s, at, most)
+        proof:
+            assert res == block(s, curAt, curOut, most)
+        match try res:
             case Step(now, next):
                 assert block(s, curAt, curOut, most) == Ok(Step(now, next))
                 if bitAt(s, at) == 1:
@@ -97,18 +121,10 @@ fn blockFast(
     require all(fdcode.offsets[j] == len(listed(fdists, j - 1)) for j in range(1, longest + 1))
     require len(flfirsts) >= longest + 2
     require all(flfirsts[t] == firstCode(flens, t) for t in range(1, longest + 2))
-    require len(fltable) == bits.two(tableBits)
-    require all(
-        fltable[v] == entryFrom(flens, flfirsts, 1, tableBits, v)
-        for v in range(bits.two(tableBits))
-    )
+    require tableOk(flens, flfirsts, tableBits, fltable)
     require len(fdfirsts) >= longest + 2
     require all(fdfirsts[t] == firstCode(fdists, t) for t in range(1, longest + 2))
-    require len(fdtable) == bits.two(tableBits)
-    require all(
-        fdtable[v] == entryFrom(fdists, fdfirsts, 1, tableBits, v)
-        for v in range(bits.two(tableBits))
-    )
+    require tableOk(fdists, fdfirsts, tableBits, fdtable)
     ensure result == block(s, at, old(out), most)
     ensure stepOk(result, s, most)
     mut buf = out
@@ -139,6 +155,35 @@ fn blockFast(
         )
         assert res == symbols(s, at + 3, flens, fdists, old(out), most)
         assert res == symbols(s, at + 3, fixedLengths(), fixedDistances(), old(out), most)
+        assert res == block(s, at, old(out), most)
+        assert stepOk(res, s, most)
+        return res
+    if kind == 2:
+        assert block(s, at, old(out), most) == ownCodes(s, at + 3, old(out), most)
+        res = ownCodesFast(buf, s, at + 3, most)
+        assert res == block(s, at, old(out), most)
+        assert stepOk(res, s, most)
+        return res
+    assert kind == 3
+    assert block(s, at, old(out), most) == Err(Bad)
+    return Err(Bad)
+
+fn blockOther(
+    take out: Bytes, s: Bytes, at: int, most: int
+) -> Result[Step, Problem]:
+    require len(s) < 0x1000000000000
+    require 0 <= most and most < 0x1000000000000
+    require 0 <= at and at + 3 <= 8 * len(s)
+    require len(out) <= most and len(out) < 0x1000000000000
+    require bits(s, at + 1, 2) != 1
+    ensure result == block(s, at, old(out), most)
+    ensure stepOk(result, s, most)
+    mut buf = out
+    kind = bitsAt(s, at + 1, 2)
+    assert kind == bits(s, at + 1, 2)
+    if kind == 0:
+        assert block(s, at, old(out), most) == plain(s, at + 3, old(out), most)
+        res = plainFast(buf, s, at + 3, most)
         assert res == block(s, at, old(out), most)
         assert stepOk(res, s, most)
         return res
@@ -207,22 +252,14 @@ fn symbolsFast(
     require all(lcode.offsets[j] == len(listed(lengths, j - 1)) for j in range(1, longest + 1))
     require len(lfirsts) >= longest + 2
     require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
-    require len(ltable) == bits.two(tableBits)
-    require all(
-        ltable[v] == entryFrom(lengths, lfirsts, 1, tableBits, v)
-        for v in range(bits.two(tableBits))
-    )
+    require tableOk(lengths, lfirsts, tableBits, ltable)
     require len(dcode.counts) == longest + 2 and len(dcode.offsets) == longest + 2
     require all(dcode.counts[j] == howMany(distances, j) for j in range(1, longest + 1))
     require dcode.ordered == listed(distances, longest)
     require all(dcode.offsets[j] == len(listed(distances, j - 1)) for j in range(1, longest + 1))
     require len(dfirsts) >= longest + 2
     require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
-    require len(dtable) == bits.two(tableBits)
-    require all(
-        dtable[v] == entryFrom(distances, dfirsts, 1, tableBits, v)
-        for v in range(bits.two(tableBits))
-    )
+    require tableOk(distances, dfirsts, tableBits, dtable)
     require len(out) <= most and len(out) < 0x1000000000000
     ensure result == symbols(s, at0, lengths, distances, old(out), most)
     ensure stepOk(result, s, most)
@@ -261,22 +298,14 @@ fn symbolsRun(
     require all(lcode.offsets[j] == len(listed(lengths, j - 1)) for j in range(1, longest + 1))
     require len(lfirsts) >= longest + 2
     require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
-    require len(ltable) == bits.two(tableBits)
-    require all(
-        ltable[v] == entryFrom(lengths, lfirsts, 1, tableBits, v)
-        for v in range(bits.two(tableBits))
-    )
+    require tableOk(lengths, lfirsts, tableBits, ltable)
     require len(dcode.counts) == longest + 2 and len(dcode.offsets) == longest + 2
     require all(dcode.counts[j] == howMany(distances, j) for j in range(1, longest + 1))
     require dcode.ordered == listed(distances, longest)
     require all(dcode.offsets[j] == len(listed(distances, j - 1)) for j in range(1, longest + 1))
     require len(dfirsts) >= longest + 2
     require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
-    require len(dtable) == bits.two(tableBits)
-    require all(
-        dtable[v] == entryFrom(distances, dfirsts, 1, tableBits, v)
-        for v in range(bits.two(tableBits))
-    )
+    require tableOk(distances, dfirsts, tableBits, dtable)
     require len(out) <= most and len(out) < 0x1000000000000
     ensure symReach(s, lengths, distances, at0, old(out), result.at, result.out)
     ensure at0 <= result.at and result.at <= 8 * len(s) and len(result.out) <= most
