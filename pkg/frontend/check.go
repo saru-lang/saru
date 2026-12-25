@@ -353,6 +353,9 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 		if got := c.stands(p.Type); !core.Same(got, s.Params[i].Type) {
 			bad("parameter %s stands for %s, its spec says %s", p.Name, got, s.Params[i].Type)
 		}
+		if !f.Proof { // a law may be shown for more than it speaks of
+			c.kept(f, p.Name, p.Type, of.Params[i].Type)
+		}
 	}
 	switch {
 	case s.Law:
@@ -363,11 +366,15 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	case !core.Same(c.stands(out), s.Result.Type):
 		bad("%s gives %s, its spec says %s", f.Name, c.stands(out), s.Result.Type)
 	}
+	if !s.Law {
+		c.kept(f, "the result", out, of.Result.Type)
+	}
 }
 
 // agrees compares the types of a function with those of its promise.
 func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 	same := func(got *core.Type, want *core.Type, what string) {
+		c.kept(f, what, got, want)
 		want = c.resolve(of.Pos, meant(want), false)
 		if is := c.stands(got); !core.Same(is, c.stands(want)) && !core.Same(is, c.asMeant(want)) {
 			core.Fail(f.Pos, "signature", "%s of %s is %s, and its promise says %s", what, f.Name, c.stands(got), want)
@@ -379,6 +386,44 @@ func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 		}
 	}
 	same(f.Result, of.Result, "the result")
+}
+
+// kept refuses a type of code that is not the one that a promise names, or has
+// not the arguments named there. Others may stand for the same values, but what
+// always holds of the named one does not hold of them.
+func (c *checker) kept(f *core.Fn, what string, got, want *core.Type) {
+	var is func(got, want *core.Type) bool
+	is = func(got, want *core.Type) bool {
+		if got.Kind == core.Lent {
+			return is(got.Elem, want)
+		}
+		if want.Kind == core.Lent {
+			return is(got, want.Elem)
+		}
+		if want.Kind != core.Named {
+			return want.Elem == nil || got.Elem == nil || is(got.Elem, want.Elem)
+		}
+		if builtinTypes[want.Name] != nil || c.at.args[want.Name] != nil {
+			return true
+		}
+		e := c.types[c.absolute(want.Name)]
+		if e == nil {
+			return true
+		}
+		m := c.made[got.Name]
+		if m.of == nil || got.Kind != core.Named || strings.TrimSuffix(m.of.name, stored) != e.name {
+			return e.machine == nil && c.types[e.name+stored] == nil // only another name
+		}
+		for i, a := range want.Args {
+			if i < len(m.args) && !is(m.args[i], a) {
+				return false
+			}
+		}
+		return true
+	}
+	if !is(got, want) {
+		core.Fail(f.Pos, "signature", "%s of %s is %s, and its promise says %s; what always holds of one need not hold of the other", what, f.Name, got, want)
+	}
 }
 
 // asMeant gives a type of specifications for what its arguments stand for. A
