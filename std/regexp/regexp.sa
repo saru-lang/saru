@@ -2,29 +2,63 @@ use std.internal.building
 use std.internal.matching
 use std.internal.patterns
 use std.internal.ways
+use std.strings
 use std.unicode.utf8
 
 struct Regexp:
     text: Bytes
     groupNames: List[Bytes]
     machine: matching.Machine
+    lead: int
+    need: int
+    literal: Bytes
 
     self = Regexp(self.text)
     invariant isReady(self.text)
     invariant self.groupNames == patterns.parse(self.text).value.names
     invariant self.machine.steps == building.steps(patterns.parse(self.text).value)
+    invariant self.lead == leadByte(patterns.parse(self.text).value)
+    invariant self.need == needByte(patterns.parse(self.text).value)
+    invariant len(self.literal) == 0 or literalOk(patterns.parse(self.text).value, self.literal)
 
     impl names(self) -> List[Bytes]:
         return self.groupNames.clone()
 
     impl matches(self, s: Bytes) -> bool:
+        if len(self.literal) > 0:
+            proof:
+                assert literalOk(patterns.parse(self.text).value, self.literal)
+                literalLen(patterns.parse(self.text).value, self.literal)
+            found = strings.index(s, self.literal)
+            proof:
+                if found is Some:
+                    strings.indexAt(s, self.literal)
+                    assert strings.isAt(s, self.literal, found.value)
+                    literalSome(patterns.parse(self.text).value, s, found.value, self.literal)
+                else:
+                    strings.indexIsFirst(s, self.literal)
+                    assert not strings.contains(s, self.literal)
+                    assert all(not strings.isAt(s, self.literal, k) for k in range(len(s) + 1))
+                    assert all(
+                        not (
+                            k + len(self.literal) <= len(s)
+                                and s[k:k + len(self.literal)] == self.literal
+                        )
+                        for k in range(len(s))
+                    ):
+                        if k + len(self.literal) <= len(s)
+                                and s[k:k + len(self.literal)] == self.literal:
+                            assert strings.isAt(s, self.literal, k)
+                            assert false
+                    literalNone(patterns.parse(self.text).value, s, self.literal)
+            return found is Some
         mut memo = matching.empty()
-        found = self.search(s, 0, mut memo)
+        found = self.search(s, 0, 0, mut memo)
         return found is Some
 
     impl find(self, s: Bytes) -> Option[Match]:
         mut memo = matching.empty()
-        found = self.search(s, 0, mut memo)
+        found = self.search(s, 0, len(self.groupNames), mut memo)
         if found is None:
             return None
         return Some(matched(found.value))
@@ -176,17 +210,107 @@ struct Regexp:
         require isReady(text) and names == patterns.parse(text).value.names
         require machine.steps == building.steps(patterns.parse(text).value)
         ensure r == Regexp(text)
-        return Regexp(text, names, machine)
+        parsed = patterns.parse(text)
+        proof:
+            assert parsed is Some
+        match take parsed:
+            case Some(value):
+                proof:
+                    assert value == patterns.parse(text).value
+                return Regexp(
+                    text, names, machine, leadByte(value), needByte(value), literalBytes(value)
+                )
+            case None:
+                proof:
+                    assert false
+                return Regexp(text, names, machine, -1, -1, "")
 
-    fn search(self, s: Bytes, i: int, mut memo: matching.Memo) -> r: Option[ways.Point]:
+    fn search(
+        self, s: Bytes, i: int, groups: int, mut memo: matching.Memo
+    ) -> r: Option[ways.Point]:
         require 0 <= i <= len(s) <= largest and matching.isTrue(memo, self.machine, s)
-        ensure r == firstFrom(patterns.parse(self.text).value, s, i)
-            and matching.isTrue(memo, self.machine, s)
+        require groups == 0 or groups == len(self.groupNames)
+        ensure matching.isTrue(memo, self.machine, s)
         ensure r is None or isWithin(r.value.marks, len(s))
+        ensure groups != len(self.groupNames)
+            or r == firstFrom(patterns.parse(self.text).value, s, i)
+        ensure groups != 0
+            or (r is Some) == (firstFrom(patterns.parse(self.text).value, s, i) is Some)
         proof:
             sameSearch(patterns.parse(self.text).value, s, i)
-            foundWithin(self.machine.steps, s, i, len(self.groupNames))
-        return matching.find(self.machine, s, i, len(self.groupNames), mut memo)
+            foundWithin(self.machine.steps, s, i, groups)
+            if groups == 0 and len(self.groupNames) != 0:
+                sameFirstFrom(self.machine.steps, s, i, 0, len(self.groupNames))
+        if self.lead >= 0:
+            proof:
+                assert self.lead == leadByte(patterns.parse(self.text).value)
+                leadByteRange(patterns.parse(self.text).value)
+            hit = strings.indexByte(s[i:], self.lead)
+            if hit is None:
+                proof:
+                    byteAbsent(s, self.lead, i)
+                    assert all(
+                        s[k] != leadByte(patterns.parse(self.text).value) for k in range(i, len(s))
+                    ):
+                        assert leadByte(patterns.parse(self.text).value) == self.lead
+                    noneFrom(patterns.parse(self.text).value, s, i)
+                    assert firstFrom(patterns.parse(self.text).value, s, i) is None
+                return None
+            rel = hit.value
+            at = i + rel
+            proof:
+                assert strings.indexByte(s[i:], self.lead) == Some(rel)
+                byteBefore(s, self.lead, i, at)
+                assert all(s[k] != leadByte(patterns.parse(self.text).value) for k in range(i, at)):
+                    assert leadByte(patterns.parse(self.text).value) == self.lead
+                skipBytes(patterns.parse(self.text).value, s, i, at)
+            found = matching.find(self.machine, s, at, groups, mut memo)
+            proof:
+                assert found == matching.firstFrom(self.machine.steps, s, at, groups)
+                foundWithin(self.machine.steps, s, at, groups)
+                sameSearch(patterns.parse(self.text).value, s, at)
+                assert matching.firstFrom(self.machine.steps, s, at, len(self.groupNames))
+                    == firstFrom(patterns.parse(self.text).value, s, at)
+                assert firstFrom(patterns.parse(self.text).value, s, i)
+                    == firstFrom(patterns.parse(self.text).value, s, at)
+                if groups == 0 and len(self.groupNames) != 0:
+                    sameFirstFrom(self.machine.steps, s, at, 0, len(self.groupNames))
+                    assert (matching.firstFrom(self.machine.steps, s, at, 0) is Some)
+                        == (firstFrom(patterns.parse(self.text).value, s, at) is Some)
+                if groups == len(self.groupNames):
+                    assert found == firstFrom(patterns.parse(self.text).value, s, i)
+                if groups == 0:
+                    assert (found is Some)
+                        == (firstFrom(patterns.parse(self.text).value, s, i) is Some)
+            return found
+        if self.need >= 0 and i == 0:
+            proof:
+                assert self.need == needByte(patterns.parse(self.text).value)
+                needByteRange(patterns.parse(self.text).value)
+            if strings.indexByte(s, self.need) is None:
+                proof:
+                    byteAbsent(s, self.need, 0)
+                    assert all(
+                        s[k] != needByte(patterns.parse(self.text).value) for k in range(len(s))
+                    ):
+                        assert needByte(patterns.parse(self.text).value) == self.need
+                    needAbsent(patterns.parse(self.text).value, s, 0)
+                return None
+        found = matching.find(self.machine, s, i, groups, mut memo)
+        proof:
+            assert found == matching.firstFrom(self.machine.steps, s, i, groups)
+            sameSearch(patterns.parse(self.text).value, s, i)
+            assert matching.firstFrom(self.machine.steps, s, i, len(self.groupNames))
+                == firstFrom(patterns.parse(self.text).value, s, i)
+            if groups == 0 and len(self.groupNames) != 0:
+                sameFirstFrom(self.machine.steps, s, i, 0, len(self.groupNames))
+                assert (matching.firstFrom(self.machine.steps, s, i, 0) is Some)
+                    == (firstFrom(patterns.parse(self.text).value, s, i) is Some)
+            if groups == len(self.groupNames):
+                assert found == firstFrom(patterns.parse(self.text).value, s, i)
+            if groups == 0:
+                assert (found is Some) == (firstFrom(patterns.parse(self.text).value, s, i) is Some)
+        return found
 
     # Passes over the places that do not count.
     fn nextHit(self, s: Bytes, i: int, ended: int, mut memo: matching.Memo) -> r: Option[Hit]:
@@ -208,7 +332,7 @@ struct Regexp:
             invariant i <= from and matching.isTrue(memo, self.machine, s)
             invariant allFrom(p, s, i, ended) == allFrom(p, s, from, last)
             decreases len(s) - from
-            found = self.search(s, from, mut memo)
+            found = self.search(s, from, len(self.groupNames), mut memo)
             if found is None:
                 return None
             at = spanAt(found.value)
@@ -230,6 +354,279 @@ struct Regexp:
             from = next
             last = at.stop
         return None
+
+fn leadByte(p: patterns.Pattern) -> int:
+    return leadOf(p.nodes)
+
+fn leadOf(nodes: List[patterns.Node]) -> int:
+    decreases size(nodes)
+    if len(nodes) == 0:
+        return -1
+    match nodes[0]:
+        case patterns.Group(number, inner):
+            return leadOf(inner)
+        case _:
+            return exactByte(nodes[0])
+
+fn exactByte(n: patterns.Node) -> int:
+    match n:
+        case patterns.OneOf(classes, others, folds):
+            if not others
+                    and not folds
+                    and len(classes) == 1
+                    and not classes[0].others
+                    and len(classes[0].spans) == 1
+                    and classes[0].spans[0].first == classes[0].spans[0].last
+                    and 0 <= classes[0].spans[0].first < 128:
+                return classes[0].spans[0].first
+            return -1
+        case _:
+            return -1
+
+fn needByte(p: patterns.Pattern) -> int:
+    k = needIndex(p.nodes)
+    if 0 <= k < len(p.nodes):
+        return exactByte(p.nodes[k])
+    return -1
+
+fn needIndex(nodes: List[patterns.Node]) -> int:
+    decreases len(nodes)
+    if len(nodes) == 0:
+        return -1
+    if exactByte(nodes[0]) >= 0:
+        return 0
+    rest = needIndex(nodes[1:])
+    return rest + 1 if 0 <= rest and rest < len(nodes) - 1 else -1
+
+fn literalOk(p: patterns.Pattern, lit: Bytes) -> bool:
+    return literalOkNodes(p.nodes, len(p.nodes), lit)
+
+fn literalOkNodes(nodes: List[patterns.Node], n: int, lit: Bytes) -> bool:
+    decreases n
+    if n <= 0:
+        return len(lit) == 0
+    if n > len(nodes) or len(lit) != n:
+        return false
+    e = exactByte(nodes[n - 1])
+    return e >= 0 and lit[n - 1] == e and literalOkNodes(nodes, n - 1, lit[:n - 1])
+
+proof literalLen(p: patterns.Pattern, lit: Bytes):
+    require literalOk(p, lit) and len(lit) > 0
+    ensure len(lit) == len(p.nodes)
+    assert literalOkNodes(p.nodes, len(p.nodes), lit)
+    assert len(p.nodes) > 0
+    assert len(lit) == len(p.nodes)
+
+proof literalSome(p: patterns.Pattern, s: Bytes, r: int, lit: Bytes):
+    require literalOk(p, lit) and len(lit) > 0
+    require 0 <= r and r + len(lit) <= len(s) and s[r:r + len(lit)] == lit
+    ensure firstFrom(p, s, 0) is Some
+    reachesSome(p, s, 0, r, lit)
+
+proof reachesSome(p: patterns.Pattern, s: Bytes, i: int, r: int, lit: Bytes):
+    require literalOk(p, lit) and len(lit) > 0 and 0 <= i <= r < len(s)
+    require r + len(lit) <= len(s) and s[r:r + len(lit)] == lit
+    ensure firstFrom(p, s, i) is Some
+    decreases r - i
+    literalLen(p, lit)
+    assert literalOkNodes(p.nodes, len(p.nodes), lit)
+    literalRange(p.nodes, len(p.nodes), lit)
+    assert lit[0] < 128 and s[r] == lit[0]
+    if i == r:
+        p0 = ways.Point(i, [-1 for k in range(2 * len(p.names))])
+        marked = ways.marked(p0, ways.mark(0))
+        exactSequenceOutcome(p.nodes, len(p.nodes), s, marked, lit)
+        assert len(ways.sequence(p.nodes, len(p.nodes), s, marked)) > 0
+        assert len(ways.after(patterns.Group(0, p.nodes), s, p0)) > 0
+        assert firstFrom(p, s, i) is Some
+    elif firstFrom(p, s, i) is Some:
+        pass
+    else:
+        assert ways.after(
+            patterns.Group(0, p.nodes), s, ways.Point(i, [-1 for k in range(2 * len(p.names))])
+        )
+            == []
+        assert firstFrom(p, s, i) == firstFrom(p, s, i + utf8.charAt(s, i).size)
+        within(s, i, r)
+        reachesSome(p, s, i + utf8.charAt(s, i).size, r, lit)
+
+proof literalRange(nodes: List[patterns.Node], n: int, lit: Bytes):
+    require 0 <= n <= len(nodes) and literalOkNodes(nodes, n, lit) and len(lit) == n
+    ensure all(0 <= b < 128 for b in lit)
+    decreases n
+    if n > 0:
+        literalStep(nodes, n, lit)
+        literalRange(nodes, n - 1, lit[:n - 1])
+        exactByteRange(nodes[n - 1])
+        assert all(0 <= lit[j] < 128 for j in range(len(lit))):
+            assert j < n
+            if j < n - 1:
+                assert len(lit[:n - 1]) == n - 1
+                assert j < len(lit[:n - 1])
+                assert lit[j] == lit[:n - 1][j]
+                assert 0 <= lit[:n - 1][j] < 128
+            else:
+                assert j == n - 1
+                assert lit[j] == exactByte(nodes[n - 1])
+                assert 0 <= exactByte(nodes[n - 1]) < 128
+
+proof literalStep(nodes: List[patterns.Node], n: int, lit: Bytes):
+    require 0 < n <= len(nodes) and len(lit) == n and literalOkNodes(nodes, n, lit)
+    ensure exactByte(nodes[n - 1]) == lit[n - 1] and literalOkNodes(nodes, n - 1, lit[:n - 1])
+    assert exactByte(nodes[n - 1]) >= 0
+    assert lit[n - 1] == exactByte(nodes[n - 1])
+    assert literalOkNodes(nodes, n - 1, lit[:n - 1])
+
+proof exactByteRange(n: patterns.Node):
+    require exactByte(n) >= 0
+    ensure 0 <= exactByte(n) < 128
+    match n:
+        case OneOf(classes, others, folds):
+            assert not others and not folds and len(classes) == 1
+            assert not classes[0].others and len(classes[0].spans) == 1
+            assert classes[0].spans[0].first == classes[0].spans[0].last
+            assert 0 <= classes[0].spans[0].first < 128
+            assert exactByte(n) == classes[0].spans[0].first
+        case _:
+            assert false
+
+proof exactSequenceOutcome(nodes: List[patterns.Node], n: int, s: Bytes, p: ways.Point, lit: Bytes):
+    require 0 <= n <= len(nodes) and len(lit) == n and literalOkNodes(nodes, n, lit)
+    require 0 <= p.at and p.at <= len(s)
+    ensure (len(ways.sequence(nodes, n, s, p)) > 0)
+        == (p.at + n <= len(s) and s[p.at:p.at + n] == lit)
+    ensure ways.sequence(nodes, n, s, p) == []
+        or ways.sequence(nodes, n, s, p) == [ways.Point(p.at + n, p.marks)]
+    decreases n
+    if n == 0:
+        assert ways.sequence(nodes, 0, s, p) == [p]
+        assert s[p.at:p.at] == lit
+    else:
+        literalStep(nodes, n, lit)
+        rest = lit[:n - 1]
+        assert literalOkNodes(nodes, n - 1, rest)
+        exactSequenceOutcome(nodes, n - 1, s, p, rest)
+        if len(ways.sequence(nodes, n - 1, s, p)) == 0:
+            assert ways.sequence(nodes, n, s, p) == []
+        else:
+            q = ways.Point(p.at + n - 1, p.marks)
+            assert ways.sequence(nodes, n - 1, s, p) == [q]
+            assert p.at + n - 1 <= len(s)
+            assert s[p.at:p.at + n - 1] == rest
+            assert exactByte(nodes[n - 1]) == lit[n - 1]
+            exactAfter(nodes[n - 1], s, q, lit[n - 1])
+            assert ways.sequence(nodes, n, s, p) == ways.after(nodes[n - 1], s, q)
+            if q.at < len(s) and s[q.at] == lit[n - 1]:
+                assert all(s[p.at + j] == lit[j] for j in range(n)):
+                    if j < n - 1:
+                        assert s[p.at + j] == rest[j]
+                        assert rest[j] == lit[j]
+                    else:
+                        assert j == n - 1
+                        assert s[p.at + j] == lit[j]
+                assert s[p.at:p.at + n] == lit
+                assert ways.after(nodes[n - 1], s, q) == [ways.Point(q.at + 1, q.marks)]
+                assert q.at + 1 == p.at + n
+                assert ways.sequence(nodes, n, s, p) == [ways.Point(p.at + n, p.marks)]
+            else:
+                assert ways.sequence(nodes, n, s, p) == []
+
+proof exactAfter(node: patterns.Node, s: Bytes, q: ways.Point, e: int):
+    require exactByte(node) == e and 0 <= e < 128
+    require 0 <= q.at and q.at <= len(s)
+    ensure (
+        q.at < len(s) and s[q.at] == e and ways.after(node, s, q) == [ways.Point(q.at + 1, q.marks)]
+    )
+        or (not (q.at < len(s) and s[q.at] == e) and ways.after(node, s, q) == [])
+    match node:
+        case OneOf(classes, others, folds):
+            assert not others and not folds and len(classes) == 1
+            assert not classes[0].others and len(classes[0].spans) == 1
+            assert classes[0].spans[0].first == classes[0].spans[0].last
+            assert classes == [patterns.Class([patterns.Span(e, e)], false)]
+            if q.at >= len(s):
+                assert ways.after(node, s, q) == []
+            else:
+                ch = utf8.charAt(s, q.at)
+                if s[q.at] == e:
+                    charOfByte(s, q.at)
+                    assert ch.value == e and ch.size == 1
+                    assert ways.isOneOf(e, classes, folds) == true
+                    assert ways.after(node, s, q) == [ways.Point(q.at + 1, q.marks)]
+                else:
+                    charNotByte(s, q.at, e)
+                    assert ch.value != e
+                    assert ways.isOneOf(ch.value, classes, folds) == false
+                    assert ways.after(node, s, q) == []
+        case _:
+            assert false
+
+proof charOfByte(s: Bytes, i: int):
+    require 0 <= i < len(s) and 0 <= s[i] and s[i] < 128
+    ensure utf8.charAt(s, i) == utf8.Char(s[i], 1)
+    assert 0 <= s[i] and s[i] < 0x80
+    assert utf8.charAt(s, i) == utf8.Char(s[i], 1)
+
+proof charNotByte(s: Bytes, i: int, c: int):
+    require 0 <= i < len(s) and 0 <= c < 128 and s[i] != c
+    ensure utf8.charAt(s, i).value != c
+    ch = utf8.charAt(s, i)
+    if ch.value < 128:
+        lowChar(s, i)
+        assert ch.value == s[i]
+        assert ch.value != c
+    else:
+        assert ch.value != c
+
+proof lowChar(s: Bytes, i: int):
+    require 0 <= i < len(s) and utf8.charAt(s, i).value < 128
+    ensure s[i] == utf8.charAt(s, i).value and utf8.charAt(s, i).size == 1
+    pass
+
+proof within(s: Bytes, i: int, at: int):
+    require 0 <= i < at < len(s) and s[at] < 128
+    ensure i + utf8.charAt(s, i).size <= at
+    c = utf8.charAt(s, i)
+
+proof literalNone(p: patterns.Pattern, s: Bytes, lit: Bytes):
+    require literalOk(p, lit) and len(lit) > 0
+    require all(not (k + len(lit) <= len(s) and s[k:k + len(lit)] == lit) for k in range(len(s)))
+    ensure firstFrom(p, s, 0) is None
+    literalNoneAfter(p, s, 0, lit)
+
+proof literalNoneAfter(p: patterns.Pattern, s: Bytes, i: int, lit: Bytes):
+    require literalOk(p, lit) and len(lit) > 0 and 0 <= i <= len(s)
+    require all(not (k + len(lit) <= len(s) and s[k:k + len(lit)] == lit) for k in range(i, len(s)))
+    ensure firstFrom(p, s, i) is None
+    decreases len(s) - i
+    literalLen(p, lit)
+    assert literalOkNodes(p.nodes, len(p.nodes), lit)
+    if i < len(s):
+        p0 = ways.Point(i, [-1 for k in range(2 * len(p.names))])
+        marked = ways.marked(p0, ways.mark(0))
+        exactSequenceOutcome(p.nodes, len(p.nodes), s, marked, lit)
+        assert not (i + len(lit) <= len(s) and s[i:i + len(lit)] == lit)
+        assert ways.sequence(p.nodes, len(p.nodes), s, marked) == []
+        assert ways.after(patterns.Group(0, p.nodes), s, p0) == []
+        assert firstFrom(p, s, i) == firstFrom(p, s, i + utf8.charAt(s, i).size)
+        charFits(s, i)
+        assert all(
+            not (k + len(lit) <= len(s) and s[k:k + len(lit)] == lit)
+            for k in range(i + utf8.charAt(s, i).size, len(s))
+        )
+        literalNoneAfter(p, s, i + utf8.charAt(s, i).size, lit)
+    else:
+        p0 = ways.Point(len(s), [-1 for k in range(2 * len(p.names))])
+        marked = ways.marked(p0, ways.mark(0))
+        exactSequenceOutcome(p.nodes, len(p.nodes), s, marked, lit)
+        assert ways.sequence(p.nodes, len(p.nodes), s, marked) == []
+        assert ways.after(patterns.Group(0, p.nodes), s, p0) == []
+        assert firstFrom(p, s, len(s)) is None
+
+proof charFits(s: Bytes, i: int):
+    require 0 <= i < len(s)
+    ensure i + utf8.charAt(s, i).size <= len(s)
+    c = utf8.charAt(s, i)
 
 fn matched(p: ways.Point) -> r: Match:
     ensure r == matchOf(p)
@@ -400,6 +797,32 @@ proof betweenAlike(s: Bytes, a: List[Match], b: List[Match], n: int):
         if n > 1:
             assert a[n - 2] == b[n - 2]
 
+fn literalBytes(p: patterns.Pattern) -> r: Bytes:
+    ensure len(r) == 0 or literalOk(p, r)
+    mut out: Bytes = []
+    mut k = 0
+    while k < len(p.nodes):
+        invariant 0 <= k <= len(p.nodes)
+        invariant len(out) == k
+        invariant k == 0 or literalOkNodes(p.nodes, k, out)
+        decreases len(p.nodes) - k
+        e = exactByte(p.nodes[k])
+        if e < 0:
+            return []
+        proof:
+            exactByteRange(p.nodes[k])
+            assert 0 <= e < 128
+            was = out
+        out.push(e)
+        proof:
+            assert out[:k] == was
+            assert out[k] == e
+            assert literalOkNodes(p.nodes, k + 1, out)
+        k += 1
+    proof:
+        assert literalOkNodes(p.nodes, len(p.nodes), out)
+    return out
+
 # Whether no mark is beyond the end of a text.
 fn isWithin(marks: List[int], n: int) -> bool:
     return all(x <= n for x in marks)
@@ -525,6 +948,431 @@ proof bothWithin(a: List[ways.Point], b: List[ways.Point], n: int):
             assert (a + b)[k] == a[k]
         else:
             assert (a + b)[k] == b[k - len(a)]
+
+proof sameFirstFrom(steps: List[matching.Step], s: Bytes, i: int, g1: int, g2: int):
+    require 0 <= g1 and 0 <= g2
+    ensure (matching.firstFrom(steps, s, i, g1) is Some)
+        == (matching.firstFrom(steps, s, i, g2) is Some)
+    decreases len(s) - i
+    if i < 0 or i > len(s):
+        assert matching.firstFrom(steps, s, i, g1) is None
+        assert matching.firstFrom(steps, s, i, g2) is None
+    else:
+        a = [-1 for k in range(2 * g1)]
+        b = [-1 for k in range(2 * g2)]
+        sameEnds(steps, 0, s, i, a, b, 0)
+        assert (matching.runs(steps, 0, s, ways.Point(i, a), 0) == [])
+            == (matching.runs(steps, 0, s, ways.Point(i, b), 0) == [])
+        if len(matching.runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * g1)]), 0)) > 0:
+            assert len(matching.runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * g2)]), 0))
+                > 0
+            assert matching.firstFrom(steps, s, i, g1) is Some
+            assert matching.firstFrom(steps, s, i, g2) is Some
+        elif i < len(s):
+            assert len(matching.runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * g1)]), 0))
+                == 0
+            assert len(matching.runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * g2)]), 0))
+                == 0
+            assert matching.firstFrom(steps, s, i, g1)
+                == matching.firstFrom(steps, s, i + utf8.charAt(s, i).size, g1)
+            assert matching.firstFrom(steps, s, i, g2)
+                == matching.firstFrom(steps, s, i + utf8.charAt(s, i).size, g2)
+            sameFirstFrom(steps, s, i + utf8.charAt(s, i).size, g1, g2)
+        else:
+            assert len(matching.runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * g1)]), 0))
+                == 0
+            assert len(matching.runs(steps, 0, s, ways.Point(i, [-1 for k in range(2 * g2)]), 0))
+                == 0
+            assert matching.firstFrom(steps, s, i, g1) is None
+            assert matching.firstFrom(steps, s, i, g2) is None
+
+proof sameEnds(
+    steps: List[matching.Step], pc: int, s: Bytes, at: int, a: List[int], b: List[int], far: int
+):
+    ensure (matching.runs(steps, pc, s, ways.Point(at, a), far) == [])
+        == (matching.runs(steps, pc, s, ways.Point(at, b), far) == [])
+    decreases len(s) - at, far, len(steps) - pc
+    if pc >= 0 and pc < len(steps) and at >= 0 and at <= len(s) and far >= 0:
+        match steps[pc]:
+            case One(classes, others, folds, depth):
+                if at < len(s):
+                    c = utf8.charAt(s, at)
+                    if depth >= 0:
+                        sameEnds(steps, pc + 1, s, at + c.size, a, b, depth)
+            case Check(place):
+                sameEnds(steps, pc + 1, s, at, a, b, far)
+            case Keep(mark):
+                sameEnds(
+                    steps,
+                    pc + 1,
+                    s,
+                    at,
+                    ways.marked(ways.Point(at, a), mark).marks,
+                    ways.marked(ways.Point(at, b), mark).marks,
+                    far
+                )
+            case Jump(to):
+                if to > pc:
+                    sameEnds(steps, to, s, at, a, b, far)
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    sameEnds(steps, first, s, at, a, b, far)
+                    sameEnds(steps, second, s, at, a, b, far)
+                    assert matching.runs(steps, pc, s, ways.Point(at, a), far)
+                        == matching.runs(steps, first, s, ways.Point(at, a), far)
+                            + matching.runs(steps, second, s, ways.Point(at, a), far)
+                    assert matching.runs(steps, pc, s, ways.Point(at, b), far)
+                        == matching.runs(steps, first, s, ways.Point(at, b), far)
+                            + matching.runs(steps, second, s, ways.Point(at, b), far)
+                    noPoints(
+                        matching.runs(steps, first, s, ways.Point(at, a), far),
+                        matching.runs(steps, second, s, ways.Point(at, a), far)
+                    )
+                    noPoints(
+                        matching.runs(steps, first, s, ways.Point(at, b), far),
+                        matching.runs(steps, second, s, ways.Point(at, b), far)
+                    )
+            case Round(depth):
+                fewest = far if far < depth else depth
+                if fewest >= 0:
+                    assert matching.runs(steps, pc, s, ways.Point(at, a), far)
+                        == matching.runs(steps, pc + 1, s, ways.Point(at, a), fewest)
+                    assert matching.runs(steps, pc, s, ways.Point(at, b), far)
+                        == matching.runs(steps, pc + 1, s, ways.Point(at, b), fewest)
+                    sameEnds(steps, pc + 1, s, at, a, b, fewest)
+                else:
+                    assert matching.runs(steps, pc, s, ways.Point(at, a), far) == []
+                    assert matching.runs(steps, pc, s, ways.Point(at, b), far) == []
+            case Loop(body, depth, lazy):
+                fewest = far if far < depth else depth
+                if fewest >= 0:
+                    sameEnds(steps, pc + 1, s, at, a, b, fewest)
+                if far <= depth or depth < 0:
+                    assert matching.runs(steps, pc, s, ways.Point(at, a), far)
+                        == matching.runs(steps, pc + 1, s, ways.Point(at, a), fewest)
+                    assert matching.runs(steps, pc, s, ways.Point(at, b), far)
+                        == matching.runs(steps, pc + 1, s, ways.Point(at, b), fewest)
+                else:
+                    sameEnds(steps, body, s, at, a, b, depth)
+                    noPoints(
+                        matching.runs(steps, pc + 1, s, ways.Point(at, a), fewest),
+                        matching.runs(steps, body, s, ways.Point(at, a), depth)
+                    )
+                    noPoints(
+                        matching.runs(steps, pc + 1, s, ways.Point(at, b), fewest),
+                        matching.runs(steps, body, s, ways.Point(at, b), depth)
+                    )
+                    assert matching.runs(steps, pc, s, ways.Point(at, a), far)
+                        == (
+                            matching.runs(steps, pc + 1, s, ways.Point(at, a), fewest)
+                                    + matching.runs(steps, body, s, ways.Point(at, a), depth)
+                                if lazy
+                                else matching.runs(steps, body, s, ways.Point(at, a), depth)
+                                    + matching.runs(steps, pc + 1, s, ways.Point(at, a), fewest)
+                        )
+                    assert matching.runs(steps, pc, s, ways.Point(at, b), far)
+                        == (
+                            matching.runs(steps, pc + 1, s, ways.Point(at, b), fewest)
+                                    + matching.runs(steps, body, s, ways.Point(at, b), depth)
+                                if lazy
+                                else matching.runs(steps, body, s, ways.Point(at, b), depth)
+                                    + matching.runs(steps, pc + 1, s, ways.Point(at, b), fewest)
+                        )
+            case Fail:
+                pass
+            case Done:
+                pass
+
+proof noPoints(a: List[ways.Point], b: List[ways.Point]):
+    ensure (a + b == []) == (a == [] and b == [])
+    if a == [] and b == []:
+        assert a + b == []
+    if a != []:
+        assert len(a) > 0
+        assert len(a + b) == len(a) + len(b)
+        assert a + b != []
+    if b != []:
+        assert len(b) > 0
+        assert len(a + b) == len(a) + len(b)
+        assert a + b != []
+
+proof leadByteRange(p: patterns.Pattern):
+    require leadByte(p) >= 0
+    ensure 0 <= leadByte(p) < 128
+    leadOfRange(p.nodes)
+
+proof leadOfRange(nodes: List[patterns.Node]):
+    require leadOf(nodes) >= 0
+    ensure 0 <= leadOf(nodes) < 128
+    decreases size(nodes)
+    assert len(nodes) > 0
+    match nodes[0]:
+        case Group(number, inner):
+            assert leadOf(nodes) == leadOf(inner)
+            leadOfRange(inner)
+        case _:
+            assert leadOf(nodes) == exactByte(nodes[0])
+            exactByteRange(nodes[0])
+
+proof byteAbsent(s: Bytes, c: int, i: int):
+    require 0 <= c < 256 and 0 <= i <= len(s)
+    require strings.indexByte(s[i:], c) is None
+    ensure all(s[k] != c for k in range(i, len(s)))
+    rest = s[i:]
+    assert strings.index(rest, [c]) == strings.indexByte(rest, c)
+    assert strings.index(rest, [c]) is None
+    strings.indexIsFirst(rest, [c])
+    assert not strings.contains(rest, [c])
+    assert all(not strings.isAt(rest, [c], k) for k in range(len(rest) + 1))
+    assert all(s[k] != c for k in range(i, len(s))):
+        k2 = k - i
+        assert 0 <= k2 < len(rest)
+        assert rest[k2] == s[k]
+        if s[k] == c:
+            assert rest[k2:k2 + 1] == [c]
+            assert strings.isAt(rest, [c], k2)
+            assert false
+
+proof noneFrom(p: patterns.Pattern, s: Bytes, i: int):
+    require leadByte(p) >= 0 and 0 <= i <= len(s)
+    require all(s[k] != leadByte(p) for k in range(i, len(s)))
+    ensure firstFrom(p, s, i) is None
+    decreases len(s) - i
+    c = leadByte(p)
+    if i < len(s):
+        assert s[i] != c
+        leadAfterPoint(p, s, i, [-1 for k in range(2 * len(p.names))])
+        assert ways.after(
+            patterns.Group(0, p.nodes), s, ways.Point(i, [-1 for k in range(2 * len(p.names))])
+        )
+            == []
+        assert firstFrom(p, s, i) == firstFrom(p, s, i + utf8.charAt(s, i).size)
+        charFits(s, i)
+        assert all(s[k] != c for k in range(i + utf8.charAt(s, i).size, len(s)))
+        noneFrom(p, s, i + utf8.charAt(s, i).size)
+    else:
+        leadAfterPoint(p, s, len(s), [-1 for k in range(2 * len(p.names))])
+        assert ways.after(
+            patterns.Group(0, p.nodes), s, ways.Point(len(s), [-1 for k in range(2 * len(p.names))])
+        )
+            == []
+        assert firstFrom(p, s, len(s)) is None
+
+proof leadAfterPoint(p: patterns.Pattern, s: Bytes, i: int, marks: List[int]):
+    require leadByte(p) >= 0
+    require i < 0 or i > len(s) or i == len(s) or s[i] != leadByte(p)
+    ensure ways.after(patterns.Group(0, p.nodes), s, ways.Point(i, marks)) == []
+    c = leadByte(p)
+    if i < 0 or i > len(s):
+        assert ways.after(patterns.Group(0, p.nodes), s, ways.Point(i, marks)) == []
+    else:
+        marked = ways.marked(ways.Point(i, marks), ways.mark(0))
+        assert marked.at == i
+        leadAfter(p.nodes, s, marked)
+        assert ways.sequence(p.nodes, len(p.nodes), s, marked) == []
+        assert ways.after(patterns.Group(0, p.nodes), s, ways.Point(i, marks)) == []
+
+proof leadAfter(nodes: List[patterns.Node], s: Bytes, p: ways.Point):
+    require len(nodes) > 0 and leadOf(nodes) >= 0
+    require p.at < 0 or p.at >= len(s) or s[p.at] != leadOf(nodes)
+    ensure ways.sequence(nodes, len(nodes), s, p) == []
+    decreases size(nodes)
+    c = leadOf(nodes)
+    leadOfRange(nodes)
+    assert 0 <= c < 128
+    match nodes[0]:
+        case Group(number, inner):
+            assert leadOf(nodes) == leadOf(inner)
+            marked = ways.marked(p, ways.mark(number))
+            assert marked.at == p.at
+            leadAfter(inner, s, marked)
+            assert ways.sequence(inner, len(inner), s, marked) == []
+            assert ways.after(nodes[0], s, p) == []
+            sequenceEmptyTo(nodes, len(nodes), s, p)
+        case _:
+            assert leadOf(nodes) == exactByte(nodes[0])
+            exactByteFails(nodes[0], s, p, c)
+            sequenceEmptyTo(nodes, len(nodes), s, p)
+
+proof sequenceEmptyTo(nodes: List[patterns.Node], n: int, s: Bytes, p: ways.Point):
+    require 1 <= n <= len(nodes) and ways.after(nodes[0], s, p) == []
+    ensure ways.sequence(nodes, n, s, p) == []
+    decreases n
+    if n == 1:
+        assert ways.sequence(nodes, 0, s, p) == [p]
+        assert ways.spread(nodes[0], s, [p], 1)
+            == ways.spread(nodes[0], s, [p], 0) + ways.after(nodes[0], s, p)
+        assert ways.spread(nodes[0], s, [p], 0) == []
+        assert ways.sequence(nodes, 1, s, p) == []
+    else:
+        sequenceEmptyTo(nodes, n - 1, s, p)
+        assert ways.sequence(nodes, n - 1, s, p) == []
+        assert ways.spread(nodes[n - 1], s, [], 0) == []
+        assert ways.sequence(nodes, n, s, p) == []
+
+proof exactByteFails(n: patterns.Node, s: Bytes, p: ways.Point, c: int):
+    require exactByte(n) == c and 0 <= c < 128
+    require p.at < 0 or p.at >= len(s) or s[p.at] != c
+    ensure ways.after(n, s, p) == []
+    match n:
+        case OneOf(classes, others, folds):
+            assert not others and not folds and len(classes) == 1
+            x = classes[0]
+            assert not x.others and len(x.spans) == 1
+            span = x.spans[0]
+            assert span.first == span.last and span.first == c
+            assert classes == [patterns.Class([patterns.Span(c, c)], false)]
+            if p.at < 0 or p.at > len(s):
+                assert ways.after(n, s, p) == []
+            elif p.at >= len(s):
+                assert ways.after(n, s, p) == []
+            else:
+                ch = utf8.charAt(s, p.at)
+                charNotByte(s, p.at, c)
+                assert ch.value != c
+                assert ways.isOneOf(ch.value, classes, folds) == false
+                assert ways.after(n, s, p) == []
+        case _:
+            assert false
+
+proof byteBefore(s: Bytes, c: int, i: int, at: int):
+    require 0 <= c < 256 and 0 <= i <= at <= len(s)
+    require strings.indexByte(s[i:], c) == Some(at - i)
+    ensure all(s[k] != c for k in range(i, at))
+    ensure s[at] == c
+    ensure at < len(s)
+    rest = s[i:]
+    assert strings.index(rest, [c]) == strings.indexByte(rest, c)
+    assert strings.index(rest, [c]) == Some(at - i)
+    strings.indexAt(rest, [c])
+    strings.indexIsFirst(rest, [c])
+    assert strings.isAt(rest, [c], at - i)
+    assert at - i < len(rest)
+    assert at < len(s)
+    assert all(not strings.isAt(rest, [c], k) for k in range(at - i))
+    assert rest[at - i:at - i + 1] == [c]
+    assert rest[at - i] == c
+    assert s[at] == c
+    assert all(s[k] != c for k in range(i, at)):
+        k2 = k - i
+        assert 0 <= k2 < at - i
+        assert rest[k2] == s[k]
+        if s[k] == c:
+            assert rest[k2:k2 + 1] == [c]
+            assert strings.isAt(rest, [c], k2)
+            assert not strings.isAt(rest, [c], k2)
+            assert false
+
+proof skipBytes(p: patterns.Pattern, s: Bytes, i: int, at: int):
+    require leadByte(p) >= 0 and 0 <= i <= at <= len(s) and at < len(s)
+    require s[at] == leadByte(p)
+    require all(s[k] != leadByte(p) for k in range(i, at))
+    ensure firstFrom(p, s, i) == firstFrom(p, s, at)
+    decreases at - i
+    c = leadByte(p)
+    leadByteRange(p)
+    if i < at:
+        assert s[i] != c
+        leadAfterPoint(p, s, i, [-1 for k in range(2 * len(p.names))])
+        assert ways.after(
+            patterns.Group(0, p.nodes), s, ways.Point(i, [-1 for k in range(2 * len(p.names))])
+        )
+            == []
+        assert firstFrom(p, s, i) == firstFrom(p, s, i + utf8.charAt(s, i).size)
+        within(s, i, at)
+        assert all(s[k] != c for k in range(i + utf8.charAt(s, i).size, at))
+        skipBytes(p, s, i + utf8.charAt(s, i).size, at)
+
+proof needByteRange(p: patterns.Pattern):
+    require needByte(p) >= 0
+    ensure 0 <= needByte(p) < 128
+    k = needIndex(p.nodes)
+    assert 0 <= k < len(p.nodes)
+    assert exactByte(p.nodes[k]) >= 0
+    exactByteRange(p.nodes[k])
+    assert needByte(p) == exactByte(p.nodes[k])
+
+proof needAbsent(p: patterns.Pattern, s: Bytes, i: int):
+    require needByte(p) >= 0 and 0 <= i <= len(s)
+    require all(s[j] != needByte(p) for j in range(len(s)))
+    ensure firstFrom(p, s, i) is None
+    decreases len(s) - i
+    c = needByte(p)
+    k = needIndex(p.nodes)
+    assert 0 <= k < len(p.nodes)
+    assert exactByte(p.nodes[k]) == c
+    needAfterPoint(p, s, ways.Point(i, [-1 for k in range(2 * len(p.names))]), k, c)
+    assert ways.after(
+        patterns.Group(0, p.nodes), s, ways.Point(i, [-1 for k in range(2 * len(p.names))])
+    )
+        == []
+    if i < len(s):
+        assert firstFrom(p, s, i) == firstFrom(p, s, i + utf8.charAt(s, i).size)
+        charFits(s, i)
+        needAbsent(p, s, i + utf8.charAt(s, i).size)
+    else:
+        assert firstFrom(p, s, len(s)) is None
+
+proof needAfterPoint(p: patterns.Pattern, s: Bytes, q: ways.Point, k: int, c: int):
+    require needByte(p) >= 0 and k == needIndex(p.nodes)
+    require 0 <= k < len(p.nodes) and exactByte(p.nodes[k]) == c and c == needByte(p)
+    require all(s[j] != c for j in range(len(s)))
+    ensure ways.after(patterns.Group(0, p.nodes), s, q) == []
+    sequenceSkips(p.nodes, len(p.nodes), s, ways.marked(q, ways.mark(0)), k, c)
+    assert ways.sequence(p.nodes, len(p.nodes), s, ways.marked(q, ways.mark(0))) == []
+    assert ways.after(patterns.Group(0, p.nodes), s, q) == []
+
+proof sequenceSkips(nodes: List[patterns.Node], n: int, s: Bytes, p: ways.Point, k: int, c: int):
+    require 0 <= k < n and n <= len(nodes)
+    require exactByte(nodes[k]) == c and 0 <= c < 128
+    require all(s[j] != c for j in range(len(s)))
+    ensure ways.sequence(nodes, n, s, p) == []
+    decreases n
+    if n == 1:
+        assert k == 0
+        assert ways.sequence(nodes, 0, s, p) == [p]
+        spreadEmpty(nodes[0], s, [p], 1, c)
+        assert ways.sequence(nodes, 1, s, p) == []
+    else:
+        if k < n - 1:
+            sequenceSkips(nodes, n - 1, s, p, k, c)
+            assert ways.sequence(nodes, n - 1, s, p) == []
+            assert ways.spread(nodes[n - 1], s, [], 0) == []
+        else:
+            assert k == n - 1
+            spreadEmpty(
+                nodes[n - 1],
+                s,
+                ways.sequence(nodes, n - 1, s, p),
+                len(ways.sequence(nodes, n - 1, s, p)),
+                c
+            )
+        assert ways.sequence(nodes, n, s, p) == []
+
+proof spreadEmpty(n: patterns.Node, s: Bytes, points: List[ways.Point], k: int, c: int):
+    require exactByte(n) == c and 0 <= c < 128
+    require all(s[j] != c for j in range(len(s)))
+    require 0 <= k <= len(points)
+    ensure ways.spread(n, s, points, k) == []
+    decreases k
+    if k <= 0:
+        assert ways.spread(n, s, points, k) == []
+    else:
+        spreadEmpty(n, s, points, k - 1, c)
+        exactByteFailsEverywhere(n, s, points[k - 1], c)
+        assert ways.spread(n, s, points, k)
+            == ways.spread(n, s, points, k - 1) + ways.after(n, s, points[k - 1])
+        assert ways.spread(n, s, points, k) == []
+
+proof exactByteFailsEverywhere(n: patterns.Node, s: Bytes, q: ways.Point, c: int):
+    require exactByte(n) == c and 0 <= c < 128
+    require all(s[k] != c for k in range(len(s)))
+    ensure ways.after(n, s, q) == []
+    if q.at < 0 or q.at >= len(s):
+        exactByteFails(n, s, q, c)
+    else:
+        assert s[q.at] != c
+        exactByteFails(n, s, q, c)
 
 # The place of the whole, without the other groups.
 fn spanAt(p: ways.Point) -> r: Span:

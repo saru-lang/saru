@@ -775,7 +775,7 @@ func buildSections() [][]byte {
 	sec[sBigModM] = bigDigits("bigmodm", 78)
 	sec[sChaChaSeed] = det("chacha-seed", 32)
 	sec[sRsaD] = padBig(rsaKey.D, 256)
-	sec[sBacktrack] = append(bytes.Repeat([]byte("a"), 100000), 'b')
+	sec[sBacktrack] = append(bytes.Repeat([]byte("a"), 100000), "bc"...)
 
 	// A PEM certificate, for the pem read benchmark.
 	sec[sCert] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sec[sCert]})
