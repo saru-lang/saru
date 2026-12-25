@@ -380,78 +380,6 @@ proof streamWordAt(s: State, t: State, k: int):
         assert streamBlock(s, t)[62] == wordBytes(s.p, t.p)[2]
         assert streamBlock(s, t)[63] == wordBytes(s.p, t.p)[3]
 
-fn xored(data: Bytes, at: int, stream: Bytes, n: int) -> Bytes:
-    return [data[at + i] ^ stream[i] for i in range(n)]
-
-proof xoredStep(data: Bytes, at: int, stream: Bytes, k: int, e0: int, e1: int, e2: int, e3: int):
-    require 0 <= k and 0 <= at and 4 * k + 4 <= len(data) and 4 * k + 4 <= len(stream)
-    require e0 == data[at + 4 * k] ^ stream[4 * k]
-    require e1 == data[at + 4 * k + 1] ^ stream[4 * k + 1]
-    require e2 == data[at + 4 * k + 2] ^ stream[4 * k + 2]
-    require e3 == data[at + 4 * k + 3] ^ stream[4 * k + 3]
-    ensure xored(data, at, stream, 4 * k + 4) == xored(data, at, stream, 4 * k) + [e0, e1, e2, e3]
-    assert xored(data, at, stream, 4 * k + 1) == xored(data, at, stream, 4 * k) + [e0]
-    assert xored(data, at, stream, 4 * k + 2) == xored(data, at, stream, 4 * k + 1) + [e1]
-    assert xored(data, at, stream, 4 * k + 3) == xored(data, at, stream, 4 * k + 2) + [e2]
-    assert xored(data, at, stream, 4 * k + 4) == xored(data, at, stream, 4 * k + 3) + [e3]
-
-fn cryptWord(mut out: Bytes, data: Bytes, at: int, k: int, x: int, y: int, proof before: Bytes, proof s: State, proof t: State):
-    require 0 <= k < 16 and 0 <= at and at + 64 <= len(data) and wordsState(s) and wordsState(t)
-    require x == wordOf(s, k) and y == wordOf(t, k) and 0 <= x < wordRange and 0 <= y < wordRange
-    require out == before + xored(data, at, streamBlock(s, t), 4 * k)
-    ensure out == before + xored(data, at, streamBlock(s, t), 4 * k + 4)
-    proof:
-        streamWordAt(s, t, k)
-    wb = streamWord(x, y)
-    p = 4 * k
-    d0 = byteOf(data, at + p)
-    d1 = byteOf(data, at + p + 1)
-    d2 = byteOf(data, at + p + 2)
-    d3 = byteOf(data, at + p + 3)
-    assert wb.a == streamBlock(s, t)[p] and wb.b == streamBlock(s, t)[p + 1]
-    assert wb.c == streamBlock(s, t)[p + 2] and wb.d == streamBlock(s, t)[p + 3]
-    assert d0 == data[at + p] and d1 == data[at + p + 1] and d2 == data[at + p + 2] and d3 == data[at + p + 3]
-    e0 = d0 ^ wb.a
-    e1 = d1 ^ wb.b
-    e2 = d2 ^ wb.c
-    e3 = d3 ^ wb.d
-    proof:
-        xoredStep(data, at, streamBlock(s, t), k, e0, e1, e2, e3)
-    out.push(e0)
-    out.push(e1)
-    out.push(e2)
-    out.push(e3)
-    assert out == before + xored(data, at, streamBlock(s, t), 4 * k + 4)
-
-fn cryptFull(mut out: Bytes, key: Bytes, count: int, nonce: Bytes, data: Bytes, at: int, blocknum: int):
-    require len(key) == 32 and len(nonce) == 12
-    require 0 <= blocknum < wordRange
-    require 0 <= at and at + 64 <= len(data)
-    ensure out == old(out) + xored(data, at, block(key, blocknum, nonce), 64)
-    proof:
-        before = out
-    s = startState(key, blocknum, nonce)
-    t = runRounds(s)
-    cryptWord(mut out, data, at, 0, s.a, t.a, before, s, t)
-    cryptWord(mut out, data, at, 1, s.b, t.b, before, s, t)
-    cryptWord(mut out, data, at, 2, s.c, t.c, before, s, t)
-    cryptWord(mut out, data, at, 3, s.d, t.d, before, s, t)
-    cryptWord(mut out, data, at, 4, s.e, t.e, before, s, t)
-    cryptWord(mut out, data, at, 5, s.f, t.f, before, s, t)
-    cryptWord(mut out, data, at, 6, s.g, t.g, before, s, t)
-    cryptWord(mut out, data, at, 7, s.h, t.h, before, s, t)
-    cryptWord(mut out, data, at, 8, s.i, t.i, before, s, t)
-    cryptWord(mut out, data, at, 9, s.j, t.j, before, s, t)
-    cryptWord(mut out, data, at, 10, s.k, t.k, before, s, t)
-    cryptWord(mut out, data, at, 11, s.l, t.l, before, s, t)
-    cryptWord(mut out, data, at, 12, s.m, t.m, before, s, t)
-    cryptWord(mut out, data, at, 13, s.n, t.n, before, s, t)
-    cryptWord(mut out, data, at, 14, s.o, t.o, before, s, t)
-    cryptWord(mut out, data, at, 15, s.p, t.p, before, s, t)
-    assert streamBlock(s, t) == block(key, blocknum, nonce)
-    assert xored(data, at, streamBlock(s, t), 64) == xored(data, at, block(key, blocknum, nonce), 64)
-    assert out == before + xored(data, at, block(key, blocknum, nonce), 64)
-
 fn streamByte(s: State, t: State, j: int) -> int:
     require wordsState(s) and wordsState(t)
     require 0 <= j < 64
@@ -475,110 +403,79 @@ fn streamByte(s: State, t: State, j: int) -> int:
         return wb.c
     return wb.d
 
-fn cryptTail(mut out: Bytes, key: Bytes, count: int, nonce: Bytes, data: Bytes, at: int, blocknum: int, part: int):
-    require len(key) == 32 and len(nonce) == 12
-    require 0 <= blocknum < wordRange
-    require 0 <= at and 0 <= part and part < 64 and at + part <= len(data)
-    ensure out == old(out) + xored(data, at, block(key, blocknum, nonce), part)
-    proof:
-        before = out
-    s = startState(key, blocknum, nonce)
-    t = runRounds(s)
-    for j in range(part):
-        invariant out == before + [data[at + i] ^ streamBlock(s, t)[i] for i in range(j)]
-        d = byteOf(data, at + j)
-        b = streamByte(s, t, j)
-        out.push(d ^ b)
-    assert xored(data, at, streamBlock(s, t), part) == [data[at + i] ^ streamBlock(s, t)[i] for i in range(part)]
-    assert out == before + xored(data, at, streamBlock(s, t), part)
-    assert streamBlock(s, t) == block(key, blocknum, nonce)
-    assert xored(data, at, streamBlock(s, t), part) == xored(data, at, block(key, blocknum, nonce), part)
-    assert out == before + xored(data, at, block(key, blocknum, nonce), part)
-
-fn streamAll(key: Bytes, count: int, nonce: Bytes, n: int) -> Bytes:
-    return [block(key, count + i // 64, nonce)[i % 64] for i in range(n)]
-
-fn cipherPart(key: Bytes, count: int, nonce: Bytes, data: Bytes, n: int) -> Bytes:
-    return xored(data, 0, streamAll(key, count, nonce, n), n)
-
-proof div64(b: int, j: int):
-    require b >= 0 and 0 <= j < 64
-    ensure (64 * b + j) // 64 == b and (64 * b + j) % 64 == j
-    pass
-
-proof cipherPartStep(key: Bytes, count: int, nonce: Bytes, data: Bytes, b: int):
-    require len(key) == 32 and len(nonce) == 12
-    require 0 <= b and 64 * (b + 1) <= len(data)
-    ensure cipherPart(key, count, nonce, data, 64 * (b + 1)) == cipherPart(key, count, nonce, data, 64 * b)
-        + xored(data, 64 * b, block(key, count + b, nonce), 64)
-    a = cipherPart(key, count, nonce, data, 64 * (b + 1))
-    before = cipherPart(key, count, nonce, data, 64 * b)
-    more = xored(data, 64 * b, block(key, count + b, nonce), 64)
-    assert len(a) == 64 * (b + 1) and len(before) == 64 * b and len(more) == 64
-    assert all(a[i] == (before + more)[i] for i in range(64 * (b + 1))):
-        if i < 64 * b:
-            assert a[i] == before[i]
-        else:
-            j = i - 64 * b
-            div64(b, j)
-            assert 0 <= j < 64
-            assert i == 64 * b + j
-            assert a[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64]
-            assert (before + more)[i] == more[j]
-            assert more[j] == data[64 * b + j] ^ block(key, count + b, nonce)[j]
-
-proof cipherPartTail(key: Bytes, count: int, nonce: Bytes, data: Bytes, b: int, rem: int):
-    require len(key) == 32 and len(nonce) == 12
-    require 0 <= b and 0 <= rem and rem < 64 and len(data) == 64 * b + rem
-    ensure cipherPart(key, count, nonce, data, len(data)) == cipherPart(key, count, nonce, data, 64 * b)
-        + xored(data, 64 * b, block(key, count + b, nonce), rem)
-    a = cipherPart(key, count, nonce, data, len(data))
-    before = cipherPart(key, count, nonce, data, 64 * b)
-    more = xored(data, 64 * b, block(key, count + b, nonce), rem)
-    assert len(a) == len(data) and len(before) == 64 * b and len(more) == rem
-    assert all(a[i] == (before + more)[i] for i in range(len(data))):
-        if i < 64 * b:
-            assert a[i] == before[i]
-        else:
-            j = i - 64 * b
-            div64(b, j)
-            assert 0 <= j < rem
-            assert i == 64 * b + j
-            assert a[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64]
-            assert (before + more)[i] == more[j]
-            assert more[j] == data[64 * b + j] ^ block(key, count + b, nonce)[j]
+# Changes as many bytes of s as make up whole times four blocks, by the stream
+# from block count on. The compiler puts code in its place that does four or
+# eight blocks at once.
+fn crossFours(mut s: view Bytes, key: view Bytes, count: int, nonce: view Bytes):
+    require len(key) == 32 and len(nonce) == 12 and 0 <= count < wordRange
+    ensure len(s) == len(old(s))
+    ensure all(s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(len(s) // 256 * 256))
+    ensure all(s[i] == old(s)[i] for i in range(len(s) // 256 * 256, len(s)))
+    for b in range(len(s) // 256 * 4):
+        invariant len(s) == len(old(s))
+        invariant all(s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(64 * b))
+        invariant all(s[i] == old(s)[i] for i in range(64 * b, len(s)))
+        at = (count + b) & 0xffffffff
+        proof:
+            maskEq(count + b)
+        first = startState(key, at, nonce)
+        last = runRounds(first)
+        proof:
+            assert (count + b) % wordRange % wordRange == (count + b) % wordRange
+            assert first == start(key, count + b, nonce)
+            assert last == rounds(first, 10)
+            assert streamBlock(first, last) == block(key, count + b, nonce)
+        for j in range(64):
+            invariant len(s) == len(old(s))
+            invariant all(s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(64 * b + j))
+            invariant all(s[i] == old(s)[i] for i in range(64 * b + j, len(s)))
+            proof:
+                bits.divided(64 * b + j, 64, b, j)
+            s[64 * b + j] = s[64 * b + j] ^ streamByte(first, last, j)
 
 impl cipher(key: Bytes, count: int, nonce: Bytes, data: Bytes) -> Bytes:
-    n = len(data)
-    full = n // 64
-    rem = n % 64
-    mut out: Bytes = []
-    out.reserve(n)
-    assert count + full < wordRange
-    for b in range(full):
-        invariant 0 <= b <= full
-        invariant out == cipherPart(key, count, nonce, data, 64 * b)
-        assert 0 <= count + b < wordRange
-        proof:
-            prev = out
-            assert out == prev
-            cipherPartStep(key, count, nonce, data, b)
-        cryptFull(mut out, key, count, nonce, data, 64 * b, count + b)
-        assert prev == cipherPart(key, count, nonce, data, 64 * b)
-        assert out == prev + xored(data, 64 * b, block(key, count + b, nonce), 64)
-        assert out == cipherPart(key, count, nonce, data, 64 * (b + 1))
-    if rem > 0:
-        assert 0 <= count + full < wordRange
-        proof:
-            prev2 = out
-            cipherPartTail(key, count, nonce, data, full, rem)
-        cryptTail(mut out, key, count, nonce, data, 64 * full, count + full, rem)
-        assert prev2 == cipherPart(key, count, nonce, data, 64 * full)
-        assert out == prev2 + xored(data, 64 * full, block(key, count + full, nonce), rem)
-        assert out == cipherPart(key, count, nonce, data, n)
-    else:
-        assert n == 64 * full
-        assert out == cipherPart(key, count, nonce, data, n)
-    assert len(out) == n
-    assert all(out[i] == data[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(len(out)))
+    mut out = data.clone()
+    crossFours(mut out, key, count, nonce)
+    whole = len(data) // 256 * 256
+    if whole < len(data):
+        mut last: Bytes = []
+        last.reserve(256)
+        for i in range(256):
+            invariant len(last) == i and all(b == 0 for b in last)
+            last.push(0)
+        crossFours(mut last, key, count + whole // 64, nonce)
+        for i in range(whole, len(data)):
+            invariant len(out) == len(data)
+            invariant all(out[k] == data[k] ^ block(key, count + k // 64, nonce)[k % 64] for k in range(i))
+            invariant all(out[k] == data[k] for k in range(i, len(data)))
+            j = i - whole
+            proof:
+                assert i // 64 == whole // 64 + j // 64 and i % 64 == j % 64
+                streamIsBytes(key, count + i // 64, nonce, i % 64)
+                assert last[j] == 0 ^ block(key, count + i // 64, nonce)[i % 64]
+                overZero(block(key, count + i // 64, nonce)[i % 64])
+            out[i] = data[i] ^ last[j]
     return out
+
+proof overZero(x: int):
+    require x >= 0
+    ensure 0 ^ x == x
+    decreases x
+    if x > 0:
+        overZero(x // 2)
+
+proof streamIsBytes(key: Bytes, count: int, nonce: Bytes, j: int):
+    require len(key) == 32 and len(nonce) == 12 and 0 <= j < 64
+    ensure 0 <= block(key, count, nonce)[j] < 256
+    first = start(key, count, nonce)
+    last = rounds(first, 10)
+    streamWordAt(first, last, j // 4)
+    bytesOfWord(wordOf(first, j // 4), wordOf(last, j // 4), j % 4)
+    assert streamBlock(first, last)[4 * (j // 4) + j % 4] == wordBytes(wordOf(first, j // 4), wordOf(last, j // 4))[j % 4]
+    assert block(key, count, nonce) == streamBlock(first, last)
+
+proof bytesOfWord(x: int, y: int, r: int):
+    require 0 <= r < 4
+    ensure 0 <= wordBytes(x, y)[r] < 256
+    n = (x + y) % wordRange
+    assert 0 <= n // 0x1000000 < 256

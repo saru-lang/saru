@@ -19,20 +19,24 @@ const Skill = inner + "skills."
 
 // skilled lists functions of the standard library that such instructions do
 // many times faster. They only change lists that they are lent. What they do is
-// proved, and the parts of the runtime do the same.
+// proved, and the parts of the runtime do the same. Those with 0 need nothing
+// that the processors do not all have.
 var skilled = map[string]int64{
 	"std/crypto/sha256.compress": SkillSHA256,
 	"std/crypto/aes.crossBlocks": SkillAES,
 	"std/crypto/aes.openBlock":   SkillAES,
 	"std/internal/ghash.addUp":   SkillAES,
+
+	"std/internal/chacha20.crossFours": 0,
+	"std/internal/chacha20.draw":       0,
 }
 
 // skill calls the part of the runtime that does the work of f, or f itself on a
 // processor without the instructions, and says whether there is such a part.
 func (l *lowering) skill(f *core.Fn, in [][]*Value) bool {
 	name := f.Module + "." + f.Name[strings.LastIndexByte(f.Name, '.')+1:]
-	bit := skilled[name]
-	if bit == 0 {
+	bit, ok := skilled[name]
+	if !ok {
 		return false
 	}
 	quick := func() {
@@ -40,8 +44,8 @@ func (l *lowering) skill(f *core.Fn, in [][]*Value) bool {
 		call.Sym = "." + Skill + name
 		l.wrote(f, call)
 	}
-	if l.target == core.MacOS {
-		quick() // all of these machines can
+	if bit == 0 || l.target == core.MacOS {
+		quick() // all of the machines of that system can
 		return true
 	}
 	yes, no, end := l.block(), l.block(), l.block()

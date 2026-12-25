@@ -12,3 +12,13 @@ var Keys256 = [64]uint32{
 	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
 	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 }
+
+// ChaChaWords are the first words of each state of ChaCha.
+var ChaChaWords = [4]uint32{0x61707865, 0x3320646e, 0x79622d32, 0x6b206574}
+
+// ChaChaTurn8 and ChaChaTurn16 say where each byte of four words comes from when
+// they turn so many bits to the left.
+const (
+	ChaChaTurn8  = "\x03\x00\x01\x02\x07\x04\x05\x06\x0b\x08\x09\x0a\x0f\x0c\x0d\x0e"
+	ChaChaTurn16 = "\x02\x03\x00\x01\x06\x07\x04\x05\x0a\x0b\x08\x09\x0e\x0f\x0c\x0d"
+)

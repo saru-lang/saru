@@ -213,12 +213,14 @@ type Runtime interface {
 	// at them.
 	Skills(d Reg)
 	// These are functions of the standard library, which say what they do:
-	// compress of crypto/sha256, crossBlocks and openBlock of crypto/aes, and addUp of
-	// internal/ghash.
+	// compress of crypto/sha256, crossBlocks and openBlock of crypto/aes, addUp of
+	// internal/ghash, and crossFours and draw of internal/chacha20.
 	Compress()
 	CrossBlocks()
 	OpenBlock()
 	AddUp()
+	CrossFours()
+	Draw()
 
 	// Copy moves the bytes that register 2 counts from register 1 to register
 	// 0, and changes 0 to 3. Same says in register 0 whether as many bytes at 0

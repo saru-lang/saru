@@ -387,7 +387,12 @@ const (
 	minB   = v66 | t0F | 0xDA
 	lookup = v66 | t0F38 | 0x00
 	shift2 = v66 | t0F | 0x71 // by a constant, with 2 in place of a register for the right
+	shift4 = v66 | t0F | 0x72 // the same, with 6 for the left
 	shift8 = v66 | t0F | 0x73
+	low4   = v66 | t0F | 0x62 // the lower halves of n and m, by turns, and then the upper ones
+	high4  = v66 | t0F | 0x6A
+	low8   = v66 | t0F | 0x6C
+	high8  = v66 | t0F | 0x6D
 	signs  = v66 | t0F | 0xD7
 	sumB   = v66 | t0F | 0xF6
 	pairs1 = v66 | t0F38 | 0x04 // n*m of bytes, added up by two

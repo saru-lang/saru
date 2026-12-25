@@ -120,7 +120,9 @@ func TestSealedForOwners(t *testing.T) {
 				must(err)
 				one, err := w.Seal([]byte("open"), []byte("from Go"))
 				must(err)
-				two, err := w.Seal([]byte("open"), bytes.Repeat([]byte("x"), 1000))
+				// The ciphers do several blocks at once, and the rest in another way.
+				long := bytes.Repeat([]byte("a message"), 600)[:[]int{63, 255, 256, 257, 512, 513, 769, 1000, 5000}[3*k+h]]
+				two, err := w.Seal([]byte("open"), long)
 				must(err)
 				shared, err := w.Export("context", 40)
 				must(err)
@@ -142,7 +144,7 @@ func TestSealedForOwners(t *testing.T) {
 					out = out[4+n:]
 					return x
 				}
-				for _, want := range [][]byte{[]byte("from Go"), []byte("refused"), bytes.Repeat([]byte("x"), 1000), shared} {
+				for _, want := range [][]byte{[]byte("from Go"), []byte("refused"), long, shared} {
 					if got := next(); !bytes.Equal(got, want) {
 						t.Fatalf("%d %d %d: read %q, not %q", k, h, c, got, want)
 					}
