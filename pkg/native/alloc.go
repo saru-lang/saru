@@ -2,6 +2,7 @@ package native
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/ir"
@@ -170,10 +171,6 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 			}
 		}
 	}
-	entering := make([]map[*ir.Value]bool, len(f.Blocks))
-	for i := range entering {
-		entering[i] = map[*ir.Value]bool{}
-	}
 	need := func(v *ir.Value) *life {
 		l := a.lives[v]
 		if l == nil {
@@ -182,46 +179,75 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 		}
 		return l
 	}
-	leaving := func(i int) map[*ir.Value]bool {
-		live := map[*ir.Value]bool{}
+	far, slot := a.far()
+	words := (len(far) + 63) / 64
+	sets := make([]uint64, words*(len(f.Blocks)+1))
+	entering := make([][]uint64, len(f.Blocks))
+	for i := range entering {
+		entering[i] = sets[i*words : (i+1)*words]
+	}
+	live := sets[len(f.Blocks)*words:]
+	add := func(v *ir.Value) {
+		if s := slot[v.ID] - 1; s >= 0 {
+			live[s/64] |= 1 << (s % 64)
+		}
+	}
+	drop := func(v *ir.Value) {
+		if s := slot[v.ID] - 1; s >= 0 {
+			live[s/64] &^= 1 << (s % 64)
+		}
+	}
+	leaving := func(i int) {
+		clear(live)
 		for _, s := range f.Blocks[i].Succs {
-			for v := range entering[s.Order()] {
-				live[v] = true
+			for k, w := range entering[s.Order()] {
+				live[k] |= w
 			}
 		}
-		return live
 	}
 	for changed := true; changed; {
 		changed = false
 		for i := len(f.Blocks) - 1; i >= 0; i-- {
 			b := f.Blocks[i]
-			live := leaving(i)
-			a.ends(b, func(v *ir.Value) { live[v] = true })
+			leaving(i)
+			a.ends(b, add)
 			for k := len(b.Values) - 1; k >= 0; k-- {
-				delete(live, b.Values[k])
-				a.reads(b.Values[k], func(v *ir.Value) { live[v] = true })
+				drop(b.Values[k])
+				a.reads(b.Values[k], add)
 			}
 			for _, p := range b.Phis {
-				delete(live, p)
+				drop(p)
 			}
-			if len(live) != len(entering[i]) {
-				entering[i], changed = live, true
+			if !slices.Equal(live, entering[i]) {
+				copy(entering[i], live)
+				changed = true
 			}
 		}
 	}
 	fixed := map[Reg][]span{}
+	end, until := make([]int, len(slot)), make([]int32, len(slot))
+	var open []*ir.Value
 	for i, b := range f.Blocks {
 		weight := math.Pow(10, float64(min(b.Depth, 6)))
 		if b.Cold {
 			weight = 0.01
 		}
-		end := map[*ir.Value]int{}
-		for v := range leaving(i) {
-			end[v] = starts[i+1]
+		// end holds where each value is needed last in the block, for those
+		// in open, while the block is i+1 in until.
+		open = open[:0]
+		set := func(v *ir.Value, at int) {
+			end[v.ID], until[v.ID] = at, int32(i+1)
+			open = append(open, v)
+		}
+		leaving(i)
+		for k, w := range live {
+			for ; w != 0; w &= w - 1 {
+				set(far[64*k+bits.TrailingZeros64(w)], starts[i+1])
+			}
 		}
 		use := func(v *ir.Value, at int) {
-			if _, ok := end[v]; !ok {
-				end[v] = at
+			if until[v.ID] != int32(i+1) {
+				set(v, at)
 			}
 			need(v).cost += weight
 		}
@@ -229,11 +255,11 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 			if !a.placed(v) {
 				return
 			}
-			if to, ok := end[v]; ok {
+			if until[v.ID] == int32(i+1) {
 				l := need(v)
-				l.spans = append(l.spans, span{at, max(to, at+1)})
+				l.spans = append(l.spans, span{at, max(end[v.ID], at+1)})
 				l.cost += weight
-				delete(end, v)
+				until[v.ID] = 0
 			}
 		}
 		// A value that goes to a phi is needed until the block is left.
@@ -265,9 +291,12 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 		for _, p := range b.Phis {
 			close(p, starts[i])
 		}
-		for v, to := range end {
-			l := need(v)
-			l.spans = append(l.spans, span{starts[i], to})
+		for _, v := range open {
+			if until[v.ID] == int32(i+1) {
+				l := need(v)
+				l.spans = append(l.spans, span{starts[i], end[v.ID]})
+				until[v.ID] = 0
+			}
 		}
 	}
 	for r := range fixed {
@@ -277,6 +306,34 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 	a.hint()
 	a.color(fixed)
 	return a
+}
+
+// far lists the values that a block uses but another one makes, and gives
+// each of them its place in that list, from 1, by number.
+func (a *allocation) far() ([]*ir.Value, []int32) {
+	home := make([]int32, a.f.IDs()+1)
+	for i, b := range a.f.Blocks {
+		for _, vs := range [2][]*ir.Value{b.Phis, b.Values} {
+			for _, v := range vs {
+				home[v.ID] = int32(i + 1)
+			}
+		}
+	}
+	var far []*ir.Value
+	slot := make([]int32, len(home))
+	for i, b := range a.f.Blocks {
+		note := func(v *ir.Value) {
+			if home[v.ID] != int32(i+1) && slot[v.ID] == 0 {
+				far = append(far, v)
+				slot[v.ID] = int32(len(far))
+			}
+		}
+		a.ends(b, note)
+		for _, v := range b.Values {
+			a.reads(v, note)
+		}
+	}
+	return far, slot
 }
 
 // classify finds the values that are best kept in the registers of floats:
