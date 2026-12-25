@@ -304,28 +304,8 @@ func (s *search) define(k known, try maker) *result {
 			}
 		}
 		return s.slice(k, try)
-	case kernel.OpSet, kernel.OpConcat, kernel.OpEmpty:
+	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
 		return give(kernel.ListLen, t, k.gen)
-	case kernel.OpPush:
-		if r := give(kernel.ListLen, t, k.gen); r != nil {
-			return r
-		}
-		// Lists that end in pushes and are equal end in equal elements, and
-		// lists written out element by element have equal elements.
-		for _, m := range s.eq.group(s.eq.rootOf(t)) {
-			if m.Op != kernel.OpPush || m.Key() == t.Key() || s.eq.find(m.Args[1]) == s.eq.find(t.Args[1]) && s.eq.find(m.Args[0]) == s.eq.find(t.Args[0]) {
-				continue
-			}
-			if r := give(kernel.ListRead, kernel.At(t, kernel.Len(t.Args[0])), k.gen); r != nil {
-				return r
-			}
-			for i := range s.spelled(t) {
-				if r := give(kernel.ListRead, kernel.At(t, kernel.Num(int64(i))), k.gen); r != nil {
-					return r
-				}
-			}
-			return nil
-		}
 	case kernel.OpCon:
 		if r := give(kernel.ConFacts, t, k.gen); r != nil || len(t.Free()) > 0 {
 			return r
