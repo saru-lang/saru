@@ -51,13 +51,20 @@ type asm struct {
 
 	settled int // how many of the fixups need no island
 	islands int
+	before  func() // called before an instruction, to put islands in the way
+	quiet   int    // stops that while data or an island is written
 }
 
-func (a *asm) emit(w uint32)     { a.code = append(a.code, w) }
+func (a *asm) emit(w uint32) {
+	if a.before != nil && a.quiet == 0 {
+		a.before()
+	}
+	a.code = append(a.code, w)
+}
 func (a *asm) Label(name string) { a.labels[name] = len(a.code) }
 func (a *asm) jump(form byte, word uint32, label string) {
-	a.fixups = append(a.fixups, fixup{len(a.code), label, form})
 	a.emit(word)
+	a.fixups = append(a.fixups, fixup{len(a.code) - 1, label, form})
 }
 
 func (a *asm) B(l string)             { a.jump('b', 0x14000000, l) }
@@ -264,7 +271,12 @@ const (
 )
 
 // Word places data ahead of a function.
-func (a *asm) Word(n uint64) { a.emit(uint32(n)); a.emit(uint32(n >> 32)) }
+func (a *asm) Word(n uint64) {
+	a.quiet++
+	a.emit(uint32(n))
+	a.emit(uint32(n >> 32))
+	a.quiet--
+}
 
 // Here is the number of the next instruction.
 func (a *asm) Here() int { return len(a.code) }
@@ -278,9 +290,11 @@ func (a *asm) Bytes(label, s string) {
 	for len(s)%4 != 0 {
 		s += "\x00"
 	}
+	a.quiet++
 	for i := 0; i < len(s); i += 4 {
 		a.emit(uint32(s[i]) | uint32(s[i+1])<<8 | uint32(s[i+2])<<16 | uint32(s[i+3])<<24)
 	}
+	a.quiet--
 }
 
 // Adr loads the address of a label.
@@ -302,14 +316,14 @@ func (a *asm) finish() ([]byte, func(int) int, error) {
 			}
 			continue
 		}
-		limit, shift := 1<<25, 0
+		limit, shift, bits := 1<<25, 0, 26
 		if f.form != 'b' {
-			limit, shift = 1<<18, 5
+			limit, shift, bits = Reach, 5, 19
 		}
 		if off < -limit || off >= limit {
 			return nil, nil, fmt.Errorf("%s is too far", f.label)
 		}
-		a.code[f.at] |= uint32(off) & uint32(2*limit-1) << shift
+		a.code[f.at] |= uint32(off) & uint32(1<<bits-1) << shift
 	}
 	out := make([]byte, 0, 4*len(a.code))
 	for _, w := range a.code {

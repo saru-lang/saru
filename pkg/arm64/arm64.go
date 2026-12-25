@@ -37,6 +37,7 @@ var Traits = native.Traits{
 func Program(prog *core.Program, entry *core.Fn, o native.Options) (*native.Image, error) {
 	return native.Program(prog, entry, o, &Traits, func(n *native.Compiler, funcs []*ir.Func) native.Processor {
 		c := &compiler{Compiler: n, asm: &asm{labels: map[string]int{}, linux: n.Linux}}
+		c.before = c.settleInside
 		c.pins(funcs)
 		return c
 	})
