@@ -38,39 +38,6 @@ impl machine(steps: List[Step]) -> Machine:
     start = leadOf(steps)
     return Machine(steps.clone(), numbers, forks, deepest, plain, begins, start)
 
-fn leadOf(steps: List[Step]) -> start: Bytes:
-    ensure start == lead(steps, 0)
-    mut start: Bytes = []
-    mut pc = 0
-    while pc < len(steps):
-        invariant 0 <= pc <= len(steps)
-        invariant start + lead(steps, pc) == lead(steps, 0)
-        decreases len(steps) - pc
-        match steps[pc]:
-            case Keep(mark):
-                assert lead(steps, pc) == lead(steps, pc + 1)
-            case One(classes, others, folds, depth):
-                if others or folds or len(classes) != 1:
-                    break
-                if classes[0].others or len(classes[0].spans) != 1:
-                    break
-                first = classes[0].spans[0].first
-                if first != classes[0].spans[0].last or first < 0 or first >= 128:
-                    break
-                c: u8 = first
-                proof:
-                    assert lead(steps, pc) == [first] + lead(steps, pc + 1)
-                start.push(c)
-            case _:
-                break
-        pc += 1
-    proof:
-        if pc < len(steps):
-            assert lead(steps, pc) == ""
-        else:
-            assert lead(steps, pc) == ""
-    return start
-
 # Which characters below 128 each step takes. A step like the one before it is
 # not asked again.
 fn plainOf(steps: List[Step]) -> plain: List[int]:
@@ -464,7 +431,48 @@ proof nextCovers(steps: List[Step], pc: int, v: int, w: int):
 fn coversWord(steps: List[Step], v: int, pc: int, w: int) -> bool:
     return all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64))
 
+fn leadOf(steps: List[Step]) -> start: Bytes:
+    ensure start == lead(steps, 0)
+    mut start: Bytes = []
+    mut pc = 0
+    while pc < len(steps):
+        invariant 0 <= pc <= len(steps)
+        invariant start + lead(steps, pc) == lead(steps, 0)
+        decreases len(steps) - pc
+        match steps[pc]:
+            case Keep(mark):
+                assert lead(steps, pc) == lead(steps, pc + 1)
+            case One(classes, others, folds, depth):
+                if others or folds or len(classes) != 1:
+                    break
+                if classes[0].others or len(classes[0].spans) != 1:
+                    break
+                first = classes[0].spans[0].first
+                if first != classes[0].spans[0].last or first < 0 or first >= 128:
+                    break
+                c: u8 = first
+                proof:
+                    assert lead(steps, pc) == [first] + lead(steps, pc + 1)
+                start.push(c)
+            case _:
+                break
+        pc += 1
+    proof:
+        if pc < len(steps):
+            assert lead(steps, pc) == ""
+        else:
+            assert lead(steps, pc) == ""
+    return start
+
 impl find(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> Option[ways.Point]:
+    if groups == 0 and noCheck(m.steps) and len(m.steps) * (m.deepest + 1) <= 1024:
+        proof:
+            assert 0 <= m.deepest <= 1000
+            assert all(not (x is Check) for x in m.steps)
+        if not anyMatch(m, s, i):
+            proof:
+                assert firstFrom(m.steps, s, i, 0) is None
+            return None
     mut from = i
     mut marks: List[int] = []
     mut stack: List[Frame] = []
@@ -504,6 +512,999 @@ impl find(m: Machine, s: Bytes, i: int, groups: int, mut memo: Memo) -> Option[w
             return None
         from += utf8.charAt(s, from).size
 
+# Whether no step looks at the place of a text.
+fn noCheck(steps: List[Step]) -> r: bool:
+    ensure r == all(not (x is Check) for x in steps)
+    mut k = 0
+    while k < len(steps):
+        invariant 0 <= k <= len(steps)
+        invariant all(not (x is Check) for x in steps[:k])
+        decreases len(steps) - k
+        match steps[k]:
+            case Check(place):
+                proof:
+                    assert k < len(steps)
+                return false
+            case _:
+                pass
+        k += 1
+    proof:
+        assert steps[:len(steps)] == steps
+    return true
+
+# Whether a text from a boundary on has a match, by the tables of places.
+fn anyMatch(m: Machine, s: Bytes, i: int) -> r: bool:
+    require 0 <= i <= len(s) <= 0x100000000 and 0 <= m.deepest <= 1000
+    require len(m.steps) * (m.deepest + 1) <= 1024
+    require all(not (x is Check) for x in m.steps)
+    ensure r == (firstFrom(m.steps, s, i, 0) is Some)
+    proof:
+        assert all(0 <= depthOf(x) <= m.deepest for x in m.steps)
+        assert len(m.steps) <= 0x100000
+    n = len(m.steps)
+    total = n * (m.deepest + 1)
+    mut words = 0
+    while words * 63 < total:
+        invariant 0 <= words and words * 63 <= total + 63
+        decreases total + 63 - words * 63
+        words += 1
+    proof:
+        assert words * 63 >= total
+    mut zero: List[int] = []
+    mut live: List[int] = []
+    mut scratch: List[int] = []
+    mut lastNext: List[int] = []
+    mut lastOut: List[int] = []
+    for j in range(words):
+        invariant len(zero) == j and len(live) == j and len(scratch) == j
+        invariant len(lastNext) == j and len(lastOut) == j
+        invariant all(zero[k] == 0 for k in range(j))
+        zero.push(0)
+        live.push(0)
+        scratch.push(0)
+        lastNext.push(0)
+        lastOut.push(0)
+    proof:
+        assert all(x == 0 for x in zero)
+        assert len(zero) == words and len(live) == words and len(scratch) == words
+        assert len(lastNext) == words and len(lastOut) == words
+        assert len(live) * 63 >= total
+    liveStepInto(m.steps, m.deepest, zero, 0, mut live)
+    proof:
+        assert all(
+            liveSet(live, idx)
+                == (runs(m.steps, idx % n, s, ways.Point(len(s), []), idx // n) != [])
+            for idx in range(total)
+        ):
+            liveAtEnd(m.steps, s, zero, 0, idx % n, idx // n)
+            assert liveSet(live, idx) == liveAt(m.steps, zero, 0, idx % n, idx // n)
+    if liveSet(live, 0):
+        proof:
+            assert runs(m.steps, 0, s, ways.Point(len(s), []), 0) != []
+            firstFromEnd(m.steps, s, i)
+            assert firstFrom(m.steps, s, i, 0) is Some
+        return true
+    mut bounds: List[int] = [i]
+    mut at = i
+    while at < len(s):
+        invariant i <= at <= len(s) and bounds[0] == i and bounds[len(bounds) - 1] == at
+        invariant len(bounds) > 0
+        invariant all(i <= bounds[k] <= len(s) for k in range(len(bounds)))
+        invariant all(
+            bounds[k + 1] == bounds[k] + utf8.charAt(s, bounds[k]).size
+            for k in range(len(bounds) - 1)
+        )
+        decreases len(s) - at
+        at += utf8.charAt(s, at).size
+        bounds.push(at)
+        proof:
+            assert bounds[0] == i
+            assert all(
+                bounds[k + 1] == bounds[k] + utf8.charAt(s, bounds[k]).size
+                for k in range(len(bounds) - 1)
+            )
+    mut k = len(bounds) - 2
+    mut hasCache = false
+    mut lastC = 0
+    proof:
+        assert all(
+            liveSet(live, idx)
+                == (runs(m.steps, idx % n, s, ways.Point(len(s), []), idx // n) != [])
+            for idx in range(total)
+        )
+        assert len(live) == words and len(scratch) == words
+        assert len(lastNext) == words and len(lastOut) == words
+        assert len(live) * 63 >= total
+    while k >= 0:
+        invariant -1 <= k < len(bounds) - 1
+        invariant len(live) == words and len(scratch) == words
+        invariant len(lastNext) == words and len(lastOut) == words
+        invariant len(live) * 63 >= total
+        invariant len(bounds) > 0 and bounds[0] == i and bounds[len(bounds) - 1] == len(s)
+        invariant all(i <= bounds[j] <= len(s) for j in range(len(bounds)))
+        invariant all(
+            bounds[j + 1] == bounds[j] + utf8.charAt(s, bounds[j]).size
+            for j in range(len(bounds) - 1)
+        )
+        invariant all(
+            liveSet(live, idx)
+                == (runs(m.steps, idx % n, s, ways.Point(bounds[k + 1], []), idx // n) != [])
+            for idx in range(total)
+        )
+        invariant all(
+            runs(m.steps, 0, s, ways.Point(bounds[j], []), 0) == []
+            for j in range(k + 1, len(bounds))
+        )
+        invariant not hasCache
+            or all(
+                liveSet(lastOut, idx) == liveAt(m.steps, lastNext, lastC, idx % n, idx // n)
+                for idx in range(total)
+            )
+        decreases k + 1
+        at = bounds[k]
+        proof:
+            assert 0 <= at < len(s)
+        mut value = 0
+        if s[at] < 128:
+            value = s[at]
+        else:
+            value = utf8.charAt(s, at).value
+        proof:
+            assert value == utf8.charAt(s, at).value
+            prev = live
+        if hasCache and value == lastC and live == lastNext:
+            proof:
+                assert all(
+                    liveSet(lastOut, idx) == liveAt(m.steps, lastNext, lastC, idx % n, idx // n)
+                    for idx in range(total)
+                )
+                assert prev == lastNext
+            mut j = 0
+            while j < words:
+                invariant 0 <= j <= words and len(live) == words and len(lastOut) == words
+                invariant all(live[x] == lastOut[x] for x in range(j))
+                decreases words - j
+                proof:
+                    was = live
+                live[j] = lastOut[j]
+                proof:
+                    now = live
+                    assert all(now[x] == lastOut[x] for x in range(j + 1)):
+                        if x == j:
+                            assert now[x] == lastOut[x]
+                        else:
+                            assert now[x] == was[x]
+                            assert was[x] == lastOut[x]
+                j += 1
+            proof:
+                assert live == lastOut
+                assert all(
+                    liveSet(live, idx) == liveAt(m.steps, prev, value, idx % n, idx // n)
+                    for idx in range(total)
+                )
+        else:
+            liveStepInto(m.steps, m.deepest, live, value, mut scratch)
+            proof:
+                assert all(
+                    liveSet(scratch, idx) == liveAt(m.steps, live, value, idx % n, idx // n)
+                    for idx in range(total)
+                )
+            mut j = 0
+            while j < words:
+                invariant 0 <= j <= words and len(lastNext) == words and len(lastOut) == words
+                invariant len(live) == words and len(scratch) == words
+                invariant all(lastNext[x] == live[x] for x in range(j))
+                invariant all(lastOut[x] == scratch[x] for x in range(j))
+                decreases words - j
+                proof:
+                    wasNext = lastNext
+                    wasOut = lastOut
+                lastNext[j] = live[j]
+                lastOut[j] = scratch[j]
+                proof:
+                    nowNext = lastNext
+                    nowOut = lastOut
+                    assert all(nowNext[x] == live[x] for x in range(j + 1)):
+                        if x == j:
+                            assert nowNext[x] == live[x]
+                        else:
+                            assert nowNext[x] == wasNext[x]
+                            assert wasNext[x] == live[x]
+                    assert all(nowOut[x] == scratch[x] for x in range(j + 1)):
+                        if x == j:
+                            assert nowOut[x] == scratch[x]
+                        else:
+                            assert nowOut[x] == wasOut[x]
+                            assert wasOut[x] == scratch[x]
+                j += 1
+            hasCache = true
+            lastC = value
+            gone = live.replace(scratch)
+            scratch = gone
+            proof:
+                assert lastNext == gone and lastOut == live and gone == prev
+                assert all(
+                    liveSet(lastOut, idx) == liveAt(m.steps, lastNext, lastC, idx % n, idx // n)
+                    for idx in range(total)
+                )
+                assert all(
+                    liveSet(live, idx) == liveAt(m.steps, lastNext, value, idx % n, idx // n)
+                    for idx in range(total)
+                )
+        proof:
+            assert all(
+                liveSet(live, idx) == liveAt(m.steps, prev, value, idx % n, idx // n)
+                for idx in range(total)
+            )
+            assert all(
+                liveSet(prev, idx)
+                    == (runs(m.steps, idx % n, s, ways.Point(bounds[k + 1], []), idx // n) != [])
+                for idx in range(total)
+            )
+            assert bounds[k + 1] == bounds[k] + utf8.charAt(s, bounds[k]).size
+            assert all(
+                liveSet(live, idx)
+                    == (runs(m.steps, idx % n, s, ways.Point(bounds[k], []), idx // n) != [])
+                for idx in range(total)
+            ):
+                pc = idx % n
+                far = idx // n
+                assert 0 <= pc < n and 0 <= far <= m.deepest
+                liveAtRuns(m.steps, s, prev, value, bounds[k], pc, far, m.deepest)
+                assert liveSet(prev, idx)
+                    == (runs(m.steps, pc, s, ways.Point(bounds[k + 1], []), far) != [])
+                assert liveSet(live, idx) == liveAt(m.steps, prev, value, pc, far)
+        if liveSet(live, 0):
+            proof:
+                assert runs(m.steps, 0, s, ways.Point(bounds[k], []), 0) != []
+                assert any(
+                    runs(m.steps, 0, s, ways.Point(bounds[j], []), 0) != []
+                    for j in range(len(bounds))
+                )
+                firstFromBounds(m.steps, s, bounds, 0)
+                assert firstFrom(m.steps, s, i, 0) is Some
+            return true
+        proof:
+            assert runs(m.steps, 0, s, ways.Point(bounds[k], []), 0) == []
+        k -= 1
+    proof:
+        assert all(
+            runs(m.steps, 0, s, ways.Point(bounds[j], []), 0) == [] for j in range(len(bounds))
+        )
+        assert not any(
+            runs(m.steps, 0, s, ways.Point(bounds[j], []), 0) != [] for j in range(len(bounds))
+        )
+        firstFromBounds(m.steps, s, bounds, 0)
+        assert firstFrom(m.steps, s, i, 0) is None
+    return false
+
+# The table of states that have a way from a place, from that of the place after it.
+fn liveStepInto(steps: List[Step], deepest: int, next: List[int], c: int, mut out: List[int]):
+    require 0 < len(steps) <= 0x100000 and 0 <= deepest <= 1000
+    require len(steps) * (deepest + 1) <= 1024
+    require len(next) * 63 >= len(steps) * (deepest + 1)
+    ensure len(out) == len(next)
+    ensure all(
+        liveSet(out, idx) == liveAt(steps, next, c, idx % len(steps), idx // len(steps))
+        for idx in range(len(steps) * (deepest + 1))
+    )
+    n = len(steps)
+    total = n * (deepest + 1)
+    out.clear()
+    for j in range(len(next)):
+        invariant len(out) == j and all(out[k] == 0 for k in range(j))
+        out.push(0)
+    proof:
+        assert all(out[k] == 0 for k in range(len(out)))
+        assert all(not liveSet(out, p) for p in range(len(out) * 63)):
+            assert not liveSet(out, p)
+    mut far = 0
+    while far <= deepest:
+        invariant 0 <= far <= deepest + 1 and len(out) == len(next)
+        invariant all(
+            liveSet(out, idx) == liveAt(steps, next, c, idx % n, idx // n) for idx in range(far * n)
+        )
+        invariant all(not liveSet(out, idx) for idx in range(far * n, total))
+        decreases deepest + 1 - far
+        mut pc = n - 1
+        proof:
+            assert all(not liveSet(out, far * n + p) for p in range(n)):
+                assert far * n + p < total
+                assert not liveSet(out, far * n + p)
+            assert all(not liveSet(out, idx) for idx in range((far + 1) * n, total)):
+                assert not liveSet(out, idx)
+        while pc >= 0:
+            invariant -1 <= pc < n and len(out) == len(next)
+            invariant all(
+                liveSet(out, idx) == liveAt(steps, next, c, idx % n, idx // n)
+                for idx in range(far * n)
+            )
+            invariant all(
+                liveSet(out, far * n + p) == liveAt(steps, next, c, p, far)
+                for p in range(pc + 1, n)
+            )
+            invariant all(not liveSet(out, far * n + p) for p in range(pc + 1))
+            invariant all(not liveSet(out, idx) for idx in range((far + 1) * n, total))
+            decreases pc + 1
+            idx = far * n + pc
+            proof:
+                assert 0 <= idx < total
+                wordFits(idx, len(out))
+                divMul(idx, n, far, pc)
+            if liveAt(steps, next, c, pc, far):
+                proof:
+                    was = out
+                out[idx // 63] = withBit(out[idx // 63], idx % 63)
+                proof:
+                    now = out
+                    assert now[idx // 63] == withBit(was[idx // 63], idx % 63)
+                    assert all(j == idx // 63 or now[j] == was[j] for j in range(len(now)))
+                    assert all(
+                        liveSet(now, idx) == liveAt(steps, next, c, idx % n, idx // n)
+                        for idx in range(far * n)
+                    ):
+                        k = idx
+                        assert k != far * n + pc
+                        bitAfterSet(was, now, far * n + pc, k)
+                        assert liveSet(was, k) == liveAt(steps, next, c, k % n, k // n)
+                    assert all(
+                        liveSet(now, far * n + p) == liveAt(steps, next, c, p, far)
+                        for p in range(pc, n)
+                    ):
+                        k = far * n + p
+                        if k == far * n + pc:
+                            liveSetSet(was, now, k)
+                        else:
+                            bitAfterSet(was, now, far * n + pc, k)
+                            assert liveSet(was, k) == liveAt(steps, next, c, p, far)
+                    assert all(not liveSet(now, far * n + p) for p in range(pc)):
+                        k = far * n + p
+                        assert k != far * n + pc
+                        bitAfterSet(was, now, far * n + pc, k)
+                    assert all(not liveSet(now, idx) for idx in range((far + 1) * n, total)):
+                        k = idx
+                        assert k != far * n + pc
+                        bitAfterSet(was, now, far * n + pc, k)
+            else:
+                proof:
+                    assert not liveSet(out, far * n + pc)
+            pc -= 1
+        proof:
+            assert all(
+                liveSet(out, idx) == liveAt(steps, next, c, idx % n, idx // n)
+                for idx in range((far + 1) * n)
+            ):
+                if idx < far * n:
+                    assert liveSet(out, idx) == liveAt(steps, next, c, idx % n, idx // n)
+                else:
+                    p = idx - far * n
+                    assert 0 <= p < n
+                    assert idx == far * n + p
+                    divMul(idx, n, far, p)
+                    assert liveSet(out, far * n + p) == liveAt(steps, next, c, p, far)
+        far += 1
+    return
+
+proof wordFits(idx: int, words: int):
+    require 0 <= idx < words * 63
+    ensure idx // 63 < words
+    if idx // 63 >= words:
+        q = idx // 63
+        assert q * 63 <= idx
+        assert words * 63 <= q * 63
+        assert false
+
+proof divMul(idx: int, n: int, q: int, r: int):
+    require n > 0 and 0 <= r < n and idx == q * n + r
+    ensure idx // n == q and idx % n == r
+    assert idx == (idx // n) * n + idx % n
+    assert 0 <= idx % n and idx % n < n
+    pass
+
+proof bitAfterSet(was: List[int], now: List[int], idx: int, k: int):
+    require len(was) == len(now) and 0 <= idx and idx // 63 < len(now)
+    require 0 <= k and k != idx
+    require now[idx // 63] == withBit(was[idx // 63], idx % 63)
+    require all(j == idx // 63 or now[j] == was[j] for j in range(len(now)))
+    ensure liveSet(now, k) == liveSet(was, k)
+    w = idx // 63
+    if k // 63 >= len(now):
+        assert not liveSet(now, k) and not liveSet(was, k)
+    elif k // 63 == w:
+        rk = k % 63
+        ri = idx % 63
+        if rk == ri:
+            assert k // 63 == idx // 63 and k % 63 == idx % 63
+            assert k == (k // 63) * 63 + k % 63
+            assert idx == (idx // 63) * 63 + idx % 63
+            assert idx == k
+        assert bits.two(rk) == 1 << rk
+        assert (now[w] & (1 << rk)) == bits.both(now[w], bits.two(rk))
+        assert (was[w] & (1 << rk)) == bits.both(was[w], bits.two(rk))
+        picks(now[w], rk)
+        picks(was[w], rk)
+        lowest(now[w], rk)
+        lowest(was[w], rk)
+        oneBit(was[w], ri, rk)
+        assert liveSet(now, k) == (now[w] & (1 << rk) != 0)
+        assert liveSet(was, k) == (was[w] & (1 << rk) != 0)
+        assert (now[w] & (1 << rk) != 0) == (was[w] & (1 << rk) != 0)
+    else:
+        assert now[k // 63] == was[k // 63]
+        assert liveSet(now, k) == liveSet(was, k)
+
+proof picks(w: int, r: int):
+    require 0 <= r
+    ensure (bits.both(w, bits.two(r)) != 0) == (w // bits.two(r) % 2 == 1)
+    decreases r
+    if r == 0:
+        bits.bothLow(w, 1)
+    else:
+        bits.twoAdds(1, r - 1)
+        bits.divided(bits.two(r), 2, bits.two(r - 1), 0)
+        bits.bothStep(w, bits.two(r))
+        picks(w // 2, r - 1)
+        halves(w, r)
+
+proof liveSetSet(was: List[int], now: List[int], idx: int):
+    require 0 <= idx and idx // 63 < len(now) and len(was) == len(now)
+    require now[idx // 63] == withBit(was[idx // 63], idx % 63)
+    ensure liveSet(now, idx)
+    w = idx // 63
+    r = idx % 63
+    assert bits.two(r) == 1 << r
+    assert (now[w] & (1 << r)) == bits.both(now[w], bits.two(r))
+    picks(now[w], r)
+    lowest(now[w], r)
+    oneBit(was[w], r, r)
+    assert liveSet(now, idx)
+
+# Whether a bit of a table of states is set.
+fn liveSet(bits: List[int], idx: int) -> bool:
+    if idx < 0:
+        return false
+    w = idx // 63
+    if w >= len(bits):
+        return false
+    return bits[w] & (1 << (idx % 63)) != 0
+
+proof liveAtEnd(steps: List[Step], s: Bytes, zero: List[int], c: int, pc: int, far: int):
+    require 0 <= far <= 1000
+    require all(not (x is Check) for x in steps)
+    require all(zero[j] == 0 for j in range(len(zero)))
+    ensure liveAt(steps, zero, c, pc, far)
+        == (runs(steps, pc, s, ways.Point(len(s), []), far) != [])
+    decreases far, len(steps) - pc
+    if pc < 0 or pc >= len(steps):
+        assert liveAt(steps, zero, c, pc, far) == false
+        assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+    else:
+        assert not steps[pc] is Check:
+            noCheckAt(steps, pc)
+        match steps[pc]:
+            case One(classes, others, folds, depth):
+                assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+                liveSetZero(zero, depth * len(steps) + pc + 1)
+                assert liveAt(steps, zero, c, pc, far) == false
+            case Check(place):
+                assert false
+            case Keep(mark):
+                if pc + 1 >= len(steps):
+                    assert liveAt(steps, zero, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+                else:
+                    liveAtEnd(steps, s, zero, c, pc + 1, far)
+                    assert ways.marked(ways.Point(len(s), []), mark) == ways.Point(len(s), [])
+                    assert liveAt(steps, zero, c, pc, far)
+                        == (runs(steps, pc + 1, s, ways.Point(len(s), []), far) != [])
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far)
+                        == runs(steps, pc + 1, s, ways.Point(len(s), []), far)
+            case Jump(to):
+                if to > pc and to < len(steps):
+                    liveAtEnd(steps, s, zero, c, to, far)
+                    assert liveAt(steps, zero, c, pc, far)
+                        == (runs(steps, to, s, ways.Point(len(s), []), far) != [])
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far)
+                        == runs(steps, to, s, ways.Point(len(s), []), far)
+                else:
+                    assert liveAt(steps, zero, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    a = runs(steps, first, s, ways.Point(len(s), []), far)
+                    b = runs(steps, second, s, ways.Point(len(s), []), far)
+                    if first < len(steps):
+                        liveAtEnd(steps, s, zero, c, first, far)
+                        assert liveAt(steps, zero, c, first, far) == (a != [])
+                    else:
+                        assert liveAt(steps, zero, c, first, far) == false and a == []
+                    if second < len(steps):
+                        liveAtEnd(steps, s, zero, c, second, far)
+                        assert liveAt(steps, zero, c, second, far) == (b != [])
+                    else:
+                        assert liveAt(steps, zero, c, second, far) == false and b == []
+                    appendNonEmpty(a, b)
+                    assert liveAt(steps, zero, c, pc, far) == ((a + b) != [])
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far) == a + b
+                else:
+                    assert liveAt(steps, zero, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+            case Round(depth):
+                if depth < 0:
+                    assert liveAt(steps, zero, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+                else:
+                    if pc + 1 < len(steps):
+                        liveAtEnd(steps, s, zero, c, pc + 1, least(far, depth))
+                        assert liveAt(steps, zero, c, pc, far)
+                            == (
+                                runs(steps, pc + 1, s, ways.Point(len(s), []), least(far, depth))
+                                    != []
+                            )
+                    else:
+                        assert liveAt(steps, zero, c, pc, far) == false
+                        assert runs(steps, pc + 1, s, ways.Point(len(s), []), least(far, depth))
+                            == []
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far)
+                        == runs(steps, pc + 1, s, ways.Point(len(s), []), least(far, depth))
+            case Loop(body, depth, lazy):
+                if depth < 0:
+                    assert liveAt(steps, zero, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+                else:
+                    fewest = least(far, depth)
+                    if pc + 1 < len(steps):
+                        liveAtEnd(steps, s, zero, c, pc + 1, fewest)
+                        assert liveAt(steps, zero, c, pc + 1, fewest)
+                            == (runs(steps, pc + 1, s, ways.Point(len(s), []), fewest) != [])
+                    else:
+                        assert liveAt(steps, zero, c, pc + 1, fewest) == false
+                        assert runs(steps, pc + 1, s, ways.Point(len(s), []), fewest) == []
+                    if far <= depth:
+                        assert liveAt(steps, zero, c, pc, far)
+                            == liveAt(steps, zero, c, pc + 1, fewest)
+                        assert runs(steps, pc, s, ways.Point(len(s), []), far)
+                            == runs(steps, pc + 1, s, ways.Point(len(s), []), fewest)
+                    else:
+                        if body < len(steps):
+                            liveAtEnd(steps, s, zero, c, body, depth)
+                            assert liveAt(steps, zero, c, body, depth)
+                                == (runs(steps, body, s, ways.Point(len(s), []), depth) != [])
+                        else:
+                            assert liveAt(steps, zero, c, body, depth) == false
+                            assert runs(steps, body, s, ways.Point(len(s), []), depth) == []
+                        on = runs(steps, pc + 1, s, ways.Point(len(s), []), fewest)
+                        more = runs(steps, body, s, ways.Point(len(s), []), depth)
+                        appendNonEmpty(on, more)
+                        appendNonEmpty(more, on)
+                        assert liveAt(steps, zero, c, pc, far)
+                            == (
+                                liveAt(steps, zero, c, pc + 1, fewest)
+                                    or liveAt(steps, zero, c, body, depth)
+                            )
+                        assert runs(steps, pc, s, ways.Point(len(s), []), far)
+                            == (on + more if lazy else more + on)
+            case Fail:
+                assert liveAt(steps, zero, c, pc, far) == false
+                assert runs(steps, pc, s, ways.Point(len(s), []), far) == []
+            case Done:
+                assert liveAt(steps, zero, c, pc, far)
+                assert runs(steps, pc, s, ways.Point(len(s), []), far) != []
+
+proof noCheckAt(steps: List[Step], pc: int):
+    require 0 <= pc < len(steps) and all(not (x is Check) for x in steps)
+    ensure not steps[pc] is Check
+    pass
+
+proof liveSetZero(bits: List[int], n: int):
+    require all(bits[j] == 0 for j in range(len(bits)))
+    ensure not liveSet(bits, n)
+    if 0 <= n and 0 <= n // 63 < len(bits):
+        assert bits[n // 63] == 0
+
+proof appendNonEmpty(a: List[ways.Point], b: List[ways.Point]):
+    ensure (a + b != []) == (a != [] or b != [])
+    pass
+
+# Whether the steps from a state on have a way, given what the next place has.
+fn liveAt(steps: List[Step], next: List[int], c: int, pc: int, far: int) -> bool:
+    decreases far, len(steps) - pc
+    if pc < 0 or pc >= len(steps) or far < 0:
+        return false
+    match steps[pc]:
+        case One(classes, others, folds, depth):
+            return ways.isOneOf(c, classes, folds) != others
+                and 0 <= pc + 1
+                and pc + 1 < len(steps)
+                and 0 <= depth
+                and depth <= 1000
+                and len(steps) <= 0x100000
+                and liveSet(next, depth * len(steps) + pc + 1)
+        case Check(place):
+            return false
+        case Keep(mark):
+            return liveAt(steps, next, c, pc + 1, far)
+        case Jump(to):
+            return to > pc and liveAt(steps, next, c, to, far)
+        case Fork(first, second):
+            return first > pc
+                and second > pc
+                and (liveAt(steps, next, c, first, far) or liveAt(steps, next, c, second, far))
+        case Round(depth):
+            return depth >= 0 and liveAt(steps, next, c, pc + 1, least(far, depth))
+        case Loop(body, depth, lazy):
+            return depth >= 0
+                and (
+                    liveAt(steps, next, c, pc + 1, least(far, depth))
+                        or far > depth and liveAt(steps, next, c, body, depth)
+                )
+        case Fail:
+            return false
+        case Done:
+            return true
+
+proof firstFromEnd(steps: List[Step], s: Bytes, i: int):
+    require 0 <= i <= len(s)
+    require runs(steps, 0, s, ways.Point(len(s), []), 0) != []
+    ensure firstFrom(steps, s, i, 0) is Some
+    decreases len(s) - i
+    if i == len(s):
+        assert firstFrom(steps, s, i, 0) is Some
+    else:
+        if runs(steps, 0, s, ways.Point(i, []), 0) != []:
+            assert firstFrom(steps, s, i, 0) is Some
+        else:
+            charFits(s, i)
+            assert firstFrom(steps, s, i, 0) == firstFrom(steps, s, i + utf8.charAt(s, i).size, 0)
+            firstFromEnd(steps, s, i + utf8.charAt(s, i).size)
+
+# No character goes past the end.
+proof charFits(s: Bytes, i: int):
+    require 0 <= i < len(s)
+    ensure i + utf8.charAt(s, i).size <= len(s)
+    c = utf8.charAt(s, i)
+
+proof liveAtRuns(
+    steps: List[Step], s: Bytes, next: List[int], c: int, at: int, pc: int, far: int, deepest: int
+):
+    require 0 <= at < len(s) and c == utf8.charAt(s, at).value
+    require 0 <= deepest <= 1000 and 0 <= far <= deepest
+    require len(steps) <= 0x100000 and all(0 <= depthOf(x) <= deepest for x in steps)
+    require all(not (x is Check) for x in steps)
+    require all(
+        liveSet(next, idx)
+            == (
+                runs(
+                    steps,
+                    idx % len(steps),
+                    s,
+                    ways.Point(at + utf8.charAt(s, at).size, []),
+                    idx // len(steps)
+                )
+                    != []
+            )
+        for idx in range(len(steps) * (deepest + 1))
+    )
+    ensure liveAt(steps, next, c, pc, far) == (runs(steps, pc, s, ways.Point(at, []), far) != [])
+    decreases far, len(steps) - pc
+    if pc < 0 or pc >= len(steps):
+        assert liveAt(steps, next, c, pc, far) == false
+        assert runs(steps, pc, s, ways.Point(at, []), far) == []
+    else:
+        assert not steps[pc] is Check:
+            noCheckAt(steps, pc)
+        match steps[pc]:
+            case One(classes, others, folds, depth):
+                if at >= len(s) or ways.isOneOf(c, classes, folds) == others:
+                    assert liveAt(steps, next, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == []
+                else:
+                    if pc + 1 < len(steps) and depth <= deepest:
+                        idx = depth * len(steps) + pc + 1
+                        assert 0 <= idx < len(steps) * (deepest + 1)
+                        divMul(idx, len(steps), depth, pc + 1)
+                        assert liveSet(next, idx)
+                            == (
+                                runs(
+                                    steps,
+                                    pc + 1,
+                                    s,
+                                    ways.Point(at + utf8.charAt(s, at).size, []),
+                                    depth
+                                )
+                                    != []
+                            )
+                        assert liveAt(steps, next, c, pc, far)
+                            == (
+                                runs(
+                                    steps,
+                                    pc + 1,
+                                    s,
+                                    ways.Point(at + utf8.charAt(s, at).size, []),
+                                    depth
+                                )
+                                    != []
+                            )
+                    else:
+                        assert liveAt(steps, next, c, pc, far) == false
+                        assert runs(
+                            steps, pc + 1, s, ways.Point(at + utf8.charAt(s, at).size, []), depth
+                        )
+                            == []
+                    assert runs(steps, pc, s, ways.Point(at, []), far)
+                        == runs(
+                            steps, pc + 1, s, ways.Point(at + utf8.charAt(s, at).size, []), depth
+                        )
+            case Check(place):
+                assert false
+            case Keep(mark):
+                if pc + 1 >= len(steps):
+                    assert liveAt(steps, next, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == []
+                else:
+                    liveAtRuns(steps, s, next, c, at, pc + 1, far, deepest)
+                    assert ways.marked(ways.Point(at, []), mark) == ways.Point(at, [])
+                    assert liveAt(steps, next, c, pc, far)
+                        == (runs(steps, pc + 1, s, ways.Point(at, []), far) != [])
+                    assert runs(steps, pc, s, ways.Point(at, []), far)
+                        == runs(steps, pc + 1, s, ways.Point(at, []), far)
+            case Jump(to):
+                if to > pc and to < len(steps):
+                    liveAtRuns(steps, s, next, c, at, to, far, deepest)
+                    assert liveAt(steps, next, c, pc, far)
+                        == (runs(steps, to, s, ways.Point(at, []), far) != [])
+                    assert runs(steps, pc, s, ways.Point(at, []), far)
+                        == runs(steps, to, s, ways.Point(at, []), far)
+                else:
+                    assert liveAt(steps, next, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == []
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    a = runs(steps, first, s, ways.Point(at, []), far)
+                    b = runs(steps, second, s, ways.Point(at, []), far)
+                    if first < len(steps):
+                        liveAtRuns(steps, s, next, c, at, first, far, deepest)
+                        assert liveAt(steps, next, c, first, far) == (a != [])
+                    else:
+                        assert liveAt(steps, next, c, first, far) == false and a == []
+                    if second < len(steps):
+                        liveAtRuns(steps, s, next, c, at, second, far, deepest)
+                        assert liveAt(steps, next, c, second, far) == (b != [])
+                    else:
+                        assert liveAt(steps, next, c, second, far) == false and b == []
+                    appendNonEmpty(a, b)
+                    assert liveAt(steps, next, c, pc, far) == ((a + b) != [])
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == a + b
+                else:
+                    assert liveAt(steps, next, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == []
+            case Round(depth):
+                if depth < 0:
+                    assert liveAt(steps, next, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == []
+                else:
+                    fewest = least(far, depth)
+                    if pc + 1 < len(steps):
+                        liveAtRuns(steps, s, next, c, at, pc + 1, fewest, deepest)
+                        assert liveAt(steps, next, c, pc + 1, fewest)
+                            == (runs(steps, pc + 1, s, ways.Point(at, []), fewest) != [])
+                    else:
+                        assert liveAt(steps, next, c, pc + 1, fewest) == false
+                        assert runs(steps, pc + 1, s, ways.Point(at, []), fewest) == []
+                    assert liveAt(steps, next, c, pc, far) == liveAt(steps, next, c, pc + 1, fewest)
+                    assert runs(steps, pc, s, ways.Point(at, []), far)
+                        == runs(steps, pc + 1, s, ways.Point(at, []), fewest)
+            case Loop(body, depth, lazy):
+                if depth < 0:
+                    assert liveAt(steps, next, c, pc, far) == false
+                    assert runs(steps, pc, s, ways.Point(at, []), far) == []
+                else:
+                    fewest = least(far, depth)
+                    if pc + 1 < len(steps):
+                        liveAtRuns(steps, s, next, c, at, pc + 1, fewest, deepest)
+                        assert liveAt(steps, next, c, pc + 1, fewest)
+                            == (runs(steps, pc + 1, s, ways.Point(at, []), fewest) != [])
+                    else:
+                        assert liveAt(steps, next, c, pc + 1, fewest) == false
+                        assert runs(steps, pc + 1, s, ways.Point(at, []), fewest) == []
+                    if far <= depth:
+                        assert liveAt(steps, next, c, pc, far)
+                            == liveAt(steps, next, c, pc + 1, fewest)
+                        assert runs(steps, pc, s, ways.Point(at, []), far)
+                            == runs(steps, pc + 1, s, ways.Point(at, []), fewest)
+                    else:
+                        if body < len(steps):
+                            liveAtRuns(steps, s, next, c, at, body, depth, deepest)
+                            assert liveAt(steps, next, c, body, depth)
+                                == (runs(steps, body, s, ways.Point(at, []), depth) != [])
+                        else:
+                            assert liveAt(steps, next, c, body, depth) == false
+                            assert runs(steps, body, s, ways.Point(at, []), depth) == []
+                        on = runs(steps, pc + 1, s, ways.Point(at, []), fewest)
+                        more = runs(steps, body, s, ways.Point(at, []), depth)
+                        appendNonEmpty(on, more)
+                        appendNonEmpty(more, on)
+                        assert liveAt(steps, next, c, pc, far)
+                            == (
+                                liveAt(steps, next, c, pc + 1, fewest)
+                                    or liveAt(steps, next, c, body, depth)
+                            )
+                        assert runs(steps, pc, s, ways.Point(at, []), far)
+                            == (on + more if lazy else more + on)
+            case Fail:
+                assert liveAt(steps, next, c, pc, far) == false
+                assert runs(steps, pc, s, ways.Point(at, []), far) == []
+            case Done:
+                assert liveAt(steps, next, c, pc, far)
+                assert runs(steps, pc, s, ways.Point(at, []), far) != []
+
+proof firstFromBounds(steps: List[Step], s: Bytes, bounds: List[int], k: int):
+    require 0 <= k < len(bounds)
+    require bounds[len(bounds) - 1] == len(s)
+    require all(
+        bounds[j + 1] == bounds[j] + utf8.charAt(s, bounds[j]).size
+        for j in range(k, len(bounds) - 1)
+    )
+    require all(0 <= bounds[j] <= len(s) for j in range(k, len(bounds)))
+    ensure (firstFrom(steps, s, bounds[k], 0) is Some)
+        == any(runs(steps, 0, s, ways.Point(bounds[j], []), 0) != [] for j in range(k, len(bounds)))
+    decreases len(bounds) - k
+    if k == len(bounds) - 1:
+        if runs(steps, 0, s, ways.Point(bounds[k], []), 0) != []:
+            assert firstFrom(steps, s, bounds[k], 0) is Some
+        else:
+            assert firstFrom(steps, s, bounds[k], 0) is None
+    else:
+        assert 0 <= bounds[k] < len(s)
+        if runs(steps, 0, s, ways.Point(bounds[k], []), 0) != []:
+            assert firstFrom(steps, s, bounds[k], 0) is Some
+        else:
+            assert firstFrom(steps, s, bounds[k], 0) == firstFrom(steps, s, bounds[k + 1], 0)
+            firstFromBounds(steps, s, bounds, k + 1)
+
+# The next place from i on where a way can begin, as far as the plain characters
+# that every way takes first tell. None if there is no way at all.
+fn startFrom(steps: List[Step], start: Bytes, s: Bytes, i: int, groups: int) -> r: Option[int]:
+    require 0 <= i <= len(s) and 0 <= groups and start == lead(steps, 0)
+    ensure r is None or i <= r.value <= len(s)
+    ensure r is None or firstFrom(steps, s, r.value, groups) == firstFrom(steps, s, i, groups)
+    ensure r is Some or firstFrom(steps, s, i, groups) is None
+    if len(start) == 0:
+        return Some(i)
+    rest = s[i:]
+    hit = strings.index(rest, start)
+    proof:
+        strings.indexIsFirst(rest, start)
+    if hit is None:
+        proof:
+            assert not strings.contains(rest, start)
+            assert all(not strings.isAt(s, start, k) for k in range(i, len(s) + 1)):
+                assert rest[k - i:k - i + len(start)] == s[k:k + len(start)]
+                assert not strings.isAt(rest, start, k - i)
+            noneLeft(steps, s, i, groups)
+        return None
+    rel = hit.value
+    proof:
+        found(rest, start)
+        assert strings.index(rest, start) == Some(rel)
+        assert strings.isAt(rest, start, rel)
+        assert rest[rel:rel + len(start)] == s[i + rel:i + rel + len(start)]
+        assert strings.isAt(s, start, i + rel)
+        assert all(not strings.isAt(s, start, k) for k in range(i, i + rel)):
+            assert rest[k - i:k - i + len(start)] == s[k:k + len(start)]
+            assert not strings.isAt(rest, start, k - i)
+        passes(steps, s, i, i + rel, groups)
+    return Some(i + rel)
+
+proof noneLeft(steps: List[Step], s: Bytes, i: int, groups: int):
+    require 0 <= i <= len(s) and 0 <= groups
+    require all(not strings.isAt(s, lead(steps, 0), k) for k in range(i, len(s) + 1))
+    ensure firstFrom(steps, s, i, groups) is None
+    decreases len(s) - i
+    lacks(steps, 0, s, ways.Point(i, unmarked(groups)), 0)
+    assert runs(steps, 0, s, ways.Point(i, unmarked(groups)), 0) == []
+    if i < len(s):
+        charFits(s, i)
+        noneLeft(steps, s, i + utf8.charAt(s, i).size, groups)
+
+# Where the plain characters do not stand, there is no way.
+proof lacks(steps: List[Step], pc: int, s: Bytes, p: ways.Point, far: int):
+    require 0 <= pc and 0 <= p.at <= len(s) and not strings.isAt(s, lead(steps, pc), p.at)
+    ensure runs(steps, pc, s, p, far) == []
+    decreases len(steps) - pc
+    out = runs(steps, pc, s, p, far)
+    if pc >= len(steps) or far < 0:
+        assert out == []
+    else:
+        text = lead(steps, pc)
+        match steps[pc]:
+            case Keep(mark):
+                next = ways.marked(p, mark)
+                assert next.at == p.at
+                lacks(steps, pc + 1, s, next, far)
+                assert out == runs(steps, pc + 1, s, next, far)
+            case One(classes, others, folds, depth):
+                assert len(text) > 0
+                c = classes[0].spans[0].first
+                rest = lead(steps, pc + 1)
+                assert text == [c] + rest
+                if p.at < len(s):
+                    got = utf8.charAt(s, p.at)
+                    if ways.isOneOf(got.value, classes, folds) != others:
+                        x = classes[0]
+                        assert x.spans == [patterns.Span(c, c)]
+                        assert x == patterns.Class([patterns.Span(c, c)], false)
+                        assert classes == [patterns.Class([patterns.Span(c, c)], false)]
+                        only(got.value, c)
+                        low(s, p.at)
+                        next = ways.Point(p.at + 1, p.marks)
+                        if strings.isAt(s, rest, p.at + 1):
+                            assert s[p.at:p.at + len(text)]
+                                == [s[p.at]] + s[p.at + 1:p.at + 1 + len(rest)]
+                            assert strings.isAt(s, text, p.at)
+                        lacks(steps, pc + 1, s, next, depth)
+                        assert out == runs(steps, pc + 1, s, next, depth)
+                    else:
+                        assert out == []
+                else:
+                    assert out == []
+            case _:
+                assert text == ""
+                assert s[p.at:p.at] == ""
+                assert false
+
+# A class of one character alone has no other.
+proof only(v: int, c: int):
+    require ways.isOneOf(v, [patterns.Class([patterns.Span(c, c)], false)], false)
+    ensure v == c
+    pass
+
+# A character below 128 is one byte.
+proof low(s: Bytes, i: int):
+    require 0 <= i < len(s) and utf8.charAt(s, i).value < 128
+    ensure s[i] == utf8.charAt(s, i).value and utf8.charAt(s, i).size == 1
+    pass
+
+# What index gives is a place where part stands.
+proof found(t: Bytes, part: Bytes):
+    ensure strings.index(t, part) is None or strings.isAt(t, part, strings.index(t, part).value)
+    if strings.index(t, part) is Some:
+        at = strings.index(t, part).value
+        assert strings.isAt(t, part, at)
+
+proof passes(steps: List[Step], s: Bytes, i: int, at: int, groups: int):
+    require 0 <= i <= at < len(s) and 0 <= groups and len(lead(steps, 0)) > 0
+    require strings.isAt(s, lead(steps, 0), at)
+    require all(not strings.isAt(s, lead(steps, 0), k) for k in range(i, at))
+    ensure firstFrom(steps, s, i, groups) == firstFrom(steps, s, at, groups)
+    decreases at - i
+    if i < at:
+        text = lead(steps, 0)
+        leadLow(steps, 0)
+        assert s[at:at + len(text)][0] == s[at]
+        within(s, i, at)
+        lacks(steps, 0, s, ways.Point(i, unmarked(groups)), 0)
+        next = i + utf8.charAt(s, i).size
+        assert firstFrom(steps, s, i, groups) == firstFrom(steps, s, next, groups)
+        passes(steps, s, next, at, groups)
+
+proof leadLow(steps: List[Step], pc: int):
+    require 0 <= pc
+    ensure len(lead(steps, pc)) == 0 or lead(steps, pc)[0] < 128
+    decreases len(steps) - pc
+    if pc < len(steps):
+        match steps[pc]:
+            case Keep(mark):
+                leadLow(steps, pc + 1)
+            case _:
+                pass
+
+# No character goes past a byte below 128.
+proof within(s: Bytes, i: int, at: int):
+    require 0 <= i < at < len(s) and s[at] < 128
+    ensure i + utf8.charAt(s, i).size <= at
+    c = utf8.charAt(s, i)
+
 # The memo.
 
 # Whether a word has a bit, the highest of which is the one of numbers below zero.
@@ -518,19 +1519,6 @@ fn hasBit(w: int, r: int) -> v: bool:
             assert bits.two(63) == 0x8000000000000000
             bits.divided(w, bits.two(63), -1 if w < 0 else 0, w + bits.two(63) if w < 0 else w)
     return w & (1 << r) != 0 if r < 63 else w < 0
-
-proof picks(w: int, r: int):
-    require 0 <= r
-    ensure (bits.both(w, bits.two(r)) != 0) == (w // bits.two(r) % 2 == 1)
-    decreases r
-    if r == 0:
-        bits.bothLow(w, 1)
-    else:
-        bits.twoAdds(1, r - 1)
-        bits.divided(bits.two(r), 2, bits.two(r - 1), 0)
-        bits.bothStep(w, bits.two(r))
-        picks(w // 2, r - 1)
-        halves(w, r)
 
 # Where the first byte cannot begin what the steps from pc on take, and no loop
 # has taken anything, they have no way.
@@ -595,156 +1583,6 @@ proof cannotBegin(steps: List[Step], pc: int, s: Bytes, p: ways.Point):
                 assert out == []
             case Done:
                 assert false
-
-# The next place from i on where a way can begin, as far as the plain characters
-# that every way takes first tell. None if there is no way at all.
-fn startFrom(
-    steps: List[Step], start: Bytes, s: Bytes, i: int, groups: int
-) -> r: Option[int]:
-    require 0 <= i <= len(s) and 0 <= groups and start == lead(steps, 0)
-    ensure r is None or i <= r.value <= len(s)
-    ensure r is None or firstFrom(steps, s, r.value, groups) == firstFrom(steps, s, i, groups)
-    ensure r is Some or firstFrom(steps, s, i, groups) is None
-    if len(start) == 0:
-        return Some(i)
-    rest = s[i:]
-    hit = strings.index(rest, start)
-    proof:
-        strings.indexIsFirst(rest, start)
-    if hit is None:
-        proof:
-            assert not strings.contains(rest, start)
-            assert all(not strings.isAt(s, start, k) for k in range(i, len(s) + 1)):
-                assert rest[k - i:k - i + len(start)] == s[k:k + len(start)]
-                assert not strings.isAt(rest, start, k - i)
-            noneLeft(steps, s, i, groups)
-        return None
-    rel = hit.value
-    proof:
-        found(rest, start)
-        assert strings.index(rest, start) == Some(rel)
-        assert strings.isAt(rest, start, rel)
-        assert rest[rel:rel + len(start)] == s[i + rel:i + rel + len(start)]
-        assert strings.isAt(s, start, i + rel)
-        assert all(not strings.isAt(s, start, k) for k in range(i, i + rel)):
-            assert rest[k - i:k - i + len(start)] == s[k:k + len(start)]
-            assert not strings.isAt(rest, start, k - i)
-        passes(steps, s, i, i + rel, groups)
-    return Some(i + rel)
-
-# What index gives is a place where part stands.
-proof found(t: Bytes, part: Bytes):
-    ensure strings.index(t, part) is None or strings.isAt(t, part, strings.index(t, part).value)
-    if strings.index(t, part) is Some:
-        at = strings.index(t, part).value
-        assert strings.isAt(t, part, at)
-
-# Where the plain characters do not stand, there is no way.
-proof lacks(steps: List[Step], pc: int, s: Bytes, p: ways.Point, far: int):
-    require 0 <= pc and 0 <= p.at <= len(s) and not strings.isAt(s, lead(steps, pc), p.at)
-    ensure runs(steps, pc, s, p, far) == []
-    decreases len(steps) - pc
-    out = runs(steps, pc, s, p, far)
-    if pc >= len(steps) or far < 0:
-        assert out == []
-    else:
-        text = lead(steps, pc)
-        match steps[pc]:
-            case Keep(mark):
-                next = ways.marked(p, mark)
-                assert next.at == p.at
-                lacks(steps, pc + 1, s, next, far)
-                assert out == runs(steps, pc + 1, s, next, far)
-            case One(classes, others, folds, depth):
-                assert len(text) > 0
-                c = classes[0].spans[0].first
-                rest = lead(steps, pc + 1)
-                assert text == [c] + rest
-                if p.at < len(s):
-                    got = utf8.charAt(s, p.at)
-                    if ways.isOneOf(got.value, classes, folds) != others:
-                        x = classes[0]
-                        assert x.spans == [patterns.Span(c, c)]
-                        assert x == patterns.Class([patterns.Span(c, c)], false)
-                        assert classes == [patterns.Class([patterns.Span(c, c)], false)]
-                        only(got.value, c)
-                        low(s, p.at)
-                        next = ways.Point(p.at + 1, p.marks)
-                        if strings.isAt(s, rest, p.at + 1):
-                            assert s[p.at:p.at + len(text)] == [s[p.at]] + s[p.at + 1:p.at + 1 + len(rest)]
-                            assert strings.isAt(s, text, p.at)
-                        lacks(steps, pc + 1, s, next, depth)
-                        assert out == runs(steps, pc + 1, s, next, depth)
-                    else:
-                        assert out == []
-                else:
-                    assert out == []
-            case _:
-                assert text == ""
-                assert s[p.at:p.at] == ""
-                assert false
-
-# A class of one character alone has no other.
-proof only(v: int, c: int):
-    require ways.isOneOf(v, [patterns.Class([patterns.Span(c, c)], false)], false)
-    ensure v == c
-    pass
-
-# A character below 128 is one byte.
-proof low(s: Bytes, i: int):
-    require 0 <= i < len(s) and utf8.charAt(s, i).value < 128
-    ensure s[i] == utf8.charAt(s, i).value and utf8.charAt(s, i).size == 1
-    pass
-
-# No character goes past the end.
-proof charFits(s: Bytes, i: int):
-    require 0 <= i < len(s)
-    ensure i + utf8.charAt(s, i).size <= len(s)
-    c = utf8.charAt(s, i)
-
-# No character goes past a byte below 128.
-proof within(s: Bytes, i: int, at: int):
-    require 0 <= i < at < len(s) and s[at] < 128
-    ensure i + utf8.charAt(s, i).size <= at
-    c = utf8.charAt(s, i)
-
-proof passes(steps: List[Step], s: Bytes, i: int, at: int, groups: int):
-    require 0 <= i <= at < len(s) and 0 <= groups and len(lead(steps, 0)) > 0
-    require strings.isAt(s, lead(steps, 0), at)
-    require all(not strings.isAt(s, lead(steps, 0), k) for k in range(i, at))
-    ensure firstFrom(steps, s, i, groups) == firstFrom(steps, s, at, groups)
-    decreases at - i
-    if i < at:
-        text = lead(steps, 0)
-        leadLow(steps, 0)
-        assert s[at:at + len(text)][0] == s[at]
-        within(s, i, at)
-        lacks(steps, 0, s, ways.Point(i, unmarked(groups)), 0)
-        next = i + utf8.charAt(s, i).size
-        assert firstFrom(steps, s, i, groups) == firstFrom(steps, s, next, groups)
-        passes(steps, s, next, at, groups)
-
-proof noneLeft(steps: List[Step], s: Bytes, i: int, groups: int):
-    require 0 <= i <= len(s) and 0 <= groups
-    require all(not strings.isAt(s, lead(steps, 0), k) for k in range(i, len(s) + 1))
-    ensure firstFrom(steps, s, i, groups) is None
-    decreases len(s) - i
-    lacks(steps, 0, s, ways.Point(i, unmarked(groups)), 0)
-    assert runs(steps, 0, s, ways.Point(i, unmarked(groups)), 0) == []
-    if i < len(s):
-        charFits(s, i)
-        noneLeft(steps, s, i + utf8.charAt(s, i).size, groups)
-
-proof leadLow(steps: List[Step], pc: int):
-    require 0 <= pc
-    ensure len(lead(steps, pc)) == 0 or lead(steps, pc)[0] < 128
-    decreases len(steps) - pc
-    if pc < len(steps):
-        match steps[pc]:
-            case Keep(mark):
-                leadLow(steps, pc + 1)
-            case _:
-                pass
 
 # The marks of a way that has not come to any group.
 fn unmarked(groups: int) -> List[int]:
@@ -1439,3 +2277,9 @@ fn choose(
 
 fn firstEnd(ends: List[ways.Point]) -> Option[ways.Point]:
     return Some(ends[0]) if len(ends) > 0 else None
+
+proof isSetZero(bits: List[int], n: int):
+    require 0 <= n and all(bits[j] == 0 for j in range(len(bits)))
+    ensure not liveSet(bits, n)
+    if 0 <= n // 63 < len(bits):
+        assert bits[n // 63] == 0
