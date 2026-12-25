@@ -182,7 +182,32 @@ fn appendBase(mut out: Bytes, n: int, base: int):
     appendBase(mut out, n // base, base)
     out.push(digitChar(n % base))
 
+proof baseDigitsTen(n: int):
+    require 0 <= n
+    ensure baseDigits(n, 10) == digits(n)
+    decreases n
+    if n < 10:
+        assert digitChar(n) == '0' + n
+        assert baseDigits(n, 10) == ['0' + n]
+        assert digits(n) == ['0' + n]
+    else:
+        baseDigitsTen(n // 10)
+        assert digitChar(n % 10) == '0' + n % 10
+        assert baseDigits(n, 10) == baseDigits(n // 10, 10) + ['0' + n % 10]
+        assert digits(n) == digits(n // 10) + ['0' + n % 10]
+
+proof formatTen(n: int):
+    ensure formatInt(n, 10) == intText(n)
+    if n >= 0:
+        baseDigitsTen(n)
+    else:
+        baseDigitsTen(-n)
+
 impl formatInt(n: int, base: int) -> Bytes:
+    if base == 10:
+        proof:
+            formatTen(n)
+        return intText(n)
     mut out: Bytes = []
     if n >= 0:
         appendBase(mut out, n, base)
@@ -220,6 +245,34 @@ impl parseInt(s: Bytes, base: int) -> Result[int, Problem]:
     if start == len(s):
         return Err(NotNumber)
     plain = s[start:]
+    if base == 10 and len(plain) <= 18:
+        mut v = 0
+        for i in range(len(plain)):
+            invariant all(worth(plain[k]) < 10 for k in range(i))
+            invariant v == valueFirst(plain, 10, i) and 0 <= v < power10(i)
+            c = plain[i]
+            if c < '0' or c > '9':
+                return Err(NotNumber)
+            d = c - '0'
+            proof:
+                assert worth(c) == d and d < 10
+                power10Grows(i, 17)
+            v = v * 10 + d
+            proof:
+                assert valueFirst(plain, 10, i + 1) == valueFirst(plain, 10, i) * 10 + d
+        proof:
+            power10Grows(len(plain), 18)
+            assert power10(18) == 1000000000000000000
+            assert all(worth(c) < 10 for c in plain)
+            assert v <= 999999999999999999
+            if negative:
+                assert -v >= -9223372036854775808 and -v <= 0
+                assert parseInt(s, base) == Ok(-v)
+            else:
+                assert parseInt(s, base) == Ok(v)
+        if negative:
+            return Ok(-v)
+        return Ok(v)
     b: u64 = base
     mut limit: u64 = 0x7fffffffffffffff
     if negative:

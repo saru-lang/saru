@@ -50,6 +50,75 @@ fn encodeWith(data: Bytes, a: Alphabet, tbl: view List[int], padded: bool) -> By
     mut out: Bytes = []
     out.reserve(whole * 4 + 4)
     mut i = 0
+    while i + 2 <= whole:
+        invariant 0 <= i <= whole
+        invariant out == threes(data, a, i)
+        decreases whole - i
+        at = 3 * i
+        x0 = data[at + 0]
+        y0 = data[at + 1]
+        z0 = data[at + 2]
+        v0 = (x0 << 16) + (y0 << 8) + z0
+        c00 = v0 >> 18
+        c01 = (v0 >> 12) % 64
+        c02 = (v0 >> 6) % 64
+        c03 = v0 % 64
+        x1 = data[at + 3]
+        y1 = data[at + 4]
+        z1 = data[at + 5]
+        v1 = (x1 << 16) + (y1 << 8) + z1
+        c10 = v1 >> 18
+        c11 = (v1 >> 12) % 64
+        c12 = (v1 >> 6) % 64
+        c13 = v1 % 64
+        proof:
+            assert c00 == x0 // 4
+            assert c01 == x0 % 4 * 16 + y0 // 16
+            assert c02 == y0 % 16 * 4 + z0 // 64
+            assert c03 == z0 % 64
+            assert 0 <= c00 and c00 < 64 and 0 <= c01 and c01 < 64
+            assert 0 <= c02 and c02 < 64 and 0 <= c03 and c03 < 64
+            chunk0 = data[at + 0:at + 3]
+            assert len(chunk0) == 3
+            sliceThree(chunk0, 0)
+            assert chunk0[0] == x0 and chunk0[1] == y0 and chunk0[2] == z0
+            assert chunk0 == [x0, y0, z0]
+            assert tbl[c00] == letter(c00, a)
+            assert tbl[c01] == letter(c01, a)
+            assert tbl[c02] == letter(c02, a)
+            assert tbl[c03] == letter(c03, a)
+            fourFits(a, tbl, c00, c01, c02, c03)
+            assert four(chunk0, a, true) == [tbl[c00], tbl[c01], tbl[c02], tbl[c03]]
+            assert c10 == x1 // 4
+            assert c11 == x1 % 4 * 16 + y1 // 16
+            assert c12 == y1 % 16 * 4 + z1 // 64
+            assert c13 == z1 % 64
+            assert 0 <= c10 and c10 < 64 and 0 <= c11 and c11 < 64
+            assert 0 <= c12 and c12 < 64 and 0 <= c13 and c13 < 64
+            chunk1 = data[at + 3:at + 6]
+            assert len(chunk1) == 3
+            sliceThree(chunk1, 0)
+            assert chunk1[0] == x1 and chunk1[1] == y1 and chunk1[2] == z1
+            assert chunk1 == [x1, y1, z1]
+            assert tbl[c10] == letter(c10, a)
+            assert tbl[c11] == letter(c11, a)
+            assert tbl[c12] == letter(c12, a)
+            assert tbl[c13] == letter(c13, a)
+            fourFits(a, tbl, c10, c11, c12, c13)
+            assert four(chunk1, a, true) == [tbl[c10], tbl[c11], tbl[c12], tbl[c13]]
+            assert threes(data, a, i + 2)
+                == threes(data, a, i + 1) + four(chunk1, a, true)
+            assert threes(data, a, i + 1)
+                == threes(data, a, i) + four(chunk0, a, true)
+            assert threes(data, a, i + 2)
+                == threes(data, a, i) + four(chunk0, a, true) + four(chunk1, a, true)
+        out.append([
+            tbl[c00], tbl[c01], tbl[c02], tbl[c03],
+            tbl[c10], tbl[c11], tbl[c12], tbl[c13]
+        ])
+        proof:
+            assert out == threes(data, a, i + 2)
+        i += 2
     while i < whole:
         invariant 0 <= i <= whole
         invariant out == threes(data, a, i)
@@ -76,12 +145,10 @@ fn encodeWith(data: Bytes, a: Alphabet, tbl: view List[int], padded: bool) -> By
             assert tbl[c1] == letter(c1, a)
             assert tbl[c2] == letter(c2, a)
             assert tbl[c3] == letter(c3, a)
+            fourFits(a, tbl, c0, c1, c2, c3)
             assert four(chunk, a, true) == [tbl[c0], tbl[c1], tbl[c2], tbl[c3]]
             assert threes(data, a, i + 1) == threes(data, a, i) + four(chunk, a, true)
-        out.push(tbl[c0])
-        out.push(tbl[c1])
-        out.push(tbl[c2])
-        out.push(tbl[c3])
+        out.append([tbl[c0], tbl[c1], tbl[c2], tbl[c3]])
         proof:
             assert out == threes(data, a, i + 1)
         i += 1
@@ -147,6 +214,53 @@ fn letterOf(n: int, a: Alphabet) -> int:
             if n == 62:
                 return '-'
             return '_'
+
+proof sliceThree(xs: Bytes, i: int):
+    require 0 <= i and i + 3 == len(xs)
+    ensure xs[i:] == [xs[i], xs[i + 1], xs[i + 2]]
+    pass
+
+proof letterFits(n: int, a: Alphabet):
+    require 0 <= n and n < 64
+    ensure 0 <= letter(n, a) and letter(n, a) <= 255
+    pass
+
+proof tblFits(a: Alphabet, tbl: view List[int], n: int):
+    require len(tbl) == 64 and all(tbl[k] == letter(k, a) for k in range(64))
+    require 0 <= n and n < 64
+    ensure 0 <= tbl[n] and tbl[n] <= 255
+    letterFits(n, a)
+    assert tbl[n] == letter(n, a)
+
+proof fourFits(a: Alphabet, tbl: view List[int], c0: int, c1: int, c2: int, c3: int):
+    require len(tbl) == 64 and all(tbl[k] == letter(k, a) for k in range(64))
+    require 0 <= c0 and c0 < 64 and 0 <= c1 and c1 < 64
+    require 0 <= c2 and c2 < 64 and 0 <= c3 and c3 < 64
+    ensure 0 <= tbl[c0] and tbl[c0] <= 255
+    ensure 0 <= tbl[c1] and tbl[c1] <= 255
+    ensure 0 <= tbl[c2] and tbl[c2] <= 255
+    ensure 0 <= tbl[c3] and tbl[c3] <= 255
+    tblFits(a, tbl, c0)
+    tblFits(a, tbl, c1)
+    tblFits(a, tbl, c2)
+    tblFits(a, tbl, c3)
+
+proof threesFour(data: Bytes, a: Alphabet, i: int):
+    require 0 <= i and i + 4 <= len(data) // 3
+    ensure threes(data, a, i + 4)
+        == threes(data, a, i)
+            + four(data[3 * i:3 * i + 3], a, true)
+            + four(data[3 * i + 3:3 * i + 6], a, true)
+            + four(data[3 * i + 6:3 * i + 9], a, true)
+            + four(data[3 * i + 9:3 * i + 12], a, true)
+    assert threes(data, a, i + 4)
+        == threes(data, a, i + 3) + four(data[3 * i + 9:3 * i + 12], a, true)
+    assert threes(data, a, i + 3)
+        == threes(data, a, i + 2) + four(data[3 * i + 6:3 * i + 9], a, true)
+    assert threes(data, a, i + 2)
+        == threes(data, a, i + 1) + four(data[3 * i + 3:3 * i + 6], a, true)
+    assert threes(data, a, i + 1)
+        == threes(data, a, i) + four(data[3 * i:3 * i + 3], a, true)
 
 proof threesSame(data: Bytes, a: Alphabet, b: Alphabet, n: int):
     require 0 <= n and 3 * n <= len(data)
@@ -595,9 +709,7 @@ fn decodeWith(s: Bytes, a: Alphabet, tbl: view List[int]) -> Option[Bytes]:
             allEq(bare[:4 * i] + chunk, bare[:4 * (i + 1)], a)
             assert fours(bare, a, i + 1) == fours(bare, a, i) + bytesOf(chunk, a)
             assert out + bytesOf(chunk, a) == fours(bare, a, i + 1)
-        out.push(b0)
-        out.push(b1)
-        out.push(b2)
+        out.append([b0, b1, b2])
         proof:
             assert out == fours(bare, a, i + 1)
         i += 1

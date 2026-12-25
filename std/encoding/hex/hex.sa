@@ -1,5 +1,8 @@
 use std.math.bits
 
+const unhex = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+const hexDigits = "0123456789abcdef"
+
 impl digit(n: int) -> u8:
     if n < 10:
         return '0' + n
@@ -36,23 +39,133 @@ fn hexCheck(text: Bytes) -> bool:
 
 impl encode(data: Bytes) -> Bytes:
     mut out: Bytes = []
+    out.reserve(2 * len(data) + 4)
     for i in range(len(data)):
         invariant out == encodeFirst(data, i)
         b = data[i]
-        hi = digit(b // 16)
-        lo = digit(b % 16)
+        hi = hexDigits[b // 16]
+        lo = hexDigits[b % 16]
+        proof:
+            digitTable(b // 16)
+            digitTable(b % 16)
+            assert encodeFirst(data, i + 1) == encodeFirst(data, i) + [digit(b // 16), digit(b % 16)]
         out.append([hi, lo])
+        proof:
+            assert out == encodeFirst(data, i) + [hi, lo]
     return out
 
+proof digitTable(n: int):
+    require 0 <= n and n < 16
+    ensure hexDigits[n] == digit(n)
+    assert all(hexDigits[k] == digit(k) for k in range(16))
+
+proof unhexValue(c: int):
+    require 0 <= c and c < 256
+    ensure (unhex[c] == 0xff) == (value(c) is None)
+    ensure value(c) is Some and value(c).value == unhex[c] and 0 <= unhex[c] and unhex[c] < 16
+        or value(c) is None and unhex[c] == 0xff
+    assert all(
+        (unhex[k] == 0xff) == (value(k) is None)
+            and (
+                value(k) is Some and value(k).value == unhex[k] and 0 <= unhex[k] and unhex[k] < 16
+                    or value(k) is None and unhex[k] == 0xff
+            )
+        for k in range(256)
+    )
+
+proof setPrefix(xs: Bytes, i: int, v: int):
+    require 0 <= i and i < len(xs)
+    ensure set(xs, i, v)[:i + 1] == xs[:i] + [v]
+    pass
+
+proof appendSame(a: Bytes, x: Bytes, y: Bytes):
+    require x == y
+    ensure a + x == a + y
+    pass
+
+proof allValueAt(xs: Bytes, i: int):
+    require 0 <= i and i < len(xs)
+    require all(value(c) is Some for c in xs)
+    ensure value(xs[i]) is Some
+    pass
+
+proof notAllBad(xs: Bytes, i: int):
+    require 0 <= i and i < len(xs)
+    require value(xs[i]) is None
+    ensure not all(value(c) is Some for c in xs)
+    if all(value(c) is Some for c in xs):
+        allValueAt(xs, i)
+        assert 0 == 1
+
 impl decode(text: Bytes) -> Option[Bytes]:
-    if not hexCheck(text):
+    if len(text) % 2 != 0:
         return None
-    mut out: Bytes = []
+    mut out = text[:len(text) // 2].own()
+    proof:
+        assert len(out) == len(text) // 2
     for i in range(len(text) // 2):
-        invariant out == decodeFirst(text, i)
-        hi = value(text[2 * i]).value
-        lo = value(text[2 * i + 1]).value
-        out.push(hi * 16 + lo)
+        invariant len(out) == len(text) // 2
+        invariant out[:i] == decodeFirst(text, i)
+        invariant all(value(text[k]) is Some for k in range(2 * i))
+        hi = unhex[text[2 * i]]
+        lo = unhex[text[2 * i + 1]]
+        proof:
+            unhexValue(text[2 * i])
+            unhexValue(text[2 * i + 1])
+        if hi > 15:
+            proof:
+                assert value(text[2 * i]) is None
+                notAllBad(text, 2 * i)
+                assert not isHex(text)
+            return None
+        if lo > 15:
+            proof:
+                assert value(text[2 * i + 1]) is None
+                notAllBad(text, 2 * i + 1)
+                assert not isHex(text)
+            return None
+        proof:
+            beforeOut = out
+        out[i] = hi * 16 + lo
+        proof:
+            assert out == set(beforeOut, i, hi * 16 + lo)
+            setPrefix(beforeOut, i, hi * 16 + lo)
+            assert out[:i] == beforeOut[:i]
+            assert out[i] == hi * 16 + lo
+            assert out[:i + 1] == beforeOut[:i] + [hi * 16 + lo]
+            assert value(text[2 * i]) is Some
+            assert value(text[2 * i + 1]) is Some
+            assert value(text[2 * i]).value == hi
+            assert value(text[2 * i + 1]).value == lo
+            assert decodeFirst(text, i + 1)
+                == decodeFirst(text, (i + 1) - 1)
+                    + [value(text[2 * (i + 1) - 2]).value * 16 + value(text[2 * (i + 1) - 1]).value]
+            assert (i + 1) - 1 == i
+            assert 2 * (i + 1) - 2 == 2 * i and 2 * (i + 1) - 1 == 2 * i + 1
+            assert decodeFirst(text, i + 1)
+                == decodeFirst(text, i) + [value(text[2 * i]).value * 16 + value(text[2 * i + 1]).value]
+            assert [value(text[2 * i]).value * 16 + value(text[2 * i + 1]).value] == [hi * 16 + lo]
+            appendSame(
+                decodeFirst(text, i),
+                [value(text[2 * i]).value * 16 + value(text[2 * i + 1]).value],
+                [hi * 16 + lo]
+            )
+            assert decodeFirst(text, i + 1) == decodeFirst(text, i) + [hi * 16 + lo]
+            assert beforeOut[:i] == decodeFirst(text, i)
+            assert out[:i + 1] == decodeFirst(text, i + 1)
+            assert all(value(text[k]) is Some for k in range(2 * (i + 1))):
+                if k < 2 * i:
+                    assert value(text[k]) is Some
+                else:
+                    if k == 2 * i:
+                        assert value(text[k]) is Some
+                    else:
+                        assert k == 2 * i + 1
+                        assert value(text[k]) is Some
+    proof:
+        assert isHex(text)
+        assert out == out[:len(text) // 2]
+        assert out == decodeFirst(text, len(text) // 2)
     return Some(out)
 
 fn putDigits(mut out: Bytes, x: int, n: int):

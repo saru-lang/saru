@@ -2,12 +2,14 @@
 # with those of the other places.
 type Step(order: List[u32], rank: List[u32], classes: int)
 
-fn first(text: Bytes) -> Step:
+fn first(text: Bytes, mut next: List[u32]) -> Step:
     require len(text) < 0x80000000
     ensure ready(text, result, 1)
     n = len(text)
     mut key: List[u32] = []
+    key.reserve(n)
     mut zero: List[u32] = []
+    zero.reserve(n)
     for i in range(n):
         invariant len(key) == i and len(zero) == i
         invariant all(key[j] == text[j] and key[j] < 256 for j in range(i))
@@ -18,7 +20,7 @@ fn first(text: Bytes) -> Step:
     proof:
         ids = [i for i in range(n)]
         assert perm(ident, ids, n)
-    order = countSort(ident, key, 256, ids)
+    order = countSort(ident, key, 256, mut next, ids)
     proof:
         inv = moved(keysOf(key, ident), ids)
         assert all(
@@ -70,13 +72,14 @@ fn places0(n: int) -> List[u32]:
     require 0 <= n < 0x80000000
     ensure len(result) == n and all(result[i] == i for i in range(n))
     mut out: List[u32] = []
+    out.reserve(n)
     for i in range(n):
         invariant len(out) == i and all(out[j] == j for j in range(i))
         out.push(i)
     return out
 
 fn number(
-    order: List[u32], r1: List[u32], r2: List[u32], k: int, proof t: Bytes, proof inv: List[int]
+    take order: List[u32], r1: List[u32], r2: List[u32], k: int, proof t: Bytes, proof inv: List[int]
 ) -> Step:
     require len(t) < 0x80000000 and len(order) == len(t) and 1 <= k
     require perm(order, inv, len(t)) and len(r1) == len(t) and len(r2) == len(t)
@@ -103,13 +106,14 @@ fn number(
     n = len(order)
     if n == 0:
         return Step([], [], 0)
-    mut rank: List[u32] = []
-    for i in range(n):
-        invariant len(rank) == i and all(v == 0 for v in rank)
-        rank.push(0)
+    mut rank = order.clone()
+    proof:
+        assert len(rank) == n
+        assert all(0 <= order[a] < n for a in range(n))
+        assert all(rank[i] < n for i in range(n))
+    rank[order[0]] = 0
     mut cur = 0
     proof:
-        assert all(0 <= order[a] < n for a in range(n))
         assert rank[order[0]] == 0
     for p in range(1, n):
         invariant len(rank) == n and 0 <= cur < p and cur == rank[order[p - 1]]
@@ -193,7 +197,7 @@ fn number(
         assert 0 <= classes <= n
         assert classes == n or k < n
         assert classes < n or all(rank[order[a]] == a for a in range(n))
-    return Step(order.clone(), rank, classes)
+    return Step(order, rank, classes)
 
 proof inverted(a: List[int], b: List[int], n: int):
     require perm(a, b, n)
@@ -214,27 +218,27 @@ proof indexed(a: List[int], x: int, p: int, q: int):
     if a[p - 1] != x:
         indexed(a, x, p - 1, q)
 
-fn double(rank: List[u32], k: int, proof t: Bytes) -> Step:
+fn double(rank: List[u32], k: int, mut next: List[u32], proof t: Bytes) -> Step:
     require len(t) < 0x80000000 and 1 <= k < len(t)
     require ranks(t, rank, k) and all(rank[i] < len(t) for i in range(len(t)))
     ensure ready(t, result, 2 * k)
     n = len(rank)
-    mut r2: List[u32] = []
+    mut r2 = rank.clone()
     for i in range(n):
-        invariant len(r2) == i
+        invariant len(r2) == n
         invariant all(r2[x] == (rank[x + k] + 1 if x + k < n else 0) for x in range(i))
         if i + k < n:
-            r2.push(rank[i + k] + 1)
+            r2[i] = rank[i + k] + 1
         else:
-            r2.push(0)
+            r2[i] = 0
     ident = places0(n)
     proof:
         ids = [i for i in range(n)]
         assert perm(ident, ids, n)
-    a = countSort(ident, r2, n + 1, ids)
+    a = countSort(ident, r2, n + 1, mut next, ids)
     proof:
         ia = moved(keysOf(r2, ident), ids)
-    b = countSort(a, rank, n + 1, ia)
+    b = countSort(a, rank, n + 1, mut next, ia)
     proof:
         ib = moved(keysOf(rank, a), ia)
         assert all(

@@ -3,22 +3,562 @@ use std.strings
 impl isAbs(path: Bytes) -> bool:
     return len(path) > 0 and path[0] == '/'
 
+fn partsOf(path: Bytes, r: int) -> List[Bytes]:
+    require 0 <= r <= len(path)
+    return strings.split(path[:r], '/')
+
+fn stackOf(path: Bytes, r: int, rooted: bool) -> List[Bytes]:
+    require 0 <= r <= len(path)
+    parts = partsOf(path, r)
+    return walked(parts, rooted, len(parts))
+
 impl clean(path: Bytes) -> Bytes:
+    n = len(path)
     rooted = isAbs(path)
-    stack = place(path)
-    way = strings.join(stack, "/")
-    proof:
-        parts = strings.split(path, '/')
-        assert stack == placeOf(path)
+    mut out: Bytes = []
+    out.reserve(n + 1)
     if rooted:
-        mut out: Bytes = []
-        out.reserve(len(way) + 1)
         out.push('/')
-        out.append(way)
+    mut r = 0
+    while r < n:
+        invariant 0 <= r <= n
+        invariant r == n or r == 0 or path[r] == '/' or path[r - 1] == '/'
+        invariant out == (("/" if rooted else "") + slashed(stackOf(path, r, rooted)))
+        decreases n - r
+        proof:
+            oldR = r
+        while r < n and path[r] == '/':
+            invariant 0 <= r <= n
+            invariant r >= oldR
+            invariant r == n or r == 0 or path[r] == '/' or path[r - 1] == '/'
+            invariant out == (("/" if rooted else "") + slashed(stackOf(path, r, rooted)))
+            decreases n - r
+            proof:
+                ps1 = partsOf(path, r)
+                splitSlash(path[:r])
+                assert path[:r + 1] == path[:r] + "/"
+                assert partsOf(path, r + 1) == ps1 + [""]
+                walkedNextIgnore(ps1 + [""], rooted, len(ps1), "")
+                walkedAhead(ps1, [""], rooted, len(ps1))
+                assert walked(ps1 + [""], rooted, len(ps1) + 1)
+                    == walked(ps1, rooted, len(ps1))
+                assert stackOf(path, r + 1, rooted) == stackOf(path, r, rooted)
+            r += 1
+        if r >= n:
+            break
+        start = r
+        proof:
+            assert start >= oldR
+            assert start < n and path[start] != '/'
+        while r < n and path[r] != '/':
+            invariant start <= r <= n
+            invariant all(path[k] != '/' for k in range(start, r))
+            decreases n - r
+            r += 1
+        proof:
+            assert r > start
+        part = path[start:r]
+        proof:
+            ps2 = partsOf(path, start)
+            st0 = walked(ps2, rooted, len(ps2))
+            out0 = out
+            assert out0 == (("/" if rooted else "") + slashed(st0))
+            assert start < n and path[start] != '/'
+            splitClean(path[:start], start)
+            walkedNormal(ps2, rooted, len(ps2))
+            assert start == 0 or path[start - 1] == '/'
+            splitAtBoundary(path, start)
+            base = ps2[:len(ps2) - 1]
+            assert ps2 == base + [""]
+            assert all(c != '/' for c in part)
+            assert path[:r] == path[:start] + part
+            splitAppend(path[:start], part)
+            assert partsOf(path, r) == base + [part]
+            walkedNextIgnore(base + [""], rooted, len(base), "")
+            walkedAhead(base, [""], rooted, len(base))
+            walkedAhead(base, [part], rooted, len(base))
+            assert walked(ps2, rooted, len(ps2)) == walked(base, rooted, len(base))
+            assert walked(partsOf(path, r), rooted, len(partsOf(path, r)))
+                == walked(base + [part], rooted, len(base) + 1)
+            walkedNormal(base + [part], rooted, len(base))
+        if part == ".":
+            proof:
+                walkedNextIgnore(base + [part], rooted, len(base), part)
+        elif part != "..":
+            proof:
+                walkedNextName(base + [part], rooted, len(base), part)
+                slashedAppend(st0, part)
+                slashedNonempty(st0)
+                assert walked(partsOf(path, r), rooted, len(partsOf(path, r))) == st0 + [part]
+                assert len(out0) == (1 if rooted else 0) + len(slashed(st0))
+                assert (rooted and len(out0) != 1 or not rooted and len(out0) != 0)
+                    == (len(st0) > 0)
+            if rooted and len(out) != 1 or not rooted and len(out) != 0:
+                out.push('/')
+            out.append(part)
+            proof:
+                if len(st0) == 0:
+                    assert out == out0 + part
+                    assert slashed(st0 + [part]) == part
+                    assert slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))) == part
+                else:
+                    assert out == out0 + "/" + part
+                    assert slashed(st0 + [part]) == slashed(st0) + "/" + part
+                    assert slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r))))
+                        == slashed(st0) + "/" + part
+                assert out0 == (("/" if rooted else "") + slashed(st0))
+                assert out
+                    == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+        else:
+            proof:
+                walkedNextDotDot(base + [part], rooted, len(base))
+                walkedAhead(base, [part], rooted, len(base))
+                assert walked(partsOf(path, r), rooted, len(partsOf(path, r)))
+                    == (
+                        st0[:len(st0) - 1]
+                            if len(st0) > 0 and st0[len(st0) - 1] != ".."
+                            else st0
+                            if rooted
+                            else st0 + [".."]
+                    )
+            if rooted:
+                if len(out) > 1:
+                    at = lastPart(out, len(out))
+                    proof:
+                        last1 = st0[len(st0) - 1]
+                        slashedEndsWith(st0)
+                        lastPartSlashed(st0)
+                        lastPartPrefixed(slashed(st0))
+                        assert at == len(out0) - len(last1)
+                        assert out0[len(out0) - len(last1):] == last1
+                        before1 = out0
+                        pre1 = st0[:len(st0) - 1]
+                        if len(pre1) == 0:
+                            assert before1 == "/" + last1
+                        else:
+                            assert st0 == pre1 + [last1]
+                            assert slashed(st0) == slashed(pre1) + "/" + last1
+                            assert before1 == "/" + slashed(st0)
+                            assert before1 == "/" + (slashed(pre1) + "/" + last1)
+                            catAssoc("/", slashed(pre1), "/")
+                            catAssoc("/", slashed(pre1) + "/", last1)
+                            assert before1 == "/" + slashed(pre1) + "/" + last1
+                    while len(out) > at:
+                        invariant at <= len(out) and out == before1[:len(out)]
+                        decreases len(out) - at
+                        drop1 = out.pop()
+                    if len(out) > 1:
+                        drop2 = out.pop()
+                    proof:
+                        pre2 = st0[:len(st0) - 1]
+                        if len(pre2) == 0:
+                            assert out == "/"
+                        else:
+                            assert out == "/" + slashed(pre2)
+                        assert walked(partsOf(path, r), rooted, len(partsOf(path, r))) == pre2
+                        assert out
+                            == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+                else:
+                    proof:
+                        slashedNonempty(st0)
+                        assert len(st0) == 0
+                        assert out == "/"
+                        assert walked(partsOf(path, r), rooted, len(partsOf(path, r))) == st0
+                        assert out
+                            == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+            else:
+                if len(out) == 0:
+                    out.push('.')
+                    out.push('.')
+                    proof:
+                        slashedNonempty(st0)
+                        assert len(st0) == 0
+                        assert out == ".."
+                        assert slashed([".."]) == ".."
+                        assert walked(partsOf(path, r), rooted, len(partsOf(path, r))) == [".."]
+                        assert out
+                            == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+                else:
+                    at = lastPart(out, len(out))
+                    proof:
+                        last5 = st0[len(st0) - 1]
+                        assert out0 == slashed(st0)
+                        slashedEndsWith(st0)
+                        lastPartSlashed(st0)
+                        assert at == len(out0) - len(last5)
+                        assert out0[len(out0) - len(last5):] == last5
+                        if last5 == "..":
+                            assert len(out0) - at == 2
+                            assert out0[at] == '.' and out0[at + 1] == '.'
+                        else:
+                            assert len(out0) - at == len(last5)
+                            if len(out0) - at == 2 and out0[at] == '.' and out0[at + 1] == '.':
+                                sliceTwo(out0, at)
+                                assert last5 == out0[at:]
+                                assert last5 == ".."
+                                assert 0 == 1
+                    if len(out) - at == 2 and out[at] == '.' and out[at + 1] == '.':
+                        proof:
+                            before5 = out0
+                        out.push('/')
+                        out.push('.')
+                        out.push('.')
+                        proof:
+                            last6 = st0[len(st0) - 1]
+                            assert last6 == ".."
+                            assert before5 == slashed(st0)
+                            slashedAppend(st0, "..")
+                            assert out == before5 + "/.."
+                            assert walked(partsOf(path, r), rooted, len(partsOf(path, r))) == st0 + [".."]
+                            assert out
+                                == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+                    else:
+                        proof:
+                            before6 = out0
+                        while len(out) > at:
+                            invariant at <= len(out) and out == before6[:len(out)]
+                            decreases len(out) - at
+                            drop3 = out.pop()
+                        if len(out) > 0:
+                            drop4 = out.pop()
+                        proof:
+                            last7 = st0[len(st0) - 1]
+                            pre7 = st0[:len(st0) - 1]
+                            assert last7 != ".."
+                            assert walked(partsOf(path, r), rooted, len(partsOf(path, r))) == pre7
+                            assert before6 == slashed(st0)
+                            slashedEndsWith(st0)
+                            if len(pre7) == 0:
+                                assert before6 == last7
+                                assert out == ""
+                            else:
+                                assert before6 == slashed(pre7) + "/" + last7
+                                assert out == slashed(pre7)
+                            assert out
+                                == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+        proof:
+            assert r > oldR
+            assert out
+                == (("/" if rooted else "") + slashed(walked(partsOf(path, r), rooted, len(partsOf(path, r)))))
+    proof:
+        stack = stackOf(path, n, rooted)
+        splitClean(path, n)
+        walkedNormal(partsOf(path, n), rooted, len(partsOf(path, n)))
+        assert stack == placeOf(path)
+        joinSlashed(stack)
+        assert out == ("/" if rooted else "") + strings.join(stack, "/")
+        cleanIs(path, rooted, stack)
+    if rooted:
         return out
-    if way == "":
+    if len(out) == 0:
         return "."
-    return way
+    return out
+
+proof catAssoc(a: Bytes, b: Bytes, c: Bytes):
+    ensure (a + b) + c == a + (b + c)
+    pass
+
+proof slashedAppend(parts: List[Bytes], p: Bytes):
+    ensure slashed(parts + [p]) == (p if len(parts) == 0 else slashed(parts) + "/" + p)
+    decreases len(parts)
+    if len(parts) == 0:
+        assert slashed([p]) == p
+    elif len(parts) == 1:
+        assert slashed(parts + [p]) == parts[0] + "/" + p
+    else:
+        slashedAppend(parts[1:], p)
+        assert (parts + [p])[0] == parts[0]
+        assert (parts + [p])[1:] == parts[1:] + [p]
+        assert slashed(parts + [p]) == parts[0] + "/" + slashed(parts[1:] + [p])
+        assert slashed(parts) == parts[0] + "/" + slashed(parts[1:])
+        assert parts[0] + "/" + slashed(parts[1:] + [p])
+            == parts[0] + "/" + (slashed(parts[1:]) + "/" + p)
+        catAssoc(parts[0], "/" + slashed(parts[1:]), "/" + p)
+        catAssoc(parts[0] + "/", slashed(parts[1:]), "/" + p)
+
+proof joinSlashed(parts: List[Bytes]):
+    require all(not ('/' in p) for p in parts)
+    ensure strings.join(parts, "/") == slashed(parts)
+    if len(parts) == 0:
+        assert strings.join(parts, "/") == ""
+        assert slashed(parts) == ""
+    else:
+        slashedSplits(parts)
+        strings.splitComesBack(slashed(parts), '/')
+        assert strings.split(slashed(parts), '/') == parts
+        assert strings.join(parts, "/") == slashed(parts)
+
+proof slashedEndsWith(parts: List[Bytes]):
+    require len(parts) > 0
+    ensure slashed(parts)
+        == (parts[0] if len(parts) == 1 else slashed(parts[:len(parts) - 1]) + "/" + parts[len(parts) - 1])
+    if len(parts) == 1:
+        pass
+    else:
+        slashedAppend(parts[:len(parts) - 1], parts[len(parts) - 1])
+        assert parts[:len(parts) - 1] + [parts[len(parts) - 1]] == parts
+
+proof slashedNonempty(parts: List[Bytes]):
+    require all(p != "" for p in parts)
+    ensure (len(slashed(parts)) > 0) == (len(parts) > 0)
+    if len(parts) == 0:
+        pass
+    elif len(parts) == 1:
+        assert slashed(parts) == parts[0]
+    else:
+        assert slashed(parts) == parts[0] + "/" + slashed(parts[1:])
+
+proof walkedNextIgnore(parts: List[Bytes], rooted: bool, n: int, p: Bytes):
+    require 0 <= n and n < len(parts) and parts[n] == p and (p == "" or p == ".")
+    ensure walked(parts, rooted, n + 1) == walked(parts, rooted, n)
+    pass
+
+proof walkedNextName(parts: List[Bytes], rooted: bool, n: int, p: Bytes):
+    require 0 <= n and n < len(parts) and parts[n] == p
+    require p != "" and p != "." and p != ".."
+    ensure walked(parts, rooted, n + 1) == walked(parts, rooted, n) + [p]
+    pass
+
+proof walkedNextDotDot(parts: List[Bytes], rooted: bool, n: int):
+    require 0 <= n and n < len(parts) and parts[n] == ".."
+    ensure walked(parts, rooted, n + 1)
+        == (
+            walked(parts, rooted, n)[:len(walked(parts, rooted, n)) - 1]
+                if len(walked(parts, rooted, n)) > 0
+                    and walked(parts, rooted, n)[len(walked(parts, rooted, n)) - 1] != ".."
+                else walked(parts, rooted, n)
+                if rooted
+                else walked(parts, rooted, n) + [".."]
+        )
+    pass
+
+proof lastPartPrefix(s: Bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure lastPart(s, n) == lastPart(s[:n], n)
+    decreases n
+    if n <= 0:
+        assert lastPart(s, n) == n
+        assert lastPart(s[:n], n) == n
+    elif s[n - 1] == '/':
+        assert s[:n][n - 1] == '/'
+        assert lastPart(s, n) == n
+        assert lastPart(s[:n], n) == n
+    else:
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+        assert s[:n][n - 1] == s[n - 1]
+        assert lastPart(s, n) == lastPart(s, n - 1)
+        assert lastPart(s[:n], n) == lastPart(s[:n], n - 1)
+        lastPartPrefix(s, n - 1)
+        lastPartPrefix(s[:n], n - 1)
+        assert s[:n][:n - 1] == s[:n - 1]
+
+proof lastPartNoSlash(s: Bytes):
+    require all(c != '/' for c in s)
+    ensure lastPart(s, len(s)) == 0
+    decreases len(s)
+    if len(s) > 0:
+        assert s[len(s) - 1] != '/'
+        lastPartPrefix(s, len(s) - 1)
+        assert lastPart(s, len(s)) == lastPart(s, len(s) - 1)
+        lastPartNoSlash(s[:len(s) - 1])
+        assert lastPart(s[:len(s) - 1], len(s) - 1) == 0
+
+proof lastPartSlash(a: Bytes, b: Bytes):
+    ensure lastPart(a + "/" + b, len(a) + 1 + len(b)) == len(a) + 1 + lastPart(b, len(b))
+    decreases len(b)
+    s = a + "/" + b
+    if len(b) == 0:
+        assert s[len(s) - 1] == '/'
+        assert lastPart(s, len(s)) == len(s)
+        assert lastPart(b, len(b)) == 0
+    elif b[len(b) - 1] == '/':
+        assert s[len(s) - 1] == '/'
+        assert lastPart(s, len(s)) == len(s)
+        assert lastPart(b, len(b)) == len(b)
+    else:
+        assert s[len(s) - 1] != '/'
+        assert lastPart(s, len(s)) == lastPart(s, len(s) - 1)
+        lastPartPrefix(s, len(s) - 1)
+        assert s[:len(s) - 1] == a + "/" + b[:len(b) - 1]
+        lastPartSlash(a, b[:len(b) - 1])
+        assert lastPart(b, len(b)) == lastPart(b, len(b) - 1)
+        lastPartPrefix(b, len(b) - 1)
+        assert lastPart(b, len(b)) == lastPart(b[:len(b) - 1], len(b) - 1)
+
+proof sliceTwo(xs: Bytes, i: int):
+    require 0 <= i and i + 2 == len(xs)
+    ensure xs[i:] == [xs[i], xs[i + 1]]
+    pass
+
+proof lastPartPrefixed(s: Bytes):
+    ensure lastPart("/" + s, len("/" + s)) == 1 + lastPart(s, len(s))
+    decreases len(s)
+    if len(s) == 0:
+        assert lastPart("/", 1) == 1
+        assert lastPart(s, len(s)) == 0
+    elif s[len(s) - 1] == '/':
+        assert ("/" + s)[len("/" + s) - 1] == '/'
+        assert lastPart("/" + s, len("/" + s)) == len("/" + s)
+        assert s[len(s) - 1] == '/'
+        assert lastPart(s, len(s)) == len(s)
+    else:
+        assert ("/" + s)[len("/" + s) - 1] != '/'
+        assert lastPart("/" + s, len("/" + s)) == lastPart("/" + s, len(s))
+        lastPartPrefix("/" + s, len(s))
+        assert ("/" + s)[:len(s)] == "/" + s[:len(s) - 1]
+        lastPartPrefixed(s[:len(s) - 1])
+        assert lastPart(s, len(s)) == lastPart(s, len(s) - 1)
+        lastPartPrefix(s, len(s) - 1)
+        assert lastPart(s, len(s)) == lastPart(s[:len(s) - 1], len(s) - 1)
+
+proof lastPartSlashed(parts: List[Bytes]):
+    require len(parts) > 0
+    require all(p != "" and not ('/' in p) for p in parts)
+    ensure lastPart(slashed(parts), len(slashed(parts)))
+        == len(slashed(parts)) - len(parts[len(parts) - 1])
+    decreases len(parts)
+    if len(parts) == 1:
+        lastPartNoSlash(parts[0])
+        assert slashed(parts) == parts[0]
+    else:
+        rest = parts[1:]
+        lastPartSlashed(rest)
+        assert slashed(parts) == parts[0] + "/" + slashed(rest)
+        lastPartSlash(parts[0], slashed(rest))
+        assert len(slashed(parts)) == len(parts[0]) + 1 + len(slashed(rest))
+
+proof splitFirstSame(s: Bytes, by: int, n: int):
+    require 0 <= n <= len(s)
+    ensure strings.splitFirst(s, by, n) == strings.splitFirst(s[:n], by, n)
+    decreases n
+    if n <= 0:
+        assert strings.splitFirst(s, by, 0) == [""]
+        assert strings.splitFirst(s[:0], by, 0) == [""]
+    else:
+        splitFirstSame(s, by, n - 1)
+        splitFirstSame(s[:n], by, n - 1)
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+        assert s[:n][n - 1] == s[n - 1]
+        if s[n - 1] == by:
+            assert strings.splitFirst(s, by, n) == strings.splitFirst(s, by, n - 1) + [""]
+            assert strings.splitFirst(s[:n], by, n)
+                == strings.splitFirst(s[:n], by, n - 1) + [""]
+        else:
+            b1 = strings.splitFirst(s, by, n - 1)
+            b2 = strings.splitFirst(s[:n], by, n - 1)
+            assert b1 == b2
+            assert len(b1) == len(b2)
+            assert b1[len(b1) - 1] + [s[n - 1]] == b2[len(b2) - 1] + [s[:n][n - 1]]
+            assert strings.splitFirst(s, by, n)
+                == set(b1, len(b1) - 1, b1[len(b1) - 1] + [s[n - 1]])
+            assert strings.splitFirst(s[:n], by, n)
+                == set(b2, len(b2) - 1, b2[len(b2) - 1] + [s[:n][n - 1]])
+            assert set(b1, len(b1) - 1, b1[len(b1) - 1] + [s[n - 1]])
+                == set(b2, len(b2) - 1, b2[len(b2) - 1] + [s[:n][n - 1]])
+
+proof splitLastByte(s: Bytes, c: int):
+    require c != '/'
+    ensure strings.split(s + [c], '/')
+        == set(
+            strings.split(s, '/'),
+            len(strings.split(s, '/')) - 1,
+            strings.split(s, '/')[len(strings.split(s, '/')) - 1] + [c]
+        )
+    m = len(s)
+    assert strings.split(s + [c], '/') == strings.splitFirst(s + [c], '/', m + 1)
+    splitFirstSame(s + [c], '/', m)
+    assert strings.splitFirst(s + [c], '/', m) == strings.splitFirst(s, '/', m)
+    assert strings.splitFirst(s, '/', m) == strings.split(s, '/')
+    assert (s + [c])[m] == c
+    assert strings.splitFirst(s + [c], '/', m + 1)
+        == set(
+            strings.splitFirst(s + [c], '/', m),
+            len(strings.splitFirst(s + [c], '/', m)) - 1,
+            strings.splitFirst(s + [c], '/', m)[len(strings.splitFirst(s + [c], '/', m)) - 1] + [c]
+        )
+
+proof splitSlash(s: Bytes):
+    ensure strings.split(s + "/", '/') == strings.split(s, '/') + [""]
+    m = len(s)
+    assert strings.split(s + "/", '/') == strings.splitFirst(s + "/", '/', m + 1)
+    splitFirstSame(s + "/", '/', m)
+    assert strings.splitFirst(s + "/", '/', m) == strings.splitFirst(s, '/', m)
+    assert strings.splitFirst(s, '/', m) == strings.split(s, '/')
+    assert (s + "/")[m] == '/'
+    assert strings.splitFirst(s + "/", '/', m + 1) == strings.splitFirst(s + "/", '/', m) + [""]
+
+proof setLen(xs: List[Bytes], i: int, v: Bytes):
+    require 0 <= i and i < len(xs)
+    ensure len(set(xs, i, v)) == len(xs)
+    pass
+
+proof splitFirstNonEmpty(s: Bytes, by: int, n: int):
+    require 0 <= n <= len(s)
+    ensure len(strings.splitFirst(s, by, n)) >= 1
+    decreases n
+    if n <= 0:
+        assert strings.splitFirst(s, by, n) == [""]
+    else:
+        splitFirstNonEmpty(s, by, n - 1)
+        before = strings.splitFirst(s, by, n - 1)
+        assert len(before) >= 1
+        if s[n - 1] == by:
+            assert strings.splitFirst(s, by, n) == before + [""]
+        else:
+            setLen(before, len(before) - 1, before[len(before) - 1] + [s[n - 1]])
+            assert strings.splitFirst(s, by, n)
+                == set(before, len(before) - 1, before[len(before) - 1] + [s[n - 1]])
+
+proof splitHasOne(s: Bytes):
+    ensure len(strings.split(s, '/')) >= 1
+    splitFirstNonEmpty(s, '/', len(s))
+    assert strings.split(s, '/') == strings.splitFirst(s, '/', len(s))
+
+proof setAt(xs: List[Bytes], i: int, v: Bytes):
+    require 0 <= i and i < len(xs)
+    ensure len(set(xs, i, v)) == len(xs) and set(xs, i, v)[i] == v
+    pass
+
+proof splitAppend(s: Bytes, t: Bytes):
+    require all(c != '/' for c in t)
+    ensure strings.split(s + t, '/')
+        == set(
+            strings.split(s, '/'),
+            len(strings.split(s, '/')) - 1,
+            strings.split(s, '/')[len(strings.split(s, '/')) - 1] + t
+        )
+    decreases len(t)
+    splitHasOne(s)
+    parts = strings.split(s, '/')
+    if len(t) == 0:
+        assert s + t == s
+        assert set(parts, len(parts) - 1, parts[len(parts) - 1] + t) == parts
+    else:
+        c = t[len(t) - 1]
+        prefix = t[:len(t) - 1]
+        splitAppend(s, prefix)
+        before = strings.split(s + prefix, '/')
+        assert s + t == (s + prefix) + [c]
+        assert c != '/'
+        splitLastByte(s + prefix, c)
+        assert before == set(parts, len(parts) - 1, parts[len(parts) - 1] + prefix)
+        setAt(parts, len(parts) - 1, parts[len(parts) - 1] + prefix)
+        assert len(before) == len(parts)
+        assert before[len(before) - 1] == parts[len(parts) - 1] + prefix
+        assert set(before, len(before) - 1, before[len(before) - 1] + [c])
+            == set(parts, len(parts) - 1, parts[len(parts) - 1] + t)
+
+proof splitAtBoundary(path: Bytes, r: int):
+    require 0 <= r <= len(path)
+    require r == 0 or path[r - 1] == '/'
+    ensure strings.split(path[:r], '/')
+        == ([] if r == 0 else strings.split(path[:r - 1], '/')) + [""]
+    if r == 0:
+        assert path[:0] == ""
+        assert strings.split("", '/') == [""]
+    else:
+        assert path[:r] == path[:r - 1] + "/"
+        splitSlash(path[:r - 1])
 
 proof cleanKeepsBytes(path: Bytes):
     rooted = isAbs(path)
@@ -617,44 +1157,7 @@ impl matches(pattern: Bytes, name: Bytes) -> bool:
     assert parsed is Some
     match parsed:
         case Some(parts):
-            n = len(name)
-            m = len(parts)
-            mut nextRow: List[bool] = []
-            for j in range(n + 1):
-                invariant nextRow == [fits(parts, m, name, n - t) for t in range(j)]
-                assert fits(parts, m, name, n - j) == (j == 0)
-                nextRow.push(j == 0)
-            mut k = m - 1
-            while k >= 0:
-                invariant -1 <= k < m
-                invariant nextRow == [fits(parts, k + 1, name, n - t) for t in range(n + 1)]
-                decreases k + 1
-                mut row: List[bool] = []
-                for j in range(n + 1):
-                    invariant row == [fits(parts, k, name, n - t) for t in range(j)]
-                    i = n - j
-                    mut v = false
-                    if parts[k] is Any:
-                        assert fits(parts, k, name, i)
-                            == (
-                                fits(parts, k + 1, name, i)
-                                    or i < n and name[i] != '/' and fits(parts, k, name, i + 1)
-                            )
-                        if nextRow[j]:
-                            v = true
-                        elif j > 0:
-                            if name[i] != '/' and row[j - 1]:
-                                v = true
-                    else:
-                        size = taken(parts[k], name, i)
-                        assert fits(parts, k, name, i)
-                            == (size > 0 and fits(parts, k + 1, name, i + size))
-                        if size > 0:
-                            v = nextRow[j - size]
-                    row.push(v)
-                nextRow = row
-                k -= 1
-            return nextRow[n]
+            return fits(parts, 0, name, 0)
         case None:
             return false
 
