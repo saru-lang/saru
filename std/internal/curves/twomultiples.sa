@@ -1,0 +1,586 @@
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+use std.slices
+
+impl twoMultiples[E: Number](
+    a: Bytes, x: E, y: E, b: Bytes, u: E, v: E, proof c: Curve
+) -> Option[Spot[E]]:
+    fast = jointFast(a, x, y, b, u, v, c)
+    match take fast:
+        case Some(spot):
+            proof:
+                assert within[E](Some(spot), c)
+                assert place[E](Some(spot))
+                    == sumOf(
+                        c,
+                        times(c, modular.number(a), At(x.value(), y.value())),
+                        times(c, modular.number(b), At(u.value(), v.value()))
+                    )
+            return Some(spot)
+        case None:
+            pa = slow(a, x, y, c)
+            pb = slow(b, u, v, c)
+            proof:
+                assert within[E](pa, c) and within[E](pb, c)
+                assert place[E](pa) == times(c, modular.number(a), At(x.value(), y.value()))
+                assert place[E](pb) == times(c, modular.number(b), At(u.value(), v.value()))
+            out = added(pa, pb, c)
+            proof:
+                assert within[E](out, c)
+                assert place[E](out) == sumOf(c, place[E](pa), place[E](pb))
+            return out
+
+# One pass over the bits of both numbers, doubling and adding one of P, Q, P+Q.
+fn jointFast[E: Number](
+    a: Bytes, x: E, y: E, b: Bytes, u: E, v: E, proof c: Curve
+) -> Option[Spot[E]]:
+    require grouped(c) and len(a) <= 66 and len(b) <= 66
+    require fits(x, c) and fits(y, c) and fits(u, c) and fits(v, c)
+    require isOn(c, x.value(), y.value()) and isOn(c, u.value(), v.value())
+    ensure result is None
+        or (
+            within[E](result, c)
+                and place[E](result)
+                    == sumOf(
+                        c,
+                        times(c, modular.number(a), At(x.value(), y.value())),
+                        times(c, modular.number(b), At(u.value(), v.value()))
+                    )
+        )
+    one = x.unit()
+    proof:
+        X0 = x.value()
+        Y0 = y.value()
+        U0 = u.value()
+        V0 = v.value()
+        P = c.p
+        ck = At(X0, Y0)
+        dk = At(U0, V0)
+        assert 0 <= X0 < P and 0 <= Y0 < P and 0 <= U0 < P and 0 <= V0 < P
+        assert x.modulus() == P and y.modulus() == P and u.modulus() == P and v.modulus() == P
+        sameMod(x, one, c)
+        assert one.value() == 1
+        assert one.modulus() == P
+        oneUnit(P)
+        onCurveAt(x, y, c)
+        onCurveAt(u, v, c)
+        assert onCurve(c, ck) and onCurve(c, dk)
+    mut n = len(a)
+    if len(b) > n:
+        n = len(b)
+    proof:
+        assert n <= 66 and len(a) <= n and len(b) <= n
+    pa = padded(a, n)
+    pb = padded(b, n)
+    proof:
+        assert len(pa) == n and len(pb) == n
+        assert modular.number(pa) == modular.number(a)
+        assert modular.number(pb) == modular.number(b)
+    ps = Some(Spot(x.clone(), y.clone()))
+    qs = Some(Spot(u.clone(), v.clone()))
+    proof:
+        assert within[E](ps, c) and within[E](qs, c)
+        assert place[E](ps) == ck and place[E](qs) == dk
+    pair = added(ps, qs, c)
+    proof:
+        assert within[E](pair, c)
+        assert place[E](pair) == sumOf(c, ck, dk)
+    mut t: Option[Triple[E]] = None
+    proof:
+        mut da = 0
+        mut db = 0
+        timesZero(c, ck)
+        timesZero(c, dk)
+        assert sumOf(c, Nowhere, Nowhere) == Nowhere
+        assert both(c, 0, ck, 0, dk) == Nowhere
+        assert binary.big(pa, 0, 0) == 0 and binary.big(pb, 0, 0) == 0
+    for i in range(n):
+        invariant 0 <= i <= n
+        invariant da == binary.big(pa, 0, i)
+        invariant db == binary.big(pb, 0, i)
+        invariant (t is None and both(c, da, ck, db, dk) == Nowhere)
+            or (
+                t is Some
+                    and fits(t.value.x, c)
+                    and fits(t.value.y, c)
+                    and fits(t.value.z, c)
+                    and (
+                        not unit(t.value.z.value(), P)
+                            or samePoint(
+                                P,
+                                both(c, da, ck, db, dk),
+                                t.value.x.value(),
+                                t.value.y.value(),
+                                t.value.z.value()
+                            )
+                    )
+            )
+        proof:
+            beforeA = binary.big(pa, 0, i)
+            beforeB = binary.big(pb, 0, i)
+            assert da == beforeA and db == beforeB
+        mut bit = 8
+        proof:
+            binary.fits(pa, 0, i)
+            binary.fits(pb, 0, i)
+            assert bits.two(8) == 256 and bits.two(0) == 1
+            bits.divided(pa[i], 256, 0, pa[i])
+            bits.divided(pb[i], 256, 0, pb[i])
+            modular.times(beforeA, bits.two(0), 1)
+            modular.times(beforeB, bits.two(0), 1)
+        assert beforeA * bits.two(8 - 8) + pa[i] // bits.two(8) == beforeA
+        assert beforeB * bits.two(8 - 8) + pb[i] // bits.two(8) == beforeB
+        while bit > 0:
+            invariant 0 <= bit <= 8
+            invariant da == beforeA * bits.two(8 - bit) + pa[i] // bits.two(bit)
+            invariant db == beforeB * bits.two(8 - bit) + pb[i] // bits.two(bit)
+            invariant (t is None and both(c, da, ck, db, dk) == Nowhere)
+                or (
+                    t is Some
+                        and fits(t.value.x, c)
+                        and fits(t.value.y, c)
+                        and fits(t.value.z, c)
+                        and (
+                            not unit(t.value.z.value(), P)
+                                or samePoint(
+                                    P,
+                                    both(c, da, ck, db, dk),
+                                    t.value.x.value(),
+                                    t.value.y.value(),
+                                    t.value.z.value()
+                                )
+                        )
+                )
+            decreases bit
+            bit = bit - 1
+            proof:
+                curA = beforeA * bits.two(7 - bit) + pa[i] // bits.two(bit + 1)
+                curB = beforeB * bits.two(7 - bit) + pb[i] // bits.two(bit + 1)
+                nextA = beforeA * bits.two(8 - bit) + pa[i] // bits.two(bit)
+                nextB = beforeB * bits.two(8 - bit) + pb[i] // bits.two(bit)
+                modular.raisedBit(beforeA, pa[i], bit)
+                modular.raisedBit(beforeB, pb[i], bit)
+            assert 8 - (bit + 1) == 7 - bit
+            assert nextA == 2 * curA + (pa[i] >> bit) % 2
+            assert nextB == 2 * curB + (pb[i] >> bit) % 2
+            assert curA >= 0 and curB >= 0
+            assert da == curA and db == curB
+            ai = (pa[i] >> bit) % 2
+            bi = (pb[i] >> bit) % 2
+            if t is None:
+                proof:
+                    assert both(c, curA, ck, curB, dk) == Nowhere
+                    bothTwice(c, curA, ck, curB, dk)
+                    assert sumOf(c, both(c, curA, ck, curB, dk), both(c, curA, ck, curB, dk))
+                        == Nowhere
+                    assert both(c, 2 * curA, ck, 2 * curB, dk) == Nowhere
+                if ai == 0 and bi == 0:
+                    proof:
+                        assert nextA == 2 * curA and nextB == 2 * curB
+                        assert both(c, nextA, ck, nextB, dk) == Nowhere
+                elif ai == 1 and bi == 0:
+                    t = Some(Triple(x.clone(), y.clone(), one.clone()))
+                    proof:
+                        bothFirst(c, 2 * curA, ck, 2 * curB, dk)
+                        assert sumOf(c, both(c, 2 * curA, ck, 2 * curB, dk), ck)
+                            == both(c, 2 * curA + 1, ck, 2 * curB, dk)
+                        assert sumOf(c, Nowhere, ck) == ck
+                        assert nextA == 2 * curA + 1 and nextB == 2 * curB
+                        assert both(c, nextA, ck, nextB, dk) == ck
+                        samePointAtOne(x, y, c)
+                        assert fits(t.value.x, c) and fits(t.value.y, c) and fits(t.value.z, c)
+                        assert t.value.x.value() == X0 and t.value.y.value() == Y0
+                        assert t.value.z.value() == 1
+                        assert samePoint(P, ck, X0, Y0, 1)
+                        assert samePoint(
+                            P,
+                            both(c, nextA, ck, nextB, dk),
+                            t.value.x.value(),
+                            t.value.y.value(),
+                            t.value.z.value()
+                        )
+                elif ai == 0 and bi == 1:
+                    t = Some(Triple(u.clone(), v.clone(), one.clone()))
+                    proof:
+                        bothSecond(c, 2 * curA, ck, 2 * curB, dk)
+                        assert sumOf(c, both(c, 2 * curA, ck, 2 * curB, dk), dk)
+                            == both(c, 2 * curA, ck, 2 * curB + 1, dk)
+                        assert sumOf(c, Nowhere, dk) == dk
+                        assert nextA == 2 * curA and nextB == 2 * curB + 1
+                        assert both(c, nextA, ck, nextB, dk) == dk
+                        samePointAtOne(u, v, c)
+                        assert fits(t.value.x, c) and fits(t.value.y, c) and fits(t.value.z, c)
+                        assert t.value.x.value() == U0 and t.value.y.value() == V0
+                        assert t.value.z.value() == 1
+                        assert samePoint(P, dk, U0, V0, 1)
+                        assert samePoint(
+                            P,
+                            both(c, nextA, ck, nextB, dk),
+                            t.value.x.value(),
+                            t.value.y.value(),
+                            t.value.z.value()
+                        )
+                else:
+                    match pair:
+                        case None:
+                            proof:
+                                assert place[E](pair) == Nowhere
+                                assert sumOf(c, ck, dk) == Nowhere
+                                bothEach(c, 2 * curA, ck, 2 * curB, dk)
+                                assert sumOf(
+                                    c, both(c, 2 * curA, ck, 2 * curB, dk), sumOf(c, ck, dk)
+                                )
+                                    == both(c, 2 * curA + 1, ck, 2 * curB + 1, dk)
+                                nowhereAfter(c, both(c, 2 * curA, ck, 2 * curB, dk))
+                                assert nextA == 2 * curA + 1 and nextB == 2 * curB + 1
+                                assert both(c, nextA, ck, nextB, dk) == Nowhere
+                        case Some(spot):
+                            t = Some(Triple(spot.x.clone(), spot.y.clone(), one.clone()))
+                            proof:
+                                assert place[E](pair) == At(spot.x.value(), spot.y.value())
+                                assert sumOf(c, ck, dk) == At(spot.x.value(), spot.y.value())
+                                bothEach(c, 2 * curA, ck, 2 * curB, dk)
+                                assert sumOf(
+                                    c, both(c, 2 * curA, ck, 2 * curB, dk), sumOf(c, ck, dk)
+                                )
+                                    == both(c, 2 * curA + 1, ck, 2 * curB + 1, dk)
+                                assert sumOf(c, Nowhere, At(spot.x.value(), spot.y.value()))
+                                    == At(spot.x.value(), spot.y.value())
+                                assert nextA == 2 * curA + 1 and nextB == 2 * curB + 1
+                                assert both(c, nextA, ck, nextB, dk)
+                                    == At(spot.x.value(), spot.y.value())
+                                samePointAtOne(spot.x, spot.y, c)
+                                assert fits(t.value.x, c) and fits(t.value.y, c)
+                                assert fits(t.value.z, c)
+                                assert t.value.x.value() == spot.x.value()
+                                assert t.value.y.value() == spot.y.value()
+                                assert t.value.z.value() == 1
+                                assert samePoint(
+                                    P,
+                                    At(spot.x.value(), spot.y.value()),
+                                    spot.x.value(),
+                                    spot.y.value(),
+                                    1
+                                )
+                                assert samePoint(
+                                    P,
+                                    both(c, nextA, ck, nextB, dk),
+                                    t.value.x.value(),
+                                    t.value.y.value(),
+                                    t.value.z.value()
+                                )
+            else:
+                s0 = t.value.clone()
+                proof:
+                    assert t is Some
+                    assert fits(s0.x, c) and fits(s0.y, c) and fits(s0.z, c)
+                    assert not unit(s0.z.value(), P)
+                        or samePoint(
+                            P, both(c, curA, ck, curB, dk), s0.x.value(), s0.y.value(), s0.z.value()
+                        )
+                doubled = twicePoint(s0, both(c, curA, ck, curB, dk), c)
+                proof:
+                    bothTwice(c, curA, ck, curB, dk)
+                    assert not unit(doubled.z.value(), P)
+                        or samePoint(
+                            P,
+                            both(c, 2 * curA, ck, 2 * curB, dk),
+                            doubled.x.value(),
+                            doubled.y.value(),
+                            doubled.z.value()
+                        )
+                if ai == 0 and bi == 0:
+                    t = Some(doubled)
+                    proof:
+                        assert nextA == 2 * curA and nextB == 2 * curB
+                        assert fits(t.value.x, c) and fits(t.value.y, c)
+                        assert fits(t.value.z, c)
+                        assert not unit(t.value.z.value(), P)
+                            or samePoint(
+                                P,
+                                both(c, nextA, ck, nextB, dk),
+                                t.value.x.value(),
+                                t.value.y.value(),
+                                t.value.z.value()
+                            )
+                elif ai == 1 and bi == 0:
+                    addedP = plusPoint(doubled, x, y, both(c, 2 * curA, ck, 2 * curB, dk), c)
+                    t = Some(addedP)
+                    proof:
+                        bothFirst(c, 2 * curA, ck, 2 * curB, dk)
+                        assert sumOf(c, both(c, 2 * curA, ck, 2 * curB, dk), ck)
+                            == both(c, 2 * curA + 1, ck, 2 * curB, dk)
+                        assert nextA == 2 * curA + 1 and nextB == 2 * curB
+                        assert fits(t.value.x, c) and fits(t.value.y, c)
+                        assert fits(t.value.z, c)
+                        assert not unit(t.value.z.value(), P)
+                            or samePoint(
+                                P,
+                                both(c, nextA, ck, nextB, dk),
+                                t.value.x.value(),
+                                t.value.y.value(),
+                                t.value.z.value()
+                            )
+                elif ai == 0 and bi == 1:
+                    addedQ = plusPoint(doubled, u, v, both(c, 2 * curA, ck, 2 * curB, dk), c)
+                    t = Some(addedQ)
+                    proof:
+                        bothSecond(c, 2 * curA, ck, 2 * curB, dk)
+                        assert sumOf(c, both(c, 2 * curA, ck, 2 * curB, dk), dk)
+                            == both(c, 2 * curA, ck, 2 * curB + 1, dk)
+                        assert nextA == 2 * curA and nextB == 2 * curB + 1
+                        assert fits(t.value.x, c) and fits(t.value.y, c)
+                        assert fits(t.value.z, c)
+                        assert not unit(t.value.z.value(), P)
+                            or samePoint(
+                                P,
+                                both(c, nextA, ck, nextB, dk),
+                                t.value.x.value(),
+                                t.value.y.value(),
+                                t.value.z.value()
+                            )
+                else:
+                    match pair:
+                        case None:
+                            t = Some(doubled)
+                            proof:
+                                assert place[E](pair) == Nowhere
+                                assert sumOf(c, ck, dk) == Nowhere
+                                bothEach(c, 2 * curA, ck, 2 * curB, dk)
+                                assert sumOf(
+                                    c, both(c, 2 * curA, ck, 2 * curB, dk), sumOf(c, ck, dk)
+                                )
+                                    == both(c, 2 * curA + 1, ck, 2 * curB + 1, dk)
+                                nowhereAfter(c, both(c, 2 * curA, ck, 2 * curB, dk))
+                                assert nextA == 2 * curA + 1 and nextB == 2 * curB + 1
+                                assert both(c, nextA, ck, nextB, dk)
+                                    == both(c, 2 * curA, ck, 2 * curB, dk)
+                                assert fits(t.value.x, c) and fits(t.value.y, c)
+                                assert fits(t.value.z, c)
+                                assert not unit(t.value.z.value(), P)
+                                    or samePoint(
+                                        P,
+                                        both(c, nextA, ck, nextB, dk),
+                                        t.value.x.value(),
+                                        t.value.y.value(),
+                                        t.value.z.value()
+                                    )
+                        case Some(spot):
+                            addedS = plusPoint(
+                                doubled, spot.x, spot.y, both(c, 2 * curA, ck, 2 * curB, dk), c
+                            )
+                            t = Some(addedS)
+                            proof:
+                                assert place[E](pair) == At(spot.x.value(), spot.y.value())
+                                assert sumOf(c, ck, dk) == At(spot.x.value(), spot.y.value())
+                                bothEach(c, 2 * curA, ck, 2 * curB, dk)
+                                assert sumOf(
+                                    c, both(c, 2 * curA, ck, 2 * curB, dk), sumOf(c, ck, dk)
+                                )
+                                    == both(c, 2 * curA + 1, ck, 2 * curB + 1, dk)
+                                assert nextA == 2 * curA + 1 and nextB == 2 * curB + 1
+                                assert sumOf(
+                                    c,
+                                    both(c, 2 * curA, ck, 2 * curB, dk),
+                                    At(spot.x.value(), spot.y.value())
+                                )
+                                    == both(c, nextA, ck, nextB, dk)
+                                assert fits(t.value.x, c) and fits(t.value.y, c)
+                                assert fits(t.value.z, c)
+                                assert not unit(t.value.z.value(), P)
+                                    or samePoint(
+                                        P,
+                                        both(c, nextA, ck, nextB, dk),
+                                        t.value.x.value(),
+                                        t.value.y.value(),
+                                        t.value.z.value()
+                                    )
+            proof:
+                da = nextA
+                db = nextB
+        proof:
+            modular.raisedEnd(beforeA, pa[i], bit)
+            modular.raisedEnd(beforeB, pb[i], bit)
+        assert beforeA * bits.two(8 - bit) + pa[i] // bits.two(bit) == 256 * beforeA + pa[i]
+        assert beforeB * bits.two(8 - bit) + pb[i] // bits.two(bit) == 256 * beforeB + pb[i]
+        assert binary.big(pa, 0, i + 1) == 256 * beforeA + pa[i]
+        assert binary.big(pb, 0, i + 1) == 256 * beforeB + pb[i]
+    proof:
+        assert da == binary.big(pa, 0, n) and db == binary.big(pb, 0, n)
+        assert binary.big(pa, 0, n) == modular.number(pa)
+        assert binary.big(pb, 0, n) == modular.number(pb)
+        assert da == modular.number(a) and db == modular.number(b)
+    if t is None:
+        return None
+    proof:
+        assert t is Some
+        assert fits(t.value.x, c) and fits(t.value.y, c) and fits(t.value.z, c)
+        assert not unit(t.value.z.value(), P)
+            or samePoint(
+                P, both(c, da, ck, db, dk), t.value.x.value(), t.value.y.value(), t.value.z.value()
+            )
+        assert both(c, da, ck, db, dk)
+            == sumOf(
+                c,
+                times(c, modular.number(a), At(x.value(), y.value())),
+                times(c, modular.number(b), At(u.value(), v.value()))
+            )
+    s = t.value.clone()
+    z = s.z.clone()
+    inv = z.inverse()
+    prod = z.times(inv)
+    one2 = x.unit()
+    diff = prod.minus(one2)
+    check = diff.isZero()
+    if check:
+        proof:
+            sameMod(x, inv, c)
+            sameMod(x, prod, c)
+            sameMod(x, one2, c)
+            sameMod(x, diff, c)
+            assert one2.value() == 1
+            assert one2.modulus() == P
+            assert inv.modulus() == P
+            assert inv.value() == modular.inverse(z.value(), P)
+            assert prod.modulus() == P
+            assert prod.value() == z.value() * inv.value() % P
+            assert diff.modulus() == P
+            assert diff.value() == (prod.value() - 1) % P
+            assert check == (diff.value() == 0)
+            assert diff.value() == 0
+            modular.smallRest(0, P)
+            restOfDiff(prod.value(), 1, P)
+            modular.smallRest(prod.value(), P)
+            assert prod.value() == 1
+            assert z.value() * inv.value() % P == 1
+            modular.inverseNonzero(z.value(), inv.value(), P)
+            assert unit(z.value(), P)
+            assert samePoint(P, both(c, da, ck, db, dk), s.x.value(), s.y.value(), z.value())
+        i2 = inv.squared()
+        xo = s.x.times(i2)
+        i3 = i2.times(inv)
+        yo = s.y.times(i3)
+        proof:
+            sameMod(x, i2, c)
+            sameMod(x, xo, c)
+            sameMod(x, i3, c)
+            sameMod(x, yo, c)
+            assert i2.modulus() == P
+            assert i2.value() == inv.value() * inv.value() % P
+            assert xo.modulus() == P
+            assert xo.value() == s.x.value() * i2.value() % P
+            mulRightRest(s.x.value(), inv.value() * inv.value(), P)
+            assert xo.value() == s.x.value() * (inv.value() * inv.value()) % P
+            assert i3.modulus() == P
+            assert i3.value() == i2.value() * inv.value() % P
+            mulLeftRest(inv.value() * inv.value(), inv.value(), P)
+            assert i3.value() == inv.value() * inv.value() * inv.value() % P
+            assert yo.modulus() == P
+            assert yo.value() == s.y.value() * i3.value() % P
+            mulRightRest(s.y.value(), inv.value() * inv.value() * inv.value(), P)
+            assert yo.value() == s.y.value() * (inv.value() * inv.value() * inv.value()) % P
+            assert 0 <= xo.value() < P and 0 <= yo.value() < P
+            assert fits(xo, c) and fits(yo, c)
+            finishPoint(
+                P,
+                c,
+                both(c, da, ck, db, dk),
+                s.x.value(),
+                s.y.value(),
+                z.value(),
+                inv.value(),
+                xo.value(),
+                yo.value()
+            )
+            assert both(c, da, ck, db, dk) == At(xo.value(), yo.value())
+            assert both(c, da, ck, db, dk)
+                == sumOf(
+                    c,
+                    times(c, modular.number(a), At(x.value(), y.value())),
+                    times(c, modular.number(b), At(u.value(), v.value()))
+                )
+            assert within[E](Some(Spot(xo, yo)), c)
+            assert place[E](Some(Spot(xo, yo))) == At(xo.value(), yo.value())
+            assert place[E](Some(Spot(xo, yo)))
+                == sumOf(
+                    c,
+                    times(c, modular.number(a), At(x.value(), y.value())),
+                    times(c, modular.number(b), At(u.value(), v.value()))
+                )
+        return Some(Spot(xo, yo))
+    return None
+
+proof onCurveAt[E: Number](x: E, y: E, proof c: Curve):
+    require fits(x, c) and fits(y, c) and isOn(c, x.value(), y.value())
+    ensure onCurve(c, At(x.value(), y.value()))
+    assert 0 <= x.value() and x.value() < c.p
+    assert 0 <= y.value() and y.value() < c.p
+    assert isOn(c, x.value(), y.value())
+
+fn padded(b: Bytes, n: int) -> Bytes:
+    require len(b) <= n and n <= 66
+    ensure len(result) == n and modular.number(result) == modular.number(b)
+    z = zeroBytes(n - len(b))
+    proof:
+        numberZerosFront(z, b)
+    mut out = z.clone()
+    out.append(b)
+    proof:
+        assert out == z + b
+    return out
+
+fn zeroBytes(n: int) -> Bytes:
+    require n >= 0
+    ensure len(result) == n and all(b == 0 for b in result)
+    mut out: Bytes = []
+    for i in range(n):
+        invariant 0 <= i <= n and len(out) == i and all(b == 0 for b in out)
+        out.push(0)
+    return out
+
+proof numberZerosFront(z: Bytes, s: Bytes):
+    require all(b == 0 for b in z)
+    ensure modular.number(z + s) == modular.number(s)
+    decreases len(z)
+    if len(z) == 0:
+        assert z + s == s
+    else:
+        assert z[0] == 0
+        head: Bytes = [0]
+        assert z == head + z[1:]
+        slices.appendAssoc(head, z[1:], s)
+        assert z + s == head + (z[1:] + s)
+        numberZerosFront(z[1:], s)
+        numberZeroFront(z[1:] + s)
+
+proof numberZeroFront(s: Bytes):
+    ensure modular.number([0] + s) == modular.number(s)
+    bigZeroFront(s, len(s))
+    assert len([0] + s) == len(s) + 1
+    assert modular.number([0] + s) == binary.big([0] + s, 0, len(s) + 1)
+    assert modular.number(s) == binary.big(s, 0, len(s))
+
+proof bigZeroFront(s: Bytes, n: int):
+    require 0 <= n and n <= len(s)
+    ensure binary.big([0] + s, 0, n + 1) == binary.big(s, 0, n)
+    decreases n
+    if n <= 0:
+        assert binary.big([0] + s, 0, 1) == 0
+    else:
+        bigZeroFront(s, n - 1)
+        assert binary.big([0] + s, 0, n + 1) == 256 * binary.big([0] + s, 0, n) + ([0] + s)[n]
+        assert ([0] + s)[n] == s[n - 1]
+        assert binary.big(s, 0, n) == 256 * binary.big(s, 0, n - 1) + s[n - 1]
+
+proof samePointAtOne[E: Number](px: E, py: E, proof c: Curve):
+    require fits(px, c) and fits(py, c)
+    ensure samePoint(c.p, At(px.value(), py.value()), px.value(), py.value(), 1)
+    X = px.value()
+    Y = py.value()
+    P = c.p
+    assert P > 1 and 0 <= X < P and 0 <= Y < P
+    modular.smallRest(0, P)
+    assert (X * (1 * 1) - X) % P == 0
+    assert (Y * (1 * 1 * 1) - Y) % P == 0
+    samePointAt(P, X, Y, X, Y, 1)
