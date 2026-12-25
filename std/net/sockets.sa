@@ -116,7 +116,8 @@ struct Conn:
         return errors.given(n)
 
     impl arrived(self, mut into: Bytes) -> bool:
-        open = self.gathered(mut into)
+        more = self.gathered(mut into)
+        open = more is Ok and more.value
         proof:
             data = into[len(old(into)):]
             assert into == old(into) + data
@@ -124,24 +125,28 @@ struct Conn:
                 assert into != old(into)
                 acts += [outside.Came(self.to, data)]
             if not open:
-                acts += [outside.Ended(self.to)]
+                if more is Err:
+                    acts += [outside.Failed(self.to)]
+                else:
+                    acts += [outside.Ended(self.to)]
             assert len(data) == 0 or acts[0] is outside.Came
         return open
 
-    # What arrived does, for those who say themselves what this means.
-    fn gathered(self, mut into: Bytes) -> bool:
+    # What arrived does, for those who say themselves what this means. The result is
+    # whether more can come.
+    fn gathered(self, mut into: Bytes) -> Result[bool, errors.Problem]:
         ensure into[:len(old(into))] == old(into)
         for i in range(16):
             invariant into[:len(old(into))] == old(into)
             if not syscall.ready(self.id, 0, 0):
-                return true
+                return Ok(true)
             match self.obtain(mut into, syscall.most, -1):
                 case Ok(n):
                     if n == 0:
-                        return false
-                case Err(_):
-                    return false
-        return true
+                        return Ok(false)
+                case Err(why):
+                    return Err(why)
+        return Ok(true)
 
     impl receive(self) -> Option[Bytes]:
         mut data: Bytes = []

@@ -62,6 +62,8 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 		{"a program that adds an act", asks, strings.Replace(good, "            return false", "            proof:\n                acts += [outside.Began]\n            return false", 1), "extern"},
 		{"a program that sets the acts", quiet, "use std.net\nuse std.outside\n\nimpl ask(place: Bytes) -> int:\n    c = net.dial(place)\n    proof:\n        acts = [outside.Began]\n    return 1\n", "acts"},
 		{"a parameter that hides them", "use std.net\n\nfn ask(acts: Bytes) -> int:\n    ensure acts == \"\" or acts != \"\"\n", "impl ask(acts: Bytes) -> int:\n    return 1 if net.dial(acts) is Ok else 0\n", "acts"},
+		{"a parameter of proofs that hides them", quiet, "use std.net\n\nimpl ask(place: Bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: Bytes, proof acts: int) -> int:\n    ensure result >= 0\n    return 1 if net.dial(place) is Ok else 0\n", "acts"},
+		{"a value that acts when it is given up", "use std.database.sql\nuse std.database.sql.driver\nuse std.outside\n\nfn ask[C: driver.Conn](s: sql.Session[C]) -> int:\n    require s.open\n    ensure acts == []\n", "use std.database.sql\nuse std.database.sql.driver\n\nimpl ask[C: driver.Conn](s: sql.Session[C]) -> int:\n    return 0\n", "acts"},
 		{"a require", "use std.outside\n\nfn ask() -> int:\n    require acts == []\n    ensure result == 1\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"no use line", "fn ask() -> int:\n    ensure acts == []\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"code that reads them", quiet, "use std.outside\n\nimpl ask(place: Bytes) -> int:\n    return len(acts)\n", "ghost"},
@@ -83,7 +85,7 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 // Every way from a promised function of the standard library to a call of the
 // system for connections goes through one that adds to acts.
 func TestStdTellsOfConnections(t *testing.T) {
-	calls := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop"}
+	calls := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve"}
 	for _, m := range std.Modules() {
 		if m == "std.syscall" || strings.HasPrefix(m, "std.internal.tasks") {
 			continue
