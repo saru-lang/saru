@@ -60,9 +60,9 @@ The ratio is to the fastest rival for each program, so a mean of 1 is more than 
 
 A program is a directory in [programs](programs) with one directory for each language: `saru`, `c`, `cpp`, `rust` and `go`. The last four have a `main` file, and what several programs of a language need is in [programs/shared](programs/shared). A program without `saru` is also an example, and its Saru version is in [examples](../examples). Each has a line in [programs.go](programs.go). It reads a file or takes a number, and prints a result that is wrong if any part of the work was left out.
 
-## The shop as a service, against C++ and Rust
+## The shop as a server, against C++ and Rust
 
-`go run ./bench/serve` compares the shop as an HTTP service with C++ and Rust servers of the same design: one thread, and a log that is synced once for all requests that came in together. It counts the processor time for each request. These results are from an Apple M4 that was also doing other work, where they change by a tenth from run to run.
+`go run ./bench/serve` compares the shop as an HTTP server with C++ and Rust servers of the same design: one thread, and a log that is synced once for all requests that came in together. It counts the processor time for each request. These results are from an Apple M4 that was also doing other work, where they change by a tenth from run to run.
 
 | Requests | Saru | C++ | Rust | Speed against the faster | Saru | C++ | Rust |
 | --- | --- | --- | --- | --- | --- | --- | --- |

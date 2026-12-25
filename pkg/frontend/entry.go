@@ -51,7 +51,7 @@ func (m *module) entry() {
 	default:
 		m.uses[entryUse] = token{text: entryPath, pos: f.Pos}
 	}
-	p := &parser{toks: lex(EntryFile, "fn BEGIN(take args: List[Bytes], env: List[Bytes]) -> int:\n"+end), src: m}
+	p := &parser{toks: lex(EntryFile, "fn BEGIN(take args: List[Bytes]) -> int:\n"+end), src: m}
 	names := strings.NewReplacer("BEGIN", begin, "ENTRY", entryUse)
 	for i := range p.toks {
 		p.toks[i].pos, p.toks[i].text = f.Pos, names.Replace(p.toks[i].text)

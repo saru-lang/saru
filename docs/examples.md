@@ -1,6 +1,6 @@
 # Examples
 
-`tasks` and `fetch` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
+`tasks`, `fetch` and `shop` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
 
 | Example | What is proved |
 | --- | --- |
@@ -11,7 +11,7 @@
 | [words](../examples/words) | Word counts on the hash table |
 | [rooms](../examples/rooms) | Room bookings read from text; accepted bookings never overlap |
 | [rle](../examples/rle) | Run-length coding; decoding an encoding gives back the input |
-| [shop](../examples/shop) | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
+| [shop](../examples/shop) | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. It is served over HTTP, and its state after a restart is that of the requests in its log |
 | [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; what it writes has every task that it read |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
@@ -33,8 +33,8 @@ curl -X POST localhost:8080/tea
 curl -X POST localhost:8080/close
 ```
 
-`shop` is also a service, which runs until it is stopped:
+`shop` runs until it is stopped, and goes on with the same log when it starts again:
 
 ```sh
-bin/saru run examples/shop online 8080 shop.log
+bin/saru run examples/shop 8080 shop.log
 ```

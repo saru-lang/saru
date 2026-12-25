@@ -165,13 +165,13 @@ func TestHTTPS(t *testing.T) {
 	stranger := issue(t, p256, nil, authority)
 
 	trust(t, ca)
-	fetch := tool(t, "testdata/fetch")
+	fetch := tool(t, "../../examples/fetch")
 
 	body := make([]byte, 300000)
 	rand.Read(body)
 	whole := append([]byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(body))), body...)
 	endless := append([]byte("HTTP/1.1 200 OK\r\n\r\n"), body...)
-	const refused, cut = "this host cannot show that it is the right one\n", "the answer is not whole\n"
+	const refused, cut, broken = "the certificate is not good\n", "it ended too early\n", "what came is broken\n"
 	same := func(c net.Conn) net.Conn { return c }
 	flip := func(at int) func(net.Conn) net.Conn {
 		return func(c net.Conn) net.Conn { return &spoiler{c, at} }
@@ -197,8 +197,8 @@ func TestHTTPS(t *testing.T) {
 		"other name":        {issue(t, p256, &ca, func(c *x509.Certificate) { c.DNSNames = []string{"example.com"} }), whole, same, false, refused},
 		"nobody signed":     {issue(t, p256, nil, plain), whole, same, false, refused},
 		"stranger signed":   {issue(t, p256, &stranger, plain), whole, same, false, refused},
-		"changed greeting":  {good, whole, flip(300), false, "cannot connect\n"},
-		"changed data":      {good, whole, flip(150000), false, cut},
+		"changed greeting":  {good, whole, flip(300), false, broken},
+		"changed data":      {good, whole, flip(150000), false, broken},
 	} {
 		t.Run(name, func(t *testing.T) {
 			port := serve(t, c.cert, c.page, c.spoil, c.quiet)

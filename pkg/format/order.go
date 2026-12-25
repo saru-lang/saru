@@ -207,7 +207,7 @@ func (s *sorter) sort(ds []*declaration) {
 	s.out = append(uses, pick("const")...)
 	types := pick("type", "struct", "interface")
 	for _, d := range ds {
-		if d.is("fn", "law", "proof", "type", "struct", "interface", "program", "service") {
+		if d.is("fn", "law", "proof", "type", "struct", "interface") {
 			s.named[d.name] = d
 		}
 	}
@@ -220,10 +220,6 @@ func (s *sorter) sort(ds []*declaration) {
 			s.named[n] = d
 		}
 	}
-	last := pick("program", "service")
-	for _, d := range last {
-		s.named[d.name+"After"] = d // the state after some events
-	}
 	fns := pick("fn")
 	for _, d := range fns {
 		s.helps[d] = d.private
@@ -232,7 +228,6 @@ func (s *sorter) sort(ds []*declaration) {
 	start := len(s.out)
 	s.place(types)
 	s.place(slices.DeleteFunc(slices.Clone(fns), func(d *declaration) bool { return d.private }))
-	s.place(last)
 	at := map[*declaration]int{}
 	for i, d := range s.out {
 		at[d] = i
@@ -254,14 +249,7 @@ func (s *sorter) sort(ds []*declaration) {
 	s.place(types)
 	s.place(slices.DeleteFunc(slices.Clone(fns), func(d *declaration) bool { return d.private }))
 	s.place(slices.DeleteFunc(laws, func(l *declaration) bool { return s.host[l] != nil }))
-	// What only a program or its laws use stands below that program, and what
-	// nothing uses above all of them.
-	end := len(s.out)
-	s.place(last)
-	tail := slices.Clone(s.out[end:])
-	s.out = s.out[:end]
 	s.place(fns)
-	s.out = append(s.out, tail...)
 }
 
 // code sorts a file that is not spec.sa, whose order it follows.

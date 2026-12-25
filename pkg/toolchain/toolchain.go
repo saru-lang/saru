@@ -182,7 +182,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
-		if len(prog.Services) == 0 {
+		if prog.Main == nil {
 			r.Unmade = frontend.Unmade(root, std.Module)
 		}
 	}
@@ -281,11 +281,6 @@ func open(prog *core.Program) []*core.Diagnostic {
 			out = append(out, d)
 		}
 	}
-	for _, s := range prog.Services {
-		if s.Run == nil {
-			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "no type implements the " + s.Word + " " + s.Name})
-		}
-	}
 	return out
 }
 
@@ -338,7 +333,7 @@ func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.M
 	return elf.Executable(m.Code, machine), m.Marks, nil
 }
 
-// proved gives a function of a package, or the one that runs a service, and nil
+// proved gives a function of a package, or where it begins if it is a program, and nil
 // unless every obligation of the package is proved.
 func proved(dir, fn string) (*Result, *core.Fn, error) {
 	r, err := CheckWith(dir, Options{Entry: fn})
@@ -346,10 +341,8 @@ func proved(dir, fn string) (*Result, *core.Fn, error) {
 		return r, nil, err
 	}
 	f := r.program.Fn(fn)
-	for _, s := range r.program.Services {
-		if s.Name == fn {
-			f = s.Run
-		}
+	if r.program.Main != nil && fn == frontend.EntryName {
+		f = r.program.Main
 	}
 	if f == nil || f.Proof {
 		return nil, nil, fmt.Errorf("there is no fn named %s", fn)

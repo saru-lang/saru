@@ -202,9 +202,6 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	for _, m := range order {
 		c.checkAll(m)
 	}
-	for _, m := range order {
-		c.services(m)
-	}
 	c.work()
 	if called != "" {
 		f := c.fns[first.full(called)]
@@ -241,7 +238,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.steadies()
 	borrows(c.prog, c.calls)
 	if root.Program() {
-		c.prog.Services = append(c.prog.Services, core.Service{Word: "program", Name: EntryName, Run: c.prog.Fn(begin)})
+		c.prog.Main = c.prog.Fn(begin)
 	}
 	return c.prog, "", nil
 }
@@ -268,9 +265,6 @@ func (m *module) parse(files map[string]string) {
 		p.file()
 	}
 	m.join()
-	for _, s := range m.services {
-		m.serve(s)
-	}
 }
 
 // declareAll records what a module declares under its full name.

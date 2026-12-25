@@ -19,7 +19,7 @@ A failed claim is settled in the code or the proof. When the promise itself is w
 | A type needs methods, an invariant or another way of storing it, code is for any type, values of different types stand in one list, or a function takes a function, as sorting by a key does | [types](references/types.md) |
 | Code uses floats, unsigned numbers or bits, or makes one call for many numbers on all processors | [numbers](references/numbers.md) |
 | Something runs beside the rest, waits without holding it up, splits its work among the processors, or sends messages to it | [tasks](references/tasks.md) |
-| The result is a command, a program that uses files or the network, a service, or a package for others | [programs](references/programs.md) |
+| The result is a command, a program that uses files or the network, a server, or a package for others | [programs](references/programs.md) |
 
 What a module of the library offers is in its `spec.sa`, in `std/` of the repository of Saru, and `std/README.md` there lists the modules.
 
@@ -47,12 +47,11 @@ Every file has one order and one layout, so that a reader finds a declaration wi
 | 2. `const` | 2. `const` |
 | 3. `type` and `interface` | 3. `struct` and `type`: fields, invariants, public methods, then the methods only the module knows |
 | 4. each public `fn`, the most important first | 4. each `impl`, in the order of `spec.sa` |
-| 5. programs and services | |
 
 The rest stands with what it belongs to:
 
-- A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. This may be a type, which a law also mentions by a constructor, or a service, which it mentions by `NAMEAfter`. A `const` does not count, and a law that mentions nothing else of its file stands below the last function. Its `proof` stands below the code of that same declaration.
-- A helper, which is a `private fn` in `spec.sa` and a `fn` or a lemma elsewhere, stands below the first declaration that uses it, after the laws or proofs of that one. Several of them stand in the order in which they are mentioned, each with its own helpers below it. The first that uses a helper may be a law or a proof. What nothing in the file uses stands at the end, but above programs and services.
+- A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. This may be a type, which a law also mentions by a constructor. A `const` does not count, and a law that mentions nothing else of its file stands below the last function. Its `proof` stands below the code of that same declaration.
+- A helper, which is a `private fn` in `spec.sa` and a `fn` or a lemma elsewhere, stands below the first declaration that uses it, after the laws or proofs of that one. Several of them stand in the order in which they are mentioned, each with its own helpers below it. The first that uses a helper may be a law or a proof. What nothing in the file uses stands at the end.
 - A comment stands directly above what it explains, and moves with it. A comment with an empty line below it, as a heading has, moves with the next declaration. Those at the head of the file stay there.
 
 A line has up to 100 columns, not counting a comment at its end, and what fits on one line is on one line. A longer one is broken at its outermost operators, each of which begins a line, or inside its largest brackets:

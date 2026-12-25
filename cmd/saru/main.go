@@ -36,8 +36,8 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
           or ../name, or give it a newer version
 
 A directory with a file main.sa is a program, which begins at its fn main. For
-any other, run, build and perf take the name of a function or a service of its
-spec.sa after DIR.
+any other, run, build and perf take the name of a function of its spec.sa after
+DIR.
 
 --without leaves out optimizations, which are named with commas between them, or
 all of them. A program that is right only then shows a mistake of the compiler.

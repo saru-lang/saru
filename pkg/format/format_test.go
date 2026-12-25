@@ -181,8 +181,6 @@ func TestTablesOfNumbers(t *testing.T) {
 func TestOrderOfSpec(t *testing.T) {
 	src := `# What this is.
 
-service online = http.Server(start, look, act)
-
 law onlyTypes(p: Pair):
     ensure p == p
 
@@ -246,8 +244,6 @@ law aboutFirst(x: int):
 
 private fn unused(x: int) -> int:
     return x
-
-service online = http.Server(start, look, act)
 `)
 }
 
