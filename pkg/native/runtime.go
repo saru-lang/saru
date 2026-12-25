@@ -14,8 +14,10 @@ const (
 // the unused part of the current chunk, and the count of bytes in use.
 //
 // Blocks of up to 1 KB come in steps of 16 bytes, larger ones in powers of
-// two. A block beyond 1 MB has pages of its own. When a sequence grows beyond
-// 128 KB it gets far more addresses than it needs, which cost nothing until
+// two. A block beyond 1 MB has pages of its own, and the last few of those
+// that came back are kept for the next that asks for as much: new pages cost
+// more than most programs do with them. When a sequence grows beyond 128 KB it
+// gets far more addresses than it needs, which cost nothing until
 // they are written to, so that it hardly ever moves again. A process has room
 // for some 100,000 such sequences.
 const (
@@ -26,11 +28,12 @@ const (
 	heapLive  = classes + 2
 	HeapStack = classes + 3
 	heapSeed  = classes + 4 // and what the processor can do
-	heapWords = classes + 6
+	heapKept  = classes + 6 // address and size of the pages that are kept
+	heapWords = heapKept + 2*keptPages
 	// The rest is there in a program with parallel calls.
-	heapCrew  = classes + 6
-	heapBusy  = classes + 7
-	heapSpare = classes + 8
+	heapCrew  = heapWords
+	heapBusy  = heapWords + 1
+	heapSpare = heapWords + 2
 	heapLeft  = heapSpare + classes
 	// And these in a program with tasks.
 	HeapSelf = heapLeft + classes     // the worker
@@ -40,6 +43,9 @@ const (
 	chunkSize = 1 << 20
 	farSize   = 1 << 17
 	reserved  = 1 << 30
+
+	keptPages = 4
+	keptSize  = 1 << 24 // larger ones go back to the system at once
 
 	// stackSize is what a program may use of the 8 MB that macOS gives it.
 	stackSize = 7 << 20
@@ -254,11 +260,26 @@ func (c *Compiler) alloc() {
 	c.Label("alloc pages")
 	c.saveAll()
 	c.pages(1)
-	c.count(1, 1)
-	c.mmap("no memory")
+	c.Bl("new pages")
 	c.Mov(1, 0)
 	c.loadAll()
 	c.Mov(0, 1)
+	c.Ret()
+
+	// x1 bytes, which are whole pages.
+	c.Label("new pages")
+	c.count(1, 1)
+	for i := range keptPages {
+		next := c.Unique("other size")
+		c.Ldr(2, 28, heapKept+2*i+1)
+		c.Cmp(2, 1)
+		c.Bcond(Ne, next)
+		c.Ldr(0, 28, heapKept+2*i)
+		c.Str(Zero, 28, heapKept+2*i+1)
+		c.Ret()
+		c.Label(next)
+	}
+	c.mmap("no memory")
 	c.Ret()
 }
 
@@ -339,7 +360,24 @@ func (c *Compiler) free() {
 	c.saveAll()
 	c.pages(1)
 	c.count(1, -1)
+	if !c.Tidy { // where a use after this has to fail
+		c.Load(16, keptSize)
+		c.Cmp(1, 16)
+		c.Bcond(Hi, "give back")
+		// It comes first, and the one that was kept longest makes room.
+		for i := range keptPages {
+			c.Ldr(2, 28, heapKept+2*i)
+			c.Ldr(3, 28, heapKept+2*i+1)
+			c.Str(0, 28, heapKept+2*i)
+			c.Str(1, 28, heapKept+2*i+1)
+			c.Cbz(3, "kept")
+			c.Mov(0, 2)
+			c.Mov(1, 3)
+		}
+	}
+	c.Label("give back")
 	c.Syscall(SysMunmap)
+	c.Label("kept")
 	c.loadAll()
 	c.Ret()
 }
@@ -380,8 +418,7 @@ func (c *Compiler) grow() {
 	c.Mov(20, 5)
 	c.pages(1)
 	c.Mov(19, 1)
-	c.mmap("no memory")
-	c.count(19, 1)
+	c.Bl("new pages")
 	c.Label("grown")
 	// Move what is there, and give the old memory back.
 	c.Mov(19, 0)

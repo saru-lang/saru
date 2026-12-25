@@ -889,10 +889,7 @@ func matches(b bench, filters []string) bool {
 		return true
 	}
 	for _, f := range filters {
-		if f == "all" || f == b.module || strings.HasPrefix(b.module, f+"/") || strings.HasPrefix(b.module, f) && strings.HasSuffix(f, "/") {
-			return true
-		}
-		if strings.HasPrefix(f, "module:") && strings.HasPrefix(b.module, strings.TrimPrefix(f, "module:")) {
+		if f == b.module || strings.HasPrefix(b.module, f+"/") {
 			return true
 		}
 	}
