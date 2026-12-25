@@ -19,7 +19,9 @@ CURVES = {
 name, out = sys.argv[1], sys.argv[2]
 cv = CURVES[name]
 p, n = cv["p"], cv["limbs"]
+m = 4
 s = 16 * n  # the teeth are 2 ** (s * t) apart, and 4 * s bits are as many as a number has
+q = s // m  # how many columns each comb has
 val = "val%d" % n
 names = "abcdef"[:n]
 
@@ -36,21 +38,27 @@ def tooth(j):
     return sum(2 ** (s * t) for t in range(4) if j >> t & 1)
 
 G = (cv["x"], cv["y"])
-teeth = [G]
-for t in range(1, 4):
-    P = teeth[-1]
-    for _ in range(s):
+# S[k] is 2 ** (k * q) times the base point.
+S = [G]
+for _ in range(1, 4 * m):
+    P = S[-1]
+    for _ in range(q):
         P = add(P, P)
-    teeth.append(P)
-E = [G]  # entry 0 holds the base point as well
-for j in range(1, 16):
-    low = j & -j
-    E.append(teeth[low.bit_length() - 1] if j == low else add(E[j - low], E[low]))
+    S.append(P)
+E = [None] * (16 * m)
+for i in range(m):
+    E[16 * i] = G  # entry 0 of each comb is never counted
+    for j in range(1, 16):
+        if j & (j - 1) == 0:
+            E[16 * i + j] = S[i + 4 * (j.bit_length() - 1)]
+        else:
+            low = j & -j
+            E[16 * i + j] = add(E[16 * i + j - low], E[16 * i + low])
 
 R = 1 << (64 * n)
 def limbs(v):
-    m = v * R % p
-    return [(m >> (64 * k)) & (2**64 - 1) for k in range(n)]
+    mnt = v * R % p
+    return [(mnt >> (64 * k)) & (2**64 - 1) for k in range(n)]
 
 L = []
 for (x, y) in E:
@@ -61,66 +69,163 @@ curve = "curves.%s()" % name
 w = []
 w.append("use std.internal.curves")
 w.append("use std.internal.modular")
+w.append("use std.math.bits")
 w.append("")
-w.append("# Entry j of the table is tooth(j, %d) times the base point, and entry 0 the" % s)
-w.append("# base point. std/internal/curves/comb.py writes this file.")
+w.append("# Entry 16 * i + j is tooth(j, %d) * 2 ** (i * %d) times the base point," % (s, q))
+w.append("# and entry 16 * i the base point. std/internal/curves/comb.py writes this file.")
 w.append("")
 
 def number(j, o):
     return "%s(%s)" % (val, ", ".join("0x%x" % L[stride * j + o + k] for k in range(n)))
 
-for j in range(16):
-    x, y = E[j]
-    w.append("proof baseAt%d():" % j)
-    w.append("    ensure curves.isBase[Element](curves.Spot(Element(0x%x), Element(0x%x)), %s, curves.tooth(%d, %d))" % (x, y, curve, j, s))
+def mult(i, j):
+    return tooth(j) * (1 << (i * q))
+
+for idx in range(16 * m):
+    i, j = idx // 16, idx % 16
+    x, y = E[idx]
+    w.append("proof baseAt%d():" % idx)
+    w.append("    ensure curves.isBase[Element](curves.Spot(Element(0x%x), Element(0x%x)), %s, curves.tooth(%d, %d) * bits.two(%d * %d))" % (x, y, curve, j, s, i, q))
     w.append("    c = %s" % curve)
     w.append("    g = curves.At(c.x, c.y)")
     w.append("    curves.%sGrouped()" % name)
     w.append("    curves.%sBase()" % name)
-    w.append("    assert curves.tooth(%d, %d) == 0x%x" % (j, s, tooth(j)))
-    if j == 1:
-        w.append("    assert curves.times(c, 1, g) == g")
-    elif j > 1 and j & (j - 1) == 0:
+    if j == 0:
+        w.append("    assert curves.tooth(0, %d) == 0" % s)
+        w.append("    assert curves.tooth(0, %d) * bits.two(%d * %d) == 0" % (s, i, q))
+    elif j & (j - 1) == 0:
         t = j.bit_length() - 1
-        prev = teeth[t - 1]
-        w.append("    baseAt%d()" % (j >> 1))
-        w.append("    curves.timesTimes(c, 0x%x, 0x%x, g)" % (2 ** s, 2 ** (s * (t - 1))))
-        P = prev
-        for _ in range(s):
-            w.append("    modular.onlyInverse(2 * 0x%x, 0x%x, c.p)" % (P[1], pow(2 * P[1], -1, p)))
-            P = add(P, P)
-        w.append("    assert curves.times(c, 0x%x, curves.At(0x%x, 0x%x)) == curves.At(0x%x, 0x%x)" % (2 ** s, prev[0], prev[1], x, y))
-    elif j > 1:
-        low = j & -j
-        q, b = E[j - low], E[low]
-        w.append("    baseAt%d()" % (j - low))
-        w.append("    baseAt%d()" % low)
-        w.append("    curves.timesAdds(c, 0x%x, 0x%x, g)" % (tooth(j - low), tooth(low)))
-        if q[0] == b[0]:
-            w.append("    modular.onlyInverse(2 * 0x%x, 0x%x, c.p)" % (q[1], pow(2 * q[1], -1, p)))
+        k = i + 4 * t
+        w.append("    assert curves.tooth(%d, %d) == 0x%x" % (j, s, tooth(j)))
+        w.append("    assert bits.two(%d * %d) == 0x%x" % (i, q, 1 << (i * q)))
+        w.append("    assert curves.tooth(%d, %d) * bits.two(%d * %d) == 0x%x" % (j, s, i, q, 1 << (k * q)))
+        if k == 0:
+            w.append("    assert curves.times(c, 1, g) == g")
         else:
-            w.append("    modular.onlyInverse(0x%x - 0x%x, 0x%x, c.p)" % (b[0], q[0], pow(b[0] - q[0], -1, p)))
-        w.append("    assert curves.sumOf(c, curves.At(0x%x, 0x%x), curves.At(0x%x, 0x%x)) == curves.At(0x%x, 0x%x)" % (q[0], q[1], b[0], b[1], x, y))
+            prev_k = k - 1
+            prev_i, prev_t = prev_k % 4, prev_k // 4
+            prev_j = 1 << prev_t
+            prev_idx = 16 * prev_i + prev_j
+            prev = S[prev_k]
+            w.append("    baseAt%d()" % prev_idx)
+            w.append("    assert curves.tooth(%d, %d) * bits.two(%d * %d) == 0x%x" % (prev_j, s, prev_i, q, 1 << (prev_k * q)))
+            w.append("    assert 0x%x * 0x%x == 0x%x" % (1 << q, 1 << (prev_k * q), 1 << (k * q)))
+            w.append("    curves.timesTimes(c, 0x%x, 0x%x, g)" % (1 << q, 1 << (prev_k * q)))
+            P = prev
+            for _ in range(q):
+                w.append("    modular.onlyInverse(2 * 0x%x, 0x%x, c.p)" % (P[1], pow(2 * P[1], -1, p)))
+                P = add(P, P)
+            assert P == (x, y)
+            w.append("    assert curves.times(c, 0x%x, curves.At(0x%x, 0x%x)) == curves.At(0x%x, 0x%x)" % (1 << q, prev[0], prev[1], x, y))
+    else:
+        low = j & -j
+        rest = j - low
+        idx_rest, idx_low = 16 * i + rest, 16 * i + low
+        shift = 1 << (i * q)
+        m_rest, m_low, m_tot = tooth(rest) * shift, tooth(low) * shift, tooth(j) * shift
+        w.append("    assert curves.tooth(%d, %d) == 0x%x" % (j, s, tooth(j)))
+        w.append("    assert bits.two(%d * %d) == 0x%x" % (i, q, shift))
+        w.append("    assert curves.tooth(%d, %d) * bits.two(%d * %d) == 0x%x" % (j, s, i, q, m_tot))
+        w.append("    assert curves.tooth(%d, %d) * bits.two(%d * %d) == 0x%x" % (rest, s, i, q, m_rest))
+        w.append("    assert curves.tooth(%d, %d) * bits.two(%d * %d) == 0x%x" % (low, s, i, q, m_low))
+        w.append("    baseAt%d()" % idx_rest)
+        w.append("    baseAt%d()" % idx_low)
+        w.append("    curves.timesAdds(c, 0x%x, 0x%x, g)" % (m_rest, m_low))
+        w.append("    assert 0x%x + 0x%x == 0x%x" % (m_rest, m_low, m_tot))
+        qpt, bpt = E[idx_rest], E[idx_low]
+        if qpt[0] == bpt[0]:
+            w.append("    modular.onlyInverse(2 * 0x%x, 0x%x, c.p)" % (qpt[1], pow(2 * qpt[1], -1, p)))
+        else:
+            w.append("    modular.onlyInverse(0x%x - 0x%x, 0x%x, c.p)" % (bpt[0], qpt[0], pow(bpt[0] - qpt[0], -1, p)))
+        w.append("    assert curves.sumOf(c, curves.At(0x%x, 0x%x), curves.At(0x%x, 0x%x)) == curves.At(0x%x, 0x%x)" % (qpt[0], qpt[1], bpt[0], bpt[1], x, y))
     w.append("")
 
 def element(j, o):
     return "Element.fromLimbs(%s)" % ", ".join("0x%x" % L[stride * j + o + k] for k in range(n))
-for j in range(16):
-    x, y = E[j]
-    X, Y = number(j, 0), number(j, n)
-    w.append("fn entry%d() -> curves.Spot[Element]:" % j)
-    w.append("    ensure curves.isBase[Element](result, %s, curves.tooth(%d, %d))" % (curve, j, s))
+
+for idx in range(16 * m):
+    i, j = idx // 16, idx % 16
+    x, y = E[idx]
+    X, Y = number(idx, 0), number(idx, n)
+    w.append("fn entry%d() -> curves.Spot[Element]:" % idx)
+    w.append("    ensure result == curves.Spot(Element(0x%x), Element(0x%x))" % (x, y))
     w.append("    proof:")
-    w.append("        baseAt%d()" % j)
+    w.append("        baseAt%d()" % idx)
     w.append("        assert %s < prime and %s * backP %% prime == 0x%x" % (X, X, x))
     w.append("        assert %s < prime and %s * backP %% prime == 0x%x" % (Y, Y, y))
-    w.append("    return curves.Spot(%s, %s)" % (element(j, 0), element(j, n)))
+    w.append("    return curves.Spot(%s, %s)" % (element(idx, 0), element(idx, n)))
     w.append("")
+
+w.append("fn entryAt(idx: int) -> curves.Spot[Element]:")
+w.append("    require 0 <= idx and idx < %d" % (16 * m))
+w.append("    ensure curves.isBase[Element](result, %s, curves.tooth(idx %% 16, %d) * bits.two((idx // 16) * %d))" % (curve, s, q))
+
+def emit_dispatch(lo, hi, indent):
+    ind = " " * indent
+    if hi - lo == 1:
+        k = lo
+        x, y = E[k]
+        i, j = k // 16, k % 16
+        mul = mult(i, j)
+        w.append(ind + "proof:")
+        w.append(ind + "    assert idx == %d" % k)
+        w.append(ind + "    assert idx == 16 * %d + %d" % (i, j))
+        w.append(ind + "    bits.divided(idx, 16, %d, %d)" % (i, j))
+        w.append(ind + "    assert idx %% 16 == %d and idx // 16 == %d" % (j, i))
+        w.append(ind + "    assert curves.tooth(%d, %d) == 0x%x" % (j, s, tooth(j)))
+        w.append(ind + "    assert bits.two(%d * %d) == 0x%x" % (i, q, 1 << (i * q)))
+        w.append(ind + "    assert curves.tooth(idx %% 16, %d) * bits.two((idx // 16) * %d) == 0x%x" % (s, q, mul))
+        w.append(ind + "e = entry%d()" % k)
+        w.append(ind + "proof:")
+        w.append(ind + "    baseAt%d()" % k)
+        w.append(ind + "    assert e == curves.Spot(Element(0x%x), Element(0x%x))" % (x, y))
+        w.append(ind + "    assert curves.isBase[Element](e, %s, curves.tooth(idx %% 16, %d) * bits.two((idx // 16) * %d))" % (curve, s, q))
+        w.append(ind + "return e")
+        return
+    mid = (lo + hi) // 2
+    w.append(ind + "if idx < %d:" % mid)
+    emit_dispatch(lo, mid, indent + 4)
+    w.append(ind + "else:")
+    emit_dispatch(mid, hi, indent + 4)
+
+emit_dispatch(0, 16 * m, 4)
+w.append("")
+
 w.append("impl baseEntries() -> List[curves.Spot[Element]]:")
-for j in range(16):
-    w.append("    e%d = entry%d()" % (j, j))
-w.append("    t = [%s]" % ", ".join("e%d" % j for j in range(16)))
-for j in range(16):
-    w.append("    assert t[%d] == e%d and curves.isBase[Element](t[%d], %s, curves.tooth(%d, %d))" % (j, j, j, curve, j, s))
-w.append("    return t")
+w.append("    mut t: List[curves.Spot[Element]] = []")
+w.append("    proof:")
+w.append("        assert len(t) == 0")
+w.append("        assert all(curves.isBase[Element](t[k], %s, curves.tooth(k %% 16, %d) * bits.two((k // 16) * %d)) for k in range(0))" % (curve, s, q))
+w.append("    mut idx = 0")
+w.append("    while idx < %d:" % (16 * m))
+w.append("        invariant 0 <= idx and idx <= %d" % (16 * m))
+w.append("        invariant len(t) == idx")
+w.append("        invariant all(curves.isBase[Element](t[k], %s, curves.tooth(k %% 16, %d) * bits.two((k // 16) * %d)) for k in range(idx))" % (curve, s, q))
+w.append("        decreases %d - idx" % (16 * m))
+w.append("        e = entryAt(idx)")
+w.append("        t.push(e)")
+w.append("        proof:")
+w.append("            assert len(t) == idx + 1")
+w.append("            assert all(curves.isBase[Element](t[k], %s, curves.tooth(k %% 16, %d) * bits.two((k // 16) * %d)) for k in range(idx + 1)):" % (curve, s, q))
+w.append("                if k < idx:")
+w.append("                    pass")
+w.append("                else:")
+w.append("                    assert k == idx")
+w.append("                    assert curves.isBase[Element](t[idx], %s, curves.tooth(idx %% 16, %d) * bits.two((idx // 16) * %d))" % (curve, s, q))
+w.append("        idx = idx + 1")
+w.append("    out = t")
+w.append("    proof:")
+w.append("        assert out == t")
+w.append("        assert len(out) == %d" % (16 * m))
+w.append("        shown: List[curves.Spot[Element]] = out")
+w.append("        assert len(shown) == %d" % (16 * m))
+w.append("        bits.divided(%d, %d, %d, 0)" % (s, m, q))
+w.append("        assert %d // %d == %d" % (s, m, q))
+w.append("        assert all(all(curves.isBase[Element](shown[16 * i + j], %s, curves.tooth(j, %d) * bits.two(i * (%d // %d))) for j in range(16)) for i in range(%d)):" % (curve, s, s, m, m))
+w.append("            assert all(curves.isBase[Element](shown[16 * i + j], %s, curves.tooth(j, %d) * bits.two(i * (%d // %d))) for j in range(16)):" % (curve, s, s, m))
+w.append("                bits.divided(16 * i + j, 16, i, j)")
+w.append("                assert 0 <= 16 * i + j and 16 * i + j < %d" % (16 * m))
+w.append("                assert curves.isBase[Element](shown[16 * i + j], %s, curves.tooth((16 * i + j) %% 16, %d) * bits.two(((16 * i + j) // 16) * %d))" % (curve, s, q))
+w.append("                assert curves.tooth((16 * i + j) %% 16, %d) * bits.two(((16 * i + j) // 16) * %d) == curves.tooth(j, %d) * bits.two(i * (%d // %d))" % (s, q, s, s, m))
+w.append("    return out")
 open(out, "w").write("\n".join(w) + "\n")
