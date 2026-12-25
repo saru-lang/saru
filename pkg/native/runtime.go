@@ -387,11 +387,16 @@ func (c *Compiler) free() {
 func (c *Compiler) grow() {
 	c.Label("grow")
 	// Memory with no room yet has nothing to move or give back: when the room
-	// asked for is a heap block, alloc alone gives it.
+	// asked for is a heap block, alloc alone gives it. Fewer than 16 bytes
+	// become as many elements as 16 bytes hold, as below.
 	c.Cbnz(2, "grow all")
+	c.Cbz(3, "grow all")
 	c.Mul(16, 3, 4)
 	c.Cmpi(16, 16)
-	c.Bcond(Lo, "grow all")
+	c.Bcond(Hs, "grow some")
+	c.Load(3, 16)
+	c.Udiv(3, 3, 4)
+	c.Label("grow some")
 	c.Lsri(16, 16, farBits)
 	c.Cbnz(16, "grow all")
 	c.Subi(SP, SP, 16)
