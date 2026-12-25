@@ -251,6 +251,7 @@ impl sign(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
             return r
 
 fn sign256(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
+    require owner(P256, key.secret) == Some(key)
     require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
     ensure result is None or (len(result.value.r) == 32 and len(result.value.s) == 32)
     ensure result is None or verify(P256, key.public, digest, result.value.r, result.value.s)
@@ -371,22 +372,42 @@ fn sign256(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
     proof:
         modular.smallRest(modular.number(kBytes), c.n)
         assert ks.value() == modular.number(kBytes)
+    nb = order256()
+    proof:
+        g = curves.At(c.x, c.y)
+        assert modular.number(nb) == c.n and len(nb) == 32
+        assert bits.two(256) == 0x10000000000000000000000000000000000000000000000000000000000000000
+        assert c.n < bits.two(256) and bits.two(256) < 2 * c.n
+    kl = modular.lifted(kBytes, nb, 256)
+    proof:
+        k = modular.number(kBytes)
+        assert len(kl) == 33
+        curves.p256Grouped()
+        curves.p256Base()
+        curves.p256Primes()
+        assert modular.number(kl) >= 0 and k >= 0
+        curves.timesModOrder(c, modular.number(kl), g)
+        curves.timesModOrder(c, k, g)
+        modular.smallRest(k, c.n)
+        assert curves.times(c, modular.number(kl), g) == curves.times(c, k, g)
     gx = p256.baseX()
     gy = p256.baseY()
-    bv = p256.b()
     proof:
         assert c.p > 3 and c.p % 2 == 1
-        assert gx.value() == c.x and gy.value() == c.y and bv.value() == c.b
-        assert gx.modulus() == c.p and gy.modulus() == c.p and bv.modulus() == c.p
+        assert gx.value() == c.x and gy.value() == c.y
+        assert gx.modulus() == c.p and gy.modulus() == c.p
         assert 0 <= gx.value() and gx.value() < c.p
         assert 0 <= gy.value() and gy.value() < c.p
-        assert 0 <= bv.value() and bv.value() < c.p
-        assert curves.fits(gx, c) and curves.fits(gy, c) and curves.fits(bv, c)
-    h = curves.hidden(kBytes, gx, gy, bv)
+        assert curves.fits(gx, c) and curves.fits(gy, c)
+    h = curves.steady(kl, gx, gy, c)
     match h:
         case None:
             return None
         case Some(wp):
+            proof:
+                placed(h, wp)
+                assert curves.place(h) == curves.times(c, modular.number(kl), g)
+                assert curves.times(c, k, g) == curves.At(wp.x.value(), wp.y.value())
             xb = wp.x.bytes()
             proof:
                 assert len(xb) == 32
@@ -409,12 +430,48 @@ fn sign256(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
             sb = s.bytes()
             proof:
                 assert len(sb) == 32
-            if verify(P256, key.public, digest, rb, sb):
-                proof:
-                    assert len(rb) == 32 and len(sb) == 32
-                    assert verify(P256, key.public, digest, rb, sb)
-                return Some(Signature(rb, sb))
-            return None
+                assert modular.number(rb) == r.value() and modular.number(sb) == s.value()
+                assert 0 < r.value() and r.value() < c.n and 0 < s.value() and s.value() < c.n
+                assert modular.number(digest[:c.width]) == modular.number(part)
+                assert ks.value() == k and d.value() == modular.number(key.secret)
+                assert kinv.value() == modular.inverse(k, c.n)
+                assert rd.value() == r.value() * modular.number(key.secret) % c.n
+                assert z.modulus() == c.n and rd.modulus() == c.n
+                assert sum.value() == (modular.number(part) % c.n + rd.value()) % c.n
+                assert s.value() == kinv.value() * sum.value() % c.n
+                ze = modular.number(digest[:c.width])
+                assert ze == modular.number(part)
+                assert sum.value() == (ze % c.n + r.value() * modular.number(key.secret) % c.n) % c.n
+                assert s.value() == modular.inverse(k, c.n) * sum.value() % c.n
+                assert s.value()
+                    == modular.inverse(k, c.n)
+                        * ((modular.number(digest[:c.width]) % c.n + r.value() * modular.number(key.secret) % c.n) % c.n)
+                        % c.n
+                q = curves.times(c, modular.number(key.secret), g)
+                assert q is curves.At
+                assert key.public == [4] + binary.asBig(q.x, 32) + binary.asBig(q.y, 32)
+                signedWith(c, key.public, digest, modular.number(key.secret), k, r.value(), s.value())
+                assert verify(P256, key.public, digest, rb, sb)
+            return Some(Signature(rb, sb))
+
+# The order of P-256, in its bytes.
+fn order256() -> Bytes:
+    ensure len(result) == 32 and all(0 <= b and b < 256 for b in result)
+    ensure modular.number(result) == curves.p256().n
+    return [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51
+    ]
+
+# The order of P-384, in its bytes.
+fn order384() -> Bytes:
+    ensure len(result) == 48 and all(0 <= b and b < 256 for b in result)
+    ensure modular.number(result) == curves.p384().n
+    return [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+        0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73
+    ]
 
 fn repeat(value: int, n: int) -> Bytes:
     require 0 <= value and value < 256 and 0 <= n
@@ -430,6 +487,7 @@ fn repeat(value: int, n: int) -> Bytes:
     return out
 
 fn sign384(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
+    require owner(P384, key.secret) == Some(key)
     require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
     ensure result is None or (len(result.value.r) == 48 and len(result.value.s) == 48)
     ensure result is None or verify(P384, key.public, digest, result.value.r, result.value.s)
@@ -555,22 +613,42 @@ fn sign384(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
     proof:
         modular.smallRest(modular.number(kBytes), c.n)
         assert ks.value() == modular.number(kBytes)
+    nb = order384()
+    proof:
+        g = curves.At(c.x, c.y)
+        assert modular.number(nb) == c.n and len(nb) == 48
+        assert bits.two(384) == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+        assert c.n < bits.two(384) and bits.two(384) < 2 * c.n
+    kl = modular.lifted(kBytes, nb, 384)
+    proof:
+        k = modular.number(kBytes)
+        assert len(kl) == 49
+        curves.p384Grouped()
+        curves.p384Base()
+        curves.p384Primes()
+        assert modular.number(kl) >= 0 and k >= 0
+        curves.timesModOrder(c, modular.number(kl), g)
+        curves.timesModOrder(c, k, g)
+        modular.smallRest(k, c.n)
+        assert curves.times(c, modular.number(kl), g) == curves.times(c, k, g)
     gx = p384.baseX()
     gy = p384.baseY()
-    bv = p384.b()
     proof:
         assert c.p > 3 and c.p % 2 == 1
-        assert gx.value() == c.x and gy.value() == c.y and bv.value() == c.b
-        assert gx.modulus() == c.p and gy.modulus() == c.p and bv.modulus() == c.p
+        assert gx.value() == c.x and gy.value() == c.y
+        assert gx.modulus() == c.p and gy.modulus() == c.p
         assert 0 <= gx.value() and gx.value() < c.p
         assert 0 <= gy.value() and gy.value() < c.p
-        assert 0 <= bv.value() and bv.value() < c.p
-        assert curves.fits(gx, c) and curves.fits(gy, c) and curves.fits(bv, c)
-    h = curves.hidden(kBytes, gx, gy, bv)
+        assert curves.fits(gx, c) and curves.fits(gy, c)
+    h = curves.steady(kl, gx, gy, c)
     match h:
         case None:
             return None
         case Some(wp):
+            proof:
+                placed(h, wp)
+                assert curves.place(h) == curves.times(c, modular.number(kl), g)
+                assert curves.times(c, k, g) == curves.At(wp.x.value(), wp.y.value())
             xb = wp.x.bytes()
             proof:
                 assert len(xb) == 48
@@ -593,12 +671,30 @@ fn sign384(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
             sb = s.bytes()
             proof:
                 assert len(sb) == 48
-            if verify(P384, key.public, digest, rb, sb):
-                proof:
-                    assert len(rb) == 48 and len(sb) == 48
-                    assert verify(P384, key.public, digest, rb, sb)
-                return Some(Signature(rb, sb))
-            return None
+                assert modular.number(rb) == r.value() and modular.number(sb) == s.value()
+                assert 0 < r.value() and r.value() < c.n and 0 < s.value() and s.value() < c.n
+                assert modular.number(digest[:c.width]) == modular.number(part)
+                assert ks.value() == k and d.value() == modular.number(key.secret)
+                assert kinv.value() == modular.inverse(k, c.n)
+                assert rd.value() == r.value() * modular.number(key.secret) % c.n
+                assert z.modulus() == c.n and rd.modulus() == c.n
+                assert sum.value() == (modular.number(part) % c.n + rd.value()) % c.n
+                assert s.value() == kinv.value() * sum.value() % c.n
+                ze = modular.number(digest[:c.width])
+                assert ze == modular.number(part)
+                assert sum.value() == (ze % c.n + r.value() * modular.number(key.secret) % c.n) % c.n
+                assert s.value() == modular.inverse(k, c.n) * sum.value() % c.n
+                assert s.value()
+                    == modular.inverse(k, c.n)
+                        * ((modular.number(digest[:c.width]) % c.n + r.value() * modular.number(key.secret) % c.n) % c.n)
+                        % c.n
+                q = curves.times(c, modular.number(key.secret), g)
+                assert q is curves.At
+                assert key.public == [4] + binary.asBig(q.x, 48) + binary.asBig(q.y, 48)
+                signedWith(c, key.public, digest, modular.number(key.secret), k, r.value(), s.value())
+                assert verify(P384, key.public, digest, rb, sb)
+            return Some(Signature(rb, sb))
+
 fn sign521(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
     require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
     ensure result is None or (len(result.value.r) == 66 and len(result.value.s) == 66)

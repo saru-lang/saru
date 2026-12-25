@@ -1,0 +1,114 @@
+use std.encoding.binary
+use std.internal.curves
+use std.internal.modular
+use std.math.bits
+
+# A signature made with k by the owner of d, whose public key is key, is one that
+# isSigned takes.
+proof signedWith(c: curves.Curve, key: Bytes, digest: Bytes, d: int, k: int, r: int, s: int):
+    require curves.grouped(c)
+        and modular.prime(c.n)
+        and c.width >= 1
+        and c.p <= bits.two(8 * c.width)
+    require curves.onCurve(c, curves.At(c.x, c.y))
+    require curves.times(c, c.n, curves.At(c.x, c.y)) == curves.Nowhere
+    require 0 < d and d < c.n and 0 < k and k < c.n and 0 < r and r < c.n and 0 < s and s < c.n
+    require curves.times(c, d, curves.At(c.x, c.y)) is curves.At
+    require key
+        == [4]
+            + binary.asBig(curves.times(c, d, curves.At(c.x, c.y)).x, c.width)
+            + binary.asBig(curves.times(c, d, curves.At(c.x, c.y)).y, c.width)
+    require curves.times(c, k, curves.At(c.x, c.y)) is curves.At
+    require curves.times(c, k, curves.At(c.x, c.y)).x % c.n == r
+    require s
+        == modular.inverse(k, c.n)
+            * ((modular.number(digest[:c.width]) % c.n + r * d % c.n) % c.n)
+            % c.n
+    ensure curves.isKey(c, key) and isSigned(c, key, digest, r, s)
+    g = curves.At(c.x, c.y)
+    q = curves.times(c, d, g)
+    curves.timesOnCurve(c, d, g)
+    assert curves.onCurve(c, q)
+    qx = q.x
+    qy = q.y
+    assert 0 <= qx and qx < c.p and 0 <= qy and qy < c.p
+    binary.comesBack(qx, c.width)
+    binary.comesBack(qy, c.width)
+    xs = binary.asBig(qx, c.width)
+    ys = binary.asBig(qy, c.width)
+    assert key[1:1 + c.width] == xs
+    assert key[1 + c.width:] == ys
+    assert modular.number(key[1:1 + c.width]) == qx
+    assert modular.number(key[1 + c.width:]) == qy
+    assert curves.isKey(c, key)
+    z = modular.number(digest[:c.width])
+    signsBack(c, d, k, z, r, s)
+    assert curves.At(modular.number(key[1:1 + c.width]), modular.number(key[1 + c.width:])) == q
+    assert isSigned(c, key, digest, r, s)
+
+# With s the inverse of k times z + r * d, the two counts that isSigned adds up
+# come to k times the base point.
+proof signsBack(c: curves.Curve, d: int, k: int, z: int, r: int, s: int):
+    require curves.grouped(c) and modular.prime(c.n)
+    require curves.onCurve(c, curves.At(c.x, c.y))
+    require curves.times(c, c.n, curves.At(c.x, c.y)) == curves.Nowhere
+    require 0 < d and 0 < k and k < c.n and 0 <= r and 0 < s and s < c.n
+    require s == modular.inverse(k, c.n) * ((z % c.n + r * d % c.n) % c.n) % c.n
+    ensure curves.sumOf(
+        c,
+        curves.times(c, z * modular.inverse(s, c.n) % c.n, curves.At(c.x, c.y)),
+        curves.times(c, r * modular.inverse(s, c.n) % c.n, curves.times(c, d, curves.At(c.x, c.y)))
+    )
+        == curves.times(c, k, curves.At(c.x, c.y))
+    n = c.n
+    g = curves.At(c.x, c.y)
+    assert n >= 2
+    ki = modular.inverse(k, n)
+    w = modular.inverse(s, n)
+    e = (z % n + r * d % n) % n
+    modular.sumRest(z, r * d, n)
+    assert e == (z + r * d) % n and 0 <= e and e < n
+    modular.smallRest(s, n)
+    modular.primeInverse(s, n)
+    assert s * w % n == 1 and 0 < w and w < n
+    # s times k is e.
+    modular.smallRest(k, n)
+    modular.primeInverse(k, n)
+    assert k * ki % n == 1
+    modular.timesRest(ki * e, k, n)
+    assert s * k % n == ki * e * k % n
+    modular.timesRest(ki * k, e, n)
+    assert ki * e * k == ki * k * e
+    assert s * k % n == e % n
+    modular.smallRest(e, n)
+    assert s * k % n == e
+    # w times e is k.
+    modular.timesRest(s * k, w, n)
+    assert w * e % n == s * k * w % n
+    modular.timesRest(s * w, k, n)
+    assert s * k * w == s * w * k
+    assert w * e % n == k
+    # The counts add up to w times e.
+    a = z * w % n
+    b = r * w % n
+    modular.timesRest(r * w, d, n)
+    assert b * d % n == r * w * d % n
+    modular.smallRest(a, n)
+    modular.sumRest(a, b * d, n)
+    modular.sumRest(z * w, r * w * d, n)
+    assert (a + b * d) % n == (z * w + r * w * d) % n
+    assert z * w + r * w * d == (z + r * d) * w
+    modular.timesRest(z + r * d, w, n)
+    assert (a + b * d) % n == w * e % n
+    assert (a + b * d) % n == k
+    assert a >= 0 and b >= 0 and b * d >= 0
+    curves.timesTimes(c, b, d, g)
+    curves.timesOnCurve(c, d, g)
+    curves.timesAdds(c, a, b * d, g)
+    curves.timesModOrder(c, a + b * d, g)
+    assert curves.times(c, a + b * d, g) == curves.times(c, k, g)
+
+proof placed[E: curves.Number](h: Option[curves.Spot[E]], s: curves.Spot[E]):
+    require h == Some(s)
+    ensure curves.place(h) == curves.At(s.x.value(), s.y.value())
+    pass
