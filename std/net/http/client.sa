@@ -17,7 +17,8 @@ const spareMost = 8  # how many connections stay open for another call
 
 # got is what came of the reply at hand, up to at is what was used of it, and
 # body says what is left. link is its connection, which went to the place that
-# scheme, host and port name. over says that a body without an end has ended.
+# scheme, host and port name. over says that a body without an end has ended. kind is
+# the body as it began, and came is all that came after the head.
 struct Client:
     jar: cookiejar.Jar
     hops: int
@@ -40,6 +41,10 @@ struct Client:
     flowGone: bool
     flowGot: Bytes
     flowAt: int
+    proof kind: bodies.Stage
+    proof came: Bytes
+    proof tour: Tour
+    proof cookies: Bytes
 
     self = Client(
         self.jar,
@@ -48,18 +53,23 @@ struct Client:
         self.most,
         self.proxy,
         self.terms,
-        sitesOf(self.spare) if self.link is None else []
+        sitesOf(self.spare) if self.link is None else [],
+        self.tour
     )
     invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
     invariant 0 <= self.at <= len(self.got)
     invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
+    invariant self.flow > 0 or isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+    invariant self.flow > 0 or isHeld(self.keep, self.link, self.kind, self.came)
 
     impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         names: List[Bytes] = ["accept-encoding", "range"]
         mut coded = false
         for i in range(len(e.headers)):
+            invariant coded == any(isOneOf(e.headers[j], ["accept-encoding", "range"]) for j in range(i))
             if isOneOf(e.headers[i], names):
                 coded = true
+        assert coded == isCoded(e)
         mut headers: List[textproto.Header] = []
         for i in range(len(e.headers)):
             invariant headers == e.headers[:i]
@@ -74,28 +84,94 @@ struct Client:
         asked = Errand(e.to.clone(), e.method.clone(), headers, e.body.clone())
         proof:
             assert isReady(asked)
+        proof:
+            assert asked == askedFor(e)
         most = self.most
         mut reply = try self.follow(asked)
+        proof:
+            tour = self.tour
+            t = lastOf(tour.trips)
+            start = acts
+            mut rest: List[outside.Act] = []
+            head = self.came
+            kind = self.kind
+            assert start == start + rest and start == tour.before + doneIn(tour.trips)
+            assert isFair(self.proxy, t) and t.reply == Ok(reply)
         mut body: Bytes = []
         while true:
             invariant len(body) <= most
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most and self.terms == old(self).terms
+                and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
             invariant 0 <= self.at <= len(self.got)
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
+            invariant acts == start + rest and outside.dials(rest) == 0 and asks(rest) == []
+            invariant self.tour == tour.with(rest = rest)
+            invariant self.flow > 0 or isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+            invariant self.flow > 0 or isHeld(self.keep, self.link, self.kind, self.came)
+            invariant Site(self.scheme, self.host, self.port) == siteOf(t.e.to)
+            invariant isHeardOverH2(t.acts) or self.flow <= 0 and self.kind == kind and isBegun(t.e.method, answerIn(t.acts), kind, head, self.keep)
+            invariant self.flow > 0 or self.came == head + answerIn(rest) and not self.over and not isEnded(rest)
+            invariant self.flow > 0 or bodies.given(self.kind, eaten(self.came, self.got, self.at)) == body
             decreases most - len(body)
             room = most - len(body)
             mut ask = piece
             if room < piece:
                 ask = room + 1
-            n = try self.more(mut body, ask)
+            proof:
+                did = acts
+                was = body
+            got = self.more(mut body, ask)
+            proof:
+                extra = acts[len(did):]
+                readsOn(start, rest, extra)
+                if self.flow <= 0:
+                    answersJoin(rest, extra)
+                    staysAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+                    assert body == was + body[len(was):]
+                if self.flow <= 0:
+                    endsNow(rest, extra)
+                rest = rest + extra
+                self.tour = tour.with(rest = rest)
+                assert acts == start + rest and acts == actsOf(self.tour)
+                assert self.flow > 0 or self.came == head + answerIn(rest)
+                failed = got is Err or len(body) > most
+                if failed and not isHeardOverH2(t.acts):
+                    if got is Err:
+                        assert not isComplete(kind, self.came, isEnded(extra))
+                        assert not isComplete(kind, self.came, isEnded(rest))
+                    else:
+                        assert bodies.given(kind, eaten(self.came, self.got, self.at)) == body
+                        assert len(bodies.given(kind, self.came)) >= len(body)
+                    failsWell(t, rest, coded, most, kind, head, self.keep, got.why if got is Err else errors.TooLong)
+                assert isTour(self.tour, asked, sitesOf(old(self).spare) if old(self).link is None else [], self.proxy, self.hops)
+            n = try got
             if len(body) > most:
                 return Err(errors.TooLong)
             if n == 0:
                 break
+        proof:
+            did = acts
+            if not isHeardOverH2(t.acts):
+                assert bodies.given(kind, self.came) == body and isComplete(kind, self.came, isEnded(rest))
+                answersWell(t, rest, coded, most, kind, head, self.keep, body)
+                isKeptThen(t, kind, head, self.keep, answerIn(rest))
+        self.finish()
+        proof:
+            extra = acts[len(did):]
+            assert extra == [] or isHeardOverH2(t.acts)
+            if extra == []:
+                assert rest + extra == rest
+            readsOn(start, rest, extra)
+            rest = rest + extra
+            self.tour = tour.with(rest = rest)
+            assert acts == start + rest and acts == actsOf(self.tour)
+            unpacksOr(Reply(reply.status, reply.headers, body), most)
         kept = reply.headers.replace([])
         whole = Reply(reply.status, kept, body)
+        proof:
+            assert whole == Reply(t.reply.value.status, t.reply.value.headers, body)
+            assert isAnswer(t, rest, coded, most, Ok(whole) if coded else unpacked(whole, most))
         if coded:
             return Ok(whole)
         return unpacked(whole, most)
@@ -106,6 +182,15 @@ struct Client:
     # The connections that wait were made on other terms.
     impl secureBy(mut self, take terms: net.Terms):
         self.link = None
+        self.keep = false
+        # What was left of an answer over HTTP/2 went with the connection.
+        if self.flow > 0:
+            self.body = bodies.body(bodies.Wrong)
+            self.got.clear()
+            self.at = 0
+            proof:
+                self.kind = bodies.Wrong
+                self.came = ""
         self.flow = 0
         self.spare.clear()
         self.terms = terms
@@ -118,7 +203,7 @@ struct Client:
 
     fn start(take jar: cookiejar.Jar, hops: int, ms: int, most: int, take proxy: Proxy) -> Client:
         require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
-        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [])
+        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []))
         return Client(
             jar,
             hops,
@@ -140,7 +225,11 @@ struct Client:
             false,
             false,
             [],
-            0
+            0,
+            bodies.Over,
+            "",
+            Tour([], [], []),
+            ""
         )
 
     fn follow(mut self, e: Errand) -> Result[Reply, errors.Problem]:
@@ -149,20 +238,54 @@ struct Client:
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
+        ensure self.over == false or result is Err
+        ensure acts == actsOf(self.tour) and self.tour.rest == []
+        ensure isTour(self.tour, e, sitesOf(old(self).spare) if old(self).link is None else [], self.proxy, self.hops)
+        ensure result == lastOf(self.tour.trips).reply
+        ensure result is Err or self.link is Some and Site(self.scheme, self.host, self.port) == siteOf(lastOf(self.tour.trips).e.to)
+        ensure result is Err or self.flow > 0 and isHeardOverH2(lastOf(self.tour.trips).acts)
+            or self.flow == 0 and eaten(self.came, self.got, self.at) == ""
+        ensure result is Err or isHeardOverH2(lastOf(self.tour.trips).acts)
+            or self.flow == 0 and isBegun(lastOf(self.tour.trips).e.method, answerIn(lastOf(self.tour.trips).acts), self.kind, self.came, self.keep)
         self.finish()
+        proof:
+            before = acts
+            opened = sitesOf(self.spare)
+            mut trips: List[Trip] = []
+            assert doneIn(trips) == []
         mut cur = e.clone()
         mut left = self.hops
         while true:
-            invariant left >= 0 and isReady(cur)
+            invariant left >= 0 and isReady(cur) and left == self.hops - len(trips)
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most and self.terms == old(self).terms
+                and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
             invariant 0 <= self.at <= len(self.got)
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
+            invariant self.link is None and self.flow == 0 and not self.keep
+            invariant isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+            invariant acts == before + doneIn(trips)
+            invariant isWay(self.proxy, trips, e, opened, cur, sitesOf(self.spare))
             decreases left
-            reply = try self.callOnce(cur)
+            proof:
+                did = acts
+                waits = sitesOf(self.spare)
+            told = self.callOnce(cur)
+            proof:
+                t = Trip(cur, self.cookies, waits, acts[len(did):], told)
+                assert acts == did + t.acts
+                isMoved(before, doneIn(trips), t.acts)
+                goesFurther(self.proxy, trips, e, opened, t)
+                assert acts == before + (doneIn(trips) + t.acts)
+                self.tour = Tour(before, trips + [t], [])
+                assert acts == actsOf(self.tour)
+                assert self.hops == old(self).hops and len(trips) <= self.hops
+                assert old(self).link is Some or before == [] and opened == sitesOf(old(self).spare)
+                assert isRoute(self.proxy, trips + [t], self.hops)
+                assert isTour(self.tour, e, sitesOf(old(self).spare) if old(self).link is None else [], self.proxy, self.hops)
+            reply = try told
             then = next(cur, reply)
             match take then:
                 case Some(to):
@@ -170,8 +293,32 @@ struct Client:
                         return Ok(reply)
                     proof:
                         nextIsReady(cur, reply, to)
+                        answered = acts
+                        if not isHeardOverH2(t.acts):
+                            isKeptThen(t, self.kind, self.came, self.keep, "")
+                            assert self.came + "" == self.came
+                        whole = isHeardOverH2(t.acts) or not isKept(t, "") or self.keep and isAllUsed(self.kind, self.came)
+                        assert whole
                     left -= 1
                     self.finish()
+                    proof:
+                        extra = acts[len(answered):]
+                        given = t.with(acts = t.acts + extra)
+                        if extra == []:
+                            assert given == t
+                        else:
+                            staysFair(self.proxy, t, extra)
+                        goesFurther(self.proxy, trips, e, opened, given)
+                        assert acts == did + given.acts:
+                            assert acts == answered + extra
+                            isMoved(did, t.acts, extra)
+                        isMoved(before, doneIn(trips), given.acts)
+                        assert acts == before + (doneIn(trips) + given.acts)
+                        assert lastOf(trips + [given]) == given
+                        assert not isKept(given, "") or siteOf(cur.to) in sitesOf(self.spare)
+                        assert isWay(self.proxy, trips + [given], e, opened, to, sitesOf(self.spare))
+                        trips = trips + [given]
+                        assert acts == before + doneIn(trips)
                     cur = to
                 case None:
                     return Ok(reply)
@@ -183,8 +330,18 @@ struct Client:
         ensure result is Err or 0 <= result.value <= most
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
+        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
+        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure self.flow > 0 or not outside.hasSent(acts)
+        ensure self.flow > 0 or result is Err or result.value > 0 or old(self).over or bodies.given(self.kind, self.came) == bodies.given(self.kind, eaten(self.came, self.got, self.at))
+        ensure self.flow > 0 or self.came == old(self).came + answerIn(acts)
+        ensure self.flow > 0 or isTaken(self.kind, eaten(self.came, self.got, self.at), eaten(old(self).came, old(self).got, old(self).at), into[len(old(into)):])
+        ensure self.flow > 0 or result is Err or result.value == 0 or not isEnded(acts) and self.over == old(self).over
+        ensure self.flow > 0 or result is Err or result.value > 0 or old(self).over or isComplete(self.kind, self.came, isEnded(acts))
+        ensure self.flow > 0 or result is Ok or old(self).over or not isComplete(self.kind, self.came, isEnded(acts))
         if self.flow > 0:
             return self.flowMore(mut into, most)
         was = len(into)
@@ -192,9 +349,19 @@ struct Client:
             invariant into == old(into)
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most and self.terms == old(self).terms
+                and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
             invariant 0 <= self.at <= len(self.got)
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
+            invariant self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.flow == old(self).flow and self.flow <= 0 and self.keep == old(self).keep and self.over == old(self).over
+            invariant Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
+            invariant outside.dials(acts) == 0 and asks(acts) == [] and not isEnded(acts) and not outside.hasSent(acts)
+            invariant self.came == old(self).came + answerIn(acts)
+            invariant isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+            invariant isTaken(self.kind, eaten(self.came, self.got, self.at), eaten(old(self).came, old(self).got, old(self).at), "")
+            invariant isHeld(self.keep, self.link, self.kind, self.came)
+            proof:
+                stage = self.body.stage
+                staysAlong(self.kind, self.came, stage, self.got, self.at)
             if self.over or isAtOver(self.body):
                 return Ok(0)
             if isAtWrong(self.body):
@@ -205,6 +372,7 @@ struct Client:
                 s = self.got[self.at:self.at + n]
                 proof:
                     givenShort(self.body.stage, s)
+                    goesAlong(self.kind, self.came, stage, self.got, self.at, n)
                 used = self.body.feed(s, mut into)
                 self.at += used
                 added = len(into) - was
@@ -215,7 +383,21 @@ struct Client:
             else:
                 self.got.clear()
                 self.at = 0
-                match linkRead(mut self.link, self.ms, mut self.got, piece):
+                proof:
+                    before = acts
+                    assert eaten(self.came, "", 0) == self.came
+                came = linkRead(mut self.link, self.ms, mut self.got, piece)
+                proof:
+                    more = acts[len(before):]
+                    outside.joined(before, more)
+                    asksOn(before, more)
+                    answersJoin(before, more)
+                    assert acts == before + more
+                    endsAs(before, more)
+                    if came is Ok and came.value > 0:
+                        self.came = self.came + self.got
+                        assert eaten(self.came, self.got, 0) == eaten(self.came[:len(self.came) - len(self.got)], "", 0)
+                match came:
                     case Ok(n):
                         if n == 0:
                             self.link = None
@@ -235,8 +417,11 @@ struct Client:
         ensure result is Err or 0 <= result.value <= most
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
+        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
+        ensure outside.dials(acts) == 0 and asks(acts) == []
         hops0 = self.hops
         ms0 = self.ms
         most0 = self.most
@@ -254,9 +439,12 @@ struct Client:
         while true:
             invariant into == old(into)
             invariant 0 < self.flow
-            invariant self.hops == hops0 and self.ms == ms0 and self.most == most0 and self.terms == old(self).terms
+            invariant self.hops == hops0 and self.ms == ms0 and self.most == most0 and self.terms == old(self).terms and self.proxy == old(self).proxy
             invariant self.at == at0 and len(self.got) == gotLen0
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
+            invariant self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
+            invariant Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
+            invariant outside.dials(acts) == 0 and asks(acts) == []
             invariant 0 <= self.flowAt and self.flowAt <= len(self.flowGot)
             if self.flowGone:
                 return Err(errors.Closed)
@@ -274,11 +462,21 @@ struct Client:
                     rest = self.flowGot[self.flowAt:].own()
                     self.flowGot = rest
                     self.flowAt = 0
+                proof:
+                    before = acts
                 self.releaseFlow(n)
+                proof:
+                    outside.joined(before, acts[len(before):])
+                    asksOn(before, acts[len(before):])
                 return Ok(n)
             if self.flowEnd:
                 return Ok(0)
+            proof:
+                before = acts
             step = flowStep(mut self.link, self.ms, self.flow)
+            proof:
+                outside.joined(before, acts[len(before):])
+                asksOn(before, acts[len(before):])
             match take step:
                 case Err(why):
                     return Err(why)
@@ -293,21 +491,29 @@ struct Client:
 
     # Gives back the room of n bytes of the answer that was just given.
     fn releaseFlow(mut self, n: int):
-        require 0 < n and n <= h2Body
+        require 0 < self.flow and 0 < n and n <= h2Body
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
+        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
+        ensure outside.dials(acts) == 0 and asks(acts) == []
         ok = flowRelease(mut self.link, self.ms, self.flow, n)
         if not ok:
             self.flowGone = true
 
     # Gives up the HTTP/2 answer at hand and keeps its connection for another call.
     fn finishFlow(mut self):
+        require 0 < self.flow
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
+        ensure self.tour == old(self).tour and self.cookies == old(self).cookies
+        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure old(self).link is Some or acts == [] and self.spare == old(self).spare
+        ensure self.flow == old(self).flow
         alive = flowFinish(mut self.link, self.ms, self.flow, self.flowEnd, self.flowGone)
         if alive:
             if len(self.spare) >= spareMost:
@@ -326,11 +532,20 @@ struct Client:
     fn finish(mut self):
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
+        ensure self.tour == old(self).tour and self.link is None and self.flow == 0 and not self.keep
+        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure old(self).flow > 0 or acts == []
+        ensure old(self).link is Some or acts == [] and self.spare == old(self).spare
+        ensure old(self).flow > 0 or not old(self).keep or not isAllUsed(old(self).kind, old(self).came)
+            or Site(old(self).scheme, old(self).host, old(self).port) in sitesOf(self.spare)
         if self.flow > 0:
             self.finishFlow()
+            self.keep = false
         if self.keep and self.link is Some:
+            proof:
+                usesRest(self.kind, self.came, self.body.stage, self.got, self.at)
             mut unread: Bytes = []
             used = self.body.feed(self.got[self.at:], mut unread)
             self.at += used
@@ -341,12 +556,19 @@ struct Client:
                 held = self.link.replace(None)
                 match take held:
                     case Some(link):
+                        proof:
+                            assert bodies.after(self.kind, self.came) is bodies.Over
+                            assert isPlain(Some(link))
+                            isLast(self.spare, Spare(self.scheme, self.host, self.port, link))
                         self.spare.push(
                             Spare(self.scheme.clone(), self.host.clone(), self.port, link)
                         )
                     case None:
                         pass
         self.link = None
+        proof:
+            self.kind = bodies.Over
+            self.came = ""
         self.body = bodies.body(bodies.Over)
         self.over = false
         self.got.clear()
@@ -359,19 +581,26 @@ struct Client:
         self.flowAt = 0
 
     fn callOnce(mut self, e: Errand) -> Result[Reply, errors.Problem]:
-        require isReady(e)
+        require isReady(e) and self.link is None and self.flow == 0
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure isFair(Trip(e, sitesOf(old(self).spare), acts, result))
+        ensure self.tour == old(self).tour
+        ensure self.flow == 0 or isHeardOverH2(acts) and self.flow > 0
+        ensure isFair(self.proxy, Trip(e, self.cookies, sitesOf(old(self).spare), acts, result))
+        ensure result is Err or not self.over and self.link is Some and Site(self.scheme, self.host, self.port) == siteOf(e.to)
+        ensure result is Err or isHeardOverH2(acts) or self.flow == 0 and isBegun(e.method, answerIn(acts), self.kind, self.came, self.keep)
+        ensure result is Err or self.flow > 0 or eaten(self.came, self.got, self.at) == ""
         proof:
             assert isReady(e)
             assert e.to.port is None or 0 <= e.to.port.value < 65536
         port = portFor(e.to)
         cookies = self.jar.header(e.to, time.now())
+        proof:
+            self.cookies = cookies
         if not textproto.isText(cookies):
             return Err(errors.Invalid)
         proof:
@@ -398,8 +627,12 @@ struct Client:
                 assert not site in waits
         match take first:
             case Answered(reply):
+                proof:
+                    isJust(self.proxy, Trip(e, cookies, waits, acts, Ok(reply)), call)
                 return Ok(reply)
             case Failed(why):
+                proof:
+                    isJust(self.proxy, Trip(e, cookies, waits, acts, Err(why)), call)
                 return Err(why)
             case Retry:
                 proof:
@@ -407,18 +640,30 @@ struct Client:
                 second = self.attempt(e, port, call, false)
                 proof:
                     more = acts[len(did):]
+                    assert acts == did + more
                     outside.joined(did, more)
                     staysUseless(did, more)
+                    staysHeard(did, more)
+                    asksOn(did, more)
                     if not changesNothing(e.method):
                         opensAgain(did, more)
+                    if outside.hasSent(more):
+                        answersAnew(did, more)
                     assert not site in waits or isUseless(acts)
                     assert changesNothing(e.method) or not isRepeated(acts)
+                    assert not self.proxy is Direct or areAsks(asks(acts), call, changesNothing(e.method))
                 match take second:
                     case Answered(reply):
+                        proof:
+                            isJust(self.proxy, Trip(e, cookies, waits, acts, Ok(reply)), call)
                         return Ok(reply)
                     case Failed(why):
+                        proof:
+                            isJust(self.proxy, Trip(e, cookies, waits, acts, Err(why)), call)
                         return Err(why)
                     case Retry:
+                        proof:
+                            isJust(self.proxy, Trip(e, cookies, waits, acts, Err(errors.Closed)), call)
                         return Err(errors.Closed)
 
     # Which proxy serves a place.
@@ -443,7 +688,7 @@ struct Client:
         ensure not result is Answered or result.reply.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most and self.terms == old(self).terms
+            and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
         ensure result is Answered or result is Failed or result is Retry
         ensure outside.dials(acts) == 0 or isUseless(acts) or not reuse
@@ -455,8 +700,16 @@ struct Client:
         ensure not result is Retry or reuse or outside.hasHeard(acts)
         ensure reuse or isDialing(acts)
         ensure not result is Failed or outside.hasLost(acts) or outside.hasHeard(acts) or cannot(old(self).proxy, c, result.why)
-        ensure not result is Answered or outside.hasHeard(acts)
-        ensure not result is Answered or isHeardOverH2(acts) or isHead(e.method, answerIn(acts), result.reply)
+        ensure not result is Answered or outside.hasHeard(acts) and (isHeardOverH2(acts) or outside.hasSent(acts))
+        ensure not old(self).proxy is Direct or asks(acts) == [] or asks(acts) == [writeCall(c, true)]
+        ensure not old(self).proxy is Direct or not result is Answered or isHeardOverH2(acts) or asks(acts) != []
+        ensure not old(self).proxy is Direct or not result is Retry or changesNothing(e.method) or asks(acts) == []
+        ensure not result is Answered or isHeardOverH2(acts) or isHeadOf(e.method, answerIn(acts), result.reply)
+        ensure self.tour == old(self).tour and self.cookies == old(self).cookies
+        ensure self.flow == 0 or self.flow > 0 and isHeardOverH2(acts)
+        ensure not result is Answered or not self.over and self.link is Some and Site(self.scheme, self.host, self.port) == Site(e.to.scheme, e.to.host, port)
+        ensure not result is Answered or isHeardOverH2(acts) or self.flow == 0 and isBegun(e.method, answerIn(acts), self.kind, self.came, self.keep)
+        ensure not result is Answered or self.flow > 0 or eaten(self.came, self.got, self.at) == ""
         self.got.clear()
         self.at = 0
         self.flow = 0
@@ -465,6 +718,11 @@ struct Client:
         self.flowGot.clear()
         self.flowAt = 0
         self.link = None
+        self.body = bodies.body(bodies.Over)
+        self.keep = false
+        proof:
+            self.kind = bodies.Over
+            self.came = ""
         proxy = self.chosen(e.to)
         if reuse:
             self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port, self.ms)
@@ -480,6 +738,7 @@ struct Client:
             made = dialTo(e.to.scheme, e.to.host, port, proxy, self.terms, self.ms)
             proof:
                 more = acts[len(probe):]
+                asksOn(probe, more)
                 assert acts == probe + more
                 outside.joined(probe, more)
                 staysUseless(probe, more)
@@ -492,7 +751,7 @@ struct Client:
                     return Failed(why)
         proof:
             ready = acts
-            assert not isRepeated(ready)
+            assert not isRepeated(ready) and (not old(self).proxy is Direct or asks(ready) == [])
         held = self.link.replace(None)
         match take held:
             case Some(open):
@@ -516,6 +775,8 @@ struct Client:
                             staysUseless(ready, acts[len(ready):])
                             turnsUseless(ready, acts[len(ready):])
                             goesOn(ready, acts[len(ready):])
+                            asksOn(ready, acts[len(ready):])
+                            staysHeard(ready, acts[len(ready):])
                         match take tried:
                             case H2Done(out):
                                 match take out:
@@ -571,6 +832,7 @@ struct Client:
             staysUseless(ready, acts[len(ready):])
             turnsUseless(ready, acts[len(ready):])
             goesOn(ready, acts[len(ready):])
+            asksOn(ready, acts[len(ready):])
         match wrote:
             case Ok:
                 pass
@@ -583,20 +845,28 @@ struct Client:
             answersOn(ready, acts[len(ready):])
             assert outside.hasSent(acts)
         while true:
-            invariant self.at == 0 and isPlain(self.link)
+            invariant self.at == 0 and isPlain(self.link) and self.flow == 0
+            invariant not self.keep and self.kind == bodies.Over and self.body.stage == bodies.Over and self.came == self.got
+            invariant isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+            invariant self.tour == old(self).tour and self.cookies == old(self).cookies
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
-            invariant self.got == answerIn(acts) and (len(self.got) == 0 or outside.hasHeard(acts))
+            invariant outside.hasSent(acts) and self.got == answerIn(acts) and (len(self.got) == 0 or outside.hasHeard(acts))
+            invariant not old(self).proxy is Direct or asks(acts) == [writeCall(c, true)]
             invariant not isRepeated(acts) and (reuse or isDialing(acts))
             invariant outside.dials(acts) == 0 or isUseless(acts) or not reuse
                 or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most and self.terms == old(self).terms
+                and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
             found = readStart(e.method, self.got)
             match take found:
                 case Begun(status, headers, next, body, keep):
                     self.at = next
                     self.body = bodies.body(body)
+                    proof:
+                        self.kind = body
+                        self.came = self.got[next:]
+                        assert eaten(self.came, self.got, next) == ""
                     self.over = false
                     self.keep = keep
                     self.scheme = e.to.scheme.clone()
@@ -627,6 +897,10 @@ struct Client:
                 staysUseless(before, came)
                 goesOn(before, came)
                 answersOn(before, came)
+                asksOn(before, came)
+                self.came = self.got
+                assert eaten(self.came, self.got, 0) == "" and self.got[0:] == self.came[0:]
+                assert isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
             match more:
                 case Ok(n):
                     if n == 0:
@@ -685,7 +959,7 @@ fn linkRead(
 ) -> Result[int, errors.Problem]:
     require 0 < most
     require isLinkIn(link)
-    ensure isLinkIn(link) and outside.dials(acts) == 0
+    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == []
     ensure not isPlain(old(link)) or isPlain(link)
     ensure result is Ok and result.value > 0 or not isPlain(old(link)) or outside.hasLost(acts)
     ensure result is Err or result.value == 0
@@ -693,6 +967,8 @@ fn linkRead(
     ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
     ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
     ensure result is Err or 0 <= result.value <= most
+    ensure isEnded(acts) == (result is Ok and result.value == 0) and not outside.hasSent(acts)
+    ensure answerIn(acts) == into[len(old(into)):] and (result is Err or isPlain(link))
     held = link.replace(None)
     match take held:
         case Some(open):
@@ -701,6 +977,12 @@ fn linkRead(
                     mut c = conn
                     c.setTimeout(ms)
                     came = c.read(mut into, most)
+                    proof:
+                        answersHeard(c.to, into[len(old(into)):], came is Err)
+                        outside.aboutHeard(c.to, into[len(old(into)):], came is Err)
+                        assert acts == outside.heard(c.to, into[len(old(into)):], came is Err)
+                        assert not outside.hasSent(acts)
+                        asksNone(acts)
                     link = Some(Clear(c))
                     return came
                 case Sealed(safe):
@@ -709,10 +991,13 @@ fn linkRead(
                     came = c.read(mut into, most)
                     proof:
                         outside.aboutHeard(c.to, into[len(old(into)):], came is Err)
+                        answersHeard(c.to, into[len(old(into)):], came is Err)
                         assert acts == outside.heard(c.to, into[len(old(into)):], came is Err)
                         if came is Ok and came.value == 0:
                             assert into[len(old(into)):] == ""
                         assert came is Ok and came.value > 0 or outside.hasLost(acts)
+                        assert not outside.hasSent(acts)
+                        asksNone(acts)
                     link = Some(Sealed(c))
                     return came
                 case H2(conn, caller):
@@ -759,14 +1044,14 @@ fn takeSpare(mut spare: List[Spare], scheme: Bytes, host: Bytes, port: int, ms: 
     require 0 < ms and all(isLink(s.link) for s in spare)
     ensure all(isLink(s.link) for s in spare) and isLinkIn(result)
     ensure outside.dials(acts) == 0 and (acts == [] or isUseless(acts))
-    ensure not outside.hasSent(acts) or outside.hasHeard(acts)
+    ensure (not outside.hasSent(acts) or outside.hasHeard(acts)) and asks(acts) == []
     ensure isUseless(acts) or not hasSite(old(spare), scheme, host, port) or result is Some
     ensure isUseless(acts) or result is None or isUsable(result.value)
     mut i = len(spare)
     while i > 0:
         invariant 0 <= i <= len(spare) and all(isLink(s.link) for s in spare)
         invariant outside.dials(acts) == 0 and (acts == [] or isUseless(acts))
-        invariant not outside.hasSent(acts) or outside.hasHeard(acts)
+        invariant (not outside.hasSent(acts) or outside.hasHeard(acts)) and asks(acts) == []
         invariant isUseless(acts) or i <= len(old(spare)) and spare[:i] == old(spare)[:i]
             and not hasSite(old(spare)[i:], scheme, host, port)
         decreases i
@@ -809,12 +1094,13 @@ fn stillOpen(take link: Link, ms: int) -> Option[Link]:
     require 0 < ms and isLink(link) and isUsable(link)
     ensure isLinkIn(result) and outside.dials(acts) == 0
     ensure acts == [] and result is Some and isUsable(result.value) or isUseless(acts)
-    ensure not outside.hasSent(acts) or outside.hasHeard(acts)
+    ensure (not outside.hasSent(acts) or outside.hasHeard(acts)) and asks(acts) == []
     mut came: Bytes = []
     match take link:
         case Clear(conn):
             open = conn.arrived(mut came)
             proof:
+                asksNone(acts)
                 if not open or len(came) > 0:
                     tellsAhead(acts)
             if not open or len(came) > 0:
@@ -824,6 +1110,7 @@ fn stillOpen(take link: Link, ms: int) -> Option[Link]:
             mut c = safe
             open = c.arrived(mut came)
             proof:
+                asksNone(acts)
                 if not open or len(came) > 0:
                     tellsAhead(acts)
             if not open or len(came) > 0:
@@ -834,6 +1121,7 @@ fn stillOpen(take link: Link, ms: int) -> Option[Link]:
             mut call = caller
             open = c.arrived(mut came)
             proof:
+                asksNone(acts)
                 if not open or len(came) > 0:
                     tellsAhead(acts)
             if not open:
@@ -849,6 +1137,7 @@ fn stillOpen(take link: Link, ms: int) -> Option[Link]:
             told = tryWrite(mut c, mut out)
             proof:
                 outside.joined(did, acts[len(did):])
+                asksOn(did, acts[len(did):])
                 staysUseless(did, acts[len(did):])
             if told is Err or call.isOver():
                 return None
@@ -857,7 +1146,7 @@ fn stillOpen(take link: Link, ms: int) -> Option[Link]:
 # Writes all of data, for which the connection has ms milliseconds.
 fn linkWrite(mut link: Option[Link], ms: int, data: Bytes) -> Result[Nothing, errors.Problem]:
     require isLinkIn(link)
-    ensure isLinkIn(link) and outside.dials(acts) == 0
+    ensure isLinkIn(link) and outside.dials(acts) == 0 and (not isPlain(old(link)) or asks(acts) == [data])
     ensure not isPlain(old(link)) or isPlain(link)
     ensure result is Ok or not isPlain(old(link)) or outside.hasLost(acts)
     ensure result is Err or len(acts) == 1 and acts[0] is outside.Sent and acts[0].data == data
@@ -937,6 +1226,237 @@ fn cannot(proxy: Proxy, c: Call, why: errors.Problem) -> bool:
     return why is errors.Invalid and not proxy is Direct
         or why is errors.TooLong and not h2.areShort(callFields(c, "https"))
 
-fn isHead(method: Bytes, s: Bytes, r: Reply) -> bool:
+fn isHeadOf(method: Bytes, s: Bytes, r: Reply) -> bool:
     start = readStart(method, s)
     return start is Begun and start.status == r.status and start.headers == r.headers
+
+# Whether the head of s has a body of this kind after it, of which came is what came so far.
+fn isBegun(method: Bytes, s: Bytes, kind: bodies.Stage, came: Bytes, keep: bool) -> bool:
+    start = readStart(method, s)
+    return start is Begun and start.body == kind and start.keep == keep and came == s[start.next:]
+
+# How much of the body was used so far.
+fn eaten(came: Bytes, got: Bytes, at: int) -> Bytes:
+    return came[:len(came) - (len(got) - at)]
+
+# Whether a body that began as kind is at stage now, after came without the end of got, from
+# at on, which waits.
+fn isAlong(kind: bodies.Stage, came: Bytes, stage: bodies.Stage, got: Bytes, at: int) -> bool:
+    return 0 <= at <= len(got) and len(got) - at <= len(came)
+        and got[at:] == came[len(came) - (len(got) - at):]
+        and stage == bodies.after(kind, eaten(came, got, at))
+        and bodies.used(kind, eaten(came, got, at)) == len(eaten(came, got, at))
+
+# Whether so much more of the body was used after what was used before, which gave data.
+fn isTaken(kind: bodies.Stage, now: Bytes, before: Bytes, data: Bytes) -> bool:
+    return bodies.given(kind, now) == bodies.given(kind, before) + data
+
+# What follows the end of a body, or what is none, has no part in it.
+proof staysDone(at: bodies.Stage, s: Bytes):
+    require bodies.isDone(at)
+    ensure bodies.after(at, s) == at and bodies.given(at, s) == "" and bodies.used(at, s) == 0
+
+proof staysAlong(kind: bodies.Stage, came: Bytes, stage: bodies.Stage, got: Bytes, at: int):
+    require isAlong(kind, came, stage, got, at)
+    ensure not bodies.isDone(stage) or bodies.after(kind, came) == stage
+    ensure at < len(got) or bodies.after(kind, came) == stage
+    ensure not bodies.isDone(stage) and at < len(got) or bodies.given(kind, came) == bodies.given(kind, eaten(came, got, at))
+    ensure bodies.given(kind, came) == bodies.given(kind, eaten(came, got, at)) + bodies.given(stage, got[at:])
+    first = eaten(came, got, at)
+    rest = got[at:]
+    assert came == first + rest
+    bodies.pieces(kind, first, rest)
+    if bodies.isDone(stage):
+        staysDone(stage, rest)
+
+proof goesAlong(kind: bodies.Stage, came: Bytes, stage: bodies.Stage, got: Bytes, at: int, n: int):
+    require isAlong(kind, came, stage, got, at) and 0 <= n <= len(got) - at
+    ensure isAlong(kind, came, bodies.after(stage, got[at:at + n]), got, at + bodies.used(stage, got[at:at + n]))
+    ensure bodies.given(kind, eaten(came, got, at + bodies.used(stage, got[at:at + n])))
+        == bodies.given(kind, eaten(came, got, at)) + bodies.given(stage, got[at:at + n])
+    s = got[at:at + n]
+    u = bodies.used(stage, s)
+    bodies.endsThere(stage, s)
+    first = eaten(came, got, at)
+    assert s == s[:u] + s[u:]
+    bodies.pieces(stage, s[:u], s[u:])
+    if u < len(s):
+        staysDone(bodies.after(stage, s[:u]), s[u:])
+    else:
+        assert s[:u] == s
+    assert bodies.used(stage, s[:u]) == u
+    base = len(came) - (len(got) - at)
+    assert s[:u] == got[at:][:u] and got[at:] == came[base:]
+    assert came[:base + u] == came[:base] + came[base:][:u]
+    assert eaten(came, got, at + u) == first + s[:u]
+    assert got[at + u:] == got[at:][u:] and came[base + u:] == came[base:][u:]
+    bodies.pieces(kind, first, s[:u])
+
+# Whether the connection is there when the body is whole and another call may follow.
+fn isHeld(keep: bool, link: Option[Link], kind: bodies.Stage, came: Bytes) -> bool:
+    return not keep or isPlain(link) or link is None and not bodies.after(kind, came) is bodies.Over
+
+fn isAllUsed(kind: bodies.Stage, came: Bytes) -> bool:
+    return bodies.after(kind, came) is bodies.Over and bodies.used(kind, came) == len(came)
+
+proof usesRest(kind: bodies.Stage, came: Bytes, stage: bodies.Stage, got: Bytes, at: int):
+    require isAlong(kind, came, stage, got, at)
+    ensure bodies.after(kind, came) == bodies.after(stage, got[at:])
+    ensure not isAllUsed(kind, came) or bodies.after(stage, got[at:]) is bodies.Over and bodies.used(stage, got[at:]) == len(got) - at
+    first = eaten(came, got, at)
+    assert came == first + got[at:]
+    bodies.pieces(kind, first, got[at:])
+
+proof isLast(spare: List[Spare], s: Spare):
+    require isUsable(s.link)
+    ensure Site(s.scheme, s.host, s.port) in sitesOf(spare + [s])
+    sites = sitesOf(spare + [s])
+    assert sites == sitesOf(spare) + [Site(s.scheme, s.host, s.port)]
+    assert sites[len(sites) - 1] == Site(s.scheme, s.host, s.port)
+
+fn lastOf(trips: List[Trip]) -> Trip:
+    require len(trips) > 0
+    return trips[len(trips) - 1]
+
+# What holds of the trips so far for an errand, after which cur is next and connections wait to
+# the sites in open. opened are those that waited at first.
+fn isWay(proxy: Proxy, trips: List[Trip], e: Errand, opened: List[Site], cur: Errand, open: List[Site]) -> bool:
+    if len(trips) == 0:
+        return cur == e and open == opened
+    a = lastOf(trips)
+    return trips[0].e == e and trips[0].open == opened and all(isFair(proxy, t) for t in trips)
+        and all(leadsTo(trips[i], trips[i + 1]) for i in range(len(trips) - 1))
+        and a.reply is Ok and next(a.e, a.reply.value) == Some(cur)
+        and (not isKept(a, "") or siteOf(a.e.to) in open)
+
+proof goesFurther(proxy: Proxy, trips: List[Trip], e: Errand, opened: List[Site], t: Trip):
+    require isWay(proxy, trips, e, opened, t.e, t.open) and isFair(proxy, t)
+    ensure isRoute(proxy, trips + [t], len(trips))
+    ensure (trips + [t])[0].e == e and (trips + [t])[0].open == opened
+    ensure doneIn(trips + [t]) == doneIn(trips) + t.acts and lastOf(trips + [t]) == t
+    whole = trips + [t]
+    assert whole[:len(whole) - 1] == trips and whole[len(whole) - 1] == t
+
+proof staysFair(proxy: Proxy, t: Trip, extra: List[outside.Act]):
+    require isFair(proxy, t) and isHeardOverH2(t.acts) and outside.dials(extra) == 0 and asks(extra) == []
+    ensure isFair(proxy, t.with(acts = t.acts + extra)) and isHeardOverH2(t.acts + extra)
+    outside.joined(t.acts, extra)
+    staysHeard(t.acts, extra)
+    staysUseless(t.acts, extra)
+    goesOn(t.acts, extra)
+    asksOn(t.acts, extra)
+    now = t.with(acts = t.acts + extra)
+    assert asks(now.acts) == asks(t.acts)
+    assert not isExact(t) or isExact(now)
+    assert outside.hasHeard(t.acts):
+        assert any(a is outside.Came for a in t.acts)
+    assert t.reply is Err or isHead(now, now.reply.value)
+
+proof readsOn(start: List[outside.Act], rest: List[outside.Act], extra: List[outside.Act]):
+    require outside.dials(rest) == 0 and asks(rest) == [] and outside.dials(extra) == 0 and asks(extra) == []
+    ensure outside.dials(rest + extra) == 0 and asks(rest + extra) == []
+    ensure start + rest + extra == start + (rest + extra)
+    ensure isEnded(rest + extra) == (isEnded(rest) if extra == [] else isEnded(extra))
+    outside.joined(rest, extra)
+    asksOn(rest, extra)
+
+proof answersJoin(a: List[outside.Act], b: List[outside.Act]):
+    require not outside.hasSent(b)
+    ensure answerIn(a + b) == answerIn(a) + answerIn(b)
+    decreases len(b)
+    if len(b) == 0:
+        assert a + b == a
+    else:
+        before = b[:len(b) - 1]
+        last = b[len(b) - 1]
+        assert b == before + [last]
+        outside.joined(before, [last])
+        assert outside.hasSent(b) or not last is outside.Sent
+        answersJoin(a, before)
+        assert (a + b)[:len(a + b) - 1] == a + before
+        assert (a + b)[len(a + b) - 1] == last
+
+proof endsAs(a: List[outside.Act], b: List[outside.Act]):
+    ensure b == [] or isEnded(a + b) == isEnded(b)
+    if len(b) > 0:
+        assert (a + b)[len(a + b) - 1] == b[len(b) - 1]
+
+proof answersHeard(by: outside.Line, came: Bytes, failed: bool):
+    ensure answerIn(outside.heard(by, came, failed)) == came
+    none: List[outside.Act] = []
+    first: List[outside.Act] = [outside.Came(by, came)] if came != "" else []
+    rest: List[outside.Act] = [outside.Failed(by)] if failed else [outside.Ended(by)] if came == "" else []
+    assert outside.heard(by, came, failed) == first + rest
+    if came != "":
+        answersOn(none, first)
+        assert none + first == first and answerIn(none) == ""
+    assert answerIn(first) == came
+    if len(rest) == 1:
+        assert (first + rest)[:len(first + rest) - 1] == first
+        assert (first + rest)[len(first + rest) - 1] == rest[0]
+
+proof isMoved(a: List[outside.Act], b: List[outside.Act], c: List[outside.Act]):
+    ensure a + b + c == a + (b + c)
+
+# What came before does not count when the later acts send something.
+proof answersAnew(a: List[outside.Act], b: List[outside.Act]):
+    require outside.hasSent(b)
+    ensure answerIn(a + b) == answerIn(b)
+    decreases len(b)
+    assert len(b) > 0
+    before = b[:len(b) - 1]
+    last = b[len(b) - 1]
+    assert b == before + [last]
+    assert (a + b)[:len(a + b) - 1] == a + before
+    assert (a + b)[len(a + b) - 1] == last
+    if not last is outside.Sent:
+        outside.joined(before, [last])
+        assert not outside.hasSent([last])
+        answersAnew(a, before)
+
+fn areAsks(sent: List[Bytes], c: Call, twice: bool) -> bool:
+    return sent == [] or sent == [writeCall(c, true)] or twice and sent == [writeCall(c, true), writeCall(c, true)]
+
+proof isJust(proxy: Proxy, t: Trip, c: Call):
+    require c == callFor(t.e, t.cookies) and isSound(c)
+    require outside.dials(t.acts) == 0 or not siteOf(t.e.to) in t.open or isUseless(t.acts)
+    require changesNothing(t.e.method) or not isRepeated(t.acts)
+    require not proxy is Direct or areAsks(asks(t.acts), c, changesNothing(t.e.method))
+    require t.reply is Err or outside.hasHeard(t.acts)
+        and (isHeardOverH2(t.acts) or isHeadOf(t.e.method, answerIn(t.acts), t.reply.value))
+    require t.reply is Ok or outside.hasLost(t.acts) or outside.hasHeard(t.acts) or cannot(proxy, c, t.reply.why)
+    ensure isFair(proxy, t)
+    w = writeCall(c, true)
+    assert isAsked(w, c)
+    if asks(t.acts) == [w]:
+        assert isExact(t)
+    elif asks(t.acts) == [w, w]:
+        assert not proxy is Direct or isExact(t)
+    assert not proxy is Direct or isExact(t)
+    assert t.reply is Err or isHead(t, t.reply.value)
+
+proof isKeptThen(t: Trip, kind: bodies.Stage, came: Bytes, keep: bool, more: Bytes):
+    require isBegun(t.e.method, answerIn(t.acts), kind, came, keep) and not isHeardOverH2(t.acts)
+    ensure isKept(t, more) == (keep and isAllUsed(kind, came + more))
+
+proof failsWell(t: Trip, rest: List[outside.Act], coded: bool, most: int, kind: bodies.Stage, head: Bytes, keep: bool, why: errors.Problem):
+    require isBegun(t.e.method, answerIn(t.acts), kind, head, keep) and 0 <= most < 0x1000000000000 and t.reply is Ok
+    require not isComplete(kind, head + answerIn(rest), isEnded(rest)) or len(bodies.given(kind, head + answerIn(rest))) > most
+    ensure isAnswer(t, rest, coded, most, Err(why))
+
+proof answersWell(t: Trip, rest: List[outside.Act], coded: bool, most: int, kind: bodies.Stage, head: Bytes, keep: bool, body: Bytes):
+    require isBegun(t.e.method, answerIn(t.acts), kind, head, keep) and 0 <= most < 0x1000000000000
+    require t.reply is Ok and isHead(t, t.reply.value) and len(body) <= most
+    require isComplete(kind, head + answerIn(rest), isEnded(rest)) and bodies.given(kind, head + answerIn(rest)) == body
+    ensure isAnswer(t, rest, coded, most, Ok(Reply(t.reply.value.status, t.reply.value.headers, body)) if coded else unpacked(Reply(t.reply.value.status, t.reply.value.headers, body), most))
+
+proof unpacksOr(r: Reply, most: int):
+    require 0 <= most < 0x1000000000000 and len(r.body) < 0x1000000000000
+    ensure unpacked(r, most) is Ok or errors.possible(unpacked(r, most).why)
+
+proof endsNow(a: List[outside.Act], b: List[outside.Act]):
+    require not isEnded(a)
+    ensure isEnded(a + b) == isEnded(b)
+    if len(b) == 0:
+        assert a + b == a
+    endsAs(a, b)
