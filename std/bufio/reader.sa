@@ -1,5 +1,6 @@
 use std.errors
 use std.io
+use std.outside
 
 const size = 65536
 
@@ -7,19 +8,26 @@ struct Reader[R: io.Reader]:
     from: R
     buffer: Bytes
     start: int
+    proof taken: Bytes
 
-    self = Reader(self.from, self.buffer[self.start:])
+    self = Reader(self.from, self.buffer[self.start:], self.taken)
     invariant 0 <= self.start <= len(self.buffer)
 
     impl new(take from: R) -> Reader[R]:
-        return Reader(from, [], 0)
+        return Reader(from, [], 0, "")
 
     impl readLine(mut self, mut line: Bytes, most: int) -> Result[bool, errors.Problem]:
         line.clear()
+        proof:
+            self.gaveNone()
         while true:
             invariant 0 <= self.start <= len(self.buffer)
             invariant len(line) <= most
             invariant all(c != '\n' for c in line)
+            invariant self.gave(old(self), acts, line)
+            proof:
+                was = self
+                had = line
             ahead = self.buffer[self.start:]
             at = scan(ahead, '\n')
             if at < len(ahead):
@@ -29,8 +37,12 @@ struct Reader[R: io.Reader]:
                 seg = ahead[:keep]
                 if len(seg) > most - len(line):
                     return Err(errors.TooLong)
+                proof:
+                    cut = line
                 line.append(seg)
                 self.start += at + 1
+                proof:
+                    lineEnds(old(self), was, self, acts, had, cut, at, line)
                 return Ok(true)
             else:
                 room = most - len(line)
@@ -39,26 +51,57 @@ struct Reader[R: io.Reader]:
                         if room > 0:
                             line.append(ahead[:room])
                             self.start += room
+                        proof:
+                            advanced(old(self), was, self, acts, had, room)
+                            assert line == had + was.ahead[:room]
+                            noFeed(had, was.ahead, room)
+                            before = acts
+                            middle = self
                         held = try self.fill(2)
                         if not held:
                             return Err(errors.TooLong)
+                        proof:
+                            self.gaveMore(old(self), middle, before, line, acts[len(before):], "")
+                            assert line + "" == line
                     else:
                         return Err(errors.TooLong)
                 else:
                     line.append(ahead)
                     self.start += len(ahead)
+                    proof:
+                        advanced(old(self), was, self, acts, had, len(ahead))
+                        assert line == had + was.ahead[:len(ahead)]
+                        noFeed(had, was.ahead, len(ahead))
+                        before = acts
+                        middle = self
                     more = try self.fill(1)
+                    proof:
+                        self.gaveMore(old(self), middle, before, line, acts[len(before):], "")
+                        assert line + "" == line
                     if not more:
+                        proof:
+                            self.from.overAfter(before, acts[len(before):])
+                            assert self.ahead == ""
+                            assert self.isOver(acts)
+                            assert self.gave(old(self), acts, line)
+                            assert line != "" or self.gave(old(self), acts, "")
                         return Ok(len(line) > 0)
 
     impl readTo(mut self, mut into: Bytes, end: int, most: int) -> Result[Nothing, errors.Problem]:
         mut added = 0
+        proof:
+            self.gaveNone()
+            assert into[len(into):] == ""
         while true:
             invariant 0 <= self.start <= len(self.buffer)
             invariant 0 <= added <= most
             invariant len(into) == len(old(into)) + added
             invariant into[:len(old(into))] == old(into)
             invariant all(c != end for c in into[len(old(into)):])
+            invariant self.gave(old(self), acts, into[len(old(into)):])
+            proof:
+                was = self
+                had = into
             ahead = self.buffer[self.start:]
             at = scan(ahead, end)
             if at < len(ahead):
@@ -71,6 +114,12 @@ struct Reader[R: io.Reader]:
                     return Err(errors.TooLong)
                 into.append(ahead[:at + 1])
                 self.start += at + 1
+                proof:
+                    advanced(old(self), was, self, acts, had[len(old(into)):], at + 1)
+                    addedMore(had, was.ahead[:at + 1], len(old(into)))
+                    assert into[len(old(into)):] == had[len(old(into)):] + was.ahead[:at + 1]
+                    assert self.gave(old(self), acts, into[len(old(into)):])
+                    endsWith(had, was.ahead, at, end, len(old(into)), into)
                 return Ok
             else:
                 room = most - added
@@ -86,16 +135,31 @@ struct Reader[R: io.Reader]:
                     added += len(ahead)
                 if added == most:
                     return Err(errors.TooLong)
+                proof:
+                    got = into[len(old(into)):]
+                    advanced(old(self), was, self, acts, had[len(old(into)):], len(was.ahead))
+                    addedMore(had, was.ahead[:len(was.ahead)], len(old(into)))
+                    assert got == had[len(old(into)):] + was.ahead[:len(was.ahead)]
+                    before = acts
+                    middle = self
                 more = try self.fill(1)
                 if not more:
                     return Err(errors.Cut)
+                proof:
+                    self.gaveMore(old(self), middle, before, got, acts[len(before):], "")
+                    assert got + "" == got
 
     impl readExactly(mut self, mut into: Bytes, count: int) -> Result[Nothing, errors.Problem]:
         have = len(self.buffer) - self.start
         first = count if count < have else have
+        proof:
+            self.gaveNone()
         if first > 0:
             into.append(self.buffer[self.start:self.start + first])
             self.start += first
+        proof:
+            advanced(old(self), old(self), self, [], "", first)
+            assert into[len(old(into)):] == "" + old(self).ahead[:first]
         need = count - first
         if need == 0:
             return Ok
@@ -108,13 +172,36 @@ struct Reader[R: io.Reader]:
                 invariant 0 <= left <= need
                 invariant into[:len(old(into))] == old(into)
                 invariant len(into) == len(old(into)) + count - left
+                invariant self.ahead == "" and self.gave(old(self), acts, into[len(old(into)):])
                 decreases left
+                proof:
+                    middle = self
+                    before = acts
+                    had = into
                 n = try self.from.read(mut into, left)
                 if n == 0:
                     return Err(errors.Cut)
+                proof:
+                    came = into[len(had):]
+                    self.taken = self.taken + came
+                    passes(middle, self, acts[len(before):], came)
+                    self.gaveMore(
+                        old(self), middle, before, had[len(old(into)):], acts[len(before):], came
+                    )
+                    assert into == had + came
+                    addedMore(had, came, len(old(into)))
                 left -= n
             return Ok
+        proof:
+            middle = self
+            before = into
+            had = before[len(old(into)):]
         enough = try self.fill(need)
+        proof:
+            self.gaveMore(old(self), middle, [], had, acts, "")
+            assert had + "" == had
+            filled = self
+            assert first + need == count and len(before) == len(old(into)) + first
         got = len(self.buffer) - self.start
         second = need if need < got else got
         if second > 0:
@@ -122,14 +209,28 @@ struct Reader[R: io.Reader]:
             self.start += second
         if not enough:
             return Err(errors.Cut)
+        proof:
+            assert second == need
+            advanced(old(self), filled, self, acts, had, second)
+            addedMore(before, filled.ahead[:second], len(old(into)))
+            assert into == before + filled.ahead[:second]
+            assert len(into) == len(before) + second
+            assert into[len(old(into)):] == had + filled.ahead[:second]
+            assert self.gave(old(self), acts, into[len(old(into)):])
         return Ok
 
     impl fill(mut self, count: int) -> Result[bool, errors.Problem]:
+        proof:
+            self.gaveNone()
         while len(self.buffer) - self.start < count:
             decreases count - (len(self.buffer) - self.start)
             invariant 0 <= self.start <= len(self.buffer)
             invariant self.ahead[:len(old(self).ahead)] == old(self).ahead
             invariant len(self.ahead) >= len(old(self).ahead)
+            invariant self.gave(old(self), acts, "")
+            proof:
+                was = self
+                before = acts
             if self.start > 0:
                 if self.start == len(self.buffer):
                     self.buffer.clear()
@@ -137,11 +238,20 @@ struct Reader[R: io.Reader]:
                 else:
                     self.buffer = self.buffer[self.start:].own()
                     self.start = 0
+            proof:
+                assert self == was
             room = count - len(self.buffer)
             mut ask = size - len(self.buffer)
             if count > size:
                 ask = room if room < size else size
             n = try self.from.read(mut self.buffer, ask)
+            proof:
+                came = self.ahead[len(was.ahead):]
+                self.taken = self.taken + came
+                assert self.ahead == was.ahead + came
+                comes(was, self, acts[len(before):], came)
+                self.gaveMore(old(self), was, before, "", acts[len(before):], "")
+                self.from.overAfter(before, acts[len(before):])
             if n == 0:
                 return Ok(false)
         return Ok(true)
@@ -158,22 +268,65 @@ struct Reader[R: io.Reader]:
     impl skip(mut self, count: int):
         self.start += count
 
+    proof gaveNone(self):
+        self.from.gaveNone()
+        assert self.taken[len(self.taken):] == ""
+        assert self.ahead + "" == "" + self.ahead
+
+    proof gaveMore(
+        self,
+        was: Reader[R],
+        now: Reader[R],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        if now.gave(was, a, x) and self.gave(now, b, y):
+            p = now.taken[len(was.taken):]
+            q = self.taken[len(now.taken):]
+            wentOn(self.taken, now.taken, was.taken)
+            self.from.gaveMore(was.from, now.from, a, p, b, q)
+            assert was.ahead + (p + q) == (was.ahead + p) + q
+            assert (x + now.ahead) + q == x + (now.ahead + q)
+            assert x + (y + self.ahead) == (x + y) + self.ahead
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        self.from.overAfter(a, b)
+
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         have = len(self.buffer) - self.start
+        proof:
+            self.gaveNone()
         if have > 0:
             first = most if most < have else have
             into.append(self.buffer[self.start:self.start + first])
             self.start += first
+            proof:
+                advanced(old(self), old(self), self, [], "", first)
+                assert into[len(old(into)):] == "" + old(self).ahead[:first]
             return Ok(first)
         if most >= size:
-            return self.from.read(mut into, most)
+            n = try self.from.read(mut into, most)
+            proof:
+                came = into[len(old(into)):]
+                self.taken = self.taken + came
+                passes(old(self), self, acts, came)
+            return Ok(n)
         more = try self.fill(1)
         if not more:
+            proof:
+                assert into[len(old(into)):] == ""
             return Ok(0)
+        proof:
+            filled = self
         got = len(self.buffer) - self.start
         second = most if most < got else got
         into.append(self.buffer[self.start:self.start + second])
         self.start += second
+        proof:
+            advanced(old(self), filled, self, acts, "", second)
+            assert into[len(old(into)):] == "" + filled.ahead[:second]
         return Ok(second)
 
 # Where c first is, or the end.
@@ -188,3 +341,86 @@ fn scan(s: Bytes, c: int) -> int:
         decreases len(s) - i
         i += 1
     return i
+
+# A line ends at the line feed that is at a place of what is ahead. had is what came of
+# it before, cut the same without a carriage return at its end that belongs to that line
+# feed, and line all of it.
+proof lineEnds[R: io.Reader](
+    was: Reader[R],
+    now: Reader[R],
+    after: Reader[R],
+    did: List[outside.Act],
+    had: Bytes,
+    cut: Bytes,
+    at: int,
+    line: Bytes
+):
+    require now.gave(was, did, had) and 0 <= at < len(now.ahead) and now.ahead[at] == '\n'
+    require after == now.with(ahead = now.ahead[at + 1:])
+    require all(c != '\n' for c in had) and all(now.ahead[k] != '\n' for k in range(at))
+    require cut
+        == (had[:len(had) - 1] if at == 0 and len(had) > 0 and had[len(had) - 1] == '\r' else had)
+    require line == cut + now.ahead[:at - 1 if at > 0 and now.ahead[at - 1] == '\r' else at]
+    ensure all(c != '\n' for c in line)
+    ensure after.gave(was, did, line + "\r\n")
+        or after.gave(was, did, line + "\n") and (line == "" or line[len(line) - 1] != '\r')
+    advanced(was, now, after, did, had, at + 1)
+    if at > 0 and now.ahead[at - 1] == '\r':
+        assert now.ahead[:at + 1] == now.ahead[:at - 1] + "\r\n"
+        assert had + now.ahead[:at + 1] == line + "\r\n"
+    elif at == 0 and len(had) > 0 and had[len(had) - 1] == '\r':
+        assert line == cut
+        assert now.ahead[:at + 1] == "\n"
+        assert had == cut + "\r"
+        assert had + now.ahead[:at + 1] == line + "\r\n"
+    else:
+        assert now.ahead[:at + 1] == now.ahead[:at] + "\n"
+        assert had + now.ahead[:at + 1] == line + "\n"
+        if at == 0:
+            assert line == had
+        else:
+            assert line[len(line) - 1] == now.ahead[at - 1]
+
+# To take n of the bytes that are ahead gives them.
+proof advanced[R: io.Reader](
+    was: Reader[R], now: Reader[R], after: Reader[R], did: List[outside.Act], got: Bytes, n: int
+):
+    require now.gave(was, did, got) and 0 <= n <= len(now.ahead)
+    require after == now.with(ahead = now.ahead[n:])
+    ensure after.gave(was, did, got + now.ahead[:n])
+    assert now.ahead == now.ahead[:n] + now.ahead[n:]
+    assert got + (now.ahead[:n] + now.ahead[n:]) == (got + now.ahead[:n]) + now.ahead[n:]
+
+proof noFeed(had: Bytes, ahead: Bytes, n: int):
+    require 0 <= n <= len(ahead)
+    require all(c != '\n' for c in had) and all(ahead[k] != '\n' for k in range(n))
+    ensure all(c != '\n' for c in had + ahead[:n])
+    pass
+
+proof addedMore(had: Bytes, more: Bytes, start: int):
+    require 0 <= start <= len(had)
+    ensure (had + more)[start:] == had[start:] + more
+    pass
+
+proof endsWith(had: Bytes, ahead: Bytes, at: int, end: int, start: int, whole: Bytes):
+    require 0 <= at < len(ahead) and ahead[at] == end and all(ahead[k] != end for k in range(at))
+    require 0 <= start <= len(had) and all(c != end for c in had[start:])
+    require whole == had + ahead[:at + 1]
+    ensure whole[len(whole) - 1] == end and all(c != end for c in whole[start:len(whole) - 1])
+    assert whole[start:len(whole) - 1] == had[start:] + ahead[:at]
+
+# What comes from below is given at once.
+proof passes[R: io.Reader](was: Reader[R], now: Reader[R], did: List[outside.Act], came: Bytes):
+    require now.taken == was.taken + came and was.ahead == "" and now.ahead == ""
+    require now.from.gave(was.from, did, came)
+    ensure now.gave(was, did, came)
+    assert now.taken[len(was.taken):] == came
+    assert "" + came == came + ""
+
+# What comes from below is ahead then.
+proof comes[R: io.Reader](was: Reader[R], now: Reader[R], did: List[outside.Act], came: Bytes):
+    require now.taken == was.taken + came and now.ahead == was.ahead + came
+    require now.from.gave(was.from, did, came)
+    ensure now.gave(was, did, "")
+    assert now.taken[len(was.taken):] == came
+    assert "" + now.ahead == now.ahead

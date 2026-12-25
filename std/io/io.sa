@@ -1,4 +1,5 @@
 use std.errors
+use std.outside
 
 const chunk = 65536
 const largest = 9223372036854775807
@@ -10,6 +11,9 @@ struct Section[R: ReaderAt]:
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         if self.at >= self.end:
+            proof:
+                self.gaveNone()
+                assert into[len(into):] == ""
             return Ok(0)
         n = most if most < self.end - self.at else self.end - self.at
         got = try self.from.readAt(mut into, n, self.at)
@@ -19,11 +23,29 @@ struct Section[R: ReaderAt]:
     impl seek(mut self, to: int):
         self.at = to
 
+    proof gaveNone(self):
+        self.from.holdsNone(self.at)
+
+    proof gaveMore(
+        self,
+        was: Section[R],
+        now: Section[R],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        if now.gave(was, a, x) and self.gave(now, b, y):
+            self.from.holdsMore(was.at, x, y)
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        pass
+
 struct Buffer:
     data: Bytes
     start: int
 
-    self = self.data[self.start:]
+    self = Buffer(self.data[self.start:])
     invariant 0 <= self.start <= len(self.data)
 
     impl new() -> Buffer:
@@ -58,22 +80,84 @@ struct Buffer:
     impl length(self) -> Result[int, errors.Problem]:
         return Ok(len(self.data) - self.start)
 
+    proof gaveNone(self):
+        pass
+
+    proof gaveMore(
+        self,
+        was: Buffer,
+        now: Buffer,
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        pass
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        pass
+
+    proof tookNone(self):
+        pass
+
+    proof tookMore(
+        self,
+        was: Buffer,
+        now: Buffer,
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        pass
+
+    proof holdsNone(self, start: int):
+        pass
+
+    proof holdsMore(self, start: int, x: Bytes, y: Bytes):
+        pass
+
 struct Limited[R: Reader]:
     from: R
     left: int
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         if self.left <= 0:
+            proof:
+                self.gaveNone()
+                assert into[len(into):] == ""
             return Ok(0)
         n = most if most < self.left else self.left
         got = try self.from.read(mut into, n)
         self.left -= got
         return Ok(got)
 
+    proof gaveNone(self):
+        self.from.gaveNone()
+
+    proof gaveMore(
+        self,
+        was: Limited[R],
+        now: Limited[R],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        self.from.gaveMore(was.from, now.from, a, x, b, y)
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        self.from.overAfter(a, b)
+
 struct Joined[A: Reader, B: Reader]:
     first: A
     second: B
     turned: bool
+    proof acted: int
+    proof given: int
+
+    impl new(take first: A, take second: B) -> Joined[A, B]:
+        return Joined(first, second, false, 0, 0)
 
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         if not self.turned:
@@ -81,49 +165,248 @@ struct Joined[A: Reader, B: Reader]:
             if n > 0:
                 return Ok(n)
             self.turned = true
-        return self.second.read(mut into, most)
+            proof:
+                self.second.gaveNone()
+                self.acted = 0
+                self.given = 0
+        proof:
+            before = acts
+        n = try self.second.read(mut into, most)
+        proof:
+            self.acted = self.acted + len(acts) - len(before)
+            self.given = self.given + n
+            self.second.overAfter(before, acts[len(before):])
+        return Ok(n)
+
+    proof gaveNone(self):
+        self.first.gaveNone()
+        self.second.gaveNone()
+
+    proof gaveMore(
+        self,
+        was: Joined[A, B],
+        now: Joined[A, B],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        if now.gave(was, a, x) and self.gave(now, b, y):
+            joinedGave(self, was, now, a, x, b, y)
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        self.second.overAfter(a, b)
+
+proof joinedGave[A: Reader, B: Reader](
+    last: Joined[A, B],
+    was: Joined[A, B],
+    now: Joined[A, B],
+    a: List[outside.Act],
+    x: Bytes,
+    b: List[outside.Act],
+    y: Bytes
+):
+    require now.gave(was, a, x) and last.gave(now, b, y)
+    ensure last.gave(was, a + b, x + y)
+    if not last.turned:
+        last.first.gaveMore(was.first, now.first, a, x, b, y)
+    elif was.turned:
+        last.second.gaveMore(was.second, now.second, a, x, b, y)
+    elif now.turned:
+        n = len(a) - now.acted
+        m = len(x) - now.given
+        last.second.gaveMore(was.second, now.second, a[n:], x[m:], b, y)
+        assert (a + b)[:n] == a[:n] and (a + b)[n:] == a[n:] + b
+        assert (x + y)[:m] == x[:m] and (x + y)[m:] == x[m:] + y
+    else:
+        n = len(b) - last.acted
+        m = len(y) - last.given
+        last.first.gaveMore(was.first, now.first, a, x, b[:n], y[:m])
+        last.first.overAfter(a, b[:n])
+        assert (a + b)[:len(a) + n] == a + b[:n] and (a + b)[len(a) + n:] == b[n:]
+        assert (x + y)[:len(x) + m] == x + y[:m] and (x + y)[len(x) + m:] == y[m:]
 
 struct Tee[R: Reader, W: Writer]:
     from: R
     to: W
+    proof asked: List[outside.Act]
+    proof told: List[outside.Act]
+
+    impl new(take from: R, take to: W) -> Tee[R, W]:
+        return Tee(from, to, [], [])
 
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         was = len(into)
         n = try self.from.read(mut into, most)
+        proof:
+            before = acts
+            self.asked = self.asked + before
+            grown(old(self).asked, before)
         if n == 0:
+            proof:
+                self.to.tookNone()
+                grown(self.told, [])
+                assert into[len(old(into)):] == ""
             return Ok(0)
         match self.to.write(into[was:]):
             case Ok:
+                proof:
+                    self.told = self.told + acts[len(before):]
+                    grown(old(self).told, acts[len(before):])
                 return Ok(n)
             case Err(why):
                 into = into[:was].own()
                 return Err(why)
 
+    proof gaveNone(self):
+        self.from.gaveNone()
+        self.to.tookNone()
+        grown(self.asked, [])
+        grown(self.told, [])
+
+    proof gaveMore(
+        self,
+        was: Tee[R, W],
+        now: Tee[R, W],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        if now.gave(was, a, x) and self.gave(now, b, y):
+            afterMore(self.asked, now.asked, was.asked)
+            afterMore(self.told, now.told, was.told)
+            self.from.gaveMore(
+                was.from, now.from, now.asked[len(was.asked):], x, self.asked[len(now.asked):], y
+            )
+            self.to.tookMore(
+                was.to, now.to, now.told[len(was.told):], x, self.told[len(now.told):], y
+            )
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        self.from.overAfter(a, b)
+
+proof grown(was: List[outside.Act], more: List[outside.Act]):
+    ensure isAfter(was + more, was) and (was + more)[len(was):] == more
+    ensure isAfter(was, was) and was[len(was):] == []
+    pass
+
+# What both parts of a list grew by is what the whole of it grew by.
+proof afterMore(now: List[outside.Act], middle: List[outside.Act], was: List[outside.Act]):
+    require isAfter(middle, was) and isAfter(now, middle)
+    ensure isAfter(now, was)
+    ensure now[len(was):] == middle[len(was):] + now[len(middle):]
+    assert now[:len(was)] == now[:len(middle)][:len(was)]
+
 struct Both[A: Writer, B: Writer]:
     first: A
     second: B
+    proof toFirst: List[outside.Act]
+    proof toSecond: List[outside.Act]
+
+    impl new(take first: A, take second: B) -> Both[A, B]:
+        return Both(first, second, [], [])
 
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
         try self.first.write(data)
-        return self.second.write(data)
+        proof:
+            before = acts
+            self.toFirst = self.toFirst + before
+        try self.second.write(data)
+        proof:
+            self.toSecond = self.toSecond + acts[len(before):]
+        return Ok
+
+    proof tookNone(self):
+        self.first.tookNone()
+        self.second.tookNone()
+        grown(self.toFirst, [])
+        grown(self.toSecond, [])
+
+    proof tookMore(
+        self,
+        was: Both[A, B],
+        now: Both[A, B],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        if now.took(was, a, x) and self.took(now, b, y):
+            afterMore(self.toFirst, now.toFirst, was.toFirst)
+            afterMore(self.toSecond, now.toSecond, was.toSecond)
+            self.first.tookMore(
+                was.first,
+                now.first,
+                now.toFirst[len(was.toFirst):],
+                x,
+                self.toFirst[len(now.toFirst):],
+                y
+            )
+            self.second.tookMore(
+                was.second,
+                now.second,
+                now.toSecond[len(was.toSecond):],
+                x,
+                self.toSecond[len(now.toSecond):],
+                y
+            )
 
 struct Nowhere:
     fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
         return Ok
 
-impl copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[int, errors.Problem]:
+    proof tookNone(self):
+        pass
+
+    proof tookMore(
+        self,
+        was: Nowhere,
+        now: Nowhere,
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        pass
+
+impl copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[Copied, errors.Problem]:
     mut buf: Bytes = []
     buf.reserve(chunk)
     mut total = 0
+    proof:
+        mut data: Bytes = []
+        mut asked: List[outside.Act] = []
+        mut told: List[outside.Act] = []
+        from.gaveNone()
+        to.tookNone()
     while true:
-        invariant 0 <= total
+        invariant total == len(data)
+        invariant from.gave(old(from), asked, data) and to.took(old(to), told, data)
         buf.clear()
+        proof:
+            wasFrom = from
+            wasTo = to
+            before = acts
         n = try from.read(mut buf, chunk)
+        proof:
+            reading = acts[len(before):]
+            from.gaveMore(old(from), wasFrom, asked, data, reading, buf)
+            from.overAfter(asked, reading)
+            asked = asked + reading
+            middle = acts
         if n == 0:
-            return Ok(total)
+            proof:
+                assert data + buf == data
+            return Ok(Copied(total, data, asked, told))
         if total > largest - n:
             return Err(errors.Full)
         try to.write(buf)
+        proof:
+            writing = acts[len(middle):]
+            to.tookMore(old(to), wasTo, told, data, writing, buf)
+            told = told + writing
+            data = data + buf
         total += n
 
 impl readAll[R: Reader](mut from: R, most: int) -> Result[Bytes, errors.Problem]:
@@ -132,13 +415,24 @@ impl readAll[R: Reader](mut from: R, most: int) -> Result[Bytes, errors.Problem]
     mut out: Bytes = []
     mut buf: Bytes = []
     buf.reserve(chunk)
+    proof:
+        from.gaveNone()
     while true:
         invariant len(out) <= most
+        invariant from.gave(old(from), acts, out)
         left = most - len(out)
         ask = chunk if left >= chunk - 1 else left + 1
         buf.clear()
+        proof:
+            was = from
+            before = acts
         n = try from.read(mut buf, ask)
+        proof:
+            from.gaveMore(old(from), was, before, out, acts[len(before):], buf)
+            from.overAfter(before, acts[len(before):])
         if n == 0:
+            proof:
+                assert out + buf == out
             return Ok(out)
         if n > left:
             return Err(errors.TooLong)

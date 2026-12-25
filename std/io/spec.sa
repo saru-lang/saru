@@ -1,9 +1,28 @@
 # Data that comes and goes in pieces, so that a program need not hold all of it.
 
 use std.errors
+use std.outside
 
 # What gives data, such as a file, a connection, or what unpacks another one.
+#
+# gave says that the calls since was, which did these acts outside, have given just
+# these bytes, and isOver that the end has come during these acts or before them.
 interface Reader:
+    proof gave(self, was: Self, did: List[outside.Act], got: Bytes) -> bool
+
+    proof isOver(self, did: List[outside.Act]) -> bool
+
+    law gaveNone(self):
+        ensure self.gave(self, [], "")
+
+    law gaveMore(
+        self, was: Self, now: Self, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes
+    ):
+        ensure not (now.gave(was, a, x) and self.gave(now, b, y)) or self.gave(was, a + b, x + y)
+
+    law overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        ensure not self.isOver(b) or self.isOver(a + b)
+
     # Adds what comes next to into, at most so many bytes. The result is how much
     # came, and 0 at the end.
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
@@ -11,15 +30,41 @@ interface Reader:
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
+        ensure result is Err or self.gave(old(self), acts, into[len(old(into)):])
+        ensure result is Err or 0 < result.value or self.isOver(acts)
 
-# What takes data.
+# What takes data. took says that the calls since was, which did these acts outside,
+# have taken just these bytes.
 interface Writer:
+    proof took(self, was: Self, did: List[outside.Act], data: Bytes) -> bool
+
+    law tookNone(self):
+        ensure self.took(self, [], "")
+
+    law tookMore(
+        self, was: Self, now: Self, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes
+    ):
+        ensure not (now.took(was, a, x) and self.took(now, b, y)) or self.took(was, a + b, x + y)
+
     # Writes all of data.
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.took(old(self), acts, data)
 
-# What has data at places, such as a file.
+# What has data at places, such as a file. holds says that these bytes are at start
+# and after it, and isEnd that nothing is there.
 interface ReaderAt:
+    proof holds(self, start: int, got: Bytes) -> bool
+
+    proof isEnd(self, start: int) -> bool
+
+    law holdsNone(self, start: int):
+        ensure self.holds(start, "")
+
+    law holdsMore(self, start: int, x: Bytes, y: Bytes):
+        ensure not (self.holds(start, x) and self.holds(start + len(x), y))
+            or self.holds(start, x + y)
+
     # Adds what is at start and after it to into, at most so many bytes. The
     # result is how much that was, and 0 at the end.
     fn readAt(self, mut into: Bytes, most: int, start: int) -> Result[int, errors.Problem]:
@@ -27,6 +72,8 @@ interface ReaderAt:
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
+        ensure result is Err or self.holds(start, into[len(old(into)):])
+        ensure result is Err or 0 < result.value or self.isEnd(start)
 
     # How much there is.
     fn length(self) -> Result[int, errors.Problem]:
@@ -37,9 +84,17 @@ interface ReaderAt:
 type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
     invariant 0 <= self.at
 
+    fn gave(self, was: Section[R], did: List[outside.Act], got: Bytes) -> bool:
+        return self.from == was.from
+            and self.end == was.end
+            and self.at == was.at + len(got)
+            and self.from.holds(was.at, got)
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.at >= self.end or self.from.isEnd(self.at)
+
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
-        ensure self.end == old(self).end
-            and self.at == old(self).at + (result.value if result is Ok else 0)
+        ensure result is Ok or self == old(self)
         ensure self.at <= self.end or self.at == old(self).at
 
     fn seek(mut self, to: int):
@@ -47,59 +102,152 @@ type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
         ensure self == old(self).with(at = to)
 
 # Data in memory that was written and not yet read.
-type Buffer = Bytes implements Reader, Writer, ReaderAt:
+type Buffer(rest: Bytes) implements Reader, Writer, ReaderAt:
+    fn gave(self, was: Buffer, did: List[outside.Act], got: Bytes) -> bool:
+        return was.rest == got + self.rest and did == []
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.rest == ""
+
+    fn took(self, was: Buffer, did: List[outside.Act], data: Bytes) -> bool:
+        return self.rest == was.rest + data and did == []
+
+    fn holds(self, start: int, got: Bytes) -> bool:
+        return got == ""
+            or 0 <= start
+                and start + len(got) <= len(self.rest)
+                and self.rest[start:start + len(got)] == got
+
+    fn isEnd(self, start: int) -> bool:
+        return start >= len(self.rest)
+
     fn new() -> Buffer:
-        ensure result == ""
+        ensure result.rest == ""
 
     fn of(data: Bytes) -> Buffer:
-        ensure result == data
+        ensure result.rest == data
 
     fn len(self) -> int:
-        ensure result == len(self)
+        ensure result == len(self.rest)
 
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
-        ensure result == Ok(most if most < len(old(self)) else len(old(self)))
-        ensure into == old(into) + old(self)[:result.value] and self == old(self)[result.value:]
+        ensure result == Ok(most if most < len(old(self).rest) else len(old(self).rest))
 
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
-        ensure result is Ok and self == old(self) + data
+        ensure result is Ok and self.rest == old(self).rest + data
 
     fn readAt(self, mut into: Bytes, most: int, start: int) -> Result[int, errors.Problem]:
-        ensure into
-            == old(into)
-                + (
-                    self[start:start + most if start + most < len(self) else len(self)]
-                        if start < len(self)
-                        else ""
-                )
+        ensure result
+            == Ok(
+                0
+                    if start >= len(self.rest)
+                    else most
+                    if most < len(self.rest) - start
+                    else len(self.rest) - start
+            )
 
     fn length(self) -> Result[int, errors.Problem]:
-        ensure result == Ok(len(self))
+        ensure result == Ok(len(self.rest))
 
 # The next so many bytes of another reader, and then the end.
 type Limited[R: Reader](from: R, left: int) implements Reader:
+    fn gave(self, was: Limited[R], did: List[outside.Act], got: Bytes) -> bool:
+        return self.left == was.left - len(got)
+            and (0 <= self.left or got == "")
+            and self.from.gave(was.from, did, got)
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.left <= 0 or self.from.isOver(did)
+
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
-        ensure self.left == old(self).left - (result.value if result is Ok else 0)
-        ensure 0 <= self.left or self.left == old(self).left
+        ensure result is Ok or self.left == old(self).left
 
-# All of one reader and then all of another one.
-type Joined[A: Reader, B: Reader](first: A, second: B, turned: bool) implements Reader
+# All of one reader and then all of another one. turned says that the first one is at
+# its end, since when so many acts and bytes have come from the second one.
+type Joined[A: Reader, B: Reader](
+    first: A, second: B, turned: bool, proof acted: int, proof given: int
+) implements Reader:
+    fn new(first: A, second: B) -> Joined[A, B]:
+        ensure result == Joined(first, second, false, 0, 0)
 
-# Gives what another reader does, and writes it as well.
-type Tee[R: Reader, W: Writer](from: R, to: W) implements Reader
+    fn gave(self, was: Joined[A, B], did: List[outside.Act], got: Bytes) -> bool:
+        if not self.turned:
+            return not was.turned
+                and self.second == was.second
+                and self.first.gave(was.first, did, got)
+        if was.turned:
+            return self.first == was.first
+                and self.acted == was.acted + len(did)
+                and self.given == was.given + len(got)
+                and self.second.gave(was.second, did, got)
+        return 0 <= self.acted <= len(did)
+            and 0 <= self.given <= len(got)
+            and self.first.gave(was.first, did[:len(did) - self.acted], got[:len(got) - self.given])
+            and self.first.isOver(did[:len(did) - self.acted])
+            and self.second.gave(
+                was.second, did[len(did) - self.acted:], got[len(got) - self.given:]
+            )
 
-# Writes the same to two writers.
-type Both[A: Writer, B: Writer](first: A, second: B) implements Writer
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.turned and self.second.isOver(did)
+
+# Gives what another reader does, and writes it as well. asked is what reading has done
+# outside so far, and told what writing has.
+type Tee[R: Reader, W: Writer](
+    from: R, to: W, proof asked: List[outside.Act], proof told: List[outside.Act]
+) implements Reader:
+    fn new(from: R, to: W) -> Tee[R, W]:
+        ensure result == Tee(from, to, [], [])
+
+    fn gave(self, was: Tee[R, W], did: List[outside.Act], got: Bytes) -> bool:
+        return isAfter(self.asked, was.asked)
+            and isAfter(self.told, was.told)
+            and self.from.gave(was.from, self.asked[len(was.asked):], got)
+            and self.to.took(was.to, self.told[len(was.told):], got)
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.from.isOver(did)
+
+private fn isAfter(now: List[outside.Act], was: List[outside.Act]) -> bool:
+    return len(was) <= len(now) and now[:len(was)] == was
+
+# Writes the same to two writers. toFirst and toSecond are what that has done outside.
+type Both[A: Writer, B: Writer](
+    first: A, second: B, proof toFirst: List[outside.Act], proof toSecond: List[outside.Act]
+) implements Writer:
+    fn new(first: A, second: B) -> Both[A, B]:
+        ensure result == Both(first, second, [], [])
+
+    fn took(self, was: Both[A, B], did: List[outside.Act], data: Bytes) -> bool:
+        return isAfter(self.toFirst, was.toFirst)
+            and isAfter(self.toSecond, was.toSecond)
+            and self.first.took(was.first, self.toFirst[len(was.toFirst):], data)
+            and self.second.took(was.second, self.toSecond[len(was.toSecond):], data)
 
 # Takes everything and keeps nothing.
-type Nowhere() implements Writer
+type Nowhere() implements Writer:
+    fn took(self, was: Nowhere, did: List[outside.Act], data: Bytes) -> bool:
+        return did == []
 
-# Writes all that comes, up to the end. The result is how much that was.
-fn copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[int, errors.Problem]:
+# How many bytes copy has moved, and which. asked and told are what reading and writing
+# them has done outside.
+type Copied(
+    count: int, proof data: Bytes, proof asked: List[outside.Act], proof told: List[outside.Act]
+)
+
+# Writes all that comes, up to the end.
+fn copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[Copied, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or 0 <= result.value
+    ensure result is Err
+        or result.value.count == len(result.value.data)
+            and from.gave(old(from), result.value.asked, result.value.data)
+            and from.isOver(result.value.asked)
+            and to.took(old(to), result.value.told, result.value.data)
 
 # All that comes, up to the end. Fails with TooLong if that is more than most.
 fn readAll[R: Reader](mut from: R, most: int) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or len(result.value) <= most
+    ensure result is Err
+        or len(result.value) <= most
+            and from.gave(old(from), acts, result.value)
+            and from.isOver(acts)

@@ -7,6 +7,7 @@ use std.errors
 use std.hash.crc32
 use std.io
 use std.math.bits
+use std.outside
 
 # How much is held before it is compressed.
 const piece = 0x100000
@@ -60,10 +61,12 @@ struct Packing[W: io.Writer]:
         proof:
             assert data[:0] == ""
             assert self.seen + "" == self.seen
+            self.tookNone()
         while i < n:
             invariant 0 <= i <= n
             invariant len(self.held) < piece
             invariant self.seen == old(self).seen + data[:i]
+            invariant self.passed(old(self), acts)
             invariant sound(
                 self.finished,
                 self.body,
@@ -81,7 +84,12 @@ struct Packing[W: io.Writer]:
                     assert data[:i] + data[i:i + piece] == data[:i + piece]
                     assert (old(self).seen + data[:i]) + data[i:i + piece]
                         == old(self).seen + (data[:i] + data[i:i + piece])
+                proof:
+                    middle = self
+                    before = acts
                 try self.pack(data[i:i + piece])
+                proof:
+                    passedOn(old(self), middle, self, before, acts[len(before):])
                 i += piece
             else:
                 room = piece - len(self.held)
@@ -121,8 +129,12 @@ struct Packing[W: io.Writer]:
                         assert was + head == old(self).seen + data[:i]
                         assert was + (head + data[i:i + fits]) == (was + head) + data[i:i + fits]
                         assert was + full == old(self).seen + data[:i + fits]
+                    proof:
+                        middle = self
+                        before = acts
                     try self.pack(full)
                     proof:
+                        passedOn(old(self), middle, self, before, acts[len(before):])
                         assert self.seen == old(self).seen + data[:i + fits]
                 i += fits
         proof:
@@ -172,12 +184,21 @@ struct Packing[W: io.Writer]:
             try self.to.write(header())
         return self.to.write(tail)
 
+    proof tookNone(self):
+        self.to.tookNone()
+        assert self.given[len(self.given):] == ""
+
+    proof tookMore(self, was: Packing[W], now: Packing[W], a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
+        if now.took(was, a, x) and self.took(now, b, y):
+            passedOn(was, now, self, a, b)
+
     # Compresses a piece and gives it on. What was seen and given counts whether or
     # not the writer takes it, as after a failure nothing is promised about it.
     fn pack(mut self, chunk: Bytes) -> Result[Nothing, errors.Problem]:
         require 0 < len(chunk) <= piece and len(self.held) == 0
         ensure result is Ok or errors.possible(result.why)
         ensure self.seen == old(self).seen + chunk
+        ensure result is Err or self.passed(old(self), acts)
         ensure len(self.held) == 0 and self.finished == old(self).finished
         ensure sound(
             self.finished,
@@ -214,9 +235,19 @@ struct Packing[W: io.Writer]:
             self.seen = self.seen + chunk
             assert self.seen == dataFrom(self.finished, 0) + self.bodyData + self.held
             self.given = front + (header() + self.body)
+            more: Bytes = part if started else header() + part
+            assert self.given == old(self).given + more
+            assert self.given[len(old(self).given):] == more
         if not started:
             try self.to.write(header())
-        return self.to.write(part)
+        proof:
+            middle = self.to
+            before = acts
+        try self.to.write(part)
+        proof:
+            if not started:
+                self.to.tookMore(old(self).to, middle, before, header(), acts[len(before):], part)
+        return Ok
 
 fn dataFrom(members: List[Finished], i: int) -> Bytes:
     require 0 <= i
@@ -433,3 +464,18 @@ proof modAdd(a: int, b: int):
 
 # A member that is complete: its parts, and what they hold.
 type Finished(body: Bytes, data: Bytes)
+
+proof passedOn[W: io.Writer](
+    was: Packing[W],
+    now: Packing[W],
+    last: Packing[W],
+    a: List[outside.Act],
+    b: List[outside.Act]
+):
+    require now.passed(was, a) and last.passed(now, b)
+    ensure last.passed(was, a + b)
+    p = now.given[len(was.given):]
+    q = last.given[len(now.given):]
+    last.to.tookMore(was.to, now.to, a, p, b, q)
+    assert last.given[:len(was.given)] == last.given[:len(now.given)][:len(was.given)]
+    assert last.given[len(was.given):] == p + q

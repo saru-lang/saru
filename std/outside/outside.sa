@@ -11,6 +11,29 @@ proof joinedSent(a: List[Act], b: List[Act]):
     assert not isSecret(whole) or isSecret(b):
         assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
 
+proof joinedBytes(a: List[Act], b: List[Act]):
+    decreases len(b)
+    whole = a + b
+    assert not hasEnded(a) or hasEnded(whole):
+        assert all(whole[i] == a[i] for i in range(len(a)))
+    assert not hasEnded(b) or hasEnded(whole):
+        assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
+    if len(b) == 0:
+        assert whole == a
+        assert received(b) == "" and delivered(b) == ""
+    else:
+        n = len(b) - 1
+        joinedBytes(a, b[:n])
+        assert whole[:len(whole) - 1] == a + b[:n] and whole[len(whole) - 1] == b[n]
+        came: Bytes = b[n].reply if b[n] is Came else ""
+        went: Bytes = b[n].data if b[n] is Sent else ""
+        assert received(b) == received(b[:n]) + came
+            and received(whole) == received(a + b[:n]) + came
+        assert delivered(b) == delivered(b[:n]) + went
+            and delivered(whole) == delivered(a + b[:n]) + went
+        assert (received(a) + received(b[:n])) + came == received(a) + (received(b[:n]) + came)
+        assert (delivered(a) + delivered(b[:n])) + went == delivered(a) + (delivered(b[:n]) + went)
+
 proof joined(a: List[Act], b: List[Act]):
     dialsNone(a)
     dialsNone(b)
@@ -57,12 +80,37 @@ proof aboutHeard(by: Line, came: Bytes, failed: bool):
         assert acts == [Failed(by)]
     else:
         assert acts == [Ended(by)]
+    bytesHeard(by, came, failed)
 
 proof sentOne(a: Act):
     ensure sent([a]) == ([a.data] if a is Sent else [])
     none: List[Act] = []
     assert none + [a] == [a] and sent(none) == []
     joinedSent(none, [a])
+
+proof bytesHeard(by: Line, came: Bytes, failed: bool):
+    ensure received(heard(by, came, failed)) == came and delivered(heard(by, came, failed)) == ""
+    ensure hasEnded(heard(by, came, failed)) == (came == "" and not failed)
+    bytesOne(Came(by, came))
+    bytesOne(Failed(by))
+    bytesOne(Ended(by))
+    joinedBytes([Came(by, came)], [Failed(by)])
+    if came != "":
+        if failed:
+            assert heard(by, came, failed) == [Came(by, came)] + [Failed(by)]
+        else:
+            assert heard(by, came, failed) == [Came(by, came)]
+    elif failed:
+        assert heard(by, came, failed) == [Failed(by)]
+    else:
+        assert heard(by, came, failed) == [Ended(by)]
+
+proof bytesOne(a: Act):
+    ensure received([a]) == (a.reply if a is Came else "")
+    ensure delivered([a]) == (a.data if a is Sent else "")
+    ensure hasEnded([a]) == (a is Ended)
+    none: List[Act] = []
+    assert [a][:0] == none and received(none) == "" and delivered(none) == ""
 
 proof aboutSaid(to: Line, data: Bytes, failed: bool):
     acts = said(to, data, failed)
@@ -75,3 +123,10 @@ proof aboutSaid(to: Line, data: Bytes, failed: bool):
         assert acts[1] is Failed
     else:
         assert acts == [Sent(to, data)]
+    bytesSaid(to, data, failed)
+
+proof bytesSaid(to: Line, data: Bytes, failed: bool):
+    ensure received(said(to, data, failed)) == "" and delivered(said(to, data, failed)) == data
+    bytesOne(Sent(to, data))
+    bytesOne(Failed(to))
+    joinedBytes([Sent(to, data)], [Failed(to)])
