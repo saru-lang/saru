@@ -6,6 +6,7 @@ use std.net.http
 use std.net.netip
 use std.net.textproto
 use std.net.url
+use std.outside
 use std.strings
 
 # to is the server that answers, with the path that goes ahead of each one. behind
@@ -26,6 +27,24 @@ type Proxy(to: url.Url, behind: bool, secure: bool, ms: int, most: int) implemen
     # Never fails: what goes wrong becomes an answer that says so.
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         ensure http.isSafe(result)
+        ensure isPassedOn(self, r, client, acts, result)
+
+# Whether a request was dealt with as it should: nobody is asked for one that asked gives
+# nothing for. Otherwise the server is, once if that changes something, and its reply is the
+# answer. The proxy says that this failed only if no whole reply came, or one that is too
+# long or of no use. What came over HTTP/2 is not looked at.
+private fn isPassedOn(p: Proxy, r: http.Request, client: net.Addr, acts: List[outside.Act], a: http.Response) -> bool:
+    match asked(p, r, client):
+        case Some(e):
+            reply = http.replyIn(e.method, acts)
+            return http.isOneCall(e, acts)
+                and (http.isHeardOverH2(acts) or reply is http.Whole and a == answered(reply.reply)
+                    or (a == failure(502) or a == failure(504)) and (not http.isGood(e, acts, p.most) or not 100 <= reply.reply.status < 1000))
+        case None:
+            return acts == [] and a == failure(400)
+
+private fn failure(status: int) -> http.Response:
+    return http.Response(status, http.Plain, [], "")
 
 fn isTarget(to: url.Url) -> bool:
     return url.isSound(to) and (to.scheme == "http" or to.scheme == "https")

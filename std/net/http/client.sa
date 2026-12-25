@@ -210,6 +210,7 @@ struct Client:
                 self.gaveNone()
                 assert into[len(into):] == ""
                 assert isAllOf(self.tour, self.given)
+                startsWith(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             return Ok(0)
         got = self.more(mut into, most)
         proof:
@@ -222,6 +223,7 @@ struct Client:
                 assert isAllOf(self.tour, self.given)
             if got is Err:
                 assert not isWhole(self.tour)
+            startsWith(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
         return got
 
     proof gaveNone(self):
@@ -782,7 +784,7 @@ struct Client:
                         assert acts[0] == did[0]
                     if not changesNothing(e.method):
                         opensAgain(did, more)
-                    if outside.hasSent(more):
+                    if asks(more) != []:
                         answersAnew(did, more)
                     assert not site in waits or not isHasty(acts)
                     assert changesNothing(e.method) or not isRepeated(acts)
@@ -843,7 +845,7 @@ struct Client:
         ensure not result is Failed or isCaused(old(self).proxy, e.method, c, acts, result.why)
         ensure not result is Answered or outside.hasHeard(acts) and (isHeardOverH2(acts) or outside.hasSent(acts))
         ensure not old(self).proxy is Direct or asks(acts) == [] or asks(acts) == [writeCall(c, true)]
-        ensure not old(self).proxy is Direct or not result is Answered or isHeardOverH2(acts) or asks(acts) != []
+        ensure not result is Answered or isHeardOverH2(acts) or asks(acts) != []
         ensure not old(self).proxy is Direct or not result is Retry or changesNothing(e.method) or asks(acts) == []
         ensure not result is Answered or isHeardOverH2(acts) or isHeadOf(e.method, answerIn(acts), result.reply)
         ensure self.given == "" and self.asked == old(self).asked and 0 <= self.kept < time.endOfTime
@@ -1015,7 +1017,7 @@ struct Client:
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
             invariant outside.hasSent(acts) and self.got == answerIn(acts) and (len(self.got) == 0 or outside.hasHeard(acts))
-            invariant not old(self).proxy is Direct or asks(acts) == [writeCall(c, true)]
+            invariant asks(acts) != [] and (not old(self).proxy is Direct or asks(acts) == [writeCall(c, true)])
             invariant not isRepeated(acts) and (reuse or isDialing(acts))
             invariant outside.dials(acts) <= 1 and (outside.dials(acts) == 0 or not kept)
             invariant hasSite(old(self).spare, e.to.scheme, e.to.host, port) or isDialing(acts)
@@ -1493,7 +1495,7 @@ proof causedAnew(proxy: Proxy, method: Bytes, c: Call, a: List[outside.Act], b: 
     staysHeard(a, b)
     asksOn(a, b)
     noReplyYet(method)
-    if outside.hasSent(b):
+    if asks(b) != []:
         answersAnew(a, b)
     else:
         answersJoin(a, b)
@@ -1618,6 +1620,22 @@ proof tellsAll(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, ov
         last = t.trips[len(t.trips) - 1]
         if not last.reply is Err and not isHeardOverH2(last.acts):
             assert kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, over, given)
+
+proof startsWith(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, over: bool, flow: int, given: Bytes):
+    require isReading(t, kind, came, got, at, over, flow, given)
+    ensure flow > 0 or isStartOf(t, given)
+    if len(t.trips) > 0 and flow <= 0:
+        last = t.trips[len(t.trips) - 1]
+        if not last.reply is Err and not isHeardOverH2(last.acts):
+            assert kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, over, given)
+            if isAllOf(t, given):
+                assert given[:len(given)] == given
+            else:
+                part = eaten(came, got, at)
+                left = came[len(part):]
+                assert came == part + left
+                bodies.pieces(kind, part, left)
+                assert (given + bodies.given(bodies.after(kind, part), left))[:len(given)] == given
 
 proof framesSay(t: Tour, given: Bytes):
     require len(t.trips) > 0 and isHeardOverH2(lastOf(t.trips).acts)
@@ -1811,17 +1829,20 @@ proof readsOn(start: List[outside.Act], rest: List[outside.Act], extra: List[out
     asksOn(rest, extra)
 
 proof answersJoin(a: List[outside.Act], b: List[outside.Act]):
-    require not outside.hasSent(b)
+    require not outside.hasSent(b) or asks(b) == []
     ensure answerIn(a + b) == answerIn(a) + answerIn(b)
     decreases len(b)
+    if not outside.hasSent(b):
+        asksNone(b)
     if len(b) == 0:
         assert a + b == a
     else:
         before = b[:len(b) - 1]
         last = b[len(b) - 1]
         assert b == before + [last]
-        outside.joined(before, [last])
-        assert outside.hasSent(b) or not last is outside.Sent
+        asksOn(before, [last])
+        asksOne(last)
+        assert asks(before) == [] and asks([last]) == []
         answersJoin(a, before)
         assert (a + b)[:len(a + b) - 1] == a + before
         assert (a + b)[len(a + b) - 1] == last
@@ -1848,9 +1869,9 @@ proof answersHeard(by: outside.Line, came: Bytes, failed: bool):
 proof isMoved(a: List[outside.Act], b: List[outside.Act], c: List[outside.Act]):
     ensure a + b + c == a + (b + c)
 
-# What came before does not count when the later acts send something.
+# What came before does not count when the later acts ask for something.
 proof answersAnew(a: List[outside.Act], b: List[outside.Act]):
-    require outside.hasSent(b)
+    require asks(b) != []
     ensure answerIn(a + b) == answerIn(b)
     decreases len(b)
     assert len(b) > 0
@@ -1859,9 +1880,9 @@ proof answersAnew(a: List[outside.Act], b: List[outside.Act]):
     assert b == before + [last]
     assert (a + b)[:len(a + b) - 1] == a + before
     assert (a + b)[len(a + b) - 1] == last
-    if not last is outside.Sent:
-        outside.joined(before, [last])
-        assert not outside.hasSent([last])
+    asksOn(before, [last])
+    asksOne(last)
+    if not (last is outside.Sent and last.to.protocol != "h2"):
         answersAnew(a, before)
 
 fn areAsks(sent: List[Bytes], c: Call, twice: bool) -> bool:
