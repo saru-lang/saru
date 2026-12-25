@@ -40,7 +40,8 @@ const (
 	heapPeer = heapLeft + classes + 2 // the heap of another thread
 
 	chunkSize = 1 << 20
-	farSize   = 1 << 17
+	farBits   = 17
+	farSize   = 1 << farBits
 
 	keptPages = 4
 	keptSize  = 1 << 24 // larger ones go back to the system at once
@@ -385,6 +386,24 @@ func (c *Compiler) free() {
 // in x1, and changes x0 to x4.
 func (c *Compiler) grow() {
 	c.Label("grow")
+	// Memory with no room yet has nothing to move or give back: when the room
+	// asked for is a heap block, alloc alone gives it.
+	c.Cbnz(2, "grow all")
+	c.Mul(16, 3, 4)
+	c.Cmpi(16, 16)
+	c.Bcond(Lo, "grow all")
+	c.Lsri(16, 16, farBits)
+	c.Cbnz(16, "grow all")
+	c.Subi(SP, SP, 16)
+	c.Str(Link, SP, 0)
+	c.Str(3, SP, 1)
+	c.Mul(0, 3, 4)
+	c.Bl("alloc")
+	c.Ldr(Link, SP, 0)
+	c.Ldr(1, SP, 1)
+	c.Addi(SP, SP, 16)
+	c.Ret()
+	c.Label("grow all")
 	c.saveAll()
 	c.Str(0, SP, 17)
 	c.Str(1, SP, 18)
