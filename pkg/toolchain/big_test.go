@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const bigCode = `use std.math.big
@@ -171,6 +172,34 @@ func TestBigNumbers(t *testing.T) {
 	for i, w := range strings.Split(want.String(), "\n") {
 		if i >= len(got) || got[i] != w {
 			t.Fatalf("%s\ngives %q\nnot   %q", asked[i], got[min(i, len(got)-1)], w)
+		}
+	}
+}
+
+// A goal about numbers that loops made is given up in a short time: putting
+// products in place of factors again and again once made sums without end.
+func TestProductsOfLoopsStaySmall(t *testing.T) {
+	code := `use std.math.big
+
+impl run(n: int) -> int:
+    mut a = big.Int.of(1)
+    for i in range(n):
+        a.scale(1000003, 7)
+    mut b = big.Int.of(1)
+    for i in range(n // 2 + 1):
+        b.scale(999983, 5)
+    p = big.product(a, b)
+    d = big.divide(p, b)
+    return d.rest.sign()
+`
+	start := time.Now()
+	r := check(t, map[string]string{"spec.sa": "fn run(n: int) -> int:\n    ensure true\n", "a.sa": code})
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %v", took)
+	}
+	for _, d := range r.Diagnostics {
+		if d.Code != "unproved" {
+			t.Error(d)
 		}
 	}
 }

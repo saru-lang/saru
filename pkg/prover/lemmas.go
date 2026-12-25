@@ -120,6 +120,23 @@ func (s *search) guess() (added bool, r *result) {
 
 const factsPerFactor = 6
 
+// expandParts and expandDegree bound the sum that expand writes: the number of
+// its parts, and the number of factors in one part. Without them each round
+// could put products in place of factors again, and the sums grow without end.
+const (
+	expandParts  = 64
+	expandDegree = 8
+)
+
+// degree gives the most factors in one part of a sum.
+func degree(t *kernel.Term) int {
+	d := 0
+	for _, x := range t.Poly().Parts {
+		d = max(d, len(x.Atom.Factors()))
+	}
+	return d
+}
+
 // products multiplies the bounds of the factors of each product in play.
 func (s *search) products(try maker) *result {
 	pairs := map[[2]int]bool{}
@@ -206,6 +223,9 @@ func (s *search) expand(p known, try maker) *result {
 			}
 			if m.Key() == f.Key() || m != root && m.Op != kernel.OpAdd && m.Op != kernel.OpMul && m.Op != kernel.OpNum {
 				continue
+			}
+			if len(m.Poly().Parts)*max(1, len(rest.Poly().Parts)) > expandParts || degree(m)+degree(rest) > expandDegree {
+				continue // what it gives would be too long to be of use
 			}
 			s.looks += 2
 			if s.given[[3]int{expanded - i, t.Key(), m.Key()}] {
