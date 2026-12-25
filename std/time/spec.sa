@@ -321,9 +321,68 @@ private fn partText(ms: int) -> Bytes:
 
 # Reads what formatDuration writes, and any other row of numbers with the units
 # h, m, s and ms, such as "90m" and "-1.5h". What is less than a millisecond is
-# left out.
-fn parseDuration(s: Bytes) -> Option[int]:
-    ensure result is None or -endOfTime <= result.value <= endOfTime
+# left out. None if s is something else or longer than endOfTime.
+fn parseDuration(s: Bytes) -> r: Option[int]:
+    ensure r is None or -endOfTime <= r.value <= endOfTime
+    i = 1 if s != "" and (s[0] == '+' or s[0] == '-') else 0
+    if s[i:] == "0":
+        return Some(0)
+    if i >= len(s):
+        return None
+    total = try sumFrom(s, i, 0)
+    return Some(-(total // 1000) if s[0] == '-' else total // 1000)
+
+private const mostMicro = 9007199254740992000  # endOfTime in microseconds
+
+# A number with its unit, in microseconds, and where it ends.
+private type Length(amount: int, end: int)
+
+# What all lengths from i on add up to, after those that make sum.
+private fn sumFrom(s: Bytes, i: int, sum: int) -> r: Option[int]:
+    decreases len(s) - i
+    ensure r is None or sum <= r.value and (sum > mostMicro or r.value <= mostMicro)
+    if i >= len(s):
+        return Some(sum)
+    one = lengthAt(s, i)
+    if one is None or i < 0 or sum + one.value.amount > mostMicro:
+        return None
+    return sumFrom(s, one.value.end, sum + one.value.amount)
+
+private fn lengthAt(s: Bytes, i: int) -> r: Option[Length]:
+    ensure r is None or i < r.value.end and 0 <= r.value.amount
+    point = digitsFrom(s, i)
+    hasPart = 0 <= point < len(s) and s[point] == '.'
+    end = digitsFrom(s, point + 1) if hasPart else point
+    unit = unitAt(s, end)
+    if unit == 0 or i < 0 or end - i == (1 if hasPart else 0):
+        return None
+    whole = firstDigits(s[i:point], point - i)
+    part = firstDigits(s[point + 1:end], 9) if hasPart else 0
+    return Some(Length(whole * unit + part * unit // 1000000000, end + (2 if unit == 1000 else 1)))
+
+# Where the digits end that begin at i.
+private fn digitsFrom(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (i > len(s) or end <= len(s))
+    return digitsFrom(s, i + 1) if 0 <= i < len(s) and strconv.isDigit(s[i]) else i
+
+# The first n digits as a number, with zeros where there are fewer.
+private fn firstDigits(digits: Bytes, n: int) -> r: int:
+    decreases n
+    ensure 0 <= r
+    if n <= 0:
+        return 0
+    return firstDigits(digits, n - 1) * 10 + (digits[n - 1] - '0' if n <= len(digits) and strconv.isDigit(digits[n - 1]) else 0)
+
+# How long the unit is that stands at i, in microseconds, or 0 if none does.
+private fn unitAt(s: Bytes, i: int) -> int:
+    if i < 0 or i >= len(s):
+        return 0
+    if s[i] == 'h':
+        return 3600000000
+    if s[i] == 'm':
+        return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000
+    return 1000000 if s[i] == 's' else 0
 
 # Places and their clocks
 

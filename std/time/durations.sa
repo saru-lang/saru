@@ -1,7 +1,5 @@
 use std.strconv
 
-const mostMicro = 9007199254740992000  # endOfTime milliseconds in microseconds
-
 impl formatDuration(ms: int) -> Bytes:
     if ms < 0:
         if ms < -9223372036854775807:
@@ -117,108 +115,134 @@ impl parseDuration(s: Bytes) -> Option[int]:
     if start >= len(s):
         return None
     if start == len(s) - 1 and s[start] == '0':
+        assert s[start:] == "0"
         return Some(0)
+    assert s[start:] != "0":
+        assert len(s[start:]) == len(s) - start and s[start:][0] == s[start]
     mut pos = start
     mut total = 0
     while pos < len(s):
-        invariant start <= pos and pos <= len(s)
-        invariant 0 <= total and total <= mostMicro
+        invariant start <= pos <= len(s) and 0 <= total <= mostMicro
+        invariant sumFrom(s, start, 0) == sumFrom(s, pos, total)
         decreases len(s) - pos
-        j = digitsUntil(s, pos)
-        mut num = 0
-        mut k = pos
-        while k < j:
-            invariant pos <= k and k <= j
-            invariant 0 <= num and num <= mostMicro
-            decreases j - k
-            d = s[k] - '0'
-            proof:
-                assert 0 <= d and d <= 9
-            if num > (mostMicro - 9) // 10:
-                return None
-            proof:
-                assert num * 10 + d <= mostMicro
-            num = num * 10 + d
-            k += 1
+        point = digitsUntil(s, pos)
+        num = try wholeOf(s, pos, point, total)
         mut frac = 0
-        mut next = j
-        if j < len(s) and s[j] == '.':
-            fe = digitsUntil(s, j + 1)
-            if j == pos and fe == j + 1:
+        mut end = point
+        if point < len(s) and s[point] == '.':
+            end = digitsUntil(s, point + 1)
+            if point == pos and end == point + 1:
                 return None
-            mut q = j + 1
-            mut taken = 0
-            while taken < 9:
-                invariant j + 1 <= q and q <= fe
-                invariant 0 <= taken and taken <= 9
-                invariant 0 <= frac and frac < pow10(taken)
-                decreases 9 - taken
-                proof:
-                    pow10UpTo(taken)
-                    pow10Step(taken)
-                if q < fe:
-                    frac = frac * 10 + (s[q] - '0')
-                    q += 1
-                else:
-                    frac = frac * 10
-                taken += 1
-            proof:
-                assert pow10(9) == 1000000000
-            next = fe
-        elif j == pos:
+            frac = partOf(s, point + 1, end)
+        elif point == pos:
+            return None
+        unit = unitOf(s, end)
+        if unit == 0:
             return None
         proof:
-            assert frac < 1000000000
-        if next >= len(s):
-            return None
-        mut unit = 0
-        mut endUnit = next
-        if next + 1 < len(s) and s[next] == 'm' and s[next + 1] == 's':
-            unit = 1000
-            endUnit = next + 2
-        elif s[next] == 'h':
-            unit = 3600000000
-            endUnit = next + 1
-        elif s[next] == 'm':
-            unit = 60000000
-            endUnit = next + 1
-        elif s[next] == 's':
-            unit = 1000000
-            endUnit = next + 1
-        else:
-            return None
-        proof:
-            assert endUnit > pos
-            assert unit == 1000 or unit == 1000000 or unit == 60000000 or unit == 3600000000
+            one = lengthAt(s, pos)
+            assert one is Some and one.value.amount == num * unit + frac * unit // 1000000000
         if num > (mostMicro - total) // unit:
+            proof:
+                tooMuch(num, unit, mostMicro - total)
             return None
         add = num * unit
         proof:
-            assert add <= mostMicro - total
+            fitsIn(num, unit, mostMicro - total)
         total += add
-        fracAdd = frac * unit // 1000000000
-        if total > mostMicro - fracAdd:
+        more = frac * unit // 1000000000
+        if total > mostMicro - more:
             return None
-        total += fracAdd
-        pos = endUnit
-    proof:
-        assert total <= mostMicro
+        total += more
+        pos = end + (2 if unit == 1000 else 1)
     ms = total // 1000
-    proof:
-        assert 0 <= ms and ms <= endOfTime
-    if negative:
-        return Some(-ms)
-    return Some(ms)
+    return Some(-ms if negative else ms)
+
+# The number from i to end, or None if a length with it cannot fit after total.
+fn wholeOf(s: Bytes, i: int, end: int, total: int) -> Option[int]:
+    require 0 <= i <= end == digitsFrom(s, i) and end <= len(s) and 0 <= total
+    require all(strconv.isDigit(s[k]) for k in range(i, end))
+    ensure result is None or 0 <= result.value <= mostMicro and result.value == firstDigits(s[i:end], end - i)
+    ensure result is Some or lengthAt(s, i) is None or total + lengthAt(s, i).value.amount > mostMicro
+    mut num = 0
+    for k in range(end - i):
+        invariant 0 <= num <= mostMicro and num == firstDigits(s[i:end], k)
+        d = s[i + k] - '0'
+        assert 0 <= d <= 9 and s[i:end][k] == s[i + k]
+        if num > (mostMicro - 9) // 10:
+            proof:
+                growsOn(s[i:end], k, end - i)
+                whole = firstDigits(s[i:end], end - i)
+                assert whole > mostMicro // 1000
+                one = lengthAt(s, i)
+                if one is Some:
+                    hasPart = end < len(s) and s[end] == '.'
+                    unit = unitAt(s, digitsFrom(s, end + 1) if hasPart else end)
+                    assert 1000 <= unit
+                    fitsTimes(whole, unit)
+                    assert one.value.amount >= whole * unit
+            return None
+        num = num * 10 + d
+    return Some(num)
+
+fn partOf(s: Bytes, i: int, end: int) -> int:
+    require 0 <= i <= end <= len(s) and all(strconv.isDigit(s[k]) for k in range(i, end))
+    ensure result == firstDigits(s[i:end], 9) and 0 <= result < 1000000000
+    mut part = 0
+    for n in range(9):
+        invariant part == firstDigits(s[i:end], n) and 0 <= part < pow10(n)
+        proof:
+            pow10UpTo(n)
+            pow10Step(n)
+        part = part * 10
+        if n < end - i:
+            assert s[i:end][n] == s[i + n]
+            part += s[i + n] - '0'
+    assert pow10(9) == 1000000000
+    return part
+
+fn unitOf(s: Bytes, i: int) -> int:
+    require 0 <= i
+    ensure result == unitAt(s, i) and result in [0, 1000, 1000000, 60000000, 3600000000]
+    if i >= len(s):
+        return 0
+    if s[i] == 'h':
+        return 3600000000
+    if s[i] == 'm':
+        return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000
+    return 1000000 if s[i] == 's' else 0
+
+proof growsOn(digits: Bytes, a: int, b: int):
+    require 0 <= a <= b <= len(digits) and all(strconv.isDigit(c) for c in digits)
+    ensure firstDigits(digits, a) <= firstDigits(digits, b) and 0 <= firstDigits(digits, a)
+    ensure a == b or 10 * firstDigits(digits, a) <= firstDigits(digits, b)
+    decreases b
+    if a < b:
+        growsOn(digits, a, b - 1)
+    elif a > 0:
+        growsOn(digits, a - 1, a - 1)
+
+proof fitsTimes(n: int, unit: int):
+    require 0 <= n and 1000 <= unit
+    ensure n * 1000 <= n * unit
+    assert n * unit - n * 1000 == n * (unit - 1000)
+
+proof fitsIn(n: int, unit: int, room: int):
+    require 0 < unit and n <= room // unit
+    ensure n * unit <= room
+
+proof tooMuch(n: int, unit: int, room: int):
+    require 0 < unit and n > room // unit
+    ensure n * unit > room
 
 fn digitsUntil(s: Bytes, i: int) -> end: int:
     require 0 <= i and i <= len(s)
-    ensure i <= end and end <= len(s)
-    ensure all('0' <= s[k] and s[k] <= '9' for k in range(i, end))
-    ensure end == len(s) or not ('0' <= s[end] and s[end] <= '9')
+    ensure i <= end <= len(s) and end == digitsFrom(s, i)
+    ensure all(strconv.isDigit(s[k]) for k in range(i, end))
     mut j = i
     while j < len(s) and '0' <= s[j] and s[j] <= '9':
-        invariant i <= j and j <= len(s)
-        invariant all('0' <= s[k] and s[k] <= '9' for k in range(i, j))
+        invariant i <= j <= len(s) and digitsFrom(s, i) == digitsFrom(s, j)
+        invariant all(strconv.isDigit(s[k]) for k in range(i, j))
         decreases len(s) - j
         j += 1
     return j
