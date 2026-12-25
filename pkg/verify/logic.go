@@ -77,6 +77,9 @@ type gen struct {
 	// ranges has, for a claim that was written out case by case, the same claim
 	// about any number of the range.
 	ranges map[int]*kernel.Term
+	// returns has what is known at each return of the function at hand.
+	returns []*state
+	doubts  []*doubt
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {

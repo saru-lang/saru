@@ -27,6 +27,9 @@ type Report struct {
 	Proved   int
 	Reused   int
 	Failures []*core.Diagnostic
+	// Empty has the promises that say nothing, because no input or no return
+	// ever gets to where they count.
+	Empty []*core.Diagnostic
 	// Untried counts the claims left after enough others of their function had
 	// failed.
 	Untried int
@@ -90,16 +93,17 @@ func Named(full, name string) bool {
 // Verify proves every obligation. The kernel checks each proof whatever its
 // origin.
 func Verify(prog *core.Program, opt Options) (*Report, error) {
-	todo := Obligations(prog, opt.StdProved)
+	todo, doubts := claims(prog, opt.StdProved)
 	if opt.Only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !Named(o.Fn, opt.Only) })
+		doubts = slices.DeleteFunc(doubts, func(d *doubt) bool { return !Named(d.fn, opt.Only) })
 	}
-	for _, o := range todo {
-		for _, f := range o.Sequent.Assumptions() {
+	settleAll := func(env *kernel.Env, sq kernel.Sequent) {
+		for _, f := range sq.Assumptions() {
 			f.Settle()
 		}
-		o.Sequent.Goal.Settle()
-		for _, d := range o.Env.Defs {
+		sq.Goal.Settle()
+		for _, d := range env.Defs {
 			if d.Body != nil {
 				d.Body.Settle()
 			}
@@ -112,6 +116,14 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			for _, l := range d.Lemmas {
 				l.Claim.Settle()
 			}
+		}
+	}
+	for _, o := range todo {
+		settleAll(o.Env, o.Sequent)
+	}
+	for _, d := range doubts {
+		for _, way := range d.ways {
+			settleAll(d.env, way)
 		}
 	}
 	kept, prints := openLibrary(opt.Proofs, opt.Std, time.Now()), &printer{}
@@ -182,7 +194,11 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if err := kept.save(); err != nil {
 		return nil, err
 	}
-	r := &Report{}
+	empty, err := founded(doubts)
+	if err != nil {
+		return nil, err
+	}
+	r := &Report{Empty: empty}
 	for i, d := range done {
 		if d.err != nil {
 			return nil, d.err
