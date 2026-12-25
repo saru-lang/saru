@@ -50,7 +50,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
-| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | making keys for RSA |
+| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | |
 | `crypto/mldsa` | Signatures that quantum computers cannot forge either | |
 | `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first | keys that hold against quantum computers |
 | `crypto/rand` | Bytes that nobody can foresee | |

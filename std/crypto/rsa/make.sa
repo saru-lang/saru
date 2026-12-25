@@ -1,0 +1,231 @@
+# Making keys: two primes are looked for among the odd numbers after one that is
+# chosen by chance, and d % (p - 1) is what undoes 65537 modulo p - 1.
+
+use std.crypto.rand
+use std.encoding.binary
+use std.internal.modular
+use std.math.big
+use std.math.bits
+
+# A prime p, and what times 65537 is 1 modulo p - 1.
+type Prime(value: big.Int, inverse: big.Int)
+
+impl make(bits: int) -> Private:
+    size = bits // 16
+    # FIPS 186-5, table B.1. A number chosen by chance is taken for a prime less than once in 2 to
+    # the power of 100 with these, far below the 80 that is promised (HAC, table 4.4).
+    rounds = 5 if bits == 2048 else 4
+    small = smallPrimes()
+    e: Bytes = [1, 0, 1]
+    proof:
+        places(size)
+        assert modular.number(e) == 65537
+        assert bits == 16 * size
+    while true:
+        first = prime(size, rounds, small)
+        second = prime(size, rounds, small)
+        p = first.value.clone()
+        q = second.value.clone()
+        mut apart = p.clone()
+        apart.sub(q)
+        if apart.sign() < 0:
+            apart.negate()
+        mut near = big.Int.of(1)
+        near.shiftLeft(8 * size - 100)
+        proof:
+            assert near >= 1
+        if near.before(apart):
+            match big.inverse(q, p):
+                case Some(value):
+                    inverse = value.clone()
+                    n = big.product(p, q)
+                    proof:
+                        fitsInModulus(size, p, q)
+                        productOdd(n, p, q)
+                    modulus = written(n, 2 * size)
+                    proof:
+                        highFirst(modulus)
+                        assert modular.number(modulus) == n
+                        assert n % 2 == 1
+                        lastOdd(modulus)
+                    pBytes = written(p, size)
+                    qBytes = written(q, size)
+                    dp = written(first.inverse, size)
+                    dq = written(second.inverse, size)
+                    qInverse = written(inverse, size)
+                    return Private(Key(modulus, e), pBytes, qBytes, dp, dq, qInverse)
+                case None:
+                    pass
+
+fn smallPrimes() -> primes: List[int]:
+    ensure all(3 <= r < 2000 for r in primes)
+    mut out: List[int] = []
+    for r in range(3, 2000):
+        invariant all(3 <= x < 2000 for x in out)
+        mut isOne = true
+        for i in range(len(out)):
+            invariant all(3 <= x < 2000 for x in out)
+            if r % out[i] == 0:
+                isOne = false
+                break
+        if isOne and r % 2 == 1:
+            out.push(r)
+    return out
+
+# How the powers of 2 that the sizes of the numbers are told by hang together.
+proof places(size: int):
+    require 128 <= size <= 256
+    ensure bits.two(16 * size) == bits.two(8 * size) * bits.two(8 * size)
+    ensure bits.two(8 * size) == 256 * bits.two(8 * size - 8)
+    ensure bits.two(16 * size - 8) == 256 * (bits.two(8 * size - 8) * bits.two(8 * size - 8))
+    bits.twoAdds(8 * size, 8 * size)
+    bits.twoAdds(8, 8 * size - 8)
+    bits.twoAdds(8, 16 * size - 16)
+    bits.twoAdds(8 * size - 8, 8 * size - 8)
+    assert bits.two(8) == 256
+
+# Looks among the odd numbers from a random start whose first two bits are 1. A number that a
+# small prime divides is not looked at closer.
+fn prime(size: int, rounds: int, small: List[int]) -> r: Prime:
+    require 128 <= size <= 256 and 0 < rounds <= 1000 and all(3 <= x < 2000 for x in small)
+    ensure 192 * bits.two(8 * size - 8) <= r.value < bits.two(8 * size) and r.value % 2 == 1
+    ensure 0 < r.inverse < r.value - 1 and 65537 * r.inverse % (r.value - 1) == 1
+    one = big.Int.of(1)
+    e = big.Int.of(65537)
+    mut top = big.Int.of(1)
+    top.shiftLeft(8 * size)
+    while true:
+        start = randomStart(size)
+        from = big.fromBytes(start)
+        proof:
+            big.bytesAreBig(start)
+            bigLowerFront(start, size)
+            assert from >= start[0] * bits.two(8 * size - 8)
+            atLeast(start[0], 192, bits.two(8 * size - 8))
+            assert modular.number(start) == 256 * binary.big(start, 0, size - 1) + start[size - 1]
+            parity(binary.big(start, 0, size - 1), start[size - 1])
+            assert from % 2 == 1
+        rests = remainders(start, small)
+        for k in range(4096):
+            mut passes = true
+            for i in range(len(small)):
+                if (rests[i] + 2 * k) % small[i] == 0:
+                    passes = false
+                    break
+            if passes:
+                mut c = from.clone()
+                c.add(big.Int.of(2 * k))
+                proof:
+                    modular.sameRest(c, from, k, 2)
+                if c.before(top) and big.isProbablyPrime(c, rounds):
+                    mut less = c.clone()
+                    less.sub(one)
+                    match big.inverse(e, less):
+                        case Some(value):
+                            return Prime(c.clone(), value.clone())
+                        case None:
+                            pass
+
+fn randomStart(size: int) -> s: Bytes:
+    require 128 <= size <= 256
+    ensure len(s) == size and s[0] >= 192 and s[size - 1] % 2 == 1
+    mut out = rand.read(size)
+    out[0] = out[0] % 64 + 192
+    half = out[size - 1] // 2
+    proof:
+        parity(0, half * 2 + 1)
+        modular.sameRest(half * 2 + 1, 1, half, 2)
+    out[size - 1] = half * 2 + 1
+    return out
+
+proof atLeast(a: int, b: int, p: int):
+    require a >= b and p >= 0
+    ensure a * p >= b * p
+    assert (a - b) * p >= 0
+
+proof parity(h: int, b: int):
+    ensure (256 * h + b) % 2 == b % 2
+    modular.sameRest(256 * h + b, b, 128 * h, 2)
+
+fn remainders(s: Bytes, small: List[int]) -> r: List[int]:
+    require all(3 <= x < 2000 for x in small) and len(s) <= 256
+    ensure len(r) == len(small) and all(0 <= x < 2000 for x in r)
+    mut out: List[int] = []
+    for i in range(len(small)):
+        invariant len(out) == i and all(0 <= x < 2000 for x in out)
+        d = small[i]
+        mut rest = 0
+        for j in range(len(s)):
+            invariant 0 <= rest < d
+            rest = (rest * 256 + s[j]) % d
+        out.push(rest)
+    return out
+
+# p * q has as many bits as it can have, and its first one is set.
+proof fitsInModulus(size: int, p: int, q: int):
+    require 128 <= size <= 256
+    require 192 * bits.two(8 * size - 8) <= p < bits.two(8 * size)
+    require 192 * bits.two(8 * size - 8) <= q < bits.two(8 * size)
+    ensure 128 * bits.two(16 * size - 8) <= p * q < bits.two(16 * size)
+    places(size)
+    a = bits.two(8 * size - 8)
+    productRange(p, q, 192 * a, bits.two(8 * size))
+    assert 192 * a * (192 * a) == 36864 * (a * a)
+
+proof productRange(p: int, q: int, low: int, high: int):
+    require 0 <= low <= p < high and low <= q < high
+    ensure low * low <= p * q < high * high
+    atLeast(p, low, q)
+    atLeast(q, low, low)
+    atLeast(high - 1, p, q)
+    atLeast(high - 1, q, high)
+
+proof productOdd(n: int, p: int, q: int):
+    require n == p * q and p % 2 == 1 and q % 2 == 1
+    ensure n % 2 == 1
+    modular.timesRest(p, q, 2)
+
+fn written(x: big.Int, n: int) -> r: Bytes:
+    require 0 <= n <= 1024 and 0 <= x < bits.two(8 * n)
+    ensure len(r) == n and modular.number(r) == x
+    r = big.toBytes(x, n)
+    proof:
+        big.bytesAreBig(r)
+    return r
+
+proof highFirst(s: Bytes):
+    require all(0 <= b < 256 for b in s)
+    require len(s) >= 1 and modular.number(s) >= 128 * bits.two(8 * (len(s) - 1))
+    ensure s[0] >= 128
+    bigUpperFront(s, len(s))
+    if s[0] < 128:
+        atLeast(128, s[0] + 1, bits.two(8 * (len(s) - 1)))
+        assert false
+
+# The number is at most what its first byte and ones behind it give.
+proof bigUpperFront(s: Bytes, n: int):
+    require 1 <= n <= len(s) and all(0 <= b < 256 for b in s)
+    ensure binary.big(s, 0, n) < (s[0] + 1) * bits.two(8 * (n - 1))
+    decreases n
+    if n == 1:
+        assert binary.big(s, 0, 1) == s[0]
+        assert bits.two(0) == 1
+    else:
+        bigUpperFront(s, n - 1)
+        assert binary.big(s, 0, n) == 256 * binary.big(s, 0, n - 1) + s[n - 1]
+        bits.twoAdds(8, 8 * (n - 2))
+        assert bits.two(8) == 256
+        assert bits.two(8 * (n - 1)) == 256 * bits.two(8 * (n - 2))
+        nextByte(binary.big(s, 0, n - 1), s[n - 1], s[0] + 1, bits.two(8 * (n - 2)))
+
+proof nextByte(head: int, b: int, front: int, p: int):
+    require head < front * p and b < 256
+    ensure 256 * head + b < front * (256 * p)
+    assert 256 * head + b < 256 * (front * p)
+
+proof lastOdd(s: Bytes):
+    require len(s) >= 1 and modular.number(s) % 2 == 1
+    ensure s[len(s) - 1] % 2 == 1
+    n = len(s)
+    assert binary.big(s, 0, n) == 256 * binary.big(s, 0, n - 1) + s[n - 1]
+    parity(binary.big(s, 0, n - 1), s[n - 1])
