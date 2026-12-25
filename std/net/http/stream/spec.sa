@@ -1,0 +1,63 @@
+# A server that takes and gives bodies piece by piece: for files that are too long
+# for the memory, and for answers that go on while something happens, such as the
+# words of a chat. A server whose answers are short needs only std.net.http.
+
+use std.crypto.tls
+use std.errors
+use std.io
+use std.net
+use std.net.http
+
+# Like http.Handler, but the body of the request comes from talk, and the answer
+# goes there. r.body is empty.
+interface Handler:
+    # The end of an answer that it has begun is sent when it returns Ok. To a request
+    # without an answer the server says 500, and it ends the connection after an Err,
+    # so that the client can tell that something is missing.
+    fn serve(self, r: http.Request, client: net.Addr, mut talk: Talk) -> Result[Nothing, errors.Problem]:
+        require talk.state is Asked
+        ensure result is Ok or errors.possible(result.why)
+
+type State = Asked  # nothing has been answered
+    | Answering  # begin has begun an answer
+    | Answered  # answer has given all of it
+
+type Talk(state: State) implements io.Reader, io.Writer:
+    # Reads what comes next of the body of the request.
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure self.state == old(self).state
+
+    # Sends a whole answer.
+    fn answer(mut self, r: http.Response) -> Result[Nothing, errors.Problem]:
+        require self.state is Asked and http.isSafe(r)
+        ensure self.state is Answered and (result is Ok or errors.possible(result.why))
+
+    # Begins an answer whose body follows with write. r.body is not looked at.
+    fn begin(mut self, r: http.Response) -> Result[Nothing, errors.Problem]:
+        require self.state is Asked and http.isSafe(r)
+        ensure self.state is Answering and (result is Ok or errors.possible(result.why))
+
+    # Sends a piece of the body at once. It fails with Invalid unless an answer has
+    # begun.
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure self.state == old(self).state
+
+# These are as in std.net.http. limits.read and limits.write are for each piece of a
+# body, and not for all of it.
+
+fn serve[H: Handler](l: net.Listener, h: H):
+    ensure true
+
+fn serveWithin[H: Handler](l: net.Listener, h: H, limits: http.Limits):
+    ensure true
+
+fn listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+
+fn serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: http.Limits):
+    require tls.isReady(by)
+    ensure true
+
+fn listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Nothing, errors.Problem]:
+    require tls.isReady(by)
+    ensure result is Ok or errors.possible(result.why)

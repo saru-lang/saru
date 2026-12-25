@@ -85,7 +85,7 @@ impl value(line: Bytes, name: Bytes) -> view Bytes from line:
     return trim(line[len(name) + 1:len(line) - 1])
 
 # What the header lines read so far have in them that says how to go on.
-type Seen(lengths: int, numbers: bool, length: int, te: int, chunked: bool, close: bool)
+type Seen(lengths: int, numbers: bool, length: int, te: int, chunked: bool, close: bool, waits: bool)
 
 fn says(h: Seen, lines: List[Bytes]) -> bool:
     given = values(lines, "content-length")
@@ -95,6 +95,7 @@ fn says(h: Seen, lines: List[Bytes]) -> bool:
         and h.te == len(codings)
         and (len(codings) == 0 or h.chunked == strings.equalFold(codings[0], "chunked"))
         and h.close == any(strings.equalFold(v, "close") for v in values(lines, "connection"))
+        and h.waits == any(asksToWait(line) for line in lines)
 
 fn see(mut h: Seen, line: Bytes):
     require 0 <= h.lengths < 1000000 and 0 <= h.length and (h.lengths > 0 or h.length == 0)
@@ -108,6 +109,9 @@ fn see(mut h: Seen, line: Bytes):
     ensure old(h).te == 0 or h.chunked == old(h).chunked
     ensure not isNamed(line, "transfer-encoding") or old(h).te > 0 or h.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
     ensure h.close == (old(h).close or isNamed(line, "connection") and strings.equalFold(value(line, "connection"), "close"))
+    ensure h.waits == (old(h).waits or asksToWait(line))
+    if asksToWait(line):
+        h.waits = true
     if isNamed(line, "content-length"):
         given = value(line, "content-length")
         if not strconv.isNumber(given):
@@ -128,7 +132,7 @@ fn linesIn(rest: Bytes, more: bool) -> List[Bytes]:
     return strings.split(rest, '\n') if more else []
 
 fn readHeaders(rest: Bytes, more: bool, mut h: Seen) -> bool:
-    require len(rest) < 100000 and h == Seen(0, true, 0, 0, false, false)
+    require len(rest) < 100000 and h == Seen(0, true, 0, 0, false, false, false)
     ensure result == all(isHeader(line) for line in linesIn(rest, more))
     ensure not result or says(h, linesIn(rest, more))
     proof:
@@ -173,7 +177,9 @@ proof saysMore(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     require h.te == 0 or now.chunked == h.chunked
     require not isNamed(line, "transfer-encoding") or h.te > 0 or now.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
     require now.close == (h.close or isNamed(line, "connection") and strings.equalFold(value(line, "connection"), "close"))
+    require now.waits == (h.waits or asksToWait(line))
     ensure says(now, lines + [line])
+    oneMoreWait(lines, line)
     moreLengths(h, now, lines, line)
     assert values(lines + [line], "transfer-encoding") == values(lines, "transfer-encoding") + ([value(line, "transfer-encoding")] if isNamed(line, "transfer-encoding") else [])
     assert values(lines + [line], "connection") == values(lines, "connection") + ([value(line, "connection")] if isNamed(line, "connection") else [])
@@ -194,6 +200,16 @@ proof oneMoreClose(vs: List[Bytes], v: Bytes):
         assert (vs + [v])[len(vs)] == v
         assert all((vs + [v])[i] == vs[i] for i in range(len(vs)))
         assert not any(strings.equalFold(u, "close") for u in vs)
+
+proof oneMoreWait(lines: List[Bytes], line: Bytes):
+    ensure any(asksToWait(l) for l in lines + [line]) == (any(asksToWait(l) for l in lines) or asksToWait(line))
+    more = lines + [line]
+    if any(asksToWait(l) for l in more):
+        assert any(asksToWait(l) for l in lines) or asksToWait(line)
+    else:
+        assert more[len(lines)] == line
+        assert all(more[i] == lines[i] for i in range(len(lines)))
+        assert not any(asksToWait(l) for l in lines)
 
 proof moreLengths(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     require h.lengths == len(values(lines, "content-length")) and h.numbers == all(strconv.isNumber(v) for v in values(lines, "content-length"))
@@ -252,55 +268,38 @@ fn readFirst(line: Bytes) -> Option[First]:
 
 # The rest of the head goes from start to end - 3, if there is more than the
 # first line.
-fn readRequest(s: Bytes, end: int, start: int, more: bool, first: First, at: int) -> Message from s, first:
+fn readOpening(s: Bytes, end: int, start: int, more: bool, first: First, at: int) -> Opening from s, first:
     require 4 <= end <= len(s) and end <= headLimit and 0 <= start <= len(s)
     require start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
-    ensure result == parseRequest(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
+    ensure result == openingOf(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
     if len(first.method) == 0 or len(first.path) == 0:
-        return Bad(400)
+        return Refused(400)
     newest = first.version == "HTTP/1.1\r"
     if not newest and first.version != "HTTP/1.0\r":
-        return Bad(505)
+        return Refused(505)
     mut head: view Bytes = ""
     if more:
         head = s[start:end - 3]
-    mut seen = Seen(0, true, 0, 0, false, false)
+    mut seen = Seen(0, true, 0, 0, false, false, false)
     good = readHeaders(head, more, mut seen)
     if not good:
-        return Bad(400)
+        return Refused(400)
+    assert head == s[start:end - 3]
+    keep = newest and not seen.close
     if seen.te > 0:
         if seen.te > 1 or seen.lengths > 0 or not newest:
-            return Bad(400)
+            return Refused(400)
         if not seen.chunked:
-            return Bad(501)
-        rest = s[end:]
-        match taken(bodies.chunked(), rest):
-            case All(body, last):
-                if last > bodyLimit:
-                    return Bad(413)
-                return Got(Request(first.method, first.path, head, body, at), end + last, newest and not seen.close)
-            case Short:
-                if len(s) - end >= bodyLimit:
-                    return Bad(413)
-                return More
-            case Wrong:
-                return Bad(400)
+            return Refused(501)
+        return Opened(Request(first.method, first.path, head, [], at), end, bodies.chunked(), keep, newest, seen.waits)
     if seen.lengths > 1 or not seen.numbers:
-        return Bad(400)
-    if seen.length > bodyLimit:
-        return Bad(413)
-    if len(s) - end < seen.length:
-        return More
-    mut body: Bytes = []
-    if seen.length > 0:
-        body.append(s[end:end + seen.length])
-    assert body == s[end:end + seen.length] and head == s[start:end - 3]
+        return Refused(400)
     proof:
         lines = linesIn(s[start:end - 3], more)
         lengths = values(lines, "content-length")
     assert len(values(lines, "transfer-encoding")) == 0 and all(isHeader(line) for line in lines)
     assert seen.length == (strconv.number(lengths[0]) if len(lengths) > 0 else 0)
-    return Got(Request(first.method, first.path, head, body, at), end + seen.length, newest and not seen.close)
+    return Opened(Request(first.method, first.path, head, [], at), end, bodies.sized(seen.length), keep, newest, seen.waits)
 
 impl taken(at: bodies.Stage, s: Bytes) -> Taken:
     mut b = bodies.body(at)
@@ -335,16 +334,16 @@ proof bodyStage(b: bodies.Body, at: bodies.Stage):
     ensure b.stage == at
     pass
 
-# Finds the request at the start of what a connection has sent.
-impl parse(s: Bytes, at: int) -> Message:
+# Reads the head of the request at the start of what a connection has sent.
+impl parseOpening(s: Bytes, at: int) -> Opening:
     mut most = len(s)
     if most > headLimit:
         most = headLimit
     whole = headEnd(s, most)
     if whole is None:
         if len(s) < headLimit:
-            return More
-        return Bad(431)
+            return Incomplete
+        return Refused(431)
     end = whole.value
     head = s[:end - 3]
     lineEnd = strings.partEnd(head, '\n')
@@ -355,17 +354,107 @@ impl parse(s: Bytes, at: int) -> Message:
     assert strings.split(head, '\n')[1:] == lines
     first = readFirst(head[:lineEnd])
     proof:
-        parseByLines(s, most, end, lines, head[:lineEnd], at)
+        openingByLines(s, most, end, lines, head[:lineEnd], at)
     if first is None:
-        assert parseRequest(s, end, lines, strings.split(head[:lineEnd], ' '), at) == Bad(400)
-        return Bad(400)
-    return readRequest(s, end, lineEnd + 1, lineEnd < len(head), first.value, at)
+        assert openingOf(s, end, lines, strings.split(head[:lineEnd], ' '), at) == Refused(400)
+        return Refused(400)
+    return readOpening(s, end, lineEnd + 1, lineEnd < len(head), first.value, at)
 
-proof parseByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: int):
+proof openingByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: int):
     require most == (len(s) if len(s) < headLimit else headLimit) and headEnd(s, most) == Some(end)
     require strings.split(s[:end - 3], '\n') == [line] + lines
-    ensure parse(s, at) == parseRequest(s, end, lines, strings.split(line, ' '), at)
+    ensure parseOpening(s, at) == openingOf(s, end, lines, strings.split(line, ' '), at)
     assert strings.split(s[:end - 3], '\n')[1:] == lines
+
+proof openingBounds(s: Bytes, at: int):
+    require parseOpening(s, at) is Opened
+    ensure 4 <= parseOpening(s, at).next <= len(s) and parseOpening(s, at).request.body == ""
+    ensure isPositive(parseOpening(s, at).body)
+    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
+    assert head is Some
+    end = head.value
+    assert 4 <= end <= len(s)
+    lines = strings.split(s[:end - 3], '\n')
+    o = openingOf(s, end, lines[1:], strings.split(lines[0], ' '), at)
+    assert parseOpening(s, at) == o
+    assert o.next == end
+    lengths = values(lines[1:], "content-length")
+    if len(lengths) > 0 and strconv.isNumber(lengths[0]):
+        strconv.numberPositive(lengths[0], len(lengths[0]))
+        assert strconv.number(lengths[0]) >= 0
+
+fn isPositive(at: bodies.Stage) -> bool:
+    match at:
+        case bodies.Rest(left):
+            return left > 0
+        case _:
+            return true
+
+# A body of a known length is its first n bytes.
+proof sizedTaken(n: int, s: Bytes):
+    require 0 <= n
+    ensure taken(bodies.sized(n), s) == (All(s[:n], n) if len(s) >= n else Short)
+    decreases n
+    at = bodies.sized(n)
+    if n == 0:
+        assert bodies.after(at, s) == bodies.Over and bodies.given(at, s) == "" and bodies.used(at, s) == 0
+        assert s[:n] == ""
+    elif len(s) == 0:
+        assert bodies.after(at, s) == bodies.Rest(n)
+    else:
+        rest = s[1:]
+        next = bodies.sized(n - 1)
+        sizedTaken(n - 1, rest)
+        assert bodies.after(at, s) == bodies.after(next, rest)
+        assert bodies.given(at, s) == [s[0]] + bodies.given(next, rest)
+        assert bodies.used(at, s) == 1 + bodies.used(next, rest)
+        if len(s) >= n:
+            assert s[:n] == [s[0]] + rest[:n - 1]
+
+# Finds the request at the start of what a connection has sent.
+impl parse(s: Bytes, at: int) -> Message:
+    o = parseOpening(s, at)
+    match o:
+        case Incomplete:
+            return More
+        case Refused(status):
+            return Bad(status)
+        case Opened(r, next, body, keep, chunks, waits):
+            proof:
+                openingBounds(s, at)
+            rest = s[next:]
+            match body:
+                case Over:
+                    proof:
+                        sizedTaken(0, rest)
+                    return Got(Request(r.method, r.path, r.head, [], r.at), next, keep)
+                case Rest(left):
+                    if left > bodyLimit:
+                        return Bad(413)
+                    proof:
+                        sizedTaken(left, rest)
+                    if len(rest) < left:
+                        return More
+                    mut data: Bytes = []
+                    data.append(rest[:left])
+                    assert data == rest[:left]
+                    assert isPositive(body) and left > 0
+                    assert body == bodies.sized(left)
+                    assert not isTooLong(body)
+                    assert taken(body, s[next:]) == All(data, left)
+                    return Got(Request(r.method, r.path, r.head, data, r.at), next + left, keep)
+                case _:
+                    match taken(body, rest):
+                        case All(data, last):
+                            if last > bodyLimit:
+                                return Bad(413)
+                            return Got(Request(r.method, r.path, r.head, data, r.at), next + last, keep)
+                        case Short:
+                            if len(rest) >= bodyLimit:
+                                return Bad(413)
+                            return More
+                        case Wrong:
+                            return Bad(400)
 
 # Writing an answer.
 
@@ -375,25 +464,15 @@ impl asksToWait(line: Bytes) -> bool:
     return strings.equalFold(value(line, "expect"), "100-continue")
 
 impl isWaiting(s: Bytes, at: int) -> bool:
-    mut most = len(s)
-    if most > headLimit:
-        most = headLimit
-    proof:
-        assert most == (len(s) if len(s) < headLimit else headLimit)
-    head = headEnd(s, most)
-    if head is None:
-        return false
-    if len(s) != head.value:
-        return false
-    m = parse(s, at)
-    if not m is More:
-        return false
-    lines = strings.split(s[:head.value - 3], '\n')
-    for i in range(len(lines)):
-        invariant not any(asksToWait(line) for line in lines[:i])
-        if asksToWait(lines[i]):
-            return true
-    return false
+    o = parseOpening(s, at)
+    match o:
+        case Opened(r, next, body, keep, chunks, waits):
+            if not waits or len(s) != next:
+                return false
+            m = parse(s, at)
+            return m is More
+        case _:
+            return false
 
 impl headers(r: Request) -> List[textproto.Header]:
     mut text: Bytes = []
@@ -584,8 +663,10 @@ proof headerLineNext(hs: List[textproto.Header], n: int):
     ensure headerLines(hs, n) == headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
     pass
 
-fn appendResponse(mut out: Bytes, r: Response, keep: bool, bare: bool):
-    ensure out == old(out) + write(r, keep, bare)
+# The first line of an answer and what its body is.
+fn appendStatus(mut out: Bytes, r: Response):
+    ensure out == old(out) + "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n")
     out.append("HTTP/1.1 ")
     strconv.appendInt(mut out, r.status)
     out.push(' ')
@@ -594,16 +675,59 @@ fn appendResponse(mut out: Bytes, r: Response, keep: bool, bare: bool):
     if not hasNoBody(r.status):
         out.append("Content-Type: ")
         out.append(kindText(r.kind))
-        out.append("\r\nContent-Length: ")
-        strconv.appendInt(mut out, len(r.body))
         out.append("\r\n")
+
+fn appendHeadEnd(mut out: Bytes, r: Response, keep: bool):
+    ensure out == old(out) + headerLines(r.headers, len(r.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
     appendHeaderLines(mut out, r.headers, len(r.headers))
     if keep:
         out.append("\r\n")
     else:
         out.append("Connection: close\r\n\r\n")
+
+fn appendResponse(mut out: Bytes, r: Response, keep: bool, bare: bool):
+    ensure out == old(out) + write(r, keep, bare)
+    appendStatus(mut out, r)
+    if not hasNoBody(r.status):
+        out.append("Content-Length: ")
+        strconv.appendInt(mut out, len(r.body))
+        out.append("\r\n")
+    appendHeadEnd(mut out, r, keep)
     if not bare and not hasNoBody(r.status):
         out.append(r.body)
+
+impl write(r: Response, keep: bool, bare: bool) -> Bytes:
+    mut out: Bytes = []
+    appendResponse(mut out, r, keep, bare)
+    return out
+
+impl writeStart(r: Response, keep: bool, chunks: bool) -> Bytes:
+    mut length: view Bytes = ""
+    if chunks:
+        length = "Transfer-Encoding: chunked\r\n"
+    assert length == ("Transfer-Encoding: chunked\r\n" if chunks else "")
+    mut out: Bytes = []
+    appendStatus(mut out, r)
+    proof:
+        status = out
+    if not hasNoBody(r.status):
+        out.append(length)
+    proof:
+        middle = out
+        assert middle == status + ("" if hasNoBody(r.status) else length)
+    appendHeadEnd(mut out, r, keep)
+    proof:
+        ending: Bytes = "\r\n" if keep else "Connection: close\r\n\r\n"
+        assert out == middle + headerLines(r.headers, len(r.headers)) + ending
+        startIs(r, length, keep)
+    return out
+
+proof startIs(r: Response, length: Bytes, keep: bool):
+    ensure headText(r, length, keep) == "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n")
+        + ("" if hasNoBody(r.status) else length)
+        + headerLines(r.headers, len(r.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
+    pass
 
 # The log.
 

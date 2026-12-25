@@ -1,0 +1,371 @@
+use std.crypto.tls
+use std.encoding.hex
+use std.errors
+use std.internal.bodies
+use std.net
+use std.net.http
+use std.syscall
+
+const large = 65536  # how much is read from a connection at once
+const skipped = 262144  # how much of a body that nobody has read is thrown away
+
+# input holds what came from the connection, and used is how much of it was taken.
+# chunks, keep, bare and waits are about the request at hand.
+struct Talk:
+    conn: net.Stream
+    input: Bytes
+    used: int
+    body: bodies.Body
+    state: State
+    chunks: bool  # whether the client understands an answer in chunks
+    keep: bool  # whether the connection may serve for another request
+    bare: bool  # whether no body is sent: the request is HEAD, or the status has none
+    waits: bool  # whether the client still waits for goOn
+    frame: Bytes  # where a chunk is put together
+    limits: http.Limits
+
+    self = Talk(self.state)
+    invariant 0 <= self.used <= len(self.input)
+
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        return self.pull(mut into, most)
+
+    impl answer(mut self, r: http.Response) -> Result[Nothing, errors.Problem]:
+        self.state = Answered
+        # A client that was not told to go on may send its body or not.
+        if self.waits:
+            self.keep = false
+        self.conn.setTimeout(self.limits.write)
+        return self.conn.write(http.write(r, self.keep, self.bare))
+
+    impl begin(mut self, r: http.Response) -> Result[Nothing, errors.Problem]:
+        self.state = Answering
+        # A handler that answers with success before it has read is going to read, as
+        # one that answers while the body comes. So the client is told to go on.
+        if self.waits and r.status < 300:
+            self.waits = false
+            self.conn.setTimeout(self.limits.write)
+            try self.conn.write(http.goOn)
+        if self.waits or not self.chunks:
+            self.keep = false
+        if http.hasNoBody(r.status):
+            self.bare = true
+        self.conn.setTimeout(self.limits.write)
+        return self.conn.write(http.writeStart(r, self.keep, self.chunks))
+
+    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        if not self.state is Answering:
+            return Err(errors.Invalid)
+        if self.bare or len(data) == 0:
+            return Ok
+        self.conn.setTimeout(self.limits.write)
+        if not self.chunks:
+            return self.conn.write(data)
+        self.frame.clear()
+        appendHex(mut self.frame, len(data))
+        self.frame.append("\r\n")
+        self.frame.append(data)
+        self.frame.append("\r\n")
+        return self.conn.write(self.frame)
+
+    fn open(take conn: net.Stream, limits: http.Limits) -> Talk:
+        ensure result.state is Asked
+        return Talk(
+            conn, [], 0, bodies.body(bodies.Over), Asked, false, false, false, false, [], limits
+        )
+
+    # Whether nothing that came is left to look at.
+    fn isEmpty(self) -> bool:
+        return len(self.input) == 0
+
+    # Reads what comes next of the head of a request. The result is whether
+    # something came.
+    fn more(mut self, l: net.Listener) -> bool:
+        if len(self.input) == 0:
+            self.conn.setTimeout(self.limits.idle)
+            some = self.conn.readOpen(mut self.input, large, l)
+            return came(some) > 0
+        self.input.reserve(large)
+        self.conn.setTimeout(self.limits.read)
+        some = self.conn.read(mut self.input, large)
+        return came(some) > 0
+
+    # Gives away the input, which begins with the next request.
+    fn takeInput(mut self) -> Bytes:
+        self.used = 0
+        return self.input.replace([])
+
+    fn putBack(mut self, head: Bytes):
+        self.used = 0
+        self.input.clear()
+        self.input.append(head)
+
+    fn end(mut self):
+        self.conn.sayEnd()
+
+    fn refuse(mut self, status: int):
+        why = http.Response(status, http.Plain, [], http.reason(status).own())
+        self.conn.setTimeout(self.limits.write)
+        done = self.conn.write(http.write(why, false, false))
+        self.part()
+
+    # Sets up what a request has said. rest is what came after its head.
+    fn expect(
+        mut self,
+        rest: Bytes,
+        stage: bodies.Stage,
+        keep: bool,
+        chunks: bool,
+        waits: bool,
+        bare: bool
+    ):
+        ensure self.state is Asked
+        self.input.clear()
+        self.input.append(rest)
+        self.used = 0
+        self.body = bodies.body(stage)
+        self.state = Asked
+        self.keep = keep
+        self.chunks = chunks
+        self.bare = bare
+        self.waits = waits and not isOver(self.body)
+
+    # Ends the answer to a request and takes what is left of its body. The result
+    # is whether the connection can serve for another one.
+    fn finish(mut self, served: Result[Nothing, errors.Problem]) -> bool:
+        if served is Err:
+            self.keep = false
+        if self.state is Asked:
+            why = http.Response(500, http.Plain, [], http.reason(500).own())
+            self.state = Answered
+            if self.waits:
+                self.keep = false
+            self.conn.setTimeout(self.limits.write)
+            match self.conn.write(http.write(why, self.keep, self.bare)):
+                case Ok:
+                    pass
+                case Err(e):
+                    return false
+        elif self.state is Answering:
+            if served is Err:
+                return false
+            if self.chunks and not self.bare:
+                self.conn.setTimeout(self.limits.write)
+                match self.conn.write(bodies.last):
+                    case Ok:
+                        pass
+                    case Err(e):
+                        return false
+        if served is Err or not self.keep:
+            return false
+        mut thrown: Bytes = []
+        mut total = 0
+        while total <= skipped and not isOver(self.body):
+            invariant 0 <= total <= skipped + large and 0 <= self.used <= len(self.input)
+            decreases skipped + large - total
+            thrown.clear()
+            match self.pull(mut thrown, large):
+                case Ok(n):
+                    if n == 0:
+                        return false
+                    total += n
+                case Err(e):
+                    return false
+        if not isOver(self.body):
+            return false
+        # What is left in the input is the start of the next request.
+        rest = self.input[self.used:].own()
+        self.input = rest
+        self.used = 0
+        return true
+
+    # Ends a connection after its last answer.
+    fn close(mut self):
+        if self.used < len(self.input) or not isOver(self.body):
+            self.part()
+        else:
+            self.conn.sayEnd()
+
+    # Closing a connection while there is input to read would take back what was
+    # written last. So this reads on for a moment.
+    fn part(mut self):
+        done = self.conn.closeWrite()
+        self.conn.setTimeout(500)
+        mut rest: Bytes = []
+        for round in range(256):
+            invariant 0 <= self.used <= len(self.input)
+            some = self.conn.read(mut rest, large)
+            if came(some) == 0:
+                return
+            rest.clear()
+
+    # As read, and says also where the input stands, which finish needs.
+    fn pull(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure 0 <= self.used <= len(self.input) and self.state == old(self).state
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+        before = len(into)
+        while true:
+            invariant 0 <= self.used <= len(self.input) and self.state == old(self).state
+            invariant into == old(into)
+            if isOver(self.body):
+                return Ok(0)
+            if isWrong(self.body):
+                return Err(errors.Garbled)
+            if self.used < len(self.input):
+                mut end = len(self.input)
+                if end - self.used > most:
+                    end = self.used + most
+                proof:
+                    givenShort(self.body.stage, self.input[self.used:end])
+                n = self.body.feed(self.input[self.used:end], mut into)
+                self.used += n
+                if len(into) > before:
+                    return Ok(len(into) - before)
+                assert into == old(into)
+            else:
+                if self.waits and self.state is Asked:
+                    self.waits = false
+                    self.conn.setTimeout(self.limits.write)
+                    match self.conn.write(http.goOn):
+                        case Ok:
+                            pass
+                        case Err(why):
+                            return Err(why)
+                self.input.clear()
+                self.used = 0
+                self.input.reserve(large)
+                self.conn.setTimeout(self.limits.read)
+                got = try self.conn.read(mut self.input, large)
+                if got == 0:
+                    return Err(errors.Cut)
+
+fn appendHex(mut out: Bytes, n: int):
+    require 0 <= n
+    decreases n
+    if n >= 16:
+        appendHex(mut out, n // 16)
+    out.push(hex.digit(n % 16))
+
+fn came(r: Result[int, errors.Problem]) -> int:
+    ensure result == (r.value if r is Ok else 0)
+    match r:
+        case Ok(n):
+            return n
+        case Err(why):
+            return 0
+
+# bodies does not let code ask a Body where it is, so it is compared with one.
+fn isOver(b: bodies.Body) -> bool:
+    other = bodies.body(bodies.Over)
+    return b == other
+
+fn isWrong(b: bodies.Body) -> bool:
+    other = bodies.body(bodies.Wrong)
+    return b == other
+
+# No part of a body is longer than what it came in.
+proof givenShort(at: bodies.Stage, s: Bytes):
+    ensure len(bodies.given(at, s)) <= len(s)
+    decreases len(s)
+    if len(s) > 0:
+        first = s[:1]
+        rest = s[1:]
+        assert s == first + rest
+        bodies.pieces(at, first, rest)
+        assert len(first) == 1 and first[1:] == ""
+        match at:
+            case Size(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Chunk(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Gap(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Extra(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Rest(_):
+                assert len(bodies.given(at, first)) <= 1
+            case Endless:
+                assert len(bodies.given(at, first)) <= 1
+            case Over:
+                assert bodies.given(at, first) == ""
+            case Wrong:
+                assert bodies.given(at, first) == ""
+        assert len(bodies.given(at, first)) <= 1
+        givenShort(bodies.after(at, first), rest)
+
+impl serve[H: Handler](l: net.Listener, h: H):
+    serveWithin(l, h, http.Limits(60000, 30000, 30000))
+
+impl serveWithin[H: Handler](l: net.Listener, h: H, limits: http.Limits):
+    for c in l:
+        start meet(c, l, h, limits)
+
+fn meet[H: Handler](take c: net.Conn, l: net.Listener, h: H, limits: http.Limits):
+    client = c.remoteAddr()
+    converse(c, client, l, h, limits)
+
+# Answers the requests of one connection, one after the other.
+fn converse[H: Handler](
+    take given: net.Stream, client: net.Addr, l: net.Listener, h: H, limits: http.Limits
+):
+    mut talk = Talk.open(given, limits)
+    mut short = true  # whether more has to come before the input is a whole head
+    while true:
+        if short or talk.isEmpty():
+            more = talk.more(l)
+            if not more:
+                talk.end()
+                return
+            short = false
+        head = talk.takeInput()
+        match http.parseOpening(head, syscall.now()):
+            case Incomplete:
+                talk.putBack(head)
+                short = true
+            case Refused(status):
+                talk.refuse(status)
+                return
+            case Opened(r, next, body, keep, chunks, waits):
+                if 0 <= next and next <= len(head):
+                    talk.expect(head[next:], body, keep, chunks, waits, r.method == "HEAD")
+                    served = h.serve(r, client, mut talk)
+                    goesOn = talk.finish(served)
+                    if not goesOn:
+                        talk.close()
+                        return
+                else:
+                    talk.end()
+                    return
+
+impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
+    l = try net.listen(address)
+    serve(l, h)
+    return Ok
+
+impl serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: http.Limits):
+    for c in l:
+        start greet(c, l, by, h, limits)
+
+# Agrees on keys with a client and then answers it.
+fn greet[H: Handler](
+    take given: net.Conn, l: net.Listener, by: tls.Config, h: H, limits: http.Limits
+):
+    require tls.isReady(by)
+    mut c = given
+    client = c.remoteAddr()
+    c.setTimeout(limits.read)
+    match take net.secured(c, by):
+        case Ok(safe):
+            converse(safe, client, l, h, limits)
+        case Err(why):
+            pass
+
+impl listenAndServeSecure[H: Handler](
+    address: Bytes, by: tls.Config, h: H
+) -> Result[Nothing, errors.Problem]:
+    l = try net.listen(address)
+    serveSecure(l, by, h, http.Limits(60000, 30000, 30000))
+    return Ok

@@ -47,7 +47,7 @@ fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int
             appendResponse(mut out, told, keep, false)
             return Turn(length, keep)
 
-# What parse finds is what parseRequest makes of the lines of the head.
+# What parse finds is what openingOf and withBody make of the lines of the head.
 fn headSize(s: Bytes) -> Option[int]:
     return headEnd(s, len(s) if len(s) < headLimit else headLimit)
 
@@ -56,63 +56,54 @@ fn headLines(s: Bytes) -> List[Bytes]:
 
 proof parsed(s: Bytes, at: int):
     ensure not parse(s, at) is Got or headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
-    ensure not parse(s, at) is Got or parse(s, at) == parseRequest(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
+    ensure not parse(s, at) is Got or parse(s, at) == withBody(openingOf(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at), s)
     pass
 
-# What a request with a body in chunks is, when its head is in order.
-proof inChunks(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int, body: Bytes, last: int):
-    require len(first) == 3 and first[0] != "" and first[1] != "" and first[2] == "HTTP/1.1\r" and all(isHeader(line) for line in lines)
-    require len(values(lines, "transfer-encoding")) == 1 and len(values(lines, "content-length")) == 0
-    require strings.equalFold(values(lines, "transfer-encoding")[0], "chunked")
-    require taken(bodies.chunked(), s[end:]) == All(body, last) and last <= bodyLimit
-    ensure parseRequest(s, end, lines, first, at)
-        == Got(Request(first[0], first[1], s[len(first[0]) + len(first[1]) + len(first[2]) + 3:end - 3], body, at), end + last,
-            not any(strings.equalFold(v, "close") for v in values(lines, "connection")))
-    pass
+# The head says the same whatever follows it.
+proof openingSame(s: Bytes, n: int, end: int, lines: List[Bytes], first: List[Bytes], at: int):
+    require 4 <= end <= n <= len(s)
+    ensure openingOf(s[:n], end, lines, first, at) == openingOf(s, end, lines, first, at)
+    if len(first) == 3:
+        start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+        assert s[:n][start:end - 3] == s[start:end - 3]
+
+# A body that is whole is the same without what follows it.
+proof takenAlone(at: bodies.Stage, s: Bytes):
+    require taken(at, s) is All
+    ensure 0 <= taken(at, s).end <= len(s) and taken(at, s[:taken(at, s).end]) == taken(at, s)
+    n = bodies.used(at, s)
+    assert bodies.after(at, s) is bodies.Over
+    assert taken(at, s) == All(bodies.given(at, s), n)
+    assert 0 <= n <= len(s)
+    bodies.endsThere(at, s)
+    assert bodies.after(at, s[:n]) == bodies.after(at, s)
+    assert bodies.given(at, s[:n]) == bodies.given(at, s)
+    bodies.pieces(at, s[:n], s[n:])
+    assert s[:n] + s[n:] == s
+    assert bodies.used(at, s[:n]) == n
+    assert taken(at, s[:n]) == All(bodies.given(at, s), n)
+    assert taken(at, s).end == n
 
 proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int):
-    require 4 <= end <= len(s) and parseRequest(s, end, lines, first, at) is Got
-    ensure end <= parseRequest(s, end, lines, first, at).length <= len(s) and parseRequest(s, end, lines, first, at).length <= end + bodyLimit
-    ensure parseRequest(s[:parseRequest(s, end, lines, first, at).length], end, lines, first, at) == parseRequest(s, end, lines, first, at)
-    codings = values(lines, "transfer-encoding")
-    lengths = values(lines, "content-length")
-    if len(codings) > 0:
-        assert first[2] == "HTTP/1.1\r" and len(codings) == 1 and len(lengths) == 0
-        rest = s[end:]
-        c = taken(bodies.chunked(), rest)
-        assert c is All
-        last = c.end
-        assert last <= bodyLimit
-        assert bodies.used(bodies.chunked(), rest) == last
-        assert bodies.after(bodies.chunked(), rest) is bodies.Over
-        assert last <= len(rest)
-        n = end + last
-        assert parseRequest(s, end, lines, first, at).length == n
-        assert n <= len(s)
-        start = len(first[0]) + len(first[1]) + len(first[2]) + 3
-        assert s[:n][start:end - 3] == s[start:end - 3]
-        assert s[:n][end:] == rest[:last]
-        assert s[:n][end:] == s[end:n]
-        bodies.endsThere(bodies.chunked(), rest)
-        bodies.pieces(bodies.chunked(), rest[:last], rest[last:])
-        assert bodies.after(bodies.chunked(), rest[:last]) is bodies.Over
-        assert bodies.given(bodies.chunked(), rest[:last]) == bodies.given(bodies.chunked(), rest)
-        assert bodies.used(bodies.chunked(), rest[:last]) == last
-        assert taken(bodies.chunked(), s[:n][end:]) == c
-        inChunks(s, end, lines, first, at, c.body, last)
-        inChunks(s[:n], end, lines, first, at, c.body, last)
-        assert parseRequest(s[:n], end, lines, first, at) == parseRequest(s, end, lines, first, at)
-    else:
-        length = strconv.number(lengths[0]) if len(lengths) > 0 else 0
-        if len(lengths) > 0:
-            strconv.numberPositive(lengths[0], len(lengths[0]))
-        assert 0 <= length <= bodyLimit
-        n = end + length
-        assert parseRequest(s, end, lines, first, at).length == n
-        assert n <= len(s)
-        start = len(first[0]) + len(first[1]) + len(first[2]) + 3
-        assert s[:n][start:end - 3] == s[start:end - 3]
-        assert s[:n][end:end + length] == s[end:end + length]
+    require 4 <= end <= len(s) and withBody(openingOf(s, end, lines, first, at), s) is Got
+    ensure end <= withBody(openingOf(s, end, lines, first, at), s).length <= len(s)
+    ensure withBody(openingOf(s, end, lines, first, at), s).length <= end + bodyLimit
+    ensure withBody(openingOf(s[:withBody(openingOf(s, end, lines, first, at), s).length], end, lines, first, at),
+            s[:withBody(openingOf(s, end, lines, first, at), s).length])
+        == withBody(openingOf(s, end, lines, first, at), s)
+    o = openingOf(s, end, lines, first, at)
+    m = withBody(o, s)
+    assert o is Opened and o.next == end
+    rest = s[end:]
+    body = o.body
+    assert not isTooLong(body) and taken(body, rest) is All
+    last = taken(body, rest).end
+    takenAlone(body, rest)
+    n = end + last
+    assert last <= bodyLimit and m.length == n
+    assert s[:n][end:] == rest[:last]
+    openingSame(s, n, end, lines, first, at)
+    assert withBody(o, s[:n]) == m
 
 proof messageBounds(s: Bytes, at: int):
     require parse(s, at) is Got
@@ -154,7 +145,7 @@ proof messageAlone(s: Bytes, at: int):
     strings.somePart(s[:end - 3], '\n', end - 3)
     firstAndRest(headLines(s))
     sameMost(s, n)
-    parseByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
+    openingByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
 
 # Answers all whole requests in s and returns how much of s they were.
 fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof disk: List[int]) -> Turn:

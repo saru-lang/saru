@@ -87,48 +87,70 @@ private fn taken(at: bodies.Stage, s: Bytes) -> Taken:
         return Wrong
     return All(bodies.given(at, s), bodies.used(at, s)) if last is bodies.Over else Short
 
-fn parseRequest(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int) -> Message:
+# The start of a request: all but its body, and where that begins and how it comes.
+# chunks tells whether the client understands an answer in chunks, and waits
+# whether it sends the body only after goOn.
+type Opening = Opened(request: Request, next: int, body: bodies.Stage, keep: bool, chunks: bool, waits: bool)
+    | Incomplete
+    | Refused(status: int)
+
+private fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int) -> Opening:
     if len(first) != 3 or first[0] == "" or first[1] == "":
-        return Bad(400)
+        return Refused(400)
     if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r":
-        return Bad(505)
+        return Refused(505)
     if not all(isHeader(line) for line in lines):
-        return Bad(400)
+        return Refused(400)
     codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
-    keep = first[2] == "HTTP/1.1\r" and not any(strings.equalFold(v, "close") for v in values(lines, "connection"))
+    new = first[2] == "HTTP/1.1\r"
+    keep = new and not any(strings.equalFold(v, "close") for v in values(lines, "connection"))
+    waits = any(asksToWait(line) for line in lines)
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+    r = Request(first[0], first[1], s[start:end - 3], "", at)
     if len(codings) > 0:
         # Two answers to how long a body is would let one request hide another.
-        if len(codings) > 1 or len(lengths) > 0 or first[2] != "HTTP/1.1\r":
-            return Bad(400)
-        if not strings.equalFold(codings[0], "chunked"):
-            return Bad(501)
-        match taken(bodies.chunked(), s[end:]):
-            case All(body, last):
-                if last > bodyLimit:
-                    return Bad(413)
-                return Got(Request(first[0], first[1], s[start:end - 3], body, at), end + last, keep)
-            case Short:
-                return Bad(413) if len(s) - end >= bodyLimit else More
-            case Wrong:
-                return Bad(400)
+        if len(codings) > 1 or len(lengths) > 0 or not new:
+            return Refused(400)
+        return Opened(r, end, bodies.chunked(), keep, new, waits) if strings.equalFold(codings[0], "chunked") else Refused(501)
     if len(lengths) > 1 or not all(strconv.isNumber(v) for v in lengths):
-        return Bad(400)
-    length = strconv.number(lengths[0]) if len(lengths) > 0 else 0
-    if length > bodyLimit:
-        return Bad(413)
-    if len(s) < end + length:
-        return More
-    return Got(Request(first[0], first[1], s[start:end - 3], s[end:end + length], at), end + length, keep)
+        return Refused(400)
+    return Opened(r, end, bodies.sized(strconv.number(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
 
-fn parse(s: Bytes, at: int) -> Message:
+fn parseOpening(s: Bytes, at: int) -> Opening:
     head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
     if head is None:
-        return More if len(s) < headLimit else Bad(431)
+        return Incomplete if len(s) < headLimit else Refused(431)
     end = head.value
     lines = strings.split(s[:end - 3], '\n')
-    return parseRequest(s, end, lines[1:], strings.split(lines[0], ' '), at)
+    return openingOf(s, end, lines[1:], strings.split(lines[0], ' '), at)
+
+private fn isTooLong(body: bodies.Stage) -> bool:
+    match body:
+        case bodies.Rest(left):
+            return left > bodyLimit
+        case _:
+            return false
+
+private fn withBody(o: Opening, s: Bytes) -> Message:
+    match o:
+        case Incomplete:
+            return More
+        case Refused(status):
+            return Bad(status)
+        case Opened(r, next, body, keep, chunks, waits):
+            if isTooLong(body):
+                return Bad(413)
+            match taken(body, s[next:]):
+                case All(data, last):
+                    return Bad(413) if last > bodyLimit else Got(r.with(body = data), next + last, keep)
+                case Short:
+                    return Bad(413) if len(s) - next >= bodyLimit else More
+                case Wrong:
+                    return Bad(400)
+
+fn parse(s: Bytes, at: int) -> Message:
+    return withBody(parseOpening(s, at), s)
 
 private fn asksToWait(line: Bytes) -> bool:
     return isNamed(line, "expect") and strings.equalFold(value(line, "expect"), "100-continue")
@@ -136,9 +158,8 @@ private fn asksToWait(line: Bytes) -> bool:
 # Whether s is the head of a request that waits for a word before it
 # sends its body. The server then says goOn.
 fn isWaiting(s: Bytes, at: int) -> bool:
-    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
-    return head is Some and len(s) == head.value and parse(s, at) is More
-        and any(asksToWait(line) for line in strings.split(s[:head.value - 3], '\n'))
+    o = parseOpening(s, at)
+    return o is Opened and o.waits and len(s) == o.next and parse(s, at) is More
 
 const goOn = "HTTP/1.1 100 Continue\r\n\r\n"
 
@@ -255,7 +276,7 @@ fn isFree(h: textproto.Header) -> bool:
 fn isSafe(r: Response) -> bool:
     return 100 <= r.status < 1000 and textproto.isText(kindText(r.kind)) and all(isFree(h) for h in r.headers)
 
-private fn hasNoBody(status: int) -> bool:
+fn hasNoBody(status: int) -> bool:
     return status < 200 or status == 204 or status == 304
 
 private fn headerLines(hs: List[textproto.Header], n: int) -> Bytes:
@@ -264,13 +285,21 @@ private fn headerLines(hs: List[textproto.Header], n: int) -> Bytes:
         return ""
     return headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
 
-# An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
-fn write(r: Response, keep: bool, bare: bool) -> Bytes:
+private fn headText(r: Response, length: Bytes, keep: bool) -> Bytes:
     return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\nContent-Length: " + strconv.intText(len(r.body)) + "\r\n")
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n" + length)
         + headerLines(r.headers, len(r.headers))
         + ("\r\n" if keep else "Connection: close\r\n\r\n")
+
+# An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
+fn write(r: Response, keep: bool, bare: bool) -> Bytes:
+    return headText(r, "Content-Length: " + strconv.intText(len(r.body)) + "\r\n", keep)
         + ("" if bare or hasNoBody(r.status) else r.body)
+
+# The start of an answer whose body follows in chunks, or up to the end of the
+# connection if the client does not understand those. r.body is not looked at.
+fn writeStart(r: Response, keep: bool, chunks: bool) -> Bytes:
+    return headText(r, "Transfer-Encoding: chunked\r\n" if chunks else "", keep)
 
 # These only look and are never written to the log.
 fn onlyLooks(r: Request) -> bool:

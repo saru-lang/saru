@@ -27,7 +27,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `os/user` | The users and groups of the computer | |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | |
-| `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: bodies in pieces, and a log of a service that is cut back; in the client: proxies |
+| `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: a log of a service that is cut back; in the client: proxies |
+| `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long | |
 | `net/http/httputil` | A server that passes requests on to another one | |
 | `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server | the server for FastCGI |
 | `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
