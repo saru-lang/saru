@@ -1,0 +1,139 @@
+use std.archive.tar
+use std.archive.zip
+use std.time
+
+fn tarRead(times: int, s: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    if len(s) >= tar.limit:
+        return "0 0"
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        h = mix(h, tarHashFrom(0, s))
+    return line(micros(start, time.ticks()), h)
+
+fn tarHashFrom(h0: int, s: Bytes) -> int:
+    require 0 <= h0 < MOD
+    ensure 0 <= result < MOD
+    if len(s) >= tar.limit:
+        return 0
+    mut hh = h0
+    mut at = 0
+    for step in range(10000):
+        invariant 0 <= at <= len(s) and 0 <= hh < MOD
+        match tar.headAt(s, at):
+            case Ok(opt):
+                match opt:
+                    case None:
+                        break
+                    case Some(head):
+                        if head.start < 0
+                                or head.length < 0
+                                or head.start > len(s)
+                                or head.length > len(s) - head.start:
+                            break
+                        data = s[head.start:head.start + head.length]
+                        hh = mixBytes(hh, head.header.name)
+                        hh = mix(hh, len(data))
+                        hh = mixBytes(hh, data)
+                        if head.next <= at or head.next > len(s):
+                            break
+                        at = head.next
+            case Err(_):
+                break
+    return hh
+
+fn tarWrite(times: int, text: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    if len(text) < 65536:
+        return "0 0"
+    start = time.ticks()
+    mut h = 1
+    mut last: Bytes = ""
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut out: Bytes = []
+        for i in range(16):
+            name = fileName(i)
+            hd = tar.Header(name, tar.File, 0o644, 1700000000000, 0, 0, "", "")
+            if not tar.isSound(hd):
+                return "0 0"
+            data = text[i * 4096:i * 4096 + 4096]
+            out.append(tar.member(hd, data))
+        out.append(tar.ending())
+        last = out
+        h = mix(h, 0)
+    h = tarHashFrom(h, last)
+    return lineSize(micros(start, time.ticks()), h, len(last))
+
+fn fileName(i: int) -> Bytes:
+    require 0 <= i < 100
+    ensure len(result) == 10 and result[9] == 't' and not 0 in result
+    mut out: Bytes = []
+    out.append("file")
+    out.push('0' + i // 10)
+    out.push('0' + i % 10)
+    out.append(".txt")
+    return out
+
+fn zipRead(times: int, s: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    if len(s) >= zip.limit:
+        return "0 0"
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        h = mix(h, zipHashFrom(0, s))
+    return line(micros(start, time.ticks()), h)
+
+fn zipHashFrom(h0: int, s: Bytes) -> int:
+    require 0 <= h0 < MOD
+    ensure 0 <= result < MOD
+    if len(s) >= zip.limit:
+        return 0
+    mut hh = h0
+    match zip.read(s):
+        case Ok(members):
+            for i in range(len(members)):
+                invariant 0 <= hh < MOD
+                m = members[i].clone()
+                if len(s) < 281474976710656 and m.at >= 0 and m.packed >= 0 and m.length >= 0:
+                    match zip.dataOf(s, m, 1000000):
+                        case Ok(data):
+                            hh = mixBytes(hh, m.header.name)
+                            hh = mix(hh, len(data))
+                            hh = mixBytes(hh, data)
+                        case Err(_):
+                            pass
+        case Err(_):
+            pass
+    return hh
+
+fn zipWrite(times: int, text: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    if len(text) < 65536:
+        return "0 0"
+    mut files: List[zip.Content] = []
+    for i in range(16):
+        invariant len(files) == i and all(zip.isSound(x.header) for x in files)
+        files.push(zipContent(i, text))
+    start = time.ticks()
+    mut h = 1
+    mut last: Bytes = ""
+    for k in range(times):
+        invariant 0 <= h < MOD
+        last = zip.write(files)
+        h = mix(h, 0)
+    h = zipHashFrom(h, last)
+    return lineSize(micros(start, time.ticks()), h, len(last))
+
+fn zipContent(i: int, text: Bytes) -> zip.Content:
+    require 0 <= i < 16 and len(text) >= 65536
+    ensure zip.isSound(result.header)
+    hd = zip.Header("file00.txt", zip.File, 0o644, 1700000000000, "")
+    proof:
+        assert zip.isSound(hd)
+    data = text[i * 4096:i * 4096 + 4096].own()
+    return zip.Content(hd, data)

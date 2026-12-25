@@ -106,3 +106,7 @@ A program is a directory in [programs](programs) with one directory for each lan
 | HTTP | 10000 | 74000/s | 67000/s | 14.4 µs | 29.5 µs | 25 MB | 326 MB |
 
 The processor time for a request tells the servers apart better than the rate, because the clients run on the same machine and take most of it. For echo, and with 10000 connections, the rates differ by more from run to run than between the two languages, and either can be ahead.
+
+## The standard library against that of Go
+
+`go run ./bench/library` measures the modules of the library against the packages of Go that do the same, and names say which: `go run ./bench/library crypto compress/flate`. Both sides get the same input and have to come to the same result, except where a format leaves a choice, as compression does; there the table also shows how large the results are. A module that is behind is improved until it is not.

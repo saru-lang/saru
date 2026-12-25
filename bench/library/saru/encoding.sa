@@ -1,0 +1,240 @@
+use std.crypto.x509
+use std.encoding.asn1
+use std.encoding.base64
+use std.encoding.binary
+use std.encoding.csv
+use std.encoding.hex
+use std.encoding.pem
+use std.encoding.xml
+use std.strconv
+use std.time
+
+fn xmlRead(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    if len(b) >= 281474976710656:
+        return "0 0"
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut hh = -1
+        match xml.read(b):
+            case Ok(nodes):
+                root = xml.root(nodes)
+                items = xml.children(root, "item")
+                hh = mix(0, len(items))
+                for i in range(len(items)):
+                    invariant 0 <= hh < MOD
+                    mut idv = 0
+                    match xml.attribute(items[i], "id"):
+                        case Some(s):
+                            match strconv.parseInt(s, 10):
+                                case Ok(v):
+                                    idv = v
+                                case Err(_):
+                                    pass
+                        case None:
+                            pass
+                    hh = mix(hh, idv)
+                    names = xml.children(items[i], "name")
+                    if len(names) > 0:
+                        hh = mixBytes(hh, xml.textOf(names[0]))
+                    mut pv = 0
+                    prices = xml.children(items[i], "price")
+                    if len(prices) > 0:
+                        match strconv.parseInt(xml.textOf(prices[0]), 10):
+                            case Ok(v):
+                                pv = v
+                            case Err(_):
+                                pass
+                    hh = mix(hh, pv)
+            case Err(_):
+                pass
+        h = mix(h, hh)
+    return line(micros(start, time.ticks()), h)
+
+fn csvRead(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut hh = -1
+        match csv.read(b, ','):
+            case Ok(rows):
+                hh = 0
+                for i in range(len(rows)):
+                    invariant 0 <= hh < MOD
+                    for j in range(len(rows[i])):
+                        invariant 0 <= hh < MOD
+                        hh = mixBytes(hh, rows[i][j])
+                hh = mix(hh, len(rows))
+            case Err(_):
+                pass
+        h = mix(h, hh)
+    return line(micros(start, time.ticks()), h)
+
+fn csvWrite(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    parsed = csv.read(b, ',')
+    if parsed is Err:
+        return "0 0"
+    rows = parsed.value.clone()
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        out = csv.write(rows, ',')
+        h = mix(h, mixBytes(0, out))
+    return line(micros(start, time.ticks()), h)
+
+fn b64Encode(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        out = base64.encode(b, base64.Standard, true)
+        h = mix(h, mixBytes(0, out))
+    return line(micros(start, time.ticks()), h)
+
+fn b64Decode(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    enc = base64.encode(b, base64.Standard, true)
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        match base64.decode(enc, base64.Standard):
+            case Some(out):
+                h = mix(h, mixBytes(0, out))
+            case None:
+                h = mix(h, -1)
+    return line(micros(start, time.ticks()), h)
+
+fn hexEncode(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        out = hex.encode(b)
+        h = mix(h, mixBytes(0, out))
+    return line(micros(start, time.ticks()), h)
+
+fn hexDecode(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    enc = hex.encode(b)
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        match hex.decode(enc):
+            case Some(out):
+                h = mix(h, mixBytes(0, out))
+            case None:
+                h = mix(h, -1)
+    return line(micros(start, time.ticks()), h)
+
+fn varintEncode(times: int) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut out: Bytes = []
+        for i in range(4096):
+            v = i * 7919 % 1000000000 + 17
+            binary.putVarint(mut out, v)
+        h = mix(h, mixBytes(0, out))
+    return line(micros(start, time.ticks()), h)
+
+fn varintDecode(times: int, b: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut at = 0
+        mut sum = 0
+        while at < len(b):
+            invariant 0 <= at <= len(b) and 0 <= sum < MOD
+            decreases len(b) - at
+            match binary.varint(b[at:]):
+                case binary.Got(x, read):
+                    if read <= 0 or read > 1000000 or at > len(b) - read:
+                        break
+                    if x < 0 or x > 9223372036854775807:
+                        break
+                    sum = (sum + safeMod(x)) % MOD
+                    at += read
+                case binary.More:
+                    break
+                case binary.Bad:
+                    break
+        h = mix(h, sum)
+    return line(micros(start, time.ticks()), h)
+
+fn pemWrite(times: int, der: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        out = pem.write(der, "CERTIFICATE")
+        h = mix(h, mixBytes(0, out))
+    return line(micros(start, time.ticks()), h)
+
+fn pemRead(times: int, der: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    text = pem.write(der, "CERTIFICATE")
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        blocks = pem.read(text, "CERTIFICATE")
+        if len(blocks) > 0:
+            h = mix(h, mixBytes(0, blocks[0]))
+        else:
+            h = mix(h, -1)
+    return line(micros(start, time.ticks()), h)
+
+fn asn1Items(times: int, der: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut hh = -1
+        match asn1.items(der):
+            case Some(items):
+                hh = 0
+                for i in range(len(items)):
+                    invariant 0 <= hh < MOD
+                    hh = mix(hh, items[i].kind)
+                    hh = mix(hh, len(items[i].whole))
+                    hh = mix(hh, len(items[i].body))
+            case None:
+                pass
+        h = mix(h, hh)
+    return line(micros(start, time.ticks()), h)
+
+fn x509Read(times: int, der: Bytes) -> Bytes:
+    require 0 <= times <= 1000000000
+    start = time.ticks()
+    mut h = 1
+    for k in range(times):
+        invariant 0 <= h < MOD
+        mut hh = -1
+        match x509.read(der):
+            case Some(cert):
+                hh = mix(0, cert.since)
+                hh = mix(hh, cert.until)
+                hh = mix(hh, len(cert.hosts))
+                for i in range(len(cert.hosts)):
+                    invariant 0 <= hh < MOD
+                    hh = mixBytes(hh, cert.hosts[i])
+            case None:
+                pass
+        h = mix(h, hh)
+    return line(micros(start, time.ticks()), h)
