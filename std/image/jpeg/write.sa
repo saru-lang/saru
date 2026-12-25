@@ -4,8 +4,6 @@ use std.image
 
 type Sink(out: Bytes, acc: int, n: int)
 
-type Ycc(y: int, cb: int, cr: int)
-
 # Bits of a scan that is written. n of them wait in acc.
 struct Sink:
     out: Bytes
@@ -20,17 +18,9 @@ struct Sink:
         mut n = self.n + size
         proof:
             assert 0 <= n <= 23
-        if n >= 16:
-            proof:
-                assert 8 <= n - 8 <= 15
-            c = (self.acc >> (n - 8)) & 255
-            proof:
-                assert 0 <= c < 256
-            self.out.push(c)
-            if c == 0xff:
-                self.out.push(0)
-            n -= 8
-        if n >= 8:
+        while n >= 8:
+            invariant 0 <= n <= 23
+            decreases n
             proof:
                 assert 0 <= n - 8 <= 15
             c = (self.acc >> (n - 8)) & 255
@@ -103,23 +93,20 @@ impl write(p: image.Image, quality: int) -> Bytes:
                         assert height * stride == len(p.pixels)
                         mulNonneg(my * 16 + j, stride)
                         assert 0 <= (my * 16 + j) * stride
-                    row = p.pixels[(my * 16 + j) * stride:(my * 16 + j) * stride + stride]
+                    rowStart = (my * 16 + j) * stride
                     rowBase = j * 16
                     for i in range(16):
                         invariant my * 16 + 16 <= height and mx * 16 + 16 <= width
-                        invariant len(row) == stride
                         invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
                         invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
-                        invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
                         invariant all(0 <= v <= 255 for v in ys)
                         invariant all(0 <= v <= 255 for v in cbs)
                         invariant all(0 <= v <= 255 for v in crs)
-                        k = colBase + i * 4
+                        k = rowStart + colBase + i * 4
                         proof:
-                            assert 0 <= k and k + 3 < stride
-                            assert len(row) == stride
+                            assert 0 <= k and k + 3 < len(p.pixels)
                         n = rowBase + i
-                        col = yccAt(row, k)
+                        col = yccAt(p.pixels, k)
                         ys[n] = col.y
                         cbs[n] = col.cb
                         crs[n] = col.cr
@@ -136,20 +123,18 @@ impl write(p: image.Image, quality: int) -> Bytes:
                         assert (height - (yy + 1)) * stride >= 0
                         assert height * stride == len(p.pixels)
                         assert 0 <= yy * stride
-                    row = p.pixels[yy * stride:yy * stride + stride]
+                    rowStart = yy * stride
                     for i in range(16):
-                        invariant len(row) == stride
                         invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
                         invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
-                        invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
                         invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
                         invariant all(0 <= v <= 255 for v in crs)
                         xx = mx * 16 + i if mx * 16 + i < width else width - 1
-                        k = xx * 4
+                        k = rowStart + xx * 4
                         proof:
-                            assert 0 <= k and k + 3 < len(row)
+                            assert 0 <= k and k + 3 < len(p.pixels)
                         n = j * 16 + i
-                        col = yccAt(row, k)
+                        col = yccAt(p.pixels, k)
                         ys[n] = col.y
                         cbs[n] = col.cb
                         crs[n] = col.cr
@@ -179,6 +164,8 @@ impl write(p: image.Image, quality: int) -> Bytes:
         headIs(width, height, rest)
     return out
 
+type Ycc(y: int, cb: int, cr: int)
+
 # The brightness and color differences of the pixel at k of a row of RGBA bytes.
 fn yccAt(row: Bytes, k: int) -> p: Ycc:
     require 0 <= k and k + 3 < len(row)
@@ -200,8 +187,8 @@ fn yccAt(row: Bytes, k: int) -> p: Ycc:
         assert 65536 <= 32768 * r - 27440 * g - 5328 * b + 8421376
         assert 32768 * r - 27440 * g - 5328 * b + 8421376 <= 16777216
     yv = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16
-    cbv = (-11056 * r - 21712 * g + 32768 * b + 8421376) >> 16
-    crv = (32768 * r - 27440 * g - 5328 * b + 8421376) >> 16
+    cbv = (-11056 * r - 21712 * g + (b << 15) + 8421376) >> 16
+    crv = ((r << 15) - 27440 * g - 5328 * b + 8421376) >> 16
     proof:
         assert 0 <= yv <= 255
         assert 1 <= cbv <= 256 and 1 <= crv <= 256
@@ -291,31 +278,17 @@ fn coded(
     ensure len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
     forward(mut f, mut t)
     z = zigzag()
+    proof:
+        bits.bothFits(z[0], 63)
+    first = quantized(q, inv, 0, f[z[0] & 63])
+    number(mut w, dc, 0, first - last)
     mut run = 0
-    mut first = 0
-    for k in range(64):
+    for k in range(1, 64):
         invariant 0 <= run <= k and -1023 <= first <= 1023 and len(f) == 64
-        step = q[k] * 8
         proof:
             bits.bothFits(z[k], 63)
-        x = f[z[k] & 63]
-        x2 = -0x1000000 if x < -0x1000000 else 0x1000000 if x > 0x1000000 else x
-        a = -x2 if x2 < 0 else x2
-        n = a + q[k] * 4
-        proof:
-            assert 0 <= a <= 0x1000000 and 0 <= q[k] * 4 <= 1020
-            assert 0 <= n <= 0x1001000
-            assert 0 <= n * inv[k] <= 0x1001000 * 0x2000000000
-        qv = (n * inv[k]) >> 40
-        mut v = -qv if x2 < 0 else qv
-        if v < -1023:
-            v = -1023
-        elif v > 1023:
-            v = 1023
-        if k == 0:
-            first = v
-            number(mut w, dc, 0, v - last)
-        elif v == 0:
+        v = quantized(q, inv, k, f[z[k] & 63])
+        if v == 0:
             run += 1
         else:
             while run > 15:
@@ -332,6 +305,26 @@ fn coded(
         long = e >> 16
         w.put(e & 0xffff, long if long <= 16 else 16)
     return first
+
+# One frequency, quantized.
+fn quantized(q: List[int], inv: List[int], k: int, x: int) -> v: int:
+    require len(q) == 64 and len(inv) == 64 and all(1 <= a <= 255 for a in q)
+    require all(0 < a <= 0x2000000000 for a in inv) and 0 <= k < 64
+    ensure -1023 <= v <= 1023
+    x2 = -0x1000000 if x < -0x1000000 else 0x1000000 if x > 0x1000000 else x
+    a = -x2 if x2 < 0 else x2
+    n = a + (q[k] << 2)
+    proof:
+        assert 0 <= a <= 0x1000000 and 0 <= q[k] * 4 <= 1020
+        assert 0 <= n <= 0x1001000
+        assert 0 <= n * inv[k] <= 0x1001000 * 0x2000000000
+    qv = (n * inv[k]) >> 40
+    mut r = -qv if x2 < 0 else qv
+    if r < -1023:
+        r = -1023
+    elif r > 1023:
+        r = 1023
+    return r
 
 # A number as its length and then that many bits.
 fn number(mut w: Sink, codes: List[int], run: int, x: int):
