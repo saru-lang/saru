@@ -21,6 +21,7 @@ struct Part:
 
 type Quant(q: List[int])
 
+
 # Factors by which the frequencies were divided.
 struct Quant:
     q: List[int]
@@ -566,6 +567,12 @@ fn render(d: Decoder, width: int, height: int) -> out: Bytes:
     proof:
         assert 0 <= width * height <= 0x100000000
     out.reserve(width * height * 4)
+    if count == 3 and not rgb and hmax == 2 and vmax == 2
+            and len(d.parts) == 3 and len(d.planes) >= 3
+            and d.parts[0].h == 2 and d.parts[0].v == 2
+            and d.parts[1].h == 1 and d.parts[1].v == 1
+            and d.parts[2].h == 1 and d.parts[2].v == 1:
+        return render420(d, width, height)
     for y in range(height):
         invariant len(out) == y * stride and len(line) == stride
         invariant len(l0) == width and len(l1) == width and len(l2) == width and len(l3) == width
@@ -591,19 +598,12 @@ fn render(d: Decoder, width: int, height: int) -> out: Bytes:
         elif count == 3 and not rgb or count == 4 and d.transform == 2:
             for x in range(width):
                 invariant len(line) == stride
-                bright = l0[x] * 65793
-                cb = l1[x] - 128
-                cr = l2[x] - 128
-                line[x * 4] = high16(bright + 91881 * cr)
-                line[x * 4 + 1] = high16(bright - 22554 * cb - 46802 * cr)
-                line[x * 4 + 2] = high16(bright + 116130 * cb)
-        elif count == 3:
-            for x in range(width):
-                invariant len(line) == stride
-                line[x * 4] = l0[x]
-                line[x * 4 + 1] = l1[x]
-                line[x * 4 + 2] = l2[x]
-        elif count == 4:
+                at = x * 4
+                proof:
+                    assert 0 <= l0[x] <= 255
+                    assert -128 <= l1[x] - 128 <= 127 and -128 <= l2[x] - 128 <= 127
+                putYcc(mut line, at, l0[x], l1[x] - 128, l2[x] - 128)
+        elif count == 3 or count == 4:
             for x in range(width):
                 invariant len(line) == stride
                 line[x * 4] = l0[x]
@@ -643,6 +643,107 @@ fn render(d: Decoder, width: int, height: int) -> out: Bytes:
         assert height * stride == width * height * 4
     return out
 
+# The common color picture, in 4:2:0, row by row.
+fn render420(d: Decoder, width: int, height: int) -> out: Bytes:
+    require 0 < width < 0x10000 and 0 < height < 0x10000
+    require len(d.parts) == 3 and len(d.planes) >= 3
+    require all(0 <= p.wide <= 0x10000 for p in d.parts)
+    ensure len(out) == width * height * 4
+    stride = width * 4
+    mut out: Bytes = []
+    out.reserve(width * height * 4)
+    mut line = filled(stride, 255)
+    for y in range(height):
+        invariant len(out) == y * stride and len(line) == stride
+        proof:
+            assert 0 <= y * stride
+        proof:
+            assert 0 <= y and y < height
+            assert 0 <= d.parts[0].wide <= 0x10000
+            assert 0 <= y * d.parts[0].wide <= 0x100000000
+        strideY = d.parts[0].wide * 8
+        startY = y * strideY
+        proof:
+            assert 0 <= startY and startY <= 0x800000000
+            assert 0 <= y * width * 4
+        rowY = d.planes[0][startY:startY + strideY] if startY + strideY <= len(d.planes[0]) else ""
+        proof:
+            assert 0 <= y // 2 <= 0x8000
+            assert 0 <= d.parts[1].wide <= 0x10000
+            assert 0 <= (y // 2) * d.parts[1].wide <= 0x80000000
+        strideC = d.parts[1].wide * 8
+        startC = (y // 2) * strideC
+        proof:
+            assert 0 <= startC and startC <= 0x400000000
+        rowCb = d.planes[1][startC:startC + strideC]
+            if startC + strideC <= len(d.planes[1])
+            else ""
+        rowCr = d.planes[2][startC:startC + strideC]
+            if startC + strideC <= len(d.planes[2])
+            else ""
+        half = width // 2
+        if width % 2 == 0 and len(rowY) >= width and len(rowCb) >= half and len(rowCr) >= half:
+            proof:
+                assert 2 * half == width
+            for p in range(half):
+                invariant len(line) == stride
+                proof:
+                    assert 0 <= p and p < half
+                    assert p * 2 + 1 < width
+                    assert 0 <= p * 2 and p * 2 + 1 < width
+                    assert p * 2 + 1 < len(rowY)
+                    assert 0 <= p and p < len(rowCb) and p < len(rowCr)
+                x0 = p * 2
+                j = p
+                proof:
+                    assert 0 <= x0 * 4 and x0 * 4 + 7 < stride
+                cb = rowCb[j] - 128
+                cr = rowCr[j] - 128
+                proof:
+                    assert -128 <= cb <= 127 and -128 <= cr <= 127
+                    assert 0 <= rowY[x0] <= 255 and 0 <= rowY[x0 + 1] <= 255
+                putYcc(mut line, x0 * 4, rowY[x0], cb, cr)
+                putYcc(mut line, x0 * 4 + 4, rowY[x0 + 1], cb, cr)
+        else:
+            for p in range(half):
+                invariant len(line) == stride
+                proof:
+                    assert 0 <= p and p < half
+                    assert p * 2 + 1 < width
+                    assert 0 <= p * 2 and p * 2 + 1 < width
+                x0 = p * 2
+                j = p
+                proof:
+                    assert 0 <= x0 * 4 and x0 * 4 + 7 < stride
+                cb = (rowCb[j] if j < len(rowCb) else 128) - 128
+                cr = (rowCr[j] if j < len(rowCr) else 128) - 128
+                l0 = rowY[x0] if x0 < len(rowY) else 128
+                proof:
+                    assert 0 <= l0 <= 255 and -128 <= cb <= 127 and -128 <= cr <= 127
+                putYcc(mut line, x0 * 4, l0, cb, cr)
+                l1 = rowY[x0 + 1] if x0 + 1 < len(rowY) else 128
+                proof:
+                    assert 0 <= l1 <= 255
+                putYcc(mut line, x0 * 4 + 4, l1, cb, cr)
+            if width % 2 != 0:
+                proof:
+                    assert 2 * half + 1 == width
+                x0 = width - 1
+                j = half
+                proof:
+                    assert 0 <= x0 * 4 and x0 * 4 + 3 < stride
+                cb = (rowCb[j] if j < len(rowCb) else 128) - 128
+                cr = (rowCr[j] if j < len(rowCr) else 128) - 128
+                l0 = rowY[x0] if x0 < len(rowY) else 128
+                proof:
+                    assert 0 <= l0 <= 255 and -128 <= cb <= 127 and -128 <= cr <= 127
+                putYcc(mut line, x0 * 4, l0, cb, cr)
+        out.append(line)
+        proof:
+            assert len(out) == (y + 1) * stride
+            assert (y * width + width) * 4 == (y + 1) * stride
+    return out
+
 # For each pixel of a row, the sample of a part that it shows.
 fn columnsOf(width: int, h: int, hmax: int) -> out: List[int]:
     require 0 <= width < 0x10000 and 1 <= h <= 4 and 1 <= hmax <= 4
@@ -671,15 +772,42 @@ fn spread(p: Part, plane: Bytes, y: int, hmax: int, vmax: int, across: List[int]
     if start + stride > len(plane):
         return
     row = plane[start:start + stride]
-    for x in range(len(into)):
-        invariant len(into) == len(old(into))
-        j = across[x]
-        into[x] = row[j] if j < len(row) else 128
+    if p.h == hmax and len(row) >= len(into):
+        for x in range(len(into)):
+            invariant len(into) == len(old(into))
+            into[x] = row[x]
+    elif p.h * 2 == hmax and len(row) >= (len(into) + 1) // 2:
+        for x in range(len(into)):
+            invariant len(into) == len(old(into))
+            into[x] = row[x // 2]
+    else:
+        for x in range(len(into)):
+            invariant len(into) == len(old(into))
+            j = across[x]
+            into[x] = row[j] if j < len(row) else 128
+
+# Writes the red, green, blue and opacity of a pixel at at of out.
+fn putYcc(mut out: Bytes, at: int, l: int, cb: int, cr: int):
+    require 0 <= at and at + 3 < len(out)
+    require 0 <= l <= 255 and -128 <= cb <= 127 and -128 <= cr <= 127
+    ensure len(out) == len(old(out))
+    bright = l * 65793
+    r = bright + 91881 * cr
+    g = bright - 22554 * cb - 46802 * cr
+    b = bright + 116130 * cb
+    proof:
+        assert -0x100000000 <= r <= 0x100000000
+        assert -0x100000000 <= g <= 0x100000000
+        assert -0x100000000 <= b <= 0x100000000
+    out[at] = high16(r)
+    out[at + 1] = high16(g)
+    out[at + 2] = high16(b)
+    out[at + 3] = 255
 
 # (x // 65536) kept within a byte, for x of either sign.
 fn high16(x: int) -> y: u8:
     require -0x100000000 <= x <= 0x100000000
-    return level16(((x + 0x100000000) >> 16) - 0x10000)
+    return 0 if x < 0 else 255 if x >= 0x1000000 else x >> 16
 
 fn level16(x: int) -> y: u8:
     return 0 if x < 0 else 255 if x >= 256 else x

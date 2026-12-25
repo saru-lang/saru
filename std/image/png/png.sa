@@ -105,6 +105,7 @@ fn sieve(plain: Bytes, length: int, step: int, n: int) -> out: Bytes:
     ensure areWays(out, 0, length, n)
     ensure lines(out, 0, length, step, n) == plain
     mut out: Bytes = []
+    out.reserve(n * (length + 1))
     for r in range(n):
         invariant len(out) == r * (length + 1)
         invariant all(way(out, 0, length, j) <= 4 for j in range(r))
@@ -156,18 +157,61 @@ fn bestWay(plain: Bytes, base: int, length: int, step: int) -> way: int:
         and 1 <= step <= 8
     require base == 0 or base >= length
     ensure 0 <= way <= 4
+    mut t0 = 0
+    mut t1 = 0
+    mut t2 = 0
+    mut t3 = 0
+    mut t4 = 0
+    for k in range(length):
+        invariant 0 <= t0 <= k * 128 and 0 <= t1 <= k * 128 and 0 <= t2 <= k * 128
+        invariant 0 <= t3 <= k * 128 and 0 <= t4 <= k * 128
+        x = plain[base + k]
+        mut left = 0
+        mut up = 0
+        mut corner = 0
+        if k >= step:
+            left = plain[base + k - step]
+        if base > 0:
+            up = plain[base - length + k]
+            if k >= step:
+                corner = plain[base - length + k - step]
+        proof:
+            assert 0 <= x < 256 and 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
+        p4 = left + up - corner
+        pa = p4 - left if p4 > left else left - p4
+        pb = p4 - up if p4 > up else up - p4
+        pc = p4 - corner if p4 > corner else corner - p4
+        g4 = left if pa <= pb and pa <= pc else up if pb <= pc else corner
+        proof:
+            assert 0 <= g4 < 256
+            assert 0 <= x - left + 256 <= 511 and 0 <= x - up + 256 <= 511
+            assert 0 <= x - g4 + 256 <= 511 and 0 <= x - (left + up) // 2 + 256 <= 511
+        d0 = x
+        d1 = (x - left + 256) & 255
+        d2 = (x - up + 256) & 255
+        d3 = (x - (left + up) // 2 + 256) & 255
+        d4 = (x - g4 + 256) & 255
+        proof:
+            assert 0 <= d0 < 256 and 0 <= d1 < 256 and 0 <= d2 < 256
+            assert 0 <= d3 < 256 and 0 <= d4 < 256
+        t0 += d0 if d0 < 128 else 256 - d0
+        t1 += d1 if d1 < 128 else 256 - d1
+        t2 += d2 if d2 < 128 else 256 - d2
+        t3 += d3 if d3 < 128 else 256 - d3
+        t4 += d4 if d4 < 128 else 256 - d4
     mut best = 0
-    mut least = 0
-    for w in range(5):
-        invariant 0 <= best <= 4
-        mut total = 0
-        for k in range(length):
-            invariant 0 <= total <= k * 256
-            d = leftOf(plain, base, length, step, w, k)
-            total += d if d < 128 else 256 - d
-        if w == 0 or total < least:
-            best = w
-            least = total
+    mut least = t0
+    if t1 < least:
+        best = 1
+        least = t1
+    if t2 < least:
+        best = 2
+        least = t2
+    if t3 < least:
+        best = 3
+        least = t3
+    if t4 < least:
+        best = 4
     return best
 
 # What a guess leaves of the first n bytes of a line.
@@ -210,11 +254,11 @@ fn leftOf(plain: Bytes, base: int, length: int, step: int, way: int, k: int) -> 
     mut up = 0
     mut corner = 0
     if k >= step:
-        left = byteOf(plain, base + k - step)
+        left = plain[base + k - step]
     if base > 0:
-        up = byteOf(plain, base - length + k)
+        up = plain[base - length + k]
         if k >= step:
-            corner = byteOf(plain, base - length + k - step)
+            corner = plain[base - length + k - step]
     mut g = 0
     if way == 1:
         g = left
@@ -236,7 +280,7 @@ fn leftOf(plain: Bytes, base: int, length: int, step: int, way: int, k: int) -> 
         else:
             assert above == ""
         assert g == guess(way, left, up, corner)
-    return (byteOf(plain, base + k) - g + 256) % 256
+    return (plain[base + k] - g + 256) % 256
 
 # A line that is added reads back as it was.
 proof sieved(

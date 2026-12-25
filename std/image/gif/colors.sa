@@ -34,14 +34,11 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
             and all(x < bits.two(r.value.bits) for x in r.value.indices)
             and len(r.value.table) == 3 * bits.two(r.value.bits)
     n = len(pixels) // 4
-    mut keys: List[int] = []
+    mut entries: List[int] = []
+    entries.reserve(slots)
     for i in range(slots):
-        invariant len(keys) == i and all(k >= 0 for k in keys)
-        keys.push(0)
-    mut values: Bytes = []
-    for i in range(slots):
-        invariant len(values) == i and all(v == 0 for v in values)
-        values.push(0)
+        invariant len(entries) == i and all(e == 0 for e in entries)
+        entries.push(0)
     mut table: Bytes = [0, 0, 0]
     mut indices: Bytes = []
     indices.reserve(n)
@@ -50,34 +47,47 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
     mut last = 0
     mut lastIndex = 0
     for p in range(n):
-        invariant len(keys) == slots and len(values) == slots
+        invariant len(entries) == slots and all(e >= 0 for e in entries)
+        invariant all(
+            e == 0 or 1 <= e // 256 and e // 256 <= 0x1000000 and 1 <= e % 256 < count
+            for e in entries
+        )
         invariant 1 <= count <= 256 and len(table) == count * 3
         invariant len(indices) == p and all(x < count for x in indices)
-        invariant all(v < count for v in values)
         invariant 0 <= last and 0 <= lastIndex < count
         at = p * 4
         if pixels[at + 3] < 128:
             clear = true
             indices.push(0)
         else:
-            key = pixels[at] * 65536 + pixels[at + 1] * 256 + pixels[at + 2] + 1
+            key = (pixels[at] << 16) + (pixels[at + 1] << 8) + pixels[at + 2] + 1
             if key != last:
-                mut h = key * 40503 // 256 % slots
+                h0 = key * 40503 >> 8
+                proof:
+                    assert 0 <= h0
+                    bits.bothFits(h0, slots - 1)
+                mut h = h0 & (slots - 1)
                 mut found = false
                 for step in range(slots):
-                    invariant 0 <= h < slots and len(keys) == slots and len(values) == slots
+                    invariant 0 <= h < slots and len(entries) == slots
+                    invariant all(e >= 0 for e in entries)
+                    invariant all(
+                        e == 0 or 1 <= e // 256 and e // 256 <= 0x1000000 and 1 <= e % 256 < count
+                        for e in entries
+                    )
                     invariant 1 <= count <= 256 and len(table) == count * 3
-                    invariant all(v < count for v in values) and all(x < count for x in indices)
+                    invariant all(x < count for x in indices)
                     invariant 0 <= lastIndex < count
-                    if keys[h] == key:
-                        lastIndex = values[h] + 0
-                        found = true
-                        break
-                    if keys[h] == 0:
+                    e = entries[h]
+                    if e == 0:
                         if count == 256:
                             return None
-                        keys[h] = key
-                        values[h] = count
+                        proof:
+                            assert 0 <= key and key <= 0x1000000
+                            assert 1 <= count < 256
+                            assert (key * 256 + count) // 256 == key
+                            assert (key * 256 + count) % 256 == count
+                        entries[h] = key * 256 + count
                         lastIndex = count
                         table.push(pixels[at])
                         table.push(pixels[at + 1])
@@ -85,7 +95,14 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
                         count += 1
                         found = true
                         break
-                    h = (h + 1) % slots
+                    if e // 256 == key:
+                        lastIndex = e % 256
+                        found = true
+                        break
+                    proof:
+                        assert 0 <= h + 1 <= slots
+                        bits.bothFits(h + 1, slots - 1)
+                    h = (h + 1) & (slots - 1)
                 if not found:
                     return None
                 last = key
