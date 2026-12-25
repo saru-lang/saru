@@ -38,6 +38,7 @@ func Optimize(f *Func, limits Limits) {
 	b.scatter()
 	b.narrow()
 	b.combine()
+	b.chains()
 	b.carry()
 	if limits.Loose {
 		b.plain()
@@ -849,15 +850,31 @@ func (b *builder) combine() {
 		return
 	}
 	b.sweep()
+	// A sum that is asked for its carry stays one.
+	asked := map[*Value]bool{}
+	for _, x := range b.Blocks {
+		for _, v := range x.Values {
+			if v.Op == Ult && v.Args[0].Op == Add && slices.Contains(v.Args[0].Args, v.Args[1]) {
+				asked[v.Args[0]] = true
+			}
+		}
+	}
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
 			at := 0
+			if asked[v] {
+				continue
+			}
 			switch v.Op {
 			case Store:
 				at = 1
 			case Load:
 			case Add:
 				p, q := v.Args[0], v.Args[1]
+				if k, yes, no := either(p, q); k != nil && v.Size == 0 {
+					v.Op, v.Args = Select, []*Value{k, yes, no}
+					continue
+				}
 				if p.Op == Mul && p.uses == 1 || p.Op == Shl && p.uses == 1 && q.Op != Shl && q.Op != Mul {
 					p, q = q, p
 				}
@@ -892,6 +909,26 @@ func (b *builder) combine() {
 	}
 }
 
+// either reads x*k + y*(1-k), where k is 0 or 1, as a choice between x and y. That
+// is how code says that its time must not tell which it was, and an instruction
+// that picks keeps to it.
+func either(p, q *Value) (k, x, y *Value) {
+	if p.Op != Mul || q.Op != Mul || p.uses != 1 || q.uses != 1 {
+		return nil, nil, nil
+	}
+	for _, pair := range [][2]*Value{{p, q}, {q, p}} {
+		for i, no := range pair[1].Args {
+			if no.Op != Sub || no.Args[0].Op != Const || no.Args[0].Imm != 1 || !no.Args[1].Tests() {
+				continue
+			}
+			if j := slices.Index(pair[0].Args, no.Args[1]); j >= 0 {
+				return no.Args[1], pair[0].Args[1-j], pair[1].Args[1-i]
+			}
+		}
+	}
+	return nil, nil, nil
+}
+
 // carry finds the additions of a carry or a borrow, as numbers of many words
 // need them, and puts what asks for one behind the sum that made it.
 func (b *builder) carry() {
@@ -903,7 +940,7 @@ func (b *builder) carry() {
 		at := map[*Value]int{}
 		for i, v := range x.Values {
 			at[v] = i
-			if v.Op != Add || v.Size != 0 {
+			if v.Op != Add || v.Size != 0 || v.Carries {
 				continue
 			}
 			// Of two carries the later one goes into the sum.

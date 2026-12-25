@@ -347,6 +347,16 @@ func (a *allocation) fuse() {
 			}
 		}
 	}
+	// A carry that only the next instruction takes stays in the flags.
+	for _, b := range a.f.Blocks {
+		for i, v := range b.Values {
+			if v.Op == ir.Over && v.Uses() == 1 && i+1 < len(b.Values) {
+				if w := b.Values[i+1]; w.GoesOn(v) {
+					a.fused[v] = true
+				}
+			}
+		}
+	}
 	for v, n := range uses {
 		if v.Tests() && v.Uses() == n {
 			a.fused[v] = true

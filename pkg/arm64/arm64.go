@@ -16,7 +16,9 @@ type compiler struct {
 	pinned []string
 	// last is the most recent sum or difference, whose instruction ends at ends.
 	last *ir.Value
-	ends int
+	// flags is the sum or difference whose carry the flags still tell.
+	flags *ir.Value
+	ends  int
 }
 
 // v13 to v15 hold floats that have no register while they are used, and those
@@ -68,6 +70,8 @@ func (c *compiler) Constant(v *ir.Value, at int) bool {
 	n := v.Args[at].Imm
 	small := n > -4096 && n < 4096
 	switch v.Op {
+	case ir.AddWith, ir.SubWith:
+		return at == 1 && n == 0
 	case ir.Add, ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule:
 		return at == 1 && (small || v.Op == ir.Add && n > 0 && n&4095 == 0 && n>>12 < 4096) ||
 			at == 0 && n == 0

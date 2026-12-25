@@ -126,6 +126,14 @@ func (c *compiler) carried(v *ir.Value) (cond, bool) {
 	return hs, true
 }
 
+// tells makes the sum just written set the flags, if a carry behind it is asked for.
+func (c *compiler) tells(v *ir.Value) {
+	if v.Carries {
+		c.code[len(c.code)-1] |= 1 << 29
+		c.flags = v
+	}
+}
+
 func (c *compiler) cmpNum(r reg, n int) {
 	if n < 0 {
 		c.Cmni(r, -n)
@@ -149,12 +157,46 @@ func (c *compiler) Value(v *ir.Value) {
 			c.halve(v)
 			if v.Op == ir.Add || v.Op == ir.Sub {
 				c.last, c.ends = v, len(c.code)
+				c.tells(v)
 			}
 		})
+	}
+	told := c.flags
+	if v.Op != ir.Over {
+		c.flags = nil
 	}
 	switch v.Op {
 	case ir.Machine:
 		c.machine(v)
+	case ir.AddWith, ir.SubWith:
+		in := v.Args[2]
+		c.Out(v, func(d reg) {
+			n, m := c.In(v.Args[0], 16), c.In(v.Args[1], 17)
+			op := uint32(0xBA000000) // adcs
+			if v.Op == ir.SubWith {
+				op = 0xFA000000 // sbcs, where the flag is set if nothing is borrowed
+			}
+			if !v.GoesOn(in) || in.Args[0] != told {
+				if v.Op == ir.SubWith {
+					c.Cmp(zr, c.In(in, 15))
+				} else {
+					c.Cmpi(c.In(in, 15), 1)
+				}
+			}
+			c.rrr(op, d, n, m)
+			c.flags = v
+		})
+	case ir.Over:
+		if c.flags != v.Args[0] {
+			panic("a carry is lost")
+		}
+		c.Out(v, func(d reg) {
+			k := hs
+			if c.flags.Op == ir.Sub || c.flags.Op == ir.SubWith {
+				k = lo
+			}
+			c.cset(d, k)
+		})
 	case ir.Add:
 		if !c.Constant(v, 1) {
 			three(c.Add)
@@ -173,6 +215,7 @@ func (c *compiler) Value(v *ir.Value) {
 				c.Addi(d, n, imm)
 			}
 			c.halve(v)
+			c.tells(v)
 		})
 	case ir.Sub:
 		three(c.Sub)

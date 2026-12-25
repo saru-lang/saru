@@ -16,6 +16,8 @@ type compiler struct {
 	// carry or its borrow.
 	last *ir.Value
 	ends int
+	// flags is the sum or difference whose carry the flags still tell.
+	flags *ir.Value
 }
 
 // Traits describe the processor.
@@ -54,7 +56,7 @@ func (c *compiler) Constant(v *ir.Value, at int) bool {
 	n := v.Args[at].Imm
 	fits := n == int64(int32(n))
 	switch v.Op {
-	case ir.Add, ir.Sub, ir.Mul, ir.Or, ir.Xor:
+	case ir.Add, ir.Sub, ir.Mul, ir.Or, ir.Xor, ir.AddWith, ir.SubWith:
 		return at == 1 && fits
 	case ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule:
 		return fits && (at == 1 || v.Args[1].Op != ir.Const)
@@ -119,9 +121,9 @@ func (c *compiler) Room(v *ir.Value) int {
 // and the other one if they can be exchanged.
 func (c *compiler) Beside(v *ir.Value) []*ir.Value {
 	switch v.Op {
-	case ir.Add, ir.Mul, ir.And, ir.Or, ir.Xor, ir.MulAdd:
+	case ir.Add, ir.Mul, ir.And, ir.Or, ir.Xor, ir.MulAdd, ir.AddWith:
 		return v.Args[:2]
-	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Flip, ir.Plain, ir.AddUlt:
+	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Flip, ir.Plain, ir.AddUlt, ir.SubWith:
 		return v.Args[:1]
 	case ir.Select:
 		return v.Args[1:]

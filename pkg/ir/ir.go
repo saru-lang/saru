@@ -45,6 +45,9 @@ const (
 	MulAdd  // Args[0] * Args[1] + Args[2]
 	MulSub  // Args[2] - Args[0] * Args[1]
 	AddUlt  // Args[0], and 1 more if Args[1] is below Args[2], both taken as numbers without a sign
+	AddWith // Args[0] + Args[1] + Args[2], of which the last is 0 or 1
+	SubWith // Args[0] - Args[1] - Args[2]
+	Over    // whether the sum or the difference Args[0], which comes right before, went beyond 64 bits
 	Eq
 	Ne
 	Lt
@@ -102,7 +105,7 @@ const (
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
-	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "addult", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
+	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "addult", "addwith", "subwith", "over", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "clear", "ones", "flip", "udiv", "umod", "start", "machine",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain", "round"}
 
@@ -604,6 +607,14 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 	case Lt, Le:
 		if x == y {
 			return b.num(truth(op == Le))
+		}
+	case Ult:
+		if x == y || isConst(y, 0) || isConst(x, -1) {
+			return b.num(0)
+		}
+	case Ule:
+		if x == y || isConst(x, 0) || isConst(y, -1) {
+			return b.num(1)
 		}
 	}
 	return b.emit(op, 0, x, y)

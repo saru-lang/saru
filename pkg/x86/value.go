@@ -154,9 +154,44 @@ func (c *compiler) truth(d hw, k cond) {
 }
 
 func (c *compiler) Value(v *ir.Value) {
+	told := c.flags
+	if v.Op != ir.Over {
+		c.flags = nil
+	}
 	switch v.Op {
 	case ir.Machine:
 		c.machine(v)
+	case ir.AddWith, ir.SubWith:
+		carry := v.Args[2]
+		c.out(v, func(d hw) {
+			if !v.GoesOn(carry) || carry.Args[0] != told {
+				c.op(wide, 0x0FBA, 4, c.operand(carry, r11), 0) // bt, which makes the bit the carry
+			}
+			op := uint32(adc)
+			if v.Op == ir.SubWith {
+				op = sbb
+			}
+			x := c.operand(v.Args[0], r11)
+			if c.Constant(v, 1) {
+				c.move(d, x)
+				c.with(wide, op, in(d), int(v.Args[1].Imm))
+			} else if y := c.operand(v.Args[1], rcx); op == sbb && y.is(d) && !x.is(d) {
+				c.move(r11, x)
+				c.op(wide, sbb, r11, y)
+				c.move(d, in(r11))
+			} else if op == sbb {
+				c.move(d, x)
+				c.op(wide, sbb, d, y)
+			} else {
+				c.join(wide, adc, d, x, y)
+			}
+			c.flags = v
+		})
+	case ir.Over:
+		if c.flags != v.Args[0] {
+			panic("a carry is lost")
+		}
+		c.out(v, func(d hw) { c.truth(d, native.Lo) })
 	case ir.Add, ir.Sub, ir.And, ir.Or, ir.Xor, ir.Mul:
 		c.out(v, func(d hw) { c.sum(v, d) })
 	case ir.High:
@@ -421,7 +456,7 @@ func (c *compiler) sum(v *ir.Value, d hw) {
 			c.op(0, 0x0FB7, d, x)
 		case v.Op == ir.And && n == 1<<32-1:
 			c.op(0, 0x8B, d, x)
-		case (v.Op == ir.Add || v.Op == ir.Sub && n != math.MinInt32) && x.reg != nothing && !x.is(d):
+		case !v.Carries && (v.Op == ir.Add || v.Op == ir.Sub && n != math.MinInt32) && x.reg != nothing && !x.is(d):
 			if v.Op == ir.Sub {
 				n = -n
 			}
@@ -433,6 +468,7 @@ func (c *compiler) sum(v *ir.Value, d hw) {
 			c.move(d, x)
 			c.with(w, op, in(d), n)
 		}
+		c.flags = v
 		return
 	}
 	x, y := c.operand(v.Args[0], r11), c.operand(v.Args[1], rcx)
@@ -444,7 +480,7 @@ func (c *compiler) sum(v *ir.Value, d hw) {
 		} else {
 			c.join(w, op, d, x, y)
 		}
-		c.last, c.ends = v, len(c.code)
+		c.last, c.ends, c.flags = v, len(c.code), v
 		return
 	}
 	switch {
