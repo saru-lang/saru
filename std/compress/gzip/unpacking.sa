@@ -1,0 +1,127 @@
+use std.compress.flate
+use std.encoding.binary
+use std.errors
+use std.hash.crc32
+use std.io
+
+# How much is asked of the reader at a time.
+const chunk = 0x10000
+
+# How long a header may be. It is read again whenever more of it has come.
+const longest = 0x100000
+
+struct Unpacking[R: io.Reader]:
+    from: R
+    data: flate.Unpacking  # the data of the member at hand
+    pending: Bytes  # read, and not yet taken as header or trailer
+    inside: bool  # whether a header has been read and not yet its trailer
+    past: bool  # whether a member has come to its end
+    crc: int
+    length: int  # of the member so far, without what 32 bits cannot hold
+    broken: Option[errors.Problem]
+
+    self = Unpacking(self.from)
+    invariant 0 <= self.crc < 0x100000000 and 0 <= self.length < 0x100000000
+    invariant self.broken is None or errors.possible(self.broken.value)
+
+    impl new(take from: R) -> Unpacking[R]:
+        return Unpacking(from, flate.Unpacking.new(), "", false, false, 0, 0, None)
+
+    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        match self.broken:
+            case Some(why):
+                return Err(why)
+            case None:
+                pass
+        mut out: Bytes = []
+        while true:
+            invariant into == old(into) and out == ""
+            invariant 0 <= self.crc < 0x100000000 and 0 <= self.length < 0x100000000
+            invariant self.broken is None
+            if self.inside:
+                match self.data.read(mut out, most):
+                    case Err(why):
+                        self.broken = Some(errors.Garbled)
+                        return Err(errors.Garbled)
+                    case Ok(n):
+                        if n > 0:
+                            proof:
+                                crc32.updateFits(self.crc, crc32.ieee, out)
+                            self.crc = crc32.update(self.crc, crc32.ieee, out)
+                            self.length = (self.length + n % 0x100000000) % 0x100000000
+                            into.append(out)
+                            assert into[:len(old(into))] == old(into)
+                            return Ok(n)
+                assert out == ""
+                if self.data.isEnded():
+                    self.pending = self.data.rest()
+                    self.data = flate.Unpacking.new()
+                    while len(self.pending) < 8:
+                        invariant into == old(into) and out == ""
+                        invariant 0 <= self.crc < 0x100000000
+                        invariant 0 <= self.length < 0x100000000
+                        invariant self.broken is None
+                        decreases 8 - len(self.pending)
+                        got = try self.more()
+                        if got == 0:
+                            self.broken = Some(errors.Cut)
+                            return Err(errors.Cut)
+                    proof:
+                        assert all(0 <= b < 256 for b in self.pending)
+                    if binary.little32(self.pending, 0) != self.crc
+                            or binary.little32(self.pending, 4) != self.length:
+                        self.broken = Some(errors.Garbled)
+                        return Err(errors.Garbled)
+                    mut after: Bytes = []
+                    after.append(self.pending[8:])
+                    self.pending = after
+                    self.inside = false
+                    self.past = true
+                else:
+                    got = try self.more()
+                    if got == 0:
+                        self.broken = Some(errors.Cut)
+                        return Err(errors.Cut)
+                    self.data.add(self.pending)
+                    self.pending.clear()
+            else:
+                mut lacking = len(self.pending) == 0
+                if not lacking:
+                    match opened(self.pending, 0):
+                        case Ok(head):
+                            next = head.next
+                            proof:
+                                assert all(0 <= b < 256 for b in self.pending)
+                                openedBounds(self.pending, 0)
+                            self.data = flate.Unpacking.new()
+                            self.data.add(self.pending[next:])
+                            self.pending.clear()
+                            self.inside = true
+                            self.crc = 0
+                            self.length = 0
+                        case Err(why):
+                            if why is Cut:
+                                lacking = true
+                            else:
+                                self.broken = Some(errors.Garbled)
+                                return Err(errors.Garbled)
+                if lacking:
+                    if len(self.pending) > longest:
+                        self.broken = Some(errors.Garbled)
+                        return Err(errors.Garbled)
+                    got = try self.more()
+                    if got == 0:
+                        if len(self.pending) == 0 and self.past:
+                            return Ok(0)
+                        self.broken = Some(errors.Cut)
+                        return Err(errors.Cut)
+
+    # Reads more of the file into pending. The result is how much came.
+    fn more(mut self) -> Result[int, errors.Problem]:
+        ensure self.broken == old(self).broken
+        ensure self.crc == old(self).crc and self.length == old(self).length
+        ensure result is Ok or errors.possible(result.why)
+        ensure len(self.pending)
+            == len(old(self).pending) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value
+        return self.from.read(mut self.pending, chunk)

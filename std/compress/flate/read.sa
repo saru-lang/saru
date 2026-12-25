@@ -226,12 +226,73 @@ fn symbolsFast(
     require len(out) <= most and len(out) < 0x1000000000000
     ensure result == symbols(s, at0, lengths, distances, old(out), most)
     ensure stepOk(result, s, most)
+    run = symbolsRun(
+        out, s, at0, lengths, lcode, lfirsts, ltable, distances, dcode, dfirsts, dtable, most
+    )
+    match take run:
+        case Run(made, at, end):
+            match end:
+                case Ok(next):
+                    return Ok(Step(made, next))
+                case Err(why):
+                    return Err(why)
+
+fn symbolsRun(
+    take out: Bytes,
+    s: Bytes,
+    at0: int,
+    lengths: List[int],
+    lcode: Code,
+    lfirsts: List[int],
+    ltable: List[int],
+    distances: List[int],
+    dcode: Code,
+    dfirsts: List[int],
+    dtable: List[int],
+    most: int
+) -> Run:
+    require len(s) < 0x1000000000000
+    require 0 <= most and most < 0x1000000000000
+    require 0 <= at0 and at0 <= 8 * len(s)
+    require len(lengths) <= 1000 and len(distances) <= 1000
+    require len(lcode.counts) == longest + 2 and len(lcode.offsets) == longest + 2
+    require all(lcode.counts[j] == howMany(lengths, j) for j in range(1, longest + 1))
+    require lcode.ordered == listed(lengths, longest)
+    require all(lcode.offsets[j] == len(listed(lengths, j - 1)) for j in range(1, longest + 1))
+    require len(lfirsts) >= longest + 2
+    require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
+    require len(ltable) == bits.two(tableBits)
+    require all(
+        ltable[v] == entryFrom(lengths, lfirsts, 1, tableBits, v)
+        for v in range(bits.two(tableBits))
+    )
+    require len(dcode.counts) == longest + 2 and len(dcode.offsets) == longest + 2
+    require all(dcode.counts[j] == howMany(distances, j) for j in range(1, longest + 1))
+    require dcode.ordered == listed(distances, longest)
+    require all(dcode.offsets[j] == len(listed(distances, j - 1)) for j in range(1, longest + 1))
+    require len(dfirsts) >= longest + 2
+    require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
+    require len(dtable) == bits.two(tableBits)
+    require all(
+        dtable[v] == entryFrom(distances, dfirsts, 1, tableBits, v)
+        for v in range(bits.two(tableBits))
+    )
+    require len(out) <= most and len(out) < 0x1000000000000
+    ensure symReach(s, lengths, distances, at0, old(out), result.at, result.out)
+    ensure at0 <= result.at and result.at <= 8 * len(s) and len(result.out) <= most
+    ensure result.end is Err
+        or result.at < result.end.value and result.end.value <= 8 * len(s)
+            and symbol(lengths, s, result.at) == Ok(Found(256, result.end.value))
+            and symbols(s, at0, lengths, distances, old(out), most)
+                == Ok(Step(result.out, result.end.value))
+    ensure result.end is Ok
+        or symbols(s, at0, lengths, distances, old(out), most) == Err(result.end.why)
     mut bufout = out
     mut at = at0
     if at >= 8 * len(s):
         proof:
             symbolsCut(lengths, distances, s, at0, old(out), most)
-        return Err(Cut)
+        return Run(bufout, at0, Err(Cut))
     startByte = at0 // 8
     skip = at0 % 8
     proof:
@@ -258,6 +319,7 @@ fn symbolsFast(
         invariant 0 <= buf and buf < bits.two(nbits)
         invariant buf == bits(s, at, nbits)
         invariant len(bufout) <= most and len(bufout) < 0x1000000000000
+        invariant at0 <= at and symReach(s, lengths, distances, at0, old(out), at, bufout)
         invariant symbols(s, at, lengths, distances, bufout, most)
             == symbols(s, at0, lengths, distances, old(out), most)
         decreases 8 * len(s) - at
@@ -368,7 +430,7 @@ fn symbolsFast(
                     assert symbol(lengths, s, curAt) == Err(why)
                     assert symbols(s, curAt, lengths, distances, curOut, most) == Err(why)
                     assert symbols(s, at0, lengths, distances, old(out), most) == Err(why)
-                    return Err(why)
+                    return Run(bufout, startAt, Err(why))
         assert at == next
         assert next > curAt
         assert symbol(lengths, s, curAt) == Ok(Found(sym, next))
@@ -376,28 +438,31 @@ fn symbolsFast(
         assert startAt == curAt
         if sym == 256:
             assert symbols(s, curAt, lengths, distances, curOut, most) == Ok(Step(curOut, next))
-            return Ok(Step(bufout, next))
+            return Run(bufout, startAt, Ok(next))
         if sym < 256:
             if len(bufout) >= most:
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(TooLong)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(TooLong)
-                return Err(TooLong)
+                return Run(bufout, startAt, Err(TooLong))
             assert symbols(s, curAt, lengths, distances, curOut, most)
                 == symbols(s, next, lengths, distances, curOut + [sym], most)
             bufout.push(sym)
             assert bufout == curOut + [sym]
+            proof:
+                assert onward(s, lengths, distances, curAt, curOut) == Some(Step(bufout, at))
+                reachSnoc(s, lengths, distances, at0, old(out), curAt, curOut, at, bufout)
         else:
             if sym > 285:
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Err(Bad)
+                return Run(bufout, startAt, Err(Bad))
             lm = lengthMoreFast(sym)
             assert lm == lengthMore(sym)
             after = next + lm
             if after > 8 * len(s):
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Cut)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(Cut)
-                return Err(Cut)
+                return Run(bufout, startAt, Err(Cut))
             while nbits < 16 and loaded < len(s):
                 invariant 0 <= at and at <= 8 * len(s)
                 invariant 0 <= loaded and loaded <= len(s)
@@ -566,20 +631,20 @@ fn symbolsFast(
                         assert symbol(distances, s, at) == Err(why)
                         assert symbols(s, curAt, lengths, distances, curOut, most) == Err(why)
                         assert symbols(s, at0, lengths, distances, old(out), most) == Err(why)
-                        return Err(why)
+                        return Run(bufout, startAt, Err(why))
             assert at == more
             assert symbol(distances, s, after) == Ok(Found(far, more))
             if far > 29:
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Err(Bad)
+                return Run(bufout, startAt, Err(Bad))
             dm = distanceMoreFast(far)
             assert dm == distanceMore(far)
             end = more + dm
             if end > 8 * len(s):
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Cut)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(Cut)
-                return Err(Cut)
+                return Run(bufout, startAt, Err(Cut))
             while nbits < 16 and loaded < len(s):
                 invariant 0 <= at and at <= 8 * len(s)
                 invariant 0 <= loaded and loaded <= len(s)
@@ -648,15 +713,15 @@ fn symbolsFast(
             if distance > len(bufout):
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Err(Bad)
+                return Run(bufout, startAt, Err(Bad))
             if len(bufout) + n > most:
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(TooLong)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(TooLong)
-                return Err(TooLong)
+                return Run(bufout, startAt, Err(TooLong))
             if end <= startAt:
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Err(Bad)
+                return Run(bufout, startAt, Err(Bad))
             assert symbols(s, curAt, lengths, distances, curOut, most)
                 == symbols(s, end, lengths, distances, copied(curOut, distance, n), most)
             copyMatch(mut bufout, distance, n)
@@ -665,12 +730,15 @@ fn symbolsFast(
                 copiedLen(curOut, distance, n)
             assert len(bufout) == len(curOut) + n
             assert len(bufout) <= most
+            proof:
+                assert onward(s, lengths, distances, curAt, curOut) == Some(Step(bufout, at))
+                reachSnoc(s, lengths, distances, at0, old(out), curAt, curOut, at, bufout)
     assert at == 8 * len(s)
     proof:
         symbolsCut(lengths, distances, s, at, bufout, most)
     assert symbols(s, at, lengths, distances, bufout, most)
         == symbols(s, at0, lengths, distances, old(out), most)
-    return Err(Cut)
+    return Run(bufout, at, Err(Cut))
 
 proof symbolsCut(
     lengths: List[int], distances: List[int], data: Bytes, at: int, out: Bytes, most: int
@@ -995,17 +1063,45 @@ fn ownCodesFast(take out: Bytes, s: Bytes, at: int, most: int) -> Result[Step, P
     ensure result == ownCodes(s, at, old(out), most)
     ensure stepOk(result, s, most)
     mut buf = out
+    head = try codesFast(s, at)
+    tables = makeTables(head.lengths, head.distances)
+    assert ownCodes(s, at, old(out), most)
+        == symbols(s, head.next, head.lengths, head.distances, old(out), most)
+    res = symbolsFast(
+        buf,
+        s,
+        head.next,
+        tables.lengths,
+        tables.lcode,
+        tables.lfirsts,
+        tables.ltable,
+        tables.distances,
+        tables.dcode,
+        tables.dfirsts,
+        tables.dtable,
+        most
+    )
+    assert res == ownCodes(s, at, old(out), most)
+    return res
+
+fn codesFast(s: Bytes, at: int) -> Result[Coded, Problem]:
+    require len(s) < 0x1000000000000
+    require 0 <= at and at <= 8 * len(s)
+    ensure result == codesAt(s, at)
+    ensure result is Err
+        or 0 <= result.value.next and result.value.next <= 8 * len(s)
+            and len(result.value.lengths) <= 1000 and len(result.value.distances) <= 1000
     if at + 14 > 8 * len(s):
-        assert ownCodes(s, at, old(out), most) == Err(Cut)
+        assert codesAt(s, at) == Err(Cut)
         return Err(Cut)
     n = bitsAt(s, at, 5) + 257
     m = bitsAt(s, at + 5, 5) + 1
     k = bitsAt(s, at + 10, 4) + 4
     if n > 286 or m > 30:
-        assert ownCodes(s, at, old(out), most) == Err(Bad)
+        assert codesAt(s, at) == Err(Bad)
         return Err(Bad)
     if at + 14 + 3 * k > 8 * len(s):
-        assert ownCodes(s, at, old(out), most) == Err(Cut)
+        assert codesAt(s, at) == Err(Cut)
         return Err(Cut)
     codeSizes = thirdFast(s, at + 14, k)
     assert codeSizes == third(s, at + 14, k)
@@ -1013,7 +1109,7 @@ fn ownCodesFast(take out: Bytes, s: Bytes, at: int, most: int) -> Result[Step, P
     codeOk = isCodeFast(codeSizes, thirdCode.counts)
     if not codeOk:
         assert not isCode(third(s, at + 14, k))
-        assert ownCodes(s, at, old(out), most) == Err(Bad)
+        assert codesAt(s, at) == Err(Bad)
         return Err(Bad)
     assert isCode(third(s, at + 14, k))
     empty: List[int] = []
@@ -1024,43 +1120,20 @@ fn ownCodesFast(take out: Bytes, s: Bytes, at: int, most: int) -> Result[Step, P
             assert n >= 257 and m >= 1 and len(sizes) >= 258
             assert n <= 286 and m <= 30 and len(sizes) <= 316
             if sizes[256] == 0:
-                assert ownCodes(s, at, old(out), most) == Err(Bad)
+                assert codesAt(s, at) == Err(Bad)
                 return Err(Bad)
             lpart = sizes[:n]
             dpart = sizes[n:]
-            lcode = makeCode(lpart)
-            dcode = makeCode(dpart)
-            ok1 = isCodeFast(lpart, lcode.counts)
-            ok2 = isCodeFast(dpart, dcode.counts)
+            lc = makeCode(lpart)
+            dc = makeCode(dpart)
+            ok1 = isCodeFast(lpart, lc.counts)
+            ok2 = isCodeFast(dpart, dc.counts)
             if not ok1 or not ok2:
-                assert ownCodes(s, at, old(out), most) == Err(Bad)
+                assert codesAt(s, at) == Err(Bad)
                 return Err(Bad)
             assert isCode(sizes[:n]) and isCode(sizes[n:])
-            assert len(lpart) <= 1000 and len(dpart) <= 1000
-            lfirsts = buildFirsts(lpart, lcode)
-            ltable = buildTable(lpart, lcode, lfirsts, tableBits)
-            dfirsts = buildFirsts(dpart, dcode)
-            dtable = buildTable(dpart, dcode, dfirsts, tableBits)
-            assert len(lfirsts) == longest + 2 and len(dfirsts) == longest + 2
-            assert len(ltable) == bits.two(tableBits) and len(dtable) == bits.two(tableBits)
-            assert all(lfirsts[t] == firstCode(lpart, t) for t in range(1, longest + 2))
-            assert all(dfirsts[t] == firstCode(dpart, t) for t in range(1, longest + 2))
-            assert all(
-                ltable[v] == entryFrom(lpart, lfirsts, 1, tableBits, v)
-                for v in range(bits.two(tableBits))
-            )
-            assert all(
-                dtable[v] == entryFrom(dpart, dfirsts, 1, tableBits, v)
-                for v in range(bits.two(tableBits))
-            )
-            assert ownCodes(s, at, old(out), most)
-                == symbols(s, next, sizes[:n], sizes[n:], old(out), most)
-            res = symbolsFast(
-                buf, s, next, lpart, lcode, lfirsts, ltable, dpart, dcode, dfirsts, dtable, most
-            )
-            assert res == symbols(s, next, sizes[:n], sizes[n:], old(out), most)
-            assert stepOk(res, s, most)
-            return res
+            assert codesAt(s, at) == Ok(Coded(sizes[:n], sizes[n:], next))
+            return Ok(Coded(lpart.own(), dpart.own(), next))
 
 fn thirdFast(s: Bytes, at: int, k: int) -> List[int]:
     require len(s) < 0x1000000000000

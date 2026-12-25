@@ -82,7 +82,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode/utf16` | Characters in units of 16 bits | |
 | `uuid` | Names that nobody else gives to anything | |
 | `container/heap`, `container/list`, `container/set`, `container/tree` | The smallest value first; a queue with two ends; values of which none is there twice; a table in the order of its keys | |
-| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels, reading piece by piece |
+| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree | |
 | `archive/zip` | Archives of files, read whole or as a tree, and written | |
 | `compress/bzip2` | Reading what bzip2 has compressed | |
