@@ -47,6 +47,17 @@ jobs:
           go-version: 1.27.x
           check-latest: true
           cache-dependency-path: go.mod
+      # The kernel checks each proof from here again. But a proof that an older
+      # prover found would hide that the present one no longer finds it, so a
+      # change to what searches starts from nothing.
+      - name: Take the proofs of earlier runs
+        if: startsWith(matrix.part, 'std')
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/saru/proofs/std
+          key: proofs ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
+          restore-keys: |
+            proofs ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
@@ -54,7 +65,10 @@ jobs:
           read -r kind part <<< "${{ matrix.part }}"
           run='^TestMutants$'
           if [ "$kind" = std ]; then
-            modules=$(cd ../../std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | awk -v part="$part" 'NR % 4 == part' | paste -sd'|' -)
+            # A module stays in its part when others are added, and so near its proofs.
+            modules=$(cd ../../std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | while read -r m; do
+              if (( $(cksum <<< "$m" | cut -d' ' -f1) % 4 == part )); then echo "$m"; fi
+            done | paste -sd'|' -)
             test -n "$modules"
             run="^TestStdIsProved\$/^($modules)\$"
           fi

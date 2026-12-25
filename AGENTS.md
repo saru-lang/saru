@@ -1,0 +1,9 @@
+# Saru
+
+This repository holds the language Saru: its compiler and prover in Go, and its standard library in Saru under `std/`. Read [skills/saru/SKILL.md](skills/saru/SKILL.md) before you write Saru, because it looks like Python and means something else.
+
+## Which checks to run
+
+`go test ./...` is the gate. It proves the whole standard library, and [the cache](README.md#the-cache) makes that short: a proof is kept under a digest of the claim and of all that it rests on. Whatever a change affects is proved anew, and everything else is found there and checked by the kernel again.
+
+Leave `SARU_CACHE` unset, also for a last check before a commit. With an empty cache, a check takes the processors from everything else on the machine for minutes and shows nothing that the usual cache would hide, with one exception. After a change to how `pkg/prover` searches, a kept proof can hide that the prover no longer finds it. CI covers that case: it starts without proofs when `pkg/prover`, `pkg/kernel` or `pkg/verify` have changed. To measure the prover on your machine, use an empty cache for the single modules that you compare.
