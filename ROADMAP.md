@@ -42,7 +42,7 @@ Programs run on macOS with ARM64, and on Linux with ARM64 and x86-64. Windows, p
 
 ## The standard library
 
-It covers what Go's does, as [std/README.md](std/README.md) shows package by package. `bench/library` measures each module against Go's, and every one is to be faster. After that come windows, drawing and input.
+It covers what Go's does, as [std/README.md](std/README.md) shows package by package. `bench/library` measures each module against Go's, and every one is to be faster. For the elliptic curves that takes a proof that adding points is associative: with it, keys and signatures count with windows and tables of the base point instead of one bit at a time, and signing proves its signature instead of checking it with `verify`. After that come windows, drawing and input.
 
 ## The toolchain
 
