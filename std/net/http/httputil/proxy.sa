@@ -5,10 +5,19 @@ use std.net.http.cookiejar
 use std.net.netip
 use std.net.textproto
 use std.net.url
+use std.outside
 use std.strings
 
 const idleMost = 32  # how many clients wait for the next requests
 const piece = 16384  # how much of a body is read at once
+
+# A client that waits for the next request, which may be somebody else's.
+type Idle(client: http.Client):
+    invariant isPlain(self.client)
+
+# Whether a client asks the server itself, follows no replies and has no cookies.
+fn isPlain(c: http.Client) -> bool:
+    return c.hops == 0 and c.proxy is Direct and c.jar.cookies == []
 
 # A client holds the open connections, and one task has it at a time. Those that
 # nobody uses lie in idle.
@@ -18,8 +27,8 @@ struct Proxy:
     secure: bool
     ms: int
     most: int
-    back: Sender[http.Client]
-    idle: Receiver[http.Client]
+    back: Sender[Idle]
+    idle: Receiver[Idle]
 
     self = Proxy(self.to, self.behind, self.secure, self.ms, self.most)
     invariant isTarget(self.to) and 0 < self.ms and 0 <= self.most < 0x1000000000000
@@ -50,12 +59,16 @@ struct Proxy:
     # be somebody else's.
     fn passed(self, e: http.Errand) -> http.Response:
         require http.isReady(e)
-        ensure http.isSafe(result)
+        ensure http.isSafe(result) and http.isOneCall(e, acts)
+        ensure http.isHeardOverH2(acts)
+            or http.replyIn(e.method, acts) is http.Whole and result == answered(http.replyIn(e.method, acts).reply)
+            or (result == failure(502) or result == failure(504))
+                and (not http.isGood(e, acts, self.most) or not 100 <= http.replyIn(e.method, acts).reply.status < 1000)
         mut c = self.taken()
         match take fetched(mut c, e, self.most):
             case Ok(reply):
                 c.forget()
-                sent = self.back.send(c, 0)
+                sent = self.back.send(Idle(c), 0)
                 if not 100 <= reply.status < 1000:
                     return failed(502)
                 proof:
@@ -67,16 +80,19 @@ struct Proxy:
     # A client that waits, or a new one. It does not follow redirects, which are
     # for whoever asked.
     fn taken(self) -> http.Client:
+        ensure isPlain(result) and acts == []
         match take self.idle.receive(0):
-            case Ok(c):
-                return c
+            case Ok(idle):
+                match take idle:
+                    case Idle(client):
+                        return client
             case Err(_):
                 return http.clientWith(0, self.ms, self.most, http.Direct, cookiejar.new())
 
     fn of(to: url.Url, behind: bool, secure: bool, ms: int, most: int) -> Proxy:
         require isTarget(to) and 0 < ms and 0 <= most < 0x1000000000000
         ensure result == Proxy(to, behind, secure, ms, most)
-        back, idle = channel[http.Client](idleMost)
+        back, idle = channel[Idle](idleMost)
         return Proxy(to.clone(), behind, secure, ms, most, back, idle)
 
 impl proxy(to: url.Url) -> Proxy:
@@ -332,15 +348,51 @@ proof answeredIsSafe(r: http.Reply):
 
 # The reply to an errand with its body as it was sent.
 fn fetched(mut c: http.Client, e: http.Errand, most: int) -> Result[http.Reply, errors.Problem]:
-    require http.isReady(e) and 0 <= most < 0x1000000000000
-    reply = try c.open(e)
+    require http.isReady(e) and 0 <= most < 0x1000000000000 and isPlain(c)
+    ensure http.isOneCall(e, acts) and c.hops == 0 and c.proxy is Direct
+    ensure http.isHeardOverH2(acts) or result is Err or http.replyIn(e.method, acts) == http.Whole(result.value)
+    ensure http.isHeardOverH2(acts) or result is Ok or not http.isGood(e, acts, most)
+    opened = c.open(e)
+    proof:
+        jar = old(c).jar
+        waits = old(c).open
+        first = c.tour
+        assert first.with(rest = []) == first
+        assert outside.dials(first.rest) == 0
+        assert http.asks(first.rest) == []
+        assert old(c).proxy == http.Direct and c.proxy == http.Direct
+        assert http.isTour(first, e, jar, waits, http.Direct, 0)
+        http.asksOnce(first, e, jar, waits)
+        assert acts == http.actsOf(first)
+        if opened is Err and not http.isHeardOverH2(acts):
+            http.failsForReason(c, e, jar, waits, most)
+    reply = try opened
     mut body: Bytes = []
     while true:
-        invariant len(body) <= most
-        n = try c.read(mut body, piece)
+        invariant len(body) <= most and c.given == body and c.hops == 0 and c.proxy is Direct
+        invariant http.isOnce(c.tour, e, jar, waits) and c.tour.trips == first.trips
+        invariant acts == http.actsOf(c.tour)
+        proof:
+            before = c
+            did = acts
+        got = c.read(mut body, piece)
+        proof:
+            now = acts[len(did):]
+            assert acts == did + now
+            goesOn(before.tour, c.tour, now, e, jar, waits)
+            http.asksOnce(c.tour, e, jar, waits)
+            if got is Err and not http.isHeardOverH2(acts):
+                http.failsForReason(c, e, jar, waits, most)
+        n = try got
         if n == 0:
+            proof:
+                if not http.isHeardOverH2(acts):
+                    http.hearsReply(c, e, jar, waits)
             break
         if len(body) > most:
+            proof:
+                if not http.isHeardOverH2(acts):
+                    http.failsForReason(c, e, jar, waits, most)
             return Err(errors.TooLong)
     match take reply:
         case Reply(status, headers, _):
@@ -348,5 +400,13 @@ fn fetched(mut c: http.Client, e: http.Errand, most: int) -> Result[http.Reply, 
 
 fn failed(status: int) -> http.Response:
     require 100 <= status < 1000
-    ensure http.isSafe(result)
+    ensure http.isSafe(result) and result == failure(status)
     return http.Response(status, http.Plain, [], "")
+
+# The tour while its last reply is read.
+proof goesOn(a: http.Tour, b: http.Tour, did: List[outside.Act], e: http.Errand, jar: cookiejar.Jar, open: List[http.Site]):
+    require http.isOnce(a, e, jar, open) and b == a.with(rest = a.rest + did)
+    require outside.dials(did) == 0 and http.asks(did) == []
+    ensure http.isOnce(b, e, jar, open) and http.actsOf(b) == http.actsOf(a) + did
+    outside.joined(a.rest, did)
+    http.asksJoin(a.rest, did)

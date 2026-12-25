@@ -1,0 +1,165 @@
+use std.internal.bodies
+use std.internal.h2
+use std.net.http.cookiejar
+use std.net.textproto
+use std.outside
+use std.strconv
+use std.strings
+
+# What a client does that asks a server once and goes nowhere else.
+
+proof asksOnce(t: Tour, e: Errand, jar: cookiejar.Jar, open: List[Site]):
+    trip = t.trips[0]
+    site = siteOf(e.to)
+    onlyTrip(t, e, jar, open)
+    quiet(t.before)
+    quiet(t.rest)
+    inPlace(site, trip.acts)
+    placedBoth(site, t.before, trip.acts)
+    placedBoth(site, t.before + trip.acts, t.rest)
+    noCookies(jar, e, trip.now)
+    assert isFair(Direct, trip) and isExact(trip)
+    assert isPlaced(site, actsOf(t))
+    call = callFor(e, "")
+    assert cookiesOf(trip) == "" and callFor(trip.e, cookiesOf(trip)) == call
+    acts = actsOf(t)
+    assert asks(acts) == asks(trip.acts)
+    assert all(isAsked(d, call) for d in asks(trip.acts))
+    assert all(d == writeCall(call, true) for d in asks(acts))
+    assert len(asks(acts)) <= (2 if changesNothing(e.method) else 1)
+    assert outside.dials(acts) <= (2 if isHeardOverH2(acts) else 1)
+
+fn isPlaced(site: Site, acts: List[outside.Act]) -> bool:
+    return all(a.place == outside.plain(addressOf(site)) for a in acts if a is outside.Dialed)
+        and all(isTo(a.to, site) for a in acts if a is outside.Sent and a.to.protocol != "h2")
+
+proof placedBoth(site: Site, a: List[outside.Act], b: List[outside.Act]):
+    require isPlaced(site, a) and isPlaced(site, b)
+    ensure isPlaced(site, a + b)
+
+proof inPlace(site: Site, acts: List[outside.Act]):
+    require areAt(site, acts)
+    ensure isPlaced(site, acts)
+
+proof quiet(acts: List[outside.Act]):
+    require outside.dials(acts) == 0 and asks(acts) == []
+    ensure all(not a is outside.Dialed and not (a is outside.Sent and a.to.protocol != "h2") for a in acts)
+    decreases len(acts)
+    if len(acts) > 0:
+        before = acts[:len(acts) - 1]
+        last = acts[len(acts) - 1]
+        assert acts == before + [last]
+        outside.joined(before, [last])
+        outside.dialsOne(last)
+        asksOn(before, [last])
+        asksOne(last)
+        quiet(before)
+
+proof noCookies(jar: cookiejar.Jar, e: Errand, at: int):
+    require jar.cookies == []
+    ensure jar.header(e.to, at) == ""
+
+# The tour has a single trip, and what goes ahead and after it asks for nothing.
+proof onlyTrip(t: Tour, e: Errand, jar: cookiejar.Jar, open: List[Site]):
+    require isOnce(t, e, jar, open)
+    ensure len(t.trips) == 1 and t.trips[0].e == e and t.trips[0].jar == jar and isFair(Direct, t.trips[0])
+    ensure actsOf(t) == t.before + t.trips[0].acts + t.rest
+    ensure asks(actsOf(t)) == asks(t.trips[0].acts) and outside.dials(actsOf(t)) == outside.dials(t.trips[0].acts)
+    ensure isHeardOverH2(actsOf(t)) == (isHeardOverH2(t.before) or isHeardOverH2(t.trips[0].acts) or isHeardOverH2(t.rest))
+    ensure asks(t.trips[0].acts) == [] or answerIn(actsOf(t)) == answerIn(t.trips[0].acts) + answerIn(t.rest)
+    b = t.trips[0].acts
+    none: List[outside.Act] = []
+    assert t.trips[:0] == []
+    assert doneIn(t.trips[:0]) == none and none + b == b
+    assert doneIn(t.trips) == b
+    outside.joined(t.before, b)
+    outside.joined(t.before + b, t.rest)
+    asksOn(t.before, b)
+    asksOn(t.before + b, t.rest)
+    staysHeard(t.before, b)
+    staysHeard(t.before + b, t.rest)
+    answersJoin(t.before + b, t.rest)
+    if asks(b) != []:
+        answersAnew(t.before, b)
+
+# What comes later does not change the head of a reply.
+proof startStays(method: Bytes, s: Bytes, more: Bytes):
+    require readStart(method, s) is Begun
+    ensure readStart(method, s + more) == readStart(method, s)
+    decreases len(s)
+    whole = s + more
+    n = len(s) if len(s) < replyLimit else replyLimit
+    m = len(whole) if len(whole) < replyLimit else replyLimit
+    sameHead(s, more, n)
+    headStays(whole, n, m)
+    end = headEnd(s, n).value
+    assert headEnd(whole, m) == Some(end)
+    assert whole[:end - 3] == s[:end - 3]
+    assert whole[end:] == s[end:] + more
+    lines = strings.split(s[:end - 3], '\n')
+    status = strconv.number(lines[0][9:12])
+    if status < 200 and status != 101:
+        startStays(method, s[end:], more)
+
+proof sameHead(s: Bytes, more: Bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure headEnd(s + more, n) == headEnd(s, n)
+    decreases n
+    if n >= 4:
+        sameHead(s, more, n - 1)
+        assert (s + more)[n - 4:n] == s[n - 4:n]
+
+proof hearsReply(c: Client, e: Errand, jar: cookiejar.Jar, open: List[Site]):
+    t = c.tour
+    trip = t.trips[0]
+    onlyTrip(t, e, jar, open)
+    start = readStart(e.method, answerIn(trip.acts))
+    assert isExact(trip) and asks(trip.acts) != []
+    assert isHead(trip, trip.reply.value) and start is Begun
+    startStays(e.method, answerIn(trip.acts), answerIn(t.rest))
+    head = answerIn(trip.acts)
+    whole = head + answerIn(t.rest)
+    assert answerIn(actsOf(t)) == whole
+    assert whole[start.next:] == head[start.next:] + answerIn(t.rest)
+    assert isAllOf(t, c.given) and isWhole(t)
+    came = whole[start.next:]
+    assert c.given == bodies.given(start.body, came) and isComplete(start.body, came, isEnded(t.rest))
+    if isEnded(t.rest):
+        endsAs(t.before + trip.acts, t.rest)
+        assert isEnded(actsOf(t))
+    assert readStart(e.method, whole) == start
+    r = trip.reply.value
+    assert start.status == r.status and start.headers == r.headers
+    assert readReply(e.method, whole, isEnded(actsOf(t))) == Whole(Reply(start.status, start.headers, bodies.given(start.body, came)))
+
+proof failsForReason(c: Client, e: Errand, jar: cookiejar.Jar, open: List[Site], most: int):
+    t = c.tour
+    trip = t.trips[0]
+    onlyTrip(t, e, jar, open)
+    noCookies(jar, e, trip.now)
+    if asks(trip.acts) != []:
+        head = answerIn(trip.acts)
+        start = readStart(e.method, head)
+        assert answerIn(actsOf(t)) == head + answerIn(t.rest)
+        if trip.reply is Err and t.rest == []:
+            assert answerIn(t.rest) == "" and head + "" == head
+            assert isExcused(Direct, trip, trip.reply.why)
+            assert textproto.isText("")
+            assert answerIn(actsOf(t)) == head
+            assert cookiesOf(trip) == ""
+            assert not isUnfit(Direct, trip, trip.reply.why) or not h2.areShort(callFields(callFor(e, ""), "https"))
+            assert isUnfit(Direct, trip, trip.reply.why) or not start is Begun
+            assert start is Begun or not readReply(e.method, head, false) is Whole
+        else:
+            assert isHead(trip, trip.reply.value) and start is Begun
+            startStays(e.method, head, answerIn(t.rest))
+            whole = head + answerIn(t.rest)
+            assert whole[start.next:] == head[start.next:] + answerIn(t.rest)
+            came = whole[start.next:]
+            assert readStart(e.method, whole) == start
+            if bodies.after(start.body, came) is bodies.Over:
+                assert isWhole(t)
+                assert bodies.given(start.body, came)[:len(c.given)] == c.given
+                assert len(bodies.given(start.body, came)) >= len(c.given)
+            else:
+                assert not readReply(e.method, whole, false) is Whole
