@@ -121,6 +121,9 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 	}
 	at := bind(f.Params, final)
 	at["result"] = out
+	if at[core.ActsName] == nil {
+		at[core.ActsName] = &Value{Kind: core.List} // one that does more cannot be run here
+	}
 	for i, p := range f.Params {
 		at["old "+p.Name] = args[i]
 	}

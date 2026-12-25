@@ -1,0 +1,96 @@
+use std.outside
+
+# What is known of the acts of several calls, one after the other.
+
+proof staysUseless(a: List[outside.Act], b: List[outside.Act]):
+    ensure not isUseless(a) or isUseless(a + b)
+    ensure a != [] or isUseless(a + b) == isUseless(b)
+    if a == []:
+        assert a + b == b
+
+proof staysHeard(a: List[outside.Act], b: List[outside.Act]):
+    ensure isHeardOverH2(a + b) == (isHeardOverH2(a) or isHeardOverH2(b))
+    whole = a + b
+    assert not isHeardOverH2(a) or isHeardOverH2(whole):
+        assert all(whole[i] == a[i] for i in range(len(a)))
+    assert not isHeardOverH2(b) or isHeardOverH2(whole):
+        assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
+
+proof turnsUseless(a: List[outside.Act], b: List[outside.Act]):
+    ensure not (outside.hasLost(b) or isHeardOverH2(b)) or isUseless(a + b)
+    whole = a + b
+    outside.joined(a, b)
+    staysHeard(a, b)
+
+# What opens no connection repeats nothing.
+proof goesOn(a: List[outside.Act], b: List[outside.Act]):
+    require outside.dials(b) == 0
+    ensure isRepeated(a + b) == isRepeated(a)
+    decreases len(b)
+    if len(b) == 0:
+        assert a + b == a
+    else:
+        before = b[:len(b) - 1]
+        last = b[len(b) - 1]
+        assert b == before + [last]
+        outside.joined(before, [last])
+        assert outside.dials(before) == 0
+        goesOn(a, before)
+        assert (a + b)[:len(a + b) - 1] == a + before
+        assert (a + b)[len(a + b) - 1] == last
+
+proof repeatsNow(a: List[outside.Act], last: outside.Act):
+    ensure isRepeated(a + [last]) == (isRepeated(a) or last is outside.Dialed and outside.hasSent(a) and not outside.hasHeard(a))
+    whole = a + [last]
+    before = whole[:len(whole) - 1]
+    assert before == a
+    assert whole[len(whole) - 1] == last
+    assert isRepeated(whole) == (isRepeated(before) or whole[len(whole) - 1] is outside.Dialed and outside.hasSent(before) and not outside.hasHeard(before))
+
+# A connection that is opened after some acts, and what is done then.
+proof opensAgain(a: List[outside.Act], b: List[outside.Act]):
+    require isDialing(b) and (not outside.hasSent(a) or outside.hasHeard(a))
+    ensure isRepeated(a + b) == isRepeated(a)
+    assert len(b) > 0 and b[0] is outside.Dialed and outside.dials(b) == 1
+    opened = outside.Dialed(b[0].place)
+    assert b[0] == opened
+    first = [opened]
+    rest = b[1:]
+    assert b == first + rest
+    outside.joined(first, rest)
+    outside.dialsOne(opened)
+    assert outside.dials(first) == 1
+    whole = a + first
+    assert whole[len(whole) - 1] == b[0] and whole[:len(whole) - 1] == a
+    repeatsNow(a, opened)
+    if isRepeated(a):
+        assert isRepeated(whole)
+    else:
+        assert not (outside.hasSent(a) and not outside.hasHeard(a))
+        assert not isRepeated(whole)
+    goesOn(a + first, rest)
+    assert a + b == a + first + rest
+
+proof opensNone(b: List[outside.Act]):
+    require outside.dials(b) == 0
+    ensure not isRepeated(b)
+    none: List[outside.Act] = []
+    goesOn(none, b)
+    assert none + b == b
+
+# What reading from a connection that waited can do.
+proof tellsAhead(acts: List[outside.Act]):
+    require all(a is outside.Came or a is outside.Ended or a is outside.Failed for a in acts)
+    require outside.hasHeard(acts) or outside.hasLost(acts)
+    ensure isUseless(acts)
+    assert len(acts) > 0
+    assert acts[0] is outside.Came or acts[0] is outside.Ended or acts[0] is outside.Failed
+
+# What came is a part of the answer.
+proof answersOn(a: List[outside.Act], b: List[outside.Act]):
+    ensure len(b) != 1 or not b[0] is outside.Came or answerIn(a + b) == answerIn(a) + b[0].reply
+    ensure len(b) != 1 or not b[0] is outside.Sent or answerIn(a + b) == ""
+    if len(b) == 1:
+        assert b == [b[0]]
+        whole = a + b
+        assert whole[len(whole) - 1] == b[0] and whole[:len(whole) - 1] == a

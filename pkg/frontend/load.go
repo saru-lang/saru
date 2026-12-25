@@ -233,6 +233,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.owned()
 	c.sortDefs()
 	c.sortFns()
+	c.acting()
 	c.held()
 	c.steadies()
 	borrows(c.prog, c.calls)

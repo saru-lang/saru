@@ -1,0 +1,95 @@
+# What a function does outside of the program. In an ensure line, acts is the list
+# of all that a call did, in order, as in
+#
+#     fn send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+#         ensure outside.dials(acts) == 0 or not placeOf(e) in old(self).open
+#
+# Only the standard library adds to the list, next to the call of the system that
+# does it. So nobody can leave out what was done or say more than that. For now, the
+# list tells of connections and nothing else: files, programs, the clock and what
+# is given to the log do not show up.
+
+# A connection. address is what it was opened with, such as "example.com:443", or
+# the name of the host for one with TLS, and "" for one that somebody else has
+# opened. safe says that all is encrypted on the way, and protocol is the one that
+# both sides then chose, such as "h2", or "".
+type Line(address: Bytes, safe: bool, protocol: Bytes)
+
+fn plain(address: Bytes) -> Line:
+    return Line(address, false, "")
+
+fn secret(host: Bytes, protocol: Bytes) -> Line:
+    return Line(host, true, protocol)
+
+type Act =
+    # Tried to open a connection. To look its host up is a part of that.
+      Dialed(place: Line)
+    # Agreed on keys for TLS with a host, or tried to.
+    | Greeted(host: Bytes)
+    # Sent data. If Failed comes next, some of it may have stayed here.
+    | Sent(to: Line, data: Bytes)
+    # Something came, which is never "".
+    | Came(by: Line, reply: Bytes)
+    # The other side has said that no more comes.
+    | Ended(line: Line)
+    # A connection did not come about, or went wrong, or took too long.
+    | Failed(at: Line)
+    # Told the other side that no more is sent.
+    | Quit(left: Line)
+    # Started a task whose acts are not in this list.
+    | Began
+    # Anything else with the network, such as to listen, or to send a datagram.
+    | Other
+
+fn dials(acts: List[Act]) -> int:
+    return sum(1 for a in acts if a is Dialed)
+
+# How often just these bytes were sent.
+fn sends(acts: List[Act], data: Bytes) -> int:
+    return sum(1 for a in acts if a is Sent and a.data == data)
+
+# Whether a connection failed or ended.
+fn hasLost(acts: List[Act]) -> bool:
+    return any(a is Failed or a is Ended for a in acts)
+
+# Whether anything came.
+fn hasHeard(acts: List[Act]) -> bool:
+    return any(a is Came for a in acts)
+
+fn hasSent(acts: List[Act]) -> bool:
+    return any(a is Sent for a in acts)
+
+# What reading from a connection does.
+fn heard(by: Line, came: Bytes, failed: bool) -> List[Act]:
+    return ([Came(by, came)] if came != "" else []) + ([Failed(by)] if failed else [Ended(by)] if came == "" else [])
+
+# What writing to a connection does.
+fn said(to: Line, data: Bytes, failed: bool) -> List[Act]:
+    return [Sent(to, data)] + ([Failed(to)] if failed else [])
+
+# What it takes to agree on keys over a connection.
+fn greeted(host: Bytes, failed: bool) -> List[Act]:
+    return [Greeted(host)] + ([Failed(secret(host, ""))] if failed else [])
+
+# What it takes to open a connection.
+fn dialed(place: Line, failed: bool) -> List[Act]:
+    return [Dialed(place)] + ([Failed(place)] if failed else [])
+
+# What these say of acts that come one after the other.
+law joined(a: List[Act], b: List[Act]):
+    ensure dials(a + b) == dials(a) + dials(b) and 0 <= dials(a) and 0 <= dials(b)
+    ensure hasLost(a + b) == (hasLost(a) or hasLost(b))
+    ensure hasSent(a + b) == (hasSent(a) or hasSent(b))
+    ensure hasHeard(a + b) == (hasHeard(a) or hasHeard(b))
+
+law dialsOne(a: Act):
+    ensure dials([a]) == (1 if a is Dialed else 0)
+
+law aboutHeard(by: Line, came: Bytes, failed: bool):
+    ensure dials(heard(by, came, failed)) == 0 and not hasSent(heard(by, came, failed))
+    ensure hasHeard(heard(by, came, failed)) == (came != "")
+    ensure hasLost(heard(by, came, failed)) == (failed or came == "")
+
+law aboutSaid(to: Line, data: Bytes, failed: bool):
+    ensure dials(said(to, data, failed)) == 0 and hasSent(said(to, data, failed))
+    ensure not hasHeard(said(to, data, failed)) and hasLost(said(to, data, failed)) == failed

@@ -7,6 +7,7 @@ use std.net.netip
 use std.os
 use std.net.textproto
 use std.net.url
+use std.outside
 use std.strconv
 use std.strings
 
@@ -28,6 +29,28 @@ type H2Out(
     ended: bool
 )
 
+# Whether HTTP/2 goes over the connections that speak it, and over no others.
+fn isLink(link: Link) -> bool:
+    match link:
+        case Clear(conn):
+            return conn.to.protocol != "h2"
+        case Sealed(safe):
+            return safe.to.protocol != "h2"
+        case H2(conn, caller):
+            return conn.to.protocol == "h2"
+
+# Whether a call can go over it now, as far as this side knows.
+fn isUsable(link: Link) -> bool:
+    return not link is H2 or link.caller.ready
+
+# Opens one connection, and does whatever else there is to do after that.
+fn isDialing(acts: List[outside.Act]) -> bool:
+    return len(acts) > 0 and acts[0] is outside.Dialed and outside.dials(acts) == 1
+
+# Whether something came over HTTP/2.
+fn isHeardOverH2(acts: List[outside.Act]) -> bool:
+    return any(a is outside.Came and a.by.protocol == "h2" for a in acts)
+
 type H2Tried = H2Done(out: H2Out) | H2Retry | H2Bad(why: errors.Problem)
 
 fn envVar(upper: Bytes, lower: Bytes) -> Bytes:
@@ -46,7 +69,10 @@ fn h2Limits() -> h2.Limits:
 
 # Opens the connection to host and port, with TLS when scheme is https.
 fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: int) -> Result[Link, errors.Problem]:
-    require 0 < ms and net.areFit(terms)
+    require 0 < ms and net.areFit(terms) and c.to.protocol == ""
+    ensure result is Err or isLink(result.value) and isUsable(result.value)
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     if scheme != "https":
         return Ok(Clear(c))
@@ -62,6 +88,8 @@ fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: i
 
 fn dialHost(host: Bytes, port: int, ms: int) -> Result[net.Conn, errors.Problem]:
     require 0 < ms
+    ensure isDialing(acts) and (result is Err or result.value.to.protocol == "")
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     mut address: Bytes = host.clone()
     address.push(':')
@@ -70,8 +98,10 @@ fn dialHost(host: Bytes, port: int, ms: int) -> Result[net.Conn, errors.Problem]
 
 # Reads one byte, or fails at the end.
 fn readOne(c: net.Conn) -> Result[int, errors.Problem]:
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or 0 <= result.value < 256
+    ensure result is Err or 0 <= result.value < 256 and outside.hasHeard(acts)
     mut one: Bytes = []
     n = try c.read(mut one, 1)
     if n == 0:
@@ -80,11 +110,14 @@ fn readOne(c: net.Conn) -> Result[int, errors.Problem]:
 
 fn readExact(c: net.Conn, n: int) -> Result[Bytes, errors.Problem]:
     require 0 <= n
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or len(result.value) == n
+    ensure result is Err or len(result.value) == n and (n == 0 or outside.hasHeard(acts))
     mut out: Bytes = []
     while len(out) < n:
-        invariant 0 <= len(out) <= n
+        invariant 0 <= len(out) <= n and outside.dials(acts) == 0
+        invariant len(out) == 0 or outside.hasHeard(acts)
         decreases n - len(out)
         one = try readOne(c)
         out.push(one)
@@ -92,19 +125,24 @@ fn readExact(c: net.Conn, n: int) -> Result[Bytes, errors.Problem]:
 
 fn skipExact(c: net.Conn, n: int) -> Result[Nothing, errors.Problem]:
     require 0 <= n
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     rest = try readExact(c, n)
     return Ok
 
 fn readPort(c: net.Conn) -> Result[int, errors.Problem]:
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     high = try readOne(c)
     low = try readOne(c)
     return Ok(high * 256 + low)
 
-# The SOCKS5 greeting and request, with a name and password if user has one.
-fn socksTalk(c: net.Conn, host: Bytes, port: int, user: Bytes) -> Result[Nothing, errors.Problem]:
-    require 0 <= port < 65536
+# The SOCKS5 greeting, with a name and password if user has one.
+fn socksGreet(c: net.Conn, user: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure outside.dials(acts) == 0
+    ensure outside.hasHeard(acts) or result is Err and outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     mut greeting: Bytes = [5]
     if user == "":
@@ -119,28 +157,44 @@ fn socksTalk(c: net.Conn, host: Bytes, port: int, user: Bytes) -> Result[Nothing
     if answer[0] != 5:
         return Err(errors.Garbled)
     if answer[1] == 2:
-        decoded = url.decode(user, false)
-        parts = strings.cut(decoded, ":")
-        mut name: Bytes = ""
-        mut password: Bytes = ""
-        match parts:
-            case Some(cut):
-                name = cut.before.own()
-                password = cut.after.own()
-            case None:
-                name = decoded.own()
-        if len(name) > 255 or len(password) > 255:
-            return Err(errors.Invalid)
-        mut login: Bytes = [1, len(name)]
-        login.append(name)
-        login.push(len(password))
-        login.append(password)
-        try c.write(login)
-        reply = try readExact(c, 2)
-        if reply[0] != 1 or reply[1] != 0:
-            return Err(errors.Refused)
-    elif answer[1] != 0:
+        proof:
+            heard = acts
+        told = socksLogin(c, user)
+        proof:
+            outside.joined(heard, acts[len(heard):])
+        return told
+    if answer[1] != 0:
         return Err(errors.Refused)
+    return Ok
+
+fn socksLogin(c: net.Conn, user: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or errors.possible(result.why)
+    decoded = url.decode(user, false)
+    parts = strings.cut(decoded, ":")
+    mut name: Bytes = ""
+    mut password: Bytes = ""
+    match parts:
+        case Some(cut):
+            name = cut.before.own()
+            password = cut.after.own()
+        case None:
+            name = decoded.own()
+    if len(name) > 255 or len(password) > 255:
+        return Err(errors.Invalid)
+    mut login: Bytes = [1, len(name)]
+    login.append(name)
+    login.push(len(password))
+    login.append(password)
+    try c.write(login)
+    reply = try readExact(c, 2)
+    if reply[0] != 1 or reply[1] != 0:
+        return Err(errors.Refused)
+    return Ok
+
+# What asks a SOCKS5 proxy for a host and a port.
+fn socksAsk(host: Bytes, port: int) -> Option[Bytes]:
+    require 0 <= port < 65536
     mut ask: Bytes = [5, 1, 0]
     ip = netip.parse(host)
     if ip is Some and len(ip.value) == 4:
@@ -151,13 +205,25 @@ fn socksTalk(c: net.Conn, host: Bytes, port: int, user: Bytes) -> Result[Nothing
         ask.append(ip.value)
     else:
         if len(host) > 255:
-            return Err(errors.Invalid)
+            return None
         ask.push(3)
         ask.push(len(host))
         ask.append(host)
     ask.push(port // 256)
     ask.push(port % 256)
-    try c.write(ask)
+    return Some(ask)
+
+# The SOCKS5 greeting and request.
+fn socksTalk(c: net.Conn, host: Bytes, port: int, user: Bytes) -> Result[Nothing, errors.Problem]:
+    require 0 <= port < 65536
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts) or outside.hasHeard(acts)
+    ensure result is Ok or errors.possible(result.why)
+    try socksGreet(c, user)
+    ask = socksAsk(host, port)
+    if ask is None:
+        return Err(errors.Invalid)
+    try c.write(ask.value)
     head = try readExact(c, 4)
     if head[0] != 5 or head[1] != 0:
         return Err(errors.Refused)
@@ -174,10 +240,13 @@ fn socksTalk(c: net.Conn, host: Bytes, port: int, user: Bytes) -> Result[Nothing
 
 # Reads the answer of a proxy to CONNECT, up to the empty line.
 fn readConnect(c: net.Conn) -> Result[Nothing, errors.Problem]:
+    ensure outside.dials(acts) == 0
+    ensure result is Ok or outside.hasLost(acts) or outside.hasHeard(acts)
     ensure result is Ok or errors.possible(result.why)
     mut head: Bytes = []
     while len(head) < connectMost:
-        invariant 0 <= len(head) <= connectMost
+        invariant 0 <= len(head) <= connectMost and outside.dials(acts) == 0
+        invariant len(head) == 0 or outside.hasHeard(acts)
         decreases connectMost - len(head)
         one = try readOne(c)
         head.push(one)
@@ -193,6 +262,9 @@ fn readConnect(c: net.Conn) -> Result[Nothing, errors.Problem]:
 # What opens the connection for a call, through a proxy when there is one.
 fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: net.Terms, ms: int) -> Result[Link, errors.Problem]:
     require 0 < ms and net.areFit(terms) and 0 <= port < 65536 and (scheme == "http" or scheme == "https")
+    ensure result is Err or isLink(result.value) and isUsable(result.value)
+    ensure isDialing(acts)
+    ensure result is Ok or outside.hasLost(acts) or outside.hasHeard(acts) or result.why is Invalid and proxy is Some
     ensure result is Ok or errors.possible(result.why)
     match proxy:
         case None:
@@ -232,6 +304,11 @@ fn h2Open(
     ms: int
 ) -> H2Tried:
     require 0 < ms and h2.isRequest(headers) and h2.areShort(headers)
+    require given.to.protocol == "h2"
+    ensure outside.dials(acts) == 0
+    ensure result is H2Done or result is H2Retry or outside.hasLost(acts) or isHeardOverH2(acts)
+    ensure not result is H2Retry or not givenCaller.ready and not outside.hasSent(acts) or isHeardOverH2(acts)
+    ensure not result is H2Done or isHeardOverH2(acts) and result.out.conn.to == given.to
     ensure result is H2Done or result is H2Retry or result is H2Bad and errors.possible(result.why)
     mut conn = given
     mut caller = givenCaller
@@ -240,7 +317,7 @@ fn h2Open(
     asked = caller.call(headers, body, true, mut out)
     match asked:
         case None:
-            return H2Bad(errors.Closed)
+            return H2Retry
         case Some(stream):
             proof:
                 assert 0 < stream <= caller.called
@@ -257,9 +334,22 @@ fn h2Open(
             while true:
                 invariant 0 < stream <= caller.called
                 invariant 0 <= status and status < 1000
+                invariant conn.to == given.to and outside.dials(acts) == 0
+                invariant not gotReplied or isHeardOverH2(acts)
                 mut came: Bytes = []
                 conn.setTimeout(ms)
+                proof:
+                    before = acts
                 n = conn.read(mut came, 65536)
+                proof:
+                    more = acts[len(before):]
+                    assert acts == before + more
+                    outside.joined(before, more)
+                    outside.aboutHeard(given.to, came, n is Err)
+                    assert more == outside.heard(given.to, came, n is Err)
+                    assert came == "" or isHeardOverH2(more):
+                        assert came == "" or more[0] is outside.Came and more[0].by.protocol == "h2"
+                    staysHeard(before, more)
                 match n:
                     case Ok(read):
                         if read == 0:
@@ -301,7 +391,14 @@ fn h2Open(
                         case _:
                             pass
                     i += 1
-                match tryWrite(mut conn, mut out):
+                proof:
+                    heard = acts
+                    assert isHeardOverH2(heard)
+                wrote = tryWrite(mut conn, mut out)
+                proof:
+                    staysHeard(heard, acts[len(heard):])
+                    assert isHeardOverH2(acts)
+                match wrote:
                     case Err(why):
                         return H2Bad(why)
                     case Ok:
@@ -313,6 +410,8 @@ fn h2Open(
             return H2Done(H2Out(conn, caller, stream, status, replyHeaders, first, ended))
 
 fn tryWrite(mut c: net.SecureConn, mut out: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure c.to == old(c).to and outside.dials(acts) == 0 and not outside.hasHeard(acts)
+    ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     if len(out) == 0:
         return Ok
@@ -324,6 +423,8 @@ type FlowBatch(data: Bytes, ended: bool, gone: bool)
 # Reads one batch of an HTTP/2 answer, for the stream flow.
 fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, errors.Problem]:
     require 0 < ms and flow > 0
+    require isLinkIn(link)
+    ensure isLinkIn(link)
     ensure result is Ok or errors.possible(result.why)
     held = link.replace(None)
     match take held:
@@ -388,6 +489,8 @@ fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, err
 # Gives back n bytes of the room of an HTTP/2 answer.
 fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
     require 0 < ms and 0 < n and n <= h2Body
+    require isLinkIn(link)
+    ensure isLinkIn(link)
     ensure true
     held = link.replace(None)
     match take held:
@@ -421,6 +524,8 @@ fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
 # Gives up the HTTP/2 stream at hand; says whether the connection stays.
 fn flowFinish(mut link: Option[Link], ms: int, flow: int, ended: bool, gone: bool) -> bool:
     require 0 < ms
+    require isLinkIn(link)
+    ensure isLinkIn(link)
     ensure true
     held = link.replace(None)
     match take held:

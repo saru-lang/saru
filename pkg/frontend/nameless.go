@@ -485,7 +485,7 @@ func held(name string, pos core.Pos) *core.Expr {
 func (r *reading) around(n string, local []string) bool {
 	c := r.c
 	b := c.scope[n]
-	return !slices.Contains(local, n) && !slices.Contains(r.binds, n) && (b != nil || n == "result" && c.result != nil)
+	return !slices.Contains(local, n) && !slices.Contains(r.binds, n) && (b != nil || n == "result" && c.result != nil || c.actsHere(n))
 }
 
 // held gives the place of a value from around the function, if e is one: a

@@ -7,6 +7,7 @@ use std.net.http.cookiejar
 use std.net.textproto
 use std.net.url
 use std.os
+use std.outside
 use std.strconv
 use std.strings
 use std.time
@@ -40,9 +41,18 @@ struct Client:
     flowGot: Bytes
     flowAt: int
 
-    self = Client(self.jar, self.hops, self.ms, self.most, self.proxy, self.terms)
+    self = Client(
+        self.jar,
+        self.hops,
+        self.ms,
+        self.most,
+        self.proxy,
+        self.terms,
+        sitesOf(self.spare) if self.link is None else []
+    )
     invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
     invariant 0 <= self.at <= len(self.got)
+    invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
 
     impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         names: List[Bytes] = ["accept-encoding", "range"]
@@ -73,6 +83,7 @@ struct Client:
                 and self.ms == old(self).ms
                 and self.most == old(self).most and self.terms == old(self).terms
             invariant 0 <= self.at <= len(self.got)
+            invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             decreases most - len(body)
             room = most - len(body)
             mut ask = piece
@@ -107,7 +118,7 @@ struct Client:
 
     fn start(take jar: cookiejar.Jar, hops: int, ms: int, most: int, take proxy: Proxy) -> Client:
         require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
-        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]))
+        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [])
         return Client(
             jar,
             hops,
@@ -149,6 +160,7 @@ struct Client:
                 and self.ms == old(self).ms
                 and self.most == old(self).most and self.terms == old(self).terms
             invariant 0 <= self.at <= len(self.got)
+            invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             decreases left
             reply = try self.callOnce(cur)
             then = next(cur, reply)
@@ -182,6 +194,7 @@ struct Client:
                 and self.ms == old(self).ms
                 and self.most == old(self).most and self.terms == old(self).terms
             invariant 0 <= self.at <= len(self.got)
+            invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             if self.over or isAtOver(self.body):
                 return Ok(0)
             if isAtWrong(self.body):
@@ -243,6 +256,7 @@ struct Client:
             invariant 0 < self.flow
             invariant self.hops == hops0 and self.ms == ms0 and self.most == most0 and self.terms == old(self).terms
             invariant self.at == at0 and len(self.got) == gotLen0
+            invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant 0 <= self.flowAt and self.flowAt <= len(self.flowGot)
             if self.flowGone:
                 return Err(errors.Closed)
@@ -352,15 +366,11 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
-        mut port = 80
-        if e.to.scheme == "https":
-            port = 443
-        if e.to.port is Some:
-            port = e.to.port.value
+        ensure isFair(Trip(e, sitesOf(old(self).spare), acts, result))
         proof:
             assert isReady(e)
             assert e.to.port is None or 0 <= e.to.port.value < 65536
-            assert 0 <= port < 65536
+        port = portFor(e.to)
         cookies = self.jar.header(e.to, time.now())
         if not textproto.isText(cookies):
             return Err(errors.Invalid)
@@ -371,13 +381,38 @@ struct Client:
             callsAreSound(e, cookies)
             assert isSound(call)
         first = self.attempt(e, port, call, true)
+        proof:
+            assert outside.dials(acts) == 0 or isUseless(acts)
+                or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
+            assert not first is Retry or changesNothing(e.method) or outside.hasHeard(acts) or not outside.hasSent(acts)
+            assert port == portOf(e.to)
+            site = siteOf(e.to)
+            sitesHave(old(self).spare, site)
+            waits = sitesOf(old(self).spare)
+            assert site == Site(e.to.scheme, e.to.host, port)
+            assert hasSite(old(self).spare, e.to.scheme, e.to.host, port) == (site in waits)
+            if hasSite(old(self).spare, e.to.scheme, e.to.host, port):
+                assert outside.dials(acts) == 0 or isUseless(acts)
+                assert not first is Retry or isUseless(acts)
+            else:
+                assert not site in waits
         match take first:
             case Answered(reply):
                 return Ok(reply)
             case Failed(why):
                 return Err(why)
             case Retry:
+                proof:
+                    did = acts
                 second = self.attempt(e, port, call, false)
+                proof:
+                    more = acts[len(did):]
+                    outside.joined(did, more)
+                    staysUseless(did, more)
+                    if not changesNothing(e.method):
+                        opensAgain(did, more)
+                    assert not site in waits or isUseless(acts)
+                    assert changesNothing(e.method) or not isRepeated(acts)
                 match take second:
                     case Answered(reply):
                         return Ok(reply)
@@ -388,6 +423,7 @@ struct Client:
 
     # Which proxy serves a place.
     fn chosen(self, to: url.Url) -> Option[url.Url]:
+        ensure not self.proxy is Direct or result is None
         match self.proxy:
             case Direct:
                 return None
@@ -409,6 +445,18 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
+        ensure result is Answered or result is Failed or result is Retry
+        ensure outside.dials(acts) == 0 or isUseless(acts) or not reuse
+            or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
+        ensure not result is Retry or isUseless(acts) or not reuse
+            or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
+        ensure not isRepeated(acts)
+        ensure not result is Retry or changesNothing(e.method) or outside.hasHeard(acts) or not outside.hasSent(acts)
+        ensure not result is Retry or reuse or outside.hasHeard(acts)
+        ensure reuse or isDialing(acts)
+        ensure not result is Failed or outside.hasLost(acts) or outside.hasHeard(acts) or cannot(old(self).proxy, c, result.why)
+        ensure not result is Answered or outside.hasHeard(acts)
+        ensure not result is Answered or isHeardOverH2(acts) or isHead(e.method, answerIn(acts), result.reply)
         self.got.clear()
         self.at = 0
         self.flow = 0
@@ -422,13 +470,29 @@ struct Client:
             self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port, self.ms)
         kept = self.link is Some
         waited = kept and changesNothing(e.method)
+        proof:
+            probe = acts
+            assert not kept or isUsable(self.link.value) or isUseless(probe)
+            assert reuse or probe == [] and not kept
+            assert not reuse or kept or isUseless(probe) or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
+            opensNone(probe)
         if not kept:
             made = dialTo(e.to.scheme, e.to.host, port, proxy, self.terms, self.ms)
+            proof:
+                more = acts[len(probe):]
+                assert acts == probe + more
+                outside.joined(probe, more)
+                staysUseless(probe, more)
+                opensAgain(probe, more)
+                assert not isRepeated(acts)
             match take made:
                 case Ok(link):
                     self.link = Some(link)
                 case Err(why):
                     return Failed(why)
+        proof:
+            ready = acts
+            assert not isRepeated(ready)
         held = self.link.replace(None)
         match take held:
             case Some(open):
@@ -443,7 +507,15 @@ struct Client:
                         proof:
                             assert h2.isRequest(headers)
                             assert h2.areShort(headers)
+                        proof:
+                            assert kept or caller.ready
+                            assert not kept or caller.ready or isUseless(probe)
                         tried = h2Open(conn, caller, headers, c.body, self.ms)
+                        proof:
+                            outside.joined(ready, acts[len(ready):])
+                            staysUseless(ready, acts[len(ready):])
+                            turnsUseless(ready, acts[len(ready):])
+                            goesOn(ready, acts[len(ready):])
                         match take tried:
                             case H2Done(out):
                                 match take out:
@@ -493,7 +565,13 @@ struct Client:
                         data = writeCall(callThrough(c, p), true)
                 case None:
                     pass
-        match linkWrite(mut self.link, self.ms, data):
+        wrote = linkWrite(mut self.link, self.ms, data)
+        proof:
+            outside.joined(ready, acts[len(ready):])
+            staysUseless(ready, acts[len(ready):])
+            turnsUseless(ready, acts[len(ready):])
+            goesOn(ready, acts[len(ready):])
+        match wrote:
             case Ok:
                 pass
             case Err(why):
@@ -501,8 +579,16 @@ struct Client:
                 if waited and not why is TimedOut:
                     return Retry
                 return Failed(why)
+        proof:
+            answersOn(ready, acts[len(ready):])
+            assert outside.hasSent(acts)
         while true:
-            invariant self.at == 0
+            invariant self.at == 0 and isPlain(self.link)
+            invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
+            invariant self.got == answerIn(acts) and (len(self.got) == 0 or outside.hasHeard(acts))
+            invariant not isRepeated(acts) and (reuse or isDialing(acts))
+            invariant outside.dials(acts) == 0 or isUseless(acts) or not reuse
+                or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
                 and self.most == old(self).most and self.terms == old(self).terms
@@ -532,7 +618,16 @@ struct Client:
             if len(self.got) >= replyLimit:
                 self.link = None
                 return Failed(errors.Garbled)
-            match linkRead(mut self.link, self.ms, mut self.got, piece):
+            proof:
+                before = acts
+            more = linkRead(mut self.link, self.ms, mut self.got, piece)
+            proof:
+                came = acts[len(before):]
+                outside.joined(before, came)
+                staysUseless(before, came)
+                goesOn(before, came)
+                answersOn(before, came)
+            match more:
                 case Ok(n):
                     if n == 0:
                         self.link = None
@@ -589,6 +684,12 @@ fn linkRead(
     mut link: Option[Link], ms: int, mut into: Bytes, most: int
 ) -> Result[int, errors.Problem]:
     require 0 < most
+    require isLinkIn(link)
+    ensure isLinkIn(link) and outside.dials(acts) == 0
+    ensure not isPlain(old(link)) or isPlain(link)
+    ensure result is Ok and result.value > 0 or not isPlain(old(link)) or outside.hasLost(acts)
+    ensure result is Err or result.value == 0
+        or len(acts) == 1 and acts[0] is outside.Came and acts[0].reply == into[len(old(into)):]
     ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
     ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
     ensure result is Err or 0 <= result.value <= most
@@ -606,6 +707,12 @@ fn linkRead(
                     mut c = safe
                     c.setTimeout(ms)
                     came = c.read(mut into, most)
+                    proof:
+                        outside.aboutHeard(c.to, into[len(old(into)):], came is Err)
+                        assert acts == outside.heard(c.to, into[len(old(into)):], came is Err)
+                        if came is Ok and came.value == 0:
+                            assert into[len(old(into)):] == ""
+                        assert came is Ok and came.value > 0 or outside.hasLost(acts)
                     link = Some(Sealed(c))
                     return came
                 case H2(conn, caller):
@@ -614,50 +721,111 @@ fn linkRead(
         case None:
             return Err(errors.Closed)
 
+# The sites of the connections that can take a call.
+fn sitesOf(spare: List[Spare]) -> List[Site]:
+    return [Site(s.scheme, s.host, s.port) for s in spare if isUsable(s.link)]
+
+fn isLinkIn(link: Option[Link]) -> bool:
+    return link is None or isLink(link.value)
+
+fn isPlain(link: Option[Link]) -> bool:
+    return link is Some and not link.value is H2
+
+fn portFor(to: url.Url) -> int:
+    require to.port is None or 0 <= to.port.value < 65536
+    require to.scheme in ["http", "https"]
+    ensure result == portOf(to) and 0 <= result < 65536
+    if to.port is Some:
+        return to.port.value
+    return 443 if to.scheme == "https" else 80
+
 # Takes one out and leaves the others in their order.
 fn removeSpare(mut spare: List[Spare], i: int) -> Spare:
     require 0 <= i < len(spare)
-    ensure len(spare) == len(old(spare)) - 1
+    ensure result == old(spare)[i]
+    ensure spare == old(spare)[:i] + old(spare)[i + 1:]
     for j in range(i, len(spare) - 1):
-        invariant len(spare) == len(old(spare))
+        invariant spare == old(spare)[:i] + old(spare)[i + 1:j + 1] + [old(spare)[i]] + old(spare)[j + 1:]
         spare.swap(j, j + 1)
     return spare.pop()
+
+# Whether one of the connections can take a call to this site.
+fn hasSite(spare: List[Spare], scheme: Bytes, host: Bytes, port: int) -> bool:
+    return any(s.port == port and s.scheme == scheme and s.host == host and isUsable(s.link) for s in spare)
 
 # Takes a connection that waits for a place out of the list, the newest first. Those that
 # the server has closed go.
 fn takeSpare(mut spare: List[Spare], scheme: Bytes, host: Bytes, port: int, ms: int) -> Option[Link]:
-    require 0 < ms
+    require 0 < ms and all(isLink(s.link) for s in spare)
+    ensure all(isLink(s.link) for s in spare) and isLinkIn(result)
+    ensure outside.dials(acts) == 0 and (acts == [] or isUseless(acts))
+    ensure not outside.hasSent(acts) or outside.hasHeard(acts)
+    ensure isUseless(acts) or not hasSite(old(spare), scheme, host, port) or result is Some
+    ensure isUseless(acts) or result is None or isUsable(result.value)
     mut i = len(spare)
     while i > 0:
-        invariant 0 <= i <= len(spare)
+        invariant 0 <= i <= len(spare) and all(isLink(s.link) for s in spare)
+        invariant outside.dials(acts) == 0 and (acts == [] or isUseless(acts))
+        invariant not outside.hasSent(acts) or outside.hasHeard(acts)
+        invariant isUseless(acts) or i <= len(old(spare)) and spare[:i] == old(spare)[:i]
+            and not hasSite(old(spare)[i:], scheme, host, port)
         decreases i
         i -= 1
+        proof:
+            before = spare
+            did = acts
+            if not isUseless(acts):
+                whole = old(spare)
+                assert spare[i] == whole[i] and spare[:i] == whole[:i]
+                assert whole[i:] == [whole[i]] + whole[i + 1:]
+                hasMore([whole[i]], whole[i + 1:], scheme, host, port)
         if spare[i].port == port and spare[i].scheme == scheme and spare[i].host == host:
             found = removeSpare(mut spare, i)
             match take found:
                 case Spare(_, _, _, link):
-                    good = stillOpen(link, ms)
-                    match take good:
-                        case Some(open):
-                            return Some(open)
-                        case None:
-                            pass
+                    if takesCall(link):
+                        good = stillOpen(link, ms)
+                        proof:
+                            outside.joined(did, acts[len(did):])
+                            staysUseless(did, acts[len(did):])
+                        match take good:
+                            case Some(open):
+                                return Some(open)
+                            case None:
+                                pass
     return None
+
+fn takesCall(link: Link) -> bool:
+    ensure result == isUsable(link)
+    match link:
+        case H2(conn, caller):
+            return caller.isReady()
+        case _:
+            return true
 
 # Gives a connection that has waited back unless the server has closed it, or has sent what
 # nobody asked for.
 fn stillOpen(take link: Link, ms: int) -> Option[Link]:
-    require 0 < ms
+    require 0 < ms and isLink(link) and isUsable(link)
+    ensure isLinkIn(result) and outside.dials(acts) == 0
+    ensure acts == [] and result is Some and isUsable(result.value) or isUseless(acts)
+    ensure not outside.hasSent(acts) or outside.hasHeard(acts)
     mut came: Bytes = []
     match take link:
         case Clear(conn):
             open = conn.arrived(mut came)
+            proof:
+                if not open or len(came) > 0:
+                    tellsAhead(acts)
             if not open or len(came) > 0:
                 return None
             return Some(Clear(conn))
         case Sealed(safe):
             mut c = safe
             open = c.arrived(mut came)
+            proof:
+                if not open or len(came) > 0:
+                    tellsAhead(acts)
             if not open or len(came) > 0:
                 return None
             return Some(Sealed(c))
@@ -665,23 +833,34 @@ fn stillOpen(take link: Link, ms: int) -> Option[Link]:
             mut c = conn
             mut call = caller
             open = c.arrived(mut came)
+            proof:
+                if not open or len(came) > 0:
+                    tellsAhead(acts)
             if not open:
                 return None
+            if len(came) == 0:
+                return Some(H2(c, call))
             mut events: List[h2.Event] = []
             mut out: Bytes = []
             call.receive(came, mut events, mut out)
             c.setTimeout(ms)
-            match tryWrite(mut c, mut out):
-                case Ok:
-                    pass
-                case Err(_):
-                    return None
-            if call.isOver():
+            proof:
+                did = acts
+            told = tryWrite(mut c, mut out)
+            proof:
+                outside.joined(did, acts[len(did):])
+                staysUseless(did, acts[len(did):])
+            if told is Err or call.isOver():
                 return None
             return Some(H2(c, call))
 
 # Writes all of data, for which the connection has ms milliseconds.
 fn linkWrite(mut link: Option[Link], ms: int, data: Bytes) -> Result[Nothing, errors.Problem]:
+    require isLinkIn(link)
+    ensure isLinkIn(link) and outside.dials(acts) == 0
+    ensure not isPlain(old(link)) or isPlain(link)
+    ensure result is Ok or not isPlain(old(link)) or outside.hasLost(acts)
+    ensure result is Err or len(acts) == 1 and acts[0] is outside.Sent and acts[0].data == data
     ensure result is Ok or errors.possible(result.why)
     held = link.replace(None)
     match take held:
@@ -705,10 +884,10 @@ fn linkWrite(mut link: Option[Link], ms: int, data: Bytes) -> Result[Nothing, er
         case None:
             return Err(errors.Closed)
 
-# Whether a call can go out twice. One that changes something never uses a
-# second connection when the first, which has waited, fails: if the server closes that one, nobody can tell
-# whether it has done what the call asked for.
-fn changesNothing(method: Bytes) -> bool:
+# One that changes something never uses a second connection when the first, which has
+# waited, fails: if the server closes that one, nobody can tell whether it has done what
+# the call asked for.
+impl changesNothing(method: Bytes) -> bool:
     return method == "GET" or method == "HEAD" or method == "OPTIONS" or method == "TRACE"
 
 # A connection that waits for another call to the same place.
@@ -734,3 +913,30 @@ impl get(address: Bytes) -> Result[Reply, errors.Problem]:
             return c.send(e)
         case None:
             return Err(errors.Invalid)
+
+proof hasMore(a: List[Spare], b: List[Spare], scheme: Bytes, host: Bytes, port: int):
+    ensure hasSite(a + b, scheme, host, port) == (hasSite(a, scheme, host, port) or hasSite(b, scheme, host, port))
+    whole = a + b
+    assert not hasSite(a, scheme, host, port) or hasSite(whole, scheme, host, port):
+        assert all(whole[i] == a[i] for i in range(len(a)))
+    assert not hasSite(b, scheme, host, port) or hasSite(whole, scheme, host, port):
+        assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
+
+proof sitesHave(spare: List[Spare], site: Site):
+    ensure hasSite(spare, site.scheme, site.host, site.port) == (site in sitesOf(spare))
+    decreases len(spare)
+    if len(spare) > 0:
+        first = spare[:len(spare) - 1]
+        last = spare[len(spare) - 1]
+        sitesHave(first, site)
+        assert spare == first + [last]
+        assert sitesOf(spare) == sitesOf(first) + ([Site(last.scheme, last.host, last.port)] if isUsable(last.link) else [])
+
+# Why a call does not go out at all.
+fn cannot(proxy: Proxy, c: Call, why: errors.Problem) -> bool:
+    return why is errors.Invalid and not proxy is Direct
+        or why is errors.TooLong and not h2.areShort(callFields(c, "https"))
+
+fn isHead(method: Bytes, s: Bytes, r: Reply) -> bool:
+    start = readStart(method, s)
+    return start is Begun and start.status == r.status and start.headers == r.headers

@@ -9,6 +9,7 @@ use std.crypto.x509
 use std.errors
 use std.io
 use std.net.netip
+use std.outside
 use std.strconv
 use std.syscall
 
@@ -67,51 +68,63 @@ interface Stream:
     fn sayEnd(mut self):
         ensure true
 
-# A connection. One task can read from it while another one writes.
-type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer, Stream:
+# A connection. One task can read from it while another one writes. to is what the
+# acts of its methods call it.
+type Conn(id: int, readBy: int, writeBy: int, proof to: outside.Line) implements io.Reader, io.Writer, Stream:
     # Adds what comes next to into, at most so many bytes. The result is how much
     # came, and 0 at the end. It takes more at once if into has room for that.
-    fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+    fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure acts == outside.heard(self.to, into[len(old(into)):], result is Err)
 
     # The same, but also fails with Closed when the listener is shut down and
     # nothing has come. A server waits with this for the next request.
-    fn readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]
+    fn readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+        ensure acts == outside.heard(self.to, into[len(old(into)):], result is Err)
 
     # Adds to into what has come already, without waiting, and says whether more can come.
     # Who has kept a connection learns with it whether it is still good for something.
     fn arrived(self, mut into: Bytes) -> bool:
         ensure into[:len(old(into))] == old(into)
+        ensure result or outside.hasLost(acts)
+        ensure into == old(into) or outside.hasHeard(acts)
+        ensure into != old(into) or not result or acts == []
+        ensure all(a is Came or a is Ended or a is Failed for a in acts)
+        ensure outside.dials(acts) == 0 and not outside.hasSent(acts)
 
     # Gives what comes next, so that a loop `for data in c:` goes over all of it.
     # The result is None at the end, and also when the connection fails or its
     # time is over.
     fn receive(self) -> Option[Bytes]:
-        ensure true
+        ensure acts == [outside.Came(self.to, result.value)] and result.value != "" if result is Some
+            else acts == [outside.Failed(self.to)] or acts == [outside.Ended(self.to)]
 
     # Writes all of data.
-    fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]
+    fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure acts == outside.said(self.to, data, result is Err)
 
     # Reads and writes fail with TimedOut from this moment on, which is a time as
     # time.now gives it, or 0 for never.
     fn setDeadline(mut self, at: int):
-        ensure true
+        ensure self.id == old(self).id and self.to == old(self).to
 
     fn setReadDeadline(mut self, at: int):
-        ensure true
+        ensure self.id == old(self).id and self.to == old(self).to
 
     fn setWriteDeadline(mut self, at: int):
-        ensure true
+        ensure self.id == old(self).id and self.to == old(self).to
 
     # Does what setDeadline does, for a moment that is so many milliseconds away.
-    fn setTimeout(mut self, ms: int)
+    fn setTimeout(mut self, ms: int):
+        ensure self.id == old(self).id and self.to == old(self).to
 
     # The same connection once more, for example to give one to what reads and one
     # to what writes. It is closed when both are given up.
     fn twin(self) -> Result[Conn, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result.value.to == self.to if result is Ok else errors.possible(result.why)
 
     # Says that no more is sent, and still reads.
-    fn closeWrite(self) -> Result[Nothing, errors.Problem]
+    fn closeWrite(self) -> Result[Nothing, errors.Problem]:
+        ensure acts == [outside.Quit(self.to)]
 
     # What a server does before it gives up a connection. Here there is nothing
     # to do, as the end of a connection says that no more comes.
@@ -124,24 +137,37 @@ type Conn(id: int, readBy: int, writeBy: int) implements io.Reader, io.Writer, S
         ensure true
 
 # A connection where all is encrypted on the way. early is what came and was not
-# read yet, up to at, and ended says that no more comes.
-type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool) implements io.Reader, io.Writer, Stream:
+# read yet, up to at, and ended says that no more comes. Its acts tell what is
+# sent and received, and not what that looks like on the way.
+type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, proof to: outside.Line) implements io.Reader, io.Writer, Stream:
     # Fails with Garbled when somebody changed what came, and with Cut when the
     # connection ends and the other side has not said so.
-    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure self.to == old(self).to
+        ensure acts == outside.heard(self.to, into[len(old(into)):], result is Err)
 
-    fn readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]
+    fn readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+        ensure self.to == old(self).to
+        ensure acts == outside.heard(self.to, into[len(old(into)):], result is Err)
 
-    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]
+    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure self.to == old(self).to
+        ensure acts == outside.said(self.to, data, result is Err)
 
     # These do what they do for the connection below.
     fn arrived(mut self, mut into: Bytes) -> bool:
-        ensure into[:len(old(into))] == old(into)
+        ensure into[:len(old(into))] == old(into) and self.to == old(self).to
+        ensure result or outside.hasLost(acts)
+        ensure into == old(into) or outside.hasHeard(acts)
+        ensure into != old(into) or not result or acts == []
+        ensure all(a is Came or a is Ended or a is Failed for a in acts)
+        ensure outside.dials(acts) == 0 and not outside.hasSent(acts)
 
     fn setDeadline(mut self, at: int):
-        ensure true
+        ensure self.to == old(self).to
 
-    fn setTimeout(mut self, ms: int)
+    fn setTimeout(mut self, ms: int):
+        ensure self.to == old(self).to
 
     fn localAddr(self) -> Addr:
         ensure true
@@ -153,13 +179,16 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool) 
     # One task reads from it and gives what it reads to the one that has this value and
     # calls feed. Nobody calls read then.
     fn below(self) -> Result[Conn, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result.value.to == self.line.to if result is Ok else errors.possible(result.why)
 
     # Takes bytes that came over the connection below, and adds to into what they carry.
     # At first it is called with "", for what came together with the greeting. The result
     # is whether more can come. It fails as read does.
     fn feed(mut self, came: Bytes, mut into: Bytes) -> Result[bool, errors.Problem]:
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure self.to == old(self).to
+        ensure acts == ([outside.Came(self.to, into[len(old(into)):])] if len(into) > len(old(into)) else [])
+            + ([outside.Failed(self.to)] if result is Err else [] if result.value else [outside.Ended(self.to)])
 
     # The protocol that both sides chose of those that they offered, or "".
     fn protocol(self) -> Bytes:
@@ -177,11 +206,13 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool) 
 
     # Tells the other side that no more is sent. This side cannot read any more
     # either.
-    fn closeWrite(mut self) -> Result[Nothing, errors.Problem]
+    fn closeWrite(mut self) -> Result[Nothing, errors.Problem]:
+        ensure self.to == old(self).to and acts == [outside.Quit(self.to)]
 
     # Tells the other side that no more comes. Without that, it cannot know
     # whether somebody has cut the connection.
-    fn sayEnd(mut self)
+    fn sayEnd(mut self):
+        ensure self.to == old(self).to and acts == [outside.Quit(self.to)]
 
 # Sends and receives datagrams.
 type PacketConn(id: int, readBy: int):
@@ -210,20 +241,23 @@ fn listen(address: Bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 fn dial(address: Bytes) -> Result[Conn, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.dialed(outside.plain(address), result is Err)
 
 # The same, but fails with TimedOut if there is no connection after so many
 # milliseconds. The addresses of a name share them, and to look the name up does
 # not count.
 fn dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
     require 0 < ms < 0x100000000
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.dialed(outside.plain(address), result is Err)
 
 # The same for a connection that comes from an address of this computer, such as
 # "192.168.1.5:0", where port 0 leaves the choice to the system.
 fn dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
     require 0 < ms < 0x100000000
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.dialed(outside.plain(address), result is Err)
 
 # The side of a server in TLS 1.3, over a connection that was accepted. It waits
 # for the first messages of the client, as long as the timeout of c allows. Fails
@@ -231,7 +265,8 @@ fn dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Proble
 # Untrusted if by.clients does not let the client in.
 fn secured(c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
     require tls.isReady(by)
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.greeted(c.to.address, result is Err)
 
 # Connects with TLS to an address as dial takes it. The host must show a
 # certificate for its name that one of the certificates of the system stands for.
@@ -240,6 +275,8 @@ fn secured(c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
 fn dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
     require tls.areNames(protocols)
     ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.to.safe
+    ensure outside.dials(acts) == 1 and (result is Ok or outside.hasLost(acts))
 
 # How a client connects with TLS. protocols are as in dialSecure. trusted are the
 # certificates that can stand for a server, or None for those of the system. id is what
@@ -257,16 +294,22 @@ fn areFit(t: Terms) -> bool:
 fn dialSecureWith(address: Bytes, by: Terms, ms: int) -> Result[SecureConn, errors.Problem]:
     require areFit(by) and 0 < ms < 0x100000000
     ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.to.safe
+    ensure outside.dials(acts) == 1 and (result is Ok or outside.hasLost(acts))
 
+# The protocol is one of those in by.protocols, or "" if the host chose none.
 fn securedWith(c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.Problem]:
     require areFit(by)
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.state.protocol == "" or result.value.state.protocol in by.protocols
+    ensure result.value.to == outside.secret(host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.greeted(host, result is Err)
 
 # The same over a connection to host that is open already, as protocols have it
 # that begin without encryption. It waits as long as the timeout of c allows.
 fn securedTo(c: Conn, host: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
     require tls.areNames(protocols)
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.secret(host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.greeted(host, result is Err)
 
 fn listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
@@ -284,7 +327,8 @@ fn listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
 fn dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.plain(path) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.dialed(outside.plain(path), result is Err)
 
 # What a program asks for through os.Net: TCP connections, with TLS or without.
 type Ask =

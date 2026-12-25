@@ -107,6 +107,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		side.assume(when)
 		from := len(side.hyps)
 		b := g.run(side, e.Args[1])
+		g.maybeDid(st, when, side)
 		for _, h := range side.hyps[from:] {
 			st.assume(kernel.Implies(when, h))
 		}
@@ -121,6 +122,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 			to.assume(when)
 			from := len(to.hyps)
 			out := g.run(to, a)
+			g.maybeDid(st, when, to)
 			for _, h := range to.hyps[from:] {
 				st.assume(kernel.Implies(when, h))
 			}
@@ -323,6 +325,9 @@ func (g *gen) spread(st *state, e *core.Expr) *kernel.Term {
 		g.prove(st, e.Pos, fmt.Sprintf("%s, for every %s (%s)", c.what, e.Name, c.pos), all)
 		st.assume(all)
 	}
+	if f.Acts != core.Quiet {
+		g.didSome(st)
+	}
 	out := g.fresh(f.Name, sortOf(e.Type))
 	st.assume(g.stored(out, e.Type)...)
 	st.assume(kernel.Eq(kernel.Len(out), n))
@@ -339,6 +344,13 @@ func (g *gen) spread(st *state, e *core.Expr) *kernel.Term {
 func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	f := g.prog.Fn(e.Name)
 	in, final := g.calls(st, e)
+	if g.canTell(f) {
+		final[core.ActsName] = kernel.Empty(sortOf(g.prog.Act))
+		if f.Acts != core.Quiet {
+			final[core.ActsName] = g.unknownActs()
+			g.did(st, final[core.ActsName])
+		}
+	}
 	var result *kernel.Term
 	if f.Result.Kind != core.Unit {
 		result = g.fresh(f.Name, sortOf(f.Result))
