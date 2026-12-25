@@ -1,6 +1,9 @@
 package toolchain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A function gives the same for truths that are the same, however they are
 // written and wherever that is known from.
@@ -45,5 +48,21 @@ law wrong(i: int, a: bool, c: bool):
 `, "a.sa": "proof wrong(i: int, a: bool, c: bool):\n    pass\n"})
 	if len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "unproved" {
 		t.Error(r.Diagnostics)
+	}
+}
+
+// What is written with not becomes a comparison with two sides, and yet has one.
+func TestNotWithinARange(t *testing.T) {
+	exe := program(t, `impl f(x: int, n: int) -> int:
+    if 0 <= x and not (n <= x):
+        return 1
+    return 0
+`, `fn f(x: int, n: int) -> int:
+    ensure result == (1 if 0 <= x < n else 0)
+`, "f")
+	for _, c := range [][3]string{{"-1", "5", "0"}, {"0", "5", "1"}, {"4", "5", "1"}, {"5", "5", "0"}, {"0", "-5", "0"}} {
+		if got, err := output(t, exe, c[0], c[1]); err != nil || strings.TrimSpace(got) != c[2] {
+			t.Errorf("f(%s, %s) gives %s, %v, not %s", c[0], c[1], got, err, c[2])
+		}
 	}
 }
