@@ -4,6 +4,13 @@
 use std.encoding.binary
 use std.strings
 
+# Floats. The first bit of one is its sign, the next 11 are a power of 2, and the
+# last 52 follow the first digit of the number in base 2.
+
+private const part = 0x10000000000000  # 2**52
+private const infinite = 0x7ff0000000000000
+private const mostBits = 0x1000000000
+
 type Int = int:
     fn of(n: int) -> Int:
         ensure result == n
@@ -45,7 +52,9 @@ type Int = int:
 
     # How many bits the number takes without its sign, 0 for 0.
     fn bits(self) -> int:
-        ensure 0 <= result and magnitude(self) < 1 << result and (self == 0 or 1 << result <= 2 * magnitude(self))
+        ensure 0 <= result
+            and magnitude(self) < 1 << result
+            and (self == 0 or 1 << result <= 2 * magnitude(self))
 
     fn bit(self, i: int) -> bool:
         require 0 <= i and 0 <= self
@@ -54,119 +63,8 @@ type Int = int:
 private fn magnitude(n: int) -> int:
     return -n if n < 0 else n
 
-fn product(a: Int, b: Int) -> Int:
-    return a * b
-
 # The quotient is rounded down, and the rest has the sign of b, as with // and %.
 type Division(quotient: Int, rest: Int)
-
-fn divide(a: Int, b: Int) -> Division:
-    require b != 0
-    ensure a == result.quotient * b + result.rest
-    ensure 0 <= result.rest < b or b < result.rest <= 0
-
-fn power(a: Int, n: int) -> Int:
-    require 0 <= n < 0x100000000
-    return raised(a, n)
-
-private fn raised(a: int, n: int) -> int:
-    decreases n
-    return 1 if n <= 0 else a * raised(a, n - 1)
-
-# a to the power of n, modulo m. The time that it takes tells of the numbers, so
-# it is not for secrets.
-fn powerModulo(a: Int, n: Int, m: Int) -> Int:
-    require 0 <= n and 0 < m
-    ensure result == raised(a, n) % m
-
-# The largest number that divides both, and 0 if both are 0.
-fn gcd(a: Int, b: Int) -> Int:
-    ensure 0 <= result and (result == 0) == (a == 0 and b == 0)
-    ensure result == 0 or a % result == 0 and b % result == 0
-    ensure result == gcdOf(magnitude(a), magnitude(b))
-
-private fn gcdOf(a: int, b: int) -> int:
-    decreases b
-    return a if b <= 0 else gcdOf(b, a % b)
-
-law gcdIsLargest(a: Int, b: Int, d: int):
-    require 0 < d and (a != 0 or b != 0) and a % d == 0 and b % d == 0
-    ensure d <= gcdOf(magnitude(a), magnitude(b))
-
-# What times a is 1 modulo m, if there is such a number.
-fn inverse(a: Int, m: Int) -> Option[Int]:
-    require 1 < m
-    ensure result is None or 0 < result.value < m and a * result.value % m == 1
-    ensure result is Some or gcdOf(magnitude(a), m) != 1
-
-# The square root, rounded down.
-fn root(a: Int) -> Int:
-    require 0 <= a
-    ensure 0 <= result and result * result <= a < (result + 1) * (result + 1)
-
-# Whether a is a prime number. If it says no, that is certain. It may take another
-# number for a prime once in 4 to the power of rounds, however that was chosen.
-fn isProbablyPrime(a: Int, rounds: int) -> bool:
-    require 0 < rounds <= 1000
-    ensure result or not isPrime(a)
-
-fn isPrime(n: int) -> bool:
-    return n > 1 and not any(n % d == 0 for d in range(2, n))
-
-# Text
-
-# The digits to a base, with "a" for ten.
-fn text(a: Int, base: int) -> Bytes:
-    require 2 <= base <= 36
-    return "-" + digits(-a, base) if a < 0 else digits(a, base)
-
-private fn digits(n: int, base: int) -> Bytes:
-    decreases n
-    require 2 <= base
-    if n < base or base < 2:
-        return [digit(n)]
-    return digits(n // base, base) + [digit(n % base)]
-
-private fn digit(n: int) -> int:
-    return '0' + n if n < 10 else 'a' + n - 10
-
-# Reads what text writes, and capital letters as well.
-fn parse(s: Bytes, base: int) -> Option[Int]:
-    require 2 <= base <= 36
-    if s[:1] == "-":
-        return Some(-(try numberFrom(s[1:], base, len(s) - 1)))
-    return numberFrom(s, base, len(s))
-
-private fn numberFrom(s: Bytes, base: int, n: int) -> Option[int]:
-    decreases n
-    if n <= 0 or n > len(s):
-        return None
-    one = worth(s[n - 1])
-    if one >= base:
-        return None
-    return Some(one) if n == 1 else Some(base * try numberFrom(s, base, n - 1) + one)
-
-private fn worth(c: int) -> int:
-    return c - '0' if '0' <= c <= '9' else c - 'a' + 10 if 'a' <= c <= 'z' else c - 'A' + 10 if 'A' <= c <= 'Z' else 99
-
-law comesBack(a: Int, base: int):
-    require 2 <= base <= 36
-    ensure parse(text(a, base), base) == Some(a)
-
-# The number that bytes give, the largest place first, and back in n bytes.
-fn fromBytes(s: Bytes) -> Int:
-    return bytesFirst(s, len(s))
-
-private fn bytesFirst(s: Bytes, n: int) -> int:
-    decreases n
-    return 0 if n <= 0 else 256 * bytesFirst(s, n - 1) + s[n - 1]
-
-fn toBytes(a: Int, n: int) -> Bytes:
-    require 0 <= a < 1 << 8 * n and 0 <= n < 0x100000000
-    ensure len(result) == n and all(0 <= b < 256 for b in result) and bytesFirst(result, n) == a
-
-law bytesAreBig(s: Bytes):
-    ensure fromBytes(s) == binary.big(s, 0, len(s))
 
 # Fractions
 
@@ -190,10 +88,16 @@ type Fraction(top: Int, bottom: Int):
     # These change the fraction where it is.
 
     fn add(mut self, b: Fraction):
-        ensure self == reduced(old(self).top * b.bottom + b.top * old(self).bottom, old(self).bottom * b.bottom)
+        ensure self
+            == reduced(
+                old(self).top * b.bottom + b.top * old(self).bottom, old(self).bottom * b.bottom
+            )
 
     fn sub(mut self, b: Fraction):
-        ensure self == reduced(old(self).top * b.bottom - b.top * old(self).bottom, old(self).bottom * b.bottom)
+        ensure self
+            == reduced(
+                old(self).top * b.bottom - b.top * old(self).bottom, old(self).bottom * b.bottom
+            )
 
     fn multiply(mut self, b: Fraction):
         ensure self == reduced(old(self).top * b.top, old(self).bottom * b.bottom)
@@ -220,11 +124,10 @@ type Fraction(top: Int, bottom: Int):
     # 0. It is an infinity if the number is beyond all floats.
     fn nearest(self) -> float:
         ensure result
-            == float.ofBits((0x8000000000000000 if self.top < 0 else 0) + nearestBits(magnitude(self.top), self.bottom))
-
-# Whether nothing but 1 divides both.
-fn isLowest(top: Int, bottom: Int) -> bool:
-    return 0 < bottom and gcdOf(magnitude(top), bottom) == 1
+            == float.ofBits(
+                (0x8000000000000000 if self.top < 0 else 0)
+                    + nearestBits(magnitude(self.top), self.bottom)
+            )
 
 private fn reduced(top: int, bottom: int) -> Fraction:
     require bottom != 0
@@ -232,64 +135,13 @@ private fn reduced(top: int, bottom: int) -> Fraction:
     signed = top if bottom > 0 else -top
     return Fraction(signed // g, magnitude(bottom) // g) if g > 0 else Fraction(0, 1)
 
-private fn decimalOf(top: int, bottom: int, unit: int, places: int) -> Bytes:
-    require 0 < bottom and 0 < unit
-    n = (2 * magnitude(top) * unit + bottom) // (2 * bottom)
-    rest = digits(n % unit, 10)
-    return ("-" if top < 0 else "") + digits(n // unit, 10) + ("." + ['0' for i in range(places - len(rest))] + rest if places > 0 else "")
+private fn gcdOf(a: int, b: int) -> int:
+    decreases b
+    return a if b <= 0 else gcdOf(b, a % b)
 
-# Reads what text and decimal write, and powers of ten as in "1.5e-3", which are
-# at most 100000 in size.
-fn parseFraction(s: Bytes) -> Option[Fraction]:
-    match strings.index(s, "/"):
-        case Some(at):
-            top = try parse(s[:at], 10)
-            bottom = try numberFrom(s[at + 1:], 10, len(s) - at - 1)
-            return Some(reduced(top, bottom)) if bottom != 0 else None
-        case None:
-            mark = markOf(s)
-            power = try powerAt(s, mark)
-            return decimalFrom(s[:mark], power)
-
-private fn markOf(s: Bytes) -> n: int:
-    ensure 0 <= n <= len(s)
-    small = strings.index(s, "e")
-    large = strings.index(s, "E")
-    return small.value if small is Some else large.value if large is Some else len(s)
-
-private fn powerAt(s: Bytes, mark: int) -> Option[int]:
-    require 0 <= mark
-    return powerFrom(s[mark + 1:]) if mark < len(s) else Some(0)
-
-private fn powerFrom(s: Bytes) -> Option[int]:
-    if s == "":
-        return None
-    n = try parse(s[1:] if s[:1] == "+" and s[1:2] != "-" else s, 10)
-    return Some(n) if magnitude(n) <= 100000 else None
-
-private fn decimalFrom(s: Bytes, power: int) -> Option[Fraction]:
-    match strings.index(s, "."):
-        case Some(at):
-            if s[at + 1:at + 2] == "-":
-                return None
-            n = try parse(s[:at] + s[at + 1:], 10)
-            return Some(tenfold(n, power - (len(s) - at - 1)))
-        case None:
-            n = try parse(s, 10)
-            return Some(tenfold(n, power))
-
-private fn tenfold(n: int, power: int) -> Fraction:
-    return reduced(n * raised(10, power), 1) if power >= 0 or raised(10, -power) == 0 else reduced(n, raised(10, -power))
-
-law fractionComesBack(a: Fraction):
-    require isLowest(a.top, a.bottom)
-    ensure parseFraction(a.text()) == Some(a)
-
-# Floats. The first bit of one is its sign, the next 11 are a power of 2, and the
-# last 52 follow the first digit of the number in base 2.
-
-private const part = 0x10000000000000  # 2**52
-private const infinite = 0x7ff0000000000000
+law gcdIsLargest(a: Int, b: Int, d: int):
+    require 0 < d and (a != 0 or b != 0) and a % d == 0 and b % d == 0
+    ensure d <= gcdOf(magnitude(a), magnitude(b))
 
 private fn worthOfFloat(bits: int) -> Option[Fraction]:
     size = bits % 0x8000000000000000
@@ -301,30 +153,27 @@ private fn worthOfFloat(bits: int) -> Option[Fraction]:
     shift = (power if power > 0 else 1) - 1075
     return Some(reduced(signed << shift, 1) if shift >= 0 else reduced(signed, 1 << -shift))
 
-# How often n can be halved until it is 1.
-private fn halvings(n: int) -> int:
+private fn decimalOf(top: int, bottom: int, unit: int, places: int) -> Bytes:
+    require 0 < bottom and 0 < unit
+    n = (2 * magnitude(top) * unit + bottom) // (2 * bottom)
+    rest = digits(n % unit, 10)
+    return ("-" if top < 0 else "")
+        + digits(n // unit, 10)
+        + ("." + ['0' for i in range(places - len(rest))] + rest if places > 0 else "")
+
+private fn digits(n: int, base: int) -> Bytes:
     decreases n
-    return 0 if n <= 1 else 1 + halvings(n // 2)
+    require 2 <= base
+    if n < base or base < 2:
+        return [digit(n)]
+    return digits(n // base, base) + [digit(n % base)]
 
-# Whether top / bottom is at least 2**power.
-private fn isAtLeast(top: int, bottom: int, power: int) -> bool:
-    return top >= bottom << power if power >= 0 else top << -power >= bottom
+private fn digit(n: int) -> int:
+    return '0' + n if n < 10 else 'a' + n - 10
 
-# The largest power of 2 that is not above top / bottom.
-private fn leading(top: int, bottom: int) -> int:
-    guess = halvings(top) - halvings(bottom)
-    return guess if isAtLeast(top, bottom, guess) else guess - 1
-
-# The same, but -1022 if it is smaller than that.
-private fn binade(top: int, bottom: int) -> int:
-    power = leading(top, bottom)
-    return power if power >= -1022 else -1022
-
-private fn halfToEven(top: int, bottom: int) -> int:
-    require 0 < bottom
-    q = top // bottom
-    twice = 2 * (top % bottom)
-    return q + 1 if twice > bottom or twice == bottom and q % 2 == 1 else q
+private fn raised(a: int, n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else a * raised(a, n - 1)
 
 private fn nearestBits(top: int, bottom: int) -> int:
     require 0 <= top and 0 < bottom
@@ -335,6 +184,31 @@ private fn nearestBits(top: int, bottom: int) -> int:
     n = halfToEven(top << shift, bottom) if shift >= 0 else halfToEven(top, bottom << -shift)
     bits = (power + 1022) * part + n
     return bits if bits < infinite else infinite
+
+# The same, but -1022 if it is smaller than that.
+private fn binade(top: int, bottom: int) -> int:
+    power = leading(top, bottom)
+    return power if power >= -1022 else -1022
+
+# The largest power of 2 that is not above top / bottom.
+private fn leading(top: int, bottom: int) -> int:
+    guess = halvings(top) - halvings(bottom)
+    return guess if isAtLeast(top, bottom, guess) else guess - 1
+
+# How often n can be halved until it is 1.
+private fn halvings(n: int) -> int:
+    decreases n
+    return 0 if n <= 1 else 1 + halvings(n // 2)
+
+# Whether top / bottom is at least 2**power.
+private fn isAtLeast(top: int, bottom: int, power: int) -> bool:
+    return top >= bottom << power if power >= 0 else top << -power >= bottom
+
+private fn halfToEven(top: int, bottom: int) -> int:
+    require 0 < bottom
+    q = top // bottom
+    twice = 2 * (top % bottom)
+    return q + 1 if twice > bottom or twice == bottom and q % 2 == 1 else q
 
 # Floats with as many digits as wanted: whole * 2**power, where whole is odd or the
 # number is 0, so that equal numbers have the same parts. whole has at most so many
@@ -366,17 +240,36 @@ type Float(whole: Int, power: Int, bits: int):
         ensure self == old(self).with(whole = -old(self).whole)
 
     fn add(mut self, b: Float):
-        ensure self == roundedTo(lifted(old(self), lower(old(self), b)) + lifted(b, lower(old(self), b)), 1, lower(old(self), b), old(self).bits)
+        ensure self
+            == roundedTo(
+                lifted(old(self), lower(old(self), b)) + lifted(b, lower(old(self), b)),
+                1,
+                lower(old(self), b),
+                old(self).bits
+            )
 
     fn sub(mut self, b: Float):
-        ensure self == roundedTo(lifted(old(self), lower(old(self), b)) - lifted(b, lower(old(self), b)), 1, lower(old(self), b), old(self).bits)
+        ensure self
+            == roundedTo(
+                lifted(old(self), lower(old(self), b)) - lifted(b, lower(old(self), b)),
+                1,
+                lower(old(self), b),
+                old(self).bits
+            )
 
     fn multiply(mut self, b: Float):
-        ensure self == roundedTo(old(self).whole * b.whole, 1, old(self).power + b.power, old(self).bits)
+        ensure self
+            == roundedTo(old(self).whole * b.whole, 1, old(self).power + b.power, old(self).bits)
 
     fn divide(mut self, b: Float):
         require b.whole != 0
-        ensure self == roundedTo(-old(self).whole if b.whole < 0 else old(self).whole, magnitude(b.whole), old(self).power - b.power, old(self).bits)
+        ensure self
+            == roundedTo(
+                -old(self).whole if b.whole < 0 else old(self).whole,
+                magnitude(b.whole),
+                old(self).power - b.power,
+                old(self).bits
+            )
 
     # Becomes its square root.
     fn root(mut self):
@@ -390,12 +283,25 @@ type Float(whole: Int, power: Int, bits: int):
 
     # The nearest float of the language, and an infinity beyond all of them.
     fn nearest(self) -> float:
-        ensure result == float.ofBits((0x8000000000000000 if self.whole < 0 else 0)
-            + (nearestBits(magnitude(self.whole) << self.power, 1) if self.power >= 0 else nearestBits(magnitude(self.whole), 1 << -self.power)))
+        ensure result
+            == float.ofBits(
+                (0x8000000000000000 if self.whole < 0 else 0)
+                    + (
+                        nearestBits(magnitude(self.whole) << self.power, 1)
+                            if self.power >= 0
+                            else nearestBits(magnitude(self.whole), 1 << -self.power)
+                    )
+            )
 
     # The same number, unless that would need more than some GB of memory.
     fn fraction(self) -> Option[Fraction]:
-        ensure result is None or result.value == (reduced(self.whole << self.power, 1) if self.power >= 0 else reduced(self.whole, 1 << -self.power))
+        ensure result is None
+            or result.value
+                == (
+                    reduced(self.whole << self.power, 1)
+                        if self.power >= 0
+                        else reduced(self.whole, 1 << -self.power)
+                )
         ensure result is Some or magnitude(self.power) >= 0x400000000
 
     # With so many digits, as in "-1.250e+03". None if the power of 2 is so large that
@@ -403,16 +309,24 @@ type Float(whole: Int, power: Int, bits: int):
     fn text(self, digits: int) -> Option[Bytes]:
         require 0 < digits < 0x10000000
         ensure result is Some or magnitude(self.power) >= 0x400000000
-        ensure result is None or result.value == (floatText(self.whole << self.power, 1, digits) if self.power >= 0 else floatText(self.whole, 1 << -self.power, digits))
+        ensure result is None
+            or result.value
+                == (
+                    floatText(self.whole << self.power, 1, digits)
+                        if self.power >= 0
+                        else floatText(self.whole, 1 << -self.power, digits)
+                )
 
-private const mostBits = 0x1000000000
-
-private fn lower(a: Float, b: Float) -> int:
-    return a.power if a.power < b.power else b.power
-
-# The whole number that stands for a if the power is low.
-private fn lifted(a: Float, low: int) -> int:
-    return a.whole << a.power - low
+# The nearest to top / bottom * 2**power that has so many bits.
+private fn roundedTo(top: int, bottom: int, power: int, bits: int) -> Float:
+    require 0 < bottom
+    if top == 0:
+        return Float(0, 0, bits)
+    shift = bits - 1 - leading(magnitude(top), bottom)
+    n = halfToEven(magnitude(top) << shift, bottom)
+        if shift >= 0
+        else halfToEven(magnitude(top), bottom << -shift)
+    return oddOf(-n if top < 0 else n, power - shift, bits)
 
 # Halves n while it is even.
 private fn oddOf(n: int, power: int, bits: int) -> Float:
@@ -421,17 +335,24 @@ private fn oddOf(n: int, power: int, bits: int) -> Float:
         return Float(0, 0, bits)
     return Float(n, power, bits) if n % 2 == 1 else oddOf(n // 2, power + 1, bits)
 
-# The nearest to top / bottom * 2**power that has so many bits.
-private fn roundedTo(top: int, bottom: int, power: int, bits: int) -> Float:
-    require 0 < bottom
-    if top == 0:
-        return Float(0, 0, bits)
-    shift = bits - 1 - leading(magnitude(top), bottom)
-    n = halfToEven(magnitude(top) << shift, bottom) if shift >= 0 else halfToEven(magnitude(top), bottom << -shift)
-    return oddOf(-n if top < 0 else n, power - shift, bits)
-
 private fn floatOf(a: Option[Fraction], bits: int) -> Option[Float]:
     return None if a is None else Some(roundedTo(a.value.top, a.value.bottom, 0, bits))
+
+# The whole number that stands for a if the power is low.
+private fn lifted(a: Float, low: int) -> int:
+    return a.whole << a.power - low
+
+private fn lower(a: Float, b: Float) -> int:
+    return a.power if a.power < b.power else b.power
+
+# The root of a number with so many places more than wanted. One more that says
+# whether something is left is enough to round it rightly.
+private fn rootOf(whole: int, power: int, bits: int) -> Float:
+    places = 2 * bits + 2 + power % 2
+    r = rootDown(whole << places)
+    return roundedTo(
+        2 * r + (0 if r * r == whole << places else 1), 1, (power - places) // 2 - 1, bits
+    )
 
 private fn rootDown(n: int) -> int:
     decreases n
@@ -440,26 +361,15 @@ private fn rootDown(n: int) -> int:
     r = 2 * rootDown(n // 4)
     return r + 1 if (r + 1) * (r + 1) <= n else r
 
-# The root of a number with so many places more than wanted. One more that says
-# whether something is left is enough to round it rightly.
-private fn rootOf(whole: int, power: int, bits: int) -> Float:
-    places = 2 * bits + 2 + power % 2
-    r = rootDown(whole << places)
-    return roundedTo(2 * r + (0 if r * r == whole << places else 1), 1, (power - places) // 2 - 1, bits)
-
-# The largest power of 10 that is not above top / bottom.
-private fn leadingTen(top: int, bottom: int) -> int:
-    guess = len(digits(top, 10)) - len(digits(bottom, 10))
-    isThere = top >= bottom * raised(10, guess) if guess >= 0 else top * raised(10, -guess) >= bottom
-    return guess if isThere else guess - 1
-
 private fn floatText(top: int, bottom: int, places: int) -> Bytes:
     require 0 < bottom and 0 < places
     if top == 0:
         return scientific(['0' for i in range(places)], 0)
     ten = leadingTen(magnitude(top), bottom)
     shift = places - 1 - ten
-    n = halfToEven(magnitude(top) * raised(10, shift), bottom) if shift >= 0 else halfToEven(magnitude(top), bottom * raised(10, -shift))
+    n = halfToEven(magnitude(top) * raised(10, shift), bottom)
+        if shift >= 0
+        else halfToEven(magnitude(top), bottom * raised(10, -shift))
     # Rounding up can give one digit more, which is a 0 at the end.
     s = digits(n, 10)
     return ("-" if top < 0 else "") + scientific(s[:places], ten + len(s) - places)
@@ -467,7 +377,168 @@ private fn floatText(top: int, bottom: int, places: int) -> Bytes:
 private fn scientific(s: Bytes, ten: int) -> Bytes:
     require 0 < len(s)
     power = digits(magnitude(ten), 10)
-    return s[:1] + ("." + s[1:] if len(s) > 1 else "") + "e" + ("-" if ten < 0 else "+") + ("0" if len(power) < 2 else "") + power
+    return s[:1]
+        + ("." + s[1:] if len(s) > 1 else "")
+        + "e"
+        + ("-" if ten < 0 else "+")
+        + ("0" if len(power) < 2 else "")
+        + power
+
+# The largest power of 10 that is not above top / bottom.
+private fn leadingTen(top: int, bottom: int) -> int:
+    guess = len(digits(top, 10)) - len(digits(bottom, 10))
+    isThere = top >= bottom * raised(10, guess)
+        if guess >= 0
+        else top * raised(10, -guess) >= bottom
+    return guess if isThere else guess - 1
+
+fn product(a: Int, b: Int) -> Int:
+    return a * b
+
+fn divide(a: Int, b: Int) -> Division:
+    require b != 0
+    ensure a == result.quotient * b + result.rest
+    ensure 0 <= result.rest < b or b < result.rest <= 0
+
+fn power(a: Int, n: int) -> Int:
+    require 0 <= n < 0x100000000
+    return raised(a, n)
+
+# a to the power of n, modulo m. The time that it takes tells of the numbers, so
+# it is not for secrets.
+fn powerModulo(a: Int, n: Int, m: Int) -> Int:
+    require 0 <= n and 0 < m
+    ensure result == raised(a, n) % m
+
+# The largest number that divides both, and 0 if both are 0.
+fn gcd(a: Int, b: Int) -> Int:
+    ensure 0 <= result and (result == 0) == (a == 0 and b == 0)
+    ensure result == 0 or a % result == 0 and b % result == 0
+    ensure result == gcdOf(magnitude(a), magnitude(b))
+
+# What times a is 1 modulo m, if there is such a number.
+fn inverse(a: Int, m: Int) -> Option[Int]:
+    require 1 < m
+    ensure result is None or 0 < result.value < m and a * result.value % m == 1
+    ensure result is Some or gcdOf(magnitude(a), m) != 1
+
+# The square root, rounded down.
+fn root(a: Int) -> Int:
+    require 0 <= a
+    ensure 0 <= result and result * result <= a < (result + 1) * (result + 1)
+
+# Whether a is a prime number. If it says no, that is certain. It may take another
+# number for a prime once in 4 to the power of rounds, however that was chosen.
+fn isProbablyPrime(a: Int, rounds: int) -> bool:
+    require 0 < rounds <= 1000
+    ensure result or not isPrime(a)
+
+fn isPrime(n: int) -> bool:
+    return n > 1 and not any(n % d == 0 for d in range(2, n))
+
+# Text
+
+# The digits to a base, with "a" for ten.
+fn text(a: Int, base: int) -> Bytes:
+    require 2 <= base <= 36
+    return "-" + digits(-a, base) if a < 0 else digits(a, base)
+
+# Reads what text writes, and capital letters as well.
+fn parse(s: Bytes, base: int) -> Option[Int]:
+    require 2 <= base <= 36
+    if s[:1] == "-":
+        return Some(-(try numberFrom(s[1:], base, len(s) - 1)))
+    return numberFrom(s, base, len(s))
+
+law comesBack(a: Int, base: int):
+    require 2 <= base <= 36
+    ensure parse(text(a, base), base) == Some(a)
+
+private fn numberFrom(s: Bytes, base: int, n: int) -> Option[int]:
+    decreases n
+    if n <= 0 or n > len(s):
+        return None
+    one = worth(s[n - 1])
+    if one >= base:
+        return None
+    return Some(one) if n == 1 else Some(base * try numberFrom(s, base, n - 1) + one)
+
+private fn worth(c: int) -> int:
+    return c - '0'
+        if '0' <= c <= '9'
+        else c - 'a' + 10
+        if 'a' <= c <= 'z'
+        else c - 'A' + 10
+        if 'A' <= c <= 'Z'
+        else 99
+
+# The number that bytes give, the largest place first, and back in n bytes.
+fn fromBytes(s: Bytes) -> Int:
+    return bytesFirst(s, len(s))
+
+law bytesAreBig(s: Bytes):
+    ensure fromBytes(s) == binary.big(s, 0, len(s))
+
+private fn bytesFirst(s: Bytes, n: int) -> int:
+    decreases n
+    return 0 if n <= 0 else 256 * bytesFirst(s, n - 1) + s[n - 1]
+
+fn toBytes(a: Int, n: int) -> Bytes:
+    require 0 <= a < 1 << 8 * n and 0 <= n < 0x100000000
+    ensure len(result) == n and all(0 <= b < 256 for b in result) and bytesFirst(result, n) == a
+
+# Whether nothing but 1 divides both.
+fn isLowest(top: Int, bottom: Int) -> bool:
+    return 0 < bottom and gcdOf(magnitude(top), bottom) == 1
+
+# Reads what text and decimal write, and powers of ten as in "1.5e-3", which are
+# at most 100000 in size.
+fn parseFraction(s: Bytes) -> Option[Fraction]:
+    match strings.index(s, "/"):
+        case Some(at):
+            top = try parse(s[:at], 10)
+            bottom = try numberFrom(s[at + 1:], 10, len(s) - at - 1)
+            return Some(reduced(top, bottom)) if bottom != 0 else None
+        case None:
+            mark = markOf(s)
+            power = try powerAt(s, mark)
+            return decimalFrom(s[:mark], power)
+
+law fractionComesBack(a: Fraction):
+    require isLowest(a.top, a.bottom)
+    ensure parseFraction(a.text()) == Some(a)
+
+private fn markOf(s: Bytes) -> n: int:
+    ensure 0 <= n <= len(s)
+    small = strings.index(s, "e")
+    large = strings.index(s, "E")
+    return small.value if small is Some else large.value if large is Some else len(s)
+
+private fn powerAt(s: Bytes, mark: int) -> Option[int]:
+    require 0 <= mark
+    return powerFrom(s[mark + 1:]) if mark < len(s) else Some(0)
+
+private fn powerFrom(s: Bytes) -> Option[int]:
+    if s == "":
+        return None
+    n = try parse(s[1:] if s[:1] == "+" and s[1:2] != "-" else s, 10)
+    return Some(n) if magnitude(n) <= 100000 else None
+
+private fn decimalFrom(s: Bytes, power: int) -> Option[Fraction]:
+    match strings.index(s, "."):
+        case Some(at):
+            if s[at + 1:at + 2] == "-":
+                return None
+            n = try parse(s[:at] + s[at + 1:], 10)
+            return Some(tenfold(n, power - (len(s) - at - 1)))
+        case None:
+            n = try parse(s, 10)
+            return Some(tenfold(n, power))
+
+private fn tenfold(n: int, power: int) -> Fraction:
+    return reduced(n * raised(10, power), 1)
+        if power >= 0 or raised(10, -power) == 0
+        else reduced(n, raised(10, -power))
 
 # Reads what parseFraction reads.
 fn parseFloat(s: Bytes, bits: int) -> Option[Float]:

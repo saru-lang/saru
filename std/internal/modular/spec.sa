@@ -5,6 +5,12 @@
 use std.encoding.binary
 use std.math.bits
 
+# Numbers are kept as limbs of 64 bits, the smallest place first.
+
+private const base = 0x10000000000000000
+
+type Modulus(n: List[int], inverse: int, square: List[int])
+
 # The number that bytes give, the largest place first.
 fn number(s: Bytes) -> int:
     return binary.big(s, 0, len(s))
@@ -38,6 +44,10 @@ law onlyInverse(x: int, i: int, m: int):
     require m > 1 and 0 <= i < m and x * i % m == 1
     ensure inverse(x, m) == i
 
+law inverseNonzero(x: int, j: int, m: int):
+    require m > 1 and x * j % m == 1
+    ensure inverse(x, m) != 0
+
 # The inverse of a number of bytes. m has to be odd.
 fn inverseOf(x: Bytes, m: Bytes) -> s: Bytes:
     require 1 <= len(m) < 0x10000 and len(x) <= len(m) and number(m) > 1 and number(m) % 2 == 1
@@ -47,6 +57,10 @@ fn inverseOf(x: Bytes, m: Bytes) -> s: Bytes:
 fn place(n: int) -> int:
     return bits.two(64 * n)
 
+law nextPlace(n: int):
+    require n >= 0
+    ensure place(n + 1) == base * place(n) and place(0) == 1 and place(n) >= 1
+
 # The number that the first n limbs give.
 fn value(xs: List[int], n: int) -> int:
     decreases n
@@ -54,41 +68,24 @@ fn value(xs: List[int], n: int) -> int:
         return 0
     return value(xs, n - 1) + xs[n - 1] * place(n - 1)
 
-fn areLimbs(xs: List[int]) -> bool:
-    return all(0 <= x < base for x in xs)
-
-law nextPlace(n: int):
-    require n >= 0
-    ensure place(n + 1) == base * place(n) and place(0) == 1 and place(n) >= 1
-
 law oneMore(xs: List[int], n: int, x: int):
     require n >= 0 and xs[n] == x
     ensure value(xs, n + 1) == value(xs, n) + x * place(n)
-
-law times(a: int, x: int, y: int):
-    require x == y
-    ensure a * x == a * y
 
 law sameValue(xs: List[int], ys: List[int], n: int):
     require 0 <= n <= len(xs) and n <= len(ys) and all(xs[i] == ys[i] for i in range(n))
     ensure value(xs, n) == value(ys, n)
 
+fn areLimbs(xs: List[int]) -> bool:
+    return all(0 <= x < base for x in xs)
+
 law valueRange(xs: List[int], n: int):
     require 0 <= n <= len(xs) and areLimbs(xs)
     ensure 0 <= value(xs, n) < place(n)
 
-# Remainders.
-law sameRest(x: int, y: int, q: int, n: int):
-    require n > 0 and x == y + q * n
-    ensure x % n == y % n
-
-law timesRest(a: int, b: int, n: int):
-    require n > 0
-    ensure a % n * b % n == a * b % n
-
-law smallRest(x: int, n: int):
-    require 0 <= x < n
-    ensure x % n == x
+law oneLimbMore(xs: List[int], x: int):
+    require areLimbs(xs) and 0 <= x < base
+    ensure areLimbs(xs + [x])
 
 fn opens(n: List[int], inverse: int) -> bool:
     return len(n) >= 1 and areLimbs(n) and 0 <= inverse < base and (n[0] * inverse + 1) % base == 0
@@ -99,10 +96,15 @@ fn opens(n: List[int], inverse: int) -> bool:
 fn of(x: List[int]) -> int:
     return value(x, len(x))
 
-type Modulus(n: List[int], inverse: int, square: List[int])
-
 fn ready(m: Modulus) -> bool:
-    return opens(m.n, m.inverse) and are(m.square, m.n) and of(m.n) > 1 and of(m.square) == place(len(m.n)) * place(len(m.n)) % of(m.n)
+    return opens(m.n, m.inverse)
+        and are(m.square, m.n)
+        and of(m.n) > 1
+        and of(m.square) == place(len(m.n)) * place(len(m.n)) % of(m.n)
+
+# x is a number below n in as many limbs.
+private fn are(x: List[int], n: List[int]) -> bool:
+    return len(x) == len(n) and areLimbs(x) and value(x, len(n)) < value(n, len(n))
 
 fn below(x: List[int], m: Modulus) -> bool:
     return are(x, m.n)
@@ -114,10 +116,6 @@ fn product(x: List[int], y: List[int], m: Modulus) -> List[int]:
 fn minus(x: List[int], y: List[int], m: Modulus) -> List[int]:
     require ready(m) and below(x, m) and below(y, m)
     ensure below(result, m) and of(result) == (of(x) - of(y)) % of(m.n)
-
-law oneLimbMore(xs: List[int], x: int):
-    require areLimbs(xs) and 0 <= x < base
-    ensure areLimbs(xs + [x])
 
 fn limbs(s: Bytes) -> List[int]:
     require len(s) < 0x10000
@@ -139,15 +137,6 @@ fn raised(x: List[int], e: Bytes, m: Modulus) -> List[int]:
     require ready(m) and below(x, m) and len(e) < 0x10000
     ensure below(result, m) and of(result) == power(of(x), number(e), of(m.n))
 
-law raisedBit(before: int, digit: int, bit: int):
-    require 0 <= bit < 8 and 0 <= digit < 256 and before >= 0
-    ensure before * bits.two(8 - bit) + digit // bits.two(bit) == 2 * (before * bits.two(7 - bit) + digit // bits.two(bit + 1)) + digit // bits.two(bit) % 2
-    ensure before * bits.two(7 - bit) + digit // bits.two(bit + 1) >= 0
-
-law raisedEnd(before: int, digit: int, bit: int):
-    require bit == 0 and 0 <= digit < 256
-    ensure before * bits.two(8 - bit) + digit // bits.two(bit) == 256 * before + digit
-
 fn one(m: Modulus) -> List[int]:
     require ready(m)
     ensure below(result, m) and of(result) == 1
@@ -156,10 +145,6 @@ fn one(m: Modulus) -> List[int]:
 fn read(s: Bytes, m: Modulus) -> List[int]:
     require ready(m) and len(s) < 0x10000
     ensure below(result, m) and of(result) == number(s) % of(m.n)
-
-law sumRest(a: int, b: int, n: int):
-    require n > 0
-    ensure (a % n + b % n) % n == (a + b) % n
 
 # The inverse of x.
 fn inverted(x: List[int], m: Modulus) -> List[int]:
@@ -170,38 +155,6 @@ fn inverted(x: List[int], m: Modulus) -> List[int]:
 
 fn inside(x: List[int], m: Modulus) -> int:
     return of(x) * undo(undoes(m.n, m.inverse), len(m.n)) % of(m.n)
-
-law bothRest(a: int, b: int, n: int):
-    require n > 0
-    ensure (a % n) * (b % n) % n == a * b % n
-
-law subRest(a: int, b: int, n: int):
-    require n > 0
-    ensure (a % n - b % n) % n == (a - b) % n
-
-fn enter(x: List[int], m: Modulus) -> List[int]:
-    require ready(m) and below(x, m)
-    ensure below(result, m) and inside(result, m) == of(x) % of(m.n)
-
-fn leave(x: List[int], m: Modulus) -> List[int]:
-    require ready(m) and below(x, m)
-    ensure below(result, m) and of(result) == inside(x, m)
-
-fn productIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
-    require ready(m) and below(x, m) and below(y, m)
-    ensure below(result, m) and inside(result, m) == inside(x, m) * inside(y, m) % of(m.n)
-
-law inverseNonzero(x: int, j: int, m: int):
-    require m > 1 and x * j % m == 1
-    ensure inverse(x, m) != 0
-
-# Numbers are kept as limbs of 64 bits, the smallest place first.
-
-private const base = 0x10000000000000000
-
-# x is a number below n in as many limbs.
-private fn are(x: List[int], n: List[int]) -> bool:
-    return len(x) == len(n) and areLimbs(x) and value(x, len(n)) < value(n, len(n))
 
 # The multiplication of Montgomery: a * b divided by place(k) among the
 # remainders of n. undo(c, i) undoes place(i) there, because c undoes BASE.
@@ -221,3 +174,55 @@ private fn upper(xs: List[int], n: int) -> int:
     if n <= 1:
         return 0
     return upper(xs, n - 1) + xs[n - 1] * place(n - 2)
+
+fn enter(x: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m)
+    ensure below(result, m) and inside(result, m) == of(x) % of(m.n)
+
+fn leave(x: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m)
+    ensure below(result, m) and of(result) == inside(x, m)
+
+fn productIn(x: List[int], y: List[int], m: Modulus) -> List[int]:
+    require ready(m) and below(x, m) and below(y, m)
+    ensure below(result, m) and inside(result, m) == inside(x, m) * inside(y, m) % of(m.n)
+
+law times(a: int, x: int, y: int):
+    require x == y
+    ensure a * x == a * y
+
+# Remainders.
+law sameRest(x: int, y: int, q: int, n: int):
+    require n > 0 and x == y + q * n
+    ensure x % n == y % n
+
+law timesRest(a: int, b: int, n: int):
+    require n > 0
+    ensure a % n * b % n == a * b % n
+
+law smallRest(x: int, n: int):
+    require 0 <= x < n
+    ensure x % n == x
+
+law raisedBit(before: int, digit: int, bit: int):
+    require 0 <= bit < 8 and 0 <= digit < 256 and before >= 0
+    ensure before * bits.two(8 - bit) + digit // bits.two(bit)
+        == 2 * (before * bits.two(7 - bit) + digit // bits.two(bit + 1))
+            + digit // bits.two(bit) % 2
+    ensure before * bits.two(7 - bit) + digit // bits.two(bit + 1) >= 0
+
+law raisedEnd(before: int, digit: int, bit: int):
+    require bit == 0 and 0 <= digit < 256
+    ensure before * bits.two(8 - bit) + digit // bits.two(bit) == 256 * before + digit
+
+law sumRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n + b % n) % n == (a + b) % n
+
+law bothRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n) * (b % n) % n == a * b % n
+
+law subRest(a: int, b: int, n: int):
+    require n > 0
+    ensure (a % n - b % n) % n == (a - b) % n

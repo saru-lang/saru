@@ -35,7 +35,8 @@ struct Float:
             assert lifted(self, low) == self.whole * bits.two(self.power - low)
             assert lifted(b, low) == b.whole * bits.two(b.power - low)
             assert low == (self.power if self.power < b.power else b.power)
-            left = self.whole * bits.two(self.power - (self.power if self.power < b.power else b.power))
+            left = self.whole
+                * bits.two(self.power - (self.power if self.power < b.power else b.power))
             right = b.whole * bits.two(b.power - (self.power if self.power < b.power else b.power))
             assert lifted(self, low) == left
             assert lifted(b, low) == right
@@ -61,7 +62,8 @@ struct Float:
             right = b.whole * bits.two(b.power - m)
             assert lifted(self, low) == left
             assert lifted(b, low) == right
-            assert sumOf(self.whole, self.power, b.whole, b.power, self.bits) == roundedTo(left + right, 1, m, self.bits)
+            assert sumOf(self.whole, self.power, b.whole, b.power, self.bits)
+                == roundedTo(left + right, 1, m, self.bits)
         self = sum
 
     impl sub(mut self, b: Float):
@@ -81,7 +83,8 @@ struct Float:
             right = b.whole * bits.two(b.power - m)
             assert lifted(self, low) == left
             assert lifted(b, low) == right
-            assert sumOf(self.whole, self.power, other, b.power, self.bits) == roundedTo(left - right, 1, m, self.bits)
+            assert sumOf(self.whole, self.power, other, b.power, self.bits)
+                == roundedTo(left - right, 1, m, self.bits)
         self = sum
 
     impl multiply(mut self, b: Float):
@@ -148,54 +151,6 @@ struct Float:
                         twoPositive(-e)
                 return Some(written(top, bottom, digits))
 
-impl parseFloat(s: Bytes, bits: int) -> Option[Float]:
-    match parseFraction(s):
-        case Some(a):
-            zero = Int.of(0)
-            return Some(settled(a.top, a.bottom, zero, bits))
-        case None:
-            return None
-
-# The power, if the numbers it stands for are not too large to hold.
-fn moderate(p: Int) -> Option[int]:
-    ensure result is Some or magnitude(p) >= 0x400000000
-    ensure result is None or result.value == p and -0x400000000 < result.value < 0x400000000
-    match p.value():
-        case None:
-            return None
-        case Some(v):
-            if -0x400000000 < v < 0x400000000:
-                return Some(v)
-            return None
-
-# x times 2 to the power of n, however large n is.
-fn raise2(mut x: Int, n: Int):
-    require 0 <= n
-    ensure x == old(x) * bits.two(n)
-    decreases n
-    match n.value():
-        case Some(v):
-            if v < 0x800000000:
-                proof:
-                    assert 0 <= v
-                x.shiftLeft(v)
-                proof:
-                    twoPositive(v)
-                return
-        case None:
-            proof:
-                assert n >= 0x8000000000000000
-    mut less = n.clone()
-    less.sub(Int.of(0x400000000))
-    x.shiftLeft(0x400000000)
-    proof:
-        twoPositive(0x400000000)
-        twoPositive(less)
-        bits.twoAdds(0x400000000, less)
-        assert bits.two(n) == bits.two(0x400000000) * bits.two(less)
-        assert old(x) * bits.two(0x400000000) * bits.two(less) == old(x) * (bits.two(0x400000000) * bits.two(less))
-    raise2(mut x, less)
-
 # The rounded number that is top / bottom * 2**power.
 fn settled(top: Int, bottom: Int, power: Int, width: int) -> Float:
     require 0 < bottom and 0 < width < mostBits
@@ -236,7 +191,8 @@ fn settled(top: Int, bottom: Int, power: Int, width: int) -> Float:
     proof:
         M = size
         assert M == magnitude(top)
-        assert n == (halfToEven(M << shift, bottom) if shift >= 0 else halfToEven(M, bottom << -shift))
+        assert n
+            == (halfToEven(M << shift, bottom) if shift >= 0 else halfToEven(M, bottom << -shift))
         roundedFits(M, bottom, width)
         nonzeroRounded(M, bottom, width)
     mut z = 0
@@ -281,7 +237,9 @@ fn settled(top: Int, bottom: Int, power: Int, width: int) -> Float:
         assert top != 0
         s2 = width - 1 - leading(magnitude(top), bottom)
         assert s2 == shift
-        h = halfToEven(magnitude(top) << s2, bottom) if s2 >= 0 else halfToEven(magnitude(top), bottom << -s2)
+        h = halfToEven(magnitude(top) << s2, bottom)
+            if s2 >= 0
+            else halfToEven(magnitude(top), bottom << -s2)
         assert h == n
         hs = -h if top < 0 else h
         assert hs == sn
@@ -309,106 +267,42 @@ fn atLeastAny(top: Int, bottom: Int, power: Int) -> bool:
         twoPositive(up)
     return not high.before(bottom)
 
-proof negatedTimes(a: int, b: int):
-    ensure (-a) * b == -(a * b)
-    pass
-
-proof nextZero(n: int, z: int):
-    require n > 0 and z >= 0 and n % bits.two(z) == 0 and not (n >> z & 1 == 1)
-    ensure n % bits.two(z + 1) == 0 and z + 1 <= n
-    twoPositive(z)
-    d = bits.two(z)
-    a = n // d
-    assert n >> z == a
-    assert bits.two(1) == 2 and bits.two(0) == 1
-    bits.bothLow(a, 1)
-    assert a % 2 == 0
-    h = a // 2
-    assert a == 2 * h
-    bits.twoAdds(z, 1)
-    assert bits.two(z + 1) == 2 * d
-    assert n == d * a
-    assert n == (2 * d) * h
-    bits.divided(n, 2 * d, h, 0)
-    assert h >= 1:
-        if h <= 0:
-            atLeast(0, h, d)
-    atLeast(h, 1, 2 * d)
-    twoAbove(z + 1)
-
-proof twoAbove(z: int):
-    require z >= 0
-    ensure bits.two(z) >= z + 1
-    decreases z
-    if z > 0:
-        twoAbove(z - 1)
-        bits.twoAdds(1, z - 1)
-        assert bits.two(1) == 2
-    else:
-        assert bits.two(0) == 1
-
-proof lastZero(n: int, z: int):
-    require n > 0 and z >= 0 and n % bits.two(z) == 0 and n >> z & 1 == 1
-    ensure (n >> z) * bits.two(z) == n and (n >> z) % 2 == 1
-    twoPositive(z)
-    d = bits.two(z)
-    a = n // d
-    assert n >> z == a
-    assert bits.two(1) == 2 and bits.two(0) == 1
-    bits.bothLow(a, 1)
-    assert n == d * a
-
-proof smallerOdd(q: int, z: int, width: int):
-    require q % 2 == 1 and q > 0 and z >= 0 and width > 0 and q * bits.two(z) <= bits.two(width)
-    ensure q < bits.two(width)
-    twoPositive(z)
-    twoPositive(width)
-    atLeast(bits.two(z), 1, q)
-    assert q <= bits.two(width)
-    bits.twoAdds(1, width - 1)
-    assert bits.two(1) == 2
-    assert bits.two(width) == 2 * bits.two(width - 1)
-    bits.divided(bits.two(width), 2, bits.two(width - 1), 0)
-    assert bits.two(width) % 2 == 0
-
-proof oddHere(q: int, p: int, width: int):
-    require q % 2 == 1 and 0 < width < mostBits and magnitude(q) < bits.two(width)
-    ensure oddOf(q, p, width) == Float(q, p, width)
-    twoPositive(width)
-
-proof oddShift(x: int, k: int, p: int, width: int):
-    require x != 0 and k >= 0 and 0 < width < mostBits and x % 2 == 1 and magnitude(x) < bits.two(width)
-    ensure oddOf(x * bits.two(k), p, width) == oddOf(x, p + k, width)
-    decreases k
-    twoPositive(width)
-    if k == 0:
-        assert bits.two(0) == 1
-    else:
-        bits.twoAdds(1, k - 1)
-        assert bits.two(1) == 2
-        h = x * bits.two(k - 1)
-        assert bits.two(k) == 2 * bits.two(k - 1)
-        assert x * bits.two(k) == 2 * h
-        twoPositive(k - 1)
-        timesNonzero(x, bits.two(k - 1))
-        assert (2 * h) % 2 == 0 and (2 * h) // 2 == h
-        assert oddOf(2 * h, p, width) == oddOf(h, p + 1, width)
-        oddShift(x, k - 1, p + 1, width)
-
-proof timesNonzero(a: int, b: int):
-    require a != 0 and b > 0
-    ensure a * b != 0
-    if a > 0:
-        atLeast(a, 1, b)
-    else:
-        atLeast(-a, 1, b)
-        negatedTimes(a, b)
+# x times 2 to the power of n, however large n is.
+fn raise2(mut x: Int, n: Int):
+    require 0 <= n
+    ensure x == old(x) * bits.two(n)
+    decreases n
+    match n.value():
+        case Some(v):
+            if v < 0x800000000:
+                proof:
+                    assert 0 <= v
+                x.shiftLeft(v)
+                proof:
+                    twoPositive(v)
+                return
+        case None:
+            proof:
+                assert n >= 0x8000000000000000
+    mut less = n.clone()
+    less.sub(Int.of(0x400000000))
+    x.shiftLeft(0x400000000)
+    proof:
+        twoPositive(0x400000000)
+        twoPositive(less)
+        bits.twoAdds(0x400000000, less)
+        assert bits.two(n) == bits.two(0x400000000) * bits.two(less)
+        assert old(x) * bits.two(0x400000000) * bits.two(less)
+            == old(x) * (bits.two(0x400000000) * bits.two(less))
+    raise2(mut x, less)
 
 # A rounded number has at most width bits, or is the power of 2 just above them.
 proof roundedFits(top: int, bottom: int, width: int):
     require top > 0 and bottom > 0 and 0 < width
-    ensure halfToEven(top << width - 1 - leading(top, bottom), bottom) <= bits.two(width) or width - 1 - leading(top, bottom) < 0
-    ensure halfToEven(top, bottom << -(width - 1 - leading(top, bottom))) <= bits.two(width) or width - 1 - leading(top, bottom) >= 0
+    ensure halfToEven(top << width - 1 - leading(top, bottom), bottom) <= bits.two(width)
+        or width - 1 - leading(top, bottom) < 0
+    ensure halfToEven(top, bottom << -(width - 1 - leading(top, bottom))) <= bits.two(width)
+        or width - 1 - leading(top, bottom) >= 0
     lead = leading(top, bottom)
     shift = width - 1 - lead
     leadingIs(top, bottom)
@@ -423,43 +317,6 @@ proof roundedFits(top: int, bottom: int, width: int):
         den = bottom * bits.two(-shift)
         wideBelow(top, bottom, lead, -shift, width)
         halfBelow(top, den, bits.two(width))
-
-proof nonzeroRounded(top: int, bottom: int, width: int):
-    require top > 0 and bottom > 0 and 0 < width
-    ensure halfToEven(top << width - 1 - leading(top, bottom), bottom) > 0 or width - 1 - leading(top, bottom) < 0
-    ensure halfToEven(top, bottom << -(width - 1 - leading(top, bottom))) > 0 or width - 1 - leading(top, bottom) >= 0
-    lead = leading(top, bottom)
-    shift = width - 1 - lead
-    leadingIs(top, bottom)
-    if shift >= 0:
-        twoPositive(shift)
-        scaledAbove(top, bottom, lead, shift, width)
-        halfAbove(top * bits.two(shift), bottom)
-    else:
-        twoPositive(-shift)
-        positiveProduct(bottom, bits.two(-shift))
-        wideAbove(top, bottom, lead, -shift, width)
-        halfAbove(top, bottom * bits.two(-shift))
-
-proof halfBelow(num: int, den: int, most: int):
-    require den > 0 and num < most * den
-    ensure halfToEven(num, den) <= most
-    q = num // den
-    r = num % den
-    assert num == den * q + r
-    if q >= most:
-        atLeast(q, most, den)
-        assert false
-
-proof halfAbove(num: int, den: int):
-    require den > 0 and num >= den
-    ensure halfToEven(num, den) > 0
-    q = num // den
-    r = num % den
-    assert num == den * q + r
-    if q <= 0:
-        atLeast(0, q, den)
-        assert false
 
 # leading is the largest power of 2 that is not above top / bottom.
 proof leadingIs(top: int, bottom: int):
@@ -545,6 +402,16 @@ proof scaledBelow(top: int, bottom: int, lead: int, shift: int, width: int):
         assert top * bits.two(-e) * bits.two(width) < bottom * bits.two(width)
         assert top * bits.two(shift) == top * bits.two(-e) * bits.two(width)
 
+proof halfBelow(num: int, den: int, most: int):
+    require den > 0 and num < most * den
+    ensure halfToEven(num, den) <= most
+    q = num // den
+    r = num % den
+    assert num == den * q + r
+    if q >= most:
+        atLeast(q, most, den)
+        assert false
+
 proof wideBelow(top: int, bottom: int, lead: int, down: int, width: int):
     require top > 0 and bottom > 0 and down > 0 and width > 0 and down == lead + 1 - width
     require not isAtLeast(top, bottom, lead + 1)
@@ -557,6 +424,25 @@ proof wideBelow(top: int, bottom: int, lead: int, down: int, width: int):
     bits.twoAdds(down, width)
     assert top < bottom * bits.two(e)
     assert bottom * bits.two(e) == bits.two(width) * (bottom * bits.two(down))
+
+proof nonzeroRounded(top: int, bottom: int, width: int):
+    require top > 0 and bottom > 0 and 0 < width
+    ensure halfToEven(top << width - 1 - leading(top, bottom), bottom) > 0
+        or width - 1 - leading(top, bottom) < 0
+    ensure halfToEven(top, bottom << -(width - 1 - leading(top, bottom))) > 0
+        or width - 1 - leading(top, bottom) >= 0
+    lead = leading(top, bottom)
+    shift = width - 1 - lead
+    leadingIs(top, bottom)
+    if shift >= 0:
+        twoPositive(shift)
+        scaledAbove(top, bottom, lead, shift, width)
+        halfAbove(top * bits.two(shift), bottom)
+    else:
+        twoPositive(-shift)
+        positiveProduct(bottom, bits.two(-shift))
+        wideAbove(top, bottom, lead, -shift, width)
+        halfAbove(top, bottom * bits.two(-shift))
 
 proof scaledAbove(top: int, bottom: int, lead: int, shift: int, width: int):
     require top > 0 and bottom > 0 and shift >= 0 and width > 0 and shift == width - 1 - lead
@@ -582,6 +468,16 @@ proof scaledAbove(top: int, bottom: int, lead: int, shift: int, width: int):
         atLeast(bits.two(width - 1), 1, top * bits.two(-lead))
         assert top * bits.two(shift) == top * bits.two(-lead) * bits.two(width - 1)
 
+proof halfAbove(num: int, den: int):
+    require den > 0 and num >= den
+    ensure halfToEven(num, den) > 0
+    q = num // den
+    r = num % den
+    assert num == den * q + r
+    if q <= 0:
+        atLeast(0, q, den)
+        assert false
+
 proof wideAbove(top: int, bottom: int, lead: int, down: int, width: int):
     require top > 0 and bottom > 0 and down > 0 and width > 0 and down == lead + 1 - width
     require isAtLeast(top, bottom, lead)
@@ -596,13 +492,39 @@ proof wideAbove(top: int, bottom: int, lead: int, down: int, width: int):
     atLeast(bits.two(width - 1), 1, bottom * bits.two(down))
     assert bottom * bits.two(lead) == bits.two(width - 1) * (bottom * bits.two(down))
 
-proof oddOpposite2(x: int):
-    ensure (-x) % 2 == x % 2
-    h = x // 2
-    r = x % 2
-    assert x == 2 * h + r and 0 <= r < 2
-    assert -x == 2 * (-h - r) + r
-    bits.divided(-x, 2, -h - r, r)
+proof nextZero(n: int, z: int):
+    require n > 0 and z >= 0 and n % bits.two(z) == 0 and not (n >> z & 1 == 1)
+    ensure n % bits.two(z + 1) == 0 and z + 1 <= n
+    twoPositive(z)
+    d = bits.two(z)
+    a = n // d
+    assert n >> z == a
+    assert bits.two(1) == 2 and bits.two(0) == 1
+    bits.bothLow(a, 1)
+    assert a % 2 == 0
+    h = a // 2
+    assert a == 2 * h
+    bits.twoAdds(z, 1)
+    assert bits.two(z + 1) == 2 * d
+    assert n == d * a
+    assert n == (2 * d) * h
+    bits.divided(n, 2 * d, h, 0)
+    assert h >= 1:
+        if h <= 0:
+            atLeast(0, h, d)
+    atLeast(h, 1, 2 * d)
+    twoAbove(z + 1)
+
+proof twoAbove(z: int):
+    require z >= 0
+    ensure bits.two(z) >= z + 1
+    decreases z
+    if z > 0:
+        twoAbove(z - 1)
+        bits.twoAdds(1, z - 1)
+        assert bits.two(1) == 2
+    else:
+        assert bits.two(0) == 1
 
 # A multiple of 2**k that is not above 2**width has k at most width.
 proof twoBelow(n: int, k: int, width: int):
@@ -623,15 +545,114 @@ proof twoBelow(n: int, k: int, width: int):
         twoGrows2(width + 1, k)
         assert false
 
-# The sum of x * 2**p and y * 2**q, rounded.
-fn sumOf(x: int, p: int, y: int, q: int, width: int) -> Float:
-    require 0 < width < mostBits
-    ensure result == roundedTo(x * bits.two(p - (p if p < q else q)) + y * bits.two(q - (p if p < q else q)), 1, p if p < q else q, width)
-    low = p if p < q else q
-    return roundedTo(x * bits.two(p - low) + y * bits.two(q - low), 1, low, width)
+proof lastZero(n: int, z: int):
+    require n > 0 and z >= 0 and n % bits.two(z) == 0 and n >> z & 1 == 1
+    ensure (n >> z) * bits.two(z) == n and (n >> z) % 2 == 1
+    twoPositive(z)
+    d = bits.two(z)
+    a = n // d
+    assert n >> z == a
+    assert bits.two(1) == 2 and bits.two(0) == 1
+    bits.bothLow(a, 1)
+    assert n == d * a
+
+proof smallerOdd(q: int, z: int, width: int):
+    require q % 2 == 1 and q > 0 and z >= 0 and width > 0 and q * bits.two(z) <= bits.two(width)
+    ensure q < bits.two(width)
+    twoPositive(z)
+    twoPositive(width)
+    atLeast(bits.two(z), 1, q)
+    assert q <= bits.two(width)
+    bits.twoAdds(1, width - 1)
+    assert bits.two(1) == 2
+    assert bits.two(width) == 2 * bits.two(width - 1)
+    bits.divided(bits.two(width), 2, bits.two(width - 1), 0)
+    assert bits.two(width) % 2 == 0
+
+proof oddShift(x: int, k: int, p: int, width: int):
+    require x != 0
+        and k >= 0
+        and 0 < width < mostBits
+        and x % 2 == 1
+        and magnitude(x) < bits.two(width)
+    ensure oddOf(x * bits.two(k), p, width) == oddOf(x, p + k, width)
+    decreases k
+    twoPositive(width)
+    if k == 0:
+        assert bits.two(0) == 1
+    else:
+        bits.twoAdds(1, k - 1)
+        assert bits.two(1) == 2
+        h = x * bits.two(k - 1)
+        assert bits.two(k) == 2 * bits.two(k - 1)
+        assert x * bits.two(k) == 2 * h
+        twoPositive(k - 1)
+        timesNonzero(x, bits.two(k - 1))
+        assert (2 * h) % 2 == 0 and (2 * h) // 2 == h
+        assert oddOf(2 * h, p, width) == oddOf(h, p + 1, width)
+        oddShift(x, k - 1, p + 1, width)
+
+proof timesNonzero(a: int, b: int):
+    require a != 0 and b > 0
+    ensure a * b != 0
+    if a > 0:
+        atLeast(a, 1, b)
+    else:
+        atLeast(-a, 1, b)
+        negatedTimes(a, b)
+
+proof oddHere(q: int, p: int, width: int):
+    require q % 2 == 1 and 0 < width < mostBits and magnitude(q) < bits.two(width)
+    ensure oddOf(q, p, width) == Float(q, p, width)
+    twoPositive(width)
 
 # Comparing x * 2**p with y * 2**q.
 fn lessThan(x: int, p: int, y: int, q: int) -> bool:
     ensure result == (x * bits.two(p - (p if p < q else q)) < y * bits.two(q - (p if p < q else q)))
     low = p if p < q else q
     return x * bits.two(p - low) < y * bits.two(q - low)
+
+proof oddOpposite2(x: int):
+    ensure (-x) % 2 == x % 2
+    h = x // 2
+    r = x % 2
+    assert x == 2 * h + r and 0 <= r < 2
+    assert -x == 2 * (-h - r) + r
+    bits.divided(-x, 2, -h - r, r)
+
+# The sum of x * 2**p and y * 2**q, rounded.
+fn sumOf(x: int, p: int, y: int, q: int, width: int) -> Float:
+    require 0 < width < mostBits
+    ensure result
+        == roundedTo(
+            x * bits.two(p - (p if p < q else q)) + y * bits.two(q - (p if p < q else q)),
+            1,
+            p if p < q else q,
+            width
+        )
+    low = p if p < q else q
+    return roundedTo(x * bits.two(p - low) + y * bits.two(q - low), 1, low, width)
+
+proof negatedTimes(a: int, b: int):
+    ensure (-a) * b == -(a * b)
+    pass
+
+# The power, if the numbers it stands for are not too large to hold.
+fn moderate(p: Int) -> Option[int]:
+    ensure result is Some or magnitude(p) >= 0x400000000
+    ensure result is None or result.value == p and -0x400000000 < result.value < 0x400000000
+    match p.value():
+        case None:
+            return None
+        case Some(v):
+            if -0x400000000 < v < 0x400000000:
+                return Some(v)
+            return None
+
+impl parseFloat(s: Bytes, bits: int) -> Option[Float]:
+    match parseFraction(s):
+        case Some(a):
+            zero = Int.of(0)
+            return Some(settled(a.top, a.bottom, zero, bits))
+        case None:
+            return None

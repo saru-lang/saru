@@ -8,6 +8,10 @@ use std.math.bits
 type Divisor(d: u64, shift: int, top: u64, more: u64):
     invariant 0 < self.d and 0 <= self.shift < 64
 
+type Digit(quotient: u64, rest: u64)
+
+type Rests(a: u64, b: u64, c: u64, d: u64)
+
 fn divisor(d: u64) -> Divisor:
     require 0 < d
     ensure result.d == d
@@ -17,31 +21,6 @@ fn divisor(d: u64) -> Divisor:
     rest = 0xffffffffffffffff - top
     more: u64 = bits.div64(rest, 0xffffffffffffffff, top).quotient if rest < top else 0
     return Divisor(d, shift, top, more)
-
-type Digit(quotient: u64, rest: u64)
-
-# The next digit, where rest is what the ones above left.
-fn digitOf(rest: u64, x: u64, by: Divisor) -> Digit:
-    require rest < by.d
-    ensure result.quotient * by.d + result.rest == rest * word + x and result.rest < by.d
-    s = by.shift
-    u1 = (rest << s) % word | (x >> 1) >> (63 - s)
-    u0 = (x << s) % word
-    p = (u1 * by.more) % word
-    sum = (p + u0) % word
-    carry: u64 = 1 if sum < p else 0
-    q1 = ((u1 * by.more >> 64) + u1 + carry + 1) % word
-    r1 = (u0 - q1 * by.top) % word
-    high = r1 > sum
-    q2 = (q1 - 1) % word if high else q1
-    r2 = (r1 + by.top) % word if high else r1
-    q = (q2 + 1) % word if r2 >= by.top else q2
-    r = (r2 - by.top if r2 >= by.top else r2) >> s
-    back = mulStep(q, by.d, r, 0)
-    if r < by.d and back.lo == x and back.hi == rest:
-        return Digit(q, r)
-    slow = bits.div64(rest, x, by.d)
-    return Digit(slow.quotient, slow.rest)
 
 # Divides by one limb, from the top, and gives the rest.
 fn divSmall(mut xs: List[u64], by: Divisor) -> r: u64:
@@ -65,7 +44,7 @@ fn divSmall(mut xs: List[u64], by: Divisor) -> r: u64:
         decreases i
         i -= 1
         x = xs[i]
-        s = digitOf(rest, x, by)
+        s = digitOf(rest, x, by.d, by.shift, by.top, by.more)
         q = s.quotient
         t = s.rest
         proof:
@@ -85,6 +64,28 @@ fn divSmall(mut xs: List[u64], by: Divisor) -> r: u64:
     trim(mut xs)
     return rest
 
+# The next digit, where rest is what the ones above left.
+fn digitOf(rest: u64, x: u64, d: u64, s: int, top: u64, more: u64) -> Digit:
+    require 0 < d and 0 <= s and s < 64 and rest < d
+    ensure result.quotient * d + result.rest == rest * word + x and result.rest < d
+    u1 = (rest << s) % word | (x >> 1) >> (63 - s)
+    u0 = (x << s) % word
+    p = (u1 * more) % word
+    sum = (p + u0) % word
+    carry: u64 = 1 if sum < p else 0
+    q1 = ((u1 * more >> 64) + u1 + carry + 1) % word
+    r1 = (u0 - q1 * top) % word
+    high = r1 > sum
+    q2 = (q1 - 1) % word if high else q1
+    r2 = (r1 + top) % word if high else r1
+    q = (q2 + 1) % word if r2 >= top else q2
+    r = (r2 - top if r2 >= top else r2) >> s
+    back = mulStep(q, d, r, 0)
+    if r < d and back.lo == x and back.hi == rest:
+        return Digit(q, r)
+    slow = bits.div64(rest, x, d)
+    return Digit(slow.quotient, slow.rest)
+
 proof smallStep(
     p: int, next: int, x: int, q: int, d: int, owed: int, rest: int, was: int, now: int
 ):
@@ -93,12 +94,6 @@ proof smallStep(
     assert now * d == was * d + (q - x) * p * d
     assert (q - x) * p * d == (q * d) * p - x * d * p
     same(q * d, owed * word + x - rest, p)
-
-type Rests(a: u64, b: u64, c: u64, d: u64)
-
-# What four divisions in a row leave together.
-fn together(a: int, b: int, c: int, d: int, by: int) -> int:
-    return a + by * (b + by * (c + by * d))
 
 # Divides four times in one pass, as each division needs only the limb that the
 # one before it has just made. The first rest is a.
@@ -126,18 +121,30 @@ fn divFour(mut xs: List[u64], by: Divisor) -> r: Rests:
         decreases i
         i -= 1
         x = xs[i]
-        one = digitOf(a, x, by)
-        two = digitOf(b, one.quotient, by)
-        three = digitOf(c, two.quotient, by)
-        four = digitOf(d, three.quotient, by)
+        one = digitOf(a, x, by.d, by.shift, by.top, by.more)
+        two = digitOf(b, one.quotient, by.d, by.shift, by.top, by.more)
+        three = digitOf(c, two.quotient, by.d, by.shift, by.top, by.more)
+        four = digitOf(d, three.quotient, by.d, by.shift, by.top, by.more)
         proof:
             before = xs
             owed = together(a, b, c, d, D)
             now = together(one.rest, two.rest, three.rest, four.rest, D)
             q = four.quotient
             fourStep(
-                a, b, c, d, x, one.quotient, two.quotient, three.quotient, q, one.rest, two.rest,
-                three.rest, four.rest, D
+                a,
+                b,
+                c,
+                d,
+                x,
+                one.quotient,
+                two.quotient,
+                three.quotient,
+                q,
+                one.rest,
+                two.rest,
+                three.rest,
+                four.rest,
+                D
             )
             assert q * E + now == owed * word + x
         xs[i] = four.quotient
@@ -158,6 +165,10 @@ fn divFour(mut xs: List[u64], by: Divisor) -> r: Rests:
             )
     trim(mut xs)
     return Rests(a, b, c, d)
+
+# What four divisions in a row leave together.
+fn together(a: int, b: int, c: int, d: int, by: int) -> int:
+    return a + by * (b + by * (c + by * d))
 
 proof fourStep(
     a: int,
