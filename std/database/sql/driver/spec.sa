@@ -22,36 +22,53 @@ type Problem = Busy  # all connections are in use for too long
 fn possible(p: Problem) -> bool:
     return not (p is Lost) or errors.possible(p.why)
 
+# A call of a connection, with what it was given and what came of it.
+type Step = Queried(command: Bytes, args: List[Value], names: Result[List[Bytes], Problem])
+    | Stepped(row: List[Value], there: Result[bool, Problem])
+    | Executed(command: Bytes, args: List[Value], done: Result[Done, Problem])
+    | Began(level: Level, readOnly: bool, went: Result[Nothing, Problem])
+    | Committed(went: Result[Nothing, Problem])
+    | RolledBack(went: Result[Nothing, Problem])
+
 # A connection to a database, which does one thing after the other. A driver may
 # keep what it learnt of a command, so that the same text is faster next time.
+# steps has all calls so far but those of reset, in order.
 interface Conn:
+    proof steps(self) -> List[Step]
+
     # ms is how long each answer may take, that of the connecting included.
     fn connect(address: Bytes, ms: int) -> Result[Self, Problem]:
         require 0 < ms
-        ensure result is Ok or possible(result.why)
+        ensure result.value.steps() == [] if result is Ok else possible(result.why)
 
     # Asks for rows. The result is the names of their columns, and next gives
     # the rows. What is left of an earlier answer is given up.
     fn query(mut self, command: Bytes, args: List[Value]) -> Result[List[Bytes], Problem]:
         ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [Queried(command, args, result)]
 
     # Puts the next row in row. The result is false when there is none.
     fn next(mut self, mut row: List[Value]) -> Result[bool, Problem]:
         ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [Stepped(row, result)]
 
     fn exec(mut self, command: Bytes, args: List[Value]) -> Result[Done, Problem]:
         ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [Executed(command, args, result)]
 
     fn begin(mut self, level: Level, readOnly: bool) -> Result[Nothing, Problem]:
         ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [Began(level, readOnly, result)]
 
     fn commit(mut self) -> Result[Nothing, Problem]:
         ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [Committed(result)]
 
     fn rollback(mut self) -> Result[Nothing, Problem]:
         ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [RolledBack(result)]
 
     # Gives up what is left of an answer. The result says whether the connection
     # can serve somebody else.
     fn reset(mut self) -> bool:
-        ensure true
+        ensure self.steps() == old(self).steps()

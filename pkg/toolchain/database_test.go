@@ -16,33 +16,49 @@ use std.errors
 use std.strconv
 use std.time
 
-type Fake(count: int, open: bool, left: int)
+type Fake(count: int, open: bool, left: int, proof said: List[driver.Step]):
+    fn steps(self) -> List[driver.Step]:
+        return self.said
 
 struct Fake implements driver.Conn:
     count: int
     open: bool
     left: int
+    proof said: List[driver.Step]
 
     fn connect(address: Bytes, ms: int) -> Result[Fake, driver.Problem]:
         if address != "here":
             return Err(driver.Lost(errors.UnknownHost))
-        return Ok(Fake(0, false, 0))
+        return Ok(Fake(0, false, 0, []))
 
     fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
         self.left = len(args)
         mut names: List[Bytes] = []
         names.push(command.own())
+        proof:
+            self.said = self.said + [driver.Queried(command, args, Ok(names))]
         return Ok(names)
 
     fn next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
         row.clear()
         if self.left <= 0:
+            proof:
+                self.said = self.said + [driver.Stepped(row, Ok(false))]
             return Ok(false)
         row.push(driver.Integer(self.left))
         self.left -= 1
+        proof:
+            self.said = self.said + [driver.Stepped(row, Ok(true))]
         return Ok(true)
 
     fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+        done = self.ran(command)
+        proof:
+            self.said = self.said + [driver.Executed(command, args, done)]
+        return done
+
+    fn ran(mut self, command: Bytes) -> Result[driver.Done, driver.Problem]:
+        ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
         if command == "break":
             return Err(driver.Lost(errors.Closed))
         if command == "wrong":
@@ -55,14 +71,20 @@ struct Fake implements driver.Conn:
 
     fn begin(mut self, level: driver.Level, readOnly: bool) -> Result[Nothing, driver.Problem]:
         self.open = true
+        proof:
+            self.said = self.said + [driver.Began(level, readOnly, Ok)]
         return Ok
 
     fn commit(mut self) -> Result[Nothing, driver.Problem]:
         self.open = false
+        proof:
+            self.said = self.said + [driver.Committed(Ok)]
         return Ok
 
     fn rollback(mut self) -> Result[Nothing, driver.Problem]:
         self.open = false
+        proof:
+            self.said = self.said + [driver.RolledBack(Ok)]
         return Ok
 
     fn reset(mut self) -> bool:

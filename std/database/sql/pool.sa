@@ -44,7 +44,7 @@ struct Pool[C: driver.Conn]:
     # old.
     fn fitted(self, take place: Place[C]) -> Result[Session[C], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
-        ensure result is Err or not result.value.open
+        ensure result is Err or not result.value.open and result.value.steps == []
         match take place:
             case Free(conn, made, since):
                 now = time.now()
@@ -56,7 +56,7 @@ struct Pool[C: driver.Conn]:
 
     fn connected(self) -> Result[Session[C], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
-        ensure result is Err or not result.value.open
+        ensure result is Err or not result.value.open and result.value.steps == []
         match take C.connect(self.address, self.limits.wait):
             case Ok(conn):
                 return Ok(Session.of(conn, time.now(), self.back.twin()))
@@ -92,40 +92,62 @@ struct Pool[C: driver.Conn]:
         return Ok(out)
 
 # The connection is in a list so that the end can take it out. good says that it
-# still works.
+# still works. before has the steps of earlier sessions.
 struct Session[C: driver.Conn]:
     conn: List[C]
     made: int
     open: bool
     good: bool
     back: Sender[Place[C]]
+    proof before: List[driver.Step]
+    proof steps: List[driver.Step]
 
-    self = Session[C](self.open)
-    invariant len(self.conn) == 1
+    self = Session[C](self.open, self.steps)
+    invariant len(self.conn) == 1 and self.conn[0].steps() == self.before + self.steps
 
     impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
         r = self.conn[0].query(command, args)
+        proof:
+            step = driver.Queried(command, args, r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
         self.good = self.good and not lost(r)
         return r
 
     impl next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
         r = self.conn[0].next(mut row)
+        proof:
+            step = driver.Stepped(row, r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
         self.good = self.good and not lost(r)
         return r
 
     impl exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         r = self.conn[0].exec(command, args)
+        proof:
+            step = driver.Executed(command, args, r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
         self.good = self.good and not lost(r)
         return r
 
     impl begin(mut self, level: driver.Level, readOnly: bool) -> Result[Nothing, driver.Problem]:
         r = self.conn[0].begin(level, readOnly)
+        proof:
+            step = driver.Began(level, readOnly, r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
         self.good = self.good and not lost(r)
         self.open = r is Ok
         return r
 
     impl commit(mut self) -> Result[Nothing, driver.Problem]:
         r = self.conn[0].commit()
+        proof:
+            step = driver.Committed(r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
         # Nobody knows what goes on in a connection whose transaction did not end.
         self.good = self.good and r is Ok
         self.open = false
@@ -133,13 +155,20 @@ struct Session[C: driver.Conn]:
 
     impl rollback(mut self) -> Result[Nothing, driver.Problem]:
         r = self.conn[0].rollback()
+        proof:
+            step = driver.RolledBack(r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
         self.good = self.good and r is Ok
         self.open = false
         return r
 
     fn of(take conn: C, made: int, take back: Sender[Place[C]]) -> Session[C]:
-        ensure not result.open
-        return Session([conn], made, false, true, back)
+        ensure not result.open and result.steps == []
+        proof:
+            before = conn.steps()
+            assert before + [] == before
+        return Session([conn], made, false, true, back, before, [])
 
     fn drop(mut self):
         mut conn = self.conn.pop()
