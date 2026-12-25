@@ -1,0 +1,145 @@
+# The side of a server in HTTP/2, after RFC 9113, as a machine that takes what comes
+# and says what to send. It knows nothing of connections, tasks or encryption.
+
+use std.encoding.binary
+use std.internal.hpack
+use std.net.textproto
+
+# Frames
+
+# What is sent goes in frames: 3 bytes with the length of the body, one each for the
+# kind and the flags, 4 for the number of the stream, and the body. A stream is a
+# request and its answer, and the number 0 stands for the connection.
+type Frame(kind: int, flags: int, stream: int, body: Bytes)
+
+fn frame(f: Frame) -> Bytes:
+    require len(f.body) < 0x1000000 and 0 <= f.kind < 256 and 0 <= f.flags < 256 and 0 <= f.stream < 0x80000000
+    return binary.asBig(len(f.body), 3) + [f.kind, f.flags] + binary.asBig(f.stream, 4) + f.body
+
+type Cut = Whole(frame: Frame, next: int) | Part | TooLarge
+
+# The frame that begins at a place. most is how long its body may be.
+fn frameAt(s: Bytes, at: int, most: int) -> c: Cut:
+    require 0 <= at <= len(s)
+    ensure not c is Whole or at + 9 <= c.next <= len(s)
+    if at + 9 > len(s):
+        return Part
+    size = binary.big(s, at, 3)
+    if size > most or size < 0:
+        return TooLarge
+    if at + 9 + size > len(s):
+        return Part
+    return Whole(Frame(s[at + 3], s[at + 4], binary.big(s, at + 5, 4) % 0x80000000, s[at + 9:at + 9 + size]), at + 9 + size)
+
+law frameComesBack(before: Bytes, f: Frame, after: Bytes, most: int):
+    require len(f.body) < 0x1000000 and len(f.body) <= most
+    require 0 <= f.kind < 256 and 0 <= f.flags < 256 and 0 <= f.stream < 0x80000000
+    ensure frameAt(before + frame(f) + after, len(before), most) == Whole(f, len(before) + len(frame(f)))
+
+# The frames of s from a place on, if it ends where a frame does.
+fn framesFrom(s: Bytes, at: int, most: int) -> Option[List[Frame]]:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    if at >= len(s):
+        return Some([])
+    match frameAt(s, at, most):
+        case Whole(f, next):
+            return Some([f] + try framesFrom(s, next, most))
+        case _:
+            return None
+
+# How many bytes of bodies are in them, which is what the other side has to have
+# room for.
+fn dataIn(fs: List[Frame]) -> int:
+    return sum(len(f.body) for f in fs if f.kind == 0)
+
+# Whether s is whole frames that the other side has room for. now is what is left of
+# the room after them.
+fn fits(s: Bytes, largest: int, room: int, now: int) -> bool:
+    fs = framesFrom(s, 0, largest)
+    return fs is Some and dataIn(fs.value) == room - now and 0 <= now
+
+# The connection
+
+const greeting = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"  # what a client says first
+
+# What the server allows: requests at a time, bytes of the headers of a request, and
+# bytes of its body.
+type Limits(streams: int, head: int, body: int):
+    invariant 0 < self.streams < 0x10000 and 0 < self.head < hpack.largest and 0 <= self.body < 0x40000000
+
+# What has happened. A request is told when it is whole. Its headers have small names,
+# and are those that every request must have, in this order and once each: ":method",
+# ":scheme", ":authority", which may be empty, and ":path"; and then the others.
+type Event = Asked(stream: int, headers: List[textproto.Header], body: Bytes)
+    | GivenUp(stream: int)  # nobody waits for this answer any more; it counts as one at a time until it is there
+
+fn isRequest(hs: List[textproto.Header]) -> bool:
+    return len(hs) >= 4 and hs[0].name == ":method" and hs[1].name == ":scheme" and hs[2].name == ":authority" and hs[3].name == ":path"
+        and hs[0].value != "" and hs[3].value != ""
+        and all(textproto.isText(h.value) for h in hs) and all(textproto.isName(h.name) for h in hs[4:])
+
+# Whether answer and giveUp take the stream of an event, where asked is the number of
+# the last request.
+fn isAnswerable(e: Event, asked: int) -> bool:
+    match e:
+        case Asked(stream, headers, body):
+            return 0 < stream <= asked
+        case GivenUp(stream):
+            return 0 < stream <= asked
+
+# sent is all that the machine gave to be sent, and asked the number of the last
+# request that it told of. room is how much the other side takes for all streams
+# together, of the bytes of bodies, and largest how long a frame may be.
+type Machine(limits: Limits, sent: Bytes, room: int, largest: int, asked: int):
+    invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000 and 0 <= self.asked
+
+    # out gets what the server says first.
+    fn new(limits: Limits, mut out: Bytes) -> Machine:
+        ensure out == old(out) + result.sent
+        ensure result.limits == limits and result.room == 65535 and result.asked == 0
+
+    # Takes what came, adds what has happened to events, and what has to be sent to
+    # out. That may be parts of answers that had to wait for room.
+    fn receive(mut self, s: Bytes, mut events: List[Event], mut out: Bytes):
+        ensure events[:len(old(events))] == old(events)
+        ensure all(not e is Asked or isRequest(e.headers) and len(e.body) <= self.limits.body for e in events[len(old(events)):])
+        ensure all(isAnswerable(e, self.asked) for e in events[len(old(events)):])
+        ensure self.limits == old(self).limits and old(self).asked <= self.asked
+        ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
+
+    # Whether the connection is over, because the other side has said so and has all
+    # its answers, or because it broke the rules.
+    fn isOver(self) -> bool:
+        ensure true
+
+    # Answers a request. ends tells whether the body is whole, or more of it follows
+    # with add. For a stream that is gone it does nothing.
+    fn answer(mut self, stream: int, status: int, headers: List[textproto.Header], body: Bytes, ends: bool, mut out: Bytes):
+        require 0 < stream <= self.asked and 100 <= status < 1000
+        require all(textproto.isName(h.name) and textproto.isText(h.value) and len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in headers)
+        ensure self.limits == old(self).limits and self.asked == old(self).asked and self.largest == old(self).largest
+        ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
+        ensure fits(out[len(old(out)):], self.largest, old(self).room, self.room)
+
+    fn add(mut self, stream: int, body: Bytes, ends: bool, mut out: Bytes):
+        require 0 < stream <= self.asked
+        ensure self.limits == old(self).limits and self.asked == old(self).asked and self.largest == old(self).largest
+        ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
+        ensure fits(out[len(old(out)):], self.largest, old(self).room, self.room)
+
+    # How many bytes of an answer wait for room, so that whoever makes a long one can
+    # wait as well.
+    fn waiting(self, stream: int) -> int:
+        ensure 0 <= result
+
+    # Ends a request whose answer cannot be finished, or that was GivenUp.
+    fn giveUp(mut self, stream: int, mut out: Bytes):
+        require 0 < stream <= self.asked
+        ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
+
+    # Takes no more requests, and is over when those that it has are answered.
+    fn leave(mut self, mut out: Bytes):
+        ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]

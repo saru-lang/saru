@@ -1,0 +1,231 @@
+# What a request must be, after RFC 9113 section 8, and how the headers of an answer
+# are written.
+
+use std.net.textproto
+
+type Request(headers: List[textproto.Header], length: int)
+
+# The request that headers make, if they make one.
+fn requestOf(hs: List[textproto.Header]) -> r: Option[Request]:
+    ensure r is None or isRequest(r.value.headers)
+    mut method: Bytes = ""
+    mut scheme: Bytes = ""
+    mut authority: Bytes = ""
+    mut path: Bytes = ""
+    mut host: Bytes = ""
+    mut cookie: Bytes = ""
+    mut hasMethod = false
+    mut hasScheme = false
+    mut hasAuthority = false
+    mut hasPath = false
+    mut hasCookie = false
+    mut length = -1
+    mut rest: List[textproto.Header] = []
+    mut regular = false
+    for i in range(len(hs)):
+        invariant textproto.isText(method) and textproto.isText(scheme)
+        invariant textproto.isText(authority) and textproto.isText(path)
+        invariant textproto.isText(host) and textproto.isText(cookie)
+        invariant all(textproto.isText(h.value) and textproto.isName(h.name) for h in rest)
+        if not textproto.isText(hs[i].value):
+            return None
+        if len(hs[i].name) > 0 and hs[i].name[0] == ':':
+            if regular:
+                return None
+            if hs[i].name == ":method" and not hasMethod:
+                method = hs[i].value.clone()
+                hasMethod = true
+            elif hs[i].name == ":scheme" and not hasScheme:
+                scheme = hs[i].value.clone()
+                hasScheme = true
+            elif hs[i].name == ":authority" and not hasAuthority:
+                authority = hs[i].value.clone()
+                hasAuthority = true
+            elif hs[i].name == ":path" and not hasPath:
+                path = hs[i].value.clone()
+                hasPath = true
+            else:
+                return None
+        else:
+            regular = true
+            if not textproto.isName(hs[i].name)
+                    or not isLower(hs[i].name)
+                    or isAboutConnection(hs[i].name):
+                return None
+            if hs[i].name == "te" and hs[i].value != "trailers":
+                return None
+            if hs[i].name == "cookie":
+                if hasCookie:
+                    proof:
+                        before = cookie
+                    cookie.append("; ")
+                    cookie.append(hs[i].value)
+                    proof:
+                        textJoins(before, "; ")
+                        textJoins(before + "; ", hs[i].value)
+                else:
+                    cookie = hs[i].value.clone()
+                    hasCookie = true
+            else:
+                if hs[i].name == "content-length":
+                    n = lengthOf(hs[i].value)
+                    if n < 0 or length >= 0 and length != n:
+                        return None
+                    length = n
+                if hs[i].name == "host":
+                    host = hs[i].value.clone()
+                rest.push(hs[i].clone())
+    if not hasMethod
+            or not hasScheme
+            or not hasPath
+            or method == ""
+            or path == ""
+            or method == "CONNECT":
+        return None
+    if not hasAuthority:
+        authority = host.clone()
+    if hasCookie:
+        proof:
+            assert textproto.isName("cookie")
+        proof:
+            without = rest
+        rest.push(textproto.Header("cookie", cookie.clone()))
+        proof:
+            assert rest == without + [textproto.Header("cookie", cookie)]
+            assert all(
+                textproto.isText(rest[k].value) and textproto.isName(rest[k].name)
+                for k in range(len(rest))
+            ):
+                if k < len(without):
+                    assert rest[k] == without[k]
+                else:
+                    assert rest[k] == textproto.Header("cookie", cookie)
+    mut whole: List[textproto.Header] = [
+        textproto.Header(":method", method.clone()),
+        textproto.Header(":scheme", scheme.clone()),
+        textproto.Header(":authority", authority.clone()),
+        textproto.Header(":path", path.clone())
+    ]
+    proof:
+        front = whole
+    whole.append(rest)
+    proof:
+        assert whole == front + rest
+        makesRequest(front, rest)
+    return Some(Request(whole, length))
+
+fn isLower(s: Bytes) -> bool:
+    for i in range(len(s)):
+        if 'A' <= s[i] <= 'Z':
+            return false
+    return true
+
+# Headers that are about a connection, which HTTP/2 does not have.
+fn isAboutConnection(name: Bytes) -> bool:
+    return name == "connection"
+        or name == "keep-alive"
+        or name == "proxy-connection"
+        or name == "transfer-encoding"
+        or name == "upgrade"
+
+proof textJoins(a: Bytes, b: Bytes):
+    require textproto.isText(a) and textproto.isText(b)
+    ensure textproto.isText(a + b)
+    assert all(
+        (a + b)[k] >= ' ' and (a + b)[k] != 127 or (a + b)[k] == '\t' for k in range(len(a + b))
+    ):
+        if k < len(a):
+            assert (a + b)[k] == a[k]
+        else:
+            assert (a + b)[k] == b[k - len(a)]
+
+# -1 if s is no length.
+fn lengthOf(s: Bytes) -> n: int:
+    ensure -1 <= n < 10000000000
+    if len(s) == 0 or len(s) > 10:
+        return -1
+    mut v = 0
+    mut limit = 1
+    for i in range(len(s)):
+        invariant 0 <= v < limit and 1 <= limit <= 10000000000
+        invariant limit == tenTo(i)
+        if s[i] < '0' or s[i] > '9':
+            return -1
+        proof:
+            tenGrows(i + 1, 10)
+            assert tenTo(i + 1) == 10 * tenTo(i)
+        v = v * 10 + (s[i] - '0')
+        limit = limit * 10
+    proof:
+        tenGrows(len(s), 10)
+        assert tenTo(10) == 10000000000
+    return v
+
+fn tenTo(n: int) -> r: int:
+    decreases n
+    ensure r >= 1
+    return 1 if n <= 0 else 10 * tenTo(n - 1)
+
+proof tenGrows(a: int, b: int):
+    decreases b - a
+    require a <= b
+    ensure tenTo(a) <= tenTo(b)
+    if a < b:
+        tenGrows(a, b - 1)
+
+proof makesRequest(front: List[textproto.Header], rest: List[textproto.Header]):
+    require len(front) == 4 and front[0].name == ":method" and front[1].name == ":scheme"
+    require front[2].name == ":authority" and front[3].name == ":path"
+    require front[0].value != "" and front[3].value != ""
+    require textproto.isText(front[0].value) and textproto.isText(front[1].value)
+    require textproto.isText(front[2].value) and textproto.isText(front[3].value)
+    require all(textproto.isText(h.value) and textproto.isName(h.name) for h in rest)
+    ensure isRequest(front + rest)
+    whole = front + rest
+    assert whole[4:] == rest
+    assert whole[0] == front[0] and whole[1] == front[1]
+    assert whole[2] == front[2] and whole[3] == front[3]
+    assert all(textproto.isText(whole[k].value) for k in range(len(whole))):
+        if k >= 4:
+            assert whole[k] == rest[k - 4]
+        elif k == 0:
+            assert whole[k] == front[0]
+        elif k == 1:
+            assert whole[k] == front[1]
+        elif k == 2:
+            assert whole[k] == front[2]
+        else:
+            assert k == 3
+            assert textproto.isText(whole[3].value)
+    assert all(textproto.isText(h.value) for h in whole)
+    assert len(whole) >= 4
+    assert whole[0].name == ":method" and whole[1].name == ":scheme"
+    assert whole[2].name == ":authority" and whole[3].name == ":path"
+    assert whole[0].value != "" and whole[3].value != ""
+    assert all(textproto.isName(h.name) for h in whole[4:])
+    assert isRequest(whole)
+
+# The headers of an answer as they are written: the status first.
+fn answerHeaders(status: int, hs: List[textproto.Header]) -> r: List[textproto.Header]:
+    require 100 <= status < 1000
+    require all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs)
+    ensure all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in r)
+    mut digits: Bytes = ""
+    digits.push('0' + status // 100)
+    digits.push('0' + status // 10 % 10)
+    digits.push('0' + status % 10)
+    mut r: List[textproto.Header] = [textproto.Header(":status", digits)]
+    for i in range(len(hs)):
+        invariant all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in r)
+        name = lowered(hs[i].name)
+        if not isAboutConnection(name):
+            r.push(textproto.Header(name, hs[i].value.clone()))
+    return r
+
+fn lowered(s: Bytes) -> r: Bytes:
+    ensure len(r) == len(s)
+    mut r: Bytes = ""
+    for i in range(len(s)):
+        invariant len(r) == i
+        r.push(s[i] + 32 if 'A' <= s[i] <= 'Z' else s[i])
+    return r

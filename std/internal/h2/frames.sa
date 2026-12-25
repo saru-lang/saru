@@ -1,0 +1,247 @@
+use std.encoding.binary
+use std.math.bits
+
+impl frame(f: Frame) -> Bytes:
+    mut out: Bytes = ""
+    put(mut out, f.kind, f.flags, f.stream, f.body)
+    proof:
+        assert out == frame(f)
+    return out
+
+# Adds a frame to w.
+fn put(mut w: Bytes, kind: int, flags: int, stream: int, body: Bytes):
+    require len(body) < 0x1000000 and 0 <= kind < 256 and 0 <= flags < 256
+    require 0 <= stream < 0x80000000
+    ensure w == old(w) + frame(Frame(kind, flags, stream, body))
+    size = len(body)
+    w.push(size // 0x10000)
+    w.push(size // 0x100 % 256)
+    w.push(size % 256)
+    w.push(kind)
+    w.push(flags)
+    put4(mut w, stream)
+    w.append(body)
+    proof:
+        a = size // 0x10000
+        b = size // 0x100
+        assert b // 256 == a
+        assert binary.asBig(a, 1) == [a]
+        assert binary.asBig(b, 2) == [a, b % 256]
+        assert binary.asBig(size, 3) == [a, b % 256, size % 256]
+        assert frame(Frame(kind, flags, stream, body))
+            == binary.asBig(size, 3) + [kind, flags] + binary.asBig(stream, 4) + body
+
+# The 4 bytes of a number.
+fn put4(mut w: Bytes, x: int):
+    require 0 <= x < 0x100000000
+    ensure w == old(w) + binary.asBig(x, 4)
+    w.push(x // 0x1000000)
+    w.push(x // 0x10000 % 256)
+    w.push(x // 0x100 % 256)
+    w.push(x % 256)
+    proof:
+        a = x // 0x1000000
+        b = x // 0x10000
+        c = x // 0x100
+        assert binary.asBig(a, 1) == [a]
+        assert b // 256 == a and c // 256 == b
+        assert binary.asBig(b, 2) == [a, b % 256]
+        assert binary.asBig(c, 3) == [a, b % 256, c % 256]
+        assert binary.asBig(x, 4) == [a, b % 256, c % 256, x % 256]
+
+impl frameAt(s: Bytes, at: int, most: int) -> Cut:
+    if at > len(s) - 9:
+        return Part
+    size = s[at] * 65536 + s[at + 1] * 256 + s[at + 2]
+    proof:
+        assert binary.big(s, at, 1) == s[at]
+        assert binary.big(s, at, 2) == s[at] * 256 + s[at + 1]
+        assert binary.big(s, at, 3) == size
+    if size > most:
+        return TooLarge
+    if size > len(s) - at - 9:
+        return Part
+    stream = number4(s, at + 5) % 0x80000000
+    return Whole(Frame(s[at + 3], s[at + 4], stream, s[at + 9:at + 9 + size].own()), at + 9 + size)
+
+proof frameComesBack(before: Bytes, f: Frame, after: Bytes, most: int):
+    at = len(before)
+    n = len(f.body)
+    size = binary.asBig(n, 3)
+    number = binary.asBig(f.stream, 4)
+    s = before + frame(f) + after
+    assert frame(f) == size + [f.kind, f.flags] + number + f.body
+    assert len(frame(f)) == 9 + n
+    assert all(s[at + i] == frame(f)[i] for i in range(len(frame(f))))
+    assert all(s[at + i] == size[i] for i in range(3))
+    assert s[at + 3] == f.kind and s[at + 4] == f.flags
+    assert all(s[at + 5 + i] == number[i] for i in range(4))
+    assert s[at + 9:at + 9 + n] == f.body
+    assert bits.two(24) == 0x1000000 and bits.two(32) == 0x100000000
+    binary.bigSame(s, at, size, 0, 3)
+    binary.comesBack(n, 3)
+    binary.bigSame(s, at + 5, number, 0, 4)
+    binary.comesBack(f.stream, 4)
+    assert binary.big(s, at, 3) == n
+    assert binary.big(s, at + 5, 4) == f.stream
+    wholeAt(s, at, f, most)
+
+proof wholeAt(s: Bytes, at: int, f: Frame, most: int):
+    require 0 <= at and at + 9 + len(f.body) <= len(s) and len(f.body) <= most
+    require 0 <= f.stream < 0x80000000
+    require binary.big(s, at, 3) == len(f.body) and binary.big(s, at + 5, 4) == f.stream
+    require s[at + 3] == f.kind and s[at + 4] == f.flags
+    require s[at + 9:at + 9 + len(f.body)] == f.body
+    ensure frameAt(s, at, most) == Whole(f, at + 9 + len(f.body))
+    pass
+
+# The number that 4 bytes from a place on give.
+fn number4(s: Bytes, at: int) -> r: int:
+    require 0 <= at and at <= len(s) - 4
+    ensure 0 <= r < 0x100000000 and r == binary.big(s, at, 4)
+    r = ((s[at] * 256 + s[at + 1]) * 256 + s[at + 2]) * 256 + s[at + 3]
+    proof:
+        assert binary.big(s, at, 1) == s[at]
+        assert binary.big(s, at, 2) == s[at] * 256 + s[at + 1]
+        assert binary.big(s, at, 3) == (s[at] * 256 + s[at + 1]) * 256 + s[at + 2]
+        assert binary.big(s, at, 4) == r
+    return r
+
+# Adds a frame to what out has from a place on, and keeps count of the room.
+fn framed(
+    mut out: Bytes,
+    kind: int,
+    flags: int,
+    stream: int,
+    body: Bytes,
+    proof start: int,
+    proof largest: int,
+    proof was: int,
+    proof room: int
+):
+    require len(body) <= 16384 <= largest < 0x1000000 and 0 <= kind < 256 and 0 <= flags < 256
+    require 0 <= stream < 0x80000000 and 0 <= start <= len(out) and 0 <= room
+    require kind != 0 or len(body) <= room
+    require fits(out[start:], largest, was, room)
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    ensure fits(out[start:], largest, was, room - (len(body) if kind == 0 else 0))
+    proof:
+        before = out
+        f = Frame(kind, flags, stream, body)
+        now = room - (len(body) if kind == 0 else 0)
+    put(mut out, kind, flags, stream, body)
+    proof:
+        assert out[start:] == before[start:] + frame(f)
+        assert out[:len(before)] == before
+        fitsFrame(f, largest, room)
+        fitsJoin(before[start:], frame(f), largest, was, room, now)
+
+proof fitsFrame(f: Frame, largest: int, room: int):
+    require len(f.body) <= largest and len(f.body) < 0x1000000
+    require 0 <= f.kind < 256 and 0 <= f.flags < 256 and 0 <= f.stream < 0x80000000
+    require 0 <= room and (f.kind != 0 or len(f.body) <= room)
+    ensure fits(frame(f), largest, room, room - (len(f.body) if f.kind == 0 else 0))
+    s = frame(f)
+    frameComesBack("", f, "", largest)
+    assert "" + s + "" == s
+    assert frameAt(s, 0, largest) == Whole(f, len(s))
+    none: List[Frame] = []
+    assert framesFrom(s, len(s), largest) == Some(none)
+    assert framesFrom(s, 0, largest) == Some([f] + none)
+    assert [f] + none == [f]
+    assert dataIn(none) == 0
+    one = [f]
+    assert one[:0] == none
+    assert one[len(one) - 1] == f
+    dataLast(one)
+    assert one[:len(one) - 1] == none
+    assert one[len(one) - 1] == f
+
+proof dataLast(y: List[Frame]):
+    require len(y) > 0
+    ensure dataIn(y)
+        == dataIn(y[:len(y) - 1]) + (len(y[len(y) - 1].body) if y[len(y) - 1].kind == 0 else 0)
+    pass
+
+proof fitsJoin(a: Bytes, b: Bytes, largest: int, r0: int, r1: int, r2: int):
+    require fits(a, largest, r0, r1) and fits(b, largest, r1, r2)
+    ensure fits(a + b, largest, r0, r2)
+    joinAll(a, b, 0, largest)
+    dataJoins(framesFrom(a, 0, largest).value, framesFrom(b, 0, largest).value)
+
+proof joinAll(a: Bytes, b: Bytes, at: int, most: int):
+    decreases len(a) - at
+    require 0 <= at <= len(a) and framesFrom(a, at, most) is Some and framesFrom(b, 0, most) is Some
+    ensure framesFrom(a + b, at, most) is Some
+    ensure framesFrom(a + b, at, most).value
+        == framesFrom(a, at, most).value + framesFrom(b, 0, most).value
+    if at >= len(a):
+        shiftAll(a, b, 0, most)
+        assert framesFrom(a, at, most).value + framesFrom(b, 0, most).value
+            == framesFrom(b, 0, most).value
+    else:
+        assert frameAt(a, at, most) is Whole
+        f = frameAt(a, at, most).frame
+        next = frameAt(a, at, most).next
+        startWhole(a, b, at, most)
+        joinAll(a, b, next, most)
+        rest = framesFrom(a, next, most).value
+        more = framesFrom(b, 0, most).value
+        assert framesFrom(a, at, most).value == [f] + rest
+        assert framesFrom(a + b, at, most).value == [f] + (rest + more)
+        assert [f] + (rest + more) == [f] + rest + more
+
+proof shiftAll(a: Bytes, b: Bytes, at: int, most: int):
+    decreases len(b) - at
+    require 0 <= at <= len(b) and framesFrom(b, at, most) is Some
+    ensure framesFrom(a + b, len(a) + at, most) == framesFrom(b, at, most)
+    if at < len(b):
+        assert frameAt(b, at, most) is Whole
+        shiftWhole(a, b, at, most)
+        shiftAll(a, b, frameAt(b, at, most).next, most)
+
+# Frames after frames
+
+proof shiftWhole(a: Bytes, b: Bytes, at: int, most: int):
+    require 0 <= at <= len(b) and frameAt(b, at, most) is Whole
+    ensure frameAt(a + b, len(a) + at, most) is Whole
+    ensure frameAt(a + b, len(a) + at, most).frame == frameAt(b, at, most).frame
+    ensure frameAt(a + b, len(a) + at, most).next == len(a) + frameAt(b, at, most).next
+    s = a + b
+    p = len(a) + at
+    assert all(s[len(a) + i] == b[i] for i in range(len(b)))
+    size = binary.big(b, at, 3)
+    binary.bigSame(s, p, b, at, 3)
+    binary.bigSame(s, p + 5, b, at + 5, 4)
+    assert s[p + 9:p + 9 + size] == b[at + 9:at + 9 + size]
+
+proof startWhole(a: Bytes, b: Bytes, at: int, most: int):
+    require 0 <= at <= len(a) and frameAt(a, at, most) is Whole
+    ensure frameAt(a + b, at, most) == frameAt(a, at, most)
+    s = a + b
+    assert all(s[i] == a[i] for i in range(len(a)))
+    size = binary.big(a, at, 3)
+    binary.bigSame(s, at, a, at, 3)
+    binary.bigSame(s, at + 5, a, at + 5, 4)
+    assert s[at + 9:at + 9 + size] == a[at + 9:at + 9 + size]
+
+proof dataJoins(x: List[Frame], y: List[Frame]):
+    decreases len(y)
+    ensure dataIn(x + y) == dataIn(x) + dataIn(y)
+    if len(y) == 0:
+        assert x + y == x
+    else:
+        short = y[:len(y) - 1]
+        dataJoins(x, short)
+        assert (x + y)[:len(x + y) - 1] == x + short
+        assert dataIn(x + y)
+            == dataIn(x + short) + (len(y[len(y) - 1].body) if y[len(y) - 1].kind == 0 else 0)
+        assert dataIn(y)
+            == dataIn(short) + (len(y[len(y) - 1].body) if y[len(y) - 1].kind == 0 else 0)
+
+proof fitsNone(largest: int, room: int):
+    require 0 <= room
+    ensure fits("", largest, room, room)
+    none: List[Frame] = []
+    assert framesFrom("", 0, largest) == Some(none)
+    assert dataIn(none) == 0
