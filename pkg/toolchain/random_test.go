@@ -257,6 +257,10 @@ fn word(n: int) -> u64:
     return n + 1000
 fn turned(w: u64, n: int) -> u64:
     return w >> n | (w << 64 - n) % ` + randomWord + `
+fn high(a: u64, b: u64) -> u64:
+    mut c = a
+    c = a * b >> 64
+    return c
 fn keyIf(on: bool) -> Bytes:
     if on:
         return "key".own()
@@ -909,7 +913,7 @@ func (g *random) word(depth int) string {
 	case 4:
 		return fmt.Sprintf("turned(%s, %d)", x, 2+g.Intn(61))
 	}
-	return "(" + x + " * " + y + " >> 64)"
+	return "high(" + x + ", " + y + ")"
 }
 
 func (g *random) truth(depth int) string {
