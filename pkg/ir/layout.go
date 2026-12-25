@@ -242,7 +242,7 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			if g.circles[m] || prog.Fn(m).Extern {
 				continue
 			}
-			if inner := weigh(m); g.small(m) || g.sites[m] == 1 && inner <= largeFn {
+			if inner := weigh(m); g.small(m) && (g.sizes[m] <= smallFn || inner <= largeFn) || g.sites[m] == 1 && inner <= largeFn {
 				g.inside[m] = true
 				w += inner
 			}
@@ -261,7 +261,8 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 // that a call is nothing beside it.
 // small says whether f does so little that calling it costs about as much. Each
 // word that a call gives or takes beyond the registers goes through memory on
-// both sides, which costs about as much as some work.
+// both sides, which costs about as much as some work. Such a function is put in
+// place only while what it brings along stays below largeFn.
 func (g *callGraph) small(f string) bool {
 	return g.sizes[f] <= smallFn+16*max(0, g.passes[f]-Registers)
 }
