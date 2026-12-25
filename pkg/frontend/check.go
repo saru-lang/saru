@@ -741,7 +741,7 @@ func (c *checker) steady(pos core.Pos, run func()) {
 
 // fixed says that a value is written out in full.
 func fixed(e *core.Expr) bool {
-	return e.Kind == core.Num || e.Kind == core.Make && !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !fixed(a) })
+	return e.Kind == core.Num || e.Kind == core.Text || e.Kind == core.Make && !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !fixed(a) })
 }
 
 func (c *checker) declare(pos core.Pos, name string, b *binding) {

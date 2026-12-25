@@ -34,6 +34,9 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 	if e.Type != nil {
 		return e
 	}
+	if c.named(e); e.Kind == core.Text { // a constant text
+		return c.hoist(c.value(e, peekText))
+	}
 	switch e.Kind {
 	case core.Var:
 		b := c.lookup(e)

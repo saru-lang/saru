@@ -241,3 +241,24 @@ impl fine() -> bool:
 		}
 	}
 }
+
+// Part of a constant text is used where it stands.
+func TestPartsOfConstants(t *testing.T) {
+	exe := program(t, `use std.strings
+
+impl part(i: int) -> Bytes:
+    if greeting[i] == ' ' and strings.hasPrefix(greeting[i:], " w"):
+        return greeting[:i].own()
+    return greeting[i:i + 1].own()
+`, `const greeting = "hello world"
+
+fn part(i: int) -> Bytes:
+    require 0 <= i < 11
+    ensure result == (greeting[:5] if i == 5 else greeting[i:i + 1])
+`, "part")
+	for at, want := range map[string]string{"5": "hello", "4": "o"} {
+		if got, err := output(t, exe, at); err != nil || strings.TrimSpace(got) != want {
+			t.Errorf("part %s is %q, %v", at, got, err)
+		}
+	}
+}
