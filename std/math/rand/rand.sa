@@ -13,7 +13,7 @@ const normalTail = 3.442619855899
 const exponentialTail = 7.69711747013105
 
 # A rejection is rare, so these many are never all used up.
-const tries = 0x7fffffffffffffff
+const rounds = 0x7fffffffffffffff
 
 struct Rand:
     high: u64
@@ -84,12 +84,21 @@ struct Rand:
             x = self.next()
             return x & (n - 1)
         mut x = self.next()
+        proof:
+            start = old(self).state
+            assert below(start, n) == fairBelow(start, n, tries)
         mut productLow = lowPart(x, n)
         mut productHigh = highPart(x, n)
         if productLow < n:
             threshold = ((0 - n) % word) % n
+            proof:
+                sameRest(n)
             if productLow < threshold:
-                for round in range(9223372036854775807):
+                proof:
+                    assert not isFair(x, n)
+                    assert fairBelow(start, n, tries) == fairBelow(self.state, n, tries - 1)
+                for round in range(rounds):
+                    invariant fairBelow(start, n, tries) == fairBelow(self.state, n, rounds - round)
                     x = self.next()
                     productLow = lowPart(x, n)
                     productHigh = highPart(x, n)
@@ -114,7 +123,7 @@ struct Rand:
 
     # The ziggurat of Marsaglia and Tsang, with the tables of Go.
     impl normal(mut self) -> float:
-        for round in range(tries):
+        for round in range(rounds):
             u = self.next()
             low = u & 0xffffffff
             strip = (u >> 32) & 0x7f
@@ -137,7 +146,7 @@ struct Rand:
         return 0.0
 
     impl exponential(mut self) -> float:
-        for round in range(tries):
+        for round in range(rounds):
             u = self.next()
             j = u & 0xffffffff
             strip = (u >> 32) & 0xff
@@ -161,15 +170,21 @@ struct Rand:
         n = len(xs)
         for k in range(n - 1):
             invariant len(xs) == n
+            invariant shuffled(old(xs), old(self).state, n - 1) == shuffled(xs, self.state, n - 1 - k)
             invariant all(slices.count(xs, y) == slices.count(old(xs), y) for y in old(xs))
             invariant all(y in old(xs) for y in xs)
             i = n - 1 - k
+            proof:
+                earlier = self.state
             j = self.below(i + 1)
             proof:
                 assert 0 <= i < n and 0 <= j <= i
                 beforeSwap = xs
             xs.swap(i, j)
             proof:
+                assert below(earlier, i + 1) == Drawn(j, self.state)
+                assert xs == set(set(beforeSwap, i, beforeSwap[j]), j, beforeSwap[i])
+                assert shuffled(beforeSwap, earlier, i) == shuffled(xs, self.state, i - 1)
                 assert all(slices.count(xs, y) == slices.count(beforeSwap, y) for y in old(xs)):
                     swapKeepsCount(beforeSwap, i, j, y)
                 assert all(y in old(xs) for y in xs):
@@ -188,6 +203,7 @@ struct Rand:
             xs.push(i)
         proof:
             before = xs
+            assert xs == [i for i in range(n)]
         self.shuffle(mut xs)
         proof:
             assert all(i in xs for i in range(n)):
@@ -197,7 +213,7 @@ struct Rand:
         return xs
 
     fn normalBeyond(mut self, positive: bool) -> float:
-        for round in range(tries):
+        for round in range(rounds):
             first = self.unit()
             a = math.log(first)
             x = -a * (1.0 / normalTail)
@@ -216,6 +232,64 @@ fn lowPart(x: u64, y: u64) -> u64:
 fn highPart(x: u64, y: u64) -> u64:
     ensure result == (x * y) // word
     return x * y >> 64
+
+# How the code computes word % n in 64 bits.
+proof sameRest(n: int):
+    require 0 < n < word
+    ensure ((0 - n) % word) % n == word % n
+    assert (0 - n) % word == word - n
+    q = word // n
+    r = word % n
+    assert word == n * q + r
+    remainderOf(word - n, n, q - 1, r)
+
+proof timesGrows(a: int, b: int, n: int):
+    require a <= b and 0 <= n
+    ensure a * n <= b * n
+    assert b * n - a * n == (b - a) * n
+    assert (b - a) * n >= 0
+
+proof allAlike(x: int, k: int, n: int):
+    q = word // n
+    t = word % n
+    assert word == n * q + t and 0 <= t < n
+    low = k * word + t
+    a = firstFor(k, n)
+    r = (low + n - 1) % n
+    assert low + n - 1 == a * n + r and 0 <= r < n
+    p = x * n
+    h = p // word
+    l = p % word
+    assert p == h * word + l and 0 <= l < word
+    assert a * n >= low and (a - 1) * n < low
+    assert (a + q) * n >= low + q * n and (a + q - 1) * n < low + q * n:
+        assert (a + q) * n == a * n + q * n
+        assert (a + q - 1) * n == (a - 1) * n + q * n
+    assert low + q * n == (k + 1) * word
+    assert (x >= a) == (p >= low):
+        if x >= a:
+            assert x * n >= a * n
+        else:
+            assert x <= a - 1
+            assert x * n <= (a - 1) * n
+    assert (x < a + q) == (p < (k + 1) * word):
+        if x >= a + q:
+            timesGrows(a + q, x, n)
+        else:
+            assert x <= a + q - 1
+            timesGrows(x, a + q - 1, n)
+    assert (h == k) == (k * word <= p and p < (k + 1) * word):
+        if h > k:
+            assert h * word >= (k + 1) * word
+        if h < k:
+            assert (h + 1) * word <= k * word
+    assert a >= 0:
+        assert low >= 0
+    assert a + q <= word:
+        assert (k + 1) * word <= n * word
+        assert (a + q - 1) * n < word * n
+        if a + q - 1 >= word:
+            assert (a + q - 1) * n >= word * n
 
 proof sumWithCarry(x: int, y: int):
     require 0 <= x < word and 0 <= y < word
@@ -331,7 +405,7 @@ struct Zipf:
         return Zipf(power, first, most, oneMinus, inverse, top, span, near)
 
     impl next(self, mut from: Rand) -> int:
-        for round in range(tries):
+        for round in range(rounds):
             r = from.unit()
             ur = r * self.span + self.top
             x = areaInverse(ur, self.first, self.oneMinus, self.inverse)

@@ -72,15 +72,29 @@ struct ChaCha8:
         return v
 
     impl below(mut self, n: u64) -> u64:
+        proof:
+            start = old(self)
+            assert after(start, 1) == ready(start).with(used = ready(start).used + 1):
+                assert after(start, 0) == start
         mut x = self.next()
         mut productLow = lowPart(x, n)
         mut productHigh = highPart(x, n)
         if productLow < n:
             threshold = ((0 - n) % word) % n
+            proof:
+                sameRest(n)
             if productLow < threshold:
-                for round in range(9223372036854775807):
+                proof:
+                    assert not isFair(x, n)
+                    assert belowBy(start, n, tries) == belowBy(self, n, tries - 1)
+                for round in range(rounds):
                     invariant self.isSound()
+                    invariant belowBy(start, n, tries) == belowBy(self, n, rounds - round)
+                    proof:
+                        earlier = self
+                        assert after(earlier, 0) == earlier
                     x = self.next()
+                    assert self == after(earlier, 1) and x == numberOf(ready(earlier))
                     productLow = lowPart(x, n)
                     productHigh = highPart(x, n)
                     if productLow >= threshold:
@@ -98,12 +112,27 @@ struct ChaCha8:
         mut out: Bytes = []
         mut w: u64 = 0
         for i in range(n):
-            invariant len(out) == i and self.isSound()
+            invariant len(out) == i and self.isSound() and self == after(old(self), (i + 7) // 8)
+            invariant i % 8 == 0 or w == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8)
+            invariant all(out[j] == numberOf(ready(after(old(self), j // 8))) >> 8 * (j % 8) & 255 for j in range(i))
             if i % 8 == 0:
+                proof:
+                    assert (i + 7) // 8 == i // 8 and (i + 1 + 7) // 8 == i // 8 + 1
                 w = self.next()
+            else:
+                assert (i + 7) // 8 == i // 8 + 1 and (i + 1 + 7) // 8 == i // 8 + 1
+            assert w == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8)
             x = w & 0xff
             proof:
                 lowByte(w)
+                whole = numberOf(ready(after(old(self), i // 8)))
+                shiftsJoin(whole, 8 * (i % 8), 8)
+                if i % 8 == 7:
+                    bits.divided(i + 1, 8, i // 8 + 1, 0)
+                else:
+                    bits.divided(i + 1, 8, i // 8, i % 8 + 1)
+                    assert 8 * ((i + 1) % 8) == 8 * (i % 8) + 8
+                    assert w >> 8 == whole >> 8 * ((i + 1) % 8)
             b: u8 = x
             out.push(b)
             w = w >> 8
@@ -123,3 +152,8 @@ fn zeros() -> List[u64]:
         invariant len(out) == i
         out.push(0)
     return out
+
+proof shiftsJoin(x: int, a: int, b: int):
+    require 0 <= x and 0 <= a and 0 <= b
+    ensure x >> a >> b == x >> a + b
+    bits.twoAdds(a, b)
