@@ -823,6 +823,14 @@ fn appendRecord(mut log: Bytes, s: Bytes, at: int):
     appendLow(mut log, checksumFrom(s, at))
     log.append(s)
 
+impl logStart(file: Bytes) -> Option[int]:
+    if len(file) < 7:
+        return Some(0)
+    if file[:7] != savedMark:
+        return Some(0)
+    n = try wholeRecord(file[7:])
+    return Some(7 + n)
+
 impl wholeRecord(log: Bytes) -> Option[int]:
     if len(log) < 21:
         return None
@@ -865,7 +873,7 @@ proof checksumRange(s: Bytes, start: int, n: int):
 
 # A log that begins with a record says so, whatever follows.
 proof recordReads(s: Bytes, at: int, more: Bytes):
-    require 0 < len(s) <= headLimit + bodyLimit and 0 <= at < time
+    require 0 < len(s) < 0x100000000000000 and 0 <= at < time
     ensure wholeRecord(record(s, at) + more) == Some(21 + len(s))
     ensure (record(s, at) + more)[21 + len(s):] == more
     ensure (record(s, at) + more)[21:21 + len(s)] == s and fromBytes((record(s, at) + more)[7:], 7) == at
@@ -960,6 +968,32 @@ proof cutRecordIsDropped(log: Bytes, s: Bytes, at: int, cut: int):
     else:
         recordStays(log, more)
         cutRecordIsDropped(log[wholeRecord(log).value:], s, at, cut)
+
+proof savedComesBack(saved: Bytes, at: int, log: Bytes):
+    file = opening(saved, at) + log
+    rest = record(saved, at) + log
+    recordReads(saved, at, log)
+    assert file == savedMark + rest
+    assert file[:7] == savedMark
+    assert file[7:] == rest
+    n = len(saved)
+    assert logStart(file) == Some(28 + n)
+    assert file[28:28 + n] == rest[21:21 + n]
+    assert file[28 + n:] == rest[21 + n:]
+
+proof logIsNotSaved(s: Bytes, at: int, log: Bytes):
+    lowLength(len(s), 7)
+    file = record(s, at) + log
+    recordReads(s, at, log)
+    if file[:7] == savedMark:
+        rest = lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s + log
+        assert file == lowBytes(len(s), 7) + rest
+        boundOfBytes()
+        readLow(len(s), 7, rest)
+        readsPrefix(file[:7], file[7:], 7)
+        assert fromBytes(savedMark, 7) == len(s)
+        assert fromBytes(savedMark, 7) > 0xa000000000000
+    assert file[0:] == file
 
 proof wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
     decreases len(log)

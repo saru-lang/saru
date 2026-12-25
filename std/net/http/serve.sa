@@ -12,9 +12,9 @@ fn answer[S: Server](app: S, r: Request) -> Response:
 
 # Answers the request that s begins with, if there is a whole one. What it may
 # change is in the log before anybody hears of it.
-fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof disk: List[int]) -> Turn:
-    require 0 <= at < time and intact(disk + log) and app.after(logged(disk + log))
-    ensure intact(disk + log) and app.after(logged(disk + log))
+fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof saved: Bytes, proof disk: List[int]) -> Turn:
+    require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log))
+    ensure intact(disk + log) and app.after(saved, logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
     ensure not parse(s, at) is Got or out == old(out) + write(answer(old(app), parse(s, at).request), result.keep, parse(s, at).request.method == "HEAD")
     ensure parse(s, at) is Got or app == old(app) and log == old(log)
@@ -41,7 +41,7 @@ fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int
             assert not onlyLooks(r) and told == answer(before, r)
             proof:
                 wholeRecordIsKept(oldLog, s[:length], at)
-                app.goesOn(before, logged(oldLog), r)
+                app.goesOn(before, saved, logged(oldLog), r)
             appendRecord(mut log, s[:length], at)
             assert disk + log == oldLog + record(s[:length], at)
             appendResponse(mut out, told, keep, false)
@@ -148,16 +148,16 @@ proof messageAlone(s: Bytes, at: int):
     openingByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
 
 # Answers all whole requests in s and returns how much of s they were.
-fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof disk: List[int]) -> Turn:
-    require 0 <= at < time and intact(disk + log) and app.after(logged(disk + log))
-    ensure intact(disk + log) and app.after(logged(disk + log)) and 0 <= result.length <= len(s)
+fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof saved: Bytes, proof disk: List[int]) -> Turn:
+    require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log))
+    ensure intact(disk + log) and app.after(saved, logged(disk + log)) and 0 <= result.length <= len(s)
     mut used = 0
     mut keep = true
     mut more = true
     while more:
-        invariant 0 <= used <= len(s) and intact(disk + log) and app.after(logged(disk + log))
+        invariant 0 <= used <= len(s) and intact(disk + log) and app.after(saved, logged(disk + log))
         decreases len(s) - used + (1 if more else 0)
-        now = turn(mut app, mut log, mut out, s[used:], at, disk)
+        now = turn(mut app, mut log, mut out, s[used:], at, saved, disk)
         used += now.length
         keep = now.keep
         more = keep and now.length > 0 and used < len(s)
@@ -174,15 +174,15 @@ proof logsJoin(a: Bytes, b: Bytes):
         recordStays(a, b)
         logsJoin(a[wholeRecord(a).value:], b)
 
-# Does again what the log says and returns how much of it is whole.
-fn replay[S: Server](mut app: S, log: Bytes) -> int:
-    require app.after([])
+# Does again what the log says, from the state in saved, and returns how much of it is whole.
+fn replay[S: Server](mut app: S, log: view Bytes, proof saved: Bytes) -> int:
+    require app.after(saved, [])
     ensure 0 <= result <= len(log) and intact(log[:result])
-    ensure app.after(logged(log[:result])) and logged(log) == logged(log[:result])
+    ensure app.after(saved, logged(log[:result])) and logged(log) == logged(log[:result])
     mut used = 0
     mut more = true
     while more:
-        invariant 0 <= used <= len(log) and intact(log[:used]) and app.after(logged(log[:used]))
+        invariant 0 <= used <= len(log) and intact(log[:used]) and app.after(saved, logged(log[:used]))
         invariant logged(log) == logged(log[:used]) + (logged(log[used:]) if more else [])
         decreases len(log) - used + (1 if more else 0)
         rest = log[used:]
@@ -198,7 +198,7 @@ fn replay[S: Server](mut app: S, log: Bytes) -> int:
                         before = app
                     told = app.act(r)
                     proof:
-                        app.goesOn(before, logged(log[:used]), r)
+                        app.goesOn(before, saved, logged(log[:used]), r)
                         oneRecord(rest, n)
                         logsJoin(log[:used], rest[:n])
                     assert log[:used] + rest[:n] == log[:used + n]
@@ -290,6 +290,40 @@ fn save(file: int, log: Bytes) -> Result[Nothing, errors.Problem]:
     try errors.done(syscall.put(file, log))
     return errors.done(syscall.sync(file))
 
+# The log has at least so many bytes before a new file begins, and as many as what is
+# saved then. So a state is written about as often as its size has gone to the log.
+const longest = 67108864
+
+# Puts a file that begins with what was saved in the place of the one at path. None says
+# that this one stays. The new one is whole on the disk before it takes that place.
+fn begin(path: Bytes, saved: Bytes, at: int) -> Result[Option[int], errors.Problem]:
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 < len(saved) and 0 <= at < time
+    if len(saved) >= 0x100000000000000:
+        return Ok(None)
+    mut aside = path[:len(path) - 1].own()
+    aside.append(".new\0")
+    file = syscall.openTo(aside, 1, 384)
+    if file < 0:
+        return Ok(None)
+    mut head: Bytes = []
+    head.append(savedMark)
+    appendRecord(mut head, saved, at)
+    if save(file, head) is Err or syscall.rename(aside, path) < 0:
+        done = syscall.close(file)
+        gone = syscall.remove(aside)
+        return Ok(None)
+    # The place in the directory has to last as well.
+    slash = strings.lastIndex(path, "/")
+    mut place: Bytes = ".\0"
+    if slash is Some:
+        place = path[:slash.value + 1].own()
+        place.push(0)
+    folder = try errors.given(syscall.openTo(place, 0, 0))
+    failed = syscall.sync(folder)
+    done = syscall.close(folder)
+    try errors.done(failed)
+    return Ok(Some(file))
+
 fn fine(c: Connection) -> bool:
     return 0 <= c.sent <= len(c.output)
 
@@ -356,9 +390,9 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view Bytes, ends: b
         hangUp(socket, mut c)
 
 # Reads what a socket has, answers it into out and remembers what to send.
-fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: List[Part], mut inbox: Bytes, mut c: Connection, socket: int, at: int, proof disk: List[int]):
-    require 0 <= at < time and intact(disk + log) and app.after(logged(disk + log)) and fine(c)
-    ensure intact(disk + log) and app.after(logged(disk + log)) and fine(c)
+fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: List[Part], mut inbox: Bytes, mut c: Connection, socket: int, at: int, proof saved: Bytes, proof disk: List[int]):
+    require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
+    ensure intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
     inbox.clear()
     inbox.append(c.input)
     inbox.reserve(65536)
@@ -370,7 +404,7 @@ fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: Lis
         return
     c.moved = at
     from = len(out)
-    done = takeTurns(mut app, mut log, mut out, inbox, at, disk)
+    done = takeTurns(mut app, mut log, mut out, inbox, at, saved, disk)
     oldInput = c.input.replace([])
     if done.keep and done.length < len(inbox):
         c.input.append(inbox[done.length:])
@@ -454,18 +488,34 @@ fn work[S: Server](place: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]
     where = placeOf(place[:len(place) - 1])
     if where is None:
         return Err(errors.Invalid)
-    file = try errors.given(syscall.open(path))
-    mut oldLog: Bytes = []
-    oldLog.reserve(1048576)
-    failed = syscall.readAll(file, mut oldLog)
+    mut file = try errors.given(syscall.open(path))
+    mut held: Bytes = []
+    held.reserve(1048576)
+    failed = syscall.readAll(file, mut held)
     try errors.done(failed)
-    mut app = S.start()
-    whole = replay(mut app, oldLog)
-    if whole < len(oldLog):
-        try errors.done(syscall.truncate(file, whole))
+    begins = logStart(held)
+    if begins is None:
+        return Err(errors.Garbled)
+    from = begins.value
     proof:
-        mut disk: List[int] = oldLog[:whole]
-    gone = oldLog.replace([])
+        mut saved: Bytes = held[28:from] if from > 0 else ""
+    mut app = S.start()
+    if from > 0:
+        match S.load(held[28:from].own()):
+            case Some(before):
+                app = before
+            case None:
+                return Err(errors.Garbled)
+    whole = replay(mut app, held[from:], saved)
+    if whole < len(held) - from:
+        try errors.done(syscall.truncate(file, from + whole))
+    proof:
+        mut disk: List[int] = held[from:][:whole]
+    mut left = longest
+    if left < from:
+        left = from
+    left = left - whole if whole < left else 0
+    gone = held.replace([])
 
     listener = try errors.given(syscall.listen(where.value.address, where.value.port))
     queue = try errors.given(syscall.queue())
@@ -482,7 +532,8 @@ fn work[S: Server](place: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]
     mut swept = syscall.now()
     while true:
         invariant 0 <= swept < time
-        invariant log == "" and intact(disk) and app.after(logged(disk)) and all(fine(c) for c in allOf)
+        invariant 0 <= left
+        invariant log == "" and intact(disk) and app.after(saved, logged(disk)) and all(fine(c) for c in allOf)
         n = syscall.wait(queue, mut events, pause)
         if n != syscall.disturbed:
             try errors.done(n)
@@ -491,20 +542,36 @@ fn work[S: Server](place: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]
         parts.clear()
         assert disk + log == disk
         for i in range(n):
-            invariant intact(disk + log) and app.after(logged(disk + log)) and all(fine(c) for c in allOf)
+            invariant intact(disk + log) and app.after(saved, logged(disk + log)) and all(fine(c) for c in allOf)
             socket = events[2 * i]
             if socket == listener:
                 acceptAll(queue, listener, mut allOf, at)
             elif events[2 * i + 1] == 1:
                 parts.push(Part(socket, len(out), false))
             elif 0 <= socket and socket < len(allOf):
-                receive(mut app, mut log, mut out, mut parts, mut inbox, mut allOf[socket], socket, at, disk)
+                receive(mut app, mut log, mut out, mut parts, mut inbox, mut allOf[socket], socket, at, saved, disk)
         if len(log) > 0:
             try save(file, log)
             proof:
                 disk = disk + log
+            left -= len(log)
             log.clear()
         deliverAll(queue, mut allOf, parts, out, at, log)
+        if left < 0:
+            left = longest
+            match app.save():
+                case None:
+                    pass
+                case Some(now):
+                    next = try begin(path, now, at)
+                    if next is Some:
+                        proof:
+                            saved = now
+                            disk = []
+                        done = syscall.close(file)
+                        file = next.value
+                        if left < len(now):
+                            left = len(now)
         if at < swept or at - swept >= pause:
             hangUpIdle(mut allOf, at)
             swept = at

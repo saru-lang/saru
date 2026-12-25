@@ -70,8 +70,9 @@ func (s *server) talk(pieces ...string) string {
 	return string(out)
 }
 
-// A place with an address is taken as it is, and idle connections end.
-func TestServicePlacesAndIdleConnections(t *testing.T) {
+// changeServer makes the programs of a test with other limits of the server.
+func changeServer(t *testing.T, words ...string) {
+	t.Helper()
 	lib := t.TempDir()
 	if err := os.CopyFS(lib, os.DirFS("../../std")); err != nil {
 		t.Fatal(err)
@@ -81,7 +82,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quick := strings.NewReplacer("const idle = 60000", "const idle = 600", "const pause = 5000", "const pause = 100").Replace(string(source))
+	quick := strings.NewReplacer(words...).Replace(string(source))
 	if quick == string(source) {
 		t.Fatal("the limits are written in another way")
 	}
@@ -89,6 +90,11 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SARU_STD", lib)
+}
+
+// A place with an address is taken as it is, and idle connections end.
+func TestServicePlacesAndIdleConnections(t *testing.T) {
+	changeServer(t, "const idle = 60000", "const idle = 600", "const pause = 5000", "const pause = 100")
 	s := serveShop(t)
 	c, err := net.Dial("tcp", s.address())
 	if err != nil {
@@ -150,8 +156,14 @@ func answer(status, body string) string {
 
 func serveShop(t *testing.T) *server {
 	t.Helper()
+	return serveFiles(t, load(t, "../../examples/shop"))
+}
+
+// serveFiles runs the first service of a program.
+func serveFiles(t *testing.T, files map[string]string) *server {
+	t.Helper()
 	target := tested(t)
-	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/shop")}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -268,5 +280,142 @@ func TestServiceSurvivesCrashes(t *testing.T) {
 			t.Fatalf("%d orders were answered and %d sent, but money went from %d to %d and stock from %d to %d", seen, n, money, m, left, l)
 		}
 		money, left = m, l
+	}
+}
+
+const notesSpec = `use std.encoding.binary
+use std.net.http
+use std.strconv
+
+type Notes(count: int, last: Bytes)
+
+fn none() -> Notes:
+    return Notes(0, "")
+
+fn look(n: Notes, r: http.Request) -> http.Response:
+    return http.Response(200, http.Plain, [], strconv.intText(n.count) + ":" + n.last)
+
+fn act(n: Notes, r: http.Request) -> http.Step[Notes]:
+    return http.Step(Notes(n.count + 1 if n.count < 1000000 else 0, r.body), http.Response(200, http.Plain, [], "noted"))
+
+fn loaded(saved: Bytes) -> Option[Notes]:
+    if len(saved) < 4 or not 0 <= binary.big(saved, 0, 4) <= 1000000:
+        return None
+    return Some(Notes(binary.big(saved, 0, 4), saved[4:]))
+
+service notes = http.Server(none, look, act, loaded)
+`
+
+const notesCode = `type Notebook = Notes
+
+struct Notebook implements notes:
+    count: int
+    last: Bytes
+
+    self = Notes(self.count, self.last)
+    invariant 0 <= self.count <= 1000000
+
+    fn start() -> Notebook:
+        return Notebook(0, [])
+
+    fn look(self, r: http.Request) -> http.Response:
+        mut body: Bytes = []
+        strconv.appendInt(mut body, self.count)
+        body.append(":")
+        body.append(self.last)
+        return http.Response(200, http.Plain, [], body)
+
+    fn act(mut self, r: http.Request) -> http.Response:
+        self.count = self.count + 1 if self.count < 1000000 else 0
+        self.last = r.body.clone()
+        return http.Response(200, http.Plain, [], "noted")
+
+    fn save(self) -> Option[Bytes]:
+        mut out = binary.asBig(self.count, 4)
+        proof:
+            number = out
+            binary.comesBack(self.count, 4)
+            binary.bigSame(number + self.last, 0, number, 0, 4)
+            assert (number + self.last)[4:] == self.last
+        out.append(self.last)
+        return Some(out)
+
+    fn load(saved: Bytes) -> Option[Notebook]:
+        if len(saved) < 4:
+            return None
+        n = binary.big(saved, 0, 4)
+        if n < 0 or n > 1000000:
+            return None
+        return Some(Notebook(n, saved[4:].own()))
+`
+
+// The file of a service that saves its state stays short, and has all that was
+// answered whenever the server is killed.
+func TestServiceSavesItsState(t *testing.T) {
+	changeServer(t, "const longest = 67108864", "const longest = 2000")
+	s := serveFiles(t, map[string]string{"spec.sa": notesSpec, "notes.sa": notesCode})
+	r := rand.New(rand.NewSource(4))
+	count, saved := 0, 0
+	for range 12 {
+		c, err := net.Dial("tcp", s.address())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, seen, want := 0, 0, 50+r.Intn(300)
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		for text, buf := "", make([]byte, 4096); seen < want; {
+			if seen == n {
+				for range 20 {
+					n++
+					io.WriteString(c, post(fmt.Sprint("note ", count+n)))
+				}
+			}
+			k, err := c.Read(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text += string(buf[:k])
+			seen = strings.Count(text, "noted")
+		}
+		s.kill()
+		c.Close()
+		log, err := os.ReadFile(s.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(string(log), "saved:\n") {
+			saved++
+		}
+		if most := 2000 + 2*20*100; len(log) > most {
+			t.Errorf("the file has %d bytes", len(log))
+		}
+		if torn := r.Intn(60); torn > 0 {
+			os.WriteFile(s.log, append(log, log[len(log)-torn:]...), 0o600)
+		}
+		s.start()
+		now, last := 0, 0
+		if _, err := fmt.Sscanf(strings.SplitN(s.talk("GET / HTTP/1.1\r\nConnection: close\r\n\r\n")+"\r\n\r\n", "\r\n\r\n", 2)[1], "%d:note %d", &now, &last); err != nil && now > 0 {
+			t.Fatal(err)
+		}
+		if now != last || now < count+seen || now > count+n {
+			t.Fatalf("%d notes were there, %d more answered and %d sent, and now there are %d, and the last is %d", count, seen, n, now, last)
+		}
+		count = now
+	}
+	if saved < 6 {
+		t.Errorf("only %d files had a saved state", saved)
+	}
+	s.kill()
+	log, err := os.ReadFile(s.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(log), "saved:\n") {
+		t.Skip("the last file has no saved state")
+	}
+	log[30] ^= 1 // what is damaged is not taken for a new beginning
+	os.WriteFile(s.log, log, 0o600)
+	if out, err := exec.Command(s.exe, fmt.Sprint(s.port), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "the service ended") {
+		t.Errorf("a damaged file: %v, %s", err, out)
 	}
 }

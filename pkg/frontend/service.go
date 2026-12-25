@@ -9,11 +9,14 @@ import (
 // A service has a state and answers requests. The spec names the module that
 // takes the requests in, and three functions:
 //
-//	service shop = http.Server(open, look, act)
+//	service shop = http.Server(open, look, act, loaded)
 //
 // open() gives the first state, look(state, request) an answer that leaves the
 // state alone, and act(state, request) a record of the next state and the
-// answer. A struct whose model is the state implements the service.
+// answer. loaded(saved) says which state a text that the service has saved
+// stands for, and is None for others. It may be left out, and then all is kept
+// as the requests that led to it. A struct whose model is the state implements
+// the service.
 //
 // A program is alike, but it asks and the system answers:
 //
@@ -28,6 +31,7 @@ type service struct {
 	start string
 	look  string
 	act   string
+	load  string // or ""
 	by    *typeDecl
 }
 
@@ -46,6 +50,10 @@ func (p *parser) service(pos core.Pos, word string) {
 		p.out.mayBreak(p.at)
 	}
 	s.act = p.name().text
+	if word == "service" && p.accept(",") {
+		p.out.mayBreak(p.at)
+		s.load = p.name().text
+	}
 	p.expect(")")
 	p.out.close(p.at - 1)
 	for _, t := range p.src.services {
@@ -94,6 +102,18 @@ func (m *module) serve(s *service) {
 	m.defs = append(m.defs, after)
 	m.open[after.Name] = true
 
+	if s.load != "" {
+		p := write(`fn NAMEFrom(first: bool, log: List[IN]) -> bool:
+    decreases len(log)
+    if len(log) == 0:
+        return first
+    return ACT(NAMEFrom(first, log[:len(log) - 1]), log[len(log) - 1]).state`)
+		from := p.function().def()
+		from.Result, from.Params[0].Type = state, state
+		m.defs = append(m.defs, from)
+		m.open[from.Name] = true
+	}
+
 	for _, d := range m.machine {
 		for i, n := range d.implements {
 			if n.text != s.name {
@@ -112,27 +132,41 @@ func (m *module) serve(s *service) {
 		core.Fail(s.by.pos, "type", "%s runs as a program, so it has no type parameters", s.by.Name)
 	}
 	name := s.by.Name
-	names = strings.NewReplacer("NAME", s.name, "LOOK", s.look, "ACT", s.act, "SELF", name, "IN", in, "OUT", out, "ANSWER", answer, "WHAT", what)
-	shown := ""
-	if s.look != "" {
-		shown = `
-fn shown(self, WHAT: IN) -> OUT:
-    return LOOK(self, WHAT)`
-	}
-	p = write(`
+	names = strings.NewReplacer("NAME", s.name, "LOOK", s.look, "ACT", s.act, "LOAD", s.load, "SELF", name, "IN", in, "OUT", out, "ANSWER", answer, "WHAT", what)
+	after0, more := `
 fn after(self, log: List[IN]) -> bool:
     return self == NAMEAfter(log)
+proof goesOn(self, was: Self, log: List[IN], WHAT: IN):
+    pass`, ""
+	if s.look != "" {
+		more = `
+fn shown(self, WHAT: IN) -> OUT:
+    return LOOK(self, WHAT)
+proof goesOn(self, was: Self, saved: Bytes, log: List[IN], WHAT: IN):
+    pass`
+		after0 = `
+fn after(self, saved: Bytes, log: List[IN]) -> bool:
+    return saved == "" and self == NAMEAfter(log)
+fn save(self) -> Option[Bytes]:
+    return None
+fn load(saved: Bytes) -> Option[Self]:
+    return None`
+	}
+	if s.load != "" {
+		after0 = `
+fn after(self, saved: Bytes, log: List[IN]) -> bool:
+    return self == NAMEAfter(log) if saved == "" else LOAD(saved) is Some and self == NAMEFrom(LOAD(saved).value, log)`
+	}
+	p = write(after0 + `
 fn answers(self, WHAT: IN) -> OUT:
     return ACT(self, WHAT).ANSWER
 fn follows(self, was: Self, WHAT: IN) -> bool:
-    return self == ACT(was, WHAT).state` + shown + `
-proof goesOn(self, was: Self, log: List[IN], WHAT: IN):
-    pass`)
+    return self == ACT(was, WHAT).state` + more)
 	p.inside(name, nil, func() {
 		for p.peek().kind != 'e' {
 			f := p.function()
 			f.Self, f.Name = name, name+"."+f.Name
-			if f.Proof {
+			if f.Proof || f.Name == name+".save" || f.Name == name+".load" {
 				m.fns = append(m.fns, f)
 				continue
 			}

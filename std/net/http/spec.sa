@@ -373,6 +373,36 @@ law wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
     ensure intact(log + record(s, at))
     ensure logged(log + record(s, at)) == logged(log) + [parse(s, at).request]
 
+# When the log has grown long, a new file takes its place. That begins with what the
+# service has saved of its state, as a record behind this mark, with which no record
+# begins, and the log goes on behind it.
+private const savedMark = "saved:\n"
+
+# Where the log begins in a file. None if what was saved is damaged.
+private fn logStart(file: Bytes) -> at: Option[int]:
+    ensure at is None or at.value == 0 or 28 < at.value <= len(file)
+    if file[:7] != savedMark:
+        return Some(0)
+    return Some(7 + try wholeRecord(file[7:]))
+
+# saved is "" if nothing was.
+type Stored(saved: Bytes, log: Bytes)
+
+fn storedIn(file: Bytes) -> Option[Stored]:
+    at = try logStart(file)
+    return Some(Stored(file[28:at] if at > 0 else "", file[at:]))
+
+fn opening(saved: Bytes, at: int) -> Bytes:
+    return savedMark + record(saved, at)
+
+law savedComesBack(saved: Bytes, at: int, log: Bytes):
+    require 0 < len(saved) < 0x100000000000000 and 0 <= at < time
+    ensure storedIn(opening(saved, at) + log) == Some(Stored(saved, log))
+
+law logIsNotSaved(s: Bytes, at: int, log: Bytes):
+    require 0 < len(s) <= headLimit + bodyLimit and 0 <= at < time
+    ensure storedIn(record(s, at) + log) == Some(Stored("", record(s, at) + log))
+
 # A server where every connection is a task. A handler answers its requests, and
 # is called from many tasks at once. It holds what they all read. What changes
 # belongs to one task that the handler asks through a channel.
@@ -656,19 +686,26 @@ law errandIsReady(method: Bytes, address: Bytes, kind: Bytes, body: Bytes, e: Er
 # A program that answers requests. A service in a spec says what these defs
 # mean, and the type that implements the service gets them from there.
 interface Server:
-    # Whether this is the state after the requests in log, which are all that
-    # have changed anything.
-    proof after(self, log: List[Request]) -> bool
+    # Whether this is the state after the requests in log, which are all that have
+    # changed anything since the start, or since the state was the one in saved.
+    proof after(self, saved: Bytes, log: List[Request]) -> bool
     proof shown(self, r: Request) -> Response
     proof answers(self, r: Request) -> Response
     proof follows(self, was: Self, r: Request) -> bool
 
-    law goesOn(self, was: Self, log: List[Request], r: Request):
-        require was.after(log) and self.follows(was, r)
-        ensure self.after(log + [r])
+    law goesOn(self, was: Self, saved: Bytes, log: List[Request], r: Request):
+        require was.after(saved, log) and self.follows(was, r)
+        ensure self.after(saved, log + [r])
 
     fn start() -> Self:
-        ensure result.after([])
+        ensure result.after("", [])
+
+    # The state in a form that load can read, or None if only the log can keep it.
+    fn save(self) -> Option[Bytes]:
+        ensure result is None or 0 < len(result.value) and self.after(result.value, [])
+    fn load(saved: Bytes) -> Option[Self]:
+        require len(saved) > 0
+        ensure result is None or result.value.after(saved, [])
     fn look(self, r: Request) -> Response:
         ensure result == self.shown(r) and isSafe(result)
     fn act(mut self, r: Request) -> Response:

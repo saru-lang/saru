@@ -145,3 +145,16 @@ service online = http.Server(openShop, look, act)
 `saru run DIR online 8080 shop.log` starts it, with its port and the file of its log. A port alone answers this machine only, and `0.0.0.0:8080` lets others in. A connection that does nothing for a minute is closed.
 
 The server in `std.net.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`.
+
+Such a log grows for as long as the service runs. With a fourth function the service saves its state now and then, and the log begins anew behind it:
+
+```python
+fn loaded(saved: Bytes) -> Option[Notes]:
+    if len(saved) < 4:
+        return None
+    return Some(Notes(binary.big(saved, 0, 4), saved[4:]))
+
+service notes = http.Server(none, look, act, loaded)
+```
+
+`loaded` says which state a saved text stands for. The struct then has `save(self) -> Option[Bytes]`, which is proved to give a text that stands for its state, or `None` when it cannot, and `load(saved: Bytes) -> Option[Self]`, which reads one. Laws still speak of `notesAfter(log)`, for the state that a saved text gives is one that requests have led to.
