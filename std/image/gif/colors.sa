@@ -40,11 +40,11 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
         invariant len(entries) == i and all(e == 0 for e in entries)
         entries.push(0)
     mut table: Bytes = [0, 0, 0]
-    mut indices: Bytes = []
-    indices.reserve(n)
+    mut indices = pixels[:n].own()
     mut count = 1
     mut clear = false
-    mut last = 0
+    mut lastKey = -1
+    mut lastAlpha = -1
     mut lastIndex = 0
     for p in range(n):
         invariant len(entries) == slots and all(e >= 0 for e in entries)
@@ -53,15 +53,17 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
             for e in entries
         )
         invariant 1 <= count <= 256 and len(table) == count * 3
-        invariant len(indices) == p and all(x < count for x in indices)
-        invariant 0 <= last and 0 <= lastIndex < count
+        invariant len(indices) == n and all(indices[q] < count for q in range(p))
+        invariant -1 <= lastKey and lastKey <= 0x1000000
+        invariant -1 <= lastAlpha and lastAlpha <= 255 and 0 <= lastIndex < count
         at = p * 4
-        if pixels[at + 3] < 128:
-            clear = true
-            indices.push(0)
-        else:
-            key = (pixels[at] << 16) + (pixels[at + 1] << 8) + pixels[at + 2] + 1
-            if key != last:
+        alpha = pixels[at + 3]
+        key = (pixels[at] << 16) + (pixels[at + 1] << 8) + pixels[at + 2] + 1
+        if key != lastKey or alpha != lastAlpha:
+            if alpha < 128:
+                clear = true
+                lastIndex = 0
+            else:
                 h0 = key * 40503 >> 8
                 proof:
                     assert 0 <= h0
@@ -76,7 +78,7 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
                         for e in entries
                     )
                     invariant 1 <= count <= 256 and len(table) == count * 3
-                    invariant all(x < count for x in indices)
+                    invariant all(indices[q] < count for q in range(p))
                     invariant 0 <= lastIndex < count
                     e = entries[h]
                     if e == 0:
@@ -105,8 +107,17 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
                     h = (h + 1) & (slots - 1)
                 if not found:
                     return None
-                last = key
-            indices.push(lastIndex)
+            lastKey = key
+            lastAlpha = alpha
+        proof:
+            before = indices
+        indices[p] = lastIndex
+        proof:
+            assert all(indices[q] < count for q in range(p + 1)):
+                if q < p:
+                    assert indices[q] == before[q]
+                else:
+                    assert indices[q] == lastIndex
     size = bitsFor(count)
     proof:
         twoSmall()

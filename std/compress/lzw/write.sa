@@ -1,6 +1,7 @@
 use std.math.bits
 
 const slots = 16384
+const tableSize = 32768
 
 # What the reader knows before it reads a code. Only proofs use it.
 type Step(w: int, codes: Codes, out: Bytes)
@@ -13,21 +14,22 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
         assert first == bits.two(width)
         assert bits.two(width + 1) == 2 * first
     room = 4096 - first - 2
-    mut table: List[int] = []
-    table.reserve(slots)
-    for j in range(slots):
+    direct = first <= 8
+    mut table: List[u16] = []
+    table.reserve(tableSize)
+    for j in range(tableSize):
         invariant len(table) == j and all(table[k] == 0 for k in range(len(table)))
         table.push(0)
-    mut keys: List[int] = []
+    mut keys: List[u32] = []
     keys.reserve(room)
     mut out: Bytes = []
     out.reserve(len(data) // 2 + 16)
     mut acc = 0
     mut n = 0
     mut w = width + 1
-    mut learnedCount = 0
-    mut hasLast = false
     proof:
+        mut learnedCount = 0
+        mut hasLast = false
         mut all_: List[int] = []
         mut vals: List[int] = []
         start0 = Step(width + 1, Codes([], ""), "")
@@ -53,8 +55,8 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
             mut from = 0
         for i in range(1, len(data)):
             invariant 0 <= from < i and width + 1 <= w <= longest and 0 <= n < 8
-            invariant len(out) <= 6 * i and len(table) == slots and len(keys) <= room
-            invariant all(0 <= table[k] <= len(keys) for k in range(slots))
+            invariant len(out) <= 6 * i and len(table) == tableSize and len(keys) <= room
+            invariant all(0 <= table[k] <= len(keys) for k in range(tableSize))
             invariant 0 <= learnedCount and w == longest or first + 2 + learnedCount < bits.two(w)
             invariant 0 <= learnedCount <= room
             invariant len(all_) == 8 * len(out) + n and flushed(out, all_, order)
@@ -83,20 +85,35 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
             invariant textOf(texts, first, cur) == data[from:i]
             b = data[i]
             key = cur * 256 + b
-            mut h = ((key >> 12) ^ key) & (slots - 1)
+            mut h = 0
             mut found = 0
-            for probe in range(slots):
-                invariant 0 <= h < slots and found == 0
-                e = table[h]
-                if e == 0:
-                    break
-                if keys[e - 1] == key:
-                    found = e
-                    break
+            if direct:
                 proof:
-                    assert 0 <= h + 1
-                    bits.bothFits(h + 1, slots - 1)
-                h = (h + 1) & (slots - 1)
+                    assert first <= 8
+                    assert 0 <= cur and cur < 4096
+                    assert 0 <= b and b < first
+                    assert 0 <= cur * first + b and cur * first + b < 4096 * first
+                    assert 4096 * first <= tableSize
+                h = (cur << width) + b
+                e = table[h]
+                if e > 0 and keys[e - 1] == key:
+                    found = e
+            else:
+                h = ((key >> 12) ^ key) & (slots - 1)
+                for probe in range(slots):
+                    invariant 0 <= h < slots and found == 0
+                    e = table[h]
+                    if e == 0:
+                        break
+                    if keys[e - 1] == key:
+                        found = e
+                        break
+                    proof:
+                        assert 0 <= h + 1
+                        bits.bothFits(h + 1, slots - 1)
+                    h = (h + 1) & (slots - 1)
+            proof:
+                assert 0 <= h and h < tableSize
             if found > 0:
                 proof:
                     k = found - 1
@@ -109,6 +126,9 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
                 proof:
                     a = steps[len(vals)]
                     text = data[from:i]
+                    wasLast = hasLast
+                    wasCount = learnedCount
+                    oldW = w
                     codeMeans(a.codes, texts, first, cur, data[from])
                     next_ = learned(a.codes, first, text)
                     after = Step(widened(next_, first, w), next_, data[:i])
@@ -122,14 +142,42 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
                     vals = vals + [cur]
                     steps = steps + [after]
                     poss = poss + [len(all_)]
-                if hasLast:
-                    learnedCount += 1
-                hasLast = true
-                if w < longest and first + 2 + learnedCount >= 1 << w:
+                proof:
+                    learnedCount = len(keys)
+                    hasLast = true
+                if w < longest and first + 2 + len(keys) >= 1 << w:
                     w += 1
                     proof:
                         assert bits.two(w) == 2 * bits.two(w - 1)
                 proof:
+                    assert len(next_.meanings) == learnedCount
+                    assert next(next_, first) == first + 2 + learnedCount
+                    assert bits.two(oldW) == 1 << oldW
+                    if w == oldW:
+                        if oldW == longest:
+                            assert after.w == oldW
+                        else:
+                            assert first + 2 + learnedCount < bits.two(oldW)
+                            assert after.w == oldW
+                    else:
+                        assert w == oldW + 1
+                        assert oldW < longest
+                        assert first + 2 + learnedCount >= bits.two(oldW)
+                        assert after.w == oldW + 1
+                    assert after.w == w
+                    assert from < i and text != "" and text[0] == data[from]
+                    if wasLast:
+                        assert learnedCount == wasCount + 1
+                        assert texts[:wasCount] == a.codes.meanings
+                        assert texts[wasCount] == a.codes.last + [text[0]]
+                        assert len(texts) == wasCount + 1
+                        assert a.codes.last != ""
+                        assert first + 2 + wasCount < bits.two(longest)
+                        assert next_.meanings == a.codes.meanings + [a.codes.last + [text[0]]]
+                    else:
+                        assert texts == [] and learnedCount == 0
+                        assert a.codes.last == ""
+                        assert next_.meanings == a.codes.meanings
                     assert next_.meanings == texts
                     from = i
                 if len(keys) < room:
@@ -153,6 +201,10 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
                     proof:
                         cleared = Step(width + 1, Codes([], ""), data[:i])
                         twoUpTo(w)
+                        assert steps[len(vals)].w == w
+                        assert steps[len(vals)].out == data[:i]
+                        assert 0 <= first and first < bits.two(w)
+                        assert stepOk(steps[len(vals)], first, cleared, width, len(data))
                         extend(all_, vals, steps, poss, first, cleared, order, width, len(data), w)
                     emit(mut out, mut acc, mut n, first, w, order, all_)
                     proof:
@@ -161,14 +213,18 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
                         steps = steps + [cleared]
                         poss = poss + [len(all_)]
                         texts = []
+                        learnedCount = 0
+                        hasLast = false
                     w = width + 1
-                    learnedCount = 0
-                    hasLast = false
                     keys.clear()
-                    for j in range(slots):
-                        invariant len(table) == slots and all(table[k] == 0 for k in range(j))
+                    for j in range(tableSize):
+                        invariant len(table) == tableSize
+                            and all(table[k] == 0 for k in range(j))
                         table[j] = 0
                 cur = b
+                proof:
+                    assert steps[len(vals)].w == w
+                    assert steps[len(vals)].out == data[:from]
         proof:
             a = steps[len(vals)]
             text = data[from:]
@@ -191,15 +247,28 @@ impl write(data: Bytes, order: Order, width: int) -> Bytes:
             )
             assert poss[0] == 0 and steps[0] == start0 and poss[len(vals)] == len(all_)
             assert steps[len(vals)] == after
-        if hasLast:
-            learnedCount += 1
         proof:
+            if hasLast:
+                assert len(next_.meanings) == learnedCount + 1
+                assert len(keys) == learnedCount + 1
+            else:
+                assert len(next_.meanings) == 0 and len(keys) == 0
+            assert len(next_.meanings) == len(keys)
+            learnedCount = len(keys)
             assert len(next_.meanings) == learnedCount
         proof:
             wBefore = w
             twoUpTo(w)
-        w = wider(w, learnedCount, first, next_.meanings, next_.last)
+        w = wider(w, len(keys), first, next_.meanings, next_.last)
         proof:
+            assert learnedCount == len(keys)
+            assert len(next_.meanings) == learnedCount
+            assert w
+                == (
+                    wBefore + 1
+                        if wBefore < 12 and first + 2 + learnedCount >= bits.two(wBefore)
+                        else wBefore
+                )
             roomAfter(first, learnedCount, wBefore, w)
         proof:
             assert steps[len(vals)] == after and after.out == data
