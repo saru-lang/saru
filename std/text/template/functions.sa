@@ -73,6 +73,53 @@ impl inScript(s: Bytes, n: int) -> Bytes:
             out.push(c)
     return out
 
+impl scriptText(s: Bytes, n: int) -> Bytes:
+    mut out: Bytes = []
+    if n <= 0 or n > len(s):
+        return out
+    for i in range(n):
+        invariant out == scriptText(s, i)
+        c = s[i]
+        if isWordy(c) or c >= 128 or among(c, " .,-_:;()!?*=#@%^~|[]{}"):
+            out.push(c)
+            assert scriptText(s, i + 1) == scriptText(s, i) + [c]
+        else:
+            out.append("\\u00")
+            out.push(hexDigit(c // 16))
+            out.push(hexDigit(c % 16))
+    return out
+
+impl isStyle(s: Bytes) -> bool:
+    for i in range(len(s)):
+        invariant all(isWordy(c) or c in " .,%#-" for c in s[:i])
+        c = s[i]
+        if not (isWordy(c) or c == ' ' or c == '.' or c == ',' or c == '%' or c == '#' or c == '-'):
+            assert not (isWordy(s[i]) or s[i] in " .,%#-")
+            assert not all(isWordy(x) or x in " .,%#-" for x in s)
+            return false
+        assert s[:i + 1] == s[:i] + [c]
+    assert s[:len(s)] == s
+    small = strings.toLower(s)
+    return strings.index(small, "expression") is None and strings.index(small, "binding") is None
+
+impl bare(s: Bytes, n: int) -> Bytes:
+    mut out: Bytes = []
+    if n <= 0 or n > len(s):
+        return out
+    for i in range(n):
+        invariant out == bare(s, i)
+        c = s[i]
+        if isWordy(c) or c >= 128 or c == '.' or c == '-' or c == '_':
+            out.push(c)
+        else:
+            out.append("&#x")
+            out.push(hexDigit(c // 16))
+            out.push(hexDigit(c % 16))
+            out.push(';')
+            assert [';'] == ";"
+            assert bare(s, i + 1) == bare(s, i) + ("&#x" + [digit(c // 16), digit(c % 16)] + ";")
+    return out
+
 # What a function gives for its arguments.
 fn callIt(name: Bytes, args: List[Got]) -> r: Option[json.Value]:
     ensure r == called(name, [at(a) for a in args])
@@ -87,6 +134,24 @@ fn callIt(name: Bytes, args: List[Got]) -> r: Option[json.Value]:
     if name == "html":
         text = printedText(args)
         return Some(json.Text(html.escape(text)))
+    if name == "jstext":
+        text = printedText(args)
+        return Some(json.Text(scriptText(text, len(text))))
+    if name == "css":
+        text = printedText(args)
+        if isStyle(text):
+            return Some(json.Text(text))
+        return Some(json.Text("unset"))
+    if name == "bare":
+        text = printedText(args)
+        return Some(json.Text(bare(text, len(text))))
+    if name == "quoted":
+        text = printedText(args)
+        mut out: Bytes = []
+        out.push('"')
+        out.append(html.escape(text))
+        out.push('"')
+        return Some(json.Text(out))
     if name == "urlquery":
         text = printedText(args)
         return Some(json.Text(url.encode(text)))
@@ -231,7 +296,8 @@ fn anySame(args: List[Got]) -> r: bool:
 fn ofOne(name: Bytes, v: json.Value) -> r: Option[json.Value]:
     require name != "print" and name != "trusted" and name != "println" and name != "html"
     require name != "urlquery" and name != "link" and name != "index" and name != "eq"
-    require name != "printf"
+    require name != "printf" and name != "jstext" and name != "css" and name != "bare"
+    require name != "quoted"
     ensure r == called(name, [v])
     if name == "not":
         return Some(json.Bool(not isTrue(v)))
@@ -304,7 +370,8 @@ fn cut(v: json.Value, from: int, to: Option[int]) -> r: Option[json.Value]:
 fn ofTwo(name: Bytes, a: json.Value, b: json.Value) -> r: Option[json.Value]:
     require name != "print" and name != "trusted" and name != "println" and name != "html"
     require name != "urlquery" and name != "link" and name != "index" and name != "eq"
-    require name != "slice" and name != "printf"
+    require name != "slice" and name != "printf" and name != "jstext" and name != "css"
+    require name != "bare" and name != "quoted"
     ensure r == called(name, [a, b])
     if name == "ne":
         return Some(json.Bool(not isSame(a, b)))
@@ -333,3 +400,16 @@ fn ofTwo(name: Bytes, a: json.Value, b: json.Value) -> r: Option[json.Value]:
             case None:
                 return None
     return None
+
+impl isWordy(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+
+fn among(c: int, these: Bytes) -> r: bool:
+    ensure r == (c in these)
+    for i in range(len(these)):
+        invariant not (c in these[:i])
+        assert these[:i + 1] == these[:i] + [these[i]]
+        if these[i] == c:
+            return true
+    assert these[:len(these)] == these
+    return false

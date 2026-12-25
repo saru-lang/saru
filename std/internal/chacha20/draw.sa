@@ -1,0 +1,71 @@
+use std.math.bits
+
+# The words of one block of the fast stream, before they are put in order.
+fn fastState(key: Bytes, count: int, nonce: Bytes) -> State:
+    require len(key) == 32 and len(nonce) == 12 and 0 <= count < wordRange
+    require all(nonce[i] == 0 for i in range(12))
+    ensure wordsState(result)
+    ensure all(wordOf(result, j) == fastBlock(key, count)[j] for j in range(16))
+    s = startState(key, count, nonce)
+    mut cur = s
+    for r in range(4):
+        invariant cur == rounds(s, r)
+        invariant wordsState(cur)
+        assert rounds(s, r + 1) == doubleRound(rounds(s, r))
+        cur = doubleRound(cur)
+    proof:
+        zeroNonce(nonce)
+        assert s == start(key, count, [0 for i in range(12)])
+    mixedIn = State(
+        cur.a, cur.b, cur.c, cur.d,
+        addWord(cur.e, s.e), addWord(cur.f, s.f), addWord(cur.g, s.g), addWord(cur.h, s.h),
+        addWord(cur.i, s.i), addWord(cur.j, s.j), addWord(cur.k, s.k), addWord(cur.l, s.l),
+        cur.m, cur.n, cur.o, cur.p
+    )
+    proof:
+        f = fastBlock(key, count)
+        assert wordOf(mixedIn, 0) == f[0] and wordOf(mixedIn, 1) == f[1] and wordOf(mixedIn, 2) == f[2] and wordOf(mixedIn, 3) == f[3]
+        assert wordOf(mixedIn, 4) == f[4] and wordOf(mixedIn, 5) == f[5] and wordOf(mixedIn, 6) == f[6] and wordOf(mixedIn, 7) == f[7]
+        assert wordOf(mixedIn, 8) == f[8] and wordOf(mixedIn, 9) == f[9] and wordOf(mixedIn, 10) == f[10] and wordOf(mixedIn, 11) == f[11]
+        assert wordOf(mixedIn, 12) == f[12] and wordOf(mixedIn, 13) == f[13] and wordOf(mixedIn, 14) == f[14] and wordOf(mixedIn, 15) == f[15]
+    return mixedIn
+
+proof zeroNonce(nonce: Bytes):
+    require len(nonce) == 12 and all(nonce[i] == 0 for i in range(12))
+    ensure nonce == [0 for i in range(12)]
+    pass
+
+fn joined(low: int, high: int) -> u64:
+    require 0 <= low < wordRange and 0 <= high < wordRange
+    ensure result == low + wordRange * high
+    l: u64 = low
+    h: u64 = high
+    scaled: u64 = h * 0x100000000
+    sum: u64 = l + scaled
+    return sum
+
+impl draw(key: Bytes, count: int, mut into: List[u64]):
+    mut nonce: Bytes = []
+    for i in range(12):
+        invariant len(nonce) == i and all(nonce[j] == 0 for j in range(i))
+        nonce.push(0)
+    a = fastState(key, count, nonce)
+    b = fastState(key, count + 1, nonce)
+    c = fastState(key, count + 2, nonce)
+    d = fastState(key, count + 3, nonce)
+    for j in range(16):
+        invariant len(into) == 32
+        invariant all(into[k] == drawn(key, count, k) for k in range(2 * j))
+        even = joined(stateWord(a, j), stateWord(b, j))
+        odd = joined(stateWord(c, j), stateWord(d, j))
+        proof:
+            drawnPair(key, count, j)
+        into[2 * j] = even
+        into[2 * j + 1] = odd
+
+proof drawnPair(key: Bytes, count: int, j: int):
+    require 0 <= j < 16
+    ensure drawn(key, count, 2 * j) == fastBlock(key, count)[j] + wordRange * fastBlock(key, count + 1)[j]
+    ensure drawn(key, count, 2 * j + 1) == fastBlock(key, count + 2)[j] + wordRange * fastBlock(key, count + 3)[j]
+    assert (2 * j) // 2 == j and (2 * j) % 2 == 0
+    assert (2 * j + 1) // 2 == j and (2 * j + 1) % 2 == 1

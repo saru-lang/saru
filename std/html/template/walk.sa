@@ -123,7 +123,7 @@ fn walkOne(
         case template.Show(value):
             match shownIn(p, value):
                 case Some(e):
-                    after = try settled(name, p)
+                    after = try settled(name, filled(p))
                     return Ok(Done(template.Show(e), after))
                 case None:
                     return Err(Unsafe(name.clone()))
@@ -190,6 +190,38 @@ fn wrapped(with: Bytes, take e: template.Expression) -> r: template.Expression:
     assert arguments == [inner]
     return template.Call(with.clone(), arguments)
 
+fn filled(take p: Place) -> r: Place:
+    ensure r == afterValue(p)
+    match take p:
+        case Before(tag, _):
+            return Filled(tag)
+        case Plain:
+            return Plain
+        case Tag(name):
+            return Tag(name)
+        case Within(tag):
+            return Within(tag)
+        case Naming(tag, name):
+            return Naming(tag, name)
+        case Named(tag, name):
+            return Named(tag, name)
+        case Value(tag, name, mark, start):
+            return Value(tag, name, mark, start)
+        case Filled(tag):
+            return Filled(tag)
+        case Broken:
+            return Broken
+        case Comment(dashes):
+            return Comment(dashes)
+        case Raw(tag, last, script):
+            return Raw(tag, last, script)
+
+fn styled(name: Bytes, take e: template.Expression) -> r: template.Expression:
+    ensure r == (call("css", e) if name == "style" else e)
+    if name == "style":
+        return wrapped("css", e)
+    return e
+
 fn shownIn(p: Place, take e: template.Expression) -> r: Option[template.Expression]:
     ensure r == guarded(p, e)
     match p:
@@ -197,26 +229,43 @@ fn shownIn(p: Place, take e: template.Expression) -> r: Option[template.Expressi
             if calls(e, "html") or calls(e, "trusted"):
                 return Some(e)
             return Some(wrapped("html", e))
-        case Value(_, name, _, start):
+        case Before(_, name):
             if coded(name):
                 return None
             if linked(name):
-                if start is Harmful:
-                    return None
+                return Some(wrapped("quoted", wrapped("link", e)))
+            return Some(wrapped("quoted", styled(name, e)))
+        case Value(_, name, mark, start):
+            if coded(name) or start is Harmful or mark == 0 and start is Empty:
+                return None
+            if linked(name):
                 if start is Empty:
                     return Some(wrapped("html", wrapped("link", e)))
                 return Some(wrapped("urlquery", e))
-            if calls(e, "html"):
-                return Some(e)
-            return Some(wrapped("html", e))
+            shown = styled(name, e)
+            if mark == 0:
+                return Some(wrapped("bare", shown))
+            if calls(shown, "html"):
+                return Some(shown)
+            return Some(wrapped("html", shown))
         case Raw(tag, _, script):
             if tag == "title" or tag == "textarea":
                 return Some(wrapped("html", e))
-            if tag == "script" and script is Code:
-                if calls(e, "json"):
-                    return Some(e)
-                return Some(wrapped("json", e))
-            return None
+            if tag == "style":
+                return Some(wrapped("css", e))
+            if tag != "script":
+                return None
+            match script:
+                case Code:
+                    if calls(e, "json"):
+                        return Some(e)
+                    return Some(wrapped("json", e))
+                case Quote(_, escaped):
+                    if escaped:
+                        return None
+                    return Some(wrapped("jstext", e))
+                case _:
+                    return None
         case _:
             return None
 
@@ -253,8 +302,10 @@ fn loosened(take p: Place) -> r: Option[Place]:
             return Some(Named(tag, name))
         case Before(tag, name):
             return Some(Before(tag, name))
-        case Bare(tag):
-            return Some(Bare(tag))
+        case Filled(tag):
+            return Some(Filled(tag))
+        case Broken:
+            return Some(Broken)
         case Comment(dashes):
             return Some(Comment(dashes))
 

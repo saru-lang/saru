@@ -5,8 +5,8 @@
 #     <a href="{{.link}}" title="{{.title}}">{{.title}}</a>
 #     <script>show({{.data}});</script>
 #
-# A template with a value in a place where nothing makes it safe, such as a style,
-# the name of a tag, or an attribute without quotes, is refused when it is read.
+# A template with a value in a place where nothing makes it safe, such as the name of
+# a tag or an attribute that holds a script, is refused when it is read.
 
 use std.encoding.json
 use std.strings
@@ -35,8 +35,9 @@ private type Place = Plain
     | Naming(tag: Bytes, name: Bytes)  # in the name of an attribute
     | Named(tag: Bytes, name: Bytes)  # after one
     | Before(tag: Bytes, name: Bytes)  # after "="
-    | Value(tag: Bytes, name: Bytes, mark: int, start: Start)
-    | Bare(tag: Bytes)  # in a value without quotes
+    | Value(tag: Bytes, name: Bytes, mark: int, start: Start)  # mark is the quote around it, or 0
+    | Filled(tag: Bytes)  # after a value that a quote cannot follow, so that a space has to
+    | Broken  # where that is missing
     | Comment(dashes: int)  # how much of "-->" came last, and 3 after "--!"
     | Raw(tag: Bytes, last: Bytes, script: Script)  # in an element that holds no tags
 
@@ -108,17 +109,25 @@ private fn step(p: Place, c: int) -> Place:
         case Before(tag, name):
             if c == '>':
                 return opened(tag)
-            return p if isSpace(c) else Value(tag, name, c, Empty if isLink(name) else Any) if c == '"' or c == '\'' else Bare(tag)
+            return p if isSpace(c) else Value(tag, name, c, begin(name)) if c == '"' or c == '\'' else Value(tag, name, 0, further(begin(name), c))
         case Value(tag, name, mark, start):
-            return Within(tag) if c == mark else Value(tag, name, mark, further(start, c))
-        case Bare(tag):
-            return opened(tag) if c == '>' else Within(tag) if isSpace(c) else p
+            if mark == 0 and c == '>':
+                return opened(tag)
+            isEnd = isSpace(c) if mark == 0 else c == mark
+            return Within(tag) if isEnd else Value(tag, name, mark, further(start, c))
+        case Filled(tag):
+            return opened(tag) if c == '>' else Within(tag) if isSpace(c) else Broken
+        case Broken:
+            return Broken
         case Comment(dashes):
             if c == '>' and dashes >= 2:
                 return Plain
             return Comment(dashes + 1 if dashes < 2 else 2) if c == '-' and dashes < 3 else Comment(3) if c == '!' and dashes == 2 else Comment(1 if c == '-' else 0)
         case Raw(tag, last, script):
             return inRaw(tag, last, script, c)
+
+private fn begin(name: Bytes) -> Start:
+    return Empty if isLink(name) else Any
 
 private fn further(start: Start, c: int) -> Start:
     match start:
@@ -141,7 +150,7 @@ private fn isLink(name: Bytes) -> bool:
     return name in ["action", "background", "cite", "classid", "codebase", "data", "formaction", "href", "icon", "longdesc", "manifest", "ping", "poster", "profile", "src", "usemap", "xlink:href"]
 
 private fn isCode(name: Bytes) -> bool:
-    return name[:2] == "on" or name in ["style", "srcdoc", "srcset", "imagesrcset"]
+    return name[:2] == "on" or name in ["srcdoc", "srcset", "imagesrcset"]
 
 private fn calls(e: template.Expression, name: Bytes) -> bool:
     match e:
@@ -162,20 +171,40 @@ private fn guarded(p: Place, e: template.Expression) -> Option[template.Expressi
     match p:
         case Plain:
             return Some(inPage(e))
-        case Value(_, name, _, start):
+        case Before(_, name):
             if isCode(name):
                 return None
+            return Some(call("quoted", call("link", e) if isLink(name) else call("css", e) if name == "style" else e))
+        case Value(_, name, mark, start):
+            if isCode(name) or start is Harmful or mark == 0 and start is Empty:
+                return None
             if isLink(name):
-                if start is Harmful:
-                    return None
                 return Some(call("html", call("link", e))) if start is Empty else Some(call("urlquery", e))
-            return Some(e if calls(e, "html") else call("html", e))
+            shown = call("css", e) if name == "style" else e
+            return Some(call("bare", shown) if mark == 0 else shown if calls(shown, "html") else call("html", shown))
         case Raw(tag, _, script):
             if tag == "title" or tag == "textarea":
                 return Some(call("html", e))
-            return Some(e if calls(e, "json") else call("json", e)) if tag == "script" and script is Code else None
+            if tag == "style":
+                return Some(call("css", e))
+            if tag != "script":
+                return None
+            match script:
+                case Code:
+                    return Some(e if calls(e, "json") else call("json", e))
+                case Quote(_, escaped):
+                    return None if escaped else Some(call("jstext", e))
+                case _:
+                    return None
         case _:
             return None
+
+private fn afterValue(p: Place) -> Place:
+    match p:
+        case Before(tag, _):
+            return Filled(tag)
+        case _:
+            return p
 
 # The place after something that may stand there or not, or that comes any number
 # of times.
@@ -235,7 +264,7 @@ private fn one(name: Bytes, node: template.Node, p: Place, loop: Place) -> Resul
         case template.Show(value):
             match guarded(p, value):
                 case Some(e):
-                    return Ok(Walked([template.Show(e)], try joined(name, p, p)))
+                    return Ok(Walked([template.Show(e)], try joined(name, afterValue(p), afterValue(p))))
                 case None:
                     return Err(Unsafe(name))
         case template.If(var, test, then, otherwise):

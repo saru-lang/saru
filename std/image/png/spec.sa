@@ -1,10 +1,11 @@
-# Pictures as PNG files, which lose nothing. Of colors with 16 bits a part the
-# upper 8 are read.
+# Pictures as PNG files, which lose nothing. read takes the upper 8 bits of colors
+# with 16 bits a part, and readDeep all of them.
 
 use std.compress.zlib
 use std.encoding.binary
 use std.hash.crc32
 use std.image
+use std.image.color
 
 # What a file says of its picture before the picture comes. bits is the size of
 # a sample. laced says that a rough picture comes first and gets finer.
@@ -290,6 +291,25 @@ private fn pixel(h: Header, p: Parts, s: Bytes, start: int, x: int) -> Bytes:
         case FullAlpha:
             return [one, scaled(b, h.bits), scaled(c, h.bits), scaled(d, h.bits)]
 
+# The 8 bytes of pixel x of a line, where each part has 16 bits.
+private fn deepPixel(h: Header, p: Parts, s: Bytes, start: int, x: int) -> Bytes:
+    if h.bits != 16:
+        few = pixel(h, p, s, start, x)
+        return [few[i // 2] for i in range(8)]
+    at = start + x * samples(h.kind) * 2
+    one = [byteAt(s, at), byteAt(s, at + 1)]
+    match h.kind:
+        case GrayAlpha:
+            return one + one + one + [byteAt(s, at + 2), byteAt(s, at + 3)]
+        case FullAlpha:
+            return [byteAt(s, at + i) for i in range(8)]
+        case Full:
+            a = pixel(h, p, s, start, x)[3]
+            return [byteAt(s, at + i) for i in range(6)] + [a, a]
+        case _:
+            a = pixel(h, p, s, start, x)[3]
+            return one + one + one + [a, a]
+
 # The lines of pass k.
 private fn passLines(h: Header, raw: Bytes, k: int) -> Bytes:
     return lines(raw, passStart(h, k), lineLength(h, wide(h, k)), step(h), high(h, k))
@@ -306,6 +326,17 @@ private fn pixels(h: Header, p: Parts, raw: Bytes, n: int) -> Bytes:
         return ""
     return pixels(h, p, raw, n - 1) + pixelAt(h, p, raw, (n - 1) % h.width, (n - 1) // h.width)
 
+private fn deepPixelAt(h: Header, p: Parts, raw: Bytes, x: int, y: int) -> Bytes:
+    k = passFor(h.laced, x, y)
+    its = passOf(h.laced, k)
+    return deepPixel(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
+
+private fn deepPixels(h: Header, p: Parts, raw: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or h.width <= 0:
+        return ""
+    return deepPixels(h, p, raw, n - 1) + deepPixelAt(h, p, raw, (n - 1) % h.width, (n - 1) // h.width)
+
 private fn areAllWays(h: Header, raw: Bytes) -> bool:
     return all(wide(h, k) <= 0 or areWays(raw, passStart(h, k), lineLength(h, wide(h, k)), high(h, k)) for k in range(passes(h)))
 
@@ -314,9 +345,9 @@ private fn unpacked(why: zlib.Problem) -> Problem:
         return Cut
     return Damaged if why is zlib.Damaged else Bad
 
-# most is how many pixels there may be, so that a few bytes cannot fill the
-# memory.
-fn read(s: Bytes, most: int) -> Result[image.Image, Problem]:
+private type Opened(header: Header, parts: Parts, raw: Bytes)
+
+private fn opened(s: Bytes, most: int) -> Result[Opened, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
     h = try header(s)
     if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
@@ -333,8 +364,33 @@ fn read(s: Bytes, most: int) -> Result[image.Image, Problem]:
                 return Err(Cut)
             if not areAllWays(h, raw.data):
                 return Err(Bad)
-            return Ok(image.Image(h.width, h.height, pixels(h, p, raw.data, h.width * h.height)))
+            return Ok(Opened(h, p, raw.data))
+
+# most is how many pixels there may be, so that a few bytes cannot fill the
+# memory.
+fn read(s: Bytes, most: int) -> Result[image.Image, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
+    o = try opened(s, most)
+    h = o.header
+    return Ok(image.Image(h.width, h.height, pixels(h, o.parts, o.raw, h.width * h.height)))
+
+fn readDeep(s: Bytes, most: int) -> Result[image.Deep, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
+    o = try opened(s, most)
+    h = o.header
+    return Ok(image.Deep(h.width, h.height, deepPixels(h, o.parts, o.raw, h.width * h.height)))
 
 fn write(p: image.Image) -> s: Bytes:
     require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
     ensure len(s) >= 0x1000000000000 or read(s, p.width * p.height) == Ok(p)
+
+fn writeDeep(p: image.Deep) -> s: Bytes:
+    require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
+    ensure len(s) >= 0x1000000000000 or readDeep(s, p.width * p.height) == Ok(p)
+
+# The file says that the picture is gray, and is about a third as large.
+fn writeGray(p: image.Gray) -> s: Bytes:
+    require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
+    ensure len(s) >= 0x1000000000000 or header(s) is Ok and header(s).value.kind is Gray
+    ensure len(s) >= 0x1000000000000 or read(s, p.width * p.height) is Ok
+        and all(all(read(s, p.width * p.height).value.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)) for y in range(p.height))

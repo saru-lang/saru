@@ -1,0 +1,540 @@
+# Colors with 16 bits a part, and pictures in gray.
+
+use std.compress.zlib
+use std.encoding.binary
+use std.image
+use std.image.color
+
+# A file that was written, with the lines that are in it.
+type Sealed(file: Bytes, lines: Bytes, packed: Bytes)
+
+# A file whose lines of so many bytes are those of plain, not laced.
+fn sealed(plain: Bytes, h: Header, length: int, way: int) -> out: Sealed:
+    require 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000 and h.width * h.height < 0x100000000
+    require not h.laced and (h.bits == 8 and h.kind is Gray and way == 1 or h.bits == 16 and h.kind is FullAlpha and way == 8)
+    require length == h.width * way and len(plain) == h.height * length
+    ensure lines(out.lines, 0, length, way, h.height) == plain
+    ensure len(out.file) >= 0x1000000000000
+        or header(out.file) == Ok(h) and opened(out.file, h.width * h.height) == Ok(Opened(h, Parts("", "", out.packed), out.lines))
+    proof:
+        small(h.width, 0x1000000, way, 8)
+        small(h.height, h.height, length, h.width * 8)
+        small(h.width, 0x1000000, h.height, 0x1000000)
+        assert h.height * (h.width * 8) == h.width * h.height * 8
+        assert h.height * (length + 1) == h.height * length + h.height
+    rows = sieve(plain, length, way, h.height)
+    packed = zlib.write(rows)
+    bits: u8 = h.bits
+    colors: u8 = 0 if h.kind is Gray else 6
+    mut head: Bytes = []
+    head.append(binary.asBig(h.width, 4))
+    head.append(binary.asBig(h.height, 4))
+    head.push(bits)
+    head.push(colors)
+    head.push(0)
+    head.push(0)
+    head.push(0)
+    if len(packed) >= 0x1000000000000:
+        return Sealed(packed.clone(), rows, packed)
+    mut out: Bytes = []
+    out.append(signature)
+    putChunk(mut out, "IHDR", head)
+    putShort(mut out, packed)
+    putChunk(mut out, "IEND", "")
+    proof:
+        if len(out) < 0x1000000000000:
+            assert colors == colorCode(h.kind)
+            assert out == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
+            assert zlib.read(packed, len(rows)) == Ok(zlib.Whole(rows, len(packed)))
+            fileReads(out, h, head, packed)
+            got = Parts("", "", packed)
+            assert isWhole(h, got)
+            onePass(h)
+            assert samples(h.kind) * h.bits == way * 8
+            assert lineLength(h, h.width) == length and step(h) == way
+            assert passStart(h, passes(h)) == len(rows)
+            assert areAllWays(h, rows)
+            assert header(out) == Ok(h) and h.width < image.largest and h.height < image.largest
+            assert partsFrom(out, 33, Parts("", "", "")) == Ok(got)
+            assert zlib.read(got.packed, passStart(h, passes(h))) == Ok(zlib.Whole(rows, len(packed)))
+            openedIs(out, h, got, rows, len(packed), h.width * h.height)
+    return Sealed(out, rows, packed)
+
+impl writeDeep(p: image.Deep) -> Bytes:
+    proof:
+        small(p.width, 0x1000000, p.height, 0x1000000)
+    h = Header(p.width, p.height, 16, FullAlpha, false)
+    length = p.width * 8
+    proof:
+        assert p.height * length == p.width * p.height * 8
+    out = sealed(p.pixels, h, length, 8)
+    file = out.file.clone()
+    if len(file) >= 0x1000000000000:
+        return file
+    proof:
+        q = Parts("", "", out.packed)
+        n = p.width * p.height
+        onePass(h)
+        assert step(h) == 8 and lineLength(h, p.width) == length
+        assert passLines(h, out.lines, 0) == p.pixels
+        deepBack(p, h, q, out.lines, n)
+        assert p.pixels[:n * 8] == p.pixels
+        assert readDeep(file, n) == Ok(image.Deep(p.width, p.height, p.pixels))
+        assert image.Deep(p.width, p.height, p.pixels) == p
+    return file
+
+proof deepBack(p: image.Deep, h: Header, q: Parts, rows: Bytes, n: int):
+    require 0 < p.width and 0 < p.height and h == Header(p.width, p.height, 16, FullAlpha, false)
+    require len(p.pixels) == p.width * p.height * 8 and 0 <= n <= p.width * p.height
+    require passLines(h, rows, 0) == p.pixels and lineLength(h, p.width) == p.width * 8
+    require all(0 <= b < 256 for b in p.pixels)
+    ensure deepPixels(h, q, rows, n) == p.pixels[:n * 8]
+    decreases n
+    if n > 0:
+        deepBack(p, h, q, rows, n - 1)
+        m = n - 1
+        x = m % p.width
+        y = m // p.width
+        assert m == y * p.width + x and 0 <= x < p.width and 0 <= y
+        if y >= p.height:
+            small(p.height, y, p.width, p.width)
+            assert false
+        deepFlat(h, q, rows, x, y)
+        start = y * (p.width * 8)
+        assert start + x * 8 == m * 8
+        small(m + 1, p.width * p.height, 8, 8)
+        assert m * 8 + 8 <= len(p.pixels)
+        eight = [byteAt(p.pixels, m * 8 + i) for i in range(8)]
+        assert samples(h.kind) == 4
+        assert deepPixel(h, q, p.pixels, start, x) == eight
+        assert eight == p.pixels[m * 8:m * 8 + 8]:
+            assert all(eight[i] == p.pixels[m * 8 + i] for i in range(8)):
+                assert byteAt(p.pixels, m * 8 + i) == p.pixels[m * 8 + i]
+        assert deepPixels(h, q, rows, n) == deepPixels(h, q, rows, m) + deepPixelAt(h, q, rows, x, y)
+        assert p.pixels[:n * 8] == p.pixels[:m * 8] + p.pixels[m * 8:m * 8 + 8]
+
+proof deepFlat(h: Header, p: Parts, raw: Bytes, x: int, y: int):
+    require not h.laced and 0 <= x < h.width and 0 <= y < h.height
+    ensure deepPixelAt(h, p, raw, x, y) == deepPixel(h, p, passLines(h, raw, 0), y * lineLength(h, h.width), x)
+    assert passFor(h.laced, x, y) == 0
+    its = passOf(h.laced, 0)
+    assert its == Pass(0, 0, 1, 1)
+    assert wide(h, 0) == h.width
+    assert y // its.down == y and x // its.right == x
+
+impl writeGray(p: image.Gray) -> Bytes:
+    proof:
+        small(p.width, 0x1000000, p.height, 0x1000000)
+    h = Header(p.width, p.height, 8, Gray, false)
+    proof:
+        assert p.height * p.width == p.width * p.height
+    out = sealed(p.pixels, h, p.width, 1)
+    file = out.file.clone()
+    if len(file) >= 0x1000000000000:
+        return file
+    proof:
+        q = Parts("", "", out.packed)
+        n = p.width * p.height
+        onePass(h)
+        assert step(h) == 1 and lineLength(h, p.width) == p.width
+        assert passLines(h, out.lines, 0) == p.pixels
+        grayBack(p, h, q, out.lines, n)
+        all4 = pixels(h, q, out.lines, n)
+        made = image.Image(p.width, p.height, all4)
+        assert read(file, n) == Ok(made)
+        assert all(all(made.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)) for y in range(p.height)):
+            assert all(made.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)):
+                small(y + 1, p.height, p.width, p.width)
+                assert (y + 1) * p.width == y * p.width + p.width
+                m = y * p.width + x
+                assert 0 <= m < n
+                assert made.spot(x, y) == m * 4
+    return file
+
+proof grayBack(p: image.Gray, h: Header, q: Parts, rows: Bytes, n: int):
+    require 0 < p.width and 0 < p.height and h == Header(p.width, p.height, 8, Gray, false) and q.clear == ""
+    require len(p.pixels) == p.width * p.height and 0 <= n <= p.width * p.height
+    require passLines(h, rows, 0) == p.pixels and lineLength(h, p.width) == p.width
+    ensure len(pixels(h, q, rows, n)) == n * 4
+    ensure all(pixels(h, q, rows, n)[m * 4] == p.pixels[m] and pixels(h, q, rows, n)[m * 4 + 1] == p.pixels[m]
+        and pixels(h, q, rows, n)[m * 4 + 2] == p.pixels[m] and pixels(h, q, rows, n)[m * 4 + 3] == 255 for m in range(n))
+    decreases n
+    if n > 0:
+        grayBack(p, h, q, rows, n - 1)
+        m = n - 1
+        x = m % p.width
+        y = m // p.width
+        assert m == y * p.width + x and 0 <= x < p.width and 0 <= y
+        if y >= p.height:
+            small(p.height, y, p.width, p.width)
+            assert false
+        flat(h, q, rows, x, y, p.width)
+        v = p.pixels[m]
+        assert byteAt(p.pixels, y * p.width + x) == v
+        assert samples(h.kind) == 1
+        assert sample(p.pixels, y * p.width, 8, x * 1) == v
+        one = pixel(h, q, p.pixels, y * p.width, x)
+        assert one == [v, v, v, 255]
+        before = pixels(h, q, rows, m)
+        assert pixels(h, q, rows, n) == before + one
+        assert len(before) == m * 4
+        assert all(pixels(h, q, rows, n)[t * 4] == p.pixels[t] and pixels(h, q, rows, n)[t * 4 + 1] == p.pixels[t]
+            and pixels(h, q, rows, n)[t * 4 + 2] == p.pixels[t] and pixels(h, q, rows, n)[t * 4 + 3] == 255 for t in range(n)):
+            if t < m:
+                assert before[t * 4] == p.pixels[t] and before[t * 4 + 1] == p.pixels[t]
+                assert before[t * 4 + 2] == p.pixels[t] and before[t * 4 + 3] == 255
+                assert (before + one)[t * 4] == before[t * 4] and (before + one)[t * 4 + 1] == before[t * 4 + 1]
+                assert (before + one)[t * 4 + 2] == before[t * 4 + 2] and (before + one)[t * 4 + 3] == before[t * 4 + 3]
+            else:
+                assert t * 4 == len(before)
+                assert (before + one)[t * 4] == v and (before + one)[t * 4 + 1] == v
+                assert (before + one)[t * 4 + 2] == v and (before + one)[t * 4 + 3] == 255
+
+# The header, the parts and the lines of a file.
+fn openFile(s: Bytes, most: int) -> r: Result[Opened, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
+    ensure r == opened(s, most)
+    ensure r is Err or 0 < r.value.header.width < 0x1000000 and 0 < r.value.header.height < 0x1000000
+    ensure r is Err or r.value.header.width * r.value.header.height <= most
+    ensure r is Err or fits(r.value.header.kind, r.value.header.bits) and isWhole(r.value.header, r.value.parts)
+    ensure r is Err or passStart(r.value.header, passes(r.value.header)) <= len(r.value.raw) < 0x1000000000000
+        and areAllWays(r.value.header, r.value.raw)
+    h = try header(s)
+    proof:
+        headerSizes(s)
+    if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
+        return Err(TooLarge)
+    p = try parts(s)
+    if not isWhole(h, p):
+        return Err(Bad)
+    proof:
+        bounded(h)
+    length = startOf(h, passes(h))
+    match take zlib.read(p.packed, length):
+        case Err(why):
+            return Err(unpacked(why))
+        case Ok(whole):
+            mut w = whole
+            if len(w.data) < length:
+                return Err(Cut)
+            if not allFit(h, w.data):
+                return Err(Bad)
+            raw = w.data.replace([])
+            proof:
+                assert passStart(h, passes(h)) <= len(raw)
+                assert len(raw) < 0x1000000000000
+                assert areAllWays(h, raw)
+            return Ok(Opened(h, p, raw))
+
+impl readDeep(s: Bytes, most: int) -> Result[image.Deep, Problem]:
+    o = try openFile(s, most)
+    h = o.header
+    n = h.width * h.height
+    mut out: Bytes = []
+    if h.bits == 16:
+        out = sixteen(h, o.parts, o.raw)
+    else:
+        mut few: Bytes = []
+        if h.laced:
+            few = laced(h, o.parts, o.raw)
+        else:
+            few = straight(h, o.parts, o.raw)
+        proof:
+            pixelsLength(h, o.parts, o.raw, n)
+        out = twice(few)
+        proof:
+            deepFew(h, o.parts, o.raw, n)
+            assert out == deepPixels(h, o.parts, o.raw, n):
+                assert len(out) == len(deepPixels(h, o.parts, o.raw, n))
+                assert all(out[i] == deepPixels(h, o.parts, o.raw, n)[i] for i in range(n * 8))
+    proof:
+        deepLength(h, o.parts, o.raw, n)
+    return Ok(image.Deep(h.width, h.height, out))
+
+# Each byte two times.
+fn twice(few: Bytes) -> out: Bytes:
+    require len(few) < 0x1000000000000
+    ensure len(out) == len(few) * 2 and all(out[i] == few[i // 2] for i in range(len(few) * 2))
+    mut out: Bytes = []
+    out.reserve(len(few) * 2)
+    for k in range(len(few)):
+        invariant len(out) == k * 2 and all(out[i] == few[i // 2] for i in range(k * 2))
+        v = few[k]
+        proof:
+            before = out
+        out.push(v)
+        out.push(v)
+        proof:
+            assert all(out[i] == few[i // 2] for i in range((k + 1) * 2)):
+                if i < k * 2:
+                    assert out[i] == before[i]
+                else:
+                    assert i == k * 2 or i == k * 2 + 1
+                    assert i // 2 == k
+    return out
+
+proof deepLength(h: Header, p: Parts, raw: Bytes, n: int):
+    require 0 <= n and 0 < h.width
+    ensure len(deepPixels(h, p, raw, n)) == n * 8
+    decreases n
+    if n > 0:
+        deepLength(h, p, raw, n - 1)
+        eightBytes(h, p, raw, (n - 1) % h.width, (n - 1) // h.width)
+
+proof eightBytes(h: Header, p: Parts, raw: Bytes, x: int, y: int):
+    ensure len(deepPixelAt(h, p, raw, x, y)) == 8
+    k = passFor(h.laced, x, y)
+    its = passOf(h.laced, k)
+    eight(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
+
+proof eight(h: Header, p: Parts, s: Bytes, start: int, x: int):
+    ensure len(deepPixel(h, p, s, start, x)) == 8
+    four(h, p, s, start, x)
+    if h.bits == 16:
+        match h.kind:
+            case Gray:
+                pass
+            case Full:
+                pass
+            case Listed:
+                pass
+            case GrayAlpha:
+                pass
+            case FullAlpha:
+                pass
+
+proof deepFew(h: Header, p: Parts, raw: Bytes, n: int):
+    require 0 <= n and 0 < h.width and h.bits != 16
+    ensure len(deepPixels(h, p, raw, n)) == n * 8 and len(pixels(h, p, raw, n)) == n * 4
+    ensure all(deepPixels(h, p, raw, n)[i] == pixels(h, p, raw, n)[i // 2] for i in range(n * 8))
+    decreases n
+    deepLength(h, p, raw, n)
+    pixelsLength(h, p, raw, n)
+    if n > 0:
+        deepFew(h, p, raw, n - 1)
+        x = (n - 1) % h.width
+        y = (n - 1) // h.width
+        fourBytes(h, p, raw, x, y)
+        eightBytes(h, p, raw, x, y)
+        few = pixelAt(h, p, raw, x, y)
+        more = deepPixelAt(h, p, raw, x, y)
+        assert all(more[j] == few[j // 2] for j in range(8))
+        a = deepPixels(h, p, raw, n - 1)
+        b = pixels(h, p, raw, n - 1)
+        assert deepPixels(h, p, raw, n) == a + more
+        assert pixels(h, p, raw, n) == b + few
+        assert all((a + more)[i] == (b + few)[i // 2] for i in range(n * 8)):
+            if i < (n - 1) * 8:
+                assert a[i] == b[i // 2]
+                assert (a + more)[i] == a[i]
+                assert (b + few)[i // 2] == b[i // 2]
+            else:
+                j = i - (n - 1) * 8
+                assert 0 <= j < 8 and i // 2 == (n - 1) * 4 + j // 2
+                assert (a + more)[i] == more[j]
+                assert (b + few)[i // 2] == few[j // 2]
+
+fn byteOr(s: Bytes, i: int) -> r: u8:
+    require 0 <= i
+    ensure r == byteAt(s, i)
+    if i < len(s):
+        return s[i]
+    return 0
+
+# The 8 bytes of a pixel of a line whose parts have 16 bits.
+fn deepInto(mut out: Bytes, mut few: Bytes, h: Header, p: Parts, s: Bytes, start: int, x: int):
+    require 0 <= start <= 0x1000000000000 and 0 <= x < 0x1000000
+    require h.bits == 16 and fits(h.kind, h.bits) and isWhole(h, p)
+    ensure out == old(out) + deepPixel(h, p, s, start, x)
+    proof:
+        small(x, 0x1000000, samples(h.kind), 4)
+    at = start + x * samples(h.kind) * 2
+    few.clear()
+    pixelInto(mut few, h, p, s, start, x)
+    proof:
+        four(h, p, s, start, x)
+        assert few == pixel(h, p, s, start, x)
+    a = few[3]
+    b0 = byteOr(s, at)
+    b1 = byteOr(s, at + 1)
+    if h.kind is FullAlpha or h.kind is Full:
+        b2 = byteOr(s, at + 2)
+        b3 = byteOr(s, at + 3)
+        b4 = byteOr(s, at + 4)
+        b5 = byteOr(s, at + 5)
+        out.push(b0)
+        out.push(b1)
+        out.push(b2)
+        out.push(b3)
+        out.push(b4)
+        out.push(b5)
+        if h.kind is FullAlpha:
+            b6 = byteOr(s, at + 6)
+            b7 = byteOr(s, at + 7)
+            out.push(b6)
+            out.push(b7)
+            proof:
+                all8 = [byteAt(s, at + i) for i in range(8)]
+                assert all8 == [b0, b1, b2, b3, b4, b5, b6, b7]
+                assert deepPixel(h, p, s, start, x) == all8
+        else:
+            out.push(a)
+            out.push(a)
+            proof:
+                all6 = [byteAt(s, at + i) for i in range(6)]
+                assert all6 == [b0, b1, b2, b3, b4, b5]
+                assert deepPixel(h, p, s, start, x) == all6 + [a, a]
+    else:
+        out.push(b0)
+        out.push(b1)
+        out.push(b0)
+        out.push(b1)
+        out.push(b0)
+        out.push(b1)
+        if h.kind is GrayAlpha:
+            c0 = byteOr(s, at + 2)
+            c1 = byteOr(s, at + 3)
+            out.push(c0)
+            out.push(c1)
+            proof:
+                one = [b0, b1]
+                assert deepPixel(h, p, s, start, x) == one + one + one + [c0, c1]
+        else:
+            out.push(a)
+            out.push(a)
+            proof:
+                one = [b0, b1]
+                assert deepPixel(h, p, s, start, x) == one + one + one + [a, a]
+
+# The pixels of a picture whose parts have 16 bits, laced or not.
+fn sixteen(h: Header, p: Parts, raw: Bytes) -> out: Bytes:
+    require h.bits == 16 and 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000
+    require h.width * h.height < 0x100000000 and fits(h.kind, h.bits) and isWhole(h, p)
+    require passStart(h, passes(h)) <= len(raw) < 0x1000000000000 and areAllWays(h, raw)
+    ensure out == deepPixels(h, p, raw, h.width * h.height)
+    proof:
+        bounded(h)
+    count = 7 if h.laced else 1
+    mut got: List[Bytes] = []
+    for k in range(count):
+        invariant len(got) == k
+        invariant all(holds(h, raw, j, got[j]) for j in range(k))
+        proof:
+            passSize(h, k)
+            small(wide(h, k) * samples(h.kind), 0x4000000, h.bits, 16)
+            assert passStart(h, k) + passLength(h, k) <= passStart(h, passes(h))
+        w = wideOf(h, k)
+        mut b: Bytes = []
+        if w > 0:
+            length = lengthOf(h, w)
+            proof:
+                assert areWays(raw, passStart(h, k), length, high(h, k))
+            b = unfilter(raw, startOf(h, k), length, stepOf(h), highOf(h, k))
+        proof:
+            assert holds(h, raw, k, b)
+            before = got
+        got.push(b)
+        proof:
+            assert all(holds(h, raw, j, got[j]) for j in range(k + 1)):
+                if j < k:
+                    assert got[j] == before[j]
+    proof:
+        small(h.width, 0x1000000, h.height, 0x1000000)
+    n = h.width * h.height
+    mut out: Bytes = []
+    out.reserve(n * 8)
+    mut few: Bytes = []
+    for y in range(h.height):
+        invariant out == deepPixels(h, p, raw, y * h.width)
+        proof:
+            small(y, h.height, h.width, h.width)
+            small(y + 1, h.height, h.width, h.width)
+            assert (y + 1) * h.width == y * h.width + h.width
+        for x in range(h.width):
+            invariant out == deepPixels(h, p, raw, y * h.width + x)
+            mut k = 0
+            if h.laced:
+                k = whichPass(x, y)
+            its = passOf(h.laced, k)
+            proof:
+                assert k == passFor(h.laced, x, y)
+                if h.laced:
+                    passSize(h, k)
+                    holdsPixel(h, raw, k, x, y)
+                else:
+                    passSize(h, 0)
+                    assert its == Pass(0, 0, 1, 1)
+                    assert wide(h, 0) == h.width
+                assert holds(h, raw, k, got[k])
+                small(wide(h, k) * samples(h.kind), 0x4000000, h.bits, 16)
+            length = lengthOf(h, wideOf(h, k))
+            row = y // its.down
+            proof:
+                small(row + 1, 0x1000000, length, 0x10000000)
+                small(0, row, length, length)
+                assert (row + 1) * length == row * length + length
+                assert wide(h, k) <= h.width
+                small(row + 1, h.height + 1, length, wide(h, k) * 8)
+                small(h.height + 1, h.height + 1, wide(h, k) * 8, h.width * 8)
+                bufSmall(h.width, h.height, h.width * 8)
+                assert (row + 1) * length <= 0x1000000000000
+                assert got[k][length:] == passLines(h, raw, k)
+                assert its == passOf(h.laced, k)
+                assert length == lineLength(h, wide(h, k))
+                atDeep(h, p, raw, x, y, k, its, length)
+                deepShifted(h, p, got[k], length, row * length, x // its.right)
+                divides(y, h.width, x)
+                m = y * h.width + x
+                assert deepPixels(h, p, raw, m + 1) == deepPixels(h, p, raw, m) + deepPixelAt(h, p, raw, x, y)
+            deepInto(mut out, mut few, h, p, got[k], (row + 1) * length, x // its.right)
+    return out
+
+# A line reads the same after others in front of it.
+proof deepShifted(h: Header, p: Parts, s: Bytes, front: int, start: int, x: int):
+    require 0 <= front <= len(s) and 0 <= start and 0 <= x and h.bits == 16 and fits(h.kind, h.bits)
+    ensure deepPixel(h, p, s, front + start, x) == deepPixel(h, p, s[front:], start, x)
+    shifted(h, p, s, front, start, x)
+    small(0, x, samples(h.kind), samples(h.kind))
+    at = start + x * samples(h.kind) * 2
+    assert at >= 0
+    assert front + start + x * samples(h.kind) * 2 == front + at
+    assert all(byteAt(s, front + at + i) == byteAt(s[front:], at + i) for i in range(8)):
+        fromByte(s, front, at + i)
+    fromByte(s, front, at)
+    fromByte(s, front, at + 1)
+    fromByte(s, front, at + 2)
+    fromByte(s, front, at + 3)
+    assert [byteAt(s, front + at + i) for i in range(8)] == [byteAt(s[front:], at + i) for i in range(8)]
+    assert [byteAt(s, front + at + i) for i in range(6)] == [byteAt(s[front:], at + i) for i in range(6)]
+
+proof fromByte(s: Bytes, front: int, i: int):
+    require 0 <= front <= len(s) and 0 <= i
+    ensure byteAt(s, front + i) == byteAt(s[front:], i)
+    pass
+
+# A picture that is not laced is one pass with all of it.
+proof onePass(h: Header):
+    require not h.laced and 0 < h.width and 0 < h.height
+    ensure wide(h, 0) == h.width and high(h, 0) == h.height and passStart(h, 0) == 0 and passes(h) == 1
+    ensure passStart(h, 1) == passLength(h, 0)
+    ensure passLength(h, 0) == h.height * (lineLength(h, h.width) + 1)
+    its = passOf(h.laced, 0)
+    assert its == Pass(0, 0, 1, 1)
+    assert count(h.width, 0, 1) == h.width
+    assert count(h.height, 0, 1) == h.height
+    assert passStart(h, 1) == passStart(h, 0) + passLength(h, 0)
+
+proof openedIs(s: Bytes, h: Header, got: Parts, rows: Bytes, used: int, most: int):
+    require len(s) < 0x1000000000000 and 0 <= most < 0x100000000 and h.width * h.height <= most
+    require header(s) == Ok(h) and h.width < image.largest and h.height < image.largest
+    require partsFrom(s, 33, Parts("", "", "")) == Ok(got) and isWhole(h, got)
+    require 0 <= passStart(h, passes(h)) < 0x1000000000000 and passStart(h, passes(h)) == len(rows)
+    require zlib.read(got.packed, passStart(h, passes(h))) == Ok(zlib.Whole(rows, used))
+    require areAllWays(h, rows)
+    ensure opened(s, most) == Ok(Opened(h, got, rows))
+    pass
+
+proof atDeep(h: Header, p: Parts, raw: Bytes, x: int, y: int, k: int, its: Pass, length: int):
+    require k == passFor(h.laced, x, y) and its == passOf(h.laced, k) and length == lineLength(h, wide(h, k))
+    ensure deepPixelAt(h, p, raw, x, y) == deepPixel(h, p, passLines(h, raw, k), y // its.down * length, x // its.right)
+    pass

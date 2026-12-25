@@ -11,26 +11,26 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | Module | Purpose | To come |
 | --- | --- | --- |
 | `cmp` | Which of two values comes first | |
-| `slices` | Finding, changing and sorting lists of any type | faster sorting of numbers |
+| `slices` | Finding, changing and sorting lists of any type | |
 | `map` | Hash table, which in Go is part of the language, with what `maps` does | |
 | `strings` | Text; also Go's `bytes` | |
 | `strconv` | Numbers in text | |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode | |
 | `math` | Functions on floats | |
-| `math/big` | Whole numbers of any size, fractions, and prime numbers | floats with as many digits as wanted |
+| `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers | |
 | `math/cmplx` | Complex numbers | |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
-| `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them | `ChaCha8` |
+| `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed | |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
 | `os` | Programs, files as a whole or open, what is known of them, links, directories, arguments, the environment and the terminal | |
 | `os/exec` | Starting other programs, talking to them and waiting for their end | |
 | `os/user` | The users and groups of the computer | |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | |
-| `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the server: a log of a service that is cut back; in the client: proxies |
+| `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the client: proxies |
 | `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long | |
 | `net/http/httputil` | A server that passes requests on to another one | |
-| `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server | the server for FastCGI |
+| `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server | |
 | `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
 | `net/textproto` | The headers and replies that HTTP, mail and other text protocols share | |
 | `net/mail` | Messages, addresses and dates of mail | |
@@ -73,7 +73,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `fmt` | A text with places that values fill, and columns | |
 | `regexp` | Regular expressions, whose time grows only as fast as the text | |
 | `html` | Text within HTML | |
-| `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script | values in styles, in texts of scripts and in attributes without quotes |
+| `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script | |
 | `text/template` | Texts with places that values of JSON fill | |
 | `text/scanner` | The words, numbers, texts and signs of small languages | |
 | `text/tabwriter` | Columns as wide as their longest cell | |
@@ -82,12 +82,12 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode/utf16` | Characters in units of 16 bits | |
 | `uuid` | Names that nobody else gives to anything | |
 | `container/heap`, `container/list`, `container/set`, `container/tree` | The smallest value first; a queue with two ends; values of which none is there twice; a table in the order of its keys | |
-| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | levels |
+| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree | |
 | `archive/zip` | Archives of files, read whole or as a tree, and written | |
 | `compress/bzip2` | Reading what bzip2 has compressed | |
 | `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
-| `image`, `image/color` | Pictures in memory, their parts and colors | gray pictures, and those with 16 bits for each part |
+| `image`, `image/color` | Pictures in memory, their parts and colors, also in gray and with 16 bits for each part | |
 | `image/color/palette` | Lists of colors for pictures that have few, and the nearest in one | |
 | `image/draw` | Putting pictures, colors and letters on a picture | |
 | `image/png` | Pictures as PNG files, which lose nothing | |

@@ -1,0 +1,119 @@
+# A picture in gray has one part, and its blocks follow each other row by row.
+
+use std.encoding.binary
+use std.image
+
+impl writeGray(p: image.Gray, quality: int) -> Bytes:
+    width = p.width
+    height = p.height
+    lq = scaled(lumaQuant(), quality)
+    ld = encoder(lumaDcCounts(), lumaDcValues())
+    la = encoder(lumaAcCounts(), lumaAcValues())
+    mut room: Bytes = []
+    proof:
+        assert 0 <= width * height <= 0x100000000
+    room.reserve(width * height // 4)
+    mut w = Sink(room, 0, 0)
+    mut f = zeros(64)
+    mut last = 0
+    for my in range((height + 7) // 8):
+        invariant len(f) == 64 and -1023 <= last <= 1023
+        for mx in range((width + 7) // 8):
+            invariant len(f) == 64 and -1023 <= last <= 1023
+            for j in range(8):
+                invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:j * 8])
+                yy = my * 8 + j if my * 8 + j < height else height - 1
+                proof:
+                    assert 0 <= yy < height
+                    assert (yy + 1) * width == yy * width + width
+                    assert (height - (yy + 1)) * width >= 0
+                    assert height * width == len(p.pixels)
+                    assert 0 <= yy * width
+                row = p.pixels[yy * width:yy * width + width]
+                for i in range(8):
+                    invariant len(row) == width
+                    invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:j * 8 + i])
+                    xx = mx * 8 + i if mx * 8 + i < width else width - 1
+                    f[j * 8 + i] = row[xx]
+            last = coded(mut w, mut f, lq, ld, la, last)
+    w.put(0x7f, 7)
+    mut rest: Bytes = []
+    rest.reserve(len(w.out) + 400)
+    grayTables(mut rest, lq)
+    rest.append(w.out)
+    rest.push(0xff)
+    rest.push(0xd9)
+    mut out = grayHead(width, height)
+    out.append(rest)
+    proof:
+        grayHeadIs(width, height, rest)
+    return out
+
+fn grayTables(mut out: Bytes, lq: List[int]):
+    require len(lq) == 64 and all(1 <= v <= 255 for v in lq)
+    mut t: Bytes = [0xff, 0xdb, 0, 67, 0]
+    for i in range(64):
+        t.push(lq[i])
+    huffTable(mut t, 0x00, lumaDcCounts(), lumaDcValues())
+    huffTable(mut t, 0x10, lumaAcCounts(), lumaAcValues())
+    t.append([0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 63, 0])
+    out.append(t)
+
+fn grayHead(width: int, height: int) -> Bytes:
+    require 0 < width < 65536 and 0 < height < 65536
+    return [
+        0xff,
+        0xd8,
+        0xff,
+        0xe0,
+        0,
+        16,
+        'J',
+        'F',
+        'I',
+        'F',
+        0,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0xff,
+        0xc0,
+        0,
+        11,
+        8,
+        height // 256,
+        height % 256,
+        width // 256,
+        width % 256,
+        1,
+        1,
+        0x11,
+        0
+    ]
+
+proof grayHeadIs(width: int, height: int, rest: Bytes):
+    require 0 < width < 65536 and 0 < height < 65536
+    ensure header(grayHead(width, height) + rest) == Ok(Header(width, height, 1, false))
+    s = grayHead(width, height) + rest
+    assert len(s) >= 33
+    assert s[0] == 0xff
+        and s[1] == 0xd8
+        and s[2] == 0xff
+        and s[3] == 0xe0
+        and s[4] == 0
+        and s[5] == 16
+    assert s[20] == 0xff and s[21] == 0xc0 and s[22] == 0 and s[23] == 11 and s[24] == 8
+    assert s[25] == height // 256 and s[26] == height % 256
+    assert s[27] == width // 256 and s[28] == width % 256 and s[29] == 1
+    assert binary.big(s, 4, 2) == 16
+    assert binary.big(s, 22, 2) == 11
+    assert binary.big(s, 25, 2) == height
+    assert binary.big(s, 27, 2) == width
+    assert headerFrom(s, 20) == Ok(Header(width, height, 1, false))
+    assert headerFrom(s, 2) == headerFrom(s, 20)

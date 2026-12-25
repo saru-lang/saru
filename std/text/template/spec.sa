@@ -136,7 +136,9 @@ fn shown(v: json.Value) -> Bytes:
 # value as in "%v" and "%-10s". json gives JSON that can stand within a script of a
 # web page, html and urlquery give text that can stand in a page and in a query. link gives
 # an address that leads to a page and runs no code, and trusted what print does; a
-# page that std.html.template makes takes it as it is.
+# page that std.html.template makes takes it as it is. The other places of a page
+# have functions as well: jstext for texts of a script, css for styles, bare for
+# attributes without quotes, and quoted gives an attribute with them.
 fn isFunction(name: Bytes) -> bool:
     return name
         in [
@@ -159,6 +161,10 @@ fn isFunction(name: Bytes) -> bool:
             "html",
             "urlquery",
             "link",
+            "jstext",
+            "css",
+            "bare",
+            "quoted",
             "trusted"
         ]
 
@@ -279,6 +285,17 @@ private fn called(name: Bytes, vs: List[json.Value]) -> Option[json.Value]:
         return Some(json.Text(line(vs, len(vs)) + "\n"))
     if name == "html":
         return Some(json.Text(html.escape(printed(vs, len(vs)))))
+    if name == "jstext":
+        s = printed(vs, len(vs))
+        return Some(json.Text(scriptText(s, len(s))))
+    if name == "css":
+        s = printed(vs, len(vs))
+        return Some(json.Text(s if isStyle(s) else "unset"))
+    if name == "bare":
+        s = printed(vs, len(vs))
+        return Some(json.Text(bare(s, len(s))))
+    if name == "quoted":
+        return Some(json.Text("\"" + html.escape(printed(vs, len(vs))) + "\""))
     if name == "urlquery":
         return Some(json.Text(url.encode(printed(vs, len(vs)))))
     if name == "link":
@@ -494,6 +511,30 @@ private fn inScript(s: Bytes, n: int) -> Bytes:
     c = s[n - 1]
     return inScript(s, n - 1)
         + ("\\u003c" if c == '<' else "\\u003e" if c == '>' else "\\u0026" if c == '&' else [c])
+
+private fn isWordy(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+
+# Text within the quotes of a script, where no sign keeps a meaning that could end
+# it or insert something.
+private fn scriptText(s: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    c = s[n - 1]
+    return scriptText(s, n - 1) + ([c] if isWordy(c) or c >= 128 or c in " .,-_:;()!?*=#@%^~|[]{}" else "\\u00" + [digit(c // 16), digit(c % 16)])
+
+# Whether a value of a style can neither end it nor load or run something.
+private fn isStyle(s: Bytes) -> bool:
+    small = strings.toLower(s)
+    return all(isWordy(c) or c in " .,%#-" for c in s) and strings.index(small, "expression") is None and strings.index(small, "binding") is None
+
+private fn bare(s: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    c = s[n - 1]
+    return bare(s, n - 1) + ([c] if isWordy(c) or c >= 128 or c in ".-_" else "&#x" + [digit(c // 16), digit(c % 16)] + ";")
 
 private fn placeOf(v: json.Value) -> Option[int]:
     match v:

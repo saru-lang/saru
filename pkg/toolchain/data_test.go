@@ -1,0 +1,302 @@
+package toolchain
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
+	"encoding/binary"
+	"fmt"
+	pixels "image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"math/big"
+	mathrand "math/rand"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// parts runs f of a program with data as its input, and gives the parts of what
+// it writes, each of which has its length ahead.
+func parts(t *testing.T, code string, data []byte) [][]byte {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := program(t, code+`
+fn part(mut out: Bytes, s: Bytes):
+    ensure true
+    out.append(binary.asBig(len(s), 4))
+    out.append(s)
+`, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	text, err := output(t, exe, file)
+	if err != nil {
+		t.Fatal(err, text)
+	}
+	out := []byte(strings.TrimSuffix(text, "\n"))
+	var all [][]byte
+	for len(out) >= 4 {
+		n := int(binary.BigEndian.Uint32(out))
+		if n > len(out)-4 {
+			t.Fatalf("a part of %d bytes in %d", n, len(out)-4)
+		}
+		all = append(all, out[4:4+n])
+		out = out[4+n:]
+	}
+	return all
+}
+
+const efforts = `use std.compress.flate
+use std.compress.gzip
+use std.compress.zlib
+use std.encoding.binary
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) >= 0x1000000:
+        return out
+    part(mut out, flate.writeWith(s, flate.Fast))
+    part(mut out, flate.writeWith(s, flate.Usual))
+    part(mut out, flate.writeWith(s, flate.Best))
+    part(mut out, gzip.writeWith(s, flate.Fast))
+    part(mut out, zlib.writeWith(s, flate.Best))
+    return out
+`
+
+func TestEffortsGiveTheSameData(t *testing.T) {
+	r := mathrand.New(mathrand.NewSource(1))
+	var b strings.Builder
+	for b.Len() < 300000 {
+		fmt.Fprintf(&b, "%s of %d, ", []string{"apples", "pears", "a lot of plums", "nuts"}[r.Intn(4)], r.Intn(5000))
+	}
+	data := []byte(b.String())
+	all := parts(t, efforts, data)
+	if len(all) != 5 {
+		t.Fatal(len(all), "parts")
+	}
+	for i, s := range all {
+		var from io.Reader
+		var err error
+		switch i {
+		case 3:
+			from, err = gzip.NewReader(bytes.NewReader(s))
+		case 4:
+			from, err = zlib.NewReader(bytes.NewReader(s))
+		default:
+			from = flate.NewReader(bytes.NewReader(s))
+		}
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if got, err := io.ReadAll(from); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("part %d gives %d bytes back, %v", i, len(got), err)
+		}
+	}
+	if fast, usual, best := len(all[0]), len(all[1]), len(all[2]); fast < usual || usual < best || best == fast {
+		t.Errorf("the lengths are %d, %d and %d", fast, usual, best)
+	}
+}
+
+const unforeseen = `use std.encoding.binary
+use std.math.rand
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) != 32:
+        return out
+    mut r = rand.ChaCha8.new(s)
+    for i in range(1000):
+        x = r.next()
+        for j in range(8):
+            b: u8 = (x >> 8 * j) & 0xff
+            out.push(b)
+    return out
+`
+
+func TestChaCha8IsThatOfGo(t *testing.T) {
+	seed := [32]byte([]byte("a seed that has thirty-two bytes"))
+	r := rand.NewChaCha8(seed)
+	var want []byte
+	for range 1000 {
+		want = binary.LittleEndian.AppendUint64(want, r.Uint64())
+	}
+	alike(t, unforeseen, seed[:], want)
+}
+
+const wideFloats = `use std.math.big
+use std.strconv
+use std.strings
+
+fn show(mut out: Bytes, x: big.Float):
+    ensure true
+    match x.text(40):
+        case Some(s):
+            out.append(s)
+        case None:
+            out.append("large")
+    out.push(' ')
+
+fn sums(mut out: Bytes, a: view Bytes, b: view Bytes, bits: int):
+    require 1 < bits < 5000
+    ensure true
+    x = big.parseFloat(a, bits)
+    y = big.parseFloat(b, bits)
+    if x is None or y is None:
+        out.append("none\n")
+        return
+    p = x.value.clone()
+    q = y.value.clone()
+    mut r = p.clone()
+    r.add(q)
+    show(mut out, r)
+    r = p.clone()
+    r.sub(q)
+    show(mut out, r)
+    r = p.clone()
+    r.multiply(q)
+    show(mut out, r)
+    if q.whole.sign() != 0:
+        r = p.clone()
+        r.divide(q)
+        show(mut out, r)
+    if p.whole.sign() >= 0:
+        r = p.clone()
+        r.root()
+        show(mut out, r)
+    out.push('\n')
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    lines = strings.split(s, '\n')
+    for i in range(len(lines)):
+        words = strings.split(lines[i], ' ')
+        if len(words) == 3 and strconv.isNumber(words[2]):
+            bits = strconv.number(words[2])
+            if 1 < bits < 5000:
+                sums(mut out, words[0], words[1], bits)
+    return out
+`
+
+func TestWideFloatsAreThoseOfGo(t *testing.T) {
+	r := mathrand.New(mathrand.NewSource(5))
+	var in, want strings.Builder
+	for range 1500 {
+		bits := uint(2 + r.Intn(200))
+		one := func() string {
+			s := fmt.Sprintf("%d.%de%d", r.Intn(100000), r.Intn(1000000000), r.Intn(60)-30)
+			if r.Intn(3) == 0 {
+				s = "-" + s
+			}
+			return s
+		}
+		a, b := one(), one()
+		fmt.Fprintln(&in, a, b, bits)
+		read := func(s string) *big.Float {
+			x, _, err := big.ParseFloat(s, 10, bits, big.ToNearestEven)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return x
+		}
+		// Go rounds as it reads powers of ten, which the exact fraction does not.
+		exact := func(s string) *big.Float {
+			q, ok := new(big.Rat).SetString(s)
+			if !ok {
+				t.Fatal(s)
+			}
+			return read("0").SetRat(q)
+		}
+		x, y := exact(a), exact(b)
+		new_ := func() *big.Float { return new(big.Float).SetPrec(bits) }
+		all := []*big.Float{new_().Add(x, y), new_().Sub(x, y), new_().Mul(x, y)}
+		if y.Sign() != 0 {
+			all = append(all, new_().Quo(x, y))
+		}
+		if x.Sign() >= 0 {
+			all = append(all, new_().Sqrt(x))
+		}
+		for _, z := range all {
+			fmt.Fprint(&want, z.Text('e', 39), " ")
+		}
+		want.WriteString("\n")
+	}
+	alike(t, wideFloats, []byte(in.String()), []byte(strings.TrimSuffix(want.String(), "\n")))
+}
+
+const pictures = `use std.encoding.binary
+use std.image
+use std.image.jpeg
+use std.image.png
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) < 33 * 21 * 9 or len(s) >= 0x100000000:
+        return out
+    n = 33 * 21
+    deep = image.Deep.of(33, 21, s[:8 * n].own())
+    gray = image.Gray.of(33, 21, s[8 * n:9 * n].own())
+    part(mut out, png.writeDeep(deep))
+    part(mut out, png.writeGray(gray))
+    part(mut out, jpeg.writeGray(gray, 90))
+    match png.readDeep(s[9 * n:], 10000):
+        case Ok(p):
+            part(mut out, p.pixels)
+        case Err(_):
+            part(mut out, "")
+    return out
+`
+
+func TestDeepAndGrayPictures(t *testing.T) {
+	const wide, high = 33, 21
+	r := mathrand.New(mathrand.NewSource(6))
+	raw := make([]byte, wide*high*9)
+	r.Read(raw[:wide*high*8])
+	shade := raw[wide*high*8:]
+	for i := range shade {
+		shade[i] = byte(i%wide*4 + i/wide*5)
+	}
+	whole := &pixels.NRGBA64{Pix: raw[:wide*high*8], Stride: wide * 8, Rect: pixels.Rect(0, 0, wide, high)}
+	var file bytes.Buffer
+	if err := png.Encode(&file, whole); err != nil {
+		t.Fatal(err)
+	}
+	all := parts(t, pictures, append(bytes.Clone(raw), file.Bytes()...))
+	if len(all) != 4 {
+		t.Fatal(len(all), "parts")
+	}
+	deep, err := png.Decode(bytes.NewReader(all[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := deep.(*pixels.NRGBA64); !ok || !bytes.Equal(got.Pix, whole.Pix) {
+		t.Errorf("another deep picture, %T", deep)
+	}
+	gray, err := png.Decode(bytes.NewReader(all[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := gray.(*pixels.Gray); !ok || !bytes.Equal(got.Pix, shade) {
+		t.Errorf("another gray picture, %T", gray)
+	}
+	near, err := jpeg.Decode(bytes.NewReader(all[2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := near.(*pixels.Gray); !ok || near.Bounds() != whole.Rect {
+		t.Fatalf("%T of %v", near, near.Bounds())
+	}
+	for i, n := range shade {
+		if got := near.At(i%wide, i/wide).(color.Gray).Y; int(got) < int(n)-24 || int(got) > int(n)+24 {
+			t.Fatalf("pixel %d has %d, not about %d", i, got, n)
+		}
+	}
+	if !bytes.Equal(all[3], whole.Pix) {
+		t.Error("it reads another deep picture than Go wrote")
+	}
+}

@@ -2,8 +2,9 @@
 # numbers on every computer. Whoever knows some of them can compute the others,
 # so secrets come from std.crypto.rand.
 #
-# The numbers are those of PCG-DXSM, as of Go's rand.NewPCG.
+# The numbers of Rand are those of PCG-DXSM, as of Go's rand.NewPCG.
 
+use std.internal.chacha20
 use std.slices
 
 const word = 0x10000000000000000
@@ -78,3 +79,38 @@ type Zipf(power: float, first: float, most: int):
 
     fn next(self, mut from: Rand) -> int:
         ensure 0 <= result <= self.most
+
+# Numbers that nobody foresees who does not know the seed, however many they have
+# seen, after C2SP chacha8rand, as of Go's rand.NewChaCha8. A seed is used for 124
+# numbers and then gives the next one.
+type ChaCha8(seed: Bytes, used: int):
+    invariant len(self.seed) == 32 and all(0 <= b < 256 for b in self.seed) and 0 <= self.used <= 124
+
+    fn new(seed: Bytes) -> ChaCha8:
+        require len(seed) == 32
+        ensure result == ChaCha8(seed, 0)
+
+    # Begins with a seed that nobody knows.
+    fn unknown() -> ChaCha8:
+        ensure result.used == 0
+
+    # 64 bits.
+    fn next(mut self) -> int:
+        ensure self == ready(old(self)).with(used = ready(old(self)).used + 1)
+        ensure result == numberOf(ready(old(self))) and 0 <= result < word
+
+    # Each number from 0 to n - 1 is equally likely.
+    fn below(mut self, n: int) -> int:
+        require 0 < n <= 0x7fffffffffffffff
+        ensure 0 <= result < n
+
+    # So many bytes.
+    fn read(mut self, n: int) -> Bytes:
+        require 0 <= n < 0x1000000000000
+        ensure len(result) == n
+
+private fn numberOf(r: ChaCha8) -> int:
+    return chacha20.drawn(r.seed, r.used // 32 * 4, r.used % 32)
+
+private fn ready(r: ChaCha8) -> ChaCha8:
+    return r if r.used < 124 else ChaCha8([chacha20.drawn(r.seed, 12, 28 + i // 8) >> 8 * (i % 8) & 255 for i in range(32)], 0)

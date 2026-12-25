@@ -310,11 +310,14 @@ private fn halvings(n: int) -> int:
 private fn isAtLeast(top: int, bottom: int, power: int) -> bool:
     return top >= bottom << power if power >= 0 else top << -power >= bottom
 
-# The largest power of 2 that is not above top / bottom, and -1022 if it is smaller
-# than that.
-private fn binade(top: int, bottom: int) -> int:
+# The largest power of 2 that is not above top / bottom.
+private fn leading(top: int, bottom: int) -> int:
     guess = halvings(top) - halvings(bottom)
-    power = guess if isAtLeast(top, bottom, guess) else guess - 1
+    return guess if isAtLeast(top, bottom, guess) else guess - 1
+
+# The same, but -1022 if it is smaller than that.
+private fn binade(top: int, bottom: int) -> int:
+    power = leading(top, bottom)
     return power if power >= -1022 else -1022
 
 private fn halfToEven(top: int, bottom: int) -> int:
@@ -332,3 +335,141 @@ private fn nearestBits(top: int, bottom: int) -> int:
     n = halfToEven(top << shift, bottom) if shift >= 0 else halfToEven(top, bottom << -shift)
     bits = (power + 1022) * part + n
     return bits if bits < infinite else infinite
+
+# Floats with as many digits as wanted: whole * 2**power, where whole is odd or the
+# number is 0, so that equal numbers have the same parts. whole has at most so many
+# bits. What does not fit is rounded to the nearest number that does, and of two that
+# are equally near to the one whose last bit is 0. There is no largest number.
+type Float(whole: Int, power: Int, bits: int):
+    invariant 0 < self.bits < mostBits and magnitude(self.whole) < 1 << self.bits
+    invariant self.whole % 2 == 1 or self.whole == 0 and self.power == 0
+
+    fn of(whole: Int, power: Int, bits: int) -> Float:
+        require 0 < bits < mostBits
+        ensure result == roundedTo(whole, 1, power, bits)
+
+    # None for an infinity and for a NaN.
+    fn ofFloat(x: float, bits: int) -> Option[Float]:
+        require 0 < bits < mostBits
+        ensure result == floatOf(worthOfFloat(float.bits(x)), bits)
+
+    fn ofFraction(a: Fraction, bits: int) -> Float:
+        require 0 < bits < mostBits
+        ensure result == roundedTo(a.top, a.bottom, 0, bits)
+
+    fn before(self, b: Float) -> bool:
+        ensure result == (lifted(self, lower(self, b)) < lifted(b, lower(self, b)))
+
+    # These change the number where it is. It keeps its number of bits.
+
+    fn negate(mut self):
+        ensure self == old(self).with(whole = -old(self).whole)
+
+    fn add(mut self, b: Float):
+        ensure self == roundedTo(lifted(old(self), lower(old(self), b)) + lifted(b, lower(old(self), b)), 1, lower(old(self), b), old(self).bits)
+
+    fn sub(mut self, b: Float):
+        ensure self == roundedTo(lifted(old(self), lower(old(self), b)) - lifted(b, lower(old(self), b)), 1, lower(old(self), b), old(self).bits)
+
+    fn multiply(mut self, b: Float):
+        ensure self == roundedTo(old(self).whole * b.whole, 1, old(self).power + b.power, old(self).bits)
+
+    fn divide(mut self, b: Float):
+        require b.whole != 0
+        ensure self == roundedTo(-old(self).whole if b.whole < 0 else old(self).whole, magnitude(b.whole), old(self).power - b.power, old(self).bits)
+
+    # Becomes its square root.
+    fn root(mut self):
+        require 0 <= self.whole
+        ensure self == rootOf(old(self).whole, old(self).power, old(self).bits)
+
+    # Has so many bits from now on.
+    fn round(mut self, bits: int):
+        require 0 < bits < mostBits
+        ensure self == roundedTo(old(self).whole, 1, old(self).power, bits)
+
+    # The nearest float of the language, and an infinity beyond all of them.
+    fn nearest(self) -> float:
+        ensure result == float.ofBits((0x8000000000000000 if self.whole < 0 else 0)
+            + (nearestBits(magnitude(self.whole) << self.power, 1) if self.power >= 0 else nearestBits(magnitude(self.whole), 1 << -self.power)))
+
+    # The same number, unless that would need more than some GB of memory.
+    fn fraction(self) -> Option[Fraction]:
+        ensure result is None or result.value == (reduced(self.whole << self.power, 1) if self.power >= 0 else reduced(self.whole, 1 << -self.power))
+        ensure result is Some or magnitude(self.power) >= 0x400000000
+
+    # With so many digits, as in "-1.250e+03". None if the power of 2 is so large that
+    # finding them would take that much memory.
+    fn text(self, digits: int) -> Option[Bytes]:
+        require 0 < digits < 0x10000000
+        ensure result is Some or magnitude(self.power) >= 0x400000000
+        ensure result is None or result.value == (floatText(self.whole << self.power, 1, digits) if self.power >= 0 else floatText(self.whole, 1 << -self.power, digits))
+
+private const mostBits = 0x1000000000
+
+private fn lower(a: Float, b: Float) -> int:
+    return a.power if a.power < b.power else b.power
+
+# The whole number that stands for a if the power is low.
+private fn lifted(a: Float, low: int) -> int:
+    return a.whole << a.power - low
+
+# Halves n while it is even.
+private fn oddOf(n: int, power: int, bits: int) -> Float:
+    decreases magnitude(n)
+    if n == 0:
+        return Float(0, 0, bits)
+    return Float(n, power, bits) if n % 2 == 1 else oddOf(n // 2, power + 1, bits)
+
+# The nearest to top / bottom * 2**power that has so many bits.
+private fn roundedTo(top: int, bottom: int, power: int, bits: int) -> Float:
+    require 0 < bottom
+    if top == 0:
+        return Float(0, 0, bits)
+    shift = bits - 1 - leading(magnitude(top), bottom)
+    n = halfToEven(magnitude(top) << shift, bottom) if shift >= 0 else halfToEven(magnitude(top), bottom << -shift)
+    return oddOf(-n if top < 0 else n, power - shift, bits)
+
+private fn floatOf(a: Option[Fraction], bits: int) -> Option[Float]:
+    return None if a is None else Some(roundedTo(a.value.top, a.value.bottom, 0, bits))
+
+private fn rootDown(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    r = 2 * rootDown(n // 4)
+    return r + 1 if (r + 1) * (r + 1) <= n else r
+
+# The root of a number with so many places more than wanted. One more that says
+# whether something is left is enough to round it rightly.
+private fn rootOf(whole: int, power: int, bits: int) -> Float:
+    places = 2 * bits + 2 + power % 2
+    r = rootDown(whole << places)
+    return roundedTo(2 * r + (0 if r * r == whole << places else 1), 1, (power - places) // 2 - 1, bits)
+
+# The largest power of 10 that is not above top / bottom.
+private fn leadingTen(top: int, bottom: int) -> int:
+    guess = len(digits(top, 10)) - len(digits(bottom, 10))
+    isThere = top >= bottom * raised(10, guess) if guess >= 0 else top * raised(10, -guess) >= bottom
+    return guess if isThere else guess - 1
+
+private fn floatText(top: int, bottom: int, places: int) -> Bytes:
+    require 0 < bottom and 0 < places
+    if top == 0:
+        return scientific(['0' for i in range(places)], 0)
+    ten = leadingTen(magnitude(top), bottom)
+    shift = places - 1 - ten
+    n = halfToEven(magnitude(top) * raised(10, shift), bottom) if shift >= 0 else halfToEven(magnitude(top), bottom * raised(10, -shift))
+    # Rounding up can give one digit more, which is a 0 at the end.
+    s = digits(n, 10)
+    return ("-" if top < 0 else "") + scientific(s[:places], ten + len(s) - places)
+
+private fn scientific(s: Bytes, ten: int) -> Bytes:
+    require 0 < len(s)
+    power = digits(magnitude(ten), 10)
+    return s[:1] + ("." + s[1:] if len(s) > 1 else "") + "e" + ("-" if ten < 0 else "+") + ("0" if len(power) < 2 else "") + power
+
+# Reads what parseFraction reads.
+fn parseFloat(s: Bytes, bits: int) -> Option[Float]:
+    require 0 < bits < mostBits
+    return floatOf(parseFraction(s), bits)

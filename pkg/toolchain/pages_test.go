@@ -91,13 +91,14 @@ func TestPagesOfTemplates(t *testing.T) {
 		{`{{end}}`, "refused"},
 		{`<a {{.}}="x">`, "unsafe"},
 		{`<{{.}}>`, "unsafe"},
-		{`<a title={{.}}>`, "unsafe"},
+		{`<a title={{.}}>`, "attribute"},
+		{`<a title=a{{.}}>`, "bare"},
 		{`<a onclick="{{.}}">`, "unsafe"},
-		{`<a style="{{.}}">`, "unsafe"},
-		{`<style>{{.}}</style>`, "unsafe"},
+		{`<a style="{{.}}">`, "style"},
+		{`<style>{{.}}</style>`, "style"},
 		{`<!-- {{.}} -->`, "unsafe"},
 		{"<script>`{{.}}`</script>", "unsafe"},
-		{`<script>"{{.}}"</script>`, "unsafe"},
+		{`<script>"{{.}}"</script>`, "text"},
 		{`<a href="javascript:f({{.}})">`, "unsafe"},
 		{`<iframe srcdoc="{{.}}"></iframe>`, "unsafe"},
 	}
@@ -137,6 +138,13 @@ func TestPagesOfTemplates(t *testing.T) {
 				}
 				continue
 			}
+			if before, after, _ := strings.Cut(c.text, "{{.}}"); c.kind != "" && c.kind != "link" && c.kind != "script" {
+				inside := strings.TrimSuffix(strings.TrimPrefix(got, before), after)
+				if before+inside+after != got || !holds(inside, v, c.kind) {
+					t.Errorf("%s with %q gives %s", c.text, v, got)
+				}
+				continue
+			}
 			if failed != nil {
 				t.Fatalf("Go refuses %s: %v", c.text, failed)
 			}
@@ -150,6 +158,22 @@ func TestPagesOfTemplates(t *testing.T) {
 			}
 		}
 	}
+}
+
+// holds says whether a text in a place of a kind stands for v there, or in a
+// style for nothing.
+func holds(s, v, kind string) bool {
+	switch kind {
+	case "attribute":
+		n := len(s)
+		return n >= 2 && s[0] == '"' && s[n-1] == '"' && !strings.ContainsAny(s[1:n-1], `"<>`) && html.UnescapeString(s[1:n-1]) == v
+	case "bare":
+		return !strings.ContainsAny(s, " \t\n\"'`=<>") && html.UnescapeString(s) == v
+	case "text":
+		var got string
+		return !strings.ContainsAny(s, "\"'`<>/") && json.Unmarshal([]byte(`"`+s+`"`), &got) == nil && got == v
+	}
+	return !strings.ContainsAny(s, "\"'`<>/:;(){}\\@&") && (s == v || s == "unset")
 }
 
 // comments are left out by Go.

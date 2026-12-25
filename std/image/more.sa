@@ -1,0 +1,323 @@
+# Pictures in gray and pictures with 16 bits a part.
+
+use std.encoding.binary
+use std.math.bits
+use std.image.color
+
+struct Gray:
+    width: int
+    height: int
+    pixels: Bytes
+
+    invariant 0 <= self.width < largest and 0 <= self.height < largest
+    invariant len(self.pixels) == self.width * self.height
+
+    impl new(width: int, height: int, n: int) -> Gray:
+        proof:
+            times(0, width, height)
+            times(width, largest, height)
+            times(height, largest, largest)
+        count = width * height
+        mut out: Bytes = []
+        out.reserve(count)
+        for k in range(count):
+            invariant len(out) == k and all(b == n for b in out)
+            out.push(n)
+        return Gray(width, height, out)
+
+    impl of(width: int, height: int, take pixels: Bytes) -> Gray:
+        return Gray(width, height, pixels)
+
+    impl at(self, x: int, y: int) -> int:
+        proof:
+            inside(x, y, self.width, self.height)
+            times(self.width, largest, self.height)
+            times(self.height, largest, largest)
+        return self.pixels[y * self.width + x]
+
+    impl put(mut self, x: int, y: int, n: int):
+        proof:
+            inside(x, y, self.width, self.height)
+            times(self.width, largest, self.height)
+            times(self.height, largest, largest)
+        self.pixels[y * self.width + x] = n
+
+impl toGray(p: Image) -> Gray:
+    proof:
+        times(0, p.width, p.height)
+        times(p.width, largest, p.height)
+        times(p.height, largest, largest)
+    n = p.width * p.height
+    mut out: Bytes = []
+    out.reserve(n)
+    for k in range(n):
+        invariant len(out) == k
+        invariant all(out[m] == color.brightness(color.Color(p.pixels[m * 4], p.pixels[m * 4 + 1], p.pixels[m * 4 + 2], p.pixels[m * 4 + 3])) for m in range(k))
+        c = color.Color(p.pixels[k * 4], p.pixels[k * 4 + 1], p.pixels[k * 4 + 2], p.pixels[k * 4 + 3])
+        v = color.brightness(c)
+        out.push(v)
+    proof:
+        made = Gray(p.width, p.height, out)
+        assert all(all(made.at(x, y) == color.brightness(p.at(x, y)) for x in range(p.width)) for y in range(p.height)):
+            assert all(made.at(x, y) == color.brightness(p.at(x, y)) for x in range(p.width)):
+                inside(x, y, p.width, p.height)
+                m = y * p.width + x
+                assert p.spot(x, y) == m * 4
+                assert made.at(x, y) == out[m]
+    return Gray(p.width, p.height, out)
+
+impl fromGray(p: Gray) -> Image:
+    proof:
+        times(0, p.width, p.height)
+        times(p.width, largest, p.height)
+        times(p.height, largest, largest)
+    n = p.width * p.height
+    mut out: Bytes = []
+    out.reserve(n * 4)
+    for k in range(n):
+        invariant len(out) == k * 4
+        invariant all(out[m * 4] == p.pixels[m] and out[m * 4 + 1] == p.pixels[m] and out[m * 4 + 2] == p.pixels[m] and out[m * 4 + 3] == 255 for m in range(k))
+        v = p.pixels[k]
+        proof:
+            before = out
+        out.push(v)
+        out.push(v)
+        out.push(v)
+        out.push(255)
+        proof:
+            assert all(out[m * 4] == p.pixels[m] and out[m * 4 + 1] == p.pixels[m] and out[m * 4 + 2] == p.pixels[m] and out[m * 4 + 3] == 255 for m in range(k + 1)):
+                if m < k:
+                    assert out[m * 4] == before[m * 4] and out[m * 4 + 1] == before[m * 4 + 1]
+                    assert out[m * 4 + 2] == before[m * 4 + 2] and out[m * 4 + 3] == before[m * 4 + 3]
+                else:
+                    assert m * 4 == len(before)
+    proof:
+        made = Image(p.width, p.height, out)
+        assert all(all(made.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)) for y in range(p.height)):
+            assert all(made.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)):
+                inside(x, y, p.width, p.height)
+                m = y * p.width + x
+                assert made.spot(x, y) == m * 4
+    return Image(p.width, p.height, out)
+
+struct Deep:
+    width: int
+    height: int
+    pixels: Bytes
+
+    invariant 0 <= self.width < largest and 0 <= self.height < largest
+    invariant len(self.pixels) == self.width * self.height * 8
+
+    impl new(width: int, height: int, c: color.Deep) -> Deep:
+        proof:
+            times(0, width, height)
+            times(width, largest, height)
+            times(height, largest, largest)
+        n = width * height
+        mut one: Bytes = []
+        pushDeep(mut one, c)
+        mut out: Bytes = []
+        out.reserve(n * 8)
+        for k in range(n):
+            invariant len(out) == k * 8
+            invariant all(all(out[m * 8 + j] == one[j] for j in range(8)) for m in range(k))
+            proof:
+                before = out
+            out.append(one)
+            proof:
+                assert all(all(out[m * 8 + j] == one[j] for j in range(8)) for m in range(k + 1)):
+                    assert all(out[m * 8 + j] == one[j] for j in range(8)):
+                        if m < k:
+                            assert all(before[m * 8 + t] == one[t] for t in range(8))
+                            kept(before, one, m * 8 + j)
+                            assert (before + one)[m * 8 + j] == one[j]
+                        else:
+                            assert m * 8 == len(before)
+                            added(before, one, j)
+                            assert (before + one)[m * 8 + j] == one[j]
+        proof:
+            made = Deep(width, height, out)
+            assert all(all(made.at(x, y) == c for x in range(width)) for y in range(height)):
+                assert all(made.at(x, y) == c for x in range(width)):
+                    inside(x, y, width, height)
+                    m = y * width + x
+                    assert made.spot(x, y) == m * 8
+                    assert all(out[m * 8 + j] == one[j] for j in range(8))
+                    assert out[m * 8 + 0] == one[0] and out[m * 8 + 1] == one[1] and out[m * 8 + 2] == one[2] and out[m * 8 + 3] == one[3]
+                    assert out[m * 8 + 4] == one[4] and out[m * 8 + 5] == one[5] and out[m * 8 + 6] == one[6] and out[m * 8 + 7] == one[7]
+                    deepRead(out, m * 8, c)
+        return Deep(width, height, out)
+
+    impl of(width: int, height: int, take pixels: Bytes) -> Deep:
+        return Deep(width, height, pixels)
+
+    impl spot(self, x: int, y: int) -> int:
+        proof:
+            inside(x, y, self.width, self.height)
+            times(self.width, largest, self.height)
+            times(self.height, largest, largest)
+        return (y * self.width + x) * 8
+
+    impl at(self, x: int, y: int) -> color.Deep:
+        i = self.spot(x, y)
+        return color.Deep(
+            word(self.pixels, i), word(self.pixels, i + 2), word(self.pixels, i + 4), word(self.pixels, i + 6)
+        )
+
+    impl put(mut self, x: int, y: int, c: color.Deep):
+        start = self.spot(x, y)
+        mut one: Bytes = []
+        pushDeep(mut one, c)
+        for j in range(8):
+            invariant len(self.pixels) == len(old(self).pixels) and self.width == old(self).width and self.height == old(self).height
+            invariant all(self.pixels[start + t] == one[t] for t in range(j))
+            invariant all(self.pixels[t] == old(self).pixels[t] for t in range(len(self.pixels)) if t < start or t >= start + 8)
+            self.pixels[start + j] = one[j]
+        proof:
+            made = self.pixels
+            assert made[start + 0] == one[0] and made[start + 1] == one[1] and made[start + 2] == one[2] and made[start + 3] == one[3]
+            assert made[start + 4] == one[4] and made[start + 5] == one[5] and made[start + 6] == one[6] and made[start + 7] == one[7]
+            deepRead(made, start, c)
+            assert all(all(i == x and j == y or self.at(i, j) == old(self).at(i, j) for i in range(self.width)) for j in range(self.height)):
+                assert all(i == x and j == y or self.at(i, j) == old(self).at(i, j) for i in range(self.width)):
+                    if not (i == x and j == y):
+                        inside(i, j, self.width, self.height)
+                        apart(x, y, i, j, self.width)
+                        there = (j * self.width + i) * 8
+                        assert self.spot(i, j) == there and old(self).spot(i, j) == there
+                        assert all(self.pixels[there + t] == old(self).pixels[there + t] for t in range(8)):
+                            assert there + t < start or there + t >= start + 8
+                        sameWords(self.pixels, old(self).pixels, there)
+
+fn word(s: Bytes, at: int) -> int:
+    require 0 <= at and at + 2 <= len(s)
+    ensure result == binary.big(s, at, 2) and 0 <= result < 65536
+    proof:
+        twoBytes(s, at)
+    high: int = s[at]
+    low: int = s[at + 1]
+    return high * 256 + low
+
+proof twoBytes(s: Bytes, at: int):
+    require 0 <= at and at + 2 <= len(s)
+    ensure binary.big(s, at, 2) == s[at] * 256 + s[at + 1]
+    assert binary.big(s, at, 0) == 0
+    assert binary.big(s, at, 1) == s[at]
+
+fn pushDeep(mut out: Bytes, c: color.Deep):
+    require color.isDeep(c)
+    ensure len(out) == len(old(out)) + 8 and out == old(out) + deepBytes(c)
+    out.push(c.red // 256)
+    out.push(c.red % 256)
+    out.push(c.green // 256)
+    out.push(c.green % 256)
+    out.push(c.blue // 256)
+    out.push(c.blue % 256)
+    out.push(c.a // 256)
+    out.push(c.a % 256)
+
+fn deepBytes(c: color.Deep) -> Bytes:
+    return [c.red // 256, c.red % 256, c.green // 256, c.green % 256, c.blue // 256, c.blue % 256, c.a // 256, c.a % 256]
+
+proof deepRead(s: Bytes, at: int, c: color.Deep):
+    require color.isDeep(c) and 0 <= at and at + 8 <= len(s)
+    require s[at] == c.red // 256 and s[at + 1] == c.red % 256 and s[at + 2] == c.green // 256 and s[at + 3] == c.green % 256
+    require s[at + 4] == c.blue // 256 and s[at + 5] == c.blue % 256 and s[at + 6] == c.a // 256 and s[at + 7] == c.a % 256
+    ensure binary.big(s, at, 2) == c.red and binary.big(s, at + 2, 2) == c.green
+    ensure binary.big(s, at + 4, 2) == c.blue and binary.big(s, at + 6, 2) == c.a
+    twoBytes(s, at)
+    twoBytes(s, at + 2)
+    twoBytes(s, at + 4)
+    twoBytes(s, at + 6)
+
+proof sameWords(a: Bytes, b: Bytes, at: int):
+    require 0 <= at and at + 8 <= len(a) and len(a) == len(b) and all(a[at + t] == b[at + t] for t in range(8))
+    ensure binary.big(a, at, 2) == binary.big(b, at, 2) and binary.big(a, at + 2, 2) == binary.big(b, at + 2, 2)
+    ensure binary.big(a, at + 4, 2) == binary.big(b, at + 4, 2) and binary.big(a, at + 6, 2) == binary.big(b, at + 6, 2)
+    assert a[at + 0] == b[at + 0] and a[at + 1] == b[at + 1] and a[at + 2] == b[at + 2] and a[at + 3] == b[at + 3]
+    assert a[at + 4] == b[at + 4] and a[at + 5] == b[at + 5] and a[at + 6] == b[at + 6] and a[at + 7] == b[at + 7]
+    twoBytes(a, at)
+    twoBytes(a, at + 2)
+    twoBytes(a, at + 4)
+    twoBytes(a, at + 6)
+    twoBytes(b, at)
+    twoBytes(b, at + 2)
+    twoBytes(b, at + 4)
+    twoBytes(b, at + 6)
+
+impl toDeep(p: Image) -> Deep:
+    proof:
+        times(0, p.width, p.height)
+        times(p.width, largest, p.height)
+        times(p.height, largest, largest)
+    n = p.width * p.height * 4
+    mut out: Bytes = []
+    out.reserve(n * 2)
+    for k in range(n):
+        invariant len(out) == k * 2
+        invariant all(out[m * 2] == p.pixels[m] and out[m * 2 + 1] == p.pixels[m] for m in range(k))
+        v = p.pixels[k]
+        proof:
+            before = out
+        out.push(v)
+        out.push(v)
+        proof:
+            assert all(out[m * 2] == p.pixels[m] and out[m * 2 + 1] == p.pixels[m] for m in range(k + 1)):
+                if m < k:
+                    assert out[m * 2] == before[m * 2] and out[m * 2 + 1] == before[m * 2 + 1]
+                else:
+                    assert m * 2 == len(before)
+    proof:
+        made = Deep(p.width, p.height, out)
+        assert all(all(made.at(x, y) == color.deepened(p.at(x, y)) for x in range(p.width)) for y in range(p.height)):
+            assert all(made.at(x, y) == color.deepened(p.at(x, y)) for x in range(p.width)):
+                inside(x, y, p.width, p.height)
+                m = y * p.width + x
+                assert made.spot(x, y) == m * 8 and p.spot(x, y) == m * 4
+                doubled(out, p.pixels, m * 4 + 0, n)
+                doubled(out, p.pixels, m * 4 + 1, n)
+                doubled(out, p.pixels, m * 4 + 2, n)
+                doubled(out, p.pixels, m * 4 + 3, n)
+    return Deep(p.width, p.height, out)
+
+proof doubled(out: Bytes, s: Bytes, m: int, n: int):
+    require 0 <= m < n and n <= len(s) and len(out) == n * 2
+    require all(out[t * 2] == s[t] and out[t * 2 + 1] == s[t] for t in range(n))
+    ensure binary.big(out, m * 2, 2) == s[m] * 257
+    assert out[m * 2] == s[m] and out[m * 2 + 1] == s[m]
+    twoBytes(out, m * 2)
+
+impl fromDeep(p: Deep) -> Image:
+    proof:
+        times(0, p.width, p.height)
+        times(p.width, largest, p.height)
+        times(p.height, largest, largest)
+    n = p.width * p.height * 4
+    mut out: Bytes = []
+    out.reserve(n)
+    for k in range(n):
+        invariant len(out) == k
+        invariant all(out[m] == p.pixels[m * 2] for m in range(k))
+        out.push(p.pixels[k * 2])
+    proof:
+        made = Image(p.width, p.height, out)
+        assert all(all(made.at(x, y) == color.flattened(p.at(x, y)) for x in range(p.width)) for y in range(p.height)):
+            assert all(made.at(x, y) == color.flattened(p.at(x, y)) for x in range(p.width)):
+                inside(x, y, p.width, p.height)
+                m = y * p.width + x
+                assert made.spot(x, y) == m * 4 and p.spot(x, y) == m * 8
+                upper(p.pixels, m * 8 + 0)
+                upper(p.pixels, m * 8 + 2)
+                upper(p.pixels, m * 8 + 4)
+                upper(p.pixels, m * 8 + 6)
+                assert out[m * 4 + 0] == p.pixels[m * 8 + 0] and out[m * 4 + 1] == p.pixels[m * 8 + 2]
+                assert out[m * 4 + 2] == p.pixels[m * 8 + 4] and out[m * 4 + 3] == p.pixels[m * 8 + 6]
+    return Image(p.width, p.height, out)
+
+proof upper(s: Bytes, at: int):
+    require 0 <= at and at + 2 <= len(s) and 0 <= s[at + 1] < 256
+    ensure binary.big(s, at, 2) // 256 == s[at]
+    twoBytes(s, at)
+    h: int = s[at]
+    l: int = s[at + 1]
+    bits.divided(h * 256 + l, 256, h, l)

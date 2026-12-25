@@ -54,6 +54,7 @@ impl write(p: image.Image) -> Bytes:
             assert passStart(h, passes(h)) == len(rows)
             assert areAllWays(h, rows)
             assert pixels(h, headed, rows, n) == p.pixels
+            assert opened(out, n) == Ok(Opened(h, headed, rows))
             assert read(out, n) == Ok(p)
     return out
 
@@ -346,12 +347,12 @@ proof diffsAt(way: int, row: Bytes, above: Bytes, step: int, n: int, k: int):
 
 # The header and the parts of the file that is written.
 proof fileReads(s: Bytes, h: Header, head: Bytes, packed: Bytes):
-    require 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000 and h.bits == 8 and not h.laced
-    require h.kind is Full or h.kind is FullAlpha
+    require 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000 and (h.bits == 8 or h.bits == 16) and not h.laced
+    require h.kind is Full or h.kind is FullAlpha or h.kind is Gray
     require head
         == binary.asBig(h.width, 4)
             + binary.asBig(h.height, 4)
-            + [8, 2 if h.kind is Full else 6, 0, 0, 0]
+            + [h.bits, colorCode(h.kind), 0, 0, 0]
     require s == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
     ensure header(s) == Ok(h)
     ensure partsFrom(s, 33, Parts("", "", "")) == Ok(Parts("", "", packed))
@@ -371,19 +372,22 @@ proof fileReads(s: Bytes, h: Header, head: Bytes, packed: Bytes):
     binary.bigSame(head, 0, wide, 0, 4)
     assert all(head[4 + i] == tall[0 + i] for i in range(4))
     binary.bigSame(head, 4, tall, 0, 4)
-    assert head[8] == 8 and head[10] == 0 and head[11] == 0 and head[12] == 0
-    assert head[9] == (2 if h.kind is Full else 6)
+    assert head[8] == h.bits and head[10] == 0 and head[11] == 0 and head[12] == 0
+    assert head[9] == colorCode(h.kind)
     if h.kind is Full:
         assert head[9] == 2
+        assert kindOf(head[9]) == Some(h.kind)
+    elif h.kind is Gray:
+        assert head[9] == 0
         assert kindOf(head[9]) == Some(h.kind)
     else:
         assert head[9] == 6
         assert kindOf(head[9]) == Some(h.kind)
     assert chunkAt(s, 8) == Ok(Chunk("IHDR", head, 33))
     assert binary.big(head, 0, 4) == h.width and binary.big(head, 4, 4) == h.height
-    assert fits(h.kind, 8)
-    assert header(s) == Ok(Header(h.width, h.height, 8, h.kind, false))
-    assert h == Header(h.width, h.height, 8, h.kind, false)
+    assert fits(h.kind, h.bits)
+    assert header(s) == Ok(Header(h.width, h.height, h.bits, h.kind, false))
+    assert h == Header(h.width, h.height, h.bits, h.kind, false)
     at = 33 + len(middle)
     assert s == signature + first + middle + last
     between(signature + first, middle, last)
@@ -494,3 +498,8 @@ proof picture(
         assert pixel(h, q, plain, start, x) == four
         assert pixels(h, q, rows, n) == pixels(h, q, rows, m) + pixelAt(h, q, rows, x, y)
         assert p.pixels[:n * 4] == p.pixels[:m * 4] + four
+
+fn colorCode(kind: Kind) -> int:
+    if kind is Gray:
+        return 0
+    return 2 if kind is Full else 6

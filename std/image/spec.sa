@@ -1,5 +1,6 @@
 # Pictures in memory. x counts from the left and y from the top.
 
+use std.encoding.binary
 use std.image.color
 
 const largest = 0x1000000  # no side is that long
@@ -58,3 +59,80 @@ fn part(p: Image, a: Area) -> Image:
     require isWithin(a, p)
     ensure result.width == a.width and result.height == a.height
     ensure all(all(result.at(x, y) == p.at(a.x + x, a.y + y) for x in range(a.width)) for y in range(a.height))
+
+# A picture in gray, with one byte for each pixel, from 0 for black to 255 for
+# white.
+type Gray(width: int, height: int, pixels: Bytes):
+    invariant 0 <= self.width < largest and 0 <= self.height < largest
+    invariant len(self.pixels) == self.width * self.height
+
+    fn new(width: int, height: int, n: int) -> Gray:
+        require 0 <= width < largest and 0 <= height < largest and color.isPart(n)
+        ensure result.width == width and result.height == height and all(b == n for b in result.pixels)
+
+    fn of(width: int, height: int, pixels: Bytes) -> Gray:
+        require 0 <= width < largest and 0 <= height < largest and len(pixels) == width * height
+        ensure result == Gray(width, height, pixels)
+
+    fn has(self, x: int, y: int) -> bool:
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    fn at(self, x: int, y: int) -> int:
+        require self.has(x, y)
+        return self.pixels[y * self.width + x]
+
+    fn put(mut self, x: int, y: int, n: int):
+        require self.has(x, y) and color.isPart(n)
+        ensure self == old(self).with(pixels = set(old(self).pixels, y * self.width + x, n))
+
+# How bright each pixel is. What covers nothing counts by its other parts.
+fn toGray(p: Image) -> Gray:
+    ensure result.width == p.width and result.height == p.height
+    ensure all(all(result.at(x, y) == color.brightness(p.at(x, y)) for x in range(p.width)) for y in range(p.height))
+
+fn fromGray(p: Gray) -> Image:
+    ensure result.width == p.width and result.height == p.height
+    ensure all(all(result.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)) for y in range(p.height))
+
+# A picture with 16 bits for each part of a color, as scanners and cameras give.
+# A pixel has 8 bytes, the parts as in color.Deep and the upper byte of each first.
+type Deep(width: int, height: int, pixels: Bytes):
+    invariant 0 <= self.width < largest and 0 <= self.height < largest
+    invariant len(self.pixels) == self.width * self.height * 8
+
+    fn new(width: int, height: int, c: color.Deep) -> Deep:
+        require 0 <= width < largest and 0 <= height < largest and color.isDeep(c)
+        ensure result.width == width and result.height == height
+        ensure all(all(result.at(x, y) == c for x in range(width)) for y in range(height))
+
+    fn of(width: int, height: int, pixels: Bytes) -> Deep:
+        require 0 <= width < largest and 0 <= height < largest and len(pixels) == width * height * 8
+        ensure result == Deep(width, height, pixels)
+
+    fn has(self, x: int, y: int) -> bool:
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    # Where the bytes of a pixel start.
+    fn spot(self, x: int, y: int) -> i: int:
+        require self.has(x, y)
+        ensure 0 <= i and i + 8 <= len(self.pixels) and i % 8 == 0
+        return (y * self.width + x) * 8
+
+    fn at(self, x: int, y: int) -> color.Deep:
+        require self.has(x, y)
+        i = self.spot(x, y)
+        return color.Deep(binary.big(self.pixels, i, 2), binary.big(self.pixels, i + 2, 2), binary.big(self.pixels, i + 4, 2), binary.big(self.pixels, i + 6, 2))
+
+    fn put(mut self, x: int, y: int, c: color.Deep):
+        require self.has(x, y) and color.isDeep(c)
+        ensure self.width == old(self).width and self.height == old(self).height
+        ensure self.at(x, y) == c
+        ensure all(all(i == x and j == y or self.at(i, j) == old(self).at(i, j) for i in range(self.width)) for j in range(self.height))
+
+fn toDeep(p: Image) -> Deep:
+    ensure result.width == p.width and result.height == p.height
+    ensure all(all(result.at(x, y) == color.deepened(p.at(x, y)) for x in range(p.width)) for y in range(p.height))
+
+fn fromDeep(p: Deep) -> Image:
+    ensure result.width == p.width and result.height == p.height
+    ensure all(all(result.at(x, y) == color.flattened(p.at(x, y)) for x in range(p.width)) for y in range(p.height))

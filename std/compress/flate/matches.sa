@@ -7,11 +7,26 @@ const mostTokens = 32768  # in a block
 
 type Match(length: int, dist: int)
 
+# How hard to look: tries candidates of a chain are compared, a match of nice
+# bytes ends the search, the places inside a match of at most inside bytes are
+# remembered, and with lazy a match gives way to a longer one a byte later.
+type Search(tries: int, nice: int, inside: int, lazy: bool)
+
+fn searchFor(effort: Effort) -> Search:
+    match effort:
+        case Fast:
+            return Search(1, 12, 4, false)
+        case Usual:
+            return Search(24, 12, 64, false)
+        case Best:
+            return Search(1024, 258, 258, true)
+
 # The tokens of the next block, which begins at start and ends at the result.
 # head and before lead from a place to earlier ones that may begin alike. They
 # are only hints, so nothing has to be known of them.
 fn findTokens(
-    data: Bytes, start: int, mut head: List[u32], mut before: List[u32], mut packed: List[u32]
+    data: Bytes, start: int, mut head: List[u32], mut before: List[u32], mut packed: List[u32],
+    search: Search
 ) -> int:
     require len(data) < 0x1000000000000 and 0 <= start < len(data)
     require len(head) == 32768 and len(before) == 32768
@@ -55,8 +70,13 @@ fn findTokens(
             before[pos & 32767] = stored
             head[h] = pos % 0x100000000
             maxL = rem if rem < 258 else 258
-            found = chooseMatch(data, pos, lastDist, stored, maxL, before)
-            if found.length >= 4:
+            found = chooseMatch(data, pos, lastDist, stored, maxL, before, search)
+            mut wanted = found.length >= 4
+            if wanted and search.lazy and found.length < maxL and rem >= 5:
+                nextMax = rem - 1 if rem - 1 < 258 else 258
+                later = findMatch(data, pos + 1, head[hash4(data, pos + 1)], nextMax, before, search)
+                wanted = later.length <= found.length
+            if wanted:
                 useLen = found.length
                 useDist = found.dist
                 proof:
@@ -97,7 +117,7 @@ fn findTokens(
                     assert tokensFit(tokens, start)
                     assert tokensLen(tokens) == (pos + useLen) - start
                     assert decodeTokens(tokens, data[:start]) == data[:pos + useLen]
-                if useLen <= 64:
+                if useLen <= search.inside:
                     mut q = pos + 1
                     last = pos + useLen
                     while q < last and q + 3 < n:
@@ -173,7 +193,7 @@ fn hash4(data: Bytes, pos: int) -> int:
     return (p >> 17) % 32768
 
 fn chooseMatch(
-    data: Bytes, pos: int, lastDist: int, stored: u32, maxL: int, prev: List[u32]
+    data: Bytes, pos: int, lastDist: int, stored: u32, maxL: int, prev: List[u32], search: Search
 ) -> Match:
     require 0 <= pos and pos + maxL <= len(data)
     require 4 <= maxL and maxL <= 258
@@ -200,14 +220,14 @@ fn chooseMatch(
                     assert k == 3
                     assert data[rc + k] == data[pos + k]
             rl = matchLen4(data, rc, pos, maxL)
-            if rl >= 12 or rl == maxL:
+            if rl >= search.nice or rl == maxL:
                 assert 1 <= lastDist and lastDist <= pos and lastDist <= 32768
                 assert all(data[pos - lastDist + k] == data[pos + k] for k in range(rl)):
                     assert pos - lastDist == rc
                     assert rc + k == pos - lastDist + k
                     assert all(data[rc + k] == data[pos + k] for k in range(rl))
                 return Match(rl, lastDist)
-    return findMatch(data, pos, stored, maxL, prev)
+    return findMatch(data, pos, stored, maxL, prev, search)
 
 fn matchLen4(data: Bytes, a: int, b: int, maxL: int) -> int:
     require 0 <= a and a <= b and b + maxL <= len(data)
@@ -522,7 +542,9 @@ proof littleSplit(s: Bytes, at: int, n: int, m: int):
         assert binary.little(s, at, n + m) == s[at] + 256 * binary.little(s, at + 1, n + m - 1)
         assert binary.little(s, at, n) == s[at] + 256 * binary.little(s, at + 1, n - 1)
 
-fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Match:
+fn findMatch(
+    data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32], search: Search
+) -> Match:
     require 0 <= pos and pos + maxL <= len(data)
     require 4 <= maxL and maxL <= 258
     require len(prev) == 32768
@@ -534,12 +556,13 @@ fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Ma
     mut dist = 0
     mut stored = cand
     mut tries = 0
-    while tries < 24:
-        invariant 0 <= tries and tries <= 24
+    limit = search.tries
+    while tries < limit:
+        invariant 0 <= tries
         invariant 0 <= best and best <= maxL
         invariant best == 0 or (1 <= dist and dist <= 32768 and dist <= pos)
         invariant best == 0 or all(data[pos - dist + k] == data[pos + k] for k in range(best))
-        decreases 24 - tries
+        decreases limit - tries
         d = (pos + 0x100000000 - stored) % 0x100000000
         assert 0 <= d and d < 0x100000000
         if d < 1 or d > 32768 or d > pos:
@@ -571,7 +594,7 @@ fn findMatch(data: Bytes, pos: int, cand: u32, maxL: int, prev: List[u32]) -> Ma
                     assert all(data[pos - dist + k] == data[pos + k] for k in range(best)):
                         assert c == pos - dist
                         assert all(data[c + k] == data[pos + k] for k in range(best))
-                    if best >= 12 or best == maxL:
+                    if best >= search.nice or best == maxL:
                         return Match(best, dist)
         assert 0 <= (c & 32767) and (c & 32767) < 32768
         stored = prev[c & 32767]
