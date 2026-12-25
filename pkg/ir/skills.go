@@ -21,7 +21,8 @@ const (
 const Skill = inner + "skills."
 
 // skilled lists functions of the standard library that such instructions do
-// many times faster. They only change lists that they are lent. What they do is
+// many times faster. They change lists that they are lent, and those that need
+// nothing special may give a word. What they do is
 // proved, and the parts of the runtime do the same. Those with 0 need nothing
 // that the processors do not all have.
 var skilled = map[string]int64{
@@ -36,24 +37,29 @@ var skilled = map[string]int64{
 
 	"std/internal/chacha20.crossFours": 0,
 	"std/internal/chacha20.draw":       0,
+	"std/math/big.addRow":              0,
+	"std/math/big.subRow":              0,
 }
 
 // skill calls the part of the runtime that does the work of f, or f itself on a
 // processor without the instructions, and says whether there is such a part.
-func (l *lowering) skill(f *core.Fn, in [][]*Value) bool {
+func (l *lowering) skill(f *core.Fn, in [][]*Value) (result []*Value, ok bool) {
 	name := f.Module + "." + f.Name[strings.LastIndexByte(f.Name, '.')+1:]
 	bit, ok := skilled[name]
 	if !ok {
-		return false
+		return nil, false
 	}
 	quick := func() {
 		call := l.emit(Call, 0, slices.Concat(in...)...)
 		call.Sym = "." + Skill + name
 		l.wrote(f, call)
+		if l.words(f.Result) == 1 {
+			result = []*Value{call}
+		}
 	}
 	if bit == 0 || l.target == core.MacOS {
 		quick() // all of the machines of that system can
-		return true
+		return result, true
 	}
 	yes, no, end := l.block(), l.block(), l.block()
 	l.branch(l.op(And, l.emit(Seed, 1), l.num(bit)), yes, no)
@@ -64,5 +70,5 @@ func (l *lowering) skill(f *core.Fn, in [][]*Value) bool {
 	l.invoke(f, in)
 	l.jump(end)
 	l.begin(end)
-	return true
+	return nil, true
 }

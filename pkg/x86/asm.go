@@ -207,6 +207,7 @@ func (c *asm) LdrbIndex(d, base, i reg) {
 const (
 	add = 0x03
 	or  = 0x0B
+	adc = 0x13
 	sbb = 0x1B
 	and = 0x23
 	sub = 0x2B

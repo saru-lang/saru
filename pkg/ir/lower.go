@@ -976,8 +976,8 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	if vs, ok := l.instruct(f, in); ok {
 		return vs
 	}
-	if l.skill(f, in) {
-		return nil
+	if vs, ok := l.skill(f, in); ok {
+		return vs
 	}
 	if g := l.instead(f); g != nil || !l.inline(f) {
 		if g == nil {

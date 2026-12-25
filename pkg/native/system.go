@@ -28,6 +28,8 @@ func init() {
 	parts[ir.Skill+"std/internal/ghash.addUp"] = func(c *Compiler) { c.AddUp() }
 	parts[ir.Skill+"std/internal/chacha20.crossFours"] = func(c *Compiler) { c.CrossFours() }
 	parts[ir.Skill+"std/internal/chacha20.draw"] = func(c *Compiler) { c.Draw() }
+	parts[ir.Skill+"std/math/big.addRow"] = func(c *Compiler) { c.Row(false) }
+	parts[ir.Skill+"std/math/big.subRow"] = func(c *Compiler) { c.Row(true) }
 }
 
 // skilled says whether the program asks what the processor can do.

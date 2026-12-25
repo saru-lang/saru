@@ -69,33 +69,86 @@ fn textOf(below: bool, xs: List[u64], base: int) -> Bytes:
                 if below
                 else digits(worthOf(xs, len(xs)), base)
         )
+    out = digitsBackwards(xs, base)
+    mut res: Bytes = []
+    n = len(out)
+    res.reserve(n + 1)
+    if below:
+        res.push('-')
+    proof:
+        head = res
+    for i in range(n):
+        invariant res == head + backwards(out)[:i]
+        res.push(out[n - 1 - i])
+        proof:
+            assert backwards(out)[:i + 1] == backwards(out)[:i] + [out[n - 1 - i]]
+    proof:
+        assert backwards(out)[:n] == backwards(out)
+    return res
+
+# The digits, the smallest first.
+fn digitsBackwards(xs: List[u64], base: int) -> out: Bytes:
+    require 2 <= base <= 36 and full(xs)
+    ensure backwards(out) == digits(worthOf(xs, len(xs)), base)
     radix: u64 = base
+    # The most that can be multiplied once more.
+    limit = 0xffffffffffffffff // radix
     mut group = radix
     mut k = 1
     proof:
         firstPlace()
         assert raise(base, 0) == 1 and raise(base, 1) == base
-    while group <= 0x100000000000000:
-        invariant group == raise(base, k) and 1 <= k and base <= group < word and k <= group
+    while group <= limit:
+        invariant group == raise(base, k) and 1 <= k and base <= group < word and 2 * k <= group
         decreases word - group
         proof:
             assert raise(base, k + 1) == base * raise(base, k)
             atLeast(radix, 2, group)
+            atLeast(limit, group, radix)
         group *= radix
         k += 1
+    by = divisor(group)
+    proof:
+        G = raise(base, k)
+        E = raise(G, 4)
+        fourUnder(G)
+        size = worthOf(xs, len(xs))
+        goal = digits(size, base)
     mut m: List[u64] = []
     m.append(xs)
+    mut out: Bytes = []
+    out.reserve(8)
     proof:
         sameValue(m, xs, len(m))
-        size = worthOf(xs, len(xs))
         assert all(0 <= w < word for w in xs)
         valueRange(xs, len(xs))
-    mut out: Bytes = []
-    proof:
         assert backwards(out) == ""
+    if len(m) > 2 << leaf:
+        longDigits(mut out, mut m, by, radix, k, goal)
+    while len(m) > 4:
+        invariant full(m) and worthOf(m, len(m)) >= 0
+        invariant goal == digits(worthOf(m, len(m)), base) + backwards(out)
+        decreases worthOf(m, len(m))
+        proof:
+            was = worthOf(m, len(m))
+            assert all(0 <= w < word for w in m)
+            topBig(m)
+            placeGrows(4, len(m) - 1)
+        r = divFour(mut m, by)
+        proof:
+            Q = worthOf(m, len(m))
+            assert all(0 <= w < word for w in m)
+            valueRange(m, len(m))
+            togetherUnder(r.a, r.b, r.c, r.d, G)
+            if Q == 0:
+                assert Q * E == 0
+            assert Q >= 1
+            atLeast(E, 2, Q)
+            assert Q < was
+        fourGroups(mut out, r, radix, k, Q, goal)
     while len(m) > 1:
         invariant full(m) and worthOf(m, len(m)) >= 0
-        invariant digits(size, base) == digits(worthOf(m, len(m)), base) + backwards(out)
+        invariant goal == digits(worthOf(m, len(m)), base) + backwards(out)
         decreases worthOf(m, len(m))
         proof:
             was = worthOf(m, len(m))
@@ -103,7 +156,7 @@ fn textOf(below: bool, xs: List[u64], base: int) -> Bytes:
             topBig(m)
             placeGrows(1, len(m) - 1)
             nextPlace(0)
-        mut r = divSmall(mut m, group)
+        r = divSmall(mut m, by)
         proof:
             Q = worthOf(m, len(m))
             assert all(0 <= w < word for w in m)
@@ -114,57 +167,350 @@ fn textOf(below: bool, xs: List[u64], base: int) -> Bytes:
             atLeast(Q, 0, group - 2)
             atLeast(group, 2, Q)
             assert Q < was
-        mut t = k
-        while t > 0:
-            invariant 0 <= t <= k and r < raise(base, t)
-            invariant digits(size, base) == digits(Q * raise(base, t) + r, base) + backwards(out)
-            decreases t
-            c = letter(r % radix)
-            proof:
-                before = out
-                P = raise(base, t - 1)
-                assert raise(base, t) == base * P
-                raisePositive(base, t - 1)
-                N = Q * raise(base, t) + r
-                shiftDigit(N, Q, P, r, base)
-                peelDigit(N, base)
-                back = backwards(out)
-                head = digits(Q * P + r // base, base)
-                assert digits(N, base) == head + [c]
-                assert digits(size, base) == (head + [c]) + back
-                assert (head + [c]) + back == head + ([c] + back)
-            out.push(c)
-            proof:
-                turnedPush(before, c, out)
-                assert digits(size, base) == head + backwards(out)
-            r = r // radix
-            t -= 1
-        proof:
-            assert t == 0 and raise(base, 0) == 1 and r == 0
-            same(raise(base, t), 1, Q)
-            assert Q * raise(base, t) + r == Q
+        digitsOf(mut out, r, radix, k, Q, goal)
     proof:
         assert all(0 <= w < word for w in m)
         if len(m) == 1:
             oneMore(m, 0, m[0])
-    mut low: u64 = 0
-    if len(m) == 1:
-        low = m[0]
-    mut res: Bytes = []
-    if below:
-        res.push('-')
-    lastDigits(mut out, low, radix, "", digits(size, base))
+    low = m[0] if len(m) == 1 else 0
+    lastDigits(mut out, low, radix, "", goal)
+    return out
+
+# Divides a long number by ever smaller powers, and writes the digits of the rests.
+fn longDigits(mut out: Bytes, mut m: List[u64], by: Divisor, radix: u64, k: int, proof goal: Bytes):
+    require 2 <= radix <= 36 and 0 <= k and by.d == raise(radix, k) >= 2 and full(m)
+    require goal == digits(worthOf(m, len(m)), radix) + backwards(out)
+    require 0 <= worthOf(m, len(m))
+    ensure full(m) and 0 <= worthOf(m, len(m)) and goal == digits(worthOf(m, len(m)), radix) + backwards(out)
+    powers = powersOf(by.d, len(m), radix, k)
+    mut j = len(powers)
+    while j > leaf:
+        invariant 0 <= j <= len(powers) and full(m) and worthOf(m, len(m)) >= 0
+        invariant goal == digits(worthOf(m, len(m)), radix) + backwards(out)
+        decreases j
+        j -= 1
+        if order(m, powers[j]) >= 0:
+            proof:
+                arePower(powers, radix, k, j)
+                whole = worthOf(m, len(m))
+                was = m
+                assert all(0 <= w < word for w in was)
+                P = worthOf(powers[j], len(powers[j]))
+            d = divided(m, powers[j])
+            proof:
+                q = worthOf(d.quotient, len(d.quotient))
+                r = worthOf(d.rest, len(d.rest))
+                assert whole == q * P + r
+                if q <= 0:
+                    atLeast(0, q, P)
+            digitsOfLong(mut out, d.rest, by, radix, k, j, powers, q, goal)
+            m = d.quotient.clone()
+            proof:
+                assert worthOf(m, len(m)) == q
+
+# Which powers are not worth a division.
+const leaf = 3
+
+# The number that each list gives is the square of the one before, and the first
+# has k digits.
+fn arePowers(powers: List[List[int]], base: int, k: int) -> bool:
+    return all(isPower(powers[i], raise(base, k * bits.two(i))) for i in range(len(powers)))
+
+fn isPower(xs: List[int], p: int) -> bool:
+    return full(xs) and worthOf(xs, len(xs)) == p
+
+proof arePower(powers: List[List[int]], base: int, k: int, i: int):
+    require 0 <= i < len(powers) and arePowers(powers, base, k) and 1 <= base and 0 <= k
+    ensure full(powers[i])
+        and len(powers[i]) > 0
+        and worthOf(powers[i], len(powers[i])) == raise(base, k * bits.two(i)) >= 1
+    assert isPower(powers[i], raise(base, k * bits.two(i)))
+    bits.twoGrows(0, i)
+    atLeast(k, 0, bits.two(i))
+    raisePositive(base, k * bits.two(i))
+
+# The powers that numbers of n limbs may be divided by.
+fn powersOf(group: u64, n: int, radix: u64, k: int) -> powers: List[List[u64]]:
+    require 2 <= radix and 0 <= k and 0 <= n and group == raise(radix, k)
+    ensure arePowers(powers, radix, k)
+    mut powers: List[List[u64]] = []
+    powers.push(single(group))
     proof:
-        head = res
-    n = len(out)
-    for i in range(n):
-        invariant res == head + backwards(out)[:i]
-        res.push(out[n - 1 - i])
+        assert bits.two(0) == 1
+        assert k * bits.two(0) == k
+        assert isPower(powers[0], raise(radix, k * bits.two(0)))
+    while len(powers) < 60 and len(powers[len(powers) - 1]) <= n // 2 + 1:
+        invariant arePowers(powers, radix, k) and 1 <= len(powers) <= 60
+        decreases 60 - len(powers)
+        last = len(powers) - 1
         proof:
-            assert backwards(out)[:i + 1] == backwards(out)[:i] + [out[n - 1 - i]]
+            before = powers
+            K = k * bits.two(last)
+            bits.twoAdds(1, last)
+            assert bits.two(1) == 2
+            bits.twoGrows(0, last)
+            atLeast(k, 0, bits.two(last))
+            assert k * bits.two(last + 1) == K + K
+            raiseAdds(radix, K, K)
+            arePower(powers, radix, k, last)
+        next = times(powers[last], powers[last])
+        proof:
+            assert isPower(next, raise(radix, k * bits.two(last + 1)))
+        powers.push(next)
+        proof:
+            assert all(
+                isPower(powers[e], raise(radix, k * bits.two(e))) for e in range(len(powers))
+            ):
+                if e <= last:
+                    assert powers[e] == before[e]
+                    assert isPower(before[e], raise(radix, k * bits.two(e)))
+    return powers
+
+proof raiseAdds(base: int, m: int, n: int):
+    require 0 <= m and 0 <= n
+    ensure raise(base, m + n) == raise(base, m) * raise(base, n)
+    decreases m
+    if m > 0:
+        raiseAdds(base, m - 1, n)
+        assert raise(base, m) == base * raise(base, m - 1)
+        assert raise(base, m + n) == base * raise(base, m + n - 1)
+    else:
+        assert raise(base, 0) == 1
+
+# Writes four rests of k digits each, the smallest first. The number goes on with high.
+fn fourGroups(mut out: Bytes, r: Rests, radix: u64, k: int, proof high: int, proof goal: Bytes):
+    require 2 <= radix <= 36 and 0 <= k and high >= 1
+    require r.a < raise(radix, k) and r.b < raise(radix, k) and r.c < raise(radix, k) and r.d < raise(radix, k)
+    require goal
+        == digits(high * raise(raise(radix, k), 4) + together(r.a, r.b, r.c, r.d, raise(radix, k)), radix)
+            + backwards(out)
+    ensure goal == digits(high, radix) + backwards(out)
     proof:
-        assert backwards(out)[:n] == backwards(out)
-    return res
+        G = raise(radix, k)
+        raisePositive(radix, k)
+        Q4 = high * G + r.d
+        Q3 = Q4 * G + r.c
+        Q2 = Q3 * G + r.b
+        atLeast(high, 1, G)
+        atLeast(Q4, 1, G)
+        atLeast(Q3, 1, G)
+        unfolded(high, r.a, r.b, r.c, r.d, G)
+    digitsOf(mut out, r.a, radix, k, Q2, goal)
+    digitsOf(mut out, r.b, radix, k, Q3, goal)
+    digitsOf(mut out, r.c, radix, k, Q4, goal)
+    digitsOf(mut out, r.d, radix, k, high, goal)
+
+# Writes the lowest four groups of k digits of m, which has so many more.
+fn groupsOf(
+    mut out: Bytes,
+    mut m: List[u64],
+    by: Divisor,
+    radix: u64,
+    k: int,
+    proof more: int,
+    proof high: int,
+    proof goal: Bytes
+):
+    require 2 <= radix <= 36 and 0 <= k and 0 <= more and high >= 1
+    require full(m) and by.d == raise(radix, k) and worthOf(m, len(m)) < raise(radix, k * (more + 4))
+    require goal
+        == digits(high * raise(radix, k * (more + 4)) + worthOf(m, len(m)), radix) + backwards(out)
+    ensure full(m) and 0 <= worthOf(m, len(m)) < raise(radix, k * more)
+    ensure goal == digits(high * raise(radix, k * more) + worthOf(m, len(m)), radix) + backwards(out)
+    proof:
+        N = worthOf(m, len(m))
+        G = raise(radix, k)
+        E = raise(G, 4)
+        P = raise(radix, k * more)
+        raiseAdds(radix, k, k)
+        raiseAdds(radix, k + k, k + k)
+        atLeast(more, 0, k)
+        raiseAdds(radix, k * more, 4 * k)
+        assert k * (more + 4) == k * more + 4 * k
+        fourTimes(G)
+        assert raise(radix, 4 * k) == E
+        raisePositive(radix, k)
+        raisePositive(radix, k * more)
+        raisePositive(radix, 4 * k)
+    r = divFour(mut m, by)
+    proof:
+        Q = worthOf(m, len(m))
+        assert all(0 <= w < word for w in m)
+        valueRange(m, len(m))
+        togetherUnder(r.a, r.b, r.c, r.d, G)
+        assert N == Q * E + together(r.a, r.b, r.c, r.d, G)
+        if Q >= P:
+            atLeast(Q, P, E)
+        atLeast(high, 1, P)
+        assert high * (P * E) + N == (high * P + Q) * E + together(r.a, r.b, r.c, r.d, G)
+    fourGroups(mut out, r, radix, k, high * P + Q, goal)
+
+# Writes the digits of n, of which there are k for each of 2 ** j groups. The
+# number goes on with high.
+fn digitsOfLong(
+    mut out: Bytes,
+    n: List[u64],
+    by: Divisor,
+    radix: u64,
+    k: int,
+    j: int,
+    powers: List[List[u64]],
+    proof high: int,
+    proof goal: Bytes
+):
+    require 2 <= radix <= 36 and 0 <= k and leaf <= j <= len(powers) and high >= 1
+    require arePowers(powers, radix, k) and by.d == raise(radix, k) >= 2
+    require full(n) and worthOf(n, len(n)) < raise(radix, k * bits.two(j))
+    require goal
+        == digits(high * raise(radix, k * bits.two(j)) + worthOf(n, len(n)), radix) + backwards(out)
+    ensure goal == digits(high, radix) + backwards(out)
+    decreases j
+    proof:
+        assert all(0 <= w < word for w in n)
+        valueRange(n, len(n))
+    if j == leaf:
+        mut m = n.clone()
+        proof:
+            assert bits.two(3) == 8
+        groupsOf(mut out, mut m, by, radix, k, 4, high, goal)
+        groupsOf(mut out, mut m, by, radix, k, 0, high, goal)
+        proof:
+            assert k * 0 == 0
+            assert raise(radix, 0) == 1
+            assert high * raise(radix, 0) + worthOf(m, len(m)) == high
+        return
+    proof:
+        arePower(powers, radix, k, j - 1)
+        bits.twoAdds(1, j - 1)
+        assert bits.two(1) == 2
+        bits.twoGrows(0, j - 1)
+        K = k * bits.two(j - 1)
+        atLeast(k, 0, bits.two(j - 1))
+        assert k * bits.two(j) == K + K
+        raiseAdds(radix, K, K)
+        P = raise(radix, K)
+        N = worthOf(n, len(n))
+    d = divided(n, powers[j - 1])
+    proof:
+        q = worthOf(d.quotient, len(d.quotient))
+        r = worthOf(d.rest, len(d.rest))
+        assert N == q * P + r
+        assert all(0 <= w < word for w in d.quotient) and all(0 <= w < word for w in d.rest)
+        valueRange(d.quotient, len(d.quotient))
+        valueRange(d.rest, len(d.rest))
+        if q >= P:
+            atLeast(q, P, P)
+        atLeast(high, 1, P)
+        assert high * (P * P) + N == (high * P + q) * P + r
+    digitsOfLong(mut out, d.rest, by, radix, k, j - 1, powers, high * P + q, goal)
+    digitsOfLong(mut out, d.quotient, by, radix, k, j - 1, powers, high, goal)
+
+# Writes the k digits of n, the smallest first. The number goes on with high.
+fn digitsOf(mut out: Bytes, n: u64, radix: u64, k: int, proof high: int, proof goal: Bytes):
+    require 2 <= radix <= 36 and 0 <= k and n < raise(radix, k) and high >= 1
+    require goal == digits(high * raise(radix, k) + n, radix) + backwards(out)
+    ensure goal == digits(high, radix) + backwards(out)
+    mut r = n
+    mut t = k
+    while t > 1 and radix == 10:
+        invariant 0 <= t <= k and r < raise(radix, t)
+        invariant goal == digits(high * raise(radix, t) + r, radix) + backwards(out)
+        decreases t
+        next = r // 100
+        two = r - next * 100
+        upper = two // 10
+        last = letter(two - upper * 10)
+        first = letter(upper)
+        proof:
+            before = out
+            assert r // 10 // 10 == next
+            assert r // 10 % 10 == upper
+            assert r % 10 == two - upper * 10
+            oneDigit(goal, before, high, r, t, 10)
+            oneDigit(goal, before + [last], high, r // 10, t - 1, 10)
+        out.append([last, first])
+        proof:
+            assert out == before + [last] + [first]
+        r = next
+        t -= 2
+    while t > 0:
+        invariant 0 <= t <= k and r < raise(radix, t)
+        invariant goal == digits(high * raise(radix, t) + r, radix) + backwards(out)
+        decreases t
+        next = r // radix
+        c = letter(r - next * radix)
+        proof:
+            before = out
+            assert r - next * radix == r % radix
+            oneDigit(goal, before, high, r, t, radix)
+        out.push(c)
+        proof:
+            assert out == before + [c]
+        r = next
+        t -= 1
+    proof:
+        assert t == 0 and raise(radix, 0) == 1 and r == 0
+        same(raise(radix, t), 1, high)
+        assert high * raise(radix, t) + r == high
+
+# One more digit is written.
+proof oneDigit(goal: Bytes, out: Bytes, high: int, r: int, t: int, base: int):
+    require 2 <= base <= 36 and 1 <= t and high >= 1 and 0 <= r < raise(base, t)
+    require goal == digits(high * raise(base, t) + r, base) + backwards(out)
+    ensure r // base < raise(base, t - 1)
+    ensure goal
+        == digits(high * raise(base, t - 1) + r // base, base) + backwards(out + [digit(r % base)])
+    c = digit(r % base)
+    P = raise(base, t - 1)
+    assert raise(base, t) == base * P
+    raisePositive(base, t - 1)
+    N = high * raise(base, t) + r
+    shiftDigit(N, high, P, r, base)
+    peelDigit(N, base)
+    back = backwards(out)
+    head = digits(high * P + r // base, base)
+    assert digits(N, base) == head + [c]
+    assert goal == (head + [c]) + back
+    assert (head + [c]) + back == head + ([c] + back)
+    turnedPush(out, c, out + [c])
+
+# Four groups take less than four limbs.
+proof fourUnder(g: int):
+    require 2 <= g < word
+    ensure 16 <= raise(g, 4) < place(4)
+    fourTimes(g)
+    firstPlace()
+    nextPlace(0)
+    nextPlace(1)
+    nextPlace(2)
+    nextPlace(3)
+    atLeast(g, 2, g)
+    atLeast(word - 1, g, g)
+    atLeast(word - 1, g, word - 1)
+    s = g * g
+    assert 4 <= s <= (word - 1) * (word - 1)
+    atLeast(s, 4, s)
+    atLeast((word - 1) * (word - 1), s, s)
+    atLeast((word - 1) * (word - 1), s, (word - 1) * (word - 1))
+    assert g * g * g * g == s * s
+
+proof togetherUnder(a: int, b: int, c: int, d: int, g: int):
+    require 0 <= a < g and 0 <= b < g and 0 <= c < g and 0 <= d < g
+    ensure 0 <= together(a, b, c, d, g) < raise(g, 4)
+    fourTimes(g)
+    belowProduct(d, c, g, g)
+    belowProduct(d * g + c, b, g * g, g)
+    belowProduct((d * g + c) * g + b, a, g * g * g, g)
+
+proof belowProduct(high: int, low: int, m: int, g: int):
+    require 0 <= high < m and 0 <= low < g
+    ensure 0 <= high * g + low < m * g
+    atLeast(high, 0, g)
+    atLeast(m - 1, high, g)
+
+proof unfolded(q: int, a: int, b: int, c: int, d: int, g: int):
+    ensure q * raise(g, 4) + together(a, b, c, d, g) == (((q * g + d) * g + c) * g + b) * g + a
+    fourTimes(g)
 
 # What times the base to the t is.
 fn raise(base: int, t: int) -> int:
@@ -176,56 +522,6 @@ fn raise(base: int, t: int) -> int:
 # The digits in the order opposite to that of xs.
 fn backwards(xs: Bytes) -> Bytes:
     return [xs[len(xs) - 1 - i] for i in range(len(xs))]
-
-# Divides by one limb, from the top, and gives the rest.
-fn divSmall(mut xs: List[u64], d: u64) -> r: u64:
-    require full(xs) and d > 0
-    ensure full(xs) and r < d
-    ensure worthOf(old(xs), len(old(xs))) == worthOf(xs, len(xs)) * d + r
-    proof:
-        was = xs
-        firstPlace()
-    n = len(xs)
-    mut rest: u64 = 0
-    mut i = n
-    while i > 0:
-        invariant 0 <= i <= n
-            and len(xs) == n
-            and rest < d
-            and all(xs[j] == was[j] for j in range(i))
-        invariant worthOf(was, n) - worthOf(was, i)
-            == (worthOf(xs, n) - worthOf(xs, i)) * d + rest * place(i)
-        decreases i
-        i -= 1
-        x = xs[i]
-        s = bits.div64(rest, x, d)
-        q: u64 = s.quotient
-        t: u64 = s.rest
-        proof:
-            before = xs
-            owed = rest
-        xs[i] = q
-        rest = t
-        proof:
-            setValue(before, xs, i, q, n)
-            setValue(before, xs, i, q, i + 1)
-            sameValue(before, xs, i)
-            oneMore(was, i, x)
-            oneMore(before, i, x)
-            oneMore(xs, i, q)
-            nextPlace(i)
-            smallStep(place(i), place(i + 1), x, q, d, owed, t, worthOf(before, n), worthOf(xs, n))
-    trim(mut xs)
-    return rest
-
-proof smallStep(
-    p: int, next: int, x: int, q: int, d: int, owed: int, rest: int, was: int, now: int
-):
-    require next == word * p and q * d + rest == owed * word + x and now == was + (q - x) * p
-    ensure now * d + rest * p == was * d + owed * next + x * p - x * d * p
-    assert now * d == was * d + (q - x) * p * d
-    assert (q - x) * p * d == (q * d) * p - x * d * p
-    same(q * d, owed * word + x - rest, p)
 
 # The digit for n, which is below 36.
 fn letter(n: u64) -> u8:

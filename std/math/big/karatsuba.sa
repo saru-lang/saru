@@ -3,7 +3,7 @@
 use std.math.bits
 
 # Below so many limbs the rows are faster.
-const short = 40
+const short = 48
 
 # The first h limbs and the others, as numbers of their own.
 type Halves(low: List[u64], high: List[u64])
@@ -63,41 +63,47 @@ fn times(a: List[u64], b: List[u64]) -> List[u64]:
         atLeast(a1, 0, b0)
     takeFrom(mut mid, low)
     takeFrom(mut mid, high)
-    up = timesTwo(mid, h, 0)
-    top = timesTwo(high, 2 * h, 0)
-    mut out: List[u64] = []
-    out.append(low)
     proof:
-        sameValue(out, low, len(out))
-    addTo(mut out, up)
-    addTo(mut out, top)
-    proof:
-        assert bits.two(64 * h + 0) == P
         placesAdd(h, h)
-        assert bits.two(64 * (2 * h) + 0) == P * P
-        u0 = worthOf(x.low, len(x.low))
-        u1 = worthOf(x.high, len(x.high))
-        v0 = worthOf(y.low, len(y.low))
-        v1 = worthOf(y.high, len(y.high))
-        cross(u0, u1, v0, v1, P)
-        assert worthOf(mid, len(mid)) == (u0 + u1) * (v0 + v1) - u0 * v0 - u1 * v1
-        assert worthOf(mid, len(mid)) == u0 * v1 + u1 * v0
-        assert worthOf(up, len(up)) == worthOf(mid, len(mid)) * P
-        same(worthOf(mid, len(mid)), u0 * v1 + u1 * v0, P)
-        assert worthOf(up, len(up)) == (u0 * v1 + u1 * v0) * P
-        assert worthOf(top, len(top)) == u1 * v1 * (P * P)
-        assert worthOf(out, len(out)) == u0 * v0 + (u0 * v1 + u1 * v0) * P + u1 * v1 * (P * P)
-        assert worthOf(a, na) == u0 + P * u1 and worthOf(b, nb) == v0 + P * v1
-        assert worthOf(out, len(out)) == (u0 + P * u1) * (v0 + P * v1)
-        same(worthOf(a, na), u0 + P * u1, worthOf(b, nb))
-        same(worthOf(b, nb), v0 + P * v1, u0 + P * u1)
-        cross(a0, a1, b0, b1, P)
-        assert worthOf(mid, len(mid)) == a0 * b1 + a1 * b0
-        assert worthOf(up, len(up)) == (a0 * b1 + a1 * b0) * P
-        assert worthOf(top, len(top)) == a1 * b1 * (P * P)
-        assert worthOf(low, len(low)) == a0 * b0
-        assert worthOf(out, len(out)) == a0 * b0 + (a0 * b1 + a1 * b0) * P + a1 * b1 * (P * P)
-        assert worthOf(a, na) == a0 + P * a1 and worthOf(b, nb) == b0 + P * b1
+        L = a0 * b0
+        M = a0 * b1 + a1 * b0
+        H = a1 * b1
+        assert worthOf(mid, len(mid)) == M
+        A = worthOf(a, na)
+        B = worthOf(b, nb)
+        assert A == a0 + P * a1 and B == b0 + P * b1
+        assert A * B == L + M * P + H * (P * P):
+            same(A, a0 + P * a1, B)
+            same(B, b0 + P * b1, a0 + P * a1)
+        assert all(0 <= w < word for w in a) and all(0 <= w < word for w in b)
+        valueRange(a, na)
+        valueRange(b, nb)
+        placesAdd(na, nb)
+        S = place(na + nb)
+        belowBoth(A, B, place(na), place(nb))
+        assert A * B < S
+        nextPlace(h)
+        atLeast(H, 0, P * P)
+        atLeast(M, 0, P)
+        placesAdd(h, h)
+        assert P * P == place(2 * h)
+        fits(mid, h, na + nb, S)
+        fits(high, 2 * h, na + nb, S)
+        fits(low, 0, na + nb, S)
+    mut out: List[u64] = []
+    out.reserve(na + nb)
+    out.append(low)
+    while len(out) < na + nb:
+        invariant len(low) <= len(out) <= na + nb and all(out[i] == low[i] for i in range(len(low)))
+        invariant all(out[i] == 0 for i in range(len(low), len(out)))
+        decreases na + nb - len(out)
+        out.push(0)
+    proof:
+        zeroTail(out, len(low), na + nb)
+        sameValue(out, low, len(low))
+    addAcross(mut out, mid, h, 1)
+    addAcross(mut out, high, 2 * h, 1)
+    trim(mut out)
     return out
 
 fn halve(a: List[u64], h: int) -> Halves:
@@ -156,6 +162,24 @@ proof shortList(xs: List[int], m: int):
     if len(xs) > m:
         topBig(xs)
         placeGrows(m, len(xs) - 1)
+
+proof belowBoth(a: int, b: int, p: int, q: int):
+    require 0 <= a < p and 0 <= b < q
+    ensure 0 <= a * b < p * q
+    atLeast(a, 0, b)
+    atLeast(p - 1, a, b)
+    atLeast(q, b + 1, p)
+
+# A number that is below what limb n counts even if it begins at limb i ends before n.
+proof fits(xs: List[int], i: int, n: int, s: int):
+    require all(0 <= w < word for w in xs) and full(xs) and 0 <= i <= n and s == place(n)
+    require worthOf(xs, len(xs)) * place(i) < s
+    ensure i + len(xs) <= n
+    if i + len(xs) > n:
+        topBig(xs)
+        placesAdd(len(xs) - 1, i)
+        atLeast(worthOf(xs, len(xs)), place(len(xs) - 1), place(i))
+        placeGrows(n, len(xs) - 1 + i)
 
 proof cross(a0: int, a1: int, b0: int, b1: int, p: int):
     ensure (a0 + a1) * (b0 + b1) - a0 * b0 - a1 * b1 == a0 * b1 + a1 * b0

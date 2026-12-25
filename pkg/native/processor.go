@@ -215,7 +215,8 @@ type Runtime interface {
 	// These are functions of the standard library, which say what they do:
 	// compress of crypto/sha256, sha1 and sha512, turn24 of
 	// crypto/sha3, fold of hash/crc32, crossBlocks and openBlocks of crypto/aes, addUp of
-	// internal/ghash, and crossFours and draw of internal/chacha20.
+	// internal/ghash, crossFours and draw of internal/chacha20, and addRow of
+	// math/big, or subRow if it takes away.
 	Compress()
 	Compress1()
 	Compress512()
@@ -226,6 +227,7 @@ type Runtime interface {
 	AddUp()
 	CrossFours()
 	Draw()
+	Row(away bool)
 
 	// Copy moves the bytes that register 2 counts from register 1 to register
 	// 0, and changes 0 to 3. Same says in register 0 whether as many bytes at 0

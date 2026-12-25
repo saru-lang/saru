@@ -1,0 +1,218 @@
+# The two steps on which multiplying and dividing rest. The compiler puts the
+# instructions of the processor that carry from limb to limb in their place.
+
+use std.math.bits
+
+# t gets x times b more, from limb at on. The result is what is carried above
+# the limbs that b reaches.
+fn addRow(mut t: view List[u64], at: int, b: view List[u64], x: u64) -> r: u64:
+    require 0 <= at and at + len(b) <= len(t)
+    ensure len(t) == len(old(t)) and all(t[k] == old(t)[k] for k in range(at))
+    ensure all(t[k] == old(t)[k] for k in range(at + len(b), len(t)))
+    ensure worthOf(t, at + len(b)) + r * place(at + len(b))
+        == worthOf(old(t), at + len(b)) + x * worthOf(b, len(b)) * place(at)
+    ensure len(b) == 0 and r == 0 or len(b) > 0 and (t[at] - old(t)[at] - b[0] * x) % word == 0
+    n = len(b)
+    size = len(t)
+    proof:
+        was = t
+        firstPlace()
+    mut c: u64 = 0
+    for j in range(n):
+        invariant len(t) == size and all(t[k] == was[k] for k in range(at))
+        invariant all(t[k] == was[k] for k in range(at + j, size))
+        invariant worthOf(t, at + j) + c * place(at + j)
+            == worthOf(was, at + j) + x * worthOf(b, j) * place(at)
+        invariant j == 0 and c == 0 or j > 0 and (t[at] - was[at] - b[0] * x) % word == 0
+        y = b[j]
+        z = t[at + j]
+        s = mulStep(y, x, z, c)
+        proof:
+            before = t
+            owed = c
+            if j == 0:
+                bits.divided(s.lo - z - y * x, word, -s.hi, 0)
+        t[at + j] = s.lo
+        c = s.hi
+        proof:
+            sameValue(before, t, at + j)
+            oneMore(t, at + j, s.lo)
+            oneMore(was, at + j, z)
+            oneMore(b, j, y)
+            nextPlace(at + j)
+            placesAdd(at, j)
+            rowAdded(
+                place(at + j),
+                place(at + j + 1),
+                place(at),
+                place(j),
+                y,
+                x,
+                z,
+                owed,
+                s.lo,
+                s.hi,
+                worthOf(was, at + j),
+                worthOf(b, j)
+            )
+    return c
+
+proof rowAdded(
+    p: int,
+    next: int,
+    pi: int,
+    pj: int,
+    y: int,
+    q: int,
+    z: int,
+    owed: int,
+    lo: int,
+    hi: int,
+    w: int,
+    v: int
+):
+    require next == word * p and p == pi * pj and lo + hi * word == y * q + z + owed
+    ensure lo * p + hi * next + w + q * v * pi == w + z * p + q * (v + y * pj) * pi + owed * p
+    same(lo + hi * word, y * q + z + owed, p)
+    assert y * q * p == q * (y * pj) * pi
+
+# The limbs from at on lose x times b. The result is what has to be borrowed
+# above those that b reaches.
+fn subRow(mut t: view List[u64], at: int, b: view List[u64], x: u64) -> r: u64:
+    require 0 <= at and at + len(b) <= len(t)
+    ensure len(t) == len(old(t)) and all(t[k] == old(t)[k] for k in range(at))
+    ensure all(t[k] == old(t)[k] for k in range(at + len(b), len(t)))
+    ensure worthOf(t, at + len(b)) - r * place(at + len(b))
+        == worthOf(old(t), at + len(b)) - x * worthOf(b, len(b)) * place(at)
+    n = len(b)
+    size = len(t)
+    proof:
+        was = t
+        firstPlace()
+    mut c: u64 = 0
+    for j in range(n):
+        invariant len(t) == size and all(t[k] == was[k] for k in range(at))
+        invariant all(t[k] == was[k] for k in range(at + j, size))
+        invariant worthOf(t, at + j) - c * place(at + j)
+            == worthOf(was, at + j) - x * worthOf(b, j) * place(at)
+        y = b[j]
+        s = mulStep(y, x, c, 0)
+        z = t[at + j]
+        d = (z - s.lo) % word
+        under: u64 = 1 if z < s.lo else 0
+        proof:
+            before = t
+            owed = c
+            mulBound(y, x, c, 0)
+            atLeast(word - 1, y, x)
+            atLeast(word - 1, x, word - 1)
+            assert s.lo + s.hi * word <= (word - 1) * word
+            assert s.hi + under <= word - 1
+            assert d - under * word == z - s.lo
+        t[at + j] = d
+        c = s.hi + under
+        proof:
+            sameValue(before, t, at + j)
+            oneMore(t, at + j, d)
+            oneMore(was, at + j, z)
+            oneMore(b, j, y)
+            nextPlace(at + j)
+            placesAdd(at, j)
+            rowTaken(
+                place(at + j),
+                place(at + j + 1),
+                place(at),
+                place(j),
+                z,
+                y,
+                x,
+                owed,
+                s.lo,
+                s.hi,
+                under,
+                d,
+                worthOf(b, j)
+            )
+    return c
+
+proof rowTaken(
+    p: int,
+    next: int,
+    pj: int,
+    pi: int,
+    x: int,
+    y: int,
+    q: int,
+    owed: int,
+    lo: int,
+    hi: int,
+    under: int,
+    d: int,
+    v: int
+):
+    require next == word * p
+        and p == pj * pi
+        and lo + hi * word == y * q + owed
+        and d - under * word == x - lo
+    ensure d * p - (hi + under) * next == x * p - owed * p - q * (y * pi) * pj
+    same(d - under * word, x - lo, p)
+    same(lo + hi * word, y * q + owed, p)
+    assert y * q * p == q * (y * pi) * pj
+
+# t gets q times m more, from limb i on.
+fn addAcross(mut t: List[u64], m: List[u64], i: int, q: u64):
+    require 0 <= i and i + len(m) <= len(t)
+    require worthOf(t, len(t)) + q * worthOf(m, len(m)) * place(i) < place(len(t))
+    ensure len(t) == len(old(t)) and all(t[k] == old(t)[k] for k in range(i))
+    ensure worthOf(t, len(t)) == worthOf(old(t), len(t)) + q * worthOf(m, len(m)) * place(i)
+    ensure len(m) == 0 or (t[i] - old(t)[i] - m[0] * q) % word == 0
+    n = len(m)
+    size = len(t)
+    proof:
+        was = t
+        firstPlace()
+    mut c = addRow(mut t, i, m, q)
+    mut k = i + n
+    while k < size and c != 0:
+        invariant len(t) == size
+            and i + n <= k <= size
+            and all(t[e] == was[e] for e in range(i))
+            and all(t[e] == was[e] for e in range(k, size))
+        invariant worthOf(t, k) + c * place(k) == worthOf(was, k) + q * worthOf(m, n) * place(i)
+        invariant len(m) == 0 and c == 0 or len(m) > 0 and (t[i] - was[i] - m[0] * q) % word == 0
+        decreases size - k
+        z = t[k]
+        d = (z + c) % word
+        more: u64 = 1 if d < z else 0
+        proof:
+            before = t
+            owed = c
+            carryOut(z, c, d, more)
+        t[k] = d
+        c = more
+        proof:
+            sameValue(before, t, k)
+            oneMore(t, k, d)
+            oneMore(was, k, z)
+            nextPlace(k)
+            addStep(place(k), place(k + 1), z, 0, owed, d, c)
+        k += 1
+    proof:
+        if k < size:
+            assert c == 0
+            restSame(t, was, k, size)
+        else:
+            assert all(0 <= w < word for w in t)
+            valueRange(t, size)
+            if c != 0:
+                atLeast(c, 1, place(size))
+
+proof carryOut(x: int, y: int, low: int, over: int):
+    require 0 <= x < word
+        and 0 <= y < word
+        and low == (x + y) % word
+        and over == (1 if low < x else 0)
+    ensure low + over * word == x + y
+    q = (x + y) // word
+    assert x + y == word * q + low
+    assert q == (1 if x + y >= word else 0)

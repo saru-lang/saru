@@ -1,0 +1,193 @@
+# Dividing by one limb. A digit of the quotient is guessed with the reciprocal of
+# the divisor, which takes two multiplications, and then checked, so the guess
+# needs no proof.
+
+use std.math.bits
+
+# d moved up by shift to fill its limb, and what its reciprocal is above 1.
+type Divisor(d: u64, shift: int, top: u64, more: u64):
+    invariant 0 < self.d and 0 <= self.shift < 64
+
+fn divisor(d: u64) -> Divisor:
+    require 0 < d
+    ensure result.d == d
+    s = bits.leadingZeros64(d)
+    shift = s if s < 64 else 0
+    top = (d << shift) % word
+    rest = 0xffffffffffffffff - top
+    more: u64 = bits.div64(rest, 0xffffffffffffffff, top).quotient if rest < top else 0
+    return Divisor(d, shift, top, more)
+
+type Digit(quotient: u64, rest: u64)
+
+# The next digit, where rest is what the ones above left.
+fn digitOf(rest: u64, x: u64, by: Divisor) -> Digit:
+    require rest < by.d
+    ensure result.quotient * by.d + result.rest == rest * word + x and result.rest < by.d
+    s = by.shift
+    u1 = (rest << s) % word | (x >> 1) >> (63 - s)
+    u0 = (x << s) % word
+    p = (u1 * by.more) % word
+    sum = (p + u0) % word
+    carry: u64 = 1 if sum < p else 0
+    q1 = ((u1 * by.more >> 64) + u1 + carry + 1) % word
+    r1 = (u0 - q1 * by.top) % word
+    high = r1 > sum
+    q2 = (q1 - 1) % word if high else q1
+    r2 = (r1 + by.top) % word if high else r1
+    q = (q2 + 1) % word if r2 >= by.top else q2
+    r = (r2 - by.top if r2 >= by.top else r2) >> s
+    back = mulStep(q, by.d, r, 0)
+    if r < by.d and back.lo == x and back.hi == rest:
+        return Digit(q, r)
+    slow = bits.div64(rest, x, by.d)
+    return Digit(slow.quotient, slow.rest)
+
+# Divides by one limb, from the top, and gives the rest.
+fn divSmall(mut xs: List[u64], by: Divisor) -> r: u64:
+    require full(xs)
+    ensure full(xs) and r < by.d
+    ensure worthOf(old(xs), len(old(xs))) == worthOf(xs, len(xs)) * by.d + r
+    proof:
+        was = xs
+        d = by.d
+        firstPlace()
+    n = len(xs)
+    mut rest: u64 = 0
+    mut i = n
+    while i > 0:
+        invariant 0 <= i <= n
+            and len(xs) == n
+            and rest < by.d
+            and all(xs[j] == was[j] for j in range(i))
+        invariant worthOf(was, n) - worthOf(was, i)
+            == (worthOf(xs, n) - worthOf(xs, i)) * d + rest * place(i)
+        decreases i
+        i -= 1
+        x = xs[i]
+        s = digitOf(rest, x, by)
+        q = s.quotient
+        t = s.rest
+        proof:
+            before = xs
+            owed = rest
+        xs[i] = q
+        rest = t
+        proof:
+            setValue(before, xs, i, q, n)
+            setValue(before, xs, i, q, i + 1)
+            sameValue(before, xs, i)
+            oneMore(was, i, x)
+            oneMore(before, i, x)
+            oneMore(xs, i, q)
+            nextPlace(i)
+            smallStep(place(i), place(i + 1), x, q, d, owed, t, worthOf(before, n), worthOf(xs, n))
+    trim(mut xs)
+    return rest
+
+proof smallStep(
+    p: int, next: int, x: int, q: int, d: int, owed: int, rest: int, was: int, now: int
+):
+    require next == word * p and q * d + rest == owed * word + x and now == was + (q - x) * p
+    ensure now * d + rest * p == was * d + owed * next + x * p - x * d * p
+    assert now * d == was * d + (q - x) * p * d
+    assert (q - x) * p * d == (q * d) * p - x * d * p
+    same(q * d, owed * word + x - rest, p)
+
+type Rests(a: u64, b: u64, c: u64, d: u64)
+
+# What four divisions in a row leave together.
+fn together(a: int, b: int, c: int, d: int, by: int) -> int:
+    return a + by * (b + by * (c + by * d))
+
+# Divides four times in one pass, as each division needs only the limb that the
+# one before it has just made. The first rest is a.
+fn divFour(mut xs: List[u64], by: Divisor) -> r: Rests:
+    require full(xs)
+    ensure full(xs) and r.a < by.d and r.b < by.d and r.c < by.d and r.d < by.d
+    ensure worthOf(old(xs), len(old(xs)))
+        == worthOf(xs, len(xs)) * raise(by.d, 4) + together(r.a, r.b, r.c, r.d, by.d)
+    proof:
+        was = xs
+        D = by.d
+        firstPlace()
+        E = raise(D, 4)
+    n = len(xs)
+    mut a: u64 = 0
+    mut b: u64 = 0
+    mut c: u64 = 0
+    mut d: u64 = 0
+    mut i = n
+    while i > 0:
+        invariant 0 <= i <= n and len(xs) == n and all(xs[j] == was[j] for j in range(i))
+        invariant a < by.d and b < by.d and c < by.d and d < by.d
+        invariant worthOf(was, n) - worthOf(was, i)
+            == (worthOf(xs, n) - worthOf(xs, i)) * E + together(a, b, c, d, D) * place(i)
+        decreases i
+        i -= 1
+        x = xs[i]
+        one = digitOf(a, x, by)
+        two = digitOf(b, one.quotient, by)
+        three = digitOf(c, two.quotient, by)
+        four = digitOf(d, three.quotient, by)
+        proof:
+            before = xs
+            owed = together(a, b, c, d, D)
+            now = together(one.rest, two.rest, three.rest, four.rest, D)
+            q = four.quotient
+            fourStep(
+                a, b, c, d, x, one.quotient, two.quotient, three.quotient, q, one.rest, two.rest,
+                three.rest, four.rest, D
+            )
+            assert q * E + now == owed * word + x
+        xs[i] = four.quotient
+        a = one.rest
+        b = two.rest
+        c = three.rest
+        d = four.rest
+        proof:
+            setValue(before, xs, i, q, n)
+            setValue(before, xs, i, q, i + 1)
+            sameValue(before, xs, i)
+            oneMore(was, i, x)
+            oneMore(before, i, x)
+            oneMore(xs, i, q)
+            nextPlace(i)
+            smallStep(
+                place(i), place(i + 1), x, q, E, owed, now, worthOf(before, n), worthOf(xs, n)
+            )
+    trim(mut xs)
+    return Rests(a, b, c, d)
+
+proof fourStep(
+    a: int,
+    b: int,
+    c: int,
+    d: int,
+    x: int,
+    q1: int,
+    q2: int,
+    q3: int,
+    q4: int,
+    r1: int,
+    r2: int,
+    r3: int,
+    r4: int,
+    by: int
+):
+    require q1 * by + r1 == a * word + x
+        and q2 * by + r2 == b * word + q1
+        and q3 * by + r3 == c * word + q2
+        and q4 * by + r4 == d * word + q3
+    ensure q4 * raise(by, 4) + together(r1, r2, r3, r4, by) == together(a, b, c, d, by) * word + x
+    fourTimes(by)
+    same(q4 * by + r4, d * word + q3, by * by * by)
+    same(q3 * by + r3, c * word + q2, by * by)
+    same(q2 * by + r2, b * word + q1, by)
+
+proof fourTimes(g: int):
+    ensure raise(g, 4) == g * g * g * g
+    assert raise(g, 0) == 1
+    assert raise(g, 1) == g
+    assert raise(g, 2) == g * g
+    assert raise(g, 3) == g * (g * g)

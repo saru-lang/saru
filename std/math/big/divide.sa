@@ -91,6 +91,7 @@ fn long(a: List[u64], b: List[u64]) -> Pieces:
         decreases m + 1 - len(q)
         q.push(0)
     mut k = m + 1
+    by = divisor(b[n - 1])
     proof:
         zeroTail(q, 0, len(q))
         assert all(0 <= w < word for w in a)
@@ -109,7 +110,7 @@ fn long(a: List[u64], b: List[u64]) -> Pieces:
         invariant worthOf(u, na + 1) < worthOf(b, n) * place(k)
         decreases k
         j = k - 1
-        qhat = guess(u, b, j)
+        qhat = guess(u, b, by, j)
         t = settleDigit(mut u, b, j, qhat)
         proof:
             before = q
@@ -128,15 +129,15 @@ fn long(a: List[u64], b: List[u64]) -> Pieces:
     return Pieces(q, u)
 
 # The next digit, guessed from the two top limbs and made sharper by the third.
-fn guess(u: List[u64], v: List[u64], j: int) -> u64:
+fn guess(u: List[u64], v: List[u64], by: Divisor, j: int) -> u64:
     require 0 <= j and len(v) < len(u) - j and len(v) > 0 and full(v)
     n = len(v)
     top = u[j + n]
     next = u[j + n - 1]
     first = v[n - 1]
-    if top >= first:
+    if top >= by.d:
         return 0xffffffffffffffff
-    d = bits.div64(top, next, first)
+    d = digitOf(top, next, by)
     mut q: u64 = d.quotient
     mut r: u64 = d.rest
     if n >= 2:
@@ -253,49 +254,9 @@ fn subAt(mut u: List[u64], v: List[u64], j: int, q: u64) -> r: u64:
         firstPlace()
     n = len(v)
     size = len(u)
-    mut c: u64 = 0
-    for i in range(n):
-        invariant len(u) == size and c < word and all(u[m] == was[m] for m in range(j + i, size))
-        invariant worthOf(u, j + i) - c * place(j + i)
-            == worthOf(was, j + i) - q * worthOf(v, i) * place(j)
-        y = v[i]
-        s = mulStep(y, q, c, 0)
-        x = u[j + i]
-        d = (x - s.lo) % word
-        under: u64 = 1 if x < s.lo else 0
-        proof:
-            before = u
-            owed = c
-            mulBound(y, q, c, 0)
-            atLeast(word - 1, y, q)
-            atLeast(word - 1, q, word - 1)
-            assert s.lo + s.hi * word <= (word - 1) * word
-            assert s.hi + under <= word - 1
-            assert d - under * word == x - s.lo
-        u[j + i] = d
-        c = s.hi + under
-        proof:
-            sameValue(before, u, j + i)
-            oneMore(u, j + i, d)
-            oneMore(was, j + i, x)
-            oneMore(v, i, y)
-            nextPlace(j + i)
-            placesAdd(j, i)
-            subRow(
-                place(j + i),
-                place(j + i + 1),
-                place(j),
-                place(i),
-                x,
-                y,
-                q,
-                owed,
-                s.lo,
-                s.hi,
-                under,
-                d,
-                worthOf(v, i)
-            )
+    c = subRow(mut u, j, v, q)
+    proof:
+        assert all(u[m] == was[m] for m in range(j + n, size))
     x = u[j + n]
     d = (x - c) % word
     r: u64 = 1 if x < c else 0
@@ -310,30 +271,6 @@ fn subAt(mut u: List[u64], v: List[u64], j: int, q: u64) -> r: u64:
         nextPlace(j + n)
         topSub(place(j + n), place(j + n + 1), x, c, d, r)
     return r
-
-proof subRow(
-    p: int,
-    next: int,
-    pj: int,
-    pi: int,
-    x: int,
-    y: int,
-    q: int,
-    owed: int,
-    lo: int,
-    hi: int,
-    under: int,
-    d: int,
-    v: int
-):
-    require next == word * p
-        and p == pj * pi
-        and lo + hi * word == y * q + owed
-        and d - under * word == x - lo
-    ensure d * p - (hi + under) * next == x * p - owed * p - q * (y * pi) * pj
-    same(d - under * word, x - lo, p)
-    same(lo + hi * word, y * q + owed, p)
-    assert y * q * p == q * (y * pi) * pj
 
 proof topSub(p: int, next: int, x: int, c: int, d: int, r: int):
     require next == word * p and d - r * word == x - c
@@ -380,7 +317,7 @@ fn addAt(mut u: List[u64], v: List[u64], j: int) -> r: u64:
             oneMore(v, i, y)
             nextPlace(j + i)
             placesAdd(j, i)
-            addRow(
+            limbAdded(
                 place(j + i), place(j + i + 1), place(j), place(i), x, y, owed, d, c, worthOf(v, i)
             )
     x = u[j + n]
@@ -398,7 +335,7 @@ fn addAt(mut u: List[u64], v: List[u64], j: int) -> r: u64:
         topAdd(place(j + n), place(j + n + 1), x, c, d, r)
     return r
 
-proof addRow(
+proof limbAdded(
     p: int, next: int, pj: int, pi: int, x: int, y: int, owed: int, d: int, c: int, v: int
 ):
     require next == word * p and p == pj * pi and d + c * word == x + y + owed
