@@ -437,41 +437,66 @@ impl chain(key: aes.Key, first: Bytes, data: Bytes) -> Bytes:
     return out
 
 impl unchain(key: aes.Key, first: Bytes, hidden: Bytes) -> Bytes:
-    n = len(hidden) // 16
-    mut out: Bytes = []
-    out.reserve(len(hidden))
-    for b in range(n):
-        invariant len(out) == 16 * b
-        invariant chained(key.bytes, first, out, b) == hidden[:16 * b]
-        part = hidden[16 * b:16 * b + 16]
-        proof:
-            assert all(0 <= x and x < 256 for x in part)
-        d = key.decrypt(part)
-        mut x: Bytes = []
-        x.reserve(16)
-        for i in range(16):
-            invariant len(x) == i
-            invariant all(x[j] == d[j] ^ (hidden[16 * b - 16 + j] if b > 0 else first[j]) for j in range(i))
-            x.push(d[i] ^ (hidden[16 * b - 16 + i] if b > 0 else first[i]))
-        proof:
-            was = out
-        out.append(x)
-        proof:
-            assert out == was + x
-            chainedSame(key.bytes, first, was, out, b)
-            before = chained(key.bytes, first, out, b)
-            last = before[16 * b - 16:] if b > 0 else first
-            assert all(last[i] == (hidden[16 * b - 16 + i] if b > 0 else first[i]) for i in range(16))
-            y = [out[16 * b + i] ^ last[i] for i in range(16)]
-            assert all(y[i] == d[i] for i in range(16)):
-                assert out[16 * b + i] == x[i]
-                bits.differTwice(d[i], last[i])
-            assert y == d
-            chainStep(key.bytes, first, out, b, last, y)
-            assert hidden[:16 * b] + part == hidden[:16 * b + 16]
+    mut out = key.decryptAll(hidden)
+    n = len(out)
+    if n == 0:
+        assert hidden == ""
+        return out
     proof:
-        assert hidden[:16 * n] == hidden
+        opened = out
+        assert n >= 16 and n == 16 * (n // 16)
+    crossOver(mut out, 0, first, 16)
+    proof:
+        begun = out
+        assert all(begun[j] == opened[j] ^ first[j] for j in range(16))
+    crossOver(mut out, 16, hidden, n - 16)
+    proof:
+        assert all(out[j] == opened[j] ^ first[j] for j in range(16))
+        assert all(out[j] == opened[j] ^ hidden[j - 16] for j in range(16, n))
+        chainOpened(key.bytes, first, hidden, opened, out, n // 16)
+        assert hidden[:16 * (n // 16)] == hidden
     return out
+
+# Crosses n bytes of out, from at on, with those of by.
+fn crossOver(mut out: view Bytes, at: int, by: view Bytes, n: int):
+    require 0 <= at and 0 <= n <= len(by) and at + n <= len(out)
+    ensure len(out) == len(old(out))
+    ensure all(out[j] == old(out)[j] for j in range(at))
+    ensure all(out[j] == old(out)[j] ^ by[j - at] for j in range(at, at + n))
+    ensure all(out[j] == old(out)[j] for j in range(at + n, len(out)))
+    for i in range(n):
+        invariant len(out) == len(old(out))
+        invariant all(out[j] == old(out)[j] for j in range(at))
+        invariant all(out[j] == old(out)[j] ^ by[j - at] for j in range(at, at + i))
+        invariant all(out[j] == old(out)[j] for j in range(at + i, len(out)))
+        out[at + i] = out[at + i] ^ by[i]
+
+proof chainOpened(key: Bytes, first: Bytes, hidden: Bytes, opened: Bytes, out: Bytes, b: int):
+    require len(first) == 16 and len(opened) == len(hidden) and len(out) == len(hidden)
+    require 0 <= b <= len(hidden) // 16
+    require all(0 <= x for x in first) and all(0 <= x for x in hidden) and all(0 <= x for x in opened)
+    require all(aes.block(key, opened[16 * k:16 * k + 16]) == hidden[16 * k:16 * k + 16] for k in range(len(hidden) // 16))
+    require b == 0 or all(out[j] == opened[j] ^ first[j] for j in range(16))
+    require all(out[j] == opened[j] ^ hidden[j - 16] for j in range(16, len(out)))
+    ensure chained(key, first, out, b) == hidden[:16 * b]
+    decreases b
+    if b > 0:
+        c = b - 1
+        chainOpened(key, first, hidden, opened, out, c)
+        last = hidden[:16 * c][16 * c - 16:] if c > 0 else first
+        x = [out[16 * c + i] ^ last[i] for i in range(16)]
+        assert all(out[j] == opened[j] ^ first[j] for j in range(16))
+        assert all(x[i] == opened[16 * c + i] for i in range(16)):
+            if c > 0:
+                assert last[i] == hidden[16 * c - 16 + i]
+                assert out[16 * c + i] == opened[16 * c + i] ^ hidden[16 * c + i - 16]
+            else:
+                assert out[i] == opened[i] ^ first[i]
+            assert x[i] == opened[16 * c + i] ^ last[i] ^ last[i]
+            bits.differTwice(opened[16 * c + i], last[i])
+        assert x == opened[16 * c:16 * c + 16]
+        chainStep(key, first, out, c, last, x)
+        assert hidden[:16 * c] + hidden[16 * c:16 * c + 16] == hidden[:16 * c + 16]
 
 # One more block of the chain.
 proof chainStep(key: Bytes, first: Bytes, data: Bytes, b: int, last: Bytes, x: Bytes):
@@ -488,21 +513,6 @@ proof chainStep(key: Bytes, first: Bytes, data: Bytes, b: int, last: Bytes, x: B
     assert all(y[i] == x[i] for i in range(16))
     assert y == x
     assert chained(key, first, data, n) == chained(key, first, data, n - 1) + aes.block(key, y)
-
-# What is chained depends only on the blocks that it is made of.
-proof chainedSame(key: Bytes, first: Bytes, a: Bytes, b: Bytes, blocks: int):
-    require 0 <= blocks and 16 * blocks <= len(a) and len(a) <= len(b)
-    require all(b[i] == a[i] for i in range(len(a)))
-    ensure chained(key, first, b, blocks) == chained(key, first, a, blocks)
-    decreases blocks
-    if blocks > 0:
-        chainedSame(key, first, a, b, blocks - 1)
-        before = chained(key, first, a, blocks - 1)
-        last = before[len(before) - 16:] if blocks > 1 else first
-        x = [a[16 * (blocks - 1) + i] ^ last[i] for i in range(16)]
-        y = [b[16 * (blocks - 1) + i] ^ last[i] for i in range(16)]
-        assert all(x[i] == y[i] for i in range(16))
-        assert x == y
 
 impl padded(data: Bytes) -> Bytes:
     n = 16 - len(data) % 16

@@ -318,31 +318,83 @@ func (c *compiler) CrossBlocks() {
 	c.Pin()
 }
 
-// OpenBlock takes the block to decrypt at x0, and the stretched key at x2 with
-// its length in x3.
-func (c *compiler) OpenBlock() {
+// OpenBlocks takes the blocks to decrypt at x0, the stretched key at x2 with its
+// length in x3, and the count of blocks in x4.
+func (c *compiler) OpenBlocks() {
 	const (
-		round  = 0x4E285800 // aesd: adds a part of the key, and then undoes all but the mixing of the columns
-		unmix  = 0x4E287800 // aesimc
-		putOne = 0x3D800000
+		round = 0x4E285800 // aesd: adds a part of the key, and then undoes all but the mixing of the columns
+		unmix = 0x4E287800 // aesimc
+		last  = 30
 	)
+	// The parts of the key in the order of their use end in v30 for each length. All but
+	// the first and the last are added to columns that are not mixed.
+	parts := func(from, to reg) {
+		for k := from; k <= to; k++ {
+			c.near(loadQ, k, 2, 16*int(last-k))
+		}
+	}
+	unmixed := func(from, to reg) {
+		for k := from; k <= to; k++ {
+			c.one(unmix, k, k)
+		}
+	}
+	parts(20, last)
+	unmixed(21, last-1)
+	c.Cmpi(3, 16*13)
+	c.Bcond(lo, "key unmixed")
+	parts(18, 19)
+	unmixed(19, 20)
+	c.Bcond(eq, "key unmixed")
+	parts(16, 17)
+	unmixed(17, 18)
+	c.Label("key unmixed")
+	open := func(blocks reg) {
+		name := "open eight"
+		if blocks == 1 {
+			name = "open one"
+		}
+		rounds := func(from, to reg) {
+			for k := from; k < to; k++ {
+				for i := range blocks {
+					c.one(round, i, k)
+					c.one(unmix, i, i)
+				}
+			}
+		}
+		c.Cmpi(3, 16*13)
+		c.Bcond(lo, name+" 128")
+		c.Bcond(eq, name+" 192")
+		rounds(16, 18)
+		c.Label(name + " 192")
+		rounds(18, 20)
+		c.Label(name + " 128")
+		rounds(20, last-1)
+		for i := range blocks {
+			c.one(round, i, last-1)
+			c.rrr(eorV, i, i, last)
+		}
+	}
+	c.Label("open eight")
+	c.Cmpi(4, 8)
+	c.Bcond(lt, "open few")
+	c.Mov(16, 0)
+	c.one(load4, 0, 16)
+	c.one(load4, 4, 16)
+	open(8)
+	c.one(put4, 0, 0)
+	c.one(put4, 4, 0)
+	c.Subi(4, 4, 8)
+	c.B("open eight")
+	c.Label("open few")
+	c.Cmpi(4, 1)
+	c.Bcond(lt, "opened")
 	c.one(quad, 0, 0)
-	c.rrr(eorV, 2, 2, 2)
-	c.Add(3, 2, 3)
-	c.near(loadQ, 1, 3, -16)
-	c.one(round, 0, 1)
-	c.Subi(3, 3, 32)
-	c.Label("open more")
-	c.one(quad, 1, 3)
-	c.rrr(eorV, 0, 0, 1)
-	c.Cmp(3, 2)
-	c.Bcond(eq, "opened")
-	c.Subi(3, 3, 16)
-	c.one(unmix, 0, 0)
-	c.one(round, 0, 2)
-	c.B("open more")
+	open(1)
+	c.one(0x3D800000, 0, 0)
+	c.Addi(0, 0, 16)
+	c.Subi(4, 4, 1)
+	c.B("open few")
 	c.Label("opened")
-	c.one(putOne, 0, 0)
 	c.Pin()
 }
 

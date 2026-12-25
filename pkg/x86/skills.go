@@ -232,25 +232,68 @@ func (c *compiler) CrossBlocks() {
 	c.Label("crossed")
 }
 
-// OpenBlock takes the block to decrypt at rdi, and the stretched key at rdx with
-// its length in r10.
-func (c *compiler) OpenBlock() {
+// OpenBlocks takes the blocks to decrypt at rdi, the stretched key at rdx with its
+// length in r10, and the count of blocks in r8.
+func (c *compiler) OpenBlocks() {
 	const (
-		round = v66 | t0F38 | 0xDF // undoes all but the mixing of the columns, and adds a part of the key
+		round = v66 | t0F38 | 0xDE // undoes all, and adds a part of the key whose columns are not mixed
+		last  = v66 | t0F38 | 0xDF
 		unmix = v66 | t0F38 | 0xDB
+		first = 8
 	)
 	c.bytes(0xC5, 0xF8, 0x77) // vzeroupper
-	c.vex(loadV, 0, nothing, at(rdi, 0))
+	// The parts of the key lie on the stack in the order of their use, up to r9.
+	c.with(wide, sub, in(rsp), 256)
 	c.with(wide, sub, in(r10), 16)
-	c.vex(xorV, 0, 0, indexed(rdx, r10, 0, 0))
-	c.Label("open more")
+	c.vex(loadV, first, nothing, indexed(rdx, r10, 0, 0))
+	c.op(wide, 0x8D, r9, at(rsp, 0))
+	c.Label("unmix key")
 	c.with(wide, sub, in(r10), 16)
-	c.vex(round, 0, 0, indexed(rdx, r10, 0, 0))
-	c.Bcond(native.Eq, "opened")
+	c.vex(loadV, 0, nothing, indexed(rdx, r10, 0, 0))
+	c.Bcond(native.Eq, "key unmixed")
 	c.vex(unmix, 0, nothing, in(0))
-	c.B("open more")
+	c.vex(storeV, 0, nothing, at(r9, 0))
+	c.with(wide, add, in(r9), 16)
+	c.B("unmix key")
+	c.Label("key unmixed")
+	c.vex(storeV, 0, nothing, at(r9, 0))
+	open := func(blocks hw) {
+		again := "open eight more"
+		if blocks == 1 {
+			again = "open one more"
+		}
+		for i := range blocks {
+			c.vex(xorV, i, first, at(rdi, 16*int(i)))
+		}
+		c.op(wide, 0x8D, rcx, at(rsp, 0))
+		c.Label(again)
+		c.vex(loadV, 9, nothing, at(rcx, 0))
+		for i := range blocks {
+			c.vex(round, i, i, in(9))
+		}
+		c.with(wide, add, in(rcx), 16)
+		c.op(wide, cmp, rcx, in(r9))
+		c.Bcond(native.Ne, again)
+		c.vex(loadV, 9, nothing, at(r9, 0))
+		for i := range blocks {
+			c.vex(last, i, i, in(9))
+			c.vex(storeV, i, nothing, at(rdi, 16*int(i)))
+		}
+		c.with(wide, add, in(rdi), 16*int(blocks))
+		c.with(wide, sub, in(r8), int(blocks))
+	}
+	c.Label("open eight")
+	c.with(wide, cmp, in(r8), 8)
+	c.Bcond(native.Lt, "open few")
+	open(8)
+	c.B("open eight")
+	c.Label("open few")
+	c.with(wide, cmp, in(r8), 1)
+	c.Bcond(native.Lt, "opened")
+	open(1)
+	c.B("open few")
 	c.Label("opened")
-	c.vex(storeV, 0, nothing, at(rdi, 0))
+	c.with(wide, add, in(rsp), 256)
 }
 
 // AddUp takes the sum at rdi and the key at rdx, each as two numbers with the

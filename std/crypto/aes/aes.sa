@@ -30,7 +30,16 @@ struct Key:
         proof:
             known(self.bytes)
         mut out = s.clone()
-        openBlock(mut out, self.schedule, self.bytes)
+        openBlocks(mut out, self.schedule, 1, self.bytes)
+        proof:
+            assert out[16 * 0:16 * 0 + 16] == out and s[16 * 0:16 * 0 + 16] == s
+        return out
+
+    impl decryptAll(self, s: Bytes) -> Bytes:
+        proof:
+            known(self.bytes)
+        mut out = s.clone()
+        openBlocks(mut out, self.schedule, len(s) // 16, self.bytes)
         return out
 
     impl crossed(self, nonce: Bytes, count: int, data: Bytes) -> Bytes:
@@ -785,18 +794,33 @@ fn crossBlocks(
                 bits.divided(16 * k + j, 16, k, j)
             out[16 * k + j] = out[16 * k + j] ^ t[j]
 
-# Decrypts a block with a key that is stretched already. The compiler does the same
-# with this as with crossBlocks.
-fn openBlock(mut out: view Bytes, w: view Bytes, proof key: Bytes):
+# Decrypts the first n blocks with a key that is stretched already. The compiler does the
+# same with this as with crossBlocks.
+fn openBlocks(mut out: view Bytes, w: view Bytes, n: int, proof key: Bytes):
     require len(key) == 16 or len(key) == 24 or len(key) == 32
     require w == stretched(key) and len(w) == 4 * (4 * rounds(key) + 4)
-    require len(out) == 16 and all(0 <= b < 256 for b in out)
-    ensure len(out) == 16 and block(key, out) == old(out)
-    t = unblockWith(w, out.own(), key)
-    for i in range(16):
-        invariant len(out) == 16 and all(out[j] == t[j] for j in range(i))
-        out[i] = t[i]
-    assert out == t
+    require 0 <= n and len(out) == 16 * n and all(0 <= b < 256 for b in out)
+    ensure len(out) == 16 * n and all(0 <= b < 256 for b in out)
+    ensure all(block(key, out[16 * k:16 * k + 16]) == old(out)[16 * k:16 * k + 16] for k in range(n))
+    for k in range(n):
+        invariant len(out) == 16 * n and all(0 <= b < 256 for b in out)
+        invariant all(block(key, out[16 * j:16 * j + 16]) == old(out)[16 * j:16 * j + 16] for j in range(k))
+        invariant all(out[i] == old(out)[i] for i in range(16 * k, 16 * n))
+        proof:
+            before = out
+            assert out[16 * k:16 * k + 16] == old(out)[16 * k:16 * k + 16]
+        t = unblockWith(w, out[16 * k:16 * k + 16].own(), key)
+        for i in range(16):
+            invariant len(out) == 16 * n and all(0 <= b < 256 for b in out)
+            invariant all(out[j] == before[j] for j in range(16 * k))
+            invariant all(out[16 * k + j] == t[j] for j in range(i))
+            invariant all(out[j] == before[j] for j in range(16 * k + 16, 16 * n))
+            out[16 * k + i] = t[i]
+        proof:
+            assert out[16 * k:16 * k + 16] == t
+            assert all(block(key, out[16 * j:16 * j + 16]) == old(out)[16 * j:16 * j + 16] for j in range(k + 1)):
+                if j < k:
+                    assert out[16 * j:16 * j + 16] == before[16 * j:16 * j + 16]
 
 proof numberBack(nonce: Bytes, n: int):
     require len(nonce) == 12 and 0 <= n < 0x100000000

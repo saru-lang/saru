@@ -20,7 +20,7 @@ func init() {
 	parts[ir.Skill+"std/crypto/sha512.compress"] = func(c *Compiler) { c.Compress512() }
 	parts[ir.Skill+"std/crypto/sha256.compress"] = func(c *Compiler) { c.Compress() }
 	parts[ir.Skill+"std/crypto/aes.crossBlocks"] = func(c *Compiler) { c.CrossBlocks() }
-	parts[ir.Skill+"std/crypto/aes.openBlock"] = func(c *Compiler) { c.OpenBlock() }
+	parts[ir.Skill+"std/crypto/aes.openBlocks"] = func(c *Compiler) { c.OpenBlocks() }
 	parts[ir.Skill+"std/internal/ghash.addUp"] = func(c *Compiler) { c.AddUp() }
 	parts[ir.Skill+"std/internal/chacha20.crossFours"] = func(c *Compiler) { c.CrossFours() }
 	parts[ir.Skill+"std/internal/chacha20.draw"] = func(c *Compiler) { c.Draw() }

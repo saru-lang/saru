@@ -283,9 +283,9 @@ no address
 		if err != nil || strings.TrimRight(out, "\n") != strings.TrimRight(want, "\n") {
 			t.Errorf("%s %v: got\n%s\nwanted\n%s", scheme, err, out, want)
 		}
-		// The first call has a connection of its own, and so have the three
-		// that change something and the one after a server that left.
-		if n := made.Load(); n != 5 {
+		// One is for the first call and all after it, and one for those after a server
+		// that left.
+		if n := made.Load(); n != 2 {
 			t.Errorf("%s %d connections", scheme, n)
 		}
 	}
