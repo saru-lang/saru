@@ -1,0 +1,915 @@
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+# The bit of binary.big(s, at, n) at place pos, which is the same bit of the
+# byte at n - 1 - pos // 8.
+proof combBitOfBig(s: Bytes, at: int, n: int, pos: int):
+    require 0 <= at and n >= 0 and at + n <= len(s) and all(0 <= b < 256 for b in s)
+    require 0 <= pos and pos < 8 * n
+    ensure (binary.big(s, at, n) // bits.two(pos)) % 2
+        == (s[at + n - 1 - pos // 8] // bits.two(pos % 8)) % 2
+    decreases n
+    if pos < 8:
+        bits.divided(pos, 8, pos // 8, pos % 8)
+        assert pos // 8 == 0 and pos % 8 == pos
+        assert at + n - 1 - pos // 8 == at + n - 1
+        assert bits.two(8) == 256
+        bits.twoAdds(pos, 8 - pos)
+        assert bits.two(8) == bits.two(pos) * bits.two(8 - pos)
+        bits.twoAdds(1, 7 - pos)
+        assert bits.two(8 - pos) == 2 * bits.two(7 - pos)
+        last = s[at + n - 1]
+        A = binary.big(s, at, n - 1)
+        assert binary.big(s, at, n) == 256 * A + last
+        assert 0 <= last and last < 256
+        p = bits.two(pos)
+        q = bits.two(7 - pos) * A
+        binary.fits(s, at, n - 1)
+        assert 0 <= A and A < bits.two(8 * (n - 1))
+        assert 0 <= bits.two(7 - pos) and bits.two(7 - pos) >= 1
+        assert 256 == p * (2 * bits.two(7 - pos))
+        combMulEq(256, p * (2 * bits.two(7 - pos)), A)
+        assert 256 * A == (p * (2 * bits.two(7 - pos))) * A
+        assert (p * (2 * bits.two(7 - pos))) * A == p * (2 * (bits.two(7 - pos) * A))
+        assert p * (2 * (bits.two(7 - pos) * A)) == p * (2 * q)
+        assert 256 * A == p * (2 * q)
+        bits.divided(last, p, last // p, last % p)
+        assert last == p * (last // p) + last % p
+        assert 0 <= last % p and last % p < p
+        assert binary.big(s, at, n) == p * (2 * q + last // p) + last % p
+        bits.divided(binary.big(s, at, n), p, 2 * q + last // p, last % p)
+        combModTwo(q, last // p)
+        assert (2 * q + last // p) % 2 == (last // p) % 2
+    else:
+        bits.divided(pos, 8, pos // 8, pos % 8)
+        assert pos == 8 * (pos // 8) + pos % 8
+        assert pos // 8 >= 1
+        assert 0 <= pos - 8 and pos - 8 < 8 * (n - 1)
+        combBitOfBig(s, at, n - 1, pos - 8)
+        assert at + (n - 1) - 1 - (pos - 8) // 8 == at + n - 1 - pos // 8
+        assert (pos - 8) % 8 == pos % 8
+        bits.twoAdds(8, pos - 8)
+        assert bits.two(pos) == 256 * bits.two(pos - 8)
+        A = binary.big(s, at, n - 1)
+        last = s[at + n - 1]
+        assert binary.big(s, at, n) == 256 * A + last
+        assert 0 <= last and last < 256
+        p = bits.two(pos - 8)
+        bits.divided(A, p, A // p, A % p)
+        assert A == p * (A // p) + A % p
+        assert 0 <= A % p and A % p < p
+        assert binary.big(s, at, n) == 256 * p * (A // p) + (256 * (A % p) + last)
+        assert 0 <= 256 * (A % p) + last and 256 * (A % p) + last < 256 * p
+        bits.divided(binary.big(s, at, n), 256 * p, A // p, 256 * (A % p) + last)
+        assert (binary.big(s, at, n) // bits.two(pos)) % 2 == (A // p) % 2
+
+proof combMulEq(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+    pass
+
+proof combModTwo(q: int, b: int):
+    require q >= 0 and b >= 0
+    ensure (2 * q + b) % 2 == b % 2
+    bits.divided(b, 2, b // 2, b % 2)
+    assert b == 2 * (b // 2) + b % 2 and 0 <= b % 2 and b % 2 < 2
+    assert 2 * q + b == 2 * (q + b // 2) + b % 2
+    bits.divided(2 * q + b, 2, q + b // 2, b % 2)
+
+fn combBit(k: Bytes, pos: int) -> int:
+    require 0 <= pos
+    if pos < 8 * len(k):
+        idx = len(k) - 1 - pos // 8
+        shift = pos % 8
+        byte = k[idx]
+        return (byte >> shift) & 1
+    return 0
+
+proof combBitSpec(k: Bytes, pos: int):
+    require 0 <= pos and all(0 <= b < 256 for b in k)
+    ensure 0 <= combBit(k, pos) and combBit(k, pos) <= 1
+    ensure combBit(k, pos) == (modular.number(k) // bits.two(pos)) % 2
+    if pos < 8 * len(k):
+        idx = len(k) - 1 - pos // 8
+        shift = pos % 8
+        byte = k[idx]
+        binary.fits(k, 0, len(k))
+        combBitOfBig(k, 0, len(k), pos)
+        bits.divided(pos, 8, pos // 8, pos % 8)
+        assert idx == len(k) - 1 - pos // 8
+        assert shift == pos % 8
+        assert (byte >> shift) == byte // bits.two(shift)
+        bits.bothLow(byte >> shift, 1)
+        assert (byte >> shift) & 1 == (byte >> shift) % 2
+        assert combBit(k, pos) == (byte >> shift) & 1
+    else:
+        binary.fits(k, 0, len(k))
+        M = modular.number(k)
+        assert 0 <= M and M < bits.two(8 * len(k))
+        bits.twoGrows(8 * len(k), pos)
+        assert M < bits.two(pos)
+        bits.divided(M, bits.two(pos), 0, M)
+        assert combBit(k, pos) == 0
+
+fn combColumn(k: Bytes, col: int, s: int) -> int:
+    require 0 <= col and s >= 1 and col + 3 * s <= 4096
+    b0 = combBit(k, col)
+    b1 = combBit(k, col + s)
+    b2 = combBit(k, col + 2 * s)
+    b3 = combBit(k, col + 3 * s)
+    return b0 + 2 * b1 + 4 * b2 + 8 * b3
+
+proof combColumnSpec(k: Bytes, col: int, s: int):
+    require 0 <= col and s >= 1 and col + 3 * s <= 4096
+    require all(0 <= b < 256 for b in k)
+    ensure 0 <= combColumn(k, col, s) and combColumn(k, col, s) < 16
+    ensure combColumn(k, col, s) % 2 == (modular.number(k) // bits.two(col)) % 2
+    ensure combColumn(k, col, s) // 2 % 2 == (modular.number(k) // bits.two(col + s)) % 2
+    ensure combColumn(k, col, s) // 4 % 2 == (modular.number(k) // bits.two(col + 2 * s)) % 2
+    ensure combColumn(k, col, s) // 8 % 2 == (modular.number(k) // bits.two(col + 3 * s)) % 2
+    combBitSpec(k, col)
+    combBitSpec(k, col + s)
+    combBitSpec(k, col + 2 * s)
+    combBitSpec(k, col + 3 * s)
+    b0 = combBit(k, col)
+    b1 = combBit(k, col + s)
+    b2 = combBit(k, col + 2 * s)
+    b3 = combBit(k, col + 3 * s)
+    out = combColumn(k, col, s)
+    assert out == b0 + 2 * b1 + 4 * b2 + 8 * b3
+    combPackBits(b0, b1, b2, b3, out)
+
+proof combPackBits(b0: int, b1: int, b2: int, b3: int, out: int):
+    require 0 <= b0 and b0 <= 1 and 0 <= b1 and b1 <= 1
+    require 0 <= b2 and b2 <= 1 and 0 <= b3 and b3 <= 1
+    require out == b0 + 2 * b1 + 4 * b2 + 8 * b3
+    ensure 0 <= out and out < 16
+    ensure out % 2 == b0
+    ensure out // 2 % 2 == b1
+    ensure out // 4 % 2 == b2
+    ensure out // 8 % 2 == b3
+    assert out == 2 * (b1 + 2 * b2 + 4 * b3) + b0
+    bits.divided(out, 2, b1 + 2 * b2 + 4 * b3, b0)
+    q1 = out // 2
+    assert q1 == b1 + 2 * b2 + 4 * b3
+    assert q1 == 2 * (b2 + 2 * b3) + b1
+    bits.divided(q1, 2, b2 + 2 * b3, b1)
+    q2 = q1 // 2
+    assert q2 == b2 + 2 * b3
+    assert q2 == 2 * b3 + b2
+    bits.divided(q2, 2, b3, b2)
+    assert q1 // 2 == q2
+    assert out // 4 == q2
+    assert q2 // 2 == b3
+    assert out // 8 == b3
+    bits.divided(out // 4, 2, b3, b2)
+    bits.divided(out // 8, 2, 0, b3)
+    assert out < 16
+
+fn combZeroMask(j: int) -> int:
+    require 0 <= j and j < 16
+    ensure 0 <= result and result <= 1
+    ensure result == (1 if j == 0 else 0)
+    q = j + 15 >> 4
+    proof:
+        assert j + 15 >> 4 == (j + 15) // bits.two(4)
+        assert bits.two(4) == 16
+        if j == 0:
+            bits.divided(15, 16, 0, 15)
+            assert q == 0
+        else:
+            assert 1 <= j and j < 16
+            bits.divided(j + 15, 16, 1, j - 1)
+            assert q == 1
+    return 1 - q
+
+fn combNonzeroMask(j: int) -> int:
+    require 0 <= j and j < 16
+    ensure 0 <= result and result <= 1
+    ensure result == (1 if j == 0 else 0) * 0 + (0 if j == 0 else 1)
+    q = j + 15 >> 4
+    proof:
+        assert j + 15 >> 4 == (j + 15) // bits.two(4)
+        assert bits.two(4) == 16
+        if j == 0:
+            bits.divided(15, 16, 0, 15)
+            assert q == 0
+        else:
+            assert 1 <= j and j < 16
+            bits.divided(j + 15, 16, 1, j - 1)
+            assert q == 1
+    return q
+
+proof combFilterStep(j: int, s: int, n: int):
+    require n >= 1
+    ensure sum(bits.two(s * t) for t in range(n) if j // bits.two(t) % 2 == 1)
+        == sum(bits.two(s * t) for t in range(n - 1) if j // bits.two(t) % 2 == 1)
+            + (bits.two(s * (n - 1)) if j // bits.two(n - 1) % 2 == 1 else 0)
+    pass
+
+proof combFilterOne(j: int, s: int):
+    ensure sum(bits.two(s * t) for t in range(1) if j // bits.two(t) % 2 == 1)
+        == (bits.two(0) if j // bits.two(0) % 2 == 1 else 0)
+    assert bits.two(0) == 1
+    assert j // bits.two(0) % 2 == j % 2
+    pass
+
+proof combToothFour(j: int, s: int):
+    ensure tooth(j, s)
+        == (bits.two(0) if j % 2 == 1 else 0)
+            + (bits.two(s) if j // 2 % 2 == 1 else 0)
+            + (bits.two(2 * s) if j // 4 % 2 == 1 else 0)
+            + (bits.two(3 * s) if j // 8 % 2 == 1 else 0)
+    assert bits.two(0) == 1 and bits.two(1) == 2
+    assert bits.two(2) == 4 and bits.two(3) == 8
+    assert bits.two(s * 0) == bits.two(0)
+    assert bits.two(s * 1) == bits.two(s)
+    assert bits.two(s * 2) == bits.two(2 * s)
+    assert bits.two(s * 3) == bits.two(3 * s)
+    combFilterStep(j, s, 4)
+    combFilterStep(j, s, 3)
+    combFilterStep(j, s, 2)
+    combFilterOne(j, s)
+    assert j // bits.two(0) % 2 == j % 2
+    assert j // bits.two(1) % 2 == j // 2 % 2
+    assert j // bits.two(2) % 2 == j // 4 % 2
+    assert j // bits.two(3) % 2 == j // 8 % 2
+    assert tooth(j, s) == sum(bits.two(s * t) for t in range(4) if j // bits.two(t) % 2 == 1)
+    assert sum(bits.two(s * t) for t in range(4) if j // bits.two(t) % 2 == 1)
+        == (bits.two(0) if j % 2 == 1 else 0)
+            + (bits.two(s) if j // 2 % 2 == 1 else 0)
+            + (bits.two(2 * s) if j // 4 % 2 == 1 else 0)
+            + (bits.two(3 * s) if j // 8 % 2 == 1 else 0)
+
+proof combToothNonneg(j: int, s: int):
+    ensure tooth(j, s) >= 0
+    combToothFour(j, s)
+    assert bits.two(0) >= 1 and bits.two(s) >= 1
+    assert bits.two(2 * s) >= 1 and bits.two(3 * s) >= 1
+    assert (bits.two(0) if j % 2 == 1 else 0) >= 0
+    assert (bits.two(s) if j // 2 % 2 == 1 else 0) >= 0
+    assert (bits.two(2 * s) if j // 4 % 2 == 1 else 0) >= 0
+    assert (bits.two(3 * s) if j // 8 % 2 == 1 else 0) >= 0
+
+proof combToothZero(s: int):
+    ensure tooth(0, s) == 0
+    combToothFour(0, s)
+    assert 0 % 2 == 0 and 0 // 2 % 2 == 0
+    assert 0 // 4 % 2 == 0 and 0 // 8 % 2 == 0
+    assert tooth(0, s) == 0
+
+proof combToothOne(s: int):
+    ensure tooth(1, s) == 1
+    combToothFour(1, s)
+    assert 1 % 2 == 1 and 1 // 2 % 2 == 0
+    assert 1 // 4 % 2 == 0 and 1 // 8 % 2 == 0
+    assert bits.two(0) == 1
+    assert tooth(1, s) == 1
+
+proof combToothPositive(j: int, s: int):
+    require 0 < j and j < 16 and s >= 1
+    ensure tooth(j, s) > 0
+    combToothFour(j, s)
+    combToothNonneg(j, s)
+    r0 = j % 2
+    q1 = j // 2
+    bits.divided(j, 2, q1, r0)
+    r1 = q1 % 2
+    q2 = q1 // 2
+    bits.divided(q1, 2, q2, r1)
+    r2 = q2 % 2
+    q3 = q2 // 2
+    bits.divided(q2, 2, q3, r2)
+    r3 = q3 % 2
+    bits.divided(q3, 2, 0, r3)
+    assert q3 // 2 == 0 and r3 == q3
+    assert j == 8 * r3 + 4 * r2 + 2 * r1 + r0
+    assert r0 == 1 or r1 == 1 or r2 == 1 or r3 == 1
+    if r0 == 1:
+        assert j % 2 == 1
+        assert (bits.two(0) if j % 2 == 1 else 0) == 1
+        assert tooth(j, s) >= 1
+    elif r1 == 1:
+        assert j // 2 % 2 == 1
+        assert (bits.two(s) if j // 2 % 2 == 1 else 0) == bits.two(s)
+        assert bits.two(s) >= 1
+        assert tooth(j, s) >= bits.two(s)
+    elif r2 == 1:
+        assert j // 4 % 2 == 1
+        assert (bits.two(2 * s) if j // 4 % 2 == 1 else 0) == bits.two(2 * s)
+        assert bits.two(2 * s) >= 1
+        assert tooth(j, s) >= bits.two(2 * s)
+    else:
+        assert r3 == 1
+        assert j // 8 % 2 == 1
+        assert (bits.two(3 * s) if j // 8 % 2 == 1 else 0) == bits.two(3 * s)
+        assert bits.two(3 * s) >= 1
+        assert tooth(j, s) >= bits.two(3 * s)
+
+proof combToothColumn(k: Bytes, col: int, s: int):
+    require 0 <= col and s >= 1 and col + 3 * s <= 4096
+    require all(0 <= b < 256 for b in k)
+    ensure tooth(combColumn(k, col, s), s)
+        == bits.two(0) * ((modular.number(k) // bits.two(col)) % 2)
+            + bits.two(s) * ((modular.number(k) // bits.two(col + s)) % 2)
+            + bits.two(2 * s) * ((modular.number(k) // bits.two(col + 2 * s)) % 2)
+            + bits.two(3 * s) * ((modular.number(k) // bits.two(col + 3 * s)) % 2)
+    combColumnSpec(k, col, s)
+    j = combColumn(k, col, s)
+    combToothFour(j, s)
+    b0 = (modular.number(k) // bits.two(col)) % 2
+    b1 = (modular.number(k) // bits.two(col + s)) % 2
+    b2 = (modular.number(k) // bits.two(col + 2 * s)) % 2
+    b3 = (modular.number(k) // bits.two(col + 3 * s)) % 2
+    assert j % 2 == b0 and j // 2 % 2 == b1
+    assert j // 4 % 2 == b2 and j // 8 % 2 == b3
+    assert b0 == 0 or b0 == 1
+    assert b1 == 0 or b1 == 1
+    assert b2 == 0 or b2 == 1
+    assert b3 == 0 or b3 == 1
+    if b0 == 1:
+        assert (bits.two(0) if j % 2 == 1 else 0) == bits.two(0) * b0
+    else:
+        assert b0 == 0
+        assert (bits.two(0) if j % 2 == 1 else 0) == bits.two(0) * b0
+    if b1 == 1:
+        assert (bits.two(s) if j // 2 % 2 == 1 else 0) == bits.two(s) * b1
+    else:
+        assert b1 == 0
+        assert (bits.two(s) if j // 2 % 2 == 1 else 0) == bits.two(s) * b1
+    if b2 == 1:
+        assert (bits.two(2 * s) if j // 4 % 2 == 1 else 0) == bits.two(2 * s) * b2
+    else:
+        assert b2 == 0
+        assert (bits.two(2 * s) if j // 4 % 2 == 1 else 0) == bits.two(2 * s) * b2
+    if b3 == 1:
+        assert (bits.two(3 * s) if j // 8 % 2 == 1 else 0) == bits.two(3 * s) * b3
+    else:
+        assert b3 == 0
+        assert (bits.two(3 * s) if j // 8 % 2 == 1 else 0) == bits.two(3 * s) * b3
+    assert tooth(j, s) == bits.two(0) * b0 + bits.two(s) * b1
+        + bits.two(2 * s) * b2 + bits.two(3 * s) * b3
+    assert bits.two(0) == 1
+
+proof combBlockStep(M: int, e: int, i: int):
+    require M >= 0 and e >= 1 and i >= 0
+    ensure (M // bits.two(e - 1)) % bits.two(i + 1)
+        == 2 * ((M // bits.two(e)) % bits.two(i)) + (M // bits.two(e - 1)) % 2
+    pos = e - 1
+    p = bits.two(pos)
+    B = bits.two(i)
+    B2 = bits.two(i + 1)
+    D = bits.two(e)
+    bits.twoAdds(1, pos)
+    assert bits.two(1) == 2
+    assert D == 2 * p
+    bits.twoAdds(1, i)
+    assert B2 == 2 * B
+    assert p >= 1 and B >= 1
+    bits.divided(M, p, M // p, M % p)
+    x = M // p
+    rem = M % p
+    assert M == p * x + rem and 0 <= rem and rem < p
+    bits.divided(x, 2, x // 2, x % 2)
+    assert x == 2 * (x // 2) + x % 2 and 0 <= x % 2 and x % 2 < 2
+    y = x // 2
+    r2 = p * (x % 2) + rem
+    if x % 2 == 0:
+        assert r2 == rem
+        assert 0 <= r2 and r2 < D
+    else:
+        assert x % 2 == 1
+        assert r2 == p + rem
+        assert 0 <= r2 and r2 < D
+    assert M == D * y + r2
+    bits.divided(M, D, y, r2)
+    assert M // D == y and M % D == r2
+    bits.divided(y, B, y // B, y % B)
+    q = y // B
+    r = y % B
+    assert y == B * q + r and 0 <= r and r < B
+    assert x == 2 * y + x % 2
+    assert x == B2 * q + (2 * r + x % 2)
+    assert 0 <= 2 * r + x % 2 and 2 * r + x % 2 < B2
+    bits.divided(x, B2, q, 2 * r + x % 2)
+    assert x % B2 == 2 * r + x % 2
+    assert (M // bits.two(e - 1)) % bits.two(i + 1)
+        == 2 * ((M // bits.two(e)) % bits.two(i)) + (M // bits.two(e - 1)) % 2
+
+fn combBlocks(M: int, s: int, i: int) -> int:
+    return bits.two(0) * ((M // bits.two(s - i)) % bits.two(i))
+        + bits.two(s) * ((M // bits.two(2 * s - i)) % bits.two(i))
+        + bits.two(2 * s) * ((M // bits.two(3 * s - i)) % bits.two(i))
+        + bits.two(3 * s) * ((M // bits.two(4 * s - i)) % bits.two(i))
+
+proof combBlocksStart(M: int, s: int):
+    require M >= 0 and s >= 0
+    ensure combBlocks(M, s, 0) == 0
+    assert bits.two(0) == 1
+    bits.divided(M // bits.two(s), 1, M // bits.two(s), 0)
+    bits.divided(M // bits.two(2 * s), 1, M // bits.two(2 * s), 0)
+    bits.divided(M // bits.two(3 * s), 1, M // bits.two(3 * s), 0)
+    bits.divided(M // bits.two(4 * s), 1, M // bits.two(4 * s), 0)
+    assert (M // bits.two(s)) % bits.two(0) == 0
+    assert (M // bits.two(2 * s)) % bits.two(0) == 0
+    assert (M // bits.two(3 * s)) % bits.two(0) == 0
+    assert (M // bits.two(4 * s)) % bits.two(0) == 0
+    assert combBlocks(M, s, 0) == 0
+
+proof combBlocksAdvance(M: int, s: int, i: int, col: int, j: int):
+    require M >= 0 and s >= 1 and 0 <= i and i < s and col == s - 1 - i
+    require 0 <= j and j < 16
+    require tooth(j, s)
+        == bits.two(0) * ((M // bits.two(col)) % 2)
+            + bits.two(s) * ((M // bits.two(col + s)) % 2)
+            + bits.two(2 * s) * ((M // bits.two(col + 2 * s)) % 2)
+            + bits.two(3 * s) * ((M // bits.two(col + 3 * s)) % 2)
+    ensure combBlocks(M, s, i + 1) == 2 * combBlocks(M, s, i) + tooth(j, s)
+    combBlockStep(M, s - i, i)
+    combBlockStep(M, s + s - i, i)
+    combBlockStep(M, 2 * s + s - i, i)
+    combBlockStep(M, 3 * s + s - i, i)
+    c0 = bits.two(0)
+    c1 = bits.two(s)
+    c2 = bits.two(2 * s)
+    c3 = bits.two(3 * s)
+    o0 = c0 * ((M // bits.two(s - i)) % bits.two(i))
+    o1 = c1 * ((M // bits.two(2 * s - i)) % bits.two(i))
+    o2 = c2 * ((M // bits.two(3 * s - i)) % bits.two(i))
+    o3 = c3 * ((M // bits.two(4 * s - i)) % bits.two(i))
+    n0 = c0 * ((M // bits.two(s - 1 - i)) % bits.two(i + 1))
+    n1 = c1 * ((M // bits.two(2 * s - 1 - i)) % bits.two(i + 1))
+    n2 = c2 * ((M // bits.two(3 * s - 1 - i)) % bits.two(i + 1))
+    n3 = c3 * ((M // bits.two(4 * s - 1 - i)) % bits.two(i + 1))
+    b0 = (M // bits.two(s - 1 - i)) % 2
+    b1 = (M // bits.two(2 * s - 1 - i)) % 2
+    b2 = (M // bits.two(3 * s - 1 - i)) % 2
+    b3 = (M // bits.two(4 * s - 1 - i)) % 2
+    assert col == s - 1 - i
+    assert col + s == 2 * s - 1 - i
+    assert col + 2 * s == 3 * s - 1 - i
+    assert col + 3 * s == 4 * s - 1 - i
+    assert n0 == 2 * o0 + c0 * b0
+    assert n1 == 2 * o1 + c1 * b1
+    assert n2 == 2 * o2 + c2 * b2
+    assert n3 == 2 * o3 + c3 * b3
+    assert combBlocks(M, s, i + 1) == n0 + n1 + n2 + n3
+    assert combBlocks(M, s, i) == o0 + o1 + o2 + o3
+    assert tooth(j, s) == c0 * b0 + c1 * b1 + c2 * b2 + c3 * b3
+    assert n0 + n1 + n2 + n3 == 2 * (o0 + o1 + o2 + o3) + (c0 * b0 + c1 * b1 + c2 * b2 + c3 * b3)
+
+proof combBlocksEnd(M: int, s: int):
+    require M >= 0 and s >= 1 and M < bits.two(4 * s)
+    ensure combBlocks(M, s, s) == M
+    B = bits.two(s)
+    B2 = bits.two(2 * s)
+    B3 = bits.two(3 * s)
+    B4 = bits.two(4 * s)
+    bits.twoAdds(s, s)
+    bits.twoAdds(2 * s, s)
+    bits.twoAdds(3 * s, s)
+    assert B2 == B * B and B3 == B2 * B and B4 == B3 * B
+    assert B >= 1
+    assert combBlocks(M, s, s)
+        == bits.two(0) * ((M // bits.two(0)) % B)
+            + B * ((M // B) % B)
+            + B2 * ((M // B2) % B)
+            + B3 * ((M // B3) % B)
+    assert bits.two(0) == 1
+    assert (M // bits.two(0)) == M
+    assert combBlocks(M, s, s) == M % B + B * ((M // B) % B)
+        + B2 * ((M // B2) % B) + B3 * ((M // B3) % B)
+    bits.divided(M, B, M // B, M % B)
+    q1 = M // B
+    r0 = M % B
+    bits.divided(q1, B, q1 // B, q1 % B)
+    q2 = q1 // B
+    r1 = q1 % B
+    bits.divided(q2, B, q2 // B, q2 % B)
+    q3 = q2 // B
+    r2 = q2 % B
+    assert M == B * q1 + r0 and 0 <= r0 and r0 < B
+    assert q1 == B * q2 + r1 and 0 <= r1 and r1 < B
+    assert q2 == B * q3 + r2 and 0 <= r2 and r2 < B
+    assert M == B2 * q2 + (B * r1 + r0)
+    assert 0 <= B * r1 + r0 and B * r1 + r0 < B2
+    bits.divided(M, B2, q2, B * r1 + r0)
+    assert M // B2 == q2
+    assert M == B3 * q3 + (B2 * r2 + B * r1 + r0)
+    assert 0 <= B2 * r2 + B * r1 + r0 and B2 * r2 + B * r1 + r0 < B3
+    bits.divided(M, B3, q3, B2 * r2 + B * r1 + r0)
+    assert M // B3 == q3
+    assert q1 % B == r1 and q2 % B == r2
+    bits.divided(q3, B, q3 // B, q3 % B)
+    q4 = q3 // B
+    r3 = q3 % B
+    assert q3 == B * q4 + r3 and 0 <= r3 and r3 < B
+    assert M == B3 * q3 + (B2 * r2 + B * r1 + r0)
+    assert 0 <= B2 * r2 + B * r1 + r0 and B2 * r2 + B * r1 + r0 < B3
+    bits.divided(M, B3, q3, B2 * r2 + B * r1 + r0)
+    assert M == B3 * q3 + (B2 * r2 + B * r1 + r0)
+    assert B2 * r2 + B * r1 + r0 < B3
+    bits.divided(M, B4, 0, M)
+    assert M // B4 == 0
+    assert M == B4 * 0 + M
+    assert M == B3 * (B * q4 + r3) + (B2 * r2 + B * r1 + r0)
+    assert M == B4 * q4 + (B3 * r3 + B2 * r2 + B * r1 + r0)
+    assert 0 <= B3 * r3 + B2 * r2 + B * r1 + r0
+    assert B3 * r3 + B2 * r2 + B * r1 + r0 < B4
+    bits.divided(M, B4, q4, B3 * r3 + B2 * r2 + B * r1 + r0)
+    assert q4 == 0
+    assert q3 == r3
+    assert q3 % B == q3
+    assert combBlocks(M, s, s) == r0 + B * r1 + B2 * r2 + B3 * q3
+    assert r0 + B * r1 + B2 * r2 + B3 * q3 == M
+
+proof combZeroNotUnit(p: int):
+    require p > 1
+    ensure not unit(0, p)
+    if unit(0, p):
+        unitNotZero(0, p)
+        modular.smallRest(0, p)
+        assert 0 % p == 0
+        assert false
+
+fn combSelect[E: Number](a: Triple[E], b: Triple[E], first: int, proof c: Curve) -> Triple[E]:
+    require 0 <= first and first <= 1
+    require fits(a.x, c) and fits(a.y, c) and fits(a.z, c)
+    require fits(b.x, c) and fits(b.y, c) and fits(b.z, c)
+    ensure fits(result.x, c) and fits(result.y, c) and fits(result.z, c)
+    ensure result.x.value() == (a.x.value() if first == 1 else b.x.value())
+    ensure result.y.value() == (a.y.value() if first == 1 else b.y.value())
+    ensure result.z.value() == (a.z.value() if first == 1 else b.z.value())
+    rx = a.x.chosen(b.x, first)
+    ry = a.y.chosen(b.y, first)
+    rz = a.z.chosen(b.z, first)
+    proof:
+        a.x.alike(rx)
+        a.y.alike(ry)
+        a.z.alike(rz)
+        if first == 1:
+            assert rx.value() == a.x.value() and ry.value() == a.y.value()
+            assert rz.value() == a.z.value()
+        else:
+            assert rx.value() == b.x.value() and ry.value() == b.y.value()
+            assert rz.value() == b.z.value()
+        assert 0 <= rx.value() and rx.value() < c.p and rx.modulus() == c.p
+        assert 0 <= ry.value() and ry.value() < c.p and ry.modulus() == c.p
+        assert 0 <= rz.value() and rz.value() < c.p and rz.modulus() == c.p
+        assert fits(rx, c) and fits(ry, c) and fits(rz, c)
+    return Triple(rx, ry, rz)
+
+fn combPick[E: Number](table: List[Spot[E]], j: int, proof c: Curve) -> Spot[E]:
+    require len(table) == 16 and 0 <= j and j < 16
+    ensure result.x.value() == table[j].x.value()
+    ensure result.y.value() == table[j].y.value()
+    ensure result.x.modulus() == table[0].x.modulus()
+    ensure result.y.modulus() == table[0].y.modulus()
+    mut sx = table[0].x.clone()
+    mut sy = table[0].y.clone()
+    proof:
+        assert sx.value() == table[0].x.value()
+        assert sy.value() == table[0].y.value()
+        table[0].x.alike(sx)
+        table[0].y.alike(sy)
+        assert sx.modulus() == table[0].x.modulus()
+        assert sy.modulus() == table[0].y.modulus()
+    for i in range(16):
+        invariant 0 <= i and i <= 16
+        invariant (j < i and sx.value() == table[j].x.value() and sy.value() == table[j].y.value())
+            or (i <= j and sx.value() == table[0].x.value() and sy.value() == table[0].y.value())
+        invariant sx.modulus() == table[0].x.modulus()
+        invariant sy.modulus() == table[0].y.modulus()
+        proof:
+            assert 0 <= i and i < 16
+        same = isSame(i, j)
+        nx = table[i].x.chosen(sx, same)
+        ny = table[i].y.chosen(sy, same)
+        proof:
+            assert 0 <= same and same <= 1
+            assert same == (1 if i == j else 0)
+            sx.alike(nx)
+            sy.alike(ny)
+            assert nx.modulus() == sx.modulus()
+            assert ny.modulus() == sy.modulus()
+            assert nx.modulus() == table[0].x.modulus()
+            assert ny.modulus() == table[0].y.modulus()
+            assert nx.value() == (table[i].x.value() if same == 1 else sx.value())
+            assert ny.value() == (table[i].y.value() if same == 1 else sy.value())
+            if i == j:
+                assert same == 1
+                assert nx.value() == table[i].x.value()
+                assert ny.value() == table[i].y.value()
+                assert nx.value() == table[j].x.value()
+                assert ny.value() == table[j].y.value()
+                assert j < i + 1
+            else:
+                assert same == 0
+                assert nx.value() == sx.value()
+                assert ny.value() == sy.value()
+                if j < i:
+                    assert j < i + 1
+                    assert nx.value() == table[j].x.value()
+                    assert ny.value() == table[j].y.value()
+                else:
+                    assert i < j
+                    assert i + 1 <= j
+                    assert nx.value() == table[0].x.value()
+                    assert ny.value() == table[0].y.value()
+        sx = nx
+        sy = ny
+    proof:
+        assert j < 16
+        assert sx.value() == table[j].x.value()
+        assert sy.value() == table[j].y.value()
+        assert sx.modulus() == table[0].x.modulus()
+        assert sy.modulus() == table[0].y.modulus()
+    return Spot(sx, sy)
+
+impl baseTimes[E: Number](k: Bytes, s: int, table: List[Spot[E]], proof c: Curve) -> Option[Spot[E]]:
+    proof:
+        P = c.p
+        G = At(c.x, c.y)
+        M = modular.number(k)
+    e1 = table[1].clone()
+    proof:
+        assert 0 <= 1 and 1 < 16
+        assert len(table) == 16
+        assert all(0 <= b < 256 for b in k)
+        assert isBase[E](table[1], c, tooth(1, s))
+        assert e1.x.value() == table[1].x.value()
+        assert e1.y.value() == table[1].y.value()
+        assert e1.x.modulus() == table[1].x.modulus()
+        assert e1.y.modulus() == table[1].y.modulus()
+        assert isBase[E](e1, c, tooth(1, s))
+        combToothOne(s)
+        assert tooth(1, s) == 1
+        assert fits(e1.x, c) and fits(e1.y, c)
+        assert At(e1.x.value(), e1.y.value()) == times(c, 1, G)
+        timesOne(c, G)
+        assert At(e1.x.value(), e1.y.value()) == G
+        assert P > 3 and P % 2 == 1
+        assert e1.x.modulus() == P
+    one = e1.x.unit()
+    zero = one.minus(one)
+    proof:
+        e1.x.alike(one)
+        assert one.value() == 1 and one.modulus() == P
+        e1.x.alike(zero)
+        assert zero.value() == 0 and zero.modulus() == P
+        modular.smallRest(1, P)
+        modular.smallRest(0, P)
+        assert fits(one, c) and fits(zero, c)
+        binary.fits(k, 0, len(k))
+        assert 0 <= M and M < bits.two(8 * len(k))
+        assert 8 * len(k) <= 4 * s
+        bits.twoGrows(8 * len(k), 4 * s)
+        assert M < bits.two(4 * s)
+        combBlocksStart(M, s)
+        combBlocksEnd(M, s)
+    mut t = Triple(zero.clone(), zero.clone(), zero.clone())
+    mut started = 0
+    proof:
+        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        assert t.z.value() == 0
+        combZeroNotUnit(P)
+        assert not unit(t.z.value(), P)
+        mut done = 0
+        assert done == combBlocks(M, s, 0)
+        assert done >= 0
+    for i in range(s):
+        invariant 0 <= i and i <= s
+        invariant fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        invariant 0 <= started and started <= 1
+        invariant started == 1 or done == 0
+        invariant done >= 0
+        invariant done == combBlocks(M, s, i)
+        invariant not unit(t.z.value(), P)
+            or samePoint(P, times(c, done, G), t.x.value(), t.y.value(), t.z.value())
+        col = s - 1 - i
+        proof:
+            assert 0 <= col and col < s
+            assert col + 3 * s <= 4096
+        j = combColumn(k, col, s)
+        proof:
+            before = done
+            was = started
+            assert was == 1 or before == 0
+            assert 0 <= col and s >= 1
+            assert all(0 <= b < 256 for b in k)
+            combColumnSpec(k, col, s)
+            assert 0 <= j and j < 16
+        e = combPick(table, j, c)
+        proof:
+            assert len(table) == 16
+            assert e.x.value() == table[j].x.value()
+            assert e.y.value() == table[j].y.value()
+            assert e.x.modulus() == table[0].x.modulus()
+            assert e.y.modulus() == table[0].y.modulus()
+            assert isBase[E](table[0], c, tooth(0, s))
+            assert fits(table[0].x, c) and fits(table[0].y, c)
+            assert isBase[E](table[j], c, tooth(j, s))
+            assert fits(table[j].x, c) and fits(table[j].y, c)
+            assert 0 <= table[j].x.value() and table[j].x.value() < P
+            assert 0 <= table[j].y.value() and table[j].y.value() < P
+            assert e.x.modulus() == P and e.y.modulus() == P
+            assert fits(e.x, c) and fits(e.y, c)
+            combToothColumn(k, col, s)
+            combToothNonneg(j, s)
+            combToothZero(s)
+            if j != 0:
+                combToothPositive(j, s)
+            assert isBase[E](e, c, tooth(j, s))
+            assert 0 <= tooth(j, s)
+        doubled = twicePoint(t, times(c, before, G), c)
+        proof:
+            timesEven(c, before, G)
+            assert sumOf(c, times(c, before, G), times(c, before, G))
+                == times(c, 2 * before, G)
+        plus = plusPoint(doubled.clone(), e.x.clone(), e.y.clone(), times(c, 2 * before, G), c)
+        same = combZeroMask(j)
+        nz = combNonzeroMask(j)
+        proof:
+            assert 0 <= same and same <= 1 and same == (1 if j == 0 else 0)
+            assert 0 <= nz and nz <= 1 and nz == (0 if j == 0 else 1)
+            assert same + nz == 1
+            assert fits(doubled.x, c) and fits(doubled.y, c) and fits(doubled.z, c)
+            assert fits(plus.x, c) and fits(plus.y, c) and fits(plus.z, c)
+        affine = Triple(e.x.clone(), e.y.clone(), one.clone())
+        ident = Triple(zero.clone(), zero.clone(), zero.clone())
+        proof:
+            assert fits(affine.x, c) and fits(affine.y, c) and fits(affine.z, c)
+            assert fits(ident.x, c) and fits(ident.y, c) and fits(ident.z, c)
+            assert affine.z.value() == 1
+            assert ident.z.value() == 0
+        unstarted = combSelect(affine.clone(), ident.clone(), nz, c)
+        startedSel = combSelect(plus.clone(), doubled.clone(), nz, c)
+        t = combSelect(startedSel.clone(), unstarted.clone(), started, c)
+        started = started | nz
+        proof:
+            assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+            if was == 0:
+                assert before == 0
+                assert t.x.value() == unstarted.x.value()
+                assert t.y.value() == unstarted.y.value()
+                assert t.z.value() == unstarted.z.value()
+                if nz == 1:
+                    assert t.x.value() == affine.x.value()
+                    assert t.y.value() == affine.y.value()
+                    assert t.z.value() == affine.z.value()
+                    assert j != 0
+                    assert tooth(j, s) > 0
+                    assert At(e.x.value(), e.y.value()) == times(c, tooth(j, s), G)
+                    samePointAtOne(e.x, e.y, c)
+                    assert samePoint(P, At(e.x.value(), e.y.value()), e.x.value(), e.y.value(), 1)
+                    assert samePoint(P, times(c, tooth(j, s), G), t.x.value(), t.y.value(), t.z.value())
+                else:
+                    assert j == 0
+                    assert t.x.value() == ident.x.value()
+                    assert t.y.value() == ident.y.value()
+                    assert t.z.value() == ident.z.value()
+                    assert t.z.value() == 0
+                    combZeroNotUnit(P)
+                    assert not unit(t.z.value(), P)
+            else:
+                assert was == 1
+                assert t.x.value() == startedSel.x.value()
+                assert t.y.value() == startedSel.y.value()
+                assert t.z.value() == startedSel.z.value()
+                if nz == 1:
+                    assert t.x.value() == plus.x.value()
+                    assert t.y.value() == plus.y.value()
+                    assert t.z.value() == plus.z.value()
+                    assert j != 0
+                    assert tooth(j, s) > 0
+                    assert At(e.x.value(), e.y.value()) == times(c, tooth(j, s), G)
+                    timesAdds(c, 2 * before, tooth(j, s), G)
+                    assert sumOf(c, times(c, 2 * before, G), At(e.x.value(), e.y.value()))
+                        == times(c, 2 * before + tooth(j, s), G)
+                    if unit(t.z.value(), P):
+                        assert unit(plus.z.value(), P)
+                        assert samePoint(P, sumOf(c, times(c, 2 * before, G), At(e.x.value(), e.y.value())), plus.x.value(), plus.y.value(), plus.z.value())
+                        assert samePoint(P, times(c, 2 * before + tooth(j, s), G), t.x.value(), t.y.value(), t.z.value())
+                else:
+                    assert j == 0
+                    assert t.x.value() == doubled.x.value()
+                    assert t.y.value() == doubled.y.value()
+                    assert t.z.value() == doubled.z.value()
+                    assert tooth(0, s) == 0
+                    assert 2 * before + tooth(0, s) == 2 * before
+                    if unit(t.z.value(), P):
+                        assert unit(doubled.z.value(), P)
+                        assert samePoint(P, sumOf(c, times(c, before, G), times(c, before, G)), doubled.x.value(), doubled.y.value(), doubled.z.value())
+                        assert samePoint(P, times(c, 2 * before, G), t.x.value(), t.y.value(), t.z.value())
+            done = 2 * before + tooth(j, s)
+            assert started == was | nz
+            combBlocksAdvance(M, s, i, col, j)
+            assert done == combBlocks(M, s, i + 1)
+            assert done >= 0
+            assert 0 <= started and started <= 1
+            if started == 0:
+                assert was == 0 and nz == 0
+                assert j == 0
+                assert before == 0
+                assert done == 0
+    proof:
+        assert done == combBlocks(M, s, s)
+        combBlocksEnd(M, s)
+        assert done == M
+        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    z = t.z.clone()
+    inv = z.inverse()
+    prod = z.times(inv)
+    one2 = one.clone()
+    diff = prod.minus(one2)
+    check = diff.isZero()
+    if check:
+        proof:
+            sameMod(one, inv, c)
+            sameMod(one, prod, c)
+            sameMod(one, one2, c)
+            sameMod(one, diff, c)
+            assert one2.value() == 1
+            assert one2.modulus() == P
+            assert inv.modulus() == P
+            assert inv.value() == modular.inverse(z.value(), P)
+            assert prod.modulus() == P
+            assert prod.value() == z.value() * inv.value() % P
+            assert diff.modulus() == P
+            assert diff.value() == (prod.value() - 1) % P
+            assert check == (diff.value() == 0)
+            assert diff.value() == 0
+            modular.smallRest(0, P)
+            restOfDiff(prod.value(), 1, P)
+            modular.smallRest(prod.value(), P)
+            assert prod.value() == 1
+            assert z.value() * inv.value() % P == 1
+            modular.inverseNonzero(z.value(), inv.value(), P)
+            assert unit(z.value(), P)
+            assert samePoint(P, times(c, done, G), t.x.value(), t.y.value(), z.value())
+            assert samePoint(P, times(c, M, G), t.x.value(), t.y.value(), z.value())
+        i2 = inv.squared()
+        xo = t.x.times(i2)
+        i3 = i2.times(inv)
+        yo = t.y.times(i3)
+        proof:
+            sameMod(one, i2, c)
+            sameMod(one, xo, c)
+            sameMod(one, i3, c)
+            sameMod(one, yo, c)
+            assert i2.modulus() == P
+            assert i2.value() == inv.value() * inv.value() % P
+            assert xo.modulus() == P
+            assert xo.value() == t.x.value() * i2.value() % P
+            mulRightRest(t.x.value(), inv.value() * inv.value(), P)
+            assert xo.value() == t.x.value() * (inv.value() * inv.value()) % P
+            assert i3.modulus() == P
+            assert i3.value() == i2.value() * inv.value() % P
+            mulLeftRest(inv.value() * inv.value(), inv.value(), P)
+            assert i3.value() == inv.value() * inv.value() * inv.value() % P
+            assert yo.modulus() == P
+            assert yo.value() == t.y.value() * i3.value() % P
+            mulRightRest(t.y.value(), inv.value() * inv.value() * inv.value(), P)
+            assert yo.value() == t.y.value() * (inv.value() * inv.value() * inv.value()) % P
+            assert 0 <= xo.value() < P and 0 <= yo.value() < P
+            assert fits(xo, c) and fits(yo, c)
+            finishPoint(
+                P,
+                c,
+                times(c, M, G),
+                t.x.value(),
+                t.y.value(),
+                z.value(),
+                inv.value(),
+                xo.value(),
+                yo.value()
+            )
+            assert times(c, M, G) == At(xo.value(), yo.value())
+            assert within[E](Some(Spot(xo, yo)), c)
+            assert place[E](Some(Spot(xo, yo))) == At(xo.value(), yo.value())
+        return Some(Spot(xo, yo))
+    proof:
+        if unit(z.value(), P):
+            unitUndoes(z.value(), P)
+            sameMod(one, inv, c)
+            sameMod(one, prod, c)
+            sameMod(one, one2, c)
+            sameMod(one, diff, c)
+            assert inv.modulus() == P and prod.modulus() == P and diff.modulus() == P
+            assert inv.value() == modular.inverse(z.value(), P)
+            assert prod.value() == z.value() * inv.value() % P
+            assert prod.value() == 1
+            assert diff.value() == (prod.value() - 1) % P
+            assert diff.value() == 0
+            assert check == (diff.value() == 0)
+            assert check
+            assert false
+        assert not unit(z.value(), P)
+    out = slow(k, e1.x, e1.y, c)
+    proof:
+        assert within[E](out, c)
+        assert place[E](out) == times(c, modular.number(k), At(e1.x.value(), e1.y.value()))
+        assert At(e1.x.value(), e1.y.value()) == G
+        assert place[E](out) == times(c, M, G)
+    return out
