@@ -60,21 +60,22 @@ jobs:
           key: proofs ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
           restore-keys: |
             proofs ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
-      - run: go test -c -o toolchain.test ./pkg/toolchain
-      - name: Test
-        working-directory: pkg/toolchain
+      - name: Prove
+        if: startsWith(matrix.part, 'std')
         run: |
           read -r kind part <<< "${{ matrix.part }}"
-          run='^TestMutants$'
-          if [ "$kind" = std ]; then
-            # A module stays in its part when others are added, and so near its proofs.
-            modules=$(cd ../../std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | while read -r m; do
-              if (( $(cksum <<< "$m" | cut -d' ' -f1) % 4 == part )); then echo "$m"; fi
-            done | paste -sd'|' -)
-            test -n "$modules"
-            run="^TestStdIsProved\$/^($modules)\$"
-          fi
-          ../../toolchain.test -test.v -test.timeout 40m -test.run "$run" | tee ../../log
+          # A module stays in its part when others are added, and so near its proofs.
+          modules=$(cd std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | while read -r m; do
+            if (( $(cksum <<< "$m" | cut -d' ' -f1) % 4 == part )); then echo "$m"; fi
+          done)
+          test -n "$modules"
+          go run ./cmd/provestd $modules | tee log
+      - run: go test -c -o toolchain.test ./pkg/toolchain
+        if: matrix.part == 'mutants'
+      - name: Test
+        if: matrix.part == 'mutants'
+        working-directory: pkg/toolchain
+        run: ../../toolchain.test -test.v -test.timeout 40m -test.run '^TestMutants$' | tee ../../log
       # Also when a test fails, so that the next run goes on from there. The name of
       # such a part is its own, because what is kept under a name cannot be replaced.
       - name: Keep the proofs
@@ -86,7 +87,7 @@ jobs:
       - name: Slowest tests
         if: always()
         run: |
-          sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log | sort -rn > slowest
+          { sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log; sed -nE 's/^(ok|FAIL) (std[^ ]*) ([0-9.]+)s.*$/\3 \2/p' log; } | sort -rn > slowest
           head -20 slowest
 
   # GitHub has few machines with macOS, and a job can wait for one for more than
@@ -110,12 +111,12 @@ jobs:
       - name: Test
         working-directory: pkg/toolchain
         run: |
-          skip='^(TestStdIsProved|TestMutants)$'
+          skip='^TestMutants$'
           tests=$(../../toolchain.test -test.list . | awk 'NR % 2 == ${{ matrix.part }}' | paste -sd'|' -)
           test -n "$tests"
           ../../toolchain.test -test.v -test.timeout 12m -test.run "^($tests)\$" -test.skip "$skip" | tee ../../log
       - name: Slowest tests
         if: always()
         run: |
-          sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log | sort -rn > slowest
+          { sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log; sed -nE 's/^(ok|FAIL) (std[^ ]*) ([0-9.]+)s.*$/\3 \2/p' log; } | sort -rn > slowest
           head -20 slowest
