@@ -11,7 +11,7 @@ import (
 // arguments and the environment.
 func (c *compiler) Skills(d reg) {
 	const hardware = 16 // the name of the word, whose bits these are
-	const aes, pmull, sha2 = 3, 4, 6
+	const aes, pmull, sha1, sha2, sha3, sha512 = 3, 4, 5, 6, 17, 21
 	c.AddShift(16, 20, 19, 3)
 	c.Label("environment")
 	c.Addi(16, 16, 8) // behind the zero after the arguments, and on to the next
@@ -28,6 +28,11 @@ func (c *compiler) Skills(d reg) {
 	c.LdrNear(16, 16, -8)
 	c.Lsri(17, 16, sha2)
 	c.Andi(d, 17, ir.SkillSHA256)
+	for _, x := range [][2]int{{sha1, 2}, {sha512, 3}, {sha3, 4}} { // SkillSHA1, SkillSHA512 and SkillSHA3
+		c.Lsri(17, 16, x[0])
+		c.Andi(17, 17, 1)
+		c.AddShift(d, d, 17, x[1])
+	}
 	c.Lsri(17, 16, aes)
 	c.Lsri(16, 16, pmull)
 	c.And(16, 16, 17)
@@ -97,6 +102,128 @@ func (c *compiler) Compress() {
 	c.one(store2, 0, 0)
 	c.Pin() // the constants of the program are in some of these registers
 	c.Label("compressed")
+}
+
+// Compress1 is the same for SHA-1.
+func (c *compiler) Compress1() {
+	const (
+		turn    = 0x6E200800 // rev32
+		next    = 0x5E280800 // sha1h, for the fifth number
+		su0     = 0x5E003000
+		su1     = 0x5E281800
+		loadS   = 0xBC400000
+		storeS  = 0xBC000000
+		choose  = 0x5E000000
+		parity  = 0x5E001000
+		major   = 0x5E002000
+		keys    = 16
+		message = 4
+	)
+	c.Cmpi(5, 1)
+	c.Bcond(lt, "compressed 1")
+	c.Add(2, 2, 4)
+	for i, k := range native.Keys1 {
+		c.Load(16, uint64(k))
+		c.one(repeat4, reg(keys+i), 16)
+	}
+	c.one(quad, 0, 0)
+	c.near(loadS, 1, 0, 16)
+	c.Label("compress 1")
+	c.one(load4, message, 2)
+	for m := reg(message); m < message+4; m++ {
+		c.one(turn, m, m)
+	}
+	c.rrr(orrV, 2, 0, 0)
+	c.rrr(orrV, 3, 1, 1)
+	for i := range reg(20) {
+		m := func(n reg) reg { return message + (i+n)%4 }
+		c.rrr(addS, 20, m(0), keys+i/5)
+		if i < 16 {
+			c.rrr(su0, m(0), m(1), m(2))
+		}
+		c.one(next, 21, 0)
+		c.rrr([]uint32{choose, parity, major, parity}[i/5], 0, 1, 20)
+		c.rrr(orrV, 1, 21, 21)
+		if i < 16 {
+			c.one(su1, m(0), m(3))
+		}
+	}
+	c.rrr(addS, 0, 0, 2)
+	c.rrr(addS, 1, 1, 3)
+	c.Subi(5, 5, 1)
+	c.Cbnz(5, "compress 1")
+	c.one(0x3D800000, 0, 0)
+	c.near(storeS, 1, 0, 16)
+	c.Pin()
+	c.Label("compressed 1")
+}
+
+// Compress512 is the same for SHA-512, with two numbers in a register.
+func (c *compiler) Compress512() {
+	const (
+		words   = 0x4E200800 // rev64
+		h, h2   = 0xCE608000, 0xCE608400
+		su0     = 0xCEC08000
+		su1     = 0xCE608800
+		addD    = 0x4EE08400
+		load1   = 0x4CDF7000 // and the address moves on
+		swap    = extB | 8<<11
+		message = 16
+		keep    = 24
+	)
+	c.Cmpi(5, 1)
+	c.Bcond(lt, "compressed 512")
+	c.Add(2, 2, 4)
+	var b []byte
+	for _, k := range native.Keys512 {
+		b = binary.LittleEndian.AppendUint64(b, k)
+	}
+	c.Adr(6, c.Data(string(b)))
+	for i := range reg(4) {
+		c.near(loadQ, i, 0, 16*int(i))
+	}
+	c.Label("compress 512")
+	c.Mov(16, 6)
+	c.one(load4, message, 2)
+	c.one(load4, message+4, 2)
+	for m := reg(message); m < message+8; m++ {
+		c.one(words, m, m)
+	}
+	for i := range reg(4) {
+		c.rrr(orrV, keep+i, i, i)
+	}
+	ab, cd, ef, gh, free := reg(0), reg(1), reg(2), reg(3), reg(4)
+	for i := range reg(40) {
+		m := func(n reg) reg { return message + (i+n)%8 }
+		c.one(load1, 5, 16)
+		c.rrr(addD, 5, 5, m(0))
+		c.rrr(swap, 5, 5, 5)
+		c.rrr(swap, 6, ef, gh)
+		c.rrr(swap, 7, cd, ef)
+		c.rrr(addD, gh, gh, 5)
+		if i < 32 {
+			c.rrr(swap, 5, m(4), m(5))
+			c.one(su0, m(0), m(1))
+		}
+		c.rrr(h, gh, 6, 7)
+		if i < 32 {
+			c.rrr(su1, m(0), m(7), 5)
+		}
+		c.rrr(addD, free, cd, gh)
+		c.rrr(h2, gh, cd, ab)
+		ab, cd, ef, gh, free = gh, ab, free, ef, cd
+	}
+	// After 40 steps each number is in its register again.
+	for i := range reg(4) {
+		c.rrr(addD, i, i, keep+i)
+	}
+	c.Subi(5, 5, 1)
+	c.Cbnz(5, "compress 512")
+	for i := range reg(4) {
+		c.near(0x3C800000, i, 0, 16*int(i)) // stur
+	}
+	c.Pin()
+	c.Label("compressed 512")
 }
 
 // CrossBlocks takes the blocks to change at x0, the stretched key at x2 with

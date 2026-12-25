@@ -17,7 +17,7 @@ func (c *compiler) Skills(d reg) {
 	c.bytes(0x0F, 0xA2) // cpuid
 	c.op(wide, 0xC1, 5, in(rbx), sha)
 	c.with(wide, and, in(rbx), ir.SkillSHA256)
-	c.op(wide, 0x89, rbx, in(rsi))
+	c.op(wide, 0x8D, rsi, indexed(rbx, rbx, 2, 0)) // SkillSHA1, which comes with it
 	c.load(rax, 1)
 	c.bytes(0x0F, 0xA2)
 	c.op(wide, 0x89, rcx, in(rax))
@@ -100,6 +100,68 @@ func (c *compiler) Compress() {
 	c.vex(storeV, cdgh, nothing, at(rdi, 16))
 	c.Label("compressed")
 }
+
+// Compress1 is the same for SHA-1.
+func (c *compiler) Compress1() {
+	const (
+		rounds = 0x0F3ACC // four of them
+		next   = 0x0F38C8 // the fifth number, which is added to the message
+		msg1   = 0x0F38C9
+		msg2   = 0x0F38CA
+		order4 = v66 | t0F | 0x70 // pshufd
+		abcd   = 1
+		e      = 2
+	)
+	c.with(wide, cmp, in(r9), 1)
+	c.Bcond(native.Lt, "compressed 1")
+	c.bytes(0xC5, 0xF8, 0x77) // vzeroupper
+	c.op(wide, 0x8D, rdx, indexed(rdx, r8, 0, 0))
+	keys := c.Data("\x0f\x0e\x0d\x0c\x0b\x0a\x09\x08\x07\x06\x05\x04\x03\x02\x01\x00")
+	c.vex(loadV, 8, nothing, text(keys, 0))
+	c.vex(order4, abcd, nothing, at(rdi, 0), 0x1B)
+	c.vex(xorV, e, e, in(e))
+	c.vex(put4, e, e, at(rdi, 16), 3)
+	c.Label("compress 1")
+	for m := range hw(4) {
+		c.vex(loadV, 3+m, nothing, at(rdx, 16*int(m)))
+		c.vex(lookup, 3+m, 3+m, in(8))
+	}
+	c.vex(moveD, 9, nothing, in(abcd))
+	c.vex(moveD, 10, nothing, in(e))
+	for i := range hw(20) {
+		m := func(n hw) hw { return 3 + (i+n)%4 }
+		// Two registers have the fifth number by turns.
+		now, then := hw(e), hw(7)
+		if i%2 == 1 {
+			now, then = then, now
+		}
+		if i == 0 {
+			c.vex(add4, now, now, in(m(0)))
+		} else {
+			c.op(0, next, now, in(m(0)))
+		}
+		c.vex(moveD, then, nothing, in(abcd))
+		c.op(0, rounds, abcd, in(now), byte(i/5))
+		if i < 16 {
+			c.op(0, msg1, m(0), in(m(1)))
+			c.vex(xorV, m(0), m(0), in(m(2)))
+			c.op(0, msg2, m(0), in(m(3)))
+		}
+	}
+	c.op(0, next, e, in(10))
+	c.vex(add4, abcd, abcd, in(9))
+	c.with(wide, add, in(rdx), 64)
+	c.with(wide, sub, in(r9), 1)
+	c.Bcond(native.Ne, "compress 1")
+	c.vex(order4, abcd, nothing, in(abcd), 0x1B)
+	c.vex(storeV, abcd, nothing, at(rdi, 0))
+	c.vex(take8&^vW, e, nothing, at(rdi, 16), 3)
+	c.Label("compressed 1")
+}
+
+// Compress512 is never called: few of these processors have instructions for it,
+// and Skills does not look for them.
+func (c *compiler) Compress512() { c.bytes(0x0F, 0x0B) }
 
 // CrossBlocks takes the blocks to change at rdi, the stretched key at rdx with
 // its length in r10, the first number at r8, in the last bytes of its block,

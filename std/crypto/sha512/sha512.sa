@@ -205,8 +205,44 @@ fn oneBlock(mut w: view List[u64], keys: view List[u64], s: State, data: view By
         a = na
     return State((s.a + a) % wordRange, (s.b + b) % wordRange, (s.c + c) % wordRange, (s.d + d) % wordRange, (s.e + e) % wordRange, (s.f + f) % wordRange, (s.g + g) % wordRange, (s.h + h) % wordRange)
 
+fn stateOf(s: List[int]) -> State:
+    require len(s) == 8
+    return State(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+
 # Adds count blocks of data from at on to a state, which is the one after the
-# first before blocks of full.
+# first before blocks of full. The compiler puts the instructions of the
+# processor for that in its place, if there are any.
+fn compress(
+    mut s: view List[u64], data: view Bytes, at: int, count: int, proof init: State, proof full: Bytes, proof before: int
+):
+    require len(s) == 8 and 0 <= at and 0 <= count and at + 128 * count <= len(data)
+    require 0 <= before and 128 * (before + count) <= len(full)
+    require full[128 * before:128 * (before + count)] == data[at:at + 128 * count]
+    require stateOf(s) == blocks(init, full, before)
+    ensure len(s) == 8 and stateOf(s) == blocks(init, full, before + count)
+    keys = keysTable()
+    mut w: List[u64] = []
+    w.reserve(80)
+    for i in range(80):
+        invariant len(w) == i
+        w.push(0)
+    mut st = State(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+    for i in range(count):
+        invariant len(w) == 80 and st == blocks(init, full, before + i)
+        proof:
+            both = data[at:at + 128 * count]
+            assert full[128 * (before + i):128 * (before + i) + 128] == both[128 * i:128 * i + 128]
+            assert data[at + 128 * i:at + 128 * i + 128] == both[128 * i:128 * i + 128]
+        st = oneBlock(mut w, keys, st, data, at + 128 * i)
+    s[0] = st.a
+    s[1] = st.b
+    s[2] = st.c
+    s[3] = st.d
+    s[4] = st.e
+    s[5] = st.f
+    s[6] = st.g
+    s[7] = st.h
+
 fn addBlocks(
     s: State, data: view Bytes, at: int, count: int, proof init: State, proof full: Bytes, proof before: int
 ) -> State:
@@ -217,21 +253,9 @@ fn addBlocks(
     ensure result == blocks(init, full, before + count)
     if count == 0:
         return s
-    keys = keysTable()
-    mut w: List[u64] = []
-    w.reserve(80)
-    for i in range(80):
-        invariant len(w) == i
-        w.push(0)
-    mut st = s
-    for i in range(count):
-        invariant len(w) == 80 and st == blocks(init, full, before + i)
-        proof:
-            both = data[at:at + 128 * count]
-            assert full[128 * (before + i):128 * (before + i) + 128] == both[128 * i:128 * i + 128]
-            assert data[at + 128 * i:at + 128 * i + 128] == both[128 * i:128 * i + 128]
-        st = oneBlock(mut w, keys, st, data, at + 128 * i)
-    return st
+    mut words: List[u64] = [s.a, s.b, s.c, s.d, s.e, s.f, s.g, s.h]
+    compress(mut words, data, at, count, init, full, before)
+    return State(words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7])
 
 fn bytesOf(s: State) -> Bytes:
     ensure result == stateBytes(s)

@@ -12,6 +12,9 @@ import (
 const (
 	SkillSHA256 = 1 << iota
 	SkillAES    // with the products that GCM needs
+	SkillSHA1
+	SkillSHA512
+	SkillSHA3
 )
 
 // Skill is ahead of the names of the parts of the runtime that use these.
@@ -22,7 +25,11 @@ const Skill = inner + "skills."
 // proved, and the parts of the runtime do the same. Those with 0 need nothing
 // that the processors do not all have.
 var skilled = map[string]int64{
+	"std/crypto/sha1.compress":   SkillSHA1,
 	"std/crypto/sha256.compress": SkillSHA256,
+	"std/crypto/sha512.compress": SkillSHA512,
+	"std/crypto/sha3.turn24":     SkillSHA3,
+	"std/hash/crc32.fold":        SkillAES,
 	"std/crypto/aes.crossBlocks": SkillAES,
 	"std/crypto/aes.openBlock":   SkillAES,
 	"std/internal/ghash.addUp":   SkillAES,

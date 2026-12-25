@@ -14,6 +14,10 @@ import (
 var parts = map[string]func(c *Compiler){}
 
 func init() {
+	parts[ir.Skill+"std/crypto/sha1.compress"] = func(c *Compiler) { c.Compress1() }
+	parts[ir.Skill+"std/crypto/sha3.turn24"] = func(c *Compiler) { c.Turn24() }
+	parts[ir.Skill+"std/hash/crc32.fold"] = func(c *Compiler) { c.FoldSum() }
+	parts[ir.Skill+"std/crypto/sha512.compress"] = func(c *Compiler) { c.Compress512() }
 	parts[ir.Skill+"std/crypto/sha256.compress"] = func(c *Compiler) { c.Compress() }
 	parts[ir.Skill+"std/crypto/aes.crossBlocks"] = func(c *Compiler) { c.CrossBlocks() }
 	parts[ir.Skill+"std/crypto/aes.openBlock"] = func(c *Compiler) { c.OpenBlock() }
