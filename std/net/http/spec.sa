@@ -1008,6 +1008,33 @@ fn isAnswer(t: Trip, rest: List[outside.Act], coded: bool, most: int, gave: Resu
         case _:
             return false
 
+# Whether the body of the last reply came whole. What came over HTTP/2 is not looked at.
+private fn isWhole(t: Tour) -> bool:
+    if len(t.trips) == 0:
+        return true
+    last = t.trips[len(t.trips) - 1]
+    if last.reply is Err or isHeardOverH2(last.acts):
+        return false
+    match readStart(last.e.method, answerIn(last.acts)):
+        case Begun(status, headers, next, body, keep):
+            return isComplete(body, answerIn(last.acts)[next:] + answerIn(t.rest), isEnded(t.rest))
+        case _:
+            return false
+
+# Whether given is all of the body of the last reply, if there is one. What came over HTTP/2
+# is not looked at.
+private fn isAllOf(t: Tour, given: Bytes) -> bool:
+    if len(t.trips) == 0:
+        return given == ""
+    last = t.trips[len(t.trips) - 1]
+    if last.reply is Err or isHeardOverH2(last.acts):
+        return true
+    match readStart(last.e.method, answerIn(last.acts)):
+        case Begun(status, headers, next, body, keep):
+            return isWhole(t) and given == bodies.given(body, answerIn(last.acts)[next:] + answerIn(t.rest))
+        case _:
+            return false
+
 # Asks servers. It keeps their cookies, and keeps connections open, so that the
 # next errand to the same host takes less time. It goes where next says, up to hops
 # times. No part of a call may take longer than so many milliseconds, and no body
@@ -1018,16 +1045,17 @@ fn isAnswer(t: Trip, rest: List[outside.Act], coded: bool, most: int, gave: Resu
 # callFields(callFor(e, …), "https") and the body.
 #
 # open has the sites to which a connection waits, and none while an answer is read. tour is
-# what was done for the last errand.
-type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, terms: net.Terms, proof open: List[Site], proof tour: Tour) implements io.Reader:
+# what was done for the last errand, and given what read has given since open, or the body
+# that send has read, as it was sent.
+type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, terms: net.Terms, proof open: List[Site], proof tour: Tour, proof given: Bytes) implements io.Reader:
     invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
 
-    # Which bytes of the body these are, and that all of it has come, is not promised.
     fn gave(self, was: Client, did: List[outside.Act], got: Bytes) -> bool:
-        return outside.dials(did) == 0 and asks(did) == []
+        return self.tour == was.tour.with(rest = was.tour.rest + did) and self.given == was.given + got
+            and outside.dials(did) == 0 and asks(did) == []
 
     fn isOver(self, did: List[outside.Act]) -> bool:
-        return true
+        return isAllOf(self.tour, self.given)
 
     # The answer to an errand with its whole body, which may come compressed on the
     # way.
@@ -1035,7 +1063,7 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, ter
         require isReady(e)
         ensure result is Ok or errors.possible(result.why)
         ensure acts == actsOf(self.tour)
-        ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour)
+        ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour, given = self.given)
         ensure isTour(self.tour, askedFor(e), old(self).jar, old(self).open, self.proxy, self.hops)
         ensure isJarAfter(self.jar, self.tour.trips)
         ensure isAnswer(self.tour.trips[len(self.tour.trips) - 1], self.tour.rest, isCoded(e), self.most, result)
@@ -1049,15 +1077,17 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, ter
         require isReady(e)
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or result.value.body == ""
-        ensure acts == actsOf(self.tour) and self.tour.rest == []
-        ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour)
+        ensure acts == actsOf(self.tour) and self.tour.rest == [] and self.given == ""
+        ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour, given = self.given)
         ensure isTour(self.tour, e, old(self).jar, old(self).open, self.proxy, self.hops)
         ensure isJarAfter(self.jar, self.tour.trips)
         ensure result == self.tour.trips[len(self.tour.trips) - 1].reply
 
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         ensure outside.dials(acts) == 0 and asks(acts) == []
-        ensure self == old(self).with(open = self.open)
+        ensure self == old(self).with(open = self.open, tour = self.tour, given = self.given)
+        # It fails only if the body does not come whole.
+        ensure result is Ok or not isWhole(self.tour)
 
     # Forgets the cookies, so that the next errand can be somebody else's.
     fn forget(mut self):
@@ -1072,12 +1102,12 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, ter
 
 # With 10 hops, 30 seconds, 64 MiB and the proxy of the environment.
 fn client() -> Client:
-    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30000, 67108864, Environment, net.terms(["h2", "http/1.1"]), [], Tour([], [], []))
+    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30000, 67108864, Environment, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
 
 fn clientWith(hops: int, ms: int, most: int, proxy: Proxy, jar: cookiejar.Jar) -> Client:
     require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
     require not proxy is Through or url.isSound(proxy.to) and proxy.to.scheme in ["http", "https", "socks5"]
-    ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []))
+    ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
 
 # What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: Bytes) -> Result[Reply, errors.Problem]:

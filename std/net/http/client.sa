@@ -44,6 +44,7 @@ struct Client:
     proof kind: bodies.Stage
     proof came: Bytes
     proof tour: Tour
+    proof given: Bytes
     proof asked: int
     proof kept: int
 
@@ -55,7 +56,8 @@ struct Client:
         self.proxy,
         self.terms,
         sitesOf(self.spare) if self.link is None else [],
-        self.tour
+        self.tour,
+        self.given
     )
     invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
     invariant 0 <= self.at <= len(self.got)
@@ -63,6 +65,7 @@ struct Client:
     invariant self.flow > 0 or isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
     invariant self.flow > 0 or isHeld(self.keep, self.link, self.kind, self.came)
     invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
+    invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
 
     impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         coded = isCoded(e)
@@ -90,7 +93,8 @@ struct Client:
             invariant acts == start + rest and outside.dials(rest) == 0 and asks(rest) == []
             invariant not self.proxy is Direct or areAt(siteOf(t.e.to), rest)
             invariant isJarAfter(self.jar, tour.trips)
-            invariant self.tour == tour.with(rest = rest)
+            invariant self.tour == tour.with(rest = rest) and self.given == body
+            invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             invariant self.flow > 0 or isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
             invariant self.flow > 0 or isHeld(self.keep, self.link, self.kind, self.came)
             invariant Site(self.scheme, self.host, self.port) == siteOf(t.e.to)
@@ -117,6 +121,7 @@ struct Client:
                 if self.flow <= 0:
                     endsNow(rest, extra)
                 rest = rest + extra
+                assert self.tour == tour.with(rest = rest)
                 self.tour = tour.with(rest = rest)
                 assert acts == start + rest and acts == actsOf(self.tour)
                 assert self.flow > 0 or self.came == head + answerIn(rest)
@@ -137,7 +142,10 @@ struct Client:
                 break
         proof:
             did = acts
+            told = self.tour
+            tellsAll(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             if not isHeardOverH2(t.acts):
+                assert isAllOf(self.tour, body)
                 assert bodies.given(kind, self.came) == body and isComplete(kind, self.came, isEnded(rest))
                 answersWell(t, rest, coded, most, kind, head, self.keep, body)
                 isKeptThen(t, kind, head, self.keep, answerIn(rest))
@@ -152,6 +160,15 @@ struct Client:
             rest = rest + extra
             self.tour = tour.with(rest = rest)
             assert acts == start + rest and acts == actsOf(self.tour)
+            self.given = body
+            assert lastOf(self.tour.trips) == t
+            if isHeardOverH2(t.acts):
+                framesSay(self.tour, body)
+            else:
+                assert extra == [] and self.tour == told
+                assert isAllOf(self.tour, body)
+            stopsReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, body)
+            assert isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             readsStill(tour, asked, old(self).jar, sitesOf(old(self).spare) if old(self).link is None else [], self.proxy, self.hops, rest)
             unpacksOr(Reply(reply.status, reply.headers, body), most)
         kept = reply.headers.replace([])
@@ -186,21 +203,43 @@ struct Client:
         return self.follow(e)
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
-        return self.more(mut into, most)
+        if self.flow <= 0 and (self.over or isAtOver(self.body)):
+            proof:
+                staysAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+                endsAll(self.tour, self.kind, self.came, self.body.stage, self.got, self.at, self.over, self.flow, self.given)
+                self.gaveNone()
+                assert into[len(into):] == ""
+                assert isAllOf(self.tour, self.given)
+            return Ok(0)
+        got = self.more(mut into, most)
+        proof:
+            tellsAll(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
+            if self.flow <= 0:
+                staysAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+                endsAs(old(self).tour.rest, acts)
+                assert acts != [] or self.tour.rest == old(self).tour.rest
+            if got is Ok and got.value == 0:
+                assert isAllOf(self.tour, self.given)
+            if got is Err:
+                assert not isWhole(self.tour)
+        return got
 
     proof gaveNone(self):
-        pass
+        assert self.tour.rest + [] == self.tour.rest
+        assert self.given + "" == self.given
 
     proof gaveMore(self, was: Client, now: Client, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
         outside.joined(a, b)
         asksOn(a, b)
+        assert was.tour.rest + a + b == was.tour.rest + (a + b)
+        assert was.given + x + y == was.given + (x + y)
 
     proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
         pass
 
     fn start(take jar: cookiejar.Jar, hops: int, ms: int, most: int, take proxy: Proxy) -> Client:
         require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
-        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []))
+        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
         return Client(
             jar,
             hops,
@@ -226,6 +265,7 @@ struct Client:
             bodies.Over,
             "",
             Tour([], [], []),
+            "",
             0,
             0
         )
@@ -239,7 +279,7 @@ struct Client:
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
         ensure self.over == false or result is Err
-        ensure acts == actsOf(self.tour) and self.tour.rest == []
+        ensure acts == actsOf(self.tour) and self.tour.rest == [] and self.given == ""
         ensure isTour(self.tour, e, old(self).jar, sitesOf(old(self).spare) if old(self).link is None else [], self.proxy, self.hops)
         ensure isJarAfter(self.jar, self.tour.trips)
         ensure result == lastOf(self.tour.trips).reply
@@ -264,8 +304,9 @@ struct Client:
             invariant 0 <= self.at <= len(self.got)
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
-            invariant self.link is None and self.flow == 0 and not self.keep
+            invariant self.link is None and self.flow == 0 and not self.keep and self.given == ""
             invariant isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
+            invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             invariant acts == before + doneIn(trips)
             invariant isWay(self.proxy, trips, e, old(self).jar, opened, cur, self.jar, sitesOf(self.spare))
             decreases left
@@ -280,7 +321,11 @@ struct Client:
                 isMoved(before, doneIn(trips), t.acts)
                 goesFurther(self.proxy, trips, e, old(self).jar, opened, t)
                 assert acts == before + (doneIn(trips) + t.acts)
+                if told is Ok and not isHeardOverH2(t.acts):
+                    beginsReading(Tour(before, trips + [t], []), t, self.kind, self.came, self.got, self.at, self.keep)
                 self.tour = Tour(before, trips + [t], [])
+                assert lastOf(self.tour.trips) == t
+                assert isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
                 assert acts == actsOf(self.tour)
                 assert self.hops == old(self).hops and len(trips) <= self.hops
                 assert old(self).link is Some or before == [] and opened == sitesOf(old(self).spare)
@@ -342,7 +387,8 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure self.jar == old(self).jar and self.kind == old(self).kind and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure self.tour == old(self).tour.with(rest = old(self).tour.rest + acts) and self.given == old(self).given + into[len(old(into)):]
         ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
         ensure outside.dials(acts) == 0 and asks(acts) == []
         ensure not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
@@ -352,9 +398,16 @@ struct Client:
         ensure self.flow > 0 or isTaken(self.kind, eaten(self.came, self.got, self.at), eaten(old(self).came, old(self).got, old(self).at), into[len(old(into)):])
         ensure self.flow > 0 or result is Err or result.value == 0 or not isEnded(acts) and self.over == old(self).over
         ensure self.flow > 0 or result is Err or result.value > 0 or old(self).over or isComplete(self.kind, self.came, isEnded(acts))
-        ensure self.flow > 0 or result is Ok or old(self).over or not isComplete(self.kind, self.came, isEnded(acts))
+        ensure self.flow > 0 or result is Ok or old(self).over or not isComplete(self.kind, self.came, isEnded(acts)) and not self.over
         if self.flow > 0:
-            return self.flowMore(mut into, most)
+            gave = self.flowMore(mut into, most)
+            proof:
+                assert self.tour.trips == [] or lastOf(self.tour.trips).reply is Err or isHeardOverH2(lastOf(self.tour.trips).acts)
+                self.tour = self.tour.with(rest = self.tour.rest + acts)
+                self.given = self.given + into[len(old(into)):]
+            return gave
+        proof:
+            assert self.tour.rest + [] == self.tour.rest
         was = len(into)
         while true:
             invariant into == old(into)
@@ -364,7 +417,9 @@ struct Client:
             invariant 0 <= self.at <= len(self.got)
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
-            invariant self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.flow == old(self).flow and self.flow <= 0 and self.keep == old(self).keep and self.over == old(self).over
+            invariant self.tour == old(self).tour.with(rest = old(self).tour.rest + acts) and self.given == old(self).given
+            invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
+            invariant self.jar == old(self).jar and self.kind == old(self).kind and self.flow == old(self).flow and self.flow <= 0 and self.keep == old(self).keep and self.over == old(self).over
             invariant Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
             invariant outside.dials(acts) == 0 and asks(acts) == [] and not isEnded(acts) and not outside.hasSent(acts)
             invariant not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
@@ -387,12 +442,20 @@ struct Client:
                     givenShort(self.body.stage, s)
                     goesAlong(self.kind, self.came, stage, self.got, self.at, n)
                 used = self.body.feed(s, mut into)
+                proof:
+                    more = into[len(old(into)):]
+                    assert more == bodies.given(stage, s)
+                    takesOn(self.tour, self.kind, self.came, self.got, self.at, self.at + used, self.flow, self.given, more)
                 self.at += used
                 added = len(into) - was
                 if added > 0:
                     assert into[:len(old(into))] == old(into)
+                    proof:
+                        self.given = self.given + into[len(old(into)):]
                     return Ok(added)
                 assert into == old(into)
+                assert into[len(old(into)):] == ""
+                assert self.given + "" == self.given
             else:
                 self.got.clear()
                 self.at = 0
@@ -411,9 +474,16 @@ struct Client:
                     answersJoin(before, more)
                     assert acts == before + more
                     endsAs(before, more)
+                    hearsOn(self.tour, self.kind, self.came, self.got, self.flow, self.given, more)
+                    assert old(self).tour.rest + before + more == old(self).tour.rest + (before + more)
+                    self.tour = self.tour.with(rest = self.tour.rest + more)
                     if came is Ok and came.value > 0:
                         self.came = self.came + self.got
                         assert eaten(self.came, self.got, 0) == eaten(self.came[:len(self.came) - len(self.got)], "", 0)
+                    else:
+                        assert self.got == "" and self.came + "" == self.came
+                    ends = bodies.after(self.kind, self.came) is Endless and isEnded(more)
+                    assert isReading(self.tour, self.kind, self.came, self.got, 0, ends, self.flow, self.given)
                 match came:
                     case Ok(n):
                         if n == 0:
@@ -436,7 +506,7 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
         ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
         ensure outside.dials(acts) == 0 and asks(acts) == []
         ensure not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
@@ -461,7 +531,7 @@ struct Client:
             invariant self.at == at0 and len(self.got) == gotLen0
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
-            invariant self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
+            invariant self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
             invariant Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
             invariant outside.dials(acts) == 0 and asks(acts) == []
             invariant not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
@@ -521,7 +591,7 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
+        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
         ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
         ensure outside.dials(acts) == 0 and asks(acts) == []
         ensure not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
@@ -541,7 +611,7 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.asked == old(self).asked and self.kept == old(self).kept
+        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.asked == old(self).asked and self.kept == old(self).kept
         ensure outside.dials(acts) == 0 and asks(acts) == []
         ensure not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         ensure old(self).link is Some or acts == [] and self.spare == old(self).spare
@@ -558,6 +628,8 @@ struct Client:
             held = self.link.replace(None)
             match take held:
                 case Some(link):
+                    proof:
+                        staysHome(self.proxy, self.spare, Spare(self.scheme, self.host, self.port, link))
                     self.spare.push(
                         Spare(self.scheme.clone(), self.host.clone(), self.port, link)
                     )
@@ -571,7 +643,8 @@ struct Client:
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure self.jar == old(self).jar and self.tour == old(self).tour and self.link is None and self.flow == 0 and not self.keep
+        ensure self.jar == old(self).jar and self.link is None and self.flow == 0 and not self.keep
+        ensure self.kind is Over and self.tour == Tour([], [], []) and self.given == ""
         ensure outside.dials(acts) == 0 and asks(acts) == []
         ensure not self.proxy is Direct or areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         ensure old(self).flow > 0 or acts == []
@@ -608,6 +681,8 @@ struct Client:
         proof:
             self.kind = bodies.Over
             self.came = ""
+            self.tour = Tour([], [], [])
+            self.given = ""
         self.body = bodies.body(bodies.Over)
         self.over = false
         self.got.clear()
@@ -620,14 +695,14 @@ struct Client:
         self.flowAt = 0
 
     fn callOnce(mut self, e: Errand) -> Result[Reply, errors.Problem]:
-        require isReady(e) and self.link is None and self.flow == 0
+        require isReady(e) and self.link is None and self.flow == 0 and self.given == ""
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
-        ensure self.tour == old(self).tour and 0 <= self.kept < time.endOfTime
+        ensure self.given == "" and 0 <= self.kept < time.endOfTime
         ensure self.jar == (withCookies(old(self).jar, e.to, result.value.headers, self.kept) if result is Ok else old(self).jar)
         ensure self.flow == 0 or isHeardOverH2(acts) and self.flow > 0
         ensure isFair(self.proxy, Trip(e, old(self).jar, self.asked, self.kept, sitesOf(old(self).spare), acts, result))
@@ -771,7 +846,7 @@ struct Client:
         ensure not old(self).proxy is Direct or not result is Answered or isHeardOverH2(acts) or asks(acts) != []
         ensure not old(self).proxy is Direct or not result is Retry or changesNothing(e.method) or asks(acts) == []
         ensure not result is Answered or isHeardOverH2(acts) or isHeadOf(e.method, answerIn(acts), result.reply)
-        ensure self.tour == old(self).tour and self.asked == old(self).asked and 0 <= self.kept < time.endOfTime
+        ensure self.given == "" and self.asked == old(self).asked and 0 <= self.kept < time.endOfTime
         ensure self.jar == (withCookies(old(self).jar, e.to, result.reply.headers, self.kept) if result is Answered else old(self).jar)
         ensure self.flow == 0 or self.flow > 0 and isHeardOverH2(acts)
         ensure not result is Answered or not self.over and self.link is Some and Site(self.scheme, self.host, self.port) == Site(e.to.scheme, e.to.host, port)
@@ -795,6 +870,8 @@ struct Client:
             self.kept = 0
             self.kind = bodies.Over
             self.came = ""
+            self.tour = Tour([], [], [])
+            self.given = ""
         proxy = self.chosen(e.to)
         if reuse:
             self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port, self.ms)
@@ -886,6 +963,8 @@ struct Client:
                                         since = keepCookies(mut self.jar, e.to, hs2)
                                         proof:
                                             self.kept = since
+                                            assert isAtHome(self.proxy, self.spare, self.link, site)
+                                            self.tour = Tour([], [Trip(e, old(self).jar, 0, 0, [], acts, Ok(Reply(status2, hs2, "")))], [])
                                         return Answered(Reply(status2, hs2, ""))
                             case H2Retry:
                                 self.link = None
@@ -932,7 +1011,7 @@ struct Client:
             invariant self.at == 0 and isPlain(self.link) and self.flow == 0
             invariant not self.keep and self.kind == bodies.Over and self.body.stage == bodies.Over and self.came == self.got
             invariant isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
-            invariant self.tour == old(self).tour and self.asked == old(self).asked and 0 <= self.kept < time.endOfTime and self.jar == old(self).jar
+            invariant self.tour == Tour([], [], []) and self.given == "" and self.asked == old(self).asked and 0 <= self.kept < time.endOfTime and self.jar == old(self).jar
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
             invariant outside.hasSent(acts) and self.got == answerIn(acts) and (len(self.got) == 0 or outside.hasHeard(acts))
@@ -964,6 +1043,9 @@ struct Client:
                         assert eaten(self.came, self.got, self.at) == ""
                         assert self.got[self.at:] == self.came and bodies.after(body, "") == body and bodies.used(body, "") == 0
                         assert isAlong(self.kind, self.came, body, self.got, self.at)
+                        t = Trip(e, old(self).jar, 0, 0, [], acts, Ok(Reply(status, headers, "")))
+                        beginsReading(Tour([], [t], []), t, self.kind, self.came, self.got, self.at, self.keep)
+                        self.tour = Tour([], [t], [])
                     return Answered(Reply(status, headers, ""))
                 case Unfinished:
                     pass
@@ -1471,6 +1553,107 @@ fn isAlong(kind: bodies.Stage, came: Bytes, stage: bodies.Stage, got: Bytes, at:
         and got[at:] == came[len(came) - (len(got) - at):]
         and stage == bodies.after(kind, eaten(came, got, at))
         and bodies.used(kind, eaten(came, got, at)) == len(eaten(came, got, at))
+
+# Whether given is what was given of the reply that the tour tells of, whose body began as kind,
+# or was read by send. After a failure, and over HTTP/2, that is not known.
+fn isReading(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, over: bool, flow: int, given: Bytes) -> bool:
+    if len(t.trips) == 0:
+        return flow <= 0 and kind is Over and given == ""
+    last = t.trips[len(t.trips) - 1]
+    if last.reply is Err or isHeardOverH2(last.acts):
+        return true
+    return flow <= 0 and (kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, over, given))
+
+fn isHalf(t: Tour, last: Trip, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, over: bool, given: Bytes) -> bool:
+    start = readStart(last.e.method, answerIn(last.acts))
+    return start is Begun and start.body == kind and came == answerIn(last.acts)[start.next:] + answerIn(t.rest)
+        and bodies.given(kind, eaten(came, got, at)) == given
+        and (not over or bodies.after(kind, came) is Endless and at >= len(got) and isEnded(t.rest))
+        and (over or not isEnded(t.rest) or not bodies.after(kind, came) is Endless)
+
+proof beginsReading(t: Tour, last: Trip, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, keep: bool):
+    require len(t.trips) > 0 and t.trips[len(t.trips) - 1] == last and t.rest == []
+    require isBegun(last.e.method, answerIn(last.acts), kind, came, keep) and eaten(came, got, at) == ""
+    ensure isReading(t, kind, came, got, at, false, 0, "")
+    assert came + "" == came
+    assert isHalf(t, last, kind, came, got, at, false, "")
+
+# More came after all that had come was used.
+proof hearsOn(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, flow: int, given: Bytes, more: List[outside.Act]):
+    require isReading(t, kind, came, "", 0, false, flow, given) and not bodies.after(kind, came) is Over
+    require not outside.hasSent(more) and got == answerIn(more) and (not isEnded(more) or got == "")
+    ensure isReading(t.with(rest = t.rest + more), kind, came + got, got, 0, bodies.after(kind, came + got) is Endless and isEnded(more), flow, given)
+    answersJoin(t.rest, more)
+    endsAs(t.rest, more)
+    assert eaten(came, "", 0) == came and eaten(came + got, got, 0) == came
+    if kind is Over:
+        staysDone(kind, came)
+    now = t.with(rest = t.rest + more)
+    over = bodies.after(kind, came + got) is Endless and isEnded(more)
+    if len(t.trips) > 0:
+        last = t.trips[len(t.trips) - 1]
+        assert now.trips[len(now.trips) - 1] == last
+        if not last.reply is Err and not isHeardOverH2(last.acts):
+            start = readStart(last.e.method, answerIn(last.acts))
+            assert isHalf(t, last, kind, came, "", 0, false, given)
+            head = answerIn(last.acts)[start.next:]
+            assert came + got == head + answerIn(now.rest):
+                assert head + answerIn(t.rest) + got == head + (answerIn(t.rest) + got)
+            assert came + "" == came
+            assert more != [] or now.rest == t.rest
+            assert more != [] or got == ""
+            assert isHalf(now, last, kind, came + got, got, 0, over, given)
+
+# What the state of the reader says of the whole reply.
+proof tellsAll(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, over: bool, flow: int, given: Bytes):
+    require isReading(t, kind, came, got, at, over, flow, given)
+    ensure flow > 0 or not isWhole(t) or isComplete(kind, came, isEnded(t.rest))
+    ensure flow > 0 or over or not isWhole(t) or bodies.after(kind, came) is Over
+    ensure flow <= 0 or isAllOf(t, given) and not isWhole(t)
+    ensure flow > 0 or not isComplete(kind, came, isEnded(t.rest)) or bodies.given(kind, came) != bodies.given(kind, eaten(came, got, at))
+        or isAllOf(t, given)
+    if kind is Over:
+        staysDone(kind, came)
+    if len(t.trips) > 0:
+        last = t.trips[len(t.trips) - 1]
+        if not last.reply is Err and not isHeardOverH2(last.acts):
+            assert kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, over, given)
+
+proof framesSay(t: Tour, given: Bytes):
+    require len(t.trips) > 0 and isHeardOverH2(lastOf(t.trips).acts)
+    ensure isAllOf(t, given)
+
+proof stopsReading(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, over: bool, flow: int, given: Bytes):
+    require kind is Over and flow <= 0 and isAllOf(t, given)
+    ensure isReading(t, kind, came, got, at, over, flow, given)
+
+proof endsAll(t: Tour, kind: bodies.Stage, came: Bytes, stage: bodies.Stage, got: Bytes, at: int, over: bool, flow: int, given: Bytes):
+    require isReading(t, kind, came, got, at, over, flow, given) and flow <= 0
+    require isAlong(kind, came, stage, got, at) and (over or stage is Over)
+    ensure isAllOf(t, given)
+    staysAlong(kind, came, stage, got, at)
+    if kind is Over:
+        staysDone(kind, came)
+    if len(t.trips) > 0:
+        last = t.trips[len(t.trips) - 1]
+        if not last.reply is Err and not isHeardOverH2(last.acts):
+            assert kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, over, given)
+            assert bodies.given(kind, came) == bodies.given(kind, eaten(came, got, at))
+
+# More of what came was used, up to the place to.
+proof takesOn(t: Tour, kind: bodies.Stage, came: Bytes, got: Bytes, at: int, to: int, flow: int, given: Bytes, more: Bytes):
+    require isReading(t, kind, came, got, at, false, flow, given)
+    require isTaken(kind, eaten(came, got, to), eaten(came, got, at), more)
+    ensure isReading(t, kind, came, got, to, false, flow, given + more)
+    if kind is Over:
+        staysDone(kind, eaten(came, got, to))
+        staysDone(kind, eaten(came, got, at))
+        assert more == "" and given + more == given
+    if len(t.trips) > 0:
+        last = t.trips[len(t.trips) - 1]
+        if not last.reply is Err and not isHeardOverH2(last.acts):
+            assert kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, false, given)
+            assert kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, to, false, given + more)
 
 # Whether so much more of the body was used after what was used before, which gave data.
 fn isTaken(kind: bodies.Stage, now: Bytes, before: Bytes, data: Bytes) -> bool:
