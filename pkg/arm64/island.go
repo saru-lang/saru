@@ -10,8 +10,8 @@ import (
 var Reach = 1 << 18
 
 // The jumps and addresses that look for a label too far away find an island on
-// the way: a piece between two functions that takes them there. A short text
-// has a copy on it, which costs nothing when the program runs.
+// the way: a piece between two functions, or within one, that takes them there.
+// A short text has a copy on it, which costs nothing when the program runs.
 
 // smallText is how long a text can be of which every island gets a copy.
 const smallText = 1024
@@ -19,26 +19,56 @@ const smallText = 1024
 // near says whether a place can be reached from another one.
 func near(from, to int) bool { return to-from >= -Reach && to-from < Reach }
 
+// firstFixup passes the fixups that need no island and gives the first that
+// does, and whether its label is already known.
+func (c *compiler) firstFixup() (at int, known bool) {
+	for ; c.settled < len(c.fixups); c.settled++ {
+		f := c.fixups[c.settled]
+		if f.form == 'b' {
+			continue
+		}
+		to, ok := c.labels[f.label]
+		if !ok {
+			return f.at, false
+		}
+		if !near(f.at, to) {
+			return f.at, true
+		}
+	}
+	return -1, false
+}
+
 // Settle comes between two functions, and once more behind the last one before
 // size bytes of other things follow.
 func (c *compiler) Settle(size int) {
-	first := -1
-	for ; c.settled < len(c.fixups); c.settled++ {
-		f := c.fixups[c.settled]
-		if to, ok := c.labels[f.label]; f.form != 'b' && (!ok || !near(f.at, to)) {
-			first = f.at
-			break
-		}
-	}
-	if first < 0 || c.Here()-first+size/4 < Reach/2 {
+	first, known := c.firstFixup()
+	if first < 0 || !known && c.Here()-first+size/4 < Reach/2 {
 		return
 	}
 	c.island(false)
 }
 
+// settleInside comes before an instruction within a function. It puts an island
+// in the way, with a jump over it, once a jump or an address is half a reach
+// behind, or sooner if its label is already too far.
+func (c *compiler) settleInside() {
+	first, known := c.firstFixup()
+	if first < 0 || !known && c.Here()-first < Reach/2 {
+		return
+	}
+	over := c.Unique("island")
+	c.quiet++
+	c.B(over)
+	c.island(false)
+	c.Label(over)
+	c.quiet--
+}
+
 // island helps all jumps that are not settled. last says that no label will
 // follow, so that only those stay that find theirs nowhere.
 func (c *compiler) island(last bool) {
+	c.quiet++
+	defer func() { c.quiet-- }()
 	c.islands++
 	made := map[string]string{}
 	var kept, taken []fixup
