@@ -937,10 +937,14 @@ func (n *induction) fill() bool {
 		return false
 	}
 	t := n.rounds(count)
-	// Make room for all rounds at once, and for writing a little too much.
+	// Make room for all rounds at once, and for a map writing a little too
+	// much. A fill writes no more than its rounds.
 	first := n.start(length)
 	n.cur = n.before
-	all := n.op(Add, n.op(Add, first, t), n.num(int64(n.limits.Reach)/min(stride, 8)))
+	all := n.op(Add, first, t)
+	if !same {
+		all = n.op(Add, all, n.num(int64(n.limits.Reach)/min(stride, 8)))
+	}
 	x, more, y := n.before, n.block(), n.block()
 	more.sealed, y.sealed, more.Cold = true, true, true
 	x.Succs = nil

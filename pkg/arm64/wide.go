@@ -2,6 +2,7 @@ package arm64
 
 import (
 	"cmp"
+	"fmt"
 	"math/bits"
 	"slices"
 	"strings"
@@ -288,13 +289,7 @@ func (c *compiler) wide(v *ir.Value) {
 	case ir.Map:
 		c.mapping(v)
 	case ir.Fill:
-		again := c.Unique("fill")
-		c.one(0x4E000C00|uint32(v.Imm)<<16, 0, 2) // dup v0, w2
-		c.Lsli(0, 0, bits.TrailingZeros(uint(v.Imm)))
-		c.Label(again)
-		c.emit(0x3C810400 | 1<<5) // str q0, [x1], #16
-		c.emit(0xF1004000)        // subs x0, x0, #16
-		c.Bcond(gt, again)
+		c.fill(v)
 	case ir.Fold:
 		c.fold(v)
 	case ir.Decimal:
@@ -302,6 +297,41 @@ func (c *compiler) wide(v *ir.Value) {
 	case ir.Mask:
 		c.mask(v)
 	}
+}
+
+// fill writes x0 elements of x2 at x1 and not a byte more: the last piece
+// overlaps the one before it, which holds the same.
+func (c *compiler) fill(v *ir.Value) {
+	again, few, done := c.Unique("fill"), c.Unique("few"), c.Unique("filled")
+	c.one(0x4E000C00|uint32(v.Imm)<<16, 0, 2) // dup v0, w2
+	c.Lsli(0, 0, bits.TrailingZeros(uint(v.Imm)))
+	c.Add(4, 1, 0) // the end
+	c.Cmpi(0, 16)
+	c.Bcond(lo, few)
+	c.Label(again)
+	c.emit(0x3C810400 | 1<<5) // str q0, [x1], #16
+	c.Subi(0, 0, 16)
+	c.Cmpi(0, 16)
+	c.Bcond(hs, again)
+	c.near(storeQ, 0, 4, -16)
+	c.B(done)
+	c.Label(few)
+	c.fmovX(3, 0)
+	for _, s := range []struct {
+		size int
+		op   uint32
+	}{{8, storeX}, {4, storeW}, {2, storeH}} {
+		next := fmt.Sprintf("%s %d", few, s.size/2)
+		c.Cmpi(0, s.size)
+		c.Bcond(lo, next)
+		c.near(s.op, 3, 1, 0)
+		c.near(s.op, 3, 4, -s.size)
+		c.B(done)
+		c.Label(next)
+	}
+	c.Cbz(0, done)
+	c.near(storeB, 3, 1, 0)
+	c.Label(done)
 }
 
 func (c *compiler) scan(v *ir.Value) {

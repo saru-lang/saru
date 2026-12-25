@@ -1,6 +1,7 @@
 package x86
 
 import (
+	"fmt"
 	"math/bits"
 	"strings"
 
@@ -407,18 +408,50 @@ func (c *compiler) decimal() {
 	c.op(wide, add, rdi, in(r11))
 }
 
+// fill writes rdi elements of rdx at rsi and not a byte more: the last block
+// overlaps the one before it, which holds the same.
 func (c *compiler) fill(v *ir.Value) {
-	again := c.Unique("fill")
+	again, few, done := c.Unique("fill"), c.Unique("few"), c.Unique("filled")
 	c.vex(loadX, 0, nothing, in(rdx))
 	c.vex(map[int64]vop{1: every1, 2: every2, 4: every4, 8: every8}[v.Imm]|v256, 0, nothing, in(0))
 	if v.Imm > 1 {
 		c.op(wide, 0xC1, 4, in(rdi), byte(bits.TrailingZeros(uint(v.Imm))))
 	}
+	c.with(wide, cmp, in(rdi), block)
+	c.Bcond(native.Lo, few)
+	c.op(wide, 0x8D, r10, indexed(rsi, rdi, 0, -block))
 	c.Label(again)
 	c.vex(storeV|v256, 0, nothing, at(rsi, 0))
 	c.with(wide, add, in(rsi), block)
 	c.with(wide, sub, in(rdi), block)
-	c.Bcond(native.Gt, again)
+	c.with(wide, cmp, in(rdi), block)
+	c.Bcond(native.Hs, again)
+	c.vex(storeV|v256, 0, nothing, at(r10, 0))
+	c.B(done)
+	c.Label(few)
+	c.with(wide, cmp, in(rdi), 16)
+	c.Bcond(native.Lo, few+" 8")
+	c.vex(storeV, 0, nothing, at(rsi, 0))
+	c.vex(storeV, 0, nothing, indexed(rsi, rdi, 0, -16))
+	c.B(done)
+	c.Label(few + " 8")
+	c.vex(storeX, 0, nothing, in(r11))
+	for _, s := range []struct {
+		size int
+		w    flags
+	}{{8, wide}, {4, 0}, {2, p66}} {
+		next := fmt.Sprintf("%s %d", few, s.size/2)
+		c.with(wide, cmp, in(rdi), s.size)
+		c.Bcond(native.Lo, next)
+		c.op(s.w, 0x89, r11, at(rsi, 0))
+		c.op(s.w, 0x89, r11, indexed(rsi, rdi, 0, -s.size))
+		c.B(done)
+		c.Label(next)
+	}
+	c.test(in(rdi))
+	c.Bcond(native.Eq, done)
+	c.op(low, 0x88, r11, at(rsi, 0))
+	c.Label(done)
 }
 
 func (c *compiler) mapping(v *ir.Value) {

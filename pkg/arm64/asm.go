@@ -266,6 +266,7 @@ const (
 	storeW = 0xB8000000
 	loadB  = 0x38400000
 	storeB = 0x38000000
+	storeH = 0x78000000
 	loadQ  = 0x3CC00000
 	storeQ = 0x3C800000
 )
