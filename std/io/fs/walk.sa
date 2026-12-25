@@ -6,13 +6,20 @@ struct Walk[T: Tree]:
     tree: T
     waiting: List[Step]  # the next one is at the end
     entering: Option[Bytes]  # the directory that came last, to be listed
+    proof listed: List[Entry]
 
     impl receive(mut self) -> Option[Step]:
         entering = self.entering.replace(None)
         if entering is Some:
-            why = enter(self.tree, entering.value, mut self.waiting)
-            if why is Some:
-                return Some(Failed(entering.value.clone(), why.value))
+            match self.tree.list(entering.value):
+                case Ok(entries):
+                    stack(entering.value, entries, mut self.waiting)
+                    proof:
+                        self.listed = entries
+                case Err(why):
+                    return Some(Failed(entering.value.clone(), why))
+        proof:
+            assert self.waiting == toCome(old(self), self.listed)
         if len(self.waiting) == 0:
             return None
         step = self.waiting.pop()
@@ -22,29 +29,27 @@ struct Walk[T: Tree]:
                     self.entering = Some(found.clone())
             case Failed(_, _):
                 pass
+        proof:
+            assert self.entering == entered(step)
         return Some(step)
 
     impl skip(mut self):
         self.entering = None
 
-# Puts what a directory has on the stack of what waits, or tells why it cannot.
-fn enter[T: Tree](tree: T, directory: Bytes, mut waiting: List[Step]) -> Option[errors.Problem]:
-    require isPath(directory) and all(isPath(pathOf(x)) for x in waiting)
+# Puts what a directory has on the stack of what waits.
+fn stack(directory: Bytes, entries: List[Entry], mut waiting: List[Step]):
+    require isPath(directory) and all(isPath(pathOf(x)) for x in waiting) and all(isName(e.name) for e in entries)
     ensure all(isPath(pathOf(x)) for x in waiting)
-        and (result is None or errors.possible(result.value))
-    match tree.list(directory):
-        case Ok(entries):
-            mut i = len(entries)
-            while i > 0:
-                invariant 0 <= i <= len(entries) and all(isPath(pathOf(x)) for x in waiting)
-                decreases i
-                i -= 1
-                proof:
-                    belowIsPath(directory, entries[i].name)
-                waiting.push(Found(below(directory, entries[i].name), entries[i].kind))
-            return None
-        case Err(why):
-            return Some(why)
+    ensure waiting == old(waiting) + stacked(directory, entries, 0)
+    mut i = len(entries)
+    while i > 0:
+        invariant 0 <= i <= len(entries) and all(isPath(pathOf(x)) for x in waiting)
+        invariant waiting == old(waiting) + stacked(directory, entries, i)
+        decreases i
+        i -= 1
+        proof:
+            belowIsPath(directory, entries[i].name)
+        waiting.push(Found(below(directory, entries[i].name), entries[i].kind))
 
 proof belowIsPath(directory: Bytes, name: Bytes):
     require isPath(directory) and isName(name)
@@ -123,12 +128,12 @@ impl below(directory: Bytes, name: Bytes) -> Bytes:
     return out
 
 impl walk[T: Tree](take tree: T, path: Bytes) -> Walk[T]:
-    return Walk(tree, [], Some(path.clone()))
+    return Walk(tree, [], Some(path.clone()), [])
 
 impl glob[T: Tree](tree: T, pattern: Bytes) -> List[Bytes]:
     mut out: List[Bytes] = []
     mut waiting: List[Step] = []
-    mut failed = enter(tree, ".", mut waiting)
+    enter(tree, ".", mut waiting)
     while true:
         invariant all(isPath(pathOf(x)) for x in waiting)
         invariant all(isPath(p) and path.matches(pattern, p) for p in out)
@@ -137,8 +142,18 @@ impl glob[T: Tree](tree: T, pattern: Bytes) -> List[Bytes]:
         match take waiting.pop():
             case Found(found, kind):
                 if kind is Directory:
-                    failed = enter(tree, found, mut waiting)
+                    enter(tree, found, mut waiting)
                 if path.matches(pattern, found):
                     out.push(found)
             case Failed(_, _):
                 pass
+
+# One that cannot be listed has nothing.
+fn enter[T: Tree](tree: T, directory: Bytes, mut waiting: List[Step]):
+    require isPath(directory) and all(isPath(pathOf(x)) for x in waiting)
+    ensure all(isPath(pathOf(x)) for x in waiting)
+    match tree.list(directory):
+        case Ok(entries):
+            stack(directory, entries, mut waiting)
+        case Err(_):
+            pass

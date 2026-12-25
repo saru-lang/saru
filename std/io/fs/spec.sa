@@ -32,17 +32,60 @@ interface Tree:
 type Step = Found(path: Bytes, kind: Kind) | Failed(path: Bytes, why: errors.Problem)  # a directory that cannot be listed
 
 # Goes through all that is below a place in a tree, each directory ahead of what
-# it has, and the names of one in their order. It follows no links.
-type Walk[T: Tree](tree: T, waiting: List[Step], entering: Option[Bytes]):
+# it has, and the names of one in their order. It follows no links. waiting is what is
+# still to come, the next at the end. entering is the directory that came last, and
+# listed what the last one had that the walk has listed.
+type Walk[T: Tree](tree: T, waiting: List[Step], entering: Option[Bytes], proof listed: List[Entry]):
     invariant all(isPath(pathOf(x)) for x in self.waiting)
         and (self.entering is None or isPath(self.entering.value))
 
     fn receive(mut self) -> Option[Step]:
         ensure result is None or isPath(pathOf(result.value))
+        ensure hasFailed(old(self), result, self) or self == ahead(old(self), self.listed)
+        ensure hasFailed(old(self), result, self) or result == first(old(self), self.listed)
 
     # Leaves out what is in the directory that came last.
     fn skip(mut self):
         ensure self == old(self).with(entering = None)
+
+# What a directory puts on the stack: its entries from i on, the first at the end.
+private fn stacked(directory: Bytes, entries: List[Entry], i: int) -> List[Step]:
+    decreases len(entries) - i
+    if i < 0 or i >= len(entries):
+        return []
+    return stacked(directory, entries, i + 1) + [Found(below(directory, entries[i].name), entries[i].kind)]
+
+# What is still to come once the directory that came last is listed.
+private fn toCome[T: Tree](w: Walk[T], entries: List[Entry]) -> List[Step]:
+    return w.waiting if w.entering is None else w.waiting + stacked(w.entering.value, entries, 0)
+
+private fn first[T: Tree](w: Walk[T], entries: List[Entry]) -> Option[Step]:
+    steps = toCome(w, entries)
+    return None if steps == [] else Some(steps[len(steps) - 1])
+
+# The walk after its first step.
+private fn ahead[T: Tree](w: Walk[T], entries: List[Entry]) -> Walk[T]:
+    steps = toCome(w, entries)
+    if steps == []:
+        return w.with(entering = None, listed = entries)
+    return w.with(waiting = steps[:len(steps) - 1], entering = entered(steps[len(steps) - 1]), listed = entries)
+
+private fn entered(step: Step) -> Option[Bytes]:
+    match step:
+        case Found(path, kind):
+            return Some(path) if kind is Directory else None
+        case Failed(_, _):
+            return None
+
+# The directory that came last could not be listed. The walk goes on without it.
+private fn hasFailed[T: Tree](before: Walk[T], step: Option[Step], now: Walk[T]) -> bool:
+    if before.entering is None or step is None:
+        return false
+    match step.value:
+        case Found(_, _):
+            return false
+        case Failed(path, why):
+            return path == before.entering.value and errors.possible(why) and now == before.with(entering = None)
 
 private fn pathOf(step: Step) -> Bytes:
     match step:
@@ -70,7 +113,7 @@ fn below(directory: Bytes, name: Bytes) -> Bytes:
 
 fn walk[T: Tree](tree: T, path: Bytes) -> Walk[T]:
     require isPath(path)
-    ensure result.tree == tree
+    ensure result == Walk(tree, [], Some(path), [])
 
 # The paths in a tree that a pattern of std.path fits, in their order. Directories
 # that cannot be listed have none.
