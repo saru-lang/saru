@@ -1,0 +1,399 @@
+use std.net.textproto
+
+impl numberAt(s: Bytes, at: int, bits: int) -> Option[Number]:
+    if at >= len(s):
+        return None
+    top = (1 << bits) - 1
+    first = s[at] % (1 << bits) % 256
+    if first < top:
+        return Some(Number(first, at + 1))
+    more = moreOf(s, at + 1, top, 0)
+    return more if more is None or at < more.value.next <= len(s) else None
+
+impl moreOf(s: Bytes, at: int, now: int, shift: int) -> Option[Number]:
+    decreases len(s) - at
+    if at >= len(s) or shift > 28:
+        return None
+    if now >= largest:
+        proof:
+            tooMuch(s, at, now, shift)
+        return None
+    much = now + (s[at] % 128 << shift) % 0x800000000
+    if s[at] >= 128:
+        return moreOf(s, at + 1, much, shift + 7)
+    return Some(Number(much, at + 1)) if much < largest else None
+
+# A number that has grown too large stays so.
+proof tooMuch(s: Bytes, at: int, now: int, shift: int):
+    decreases len(s) - at
+    require 0 <= at and largest <= now and 0 <= shift
+    ensure moreOf(s, at, now, shift) == None
+    if at < len(s) and shift <= 28:
+        term = (s[at] % 128 << shift) % 0x800000000
+        much = now + term
+        assert term >= 0
+        if s[at] >= 128:
+            tooMuch(s, at + 1, much, shift + 7)
+
+proof roomPart(hs: List[textproto.Header], n: int):
+    decreases len(hs) - n
+    require 0 <= n <= len(hs)
+    ensure 0 <= roomOf(hs[:n]) <= roomOf(hs)
+    roomIsMore(hs[:n])
+    if n < len(hs):
+        roomPart(hs, n + 1)
+        assert hs[:n + 1] == hs[:n] + [hs[n]]
+        roomLast(hs[:n], hs[n])
+        roomFirst(hs[n], [])
+    else:
+        assert hs[:n] == hs
+
+# Headers that are read to the end of a text are read the same from a longer one,
+# which goes on from there.
+proof readStays(
+    t: Table, s: Bytes, c: Bytes, at: int, done: List[textproto.Header], most: int, limit: int
+):
+    decreases len(s) - at
+    require 0 <= at <= len(s) and readFrom(t, s, at, done, most, limit) is Some
+    ensure readFrom(t, s + c, at, done, most, limit)
+        == readFrom(
+            readFrom(t, s, at, done, most, limit).value.table,
+            s + c,
+            len(s),
+            readFrom(t, s, at, done, most, limit).value.headers,
+            most,
+            limit
+        )
+    if at < len(s):
+        assert roomOf(done) <= most
+        assert (s + c)[at] == s[at]
+        if s[at] >= 128:
+            n = numberAt(s, at, 7)
+            assert n is Some
+            numberStays(s, c, at, 7)
+            h = headerAt(t, n.value.value)
+            assert h is Some
+            readStays(t, s, c, n.value.next, done + [h.value], most, limit)
+        elif s[at] >= 64:
+            f = fieldAt(t, s, at, 6)
+            assert f is Some
+            fieldStays(t, s, c, at, 6)
+            h = f.value.header
+            readStays(joined(t, h), s, c, f.value.next, done + [h], most, limit)
+        elif s[at] >= 32:
+            n = numberAt(s, at, 5)
+            assert n is Some
+            numberStays(s, c, at, 5)
+            readStays(
+                Table(fitted(t.recent, n.value.value), n.value.value),
+                s,
+                c,
+                n.value.next,
+                done,
+                most,
+                limit
+            )
+        else:
+            f = fieldAt(t, s, at, 4)
+            assert f is Some
+            fieldStays(t, s, c, at, 4)
+            readStays(t, s, c, f.value.next, done + [f.value.header], most, limit)
+
+proof numberStays(s: Bytes, c: Bytes, at: int, bits: int):
+    require 0 <= at and 1 <= bits <= 8 and numberAt(s, at, bits) is Some
+    ensure numberAt(s + c, at, bits) == numberAt(s, at, bits)
+    assert at < len(s)
+    assert (s + c)[at] == s[at]
+    top = (1 << bits) - 1
+    if s[at] % (1 << bits) >= top:
+        moreStays(s, c, at + 1, top, 0)
+
+# What is read of a text stays when more follows it.
+proof moreStays(s: Bytes, c: Bytes, at: int, now: int, shift: int):
+    decreases len(s) - at
+    require 0 <= at and 0 <= now and 0 <= shift and moreOf(s, at, now, shift) is Some
+    ensure moreOf(s + c, at, now, shift) == moreOf(s, at, now, shift)
+    assert at < len(s) and shift <= 28
+    assert (s + c)[at] == s[at]
+    if s[at] >= 128:
+        much = now + (s[at] % 128 << shift) % 0x800000000
+        moreStays(s, c, at + 1, much, shift + 7)
+
+proof fieldStays(t: Table, s: Bytes, c: Bytes, at: int, bits: int):
+    require 0 <= at and 1 <= bits <= 8 and fieldAt(t, s, at, bits) is Some
+    ensure fieldAt(t, s + c, at, bits) == fieldAt(t, s, at, bits)
+    n = numberAt(s, at, bits)
+    assert n is Some
+    numberStays(s, c, at, bits)
+    if n.value.value > 0:
+        textStays(s, c, n.value.next)
+    else:
+        textStays(s, c, n.value.next)
+        textStays(s, c, textAt(s, n.value.next).value.next)
+
+proof textStays(s: Bytes, c: Bytes, at: int):
+    require 0 <= at and textAt(s, at) is Some
+    ensure textAt(s + c, at) == textAt(s, at)
+    n = numberAt(s, at, 7)
+    assert n is Some
+    numberStays(s, c, at, 7)
+    assert (s + c)[at] == s[at]
+    assert (s + c)[n.value.next:n.value.next + n.value.value]
+        == s[n.value.next:n.value.next + n.value.value]
+
+# A text, in the shorter of its two forms.
+fn putText(mut w: Bytes, text: Bytes):
+    require len(text) < 0x100000
+    ensure len(w) > len(old(w)) and w[:len(old(w))] == old(w)
+    ensure textAt(w, len(old(w))) == Some(Text(text, len(w)))
+    at = len(w)
+    lengths: view List[u8] = lengthTable()
+    mut count = 0
+    for i in range(len(text)):
+        invariant count == len(coded(text, i)) and 0 <= count <= 30 * i
+        proof:
+            codeFits(text[i])
+            bitsLength(codeOf(text[i]), sizes()[text[i]])
+            assert coded(text, i + 1) == coded(text, i) + bitsOf(codeOf(text[i]), sizes()[text[i]])
+        count += lengths[text[i]]
+    packed = (count + 7) // 8
+    if packed < len(text):
+        putNumber(mut w, 128, 7, packed)
+        before = w.clone()
+        start = len(w)
+        packInto(mut w, text)
+        proof:
+            coded_ = w[start:]
+            assert len(bitsIn(coded_)) == 8 * len(coded_)
+            assert len(coded_) == packed
+            assert w == before + coded_
+            numberStays(before, coded_, at, 7)
+            assert w[at] == before[at]
+            assert w[:at] == old(w)
+            comesBack(coded_, text)
+    else:
+        putNumber(mut w, 0, 7, len(text))
+        before = w.clone()
+        w.append(text)
+        proof:
+            assert w == before + text
+            numberStays(before, text, at, 7)
+            assert w[at] == before[at]
+            assert w[:at] == old(w)
+            assert w[len(before):len(before) + len(text)] == text
+
+# A number whose first byte has high above the bits of the number.
+fn putNumber(mut w: Bytes, high: int, bits: int, v: int):
+    require 0 <= v < largest and 4 <= bits <= 7
+    require (high == 0 or high == 16) and bits == 4
+        or high == 32 and bits == 5
+        or (high == 64 and bits == 6)
+        or high == 128 and bits == 7
+        or high == 0 and bits == 7
+    ensure len(w) > len(old(w)) and w[:len(old(w))] == old(w)
+    ensure numberAt(w, len(old(w)), bits) == Some(Number(v, len(w)))
+    ensure high <= w[len(old(w))] < high + (1 << bits)
+    at = len(w)
+    top = (1 << bits) - 1
+    if v < top:
+        w.push(high + v)
+        proof:
+            assert w[at] == high + v
+            lowBits(high, v, bits)
+        return
+    proof:
+        parts(w, [high + top])
+    w.push(high + top)
+    proof:
+        assert (high + top) % (1 << bits) == top
+        assert ((v - top) << 0) == v - top
+    proof:
+        before = w
+    putMore(mut w, v - top, top, 0)
+    proof:
+        assert len(before) == at + 1
+        assert moreOf(w, len(before), top, 0) == Some(Number(top + (v - top), len(w)))
+        assert top + (v - top) == v
+        assert moreOf(w, at + 1, top, 0) == Some(Number(v, len(w)))
+        assert w[:at + 1][at] == high + top
+        assert w[at] == high + top
+        lowBits(high, top, bits)
+        assert ((v - top) << 0) == v - top
+        assert top + (v - top) == v
+        assert moreOf(w, at + 1, top, 0) == Some(Number(v, len(w)))
+        assert w[:at + 1][:at] == old(w)
+        assert w[:at] == w[:at + 1][:at]
+
+proof lowBits(high: int, x: int, bits: int):
+    require 4 <= bits <= 7 and 0 <= x < (1 << bits)
+    require (high == 0 or high == 16) and bits == 4
+        or high == 32 and bits == 5
+        or (high == 64 and bits == 6)
+        or (high == 128 or high == 0) and bits == 7
+    ensure (high + x) % (1 << bits) % 256 == x
+    m = 1 << bits
+    if bits == 4:
+        assert m == 16
+        assert (high + x) % 16 == x
+    elif bits == 5:
+        assert m == 32
+        assert (high + x) % 32 == x
+    elif bits == 6:
+        assert m == 64
+        assert (high + x) % 64 == x
+    else:
+        assert m == 128
+        assert (high + x) % 128 == x
+    assert (high + x) % m == x and x < 256
+
+# Writing
+
+# The bytes after the first of a number.
+fn putMore(mut w: Bytes, v: int, proof now: int, proof shift: int):
+    require 0 <= v < largest and 0 <= now and 0 <= shift <= 28 and now + (v << shift) < largest
+    ensure len(w) > len(old(w)) and w[:len(old(w))] == old(w)
+    ensure moreOf(w, len(old(w)), now, shift) == Some(Number(now + (v << shift), len(w)))
+    ensure shift != 0 or moreOf(w, len(old(w)), now, 0) == Some(Number(now + v, len(w)))
+    decreases v
+    at = len(w)
+    if v < 128:
+        w.push(v)
+        proof:
+            shifted(v, shift)
+            assert w[at] == v and w[at] % 128 == v
+            assert 0 <= (v << shift) < largest
+            moreLast(w, at, now, shift)
+            assert moreOf(w, at, now, shift) == Some(Number(now + (v << shift), len(w)))
+            assert w[:at] == old(w) and at == len(old(w))
+            shiftNone(v, shift)
+        return
+    proof:
+        powIs(shift)
+        powIs(7)
+        powSum(shift, 7)
+        shifted(v, shift)
+        assert (v << shift) == v * pow2(shift)
+        shifted(v % 128, shift)
+        assert ((v % 128) << shift) == (v % 128) * pow2(shift)
+        assert v * pow2(shift) == (v % 128) * pow2(shift) + (v // 128) * pow2(shift + 7)
+        assert shift + 7 <= 28:
+            if shift > 21:
+                powSum(22, shift - 22)
+                powIs(22)
+                assert pow2(22) == 4194304
+                assert v * pow2(shift) >= 128 * 4194304
+    proof:
+        small(v % 128, shift)
+        shifted(v // 128, shift + 7)
+        shifted(v % 128, shift)
+        assert now + ((v % 128) << shift) + ((v // 128) << shift + 7) == now + (v << shift)
+        before = w
+    w.push(v % 128 + 128)
+    proof:
+        parts(before, [v % 128 + 128])
+    putMore(mut w, v // 128, now + ((v % 128) << shift), shift + 7)
+    proof:
+        powIs(shift + 7)
+        shifted(v // 128, shift + 7)
+        assert ((v // 128) << shift + 7) == (v // 128) * pow2(shift + 7)
+        assert w[:at + 1][at] == v % 128 + 128
+        assert w[at] == v % 128 + 128
+        assert w[at] % 128 == v % 128 and w[at] >= 128
+        small(v % 128, shift)
+        moreStep(w, at, now, shift, v % 128)
+        assert now + ((v % 128) << shift) + ((v // 128) << shift + 7) == now + (v << shift)
+        assert moreOf(w, at + 1, now + ((v % 128) << shift), shift + 7)
+            == Some(Number(now + (v << shift), len(w)))
+        assert w[:at + 1][:at] == old(w)
+        assert w[:at] == w[:at + 1][:at]
+        assert moreOf(w, at, now, shift) == Some(Number(now + (v << shift), len(w)))
+        assert at == len(old(w))
+        shiftNone(v, shift)
+
+proof shifted(a: int, n: int):
+    require 0 <= n <= 40
+    ensure (a << n) == a * pow2(n)
+    powIs(n)
+
+proof moreLast(s: Bytes, at: int, now: int, shift: int):
+    require 0 <= at < len(s) and 0 <= now and 0 <= shift <= 28 and s[at] < 128
+    require 0 <= (s[at] << shift) < largest and now + (s[at] << shift) < largest
+    ensure moreOf(s, at, now, shift) == Some(Number(now + (s[at] << shift), at + 1))
+    assert s[at] % 128 == s[at]
+    term = s[at] << shift
+    assert term % 0x800000000 == term
+
+proof shiftNone(a: int, n: int):
+    require 0 <= n <= 40
+    ensure n != 0 or (a << n) == a
+    if n == 0:
+        assert (a << 0) == a
+
+proof small(a: int, shift: int):
+    require 0 <= a < 128 and 0 <= shift <= 28
+    ensure 0 <= (a << shift) < 0x800000000
+    shifted(a, shift)
+    powIs(shift)
+    assert all(pow2(k) <= 268435456 for k in range(29))
+    assert a * pow2(shift) <= 127 * pow2(shift)
+
+proof moreStep(s: Bytes, at: int, now: int, shift: int, low: int):
+    require 0 <= at < len(s) and 0 <= now and 0 <= shift <= 28 and s[at] >= 128
+    require low == s[at] % 128
+    ensure moreOf(s, at, now, shift) == moreOf(s, at + 1, now + (low << shift), shift + 7)
+    small(low, shift)
+    term = low << shift
+    assert term % 0x800000000 == term
+
+proof cutRead(t: Table, w: Bytes, most: int, limit: int):
+    require 0 <= limit < largest and most >= 0 and len(w) > 0 and 32 <= w[0] < 64
+    require numberAt(w, 0, 5) == Some(Number(limit, len(w)))
+    ensure readFrom(t, w, 0, [], most, limit)
+        == Some(Read([], Table(fitted(t.recent, limit), limit)))
+    none: List[textproto.Header] = []
+    assert roomOf(none) == 0
+    u = Table(fitted(t.recent, limit), limit)
+    assert readFrom(u, w, len(w), none, most, limit) == Some(Read(none, u))
+
+# What was written for one header is read as it.
+proof fieldRead(
+    t: Table,
+    first: Bytes,
+    second: Bytes,
+    w: Bytes,
+    at: int,
+    bits: int,
+    h: textproto.Header,
+    named: int
+):
+    require 0 <= at < len(first) <= len(second) < len(w) and 4 <= bits <= 6
+    require second[:len(first)] == first and w[:len(second)] == second
+    require 0 <= named < largest and numberAt(first, at, bits) == Some(Number(named, len(first)))
+    require named != 0 or textAt(second, len(first)) == Some(Text(h.name, len(second)))
+    require named != 0 or len(second) > len(first)
+    require named == 0 or second == first
+    require named == 0 or headerAt(t, named) is Some and headerAt(t, named).value.name == h.name
+    require textAt(w, len(second)) == Some(Text(h.value, len(w)))
+    ensure fieldAt(t, w, at, bits) == Some(Field(h, len(w)))
+    ensure w[at] == first[at]
+    a = second[len(first):]
+    b = w[len(second):]
+    assert first + a == second
+    assert second + b == w
+    numberStays(first, a, at, bits)
+    numberStays(second, b, at, bits)
+    if named == 0:
+        textStays(second, b, len(first))
+
+proof tooLong(t: Table, s: Bytes, at: int, done: List[textproto.Header], most: int, limit: int):
+    require 0 <= at and roomOf(done) > most
+    ensure readFrom(t, s, at, done, most, limit) == None
+
+proof roomCount(hs: List[textproto.Header]):
+    decreases len(hs)
+    ensure roomOf(hs) >= 32 * len(hs)
+    if len(hs) > 0:
+        short = hs[:len(hs) - 1]
+        roomCount(short)
+        assert hs == short + [hs[len(hs) - 1]]
+        roomLast(short, hs[len(hs) - 1])

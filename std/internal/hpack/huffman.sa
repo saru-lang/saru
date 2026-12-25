@@ -1,0 +1,605 @@
+# The code of texts.
+
+impl pack(text: Bytes) -> Bytes:
+    mut s: Bytes = ""
+    packInto(mut s, text)
+    proof:
+        assert s[0:] == s
+    return s
+
+fn packInto(mut out: Bytes, text: Bytes):
+    ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+    ensure isPacked(out[len(old(out)):], text)
+    codes: view List[u32] = codeTable()
+    lengths: view List[u8] = lengthTable()
+    proof:
+        before = out
+        mut tail: Bytes = []
+    mut held = 0
+    mut n = 0
+    proof:
+        assert bitsIn(tail) == []
+        assert before + tail == before
+    for i in range(len(text)):
+        invariant out == before + tail
+        invariant 0 <= n < 8 and 0 <= held < pow2(n)
+        invariant bitsIn(tail) + bitsOf(held, n) == coded(text, i)
+        c = text[i]
+        size = lengths[c]
+        code = codes[c]
+        proof:
+            codeFits(c)
+            powIs(size)
+            powIs(n)
+            powIs(n + size)
+            bitsSplit(held, code, n, size)
+            powSum(n, size)
+            joinedFits(held, code, pow2(n), pow2(size))
+            assert held * pow2(size) + code < pow2(n) * pow2(size)
+            assert coded(text, i + 1) == coded(text, i) + bitsOf(codeOf(c), sizes()[c])
+        held = (held << size) + code
+        n += size
+        while n >= 8:
+            invariant out == before + tail
+            invariant 0 <= n <= 37 and 0 <= held < pow2(n)
+            invariant bitsIn(tail) + bitsOf(held, n) == coded(text, i + 1)
+            decreases n
+            proof:
+                powIs(n - 8)
+                powIs(n)
+                powSum(8, n - 8)
+                powIs(8)
+                assert pow2(8) == 256
+            p = 1 << n - 8
+            top = held // p
+            rest = held % p
+            proof:
+                assert held == top * pow2(n - 8) + rest
+                bitsSplit(top, rest, 8, n - 8)
+                below(held, top, rest, pow2(n - 8), 256)
+                bytesBits(tail, top)
+                assert before + tail + [top] == before + (tail + [top])
+                assert (bitsIn(tail) + bitsOf(top, 8)) + bitsOf(rest, n - 8)
+                    == bitsIn(tail) + (bitsOf(top, 8) + bitsOf(rest, n - 8))
+                tail = tail + [top]
+            out.push(top)
+            held = rest
+            n -= 8
+    proof:
+        assert text[:len(text)] == text
+    if n > 0:
+        m = 8 - n
+        proof:
+            powIs(m)
+            powIs(n)
+            assert all(bitsOf(pow2(k) - 1, k) == [1 for j in range(k)] for k in range(9))
+            powSum(n, m)
+            powIs(8)
+            assert pow2(8) == 256
+        ones = (1 << m) - 1
+        proof:
+            bitsSplit(held, ones, n, m)
+            joinedFits(held, ones, pow2(n), pow2(m))
+            assert held * pow2(m) + ones < pow2(n) * pow2(m)
+        last = (held << m) + ones
+        proof:
+            bytesBits(tail, last)
+            assert before + tail + [last] == before + (tail + [last])
+            tail = tail + [last]
+        out.push(last)
+        proof:
+            assert bitsIn(tail) == coded(text, len(text)) + [1 for j in range(m)]
+            bitsLength(held, n)
+            assert len(bitsIn(tail)) == 8 * len(tail)
+            assert 8 * len(tail) - len(coded(text, len(text))) == m
+    else:
+        proof:
+            assert bitsOf(held, n) == []
+            assert bitsIn(tail) == coded(text, len(text))
+            assert len(bitsIn(tail)) == 8 * len(tail)
+            assert [1 for j in range(0)] == []
+            assert 8 * len(tail) - len(coded(text, len(text))) == 0
+            assert bitsIn(tail) == coded(text, len(text)) + [1 for j in range(0)]
+    proof:
+        parts(before, tail)
+        assert out == before + tail
+        assert out[len(before):] == tail and out[:len(before)] == before
+        code_ = coded(text, len(text))
+        left = 8 * len(tail) - len(code_)
+        assert 0 <= left < 8
+        assert bitsIn(tail) == code_ + [1 for j in range(left)]
+        assert all(0 <= b < 256 for b in text)
+        assert len(code_) <= 8 * len(tail) < len(code_) + 8
+        assert isPacked(tail, text)
+
+fn pow2(m: int) -> int:
+    decreases m
+    return 1 if m <= 0 else 2 * pow2(m - 1)
+
+proof codeFits(c: int):
+    require 0 <= c < 256
+    ensure 0 <= codeOf(c) < pow2(sizes()[c]) and 5 <= sizes()[c] <= 30
+    ensure sizes()[c] >= 8 or codeOf(c) != pow2(sizes()[c]) - 1
+    ensure len(lengthTable()) == 257 and len(codeTable()) == 257
+    ensure lengthTable()[c] == sizes()[c] and codeTable()[c] == codeOf(c)
+    lengthFacts()
+    codeFacts()
+    assert all(5 <= lengthTable()[i] <= 30 for i in range(256))
+    assert all(0 <= codeTable()[i] < pow2(lengthTable()[i]) for i in range(256))
+    assert all(
+        lengthTable()[i] >= 8 or codeTable()[i] != pow2(lengthTable()[i]) - 1 for i in range(256)
+    )
+
+proof powIs(m: int):
+    require 0 <= m <= 40
+    ensure (1 << m) == pow2(m) and 0 < pow2(m) <= 1099511627776
+    assert all((1 << i) == pow2(i) and 0 < pow2(i) <= 1099511627776 for i in range(41))
+
+# The bits of two numbers side by side.
+proof bitsSplit(high: int, low: int, k: int, m: int):
+    decreases m
+    require 0 <= high and 0 <= k and 0 <= m and 0 <= low < pow2(m)
+    ensure bitsOf(high * pow2(m) + low, k + m) == bitsOf(high, k) + bitsOf(low, m)
+    if m == 0:
+        assert low == 0 and pow2(m) == 1
+        assert bitsOf(low, m) == []
+    else:
+        x = high * pow2(m) + low
+        half = high * pow2(m - 1)
+        assert x == 2 * half + low
+        assert x // 2 == half + low // 2 and x % 2 == low % 2
+        bitsSplit(high, low // 2, k, m - 1)
+        assert bitsOf(x, k + m) == bitsOf(x // 2, k + m - 1) + [x % 2]
+        assert bitsOf(low, m) == bitsOf(low // 2, m - 1) + [low % 2]
+
+proof powSum(a: int, b: int):
+    decreases b
+    require 0 <= a and 0 <= b
+    ensure pow2(a + b) == pow2(a) * pow2(b)
+    if b > 0:
+        powSum(a, b - 1)
+
+proof joinedFits(held: int, code: int, p: int, q: int):
+    require 0 <= held < p and 0 <= code < q
+    ensure held * q + code < p * q
+    assert held * q <= (p - 1) * q
+
+proof below(all_: int, top: int, rest: int, p: int, q: int):
+    require 0 < p and 0 <= rest and all_ == top * p + rest and all_ < q * p
+    ensure top < q
+    if top >= q:
+        assert top * p >= q * p
+
+proof bytesBits(s: Bytes, b: int):
+    require 0 <= b < 256
+    ensure bitsIn(s + [b]) == bitsIn(s) + bitsOf(b, 8)
+    byteBits(b)
+    t = s + [b]
+    left = bitsIn(t)
+    right = bitsIn(s) + bitsOf(b, 8)
+    assert len(left) == len(right)
+    assert all(left[i] == right[i] for i in range(len(left))):
+        if i < 8 * len(s):
+            assert t[i // 8] == s[i // 8]
+        else:
+            j = i - 8 * len(s)
+            assert i // 8 == len(s) and i % 8 == j
+            assert t[i // 8] == b
+
+proof byteBits(b: int):
+    require 0 <= b < 256
+    ensure bitsOf(b, 8) == [b // (1 << 7 - j) % 2 for j in range(8)]
+    assert all(bitsOf(i, 8) == [i // (1 << 7 - j) % 2 for j in range(8)] for i in range(256))
+
+proof bitsLength(n: int, count: int):
+    decreases count
+    ensure len(bitsOf(n, count)) == (count if count > 0 else 0)
+    if count > 0:
+        bitsLength(n // 2, count - 1)
+
+proof parts(a: Bytes, b: Bytes):
+    ensure (a + b)[:len(a)] == a and (a + b)[len(a):] == b
+    x = (a + b)[:len(a)]
+    y = (a + b)[len(a):]
+    assert len(x) == len(a) and all(x[i] == a[i] for i in range(len(a)))
+    assert len(y) == len(b) and all(y[i] == b[i] for i in range(len(b)))
+
+impl unpack(s: Bytes) -> Option[Bytes]:
+    first: view List[u32] = firstTable()
+    count: view List[u16] = countTable()
+    offset: view List[u16] = offsetTable()
+    signs: view List[u16] = signTable()
+    mut done: Bytes = ""
+    mut start = 0
+    mut size = 1
+    mut number = 0
+    mut ones = true
+    proof:
+        onesAreNoSign()
+        firstFacts()
+        countFacts()
+    for i in range(8 * len(s)):
+        invariant 0 <= start <= i and size == i - start + 1 and 1 <= size <= 31
+        invariant unpackFrom(bitsIn(s), 0, "") == unpackFrom(bitsIn(s), start, done)
+        invariant signAt(bitsIn(s), start, 1, 0) == signAt(bitsIn(s), i, size, number)
+        invariant 0 <= number <= pow2(size) - 2
+        invariant ones == all(b == 1 for b in bitsIn(s)[start:i])
+        invariant not ones or number == pow2(size) - 2
+        if size > 30:
+            proof:
+                assert signAt(bitsIn(s), i, size, number) == None
+                assert unpackFrom(bitsIn(s), start, done) == None
+            return None
+        proof:
+            powIs(size)
+        bit = s[i // 8] // (1 << 7 - i % 8) % 2
+        now = number + bit
+        proof:
+            assert bit == bitsIn(s)[i]
+            assert bitsIn(s)[start:i + 1] == bitsIn(s)[start:i] + [bit]
+        proof:
+            signAt_(size)
+            assert firstOf(size) == first[size]
+            assert howMany(size, 257) == count[size]
+            assert bitsIn(s)[i] == bit
+        k = now - first[size]
+        if 0 <= k < count[size]:
+            c = signs[offset[size] + k]
+            proof:
+                assert c == nth(size, k, 0)
+                if size < 8:
+                    assert not (ones and bit == 1)
+                    assert not all(b == 1 for b in bitsIn(s)[start:])
+                signHit(bitsIn(s), start, i, size, number, done, c)
+            if c >= 256:
+                return None
+            done.push(c)
+            start = i + 1
+            size = 1
+            number = 0
+            ones = true
+        else:
+            proof:
+                signStep(bitsIn(s), i, size, number)
+                onesNext(bitsIn(s), start, i)
+            number = 2 * now
+            size += 1
+            ones = ones and bit == 1
+    proof:
+        assert len(bitsIn(s)) == 8 * len(s)
+        assert bitsIn(s)[start:8 * len(s)] == bitsIn(s)[start:]
+        assert signAt(bitsIn(s), 8 * len(s), size, number) == None
+    if size - 1 < 8 and ones:
+        proof:
+            assert len(bitsIn(s)) - start < 8 and all(b == 1 for b in bitsIn(s)[start:])
+            assert unpackFrom(bitsIn(s), start, done) == Some(done)
+        return Some(done)
+    proof:
+        assert not (len(bitsIn(s)) - start < 8 and all(b == 1 for b in bitsIn(s)[start:]))
+        assert unpackFrom(bitsIn(s), start, done) == None
+    return None
+
+proof comesBack(s: Bytes, text: Bytes):
+    code = coded(text, len(text))
+    left = 8 * len(s) - len(code)
+    assert coded(text, 0) == []
+    assert text[:0] == ""
+    readsOn(bitsIn(s), text, 0, left)
+
+proof readsOn(bits: List[int], text: Bytes, k: int, left: int):
+    decreases len(text) - k
+    require all(0 <= b < 256 for b in text) and 0 <= k <= len(text) and 0 <= left < 8
+    require bits == coded(text, len(text)) + [1 for i in range(left)]
+    ensure unpackFrom(bits, len(coded(text, k)), text[:k]) == Some(text)
+    at = len(coded(text, k))
+    codedStarts(text, k, len(text))
+    if k == len(text):
+        assert text[:k] == text
+        assert bits[at:] == [1 for i in range(left)]
+    else:
+        c = text[k]
+        codeFits(c)
+        signFacts(c)
+        size = sizes()[c]
+        bitsLength(codeOf(c), size)
+        assert coded(text, k + 1) == coded(text, k) + bitsOf(codeOf(c), size)
+        codedStarts(text, k + 1, len(text))
+        next = coded(text, k + 1)
+        whole = coded(text, len(text))
+        assert bits[at:at + size] == whole[at:at + size]
+        assert whole[at:at + size] == next[at:at + size]
+        assert bits[at:at + size] == bitsOf(codeOf(c), size)
+        signRead(bits, at, c)
+        if len(bits) - at < 8 and all(b == 1 for b in bits[at:]):
+            bitsLength(codeOf(c), size)
+            assert all(bitsOf(codeOf(c), size)[i] == 1 for i in range(size)):
+                assert bits[at:at + size][i] == bits[at:][i]
+            allOnes(codeOf(c), size)
+            assert false
+        assert text[:k] + [c] == text[:k + 1]
+        readsOn(bits, text, k + 1, left)
+
+proof codedStarts(s: Bytes, m: int, n: int):
+    decreases n - m
+    require all(0 <= b < 256 for b in s) and 0 <= m <= n <= len(s)
+    ensure len(coded(s, m)) <= len(coded(s, n)) and coded(s, n)[:len(coded(s, m))] == coded(s, m)
+    if m < n:
+        codedStarts(s, m, n - 1)
+        assert coded(s, n) == coded(s, n - 1) + bitsOf(codeOf(s[n - 1]), sizes()[s[n - 1]])
+
+proof signFacts(c: int):
+    require 0 <= c < 256
+    ensure 0 <= howMany(sizes()[c], c) < howMany(sizes()[c], 257)
+    ensure nth(sizes()[c], howMany(sizes()[c], c), 0) == c
+    codeFits(c)
+    firstFacts()
+    countFacts()
+    size = sizes()[c]
+    assert codeOf(c) == firstOf(size) + howMany(size, c)
+    assert all(
+        0 <= codeTable()[i] - firstTable()[lengthTable()[i]] < countTable()[lengthTable()[i]]
+        for i in range(256)
+    )
+    assert all(
+        signTable()[
+            offsetTable()[lengthTable()[i]] + codeTable()[i] - firstTable()[lengthTable()[i]]
+        ]
+            == i
+        for i in range(256)
+    )
+    k = howMany(size, c)
+    assert k == codeTable()[c] - firstTable()[size]
+    assert countTable()[size] == howMany(size, 257)
+    signAt_(size)
+    assert signTable()[offsetTable()[size] + k] == nth(size, k, 0)
+
+proof signRead(bits: List[int], at: int, c: int):
+    require 0 <= at and 0 <= c < 256 and at + sizes()[c] <= len(bits)
+    require bits[at:at + sizes()[c]] == bitsOf(codeOf(c), sizes()[c])
+    ensure signAt(bits, at, 1, 0) == Some(Sign(c, at + sizes()[c]))
+    codeFits(c)
+    signFacts(c)
+    size = sizes()[c]
+    code = codeOf(c)
+    assert code >= firstOf(size)
+    assert firstOf(size) == 2 * (firstOf(size - 1) + howMany(size - 1, 257))
+    bitsLength(code // 2, size - 1)
+    assert bitsOf(code, size) == bitsOf(code // 2, size - 1) + [code % 2]
+    assert bits[at:at + size - 1] == bits[at:at + size][:size - 1]
+    assert bits[at + size - 1] == bits[at:at + size][size - 1]
+    walk(bits, at, code // 2, size - 1)
+    assert 2 * (code // 2) + bits[at + size - 1] == code
+    k = howMany(size, c)
+    assert code == firstOf(size) + k
+    last = at + size - 1
+    number = 2 * (code // 2)
+    assert signAt(bits, at, 1, 0) == signAt(bits, last, size, number)
+    assert number + bits[last] - firstOf(size) == k
+    assert size <= 30 and 0 <= last < len(bits)
+    assert signAt(bits, last, size, number) == Some(Sign(nth(size, k, 0), last + 1))
+
+# The bits of a number of j bits, too large to be a sign of so many, lead on.
+proof walk(bits: List[int], at: int, n: int, j: int):
+    decreases j
+    require 0 <= at and 1 <= j <= 29 and at + j <= len(bits)
+    require 0 <= n
+        and n >= firstOf(j) + howMany(j, 257)
+        and n < pow2(j)
+        and bits[at:at + j] == bitsOf(n, j)
+    ensure signAt(bits, at, 1, 0) == signAt(bits, at + j, j + 1, 2 * n)
+    bitsLength(n // 2, j - 1)
+    assert bitsOf(n, j) == bitsOf(n // 2, j - 1) + [n % 2]
+    assert bits[at + j - 1] == bits[at:at + j][j - 1]
+    assert bits[at + j - 1] == n % 2
+    if j > 1:
+        assert firstOf(j) == 2 * (firstOf(j - 1) + howMany(j - 1, 257))
+        assert bits[at:at + j - 1] == bits[at:at + j][:j - 1]
+        walk(bits, at, n // 2, j - 1)
+        assert signAt(bits, at, 1, 0) == signAt(bits, at + j - 1, j, 2 * (n // 2))
+    else:
+        assert n // 2 >= 0
+        assert bits[at] == n % 2
+    assert n >= 0
+    if j == 1:
+        assert firstOf(1) == 0
+        shortSizes()
+        assert howMany(1, 257) == 0
+        assert pow2(1) == 2 * pow2(0)
+        assert n < 2
+
+proof shortSizes():
+    ensure howMany(0, 257) == 0 and howMany(1, 257) == 0
+    pass
+
+proof allOnes(n: int, count: int):
+    decreases count
+    require 0 <= count and 0 <= n < pow2(count) and all(b == 1 for b in bitsOf(n, count))
+    ensure n == pow2(count) - 1
+    if count > 0:
+        bitsLength(n // 2, count - 1)
+        head = bitsOf(n // 2, count - 1)
+        whole = bitsOf(n, count)
+        assert whole == head + [n % 2]
+        assert whole[count - 1] == 1
+        assert n % 2 == 1
+        assert all(head[i] == 1 for i in range(len(head))):
+            assert whole[i] == head[i]
+        assert pow2(count) == 2 * pow2(count - 1)
+        allOnes(n // 2, count - 1)
+
+proof onesAreNoSign():
+    ensure all(pow2(n) - 1 - firstOf(n) >= howMany(n, 257) for n in range(1, 8))
+    pass
+
+# Reading
+
+proof signAt_(n: int):
+    require 0 <= n < 31
+    ensure len(countTable()) == 31 and len(offsetTable()) == 31 and len(signTable()) == 257
+    ensure 0 <= countTable()[n]
+        and 0 <= offsetTable()[n]
+        and offsetTable()[n] + countTable()[n] <= 257
+    ensure all(signTable()[offsetTable()[n] + k] == nth(n, k, 0) for k in range(countTable()[n]))
+    assert all(
+        0 <= countTable()[i] and 0 <= offsetTable()[i] and offsetTable()[i] + countTable()[i] <= 257
+        for i in range(31)
+    )
+    if n == 0:
+        assert all(
+            signTable()[offsetTable()[0] + k] == nth(0, k, 0) for k in range(countTable()[0])
+        )
+    elif n == 1:
+        assert all(
+            signTable()[offsetTable()[1] + k] == nth(1, k, 0) for k in range(countTable()[1])
+        )
+    elif n == 2:
+        assert all(
+            signTable()[offsetTable()[2] + k] == nth(2, k, 0) for k in range(countTable()[2])
+        )
+    elif n == 3:
+        assert all(
+            signTable()[offsetTable()[3] + k] == nth(3, k, 0) for k in range(countTable()[3])
+        )
+    elif n == 4:
+        assert all(
+            signTable()[offsetTable()[4] + k] == nth(4, k, 0) for k in range(countTable()[4])
+        )
+    elif n == 5:
+        assert all(
+            signTable()[offsetTable()[5] + k] == nth(5, k, 0) for k in range(countTable()[5])
+        )
+    elif n == 6:
+        assert all(
+            signTable()[offsetTable()[6] + k] == nth(6, k, 0) for k in range(countTable()[6])
+        )
+    elif n == 7:
+        assert all(
+            signTable()[offsetTable()[7] + k] == nth(7, k, 0) for k in range(countTable()[7])
+        )
+    elif n == 8:
+        assert all(
+            signTable()[offsetTable()[8] + k] == nth(8, k, 0) for k in range(countTable()[8])
+        )
+    elif n == 9:
+        assert all(
+            signTable()[offsetTable()[9] + k] == nth(9, k, 0) for k in range(countTable()[9])
+        )
+    elif n == 10:
+        assert all(
+            signTable()[offsetTable()[10] + k] == nth(10, k, 0) for k in range(countTable()[10])
+        )
+    elif n == 11:
+        assert all(
+            signTable()[offsetTable()[11] + k] == nth(11, k, 0) for k in range(countTable()[11])
+        )
+    elif n == 12:
+        assert all(
+            signTable()[offsetTable()[12] + k] == nth(12, k, 0) for k in range(countTable()[12])
+        )
+    elif n == 13:
+        assert all(
+            signTable()[offsetTable()[13] + k] == nth(13, k, 0) for k in range(countTable()[13])
+        )
+    elif n == 14:
+        assert all(
+            signTable()[offsetTable()[14] + k] == nth(14, k, 0) for k in range(countTable()[14])
+        )
+    elif n == 15:
+        assert all(
+            signTable()[offsetTable()[15] + k] == nth(15, k, 0) for k in range(countTable()[15])
+        )
+    elif n == 16:
+        assert all(
+            signTable()[offsetTable()[16] + k] == nth(16, k, 0) for k in range(countTable()[16])
+        )
+    elif n == 17:
+        assert all(
+            signTable()[offsetTable()[17] + k] == nth(17, k, 0) for k in range(countTable()[17])
+        )
+    elif n == 18:
+        assert all(
+            signTable()[offsetTable()[18] + k] == nth(18, k, 0) for k in range(countTable()[18])
+        )
+    elif n == 19:
+        assert all(
+            signTable()[offsetTable()[19] + k] == nth(19, k, 0) for k in range(countTable()[19])
+        )
+    elif n == 20:
+        assert all(
+            signTable()[offsetTable()[20] + k] == nth(20, k, 0) for k in range(countTable()[20])
+        )
+    elif n == 21:
+        assert all(
+            signTable()[offsetTable()[21] + k] == nth(21, k, 0) for k in range(countTable()[21])
+        )
+    elif n == 22:
+        assert all(
+            signTable()[offsetTable()[22] + k] == nth(22, k, 0) for k in range(countTable()[22])
+        )
+    elif n == 23:
+        assert all(
+            signTable()[offsetTable()[23] + k] == nth(23, k, 0) for k in range(countTable()[23])
+        )
+    elif n == 24:
+        assert all(
+            signTable()[offsetTable()[24] + k] == nth(24, k, 0) for k in range(countTable()[24])
+        )
+    elif n == 25:
+        assert all(
+            signTable()[offsetTable()[25] + k] == nth(25, k, 0) for k in range(countTable()[25])
+        )
+    elif n == 26:
+        assert all(
+            signTable()[offsetTable()[26] + k] == nth(26, k, 0) for k in range(countTable()[26])
+        )
+    elif n == 27:
+        assert all(
+            signTable()[offsetTable()[27] + k] == nth(27, k, 0) for k in range(countTable()[27])
+        )
+    elif n == 28:
+        assert all(
+            signTable()[offsetTable()[28] + k] == nth(28, k, 0) for k in range(countTable()[28])
+        )
+    elif n == 29:
+        assert all(
+            signTable()[offsetTable()[29] + k] == nth(29, k, 0) for k in range(countTable()[29])
+        )
+    elif n == 30:
+        assert all(
+            signTable()[offsetTable()[30] + k] == nth(30, k, 0) for k in range(countTable()[30])
+        )
+
+proof signHit(bits: List[int], start: int, at: int, size: int, number: int, done: Bytes, c: int):
+    require 0 <= start <= at < len(bits) and 1 <= size <= 30 and size == at - start + 1
+    require 0 <= number + bits[at] - firstOf(size) < howMany(size, 257)
+    require c == nth(size, number + bits[at] - firstOf(size), 0)
+    require signAt(bits, start, 1, 0) == signAt(bits, at, size, number)
+    require size >= 8 or not all(b == 1 for b in bits[start:])
+    ensure unpackFrom(bits, start, done)
+        == (None if c >= 256 else unpackFrom(bits, at + 1, done + [c]))
+    assert signAt(bits, at, size, number) == Some(Sign(c, at + 1))
+    assert not (len(bits) - start < 8 and all(b == 1 for b in bits[start:]))
+    assert signAt(bits, start, 1, 0) == Some(Sign(c, at + 1))
+
+# One more bit that does not end a sign.
+proof signStep(bits: List[int], at: int, size: int, number: int):
+    require 0 <= at < len(bits) and 0 <= size <= 30
+    require not 0 <= number + bits[at] - firstOf(size) < howMany(size, 257)
+    ensure signAt(bits, at, size, number) == signAt(bits, at + 1, size + 1, 2 * (number + bits[at]))
+    pass
+
+proof onesNext(bits: List[int], start: int, at: int):
+    require 0 <= start <= at < len(bits)
+    ensure all(b == 1 for b in bits[start:at + 1])
+        == (all(b == 1 for b in bits[start:at]) and bits[at] == 1)
+    short = bits[start:at]
+    long = bits[start:at + 1]
+    assert long == short + [bits[at]]
+    assert long[at - start] == bits[at]
+    if all(b == 1 for b in long):
+        assert all(short[i] == 1 for i in range(len(short))):
+            assert long[i] == short[i]
+    if all(b == 1 for b in short) and bits[at] == 1:
+        assert all(long[i] == 1 for i in range(len(long))):
+            if i < len(short):
+                assert long[i] == short[i]

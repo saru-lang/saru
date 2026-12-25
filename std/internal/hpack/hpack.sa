@@ -1,0 +1,297 @@
+use std.net.textproto
+
+struct Reader:
+    ring: Ring
+    limit: int
+
+    self = Reader(Table(self.ring.recent, self.ring.most), self.limit)
+    invariant 0 <= self.limit < largest
+
+    impl new(limit: int) -> Reader:
+        return Reader(Ring([], 0, 0, limit, []), limit)
+
+    impl read(mut self, s: Bytes, most: int) -> Option[List[textproto.Header]]:
+        mut done: List[textproto.Header] = []
+        mut used = 0
+        mut at = 0
+        while at < len(s):
+            invariant 0 <= at <= len(s) and self.limit == old(self).limit
+            invariant 0 <= used == roomOf(done)
+            invariant readFrom(
+                Table(self.ring.recent, self.ring.most), s, at, done, most, self.limit
+            )
+                == read(Table(old(self).ring.recent, old(self).ring.most), s, most, old(self).limit)
+            decreases len(s) - at
+            if used > most:
+                return None
+            if s[at] >= 128:
+                n = numberAt(s, at, 7)
+                if n is None:
+                    return None
+                h = self.ring.header(n.value.value)
+                if h is None:
+                    return None
+                proof:
+                    roomLast(done, h.value)
+                mut left = most - used
+                if len(h.value.name) > left or len(h.value.value) > left - len(h.value.name):
+                    proof:
+                        tooLong(
+                            Table(self.ring.recent, self.ring.most),
+                            s,
+                            n.value.next,
+                            done + [h.value],
+                            most,
+                            self.limit
+                        )
+                    return None
+                left -= len(h.value.name) + len(h.value.value)
+                if left < 32:
+                    proof:
+                        tooLong(
+                            Table(self.ring.recent, self.ring.most),
+                            s,
+                            n.value.next,
+                            done + [h.value],
+                            most,
+                            self.limit
+                        )
+                    return None
+                used = most - (left - 32)
+                match take h:
+                    case Some(header):
+                        done.push(header)
+                    case None:
+                        pass
+                at = n.value.next
+            elif s[at] >= 64:
+                got = fieldOf(self.ring, s, at, 6)
+                if got is None:
+                    return None
+                proof:
+                    roomLast(done, got.value.header)
+                mut left = most - used
+                if len(got.value.header.name) > left
+                        or len(got.value.header.value) > left - len(got.value.header.name):
+                    proof:
+                        tooLong(
+                            joined(Table(self.ring.recent, self.ring.most), got.value.header),
+                            s,
+                            got.value.next,
+                            done + [got.value.header],
+                            most,
+                            self.limit
+                        )
+                    return None
+                left -= len(got.value.header.name) + len(got.value.header.value)
+                if left < 32:
+                    proof:
+                        tooLong(
+                            joined(Table(self.ring.recent, self.ring.most), got.value.header),
+                            s,
+                            got.value.next,
+                            done + [got.value.header],
+                            most,
+                            self.limit
+                        )
+                    return None
+                used = most - (left - 32)
+                done.push(got.value.header.clone())
+                at = got.value.next
+                self.ring.put(got.value.header.clone())
+            elif s[at] >= 32:
+                n = numberAt(s, at, 5)
+                if n is None or n.value.value > self.limit or len(done) > 0:
+                    return None
+                self.ring.cut(n.value.value)
+                at = n.value.next
+            else:
+                got = fieldOf(self.ring, s, at, 4)
+                if got is None:
+                    return None
+                proof:
+                    roomLast(done, got.value.header)
+                mut left = most - used
+                if len(got.value.header.name) > left
+                        or len(got.value.header.value) > left - len(got.value.header.name):
+                    proof:
+                        tooLong(
+                            Table(self.ring.recent, self.ring.most),
+                            s,
+                            got.value.next,
+                            done + [got.value.header],
+                            most,
+                            self.limit
+                        )
+                    return None
+                left -= len(got.value.header.name) + len(got.value.header.value)
+                if left < 32:
+                    proof:
+                        tooLong(
+                            Table(self.ring.recent, self.ring.most),
+                            s,
+                            got.value.next,
+                            done + [got.value.header],
+                            most,
+                            self.limit
+                        )
+                    return None
+                used = most - (left - 32)
+                done.push(got.value.header.clone())
+                at = got.value.next
+        if used > most:
+            return None
+        return Some(done)
+
+# What fieldAt gives, from the table as it is stored.
+fn fieldOf(r: Ring, s: Bytes, at: int, bits: int) -> f: Option[Field]:
+    require 0 <= at and 1 <= bits <= 8
+    ensure f == fieldAt(Table(r.recent, r.most), s, at, bits)
+    ensure f is None or at < f.value.next <= len(s)
+    n = try numberAt(s, at, bits)
+    if n.value > 0:
+        named = try r.header(n.value)
+        value = try textAt(s, n.next)
+        if value.next <= at or value.next > len(s):
+            return None
+        next = value.next
+        match take named:
+            case Header(label, _):
+                match take value:
+                    case Text(text, _):
+                        return Some(Field(textproto.Header(label, text), next))
+    name = try textAt(s, n.next)
+    value = try textAt(s, name.next)
+    if value.next <= at or value.next > len(s):
+        return None
+    next = value.next
+    match take name:
+        case Text(label, _):
+            match take value:
+                case Text(text, _):
+                    return Some(Field(textproto.Header(label, text), next))
+
+struct Writer:
+    ring: Ring
+    limit: int
+
+    self = Writer(Table(self.ring.recent, self.ring.most), self.limit)
+    invariant 0 <= self.limit <= self.ring.most
+
+    impl new(limit: int) -> Writer:
+        return Writer(Ring([], 0, 0, limit, []), limit)
+
+    impl write(mut self, hs: List[textproto.Header], mut out: Bytes):
+        mut w: Bytes = ""
+        proof:
+            most = roomOf(hs)
+            t0 = Table(self.ring.recent, self.ring.most)
+            limit = self.limit
+            roomIsMore(hs)
+            none: List[textproto.Header] = []
+            assert hs[:0] == none
+        if self.limit < self.ring.most:
+            putNumber(mut w, 32, 5, self.limit)
+            proof:
+                cutRead(t0, w, most, limit)
+            self.ring.cut(self.limit)
+        proof:
+            assert readFrom(t0, w, 0, [], most, limit)
+                == Some(Read(hs[:0], Table(self.ring.recent, self.ring.most)))
+        for i in range(len(hs)):
+            invariant self.limit == old(self).limit == limit
+            invariant self.limit <= self.ring.most
+            invariant readFrom(t0, w, 0, [], most, limit)
+                == Some(Read(hs[:i], Table(self.ring.recent, self.ring.most)))
+            proof:
+                assert len(hs[i].name) < 0x100000 and len(hs[i].value) < 0x100000
+                roomPart(hs, i)
+                roomPart(hs, i + 1)
+                assert hs[:i] + [hs[i]] == hs[:i + 1]
+                was = w
+                table = Table(self.ring.recent, self.ring.most)
+            writeOne(mut self.ring, hs[i], mut w, hs[:i], most, limit)
+            proof:
+                chunk = w[len(was):]
+                assert was + chunk == w
+                readStays(t0, was, chunk, 0, [], most, limit)
+        proof:
+            assert hs[:len(hs)] == hs
+        start = len(out)
+        out.append(w)
+        proof:
+            assert out[start:] == w
+
+    impl resize(mut self, limit: int):
+        if limit < self.limit:
+            self.limit = limit
+
+fn writeOne(
+    mut r: Ring,
+    h: textproto.Header,
+    mut w: Bytes,
+    proof done: List[textproto.Header],
+    proof most: int,
+    proof limit: int
+):
+    require len(h.name) < 0x100000 and len(h.value) < 0x100000
+    require roomOf(done + [h]) <= most and roomOf(done) <= most
+    ensure r.most == old(r).most
+    ensure len(w) > len(old(w)) and w[:len(old(w))] == old(w)
+    ensure readFrom(Table(old(r).recent, old(r).most), w, len(old(w)), done, most, limit)
+        == Some(Read(done + [h], Table(r.recent, r.most)))
+    at = len(w)
+    proof:
+        t = Table(r.recent, r.most)
+    found = r.find(h)
+    if found.full > 0:
+        putNumber(mut w, 128, 7, found.full)
+        proof:
+            assert readFrom(t, w, len(w), done + [h], most, limit) == Some(Read(done + [h], t))
+        return
+    need = len(h.name) + len(h.value) + 32
+    mut high = 64
+    mut bits = 6
+    if isSecret(h.name):
+        high = 16
+        bits = 4
+    elif need > r.most // 2:
+        high = 0
+        bits = 4
+    putNumber(mut w, high, bits, found.named)
+    proof:
+        first = w
+    if found.named == 0:
+        putText(mut w, h.name)
+    proof:
+        second = w
+    putText(mut w, h.value)
+    proof:
+        fieldRead(t, first, second, w, at, bits, h, found.named)
+        assert high <= w[at] < high + (1 << bits)
+        assert roomOf(done) <= most
+    if high == 64:
+        r.put(h.clone())
+        proof:
+            assert readFrom(joined(t, h), w, len(w), done + [h], most, limit)
+                == Some(Read(done + [h], joined(t, h)))
+    else:
+        proof:
+            assert readFrom(t, w, len(w), done + [h], most, limit) == Some(Read(done + [h], t))
+
+# Writing
+
+fn isSecret(name: Bytes) -> bool:
+    return name == "authorization"
+        or name == "proxy-authorization"
+        or name == "cookie"
+        or name == "set-cookie"
+
+impl textAt(s: Bytes, at: int) -> Option[Text]:
+    n = try numberAt(s, at, 7)
+    if n.next + n.value > len(s):
+        return None
+    if s[at] < 128:
+        return Some(Text(s[n.next:n.next + n.value].own(), n.next + n.value))
+    text = try unpack(s[n.next:n.next + n.value])
+    return Some(Text(text.clone(), n.next + n.value))

@@ -1,0 +1,231 @@
+# The table as it is stored: the oldest first, and those that have gone still ahead of
+# the rest, until they are as many and are thrown out at once.
+
+use std.net.textproto
+
+# recent is the newest first. It is kept by the proofs only.
+type Ring(
+    items: List[textproto.Header], gone: int, size: int, most: int, recent: List[textproto.Header]
+)
+
+struct Ring:
+    items: List[textproto.Header]
+    gone: int
+    size: int
+    most: int
+    proof recent: List[textproto.Header]
+
+    invariant 0 <= self.gone <= len(self.items) and len(self.recent) == len(self.items) - self.gone
+    invariant all(
+        self.recent[i] == self.items[len(self.items) - 1 - i] for i in range(len(self.recent))
+    )
+    invariant self.size == roomOf(self.recent) and 0 <= self.size <= self.most < largest
+
+    # Drops the oldest until the rest takes no more room than this.
+    fn shed(mut self, target: int):
+        require 0 <= target
+        ensure self.recent == fitted(old(self).recent, target) and self.most == old(self).most
+        ensure self.size == roomOf(self.recent) and self.size <= target
+        while self.size > target:
+            invariant 0 <= self.gone <= len(self.items)
+                and len(self.recent) == len(self.items) - self.gone
+            invariant all(
+                self.recent[i] == self.items[len(self.items) - 1 - i]
+                for i in range(len(self.recent))
+            )
+            invariant self.size == roomOf(self.recent) and 0 <= self.size <= self.most < largest
+            invariant self.most == old(self).most
+            invariant fitted(self.recent, target) == fitted(old(self).recent, target)
+            decreases len(self.items) - self.gone
+            proof:
+                assert len(self.recent) > 0
+                last = self.items[self.gone]
+                short = self.recent[:len(self.recent) - 1]
+                assert self.recent[len(self.recent) - 1] == last
+                assert self.recent == short + [last]
+                roomLast(short, last)
+                roomIsMore(short)
+                assert fitted(self.recent, target) == fitted(short, target)
+            self.size -= len(self.items[self.gone].name) + len(self.items[self.gone].value) + 32
+            self.gone += 1
+            proof:
+                self.recent = short
+
+    # Throws out those that have gone, when they are more than the others.
+    fn tidy(mut self):
+        ensure self.recent == old(self).recent and self.most == old(self).most
+        gone = self.gone
+        if gone <= len(self.items) - gone:
+            return
+        live = len(self.items) - gone
+        for i in range(live):
+            invariant len(self.items) == len(old(self).items)
+            invariant self.gone == gone
+                and self.most == old(self).most
+                and self.size == old(self).size
+            invariant self.recent == old(self).recent
+            invariant all(self.items[j] == old(self).items[gone + j] for j in range(i))
+            invariant all(
+                self.items[j] == old(self).items[j] for j in range(i + gone, len(self.items))
+            )
+            proof:
+                assert self.items[i + gone] == old(self).items[i + gone]
+            self.items.swap(i, i + gone)
+        for i in range(gone):
+            invariant len(self.items) == len(old(self).items) - i
+            invariant self.gone == gone
+                and self.most == old(self).most
+                and self.size == old(self).size
+            invariant self.recent == old(self).recent
+            invariant all(self.items[j] == old(self).items[gone + j] for j in range(live))
+            dropped = self.items.pop()
+        self.gone = 0
+        proof:
+            assert len(self.items) == live
+            assert all(self.recent[j] == self.items[live - 1 - j] for j in range(live)):
+                assert old(self).recent[j] == old(self).items[len(old(self).items) - 1 - j]
+
+    fn put(mut self, take h: textproto.Header):
+        ensure self.most == old(self).most
+        ensure Table(self.recent, self.most)
+            == joined(Table(old(self).recent, old(self).most), old(h))
+        need = len(h.name) + len(h.value) + 32
+        if need > self.most:
+            proof:
+                tooBig(h, self.recent, self.most)
+            self.shed(0)
+            proof:
+                roomIsMore(self.recent)
+                assert self.recent == []
+            self.tidy()
+            return
+        proof:
+            joinedSplit(h, self.recent, self.most)
+        self.shed(self.most - need)
+        proof:
+            roomFirst(h, self.recent)
+            self.recent = [h] + self.recent
+        self.items.push(h)
+        self.size += need
+        self.tidy()
+
+    fn cut(mut self, most: int):
+        require 0 <= most < largest
+        ensure self.most == most and self.recent == fitted(old(self).recent, most)
+        self.shed(most)
+        self.most = most
+        self.tidy()
+
+    fn header(self, i: int) -> Option[textproto.Header]:
+        ensure result == headerAt(Table(self.recent, self.most), i)
+        live = len(self.items) - self.gone
+        if i <= 0 or i > 61 + live:
+            return None
+        if i <= 61:
+            return Some(textproto.Header(staticName(i).own(), staticValue(i).own()))
+        proof:
+            assert self.recent[i - 62] == self.items[len(self.items) - 1 - (i - 62)]
+        return Some(self.items[len(self.items) - 1 - (i - 62)].clone())
+
+    # The number of a header that is h, and of one with its name, or 0.
+    fn find(self, h: textproto.Header) -> Found:
+        ensure 0 <= result.full < largest and 0 <= result.named < largest
+        ensure result.full == 0 or headerAt(Table(self.recent, self.most), result.full) == Some(h)
+        ensure result.named == 0 or headerAt(Table(self.recent, self.most), result.named) is Some
+        ensure result.named == 0
+            or headerAt(Table(self.recent, self.most), result.named).value.name == h.name
+        first = nameIndex(h.name)
+        mut named = first
+        if first > 0:
+            mut i = first
+            while i <= 61 and staticName(i) == h.name:
+                invariant first <= i <= 62
+                decreases 62 - i
+                if staticValue(i) == h.value:
+                    proof:
+                        assert known()[i - 1] == h
+                    return Found(i, named)
+                i += 1
+        live = len(self.items) - self.gone
+        proof:
+            roomCount(self.recent)
+        for i in range(live):
+            invariant named == 0
+                or 0 < named <= 61 + live and headerAt(Table(self.recent, self.most), named) is Some
+            invariant named == 0
+                or headerAt(Table(self.recent, self.most), named).value.name == h.name
+            proof:
+                assert self.recent[i] == self.items[len(self.items) - 1 - i]
+                assert headerAt(Table(self.recent, self.most), 62 + i)
+                    == Some(self.items[len(self.items) - 1 - i])
+            if self.items[len(self.items) - 1 - i].name == h.name:
+                if named == 0:
+                    named = 62 + i
+                if self.items[len(self.items) - 1 - i].value == h.value:
+                    return Found(62 + i, named)
+        return Found(0, named)
+
+proof roomLast(hs: List[textproto.Header], h: textproto.Header):
+    ensure roomOf(hs + [h]) == roomOf(hs) + room(h)
+    assert (hs + [h])[:len(hs)] == hs
+
+proof roomIsMore(hs: List[textproto.Header]):
+    decreases len(hs)
+    ensure roomOf(hs) >= 0 and (len(hs) == 0 or roomOf(hs) >= 32)
+    if len(hs) > 0:
+        short = hs[:len(hs) - 1]
+        roomIsMore(short)
+        assert hs == short + [hs[len(hs) - 1]]
+        roomLast(short, hs[len(hs) - 1])
+
+proof tooBig(h: textproto.Header, hs: List[textproto.Header], most: int):
+    decreases len(hs)
+    require room(h) > most
+    ensure fitted([h] + hs, most) == []
+    roomFirst(h, hs)
+    roomIsMore(hs)
+    all_ = [h] + hs
+    assert roomOf(all_) > most
+    if len(hs) == 0:
+        assert all_[:len(all_) - 1] == []
+        assert fitted(all_, most) == fitted([], most)
+    else:
+        short = hs[:len(hs) - 1]
+        assert all_[:len(all_) - 1] == [h] + short
+        tooBig(h, short, most)
+
+proof joinedSplit(h: textproto.Header, hs: List[textproto.Header], most: int):
+    decreases len(hs)
+    require room(h) <= most
+    ensure fitted([h] + hs, most) == [h] + fitted(hs, most - room(h))
+    roomFirst(h, hs)
+    all_ = [h] + hs
+    if roomOf(all_) <= most:
+        assert fitted(all_, most) == all_
+        assert fitted(hs, most - room(h)) == hs
+    else:
+        assert len(hs) > 0:
+            if len(hs) == 0:
+                assert all_ == [h]
+                roomIsMore(hs)
+        short = hs[:len(hs) - 1]
+        assert all_[:len(all_) - 1] == [h] + short
+        assert fitted(all_, most) == fitted([h] + short, most)
+        assert fitted(hs, most - room(h)) == fitted(short, most - room(h))
+        joinedSplit(h, short, most)
+
+proof roomFirst(h: textproto.Header, hs: List[textproto.Header]):
+    decreases len(hs)
+    ensure roomOf([h] + hs) == room(h) + roomOf(hs) and room(h) >= 32
+    if len(hs) == 0:
+        assert [h] + hs == [h]
+    else:
+        short = hs[:len(hs) - 1]
+        last = hs[len(hs) - 1]
+        roomFirst(h, short)
+        assert hs == short + [last]
+        assert [h] + hs == ([h] + short) + [last]
+        roomLast([h] + short, last)
+        roomLast(short, last)
+
+type Found(full: int, named: int)

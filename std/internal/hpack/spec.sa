@@ -1,0 +1,288 @@
+# How HTTP/2 writes headers in few bytes, after RFC 7541: as numbers of headers that
+# both sides know, and texts in a code in which frequent letters take fewer bits.
+
+use std.net.textproto
+
+const largest = 0x1000000  # no number that makes sense here is as large
+
+# Numbers
+
+# A number begins in the lower bits of a byte. If they are all 1, more bytes follow
+# with 7 bits each, the lowest first, of which all but the last one are 128 or more.
+private type Number(value: int, next: int)
+
+private fn numberAt(s: Bytes, at: int, bits: int) -> n: Option[Number]:
+    require 0 <= at and 1 <= bits <= 8
+    ensure n is None or at < n.value.next <= len(s) and 0 <= n.value.value < largest
+    if at >= len(s):
+        return None
+    top = (1 << bits) - 1
+    first = s[at] % (1 << bits) % 256
+    if first < top:
+        return Some(Number(first, at + 1))
+    more = moreOf(s, at + 1, top, 0)
+    return more if more is None or at < more.value.next <= len(s) else None
+
+private fn moreOf(s: Bytes, at: int, now: int, shift: int) -> n: Option[Number]:
+    decreases len(s) - at
+    require 0 <= at and 0 <= now and 0 <= shift
+    ensure n is None or at < n.value.next <= len(s) and 0 <= n.value.value < largest
+    if at >= len(s) or shift > 28:
+        return None
+    much = now + (s[at] % 128 << shift) % 0x800000000
+    if s[at] >= 128:
+        return moreOf(s, at + 1, much, shift + 7)
+    return Some(Number(much, at + 1)) if much < largest else None
+
+# Texts
+
+# How many bits each byte takes, and at the end those of a sign that no text has.
+private fn sizes() -> List[int]:
+    return [
+        13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30,
+        28, 28, 28, 28, 28, 28, 28, 28, 28, 6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6,
+        5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8, 15, 6, 12, 10, 13, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 8, 13, 19, 13, 14, 6, 15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7,
+        7, 6, 6, 6, 5, 6, 7, 6, 5, 5, 6, 7, 7, 7, 7, 7, 15, 11, 14, 13, 28, 20, 22, 20, 20, 22, 22,
+        22, 23, 22, 23, 23, 23, 23, 23, 24, 23, 24, 24, 22, 23, 24, 23, 23, 23, 23, 21, 22, 23, 22,
+        23, 23, 24, 22, 21, 20, 22, 22, 23, 23, 21, 23, 22, 22, 24, 21, 22, 23, 23, 21, 21, 22, 21,
+        23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23, 26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26,
+        27, 27, 26, 24, 25, 19, 21, 26, 27, 27, 26, 27, 24, 21, 21, 26, 26, 28, 27, 27, 27, 20, 24,
+        20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23, 26, 27, 26, 26, 27, 27, 27, 27, 27,
+        28, 27, 27, 27, 27, 27, 26, 30
+    ]
+
+private fn howMany(size: int, n: int) -> c: int:
+    decreases n
+    ensure 0 <= c and (n < 0 or c <= n)
+    return 0 if n <= 0 else howMany(size, n - 1) + (1 if sizes()[n - 1] == size else 0)
+
+# The first number of so many bits: shorter ones come first, then smaller bytes, and
+# each takes the next number.
+private fn firstOf(size: int) -> int:
+    decreases size
+    return 0 if size <= 0 else 2 * (firstOf(size - 1) + howMany(size - 1, 257))
+
+private fn codeOf(c: int) -> int:
+    require 0 <= c < 257
+    return firstOf(sizes()[c]) + howMany(sizes()[c], c)
+
+# The bits of a number, the highest first.
+private fn bitsOf(n: int, count: int) -> List[int]:
+    decreases count
+    return [] if count <= 0 else bitsOf(n // 2, count - 1) + [n % 2]
+
+private fn coded(s: Bytes, n: int) -> List[int]:
+    decreases n
+    require all(0 <= b < 256 for b in s)
+    return [] if n <= 0 or n > len(s) else coded(s, n - 1) + bitsOf(codeOf(s[n - 1]), sizes()[s[n - 1]])
+
+private fn bitsIn(s: Bytes) -> List[int]:
+    return [s[i // 8] // (1 << 7 - i % 8) % 2 for i in range(8 * len(s))]
+
+# Whether s is the code of a text, with fewer than 8 ones after it that fill the last
+# byte.
+fn isPacked(s: Bytes, text: Bytes) -> bool:
+    if not all(0 <= b < 256 for b in text):
+        return false
+    code = coded(text, len(text))
+    left = 8 * len(s) - len(code)
+    return 0 <= left < 8 and bitsIn(s) == code + [1 for i in range(left)]
+
+fn pack(text: Bytes) -> s: Bytes:
+    ensure isPacked(s, text)
+
+# None if s is the code of no text. No two texts have the same code.
+fn unpack(s: Bytes) -> text: Option[Bytes]:
+    return unpackFrom(bitsIn(s), 0, "")
+
+private fn unpackFrom(bits: List[int], at: int, done: Bytes) -> Option[Bytes]:
+    decreases len(bits) - at
+    if len(bits) - at < 8 and all(b == 1 for b in bits[at:]):
+        return Some(done)
+    c = try signAt(bits, at, 1, 0)
+    if c.sign >= 256 or c.next <= at:
+        return None
+    return unpackFrom(bits, c.next, done + [c.sign])
+
+private type Sign(sign: int, next: int)
+
+# Reads one bit after another. number is what the bits before gave, twice.
+private fn signAt(bits: List[int], at: int, size: int, number: int) -> Option[Sign]:
+    decreases 31 - size
+    if size > 30 or at < 0 or at >= len(bits):
+        return None
+    now = number + bits[at]
+    k = now - firstOf(size)
+    if 0 <= k < howMany(size, 257):
+        return Some(Sign(nth(size, k, 0), at + 1))
+    return signAt(bits, at + 1, size + 1, 2 * now)
+
+# The byte that has k others of its size before it, among those from i on.
+private fn nth(size: int, k: int, i: int) -> int:
+    decreases 257 - i
+    if i < 0 or i >= 257:
+        return 256
+    if sizes()[i] != size:
+        return nth(size, k, i + 1)
+    return i if k <= 0 else nth(size, k - 1, i + 1)
+
+law comesBack(s: Bytes, text: Bytes):
+    require isPacked(s, text)
+    ensure unpack(s) == Some(text)
+
+private type Text(text: Bytes, next: int)
+
+private fn textAt(s: Bytes, at: int) -> t: Option[Text]:
+    require 0 <= at
+    ensure t is None or at < t.value.next <= len(s)
+    n = try numberAt(s, at, 7)
+    if n.next + n.value > len(s):
+        return None
+    raw = s[n.next:n.next + n.value]
+    if s[at] < 128:
+        return Some(Text(raw, n.next + n.value))
+    text = try unpack(raw)
+    return Some(Text(text, n.next + n.value))
+
+# Headers
+
+# The headers that everybody knows.
+private fn known() -> List[textproto.Header]:
+    return [
+        textproto.Header(":authority", ""), textproto.Header(":method", "GET"),
+        textproto.Header(":method", "POST"), textproto.Header(":path", "/"),
+        textproto.Header(":path", "/index.html"), textproto.Header(":scheme", "http"),
+        textproto.Header(":scheme", "https"), textproto.Header(":status", "200"),
+        textproto.Header(":status", "204"), textproto.Header(":status", "206"),
+        textproto.Header(":status", "304"), textproto.Header(":status", "400"),
+        textproto.Header(":status", "404"), textproto.Header(":status", "500"),
+        textproto.Header("accept-charset", ""), textproto.Header("accept-encoding", "gzip, deflate"),
+        textproto.Header("accept-language", ""), textproto.Header("accept-ranges", ""),
+        textproto.Header("accept", ""), textproto.Header("access-control-allow-origin", ""),
+        textproto.Header("age", ""), textproto.Header("allow", ""), textproto.Header("authorization", ""),
+        textproto.Header("cache-control", ""), textproto.Header("content-disposition", ""),
+        textproto.Header("content-encoding", ""), textproto.Header("content-language", ""),
+        textproto.Header("content-length", ""), textproto.Header("content-location", ""),
+        textproto.Header("content-range", ""), textproto.Header("content-type", ""),
+        textproto.Header("cookie", ""), textproto.Header("date", ""), textproto.Header("etag", ""),
+        textproto.Header("expect", ""), textproto.Header("expires", ""), textproto.Header("from", ""),
+        textproto.Header("host", ""), textproto.Header("if-match", ""),
+        textproto.Header("if-modified-since", ""), textproto.Header("if-none-match", ""),
+        textproto.Header("if-range", ""), textproto.Header("if-unmodified-since", ""),
+        textproto.Header("last-modified", ""), textproto.Header("link", ""), textproto.Header("location", ""),
+        textproto.Header("max-forwards", ""), textproto.Header("proxy-authenticate", ""),
+        textproto.Header("proxy-authorization", ""), textproto.Header("range", ""),
+        textproto.Header("referer", ""), textproto.Header("refresh", ""), textproto.Header("retry-after", ""),
+        textproto.Header("server", ""), textproto.Header("set-cookie", ""),
+        textproto.Header("strict-transport-security", ""), textproto.Header("transfer-encoding", ""),
+        textproto.Header("user-agent", ""), textproto.Header("vary", ""), textproto.Header("via", ""),
+        textproto.Header("www-authenticate", "")
+    ]
+
+# The headers that came last, the newest first, as far as they fit in so many bytes.
+type Table(recent: List[textproto.Header], most: int)
+
+fn room(h: textproto.Header) -> int:
+    return len(h.name) + len(h.value) + 32
+
+fn roomOf(hs: List[textproto.Header]) -> int:
+    return sum(room(h) for h in hs)
+
+private fn fitted(hs: List[textproto.Header], most: int) -> List[textproto.Header]:
+    decreases len(hs)
+    return hs if len(hs) == 0 or roomOf(hs) <= most else fitted(hs[:len(hs) - 1], most)
+
+private fn joined(t: Table, h: textproto.Header) -> Table:
+    return Table(fitted([h] + t.recent, t.most), t.most)
+
+private fn headerAt(t: Table, i: int) -> Option[textproto.Header]:
+    if i <= 0 or i > 61 + len(t.recent):
+        return None
+    return Some(known()[i - 1] if i <= 61 else t.recent[i - 62])
+
+# A header whose name is a number or a text, and whose value is a text.
+private type Field(header: textproto.Header, next: int)
+
+private fn fieldAt(t: Table, s: Bytes, at: int, bits: int) -> f: Option[Field]:
+    require 0 <= at and 1 <= bits <= 8
+    ensure f is None or at < f.value.next <= len(s)
+    n = try numberAt(s, at, bits)
+    if n.value > 0:
+        named = try headerAt(t, n.value)
+        value = try textAt(s, n.next)
+        if value.next <= at or value.next > len(s):
+            return None
+        return Some(Field(textproto.Header(named.name, value.text), value.next))
+    name = try textAt(s, n.next)
+    value = try textAt(s, name.next)
+    if value.next <= at or value.next > len(s):
+        return None
+    return Some(Field(textproto.Header(name.text, value.text), value.next))
+
+type Read(headers: List[textproto.Header], table: Table)
+
+# The headers in s from a place on, after those in done. most is how much room they may
+# take, and limit how large the other side may make the table. It can do so only ahead
+# of the first header.
+private fn readFrom(t: Table, s: Bytes, at: int, done: List[textproto.Header], most: int, limit: int) -> Option[Read]:
+    decreases len(s) - at
+    require 0 <= at
+    if roomOf(done) > most:
+        return None
+    if at >= len(s):
+        return Some(Read(done, t))
+    if s[at] >= 128:
+        n = try numberAt(s, at, 7)
+        return readFrom(t, s, n.next, done + [try headerAt(t, n.value)], most, limit)
+    if s[at] >= 64:
+        f = try fieldAt(t, s, at, 6)
+        return readFrom(joined(t, f.header), s, f.next, done + [f.header], most, limit)
+    if s[at] >= 32:
+        n = try numberAt(s, at, 5)
+        if n.value > limit or len(done) > 0:
+            return None
+        return readFrom(Table(fitted(t.recent, n.value), n.value), s, n.next, done, most, limit)
+    f = try fieldAt(t, s, at, 4)
+    return readFrom(t, s, f.next, done + [f.header], most, limit)
+
+# None means that the two sides no longer know the same.
+private fn read(t: Table, s: Bytes, most: int, limit: int) -> Option[Read]:
+    return readFrom(t, s, 0, [], most, limit)
+
+# What one side knows of the headers that it reads. Its table has at most limit bytes.
+type Reader(table: Table, limit: int):
+    fn new(limit: int) -> Reader:
+        require 0 <= limit < largest
+        ensure result == Reader(Table([], limit), limit)
+
+    # most is how much room the headers may take.
+    fn read(mut self, s: Bytes, most: int) -> Option[List[textproto.Header]]:
+        require 0 <= most < largest
+        ensure self.limit == old(self).limit
+        ensure (result is None) == (read(old(self).table, s, most, old(self).limit) is None)
+        ensure result is None or read(old(self).table, s, most, old(self).limit) == Some(Read(result.value, self.table))
+
+# What it knows of those that it writes. limit is how large the table is from the next
+# headers on.
+type Writer(table: Table, limit: int):
+    invariant 0 <= self.limit <= self.table.most < largest
+
+    fn new(limit: int) -> Writer:
+        require 0 <= limit < largest
+        ensure result == Writer(Table([], limit), limit)
+
+    # Adds the headers to out. Any way to write them is right if the other side reads
+    # them. What is secret, such as a cookie, is not kept in the table, because then
+    # the length of other headers would tell whether they are the same.
+    fn write(mut self, hs: List[textproto.Header], mut out: Bytes):
+        require all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs)
+        ensure out[:len(old(out))] == old(out)
+        ensure read(old(self).table, out[len(old(out)):], roomOf(hs), old(self).limit) == Some(Read(hs, self.table))
+        ensure self.limit == old(self).limit
+
+    # The other side has said how large the table may be. It never gets larger than it
+    # was.
+    fn resize(mut self, limit: int):
+        require 0 <= limit < largest
+        ensure self == old(self).with(limit = limit if limit < old(self).limit else old(self).limit)
