@@ -70,3 +70,38 @@ func TestSmallListsInTheFrame(t *testing.T) {
 	}
 	alike(t, homes, nil, want[:len(want)-1])
 }
+
+// A case that a loop makes again in every round lives in the frame, and what is
+// read from it is what the same round wrote, not what was there before the loop.
+// Found by TestRandomPrograms, seed 607822.
+//
+// [spec: building/optimizations-keep-the-meaning]
+func TestHomeMadeAgainInALoop(t *testing.T) {
+	const code = `type Shape = Dot | Line(a: int, b: int)
+fn byteAt(xs: Bytes, i: int) -> int:
+    return xs[i] if 0 <= i < len(xs) else -1
+fn second(v: Bytes) -> int:
+    w = v.clone()
+    return byteAt(w, 1)
+fn line() -> Shape:
+    return Line(33, second("key"))
+impl f(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    mut s: Shape = line()
+    for i in range(len(xs)):
+        s = line()
+    match s:
+        case Dot:
+            out.push(7)
+        case Line(a, b):
+            out.push(a - b)
+    return out
+`
+	_, xs, wrong, err := differs(t.TempDir(), code, tested(t), nil, [][]int64{{168, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrong != "" {
+		t.Errorf("f(%v): %s", xs, wrong)
+	}
+}
