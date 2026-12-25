@@ -539,6 +539,13 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 			n, _ := power(y.Imm - 1)
 			return b.emit(AddShl, n, x, x)
 		}
+		// Words of a prime are often all ones in parts, which shifts make.
+		if n, ok := power(-y.Imm); ok {
+			return b.emit(Neg, 0, b.op(Shl, x, b.num(n)))
+		}
+		if n, ok := power(y.Imm + 1); ok {
+			return b.op(Sub, b.op(Shl, x, b.num(n)), x)
+		}
 		if n, _ := power(y.Imm & -y.Imm); n > 0 && y.Imm > 0 {
 			return b.op(Shl, b.op(Mul, x, b.num(y.Imm>>n)), b.num(n))
 		}
