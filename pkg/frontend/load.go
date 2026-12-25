@@ -100,7 +100,8 @@ func Unmade(root *Package, lib Library) []string {
 	}
 	made := make([]bool, len(names))
 	var all sync.WaitGroup
-	free := make(chan bool, runtime.GOMAXPROCS(0))
+	// Each load holds the whole package, so more at once cost memory and save no time.
+	free := make(chan bool, min(3, runtime.GOMAXPROCS(0)))
 	for i, n := range names {
 		all.Go(func() {
 			free <- true
@@ -234,6 +235,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.owned()
 	c.sortDefs()
 	c.sortFns()
+	c.acting()
 	c.held()
 	c.steadies()
 	borrows(c.prog, c.calls)

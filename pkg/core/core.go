@@ -523,9 +523,31 @@ type Fn struct {
 	// Asked says that this code was made because other code calls it, so the
 	// module it belongs to was proved without it.
 	Asked bool
+	// Acts says whether a call does something outside of the program.
+	Acts Acting
 	// Missing says that nobody has proved this law yet. Others may use it, and
 	// nothing is built of a program that has one.
 	Missing bool
+}
+
+// Acting says what is known of whether a function does something outside of the
+// program, of what outside.Act names.
+type Acting uint8
+
+const (
+	Quiet  Acting = iota
+	MayAct        // it calls what an interface promises, and that does not tell
+	DoesAct
+)
+
+// ActsName is what promises and proofs call the list of all that a call did
+// outside of the program.
+const ActsName = "acts"
+
+// Reads says that e reads the variable with this name.
+func (e *Expr) Reads(name string) bool {
+	return e != nil && (e.Kind == Var && e.Name == name || slices.ContainsFunc(e.Args, func(a *Expr) bool { return a.Reads(name) }) ||
+		slices.ContainsFunc(e.Arms, func(a *Arm) bool { return a.Result.Reads(name) }))
 }
 
 // The targets that programs are built for: a system and a processor.
@@ -580,6 +602,9 @@ type Program struct {
 	Specs []*Spec
 	Fns   []*Fn
 
+	// Act is the type of the list of what a function did outside of the program,
+	// or nil if no code at hand speaks of it.
+	Act *Type
 	// Main is what the system calls, if this is a program.
 	Main *Fn
 	// Bits is ahead of the names of the defs of std.math.bits, which say what

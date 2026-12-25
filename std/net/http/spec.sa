@@ -10,8 +10,10 @@ use std.net.http.cookiejar
 use std.net.netip
 use std.net.textproto
 use std.net.url
+use std.outside
 use std.strconv
 use std.strings
+use std.time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
 
@@ -749,6 +751,263 @@ fn tunnelTo(host: Bytes, port: int, proxy: url.Url) -> Bytes:
     place = host + ":" + strconv.intText(port)
     return "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(authority(proxy.user), len(authority(proxy.user))) + "\r\n"
 
+# A place that takes calls.
+type Site(scheme: Bytes, host: Bytes, port: int)
+
+fn siteOf(to: url.Url) -> Site:
+    return Site(to.scheme, to.host, portOf(to))
+
+# Whether a call can go out twice without harm.
+fn changesNothing(method: Bytes) -> bool:
+    return method in ["GET", "HEAD", "OPTIONS", "TRACE"]
+
+private fn addressOf(site: Site) -> Bytes:
+    return site.host + ":" + strconv.intText(site.port)
+
+# Whether a connection goes to a site, and with TLS where its scheme asks for that.
+fn isTo(line: outside.Line, site: Site) -> bool:
+    return line == (outside.secret(addressOf(site), site.host, line.protocol) if site.scheme == "https" else outside.plain(addressOf(site)))
+
+private fn isAt(site: Site, a: outside.Act) -> bool:
+    match a:
+        case Dialed(place):
+            return place == outside.plain(addressOf(site))
+        case Greeted(address, host):
+            return address == addressOf(site) and host == site.host
+        case Sent(to, data):
+            return isTo(to, site)
+        case Came(by, reply):
+            return isTo(by, site)
+        case Ended(line):
+            return isTo(line, site)
+        case Failed(at):
+            return isTo(at, site) or at == outside.plain(addressOf(site))
+        case Quit(left):
+            return isTo(left, site)
+        case _:
+            return false
+
+# Whether all of this was done with a site and with no other.
+fn areAt(site: Site, acts: List[outside.Act]) -> bool:
+    return all(isAt(site, a) for a in acts)
+
+# What shows that a connection which had waited was of no use any more: one was lost, or
+# it said something before anybody asked. Over HTTP/2 a server can also say later that
+# it has not looked at a call.
+fn isUseless(acts: List[outside.Act]) -> bool:
+    return outside.hasLost(acts) or len(acts) > 0 and acts[0] is outside.Came
+        or isHeardOverH2(acts)
+
+# Whether something came over HTTP/2.
+fn isHeardOverH2(acts: List[outside.Act]) -> bool:
+    return any(a is outside.Came and a.by.protocol == "h2" for a in acts)
+
+# Whether another connection was opened after something was sent to which no answer came, so
+# that a server may get twice what it was asked for once.
+fn isRepeated(acts: List[outside.Act]) -> bool:
+    decreases len(acts)
+    if len(acts) == 0:
+        return false
+    before = acts[:len(acts) - 1]
+    return isRepeated(before) or acts[len(acts) - 1] is outside.Dialed and outside.hasSent(before) and not outside.hasHeard(before)
+
+# Whether a connection was opened though nothing had shown that one which waited was of no use.
+fn isHasty(acts: List[outside.Act]) -> bool:
+    decreases len(acts)
+    if len(acts) == 0:
+        return false
+    before = acts[:len(acts) - 1]
+    return isHasty(before) or acts[len(acts) - 1] is outside.Dialed and not isUseless(before)
+
+# How many calls went out, without HTTP/2, since a connection was opened last.
+private fn asksSince(acts: List[outside.Act]) -> int:
+    decreases len(acts)
+    if len(acts) == 0:
+        return 0
+    last = acts[len(acts) - 1]
+    if last is outside.Dialed:
+        return 0
+    return asksSince(acts[:len(acts) - 1]) + (1 if last is outside.Sent and last.to.protocol != "h2" else 0)
+
+# Whether a second call went out over the same connection.
+fn isAskedTwice(acts: List[outside.Act]) -> bool:
+    decreases len(acts)
+    return len(acts) > 0 and (isAskedTwice(acts[:len(acts) - 1]) or asksSince(acts) > 1)
+
+# All that was sent without HTTP/2.
+fn asks(acts: List[outside.Act]) -> List[Bytes]:
+    return [a.data for a in acts if a is outside.Sent and a.to.protocol != "h2"]
+
+# What came after the last that was sent.
+fn answerIn(acts: List[outside.Act]) -> Bytes:
+    decreases len(acts)
+    if len(acts) == 0:
+        return ""
+    last = acts[len(acts) - 1]
+    if last is outside.Sent:
+        return ""
+    return answerIn(acts[:len(acts) - 1]) + (last.reply if last is outside.Came else "")
+
+# What a client did to get one reply, when a connection waited to each of the sites in open.
+# jar has the cookies at first, of which it sent those that were valid at now. At kept it has
+# put those of the reply into the jar.
+type Trip(e: Errand, jar: cookiejar.Jar, now: int, kept: int, open: List[Site], acts: List[outside.Act], reply: Result[Reply, errors.Problem])
+
+private fn cookiesOf(t: Trip) -> Bytes:
+    return t.jar.header(t.e.to, t.now)
+
+# The values of the headers Set-Cookie.
+fn cookieLines(headers: List[textproto.Header]) -> List[Bytes]:
+    return [h.value for h in headers if strings.equalFold(h.name, "set-cookie")]
+
+# What a jar has after a reply from to with these headers.
+fn withCookies(jar: cookiejar.Jar, to: url.Url, headers: List[textproto.Header], at: int) -> cookiejar.Jar:
+    require 0 <= at < time.endOfTime
+    return jar.with(cookies = cookiejar.added(jar.cookies, jar.shared, to, cookieLines(headers), at))
+
+fn jarAfter(t: Trip) -> cookiejar.Jar:
+    require 0 <= t.kept < time.endOfTime
+    return t.jar if t.reply is Err else withCookies(t.jar, t.e.to, t.reply.value.headers, t.kept)
+
+private fn isAsked(d: Bytes, c: Call) -> bool:
+    return isSound(c) and d == writeCall(c, true)
+
+# With no proxy and without HTTP/2, the call is all that goes out, and one that changes
+# something goes out once. Any other goes out at most twice, and then over two connections.
+# There is no reply without a call.
+fn isExact(t: Trip) -> bool:
+    return all(isAsked(d, callFor(t.e, cookiesOf(t))) for d in asks(t.acts))
+        and len(asks(t.acts)) <= (2 if changesNothing(t.e.method) else 1) and not isAskedTwice(t.acts)
+        and (t.reply is Err or isHeardOverH2(t.acts) or asks(t.acts) != [])
+
+# Whether r is the head of what came. In HTTP/2 the frames would say.
+fn isHead(t: Trip, r: Reply) -> bool:
+    if isHeardOverH2(t.acts):
+        return true
+    match readStart(t.e.method, answerIn(t.acts)):
+        case Begun(status, headers, next, body, keep):
+            return status == r.status and headers == r.headers
+        case _:
+            return false
+
+# Whether a call cannot go out at all: the server set a cookie that is no text, the proxy is
+# of no use for it, or its headers are too long for HTTP/2.
+fn isUnfit(proxy: Proxy, t: Trip, why: errors.Problem) -> bool:
+    return why is errors.Invalid and (not proxy is Direct or not textproto.isText(cookiesOf(t)))
+        or why is errors.TooLong and not h2.areShort(callFields(callFor(t.e, cookiesOf(t)), "https"))
+
+# Whether a try that gave no reply had a cause: the call could not go out, or a connection was
+# lost or said what is no reply. Without a proxy and HTTP/2, there is none once a reply came.
+fn isExcused(proxy: Proxy, t: Trip, why: errors.Problem) -> bool:
+    if isUnfit(proxy, t, why):
+        return true
+    if proxy is Direct and not isHeardOverH2(t.acts):
+        if asks(t.acts) == []:
+            return outside.hasLost(t.acts)
+        if readStart(t.e.method, answerIn(t.acts)) is Begun:
+            return false
+    return outside.hasLost(t.acts) or outside.hasHeard(t.acts)
+
+# A connection that waits is used, and otherwise the first thing is to open one. HTTP/2 can
+# need a second one. A call that changes something goes out once, without a proxy it goes to
+# the server and to nobody else, the reply is what came, and a failure has a cause.
+fn isFair(proxy: Proxy, t: Trip) -> bool:
+    return outside.dials(t.acts) <= (2 if isHeardOverH2(t.acts) else 1)
+        and (not isHasty(t.acts) if siteOf(t.e.to) in t.open else t.acts == [] or t.acts[0] is outside.Dialed)
+        and (changesNothing(t.e.method) or not isRepeated(t.acts))
+        and (not proxy is Direct or isExact(t) and areAt(siteOf(t.e.to), t.acts))
+        and (outside.hasHeard(t.acts) and isHead(t, t.reply.value) if t.reply is Ok else isExcused(proxy, t, t.reply.why))
+
+fn isEnded(acts: List[outside.Act]) -> bool:
+    return len(acts) > 0 and acts[len(acts) - 1] is outside.Ended
+
+# Whether a body that began as at is whole after it came, when ended says that no more comes.
+fn isComplete(at: bodies.Stage, came: Bytes, ended: bool) -> bool:
+    return bodies.after(at, came) is bodies.Over or bodies.after(at, came) is bodies.Endless and ended
+
+# Whether the connection can take another call: the reply says so, and it came whole and
+# nothing else. more is what came after the trip. HTTP/2 is left out.
+fn isKept(t: Trip, more: Bytes) -> bool:
+    if isHeardOverH2(t.acts):
+        return false
+    match readStart(t.e.method, answerIn(t.acts)):
+        case Begun(status, headers, next, body, keep):
+            came = answerIn(t.acts)[next:] + more
+            return keep and bodies.after(body, came) is bodies.Over and bodies.used(body, came) == len(came)
+        case _:
+            return false
+
+# One trip leads to the next: the reply sends the client there with the cookies that it has
+# then, and the connection waits if it can.
+fn leadsTo(a: Trip, b: Trip) -> bool:
+    return a.reply is Ok and next(a.e, a.reply.value) == Some(b.e)
+        and 0 <= a.kept < time.endOfTime and b.jar == jarAfter(a)
+        and (not isKept(a, "") or siteOf(a.e.to) in b.open)
+
+# What a client did for an errand: it gave up the reply that it had before, went where the
+# replies sent it, and read the body of the last one.
+type Tour(before: List[outside.Act], trips: List[Trip], rest: List[outside.Act])
+
+private fn doneIn(trips: List[Trip]) -> List[outside.Act]:
+    decreases len(trips)
+    if len(trips) == 0:
+        return []
+    return doneIn(trips[:len(trips) - 1]) + trips[len(trips) - 1].acts
+
+fn actsOf(t: Tour) -> List[outside.Act]:
+    return t.before + doneIn(t.trips) + t.rest
+
+# Whether each of the trips is fair and leads to the next, of which there are at most hops.
+fn isRoute(proxy: Proxy, trips: List[Trip], hops: int) -> bool:
+    return 0 < len(trips) <= hops + 1 and all(isFair(proxy, t) for t in trips)
+        and all(leadsTo(trips[i], trips[i + 1]) for i in range(len(trips) - 1))
+
+# Whether a reply is the last one: it sends the client nowhere, or hops are used up.
+fn isSettled(trips: List[Trip], hops: int) -> bool:
+    require len(trips) > 0
+    t = trips[len(trips) - 1]
+    return t.reply is Err or next(t.e, t.reply.value) is None or len(trips) == hops + 1
+
+# Whether a client has the cookies that it should have after a tour.
+fn isJarAfter(jar: cookiejar.Jar, trips: List[Trip]) -> bool:
+    require len(trips) > 0
+    t = trips[len(trips) - 1]
+    return 0 <= t.kept < time.endOfTime and jar == jarAfter(t)
+
+# Whether a client with this jar and these connections has gone so for an errand, as far as
+# it had to. Giving up a reply opens no connection and asks for nothing.
+fn isTour(t: Tour, e: Errand, jar: cookiejar.Jar, open: List[Site], proxy: Proxy, hops: int) -> bool:
+    return isRoute(proxy, t.trips, hops) and isSettled(t.trips, hops) and t.trips[0].e == e and t.trips[0].jar == jar
+        and (open == [] or t.before == [] and t.trips[0].open == open)
+        and outside.dials(t.before) == 0 and asks(t.before) == []
+        and outside.dials(t.rest) == 0 and asks(t.rest) == []
+        and (not proxy is Direct or areAt(siteOf(t.trips[len(t.trips) - 1].e.to), t.rest))
+
+private fn isCoded(e: Errand) -> bool:
+    return any(isOneOf(h, ["accept-encoding", "range"]) for h in e.headers)
+
+# What send asks for. It takes a body that comes compressed, if the errand says nothing of it.
+fn askedFor(e: Errand) -> Errand:
+    return e if isCoded(e) else e.with(headers = e.headers + [textproto.Header("Accept-Encoding", "gzip")])
+
+# Whether gave is what came: the body whole and without the compression that send has asked
+# for, or a failure if there is no such body. What came over HTTP/2 is not looked at.
+fn isAnswer(t: Trip, rest: List[outside.Act], coded: bool, most: int, gave: Result[Reply, errors.Problem]) -> bool:
+    require 0 <= most < 0x1000000000000
+    if t.reply is Err:
+        return gave == t.reply
+    if isHeardOverH2(t.acts):
+        return true
+    match readStart(t.e.method, answerIn(t.acts)):
+        case Begun(status, headers, next, body, keep):
+            came = answerIn(t.acts)[next:] + answerIn(rest)
+            whole = Reply(status, headers, bodies.given(body, came))
+            if not isComplete(body, came, isEnded(rest)) or len(whole.body) > most:
+                return gave is Err
+            return gave == (Ok(whole) if coded else unpacked(whole, most))
+        case _:
+            return false
+
 # Asks servers. It keeps their cookies, and keeps connections open, so that the
 # next errand to the same host takes less time. It goes where next says, up to hops
 # times. No part of a call may take longer than so many milliseconds, and no body
@@ -757,7 +1016,10 @@ fn tunnelTo(host: Bytes, port: int, proxy: url.Url) -> Bytes:
 # What it sends for an errand is writeCall(callFor(e, …), …), and what comes is
 # read as readStart and bodies say. Over TLS it offers HTTP/2, in which it sends
 # callFields(callFor(e, …), "https") and the body.
-type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, terms: net.Terms) implements io.Reader:
+#
+# open has the sites to which a connection waits, and none while an answer is read. tour is
+# what was done for the last errand.
+type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, terms: net.Terms, proof open: List[Site], proof tour: Tour) implements io.Reader:
     invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
 
     # The answer to an errand with its whole body, which may come compressed on the
@@ -765,6 +1027,14 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, ter
     fn send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         require isReady(e)
         ensure result is Ok or errors.possible(result.why)
+        ensure acts == actsOf(self.tour)
+        ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour)
+        ensure isTour(self.tour, askedFor(e), old(self).jar, old(self).open, self.proxy, self.hops)
+        ensure isJarAfter(self.jar, self.tour.trips)
+        ensure isAnswer(self.tour.trips[len(self.tour.trips) - 1], self.tour.rest, isCoded(e), self.most, result)
+        # The connection waits for the next errand.
+        ensure not isKept(self.tour.trips[len(self.tour.trips) - 1], answerIn(self.tour.rest)) or result is Err
+            or siteOf(self.tour.trips[len(self.tour.trips) - 1].e.to) in self.open
 
     # The same without the body, which read then gives piece by piece, just as it
     # was sent. The next errand gives up what is left of it.
@@ -772,8 +1042,15 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, ter
         require isReady(e)
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or result.value.body == ""
+        ensure acts == actsOf(self.tour) and self.tour.rest == []
+        ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour)
+        ensure isTour(self.tour, e, old(self).jar, old(self).open, self.proxy, self.hops)
+        ensure isJarAfter(self.jar, self.tour.trips)
+        ensure result == self.tour.trips[len(self.tour.trips) - 1].reply
 
-    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure self == old(self).with(open = self.open)
 
     # Forgets the cookies, so that the next errand can be somebody else's.
     fn forget(mut self):
@@ -784,16 +1061,16 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, ter
     # protocols there is no HTTP/2.
     fn secureBy(mut self, terms: net.Terms):
         require net.areFit(terms)
-        ensure self == old(self).with(terms = terms)
+        ensure self == old(self).with(terms = terms, open = [])
 
 # With 10 hops, 30 seconds, 64 MiB and the proxy of the environment.
 fn client() -> Client:
-    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30000, 67108864, Environment, net.terms(["h2", "http/1.1"]))
+    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30000, 67108864, Environment, net.terms(["h2", "http/1.1"]), [], Tour([], [], []))
 
 fn clientWith(hops: int, ms: int, most: int, proxy: Proxy, jar: cookiejar.Jar) -> Client:
     require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
     require not proxy is Through or url.isSound(proxy.to) and proxy.to.scheme in ["http", "https", "socks5"]
-    ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]))
+    ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []))
 
 # What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: Bytes) -> Result[Reply, errors.Problem]:

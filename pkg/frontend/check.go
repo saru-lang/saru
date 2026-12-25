@@ -637,8 +637,8 @@ func (c *checker) clauses(f *core.Fn) {
 	for i, e := range f.Requires {
 		f.Requires[i] = c.ghost(e, boolean)
 	}
-	c.before = false
 	c.measure(f.Decreases)
+	c.before = false
 	if f.Result.Kind != core.Unit {
 		c.result = f.Result
 	}
@@ -752,6 +752,9 @@ func fixed(e *core.Expr) bool {
 func (c *checker) declare(pos core.Pos, name string, b *binding) {
 	if c.scope[name] != nil {
 		core.Fail(pos, "duplicate", "%s is already in scope", strings.TrimPrefix(name, ".from"))
+	}
+	if c.actsHere(name) {
+		core.Fail(pos, "acts", "acts is what a function does outside of the program, so nothing else can have this name")
 	}
 	b.id = c.unique(name)
 	c.scope[name] = b
@@ -1296,6 +1299,9 @@ func (c *checker) lookup(e *core.Expr) *binding {
 		return &binding{id: "result", typ: c.result}
 	}
 	b := c.scope[e.Name]
+	if b == nil && c.actsHere(e.Name) {
+		return &binding{id: core.ActsName, typ: c.actsType(e.Pos), ghost: true, mut: true}
+	}
 	if b == nil {
 		core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)
 	}

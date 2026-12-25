@@ -459,6 +459,9 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 	}
 	var out []contract
 	for _, e := range f.Ensures {
+		if at[core.ActsName] == nil && e.Reads(core.ActsName) {
+			continue // the caller does not know which acts were those of this call
+		}
 		out = append(out, contract{e.Pos, "a promise of " + f.Name, g.meaning(e, at)})
 	}
 	s := f.Implements
@@ -519,6 +522,9 @@ func (g *gen) function(f *core.Fn) {
 		}
 	}
 	g.entry = in
+	if g.canTell(f) {
+		st.env[core.ActsName] = kernel.Empty(sortOf(g.prog.Act))
+	}
 	for _, c := range g.requires(f, in) {
 		st.assume(c.f)
 	}
@@ -538,6 +544,9 @@ func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
 	final := env{}
 	for n := range g.entry {
 		final[n] = st.env[n]
+	}
+	if did := st.env[core.ActsName]; did != nil {
+		final[core.ActsName] = did
 	}
 	// Nobody sees a value again after its drop.
 	if self := (&core.Expr{Kind: core.Var, Name: "self"}); !g.fn.Private && g.open(self) && g.prog.Type(g.fn.Params[0].Type.Name).Drop != g.fn.Name {
@@ -688,6 +697,10 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	changed := map[string]bool{}
 	assigned(s.Then, changed)
 	at := st.fork()
+	if changed[core.ActsName] || g.acts(s.Expr) || g.act(s.Then) {
+		delete(changed, core.ActsName)
+		g.didSome(at)
+	}
 	for _, n := range sortedNames(changed) {
 		if at.env[n] != nil {
 			g.renew(at, n)

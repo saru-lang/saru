@@ -25,6 +25,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `os/user` | The users and groups of the computer |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP |
+| `outside` | What promises say of all that a call did over the network, such as how many connections it opened and what it sent; `net` and the client of `net/http` promise it |
 | `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5) |
 | `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long |
 | `net/http/httputil` | A server that passes requests on to another one |

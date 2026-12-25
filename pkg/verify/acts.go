@@ -1,0 +1,78 @@
+package verify
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
+)
+
+// What the function at hand did outside of the program so far is a list that
+// only grows. A call adds a list of which its promises are known, and whatever
+// may do more than is known adds a list of which nothing is.
+
+// canTell says that what a function promises may speak of its acts. One that has
+// a parameter with this name does nothing outside, and speaks of that.
+func (g *gen) canTell(f *core.Fn) bool {
+	return g.prog.Act != nil && !f.Proof && !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Name == core.ActsName })
+}
+
+// unknownActs gives a list of acts of which nothing is known.
+func (g *gen) unknownActs() *kernel.Term { return g.fresh(core.ActsName, sortOf(g.prog.Act)) }
+
+// did adds acts to those of the function at hand. The first ones are the list, so
+// that a promise about them reads as the callee has made it.
+func (g *gen) did(st *state, acts *kernel.Term) {
+	if so := st.env[core.ActsName]; so.Op != kernel.OpEmpty {
+		acts = kernel.Concat(so, acts)
+	}
+	st.env[core.ActsName] = acts
+}
+
+// didSome adds acts of which nothing is known. No proof can speak of them where
+// no code at hand has the type of an act.
+func (g *gen) didSome(st *state) {
+	if g.canTell(g.fn) {
+		g.did(st, g.unknownActs())
+	}
+}
+
+// maybeDid takes over what was done in a part of an expression that runs only
+// under a condition.
+func (g *gen) maybeDid(st *state, when *kernel.Term, side *state) {
+	if was, is := st.env[core.ActsName], side.env[core.ActsName]; was != is {
+		st.env[core.ActsName] = choose(when, is, was)
+	}
+}
+
+// began gives the act that starts a task. What the task does is no act of the
+// function that started it, as nobody knows how far it is.
+func (g *gen) began() *kernel.Term {
+	s := sortOf(g.prog.Act.Elem)
+	i := slices.IndexFunc(g.prog.Type(g.prog.Act.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "Began") })
+	if i < 0 {
+		panic("std.outside has no act for a task that begins")
+	}
+	return kernel.Push(kernel.Empty(sortOf(g.prog.Act)), kernel.Con(s, i))
+}
+
+// act says that some statement may do something outside of the program.
+func (g *gen) act(b []*core.Stmt) bool {
+	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
+		return !s.Ghost && (g.acts(s.Expr) || g.acts(s.Place) || g.act(s.Then) || g.act(s.Else) ||
+			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return g.act(a.Body) }))
+	})
+}
+
+func (g *gen) acts(e *core.Expr) bool {
+	if e == nil {
+		return false
+	}
+	if e.Kind == core.Call {
+		if f := g.prog.Fn(e.Name); f != nil && f.Acts != core.Quiet {
+			return true
+		}
+	}
+	return slices.ContainsFunc(e.Args, g.acts) || slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return g.acts(a.Result) })
+}

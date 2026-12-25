@@ -2,6 +2,7 @@ use std.crypto.rand
 use std.crypto.tls
 use std.crypto.x509
 use std.errors
+use std.outside
 use std.strings
 use std.syscall
 
@@ -16,39 +17,53 @@ struct SecureConn:
     private early: Bytes
     private at: int
     private ended: bool
+    proof to: outside.Line
 
     invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
     invariant 0 <= self.at <= len(self.early)
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
-        while true:
-            invariant into == old(into)
-            invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
-            invariant 0 <= self.at <= len(self.early)
-            if self.at < len(self.early) or self.ended:
-                given = self.taken(mut into, most)
-                return Ok(given)
-            mut came: Bytes = []
-            n = try self.line.read(mut came, piece)
-            try self.decrypt(came)
+        n = self.obtain(mut into, most, -1)
+        proof:
+            acts += outside.heard(self.to, into[len(old(into)):], n is Err)
+        return n
 
     impl readOpen(mut self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+        n = self.obtain(mut into, most, l.number())
+        proof:
+            acts += outside.heard(self.to, into[len(old(into)):], n is Err)
+        return n
+
+    fn obtain(mut self, mut into: Bytes, most: int, listener: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+        ensure self.to == old(self).to
         while true:
-            invariant into == old(into)
+            invariant into == old(into) and self.to == old(self).to
             invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
             invariant 0 <= self.at <= len(self.early)
             if self.at < len(self.early) or self.ended:
                 given = self.taken(mut into, most)
                 return Ok(given)
             mut came: Bytes = []
-            n = try self.line.readOpen(mut came, piece, l)
+            n = try self.line.obtain(mut came, piece, listener)
             try self.decrypt(came)
 
     impl write(mut self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+        done = self.put(data)
+        proof:
+            acts += outside.said(self.to, data, done is Err)
+        return done
+
+    fn put(mut self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure self.to == old(self).to
         mut done = 0
         mut reply: Bytes = []
         while done < len(data):
-            invariant 0 <= done <= len(data)
+            invariant 0 <= done <= len(data) and self.to == old(self).to
             invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
             invariant 0 <= self.at <= len(self.early)
             decreases len(data) - done
@@ -59,7 +74,7 @@ struct SecureConn:
             if not (self.state.stage is Open):
                 self.ended = true
                 return Err(errors.Garbled)
-            try self.line.write(reply)
+            try self.line.put(reply)
             done = end
         return Ok
 
@@ -76,13 +91,26 @@ struct SecureConn:
         return self.line.remoteAddr()
 
     impl closeWrite(mut self) -> Result[Nothing, errors.Problem]:
-        self.sayEnd()
-        return self.line.closeWrite()
+        proof:
+            acts += [outside.Quit(self.to)]
+        self.end()
+        return self.line.quit()
 
     impl below(self) -> Result[Conn, errors.Problem]:
         return self.line.twin()
 
     impl feed(mut self, came: Bytes, mut into: Bytes) -> Result[bool, errors.Problem]:
+        more = self.opened(came, mut into)
+        proof:
+            data = into[len(old(into)):]
+            acts += [outside.Came(self.to, data)] if len(data) > 0 else []
+            acts += [outside.Failed(self.to)] if more is Err else [] if more.value else [outside.Ended(self.to)]
+        return more
+
+    # Adds to into what these bytes carry, and says whether more can come.
+    fn opened(mut self, came: Bytes, mut into: Bytes) -> Result[bool, errors.Problem]:
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure self.to == old(self).to
         if self.at < len(self.early):
             into.append(self.early[self.at:])
             self.early = []
@@ -96,24 +124,41 @@ struct SecureConn:
 
     impl arrived(mut self, mut into: Bytes) -> bool:
         mut came: Bytes = []
-        open = self.line.arrived(mut came)
-        match self.feed(came, mut into):
-            case Ok(more):
-                return open and more
-            case Err(_):
-                return false
+        open = self.line.gathered(mut came)
+        more = self.opened(came, mut into)
+        good = open is Ok and open.value and more is Ok and more.value
+        proof:
+            data = into[len(old(into)):]
+            assert into == old(into) + data
+            if len(data) > 0:
+                assert into != old(into)
+                acts += [outside.Came(self.to, data)]
+            if not good:
+                if open is Err or more is Err:
+                    acts += [outside.Failed(self.to)]
+                else:
+                    acts += [outside.Ended(self.to)]
+            assert len(data) == 0 or acts[0] is outside.Came
+        return good
 
     impl sayEnd(mut self):
+        proof:
+            acts += [outside.Quit(self.to)]
+        self.end()
+
+    fn end(mut self):
+        ensure self.to == old(self).to
         if not self.ended:
             mut reply: Bytes = []
             self.state.finishSending(mut reply)
             self.ended = true
-            done = self.line.write(reply)
+            done = self.line.put(reply)
 
     # Gives what came before.
     fn taken(mut self, mut into: Bytes, most: int) -> int:
         require 0 < most
         ensure 0 <= result <= most and into[:len(old(into))] == old(into) and len(into) == len(old(into)) + result
+        ensure self.to == old(self).to
         left = len(self.early) - self.at
         n = left if left < most else most
         into.append(self.early[self.at:self.at + n])
@@ -126,6 +171,7 @@ struct SecureConn:
     # Decrypts what the line gave, which is nothing at its end.
     fn decrypt(mut self, came: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure self.to == old(self).to
         if len(came) == 0:
             self.ended = true
             return Err(errors.Cut)
@@ -135,7 +181,7 @@ struct SecureConn:
         self.state.receive(came, trusted, syscall.now() // 1000, mut reply, mut data)
         self.ended = not (self.state.stage is Open)
         if len(reply) > 0:
-            try self.line.write(reply)
+            try self.line.put(reply)
         if self.state.stage is Broken:
             return Err(errors.Garbled)
         self.early.append(data)
@@ -150,9 +196,10 @@ struct SecureConn:
     impl ticket(self) -> Option[tls.Ticket]:
         return self.state.ticket.clone()
 
-    fn of(take line: Conn, take state: tls.Tls, take early: Bytes) -> SecureConn:
+    fn of(take line: Conn, take state: tls.Tls, take early: Bytes, proof host: Bytes) -> SecureConn:
         require tls.isSound(state) and state.stage is Open
-        return SecureConn(line, state, early, 0, false)
+        ensure result.to == outside.secret(line.to.address, host, state.protocol) and result.state == state
+        return SecureConn(line, state, early, 0, false, outside.secret(line.to.address, host, state.protocol))
 
 fn trustedOf(clients: tls.Clients) -> List[x509.Cert]:
     match clients:
@@ -164,6 +211,16 @@ fn trustedOf(clients: tls.Clients) -> List[x509.Cert]:
             return trusted.clone()
 
 impl secured(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
+    proof:
+        address = c.to.address
+    made = greeted(c, by)
+    proof:
+        acts += outside.greeted(address, "", made is Err)
+    return made
+
+fn greeted(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
+    require tls.isReady(by)
+    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else errors.possible(result.why)
     chance = rand.read(32)
     secret = rand.read(64)
     salt = rand.read(32)
@@ -177,23 +234,23 @@ impl secured(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]
         assert 0 <= now and now < 0x1000000000000
     while true:
         invariant before is None or len(before.value.said) <= 300
-        n = try c.read(mut came, least)
+        n = try c.obtain(mut came, least, -1)
         if n == 0 or len(came) >= 65540:
             return Err(errors.Garbled)
         match tls.meet(by, before, came, chance, secret, salt, now):
             case More:
                 pass
             case TurnedAway(reply):
-                try c.write(reply)
+                try c.put(reply)
                 return Err(errors.Garbled)
             case Again(reply, retry, rest):
-                try c.write(reply)
+                try c.put(reply)
                 before = Some(retry.clone())
                 came = rest.clone()
             case Met(first):
-                try c.write(first.reply)
+                try c.put(first.reply)
                 trusted = trustedOf(by.clients.clone())
-                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone())
+                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone(), "")
 
 impl terms(protocols: List[Bytes]) -> Terms:
     return Terms(protocols.clone(), None, None, None)
@@ -208,10 +265,17 @@ impl dialSecureWith(address: Bytes, by: Terms, ms: int) -> Result[SecureConn, er
         case Some(parts):
             mut c = try dial(address)
             c.setTimeout(ms)
-            mut safe = try securedWith(c, parts.before, by)
+            proof:
+                did = acts
+            made = securedWith(c, parts.before, by)
+            proof:
+                outside.joined(did, acts[len(did):])
+            mut safe = try made
             safe.setDeadline(0)
             return Ok(safe)
         case None:
+            proof:
+                acts += outside.dialed(outside.plain(address), true)
             return Err(errors.Invalid)
 
 impl dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
@@ -221,6 +285,17 @@ impl securedTo(take c: Conn, host: Bytes, protocols: List[Bytes]) -> Result[Secu
     return securedWith(c, host, Terms(protocols.clone(), None, None, None))
 
 impl securedWith(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.Problem]:
+    proof:
+        address = c.to.address
+    made = greeting(c, host, by)
+    proof:
+        acts += outside.greeted(address, host, made is Err)
+    return made
+
+fn greeting(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.Problem]:
+    require areFit(by)
+    ensure result is Err or result.value.state.protocol == "" or result.value.state.protocol in by.protocols
+    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     name = small(host)
     if len(name) < 1 or len(name) > 253:
         return Err(errors.UnknownHost)
@@ -237,7 +312,7 @@ impl securedWith(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, err
                 first = tls.startAgain(ticket, by.protocols.clone(), chance, secret, now)
         case None:
             pass
-    try c.write(first.reply)
+    try c.put(first.reply)
     mut trusted: List[x509.Cert] = []
     match by.trusted:
         case Some(list):
@@ -245,17 +320,24 @@ impl securedWith(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, err
         case None:
             trusted = roots()
     came = try some(c)
-    return agreeClient(c, first.state.clone(), came, trusted, now, by.id.clone())
+    agreed = try agreeClient(c, first.state.clone(), came, trusted, now, by.id.clone(), host)
+    chosen = agreed.protocol()
+    for i in range(len(by.protocols)):
+        if chosen == by.protocols[i]:
+            return Ok(agreed)
+    if chosen == "":
+        return Ok(agreed)
+    return Err(errors.Garbled)
 
 fn some(c: Conn) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     mut came: Bytes = []
-    n = try c.read(mut came, piece)
+    n = try c.obtain(mut came, piece, -1)
     return Ok(came) if n > 0 else Err(errors.Cut)
 
-fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, keys: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, keys: List[Bytes], proof host: Bytes) -> Result[SecureConn, errors.Problem]:
     require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and all(len(k) == 32 for k in keys)
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     mut state = given
     mut came = first
     mut reply: Bytes = []
@@ -264,7 +346,7 @@ fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: Li
         invariant tls.isSound(state)
         state.receive(came, trusted, now, mut reply, mut data)
         if len(reply) > 0:
-            try c.write(reply)
+            try c.put(reply)
             reply = []
         if state.stage is Open:
             if len(keys) > 0 and state.host == "":
@@ -273,9 +355,9 @@ fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: Li
                 chance = rand.read(24)
                 state.invite(keys[0], chance, now, mut reply)
                 if len(reply) > 0:
-                    try c.write(reply)
+                    try c.put(reply)
             if state.stage is Open:
-                return Ok(SecureConn.of(c, state, data))
+                return Ok(SecureConn.of(c, state, data, host))
             return Err(errors.Garbled)
         match state.stage:
             case Broken(why):
@@ -288,9 +370,9 @@ fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: Li
                 pass
         came = try some(c)
 
-fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, id: Option[tls.Identity]) -> Result[SecureConn, errors.Problem]:
+fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, id: Option[tls.Identity], proof host: Bytes) -> Result[SecureConn, errors.Problem]:
     require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and (id is None or tls.isFit(id.value))
-    ensure result is Ok or errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     mut state = given
     mut came = first
     mut reply: Bytes = []
@@ -304,12 +386,12 @@ fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: Li
                 assert id is None or tls.isFit(id.value)
             sig = state.show(id.clone(), chance, mut reply)
         if len(reply) > 0:
-            try c.write(reply)
+            try c.put(reply)
             reply = []
         if state.stage is Open:
             proof:
                 assert state.stage is Open
-            return Ok(SecureConn.of(c, state, data))
+            return Ok(SecureConn.of(c, state, data, host))
         match state.stage:
             case Broken(why):
                 if why is Untrusted:

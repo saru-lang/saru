@@ -16,6 +16,9 @@ func (g *gen) start(st *state, e *core.Expr) (out *kernel.Term, due []*kernel.Te
 	call := e.Args[0]
 	f := g.prog.Fn(call.Name)
 	in, final := g.calls(st, call)
+	if f.Acts != core.Quiet && g.prog.Act != nil {
+		g.did(st, g.began())
+	}
 	out = g.fresh(f.Name, sortOf(f.Result))
 	result := out
 	if f.Result.Kind == core.Unit {

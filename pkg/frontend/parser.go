@@ -920,7 +920,12 @@ func (p *parser) promise() {
 		p.src.defs = append(p.src.defs, d)
 		return
 	}
-	if f.pure == nil && (f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled })) {
+	acts := slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Reads(core.ActsName) }) &&
+		!slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Name == core.ActsName })
+	if acts && f.pure != nil {
+		core.Fail(f.Pos, "acts", "%s says what it gives with a body, which does nothing outside of the program; say what is true of the result with ensure instead", f.Name)
+	}
+	if f.pure == nil && (acts || f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled })) {
 		p.src.contracts = append(p.src.contracts, f)
 		return
 	}
@@ -1252,6 +1257,11 @@ func (p *parser) stmt() []*core.Stmt {
 	switch {
 	case p.opens():
 		return p.channel()
+	case p.ghost && p.is(core.ActsName) && after == "+=":
+		p.system(t.pos)
+		s.Kind, s.Ghost, s.Place = core.Assign, true, p.expr()
+		p.next()
+		s.Expr = node(core.Add, t.pos, duplicate(s.Place), p.expr())
 	case p.is("mut") || t.kind == 'n' && !reserved[t.text] && (after == "=" || after == ":"):
 		p.binding(s)
 	case p.is("proof"):

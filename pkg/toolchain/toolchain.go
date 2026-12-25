@@ -54,6 +54,10 @@ type Result struct {
 	// in a loop of its own, so that what they promise may never come.
 	Waits []Wait `json:"waits,omitempty"`
 
+	// Unsaid names the promised functions of which spec.sa leaves something
+	// open, so that no proof covers it.
+	Unsaid []Unsaid `json:"unsaid,omitempty"`
+
 	program *core.Program
 }
 
@@ -182,6 +186,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
+		r.Unsaid = unsaid(prog)
 		if prog.Main == nil {
 			r.Unmade = frontend.Unmade(root, std.Module)
 		}

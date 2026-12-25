@@ -43,7 +43,15 @@ struct Caller:
     goneAway: bool
     goLast: int
 
-    self = Caller(self.limits, self.sent, self.room, self.largest, self.called)
+    self = Caller(
+        self.limits,
+        self.sent,
+        self.room,
+        self.largest,
+        self.called,
+        not self.dead and not self.goneAway
+            and self.called <= 0x7ffffffd and sum(1 for o in self.open if not o.gotEnd) < self.peerStreams
+    )
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
     invariant 0 <= self.called < 0x80000000
     invariant 0 <= self.peer < 0x80000000 and 0 <= self.peerStreams < 0x80000000
@@ -178,6 +186,17 @@ struct Caller:
                 for e in events[len(old(events)):]
             )
 
+    impl isReady(self) -> bool:
+        mut busy = 0
+        for i in range(len(self.open)):
+            invariant 0 <= busy <= i
+            invariant busy == sum(1 for o in self.open[:i] if not o.gotEnd)
+            if not self.open[i].gotEnd:
+                busy += 1
+        assert self.open[:len(self.open)] == self.open
+        return not self.dead and not self.goneAway
+            and self.called <= 0x7ffffffd and busy < self.peerStreams
+
     impl isOver(self) -> bool:
         return self.dead or self.goneAway or self.called > 0x7ffffffd
 
@@ -192,12 +211,7 @@ struct Caller:
         proof:
             fitsNone(self.largest, self.room)
             assert out[start:] == ""
-        mut busy = 0
-        for i in range(len(self.open)):
-            invariant 0 <= busy <= i
-            if not self.open[i].gotEnd:
-                busy += 1
-        if self.dead or self.goneAway or self.called > 0x7ffffffd or busy >= self.peerStreams:
+        if not self.isReady():
             return None
         mut id = 1
         if self.called != 0:

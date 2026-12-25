@@ -48,9 +48,10 @@ var errRejected = errors.New("rejected")
 func main() {
 	// The prover makes much garbage and lives for a short time.
 	// Above the limit it is collected sooner, so that a machine that does other
-	// work as well does not run out of memory.
+	// work as well does not run out of memory. A large module, such as std.net.http,
+	// holds more than 1 GiB, and a limit below that is spent on collecting nothing.
 	debug.SetGCPercent(400)
-	debug.SetMemoryLimit(1 << 30)
+	debug.SetMemoryLimit(2 << 30)
 	if err := run(os.Args[1:]); err != nil {
 		if err != errRejected {
 			fmt.Fprintln(os.Stderr, "saru:", err)
@@ -262,6 +263,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		}
 		for _, l := range r.Waits {
 			fmt.Fprintf(w, "may wait for ever: %s, because nothing shows that the loop at %s ends\n", l.Function, l.Loop)
+		}
+		for _, u := range r.Unsaid {
+			fmt.Fprintf(w, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
 		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {
