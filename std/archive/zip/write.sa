@@ -14,11 +14,28 @@ const wide = 0xffffffff
 const utf8 = 0x800
 
 struct Packing[W: io.Writer]:
+    to: W
+    directory: Bytes
+    count: int
+    written: int
+    proof files: List[Content]
+    proof given: Bytes
+    proof packs: List[Packed]
+    proof bodies: List[Bytes]
+
+    self = Packing(self.to, self.files, self.given)
+    invariant self.written == len(self.given) and self.count == len(self.files)
+    invariant areKept(self.given, self.files, self.packs, self.bodies)
+    invariant self.directory == dirOf(self.files, self.packs, len(self.files))
+
     impl new(take to: W) -> Packing[W]:
-        return Packing(to, [], 0, 0)
+        return Packing(to, [], 0, 0, [], "", [], [])
+
+    impl inner(self) -> view W:
+        return self.to
 
     impl add(mut self, header: Header, data: Bytes) -> Result[Nothing, errors.Problem]:
-        if self.written < 0 or self.written >= limit or self.count < 0 or self.count >= limit:
+        if self.written >= limit or self.count >= limit:
             return Err(errors.TooLong)
         packed = flate.write(data)
         smaller = len(packed) < len(data)
@@ -36,28 +53,114 @@ struct Packing[W: io.Writer]:
         )
         mut head: Bytes = []
         putLocal(mut head, header, p)
+        proof:
+            body = packed if smaller else data
+            file = Content(header, data)
+            before = self.given
+            self.to.tookNone()
         try self.to.write(head)
+        proof:
+            middle = self.to
+            did = acts
         if smaller:
             try self.to.write(packed)
         else:
             try self.to.write(data)
+        proof:
+            self.to.tookMore(old(self).to, middle, did, head, acts[len(did):], body)
         putEntry(mut self.directory, header, p)
         self.written += len(head) + size
         self.count += 1
+        proof:
+            assert not smaller or flate.read(packed, len(data)) == Ok(flate.Whole(data, len(packed)))
+            assert head == localBytes(header, p)
+            onceMore(before, self.files, self.packs, self.bodies, p, file, body)
+            assert areKept(before + (head + body), self.files + [file], self.packs + [p], self.bodies + [body])
+            self.given = before + (head + body)
+            assert self.given[len(before):] == head + body
+            self.files = self.files + [file]
+            self.packs = self.packs + [p]
+            self.bodies = self.bodies + [body]
         return Ok
 
     impl finish(mut self) -> Result[Nothing, errors.Problem]:
-        if self.written < 0
-                or self.written >= limit
-                or self.count < 0
-                or self.count >= limit
-                or len(self.directory) >= limit:
+        if self.written >= limit or self.count >= limit or len(self.directory) >= limit:
             return Err(errors.TooLong)
         mut end: Bytes = []
         putEnd(mut end, self.count, len(self.directory), self.written)
         try self.to.write(self.directory)
+        proof:
+            middle = self.to
+            did = acts
+            before = self.given
         try self.to.write(end)
+        self.written += len(self.directory) + len(end)
+        proof:
+            more = self.directory + end
+            self.to.tookMore(old(self).to, middle, did, self.directory, acts[len(did):], end)
+            self.given = before + more
+            assert self.given[len(before):] == more
+            assert before + self.directory + end == before + more
+            stillKept(before, more, self.files, self.packs, self.bodies)
+            if len(self.given) < 0x1000000000000 and len(self.files) < 0x100000000:
+                n = len(self.files)
+                allRead(self.given, self.files, [f.header for f in self.files], self.packs, self.bodies, before)
         return Ok
+
+# Whether the head and the data of each file stand in out.
+fn areKept(out: Bytes, files: List[Content], packs: List[Packed], bodies: List[Bytes]) -> bool:
+    return len(packs) == len(files)
+        and len(bodies) == len(files)
+        and all(isSound(f.header) and len(f.data) < 0x1000000000000 for f in files)
+        and all(isSmallPacked(p) for p in packs)
+        and all(kept(out, packs[k], files[k].header, bodies[k], files[k].data) for k in range(len(files)))
+
+# The entries of the first n of the files.
+fn dirOf(files: List[Content], packs: List[Packed], n: int) -> Bytes:
+    require 0 <= n <= len(files) == len(packs)
+    require all(isSound(f.header) for f in files) and all(isSmallPacked(p) for p in packs)
+    return dirFrom([f.header for f in files], packs, 0, n)
+
+proof stillKept(before: Bytes, more: Bytes, files: List[Content], packs: List[Packed], bodies: List[Bytes]):
+    require areKept(before, files, packs, bodies)
+    ensure areKept(before + more, files, packs, bodies)
+    assert all(kept(before + more, packs[k], files[k].header, bodies[k], files[k].data) for k in range(len(files))):
+        keptStays(before, more, packs[k], files[k].header, bodies[k], files[k].data)
+
+proof onceMore(
+    before: Bytes,
+    files: List[Content],
+    packs: List[Packed],
+    bodies: List[Bytes],
+    p: Packed,
+    file: Content,
+    body: Bytes
+):
+    require areKept(before, files, packs, bodies)
+    require isSound(file.header) and len(file.data) < 0x1000000000000
+    require isSmallPacked(p) and p.at == len(before)
+    require p.packed == len(body) and p.length == len(file.data) and p.sum == crc32.sum(file.data)
+    require p.method == stored and body == file.data
+        or p.method == deflated and flate.read(body, len(file.data)) == Ok(flate.Whole(file.data, len(body)))
+    ensure areKept(before + (localBytes(file.header, p) + body), files + [file], packs + [p], bodies + [body])
+    ensure dirOf(files + [file], packs + [p], len(files) + 1)
+        == dirOf(files, packs, len(files)) + entryBytes(file.header, p)
+    more = localBytes(file.header, p) + body
+    n = len(files)
+    stillKept(before, more, files, packs, bodies)
+    keptNew(before, p, file.header, body, file.data)
+    assert before + localBytes(file.header, p) + body == before + more
+    hs = [f.header for f in files]
+    assert [f.header for f in files + [file]] == hs + [file.header]
+    dirGrows(hs, packs, file.header, p, 0, n)
+    fs = files + [file]
+    ps = packs + [p]
+    bs = bodies + [body]
+    assert all(kept(before + more, ps[k], fs[k].header, bs[k], fs[k].data) for k in range(n + 1)):
+        if k < n:
+            assert ps[k] == packs[k] and fs[k] == files[k] and bs[k] == bodies[k]
+        else:
+            assert ps[k] == p and fs[k] == file and bs[k] == body
 
 # The time of day and the day as DOS writes them, which begins in 1980.
 fn dosClock(changed: int) -> int:
