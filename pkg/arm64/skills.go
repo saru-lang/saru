@@ -191,6 +191,34 @@ func (c *compiler) CrossBlocks() {
 	c.Pin()
 }
 
+// OpenBlock takes the block to decrypt at x0, and the stretched key at x2 with
+// its length in x3.
+func (c *compiler) OpenBlock() {
+	const (
+		round  = 0x4E285800 // aesd: adds a part of the key, and then undoes all but the mixing of the columns
+		unmix  = 0x4E287800 // aesimc
+		putOne = 0x3D800000
+	)
+	c.one(quad, 0, 0)
+	c.rrr(eorV, 2, 2, 2)
+	c.Add(3, 2, 3)
+	c.near(loadQ, 1, 3, -16)
+	c.one(round, 0, 1)
+	c.Subi(3, 3, 32)
+	c.Label("open more")
+	c.one(quad, 1, 3)
+	c.rrr(eorV, 0, 0, 1)
+	c.Cmp(3, 2)
+	c.Bcond(eq, "opened")
+	c.Subi(3, 3, 16)
+	c.one(unmix, 0, 0)
+	c.one(round, 0, 2)
+	c.B("open more")
+	c.Label("opened")
+	c.one(putOne, 0, 0)
+	c.Pin()
+}
+
 // AddUp takes the sum at x0 and the key at x2, each as two numbers with the
 // higher one first, the data at x4 and the count of blocks in x6.
 //

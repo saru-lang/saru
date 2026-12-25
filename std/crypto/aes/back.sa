@@ -1,0 +1,1397 @@
+# Going back through the rounds of a block. The inverse of the shift and of the
+# S box, of the mixing of the columns and of the rounds, each undone both ways.
+
+use std.math.bits
+
+# The affine map of the S box, and the one that undoes it.
+fn affine(y: int) -> int:
+    return y ^ turned(y, 1) ^ turned(y, 2) ^ turned(y, 3) ^ turned(y, 4) ^ 0x63
+
+fn plain(y: int) -> int:
+    return turned(y, 1) ^ turned(y, 3) ^ turned(y, 6) ^ 0x05
+
+fn unother(y: int) -> int:
+    return power(plain(y), 254)
+
+fn unmoved(s: Bytes) -> t: Bytes:
+    ensure len(t) == 16
+    return [unother(s[(i + 12 * (i % 4)) % 16]) for i in range(16)]
+
+# Mixing twice does this.
+fn pre(s: Bytes) -> t: Bytes:
+    ensure len(t) == 16
+    return [s[i] ^ doubled(doubled(s[i] ^ below(s, i, 2))) for i in range(16)]
+
+fn unmixed(s: Bytes) -> t: Bytes:
+    ensure len(t) == 16
+    return mixed(pre(s))
+
+# The block before the n rounds that are not the last one.
+fn back(x: Bytes, w: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0:
+        return changed(x, w, 0)
+    return back(unmoved(unmixed(changed(x, w, 16 * n))), w, n - 1)
+
+fn unsbox(y: int) -> int:
+    require 0 <= y and y < 256
+    ensure 0 <= result and result < 256
+    ensure result == unother(y)
+    a = rotl8(y, 1)
+    b = rotl8(y, 3)
+    c = rotl8(y, 6)
+    z = a ^ b ^ c ^ 0x05
+    proof:
+        bits.differFits(a, b)
+        bits.differFits(a ^ b, c)
+        bits.differFits(a ^ b ^ c, 0x05)
+        assert 0 <= z and z < 256
+        assert z == plain(y)
+    return pow254(z)
+
+fn unshiftRows(s: Bytes) -> t: Bytes:
+    require len(s) == 16
+    ensure len(t) == 16
+    ensure t == unmoved(s)
+    mut out: Bytes = []
+    out.reserve(16)
+    for i in range(16):
+        invariant len(out) == i
+        invariant all(out[j] == unother(s[(j + 12 * (j % 4)) % 16]) for j in range(i))
+        idx = (i + 12 * (i % 4)) % 16
+        proof:
+            assert 0 <= idx and idx < 16
+            assert 0 <= s[idx] and s[idx] < 256
+        v = unsbox(s[idx])
+        proof:
+            before = out
+        out.push(v)
+        proof:
+            assert out == before + [v]
+            assert all(out[j] == unother(s[(j + 12 * (j % 4)) % 16]) for j in range(i + 1))
+    return out
+
+fn unmixColumns(s: Bytes) -> t: Bytes:
+    require len(s) == 16
+    ensure len(t) == 16
+    ensure t == unmixed(s)
+    mut out: Bytes = []
+    out.reserve(16)
+    for i in range(16):
+        invariant len(out) == i
+        invariant all(
+            out[j] == s[j] ^ doubled(doubled(s[j] ^ below(s, j, 2)))
+            for j in range(i)
+        )
+        a = s[i]
+        c = belowByte(s, i, 2)
+        proof:
+            assert 0 <= a and a < 256
+            assert 0 <= c and c < 256
+            bits.differFits(a, c)
+        u = double8(double8(a ^ c))
+        v = a ^ u
+        proof:
+            bits.differFits(a, u)
+            assert 0 <= v and v < 256
+            before = out
+        out.push(v)
+        proof:
+            assert out == before + [v]
+            assert all(
+                out[j] == s[j] ^ doubled(doubled(s[j] ^ below(s, j, 2)))
+                for j in range(i + 1)
+            )
+    proof:
+        assert out == pre(s)
+    return mixColumns(out)
+
+# The block that the rounds made s of.
+fn unblockWith(w: view Bytes, s: Bytes, proof key: Bytes) -> t: Bytes:
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require len(s) == 16 and all(0 <= b < 256 for b in s) and w == stretched(key)
+    ensure len(t) == 16
+    ensure block(key, t) == s
+    n = len(w) // 16 - 1
+    proof:
+        known(key)
+        assert all(0 <= b < 256 for b in w)
+        assert n == rounds(key)
+        assert n >= 10
+        assert len(w) == 16 * (n + 1)
+    last = addRoundKey(s, w, 16 * n)
+    mut x = unshiftRows(last)
+    proof:
+        goal = back(unmoved(changed(s, w, 16 * n)), w, n - 1)
+        assert x == unmoved(changed(s, w, 16 * n))
+    for k in range(n - 1):
+        invariant len(x) == 16
+        invariant back(x, w, n - 1 - k) == goal
+        m = n - 1 - k
+        proof:
+            assert 16 * m + 16 <= len(w)
+            before = x
+        a = addRoundKey(x, w, 16 * m)
+        b = unmixColumns(a)
+        x = unshiftRows(b)
+        proof:
+            assert x == unmoved(unmixed(changed(before, w, 16 * m)))
+            assert back(before, w, m) == back(x, w, m - 1)
+            assert m - 1 == n - 1 - (k + 1)
+    res = addRoundKey(x, w, 0)
+    proof:
+        assert res == goal
+        unblockedComes(key, s)
+    return res
+
+# What unblockWith gives is what made s.
+proof unblockedComes(key: Bytes, s: Bytes):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require len(s) == 16 and all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in stretched(key))
+    ensure block(key, back(unmoved(changed(s, stretched(key), 16 * rounds(key))), stretched(key), rounds(key) - 1)) == s
+    known(key)
+    w = stretched(key)
+    n = rounds(key)
+    y = changed(s, w, 16 * n)
+    changedBytes(s, w, 16 * n)
+    x = unmoved(y)
+    unmovedBytes(y)
+    goForth(x, w, n - 1)
+    movedBack(y)
+    changedTwice(s, w, 16 * n)
+
+proof blockLeft(key: Bytes, s: Bytes):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require len(s) == 16 and all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in key)
+    ensure back(unmoved(changed(block(key, s), stretched(key), 16 * rounds(key))), stretched(key), rounds(key) - 1) == s
+    known(key)
+    wordsBytes(key, 4 * rounds(key) + 4)
+    w = stretched(key)
+    n = rounds(key)
+    a = after(s, w, n - 1)
+    afterBytes(s, w, n - 1)
+    movedBytes(a)
+    changedTwice(moved(a), w, 16 * n)
+    unmovedMoved(a)
+    goBack(s, w, n - 1)
+
+proof blockComesBack(key: Bytes, s: Bytes, t: Bytes):
+    blockLeft(key, s)
+    blockLeft(key, t)
+
+# Rounds, forwards after backwards and the other way round.
+proof goForth(x: Bytes, w: Bytes, n: int):
+    require 0 <= n and len(x) == 16 and 16 * (n + 1) <= len(w)
+    require all(0 <= b < 256 for b in x) and all(0 <= b < 256 for b in w)
+    ensure after(back(x, w, n), w, n) == x
+    ensure len(back(x, w, n)) == 16 and all(0 <= b < 256 for b in back(x, w, n))
+    decreases n
+    if n == 0:
+        changedTwice(x, w, 0)
+        changedBytes(x, w, 0)
+    else:
+        a = changed(x, w, 16 * n)
+        changedBytes(x, w, 16 * n)
+        b = unmixed(a)
+        preBytes(a)
+        mixedBytes(pre(a))
+        c = unmoved(b)
+        unmovedBytes(b)
+        goForth(c, w, n - 1)
+        movedBack(b)
+        mixedUnmixed(a)
+        changedTwice(x, w, 16 * n)
+
+proof goBack(s: Bytes, w: Bytes, n: int):
+    require 0 <= n and len(s) == 16 and 16 * (n + 1) <= len(w)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in w)
+    ensure back(after(s, w, n), w, n) == s
+    decreases n
+    if n == 0:
+        changedTwice(s, w, 0)
+    else:
+        a = after(s, w, n - 1)
+        afterBytes(s, w, n - 1)
+        m = moved(a)
+        movedBytes(a)
+        x = mixed(m)
+        mixedBytes(m)
+        changedTwice(x, w, 16 * n)
+        unmixedMixed(m)
+        unmovedMoved(a)
+        goBack(s, w, n - 1)
+
+proof afterBytes(s: Bytes, w: Bytes, n: int):
+    require 0 <= n and len(s) == 16 and 16 * (n + 1) <= len(w)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in w)
+    ensure all(0 <= b < 256 for b in after(s, w, n))
+    decreases n
+    if n == 0:
+        changedBytes(s, w, 0)
+    else:
+        a = after(s, w, n - 1)
+        afterBytes(s, w, n - 1)
+        movedBytes(a)
+        mixedBytes(moved(a))
+        changedBytes(mixed(moved(a)), w, 16 * n)
+
+proof changedBytes(s: Bytes, k: Bytes, at: int):
+    require len(s) == 16 and 0 <= at and at + 16 <= len(k)
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in k)
+    ensure all(0 <= b < 256 for b in changed(s, k, at))
+    assert all(0 <= changed(s, k, at)[i] and changed(s, k, at)[i] < 256 for i in range(16)):
+        assert 0 <= k[at + i] and k[at + i] < 256
+        bits.differFits(s[i], k[at + i])
+
+proof changedTwice(s: Bytes, k: Bytes, at: int):
+    require len(s) == 16
+    ensure changed(changed(s, k, at), k, at) == s
+    t = changed(changed(s, k, at), k, at)
+    assert all(t[i] == s[i] for i in range(16)):
+        bits.differTwice(s[i], k[at + i])
+    alike(t, s)
+
+# The S box.
+
+proof affineBoth():
+    ensure all(affine(plain(y)) == y and plain(affine(y)) == y for y in range(256))
+    ensure all(0 <= plain(y) and plain(y) < 256 for y in range(256))
+    ensure all(0 <= affine(y) and affine(y) < 256 for y in range(256))
+
+proof inverseTwice():
+    ensure all(power(power(z, 254), 254) == z for z in range(256))
+    ensure all(0 <= power(z, 254) and power(z, 254) < 256 for z in range(256))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(0, 16))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(16, 32))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(32, 48))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(48, 64))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(64, 80))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(80, 96))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(96, 112))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(112, 128))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(128, 144))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(144, 160))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(160, 176))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(176, 192))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(192, 208))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(208, 224))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(224, 240))
+    assert all(power(power(z, 254), 254) == z and 0 <= power(z, 254) and power(z, 254) < 256 for z in range(240, 256))
+
+proof otherBack(x: int):
+    require 0 <= x and x < 256
+    ensure 0 <= other(x) and other(x) < 256 and unother(other(x)) == x
+    affineBoth()
+    inverseTwice()
+    y = power(x, 254)
+    assert other(x) == affine(y)
+    assert plain(affine(y)) == y
+
+proof unotherBack(y: int):
+    require 0 <= y and y < 256
+    ensure 0 <= unother(y) and unother(y) < 256 and other(unother(y)) == y
+    affineBoth()
+    inverseTwice()
+    z = plain(y)
+    x = power(z, 254)
+    assert other(x) == affine(power(x, 254))
+
+proof movedBytes(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure all(0 <= b < 256 for b in moved(s))
+    assert all(0 <= moved(s)[i] and moved(s)[i] < 256 for i in range(16)):
+        j = (i + 4 * (i % 4)) % 16
+        assert 0 <= s[j] and s[j] < 256
+        otherBack(s[j])
+
+proof unmovedBytes(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure all(0 <= b < 256 for b in unmoved(s))
+    assert all(0 <= unmoved(s)[i] and unmoved(s)[i] < 256 for i in range(16)):
+        j = (i + 12 * (i % 4)) % 16
+        assert 0 <= s[j] and s[j] < 256
+        unotherBack(s[j])
+
+proof unmovedMoved(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure unmoved(moved(s)) == s
+    t = unmoved(moved(s))
+    assert all(t[i] == s[i] for i in range(16)):
+        j = (i + 12 * (i % 4)) % 16
+        places(i)
+        assert (j + 4 * (j % 4)) % 16 == i
+        assert moved(s)[j] == other(s[i])
+        otherBack(s[i])
+    alike(t, s)
+
+proof movedBack(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure moved(unmoved(s)) == s
+    t = moved(unmoved(s))
+    assert all(t[i] == s[i] for i in range(16)):
+        j = (i + 4 * (i % 4)) % 16
+        places(i)
+        assert (j + 12 * (j % 4)) % 16 == i
+        assert unmoved(s)[j] == unother(s[i])
+        unotherBack(s[i])
+    alike(t, s)
+
+# The places that a byte moves between.
+proof places(i: int):
+    require 0 <= i and i < 16
+    ensure ((i + 12 * (i % 4)) % 16 + 4 * ((i + 12 * (i % 4)) % 16 % 4)) % 16 == i
+    ensure ((i + 4 * (i % 4)) % 16 + 12 * ((i + 4 * (i % 4)) % 16 % 4)) % 16 == i
+    if i == 0:
+        assert (i + 12 * (i % 4)) % 16 == 0
+        assert (0 + 4 * (0 % 4)) % 16 == 0
+        assert (i + 4 * (i % 4)) % 16 == 0
+        assert (0 + 12 * (0 % 4)) % 16 == 0
+    elif i == 1:
+        assert i % 4 == 1
+        assert (i + 12 * (i % 4)) % 16 == 13
+        assert (13 + 4 * (13 % 4)) % 16 == 1
+        assert (i + 4 * (i % 4)) % 16 == 5
+        assert (5 + 12 * (5 % 4)) % 16 == 1
+    elif i == 2:
+        assert (i + 12 * (i % 4)) % 16 == 10
+        assert (10 + 4 * (10 % 4)) % 16 == 2
+        assert (i + 4 * (i % 4)) % 16 == 10
+        assert (10 + 12 * (10 % 4)) % 16 == 2
+    elif i == 3:
+        assert (i + 12 * (i % 4)) % 16 == 7
+        assert (7 + 4 * (7 % 4)) % 16 == 3
+        assert (i + 4 * (i % 4)) % 16 == 15
+        assert (15 + 12 * (15 % 4)) % 16 == 3
+    elif i == 4:
+        assert (i + 12 * (i % 4)) % 16 == 4
+        assert (4 + 4 * (4 % 4)) % 16 == 4
+        assert (i + 4 * (i % 4)) % 16 == 4
+        assert (4 + 12 * (4 % 4)) % 16 == 4
+    elif i == 5:
+        assert (i + 12 * (i % 4)) % 16 == 1
+        assert (1 + 4 * (1 % 4)) % 16 == 5
+        assert (i + 4 * (i % 4)) % 16 == 9
+        assert (9 + 12 * (9 % 4)) % 16 == 5
+    elif i == 6:
+        assert (i + 12 * (i % 4)) % 16 == 14
+        assert (14 + 4 * (14 % 4)) % 16 == 6
+        assert (i + 4 * (i % 4)) % 16 == 14
+        assert (14 + 12 * (14 % 4)) % 16 == 6
+    elif i == 7:
+        assert (i + 12 * (i % 4)) % 16 == 11
+        assert (11 + 4 * (11 % 4)) % 16 == 7
+        assert (i + 4 * (i % 4)) % 16 == 3
+        assert (3 + 12 * (3 % 4)) % 16 == 7
+    elif i == 8:
+        assert (i + 12 * (i % 4)) % 16 == 8
+        assert (8 + 4 * (8 % 4)) % 16 == 8
+        assert (i + 4 * (i % 4)) % 16 == 8
+        assert (8 + 12 * (8 % 4)) % 16 == 8
+    elif i == 9:
+        assert (i + 12 * (i % 4)) % 16 == 5
+        assert (5 + 4 * (5 % 4)) % 16 == 9
+        assert (i + 4 * (i % 4)) % 16 == 13
+        assert (13 + 12 * (13 % 4)) % 16 == 9
+    elif i == 10:
+        assert (i + 12 * (i % 4)) % 16 == 2
+        assert (2 + 4 * (2 % 4)) % 16 == 10
+        assert (i + 4 * (i % 4)) % 16 == 2
+        assert (2 + 12 * (2 % 4)) % 16 == 10
+    elif i == 11:
+        assert (i + 12 * (i % 4)) % 16 == 15
+        assert (15 + 4 * (15 % 4)) % 16 == 11
+        assert (i + 4 * (i % 4)) % 16 == 7
+        assert (7 + 12 * (7 % 4)) % 16 == 11
+    elif i == 12:
+        assert (i + 12 * (i % 4)) % 16 == 12
+        assert (12 + 4 * (12 % 4)) % 16 == 12
+        assert (i + 4 * (i % 4)) % 16 == 12
+        assert (12 + 12 * (12 % 4)) % 16 == 12
+    elif i == 13:
+        assert (i + 12 * (i % 4)) % 16 == 9
+        assert (9 + 4 * (9 % 4)) % 16 == 13
+        assert (i + 4 * (i % 4)) % 16 == 1
+        assert (1 + 12 * (1 % 4)) % 16 == 13
+    elif i == 14:
+        assert (i + 12 * (i % 4)) % 16 == 6
+        assert (6 + 4 * (6 % 4)) % 16 == 14
+        assert (i + 4 * (i % 4)) % 16 == 6
+        assert (6 + 12 * (6 % 4)) % 16 == 14
+    elif i == 15:
+        assert (i + 12 * (i % 4)) % 16 == 3
+        assert (3 + 4 * (3 % 4)) % 16 == 15
+        assert (i + 4 * (i % 4)) % 16 == 11
+        assert (11 + 12 * (11 % 4)) % 16 == 15
+
+# The key stretched.
+
+proof doubledByte(x: int):
+    require 0 <= x and x < 256
+    ensure 0 <= doubled(x) and doubled(x) < 256
+    assert all(0 <= doubled(y) and doubled(y) < 256 for y in range(256))
+
+proof timesByte(x: int, y: int):
+    require 0 <= x and x < 256
+    ensure 0 <= times(x, y) and times(x, y) < 256
+    decreases y
+    if y > 0:
+        timesByte(x, y // 2)
+        z = times(x, y // 2)
+        doubledByte(z)
+        bits.differFits(doubled(z), x)
+
+proof powerByte(x: int, n: int):
+    require 0 <= x and x < 256
+    ensure 0 <= power(x, n) and power(x, n) < 256
+    decreases n
+    if n > 0:
+        powerByte(x, n // 2)
+        half = power(x, n // 2)
+        timesByte(half, half)
+        timesByte(times(half, half), x)
+
+proof wordsBytes(key: Bytes, n: int):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require 0 <= n and all(0 <= b < 256 for b in key)
+    ensure len(words(key, n)) == 4 * n and all(0 <= b < 256 for b in words(key, n))
+    decreases n
+    if n > 0:
+        wordsBytes(key, n - 1)
+        w = words(key, n - 1)
+        size = len(key) // 4
+        i = n - 1
+        v = words(key, n)
+        if i < size:
+            assert 0 <= 4 * i and 4 * i + 3 < len(key)
+            assert 0 <= key[4 * i] and key[4 * i] < 256 and 0 <= key[4 * i + 1] and key[4 * i + 1] < 256
+            assert 0 <= key[4 * i + 2] and key[4 * i + 2] < 256 and 0 <= key[4 * i + 3] and key[4 * i + 3] < 256
+            fourMore(w, v, key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3])
+        else:
+            a = w[4 * i - 4]
+            b = w[4 * i - 3]
+            c = w[4 * i - 2]
+            d = w[4 * i - 1]
+            j = 4 * (i - size)
+            assert 0 <= a and a < 256 and 0 <= b and b < 256
+            assert 0 <= c and c < 256 and 0 <= d and d < 256
+            x0 = w[j]
+            x1 = w[j + 1]
+            x2 = w[j + 2]
+            x3 = w[j + 3]
+            assert 0 <= x0 and x0 < 256 and 0 <= x1 and x1 < 256
+            assert 0 <= x2 and x2 < 256 and 0 <= x3 and x3 < 256
+            if i % size == 0:
+                otherBack(a)
+                otherBack(b)
+                otherBack(c)
+                otherBack(d)
+                powerByte(2, i // size - 1)
+                p = power(2, i // size - 1)
+                bits.differFits(x0, other(b))
+                bits.differFits(x0 ^ other(b), p)
+                bits.differFits(x1, other(c))
+                bits.differFits(x2, other(d))
+                bits.differFits(x3, other(a))
+                fourMore(w, v, x0 ^ other(b) ^ p, x1 ^ other(c), x2 ^ other(d), x3 ^ other(a))
+            elif size == 8 and i % size == 4:
+                otherBack(a)
+                otherBack(b)
+                otherBack(c)
+                otherBack(d)
+                bits.differFits(x0, other(a))
+                bits.differFits(x1, other(b))
+                bits.differFits(x2, other(c))
+                bits.differFits(x3, other(d))
+                fourMore(w, v, x0 ^ other(a), x1 ^ other(b), x2 ^ other(c), x3 ^ other(d))
+            else:
+                bits.differFits(x0, a)
+                bits.differFits(x1, b)
+                bits.differFits(x2, c)
+                bits.differFits(x3, d)
+                fourMore(w, v, x0 ^ a, x1 ^ b, x2 ^ c, x3 ^ d)
+
+proof fourMore(w: Bytes, v: Bytes, a: int, b: int, c: int, d: int):
+    require v == w + [a, b, c, d] and all(0 <= x < 256 for x in w)
+    require 0 <= a and a < 256 and 0 <= b and b < 256 and 0 <= c and c < 256 and 0 <= d and d < 256
+    ensure len(v) == len(w) + 4 and all(0 <= x < 256 for x in v)
+    assert all(0 <= v[i] and v[i] < 256 for i in range(len(v))):
+        if i < len(w):
+            assert v[i] == w[i]
+        else:
+            assert v[i] == [a, b, c, d][i - len(w)]
+
+# The columns. A byte of a mixed column, from the four bytes of the column.
+fn term(a: int, b: int, c: int, d: int) -> int:
+    return doubled(a) ^ doubled(b) ^ b ^ c ^ d
+
+proof mixedAt(s: Bytes, i: int):
+    require len(s) == 16 and 0 <= i and i < 16 and all(0 <= b < 256 for b in s)
+    ensure mixed(s)[i] == term(s[i], below(s, i, 1), below(s, i, 2), below(s, i, 3))
+    ensure 0 <= mixed(s)[i] and mixed(s)[i] < 256
+    a = s[i]
+    b = below(s, i, 1)
+    c = below(s, i, 2)
+    d = below(s, i, 3)
+    assert 0 <= i // 4 * 4 + (i + 1) % 4 and i // 4 * 4 + (i + 1) % 4 < 16
+    assert 0 <= i // 4 * 4 + (i + 2) % 4 and i // 4 * 4 + (i + 2) % 4 < 16
+    assert 0 <= i // 4 * 4 + (i + 3) % 4 and i // 4 * 4 + (i + 3) % 4 < 16
+    assert 0 <= a and a < 256 and 0 <= b and b < 256
+    assert 0 <= c and c < 256 and 0 <= d and d < 256
+    timesStep(a, 1, 0)
+    timesOne(a)
+    xorZero(doubled(a))
+    assert times(a, 2) == doubled(a)
+    timesStep(b, 1, 1)
+    timesOne(b)
+    assert times(b, 3) == doubled(b) ^ b
+    doubledByte(a)
+    doubledByte(b)
+    join(doubled(b), b)
+    bits.differFits(doubled(b), b)
+    join3(doubled(a), doubled(b), b)
+    termByte(a, b, c, d)
+
+# a ^ (b ^ c) is a ^ b ^ c.
+proof join3(a: int, b: int, c: int):
+    require a >= 0 and b >= 0 and c >= 0
+    ensure a ^ (b ^ c) == a ^ b ^ c
+    decreases a + b + c
+    if a + b + c > 0:
+        join3(a // 2, b // 2, c // 2)
+    join(a, b)
+    join(b, c)
+    join(a ^ b, c)
+    join(a, b ^ c)
+    l = a ^ (b ^ c)
+    r = a ^ b ^ c
+    assert lo(l) == lo(r)
+    assert l // 2 == r // 2
+
+proof termByte(a: int, b: int, c: int, d: int):
+    require 0 <= a and a < 256 and 0 <= b and b < 256
+    require 0 <= c and c < 256 and 0 <= d and d < 256
+    ensure 0 <= term(a, b, c, d) and term(a, b, c, d) < 256
+    doubledByte(a)
+    doubledByte(b)
+    x = doubled(a)
+    y = doubled(b)
+    bits.differFits(x, y)
+    bits.differFits(x ^ y, b)
+    bits.differFits(x ^ y ^ b, c)
+    bits.differFits(x ^ y ^ b ^ c, d)
+
+proof mixedBytes(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure all(0 <= b < 256 for b in mixed(s))
+    assert all(0 <= mixed(s)[i] and mixed(s)[i] < 256 for i in range(16)):
+        mixedAt(s, i)
+
+proof preBytes(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure all(0 <= b < 256 for b in pre(s))
+    assert all(0 <= pre(s)[i] and pre(s)[i] < 256 for i in range(16)):
+        preAt(s, i)
+
+proof preAt(s: Bytes, i: int):
+    require len(s) == 16 and 0 <= i and i < 16 and all(0 <= b < 256 for b in s)
+    ensure pre(s)[i] == s[i] ^ doubled(doubled(s[i] ^ below(s, i, 2)))
+    ensure 0 <= pre(s)[i] and pre(s)[i] < 256
+    a = s[i]
+    assert 0 <= i // 4 * 4 + (i + 2) % 4 and i // 4 * 4 + (i + 2) % 4 < 16
+    c = below(s, i, 2)
+    assert 0 <= a and a < 256 and 0 <= c and c < 256
+    bits.differFits(a, c)
+    doubledByte(a ^ c)
+    doubledByte(doubled(a ^ c))
+    bits.differFits(a, doubled(doubled(a ^ c)))
+
+# Doubling goes through ^, since it does so bit by bit.
+proof split(n: int, p: int, q: int, r: int, s: int):
+    require n >= 0 and p >= 0 and q >= 0 and 0 <= r and r < bits.two(n) and 0 <= s and s < bits.two(n)
+    ensure (bits.two(n) * p + r) ^ (bits.two(n) * q + s) == bits.two(n) * (p ^ q) + (r ^ s)
+    ensure 0 <= r ^ s and r ^ s < bits.two(n)
+    decreases n
+    bits.differFits(p, q)
+    bits.differFits(r, s)
+    if n == 0:
+        assert bits.two(n) == 1
+        assert r == 0 and s == 0
+        assert r ^ s == 0
+    else:
+        h = bits.two(n - 1)
+        assert bits.two(n) == 2 * h
+        split(n - 1, p, q, r // 2, s // 2)
+        x = bits.two(n) * p + r
+        y = bits.two(n) * q + s
+        bits.divided(x, 2, h * p + r // 2, r % 2)
+        bits.divided(y, 2, h * q + s // 2, s % 2)
+        join(x, y)
+        join(r, s)
+        z = x ^ y
+        assert z // 2 == h * (p ^ q) + ((r // 2) ^ (s // 2))
+        assert lo(z) == lo(r ^ s)
+        assert z == 2 * (z // 2) + z % 2
+        assert r ^ s == 2 * ((r ^ s) // 2) + (r ^ s) % 2
+
+proof four(a: int, b: int, c: int, d: int):
+    require a >= 0 and b >= 0 and c >= 0 and d >= 0
+    ensure (a ^ b) ^ (c ^ d) == (a ^ c) ^ (b ^ d)
+    decreases a + b + c + d
+    if a + b + c + d > 0:
+        four(a // 2, b // 2, c // 2, d // 2)
+    join(a, b)
+    join(c, d)
+    join(a, c)
+    join(b, d)
+    join(a ^ b, c ^ d)
+    join(a ^ c, b ^ d)
+    l = (a ^ b) ^ (c ^ d)
+    r = (a ^ c) ^ (b ^ d)
+    assert lo(l) == lo(r)
+    assert l // 2 == r // 2
+
+proof halved(x: int):
+    require 0 <= x and x < 256
+    ensure doubled(x) == (2 * (x % 128)) ^ (27 * (x // 128))
+    assert all(doubled(y) == (2 * (y % 128)) ^ (27 * (y // 128)) for y in range(256))
+
+proof linear(a: int, b: int):
+    require 0 <= a and a < 256 and 0 <= b and b < 256
+    ensure doubled(a ^ b) == doubled(a) ^ doubled(b)
+    bits.differFits(a, b)
+    ta = a // 128
+    tb = b // 128
+    ha = a % 128
+    hb = b % 128
+    assert bits.two(7) == 128
+    split(7, ta, tb, ha, hb)
+    x = a ^ b
+    assert x == 128 * (ta ^ tb) + (ha ^ hb)
+    bits.divided(x, 128, ta ^ tb, ha ^ hb)
+    halved(a)
+    halved(b)
+    halved(x)
+    join(2 * ha, 2 * hb)
+    d = (2 * ha) ^ (2 * hb)
+    bits.divided(2 * ha, 2, ha, 0)
+    bits.divided(2 * hb, 2, hb, 0)
+    assert d // 2 == ha ^ hb
+    assert d % 2 == 0
+    assert d == 2 * (d // 2) + d % 2
+    assert 2 * (ha ^ hb) == (2 * ha) ^ (2 * hb)
+    assert ta == 0 or ta == 1
+    assert tb == 0 or tb == 1
+    assert 27 * (ta ^ tb) == (27 * ta) ^ (27 * tb)
+    four(2 * ha, 2 * hb, 27 * ta, 27 * tb)
+    assert x % 128 == ha ^ hb and x // 128 == ta ^ tb
+    assert doubled(x) == ((2 * ha) ^ (2 * hb)) ^ ((27 * ta) ^ (27 * tb))
+    assert doubled(a) == (2 * ha) ^ (27 * ta)
+    assert doubled(b) == (2 * hb) ^ (27 * tb)
+
+proof linear5(a: int, b: int, c: int, d: int, e: int):
+    require 0 <= a and a < 256 and 0 <= b and b < 256 and 0 <= c and c < 256
+    require 0 <= d and d < 256 and 0 <= e and e < 256
+    ensure doubled(a ^ b ^ c ^ d ^ e) == doubled(a) ^ doubled(b) ^ doubled(c) ^ doubled(d) ^ doubled(e)
+    bits.differFits(a, b)
+    bits.differFits(a ^ b, c)
+    bits.differFits(a ^ b ^ c, d)
+    linear(a, b)
+    linear(a ^ b, c)
+    linear(a ^ b ^ c, d)
+    linear(a ^ b ^ c ^ d, e)
+
+proof column(a: int, b: int, c: int, d: int):
+    require 0 <= a and a < 256 and 0 <= b and b < 256
+    require 0 <= c and c < 256 and 0 <= d and d < 256
+    ensure term(term(a, b, c, d), term(b, c, d, a), term(c, d, a, b), term(d, a, b, c))
+        == a ^ doubled(doubled(a ^ c))
+    doubledByte(a)
+    doubledByte(b)
+    doubledByte(c)
+    doubledByte(d)
+    p = doubled(a)
+    q = doubled(b)
+    r = doubled(c)
+    s = doubled(d)
+    linear5(p, q, b, c, d)
+    linear5(q, r, c, d, a)
+    e = doubled(p)
+    f = doubled(q)
+    g = doubled(r)
+    doubledByte(p)
+    doubledByte(q)
+    doubledByte(r)
+    square(a, b, c, d, p, q, r, s, e, f, g)
+    linear(a, c)
+    bits.differFits(a, c)
+    doubledByte(a ^ c)
+    linear(p, r)
+    join3(a, e, g)
+
+proof mixedTwice(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure mixed(mixed(s)) == pre(s)
+    mixedBytes(s)
+    m = mixed(s)
+    t = mixed(m)
+    u = pre(s)
+    assert all(t[i] == u[i] for i in range(16)):
+        j = i // 4 * 4 + (i + 1) % 4
+        k = i // 4 * 4 + (i + 2) % 4
+        l = i // 4 * 4 + (i + 3) % 4
+        assert 0 <= j and j < 16 and 0 <= k and k < 16 and 0 <= l and l < 16
+        assert j // 4 == i // 4 and k // 4 == i // 4 and l // 4 == i // 4
+        a = s[i]
+        b = s[j]
+        c = s[k]
+        d = s[l]
+        assert 0 <= a and a < 256 and 0 <= b and b < 256
+        assert 0 <= c and c < 256 and 0 <= d and d < 256
+        assert below(s, i, 1) == b and below(s, i, 2) == c and below(s, i, 3) == d
+        around(s, i)
+        mixedAt(s, i)
+        mixedAt(s, j)
+        mixedAt(s, k)
+        mixedAt(s, l)
+        assert below(m, i, 1) == m[j] and below(m, i, 2) == m[k] and below(m, i, 3) == m[l]
+        mixedAt(m, i)
+        column(a, b, c, d)
+        preAt(s, i)
+    alike(t, u)
+
+# The bytes below those below a byte.
+proof around(s: Bytes, i: int):
+    require len(s) == 16 and 0 <= i and i < 16
+    ensure below(s, ((i) // 4 * 4 + ((i) + 1) % 4), 1) == s[((i) // 4 * 4 + ((i) + 2) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 1) % 4), 2) == s[((i) // 4 * 4 + ((i) + 3) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 1) % 4), 3) == s[((i) // 4 * 4 + ((i) + 0) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 2) % 4), 1) == s[((i) // 4 * 4 + ((i) + 3) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 2) % 4), 2) == s[((i) // 4 * 4 + ((i) + 0) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 2) % 4), 3) == s[((i) // 4 * 4 + ((i) + 1) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 3) % 4), 1) == s[((i) // 4 * 4 + ((i) + 0) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 3) % 4), 2) == s[((i) // 4 * 4 + ((i) + 1) % 4)]
+    ensure below(s, ((i) // 4 * 4 + ((i) + 3) % 4), 3) == s[((i) // 4 * 4 + ((i) + 2) % 4)]
+    if i == 0:
+        assert i // 4 * 4 + (i + 1) % 4 == 1
+        assert i // 4 * 4 + (i + 2) % 4 == 2
+        assert i // 4 * 4 + (i + 3) % 4 == 3
+        assert 1 // 4 * 4 + (1 + 1) % 4 == 2
+        assert below(s, 1, 1) == s[2]
+        assert 1 // 4 * 4 + (1 + 2) % 4 == 3
+        assert below(s, 1, 2) == s[3]
+        assert 1 // 4 * 4 + (1 + 3) % 4 == 0
+        assert below(s, 1, 3) == s[0]
+        assert 2 // 4 * 4 + (2 + 1) % 4 == 3
+        assert below(s, 2, 1) == s[3]
+        assert 2 // 4 * 4 + (2 + 2) % 4 == 0
+        assert below(s, 2, 2) == s[0]
+        assert 2 // 4 * 4 + (2 + 3) % 4 == 1
+        assert below(s, 2, 3) == s[1]
+        assert 3 // 4 * 4 + (3 + 1) % 4 == 0
+        assert below(s, 3, 1) == s[0]
+        assert 3 // 4 * 4 + (3 + 2) % 4 == 1
+        assert below(s, 3, 2) == s[1]
+        assert 3 // 4 * 4 + (3 + 3) % 4 == 2
+        assert below(s, 3, 3) == s[2]
+        assert i // 4 * 4 + (i + 0) % 4 == 0
+        assert i // 4 * 4 + (i + 1) % 4 == 1
+        assert i // 4 * 4 + (i + 2) % 4 == 2
+        assert i // 4 * 4 + (i + 3) % 4 == 3
+    elif i == 1:
+        assert i // 4 * 4 + (i + 1) % 4 == 2
+        assert i // 4 * 4 + (i + 2) % 4 == 3
+        assert i // 4 * 4 + (i + 3) % 4 == 0
+        assert 2 // 4 * 4 + (2 + 1) % 4 == 3
+        assert below(s, 2, 1) == s[3]
+        assert 2 // 4 * 4 + (2 + 2) % 4 == 0
+        assert below(s, 2, 2) == s[0]
+        assert 2 // 4 * 4 + (2 + 3) % 4 == 1
+        assert below(s, 2, 3) == s[1]
+        assert 3 // 4 * 4 + (3 + 1) % 4 == 0
+        assert below(s, 3, 1) == s[0]
+        assert 3 // 4 * 4 + (3 + 2) % 4 == 1
+        assert below(s, 3, 2) == s[1]
+        assert 3 // 4 * 4 + (3 + 3) % 4 == 2
+        assert below(s, 3, 3) == s[2]
+        assert 0 // 4 * 4 + (0 + 1) % 4 == 1
+        assert below(s, 0, 1) == s[1]
+        assert 0 // 4 * 4 + (0 + 2) % 4 == 2
+        assert below(s, 0, 2) == s[2]
+        assert 0 // 4 * 4 + (0 + 3) % 4 == 3
+        assert below(s, 0, 3) == s[3]
+        assert i // 4 * 4 + (i + 0) % 4 == 1
+        assert i // 4 * 4 + (i + 1) % 4 == 2
+        assert i // 4 * 4 + (i + 2) % 4 == 3
+        assert i // 4 * 4 + (i + 3) % 4 == 0
+    elif i == 2:
+        assert i // 4 * 4 + (i + 1) % 4 == 3
+        assert i // 4 * 4 + (i + 2) % 4 == 0
+        assert i // 4 * 4 + (i + 3) % 4 == 1
+        assert 3 // 4 * 4 + (3 + 1) % 4 == 0
+        assert below(s, 3, 1) == s[0]
+        assert 3 // 4 * 4 + (3 + 2) % 4 == 1
+        assert below(s, 3, 2) == s[1]
+        assert 3 // 4 * 4 + (3 + 3) % 4 == 2
+        assert below(s, 3, 3) == s[2]
+        assert 0 // 4 * 4 + (0 + 1) % 4 == 1
+        assert below(s, 0, 1) == s[1]
+        assert 0 // 4 * 4 + (0 + 2) % 4 == 2
+        assert below(s, 0, 2) == s[2]
+        assert 0 // 4 * 4 + (0 + 3) % 4 == 3
+        assert below(s, 0, 3) == s[3]
+        assert 1 // 4 * 4 + (1 + 1) % 4 == 2
+        assert below(s, 1, 1) == s[2]
+        assert 1 // 4 * 4 + (1 + 2) % 4 == 3
+        assert below(s, 1, 2) == s[3]
+        assert 1 // 4 * 4 + (1 + 3) % 4 == 0
+        assert below(s, 1, 3) == s[0]
+        assert i // 4 * 4 + (i + 0) % 4 == 2
+        assert i // 4 * 4 + (i + 1) % 4 == 3
+        assert i // 4 * 4 + (i + 2) % 4 == 0
+        assert i // 4 * 4 + (i + 3) % 4 == 1
+    elif i == 3:
+        assert i // 4 * 4 + (i + 1) % 4 == 0
+        assert i // 4 * 4 + (i + 2) % 4 == 1
+        assert i // 4 * 4 + (i + 3) % 4 == 2
+        assert 0 // 4 * 4 + (0 + 1) % 4 == 1
+        assert below(s, 0, 1) == s[1]
+        assert 0 // 4 * 4 + (0 + 2) % 4 == 2
+        assert below(s, 0, 2) == s[2]
+        assert 0 // 4 * 4 + (0 + 3) % 4 == 3
+        assert below(s, 0, 3) == s[3]
+        assert 1 // 4 * 4 + (1 + 1) % 4 == 2
+        assert below(s, 1, 1) == s[2]
+        assert 1 // 4 * 4 + (1 + 2) % 4 == 3
+        assert below(s, 1, 2) == s[3]
+        assert 1 // 4 * 4 + (1 + 3) % 4 == 0
+        assert below(s, 1, 3) == s[0]
+        assert 2 // 4 * 4 + (2 + 1) % 4 == 3
+        assert below(s, 2, 1) == s[3]
+        assert 2 // 4 * 4 + (2 + 2) % 4 == 0
+        assert below(s, 2, 2) == s[0]
+        assert 2 // 4 * 4 + (2 + 3) % 4 == 1
+        assert below(s, 2, 3) == s[1]
+        assert i // 4 * 4 + (i + 0) % 4 == 3
+        assert i // 4 * 4 + (i + 1) % 4 == 0
+        assert i // 4 * 4 + (i + 2) % 4 == 1
+        assert i // 4 * 4 + (i + 3) % 4 == 2
+    elif i == 4:
+        assert i // 4 * 4 + (i + 1) % 4 == 5
+        assert i // 4 * 4 + (i + 2) % 4 == 6
+        assert i // 4 * 4 + (i + 3) % 4 == 7
+        assert 5 // 4 * 4 + (5 + 1) % 4 == 6
+        assert below(s, 5, 1) == s[6]
+        assert 5 // 4 * 4 + (5 + 2) % 4 == 7
+        assert below(s, 5, 2) == s[7]
+        assert 5 // 4 * 4 + (5 + 3) % 4 == 4
+        assert below(s, 5, 3) == s[4]
+        assert 6 // 4 * 4 + (6 + 1) % 4 == 7
+        assert below(s, 6, 1) == s[7]
+        assert 6 // 4 * 4 + (6 + 2) % 4 == 4
+        assert below(s, 6, 2) == s[4]
+        assert 6 // 4 * 4 + (6 + 3) % 4 == 5
+        assert below(s, 6, 3) == s[5]
+        assert 7 // 4 * 4 + (7 + 1) % 4 == 4
+        assert below(s, 7, 1) == s[4]
+        assert 7 // 4 * 4 + (7 + 2) % 4 == 5
+        assert below(s, 7, 2) == s[5]
+        assert 7 // 4 * 4 + (7 + 3) % 4 == 6
+        assert below(s, 7, 3) == s[6]
+        assert i // 4 * 4 + (i + 0) % 4 == 4
+        assert i // 4 * 4 + (i + 1) % 4 == 5
+        assert i // 4 * 4 + (i + 2) % 4 == 6
+        assert i // 4 * 4 + (i + 3) % 4 == 7
+    elif i == 5:
+        assert i // 4 * 4 + (i + 1) % 4 == 6
+        assert i // 4 * 4 + (i + 2) % 4 == 7
+        assert i // 4 * 4 + (i + 3) % 4 == 4
+        assert 6 // 4 * 4 + (6 + 1) % 4 == 7
+        assert below(s, 6, 1) == s[7]
+        assert 6 // 4 * 4 + (6 + 2) % 4 == 4
+        assert below(s, 6, 2) == s[4]
+        assert 6 // 4 * 4 + (6 + 3) % 4 == 5
+        assert below(s, 6, 3) == s[5]
+        assert 7 // 4 * 4 + (7 + 1) % 4 == 4
+        assert below(s, 7, 1) == s[4]
+        assert 7 // 4 * 4 + (7 + 2) % 4 == 5
+        assert below(s, 7, 2) == s[5]
+        assert 7 // 4 * 4 + (7 + 3) % 4 == 6
+        assert below(s, 7, 3) == s[6]
+        assert 4 // 4 * 4 + (4 + 1) % 4 == 5
+        assert below(s, 4, 1) == s[5]
+        assert 4 // 4 * 4 + (4 + 2) % 4 == 6
+        assert below(s, 4, 2) == s[6]
+        assert 4 // 4 * 4 + (4 + 3) % 4 == 7
+        assert below(s, 4, 3) == s[7]
+        assert i // 4 * 4 + (i + 0) % 4 == 5
+        assert i // 4 * 4 + (i + 1) % 4 == 6
+        assert i // 4 * 4 + (i + 2) % 4 == 7
+        assert i // 4 * 4 + (i + 3) % 4 == 4
+    elif i == 6:
+        assert i // 4 * 4 + (i + 1) % 4 == 7
+        assert i // 4 * 4 + (i + 2) % 4 == 4
+        assert i // 4 * 4 + (i + 3) % 4 == 5
+        assert 7 // 4 * 4 + (7 + 1) % 4 == 4
+        assert below(s, 7, 1) == s[4]
+        assert 7 // 4 * 4 + (7 + 2) % 4 == 5
+        assert below(s, 7, 2) == s[5]
+        assert 7 // 4 * 4 + (7 + 3) % 4 == 6
+        assert below(s, 7, 3) == s[6]
+        assert 4 // 4 * 4 + (4 + 1) % 4 == 5
+        assert below(s, 4, 1) == s[5]
+        assert 4 // 4 * 4 + (4 + 2) % 4 == 6
+        assert below(s, 4, 2) == s[6]
+        assert 4 // 4 * 4 + (4 + 3) % 4 == 7
+        assert below(s, 4, 3) == s[7]
+        assert 5 // 4 * 4 + (5 + 1) % 4 == 6
+        assert below(s, 5, 1) == s[6]
+        assert 5 // 4 * 4 + (5 + 2) % 4 == 7
+        assert below(s, 5, 2) == s[7]
+        assert 5 // 4 * 4 + (5 + 3) % 4 == 4
+        assert below(s, 5, 3) == s[4]
+        assert i // 4 * 4 + (i + 0) % 4 == 6
+        assert i // 4 * 4 + (i + 1) % 4 == 7
+        assert i // 4 * 4 + (i + 2) % 4 == 4
+        assert i // 4 * 4 + (i + 3) % 4 == 5
+    elif i == 7:
+        assert i // 4 * 4 + (i + 1) % 4 == 4
+        assert i // 4 * 4 + (i + 2) % 4 == 5
+        assert i // 4 * 4 + (i + 3) % 4 == 6
+        assert 4 // 4 * 4 + (4 + 1) % 4 == 5
+        assert below(s, 4, 1) == s[5]
+        assert 4 // 4 * 4 + (4 + 2) % 4 == 6
+        assert below(s, 4, 2) == s[6]
+        assert 4 // 4 * 4 + (4 + 3) % 4 == 7
+        assert below(s, 4, 3) == s[7]
+        assert 5 // 4 * 4 + (5 + 1) % 4 == 6
+        assert below(s, 5, 1) == s[6]
+        assert 5 // 4 * 4 + (5 + 2) % 4 == 7
+        assert below(s, 5, 2) == s[7]
+        assert 5 // 4 * 4 + (5 + 3) % 4 == 4
+        assert below(s, 5, 3) == s[4]
+        assert 6 // 4 * 4 + (6 + 1) % 4 == 7
+        assert below(s, 6, 1) == s[7]
+        assert 6 // 4 * 4 + (6 + 2) % 4 == 4
+        assert below(s, 6, 2) == s[4]
+        assert 6 // 4 * 4 + (6 + 3) % 4 == 5
+        assert below(s, 6, 3) == s[5]
+        assert i // 4 * 4 + (i + 0) % 4 == 7
+        assert i // 4 * 4 + (i + 1) % 4 == 4
+        assert i // 4 * 4 + (i + 2) % 4 == 5
+        assert i // 4 * 4 + (i + 3) % 4 == 6
+    elif i == 8:
+        assert i // 4 * 4 + (i + 1) % 4 == 9
+        assert i // 4 * 4 + (i + 2) % 4 == 10
+        assert i // 4 * 4 + (i + 3) % 4 == 11
+        assert 9 // 4 * 4 + (9 + 1) % 4 == 10
+        assert below(s, 9, 1) == s[10]
+        assert 9 // 4 * 4 + (9 + 2) % 4 == 11
+        assert below(s, 9, 2) == s[11]
+        assert 9 // 4 * 4 + (9 + 3) % 4 == 8
+        assert below(s, 9, 3) == s[8]
+        assert 10 // 4 * 4 + (10 + 1) % 4 == 11
+        assert below(s, 10, 1) == s[11]
+        assert 10 // 4 * 4 + (10 + 2) % 4 == 8
+        assert below(s, 10, 2) == s[8]
+        assert 10 // 4 * 4 + (10 + 3) % 4 == 9
+        assert below(s, 10, 3) == s[9]
+        assert 11 // 4 * 4 + (11 + 1) % 4 == 8
+        assert below(s, 11, 1) == s[8]
+        assert 11 // 4 * 4 + (11 + 2) % 4 == 9
+        assert below(s, 11, 2) == s[9]
+        assert 11 // 4 * 4 + (11 + 3) % 4 == 10
+        assert below(s, 11, 3) == s[10]
+        assert i // 4 * 4 + (i + 0) % 4 == 8
+        assert i // 4 * 4 + (i + 1) % 4 == 9
+        assert i // 4 * 4 + (i + 2) % 4 == 10
+        assert i // 4 * 4 + (i + 3) % 4 == 11
+    elif i == 9:
+        assert i // 4 * 4 + (i + 1) % 4 == 10
+        assert i // 4 * 4 + (i + 2) % 4 == 11
+        assert i // 4 * 4 + (i + 3) % 4 == 8
+        assert 10 // 4 * 4 + (10 + 1) % 4 == 11
+        assert below(s, 10, 1) == s[11]
+        assert 10 // 4 * 4 + (10 + 2) % 4 == 8
+        assert below(s, 10, 2) == s[8]
+        assert 10 // 4 * 4 + (10 + 3) % 4 == 9
+        assert below(s, 10, 3) == s[9]
+        assert 11 // 4 * 4 + (11 + 1) % 4 == 8
+        assert below(s, 11, 1) == s[8]
+        assert 11 // 4 * 4 + (11 + 2) % 4 == 9
+        assert below(s, 11, 2) == s[9]
+        assert 11 // 4 * 4 + (11 + 3) % 4 == 10
+        assert below(s, 11, 3) == s[10]
+        assert 8 // 4 * 4 + (8 + 1) % 4 == 9
+        assert below(s, 8, 1) == s[9]
+        assert 8 // 4 * 4 + (8 + 2) % 4 == 10
+        assert below(s, 8, 2) == s[10]
+        assert 8 // 4 * 4 + (8 + 3) % 4 == 11
+        assert below(s, 8, 3) == s[11]
+        assert i // 4 * 4 + (i + 0) % 4 == 9
+        assert i // 4 * 4 + (i + 1) % 4 == 10
+        assert i // 4 * 4 + (i + 2) % 4 == 11
+        assert i // 4 * 4 + (i + 3) % 4 == 8
+    elif i == 10:
+        assert i // 4 * 4 + (i + 1) % 4 == 11
+        assert i // 4 * 4 + (i + 2) % 4 == 8
+        assert i // 4 * 4 + (i + 3) % 4 == 9
+        assert 11 // 4 * 4 + (11 + 1) % 4 == 8
+        assert below(s, 11, 1) == s[8]
+        assert 11 // 4 * 4 + (11 + 2) % 4 == 9
+        assert below(s, 11, 2) == s[9]
+        assert 11 // 4 * 4 + (11 + 3) % 4 == 10
+        assert below(s, 11, 3) == s[10]
+        assert 8 // 4 * 4 + (8 + 1) % 4 == 9
+        assert below(s, 8, 1) == s[9]
+        assert 8 // 4 * 4 + (8 + 2) % 4 == 10
+        assert below(s, 8, 2) == s[10]
+        assert 8 // 4 * 4 + (8 + 3) % 4 == 11
+        assert below(s, 8, 3) == s[11]
+        assert 9 // 4 * 4 + (9 + 1) % 4 == 10
+        assert below(s, 9, 1) == s[10]
+        assert 9 // 4 * 4 + (9 + 2) % 4 == 11
+        assert below(s, 9, 2) == s[11]
+        assert 9 // 4 * 4 + (9 + 3) % 4 == 8
+        assert below(s, 9, 3) == s[8]
+        assert i // 4 * 4 + (i + 0) % 4 == 10
+        assert i // 4 * 4 + (i + 1) % 4 == 11
+        assert i // 4 * 4 + (i + 2) % 4 == 8
+        assert i // 4 * 4 + (i + 3) % 4 == 9
+    elif i == 11:
+        assert i // 4 * 4 + (i + 1) % 4 == 8
+        assert i // 4 * 4 + (i + 2) % 4 == 9
+        assert i // 4 * 4 + (i + 3) % 4 == 10
+        assert 8 // 4 * 4 + (8 + 1) % 4 == 9
+        assert below(s, 8, 1) == s[9]
+        assert 8 // 4 * 4 + (8 + 2) % 4 == 10
+        assert below(s, 8, 2) == s[10]
+        assert 8 // 4 * 4 + (8 + 3) % 4 == 11
+        assert below(s, 8, 3) == s[11]
+        assert 9 // 4 * 4 + (9 + 1) % 4 == 10
+        assert below(s, 9, 1) == s[10]
+        assert 9 // 4 * 4 + (9 + 2) % 4 == 11
+        assert below(s, 9, 2) == s[11]
+        assert 9 // 4 * 4 + (9 + 3) % 4 == 8
+        assert below(s, 9, 3) == s[8]
+        assert 10 // 4 * 4 + (10 + 1) % 4 == 11
+        assert below(s, 10, 1) == s[11]
+        assert 10 // 4 * 4 + (10 + 2) % 4 == 8
+        assert below(s, 10, 2) == s[8]
+        assert 10 // 4 * 4 + (10 + 3) % 4 == 9
+        assert below(s, 10, 3) == s[9]
+        assert i // 4 * 4 + (i + 0) % 4 == 11
+        assert i // 4 * 4 + (i + 1) % 4 == 8
+        assert i // 4 * 4 + (i + 2) % 4 == 9
+        assert i // 4 * 4 + (i + 3) % 4 == 10
+    elif i == 12:
+        assert i // 4 * 4 + (i + 1) % 4 == 13
+        assert i // 4 * 4 + (i + 2) % 4 == 14
+        assert i // 4 * 4 + (i + 3) % 4 == 15
+        assert 13 // 4 * 4 + (13 + 1) % 4 == 14
+        assert below(s, 13, 1) == s[14]
+        assert 13 // 4 * 4 + (13 + 2) % 4 == 15
+        assert below(s, 13, 2) == s[15]
+        assert 13 // 4 * 4 + (13 + 3) % 4 == 12
+        assert below(s, 13, 3) == s[12]
+        assert 14 // 4 * 4 + (14 + 1) % 4 == 15
+        assert below(s, 14, 1) == s[15]
+        assert 14 // 4 * 4 + (14 + 2) % 4 == 12
+        assert below(s, 14, 2) == s[12]
+        assert 14 // 4 * 4 + (14 + 3) % 4 == 13
+        assert below(s, 14, 3) == s[13]
+        assert 15 // 4 * 4 + (15 + 1) % 4 == 12
+        assert below(s, 15, 1) == s[12]
+        assert 15 // 4 * 4 + (15 + 2) % 4 == 13
+        assert below(s, 15, 2) == s[13]
+        assert 15 // 4 * 4 + (15 + 3) % 4 == 14
+        assert below(s, 15, 3) == s[14]
+        assert i // 4 * 4 + (i + 0) % 4 == 12
+        assert i // 4 * 4 + (i + 1) % 4 == 13
+        assert i // 4 * 4 + (i + 2) % 4 == 14
+        assert i // 4 * 4 + (i + 3) % 4 == 15
+    elif i == 13:
+        assert i // 4 * 4 + (i + 1) % 4 == 14
+        assert i // 4 * 4 + (i + 2) % 4 == 15
+        assert i // 4 * 4 + (i + 3) % 4 == 12
+        assert 14 // 4 * 4 + (14 + 1) % 4 == 15
+        assert below(s, 14, 1) == s[15]
+        assert 14 // 4 * 4 + (14 + 2) % 4 == 12
+        assert below(s, 14, 2) == s[12]
+        assert 14 // 4 * 4 + (14 + 3) % 4 == 13
+        assert below(s, 14, 3) == s[13]
+        assert 15 // 4 * 4 + (15 + 1) % 4 == 12
+        assert below(s, 15, 1) == s[12]
+        assert 15 // 4 * 4 + (15 + 2) % 4 == 13
+        assert below(s, 15, 2) == s[13]
+        assert 15 // 4 * 4 + (15 + 3) % 4 == 14
+        assert below(s, 15, 3) == s[14]
+        assert 12 // 4 * 4 + (12 + 1) % 4 == 13
+        assert below(s, 12, 1) == s[13]
+        assert 12 // 4 * 4 + (12 + 2) % 4 == 14
+        assert below(s, 12, 2) == s[14]
+        assert 12 // 4 * 4 + (12 + 3) % 4 == 15
+        assert below(s, 12, 3) == s[15]
+        assert i // 4 * 4 + (i + 0) % 4 == 13
+        assert i // 4 * 4 + (i + 1) % 4 == 14
+        assert i // 4 * 4 + (i + 2) % 4 == 15
+        assert i // 4 * 4 + (i + 3) % 4 == 12
+    elif i == 14:
+        assert i // 4 * 4 + (i + 1) % 4 == 15
+        assert i // 4 * 4 + (i + 2) % 4 == 12
+        assert i // 4 * 4 + (i + 3) % 4 == 13
+        assert 15 // 4 * 4 + (15 + 1) % 4 == 12
+        assert below(s, 15, 1) == s[12]
+        assert 15 // 4 * 4 + (15 + 2) % 4 == 13
+        assert below(s, 15, 2) == s[13]
+        assert 15 // 4 * 4 + (15 + 3) % 4 == 14
+        assert below(s, 15, 3) == s[14]
+        assert 12 // 4 * 4 + (12 + 1) % 4 == 13
+        assert below(s, 12, 1) == s[13]
+        assert 12 // 4 * 4 + (12 + 2) % 4 == 14
+        assert below(s, 12, 2) == s[14]
+        assert 12 // 4 * 4 + (12 + 3) % 4 == 15
+        assert below(s, 12, 3) == s[15]
+        assert 13 // 4 * 4 + (13 + 1) % 4 == 14
+        assert below(s, 13, 1) == s[14]
+        assert 13 // 4 * 4 + (13 + 2) % 4 == 15
+        assert below(s, 13, 2) == s[15]
+        assert 13 // 4 * 4 + (13 + 3) % 4 == 12
+        assert below(s, 13, 3) == s[12]
+        assert i // 4 * 4 + (i + 0) % 4 == 14
+        assert i // 4 * 4 + (i + 1) % 4 == 15
+        assert i // 4 * 4 + (i + 2) % 4 == 12
+        assert i // 4 * 4 + (i + 3) % 4 == 13
+    elif i == 15:
+        assert i // 4 * 4 + (i + 1) % 4 == 12
+        assert i // 4 * 4 + (i + 2) % 4 == 13
+        assert i // 4 * 4 + (i + 3) % 4 == 14
+        assert 12 // 4 * 4 + (12 + 1) % 4 == 13
+        assert below(s, 12, 1) == s[13]
+        assert 12 // 4 * 4 + (12 + 2) % 4 == 14
+        assert below(s, 12, 2) == s[14]
+        assert 12 // 4 * 4 + (12 + 3) % 4 == 15
+        assert below(s, 12, 3) == s[15]
+        assert 13 // 4 * 4 + (13 + 1) % 4 == 14
+        assert below(s, 13, 1) == s[14]
+        assert 13 // 4 * 4 + (13 + 2) % 4 == 15
+        assert below(s, 13, 2) == s[15]
+        assert 13 // 4 * 4 + (13 + 3) % 4 == 12
+        assert below(s, 13, 3) == s[12]
+        assert 14 // 4 * 4 + (14 + 1) % 4 == 15
+        assert below(s, 14, 1) == s[15]
+        assert 14 // 4 * 4 + (14 + 2) % 4 == 12
+        assert below(s, 14, 2) == s[12]
+        assert 14 // 4 * 4 + (14 + 3) % 4 == 13
+        assert below(s, 14, 3) == s[13]
+        assert i // 4 * 4 + (i + 0) % 4 == 15
+        assert i // 4 * 4 + (i + 1) % 4 == 12
+        assert i // 4 * 4 + (i + 2) % 4 == 13
+        assert i // 4 * 4 + (i + 3) % 4 == 14
+
+proof opposite(i: int):
+    require 0 <= i and i < 16
+    ensure (i // 4 * 4 + (i + 2) % 4) // 4 * 4 + (i // 4 * 4 + (i + 2) % 4 + 2) % 4 == i
+    if i == 0:
+        assert i // 4 * 4 + (i + 2) % 4 == 2
+        assert 2 // 4 * 4 + (2 + 2) % 4 == 0
+    elif i == 1:
+        assert i // 4 * 4 + (i + 2) % 4 == 3
+        assert 3 // 4 * 4 + (3 + 2) % 4 == 1
+    elif i == 2:
+        assert i // 4 * 4 + (i + 2) % 4 == 0
+        assert 0 // 4 * 4 + (0 + 2) % 4 == 2
+    elif i == 3:
+        assert i // 4 * 4 + (i + 2) % 4 == 1
+        assert 1 // 4 * 4 + (1 + 2) % 4 == 3
+    elif i == 4:
+        assert i // 4 * 4 + (i + 2) % 4 == 6
+        assert 6 // 4 * 4 + (6 + 2) % 4 == 4
+    elif i == 5:
+        assert i // 4 * 4 + (i + 2) % 4 == 7
+        assert 7 // 4 * 4 + (7 + 2) % 4 == 5
+    elif i == 6:
+        assert i // 4 * 4 + (i + 2) % 4 == 4
+        assert 4 // 4 * 4 + (4 + 2) % 4 == 6
+    elif i == 7:
+        assert i // 4 * 4 + (i + 2) % 4 == 5
+        assert 5 // 4 * 4 + (5 + 2) % 4 == 7
+    elif i == 8:
+        assert i // 4 * 4 + (i + 2) % 4 == 10
+        assert 10 // 4 * 4 + (10 + 2) % 4 == 8
+    elif i == 9:
+        assert i // 4 * 4 + (i + 2) % 4 == 11
+        assert 11 // 4 * 4 + (11 + 2) % 4 == 9
+    elif i == 10:
+        assert i // 4 * 4 + (i + 2) % 4 == 8
+        assert 8 // 4 * 4 + (8 + 2) % 4 == 10
+    elif i == 11:
+        assert i // 4 * 4 + (i + 2) % 4 == 9
+        assert 9 // 4 * 4 + (9 + 2) % 4 == 11
+    elif i == 12:
+        assert i // 4 * 4 + (i + 2) % 4 == 14
+        assert 14 // 4 * 4 + (14 + 2) % 4 == 12
+    elif i == 13:
+        assert i // 4 * 4 + (i + 2) % 4 == 15
+        assert 15 // 4 * 4 + (15 + 2) % 4 == 13
+    elif i == 14:
+        assert i // 4 * 4 + (i + 2) % 4 == 12
+        assert 12 // 4 * 4 + (12 + 2) % 4 == 14
+    elif i == 15:
+        assert i // 4 * 4 + (i + 2) % 4 == 13
+        assert 13 // 4 * 4 + (13 + 2) % 4 == 15
+
+proof preTwice(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure pre(pre(s)) == s
+    preBytes(s)
+    p = pre(s)
+    t = pre(p)
+    assert all(t[i] == s[i] for i in range(16)):
+        k = i // 4 * 4 + (i + 2) % 4
+        assert 0 <= k and k < 16
+        around(s, i)
+        opposite(i)
+        a = s[i]
+        c = s[k]
+        assert 0 <= a and a < 256 and 0 <= c and c < 256
+        preAt(s, i)
+        preAt(s, k)
+        preAt(p, i)
+        assert below(s, i, 2) == c and below(s, k, 2) == a and below(p, i, 2) == p[k]
+        bits.differTurned(c, a)
+        u = doubled(doubled(a ^ c))
+        assert p[i] == a ^ u
+        assert p[k] == c ^ u
+        bits.differFits(a, c)
+        doubledByte(a ^ c)
+        doubledByte(doubled(a ^ c))
+        cancel(a, c, u)
+        bits.differTwice(a, u)
+    alike(t, s)
+
+proof cancel(a: int, c: int, u: int):
+    require a >= 0 and c >= 0 and u >= 0
+    ensure (a ^ u) ^ (c ^ u) == a ^ c
+    four(a, u, c, u)
+    bits.differFits(a, c)
+    assert u ^ u == 0:
+        bits.differTwice(0, u)
+    xorZero(a ^ c)
+
+proof mixedUnmixed(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure mixed(unmixed(s)) == s
+    preBytes(s)
+    mixedTwice(pre(s))
+    preTwice(s)
+
+proof unmixedMixed(s: Bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure unmixed(mixed(s)) == s
+    a = mixed(s)
+    mixedBytes(s)
+    b = mixed(a)
+    mixedBytes(a)
+    mixedTwice(a)
+    assert unmixed(a) == mixed(mixed(b))
+    mixedTwice(s)
+    mixedTwice(b)
+    preTwice(s)
+
+fn lo(x: int) -> int:
+    return x % 2
+
+fn carry(x: int, y: int) -> int:
+    return 1 if x % 2 == 1 and y % 2 == 1 else 0
+
+proof join(x: int, y: int):
+    require x >= 0 and y >= 0
+    ensure bits.differ(x, y) >= 0
+    ensure bits.differ(x, y) // 2 == bits.differ(x // 2, y // 2)
+    ensure lo(bits.differ(x, y)) == lo(x) + lo(y) - 2 * carry(x, y)
+    ensure 0 <= lo(x) <= 1 and 0 <= lo(y) <= 1 and 0 <= lo(bits.differ(x, y)) <= 1
+    bits.differFits(x, y)
+    bits.differFits(x // 2, y // 2)
+    k = 1 if x % 2 != y % 2 else 0
+    assert bits.differ(x, y) == 2 * bits.differ(x // 2, y // 2) + k
+    bits.divided(bits.differ(x, y), 2, bits.differ(x // 2, y // 2), k)
+    assert x % 2 == 0 or x % 2 == 1
+    assert y % 2 == 0 or y % 2 == 1
+
+proof square(a: int, b: int, c: int, d: int, A: int, B: int, C: int, D: int, E: int, F: int, G: int):
+    require a >= 0 and b >= 0 and c >= 0 and d >= 0 and A >= 0 and B >= 0 and C >= 0 and D >= 0 and E >= 0 and F >= 0 and G >= 0
+    ensure bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c))
+        == bits.differ(bits.differ(a, E), G)
+    decreases a + b + c + d + A + B + C + D + E + F + G
+    if a + b + c + d + A + B + C + D + E + F + G > 0:
+        square(a // 2, b // 2, c // 2, d // 2, A // 2, B // 2, C // 2, D // 2, E // 2, F // 2, G // 2)
+    join(E, F)
+    join(bits.differ(E, F), B)
+    join(bits.differ(bits.differ(E, F), B), C)
+    join(bits.differ(bits.differ(bits.differ(E, F), B), C), D)
+    k1 = carry(E, F) + carry(bits.differ(E, F), B) + carry(bits.differ(bits.differ(E, F), B), C) + carry(bits.differ(bits.differ(bits.differ(E, F), B), C), D)
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D))
+        == lo(E) + lo(F) + lo(B) + lo(C) + lo(D) - 2 * k1
+    join(F, G)
+    join(bits.differ(F, G), C)
+    join(bits.differ(bits.differ(F, G), C), D)
+    join(bits.differ(bits.differ(bits.differ(F, G), C), D), A)
+    k2 = carry(F, G) + carry(bits.differ(F, G), C) + carry(bits.differ(bits.differ(F, G), C), D) + carry(bits.differ(bits.differ(bits.differ(F, G), C), D), A)
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A))
+        == lo(F) + lo(G) + lo(C) + lo(D) + lo(A) - 2 * k2
+    join(B, C)
+    join(bits.differ(B, C), c)
+    join(bits.differ(bits.differ(B, C), c), d)
+    join(bits.differ(bits.differ(bits.differ(B, C), c), d), a)
+    k3 = carry(B, C) + carry(bits.differ(B, C), c) + carry(bits.differ(bits.differ(B, C), c), d) + carry(bits.differ(bits.differ(bits.differ(B, C), c), d), a)
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a))
+        == lo(B) + lo(C) + lo(c) + lo(d) + lo(a) - 2 * k3
+    join(C, D)
+    join(bits.differ(C, D), d)
+    join(bits.differ(bits.differ(C, D), d), a)
+    join(bits.differ(bits.differ(bits.differ(C, D), d), a), b)
+    k4 = carry(C, D) + carry(bits.differ(C, D), d) + carry(bits.differ(bits.differ(C, D), d), a) + carry(bits.differ(bits.differ(bits.differ(C, D), d), a), b)
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b))
+        == lo(C) + lo(D) + lo(d) + lo(a) + lo(b) - 2 * k4
+    join(D, A)
+    join(bits.differ(D, A), a)
+    join(bits.differ(bits.differ(D, A), a), b)
+    join(bits.differ(bits.differ(bits.differ(D, A), a), b), c)
+    k5 = carry(D, A) + carry(bits.differ(D, A), a) + carry(bits.differ(bits.differ(D, A), a), b) + carry(bits.differ(bits.differ(bits.differ(D, A), a), b), c)
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c))
+        == lo(D) + lo(A) + lo(a) + lo(b) + lo(c) - 2 * k5
+    join(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A))
+    m1 = k1 + k2 + carry(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A))
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)))
+        == lo(E) + lo(F) + lo(B) + lo(C) + lo(D) + lo(F) + lo(G) + lo(C) + lo(D) + lo(A) - 2 * m1
+    join(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a))
+    m2 = k1 + k2 + carry(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)) + k3 + carry(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a))
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)))
+        == lo(E) + lo(F) + lo(B) + lo(C) + lo(D) + lo(F) + lo(G) + lo(C) + lo(D) + lo(A) + lo(B) + lo(C) + lo(c) + lo(d) + lo(a) - 2 * m2
+    join(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b))
+    m3 = k1 + k2 + carry(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)) + k3 + carry(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)) + k4 + carry(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b))
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)))
+        == lo(E) + lo(F) + lo(B) + lo(C) + lo(D) + lo(F) + lo(G) + lo(C) + lo(D) + lo(A) + lo(B) + lo(C) + lo(c) + lo(d) + lo(a) + lo(C) + lo(D) + lo(d) + lo(a) + lo(b) - 2 * m3
+    join(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c))
+    m4 = k1 + k2 + carry(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)) + k3 + carry(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)) + k4 + carry(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)) + k5 + carry(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c))
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c)))
+        == lo(E) + lo(F) + lo(B) + lo(C) + lo(D) + lo(F) + lo(G) + lo(C) + lo(D) + lo(A) + lo(B) + lo(C) + lo(c) + lo(d) + lo(a) + lo(C) + lo(D) + lo(d) + lo(a) + lo(b) + lo(D) + lo(A) + lo(a) + lo(b) + lo(c) - 2 * m4
+    join(a, E)
+    join(bits.differ(a, E), G)
+    assert lo(bits.differ(bits.differ(a, E), G))
+        == lo(a) + lo(E) + lo(G) - 2 * (carry(a, E) + carry(bits.differ(a, E), G))
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c))) - lo(bits.differ(bits.differ(a, E), G))
+        == 2 * (1 * lo(F) + 1 * lo(B) + 2 * lo(C) + 2 * lo(D) + 1 * lo(A) + 1 * lo(c) + 1 * lo(d) + 1 * lo(a) + 1 * lo(b) - m4 + carry(a, E) + carry(bits.differ(a, E), G))
+    l = lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c)))
+    r = lo(bits.differ(bits.differ(a, E), G))
+    q = 1 * lo(F) + 1 * lo(B) + 2 * lo(C) + 2 * lo(D) + 1 * lo(A) + 1 * lo(c) + 1 * lo(d) + 1 * lo(a) + 1 * lo(b) - m4 + carry(a, E) + carry(bits.differ(a, E), G)
+    assert l - r == 2 * q
+    assert -1 <= l - r and l - r <= 1
+    assert q == 0
+    assert l == r
+    assert lo(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c)))
+        == lo(bits.differ(bits.differ(a, E), G))
+    assert bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c)) // 2
+        == bits.differ(bits.differ(a, E), G) // 2
+    assert bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(bits.differ(E, F), B), C), D), bits.differ(bits.differ(bits.differ(bits.differ(F, G), C), D), A)), bits.differ(bits.differ(bits.differ(bits.differ(B, C), c), d), a)), bits.differ(bits.differ(bits.differ(bits.differ(C, D), d), a), b)), bits.differ(bits.differ(bits.differ(bits.differ(D, A), a), b), c)) % 2
+        == bits.differ(bits.differ(a, E), G) % 2

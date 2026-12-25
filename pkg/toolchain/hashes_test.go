@@ -246,6 +246,81 @@ func TestSealsAreThoseOfGo(t *testing.T) {
 	alike(t, seals, data, want)
 }
 
+const modes = `use std.crypto.aes
+use std.crypto.cipher
+
+# Crosses s in pieces of n bytes.
+fn pieces(key: view Bytes, start: view Bytes, s: Bytes, n: int) -> out: Bytes:
+    require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(start) == 16 and n > 0
+    ensure true
+    mut c = cipher.Crossing.new(key.own(), start.own())
+    mut done: Bytes = []
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        decreases len(s) - i
+        end = i + n if n < len(s) - i else len(s)
+        mut part = s[i:end].own()
+        c.cross(mut part)
+        done.append(part)
+        i = end
+    return done
+
+fn both(key: view Bytes, s: Bytes, mut out: Bytes):
+    require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(s) == 320
+    ensure true
+    k = aes.key(key.own())
+    first = s[32:48].own()
+    for i in range(1, 60):
+        out.append(pieces(key, s[304:], s, i))
+        data = cipher.padded(s[:i].own())
+        hidden = cipher.chain(k, first, data)
+        out.append(hidden)
+        match cipher.unpadded(cipher.unchain(k, first, hidden)):
+            case Some(d):
+                out.append(d)
+            case None:
+                out.push(1)
+    out.append(cipher.unchain(k, first, s))
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    if len(s) != 320:
+        return out
+    both(s[:16], s, mut out)
+    both(s[:24], s, mut out)
+    both(s[:32], s, mut out)
+    return out
+`
+
+func TestModesAreThoseOfGo(t *testing.T) {
+	data := make([]byte, 320)
+	rand.New(rand.NewSource(3)).Read(data)
+	for i := 306; i < 319; i++ {
+		data[i] = 255 // the counter comes to its end
+	}
+	var want []byte
+	for _, size := range []int{16, 24, 32} {
+		block, err := aes.NewCipher(data[:size])
+		if err != nil {
+			t.Fatal(err)
+		}
+		crossed := make([]byte, len(data))
+		cipher.NewCTR(block, data[304:]).XORKeyStream(crossed, data)
+		for i := 1; i < 60; i++ {
+			want = append(want, crossed...)
+			n := 16 - i%16
+			hidden := append(bytes.Clone(data[:i]), bytes.Repeat([]byte{byte(n)}, n)...)
+			cipher.NewCBCEncrypter(block, data[32:48]).CryptBlocks(hidden, hidden)
+			want = append(append(want, hidden...), data[:i]...)
+		}
+		open := make([]byte, len(data))
+		cipher.NewCBCDecrypter(block, data[32:48]).CryptBlocks(open, data)
+		want = append(want, open...)
+	}
+	alike(t, modes, data, want)
+}
+
 const signatures = `use std.crypto.ed25519
 
 impl f(s: Bytes) -> Bytes:

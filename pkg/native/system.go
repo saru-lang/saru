@@ -16,6 +16,7 @@ var parts = map[string]func(c *Compiler){}
 func init() {
 	parts[ir.Skill+"std/crypto/sha256.compress"] = func(c *Compiler) { c.Compress() }
 	parts[ir.Skill+"std/crypto/aes.crossBlocks"] = func(c *Compiler) { c.CrossBlocks() }
+	parts[ir.Skill+"std/crypto/aes.openBlock"] = func(c *Compiler) { c.OpenBlock() }
 	parts[ir.Skill+"std/internal/ghash.addUp"] = func(c *Compiler) { c.AddUp() }
 }
 

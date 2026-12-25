@@ -170,6 +170,27 @@ func (c *compiler) CrossBlocks() {
 	c.Label("crossed")
 }
 
+// OpenBlock takes the block to decrypt at rdi, and the stretched key at rdx with
+// its length in r10.
+func (c *compiler) OpenBlock() {
+	const (
+		round = v66 | t0F38 | 0xDF // undoes all but the mixing of the columns, and adds a part of the key
+		unmix = v66 | t0F38 | 0xDB
+	)
+	c.bytes(0xC5, 0xF8, 0x77) // vzeroupper
+	c.vex(loadV, 0, nothing, at(rdi, 0))
+	c.with(wide, sub, in(r10), 16)
+	c.vex(xorV, 0, 0, indexed(rdx, r10, 0, 0))
+	c.Label("open more")
+	c.with(wide, sub, in(r10), 16)
+	c.vex(round, 0, 0, indexed(rdx, r10, 0, 0))
+	c.Bcond(native.Eq, "opened")
+	c.vex(unmix, 0, nothing, in(0))
+	c.B("open more")
+	c.Label("opened")
+	c.vex(storeV, 0, nothing, at(rdi, 0))
+}
+
 // AddUp takes the sum at rdi and the key at rdx, each as two numbers with the
 // higher one first, the data at r8 and the count of blocks in rax. The one for
 // ARM64 explains what happens.

@@ -23,6 +23,7 @@ const Skill = inner + "skills."
 var skilled = map[string]int64{
 	"std/crypto/sha256.compress": SkillSHA256,
 	"std/crypto/aes.crossBlocks": SkillAES,
+	"std/crypto/aes.openBlock":   SkillAES,
 	"std/internal/ghash.addUp":   SkillAES,
 }
 

@@ -44,7 +44,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `expvar` | Numbers by which a program shows how it does | |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
 | `crypto/x509` | Certificates and the files with their keys, also making both | revocation, and numbers of keys in the certificates that it makes |
-| `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM) | other modes; reading and writing sealed streams |
+| `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM), and older modes that others may ask for (CTR, CBC) | |
 | `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
@@ -105,6 +105,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/curves` | Points of the curves P-256 and P-384 | |
 | `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows | |
 | `internal/ghash` | The sum that GCM makes its tags from | |
+| `internal/hpack` | How HTTP/2 writes headers | |
+| `internal/h2` | The side of a server in HTTP/2, without connections | |
 | `internal/patterns`, `internal/ways`, `internal/building`, `internal/matching` | Regular expressions: reading them, what they mean, the steps that search for them, and the machine that goes through the steps | |
 | `internal/entities` | The names that HTML has for characters | |
 | `internal/padding` | The end of a message that is hashed | |

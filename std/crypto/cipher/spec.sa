@@ -39,3 +39,67 @@ fn unseal(key: aes.Key, nonce: Bytes, open: Bytes, s: Bytes) -> Option[Bytes]:
 law comesBack(key: aes.Key, nonce: Bytes, open: Bytes, data: Bytes):
     require len(nonce) == 12 and len(data) < 0x100000000 - 16 and len(open) < 0x100000000
     ensure unseal(key, nonce, open, seal(key, nonce, open, data)) == Some(data)
+
+# Older modes, which others may ask for. They hide data, but do not show whether
+# somebody has changed it. So what they give has to be covered by a tag of its own,
+# such as that of std.crypto.hmac, which is checked before anything is decrypted.
+
+# CTR: data that is crossed with the blocks that a counter of 16 bytes gives. The same
+# again gives the data back. One key must never take the same count twice.
+type Crossing(key: Bytes, start: Bytes, used: int):
+    invariant len(self.key) == 16 or len(self.key) == 24 or len(self.key) == 32
+    invariant len(self.start) == 16 and 0 <= self.used
+
+    fn new(key: Bytes, start: Bytes) -> Crossing:
+        require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(start) == 16
+        ensure result == Crossing(key, start, 0)
+
+    # Goes on with what comes next, in pieces of any length.
+    fn cross(mut self, mut data: Bytes):
+        ensure data == crossed(self.key, self.start, old(self).used, old(data))
+        ensure self == old(self).with(used = old(self).used + len(data))
+
+private fn counted(start: Bytes, n: int) -> Bytes:
+    return binary.asBig((binary.big(start, 0, 16) + n) % 0x100000000000000000000000000000000, 16)
+
+fn crossed(key: Bytes, start: Bytes, used: int, data: Bytes) -> out: Bytes:
+    ensure len(out) == len(data)
+    return [data[i] ^ aes.block(key, counted(start, (used + i) // 16))[(used + i) % 16] for i in range(len(data))]
+
+# CBC: each block is crossed with the encrypted one before it, and the first one with
+# 16 bytes that nobody can foresee. A longer text may be given in parts, each of which
+# begins with the last encrypted block of the one before.
+fn chained(key: Bytes, first: Bytes, data: Bytes, blocks: int) -> out: Bytes:
+    decreases blocks
+    ensure blocks < 0 or len(out) == 16 * blocks
+    if blocks <= 0:
+        return ""
+    before = chained(key, first, data, blocks - 1)
+    last = before[len(before) - 16:] if blocks > 1 else first
+    return before + aes.block(key, [data[16 * (blocks - 1) + i] ^ last[i] for i in range(16)])
+
+fn chain(key: aes.Key, first: Bytes, data: Bytes) -> Bytes:
+    require len(first) == 16 and len(data) % 16 == 0
+    ensure result == chained(key.bytes, first, data, len(data) // 16)
+
+fn unchain(key: aes.Key, first: Bytes, hidden: Bytes) -> Bytes:
+    require len(first) == 16 and len(hidden) % 16 == 0
+    require all(0 <= b < 256 for b in key.bytes) and all(0 <= b < 256 for b in first) and all(0 <= b < 256 for b in hidden)
+    ensure len(result) == len(hidden) and chained(key.bytes, first, result, len(hidden) // 16) == hidden
+
+# With PKCS #7: n bytes of the number n make a length a multiple of 16.
+fn padded(data: Bytes) -> out: Bytes:
+    ensure len(out) == 16 * (len(data) // 16 + 1)
+    n = 16 - len(data) % 16
+    return data + [n for i in range(n)]
+
+fn unpadded(data: Bytes) -> Option[Bytes]:
+    if len(data) == 0 or len(data) % 16 != 0:
+        return None
+    n = data[len(data) - 1]
+    if n < 1 or n > 16 or not all(b == n for b in data[len(data) - n:]):
+        return None
+    return Some(data[:len(data) - n])
+
+law paddingComesOff(data: Bytes):
+    ensure unpadded(padded(data)) == Some(data)
