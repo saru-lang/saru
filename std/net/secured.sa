@@ -198,8 +198,8 @@ struct SecureConn:
 
     fn of(take line: Conn, take state: tls.Tls, take early: Bytes, proof host: Bytes) -> SecureConn:
         require tls.isSound(state) and state.stage is Open
-        ensure result.to == outside.secret(host, state.protocol) and result.state == state
-        return SecureConn(line, state, early, 0, false, outside.secret(host, state.protocol))
+        ensure result.to == outside.secret(line.to.address, host, state.protocol) and result.state == state
+        return SecureConn(line, state, early, 0, false, outside.secret(line.to.address, host, state.protocol))
 
 fn trustedOf(clients: tls.Clients) -> List[x509.Cert]:
     match clients:
@@ -212,15 +212,15 @@ fn trustedOf(clients: tls.Clients) -> List[x509.Cert]:
 
 impl secured(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
     proof:
-        host = c.to.address
+        address = c.to.address
     made = greeted(c, by)
     proof:
-        acts += outside.greeted(host, made is Err)
+        acts += outside.greeted(address, "", made is Err)
     return made
 
 fn greeted(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
     require tls.isReady(by)
-    ensure result.value.to == outside.secret(c.to.address, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else errors.possible(result.why)
     chance = rand.read(32)
     secret = rand.read(64)
     salt = rand.read(32)
@@ -250,7 +250,7 @@ fn greeted(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
             case Met(first):
                 try c.put(first.reply)
                 trusted = trustedOf(by.clients.clone())
-                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone(), c.to.address)
+                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone(), "")
 
 impl terms(protocols: List[Bytes]) -> Terms:
     return Terms(protocols.clone(), None, None, None)
@@ -285,15 +285,17 @@ impl securedTo(take c: Conn, host: Bytes, protocols: List[Bytes]) -> Result[Secu
     return securedWith(c, host, Terms(protocols.clone(), None, None, None))
 
 impl securedWith(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.Problem]:
+    proof:
+        address = c.to.address
     made = greeting(c, host, by)
     proof:
-        acts += outside.greeted(host, made is Err)
+        acts += outside.greeted(address, host, made is Err)
     return made
 
 fn greeting(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.Problem]:
     require areFit(by)
     ensure result is Err or result.value.state.protocol == "" or result.value.state.protocol in by.protocols
-    ensure result.value.to == outside.secret(host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     name = small(host)
     if len(name) < 1 or len(name) > 253:
         return Err(errors.UnknownHost)
@@ -335,7 +337,7 @@ fn some(c: Conn) -> Result[Bytes, errors.Problem]:
 
 fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, keys: List[Bytes], proof host: Bytes) -> Result[SecureConn, errors.Problem]:
     require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and all(len(k) == 32 for k in keys)
-    ensure result.value.to == outside.secret(host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     mut state = given
     mut came = first
     mut reply: Bytes = []
@@ -370,7 +372,7 @@ fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: Li
 
 fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, id: Option[tls.Identity], proof host: Bytes) -> Result[SecureConn, errors.Problem]:
     require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and (id is None or tls.isFit(id.value))
-    ensure result.value.to == outside.secret(host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     mut state = given
     mut came = first
     mut reply: Bytes = []
