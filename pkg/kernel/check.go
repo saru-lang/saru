@@ -99,6 +99,7 @@ const (
 	Adjoin
 	Compute
 	SliceEnds
+	PushesMatch
 )
 
 type Coef struct {
@@ -338,6 +339,13 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 			}
 		}
 		return one(Or(out...))
+
+	case PushesMatch:
+		if h == nil || h.Op != OpEq || h.Args[0].Op != OpPush || h.Args[1].Op != OpPush {
+			return refuse("two pushes that are equal")
+		}
+		a, b := h.Args[0], h.Args[1]
+		return one(equal(a.Args[1], b.Args[1]), Eq(a.Args[0], b.Args[0]))
 
 	case ListDiffer:
 		if h == nil || h.Op != OpNot || h.Args[0].Op != OpEq || h.Args[0].Args[0].Sort.Elem() == "" {

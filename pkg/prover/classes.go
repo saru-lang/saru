@@ -132,6 +132,11 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 		return nil
 	}
 	a, b := f.Args[0], f.Args[1]
+	if a.Op == kernel.OpPush && b.Op == kernel.OpPush {
+		if r := s.take(&kernel.Step{Rule: kernel.PushesMatch, Hyps: []int{id}}, gen); r != nil {
+			return r
+		}
+	}
 	ra, rb := s.eq.rootOf(a), s.eq.rootOf(b)
 	if ra.Key() == rb.Key() {
 		return nil
