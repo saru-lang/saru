@@ -343,7 +343,8 @@ func TestOldProcessor(t *testing.T) {
 	}
 }
 
-// What a proof knows of the bits and the order of floats is so, and no more than that.
+// What a proof knows of the bits and the order of floats is so, and no more than
+// that, also behind a function.
 func TestProofsAboutFloats(t *testing.T) {
 	const word = "    require 0 <= n < 0x10000000000000000\n"
 	for _, c := range []struct {
@@ -354,6 +355,7 @@ func TestProofsAboutFloats(t *testing.T) {
 		{"float.bits(1.5) == 0x3ff0000000000000", false},
 		{"float.bits(float.ofBits(n)) == n", true},
 		{"float.bits(float.ofBits(n)) < 0x8000000000000000", false},
+		{"worth(float.ofBits(n)) == n", true},
 		{"float.ofBits(float.bits(x)) == x", true},
 		{"float.bits(x) != float.bits(y) or x == y", true},
 		{"x == y or x < y or y < x", false}, // the two zeros, or a NaN
@@ -371,7 +373,7 @@ func TestProofsAboutFloats(t *testing.T) {
 		{"1 == 2", false},
 	} {
 		r := check(t, map[string]string{
-			"spec.sa":  "law claimed(x: float, y: float, n: int):\n" + word + "    ensure " + c.claim + "\n",
+			"spec.sa":  "fn worth(x: float) -> int:\n    return float.bits(x)\n\nlaw claimed(x: float, y: float, n: int):\n" + word + "    ensure " + c.claim + "\n",
 			"proof.sa": "proof claimed(x: float, y: float, n: int):\n    pass\n",
 		})
 		if r.OK != c.holds {
