@@ -260,10 +260,7 @@ func (c *compiler) CrossBlocks() {
 	}
 	// stream leaves in v0 and on the bits for the next blocks.
 	stream := func(blocks reg) {
-		name := "eight"
-		if blocks == 1 {
-			name = "one"
-		}
+		name := map[reg]string{1: "one", 8: "eight", 12: "twelve"}[blocks]
 		for i := range blocks {
 			c.Addi(16, 7, int(i))
 			c.emit(0x5AC00800 | 16<<5 | 16)
@@ -292,6 +289,23 @@ func (c *compiler) CrossBlocks() {
 			c.rrr(eorV, i, i, last)
 		}
 	}
+	// Twelve blocks at a time keep the processor busy while each waits for its last round.
+	c.Label("cross twelve")
+	c.Cmpi(6, 12)
+	c.Bcond(lt, "cross eight")
+	stream(12)
+	c.Mov(16, 0)
+	for g := range reg(3) {
+		c.one(load4, 12, 16)
+		for i := range reg(4) {
+			c.rrr(eorV, 4*g+i, 4*g+i, 12+i)
+		}
+	}
+	for g := range reg(3) {
+		c.one(put4, 4*g, 0)
+	}
+	c.Subi(6, 6, 12)
+	c.B("cross twelve")
 	c.Label("cross eight")
 	c.Cmpi(6, 8)
 	c.Bcond(lt, "cross few")
@@ -419,21 +433,28 @@ func (c *compiler) AddUp() {
 		poly    = 25
 	)
 	swap := func(d, n reg) { c.rrr(extB|8<<11, d, n, n) }
-	// times adds the product of x and a power to v1 (lower), v2 and v3 (middle).
-	times := func(x, power reg) {
+	// Products add up in two sets of the lower, upper and middle parts, so that
+	// half of them do not wait for the other half: v1, v2 and v3, and v24, v30 and v31.
+	sets := [2][3]reg{{1, 2, 3}, {zero, 30, 31}}
+	// times adds the product of x and a power to a set, or starts the set with it.
+	times := func(x, power reg, set int, start bool) {
+		lo, hi, mid := sets[set][0], sets[set][1], sets[set][2]
+		if start {
+			c.rrr(mulLow, lo, x, powers+power)
+			c.rrr(mulHigh, hi, x, powers+power)
+			c.rrr(mulLow, mid, x, powers+8+power)
+			c.rrr(mulHigh, 29, x, powers+8+power)
+			c.rrr(eorV, mid, mid, 29)
+			return
+		}
 		c.rrr(mulLow, 26, x, powers+power)
 		c.rrr(mulHigh, 27, x, powers+power)
 		c.rrr(mulLow, 28, x, powers+8+power)
 		c.rrr(mulHigh, 29, x, powers+8+power)
-		c.rrr(eorV, 1, 1, 26)
-		c.rrr(eorV, 2, 2, 27)
-		c.rrr(eorV, 3, 3, 28)
-		c.rrr(eorV, 3, 3, 29)
-	}
-	clear := func() {
-		for r := reg(1); r < 4; r++ {
-			c.rrr(eorV, r, r, r)
-		}
+		c.rrr(eorV, 28, 28, 29)
+		c.rrr(eorV, lo, lo, 26)
+		c.rrr(eorV, hi, hi, 27)
+		c.rrr(eorV, mid, mid, 28)
 	}
 	// down leaves in d what all that makes.
 	down := func(d reg) {
@@ -462,13 +483,11 @@ func (c *compiler) AddUp() {
 	c.Cmpi(6, 16)
 	c.Bcond(lt, "add few")
 	for i := reg(1); i < 8; i++ {
-		clear()
-		times(powers+i-1, 0)
+		times(powers+i-1, 0, 0, true)
 		down(powers + i)
 		swap(powers+8+i, powers+i)
 	}
 	c.Label("add eight")
-	clear()
 	// The first of them needs the sum, so it comes last, and the others do not wait.
 	c.Addi(16, 4, 64)
 	for half := range reg(2) {
@@ -480,10 +499,14 @@ func (c *compiler) AddUp() {
 			c.rrr(eorV, 4, 4, sum)
 		}
 		for i := range reg(4) {
-			times(7-i, i+4*half)
+			times(7-i, i+4*half, 1-int(half), i == 0)
 		}
 	}
 	c.Addi(4, 4, 64)
+	for k := range 3 {
+		c.rrr(eorV, sets[0][k], sets[0][k], sets[1][k])
+	}
+	c.rrr(eorV, zero, zero, zero)
 	down(sum)
 	c.Subi(6, 6, 8)
 	c.Cmpi(6, 8)
@@ -495,8 +518,7 @@ func (c *compiler) AddUp() {
 	c.Addi(4, 4, 16)
 	c.one(bits, 4, 4)
 	c.rrr(eorV, 4, 4, sum)
-	clear()
-	times(4, 0)
+	times(4, 0, 0, true)
 	down(sum)
 	c.Subi(6, 6, 1)
 	c.B("add few")
