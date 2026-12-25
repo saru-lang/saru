@@ -100,6 +100,7 @@ const (
 	Compute
 	SliceEnds
 	PushesMatch
+	Lucas
 )
 
 type Coef struct {
@@ -339,6 +340,9 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 			}
 		}
 		return one(Or(out...))
+
+	case Lucas:
+		return lucas(env, scope, s)
 
 	case PushesMatch:
 		if h == nil || h.Op != OpEq || h.Args[0].Op != OpPush || h.Args[1].Op != OpPush {

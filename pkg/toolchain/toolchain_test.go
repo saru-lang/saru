@@ -130,6 +130,14 @@ fn clear(before: List[int]) -> after: List[int]:
 	cases := []struct{ name, impl, code, counter string }{
 		{"wrong answer", `impl double(x: int) -> int:
     return x * 3`, "unproved", "double("},
+		{"a composite number said to be prime", `fn prime(n: int) -> bool:
+    return n >= 2 and all(n % d != 0 for d in range(2, n))
+fn composite() -> bool:
+    ensure prime(1000001)
+    proof:
+        assert prime(2)
+        assert prime(5)
+    return true`, "unproved", ""},
 		{"a sum of words", `fn add(x: u64, y: u64) -> u64:
     return x + y`, "unproved", "add("},
 		{"a difference of words", `fn less(x: u64, y: u64) -> u64:
@@ -706,6 +714,26 @@ fn same(a: int, b: int, c: int, d: int) -> bool:
 fn last(a: int, b: int, xs: List[int], ys: List[int]) -> bool:
     require xs + [a] == ys + [b]
     ensure a == b and xs == ys
+    return true
+`,
+		"primes by certificate": `
+fn prime(n: int) -> bool:
+    return n >= 2 and all(n % d != 0 for d in range(2, n))
+fn mersenne() -> bool:
+    ensure prime(2305843009213693951)
+    proof:
+        assert prime(2)
+        assert prime(3)
+        assert prime(5)
+        assert prime(7)
+        assert prime(11)
+        assert prime(13)
+        assert prime(31)
+        assert prime(41)
+        assert prime(61)
+        assert prime(151)
+        assert prime(331)
+        assert prime(1321)
     return true
 `,
 		"operations on bits": `

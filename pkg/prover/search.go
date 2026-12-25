@@ -320,6 +320,11 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		s.alls = append(s.alls, id)
 		s.undo = append(s.undo, func() { s.alls = s.alls[:len(s.alls)-1] })
 	case negated && inner.Op == kernel.OpForall:
+		if n := kernel.PrimeIn(s.env, inner); n != nil && inner.Op == kernel.OpForall {
+			if r := s.lucas(n, gen); r != nil {
+				return r
+			}
+		}
 		w := kernel.Var(fmt.Sprintf("sk!%d", s.next), inner.Args[0].Sort)
 		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
 	case s.cases(f) != nil:
