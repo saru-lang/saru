@@ -39,12 +39,15 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
     for i in range(slots):
         invariant len(entries) == i and all(e == 0 for e in entries)
         entries.push(0)
-    mut table: Bytes = [0, 0, 0]
+    mut table: Bytes = []
+    table.reserve(768)
+    for i in range(768):
+        invariant len(table) == i and all(table[q] == 0 for q in range(len(table)))
+        table.push(0)
     mut indices = pixels[:n].own()
     mut count = 1
     mut clear = false
-    mut lastKey = -1
-    mut lastAlpha = -1
+    mut lastPx = -1
     mut lastIndex = 0
     for p in range(n):
         invariant len(entries) == slots and all(e >= 0 for e in entries)
@@ -52,14 +55,21 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
             e == 0 or 1 <= e // 256 and e // 256 <= 0x1000000 and 1 <= e % 256 < count
             for e in entries
         )
-        invariant 1 <= count <= 256 and len(table) == count * 3
+        invariant 1 <= count <= 256 and len(table) == 768
         invariant len(indices) == n and all(indices[q] < count for q in range(p))
-        invariant -1 <= lastKey and lastKey <= 0x1000000
-        invariant -1 <= lastAlpha and lastAlpha <= 255 and 0 <= lastIndex < count
+        invariant -1 <= lastPx and lastPx <= 0xffffffff
+        invariant 0 <= lastIndex < count
         at = p * 4
-        alpha = pixels[at + 3]
-        key = (pixels[at] << 16) + (pixels[at + 1] << 8) + pixels[at + 2] + 1
-        if key != lastKey or alpha != lastAlpha:
+        px = pixels[at] + (pixels[at + 1] << 8) + (pixels[at + 2] << 16) + (pixels[at + 3] << 24)
+        proof:
+            assert 0 <= pixels[at] <= 255 and 0 <= pixels[at + 1] <= 255
+            assert 0 <= pixels[at + 2] <= 255 and 0 <= pixels[at + 3] <= 255
+            assert 0 <= px and px <= 0xffffffff
+        if px != lastPx:
+            alpha = px >> 24
+            key = (px & 0xffffff) + 1
+            proof:
+                assert 0 <= alpha <= 255 and 0 <= key and key <= 0x1000000
             if alpha < 128:
                 clear = true
                 lastIndex = 0
@@ -77,7 +87,7 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
                         e == 0 or 1 <= e // 256 and e // 256 <= 0x1000000 and 1 <= e % 256 < count
                         for e in entries
                     )
-                    invariant 1 <= count <= 256 and len(table) == count * 3
+                    invariant 1 <= count <= 256 and len(table) == 768
                     invariant all(indices[q] < count for q in range(p))
                     invariant 0 <= lastIndex < count
                     e = entries[h]
@@ -87,13 +97,14 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
                         proof:
                             assert 0 <= key and key <= 0x1000000
                             assert 1 <= count < 256
+                            assert count * 3 + 2 < 768
                             assert (key * 256 + count) // 256 == key
                             assert (key * 256 + count) % 256 == count
                         entries[h] = key * 256 + count
                         lastIndex = count
-                        table.push(pixels[at])
-                        table.push(pixels[at + 1])
-                        table.push(pixels[at + 2])
+                        table[count * 3] = px & 255
+                        table[count * 3 + 1] = (px >> 8) & 255
+                        table[count * 3 + 2] = (px >> 16) & 255
                         count += 1
                         found = true
                         break
@@ -107,8 +118,7 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
                     h = (h + 1) & (slots - 1)
                 if not found:
                     return None
-            lastKey = key
-            lastAlpha = alpha
+            lastPx = px
         proof:
             before = indices
         indices[p] = lastIndex
@@ -121,8 +131,10 @@ fn exact(pixels: Bytes) -> r: Option[Indexed]:
     size = bitsFor(count)
     proof:
         twoSmall()
-    padded(mut table, 1 << size)
-    return Some(Indexed(table, indices, size, clear))
+        assert count <= bits.two(size) and count * 3 <= 768
+    mut used = table[:count * 3].own()
+    padded(mut used, 1 << size)
+    return Some(Indexed(used, indices, size, clear))
 
 # How many bits count colors need, at least 2.
 fn bitsFor(count: int) -> r: int:

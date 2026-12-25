@@ -1,6 +1,6 @@
-use std.math.bits
 use std.encoding.binary
 use std.image
+use std.math.bits
 
 type Sink(out: Bytes, acc: int, n: int)
 
@@ -34,10 +34,32 @@ struct Sink:
             assert 0 <= n < 8
         self.n = n
 
-proof mulNonneg(a: int, b: int):
-    require 0 <= a and 0 <= b
-    ensure 0 <= a * b
-    assert a * b >= 0
+    fn put2(mut self, code1: int, size1: int, code2: int, size2: int):
+        require 0 <= size1 <= 16 and 0 <= code1 < 0x10000
+        require 0 <= size2 <= 11 and 0 <= code2 < 0x10000
+        require 0 <= size1 + size2 <= 27
+        total = size1 + size2
+        self.acc = (self.acc << total) % 0x10000000000000000 | ((code1 << size2) | code2)
+        mut n = self.n + total
+        proof:
+            assert 0 <= n <= 34
+        while n >= 8:
+            invariant 0 <= n <= 34
+            decreases n
+            proof:
+                assert 0 <= n - 8 <= 26
+            c = (self.acc >> (n - 8)) & 255
+            proof:
+                assert 0 <= c < 256
+            self.out.push(c)
+            if c == 0xff:
+                self.out.push(0)
+            n -= 8
+        proof:
+            assert 0 <= n < 8
+        self.n = n
+
+type Ycc(y: int, cb: int, cr: int)
 
 impl write(p: image.Image, quality: int) -> Bytes:
     width = p.width
@@ -46,6 +68,7 @@ impl write(p: image.Image, quality: int) -> Bytes:
     cq = scaled(chromaQuant(), quality)
     li = magics(lq)
     ci = magics(cq)
+    z = zigzag()
     ld = lumaDcCodes()
     la = lumaAcCodes()
     cd = chromaDcCodes()
@@ -55,9 +78,10 @@ impl write(p: image.Image, quality: int) -> Bytes:
         assert 0 <= width * height <= 0x100000000
     room.reserve(width * height // 2)
     mut w = Sink(room, 0, 0)
-    mut ys = zeros(256)
-    mut cbs = zeros(256)
-    mut crs = zeros(256)
+    mut cbs = zeros(64)
+    mut crs = zeros(64)
+    mut topb = zeros(4)
+    mut topr = zeros(4)
     mut f = zeros(64)
     mut t = zeros(64)
     mut lasty = 0
@@ -65,92 +89,231 @@ impl write(p: image.Image, quality: int) -> Bytes:
     mut lastr = 0
     stride = width * 4
     for my in range((height + 15) // 16):
-        invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256 and len(f) == 64
-        invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-        invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
-        invariant all(0 <= v <= 255 for v in crs)
+        invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4 and len(topr) == 4
+        invariant len(f) == 64 and len(t) == 64
+        invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+        invariant all(0 <= v <= 255 for v in cbs) and all(0 <= v <= 255 for v in crs)
+        invariant all(0 <= v <= 510 for v in topb) and all(0 <= v <= 510 for v in topr)
         invariant -1023 <= lasty <= 1023 and -1023 <= lastb <= 1023 and -1023 <= lastr <= 1023
         for mx in range((width + 15) // 16):
-            invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256 and len(f) == 64
-            invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-            invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
-            invariant all(0 <= v <= 255 for v in crs)
+            invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4 and len(topr) == 4
+            invariant len(f) == 64 and len(t) == 64
+            invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+            invariant all(0 <= v <= 255 for v in cbs) and all(0 <= v <= 255 for v in crs)
+            invariant all(0 <= v <= 510 for v in topb) and all(0 <= v <= 510 for v in topr)
             invariant -1023 <= lasty <= 1023 and -1023 <= lastb <= 1023 and -1023 <= lastr <= 1023
             if my * 16 + 16 <= height and mx * 16 + 16 <= width:
-                colBase = mx * 64
-                for j in range(16):
+                for n in range(4):
                     invariant my * 16 + 16 <= height and mx * 16 + 16 <= width
-                    invariant 0 <= my * 16 + j and my * 16 + j <= height
-                    invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
-                    invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-                    invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
-                    invariant all(0 <= v <= 255 for v in crs)
-                    proof:
-                        assert 0 <= my * 16 + j < height
-                        assert (my * 16 + j + 1) * stride == (my * 16 + j) * stride + stride
-                        mulNonneg(height - (my * 16 + j + 1), stride)
-                        assert (height - (my * 16 + j + 1)) * stride >= 0
-                        assert height * stride == len(p.pixels)
-                        mulNonneg(my * 16 + j, stride)
-                        assert 0 <= (my * 16 + j) * stride
-                    rowStart = (my * 16 + j) * stride
-                    rowBase = j * 16
-                    for i in range(16):
-                        invariant my * 16 + 16 <= height and mx * 16 + 16 <= width
-                        invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-                        invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
-                        invariant all(0 <= v <= 255 for v in ys)
+                    invariant len(cbs) == 64
+                        and len(crs) == 64
+                        and len(topb) == 4
+                        and len(topr) == 4
+                    invariant len(f) == 64 and len(t) == 64
+                    invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                    invariant all(0 <= v <= 255 for v in cbs) and all(0 <= v <= 255 for v in crs)
+                    invariant all(0 <= v <= 510 for v in topb) and all(0 <= v <= 510 for v in topr)
+                    invariant -1023 <= lasty <= 1023
+                    cRow = (n >> 1) * 4
+                    cCol = (n & 1) * 4
+                    cornerY = (n >> 1) * 8
+                    cornerXBytes = (n & 1) * 32
+                    baseCol = mx * 64 + cornerXBytes
+                    for j in range(4):
+                        invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4
+                        invariant len(topr) == 4 and len(f) == 64 and len(t) == 64
+                        invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
                         invariant all(0 <= v <= 255 for v in cbs)
-                        invariant all(0 <= v <= 255 for v in crs)
-                        k = rowStart + colBase + i * 4
+                            and all(0 <= v <= 255 for v in crs)
+                        invariant all(0 <= v <= 510 for v in topb)
+                            and all(0 <= v <= 510 for v in topr)
+                        invariant all(0 <= v <= 255 for v in f[:2 * j * 8])
                         proof:
-                            assert 0 <= k and k + 3 < len(p.pixels)
-                        n = rowBase + i
-                        col = yccAt(p.pixels, k)
-                        ys[n] = col.y
-                        cbs[n] = col.cb
-                        crs[n] = col.cr
-            else:
-                for j in range(16):
-                    invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
-                    invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-                    invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
-                    invariant all(0 <= v <= 255 for v in crs)
-                    yy = my * 16 + j if my * 16 + j < height else height - 1
+                            assert 0 <= my * 16 + cornerY + 2 * j
+                            assert my * 16 + cornerY + 2 * j + 1 < height
+                            assert (my * 16 + cornerY + 2 * j + 1) * stride
+                                == (my * 16 + cornerY + 2 * j) * stride + stride
+                            mulNonneg(height - (my * 16 + cornerY + 2 * j + 2), stride)
+                            assert (height - (my * 16 + cornerY + 2 * j + 2)) * stride >= 0
+                            assert height * stride == len(p.pixels)
+                            mulNonneg(my * 16 + cornerY + 2 * j, stride)
+                            assert 0 <= (my * 16 + cornerY + 2 * j) * stride
+                        row0 = (my * 16 + cornerY + 2 * j) * stride
+                        row1 = row0 + stride
+                        for gx in range(4):
+                            invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4
+                            invariant len(topr) == 4 and len(f) == 64 and len(t) == 64
+                            invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                            invariant all(0 <= v <= 255 for v in cbs)
+                            invariant all(0 <= v <= 255 for v in crs)
+                            invariant all(0 <= v <= 510 for v in topb)
+                            invariant all(0 <= v <= 510 for v in topr)
+                            invariant all(0 <= v <= 255 for v in f[:2 * j * 8 + 2 * gx])
+                            k00 = row0 + baseCol + gx * 8
+                            k01 = k00 + 4
+                            proof:
+                                assert 0 <= gx and gx <= 3
+                                assert 0 <= k00 and k00 + 7 < len(p.pixels)
+                            a00 = yccAt(p.pixels, k00)
+                            a01 = yccAt(p.pixels, k01)
+                            proof:
+                                assert 0 <= a00.cb + a01.cb and a00.cb + a01.cb <= 510
+                                assert 0 <= a00.cr + a01.cr and a00.cr + a01.cr <= 510
+                            topb[gx] = a00.cb + a01.cb
+                            topr[gx] = a00.cr + a01.cr
+                            at = (2 * j) * 8 + 2 * gx
+                            f[at] = a00.y
+                            f[at + 1] = a01.y
+                        for gx in range(4):
+                            invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4
+                            invariant len(topr) == 4 and len(f) == 64 and len(t) == 64
+                            invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                            invariant all(0 <= v <= 255 for v in cbs)
+                            invariant all(0 <= v <= 255 for v in crs)
+                            invariant all(0 <= v <= 510 for v in topb)
+                            invariant all(0 <= v <= 510 for v in topr)
+                            invariant all(0 <= v <= 255 for v in f[:(2 * j + 1) * 8 + 2 * gx])
+                            k10 = row1 + baseCol + gx * 8
+                            k11 = k10 + 4
+                            proof:
+                                assert 0 <= gx and gx <= 3
+                                assert 0 <= k10 and k10 + 7 < len(p.pixels)
+                            a10 = yccAt(p.pixels, k10)
+                            a11 = yccAt(p.pixels, k11)
+                            at = (2 * j + 1) * 8 + 2 * gx
+                            f[at] = a10.y
+                            f[at + 1] = a11.y
+                            cb = (topb[gx] + a10.cb + a11.cb + 2) >> 2
+                            cr = (topr[gx] + a10.cr + a11.cr + 2) >> 2
+                            proof:
+                                assert 0 <= cb and cb <= 255
+                                assert 0 <= cr and cr <= 255
+                            nchroma = (cRow + j) * 8 + cCol + gx
+                            proof:
+                                assert 0 <= n and n <= 3 and 0 <= j and j <= 3
+                                assert 0 <= gx and gx <= 3
+                                assert 0 <= n // 2 and n // 2 <= 1
+                                assert 0 <= bits.both(n, 1) and bits.both(n, 1) <= 1
+                                assert 0 <= cRow and cRow <= 4 and 0 <= cCol and cCol <= 4
+                                assert 0 <= nchroma and nchroma < 64
+                            cbs[nchroma] = cb
+                            crs[nchroma] = cr
                     proof:
-                        assert 0 <= yy < height
-                        assert (yy + 1) * stride == yy * stride + stride
-                        assert (height - (yy + 1)) * stride >= 0
-                        assert height * stride == len(p.pixels)
-                        assert 0 <= yy * stride
-                    rowStart = yy * stride
-                    for i in range(16):
-                        invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-                        invariant len(ys) == 256 and len(cbs) == 256 and len(crs) == 256
-                        invariant all(0 <= v <= 255 for v in ys) and all(0 <= v <= 255 for v in cbs)
-                        invariant all(0 <= v <= 255 for v in crs)
-                        xx = mx * 16 + i if mx * 16 + i < width else width - 1
-                        k = rowStart + xx * 4
+                        assert all(0 <= v <= 255 for v in f)
+                    lasty = coded(mut w, mut f, mut t, lq, li, ld, la, lasty, z)
+            else:
+                for n in range(4):
+                    invariant len(cbs) == 64
+                        and len(crs) == 64
+                        and len(topb) == 4
+                        and len(topr) == 4
+                    invariant len(f) == 64 and len(t) == 64
+                    invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                    invariant all(0 <= v <= 255 for v in cbs) and all(0 <= v <= 255 for v in crs)
+                    invariant all(0 <= v <= 510 for v in topb) and all(0 <= v <= 510 for v in topr)
+                    invariant -1023 <= lasty <= 1023
+                    cRow = (n >> 1) * 4
+                    cCol = (n & 1) * 4
+                    cornerY = (n >> 1) * 8
+                    cornerX = (n & 1) * 8
+                    for j in range(4):
+                        invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4
+                        invariant len(topr) == 4 and len(f) == 64 and len(t) == 64
+                        invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                        invariant all(0 <= v <= 255 for v in cbs)
+                            and all(0 <= v <= 255 for v in crs)
+                        invariant all(0 <= v <= 510 for v in topb)
+                            and all(0 <= v <= 510 for v in topr)
+                        invariant all(0 <= v <= 255 for v in f[:2 * j * 8])
+                        yy0 = my * 16 + cornerY + 2 * j
+                            if my * 16 + cornerY + 2 * j < height
+                            else height - 1
+                        yy1 = my * 16 + cornerY + 2 * j + 1
+                            if my * 16 + cornerY + 2 * j + 1 < height
+                            else height - 1
                         proof:
-                            assert 0 <= k and k + 3 < len(p.pixels)
-                        n = j * 16 + i
-                        col = yccAt(p.pixels, k)
-                        ys[n] = col.y
-                        cbs[n] = col.cb
-                        crs[n] = col.cr
-            for n in range(4):
-                invariant len(ys) == 256 and len(f) == 64 and all(0 <= v <= 255 for v in ys)
-                invariant len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
-                invariant -1023 <= lasty <= 1023
-                corner = (n >> 1) * 128 + (n & 1) * 8
-                proof:
-                    assert 0 <= corner <= 136
-                fill1(ys, corner, mut f)
-                lasty = coded(mut w, mut f, mut t, lq, li, ld, la, lasty)
-            fill4(cbs, mut f)
-            lastb = coded(mut w, mut f, mut t, cq, ci, cd, ca, lastb)
-            fill4(crs, mut f)
-            lastr = coded(mut w, mut f, mut t, cq, ci, cd, ca, lastr)
+                            assert 0 <= yy0 < height and 0 <= yy1 < height
+                            assert (yy0 + 1) * stride == yy0 * stride + stride
+                            assert (height - (yy0 + 1)) * stride >= 0
+                            assert (yy1 + 1) * stride == yy1 * stride + stride
+                            assert (height - (yy1 + 1)) * stride >= 0
+                            assert height * stride == len(p.pixels)
+                            assert 0 <= yy0 * stride and 0 <= yy1 * stride
+                        row0 = yy0 * stride
+                        row1 = yy1 * stride
+                        for gx in range(4):
+                            invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4
+                            invariant len(topr) == 4 and len(f) == 64 and len(t) == 64
+                            invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                            invariant all(0 <= v <= 255 for v in cbs)
+                            invariant all(0 <= v <= 255 for v in crs)
+                            invariant all(0 <= v <= 510 for v in topb)
+                            invariant all(0 <= v <= 510 for v in topr)
+                            invariant all(0 <= v <= 255 for v in f[:2 * j * 8 + 2 * gx])
+                            xx0 = mx * 16 + cornerX + 2 * gx
+                            xx1 = xx0 + 1
+                            x0 = xx0 if xx0 < width else width - 1
+                            x1 = xx1 if xx1 < width else width - 1
+                            k00 = row0 + x0 * 4
+                            k01 = row0 + x1 * 4
+                            proof:
+                                assert 0 <= k00 and k00 + 3 < len(p.pixels)
+                                assert 0 <= k01 and k01 + 3 < len(p.pixels)
+                            a00 = yccAt(p.pixels, k00)
+                            a01 = yccAt(p.pixels, k01)
+                            proof:
+                                assert 0 <= a00.cb + a01.cb and a00.cb + a01.cb <= 510
+                                assert 0 <= a00.cr + a01.cr and a00.cr + a01.cr <= 510
+                            topb[gx] = a00.cb + a01.cb
+                            topr[gx] = a00.cr + a01.cr
+                            at = (2 * j) * 8 + 2 * gx
+                            f[at] = a00.y
+                            f[at + 1] = a01.y
+                        for gx in range(4):
+                            invariant len(cbs) == 64 and len(crs) == 64 and len(topb) == 4
+                            invariant len(topr) == 4 and len(f) == 64 and len(t) == 64
+                            invariant len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
+                            invariant all(0 <= v <= 255 for v in cbs)
+                            invariant all(0 <= v <= 255 for v in crs)
+                            invariant all(0 <= v <= 510 for v in topb)
+                            invariant all(0 <= v <= 510 for v in topr)
+                            invariant all(0 <= v <= 255 for v in f[:(2 * j + 1) * 8 + 2 * gx])
+                            xx0 = mx * 16 + cornerX + 2 * gx
+                            xx1 = xx0 + 1
+                            x0 = xx0 if xx0 < width else width - 1
+                            x1 = xx1 if xx1 < width else width - 1
+                            k10 = row1 + x0 * 4
+                            k11 = row1 + x1 * 4
+                            proof:
+                                assert 0 <= k10 and k10 + 3 < len(p.pixels)
+                                assert 0 <= k11 and k11 + 3 < len(p.pixels)
+                            a10 = yccAt(p.pixels, k10)
+                            a11 = yccAt(p.pixels, k11)
+                            at = (2 * j + 1) * 8 + 2 * gx
+                            f[at] = a10.y
+                            f[at + 1] = a11.y
+                            cb = (topb[gx] + a10.cb + a11.cb + 2) >> 2
+                            cr = (topr[gx] + a10.cr + a11.cr + 2) >> 2
+                            proof:
+                                assert 0 <= cb and cb <= 255
+                                assert 0 <= cr and cr <= 255
+                            nchroma = (cRow + j) * 8 + cCol + gx
+                            proof:
+                                assert 0 <= n and n <= 3 and 0 <= j and j <= 3
+                                assert 0 <= gx and gx <= 3
+                                assert 0 <= n // 2 and n // 2 <= 1
+                                assert 0 <= bits.both(n, 1) and bits.both(n, 1) <= 1
+                                assert 0 <= cRow and cRow <= 4 and 0 <= cCol and cCol <= 4
+                                assert 0 <= nchroma and nchroma < 64
+                            cbs[nchroma] = cb
+                            crs[nchroma] = cr
+                    proof:
+                        assert all(0 <= v <= 255 for v in f)
+                    lasty = coded(mut w, mut f, mut t, lq, li, ld, la, lasty, z)
+            copyBlock(cbs, mut f)
+            lastb = coded(mut w, mut f, mut t, cq, ci, cd, ca, lastb, z)
+            copyBlock(crs, mut f)
+            lastr = coded(mut w, mut f, mut t, cq, ci, cd, ca, lastr, z)
     w.put(0x7f, 7)
     mut rest: Bytes = []
     rest.reserve(len(w.out) + 700)
@@ -163,36 +326,6 @@ impl write(p: image.Image, quality: int) -> Bytes:
     proof:
         headIs(width, height, rest)
     return out
-
-type Ycc(y: int, cb: int, cr: int)
-
-# The brightness and color differences of the pixel at k of a row of RGBA bytes.
-fn yccAt(row: Bytes, k: int) -> p: Ycc:
-    require 0 <= k and k + 3 < len(row)
-    ensure 0 <= p.y <= 255 and 0 <= p.cb <= 255 and 0 <= p.cr <= 255
-    mut r = row[k]
-    mut g = row[k + 1]
-    mut b = row[k + 2]
-    a = row[k + 3]
-    if a != 255:
-        r = (r * a + 127) // 255
-        g = (g * a + 127) // 255
-        b = (b * a + 127) // 255
-    proof:
-        assert 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255
-        assert 32768 <= 19595 * r + 38470 * g + 7471 * b + 32768
-        assert 19595 * r + 38470 * g + 7471 * b + 32768 <= 16744448
-        assert 65536 <= -11056 * r - 21712 * g + 32768 * b + 8421376
-        assert -11056 * r - 21712 * g + 32768 * b + 8421376 <= 16777216
-        assert 65536 <= 32768 * r - 27440 * g - 5328 * b + 8421376
-        assert 32768 * r - 27440 * g - 5328 * b + 8421376 <= 16777216
-    yv = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16
-    cbv = (-11056 * r - 21712 * g + (b << 15) + 8421376) >> 16
-    crv = ((r << 15) - 27440 * g - 5328 * b + 8421376) >> 16
-    proof:
-        assert 0 <= yv <= 255
-        assert 1 <= cbv <= 256 and 1 <= crv <= 256
-    return Ycc(yv, 255 if cbv > 255 else cbv, 255 if crv > 255 else crv)
 
 # Factors for a quality, in the order of the scan.
 fn scaled(base: Bytes, quality: int) -> out: List[int]:
@@ -211,37 +344,6 @@ fn scaled(base: Bytes, quality: int) -> out: List[int]:
         out.push(1 if v < 1 else 255 if v > 255 else v)
     return out
 
-# The codes to write: 65536 times the length plus the code, for each value.
-fn encoder(counts: Bytes, values: Bytes) -> out: List[int]:
-    require len(counts) == 16 and len(values) <= 256
-    ensure len(out) == 256
-    mut out = zeros(256)
-    mut code = 0
-    mut k = 0
-    for l in range(1, 17):
-        invariant len(out) == 256 and 0 <= code <= 0x20000 and 0 <= k <= 256
-        many = counts[l - 1]
-        for j in range(many):
-            invariant len(out) == 256 and 0 <= code <= 0x20000 and 0 <= k <= 256
-            if k < len(values) and code < 0x10000:
-                out[values[k] & 255] = l * 65536 + code
-                k += 1
-                code += 1
-        if code < 0x10000:
-            code = code * 2
-    return out
-
-# One of the four blocks of brightness, from corner on.
-fn fill1(c: List[int], corner: int, mut f: List[int]):
-    require len(c) == 256 and len(f) == 64 and all(0 <= v <= 255 for v in c)
-    require 0 <= corner <= 136
-    ensure len(f) == 64 and all(0 <= v <= 255 for v in f)
-    for y in range(8):
-        invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8])
-        for x in range(8):
-            invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8 + x])
-            f[y * 8 + x] = c[corner + y * 16 + x]
-
 # The numbers by which a quotient by 8 times each factor is multiplied.
 fn magics(q: List[int]) -> out: List[int]:
     require len(q) == 64 and all(1 <= v <= 255 for v in q)
@@ -259,6 +361,52 @@ fn magics(q: List[int]) -> out: List[int]:
         out.push(m)
     return out
 
+proof mulNonneg(a: int, b: int):
+    require 0 <= a and 0 <= b
+    ensure 0 <= a * b
+    assert a * b >= 0
+
+# The brightness and color differences of the pixel at k of a row of RGBA bytes.
+fn yccAt(row: Bytes, k: int) -> p: Ycc:
+    require 0 <= k and k + 3 < len(row)
+    ensure 0 <= p.y <= 255 and 0 <= p.cb <= 255 and 0 <= p.cr <= 255
+    px = row[k] + (row[k + 1] << 8) + (row[k + 2] << 16) + (row[k + 3] << 24)
+    mut r = px & 255
+    mut g = (px >> 8) & 255
+    mut b = (px >> 16) & 255
+    a = px >> 24
+    proof:
+        assert 0 <= row[k] <= 255 and 0 <= row[k + 1] <= 255
+        assert 0 <= row[k + 2] <= 255 and 0 <= row[k + 3] <= 255
+        assert 0 <= px and px <= 0xffffffff
+        assert 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255 and 0 <= a <= 255
+    if a != 255:
+        r = (r * a + 127) // 255
+        g = (g * a + 127) // 255
+        b = (b * a + 127) // 255
+    d1 = r - g
+    d2 = b - g
+    proof:
+        assert 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255
+        assert -255 <= d1 <= 255 and -255 <= d2 <= 255
+        assert 9908154 <= 19595 * d1 + 7471 * d2 + 32768 + 0x1000000
+        assert 19595 * d1 + 7471 * d2 + 32768 + 0x1000000 <= 23711814
+        assert 65536 <= -11056 * d1 + (d2 << 15) + 8421376
+        assert -11056 * d1 + (d2 << 15) + 8421376 <= 16777216
+        assert 65536 <= (d1 << 15) - 5328 * d2 + 8421376
+        assert (d1 << 15) - 5328 * d2 + 8421376 <= 16777216
+    yv = g + ((19595 * d1 + 7471 * d2 + 32768 + 0x1000000) >> 16) - 256
+    cbv = (-11056 * d1 + (d2 << 15) + 8421376) >> 16
+    crv = ((d1 << 15) - 5328 * d2 + 8421376) >> 16
+    proof:
+        assert 0 <= yv <= 255
+        assert 1 <= cbv <= 256 and 1 <= crv <= 256
+        assert 0 <= cbv >> 8 and cbv >> 8 <= 1
+        assert 0 <= crv >> 8 and crv >> 8 <= 1
+        assert 0 <= cbv - (cbv >> 8) and cbv - (cbv >> 8) <= 255
+        assert 0 <= crv - (crv >> 8) and crv - (crv >> 8) <= 255
+    return Ycc(yv, cbv - (cbv >> 8), crv - (crv >> 8))
+
 # Writes the block in f, which comes out changed. Gives its DC.
 fn coded(
     mut w: Sink,
@@ -268,38 +416,45 @@ fn coded(
     inv: List[int],
     dc: List[int],
     ac: List[int],
-    last: int
+    last: int,
+    z: List[u8]
 ) -> d: int:
     require len(f) == 64 and all(0 <= v <= 255 for v in f) and len(dc) == 256 and len(ac) == 256
-    require len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
+    require len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
     require len(q) == 64 and all(1 <= v <= 255 for v in q) and -1023 <= last <= 1023
     require len(inv) == 64 and all(0 < v <= 0x2000000000 for v in inv)
+    require len(z) == 64
     ensure -1023 <= d <= 1023 and len(f) == 64
-    ensure len(t) == 64 and all(-0x1000000 <= v <= 0x1000000 for v in t)
+    ensure len(t) == 64 and all(-20000 <= v <= 20000 for v in t)
     forward(mut f, mut t)
-    z = zigzag()
     proof:
         bits.bothFits(z[0], 63)
     first = quantized(q, inv, 0, f[z[0] & 63])
     number(mut w, dc, 0, first - last)
     mut run = 0
-    for k in range(1, 64):
-        invariant 0 <= run <= k and -1023 <= first <= 1023 and len(f) == 64
-        proof:
-            bits.bothFits(z[k], 63)
-        v = quantized(q, inv, k, f[z[k] & 63])
-        if v == 0:
-            run += 1
-        else:
-            while run > 15:
-                invariant 0 <= run <= k
-                decreases run
-                e = ac[0xf0] & 0xffffff
-                long = e >> 16
-                w.put(e & 0xffff, long if long <= 16 else 16)
-                run -= 16
-            number(mut w, ac, run, v)
-            run = 0
+    for g in range(21):
+        invariant 0 <= run <= g * 3 and -1023 <= first <= 1023 and len(f) == 64
+        invariant all(-0x40000 <= v <= 0x40000 for v in f)
+        for j in range(1, 4):
+            invariant 0 <= run <= g * 3 + j - 1 and -1023 <= first <= 1023 and len(f) == 64
+            invariant all(-0x40000 <= v <= 0x40000 for v in f)
+            k = g * 3 + j
+            proof:
+                assert 0 <= k and k < 64
+                bits.bothFits(z[k], 63)
+            v = quantized(q, inv, k, f[z[k] & 63])
+            if v == 0:
+                run += 1
+            else:
+                while run > 15:
+                    invariant 0 <= run <= k
+                    decreases run
+                    e = ac[0xf0] & 0xffffff
+                    long = e >> 16
+                    w.put(e & 0xffff, long if long <= 16 else 16)
+                    run -= 16
+                number(mut w, ac, run, v)
+                run = 0
     if run > 0:
         e = ac[0] & 0xffffff
         long = e >> 16
@@ -310,16 +465,16 @@ fn coded(
 fn quantized(q: List[int], inv: List[int], k: int, x: int) -> v: int:
     require len(q) == 64 and len(inv) == 64 and all(1 <= a <= 255 for a in q)
     require all(0 < a <= 0x2000000000 for a in inv) and 0 <= k < 64
+    require -0x40000 <= x <= 0x40000
     ensure -1023 <= v <= 1023
-    x2 = -0x1000000 if x < -0x1000000 else 0x1000000 if x > 0x1000000 else x
-    a = -x2 if x2 < 0 else x2
+    a = -x if x < 0 else x
     n = a + (q[k] << 2)
     proof:
-        assert 0 <= a <= 0x1000000 and 0 <= q[k] * 4 <= 1020
-        assert 0 <= n <= 0x1001000
-        assert 0 <= n * inv[k] <= 0x1001000 * 0x2000000000
+        assert 0 <= a <= 0x40000 and 0 <= q[k] * 4 <= 1020
+        assert 0 <= n <= 0x40400
+        assert 0 <= n * inv[k] <= 0x40400 * 0x2000000000
     qv = (n * inv[k]) >> 40
-    mut r = -qv if x2 < 0 else qv
+    mut r = -qv if x < 0 else qv
     if r < -1023:
         r = -1023
     elif r > 1023:
@@ -330,35 +485,33 @@ fn quantized(q: List[int], inv: List[int], k: int, x: int) -> v: int:
 fn number(mut w: Sink, codes: List[int], run: int, x: int):
     require len(codes) == 256 and 0 <= run <= 15 and -2047 <= x <= 2047
     a = -x if x < 0 else x
-    mut size = 0
-    if a >= 64:
-        if a >= 512:
-            size = 11 if a >= 1024 else 10
-        else:
-            size = 9 if a >= 256 else 8 if a >= 128 else 7
-    else:
-        if a >= 8:
-            size = 6 if a >= 32 else 5 if a >= 16 else 4
-        else:
-            size = 3 if a >= 4 else 2 if a >= 2 else 1 if a >= 1 else 0
-    proof:
-        assert 0 <= size <= 11
+    size = magBits(a)
     e = codes[(run * 16 + size) & 255] & 0xffffff
     long = e >> 16
-    w.put(e & 0xffff, long if long <= 16 else 16)
     v = x - 1 if x < 0 else x
-    w.put(v & ((1 << size) - 1) & 0xffff, size)
+    w.put2(e & 0xffff, long if long <= 16 else 16, v & ((1 << size) - 1) & 0xffff, size)
 
-# A block of color: each sample is the mean of 4.
-fn fill4(c: List[int], mut f: List[int]):
-    require len(c) == 256 and len(f) == 64 and all(0 <= v <= 255 for v in c)
+# How many bits a number of at most 2047 needs.
+fn magBits(a: int) -> size: int:
+    require 0 <= a <= 2047
+    ensure 0 <= size <= 11
+    if a >= 64:
+        if a >= 512:
+            return 11 if a >= 1024 else 10
+        return 9 if a >= 256 else 8 if a >= 128 else 7
+    if a >= 8:
+        return 6 if a >= 32 else 5 if a >= 16 else 4
+    return 3 if a >= 4 else 2 if a >= 2 else 1 if a >= 1 else 0
+
+# Copies one block of 64 values.
+fn copyBlock(c: List[int], mut f: List[int]):
+    require len(c) == 64 and len(f) == 64 and all(0 <= v <= 255 for v in c)
     ensure len(f) == 64 and all(0 <= v <= 255 for v in f)
-    for y in range(8):
-        invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8])
-        for x in range(8):
-            invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:y * 8 + x])
-            at = y * 32 + x * 2
-            f[y * 8 + x] = (c[at] + c[at + 1] + c[at + 16] + c[at + 17] + 2) >> 2
+    for i in range(64):
+        invariant len(f) == 64 and all(0 <= v <= 255 for v in f[:i])
+        proof:
+            assert 0 <= c[i] <= 255
+        f[i] = c[i]
 
 # The tables and the start of the scan.
 fn tables(mut out: Bytes, lq: List[int], cq: List[int]):
@@ -453,3 +606,23 @@ proof headIs(width: int, height: int, rest: Bytes):
     assert binary.big(s, 27, 2) == width
     assert headerFrom(s, 20) == Ok(Header(width, height, 3, false))
     assert headerFrom(s, 2) == headerFrom(s, 20)
+
+# The codes to write: 65536 times the length plus the code, for each value.
+fn encoder(counts: Bytes, values: Bytes) -> out: List[int]:
+    require len(counts) == 16 and len(values) <= 256
+    ensure len(out) == 256
+    mut out = zeros(256)
+    mut code = 0
+    mut k = 0
+    for l in range(1, 17):
+        invariant len(out) == 256 and 0 <= code <= 0x20000 and 0 <= k <= 256
+        many = counts[l - 1]
+        for j in range(many):
+            invariant len(out) == 256 and 0 <= code <= 0x20000 and 0 <= k <= 256
+            if k < len(values) and code < 0x10000:
+                out[values[k] & 255] = l * 65536 + code
+                k += 1
+                code += 1
+        if code < 0x10000:
+            code = code * 2
+    return out
