@@ -360,7 +360,7 @@ func (c *compiler) AddUp() {
 		mulLow  = 0x0EE0E000 // of the lower words
 		mulHigh = 0x4EE0E000
 		sum     = 0
-		powers  = 16 // the key, its square and so on, and from 20 on the same with their words exchanged
+		powers  = 8 // the key, its square and so on, and from 16 on the same with their words exchanged
 		zero    = 24
 		poly    = 25
 	)
@@ -369,8 +369,8 @@ func (c *compiler) AddUp() {
 	times := func(x, power reg) {
 		c.rrr(mulLow, 26, x, powers+power)
 		c.rrr(mulHigh, 27, x, powers+power)
-		c.rrr(mulLow, 28, x, powers+4+power)
-		c.rrr(mulHigh, 29, x, powers+4+power)
+		c.rrr(mulLow, 28, x, powers+8+power)
+		c.rrr(mulHigh, 29, x, powers+8+power)
 		c.rrr(eorV, 1, 1, 26)
 		c.rrr(eorV, 2, 2, 27)
 		c.rrr(eorV, 3, 3, 28)
@@ -404,29 +404,36 @@ func (c *compiler) AddUp() {
 	c.one(quad, powers, 2)
 	c.one(words, powers, powers)
 	c.one(bits, powers, powers)
-	swap(powers+4, powers)
-	c.Cmpi(6, 4)
+	swap(powers+8, powers)
+	c.Cmpi(6, 16)
 	c.Bcond(lt, "add few")
-	for i := reg(1); i < 4; i++ {
+	for i := reg(1); i < 8; i++ {
 		clear()
 		times(powers+i-1, 0)
 		down(powers + i)
-		swap(powers+4+i, powers+i)
+		swap(powers+8+i, powers+i)
 	}
-	c.Label("add four")
-	c.one(load4, 4, 4)
-	for i := range reg(4) {
-		c.one(bits, 4+i, 4+i)
-	}
-	c.rrr(eorV, 4, 4, sum)
+	c.Label("add eight")
 	clear()
-	for i := range reg(4) {
-		times(4+i, 3-i)
+	// The first of them needs the sum, so it comes last, and the others do not wait.
+	c.Addi(16, 4, 64)
+	for half := range reg(2) {
+		c.one(load4, 4, 16-12*half)
+		for i := range reg(4) {
+			c.one(bits, 4+i, 4+i)
+		}
+		if half == 1 {
+			c.rrr(eorV, 4, 4, sum)
+		}
+		for i := range reg(4) {
+			times(7-i, i+4*half)
+		}
 	}
+	c.Addi(4, 4, 64)
 	down(sum)
-	c.Subi(6, 6, 4)
-	c.Cmpi(6, 4)
-	c.Bcond(ge, "add four")
+	c.Subi(6, 6, 8)
+	c.Cmpi(6, 8)
+	c.Bcond(ge, "add eight")
 	c.Label("add few")
 	c.Cmpi(6, 1)
 	c.Bcond(lt, "added up")

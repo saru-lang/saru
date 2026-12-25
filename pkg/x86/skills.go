@@ -308,6 +308,54 @@ func (c *compiler) AddUp() {
 		c.vex(product, 6, 2, in(poly), 0x00)
 		c.vex(xorV, d, 1, in(6))
 	}
+	c.with(wide, cmp, in(rax), 16)
+	c.Bcond(native.Lt, "add one")
+	// The first eight powers of the key lie on the stack, and behind each the same with
+	// its words exchanged.
+	c.with(wide, sub, in(rsp), 256)
+	c.vex(storeV, key, nothing, at(rsp, 0))
+	c.vex(storeV, swapped, nothing, at(rsp, 16))
+	c.vex(loadV, 7, nothing, at(rsp, 0))
+	for i := 1; i < 8; i++ {
+		c.vex(product, 1, 7, in(key), 0x00)
+		c.vex(product, 2, 7, in(key), 0x11)
+		c.vex(product, 3, 7, in(swapped), 0x00)
+		c.vex(product, 4, 7, in(swapped), 0x11)
+		c.vex(xorV, 3, 3, in(4))
+		reduce(7)
+		c.vex(storeV, 7, nothing, at(rsp, 32*i))
+		c.vex(exwords, 4, nothing, in(7), 0x4E)
+		c.vex(storeV, 4, nothing, at(rsp, 32*i+16))
+	}
+	c.Label("add eight")
+	for power := 0; power < 256; power += 32 {
+		i := 7 - power/32
+		c.vex(loadV, 7, nothing, at(r8, 16*i))
+		turn(7)
+		if i == 0 {
+			c.vex(xorV, 7, 7, in(sum)) // which comes last, so that the others do not wait
+		}
+		if i == 7 {
+			c.vex(product, 1, 7, at(rsp, power), 0x00)
+			c.vex(product, 2, 7, at(rsp, power), 0x11)
+			c.vex(product, 3, 7, at(rsp, power+16), 0x00)
+		} else {
+			c.vex(product, 4, 7, at(rsp, power), 0x00)
+			c.vex(product, 5, 7, at(rsp, power), 0x11)
+			c.vex(product, 6, 7, at(rsp, power+16), 0x00)
+			c.vex(xorV, 1, 1, in(4))
+			c.vex(xorV, 2, 2, in(5))
+			c.vex(xorV, 3, 3, in(6))
+		}
+		c.vex(product, 4, 7, at(rsp, power+16), 0x11)
+		c.vex(xorV, 3, 3, in(4))
+	}
+	reduce(sum)
+	c.with(wide, add, in(r8), 128)
+	c.with(wide, sub, in(rax), 8)
+	c.with(wide, cmp, in(rax), 8)
+	c.Bcond(native.Ge, "add eight")
+	c.with(wide, add, in(rsp), 256)
 	c.Label("add one")
 	c.with(wide, cmp, in(rax), 1)
 	c.Bcond(native.Lt, "added up")

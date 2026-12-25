@@ -17,9 +17,8 @@ const (
 // two. A block beyond 1 MB has pages of its own, and the last few of those
 // that came back are kept for the next that asks for as much: new pages cost
 // more than most programs do with them. When a sequence grows beyond 128 KB it
-// gets far more addresses than it needs, which cost nothing until
-// they are written to, so that it hardly ever moves again. A process has room
-// for some 100,000 such sequences.
+// gets 16 times the addresses that it needs, which cost nothing until they are
+// written to, so that it seldom moves again.
 const (
 	fine      = 64 // blocks of 16*n bytes are in list n
 	classes   = fine + 12
@@ -42,7 +41,6 @@ const (
 
 	chunkSize = 1 << 20
 	farSize   = 1 << 17
-	reserved  = 1 << 30
 
 	keptPages = 4
 	keptSize  = 1 << 24 // larger ones go back to the system at once
@@ -402,17 +400,16 @@ func (c *Compiler) grow() {
 	c.Mul(19, 5, 4)
 	c.Label("grows")
 	c.Mov(20, 5)
+	c.Cbz(2, "grow new") // it may be all that it is to have
 	c.Load(16, farSize)
 	c.Cmp(19, 16)
 	c.Bcond(Hi, "grow far")
+	c.Label("grow new")
 	c.Mov(0, 19)
 	c.Bl("alloc")
 	c.B("grown")
 	c.Label("grow far")
 	c.Lsli(5, 19, 4)
-	c.Load(16, reserved)
-	c.Cmp(5, 16)
-	c.Csel(5, 5, 16, Hi)
 	c.Udiv(5, 5, 4)
 	c.Mul(1, 5, 4)
 	c.Mov(20, 5)

@@ -191,7 +191,7 @@ use std.crypto.cipher
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
-    if len(s) != 300:
+    if len(s) != 700:
         return out
     a = aes.key(s[:16].own())
     b = aes.key(s[:24].own())
@@ -216,7 +216,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestSealsAreThoseOfGo(t *testing.T) {
-	data := make([]byte, 300)
+	data := make([]byte, 700)
 	rand.New(rand.NewSource(2)).Read(data)
 	var want []byte
 	seal := func(key, nonce, open, s []byte) {
