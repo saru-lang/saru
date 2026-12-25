@@ -183,3 +183,51 @@ func TestZipWritesForGo(t *testing.T) {
 		}
 	}
 }
+
+const zipTwice = `use std.archive.zip
+use std.io
+
+impl f(s: Bytes) -> Bytes:
+    if len(s) >= 0x1000000:
+        return []
+    mut to = zip.Packing.new(io.Buffer.new())
+    mut done = to.add(zip.Header("one", zip.File, 0o644, 1700000000000, ""), s)
+    done = to.finish()
+    done = to.add(zip.Header("two", zip.File, 0o600, 1700000000000, ""), s)
+    done = to.finish()
+    if done is Err:
+        return "not written".own()
+    mut out: Bytes = []
+    got = to.inner().readAt(mut out, 100000000, 0)
+    return out
+`
+
+// A file that is added after the directory needs another directory, which has both.
+func TestZipGoesOnAfterItsDirectory(t *testing.T) {
+	exe := program(t, zipTwice, bytesToBytes, "f")
+	name := filepath.Join(t.TempDir(), "in")
+	want := []byte("some text, some text, some text")
+	if err := os.WriteFile(name, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := output(t, exe, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := zip.NewReader(bytes.NewReader([]byte(out)), int64(len(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.File) != 2 {
+		t.Fatalf("%d files", len(in.File))
+	}
+	for _, f := range in.File {
+		from, err := f.Open()
+		if err != nil {
+			t.Fatal(f.Name, err)
+		}
+		if got, err := io.ReadAll(from); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: %q, %v", f.Name, got, err)
+		}
+	}
+}

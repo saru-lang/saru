@@ -11,6 +11,7 @@ use std.internal.trees
 use std.io
 use std.io.fs
 use std.math.bits
+use std.outside
 use std.strings
 use std.time
 
@@ -239,25 +240,49 @@ fn isSound(h: Header) -> bool:
 # Files with data, for an archive that fits into the memory.
 type Content(header: Header, data: Bytes)
 
-fn write(files: List[Content]) -> s: Bytes:
-    require all(isSound(f.header) for f in files) and len(files) < 0x100000000
-    ensure len(s) >= 0x1000000000000 or read(s) is Ok and len(read(s).value) == len(files)
+# Whether reading s gives just these files.
+private fn holds(s: Bytes, files: List[Content]) -> bool:
+    require len(s) < 0x1000000000000 and all(len(f.data) < 0x1000000000000 for f in files)
+    return read(s) is Ok and len(read(s).value) == len(files)
         and all(read(s).value[i].header == files[i].header for i in range(len(files)))
         and all(dataOf(s, read(s).value[i], len(files[i].data)) == Ok(files[i].data) for i in range(len(files)))
 
+fn write(files: List[Content]) -> s: Bytes:
+    require all(isSound(f.header) for f in files) and len(files) < 0x100000000
+    ensure len(s) >= 0x1000000000000 or holds(s, files)
+
 # Makes an archive that need not fit into the memory. Each file is packed as a
-# whole, if that makes it smaller.
-type Packing[W: io.Writer](to: W, directory: Bytes, count: int, written: int):
+# whole, if that makes it smaller. files are those that it was given, and given is all
+# that it has written, as long as no call has failed. After a failure, part of a file may
+# stand in what the writer has.
+type Packing[W: io.Writer](to: W, proof files: List[Content], proof given: Bytes):
     fn new(to: W) -> Packing[W]:
-        ensure result == Packing(to, "", 0, 0)
+        ensure result == Packing(to, [], "")
+
+    # Where it writes to.
+    fn inner(self) -> W:
+        return self.to
+
+    # Whether these acts gave just what given has grown by to the writer.
+    private fn passed(self, was: Packing[W], did: List[outside.Act]) -> bool:
+        return len(was.given) <= len(self.given)
+            and self.given[:len(was.given)] == was.given
+            and self.to.took(was.to, did, self.given[len(was.given):])
 
     fn add(mut self, header: Header, data: Bytes) -> Result[Nothing, errors.Problem]:
         require isSound(header) and len(data) < 0x1000000000000
         ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.files == old(self).files + [Content(header, data)]
+        ensure result is Err or self.passed(old(self), acts)
 
-    # Writes the directory.
+    # Writes the directory. Files that are added afterwards need another one.
     fn finish(mut self) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure self.files == old(self).files
+        ensure all(len(f.data) < 0x1000000000000 for f in self.files)
+        ensure result is Err or self.passed(old(self), acts)
+        ensure result is Err or len(self.given) >= 0x1000000000000 or len(self.files) >= 0x100000000
+            or holds(self.given, self.files)
 
 # An archive as a tree. read gives what a link says as its data. What is broken
 # gives errors.Garbled, and what is Unknown errors.Invalid.

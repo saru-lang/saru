@@ -12,21 +12,26 @@ import (
 )
 
 // The first byte says how much the reader gives at once, and the second how much
-// is asked for. What follows is the file.
+// is asked for. What follows is the file. Every other call of the reader fails, and
+// is made again.
 const unpacker = `use std.compress.gzip
 use std.errors
 use std.io
 use std.outside
 
-type Drip(data: Bytes, at: int, each: int) implements io.Reader:
+type Drip(data: Bytes, at: int, each: int, fails: bool) implements io.Reader:
     fn gave(self, was: Drip, did: List[outside.Act], got: Bytes) -> bool:
-        return self.with(at = was.at) == was and did == [] and self.at == was.at + len(got)
+        return self.data == was.data and self.each == was.each and did == [] and self.at == was.at + len(got)
             and (got == "" or 0 <= was.at and self.at <= len(self.data) and self.data[was.at:self.at] == got)
 
     fn isOver(self, did: List[outside.Act]) -> bool:
         return self.at < 0 or self.at >= len(self.data) or self.each <= 0
 
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        if self.fails:
+            self.fails = false
+            return Err(errors.TimedOut)
+        self.fails = true
         mut n = len(self.data) - self.at
         if self.at < 0 or n <= 0 or self.each <= 0:
             return Ok(0)
@@ -52,7 +57,7 @@ impl f(s: Bytes) -> Bytes:
         return []
     each = s[0] * s[0] + 1
     most = s[1] * s[1] + 1
-    mut r = gzip.Unpacking[Drip].new(Drip(s[2:].own(), 0, each))
+    mut r = gzip.Unpacking[Drip].new(Drip(s[2:].own(), 0, each, true))
     mut out: Bytes = []
     while true:
         match r.read(mut out, most):
@@ -61,8 +66,9 @@ impl f(s: Bytes) -> Bytes:
                     out.append(" whole")
                     return out
             case Err(why):
-                out.append(" cut" if why is Cut else " garbled")
-                return out
+                if not why is TimedOut:
+                    out.append(" cut" if why is Cut else " garbled")
+                    return out
 `
 
 func TestFilesOfGzipInPieces(t *testing.T) {

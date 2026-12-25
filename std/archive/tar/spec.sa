@@ -274,50 +274,81 @@ law headsStandAnywhere(before: Bytes, s: Bytes, after: Bytes, h: Head):
     ensure headAt(before + s + after, len(before))
         == Ok(Some(Head(h.header, h.length, len(before) + h.start, len(before) + h.next)))
 
+# Whether s is all that stands before the data of a member, and nothing more.
+fn isHead(s: Bytes, header: Header, length: int) -> bool:
+    return len(s) < limit and headAt(s, 0) == Ok(Some(Head(header, length, len(s), len(s) + padded(length))))
+
 # Reading and writing archives that need not fit into the memory. A damaged
 # archive gives errors.Garbled, and one with a Sparse file errors.Invalid.
 
 type Entry(header: Header, length: int)
 
 # Goes through an archive. After next, read gives the data of that member and
-# then its end.
-type Unpacking[R: io.Reader](from: R, left: int, padding: int) implements io.Reader:
+# then its end. taken is all that it has read of from.
+type Unpacking[R: io.Reader](from: R, left: int, padding: int, proof taken: Bytes) implements io.Reader:
     invariant 0 <= self.left < limit and 0 <= self.padding < 512
 
     fn new(from: R) -> Unpacking[R]:
-        ensure result == Unpacking(from, 0, 0)
+        ensure result == Unpacking(from, 0, 0, "")
 
     fn gave(self, was: Unpacking[R], did: List[outside.Act], got: Bytes) -> bool:
         return self.left == was.left - len(got) and self.padding == was.padding
+            and self.taken == was.taken + got
             and self.from.gave(was.from, did, got)
 
     fn isOver(self, did: List[outside.Act]) -> bool:
         return self.left == 0
 
+    # Whether these acts gave just what taken has grown by.
+    private fn grew(self, was: Unpacking[R], did: List[outside.Act]) -> bool:
+        return len(was.taken) <= len(self.taken)
+            and self.taken[:len(was.taken)] == was.taken
+            and self.from.gave(was.from, did, self.taken[len(was.taken):])
+
     # Passes over what is left of the last member. None is the end.
     fn next(mut self) -> Result[Option[Entry], errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        # What is new in taken came from below: the rest of the last member and the
+        # zeros after it, and then the head.
+        ensure result is Err or len(old(self).taken) + old(self).left + old(self).padding <= len(self.taken)
+        ensure result is Err or self.grew(old(self), acts)
+        ensure result is Err or result.value is None
+            or isHead(self.taken[len(old(self).taken) + old(self).left + old(self).padding:], result.value.value.header, result.value.value.length)
         ensure result is Err or result.value is None or self.left == result.value.value.length
+            and self.left + self.padding == padded(self.left)
+        ensure result is Err or result.value is Some
+            or self.left == 0 and headAt(self.taken[len(old(self).taken) + old(self).left + old(self).padding:], 0) == Ok(None)
 
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         ensure self.left == old(self).left - (result.value if result is Ok else 0)
 
 # Makes an archive. After start, write takes the data of that member. More than
-# start was told gives errors.TooLong, and an end before that errors.Cut.
-type Packing[W: io.Writer](to: W, left: int, padding: int) implements io.Writer:
+# start was told gives errors.TooLong, and an end before that errors.Cut. given is
+# all that it has written.
+type Packing[W: io.Writer](to: W, left: int, padding: int, proof given: Bytes) implements io.Writer:
     invariant 0 <= self.left < limit and 0 <= self.padding < 512
 
     fn new(to: W) -> Packing[W]:
-        ensure result == Packing(to, 0, 0)
+        ensure result == Packing(to, 0, 0, "")
 
     fn took(self, was: Packing[W], did: List[outside.Act], data: Bytes) -> bool:
         return self.left == was.left - len(data) and self.padding == was.padding
+            and self.given == was.given + data
             and self.to.took(was.to, did, data)
+
+    # Whether these acts gave the zeros after the last member to the writer, and then
+    # just this.
+    private fn began(self, was: Packing[W], did: List[outside.Act], more: Bytes) -> bool:
+        return self.given == was.given + [0 for i in range(was.padding)] + more
+            and self.to.took(was.to, did, self.given[len(was.given):])
 
     fn start(mut self, header: Header, length: int) -> Result[Nothing, errors.Problem]:
         require isSound(header) and 0 <= length < limit and (header.kind is File or length == 0)
         ensure result is Ok or errors.possible(result.why)
-        ensure result is Err or self.left == length
+        ensure result is Err or self.left == length and self.left + self.padding == padded(length)
+        ensure result is Err or old(self).left == 0
+            and self.began(old(self), acts, self.given[len(old(self).given) + old(self).padding:])
+            and isHead(self.given[len(old(self).given) + old(self).padding:], header, length)
 
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
         ensure result is Err or self.left == old(self).left - len(data)
@@ -325,6 +356,8 @@ type Packing[W: io.Writer](to: W, left: int, padding: int) implements io.Writer:
     # Writes the end of the archive.
     fn finish(mut self) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or old(self).left == 0 and self.left == 0 and self.padding == 0
+        ensure result is Err or self.began(old(self), acts, [0 for i in range(1024)])
 
 # An archive as a tree. A hard link is the file that it stands for. read fails
 # with errors.Invalid for a symbolic link, which info does not follow either.

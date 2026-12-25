@@ -14,33 +14,69 @@ struct Unpacking[R: io.Reader]:
     from: R
     left: int
     padding: int
+    proof taken: Bytes
 
     impl new(take from: R) -> Unpacking[R]:
-        return Unpacking(from, 0, 0)
+        return Unpacking(from, 0, 0, "")
 
     impl next(mut self) -> Result[Option[Entry], errors.Problem]:
         mut unused: Bytes = []
+        proof:
+            self.from.gaveNone()
+            assert self.taken[len(self.taken):] == ""
         while self.left > 0:
-            invariant 0 <= self.left < limit and 0 <= self.padding < 512
+            invariant 0 <= self.left < limit and self.padding == old(self).padding and unused == ""
+            invariant len(self.taken) + self.left == len(old(self).taken) + old(self).left
+            invariant self.grew(old(self), acts)
             decreases self.left
             most = self.left if self.left < passed else passed
+            proof:
+                middle = self
+                before = acts
             n = try self.from.read(mut unused, most)
             if n == 0:
                 return Err(errors.Cut)
             self.left -= n
+            proof:
+                self.taken = self.taken + unused
+                grewOn(old(self), middle, self, before, acts[len(before):], unused)
             unused.clear()
         if self.padding > 0:
+            proof:
+                middle = self
+                before = acts
             n = try fillFrom(mut self.from, mut unused, self.padding)
             if n < self.padding:
                 return Err(errors.Cut)
             self.padding = 0
+            proof:
+                self.taken = self.taken + unused
+                grewOn(old(self), middle, self, before, acts[len(before):], unused)
         mut got: Bytes = []
+        proof:
+            base = self.taken
+            assert len(base) == len(old(self).taken) + old(self).left + old(self).padding
+            assert base + "" == base
         while true:
             invariant len(got) <= mostHeads and self.left == 0 and self.padding == 0
+            invariant self.taken == base + got and self.grew(old(self), acts)
             decreases mostHeads - len(got)
+            proof:
+                middle = self
+                before = acts
+                had = got
             n = try fillFrom(mut self.from, mut got, 512)
+            proof:
+                came = got[len(had):]
+                self.taken = self.taken + came
+                assert had + came == got
+                assert (base + had) + came == base + (had + came)
+                grewOn(old(self), middle, self, before, acts[len(before):], came)
             # An archive may end where a member does, without the blocks of zeros.
             if n == 0 and len(got) == 0:
+                proof:
+                    assert self.taken[len(base):] == ""
+                    assert headAt("", 0) == Ok(None)
                 return Ok(None)
             if n < 512:
                 return Err(errors.Cut)
@@ -50,15 +86,34 @@ struct Unpacking[R: io.Reader]:
                 case Excess:
                     return Err(errors.Garbled)
                 case Ahead(size):
+                    proof:
+                        again = self
+                        until = acts
+                        held = got
                     more = try fillFrom(mut self.from, mut got, size)
+                    proof:
+                        rest = got[len(held):]
+                        self.taken = self.taken + rest
+                        assert held + rest == got
+                        assert (base + held) + rest == base + (held + rest)
+                        grewOn(old(self), again, self, until, acts[len(until):], rest)
                     if more < size:
                         return Err(errors.Cut)
+        proof:
+            assert self.taken[len(base):] == got
+            headStaysWithin(got, 0)
         match headAt(got, 0):
             case Ok(found):
                 match found:
                     case Some(one):
+                        size = rounded(one.length)
+                        # As much was read as the blocks ask for, so this is never so.
+                        if one.start != len(got) or one.next - one.start != size:
+                            return Err(errors.Garbled)
                         self.left = one.length
-                        self.padding = rounded(one.length) - one.length
+                        self.padding = size - one.length
+                        proof:
+                            assert isHead(got, one.header, one.length)
                         return Ok(Some(Entry(one.header.clone(), one.length)))
                     case None:
                         return Ok(None)
@@ -76,27 +131,62 @@ struct Unpacking[R: io.Reader]:
         if n == 0:
             return Err(errors.Cut)
         self.left -= n
+        proof:
+            self.taken = self.taken + into[len(old(into)):]
         return Ok(n)
 
     proof gaveNone(self):
         self.from.gaveNone()
+        assert self.taken + "" == self.taken
 
     proof gaveMore(self, was: Unpacking[R], now: Unpacking[R], a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
         self.from.gaveMore(was.from, now.from, a, x, b, y)
+        assert (was.taken + x) + y == was.taken + (x + y)
 
     proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
         pass
+
+proof grewOn[R: io.Reader](
+    was: Unpacking[R],
+    now: Unpacking[R],
+    last: Unpacking[R],
+    a: List[outside.Act],
+    b: List[outside.Act],
+    more: Bytes
+):
+    require now.grew(was, a) and last.from.gave(now.from, b, more) and last.taken == now.taken + more
+    ensure last.grew(was, a + b)
+    x = now.taken[len(was.taken):]
+    last.from.gaveMore(was.from, now.from, a, x, b, more)
+    assert last.taken[len(was.taken):] == x + more
+    assert last.taken[:len(was.taken)] == now.taken[:len(was.taken)]
 
 # Reads n bytes, or fewer where the end comes first. The result is how many.
 fn fillFrom[R: io.Reader](mut from: R, mut into: Bytes, n: int) -> Result[int, errors.Problem]:
     require 0 <= n <= mostHeads
     ensure result is Err or 0 <= result.value <= n and len(into) == len(old(into)) + result.value
     ensure result is Ok or errors.possible(result.why)
+    ensure into[:len(old(into))] == old(into)
+    ensure result is Err or from.gave(old(from), acts, into[len(old(into)):])
     mut done = 0
+    proof:
+        from.gaveNone()
+        assert into[len(into):] == ""
     while done < n:
         invariant 0 <= done <= n and len(into) == len(old(into)) + done
+        invariant into[:len(old(into))] == old(into)
+        invariant from.gave(old(from), acts, into[len(old(into)):])
         decreases n - done
+        proof:
+            middle = from
+            before = acts
+            had = into
         k = try from.read(mut into, n - done)
+        proof:
+            more = into[len(had):]
+            from.gaveMore(old(from), middle, before, had[len(old(into)):], acts[len(before):], more)
+            assert into == had + more
+            assert into[len(old(into)):] == had[len(old(into)):] + more
         if k == 0:
             break
         done += k
@@ -146,20 +236,27 @@ struct Packing[W: io.Writer]:
     to: W
     left: int
     padding: int
+    proof given: Bytes
 
     impl new(take to: W) -> Packing[W]:
-        return Packing(to, 0, 0)
+        return Packing(to, 0, 0, "")
 
     impl start(mut self, header: Header, length: int) -> Result[Nothing, errors.Problem]:
         if self.left > 0:
             return Err(errors.Cut)
         mut out: Bytes = []
         zeros(mut out, self.padding)
+        proof:
+            blank = out
+            zerosAre(blank, self.padding)
         one = head(header, length)
         out.append(one)
         try self.to.write(out)
         self.left = length
         self.padding = rounded(length) - length
+        proof:
+            self.given = self.given + out
+            wentOut(old(self).given, blank, one, self.given)
         return Ok
 
     impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
@@ -167,24 +264,47 @@ struct Packing[W: io.Writer]:
             return Err(errors.TooLong)
         try self.to.write(data)
         self.left -= len(data)
+        proof:
+            self.given = self.given + data
         return Ok
 
     proof tookNone(self):
         self.to.tookNone()
+        assert self.given + "" == self.given
 
     proof tookMore(self, was: Packing[W], now: Packing[W], a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
         self.to.tookMore(was.to, now.to, a, x, b, y)
+        assert (was.given + x) + y == was.given + (x + y)
 
     impl finish(mut self) -> Result[Nothing, errors.Problem]:
         if self.left > 0:
             return Err(errors.Cut)
         mut out: Bytes = []
         zeros(mut out, self.padding)
+        proof:
+            blank = out
+            zerosAre(blank, self.padding)
         last = ending()
+        proof:
+            zerosAre(last, 1024)
         out.append(last)
         try self.to.write(out)
         self.padding = 0
+        proof:
+            self.given = self.given + out
+            wentOut(old(self).given, blank, last, self.given)
         return Ok
+
+proof zerosAre(s: Bytes, n: int):
+    require len(s) == n and all(c == 0 for c in s)
+    ensure s == [0 for i in range(n)]
+    pass
+
+proof wentOut(was: Bytes, blank: Bytes, more: Bytes, now: Bytes):
+    require now == was + (blank + more)
+    ensure now == was + blank + more and now[len(was):] == blank + more
+    ensure now[len(was) + len(blank):] == more
+    pass
 
 # What follows a block of a head.
 type Following = Whole  # nothing, so the head can be read
