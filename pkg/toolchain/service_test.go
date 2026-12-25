@@ -390,7 +390,7 @@ func TestServiceSavesItsState(t *testing.T) {
 			t.Errorf("the file has %d bytes", len(log))
 		}
 		if torn := r.Intn(60); torn > 0 {
-			os.WriteFile(s.log, append(log, log[len(log)-torn:]...), 0o600)
+			os.WriteFile(s.log, append(log, log[max(len(log)-torn, 0):]...), 0o600)
 		}
 		s.start()
 		now, last := 0, 0
