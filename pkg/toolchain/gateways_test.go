@@ -405,15 +405,21 @@ func proxies(t *testing.T, exe string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The proxy of Go has a transport of its own, as the tests of the process
+	// that close their servers close the idle connections of the shared one.
 	forGo := func(trusts bool) string {
-		s := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		own := &http.Transport{}
+		s := httptest.NewServer(&httputil.ReverseProxy{Transport: own, Rewrite: func(r *httputil.ProxyRequest) {
 			if trusts {
 				r.Out.Header["X-Forwarded-For"] = r.In.Header["X-Forwarded-For"]
 			}
 			r.SetURL(to)
 			r.SetXForwarded()
 		}})
-		t.Cleanup(s.Close)
+		t.Cleanup(func() {
+			s.Close()
+			own.CloseIdleConnections()
+		})
 		return s.URL
 	}
 	for _, kind := range []string{"front", "behind"} {
