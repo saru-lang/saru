@@ -603,13 +603,20 @@ struct Decoder[R: io.Reader]:
             seen = now
 
     impl more(mut self) -> Result[bool, Problem]:
+        proof:
+            start = self.from
+            start.gaveNone()
         mut i = 0
         while true:
             invariant self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
             invariant 0 <= i <= len(self.from.ahead)
+            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+            invariant self.from.gave(old(self).from, acts, "")
+            invariant afterSpaces(self.from.ahead, 0) == afterSpaces(self.from.ahead, i)
             n = self.from.len()
             while i < n and isSpace(self.from.at(i)):
                 invariant 0 <= i <= n
+                invariant afterSpaces(self.from.ahead, 0) == afterSpaces(self.from.ahead, i)
                 decreases n - i
                 i += 1
             if i < n:
@@ -617,8 +624,17 @@ struct Decoder[R: io.Reader]:
                 return Ok(c != ']' and c != '}')
             if n > self.most:
                 return Err(Failed(errors.TooLong))
+            proof:
+                before = self.from
+                did = acts
             match self.from.fill(n + 1):
                 case Ok(came):
+                    proof:
+                        now = acts[len(did):]
+                        assert acts == did + now
+                        self.from.gaveMore(start, before, did, "", now, "")
+                        self.from.from.overAfter(did, now)
+                        spacesGoOn(before.ahead, self.from.ahead, 0)
                     if not came:
                         if len(self.place) == 0:
                             return Ok(false)
@@ -763,3 +779,12 @@ struct Decoder[R: io.Reader]:
                     pass
             if len(self.place) == below:
                 return Ok(true)
+
+# What comes after a text of spaces only decides where its spaces end.
+proof spacesGoOn(s: Bytes, t: Bytes, i: int):
+    require 0 <= i <= len(s) <= len(t) and t[:len(s)] == s and afterSpaces(s, i) == len(s)
+    ensure afterSpaces(t, i) == afterSpaces(t, len(s))
+    decreases len(s) - i
+    if i < len(s):
+        assert t[i] == s[i]
+        spacesGoOn(s, t, i + 1)
