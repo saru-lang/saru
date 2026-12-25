@@ -148,6 +148,22 @@ func (c *Compiler) After(run func()) {
 	c.late = append(c.late, func() { c.mark(place); run() })
 }
 
+// TheSystem marks a system call. A sample in one is taken where the call
+// returns to, which is where the next mark begins.
+const TheSystem = "the system"
+
+// System makes a system call, and marks it in a program that is made for a profile.
+func (c *Compiler) System(n int) {
+	if !c.profiled || len(c.marks) == 0 {
+		c.Processor.Syscall(n)
+		return
+	}
+	was := c.marks[len(c.marks)-1].Place
+	c.mark(ir.Place{Fn: TheSystem})
+	c.Processor.Syscall(n)
+	c.mark(was)
+}
+
 // mark says what the code that follows is for.
 func (c *Compiler) mark(p ir.Place) {
 	if n := len(c.marks); n == 0 || c.marks[n-1].Place != p {

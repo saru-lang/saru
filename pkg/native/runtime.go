@@ -82,7 +82,7 @@ func (c *Compiler) start() {
 	c.Addi(0, 28, 8*heapSeed)
 	c.Load(1, 8)
 	c.Load(2, 0)
-	c.Syscall(SysEntropy)
+	c.System(SysEntropy)
 	if c.skilled() {
 		c.Skills(9)
 		c.Str(9, 28, heapSeed+1)
@@ -125,7 +125,7 @@ func (c *Compiler) ExtraAt() int { return c.heapWords() - c.Extra }
 func (c *Compiler) quit(label string, code int) {
 	c.Label(label)
 	c.Load(0, uint64(code))
-	c.Syscall(SysExit)
+	c.System(SysExit)
 }
 
 func (c *Compiler) runtime() {
@@ -170,7 +170,7 @@ func (c *Compiler) runtime() {
 	c.Ret()
 	c.quit("leak", ExitLeak)
 	c.Label("exit")
-	c.Syscall(SysExit)
+	c.System(SysExit)
 }
 
 // class leaves in x2 the list for a block of size bytes and rounds size up to
@@ -326,7 +326,7 @@ func (c *Compiler) mmap(failed string) {
 	}
 	c.Load(4, ^uint64(0))
 	c.Load(5, 0)
-	c.Syscall(SysMmap)
+	c.System(SysMmap)
 	c.Bcond(Hs, failed)
 }
 
@@ -375,7 +375,7 @@ func (c *Compiler) free() {
 		}
 	}
 	c.Label("give back")
-	c.Syscall(SysMunmap)
+	c.System(SysMunmap)
 	c.Label("kept")
 	c.loadAll()
 	c.Ret()
@@ -515,7 +515,7 @@ func (c *Compiler) write() {
 	c.Cmp(2, 3)
 	c.Csel(2, 2, 3, Lo)
 	c.Load(0, 1)
-	c.Syscall(SysWrite)
+	c.System(SysWrite)
 	c.Bcond(Hs, "bad arguments")
 	c.Ldr(1, SP, 0)
 	c.Ldr(2, SP, 1)
@@ -540,7 +540,7 @@ func (c *Compiler) open(flags uint64) {
 		c.Load(1, flags)
 		c.Load(2, 0o600)
 	}
-	c.Syscall(SysOpen)
+	c.System(SysOpen)
 }
 
 // readFile makes the file named at x0 readable at x0, with its length in x1.
@@ -560,7 +560,7 @@ func (c *Compiler) readFile() {
 	c.Bcond(Hs, "bad arguments")
 	c.Str(0, SP, 0)
 	c.Addi(1, SP, 16)
-	c.Syscall(SysFstat)
+	c.System(SysFstat)
 	c.Bcond(Hs, "bad arguments")
 	length := 12 // where the size of the file is
 	if c.Linux {
@@ -574,7 +574,7 @@ func (c *Compiler) readFile() {
 	c.Load(3, 2)
 	c.Ldr(4, SP, 0)
 	c.Load(5, 0)
-	c.Syscall(SysMmap)
+	c.System(SysMmap)
 	c.Bcond(Hs, "read all")
 	c.Ldr(1, SP, 1)
 	c.Addi(SP, SP, 192)
@@ -591,7 +591,7 @@ func (c *Compiler) readFile() {
 	c.Ldr(3, SP, 2)
 	c.Add(1, 1, 3)
 	c.Load(2, 1<<20)
-	c.Syscall(SysRead)
+	c.System(SysRead)
 	c.Bcond(Hs, "bad arguments")
 	c.Ldr(3, SP, 2)
 	c.Add(3, 3, 0)
@@ -689,7 +689,7 @@ func (c *Compiler) printInt() {
 	c.Addi(2, SP, 32)
 	c.Sub(2, 2, 1)
 	c.Load(0, 1)
-	c.Syscall(SysWrite)
+	c.System(SysWrite)
 	c.Addi(SP, SP, 32)
 	c.Ret()
 }

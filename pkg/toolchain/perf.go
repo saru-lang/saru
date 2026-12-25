@@ -177,14 +177,17 @@ func (c *counter) count(b []byte) {
 		if address < base || address >= base+c.size {
 			return nil
 		}
-		i := sort.Search(len(c.marks), func(i int) bool { return uint64(c.marks[i].At) > address-base })
-		return &c.marks[max(i-1, 0)]
+		i := max(sort.Search(len(c.marks), func(i int) bool { return uint64(c.marks[i].At) > address-base })-1, 0)
+		if i > 0 && uint64(c.marks[i].At) == address-base && c.marks[i-1].Fn == native.TheSystem {
+			i--
+		}
+		return &c.marks[i]
 	}
 	for i := range int(min(word(0), native.Samples)) {
 		m, within := at(word(2+2*i)), ""
 		if m == nil {
 			m = &native.Mark{}
-			m.Fn = "the system"
+			m.Fn = native.TheSystem
 		}
 		if m.Pos.Line == 0 {
 			// The runtime works for the statement that it returns to.

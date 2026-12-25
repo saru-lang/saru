@@ -49,7 +49,7 @@ func (c *Compiler) listen() {
 	}
 	c.Load(4, 0xFFFFFFFFFFFFFFFF)
 	c.Load(5, 0)
-	c.Syscall(SysMmap)
+	c.System(SysMmap)
 	c.Bcond(Hs, "no memory")
 }
 
@@ -106,7 +106,7 @@ func (c *Compiler) handle(by string) {
 		c.Load(3, flags)
 		c.Str(3, SP, 1)
 		c.Load(3, 8)
-		c.Syscall(SysSignal)
+		c.System(SysSignal)
 	} else {
 		c.Load(3, 0x43<<32)
 		c.Str(3, SP, 1)
@@ -125,7 +125,7 @@ func (c *Compiler) heard() {
 	c.Observe(0, 1)
 	c.Addi(1, SP, 0)
 	c.Load(2, 1)
-	c.Syscall(SysWrite)
+	c.System(SysWrite)
 	c.Addi(SP, SP, 16)
 	c.Ret()
 }
@@ -134,6 +134,6 @@ func (c *Compiler) heard() {
 func (c *Compiler) handled() {
 	if c.Restores {
 		c.Label("handled")
-		c.Syscall(SysReturn)
+		c.System(SysReturn)
 	}
 }
