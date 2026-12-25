@@ -1,6 +1,9 @@
 package ir
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Careful has Optimize look for mistakes in what it made, which takes time. The
 // tests want that.
@@ -9,46 +12,50 @@ var Careful bool
 // sound says what is wrong with the code of a function: it uses a value where
 // nothing has made it yet on some way there.
 func (f *Func) sound() error {
-	made := map[*Block]map[*Value]bool{} // what each block can count on at its end
-	all := map[*Value]bool{}
+	at := map[*Value]int{} // the flag of each value
 	for _, b := range f.Blocks {
 		for _, vs := range [][]*Value{b.Phis, b.Values} {
 			for _, v := range vs {
-				all[v] = true
+				at[v] = len(at)
 			}
 		}
 	}
+	size := (len(at) + 63) / 64
+	made := map[*Block]flags{} // what each block can count on at its end
+	// before leaves in now what a block can count on when it begins.
+	before := func(b *Block, now flags) {
+		clear(now)
+		first := true
+		for _, p := range b.Preds {
+			from, seen := made[p]
+			if !seen {
+				continue // it is met later, and may still take values away
+			}
+			if first {
+				copy(now, from)
+				first = false
+				continue
+			}
+			for i := range now {
+				now[i] &= from[i]
+			}
+		}
+	}
+	now := make(flags, size)
 	for changed := true; changed; {
 		changed = false
 		for i, b := range f.Blocks {
-			now := map[*Value]bool{}
+			clear(now)
 			if i > 0 {
-				first := true
-				for _, p := range b.Preds {
-					before, seen := made[p]
-					switch {
-					case !seen: // it is met later, and may still take values away
-					case first:
-						first = false
-						for v := range before {
-							now[v] = true
-						}
-					default:
-						for v := range now {
-							if !before[v] {
-								delete(now, v)
-							}
-						}
-					}
-				}
+				before(b, now)
 			}
 			for _, vs := range [][]*Value{b.Phis, b.Values} {
 				for _, v := range vs {
-					now[v] = true
+					now.set(at[v])
 				}
 			}
-			if old, seen := made[b]; !seen || len(old) != len(now) {
-				made[b], changed = now, true
+			if old, seen := made[b]; !seen || !slices.Equal(old, now) {
+				made[b], changed = slices.Clone(now), true
 			}
 		}
 	}
@@ -56,27 +63,28 @@ func (f *Func) sound() error {
 		if i > 0 && len(b.Preds) == 0 {
 			continue // nothing leads here
 		}
-		now := map[*Value]bool{}
+		clear(now)
 		if i > 0 {
-			for v := range made[b.Preds[0]] {
-				if every(b.Preds, func(p *Block) bool { return made[p][v] }) {
-					now[v] = true
-				}
-			}
+			before(b, now)
+		}
+		has := func(s flags, v *Value) bool {
+			i, known := at[v]
+			return known && s != nil && s.has(i) || v.Op == Const
 		}
 		lacks := func(v *Value, what func() string) error {
-			if v = find(v); now[v] || v.Op == Const {
+			if v = find(v); has(now, v) {
 				return nil
 			}
-			return fmt.Errorf("%s, block %d: %s needs v%d (%s), which is not there; made elsewhere: %t", f.Name, b.ID, what(), v.ID, v, all[v])
+			_, elsewhere := at[v]
+			return fmt.Errorf("%s, block %d: %s needs v%d (%s), which is not there; made elsewhere: %t", f.Name, b.ID, what(), v.ID, v, elsewhere)
 		}
 		for _, p := range b.Phis {
 			for k, v := range p.Args {
-				if v = find(v); !made[b.Preds[k]][v] && v.Op != Const {
+				if v = find(v); !has(made[b.Preds[k]], v) {
 					return fmt.Errorf("%s, block %d: phi v%d needs v%d from block %d", f.Name, b.ID, p.ID, v.ID, b.Preds[k].ID)
 				}
 			}
-			now[p] = true
+			now.set(at[p])
 		}
 		for _, v := range b.Values {
 			for _, x := range v.Args {
@@ -84,7 +92,7 @@ func (f *Func) sound() error {
 					return err
 				}
 			}
-			now[v] = true
+			now.set(at[v])
 		}
 		if b.If != nil {
 			if err := lacks(b.If, func() string { return "the condition" }); err != nil {
@@ -100,11 +108,7 @@ func (f *Func) sound() error {
 	return nil
 }
 
-func every[T any](xs []T, ok func(T) bool) bool {
-	for _, x := range xs {
-		if !ok(x) {
-			return false
-		}
-	}
-	return true
-}
+type flags []uint64
+
+func (s flags) set(i int)      { s[i/64] |= 1 << (i % 64) }
+func (s flags) has(i int) bool { return s[i/64]>>(i%64)&1 == 1 }

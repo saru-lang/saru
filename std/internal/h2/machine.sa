@@ -28,6 +28,7 @@ const chunk = 16384  # no frame that is sent is longer
 
 struct Machine:
     limits: Limits
+    mode: int
     proof sent: Bytes
     room: int
     largest: int
@@ -51,22 +52,31 @@ struct Machine:
     left: bool
     peerGone: bool
     said: int  # the stream that was named when leaving
+    endAfter: int  # a stream whose Ended event follows the Piece just told
 
-    self = Machine(self.limits, self.sent, self.room, self.largest, self.asked)
+    self = Machine(self.limits, self.mode == 1, self.sent, self.room, self.largest, self.asked)
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+    invariant self.mode == 0 or self.mode == 1
     invariant 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
     invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
     invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
-    invariant all(isRequest(c.headers) and len(c.body) <= self.limits.body for c in self.coming)
+    invariant all(isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000 for c in self.coming)
+    invariant self.mode == 1 or len(self.coming) == 0
     invariant all(
         0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
     )
     invariant all(
         0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000 for a in self.answering
     )
-    invariant all(0 <= a.off <= len(a.data) and a.id <= self.asked for a in self.answering)
+    invariant all(
+        0 <= a.off <= len(a.data) and a.id <= self.asked
+        and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+        for a in self.answering
+    )
+    invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
 
-    impl new(limits: Limits, mut out: Bytes) -> Machine:
+    impl new(limits: Limits, whole: bool, mut out: Bytes) -> Machine:
         start = len(out)
         mut settings: Bytes = ""
         settings.push(0)
@@ -74,21 +84,23 @@ struct Machine:
         put4(mut settings, limits.streams)
         settings.push(0)
         settings.push(4)
-        put4(mut settings, limits.body if limits.body > 65535 else 65535)
+        put4(mut settings, limits.body if whole and limits.body > 65535 or not whole else 65535)
         settings.push(0)
         settings.push(6)
         put4(mut settings, limits.head)
         mut w: Bytes = ""
         put(mut w, settingsKind, 0, 0, settings)
-        mut more: Bytes = ""
-        put4(mut more, 0x1000000)
-        put(mut w, windowKind, 0, 0, more)
+        if whole:
+            mut more: Bytes = ""
+            put4(mut more, 0x1000000)
+            put(mut w, windowKind, 0, 0, more)
         out.append(w)
         proof:
             assert out[start:] == w
             assert out == old(out) + w
         return Machine(
             limits,
+            1 if whole else 0,
             w,
             65535,
             16384,
@@ -111,11 +123,15 @@ struct Machine:
             false,
             false,
             false,
+            0,
             0
         )
 
     impl receive(mut self, s: Bytes, mut events: List[Event], mut out: Bytes):
         start = len(out)
+        wholeNow = self.mode
+        proof:
+            assert wholeNow == old(self).mode
         mut w: Bytes = ""
         if not self.dead:
             self.buf.append(s)
@@ -140,7 +156,8 @@ struct Machine:
                 invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
                 invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
                 invariant all(
-                    isRequest(c.headers) and len(c.body) <= self.limits.body for c in self.coming
+                    isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+                    for c in self.coming
                 )
                 invariant all(
                     0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000
@@ -151,14 +168,20 @@ struct Machine:
                     for a in self.answering
                 )
                 invariant all(
-                    0 <= a.off <= len(a.data) and a.id <= self.asked for a in self.answering
+                    0 <= a.off <= len(a.data) and a.id <= self.asked
+                    and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+                    for a in self.answering
                 )
+                invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or wholeNow == 0)
+                invariant self.mode == 0 or self.mode == 1
+                invariant self.mode == 1 or len(self.coming) == 0
                 invariant 0 <= at <= len(data)
-                invariant self.limits == old(self).limits and old(self).asked <= self.asked
+                invariant self.limits == old(self).limits and self.mode == wholeNow and old(self).asked <= self.asked
                 invariant len(events) >= len(old(events))
                     and events[:len(old(events))] == old(events)
                 invariant all(
-                    told(events[k], old(self).limits.body, self.asked)
+                    told(events[k], wholeNow, self.limits.body, self.asked)
                     for k in range(len(old(events)), len(events))
                 )
                 decreases len(data) - at
@@ -172,34 +195,62 @@ struct Machine:
                     proof:
                         askedBefore = self.asked
                         before = events
-                        most = old(self).limits.body
+                        most = self.limits.body
                     e = self.takeFrame(kind, flags, stream, data[at + 9:at + 9 + size], mut w)
                     proof:
+                        assert self.mode == wholeNow
+                        assert self.limits.body == self.limits.body
+                        assert askedBefore <= self.asked
                         assert all(
-                            told(events[k], most, self.asked)
+                            told(events[k], wholeNow, self.limits.body, self.asked)
                             for k in range(len(old(events)), len(events))
                         ):
-                            assert told(before[k], most, askedBefore)
-                            toldLater(before[k], most, askedBefore, self.asked)
+                            assert told(before[k], wholeNow, self.limits.body, askedBefore)
+                            toldLater(before[k], wholeNow, self.limits.body, askedBefore, self.asked)
                     match take e:
                         case Some(event):
                             proof:
                                 one = event
-                                assert told(one, most, self.asked)
+                                assert told(one, wholeNow, self.limits.body, self.asked)
                             events.push(event)
                             proof:
                                 assert events == before + [one]
                                 assert events[:len(old(events))] == before[:len(old(events))]
                                 assert all(
-                                    told(events[k], most, self.asked)
+                                    told(events[k], wholeNow, self.limits.body, self.asked)
                                     for k in range(len(old(events)), len(events))
                                 ):
                                     if k < len(before):
                                         assert events[k] == before[k]
-                                        assert told(before[k], most, askedBefore)
-                                        toldLater(before[k], most, askedBefore, self.asked)
+                                        assert told(before[k], wholeNow, self.limits.body, askedBefore)
+                                        toldLater(before[k], wholeNow, self.limits.body, askedBefore, self.asked)
                                     else:
                                         assert events[k] == one
+                            if self.endAfter != 0:
+                                endStream = self.endAfter
+                                self.endAfter = 0
+                                proof:
+                                    afterOne = events
+                                    assert 0 < endStream <= self.asked
+                                    assert wholeNow == 0
+                                events.push(Ended(endStream))
+                                proof:
+                                    assert events == afterOne + [Ended(endStream)]
+                                    assert events[:len(old(events))] == afterOne[:len(old(events))]
+                                    assert all(
+                                        told(events[k], wholeNow, self.limits.body, self.asked)
+                                        for k in range(len(old(events)), len(events))
+                                    ):
+                                        if k < len(afterOne):
+                                            assert events[k] == afterOne[k]
+                                            assert told(afterOne[k], wholeNow, self.limits.body, self.asked)
+                                        else:
+                                            assert events[k] == Ended(endStream)
+                                            assert wholeNow == 0
+                                            assert 0 < endStream <= self.asked
+                                            assert streamOf(Ended(endStream)) == endStream
+                                            assert told(Ended(endStream), wholeNow, self.limits.body, self.asked)
+                                            assert told(events[k], wholeNow, self.limits.body, self.asked)
                         case None:
                             pass
                 at = at + 9 + size
@@ -219,18 +270,28 @@ struct Machine:
         proof:
             mid = out
             assert mid[:start] == old(out)
+        proof:
+            assert self.mode == wholeNow
         self.pump(mut out)
         proof:
+            assert self.mode == wholeNow
             assert out[:len(mid)] == mid
             assert out[:start] == mid[:start]
             self.sent = old(self).sent + out[start:]
+            assert self.mode == wholeNow
             assert all(
-                told(e, old(self).limits.body, self.asked) for e in events[len(old(events)):]
+                told(events[k], self.mode, self.limits.body, self.asked)
+                for k in range(len(old(events)), len(events))
             )
             assert all(
-                not e is Asked or isRequest(e.headers) and len(e.body) <= self.limits.body
-                for e in events[len(old(events)):]
-            )
+                isAsked(events[k], self.mode == 1, self.asked, self.limits.body)
+                for k in range(len(old(events)), len(events))
+            ):
+                toldIsAsked(events[k], self.mode, self.limits.body, self.asked)
+            if self.mode == 1:
+                assert old(self).mode == 1
+            else:
+                assert old(self).mode != 1
 
     impl isOver(self) -> bool:
         return self.dead
@@ -261,6 +322,16 @@ struct Machine:
                 over = status >= 200 and ends and len(body) == 0
                 headerFrames(mut out, stream, over, block, start, self.largest, self.room)
                 if over:
+                    if self.answering[i].held > 0:
+                        heldNow = self.answering[i].held
+                        largestNow = self.largest
+                        roomNow = self.room
+                        mut body4: Bytes = ""
+                        put4(mut body4, heldNow)
+                        proof:
+                            assert len(body4) <= 16384
+                            assert fits(out[start:], largestNow, roomNow, roomNow)
+                        framed(mut out, windowKind, 0, 0, body4, start, largestNow, roomNow, roomNow)
                     self.dropAnswering(i)
                 elif status >= 200:
                     self.answering[i].started = true
@@ -276,6 +347,12 @@ struct Machine:
             assert out[:start] == mid[:start]
             fitsJoin(mid[start:], out[len(mid):], self.largest, old(self).room, room, self.room)
             self.sent = old(self).sent + out[start:]
+        proof:
+            assert self.mode == old(self).mode
+            if self.mode == 1:
+                assert old(self).mode == 1
+            else:
+                assert old(self).mode != 1
 
     impl add(mut self, stream: int, body: Bytes, ends: bool, mut out: Bytes):
         start = len(out)
@@ -306,6 +383,24 @@ struct Machine:
                 return len(self.answering[i].data) - self.answering[i].off
         return 0
 
+    impl release(mut self, stream: int, n: int, mut out: Bytes):
+        start = len(out)
+        found = self.answeringAt(stream)
+        if found is Some and n > 0:
+            i = found.value
+            mut give = n
+            if give > self.answering[i].held:
+                give = self.answering[i].held
+            if give > 0:
+                self.answering[i].held -= give
+                mut w: Bytes = ""
+                putNumber4(mut w, windowKind, stream, give)
+                putNumber4(mut w, windowKind, 0, give)
+                out.append(w)
+        proof:
+            assert out[:start] == old(out)
+            self.sent = old(self).sent + out[start:]
+
     impl giveUp(mut self, stream: int, mut out: Bytes):
         start = len(out)
         found = self.answeringAt(stream)
@@ -317,6 +412,8 @@ struct Machine:
                 out.append(w)
                 proof:
                     assert out[:start] == old(out)
+                if self.answering[i].held > 0:
+                    putNumber4(mut out, windowKind, 0, self.answering[i].held)
             self.dropAnswering(i)
         proof:
             self.sent = old(self).sent + out[start:]
@@ -337,11 +434,19 @@ struct Machine:
     # Ends the connection.
     fn fail(mut self, code: int, mut w: Bytes):
         require 0 <= code < 256
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked and self.dead
+        ensure self.largest == old(self).largest and self.room == old(self).room
+        ensure self.last == old(self).last and self.peer == old(self).peer
+        ensure self.turn == old(self).turn and self.used == old(self).used
+        ensure self.blockParts == old(self).blockParts and self.said == old(self).said
+        ensure self.blockStream == 0 and self.endAfter == 0
+        ensure len(self.coming) == 0 and len(self.answering) == 0
         # What is named never grows.
         goaway(mut w, self.said if self.left else self.last, code)
         self.dead = true
         self.blockStream = 0
+        self.endAfter = 0
         self.coming.clear()
         self.answering.clear()
 
@@ -363,16 +468,55 @@ struct Machine:
 
     fn dropAnswering(mut self, i: int):
         require 0 <= i < len(self.answering)
+        ensure self.mode == old(self).mode
         ensure len(self.answering) == len(old(self).answering) - 1
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure self.largest == old(self).largest and self.room == old(self).room
+        ensure self.last == old(self).last and self.peer == old(self).peer
+        ensure self.turn == old(self).turn and self.used == old(self).used
+        ensure self.blockParts == old(self).blockParts and self.blockStream == old(self).blockStream
+        ensure self.said == old(self).said and self.endAfter == old(self).endAfter
+        ensure self.coming == old(self).coming
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
         self.answering.swap(i, len(self.answering) - 1)
         gone = self.answering.pop()
 
     # Forgets a stream that was reset, by either side.
-    fn forget(mut self, stream: int) -> e: Option[Event]:
+    fn forget(mut self, stream: int, mut w: Bytes) -> e: Option[Event]:
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
-        ensure e is None or e.value is GivenUp and told(e.value, self.limits.body, self.asked)
+        ensure self.largest == old(self).largest and self.room == old(self).room
+        ensure self.last == old(self).last and self.peer == old(self).peer
+        ensure self.turn == old(self).turn and self.used == old(self).used
+        ensure self.blockParts == old(self).blockParts and self.blockStream == old(self).blockStream
+        ensure self.said == old(self).said and self.endAfter == old(self).endAfter
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure e is None or e.value is GivenUp and told(e.value, self.mode, self.limits.body, self.asked)
         c = self.comingAt(stream)
         if c is Some:
             self.coming.swap(c.value, len(self.coming) - 1)
@@ -381,30 +525,81 @@ struct Machine:
         if a is Some:
             i = a.value
             if not self.answering[i].gone:
+                if self.answering[i].held > 0:
+                    putNumber4(mut w, windowKind, 0, self.answering[i].held)
                 if self.answering[i].ends:
                     self.dropAnswering(i)
                 else:
                     self.answering[i].gone = true
                     self.answering[i].off = 0
                     self.answering[i].data = ""
+                    self.answering[i].held = 0
+                    self.answering[i].received = 0
                     return Some(GivenUp(stream))
         return None
 
     # An error of one stream.
     fn abort(mut self, stream: int, code: int, mut w: Bytes) -> e: Option[Event]:
         require 0 <= stream < 0x80000000 and 0 <= code < 256
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
-        ensure e is None or e.value is GivenUp and told(e.value, self.limits.body, self.asked)
+        ensure self.largest == old(self).largest and self.room == old(self).room
+        ensure self.last == old(self).last and self.peer == old(self).peer
+        ensure self.turn == old(self).turn and self.used == old(self).used
+        ensure self.blockParts == old(self).blockParts and self.blockStream == old(self).blockStream
+        ensure self.said == old(self).said and self.endAfter == old(self).endAfter
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure e is None or e.value is GivenUp and told(e.value, self.mode, self.limits.body, self.asked)
         putNumber4(mut w, resetKind, stream, code)
-        return self.forget(stream)
+        return self.forget(stream, mut w)
 
     fn takeFrame(
         mut self, kind: int, flags: int, stream: int, body: Bytes, mut w: Bytes
     ) -> e: Option[Event]:
         require 0 <= kind < 256 and 0 <= flags < 256 and 0 <= stream < 0x80000000
         require len(body) <= 16384
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
-        ensure e is None or told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
         if not self.settled:
             if kind != settingsKind or flags % 2 == 1:
                 self.fail(protocolError, mut w)
@@ -425,7 +620,7 @@ struct Machine:
             elif self.isIdle(stream):
                 self.fail(protocolError, mut w)
             else:
-                return self.forget(stream)
+                return self.forget(stream, mut w)
         elif kind == windowKind:
             return self.takeWindow(stream, body, mut w)
         elif kind == settingsKind:
@@ -460,8 +655,32 @@ struct Machine:
 
     fn takeData(mut self, flags: int, stream: int, body: Bytes, mut w: Bytes) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
-        ensure e is None or told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
         if self.isIdle(stream):
             self.fail(protocolError, mut w)
             return None
@@ -473,6 +692,8 @@ struct Machine:
                 return None
             from = 1
             to = len(body) - body[0]
+        if self.mode == 0:
+            return self.takePiece(flags, stream, body, from, to, mut w)
         # What has come is taken off at once, so there is room for as much again.
         if len(body) > 0:
             putNumber4(mut w, windowKind, 0, len(body))
@@ -483,11 +704,35 @@ struct Machine:
                 return self.abort(stream, streamClosed, mut w)
             return None
         i = found.value
-        if to - from > self.limits.body - len(self.coming[i].body):
+        proof:
+            assert len(self.coming[i].body) <= self.limits.body
+        mut room = self.limits.body - len(self.coming[i].body)
+        proof:
+            assert 0 <= room and room <= self.limits.body - len(self.coming[i].body)
+        mut over = false
+        mut j = 0
+        while j < len(self.coming):
+            invariant 0 <= j <= len(self.coming)
+            invariant 0 <= room and room <= self.limits.body - len(self.coming[i].body)
+            decreases len(self.coming) - j
+            if j != i:
+                if len(self.coming[j].body) > room:
+                    over = true
+                else:
+                    room -= len(self.coming[j].body)
+            j += 1
+        if not over:
+            if to - from > room:
+                over = true
+        if over:
             self.coming.swap(i, len(self.coming) - 1)
             popped = self.coming.pop()
             self.refuse(stream, 413, flags % 2 == 1, mut w)
             return None
+        proof:
+            assert to - from <= room
+            assert room <= self.limits.body - len(self.coming[i].body)
+            assert len(self.coming[i].body) + (to - from) <= self.limits.body
         self.coming[i].body.append(body[from:to])
         if flags % 2 == 1:
             return self.complete(i, mut w)
@@ -495,10 +740,96 @@ struct Machine:
             putNumber4(mut w, windowKind, stream, len(body))
         return None
 
+    # A piece of the body of a request, which waits for release in the room of the
+    # connection.
+    fn takePiece(
+        mut self, flags: int, stream: int, body: Bytes, from: int, to: int, mut w: Bytes
+    ) -> e: Option[Event]:
+        require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        require 0 <= from <= to <= len(body)
+        ensure self.mode == old(self).mode
+        ensure self.limits == old(self).limits and old(self).asked <= self.asked
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
+        require self.mode == 0
+        a = self.answeringAt(stream)
+        if a is None or self.answering[a.value].gone or self.answering[a.value].ended:
+            if len(body) > 0:
+                putNumber4(mut w, windowKind, 0, len(body))
+            if a is Some and not self.answering[a.value].gone:
+                return self.abort(stream, streamClosed, mut w)
+            return None
+        i = a.value
+        if len(body) > self.limits.body - self.answering[i].held:
+            return self.abort(stream, flowError, mut w)
+        self.answering[i].held += len(body)
+        if self.answering[i].length >= 0:
+            if to - from > self.answering[i].length - self.answering[i].received:
+                return self.abort(stream, protocolError, mut w)
+            self.answering[i].received += to - from
+        data = body[from:to].own()
+        if flags % 2 == 1:
+            if self.answering[i].length >= 0 and self.answering[i].length != self.answering[i].received:
+                return self.abort(stream, protocolError, mut w)
+            self.answering[i].ended = true
+            if len(data) > 0:
+                self.endAfter = stream
+                return Some(Piece(stream, data))
+            return Some(Ended(stream))
+        if len(data) > 0:
+            return Some(Piece(stream, data))
+        return None
+
     # Answers a request that is not told of.
     fn refuse(mut self, stream: int, status: int, over: bool, mut w: Bytes):
         require 0 <= stream < 0x80000000 and 100 <= status < 1000
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
         mut block: Bytes = ""
         none: List[textproto.Header] = []
         self.writer.write(answerHeaders(status, none), mut block)
@@ -512,9 +843,33 @@ struct Machine:
 
     # Tells of the request at a place in coming, which is whole.
     fn complete(mut self, i: int, mut w: Bytes) -> e: Option[Event]:
-        require 0 <= i < len(self.coming)
+        require 0 <= i < len(self.coming) and self.mode == 1
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
-        ensure e is None or told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
         proof:
             was = self.coming[i]
             assert isRequest(was.headers) and len(was.body) <= self.limits.body
@@ -525,17 +880,41 @@ struct Machine:
         if got.length >= 0 and got.length != len(got.body):
             putNumber4(mut w, resetKind, got.id, protocolError)
             return None
-        self.answering.push(Answering(got.id, got.delta, "", 0, false, false, false))
         if got.id > self.asked:
             self.asked = got.id
+        self.answering.push(Answering(got.id, got.delta, "", 0, false, false, false, got.length, 0, 0, true))
         return Some(Asked(got.id, got.headers.clone(), got.body.clone()))
 
     fn takeHeaders(
         mut self, flags: int, stream: int, body: Bytes, mut w: Bytes
     ) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
-        ensure e is None or told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
         if stream == 0 or stream % 2 == 0:
             self.fail(protocolError, mut w)
             return None
@@ -565,8 +944,32 @@ struct Machine:
         mut self, flags: int, stream: int, body: Bytes, mut w: Bytes
     ) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
-        ensure e is None or told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
         if self.blockStream == 0 or stream != self.blockStream:
             self.fail(protocolError, mut w)
             return None
@@ -582,8 +985,32 @@ struct Machine:
 
     # The headers of a stream are all there.
     fn takeBlock(mut self, mut w: Bytes) -> e: Option[Event]:
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
-        ensure e is None or told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
         stream = self.blockStream
         if stream == 0:
             return None
@@ -607,10 +1034,15 @@ struct Machine:
         if stream <= self.last:
             a = self.answeringAt(stream)
             if a is Some and not self.answering[a.value].gone:
+                if self.mode == 0 and not self.answering[a.value].ended:
+                    if not self.blockEnds:
+                        return self.abort(stream, protocolError, mut w)
+                    return self.endPiece(a.value, mut w)
                 return self.abort(stream, streamClosed, mut w)
             return None
         self.last = stream
-        if self.left or len(self.coming) >= self.limits.streams - len(self.answering):
+        if self.left or self.mode == 1 and len(self.coming) >= self.limits.streams - len(self.answering)
+                or self.mode == 0 and len(self.answering) >= self.limits.streams:
             putNumber4(mut w, resetKind, stream, refused)
             return None
         if isLonger(got.value, self.limits.head):
@@ -621,18 +1053,89 @@ struct Machine:
             putNumber4(mut w, resetKind, stream, protocolError)
             return None
         length = request.value.length
-        if length > self.limits.body:
-            self.refuse(stream, 413, self.blockEnds, mut w)
+        if self.mode == 1:
+            if length > self.limits.body:
+                self.refuse(stream, 413, self.blockEnds, mut w)
+                return None
+            self.coming.push(Coming(stream, request.value.headers.clone(), "", length, 0))
+            if self.blockEnds:
+                return self.complete(len(self.coming) - 1, mut w)
             return None
-        self.coming.push(Coming(stream, request.value.headers.clone(), "", length, 0))
+        # A request whose body comes in pieces is told at once, and its body as it comes.
+        if self.blockEnds and length >= 0 and length != 0:
+            putNumber4(mut w, resetKind, stream, protocolError)
+            return None
+        if stream > self.asked:
+            self.asked = stream
         if self.blockEnds:
-            return self.complete(len(self.coming) - 1, mut w)
-        return None
+            self.endAfter = stream
+        self.answering.push(
+            Answering(stream, 0, "", 0, false, false, false, length, 0, 0, self.blockEnds)
+        )
+        return Some(Begun(stream, request.value.headers.clone()))
+
+    # The body of a request in pieces is whole.
+    fn endPiece(mut self, i: int, mut w: Bytes) -> e: Option[Event]:
+        require 0 <= i < len(self.answering) and self.mode == 0
+        ensure self.mode == old(self).mode
+        ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or told(e.value, self.mode, self.limits.body, self.asked)
+        self.answering[i].ended = true
+        if self.answering[i].length >= 0 and self.answering[i].length != self.answering[i].received:
+            return self.abort(self.answering[i].id, protocolError, mut w)
+        return Some(Ended(self.answering[i].id))
 
     fn takeWindow(mut self, stream: int, body: Bytes, mut w: Bytes) -> e: Option[Event]:
         require 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
-        ensure e is None or e.value is GivenUp and told(e.value, self.limits.body, self.asked)
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+        ensure e is None or e.value is GivenUp and told(e.value, self.mode, self.limits.body, self.asked)
         if len(body) != 4:
             self.fail(sizeError, mut w)
             return None
@@ -669,7 +1172,31 @@ struct Machine:
 
     fn takeSettings(mut self, flags: int, stream: int, body: Bytes, mut w: Bytes):
         require 0 <= flags < 256 and len(body) <= 16384
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
         if stream != 0:
             self.fail(protocolError, mut w)
             return
@@ -687,7 +1214,8 @@ struct Machine:
             invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
             invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
             invariant all(
-                isRequest(c.headers) and len(c.body) <= self.limits.body for c in self.coming
+                isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+                for c in self.coming
             )
             invariant all(
                 0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
@@ -696,9 +1224,20 @@ struct Machine:
                 0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
                 for a in self.answering
             )
-            invariant all(0 <= a.off <= len(a.data) and a.id <= self.asked for a in self.answering)
+            invariant all(
+        0 <= a.off <= len(a.data) and a.id <= self.asked
+        and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+        for a in self.answering
+    )
             invariant 0 <= at <= len(body)
-            invariant self.limits == old(self).limits and self.asked == old(self).asked
+            invariant self.mode == 0 or self.mode == 1
+            invariant self.mode == 1 or len(self.coming) == 0
+            invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+            invariant self.mode == old(self).mode and self.limits == old(self).limits
+            invariant self.asked == old(self).asked and self.last == old(self).last
+            invariant self.turn == old(self).turn and self.used == old(self).used
+            invariant self.blockParts == old(self).blockParts and self.said == old(self).said
             decreases len(body) - at
             name = body[at] * 256 + body[at + 1]
             value = number4(body, at + 2)
@@ -736,8 +1275,32 @@ struct Machine:
 
     # Sends what waits, as far as there is room, one frame of each stream in turn.
     fn pump(mut self, mut out: Bytes):
+        ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure self.largest == old(self).largest
+        ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+        ensure self.mode == 0 or self.mode == 1 and (self.mode == 1 or len(self.coming) == 0)
+        ensure 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
+        ensure 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+        ensure 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
+        ensure all(
+            isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+            for c in self.coming
+        )
+        ensure all(
+            0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
+        )
+        ensure all(
+            0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
+            for a in self.answering
+        )
+        ensure all(
+            0 <= a.off <= len(a.data) and a.id <= self.asked
+            and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+            for a in self.answering
+        )
+        ensure 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
         ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
         ensure fits(out[len(old(out)):], self.largest, old(self).room, self.room)
         start = len(out)
@@ -751,7 +1314,8 @@ struct Machine:
             invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
             invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.said < 0x80000000
             invariant all(
-                isRequest(c.headers) and len(c.body) <= self.limits.body for c in self.coming
+                isRequest(c.headers) and len(c.body) <= self.limits.body and -1 <= c.length < 10000000000
+                for c in self.coming
             )
             invariant all(
                 0 < c.id <= self.last and -0x80000000 <= c.delta <= 0x80000000 for c in self.coming
@@ -760,8 +1324,21 @@ struct Machine:
                 0 < a.id <= self.last and -0x80000000 <= a.delta <= 0x80000000
                 for a in self.answering
             )
-            invariant all(0 <= a.off <= len(a.data) and a.id <= self.asked for a in self.answering)
+            invariant all(
+        0 <= a.off <= len(a.data) and a.id <= self.asked
+        and 0 <= a.held <= self.limits.body and -1 <= a.length < 10000000000
+    and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
+        for a in self.answering
+    )
             invariant self.limits == old(self).limits and self.asked == old(self).asked
+            invariant self.mode == 0 or self.mode == 1
+            invariant self.mode == 1 or len(self.coming) == 0
+            invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
+            invariant self.mode == old(self).mode and self.limits == old(self).limits
+            invariant self.last == old(self).last and self.peer == old(self).peer
+            invariant self.used == old(self).used and self.blockParts == old(self).blockParts
+            invariant self.blockStream == old(self).blockStream and self.said == old(self).said
+            invariant self.coming == old(self).coming and self.endAfter == old(self).endAfter
             invariant self.largest == old(self).largest and 0 <= idle <= len(self.answering)
             invariant len(out) >= start and out[:start] == old(out)
             invariant fits(out[start:], self.largest, old(self).room, self.room)
@@ -801,6 +1378,13 @@ struct Machine:
                     self.room -= n
                     idle = 0
                     if over:
+                        if self.answering[i].held > 0:
+                            mut body4: Bytes = ""
+                            put4(mut body4, self.answering[i].held)
+                            proof:
+                                assert len(body4) <= 16384
+                                assert fits(out[start:], self.largest, old(self).room, self.room)
+                            framed(mut out, windowKind, 0, 0, body4, start, self.largest, old(self).room, self.room)
                         self.dropAnswering(i)
                     else:
                         self.answering[i].off = off + n
@@ -811,6 +1395,13 @@ struct Machine:
                         mut out, dataKind, 1, id, "", start, self.largest, old(self).room, self.room
                     )
                     idle = 0
+                    if self.answering[i].held > 0:
+                        mut body4: Bytes = ""
+                        put4(mut body4, self.answering[i].held)
+                        proof:
+                            assert len(body4) <= 16384
+                            assert fits(out[start:], self.largest, old(self).room, self.room)
+                        framed(mut out, windowKind, 0, 0, body4, start, self.largest, old(self).room, self.room)
                     self.dropAnswering(i)
                 else:
                     idle += 1
@@ -820,20 +1411,61 @@ struct Machine:
 
 # Whether an event is one that can be told: of a stream that can be answered, and, if
 # it is a request, a sound one.
-fn told(e: Event, most: int, asked: int) -> bool:
+fn told(e: Event, mode: int, most: int, asked: int) -> bool:
+    if not 0 < streamOf(e) <= asked:
+        return false
     match e:
         case Asked(stream, headers, body):
-            return 0 < stream <= asked and isRequest(headers) and len(body) <= most
+            return mode == 1 and isRequest(headers) and len(body) <= most
+        case Begun(stream, headers):
+            return mode == 0 and isRequest(headers)
+        case Replied(stream, status, headers):
+            return false
+        case Piece(stream, data):
+            return mode == 0 and 0 < len(data) <= most
+        case Ended(stream):
+            return mode == 0
         case GivenUp(stream):
-            return 0 < stream <= asked
+            return true
+        case Untouched(stream):
+            return false
 
-proof toldLater(e: Event, most: int, before: int, now: int):
-    require told(e, most, before) and before <= now
-    ensure told(e, most, now)
+proof toldIsAsked(e: Event, mode: int, most: int, asked: int):
+    require told(e, mode, most, asked)
+    ensure isAsked(e, mode == 1, asked, most)
     match e:
         case Asked(stream, headers, body):
             pass
+        case Begun(stream, headers):
+            pass
+        case Replied(stream, status, headers):
+            pass
+        case Piece(stream, data):
+            pass
+        case Ended(stream):
+            pass
         case GivenUp(stream):
+            pass
+        case Untouched(stream):
+            pass
+
+proof toldLater(e: Event, mode: int, most: int, before: int, now: int):
+    require told(e, mode, most, before) and before <= now
+    ensure told(e, mode, most, now)
+    match e:
+        case Asked(stream, headers, body):
+            pass
+        case Begun(stream, headers):
+            pass
+        case Replied(stream, status, headers):
+            pass
+        case Piece(stream, data):
+            pass
+        case Ended(stream):
+            pass
+        case GivenUp(stream):
+            pass
+        case Untouched(stream):
             pass
 
 # A block of headers, in as many frames as it takes.
@@ -884,12 +1516,14 @@ fn headerFrames(
 # A frame whose body is a number.
 fn putNumber4(mut w: Bytes, kind: int, stream: int, number: int):
     require 0 <= kind < 256 and 0 <= stream < 0x80000000 and 0 <= number < 0x100000000
+    ensure w[:len(old(w))] == old(w)
     mut body: Bytes = ""
     put4(mut body, number)
     put(mut w, kind, 0, stream, body)
 
 fn goaway(mut w: Bytes, last: int, code: int):
     require 0 <= last < 0x80000000 and 0 <= code < 256
+    ensure w[:len(old(w))] == old(w)
     mut body: Bytes = ""
     put4(mut body, last)
     put4(mut body, code)
@@ -916,4 +1550,4 @@ type Coming(id: int, headers: List[textproto.Header], body: Bytes, length: int, 
 # A request that was told of and is not answered in full. data from off on waits for
 # room. started tells that the headers of the answer are sent, ends that data is the
 # last of it, and gone that nobody waits for it.
-type Answering(id: int, delta: int, data: Bytes, off: int, started: bool, ends: bool, gone: bool)
+type Answering(id: int, delta: int, data: Bytes, off: int, started: bool, ends: bool, gone: bool, length: int, received: int, held: int, ended: bool)

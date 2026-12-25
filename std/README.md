@@ -1,123 +1,115 @@
 # The standard library
 
-A common program, such as a network service or a command-line tool, should need little else than the standard library. It is to cover what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
+A common program, such as a network service or a command-line tool, should need little else than the standard library. It covers what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
 A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std.encoding.json` and `json.read`, so no two modules share that part. Text is `Bytes`, which is both of Go's `string` and `[]byte`. Only the standard library can use `syscall` and what is in `internal`.
 
 ## What there is
 
-"To come" names what Go's package has and this one will have as well.
-
-| Module | Purpose | To come |
-| --- | --- | --- |
-| `cmp` | Which of two values comes first | |
-| `slices` | Finding, changing and sorting lists of any type | |
-| `map` | Hash table, which in Go is part of the language, with what `maps` does | |
-| `strings` | Text; also Go's `bytes` | |
-| `strconv` | Numbers in text | |
-| `unicode` | What kind a character is, its script and letter case, for all of Unicode | |
-| `math` | Functions on floats | |
-| `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers | |
-| `math/cmplx` | Complex numbers | |
-| `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
-| `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed | |
-| `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
-| `os` | Programs, files as a whole or open, what is known of them, locks on parts of open files, links, directories, arguments, the environment and the terminal | |
-| `os/exec` | Starting other programs, talking to them and waiting for their end | |
-| `os/user` | The users and groups of the computer | |
-| `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
-| `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP | |
-| `net/http` | HTTP/1.1: a server, and a client that follows redirects, keeps cookies and connections, and takes compressed bodies | HTTP/2; in the client: proxies |
-| `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long | |
-| `net/http/httputil` | A server that passes requests on to another one | |
-| `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server | |
-| `net/http/cookiejar` | The cookies that servers gave a client | the list of names under which anyone can have a domain |
-| `net/textproto` | The headers and replies that HTTP, mail and other text protocols share | |
-| `net/mail` | Messages, addresses and dates of mail | |
-| `net/smtp` | Sending mail | |
-| `net/netip` | Addresses of version 4 and 6, and what their ranges are for | |
-| `net/url` | URLs and percent encoding | |
-| `time` | The clock, dates, time zones and lengths of time, and their text in any layout | |
-| `log` | Lines with a time for the standard error or a file | |
-| `log/slog` | The same with fields that other programs can read | |
-| `log/syslog` | The same for the log of the system, or for a computer that collects lines | |
-| `expvar` | Numbers by which a program shows how it does | |
-| `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, the choice of a protocol (ALPN) and of a certificate by the name of the host, certificates of clients, and tickets with which a client comes back faster | |
-| `crypto/x509` | Certificates, the files with their keys, and lists of certificates that count no more: reading, checking and making them | |
-| `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM), and older modes that others may ask for (CTR, CBC) | |
-| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | |
-| `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
-| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
-| `crypto/ecdh` | Agreement on a key, with X25519, P-256, P-384 or P-521 | |
-| `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
-| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | |
-| `crypto/mldsa` | Signatures that quantum computers cannot forge either | |
-| `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first, also with keys that hold against quantum computers | |
-| `crypto/rand` | Bytes that nobody can foresee | |
-| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | |
-| `encoding/ascii85` | Bytes as text in PostScript and PDF | |
-| `encoding/pem`, `encoding/asn1` | What certificates are written in | |
-| `encoding/binary` | Numbers as bytes | |
-| `encoding/json` | JSON | |
-| `encoding/csv` | Tables as text | |
-| `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory | |
-| `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give | |
-| `encoding/xml` | XML, read into nodes and written from them | |
-| `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams | |
-| `io/fs` | Trees of files, wherever they are, and walking through them | |
-| `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input | |
-| `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers | |
-| `mime/quotedprintable` | Text for mail, with short lines and only ASCII | |
-| `mime/multipart` | Forms with files, and other bodies of several parts | |
-| `flag` | Arguments of a command | |
-| `fmt` | A text with places that values fill, and columns | |
-| `regexp` | Regular expressions, whose time grows only as fast as the text | |
-| `html` | Text within HTML | |
-| `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script | |
-| `text/template` | Texts with places that values of JSON fill | |
-| `text/scanner` | The words, numbers, texts and signs of small languages | |
-| `text/tabwriter` | Columns as wide as their longest cell | |
-| `path` | Paths with `/`, and patterns for them | |
-| `unicode/utf8` | Characters in bytes | |
-| `unicode/utf16` | Characters in units of 16 bits | |
-| `uuid` | Names that nobody else gives to anything | |
-| `container/heap`, `container/list`, `container/set`, `container/tree` | The smallest value first; a queue with two ends; values of which none is there twice; a table in the order of its keys | |
-| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data | |
-| `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree | |
-| `archive/zip` | Archives of files, read whole or as a tree, and written | |
-| `compress/bzip2` | Reading what bzip2 has compressed | |
-| `compress/lzw` | What GIF, TIFF and PDF are compressed with | |
-| `image`, `image/color` | Pictures in memory, their parts and colors, also in gray and with 16 bits for each part | |
-| `image/color/palette` | Lists of colors for pictures that have few, and the nearest in one | |
-| `image/draw` | Putting pictures, colors and letters on a picture | |
-| `image/png` | Pictures as PNG files, which lose nothing | |
-| `image/jpeg` | Photographs as JPEG files | |
-| `image/gif` | Pictures and short films with up to 256 colors each, as GIF files | |
-| `index/suffixarray` | Finding words in a long text that stays as it is | |
-| `hash` | What all hashes have in common, so that code can take any of them | |
-| `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident | |
-| `syscall` | System calls, which only the library uses | |
-| `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it | |
-| `internal/bodies` | Where the body of an HTTP message ends, whose size is said before or comes in chunks | |
-| `internal/dns` | Questions and answers of name servers | |
-| `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
-| `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
-| `internal/curves`, `internal/p521` | Points of the curves P-256, P-384 and P-521, and the numbers of the last one | |
-| `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows | |
-| `internal/ghash` | The sum that GCM makes its tags from | |
-| `internal/hpack` | How HTTP/2 writes headers | |
-| `internal/h2` | The side of a server in HTTP/2, without connections | |
-| `internal/patterns`, `internal/ways`, `internal/building`, `internal/matching` | Regular expressions: reading them, what they mean, the steps that search for them, and the machine that goes through the steps | |
-| `internal/entities` | The names that HTML has for characters | |
-| `internal/padding` | The end of a message that is hashed | |
+| Module | Purpose |
+| --- | --- |
+| `cmp` | Which of two values comes first |
+| `slices` | Finding, changing and sorting lists of any type |
+| `map` | Hash table, which in Go is part of the language, with what `maps` does |
+| `strings` | Text; also Go's `bytes` |
+| `strconv` | Numbers in text |
+| `unicode` | What kind a character is, its script and letter case, for all of Unicode |
+| `math` | Functions on floats |
+| `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers |
+| `math/cmplx` | Complex numbers |
+| `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits |
+| `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed |
+| `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart |
+| `os` | Programs, files as a whole or open, what is known of them, locks on parts of open files, links, directories, arguments, the environment and the terminal |
+| `os/exec` | Starting other programs, talking to them and waiting for their end |
+| `os/user` | The users and groups of the computer |
+| `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
+| `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP |
+| `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5) |
+| `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long |
+| `net/http/httputil` | A server that passes requests on to another one |
+| `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server |
+| `net/http/cookiejar` | The cookies that servers gave a client, and the names under which anyone can have a domain, from the public list |
+| `net/textproto` | The headers and replies that HTTP, mail and other text protocols share |
+| `net/mail` | Messages, addresses and dates of mail |
+| `net/smtp` | Sending mail |
+| `net/netip` | Addresses of version 4 and 6, and what their ranges are for |
+| `net/url` | URLs and percent encoding |
+| `time` | The clock, dates, time zones and lengths of time, and their text in any layout |
+| `log` | Lines with a time for the standard error or a file |
+| `log/slog` | The same with fields that other programs can read |
+| `log/syslog` | The same for the log of the system, or for a computer that collects lines |
+| `expvar` | Numbers by which a program shows how it does |
+| `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, the choice of a protocol (ALPN) and of a certificate by the name of the host, certificates of clients, and tickets with which a client comes back faster |
+| `crypto/x509` | Certificates, the files with their keys, and lists of certificates that count no more: reading, checking and making them |
+| `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM), and older modes that others may ask for (CTR, CBC) |
+| `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces |
+| `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing |
+| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords |
+| `crypto/ecdh` | Agreement on a key, with X25519, P-256, P-384 or P-521 |
+| `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either |
+| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures |
+| `crypto/mldsa` | Signatures that quantum computers cannot forge either |
+| `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first, also with keys that hold against quantum computers |
+| `crypto/rand` | Bytes that nobody can foresee |
+| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text |
+| `encoding/ascii85` | Bytes as text in PostScript and PDF |
+| `encoding/pem`, `encoding/asn1` | What certificates are written in |
+| `encoding/binary` | Numbers as bytes |
+| `encoding/json` | JSON |
+| `encoding/csv` | Tables as text |
+| `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
+| `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give |
+| `encoding/xml` | XML, read into nodes and written from them |
+| `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams |
+| `io/fs` | Trees of files, wherever they are, and walking through them |
+| `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input |
+| `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers |
+| `mime/quotedprintable` | Text for mail, with short lines and only ASCII |
+| `mime/multipart` | Forms with files, and other bodies of several parts |
+| `flag` | Arguments of a command |
+| `fmt` | A text with places that values fill, and columns |
+| `regexp` | Regular expressions, whose time grows only as fast as the text |
+| `html` | Text within HTML |
+| `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script |
+| `text/template` | Texts with places that values of JSON fill |
+| `text/scanner` | The words, numbers, texts and signs of small languages |
+| `text/tabwriter` | Columns as wide as their longest cell |
+| `path` | Paths with `/`, and patterns for them |
+| `unicode/utf8` | Characters in bytes |
+| `unicode/utf16` | Characters in units of 16 bits |
+| `uuid` | Names that nobody else gives to anything |
+| `container/heap`, `container/list`, `container/set`, `container/tree` | The smallest value first; a queue with two ends; values of which none is there twice; a table in the order of its keys |
+| `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data |
+| `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree |
+| `archive/zip` | Archives of files, read whole or as a tree, and written |
+| `compress/bzip2` | Reading what bzip2 has compressed |
+| `compress/lzw` | What GIF, TIFF and PDF are compressed with |
+| `image`, `image/color` | Pictures in memory, their parts and colors, also in gray and with 16 bits for each part |
+| `image/color/palette` | Lists of colors for pictures that have few, and the nearest in one |
+| `image/draw` | Putting pictures, colors and letters on a picture |
+| `image/png` | Pictures as PNG files, which lose nothing |
+| `image/jpeg` | Photographs as JPEG files |
+| `image/gif` | Pictures and short films with up to 256 colors each, as GIF files |
+| `index/suffixarray` | Finding words in a long text that stays as it is |
+| `hash` | What all hashes have in common, so that code can take any of them |
+| `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident |
+| `syscall` | System calls, which only the library uses |
+| `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it |
+| `internal/bodies` | Where the body of an HTTP message ends, whose size is said before or comes in chunks |
+| `internal/dns` | Questions and answers of name servers |
+| `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` |
+| `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve |
+| `internal/curves`, `internal/p521` | Points of the curves P-256, P-384 and P-521, and the numbers of the last one |
+| `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows |
+| `internal/ghash` | The sum that GCM makes its tags from |
+| `internal/hpack` | How HTTP/2 writes headers |
+| `internal/h2`, `internal/h2serve` | HTTP/2: both sides without connections, and a server's connection with a task for each request |
+| `internal/patterns`, `internal/ways`, `internal/building`, `internal/matching` | Regular expressions: reading them, what they mean, the steps that search for them, and the machine that goes through the steps |
+| `internal/entities` | The names that HTML has for characters |
+| `internal/padding` | The end of a message that is hashed |
 
 `sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `Bytes`.
-
-## What comes next, in this order
-
-1. What the table names for the basic modules and `slices`.
-2. What the table names for `net`, `net/http` and `crypto/tls`.
-3. What Go does not have: windows, drawing and input.
 
 ## Where the rest of Go's library went
 

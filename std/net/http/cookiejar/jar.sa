@@ -1,3 +1,4 @@
+use std.hash.fnv
 use std.net.netip
 use std.net.url
 use std.slices
@@ -5,16 +6,22 @@ use std.strconv
 use std.strings
 use std.time
 
+const bucketCount = 1024
+
 struct Jar:
     cookies: List[Cookie]
+    shared: Suffixes
 
     impl add(mut self, u: url.Url, lines: List[Bytes], at: int):
+        proof:
+            assert self.shared == old(self).shared
         for i in range(len(lines)):
-            invariant self.cookies == added(old(self).cookies, u, lines[:i], at)
-            c = parse(lines[i], u, at)
+            invariant self.cookies == added(old(self).cookies, old(self).shared, u, lines[:i], at)
+            invariant self.shared == old(self).shared
+            c = permitted(parse(lines[i], u, at), u.host, self.shared)
             if c is Some:
                 place(mut self.cookies, c.value, at)
-            assert self.cookies == added(old(self).cookies, u, lines[:i + 1], at)
+            assert self.cookies == added(old(self).cookies, old(self).shared, u, lines[:i + 1], at)
 
     impl header(self, u: url.Url, at: int) -> Bytes:
         mut cs: List[Cookie] = []
@@ -39,8 +46,127 @@ struct Jar:
             assert out == joined(cs, i + 1)
         return out
 
+impl isRule(line: Bytes) -> bool:
+    return len(line) > 0 and not strings.hasPrefix(line, "//")
+
+impl permitted(c: Option[Cookie], host: Bytes, shared: Suffixes) -> Option[Cookie]:
+    match c:
+        case None:
+            return None
+        case Some(one):
+            if one.alone or not isShared(shared, one.domain):
+                return Some(one.clone())
+            return Some(Cookie(one.name.clone(), one.value.clone(), one.domain.clone(), one.path.clone(), true, one.secure, one.until.clone())) if one.domain == host else None
+
+impl isShared(s: Suffixes, domain: Bytes) -> bool:
+    at = strings.index(domain, ".")
+    if at is None:
+        return true
+    mut star: Bytes = "*"
+    star.append(domain[at.value:])
+    mut bang: Bytes = "!"
+    bang.append(domain)
+    return (s.contains(domain) or s.contains(star)) and not s.contains(bang)
+
 impl new() -> Jar:
-    return Jar([])
+    return Jar([], Suffixes.short())
+
+impl newWith(take shared: Suffixes) -> Jar:
+    return Jar([], shared)
+
+struct Suffixes:
+    rules: List[Bytes]
+    buckets: List[List[Bytes]]
+
+    self = Suffixes(self.rules)
+    invariant len(self.buckets) == bucketCount
+    invariant all(all(r in self.rules for r in self.buckets[k]) for k in range(bucketCount))
+    invariant all(r in self.buckets[fnv.sum32(r) % bucketCount] for r in self.rules)
+
+    impl read(file: Bytes) -> Suffixes:
+        lines = strings.split(file, '\n')
+        mut rules: List[Bytes] = []
+        for i in range(len(lines)):
+            invariant rules == [strings.toLower(trimmed(line)) for line in lines[:i] if isRule(trimmed(line))]
+            t = trimmed(lines[i])
+            if isRule(t):
+                rules.push(strings.toLower(t))
+        proof:
+            assert rules == [strings.toLower(trimmed(line)) for line in lines if isRule(trimmed(line))]
+            assert rules == [strings.toLower(trimmed(line)) for line in strings.split(file, '\n') if isRule(trimmed(line))]
+        mut buckets = emptyBuckets()
+        for i in range(len(rules)):
+            invariant len(buckets) == bucketCount
+            invariant all(all(r in rules for r in buckets[k]) for k in range(bucketCount))
+            invariant all(r in buckets[fnv.sum32(r) % bucketCount] for r in rules[:i])
+            h = fnv.sum32(rules[i]) % bucketCount
+            assert rules[i] in rules
+            proof:
+                beforeBuckets = buckets
+            buckets[h].push(rules[i].clone())
+            proof:
+                assert buckets[h][len(buckets[h]) - 1] == rules[i]
+                assert rules[i] in buckets[h]
+                assert all(all(r in rules for r in buckets[k]) for k in range(bucketCount)):
+                    assert all(r in rules for r in buckets[k]):
+                        if k == h:
+                            if r == rules[i]:
+                                pass
+                            else:
+                                assert r in beforeBuckets[k]
+                        else:
+                            pass
+                assert all(r in buckets[fnv.sum32(r) % bucketCount] for r in rules[:i + 1]):
+                    if r == rules[i]:
+                        assert fnv.sum32(r) % bucketCount == h
+                        assert r in buckets[h]
+                    else:
+                        assert r in rules[:i]
+                        assert r in beforeBuckets[fnv.sum32(r) % bucketCount]
+                        if fnv.sum32(r) % bucketCount == h:
+                            assert r in beforeBuckets[h]
+                            inAppended(beforeBuckets[h], r, rules[i])
+                            assert r in buckets[h]
+                        else:
+                            assert buckets[fnv.sum32(r) % bucketCount] == beforeBuckets[fnv.sum32(r) % bucketCount]
+        return Suffixes(rules, buckets)
+
+    impl short() -> Suffixes:
+        return Suffixes([], emptyBuckets())
+
+    impl has(self, domain: Bytes) -> bool:
+        return isShared(self, domain)
+
+    fn contains(self, x: Bytes) -> bool:
+        ensure result == (x in self.rules)
+        h = fnv.sum32(x) % bucketCount
+        b: view List[Bytes] = self.buckets[h]
+        for i in range(len(b)):
+            invariant all(b[k] != x for k in range(i))
+            if b[i] == x:
+                proof:
+                    assert x in b
+                    assert x in self.rules
+                return true
+        proof:
+            assert not (x in b)
+            if x in self.rules:
+                assert x in self.buckets[fnv.sum32(x) % bucketCount]
+                assert x in b
+        return false
+
+proof inAppended(xs: List[Bytes], x: Bytes, y: Bytes):
+    require x in xs
+    ensure x in xs + [y]
+    assert all(xs[i] == (xs + [y])[i] for i in range(len(xs)))
+
+fn emptyBuckets() -> r: List[List[Bytes]]:
+    ensure len(r) == bucketCount and all(len(r[k]) == 0 for k in range(bucketCount))
+    mut r: List[List[Bytes]] = []
+    for i in range(bucketCount):
+        invariant len(r) == i and all(len(r[k]) == 0 for k in range(i))
+        r.push([])
+    return r
 
 impl trimmed(s: Bytes) -> Bytes:
     return strings.trim(s, " \t").own()

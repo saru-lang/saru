@@ -1,10 +1,13 @@
 use std.crypto.tls
 use std.compress.gzip
+use std.encoding.base64
 use std.errors
 use std.internal.bodies
+use std.internal.h2
 use std.io
 use std.net
 use std.net.http.cookiejar
+use std.net.netip
 use std.net.textproto
 use std.net.url
 use std.strconv
@@ -437,15 +440,65 @@ fn serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
 fn listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
 
-# The same with TLS. by holds what tls.identity makes of the files with
-# the certificate and its key.
+# The same with TLS. by holds what tls.identity makes of the files with the certificate
+# and its key. A client that can talk HTTP/2 does so, unless by.protocols names
+# protocols and "h2" is not among them. Then many requests of a client go over one
+# connection at a time, each of them a task: the handler gets requestOf what came, and
+# what it answers is sent as fieldsOf and the body, which is left out for a HEAD.
 fn serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: Limits):
     require tls.isReady(by)
     ensure true
 
+# The same configuration, with the protocols that the server offers when it names none.
+fn serverConfig(by: tls.Config) -> tls.Config:
+    require tls.isReady(by)
+    ensure tls.isReady(result)
+
 fn listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Nothing, errors.Problem]:
     require tls.isReady(by)
     ensure result is Ok or errors.possible(result.why)
+
+# Requests and answers in HTTP/2, after RFC 9113.
+
+# The value of a cookie may come in parts.
+private fn cookiesIn(hs: List[textproto.Header]) -> Bytes:
+    return strings.join([h.value for h in hs if h.name == "cookie"], "; ")
+
+private fn lineOf(h: textproto.Header) -> Bytes:
+    return h.name + ": " + h.value + "\r"
+
+# The lines with the headers of a request, as Request has them.
+fn headOf(hs: List[textproto.Header]) -> Bytes:
+    require h2.isRequest(hs)
+    others = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
+    host = [lineOf(textproto.Header("host", hs[2].value))] if hs[2].value != "" and not any(h.name == "host" for h in hs[4:]) else []
+    cookies = [lineOf(textproto.Header("cookie", cookiesIn(hs[4:])))] if any(h.name == "cookie" for h in hs[4:]) else []
+    return strings.join(host + others + cookies, "\n")
+
+# The same request as one that came in lines. at is when it came.
+fn requestOf(hs: List[textproto.Header], head: Bytes, body: Bytes, at: int) -> Request:
+    require h2.isRequest(hs) and head == headOf(hs)
+    return Request(hs[0].value, hs[3].value, head, body, at)
+
+# These say something about a single connection, for which HTTP/2 has other ways.
+private fn isAboutConnection(name: Bytes) -> bool:
+    return any(strings.equalFold(name, own) for own in ["keep-alive", "proxy-connection", "upgrade", "te"])
+
+# The headers of an answer. length is that of its body, or None if nobody knows it yet.
+fn fieldsOf(r: Response, length: Option[int]) -> List[textproto.Header]:
+    kind = [textproto.Header("content-type", kindText(r.kind))] if not hasNoBody(r.status) else []
+    size = [textproto.Header("content-length", strconv.intText(length.value))] if length is Some and not hasNoBody(r.status) else []
+    return kind + size + [textproto.Header(strings.toLower(h.name), h.value) for h in r.headers if not isAboutConnection(h.name)]
+
+# The headers of a call to a server of this scheme.
+fn callFields(c: Call, scheme: Bytes) -> List[textproto.Header]:
+    first = [textproto.Header(":method", c.method), textproto.Header(":scheme", scheme), textproto.Header(":authority", c.host), textproto.Header(":path", c.target)]
+    size = [textproto.Header("content-length", strconv.intText(len(c.body)))] if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH" else []
+    return first + size + [textproto.Header(strings.toLower(h.name), h.value) for h in c.headers if not isAboutConnection(h.name)]
+
+law fieldsAreRequest(c: Call):
+    require isSound(c)
+    ensure h2.isRequest(callFields(c, "https"))
 
 # A request as it was sent, when it came, and its answer.
 type Exchange(asked: Bytes, at: int, answer: Response)
@@ -630,15 +683,82 @@ fn unpacked(r: Reply, most: int) -> Result[Reply, errors.Problem]:
         case Err(why):
             return Err(errors.TooLong if why is gzip.TooLong else errors.Garbled)
 
+# Servers that pass on what a client asks of others.
+
+# Which one a client uses.
+type Proxy = Direct  # none
+    | Environment  # the one that the variables HTTP_PROXY, HTTPS_PROXY and NO_PROXY name, also in small letters
+    | Through(to: url.Url)  # this one, whose scheme is http, https or socks5, and whose user may be "name:password", with % as in addresses
+
+# What the variables say about an address: http and https name a server each, and none
+# the hosts that are asked directly.
+fn proxyFor(http: Bytes, https: Bytes, none: Bytes, to: url.Url) -> Option[url.Url]:
+    named = https if to.scheme == "https" else http
+    ip = netip.parse(bareHost(to.host))
+    if named == "" or to.host == "localhost" or ip is Some and netip.isLoopback(ip.value):
+        return None
+    if any(isExempt(strings.toLower(strings.trim(part, " \t")), to) for part in strings.split(none, ',')):
+        return None
+    server = try url.parse(named if strings.contains(named, "://") else "http://" + named)
+    return Some(server) if server.scheme in ["http", "https", "socks5"] else None
+
+private fn bareHost(host: Bytes) -> Bytes:
+    return strings.trimSuffix(strings.trimPrefix(host, "["), "]")
+
+fn portOf(u: url.Url) -> int:
+    return u.port.value if u.port is Some else 443 if u.scheme == "https" else 1080 if u.scheme == "socks5" else 80
+
+# "*" is all hosts, "10.0.0.0/8" and "::1" are addresses, "example.com" is that host and
+# all below it, and ".example.com" only those. A port may follow.
+private fn isExempt(part: Bytes, to: url.Url) -> bool:
+    if part == "" or part == "*":
+        return part == "*"
+    host = bareHost(to.host)
+    ip = netip.parse(host)
+    slash = strings.cut(part, "/")
+    if slash is Some:
+        net = netip.parse(slash.value.before)
+        return net is Some and ip is Some and len(net.value) == len(ip.value) and strconv.isNumber(slash.value.after)
+            and strconv.number(slash.value.after) <= 8 * len(net.value) and netip.within(ip.value, net.value, strconv.number(slash.value.after))
+    if netip.parse(bareHost(part)) is Some:
+        return ip == netip.parse(bareHost(part))
+    colon = strings.lastIndex(part, ":")
+    name = part[:colon.value] if colon is Some else part
+    if colon is Some and (not strconv.isNumber(part[colon.value + 1:]) or strconv.number(part[colon.value + 1:]) != portOf(to)):
+        return false
+    if ip is Some:
+        return netip.parse(bareHost(name)) == ip
+    below = strings.trimPrefix(strings.trimPrefix(name, "*"), ".")
+    return below != "" and (strings.hasSuffix(host, "." + below) or host == below and below == name)
+
+# What shows a proxy who asks.
+private fn authority(user: Bytes) -> List[textproto.Header]:
+    return [textproto.Header("Proxy-Authorization", "Basic " + base64.encode(url.decode(user, false), base64.Standard, true))] if user != "" else []
+
+# The call as a proxy takes it that sees what is asked, which is one for http.
+fn callThrough(c: Call, proxy: url.Url) -> Call:
+    return c.with(target = "http://" + c.host + c.target, headers = c.headers + authority(proxy.user))
+
+law throughIsSound(c: Call, proxy: url.Url):
+    require isSound(c) and all(0 <= b < 256 for b in proxy.user)
+    ensure isSound(callThrough(c, proxy))
+
+# What asks a proxy for a connection to a host, over which TLS goes then.
+fn tunnelTo(host: Bytes, port: int, proxy: url.Url) -> Bytes:
+    require 0 <= port < 65536
+    place = host + ":" + strconv.intText(port)
+    return "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(authority(proxy.user), len(authority(proxy.user))) + "\r\n"
+
 # Asks servers. It keeps their cookies, and keeps connections open, so that the
-# next GET to the same host takes less time. It goes where next says, up to hops
+# next errand to the same host takes less time. It goes where next says, up to hops
 # times. No part of a call may take longer than so many milliseconds, and no body
 # may have more than most bytes.
 #
 # What it sends for an errand is writeCall(callFor(e, …), …), and what comes is
-# read as readStart and bodies say.
-type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int) implements io.Reader:
-    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000
+# read as readStart and bodies say. Over TLS it offers HTTP/2, in which it sends
+# callFields(callFor(e, …), "https") and the body.
+type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, terms: net.Terms) implements io.Reader:
+    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
 
     # The answer to an errand with its whole body, which may come compressed on the
     # way.
@@ -657,15 +777,23 @@ type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int) implements io.Rea
 
     # Forgets the cookies, so that the next errand can be somebody else's.
     fn forget(mut self):
-        ensure self == old(self).with(jar = cookiejar.new())
+        ensure self == old(self).with(jar = cookiejar.Jar([], old(self).jar.shared))
 
-# With 10 hops, 30 seconds and 64 MiB.
+    # Connects with TLS on these terms from now on, for servers whose certificates come from
+    # an authority of your own, or that ask who the client is. Without "h2" among the
+    # protocols there is no HTTP/2.
+    fn secureBy(mut self, terms: net.Terms):
+        require net.areFit(terms)
+        ensure self == old(self).with(terms = terms)
+
+# With 10 hops, 30 seconds, 64 MiB and the proxy of the environment.
 fn client() -> Client:
-    return Client(cookiejar.new(), 10, 30000, 67108864)
+    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30000, 67108864, Environment, net.terms(["h2", "http/1.1"]))
 
-fn clientWith(hops: int, ms: int, most: int) -> Client:
+fn clientWith(hops: int, ms: int, most: int, proxy: Proxy, jar: cookiejar.Jar) -> Client:
     require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
-    return Client(cookiejar.new(), hops, ms, most)
+    require not proxy is Through or url.isSound(proxy.to) and proxy.to.scheme in ["http", "https", "socks5"]
+    ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]))
 
 # What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: Bytes) -> Result[Reply, errors.Problem]:

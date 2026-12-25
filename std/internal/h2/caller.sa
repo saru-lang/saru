@@ -1,0 +1,889 @@
+use std.internal.hpack
+use std.net.textproto
+
+const cancelled = 8
+
+# A stream that this side has called and whose answer is not wholly over.
+# data from off on is the part of the call that still waits for room, requestOpen
+# says that the end of the call has not been sent yet, and sendEnds that it is to be
+# sent with the last of data. gotHeaders says that a final answer has come, gotEnd
+# that its body is whole, and held how many bytes of that body wait for release.
+type Open(
+    id: int,
+    delta: int,
+    data: Bytes,
+    off: int,
+    requestOpen: bool,
+    sendEnds: bool,
+    gotHeaders: bool,
+    gotEnd: bool,
+    held: int
+)
+
+struct Caller:
+    limits: Limits
+    proof sent: Bytes
+    room: int
+    largest: int
+    called: int
+    peer: int
+    peerStreams: int
+    open: List[Open]
+    turn: int
+    buf: Bytes
+    used: int
+    reader: hpack.Reader
+    writer: hpack.Writer
+    block: Bytes
+    blockStream: int
+    blockEnds: bool
+    blockParts: int
+    settled: bool
+    dead: bool
+    goneAway: bool
+    goLast: int
+
+    self = Caller(self.limits, self.sent, self.room, self.largest, self.called)
+    invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+    invariant 0 <= self.called < 0x80000000
+    invariant 0 <= self.peer < 0x80000000 and 0 <= self.peerStreams < 0x80000000
+    invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+    invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
+    invariant all(
+        0 < o.id <= self.called and -0x80000000 <= o.delta <= 0x80000000
+        and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+        for o in self.open
+    )
+
+    impl new(limits: Limits, mut out: Bytes) -> Caller:
+        start = len(out)
+        mut settings: Bytes = ""
+        settings.push(0)
+        settings.push(3)
+        put4(mut settings, limits.streams)
+        settings.push(0)
+        settings.push(2)
+        put4(mut settings, 0)
+        settings.push(0)
+        settings.push(4)
+        put4(mut settings, limits.body)
+        settings.push(0)
+        settings.push(6)
+        put4(mut settings, limits.head)
+        mut w: Bytes = greeting
+        put(mut w, settingsKind, 0, 0, settings)
+        out.append(w)
+        proof:
+            assert out[start:] == w
+            assert out == old(out) + w
+            assert w[:len(greeting)] == greeting
+        return Caller(
+            limits,
+            w,
+            65535,
+            16384,
+            0,
+            65535,
+            0x7fffffff,
+            [],
+            0,
+            "",
+            0,
+            hpack.Reader.new(4096),
+            hpack.Writer.new(4096),
+            "",
+            0,
+            false,
+            0,
+            false,
+            false,
+            false,
+            0
+        )
+
+    impl receive(mut self, s: Bytes, mut events: List[Event], mut out: Bytes):
+        start = len(out)
+        mut w: Bytes = ""
+        if not self.dead:
+            self.buf.append(s)
+            data = self.buf.replace("")
+            mut at = self.used if self.used <= len(data) else len(data)
+            while not self.dead
+                    and at <= len(data) - 9
+                    and data[at] * 65536 + data[at + 1] * 256 + data[at + 2] <= len(data) - at - 9:
+                invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+                invariant 0 <= self.called < 0x80000000
+                invariant 0 <= self.peer < 0x80000000 and 0 <= self.peerStreams < 0x80000000
+                invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+                invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
+                invariant all(
+                    0 < o.id <= self.called
+                    and -0x80000000 <= o.delta <= 0x80000000
+                    and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                    for o in self.open
+                )
+                invariant 0 <= at <= len(data)
+                invariant self.limits == old(self).limits and self.called == old(self).called
+                invariant len(events) >= len(old(events))
+                    and events[:len(old(events))] == old(events)
+                invariant all(
+                    isTold(events[k], self.called, self.limits.body)
+                    for k in range(len(old(events)), len(events))
+                )
+                decreases len(data) - at
+                size = data[at] * 65536 + data[at + 1] * 256 + data[at + 2]
+                if size > chunk:
+                    self.fail(sizeError, mut w)
+                else:
+                    kind = data[at + 3]
+                    flags = data[at + 4]
+                    stream = number4(data, at + 5) % 0x80000000
+                    proof:
+                        before = events
+                    self.takeFrame(
+                        kind, flags, stream, data[at + 9:at + 9 + size], mut events, mut w
+                    )
+                    proof:
+                        assert all(
+                            isTold(events[k], self.called, self.limits.body)
+                            for k in range(len(old(events)), len(events))
+                        ):
+                            if k < len(before):
+                                assert isTold(before[k], self.called, self.limits.body)
+                            else:
+                                assert isTold(events[k], self.called, self.limits.body)
+                at = at + 9 + size
+            if not self.dead and at <= len(data) - 3:
+                if data[at] * 65536 + data[at + 1] * 256 + data[at + 2] > chunk:
+                    self.fail(sizeError, mut w)
+            if self.dead or at >= len(data):
+                self.used = 0
+            elif at > len(data) // 2:
+                self.buf = data[at:].own()
+                self.used = 0
+            else:
+                self.buf = data
+                self.used = at
+        out.append(w)
+        proof:
+            mid = out
+            assert mid[:start] == old(out)
+        self.pump(mut out)
+        proof:
+            assert out[:len(mid)] == mid
+            assert out[:start] == mid[:start]
+            self.sent = old(self).sent + out[start:]
+            assert all(
+                isTold(e, self.called, self.limits.body)
+                for e in events[len(old(events)):]
+            )
+
+    impl isOver(self) -> bool:
+        return self.dead or self.goneAway or self.called > 0x7ffffffd
+
+    impl call(
+        mut self,
+        headers: List[textproto.Header],
+        body: Bytes,
+        ends: bool,
+        mut out: Bytes
+    ) -> Option[int]:
+        start = len(out)
+        proof:
+            fitsNone(self.largest, self.room)
+            assert out[start:] == ""
+        mut busy = 0
+        for i in range(len(self.open)):
+            invariant 0 <= busy <= i
+            if not self.open[i].gotEnd:
+                busy += 1
+        if self.dead or self.goneAway or self.called > 0x7ffffffd or busy >= self.peerStreams:
+            return None
+        mut id = 1
+        if self.called != 0:
+            id = self.called + 2
+        proof:
+            assert 0 < id < 0x80000000 and self.called < id
+        mut block: Bytes = ""
+        self.writer.write(headers, mut block)
+        over = ends and len(body) == 0
+        headerFrames(mut out, id, over, block, start, self.largest, self.room)
+        self.called = id
+        mut saved: Bytes = ""
+        if len(body) > 0:
+            saved = body.own()
+        self.open.push(Open(id, 0, saved, 0, not over, ends, false, false, 0))
+        proof:
+            assert self.called == id
+            mid = out
+            room = self.room
+        self.pump(mut out)
+        proof:
+            assert out[start:] == mid[start:] + out[len(mid):]
+            assert out[:start] == mid[:start]
+            fitsJoin(mid[start:], out[len(mid):], self.largest, old(self).room, room, self.room)
+            assert out[:start] == old(out)
+            self.sent = old(self).sent + out[start:]
+        return Some(id)
+
+    impl add(mut self, stream: int, body: Bytes, ends: bool, mut out: Bytes):
+        start = len(out)
+        proof:
+            fitsNone(self.largest, self.room)
+            assert out[start:] == ""
+        found = self.openAt(stream)
+        if found is Some:
+            i = found.value
+            if self.open[i].requestOpen and not self.open[i].gotEnd:
+                if len(body) > 0:
+                    off = self.open[i].off
+                    if off > len(self.open[i].data) // 2:
+                        rest = self.open[i].data[off:].own()
+                        self.open[i].off = 0
+                        self.open[i].data = rest.clone()
+                    self.open[i].data.append(body)
+                if ends:
+                    self.open[i].sendEnds = true
+                if len(self.open[i].data) == self.open[i].off and self.open[i].sendEnds:
+                    framed(
+                        mut out,
+                        dataKind,
+                        1,
+                        stream,
+                        "",
+                        start,
+                        self.largest,
+                        old(self).room,
+                        self.room
+                    )
+                    self.open[i].requestOpen = false
+        proof:
+            assert out[:start] == old(out)
+            mid = out
+            room = self.room
+        self.pump(mut out)
+        proof:
+            assert out[start:] == mid[start:] + out[len(mid):]
+            assert out[:start] == mid[:start]
+            fitsJoin(mid[start:], out[len(mid):], self.largest, old(self).room, room, self.room)
+            assert out[:start] == old(out)
+            self.sent = old(self).sent + out[start:]
+
+    impl waiting(self, stream: int) -> int:
+        for i in range(len(self.open)):
+            if self.open[i].id == stream:
+                return len(self.open[i].data) - self.open[i].off
+        return 0
+
+    impl release(mut self, stream: int, n: int, mut out: Bytes):
+        start = len(out)
+        found = self.openAt(stream)
+        if found is Some and n > 0:
+            i = found.value
+            mut give = n
+            if give > self.open[i].held:
+                give = self.open[i].held
+            if give > 0:
+                self.open[i].held -= give
+                if not self.open[i].gotEnd:
+                    putNumber4(mut out, windowKind, stream, give)
+                putNumber4(mut out, windowKind, 0, give)
+                if self.open[i].gotEnd and self.open[i].held == 0:
+                    self.dropOpen(i)
+        proof:
+            assert out[:start] == old(out)
+            self.sent = old(self).sent + out[start:]
+
+    impl giveUp(mut self, stream: int, mut out: Bytes):
+        start = len(out)
+        found = self.openAt(stream)
+        if found is Some:
+            i = found.value
+            putNumber4(mut out, resetKind, stream, cancelled)
+            if self.open[i].held > 0:
+                putNumber4(mut out, windowKind, 0, self.open[i].held)
+            self.dropOpen(i)
+        proof:
+            assert out[:start] == old(out)
+            self.sent = old(self).sent + out[start:]
+
+    impl permits(self, stream: int, n: int) -> bool:
+        return 0 < stream and stream <= self.called and 0 <= n and n <= self.limits.body
+
+    # Ends the connection.
+    fn fail(mut self, code: int, mut w: Bytes):
+        require 0 <= code < 256
+        ensure self.limits == old(self).limits and self.called == old(self).called and self.dead
+        goaway(mut w, 0, code)
+        self.dead = true
+        self.blockStream = 0
+        self.open.clear()
+
+    fn openAt(self, stream: int) -> found: Option[int]:
+        ensure found is None
+            or 0 <= found.value < len(self.open) and self.open[found.value].id == stream
+        for i in range(len(self.open)):
+            if self.open[i].id == stream:
+                return Some(i)
+        return None
+
+    fn dropOpen(mut self, i: int):
+        require 0 <= i < len(self.open)
+        ensure len(self.open) == len(old(self).open) - 1
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure self.largest == old(self).largest and self.room == old(self).room
+        self.open.swap(i, len(self.open) - 1)
+        gone = self.open.pop()
+
+    fn takeFrame(
+        mut self,
+        kind: int,
+        flags: int,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= kind < 256 and 0 <= flags < 256 and 0 <= stream < 0x80000000
+        require len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if not self.settled:
+            if kind != settingsKind or flags % 2 == 1:
+                self.fail(protocolError, mut w)
+                return
+            self.settled = true
+        if self.blockStream != 0 and (kind != continuationKind or stream != self.blockStream):
+            self.fail(protocolError, mut w)
+            return
+        if kind == dataKind:
+            self.takeData(flags, stream, body, mut events, mut w)
+        elif kind == headersKind:
+            self.takeHeaders(flags, stream, body, mut events, mut w)
+        elif kind == continuationKind:
+            self.takeContinuation(flags, stream, body, mut events, mut w)
+        elif kind == resetKind:
+            self.takeReset(stream, body, mut events, mut w)
+        elif kind == windowKind:
+            self.takeWindow(stream, body, mut events, mut w)
+        elif kind == settingsKind:
+            self.takeSettings(flags, stream, body, mut w)
+        elif kind == pingKind:
+            if stream != 0:
+                self.fail(protocolError, mut w)
+            elif len(body) != 8:
+                self.fail(sizeError, mut w)
+            elif flags % 2 == 0:
+                put(mut w, pingKind, 1, 0, body)
+        elif kind == goawayKind:
+            self.takeGoaway(stream, body, mut events, mut w)
+        elif kind == priorityKind:
+            if stream == 0:
+                self.fail(protocolError, mut w)
+            elif len(body) != 5:
+                self.fail(sizeError, mut w)
+        elif kind == promiseKind:
+            self.fail(protocolError, mut w)
+
+    fn isIdle(self, stream: int) -> bool:
+        require 0 <= stream
+        return stream == 0 or stream % 2 == 0 or stream > self.called
+
+    fn takeData(
+        mut self,
+        flags: int,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if self.isIdle(stream):
+            self.fail(protocolError, mut w)
+            return
+        mut from = 0
+        mut to = len(body)
+        if flags // 8 % 2 == 1:
+            if len(body) == 0 or body[0] >= len(body):
+                self.fail(protocolError, mut w)
+                return
+            from = 1
+            to = len(body) - body[0]
+        found = self.openAt(stream)
+        if found is None:
+            return
+        i = found.value
+        if self.open[i].gotEnd:
+            putNumber4(mut w, resetKind, stream, streamClosed)
+            return
+        pad = len(body) - (to - from)
+        if pad > 0:
+            putNumber4(mut w, windowKind, stream, pad)
+            putNumber4(mut w, windowKind, 0, pad)
+        if to - from > self.limits.body - self.open[i].held:
+            putNumber4(mut w, resetKind, stream, flowError)
+            self.dropOpen(i)
+            return
+        self.open[i].held += to - from
+        data = body[from:to].own()
+        if len(data) > 0:
+            events.push(Piece(stream, data))
+        if flags % 2 == 1:
+            self.open[i].gotEnd = true
+            events.push(Ended(stream))
+            if self.open[i].held == 0:
+                self.dropOpen(i)
+        proof:
+            assert all(
+                isTold(events[k], self.called, self.limits.body)
+                for k in range(len(old(events)), len(events))
+            )
+
+    fn takeHeaders(
+        mut self,
+        flags: int,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if stream == 0 or stream % 2 == 0:
+            self.fail(protocolError, mut w)
+            return
+        mut from = 0
+        mut to = len(body)
+        if flags // 8 % 2 == 1:
+            if len(body) == 0:
+                self.fail(protocolError, mut w)
+                return
+            from = 1
+            to = len(body) - body[0]
+        if flags // 32 % 2 == 1:
+            from += 5
+        if from > to:
+            self.fail(protocolError, mut w)
+            return
+        self.block.clear()
+        self.block.append(body[from:to])
+        self.blockStream = stream
+        self.blockEnds = flags % 2 == 1
+        self.blockParts = 0
+        if flags // 4 % 2 == 1:
+            self.takeBlock(mut events, mut w)
+
+    fn takeContinuation(
+        mut self,
+        flags: int,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if self.blockStream == 0 or stream != self.blockStream:
+            self.fail(protocolError, mut w)
+            return
+        if self.blockParts >= 2048 or len(self.block) > 2 * self.limits.head + 16384:
+            self.fail(tooCalm, mut w)
+            return
+        self.blockParts += 1
+        self.block.append(body)
+        if flags // 4 % 2 == 1:
+            self.takeBlock(mut events, mut w)
+
+    fn takeBlock(mut self, mut events: List[Event], mut w: Bytes):
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        stream = self.blockStream
+        if stream == 0:
+            return
+        self.blockStream = 0
+        mut most = self.limits.head + 0x40000
+        if most >= hpack.largest:
+            most = hpack.largest - 1
+        block = self.block.replace("")
+        got = self.reader.read(block, most)
+        if got is None:
+            self.fail(compressionError, mut w)
+            return
+        found = self.openAt(stream)
+        if found is None:
+            putNumber4(mut w, resetKind, stream, streamClosed)
+            return
+        i = found.value
+        if self.open[i].gotHeaders:
+            # Trailers, which must end the body and are dropped.
+            if not self.blockEnds:
+                putNumber4(mut w, resetKind, stream, protocolError)
+                return
+            self.open[i].gotEnd = true
+            events.push(Ended(stream))
+            if self.open[i].held == 0:
+                self.dropOpen(i)
+            return
+        parsed = responseOf(got.value)
+        if parsed is None:
+            self.fail(protocolError, mut w)
+            return
+        status = parsed.value.status
+        if status < 200:
+            if self.blockEnds:
+                self.fail(protocolError, mut w)
+            return
+        if status >= 600:
+            self.fail(protocolError, mut w)
+            return
+        self.open[i].gotHeaders = true
+        events.push(Replied(stream, status, parsed.value.headers.clone()))
+        if self.blockEnds:
+            self.open[i].gotEnd = true
+            events.push(Ended(stream))
+            if self.open[i].held == 0:
+                self.dropOpen(i)
+        proof:
+            assert 0 < stream <= self.called
+            assert 200 <= status < 600
+            assert streamOf(Replied(stream, status, parsed.value.headers)) == stream
+            assert isTold(Replied(stream, status, parsed.value.headers), self.called, self.limits.body)
+            assert streamOf(Ended(stream)) == stream
+            assert isTold(Ended(stream), self.called, self.limits.body)
+            assert all(
+                isTold(events[k], self.called, self.limits.body)
+                for k in range(len(old(events)), len(events))
+            )
+
+    fn takeReset(
+        mut self,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if len(body) != 4:
+            self.fail(sizeError, mut w)
+            return
+        if self.isIdle(stream):
+            self.fail(protocolError, mut w)
+            return
+        found = self.openAt(stream)
+        if found is Some:
+            i = found.value
+            id = self.open[i].id
+            if self.open[i].held > 0:
+                putNumber4(mut w, windowKind, 0, self.open[i].held)
+            code = number4(body, 0)
+            self.dropOpen(i)
+            if code == refused:
+                events.push(Untouched(id))
+            else:
+                events.push(GivenUp(id))
+        proof:
+            assert all(
+                isTold(events[k], self.called, self.limits.body)
+                for k in range(len(old(events)), len(events))
+            )
+
+    fn takeWindow(
+        mut self,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if len(body) != 4:
+            self.fail(sizeError, mut w)
+            return
+        more = number4(body, 0) % 0x80000000
+        if stream == 0:
+            if more == 0:
+                self.fail(protocolError, mut w)
+            elif more > 0x7fffffff - self.room:
+                self.fail(flowError, mut w)
+            else:
+                self.room += more
+            return
+        if self.isIdle(stream):
+            self.fail(protocolError, mut w)
+            return
+        found = self.openAt(stream)
+        if found is Some:
+            i = found.value
+            id = self.open[i].id
+            if more == 0:
+                putNumber4(mut w, resetKind, stream, protocolError)
+                if self.open[i].held > 0:
+                    putNumber4(mut w, windowKind, 0, self.open[i].held)
+                self.dropOpen(i)
+                events.push(GivenUp(id))
+            elif more > 0x7fffffff - self.peer - self.open[i].delta:
+                putNumber4(mut w, resetKind, stream, flowError)
+                if self.open[i].held > 0:
+                    putNumber4(mut w, windowKind, 0, self.open[i].held)
+                self.dropOpen(i)
+                events.push(GivenUp(id))
+            else:
+                self.open[i].delta += more
+        proof:
+            assert all(
+                isTold(events[k], self.called, self.limits.body)
+                for k in range(len(old(events)), len(events))
+            )
+
+    fn takeSettings(mut self, flags: int, stream: int, body: Bytes, mut w: Bytes):
+        require 0 <= flags < 256 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        if stream != 0:
+            self.fail(protocolError, mut w)
+            return
+        if flags % 2 == 1:
+            if len(body) != 0:
+                self.fail(sizeError, mut w)
+            return
+        if len(body) % 6 != 0:
+            self.fail(sizeError, mut w)
+            return
+        mut at = 0
+        while at <= len(body) - 6:
+            invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+            invariant 0 <= self.called < 0x80000000
+            invariant 0 <= self.peer < 0x80000000 and 0 <= self.peerStreams < 0x80000000
+            invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+            invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
+            invariant all(
+                0 < o.id <= self.called
+                and -0x80000000 <= o.delta <= 0x80000000
+                and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                for o in self.open
+            )
+            invariant 0 <= at <= len(body)
+            invariant self.limits == old(self).limits and self.called == old(self).called
+            decreases len(body) - at
+            name = body[at] * 256 + body[at + 1]
+            value = number4(body, at + 2)
+            at += 6
+            if name == 1:
+                self.writer.resize(value if value < hpack.largest else hpack.largest - 1)
+            elif name == 2:
+                self.fail(protocolError, mut w)
+                return
+            elif name == 3:
+                self.peerStreams = value if value < 0x80000000 else 0x7fffffff
+            elif name == 4:
+                if value > 0x7fffffff:
+                    self.fail(flowError, mut w)
+                    return
+                self.peer = value
+            elif name == 5:
+                if value < 16384 or value >= 0x1000000:
+                    self.fail(protocolError, mut w)
+                    return
+                self.largest = value
+        if self.overflows():
+            self.fail(flowError, mut w)
+            return
+        put(mut w, settingsKind, 1, 0, "")
+
+    fn overflows(self) -> bool:
+        for i in range(len(self.open)):
+            if self.open[i].delta > 0x7fffffff - self.peer:
+                return true
+        return false
+
+    fn takeGoaway(
+        mut self,
+        stream: int,
+        body: Bytes,
+        mut events: List[Event],
+        mut w: Bytes
+    ):
+        require 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.limits == old(self).limits and self.called == old(self).called
+        ensure events[:len(old(events))] == old(events)
+        ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+        if stream != 0:
+            self.fail(protocolError, mut w)
+            return
+        if len(body) < 8:
+            self.fail(sizeError, mut w)
+            return
+        last = number4(body, 0) % 0x80000000
+        self.goneAway = true
+        self.goLast = last
+        mut i = 0
+        while i < len(self.open):
+            invariant 0 <= i <= len(self.open)
+            invariant self.limits == old(self).limits and self.called == old(self).called
+            invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+            invariant 0 <= self.peer < 0x80000000 and 0 <= self.peerStreams < 0x80000000
+            invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+            invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
+            invariant all(
+                0 < o.id <= self.called
+                and -0x80000000 <= o.delta <= 0x80000000
+                and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                for o in self.open
+            )
+            invariant events[:len(old(events))] == old(events)
+            invariant all(
+                isTold(e, self.called, self.limits.body)
+                for e in events[len(old(events)):]
+            )
+            decreases len(self.open) - i
+            if self.open[i].id > last:
+                id = self.open[i].id
+                if self.open[i].held > 0:
+                    putNumber4(mut w, windowKind, 0, self.open[i].held)
+                proof:
+                    beforePush = events
+                events.push(Untouched(id))
+                proof:
+                    assert streamOf(Untouched(id)) == id
+                    assert isTold(Untouched(id), self.called, self.limits.body)
+                    assert all(
+                        isTold(events[k], self.called, self.limits.body)
+                        for k in range(len(old(events)), len(events))
+                    ):
+                        if k < len(beforePush):
+                            assert events[k] == beforePush[k]
+                        else:
+                            assert events[k] == Untouched(id)
+                self.dropOpen(i)
+            else:
+                i += 1
+
+    # Sends what waits, as far as there is room, one frame of each stream in turn.
+    fn pump(mut self, mut out: Bytes):
+        ensure self.limits == old(self).limits
+        ensure self.called == old(self).called and self.largest == old(self).largest
+        ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
+        ensure fits(out[len(old(out)):], self.largest, old(self).room, self.room)
+        start = len(out)
+        proof:
+            fitsNone(self.largest, self.room)
+            assert out[start:] == ""
+        mut idle = 0
+        while idle < len(self.open) and idle >= 0:
+            invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
+            invariant 0 <= self.called < 0x80000000
+            invariant 0 <= self.peer < 0x80000000 and 0 <= self.peerStreams < 0x80000000
+            invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
+            invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
+            invariant all(
+                0 < o.id <= self.called
+                and -0x80000000 <= o.delta <= 0x80000000
+                and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                for o in self.open
+            )
+            invariant self.limits == old(self).limits and self.called == old(self).called
+            invariant self.largest == old(self).largest and 0 <= idle <= len(self.open)
+            invariant len(out) >= start and out[:start] == old(out)
+            invariant fits(out[start:], self.largest, old(self).room, self.room)
+            decreases self.room + len(self.open), len(self.open) - idle
+            if self.turn >= len(self.open):
+                self.turn = 0
+            i = self.turn
+            proof:
+                before = out
+            if not self.open[i].requestOpen or self.open[i].gotEnd:
+                idle += 1
+                self.turn = i + 1
+            else:
+                id = self.open[i].id
+                off = self.open[i].off
+                left = len(self.open[i].data) - off
+                mut n = left
+                if n > chunk:
+                    n = chunk
+                if n > self.peer + self.open[i].delta:
+                    n = self.peer + self.open[i].delta
+                if n > self.room:
+                    n = self.room
+                if n > 0:
+                    over = self.open[i].sendEnds and n == left
+                    framed(
+                        mut out,
+                        dataKind,
+                        1 if over else 0,
+                        id,
+                        self.open[i].data[off:off + n],
+                        start,
+                        self.largest,
+                        old(self).room,
+                        self.room
+                    )
+                    self.room -= n
+                    idle = 0
+                    self.open[i].off = off + n
+                    self.open[i].delta -= n
+                    if over:
+                        self.open[i].requestOpen = false
+                    self.turn = i + 1
+                else:
+                    idle += 1
+                    self.turn = i + 1
+            proof:
+                assert out[:start] == before[:start]
+
+type ReplyHead(status: int, headers: List[textproto.Header])
+
+# The status and headers of an answer, if they are sound.
+fn responseOf(hs: List[textproto.Header]) -> r: Option[ReplyHead]:
+    ensure r is None or 100 <= r.value.status < 1000
+        and all(textproto.isName(h.name) and textproto.isText(h.value) for h in r.value.headers)
+    mut status = -1
+    mut regular = false
+    mut rest: List[textproto.Header] = []
+    for i in range(len(hs)):
+        invariant all(textproto.isName(h.name) and textproto.isText(h.value) for h in rest)
+        invariant status == -1 or 100 <= status < 1000
+        if not textproto.isText(hs[i].value):
+            return None
+        if len(hs[i].name) > 0 and hs[i].name[0] == ':':
+            if regular:
+                return None
+            if hs[i].name == ":status" and status < 0:
+                status = statusOf(hs[i].value)
+                if status < 0:
+                    return None
+            else:
+                return None
+        else:
+            regular = true
+            if not textproto.isName(hs[i].name) or not isLower(hs[i].name):
+                return None
+            rest.push(hs[i].clone())
+    if status < 0:
+        return None
+    proof:
+        assert 100 <= status < 1000
+        assert all(textproto.isName(h.name) and textproto.isText(h.value) for h in rest)
+    return Some(ReplyHead(status, rest))
+
+# The status that 3 digits make, or -1.
+fn statusOf(s: Bytes) -> n: int:
+    ensure n == -1 or 100 <= n < 1000
+    if len(s) != 3:
+        return -1
+    if s[0] < '1' or s[0] > '5' or s[1] < '0' or s[1] > '9' or s[2] < '0' or s[2] > '9':
+        return -1
+    return (s[0] - '0') * 100 + (s[1] - '0') * 10 + (s[2] - '0')

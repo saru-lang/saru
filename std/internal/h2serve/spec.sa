@@ -1,0 +1,53 @@
+# The server's side of HTTP/2 connections, for std.net.http and std.net.http.stream. One
+# task owns a connection: it alone writes, and has the h2.Machine. Another task reads what
+# comes and passes it on, and each request has a task of its own, which talks to the owner
+# through a Line.
+
+use std.errors
+use std.internal.h2
+use std.net
+use std.net.textproto
+
+# Answers requests. It starts a task for each and returns at once, because the
+# connection waits for it.
+interface Answerer:
+    # body is empty if bodies come in pieces.
+    fn begin(self, headers: List[textproto.Header], body: Bytes, line: Line):
+        require h2.isRequest(headers)
+
+# One request, for the task that answers it. When the client has given it up or the
+# connection is gone, the methods fail with Closed, also those that wait at that moment.
+type Line(stream: int):
+    # Adds what comes next of the body, at most so many bytes, and gives how many. 0 is the
+    # end. The client may send as much again.
+    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+        ensure self == old(self)
+
+    # Sends the headers and the body, or the first piece of it. If that is not the end, it
+    # returns when the client has taken the piece.
+    fn answer(self, status: int, headers: List[textproto.Header], body: Bytes, ends: bool) -> Result[Nothing, errors.Problem]:
+        require 100 <= status < 1000 and h2.areSendable(headers)
+        ensure result is Ok or errors.possible(result.why)
+
+    # Sends another piece in the same way.
+    fn add(self, piece: Bytes, ends: bool) -> Result[Nothing, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+
+    # Ends an answer that cannot be finished. The other requests of the connection go on.
+    fn giveUp(self):
+        ensure true
+
+    # The same request for another task.
+    fn share(self) -> Line:
+        ensure true
+
+# Answers what comes until the connection is over: because the client has ended it, or has
+# broken the rules, or has sent nothing for idle milliseconds while no request was open. What
+# is sent may take write milliseconds. whole is as in h2.Machine.
+fn run[A: Answerer](conn: net.SecureConn, whole: bool, limits: h2.Limits, idle: int, write: int, a: A):
+    require 0 < idle and 0 < write
+    ensure true

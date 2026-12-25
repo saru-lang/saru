@@ -2,6 +2,8 @@ use std.crypto.tls
 use std.encoding.hex
 use std.errors
 use std.internal.bodies
+use std.internal.h2
+use std.internal.h2serve
 use std.net
 use std.net.http
 use std.syscall
@@ -9,10 +11,13 @@ use std.syscall
 const large = 65536  # how much is read from a connection at once
 const skipped = 262144  # how much of a body that nobody has read is thrown away
 
+# Where a Talk's bytes come from: an HTTP/1 connection, or an HTTP/2 request.
+type Origin = Wire(conn: net.Stream) | Remote(line: h2serve.Line)
+
 # input holds what came from the connection, and used is how much of it was taken.
 # chunks, keep, bare and waits are about the request at hand.
 struct Talk:
-    conn: net.Stream
+    origin: Option[Origin]
     input: Bytes
     used: int
     body: bodies.Body
@@ -28,50 +33,195 @@ struct Talk:
     invariant 0 <= self.used <= len(self.input)
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
-        return self.pull(mut into, most)
-
-    impl answer(mut self, r: http.Response) -> Result[Nothing, errors.Problem]:
-        self.state = Answered
-        # A client that was not told to go on may send its body or not.
-        if self.waits:
-            self.keep = false
-        self.conn.setTimeout(self.limits.write)
-        return self.conn.write(http.write(r, self.keep, self.bare))
-
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                return Err(errors.Closed)
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        mut l = line
+                        got = l.read(mut into, most)
+                        self.origin = Some(Remote(l))
+                        return got
+                    case Wire(conn):
+                        mut c = conn
+                        proof:
+                            assert 0 < most
+                        got = self.pullOn(mut c, mut into, most)
+                        self.origin = Some(Wire(c))
+                        return got
+    impl answer(mut self, take r: http.Response) -> Result[Nothing, errors.Problem]:
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                self.state = Answered
+                return Err(errors.Closed)
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        mut l = line
+                        got = self.answerH2(mut l, r)
+                        self.origin = Some(Remote(l))
+                        return got
+                    case Wire(conn):
+                        self.state = Answered
+                        if self.waits:
+                            self.keep = false
+                        mut c = conn
+                        c.setTimeout(self.limits.write)
+                        got = c.write(http.write(r, self.keep, self.bare))
+                        self.origin = Some(Wire(c))
+                        return got
     impl begin(mut self, r: http.Response) -> Result[Nothing, errors.Problem]:
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                self.state = Answering
+                return Err(errors.Closed)
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        mut l = line
+                        got = self.beginH2(mut l, r)
+                        self.origin = Some(Remote(l))
+                        return got
+                    case Wire(conn):
+                        self.state = Answering
+                        mut c = conn
+                        # A handler that answers with success before it has read is going to read, as
+                        # one that answers while the body comes. So the client is told to go on.
+                        if self.waits and r.status < 300:
+                            self.waits = false
+                            c.setTimeout(self.limits.write)
+                            sent = c.write(http.goOn)
+                            match sent:
+                                case Err(why):
+                                    self.origin = Some(Wire(c))
+                                    return Err(why)
+                                case Ok:
+                                    pass
+                        if self.waits or not self.chunks:
+                            self.keep = false
+                        if http.hasNoBody(r.status):
+                            self.bare = true
+                        c.setTimeout(self.limits.write)
+                        got = c.write(http.writeStart(r, self.keep, self.chunks))
+                        self.origin = Some(Wire(c))
+                        return got
+    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                return Err(errors.Closed)
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        mut l = line
+                        got = self.writeH2(mut l, data)
+                        self.origin = Some(Remote(l))
+                        return got
+                    case Wire(conn):
+                        mut c = conn
+                        mut got: Result[Nothing, errors.Problem] = Ok
+                        if not self.state is Answering:
+                            got = Err(errors.Invalid)
+                        elif self.bare or len(data) == 0:
+                            got = Ok
+                        else:
+                            c.setTimeout(self.limits.write)
+                            if not self.chunks:
+                                got = c.write(data)
+                            else:
+                                self.frame.clear()
+                                appendHex(mut self.frame, len(data))
+                                self.frame.append("\r\n")
+                                self.frame.append(data)
+                                self.frame.append("\r\n")
+                                got = c.write(self.frame)
+                        self.origin = Some(Wire(c))
+                        return got
+    fn answerH2(mut self, mut l: h2serve.Line, take r: http.Response) -> Result[Nothing, errors.Problem]:
+        require http.isSafe(r)
+        ensure self.state is Answered and (result is Ok or errors.possible(result.why))
+        self.state = Answered
+        proof:
+            assert 100 <= r.status and r.status < 1000
+        bareNow = self.bare or http.hasNoBody(r.status)
+        hs = http.fieldsOf(r, Some(len(r.body)))
+        match take r:
+            case http.Response(status, kind, headers, body):
+                mut outBody = body
+                if bareNow:
+                    outBody = []
+                if h2.areSendable(hs):
+                    return l.answer(status, hs, outBody, true)
+                proof:
+                    assert h2.areSendable([])
+                return l.answer(500, [], [], true)
+
+    fn beginH2(mut self, mut l: h2serve.Line, r: http.Response) -> Result[Nothing, errors.Problem]:
+        require http.isSafe(r)
+        ensure self.state is Answering and (result is Ok or errors.possible(result.why))
         self.state = Answering
-        # A handler that answers with success before it has read is going to read, as
-        # one that answers while the body comes. So the client is told to go on.
-        if self.waits and r.status < 300:
-            self.waits = false
-            self.conn.setTimeout(self.limits.write)
-            try self.conn.write(http.goOn)
-        if self.waits or not self.chunks:
-            self.keep = false
+        proof:
+            assert 100 <= r.status and r.status < 1000
         if http.hasNoBody(r.status):
             self.bare = true
-        self.conn.setTimeout(self.limits.write)
-        return self.conn.write(http.writeStart(r, self.keep, self.chunks))
+        hs = http.fieldsOf(r, None)
+        if h2.areSendable(hs):
+            return l.answer(r.status, hs, [], false)
+        proof:
+            assert h2.areSendable([])
+        return l.answer(500, [], [], false)
 
-    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+    fn writeH2(mut self, mut l: h2serve.Line, data: Bytes) -> Result[Nothing, errors.Problem]:
+        ensure self.state == old(self).state and (result is Ok or errors.possible(result.why))
         if not self.state is Answering:
             return Err(errors.Invalid)
         if self.bare or len(data) == 0:
             return Ok
-        self.conn.setTimeout(self.limits.write)
-        if not self.chunks:
-            return self.conn.write(data)
-        self.frame.clear()
-        appendHex(mut self.frame, len(data))
-        self.frame.append("\r\n")
-        self.frame.append(data)
-        self.frame.append("\r\n")
-        return self.conn.write(self.frame)
+        return l.add(data.clone(), false)
 
+    # Ends an answer, or says what went wrong, when the handler returns.
+    fn h2Finish(mut self, served: Result[Nothing, errors.Problem]):
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                pass
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        mut l = line
+                        match served:
+                            case Err(_):
+                                l.giveUp()
+                            case Ok:
+                                st = self.state
+                                match st:
+                                    case Asked:
+                                        self.state = Answered
+                                        sent = l.answer(500, [], [], true)
+                                    case Answering:
+                                        self.state = Answered
+                                        sent = l.add([], true)
+                                    case Answered:
+                                        pass
+                        self.origin = Some(Remote(l))
+                    case Wire(conn):
+                        self.origin = Some(Wire(conn))
     fn open(take conn: net.Stream, limits: http.Limits) -> Talk:
         ensure result.state is Asked
         return Talk(
-            conn, [], 0, bodies.body(bodies.Over), Asked, false, false, false, false, [], limits
+            Some(Wire(conn)), [], 0, bodies.body(bodies.Over), Asked, false, false, false, false, [],
+            limits
+        )
+
+    fn openH2(take line: h2serve.Line, limits: http.Limits, bare: bool) -> Talk:
+        ensure result.state is Asked
+        return Talk(
+            Some(Remote(line)), [], 0, bodies.body(bodies.Over), Asked, false, false, bare, false, [],
+            limits
         )
 
     # Whether nothing that came is left to look at.
@@ -81,13 +231,28 @@ struct Talk:
     # Reads what comes next of the head of a request. The result is whether
     # something came.
     fn more(mut self, l: net.Listener) -> bool:
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                return false
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                        return false
+                    case Wire(conn):
+                        mut c = conn
+                        got = self.moreOn(mut c, l)
+                        self.origin = Some(Wire(c))
+                        return got
+    fn moreOn(mut self, mut c: net.Stream, l: net.Listener) -> bool:
         if len(self.input) == 0:
-            self.conn.setTimeout(self.limits.idle)
-            some = self.conn.readOpen(mut self.input, large, l)
+            c.setTimeout(self.limits.idle)
+            some = c.readOpen(mut self.input, large, l)
             return came(some) > 0
         self.input.reserve(large)
-        self.conn.setTimeout(self.limits.read)
-        some = self.conn.read(mut self.input, large)
+        c.setTimeout(self.limits.read)
+        some = c.read(mut self.input, large)
         return came(some) > 0
 
     # Gives away the input, which begins with the next request.
@@ -101,13 +266,36 @@ struct Talk:
         self.input.append(head)
 
     fn end(mut self):
-        self.conn.sayEnd()
-
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                pass
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                    case Wire(conn):
+                        mut c = conn
+                        c.sayEnd()
+                        self.origin = Some(Wire(c))
     fn refuse(mut self, status: int):
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                pass
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                    case Wire(conn):
+                        mut c = conn
+                        self.refuseOn(mut c, status)
+                        self.origin = Some(Wire(c))
+    fn refuseOn(mut self, mut c: net.Stream, status: int):
         why = http.Response(status, http.Plain, [], http.reason(status).own())
-        self.conn.setTimeout(self.limits.write)
-        done = self.conn.write(http.write(why, false, false))
-        self.part()
+        c.setTimeout(self.limits.write)
+        done = c.write(http.write(why, false, false))
+        self.partOn(mut c)
 
     # Sets up what a request has said. rest is what came after its head.
     fn expect(
@@ -133,6 +321,21 @@ struct Talk:
     # Ends the answer to a request and takes what is left of its body. The result
     # is whether the connection can serve for another one.
     fn finish(mut self, served: Result[Nothing, errors.Problem]) -> bool:
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                return false
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                        return false
+                    case Wire(conn):
+                        mut c = conn
+                        got = self.finishOn(mut c, served)
+                        self.origin = Some(Wire(c))
+                        return got
+    fn finishOn(mut self, mut c: net.Stream, served: Result[Nothing, errors.Problem]) -> bool:
         if served is Err:
             self.keep = false
         if self.state is Asked:
@@ -140,8 +343,8 @@ struct Talk:
             self.state = Answered
             if self.waits:
                 self.keep = false
-            self.conn.setTimeout(self.limits.write)
-            match self.conn.write(http.write(why, self.keep, self.bare)):
+            c.setTimeout(self.limits.write)
+            match c.write(http.write(why, self.keep, self.bare)):
                 case Ok:
                     pass
                 case Err(e):
@@ -150,8 +353,8 @@ struct Talk:
             if served is Err:
                 return false
             if self.chunks and not self.bare:
-                self.conn.setTimeout(self.limits.write)
-                match self.conn.write(bodies.last):
+                c.setTimeout(self.limits.write)
+                match c.write(bodies.last):
                     case Ok:
                         pass
                     case Err(e):
@@ -164,7 +367,7 @@ struct Talk:
             invariant 0 <= total <= skipped + large and 0 <= self.used <= len(self.input)
             decreases skipped + large - total
             thrown.clear()
-            match self.pull(mut thrown, large):
+            match self.pullOn(mut c, mut thrown, large):
                 case Ok(n):
                     if n == 0:
                         return false
@@ -181,26 +384,68 @@ struct Talk:
 
     # Ends a connection after its last answer.
     fn close(mut self):
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                pass
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                    case Wire(conn):
+                        mut c = conn
+                        self.closeOn(mut c)
+                        self.origin = Some(Wire(c))
+    fn closeOn(mut self, mut c: net.Stream):
         if self.used < len(self.input) or not isOver(self.body):
-            self.part()
+            self.partOn(mut c)
         else:
-            self.conn.sayEnd()
+            c.sayEnd()
 
     # Closing a connection while there is input to read would take back what was
     # written last. So this reads on for a moment.
     fn part(mut self):
-        done = self.conn.closeWrite()
-        self.conn.setTimeout(500)
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                pass
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                    case Wire(conn):
+                        mut c = conn
+                        self.partOn(mut c)
+                        self.origin = Some(Wire(c))
+    fn partOn(mut self, mut c: net.Stream):
+        done = c.closeWrite()
+        c.setTimeout(500)
         mut rest: Bytes = []
         for round in range(256):
             invariant 0 <= self.used <= len(self.input)
-            some = self.conn.read(mut rest, large)
+            some = c.read(mut rest, large)
             if came(some) == 0:
                 return
             rest.clear()
 
     # As read, and says also where the input stands, which finish needs.
     fn pull(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most
+        held = self.origin.replace(None)
+        match take held:
+            case None:
+                return Err(errors.Closed)
+            case Some(origin):
+                match take origin:
+                    case Remote(line):
+                        self.origin = Some(Remote(line))
+                        return Err(errors.Invalid)
+                    case Wire(conn):
+                        mut c = conn
+                        got = self.pullOn(mut c, mut into, most)
+                        self.origin = Some(Wire(c))
+                        return got
+    fn pullOn(mut self, mut c: net.Stream, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         ensure 0 <= self.used <= len(self.input) and self.state == old(self).state
         ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
@@ -228,8 +473,8 @@ struct Talk:
             else:
                 if self.waits and self.state is Asked:
                     self.waits = false
-                    self.conn.setTimeout(self.limits.write)
-                    match self.conn.write(http.goOn):
+                    c.setTimeout(self.limits.write)
+                    match c.write(http.goOn):
                         case Ok:
                             pass
                         case Err(why):
@@ -237,8 +482,8 @@ struct Talk:
                 self.input.clear()
                 self.used = 0
                 self.input.reserve(large)
-                self.conn.setTimeout(self.limits.read)
-                got = try self.conn.read(mut self.input, large)
+                c.setTimeout(self.limits.read)
+                got = try c.read(mut self.input, large)
                 if got == 0:
                     return Err(errors.Cut)
 
@@ -346,8 +591,9 @@ impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.
     return Ok
 
 impl serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: http.Limits):
+    config = http.serverConfig(by)
     for c in l:
-        start greet(c, l, by, h, limits)
+        start greet(c, l, config, h, limits)
 
 # Agrees on keys with a client and then answers it.
 fn greet[H: Handler](
@@ -359,7 +605,10 @@ fn greet[H: Handler](
     c.setTimeout(limits.read)
     match take net.secured(c, by):
         case Ok(safe):
-            converse(safe, client, l, h, limits)
+            if safe.protocol() == "h2":
+                serveH2(safe, client, h, limits)
+            else:
+                converse(safe, client, l, h, limits)
         case Err(why):
             pass
 

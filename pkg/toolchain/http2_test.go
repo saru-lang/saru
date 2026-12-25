@@ -1,0 +1,446 @@
+package toolchain
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/std"
+)
+
+// both is a server that gives back what it gets: whole, or piece by piece.
+const both = `use std.crypto.tls
+use std.errors
+use std.net
+use std.net.http
+use std.net.http.stream
+use std.strconv
+use std.syscall
+use std.time
+type Whole(n: int) implements http.Handler:
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return true
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        if r.path == "/slow":
+            slept = time.sleep(500)
+        if r.path == "/none":
+            return http.Response(204, http.Plain, [], "")
+        return http.Response(200, http.Plain, [], r.body.own())
+type Pieces(n: int) implements stream.Handler:
+    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Nothing, errors.Problem]:
+        try talk.begin(http.Response(200, http.Plain, [], ""))
+        if r.path == "/broken":
+            try talk.write("half")
+            return Err(errors.Invalid)
+        while true:
+            mut piece: Bytes = []
+            n = try talk.read(mut piece, 5000)
+            if n == 0:
+                return Ok
+            try talk.write(piece)
+fn run(l: net.Listener, by: tls.Config, pieces: int):
+    require tls.isReady(by)
+    limits = http.Limits(2000, 5000, 1000)
+    if pieces == 1:
+        stream.serveSecure(l, by, Pieces(1), limits)
+    else:
+        http.serveSecure(l, by, Whole(1), limits)
+impl f(pieces: int, certificates: Bytes, key: Bytes) -> int:
+    match tls.identity(certificates, key):
+        case Some(id):
+            by = tls.config([id], [])
+            l = net.listen("127.0.0.1:0")
+            match l:
+                case Ok(open):
+                    mut out: Bytes = []
+                    strconv.appendInt(mut out, open.addr().port)
+                    out.push('\n')
+                    done = syscall.put(1, out)
+                    run(open, by, pieces)
+                case Err(_):
+                    return 1
+        case None:
+            return 2
+    return 0
+`
+
+// asker sends a call to each address of a file and says what came. It knows whom to
+// trust, and uses the proxy of the environment.
+const asker = `use std.crypto.x509
+use std.net
+use std.net.http
+use std.strconv
+use std.strings
+impl f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:
+    mut out: Bytes = []
+    mut client = http.client()
+    mut terms = net.terms(["h2", "http/1.1"])
+    terms.trusted = Some(x509.readAll(trusted))
+    if not net.areFit(terms):
+        return "unfit"
+    client.secureBy(terms)
+    lines = strings.split(addresses, '\n')
+    for i in range(len(lines)):
+        words = strings.split(lines[i], ' ')
+        if len(words) != 2:
+            break
+        mut sent = body.own()
+        mut method = "POST".own()
+        if words[0] != "POST":
+            method = "GET".own()
+            sent = ""
+        e = http.errand(method, words[1], "text/plain" if method == "POST" else "", sent)
+        match e:
+            case None:
+                return "no address"
+            case Some(asked):
+                if words[0] == "PART":
+                    match client.open(asked):
+                        case Ok(reply):
+                            strconv.appendInt(mut out, reply.status)
+                            mut some: Bytes = []
+                            got = client.read(mut some, 3)
+                            out.append(" ")
+                            out.append(some)
+                        case Err(_):
+                            out.append("failed")
+                else:
+                    match client.send(asked):
+                        case Ok(reply):
+                            strconv.appendInt(mut out, reply.status)
+                            out.append(" ")
+                            out.append(reply.body)
+                        case Err(_):
+                            out.append("failed")
+        out.push('\n')
+    return out
+`
+
+type siteFiles struct {
+	pool              *x509.CertPool
+	server            tls.Certificate
+	roots, chain, key string
+}
+
+func filesFor(t *testing.T) siteFiles {
+	t.Helper()
+	own, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := issue(t, own, nil, func(c *x509.Certificate) {
+		c.IsCA, c.KeyUsage, c.ExtKeyUsage = true, x509.KeyUsageCertSign, nil
+	})
+	a := siteFiles{pool: x509.NewCertPool(), server: issue(t, own, &ca, func(c *x509.Certificate) { c.DNSNames = append(c.DNSNames, "site.example") })}
+	a.pool.AddCert(ca.Leaf)
+	der, err := x509.MarshalPKCS8PrivateKey(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, b := range map[*string]*pem.Block{
+		&a.roots: {Type: "CERTIFICATE", Bytes: ca.Certificate[0]}, &a.chain: {Type: "CERTIFICATE", Bytes: a.server.Certificate[0]}, &a.key: {Type: "PRIVATE KEY", Bytes: der},
+	} {
+		f, err := os.CreateTemp(dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pem.Encode(f, b); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		*name = f.Name()
+	}
+	return a
+}
+
+func TestHTTP2ForGo(t *testing.T) {
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: Bytes, key: Bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	code, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Target: tested(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "server")
+	if err := writeProgram(exe, code); err != nil {
+		t.Fatal(err)
+	}
+	by := filesFor(t)
+	for pieces, name := range []string{"whole", "in pieces"} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command(exe, fmt.Sprint(pieces), by.chain, by.key)
+			cmd.Stderr = os.Stderr
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { cmd.Process.Kill(); cmd.Wait() }()
+			line, err := bufio.NewReader(out).ReadString('\n')
+			if err != nil {
+				t.Fatal(line, err)
+			}
+			address := "https://127.0.0.1:" + strings.TrimSpace(line)
+			made := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: by.pool, ServerName: "localhost"}, ForceAttemptHTTP2: true}
+			defer made.CloseIdleConnections()
+			client := &http.Client{Transport: made, Timeout: 30 * time.Second}
+			ask := func(method, path string, body []byte) (int, []byte, error) {
+				q, err := http.NewRequest(method, address+path, bytes.NewReader(body))
+				if err != nil {
+					return 0, nil, err
+				}
+				r, err := client.Do(q)
+				if err != nil {
+					return 0, nil, err
+				}
+				defer r.Body.Close()
+				if r.ProtoMajor != 2 {
+					return 0, nil, fmt.Errorf("it spoke %s", r.Proto)
+				}
+				got, err := io.ReadAll(r.Body)
+				return r.StatusCode, got, err
+			}
+
+			large := make([]byte, 3_000_000)
+			rand.Read(large)
+			var all sync.WaitGroup
+			for i := range 30 {
+				all.Go(func() {
+					want := large[:i*i*3000]
+					if status, got, err := ask("POST", "/", want); status != 200 || err != nil || !bytes.Equal(got, want) {
+						t.Errorf("%d: %d of %d bytes, %v", status, len(got), len(want), err)
+					}
+				})
+			}
+			all.Wait()
+			if status, got, err := ask("HEAD", "/", nil); status != 200 || len(got) > 0 || err != nil {
+				t.Errorf("HEAD: %d %q %v", status, got, err)
+			}
+
+			// A client that goes away in the middle harms no other.
+			ctx, cancel := context.WithCancel(context.Background())
+			reader, writer := io.Pipe()
+			q, err := http.NewRequestWithContext(ctx, "POST", address+"/", reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone := make(chan error)
+			go func() {
+				r, err := client.Do(q)
+				if err == nil {
+					_, err = io.ReadAll(r.Body)
+				}
+				gone <- err
+			}()
+			writer.Write(large[:100000])
+			cancel()
+			if err := <-gone; err == nil {
+				t.Error("what was given up came to an end")
+			}
+
+			if pieces == 0 {
+				if status, _, err := ask("GET", "/none", nil); status != 204 || err != nil {
+					t.Errorf("no content: %d, %v", status, err)
+				}
+				// A slow request does not hold up the others.
+				slow := make(chan time.Time)
+				go func() {
+					ask("GET", "/slow", nil)
+					slow <- time.Now()
+				}()
+				for range 20 {
+					if _, _, err := ask("GET", "/", nil); err != nil {
+						t.Error(err)
+					}
+				}
+				if quick := time.Now(); !quick.Before(<-slow) {
+					t.Error("the others had to wait")
+				}
+				return
+			}
+			if _, got, err := ask("GET", "/broken", nil); err == nil || string(got) != "half" {
+				t.Errorf("a broken answer gives %q and %v", got, err)
+			}
+			// An answer that comes while the body is still being sent.
+			reader, writer = io.Pipe()
+			r, err := client.Post(address+"/", "text/plain", reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Body.Close()
+			for i := range 20 {
+				word := fmt.Sprintf("word %2d", i)
+				io.WriteString(writer, word)
+				got := make([]byte, len(word))
+				if _, err := io.ReadFull(r.Body, got); err != nil || string(got) != word {
+					t.Fatalf("%q, not %q: %v", got, word, err)
+				}
+			}
+			writer.Close()
+			if rest, err := io.ReadAll(r.Body); len(rest) > 0 || err != nil {
+				t.Errorf("at the end %q, %v", rest, err)
+			}
+		})
+	}
+}
+
+// through is a proxy for connections that counts them. Behind SOCKS it wants a password.
+func through(t *testing.T, socks bool, count *int, lock *sync.Mutex) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	pass := func(c net.Conn) error {
+		defer c.Close()
+		in := bufio.NewReader(c)
+		var to string
+		if socks {
+			b := make([]byte, 600)
+			if _, err := io.ReadFull(in, b[:2]); err != nil {
+				return err
+			}
+			io.ReadFull(in, b[2:2+b[1]])
+			c.Write([]byte{5, 2})
+			want := "\x01\x03who\x06a:b c!"
+			io.ReadFull(in, b[:len(want)])
+			if string(b[:len(want)]) != want {
+				c.Write([]byte{1, 1})
+				return fmt.Errorf("the password is %q", b[:len(want)])
+			}
+			c.Write([]byte{1, 0})
+			io.ReadFull(in, b[:5])
+			if b[3] != 3 {
+				return fmt.Errorf("the address is of kind %d", b[3])
+			}
+			n := int(b[4])
+			io.ReadFull(in, b[:n+2])
+			to = net.JoinHostPort(string(b[:n]), fmt.Sprint(int(b[n])<<8|int(b[n+1])))
+			c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		} else {
+			q, err := http.ReadRequest(in)
+			if err != nil {
+				return err
+			}
+			if user, password, ok := (&http.Request{Header: http.Header{"Authorization": q.Header["Proxy-Authorization"]}}).BasicAuth(); q.Method != "CONNECT" || !ok || user != "who" || password != "a:b c!" {
+				return fmt.Errorf("%s from %q with %q", q.Method, user, password)
+			}
+			to = q.Host
+			io.WriteString(c, "HTTP/1.1 200 Connection established\r\nVia: us\r\n\r\n")
+		}
+		if !strings.HasPrefix(to, "site.example:") {
+			return fmt.Errorf("the proxy is asked for %s", to)
+		}
+		on, err := net.Dial("tcp", strings.Replace(to, "site.example", "127.0.0.1", 1))
+		if err != nil {
+			return err
+		}
+		defer on.Close()
+		lock.Lock()
+		*count++
+		lock.Unlock()
+		go func() { io.Copy(on, in); on.Close() }()
+		io.Copy(c, on)
+		return nil
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if err := pass(c); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+func TestHTTP2FromGo(t *testing.T) {
+	exe := program(t, asker, "fn f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:\n    ensure true\n", "f")
+	by := filesFor(t)
+	var lock sync.Mutex
+	places := map[string]bool{}
+	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lock.Lock()
+		places[r.RemoteAddr] = true
+		lock.Unlock()
+		if r.URL.Path == "/endless" {
+			for r.Context().Err() == nil {
+				io.WriteString(w, "again and ")
+			}
+			return
+		}
+		fmt.Fprintf(w, "HTTP/%d %s ", r.ProtoMajor, r.URL.Path)
+		io.Copy(w, r.Body)
+	}))
+	site.EnableHTTP2 = true
+	site.TLS = &tls.Config{Certificates: []tls.Certificate{by.server}}
+	site.StartTLS()
+	defer site.Close()
+	_, port, _ := net.SplitHostPort(site.Listener.Addr().String())
+	address := "https://localhost:" + port
+	body := bytes.Repeat([]byte("0123456789"), 200_000)
+	dir := t.TempDir()
+	in, sent := filepath.Join(dir, "in"), filepath.Join(dir, "sent")
+	calls := fmt.Sprintf("GET %s/a\nPART %[1]s/endless\nPOST %[1]s/b\nGET %[1]s/c\n", address)
+	if err := os.WriteFile(sent, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "200 HTTP/2 /a \n200 aga\n200 HTTP/2 /b " + string(body) + "\n200 HTTP/2 /c \n"
+	for _, way := range []string{"", "http", "socks5"} {
+		t.Run("by "+way, func(t *testing.T) {
+			clear(places)
+			used := 0
+			if way != "" {
+				t.Setenv("HTTPS_PROXY", way+"://who:a%3Ab%20c!@"+through(t, way == "socks5", &used, &lock))
+				t.Setenv("NO_PROXY", "example.com")
+				calls = strings.ReplaceAll(calls, "localhost", "site.example")
+			}
+			if err := os.WriteFile(in, []byte(calls), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := output(t, exe, in, by.roots, sent)
+			if err != nil || got != want {
+				t.Errorf("%d bytes came, not %d, %.60q: %v", len(got), len(want), got, err)
+			}
+			lock.Lock()
+			defer lock.Unlock()
+			if len(places) != 1 {
+				t.Errorf("it took %d connections", len(places))
+			}
+			if way != "" && used != 1 {
+				t.Errorf("the proxy was asked %d times", used)
+			}
+		})
+	}
+}

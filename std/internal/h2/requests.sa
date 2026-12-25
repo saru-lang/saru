@@ -7,7 +7,7 @@ type Request(headers: List[textproto.Header], length: int)
 
 # The request that headers make, if they make one.
 fn requestOf(hs: List[textproto.Header]) -> r: Option[Request]:
-    ensure r is None or isRequest(r.value.headers)
+    ensure r is None or isRequest(r.value.headers) and -1 <= r.value.length < 10000000000
     mut method: Bytes = ""
     mut scheme: Bytes = ""
     mut authority: Bytes = ""
@@ -27,6 +27,7 @@ fn requestOf(hs: List[textproto.Header]) -> r: Option[Request]:
         invariant textproto.isText(authority) and textproto.isText(path)
         invariant textproto.isText(host) and textproto.isText(cookie)
         invariant all(textproto.isText(h.value) and textproto.isName(h.name) for h in rest)
+        invariant -1 <= length < 10000000000
         if not textproto.isText(hs[i].value):
             return None
         if len(hs[i].name) > 0 and hs[i].name[0] == ':':
@@ -229,3 +230,39 @@ fn lowered(s: Bytes) -> r: Bytes:
         invariant len(r) == i
         r.push(s[i] + 32 if 'A' <= s[i] <= 'Z' else s[i])
     return r
+
+impl areShort(hs: List[textproto.Header]) -> bool:
+    mut ok = true
+    for i in range(len(hs)):
+        invariant ok == all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs[:i])
+        if len(hs[i].name) >= 0x100000 or len(hs[i].value) >= 0x100000:
+            ok = false
+    return ok
+
+impl areSendable(hs: List[textproto.Header]) -> bool:
+    short = areShort(hs)
+    mut ok = true
+    for i in range(len(hs)):
+        invariant ok == all(textproto.isName(h.name) and textproto.isText(h.value) for h in hs[:i])
+        if not textproto.isName(hs[i].name) or not textproto.isText(hs[i].value):
+            ok = false
+    return short and ok
+
+impl isRequest(hs: List[textproto.Header]) -> bool:
+    if len(hs) < 4:
+        return false
+    if hs[0].name != ":method" or hs[1].name != ":scheme" or hs[2].name != ":authority" or hs[3].name != ":path":
+        return false
+    if hs[0].value == "" or hs[3].value == "":
+        return false
+    mut texts = true
+    for i in range(len(hs)):
+        invariant texts == all(textproto.isText(h.value) for h in hs[:i])
+        if not textproto.isText(hs[i].value):
+            texts = false
+    mut names = true
+    for i in range(4, len(hs)):
+        invariant names == all(textproto.isName(h.name) for h in hs[4:i])
+        if not textproto.isName(hs[i].name):
+            names = false
+    return texts and names

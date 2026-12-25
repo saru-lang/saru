@@ -1,10 +1,12 @@
 use std.crypto.tls
 use std.errors
 use std.internal.bodies
+use std.internal.h2
 use std.net
 use std.net.http.cookiejar
 use std.net.textproto
 use std.net.url
+use std.os
 use std.strconv
 use std.strings
 use std.time
@@ -20,6 +22,8 @@ struct Client:
     hops: int
     ms: int
     most: int
+    proxy: Proxy
+    terms: net.Terms
     spare: List[Spare]
     body: bodies.Body
     over: bool
@@ -30,9 +34,14 @@ struct Client:
     host: Bytes
     port: int
     keep: bool
+    flow: int
+    flowEnd: bool
+    flowGone: bool
+    flowGot: Bytes
+    flowAt: int
 
-    self = Client(self.jar, self.hops, self.ms, self.most)
-    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000
+    self = Client(self.jar, self.hops, self.ms, self.most, self.proxy, self.terms)
+    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
     invariant 0 <= self.at <= len(self.got)
 
     impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
@@ -62,7 +71,7 @@ struct Client:
             invariant len(body) <= most
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most
+                and self.most == old(self).most and self.terms == old(self).terms
             invariant 0 <= self.at <= len(self.got)
             decreases most - len(body)
             room = most - len(body)
@@ -81,7 +90,14 @@ struct Client:
         return unpacked(whole, most)
 
     impl forget(mut self):
-        self.jar = cookiejar.new()
+        self.jar = cookiejar.Jar([], self.jar.shared.clone())
+
+    # The connections that wait were made on other terms.
+    impl secureBy(mut self, take terms: net.Terms):
+        self.link = None
+        self.flow = 0
+        self.spare.clear()
+        self.terms = terms
 
     impl open(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         return self.follow(e)
@@ -89,14 +105,16 @@ struct Client:
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         return self.more(mut into, most)
 
-    fn start(hops: int, ms: int, most: int) -> Client:
+    fn start(take jar: cookiejar.Jar, hops: int, ms: int, most: int, take proxy: Proxy) -> Client:
         require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
-        ensure result == Client(cookiejar.new(), hops, ms, most)
+        ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]))
         return Client(
-            cookiejar.new(),
+            jar,
             hops,
             ms,
             most,
+            proxy,
+            net.terms(["h2", "http/1.1"]),
             [],
             bodies.body(bodies.Over),
             false,
@@ -106,7 +124,12 @@ struct Client:
             "",
             "",
             0,
-            false
+            false,
+            0,
+            false,
+            false,
+            [],
+            0
         )
 
     fn follow(mut self, e: Errand) -> Result[Reply, errors.Problem]:
@@ -115,7 +138,7 @@ struct Client:
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most
+            and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
         self.finish()
         mut cur = e.clone()
@@ -124,7 +147,7 @@ struct Client:
             invariant left >= 0 and isReady(cur)
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most
+                and self.most == old(self).most and self.terms == old(self).terms
             invariant 0 <= self.at <= len(self.got)
             decreases left
             reply = try self.callOnce(cur)
@@ -148,14 +171,16 @@ struct Client:
         ensure result is Err or 0 <= result.value <= most
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most
+            and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
+        if self.flow > 0:
+            return self.flowMore(mut into, most)
         was = len(into)
         while true:
             invariant into == old(into)
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most
+                and self.most == old(self).most and self.terms == old(self).terms
             invariant 0 <= self.at <= len(self.got)
             if self.over or isAtOver(self.body):
                 return Ok(0)
@@ -189,13 +214,108 @@ struct Client:
                         self.link = None
                         return Err(why)
 
+    # Reads what comes next of an HTTP/2 answer that is being streamed.
+    fn flowMore(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+        require 0 < most and self.flow > 0
+        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most and self.terms == old(self).terms
+        ensure 0 <= self.at <= len(self.got)
+        hops0 = self.hops
+        ms0 = self.ms
+        most0 = self.most
+        at0 = self.at
+        gotLen0 = len(self.got)
+        proof:
+            assert hops0 == old(self).hops and ms0 == old(self).ms and most0 == old(self).most
+            assert at0 == self.at and gotLen0 == len(self.got) and 0 <= at0 <= gotLen0
+        if self.flowAt < 0:
+            self.flowAt = 0
+        if self.flowAt > len(self.flowGot):
+            self.flowAt = len(self.flowGot)
+        proof:
+            assert 0 <= self.flowAt and self.flowAt <= len(self.flowGot)
+        while true:
+            invariant into == old(into)
+            invariant 0 < self.flow
+            invariant self.hops == hops0 and self.ms == ms0 and self.most == most0 and self.terms == old(self).terms
+            invariant self.at == at0 and len(self.got) == gotLen0
+            invariant 0 <= self.flowAt and self.flowAt <= len(self.flowGot)
+            if self.flowGone:
+                return Err(errors.Closed)
+            if self.flowAt < len(self.flowGot):
+                left = len(self.flowGot) - self.flowAt
+                mut n = most if most < left else left
+                if n > h2Body:
+                    n = h2Body
+                into.append(self.flowGot[self.flowAt:self.flowAt + n])
+                self.flowAt += n
+                if self.flowAt == len(self.flowGot):
+                    self.flowGot.clear()
+                    self.flowAt = 0
+                elif self.flowAt > len(self.flowGot) // 2:
+                    rest = self.flowGot[self.flowAt:].own()
+                    self.flowGot = rest
+                    self.flowAt = 0
+                self.releaseFlow(n)
+                return Ok(n)
+            if self.flowEnd:
+                return Ok(0)
+            step = flowStep(mut self.link, self.ms, self.flow)
+            match take step:
+                case Err(why):
+                    return Err(why)
+                case Ok(batch):
+                    match take batch:
+                        case FlowBatch(data, ended, gone):
+                            self.flowGot.append(data)
+                            if ended:
+                                self.flowEnd = true
+                            if gone:
+                                self.flowGone = true
+
+    # Gives back the room of n bytes of the answer that was just given.
+    fn releaseFlow(mut self, n: int):
+        require 0 < n and n <= h2Body
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most and self.terms == old(self).terms
+        ensure 0 <= self.at <= len(self.got)
+        ok = flowRelease(mut self.link, self.ms, self.flow, n)
+        if not ok:
+            self.flowGone = true
+
+    # Gives up the HTTP/2 answer at hand and keeps its connection for another call.
+    fn finishFlow(mut self):
+        ensure self.hops == old(self).hops
+            and self.ms == old(self).ms
+            and self.most == old(self).most and self.terms == old(self).terms
+        ensure 0 <= self.at <= len(self.got)
+        alive = flowFinish(mut self.link, self.ms, self.flow, self.flowEnd, self.flowGone)
+        if alive:
+            if len(self.spare) >= spareMost:
+                oldest = removeSpare(mut self.spare, 0)
+            held = self.link.replace(None)
+            match take held:
+                case Some(link):
+                    self.spare.push(
+                        Spare(self.scheme.clone(), self.host.clone(), self.port, link)
+                    )
+                case None:
+                    pass
+
     # Gives up the reply at hand. Its connection waits for another call if all of
     # the reply has come and nothing else.
     fn finish(mut self):
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most
+            and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
+        if self.flow > 0:
+            self.finishFlow()
         if self.keep and self.link is Some:
             mut unread: Bytes = []
             used = self.body.feed(self.got[self.at:], mut unread)
@@ -218,6 +338,11 @@ struct Client:
         self.got.clear()
         self.at = 0
         self.keep = false
+        self.flow = 0
+        self.flowEnd = false
+        self.flowGone = false
+        self.flowGot.clear()
+        self.flowAt = 0
 
     fn callOnce(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         require isReady(e)
@@ -225,27 +350,34 @@ struct Client:
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most
+            and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
         mut port = 80
         if e.to.scheme == "https":
             port = 443
         if e.to.port is Some:
             port = e.to.port.value
+        proof:
+            assert isReady(e)
+            assert e.to.port is None or 0 <= e.to.port.value < 65536
+            assert 0 <= port < 65536
         cookies = self.jar.header(e.to, time.now())
         if not textproto.isText(cookies):
             return Err(errors.Invalid)
         proof:
             callsAreSound(e, cookies)
-        data = writeCall(callFor(e, cookies), true)
-        first = self.attempt(e, port, data, true)
+        call = callFor(e, cookies)
+        proof:
+            callsAreSound(e, cookies)
+            assert isSound(call)
+        first = self.attempt(e, port, call, true)
         match take first:
             case Answered(reply):
                 return Ok(reply)
             case Failed(why):
                 return Err(why)
             case Retry:
-                second = self.attempt(e, port, data, false)
+                second = self.attempt(e, port, call, false)
                 match take second:
                     case Answered(reply):
                         return Ok(reply)
@@ -254,29 +386,113 @@ struct Client:
                     case Retry:
                         return Err(errors.Closed)
 
+    # Which proxy serves a place.
+    fn chosen(self, to: url.Url) -> Option[url.Url]:
+        match self.proxy:
+            case Direct:
+                return None
+            case Environment:
+                h = envVar("HTTP_PROXY", "http_proxy")
+                s = envVar("HTTPS_PROXY", "https_proxy")
+                n = envVar("NO_PROXY", "no_proxy")
+                return proxyFor(h, s, n, to)
+            case Through(p):
+                return Some(p.clone())
+
     # Sends a call over one connection and reads the head of the reply. Retry says
     # that the connection had waited, and that the server has closed it since.
-    fn attempt(mut self, e: Errand, port: int, data: Bytes, reuse: bool) -> Attempt:
-        require isReady(e)
+    fn attempt(mut self, e: Errand, port: int, c: Call, reuse: bool) -> Attempt:
+        require isReady(e) and isSound(c) and 0 <= port < 65536
         ensure not result is Failed or errors.possible(result.why)
         ensure not result is Answered or result.reply.body == ""
         ensure self.hops == old(self).hops
             and self.ms == old(self).ms
-            and self.most == old(self).most
+            and self.most == old(self).most and self.terms == old(self).terms
         ensure 0 <= self.at <= len(self.got)
         self.got.clear()
         self.at = 0
+        self.flow = 0
+        self.flowEnd = false
+        self.flowGone = false
+        self.flowGot.clear()
+        self.flowAt = 0
         self.link = None
-        if reuse and changesNothing(e.method):
-            self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port)
-        waited = self.link is Some
-        if not waited:
-            made = connect(e.to.scheme, e.to.host, port, self.ms)
+        proxy = self.chosen(e.to)
+        if reuse:
+            self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port, self.ms)
+        kept = self.link is Some
+        waited = kept and changesNothing(e.method)
+        if not kept:
+            made = dialTo(e.to.scheme, e.to.host, port, proxy, self.terms, self.ms)
             match take made:
                 case Ok(link):
                     self.link = Some(link)
                 case Err(why):
                     return Failed(why)
+        held = self.link.replace(None)
+        match take held:
+            case Some(open):
+                match take open:
+                    case H2(conn, caller):
+                        headers = callFields(c, "https")
+                        proof:
+                            fieldsAreRequest(c)
+                        if not h2.areShort(headers):
+                            self.link = None
+                            return Failed(errors.TooLong)
+                        proof:
+                            assert h2.isRequest(headers)
+                            assert h2.areShort(headers)
+                        tried = h2Open(conn, caller, headers, c.body, self.ms)
+                        match take tried:
+                            case H2Done(out):
+                                match take out:
+                                    case H2Out(conn2, caller2, stream2, status2, hs2, first2, ended2):
+                                        self.link = Some(H2(conn2, caller2))
+                                        self.flow = stream2
+                                        self.flowEnd = ended2
+                                        self.flowGone = false
+                                        self.flowGot = first2
+                                        self.flowAt = 0
+                                        self.got.clear()
+                                        self.at = 0
+                                        self.body = bodies.body(bodies.Over)
+                                        self.over = false
+                                        self.keep = true
+                                        self.scheme = e.to.scheme.clone()
+                                        self.host = e.to.host.clone()
+                                        self.port = port
+                                        mut lines: List[Bytes] = []
+                                        for i in range(len(hs2)):
+                                            if strings.equalFold(hs2[i].name, "set-cookie"):
+                                                lines.push(hs2[i].value.clone())
+                                        if len(lines) > 0:
+                                            self.jar.add(e.to, lines, time.now())
+                                        return Answered(Reply(status2, hs2, ""))
+                            case H2Retry:
+                                self.link = None
+                                return Retry
+                            case H2Bad(why):
+                                self.link = None
+                                if waited and (why is Closed or why is Cut):
+                                    return Retry
+                                return Failed(why)
+                    case Clear(conn):
+                        self.link = Some(Clear(conn))
+                    case Sealed(safe):
+                        self.link = Some(Sealed(safe))
+            case None:
+                return Failed(errors.Closed)
+        mut data = writeCall(c, true)
+        if e.to.scheme == "http":
+            match proxy:
+                case Some(p):
+                    if p.scheme != "socks5":
+                        proof:
+                            throughIsSound(c, p)
+                        data = writeCall(callThrough(c, p), true)
+                case None:
+                    pass
         match linkWrite(mut self.link, self.ms, data):
             case Ok:
                 pass
@@ -289,7 +505,7 @@ struct Client:
             invariant self.at == 0
             invariant self.hops == old(self).hops
                 and self.ms == old(self).ms
-                and self.most == old(self).most
+                and self.most == old(self).most and self.terms == old(self).terms
             found = readStart(e.method, self.got)
             match take found:
                 case Begun(status, headers, next, body, keep):
@@ -392,19 +608,25 @@ fn linkRead(
                     came = c.read(mut into, most)
                     link = Some(Sealed(c))
                     return came
+                case H2(conn, caller):
+                    link = Some(H2(conn, caller))
+                    return Err(errors.Invalid)
         case None:
             return Err(errors.Closed)
 
 # Takes one out and leaves the others in their order.
 fn removeSpare(mut spare: List[Spare], i: int) -> Spare:
     require 0 <= i < len(spare)
+    ensure len(spare) == len(old(spare)) - 1
     for j in range(i, len(spare) - 1):
         invariant len(spare) == len(old(spare))
         spare.swap(j, j + 1)
     return spare.pop()
 
-# Takes a connection that waits for a place out of the list, the newest first.
-fn takeSpare(mut spare: List[Spare], scheme: Bytes, host: Bytes, port: int) -> Option[Link]:
+# Takes a connection that waits for a place out of the list, the newest first. Those that
+# the server has closed go.
+fn takeSpare(mut spare: List[Spare], scheme: Bytes, host: Bytes, port: int, ms: int) -> Option[Link]:
+    require 0 < ms
     mut i = len(spare)
     while i > 0:
         invariant 0 <= i <= len(spare)
@@ -414,24 +636,49 @@ fn takeSpare(mut spare: List[Spare], scheme: Bytes, host: Bytes, port: int) -> O
             found = removeSpare(mut spare, i)
             match take found:
                 case Spare(_, _, _, link):
-                    return Some(link)
+                    good = stillOpen(link, ms)
+                    match take good:
+                        case Some(open):
+                            return Some(open)
+                        case None:
+                            pass
     return None
 
-fn connect(scheme: Bytes, host: Bytes, port: int, ms: int) -> Result[Link, errors.Problem]:
+# Gives a connection that has waited back unless the server has closed it, or has sent what
+# nobody asked for.
+fn stillOpen(take link: Link, ms: int) -> Option[Link]:
     require 0 < ms
-    ensure result is Ok or errors.possible(result.why)
-    mut address: Bytes = host.clone()
-    address.push(':')
-    strconv.appendInt(mut address, port)
-    mut c = try net.dialWithin(address, ms if ms < 0x100000000 else 0xffffffff)
-    if scheme != "https":
-        return Ok(Clear(c))
-    c.setTimeout(ms)
-    protocols: List[Bytes] = ["http/1.1"]
-    proof:
-        assert tls.areNames(protocols)
-    safe = try net.securedTo(c, host, protocols)
-    return Ok(Sealed(safe))
+    mut came: Bytes = []
+    match take link:
+        case Clear(conn):
+            open = conn.arrived(mut came)
+            if not open or len(came) > 0:
+                return None
+            return Some(Clear(conn))
+        case Sealed(safe):
+            mut c = safe
+            open = c.arrived(mut came)
+            if not open or len(came) > 0:
+                return None
+            return Some(Sealed(c))
+        case H2(conn, caller):
+            mut c = conn
+            mut call = caller
+            open = c.arrived(mut came)
+            if not open:
+                return None
+            mut events: List[h2.Event] = []
+            mut out: Bytes = []
+            call.receive(came, mut events, mut out)
+            c.setTimeout(ms)
+            match tryWrite(mut c, mut out):
+                case Ok:
+                    pass
+                case Err(_):
+                    return None
+            if call.isOver():
+                return None
+            return Some(H2(c, call))
 
 # Writes all of data, for which the connection has ms milliseconds.
 fn linkWrite(mut link: Option[Link], ms: int, data: Bytes) -> Result[Nothing, errors.Problem]:
@@ -452,17 +699,17 @@ fn linkWrite(mut link: Option[Link], ms: int, data: Bytes) -> Result[Nothing, er
                     done = c.write(data)
                     link = Some(Sealed(c))
                     return done
+                case H2(conn, caller):
+                    link = Some(H2(conn, caller))
+                    return Err(errors.Invalid)
         case None:
             return Err(errors.Closed)
 
 # Whether a call can go out twice. One that changes something never uses a
-# connection that has waited: if the server closes that one, nobody can tell
+# second connection when the first, which has waited, fails: if the server closes that one, nobody can tell
 # whether it has done what the call asked for.
 fn changesNothing(method: Bytes) -> bool:
     return method == "GET" or method == "HEAD" or method == "OPTIONS" or method == "TRACE"
-
-# A connection, with TLS or without.
-type Link = Clear(conn: net.Conn) | Sealed(safe: net.SecureConn)
 
 # A connection that waits for another call to the same place.
 type Spare(scheme: Bytes, host: Bytes, port: int, link: Link)
@@ -470,10 +717,10 @@ type Spare(scheme: Bytes, host: Bytes, port: int, link: Link)
 type Attempt = Answered(reply: Reply) | Retry | Failed(why: errors.Problem)
 
 impl client() -> Client:
-    return Client.start(10, 30000, 67108864)
+    return Client.start(cookiejar.new(), 10, 30000, 67108864, Environment)
 
-impl clientWith(hops: int, ms: int, most: int) -> Client:
-    return Client.start(hops, ms, most)
+impl clientWith(hops: int, ms: int, most: int, take proxy: Proxy, take jar: cookiejar.Jar) -> Client:
+    return Client.start(jar, hops, ms, most, proxy)
 
 impl get(address: Bytes) -> Result[Reply, errors.Problem]:
     proof:

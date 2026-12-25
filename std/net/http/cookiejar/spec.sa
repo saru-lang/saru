@@ -134,13 +134,13 @@ private fn put(cs: List[Cookie], c: Cookie, at: int) -> List[Cookie]:
         return [x for x in cs if not isSame(x, c)]
     return [c if isSame(x, c) else x for x in cs] if any(isSame(x, c) for x in cs) else cs + [c]
 
-private fn added(cs: List[Cookie], u: url.Url, lines: List[Bytes], at: int) -> List[Cookie]:
+private fn added(cs: List[Cookie], shared: Suffixes, u: url.Url, lines: List[Bytes], at: int) -> List[Cookie]:
     require 0 <= at < time.endOfTime
     decreases len(lines)
     if len(lines) == 0:
         return cs
-    before = added(cs, u, lines[:len(lines) - 1], at)
-    c = parse(lines[len(lines) - 1], u, at)
+    before = added(cs, shared, u, lines[:len(lines) - 1], at)
+    c = permitted(parse(lines[len(lines) - 1], u, at), u.host, shared)
     return put(before, c.value, at) if c is Some else before
 
 # What decides the order in a header: longer paths come first, and then cookies
@@ -155,11 +155,45 @@ private fn joined(cs: List[Cookie], n: int) -> Bytes:
         return ""
     return joined(cs, n - 1) + ("; " if n > 1 else "") + cs[n - 1].name + "=" + cs[n - 1].value
 
-type Jar(cookies: List[Cookie]):
+# Names under which anyone can have a domain, such as "co.uk", so that a cookie for all
+# hosts below one would go to strangers. A rule is such a name, "*.ck" for all names
+# directly below "ck", or "!www.ck" for one that is none in spite of that.
+type Suffixes(rules: List[Bytes]):
+    # From the file public_suffix_list.dat of publicsuffix.org. It changes often, so a
+    # program brings the one that it wants. What the file writes in other letters than
+    # those of ASCII is compared as it stands there.
+    fn read(file: Bytes) -> Suffixes:
+        ensure result.rules == [strings.toLower(trimmed(line)) for line in strings.split(file, '\n') if isRule(trimmed(line))]
+
+    # Only names without a dot, such as "com".
+    fn short() -> Suffixes:
+        ensure result == Suffixes([])
+
+    fn has(self, domain: Bytes) -> bool:
+        ensure result == isShared(self, domain)
+
+private fn isRule(line: Bytes) -> bool:
+    return line != "" and not strings.hasPrefix(line, "//")
+
+private fn isShared(s: Suffixes, domain: Bytes) -> bool:
+    at = strings.index(domain, ".")
+    if at is None:
+        return true
+    return (domain in s.rules or "*" + domain[at.value:] in s.rules) and not ("!" + domain in s.rules)
+
+# A cookie for such a name is for the host alone if that has the name, and otherwise
+# nobody may set it.
+private fn permitted(c: Option[Cookie], host: Bytes, shared: Suffixes) -> Option[Cookie]:
+    one = try c
+    if one.alone or not isShared(shared, one.domain):
+        return Some(one)
+    return Some(one.with(alone = true)) if one.domain == host else None
+
+type Jar(cookies: List[Cookie], shared: Suffixes):
     # Takes the values of the headers Set-Cookie in an answer from u.
     fn add(mut self, u: url.Url, lines: List[Bytes], at: int):
         require 0 <= at < time.endOfTime
-        ensure self.cookies == added(old(self).cookies, u, lines, at)
+        ensure self == old(self).with(cookies = added(old(self).cookies, old(self).shared, u, lines, at))
 
     # The value of the header Cookie in a call to u, or "" if there is none.
     fn header(self, u: url.Url, at: int) -> Bytes:
@@ -191,7 +225,10 @@ law writtenComesBack(c: Cookie, u: url.Url, at: int):
     ensure parse(write(c, at), u, at) == Some(c)
 
 fn new() -> Jar:
-    return Jar([])
+    ensure result == Jar([], Suffixes([]))
+
+fn newWith(shared: Suffixes) -> Jar:
+    ensure result == Jar([], shared)
 
 # A jar never gives a cookie to a host that it is not for.
 law staysHome(c: Cookie, u: url.Url, v: url.Url, line: Bytes, at: int):

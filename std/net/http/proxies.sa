@@ -1,0 +1,496 @@
+use std.encoding.base64
+use std.encoding.hex
+use std.internal.h2
+use std.net.textproto
+use std.net.url
+use std.strconv
+use std.strings
+
+# Lowering keeps the letters that a header name may have.
+proof lowerName(s: Bytes):
+    require textproto.isName(s)
+    ensure textproto.isName(strings.toLower(s))
+    assert all('!' <= c <= '~' and c != ':' for c in s)
+    assert all('!' <= strings.lower(x) <= '~' and strings.lower(x) != ':' for x in s):
+        assert '!' <= x <= '~' and x != ':'
+        assert strings.lower(x) == x + 32 if 'A' <= x <= 'Z' else strings.lower(x) == x
+    assert all('!' <= c <= '~' and c != ':' for c in strings.toLower(s))
+    assert len(strings.toLower(s)) == len(s)
+
+# A name has only signs that text may have.
+proof nameIsText(s: Bytes):
+    require textproto.isName(s)
+    ensure textproto.isText(s)
+    assert all('!' <= c <= '~' and c != ':' for c in s)
+    assert all(c >= ' ' and c != 127 or c == '\t' for c in s)
+
+proof cleanIsText(s: Bytes):
+    require url.isClean(s)
+    ensure textproto.isText(s)
+    assert all('!' <= c <= '~' for c in s)
+    assert all(c >= ' ' and c != 127 or c == '\t' for c in s)
+
+# Digits and a sign are text.
+proof digitsText(n: int):
+    decreases n
+    require n >= 0
+    ensure textproto.isText(strconv.digits(n))
+    if n < 10:
+        assert '0' <= '0' + n <= '9'
+    else:
+        digitsText(n // 10)
+        assert all(c >= ' ' and c != 127 or c == '\t' for c in strconv.digits(n // 10))
+        assert '0' <= '0' + n % 10 <= '9'
+
+proof intTextIsText(n: int):
+    ensure textproto.isText(strconv.intText(n))
+    if n < 0:
+        digitsText(-n)
+    else:
+        digitsText(n)
+
+proof compText(hs: List[textproto.Header]):
+    require all(textproto.isText(h.value) for h in hs)
+    ensure all(
+        textproto.isText(h.value)
+        for h in [textproto.Header(strings.toLower(x.name), x.value) for x in hs if not isAboutConnection(x.name)]
+    )
+    decreases len(hs)
+    if len(hs) == 0:
+        pass
+    else:
+        short = hs[:len(hs) - 1]
+        compText(short)
+        last = hs[len(hs) - 1]
+        assert [textproto.Header(strings.toLower(x.name), x.value) for x in hs if not isAboutConnection(x.name)] == [textproto.Header(strings.toLower(x.name), x.value) for x in short if not isAboutConnection(x.name)] + ([textproto.Header(strings.toLower(last.name), last.value)] if not isAboutConnection(last.name) else [])
+
+proof compName(hs: List[textproto.Header]):
+    require all(textproto.isName(h.name) for h in hs)
+    ensure all(
+        textproto.isName(h.name)
+        for h in [textproto.Header(strings.toLower(x.name), x.value) for x in hs if not isAboutConnection(x.name)]
+    )
+    decreases len(hs)
+    if len(hs) == 0:
+        pass
+    else:
+        short = hs[:len(hs) - 1]
+        compName(short)
+        last = hs[len(hs) - 1]
+        lowerName(last.name)
+        assert [textproto.Header(strings.toLower(x.name), x.value) for x in hs if not isAboutConnection(x.name)] == [textproto.Header(strings.toLower(x.name), x.value) for x in short if not isAboutConnection(x.name)] + ([textproto.Header(strings.toLower(last.name), last.value)] if not isAboutConnection(last.name) else [])
+
+proof textsJoin(a: List[textproto.Header], b: List[textproto.Header]):
+    require all(textproto.isText(h.value) for h in a)
+    require all(textproto.isText(h.value) for h in b)
+    ensure all(textproto.isText(h.value) for h in a + b)
+    assert all(textproto.isText(h.value) for h in a + b):
+        assert h in a or h in b
+
+proof namesJoin(a: List[textproto.Header], b: List[textproto.Header]):
+    require all(textproto.isName(h.name) for h in a)
+    require all(textproto.isName(h.name) for h in b)
+    ensure all(textproto.isName(h.name) for h in a + b)
+    assert all(textproto.isName(h.name) for h in a + b):
+        assert h in a or h in b
+
+proof fieldsAreRequest(c: Call):
+    assert textproto.isName(c.method) and len(c.host) > 0 and url.isClean(c.host)
+    assert len(c.target) > 0 and url.isClean(c.target)
+    assert all(isFree(h) for h in c.headers)
+    nameIsText(c.method)
+    cleanIsText(c.host)
+    cleanIsText(c.target)
+    assert textproto.isText("https")
+    assert textproto.isText(":method") and textproto.isText(":scheme")
+    assert textproto.isText(":authority") and textproto.isText(":path")
+    assert len(c.method) > 0 and len(c.target) > 0
+    assert all(textproto.isText(h.value) for h in c.headers)
+    assert all(textproto.isName(h.name) for h in c.headers)
+    intTextIsText(len(c.body))
+    assert textproto.isName("content-length")
+    mut size: List[textproto.Header] = []
+    if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH":
+        size = [textproto.Header("content-length", strconv.intText(len(c.body)))]
+    compText(c.headers)
+    compName(c.headers)
+    mut more = [textproto.Header(strings.toLower(x.name), x.value) for x in c.headers if not isAboutConnection(x.name)]
+    assert all(textproto.isText(h.value) for h in more)
+    assert all(textproto.isName(h.name) for h in more)
+    mut first = [
+        textproto.Header(":method", c.method),
+        textproto.Header(":scheme", "https"),
+        textproto.Header(":authority", c.host),
+        textproto.Header(":path", c.target)
+    ]
+    assert all(textproto.isText(h.value) for h in first)
+    textsJoin(first, size)
+    textsJoin(first + size, more)
+    namesJoin(size, more)
+    assert callFields(c, "https") == first + size + more
+    assert all(textproto.isText(h.value) for h in callFields(c, "https"))
+    assert callFields(c, "https")[4:] == size + more
+    assert all(textproto.isName(h.name) for h in callFields(c, "https")[4:])
+    assert callFields(c, "https")[0].name == ":method"
+    assert callFields(c, "https")[1].name == ":scheme"
+    assert callFields(c, "https")[2].name == ":authority"
+    assert callFields(c, "https")[3].name == ":path"
+    assert callFields(c, "https")[0].value != "" and callFields(c, "https")[3].value != ""
+    assert len(callFields(c, "https")) >= 4
+    assert h2.isRequest(callFields(c, "https"))
+
+proof textJoin(a: Bytes, b: Bytes):
+    require textproto.isText(a) and textproto.isText(b)
+    ensure textproto.isText(a + b)
+    assert all(c >= ' ' and c != 127 or c == '\t' for c in a + b):
+        assert c in a or c in b
+
+proof base64IsText(data: Bytes, a: base64.Alphabet, padded: bool):
+    require all(0 <= b < 256 for b in data)
+    ensure textproto.isText(base64.encode(data, a, padded))
+    base64.encodesPlainly(data, a, padded)
+    assert all('+' <= c <= 'z' for c in base64.encode(data, a, padded))
+    assert all(c >= ' ' and c != 127 or c == '\t' for c in base64.encode(data, a, padded))
+
+proof decodedBytes(s: Bytes, plus: bool, i: int):
+    decreases len(s) - i
+    require 0 <= i <= len(s) and all(0 <= c < 256 for c in s)
+    ensure all(0 <= b < 256 for b in url.decodeFrom(s, plus, i))
+    if i >= len(s):
+        assert url.decodeFrom(s, plus, i) == ""
+    elif s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some:
+        decodedBytes(s, plus, i + 3)
+        assert 0 <= hex.value(s[i + 1]).value < 16 and 0 <= hex.value(s[i + 2]).value < 16
+        assert 0 <= hex.value(s[i + 1]).value * 16 + hex.value(s[i + 2]).value < 256
+        assert all(0 <= b < 256 for b in url.decodeFrom(s, plus, i))
+    else:
+        decodedBytes(s, plus, i + 1)
+        assert 0 <= s[i] < 256
+        assert all(0 <= b < 256 for b in url.decodeFrom(s, plus, i))
+
+proof authIsFree(user: Bytes):
+    require all(0 <= c < 256 for c in user)
+    ensure all(isFree(h) for h in authority(user))
+    if user == "":
+        assert authority(user) == []
+    else:
+        assert authority(user) == [
+            textproto.Header(
+                "Proxy-Authorization",
+                "Basic " + base64.encode(url.decode(user, false), base64.Standard, true)
+            )
+        ]
+        decodedBytes(user, false, 0)
+        assert url.decode(user, false) == url.decodeFrom(user, false, 0)
+        assert all(0 <= b < 256 for b in url.decode(user, false))
+        base64IsText(url.decode(user, false), base64.Standard, true)
+        assert textproto.isText("Basic ")
+        textJoin("Basic ", base64.encode(url.decode(user, false), base64.Standard, true))
+        assert textproto.isText("Basic " + base64.encode(url.decode(user, false), base64.Standard, true))
+        assert textproto.isName("Proxy-Authorization")
+        assert not strings.equalFold("Proxy-Authorization", "host")
+        assert not strings.equalFold("Proxy-Authorization", "connection")
+        assert not strings.equalFold("Proxy-Authorization", "content-length")
+        assert not strings.equalFold("Proxy-Authorization", "transfer-encoding")
+        val = "Basic " + base64.encode(url.decode(user, false), base64.Standard, true)
+        h = textproto.Header("Proxy-Authorization", val)
+        assert h.name == "Proxy-Authorization" and h.value == val
+        assert textproto.isName(h.name) and textproto.isText(h.value)
+        assert not any(
+            strings.equalFold(h.name, own)
+            for own in ["host", "connection", "content-length", "transfer-encoding"]
+        )
+        assert isFree(h)
+
+proof freesJoin(a: List[textproto.Header], b: List[textproto.Header]):
+    require all(isFree(h) for h in a) and all(isFree(h) for h in b)
+    ensure all(isFree(h) for h in a + b)
+    assert all(isFree(h) for h in a + b):
+        assert h in a or h in b
+
+proof throughIsSound(c: Call, proxy: url.Url):
+    assert textproto.isName(c.method)
+    assert len(c.host) > 0 and url.isClean(c.host)
+    assert len(c.target) > 0 and url.isClean(c.target)
+    assert all(isFree(h) for h in c.headers)
+    assert url.isClean("http://" + c.host + c.target)
+    assert len("http://" + c.host + c.target) > 0
+    assert callThrough(c, proxy) == c.with(
+        target = "http://" + c.host + c.target,
+        headers = c.headers + authority(proxy.user)
+    )
+    authIsFree(proxy.user)
+    freesJoin(c.headers, authority(proxy.user))
+    assert all(isFree(h) for h in c.headers + authority(proxy.user))
+    assert isSound(callThrough(c, proxy))
+
+# Two texts one after the other.
+fn cat(a: Bytes, b: Bytes) -> Bytes:
+    ensure result == a + b
+    mut out: Bytes = []
+    out.append(a)
+    out.append(b)
+    return out
+
+# Runtime implementations of what the promises of the module say with tools of proofs.
+
+impl lineOf(h: textproto.Header) -> Bytes:
+    mut out: Bytes = []
+    out.append(h.name)
+    out.append(": ")
+    out.append(h.value)
+    out.append("\r")
+    return out
+
+impl cookiesIn(hs: List[textproto.Header]) -> Bytes:
+    mut parts: List[view Bytes] = []
+    for i in range(len(hs)):
+        invariant parts == [h.value for h in hs[:i] if h.name == "cookie"]
+        if hs[i].name == "cookie":
+            parts.push(hs[i].value)
+    assert parts == [h.value for h in hs if h.name == "cookie"]
+    return strings.join(parts, "; ").own()
+
+impl isAboutConnection(name: Bytes) -> bool:
+    return strings.equalFold(name, "keep-alive")
+        or strings.equalFold(name, "proxy-connection")
+        or strings.equalFold(name, "upgrade")
+        or strings.equalFold(name, "te")
+
+impl portOf(u: url.Url) -> int:
+    match u.port:
+        case Some(p):
+            return p
+        case None:
+            if u.scheme == "https":
+                return 443
+            if u.scheme == "socks5":
+                return 1080
+            return 80
+
+impl fieldsOf(r: Response, length: Option[int]) -> List[textproto.Header]:
+    mut kind: List[textproto.Header] = []
+    if not hasNoBody(r.status):
+        kind = [textproto.Header("content-type", kindText(r.kind))]
+    mut size: List[textproto.Header] = []
+    if length is Some and not hasNoBody(r.status):
+        size = [textproto.Header("content-length", strconv.intText(length.value))]
+    mut rest: List[textproto.Header] = []
+    for i in range(len(r.headers)):
+        invariant rest == [
+            textproto.Header(strings.toLower(h.name), h.value)
+            for h in r.headers[:i]
+            if not isAboutConnection(h.name)
+        ]
+        if not isAboutConnection(r.headers[i].name):
+            rest.push(textproto.Header(strings.toLower(r.headers[i].name), r.headers[i].value.clone()))
+    assert rest == [
+        textproto.Header(strings.toLower(h.name), h.value)
+        for h in r.headers
+        if not isAboutConnection(h.name)
+    ]
+    mut out: List[textproto.Header] = []
+    out.append(kind)
+    out.append(size)
+    out.append(rest)
+    return out
+
+impl callFields(c: Call, scheme: Bytes) -> List[textproto.Header]:
+    first = [
+        textproto.Header(":method", c.method.clone()),
+        textproto.Header(":scheme", scheme.clone()),
+        textproto.Header(":authority", c.host.clone()),
+        textproto.Header(":path", c.target.clone())
+    ]
+    mut size: List[textproto.Header] = []
+    if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH":
+        size = [textproto.Header("content-length", strconv.intText(len(c.body)))]
+    mut rest: List[textproto.Header] = []
+    for i in range(len(c.headers)):
+        invariant rest == [
+            textproto.Header(strings.toLower(h.name), h.value)
+            for h in c.headers[:i]
+            if not isAboutConnection(h.name)
+        ]
+        if not isAboutConnection(c.headers[i].name):
+            rest.push(textproto.Header(strings.toLower(c.headers[i].name), c.headers[i].value.clone()))
+    assert rest == [
+        textproto.Header(strings.toLower(h.name), h.value)
+        for h in c.headers
+        if not isAboutConnection(h.name)
+    ]
+    mut out: List[textproto.Header] = []
+    out.append(first)
+    out.append(size)
+    out.append(rest)
+    return out
+
+impl headOf(hs: List[textproto.Header]) -> Bytes:
+    rest = hs[4:]
+    assert rest == hs[4:]
+    mut others: List[Bytes] = []
+    for i in range(len(rest)):
+        invariant others == [lineOf(h) for h in rest[:i] if h.name != "cookie"]
+        if rest[i].name != "cookie":
+            others.push(lineOf(rest[i]))
+    assert others == [lineOf(h) for h in rest if h.name != "cookie"]
+    assert others == [lineOf(h) for h in hs[4:] if h.name != "cookie"]
+    mut hasHost = false
+    mut hasCookie = false
+    for i in range(4, len(hs)):
+        invariant hasHost == any(h.name == "host" for h in hs[4:i])
+        invariant hasCookie == any(h.name == "cookie" for h in hs[4:i])
+        if hs[i].name == "host":
+            hasHost = true
+        if hs[i].name == "cookie":
+            hasCookie = true
+    assert hasHost == any(h.name == "host" for h in hs[4:])
+    assert hasCookie == any(h.name == "cookie" for h in hs[4:])
+    mut host: List[Bytes] = []
+    if hs[2].value != "" and not hasHost:
+        host = [lineOf(textproto.Header("host", hs[2].value.clone()))]
+    mut cookies: List[Bytes] = []
+    if hasCookie:
+        cookies = [lineOf(textproto.Header("cookie", cookiesIn(hs[4:])))]
+    assert host == ([lineOf(textproto.Header("host", hs[2].value))] if hs[2].value != "" and not any(h.name == "host" for h in hs[4:]) else [])
+    assert cookies == ([lineOf(textproto.Header("cookie", cookiesIn(hs[4:])))] if any(h.name == "cookie" for h in hs[4:]) else [])
+    mut joined: List[Bytes] = []
+    joined.append(host)
+    joined.append(others)
+    joined.append(cookies)
+    assert joined == host + others + cookies
+    mut pieces: List[view Bytes] = []
+    for j in range(len(joined)):
+        invariant pieces == [joined[k] for k in range(j)]
+        pieces.push(joined[j])
+    assert pieces == [joined[k] for k in range(len(joined))]
+    assert pieces == joined
+    joinedText = strings.join(pieces, "\n")
+    assert joinedText == strings.join(joined, "\n")
+    assert joinedText == strings.join(host + others + cookies, "\n")
+    mut head: Bytes = []
+    head.append(joinedText)
+    proof:
+        specHost = [lineOf(textproto.Header("host", hs[2].value))] if hs[2].value != "" and not any(h.name == "host" for h in hs[4:]) else []
+        specOthers = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
+        specCookies = [lineOf(textproto.Header("cookie", cookiesIn(hs[4:])))] if any(h.name == "cookie" for h in hs[4:]) else []
+        assert host == specHost and others == specOthers and cookies == specCookies
+        assert host + others + cookies == specHost + specOthers + specCookies
+        assert head == strings.join(specHost + specOthers + specCookies, "\n")
+    return head
+
+impl requestOf(hs: List[textproto.Header], head: Bytes, take body: Bytes, at: int) -> Request from hs, head:
+    return Request(hs[0].value, hs[3].value, head, body, at)
+
+impl authority(user: Bytes) -> List[textproto.Header]:
+    if user == "":
+        return []
+    mut val: Bytes = "Basic "
+    val.append(base64.encode(url.decode(user, false), base64.Standard, true))
+    assert val == "Basic " + base64.encode(url.decode(user, false), base64.Standard, true)
+    return [textproto.Header("Proxy-Authorization", val)]
+
+impl callThrough(c: Call, proxy: url.Url) -> Call:
+    mut target: Bytes = "http://"
+    target.append(c.host)
+    target.append(c.target)
+    mut hs: List[textproto.Header] = []
+    hs.append(c.headers)
+    hs.append(authority(proxy.user))
+    assert target == "http://" + c.host + c.target
+    assert hs == c.headers + authority(proxy.user)
+    made = Call(c.method.clone(), c.host.clone(), target.clone(), hs.clone(), c.body.clone())
+    proof:
+        assert made == c.with(target = "http://" + c.host + c.target, headers = c.headers + authority(proxy.user))
+    return made
+
+proof headerLinesStep(hs: List[textproto.Header], n: int):
+    require 0 < n <= len(hs)
+    ensure headerLines(hs, n) == headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
+    pass
+
+impl tunnelTo(host: Bytes, port: int, proxy: url.Url) -> Bytes:
+    mut place: Bytes = host.clone()
+    place.append(":")
+    strconv.appendInt(mut place, port)
+    assert place == host + ":" + strconv.intText(port)
+    auth = authority(proxy.user)
+    mut out: Bytes = []
+    out.append("CONNECT ")
+    out.append(place)
+    out.append(" HTTP/1.1\r\nHost: ")
+    out.append(place)
+    out.append("\r\n")
+    for i in range(len(auth)):
+        invariant out == "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(auth, i)
+        proof:
+            headerLinesStep(auth, i + 1)
+        out.append(auth[i].name)
+        out.append(": ")
+        out.append(auth[i].value)
+        out.append("\r\n")
+    out.append("\r\n")
+    proof:
+        assert auth == authority(proxy.user)
+        assert len(auth) == len(authority(proxy.user))
+        assert out == "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(authority(proxy.user), len(authority(proxy.user))) + "\r\n"
+    return out
+
+impl bareHost(host: Bytes) -> Bytes:
+    a = strings.trimPrefix(host, "[")
+    return strings.trimSuffix(a, "]").own()
+
+impl isExempt(part: Bytes, to: url.Url) -> bool:
+    if part == "" or part == "*":
+        return part == "*"
+    host = bareHost(to.host)
+    ip = netip.parse(host)
+    slash = strings.cut(part, "/")
+    if slash is Some:
+        net = netip.parse(slash.value.before)
+        return net is Some and ip is Some and len(net.value) == len(ip.value) and strconv.isNumber(slash.value.after)
+            and strconv.number(slash.value.after) <= 8 * len(net.value) and netip.within(ip.value, net.value, strconv.number(slash.value.after))
+    hostPart = bareHost(part)
+    hostIp = netip.parse(hostPart)
+    if hostIp is Some:
+        return ip == hostIp
+    colon = strings.lastIndex(part, ":")
+    name = part[:colon.value] if colon is Some else part
+    if colon is Some and (not strconv.isNumber(part[colon.value + 1:]) or strconv.number(part[colon.value + 1:]) != portOf(to)):
+        return false
+    if ip is Some:
+        nameHost = bareHost(name)
+        return netip.parse(nameHost) == ip
+    first = strings.trimPrefix(name, "*")
+    below = strings.trimPrefix(first, ".")
+    dotBelow = cat(".", below)
+    return below != "" and (strings.hasSuffix(host, dotBelow) or host == below and below == name)
+
+fn exemptPart(part: Bytes, to: url.Url) -> bool:
+    ensure result == isExempt(strings.toLower(strings.trim(part, " \t")), to)
+    trimmed = strings.trim(part, " \t")
+    lowered = strings.toLower(trimmed)
+    return isExempt(lowered, to)
+
+impl proxyFor(http: Bytes, https: Bytes, none: Bytes, to: url.Url) -> Option[url.Url]:
+    named = https if to.scheme == "https" else http
+    bare = bareHost(to.host)
+    ip = netip.parse(bare)
+    if named == "" or to.host == "localhost" or ip is Some and netip.isLoopback(ip.value):
+        return None
+    mut exempt = false
+    parts = strings.split(none, ',')
+    for i in range(len(parts)):
+        invariant exempt == any(isExempt(strings.toLower(strings.trim(part, " \t")), to) for part in parts[:i])
+        if exemptPart(parts[i], to):
+            exempt = true
+    assert exempt == any(isExempt(strings.toLower(strings.trim(part, " \t")), to) for part in strings.split(none, ','))
+    if exempt:
+        return None
+    mut address: Bytes = named.own()
+    if not strings.contains(named, "://"):
+        address = cat("http://", named)
+    server = try url.parse(address)
+    if server.scheme == "http" or server.scheme == "https" or server.scheme == "socks5":
+        return Some(server)
+    return None

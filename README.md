@@ -43,7 +43,7 @@ law decodeUndoesEncode(xs: Bytes):
 - **Nothing is paid for at run time.** Invariants and proofs produce no machine code. [The benchmarks](bench/README.md) compare its speed with that of C, C++, Rust and Go, and show where it is still behind.
 - **Object-oriented and generic.** Types have methods, private fields and invariants. Interfaces carry laws that every type behind them has to keep.
 - **One toolchain, with nothing below it.** The prover, the proof checker, the code generator and the writer of executables are its own. There is no LLVM, no external solver and no linker.
-- **A standard library written in Saru** and proved like any other code. It is growing to the scope of Go's, and [std/README.md](std/README.md) lists the modules.
+- **A standard library written in Saru** and proved like any other code. It has the scope of Go's, and [std/README.md](std/README.md) lists the modules.
 
 ## Getting started
 

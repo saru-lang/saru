@@ -45,6 +45,7 @@ func TestDialsWithin(t *testing.T) {
 	exe := program(t, `use std.errors
 use std.net
 use std.net.http
+use std.net.http.cookiejar
 use std.strconv
 impl f(port: int, ms: int, web: int) -> int:
     if ms <= 0 or ms > 60000:
@@ -61,7 +62,7 @@ impl f(port: int, ms: int, web: int) -> int:
                 return 1 if why is TimedOut else 2
     match http.errand("GET", address, "", ""):
         case Some(e):
-            mut client = http.clientWith(3, ms, 1000)
+            mut client = http.clientWith(3, ms, 1000, http.Direct, cookiejar.new())
             match client.send(e):
                 case Ok(reply):
                     return reply.status
