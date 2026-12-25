@@ -1,6 +1,6 @@
 # Examples
 
-Run one with `saru run`, as in `bin/saru run examples/basics sort 3 1 2`.
+`tasks` and `fetch` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
 
 | Example | What is proved |
 | --- | --- |
@@ -12,17 +12,17 @@ Run one with `saru run`, as in `bin/saru run examples/basics sort 3 1 2`.
 | [rooms](../examples/rooms) | Room bookings read from text; accepted bookings never overlap |
 | [rle](../examples/rle) | Run-length coding; decoding an encoding gives back the input |
 | [shop](../examples/shop) | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. `online` serves the same shop over HTTP, and its state after a restart is that of the requests in its log |
-| [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; writing it never loses a task that it had, and a file that cannot be read stays as it is |
+| [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; what it writes has every task that it read |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
 | [poll](../examples/poll) | A poll on the web, where every connection is a task and one task owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |
-| [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS; it shows a reply only when it is whole |
+| [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS. It is a `main` alone, without promises of its own |
 | [compiler](../examples/compiler) | Compiling arithmetic for a stack machine keeps its value |
 
 `fetch` is a command that uses the network:
 
 ```sh
-bin/saru run examples/fetch fetch https://api.github.com/zen
+bin/saru run examples/fetch https://example.com
 ```
 
 `poll` serves until somebody closes it:

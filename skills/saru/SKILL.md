@@ -7,7 +7,9 @@ description: Write, change, prove, run or review programs in the Saru language, 
 
 A program in Saru says what must be true and how to compute it. `saru check` proves that the second does the first for every input, so there are no tests to write. A person reads and approves the promises. The code and the proofs are the agent's.
 
-A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. `use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.mod`.
+A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. A directory with a file `main.sa` is a [program](references/programs.md#programs), which begins at the `main` of that file.
+
+`use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.mod`.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, say so to the person it belongs to, because a weaker promise is proved more easily and says less.
 
@@ -228,10 +230,10 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | `saru check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
 | `saru check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
 | `saru fmt DIR` | Gives the files their order and layout. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
-| `saru run DIR FUNCTION ARGUMENTS` | Proves, then runs |
-| `saru build -o FILE DIR FUNCTION` | Proves, then writes an executable |
-| `saru run --without all DIR FUNCTION ARGUMENTS` | Runs without optimizations. A result that is wrong only without this flag shows a mistake of the compiler, to be reported. `build` takes the flag too |
-| `saru perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
+| `saru run DIR ARGUMENTS` | Proves the program, then runs it. Without a `main.sa`, a function of `spec.sa` is named after `DIR`, here and below |
+| `saru build -o FILE DIR` | Proves, then writes an executable |
+| `saru run --without all DIR ARGUMENTS` | Runs without optimizations. A result that is wrong only without this flag shows a mistake of the compiler, to be reported. `build` takes the flag too |
+| `saru perf DIR ARGUMENTS` | Proves, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets the package use another one |
 
 The work is done when `fmt` has run and `check` ends with `0 failed`.

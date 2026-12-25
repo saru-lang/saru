@@ -16,7 +16,7 @@ import (
 type Library func(module string) map[string]string
 
 // Package is a tree of source files and the packages that they may use. The
-// file spec.sa of a directory holds its promises.
+// file spec.sa of a directory holds its promises, and main.sa makes it a program.
 type Package struct {
 	Name  string // what tells it from the others, and "" for the package at hand
 	Files map[string]string
@@ -131,6 +131,9 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.prog.Index()
 	first := &module{pkg: root}
 	first.parse(root.Module(""))
+	if root.Program() {
+		first.entry()
+	}
 	order := []*module{first, language()}
 	c.mods[""] = first
 	if root.Path != "" {
@@ -149,11 +152,11 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
 			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; a program that does more than compute is a service or a program, which spec.sa declares")
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std.os and connections in std.net")
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
-			if !mine && short != tasksUse && slices.Contains(strings.Split(u.text, "/"), "internal") {
+			if !mine && !strings.HasPrefix(short, tasksUse) && slices.Contains(strings.Split(u.text, "/"), "internal") {
 				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", strings.ReplaceAll(u.text, "/", "."))
 			}
 			if m := c.mods[path]; m != nil {
@@ -169,12 +172,13 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 				m.prefix = "bits"
 			} else if path == "std/syscall" {
 				m.prefix = "syscall"
-			} else if path == tasksPath || path == machinePath {
+			} else if path == tasksPath || path == machinePath || path == entryPath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
-			} else if short = strings.TrimPrefix(short, tasksUse); names[short] == 0 {
-				names[short], m.prefix = 1, short
-			} else if names[short]++; names[short] > 1 {
-				m.prefix = fmt.Sprintf("%s'%d", short, names[short])
+			} else if name := strings.TrimPrefix(short, tasksUse); names[name] == 0 {
+				names[name], m.prefix = 1, name
+			} else {
+				names[name]++
+				m.prefix = fmt.Sprintf("%s'%d", name, names[name])
 			}
 			m.parse(found)
 			c.mods[path], order[i].seen[short] = m, m
@@ -236,6 +240,9 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.held()
 	c.steadies()
 	borrows(c.prog, c.calls)
+	if root.Program() {
+		c.prog.Services = append(c.prog.Services, core.Service{Word: "program", Name: EntryName, Run: c.prog.Fn(begin)})
+	}
 	return c.prog, "", nil
 }
 

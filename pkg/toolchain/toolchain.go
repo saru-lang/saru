@@ -3,7 +3,9 @@ package toolchain
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -355,6 +357,20 @@ func proved(dir, fn string) (*Result, *core.Fn, error) {
 	return r, f, nil
 }
 
+// Entry is where a program begins, and the name that the program goes by.
+type Entry struct{ Name, Function string }
+
+// Program gives the entry of a directory that is a program.
+func Program(dir string) (e Entry, ok bool, err error) {
+	if _, err := os.Stat(filepath.Join(dir, frontend.EntryFile)); errors.Is(err, fs.ErrNotExist) {
+		return e, false, nil
+	} else if err != nil {
+		return e, false, err
+	}
+	at, err := filepath.Abs(dir)
+	return Entry{filepath.Base(at), frontend.EntryName}, err == nil, err
+}
+
 // Build writes an executable that runs fn. It writes nothing
 // unless every obligation of the package is proved.
 func Build(dir, fn, out string, o native.Options) (*Result, error) {
@@ -369,10 +385,10 @@ func Build(dir, fn, out string, o native.Options) (*Result, error) {
 	return r, install(out, code)
 }
 
-// Run proves the package and becomes the program that runs fn, so it returns
+// Run proves the package and becomes the program that begins at e, so it returns
 // only if it cannot. The target is the Host.
-func Run(dir, fn string, o native.Options, args []string) (*Result, error) {
-	r, f, err := proved(dir, fn)
+func Run(dir string, e Entry, o native.Options, args []string) (*Result, error) {
+	r, f, err := proved(dir, e.Function)
 	if f == nil {
 		return r, err
 	}
@@ -381,11 +397,11 @@ func Run(dir, fn string, o native.Options, args []string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	exe, err := keep(fn, code)
+	exe, err := keep(e.Name, code)
 	if err != nil {
 		return nil, err
 	}
-	return r, syscall.Exec(exe, append([]string{fn}, args...), os.Environ())
+	return r, syscall.Exec(exe, append([]string{e.Name}, args...), os.Environ())
 }
 
 // keep puts a program into the cache, where the same one has the same place

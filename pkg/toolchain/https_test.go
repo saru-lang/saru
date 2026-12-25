@@ -165,7 +165,7 @@ func TestHTTPS(t *testing.T) {
 	stranger := issue(t, p256, nil, authority)
 
 	trust(t, ca)
-	fetch := tool(t, "../../examples/fetch")
+	fetch := tool(t, "testdata/fetch")
 
 	body := make([]byte, 300000)
 	rand.Read(body)

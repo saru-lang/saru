@@ -96,6 +96,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident |
 | `syscall` | System calls, which only the library uses |
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it |
+| `internal/entry` | What a program does when its `main` is over |
 | `internal/bodies` | Where the body of an HTTP message ends, whose size is said before or comes in chunks |
 | `internal/dns` | Questions and answers of name servers |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` |
