@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -122,7 +123,7 @@ func TestAcquainted(t *testing.T) {
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Fn("f"), true, tested(t))
+	code, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Target: tested(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
