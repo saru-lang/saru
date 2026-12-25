@@ -75,6 +75,30 @@ Laws can speak of `step`, and of `notesAfter(events)`, the state after any event
 
 `saru run DIR notes ARGUMENTS` passes the arguments on. The program ends with the code in `Done`, which it chooses besides those above.
 
+## What a call did outside
+
+In an `ensure`, `acts` is the list of all that the call did over the network, in order. `std/outside/spec.sa` has the type of an act and functions that count them:
+
+```python
+use std.net
+use std.outside
+
+fn ask(place: Bytes, data: Bytes) -> bool:
+    ensure outside.dials(acts) == 1
+    ensure not result or acts == [
+        outside.Dialed(outside.plain(place)), outside.Sent(outside.plain(place), data)
+    ]
+```
+
+The list has everything, so what a promise does not allow is refused: a second connection, data sent twice, or a failure without a try. Only the standard library adds to it. Code and proofs can read `acts` too, in an `assert` or an `invariant`. A loop that does something outside needs an invariant about it.
+
+- A function that promises nothing about `acts` may have done anything, so a caller can promise nothing of its own.
+- A task that a function starts is one act, `Began`, and what the task does is not in the list.
+- Files, programs and the clock are not in it, and neither is the end of a connection whose value is given up.
+- Where a call goes through an interface, the promise of the interface has to speak of `acts`.
+
+A promise that covers reuse or repetition compares `acts` with what was there before. `Client` in `std/net/http/spec.sa` does so for connections that wait.
+
 ## Servers
 
 A server starts a task for each connection, and the task is plain code that reads, writes and waits:

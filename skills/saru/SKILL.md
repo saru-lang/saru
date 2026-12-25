@@ -104,6 +104,8 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
     ensure total(both) == total(a) + total(b)
 ```
 
+Whatever a promise allows, some code will do, so it has to exclude each result that would be wrong. The same goes for what a function does outside of the program: [acts](references/programs.md#what-a-call-did-outside) tells how often a connection was opened and what was sent.
+
 - Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
 - A body is a series of `name = value`, `if` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
@@ -234,4 +236,4 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | `saru perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets the package use another one |
 
-The work is done when `fmt` has run and `check` ends with `0 failed`.
+The work is done when `fmt` has run and `check` ends with `0 failed`. Below that it may list functions as `unsaid`: no promise mentions their result, a parameter that they change, or their `acts`, so any code at all would pass there. Say what is meant, or tell the person whom the promise belongs to that only a test covers it.

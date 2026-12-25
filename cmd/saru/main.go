@@ -232,6 +232,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		for _, l := range r.Waits {
 			fmt.Fprintf(w, "may wait for ever: %s, because nothing shows that the loop at %s ends\n", l.Function, l.Loop)
 		}
+		for _, u := range r.Unsaid {
+			fmt.Fprintf(w, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
+		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {
 				fmt.Fprintf(w, "slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)
