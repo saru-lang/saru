@@ -141,9 +141,11 @@ func (c *compiler) Compress1() {
 		if i < 16 {
 			c.rrr(su0, m(0), m(1), m(2))
 		}
-		c.one(next, 21, 0)
-		c.rrr([]uint32{choose, parity, major, parity}[i/5], 0, 1, 20)
-		c.rrr(orrV, 1, 21, 21)
+		// The fifth number of the next round goes to the other register, so
+		// that no round waits on a move.
+		e := [2]reg{1, 21}
+		c.one(next, e[(i+1)%2], 0)
+		c.rrr([]uint32{choose, parity, major, parity}[i/5], 0, e[i%2], 20)
 		if i < 16 {
 			c.one(su1, m(0), m(3))
 		}
