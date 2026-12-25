@@ -97,47 +97,80 @@ func (c *compiler) Turn24() {
 		c.one(load4x, r, 17)
 	}
 	c.one(load1x, 24, 17)
-	c.Load(17, 24)
+	c.Load(17, 12)
 	c.Label("turn 24")
-	// The sums of the columns are in v25 to v29, and what each column gets.
-	sum := func(x reg) reg { return 25 + x%5 }
-	for x := range reg(5) {
-		four(xor3, sum(x), x, x+5, x+10)
+	// Each round reads the state from some registers and leaves it in others, so
+	// that no number has to move. This is the order of Go's keccakF1600 for ARM64,
+	// in which two rounds bring each number back to its register.
+	for range 2 {
+		four(xor3, 25, 10, 15, 20)
+		four(xor3, 26, 11, 16, 21)
+		four(xor3, 27, 12, 17, 22)
+		four(xor3, 28, 13, 18, 23)
+		four(xor3, 29, 14, 19, 24)
+		four(xor3, 25, 0, 5, 25)
+		four(xor3, 26, 1, 6, 26)
+		four(xor3, 27, 2, 7, 27)
+		four(xor3, 28, 3, 8, 28)
+		four(xor3, 29, 4, 9, 29)
+		c.rrr(rax, 30, 25, 27)
+		c.rrr(rax, 31, 26, 28)
+		c.rrr(rax, 27, 27, 29)
+		c.rrr(rax, 28, 28, 25)
+		c.rrr(rax, 29, 29, 26)
+		c.rrr(eorV, 0, 0, 29)
+		four(xar, 25, 1, 30, 63)
+		four(xar, 1, 6, 30, 20)
+		four(xar, 6, 9, 28, 44)
+		four(xar, 9, 22, 31, 3)
+		four(xar, 22, 14, 28, 25)
+		four(xar, 14, 20, 29, 46)
+		four(xar, 26, 2, 31, 2)
+		four(xar, 2, 12, 31, 21)
+		four(xar, 12, 13, 27, 39)
+		four(xar, 13, 19, 28, 56)
+		four(xar, 19, 23, 27, 8)
+		four(xar, 23, 15, 29, 23)
+		four(xar, 15, 4, 28, 37)
+		four(xar, 28, 24, 28, 50)
+		four(xar, 24, 21, 30, 62)
+		four(xar, 8, 8, 27, 9)
+		four(xar, 4, 16, 30, 19)
+		four(xar, 16, 5, 29, 28)
+		four(xar, 5, 3, 27, 36)
+		four(xar, 27, 18, 27, 43)
+		four(xar, 3, 17, 31, 49)
+		four(xar, 30, 11, 30, 54)
+		four(xar, 31, 7, 31, 58)
+		four(xar, 29, 10, 29, 61)
+		four(clear, 20, 26, 22, 8)
+		four(clear, 21, 8, 23, 22)
+		four(clear, 22, 22, 24, 23)
+		four(clear, 23, 23, 26, 24)
+		four(clear, 24, 24, 8, 26)
+		c.one(again, 26, 16)
+		four(clear, 17, 30, 19, 3)
+		four(clear, 18, 3, 15, 19)
+		four(clear, 19, 19, 16, 15)
+		four(clear, 15, 15, 30, 16)
+		four(clear, 16, 16, 3, 30)
+		four(clear, 10, 25, 12, 31)
+		four(clear, 11, 31, 13, 12)
+		four(clear, 12, 12, 14, 13)
+		four(clear, 13, 13, 25, 14)
+		four(clear, 14, 14, 31, 25)
+		four(clear, 7, 29, 9, 4)
+		four(clear, 8, 4, 5, 9)
+		four(clear, 9, 9, 6, 5)
+		four(clear, 5, 5, 29, 6)
+		four(clear, 6, 6, 4, 29)
+		four(clear, 3, 27, 0, 28)
+		four(clear, 4, 28, 1, 0)
+		four(clear, 0, 0, 2, 1)
+		four(clear, 1, 1, 27, 2)
+		four(clear, 2, 2, 28, 27)
+		c.rrr(eorV, 0, 0, 26)
 	}
-	for x := range reg(5) {
-		four(xor3, sum(x), sum(x), x+15, x+20)
-	}
-	c.rrr(rax, 30, sum(4), sum(1)) // for column 0
-	c.rrr(rax, sum(1), sum(1), sum(3))
-	c.rrr(rax, sum(3), sum(3), sum(0))
-	c.rrr(rax, sum(0), sum(0), sum(2))
-	c.rrr(rax, sum(2), sum(2), sum(4))
-	gets := func(i reg) reg { return []reg{30, sum(0), sum(1), sum(2), sum(3)}[i%5] }
-	c.rrr(eorV, 0, 0, gets(0))
-	// Each number but the first goes to the place of the next in one circle.
-	turned := func(d, i reg) { four(xar, d, i, gets(i), reg(64-native.TurnsSHA3[i])) }
-	to := func(i reg) reg { x, y := i%5, i/5; return y + 5*((2*x+3*y)%5) }
-	from := map[reg]reg{}
-	for i := range reg(25) {
-		from[to(i)] = i
-	}
-	turned(sum(4), 1)
-	d := reg(1)
-	for ; from[d] != 1; d = from[d] {
-		turned(d, from[d])
-	}
-	c.rrr(orrV, d, sum(4), sum(4))
-	for y := reg(0); y < 25; y += 5 {
-		c.rrr(orrV, 25, y, y)
-		c.rrr(orrV, 26, y+1, y+1)
-		four(clear, y, y, y+2, y+1)
-		four(clear, y+1, y+1, y+3, y+2)
-		four(clear, y+2, y+2, y+4, y+3)
-		four(clear, y+3, y+3, 25, y+4)
-		four(clear, y+4, y+4, 26, 25)
-	}
-	c.one(again, 25, 16)
-	c.rrr(eorV, 0, 0, 25)
 	c.Subi(17, 17, 1)
 	c.Cbnz(17, "turn 24")
 	for r := reg(0); r < 24; r += 4 {

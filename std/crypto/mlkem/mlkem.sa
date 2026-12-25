@@ -2,447 +2,6 @@ use std.crypto.sha3
 use std.internal.modular
 use std.math.bits
 
-
-proof widthMax(k: Kind):
-    ensure 0 <= wide(k) * count(k) <= 44 and 0 <= narrow(k) <= 5
-    match k:
-        case Kem768:
-            pass
-        case Kem1024:
-            pass
-
-proof countMax(k: Kind):
-    ensure 1 <= count(k) and count(k) <= 4
-    match k:
-        case Kem768:
-            pass
-        case Kem1024:
-            pass
-
-proof evenBounds(seed: Bytes, i: int, j: int):
-    require 0 <= i and i < 4 and 0 <= j and j < 4
-    ensure len(even(seed, i, j)) == 256
-    pass
-
-proof drawnBelow(s: Bytes, n: int):
-    require n >= 0
-    ensure all(x < prime for x in drawn(s, n))
-    decreases n
-    if n > 0:
-        drawnBelow(s, n - 1)
-        drawnNext(s, n)
-    else:
-        assert drawn(s, n) == []
-
-proof evenBound(seed: Bytes, i: int, j: int):
-    require 0 <= i and i < 4 and 0 <= j and j < 4
-    ensure all(x < p for x in even(seed, i, j))
-    got = drawn(sha3.shake128(seed + [j, i], 840), 560)
-    drawnBelow(sha3.shake128(seed + [j, i], 840), 560)
-    assert all(even(seed, i, j)[t] < p for t in range(256)):
-        assert even(seed, i, j)[t] == (got[t] if t < len(got) else 0)
-
-fn polyFast(s: Bytes, d: int, i: int) -> List[u16]:
-    require 1 <= d and d <= 12 and 0 <= i and 32 * d * (i + 1) <= len(s)
-    ensure result == polynomial(s, d, i)
-    ensure len(result) == 256 and all(x < p for x in result) and all(x < bits.two(d) for x in result)
-    proof:
-        assert 32 * d * i <= len(s)
-        assert len(s[32 * d * i:32 * d * (i + 1)]) == 32 * d
-    if d == 12:
-        proof:
-            twoTwelve()
-        return numbers12Fast(s[32 * d * i:32 * d * (i + 1)])
-    return numbersFast(s[32 * d * i:32 * d * (i + 1)], d)
-
-fn buildMatrix(k: Kind, rho: Bytes) -> List[u16]:
-    require len(rho) == 32
-    ensure len(result) == 256 * count(k) * count(k)
-    ensure all(result[idx] == even(rho, idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-        for idx in range(256 * count(k) * count(k)))
-    c = count(k)
-    mut out: List[u16] = []
-    out.reserve(256 * c * c)
-    for t in range(c * c):
-        invariant len(out) == 256 * t
-        invariant all(out[idx] == even(rho, idx // (256 * c), (idx // 256) % c)[idx % 256]
-            for idx in range(256 * t))
-        row = t // c
-        col = t % c
-        proof:
-            countMax(k)
-            assert c == count(k)
-            divMod(t, c, row, col)
-            assert t == c * row + col and 0 <= col and col < c
-            assert 0 <= row and row < c
-            assert row < 4 and col < 4
-        p = evenFast(rho, row, col)
-        proof:
-            assert len(p) == 256
-            assert row < 4 and col < 4
-        before = len(out)
-        out.append(p)
-        proof:
-            assert before == 256 * t
-            assert len(out) == 256 * (t + 1)
-            assert all(out[idx] == even(rho, idx // (256 * c), (idx // 256) % c)[idx % 256]
-                for idx in range(256 * (t + 1))):
-                if idx < 256 * t:
-                    assert idx < before
-                else:
-                    j = idx - 256 * t
-                    assert 0 <= j and j < 256
-                    assert out[idx] == p[j]
-                    assert p[j] == even(rho, row, col)[j]
-                    divMod(t, c, row, col)
-                    assert t == c * row + col and 0 <= col and col < c
-                    assert idx == 256 * t + j
-                    assert idx == 256 * c * row + (256 * col + j)
-                    assert 0 <= 256 * col + j and 256 * col + j < 256 * c
-                    divMod(idx, 256 * c, row, 256 * col + j)
-                    assert idx // (256 * c) == row
-                    assert idx // 256 == t
-                    assert (idx // 256) % c == col
-    proof:
-        assert len(out) == 256 * c * c
-        assert len(out) == 256 * count(k) * count(k)
-        assert c == count(k)
-        assert all(out[idx] == even(rho, idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-            for idx in range(256 * count(k) * count(k))):
-            assert idx < len(out)
-    return out
-
-fn buildSecret(k: Kind, sigma: Bytes) -> List[u16]:
-    require len(sigma) == 32
-    ensure len(result) == 256 * count(k) and all(x < p for x in result)
-    ensure all(result[idx] == turned(small(sigma, idx // 256))[idx % 256] for idx in range(256 * count(k)))
-    c = count(k)
-    mut out: List[u16] = []
-    out.reserve(256 * c)
-    for i in range(c):
-        invariant len(out) == 256 * i and all(x < p for x in out)
-        invariant all(out[idx] == turned(small(sigma, idx // 256))[idx % 256] for idx in range(256 * i))
-        mut p = smallFast(sigma, i)
-        proof:
-            assert len(p) == 256
-        nttInPlace(mut p)
-        proof:
-            assert p == turned(small(sigma, i))
-        before = len(out)
-        out.append(p)
-        proof:
-            assert before == 256 * i
-            assert len(out) == 256 * (i + 1)
-            assert all(out[idx] == turned(small(sigma, idx // 256))[idx % 256] for idx in range(256 * (i + 1))):
-                if idx < 256 * i:
-                    assert idx < before
-                else:
-                    j = idx - 256 * i
-                    assert 0 <= j and j < 256
-                    assert out[idx] == p[j]
-                    assert idx // 256 == i
-                    assert idx % 256 == j
-                    assert p[j] == turned(small(sigma, i))[j]
-    proof:
-        assert len(out) == 256 * c
-        assert c == count(k)
-    return out
-
-proof acrossRowDef(k: Kind, seed: Bytes, i: int, n: int):
-    require 1 <= n and n <= 4 and 0 <= i and i < 4
-    ensure acrossRow(k, seed, i, n) == plus(acrossRow(k, seed, i, n - 1),
-        product(even(halves(k, seed)[:32], i, n - 1), secretAt(k, seed, n - 1)))
-    pass
-
-proof publicAtDef(k: Kind, seed: Bytes, i: int):
-    require 0 <= i and i < 4
-    ensure publicAt(k, seed, i) == plus(acrossRow(k, seed, i, count(k)),
-        turned(small(halves(k, seed)[32:], count(k) + i)))
-    pass
-
-proof sliceMatrix(matrix: List[u16], k: Kind, rho: Bytes, i: int, m: int):
-    require 0 <= i and i < count(k) and 0 <= m and m < count(k)
-    require len(matrix) == 256 * count(k) * count(k)
-    require all(matrix[idx] == even(rho, idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-        for idx in range(256 * count(k) * count(k)))
-    ensure 0 <= (i * count(k) + m) * 256 and (i * count(k) + m + 1) * 256 <= len(matrix)
-    ensure matrix[(i * count(k) + m) * 256:(i * count(k) + m + 1) * 256] == even(rho, i, m)
-    countMax(k)
-    match k:
-        case Kem768:
-            assert count(k) == 3
-        case Kem1024:
-            assert count(k) == 4
-    assert all(matrix[(i * count(k) + m) * 256 + j] == even(rho, i, m)[j] for j in range(256)):
-        assert 0 <= j and j < 256
-        idx = (i * count(k) + m) * 256 + j
-        assert 0 <= idx and idx < len(matrix)
-        divMod(idx, 256, i * count(k) + m, j)
-        match k:
-            case Kem768:
-                divMod(idx, 768, i, 256 * m + j)
-                divMod(i * 3 + m, 3, i, m)
-            case Kem1024:
-                divMod(idx, 1024, i, 256 * m + j)
-                divMod(i * 4 + m, 4, i, m)
-        assert idx // (256 * count(k)) == i
-        assert (idx // 256) % count(k) == m
-        assert idx % 256 == j
-    assert len(matrix[(i * count(k) + m) * 256:(i * count(k) + m + 1) * 256]) == 256
-    listEqSame(matrix[(i * count(k) + m) * 256:(i * count(k) + m + 1) * 256], even(rho, i, m))
-
-proof sliceHat(v: List[u16], k: Kind, seed: Bytes, m: int):
-    require 0 <= m and m < count(k)
-    require len(v) == 256 * count(k)
-    require all(v[idx] == turned(small(seed, idx // 256))[idx % 256] for idx in range(256 * count(k)))
-    ensure 0 <= m * 256 and (m + 1) * 256 <= len(v)
-    ensure v[m * 256:(m + 1) * 256] == turned(small(seed, m))
-    countMax(k)
-    assert all(v[m * 256 + j] == turned(small(seed, m))[j] for j in range(256)):
-        assert 0 <= j and j < 256
-        idx = m * 256 + j
-        assert idx // 256 == m and idx % 256 == j
-    assert len(v[m * 256:(m + 1) * 256]) == 256
-    listEqSame(v[m * 256:(m + 1) * 256], turned(small(seed, m)))
-
-proof sliceSecret(secretHat: List[u16], k: Kind, seed: Bytes, m: int):
-    require 0 <= m and m < count(k)
-    require len(secretHat) == 256 * count(k)
-    require all(secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k)))
-    ensure secretHat[m * 256:(m + 1) * 256] == secretAt(k, seed, m)
-    assert all(secretHat[m * 256 + j] == secretAt(k, seed, m)[j] for j in range(256)):
-        assert 0 <= j and j < 256
-        idx = m * 256 + j
-        assert idx // 256 == m and idx % 256 == j
-    assert len(secretHat[m * 256:(m + 1) * 256]) == 256
-    listEqSame(secretHat[m * 256:(m + 1) * 256], secretAt(k, seed, m))
-
-fn publicAtFast(k: Kind, seed: Bytes, i: int, matrix: List[u16], secretHat: List[u16], sigma: Bytes) -> List[u16]:
-    require len(seed) == 32 and len(sigma) == 32 and 0 <= i and i < count(k)
-    require len(matrix) == 256 * count(k) * count(k) and len(secretHat) == 256 * count(k)
-    require sigma == halves(k, seed)[32:]
-    require all(matrix[idx] == even(halves(k, seed)[:32], idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-        for idx in range(256 * count(k) * count(k)))
-    require all(secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k)))
-    ensure result == publicAt(k, seed, i)
-    mut out: List[u16] = []
-    out.reserve(256)
-    for j in range(256):
-        invariant len(out) == j and all(x == 0 for x in out)
-        out.push(0)
-    proof:
-        assert len(out) == 256
-        assert out == [0 for j in range(256)]
-        assert acrossRow(k, seed, i, 0) == [0 for j in range(256)]
-        countMax(k)
-    c = count(k)
-    for m in range(c):
-        invariant len(out) == 256 and all(x < p for x in out)
-        invariant out == acrossRow(k, seed, i, m)
-        proof:
-            assert 0 <= m and m < c
-            assert m < count(k)
-            acrossRowDef(k, seed, i, m + 1)
-            countMax(k)
-            assert (i * count(k) + m + 1) * 256 <= len(matrix)
-            sliceMatrix(matrix, k, halves(k, seed)[:32], i, m)
-            sliceSecret(secretHat, k, seed, m)
-        ms = matrix[(i * c + m) * 256:(i * c + m + 1) * 256]
-        sh = secretHat[m * 256:(m + 1) * 256]
-        proof:
-            assert ms == even(halves(k, seed)[:32], i, m)
-            assert sh == secretAt(k, seed, m)
-            assert len(ms) == 256 and len(sh) == 256
-            assert all(x < p for x in ms) and all(x < p for x in sh):
-                evenBounds(halves(k, seed)[:32], i, m)
-                evenBound(halves(k, seed)[:32], i, m)
-        mulAdd(mut out, ms, sh)
-        proof:
-            assert out == plus(acrossRow(k, seed, i, m), product(even(halves(k, seed)[:32], i, m), secretAt(k, seed, m)))
-            assert out == acrossRow(k, seed, i, m + 1)
-    proof:
-        assert out == acrossRow(k, seed, i, count(k))
-    mut t = smallFast(sigma, count(k) + i)
-    proof:
-        assert t == small(sigma, count(k) + i)
-        assert t == small(halves(k, seed)[32:], count(k) + i)
-        assert len(t) == 256
-    nttInPlace(mut t)
-    proof:
-        assert t == turned(small(halves(k, seed)[32:], count(k) + i))
-    addPoly(mut out, t)
-    proof:
-        publicAtDef(k, seed, i)
-        assert out == plus(acrossRow(k, seed, i, count(k)), turned(small(halves(k, seed)[32:], count(k) + i)))
-        assert out == publicAt(k, seed, i)
-    return out
-
-proof publicAtLen(k: Kind, seed: Bytes, i: int):
-    require 0 <= i and i < 4
-    ensure len(publicAt(k, seed, i)) == 256
-    pass
-
-proof publicOfDef(k: Kind, seed: Bytes):
-    require len(seed) == 32
-    ensure publicOf(k, seed) == written(publicAt(k, seed, 0), 12) + written(publicAt(k, seed, 1), 12)
-        + written(publicAt(k, seed, 2), 12)
-        + (written(publicAt(k, seed, 3), 12) if k is Kem1024 else "") + halves(k, seed)[:32]
-    pass
-
-proof publicOfLen(k: Kind, seed: Bytes):
-    require len(seed) == 32
-    ensure len(publicOf(k, seed)) == publicWidth(k)
-    publicOfDef(k, seed)
-    writtenLen(publicAt(k, seed, 0), 12)
-    writtenLen(publicAt(k, seed, 1), 12)
-    writtenLen(publicAt(k, seed, 2), 12)
-    publicAtLen(k, seed, 0)
-    publicAtLen(k, seed, 1)
-    publicAtLen(k, seed, 2)
-    if k is Kem1024:
-        writtenLen(publicAt(k, seed, 3), 12)
-        publicAtLen(k, seed, 3)
-        assert publicWidth(k) == 384 * count(k) + 32
-    else:
-        assert count(k) == 3
-        assert publicWidth(k) == 384 * count(k) + 32
-
-proof publicOfRho(k: Kind, seed: Bytes):
-    require len(seed) == 32
-    ensure publicOf(k, seed)[384 * count(k):] == halves(k, seed)[:32]
-    publicOfDef(k, seed)
-    publicOfLen(k, seed)
-    writtenLen(publicAt(k, seed, 0), 12)
-    writtenLen(publicAt(k, seed, 1), 12)
-    writtenLen(publicAt(k, seed, 2), 12)
-    publicAtLen(k, seed, 0)
-    publicAtLen(k, seed, 1)
-    publicAtLen(k, seed, 2)
-    if k is Kem1024:
-        writtenLen(publicAt(k, seed, 3), 12)
-        publicAtLen(k, seed, 3)
-        assert 384 * count(k) == 384 * 4
-    else:
-        assert count(k) == 3
-        assert 384 * count(k) == 384 * 3
-
-fn publicBytesFast(k: Kind, seed: Bytes, matrix: List[u16], secretHat: List[u16], sigma: Bytes) -> Bytes:
-    require len(seed) == 32 and len(sigma) == 32 and sigma == halves(k, seed)[32:]
-    require len(matrix) == 256 * count(k) * count(k) and len(secretHat) == 256 * count(k)
-    require all(matrix[idx] == even(halves(k, seed)[:32], idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-        for idx in range(256 * count(k) * count(k)))
-    require all(secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k)))
-    ensure result == publicOf(k, seed)
-    proof:
-        countMax(k)
-    h = halves(k, seed)
-    rho = h[:32]
-    mut out: Bytes = []
-    out.reserve(publicWidth(k))
-    if k is Kem768:
-        b0 = writtenFast(publicAtFast(k, seed, 0, matrix, secretHat, sigma), 12)
-        b1 = writtenFast(publicAtFast(k, seed, 1, matrix, secretHat, sigma), 12)
-        b2 = writtenFast(publicAtFast(k, seed, 2, matrix, secretHat, sigma), 12)
-        proof:
-            assert count(k) == 3
-            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384
-        out.append(b0)
-        out.append(b1)
-        out.append(b2)
-        out.append(rho)
-        proof:
-            assert out == written(publicAt(k, seed, 0), 12) + written(publicAt(k, seed, 1), 12)
-                + written(publicAt(k, seed, 2), 12) + halves(k, seed)[:32]
-            publicOfDef(k, seed)
-            assert out == publicOf(k, seed)
-    else:
-        b0 = writtenFast(publicAtFast(k, seed, 0, matrix, secretHat, sigma), 12)
-        b1 = writtenFast(publicAtFast(k, seed, 1, matrix, secretHat, sigma), 12)
-        b2 = writtenFast(publicAtFast(k, seed, 2, matrix, secretHat, sigma), 12)
-        b3 = writtenFast(publicAtFast(k, seed, 3, matrix, secretHat, sigma), 12)
-        proof:
-            assert count(k) == 4
-            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384 and len(b3) == 384
-        out.append(b0)
-        out.append(b1)
-        out.append(b2)
-        out.append(b3)
-        out.append(rho)
-        proof:
-            assert out == written(publicAt(k, seed, 0), 12) + written(publicAt(k, seed, 1), 12)
-                + written(publicAt(k, seed, 2), 12) + written(publicAt(k, seed, 3), 12) + halves(k, seed)[:32]
-            publicOfDef(k, seed)
-            assert out == publicOf(k, seed)
-    return out
-
-impl halves(k: Kind, seed: Bytes) -> Bytes:
-    mut part = seed.clone()
-    part.push(count(k))
-    proof:
-        assert part == seed + [count(k)]
-    return sha3.sum512(part)
-
-proof secretAtDef(k: Kind, seed: Bytes, i: int):
-    require 0 <= i and i < 4
-    ensure secretAt(k, seed, i) == turned(small(halves(k, seed)[32:], i))
-    pass
-
-proof secretOfDef(k: Kind, seed: Bytes):
-    require len(seed) == 32
-    ensure secretOf(k, seed) == written(secretAt(k, seed, 0), 12) + written(secretAt(k, seed, 1), 12)
-        + written(secretAt(k, seed, 2), 12)
-        + (written(secretAt(k, seed, 3), 12) if k is Kem1024 else "")
-    pass
-
-fn secretBytesFast(k: Kind, seed: Bytes, secretHat: List[u16]) -> Bytes:
-    require len(seed) == 32 and len(secretHat) == 256 * count(k)
-    require all(secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k)))
-    ensure result == secretOf(k, seed)
-    proof:
-        countMax(k)
-    mut out: Bytes = []
-    out.reserve(384 * count(k))
-    if k is Kem768:
-        b0 = writtenFast(secretHat[0:256], 12)
-        b1 = writtenFast(secretHat[256:512], 12)
-        b2 = writtenFast(secretHat[512:768], 12)
-        proof:
-            sliceSecret(secretHat, k, seed, 0)
-            sliceSecret(secretHat, k, seed, 1)
-            sliceSecret(secretHat, k, seed, 2)
-            assert count(k) == 3
-            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384
-        out.append(b0)
-        out.append(b1)
-        out.append(b2)
-        proof:
-            assert out == written(secretAt(k, seed, 0), 12) + written(secretAt(k, seed, 1), 12)
-                + written(secretAt(k, seed, 2), 12)
-            secretOfDef(k, seed)
-            assert out == secretOf(k, seed)
-    else:
-        b0 = writtenFast(secretHat[0:256], 12)
-        b1 = writtenFast(secretHat[256:512], 12)
-        b2 = writtenFast(secretHat[512:768], 12)
-        b3 = writtenFast(secretHat[768:1024], 12)
-        proof:
-            sliceSecret(secretHat, k, seed, 0)
-            sliceSecret(secretHat, k, seed, 1)
-            sliceSecret(secretHat, k, seed, 2)
-            sliceSecret(secretHat, k, seed, 3)
-            assert count(k) == 4
-            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384 and len(b3) == 384
-        out.append(b0)
-        out.append(b1)
-        out.append(b2)
-        out.append(b3)
-        proof:
-            assert out == written(secretAt(k, seed, 0), 12) + written(secretAt(k, seed, 1), 12)
-                + written(secretAt(k, seed, 2), 12) + written(secretAt(k, seed, 3), 12)
-            secretOfDef(k, seed)
-            assert out == secretOf(k, seed)
-    return out
-
 struct Key:
     kind: Kind
     seed: Bytes
@@ -455,12 +14,20 @@ struct Key:
     invariant len(self.seed) == 64
     invariant self.publicBytes == publicOf(self.kind, self.seed[:32])
     invariant len(self.secretHat) == 256 * count(self.kind)
-    invariant all(self.secretHat[idx] == secretAt(self.kind, self.seed[:32], idx // 256)[idx % 256]
-        for idx in range(256 * count(self.kind)))
+    invariant all(
+        self.secretHat[idx] == secretAt(self.kind, self.seed[:32], idx // 256)[idx % 256]
+        for idx in range(256 * count(self.kind))
+    )
     invariant len(self.matrix) == 256 * count(self.kind) * count(self.kind)
-    invariant all(self.matrix[idx] == even(halves(self.kind, self.seed[:32])[:32],
-        idx // (256 * count(self.kind)), (idx // 256) % count(self.kind))[idx % 256]
-        for idx in range(256 * count(self.kind) * count(self.kind)))
+    invariant all(
+        self.matrix[idx]
+            == even(
+                halves(self.kind, self.seed[:32])[:32],
+                idx // (256 * count(self.kind)),
+                (idx // 256) % count(self.kind)
+            )[idx % 256]
+        for idx in range(256 * count(self.kind) * count(self.kind))
+    )
     invariant self.secretBytes == secretOf(self.kind, self.seed[:32])
 
     impl public(self) -> Bytes:
@@ -503,435 +70,91 @@ struct Key:
             assert len(reject) == 32
         return Some(chosen(again, sent, both[:32], reject))
 
-    fn made(k: Kind, take s: Bytes, take publicBytes: Bytes, take secretHat: List[u16],
-        take matrix: List[u16], take secretBytes: Bytes) -> Key:
+    fn made(
+        k: Kind,
+        take s: Bytes,
+        take publicBytes: Bytes,
+        take secretHat: List[u16],
+        take matrix: List[u16],
+        take secretBytes: Bytes
+    ) -> Key:
         require len(s) == 64 and publicBytes == publicOf(k, s[:32])
         require len(secretHat) == 256 * count(k)
-        require all(secretHat[idx] == secretAt(k, s[:32], idx // 256)[idx % 256] for idx in range(256 * count(k)))
+        require all(
+            secretHat[idx] == secretAt(k, s[:32], idx // 256)[idx % 256]
+            for idx in range(256 * count(k))
+        )
         require len(matrix) == 256 * count(k) * count(k)
-        require all(matrix[idx] == even(halves(k, s[:32])[:32], idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-            for idx in range(256 * count(k) * count(k)))
+        require all(
+            matrix[idx]
+                == even(
+                    halves(k, s[:32])[:32], idx // (256 * count(k)), (idx // 256) % count(k)
+                )[idx % 256]
+            for idx in range(256 * count(k) * count(k))
+        )
         require secretBytes == secretOf(k, s[:32])
         ensure result == Key(k, s)
         return Key(k, s, publicBytes, secretHat, matrix, secretBytes)
 
-impl key(k: Kind, seed: Bytes) -> Key:
-    proof:
-        countMax(k)
-    h = halves(k, seed[:32])
-    rho = h[:32]
-    sigma = h[32:]
-    matrix = buildMatrix(k, rho)
-    secretHat = buildSecret(k, sigma)
-    publicBytes = publicBytesFast(k, seed[:32], matrix, secretHat, sigma)
-    secretBytes = secretBytesFast(k, seed[:32], secretHat)
-    s2 = seed.clone()
-    proof:
-        assert sigma == halves(k, seed[:32])[32:]
-        assert rho == halves(k, seed[:32])[:32]
-        assert len(publicBytes) == publicWidth(k)
-        assert all(secretHat[idx] == secretAt(k, seed[:32], idx // 256)[idx % 256]
-            for idx in range(256 * count(k))):
-            assert idx < len(secretHat)
-            secretAtDef(k, seed[:32], idx // 256)
-            assert secretAt(k, seed[:32], idx // 256)
-                == turned(small(halves(k, seed[:32])[32:], idx // 256))
-        assert all(matrix[idx] == even(halves(k, seed[:32])[:32],
-            idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-            for idx in range(256 * count(k) * count(k))):
-            assert idx < len(matrix)
-        assert secretBytes == secretOf(k, seed[:32])
-        assert s2 == seed
-    return Key.made(k, s2, publicBytes, secretHat, matrix, secretBytes)
+proof countMax(k: Kind):
+    ensure 1 <= count(k) and count(k) <= 4
+    match k:
+        case Kem768:
+            pass
+        case Kem1024:
+            pass
 
-proof downColumnDef(public: Bytes, k: Kind, chance: Bytes, i: int, n: int):
-    require 1 <= n and n <= 4 and 0 <= i and i < 4
-    ensure downColumn(public, k, chance, i, n) == plus(downColumn(public, k, chance, i, n - 1),
-        product(even(public[384 * count(k):], n - 1, i), turned(small(chance, n - 1))))
-    pass
-
-proof withSecretDef(public: Bytes, chance: Bytes, n: int):
-    require 1 <= n and n <= 4 and 384 * n <= len(public)
-    ensure withSecret(public, chance, n) == plus(withSecret(public, chance, n - 1),
-        product(polynomial(public, 12, n - 1), turned(small(chance, n - 1))))
-    pass
-
-proof withKeyDef(k: Kind, secret: Bytes, sent: Bytes, n: int):
-    require 1 <= n and n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == sentWidth(k)
-    ensure withKey(k, secret, sent, n) == plus(withKey(k, secret, sent, n - 1),
-        product(polynomial(secret, 12, n - 1),
-            turned(restored(polynomial(sent, wide(k), n - 1), wide(k)))))
-    pass
-
-fn zeros() -> List[u16]:
-    ensure len(result) == 256 and all(x == 0 for x in result)
-    ensure result == [0 for j in range(256)]
-    mut out: List[u16] = []
-    out.reserve(256)
-    for j in range(256):
-        invariant len(out) == j and all(x == 0 for x in out)
-        out.push(0)
-    return out
-
-fn firstFast(k: Kind, public: Bytes, chance: Bytes, i: int, matrix: List[u16], hats: List[u16]) -> Bytes:
-    require len(public) == publicWidth(k) and len(chance) == 32 and 0 <= i and i < count(k)
-    require len(matrix) == 256 * count(k) * count(k) and len(hats) == 256 * count(k)
-    require all(matrix[idx] == even(public[384 * count(k):], idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-        for idx in range(256 * count(k) * count(k)))
-    require all(hats[idx] == turned(small(chance, idx // 256))[idx % 256] for idx in range(256 * count(k)))
-    ensure result == firstPart(public, k, chance, i)
-    ensure len(result) == 32 * wide(k)
-    proof:
-        countMax(k)
-    c = count(k)
-    mut out = zeros()
-    proof:
-        assert downColumn(public, k, chance, i, 0) == [0 for j in range(256)]
-        countMax(k)
-        match k:
-            case Kem768:
-                assert c == 3
-            case Kem1024:
-                assert c == 4
-    a0 = matrix[i * 256:(i + 1) * 256]
-    r0 = hats[0:256]
-    a1 = matrix[(c + i) * 256:(c + i + 1) * 256]
-    r1 = hats[256:512]
-    a2 = matrix[(2 * c + i) * 256:(2 * c + i + 1) * 256]
-    r2 = hats[512:768]
-    proof:
-        assert 0 <= i and i < count(k)
-        assert 0 <= 0 and 0 < count(k) and 0 <= 1 and 1 < count(k) and 0 <= 2 and 2 < count(k)
-        sliceMatrix(matrix, k, public[384 * c:], 0, i)
-        sliceMatrix(matrix, k, public[384 * c:], 1, i)
-        sliceMatrix(matrix, k, public[384 * c:], 2, i)
-        sliceHat(hats, k, chance, 0)
-        sliceHat(hats, k, chance, 1)
-        sliceHat(hats, k, chance, 2)
-        assert a0 == even(public[384 * c:], 0, i)
-        assert a1 == even(public[384 * c:], 1, i)
-        assert a2 == even(public[384 * c:], 2, i)
-        assert r0 == turned(small(chance, 0))
-        assert r1 == turned(small(chance, 1))
-        assert r2 == turned(small(chance, 2))
-        assert all(x < p for x in a0):
-            evenBound(public[384 * c:], 0, i)
-            evenBounds(public[384 * c:], 0, i)
-        assert all(x < p for x in a1):
-            evenBound(public[384 * c:], 1, i)
-            evenBounds(public[384 * c:], 1, i)
-        assert all(x < p for x in a2):
-            evenBound(public[384 * c:], 2, i)
-            evenBounds(public[384 * c:], 2, i)
-        assert len(r0) == 256 and all(x < p for x in r0)
-        assert len(r1) == 256 and all(x < p for x in r1)
-        assert len(r2) == 256 and all(x < p for x in r2)
-    mulAdd3(mut out, a0, r0, a1, r1, a2, r2)
-    proof:
-        assert out == plus(plus(plus(downColumn(public, k, chance, i, 0),
-            product(even(public[384 * c:], 0, i), turned(small(chance, 0)))),
-            product(even(public[384 * c:], 1, i), turned(small(chance, 1)))),
-            product(even(public[384 * c:], 2, i), turned(small(chance, 2))))
-        downColumnDef(public, k, chance, i, 1)
-        downColumnDef(public, k, chance, i, 2)
-        downColumnDef(public, k, chance, i, 3)
-        assert out == downColumn(public, k, chance, i, 3)
-    for m in range(3, c):
-        invariant len(out) == 256 and all(x < p for x in out)
-        invariant out == downColumn(public, k, chance, i, m)
-        proof:
-            countMax(k)
-            assert 0 <= m and m < 4 and m < count(k)
-            downColumnDef(public, k, chance, i, m + 1)
-            sliceMatrix(matrix, k, public[384 * c:], m, i)
-            sliceHat(hats, k, chance, m)
-        a = matrix[(m * c + i) * 256:(m * c + i + 1) * 256]
-        r = hats[m * 256:(m + 1) * 256]
-        proof:
-            assert a == even(public[384 * c:], m, i)
-            assert r == turned(small(chance, m))
-            assert all(x < p for x in a):
-                evenBound(public[384 * c:], m, i)
-                evenBounds(public[384 * c:], m, i)
-            assert len(r) == 256
-            assert all(x < p for x in turned(small(chance, m))):
-                turnedRange(small(chance, m))
-            assert all(x < p for x in r)
-        mulAdd(mut out, a, r)
-        proof:
-            assert out == downColumn(public, k, chance, i, m + 1)
-    proof:
-        orig = out
-    inttInPlace(mut out)
-    proof:
-        assert out == back(orig):
-            listEq256(out, back(orig))
-    e = smallFast(chance, c + i)
-    proof:
-        mid = out
-    addPoly(mut out, e)
-    proof:
-        assert out == plus(mid, e):
-            listEq256(out, plus(mid, e))
-        assert out == plus(back(downColumn(public, k, chance, i, count(k))), small(chance, count(k) + i))
-    d = wide(k)
-    proof:
-        match k:
-            case Kem768:
-                assert d == 10
-            case Kem1024:
-                assert d == 11
-    t = roundedFast(out, d)
-    proof:
-        assert len(t) == 256
-    res = writtenFast(t, d)
-    proof:
-        writtenLen(t, d)
-    return res
-
-fn secondFast(k: Kind, public: Bytes, m: Bytes, chance: Bytes, hats: List[u16]) -> Bytes:
-    require len(public) == publicWidth(k) and len(chance) == 32 and len(m) == 32
-    require len(hats) == 256 * count(k)
-    require all(hats[idx] == turned(small(chance, idx // 256))[idx % 256] for idx in range(256 * count(k)))
-    ensure result == written(rounded(plus(plus(back(withSecret(public, chance, count(k))),
-        small(chance, 2 * count(k))), restored(numbers(m, 1), 1)), narrow(k)), narrow(k))
-    ensure len(result) == 32 * narrow(k)
-    proof:
-        countMax(k)
-    c = count(k)
-    mut out = zeros()
-    proof:
-        assert withSecret(public, chance, 0) == [0 for j in range(256)]
-        countMax(k)
-        match k:
-            case Kem768:
-                assert c == 3
-            case Kem1024:
-                assert c == 4
-    a0 = polyFast(public, 12, 0)
-    r0 = hats[0:256]
-    a1 = polyFast(public, 12, 1)
-    r1 = hats[256:512]
-    a2 = polyFast(public, 12, 2)
-    r2 = hats[512:768]
-    proof:
-        assert 0 <= 0 and 0 < count(k) and 0 <= 1 and 1 < count(k) and 0 <= 2 and 2 < count(k)
-        assert 384 * (2 + 1) <= len(public)
-        sliceHat(hats, k, chance, 0)
-        sliceHat(hats, k, chance, 1)
-        sliceHat(hats, k, chance, 2)
-        assert a0 == polynomial(public, 12, 0)
-        assert a1 == polynomial(public, 12, 1)
-        assert a2 == polynomial(public, 12, 2)
-        assert r0 == turned(small(chance, 0))
-        assert r1 == turned(small(chance, 1))
-        assert r2 == turned(small(chance, 2))
-        assert len(a0) == 256 and all(x < p for x in a0)
-        assert len(a1) == 256 and all(x < p for x in a1)
-        assert len(a2) == 256 and all(x < p for x in a2)
-        assert len(r0) == 256 and all(x < p for x in r0)
-        assert len(r1) == 256 and all(x < p for x in r1)
-        assert len(r2) == 256 and all(x < p for x in r2)
-    mulAdd3(mut out, a0, r0, a1, r1, a2, r2)
-    proof:
-        assert out == plus(plus(plus(withSecret(public, chance, 0),
-            product(polynomial(public, 12, 0), turned(small(chance, 0)))),
-            product(polynomial(public, 12, 1), turned(small(chance, 1)))),
-            product(polynomial(public, 12, 2), turned(small(chance, 2))))
-        withSecretDef(public, chance, 1)
-        withSecretDef(public, chance, 2)
-        withSecretDef(public, chance, 3)
-        assert out == withSecret(public, chance, 3)
-    for n in range(3, c):
-        invariant len(out) == 256 and all(x < p for x in out)
-        invariant out == withSecret(public, chance, n)
-        proof:
-            countMax(k)
-            assert 0 <= n and n < 4
-            assert 384 * (n + 1) <= len(public)
-            withSecretDef(public, chance, n + 1)
-            sliceHat(hats, k, chance, n)
-        a = polyFast(public, 12, n)
-        r = hats[n * 256:(n + 1) * 256]
-        proof:
-            assert r == turned(small(chance, n))
-            assert len(a) == 256
-            assert len(r) == 256
-            assert all(x < p for x in turned(small(chance, n))):
-                turnedRange(small(chance, n))
-            assert all(x < p for x in r)
-        mulAdd(mut out, a, r)
-        proof:
-            assert out == withSecret(public, chance, n + 1)
-    proof:
-        orig = out
-    inttInPlace(mut out)
-    proof:
-        assert out == back(orig):
-            listEq256(out, back(orig))
-    e = smallFast(chance, 2 * c)
-    proof:
-        mid = out
-    addPoly(mut out, e)
-    proof:
-        assert out == plus(mid, e):
-            listEq256(out, plus(mid, e))
-        twoBig()
-    bitsM = numbersFast(m, 1)
-    message = restoredFast(bitsM, 1)
-    proof:
-        assert message == restored(numbers(m, 1), 1)
-        assert len(message) == 256
-        mid2 = out
-    addPoly(mut out, message)
-    proof:
-        assert out == plus(mid2, message):
-            listEq256(out, plus(mid2, message))
-    d = narrow(k)
-    proof:
-        match k:
-            case Kem768:
-                assert d == 4
-            case Kem1024:
-                assert d == 5
-    t = roundedFast(out, d)
-    proof:
-        assert len(t) == 256
-    res = writtenFast(t, d)
-    proof:
-        writtenLen(t, d)
-    return res
-
-fn encryptedFast(k: Kind, public: Bytes, m: Bytes, chance: Bytes, matrix: List[u16]) -> Bytes:
-    require len(public) == publicWidth(k) and len(chance) == 32 and len(m) == 32
-    require len(matrix) == 256 * count(k) * count(k)
-    require all(matrix[idx] == even(public[384 * count(k):], idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
-        for idx in range(256 * count(k) * count(k)))
-    ensure result == encrypted(k, public, m, chance)
-    ensure len(result) == sentWidth(k)
-    proof:
-        countMax(k)
-        widthMax(k)
-    hats = buildSecret(k, chance)
-    mut out: Bytes = []
-    out.reserve(32 * (wide(k) * count(k) + narrow(k)))
-    f0 = firstFast(k, public, chance, 0, matrix, hats)
-    f1 = firstFast(k, public, chance, 1, matrix, hats)
-    f2 = firstFast(k, public, chance, 2, matrix, hats)
-    out.append(f0)
-    out.append(f1)
-    out.append(f2)
-    proof:
-        three = out
-        assert three == firstPart(public, k, chance, 0) + firstPart(public, k, chance, 1)
-            + firstPart(public, k, chance, 2)
+proof publicOfLen(k: Kind, seed: Bytes):
+    require len(seed) == 32
+    ensure len(publicOf(k, seed)) == publicWidth(k)
+    publicOfDef(k, seed)
+    writtenLen(publicAt(k, seed, 0), 12)
+    writtenLen(publicAt(k, seed, 1), 12)
+    writtenLen(publicAt(k, seed, 2), 12)
+    publicAtLen(k, seed, 0)
+    publicAtLen(k, seed, 1)
+    publicAtLen(k, seed, 2)
     if k is Kem1024:
-        f3 = firstFast(k, public, chance, 3, matrix, hats)
-        out.append(f3)
-        proof:
-            assert out == three + firstPart(public, k, chance, 3)
-    proof:
-        assert out == three + (firstPart(public, k, chance, 3) if k is Kem1024 else "")
-        assert len(out) == 32 * wide(k) * count(k):
-            match k:
-                case Kem768:
-                    assert count(k) == 3 and wide(k) == 10
-                case Kem1024:
-                    assert count(k) == 4 and wide(k) == 11
-        front = out
-    last = secondFast(k, public, m, chance, hats)
-    out.append(last)
-    proof:
-        assert out == front + last
-        assert out == encrypted(k, public, m, chance)
-    return out
+        writtenLen(publicAt(k, seed, 3), 12)
+        publicAtLen(k, seed, 3)
+        assert publicWidth(k) == 384 * count(k) + 32
+    else:
+        assert count(k) == 3
+        assert publicWidth(k) == 384 * count(k) + 32
 
-impl send(k: Kind, public: Bytes, chance: Bytes) -> Option[Sent]:
-    if len(public) != publicWidth(k):
-        return None
-    proof:
-        countMax(k)
-    c = count(k)
-    for i in range(256 * c):
-        invariant all(number(public, 12, j) < prime for j in range(i))
-        proof:
-            countMax(k)
-            assert 12 * i + 12 <= 8 * len(public)
-        x = chunk12(public, i)
-        if x >= p:
-            proof:
-                assert not all(number(public, 12, j) < prime for j in range(256 * count(k))):
-                    assert i < 256 * count(k)
-            return None
-        proof:
-            assert all(number(public, 12, j) < prime for j in range(i + 1)):
-                if j < i:
-                    assert number(public, 12, j) < prime
-                else:
-                    assert j == i
-    rho = public[384 * c:]
-    proof:
-        assert len(rho) == 32
-    matrix = buildMatrix(k, rho)
-    mut part = chance.clone()
-    part.append(sha3.sum256(public))
-    both = sha3.sum512(part)
-    proof:
-        assert both == sha3.sum512(chance + sha3.sum256(public))
-        assert len(both) == 64
-    sent = encryptedFast(k, public, chance, both[32:], matrix)
-    return Some(Sent(both[:32].own(), sent))
+proof publicOfDef(k: Kind, seed: Bytes):
+    require len(seed) == 32
+    ensure publicOf(k, seed)
+        == written(publicAt(k, seed, 0), 12)
+            + written(publicAt(k, seed, 1), 12)
+            + written(publicAt(k, seed, 2), 12)
+            + (written(publicAt(k, seed, 3), 12) if k is Kem1024 else "")
+            + halves(k, seed)[:32]
+    pass
 
-proof squareNone(x: int, y: int):
-    require 0 <= x and x < 256 and 0 <= y and y < 256
-    ensure 0 <= (x - y) * (x - y) and (x - y) * (x - y) <= 65025
-    ensure ((x - y) * (x - y) == 0) == (x == y)
-    d = x - y
-    assert -255 <= d and d <= 255
-    if d > 0:
-        assert d * d > 0
-        assert d * d <= 255 * d
-    elif d < 0:
-        assert d * d == (-d) * (-d)
-        assert (-d) * (-d) > 0
-        assert (-d) * (-d) <= 255 * (-d)
+proof publicAtLen(k: Kind, seed: Bytes, i: int):
+    require 0 <= i and i < 4
+    ensure len(publicAt(k, seed, i)) == 256
+    pass
 
-# yes if a and b are the same, and no if not, in a time that does not tell which.
-fn chosen(a: Bytes, b: Bytes, yes: Bytes, no: Bytes) -> Bytes:
-    require len(a) == len(b) and len(a) <= 2000 and len(yes) == 32 and len(no) == 32
-    ensure result == (yes if a == b else no)
-    mut diff = 0
-    for i in range(len(a)):
-        invariant 0 <= diff and diff <= 65025 * i
-        invariant (diff == 0) == all(a[j] == b[j] for j in range(i))
-        x = a[i]
-        y = b[i]
-        proof:
-            squareNone(x, y)
-        diff += (x - y) * (x - y)
-        proof:
-            assert (diff == 0) == all(a[j] == b[j] for j in range(i + 1))
-    proof:
-        assert (diff == 0) == (a == b):
-            if diff == 0:
-                listEqSame(a, b)
-    other = (diff + 134217727) // 134217728
-    proof:
-        assert other == (0 if diff == 0 else 1)
-    mut out: Bytes = []
-    out.reserve(32)
-    for i in range(32):
-        invariant len(out) == i
-        invariant all(out[j] == (yes if a == b else no)[j] for j in range(i))
-        x = yes[i]
-        y = no[i]
-        v = x * (1 - other) + y * other
-        proof:
-            assert v == (yes if a == b else no)[i]
-        out.push(v)
-    proof:
-        listEqSame(out, yes if a == b else no)
-    return out
+proof publicOfRho(k: Kind, seed: Bytes):
+    require len(seed) == 32
+    ensure publicOf(k, seed)[384 * count(k):] == halves(k, seed)[:32]
+    publicOfDef(k, seed)
+    publicOfLen(k, seed)
+    writtenLen(publicAt(k, seed, 0), 12)
+    writtenLen(publicAt(k, seed, 1), 12)
+    writtenLen(publicAt(k, seed, 2), 12)
+    publicAtLen(k, seed, 0)
+    publicAtLen(k, seed, 1)
+    publicAtLen(k, seed, 2)
+    if k is Kem1024:
+        writtenLen(publicAt(k, seed, 3), 12)
+        publicAtLen(k, seed, 3)
+        assert 384 * count(k) == 384 * 4
+    else:
+        assert count(k) == 3
+        assert 384 * count(k) == 384 * 3
 
 proof secretOfLen(k: Kind, seed: Bytes):
     require len(seed) == 32
@@ -945,6 +168,15 @@ proof secretOfLen(k: Kind, seed: Bytes):
         assert count(k) == 4
     else:
         assert count(k) == 3
+
+proof secretOfDef(k: Kind, seed: Bytes):
+    require len(seed) == 32
+    ensure secretOf(k, seed)
+        == written(secretAt(k, seed, 0), 12)
+            + written(secretAt(k, seed, 1), 12)
+            + written(secretAt(k, seed, 2), 12)
+            + (written(secretAt(k, seed, 3), 12) if k is Kem1024 else "")
+    pass
 
 fn openedFast(k: Kind, secret: Bytes, sent: Bytes) -> Bytes:
     require len(secret) == 384 * count(k) and len(sent) == sentWidth(k)
@@ -1031,23 +263,969 @@ fn openedFast(k: Kind, secret: Bytes, sent: Bytes) -> Bytes:
         writtenLen(t, 1)
     return res
 
-proof firstPartLen(public: Bytes, k: Kind, chance: Bytes, i: int):
-    require 0 <= i and i < 4
-    ensure len(firstPart(public, k, chance, i)) == 32 * wide(k)
+fn zeros() -> List[u16]:
+    ensure len(result) == 256 and all(x == 0 for x in result)
+    ensure result == [0 for j in range(256)]
+    mut out: List[u16] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(x == 0 for x in out)
+        out.push(0)
+    return out
+
+proof withKeyDef(k: Kind, secret: Bytes, sent: Bytes, n: int):
+    require 1 <= n and n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == sentWidth(k)
+    ensure withKey(k, secret, sent, n)
+        == plus(
+            withKey(k, secret, sent, n - 1),
+            product(
+                polynomial(secret, 12, n - 1),
+                turned(restored(polynomial(sent, wide(k), n - 1), wide(k)))
+            )
+        )
+    pass
+
+fn polyFast(s: Bytes, d: int, i: int) -> List[u16]:
+    require 1 <= d and d <= 12 and 0 <= i and 32 * d * (i + 1) <= len(s)
+    ensure result == polynomial(s, d, i)
+    ensure len(result) == 256
+        and all(x < p for x in result)
+        and all(x < bits.two(d) for x in result)
+    proof:
+        assert 32 * d * i <= len(s)
+        assert len(s[32 * d * i:32 * d * (i + 1)]) == 32 * d
+    if d == 12:
+        proof:
+            twoTwelve()
+        return numbers12Fast(s[32 * d * i:32 * d * (i + 1)])
+    return numbersFast(s[32 * d * i:32 * d * (i + 1)], d)
+
+proof twoTwelve():
+    ensure bits.two(12) == 4096
+    bits.twoAdds(6, 6)
+    assert bits.two(6) == 64
+
+fn encryptedFast(k: Kind, public: Bytes, m: Bytes, chance: Bytes, matrix: List[u16]) -> Bytes:
+    require len(public) == publicWidth(k) and len(chance) == 32 and len(m) == 32
+    require len(matrix) == 256 * count(k) * count(k)
+    require all(
+        matrix[idx]
+            == even(
+                public[384 * count(k):], idx // (256 * count(k)), (idx // 256) % count(k)
+            )[idx % 256]
+        for idx in range(256 * count(k) * count(k))
+    )
+    ensure result == encrypted(k, public, m, chance)
+    ensure len(result) == sentWidth(k)
+    proof:
+        countMax(k)
+        widthMax(k)
+    hats = buildSecret(k, chance)
+    mut out: Bytes = []
+    out.reserve(32 * (wide(k) * count(k) + narrow(k)))
+    f0 = firstFast(k, public, chance, 0, matrix, hats)
+    f1 = firstFast(k, public, chance, 1, matrix, hats)
+    f2 = firstFast(k, public, chance, 2, matrix, hats)
+    out.append(f0)
+    out.append(f1)
+    out.append(f2)
+    proof:
+        three = out
+        assert three
+            == firstPart(public, k, chance, 0)
+                + firstPart(public, k, chance, 1)
+                + firstPart(public, k, chance, 2)
+    if k is Kem1024:
+        f3 = firstFast(k, public, chance, 3, matrix, hats)
+        out.append(f3)
+        proof:
+            assert out == three + firstPart(public, k, chance, 3)
+    proof:
+        assert out == three + (firstPart(public, k, chance, 3) if k is Kem1024 else "")
+        assert len(out) == 32 * wide(k) * count(k):
+            match k:
+                case Kem768:
+                    assert count(k) == 3 and wide(k) == 10
+                case Kem1024:
+                    assert count(k) == 4 and wide(k) == 11
+        front = out
+    last = secondFast(k, public, m, chance, hats)
+    out.append(last)
+    proof:
+        assert out == front + last
+        assert out == encrypted(k, public, m, chance)
+    return out
+
+proof widthMax(k: Kind):
+    ensure 0 <= wide(k) * count(k) <= 44 and 0 <= narrow(k) <= 5
+    match k:
+        case Kem768:
+            pass
+        case Kem1024:
+            pass
+
+fn buildSecret(k: Kind, sigma: Bytes) -> List[u16]:
+    require len(sigma) == 32
+    ensure len(result) == 256 * count(k) and all(x < p for x in result)
+    ensure all(
+        result[idx] == turned(small(sigma, idx // 256))[idx % 256] for idx in range(256 * count(k))
+    )
+    c = count(k)
+    mut out: List[u16] = []
+    out.reserve(256 * c)
+    for i in range(c):
+        invariant len(out) == 256 * i and all(x < p for x in out)
+        invariant all(
+            out[idx] == turned(small(sigma, idx // 256))[idx % 256] for idx in range(256 * i)
+        )
+        mut p = smallFast(sigma, i)
+        proof:
+            assert len(p) == 256
+        nttInPlace(mut p)
+        proof:
+            assert p == turned(small(sigma, i))
+        before = len(out)
+        out.append(p)
+        proof:
+            assert before == 256 * i
+            assert len(out) == 256 * (i + 1)
+            assert all(
+                out[idx] == turned(small(sigma, idx // 256))[idx % 256]
+                for idx in range(256 * (i + 1))
+            ):
+                if idx < 256 * i:
+                    assert idx < before
+                else:
+                    j = idx - 256 * i
+                    assert 0 <= j and j < 256
+                    assert out[idx] == p[j]
+                    assert idx // 256 == i
+                    assert idx % 256 == j
+                    assert p[j] == turned(small(sigma, i))[j]
+    proof:
+        assert len(out) == 256 * c
+        assert c == count(k)
+    return out
+
+fn firstFast(
+    k: Kind, public: Bytes, chance: Bytes, i: int, matrix: List[u16], hats: List[u16]
+) -> Bytes:
+    require len(public) == publicWidth(k) and len(chance) == 32 and 0 <= i and i < count(k)
+    require len(matrix) == 256 * count(k) * count(k) and len(hats) == 256 * count(k)
+    require all(
+        matrix[idx]
+            == even(
+                public[384 * count(k):], idx // (256 * count(k)), (idx // 256) % count(k)
+            )[idx % 256]
+        for idx in range(256 * count(k) * count(k))
+    )
+    require all(
+        hats[idx] == turned(small(chance, idx // 256))[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure result == firstPart(public, k, chance, i)
+    ensure len(result) == 32 * wide(k)
+    proof:
+        countMax(k)
+    c = count(k)
+    mut out = zeros()
+    proof:
+        assert downColumn(public, k, chance, i, 0) == [0 for j in range(256)]
+        countMax(k)
+        match k:
+            case Kem768:
+                assert c == 3
+            case Kem1024:
+                assert c == 4
+    a0 = matrix[i * 256:(i + 1) * 256]
+    r0 = hats[0:256]
+    a1 = matrix[(c + i) * 256:(c + i + 1) * 256]
+    r1 = hats[256:512]
+    a2 = matrix[(2 * c + i) * 256:(2 * c + i + 1) * 256]
+    r2 = hats[512:768]
+    proof:
+        assert 0 <= i and i < count(k)
+        assert 0 <= 0 and 0 < count(k) and 0 <= 1 and 1 < count(k) and 0 <= 2 and 2 < count(k)
+        sliceMatrix(matrix, k, public[384 * c:], 0, i)
+        sliceMatrix(matrix, k, public[384 * c:], 1, i)
+        sliceMatrix(matrix, k, public[384 * c:], 2, i)
+        sliceHat(hats, k, chance, 0)
+        sliceHat(hats, k, chance, 1)
+        sliceHat(hats, k, chance, 2)
+        assert a0 == even(public[384 * c:], 0, i)
+        assert a1 == even(public[384 * c:], 1, i)
+        assert a2 == even(public[384 * c:], 2, i)
+        assert r0 == turned(small(chance, 0))
+        assert r1 == turned(small(chance, 1))
+        assert r2 == turned(small(chance, 2))
+        assert all(x < p for x in a0):
+            evenBound(public[384 * c:], 0, i)
+            evenBounds(public[384 * c:], 0, i)
+        assert all(x < p for x in a1):
+            evenBound(public[384 * c:], 1, i)
+            evenBounds(public[384 * c:], 1, i)
+        assert all(x < p for x in a2):
+            evenBound(public[384 * c:], 2, i)
+            evenBounds(public[384 * c:], 2, i)
+        assert len(r0) == 256 and all(x < p for x in r0)
+        assert len(r1) == 256 and all(x < p for x in r1)
+        assert len(r2) == 256 and all(x < p for x in r2)
+    mulAdd3(mut out, a0, r0, a1, r1, a2, r2)
+    proof:
+        assert out
+            == plus(
+                plus(
+                    plus(
+                        downColumn(public, k, chance, i, 0),
+                        product(even(public[384 * c:], 0, i), turned(small(chance, 0)))
+                    ),
+                    product(even(public[384 * c:], 1, i), turned(small(chance, 1)))
+                ),
+                product(even(public[384 * c:], 2, i), turned(small(chance, 2)))
+            )
+        downColumnDef(public, k, chance, i, 1)
+        downColumnDef(public, k, chance, i, 2)
+        downColumnDef(public, k, chance, i, 3)
+        assert out == downColumn(public, k, chance, i, 3)
+    for m in range(3, c):
+        invariant len(out) == 256 and all(x < p for x in out)
+        invariant out == downColumn(public, k, chance, i, m)
+        proof:
+            countMax(k)
+            assert 0 <= m and m < 4 and m < count(k)
+            downColumnDef(public, k, chance, i, m + 1)
+            sliceMatrix(matrix, k, public[384 * c:], m, i)
+            sliceHat(hats, k, chance, m)
+        a = matrix[(m * c + i) * 256:(m * c + i + 1) * 256]
+        r = hats[m * 256:(m + 1) * 256]
+        proof:
+            assert a == even(public[384 * c:], m, i)
+            assert r == turned(small(chance, m))
+            assert all(x < p for x in a):
+                evenBound(public[384 * c:], m, i)
+                evenBounds(public[384 * c:], m, i)
+            assert len(r) == 256
+            assert all(x < p for x in turned(small(chance, m))):
+                turnedRange(small(chance, m))
+            assert all(x < p for x in r)
+        mulAdd(mut out, a, r)
+        proof:
+            assert out == downColumn(public, k, chance, i, m + 1)
+    proof:
+        orig = out
+    inttInPlace(mut out)
+    proof:
+        assert out == back(orig):
+            listEq256(out, back(orig))
+    e = smallFast(chance, c + i)
+    proof:
+        mid = out
+    addPoly(mut out, e)
+    proof:
+        assert out == plus(mid, e):
+            listEq256(out, plus(mid, e))
+        assert out
+            == plus(back(downColumn(public, k, chance, i, count(k))), small(chance, count(k) + i))
+    d = wide(k)
+    proof:
+        match k:
+            case Kem768:
+                assert d == 10
+            case Kem1024:
+                assert d == 11
+    res = writtenRoundedFast(out, d)
+    return res
+
+proof sliceMatrix(matrix: List[u16], k: Kind, rho: Bytes, i: int, m: int):
+    require 0 <= i and i < count(k) and 0 <= m and m < count(k)
+    require len(matrix) == 256 * count(k) * count(k)
+    require all(
+        matrix[idx] == even(rho, idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
+        for idx in range(256 * count(k) * count(k))
+    )
+    ensure 0 <= (i * count(k) + m) * 256 and (i * count(k) + m + 1) * 256 <= len(matrix)
+    ensure matrix[(i * count(k) + m) * 256:(i * count(k) + m + 1) * 256] == even(rho, i, m)
     countMax(k)
-    w = wide(k)
-    assert w == 10 or w == 11
-    f = rounded(plus(back(downColumn(public, k, chance, i, count(k))), small(chance, count(k) + i)), w)
-    assert len(f) == 256
-    writtenLen(f, w)
-    assert firstPart(public, k, chance, i) == written(f, w)
+    match k:
+        case Kem768:
+            assert count(k) == 3
+        case Kem1024:
+            assert count(k) == 4
+    assert all(matrix[(i * count(k) + m) * 256 + j] == even(rho, i, m)[j] for j in range(256)):
+        assert 0 <= j and j < 256
+        idx = (i * count(k) + m) * 256 + j
+        assert 0 <= idx and idx < len(matrix)
+        divMod(idx, 256, i * count(k) + m, j)
+        match k:
+            case Kem768:
+                divMod(idx, 768, i, 256 * m + j)
+                divMod(i * 3 + m, 3, i, m)
+            case Kem1024:
+                divMod(idx, 1024, i, 256 * m + j)
+                divMod(i * 4 + m, 4, i, m)
+        assert idx // (256 * count(k)) == i
+        assert (idx // 256) % count(k) == m
+        assert idx % 256 == j
+    assert len(matrix[(i * count(k) + m) * 256:(i * count(k) + m + 1) * 256]) == 256
+    listEqSame(matrix[(i * count(k) + m) * 256:(i * count(k) + m + 1) * 256], even(rho, i, m))
+
+proof sliceHat(v: List[u16], k: Kind, seed: Bytes, m: int):
+    require 0 <= m and m < count(k)
+    require len(v) == 256 * count(k)
+    require all(
+        v[idx] == turned(small(seed, idx // 256))[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure 0 <= m * 256 and (m + 1) * 256 <= len(v)
+    ensure v[m * 256:(m + 1) * 256] == turned(small(seed, m))
+    countMax(k)
+    assert all(v[m * 256 + j] == turned(small(seed, m))[j] for j in range(256)):
+        assert 0 <= j and j < 256
+        idx = m * 256 + j
+        assert idx // 256 == m and idx % 256 == j
+    assert len(v[m * 256:(m + 1) * 256]) == 256
+    listEqSame(v[m * 256:(m + 1) * 256], turned(small(seed, m)))
+
+proof evenBound(seed: Bytes, i: int, j: int):
+    require 0 <= i and i < 4 and 0 <= j and j < 4
+    ensure all(x < p for x in even(seed, i, j))
+    got = drawn(sha3.shake128(seed + [j, i], 840), 560)
+    drawnBelow(sha3.shake128(seed + [j, i], 840), 560)
+    assert all(even(seed, i, j)[t] < p for t in range(256)):
+        assert even(seed, i, j)[t] == (got[t] if t < len(got) else 0)
+
+proof drawnBelow(s: Bytes, n: int):
+    require n >= 0
+    ensure all(x < prime for x in drawn(s, n))
+    decreases n
+    if n > 0:
+        drawnBelow(s, n - 1)
+        drawnNext(s, n)
+    else:
+        assert drawn(s, n) == []
+
+proof evenBounds(seed: Bytes, i: int, j: int):
+    require 0 <= i and i < 4 and 0 <= j and j < 4
+    ensure len(even(seed, i, j)) == 256
+    pass
+
+proof downColumnDef(public: Bytes, k: Kind, chance: Bytes, i: int, n: int):
+    require 1 <= n and n <= 4 and 0 <= i and i < 4
+    ensure downColumn(public, k, chance, i, n)
+        == plus(
+            downColumn(public, k, chance, i, n - 1),
+            product(even(public[384 * count(k):], n - 1, i), turned(small(chance, n - 1)))
+        )
+    pass
+
+fn secondFast(k: Kind, public: Bytes, m: Bytes, chance: Bytes, hats: List[u16]) -> Bytes:
+    require len(public) == publicWidth(k) and len(chance) == 32 and len(m) == 32
+    require len(hats) == 256 * count(k)
+    require all(
+        hats[idx] == turned(small(chance, idx // 256))[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure result
+        == written(
+            rounded(
+                plus(
+                    plus(back(withSecret(public, chance, count(k))), small(chance, 2 * count(k))),
+                    restored(numbers(m, 1), 1)
+                ),
+                narrow(k)
+            ),
+            narrow(k)
+        )
+    ensure len(result) == 32 * narrow(k)
+    proof:
+        countMax(k)
+    c = count(k)
+    mut out = zeros()
+    proof:
+        assert withSecret(public, chance, 0) == [0 for j in range(256)]
+        countMax(k)
+        match k:
+            case Kem768:
+                assert c == 3
+            case Kem1024:
+                assert c == 4
+    a0 = polyFast(public, 12, 0)
+    r0 = hats[0:256]
+    a1 = polyFast(public, 12, 1)
+    r1 = hats[256:512]
+    a2 = polyFast(public, 12, 2)
+    r2 = hats[512:768]
+    proof:
+        assert 0 <= 0 and 0 < count(k) and 0 <= 1 and 1 < count(k) and 0 <= 2 and 2 < count(k)
+        assert 384 * (2 + 1) <= len(public)
+        sliceHat(hats, k, chance, 0)
+        sliceHat(hats, k, chance, 1)
+        sliceHat(hats, k, chance, 2)
+        assert a0 == polynomial(public, 12, 0)
+        assert a1 == polynomial(public, 12, 1)
+        assert a2 == polynomial(public, 12, 2)
+        assert r0 == turned(small(chance, 0))
+        assert r1 == turned(small(chance, 1))
+        assert r2 == turned(small(chance, 2))
+        assert len(a0) == 256 and all(x < p for x in a0)
+        assert len(a1) == 256 and all(x < p for x in a1)
+        assert len(a2) == 256 and all(x < p for x in a2)
+        assert len(r0) == 256 and all(x < p for x in r0)
+        assert len(r1) == 256 and all(x < p for x in r1)
+        assert len(r2) == 256 and all(x < p for x in r2)
+    mulAdd3(mut out, a0, r0, a1, r1, a2, r2)
+    proof:
+        assert out
+            == plus(
+                plus(
+                    plus(
+                        withSecret(public, chance, 0),
+                        product(polynomial(public, 12, 0), turned(small(chance, 0)))
+                    ),
+                    product(polynomial(public, 12, 1), turned(small(chance, 1)))
+                ),
+                product(polynomial(public, 12, 2), turned(small(chance, 2)))
+            )
+        withSecretDef(public, chance, 1)
+        withSecretDef(public, chance, 2)
+        withSecretDef(public, chance, 3)
+        assert out == withSecret(public, chance, 3)
+    for n in range(3, c):
+        invariant len(out) == 256 and all(x < p for x in out)
+        invariant out == withSecret(public, chance, n)
+        proof:
+            countMax(k)
+            assert 0 <= n and n < 4
+            assert 384 * (n + 1) <= len(public)
+            withSecretDef(public, chance, n + 1)
+            sliceHat(hats, k, chance, n)
+        a = polyFast(public, 12, n)
+        r = hats[n * 256:(n + 1) * 256]
+        proof:
+            assert r == turned(small(chance, n))
+            assert len(a) == 256
+            assert len(r) == 256
+            assert all(x < p for x in turned(small(chance, n))):
+                turnedRange(small(chance, n))
+            assert all(x < p for x in r)
+        mulAdd(mut out, a, r)
+        proof:
+            assert out == withSecret(public, chance, n + 1)
+    proof:
+        orig = out
+    inttInPlace(mut out)
+    proof:
+        assert out == back(orig):
+            listEq256(out, back(orig))
+    e = smallFast(chance, 2 * c)
+    proof:
+        mid = out
+    addPoly(mut out, e)
+    proof:
+        assert out == plus(mid, e):
+            listEq256(out, plus(mid, e))
+        twoBig()
+    bitsM = numbersFast(m, 1)
+    message = restoredFast(bitsM, 1)
+    proof:
+        assert message == restored(numbers(m, 1), 1)
+        assert len(message) == 256
+        mid2 = out
+    addPoly(mut out, message)
+    proof:
+        assert out == plus(mid2, message):
+            listEq256(out, plus(mid2, message))
+    d = narrow(k)
+    proof:
+        match k:
+            case Kem768:
+                assert d == 4
+            case Kem1024:
+                assert d == 5
+    res = writtenRoundedFast(out, d)
+    return res
+
+proof withSecretDef(public: Bytes, chance: Bytes, n: int):
+    require 1 <= n and n <= 4 and 384 * n <= len(public)
+    ensure withSecret(public, chance, n)
+        == plus(
+            withSecret(public, chance, n - 1),
+            product(polynomial(public, 12, n - 1), turned(small(chance, n - 1)))
+        )
+    pass
+
+# yes if a and b are the same, and no if not, in a time that does not tell which.
+fn chosen(a: Bytes, b: Bytes, yes: Bytes, no: Bytes) -> Bytes:
+    require len(a) == len(b) and len(a) <= 2000 and len(yes) == 32 and len(no) == 32
+    ensure result == (yes if a == b else no)
+    mut diff = 0
+    for i in range(len(a)):
+        invariant 0 <= diff and diff <= 65025 * i
+        invariant (diff == 0) == all(a[j] == b[j] for j in range(i))
+        x = a[i]
+        y = b[i]
+        proof:
+            squareNone(x, y)
+        diff += (x - y) * (x - y)
+        proof:
+            assert (diff == 0) == all(a[j] == b[j] for j in range(i + 1))
+    proof:
+        assert (diff == 0) == (a == b):
+            if diff == 0:
+                listEqSame(a, b)
+    other = (diff + 134217727) // 134217728
+    proof:
+        assert other == (0 if diff == 0 else 1)
+    mut out: Bytes = []
+    out.reserve(32)
+    for i in range(32):
+        invariant len(out) == i
+        invariant all(out[j] == (yes if a == b else no)[j] for j in range(i))
+        x = yes[i]
+        y = no[i]
+        v = x * (1 - other) + y * other
+        proof:
+            assert v == (yes if a == b else no)[i]
+        out.push(v)
+    proof:
+        listEqSame(out, yes if a == b else no)
+    return out
+
+proof squareNone(x: int, y: int):
+    require 0 <= x and x < 256 and 0 <= y and y < 256
+    ensure 0 <= (x - y) * (x - y) and (x - y) * (x - y) <= 65025
+    ensure ((x - y) * (x - y) == 0) == (x == y)
+    d = x - y
+    assert -255 <= d and d <= 255
+    if d > 0:
+        assert d * d > 0
+        assert d * d <= 255 * d
+    elif d < 0:
+        assert d * d == (-d) * (-d)
+        assert (-d) * (-d) > 0
+        assert (-d) * (-d) <= 255 * (-d)
+
+impl halves(k: Kind, seed: Bytes) -> Bytes:
+    mut part = seed.clone()
+    part.push(count(k))
+    proof:
+        assert part == seed + [count(k)]
+    return sha3.sum512(part)
+
+impl key(k: Kind, seed: Bytes) -> Key:
+    proof:
+        countMax(k)
+    h = halves(k, seed[:32])
+    rho = h[:32]
+    sigma = h[32:]
+    matrix = buildMatrix(k, rho)
+    secretHat = buildSecret(k, sigma)
+    publicBytes = publicBytesFast(k, seed[:32], matrix, secretHat, sigma)
+    secretBytes = secretBytesFast(k, seed[:32], secretHat)
+    s2 = seed.clone()
+    proof:
+        assert sigma == halves(k, seed[:32])[32:]
+        assert rho == halves(k, seed[:32])[:32]
+        assert len(publicBytes) == publicWidth(k)
+        assert all(
+            secretHat[idx] == secretAt(k, seed[:32], idx // 256)[idx % 256]
+            for idx in range(256 * count(k))
+        ):
+            assert idx < len(secretHat)
+            secretAtDef(k, seed[:32], idx // 256)
+            assert secretAt(k, seed[:32], idx // 256)
+                == turned(small(halves(k, seed[:32])[32:], idx // 256))
+        assert all(
+            matrix[idx]
+                == even(
+                    halves(k, seed[:32])[:32], idx // (256 * count(k)), (idx // 256) % count(k)
+                )[idx % 256]
+            for idx in range(256 * count(k) * count(k))
+        ):
+            assert idx < len(matrix)
+        assert secretBytes == secretOf(k, seed[:32])
+        assert s2 == seed
+    return Key.made(k, s2, publicBytes, secretHat, matrix, secretBytes)
+
+fn buildMatrix(k: Kind, rho: Bytes) -> List[u16]:
+    require len(rho) == 32
+    ensure len(result) == 256 * count(k) * count(k)
+    ensure all(
+        result[idx] == even(rho, idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
+        for idx in range(256 * count(k) * count(k))
+    )
+    c = count(k)
+    mut out: List[u16] = []
+    out.reserve(256 * c * c)
+    for t in range(c * c):
+        invariant len(out) == 256 * t
+        invariant all(
+            out[idx] == even(rho, idx // (256 * c), (idx // 256) % c)[idx % 256]
+            for idx in range(256 * t)
+        )
+        row = t // c
+        col = t % c
+        proof:
+            countMax(k)
+            assert c == count(k)
+            divMod(t, c, row, col)
+            assert t == c * row + col and 0 <= col and col < c
+            assert 0 <= row and row < c
+            assert row < 4 and col < 4
+        p = evenFast(rho, row, col)
+        proof:
+            assert len(p) == 256
+            assert row < 4 and col < 4
+        before = len(out)
+        out.append(p)
+        proof:
+            assert before == 256 * t
+            assert len(out) == 256 * (t + 1)
+            assert all(
+                out[idx] == even(rho, idx // (256 * c), (idx // 256) % c)[idx % 256]
+                for idx in range(256 * (t + 1))
+            ):
+                if idx < 256 * t:
+                    assert idx < before
+                else:
+                    j = idx - 256 * t
+                    assert 0 <= j and j < 256
+                    assert out[idx] == p[j]
+                    assert p[j] == even(rho, row, col)[j]
+                    divMod(t, c, row, col)
+                    assert t == c * row + col and 0 <= col and col < c
+                    assert idx == 256 * t + j
+                    assert idx == 256 * c * row + (256 * col + j)
+                    assert 0 <= 256 * col + j and 256 * col + j < 256 * c
+                    divMod(idx, 256 * c, row, 256 * col + j)
+                    assert idx // (256 * c) == row
+                    assert idx // 256 == t
+                    assert (idx // 256) % c == col
+    proof:
+        assert len(out) == 256 * c * c
+        assert len(out) == 256 * count(k) * count(k)
+        assert c == count(k)
+        assert all(
+            out[idx] == even(rho, idx // (256 * count(k)), (idx // 256) % count(k))[idx % 256]
+            for idx in range(256 * count(k) * count(k))
+        ):
+            assert idx < len(out)
+    return out
+
+fn publicBytesFast(
+    k: Kind, seed: Bytes, matrix: List[u16], secretHat: List[u16], sigma: Bytes
+) -> Bytes:
+    require len(seed) == 32 and len(sigma) == 32 and sigma == halves(k, seed)[32:]
+    require len(matrix) == 256 * count(k) * count(k) and len(secretHat) == 256 * count(k)
+    require all(
+        matrix[idx]
+            == even(
+                halves(k, seed)[:32], idx // (256 * count(k)), (idx // 256) % count(k)
+            )[idx % 256]
+        for idx in range(256 * count(k) * count(k))
+    )
+    require all(
+        secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure result == publicOf(k, seed)
+    proof:
+        countMax(k)
+    h = halves(k, seed)
+    rho = h[:32]
+    mut out: Bytes = []
+    out.reserve(publicWidth(k))
+    if k is Kem768:
+        b0 = writtenFast(publicAtFast(k, seed, 0, matrix, secretHat, sigma), 12)
+        b1 = writtenFast(publicAtFast(k, seed, 1, matrix, secretHat, sigma), 12)
+        b2 = writtenFast(publicAtFast(k, seed, 2, matrix, secretHat, sigma), 12)
+        proof:
+            assert count(k) == 3
+            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384
+        out.append(b0)
+        out.append(b1)
+        out.append(b2)
+        out.append(rho)
+        proof:
+            assert out
+                == written(publicAt(k, seed, 0), 12)
+                    + written(publicAt(k, seed, 1), 12)
+                    + written(publicAt(k, seed, 2), 12)
+                    + halves(k, seed)[:32]
+            publicOfDef(k, seed)
+            assert out == publicOf(k, seed)
+    else:
+        b0 = writtenFast(publicAtFast(k, seed, 0, matrix, secretHat, sigma), 12)
+        b1 = writtenFast(publicAtFast(k, seed, 1, matrix, secretHat, sigma), 12)
+        b2 = writtenFast(publicAtFast(k, seed, 2, matrix, secretHat, sigma), 12)
+        b3 = writtenFast(publicAtFast(k, seed, 3, matrix, secretHat, sigma), 12)
+        proof:
+            assert count(k) == 4
+            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384 and len(b3) == 384
+        out.append(b0)
+        out.append(b1)
+        out.append(b2)
+        out.append(b3)
+        out.append(rho)
+        proof:
+            assert out
+                == written(publicAt(k, seed, 0), 12)
+                    + written(publicAt(k, seed, 1), 12)
+                    + written(publicAt(k, seed, 2), 12)
+                    + written(publicAt(k, seed, 3), 12)
+                    + halves(k, seed)[:32]
+            publicOfDef(k, seed)
+            assert out == publicOf(k, seed)
+    return out
+
+fn publicAtFast(
+    k: Kind, seed: Bytes, i: int, matrix: List[u16], secretHat: List[u16], sigma: Bytes
+) -> List[u16]:
+    require len(seed) == 32 and len(sigma) == 32 and 0 <= i and i < count(k)
+    require len(matrix) == 256 * count(k) * count(k) and len(secretHat) == 256 * count(k)
+    require sigma == halves(k, seed)[32:]
+    require all(
+        matrix[idx]
+            == even(
+                halves(k, seed)[:32], idx // (256 * count(k)), (idx // 256) % count(k)
+            )[idx % 256]
+        for idx in range(256 * count(k) * count(k))
+    )
+    require all(
+        secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure result == publicAt(k, seed, i)
+    mut out: List[u16] = []
+    out.reserve(256)
+    for j in range(256):
+        invariant len(out) == j and all(x == 0 for x in out)
+        out.push(0)
+    proof:
+        assert len(out) == 256
+        assert out == [0 for j in range(256)]
+        assert acrossRow(k, seed, i, 0) == [0 for j in range(256)]
+        countMax(k)
+    c = count(k)
+    for m in range(c):
+        invariant len(out) == 256 and all(x < p for x in out)
+        invariant out == acrossRow(k, seed, i, m)
+        proof:
+            assert 0 <= m and m < c
+            assert m < count(k)
+            acrossRowDef(k, seed, i, m + 1)
+            countMax(k)
+            assert (i * count(k) + m + 1) * 256 <= len(matrix)
+            sliceMatrix(matrix, k, halves(k, seed)[:32], i, m)
+            sliceSecret(secretHat, k, seed, m)
+        ms = matrix[(i * c + m) * 256:(i * c + m + 1) * 256]
+        sh = secretHat[m * 256:(m + 1) * 256]
+        proof:
+            assert ms == even(halves(k, seed)[:32], i, m)
+            assert sh == secretAt(k, seed, m)
+            assert len(ms) == 256 and len(sh) == 256
+            assert all(x < p for x in ms) and all(x < p for x in sh):
+                evenBounds(halves(k, seed)[:32], i, m)
+                evenBound(halves(k, seed)[:32], i, m)
+        mulAdd(mut out, ms, sh)
+        proof:
+            assert out
+                == plus(
+                    acrossRow(k, seed, i, m),
+                    product(even(halves(k, seed)[:32], i, m), secretAt(k, seed, m))
+                )
+            assert out == acrossRow(k, seed, i, m + 1)
+    proof:
+        assert out == acrossRow(k, seed, i, count(k))
+    mut t = smallFast(sigma, count(k) + i)
+    proof:
+        assert t == small(sigma, count(k) + i)
+        assert t == small(halves(k, seed)[32:], count(k) + i)
+        assert len(t) == 256
+    nttInPlace(mut t)
+    proof:
+        assert t == turned(small(halves(k, seed)[32:], count(k) + i))
+    addPoly(mut out, t)
+    proof:
+        publicAtDef(k, seed, i)
+        assert out
+            == plus(
+                acrossRow(k, seed, i, count(k)), turned(small(halves(k, seed)[32:], count(k) + i))
+            )
+        assert out == publicAt(k, seed, i)
+    return out
+
+proof acrossRowDef(k: Kind, seed: Bytes, i: int, n: int):
+    require 1 <= n and n <= 4 and 0 <= i and i < 4
+    ensure acrossRow(k, seed, i, n)
+        == plus(
+            acrossRow(k, seed, i, n - 1),
+            product(even(halves(k, seed)[:32], i, n - 1), secretAt(k, seed, n - 1))
+        )
+    pass
+
+proof sliceSecret(secretHat: List[u16], k: Kind, seed: Bytes, m: int):
+    require 0 <= m and m < count(k)
+    require len(secretHat) == 256 * count(k)
+    require all(
+        secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure secretHat[m * 256:(m + 1) * 256] == secretAt(k, seed, m)
+    assert all(secretHat[m * 256 + j] == secretAt(k, seed, m)[j] for j in range(256)):
+        assert 0 <= j and j < 256
+        idx = m * 256 + j
+        assert idx // 256 == m and idx % 256 == j
+    assert len(secretHat[m * 256:(m + 1) * 256]) == 256
+    listEqSame(secretHat[m * 256:(m + 1) * 256], secretAt(k, seed, m))
+
+proof publicAtDef(k: Kind, seed: Bytes, i: int):
+    require 0 <= i and i < 4
+    ensure publicAt(k, seed, i)
+        == plus(acrossRow(k, seed, i, count(k)), turned(small(halves(k, seed)[32:], count(k) + i)))
+    pass
+
+fn secretBytesFast(k: Kind, seed: Bytes, secretHat: List[u16]) -> Bytes:
+    require len(seed) == 32 and len(secretHat) == 256 * count(k)
+    require all(
+        secretHat[idx] == secretAt(k, seed, idx // 256)[idx % 256] for idx in range(256 * count(k))
+    )
+    ensure result == secretOf(k, seed)
+    proof:
+        countMax(k)
+    mut out: Bytes = []
+    out.reserve(384 * count(k))
+    if k is Kem768:
+        b0 = writtenFast(secretHat[0:256], 12)
+        b1 = writtenFast(secretHat[256:512], 12)
+        b2 = writtenFast(secretHat[512:768], 12)
+        proof:
+            sliceSecret(secretHat, k, seed, 0)
+            sliceSecret(secretHat, k, seed, 1)
+            sliceSecret(secretHat, k, seed, 2)
+            assert count(k) == 3
+            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384
+        out.append(b0)
+        out.append(b1)
+        out.append(b2)
+        proof:
+            assert out
+                == written(secretAt(k, seed, 0), 12)
+                    + written(secretAt(k, seed, 1), 12)
+                    + written(secretAt(k, seed, 2), 12)
+            secretOfDef(k, seed)
+            assert out == secretOf(k, seed)
+    else:
+        b0 = writtenFast(secretHat[0:256], 12)
+        b1 = writtenFast(secretHat[256:512], 12)
+        b2 = writtenFast(secretHat[512:768], 12)
+        b3 = writtenFast(secretHat[768:1024], 12)
+        proof:
+            sliceSecret(secretHat, k, seed, 0)
+            sliceSecret(secretHat, k, seed, 1)
+            sliceSecret(secretHat, k, seed, 2)
+            sliceSecret(secretHat, k, seed, 3)
+            assert count(k) == 4
+            assert len(b0) == 384 and len(b1) == 384 and len(b2) == 384 and len(b3) == 384
+        out.append(b0)
+        out.append(b1)
+        out.append(b2)
+        out.append(b3)
+        proof:
+            assert out
+                == written(secretAt(k, seed, 0), 12)
+                    + written(secretAt(k, seed, 1), 12)
+                    + written(secretAt(k, seed, 2), 12)
+                    + written(secretAt(k, seed, 3), 12)
+            secretOfDef(k, seed)
+            assert out == secretOf(k, seed)
+    return out
+
+proof secretAtDef(k: Kind, seed: Bytes, i: int):
+    require 0 <= i and i < 4
+    ensure secretAt(k, seed, i) == turned(small(halves(k, seed)[32:], i))
+    pass
+
+impl send(k: Kind, public: Bytes, chance: Bytes) -> Option[Sent]:
+    if len(public) != publicWidth(k):
+        return None
+    proof:
+        countMax(k)
+    c = count(k)
+    mut pair = 0
+    while pair < 128 * c:
+        invariant 0 <= pair and pair <= 128 * c
+        invariant all(number(public, 12, j) < prime for j in range(2 * pair))
+        decreases 128 * c - pair
+        q = 3 * pair
+        proof:
+            countMax(k)
+            assert 0 <= pair and pair < 128 * c
+            assert 12 * (2 * pair) + 12 <= 8 * len(public)
+            assert q == 3 * ((2 * pair) // 2) + (2 * pair) % 2
+            assert q + 1 == 3 * ((2 * pair + 1) // 2) + (2 * pair + 1) % 2
+            assert 0 == 4 * ((2 * pair) % 2)
+            assert 4 == 4 * ((2 * pair + 1) % 2)
+            chunk12Lemma(public, 2 * pair, q, 0)
+            chunk12Lemma(public, 2 * pair + 1, q + 1, 4)
+        little0 = public[q] + 256 * public[q + 1]
+        x0 = little0 & 4095
+        little1 = public[q + 1] + 256 * public[q + 2]
+        x1 = (little1 >> 4) & 4095
+        proof:
+            assert x0 == number(public, 12, 2 * pair)
+            assert x1 == number(public, 12, 2 * pair + 1)
+        if x0 >= p:
+            proof:
+                assert not all(number(public, 12, j) < prime for j in range(256 * count(k))):
+                    assert 2 * pair < 256 * count(k)
+            return None
+        proof:
+            assert all(number(public, 12, j) < prime for j in range(2 * pair + 1)):
+                if j < 2 * pair:
+                    assert number(public, 12, j) < prime
+                else:
+                    assert j == 2 * pair
+        if x1 >= p:
+            proof:
+                assert not all(number(public, 12, j) < prime for j in range(256 * count(k))):
+                    assert 2 * pair + 1 < 256 * count(k)
+            return None
+        proof:
+            assert all(number(public, 12, j) < prime for j in range(2 * pair + 2)):
+                if j < 2 * pair + 1:
+                    assert number(public, 12, j) < prime
+                else:
+                    assert j == 2 * pair + 1
+        pair += 1
+    rho = public[384 * c:]
+    proof:
+        assert len(rho) == 32
+    matrix = buildMatrix(k, rho)
+    mut part = chance.clone()
+    part.append(sha3.sum256(public))
+    both = sha3.sum512(part)
+    proof:
+        assert both == sha3.sum512(chance + sha3.sum256(public))
+        assert len(both) == 64
+    sent = encryptedFast(k, public, chance, both[32:], matrix)
+    return Some(Sent(both[:32].own(), sent))
+
+proof shape(k: Kind, seed: Bytes, public: Bytes, chance: Bytes):
+    publicOfLen(k, seed[:32])
+    assert Key(k, seed).public() == publicOf(k, seed[:32])
+    if len(public) == publicWidth(k)
+            and all(number(public, 12, i) < prime for i in range(256 * count(k))):
+        both = sha3.sum512(chance + sha3.sum256(public))
+        assert len(both) == 64
+        secondLen(k, public, chance, both[32:])
+        assert send(k, public, chance)
+            == Some(Sent(both[:32], encrypted(k, public, chance, both[32:])))
+    else:
+        assert send(k, public, chance) is None
 
 proof secondLen(k: Kind, public: Bytes, m: Bytes, chance: Bytes):
     require len(public) == publicWidth(k) and len(m) == 32 and len(chance) == 32
     ensure len(encrypted(k, public, m, chance)) == sentWidth(k)
     countMax(k)
-    second = plus(plus(back(withSecret(public, chance, count(k))), small(chance, 2 * count(k))),
-        restored(numbers(m, 1), 1))
+    second = plus(
+        plus(back(withSecret(public, chance, count(k))), small(chance, 2 * count(k))),
+        restored(numbers(m, 1), 1)
+    )
     d = narrow(k)
     assert d == 4 or d == 5
     f = rounded(second, d)
@@ -1056,9 +1234,12 @@ proof secondLen(k: Kind, public: Bytes, m: Bytes, chance: Bytes):
     firstPartLen(public, k, chance, 0)
     firstPartLen(public, k, chance, 1)
     firstPartLen(public, k, chance, 2)
-    assert encrypted(k, public, m, chance) == firstPart(public, k, chance, 0)
-        + firstPart(public, k, chance, 1) + firstPart(public, k, chance, 2)
-        + (firstPart(public, k, chance, 3) if k is Kem1024 else "") + written(f, d)
+    assert encrypted(k, public, m, chance)
+        == firstPart(public, k, chance, 0)
+            + firstPart(public, k, chance, 1)
+            + firstPart(public, k, chance, 2)
+            + (firstPart(public, k, chance, 3) if k is Kem1024 else "")
+            + written(f, d)
     match k:
         case Kem768:
             assert count(k) == 3 and wide(k) == 10 and narrow(k) == 4
@@ -1066,18 +1247,15 @@ proof secondLen(k: Kind, public: Bytes, m: Bytes, chance: Bytes):
             assert count(k) == 4 and wide(k) == 11 and narrow(k) == 5
             firstPartLen(public, k, chance, 3)
 
-proof shape(k: Kind, seed: Bytes, public: Bytes, chance: Bytes):
-    publicOfLen(k, seed[:32])
-    assert Key(k, seed).public() == publicOf(k, seed[:32])
-    if len(public) == publicWidth(k) and all(number(public, 12, i) < prime for i in range(256 * count(k))):
-        both = sha3.sum512(chance + sha3.sum256(public))
-        assert len(both) == 64
-        secondLen(k, public, chance, both[32:])
-        assert send(k, public, chance) == Some(Sent(both[:32], encrypted(k, public, chance, both[32:])))
-    else:
-        assert send(k, public, chance) is None
-
-proof twoTwelve():
-    ensure bits.two(12) == 4096
-    bits.twoAdds(6, 6)
-    assert bits.two(6) == 64
+proof firstPartLen(public: Bytes, k: Kind, chance: Bytes, i: int):
+    require 0 <= i and i < 4
+    ensure len(firstPart(public, k, chance, i)) == 32 * wide(k)
+    countMax(k)
+    w = wide(k)
+    assert w == 10 or w == 11
+    f = rounded(
+        plus(back(downColumn(public, k, chance, i, count(k))), small(chance, count(k) + i)), w
+    )
+    assert len(f) == 256
+    writtenLen(f, w)
+    assert firstPart(public, k, chance, i) == written(f, w)
