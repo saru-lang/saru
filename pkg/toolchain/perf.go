@@ -177,7 +177,14 @@ func (c *counter) count(b []byte) {
 		}
 		return &c.marks[i]
 	}
-	for i := range int(min(word(0), native.Samples)) {
+	// The last sample of a run comes late: macOS gives the signal for the
+	// last of the processor time at the next fault, as the program writes
+	// what it prints, so it falls there whatever the program was doing.
+	n := int(word(0))
+	if n < native.Samples {
+		n = max(n-1, 0)
+	}
+	for i := range n {
 		m, within := at(word(2+2*i)), ""
 		if m == nil {
 			m = &native.Mark{}

@@ -60,18 +60,21 @@ func (c *Compiler) asked() {
 		c.Label(name[1:])
 		if part := own[strings.TrimPrefix(name, ir.LibraryCall)]; part != nil {
 			part(c)
-		} else if symbol, ok := strings.CutPrefix(name, ir.LibraryCall); ok {
-			c.Ask("_" + symbol)
-		} else if number, ok := strings.CutPrefix(name, ir.SystemCall); ok {
-			n, _ := strconv.Atoi(number)
-			c.Invoke(n)
-		} else {
-			c.mark(ir.Place{Fn: path.Base(name)})
-			parts[name[1:]](c)
 			c.Ret()
-			c.mark(ir.Place{Fn: calling})
 			continue
 		}
+		symbol, asks := strings.CutPrefix(name, ir.LibraryCall)
+		number, calls := strings.CutPrefix(name, ir.SystemCall)
+		if !asks && !calls {
+			c.mark(ir.Place{Fn: path.Base(name)})
+			parts[name[1:]](c)
+		} else if c.mark(ir.Place{Fn: TheSystem}); asks {
+			c.Ask("_" + symbol)
+		} else {
+			n, _ := strconv.Atoi(number)
+			c.Invoke(n)
+		}
 		c.Ret()
+		c.mark(ir.Place{Fn: calling})
 	}
 }
