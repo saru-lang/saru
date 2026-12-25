@@ -238,7 +238,7 @@ func (c *compiler) Value(v *ir.Value) {
 		if mask, ok := uint32(0), c.Constant(v, 1); ok {
 			mask, _ = bitmask(uint64(v.Args[1].Imm))
 			op := map[ir.Op]uint32{ir.And: 0x92000000, ir.Or: 0xB2000000, ir.Xor: 0xD2000000}[v.Op]
-			c.Out(v, func(d reg) { c.emit(op | mask<<10 | uint32(c.In(v.Args[0], 16))<<5 | uint32(d)) })
+			c.Out(v, func(d reg) { c.emit(op | mask<<10 | field(c.In(v.Args[0], 16))<<5 | field(d)) })
 			break
 		}
 		three(map[ir.Op]func(d, n, m reg){ir.And: c.And, ir.Or: c.Orr, ir.Xor: c.Eor}[v.Op])

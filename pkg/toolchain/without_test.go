@@ -40,3 +40,47 @@ func TestBuildWithoutOptimizations(t *testing.T) {
 		t.Errorf("a name that is wrong gives %v", err)
 	}
 }
+
+// A logical operation on two constants, which renumber would have folded, gives
+// what it says. Found by TestRandomPrograms, seed 604465.
+//
+// [spec: building/optimizations-keep-the-meaning]
+func TestConstantsJoinedWithoutRenumber(t *testing.T) {
+	const code = `type Point(x: int, y: int, on: bool)
+type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
+fn at(xs: List[int], i: int) -> int:
+    if i < 0 or i >= len(xs):
+        return 0
+    return xs[i]
+fn g1(v7: bool, v8: List[int]) -> bool:
+    if (255 < 57):
+        return true
+    return ((v7 or (97 != 10)) or v7)
+impl f(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    mut v29: Shape = Box(Point((256 // 7), (48 + 32), (100 == 48)), 2)
+    mut v31: Point = Point((0 - 48), (256 - 999), (1 != 0))
+    v32 = at(xs, 0)
+    v33 = at(xs, 1)
+    if g1((100 == 7), xs) and g1((v32 != 0), xs):
+        v29 = Box(v31, at(xs, v33))
+    match v29:
+        case Dot:
+            out.push(7)
+        case Line(v60, v61):
+            out.push(v60 - v61)
+        case Box(v60, v61):
+            out.push(v60.y + v61)
+        case Many(v60):
+            out.append(v60)
+    return out
+`
+	without := []string{"homes", "renumber", "thread", "vectorize", "unroll", "scatter", "narrow", "combine"}
+	_, xs, wrong, err := differs(t.TempDir(), code, tested(t), without, [][]int64{{-658, 2, -490, 6, 255, 256, -701, 10}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrong != "" {
+		t.Errorf("f(%v): %s", xs, wrong)
+	}
+}
